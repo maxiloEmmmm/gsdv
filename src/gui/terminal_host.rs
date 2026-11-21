@@ -845,6 +845,13 @@ impl TerminalTuiOutputSource {
         (frame, state)
     }
 
+    /// 子程序当前请求的键盘模式（应用光标模式、kitty 标志）。
+    ///
+    /// 适用场景：TUI 按目标终端的模式编码按键。示例：vim 开启 DECCKM -> Up 发 SS3 A。
+    pub fn key_modes(&self) -> termframe::input::KeyModes {
+        termframe::input::KeyModes::from_term_mode(*self.term.lock().mode())
+    }
+
     /// 按指定滚动偏移重新读取 viewport，不触发 Web 输出路径。
     ///
     /// 适用场景：用户滚动本地 shell 历史。示例：scroll=3 -> 上移三行。

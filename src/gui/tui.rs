@@ -9,7 +9,6 @@ use crate::gui::terminal_host::{
     TerminalTuiOutputSource, TerminalTuiOutputState,
 };
 use anyhow::{Context, Result};
-use base64::Engine as _;
 use crossterm::event::{
     self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode,
     MouseButton, MouseEvent, MouseEventKind,
@@ -2862,7 +2861,7 @@ impl TuiState {
                 {
                     if key.code == KeyCode::Enter {
                         self.queue_terminal_key(app, TerminalRemoteKey::Enter);
-                    } else if let Some(bytes) = terminal_bytes_for_key(key) {
+                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
                         self.queue_terminal_bytes(app, bytes);
                     }
                     app.queue_app_event(AppEvent::PomodoroInputDetected);
@@ -2876,19 +2875,19 @@ impl TuiState {
                 } else if self.main_view == TuiMainView::Terminal {
                     if key.code == KeyCode::Enter {
                         self.queue_workspace_terminal_bytes(app, vec![b'\r']);
-                    } else if let Some(bytes) = terminal_bytes_for_key(key) {
+                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Workspace) {
                         self.queue_workspace_terminal_bytes(app, bytes);
                     }
                 } else if self.main_view == TuiMainView::Helix {
                     if key.code == KeyCode::Enter {
                         self.queue_helix_terminal_bytes(app, vec![b'\r']);
-                    } else if let Some(bytes) = terminal_bytes_for_key(key) {
+                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Helix) {
                         self.queue_helix_terminal_bytes(app, bytes);
                     }
                 } else if key.code == KeyCode::Enter {
                     self.queue_terminal_key(app, TerminalRemoteKey::Enter);
                     app.queue_app_event(AppEvent::PomodoroInputDetected);
-                } else if let Some(bytes) = terminal_bytes_for_key(key) {
+                } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
                     self.queue_terminal_bytes(app, bytes);
                     app.queue_app_event(AppEvent::PomodoroInputDetected);
                 }
@@ -3156,13 +3155,29 @@ impl TuiState {
     /// 把普通按键字节投递到现有 terminal AppEvent 路径。
     ///
     /// 适用场景：TUI 无菜单输入。示例：`h` -> 当前 Agent PTY。
+    fn terminal_key_bytes(&self, key: KeyEvent, target: KeyTarget) -> Option<Vec<u8>> {
+        let source = match target {
+            KeyTarget::Agent => self
+                .focused_target
+                .as_ref()
+                .and_then(|target| self.panes.get(target))
+                .map(|cache| &cache.source),
+            KeyTarget::Workspace => self.workspace_terminal.as_ref().map(|cache| &cache.source),
+            KeyTarget::Helix => self.helix_terminal.as_ref().map(|cache| &cache.source),
+        };
+        let modes = source
+            .map(TerminalTuiOutputSource::key_modes)
+            .unwrap_or_default();
+        termframe::input::encode_key(&key, modes)
+    }
+
+    /// 把普通按键字节投递给当前聚焦的 Agent。
     fn queue_terminal_bytes(&mut self, app: &GsdvGuiApp, bytes: Vec<u8>) {
         let Some(target) = self.focused_target.clone() else {
             return;
         };
         if let Some(cache) = self.panes.get_mut(&target) {
-            cache.scroll_offset = 0;
-            cache.frame = cache.source.view(0);
+            snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::InputTerminalBytes {
             workspace_index: target.workspace_index,
@@ -3177,8 +3192,7 @@ impl TuiState {
     /// 适用场景：Terminal 主视图。示例：输入 ls -> Workspace PTY。
     fn queue_workspace_terminal_bytes(&mut self, app: &GsdvGuiApp, bytes: Vec<u8>) {
         if let Some(cache) = self.workspace_terminal.as_mut() {
-            cache.scroll_offset = 0;
-            cache.frame = cache.source.view(0);
+            snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::InputTerminalBytes {
             workspace_index: app.active_workspace,
@@ -3193,8 +3207,7 @@ impl TuiState {
     /// 适用场景：Helix 主视图。示例：输入 `i` -> 进入插入模式。
     fn queue_helix_terminal_bytes(&mut self, app: &GsdvGuiApp, bytes: Vec<u8>) {
         if let Some(cache) = self.helix_terminal.as_mut() {
-            cache.scroll_offset = 0;
-            cache.frame = cache.source.view(0);
+            snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::InputTerminalBytes {
             workspace_index: app.active_workspace,
@@ -5194,7 +5207,7 @@ impl TuiState {
             .then_some(self.cursor_position)
             .flatten();
         if let Some(text) = self.pending_clipboard_text.take() {
-            queue!(stdout, Print(osc52_copy_sequence(&text)))?;
+            queue!(stdout, Print(termframe::input::osc52_copy(&text)))?;
         }
         let built = Instant::now();
         let stats = self.renderer.present(stdout, &mut frame, cursor)?;
@@ -6393,53 +6406,29 @@ struct PendingMarkdownNavigation {
     y: u16,
 }
 
-/// 生成终端客户端剪贴板使用的 OSC 52 序列。
-///
-/// 适用场景：SSH/Tmux 中复制 Workflow 逻辑路径。示例：text -> OSC 52 base64。
-fn osc52_copy_sequence(text: &str) -> String {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    format!("\x1b]52;c;{encoded}\x07")
+/// 按键要发往的子终端。
+#[derive(Debug, Clone, Copy)]
+enum KeyTarget {
+    /// 当前聚焦的 Agent pane。
+    Agent,
+    /// workspace terminal。
+    Workspace,
+    /// workspace Helix。
+    Helix,
 }
 
-/// 把 terminal key 转成 PTY 字节，AppEvent 再负责真正写入。
+/// 输入时把正在查看历史的 viewport 跳回底部；已经跟随底部时什么都不做。
 ///
-/// 适用场景：无 TUI 全局动作时。示例：Left -> CSI D，Ctrl+C -> 0x03。
-fn terminal_bytes_for_key(key: KeyEvent) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    if key.modifiers.contains(KeyModifiers::ALT) {
-        bytes.push(0x1b);
+/// 不能每次输入都重建：那会让每个按键都整屏重新编码。
+fn snap_terminal_to_live(
+    source: &TerminalTuiOutputSource,
+    scroll_offset: &mut usize,
+    frame: &mut TerminalTuiFrame,
+) {
+    if *scroll_offset != 0 {
+        *scroll_offset = 0;
+        *frame = source.view(0);
     }
-    match key.code {
-        KeyCode::Char(ch) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let upper = ch.to_ascii_uppercase() as u8;
-            if upper.is_ascii_uppercase() {
-                bytes.push(upper - b'A' + 1);
-            } else {
-                return None;
-            }
-        }
-        KeyCode::Char(ch) => {
-            let mut buffer = [0_u8; 4];
-            bytes.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
-        }
-        KeyCode::Enter => bytes.push(b'\r'),
-        KeyCode::Tab => bytes.push(b'\t'),
-        KeyCode::BackTab => bytes.extend_from_slice(b"\x1b[Z"),
-        KeyCode::Backspace => bytes.push(0x7f),
-        KeyCode::Esc => bytes.push(0x1b),
-        KeyCode::Up => bytes.extend_from_slice(b"\x1b[A"),
-        KeyCode::Down => bytes.extend_from_slice(b"\x1b[B"),
-        KeyCode::Right => bytes.extend_from_slice(b"\x1b[C"),
-        KeyCode::Left => bytes.extend_from_slice(b"\x1b[D"),
-        KeyCode::Home => bytes.extend_from_slice(b"\x1b[H"),
-        KeyCode::End => bytes.extend_from_slice(b"\x1b[F"),
-        KeyCode::PageUp => bytes.extend_from_slice(b"\x1b[5~"),
-        KeyCode::PageDown => bytes.extend_from_slice(b"\x1b[6~"),
-        KeyCode::Insert => bytes.extend_from_slice(b"\x1b[2~"),
-        KeyCode::Delete => bytes.extend_from_slice(b"\x1b[3~"),
-        _ => return None,
-    }
-    Some(bytes)
 }
 
 use termframe::text::display_width;

@@ -12,6 +12,7 @@ pub mod caps;
 pub mod diff;
 pub mod frame;
 pub mod geom;
+pub mod input;
 pub mod pacing;
 pub mod session;
 pub mod style;
