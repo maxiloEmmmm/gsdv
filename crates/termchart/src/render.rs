@@ -97,6 +97,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             raster,
         );
     }
+    crate::pointer::draw_overlay(plan, state, raster);
     if let Some(tip) = tooltip(plan, state, raster) {
         let theme = plan.themes.get(tip.view).cloned().unwrap_or_default();
         draw_tooltip(&tip, &plan.views[tip.view], &theme, raster);
@@ -236,6 +237,7 @@ fn element_style(
     if faded {
         color = theme.fade(color);
     }
+    crate::pointer::emphasize(el, state, &mut color, &mut attrs, &mut priority);
     (color, attrs, priority)
 }
 
@@ -281,6 +283,8 @@ fn draw_marks(
                     theme,
                 );
                 let el = animated.as_ref().unwrap_or(el);
+                let adjusted = crate::pointer::adjust(el, state, view);
+                let el = adjusted.as_ref().unwrap_or(el);
                 let mut ctx = DrawCtx {
                     canvas,
                     glyphs,
@@ -425,7 +429,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     );
                 }
             }
-            _ => {}
+            other => crate::guide::draw_axis(other, axis, view, theme, raster),
         }
     }
 }
@@ -505,6 +509,10 @@ fn draw_legends(
 ) {
     for l in &view.legends {
         let key = &view.scales[l.scale].key;
+        if l.continuous && &*l.channel == "size" {
+            crate::guide::draw_size_legend(l, view, theme, raster);
+            continue;
+        }
         if l.continuous {
             let s = &view.scales[l.scale];
             let (x, y, w, _) = l.rect;
@@ -609,6 +617,15 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
             && f64::from(py) < y + h + 0.5
     })?;
     let view = &plan.views[vi];
+    // `interaction: {tooltip: false}` 关闭 tooltip。
+    if plan
+        .marks
+        .get(vi)
+        .and_then(|m| m.first())
+        .is_some_and(|(_, o, _)| o.at("interaction.tooltip").is_false())
+    {
+        return None;
+    }
     let hit = raster
         .hit(px, py)
         .and_then(|id| plan.elements.get(id as usize))

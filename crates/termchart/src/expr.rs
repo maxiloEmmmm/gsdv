@@ -306,6 +306,20 @@ impl Parser {
             if self.eat(".") {
                 let at = self.at();
                 match self.next() {
+                    // 方法调用 `x.toFixed(2)`、`d.date.toLocaleString()`：接收者作第一个参数。
+                    Tok::Ident(method) if self.eat("(") => {
+                        let mut args = vec![node];
+                        if !self.eat(")") {
+                            loop {
+                                args.push(self.expr()?);
+                                if self.eat(")") {
+                                    break;
+                                }
+                                self.expect(",")?;
+                            }
+                        }
+                        node = Node::Call(Arc::from(format!(".{method}")), args);
+                    }
                     Tok::Ident(field) => node = member(node, field.into(), at)?,
                     _ => {
                         return Err(ExprError {
@@ -541,7 +555,38 @@ fn call(name: &str, args: &[Value]) -> Value {
             },
             None => Value::Null,
         },
+        method if method.starts_with('.') => call_method(&method[1..], args),
         _ => Value::Null,
+    }
+}
+
+/// JS 风格的方法调用（只支持格式化常用的几个；不认识的方法原样返回接收者）。
+fn call_method(name: &str, args: &[Value]) -> Value {
+    let Some(receiver) = args.first() else {
+        return Value::Null;
+    };
+    let text = |v: String| Value::Str(Arc::from(v));
+    match name.to_ascii_lowercase().as_str() {
+        "tostring" | "tolocalestring" | "tolocaledatestring" | "tolocaletimestring"
+        | "toisostring" | "todatestring" => match receiver {
+            Value::Time(t) => {
+                let pattern = match name.to_ascii_lowercase().as_str() {
+                    "tolocaledatestring" | "todatestring" => "%Y-%m-%d",
+                    "tolocaletimestring" => "%H:%M:%S",
+                    _ => "%Y-%m-%d %H:%M:%S",
+                };
+                text(crate::format::time_format(*t, pattern, 0))
+            }
+            other => text(other.to_string()),
+        },
+        "tofixed" => {
+            let digits = args.get(1).map_or(0.0, num).max(0.0) as usize;
+            text(format!("{:.*}", digits, num(receiver)))
+        }
+        "touppercase" => text(receiver.to_string().to_uppercase()),
+        "tolowercase" => text(receiver.to_string().to_lowercase()),
+        "trim" => text(receiver.to_string().trim().to_string()),
+        _ => receiver.clone(),
     }
 }
 

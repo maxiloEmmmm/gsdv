@@ -7,6 +7,7 @@
 //! elementHighlight / elementHighlightByColor / elementHighlightByX、elementSelect（及 ByColor/ByX）、
 //! legendHighlight、brushXFilter / brushYFilter / brushFilter / brushHighlight、
 //! sliderWheel（滚轮缩放 x）、以及终端扩展的 keyboard（方向键在图元间移动焦点）。
+//! elementPointMove、elementHoverScale、chartIndex、fisheye 在 [`crate::pointer`]。
 
 use crate::layout::Plan;
 use crate::model::Element;
@@ -58,7 +59,7 @@ pub enum Key {
     ZoomOut,
 }
 
-fn enabled(interaction: &Opt, name: &str, default: bool) -> bool {
+pub(crate) fn enabled(interaction: &Opt, name: &str, default: bool) -> bool {
     match interaction.get(name) {
         Opt::Bool(b) => *b,
         Opt::Null => default,
@@ -67,7 +68,7 @@ fn enabled(interaction: &Opt, name: &str, default: bool) -> bool {
 }
 
 /// 某个视图的交互配置。
-fn view_interaction(plan: &Plan, vi: usize) -> Opt {
+pub(crate) fn view_interaction(plan: &Plan, vi: usize) -> Opt {
     plan.marks
         .get(vi)
         .and_then(|m| m.first())
@@ -75,7 +76,7 @@ fn view_interaction(plan: &Plan, vi: usize) -> Opt {
         .unwrap_or_default()
 }
 
-fn view_at(plan: &Plan, x: u16, y: u16) -> Option<usize> {
+pub(crate) fn view_at(plan: &Plan, x: u16, y: u16) -> Option<usize> {
     plan.views.iter().position(|v| {
         let (vx, vy, vw, vh) = v.rect;
         let (x, y) = (i32::from(x), i32::from(y));
@@ -83,7 +84,7 @@ fn view_at(plan: &Plan, x: u16, y: u16) -> Option<usize> {
     })
 }
 
-fn element_at<'a>(plan: &'a Plan, raster: &Raster, x: u16, y: u16) -> Option<&'a Element> {
+pub(crate) fn element_at<'a>(plan: &'a Plan, raster: &Raster, x: u16, y: u16) -> Option<&'a Element> {
     raster
         .hit(x, y)
         .and_then(|id| plan.elements.get(id as usize))
@@ -105,7 +106,8 @@ fn group_keys(plan: &Plan, el: &Element, by: &str) -> HashSet<Arc<str>> {
 
 /// 处理输入，返回动作。
 pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) -> Vec<Action> {
-    let mut out = Vec::new();
+    // elementPointMove / elementHoverScale / chartIndex / fisheye 见 `pointer` 模块。
+    let mut out = crate::pointer::handle(plan, raster, state, input);
     match input {
         Input::Move(x, y) => {
             out.push(Action::Pointer(Some((x, y))));

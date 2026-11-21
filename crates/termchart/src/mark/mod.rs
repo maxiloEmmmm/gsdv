@@ -1,9 +1,11 @@
 //! Mark：把通道值变成几何（G2 `src/mark`），并把图元光栅化（G2 `src/shape` 的终端版）。
 
 mod basic;
+mod component;
 mod more;
 
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text};
+pub use component::is_component;
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
 
 use crate::canvas::{Canvas, Paint, Resolution};
@@ -51,6 +53,12 @@ impl ChannelDesc {
     /// 必需。
     pub const fn required(mut self) -> Self {
         self.required = true;
+        self
+    }
+
+    /// 独立（同前缀的通道各自一个比例尺）。
+    pub const fn independent(mut self) -> Self {
+        self.independent = true;
         self
     }
 }
@@ -278,6 +286,7 @@ impl Default for Registry {
         r.register("box", Boxplot { composite: false });
         r.register("boxplot", Boxplot { composite: true });
         more::register_composites(&mut r);
+        component::register(&mut r);
         r
     }
 }
