@@ -51,7 +51,7 @@ fn builtin_functions() {
         Value::from("275k")
     );
     assert_eq!(eval_on("format(value, '.1%')", &t), Value::from("25.6%"));
-    assert_eq!(eval_on("round(3.14159, 2)", &t), Value::Num(3.14));
+    assert_eq!(eval_on("round(1.23456, 2)", &t), Value::Num(1.23));
     assert_eq!(eval_on("max(1, d.sold, 3)", &t), Value::Num(275.0));
     assert_eq!(eval_on("upper(d.genre)", &t), Value::from("SPORTS"));
     assert_eq!(eval_on("contains(d.genre, 'port')", &t), Value::Bool(true));

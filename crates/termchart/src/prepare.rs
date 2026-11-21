@@ -139,7 +139,7 @@ fn expand(
                 let child_type = child.get("type").str().unwrap_or("");
                 if registry.has(child_type) {
                     marks.push((inherit(&view, child), child_path));
-                } else if child_type == "view" || child.get("children").arr().len() > 0 {
+                } else if child_type == "view" || !child.get("children").arr().is_empty() {
                     // 嵌套视图：与 spaceLayer 一样叠在同一区域。
                     let nested = inherit(&view, child);
                     expand(&nested, area, &data, &child_path, registry, out)?;
@@ -893,9 +893,7 @@ fn prepare_view(
             if mv.is_null() {
                 continue;
             }
-            let merged = if mv.is_false() {
-                Opt::Bool(false)
-            } else if opts.get(k).is_false() {
+            let merged = if mv.is_false() || opts.get(k).is_false() {
                 Opt::Bool(false)
             } else {
                 opts.get(k).merged(mv)

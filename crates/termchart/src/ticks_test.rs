@@ -23,7 +23,7 @@ fn loose_ticks_cover_the_domain() {
 fn decimal_steps_have_no_float_noise() {
     let t = linear(0.0, 0.3, 4, false);
     for v in &t.values {
-        assert_eq!(format!("{v}").len() <= 4, true, "{v}");
+        assert!(format!("{v}").len() <= 4, "{v}");
     }
     assert_eq!(decimals_of(0.25), 2);
     assert_eq!(decimals_of(50.0), 0);

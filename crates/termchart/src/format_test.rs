@@ -24,7 +24,7 @@ fn d3_format_common_specs() {
     assert_eq!(f("d", 41.6), "42");
     assert_eq!(f("+.1f", 3.0), "+3.0");
     assert_eq!(f("(.1f", -3.0), "(3.0)");
-    assert_eq!(f("08.2f", -3.14159), "-0003.14");
+    assert_eq!(f("08.2f", -1.23456), "-0001.23");
     assert_eq!(f(">8", 12.0), "      12");
     assert_eq!(f("^7d", 5.0), "   5   ");
     assert_eq!(f(".2e", 12345.0), "1.23e+4");

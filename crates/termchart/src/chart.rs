@@ -136,9 +136,9 @@ impl Chart {
     }
 
     fn invalidate(&mut self) {
+        // 不清 plan_key：版本号变化本身就让缓存失效，而 layout 需要旧 key 判断"数据变了"来触发 morph。
         self.prepared = None;
         self.error = None;
-        self.plan_key = None;
         self.version += 1;
         if self.animate_updates {
             self.pending_animation = true;

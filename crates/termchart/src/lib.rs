@@ -6,6 +6,8 @@
 
 #![warn(missing_docs)]
 
+#[cfg(feature = "termframe")]
+pub mod adapter;
 pub mod animate;
 pub mod canvas;
 pub mod chart;

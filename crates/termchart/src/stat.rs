@@ -29,35 +29,36 @@ pub fn m4(
             .collect();
     }
     let n = buckets.max(1);
-    let mut picks: Vec<[Option<(u32, f64)>; 4]> = vec![[None; 4]; n];
-    for &r in rows {
-        let (xv, yv) = (x(r), y(r));
+    // 每桶记录（在 rows 中的位置，y）：首、末、最小、最大。位置用来恢复原顺序，不需要额外的表。
+    let mut picks: Vec<[Option<(usize, f64)>; 4]> = vec![[None; 4]; n];
+    let scale = n as f64 / (x1 - x0);
+    for (pos, &r) in rows.iter().enumerate() {
+        let xv = x(r);
         if xv.is_nan() {
             continue;
         }
-        let b = (((xv - x0) / (x1 - x0)) * n as f64)
-            .floor()
-            .clamp(0.0, (n - 1) as f64) as usize;
+        let yv = y(r);
+        let b = (((xv - x0) * scale) as usize).min(n - 1);
         let p = &mut picks[b];
         if p[0].is_none() {
-            p[0] = Some((r, yv));
+            p[0] = Some((pos, yv));
         }
-        p[1] = Some((r, yv));
+        p[1] = Some((pos, yv));
         if p[2].is_none_or(|(_, v)| yv < v) {
-            p[2] = Some((r, yv));
+            p[2] = Some((pos, yv));
         }
         if p[3].is_none_or(|(_, v)| yv > v) {
-            p[3] = Some((r, yv));
+            p[3] = Some((pos, yv));
         }
     }
-    let position: std::collections::HashMap<u32, usize> =
-        rows.iter().enumerate().map(|(i, &r)| (r, i)).collect();
     let mut out: Vec<u32> = Vec::with_capacity(n * 4);
+    let mut bucket: Vec<usize> = Vec::with_capacity(4);
     for p in picks {
-        let mut bucket: Vec<u32> = p.iter().flatten().map(|(r, _)| *r).collect();
-        bucket.sort_by_key(|r| position[r]);
+        bucket.clear();
+        bucket.extend(p.iter().flatten().map(|(pos, _)| *pos));
+        bucket.sort_unstable();
         bucket.dedup();
-        out.extend(bucket);
+        out.extend(bucket.iter().map(|&pos| rows[pos]));
     }
     out
 }
@@ -151,7 +152,7 @@ mod tests {
     fn m4_keeps_extremes_per_bucket() {
         let rows: Vec<u32> = (0..1000).collect();
         let y = |r: u32| if r == 500 { 100.0 } else { (r % 7) as f64 };
-        let picked = m4(&rows, |r| f64::from(r), y, 10);
+        let picked = m4(&rows, f64::from, y, 10);
         assert!(picked.len() <= 40);
         assert!(picked.contains(&500), "峰值必须保留");
         assert!(picked.windows(2).all(|w| w[0] < w[1]), "保持原顺序");
@@ -160,7 +161,7 @@ mod tests {
     #[test]
     fn lttb_keeps_endpoints_and_count() {
         let rows: Vec<u32> = (0..100).collect();
-        let picked = lttb(&rows, |r| f64::from(r), |r| f64::from(r % 10), 20);
+        let picked = lttb(&rows, f64::from, |r| f64::from(r % 10), 20);
         assert_eq!(picked.len(), 20);
         assert_eq!((picked[0], picked[19]), (0, 99));
     }

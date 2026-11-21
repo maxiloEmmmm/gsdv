@@ -179,6 +179,8 @@ pub struct Scale {
     pub offset_ms: i64,
     temporal: bool,
     pinned: HashMap<Arc<str>, usize>,
+    /// 刻度步长缓存（格式化标签时用，避免每个标签都重算刻度）。
+    tick_step: std::sync::OnceLock<f64>,
 }
 
 /// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
@@ -431,6 +433,7 @@ impl ScaleDesc {
                 .enumerate()
                 .map(|(i, v)| (v.to_key(), i))
                 .collect(),
+            tick_step: std::sync::OnceLock::new(),
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -829,6 +832,32 @@ impl Scale {
         }
     }
 
+    /// 线性映射系数：线性、时间比例尺（不 clamp）的 `x * k + c`。其他返回 `None`。
+    pub fn linear_coefficients(&self) -> Option<(f64, f64)> {
+        if !matches!(self.kind, Kind::Linear | Kind::Time) || self.clamp || self.d1 == self.d0 {
+            return None;
+        }
+        let (r0, r1) = self.num_range();
+        let k = (r1 - r0) / (self.d1 - self.d0);
+        Some((k, r0 - self.d0 * k))
+    }
+
+    /// 数值快速路径：连续比例尺直接映射 `f64`（大数据时避免构造 `Value`）。非连续比例尺返回 `None`。
+    pub fn map_f64(&self, x: f64) -> Option<f64> {
+        if !matches!(
+            self.kind,
+            Kind::Linear | Kind::Log | Kind::Pow | Kind::Sqrt | Kind::Time
+        ) {
+            return None;
+        }
+        let (r0, r1) = self.num_range();
+        Some(if x.is_nan() {
+            f64::NAN
+        } else {
+            r0 + self.normalize(x) * (r1 - r0)
+        })
+    }
+
     /// 映射到数值（位置、大小、透明度）。离散位置返回带的起点。未知值返回 NaN。
     pub fn map(&self, value: &Value) -> f64 {
         match self.kind {
@@ -1012,7 +1041,8 @@ impl Scale {
                 time_format(*t, pattern, self.offset_ms)
             }
             Value::Num(n) if self.temporal => self.format_full(&Value::Time(*n as i64)),
-            Value::Num(n) => crate::format::shortest(*n),
+            // 默认 6 位有效数字（类似 d3 的 `~g`），避免浮点长尾；需要原值时用 valueFormatter。
+            Value::Num(n) => crate::format::shortest(crate::format::round_to_significant(*n, 6)),
             other => other.to_string(),
         }
     }
@@ -1065,8 +1095,10 @@ impl Scale {
                 if k.is_continuous()
                     || matches!(k, Kind::Quantize | Kind::Quantile | Kind::Threshold) =>
             {
-                let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), false);
-                tick_formatter(t.step, self.d0.abs().max(self.d1.abs())).format(*x)
+                let step = *self.tick_step.get_or_init(|| {
+                    ticks::linear(self.d0, self.d1, self.tick_count.max(2), false).step
+                });
+                tick_formatter(step, self.d0.abs().max(self.d1.abs())).format(*x)
             }
             _ => value.to_string(),
         }

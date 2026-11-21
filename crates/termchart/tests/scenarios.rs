@@ -1,0 +1,209 @@
+//! 场景验收（无终端、可重复）：iperf3 多流实时折线、实时 Top 20 柱状图。
+//! 使用示例程序里同一份"使用者代码"（`examples/support`），保证示例与测试一致。
+
+#[path = "../examples/support/iperf3.rs"]
+mod iperf3;
+#[path = "../examples/support/ps.rs"]
+mod ps;
+
+use std::time::{Duration, Instant};
+use termchart::{Chart, ChartState, Input, Opt, Table, Value};
+
+fn chart(spec: &str) -> Chart {
+    Chart::new(Opt::from_json(&serde_json::from_str(spec).unwrap()))
+}
+
+const IPERF_SPEC: &str = r#"{
+  "type": "line",
+  "encode": {"x": "t", "y": "mbps", "color": "stream"},
+  "scale": {"y": {"zero": true}},
+  "axis": {"x": {"title": "seconds"}, "y": {"title": "Mbit/s"}}
+}"#;
+
+fn push(c: &mut Chart, line: &str) {
+    let samples = iperf3::parse_line(line, false);
+    c.push_rows(samples.into_iter().map(|s| {
+        vec![
+            ("t", Value::Num(s.t)),
+            ("stream", Value::from(s.stream)),
+            ("mbps", Value::Num(s.mbps)),
+        ]
+    }));
+}
+
+#[test]
+fn iperf3_fixture_parses_every_interval_and_stream() {
+    let text = include_str!("fixtures/iperf3.jsonl");
+    let samples: Vec<_> = text
+        .lines()
+        .flat_map(|l| iperf3::parse_line(l, true))
+        .collect();
+    // 30 个区间 × (4 个流 + 合计)；start / end 事件被忽略。
+    assert_eq!(samples.len(), 30 * 5);
+    assert_eq!(samples[0].stream, "#5");
+    assert!(samples.iter().all(|s| s.mbps > 0.0));
+}
+
+#[test]
+fn iperf3_streams_become_one_line_each_with_legend() {
+    let mut c = chart(IPERF_SPEC);
+    for line in include_str!("fixtures/iperf3.jsonl").lines() {
+        push(&mut c, line);
+    }
+    let text = c
+        .render(100, 26, &ChartState::default(), Instant::now())
+        .to_plain();
+    for stream in ["#5", "#7", "#9", "#11"] {
+        assert!(text.contains(stream), "图例缺少 {stream}:\n{text}");
+    }
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements.len(), 4, "每个流一个折线图元");
+    assert!(plan.elements.iter().all(|e| e.series.len() == 30));
+    // 不同流颜色不同。
+    let colors: std::collections::HashSet<_> = plan.elements.iter().map(|e| e.color).collect();
+    assert_eq!(colors.len(), 4);
+}
+
+#[test]
+fn iperf3_window_keeps_last_60_seconds_while_streaming() {
+    let mut c = chart(IPERF_SPEC);
+    c.set_x_window("t", Some(60.0));
+    for second in 1..=200 {
+        push(&mut c, &iperf3::demo_line(second, 4));
+        c.render(100, 26, &ChartState::default(), Instant::now());
+    }
+    let plan = c.plan().unwrap();
+    for e in &plan.elements {
+        assert!(
+            e.series.len() <= 61,
+            "窗口外的点应被丢弃：{}",
+            e.series.len()
+        );
+    }
+    let ticks: Vec<&str> = plan.views[0]
+        .axes
+        .iter()
+        .find(|a| a.position == "bottom")
+        .unwrap()
+        .ticks
+        .iter()
+        .map(|t| t.label.as_str())
+        .collect();
+    assert!(
+        ticks.iter().all(|t| t.parse::<f64>().unwrap() >= 140.0),
+        "x 轴跟随窗口：{ticks:?}"
+    );
+}
+
+#[test]
+fn iperf3_hover_shows_all_streams_at_that_time() {
+    let mut c = chart(IPERF_SPEC);
+    for line in include_str!("fixtures/iperf3.jsonl").lines() {
+        push(&mut c, line);
+    }
+    let mut state = ChartState::default();
+    c.render(100, 26, &state, Instant::now());
+    for action in c.handle(&state, Input::Move(50, 12)) {
+        state.apply(action);
+    }
+    let tip = c.tooltip(&state).expect("悬停应出现 tooltip");
+    assert_eq!(tip.items.len(), 4, "{tip:?}");
+    assert!(tip.items.iter().all(|i| i.value.parse::<f64>().is_ok()));
+    let text = c.render(100, 26, &state, Instant::now()).to_plain();
+    assert!(text.contains('╭') && text.contains("#11"), "{text}");
+}
+
+const TOP_SPEC: &str = r#"{
+  "type": "interval",
+  "encode": {"x": "name", "y": "cpu", "color": "name"},
+  "transform": [{"type": "groupX", "y": "sum"}, {"type": "sortX", "by": "y", "reverse": true, "slice": 20}],
+  "coordinate": {"transform": [{"type": "transpose"}]},
+  "labels": [{"text": "cpu", "formatter": ".1f"}],
+  "legend": false
+}"#;
+
+fn top_table(rows: &[(String, f64)]) -> Table {
+    Table::from_rows(
+        rows.iter()
+            .map(|(n, c)| vec![("name", Value::from(n.as_str())), ("cpu", Value::Num(*c))]),
+    )
+}
+
+#[test]
+fn top20_keeps_twenty_sorted_bars_aligned_with_labels() {
+    let mut c = chart(TOP_SPEC);
+    c.set_data(top_table(&ps::demo(3)));
+    let raster = c
+        .render(90, 26, &ChartState::default(), Instant::now())
+        .clone();
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements.len(), 20, "只保留前 20");
+    let mut cpus: Vec<(f64, String)> = ps::demo(3).into_iter().map(|(n, c)| (c, n)).collect();
+    cpus.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // 每个进程名所在行都有柱子（对齐修复的回归测试）。
+    for (_, name) in cpus.iter().take(20) {
+        let row = (0..raster.height())
+            .find(|&y| {
+                raster
+                    .row_text(y)
+                    .trim_start()
+                    .starts_with(&format!("{name} ┤"))
+            })
+            .unwrap_or_else(|| panic!("找不到 {name}"));
+        assert!(
+            raster.row_text(row).contains('█')
+                || raster.row_text(row).contains('▏')
+                || raster.row_text(row).contains('▌'),
+            "{name} 行没有柱子:\n{}",
+            raster.to_plain()
+        );
+    }
+    // 第一行是最大的。
+    let first = (0..raster.height())
+        .find(|&y| raster.row_text(y).contains('┤'))
+        .unwrap();
+    assert!(raster.row_text(first).contains(&cpus[0].1));
+}
+
+#[test]
+fn top20_colors_stay_stable_when_ranking_changes() {
+    let mut c = chart(TOP_SPEC);
+    let mut seen: std::collections::HashMap<String, termchart::color::Rgb> = Default::default();
+    for tick in 0..12 {
+        c.set_data(top_table(&ps::demo(tick)));
+        c.render(90, 26, &ChartState::default(), Instant::now());
+        for e in &c.plan().unwrap().elements {
+            let name = e.x_value.to_string();
+            if let Some(old) = seen.insert(name.clone(), e.color) {
+                assert_eq!(old, e.color, "{name} 在第 {tick} 次更新时换了颜色");
+            }
+        }
+    }
+}
+
+#[test]
+fn top20_update_animates_bars_to_new_rank() {
+    let mut c = chart(TOP_SPEC);
+    c.set_animate_updates(true);
+    let t0 = Instant::now();
+    c.set_data(top_table(&ps::demo(0)));
+    c.render(90, 26, &ChartState::default(), t0);
+    c.set_data(top_table(&ps::demo(5)));
+    c.render(90, 26, &ChartState::default(), t0);
+    let next = c.next_frame(t0).expect("数据更新后应有动画帧");
+    assert!(next <= t0 + Duration::from_millis(20));
+    // 动画结束后不再请求帧。
+    c.render(90, 26, &ChartState::default(), t0 + Duration::from_secs(2));
+    assert!(c.next_frame(t0 + Duration::from_secs(2)).is_none());
+}
+
+#[test]
+fn ps_output_parser_sums_by_command_name() {
+    let rows = ps::parse(
+        "  1.5 /usr/bin/zsh\n 0,5 /bin/zsh\n12.0 /Applications/X.app/Contents/MacOS/X\n bad line\n",
+    );
+    assert_eq!(
+        rows,
+        vec![("zsh".to_string(), 2.0), ("X".to_string(), 12.0)]
+    );
+}

@@ -843,8 +843,25 @@ fn build_elements(
         };
         by_name.insert(c.name.clone(), s);
         let mut v = vec![f64::NAN; len];
-        for &r in &st.index {
-            v[r as usize] = s.map(&c.column.get(r as usize));
+        match (&*c.column, s.map_f64(0.0).is_some()) {
+            // 连续比例尺 + 数值列：直接映射，不构造 Value。
+            (crate::data::Column::Num(nums), true) => match s.linear_coefficients() {
+                Some((k, b)) => {
+                    for &r in &st.index {
+                        v[r as usize] = nums[r as usize] * k + b;
+                    }
+                }
+                None => {
+                    for &r in &st.index {
+                        v[r as usize] = s.map_f64(nums[r as usize]).unwrap_or(f64::NAN);
+                    }
+                }
+            },
+            _ => {
+                for &r in &st.index {
+                    v[r as usize] = s.map(&c.column.get(r as usize));
+                }
+            }
         }
         values.insert(c.name.clone(), v);
     }

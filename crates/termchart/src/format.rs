@@ -37,6 +37,16 @@ pub fn shortest(value: f64) -> String {
     }
 }
 
+/// 保留 `digits` 位有效数字（数值）。
+pub fn round_to_significant(value: f64, digits: i32) -> f64 {
+    if value == 0.0 || !value.is_finite() {
+        return value;
+    }
+    let magnitude = value.abs().log10().floor() as i32;
+    let factor = 10f64.powi(digits - 1 - magnitude);
+    (value * factor).round() / factor
+}
+
 /// ISO 8601（UTC）。整天时只输出日期。
 pub fn iso(ms: i64) -> String {
     let dt = DateTime::from_millis(ms, 0);
@@ -154,7 +164,7 @@ impl NumberFormat {
         if value.is_nan() {
             return String::new();
         }
-        let negative = value < 0.0 || (value == 0.0 && value.is_sign_negative() && false);
+        let negative = value < 0.0;
         let abs = value.abs();
         let (mut body, suffix) = match self.kind {
             Some('f') => (

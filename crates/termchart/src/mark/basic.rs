@@ -100,15 +100,12 @@ impl Mark for Interval {
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));
         let (mut x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
         let (mut y0, mut y1) = (a.1.min(b.1), a.1.max(b.1));
-        // 带方向至少占一格，否则窄柱会消失。
+        // 带方向对齐到整格：与坐标轴标签同一规则（标签在 floor(中心) 那一格），至少占一格，
+        // 否则带宽不足一格时柱子和标签会错行、或者被相邻柱子覆盖。
         if ctx.kind.transposed {
-            if y1 - y0 < 1.0 {
-                let c = (y0 + y1) / 2.0;
-                (y0, y1) = ((c - 0.5).floor(), (c - 0.5).floor() + 1.0);
-            }
-        } else if x1 - x0 < 1.0 {
-            let c = (x0 + x1) / 2.0;
-            (x0, x1) = ((c - 0.5).floor(), (c - 0.5).floor() + 1.0);
+            (y0, y1) = snap_band(y0, y1);
+        } else {
+            (x0, x1) = snap_band(x0, x1);
         }
         if hollow {
             ctx.canvas.polyline(&[
@@ -122,6 +119,15 @@ impl Mark for Interval {
             ctx.canvas.fill_rect(x0, y0, x1, y1);
         }
     }
+}
+
+/// 把带区间 `[a, b)`（格）对齐到整格：占 `max(1, round(宽))` 格，以 `floor(中心)` 为中心。
+pub fn snap_band(a: f64, b: f64) -> (f64, f64) {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let cells = (hi - lo).round().max(1.0);
+    let center = ((lo + hi) / 2.0).floor();
+    let start = center - ((cells - 1.0) / 2.0).floor();
+    (start, start + cells)
 }
 
 /// 曲线插值：把一段归一化折线按形状变换（阶梯、平滑）。

@@ -5664,8 +5664,10 @@ dependencies = [
 name = "termchart"
 version = "0.1.0"
 dependencies = [
+ "crossterm",
  "serde_json",
  "termframe",
+ "uiloop",
  "unicode-width",
 ]
 
