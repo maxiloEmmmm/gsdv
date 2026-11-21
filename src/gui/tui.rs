@@ -2023,7 +2023,11 @@ impl TuiState {
             self.request_markdown_images(app);
             self.refresh_state_fingerprint(app);
             self.refresh_pomodoro_countdown(app);
-            self.refresh_terminal_updates();
+            // PTY damage 会在 emulator 内累积；只在本帧允许输出时编码，
+            // 避免低 FPS 下每 20ms 轮询都重新生成整屏 ANSI 却不绘制。
+            if self.frame_due() {
+                self.refresh_terminal_updates();
+            }
             self.refresh_busy_animation(app);
 
             if self.dirty && !self.native_selection.freezes_output() && self.frame_due() {
@@ -2043,14 +2047,14 @@ impl TuiState {
     ///
     /// 适用场景：idle poll。示例：不 dirty -> 20ms。
     fn poll_timeout(&self) -> Duration {
-        if !self.dirty || self.native_selection.freezes_output() {
-            return TUI_POLL_INTERVAL;
-        }
         let remaining = self
             .last_frame_at
             .map(|last| self.frame_interval.saturating_sub(last.elapsed()))
             .unwrap_or(Duration::ZERO);
-        remaining.min(TUI_POLL_INTERVAL)
+        frame_poll_timeout(
+            self.dirty && !self.native_selection.freezes_output(),
+            remaining,
+        )
     }
 
     /// 判断全局 FPS 闸门是否允许输出。
@@ -5220,6 +5224,7 @@ impl TuiState {
     ///
     /// 适用场景：dirty 且到达 FPS 时间片。示例：只写变化行。
     fn draw(&mut self, stdout: &mut Stdout, app: &GsdvGuiApp) -> Result<()> {
+        let started = Instant::now();
         self.hit_regions.clear();
         self.splitter_regions.clear();
         self.cursor_position = None;
@@ -5290,7 +5295,12 @@ impl TuiState {
         if let Some(text) = self.pending_clipboard_text.take() {
             queue!(stdout, Print(osc52_copy_sequence(&text)))?;
         }
-        write_frame_diff(stdout, &self.previous_frame, &frame, self.size, cursor)?;
+        let built = Instant::now();
+        let bytes = write_frame_diff(stdout, &self.previous_frame, &frame, self.size, cursor)?;
+        crate::gui::perf_log::count("tui.frame");
+        crate::gui::perf_log::add("tui.frame.bytes", bytes as u64);
+        crate::gui::perf_log::duration_us("tui.frame.build_us", built - started);
+        crate::gui::perf_log::duration_us("tui.frame.write_us", built.elapsed());
         self.previous_frame = frame;
         self.last_frame_at = Some(Instant::now());
         self.dirty = false;
@@ -6479,6 +6489,21 @@ struct PendingMarkdownNavigation {
     x: u16,
     /// 原始点击纵坐标。
     y: u16,
+}
+
+/// 根据是否有待绘制内容和距下一帧的剩余时间计算输入轮询超时。
+///
+/// 适用场景：主循环限帧。示例：不 dirty、距下一帧 5ms -> 5ms 后醒来拉取 PTY damage。
+fn frame_poll_timeout(dirty: bool, until_next_frame: Duration) -> Duration {
+    if dirty {
+        return until_next_frame.min(TUI_POLL_INTERVAL);
+    }
+    // PTY 更新在帧到期时才拉取：未到期时准时醒来，已到期时退回空闲轮询，不能忙等。
+    if until_next_frame.is_zero() {
+        TUI_POLL_INTERVAL
+    } else {
+        until_next_frame.min(TUI_POLL_INTERVAL)
+    }
 }
 
 /// 把 emulator damage 合并进本机字符界面 viewport。

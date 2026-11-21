@@ -926,6 +926,7 @@ impl TerminalTuiOutputSource {
             return TerminalTuiUpdate::Unchanged;
         }
 
+        let started = Instant::now();
         let mut term = self.term.lock();
         let output_sequence = *self.output_rx.borrow();
         let cols = term.grid().columns();
@@ -943,9 +944,13 @@ impl TerminalTuiOutputSource {
             // 防止回归：输出滚动后把新内容写入错误的旧行。
             let frame = terminal_tui_frame_from_term(&term, mode, scroll_offset);
             term.reset_damage();
+            drop(term);
             state.output_sequence = output_sequence;
             state.cols = cols;
             state.screen_rows = screen_rows;
+            crate::gui::perf_log::count("tui.update.full");
+            crate::gui::perf_log::add("tui.update.rows", frame.rows.len() as u64);
+            crate::gui::perf_log::duration_us("tui.update.encode_us", started.elapsed());
             return TerminalTuiUpdate::Frame(frame);
         }
 
@@ -968,9 +973,13 @@ impl TerminalTuiOutputSource {
         let max_scroll_offset = grid.history_size();
         drop(content);
         term.reset_damage();
+        drop(term);
         state.output_sequence = output_sequence;
         state.cols = cols;
         state.screen_rows = screen_rows;
+        crate::gui::perf_log::count("tui.update.partial");
+        crate::gui::perf_log::add("tui.update.rows", rows.len() as u64);
+        crate::gui::perf_log::duration_us("tui.update.encode_us", started.elapsed());
         TerminalTuiUpdate::Rows {
             rows,
             cursor,
@@ -4170,6 +4179,41 @@ fn terminal_owns_scroll(term: &Term<TerminalEventProxy>) -> bool {
             .contains(TermMode::ALTERNATE_SCROLL | TermMode::ALT_SCREEN)
 }
 
+/// 行尾空白至少达到该列数才改写为 ECH，短空白直接发空格更省字节。
+const TERMINAL_TUI_MIN_ERASE_COLUMNS: usize = 8;
+
+/// 宿主终端实际会显示的 TUI cell 样式。
+///
+/// 适用场景：行编码比较相邻 cell。示例：仅粗体变化 -> 样式相同，不输出 SGR。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TerminalTuiStyle {
+    /// 已包含 dim/inverse 的最终前景色。
+    fg: Color32,
+    /// 已包含 inverse 的最终背景色。
+    bg: Color32,
+    /// 是否绘制下划线。
+    underline: bool,
+    /// 是否绘制删除线。
+    strikeout: bool,
+}
+
+impl TerminalTuiStyle {
+    /// 从 emulator cell 解析 TUI 可见样式。
+    fn from_cell(
+        cell: &Cell,
+        colors: &alacritty_terminal::term::color::Colors,
+        mode: gui_theme::ThemeMode,
+    ) -> Self {
+        let (fg, bg) = terminal_cell_colors(cell, false, colors, mode);
+        Self {
+            fg,
+            bg,
+            underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+            strikeout: cell.flags.contains(Flags::STRIKEOUT),
+        }
+    }
+}
+
 /// 把一行 emulator cell 直接编码为 TUI ANSI 文本。
 ///
 /// 适用场景：本机字符界面绘制 terminal。示例：一行 RGB cell -> 一行 ANSI。
@@ -4179,58 +4223,117 @@ fn terminal_tui_render_row(
     mode: gui_theme::ThemeMode,
     cols: usize,
 ) -> String {
-    let mut output = String::new();
-    let mut current_style = None;
+    let mut output = String::with_capacity(cols + 64);
+    let mut current_style: Option<TerminalTuiStyle> = None;
+    // 相邻 cell 的原始属性相同时，最终样式必然相同，跳过调色板解析。
+    let mut last_raw: Option<(Color, Color, Flags)> = None;
     let mut used = 0;
+    // 当前同样式空白 run 的起始字节和列数；行尾 run 改写成 ECH。
+    let mut blank_run: Option<(usize, usize)> = None;
     for cell in row {
         if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
             continue;
         }
-        let style = terminal_remote_run_style(cell, colors, mode);
-        if current_style.as_ref() != Some(&style) {
-            terminal_tui_push_style(&mut output, style);
-            current_style = Some(style);
+        let raw = (cell.fg, cell.bg, cell.flags);
+        if last_raw != Some(raw) {
+            last_raw = Some(raw);
+            let style = TerminalTuiStyle::from_cell(cell, colors, mode);
+            if current_style != Some(style) {
+                terminal_tui_push_style(&mut output, current_style, style);
+                current_style = Some(style);
+                blank_run = None;
+            }
         }
-        if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
+        let zerowidth = cell.zerowidth().unwrap_or_default();
+        let blank = (cell.c == ' ' || cell.flags.contains(Flags::HIDDEN) || cell.c.is_control())
+            && zerowidth.is_empty()
+            && current_style.is_some_and(|style| !style.underline && !style.strikeout);
+        if blank {
+            let start = blank_run.map_or(output.len(), |(start, _)| start);
+            let columns = blank_run.map_or(0, |(_, columns)| columns);
+            blank_run = Some((start, columns + 1));
             output.push(' ');
         } else {
-            output.push(cell.c);
-        }
-        for mark in cell.zerowidth().unwrap_or_default() {
-            output.push(*mark);
+            blank_run = None;
+            if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
+                output.push(' ');
+            } else {
+                output.push(cell.c);
+            }
+            for mark in zerowidth {
+                output.push(*mark);
+            }
         }
         used += UnicodeWidthChar::width(cell.c).unwrap_or(1).max(1);
     }
+    // 行尾空白用 ECH 按当前背景擦除，不逐个发送空格；光标不移动也不会触发自动换行。
+    if let Some((start, columns)) = blank_run
+        && columns >= TERMINAL_TUI_MIN_ERASE_COLUMNS
+    {
+        output.truncate(start);
+        let _ = write!(output, "\x1b[{columns}X");
+    }
     output.push_str("\x1b[0m");
     if used < cols {
-        output.push_str(&" ".repeat(cols - used));
+        output.extend(std::iter::repeat_n(' ', cols - used));
     }
     output
 }
 
-/// 写入一组 terminal cell 样式对应的 SGR 序列。
+/// 写入从上一个样式切换到下一个样式所需的最少 SGR 参数。
 ///
-/// 适用场景：相邻 cell 样式变化。示例：默认色 -> GUI 已解析的红色。
-fn terminal_tui_push_style(output: &mut String, style: TerminalRemoteRunStyle) {
+/// 适用场景：相邻 cell 样式变化。示例：只换前景色 -> 单个 `38;2;r;g;b`。
+fn terminal_tui_push_style(
+    output: &mut String,
+    previous: Option<TerminalTuiStyle>,
+    style: TerminalTuiStyle,
+) {
     // terminal_cell_colors 已经生成 GUI 实际绘制的最终 RGB，其中包含 dim 和 inverse。
     // 再输出对应 SGR 会让宿主终端重复调暗、反相或切换字重，导致 TUI 与 GUI 不一致。
+    // 行首必须先 reset：宿主终端在 MoveTo 之后仍保留前一段输出的样式。
+    output.push_str("\x1b[");
+    let mut needs_separator = false;
+    let mut param = |output: &mut String, args: std::fmt::Arguments<'_>| {
+        if needs_separator {
+            output.push(';');
+        }
+        needs_separator = true;
+        let _ = output.write_fmt(args);
+    };
+    // 行首没有已知样式：先 reset，再完整写入前景、背景和装饰。
+    let reset = previous.is_none();
+    if reset {
+        param(output, format_args!("0"));
+    }
     let (fg, bg) = (style.fg, style.bg);
-    let _ = write!(
-        output,
-        "\x1b[0m\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m",
-        fg.r(),
-        fg.g(),
-        fg.b(),
-        bg.r(),
-        bg.g(),
-        bg.b()
-    );
-    if style.underline != "none" {
-        output.push_str("\x1b[4m");
+    if reset || previous.is_some_and(|previous| previous.fg != fg) {
+        param(
+            output,
+            format_args!("38;2;{};{};{}", fg.r(), fg.g(), fg.b()),
+        );
     }
-    if style.strikeout {
-        output.push_str("\x1b[9m");
+    if reset || previous.is_some_and(|previous| previous.bg != bg) {
+        param(
+            output,
+            format_args!("48;2;{};{};{}", bg.r(), bg.g(), bg.b()),
+        );
     }
+    let (underline, strikeout) = previous
+        .map(|previous| (previous.underline, previous.strikeout))
+        .unwrap_or_default();
+    if style.underline != underline {
+        param(
+            output,
+            format_args!("{}", if style.underline { 4 } else { 24 }),
+        );
+    }
+    if style.strikeout != strikeout {
+        param(
+            output,
+            format_args!("{}", if style.strikeout { 9 } else { 29 }),
+        );
+    }
+    output.push('m');
 }
 
 /// 把 cell 追加到当前行，相邻同样式内容只复用已有 run。
@@ -5710,3 +5813,7 @@ fn terminal_color(index: usize, mode: gui_theme::ThemeMode) -> Option<egui::Colo
 #[cfg(test)]
 #[path = "terminal_host_test.rs"]
 mod terminal_host_test;
+
+#[cfg(test)]
+#[path = "terminal_tui_render_test.rs"]
+mod terminal_tui_render_test;
