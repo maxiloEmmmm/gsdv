@@ -249,9 +249,19 @@ impl Canvas {
 
     /// 合成到画布：`(x, y)` 是本画布左上角在 `raster` 中的格坐标。
     pub fn composite(&self, raster: &mut Raster, x: i32, y: i32) {
+        self.composite_clip(raster, x, y, (0, 0, self.cols as i32, self.rows as i32));
+    }
+
+    /// 合成，只写入 `clip`（本画布格坐标：x0, y0, x1, y1，半开）范围内的格。
+    pub fn composite_clip(&self, raster: &mut Raster, x: i32, y: i32, clip: (i32, i32, i32, i32)) {
         let mut slots: Vec<u32> = Vec::with_capacity((self.sx * self.sy) as usize);
-        for row in 0..self.rows {
-            for col in 0..self.cols {
+        let (cx0, cy0) = (clip.0.max(0) as u32, clip.1.max(0) as u32);
+        let (cx1, cy1) = (
+            clip.2.clamp(0, self.cols as i32) as u32,
+            clip.3.clamp(0, self.rows as i32) as u32,
+        );
+        for row in cy0..cy1 {
+            for col in cx0..cx1 {
                 slots.clear();
                 let mut any = false;
                 for sy in 0..self.sy {
@@ -335,10 +345,12 @@ fn compose(
         element,
     };
     Some(match resolution {
+        // 整格：前景、背景都设成该色。彩色终端里是实心色块，纯文本 / 单色下仍能看到 `█`；
+        // 叠在上面的文字保留这个背景色。
         Resolution::Cell => Composed {
-            ch: ' ',
+            ch: '█',
             style: Style {
-                fg: None,
+                fg: Some(top_paint.color),
                 bg: Some(top_paint.color),
                 attrs: 0,
             },

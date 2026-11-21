@@ -39,8 +39,8 @@ fn d3_format_common_specs() {
 fn tick_formatter_uses_step_precision() {
     assert_eq!(tick_formatter(0.2, 1.0).format(0.4), "0.4");
     assert_eq!(tick_formatter(0.25, 1.0).format(0.5), "0.50");
-    assert_eq!(tick_formatter(50.0, 1000.0).format(1000.0), "1,000");
-    assert_eq!(tick_formatter(2e6, 1e7).format(4e6), "4M");
+    assert_eq!(tick_formatter(50.0, 1000.0).format(1000.0), "1000");
+    assert_eq!(tick_formatter(2e7, 1e8).format(4e7), "40M");
 }
 
 #[test]

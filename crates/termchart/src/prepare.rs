@@ -253,16 +253,29 @@ fn facet_rect(
                 .collect();
             let sub = Arc::new(table.take(&rows));
             let mut view = inherit(node, &child);
-            let title = [fx.map(|_| xv.to_string()), fy.map(|_| yv.to_string())]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
+            // 分面标签：第一行写列值，第一列写行值；其余留空但保留标题行，同一行的绘图区对齐。
+            let mut parts = Vec::new();
+            if j == 0 && fx.is_some() {
+                parts.push(xv.to_string());
+            }
+            if i == 0 && fy.is_some() {
+                parts.push(yv.to_string());
+            }
+            let title = parts.join(" · ");
             let o = view.obj_mut();
             o.set("data", Opt::Table(sub));
             o.set("title", Opt::from(title));
-            // 只有最左列显示 y 轴、最下行显示 x 轴。
+            // 只有最左列显示 y 轴、最下行显示 x 轴；分面里不显示轴标题（省空间）。
             let mut axis = view.get("axis").clone();
+            if !axis.is_false() {
+                for k in ["x", "y"] {
+                    let mut a = axis.get(k).clone();
+                    if !a.is_false() {
+                        a.obj_mut().set("title", Opt::Bool(false));
+                        axis.obj_mut().set(k, a);
+                    }
+                }
+            }
             if i > 0 && !axis.is_false() {
                 axis.obj_mut().set("y", Opt::Bool(false));
             }

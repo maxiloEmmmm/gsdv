@@ -326,7 +326,8 @@ fn group_thousands(body: &str) -> String {
 /// 按刻度步长选择小数位数的默认数值格式（类似 d3 的 `tickFormat`）。
 pub fn tick_formatter(step: f64, max_abs: f64) -> NumberFormat {
     let step = step.abs();
-    if max_abs >= 1e6 && step >= 1.0 {
+    // 与 G2 一致不加千分位（G2：`String(prettyNumber(d))`）；只有超过 7 位的大数用 SI 前缀省地方。
+    if max_abs >= 1e7 && step >= 1.0 {
         // 大数用 SI 前缀，有效数字按步长决定。
         let digits =
             (max_abs.log10().floor() - step.log10().floor() + 1.0).clamp(1.0, 6.0) as usize;
@@ -337,7 +338,7 @@ pub fn tick_formatter(step: f64, max_abs: f64) -> NumberFormat {
     } else {
         0
     };
-    NumberFormat::parse(&format!(",.{}f", decimals.min(10))).expect("内置格式合法")
+    NumberFormat::parse(&format!(".{}f", decimals.min(10))).expect("内置格式合法")
 }
 
 fn is_power_of_ten_multiple(step: f64) -> bool {

@@ -43,10 +43,11 @@ impl Mark for Cell {
     }
 
     fn resolution(&self, kind: CoordKind, _shape: &str) -> Resolution {
+        // 热力格按整格填背景色：每格一个颜色，不会出现半块条纹，上面叠标签也清楚。
         if kind.polar {
             Resolution::Quadrant
         } else {
-            Resolution::HalfBlock
+            Resolution::Cell
         }
     }
 

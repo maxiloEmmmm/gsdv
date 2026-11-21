@@ -294,7 +294,30 @@ fn draw_marks(
                 };
                 mark.draw(el, &mut ctx);
             }
-            canvas.composite(raster, 0, 0);
+            // 子像素图形裁剪到绘图区（极坐标用整个视图），避免压住坐标轴标签；
+            // `clip: false` 关闭。字形与文字不裁剪（标注常放在绘图区外）。
+            let clip_off = plan
+                .marks
+                .get(vi)
+                .and_then(|m| m.get(mi))
+                .is_some_and(|(_, o, _)| o.get("clip").is_false());
+            let clip = if view.kind.polar || clip_off {
+                (
+                    view.rect.0,
+                    view.rect.1,
+                    view.rect.0 + view.rect.2,
+                    view.rect.1 + view.rect.3,
+                )
+            } else {
+                let (px, py, pw, ph) = view.plot;
+                (
+                    px.floor() as i32,
+                    py.floor() as i32,
+                    (px + pw).ceil() as i32,
+                    (py + ph).ceil() as i32,
+                )
+            };
+            canvas.composite_clip(raster, 0, 0, clip);
             for &(x, y, ch, style, id) in glyphs.iter() {
                 raster.put(x, y, ch, style);
                 raster.set_hit(x, y, id);
