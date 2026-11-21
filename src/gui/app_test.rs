@@ -6,8 +6,32 @@ use crate::gui::data::{OutlineRootKind, SubagentViewData};
 use crate::gui::hook;
 use crate::reviewer::app::GuiReviewerRow;
 
+/// Builds the default single main-agent row that loaded workspaces start with.
+fn test_agent_rows() -> Vec<crate::gui::data::AgentRowViewData> {
+    use crate::gui::data::{AgentColumnSlot, AgentColumnViewData, AgentRowViewData};
+    vec![AgentRowViewData {
+        columns: vec![AgentColumnViewData {
+            id: "main".to_string(),
+            tabs: vec![AgentColumnSlot::Main],
+            active_slot: AgentColumnSlot::Main,
+            width_weight: 1.0,
+            collapsed: false,
+        }],
+        height_weight: 1.0,
+        collapsed: false,
+    }]
+}
+
 fn test_workspace() -> WorkspaceViewData {
     WorkspaceViewData {
+        outline_panel_collapsed: false,
+        focused: false,
+        helix_work_dir: None,
+        agent_rows: test_agent_rows(),
+        agent_focus: Some(crate::gui::data::AgentFocusViewData {
+            row_index: 0,
+            column_index: 0,
+        }),
         name: "demo".to_string(),
         path: PathBuf::from("/tmp/demo"),
         agent_kind: AgentKind::Codex,
@@ -646,6 +670,9 @@ fn preview_scroll_capture_offset_parses_and_clamps() {
 fn pomodoro_warning_cat_uses_rest_bounce_motion() {
     let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -690,6 +717,9 @@ fn pomodoro_peek_orbit_text_positions_spin_around_cat() {
 #[test]
 fn pomodoro_work_timeout_starts_rest_directly() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -706,6 +736,9 @@ fn pomodoro_work_timeout_starts_rest_directly() {
 #[test]
 fn pomodoro_quiet_wait_starts_rest_after_ten_silent_seconds() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -723,6 +756,9 @@ fn pomodoro_quiet_wait_starts_rest_after_ten_silent_seconds() {
 #[test]
 fn pomodoro_resting_input_returns_to_quiet_wait() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -761,6 +797,9 @@ fn extra_tools_shortcut_only_opens_from_agent_workspace() {
     workspace.center_mode = CenterMode::Agent;
     workspace.route = Route::Workspace;
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -811,6 +850,9 @@ fn extra_tools_shortcut_only_opens_from_agent_workspace() {
 #[test]
 fn extra_tools_drawer_keeps_terminal_and_agent_shortcuts() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -893,6 +935,9 @@ fn extra_tool_metadata_parses_switch_type() {
 fn pomodoro_quiet_wait_keeps_cat_moving() {
     let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1068,7 +1113,7 @@ fn ui_command_reader_keeps_event_consumption_separate_from_routing() {
     let input = key_input(egui::Key::T, modifiers);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false, false, false, false),
         Some(UiCommand::ToggleWorkspaceTerminal)
     );
 }
@@ -1080,7 +1125,7 @@ fn ui_command_reader_accepts_editor_preview_toggle_shortcut() {
     let input = key_input(egui::Key::E, modifiers);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false, false, false, false),
         Some(UiCommand::ToggleMarkdownEditorPreview)
     );
 }
@@ -1100,7 +1145,7 @@ fn editor_preview_toggle_shortcut_uses_event_modifiers_before_text_routing() {
     input.events.push(egui::Event::Text("e".to_string()));
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false, false, false, false),
         Some(UiCommand::ToggleMarkdownEditorPreview)
     );
 }
@@ -1110,11 +1155,11 @@ fn ui_command_reader_does_not_consume_escape_without_closeable_layer() {
     let input = key_input(egui::Key::Escape, egui::Modifiers::NONE);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false, false, false, false),
         None
     );
     assert_eq!(
-        read_ui_command(&input, false, true, false, false, false),
+        read_ui_command(&input, false, true, false, false, false, false),
         Some(UiCommand::CloseTopLayer)
     );
 }
@@ -1126,21 +1171,21 @@ fn helix_shortcut_uses_key_chord_not_text_cut_event() {
     let input = key_input(egui::Key::X, modifiers);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, true),
+        read_ui_command(&input, false, false, false, false, true, false),
         Some(UiCommand::ToggleReviewerHelix)
     );
 
     let mut cut_input = egui::InputState::default();
     cut_input.events.push(egui::Event::Cut);
     assert_eq!(
-        read_ui_command(&cut_input, false, false, false, false, true),
+        read_ui_command(&cut_input, false, false, false, false, true, false),
         None
     );
 
     let mut cut_key_input = key_input(egui::Key::X, modifiers);
     cut_key_input.events.insert(0, egui::Event::Cut);
     assert_eq!(
-        read_ui_command(&cut_key_input, false, false, false, false, true),
+        read_ui_command(&cut_key_input, false, false, false, false, true, false),
         Some(UiCommand::ToggleReviewerHelix)
     );
 
@@ -1148,7 +1193,7 @@ fn helix_shortcut_uses_key_chord_not_text_cut_event() {
     cut_only_input.modifiers = modifiers;
     cut_only_input.events.push(egui::Event::Cut);
     assert_eq!(
-        read_ui_command(&cut_only_input, false, false, false, false, true),
+        read_ui_command(&cut_only_input, false, false, false, false, true, false),
         Some(UiCommand::ToggleReviewerHelix)
     );
 
@@ -1156,7 +1201,7 @@ fn helix_shortcut_uses_key_chord_not_text_cut_event() {
     mac_cmd_modifiers.mac_cmd = true;
     let mac_cmd_input = key_input(egui::Key::X, mac_cmd_modifiers);
     assert_eq!(
-        read_ui_command(&mac_cmd_input, false, false, false, false, true),
+        read_ui_command(&mac_cmd_input, false, false, false, false, true, false),
         Some(UiCommand::ToggleReviewerHelix)
     );
 }
@@ -1197,6 +1242,9 @@ fn text_edit_pre_global_does_not_consume_alt_x_helix_shortcut() {
 #[test]
 fn base_route_consumes_route_switching_shortcuts_before_agent_tab() {
     let app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1227,23 +1275,33 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
     let mut workspace = test_workspace();
     workspace.center_mode = CenterMode::Agent;
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
     let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
     app.workflow_states[0].tree = Some(WorkflowTree {
+        id: "wfroot".to_string(),
+        repo_path: PathBuf::new(),
         spec_path: PathBuf::from("gsdv-spec"),
         root_path: PathBuf::from("gsdv-spec/root.md"),
+        content: String::new(),
         projects: vec![WorkflowProjectNode {
+            id: "proj1".to_string(),
+            content: String::new(),
             key: "project1".to_string(),
             label: "project1".to_string(),
             root_path: PathBuf::from("gsdv-spec/ps/project1/root.md"),
             tasks: vec![WorkflowTaskNode {
+                id: "task1".to_string(),
                 label: "a".to_string(),
                 path: task_path.clone(),
                 desc: "Task intro\n".to_string(),
                 steps: vec![WorkflowStepNode {
+                    id: "step1".to_string(),
                     path: vec![0],
                     title: "step one".to_string(),
                     checked: false,
@@ -1253,6 +1311,8 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
                 }],
             }],
         }],
+        agents: Vec::new(),
+        sub_workflows: Vec::new(),
     });
     app.workflow_states[0].last_task_surface_target = Some(WorkflowSelectionTarget::Step {
         task_path: task_path.clone(),
@@ -1294,6 +1354,9 @@ fn outline_workflow_command_z_does_not_override_editor_undo() {
     let mut workspace = test_workspace();
     workspace.center_mode = CenterMode::Editor;
     let app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1321,6 +1384,9 @@ fn outline_workflow_command_z_does_not_override_editor_undo() {
 #[test]
 fn base_route_switches_active_workspace_from_physical_num1() {
     let app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1407,6 +1473,9 @@ fn f1_recent_markdown_shortcut_requires_visible_outline() {
     let mut workspace = test_workspace();
     workspace.route = Route::Workspace;
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1462,7 +1531,7 @@ fn command_or_alt_d_opens_recent_agent_helix_targets() {
     for modifiers in [egui::Modifiers::COMMAND, egui::Modifiers::ALT] {
         let input = key_input(egui::Key::D, modifiers);
         assert_eq!(
-            read_base_route_command_for_input(&input, false),
+            read_base_route_command_for_input(&input, false, false),
             Some(UiCommand::ToggleRecentAgentHelixTargets)
         );
     }
@@ -1472,6 +1541,9 @@ fn command_or_alt_d_opens_recent_agent_helix_targets() {
 #[test]
 fn command_d_toggles_recent_agent_helix_targets_dialog_closed() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1594,6 +1666,9 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
     workspace.path = app_test_root("agent_status_socket_main");
     workspace.agent_id = "agent-main".to_string();
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1601,13 +1676,9 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
 
     app.apply_agent_status_hook_data(AgentStatusHookData {
         agent_id: "agent-main".to_string(),
-        agent: "codex".to_string(),
         workspace: app.workspaces[0].path.display().to_string(),
         status: "busy".to_string(),
         session_id: "session-main".to_string(),
-        turn_id: String::new(),
-        transcript_path: String::new(),
-        hook_event_name: "UserPromptSubmit".to_string(),
     });
 
     assert_eq!(app.workspaces[0].activity, WorkspaceActivity::Busy);
@@ -1623,6 +1694,10 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
     let mut workspace = test_workspace();
     workspace.path = app_test_root("agent_status_socket_subagent");
     workspace.subagents.push(SubagentViewData {
+        helix_work_dir: None,
+        workflow_target: None,
+        workflow_sidecar_path: None,
+        bootstrap_pending: false,
         id: "subagent-one".to_string(),
         name: "one".to_string(),
         agent_kind: AgentKind::Codex,
@@ -1636,6 +1711,9 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
         activity: WorkspaceActivity::Unknown,
     });
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1643,13 +1721,9 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
 
     app.apply_agent_status_hook_data(AgentStatusHookData {
         agent_id: "agent-sub".to_string(),
-        agent: "codex".to_string(),
         workspace: app.workspaces[0].path.display().to_string(),
         status: "idle".to_string(),
         session_id: "session-sub".to_string(),
-        turn_id: String::new(),
-        transcript_path: String::new(),
-        hook_event_name: "Stop".to_string(),
     });
 
     let subagent = &app.workspaces[0].subagents[0];
@@ -1661,6 +1735,9 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
 #[test]
 fn reviewer_refresh_uncommitted_queue_coalesces_duplicates() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1712,6 +1789,9 @@ fn close_active_workspace_selects_left_neighbor() {
     right.name = "right".to_string();
     right.path = PathBuf::from("/tmp/right");
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 1,
         workspaces: vec![left, middle, right],
         rail_collapsed: false,
@@ -1741,6 +1821,9 @@ fn close_left_workspace_shifts_active_index() {
     right.name = "right".to_string();
     right.path = PathBuf::from("/tmp/right");
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 1,
         workspaces: vec![left, right],
         rail_collapsed: false,
@@ -1849,6 +1932,9 @@ fn fs_watch_reload_clean_selected_markdown_document() {
     workspace.path = root.clone();
     workspace.selected_file = Some(PathBuf::from("note.md"));
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1876,6 +1962,9 @@ fn fs_watch_reload_clean_selected_markdown_document() {
 #[test]
 fn workspace_terminal_shortcut_closes_notifications_before_opening_drawer() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1894,6 +1983,9 @@ fn editor_preview_toggle_only_changes_markdown_modes() {
     let mut workspace = test_workspace();
     workspace.center_mode = CenterMode::Editor;
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1925,6 +2017,9 @@ fn agent_markdown_shortcut_routes_to_agent_from_overlays_and_reviewer() {
     workspace.center_mode = CenterMode::Editor;
     workspace.previous_center_mode = CenterMode::Preview;
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -1946,6 +2041,9 @@ fn agent_markdown_shortcut_routes_to_agent_from_overlays_and_reviewer() {
 #[test]
 fn closing_notifications_restores_context_from_when_it_opened() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -1972,6 +2070,9 @@ fn closing_notifications_restores_reviewer_when_opened_from_reviewer() {
     workspace.center_mode = CenterMode::Editor;
     workspace.previous_center_mode = CenterMode::Preview;
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -2088,6 +2189,14 @@ fn help_shortcut_event_uses_current_modifiers_when_event_modifiers_lag() {
 #[test]
 fn reviewer_route_hides_outline_panel() {
     let mut workspace = WorkspaceViewData {
+        outline_panel_collapsed: false,
+        focused: false,
+        helix_work_dir: None,
+        agent_rows: test_agent_rows(),
+        agent_focus: Some(crate::gui::data::AgentFocusViewData {
+            row_index: 0,
+            column_index: 0,
+        }),
         name: "demo".to_string(),
         path: PathBuf::from("/tmp/demo"),
         agent_kind: AgentKind::Codex,
@@ -2124,6 +2233,14 @@ fn reviewer_route_hides_outline_panel() {
 #[test]
 fn workspace_terminal_drawer_can_open_over_reviewer_route() {
     let workspace = WorkspaceViewData {
+        outline_panel_collapsed: false,
+        focused: false,
+        helix_work_dir: None,
+        agent_rows: test_agent_rows(),
+        agent_focus: Some(crate::gui::data::AgentFocusViewData {
+            row_index: 0,
+            column_index: 0,
+        }),
         name: "demo".to_string(),
         path: PathBuf::from("/tmp/demo"),
         agent_kind: AgentKind::Codex,
@@ -2149,6 +2266,9 @@ fn workspace_terminal_drawer_can_open_over_reviewer_route() {
         memo: String::new(),
     };
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -2168,6 +2288,9 @@ fn workspace_helix_workdir_uses_active_main_agent_work_dir() {
     workspace.path = root;
     workspace.agent_work_dir = Some(agent_dir.clone());
     let app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -2188,6 +2311,10 @@ fn workspace_helix_workdir_uses_active_subagent_work_dir() {
     workspace.path = root;
     workspace.agent_work_dir = Some(main_dir);
     workspace.subagents.push(SubagentViewData {
+        helix_work_dir: None,
+        workflow_target: None,
+        workflow_sidecar_path: None,
+        bootstrap_pending: false,
         id: "subagent-one".to_string(),
         name: "one".to_string(),
         agent_kind: AgentKind::Codex,
@@ -2200,7 +2327,18 @@ fn workspace_helix_workdir_uses_active_subagent_work_dir() {
         session_id: None,
         activity: WorkspaceActivity::Unknown,
     });
+    // The focused Agent column decides the active slot, so select the subagent there.
+    let column = &mut workspace.agent_rows[0].columns[0];
+    column
+        .tabs
+        .push(crate::gui::data::AgentColumnSlot::Subagent(
+            "subagent-one".to_string(),
+        ));
+    column.active_slot = crate::gui::data::AgentColumnSlot::Subagent("subagent-one".to_string());
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -2279,6 +2417,9 @@ fn exact_helix_reuse_requires_file_and_line_to_match() {
 #[test]
 fn recent_agent_helix_targets_move_existing_entry_to_front() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2309,6 +2450,9 @@ fn recent_agent_helix_targets_move_existing_entry_to_front() {
 #[test]
 fn recent_agent_helix_targets_keep_latest_ten() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2377,6 +2521,9 @@ fn recent_helix_target_label_shortens_file_when_workdir_is_workspace() {
 #[test]
 fn center_surface_input_is_blocked_by_top_keyboard_routes() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2429,6 +2576,9 @@ fn default_terminal_input_routes_to_workspace_terminal_when_drawer_is_open() {
 #[test]
 fn workspace_terminal_drawer_forwards_non_terminal_shortcuts() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2473,6 +2623,9 @@ fn workspace_terminal_drawer_forwards_non_terminal_shortcuts() {
 #[test]
 fn workspace_terminal_drawer_keeps_recent_helix_modal_shortcut() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2500,6 +2653,9 @@ fn workspace_terminal_drawer_keeps_recent_helix_modal_shortcut() {
 #[test]
 fn helix_drawer_leaves_alt_d_to_helix() {
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2527,6 +2683,9 @@ fn helix_drawer_leaves_alt_d_to_helix() {
 #[test]
 fn input_runtime_forwards_escape_as_csi_u_when_terminal_uses_kitty() {
     let app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2559,6 +2718,9 @@ fn input_runtime_forwards_escape_as_csi_u_when_terminal_uses_kitty() {
 #[test]
 fn input_runtime_skips_terminal_bytes_when_surface_owns_input() {
     let app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
@@ -2589,11 +2751,13 @@ fn input_runtime_skips_terminal_bytes_when_surface_owns_input() {
 #[test]
 fn network_settings_change_tip_tracks_dialog_open_baseline() {
     let baseline = NetworkSettings {
+        proxy_enabled: true,
         proxy: "http://proxy-a.local:8080".to_string(),
         no_proxy: "example.com".to_string(),
         mirror_proxy_protocol: false,
     };
     let changed = NetworkSettings {
+        proxy_enabled: true,
         proxy: "http://proxy-b.local:8080".to_string(),
         no_proxy: "example.com".to_string(),
         mirror_proxy_protocol: false,
@@ -2609,6 +2773,7 @@ fn network_settings_change_tip_tracks_dialog_open_baseline() {
 #[test]
 fn codex_auth_client_accepts_http_network_proxy() {
     let settings = NetworkSettings {
+        proxy_enabled: true,
         proxy: "http://127.0.0.1:8080".to_string(),
         no_proxy: "localhost".to_string(),
         mirror_proxy_protocol: false,
@@ -2621,6 +2786,7 @@ fn codex_auth_client_accepts_http_network_proxy() {
 #[test]
 fn codex_auth_client_accepts_socks_network_proxy() {
     let settings = NetworkSettings {
+        proxy_enabled: true,
         proxy: "socks5://127.0.0.1:1080".to_string(),
         no_proxy: "localhost".to_string(),
         mirror_proxy_protocol: false,
@@ -2632,6 +2798,14 @@ fn codex_auth_client_accepts_socks_network_proxy() {
 #[test]
 fn reviewer_helix_drawer_is_workspace_scoped_outside_reviewer_route() {
     let workspace = WorkspaceViewData {
+        outline_panel_collapsed: false,
+        focused: false,
+        helix_work_dir: None,
+        agent_rows: test_agent_rows(),
+        agent_focus: Some(crate::gui::data::AgentFocusViewData {
+            row_index: 0,
+            column_index: 0,
+        }),
         name: "demo".to_string(),
         path: PathBuf::from("/tmp/demo"),
         agent_kind: AgentKind::Codex,
@@ -2657,6 +2831,9 @@ fn reviewer_helix_drawer_is_workspace_scoped_outside_reviewer_route() {
         memo: String::new(),
     };
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -2669,6 +2846,14 @@ fn reviewer_helix_drawer_is_workspace_scoped_outside_reviewer_route() {
 #[test]
 fn reviewer_helix_toggle_closes_outside_reviewer_route() {
     let workspace = WorkspaceViewData {
+        outline_panel_collapsed: false,
+        focused: false,
+        helix_work_dir: None,
+        agent_rows: test_agent_rows(),
+        agent_focus: Some(crate::gui::data::AgentFocusViewData {
+            row_index: 0,
+            column_index: 0,
+        }),
         name: "demo".to_string(),
         path: PathBuf::from("/tmp/demo"),
         agent_kind: AgentKind::Codex,
@@ -2694,6 +2879,9 @@ fn reviewer_helix_toggle_closes_outside_reviewer_route() {
         memo: String::new(),
     };
     let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
@@ -2793,6 +2981,7 @@ fn reviewer_script_process_receives_network_env() {
         .unwrap();
     let (tx, rx) = mpsc::channel();
     let network_settings = NetworkSettings {
+        proxy_enabled: true,
         proxy: "http://127.0.0.1:7890".to_string(),
         no_proxy: "example.com".to_string(),
         mirror_proxy_protocol: false,

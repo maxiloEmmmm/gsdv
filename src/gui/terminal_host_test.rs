@@ -74,7 +74,9 @@ fn kitty_command_open_bracket_is_forwarded_as_super_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[91;9u"
     );
 }
@@ -96,7 +98,9 @@ fn kitty_command_close_bracket_is_forwarded_as_super_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[93;9u"
     );
 }
@@ -124,6 +128,7 @@ fn kitty_command_d_is_forwarded_as_super_csi_u() {
             true,
             true,
             Some(TerminalInputShortcutScope::HelixDrawerSurface),
+            false,
         ),
         b"\x1b[100;9u"
     );
@@ -152,6 +157,7 @@ fn kitty_command_printable_key_is_forwarded_as_super_csi_u() {
             true,
             true,
             Some(TerminalInputShortcutScope::HelixDrawerSurface),
+            false,
         ),
         b"\x1b[119;9u"
     );
@@ -174,8 +180,10 @@ fn command_open_bracket_without_kitty_protocol_is_suppressed() {
     }];
 
     assert!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, false, None)
-            .is_empty()
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, false, None, false
+        )
+        .is_empty()
     );
 }
 
@@ -192,7 +200,9 @@ fn kitty_plain_enter_is_forwarded_as_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[13u"
     );
 }
@@ -210,7 +220,9 @@ fn kitty_plain_escape_is_forwarded_as_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[27u"
     );
 }
@@ -478,7 +490,9 @@ fn kitty_alt_open_bracket_is_forwarded_as_alt_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[91;3u"
     );
 }
@@ -499,7 +513,9 @@ fn kitty_alt_letter_is_forwarded_as_alt_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[119;3u"
     );
 }
@@ -520,7 +536,9 @@ fn kitty_alt_close_bracket_is_forwarded_as_alt_csi_u() {
     }];
 
     assert_eq!(
-        agent_input_bytes_from_events_with_kitty_protocol(&events, modifiers, true, true, None),
+        agent_input_bytes_from_events_with_kitty_protocol(
+            &events, modifiers, true, true, None, false
+        ),
         b"\x1b[93;3u"
     );
 }
@@ -571,6 +589,7 @@ fn workspace_terminal_drawer_forwards_alt_x_to_terminal() {
             true,
             false,
             Some(TerminalInputShortcutScope::WorkspaceDrawerSurface),
+            false,
         ),
         b"\x1bx"
     );
@@ -599,6 +618,7 @@ fn helix_drawer_forwards_command_t_to_terminal() {
             true,
             true,
             Some(TerminalInputShortcutScope::HelixDrawerSurface),
+            false,
         ),
         b"\x1b[116;9u"
     );
@@ -688,10 +708,14 @@ fn terminal_output_click_for_directory_reveals_path() {
     std::fs::create_dir_all(&root).unwrap();
 
     let click =
-        terminal_output_click_for_resolved_path(root.clone(), 1, None).map(|click| match click {
-            TerminalOutputClick::PathCandidate(click) => classify_terminal_output_path_click(click),
-            click => click,
-        });
+        terminal_output_click_for_resolved_path(root.clone(), 1, None).and_then(
+            |click| match click {
+                TerminalOutputClick::PathCandidate(click) => {
+                    classify_terminal_output_path_click(click)
+                }
+                click => Some(click),
+            },
+        );
 
     assert_eq!(click, Some(TerminalOutputClick::RevealPath(root.clone())));
     let _ = std::fs::remove_dir_all(root);
@@ -712,10 +736,14 @@ fn terminal_output_click_for_image_reveals_path() {
     std::fs::write(&image, b"not-a-real-png").unwrap();
 
     let click =
-        terminal_output_click_for_resolved_path(image.clone(), 1, None).map(|click| match click {
-            TerminalOutputClick::PathCandidate(click) => classify_terminal_output_path_click(click),
-            click => click,
-        });
+        terminal_output_click_for_resolved_path(image.clone(), 1, None).and_then(
+            |click| match click {
+                TerminalOutputClick::PathCandidate(click) => {
+                    classify_terminal_output_path_click(click)
+                }
+                click => Some(click),
+            },
+        );
 
     assert_eq!(click, Some(TerminalOutputClick::RevealPath(image)));
     let _ = std::fs::remove_dir_all(root);

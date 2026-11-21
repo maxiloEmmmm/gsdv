@@ -39,7 +39,7 @@ fn workflow_task_parses_heading_steps() {
 #[test]
 fn workflow_save_updates_task_desc() {
     let root = workflow_fixture("workflow-save-task-desc");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     save_workflow_step_editor(
         &root,
@@ -53,7 +53,7 @@ fn workflow_save_updates_task_desc() {
     .unwrap();
 
     let content = fs::read_to_string(root.join(task_path)).unwrap();
-    assert!(content.starts_with("Updated task intro\n\n## [x] 完成中文 step\n"));
+    assert!(content.starts_with("Updated task intro\n\n## [x]aaaaaa 完成中文 step\n"));
     assert!(content.contains("doc desc\nstep desc\n"));
 
     let _ = fs::remove_dir_all(root);
@@ -63,7 +63,7 @@ fn workflow_save_updates_task_desc() {
 #[test]
 fn workflow_save_updates_step_desc() {
     let root = workflow_fixture("workflow-save");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     save_workflow_step_editor(
         &root,
@@ -77,8 +77,8 @@ fn workflow_save_updates_step_desc() {
     .unwrap();
 
     let content = fs::read_to_string(root.join(task_path)).unwrap();
-    assert!(content.contains("## [x] 完成中文 step\nnext desc\nmore\n"));
-    assert!(content.contains("## [ ] next step with spaces\npending desc\n"));
+    assert!(content.contains("## [x]aaaaaa 完成中文 step\nnext desc\nmore\n"));
+    assert!(content.contains("## [ ]bbbbbb next step with spaces\npending desc\n"));
 
     let _ = fs::remove_dir_all(root);
 }
@@ -87,7 +87,7 @@ fn workflow_save_updates_step_desc() {
 #[test]
 fn workflow_save_rejects_step_heading_inside_task_desc() {
     let root = workflow_fixture("workflow-save-heading-task-desc");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     let error = save_workflow_step_editor(
         &root,
@@ -100,7 +100,7 @@ fn workflow_save_rejects_step_heading_inside_task_desc() {
     )
     .unwrap_err();
 
-    assert!(error.contains("## [ ]"));
+    assert!(error.contains("level-2 checkbox headings"));
 
     let _ = fs::remove_dir_all(root);
 }
@@ -109,7 +109,7 @@ fn workflow_save_rejects_step_heading_inside_task_desc() {
 #[test]
 fn workflow_save_rejects_step_heading_inside_desc() {
     let root = workflow_fixture("workflow-save-heading-desc");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     let error = save_workflow_step_editor(
         &root,
@@ -122,7 +122,7 @@ fn workflow_save_rejects_step_heading_inside_desc() {
     )
     .unwrap_err();
 
-    assert!(error.contains("## [ ]"));
+    assert!(error.contains("level-2 checkbox headings"));
 
     let _ = fs::remove_dir_all(root);
 }
@@ -135,14 +135,24 @@ fn workflow_add_task_creates_empty_file() {
     apply_workflow_mutation(
         &root,
         WorkflowMutationRequest::AddTask {
-            project_key: "project1".to_string(),
+            spec_path: PathBuf::from("gsdv-spec"),
+            project_key: "pr01.project1".to_string(),
             task_key: "new.task".to_string(),
         },
     )
     .unwrap();
 
-    let content = fs::read_to_string(root.join("gsdv-spec/ps/project1/task-new.task.md")).unwrap();
-    assert_eq!(content, "");
+    let created = fs::read_dir(root.join("gsdv-spec/ps/pr01.project1"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".task-new.task.md"))
+        })
+        .expect("created task file");
+    assert_eq!(fs::read_to_string(created).unwrap(), "");
 
     let _ = fs::remove_dir_all(root);
 }
@@ -151,7 +161,7 @@ fn workflow_add_task_creates_empty_file() {
 #[test]
 fn workflow_add_step_appends_heading() {
     let root = workflow_fixture("workflow-add-step");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     apply_workflow_mutation(
         &root,
@@ -164,7 +174,9 @@ fn workflow_add_step_appends_heading() {
     .unwrap();
 
     let content = fs::read_to_string(root.join(task_path)).unwrap();
-    assert!(content.ends_with("## [ ] 新增 step title\nnew desc\n"));
+    let heading = content.lines().rev().nth(1).expect("appended step heading");
+    assert!(heading.starts_with("## [ ]") && heading.ends_with(" 新增 step title"));
+    assert!(content.ends_with("\nnew desc\n"));
 
     let _ = fs::remove_dir_all(root);
 }
@@ -177,7 +189,7 @@ fn workflow_add_step_rejects_duplicate_title() {
     let error = apply_workflow_mutation(
         &root,
         WorkflowMutationRequest::AddStep {
-            task_path: PathBuf::from("gsdv-spec/ps/project1/task-a.md"),
+            task_path: PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md"),
             key: "完成中文 step".to_string(),
             desc: String::new(),
         },
@@ -193,7 +205,7 @@ fn workflow_add_step_rejects_duplicate_title() {
 #[test]
 fn workflow_rename_step_allows_spaces_and_chinese() {
     let root = workflow_fixture("workflow-rename-step");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     apply_workflow_mutation(
         &root,
@@ -206,8 +218,8 @@ fn workflow_rename_step_allows_spaces_and_chinese() {
     .unwrap();
 
     let content = fs::read_to_string(root.join(task_path)).unwrap();
-    assert!(content.contains("## [ ] 新的 step 名称\npending desc\n"));
-    assert!(!content.contains("## [ ] next step with spaces"));
+    assert!(content.contains("## [ ]bbbbbb 新的 step 名称\npending desc\n"));
+    assert!(!content.contains("## [ ]bbbbbb next step with spaces"));
 
     let _ = fs::remove_dir_all(root);
 }
@@ -216,7 +228,7 @@ fn workflow_rename_step_allows_spaces_and_chinese() {
 #[test]
 fn workflow_delete_step_removes_heading_block() {
     let root = workflow_fixture("workflow-delete-step");
-    let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
+    let task_path = PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md");
 
     apply_workflow_mutation(
         &root,
@@ -230,7 +242,7 @@ fn workflow_delete_step_removes_heading_block() {
     let content = fs::read_to_string(root.join(task_path)).unwrap();
     assert!(!content.contains("完成中文 step"));
     assert!(!content.contains("doc desc"));
-    assert!(content.contains("## [ ] next step with spaces\npending desc\n"));
+    assert!(content.contains("## [ ]bbbbbb next step with spaces\npending desc\n"));
 
     let _ = fs::remove_dir_all(root);
 }
@@ -243,7 +255,7 @@ fn workflow_rename_task_rejects_whitespace_key() {
     let error = apply_workflow_mutation(
         &root,
         WorkflowMutationRequest::RenameTask {
-            task_path: PathBuf::from("gsdv-spec/ps/project1/task-a.md"),
+            task_path: PathBuf::from("gsdv-spec/ps/pr01.project1/ta01.task-a.md"),
             new_key: "bad key".to_string(),
         },
     )
@@ -257,13 +269,13 @@ fn workflow_rename_task_rejects_whitespace_key() {
 /// 创建带有 gsdv-spec 的临时 workspace。
 fn workflow_fixture(name: &str) -> PathBuf {
     let root = unique_temp_dir(name);
-    let project = root.join("gsdv-spec/ps/project1");
+    let project = root.join("gsdv-spec/ps/pr01.project1");
     fs::create_dir_all(&project).unwrap();
-    fs::write(root.join("gsdv-spec/root.md"), "# root\n").unwrap();
+    fs::write(root.join("gsdv-spec/rt01.root.md"), "# root\n").unwrap();
     fs::write(project.join("root.md"), "# project1\n").unwrap();
     fs::write(
-        project.join("task-a.md"),
-        "Task intro\n\n## [x] 完成中文 step\ndoc desc\nstep desc\n\n## [ ] next step with spaces\npending desc\n",
+        project.join("ta01.task-a.md"),
+        "Task intro\n\n## [x]aaaaaa 完成中文 step\ndoc desc\nstep desc\n\n## [ ]bbbbbb next step with spaces\npending desc\n",
     )
     .unwrap();
     root
