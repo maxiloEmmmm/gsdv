@@ -2072,16 +2072,16 @@ impl GsdvGuiApp {
         if left_index + 1 >= row.columns.len() || content_width <= 1.0 {
             return;
         }
-        let delta_weight = delta_x / content_width;
         let min_weight = (80.0 / content_width).min(0.2);
-        let left = row.columns[left_index].width_weight;
-        let right = row.columns[left_index + 1].width_weight;
-        let applied = delta_weight.clamp(min_weight - left, right - min_weight);
-        if applied.abs() <= f32::EPSILON {
+        let (left, right) = row.columns.split_at_mut(left_index + 1);
+        if !termframe::widgets::grid::transfer_weight(
+            &mut left[left_index].width_weight,
+            &mut right[0].width_weight,
+            delta_x / content_width,
+            min_weight,
+        ) {
             return;
         }
-        row.columns[left_index].width_weight += applied;
-        row.columns[left_index + 1].width_weight -= applied;
         data::normalize_agent_column_widths(&mut row.columns);
         self.persist_workspaces();
         self.request_app_repaint();
@@ -2095,16 +2095,16 @@ impl GsdvGuiApp {
         if top_index + 1 >= workspace.agent_rows.len() || content_height <= 1.0 {
             return;
         }
-        let delta_weight = delta_y / content_height;
         let min_weight = (90.0 / content_height).min(0.2);
-        let top = workspace.agent_rows[top_index].height_weight;
-        let bottom = workspace.agent_rows[top_index + 1].height_weight;
-        let applied = delta_weight.clamp(min_weight - top, bottom - min_weight);
-        if applied.abs() <= f32::EPSILON {
+        let (top, bottom) = workspace.agent_rows.split_at_mut(top_index + 1);
+        if !termframe::widgets::grid::transfer_weight(
+            &mut top[top_index].height_weight,
+            &mut bottom[0].height_weight,
+            delta_y / content_height,
+            min_weight,
+        ) {
             return;
         }
-        workspace.agent_rows[top_index].height_weight += applied;
-        workspace.agent_rows[top_index + 1].height_weight -= applied;
         data::normalize_agent_row_heights(&mut workspace.agent_rows);
         self.persist_workspaces();
         self.request_app_repaint();

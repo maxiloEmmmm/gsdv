@@ -1405,11 +1405,7 @@ impl GsdvGuiApp {
             .get_mut(index)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
-            for (index, column) in row.columns.iter_mut().enumerate() {
-                if index != column_index {
-                    column.collapsed = true;
-                }
-            }
+            termframe::widgets::grid::collapse_other_columns(&mut row.columns, column_index);
         }
         self.normalize_agent_focus(index);
         self.persist_workspaces();
@@ -1425,10 +1421,7 @@ impl GsdvGuiApp {
             .get_mut(index)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
-            for column in &mut row.columns {
-                column.width_weight = 1.0;
-            }
-            data::normalize_agent_column_widths(&mut row.columns);
+            termframe::widgets::grid::equalize_columns(&mut row.columns);
         }
         self.persist_workspaces();
         self.request_app_repaint();
@@ -1456,11 +1449,7 @@ impl GsdvGuiApp {
     /// Folds every Agent row except the selected one.
     pub(super) fn collapse_other_agent_rows(&mut self, index: usize, row_index: usize) {
         if let Some(workspace) = self.workspaces.get_mut(index) {
-            for (index, row) in workspace.agent_rows.iter_mut().enumerate() {
-                if index != row_index {
-                    row.collapsed = true;
-                }
-            }
+            termframe::widgets::grid::collapse_other_rows(&mut workspace.agent_rows, row_index);
         }
         self.normalize_agent_focus(index);
         self.persist_workspaces();
@@ -1472,10 +1461,7 @@ impl GsdvGuiApp {
     /// 适用场景：用户从 Agent 右键菜单恢复多 row 高度。例：2 行 -> 1:1。
     pub(super) fn equalize_agent_rows(&mut self, index: usize) {
         if let Some(workspace) = self.workspaces.get_mut(index) {
-            for row in &mut workspace.agent_rows {
-                row.height_weight = 1.0;
-            }
-            data::normalize_agent_row_heights(&mut workspace.agent_rows);
+            termframe::widgets::grid::equalize_rows(&mut workspace.agent_rows);
         }
         self.persist_workspaces();
         self.request_app_repaint();
@@ -1487,117 +1473,20 @@ impl GsdvGuiApp {
     }
 }
 
-/// Finds the next visible Agent focus cell for arrow-key movement.
-///
-/// Example: `Right` at `{ row: 0, col: 0 }` -> first visible column after col 0.
+/// 向指定方向移动 Agent 焦点，跳过折叠的行列。
 fn next_agent_focus(
     rows: &[data::AgentRowViewData],
     focus: data::AgentFocusViewData,
     direction: AgentFocusMove,
 ) -> Option<data::AgentFocusViewData> {
-    match direction {
-        AgentFocusMove::Left => previous_visible_agent_column(rows, focus),
-        AgentFocusMove::Right => next_visible_agent_column(rows, focus),
-        AgentFocusMove::Up => visible_agent_row_focus(rows, focus, false),
-        AgentFocusMove::Down => visible_agent_row_focus(rows, focus, true),
-    }
-}
-
-/// Finds the previous visible column in the focused row.
-///
-/// Example: focus col 2 with col 1 visible -> focus col 1.
-fn previous_visible_agent_column(
-    rows: &[data::AgentRowViewData],
-    focus: data::AgentFocusViewData,
-) -> Option<data::AgentFocusViewData> {
-    let row = rows.get(focus.row_index)?;
-    (0..focus.column_index)
-        .rev()
-        .find(|column_index| {
-            row.columns
-                .get(*column_index)
-                .is_some_and(|column| !column.collapsed)
-        })
-        .map(|column_index| data::AgentFocusViewData {
-            row_index: focus.row_index,
-            column_index,
-        })
-}
-
-/// Finds the next visible column in the focused row.
-///
-/// Example: focus col 0 with col 1 visible -> focus col 1.
-fn next_visible_agent_column(
-    rows: &[data::AgentRowViewData],
-    focus: data::AgentFocusViewData,
-) -> Option<data::AgentFocusViewData> {
-    let row = rows.get(focus.row_index)?;
-    ((focus.column_index + 1)..row.columns.len())
-        .find(|column_index| {
-            row.columns
-                .get(*column_index)
-                .is_some_and(|column| !column.collapsed)
-        })
-        .map(|column_index| data::AgentFocusViewData {
-            row_index: focus.row_index,
-            column_index,
-        })
-}
-
-/// Finds a visible cell in a neighboring visible row.
-///
-/// Example: `down` from row 0 col 2 -> row 1 col 2, or the nearest visible column.
-fn visible_agent_row_focus(
-    rows: &[data::AgentRowViewData],
-    focus: data::AgentFocusViewData,
-    forward: bool,
-) -> Option<data::AgentFocusViewData> {
-    let range: Box<dyn Iterator<Item = usize>> = if forward {
-        Box::new((focus.row_index + 1)..rows.len())
-    } else {
-        Box::new((0..focus.row_index).rev())
+    use termframe::widgets::Direction;
+    let direction = match direction {
+        AgentFocusMove::Left => Direction::Left,
+        AgentFocusMove::Right => Direction::Right,
+        AgentFocusMove::Up => Direction::Up,
+        AgentFocusMove::Down => Direction::Down,
     };
-    for row_index in range {
-        let Some(row) = rows.get(row_index).filter(|row| !row.collapsed) else {
-            continue;
-        };
-        if let Some(column_index) = nearest_visible_agent_column(row, focus.column_index) {
-            return Some(data::AgentFocusViewData {
-                row_index,
-                column_index,
-            });
-        }
-    }
-    None
-}
-
-/// Finds the visible column nearest to the preferred column index.
-///
-/// Example: preferred col 3 in a two-column row -> visible col 1.
-fn nearest_visible_agent_column(
-    row: &data::AgentRowViewData,
-    preferred_column_index: usize,
-) -> Option<usize> {
-    if row
-        .columns
-        .get(preferred_column_index)
-        .is_some_and(|column| !column.collapsed)
-    {
-        return Some(preferred_column_index);
-    }
-    let mut best = None;
-    let mut best_distance = usize::MAX;
-    for (column_index, column) in row.columns.iter().enumerate() {
-        if column.collapsed {
-            continue;
-        }
-        let distance = column_index.abs_diff(preferred_column_index);
-        if distance < best_distance {
-            best = Some(column_index);
-            best_distance = distance;
-        }
-    }
-    best
+    termframe::widgets::grid::move_focus(rows, focus.into(), direction).map(Into::into)
 }
 
 /// Creates a stable-enough Agent column id for persisted UI layout.

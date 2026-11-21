@@ -1721,50 +1721,12 @@ pub fn normalize_agent_rows(
 
 /// Keeps Agent column width weights positive and normalized.
 pub fn normalize_agent_column_widths(columns: &mut [AgentColumnViewData]) {
-    if columns.is_empty() {
-        return;
-    }
-    for column in columns.iter_mut() {
-        if !column.width_weight.is_finite() || column.width_weight <= 0.0 {
-            column.width_weight = default_agent_column_width_weight();
-        }
-    }
-    let total = columns
-        .iter()
-        .map(|column| column.width_weight)
-        .sum::<f32>();
-    if total <= f32::EPSILON {
-        let weight = default_agent_column_width_weight();
-        for column in columns {
-            column.width_weight = weight;
-        }
-        return;
-    }
-    for column in columns {
-        column.width_weight /= total;
-    }
+    termframe::widgets::grid::normalize_column_weights(columns);
 }
 
 /// Keeps Agent row height weights positive and normalized.
 pub fn normalize_agent_row_heights(rows: &mut [AgentRowViewData]) {
-    if rows.is_empty() {
-        return;
-    }
-    for row in rows.iter_mut() {
-        if !row.height_weight.is_finite() || row.height_weight <= 0.0 {
-            row.height_weight = default_agent_row_height_weight();
-        }
-    }
-    let total = rows.iter().map(|row| row.height_weight).sum::<f32>();
-    if total <= f32::EPSILON {
-        for row in rows {
-            row.height_weight = default_agent_row_height_weight();
-        }
-        return;
-    }
-    for row in rows {
-        row.height_weight /= total;
-    }
+    termframe::widgets::grid::normalize_row_weights(rows);
 }
 
 /// Clamps focus to a visible Agent cell, returning none when all cells are folded.
@@ -1772,34 +1734,67 @@ pub fn normalize_agent_focus_for_rows(
     focus: Option<AgentFocusViewData>,
     rows: &[AgentRowViewData],
 ) -> Option<AgentFocusViewData> {
-    if let Some(focus) = focus
-        && rows.get(focus.row_index).is_some_and(|row| !row.collapsed)
-        && rows
-            .get(focus.row_index)
-            .and_then(|row| row.columns.get(focus.column_index))
-            .is_some_and(|column| !column.collapsed)
-    {
-        return Some(focus);
-    }
-    first_visible_agent_focus(rows)
+    termframe::widgets::grid::normalize_focus(rows, focus.map(Into::into)).map(Into::into)
 }
 
-/// Finds the first expanded Agent cell in row-major order.
+/// 第一个未折叠的 Agent pane。
 pub fn first_visible_agent_focus(rows: &[AgentRowViewData]) -> Option<AgentFocusViewData> {
-    for (row_index, row) in rows.iter().enumerate() {
-        if row.collapsed {
-            continue;
-        }
-        for (column_index, column) in row.columns.iter().enumerate() {
-            if !column.collapsed {
-                return Some(AgentFocusViewData {
-                    row_index,
-                    column_index,
-                });
-            }
+    termframe::widgets::grid::first_visible(rows).map(Into::into)
+}
+
+impl From<AgentFocusViewData> for termframe::widgets::GridPos {
+    fn from(focus: AgentFocusViewData) -> Self {
+        Self {
+            row: focus.row_index,
+            column: focus.column_index,
         }
     }
-    None
+}
+
+impl From<termframe::widgets::GridPos> for AgentFocusViewData {
+    fn from(pos: termframe::widgets::GridPos) -> Self {
+        Self {
+            row_index: pos.row,
+            column_index: pos.column,
+        }
+    }
+}
+
+impl termframe::widgets::grid::GridColumn for AgentColumnViewData {
+    fn width_weight(&self) -> f32 {
+        self.width_weight
+    }
+    fn set_width_weight(&mut self, weight: f32) {
+        self.width_weight = weight;
+    }
+    fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+    fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+    }
+}
+
+impl termframe::widgets::grid::GridRow for AgentRowViewData {
+    type Column = AgentColumnViewData;
+    fn columns(&self) -> &[AgentColumnViewData] {
+        &self.columns
+    }
+    fn columns_mut(&mut self) -> &mut [AgentColumnViewData] {
+        &mut self.columns
+    }
+    fn height_weight(&self) -> f32 {
+        self.height_weight
+    }
+    fn set_height_weight(&mut self, weight: f32) {
+        self.height_weight = weight;
+    }
+    fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+    fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+    }
 }
 
 /// 读取 workspace 级 outline 收藏。

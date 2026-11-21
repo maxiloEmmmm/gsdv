@@ -21,6 +21,8 @@ pub mod style;
 #[cfg(feature = "term")]
 pub mod term;
 pub mod text;
+#[cfg(feature = "widgets")]
+pub mod widgets;
 
 pub use caps::Capabilities;
 pub use diff::{DiffOptions, FrameStats, Renderer};

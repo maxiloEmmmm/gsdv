@@ -18,6 +18,7 @@ use crossterm::style::Print;
 use std::collections::BTreeMap;
 use std::io::Stdout;
 use std::path::PathBuf;
+use termframe::widgets::HitRegions as _;
 use unicode_width::UnicodeWidthChar;
 
 #[path = "tui/column_browser.rs"]
@@ -850,12 +851,7 @@ impl GsdvGuiApp {
             } => self.resize_tui_agent_rows(index, top_index, bottom_index, delta, content_height),
             TuiAppAction::ExpandAllAgents { index } => {
                 if let Some(workspace) = self.workspaces.get_mut(index) {
-                    for row in &mut workspace.agent_rows {
-                        row.collapsed = false;
-                        for column in &mut row.columns {
-                            column.collapsed = false;
-                        }
-                    }
+                    termframe::widgets::grid::expand_all(&mut workspace.agent_rows);
                 }
                 self.normalize_agent_focus(index);
                 self.persist_workspaces();
@@ -987,9 +983,7 @@ impl GsdvGuiApp {
         }
     }
 
-    /// 按终端字符差调整相邻可见 columns，并交给既有 store writer 持久化。
-    ///
-    /// 适用场景：TUI 竖向 splitter 拖动。示例：右拖 3 格 -> 左列增宽、右列缩窄。
+    /// 按 TUI 字符增量调整相邻 Agent 列宽，保持 GUI 共用的归一化权重。
     fn resize_tui_agent_columns(
         &mut self,
         index: usize,
@@ -1006,34 +1000,20 @@ impl GsdvGuiApp {
         else {
             return;
         };
-        if left_index >= right_index || right_index >= row.columns.len() || content_width <= 1 {
-            return;
+        if termframe::widgets::grid::drag_columns(
+            row,
+            left_index,
+            right_index,
+            delta,
+            content_width,
+            TUI_MIN_PANE_WIDTH,
+        ) {
+            self.persist_workspaces();
+            self.request_app_repaint();
         }
-        let visible_weight = row
-            .columns
-            .iter()
-            .filter(|column| !column.collapsed)
-            .map(|column| column.width_weight.max(0.01))
-            .sum::<f32>();
-        let scale = visible_weight / f32::from(content_width);
-        let delta_weight = f32::from(delta) * scale;
-        let min_weight = f32::from(TUI_MIN_PANE_WIDTH.min(content_width / 2)) * scale;
-        let left = row.columns[left_index].width_weight;
-        let right = row.columns[right_index].width_weight;
-        let applied = delta_weight.clamp(min_weight - left, right - min_weight);
-        if applied.abs() <= f32::EPSILON {
-            return;
-        }
-        row.columns[left_index].width_weight += applied;
-        row.columns[right_index].width_weight -= applied;
-        data::normalize_agent_column_widths(&mut row.columns);
-        self.persist_workspaces();
-        self.request_app_repaint();
     }
 
-    /// 按终端字符差调整相邻可见 rows，并交给既有 store writer 持久化。
-    ///
-    /// 适用场景：TUI 横向 splitter 拖动。示例：下拖 2 行 -> 上行增高、下行缩短。
+    /// 按 TUI 字符增量调整相邻 Agent 行高。
     fn resize_tui_agent_rows(
         &mut self,
         index: usize,
@@ -1045,32 +1025,17 @@ impl GsdvGuiApp {
         let Some(workspace) = self.workspaces.get_mut(index) else {
             return;
         };
-        if top_index >= bottom_index
-            || bottom_index >= workspace.agent_rows.len()
-            || content_height <= 1
-        {
-            return;
+        if termframe::widgets::grid::drag_rows(
+            &mut workspace.agent_rows,
+            top_index,
+            bottom_index,
+            delta,
+            content_height,
+            TUI_MIN_PANE_HEIGHT,
+        ) {
+            self.persist_workspaces();
+            self.request_app_repaint();
         }
-        let visible_weight = workspace
-            .agent_rows
-            .iter()
-            .filter(|row| !row.collapsed)
-            .map(|row| row.height_weight.max(0.01))
-            .sum::<f32>();
-        let scale = visible_weight / f32::from(content_height);
-        let delta_weight = f32::from(delta) * scale;
-        let min_weight = f32::from(TUI_MIN_PANE_HEIGHT.min(content_height / 2)) * scale;
-        let top = workspace.agent_rows[top_index].height_weight;
-        let bottom = workspace.agent_rows[bottom_index].height_weight;
-        let applied = delta_weight.clamp(min_weight - top, bottom - min_weight);
-        if applied.abs() <= f32::EPSILON {
-            return;
-        }
-        workspace.agent_rows[top_index].height_weight += applied;
-        workspace.agent_rows[bottom_index].height_weight -= applied;
-        data::normalize_agent_row_heights(&mut workspace.agent_rows);
-        self.persist_workspaces();
-        self.request_app_repaint();
     }
 
     /// 规范化 TUI 新 Agent 表单并复用现有新增逻辑。
@@ -1213,27 +1178,7 @@ struct AgentTarget {
 type TuiRect = termframe::Rect;
 
 /// 宿主终端原生文本选择期间的 TUI 画面提交状态。
-///
-/// 适用场景：Shift 绕过 mouse capture。示例：Holding 后未输入按键 -> Latched。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum NativeSelectionState {
-    /// 正常提交画面。
-    #[default]
-    Inactive,
-    /// Shift 仍按住；值表示期间是否输入过其他按键。
-    Holding { key_used: bool },
-    /// Shift 已松开，但原生选区需保留到下一次应用输入。
-    Latched,
-}
-
-impl NativeSelectionState {
-    /// 判断是否应暂停 stdout 画面提交。
-    ///
-    /// 适用场景：主绘制与 poll 闸门共用。示例：Latched -> true。
-    fn freezes_output(self) -> bool {
-        self != Self::Inactive
-    }
-}
+type NativeSelectionState = termframe::widgets::NativeSelection;
 
 /// 一个可见 Agent pane 的布局描述。
 ///
@@ -1427,17 +1372,7 @@ struct WorkspaceTerminalCache {
 type RenderLine = termframe::Line;
 
 /// 鼠标点击区域绑定的动作。
-///
-/// 适用场景：左键选择、右键菜单。示例：tab rect -> SelectAgent。
-#[derive(Debug, Clone)]
-struct HitRegion {
-    /// 字符矩形。
-    rect: TuiRect,
-    /// 左键动作。
-    left: Option<HitAction>,
-    /// 右键动作。
-    right: Option<HitAction>,
-}
+type HitRegion = termframe::widgets::HitRegion<HitAction>;
 
 /// 鼠标区域动作。
 ///
@@ -2408,161 +2343,66 @@ impl TuiState {
         let Some(workspace) = app.workspaces.get(app.active_workspace) else {
             return AgentPaneLayout::default();
         };
-        let visible_rows = workspace
-            .agent_rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| !row.collapsed)
-            .collect::<Vec<_>>();
-        let collapsed_row_height = u16::try_from(
-            workspace
-                .agent_rows
-                .iter()
-                .filter(|row| row.collapsed)
-                .count(),
-        )
-        .unwrap_or(u16::MAX)
-        .saturating_mul(TUI_COLLAPSED_ROW_HEIGHT);
-        let row_splitters = u16::try_from(
-            workspace
-                .agent_rows
-                .windows(2)
-                .filter(|pair| !pair[0].collapsed && !pair[1].collapsed)
-                .count(),
-        )
-        .unwrap_or(u16::MAX)
-        .saturating_mul(TUI_SPLITTER_SIZE);
-        let row_content_height = body
-            .height
-            .saturating_sub(collapsed_row_height)
-            .saturating_sub(row_splitters);
-        let row_heights = weighted_lengths(
-            row_content_height,
-            &visible_rows
-                .iter()
-                .map(|(_, row)| row.height_weight)
-                .collect::<Vec<_>>(),
+        let mut grid = termframe::widgets::GridLayout::default();
+        termframe::widgets::grid::layout(
+            &workspace.agent_rows,
+            body,
+            termframe::widgets::GridMetrics {
+                splitter: TUI_SPLITTER_SIZE,
+                collapsed_row: TUI_COLLAPSED_ROW_HEIGHT,
+                collapsed_column: TUI_COLLAPSED_COLUMN_WIDTH,
+            },
+            &mut grid,
         );
-        let mut panes = Vec::new();
-        let mut restore_regions = Vec::new();
-        let mut row_heights = row_heights.into_iter();
-        let mut y = body.y;
-        let body_bottom = body.y.saturating_add(body.height);
-        for (row_index, row) in workspace.agent_rows.iter().enumerate() {
-            if row.collapsed {
-                let row_height = TUI_COLLAPSED_ROW_HEIGHT.min(body_bottom.saturating_sub(y));
-                if row_height > 0 {
-                    restore_regions.push(LayoutRestoreRegion {
-                        rect: TuiRect {
-                            x: body.x,
-                            y,
-                            width: body.width,
-                            height: row_height,
-                        },
-                        target: LayoutRestoreTarget::Row {
-                            workspace_index: app.active_workspace,
-                            row_index,
-                        },
-                    });
-                }
-                y = y.saturating_add(row_height);
-                continue;
-            }
-            let row_height = row_heights.next().unwrap_or_default();
-            let visible_columns = row
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, column)| !column.collapsed)
-                .collect::<Vec<_>>();
-            let collapsed_column_width =
-                u16::try_from(row.columns.iter().filter(|column| column.collapsed).count())
-                    .unwrap_or(u16::MAX)
-                    .saturating_mul(TUI_COLLAPSED_COLUMN_WIDTH);
-            let column_splitters = u16::try_from(
-                row.columns
-                    .windows(2)
-                    .filter(|pair| !pair[0].collapsed && !pair[1].collapsed)
-                    .count(),
-            )
-            .unwrap_or(u16::MAX)
-            .saturating_mul(TUI_SPLITTER_SIZE);
-            let column_content_width = body
-                .width
-                .saturating_sub(collapsed_column_width)
-                .saturating_sub(column_splitters);
-            let widths = weighted_lengths(
-                column_content_width,
-                &visible_columns
-                    .iter()
-                    .map(|(_, column)| column.width_weight)
-                    .collect::<Vec<_>>(),
-            );
-            let mut widths = widths.into_iter();
-            let mut x = body.x;
-            let body_right = body.x.saturating_add(body.width);
-            for (column_index, column) in row.columns.iter().enumerate() {
-                if column.collapsed {
-                    let column_width = TUI_COLLAPSED_COLUMN_WIDTH.min(body_right.saturating_sub(x));
-                    if column_width > 0 && row_height > 0 {
-                        restore_regions.push(LayoutRestoreRegion {
-                            rect: TuiRect {
-                                x,
-                                y,
-                                width: column_width,
-                                height: row_height,
-                            },
-                            target: LayoutRestoreTarget::Column {
-                                workspace_index: app.active_workspace,
-                                row_index,
-                                column_index,
-                            },
-                        });
-                    }
-                    x = x.saturating_add(column_width);
-                    continue;
-                }
-                let column_width = widths.next().unwrap_or_default();
-                let slot = AgentSlotId::from_column_slot(&column.active_slot);
-                let tabs = column
-                    .tabs
-                    .iter()
-                    .map(AgentSlotId::from_column_slot)
-                    .collect::<Vec<_>>();
-                panes.push(PaneLayout {
-                    rect: TuiRect {
-                        x,
-                        y,
-                        width: column_width,
-                        height: row_height,
-                    },
-                    target: AgentTarget {
-                        workspace_index: app.active_workspace,
-                        slot,
-                    },
-                    row_index,
-                    column_index,
-                    column_id: column.id.clone(),
-                    tabs,
-                });
-                x = x.saturating_add(column_width);
-                if row
+        let workspace_index = app.active_workspace;
+        let panes = grid
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let column = workspace
+                    .agent_rows
+                    .get(pane.pos.row)?
                     .columns
-                    .get(column_index + 1)
-                    .is_some_and(|next| !next.collapsed)
-                {
-                    x = x.saturating_add(TUI_SPLITTER_SIZE);
-                }
-            }
-            y = y.saturating_add(row_height);
-            if workspace
-                .agent_rows
-                .get(row_index + 1)
-                .is_some_and(|next| !next.collapsed)
-            {
-                y = y.saturating_add(TUI_SPLITTER_SIZE);
-            }
-        }
+                    .get(pane.pos.column)?;
+                Some(PaneLayout {
+                    rect: pane.rect,
+                    target: AgentTarget {
+                        workspace_index,
+                        slot: AgentSlotId::from_column_slot(&column.active_slot),
+                    },
+                    row_index: pane.pos.row,
+                    column_index: pane.pos.column,
+                    column_id: column.id.clone(),
+                    tabs: column
+                        .tabs
+                        .iter()
+                        .map(AgentSlotId::from_column_slot)
+                        .collect(),
+                })
+            })
+            .collect();
+        let restore_regions = grid
+            .restore
+            .iter()
+            .map(|strip| LayoutRestoreRegion {
+                rect: strip.rect,
+                target: match strip.target {
+                    termframe::widgets::grid::StripTarget::Row(row_index) => {
+                        LayoutRestoreTarget::Row {
+                            workspace_index,
+                            row_index,
+                        }
+                    }
+                    termframe::widgets::grid::StripTarget::Column(pos) => {
+                        LayoutRestoreTarget::Column {
+                            workspace_index,
+                            row_index: pos.row,
+                            column_index: pos.column,
+                        }
+                    }
+                },
+            })
+            .collect();
         AgentPaneLayout {
             panes,
             restore_regions,
@@ -2784,19 +2624,8 @@ impl TuiState {
         app: &mut GsdvGuiApp,
         ctx: &egui::Context,
     ) -> Result<bool> {
-        if self.native_selection == NativeSelectionState::Latched
-            && !matches!(
-                event,
-                TerminalEvent::Key(KeyEvent {
-                    code: KeyCode::Modifier(
-                        ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift
-                    ),
-                    ..
-                })
-            )
-        {
-            // 普通应用输入会让宿主终端撤销选区，此时再一次性提交缓存中的最新画面。
-            self.native_selection = NativeSelectionState::Inactive;
+        // 原生选区状态机：冻结结束时补绘一帧。
+        if self.native_selection.observe(&event) {
             self.dirty = true;
         }
         match event {
@@ -2807,33 +2636,9 @@ impl TuiState {
             }
             TerminalEvent::Mouse(event) => self.handle_mouse(event, app),
             TerminalEvent::Paste(text) => self.handle_paste(text, app),
-            TerminalEvent::Key(key) if is_shift_modifier_key(key.code) => {
-                match key.kind {
-                    KeyEventKind::Press => {
-                        self.native_selection = NativeSelectionState::Holding { key_used: false };
-                    }
-                    KeyEventKind::Repeat => {}
-                    KeyEventKind::Release => {
-                        let key_used = matches!(
-                            self.native_selection,
-                            NativeSelectionState::Holding { key_used: true }
-                        );
-                        self.native_selection = if key_used {
-                            NativeSelectionState::Inactive
-                        } else {
-                            NativeSelectionState::Latched
-                        };
-                        // Shift 用于键盘组合时没有原生选区，松开即可补绘。
-                        if key_used {
-                            self.dirty = true;
-                        }
-                    }
-                }
-            }
+            // Shift 本身只驱动原生选区状态机。
+            TerminalEvent::Key(key) if is_shift_modifier_key(key.code) => {}
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                if let NativeSelectionState::Holding { key_used } = &mut self.native_selection {
-                    *key_used = true;
-                }
                 if matches!(self.layer, Some(TuiLayer::Gallery)) {
                     self.handle_gallery_key(key, app);
                 } else if matches!(self.layer, Some(TuiLayer::Rest)) {
@@ -3293,13 +3098,7 @@ impl TuiState {
         }
         if matches!(self.layer, Some(TuiLayer::Gallery)) {
             if let MouseEventKind::Down(MouseButton::Left) = event.kind
-                && let Some(action) = self.hit_regions.iter().rev().find_map(|region| {
-                    region
-                        .rect
-                        .contains(event.column, event.row)
-                        .then(|| region.left.clone())
-                        .flatten()
-                })
+                && let Some(action) = self.hit_regions.left_at(event.column, event.row).cloned()
             {
                 self.apply_hit_action(action, event.column, event.row, app);
             }
@@ -6004,7 +5803,10 @@ impl TuiState {
                 let left = &pair[0];
                 let right = &pair[1];
                 let x = left.rect.x.saturating_add(left.rect.width);
-                if right.rect.x != x.saturating_add(TUI_SPLITTER_SIZE) {
+                // 中间夹着折叠列时两列并不相邻：恢复条不能被分隔条覆盖。
+                if right.column_index != left.column_index + 1
+                    || right.rect.x != x.saturating_add(TUI_SPLITTER_SIZE)
+                {
                     continue;
                 }
                 let target = SplitterTarget::Columns {
@@ -6089,7 +5891,8 @@ impl TuiState {
             let (top_index, top_y, top_height) = pair[0];
             let (bottom_index, bottom_y, _) = pair[1];
             let y = top_y.saturating_add(top_height);
-            if bottom_y != y.saturating_add(TUI_SPLITTER_SIZE) {
+            // 中间夹着折叠行时两行并不相邻：折叠行恢复条高度恰好等于分隔条，不能被覆盖。
+            if bottom_index != top_index + 1 || bottom_y != y.saturating_add(TUI_SPLITTER_SIZE) {
                 continue;
             }
             let width = body_right.saturating_sub(body_x);
@@ -6838,10 +6641,7 @@ fn submit_form(form: &FormDialog, app: &GsdvGuiApp) -> std::result::Result<TuiAp
 ///
 /// 适用场景：宿主终端用 Shift 绕过 mouse capture 进行原生选择。示例：LeftShift Press -> true。
 fn is_shift_modifier_key(code: KeyCode) -> bool {
-    matches!(
-        code,
-        KeyCode::Modifier(ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift)
-    )
+    termframe::widgets::is_shift_key(code)
 }
 
 /// 在已加载 outline 中递归展开目标目录。
