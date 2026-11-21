@@ -100,8 +100,8 @@ fn inline_layout_uses_registered_strong_font_family_for_strong_spans() {
     let ctx = egui::Context::default();
     theme::configure(&ctx);
 
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let spans = vec![InlineSpan {
                 text: "strong".to_string(),
                 style: InlineStyle {
@@ -126,6 +126,7 @@ fn inline_layout_uses_registered_strong_font_family_for_strong_spans() {
             );
         });
     });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -133,8 +134,8 @@ fn inline_layout_makes_strong_and_code_visible_across_themes() {
     let ctx = egui::Context::default();
     theme::configure(&ctx);
 
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             for mode in [theme::ThemeMode::Light, theme::ThemeMode::Dark] {
                 let spans = vec![
                     InlineSpan {
@@ -163,6 +164,7 @@ fn inline_layout_makes_strong_and_code_visible_across_themes() {
             }
         });
     });
+    output.textures_delta.clear();
 }
 
 #[test]

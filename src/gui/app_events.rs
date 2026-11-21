@@ -26,6 +26,13 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_update_events(self.ctx);
     }
+
+    /// 登记下一个业务截止时间：窗口隐藏（只跑 logic）时也能按时醒来。
+    fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        if let Some(delay) = self.app.next_update_delay() {
+            loop_ctx.wake_after(delay);
+        }
+    }
 }
 
 impl GsdvGuiApp {
@@ -35,10 +42,12 @@ impl GsdvGuiApp {
     /// 帧没到点（eframe 被输入或 egui 自己的重绘请求提前唤醒）：一边等帧时间一边
     /// 消费事件，代替 sleep，保证完整绘制不超过配置的 FPS。
     pub(super) fn process_update_events(&mut self, ctx: &egui::Context) {
+        if ctx.current_pass_index() > 0 {
+            // multipass 后续遍只为重新布局：不发输入、不等帧、不消费事件。
+            return;
+        }
         crate::gui::perf_log::count("app.process_update_events");
         let started_at = Instant::now();
-        self.suppress_default_agent_input = false;
-        self.suppress_editor_input = false;
 
         // 到期检查（enqueue_update_events）在事件循环的 batch_start 里执行。
         self.send_input_runtime_request(ctx);
@@ -46,16 +55,44 @@ impl GsdvGuiApp {
             return;
         };
         event_loop.set_config(self.event_loop_config());
+        let frames = self.event_frames.clone();
         // 本帧马上就要完整绘制：handler 的渲染请求由这一帧满足，不再额外请求下一帧。
         self.rendering_frame = true;
-        let frame = event_loop.begin_frame(&mut AppEventHandler { app: self, ctx });
+        let frame = frames.begin_ui(
+            &mut event_loop,
+            ctx,
+            &mut AppEventHandler { app: self, ctx },
+        );
         self.rendering_frame = false;
         self.event_loop = Some(event_loop);
-        if !frame.waited.is_zero() {
+        if let Some(frame) = frame
+            && !frame.waited.is_zero()
+        {
             crate::gui::perf_log::count("app.paint_gate_wait");
             crate::gui::perf_log::duration_us("app.paint_gate_wait_us", frame.waited);
         }
         crate::gui::perf_log::duration_us("app.process_update_events_us", started_at.elapsed());
+    }
+
+    /// `App::logic`：每帧开始重置帧内输入标记，然后不等待地消费已排队事件。
+    ///
+    /// 输入标记必须在消费前重置：事件处理（例如快捷键）会在这里重新设置它们，
+    /// 随后的绘制读取。窗口隐藏时 eframe 只调这里，状态照样推进。
+    pub(super) fn process_logic_events(&mut self, ctx: &egui::Context) {
+        if ctx.current_pass_index() == 0 {
+            self.suppress_default_agent_input = false;
+            self.suppress_editor_input = false;
+        }
+        let Some(mut event_loop) = self.event_loop.take() else {
+            return;
+        };
+        event_loop.set_config(self.event_loop_config());
+        let frames = self.event_frames.clone();
+        // 可见时紧接着绘制；隐藏时没有可画的，渲染请求都不需要额外唤醒。
+        self.rendering_frame = true;
+        frames.logic(&mut event_loop, &mut AppEventHandler { app: self, ctx });
+        self.rendering_frame = false;
+        self.event_loop = Some(event_loop);
     }
 
     /// 事件循环参数：帧率上限取运行时设置，事件预算固定。
@@ -159,7 +196,7 @@ impl GsdvGuiApp {
         let workspace_terminal_open = self.workspace_terminal_drawer_is_open();
         let reviewer_helix_open = self.reviewer_helix_drawer_is_open();
         let active_workspace = self.active_workspace;
-        let wants_keyboard_input = ctx.wants_keyboard_input();
+        let wants_keyboard_input = ctx.egui_wants_keyboard_input();
         let active_app_dialog_open = self.active_app_dialog().is_some();
         let workflow_quick_dialog_open = matches!(
             self.active_app_dialog(),

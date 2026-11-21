@@ -109,7 +109,7 @@ pub(crate) fn diff_viewer_column(
     ui: &mut Ui,
     snapshot: DiffViewerSnapshot<'_>,
     scroll_to_row: Option<usize>,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
 ) -> DiffViewerResult {
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace).max(14.0) + 4.0;
     let frame_height = ui.available_height();
@@ -151,7 +151,9 @@ pub(crate) fn diff_viewer_column(
                         }
                     }
                 });
-            scroll_row = (output.state.offset.y / row_height).floor().max(0.0) as usize;
+            scroll_row = (output.state.clamped_offset().y / row_height)
+                .floor()
+                .max(0.0) as usize;
         });
     DiffViewerResult {
         action,
@@ -383,7 +385,7 @@ fn diff_viewer_jump_button(
 /// 计算等宽 diff 文本需要的横向宽度。
 fn diff_viewer_content_width(ui: &Ui, snapshot: &DiffViewerSnapshot<'_>) -> f32 {
     let char_width = ui
-        .fonts(|fonts| {
+        .fonts_mut(|fonts| {
             let font_id = egui::TextStyle::Monospace.resolve(ui.style());
             fonts
                 .glyph_width(&font_id, 'W')

@@ -292,14 +292,14 @@ impl GsdvGuiApp {
                         .clicked()
                     {
                         *copy_path = Some(workflow_root_copy_path(repo));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Open root.md"))
                         .clicked()
                     {
                         *target = Some(repo_target.clone());
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Add project"))
@@ -309,14 +309,14 @@ impl GsdvGuiApp {
                             spec_path: repo.spec_path.clone(),
                             key: String::new(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Scan sub-workflows"))
                         .clicked()
                     {
                         *scan_sub_workflows = true;
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 if response.clicked() {
@@ -368,14 +368,14 @@ impl GsdvGuiApp {
                         .clicked()
                     {
                         *copy_path = Some(workflow_project_copy_path(tree, project));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Open project"))
                         .clicked()
                     {
                         *target = Some(project_target.clone());
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Rename project"))
@@ -385,7 +385,7 @@ impl GsdvGuiApp {
                             project_path: tree.spec_path.join("ps").join(&project.key),
                             key: project.label.clone(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Add task"))
@@ -396,7 +396,7 @@ impl GsdvGuiApp {
                             project_key: project.key.clone(),
                             key: String::new(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Delete project"))
@@ -408,7 +408,7 @@ impl GsdvGuiApp {
                                 project_key: project.key.clone(),
                             },
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 if response.clicked() {
@@ -465,7 +465,7 @@ impl GsdvGuiApp {
                         .clicked()
                     {
                         *copy_path = Some(workflow_task_copy_path(tree, project, task));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Rename task"))
@@ -475,7 +475,7 @@ impl GsdvGuiApp {
                             task_path: task.path.clone(),
                             key: workflow_column_task_key(task),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Add step"))
@@ -486,7 +486,7 @@ impl GsdvGuiApp {
                             key: String::new(),
                             desc: String::new(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Delete task"))
@@ -498,7 +498,7 @@ impl GsdvGuiApp {
                                 label: task.label.clone(),
                             },
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 if response.clicked() {
@@ -777,11 +777,11 @@ fn workflow_column_step_rows(
                 && ui.button(i18n::text(language, "Merge steps")).clicked()
             {
                 *merge_step_paths = Some(selected_step_paths.iter().cloned().collect());
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(i18n::text(language, "Copy path")).clicked() {
                 *copy_path = Some(step_parts.join(" > "));
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(i18n::text(language, "Rename step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowRenameStep {
@@ -789,7 +789,7 @@ fn workflow_column_step_rows(
                     step_path: step.path.clone(),
                     key: step.title.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(i18n::text(language, "Delete step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
@@ -799,7 +799,7 @@ fn workflow_column_step_rows(
                         title: step.title.clone(),
                     },
                 });
-                ui.close_menu();
+                ui.close();
             }
         });
         if response.clicked() {
@@ -881,11 +881,11 @@ fn workflow_agent_menu_items(
     };
     if ui.button("Agent").clicked() {
         *open_target = Some(selection.clone());
-        ui.close_menu();
+        ui.close();
     }
     if existing.contains(&binding.target) && ui.button("Destroy Agent").clicked() {
         *destroy_target = Some(selection.clone());
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
 }

@@ -130,11 +130,19 @@ impl GsdvGuiApp {
         workspace.previous_center_mode = workspace.center_mode;
     }
 
+    /// 请求 egui 截图；截图完成时回调投递 `AppEvent::ScreenshotCaptured`。
     pub(super) fn request_egui_screenshot(&mut self, ctx: &egui::Context, source: &str) {
         let path = self.next_screenshot_path(source);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
-            ScreenshotPurpose::UserCapture { path },
-        )));
+        let tx = self.app_event_tx.clone();
+        let purpose = ScreenshotPurpose::UserCapture { path };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+            egui::ScreenshotCallback::new(move |image| {
+                let _ = tx.send(AppEvent::ScreenshotCaptured {
+                    purpose: Some(purpose),
+                    image,
+                });
+            }),
+        ));
         self.request_app_repaint();
     }
 

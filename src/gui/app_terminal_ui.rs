@@ -224,7 +224,7 @@ impl GsdvGuiApp {
                         for reply in AGENT_QUICK_REPLIES {
                             if ui.button(reply).clicked() {
                                 quick_reply = Some(reply);
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     });
@@ -235,7 +235,7 @@ impl GsdvGuiApp {
                             for reply in custom_replies {
                                 if ui.button(reply).clicked() {
                                     quick_reply = Some(reply);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             }
                         });
@@ -393,7 +393,7 @@ impl GsdvGuiApp {
                     for reply in AGENT_QUICK_REPLIES {
                         if ui.button(reply).clicked() {
                             quick_reply = Some(reply);
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });
@@ -404,7 +404,7 @@ impl GsdvGuiApp {
                         for reply in custom_replies {
                             if ui.button(reply).clicked() {
                                 quick_reply = Some(reply);
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     });

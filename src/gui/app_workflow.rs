@@ -22,7 +22,7 @@ impl GsdvGuiApp {
         };
         if ui.button("Agent").clicked() {
             *action = Some(WorkflowAgentUiAction::Open(selection.clone()));
-            ui.close_menu();
+            ui.close();
         }
         let exists = self
             .workspaces
@@ -35,7 +35,7 @@ impl GsdvGuiApp {
             });
         if exists && ui.button("Destroy Agent").clicked() {
             *action = Some(WorkflowAgentUiAction::Destroy(selection.clone()));
-            ui.close_menu();
+            ui.close();
         }
         ui.separator();
     }
@@ -167,7 +167,7 @@ impl GsdvGuiApp {
             ui.separator();
             if ui.button("Destroy Agent").clicked() {
                 destroy = true;
-                ui.close_menu();
+                ui.close();
             }
         });
         if let Some(action) = agent_action {

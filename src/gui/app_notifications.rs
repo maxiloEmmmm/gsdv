@@ -177,7 +177,7 @@ impl GsdvGuiApp {
         if !self.toasts.iter().any(|toast| live(&toast)) {
             return;
         }
-        egui::Area::new("toast-overlay".into())
+        egui::Area::new(egui::Id::unique("toast-overlay"))
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -56.0))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {

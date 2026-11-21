@@ -366,7 +366,7 @@ fn reviewer_script_menu(
                 script: script.clone(),
                 target: target.clone(),
             });
-            ui.close_menu();
+            ui.close();
         }
     }
 }

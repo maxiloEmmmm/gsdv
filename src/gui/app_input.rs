@@ -42,23 +42,6 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         events.push(AppEvent::PomodoroInputDetected);
     }
 
-    for event in &request.input.events {
-        if let egui::Event::Screenshot {
-            user_data, image, ..
-        } = event
-        {
-            let purpose = user_data
-                .data
-                .as_ref()
-                .and_then(|data| data.downcast_ref::<ScreenshotPurpose>())
-                .cloned();
-            events.push(AppEvent::ScreenshotCaptured {
-                purpose,
-                image: image.clone(),
-            });
-        }
-    }
-
     match input_runtime_keyboard_action(&request) {
         InputRuntimeKeyboardAction::Command(command) => {
             terminal_input_suppressed = true;

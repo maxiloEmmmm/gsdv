@@ -619,7 +619,7 @@ fn outline_dir_menu(
         .clicked()
     {
         *action = Some(OutlineAction::AttachDirectory);
-        ui.close_menu();
+        ui.close();
     }
     if matches!(root_kind, Some(OutlineRootKind::Attached))
         && ui
@@ -627,16 +627,16 @@ fn outline_dir_menu(
             .clicked()
     {
         *action = Some(OutlineAction::RemoveAttachedDirectory(dir.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
     if ui.button(i18n::text(language, "New markdown")).clicked() {
         *action = Some(OutlineAction::CreateMarkdown(dir.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui.button(i18n::text(language, "New folder")).clicked() {
         *action = Some(OutlineAction::CreateFolder(dir.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if root_kind.is_none()
         && ui
@@ -647,32 +647,32 @@ fn outline_dir_menu(
             path: dir.to_path_buf(),
             is_dir: true,
         });
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(i18n::text(language, "Reveal in Finder"))
         .clicked()
     {
         *action = Some(OutlineAction::Reveal(dir.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(i18n::text(language, "Copy absolute path"))
         .clicked()
     {
         *action = Some(OutlineAction::CopyAbsolute(dir.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(i18n::text(language, "Copy relative path"))
         .clicked()
     {
         *action = Some(OutlineAction::CopyRelative(dir.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui.button(i18n::text(language, "Refresh")).clicked() {
         *action = Some(OutlineAction::Refresh);
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -692,41 +692,41 @@ fn outline_file_menu(
         .clicked()
     {
         *action = Some(OutlineAction::ToggleFavorite(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
     if ui.button(i18n::text(language, "Open in Editor")).clicked() {
         *action = Some(OutlineAction::OpenEditor(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui.button(i18n::text(language, "Open in Preview")).clicked() {
         *action = Some(OutlineAction::OpenPreview(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui.button(i18n::text(language, "Rename")).clicked() {
         *action = Some(OutlineAction::Rename(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(i18n::text(language, "Reveal in Finder"))
         .clicked()
     {
         *action = Some(OutlineAction::Reveal(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(i18n::text(language, "Copy absolute path"))
         .clicked()
     {
         *action = Some(OutlineAction::CopyAbsolute(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(i18n::text(language, "Copy relative path"))
         .clicked()
     {
         *action = Some(OutlineAction::CopyRelative(path.to_path_buf()));
-        ui.close_menu();
+        ui.close();
     }
     if ui
         .button(RichText::new(i18n::text(language, "Delete markdown")).color(theme::danger()))
@@ -736,6 +736,6 @@ fn outline_file_menu(
             path: path.to_path_buf(),
             is_dir: false,
         });
-        ui.close_menu();
+        ui.close();
     }
 }

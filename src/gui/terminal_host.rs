@@ -3198,8 +3198,10 @@ fn enable_terminal_ime(
         });
     ui.ctx().output_mut(|output| {
         output.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Terminal,
             rect: cursor_rect,
             cursor_rect,
+            should_interrupt_composition: false,
         });
     });
 }
@@ -3291,7 +3293,8 @@ fn terminal_ime_cursor_rect(
 
 /// 根据 egui IME 事件推导 Agent terminal 当前帧组合态。
 ///
-/// 适用场景：Windows winit 会在 Commit 前后发 Enable/Disabled，
+/// egui 0.37 不再转发 winit 的 Enabled/Disabled：非空 `Preedit` 表示正在组字，
+/// 空 `Preedit` 表示输入法收起，`Commit` 是最终结果。
 /// 需要跨事件保留“这一帧仍由 IME 接管按键”的语义。例：`Commit("你")` -> 2 cells。
 fn terminal_ime_frame_state(
     events: &[egui::Event],
@@ -3304,11 +3307,11 @@ fn terminal_ime_frame_state(
     };
     for event in events {
         match event {
-            egui::Event::Ime(egui::ImeEvent::Enabled) => {
-                state.composing_for_keys = true;
-                state.composing_after = true;
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if text.is_empty() => {
+                // 输入法收起（取消或提交前的清空）：本帧按键归属不变。
+                state.composing_after = false;
             }
-            egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
                 state.composing_for_keys = true;
                 state.composing_after = true;
                 if cfg!(windows) {
@@ -3321,9 +3324,6 @@ fn terminal_ime_frame_state(
                 if cfg!(windows) && state.anchor_extra_cells == 0 {
                     state.anchor_extra_cells = terminal_text_width(text);
                 }
-            }
-            egui::Event::Ime(egui::ImeEvent::Disabled) => {
-                state.composing_after = false;
             }
             _ => {}
         }
@@ -3500,7 +3500,7 @@ fn terminal_font_measure(ui: &Ui, font_id: &FontId) -> TerminalFontMeasure {
         font_id.clone(),
         egui::Color32::WHITE,
     );
-    let primary = ui.fonts(|fonts| {
+    let primary = ui.fonts_mut(|fonts| {
         let space_width = fonts.glyph_width(font_id, ' ');
         TerminalFontMetrics {
             ascii_sample_width: ascii_galley.rect.width(),
@@ -3544,7 +3544,7 @@ struct TerminalFontMetrics {
 /// 判断字体的可打印 ASCII 是否与空格严格同宽。
 ///
 /// 适用场景：决定终端能否把一行 ASCII 合并成一个 LayoutJob。示例：等宽字体 -> true，比例字体 -> false。
-fn terminal_ascii_is_monospace(space_width: f32, glyph_width: impl Fn(char) -> f32) -> bool {
+fn terminal_ascii_is_monospace(space_width: f32, mut glyph_width: impl FnMut(char) -> f32) -> bool {
     space_width > 0.0
         && (b'!'..=b'~').all(|byte| (glyph_width(char::from(byte)) - space_width).abs() <= 0.01)
 }
@@ -4985,9 +4985,9 @@ struct TerminalTextRun {
 impl TerminalTextRun {
     /// 追加一个 cell 字符；与上一个 section 同色时只扩展字节范围。
     fn push(&mut self, glyph: char, color: Color32) {
-        let start = self.job.text.len();
+        let start = egui::text::ByteIndex(self.job.text.len());
         self.job.text.push(glyph);
-        let end = self.job.text.len();
+        let end = egui::text::ByteIndex(self.job.text.len());
         if let Some(section) = self.job.sections.last_mut()
             && section.format.color == color
             && section.byte_range.end == start
@@ -5066,7 +5066,7 @@ fn paint_terminal_text_run(
     }
     run.job.text.truncate(trimmed);
     run.job.sections.retain_mut(|section| {
-        section.byte_range.end = section.byte_range.end.min(trimmed);
+        section.byte_range.end = section.byte_range.end.min(egui::text::ByteIndex(trimmed));
         section.byte_range.start < section.byte_range.end
     });
     run.job.wrap.max_width = f32::INFINITY;

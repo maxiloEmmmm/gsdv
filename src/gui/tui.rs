@@ -1159,24 +1159,6 @@ pub fn run_tui(fps: u16) -> Result<()> {
 /// TUI 每批消费事件的时间上限：有待渲染且帧到点时会更早停下去出帧。
 const TUI_EVENT_BUDGET: Duration = Duration::from_millis(200);
 
-/// 终端输入监听线程：阻塞读取 crossterm 事件，原样投递到唯一事件队列。
-///
-/// 循环结束（发送失败）或读取出错时退出；读取错误只会发生在终端已关闭时。
-fn spawn_tui_input_listener(sender: AppEventSender) {
-    let spawned = std::thread::Builder::new()
-        .name("gsdv-tui-input".to_string())
-        .spawn(move || {
-            while let Ok(event) = event::read() {
-                if sender.send(AppEvent::TuiInput(event)).is_err() {
-                    break;
-                }
-            }
-        });
-    if let Err(error) = spawned {
-        eprintln!("failed to spawn TUI input listener: {error}");
-    }
-}
-
 /// TUI 前端接入 uiloop 的适配：持有循环期间需要的全部可变状态。
 struct TuiLoop<'a> {
     tui: &'a mut TuiState,
@@ -1969,7 +1951,10 @@ impl TuiState {
             event_budget: TUI_EVENT_BUDGET,
             max_frame_rate: u32::from(self.fps),
         });
-        spawn_tui_input_listener(event_loop.sender());
+        uiloop::crossterm::spawn_input(event_loop.sender(), |input| {
+            Some(AppEvent::TuiInput(input))
+        })
+        .context("failed to spawn TUI input listener")?;
         self.terminal_output_notify = Some((
             app.background_runtime.handle().clone(),
             event_loop

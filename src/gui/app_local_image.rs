@@ -140,7 +140,7 @@ impl GsdvGuiApp {
             .get(self.image_gallery.current)
             .cloned();
         egui::Window::new("Image Gallery")
-            .id(egui::Id::new("gsdv-image-gallery"))
+            .id(egui::Id::unique("gsdv-image-gallery"))
             .collapsible(false)
             .resizable(true)
             .default_size(Vec2::new(920.0, 680.0))

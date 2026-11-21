@@ -1,11 +1,12 @@
 //! egui 前端接入 uiloop 的时序测试。
 //!
-//! `EframeSim` 按 eframe 0.31 native 的调度规则驱动真实的 `GsdvGuiApp::update`
-//! （见 eframe `native/run.rs`、`glow_integration.rs`）：
+//! `EframeSim` 按 eframe 0.37 native 的调度规则驱动真实的 `GsdvGuiApp`
+//! （见 eframe `native/run.rs`、`epi_integration.rs`）：
 //! - `Context::set_request_repaint_callback` 收到的请求变成 `RepaintAt(when)`，
 //!   多个请求取最早；请求里的 `cumulative_pass_nr` 落后当前 2 遍以上时丢弃（outdated）。
 //! - 窗口输入事件 -> `RepaintNext`：立刻重绘（覆盖已排的时间）。
-//! - 每次重绘是一次 `Context::run`，`request_discard` 时同一帧里多次调用 `update`。
+//! - 可见时每次重绘是一次 `Context::run_ui`，每遍先 `App::logic` 再 `App::ui`；
+//!   `request_discard` 时同一帧多遍。窗口隐藏时只跑 `Context::run_logic` + `App::logic`。
 //! - 画完返回 Wait：之后只靠 repaint 请求或输入唤醒。
 //!
 //! 测试 app 没有 workspace，不会启动 Agent 进程；每帧前断言 store 没有被标脏，
@@ -43,6 +44,9 @@ struct EframeSim {
     dropped_outdated: usize,
     /// 测试注入：下一帧第一遍里调用 request_discard。
     discard_next_frame: bool,
+    /// 窗口隐藏：eframe 只调 `App::logic`。
+    hidden: bool,
+    logic_only_calls: usize,
 }
 
 impl EframeSim {
@@ -68,6 +72,8 @@ impl EframeSim {
             frames: Vec::new(),
             dropped_outdated: 0,
             discard_next_frame: false,
+            hidden: false,
+            logic_only_calls: 0,
         }
     }
 
@@ -104,18 +110,28 @@ impl EframeSim {
             events: std::mem::take(&mut self.pending_input),
             ..Default::default()
         };
+        let frame = &mut self.frame;
+        if self.hidden {
+            self.logic_only_calls += 1;
+            let _ = self
+                .ctx
+                .run_logic(&raw_input, |ctx| eframe::App::logic(app, ctx, frame));
+            return;
+        }
         let discard = std::mem::take(&mut self.discard_next_frame);
         let mut passes = Vec::new();
-        let frame = &mut self.frame;
         let started = Instant::now();
-        let _ = self.ctx.run(raw_input, |ctx| {
+        let mut output = self.ctx.run_ui(raw_input, |ui| {
             let pass_started = Instant::now();
-            eframe::App::update(app, ctx, frame);
+            eframe::App::logic(app, &ui.ctx().clone(), frame);
+            eframe::App::ui(app, ui, frame);
             if passes.is_empty() && discard {
-                ctx.request_discard("event_loop_test");
+                ui.ctx().request_discard("event_loop_test");
             }
             passes.push(pass_started.elapsed());
         });
+        // 没有真实 painter：纹理增量直接丢弃（egui 0.37 要求显式处理）。
+        output.textures_delta.clear();
         let painted_at = app.event_loop.as_ref().unwrap().last_frame_at().unwrap();
         self.frames.push(FrameRecord {
             started,
@@ -183,7 +199,7 @@ fn sim_app(sim: &EframeSim) -> GsdvGuiApp {
         ..RuntimeSettings::default()
     };
     app.app_repaint_ctx = Some(sim.ctx.clone());
-    let _ = app.event_waker_ctx.set(sim.ctx.clone());
+    app.event_frames.attach(&sim.ctx);
     app
 }
 
@@ -366,8 +382,8 @@ fn egui_multipass_second_pass_does_not_wait_for_frame_slot() {
     );
     assert_eq!(
         app.event_loop.as_ref().unwrap().stats().batches - batches_before,
-        1,
-        "一帧只消费一批事件"
+        3,
+        "两遍 logic 各一批 + 第一遍 ui 等帧一批；第二遍 ui 不等帧"
     );
 }
 
@@ -417,4 +433,50 @@ fn expired_toasts_are_removed_by_event_not_by_paint() {
         .collect();
     assert_eq!(messages, ["fresh"]);
     assert!(app.next_toast_expiration_delay().unwrap() > Duration::from_secs(3));
+}
+
+/// 窗口隐藏（只跑 logic）：业务截止时间（toast 过期）照样按时触发，且不按帧率空转。
+#[test]
+fn egui_hidden_window_still_runs_business_deadlines_without_spinning() {
+    let mut sim = EframeSim::new();
+    let mut app = sim_app(&sim);
+    sim.settle(&mut app);
+
+    sim.hidden = true;
+    app.push_toast("expiring", Color32::WHITE);
+    app.toasts[0].created_at =
+        Instant::now() - app_notifications::TOAST_LIFETIME + Duration::from_millis(200);
+    // 隐藏状态下的唤醒：让 eframe 跑一次 logic，登记截止时间。
+    app.app_event_tx.send(visible_change_event()).unwrap();
+    sim.run_for(&mut app, Duration::from_millis(700));
+
+    assert!(app.toasts.is_empty(), "隐藏时 toast 也应按时过期");
+    assert!(
+        sim.logic_only_calls <= 6,
+        "隐藏时不应按帧率空转：logic 调用 {} 次",
+        sim.logic_only_calls
+    );
+}
+
+/// 输入标记在 logic 开头重置：logic 里消费的 UI 命令设置的标记要留到本帧绘制，
+/// 不能被随后的 ui（begin_ui）清掉。
+#[test]
+fn input_suppression_set_by_logic_events_survives_until_paint() {
+    let mut sim = EframeSim::new();
+    let mut app = sim_app(&sim);
+    sim.settle(&mut app);
+    assert!(!app.suppress_default_agent_input);
+
+    app.app_event_tx
+        .send(AppEvent::InputUiCommand(UiCommand::CloseTopLayer))
+        .unwrap();
+    sim.run_frame(&mut app);
+    assert!(
+        app.suppress_default_agent_input,
+        "本帧 logic 消费的命令设置的抑制标记被清掉了"
+    );
+
+    // 下一帧开头重置。
+    sim.run_frame(&mut app);
+    assert!(!app.suppress_default_agent_input);
 }

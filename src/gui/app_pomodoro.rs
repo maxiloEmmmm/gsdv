@@ -21,13 +21,13 @@ impl GsdvGuiApp {
             return;
         }
         let reveal = ((progress - warning_progress) / (1.0 - warning_progress)).clamp(0.0, 1.0);
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let now = Instant::now();
         let elapsed = now.duration_since(self.pomodoro.phase_started_at);
         let pos = self.pomodoro.cat_pos;
         self.animate_pomodoro_cat(screen, now);
 
-        egui::Area::new("pomodoro-work-peek-overlay".into())
+        egui::Area::new(egui::Id::unique("pomodoro-work-peek-overlay"))
             .order(egui::Order::Tooltip)
             .fixed_pos(pos)
             .show(ctx, |ui| {
@@ -44,7 +44,7 @@ impl GsdvGuiApp {
             return;
         }
         let now = Instant::now();
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let phase = self.pomodoro.phase;
         let phase_elapsed = if phase == PomodoroPhase::WaitingForRestQuiet {
             now.duration_since(self.pomodoro.rest_quiet_animation_started_at)
@@ -61,7 +61,7 @@ impl GsdvGuiApp {
         };
         let area_pos = self.pomodoro.cat_pos;
 
-        egui::Area::new("pomodoro-foreground-overlay".into())
+        egui::Area::new(egui::Id::unique("pomodoro-foreground-overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
@@ -168,7 +168,7 @@ impl GsdvGuiApp {
         if self.pomodoro.meows.is_empty() {
             return;
         }
-        egui::Area::new("pomodoro-meow-overlay".into())
+        egui::Area::new(egui::Id::unique("pomodoro-meow-overlay"))
             .order(egui::Order::Tooltip)
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {

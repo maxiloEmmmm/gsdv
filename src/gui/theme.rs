@@ -496,7 +496,7 @@ pub fn editor_system_font_family() -> FontFamily {
 
 pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
     DARK_MODE.store(mode == ThemeMode::Dark, Ordering::Relaxed);
-    ctx.set_style(style(mode));
+    ctx.set_global_style(style(mode));
 }
 
 pub fn current_mode() -> ThemeMode {

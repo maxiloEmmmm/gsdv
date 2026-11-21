@@ -104,13 +104,13 @@ impl GsdvGuiApp {
 
     /// Draws the full-window bottom bar after panels and drawers.
     pub(super) fn bottom_bar_overlay(&mut self, ctx: &egui::Context) {
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let height = BOTTOM_BAR_HEIGHT;
         let rect = egui::Rect::from_min_size(
             egui::pos2(screen.left(), screen.bottom() - height),
             Vec2::new(screen.width(), height),
         );
-        egui::Area::new("window_bottombar_overlay".into())
+        egui::Area::new(egui::Id::unique("window_bottombar_overlay"))
             .order(egui::Order::Tooltip)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
@@ -209,21 +209,21 @@ impl GsdvGuiApp {
                             .clicked()
                         {
                             rail_action = Some(WorkspaceRailAction::ToggleFocus(index));
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Change workspace directory"))
                             .clicked()
                         {
                             rail_action = Some(WorkspaceRailAction::ChangeDirectory(index));
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Close workspace"))
                             .clicked()
                         {
                             rail_action = Some(WorkspaceRailAction::Close(index));
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                     if response.clicked() {
@@ -317,21 +317,21 @@ impl GsdvGuiApp {
                             .clicked()
                         {
                             rail_action = Some(WorkspaceRailAction::ToggleFocus(index));
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Change workspace directory"))
                             .clicked()
                         {
                             rail_action = Some(WorkspaceRailAction::ChangeDirectory(index));
-                            ui.close_menu();
+                            ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Close workspace"))
                             .clicked()
                         {
                             rail_action = Some(WorkspaceRailAction::Close(index));
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                     if response.clicked() {
@@ -452,7 +452,7 @@ impl GsdvGuiApp {
                             .clicked()
                     {
                         init_workflow_root = true;
-                        ui.close_menu();
+                        ui.close();
                     }
                     if workflow_can_add_project
                         && ui
@@ -463,14 +463,14 @@ impl GsdvGuiApp {
                             spec_path: PathBuf::from("gsdv-spec"),
                             key: String::new(),
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button(i18n::text(self.app_language, "Scan sub-workflows"))
                         .clicked()
                     {
                         scan_sub_workflows = true;
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 if workflow_response.clicked() {
@@ -739,7 +739,7 @@ impl GsdvGuiApp {
                                 spec_path: tree.spec_path.clone(),
                                 key: String::new(),
                             });
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                 }
@@ -807,14 +807,14 @@ impl GsdvGuiApp {
                 .clicked()
             {
                 *copy_path = Some(workflow_root_copy_path(tree));
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Open root.md"))
                 .clicked()
             {
                 *target = Some(root_target.clone());
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Add project"))
@@ -824,14 +824,14 @@ impl GsdvGuiApp {
                     spec_path: tree.spec_path.clone(),
                     key: String::new(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Scan sub-workflows"))
                 .clicked()
             {
                 *scan_sub_workflows = true;
-                ui.close_menu();
+                ui.close();
             }
         });
         if response.clicked() {
@@ -863,7 +863,7 @@ impl GsdvGuiApp {
             0,
             Some(marker),
             Some(
-                ui.id()
+                ui.scope_id()
                     .with(("workflow-project-marker", &project_state_key)),
             ),
             None,
@@ -883,14 +883,14 @@ impl GsdvGuiApp {
                 .clicked()
             {
                 *copy_path = Some(workflow_project_copy_path(tree, project));
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Open project"))
                 .clicked()
             {
                 *target = Some(project_target.clone());
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Rename project"))
@@ -900,7 +900,7 @@ impl GsdvGuiApp {
                     project_path: workflow_project_path(tree, project),
                     key: project.label.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Add task"))
@@ -911,7 +911,7 @@ impl GsdvGuiApp {
                     project_key: project.key.clone(),
                     key: String::new(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Delete project"))
@@ -923,7 +923,7 @@ impl GsdvGuiApp {
                         project_key: project.key.clone(),
                     },
                 });
-                ui.close_menu();
+                ui.close();
             }
         });
         if marker_clicked || response.clicked() {
@@ -983,7 +983,7 @@ impl GsdvGuiApp {
                 .clicked()
             {
                 *copy_path = Some(workflow_task_copy_path(tree, project, task));
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Rename task"))
@@ -993,7 +993,7 @@ impl GsdvGuiApp {
                     task_path: task.path.clone(),
                     key: workflow_task_dialog_key(task),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Add step"))
@@ -1004,7 +1004,7 @@ impl GsdvGuiApp {
                     key: String::new(),
                     desc: String::new(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Delete task"))
@@ -1016,7 +1016,7 @@ impl GsdvGuiApp {
                         label: task.label.clone(),
                     },
                 });
-                ui.close_menu();
+                ui.close();
             }
         });
         if response.clicked() {
@@ -1073,11 +1073,11 @@ impl GsdvGuiApp {
                 && ui.button(i18n::text(language, "Merge steps")).clicked()
             {
                 *merge_step_paths = Some(selected_step_paths.iter().cloned().collect());
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(i18n::text(language, "Copy path")).clicked() {
                 *copy_path = Some(workflow_path_from_parts(&step_path_parts));
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(i18n::text(language, "Rename step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowRenameStep {
@@ -1085,7 +1085,7 @@ impl GsdvGuiApp {
                     step_path: step.path.clone(),
                     key: step.title.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui.button(i18n::text(language, "Delete step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
@@ -1095,7 +1095,7 @@ impl GsdvGuiApp {
                         title: step.title.clone(),
                     },
                 });
-                ui.close_menu();
+                ui.close();
             }
         });
         if response.clicked() {
@@ -1204,9 +1204,9 @@ impl GsdvGuiApp {
         const HEIGHT: f32 = 36.0;
         const MARGIN: f32 = 12.0;
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - WIDTH - MARGIN, screen.top() + MARGIN);
-        egui::Area::new("fullscreen-workspace-action-overlay".into())
+        egui::Area::new(egui::Id::unique("fullscreen-workspace-action-overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
@@ -1790,14 +1790,14 @@ impl GsdvGuiApp {
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::AddRow { row_index });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Add col"))
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::AddColumn { row_index });
-                ui.close_menu();
+                ui.close();
             }
             if row_index > 0
                 && ui
@@ -1805,7 +1805,7 @@ impl GsdvGuiApp {
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CloseRow { row_index });
-                ui.close_menu();
+                ui.close();
             }
             if (row_index != 0 || column_index != 0)
                 && ui
@@ -1816,7 +1816,7 @@ impl GsdvGuiApp {
                     row_index,
                     column_index,
                 });
-                ui.close_menu();
+                ui.close();
             }
             ui.separator();
             if ui
@@ -1827,7 +1827,7 @@ impl GsdvGuiApp {
                     row_index,
                     column_index,
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Collapse other cols"))
@@ -1837,21 +1837,21 @@ impl GsdvGuiApp {
                     row_index,
                     column_index,
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Collapse row"))
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CollapseRow { row_index });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button(i18n::text(self.app_language, "Collapse other rows"))
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CollapseOtherRows { row_index });
-                ui.close_menu();
+                ui.close();
             }
             let row_col_count = workspace
                 .agent_rows
@@ -1864,7 +1864,7 @@ impl GsdvGuiApp {
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::EqualizeColumns { row_index });
-                ui.close_menu();
+                ui.close();
             }
             if workspace.agent_rows.len() > 1
                 && ui
@@ -1872,7 +1872,7 @@ impl GsdvGuiApp {
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::EqualizeRows);
-                ui.close_menu();
+                ui.close();
             }
         }
         if let Some((id, tab_index)) = subagent {
@@ -1884,7 +1884,7 @@ impl GsdvGuiApp {
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CloseSubagent { id: id.clone() });
-                ui.close_menu();
+                ui.close();
             }
             ui.separator();
             let row_count = workspace.agent_rows.len();
@@ -1903,7 +1903,7 @@ impl GsdvGuiApp {
                     column_index,
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if column_index + 1 < column_count
                 && ui
@@ -1915,7 +1915,7 @@ impl GsdvGuiApp {
                     column_index,
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if row_index > 0
                 && workspace
@@ -1931,7 +1931,7 @@ impl GsdvGuiApp {
                     column_index,
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if row_index + 1 < row_count
                 && workspace
@@ -1947,7 +1947,7 @@ impl GsdvGuiApp {
                     column_index,
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             ui.separator();
             ui.menu_button(i18n::text(self.app_language, "Move to workspace"), |ui| {
@@ -1963,7 +1963,7 @@ impl GsdvGuiApp {
                             id: id.clone(),
                             target_index: *target_index,
                         });
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });
@@ -1986,7 +1986,7 @@ impl GsdvGuiApp {
                     column_id: column_id.to_string(),
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .add_enabled(
@@ -2000,7 +2000,7 @@ impl GsdvGuiApp {
                     column_id: column_id.to_string(),
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .add_enabled(
@@ -2014,7 +2014,7 @@ impl GsdvGuiApp {
                     column_id: column_id.to_string(),
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .add_enabled(
@@ -2028,7 +2028,7 @@ impl GsdvGuiApp {
                     column_id: column_id.to_string(),
                     id: id.clone(),
                 });
-                ui.close_menu();
+                ui.close();
             }
         }
     }
@@ -2709,7 +2709,7 @@ impl GsdvGuiApp {
             return;
         }
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let rail_width = if self.app_fullscreen {
             0.0
         } else if self.rail_collapsed {
@@ -2723,7 +2723,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new("workspace_terminal_overlay".into())
+        egui::Area::new(egui::Id::unique("workspace_terminal_overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
@@ -2748,7 +2748,7 @@ impl GsdvGuiApp {
             return;
         }
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let rail_width = if self.app_fullscreen {
             0.0
         } else if self.rail_collapsed {
@@ -2762,7 +2762,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new("reviewer_helix_overlay".into())
+        egui::Area::new(egui::Id::unique("reviewer_helix_overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
@@ -2787,7 +2787,7 @@ impl GsdvGuiApp {
             return;
         }
 
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let rail_width = if self.app_fullscreen {
             0.0
         } else if self.rail_collapsed {
@@ -2801,7 +2801,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new("notification_overlay".into())
+        egui::Area::new(egui::Id::unique("notification_overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
@@ -3096,7 +3096,7 @@ fn pomodoro_work_remaining_footer_bar(ui: &mut Ui, remaining_fraction: f32, warn
 /// 绘制 workflow 单个片段 editor。
 fn workflow_fragment_editor(
     ui: &mut Ui,
-    id_salt: impl std::hash::Hash + Clone,
+    id_salt: impl std::hash::Hash + std::fmt::Debug + Clone,
     text: &mut String,
     editor_font: egui::FontId,
     interactive: bool,
@@ -3128,7 +3128,9 @@ fn workflow_fragment_editor(
         GsdvGuiApp::markdown_editor_has_ime_commit(&editor_ui).then(|| text.clone());
     let inner_width = inner_rect.width();
     let inner_height = inner_rect.height();
-    let row_height = ui.fonts(|fonts| fonts.row_height(&editor_font)).max(1.0);
+    let row_height = ui
+        .fonts_mut(|fonts| fonts.row_height(&editor_font))
+        .max(1.0);
     let desired_rows = (inner_height / row_height).floor().max(1.0) as usize;
     let mut ime_dirty = false;
     ScrollArea::both()
@@ -3147,7 +3149,8 @@ fn workflow_fragment_editor(
                 .desired_rows(desired_rows)
                 .lock_focus(true)
                 .interactive(interactive)
-                .frame(false)
+                // 0.31 的 frame(false)：不画背景/边框，内边距仍是默认的 4x2。
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                 .show(ui);
             stabilize_text_edit_ime_output(ui, &output, &editor_font);
             let text_unchanged_after_edit = text_before_ime
@@ -3167,7 +3170,7 @@ fn workflow_fragment_editor(
 /// 绘制 workflow 单个片段的 Markdown preview。
 fn workflow_fragment_preview(
     ui: &mut Ui,
-    id_salt: impl std::hash::Hash + Clone,
+    id_salt: impl std::hash::Hash + std::fmt::Debug + Clone,
     blocks: &[markdown_preview::MarkdownBlock],
     theme_mode: theme::ThemeMode,
     height: f32,

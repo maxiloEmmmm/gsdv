@@ -16,7 +16,7 @@ impl GsdvGuiApp {
         };
         let popup_lines = agent_translation_popup_lines(&popup.message, anchor_rect.width());
         let pos = egui::pos2(anchor_rect.left(), anchor_rect.top() - 8.0);
-        egui::Area::new("agent_input_translation_popup".into())
+        egui::Area::new(egui::Id::unique("agent_input_translation_popup"))
             .order(egui::Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(pos)
@@ -127,7 +127,7 @@ impl GsdvGuiApp {
         let mut start_codex_auth = false;
         let mut outline_action = None;
         let mut open_recent_helix_target = None;
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
 
         egui::Window::new(app_dialog_title(&dialog, self.app_language))
             .order(modal_dialog_order())
@@ -2183,7 +2183,7 @@ impl GsdvGuiApp {
                 open_mode,
             };
             egui::Window::new(app_dialog_title(&overlay_dialog, self.app_language))
-                .id(egui::Id::new("workflow-quick-overlay-dialog"))
+                .id(egui::Id::unique("workflow-quick-overlay-dialog"))
                 .order(modal_dialog_order())
                 .collapsible(false)
                 .resizable(false)
@@ -3495,7 +3495,7 @@ fn codex_auth_identity(info: &crate::ai::CodexAuthInfo) -> String {
 fn codex_model_provider_picker(
     ui: &mut Ui,
     language: AppLanguage,
-    id: impl std::hash::Hash,
+    id: impl std::hash::Hash + std::fmt::Debug,
     model_provider: &mut String,
     model_providers: &[String],
 ) -> egui::Response {
@@ -4034,7 +4034,7 @@ fn primary_font_picker(
                 settings.fallback_system_name = None;
                 settings.fallback_system_path = None;
                 filter.clear();
-                ui.memory_mut(|memory| memory.close_popup());
+                ui.close();
                 changed = true;
             }
             if ui
@@ -4046,7 +4046,7 @@ fn primary_font_picker(
                 .changed()
             {
                 filter.clear();
-                ui.memory_mut(|memory| memory.close_popup());
+                ui.close();
                 changed = true;
             }
             if ui
@@ -4058,7 +4058,7 @@ fn primary_font_picker(
                 .changed()
             {
                 filter.clear();
-                ui.memory_mut(|memory| memory.close_popup());
+                ui.close();
                 changed = true;
             }
             ui.label(muted(i18n::text(language, "System fonts")));
@@ -4076,7 +4076,7 @@ fn primary_font_picker(
                     settings.system_name = Some(font.name.clone());
                     settings.system_path = Some(font_path.to_string());
                     filter.clear();
-                    ui.memory_mut(|memory| memory.close_popup());
+                    ui.close();
                     changed = true;
                 }
             }
@@ -4105,7 +4105,7 @@ fn font_filter_search_box(ui: &mut Ui, filter: &mut FontPickerFilter, hint: &str
 
 /// Builds a settings input whose text sits centered in fixed-height rows.
 fn settings_singleline_text_edit(text: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(text).vertical_align(Align::Center)
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
 }
 
 /// Renders the optional second-font selector for missing glyph fallback.
@@ -4135,7 +4135,7 @@ fn fallback_font_picker(
                 settings.fallback_system_name = None;
                 settings.fallback_system_path = None;
                 filter.clear();
-                ui.memory_mut(|memory| memory.close_popup());
+                ui.close();
                 changed = true;
             }
             ui.label(muted(i18n::text(language, "System fonts")));
@@ -4151,7 +4151,7 @@ fn fallback_font_picker(
                     settings.fallback_system_name = Some(font.name.clone());
                     settings.fallback_system_path = Some(font_path.to_string());
                     filter.clear();
-                    ui.memory_mut(|memory| memory.close_popup());
+                    ui.close();
                     changed = true;
                 }
             }

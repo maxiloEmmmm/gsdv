@@ -13,8 +13,10 @@ GUI 与 TUI 共用同一个事件循环：`crates/uiloop` 的 `Runtime<AppEvent>
   渲染          -> 有待渲染且帧到点才画；受 max_frame_rate 上限约束
 ```
 
-- egui：`update` 第一遍调用 `begin_frame`（帧没到点时一边等帧时间一边消费事件，
-  不 sleep），绘制后 `end_frame` 给出下一次唤醒；multipass 的第二遍不等待、不消费事件。
+- egui（eframe 0.37，`uiloop::egui`）：`App::logic` 开头重置帧内输入标记，再不等待地消费
+  已排队事件（窗口隐藏时 eframe 只调这里）；`App::ui` 第一遍 `begin_ui`（帧没到点时一边等帧
+  时间一边消费事件，不 sleep），绘制后 `end_ui` 给出下一次唤醒；multipass 后续遍不等帧。
+  `RepaintController` 是同一个 `RepaintGate` 的包装。
 - TUI：`Runtime::run` 接管主循环；终端输入由监听线程投递 `AppEvent::TuiInput`，
   可见 terminal 的新输出合并成 `AppEvent::TuiTerminalOutput`；没有空闲轮询。
 

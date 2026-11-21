@@ -5,7 +5,7 @@ fn configure_defaults_to_dark_mode() {
     egui::__run_test_ctx(|ctx| {
         configure(&ctx);
         assert_eq!(current_mode(), ThemeMode::Dark);
-        assert!(ctx.style().visuals.dark_mode);
+        assert!(ctx.global_style().visuals.dark_mode);
     });
 }
 
@@ -43,11 +43,12 @@ fn configure_registers_markdown_strong_font_families() {
     let ctx = egui::Context::default();
     configure(&ctx);
 
-    let _ = ctx.run(Default::default(), |ctx| {
+    let mut output = ctx.run_pass(Default::default(), |ctx| {
         let families = ctx.fonts(|fonts| fonts.families());
         assert!(families.contains(&markdown_strong_font_family()));
         assert!(families.contains(&markdown_strong_monospace_font_family()));
     });
+    output.textures_delta.clear();
 }
 
 #[test]

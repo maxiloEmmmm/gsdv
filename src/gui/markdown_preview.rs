@@ -1137,7 +1137,7 @@ fn render_table_cell(
         mode,
         ui,
     );
-    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let painter = ui.painter().with_clip_rect(rect);
     let text_pos = Pos2::new(
         content_rect.left(),
@@ -1184,7 +1184,7 @@ fn table_row_height(
             }
             let inner_width = (*column_width - padding.x * 2.0).max(48.0);
             let job = inline_layout_job(&spans, inner_width, 14.0, false, Align::LEFT, mode, ui);
-            ui.fonts(|fonts| fonts.layout_job(job)).size().y
+            ui.fonts_mut(|fonts| fonts.layout_job(job)).size().y
         })
         .fold(0.0, f32::max);
 

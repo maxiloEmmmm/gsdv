@@ -401,7 +401,7 @@ impl GsdvGuiApp {
         let mut action_request = None;
         let mut interrupt_request = None;
         let mut close_requested = false;
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let rail_width = if self.rail_collapsed {
             COMPACT_WORKSPACE_RAIL_WIDTH
         } else {
@@ -413,7 +413,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new("extra_tools_overlay".into())
+        egui::Area::new(egui::Id::unique("extra_tools_overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {

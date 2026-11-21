@@ -174,7 +174,7 @@ impl GsdvGuiApp {
                                         if let Some(document) = app.active_document_mut() {
                                             document.markdown_preview_max_scroll_y = max_scroll_y;
                                         }
-                                        output.state.offset.y.min(max_scroll_y)
+                                        output.state.clamped_offset().y.min(max_scroll_y)
                                     })
                                     .inner
                                 }
@@ -306,7 +306,8 @@ impl GsdvGuiApp {
                                         output.inner_rect.height(),
                                     );
                                     document.markdown_editor_max_scroll_y = max_scroll_y;
-                                    let offset_y = output.state.offset.y.min(max_scroll_y);
+                                    let offset_y =
+                                        output.state.clamped_offset().y.min(max_scroll_y);
                                     if document_changed {
                                         edited_path = document.path.clone();
                                     }
@@ -450,8 +451,8 @@ impl GsdvGuiApp {
         range: &mut egui::text::CCursorRange,
         insert: &str,
     ) {
-        let start_char = range.primary.index.min(range.secondary.index);
-        let end_char = range.primary.index.max(range.secondary.index);
+        let start_char = usize::from(range.primary.index.min(range.secondary.index));
+        let end_char = usize::from(range.primary.index.max(range.secondary.index));
         let start = Self::byte_index_for_char(text, start_char);
         let end = Self::byte_index_for_char(text, end_char);
         text.replace_range(start..end, insert);

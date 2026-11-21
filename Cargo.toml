@@ -13,14 +13,24 @@ path = "src/bin/gsdv-gui.rs"
 
 [dependencies]
 termframe = { path = "crates/termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
-uiloop = { path = "crates/uiloop" }
+uiloop = { path = "crates/uiloop", features = ["crossterm", "egui"] }
 anyhow = "1.0.100"
 arboard = "3.6"
 async-stream = "0.3"
-eframe = "0.31"
-egui_glow = "0.31"
-egui_extras = "0.31"
-glow = "0.16"
+# 0.37 默认渲染器是 wgpu；gsdv 用 glow（自定义 shader），关掉默认 feature 只开需要的。
+eframe = { version = "0.37", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
+egui_glow = "0.37"
+egui_extras = "0.37"
+glow = "0.17"
 alacritty_terminal = "0.25.1"
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.22"

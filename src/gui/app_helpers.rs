@@ -50,7 +50,7 @@ pub(super) fn stabilize_text_edit_ime_output(
     let Some(cursor_range) = output.cursor_range else {
         return;
     };
-    let row_height = ui.fonts(|fonts| fonts.row_height(font_id));
+    let row_height = ui.fonts_mut(|fonts| fonts.row_height(font_id));
     let cursor_rect = egui::text_selection::text_cursor_state::cursor_rect(
         &output.galley,
         &cursor_range.primary,
@@ -67,8 +67,10 @@ pub(super) fn stabilize_text_edit_ime_output(
     // 防止回归：中文输入法候选栏漂移或偶尔不出现。
     ui.ctx().output_mut(|platform_output| {
         platform_output.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
             rect: cursor_rect,
             cursor_rect,
+            should_interrupt_composition: false,
         });
     });
 }

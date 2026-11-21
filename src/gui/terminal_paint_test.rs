@@ -59,7 +59,10 @@ fn terminal_text_run_merges_same_color_sections() {
         .job
         .sections
         .iter()
-        .map(|section| (section.byte_range.clone(), section.format.color))
+        .map(|section| {
+            let range = section.byte_range.start.0..section.byte_range.end.0;
+            (range, section.format.color)
+        })
         .collect::<Vec<_>>();
     assert_eq!(sections, vec![(0..3, red), (3..5, blue)]);
 }

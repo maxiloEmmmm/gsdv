@@ -41,8 +41,8 @@ use crate::gui::workflow::{
 use crate::reviewer::app::{GuiReviewerRowTone, ReviewerGitDataResult};
 use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{
-    self, Align, Align2, Button, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Rect,
-    RichText, ScrollArea, Sense, SidePanel, Stroke, TopBottomPanel, Ui, Vec2,
+    self, Align, Align2, Button, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel,
+    Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Size, StripBuilder};
 use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
@@ -52,7 +52,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, Sender},
 };
@@ -303,21 +303,6 @@ fn app_icon_data() -> egui::IconData {
 
 /// AppEvent 唯一队列的发送端。
 type AppEventSender = uiloop::Sender<AppEvent>;
-
-/// 创建 AppEvent 事件循环：任何线程投递事件后都经 FPS 闸门唤醒 egui。
-///
-/// 唤醒只是"需要 update"的信号；前端 Context 接入前（或 TUI 的无头 Context，
-/// 闸门在首个 update 前忽略请求）只入队不唤醒，TUI 由自己的循环阻塞等待事件。
-fn app_event_loop(
-    repaint_controller: repaint_gate::RepaintController,
-    waker_ctx: Arc<OnceLock<egui::Context>>,
-) -> uiloop::Runtime<AppEvent> {
-    uiloop::Runtime::with_waker(uiloop::Config::default(), move || {
-        if let Some(ctx) = waker_ctx.get() {
-            repaint_controller.request_repaint(ctx);
-        }
-    })
-}
 
 /// Builds the app-owned async runtime for non-render work.
 fn build_background_runtime() -> tokio::runtime::Runtime {
@@ -617,8 +602,10 @@ struct GsdvGuiApp {
     ///
     /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
     event_loop: Option<uiloop::Runtime<AppEvent>>,
-    /// 事件投递后的唤醒目标：前端 egui Context 接入后才设置，之前投递只入队。
-    event_waker_ctx: Arc<OnceLock<egui::Context>>,
+    /// egui 帧驱动：任何线程投递事件后经同一个闸门唤醒 egui（前端 Context 接入后生效）。
+    ///
+    /// TUI 接入的是无头 Context，唤醒是空操作，由 TUI 自己的循环阻塞等待事件。
+    event_frames: uiloop::egui::EguiFrames,
     /// 原生 egui 输入快照发送端，交给 input runtime 独立解析。
     input_runtime_tx: tokio::sync::mpsc::UnboundedSender<InputRuntimeRequest>,
     notification_return_context: Option<NotificationReturnContext>,
@@ -925,7 +912,7 @@ impl GsdvGuiApp {
     /// 适用场景：前端 Context 创建后。示例：TUI 启动 -> Web listener 可用。
     fn attach_frontend_runtime(&mut self, ctx: &egui::Context) {
         self.app_repaint_ctx = Some(ctx.clone());
-        let _ = self.event_waker_ctx.set(ctx.clone());
+        self.event_frames.attach(ctx);
         self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
         self.restart_remote_server(ctx, false);
@@ -993,9 +980,10 @@ impl GsdvGuiApp {
             .collect();
         let memo_save_errors = (0..value.workspaces.len()).map(|_| None).collect();
         let background_runtime = Arc::new(build_background_runtime());
-        let repaint_controller = repaint_gate::RepaintController::new();
-        let event_waker_ctx = Arc::new(OnceLock::<egui::Context>::new());
-        let event_loop = app_event_loop(repaint_controller.clone(), event_waker_ctx.clone());
+        let (event_loop, event_frames) =
+            uiloop::egui::runtime::<AppEvent>(uiloop::Config::default());
+        let repaint_controller =
+            repaint_gate::RepaintController::from_gate(event_frames.gate().clone());
         let app_event_tx = event_loop.sender();
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
@@ -1095,7 +1083,7 @@ impl GsdvGuiApp {
             app_event_tx,
             background_runtime,
             event_loop: Some(event_loop),
-            event_waker_ctx,
+            event_frames,
             input_runtime_tx,
             notification_return_context: None,
             app_language: data::load_app_language(),
@@ -1922,7 +1910,7 @@ enum AppEvent {
         path: PathBuf,
         result: Result<(), String>,
     },
-    /// input runtime 解析出的截图完成事件。
+    /// egui 截图回调投递的截图完成事件。
     ScreenshotCaptured {
         purpose: Option<ScreenshotPurpose>,
         image: Arc<egui::ColorImage>,
@@ -2867,24 +2855,27 @@ impl eframe::App for GsdvGuiApp {
         theme::bg().to_normalized_gamma_f32()
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// eframe 0.37：每遍 `ui` 之前调用；窗口隐藏时只调这个（不绘制）。
+    ///
+    /// 只消费已排队事件、不等待；隐藏时状态照样推进。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::gui::perf_log::count("app.logic");
+        self.app_repaint_ctx = Some(ctx.clone());
+        self.process_logic_events(ctx);
+    }
+
+    /// eframe 0.37：绘制。第一遍等到帧时间片（期间继续消费事件），multipass 后续遍不等待。
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         crate::gui::perf_log::count("app.update");
         crate::gui::perf_log::count(runtime_max_fps_label(self.runtime_settings.max_frame_rate));
-        log_egui_repaint_causes(ctx);
-        self.app_repaint_ctx = Some(ctx.clone());
-        self.repaint_controller
-            .frame_started(self.max_repaint_interval());
-        // egui multipass：request_discard 会在同一帧里再调一次 update。
-        // 第二遍只为重新布局，不能再等帧时间、也不消费事件。
-        let first_pass = ctx.output(|output| output.num_completed_passes) == 0;
-        self.enqueue_consumed_frame_shortcuts(ctx);
-        if first_pass {
-            self.process_update_events(ctx);
-        }
-        self.process_workspace_store_writer(ctx);
-        self.paint_update_frame(ctx);
-        self.process_agent_input_translation_auto_trigger(ctx);
-        self.finish_update_frame(ctx);
+        log_egui_repaint_causes(&ctx);
+        self.enqueue_consumed_frame_shortcuts(&ctx);
+        self.process_update_events(&ctx);
+        self.process_workspace_store_writer(&ctx);
+        self.paint_update_frame(ui);
+        self.process_agent_input_translation_auto_trigger(&ctx);
+        self.finish_update_frame(&ctx);
     }
 }
 
@@ -2897,36 +2888,37 @@ impl GsdvGuiApp {
     }
 
     /// Runs egui layout and paint for the current immutable app state.
-    fn paint_update_frame(&mut self, ctx: &egui::Context) {
+    fn paint_update_frame(&mut self, root: &mut egui::Ui) {
         crate::gui::perf_log::count("app.paint_frame");
+        let ctx = &root.ctx().clone();
         let paint_started_at = Instant::now();
         self.render_dirty = false;
         self.rendering_frame = true;
 
         if self.spotlight_mode {
             let mut exit_requested = false;
-            TopBottomPanel::bottom("window_bottombar")
-                .exact_height(BOTTOM_BAR_HEIGHT)
+            Panel::bottom("window_bottombar")
+                .exact_size(BOTTOM_BAR_HEIGHT)
                 .frame(bottom_bar_frame())
-                .show(ctx, |ui| self.bottom_bar(ui));
+                .show(root, |ui| self.bottom_bar(ui));
             let spotlight_sidebar_width = if self.spotlight_sidebar_collapsed {
                 app_spotlight::SPOTLIGHT_COLLAPSED_SIDEBAR_WIDTH
             } else {
                 app_spotlight::SPOTLIGHT_SIDEBAR_WIDTH
             };
-            SidePanel::left("spotlight_agent_sidebar")
-                .exact_width(spotlight_sidebar_width)
+            Panel::left("spotlight_agent_sidebar")
+                .exact_size(spotlight_sidebar_width)
                 .frame(
                     Frame::new()
                         .fill(Color32::from_rgb(0x11, 0x18, 0x21))
                         .stroke(Stroke::new(1.0, Color32::from_rgb(0x29, 0x36, 0x46))),
                 )
-                .show(ctx, |ui| {
+                .show(root, |ui| {
                     exit_requested = self.spotlight_sidebar(ui);
                 });
             CentralPanel::default()
                 .frame(Frame::new().fill(Color32::from_rgb(0x0B, 0x10, 0x16)))
-                .show(ctx, |ui| self.spotlight_agent_surface(ui));
+                .show(root, |ui| self.spotlight_agent_surface(ui));
             if exit_requested {
                 self.exit_spotlight_mode(ctx);
             }
@@ -2938,10 +2930,10 @@ impl GsdvGuiApp {
             self.toast_overlay(ctx);
             self.bottom_bar_overlay(ctx);
         } else {
-            TopBottomPanel::bottom("window_bottombar")
-                .exact_height(BOTTOM_BAR_HEIGHT)
+            Panel::bottom("window_bottombar")
+                .exact_size(BOTTOM_BAR_HEIGHT)
                 .frame(bottom_bar_frame())
-                .show(ctx, |ui| self.bottom_bar(ui));
+                .show(root, |ui| self.bottom_bar(ui));
 
             if !self.app_fullscreen {
                 let workspace_rail_width = if self.rail_collapsed {
@@ -2949,10 +2941,10 @@ impl GsdvGuiApp {
                 } else {
                     WORKSPACE_RAIL_WIDTH
                 };
-                SidePanel::left("workspace_rail")
-                    .exact_width(workspace_rail_width)
+                Panel::left("workspace_rail")
+                    .exact_size(workspace_rail_width)
                     .frame(panel_frame())
-                    .show(ctx, |ui| self.workspace_rail(ui));
+                    .show(root, |ui| self.workspace_rail(ui));
 
                 if should_show_outline_panel(self.current_workspace()) {
                     let outline_collapsed = self
@@ -2968,16 +2960,16 @@ impl GsdvGuiApp {
                     } else {
                         panel_frame()
                     };
-                    SidePanel::left("outline_panel")
-                        .exact_width(outline_width)
+                    Panel::left("outline_panel")
+                        .exact_size(outline_width)
                         .frame(frame)
-                        .show(ctx, |ui| self.outline_panel(ui));
+                        .show(root, |ui| self.outline_panel(ui));
                 }
             }
 
             CentralPanel::default()
                 .frame(panel_frame())
-                .show(ctx, |ui| self.center_panel(ui));
+                .show(root, |ui| self.center_panel(ui));
 
             self.workspace_terminal_overlay(ctx);
             self.reviewer_helix_overlay(ctx);
@@ -3007,15 +2999,12 @@ impl GsdvGuiApp {
             self.schedule_next_update(ctx);
             return;
         };
+        // 绘制可能改变截止时间（例如新 toast）：画完再登记一次。
         if let Some(delay) = self.next_update_delay() {
             event_loop.wake_at(Instant::now() + delay);
         }
-        let next = event_loop.end_frame(self.render_dirty);
+        self.event_frames.end_ui(&mut event_loop, self.render_dirty);
         self.event_loop = Some(event_loop);
-        if let Some(delay) = next {
-            crate::gui::perf_log::count("app.schedule_timed_update.next");
-            self.schedule_timed_update(ctx, delay);
-        }
     }
 
     fn current_workspace(&self) -> Option<&WorkspaceViewData> {

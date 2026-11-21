@@ -857,3 +857,45 @@ fn restored_terminal_history_uses_crlf_line_breaks() {
         "first\r\nsecond\r\n"
     );
 }
+
+fn preedit(text: &str) -> egui::Event {
+    egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: text.to_string(),
+        active_range_chars: None,
+    })
+}
+
+/// egui 0.37 不再发 Enabled/Disabled：非空 Preedit 表示进入组字，按键交给输入法。
+#[test]
+fn ime_nonempty_preedit_starts_composition() {
+    let state = terminal_ime_frame_state(&[preedit("ni")], false);
+    assert!(state.composing_for_keys);
+    assert!(state.composing_after);
+}
+
+/// 空 Preedit 表示输入法收起：组字结束，但本帧按键归属沿用之前（与旧 Disabled 一致）。
+#[test]
+fn ime_empty_preedit_ends_composition_without_releasing_this_frames_keys() {
+    let state = terminal_ime_frame_state(&[preedit("")], true);
+    assert!(state.composing_for_keys, "本帧按键仍由输入法处理");
+    assert!(!state.composing_after);
+
+    let idle = terminal_ime_frame_state(&[preedit("")], false);
+    assert!(!idle.composing_for_keys);
+    assert!(!idle.composing_after);
+}
+
+/// 组字 -> 收起 -> 提交：最终不在组字中，本帧按键交给输入法。
+#[test]
+fn ime_preedit_then_commit_finishes_composition() {
+    let state = terminal_ime_frame_state(
+        &[
+            preedit("ni"),
+            preedit(""),
+            egui::Event::Ime(egui::ImeEvent::Commit("你".to_string())),
+        ],
+        false,
+    );
+    assert!(state.composing_for_keys);
+    assert!(!state.composing_after);
+}
