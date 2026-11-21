@@ -1,6 +1,6 @@
 # 通用 TUI crate 设计草案
 
-状态：设计已确认（见第 9 节），待实施。调研依据见 `docs/tui-crate-research.md`。
+状态：已实施（2026-11-21）。代码见 `crates/termframe/`，性能关卡见 `crates/termframe/tests/perf_gates.rs`。与草案的差异：`PaneGrid` 与 `Menu` 采用"自带数据"的 trait 设计（`GridRow`/`GridColumn`、`MenuEntry`），应用无需转换数据、持久化格式不变；能力检测默认开启（100ms 超时，可关闭）。调研依据见 `docs/tui-crate-research.md`。
 crate 名称：`termframe`（crates.io 可用）。
 
 ## 1. 目标与边界

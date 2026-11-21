@@ -41,6 +41,7 @@ New UI work should follow the design assets in `docs/design/`: white/light surfa
 - `src/gui/app.rs`: app shell, workspace rail, outline, routes, dialogs, editor, preview, reviewer host, terminal surfaces.
 - `src/gui/data.rs`: initial workspace data, store persistence, outline loading.
 - `src/gui/terminal_host.rs`: direct `alacritty_terminal` terminal host and renderer.
+- `crates/termframe/`: reusable high-performance TUI crate (session, line diff renderer, input encoding, embedded terminal, widgets incl. `PaneGrid`, Markdown, images). gsdv's TUI renders through it; see `crates/termframe/README.md` and `docs/tui-crate-design.md`. Its `tests/perf_gates.rs` are performance acceptance tests and must keep passing.
 - `src/gui/theme.rs`: egui style and design tokens.
 - `src/gui/reviewer_adapter.rs`: bridge from reviewer runtime to egui snapshots/actions.
 - `src/scrolling.rs`: shared scroll helpers.
