@@ -1,3 +1,6 @@
+[workspace]
+members = ["crates/termframe"]
+
 [package]
 name = "gsdv"
 version = "0.1.0"
@@ -9,6 +12,7 @@ name = "gsdv"
 path = "src/bin/gsdv-gui.rs"
 
 [dependencies]
+termframe = { path = "crates/termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
 anyhow = "1.0.100"
 arboard = "3.6"
 async-stream = "0.3"

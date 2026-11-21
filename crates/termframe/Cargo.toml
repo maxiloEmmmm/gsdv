@@ -1,0 +1,36 @@
+[package]
+name = "termframe"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "高性能 crossterm TUI 渲染工具集：行级差量输出、终端滚动区域、嵌入子终端与交互组件。"
+keywords = ["tui", "terminal", "crossterm", "renderer"]
+categories = ["command-line-interface"]
+
+[features]
+default = ["widgets"]
+# 交互组件：PaneGrid、Menu、Form、TextArea 等。
+widgets = []
+# 嵌入子终端（alacritty_terminal）。
+term = ["dep:alacritty_terminal"]
+# Markdown 转带样式的终端行。
+markdown = ["dep:pulldown-cmark"]
+# 半块字符图片。
+image = []
+# 组件数据模型序列化。
+serde = ["dep:serde"]
+
+[dependencies]
+crossterm = "0.29"
+unicode-width = "0.2"
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
+alacritty_terminal = { version = "0.25.1", optional = true }
+pulldown-cmark = { version = "0.12", optional = true }
+serde = { version = "1.0", features = ["derive"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+alacritty_terminal = "0.25.1"
+serde_json = "1.0"

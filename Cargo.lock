@@ -2829,6 +2829,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "termframe",
  "thiserror 2.0.18",
  "tokio",
  "tokio-socks",
@@ -5547,6 +5548,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "termframe"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "crossterm",
+ "libc",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "unicode-width 0.2.2",
+ "xxhash-rust",
 ]
 
 [[package]]

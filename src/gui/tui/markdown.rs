@@ -618,7 +618,7 @@ pub(super) fn draw_decoded_image(
         }
         ansi.push_str("\x1b[0m");
         if let Some(line) = frame.get_mut(usize::from(rect.y.saturating_add(row))) {
-            line.overlays.push((rect.x, ansi));
+            line.push_raw(rect.x, ansi);
         }
     }
     target_rows

@@ -10,20 +10,14 @@ use crate::gui::terminal_host::{
 };
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as TerminalEvent, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, ModifierKeyCode, MouseButton, MouseEvent,
-    MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode,
+    MouseButton, MouseEvent, MouseEventKind,
 };
+use crossterm::queue;
 use crossterm::style::Print;
-use crossterm::terminal::{
-    self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
-    LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
-use crossterm::{execute, queue};
 use std::collections::BTreeMap;
-use std::io::{Stdout, Write, stdout};
+use std::io::Stdout;
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthChar;
 
@@ -1191,9 +1185,11 @@ pub fn run_tui(fps: u16) -> Result<()> {
     let ctx = egui::Context::default();
     app.attach_frontend_runtime(&ctx);
 
-    let mut terminal = TuiTerminalGuard::enter()?;
-    let mut state = TuiState::new(fps, terminal::size()?);
-    state.run(&mut terminal.stdout, &mut app, &ctx)
+    let mut session = termframe::Session::builder()
+        .enter()
+        .context("failed to enter TUI terminal mode")?;
+    let mut state = TuiState::new(fps, session.size(), session.capabilities());
+    state.run(session.writer(), &mut app, &ctx)
 }
 
 /// 解析 GUI/TUI 共用的 Agent 启动参数。
@@ -1201,67 +1197,6 @@ pub fn run_tui(fps: u16) -> Result<()> {
 /// 适用场景：两种入口保持默认 Agent 一致。示例：`--agent claude -> Claude`。
 fn resolved_agent_launch_config() -> AgentLaunchConfig {
     AgentLaunchConfig::from_env_args()
-}
-
-/// raw mode 和 alternate screen 的恢复守卫。
-///
-/// 适用场景：正常退出或错误返回。示例：Drop -> 恢复 shell 输入。
-struct TuiTerminalGuard {
-    /// 复用的标准输出句柄。
-    stdout: Stdout,
-    /// 当前终端是否启用了 kitty 键盘增强栈。
-    keyboard_enhancement: bool,
-}
-
-impl TuiTerminalGuard {
-    /// 进入 TUI 终端模式。
-    ///
-    /// 适用场景：主循环启动前。示例：普通 shell -> alternate screen。
-    fn enter() -> Result<Self> {
-        enable_raw_mode().context("failed to enable terminal raw mode")?;
-        let mut stdout = stdout();
-        if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture, Hide) {
-            let _ = disable_raw_mode();
-            return Err(error).context("failed to enter alternate screen");
-        }
-        let keyboard_enhancement = terminal::supports_keyboard_enhancement().unwrap_or(false);
-        if keyboard_enhancement
-            && let Err(error) = execute!(
-                stdout,
-                PushKeyboardEnhancementFlags(
-                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
-                        | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
-                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-                )
-            )
-        {
-            let _ = execute!(stdout, Show, DisableMouseCapture, LeaveAlternateScreen);
-            let _ = disable_raw_mode();
-            return Err(error).context("failed to enable enhanced keyboard input");
-        }
-        Ok(Self {
-            stdout,
-            keyboard_enhancement,
-        })
-    }
-}
-
-impl Drop for TuiTerminalGuard {
-    /// 恢复鼠标、光标、主屏幕和 canonical input。
-    fn drop(&mut self) {
-        if self.keyboard_enhancement {
-            let _ = execute!(self.stdout, PopKeyboardEnhancementFlags);
-        }
-        let _ = execute!(
-            self.stdout,
-            Show,
-            DisableMouseCapture,
-            LeaveAlternateScreen,
-            Clear(ClearType::All)
-        );
-        let _ = disable_raw_mode();
-    }
 }
 
 /// workspace 与 Agent 的稳定 TUI 路由键。
@@ -1276,19 +1211,7 @@ struct AgentTarget {
 }
 
 /// 一个终端 pane 在屏幕上的字符矩形。
-///
-/// 适用场景：布局和鼠标 hit test。示例：`x=28,y=1,w=80,h=20`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TuiRect {
-    /// 左边界。
-    x: u16,
-    /// 上边界。
-    y: u16,
-    /// 宽度。
-    width: u16,
-    /// 高度。
-    height: u16,
-}
+type TuiRect = termframe::Rect;
 
 /// 宿主终端原生文本选择期间的 TUI 画面提交状态。
 ///
@@ -1310,18 +1233,6 @@ impl NativeSelectionState {
     /// 适用场景：主绘制与 poll 闸门共用。示例：Latched -> true。
     fn freezes_output(self) -> bool {
         self != Self::Inactive
-    }
-}
-
-impl TuiRect {
-    /// 判断字符坐标是否在矩形内。
-    ///
-    /// 适用场景：鼠标点击。示例：边界外 -> false。
-    fn contains(self, x: u16, y: u16) -> bool {
-        x >= self.x
-            && y >= self.y
-            && x < self.x.saturating_add(self.width)
-            && y < self.y.saturating_add(self.height)
     }
 }
 
@@ -1514,15 +1425,7 @@ struct WorkspaceTerminalCache {
 }
 
 /// 一条屏幕行的基础文字和覆盖绘制。
-///
-/// 适用场景：ANSI 差量输出。示例：base chrome + terminal styled overlay。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RenderLine {
-    /// 无样式整行底图。
-    base: String,
-    /// 指定字符列开始的 ANSI 内容。
-    overlays: Vec<(u16, String)>,
-}
+type RenderLine = termframe::Line;
 
 /// 鼠标点击区域绑定的动作。
 ///
@@ -1878,8 +1781,8 @@ enum TuiLayer {
 ///
 /// 适用场景：单进程主循环。示例：idle 时不写 stdout。
 struct TuiState {
-    /// 最大输出 FPS。
-    frame_interval: Duration,
+    /// 最大输出 FPS 节拍。
+    pacer: termframe::FramePacer,
     /// 当前终端尺寸。
     size: (u16, u16),
     /// 是否正在专注模式。
@@ -1924,10 +1827,10 @@ struct TuiState {
     visible_panes: Vec<PaneLayout>,
     /// 当前布局中的 row/column 折叠恢复区。
     layout_restore_regions: Vec<LayoutRestoreRegion>,
-    /// 上次实际写出的 frame。
-    previous_frame: Vec<RenderLine>,
-    /// 上次实际写出时间。
-    last_frame_at: Option<Instant>,
+    /// 行级差量渲染器，持有上次实际写出的 frame。
+    renderer: termframe::Renderer,
+    /// 跨帧复用的帧内存。
+    frame: termframe::Frame,
     /// 强制下一帧输出。
     dirty: bool,
     /// 状态和布局变化摘要。
@@ -1958,9 +1861,9 @@ impl TuiState {
     /// 创建 TUI 状态。
     ///
     /// 适用场景：进入 alternate screen 后。示例：fps=4 -> 250ms 闸门。
-    fn new(fps: u16, size: (u16, u16)) -> Self {
+    fn new(fps: u16, size: (u16, u16), capabilities: termframe::Capabilities) -> Self {
         Self {
-            frame_interval: Duration::from_secs_f64(1.0 / f64::from(fps.max(1))),
+            pacer: termframe::FramePacer::new(fps),
             size,
             spotlight_mode: false,
             main_view: TuiMainView::Agents,
@@ -1983,8 +1886,11 @@ impl TuiState {
             workflow_fingerprint: String::new(),
             visible_panes: Vec::new(),
             layout_restore_regions: Vec::new(),
-            previous_frame: Vec::new(),
-            last_frame_at: None,
+            renderer: termframe::Renderer::new(termframe::DiffOptions {
+                scroll_regions: capabilities.scroll_regions,
+                synchronized: capabilities.synchronized_output,
+            }),
+            frame: termframe::Frame::default(),
             dirty: true,
             state_fingerprint: String::new(),
             hit_regions: Vec::new(),
@@ -2044,25 +1950,14 @@ impl TuiState {
     }
 
     /// 返回距下一次允许绘制的等待时间，并保持后台事件低延迟。
-    ///
-    /// 适用场景：idle poll。示例：不 dirty -> 20ms。
     fn poll_timeout(&self) -> Duration {
-        let remaining = self
-            .last_frame_at
-            .map(|last| self.frame_interval.saturating_sub(last.elapsed()))
-            .unwrap_or(Duration::ZERO);
-        frame_poll_timeout(
-            self.dirty && !self.native_selection.freezes_output(),
-            remaining,
-        )
+        self.pacer
+            .poll_timeout(self.dirty && !self.native_selection.freezes_output())
     }
 
     /// 判断全局 FPS 闸门是否允许输出。
-    ///
-    /// 适用场景：输入和多个 PTY 同时变化。示例：4 FPS 内合并为一帧。
     fn frame_due(&self) -> bool {
-        self.last_frame_at
-            .is_none_or(|last| last.elapsed() >= self.frame_interval)
+        self.pacer.frame_due()
     }
 
     /// 消费后台输出分类产生的 TUI 视图导航。
@@ -2910,7 +2805,7 @@ impl TuiState {
         match event {
             TerminalEvent::Resize(width, height) => {
                 self.size = (width, height);
-                self.previous_frame.clear();
+                self.renderer.invalidate();
                 self.dirty = true;
             }
             TerminalEvent::Mouse(event) => self.handle_mouse(event, app),
@@ -3842,12 +3737,18 @@ impl TuiState {
             return None;
         };
         let body = pane_body_rect(pane);
-        let Some(line) = self.previous_frame.get(usize::from(row)) else {
+        let Some(line) = self.renderer.previous().get(usize::from(row)) else {
             return None;
         };
         let local_column = usize::from(column.saturating_sub(body.x));
         let local_row = usize::from(row.saturating_sub(body.y));
-        let Some((_, ansi_row)) = line.overlays.iter().rev().find(|(x, _)| *x == body.x) else {
+        let Some(ansi_row) = line
+            .overlays
+            .iter()
+            .rev()
+            .find(|overlay| overlay.x == body.x)
+            .map(|overlay| &*overlay.text)
+        else {
             return None;
         };
         let Some(cache) = self.panes.get(&pane.target) else {
@@ -5228,7 +5129,9 @@ impl TuiState {
         self.hit_regions.clear();
         self.splitter_regions.clear();
         self.cursor_position = None;
-        let mut frame = vec![RenderLine::default(); usize::from(self.size.1)];
+        // 复用上上帧的内存：Renderer 提交时与 self.frame 交换。
+        let mut frame = std::mem::take(&mut self.frame);
+        frame.reset(self.size);
         if self.size.0 < TUI_MIN_WIDTH || self.size.1 < TUI_MIN_HEIGHT {
             set_base_text(
                 &mut frame,
@@ -5296,13 +5199,14 @@ impl TuiState {
             queue!(stdout, Print(osc52_copy_sequence(&text)))?;
         }
         let built = Instant::now();
-        let bytes = write_frame_diff(stdout, &self.previous_frame, &frame, self.size, cursor)?;
+        let stats = self.renderer.present(stdout, &mut frame, cursor)?;
+        self.frame = frame;
         crate::gui::perf_log::count("tui.frame");
-        crate::gui::perf_log::add("tui.frame.bytes", bytes as u64);
+        crate::gui::perf_log::add("tui.frame.bytes", stats.bytes as u64);
         crate::gui::perf_log::duration_us("tui.frame.build_us", built - started);
-        crate::gui::perf_log::duration_us("tui.frame.write_us", built.elapsed());
-        self.previous_frame = frame;
-        self.last_frame_at = Some(Instant::now());
+        crate::gui::perf_log::duration_us("tui.frame.encode_us", stats.encode_time);
+        crate::gui::perf_log::duration_us("tui.frame.write_us", stats.write_time);
+        self.pacer.mark_presented();
         self.dirty = false;
         Ok(())
     }
@@ -6491,21 +6395,6 @@ struct PendingMarkdownNavigation {
     y: u16,
 }
 
-/// 根据是否有待绘制内容和距下一帧的剩余时间计算输入轮询超时。
-///
-/// 适用场景：主循环限帧。示例：不 dirty、距下一帧 5ms -> 5ms 后醒来拉取 PTY damage。
-fn frame_poll_timeout(dirty: bool, until_next_frame: Duration) -> Duration {
-    if dirty {
-        return until_next_frame.min(TUI_POLL_INTERVAL);
-    }
-    // PTY 更新在帧到期时才拉取：未到期时准时醒来，已到期时退回空闲轮询，不能忙等。
-    if until_next_frame.is_zero() {
-        TUI_POLL_INTERVAL
-    } else {
-        until_next_frame.min(TUI_POLL_INTERVAL)
-    }
-}
-
 /// 把 emulator damage 合并进本机字符界面 viewport。
 ///
 /// 适用场景：Agent pane 与 workspace terminal 共用。示例：Rows -> 仅替换变化行。
@@ -6621,14 +6510,7 @@ fn terminal_bytes_for_key(key: KeyEvent) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// 返回字符串终端显示宽度。
-///
-/// 适用场景：布局。示例：中文按两列计算。
-fn display_width(text: &str) -> usize {
-    text.chars()
-        .map(|ch| UnicodeWidthChar::width(ch).unwrap_or(0))
-        .sum()
-}
+use termframe::text::display_width;
 
 /// 构造新增 Agent 的全字段表单。
 ///
