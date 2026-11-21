@@ -541,3 +541,20 @@ fn skipped_render_does_not_consume_frame_slot() {
     assert!(started.elapsed() < Duration::from_millis(50));
     assert_eq!(app.frames.len(), 1);
 }
+
+/// has_pending_events 只预取不消费：之后按原顺序取出。
+#[test]
+fn has_pending_events_peeks_without_reordering() {
+    let mut runtime = Runtime::new(config(200, 0));
+    let mut app = TestApp::default();
+    assert!(!runtime.has_pending_events());
+    let sender = runtime.sender();
+    for value in 0..3 {
+        sender.send(Ev::Add(value)).unwrap();
+    }
+    assert!(runtime.has_pending_events());
+    assert!(runtime.has_pending_events(), "重复调用不消费");
+    runtime.step(&mut app);
+    assert_eq!(app.seen, [0, 1, 2]);
+    assert!(!runtime.has_pending_events());
+}

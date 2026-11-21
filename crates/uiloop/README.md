@@ -1,6 +1,18 @@
 # uiloop
 
-与 UI 框架无关的单线程状态事件循环，只依赖标准库。crossterm/TUI、egui 或任何需要"状态 + 渲染"的程序都能用。
+与 UI 框架无关的单线程状态事件循环，核心只依赖标准库。crossterm/TUI、egui 或任何需要"状态 + 渲染"的程序都能用。
+
+框架接入 helper 按 feature 开启，各自绑定当时的最新版本；版本不一致的项目不要开对应 feature，直接用核心 API 自己接：
+
+| feature | 绑定版本 | 模块 | 内容 |
+|---|---|---|---|
+| `crossterm` | crossterm 0.29 | `uiloop::crossterm` | `spawn_input`：终端输入监听线程，转换后投递事件 |
+| `egui` | egui / eframe 0.37 | `uiloop::egui` | `runtime` + `EguiFrames`（`logic` / `begin_ui` / `end_ui`）+ `RepaintGate` |
+
+```toml
+# 只用 TUI：不会引入 egui
+uiloop = { version = "0.1", features = ["crossterm"] }
+```
 
 ## 模型
 
@@ -58,19 +70,21 @@ runtime.run(&mut State { lines: Vec::new() });
 ```
 
 - **接管主循环**（crossterm/TUI）：`runtime.run(&mut app)`。
-- **外部框架、每次唤醒都必须绘制**（eframe 的 `update`，跳过绘制会闪屏）：`Runtime::with_waker` 在投递后唤醒框架；`update` 里先 `runtime.begin_frame(&mut handler)`——帧已到点只消费积压事件，帧没到点（框架被输入或自身动画提前唤醒）就一边等帧时间一边消费事件，代替 `sleep`——然后绘制，再 `runtime.end_frame(render_again)` 得到下一次唤醒时间交给 `request_repaint_after`。帧时间取开始绘制的时刻；没有 `begin_frame` 的调用（egui multipass 的第二遍）不移动帧时间。
+- **eframe 0.37**（feature `egui`）：`let (runtime, frames) = uiloop::egui::runtime(config)`，拿到 Context 后 `frames.attach(ctx)`；`App::logic` 里 `frames.logic(&mut runtime, &mut state)`（只消费、不等待，窗口隐藏时也会调），`App::ui` 开头 `frames.begin_ui(...)`、结尾 `frames.end_ui(...)`。下面几条 egui 内部逻辑都已封装在里面。
+- **外部框架、每次唤醒都必须绘制**（自己接 eframe 时，跳过绘制会闪屏）：`Runtime::with_waker` 在投递后唤醒框架；`update` 里先 `runtime.begin_frame(&mut handler)`——帧已到点只消费积压事件，帧没到点（框架被输入或自身动画提前唤醒）就一边等帧时间一边消费事件，代替 `sleep`——然后绘制，再 `runtime.end_frame(render_again)` 得到下一次唤醒时间交给 `request_repaint_after`。帧时间取开始绘制的时刻；没有 `begin_frame` 的调用（egui multipass 的第二遍）不移动帧时间。
 - **外部框架、可以跳过绘制**：`runtime.step(&mut app)`，按 `step.next_wakeup` 安排唤醒。
 - **高频信号**：`sender.coalescer(|| Event::Output)` 合并通知，未处理前重复触发只投递一次。
 - **定时器**：`ctx.schedule_after(delay, event)` / `ctx.schedule_at(instant, event)`；只需要"到点醒来跑一批"时用 `ctx.wake_at(instant)`，多次调用只保留最早，不会堆积。
 - **运行中改参数**：`runtime.set_config(config)`（例如用户改了帧率上限）。
 - **测试/只推进状态**：`runtime.drain(&mut handler, budget)` 不等待、不渲染地跑一批。
 
-### egui 的几条内部逻辑（接入时要绕开）
+### egui 的几条内部逻辑（`uiloop::egui` 已处理；自己接入时要绕开）
 
 - 零延迟的 `request_repaint_after` 会连画**两帧**（`outstanding = 1`），非零延迟只画一帧：唤醒请求至少 1ms。
 - 每帧有输入事件时 egui 自己会再请求一次立即重绘：输入总会多一帧，由 `begin_frame` 的帧上限兜住。
-- `request_discard` 让同一帧里 `update` 被调用多遍：只在第一遍（`ctx.output(|o| o.num_completed_passes) == 0`）调用 `begin_frame`。
-- 跨线程的重绘请求带 `cumulative_pass_nr`，eframe 收到时若已落后 2 遍以上会丢弃。
+- `request_discard` 让同一帧里 `logic` + `ui` 被调用多遍：只在第一遍（`ctx.current_pass_index() == 0`）调用 `begin_frame`。
+- 跨线程的重绘请求带 `cumulative_pass_nr`，eframe 收到时若已落后 2 遍以上会丢弃：每遍的 `logic` 会消费这些事件，`end_ui` 发现仍有积压再补一次请求。
+- eframe 0.37 窗口隐藏时只调 `App::logic`：那里只按定时器 / 唤醒点安排唤醒，不能按"待渲染"，否则隐藏时按帧率空转。
 
 ## 基准（`cargo bench -p uiloop`，3 秒，输入 100/s、PTY 输出 2 万行/s 且每行请求渲染、任务 20/s）
 

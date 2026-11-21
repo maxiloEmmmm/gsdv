@@ -297,7 +297,7 @@ pub struct FrameStep {
 /// 事件循环。
 pub struct Runtime<E> {
     config: Config,
-    rx: Receiver<E>,
+    rx: Queue<E>,
     sender: Sender<E>,
     timers: Timers<E>,
     wake: Option<Instant>,
@@ -325,7 +325,7 @@ impl<E> Runtime<E> {
         let (tx, rx) = mpsc::channel();
         Self {
             config,
-            rx,
+            rx: Queue { rx, peeked: None },
             sender: Sender { tx, waker },
             timers: Timers::default(),
             wake: None,
@@ -346,6 +346,26 @@ impl<E> Runtime<E> {
     /// 统计。
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// 队列里是否还有没处理的事件（不消费，不改变顺序）。
+    ///
+    /// 适用于外部框架在一帧结束时确认"不会有事件滞留到下一次偶然唤醒"。
+    pub fn has_pending_events(&mut self) -> bool {
+        self.rx.has_pending()
+    }
+
+    /// 距最近的定时器或唤醒点的时间（不含"待渲染"）；`None` 表示没有。
+    ///
+    /// 适用于只推进状态、不绘制的场合（例如窗口隐藏时）安排唤醒：不会因为待渲染而按帧率空转。
+    pub fn next_deadline(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let timer = self.timers.next_at();
+        match (timer, self.wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+        .map(|at| at.saturating_duration_since(now))
     }
 
     /// 最近一帧开始渲染的时刻（诊断与测试用）。
@@ -712,6 +732,44 @@ impl<E> Runtime<E> {
     }
 }
 
+/// 事件队列：在 `Receiver` 上多一个预取位，用于 [`Runtime::has_pending_events`]。
+///
+/// 预取的事件总是最先被取出，顺序不变。
+struct Queue<E> {
+    rx: Receiver<E>,
+    peeked: Option<E>,
+}
+
+impl<E> Queue<E> {
+    fn try_recv(&mut self) -> Result<E, TryRecvError> {
+        match self.peeked.take() {
+            Some(event) => Ok(event),
+            None => self.rx.try_recv(),
+        }
+    }
+
+    fn recv_timeout(&mut self, timeout: Duration) -> Result<E, RecvTimeoutError> {
+        match self.peeked.take() {
+            Some(event) => Ok(event),
+            None => self.rx.recv_timeout(timeout),
+        }
+    }
+
+    fn recv(&mut self) -> Result<E, mpsc::RecvError> {
+        match self.peeked.take() {
+            Some(event) => Ok(event),
+            None => self.rx.recv(),
+        }
+    }
+
+    fn has_pending(&mut self) -> bool {
+        if self.peeked.is_none() {
+            self.peeked = self.rx.try_recv().ok();
+        }
+        self.peeked.is_some()
+    }
+}
+
 /// 定时器堆。
 struct Timers<E> {
     heap: BinaryHeap<Timer<E>>,
@@ -779,6 +837,11 @@ impl<E> Ord for Timer<E> {
             .then_with(|| other.sequence.cmp(&self.sequence))
     }
 }
+
+#[cfg(feature = "crossterm")]
+pub mod crossterm;
+#[cfg(feature = "egui")]
+pub mod egui;
 
 #[cfg(test)]
 mod tests;

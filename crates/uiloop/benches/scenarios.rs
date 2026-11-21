@@ -166,17 +166,19 @@ impl Surface for EguiSurface {
             )),
             ..Default::default()
         };
-        let output = self.ctx.run(input, |ctx| {
-            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
+            egui::Panel::bottom("status").show(ui, |ui| {
                 ui.label(format!("tasks={} typed={}", state.tasks, state.typed));
             });
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let start = state.log.len().saturating_sub(40);
                 for line in state.log.iter().skip(start) {
                     ui.label(line);
                 }
             });
         });
+        // 无头：没有 painter 上传纹理，显式丢弃（egui 0.37 要求处理）。
+        output.textures_delta.clear();
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         std::hint::black_box(primitives);
     }
