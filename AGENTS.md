@@ -85,6 +85,8 @@ Use egui-friendly state/unit tests for UI logic and temporary git fixtures for r
 
 ## Workflow Notes
 
-When changing shortcuts, routing, dialogs, terminal input, or scrolling, add a regression test when practical. These areas are easy to break because the app combines egui layout, terminal embedding, reviewer state, and mouse input.
+When changing shortcuts, routing, dialogs, terminal input, or scrolling, add a regression test when practical.
+
+Never call `Response::request_focus()` every frame to keep focus; use `crate::gui::focus::keep_focus`. Since egui 0.37 each focus request interrupts IME composition, so per-frame requests make Chinese pinyin input commit only a space. These areas are easy to break because the app combines egui layout, terminal embedding, reviewer state, and mouse input.
 
 For visible UI changes, include screenshots or a short terminal recording in PRs when practical. Summaries should mention behavior changes, tests run, and any known limitations.

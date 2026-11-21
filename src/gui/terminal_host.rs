@@ -1953,7 +1953,7 @@ impl GuiTerminalHost {
             clicked_output.is_some() && ui.input(|input| input.modifiers.ctrl);
         self.paint_bell_flash(ui, response.rect);
         if request_focus {
-            response.request_focus();
+            crate::gui::focus::keep_focus(&response);
         }
         let copy_has_terminal_selection = self.override_selected_copy_text(ui, &response);
         let mut input_submitted = false;
@@ -3447,7 +3447,7 @@ fn terminal_view(
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     if request_focus {
-        response.request_focus();
+        crate::gui::focus::keep_focus(&response);
     } else {
         response.surrender_focus();
     }

@@ -350,7 +350,7 @@ impl GsdvGuiApp {
                             .hint_text("project-key")
                             .desired_width(f32::INFINITY),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     let request = WorkflowMutationRequest::AddProject {
                         spec_path: spec_path.clone(),
                         project_key: key.clone(),
@@ -404,7 +404,7 @@ impl GsdvGuiApp {
                             .hint_text("task-key")
                             .desired_width(f32::INFINITY),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     let request = WorkflowMutationRequest::AddTask {
                         spec_path: spec_path.clone(),
                         project_key: project_key.clone(),
@@ -463,7 +463,7 @@ impl GsdvGuiApp {
                             .hint_text("Step title")
                             .desired_width(f32::INFINITY),
                     );
-                    key_response.request_focus();
+                    keep_focus(&key_response);
                     ui.add_space(10.0);
                     ui.label(section_label(i18n::text(self.app_language, "DESC")));
                     ui.add_sized(
@@ -528,7 +528,7 @@ impl GsdvGuiApp {
                             .hint_text("project-key")
                             .desired_width(f32::INFINITY),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     let request = WorkflowMutationRequest::RenameProject {
                         project_path: project_path.clone(),
                         new_key: key.clone(),
@@ -582,7 +582,7 @@ impl GsdvGuiApp {
                             .hint_text("task-key")
                             .desired_width(f32::INFINITY),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     let request = WorkflowMutationRequest::RenameTask {
                         task_path: task_path.clone(),
                         new_key: key.clone(),
@@ -637,7 +637,7 @@ impl GsdvGuiApp {
                             .hint_text("step.key")
                             .desired_width(f32::INFINITY),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     let request = WorkflowMutationRequest::RenameStep {
                         task_path: task_path.clone(),
                         step_path: step_path.clone(),
@@ -697,7 +697,7 @@ impl GsdvGuiApp {
                             .hint_text("Merged step title")
                             .desired_width(f32::INFINITY),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     let request = WorkflowMutationRequest::MergeSteps {
                         task_path: task_path.clone(),
                         step_paths: step_paths.clone(),
@@ -774,7 +774,7 @@ impl GsdvGuiApp {
                         [ui.available_width(), 34.0],
                         egui::TextEdit::singleline(&mut name),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(muted(i18n::text(self.app_language, "Common")));
@@ -811,7 +811,7 @@ impl GsdvGuiApp {
                         [ui.available_width(), 34.0],
                         egui::TextEdit::singleline(&mut name),
                     );
-                    response.request_focus();
+                    keep_focus(&response);
                     ui.add_space(10.0);
                     ui.label(muted(i18n::text(self.app_language, "Location")));
                     ui.label(RichText::new(display_path(&dir)).color(theme::text()));

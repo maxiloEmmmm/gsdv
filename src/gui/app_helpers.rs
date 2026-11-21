@@ -118,6 +118,8 @@ pub(super) fn reviewer_min_width_px() -> f32 {
     f32::from(crate::reviewer::MIN_REVIEWER_WIDTH) * 8.5
 }
 
+pub(super) use crate::gui::focus::keep_focus;
+
 /// Returns whether optional screenshot request file polling is enabled.
 pub(super) fn screenshot_request_poll_enabled() -> bool {
     env::var_os(SCREENSHOT_REQUEST_POLL_ENV)
