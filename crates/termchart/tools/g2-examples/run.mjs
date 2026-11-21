@@ -1,0 +1,30 @@
+// 批量：esbuild 打包每个示例 → 子进程运行 → specs/<分类>__<子类>__<名字>.json
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import * as esbuild from 'esbuild';
+const WORK = process.env.WORK || '/tmp/g2-harness';
+const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
+const root = (process.env.G2_REPO || '/tmp/g2') + '/site/examples';
+for (const d of ['build', 'specs', 'data', 'resolved']) fs.mkdirSync(`${WORK}/${d}`, { recursive: true });
+const only = process.argv[2];
+const files = [];
+for (const cat of fs.readdirSync(root)) for (const sub of fs.readdirSync(path.join(root, cat))) {
+  const demo = path.join(root, cat, sub, 'demo');
+  if (!fs.existsSync(demo)) continue;
+  for (const f of fs.readdirSync(demo)) if (f.endsWith('.ts') || f.endsWith('.js')) files.push([cat, sub, f, path.join(demo, f)]);
+}
+const stub = { name: 'stub', setup(b) { b.onResolve({ filter: /^(@antv\/g$|@antv\/g-|@antv\/g2-extension|webfontloader|@antv\/g-lottie)/ }, () => ({ path: `${TOOLS}/mocks/stub.cjs` })); } };
+let ok = 0, fail = 0;
+for (const [cat, sub, f, file] of files) {
+  const id = `${cat}__${sub}__${f.replace(/\.(ts|js)$/, '')}`;
+  if (only && !id.includes(only)) continue;
+  const out = `${WORK}/build/${id}.mjs`;
+  const spec = `${WORK}/specs/${id}.json`;
+  try {
+    await esbuild.build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, plugins: [stub], logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' } });
+  } catch (e) { fs.writeFileSync(spec + '.err', 'build: ' + e.message); fail++; continue; }
+  const r = spawnSync('node', ['--import', `${TOOLS}/setup.mjs`, out], { env: { ...process.env, SPEC_OUT: spec, RUN_MS: '6000' }, timeout: 20000, encoding: 'utf8' });
+  if (fs.existsSync(spec)) ok++; else { fs.writeFileSync(spec + '.err', 'run: ' + (r.stderr || '').slice(0, 2000)); fail++; }
+}
+console.log(`ok=${ok} fail=${fail}`);
