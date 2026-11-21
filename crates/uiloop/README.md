@@ -18,7 +18,7 @@ uiloop = { version = "0.1", features = ["crossterm"] }
 
 - **状态单线程**：应用状态只在循环线程里读写，没有锁、没有竞争。
 - **一切变化都是事件**：异步任务、后台线程、键盘鼠标监听、PTY 输出都只通过 `Sender` 投递事件，从不直接改状态。
-- **处理函数只改状态**：`Handler::handle` 只能修改内存状态、派发异步工作、请求渲染、安排定时器；不能阻塞、不能 `await`——结果回来时是新的事件。
+- **处理函数只改状态**：`Handler::handle` 只能修改内存状态、派发异步工作、请求渲染、安排定时器；不能阻塞、不能 `await`——结果回来时是新的事件。**这是使用 uiloop 最重要的一条规则，见下面的[处理函数规则](#处理函数规则)。**
 - **渲染由处理函数决定**：需要更新画面时调用 `ctx.mark_render_dirty()`；一批里请求再多次也只渲染一次，渲染看到的是这一批处理完之后的状态。
 - **内部帧率上限**（`max_frame_rate`，不是显示器刷新率）：有待渲染时，距上一帧满一个帧间隔才渲染；疯狂"事件 + 渲染请求"也最多每秒 `max_frame_rate` 次。没到帧时间就继续处理事件，到点立即渲染。
 - **事件预算**（`event_budget`，默认 200ms）：没有渲染需要时，一批最多连续处理多久事件；剩余事件留到下一轮，顺序不变。
@@ -34,6 +34,55 @@ loop
 
 gsdv 的 GUI 和 TUI 都跑在这个循环上：唯一 `AppEvent` 队列就是 `Runtime` 的队列，
 TUI 用 `run`，egui 用 `begin_frame` / `end_frame`（见下）。
+
+## 处理函数规则
+
+`Handler::handle`、`batch_start`、`batch_end` 和 `App::render` 都在循环线程上同步执行。任何一个阻塞，输入、定时器、渲染就一起停住；事件预算只在两个事件之间检查，打断不了正在执行的回调。
+
+**只允许：**
+
+- 读写内存里的状态；
+- `ctx.mark_render_dirty()`、`ctx.schedule_after` / `schedule_at` / `wake_at`、`ctx.quit()`；
+- 把工作派到后台（线程、线程池、async 运行时），同时把 `ctx.sender()` 交给它。
+
+**禁止**（"平时很快"也不行，慢盘、网络盘、大仓库、对端卡住都会让它变慢）：
+
+- 文件读写、目录扫描，`std::process::Command` 等同步外部调用（git、shell 命令）；
+- 阻塞的网络请求、`block_on`，等待 channel / `JoinHandle` / 锁 / 条件变量；
+- `thread::sleep`（要延时用 `ctx.schedule_after`）；
+- 重 CPU 计算：解析大文件、算 diff、整篇语法高亮等，放后台算好再把结果投递回来。
+
+**标准写法**：处理函数先改状态（例如显示"加载中"），再派发工作；结果作为新事件回来：
+
+```rust
+enum Event { Open(PathBuf), Loaded(PathBuf, std::io::Result<String>) }
+
+fn handle(&mut self, event: Event, ctx: &mut Ctx<'_, Event>) {
+    match event {
+        Event::Open(path) => {
+            self.loading = Some(path.clone());
+            ctx.mark_render_dirty();
+            let tx = ctx.sender();
+            std::thread::spawn(move || {
+                let text = std::fs::read_to_string(&path); // 阻塞只发生在后台线程
+                let _ = tx.send(Event::Loaded(path, text));
+            });
+        }
+        Event::Loaded(path, text) => {
+            // 结果可能已经过期（用户又打开了别的文件），对不上就丢弃。
+            if self.loading.as_ref() == Some(&path) {
+                self.loading = None;
+                self.text = text.ok();
+                ctx.mark_render_dirty();
+            }
+        }
+    }
+}
+```
+
+async 运行时同理：在 `tokio::spawn` 之类的任务里 `.await`，完成后 `tx.send(...)`。`Sender` 可克隆、可跨线程；循环退出后 `send` 返回 `Err(Closed)`，后台任务据此结束即可。
+
+**发现违规**：`runtime.stats().slow_handler_calls` 是 `Handler` 回调单次耗时超过 `SLOW_HANDLER_CALL`（16ms，60Hz 的一帧）的次数，`longest_handler_call` 是最长的一次。开发时可以定期打印，或在测试里断言为 0。计时复用了循环本来就要读的时钟，空处理函数下每个事件多约 10ns。
 
 ## 用法
 

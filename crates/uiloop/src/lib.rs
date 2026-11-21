@@ -6,6 +6,8 @@
 //!   [`Sender`] 投递事件，从不直接修改状态。
 //! - **处理函数只改状态**：[`Handler::handle`] 里只能修改内存状态、派发异步工作、
 //!   请求渲染或安排定时器；不能阻塞、不能等待结果——结果回来时是新的事件。
+//!   文件 IO、外部命令、阻塞网络请求、等锁、重计算都要派到后台，见 [`Handler`] 的规则；
+//!   违规可以用 [`Stats::slow_handler_calls`] 发现。
 //! - **渲染由处理函数决定**：需要更新画面时调用 [`Ctx::mark_render_dirty`]；
 //!   一批里请求再多次也只合并成一次。
 //! - **fps 上限**：有待渲染时，距上一帧满一个帧间隔才渲染；没到点就继续处理事件，
@@ -67,13 +69,26 @@ impl Config {
 }
 
 /// 事件处理：持有全部状态，只在循环线程里被访问。
+///
+/// # 规则
+///
+/// 所有回调都在循环线程上同步执行，**不能阻塞**：一阻塞，输入、定时器和渲染就一起停住，
+/// 事件预算也打断不了正在执行的回调。
+///
+/// - 只允许：读写内存状态、[`Ctx::mark_render_dirty`]、定时器、[`Ctx::quit`]，
+///   以及把工作派到后台并带上 [`Ctx::sender`]。
+/// - 禁止：文件读写和目录扫描、`std::process::Command` 等同步外部调用、阻塞的网络请求、
+///   `block_on`、等待 channel / 锁 / `JoinHandle`、`thread::sleep`、重 CPU 计算。
+/// - 慢工作的结果完成后作为新事件投递回来（示例见 crate README 的"处理函数规则"）。
+///
+/// 单次超过 [`SLOW_HANDLER_CALL`] 的回调计入 [`Stats::slow_handler_calls`]。
 pub trait Handler<E> {
-    /// 处理一个事件：只能修改状态、派发异步工作、请求渲染、安排定时器。
+    /// 处理一个事件：只能修改状态、派发异步工作、请求渲染、安排定时器；不能阻塞。
     fn handle(&mut self, event: E, ctx: &mut Ctx<'_, E>);
 
     /// 每批开始（等待结束后、消费事件前）调用一次。
     ///
-    /// 适合把"到期检查"转成事件投递，投递的事件在本批内就会被消费。
+    /// 适合把"到期检查"转成事件投递，投递的事件在本批内就会被消费。只能做轻量工作，不能阻塞。
     fn batch_start(&mut self, _ctx: &mut Ctx<'_, E>) {}
 
     /// 每批事件消费完（渲染判断前）调用一次。
@@ -85,7 +100,7 @@ pub trait Handler<E> {
 
 /// 自己负责渲染的应用（[`Runtime::run`] / [`Runtime::step`] 使用）。
 pub trait App<E>: Handler<E> {
-    /// 渲染一帧：读取已准备好的状态。
+    /// 渲染一帧：读取已准备好的状态。不能阻塞，也不要在这里加载数据或做重计算。
     fn render(&mut self, ctx: &mut Ctx<'_, E>);
 }
 
@@ -264,6 +279,32 @@ pub struct Stats {
     pub skipped_renders: u64,
     /// 外部帧模式下，为等帧时间而在 `begin_frame` 里等待的次数（等待期间仍消费事件）。
     pub frame_waits: u64,
+    /// [`Handler`] 回调（`handle` / `batch_start` / `batch_end`）单次耗时超过
+    /// [`SLOW_HANDLER_CALL`] 的次数。不为 0 说明有处理函数在阻塞循环，见 [`Handler`] 的规则。
+    pub slow_handler_calls: u64,
+    /// [`Handler`] 回调单次耗时的最大值。
+    pub longest_handler_call: Duration,
+}
+
+/// 慢处理阈值：[`Handler`] 回调单次超过它就计入 [`Stats::slow_handler_calls`]。
+///
+/// 取 60Hz 的一帧：处理函数卡这么久，就已经能让输入和渲染掉帧。
+pub const SLOW_HANDLER_CALL: Duration = Duration::from_millis(16);
+
+impl Stats {
+    /// 记录一次 [`Handler`] 回调：`start` 为开始时刻，返回结束时刻，供调用方当作"现在"复用，
+    /// 这样计时不额外读时钟。
+    fn record_handler_call(&mut self, start: Instant) -> Instant {
+        let end = Instant::now();
+        let took = end.saturating_duration_since(start);
+        if took > SLOW_HANDLER_CALL {
+            self.slow_handler_calls += 1;
+        }
+        if took > self.longest_handler_call {
+            self.longest_handler_call = took;
+        }
+        end
+    }
 }
 
 /// 一次 [`Runtime::step`] 的结果。
@@ -428,14 +469,17 @@ impl<E> Runtime<E> {
             *ctx.wake = None;
         }
         app.batch_start(&mut ctx);
+        let mut now = self.stats.record_handler_call(started);
         while let Some(event) = ctx.timers.pop_due(started) {
             app.handle(event, &mut ctx);
+            now = self.stats.record_handler_call(now);
             handled += 1;
         }
-        while started.elapsed() < budget {
+        while now.saturating_duration_since(started) < budget {
             match self.rx.try_recv() {
                 Ok(event) => {
                     app.handle(event, &mut ctx);
+                    now = self.stats.record_handler_call(now);
                     handled += 1;
                 }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
@@ -443,6 +487,7 @@ impl<E> Runtime<E> {
         }
         ctx.now = Instant::now();
         app.batch_end(&mut ctx);
+        self.stats.record_handler_call(ctx.now);
         self.render_dirty |= render_requested;
         self.stats.events += handled as u64;
         self.stats.batches += 1;
@@ -493,11 +538,14 @@ impl<E> Runtime<E> {
                 *ctx.wake = None;
             }
             app.batch_start(&mut ctx);
+            // 最近一次读到的时钟：每个回调结束时读一次，下一轮直接复用。
+            let mut now = self.stats.record_handler_call(started);
             loop {
-                let now = Instant::now();
                 ctx.now = now;
-                while let Some(event) = ctx.timers.pop_due(now) {
+                let timers_due = now;
+                while let Some(event) = ctx.timers.pop_due(timers_due) {
                     app.handle(event, &mut ctx);
+                    now = self.stats.record_handler_call(now);
                     handled += 1;
                 }
                 if *ctx.quit {
@@ -506,15 +554,16 @@ impl<E> Runtime<E> {
                 match self.rx.try_recv() {
                     Ok(event) => {
                         app.handle(event, &mut ctx);
+                        now = self.stats.record_handler_call(now);
                         handled += 1;
-                        if Instant::now() >= stop_at {
+                        if now >= stop_at {
                             more_pending = true;
                             self.stats.budget_breaks += 1;
                             break;
                         }
                     }
                     Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
-                        let now = Instant::now();
+                        now = Instant::now();
                         if now >= due_at {
                             break;
                         }
@@ -529,11 +578,13 @@ impl<E> Runtime<E> {
                         }
                         match self.rx.recv_timeout(until - now) {
                             Ok(event) => {
-                                ctx.now = Instant::now();
+                                let start = Instant::now();
+                                ctx.now = start;
                                 app.handle(event, &mut ctx);
+                                now = self.stats.record_handler_call(start);
                                 handled += 1;
                             }
-                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Timeout) => now = Instant::now(),
                             Err(RecvTimeoutError::Disconnected) => break,
                         }
                     }
@@ -541,6 +592,7 @@ impl<E> Runtime<E> {
             }
             ctx.now = Instant::now();
             app.batch_end(&mut ctx);
+            self.stats.record_handler_call(ctx.now);
         }
         // 帧马上就要画，本批的渲染请求由这一帧满足。
         let _ = render_requested;
@@ -635,13 +687,17 @@ impl<E> Runtime<E> {
                 *ctx.wake = None;
             }
             app.batch_start(&mut ctx);
+            // 最近一次读到的时钟：每个回调结束时读一次，下一轮直接复用。
+            let mut now = self.stats.record_handler_call(started);
             // 先处理到期的定时器。
             while let Some(event) = ctx.timers.pop_due(started) {
                 app.handle(event, &mut ctx);
+                now = self.stats.record_handler_call(now);
                 handled += 1;
             }
             if let Some(event) = first {
                 app.handle(event, &mut ctx);
+                now = self.stats.record_handler_call(now);
                 handled += 1;
             }
             // 预算内尽量消费；停止条件：队列空了、预算用完，或已有待渲染且帧到点。
@@ -651,7 +707,6 @@ impl<E> Runtime<E> {
                 .last_render
                 .map(|last| last + self.config.frame_interval());
             loop {
-                let now = Instant::now();
                 if now >= budget_end {
                     more_pending = true;
                     self.stats.budget_breaks += 1;
@@ -668,6 +723,7 @@ impl<E> Runtime<E> {
                 match self.rx.try_recv() {
                     Ok(event) => {
                         app.handle(event, &mut ctx);
+                        now = self.stats.record_handler_call(now);
                         handled += 1;
                     }
                     Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
@@ -678,6 +734,7 @@ impl<E> Runtime<E> {
             }
             ctx.now = Instant::now();
             app.batch_end(&mut ctx);
+            self.stats.record_handler_call(ctx.now);
         }
         self.stats.events += handled as u64;
         self.stats.batches += 1;

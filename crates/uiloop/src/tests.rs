@@ -558,3 +558,87 @@ fn has_pending_events_peeks_without_reordering() {
     assert_eq!(app.seen, [0, 1, 2]);
     assert!(!runtime.has_pending_events());
 }
+
+/// 处理函数阻塞超过一帧会计入 `slow_handler_calls`；三种驱动方式都统计，快的不算。
+#[test]
+fn slow_handle_calls_are_counted_in_every_drive_mode() {
+    let slow = SLOW_HANDLER_CALL + Duration::from_millis(10);
+    let send_mix = |runtime: &Runtime<Ev>| {
+        let sender = runtime.sender();
+        sender.send(Ev::Add(1)).unwrap();
+        sender.send(Ev::Slow(slow)).unwrap();
+        sender.send(Ev::Add(2)).unwrap();
+    };
+    let check = |mode: &str, stats: Stats| {
+        assert_eq!(stats.events, 3, "{mode}");
+        assert_eq!(stats.slow_handler_calls, 1, "{mode}");
+        assert!(stats.longest_handler_call >= slow, "{mode}: {stats:?}");
+    };
+
+    let mut runtime = Runtime::new(config(1000, 0));
+    send_mix(&runtime);
+    runtime.drain(&mut TestApp::default(), Duration::from_secs(1));
+    check("drain", runtime.stats());
+
+    let mut runtime = Runtime::new(config(1000, 0));
+    send_mix(&runtime);
+    runtime.step(&mut TestApp::default());
+    check("step", runtime.stats());
+
+    let mut runtime = Runtime::new(config(1000, 0));
+    send_mix(&runtime);
+    runtime.begin_frame(&mut TestApp::default());
+    runtime.end_frame(false);
+    check("begin_frame", runtime.stats());
+}
+
+/// 只有快事件时不报慢处理。
+#[test]
+fn fast_handle_calls_are_not_counted_as_slow() {
+    let mut runtime = Runtime::new(config(1000, 0));
+    let sender = runtime.sender();
+    for value in 0..1000 {
+        sender.send(Ev::Add(value)).unwrap();
+    }
+    runtime.step(&mut TestApp::default());
+    let stats = runtime.stats();
+    assert_eq!(stats.events, 1000);
+    assert_eq!(stats.slow_handler_calls, 0);
+    assert!(stats.longest_handler_call < SLOW_HANDLER_CALL, "{stats:?}");
+}
+
+/// 慢的定时器事件和慢的 `batch_end` 也会计入。
+#[test]
+fn slow_timer_event_and_slow_batch_end_are_counted() {
+    struct SlowBatchEnd(Duration);
+    impl Handler<Ev> for SlowBatchEnd {
+        fn handle(&mut self, event: Ev, _ctx: &mut Ctx<'_, Ev>) {
+            if let Ev::Slow(duration) = event {
+                thread::sleep(duration);
+            }
+        }
+        fn batch_end(&mut self, _ctx: &mut Ctx<'_, Ev>) {
+            thread::sleep(self.0);
+        }
+    }
+    let slow = SLOW_HANDLER_CALL + Duration::from_millis(10);
+    let mut runtime = Runtime::new(config(1000, 0));
+    let mut app = SlowBatchEnd(slow);
+    {
+        let mut render_requested = false;
+        let mut ctx = Ctx {
+            sender: &runtime.sender,
+            timers: &mut runtime.timers,
+            wake: &mut runtime.wake,
+            render_requested: &mut render_requested,
+            frame_skipped: false,
+            quit: &mut runtime.quit,
+            now: Instant::now(),
+        };
+        ctx.schedule_after(Duration::ZERO, Ev::Slow(slow));
+    }
+    runtime.drain(&mut app, Duration::from_secs(1));
+    let stats = runtime.stats();
+    assert_eq!(stats.events, 1);
+    assert_eq!(stats.slow_handler_calls, 2, "{stats:?}");
+}
