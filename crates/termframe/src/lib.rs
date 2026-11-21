@@ -10,6 +10,8 @@
 
 pub mod caps;
 pub mod diff;
+#[cfg(all(feature = "term", unix))]
+pub mod embed;
 pub mod frame;
 pub mod geom;
 pub mod input;
