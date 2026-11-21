@@ -26,6 +26,8 @@ pub(super) struct WorkflowBrowser {
     pub step_tree_scroll: usize,
     /// step 说明 Markdown 首个可见行。
     pub step_content_scroll: usize,
+    /// Markdown 解析缓存（task、step、内容区共用）。
+    pub markdown_cache: termframe::markdown::MarkdownCache,
 }
 
 /// Workflow 左侧 tree 的一行。
@@ -81,44 +83,6 @@ pub(super) enum WorkflowScrollRegion {
     Steps,
     /// 当前 step 的说明 Markdown。
     StepContent,
-}
-
-/// Markdown 行的语义样式。
-///
-/// 适用场景：把 CommonMark block 映射到 xterm 色彩。示例：Heading -> 蓝色粗体。
-#[derive(Debug, Clone, Copy, Default)]
-enum MarkdownLineStyle {
-    /// 普通正文。
-    #[default]
-    Body,
-    /// 标题及其级别。
-    Heading(u8),
-    /// 引用块。
-    Quote,
-    /// 代码块。
-    Code,
-    /// 分隔线。
-    Rule,
-}
-
-/// 解析后的单条 Markdown 显示行。
-///
-/// 适用场景：右侧只读预览滚动。示例：长段落按终端宽度拆成多行。
-#[derive(Debug, Clone, Default)]
-struct MarkdownLine {
-    /// 不含 ANSI 的纯文本。
-    text: String,
-    /// 整行语义样式。
-    style: MarkdownLineStyle,
-}
-
-/// Markdown 解析期间的列表层级状态。
-///
-/// 适用场景：无序和有序列表生成稳定前缀。示例：有序列表从 3 开始。
-#[derive(Debug, Clone, Copy)]
-struct MarkdownListState {
-    /// 有序列表下一项编号；None 表示无序列表。
-    next_number: Option<u64>,
 }
 
 /// 让浏览器跟随当前 workspace，并在 tree 首次到达时选择 root。
@@ -630,6 +594,7 @@ pub(super) fn draw_browser(
                 height: body_height,
             },
             &mut browser.content_scroll,
+            &mut browser.markdown_cache,
         );
     }
 }
@@ -666,6 +631,7 @@ fn draw_task_workspace(
             height: task_height,
         },
         &mut browser.task_scroll,
+        &mut browser.markdown_cache,
     );
 
     let bottom_y = split_y.saturating_add(1);
@@ -748,6 +714,7 @@ fn draw_task_workspace(
             height: bottom_height,
         },
         &mut browser.step_content_scroll,
+        &mut browser.markdown_cache,
     );
 }
 
@@ -775,50 +742,22 @@ fn step_panel_width(content_width: u16) -> u16 {
         .min(content_width.saturating_sub(8))
 }
 
-/// 在指定矩形内绘制可独立滚动的 Markdown。
-///
-/// 适用场景：root/project、task 和 step 复用同一轻量渲染器。
+/// 在矩形里绘制 Markdown（解析结果按内容与宽度缓存）。
 pub(super) fn draw_markdown_region(
     frame: &mut [RenderLine],
     markdown: &str,
     rect: TuiRect,
     scroll: &mut usize,
+    cache: &mut termframe::markdown::MarkdownCache,
 ) {
-    if rect.width == 0 || rect.height == 0 {
-        return;
-    }
-    let palette = tui_markdown_palette();
-    let lines = markdown_lines(markdown, rect.width.max(1));
-    *scroll = (*scroll).min(lines.len().saturating_sub(usize::from(rect.height)));
-    if lines.is_empty() {
-        styled_overlay_text(
-            frame,
-            rect.y,
-            rect.x,
-            "(empty)",
-            palette.muted,
-            palette.background,
-            false,
-        );
-        return;
-    }
-    for (screen_index, line) in lines
-        .iter()
-        .skip(*scroll)
-        .take(usize::from(rect.height))
-        .enumerate()
-    {
-        let (foreground, bold) = markdown_style(line.style, palette);
-        styled_overlay_text(
-            frame,
-            rect.y.saturating_add(screen_index as u16),
-            rect.x,
-            &clip_text(&line.text, rect.width),
-            foreground,
-            palette.background,
-            bold,
-        );
-    }
+    termframe::markdown::draw(
+        frame,
+        cache,
+        markdown,
+        rect,
+        scroll,
+        &tui_markdown_palette().to_termframe(),
+    );
 }
 
 /// 根据指针位置返回 Workflow 独立滚动区域。
@@ -855,234 +794,6 @@ pub(super) fn scroll_region(
     } else {
         WorkflowScrollRegion::StepContent
     }
-}
-
-/// 返回 Markdown 语义样式对应的 xterm RGB。
-///
-/// 适用场景：右侧预览。示例：代码 -> 低亮蓝灰色，引用 -> muted。
-fn markdown_style(style: MarkdownLineStyle, palette: TuiMarkdownPalette) -> ((u8, u8, u8), bool) {
-    match style {
-        MarkdownLineStyle::Heading(level) => (
-            if level <= 2 {
-                palette.heading
-            } else {
-                palette.subheading
-            },
-            true,
-        ),
-        MarkdownLineStyle::Quote => (palette.muted, false),
-        MarkdownLineStyle::Code => (palette.code, false),
-        MarkdownLineStyle::Rule => (palette.rule, false),
-        MarkdownLineStyle::Body => (palette.body, false),
-    }
-}
-
-/// 使用 pulldown-cmark 将 Markdown 转成按终端宽度换行的显示行。
-///
-/// 适用场景：只读预览，不生成 HTML。示例：链接 -> 文本和目标地址。
-fn markdown_lines(markdown: &str, width: u16) -> Vec<MarkdownLine> {
-    let mut options = Options::empty();
-    options
-        .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut style = MarkdownLineStyle::Body;
-    let mut lists = Vec::<MarkdownListState>::new();
-    let mut links = Vec::<String>::new();
-    let mut quote_depth = 0_usize;
-    let mut in_code = false;
-
-    for event in Parser::new_ext(markdown, options) {
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                style = MarkdownLineStyle::Heading(heading_level(level));
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                style = MarkdownLineStyle::Body;
-            }
-            Event::Start(Tag::Paragraph) => {
-                if quote_depth > 0 && current.is_empty() {
-                    current.push_str(&"│ ".repeat(quote_depth));
-                    style = MarkdownLineStyle::Quote;
-                }
-            }
-            Event::End(TagEnd::Paragraph) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                style = if in_code {
-                    MarkdownLineStyle::Code
-                } else {
-                    MarkdownLineStyle::Body
-                };
-            }
-            Event::Start(Tag::BlockQuote(_)) => quote_depth = quote_depth.saturating_add(1),
-            Event::End(TagEnd::BlockQuote(_)) => quote_depth = quote_depth.saturating_sub(1),
-            Event::Start(Tag::CodeBlock(_)) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                in_code = true;
-                style = MarkdownLineStyle::Code;
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                in_code = false;
-                style = MarkdownLineStyle::Body;
-            }
-            Event::Start(Tag::List(start)) => {
-                lists.push(MarkdownListState { next_number: start });
-            }
-            Event::End(TagEnd::List(_)) => {
-                lists.pop();
-                flush_markdown_line(&mut lines, &mut current, style, width);
-            }
-            Event::Start(Tag::Item) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                current.push_str(&"  ".repeat(lists.len().saturating_sub(1)));
-                let marker = lists
-                    .last_mut()
-                    .and_then(|list| {
-                        let number = list.next_number?;
-                        list.next_number = Some(number.saturating_add(1));
-                        Some(format!("{number}. "))
-                    })
-                    .unwrap_or_else(|| "• ".to_string());
-                current.push_str(&marker);
-            }
-            Event::End(TagEnd::Item) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-            }
-            Event::Start(Tag::Link { dest_url, .. }) => links.push(dest_url.into_string()),
-            Event::End(TagEnd::Link) => {
-                if let Some(url) = links.pop()
-                    && !url.is_empty()
-                {
-                    current.push_str(" (");
-                    current.push_str(&url);
-                    current.push(')');
-                }
-            }
-            Event::Text(text) => {
-                append_markdown_text(&mut lines, &mut current, &text, style, width, in_code)
-            }
-            Event::Code(text) => {
-                current.push(char::from(96));
-                current.push_str(&text);
-                current.push(char::from(96));
-            }
-            Event::InlineMath(text) => {
-                current.push('$');
-                current.push_str(&text);
-                current.push('$');
-            }
-            Event::DisplayMath(text) => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                current.push_str(&text);
-                flush_markdown_line(&mut lines, &mut current, MarkdownLineStyle::Code, width);
-            }
-            Event::SoftBreak | Event::HardBreak => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-            }
-            Event::Rule => {
-                flush_markdown_line(&mut lines, &mut current, style, width);
-                lines.push(MarkdownLine {
-                    text: "─".repeat(usize::from(width)),
-                    style: MarkdownLineStyle::Rule,
-                });
-            }
-            Event::TaskListMarker(checked) => {
-                current.push_str(if checked { "[x] " } else { "[ ] " });
-            }
-            Event::FootnoteReference(label) => {
-                current.push_str("[^");
-                current.push_str(&label);
-                current.push(']');
-            }
-            Event::Html(text) | Event::InlineHtml(text) => current.push_str(&text),
-            Event::Start(_) | Event::End(_) => {}
-        }
-    }
-    flush_markdown_line(&mut lines, &mut current, style, width);
-    lines
-}
-
-/// 把 HeadingLevel 转成紧凑数字。
-///
-/// 适用场景：标题色阶。示例：H3 -> 3。
-fn heading_level(level: HeadingLevel) -> u8 {
-    match level {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
-}
-
-/// 追加可能含换行的 Markdown 文本事件。
-///
-/// 适用场景：代码块 Text 可以一次携带多行。示例：两行文本 -> 两条 Code 行。
-fn append_markdown_text(
-    lines: &mut Vec<MarkdownLine>,
-    current: &mut String,
-    text: &str,
-    style: MarkdownLineStyle,
-    width: u16,
-    preserve_newlines: bool,
-) {
-    if !preserve_newlines {
-        current.push_str(text);
-        return;
-    }
-    let mut parts = text.split('\n').peekable();
-    while let Some(part) = parts.next() {
-        current.push_str(part);
-        if parts.peek().is_some() {
-            flush_markdown_line(lines, current, style, width);
-        }
-    }
-}
-
-/// 把当前逻辑行按显示宽度换行并清空缓冲。
-///
-/// 适用场景：中文宽字符与 ASCII 混排。示例：80 列段落 -> 多个 80 列以内行。
-fn flush_markdown_line(
-    lines: &mut Vec<MarkdownLine>,
-    current: &mut String,
-    style: MarkdownLineStyle,
-    width: u16,
-) {
-    if current.is_empty() {
-        return;
-    }
-    for text in wrap_display_text(current, width.max(1)) {
-        lines.push(MarkdownLine { text, style });
-    }
-    current.clear();
-}
-
-/// 按终端显示列宽拆分文本。
-///
-/// 适用场景：避免中文或宽字符越过右边界。示例：宽度 4 的中文文本自动折行。
-fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
-    let limit = usize::from(width.max(1));
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut used = 0_usize;
-    for ch in text.chars() {
-        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used > 0 && used.saturating_add(char_width) > limit {
-            lines.push(current);
-            current = String::new();
-            used = 0;
-        }
-        current.push(ch);
-        used = used.saturating_add(char_width);
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
 }
 
 /// 返回 Path 的稳定终端文本。

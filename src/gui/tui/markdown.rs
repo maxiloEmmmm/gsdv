@@ -38,6 +38,8 @@ pub(super) struct MarkdownWorkbench {
     /// 最近确认已保存文本。
     /// 编辑器：文本、光标、滚动。
     pub editor: termframe::widgets::TextArea,
+    /// 预览的 Markdown 解析缓存。
+    pub markdown_cache: termframe::markdown::MarkdownCache,
     pub saved_text: String,
     /// Preview 或 Edit。
     pub mode: MarkdownWorkbenchMode,
@@ -98,6 +100,7 @@ impl MarkdownWorkbenches {
                         follow_cursor: true,
                         ..termframe::widgets::TextArea::default()
                     },
+                    markdown_cache: termframe::markdown::MarkdownCache::default(),
                     saved_text: saved_text.to_string(),
                     mode: MarkdownWorkbenchMode::Preview,
                     saving: false,
@@ -464,6 +467,7 @@ fn draw_markdown_preview(
             height: remaining,
         },
         &mut item.editor.scroll,
+        &mut item.markdown_cache,
     );
 }
 
@@ -475,54 +479,15 @@ pub(super) fn draw_decoded_image(
     rect: TuiRect,
     image: &local_image::DecodedLocalImage,
 ) -> u16 {
-    if rect.width == 0 || rect.height == 0 || image.width == 0 || image.height == 0 {
-        return 0;
-    }
-    let target_width = rect.width.min(image.width as u16).max(1);
-    let proportional_rows =
-        ((f64::from(target_width) * image.height as f64 / image.width as f64 / 2.0).round() as u16)
-            .max(1);
-    let target_rows = proportional_rows.min(rect.height).max(1);
-    for row in 0..target_rows {
-        let mut ansi = String::new();
-        for column in 0..target_width {
-            let source_x = usize::from(column) * image.width / usize::from(target_width);
-            let top_y = usize::from(row) * 2 * image.height / (usize::from(target_rows) * 2);
-            let bottom_y = ((usize::from(row) * 2 + 1) * image.height
-                / (usize::from(target_rows) * 2))
-                .min(image.height - 1);
-            let top = rgba_pixel(image, source_x, top_y);
-            let bottom = rgba_pixel(image, source_x, bottom_y);
-            ansi.push_str(&format!(
-                "\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m▀",
-                top.0, top.1, top.2, bottom.0, bottom.1, bottom.2
-            ));
-        }
-        ansi.push_str("\x1b[0m");
-        if let Some(line) = frame.get_mut(usize::from(rect.y.saturating_add(row))) {
-            line.push_raw(rect.x, ansi);
-        }
-    }
-    target_rows
-}
-
-/// 从 RGBA8 图片读取一个像素，并把透明像素合成到深色背景。
-///
-/// 适用场景：ANSI 不支持 alpha。示例：透明像素 -> TUI 背景色。
-fn rgba_pixel(image: &local_image::DecodedLocalImage, x: usize, y: usize) -> (u8, u8, u8) {
-    let offset = (y * image.width + x) * 4;
-    let pixel = image
-        .rgba
-        .get(offset..offset + 4)
-        .unwrap_or(&[11, 16, 22, 255]);
-    let alpha = u16::from(pixel[3]);
-    let blend = |foreground: u8, background: u8| {
-        ((u16::from(foreground) * alpha + u16::from(background) * (255 - alpha)) / 255) as u8
-    };
-    (
-        blend(pixel[0], 11),
-        blend(pixel[1], 16),
-        blend(pixel[2], 22),
+    termframe::image::draw_halfblocks(
+        frame,
+        rect,
+        termframe::image::RgbaImage {
+            width: image.width,
+            height: image.height,
+            rgba: &image.rgba,
+        },
+        termframe::Rgb(11, 16, 22),
     )
 }
 

@@ -14,7 +14,11 @@ pub mod diff;
 pub mod embed;
 pub mod frame;
 pub mod geom;
+#[cfg(feature = "image")]
+pub mod image;
 pub mod input;
+#[cfg(feature = "markdown")]
+pub mod markdown;
 pub mod pacing;
 pub mod session;
 pub mod style;

@@ -23,6 +23,21 @@ pub(super) struct TuiMarkdownPalette {
     pub rule: (u8, u8, u8),
 }
 
+impl TuiMarkdownPalette {
+    /// 转成 termframe 的 Markdown 配色。
+    pub(super) fn to_termframe(self) -> termframe::markdown::MarkdownPalette {
+        termframe::markdown::MarkdownPalette {
+            background: self.background.into(),
+            body: self.body.into(),
+            heading: self.heading.into(),
+            subheading: self.subheading.into(),
+            muted: self.muted.into(),
+            code: self.code.into(),
+            rule: self.rule.into(),
+        }
+    }
+}
+
 /// 返回与 GUI dark Markdown 一致的终端色板。
 ///
 /// 适用场景：TUI 固定深色表面。示例：body -> `#A3AEBB`。
