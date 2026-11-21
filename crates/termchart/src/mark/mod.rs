@@ -1,10 +1,14 @@
 //! Mark：把通道值变成几何（G2 `src/mark`），并把图元光栅化（G2 `src/shape` 的终端版）。
 
 mod basic;
+mod hierarchy;
 mod more;
+mod relation;
 
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text};
+pub use hierarchy::{Pack, PackCircle, Partition, TreeMark, Treemap};
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
+pub use relation::{Chord, ForceGraph, Sankey};
 
 use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
@@ -278,6 +282,15 @@ impl Default for Registry {
         r.register("box", Boxplot { composite: false });
         r.register("boxplot", Boxplot { composite: true });
         more::register_composites(&mut r);
+        // 层级与关系布局（复合 mark）。
+        r.register("treemap", Treemap);
+        r.register("pack", Pack);
+        r.register("packCircle", PackCircle);
+        r.register("partition", Partition);
+        r.register("tree", TreeMark);
+        r.register("sankey", Sankey);
+        r.register("chord", Chord);
+        r.register("forceGraph", ForceGraph);
         r
     }
 }

@@ -110,6 +110,9 @@ impl Mark for Link {
         ctx.paint(el);
         let mut path = Vec::new();
         ctx.coord.map_segment(el.norm[0], el.norm[1], &mut path);
+        if &*el.shape == "smooth" && path.len() >= 2 {
+            path = super::relation::smooth_path(path[0], path[path.len() - 1]);
+        }
         ctx.canvas.polyline(&path);
         if &*el.shape == "arrow" {
             arrow_head(
@@ -239,6 +242,11 @@ impl Mark for Polygon {
 
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         ctx.paint(el);
+        if &*el.shape == "ribbon" && el.norm.len() == 4 {
+            let poly = super::relation::ribbon_polygon(&el.norm, ctx.coord, ctx.kind.polar);
+            ctx.canvas.fill_polygon(&poly);
+            return;
+        }
         let poly = ctx.coord.map_polygon(&el.norm);
         if &*el.shape == "hollow" {
             let mut closed = poly.clone();

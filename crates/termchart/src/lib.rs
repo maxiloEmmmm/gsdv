@@ -16,6 +16,7 @@ pub mod coord;
 pub mod data;
 pub mod expr;
 pub mod format;
+pub mod graph;
 pub mod interaction;
 pub mod layout;
 pub mod mark;
