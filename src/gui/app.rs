@@ -52,7 +52,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, Sender},
 };
@@ -301,6 +301,24 @@ fn app_icon_data() -> egui::IconData {
         .expect("embedded gsdv app icon must be a valid PNG")
 }
 
+/// AppEvent 唯一队列的发送端。
+type AppEventSender = uiloop::Sender<AppEvent>;
+
+/// 创建 AppEvent 事件循环：任何线程投递事件后都经 FPS 闸门唤醒 egui。
+///
+/// 唤醒只是"需要 update"的信号；前端 Context 接入前（或 TUI 的无头 Context，
+/// 闸门在首个 update 前忽略请求）只入队不唤醒，TUI 由自己的循环阻塞等待事件。
+fn app_event_loop(
+    repaint_controller: repaint_gate::RepaintController,
+    waker_ctx: Arc<OnceLock<egui::Context>>,
+) -> uiloop::Runtime<AppEvent> {
+    uiloop::Runtime::with_waker(uiloop::Config::default(), move || {
+        if let Some(ctx) = waker_ctx.get() {
+            repaint_controller.request_repaint(ctx);
+        }
+    })
+}
+
 /// Builds the app-owned async runtime for non-render work.
 fn build_background_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -313,7 +331,7 @@ fn build_background_runtime() -> tokio::runtime::Runtime {
 /// 启动 input runtime，独立消费 egui 原生输入快照。
 fn spawn_input_runtime(
     runtime_handle: tokio::runtime::Handle,
-    app_event_tx: Sender<AppEvent>,
+    app_event_tx: AppEventSender,
 ) -> tokio::sync::mpsc::UnboundedSender<InputRuntimeRequest> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<InputRuntimeRequest>();
     runtime_handle.spawn(async move {
@@ -552,7 +570,6 @@ struct GsdvGuiApp {
     /// 可选截图请求文件是否正在后台读取。
     screenshot_request_read_in_flight: bool,
     /// 最近一次完整 UI frame 完成绘制的时间。
-    last_full_frame_at: Option<Instant>,
     /// 当前 frame 之后是否还需要再绘制一个完整 frame。
     render_dirty: bool,
     /// app 当前是否正在构建完整 UI frame。
@@ -593,11 +610,15 @@ struct GsdvGuiApp {
     extra_tools: ExtraToolsState,
     notifications: NotificationCenter,
     /// 唯一渲染状态事件发送端，后台结果和外部信号都必须投递到这里。
-    app_event_tx: Sender<AppEvent>,
+    app_event_tx: AppEventSender,
     /// 执行不能跑在 egui update 中的后台工作。
     background_runtime: Arc<tokio::runtime::Runtime>,
-    /// 唯一渲染状态事件接收端，只在 update 预算内消费。
-    app_event_rx: Receiver<AppEvent>,
+    /// 唯一 AppEvent 队列的消费端与定时器（uiloop）。
+    ///
+    /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
+    event_loop: Option<uiloop::Runtime<AppEvent>>,
+    /// 事件投递后的唤醒目标：前端 egui Context 接入后才设置，之前投递只入队。
+    event_waker_ctx: Arc<OnceLock<egui::Context>>,
     /// 原生 egui 输入快照发送端，交给 input runtime 独立解析。
     input_runtime_tx: tokio::sync::mpsc::UnboundedSender<InputRuntimeRequest>,
     notification_return_context: Option<NotificationReturnContext>,
@@ -904,6 +925,7 @@ impl GsdvGuiApp {
     /// 适用场景：前端 Context 创建后。示例：TUI 启动 -> Web listener 可用。
     fn attach_frontend_runtime(&mut self, ctx: &egui::Context) {
         self.app_repaint_ctx = Some(ctx.clone());
+        let _ = self.event_waker_ctx.set(ctx.clone());
         self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
         self.restart_remote_server(ctx, false);
@@ -970,9 +992,11 @@ impl GsdvGuiApp {
             .map(|_| WorkflowUiState::default())
             .collect();
         let memo_save_errors = (0..value.workspaces.len()).map(|_| None).collect();
-        let (app_event_tx, app_event_rx) = mpsc::channel();
         let background_runtime = Arc::new(build_background_runtime());
         let repaint_controller = repaint_gate::RepaintController::new();
+        let event_waker_ctx = Arc::new(OnceLock::<egui::Context>::new());
+        let event_loop = app_event_loop(repaint_controller.clone(), event_waker_ctx.clone());
+        let app_event_tx = event_loop.sender();
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
         let mut app = Self {
@@ -1047,7 +1071,6 @@ impl GsdvGuiApp {
             workspace_store_save_in_flight: Arc::new(AtomicBool::new(false)),
             last_screenshot_request_poll: Instant::now(),
             screenshot_request_read_in_flight: false,
-            last_full_frame_at: None,
             render_dirty: true,
             rendering_frame: false,
             app_repaint_ctx: None,
@@ -1071,7 +1094,8 @@ impl GsdvGuiApp {
             notifications: NotificationCenter::default(),
             app_event_tx,
             background_runtime,
-            app_event_rx,
+            event_loop: Some(event_loop),
+            event_waker_ctx,
             input_runtime_tx,
             notification_return_context: None,
             app_language: data::load_app_language(),
@@ -1407,7 +1431,7 @@ struct FsWatcherService {
     /// 所有被观察 app 路径共享的 notify watcher。
     watcher: Option<notify::RecommendedWatcher>,
     /// notify callback 使用的唯一 AppEvent 队列。
-    event_tx: Sender<AppEvent>,
+    event_tx: AppEventSender,
     /// watcher callback 用来唤醒 UI 的可选 egui context。
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
     /// watcher callback 唤醒 UI 时使用的 FPS 控制器。
@@ -1439,10 +1463,7 @@ struct WorkspaceWatchSpec {
 
 impl FsWatcherService {
     /// 创建 app 级全局文件系统 watcher。
-    fn new(
-        event_tx: Sender<AppEvent>,
-        repaint_controller: repaint_gate::RepaintController,
-    ) -> Self {
+    fn new(event_tx: AppEventSender, repaint_controller: repaint_gate::RepaintController) -> Self {
         let repaint_ctx = Arc::new(Mutex::new(None));
         let mut service = Self {
             watcher: None,
@@ -1749,6 +1770,13 @@ struct ReviewerScript {
 /// 非渲染业务副作用不要塞进这里；例如 store 持久化只标 dirty，
 /// 由独立 writer 合并处理。
 enum AppEvent {
+    /// TUI 前端的终端输入（键盘、鼠标、粘贴、尺寸变化）。
+    ///
+    /// 由 TUI 输入监听线程投递，TUI 事件循环在交给 `handle_app_event` 之前自己消费；
+    /// GUI 不会产生这个事件。
+    TuiInput(crossterm::event::Event),
+    /// TUI 可见 terminal 有新输出（合并通知，处理时 reset）。GUI 不会产生。
+    TuiTerminalOutput,
     /// 单个 workspace 文档的 Markdown 解析完成。
     MarkdownParsed {
         index: usize,
@@ -2031,6 +2059,8 @@ enum AppEvent {
     ProcessPomodoroState,
     /// 派发外置工具扫描、刷新和 action 后续工作。
     ProcessExtraTools,
+    /// 移除已过期的 toast（到期由 `enqueue_update_events` 检查）。
+    ExpireToasts,
     /// 外部 hook 通过 socket/pipe 投递的数据。
     ExternalHook(hook::ExternalHookEvent),
 }
@@ -2844,13 +2874,17 @@ impl eframe::App for GsdvGuiApp {
         self.app_repaint_ctx = Some(ctx.clone());
         self.repaint_controller
             .frame_started(self.max_repaint_interval());
+        // egui multipass：request_discard 会在同一帧里再调一次 update。
+        // 第二遍只为重新布局，不能再等帧时间、也不消费事件。
+        let first_pass = ctx.output(|output| output.num_completed_passes) == 0;
         self.enqueue_consumed_frame_shortcuts(ctx);
-        self.process_update_events(ctx);
+        if first_pass {
+            self.process_update_events(ctx);
+        }
         self.process_workspace_store_writer(ctx);
-        self.wait_for_full_frame_slot();
         self.paint_update_frame(ctx);
         self.process_agent_input_translation_auto_trigger(ctx);
-        self.schedule_next_update(ctx);
+        self.finish_update_frame(ctx);
     }
 }
 
@@ -2961,30 +2995,27 @@ impl GsdvGuiApp {
         self.image_gallery_overlay(ctx);
 
         self.rendering_frame = false;
-        self.last_full_frame_at = Some(Instant::now());
-        if self.render_dirty {
-            self.schedule_dirty_render();
-        }
         crate::gui::perf_log::duration_us("app.paint_frame_us", paint_started_at.elapsed());
     }
 
-    /// 等待完整 UI paint 的 FPS 时间片，适用于 update 被外部提前唤醒时。
-    fn wait_for_full_frame_slot(&self) {
-        let Some(last_full_frame_at) = self.last_full_frame_at else {
+    /// 一帧画完：记录帧时间，按事件循环给出的最近截止时间安排下一次 update。
+    ///
+    /// 绘制中又标脏（`render_dirty`）、预算用完仍有积压、定时器、业务截止时间
+    /// 都汇总成一个唤醒，经 FPS 闸门交给 egui。
+    fn finish_update_frame(&mut self, ctx: &egui::Context) {
+        let Some(mut event_loop) = self.event_loop.take() else {
+            self.schedule_next_update(ctx);
             return;
         };
-        let frame_interval = self.max_repaint_interval();
-        let elapsed = last_full_frame_at.elapsed();
-        if elapsed >= frame_interval {
-            return;
+        if let Some(delay) = self.next_update_delay() {
+            event_loop.wake_at(Instant::now() + delay);
         }
-        let sleep_for = frame_interval - elapsed;
-        crate::gui::perf_log::count("app.paint_gate_wait");
-        crate::gui::perf_log::duration_us("app.paint_gate_wait_us", sleep_for);
-        // 触发条件：eframe 提前调用 update，但还没到配置 FPS 的下一帧。
-        // 不能跳过整帧：egui 本帧没有 shapes 时窗口会闪。
-        // 防止回归：事件风暴绕过 request gate 后仍按显示器刷新率完整绘制。
-        thread::sleep(sleep_for);
+        let next = event_loop.end_frame(self.render_dirty);
+        self.event_loop = Some(event_loop);
+        if let Some(delay) = next {
+            crate::gui::perf_log::count("app.schedule_timed_update.next");
+            self.schedule_timed_update(ctx, delay);
+        }
     }
 
     fn current_workspace(&self) -> Option<&WorkspaceViewData> {
@@ -3034,6 +3065,16 @@ impl GsdvGuiApp {
     /// 调度没有原生事件唤醒的 route 和后台工作。
     fn schedule_next_update(&self, ctx: &egui::Context) {
         crate::gui::perf_log::count("app.schedule_next_update");
+        if let Some(duration) = self.next_update_delay() {
+            crate::gui::perf_log::count("app.schedule_timed_update.next");
+            self.schedule_timed_update(ctx, duration);
+        }
+    }
+
+    /// 最近一个业务截止时间（store debounce、fs watch、watchdog、toast、番茄钟等）。
+    ///
+    /// GUI 与 TUI 共用：到点后由 `enqueue_update_events` 把到期项转成 AppEvent。
+    fn next_update_delay(&self) -> Option<Duration> {
         let mut next = self.screenshot_request_poll_enabled.then(|| {
             crate::gui::perf_log::count("app.next_update.screenshot_poll");
             duration_until_due(
@@ -3067,11 +3108,7 @@ impl GsdvGuiApp {
         next = min_optional_duration(next, pomodoro);
         let extra_tools = self.next_extra_tools_delay();
         count_next_update_candidate("app.next_update.extra_tools", extra_tools);
-        next = min_optional_duration(next, extra_tools);
-        if let Some(duration) = next {
-            crate::gui::perf_log::count("app.schedule_timed_update.next");
-            self.schedule_timed_update(ctx, duration);
-        }
+        min_optional_duration(next, extra_tools)
     }
 
     /// 调度业务 deadline 唤醒，最终 repaint 仍由无参 FPS 闸门消费。
@@ -3202,7 +3239,8 @@ impl GsdvGuiApp {
         self.toasts
             .iter()
             .map(|toast| {
-                Duration::from_secs(4).saturating_sub(now.duration_since(toast.created_at))
+                app_notifications::TOAST_LIFETIME
+                    .saturating_sub(now.duration_since(toast.created_at))
             })
             .min()
     }
@@ -3282,3 +3320,6 @@ fn egui_repaint_cause_label(cause: &egui::RepaintCause) -> &'static str {
 #[cfg(test)]
 #[path = "app_test.rs"]
 mod app_test;
+#[cfg(test)]
+#[path = "event_loop_test.rs"]
+mod event_loop_test;

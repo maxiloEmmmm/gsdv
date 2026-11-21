@@ -1555,7 +1555,7 @@ async fn prune_markdown_diff_history(dir: &Path) -> Result<(), String> {
 
 /// 运行平台相关 hook server。
 async fn run_external_hook_server(
-    tx: Sender<AppEvent>,
+    tx: AppEventSender,
     repaint_ctx: egui::Context,
     repaint_controller: repaint_gate::RepaintController,
 ) -> anyhow::Result<()> {

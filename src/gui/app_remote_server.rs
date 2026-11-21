@@ -57,7 +57,7 @@ include!(concat!(env!("OUT_DIR"), "/remote_web_assets.rs"));
 #[derive(Clone)]
 struct RemoteApiState {
     /// 唯一 AppEvent 队列发送端。
-    event_tx: Sender<AppEvent>,
+    event_tx: AppEventSender,
     /// 唤醒 egui update 的上下文。
     repaint_ctx: egui::Context,
     /// 合并 remote API 唤醒频率的 repaint 控制器。
@@ -821,7 +821,7 @@ impl GsdvGuiApp {
 /// Spawns a listener task that owns the configured remote server port.
 fn spawn_remote_server_listener(
     runtime: Arc<tokio::runtime::Runtime>,
-    event_tx: Sender<AppEvent>,
+    event_tx: AppEventSender,
     repaint_controller: repaint_gate::RepaintController,
     repaint_ctx: egui::Context,
     generation: u64,
@@ -853,7 +853,7 @@ fn spawn_remote_server_listener(
 
 /// Runs the axum listener until the task is aborted or serving fails.
 async fn run_remote_server_listener(
-    event_tx: Sender<AppEvent>,
+    event_tx: AppEventSender,
     repaint_controller: repaint_gate::RepaintController,
     repaint_ctx: egui::Context,
     generation: u64,

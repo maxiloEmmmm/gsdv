@@ -429,7 +429,7 @@ pub(super) fn reviewer_script_dir() -> Option<PathBuf> {
 }
 
 pub(super) fn run_reviewer_script_process(
-    tx: Sender<AppEvent>,
+    tx: AppEventSender,
     repaint_ctx: Option<egui::Context>,
     repaint_controller: repaint_gate::RepaintController,
     script_label: String,
@@ -536,7 +536,7 @@ pub(super) fn reviewer_script_reason_line(
 pub(super) fn spawn_script_pipe_reader<R>(
     reader: R,
     stream: &'static str,
-    tx: Sender<AppEvent>,
+    tx: AppEventSender,
     repaint_ctx: Option<egui::Context>,
     repaint_controller: repaint_gate::RepaintController,
 ) -> thread::JoinHandle<()>
@@ -585,7 +585,7 @@ pub(super) fn trim_line_ending(bytes: &mut Vec<u8>) {
 
 /// 投递 reviewer script 输出，并唤醒通知抽屉刷新。
 pub(super) fn send_notification(
-    tx: &Sender<AppEvent>,
+    tx: &AppEventSender,
     repaint_ctx: Option<&egui::Context>,
     repaint_controller: &repaint_gate::RepaintController,
     line: String,

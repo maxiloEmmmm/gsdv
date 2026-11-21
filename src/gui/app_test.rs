@@ -2979,7 +2979,8 @@ fn reviewer_script_process_receives_network_env() {
             ),
         )
         .unwrap();
-    let (tx, rx) = mpsc::channel();
+    let mut events = uiloop::Runtime::<AppEvent>::new(uiloop::Config::default());
+    let tx = events.sender();
     let network_settings = NetworkSettings {
         proxy_enabled: true,
         proxy: "http://127.0.0.1:7890".to_string(),
@@ -3004,7 +3005,7 @@ fn reviewer_script_process_receives_network_env() {
         fs::read_to_string(&output).unwrap(),
         "http://127.0.0.1:7890|http://127.0.0.1:7890|192.168.0.0/16,127.0.0.1/8,example.com"
     );
-    assert!(rx.try_iter().any(|event| {
+    assert!(collect_app_events(&mut events).into_iter().any(|event| {
         matches!(event, AppEvent::Notification(line) if line.contains("[exit] script.sh"))
     }));
     let _ = fs::remove_dir_all(root);
@@ -3042,4 +3043,17 @@ fn terminal_error_hint_matches_surface_kind() {
         super::app_terminal_ui::terminal_error_hint_for_kind(TerminalSurfaceKind::Helix),
         "Check that the Helix executable `hx` is available."
     );
+}
+
+/// 取出事件循环里已排队的全部 AppEvent（测试中代替 `mpsc::Receiver::try_iter`）。
+fn collect_app_events(events: &mut uiloop::Runtime<AppEvent>) -> Vec<AppEvent> {
+    struct Collect(Vec<AppEvent>);
+    impl uiloop::Handler<AppEvent> for Collect {
+        fn handle(&mut self, event: AppEvent, _ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+            self.0.push(event);
+        }
+    }
+    let mut collect = Collect(Vec::new());
+    events.drain(&mut collect, Duration::from_secs(1));
+    collect.0
 }

@@ -2,15 +2,21 @@
 
 ## 核心规则
 
-`GsdvGuiApp::update` 只有一个 UI 状态修改入口：
+GUI 与 TUI 共用同一个事件循环：`crates/uiloop` 的 `Runtime<AppEvent>`。
+唯一 `AppEvent` 队列就是它的队列，`app_event_tx` 是它的 `Sender`。
 
 ```text
-process_update_events
-  -> enqueue_update_events
-  -> send_input_runtime_request
-  -> drain_app_events
-  -> handle_app_event
+每批：
+  batch_start   -> enqueue_update_events（到期检查转成 AppEvent，本批内消费）
+  消费事件      -> handle_app_event（唯一 UI 状态修改入口）
+  batch_end     -> （TUI）同步派生状态、决定是否出帧、wake_at 下一个业务截止时间
+  渲染          -> 有待渲染且帧到点才画；受 max_frame_rate 上限约束
 ```
+
+- egui：`update` 第一遍调用 `begin_frame`（帧没到点时一边等帧时间一边消费事件，
+  不 sleep），绘制后 `end_frame` 给出下一次唤醒；multipass 的第二遍不等待、不消费事件。
+- TUI：`Runtime::run` 接管主循环；终端输入由监听线程投递 `AppEvent::TuiInput`，
+  可见 terminal 的新输出合并成 `AppEvent::TuiTerminalOutput`；没有空闲轮询。
 
 任何会影响界面可见状态的变化，都必须进入唯一 `AppEvent` 队列。
 callback、后台任务、watcher callback、terminal producer 都不能直接修改
@@ -53,14 +59,15 @@ input runtime 负责独立消费原生输入，并只把需要修改 UI 状态�
 
 ## Drain 边界
 
-`drain_app_events` 只做四件事：
+事件消费由 uiloop 负责：取事件、交给 `handle_app_event`、检查预算（默认 200ms；
+有帧要画且帧到点时更早停下）。预算用完时剩余事件留到下一批，顺序不变。
 
-1. `try_recv` 取一个事件
-2. 交给 `handle_app_event`
-3. 检查当前帧预算
-4. 预算耗尽时请求下一次 repaint
+适配层（`AppEventHandler`、TUI 的 `TuiLoop`）不能判断业务细节，不能做 IO，
+不能扫描文件系统，不能解析大 payload，也不能等待后台结果。
 
-这里不能判断业务细节，不能做 IO，不能扫描文件系统，不能解析大 payload，也不能等待后台结果。
+业务截止时间（store debounce、fs watch、watchdog、toast 过期、番茄钟等）由
+`next_update_delay` 汇总成唤醒点；到点后 `enqueue_update_events` 把到期项转成事件。
+到期项只能由事件处理，不能在绘制路径里修改状态（例如 toast 过期走 `ExpireToasts`）。
 
 ## Handler 边界
 
@@ -111,6 +118,8 @@ terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已�
 - 在 `app_event_rx` 之外再加一条顶层 UI 状态 receiver
 - 在 `process_update_events` 里直接 drain filesystem、notification、background 或 terminal 状态
 - 用 repaint 代替状态事件
+- 在绘制路径里修改业务状态（到期清理、计数器推进等必须走事件）
+- 在 `update` 里 `sleep` 等帧时间（用 `begin_frame` 一边等一边消费事件）
 - 从 `handle_app_event` 里写磁盘
 - 从 terminal runtime drainer 里扫 transcript、递归扫文件或解析大 JSON
 - 从 terminal render code 里消费 PTY events

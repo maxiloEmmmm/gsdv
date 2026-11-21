@@ -5,19 +5,69 @@
 
 use super::*;
 
+/// 每批消费 AppEvent 的时间上限；有帧要画时会更早停下。
+const APP_EVENT_BUDGET: Duration = Duration::from_millis(200);
+
+/// 把 uiloop 的批次接到 `GsdvGuiApp`：GUI 与 TUI 共用的 AppEvent 消费入口。
+///
+/// - `batch_start`：把本批到期信号转成 AppEvent，本批内即被消费。
+/// - `handle`：唯一的 UI 状态修改入口。
+pub(super) struct AppEventHandler<'a> {
+    pub(super) app: &'a mut GsdvGuiApp,
+    pub(super) ctx: &'a egui::Context,
+}
+
+impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
+    fn handle(&mut self, event: AppEvent, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        crate::gui::perf_log::count("app.drain_event");
+        self.app.handle_app_event(self.ctx, event);
+    }
+
+    fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        self.app.enqueue_update_events(self.ctx);
+    }
+}
+
 impl GsdvGuiApp {
     /// 事件总控入口，只允许通过唯一队列修改跨组件 UI 状态。
+    ///
+    /// 帧已到点：只消费已排队事件（预算 `min(200ms, 帧间隔)`）。
+    /// 帧没到点（eframe 被输入或 egui 自己的重绘请求提前唤醒）：一边等帧时间一边
+    /// 消费事件，代替 sleep，保证完整绘制不超过配置的 FPS。
     pub(super) fn process_update_events(&mut self, ctx: &egui::Context) {
         crate::gui::perf_log::count("app.process_update_events");
         let started_at = Instant::now();
-        let budget = self.max_repaint_interval();
         self.suppress_default_agent_input = false;
         self.suppress_editor_input = false;
 
-        self.enqueue_update_events(ctx);
+        // 到期检查（enqueue_update_events）在事件循环的 batch_start 里执行。
         self.send_input_runtime_request(ctx);
-        self.drain_app_events(ctx, started_at, budget);
+        let Some(mut event_loop) = self.event_loop.take() else {
+            return;
+        };
+        event_loop.set_config(self.event_loop_config());
+        // 本帧马上就要完整绘制：handler 的渲染请求由这一帧满足，不再额外请求下一帧。
+        self.rendering_frame = true;
+        let frame = event_loop.begin_frame(&mut AppEventHandler { app: self, ctx });
+        self.rendering_frame = false;
+        self.event_loop = Some(event_loop);
+        if !frame.waited.is_zero() {
+            crate::gui::perf_log::count("app.paint_gate_wait");
+            crate::gui::perf_log::duration_us("app.paint_gate_wait_us", frame.waited);
+        }
         crate::gui::perf_log::duration_us("app.process_update_events_us", started_at.elapsed());
+    }
+
+    /// 事件循环参数：帧率上限取运行时设置，事件预算固定。
+    pub(super) fn event_loop_config(&self) -> uiloop::Config {
+        let max_frame_rate = self
+            .runtime_settings
+            .max_frame_rate
+            .clamp(data::MIN_MAX_FRAME_RATE, data::MAX_MAX_FRAME_RATE);
+        uiloop::Config {
+            event_budget: APP_EVENT_BUDGET,
+            max_frame_rate: u32::from(max_frame_rate),
+        }
     }
 
     /// 把本帧到期信号转换成 AppEvent，避免 update 分散消费多路状态。
@@ -70,19 +120,21 @@ impl GsdvGuiApp {
         if self.extra_tools_event_due() {
             self.queue_app_event(AppEvent::ProcessExtraTools);
         }
+        if self
+            .next_toast_expiration_delay()
+            .is_some_and(|delay| delay.is_zero())
+        {
+            self.queue_app_event(AppEvent::ExpireToasts);
+        }
     }
 
     /// 投递 AppEvent，是跨线程/跨模块请求 UI 状态变化的唯一入口。
     ///
     /// channel 关闭只会发生在 app 退出阶段，丢弃错误即可。
-    /// 入队后主动唤醒 UI，避免 render/handler 后半段产生的事件滞留。
+    /// 入队后由 sender 的 waker 唤醒 UI，避免 render/handler 后半段产生的事件滞留。
     pub(super) fn queue_app_event(&self, event: AppEvent) {
         crate::gui::perf_log::count("app.queue_event");
-        if self.app_event_tx.send(event).is_ok()
-            && let Some(ctx) = self.app_repaint_ctx.as_ref()
-        {
-            self.repaint_controller.request_repaint(ctx);
-        }
+        let _ = self.app_event_tx.send(event);
     }
 
     /// 将本帧 egui 原生输入快照交给 input runtime 解析。
@@ -546,13 +598,16 @@ impl GsdvGuiApp {
         started_at: Instant,
         budget: Duration,
     ) {
-        while let Ok(event) = self.app_event_rx.try_recv() {
-            crate::gui::perf_log::count("app.drain_event");
-            self.handle_app_event(ctx, event);
-            if started_at.elapsed() >= budget {
-                self.request_app_repaint();
-                break;
-            }
+        let Some(mut event_loop) = self.event_loop.take() else {
+            return;
+        };
+        let remaining = budget.saturating_sub(started_at.elapsed());
+        let handled = event_loop.drain(&mut AppEventHandler { app: self, ctx }, remaining);
+        let budget_exhausted = handled > 0 && started_at.elapsed() >= budget;
+        self.event_loop = Some(event_loop);
+        if budget_exhausted {
+            // 预算用完时队列里可能还有事件：保证还有下一次 update。
+            self.request_app_repaint();
         }
     }
 
@@ -563,6 +618,8 @@ impl GsdvGuiApp {
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
     pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
         match event {
+            // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
+            AppEvent::TuiInput(_) | AppEvent::TuiTerminalOutput => {}
             AppEvent::MarkdownParsed {
                 index,
                 source_hash,
@@ -1217,6 +1274,7 @@ impl GsdvGuiApp {
             AppEvent::ProcessExtraTools => {
                 self.process_extra_tools(ctx);
             }
+            AppEvent::ExpireToasts => self.expire_toasts(Instant::now()),
             AppEvent::ExternalHook(event) => {
                 self.handle_external_hook(ctx, event);
             }

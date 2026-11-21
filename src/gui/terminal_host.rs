@@ -920,6 +920,34 @@ impl TerminalTuiOutputSource {
         crate::gui::perf_log::duration_us("tui.update.encode_us", started.elapsed());
         changed
     }
+
+    /// 输出变化通知：PTY 输出序号每次变化都调用 `notify`（是否合并由调用方决定）。
+    ///
+    /// 适用场景：TUI 事件循环只在事件到达时醒来，需要把"有新输出"变成事件。
+    /// 返回的守卫 drop 时停止通知；terminal 关闭时任务自行结束。
+    pub fn watch_changes(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        notify: impl Fn() + Send + 'static,
+    ) -> TerminalTuiOutputWatch {
+        let mut output_rx = self.output_rx.clone();
+        output_rx.mark_unchanged();
+        let task = runtime.spawn(async move {
+            while output_rx.changed().await.is_ok() {
+                notify();
+            }
+        });
+        TerminalTuiOutputWatch(task.abort_handle())
+    }
+}
+
+/// [`TerminalTuiOutputSource::watch_changes`] 的守卫：drop 时停止通知。
+pub struct TerminalTuiOutputWatch(tokio::task::AbortHandle);
+
+impl Drop for TerminalTuiOutputWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl TerminalSessionSource {

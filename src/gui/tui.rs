@@ -6,7 +6,7 @@
 use super::*;
 use crate::gui::terminal_host::{
     TerminalTuiCursor, TerminalTuiFrame, TerminalTuiMouseKind, TerminalTuiOutputMatch,
-    TerminalTuiOutputSource, TerminalTuiOutputState,
+    TerminalTuiOutputSource, TerminalTuiOutputState, TerminalTuiOutputWatch,
 };
 use anyhow::{Context, Result};
 use crossterm::event::{
@@ -1156,6 +1156,129 @@ pub fn run_tui(fps: u16) -> Result<()> {
     state.run(session.writer(), &mut app, &ctx)
 }
 
+/// TUI 每批消费事件的时间上限：有待渲染且帧到点时会更早停下去出帧。
+const TUI_EVENT_BUDGET: Duration = Duration::from_millis(200);
+
+/// 终端输入监听线程：阻塞读取 crossterm 事件，原样投递到唯一事件队列。
+///
+/// 循环结束（发送失败）或读取出错时退出；读取错误只会发生在终端已关闭时。
+fn spawn_tui_input_listener(sender: AppEventSender) {
+    let spawned = std::thread::Builder::new()
+        .name("gsdv-tui-input".to_string())
+        .spawn(move || {
+            while let Ok(event) = event::read() {
+                if sender.send(AppEvent::TuiInput(event)).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("failed to spawn TUI input listener: {error}");
+    }
+}
+
+/// TUI 前端接入 uiloop 的适配：持有循环期间需要的全部可变状态。
+struct TuiLoop<'a> {
+    tui: &'a mut TuiState,
+    app: &'a mut GsdvGuiApp,
+    ctx: &'a egui::Context,
+    stdout: &'a mut Stdout,
+    /// 输入处理或绘制失败：结束循环后返回给调用方。
+    error: Option<anyhow::Error>,
+}
+
+impl TuiLoop<'_> {
+    fn fail(&mut self, error: anyhow::Error, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        self.error = Some(error);
+        loop_ctx.quit();
+    }
+}
+
+impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
+    fn handle(&mut self, event: AppEvent, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        match event {
+            AppEvent::TuiInput(input) => match self.tui.handle_event(input, self.app, self.ctx) {
+                Ok(false) => {}
+                Ok(true) => loop_ctx.quit(),
+                Err(error) => self.fail(error, loop_ctx),
+            },
+            AppEvent::TuiTerminalOutput => {
+                // 先 reset 再在出帧时读取最新输出，之后的输出会再投递一次。
+                if let Some((_, notify)) = &self.tui.terminal_output_notify {
+                    notify.reset();
+                }
+                self.tui.terminal_output_pending = true;
+            }
+            event => {
+                crate::gui::perf_log::count("app.drain_event");
+                self.app.handle_app_event(self.ctx, event);
+            }
+        }
+    }
+
+    fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        self.app.enqueue_update_events(self.ctx);
+    }
+
+    /// 本批事件处理完：同步 TUI 派生状态，决定是否出帧，安排下一个截止时间。
+    fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        let (tui, app, ctx) = (&mut *self.tui, &mut *self.app, self.ctx);
+        tui.apply_pending_tui_navigation(app);
+        tui.sync_spotlight_rank_target(app);
+        tui.sync_pomodoro_layer(app);
+        tui.sync_image_gallery_layer(app);
+        app.process_workspace_store_writer(ctx);
+        tui.sync_layout_and_terminals(app, ctx);
+        tui.sync_markdown_workbenches(app);
+        tui.finish_pending_markdown_navigation(app);
+        tui.request_markdown_images(app);
+        tui.refresh_state_fingerprint(app);
+        tui.refresh_pomodoro_countdown(app);
+        tui.refresh_busy_animation(app);
+        // AppEvent handler 的渲染请求（例如 PTY 输出）：终端内容在出帧时才编码。
+        if std::mem::take(&mut app.render_dirty) {
+            tui.terminal_output_pending = true;
+        }
+        if tui.dirty || tui.terminal_output_pending {
+            loop_ctx.mark_render_dirty();
+        }
+        // 业务截止时间与 GUI 一样至少间隔一帧：到期项没被消费也不会空转。
+        let frame_interval = Duration::from_secs_f64(1.0 / f64::from(tui.fps.max(1)));
+        for delay in [
+            app.next_update_delay()
+                .map(|delay| delay.max(frame_interval)),
+            tui.next_busy_animation_delay(app),
+            tui.next_pomodoro_countdown_delay(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            loop_ctx.wake_after(delay);
+        }
+    }
+}
+
+impl uiloop::App<AppEvent> for TuiLoop<'_> {
+    fn render(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        // PTY damage 会在 emulator 内累积；只在真正出帧时编码。
+        self.tui.terminal_output_pending = false;
+        self.tui.refresh_terminal_updates();
+        if !self.tui.dirty {
+            // 输出通知后 damage 为空：没有画面，不占用帧时间片。
+            loop_ctx.skip_frame();
+            return;
+        }
+        if self.tui.native_selection.freezes_output() {
+            // 宿主终端原生选区期间冻结输出；选区结束的输入事件会重新标脏。
+            loop_ctx.skip_frame();
+            return;
+        }
+        if let Err(error) = self.tui.draw(self.stdout, self.app) {
+            self.fail(error, loop_ctx);
+        }
+    }
+}
+
 /// 解析 GUI/TUI 共用的 Agent 启动参数。
 ///
 /// 适用场景：两种入口保持默认 Agent 一致。示例：`--agent claude -> Claude`。
@@ -1305,6 +1428,8 @@ struct PaneCache {
     host_id: u64,
     /// PTY 只读输出源。
     source: TerminalTuiOutputSource,
+    /// 输出变化 -> 事件的通知任务；cache 移除时停止。
+    _output_watch: Option<TerminalTuiOutputWatch>,
     /// emulator damage 消费状态。
     output_state: TerminalTuiOutputState,
     /// 当前可绘制 viewport。
@@ -1358,6 +1483,8 @@ struct WorkspaceTerminalCache {
     host_id: u64,
     /// PTY 只读输出源。
     source: TerminalTuiOutputSource,
+    /// 输出变化 -> 事件的通知任务；cache 移除时停止。
+    _output_watch: Option<TerminalTuiOutputWatch>,
     /// emulator damage 消费状态。
     output_state: TerminalTuiOutputState,
     /// 当前可绘制 viewport。
@@ -1688,7 +1815,12 @@ enum TuiLayer {
 /// 适用场景：单进程主循环。示例：idle 时不写 stdout。
 struct TuiState {
     /// 最大输出 FPS 节拍。
-    pacer: termframe::FramePacer,
+    /// `--fps` 渲染上限，交给事件循环。
+    fps: u16,
+    /// 有 PTY 输出等待在下一帧编码。
+    terminal_output_pending: bool,
+    /// 终端输出通知：合并成一个待处理的 `AppEvent::TuiTerminalOutput`。
+    terminal_output_notify: Option<(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
     /// 当前终端尺寸。
     size: (u16, u16),
     /// 是否正在专注模式。
@@ -1769,7 +1901,9 @@ impl TuiState {
     /// 适用场景：进入 alternate screen 后。示例：fps=4 -> 250ms 闸门。
     fn new(fps: u16, size: (u16, u16), capabilities: termframe::Capabilities) -> Self {
         Self {
-            pacer: termframe::FramePacer::new(fps),
+            fps,
+            terminal_output_pending: false,
+            terminal_output_notify: None,
             size,
             spotlight_mode: false,
             main_view: TuiMainView::Agents,
@@ -1812,7 +1946,13 @@ impl TuiState {
         }
     }
 
-    /// 运行输入、AppEvent drain、terminal diff 和限帧绘制循环。
+    /// 运行 TUI：事件循环由 uiloop 接管。
+    ///
+    /// - 终端输入由独立线程监听并投递 `AppEvent::TuiInput`，和后台事件走同一个队列；
+    ///   任何事件到达都立即唤醒循环，没有空闲轮询。
+    /// - 每批：`batch_start` 到期检查 -> 消费事件 -> `batch_end` 同步派生状态、决定是否渲染、
+    ///   安排下一个截止时间。
+    /// - 渲染受 `--fps` 上限约束；PTY damage 只在真正出帧时编码。
     ///
     /// 适用场景：TUI 生命周期。示例：Ctrl+Q -> Ok。
     fn run(
@@ -1821,49 +1961,64 @@ impl TuiState {
         app: &mut GsdvGuiApp,
         ctx: &egui::Context,
     ) -> Result<()> {
-        loop {
-            app.enqueue_update_events(ctx);
-            app.drain_app_events(ctx, Instant::now(), Duration::from_millis(8));
-            self.apply_pending_tui_navigation(app);
-            self.sync_spotlight_rank_target(app);
-            self.sync_pomodoro_layer(app);
-            self.sync_image_gallery_layer(app);
-            app.process_workspace_store_writer(ctx);
-            self.sync_layout_and_terminals(app, ctx);
-            self.sync_markdown_workbenches(app);
-            self.finish_pending_markdown_navigation(app);
-            self.request_markdown_images(app);
-            self.refresh_state_fingerprint(app);
-            self.refresh_pomodoro_countdown(app);
-            // PTY damage 会在 emulator 内累积；只在本帧允许输出时编码，
-            // 避免低 FPS 下每 20ms 轮询都重新生成整屏 ANSI 却不绘制。
-            if self.frame_due() {
-                self.refresh_terminal_updates();
-            }
-            self.refresh_busy_animation(app);
+        let mut event_loop = app
+            .event_loop
+            .take()
+            .context("TUI event loop already running")?;
+        event_loop.set_config(uiloop::Config {
+            event_budget: TUI_EVENT_BUDGET,
+            max_frame_rate: u32::from(self.fps),
+        });
+        spawn_tui_input_listener(event_loop.sender());
+        self.terminal_output_notify = Some((
+            app.background_runtime.handle().clone(),
+            event_loop
+                .sender()
+                .coalescer(|| AppEvent::TuiTerminalOutput),
+        ));
+        // 首批立即运行：同步布局、启动可见 Agent，并画出第一帧。
+        event_loop.wake_at(Instant::now());
+        event_loop.mark_render_dirty();
+        let mut driver = TuiLoop {
+            tui: self,
+            app,
+            ctx,
+            stdout,
+            error: None,
+        };
+        event_loop.run(&mut driver);
+        let error = driver.error.take();
+        app.event_loop = Some(event_loop);
+        error.map_or(Ok(()), Err)
+    }
 
-            if self.dirty && !self.native_selection.freezes_output() && self.frame_due() {
-                self.draw(stdout, app)?;
-            }
+    /// 为可见 terminal 输出源挂上"有新输出 -> 事件"的通知（循环未启动时不挂）。
+    fn watch_terminal_output(
+        &self,
+        source: &TerminalTuiOutputSource,
+    ) -> Option<TerminalTuiOutputWatch> {
+        let (runtime, notify) = self.terminal_output_notify.as_ref()?;
+        let notify = notify.clone();
+        Some(source.watch_changes(runtime, move || {
+            notify.trigger();
+        }))
+    }
 
-            if event::poll(self.poll_timeout())? {
-                let event = event::read()?;
-                if self.handle_event(event, app, ctx)? {
-                    return Ok(());
-                }
-            }
+    /// Busy 动画下一帧的时间；没有可见 Busy 时为空。
+    fn next_busy_animation_delay(&self, app: &GsdvGuiApp) -> Option<Duration> {
+        if !self.has_visible_busy_agent(app) {
+            return None;
         }
+        Some(self.last_busy_frame_at.map_or(Duration::ZERO, |last| {
+            TUI_BUSY_ANIMATION_INTERVAL.saturating_sub(last.elapsed())
+        }))
     }
 
-    /// 返回距下一次允许绘制的等待时间，并保持后台事件低延迟。
-    fn poll_timeout(&self) -> Duration {
-        self.pacer
-            .poll_timeout(self.dirty && !self.native_selection.freezes_output())
-    }
-
-    /// 判断全局 FPS 闸门是否允许输出。
-    fn frame_due(&self) -> bool {
-        self.pacer.frame_due()
+    /// 番茄倒计时可见时，按秒检查剩余分钟是否变化。
+    fn next_pomodoro_countdown_delay(&self) -> Option<Duration> {
+        let visible = self.main_view == TuiMainView::Agents
+            || matches!(self.layer, Some(TuiLayer::Pomodoro | TuiLayer::Rest));
+        (visible && self.last_pomodoro_minute.is_some()).then_some(Duration::from_secs(1))
     }
 
     /// 消费后台输出分类产生的 TUI 视图导航。
@@ -2079,12 +2234,14 @@ impl TuiState {
             }
             if !self.panes.contains_key(&pane.target) {
                 let source = host.tui_output_source();
+                let output_watch = self.watch_terminal_output(&source);
                 let (frame, output_state) = source.frame(0);
                 self.panes.insert(
                     pane.target.clone(),
                     PaneCache {
                         host_id,
                         source,
+                        _output_watch: output_watch,
                         output_state,
                         frame,
                         grid_size,
@@ -2197,11 +2354,13 @@ impl TuiState {
             .is_none_or(|cache| cache.workspace_index != index || cache.host_id != host_id);
         if replace {
             let source = host.tui_output_source();
+            let output_watch = self.watch_terminal_output(&source);
             let (frame, output_state) = source.frame(0);
             self.workspace_terminal = Some(WorkspaceTerminalCache {
                 workspace_index: index,
                 host_id,
                 source,
+                _output_watch: output_watch,
                 output_state,
                 frame,
                 grid_size,
@@ -2242,11 +2401,13 @@ impl TuiState {
             .is_none_or(|cache| cache.workspace_index != index || cache.host_id != host_id);
         if replace {
             let source = host.tui_output_source();
+            let output_watch = self.watch_terminal_output(&source);
             let (frame, output_state) = source.frame(0);
             self.helix_terminal = Some(WorkspaceTerminalCache {
                 workspace_index: index,
                 host_id,
                 source,
+                _output_watch: output_watch,
                 output_state,
                 frame,
                 grid_size,
@@ -4860,7 +5021,6 @@ impl TuiState {
         crate::gui::perf_log::duration_us("tui.frame.build_us", built - started);
         crate::gui::perf_log::duration_us("tui.frame.encode_us", stats.encode_time);
         crate::gui::perf_log::duration_us("tui.frame.write_us", stats.write_time);
-        self.pacer.mark_presented();
         self.dirty = false;
         Ok(())
     }

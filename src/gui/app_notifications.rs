@@ -6,7 +6,20 @@
 use super::*;
 use std::thread;
 
+/// toast 显示时长。
+pub(super) const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+
 impl GsdvGuiApp {
+    /// 移除已过期的 toast；只在 `AppEvent::ExpireToasts` 中调用，绘制路径不修改列表。
+    pub(super) fn expire_toasts(&mut self, now: Instant) {
+        let before = self.toasts.len();
+        self.toasts
+            .retain(|toast| now.duration_since(toast.created_at) < TOAST_LIFETIME);
+        if self.toasts.len() != before {
+            self.request_app_repaint();
+        }
+    }
+
     pub(super) fn push_toast(&mut self, message: impl Into<String>, color: Color32) {
         self.toasts.push(Toast {
             message: message.into(),
@@ -157,18 +170,18 @@ impl GsdvGuiApp {
         }
     }
 
+    /// 绘制未过期的 toast；过期移除由 `AppEvent::ExpireToasts` 负责，这里只读。
     pub(super) fn toast_overlay(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        self.toasts
-            .retain(|toast| now.duration_since(toast.created_at) < Duration::from_secs(4));
-        if self.toasts.is_empty() {
+        let live = |toast: &&Toast| now.duration_since(toast.created_at) < TOAST_LIFETIME;
+        if !self.toasts.iter().any(|toast| live(&toast)) {
             return;
         }
         egui::Area::new("toast-overlay".into())
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -56.0))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
-                    for toast in self.toasts.iter().rev().take(4) {
+                    for toast in self.toasts.iter().rev().filter(live).take(4) {
                         toast_card(ui, toast);
                         ui.add_space(8.0);
                     }

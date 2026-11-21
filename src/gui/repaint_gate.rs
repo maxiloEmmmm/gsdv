@@ -10,6 +10,12 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+/// repaint 请求的最小延迟（毫秒）。
+///
+/// egui 把零延迟的 `request_repaint_after` 当成"连画两帧"（`outstanding = 1`），
+/// 非零延迟只画一帧；这里至少 1ms，避免每个事件唤醒都多画一帧。
+const MIN_REPAINT_DELAY_MS: u64 = 1;
+
 /// 跨线程共享的 repaint 唤醒控制器。
 #[derive(Clone)]
 pub(crate) struct RepaintController {
@@ -59,8 +65,11 @@ impl RepaintController {
         }
         let now_ms = self.elapsed_millis();
         let frame_interval_ms = self.frame_interval_ms.load(Ordering::Acquire).max(1);
-        let deadline_base_ms = last_update_ms.max(now_ms);
-        let deadline_ms = deadline_base_ms.saturating_add(frame_interval_ms);
+        // 下一个帧时间片：距上次 update 满一个帧间隔；空闲已久时就是现在。
+        // 不能用 now + 帧间隔：空闲后的第一个事件会白等一整帧（低 FPS 下尤其明显）。
+        let deadline_ms = last_update_ms
+            .saturating_add(frame_interval_ms)
+            .max(now_ms.saturating_add(MIN_REPAINT_DELAY_MS));
         if !self.schedule_repaint_deadline(now_ms, deadline_ms) {
             crate::gui::perf_log::count("repaint_gate.coalesced");
             return;
