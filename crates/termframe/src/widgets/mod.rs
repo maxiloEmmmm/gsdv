@@ -2,12 +2,18 @@
 //!
 //! 组件只负责状态、绘制与输入路由；动作类型由应用以泛型提供，组件不理解业务含义。
 
+pub mod dialog;
 pub mod grid;
+pub mod menu;
+pub mod textarea;
 
 use crate::geom::Rect;
 use crossterm::event::{Event, KeyCode, KeyEventKind, ModifierKeyCode};
 
+pub use dialog::{Confirm, DialogEvent, Form, FormField, LayerStack};
 pub use grid::{Direction, GridLayout, GridMetrics, GridPos, PaneGrid};
+pub use menu::{Menu, MenuEntry, MenuKey, MenuTheme};
+pub use textarea::{TextArea, TextEvent, TextInput};
 
 /// 一个可点击区域，左右键分别绑定动作。
 #[derive(Debug, Clone, PartialEq)]

@@ -1523,6 +1523,23 @@ struct MenuItem {
     action: Option<MenuAction>,
 }
 
+impl termframe::widgets::MenuEntry for MenuItem {
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn is_separator(&self) -> bool {
+        self.action.is_none()
+    }
+
+    fn submenu(&self) -> Option<Vec<Self>> {
+        match &self.action {
+            Some(MenuAction::Submenu(items)) => Some(items.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// 菜单选择后的动作。
 ///
 /// 适用场景：直接投 AppEvent、打开表单或确认框。
@@ -1545,39 +1562,11 @@ enum MenuAction {
     CopyText(String),
 }
 
-/// 当前右键菜单状态。
-///
-/// 适用场景：鼠标或键盘选择。示例：Up/Down 更新 selected。
-#[derive(Debug, Clone)]
-struct ContextMenu {
-    /// 左上角字符列。
-    x: u16,
-    /// 左上角字符行。
-    y: u16,
-    /// 所有菜单项。
-    items: Vec<MenuItem>,
-    /// 当前选中项。
-    selected: usize,
-    /// 超长菜单的首个可见项。
-    scroll: usize,
-    /// 二级菜单返回时恢复的父菜单。
-    parent: Option<Box<ContextMenu>>,
-}
+/// 右键菜单（含父链）。
+type ContextMenu = termframe::widgets::Menu<MenuItem>;
 
-/// TUI 表单字段。
-///
-/// 适用场景：新增 Agent 和配置编辑。示例：Name 文本、Agent Type 选项。
-#[derive(Debug, Clone)]
-enum FormField {
-    /// 单行文本字段。
-    Text { label: String, value: String },
-    /// 离散选择字段。
-    Choice {
-        label: String,
-        options: Vec<String>,
-        selected: usize,
-    },
-}
+/// 表单字段。
+type FormField = termframe::widgets::FormField;
 
 /// 表单提交目标。
 ///
@@ -1663,22 +1652,8 @@ enum AgentTextField {
     Name,
 }
 
-/// 居中的 TUI 表单弹层。
-///
-/// 适用场景：替代 egui modal。示例：Tab 切字段，Enter 提交。
-#[derive(Debug, Clone)]
-struct FormDialog {
-    /// 标题。
-    title: String,
-    /// 字段列表。
-    fields: Vec<FormField>,
-    /// 当前字段索引。
-    active: usize,
-    /// 提交目标。
-    submit: FormSubmit,
-    /// 可选校验错误。
-    error: Option<String>,
-}
+/// 表单对话框。
+type FormDialog = termframe::widgets::Form<FormSubmit>;
 
 /// 当前 TUI 唯一覆盖层。
 ///
@@ -1690,10 +1665,7 @@ enum TuiLayer {
     /// 编辑表单。
     Form(FormDialog),
     /// 危险动作确认。
-    Confirm {
-        message: String,
-        action: TuiAppAction,
-    },
+    Confirm(termframe::widgets::Confirm<TuiAppAction>),
     /// Alt 打开的番茄状态和操作层。
     Pomodoro,
     /// 工作到点后持续显示到 Esc 的全屏休息层。
@@ -2648,9 +2620,7 @@ impl TuiState {
                 } else if matches!(
                     self.layer,
                     Some(
-                        TuiLayer::Form(_)
-                            | TuiLayer::Confirm { .. }
-                            | TuiLayer::MarkdownUnsaved { .. }
+                        TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. }
                     )
                 ) {
                     self.handle_overlay_key(key, app);
@@ -3091,7 +3061,7 @@ impl TuiState {
         }
         if matches!(
             self.layer,
-            Some(TuiLayer::Form(_) | TuiLayer::Confirm { .. } | TuiLayer::MarkdownUnsaved { .. })
+            Some(TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. })
         ) {
             self.handle_overlay_mouse(event, app);
             return;
@@ -3111,19 +3081,12 @@ impl TuiState {
         if matches!(self.layer, Some(TuiLayer::Rest)) {
             return;
         }
-        if let Some(TuiLayer::Menu(menu)) = self.layer.as_mut() {
+        if matches!(self.layer, Some(TuiLayer::Menu(_))) {
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    let visible = menu_visible_range(menu, self.size.1);
-                    if event.column >= menu.x
-                        && event.row > menu.y
-                        && usize::from(event.row - menu.y - 1) < visible.len()
-                    {
-                        menu.selected = visible.start + usize::from(event.row - menu.y - 1);
-                        self.activate_selected_menu(app);
-                    } else {
-                        self.layer = None;
-                        self.dirty = true;
+                    if let Some(TuiLayer::Menu(menu)) = self.layer.take() {
+                        let result = menu.handle_click(event.column, event.row, self.size);
+                        self.apply_menu_result(result, app);
                     }
                 }
                 MouseEventKind::ScrollUp => self.move_menu_selection(false),
@@ -3634,43 +3597,27 @@ impl TuiState {
         let mut keep = true;
         let mut markdown_decision = None;
         match &mut layer {
-            TuiLayer::Confirm { message, action } => {
-                let width = (display_width(message) + 6).clamp(32, 70) as u16;
-                let x = self.size.0.saturating_sub(width) / 2;
-                let y = self.size.1.saturating_sub(5) / 2;
-                if event.row == y + 3 && event.column >= x + 2 && event.column < x + 13 {
-                    app.queue_app_event(AppEvent::TuiAction(action.clone()));
-                    keep = false;
-                } else if event.row == y + 3 && event.column >= x + 14 {
-                    keep = false;
-                }
-            }
-            TuiLayer::Form(form) => {
-                let height = u16::try_from(form.fields.len())
-                    .unwrap_or(1)
-                    .saturating_add(6);
-                let width = 72_u16.min(self.size.0.saturating_sub(4)).max(36);
-                let x = self.size.0.saturating_sub(width) / 2;
-                let y = self.size.1.saturating_sub(height) / 2;
-                let field_start = y + 2;
-                let field_end = field_start + form.fields.len() as u16;
-                if event.row >= field_start && event.row < field_end {
-                    form.active = usize::from(event.row - field_start);
-                    adjust_form_choice(form, true);
-                } else if event.row == y + height - 2 && event.column >= x + 2 {
-                    if event.column < x + 13 {
-                        match submit_form(form, app) {
-                            Ok(action) => {
-                                app.queue_app_event(AppEvent::TuiAction(action));
-                                keep = false;
-                            }
-                            Err(error) => form.error = Some(error),
-                        }
-                    } else if event.column < x + 24 {
+            TuiLayer::Confirm(confirm) => {
+                match confirm.handle_click(event.column, event.row, self.size) {
+                    termframe::widgets::DialogEvent::Submit => {
+                        app.queue_app_event(AppEvent::TuiAction(confirm.action.clone()));
                         keep = false;
                     }
+                    termframe::widgets::DialogEvent::Cancel => keep = false,
+                    termframe::widgets::DialogEvent::None => {}
                 }
             }
+            TuiLayer::Form(form) => match form.handle_click(event.column, event.row, self.size) {
+                termframe::widgets::DialogEvent::Submit => match submit_form(form, app) {
+                    Ok(action) => {
+                        app.queue_app_event(AppEvent::TuiAction(action));
+                        keep = false;
+                    }
+                    Err(error) => form.error = Some(error),
+                },
+                termframe::widgets::DialogEvent::Cancel => keep = false,
+                termframe::widgets::DialogEvent::None => {}
+            },
             TuiLayer::MarkdownUnsaved { pending, x, y } => {
                 let width = 52_u16.min(self.size.0.saturating_sub(4));
                 let dialog_x = self.size.0.saturating_sub(width) / 2;
@@ -3891,7 +3838,7 @@ impl TuiState {
             HitAction::MarkdownPreview(key) => {
                 if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
                     item.mode = MarkdownWorkbenchMode::Preview;
-                    item.scroll = 0;
+                    item.editor.scroll = 0;
                 }
                 self.markdown_workbenches.focused = None;
                 self.dirty = true;
@@ -3907,8 +3854,8 @@ impl TuiState {
                     && item.editable
                 {
                     item.mode = MarkdownWorkbenchMode::Edit;
-                    item.cursor = item.cursor.min(item.text.len());
-                    item.follow_cursor = true;
+                    item.editor.cursor = item.editor.cursor.min(item.editor.text.len());
+                    item.editor.follow_cursor = true;
                     self.markdown_workbenches.focused = Some(key.clone());
                 }
                 match target {
@@ -3946,7 +3893,7 @@ impl TuiState {
             HitAction::MarkdownSave(key) => {
                 let request = self.markdown_workbenches.items.get(&key).and_then(|item| {
                     (item.editable && item.dirty())
-                        .then(|| (item.target.clone(), item.text.clone()))
+                        .then(|| (item.target.clone(), item.editor.text.clone()))
                 });
                 if let Some((target, text)) = request {
                     let action = match target {
@@ -3972,9 +3919,9 @@ impl TuiState {
             }
             HitAction::MarkdownDiscard(key) => {
                 if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
-                    item.text = item.saved_text.clone();
-                    item.cursor = item.text.len();
-                    item.scroll = 0;
+                    item.editor.text = item.saved_text.clone();
+                    item.editor.cursor = item.editor.text.len();
+                    item.editor.scroll = 0;
                     item.saving = false;
                 }
                 self.dirty = true;
@@ -4713,18 +4660,7 @@ impl TuiState {
     ///
     /// 适用场景：所有 context menu。示例：超出右边界 -> 左移。
     fn open_menu(&mut self, x: u16, y: u16, items: Vec<MenuItem>) {
-        let selected = items
-            .iter()
-            .position(|item| item.action.is_some())
-            .unwrap_or(0);
-        self.layer = Some(TuiLayer::Menu(ContextMenu {
-            x,
-            y,
-            items,
-            selected,
-            scroll: 0,
-            parent: None,
-        }));
+        self.layer = Some(TuiLayer::Menu(ContextMenu::new(x, y, items)));
         self.dirty = true;
     }
 
@@ -4732,173 +4668,81 @@ impl TuiState {
     ///
     /// 适用场景：Up/Down/Left/Right/Enter/Esc。示例：Right -> 打开二级菜单。
     fn handle_menu_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
-        match key.code {
-            KeyCode::Esc | KeyCode::Left => self.close_menu_level(),
-            KeyCode::Up => self.move_menu_selection(false),
-            KeyCode::Down => self.move_menu_selection(true),
-            KeyCode::Right | KeyCode::Enter => self.activate_selected_menu(app),
-            _ => {}
+        if let Some(TuiLayer::Menu(menu)) = self.layer.take() {
+            let result = menu.handle_key(&key, self.size);
+            self.apply_menu_result(result, app);
         }
     }
 
-    /// 关闭当前菜单层级，二级菜单优先返回父菜单。
-    ///
-    /// 适用场景：Esc 或 Left。示例：子菜单 -> 根菜单；根菜单 -> 关闭。
-    fn close_menu_level(&mut self) {
-        self.layer = match self.layer.take() {
-            Some(TuiLayer::Menu(mut menu)) => {
-                menu.parent.take().map(|parent| TuiLayer::Menu(*parent))
-            }
-            _ => None,
-        };
+    /// 应用菜单交互结果：保持打开、关闭一层或执行叶子项动作。
+    fn apply_menu_result(
+        &mut self,
+        result: termframe::widgets::MenuKey<MenuItem>,
+        app: &GsdvGuiApp,
+    ) {
+        use termframe::widgets::MenuKey;
+        match result {
+            MenuKey::Open(menu) => self.layer = Some(TuiLayer::Menu(menu)),
+            MenuKey::Closed(parent) => self.layer = parent.map(TuiLayer::Menu),
+            MenuKey::Activated(item) => match item.action {
+                Some(MenuAction::Queue(action)) => {
+                    app.queue_app_event(AppEvent::TuiAction(action));
+                }
+                Some(MenuAction::Form(form)) => self.layer = Some(TuiLayer::Form(form)),
+                Some(MenuAction::Confirm { message, action }) => {
+                    self.layer = Some(TuiLayer::Confirm(termframe::widgets::Confirm::new(
+                        message, action,
+                    )));
+                }
+                Some(MenuAction::SelectWorkflow(target)) => {
+                    self.select_workflow_target(app, target);
+                }
+                Some(MenuAction::CopyText(text)) => {
+                    self.pending_clipboard_text = Some(text);
+                }
+                // 二级菜单由 Menu 自己展开，不会作为叶子项返回。
+                Some(MenuAction::Submenu(_)) | None => {}
+            },
+        }
         self.dirty = true;
     }
 
-    /// 跳到上一个或下一个可执行菜单项。
-    ///
-    /// 适用场景：菜单键盘和滚轮。示例：分隔项自动跳过。
+    /// 滚轮移动菜单选择。
     fn move_menu_selection(&mut self, forward: bool) {
-        let Some(TuiLayer::Menu(menu)) = self.layer.as_mut() else {
-            return;
-        };
-        if menu.items.is_empty() {
-            return;
+        if let Some(TuiLayer::Menu(menu)) = self.layer.as_mut() {
+            menu.move_selection(forward, self.size.1);
+            self.dirty = true;
         }
-        for _ in 0..menu.items.len() {
-            menu.selected = if forward {
-                (menu.selected + 1) % menu.items.len()
-            } else {
-                (menu.selected + menu.items.len() - 1) % menu.items.len()
-            };
-            if menu.items[menu.selected].action.is_some() {
-                break;
-            }
-        }
-        let max_visible = usize::from(self.size.1.saturating_sub(4).max(1));
-        if menu.selected < menu.scroll {
-            menu.scroll = menu.selected;
-        } else if menu.selected >= menu.scroll.saturating_add(max_visible) {
-            menu.scroll = menu.selected + 1 - max_visible;
-        }
-        self.dirty = true;
     }
 
-    /// 激活选中菜单项。
-    ///
-    /// 适用场景：Enter 或鼠标点击。示例：Queue -> AppEvent::TuiAction。
-    fn activate_selected_menu(&mut self, app: &GsdvGuiApp) {
-        let Some(TuiLayer::Menu(menu)) = self.layer.take() else {
-            return;
-        };
-        let action = menu
-            .items
-            .get(menu.selected)
-            .and_then(|item| item.action.clone());
-        match action {
-            Some(MenuAction::Queue(action)) => {
-                app.queue_app_event(AppEvent::TuiAction(action));
-            }
-            Some(MenuAction::Form(form)) => self.layer = Some(TuiLayer::Form(form)),
-            Some(MenuAction::Confirm { message, action }) => {
-                self.layer = Some(TuiLayer::Confirm { message, action });
-            }
-            Some(MenuAction::Submenu(items)) => {
-                let child_width = menu_width_from_items(&items);
-                let parent_width = menu_width_from_items(&menu.items);
-                let selected_row = menu.y.saturating_add(1).saturating_add(
-                    u16::try_from(menu.selected.saturating_sub(menu.scroll)).unwrap_or(u16::MAX),
-                );
-                let right = menu.x.saturating_add(parent_width.saturating_sub(1));
-                let child_x = if right.saturating_add(child_width) <= self.size.0 {
-                    right
-                } else {
-                    menu.x.saturating_sub(child_width.saturating_sub(1))
-                };
-                let selected = items
-                    .iter()
-                    .position(|item| item.action.is_some())
-                    .unwrap_or(0);
-                self.layer = Some(TuiLayer::Menu(ContextMenu {
-                    x: child_x,
-                    y: selected_row,
-                    items,
-                    selected,
-                    scroll: 0,
-                    parent: Some(Box::new(menu)),
-                }));
-            }
-            Some(MenuAction::SelectWorkflow(target)) => {
-                self.select_workflow_target(app, target);
-            }
-            Some(MenuAction::CopyText(text)) => {
-                self.pending_clipboard_text = Some(text);
-            }
-            None => self.layer = Some(TuiLayer::Menu(menu)),
-        }
-        self.dirty = true;
-    }
-
-    /// 处理 modal 表单或确认框键盘输入。
-    ///
-    /// 适用场景：浮层独占输入。示例：Esc 取消，Tab 切字段，Enter 提交。
     fn handle_overlay_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
         let Some(mut layer) = self.layer.take() else {
             return;
         };
         let mut markdown_decision = None;
         match &mut layer {
-            TuiLayer::Confirm { action, .. } => match key.code {
-                KeyCode::Esc | KeyCode::Char('n') => {}
-                KeyCode::Enter | KeyCode::Char('y') => {
-                    app.queue_app_event(AppEvent::TuiAction(action.clone()));
+            TuiLayer::Confirm(confirm) => match confirm.handle_key(&key) {
+                termframe::widgets::DialogEvent::Cancel => {}
+                termframe::widgets::DialogEvent::Submit => {
+                    app.queue_app_event(AppEvent::TuiAction(confirm.action.clone()));
                 }
-                _ => {
-                    self.layer = Some(layer);
-                }
+                termframe::widgets::DialogEvent::None => self.layer = Some(layer),
             },
             TuiLayer::Form(form) => {
-                let mut keep = true;
-                match key.code {
-                    KeyCode::Esc => keep = false,
-                    KeyCode::Tab => {
-                        if !form.fields.is_empty() {
-                            form.active = (form.active + 1) % form.fields.len();
-                        }
-                    }
-                    KeyCode::BackTab => {
-                        if !form.fields.is_empty() {
-                            form.active = (form.active + form.fields.len() - 1) % form.fields.len();
-                        }
-                    }
-                    KeyCode::Up | KeyCode::Left => adjust_form_choice(form, false),
-                    KeyCode::Down | KeyCode::Right => adjust_form_choice(form, true),
-                    KeyCode::Backspace => {
-                        if let Some(FormField::Text { value, .. }) =
-                            form.fields.get_mut(form.active)
-                        {
-                            value.pop();
-                        }
-                    }
-                    KeyCode::Enter => match submit_form(form, app) {
+                let keep = match form.handle_key(&key) {
+                    termframe::widgets::DialogEvent::Cancel => false,
+                    termframe::widgets::DialogEvent::Submit => match submit_form(form, app) {
                         Ok(action) => {
                             app.queue_app_event(AppEvent::TuiAction(action));
-                            keep = false;
+                            false
                         }
-                        Err(error) => form.error = Some(error),
+                        Err(error) => {
+                            form.error = Some(error);
+                            true
+                        }
                     },
-                    KeyCode::Char(ch)
-                        if !key.modifiers.intersects(
-                            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                        ) =>
-                    {
-                        if let Some(FormField::Text { value, .. }) =
-                            form.fields.get_mut(form.active)
-                        {
-                            value.push(ch);
-                        }
-                    }
-                    _ => {}
-                }
+                    termframe::widgets::DialogEvent::None => true,
+                };
                 if keep {
                     self.layer = Some(layer);
                 }
@@ -5977,55 +5821,13 @@ impl TuiState {
         };
         match layer {
             TuiLayer::Menu(menu) => {
-                draw_context_menu_chain(frame, menu, self.size, true);
+                menu.draw(frame, self.size, &termframe::widgets::MenuTheme::default());
             }
-            TuiLayer::Confirm { message, .. } => {
-                let width = (display_width(message) + 6).clamp(32, 70) as u16;
-                let x = self.size.0.saturating_sub(width) / 2;
-                let y = self.size.1.saturating_sub(5) / 2;
-                draw_box(frame, x, y, width, 5, "Confirm");
-                overlay_text(frame, y + 2, x + 2, &clip_text(message, width - 4));
-                overlay_text(frame, y + 3, x + 2, "[Confirm]    [Cancel]");
+            TuiLayer::Confirm(confirm) => {
+                confirm.draw(frame, self.size, termframe::widgets::dialog::DIALOG_STYLE);
             }
             TuiLayer::Form(form) => {
-                let height = u16::try_from(form.fields.len())
-                    .unwrap_or(1)
-                    .saturating_add(6);
-                let width = 72_u16.min(self.size.0.saturating_sub(4)).max(36);
-                let x = self.size.0.saturating_sub(width) / 2;
-                let y = self.size.1.saturating_sub(height) / 2;
-                draw_box(frame, x, y, width, height, &form.title);
-                for (index, field) in form.fields.iter().enumerate() {
-                    let marker = if index == form.active { "›" } else { " " };
-                    let line = match field {
-                        FormField::Text { label, value } => {
-                            format!("{marker} {label:<18} {}", clip_text(value, width - 25))
-                        }
-                        FormField::Choice {
-                            label,
-                            options,
-                            selected,
-                        } => format!(
-                            "{marker} {label:<18} < {} >",
-                            options.get(*selected).map(String::as_str).unwrap_or("")
-                        ),
-                    };
-                    overlay_text(
-                        frame,
-                        y + 2 + index as u16,
-                        x + 2,
-                        &clip_text(&line, width - 4),
-                    );
-                }
-                if let Some(error) = form.error.as_deref() {
-                    overlay_text(frame, y + height - 3, x + 2, &clip_text(error, width - 4));
-                }
-                overlay_text(
-                    frame,
-                    y + height - 2,
-                    x + 2,
-                    "[Submit]    [Cancel]   Tab: Next  ↑↓: Choose",
-                );
+                form.draw(frame, self.size, termframe::widgets::dialog::DIALOG_STYLE);
             }
             TuiLayer::Pomodoro => draw_pomodoro_panel(frame, self.size, app),
             TuiLayer::Rest => draw_pomodoro_rest_screen(frame, self.size, app),
@@ -6125,7 +5927,7 @@ impl TuiState {
             .items
             .values()
             .filter(|item| item.editable && item.dirty())
-            .map(|item| (item.target.clone(), item.text.clone()))
+            .map(|item| (item.target.clone(), item.editor.text.clone()))
             .collect::<Vec<_>>();
         for (target, text) in requests {
             let action = match target {
@@ -6188,9 +5990,9 @@ impl TuiState {
     fn discard_dirty_workbenches(&mut self) {
         for item in self.markdown_workbenches.items.values_mut() {
             if item.dirty() {
-                item.text = item.saved_text.clone();
-                item.cursor = item.text.len();
-                item.scroll = 0;
+                item.editor.text = item.saved_text.clone();
+                item.editor.cursor = item.editor.text.len();
+                item.editor.scroll = 0;
                 item.saving = false;
             }
         }
@@ -6371,26 +6173,6 @@ fn agent_text_menu(
             error: None,
         })),
     }
-}
-
-/// 调整当前 choice 字段。
-///
-/// 适用场景：表单 Left/Right/Up/Down。示例：Default -> On。
-fn adjust_form_choice(form: &mut FormDialog, forward: bool) {
-    let Some(FormField::Choice {
-        options, selected, ..
-    }) = form.fields.get_mut(form.active)
-    else {
-        return;
-    };
-    if options.is_empty() {
-        return;
-    }
-    *selected = if forward {
-        (*selected + 1) % options.len()
-    } else {
-        (*selected + options.len() - 1) % options.len()
-    };
 }
 
 /// 创建新增 Workflow Project 表单。
