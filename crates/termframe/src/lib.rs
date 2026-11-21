@@ -15,6 +15,8 @@ pub mod geom;
 pub mod pacing;
 pub mod session;
 pub mod style;
+#[cfg(feature = "term")]
+pub mod term;
 pub mod text;
 
 pub use caps::Capabilities;

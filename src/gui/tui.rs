@@ -6,7 +6,7 @@
 use super::*;
 use crate::gui::terminal_host::{
     TerminalTuiCursor, TerminalTuiFrame, TerminalTuiMouseKind, TerminalTuiOutputMatch,
-    TerminalTuiOutputSource, TerminalTuiOutputState, TerminalTuiUpdate,
+    TerminalTuiOutputSource, TerminalTuiOutputState,
 };
 use anyhow::{Context, Result};
 use base64::Engine as _;
@@ -2581,11 +2581,10 @@ impl TuiState {
                 TuiMainView::Agents | TuiMainView::Workflow | TuiMainView::Directory => None,
             };
             if let Some(cache) = cache {
-                if apply_terminal_tui_update(
+                if cache.source.update(
+                    &mut cache.output_state,
                     &mut cache.frame,
-                    cache
-                        .source
-                        .update_since(&mut cache.output_state, cache.scroll_offset),
+                    cache.scroll_offset,
                 ) {
                     self.dirty = true;
                 }
@@ -2597,11 +2596,10 @@ impl TuiState {
             let Some(cache) = self.panes.get_mut(&pane.target) else {
                 continue;
             };
-            if apply_terminal_tui_update(
+            if cache.source.update(
+                &mut cache.output_state,
                 &mut cache.frame,
-                cache
-                    .source
-                    .update_since(&mut cache.output_state, cache.scroll_offset),
+                cache.scroll_offset,
             ) {
                 changed = true;
             }
@@ -6393,72 +6391,6 @@ struct PendingMarkdownNavigation {
     x: u16,
     /// 原始点击纵坐标。
     y: u16,
-}
-
-/// 把 emulator damage 合并进本机字符界面 viewport。
-///
-/// 适用场景：Agent pane 与 workspace terminal 共用。示例：Rows -> 仅替换变化行。
-fn apply_terminal_tui_update(frame: &mut TerminalTuiFrame, update: TerminalTuiUpdate) -> bool {
-    match update {
-        TerminalTuiUpdate::Unchanged => false,
-        TerminalTuiUpdate::Rows {
-            rows,
-            cursor,
-            terminal_scroll,
-            max_scroll_offset,
-        } => {
-            let mut changed = false;
-            for (index, row) in rows {
-                if let Some(target) = frame.rows.get_mut(index)
-                    && *target != row
-                {
-                    *target = row;
-                    changed = true;
-                }
-            }
-            let cursor = stable_terminal_tui_cursor(frame.cursor, cursor);
-            if frame.cursor != cursor {
-                frame.cursor = cursor;
-                changed = true;
-            }
-            if frame.terminal_scroll != terminal_scroll {
-                frame.terminal_scroll = terminal_scroll;
-                changed = true;
-            }
-            if frame.max_scroll_offset != max_scroll_offset {
-                frame.max_scroll_offset = max_scroll_offset;
-                changed = true;
-            }
-            changed
-        }
-        TerminalTuiUpdate::Frame(mut next) => {
-            next.cursor = stable_terminal_tui_cursor(frame.cursor, next.cursor);
-            if *frame == next {
-                return false;
-            }
-            *frame = next;
-            true
-        }
-    }
-}
-
-/// 合并子 terminal cursor，并在隐藏期间保留最后一个可见输入锚点。
-///
-/// 适用场景：Agent Busy 时隐藏 cursor 并在屏幕内移动。示例：visible (4,8) + hidden (20,1) -> hidden (4,8)。
-fn stable_terminal_tui_cursor(
-    current: Option<TerminalTuiCursor>,
-    next: Option<TerminalTuiCursor>,
-) -> Option<TerminalTuiCursor> {
-    let next = next?;
-    if next.visible {
-        return Some(next);
-    }
-    Some(TerminalTuiCursor {
-        position: current
-            .map(|cursor| cursor.position)
-            .unwrap_or(next.position),
-        visible: false,
-    })
 }
 
 /// 生成终端客户端剪贴板使用的 OSC 52 序列。

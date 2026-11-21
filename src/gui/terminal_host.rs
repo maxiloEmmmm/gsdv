@@ -368,64 +368,38 @@ pub struct TerminalTuiOutputSource {
 }
 
 /// 本机字符界面当前可绘制的 terminal viewport。
-///
-/// 适用场景：首次显示、滚屏或 emulator 全屏变化。示例：当前 viewport -> ANSI 行。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalTuiFrame {
-    /// 当前 viewport 的 ANSI 行。
-    pub rows: Vec<String>,
-    /// 当前 viewport 内的输入锚点；滚到历史时为空。
-    pub cursor: Option<TerminalTuiCursor>,
-    /// 全屏程序是否接管滚轮。
-    pub terminal_scroll: bool,
-    /// emulator 当前允许向上滚动的最大行数。
-    pub max_scroll_offset: usize,
-}
+pub type TerminalTuiFrame = termframe::term::TermFrame;
 
 /// 本机字符界面使用的 terminal cursor 状态。
-///
-/// 适用场景：子 Agent 隐藏视觉 cursor，但宿主仍需保留输入法锚点。示例：Busy Hidden -> 坐标保留、visible=false。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TerminalTuiCursor {
-    /// cursor 在当前 viewport 内的列、行。
-    pub position: (usize, usize),
-    /// 子 terminal 是否请求绘制 cursor。
-    pub visible: bool,
-}
+pub type TerminalTuiCursor = termframe::term::TermCursor;
 
-/// 本机字符界面一次 terminal 增量更新。
-///
-/// 适用场景：主循环消费 PTY damage。示例：无变化、局部行或完整 viewport。
-#[derive(Debug, Clone)]
-pub enum TerminalTuiUpdate {
-    /// terminal 内容没有变化。
-    Unchanged,
-    /// 只有指定 viewport 行发生变化。
-    Rows {
-        /// 变化行的 viewport 下标和完整 ANSI 内容。
-        rows: Vec<(usize, String)>,
-        /// 最新输入锚点与子 terminal 可见性。
-        cursor: Option<TerminalTuiCursor>,
-        /// 全屏程序是否接管滚轮。
-        terminal_scroll: bool,
-        /// 最新最大滚动偏移。
-        max_scroll_offset: usize,
-    },
-    /// viewport 对应关系变化，需要整体替换。
-    Frame(TerminalTuiFrame),
-}
+/// 本机字符界面消费 terminal damage 的增量编码状态（每个 pane 一份）。
+pub type TerminalTuiOutputState = termframe::term::TermView;
 
-/// 本机字符界面消费 terminal damage 的游标。
+/// 把 gsdv 主题应用到嵌入终端 cell 颜色。
 ///
-/// 适用场景：每个 pane 独立判断是否有新 PTY 输出。示例：sequence 相同 -> unchanged。
-#[derive(Debug, Clone)]
-pub struct TerminalTuiOutputState {
-    /// 上次已消费的输出变化序号。
-    output_sequence: u64,
-    /// 上次 viewport 的列数。
-    cols: usize,
-    /// 上次 viewport 的行数。
-    screen_rows: usize,
+/// 适用场景：TUI 编码 ANSI 行。示例：Dark 主题 -> GUI 实际绘制的 RGB（含 dim、inverse）。
+struct TuiTermPalette(gui_theme::ThemeMode);
+
+impl termframe::term::Palette for TuiTermPalette {
+    fn cell_colors(
+        &self,
+        cell: &Cell,
+        colors: &alacritty_terminal::term::color::Colors,
+    ) -> (termframe::Rgb, termframe::Rgb) {
+        let (fg, bg) = terminal_cell_colors(cell, false, colors, self.0);
+        (
+            termframe::Rgb(fg.r(), fg.g(), fg.b()),
+            termframe::Rgb(bg.r(), bg.g(), bg.b()),
+        )
+    }
+
+    fn key(&self) -> u64 {
+        match self.0 {
+            gui_theme::ThemeMode::Light => 1,
+            gui_theme::ThemeMode::Dark => 2,
+        }
+    }
 }
 
 /// Cheap Agent metadata read by the remote session-file stream.
@@ -862,15 +836,12 @@ impl TerminalTuiOutputSource {
     ///
     /// 适用场景：pane 绑定新的 PTY。示例：scroll=0 -> 当前屏幕与状态。
     pub fn frame(&self, scroll_offset: usize) -> (TerminalTuiFrame, TerminalTuiOutputState) {
+        let mut state = TerminalTuiOutputState::new(termframe::term::EncodeOptions::default());
+        let mut frame = TerminalTuiFrame::default();
+        let sequence = *self.output_rx.borrow();
+        let palette = TuiTermPalette(terminal_tui_theme_mode(&self.theme_mode));
         let mut term = self.term.lock();
-        let mode = terminal_tui_theme_mode(&self.theme_mode);
-        let frame = terminal_tui_frame_from_term(&term, mode, scroll_offset);
-        term.reset_damage();
-        let state = TerminalTuiOutputState {
-            output_sequence: *self.output_rx.borrow(),
-            cols: term.grid().columns(),
-            screen_rows: term.grid().screen_lines(),
-        };
+        state.update(&mut term, sequence, scroll_offset, &palette, &mut frame);
         (frame, state)
     }
 
@@ -878,11 +849,13 @@ impl TerminalTuiOutputSource {
     ///
     /// 适用场景：用户滚动本地 shell 历史。示例：scroll=3 -> 上移三行。
     pub fn view(&self, scroll_offset: usize) -> TerminalTuiFrame {
+        let palette = TuiTermPalette(terminal_tui_theme_mode(&self.theme_mode));
         let term = self.term.lock();
-        terminal_tui_frame_from_term(
+        termframe::term::snapshot(
             &term,
-            terminal_tui_theme_mode(&self.theme_mode),
             scroll_offset,
+            &palette,
+            termframe::term::EncodeOptions::default(),
         )
     }
 
@@ -894,7 +867,7 @@ impl TerminalTuiOutputSource {
         ansi_row: &str,
         column: usize,
     ) -> Option<TerminalTuiOutputMatch> {
-        let line = terminal_tui_plain_row_text(ansi_row);
+        let line = termframe::text::ansi_plain_columns(ansi_row);
         if let Some(matched) = url_match_at_column(&line, column, 0) {
             return Some(TerminalTuiOutputMatch {
                 click: TerminalOutputClick::Url(matched.url),
@@ -914,78 +887,31 @@ impl TerminalTuiOutputSource {
         })
     }
 
-    /// 消费 emulator damage，只转换真正变化的 viewport 行。
+    /// 消费 emulator damage，原地更新 viewport，返回画面是否变化。
     ///
-    /// 适用场景：Codex 动画、光标移动和普通输出。示例：一行 damage -> 一行 ANSI。
-    pub fn update_since(
+    /// 适用场景：Codex 动画、光标移动和普通输出。示例：一行 damage -> 只重编码一行。
+    pub fn update(
         &self,
         state: &mut TerminalTuiOutputState,
+        frame: &mut TerminalTuiFrame,
         scroll_offset: usize,
-    ) -> TerminalTuiUpdate {
-        if *self.output_rx.borrow() == state.output_sequence {
-            return TerminalTuiUpdate::Unchanged;
+    ) -> bool {
+        let sequence = *self.output_rx.borrow();
+        if !state.needs_update(sequence) {
+            return false;
         }
-
         let started = Instant::now();
-        let mut term = self.term.lock();
-        let output_sequence = *self.output_rx.borrow();
-        let cols = term.grid().columns();
-        let screen_rows = term.grid().screen_lines();
-        let dimensions_changed = cols != state.cols || screen_rows != state.screen_rows;
-        let damaged_lines = match term.damage() {
-            term::TermDamage::Full => None,
-            term::TermDamage::Partial(lines) => Some(lines.collect::<Vec<_>>()),
+        let palette = TuiTermPalette(terminal_tui_theme_mode(&self.theme_mode));
+        let changed = {
+            let mut term = self.term.lock();
+            state.update(&mut term, sequence, scroll_offset, &palette, frame)
         };
-        let mode = terminal_tui_theme_mode(&self.theme_mode);
-
-        if dimensions_changed || damaged_lines.is_none() || scroll_offset > 0 {
-            // 触发条件：resize、滚屏、历史查看或 emulator 报告全屏 damage。
-            // 不能复用局部行下标：viewport 与 grid 的对应关系可能整体移动。
-            // 防止回归：输出滚动后把新内容写入错误的旧行。
-            let frame = terminal_tui_frame_from_term(&term, mode, scroll_offset);
-            term.reset_damage();
-            drop(term);
-            state.output_sequence = output_sequence;
-            state.cols = cols;
-            state.screen_rows = screen_rows;
-            crate::gui::perf_log::count("tui.update.full");
-            crate::gui::perf_log::add("tui.update.rows", frame.rows.len() as u64);
-            crate::gui::perf_log::duration_us("tui.update.encode_us", started.elapsed());
-            return TerminalTuiUpdate::Frame(frame);
-        }
-
-        let content = term.renderable_content();
-        let grid = term.grid();
-        let rows = damaged_lines
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|damage| damage.line < screen_rows)
-            .map(|damage| {
-                let line = Line(i32::try_from(damage.line).unwrap_or(i32::MAX));
-                (
-                    damage.line,
-                    terminal_tui_render_row(&grid[line], content.colors, mode, cols),
-                )
-            })
-            .collect::<Vec<_>>();
-        let cursor = terminal_tui_cursor(&content, 0);
-        let terminal_scroll = terminal_owns_scroll(&term);
-        let max_scroll_offset = grid.history_size();
-        drop(content);
-        term.reset_damage();
-        drop(term);
-        state.output_sequence = output_sequence;
-        state.cols = cols;
-        state.screen_rows = screen_rows;
-        crate::gui::perf_log::count("tui.update.partial");
-        crate::gui::perf_log::add("tui.update.rows", rows.len() as u64);
+        let (reused, encoded) = state.take_stats();
+        crate::gui::perf_log::count("tui.update");
+        crate::gui::perf_log::add("tui.update.rows_reused", reused);
+        crate::gui::perf_log::add("tui.update.rows_encoded", encoded);
         crate::gui::perf_log::duration_us("tui.update.encode_us", started.elapsed());
-        TerminalTuiUpdate::Rows {
-            rows,
-            cursor,
-            terminal_scroll,
-            max_scroll_offset,
-        }
+        changed
     }
 }
 
@@ -4075,7 +4001,7 @@ fn terminal_remote_snapshot(source: &TerminalRemoteOutputSource) -> TerminalRemo
             shape: terminal_remote_cursor_shape(content.cursor.shape),
         },
         palette: terminal_remote_palette(mode),
-        terminal_scroll: terminal_owns_scroll(&term),
+        terminal_scroll: termframe::term::owns_scroll(&term),
     }
 }
 
@@ -4087,275 +4013,6 @@ fn terminal_tui_theme_mode(theme_mode: &Arc<Mutex<gui_theme::ThemeMode>>) -> gui
         .lock()
         .map(|mode| *mode)
         .unwrap_or(gui_theme::ThemeMode::Dark)
-}
-
-/// 从 emulator grid 直接生成当前 TUI viewport。
-///
-/// 适用场景：首次绘制、用户滚动或全屏 damage。示例：scroll=3 -> 历史 viewport。
-fn terminal_tui_frame_from_term(
-    term: &Term<TerminalEventProxy>,
-    mode: gui_theme::ThemeMode,
-    scroll_offset: usize,
-) -> TerminalTuiFrame {
-    let content = term.renderable_content();
-    let grid = term.grid();
-    let cols = grid.columns();
-    let screen_rows = grid.screen_lines();
-    let max_scroll_offset = grid.history_size();
-    let scroll_offset = scroll_offset.min(max_scroll_offset);
-    let bottom = Line(
-        grid.bottommost_line()
-            .0
-            .saturating_sub(i32::try_from(scroll_offset).unwrap_or(i32::MAX)),
-    );
-    let top = Line(
-        bottom
-            .0
-            .saturating_sub(i32::try_from(screen_rows.saturating_sub(1)).unwrap_or(i32::MAX))
-            .max(grid.topmost_line().0),
-    );
-    let mut rows = Vec::with_capacity(screen_rows);
-    for line in top.0..=bottom.0 {
-        rows.push(terminal_tui_render_row(
-            &grid[Line(line)],
-            content.colors,
-            mode,
-            cols,
-        ));
-    }
-    if rows.len() < screen_rows {
-        let mut padded = vec![" ".repeat(cols); screen_rows - rows.len()];
-        padded.extend(rows);
-        rows = padded;
-    }
-    TerminalTuiFrame {
-        rows,
-        cursor: terminal_tui_cursor(&content, scroll_offset),
-        terminal_scroll: terminal_owns_scroll(term),
-        max_scroll_offset,
-    }
-}
-
-/// 从 TUI 已绘制行剥离 ANSI，并保持字符占用的 terminal 列宽。
-///
-/// 适用场景：点击当前 cache 行。示例：彩色 `src/main.rs:1` -> 等列宽纯文本。
-fn terminal_tui_plain_row_text(ansi_row: &str) -> String {
-    /// ANSI 行扫描状态。
-    #[derive(Clone, Copy)]
-    enum EscapeState {
-        /// 普通可见文本。
-        Text,
-        /// 已读取 ESC。
-        Escape,
-        /// 正在读取 CSI。
-        Csi,
-    }
-
-    let mut state = EscapeState::Text;
-    let mut text = String::new();
-    for ch in ansi_row.chars() {
-        match state {
-            EscapeState::Text if ch == '\u{1b}' => state = EscapeState::Escape,
-            EscapeState::Text => {
-                text.push(ch);
-                for _ in 1..ch.width().unwrap_or(1) {
-                    text.push(' ');
-                }
-            }
-            EscapeState::Escape if ch == '[' => state = EscapeState::Csi,
-            EscapeState::Escape => state = EscapeState::Text,
-            EscapeState::Csi if ('@'..='~').contains(&ch) => state = EscapeState::Text,
-            EscapeState::Csi => {}
-        }
-    }
-    trim_trailing_spaces(&mut text);
-    text
-}
-
-/// 返回当前 viewport 内的 terminal 输入锚点与视觉状态。
-///
-/// 适用场景：本机字符界面定位输入法。示例：Busy Hidden -> 保留坐标。
-fn terminal_tui_cursor(
-    content: &term::RenderableContent<'_>,
-    scroll_offset: usize,
-) -> Option<TerminalTuiCursor> {
-    if scroll_offset > 0 {
-        return None;
-    }
-    Some(TerminalTuiCursor {
-        position: (
-            content.cursor.point.column.0,
-            usize::try_from(content.cursor.point.line.0).ok()?,
-        ),
-        visible: content.cursor.shape != CursorShape::Hidden,
-    })
-}
-
-/// 判断当前全屏程序是否接管鼠标滚轮。
-///
-/// 适用场景：TUI 决定本地滚历史还是向 PTY 发滚轮。示例：ALT_SCREEN -> true。
-fn terminal_owns_scroll(term: &Term<TerminalEventProxy>) -> bool {
-    term.mode().intersects(TermMode::MOUSE_MODE)
-        || term
-            .mode()
-            .contains(TermMode::ALTERNATE_SCROLL | TermMode::ALT_SCREEN)
-}
-
-/// 行尾空白至少达到该列数才改写为 ECH，短空白直接发空格更省字节。
-const TERMINAL_TUI_MIN_ERASE_COLUMNS: usize = 8;
-
-/// 宿主终端实际会显示的 TUI cell 样式。
-///
-/// 适用场景：行编码比较相邻 cell。示例：仅粗体变化 -> 样式相同，不输出 SGR。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TerminalTuiStyle {
-    /// 已包含 dim/inverse 的最终前景色。
-    fg: Color32,
-    /// 已包含 inverse 的最终背景色。
-    bg: Color32,
-    /// 是否绘制下划线。
-    underline: bool,
-    /// 是否绘制删除线。
-    strikeout: bool,
-}
-
-impl TerminalTuiStyle {
-    /// 从 emulator cell 解析 TUI 可见样式。
-    fn from_cell(
-        cell: &Cell,
-        colors: &alacritty_terminal::term::color::Colors,
-        mode: gui_theme::ThemeMode,
-    ) -> Self {
-        let (fg, bg) = terminal_cell_colors(cell, false, colors, mode);
-        Self {
-            fg,
-            bg,
-            underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
-            strikeout: cell.flags.contains(Flags::STRIKEOUT),
-        }
-    }
-}
-
-/// 把一行 emulator cell 直接编码为 TUI ANSI 文本。
-///
-/// 适用场景：本机字符界面绘制 terminal。示例：一行 RGB cell -> 一行 ANSI。
-fn terminal_tui_render_row(
-    row: &Row<Cell>,
-    colors: &alacritty_terminal::term::color::Colors,
-    mode: gui_theme::ThemeMode,
-    cols: usize,
-) -> String {
-    let mut output = String::with_capacity(cols + 64);
-    let mut current_style: Option<TerminalTuiStyle> = None;
-    // 相邻 cell 的原始属性相同时，最终样式必然相同，跳过调色板解析。
-    let mut last_raw: Option<(Color, Color, Flags)> = None;
-    let mut used = 0;
-    // 当前同样式空白 run 的起始字节和列数；行尾 run 改写成 ECH。
-    let mut blank_run: Option<(usize, usize)> = None;
-    for cell in row {
-        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-            continue;
-        }
-        let raw = (cell.fg, cell.bg, cell.flags);
-        if last_raw != Some(raw) {
-            last_raw = Some(raw);
-            let style = TerminalTuiStyle::from_cell(cell, colors, mode);
-            if current_style != Some(style) {
-                terminal_tui_push_style(&mut output, current_style, style);
-                current_style = Some(style);
-                blank_run = None;
-            }
-        }
-        let zerowidth = cell.zerowidth().unwrap_or_default();
-        let blank = (cell.c == ' ' || cell.flags.contains(Flags::HIDDEN) || cell.c.is_control())
-            && zerowidth.is_empty()
-            && current_style.is_some_and(|style| !style.underline && !style.strikeout);
-        if blank {
-            let start = blank_run.map_or(output.len(), |(start, _)| start);
-            let columns = blank_run.map_or(0, |(_, columns)| columns);
-            blank_run = Some((start, columns + 1));
-            output.push(' ');
-        } else {
-            blank_run = None;
-            if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
-                output.push(' ');
-            } else {
-                output.push(cell.c);
-            }
-            for mark in zerowidth {
-                output.push(*mark);
-            }
-        }
-        used += UnicodeWidthChar::width(cell.c).unwrap_or(1).max(1);
-    }
-    // 行尾空白用 ECH 按当前背景擦除，不逐个发送空格；光标不移动也不会触发自动换行。
-    if let Some((start, columns)) = blank_run
-        && columns >= TERMINAL_TUI_MIN_ERASE_COLUMNS
-    {
-        output.truncate(start);
-        let _ = write!(output, "\x1b[{columns}X");
-    }
-    output.push_str("\x1b[0m");
-    if used < cols {
-        output.extend(std::iter::repeat_n(' ', cols - used));
-    }
-    output
-}
-
-/// 写入从上一个样式切换到下一个样式所需的最少 SGR 参数。
-///
-/// 适用场景：相邻 cell 样式变化。示例：只换前景色 -> 单个 `38;2;r;g;b`。
-fn terminal_tui_push_style(
-    output: &mut String,
-    previous: Option<TerminalTuiStyle>,
-    style: TerminalTuiStyle,
-) {
-    // terminal_cell_colors 已经生成 GUI 实际绘制的最终 RGB，其中包含 dim 和 inverse。
-    // 再输出对应 SGR 会让宿主终端重复调暗、反相或切换字重，导致 TUI 与 GUI 不一致。
-    // 行首必须先 reset：宿主终端在 MoveTo 之后仍保留前一段输出的样式。
-    output.push_str("\x1b[");
-    let mut needs_separator = false;
-    let mut param = |output: &mut String, args: std::fmt::Arguments<'_>| {
-        if needs_separator {
-            output.push(';');
-        }
-        needs_separator = true;
-        let _ = output.write_fmt(args);
-    };
-    // 行首没有已知样式：先 reset，再完整写入前景、背景和装饰。
-    let reset = previous.is_none();
-    if reset {
-        param(output, format_args!("0"));
-    }
-    let (fg, bg) = (style.fg, style.bg);
-    if reset || previous.is_some_and(|previous| previous.fg != fg) {
-        param(
-            output,
-            format_args!("38;2;{};{};{}", fg.r(), fg.g(), fg.b()),
-        );
-    }
-    if reset || previous.is_some_and(|previous| previous.bg != bg) {
-        param(
-            output,
-            format_args!("48;2;{};{};{}", bg.r(), bg.g(), bg.b()),
-        );
-    }
-    let (underline, strikeout) = previous
-        .map(|previous| (previous.underline, previous.strikeout))
-        .unwrap_or_default();
-    if style.underline != underline {
-        param(
-            output,
-            format_args!("{}", if style.underline { 4 } else { 24 }),
-        );
-    }
-    if style.strikeout != strikeout {
-        param(
-            output,
-            format_args!("{}", if style.strikeout { 9 } else { 29 }),
-        );
-    }
-    output.push('m');
 }
 
 /// 把 cell 追加到当前行，相邻同样式内容只复用已有 run。
@@ -5930,10 +5587,6 @@ fn terminal_color(index: usize, mode: gui_theme::ThemeMode) -> Option<egui::Colo
 #[cfg(test)]
 #[path = "terminal_host_test.rs"]
 mod terminal_host_test;
-
-#[cfg(test)]
-#[path = "terminal_tui_render_test.rs"]
-mod terminal_tui_render_test;
 
 #[cfg(test)]
 #[path = "terminal_paint_test.rs"]

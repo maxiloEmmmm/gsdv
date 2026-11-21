@@ -298,47 +298,15 @@ pub(super) fn draw_terminal_tui_frame(
     terminal: &TerminalTuiFrame,
     underline: Option<(usize, usize, usize)>,
 ) {
-    for (offset, ansi) in terminal
-        .rows
-        .iter()
-        .take(usize::from(rect.height))
-        .enumerate()
-    {
-        let y = rect.y.saturating_add(offset as u16);
-        if let Some(line) = frame.get_mut(usize::from(y)) {
-            let ansi = match underline {
-                Some((row, start, end)) if row == offset => {
-                    underline_ansi_columns(ansi, start, end)
-                }
-                _ => ansi.clone(),
-            };
-            line.push_raw(rect.x, ansi);
-        }
-    }
+    termframe::term::draw(frame, rect, terminal, underline);
 }
 
-use termframe::text::underline_ansi_columns;
-
 /// 把本机 terminal viewport 光标映射到完整 TUI 坐标。
-///
-/// 适用场景：当前 pane 获得输入焦点。示例：cell=(2,3) -> rect 偏移后坐标。
 pub(super) fn terminal_tui_cursor_position(
     rect: TuiRect,
     terminal: &TerminalTuiFrame,
 ) -> Option<(u16, u16)> {
-    let (col, row) = terminal.cursor?.position;
-    Some((
-        rect.x.saturating_add(
-            u16::try_from(col)
-                .unwrap_or(u16::MAX)
-                .min(rect.width.saturating_sub(1)),
-        ),
-        rect.y.saturating_add(
-            u16::try_from(row)
-                .unwrap_or(u16::MAX)
-                .min(rect.height.saturating_sub(1)),
-        ),
-    ))
+    termframe::term::cursor_position(rect, terminal)
 }
 
 /// 浮层默认配色：浅字深底。
