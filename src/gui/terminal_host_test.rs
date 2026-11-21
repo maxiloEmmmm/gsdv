@@ -793,6 +793,7 @@ fn terminal_cell_measure_includes_cjk_fallback_metrics() {
             ascii_sample_chars: 4,
             space_width: 4.0,
             row_height: 14.0,
+            ascii_monospace: false,
         },
         CjkTerminalFontMetrics {
             sample_width: 72.0,

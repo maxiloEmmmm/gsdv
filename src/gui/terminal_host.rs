@@ -3539,11 +3539,17 @@ fn terminal_font_measure(ui: &Ui, font_id: &FontId) -> TerminalFontMeasure {
         font_id.clone(),
         egui::Color32::WHITE,
     );
-    let primary = ui.fonts(|fonts| TerminalFontMetrics {
-        ascii_sample_width: ascii_galley.rect.width(),
-        ascii_sample_chars: 36,
-        space_width: fonts.glyph_width(font_id, ' '),
-        row_height: fonts.row_height(font_id),
+    let primary = ui.fonts(|fonts| {
+        let space_width = fonts.glyph_width(font_id, ' ');
+        TerminalFontMetrics {
+            ascii_sample_width: ascii_galley.rect.width(),
+            ascii_sample_chars: 36,
+            space_width,
+            row_height: fonts.row_height(font_id),
+            ascii_monospace: terminal_ascii_is_monospace(space_width, |ch| {
+                fonts.glyph_width(font_id, ch)
+            }),
+        }
     });
     let cjk_galley = ui.painter().layout_no_wrap(
         "中文，了".to_string(),
@@ -3570,6 +3576,16 @@ struct TerminalFontMetrics {
     space_width: f32,
     /// 主终端字体族上报的行高。
     row_height: f32,
+    /// 所有可打印 ASCII 与空格是否同宽；只有真正等宽才能整段排版而不偏离 cell 网格。
+    ascii_monospace: bool,
+}
+
+/// 判断字体的可打印 ASCII 是否与空格严格同宽。
+///
+/// 适用场景：决定终端能否把一行 ASCII 合并成一个 LayoutJob。示例：等宽字体 -> true，比例字体 -> false。
+fn terminal_ascii_is_monospace(space_width: f32, glyph_width: impl Fn(char) -> f32) -> bool {
+    space_width > 0.0
+        && (b'!'..=b'~').all(|byte| (glyph_width(char::from(byte)) - space_width).abs() <= 0.01)
 }
 
 /// 通过真实布局样本测得的 CJK fallback 指标。
@@ -3594,17 +3610,23 @@ fn terminal_cell_measure_from_metrics(
     // 防止回归：中文仍可用较高行高显示，但 ASCII 列宽贴近真实单列。
     let _ = cjk.sample_width;
     let _ = cjk.sample_chars;
-    let ascii_cell_width = primary.ascii_sample_width / primary.ascii_sample_chars.max(1) as f32;
+    // 等宽字体直接用真实字形宽度：样本 galley 的外框会做像素取整，平均值会略大于字宽，
+    // 让整段排版的字形和 cell 网格逐列错开。
+    let ascii_cell_width = if primary.ascii_monospace {
+        primary.space_width
+    } else {
+        primary.ascii_sample_width / primary.ascii_sample_chars.max(1) as f32
+    };
     let cell_width = ascii_cell_width.max(primary.space_width).max(1.0);
     TerminalFontMeasure {
         cell_size: Vec2::new(
             cell_width,
             primary.row_height.max(cjk.sample_height).ceil().max(1.0),
         ),
-        // 触发条件：terminal cell 可以拥有独立前景色、反显和装饰。
-        // 不能跨 cell 合并 text run：egui 单段文本只有一套绘制样式。
-        // 防止回归：Agent 和 workspace terminal 的 ANSI 颜色被合并路径吃掉。
-        ascii_text_runs: false,
+        // 触发条件：一行终端输出有上百个可见字符。
+        // 合并时每个颜色是 LayoutJob 内独立 section，不会吃掉相邻 cell 的 ANSI 颜色。
+        // 只有真正等宽时才合并：比例字体整段排版会让字形偏离 cell 网格。
+        ascii_text_runs: primary.ascii_monospace,
     }
 }
 
@@ -5104,17 +5126,22 @@ fn paint_terminal(
     let selection = content.selection;
     let cursor = content.cursor;
     let colors = content.colors;
-    let mut run_line: Option<i32> = None;
-    let mut run_start_column = 0usize;
-    let mut run_next_column = 0usize;
-    let mut run_fg = gui_theme::text();
-    let mut run_text = String::with_capacity(backend.size.cols as usize);
+    let default_bg = gui_theme::bg_for(mode);
+    // 背景必须位于所有文字、光标和装饰之下：先占位，最后统一填入合并后的背景矩形。
+    // 不能在背景段结束时直接绘制：那时同一段内较早的文字已经画过，会被背景盖住。
+    let bg_slot = painter.add(egui::Shape::Noop);
+    let mut bg_shapes: Vec<egui::Shape> = Vec::new();
+    // 同一行 ASCII cell 合并成一个多 section LayoutJob；同色相邻背景合并成一个矩形。
+    let mut text_run: Option<TerminalTextRun> = None;
+    let mut bg_run: Option<TerminalBgRun> = None;
     let mut visible_cells = 0u64;
     let mut text_cells = 0u64;
     let mut bg_cells = 0u64;
+    let mut bg_rects = 0u64;
     let mut text_runs = 0u64;
     let mut joined_text_cells = 0u64;
     let mut cell_text_calls = 0u64;
+    let cell_size = Vec2::new(backend.size.cell_width, backend.size.cell_height);
 
     for indexed in content.display_iter {
         let cell = indexed.cell;
@@ -5125,25 +5152,47 @@ fn paint_terminal(
         if line < 0 {
             continue;
         }
-        let x = rect.left() + backend.size.cell_width * indexed.point.column.0 as f32;
+        let column = indexed.point.column.0;
+        let x = rect.left() + backend.size.cell_width * column as f32;
         let y = rect.top() + backend.size.cell_height * line as f32;
         if y > rect.bottom() {
             continue;
         }
         visible_cells += 1;
+        let width_cells = if cell.flags.contains(Flags::WIDE_CHAR) {
+            2
+        } else {
+            1
+        };
         let cell_rect = Rect::from_min_size(
             Pos2::new(x, y),
-            Vec2::new(
-                cell_width(cell, backend.size.cell_width),
-                backend.size.cell_height,
-            ),
+            Vec2::new(cell_width(cell, backend.size.cell_width), cell_size.y),
         );
         let selected = selection.is_some_and(|range| range.contains(indexed.point));
         let (fg, bg) = terminal_cell_colors(cell, selected, colors, mode);
-        if bg != gui_theme::bg_for(mode) {
+        if bg != default_bg {
             bg_cells += 1;
-            painter.rect_filled(cell_rect, 0.0, bg);
+            match bg_run.as_mut() {
+                Some(run) if run.line == line && run.next_column == column && run.color == bg => {
+                    run.next_column = column + width_cells;
+                }
+                _ => {
+                    bg_rects += u64::from(push_terminal_bg_run(
+                        &mut bg_shapes,
+                        rect,
+                        cell_size,
+                        bg_run.take(),
+                    ));
+                    bg_run = Some(TerminalBgRun {
+                        line,
+                        start_column: column,
+                        next_column: column + width_cells,
+                        color: bg,
+                    });
+                }
+            }
         }
+        let has_zerowidth = cell.zerowidth().is_some_and(|marks| !marks.is_empty());
         if cell.c != ' ' && cell.c != '\t' && !cell.flags.contains(Flags::HIDDEN) {
             text_cells += 1;
             text_cells += cell.zerowidth().map_or(0, |marks| marks.len() as u64);
@@ -5151,67 +5200,65 @@ fn paint_terminal(
         if cursor.point == indexed.point && cursor.shape != CursorShape::Hidden {
             paint_terminal_cursor(&painter, cell_rect, cursor.shape, fg);
         }
-        let can_join_run = backend.size.ascii_text_runs
-            && terminal_cell_can_join_text_run(cell, cursor.point == indexed.point);
-        if can_join_run {
-            let column = indexed.point.column.0;
-            let same_run = run_line == Some(line) && run_next_column == column && run_fg == fg;
-            if !same_run {
-                if paint_terminal_text_run(
+        let glyph = if cell.flags.contains(Flags::HIDDEN) {
+            ' '
+        } else {
+            cell.c
+        };
+        let joinable = backend.size.ascii_text_runs
+            && width_cells == 1
+            && !has_zerowidth
+            && (glyph == ' ' || glyph.is_ascii_graphic());
+        if joinable {
+            let continues = text_run
+                .as_ref()
+                .is_some_and(|run| run.line == line && run.next_column == column);
+            if !continues {
+                text_runs += u64::from(paint_terminal_text_run(
                     &painter,
                     rect,
-                    backend.size.cell_width,
-                    backend.size.cell_height,
-                    font_id,
-                    run_line,
-                    run_start_column,
-                    run_fg,
-                    &mut run_text,
-                ) {
-                    text_runs += 1;
-                }
-                run_line = Some(line);
-                run_start_column = column;
-                run_fg = fg;
+                    cell_size,
+                    text_run.take(),
+                ));
             }
-            run_text.push(cell.c);
-            for mark in cell.zerowidth().unwrap_or_default() {
-                run_text.push(*mark);
+            // 行首空白只占背景，不必开启文本段。
+            if glyph != ' ' || continues {
+                let run = text_run.get_or_insert_with(|| TerminalTextRun {
+                    line,
+                    start_column: column,
+                    next_column: column,
+                    job: egui::text::LayoutJob::default(),
+                    font_id: font_id.clone(),
+                });
+                run.push(glyph, fg);
+                run.next_column = column + 1;
+                joined_text_cells += 1;
             }
-            run_next_column = column + 1;
-            joined_text_cells += 1;
         } else {
-            if paint_terminal_text_run(
+            text_runs += u64::from(paint_terminal_text_run(
                 &painter,
                 rect,
-                backend.size.cell_width,
-                backend.size.cell_height,
-                font_id,
-                run_line,
-                run_start_column,
-                run_fg,
-                &mut run_text,
-            ) {
-                text_runs += 1;
-            }
-            run_line = None;
+                cell_size,
+                text_run.take(),
+            ));
             cell_text_calls += paint_terminal_cell_text(&painter, cell, x, y, font_id, fg);
         }
         paint_terminal_decoration(&painter, cell, cell_rect, fg);
     }
-    if paint_terminal_text_run(
+    text_runs += u64::from(paint_terminal_text_run(
         &painter,
         rect,
-        backend.size.cell_width,
-        backend.size.cell_height,
-        font_id,
-        run_line,
-        run_start_column,
-        run_fg,
-        &mut run_text,
-    ) {
-        text_runs += 1;
-    }
+        cell_size,
+        text_run.take(),
+    ));
+    bg_rects += u64::from(push_terminal_bg_run(
+        &mut bg_shapes,
+        rect,
+        cell_size,
+        bg_run.take(),
+    ));
+    painter.set(bg_slot, egui::Shape::Vec(bg_shapes));
+    crate::gui::perf_log::add("terminal.paint_bg_rects", bg_rects);
     crate::gui::perf_log::count("terminal.paint");
     crate::gui::perf_log::add("terminal.paint_cells", visible_cells);
     crate::gui::perf_log::add("terminal.paint_text_cells", text_cells);
@@ -5227,50 +5274,120 @@ fn paint_terminal(
     crate::gui::perf_log::duration_us("terminal.paint_us", paint_started_at.elapsed());
 }
 
-/// 判断一个 cell 是否能合并到 egui 文本段里。
-fn terminal_cell_can_join_text_run(cell: &Cell, is_cursor: bool) -> bool {
-    let _ = cell;
-    let _ = is_cursor;
-    // 触发条件：终端输出包含 ANSI 前景色、反显、下划线或光标格。
-    // 不能合并成整段 text run：egui 会按一套样式绘制整段文本。
-    // 防止回归：Agent 输出和 workspace terminal 的颜色被相邻 cell 吃掉。
-    false
+/// 一行内连续 ASCII cell 组成的待绘制文本段。
+///
+/// 适用场景：减少 egui 文本布局次数。示例：一行 120 个彩色 ASCII -> 一个 LayoutJob、多个 section。
+struct TerminalTextRun {
+    /// viewport 行号。
+    line: i32,
+    /// 文本段首列。
+    start_column: usize,
+    /// 下一个可接续的列。
+    next_column: usize,
+    /// 已累积的多颜色排版任务。
+    job: egui::text::LayoutJob,
+    /// 终端字体。
+    font_id: FontId,
 }
 
-/// 绘制并清空一个连续终端文本段，适用于减少 egui text layout 次数。
+impl TerminalTextRun {
+    /// 追加一个 cell 字符；与上一个 section 同色时只扩展字节范围。
+    fn push(&mut self, glyph: char, color: Color32) {
+        let start = self.job.text.len();
+        self.job.text.push(glyph);
+        let end = self.job.text.len();
+        if let Some(section) = self.job.sections.last_mut()
+            && section.format.color == color
+            && section.byte_range.end == start
+        {
+            section.byte_range.end = end;
+            return;
+        }
+        self.job.sections.push(egui::text::LayoutSection {
+            leading_space: 0.0,
+            byte_range: start..end,
+            format: egui::TextFormat {
+                font_id: self.font_id.clone(),
+                color,
+                ..Default::default()
+            },
+        });
+    }
+}
+
+/// 一行内连续同色背景 cell。
+struct TerminalBgRun {
+    /// viewport 行号。
+    line: i32,
+    /// 首列。
+    start_column: usize,
+    /// 下一个可接续的列。
+    next_column: usize,
+    /// 背景色。
+    color: Color32,
+}
+
+/// 收集一段合并后的背景矩形，返回是否产生矩形。
+fn push_terminal_bg_run(
+    shapes: &mut Vec<egui::Shape>,
+    rect: Rect,
+    cell_size: Vec2,
+    run: Option<TerminalBgRun>,
+) -> bool {
+    let Some(run) = run else {
+        return false;
+    };
+    let min = Pos2::new(
+        rect.left() + cell_size.x * run.start_column as f32,
+        rect.top() + cell_size.y * run.line as f32,
+    );
+    let size = Vec2::new(
+        cell_size.x * (run.next_column - run.start_column) as f32,
+        cell_size.y,
+    );
+    shapes.push(egui::Shape::rect_filled(
+        Rect::from_min_size(min, size),
+        0.0,
+        run.color,
+    ));
+    true
+}
+
+/// 排版并绘制一个文本段，返回是否实际绘制。
+///
+/// 触发条件：终端单帧有大量可见字符。
+/// 不能逐 cell 画 ASCII：egui 每次 text 都会单独布局并生成网格。
+/// 防止回归：Agent 输出高频刷新时产生海量 LayoutJob。
 fn paint_terminal_text_run(
     painter: &egui::Painter,
     rect: Rect,
-    cell_width: f32,
-    cell_height: f32,
-    font_id: &FontId,
-    line: Option<i32>,
-    start_column: usize,
-    color: egui::Color32,
-    text: &mut String,
+    cell_size: Vec2,
+    run: Option<TerminalTextRun>,
 ) -> bool {
-    if text.trim().is_empty() {
-        text.clear();
-        return false;
-    }
-    let Some(line) = line else {
-        text.clear();
+    let Some(mut run) = run else {
         return false;
     };
-    // 触发条件：终端单帧有大量可见字符。
-    // 不能逐 cell 画 ASCII：egui 每次 text 都会单独布局。
-    // 防止回归：Agent 输出高频刷新时产生海量 LayoutJob。
-    painter.text(
+    // 行尾空白不需要排版。
+    let trimmed = run.job.text.trim_end_matches(' ').len();
+    if trimmed == 0 {
+        return false;
+    }
+    run.job.text.truncate(trimmed);
+    run.job.sections.retain_mut(|section| {
+        section.byte_range.end = section.byte_range.end.min(trimmed);
+        section.byte_range.start < section.byte_range.end
+    });
+    run.job.wrap.max_width = f32::INFINITY;
+    run.job.break_on_newline = false;
+    let galley = painter.layout_job(run.job);
+    painter.galley(
         Pos2::new(
-            rect.left() + cell_width * start_column as f32,
-            rect.top() + cell_height * line as f32,
+            rect.left() + cell_size.x * run.start_column as f32,
+            rect.top() + cell_size.y * run.line as f32,
         ),
-        Align2::LEFT_TOP,
-        text.as_str(),
-        font_id.clone(),
-        color,
+        galley,
+        gui_theme::text(),
     );
-    text.clear();
     true
 }
 
@@ -5817,3 +5934,7 @@ mod terminal_host_test;
 #[cfg(test)]
 #[path = "terminal_tui_render_test.rs"]
 mod terminal_tui_render_test;
+
+#[cfg(test)]
+#[path = "terminal_paint_test.rs"]
+mod terminal_paint_test;
