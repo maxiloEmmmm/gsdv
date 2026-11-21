@@ -4,7 +4,7 @@
 //! - **状态单线程**：应用状态只在循环线程里读写，没有锁、没有竞争。
 //! - **一切变化都是事件**：异步任务、后台线程、键盘鼠标监听、PTY 输出……都只通过
 //!   [`Sender`] 投递事件，从不直接修改状态。
-//! - **处理函数只改状态**：[`App::handle`] 里只能修改内存状态、派发异步工作、
+//! - **处理函数只改状态**：[`Handler::handle`] 里只能修改内存状态、派发异步工作、
 //!   请求渲染或安排定时器；不能阻塞、不能等待结果——结果回来时是新的事件。
 //! - **渲染由处理函数决定**：需要更新画面时调用 [`Ctx::mark_render_dirty`]；
 //!   一批里请求再多次也只合并成一次。
@@ -13,15 +13,20 @@
 //!
 //! 每轮：
 //! ```text
-//! 等待：事件 / 最近定时器到点 / （有待渲染时）下一帧到点
-//! 在预算内（默认 200ms）消费事件，队列空了或预算用完就停
+//! 等待：事件 / 最近定时器或唤醒点到点 / （有待渲染时）下一帧到点
+//! batch_start
+//! 在预算内（默认 200ms）消费事件，队列空了、预算用完、或有待渲染且帧到点就停
+//! batch_end
 //! 有待渲染且到了帧时间：render 一次
 //! ```
 //!
-//! 两种用法：
+//! 三种用法：
 //! - [`Runtime::run`]：接管主循环（crossterm/TUI 等）。
-//! - [`Runtime::step`]：由外部框架驱动（egui 等），每次 update 调一次，
+//! - [`Runtime::step`]：由外部框架驱动、但可以跳过绘制的场景，每次唤醒调一次，
 //!   按返回的 [`Step::next_wakeup`] 安排下一次唤醒。
+//! - [`Runtime::begin_frame`] / [`Runtime::end_frame`]：外部框架每次唤醒都**必须**
+//!   绘制的场景（eframe 的 `update`：跳过绘制会闪屏）。帧还没到点时，
+//!   `begin_frame` 一边等帧时间一边继续消费事件（代替 sleep），到点返回由调用方绘制。
 
 #![warn(missing_docs)]
 
@@ -61,11 +66,25 @@ impl Config {
     }
 }
 
-/// 应用：持有全部状态，只在循环线程里被访问。
-pub trait App<E> {
+/// 事件处理：持有全部状态，只在循环线程里被访问。
+pub trait Handler<E> {
     /// 处理一个事件：只能修改状态、派发异步工作、请求渲染、安排定时器。
     fn handle(&mut self, event: E, ctx: &mut Ctx<'_, E>);
 
+    /// 每批开始（等待结束后、消费事件前）调用一次。
+    ///
+    /// 适合把"到期检查"转成事件投递，投递的事件在本批内就会被消费。
+    fn batch_start(&mut self, _ctx: &mut Ctx<'_, E>) {}
+
+    /// 每批事件消费完（渲染判断前）调用一次。
+    ///
+    /// 适合整理派生状态、决定是否 [`Ctx::mark_render_dirty`]、用 [`Ctx::wake_at`]
+    /// 安排下一个业务截止时间。只能做轻量工作。
+    fn batch_end(&mut self, _ctx: &mut Ctx<'_, E>) {}
+}
+
+/// 自己负责渲染的应用（[`Runtime::run`] / [`Runtime::step`] 使用）。
+pub trait App<E>: Handler<E> {
     /// 渲染一帧：读取已准备好的状态。
     fn render(&mut self, ctx: &mut Ctx<'_, E>);
 }
@@ -91,6 +110,14 @@ impl<E> Clone for Sender<E> {
 /// 循环已结束，事件无法投递。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
+
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("event loop closed")
+    }
+}
+
+impl std::error::Error for Closed {}
 
 impl<E> Sender<E> {
     /// 投递一个事件。
@@ -154,7 +181,9 @@ impl<E> Coalescer<E> {
 pub struct Ctx<'a, E> {
     sender: &'a Sender<E>,
     timers: &'a mut Timers<E>,
+    wake: &'a mut Option<Instant>,
     render_requested: &'a mut bool,
+    frame_skipped: bool,
     quit: &'a mut bool,
     now: Instant,
 }
@@ -163,6 +192,14 @@ impl<E> Ctx<'_, E> {
     /// 请求渲染；一批内多次请求只渲染一次，并受 fps 上限约束。
     pub fn mark_render_dirty(&mut self) {
         *self.render_requested = true;
+    }
+
+    /// 在 [`App::render`] 里调用：这次检查后发现没有可画的内容，没有产生画面。
+    ///
+    /// 被跳过的渲染不占用帧时间片——紧接着到来的真实变化不必再等一个帧间隔。
+    /// 适用于"可能有变化"的渲染请求（例如终端输出通知，实际 damage 为空）。
+    pub fn skip_frame(&mut self) {
+        self.frame_skipped = true;
     }
 
     /// 发送端（交给异步任务，完成后投递结果事件）。
@@ -180,6 +217,19 @@ impl<E> Ctx<'_, E> {
         self.timers.push(at, event);
     }
 
+    /// 最迟在 `at` 唤醒循环跑一批（不带事件）。
+    ///
+    /// 多次调用只保留最早的时刻，不会堆积；适合"每批重新计算下一个截止时间"。
+    /// 到点后 [`Handler::batch_start`] 负责把到期的工作转成事件。
+    pub fn wake_at(&mut self, at: Instant) {
+        merge_wake(self.wake, at);
+    }
+
+    /// 最迟在 `delay` 之后唤醒循环，见 [`Ctx::wake_at`]。
+    pub fn wake_after(&mut self, delay: Duration) {
+        merge_wake(self.wake, self.now + delay);
+    }
+
     /// 本批开始的时刻。
     pub fn now(&self) -> Instant {
         self.now
@@ -191,6 +241,12 @@ impl<E> Ctx<'_, E> {
     }
 }
 
+fn merge_wake(slot: &mut Option<Instant>, at: Instant) {
+    if slot.is_none_or(|current| at < current) {
+        *slot = Some(at);
+    }
+}
+
 /// 统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -198,12 +254,16 @@ pub struct Stats {
     pub events: u64,
     /// 批次数。
     pub batches: u64,
-    /// 渲染次数。
+    /// 渲染次数（外部帧模式下是 [`Runtime::end_frame`] 次数）。
     pub renders: u64,
     /// 因预算用完而提前结束的批次数。
     pub budget_breaks: u64,
     /// 因 fps 上限而推迟的渲染次数。
     pub deferred_renders: u64,
+    /// render 里调用 [`Ctx::skip_frame`]、没有产生画面的次数（不占帧时间片）。
+    pub skipped_renders: u64,
+    /// 外部帧模式下，为等帧时间而在 `begin_frame` 里等待的次数（等待期间仍消费事件）。
+    pub frame_waits: u64,
 }
 
 /// 一次 [`Runtime::step`] 的结果。
@@ -221,14 +281,31 @@ pub struct Step {
     pub quit: bool,
 }
 
+/// 一次 [`Runtime::begin_frame`] 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameStep {
+    /// 本帧前处理的事件数。
+    pub handled: usize,
+    /// 为了等帧时间而等待了多久（等待期间仍在消费事件）。
+    pub waited: Duration,
+    /// 队列里还有没处理的事件（预算用完）；[`Runtime::end_frame`] 会据此安排尽快再来一帧。
+    pub more_pending: bool,
+    /// 应用请求了退出。
+    pub quit: bool,
+}
+
 /// 事件循环。
 pub struct Runtime<E> {
     config: Config,
     rx: Receiver<E>,
     sender: Sender<E>,
     timers: Timers<E>,
+    wake: Option<Instant>,
     render_dirty: bool,
     last_render: Option<Instant>,
+    frame_more_pending: bool,
+    /// 外部帧模式：begin_frame 返回（开始绘制）的时刻，end_frame 用它作为帧时间。
+    frame_began: Option<Instant>,
     stats: Stats,
     quit: bool,
 }
@@ -251,8 +328,11 @@ impl<E> Runtime<E> {
             rx,
             sender: Sender { tx, waker },
             timers: Timers::default(),
+            wake: None,
             render_dirty: false,
             last_render: None,
+            frame_more_pending: false,
+            frame_began: None,
             stats: Stats::default(),
             quit: false,
         }
@@ -268,9 +348,29 @@ impl<E> Runtime<E> {
         self.stats
     }
 
+    /// 最近一帧开始渲染的时刻（诊断与测试用）。
+    pub fn last_frame_at(&self) -> Option<Instant> {
+        self.last_render
+    }
+
+    /// 当前参数。
+    pub fn config(&self) -> Config {
+        self.config
+    }
+
+    /// 运行中修改参数（例如用户改了帧率上限）；下一轮生效。
+    pub fn set_config(&mut self, config: Config) {
+        self.config = config;
+    }
+
     /// 在循环开始前安排定时器或请求首帧渲染。
     pub fn mark_render_dirty(&mut self) {
         self.render_dirty = true;
+    }
+
+    /// 最迟在 `at` 唤醒循环，见 [`Ctx::wake_at`]。
+    pub fn wake_at(&mut self, at: Instant) {
+        merge_wake(&mut self.wake, at);
     }
 
     /// 接管主循环，直到应用调用 [`Ctx::quit`]。
@@ -289,14 +389,186 @@ impl<E> Runtime<E> {
         self.step_waiting(app, Some(Duration::ZERO))
     }
 
-    /// 距下一次必须醒来的时间：最近定时器，或（有待渲染时）下一帧；`None` 表示只等事件。
+    /// 不等待、不渲染地跑一批：`batch_start`、到期定时器、在 `budget` 内消费已排队事件、
+    /// `batch_end`。返回处理的事件数。适用于测试或只需推进状态的场合。
+    pub fn drain(&mut self, app: &mut impl Handler<E>, budget: Duration) -> usize {
+        let started = Instant::now();
+        let mut handled = 0;
+        let mut render_requested = false;
+        let mut ctx = Ctx {
+            sender: &self.sender,
+            timers: &mut self.timers,
+            wake: &mut self.wake,
+            render_requested: &mut render_requested,
+            frame_skipped: false,
+            quit: &mut self.quit,
+            now: started,
+        };
+        if ctx.wake.is_some_and(|at| at <= started) {
+            *ctx.wake = None;
+        }
+        app.batch_start(&mut ctx);
+        while let Some(event) = ctx.timers.pop_due(started) {
+            app.handle(event, &mut ctx);
+            handled += 1;
+        }
+        while started.elapsed() < budget {
+            match self.rx.try_recv() {
+                Ok(event) => {
+                    app.handle(event, &mut ctx);
+                    handled += 1;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        ctx.now = Instant::now();
+        app.batch_end(&mut ctx);
+        self.render_dirty |= render_requested;
+        self.stats.events += handled as u64;
+        self.stats.batches += 1;
+        handled
+    }
+
+    /// 外部框架即将绘制一帧（每次唤醒都必须绘制，例如 eframe 的 `update`）。
+    ///
+    /// - 先跑 [`Handler::batch_start`]、到期定时器和已排队事件。
+    /// - 帧已到点：只消费已排队的事件，最多 `min(event_budget, 帧间隔)`，然后返回。
+    /// - 帧没到点：一边等帧时间一边消费新到的事件（不 sleep），到点返回。
+    ///   这样外部框架被提前唤醒（鼠标移动、框架自己的重绘请求）也不会突破 fps 上限，
+    ///   等待期间到达的事件还能赶上本帧。
+    ///
+    /// 调用方随后绘制，并调用 [`Runtime::end_frame`]。
+    pub fn begin_frame(&mut self, app: &mut impl Handler<E>) -> FrameStep {
+        let started = Instant::now();
+        let interval = self.config.frame_interval();
+        let due_at = self
+            .last_render
+            .map_or(started, |last| (last + interval).max(started));
+        // 帧已到点时只给积压事件一个小预算，帧没到点时一直消费到帧时间。
+        let stop_at = if due_at <= started {
+            let backlog = if interval.is_zero() {
+                self.config.event_budget
+            } else {
+                self.config.event_budget.min(interval)
+            };
+            started + backlog
+        } else {
+            due_at
+        };
+
+        let mut handled = 0;
+        let mut more_pending = false;
+        let mut render_requested = false;
+        {
+            let mut ctx = Ctx {
+                sender: &self.sender,
+                timers: &mut self.timers,
+                wake: &mut self.wake,
+                render_requested: &mut render_requested,
+                frame_skipped: false,
+                quit: &mut self.quit,
+                now: started,
+            };
+            if ctx.wake.is_some_and(|at| at <= started) {
+                *ctx.wake = None;
+            }
+            app.batch_start(&mut ctx);
+            loop {
+                let now = Instant::now();
+                ctx.now = now;
+                while let Some(event) = ctx.timers.pop_due(now) {
+                    app.handle(event, &mut ctx);
+                    handled += 1;
+                }
+                if *ctx.quit {
+                    break;
+                }
+                match self.rx.try_recv() {
+                    Ok(event) => {
+                        app.handle(event, &mut ctx);
+                        handled += 1;
+                        if Instant::now() >= stop_at {
+                            more_pending = true;
+                            self.stats.budget_breaks += 1;
+                            break;
+                        }
+                    }
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                        let now = Instant::now();
+                        if now >= due_at {
+                            break;
+                        }
+                        // 帧没到点：等新事件或最近定时器，代替 sleep。
+                        let timer = ctx.timers.next_at().unwrap_or(due_at);
+                        let until = due_at.min(timer);
+                        if until <= now {
+                            continue;
+                        }
+                        if handled == 0 {
+                            self.stats.frame_waits += 1;
+                        }
+                        match self.rx.recv_timeout(until - now) {
+                            Ok(event) => {
+                                ctx.now = Instant::now();
+                                app.handle(event, &mut ctx);
+                                handled += 1;
+                            }
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                }
+            }
+            ctx.now = Instant::now();
+            app.batch_end(&mut ctx);
+        }
+        // 帧马上就要画，本批的渲染请求由这一帧满足。
+        let _ = render_requested;
+        self.stats.events += handled as u64;
+        self.stats.batches += 1;
+        self.frame_more_pending = more_pending;
+        let began = Instant::now();
+        self.frame_began = Some(began);
+        FrameStep {
+            handled,
+            waited: began
+                .saturating_duration_since(started)
+                .min(due_at.saturating_duration_since(started)),
+            more_pending,
+            quit: self.quit,
+        }
+    }
+
+    /// 外部框架已绘制完一帧：记录帧时间，返回最迟何时需要再唤醒（`None` 表示等事件即可）。
+    ///
+    /// 帧时间取 `begin_frame` 返回（开始绘制）的时刻，帧间隔不包含绘制耗时。
+    /// 没有对应 `begin_frame` 的调用（例如 egui 同一帧的第二遍）不移动帧时间。
+    ///
+    /// `render_again`：绘制过程中又请求了渲染（例如动画、绘制时状态又变了），下一帧到点再画。
+    pub fn end_frame(&mut self, render_again: bool) -> Option<Duration> {
+        let now = Instant::now();
+        if let Some(began) = self.frame_began.take() {
+            self.last_render = Some(began);
+            self.stats.renders += 1;
+        }
+        self.render_dirty = render_again;
+        if std::mem::take(&mut self.frame_more_pending) {
+            // 预算用完还有积压：下一帧到点就来（帧上限仍由 begin_frame 保证）。
+            self.render_dirty = true;
+        }
+        self.wait_hint(now)
+    }
+
+    /// 距下一次必须醒来的时间：最近定时器 / 唤醒点，或（有待渲染时）下一帧；`None` 表示只等事件。
     fn wait_hint(&self, now: Instant) -> Option<Duration> {
-        let timer = self
-            .timers
-            .next_at()
-            .map(|at| at.saturating_duration_since(now));
+        let timer = self.timers.next_at();
+        let wake = match (timer, self.wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+        .map(|at| at.saturating_duration_since(now));
         let frame = self.render_dirty.then(|| self.until_next_frame(now));
-        match (timer, frame) {
+        match (wake, frame) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -310,7 +582,7 @@ impl<E> Runtime<E> {
 
     /// 一轮：最多等待 `wait`（`None` 为一直等事件），然后在预算内消费事件，必要时渲染。
     fn step_waiting(&mut self, app: &mut impl App<E>, wait: Option<Duration>) -> Step {
-        // 等待第一个事件（或超时：定时器 / 帧到点）。
+        // 等待第一个事件（或超时：定时器 / 唤醒点 / 帧到点）。
         let mut first = None;
         match wait {
             Some(timeout) if timeout.is_zero() => {}
@@ -333,10 +605,16 @@ impl<E> Runtime<E> {
             let mut ctx = Ctx {
                 sender: &self.sender,
                 timers: &mut self.timers,
+                wake: &mut self.wake,
                 render_requested: &mut render_requested,
+                frame_skipped: false,
                 quit: &mut self.quit,
                 now: started,
             };
+            if ctx.wake.is_some_and(|at| at <= started) {
+                *ctx.wake = None;
+            }
+            app.batch_start(&mut ctx);
             // 先处理到期的定时器。
             while let Some(event) = ctx.timers.pop_due(started) {
                 app.handle(event, &mut ctx);
@@ -378,6 +656,8 @@ impl<E> Runtime<E> {
                     }
                 }
             }
+            ctx.now = Instant::now();
+            app.batch_end(&mut ctx);
         }
         self.stats.events += handled as u64;
         self.stats.batches += 1;
@@ -389,24 +669,34 @@ impl<E> Runtime<E> {
         if self.render_dirty {
             if self.until_next_frame(now).is_zero() {
                 self.render_dirty = false;
-                self.last_render = Some(now);
+                let previous_render = self.last_render.replace(now);
                 let mut render_again = false;
                 let mut ctx = Ctx {
                     sender: &self.sender,
                     timers: &mut self.timers,
+                    wake: &mut self.wake,
                     render_requested: &mut render_again,
+                    frame_skipped: false,
                     quit: &mut self.quit,
                     now,
                 };
                 app.render(&mut ctx);
+                let skipped = ctx.frame_skipped;
                 // 渲染里再请求渲染（例如动画）：下一帧再画。
                 self.render_dirty = render_again;
-                self.stats.renders += 1;
-                rendered = true;
+                if skipped {
+                    // 没有产生画面：不占用帧时间片。
+                    self.last_render = previous_render;
+                    self.stats.skipped_renders += 1;
+                } else {
+                    self.stats.renders += 1;
+                    rendered = true;
+                }
             } else if render_requested {
                 self.stats.deferred_renders += 1;
             }
         }
+
         let next_wakeup = if more_pending {
             Some(Duration::ZERO)
         } else {

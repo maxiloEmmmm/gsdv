@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use termframe::{DiffOptions, Frame, Renderer, Rgb, Style};
-use uiloop::{App, Config, Ctx, Runtime};
+use uiloop::{App, Config, Ctx, Handler, Runtime};
 
 const RUN: Duration = Duration::from_secs(3);
 const OUTPUT_LINES_PER_SEC: u64 = 20_000;
@@ -188,7 +188,7 @@ struct LoopApp<S> {
     surface: S,
 }
 
-impl<S: Surface> App<Ev> for LoopApp<S> {
+impl<S: Surface> Handler<Ev> for LoopApp<S> {
     fn handle(&mut self, event: Ev, ctx: &mut Ctx<'_, Ev>) {
         let started = Instant::now();
         let (dirty, quit) = self.state.apply(event);
@@ -200,7 +200,9 @@ impl<S: Surface> App<Ev> for LoopApp<S> {
         }
         self.state.busy += started.elapsed();
     }
+}
 
+impl<S: Surface> App<Ev> for LoopApp<S> {
     fn render(&mut self, _ctx: &mut Ctx<'_, Ev>) {
         let started = Instant::now();
         self.surface.render(&self.state);
