@@ -3,7 +3,6 @@ pub(crate) mod agent_status_hook;
 mod app;
 mod data;
 mod diff_viewer;
-mod focus;
 mod glow_gravity_lens;
 pub(crate) mod hook;
 mod i18n;

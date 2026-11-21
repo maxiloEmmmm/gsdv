@@ -17,6 +17,9 @@
 //!   eframe 每遍都先调 `logic`，这些事件在下一遍就被消费；此外每帧开始清空闸门的已排队标记，
 //!   `end_ui` 发现队列里还有事件就重新请求，作为第二层保险。
 //!
+//! 另有 [`keep_focus`]：每帧保持焦点又不打断输入法组字（egui 0.37 每次 `request_focus`
+//! 都会打断，中文输入只剩空格）。
+//!
 //! ```no_run
 //! # use uiloop::{Config, Ctx, Handler, Runtime};
 //! # enum Event { Tick }
@@ -237,6 +240,18 @@ impl RepaintGate {
 
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// 保持键盘焦点：只在控件没有焦点时才请求。
+///
+/// egui 0.37 起 `request_focus` 无条件调用 `Memory::interrupt_ime`，控件本来就有焦点也一样；
+/// egui-winit 收到 `IMEOutput::should_interrupt_composition` 后会关开一次系统输入法。
+/// 每帧 `request_focus`（终端、一直要保持焦点的输入框常这么写）就会每帧清掉正在组的
+/// 拼音，中文输入法按空格选字时只剩一个空格上屏。需要"保持焦点"时用这个函数代替。
+pub fn keep_focus(response: &::egui::Response) {
+    if !response.has_focus() {
+        response.request_focus();
+    }
 }
 
 #[cfg(test)]
