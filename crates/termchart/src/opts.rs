@@ -132,6 +132,15 @@ impl Opt {
         }
     }
 
+    /// 表达式源码：字符串本身，或 `{expr: "..."}`。
+    pub fn expr_src(&self) -> Option<&str> {
+        match self {
+            Opt::Str(s) => Some(s),
+            Opt::Obj(o) => o.get("expr").and_then(Opt::str),
+            _ => None,
+        }
+    }
+
     /// 数值。
     pub fn num(&self) -> Option<f64> {
         match self {
@@ -350,6 +359,33 @@ macro_rules! opt {
     }};
 }
 
+/// 展开一行：嵌套对象 → `a.b` 列，标量数组 → `a.0`、`a.1` 列（数组本身取第一个元素作 `a`）。
+/// 这样表达式里的 `d.properties.name`、`d.range[1]` 都能读到值。
+fn flatten_row(prefix: Option<&str>, o: &Obj, depth: usize, out: &mut Vec<(Arc<str>, Value)>) {
+    for (k, v) in &o.0 {
+        let key: Arc<str> = match prefix {
+            Some(p) => Arc::from(format!("{p}.{k}")),
+            None => k.clone(),
+        };
+        match v {
+            Opt::Obj(inner) if depth < 4 => flatten_row(Some(&key), inner, depth + 1, out),
+            Opt::Arr(items)
+                if !items.is_empty()
+                    && items.len() <= 64
+                    && items
+                        .iter()
+                        .all(|i| !matches!(i, Opt::Obj(_) | Opt::Arr(_))) =>
+            {
+                out.push((key.clone(), items[0].to_value()));
+                for (i, item) in items.iter().enumerate() {
+                    out.push((Arc::from(format!("{key}.{i}")), item.to_value()));
+                }
+            }
+            other => out.push((key, other.to_value())),
+        }
+    }
+}
+
 /// 把 spec 里的数据转成表；已经是表的直接返回。支持：
 /// - 行式 `[{a: 1, b: 2}, …]`
 /// - 元组 `[[x, y], …]`（字段名为 `"0"`、`"1"`…，供 maybeTuple 使用）
@@ -362,9 +398,9 @@ pub fn table_of(data: &Opt) -> Option<Arc<Table>> {
         Opt::Arr(rows) => Some(Arc::new(Table::from_rows(rows.iter().map(|row| {
             match row {
                 Opt::Obj(o) => {
-                    o.0.iter()
-                        .map(|(k, v)| (k.clone(), v.to_value()))
-                        .collect::<Vec<_>>()
+                    let mut out = Vec::with_capacity(o.0.len());
+                    flatten_row(None, o, 0, &mut out);
+                    out
                 }
                 Opt::Arr(items) => items
                     .iter()

@@ -340,7 +340,7 @@ fn repeat_matrix(
 fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table>, SpecError> {
     let ty = spec.get("type").str().unwrap_or("");
     let expr = |key: &str| -> Result<Option<Expr>, SpecError> {
-        match spec.get(key).str() {
+        match spec.get(key).expr_src() {
             Some(s) => Expr::parse(s)
                 .map(Some)
                 .map_err(|e| err(&format!("{path}.{key}"), e.to_string())),
@@ -497,14 +497,27 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
         }
         "map" => {
             // `{type:'map', callback: {字段: 表达式}}`：新增或覆盖字段。
-            let mut out = (*table).clone();
-            if let Some(o) = spec
-                .get("callback")
+            let callback = spec.get("callback");
+            // 无法转换的 JS 回调：跳过这个变换（尽力渲染）。
+            if !callback.get("__unsupported_fn").is_null() {
+                return Ok(table);
+            }
+            // 解析器把 `(d) => ({...d, k: 表达式})` 转成 `{__object: {k: {expr}}, spread}`。
+            let fields = callback
+                .get("__object")
                 .as_obj()
-                .or_else(|| spec.get("fields").as_obj())
-            {
+                .or_else(|| callback.as_obj())
+                .or_else(|| spec.get("fields").as_obj());
+            let spread =
+                callback.get("__object").is_null() || callback.get("spread").bool() != Some(false);
+            let mut out = if spread {
+                (*table).clone()
+            } else {
+                Table::new()
+            };
+            if let Some(o) = fields {
                 for (field, e) in o.iter() {
-                    let Some(src) = e.str() else { continue };
+                    let Some(src) = e.expr_src() else { continue };
                     let e = Expr::parse(src)
                         .map_err(|x| err(&format!("{path}.callback.{field}"), x.to_string()))?;
                     let values: Vec<Value> = (0..table.len())
@@ -683,6 +696,8 @@ fn resolve_encode(
                 visual: false,
             }
         }
+        // 解析器无法转换的回调：当作没有这个编码（尽力渲染），而不是整张图失败。
+        Opt::Obj(o) if o.get("__unsupported_fn").is_some() => return Ok(None),
         Opt::Obj(_) => {
             if let Some(src) = value.get("expr").str() {
                 let e =
@@ -728,9 +743,11 @@ fn flat_encode(encode: &Opt, data: &Table) -> Vec<(String, Opt)> {
         match v {
             Opt::Arr(items)
                 if !items.is_empty()
-                    && items
+                    && (items
                         .iter()
-                        .all(|i| i.str().is_some_and(|f| data.column(f).is_some())) =>
+                        .all(|i| i.str().is_some_and(|f| data.column(f).is_some()))
+                        || (items.len() != data.len()
+                            && items.iter().all(|i| matches!(i, Opt::Str(_) | Opt::Obj(_))))) =>
             {
                 for (i, item) in items.iter().enumerate() {
                     let name = if i == 0 {

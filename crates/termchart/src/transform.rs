@@ -166,6 +166,21 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 });
             }
         }
+        // G2 maybeTupleX / maybeTupleY：数据是标量数组（字段 value）时把它当 x / y。
+        "maybeTupleX" | "maybeTupleY" => {
+            let ch = if name == "maybeTupleX" { "x" } else { "y" };
+            if state.channel(ch).is_none()
+                && let Some(c) = state.data.column("value").cloned()
+            {
+                state.set_channel(Channel {
+                    name: Arc::from(ch),
+                    column: Arc::new(c),
+                    field: None,
+                    constant: false,
+                    visual: false,
+                });
+            }
+        }
         "maybeTuple" => {
             if state.channel("x").is_none() && state.data.column("0").is_some() {
                 let c = state.data.column("0").cloned().expect("已检查");
@@ -759,7 +774,8 @@ fn filter(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
     let mut tests: Vec<(Option<String>, Option<Expr>, Option<crate::opts::Func>)> = Vec::new();
     for key in ["expr", "callback"] {
         match spec.get(key) {
-            Opt::Str(s) => {
+            o @ (Opt::Str(_) | Opt::Obj(_)) if o.expr_src().is_some() => {
+                let s = o.expr_src().unwrap_or_default();
                 tests.push((None, Some(Expr::parse(s).map_err(|e| e.to_string())?), None))
             }
             Opt::Func(f) => tests.push((None, None, Some(f.clone()))),

@@ -62,8 +62,47 @@ fn builtin_functions() {
 fn errors_point_at_position() {
     let err = Expr::parse("d.sold > ").unwrap_err();
     assert_eq!(err.at, 9);
-    assert!(Expr::parse("x.y").is_err());
+    assert!(Expr::parse("d.").is_err());
     assert!(Expr::parse("'open").is_err());
     assert!(Expr::parse("1 2").is_err());
     assert_eq!(Expr::parse("d.a + d.b * d.a").unwrap().fields().len(), 2);
+}
+
+#[test]
+fn nested_fields_methods_and_arrays() {
+    let t = Table::from_rows(vec![vec![
+        ("date", Value::from("2026-03-15T08:00:00Z")),
+        ("properties.name", Value::from("China")),
+        ("range.1", Value::from(9)),
+        ("id", Value::from("sass")),
+        ("v", Value::from(3.14159)),
+        ("minutes", Value::from("7")),
+    ]]);
+    assert_eq!(eval_on("d.date.getUTCMonth()", &t), Value::Num(2.0));
+    assert_eq!(eval_on("d.date.getFullYear() + 1", &t), Value::Num(2027.0));
+    assert_eq!(eval_on("d.properties.name", &t), Value::from("China"));
+    assert_eq!(eval_on("d.range[1] * 2", &t), Value::Num(18.0));
+    assert_eq!(
+        eval_on("['c', 'sass'].includes(d.id) ? 'end' : 'start'", &t),
+        Value::from("end")
+    );
+    assert_eq!(eval_on("['优', '良', '差'][i]", &t), Value::from("优"));
+    assert_eq!(eval_on("d.v.toFixed(2)", &t), Value::from("3.14"));
+    assert_eq!(eval_on("d.minutes.padStart(2, '0')", &t), Value::from("07"));
+    assert_eq!(
+        eval_on("Math.sign(-4) * Math.PI > -4", &t),
+        Value::Bool(true)
+    );
+    assert_eq!(eval_on("Math.hypot(3, 4)", &t), Value::Num(5.0));
+    assert_eq!(eval_on("'a.b.c'.split('.')[2]", &t), Value::from("c"));
+    assert_eq!(
+        eval_on("d.id.slice(1, 3).toUpperCase()", &t),
+        Value::from("AS")
+    );
+    assert_eq!(
+        eval_on("(1234567).toLocaleString()", &t),
+        Value::from("1,234,567")
+    );
+    assert!(eval_on("void 0", &t).is_null());
+    assert!(eval_on("NaN", &t).is_null());
 }

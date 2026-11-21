@@ -604,7 +604,11 @@ impl Mark for LineXY {
         let name = if self.vertical { "x" } else { "y" };
         MarkProps {
             channels: vec![ChannelDesc::new(name).required()],
-            pre: vec![],
+            pre: vec![if self.vertical {
+                "maybeTupleX"
+            } else {
+                "maybeTupleY"
+            }],
             post: vec![],
             default_shape: "line",
             tooltip: TooltipMode::None,
@@ -707,7 +711,9 @@ impl Mark for Rect {
         MarkProps {
             channels,
             pre: match self.kind {
-                RectKind::Rect => vec!["maybeZeroY1"],
+                RectKind::Rect => vec!["maybeTupleX", "maybeZeroY1"],
+                RectKind::RangeX => vec!["maybeTupleX", "maybeTuple"],
+                RectKind::RangeY => vec!["maybeTupleY", "maybeTuple"],
                 _ => vec!["maybeTuple"],
             },
             post: vec![],

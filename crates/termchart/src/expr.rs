@@ -51,12 +51,21 @@ pub struct Expr {
 #[derive(Debug, Clone, PartialEq)]
 enum Node {
     Lit(Value),
+    /// 字段路径：`d.a.b` → `a.b`（嵌套对象在载入时展开成点路径列）。
     Field(Arc<str>),
     Var(Arc<str>),
     Unary(char, Box<Node>),
     Binary(Op, Box<Node>, Box<Node>),
     Cond(Box<Node>, Box<Node>, Box<Node>),
     Call(Arc<str>, Vec<Node>),
+    /// 数组字面量（只在下标、includes 等处求值）。
+    Arr(Vec<Node>),
+    /// 属性：`x.length`。
+    Member(Box<Node>, Arc<str>),
+    /// 下标：`[..][i]`、`d.x[expr]`。
+    Index(Box<Node>, Box<Node>),
+    /// 方法调用：`x.toFixed(2)`、`d.date.getUTCMonth()`。
+    Method(Box<Node>, Arc<str>, Vec<Node>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +84,10 @@ enum Op {
     Ge,
     And,
     Or,
+    BitOr,
+    BitAnd,
+    Shl,
+    Shr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,9 +100,9 @@ enum Tok {
 }
 
 fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
-    const SYMS: [&str; 26] = [
-        "===", "!==", "**", "==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">",
-        "!", "?", ":", "(", ")", "[", "]", ".", ",", "=",
+    const SYMS: [&str; 31] = [
+        ">>>", "===", "!==", "**", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+", "-", "*",
+        "/", "%", "<", ">", "!", "?", ":", "(", ")", "[", "]", ".", ",", "=", "|", "&",
     ];
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
@@ -266,6 +279,20 @@ impl Parser {
         self.postfix()
     }
 
+    fn args(&mut self) -> Result<Vec<Node>, ExprError> {
+        let mut args = Vec::new();
+        if !self.eat(")") {
+            loop {
+                args.push(self.expr()?);
+                if self.eat(")") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+        }
+        Ok(args)
+    }
+
     fn postfix(&mut self) -> Result<Node, ExprError> {
         let at = self.at();
         let mut node = match self.next() {
@@ -276,23 +303,30 @@ impl Parser {
                 self.expect(")")?;
                 inner
             }
+            Tok::Sym("[") => {
+                let mut items = Vec::new();
+                if !self.eat("]") {
+                    loop {
+                        items.push(self.expr()?);
+                        if self.eat("]") {
+                            break;
+                        }
+                        self.expect(",")?;
+                    }
+                }
+                Node::Arr(items)
+            }
             Tok::Ident(name) => match name.as_str() {
                 "true" => Node::Lit(Value::Bool(true)),
                 "false" => Node::Lit(Value::Bool(false)),
                 "null" | "undefined" => Node::Lit(Value::Null),
-                _ if self.eat("(") => {
-                    let mut args = Vec::new();
-                    if !self.eat(")") {
-                        loop {
-                            args.push(self.expr()?);
-                            if self.eat(")") {
-                                break;
-                            }
-                            self.expect(",")?;
-                        }
-                    }
-                    Node::Call(Arc::from(name), args)
+                "NaN" => Node::Lit(Value::Num(f64::NAN)),
+                "Infinity" => Node::Lit(Value::Num(f64::INFINITY)),
+                "void" => {
+                    let _ = self.unary()?;
+                    Node::Lit(Value::Null)
                 }
+                _ if self.eat("(") => Node::Call(Arc::from(name), self.args()?),
                 _ => Node::Var(Arc::from(name)),
             },
             other => {
@@ -305,29 +339,35 @@ impl Parser {
         loop {
             if self.eat(".") {
                 let at = self.at();
-                match self.next() {
-                    Tok::Ident(field) => node = member(node, field.into(), at)?,
-                    _ => {
-                        return Err(ExprError {
-                            at,
-                            message: "`.` 后面应该是字段名".into(),
-                        });
-                    }
+                let Tok::Ident(field) = self.next() else {
+                    return Err(ExprError {
+                        at,
+                        message: "`.` 后面应该是名字".into(),
+                    });
+                };
+                if self.eat("(") {
+                    let args = self.args()?;
+                    node = match node {
+                        Node::Var(v) if &*v == "Math" || &*v == "Number" || &*v == "String" => {
+                            Node::Call(Arc::from(field), args)
+                        }
+                        other => Node::Method(Box::new(other), Arc::from(field), args),
+                    };
+                } else {
+                    node = member(node, Arc::from(field));
                 }
             } else if self.eat("[") {
-                let at = self.at();
-                let key = match self.next() {
-                    Tok::Str(s) => s,
-                    Tok::Num(n) => crate::format::shortest(n),
-                    _ => {
-                        return Err(ExprError {
-                            at,
-                            message: "`[]` 里应该是字符串".into(),
-                        });
-                    }
-                };
+                let index = self.expr()?;
                 self.expect("]")?;
-                node = member(node, key.into(), at)?;
+                node = match (node, index) {
+                    (Node::Var(v), Node::Lit(k)) if &*v == "d" || &*v == "datum" => {
+                        Node::Field(k.to_key())
+                    }
+                    (Node::Field(f), Node::Lit(k)) => {
+                        Node::Field(Arc::from(format!("{f}.{}", k.to_key())))
+                    }
+                    (base, index) => Node::Index(Box::new(base), Box::new(index)),
+                };
             } else {
                 break;
             }
@@ -336,19 +376,28 @@ impl Parser {
     }
 }
 
-fn member(node: Node, field: Arc<str>, at: usize) -> Result<Node, ExprError> {
+fn member(node: Node, field: Arc<str>) -> Node {
     match node {
-        Node::Var(v) if &*v == "d" || &*v == "datum" => Ok(Node::Field(field)),
-        _ => Err(ExprError {
-            at,
-            message: "只能访问 d 的字段".into(),
-        }),
+        Node::Var(v) if &*v == "d" || &*v == "datum" => Node::Field(field),
+        Node::Var(v) if &*v == "Math" => Node::Lit(Value::Num(match &*field {
+            "PI" => std::f64::consts::PI,
+            "E" => std::f64::consts::E,
+            "LN2" => std::f64::consts::LN_2,
+            "LN10" => std::f64::consts::LN_10,
+            "SQRT2" => std::f64::consts::SQRT_2,
+            _ => f64::NAN,
+        })),
+        Node::Field(f) => Node::Field(Arc::from(format!("{f}.{field}"))),
+        other => Node::Member(Box::new(other), field),
     }
 }
 
 fn binary_op(sym: &str) -> Option<(Op, u8, bool)> {
     Some(match sym {
         "||" => (Op::Or, 1, false),
+        "|" => (Op::BitOr, 3, false),
+        "&" => (Op::BitAnd, 3, false),
+        "<<" | ">>" | ">>>" => (if sym == "<<" { Op::Shl } else { Op::Shr }, 5, false),
         "&&" => (Op::And, 2, false),
         "==" | "===" => (Op::Eq, 3, false),
         "!=" | "!==" => (Op::Ne, 3, false),
@@ -421,7 +470,16 @@ fn collect_fields(node: &Node, out: &mut Vec<Arc<str>>) {
             collect_fields(b, out);
             collect_fields(c, out);
         }
-        Node::Call(_, args) => args.iter().for_each(|a| collect_fields(a, out)),
+        Node::Call(_, args) | Node::Arr(args) => args.iter().for_each(|a| collect_fields(a, out)),
+        Node::Member(a, _) => collect_fields(a, out),
+        Node::Index(a, b) => {
+            collect_fields(a, out);
+            collect_fields(b, out);
+        }
+        Node::Method(a, _, args) => {
+            collect_fields(a, out);
+            args.iter().for_each(|x| collect_fields(x, out));
+        }
         Node::Lit(_) | Node::Var(_) => {}
     }
 }
@@ -458,6 +516,197 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
             let vals: Vec<Value> = args.iter().map(|a| eval(a, scope)).collect();
             call(name, &vals)
         }
+        Node::Arr(items) => items.first().map_or(Value::Null, |x| eval(x, scope)),
+        Node::Member(base, name) => {
+            let v = eval(base, scope);
+            match &**name {
+                "length" => match &v {
+                    Value::Str(s) => Value::Num(s.chars().count() as f64),
+                    _ => Value::Null,
+                },
+                _ => Value::Null,
+            }
+        }
+        Node::Index(base, index) => {
+            let i = eval(index, scope);
+            match list(base, scope) {
+                Some(items) => i
+                    .as_f64()
+                    .and_then(|k| items.get(k as usize).cloned())
+                    .unwrap_or(Value::Null),
+                None => match (&**base, &i) {
+                    // 动态字段：d.x[i]。
+                    (Node::Field(f), _) => scope.field(&format!("{f}.{}", i.to_key())),
+                    _ => match eval(base, scope) {
+                        Value::Str(s) => i
+                            .as_f64()
+                            .and_then(|k| s.chars().nth(k as usize))
+                            .map_or(Value::Null, |c| Value::from(c.to_string())),
+                        _ => Value::Null,
+                    },
+                },
+            }
+        }
+        Node::Method(base, name, args) => {
+            let vals: Vec<Value> = args.iter().map(|a| eval(a, scope)).collect();
+            if let Some(items) = list(base, scope) {
+                return match &**name {
+                    "includes" => Value::Bool(
+                        vals.first()
+                            .is_some_and(|x| items.iter().any(|y| equal(x, y))),
+                    ),
+                    "indexOf" => Value::Num(
+                        vals.first()
+                            .and_then(|x| items.iter().position(|y| equal(x, y)))
+                            .map_or(-1.0, |p| p as f64),
+                    ),
+                    "join" => Value::from(
+                        items
+                            .iter()
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join(&vals.first().map_or(",".to_string(), |s| s.to_string())),
+                    ),
+                    _ => Value::Null,
+                };
+            }
+            method(eval(base, scope), name, &vals)
+        }
+    }
+}
+
+/// 能当作列表求值的节点：数组字面量、`split(...)`。
+fn list(node: &Node, scope: &dyn Scope) -> Option<Vec<Value>> {
+    match node {
+        Node::Arr(items) => Some(items.iter().map(|x| eval(x, scope)).collect()),
+        Node::Method(base, name, args) if &**name == "split" => {
+            let s = eval(base, scope).to_string();
+            let sep = args
+                .first()
+                .map(|a| eval(a, scope).to_string())
+                .unwrap_or_default();
+            Some(if sep.is_empty() {
+                s.chars().map(|c| Value::from(c.to_string())).collect()
+            } else {
+                s.split(sep.as_str()).map(Value::from).collect()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 值的方法：日期（UTC）、数字、字符串。
+fn method(v: Value, name: &str, args: &[Value]) -> Value {
+    let arg_n = |i: usize| args.get(i).map_or(f64::NAN, num);
+    let arg_s = |i: usize| args.get(i).map(|v| v.to_string()).unwrap_or_default();
+    let time = match &v {
+        Value::Time(t) => Some(*t),
+        Value::Str(s) => crate::time::parse_iso(s),
+        Value::Num(n)
+            if name.starts_with("get")
+                || name.starts_with("toLocaleDate")
+                || name.starts_with("toUTC")
+                || name.starts_with("toISO") =>
+        {
+            Some(*n as i64)
+        }
+        _ => None,
+    };
+    if let Some(t) = time {
+        let dt = crate::time::DateTime::from_millis(t, 0);
+        let r = match name {
+            "getFullYear" | "getUTCFullYear" => Some(Value::Num(f64::from(dt.year))),
+            "getMonth" | "getUTCMonth" => Some(Value::Num(f64::from(dt.month - 1))),
+            "getDate" | "getUTCDate" => Some(Value::Num(f64::from(dt.day))),
+            "getDay" | "getUTCDay" => Some(Value::Num(f64::from(dt.weekday()))),
+            "getHours" | "getUTCHours" => Some(Value::Num(f64::from(dt.hour))),
+            "getMinutes" | "getUTCMinutes" => Some(Value::Num(f64::from(dt.minute))),
+            "getSeconds" | "getUTCSeconds" => Some(Value::Num(f64::from(dt.second))),
+            "getTime" | "valueOf" => Some(Value::Num(t as f64)),
+            "toLocaleDateString" | "toLocaleDatestring" => {
+                Some(Value::from(crate::format::time_format(t, "%Y/%m/%d", 0)))
+            }
+            "toUTCString" | "toUTCstring" => Some(Value::from(crate::format::time_format(
+                t,
+                "%a, %d %b %Y %H:%M:%S GMT",
+                0,
+            ))),
+            "toISOString" => Some(Value::from(crate::format::iso(t))),
+            _ => None,
+        };
+        if let Some(r) = r {
+            return r;
+        }
+    }
+    match name {
+        "toFixed" => Value::from(format!("{:.*}", arg_n(0).max(0.0) as usize, num(&v))),
+        "toPrecision" => Value::from(crate::format::shortest(
+            crate::format::round_to_significant(num(&v), arg_n(0) as i32),
+        )),
+        "toLocaleString" | "toLocalestring" => match crate::format::NumberFormat::parse(",") {
+            Some(f) if v.as_f64().is_some() && !matches!(v, Value::Str(_)) => {
+                Value::from(f.format(num(&v)))
+            }
+            _ => Value::from(v.to_string()),
+        },
+        "toString" => Value::from(v.to_string()),
+        "toUpperCase" => Value::from(v.to_string().to_uppercase()),
+        "toLowerCase" => Value::from(v.to_string().to_lowercase()),
+        "trim" => Value::from(v.to_string().trim().to_string()),
+        "padStart" | "padEnd" => {
+            let s = v.to_string();
+            let width = arg_n(0).max(0.0) as usize;
+            let fill = if args.len() > 1 { arg_s(1) } else { " ".into() };
+            let len = s.chars().count();
+            if len >= width || fill.is_empty() {
+                return Value::from(s);
+            }
+            let pad: String = fill.chars().cycle().take(width - len).collect();
+            Value::from(if name == "padStart" {
+                pad + &s
+            } else {
+                s + &pad
+            })
+        }
+        "slice" | "substring" | "substr" => {
+            let chars: Vec<char> = v.to_string().chars().collect();
+            let n = chars.len() as i64;
+            let norm = |x: f64| -> usize {
+                (if x < 0.0 {
+                    (n + x as i64).max(0)
+                } else {
+                    (x as i64).min(n)
+                }) as usize
+            };
+            let start = norm(if args.is_empty() { 0.0 } else { arg_n(0) });
+            let end = if args.len() > 1 {
+                if name == "substr" {
+                    (start + arg_n(1).max(0.0) as usize).min(chars.len())
+                } else {
+                    norm(arg_n(1))
+                }
+            } else {
+                chars.len()
+            };
+            Value::from(chars[start.min(end)..end].iter().collect::<String>())
+        }
+        "includes" => Value::Bool(v.to_string().contains(&arg_s(0))),
+        "startsWith" => Value::Bool(v.to_string().starts_with(&arg_s(0))),
+        "endsWith" => Value::Bool(v.to_string().ends_with(&arg_s(0))),
+        "indexOf" => Value::Num(
+            v.to_string()
+                .find(&arg_s(0))
+                .map_or(-1.0, |p| v.to_string()[..p].chars().count() as f64),
+        ),
+        "replace" | "replaceAll" => Value::from(v.to_string().replace(&arg_s(0), &arg_s(1))),
+        "charAt" => Value::from(
+            v.to_string()
+                .chars()
+                .nth(arg_n(0) as usize)
+                .map(String::from)
+                .unwrap_or_default(),
+        ),
+        _ => Value::Null,
     }
 }
 
@@ -480,6 +729,15 @@ fn binary(op: Op, a: Value, b: Value) -> Value {
         Op::Div => Value::Num(num(&a) / num(&b)),
         Op::Rem => Value::Num(num(&a) % num(&b)),
         Op::Pow => Value::Num(num(&a).powf(num(&b))),
+        // 位运算按 JS 语义先转 32 位整数（`x | 0` 常用来取整）。
+        Op::BitOr => Value::Num(f64::from((num(&a) as i64 as i32) | (num(&b) as i64 as i32))),
+        Op::BitAnd => Value::Num(f64::from((num(&a) as i64 as i32) & (num(&b) as i64 as i32))),
+        Op::Shl => Value::Num(f64::from(
+            (num(&a) as i64 as i32).wrapping_shl(num(&b) as u32),
+        )),
+        Op::Shr => Value::Num(f64::from(
+            (num(&a) as i64 as i32).wrapping_shr(num(&b) as u32),
+        )),
         Op::Eq => Value::Bool(equal(&a, &b)),
         Op::Ne => Value::Bool(!equal(&a, &b)),
         Op::Lt => Value::Bool(compare(&a, &b) == Some(Less)),
@@ -506,6 +764,32 @@ fn call(name: &str, args: &[Value]) -> Value {
     let text = |v: String| Value::Str(Arc::from(v));
     match name {
         "abs" => Value::Num(n(0).abs()),
+        "sign" => Value::Num(if n(0) > 0.0 {
+            1.0
+        } else if n(0) < 0.0 {
+            -1.0
+        } else {
+            n(0)
+        }),
+        "atan2" => Value::Num(n(0).atan2(n(1))),
+        "hypot" => Value::Num(args.iter().map(num).map(|x| x * x).sum::<f64>().sqrt()),
+        "sin" => Value::Num(n(0).sin()),
+        "cos" => Value::Num(n(0).cos()),
+        "tan" => Value::Num(n(0).tan()),
+        "atan" => Value::Num(n(0).atan()),
+        "trunc" => Value::Num(n(0).trunc()),
+        "log2" => Value::Num(n(0).log2()),
+        "cbrt" => Value::Num(n(0).cbrt()),
+        // 终端渲染要可重复：random 固定返回 0.5。
+        "random" => Value::Num(0.5),
+        "isNaN" => Value::Bool(n(0).is_nan()),
+        "isFinite" => Value::Bool(n(0).is_finite()),
+        "parseFloat" | "parseInt" => Value::Num(
+            s(0).trim()
+                .parse::<f64>()
+                .map(|x| if name == "parseInt" { x.trunc() } else { x })
+                .unwrap_or(f64::NAN),
+        ),
         "floor" => Value::Num(n(0).floor()),
         "ceil" => Value::Num(n(0).ceil()),
         "sqrt" => Value::Num(n(0).sqrt()),
@@ -520,8 +804,8 @@ fn call(name: &str, args: &[Value]) -> Value {
         }
         "min" => Value::Num(args.iter().map(num).fold(f64::INFINITY, f64::min)),
         "max" => Value::Num(args.iter().map(num).fold(f64::NEG_INFINITY, f64::max)),
-        "number" => Value::Num(n(0)),
-        "string" => text(s(0)),
+        "number" | "Number" => Value::Num(n(0)),
+        "string" | "String" => text(s(0)),
         "len" => Value::Num(s(0).chars().count() as f64),
         "upper" => text(s(0).to_uppercase()),
         "lower" => text(s(0).to_lowercase()),
@@ -562,6 +846,8 @@ impl Scope for RowScope<'_> {
         match name {
             "i" | "index" => Some(Value::Num(self.row.index as f64)),
             "value" | "v" => self.value.clone(),
+            // 单独的 `d`：标量数据（字段 value）或当前值。
+            "d" | "datum" => self.value.clone().or_else(|| Some(self.row.get("value"))),
             _ => None,
         }
     }

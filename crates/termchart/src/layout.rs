@@ -1044,7 +1044,15 @@ fn build_elements(
 
 fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
     for key in ["fill", "stroke", "color"] {
-        match style.get(key) {
+        let value = style.get(key);
+        let value = match value {
+            Opt::Obj(_) => match value.expr_src() {
+                Some(src) => &Opt::from(src),
+                None => value,
+            },
+            other => other,
+        };
+        match value {
             Opt::Str(s) => {
                 if let Some(c) = Rgb::parse(s) {
                     return Some(c);
@@ -1119,15 +1127,40 @@ fn tooltip_of(
             Opt::Str(s) => Expr::parse(s)
                 .map(|e| e.eval(&RowScope { row, value: None }).to_string())
                 .unwrap_or_else(|_| s.to_string()),
-            Opt::Obj(_) => o
-                .get("title")
-                .get("field")
-                .str()
-                .map_or_else(String::new, |f| field_value(f).to_string()),
+            Opt::Obj(_) => {
+                let t = o.get("title");
+                let src = t.expr_src().or_else(|| t.at("__object.value").expr_src());
+                match (t.get("field").str(), src) {
+                    (Some(f), _) => field_value(f).to_string(),
+                    (None, Some(src)) => Expr::parse(src)
+                        .map(|e| e.eval(&RowScope { row, value: None }).to_string())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                }
+            }
             _ => String::new(),
         };
         let mut items = Vec::new();
         for it in o.get("items").arr() {
+            // 回调转换来的项：`{__object: {name: {expr}, value: {expr}}}`。
+            if let Some(obj) = it.get("__object").as_obj() {
+                let eval = |k: &str| -> Option<String> {
+                    let src = obj.get(k)?.expr_src()?;
+                    Expr::parse(src)
+                        .ok()
+                        .map(|e| e.eval(&RowScope { row, value: None }).to_string())
+                };
+                let value = eval("value").unwrap_or_default();
+                let name = eval("name")
+                    .or_else(|| obj.get("channel").and_then(|c| c.str()).map(str::to_string))
+                    .unwrap_or_default();
+                items.push(TooltipItem {
+                    name,
+                    value,
+                    color: Some(color),
+                });
+                continue;
+            }
             let (field, channel, name, formatter) = match it {
                 Opt::Str(f) => (Some(f.to_string()), None, None, None),
                 Opt::Obj(_) => (
@@ -1284,6 +1317,10 @@ fn place_labels(
                     .unwrap_or_else(|_| Value::from(s.to_string())),
                 Opt::Func(f) => f(row, None),
                 Opt::Num(n) => Value::Num(*n),
+                o @ Opt::Obj(_) => match o.expr_src().and_then(|src| Expr::parse(src).ok()) {
+                    Some(e) => e.eval(&RowScope { row, value: None }),
+                    None => continue,
+                },
                 _ => continue,
             };
             let text = match &formatter {
