@@ -1,0 +1,1078 @@
+//! 比例尺：把数据值映射到视觉值（位置、颜色、大小、形状）。
+//!
+//! 与 G2 一样分两步：`prepare` 阶段推断出与尺寸无关的 [`ScaleDesc`]（类型、定义域、选项），
+//! `layout` 阶段按可用格数决定刻度数并实例化 [`Scale`]（nice 依赖刻度数）。
+//! 推断规则对应 G2 `src/runtime/scale.ts` 的 `inferScaleType` / `inferScaleDomain` /
+//! `inferScaleRange` / `inferScaleOptions`。
+
+use crate::color::{Ramp, Rgb};
+use crate::data::{Column, Value};
+use crate::expr::{Expr, Scope};
+use crate::format::{NumberFormat, tick_formatter, time_format, time_tick_pattern};
+use crate::opts::Opt;
+use crate::palette;
+use crate::ticks;
+use crate::time::Unit;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// 比例尺类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// 线性。
+    Linear,
+    /// 对数。
+    Log,
+    /// 幂。
+    Pow,
+    /// 平方根。
+    Sqrt,
+    /// 时间。
+    Time,
+    /// 带（柱）。
+    Band,
+    /// 点。
+    Point,
+    /// 序数（离散 → 离散）。
+    Ordinal,
+    /// 恒等。
+    Identity,
+    /// 连续 → 色带。
+    Sequential,
+    /// 等分区间。
+    Quantize,
+    /// 分位数。
+    Quantile,
+    /// 阈值。
+    Threshold,
+    /// 常量。
+    Constant,
+}
+
+impl Kind {
+    /// 由名字解析。
+    pub fn parse(name: &str) -> Option<Kind> {
+        Some(match name {
+            "linear" => Kind::Linear,
+            "log" => Kind::Log,
+            "pow" => Kind::Pow,
+            "sqrt" => Kind::Sqrt,
+            "time" | "utc" => Kind::Time,
+            "band" => Kind::Band,
+            "point" => Kind::Point,
+            "ordinal" => Kind::Ordinal,
+            "identity" => Kind::Identity,
+            "sequential" | "diverging" => Kind::Sequential,
+            "quantize" => Kind::Quantize,
+            "quantile" => Kind::Quantile,
+            "threshold" => Kind::Threshold,
+            "constant" => Kind::Constant,
+            _ => return None,
+        })
+    }
+
+    /// 连续定义域。
+    pub fn is_continuous(self) -> bool {
+        matches!(
+            self,
+            Kind::Linear | Kind::Log | Kind::Pow | Kind::Sqrt | Kind::Time | Kind::Sequential
+        )
+    }
+
+    /// 离散定义域。
+    pub fn is_discrete(self) -> bool {
+        matches!(self, Kind::Band | Kind::Point | Kind::Ordinal)
+    }
+}
+
+/// 定义域摘要（prepare 阶段从所有同 key 通道的值中收集）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Domain {
+    /// 连续：最小、最大。
+    Num(f64, f64),
+    /// 离散：按首次出现顺序去重的值。
+    Cat(Vec<Value>),
+    /// 已排序的全部数值（分位数比例尺用）。
+    Sorted(Vec<f64>),
+    /// 空。
+    Empty,
+}
+
+/// 与尺寸无关的比例尺描述。
+#[derive(Debug, Clone)]
+pub struct ScaleDesc {
+    /// 第一个通道名（决定默认值域，例如 `y` → [1,0]）。
+    pub name: Arc<str>,
+    /// 分组 key。
+    pub key: Arc<str>,
+    /// 类型。
+    pub kind: Kind,
+    /// 定义域。
+    pub domain: Domain,
+    /// 合并后的用户选项。
+    pub opts: Opt,
+    /// 字段名（坐标轴、图例标题）。
+    pub fields: Vec<Arc<str>>,
+    /// 数据是否全是时间。
+    pub temporal: bool,
+    /// 稳定的类别顺序（跨数据更新记住的颜色分配；空表示不固定）。
+    pub pinned: Vec<Value>,
+}
+
+/// 值域。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Range {
+    /// 数值区间或离散数值。
+    Num(Vec<f64>),
+    /// 离散颜色。
+    Color(Vec<Rgb>),
+    /// 连续色带。
+    Ramp(Ramp),
+    /// 离散字符串（形状名）。
+    Str(Vec<Arc<str>>),
+}
+
+/// 刻度标签格式化器。
+#[derive(Debug, Clone)]
+pub enum Formatter {
+    /// d3-format。
+    Number(NumberFormat),
+    /// strftime。
+    Time(Arc<str>),
+    /// 表达式（变量 `value` / `d`）。
+    Expr(Expr),
+}
+
+/// 实例化的比例尺。
+#[derive(Debug, Clone)]
+pub struct Scale {
+    /// 类型。
+    pub kind: Kind,
+    /// 通道名。
+    pub name: Arc<str>,
+    /// 分组 key。
+    pub key: Arc<str>,
+    /// 标题（字段名）。
+    pub title: Option<Arc<str>>,
+    /// 连续定义域。
+    pub d0: f64,
+    /// 连续定义域。
+    pub d1: f64,
+    exponent: f64,
+    base: f64,
+    clamp: bool,
+    /// 离散定义域。
+    pub cats: Vec<Value>,
+    index: HashMap<Arc<str>, usize>,
+    padding_inner: f64,
+    padding_outer: f64,
+    align: f64,
+    thresholds: Vec<f64>,
+    /// 值域。
+    pub range: Range,
+    /// 期望刻度数。
+    pub tick_count: usize,
+    /// 显式刻度。
+    tick_values: Option<Vec<Value>>,
+    formatter: Option<Formatter>,
+    /// 时区偏移（毫秒）。
+    pub offset_ms: i64,
+    temporal: bool,
+    pinned: HashMap<Arc<str>, usize>,
+}
+
+/// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
+pub fn is_position(name: &str) -> bool {
+    name.starts_with('x') || name.starts_with('y') || name.starts_with("position")
+}
+
+fn is_quantitative_name(name: &str) -> bool {
+    is_position(name) || name.starts_with("size")
+}
+
+/// 收集通道值摘要用的累加器。
+#[derive(Debug, Default)]
+pub struct DomainBuilder {
+    min: f64,
+    max: f64,
+    any_num: bool,
+    ordinal: bool,
+    all_time: bool,
+    cats: Vec<Value>,
+    seen: HashMap<Arc<str>, ()>,
+    all: Vec<f64>,
+    keep_all: bool,
+}
+
+impl DomainBuilder {
+    /// 新建。
+    pub fn new(keep_all: bool) -> Self {
+        DomainBuilder {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            all_time: true,
+            keep_all,
+            ..Default::default()
+        }
+    }
+
+    /// 加入一列在 `rows` 上的值。
+    pub fn add(&mut self, column: &Column, rows: &[u32]) {
+        match column {
+            Column::Num(v) => {
+                self.all_time = false;
+                for &r in rows {
+                    let x = v[r as usize];
+                    if !x.is_nan() {
+                        self.push_num(x);
+                        self.push_cat_num(x);
+                    }
+                }
+            }
+            Column::Time(v) => {
+                for &r in rows {
+                    if let Some(t) = v[r as usize] {
+                        self.push_num(t as f64);
+                        self.push_cat(Value::Time(t));
+                    }
+                }
+            }
+            other => {
+                for &r in rows {
+                    let value = other.get(r as usize);
+                    match &value {
+                        Value::Null => {}
+                        Value::Num(n) => {
+                            self.all_time = false;
+                            self.push_num(*n);
+                            self.push_cat(value);
+                        }
+                        Value::Time(t) => {
+                            self.push_num(*t as f64);
+                            self.push_cat(value);
+                        }
+                        Value::Str(_) | Value::Bool(_) => {
+                            self.all_time = false;
+                            self.ordinal = true;
+                            self.push_cat(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn push_num(&mut self, x: f64) {
+        self.any_num = true;
+        self.min = self.min.min(x);
+        self.max = self.max.max(x);
+        if self.keep_all {
+            self.all.push(x);
+        }
+    }
+
+    fn push_cat_num(&mut self, x: f64) {
+        // 数值也记录离散定义域（band 比例尺用）；超过上限后不再记录，避免大数据开销。
+        if self.cats.len() < 4096 {
+            self.push_cat(Value::Num(x));
+        }
+    }
+
+    fn push_cat(&mut self, value: Value) {
+        if self.cats.len() >= 100_000 {
+            return;
+        }
+        let key = value.to_key();
+        if self.seen.insert(key, ()).is_none() {
+            self.cats.push(value);
+        }
+    }
+
+    /// 是否出现了字符串或布尔。
+    pub fn is_ordinal(&self) -> bool {
+        self.ordinal
+    }
+
+    /// 是否全为时间。
+    pub fn is_temporal(&self) -> bool {
+        self.all_time && self.any_num
+    }
+
+    /// 生成定义域摘要。
+    pub fn finish(self, kind: Kind) -> Domain {
+        match kind {
+            k if k.is_discrete() => Domain::Cat(self.cats),
+            Kind::Quantile => {
+                let mut all = self.all;
+                all.sort_by(f64::total_cmp);
+                Domain::Sorted(all)
+            }
+            Kind::Identity | Kind::Constant => Domain::Cat(self.cats),
+            _ if self.any_num => Domain::Num(self.min, self.max),
+            _ if !self.cats.is_empty() => Domain::Cat(self.cats),
+            _ => Domain::Empty,
+        }
+    }
+}
+
+/// 推断比例尺类型（G2 `inferScaleType`）。
+pub fn infer_kind(
+    name: &str,
+    builder: &DomainBuilder,
+    opts: &Opt,
+    descriptor: Option<Kind>,
+) -> Kind {
+    if let Some(kind) = opts.get("type").str().and_then(Kind::parse) {
+        return kind;
+    }
+    if let Some(kind) = descriptor {
+        return kind;
+    }
+    let ordinal_type = || {
+        opts.get("ordinal")
+            .str()
+            .and_then(Kind::parse)
+            .unwrap_or(if is_quantitative_name(name) {
+                Kind::Point
+            } else {
+                Kind::Ordinal
+            })
+    };
+    let quantitative_type = || {
+        opts.get("quantitative")
+            .str()
+            .and_then(Kind::parse)
+            .unwrap_or(if name != "color" {
+                Kind::Linear
+            } else if opts.get("range").is_null() {
+                Kind::Sequential
+            } else {
+                Kind::Linear
+            })
+    };
+    if opts.get("range").str().is_some_and(|r| r.contains('-')) {
+        return Kind::Linear;
+    }
+    let domain = opts.get("domain").arr();
+    if domain.len() > 2 || opts.get("range").arr().len() > 2 {
+        return ordinal_type();
+    }
+    if !domain.is_empty() {
+        if domain
+            .iter()
+            .any(|d| matches!(d.to_value(), Value::Str(_) | Value::Bool(_)))
+        {
+            return ordinal_type();
+        }
+        if builder.is_temporal() {
+            return Kind::Time;
+        }
+        return quantitative_type();
+    }
+    if builder.is_ordinal() {
+        return ordinal_type();
+    }
+    if builder.is_temporal() {
+        return Kind::Time;
+    }
+    quantitative_type()
+}
+
+fn opt_f64(opts: &Opt, key: &str) -> Option<f64> {
+    opts.get(key)
+        .num()
+        .or_else(|| match opts.get(key).to_value() {
+            Value::Time(t) => Some(t as f64),
+            _ => None,
+        })
+}
+
+impl ScaleDesc {
+    /// 实例化。`tick_target` 为该比例尺可容纳的刻度数（位置比例尺由布局给出）。
+    pub fn instantiate(&self, category: &[Rgb], tick_target: Option<usize>) -> Scale {
+        let opts = &self.opts;
+        let name = self.name.clone();
+        let mut scale = Scale {
+            kind: self.kind,
+            name: name.clone(),
+            key: self.key.clone(),
+            title: opts
+                .get("title")
+                .arc_str()
+                .or_else(|| self.fields.first().cloned()),
+            d0: 0.0,
+            d1: 1.0,
+            exponent: opts
+                .get("exponent")
+                .num()
+                .unwrap_or(if self.kind == Kind::Sqrt { 0.5 } else { 2.0 }),
+            base: opts.get("base").num().unwrap_or(10.0),
+            clamp: opts.get("clamp").bool().unwrap_or(false),
+            cats: Vec::new(),
+            index: HashMap::new(),
+            padding_inner: 0.0,
+            padding_outer: 0.0,
+            align: opts.get("align").num().unwrap_or(0.5),
+            thresholds: Vec::new(),
+            range: Range::Num(vec![0.0, 1.0]),
+            tick_count: opts
+                .get("tickCount")
+                .num()
+                .map(|n| n as usize)
+                .or(tick_target)
+                .unwrap_or(5),
+            tick_values: None,
+            formatter: None,
+            offset_ms: opts.get("offset").num().unwrap_or(0.0) as i64,
+            temporal: self.temporal || self.kind == Kind::Time,
+            pinned: self
+                .pinned
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.to_key(), i))
+                .collect(),
+        };
+        // 定义域。
+        let explicit = opts.get("domain").arr();
+        match self.kind {
+            k if k.is_discrete() || k == Kind::Identity || k == Kind::Constant => {
+                scale.cats = if explicit.is_empty() {
+                    match &self.domain {
+                        Domain::Cat(c) => c.clone(),
+                        Domain::Num(a, b) => vec![Value::Num(*a), Value::Num(*b)],
+                        _ => Vec::new(),
+                    }
+                } else {
+                    explicit.iter().map(Opt::to_value).collect()
+                };
+                if opts.get("sort").bool() == Some(true) {
+                    scale.cats.sort_by(|a, b| match (a.as_f64(), b.as_f64()) {
+                        (Some(x), Some(y)) if !matches!(a, Value::Str(_)) => x.total_cmp(&y),
+                        _ => a.to_key().cmp(&b.to_key()),
+                    });
+                }
+                scale.reindex();
+            }
+            Kind::Quantile => {
+                let sorted = match &self.domain {
+                    Domain::Sorted(v) => v.clone(),
+                    _ => explicit.iter().filter_map(Opt::num).collect(),
+                };
+                scale.d0 = sorted.first().copied().unwrap_or(0.0);
+                scale.d1 = sorted.last().copied().unwrap_or(1.0);
+                scale.cats = sorted.into_iter().map(Value::Num).collect();
+            }
+            Kind::Threshold => {
+                scale.thresholds = explicit.iter().filter_map(Opt::num).collect();
+            }
+            _ => {
+                let (mut d0, mut d1) = match &self.domain {
+                    Domain::Num(a, b) => (*a, *b),
+                    _ => (0.0, 1.0),
+                };
+                if explicit.len() >= 2 {
+                    d0 = explicit[0].to_value().as_f64().unwrap_or(d0);
+                    d1 = explicit[explicit.len() - 1]
+                        .to_value()
+                        .as_f64()
+                        .unwrap_or(d1);
+                }
+                if opts.get("zero").bool() == Some(true) {
+                    d0 = d0.min(0.0);
+                    d1 = d1.max(0.0);
+                }
+                if let Some(v) = opt_f64(opts, "domainMin") {
+                    d0 = v;
+                }
+                if let Some(v) = opt_f64(opts, "domainMax") {
+                    d1 = v;
+                }
+                if !d0.is_finite() || !d1.is_finite() {
+                    (d0, d1) = (0.0, 1.0);
+                }
+                if self.kind == Kind::Log && d0 <= 0.0 {
+                    d0 = if d1 > 1.0 { 1.0 } else { d1 / 10.0 };
+                }
+                scale.d0 = d0;
+                scale.d1 = d1;
+                let nice_default =
+                    is_position(&name) && self.kind != Kind::Time && explicit.is_empty();
+                if opts.get("nice").bool().unwrap_or(nice_default) {
+                    scale.nice();
+                }
+            }
+        }
+        // 离散间距（G2 `inferOptionsC` / `inferPadding`）。
+        let default_padding = match self.kind {
+            Kind::Band if name.starts_with("size") => 0.0,
+            Kind::Band => opts.get("defaultPadding").num().unwrap_or(0.1),
+            Kind::Point => 0.5,
+            _ => 0.0,
+        };
+        let padding = opts.get("padding").num().unwrap_or(default_padding);
+        scale.padding_inner =
+            opts.get("paddingInner")
+                .num()
+                .unwrap_or(if self.kind == Kind::Point {
+                    1.0
+                } else {
+                    padding
+                });
+        scale.padding_outer = opts.get("paddingOuter").num().unwrap_or(padding);
+        // 值域。
+        scale.range = infer_range(self, &scale, category);
+        if let Kind::Quantize = self.kind {
+            let n = scale.range_len().max(1);
+            scale.thresholds = (1..n)
+                .map(|i| scale.d0 + (scale.d1 - scale.d0) * i as f64 / n as f64)
+                .collect();
+        }
+        if let Kind::Quantile = self.kind {
+            let n = scale.range_len().max(1);
+            let sorted: Vec<f64> = scale.cats.iter().filter_map(Value::as_f64).collect();
+            scale.thresholds = (1..n)
+                .map(|i| quantile(&sorted, i as f64 / n as f64))
+                .collect();
+            scale.cats.clear();
+        }
+        // 刻度与格式。
+        let tick_opt = opts.get("tickValues");
+        if !tick_opt.arr().is_empty() {
+            scale.tick_values = Some(tick_opt.arr().iter().map(Opt::to_value).collect());
+        }
+        scale.formatter = parse_formatter(opts.get("labelFormatter"))
+            .or_else(|| parse_formatter(opts.get("formatter")));
+        scale
+    }
+}
+
+/// 解析格式化器：d3-format 字符串、含 `%` 的时间格式（如 `%Y-%m`）、`{"expr": ...}` 或其他字符串表达式。
+pub fn parse_formatter(o: &Opt) -> Option<Formatter> {
+    match o {
+        Opt::Str(s) => NumberFormat::parse(s)
+            .map(Formatter::Number)
+            .or_else(|| s.contains('%').then(|| Formatter::Time(s.clone())))
+            .or_else(|| Expr::parse(s).ok().map(Formatter::Expr)),
+        Opt::Obj(_) => o
+            .get("expr")
+            .str()
+            .and_then(|s| Expr::parse(s).ok())
+            .map(Formatter::Expr),
+        _ => None,
+    }
+}
+
+fn quantile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let h = (sorted.len() - 1) as f64 * p;
+    let lo = h.floor() as usize;
+    let hi = h.ceil() as usize;
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (h - lo as f64)
+}
+
+fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
+    let opts = &desc.opts;
+    let name = &*desc.name;
+    let range = opts.get("range");
+    let is_color = name.starts_with("color") || name == "fill" || name == "stroke";
+    if let Some(text) = range.str() {
+        if let Some(ramp) = palette::gradient(text) {
+            return if desc.kind.is_continuous() {
+                Range::Ramp(ramp)
+            } else {
+                Range::Color(ramp.sample(scale.cats.len().max(2)))
+            };
+        }
+    }
+    if !range.arr().is_empty() {
+        let items = range.arr();
+        if items
+            .iter()
+            .all(|i| i.num().is_some() && !matches!(i, Opt::Str(_)))
+        {
+            return Range::Num(items.iter().filter_map(Opt::num).collect());
+        }
+        if is_color
+            || items
+                .iter()
+                .all(|i| i.str().is_some_and(|s| Rgb::parse(s).is_some()))
+        {
+            let colors: Vec<Rgb> = items
+                .iter()
+                .filter_map(|i| i.str().and_then(Rgb::parse))
+                .collect();
+            if !colors.is_empty() {
+                return if desc.kind.is_continuous() && colors.len() >= 2 {
+                    Range::Ramp(Ramp::new(colors))
+                } else {
+                    Range::Color(colors)
+                };
+            }
+        }
+        return Range::Str(items.iter().filter_map(Opt::arc_str).collect());
+    }
+    let palette_name = opts.get("palette");
+    let categorical = || -> Vec<Rgb> {
+        if let Some(colors) = palette_name.arr().first().map(|_| {
+            palette_name
+                .arr()
+                .iter()
+                .filter_map(|c| c.str().and_then(Rgb::parse))
+                .collect::<Vec<_>>()
+        }) {
+            return colors;
+        }
+        if let Some(name) = palette_name.str() {
+            if let Some(colors) = palette::categorical(name) {
+                return colors;
+            }
+            if let Some(ramp) = palette::ramp(name) {
+                return ramp.sample(scale.cats.len().clamp(2, 64));
+            }
+        }
+        if scale.cats.len() <= 10 && category.len() >= 10 {
+            category[..10].to_vec()
+        } else if category.is_empty() {
+            palette::categorical("category20").unwrap_or_default()
+        } else {
+            category.to_vec()
+        }
+    };
+    let (rmin, rmax) = (opts.get("rangeMin").num(), opts.get("rangeMax").num());
+    match desc.kind {
+        Kind::Linear | Kind::Log | Kind::Pow | Kind::Sqrt | Kind::Time => {
+            if is_color {
+                let colors = categorical();
+                Range::Ramp(Ramp::new(vec![
+                    colors[0],
+                    *colors.last().unwrap_or(&colors[0]),
+                ]))
+            } else {
+                let (r0, r1) = if name.starts_with('y') || name.starts_with("position") {
+                    (1.0, 0.0)
+                } else if name == "size" {
+                    (1.0, 10.0)
+                } else {
+                    (0.0, 1.0)
+                };
+                Range::Num(vec![rmin.unwrap_or(r0), rmax.unwrap_or(r1)])
+            }
+        }
+        Kind::Band | Kind::Point => {
+            let (r0, r1) = if name == "size" {
+                (5.0, 10.0)
+            } else {
+                (0.0, 1.0)
+            };
+            Range::Num(vec![rmin.unwrap_or(r0), rmax.unwrap_or(r1)])
+        }
+        Kind::Ordinal => {
+            if name.starts_with("shape") {
+                // G2 用 mark 的形状列表作值域；终端版取区分度最高的字形顺序。
+                Range::Str(
+                    [
+                        "point",
+                        "square",
+                        "triangle",
+                        "diamond",
+                        "hollow",
+                        "hollowSquare",
+                        "hollowTriangle",
+                        "hollowDiamond",
+                        "cross",
+                        "plus",
+                    ]
+                    .iter()
+                    .map(|s| Arc::from(*s))
+                    .collect(),
+                )
+            } else {
+                Range::Color(categorical())
+            }
+        }
+        Kind::Sequential => {
+            let name = palette_name.str().unwrap_or("ylGnBu");
+            Range::Ramp(
+                palette::ramp(name).unwrap_or_else(|| palette::ramp("ylGnBu").expect("内置色带")),
+            )
+        }
+        Kind::Quantize | Kind::Quantile | Kind::Threshold => {
+            let n = match desc.kind {
+                Kind::Threshold => scale.thresholds.len() + 1,
+                _ => opts.get("count").num().map_or(5, |n| n as usize),
+            };
+            if is_color {
+                let ramp = palette::ramp(palette_name.str().unwrap_or("ylGnBu")).expect("内置色带");
+                Range::Color(ramp.sample(n))
+            } else {
+                Range::Num((0..n).map(|i| i as f64 / (n.max(2) - 1) as f64).collect())
+            }
+        }
+        Kind::Identity | Kind::Constant => Range::Num(Vec::new()),
+    }
+}
+
+impl Scale {
+    fn reindex(&mut self) {
+        self.index = self
+            .cats
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.to_key(), i))
+            .collect();
+    }
+
+    fn range_len(&self) -> usize {
+        match &self.range {
+            Range::Num(v) => v.len(),
+            Range::Color(v) => v.len(),
+            Range::Str(v) => v.len(),
+            Range::Ramp(_) => 5,
+        }
+    }
+
+    /// 是否离散。
+    pub fn is_discrete(&self) -> bool {
+        self.kind.is_discrete()
+    }
+
+    /// 连续定义域扩展到整齐刻度。
+    pub fn nice(&mut self) {
+        match self.kind {
+            Kind::Log => {
+                if self.d0 > 0.0 && self.d1 > 0.0 {
+                    self.d0 = self.base.powf(self.d0.log(self.base).floor());
+                    self.d1 = self.base.powf(self.d1.log(self.base).ceil());
+                }
+            }
+            Kind::Time => {}
+            _ => {
+                let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), true);
+                if !t.values.is_empty() {
+                    self.d0 = t.min;
+                    self.d1 = t.max;
+                }
+            }
+        }
+    }
+
+    fn transform(&self, x: f64) -> f64 {
+        match self.kind {
+            Kind::Log => x.log(self.base),
+            Kind::Pow | Kind::Sqrt => x.signum() * x.abs().powf(self.exponent),
+            _ => x,
+        }
+    }
+
+    fn untransform(&self, x: f64) -> f64 {
+        match self.kind {
+            Kind::Log => self.base.powf(x),
+            Kind::Pow | Kind::Sqrt => x.signum() * x.abs().powf(1.0 / self.exponent),
+            _ => x,
+        }
+    }
+
+    /// 连续定义域上的归一化位置 [0,1]。
+    pub fn normalize(&self, x: f64) -> f64 {
+        let (a, b) = (self.transform(self.d0), self.transform(self.d1));
+        let t = if b == a {
+            0.5
+        } else {
+            (self.transform(x) - a) / (b - a)
+        };
+        if self.clamp { t.clamp(0.0, 1.0) } else { t }
+    }
+
+    fn num_range(&self) -> (f64, f64) {
+        match &self.range {
+            Range::Num(v) if v.len() >= 2 => (v[0], v[v.len() - 1]),
+            Range::Num(v) if v.len() == 1 => (v[0], v[0]),
+            _ => (0.0, 1.0),
+        }
+    }
+
+    /// 离散值的下标。
+    pub fn index_of(&self, value: &Value) -> Option<usize> {
+        self.index.get(&value.to_key()).copied()
+    }
+
+    /// 带比例尺的步长与带宽（值域单位）。
+    pub fn band(&self) -> (f64, f64, f64) {
+        let (r0, r1) = self.num_range();
+        let n = self.cats.len() as f64;
+        let (pi, po) = (self.padding_inner, self.padding_outer);
+        let reverse = r1 < r0;
+        let (start, stop) = if reverse { (r1, r0) } else { (r0, r1) };
+        let step = (stop - start) / (n - pi + po * 2.0).max(1.0);
+        let offset = start + (stop - start - step * (n - pi)) * self.align;
+        let bandwidth = step * (1.0 - pi);
+        (offset, step, bandwidth)
+    }
+
+    /// 带宽（值域单位）。点比例尺为 0。
+    pub fn bandwidth(&self) -> f64 {
+        if self.kind == Kind::Band {
+            self.band().2
+        } else {
+            0.0
+        }
+    }
+
+    /// 步长（值域单位）。
+    pub fn step(&self) -> f64 {
+        if self.is_discrete() {
+            self.band().1
+        } else {
+            0.0
+        }
+    }
+
+    /// 映射到数值（位置、大小、透明度）。离散位置返回带的起点。未知值返回 NaN。
+    pub fn map(&self, value: &Value) -> f64 {
+        match self.kind {
+            Kind::Band | Kind::Point => {
+                let Some(i) = self.index_of(value) else {
+                    return f64::NAN;
+                };
+                let (offset, step, _) = self.band();
+                let (r0, r1) = self.num_range();
+                let pos = offset + step * i as f64;
+                if r1 < r0 {
+                    r0 + r1 - pos - self.bandwidth()
+                } else {
+                    pos
+                }
+            }
+            Kind::Ordinal => match &self.range {
+                Range::Num(v) if !v.is_empty() => {
+                    self.index_of(value).map_or(f64::NAN, |i| v[i % v.len()])
+                }
+                _ => self.index_of(value).map_or(f64::NAN, |i| i as f64),
+            },
+            Kind::Identity => value.as_f64().unwrap_or(f64::NAN),
+            Kind::Constant => match &self.range {
+                Range::Num(v) if !v.is_empty() => v[0],
+                _ => value.as_f64().unwrap_or(f64::NAN),
+            },
+            Kind::Quantize | Kind::Quantile | Kind::Threshold => {
+                let Some(x) = value.as_f64() else {
+                    return f64::NAN;
+                };
+                let i = self.thresholds.iter().take_while(|&&t| x >= t).count();
+                match &self.range {
+                    Range::Num(v) if !v.is_empty() => v[i.min(v.len() - 1)],
+                    _ => i as f64,
+                }
+            }
+            _ => {
+                let Some(x) = value.as_f64() else {
+                    return f64::NAN;
+                };
+                let (r0, r1) = self.num_range();
+                r0 + self.normalize(x) * (r1 - r0)
+            }
+        }
+    }
+
+    /// 映射到颜色。
+    pub fn map_color(&self, value: &Value) -> Option<Rgb> {
+        match (&self.range, self.kind) {
+            (_, Kind::Identity) | (_, Kind::Constant) => match value {
+                Value::Str(s) => Rgb::parse(s),
+                _ => None,
+            },
+            (Range::Color(colors), Kind::Ordinal | Kind::Band | Kind::Point)
+                if !colors.is_empty() =>
+            {
+                let i = self
+                    .pinned
+                    .get(&value.to_key())
+                    .copied()
+                    .or_else(|| self.index_of(value));
+                i.map(|i| colors[i % colors.len()])
+            }
+            (Range::Color(colors), Kind::Quantize | Kind::Quantile | Kind::Threshold)
+                if !colors.is_empty() =>
+            {
+                let x = value.as_f64()?;
+                let i = self.thresholds.iter().take_while(|&&t| x >= t).count();
+                Some(colors[i.min(colors.len() - 1)])
+            }
+            (Range::Ramp(ramp), _) => {
+                let x = value.as_f64()?;
+                Some(ramp.at(self.normalize(x)))
+            }
+            (Range::Color(colors), _) if colors.len() >= 2 => {
+                let x = value.as_f64()?;
+                Some(Ramp::new(colors.clone()).at(self.normalize(x)))
+            }
+            _ => None,
+        }
+    }
+
+    /// 映射到字符串（形状名）。
+    pub fn map_str(&self, value: &Value) -> Option<Arc<str>> {
+        match &self.range {
+            Range::Str(names) if !names.is_empty() => {
+                self.index_of(value).map(|i| names[i % names.len()].clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// 由值域位置反推数据值（tooltip、框选用）。
+    pub fn invert(&self, pos: f64) -> Value {
+        match self.kind {
+            Kind::Band | Kind::Point => {
+                if self.cats.is_empty() {
+                    return Value::Null;
+                }
+                let (offset, step, bw) = self.band();
+                let (r0, r1) = self.num_range();
+                let p = if r1 < r0 { r0 + r1 - pos } else { pos };
+                let center = |i: usize| offset + step * i as f64 + bw / 2.0;
+                let i = (0..self.cats.len())
+                    .min_by(|&a, &b| (center(a) - p).abs().total_cmp(&(center(b) - p).abs()))
+                    .unwrap_or(0);
+                self.cats[i].clone()
+            }
+            k if k.is_continuous() => {
+                let (r0, r1) = self.num_range();
+                let t = if r1 == r0 {
+                    0.0
+                } else {
+                    (pos - r0) / (r1 - r0)
+                };
+                let (a, b) = (self.transform(self.d0), self.transform(self.d1));
+                let x = self.untransform(a + t * (b - a));
+                if self.temporal {
+                    Value::Time(x.round() as i64)
+                } else {
+                    Value::Num(x)
+                }
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// 刻度值。
+    pub fn ticks(&self) -> Vec<Value> {
+        if let Some(values) = &self.tick_values {
+            return values.clone();
+        }
+        match self.kind {
+            Kind::Band | Kind::Point | Kind::Ordinal => self.cats.clone(),
+            Kind::Log => ticks::log(self.d0, self.d1, self.tick_count, self.base)
+                .into_iter()
+                .map(Value::Num)
+                .collect(),
+            Kind::Time => ticks::time(
+                self.d0 as i64,
+                self.d1 as i64,
+                self.tick_count,
+                self.offset_ms,
+            )
+            .values
+            .into_iter()
+            .map(Value::Time)
+            .collect(),
+            Kind::Quantize | Kind::Quantile | Kind::Threshold => {
+                self.thresholds.iter().map(|&t| Value::Num(t)).collect()
+            }
+            _ => {
+                let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), false);
+                if self.temporal {
+                    t.values
+                        .into_iter()
+                        .map(|v| Value::Time(v as i64))
+                        .collect()
+                } else {
+                    t.values.into_iter().map(Value::Num).collect()
+                }
+            }
+        }
+    }
+
+    /// 完整精度的格式化（tooltip）：有用户格式化器时用它，否则数值取最短表示、时间精确到秒。
+    pub fn format_full(&self, value: &Value) -> String {
+        if self.formatter.is_some() {
+            return self.format(value);
+        }
+        match value {
+            Value::Time(t) => {
+                let pattern = if t.rem_euclid(1000) != 0 {
+                    "%Y-%m-%d %H:%M:%S.%L"
+                } else if t.rem_euclid(86_400_000) != 0 {
+                    "%Y-%m-%d %H:%M:%S"
+                } else {
+                    "%Y-%m-%d"
+                };
+                time_format(*t, pattern, self.offset_ms)
+            }
+            Value::Num(n) if self.temporal => self.format_full(&Value::Time(*n as i64)),
+            Value::Num(n) => crate::format::shortest(*n),
+            other => other.to_string(),
+        }
+    }
+
+    /// 格式化一个值（刻度标签、图例）。
+    pub fn format(&self, value: &Value) -> String {
+        match &self.formatter {
+            Some(Formatter::Number(f)) => match value.as_f64() {
+                Some(x) if !matches!(value, Value::Str(_)) => return f.format(x),
+                _ => {}
+            },
+            Some(Formatter::Time(p)) => {
+                if let Some(t) = value.as_f64() {
+                    return time_format(t as i64, p, self.offset_ms);
+                }
+            }
+            Some(Formatter::Expr(e)) => {
+                struct V<'a>(&'a Value);
+                impl Scope for V<'_> {
+                    fn field(&self, _: &str) -> Value {
+                        Value::Null
+                    }
+                    fn var(&self, name: &str) -> Option<Value> {
+                        matches!(name, "value" | "v" | "d").then(|| self.0.clone())
+                    }
+                }
+                return e.eval(&V(value)).to_string();
+            }
+            None => {}
+        }
+        match (self.kind, value) {
+            (_, Value::Time(t)) => {
+                let span = (self.d1 - self.d0).abs() as i64;
+                let unit = if self.kind == Kind::Time {
+                    ticks::time(
+                        self.d0 as i64,
+                        self.d1 as i64,
+                        self.tick_count,
+                        self.offset_ms,
+                    )
+                    .unit
+                } else if span < 86_400_000 * 2 {
+                    Unit::Minute
+                } else {
+                    Unit::Day
+                };
+                time_format(*t, time_tick_pattern(unit), self.offset_ms)
+            }
+            (k, Value::Num(x))
+                if k.is_continuous()
+                    || matches!(k, Kind::Quantize | Kind::Quantile | Kind::Threshold) =>
+            {
+                let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), false);
+                tick_formatter(t.step, self.d0.abs().max(self.d1.abs())).format(*x)
+            }
+            _ => value.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "scale_test.rs"]
+mod tests;

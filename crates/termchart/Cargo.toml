@@ -1,0 +1,23 @@
+[package]
+name = "termchart"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "终端图表：按 AntV G2 图形语法实现的 mark / 比例尺 / 坐标系 / 组件 / 交互，输出字符格画布。"
+keywords = ["chart", "terminal", "tui", "visualization", "grammar-of-graphics"]
+categories = ["visualization", "command-line-interface"]
+
+[features]
+default = ["json"]
+# 从 JSON 解析 spec（G2 兼容写法）。
+json = ["dep:serde_json"]
+# 把字符格画布画进 termframe 的帧。
+termframe = ["dep:termframe"]
+
+[dependencies]
+unicode-width = "0.2"
+serde_json = { version = "1", optional = true }
+termframe = { path = "../termframe", optional = true, default-features = false }
+
+[dev-dependencies]
+serde_json = "1"

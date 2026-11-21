@@ -1,0 +1,176 @@
+//! 统计与降采样：M4、LTTB、核密度、指数移动平均。思路参考 malevich `src/stat`（MIT OR Apache-2.0）。
+
+/// M4 降采样：按 x 均分 `buckets` 个桶，每桶保留首、末、最小、最大四个点（按原顺序）。
+/// 折线在像素列上的外观与原数据一致。
+pub fn m4(
+    rows: &[u32],
+    x: impl Fn(u32) -> f64,
+    y: impl Fn(u32) -> f64,
+    buckets: usize,
+) -> Vec<u32> {
+    if rows.len() <= buckets.max(1) * 4 {
+        return rows.to_vec();
+    }
+    let (x0, x1) = rows
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &r| {
+            let v = x(r);
+            if v.is_nan() {
+                (a, b)
+            } else {
+                (a.min(v), b.max(v))
+            }
+        });
+    if !x0.is_finite() || x1 <= x0 {
+        return rows
+            .iter()
+            .copied()
+            .step_by((rows.len() / (buckets * 4)).max(1))
+            .collect();
+    }
+    let n = buckets.max(1);
+    let mut picks: Vec<[Option<(u32, f64)>; 4]> = vec![[None; 4]; n];
+    for &r in rows {
+        let (xv, yv) = (x(r), y(r));
+        if xv.is_nan() {
+            continue;
+        }
+        let b = (((xv - x0) / (x1 - x0)) * n as f64)
+            .floor()
+            .clamp(0.0, (n - 1) as f64) as usize;
+        let p = &mut picks[b];
+        if p[0].is_none() {
+            p[0] = Some((r, yv));
+        }
+        p[1] = Some((r, yv));
+        if p[2].is_none_or(|(_, v)| yv < v) {
+            p[2] = Some((r, yv));
+        }
+        if p[3].is_none_or(|(_, v)| yv > v) {
+            p[3] = Some((r, yv));
+        }
+    }
+    let position: std::collections::HashMap<u32, usize> =
+        rows.iter().enumerate().map(|(i, &r)| (r, i)).collect();
+    let mut out: Vec<u32> = Vec::with_capacity(n * 4);
+    for p in picks {
+        let mut bucket: Vec<u32> = p.iter().flatten().map(|(r, _)| *r).collect();
+        bucket.sort_by_key(|r| position[r]);
+        bucket.dedup();
+        out.extend(bucket);
+    }
+    out
+}
+
+/// LTTB（Largest-Triangle-Three-Buckets）降采样到 `threshold` 个点。
+pub fn lttb(
+    rows: &[u32],
+    x: impl Fn(u32) -> f64,
+    y: impl Fn(u32) -> f64,
+    threshold: usize,
+) -> Vec<u32> {
+    let n = rows.len();
+    if threshold >= n || threshold < 3 {
+        return rows.to_vec();
+    }
+    let mut out = Vec::with_capacity(threshold);
+    out.push(rows[0]);
+    let every = (n - 2) as f64 / (threshold - 2) as f64;
+    let mut a = 0usize;
+    for i in 0..threshold - 2 {
+        let avg_start = ((i + 1) as f64 * every).floor() as usize + 1;
+        let avg_end = (((i + 2) as f64 * every).floor() as usize + 1).min(n);
+        let span = (avg_end - avg_start).max(1) as f64;
+        let (ax, ay) = rows[avg_start..avg_end]
+            .iter()
+            .fold((0.0, 0.0), |(sx, sy), &r| (sx + x(r), sy + y(r)));
+        let (avg_x, avg_y) = (ax / span, ay / span);
+        let start = (i as f64 * every).floor() as usize + 1;
+        let end = ((i + 1) as f64 * every).floor() as usize + 1;
+        let (px, py) = (x(rows[a]), y(rows[a]));
+        let mut best = start;
+        let mut best_area = -1.0;
+        for j in start..end.min(n) {
+            let area = ((px - avg_x) * (y(rows[j]) - py) - (px - x(rows[j])) * (avg_y - py)).abs();
+            if area > best_area {
+                best_area = area;
+                best = j;
+            }
+        }
+        out.push(rows[best]);
+        a = best;
+    }
+    out.push(rows[n - 1]);
+    out
+}
+
+/// 高斯核密度估计：在 `points` 处求值，`bandwidth` 为 None 时用 Silverman 规则。
+pub fn kde(values: &[f64], points: &[f64], bandwidth: Option<f64>) -> Vec<f64> {
+    let v: Vec<f64> = values.iter().copied().filter(|x| !x.is_nan()).collect();
+    let n = v.len() as f64;
+    if n == 0.0 {
+        return vec![0.0; points.len()];
+    }
+    let mean = v.iter().sum::<f64>() / n;
+    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0)).sqrt();
+    let h = bandwidth.unwrap_or_else(|| (1.06 * sd * n.powf(-0.2)).max(1e-9));
+    let k = 1.0 / ((2.0 * std::f64::consts::PI).sqrt() * h * n);
+    points
+        .iter()
+        .map(|&p| {
+            v.iter()
+                .map(|&x| (-0.5 * ((p - x) / h).powi(2)).exp())
+                .sum::<f64>()
+                * k
+        })
+        .collect()
+}
+
+/// 指数移动平均。
+pub fn ewma(values: &[f64], alpha: f64) -> Vec<f64> {
+    let mut out = Vec::with_capacity(values.len());
+    let mut acc = f64::NAN;
+    for &v in values {
+        acc = if acc.is_nan() {
+            v
+        } else if v.is_nan() {
+            acc
+        } else {
+            alpha * v + (1.0 - alpha) * acc
+        };
+        out.push(acc);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m4_keeps_extremes_per_bucket() {
+        let rows: Vec<u32> = (0..1000).collect();
+        let y = |r: u32| if r == 500 { 100.0 } else { (r % 7) as f64 };
+        let picked = m4(&rows, |r| f64::from(r), y, 10);
+        assert!(picked.len() <= 40);
+        assert!(picked.contains(&500), "峰值必须保留");
+        assert!(picked.windows(2).all(|w| w[0] < w[1]), "保持原顺序");
+    }
+
+    #[test]
+    fn lttb_keeps_endpoints_and_count() {
+        let rows: Vec<u32> = (0..100).collect();
+        let picked = lttb(&rows, |r| f64::from(r), |r| f64::from(r % 10), 20);
+        assert_eq!(picked.len(), 20);
+        assert_eq!((picked[0], picked[19]), (0, 99));
+    }
+
+    #[test]
+    fn kde_integrates_to_about_one() {
+        let values = [1.0, 2.0, 2.5, 3.0, 4.0];
+        let points: Vec<f64> = (0..=400).map(|i| -5.0 + i as f64 * 0.05).collect();
+        let density = kde(&values, &points, None);
+        let integral: f64 = density.iter().sum::<f64>() * 0.05;
+        assert!((integral - 1.0).abs() < 0.02, "{integral}");
+    }
+}

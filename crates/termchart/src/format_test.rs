@@ -1,0 +1,55 @@
+use super::*;
+
+fn f(spec: &str, v: f64) -> String {
+    NumberFormat::parse(spec)
+        .unwrap_or_else(|| panic!("bad spec {spec}"))
+        .format(v)
+}
+
+#[test]
+fn shortest_drops_float_noise_and_trailing_zeros() {
+    assert_eq!(shortest(0.1 + 0.2), "0.3");
+    assert_eq!(shortest(42.0), "42");
+    assert_eq!(shortest(-2.5), "-2.5");
+    assert_eq!(shortest(1e-9), "1e-9");
+}
+
+#[test]
+fn d3_format_common_specs() {
+    assert_eq!(f(",.2f", 1234567.891), "1,234,567.89");
+    assert_eq!(f(".1%", 0.256), "25.6%");
+    assert_eq!(f("~s", 1_500_000.0), "1.5M");
+    assert_eq!(f(".3s", 42_420.0), "42.4k");
+    assert_eq!(f("~s", 0.0015), "1.5m");
+    assert_eq!(f("d", 41.6), "42");
+    assert_eq!(f("+.1f", 3.0), "+3.0");
+    assert_eq!(f("(.1f", -3.0), "(3.0)");
+    assert_eq!(f("08.2f", -3.14159), "-0003.14");
+    assert_eq!(f(">8", 12.0), "      12");
+    assert_eq!(f("^7d", 5.0), "   5   ");
+    assert_eq!(f(".2e", 12345.0), "1.23e+4");
+    assert_eq!(f("#x", 255.0), "0xff");
+    assert_eq!(f("$,.0f", 1000.0), "$1,000");
+    assert_eq!(f(".2~f", 1.5), "1.5");
+    assert!(NumberFormat::parse(".f").is_none());
+    assert!(NumberFormat::parse("q").is_none());
+}
+
+#[test]
+fn tick_formatter_uses_step_precision() {
+    assert_eq!(tick_formatter(0.2, 1.0).format(0.4), "0.4");
+    assert_eq!(tick_formatter(0.25, 1.0).format(0.5), "0.50");
+    assert_eq!(tick_formatter(50.0, 1000.0).format(1000.0), "1,000");
+    assert_eq!(tick_formatter(2e6, 1e7).format(4e6), "4M");
+}
+
+#[test]
+fn time_format_patterns() {
+    let t = crate::time::parse_iso("2026-11-21T08:05:09.007Z").unwrap();
+    assert_eq!(
+        time_format(t, "%Y-%m-%d %H:%M:%S.%L", 0),
+        "2026-11-21 08:05:09.007"
+    );
+    assert_eq!(time_format(t, "%b %e %a %I%p %j", 0), "Nov 21 Sat 08AM 325");
+    assert_eq!(iso(t), "2026-11-21T08:05:09.007Z");
+}

@@ -1,0 +1,1079 @@
+//! prepare 阶段（与尺寸无关，可在后台线程执行）：spec → 组合展开 → 数据变换 → mark 变换 →
+//! 通道提取 → 按 scaleKey 分组推断比例尺。对应 G2 `plot.ts` 的 `initializeView` 前半段。
+
+use crate::data::{Column, Row, Table, Value};
+use crate::expr::{Expr, RowScope};
+use crate::mark::Registry;
+use crate::model::{Area, Channel, MarkPrep, MarkState, Prepared, ViewPrep};
+use crate::opts::{Opt, table_of};
+use crate::scale::{DomainBuilder, Kind, infer_kind};
+use crate::theme::Theme;
+use crate::transform;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// spec 错误：带 JSON 路径。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecError {
+    /// 出错位置，例如 `$.children[0].encode.y`。
+    pub path: String,
+    /// 说明。
+    pub message: String,
+}
+
+impl fmt::Display for SpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+impl std::error::Error for SpecError {}
+
+fn err(path: &str, message: impl Into<String>) -> SpecError {
+    SpecError {
+        path: path.to_string(),
+        message: message.into(),
+    }
+}
+
+/// 展开后的标准视图（尚未处理 mark）。
+struct StdView {
+    opts: Opt,
+    marks: Vec<(Opt, String)>,
+    area: Area,
+}
+
+const VIEW_KEYS: [&str; 16] = [
+    "coordinate",
+    "axis",
+    "legend",
+    "title",
+    "interaction",
+    "theme",
+    "padding",
+    "paddingTop",
+    "paddingBottom",
+    "paddingLeft",
+    "paddingRight",
+    "labelTransform",
+    "tooltip",
+    "frame",
+    "inset",
+    "terminal",
+];
+
+/// 合并 data：子节点没有 data 时继承父节点的。
+fn merge_data(child: &Opt, parent: &Opt) -> Opt {
+    if child.is_null() {
+        parent.clone()
+    } else {
+        child.clone()
+    }
+}
+
+/// G2 View：把视图级的 data/scale/encode/transform/axis/legend 下发给子 mark。
+fn inherit(view: &Opt, child: &Opt) -> Opt {
+    let mut mark = child.clone();
+    let o = mark.obj_mut();
+    o.set("data", merge_data(child.get("data"), view.get("data")));
+    o.set("scale", view.get("scale").merged(child.get("scale")));
+    o.set("encode", view.get("encode").merged(child.get("encode")));
+    let mut transforms = view.get("transform").arr().to_vec();
+    transforms.extend(child.get("transform").arr().iter().cloned());
+    o.set("transform", Opt::Arr(transforms));
+    for key in ["axis", "legend"] {
+        let (v, c) = (view.get(key), child.get(key));
+        let merged = if v.is_false() || c.is_false() {
+            Opt::Bool(false)
+        } else {
+            v.merged(c)
+        };
+        o.set(key, merged);
+    }
+    mark
+}
+
+/// 组合展开（G2 composition）。
+fn expand(
+    node: &Opt,
+    area: Area,
+    data: &Opt,
+    path: &str,
+    registry: &Registry,
+    out: &mut Vec<StdView>,
+) -> Result<(), SpecError> {
+    let ty = node
+        .get("type")
+        .str()
+        .unwrap_or(if node.get("children").arr().is_empty() {
+            ""
+        } else {
+            "view"
+        });
+    let data = merge_data(node.get("data"), data);
+    if registry.has(ty) {
+        let mut mark = node.clone();
+        mark.obj_mut().set("data", data.clone());
+        let mut view = Opt::obj();
+        for key in VIEW_KEYS {
+            if !node.get(key).is_null() {
+                view.obj_mut().set(key, node.get(key).clone());
+            }
+        }
+        out.push(StdView {
+            opts: view,
+            marks: vec![(mark, path.to_string())],
+            area,
+        });
+        return Ok(());
+    }
+    let children = node.get("children").arr();
+    match ty {
+        "view" => {
+            let mut view = node.clone();
+            view.obj_mut().set("data", data.clone());
+            let mut marks = Vec::new();
+            for (i, child) in children.iter().enumerate() {
+                let child_path = format!("{path}.children[{i}]");
+                let child_type = child.get("type").str().unwrap_or("");
+                if registry.has(child_type) {
+                    marks.push((inherit(&view, child), child_path));
+                } else if child_type == "view" || child.get("children").arr().len() > 0 {
+                    // 嵌套视图：与 spaceLayer 一样叠在同一区域。
+                    let nested = inherit(&view, child);
+                    expand(&nested, area, &data, &child_path, registry, out)?;
+                } else {
+                    return Err(err(
+                        &format!("{child_path}.type"),
+                        format!("未知的 mark 类型 {child_type:?}"),
+                    ));
+                }
+            }
+            let mut opts = view;
+            opts.obj_mut().remove("children");
+            out.push(StdView { opts, marks, area });
+        }
+        "spaceLayer" => {
+            for (i, child) in children.iter().enumerate() {
+                expand(
+                    child,
+                    area,
+                    &data,
+                    &format!("{path}.children[{i}]"),
+                    registry,
+                    out,
+                )?;
+            }
+        }
+        "spaceFlex" => {
+            let column = node.get("direction").str() == Some("col");
+            let ratios: Vec<f64> = match node.get("ratio").arr() {
+                r if r.len() == children.len() => {
+                    r.iter().map(|v| v.num().unwrap_or(1.0)).collect()
+                }
+                _ => vec![1.0; children.len()],
+            };
+            let total: f64 = ratios.iter().sum::<f64>().max(1e-9);
+            let mut start = 0.0;
+            for (i, (child, ratio)) in children.iter().zip(&ratios).enumerate() {
+                let share = ratio / total;
+                let sub = if column {
+                    area.sub(0.0, start, 1.0, share)
+                } else {
+                    area.sub(start, 0.0, share, 1.0)
+                };
+                start += share;
+                expand(
+                    child,
+                    sub,
+                    &data,
+                    &format!("{path}.children[{i}]"),
+                    registry,
+                    out,
+                )?;
+            }
+        }
+        "facetRect" => facet_rect(node, area, &data, path, registry, out)?,
+        "repeatMatrix" => repeat_matrix(node, area, &data, path, registry, out)?,
+        "" => return Err(err(&format!("{path}.type"), "缺少 type")),
+        other => {
+            return Err(err(
+                &format!("{path}.type"),
+                format!(
+                    "未知的类型 {other:?}（可用 mark：{}）",
+                    registry.names().join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 分面：按 encode.x / encode.y 字段把数据切成网格，每格一个视图，比例尺在 layout 时同步。
+fn facet_rect(
+    node: &Opt,
+    area: Area,
+    data: &Opt,
+    path: &str,
+    registry: &Registry,
+    out: &mut Vec<StdView>,
+) -> Result<(), SpecError> {
+    let table = table_of(data).ok_or_else(|| err(&format!("{path}.data"), "facetRect 需要数据"))?;
+    let fx = node.at("encode.x").str();
+    let fy = node.at("encode.y").str();
+    let uniq = |field: Option<&str>| -> Vec<Value> {
+        let Some(f) = field else {
+            return vec![Value::Null];
+        };
+        let mut seen: Vec<Value> = Vec::new();
+        for r in 0..table.len() {
+            let v = table.get(r, f);
+            if !seen.contains(&v) {
+                seen.push(v);
+            }
+        }
+        seen
+    };
+    let (xs, ys) = (uniq(fx), uniq(fy));
+    let child = node
+        .get("children")
+        .arr()
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    let (nx, ny) = (xs.len() as f64, ys.len() as f64);
+    for (j, yv) in ys.iter().enumerate() {
+        for (i, xv) in xs.iter().enumerate() {
+            let rows: Vec<u32> = (0..table.len() as u32)
+                .filter(|&r| {
+                    fx.is_none_or(|f| table.get(r as usize, f) == *xv)
+                        && fy.is_none_or(|f| table.get(r as usize, f) == *yv)
+                })
+                .collect();
+            let sub = Arc::new(table.take(&rows));
+            let mut view = inherit(node, &child);
+            let title = [fx.map(|_| xv.to_string()), fy.map(|_| yv.to_string())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let o = view.obj_mut();
+            o.set("data", Opt::Table(sub));
+            o.set("title", Opt::from(title));
+            // 只有最左列显示 y 轴、最下行显示 x 轴。
+            let mut axis = view.get("axis").clone();
+            if i > 0 && !axis.is_false() {
+                axis.obj_mut().set("y", Opt::Bool(false));
+            }
+            if j + 1 < ys.len() && !axis.is_false() {
+                axis.obj_mut().set("x", Opt::Bool(false));
+            }
+            view.obj_mut().set("axis", axis);
+            view.obj_mut().set("facet", Opt::Bool(true));
+            if i > 0 || j > 0 {
+                view.obj_mut().set("legend", Opt::Bool(false));
+            }
+            expand(
+                &view,
+                area.sub(i as f64 / nx, j as f64 / ny, 1.0 / nx, 1.0 / ny),
+                &Opt::Null,
+                &format!("{path}.children[0]"),
+                registry,
+                out,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 重复矩阵：`encode: {x: [字段…], y: [字段…]}`，每个 (x, y) 组合一个视图。
+fn repeat_matrix(
+    node: &Opt,
+    area: Area,
+    data: &Opt,
+    path: &str,
+    registry: &Registry,
+    out: &mut Vec<StdView>,
+) -> Result<(), SpecError> {
+    let list = |k: &str| -> Vec<Opt> { node.at(&format!("encode.{k}")).arr().to_vec() };
+    let (xs, ys) = (list("x"), list("y"));
+    let xs = if xs.is_empty() { vec![Opt::Null] } else { xs };
+    let ys = if ys.is_empty() { vec![Opt::Null] } else { ys };
+    let child = node
+        .get("children")
+        .arr()
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    let (nx, ny) = (xs.len() as f64, ys.len() as f64);
+    for (j, yf) in ys.iter().enumerate() {
+        for (i, xf) in xs.iter().enumerate() {
+            let mut view = child.clone();
+            let mut encode = child.get("encode").clone();
+            if !xf.is_null() {
+                encode.obj_mut().set("x", xf.clone());
+            }
+            if !yf.is_null() {
+                encode.obj_mut().set("y", yf.clone());
+            }
+            view.obj_mut().set("encode", encode);
+            view.obj_mut()
+                .set("data", merge_data(child.get("data"), data));
+            if i > 0 || j > 0 {
+                view.obj_mut().set("legend", Opt::Bool(false));
+            }
+            expand(
+                &view,
+                area.sub(i as f64 / nx, j as f64 / ny, 1.0 / nx, 1.0 / ny),
+                data,
+                &format!("{path}.children[0]"),
+                registry,
+                out,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 数据变换（G2 `src/data`）。
+fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table>, SpecError> {
+    let ty = spec.get("type").str().unwrap_or("");
+    let expr = |key: &str| -> Result<Option<Expr>, SpecError> {
+        match spec.get(key).str() {
+            Some(s) => Expr::parse(s)
+                .map(Some)
+                .map_err(|e| err(&format!("{path}.{key}"), e.to_string())),
+            None => Ok(None),
+        }
+    };
+    let rows_where = |keep: &dyn Fn(usize) -> bool| -> Arc<Table> {
+        let rows: Vec<u32> = (0..table.len() as u32)
+            .filter(|&r| keep(r as usize))
+            .collect();
+        Arc::new(table.take(&rows))
+    };
+    Ok(match ty {
+        "filter" => {
+            let e = expr("callback")?.or(expr("expr")?);
+            match (e, spec.get("callback")) {
+                (Some(e), _) => rows_where(&|r| {
+                    e.eval(&RowScope {
+                        row: Row {
+                            table: &table,
+                            index: r,
+                        },
+                        value: None,
+                    })
+                    .truthy()
+                }),
+                (None, Opt::Func(f)) => rows_where(&|r| {
+                    f(
+                        Row {
+                            table: &table,
+                            index: r,
+                        },
+                        None,
+                    )
+                    .truthy()
+                }),
+                _ => table,
+            }
+        }
+        "slice" => {
+            let start = spec.get("start").num().unwrap_or(0.0).max(0.0) as usize;
+            let end = spec
+                .get("end")
+                .num()
+                .map_or(table.len(), |e| e as usize)
+                .min(table.len());
+            let rows: Vec<u32> = (start as u32..end as u32).collect();
+            Arc::new(table.take(&rows))
+        }
+        "sortBy" | "sort" => {
+            let fields: Vec<(String, bool)> = match spec.get("fields") {
+                Opt::Arr(a) => a
+                    .iter()
+                    .filter_map(|f| match f {
+                        Opt::Str(s) => Some((s.to_string(), true)),
+                        Opt::Arr(p) => Some((
+                            p.first()?.str()?.to_string(),
+                            p.get(1).and_then(Opt::bool).unwrap_or(true),
+                        )),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => spec
+                    .get("by")
+                    .str()
+                    .map(|s| vec![(s.to_string(), true)])
+                    .unwrap_or_default(),
+            };
+            let mut rows: Vec<u32> = (0..table.len() as u32).collect();
+            let order = expr("callback")?;
+            rows.sort_by(|&a, &b| {
+                if let Some(e) = &order {
+                    let va = e.eval(&RowScope {
+                        row: Row {
+                            table: &table,
+                            index: a as usize,
+                        },
+                        value: None,
+                    });
+                    let vb = e.eval(&RowScope {
+                        row: Row {
+                            table: &table,
+                            index: b as usize,
+                        },
+                        value: None,
+                    });
+                    return va
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        .total_cmp(&vb.as_f64().unwrap_or(0.0));
+                }
+                for (f, asc) in &fields {
+                    let (va, vb) = (table.get(a as usize, f), table.get(b as usize, f));
+                    let ord = match (va.as_f64(), vb.as_f64()) {
+                        (Some(x), Some(y)) if !matches!(va, Value::Str(_)) => x.total_cmp(&y),
+                        _ => va.to_key().cmp(&vb.to_key()),
+                    };
+                    let ord = if *asc { ord } else { ord.reverse() };
+                    if ord != std::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
+                std::cmp::Ordering::Equal
+            });
+            if spec.get("reverse").bool() == Some(true) {
+                rows.reverse();
+            }
+            Arc::new(table.take(&rows))
+        }
+        "pick" => {
+            let mut out = Table::new();
+            for f in spec.get("fields").arr().iter().filter_map(Opt::str) {
+                if let Some(c) = table.column(f) {
+                    out.set_column(f, c.clone());
+                }
+            }
+            Arc::new(out)
+        }
+        "rename" => {
+            let map = spec.get("map");
+            let mut out = Table::new();
+            for name in table.names() {
+                let new = map.get(name).str().unwrap_or(name);
+                out.set_column(new, table.column(name).cloned().expect("列存在"));
+            }
+            Arc::new(out)
+        }
+        "fold" => {
+            let fields: Vec<String> = spec
+                .get("fields")
+                .arr()
+                .iter()
+                .filter_map(|f| f.str().map(str::to_string))
+                .collect();
+            let key = spec.get("key").str().unwrap_or("key").to_string();
+            let value = spec.get("value").str().unwrap_or("value").to_string();
+            let keep: Vec<Arc<str>> = table
+                .names()
+                .iter()
+                .filter(|n| !fields.iter().any(|f| f == &***n))
+                .cloned()
+                .collect();
+            let mut rows: Vec<Vec<(Arc<str>, Value)>> = Vec::new();
+            for r in 0..table.len() {
+                for f in &fields {
+                    let mut row: Vec<(Arc<str>, Value)> =
+                        keep.iter().map(|k| (k.clone(), table.get(r, k))).collect();
+                    row.push((Arc::from(key.as_str()), Value::from(f.as_str())));
+                    row.push((Arc::from(value.as_str()), table.get(r, f)));
+                    rows.push(row);
+                }
+            }
+            Arc::new(Table::from_rows(rows))
+        }
+        "map" => {
+            // `{type:'map', callback: {字段: 表达式}}`：新增或覆盖字段。
+            let mut out = (*table).clone();
+            if let Some(o) = spec
+                .get("callback")
+                .as_obj()
+                .or_else(|| spec.get("fields").as_obj())
+            {
+                for (field, e) in o.iter() {
+                    let Some(src) = e.str() else { continue };
+                    let e = Expr::parse(src)
+                        .map_err(|x| err(&format!("{path}.callback.{field}"), x.to_string()))?;
+                    let values: Vec<Value> = (0..table.len())
+                        .map(|r| {
+                            e.eval(&RowScope {
+                                row: Row {
+                                    table: &table,
+                                    index: r,
+                                },
+                                value: None,
+                            })
+                        })
+                        .collect();
+                    out.set_column(field, Column::from_values(values));
+                }
+            }
+            Arc::new(out)
+        }
+        "ema" => {
+            let field = spec.get("field").str().unwrap_or("y").to_string();
+            let alpha = spec.get("alpha").num().unwrap_or(0.6);
+            let values: Vec<f64> = (0..table.len())
+                .map(|r| table.get(r, &field).as_f64().unwrap_or(f64::NAN))
+                .collect();
+            let mut out = (*table).clone();
+            let name = spec.get("as").str().unwrap_or(&field).to_string();
+            out.set_column(name, Column::Num(crate::stat::ewma(&values, 1.0 - alpha)));
+            Arc::new(out)
+        }
+        "kde" => {
+            let field = spec.get("field").str().unwrap_or("y").to_string();
+            let group_by: Vec<String> = spec
+                .get("groupBy")
+                .arr()
+                .iter()
+                .filter_map(|g| g.str().map(str::to_string))
+                .collect();
+            let size = spec.get("size").num().unwrap_or(30.0) as usize;
+            let as_names: Vec<String> = spec
+                .get("as")
+                .arr()
+                .iter()
+                .filter_map(|g| g.str().map(str::to_string))
+                .collect();
+            let (yname, sname) = (
+                as_names.first().cloned().unwrap_or("y".into()),
+                as_names.get(1).cloned().unwrap_or("size".into()),
+            );
+            let mut groups: Vec<(Vec<Value>, Vec<f64>)> = Vec::new();
+            for r in 0..table.len() {
+                let key: Vec<Value> = group_by.iter().map(|g| table.get(r, g)).collect();
+                let v = table.get(r, &field).as_f64().unwrap_or(f64::NAN);
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, vs)) => vs.push(v),
+                    None => groups.push((key, vec![v])),
+                }
+            }
+            let mut rows = Vec::new();
+            for (key, values) in groups {
+                let (lo, hi) = values
+                    .iter()
+                    .filter(|v| !v.is_nan())
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                        (a.min(v), b.max(v))
+                    });
+                let points: Vec<f64> = (0..size)
+                    .map(|i| lo + (hi - lo) * i as f64 / (size.max(2) - 1) as f64)
+                    .collect();
+                let density = crate::stat::kde(&values, &points, None);
+                for (p, d) in points.iter().zip(density) {
+                    let mut row: Vec<(String, Value)> =
+                        group_by.iter().cloned().zip(key.iter().cloned()).collect();
+                    row.push((yname.clone(), Value::Num(*p)));
+                    row.push((sname.clone(), Value::Num(d)));
+                    rows.push(row);
+                }
+            }
+            Arc::new(Table::from_rows(rows))
+        }
+        "log" | "custom" | "inline" | "" => table,
+        other => {
+            return Err(err(
+                &format!("{path}.type"),
+                format!("未知的数据变换 {other}"),
+            ));
+        }
+    })
+}
+
+/// 把 encode 的一个值解析成通道列。
+fn resolve_encode(
+    name: &str,
+    value: &Opt,
+    data: &Arc<Table>,
+    path: &str,
+) -> Result<Option<Channel>, SpecError> {
+    let len = data.len();
+    let constant = |v: Value, visual: bool| Channel {
+        name: Arc::from(name),
+        column: Arc::new(Column::from_values(vec![v; len])),
+        field: None,
+        constant: !visual,
+        visual,
+    };
+    let from_expr = |e: &Expr| -> Channel {
+        let values: Vec<Value> = (0..len)
+            .map(|r| {
+                e.eval(&RowScope {
+                    row: Row {
+                        table: data,
+                        index: r,
+                    },
+                    value: None,
+                })
+            })
+            .collect();
+        Channel {
+            name: Arc::from(name),
+            column: Arc::new(Column::from_values(values)),
+            field: None,
+            constant: false,
+            visual: false,
+        }
+    };
+    let is_color = name.starts_with("color") || name == "fill" || name == "stroke";
+    Ok(Some(match value {
+        Opt::Null => return Ok(None),
+        Opt::Str(field) => match data.column(field) {
+            Some(c) => Channel {
+                name: Arc::from(name),
+                column: Arc::new(c.clone()),
+                field: Some(field.clone()),
+                constant: false,
+                visual: false,
+            },
+            None => {
+                let visual = is_color && crate::color::Rgb::parse(field).is_some();
+                constant(Value::Str(field.clone()), visual)
+            }
+        },
+        Opt::Num(n) => constant(Value::Num(*n), false),
+        Opt::Bool(b) => constant(Value::Bool(*b), false),
+        Opt::Func(f) => {
+            let values: Vec<Value> = (0..len)
+                .map(|r| {
+                    f(
+                        Row {
+                            table: data,
+                            index: r,
+                        },
+                        None,
+                    )
+                })
+                .collect();
+            Channel {
+                name: Arc::from(name),
+                column: Arc::new(Column::from_values(values)),
+                field: None,
+                constant: false,
+                visual: false,
+            }
+        }
+        Opt::Arr(items) => {
+            let values: Vec<Value> = items.iter().map(Opt::to_value).collect();
+            if values.len() != len {
+                return Err(err(
+                    path,
+                    format!("列编码长度 {} 与数据行数 {len} 不一致", values.len()),
+                ));
+            }
+            Channel {
+                name: Arc::from(name),
+                column: Arc::new(Column::from_values(values)),
+                field: None,
+                constant: false,
+                visual: false,
+            }
+        }
+        Opt::Obj(_) => {
+            if let Some(src) = value.get("expr").str() {
+                let e =
+                    Expr::parse(src).map_err(|x| err(&format!("{path}.expr"), x.to_string()))?;
+                from_expr(&e)
+            } else {
+                match value.get("type").str() {
+                    Some("field") => return resolve_encode(name, value.get("value"), data, path),
+                    Some("constant") => constant(value.get("value").to_value(), false),
+                    Some("column") => {
+                        return resolve_encode(
+                            name,
+                            &Opt::Arr(value.get("value").arr().to_vec()),
+                            data,
+                            path,
+                        );
+                    }
+                    Some("transform") => match value.get("value") {
+                        Opt::Str(s) => from_expr(
+                            &Expr::parse(s)
+                                .map_err(|x| err(&format!("{path}.value"), x.to_string()))?,
+                        ),
+                        other => return resolve_encode(name, other, data, path),
+                    },
+                    _ => {
+                        return Err(err(
+                            path,
+                            "无法识别的编码；可用字段名、常量、{expr}、{type, value}",
+                        ));
+                    }
+                }
+            }
+        }
+        Opt::Table(_) => return Err(err(path, "编码不能是表")),
+    }))
+}
+
+/// G2 flatEncode：数组编码 `y: [a, b, c]`（都是字段名）展开成 y、y1、y2。
+fn flat_encode(encode: &Opt, data: &Table) -> Vec<(String, Opt)> {
+    let mut out = Vec::new();
+    let Some(o) = encode.as_obj() else { return out };
+    for (k, v) in o.iter() {
+        match v {
+            Opt::Arr(items)
+                if !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|i| i.str().is_some_and(|f| data.column(f).is_some())) =>
+            {
+                for (i, item) in items.iter().enumerate() {
+                    let name = if i == 0 {
+                        k.to_string()
+                    } else {
+                        format!("{k}{i}")
+                    };
+                    out.push((name, item.clone()));
+                }
+            }
+            _ => out.push((k.to_string(), v.clone())),
+        }
+    }
+    out
+}
+
+/// 通道分组 key：`x1` → `x`，`y2` → `y`；独立通道用自身名字。
+fn scale_key(name: &str, opts: &Opt) -> String {
+    if let Some(k) = opts.at(&format!("scale.{name}")).get("key").str() {
+        return k.to_string();
+    }
+    if opts.at(&format!("scale.{name}")).get("independent").bool() == Some(true) {
+        return name.to_string();
+    }
+    let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        prefix.to_string()
+    }
+}
+
+fn build_mark(
+    mut mark_opts: Opt,
+    path: &str,
+    registry: &Registry,
+    view_key: &str,
+    mark_index: usize,
+) -> Result<MarkPrep, SpecError> {
+    let kind = mark_opts.get("type").str().unwrap_or("").to_string();
+    let mark = registry
+        .get(&kind)
+        .ok_or_else(|| err(&format!("{path}.type"), format!("未知的 mark {kind:?}")))?;
+    let props = mark.props();
+    // 数据与数据变换。
+    let data_opt = mark_opts.get("data").clone();
+    let mut table = table_of(&data_opt).unwrap_or_else(|| Arc::new(Table::new()));
+    for (i, t) in data_opt.get("transform").arr().iter().enumerate() {
+        table = data_transform(table, t, &format!("{path}.data.transform[{i}]"))?;
+    }
+    // 编码。
+    let mut channels = Vec::new();
+    for (name, value) in flat_encode(mark_opts.get("encode"), &table) {
+        if let Some(c) = resolve_encode(&name, &value, &table, &format!("{path}.encode.{name}"))? {
+            channels.push(c);
+        }
+    }
+    mark_opts.obj_mut().remove("data");
+    let mut state = MarkState {
+        index: (0..table.len() as u32).collect(),
+        data: table,
+        channels,
+        opts: mark_opts,
+    };
+    // 推断变换 → 用户变换 → 推断变换。
+    for t in &props.pre {
+        transform::apply(&Opt::from(*t), &mut state).map_err(|e| err(path, e))?;
+    }
+    let user: Vec<Opt> = state.opts.get("transform").arr().to_vec();
+    for (i, t) in user.iter().enumerate() {
+        transform::apply(t, &mut state).map_err(|e| err(&format!("{path}.transform[{i}]"), e))?;
+    }
+    for t in &props.post {
+        transform::apply(&Opt::from(*t), &mut state).map_err(|e| err(path, e))?;
+    }
+    for c in &props.channels {
+        if c.required && state.channel(c.name).is_none() {
+            let fields: Vec<&str> = state.data.names().iter().map(|n| &**n).collect();
+            return Err(err(
+                &format!("{path}.encode.{}", c.name),
+                format!(
+                    "{kind} 需要 {} 通道；数据字段：{}",
+                    c.name,
+                    fields.join(", ")
+                ),
+            ));
+        }
+    }
+    let key: Arc<str> = state
+        .opts
+        .get("key")
+        .arc_str()
+        .unwrap_or_else(|| Arc::from(format!("{view_key}/{mark_index}:{kind}")));
+    Ok(MarkPrep {
+        kind: Arc::from(kind),
+        mark,
+        key,
+        state,
+        scale_of: Vec::new(),
+    })
+}
+
+/// 把一个标准视图准备好：mark 变换 + 比例尺推断。
+fn prepare_view(
+    view: StdView,
+    index: usize,
+    registry: &Registry,
+    root_theme: &Theme,
+) -> Result<ViewPrep, SpecError> {
+    let key: Arc<str> = view
+        .opts
+        .get("key")
+        .arc_str()
+        .unwrap_or_else(|| Arc::from(format!("view{index}")));
+    // 复合 mark 展开（前序遍历，G2 `transformMarks`）。
+    let mut queue: Vec<(Opt, String)> = view.marks;
+    let mut flat: Vec<(Opt, String)> = Vec::new();
+    let mut guard = 0;
+    while let Some((m, p)) = (!queue.is_empty()).then(|| queue.remove(0)) {
+        guard += 1;
+        if guard > 10_000 {
+            return Err(err(&p, "复合 mark 展开过深"));
+        }
+        let ty = m.get("type").str().unwrap_or("");
+        let impl_ = registry
+            .get(ty)
+            .ok_or_else(|| err(&format!("{p}.type"), format!("未知的 mark {ty:?}")))?;
+        let children = impl_.expand(&m);
+        if children.is_empty() {
+            flat.push((m, p));
+        } else {
+            for (i, c) in children.into_iter().enumerate().rev() {
+                // 子 mark 继承复合 mark 的 data（如果自己没有）。
+                let mut c = c;
+                if c.get("data").is_null() {
+                    c.obj_mut().set("data", m.get("data").clone());
+                }
+                queue.insert(0, (c, format!("{p}/{i}")));
+            }
+        }
+    }
+    let mut marks = Vec::new();
+    for (i, (m, p)) in flat.into_iter().enumerate() {
+        marks.push(build_mark(m, &p, registry, &key, i)?);
+    }
+    // 视图选项：mark 上的 coordinate / interaction / axis / legend 合并到视图（G2 bubbleOptions）。
+    let mut opts = view.opts;
+    for m in &marks {
+        for k in [
+            "coordinate",
+            "interaction",
+            "axis",
+            "legend",
+            "labelTransform",
+            "title",
+            "tooltip",
+            "theme",
+        ] {
+            let mv = m.state.opts.get(k);
+            if mv.is_null() {
+                continue;
+            }
+            let merged = if mv.is_false() {
+                Opt::Bool(false)
+            } else if opts.get(k).is_false() {
+                Opt::Bool(false)
+            } else {
+                opts.get(k).merged(mv)
+            };
+            opts.obj_mut().set(k, merged);
+        }
+    }
+    let theme = if opts.get("theme").is_null() {
+        root_theme.clone()
+    } else {
+        Theme::from_opt(opts.get("theme"))
+    };
+    // 比例尺分组。
+    struct Group {
+        name: Arc<str>,
+        opts: Opt,
+        descriptor: Option<Kind>,
+        builder: DomainBuilder,
+        fields: Vec<Arc<str>>,
+        constant: bool,
+        visual: bool,
+        members: Vec<(usize, Arc<str>)>,
+    }
+    let mut groups: Vec<(String, Group)> = Vec::new();
+    for (mi, m) in marks.iter().enumerate() {
+        let props = m.mark.props();
+        for c in &m.state.channels {
+            let key = if c.constant || c.visual {
+                format!("{}#{mi}", c.name)
+            } else {
+                scale_key(&c.name, &m.state.opts)
+            };
+            let prefix = key.trim_end_matches(|ch: char| ch.is_ascii_digit());
+            let descriptor = props
+                .channels
+                .iter()
+                .find(|d| d.name == prefix || d.name == &*c.name)
+                .and_then(|d| d.scale);
+            let scale_opts = view_scale_opts(&opts, &m.state.opts, &c.name);
+            let pos = match groups.iter().position(|(k, _)| *k == key) {
+                Some(p) => p,
+                None => {
+                    let quantile = scale_opts.get("type").str() == Some("quantile");
+                    groups.push((
+                        key.clone(),
+                        Group {
+                            name: c.name.clone(),
+                            opts: Opt::obj(),
+                            descriptor: None,
+                            builder: DomainBuilder::new(quantile),
+                            fields: Vec::new(),
+                            constant: c.constant,
+                            visual: c.visual,
+                            members: Vec::new(),
+                        },
+                    ));
+                    groups.len() - 1
+                }
+            };
+            let g = &mut groups[pos].1;
+            g.opts.merge(&scale_opts);
+            if g.descriptor.is_none() {
+                g.descriptor = descriptor;
+            }
+            if let Some(f) = &c.field
+                && !g.fields.contains(f)
+            {
+                g.fields.push(f.clone());
+            }
+            g.builder.add(&c.column, &m.state.index);
+            g.members.push((mi, c.name.clone()));
+        }
+    }
+    let mut scales = Vec::new();
+    for (key, g) in groups {
+        let kind = if g.visual {
+            Kind::Identity
+        } else if g.constant {
+            Kind::Constant
+        } else {
+            infer_kind(&g.name, &g.builder, &g.opts, g.descriptor)
+        };
+        let temporal = g.builder.is_temporal();
+        let domain = g.builder.finish(kind);
+        let idx = scales.len();
+        for (mi, ch) in &g.members {
+            marks[*mi].scale_of.push((ch.clone(), idx));
+        }
+        scales.push(crate::scale::ScaleDesc {
+            name: g.name,
+            key: Arc::from(key),
+            kind,
+            domain,
+            opts: g.opts,
+            fields: g.fields,
+            temporal,
+            pinned: Vec::new(),
+        });
+    }
+    Ok(ViewPrep {
+        key,
+        area: view.area,
+        opts,
+        marks,
+        scales,
+        theme,
+    })
+}
+
+/// 合并视图与 mark 上某通道的比例尺选项。
+fn view_scale_opts(view: &Opt, mark: &Opt, channel: &str) -> Opt {
+    let prefix = channel.trim_end_matches(|c: char| c.is_ascii_digit());
+    let mut o = view
+        .at("scale")
+        .get(prefix)
+        .merged(mark.at("scale").get(prefix));
+    if prefix != channel {
+        o.merge(mark.at("scale").get(channel));
+    }
+    o
+}
+
+/// prepare 入口。
+pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
+    let theme = Theme::from_opt(root.get("theme"));
+    let mut views = Vec::new();
+    expand(root, Area::FULL, &Opt::Null, "$", registry, &mut views)?;
+    let mut prepared = Vec::with_capacity(views.len());
+    for (i, v) in views.into_iter().enumerate() {
+        prepared.push(prepare_view(v, i, registry, &theme)?);
+    }
+    sync_facet_scales(&mut prepared);
+    Ok(Prepared {
+        views: prepared,
+        theme,
+        root: root.clone(),
+    })
+}
+
+/// 分面视图之间同步位置与颜色比例尺的定义域（G2 `syncFacetsScales`）。
+fn sync_facet_scales(views: &mut [ViewPrep]) {
+    let facets: Vec<usize> = (0..views.len())
+        .filter(|&i| views[i].opts.get("facet").bool() == Some(true))
+        .collect();
+    if facets.len() < 2 {
+        return;
+    }
+    let mut merged: HashMap<Arc<str>, crate::scale::Domain> = HashMap::new();
+    for &i in &facets {
+        for s in &views[i].scales {
+            let entry = merged
+                .entry(s.key.clone())
+                .or_insert(crate::scale::Domain::Empty);
+            *entry = match (
+                std::mem::replace(entry, crate::scale::Domain::Empty),
+                &s.domain,
+            ) {
+                (crate::scale::Domain::Empty, d) => d.clone(),
+                (crate::scale::Domain::Num(a, b), crate::scale::Domain::Num(c, d)) => {
+                    crate::scale::Domain::Num(a.min(*c), b.max(*d))
+                }
+                (crate::scale::Domain::Cat(mut a), crate::scale::Domain::Cat(b)) => {
+                    for v in b {
+                        if !a.contains(v) {
+                            a.push(v.clone());
+                        }
+                    }
+                    crate::scale::Domain::Cat(a)
+                }
+                (a, _) => a,
+            };
+        }
+    }
+    for &i in &facets {
+        for s in &mut views[i].scales {
+            if let Some(d) = merged.get(&s.key) {
+                s.domain = d.clone();
+            }
+        }
+    }
+}

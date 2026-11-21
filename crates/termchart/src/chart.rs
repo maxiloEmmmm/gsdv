@@ -1,0 +1,435 @@
+//! 面向使用者的入口：持有 spec 与数据，按需 prepare / layout / render，并缓存各阶段结果。
+
+use crate::data::{Table, Value};
+use crate::interaction::{self, Input};
+use crate::layout::{LayoutOptions, Plan, layout};
+use crate::mark::Registry;
+use crate::model::{Element, Prepared};
+use crate::opts::Opt;
+use crate::prepare::{SpecError, prepare};
+use crate::raster::Raster;
+use crate::render::{Frame, TooltipContent, render, tooltip};
+use crate::state::{Action, ChartState};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// 图表。
+///
+/// ```
+/// use termchart::{Chart, ChartState};
+/// let mut chart = Chart::from_json(r#"{
+///   "type": "interval",
+///   "data": [{"genre": "Sports", "sold": 275}, {"genre": "Strategy", "sold": 115}],
+///   "encode": {"x": "genre", "y": "sold"}
+/// }"#).unwrap();
+/// let raster = chart.render(40, 12, &ChartState::default(), std::time::Instant::now());
+/// assert!(raster.to_plain().contains("Sports"));
+/// ```
+pub struct Chart {
+    spec: Opt,
+    registry: Arc<Registry>,
+    prepared: Option<Arc<Prepared>>,
+    error: Option<SpecError>,
+    plan: Option<Plan>,
+    plan_key: Option<(u16, u16, u64, u64)>,
+    previous: Option<Plan>,
+    version: u64,
+    raster: Raster,
+    options: LayoutOptions,
+    window: Option<usize>,
+    animation: Option<(Instant, Duration)>,
+    animate_updates: bool,
+    pending_animation: bool,
+    stable_colors: bool,
+    color_memory: std::collections::HashMap<(Arc<str>, Arc<str>), Vec<Value>>,
+    x_window: Option<(String, f64)>,
+}
+
+impl Chart {
+    /// 由 spec 创建。
+    pub fn new(spec: Opt) -> Chart {
+        Chart {
+            spec,
+            registry: Arc::new(Registry::default()),
+            prepared: None,
+            error: None,
+            plan: None,
+            plan_key: None,
+            previous: None,
+            version: 0,
+            raster: Raster::default(),
+            options: LayoutOptions::default(),
+            window: None,
+            animation: None,
+            animate_updates: false,
+            pending_animation: false,
+            stable_colors: true,
+            color_memory: std::collections::HashMap::new(),
+            x_window: None,
+        }
+    }
+
+    /// 由 JSON 创建（G2 兼容写法）。JSON 不合法时返回错误。
+    #[cfg(feature = "json")]
+    pub fn from_json(text: &str) -> Result<Chart, SpecError> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| SpecError {
+            path: "$".into(),
+            message: format!("JSON 解析失败：{e}"),
+        })?;
+        let mut chart = Chart::new(Opt::from_json(&value));
+        chart.prepare()?;
+        Ok(chart)
+    }
+
+    /// 使用自定义注册表（自定义 mark）。
+    pub fn with_registry(mut self, registry: Registry) -> Chart {
+        self.registry = Arc::new(registry);
+        self.invalidate();
+        self
+    }
+
+    /// 格子宽高比（默认 0.5）。
+    pub fn set_aspect(&mut self, aspect: f64) {
+        self.options.aspect = aspect;
+        self.plan_key = None;
+    }
+
+    /// 数据更新时是否播放 update 动画（morph）。
+    pub fn set_animate_updates(&mut self, on: bool) {
+        self.animate_updates = on;
+    }
+
+    /// 分类颜色跨数据更新保持稳定（默认开启）：同一类别始终同色，即使排名或出现顺序变化。
+    pub fn set_stable_colors(&mut self, on: bool) {
+        self.stable_colors = on;
+        self.color_memory.clear();
+        self.invalidate();
+    }
+
+    /// 按字段的时间窗口：只保留 `field` 值在 `[最大值 - span, 最大值]` 内的行（例如最近 60 秒）。
+    pub fn set_x_window(&mut self, field: &str, span: Option<f64>) {
+        self.x_window = span.map(|s| (field.to_string(), s));
+        self.trim_window();
+        self.invalidate();
+    }
+
+    /// 只保留最近 `rows` 行（流式数据的滑动窗口）。
+    pub fn set_window(&mut self, rows: Option<usize>) {
+        self.window = rows;
+        self.trim_window();
+    }
+
+    /// spec。
+    pub fn spec(&self) -> &Opt {
+        &self.spec
+    }
+
+    /// 替换 spec。
+    pub fn set_spec(&mut self, spec: Opt) {
+        self.spec = spec;
+        self.invalidate();
+    }
+
+    /// 注册表。
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    fn invalidate(&mut self) {
+        self.prepared = None;
+        self.error = None;
+        self.plan_key = None;
+        self.version += 1;
+        if self.animate_updates {
+            self.pending_animation = true;
+        }
+    }
+
+    /// 根数据表（不存在时创建空表）。
+    fn root_table(&mut self) -> &mut Table {
+        if !matches!(self.spec.get("data"), Opt::Table(_)) {
+            let table = crate::opts::table_of(self.spec.get("data"))
+                .map(|t| (*t).clone())
+                .unwrap_or_default();
+            self.spec.obj_mut().set("data", Opt::Table(Arc::new(table)));
+        }
+        match self
+            .spec
+            .obj_mut()
+            .0
+            .iter_mut()
+            .find(|(k, _)| &**k == "data")
+        {
+            Some((_, Opt::Table(t))) => Arc::make_mut(t),
+            _ => unreachable!("刚刚设置过表"),
+        }
+    }
+
+    /// 替换根数据（整体更新，例如 Top N 每秒刷新）。
+    pub fn set_data(&mut self, table: Table) {
+        self.spec.obj_mut().set("data", Opt::Table(Arc::new(table)));
+        self.trim_window();
+        self.invalidate();
+    }
+
+    /// 追加一行（流式数据）。
+    pub fn push_row<R, K>(&mut self, row: R)
+    where
+        R: IntoIterator<Item = (K, Value)>,
+        K: AsRef<str>,
+    {
+        self.root_table().push_row(row);
+        self.trim_window();
+        self.invalidate();
+    }
+
+    /// 追加多行。
+    pub fn push_rows<I, R, K>(&mut self, rows: I)
+    where
+        I: IntoIterator<Item = R>,
+        R: IntoIterator<Item = (K, Value)>,
+        K: AsRef<str>,
+    {
+        let table = self.root_table();
+        for row in rows {
+            table.push_row(row);
+        }
+        self.trim_window();
+        self.invalidate();
+    }
+
+    fn trim_window(&mut self) {
+        if let Some(limit) = self.window
+            && let Opt::Table(t) = self.spec.get("data")
+            && t.len() > limit
+        {
+            let excess = t.len() - limit;
+            self.root_table().drain_front(excess);
+        }
+        if let Some((field, span)) = self.x_window.clone()
+            && let Opt::Table(t) = self.spec.get("data")
+            && let Some(col) = t.column(&field)
+        {
+            // 数据按到达顺序追加：从头数出落在窗口外的行。
+            let max = (0..t.len())
+                .map(|r| col.num(r))
+                .filter(|v| !v.is_nan())
+                .fold(f64::NEG_INFINITY, f64::max);
+            let cut = (0..t.len())
+                .take_while(|&r| col.num(r) < max - span)
+                .count();
+            if cut > 0 {
+                self.root_table().drain_front(cut);
+            }
+        }
+    }
+
+    /// 稳定颜色：把记住的类别顺序写进颜色比例尺，并记住新出现的类别。
+    fn pin_colors(&mut self, prepared: &mut Prepared) {
+        if !self.stable_colors {
+            return;
+        }
+        for view in &mut prepared.views {
+            for desc in &mut view.scales {
+                if !(desc.name.starts_with("color") && desc.kind == crate::scale::Kind::Ordinal)
+                    || !desc.opts.get("domain").is_null()
+                {
+                    continue;
+                }
+                let memory = self
+                    .color_memory
+                    .entry((view.key.clone(), desc.key.clone()))
+                    .or_default();
+                if let crate::scale::Domain::Cat(cats) = &desc.domain {
+                    for c in cats {
+                        if !memory.contains(c) {
+                            memory.push(c.clone());
+                        }
+                    }
+                }
+                desc.pinned = memory.clone();
+            }
+        }
+    }
+
+    /// 执行 prepare（如已缓存则直接返回）。
+    pub fn prepare(&mut self) -> Result<&Arc<Prepared>, SpecError> {
+        if self.prepared.is_none() {
+            match prepare(&self.spec, &self.registry) {
+                Ok(mut p) => {
+                    self.pin_colors(&mut p);
+                    self.prepared = Some(Arc::new(p));
+                    self.error = None;
+                }
+                Err(e) => {
+                    self.error = Some(e.clone());
+                    return Err(e);
+                }
+            }
+        }
+        Ok(self.prepared.as_ref().expect("刚刚设置"))
+    }
+
+    /// 交给后台线程算好的 prepare 结果（见 [`Chart::prepare_spec`]）。
+    pub fn set_prepared(&mut self, prepared: Arc<Prepared>) {
+        let mut prepared = prepared;
+        if self.stable_colors {
+            let mut p = (*prepared).clone();
+            self.pin_colors(&mut p);
+            prepared = Arc::new(p);
+        }
+        self.prepared = Some(prepared);
+        self.error = None;
+        self.plan_key = None;
+        self.version += 1;
+        if self.animate_updates {
+            self.pending_animation = true;
+        }
+    }
+
+    /// 在任意线程执行 prepare（不需要 `Chart`）。
+    pub fn prepare_spec(spec: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
+        prepare(spec, registry)
+    }
+
+    /// 最近一次 prepare 的错误。
+    pub fn error(&self) -> Option<&SpecError> {
+        self.error.as_ref()
+    }
+
+    /// 布局（按尺寸与影响布局的状态缓存）。
+    pub fn layout(&mut self, width: u16, height: u16, state: &ChartState) -> Option<&Plan> {
+        let key = (width, height, state.layout_key(), self.version);
+        if self.plan_key != Some(key) {
+            let prepared = self.prepare().ok()?.clone();
+            let plan = layout(&prepared, width, height, state, self.options);
+            let old = self.plan.replace(plan);
+            // 数据变化（版本号变了）才做 morph；尺寸或状态变化不动画。
+            if self.pending_animation && self.plan_key.is_some_and(|k| k.3 != self.version) {
+                self.previous = old;
+                self.animation = Some((Instant::now(), self.duration()));
+            }
+            self.pending_animation = false;
+            self.plan_key = Some(key);
+        }
+        self.plan.as_ref()
+    }
+
+    fn duration(&self) -> Duration {
+        let ms = self
+            .spec
+            .at("animate.update.duration")
+            .num()
+            .or_else(|| self.spec.at("animate.duration").num())
+            .unwrap_or(400.0);
+        Duration::from_millis(ms.max(0.0) as u64)
+    }
+
+    /// 播放 enter 动画（首次出现时调用）。
+    pub fn animate_enter(&mut self, now: Instant) {
+        let ms = self
+            .spec
+            .at("animate.enter.duration")
+            .num()
+            .unwrap_or(600.0);
+        self.previous = None;
+        self.animation = Some((now, Duration::from_millis(ms.max(0.0) as u64)));
+    }
+
+    fn progress(&self, now: Instant) -> f64 {
+        match self.animation {
+            Some((start, d)) if !d.is_zero() => {
+                (now.saturating_duration_since(start).as_secs_f64() / d.as_secs_f64()).min(1.0)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// 渲染到内部画布并返回它。spec 有错时画出错误信息。
+    pub fn render(&mut self, width: u16, height: u16, state: &ChartState, now: Instant) -> &Raster {
+        if self.layout(width, height, state).is_none() {
+            self.raster.reset(width, height, None);
+            if let Some(e) = &self.error {
+                let msg = format!("图表配置错误 {e}");
+                for (i, line) in wrap(&msg, width).iter().enumerate() {
+                    self.raster.text(
+                        0,
+                        i as i32,
+                        line,
+                        crate::raster::Style::fg(crate::color::Rgb(220, 80, 80)),
+                        i32::from(width),
+                    );
+                }
+            }
+            return &self.raster;
+        }
+        let progress = self.progress(now);
+        if progress >= 1.0 {
+            self.animation = None;
+            self.previous = None;
+        }
+        let plan = self.plan.as_ref().expect("已布局");
+        render(
+            plan,
+            state,
+            Frame {
+                previous: self.previous.as_ref(),
+                progress,
+            },
+            &mut self.raster,
+        );
+        &self.raster
+    }
+
+    /// 动画进行中时返回下一帧时间（交给 uiloop 的 `wake_at`）。
+    pub fn next_frame(&self, now: Instant) -> Option<Instant> {
+        let (start, d) = self.animation?;
+        (now < start + d).then(|| now + Duration::from_millis(16))
+    }
+
+    /// 最近一次渲染的画布。
+    pub fn raster(&self) -> &Raster {
+        &self.raster
+    }
+
+    /// 最近一次布局。
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
+
+    /// 某格命中的图元。
+    pub fn pick(&self, x: u16, y: u16) -> Option<&Element> {
+        let id = self.raster.hit(x, y)?;
+        self.plan.as_ref()?.elements.get(id as usize)
+    }
+
+    /// 当前 tooltip 内容（宿主可以自己画）。
+    pub fn tooltip(&self, state: &ChartState) -> Option<TooltipContent> {
+        tooltip(self.plan.as_ref()?, state, &self.raster)
+    }
+
+    /// 处理输入，返回交给宿主 `state.apply` 的动作。
+    pub fn handle(&self, state: &ChartState, input: Input) -> Vec<Action> {
+        match &self.plan {
+            Some(plan) => interaction::handle(plan, &self.raster, state, input),
+            None => Vec::new(),
+        }
+    }
+}
+
+fn wrap(text: &str, width: u16) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    let mut w = 0;
+    for ch in text.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+        if w + cw > width.max(1) {
+            out.push(std::mem::take(&mut line));
+            w = 0;
+        }
+        line.push(ch);
+        w += cw;
+    }
+    out.push(line);
+    out
+}

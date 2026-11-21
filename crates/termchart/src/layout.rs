@@ -1,0 +1,1435 @@
+//! layout 阶段：已知尺寸后测量组件、确定绘图区与刻度、实例化比例尺、计算几何与图元、放置标签。
+//! 对应 G2 `initializeState`（`computeLayout`、`createCoordinate`、`placeComponents`、mark 计算）。
+//! 全部以整数格计算：文字宽度就是 `unicode-width`。
+
+use crate::canvas::Resolution;
+use crate::color::Rgb;
+use crate::coord::{CoordKind, Coordinate};
+use crate::data::{Row, Value};
+use crate::expr::{Expr, RowScope};
+use crate::mark::{GeomCtx, TooltipMode};
+use crate::model::*;
+use crate::opts::Opt;
+use crate::scale::{Kind, Scale, is_position, parse_formatter};
+use crate::state::ChartState;
+use crate::theme::Theme;
+use std::collections::HashMap;
+use std::sync::Arc;
+use unicode_width::UnicodeWidthStr;
+
+/// 布局结果。
+#[derive(Clone)]
+pub struct Plan {
+    /// 宽（格）。
+    pub width: u16,
+    /// 高（行）。
+    pub height: u16,
+    /// 视图。
+    pub views: Vec<ViewPlan>,
+    /// 全部图元（id = 下标）。
+    pub elements: Vec<Element>,
+    /// 视图主题。
+    pub themes: Vec<Theme>,
+    /// 每个视图的 mark：实现、选项、类型名（render 与动画用）。
+    pub marks: Vec<Vec<(Arc<dyn crate::mark::Mark>, Opt, Arc<str>)>>,
+    /// 系列图元每一行的 tooltip 标题与值：（图元 id，行）→（标题，值）。
+    pub series_values: HashMap<(u32, u32), (String, String)>,
+}
+
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Plan")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("views", &self.views.len())
+            .field("elements", &self.elements.len())
+            .finish()
+    }
+}
+
+impl Plan {
+    /// 按 key 找图元。
+    pub fn element(&self, key: &str) -> Option<&Element> {
+        self.elements.iter().find(|e| &*e.key == key)
+    }
+}
+
+/// 布局参数。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutOptions {
+    /// 格子宽高比（宽 / 高）。
+    pub aspect: f64,
+}
+
+impl Default for LayoutOptions {
+    fn default() -> Self {
+        LayoutOptions { aspect: 0.5 }
+    }
+}
+
+fn width(s: &str) -> i32 {
+    UnicodeWidthStr::width(s) as i32
+}
+
+/// 截断到 `max` 格，超出时以 `…` 结尾。
+pub fn truncate(s: &str, max: i32) -> String {
+    if width(s) <= max {
+        return s.to_string();
+    }
+    if max <= 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for ch in s.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
+        if w + cw > max - 1 {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+fn title_of(o: &Opt) -> Option<(String, Option<String>)> {
+    match o {
+        Opt::Str(s) => Some((s.to_string(), None)),
+        Opt::Obj(_) => {
+            let t = o.get("title").str().or_else(|| o.get("text").str())?;
+            Some((t.to_string(), o.get("subtitle").str().map(str::to_string)))
+        }
+        _ => None,
+    }
+}
+
+/// 某通道是否用了离散颜色（图例、tooltip 名字）。
+fn channel_scale<'a>(
+    view: &'a ViewPrep,
+    scales: &'a [Scale],
+    mark: &MarkPrep,
+    name: &str,
+) -> Option<&'a Scale> {
+    let _ = view;
+    mark.scale_of
+        .iter()
+        .find(|(n, _)| &**n == name)
+        .map(|(_, i)| &scales[*i])
+}
+
+/// 坐标轴选项：`axis: false`、`axis.x: false`、比例尺 `guide: false` 都会关闭。
+fn axis_opts(view: &ViewPrep, desc_key: &str) -> Option<Opt> {
+    let axis = view.opts.get("axis");
+    if axis.is_false() {
+        return None;
+    }
+    let o = axis.get(desc_key);
+    if o.is_false() {
+        return None;
+    }
+    let guide_off = view
+        .scales
+        .iter()
+        .find(|s| &*s.key == desc_key)
+        .is_some_and(|s| s.opts.get("guide").is_false() || s.opts.get("axis").is_false());
+    if guide_off {
+        return None;
+    }
+    Some(o.clone())
+}
+
+fn legend_opts(view: &ViewPrep, key: &str) -> Option<Opt> {
+    let legend = view.opts.get("legend");
+    if legend.is_false() {
+        return None;
+    }
+    let o = legend.get(key);
+    if o.is_false() {
+        return None;
+    }
+    let off = view
+        .scales
+        .iter()
+        .find(|s| &*s.key == key)
+        .is_some_and(|s| s.opts.get("guide").is_false() || s.opts.get("legend").is_false());
+    if off {
+        return None;
+    }
+    Some(o.clone())
+}
+
+/// 计算一个视图的整数格区域。
+fn view_rect(area: Area, w: u16, h: u16) -> (i32, i32, i32, i32) {
+    let (w, h) = (f64::from(w), f64::from(h));
+    let x0 = (area.x * w).round() as i32;
+    let y0 = (area.y * h).round() as i32;
+    let x1 = ((area.x + area.w) * w).round() as i32;
+    let y1 = ((area.y + area.h) * h).round() as i32;
+    (x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+}
+
+/// 应用视口：把连续比例尺的定义域缩到 [a, b]（归一化区间）。
+fn apply_viewport(scale: &mut Scale, range: Option<&(f64, f64)>) {
+    let Some(&(a, b)) = range else { return };
+    if scale.kind.is_continuous() {
+        let (d0, d1) = (scale.d0, scale.d1);
+        scale.d0 = d0 + (d1 - d0) * a;
+        scale.d1 = d0 + (d1 - d0) * b;
+    }
+}
+
+struct AxisSpec {
+    scale: usize,
+    opts: Opt,
+    title: Option<String>,
+}
+
+/// 布局全部视图。
+pub fn layout(prep: &Prepared, w: u16, h: u16, state: &ChartState, options: LayoutOptions) -> Plan {
+    let mut plan = Plan {
+        width: w,
+        height: h,
+        views: Vec::new(),
+        elements: Vec::new(),
+        themes: Vec::new(),
+        marks: Vec::new(),
+        series_values: HashMap::new(),
+    };
+    for (vi, view) in prep.views.iter().enumerate() {
+        let vp = layout_view(
+            vi,
+            view,
+            w,
+            h,
+            state,
+            options,
+            &mut plan.elements,
+            &mut plan.series_values,
+        );
+        plan.views.push(vp);
+        plan.themes.push(view.theme.clone());
+        plan.marks.push(
+            view.marks
+                .iter()
+                .map(|m| (m.mark.clone(), m.state.opts.clone(), m.kind.clone()))
+                .collect(),
+        );
+    }
+    plan
+}
+
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
+fn layout_view(
+    vi: usize,
+    view: &ViewPrep,
+    w: u16,
+    h: u16,
+    state: &ChartState,
+    options: LayoutOptions,
+    elements: &mut Vec<Element>,
+    series_values: &mut HashMap<(u32, u32), (String, String)>,
+) -> ViewPlan {
+    let theme = &view.theme;
+    let rect = view_rect(view.area, w, h);
+    let (vx, vy, vw, vh) = rect;
+    let coord_opts = view.opts.get("coordinate");
+    let (_, kind) = crate::coord::parse(coord_opts);
+    let facet = view.opts.get("facet").bool() == Some(true);
+    // ---- 非位置比例尺（与尺寸无关）----
+    let mut scales: Vec<Scale> = view
+        .scales
+        .iter()
+        .map(|d| {
+            let n = match &d.domain {
+                crate::scale::Domain::Cat(c) => c.len(),
+                _ => 10,
+            };
+            d.instantiate(theme.categorical(n), None)
+        })
+        .collect();
+    let mut scale_by_name: HashMap<Arc<str>, usize> = HashMap::new();
+    for m in &view.marks {
+        for (name, i) in &m.scale_of {
+            scale_by_name.entry(name.clone()).or_insert(*i);
+        }
+    }
+    let find = |name: &str| -> Option<usize> { view.scales.iter().position(|s| &*s.key == name) };
+    // ---- 顶部：标题、图例 ----
+    let mut top = 0;
+    let title = title_of(view.opts.get("title"));
+    if let Some((_, sub)) = &title {
+        top += 1 + i32::from(sub.is_some());
+    }
+    let mut legends: Vec<LegendPlan> = Vec::new();
+    let mut legend_rows_bottom = 0;
+    for (si, desc) in view.scales.iter().enumerate() {
+        let name = &*desc.name;
+        if !(name == "color" || name == "shape" || (name == "size" && desc.kind.is_discrete()))
+            || desc.kind == Kind::Identity
+            || desc.kind == Kind::Constant
+        {
+            continue;
+        }
+        let Some(lo) = legend_opts(view, &desc.key) else {
+            continue;
+        };
+        let scale = &scales[si];
+        // 同一字段的多个分类图例合并（G2 按字段合并 color / shape / size 图例）。
+        if let Some(existing) = legends.iter_mut().find(|l| {
+            !l.continuous && !desc.fields.is_empty() && view.scales[l.scale].fields == desc.fields
+        }) {
+            if name == "shape" {
+                for it in &mut existing.items {
+                    it.marker = crate::mark::point_glyph(
+                        scale.map_str(&it.value).as_deref().unwrap_or("point"),
+                    );
+                }
+            }
+            continue;
+        }
+        let position = lo.get("position").str().unwrap_or("top").to_string();
+        let continuous = scale.kind.is_continuous();
+        let lw = vw;
+        if continuous {
+            let y = if position == "bottom" { -1 } else { vy + top };
+            legends.push(LegendPlan {
+                scale: si,
+                channel: desc.name.clone(),
+                title: lo
+                    .get("title")
+                    .str()
+                    .map(str::to_string)
+                    .or_else(|| desc.fields.first().map(|f| f.to_string())),
+                continuous: true,
+                items: Vec::new(),
+                rect: (vx, y, lw, 1),
+            });
+            if position == "bottom" {
+                legend_rows_bottom += 1
+            } else {
+                top += 1
+            }
+            continue;
+        }
+        // 分类图例：`● 标签` 流式排列。
+        let mut items = Vec::new();
+        let (mut x, mut row) = (vx, 0);
+        let max_label = (vw - 4).max(4);
+        for v in &scale.cats {
+            let label = truncate(&scale.format(v), max_label.min(24));
+            let color = if name == "color" {
+                scale.map_color(v).unwrap_or(theme.color)
+            } else {
+                theme.color
+            };
+            let marker = if name == "shape" {
+                crate::mark::point_glyph(scale.map_str(v).as_deref().unwrap_or("point"))
+            } else {
+                legend_marker(view)
+            };
+            let item_w = 2 + width(&label);
+            if x > vx && x + item_w > vx + vw {
+                row += 1;
+                x = vx;
+            }
+            items.push(LegendItem {
+                value: v.clone(),
+                label,
+                color,
+                marker,
+                x,
+                y: row,
+                width: item_w,
+            });
+            x += item_w + 2;
+        }
+        let rows = (row + 1).min(lo.get("maxRows").num().map_or(3, |n| n as i32));
+        items.retain(|i| i.y < rows);
+        let base = if position == "bottom" { 0 } else { vy + top };
+        for it in &mut items {
+            it.y += base;
+        }
+        // 居中（G2 图例默认居中）。
+        for r in 0..rows {
+            let row_items: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| it.y == base + r)
+                .map(|(i, _)| i)
+                .collect();
+            if let (Some(&first), Some(&last)) = (row_items.first(), row_items.last()) {
+                let used = items[last].x + items[last].width - items[first].x;
+                let shift = ((vw - used) / 2).max(0);
+                for &i in &row_items {
+                    items[i].x += shift;
+                }
+            }
+        }
+        legends.push(LegendPlan {
+            scale: si,
+            channel: desc.name.clone(),
+            title: None,
+            continuous: false,
+            items,
+            rect: (vx, base, vw, rows),
+        });
+        if position == "bottom" {
+            legend_rows_bottom += rows
+        } else {
+            top += rows
+        }
+    }
+    // ---- 坐标轴 ----
+    let x_key = find("x");
+    let y_key = find("y");
+    let axis_x = x_key.and_then(|i| {
+        axis_opts(view, "x").map(|o| AxisSpec {
+            title: axis_title(&o, &view.scales[i]),
+            scale: i,
+            opts: o,
+        })
+    });
+    let axis_y = y_key.and_then(|i| {
+        axis_opts(view, "y").map(|o| AxisSpec {
+            title: axis_title(&o, &view.scales[i]),
+            scale: i,
+            opts: o,
+        })
+    });
+    let show_axes = !kind.theta;
+    // 直角坐标：竖轴（左）、横轴（下）。转置时 x 在左、y 在下。
+    let (left_axis, bottom_axis) = if kind.transposed {
+        (axis_x.as_ref(), axis_y.as_ref())
+    } else {
+        (axis_y.as_ref(), axis_x.as_ref())
+    };
+    let mut axes: Vec<AxisPlan> = Vec::new();
+    let pad = view
+        .opts
+        .get("padding")
+        .num()
+        .map(|p| (p / 8.0).round() as i32);
+    let (plot_x, plot_y, plot_w, plot_h);
+    if kind.polar {
+        // 极坐标：给环绕标签留边。
+        let arc_labels = show_axes && axis_x.is_some() && !kind.theta;
+        // 外部标签（饼图 outside / spider）需要更宽的边：标签宽度 + 连接线。
+        let outside = view
+            .marks
+            .iter()
+            .flat_map(|m| m.state.opts.get("labels").arr())
+            .any(|l| matches!(l.get("position").str(), Some("outside" | "spider")));
+        let margin_x = if outside {
+            10
+        } else if arc_labels {
+            6
+        } else {
+            1
+        };
+        let margin_y = if outside { 2 } else { i32::from(arc_labels) };
+        plot_x = f64::from(vx + margin_x);
+        plot_y = f64::from(vy + top + margin_y);
+        plot_w = f64::from((vw - 2 * margin_x).max(1));
+        plot_h = f64::from((vh - top - legend_rows_bottom - 2 * margin_y).max(1));
+    } else {
+        let bottom_rows_for = |spec: Option<&AxisSpec>| -> i32 {
+            match spec {
+                Some(a) if show_axes => {
+                    1 + i32::from(a.title.is_some())
+                        + i32::from(a.opts.get("line").bool() != Some(false))
+                }
+                _ => 0,
+            }
+        };
+        let bottom = bottom_rows_for(bottom_axis) + legend_rows_bottom;
+        // y 轴标题放在绘图区上方一行。
+        let left_title_row = i32::from(left_axis.is_some_and(|a| a.title.is_some()) && show_axes);
+        let mut ph = (vh - top - bottom - left_title_row).max(1);
+        // 先按高度实例化竖轴比例尺，测标签宽度。
+        let mut left_w = 0;
+        if let Some(a) = left_axis.filter(|_| show_axes) {
+            let target = tick_target(&a.opts, ph, 3);
+            let s = view.scales[a.scale].instantiate(&[], Some(target));
+            let mut s = s;
+            apply_viewport(
+                &mut s,
+                if kind.transposed {
+                    state.viewport_x.get(&vi)
+                } else {
+                    state.viewport_y.get(&vi)
+                },
+            );
+            let max_cat = if s.is_discrete() {
+                (vw / 4).clamp(4, 20)
+            } else {
+                20
+            };
+            left_w = s
+                .ticks()
+                .iter()
+                .map(|t| width(&truncate(&s.format(t), max_cat)))
+                .max()
+                .unwrap_or(0)
+                + 2;
+            left_w = left_w.min(vw / 2);
+        }
+        let right = if bottom_axis.is_some() && show_axes {
+            2
+        } else {
+            0
+        };
+        let (pl, pr, pt, pb) = match pad {
+            Some(p) => (p.max(left_w), p, p, p),
+            None => (left_w, right, 0, 0),
+        };
+        ph = (ph - pt - pb).max(1);
+        plot_x = f64::from(vx + pl);
+        plot_y = f64::from(vy + top + left_title_row + pt);
+        plot_w = f64::from((vw - pl - pr).max(1));
+        plot_h = f64::from(ph);
+    }
+    let (coord, kind) = Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    // ---- 位置比例尺：按绘图区实例化 ----
+    let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
+    let vertical_len = if kind.polar { coord.square().3 } else { plot_h };
+    for (si, desc) in view.scales.iter().enumerate() {
+        if !is_position(&desc.name) {
+            continue;
+        }
+        let along_x = (desc.name.starts_with('x')) != kind.transposed;
+        let axis_o = if desc.name.starts_with('x') {
+            axis_x.as_ref().map(|a| &a.opts)
+        } else {
+            axis_y.as_ref().map(|a| &a.opts)
+        };
+        let target = match axis_o {
+            Some(o) if along_x => tick_target(o, horizontal_len as i32, 10),
+            Some(o) => tick_target(o, vertical_len as i32, 3),
+            None => 5,
+        };
+        let n = match &desc.domain {
+            crate::scale::Domain::Cat(c) => c.len(),
+            _ => 10,
+        };
+        let mut s = desc.instantiate(theme.categorical(n), Some(target));
+        let vp = if desc.name.starts_with('x') {
+            state.viewport_x.get(&vi)
+        } else {
+            state.viewport_y.get(&vi)
+        };
+        apply_viewport(&mut s, vp);
+        // 分面：位置比例尺不随单个分面收缩（定义域已在 prepare 同步）。
+        let _ = facet;
+        scales[si] = s;
+    }
+    // ---- 坐标轴刻度 ----
+    if show_axes && !kind.polar {
+        if let Some(a) = left_axis {
+            let s = &scales[a.scale];
+            let max_cat = if s.is_discrete() {
+                (vw / 4).clamp(4, 20)
+            } else {
+                40
+            };
+            let ticks = axis_ticks(s, &coord, false, kind, &a.opts, max_cat);
+            let label_w = ticks
+                .iter()
+                .filter(|t| t.show)
+                .map(|t| width(&t.label))
+                .max()
+                .unwrap_or(0);
+            axes.push(AxisPlan {
+                position: "left",
+                scale: a.scale,
+                ticks,
+                title: a.title.clone(),
+                grid: a
+                    .opts
+                    .get("grid")
+                    .bool()
+                    .unwrap_or(!kind.transposed || !s.is_discrete())
+                    && !s.is_discrete(),
+                line: a.opts.get("line").bool().unwrap_or(true),
+                rect: (
+                    plot_x as i32 - label_w - 2,
+                    plot_y as i32,
+                    label_w + 2,
+                    plot_h as i32,
+                ),
+            });
+        }
+        if let Some(a) = bottom_axis {
+            let s = &scales[a.scale];
+            let ticks = axis_ticks(s, &coord, true, kind, &a.opts, 40);
+            axes.push(AxisPlan {
+                position: "bottom",
+                scale: a.scale,
+                ticks,
+                title: a.title.clone(),
+                grid: a
+                    .opts
+                    .get("grid")
+                    .bool()
+                    .unwrap_or(kind.transposed && !s.is_discrete()),
+                line: a.opts.get("line").bool().unwrap_or(true),
+                rect: (plot_x as i32, (plot_y + plot_h) as i32, plot_w as i32, 2),
+            });
+        }
+    } else if show_axes && kind.polar {
+        if let Some(a) = axis_x.as_ref() {
+            let s = &scales[a.scale];
+            let mut ticks = Vec::new();
+            for v in s.ticks() {
+                let p = s.map(&v);
+                if p.is_nan() {
+                    continue;
+                }
+                let t = p + s.bandwidth() / 2.0;
+                ticks.push(Tick {
+                    label: truncate(&s.format(&v), 10),
+                    value: v,
+                    pos: t,
+                    show: true,
+                });
+            }
+            axes.push(AxisPlan {
+                position: "arc",
+                scale: a.scale,
+                ticks,
+                title: None,
+                grid: a.opts.get("grid").bool().unwrap_or(true),
+                line: true,
+                rect: (vx, vy, vw, vh),
+            });
+        }
+        if let Some(a) = axis_y.as_ref().filter(|_| !kind.radial) {
+            let s = &scales[a.scale];
+            let ticks = s
+                .ticks()
+                .into_iter()
+                .map(|v| Tick {
+                    label: s.format(&v),
+                    pos: s.map(&v),
+                    value: v,
+                    show: true,
+                })
+                .collect();
+            axes.push(AxisPlan {
+                position: "radius",
+                scale: a.scale,
+                ticks,
+                title: None,
+                grid: a.opts.get("grid").bool().unwrap_or(true),
+                line: false,
+                rect: (vx, vy, vw, vh),
+            });
+        }
+    }
+    // 底部图例的行位置。
+    let bottom_y = vy + vh - legend_rows_bottom;
+    for l in &mut legends {
+        if l.rect.1 < 0
+            || view
+                .opts
+                .at("legend")
+                .get(&*view.scales[l.scale].key)
+                .get("position")
+                .str()
+                == Some("bottom")
+        {
+            let dy = bottom_y - l.rect.1;
+            l.rect.1 = bottom_y;
+            for it in &mut l.items {
+                it.y += dy;
+            }
+        }
+    }
+    // ---- mark 几何与图元 ----
+    let mut mark_ranges = Vec::new();
+    let mut labels = Vec::new();
+    for (mi, m) in view.marks.iter().enumerate() {
+        let start = elements.len() as u32;
+        build_elements(
+            vi,
+            mi,
+            view,
+            m,
+            &scales,
+            &coord,
+            kind,
+            state,
+            elements,
+            series_values,
+        );
+        let end = elements.len() as u32;
+        mark_ranges.push(start..end);
+        place_labels(
+            view,
+            m,
+            &scales,
+            &coord,
+            kind,
+            &elements[start as usize..end as usize],
+            &mut labels,
+        );
+    }
+    label_transforms(view, &mut labels, (vx, vy, vw, vh));
+    ViewPlan {
+        rect,
+        plot: (plot_x, plot_y, plot_w, plot_h),
+        coord,
+        kind,
+        scales,
+        scale_by_name,
+        marks: mark_ranges,
+        axes,
+        legends,
+        title,
+        labels,
+    }
+}
+
+fn legend_marker(view: &ViewPrep) -> char {
+    match view.marks.first().map(|m| &*m.kind) {
+        Some("line") => '━',
+        Some("point") => '●',
+        _ => '■',
+    }
+}
+
+fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
+    match o.get("title") {
+        Opt::Bool(false) => None,
+        Opt::Str(s) => Some(s.to_string()),
+        _ => match desc.opts.get("title") {
+            Opt::Str(s) => Some(s.to_string()),
+            Opt::Bool(false) => None,
+            _ => (!desc.fields.is_empty()).then(|| {
+                desc.fields
+                    .iter()
+                    .map(|f| f.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
+        },
+    }
+}
+
+/// 期望刻度数：按可用格数，每 `per` 格一个。
+fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
+    if let Some(n) = o.get("tickCount").num() {
+        return n.max(1.0) as usize;
+    }
+    ((len / per.max(1)).clamp(2, 10)) as usize
+}
+
+/// 计算坐标轴刻度及避让：放不下时先隐藏一部分（每 N 个显示一个），最后截断。
+fn axis_ticks(
+    s: &Scale,
+    coord: &Coordinate,
+    horizontal: bool,
+    _kind: CoordKind,
+    o: &Opt,
+    max_label: i32,
+) -> Vec<Tick> {
+    // 坐标轴级 labelFormatter 优先于比例尺级。
+    let axis_formatter = parse_formatter(o.get("labelFormatter"));
+    let format = |v: &Value| -> String {
+        match &axis_formatter {
+            Some(crate::scale::Formatter::Number(f)) => {
+                v.as_f64().map_or_else(|| v.to_string(), |x| f.format(x))
+            }
+            Some(crate::scale::Formatter::Time(p)) => v.as_f64().map_or_else(
+                || v.to_string(),
+                |x| crate::format::time_format(x as i64, p, s.offset_ms),
+            ),
+            Some(crate::scale::Formatter::Expr(e)) => {
+                struct V<'a>(&'a Value);
+                impl crate::expr::Scope for V<'_> {
+                    fn field(&self, _: &str) -> Value {
+                        Value::Null
+                    }
+                    fn var(&self, n: &str) -> Option<Value> {
+                        matches!(n, "value" | "v" | "d").then(|| self.0.clone())
+                    }
+                }
+                e.eval(&V(v)).to_string()
+            }
+            None => s.format(v),
+        }
+    };
+    let mut ticks: Vec<Tick> = Vec::new();
+    for v in s.ticks() {
+        let p = s.map(&v);
+        if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) {
+            continue;
+        }
+        let p = p + s.bandwidth() / 2.0;
+        // 沿轴位置：x 通道映射 (p, 0)，y 通道映射 (0, p)，再取横向或纵向分量（转置自动处理）。
+        let norm = if s.name.starts_with('x') {
+            (p, 0.0)
+        } else {
+            (0.0, p)
+        };
+        let (cx, cy) = coord.map(norm);
+        let pos = if horizontal { cx } else { cy };
+        ticks.push(Tick {
+            label: truncate(&format(&v), max_label),
+            value: v,
+            pos,
+            show: true,
+        });
+    }
+    // 横轴避让：相邻标签至少间隔 1 格；放不下时按步长隐藏。
+    if horizontal && ticks.len() > 1 {
+        let fits = |stride: usize, ticks: &[Tick]| -> bool {
+            let mut last_end = f64::NEG_INFINITY;
+            for t in ticks.iter().step_by(stride) {
+                let w = f64::from(width(&t.label));
+                let start = t.pos - w / 2.0;
+                if start < last_end + 1.0 {
+                    return false;
+                }
+                last_end = start + w;
+            }
+            true
+        };
+        let mut stride = 1;
+        while stride < ticks.len() && !fits(stride, &ticks) {
+            stride += 1;
+        }
+        for (i, t) in ticks.iter_mut().enumerate() {
+            t.show = i % stride == 0;
+        }
+    }
+    if !horizontal && ticks.len() > 1 {
+        // 竖轴：同一行只留一个标签。
+        let mut last_row = i64::MIN;
+        for t in &mut ticks {
+            let row = t.pos.floor() as i64;
+            t.show = row != last_row;
+            if t.show {
+                last_row = row;
+            }
+        }
+    }
+    ticks
+}
+
+/// 计算一个 mark 的图元。
+#[allow(clippy::too_many_arguments)]
+fn build_elements(
+    vi: usize,
+    mi: usize,
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    coord: &Coordinate,
+    kind: CoordKind,
+    state: &ChartState,
+    out: &mut Vec<Element>,
+    series_values: &mut HashMap<(u32, u32), (String, String)>,
+) {
+    let st = &m.state;
+    let len = st.data.len();
+    let theme = &view.theme;
+    let mut values: HashMap<Arc<str>, Vec<f64>> = HashMap::new();
+    let mut by_name: HashMap<Arc<str>, &Scale> = HashMap::new();
+    for c in &st.channels {
+        let Some(s) = channel_scale(view, scales, m, &c.name) else {
+            continue;
+        };
+        by_name.insert(c.name.clone(), s);
+        let mut v = vec![f64::NAN; len];
+        for &r in &st.index {
+            v[r as usize] = s.map(&c.column.get(r as usize));
+        }
+        values.insert(c.name.clone(), v);
+    }
+    // 图例过滤：隐藏值所在的行从 index 中去掉（比例尺定义域不变）。
+    let color_key = m
+        .scale_of
+        .iter()
+        .find(|(n, _)| &**n == "color")
+        .map(|(_, i)| view.scales[*i].key.clone());
+    let mut filtered;
+    let st_ref: &MarkState = match (&color_key, st.channel("color")) {
+        (Some(key), Some(c)) if state.hidden.contains_key(&(vi, key.clone())) => {
+            filtered = st.clone();
+            filtered
+                .index
+                .retain(|&r| !state.is_hidden(vi, key, &c.column.get(r as usize).to_key()));
+            &filtered
+        }
+        _ => st,
+    };
+    let ctx = GeomCtx {
+        state: st_ref,
+        values: &values,
+        scales: &by_name,
+        coord,
+        kind,
+    };
+    let mut geoms = Vec::new();
+    m.mark.geometry(&ctx, &mut geoms);
+    let props = m.mark.props();
+    let style = st.opts.get("style");
+    let color_scale = by_name.get("color").copied();
+    let shape_scale = by_name.get("shape").copied();
+    let size_scale = by_name.get("size").copied();
+    let opacity_scale = by_name.get("opacity").copied();
+    let terminal_res = st
+        .opts
+        .at("terminal.resolution")
+        .str()
+        .and_then(Resolution::parse);
+    let mut seen_keys: HashMap<Arc<str>, u32> = HashMap::new();
+    let text_channel = st.channel("text");
+    let tooltip_opt = st.opts.get("tooltip");
+    for g in geoms {
+        let r = g.index as usize;
+        let color_value = st.channel("color").map_or(Value::Null, |c| c.column.get(r));
+        let mut color = color_scale
+            .and_then(|s| s.map_color(&color_value))
+            .or_else(|| {
+                style_color(
+                    style,
+                    Row {
+                        table: &st.data,
+                        index: r,
+                    },
+                )
+            })
+            .unwrap_or(theme.color);
+        if let Some(c) = st.channel("color").filter(|c| c.visual)
+            && let Some(rgb) = c
+                .column
+                .get(r)
+                .to_key()
+                .parse::<String>()
+                .ok()
+                .and_then(|s| Rgb::parse(&s))
+        {
+            color = rgb;
+        }
+        let opacity = opacity_scale
+            .map(|s| s.map(&st.value("opacity", g.index)))
+            .filter(|v| !v.is_nan())
+            .or_else(|| {
+                style
+                    .get("fillOpacity")
+                    .num()
+                    .or_else(|| style.get("opacity").num())
+            })
+            .unwrap_or(1.0);
+        let shape: Arc<str> = shape_scale
+            .and_then(|s| s.map_str(&st.value("shape", g.index)))
+            .or_else(|| {
+                st.channel("shape")
+                    .filter(|c| c.constant)
+                    .map(|c| c.column.get(r).to_key())
+            })
+            .or_else(|| style.get("shape").arc_str())
+            .or_else(|| st.opts.get("shape").arc_str())
+            .unwrap_or_else(|| Arc::from(props.default_shape));
+        let size = size_scale
+            .map(|s| s.map(&st.value("size", g.index)))
+            .filter(|v| !v.is_nan())
+            .or_else(|| style.get("r").num().or_else(|| style.get("size").num()))
+            .unwrap_or(3.0);
+        let points: Vec<(f64, f64)> = g.points.iter().map(|&p| coord.map(p)).collect();
+        let bbox = points
+            .iter()
+            .filter(|p| !p.0.is_nan() && !p.1.is_nan())
+            .fold(
+                (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+            );
+        let x_value = st.value("x", g.index);
+        // 匹配 key：key 通道 > 系列值 > x + 颜色。
+        let base_key: Arc<str> = if let Some(k) = st.channel("key") {
+            k.column.get(r).to_key()
+        } else if !g.series.is_empty() {
+            st.channel("series")
+                .or_else(|| st.channel("color"))
+                .map_or_else(|| Arc::from("series"), |c| c.column.get(r).to_key())
+        } else {
+            Arc::from(format!("{}|{}", x_value.to_key(), color_value.to_key()))
+        };
+        let n = seen_keys.entry(base_key.clone()).or_insert(0);
+        *n += 1;
+        let key: Arc<str> = if *n == 1 {
+            Arc::from(format!("{}/{base_key}", m.key))
+        } else {
+            Arc::from(format!("{}/{base_key}#{n}", m.key))
+        };
+        let text = text_channel
+            .map(|c| format_text(&c.column.get(r), st.opts.get("style").get("formatter")))
+            .or_else(|| style.get("text").str().map(str::to_string));
+        let resolution = terminal_res.unwrap_or_else(|| m.mark.resolution(kind, &shape));
+        let (title, items) = tooltip_of(view, m, scales, &g, props.tooltip, tooltip_opt, color);
+        if !g.series.is_empty() && !tooltip_opt.is_false() {
+            let id = out.len() as u32;
+            let fmt = |name: &str, v: &Value| -> String {
+                channel_scale(view, scales, m, name).map_or_else(
+                    || v.to_string(),
+                    |s| {
+                        if s.is_discrete() {
+                            v.to_string()
+                        } else {
+                            s.format_full(v)
+                        }
+                    },
+                )
+            };
+            let y_field = st.channel("y").and_then(|c| c.field.clone()).filter(|f| {
+                st.data.column(f).is_some() && st.opts.get("_aggregated").bool() != Some(true)
+            });
+            for &row in &g.series {
+                let title = fmt("x", &st.value("x", row));
+                let value = match &y_field {
+                    Some(f) => fmt("y", &st.data.get(row as usize, f)),
+                    None => fmt("y", &st.value("y", row)),
+                };
+                series_values.insert((id, row), (title, value));
+            }
+        }
+        out.push(Element {
+            id: out.len() as u32,
+            view: vi,
+            mark: mi,
+            key,
+            index: g.index,
+            series: g.series,
+            norm: g.points,
+            points,
+            bbox,
+            color,
+            opacity,
+            shape,
+            size,
+            text,
+            color_value,
+            x_value,
+            title,
+            items,
+            resolution,
+        });
+    }
+}
+
+fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
+    for key in ["fill", "stroke", "color"] {
+        match style.get(key) {
+            Opt::Str(s) => {
+                if let Some(c) = Rgb::parse(s) {
+                    return Some(c);
+                }
+                if let Ok(e) = Expr::parse(s)
+                    && let Value::Str(v) = e.eval(&RowScope { row, value: None })
+                    && let Some(c) = Rgb::parse(&v)
+                {
+                    return Some(c);
+                }
+            }
+            Opt::Func(f) => {
+                if let Value::Str(v) = f(row, None)
+                    && let Some(c) = Rgb::parse(&v)
+                {
+                    return Some(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn format_text(v: &Value, formatter: &Opt) -> String {
+    match parse_formatter(formatter) {
+        Some(crate::scale::Formatter::Number(f))
+            if v.as_f64().is_some() && !matches!(v, Value::Str(_)) =>
+        {
+            f.format(v.as_f64().unwrap_or(f64::NAN))
+        }
+        _ => v.to_string(),
+    }
+}
+
+/// tooltip 标题与项（G2 `tooltip1d` / `tooltip2d` 与用户 `tooltip` 配置）。
+fn tooltip_of(
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    g: &Geom,
+    mode: TooltipMode,
+    o: &Opt,
+    color: Rgb,
+) -> (String, Vec<TooltipItem>) {
+    let st = &m.state;
+    let r = g.index;
+    if o.is_false() || (mode == TooltipMode::None && o.is_null()) {
+        return (String::new(), Vec::new());
+    }
+    let fmt = |name: &str, v: &Value| -> String {
+        channel_scale(view, scales, m, name).map_or_else(
+            || v.to_string(),
+            |s| {
+                if s.is_discrete() {
+                    v.to_string()
+                } else {
+                    s.format_full(v)
+                }
+            },
+        )
+    };
+    let row = Row {
+        table: &st.data,
+        index: r as usize,
+    };
+    let field_value = |field: &str| -> Value { st.data.get(r as usize, field) };
+    // 用户配置。
+    if !o.is_null() && !o.as_obj().is_none_or(|ob| ob.0.is_empty()) {
+        let title = match o.get("title") {
+            Opt::Str(f) if st.data.column(f).is_some() => field_value(f).to_string(),
+            Opt::Str(s) => Expr::parse(s)
+                .map(|e| e.eval(&RowScope { row, value: None }).to_string())
+                .unwrap_or_else(|_| s.to_string()),
+            Opt::Obj(_) => o
+                .get("title")
+                .get("field")
+                .str()
+                .map_or_else(String::new, |f| field_value(f).to_string()),
+            _ => String::new(),
+        };
+        let mut items = Vec::new();
+        for it in o.get("items").arr() {
+            let (field, channel, name, formatter) = match it {
+                Opt::Str(f) => (Some(f.to_string()), None, None, None),
+                Opt::Obj(_) => (
+                    it.get("field").str().map(str::to_string),
+                    it.get("channel").str().map(str::to_string),
+                    it.get("name").str().map(str::to_string),
+                    parse_formatter(it.get("valueFormatter")),
+                ),
+                _ => continue,
+            };
+            let value = match (&field, &channel) {
+                (Some(f), _) => field_value(f),
+                (None, Some(c)) => st.value(c, r),
+                _ => continue,
+            };
+            let text = match formatter {
+                Some(crate::scale::Formatter::Number(f)) => value
+                    .as_f64()
+                    .map_or_else(|| value.to_string(), |x| f.format(x)),
+                _ => match &channel {
+                    Some(c) => fmt(c, &value),
+                    None => value.to_string(),
+                },
+            };
+            items.push(TooltipItem {
+                name: name.or(field).or(channel).unwrap_or_default(),
+                value: text,
+                color: Some(color),
+            });
+        }
+        return (title, items);
+    }
+    let x_title = st
+        .channel("x")
+        .map(|c| fmt("x", &c.column.get(r as usize)))
+        .unwrap_or_default();
+    let name_of = |ch: &str| -> String {
+        st.channel(ch)
+            .and_then(|c| c.field.as_deref().map(str::to_string))
+            .unwrap_or_else(|| ch.to_string())
+    };
+    // 原始值：变换没有聚合时显示数据里的字段值（堆叠后仍显示原值，与 G2 一致）。
+    let aggregated = st.opts.get("_aggregated").bool() == Some(true);
+    let y_text = |ch: &str| -> String {
+        let c = st.channel(ch);
+        match c.and_then(|c| c.field.clone()) {
+            Some(f) if !aggregated && st.data.column(&f).is_some() => fmt(ch, &field_value(&f)),
+            _ => fmt(ch, &st.value(ch, r)),
+        }
+    };
+    let series_name = st
+        .channel("color")
+        .filter(|c| !c.constant && !c.visual)
+        .map(|c| c.column.get(r as usize).to_string());
+    match mode {
+        TooltipMode::OneD => {
+            let name = series_name.unwrap_or_else(|| name_of("y"));
+            let value = if st.channel("y").is_some() {
+                y_text("y")
+            } else {
+                String::new()
+            };
+            (
+                x_title,
+                vec![TooltipItem {
+                    name,
+                    value,
+                    color: Some(color),
+                }],
+            )
+        }
+        TooltipMode::TwoD => {
+            let mut items = vec![
+                TooltipItem {
+                    name: name_of("x"),
+                    value: y_text("x"),
+                    color: Some(color),
+                },
+                TooltipItem {
+                    name: name_of("y"),
+                    value: y_text("y"),
+                    color: Some(color),
+                },
+            ];
+            if let Some(s) = series_name {
+                items.insert(
+                    0,
+                    TooltipItem {
+                        name: name_of("color"),
+                        value: s,
+                        color: Some(color),
+                    },
+                );
+            }
+            (String::new(), items)
+        }
+        TooltipMode::None => (String::new(), Vec::new()),
+    }
+}
+
+/// 数据标签：`labels: [{text, position, formatter, style, transform}]`。
+fn place_labels(
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    coord: &Coordinate,
+    kind: CoordKind,
+    elements: &[Element],
+    out: &mut Vec<LabelPlan>,
+) {
+    let props = m.mark.props();
+    for spec in m.state.opts.get("labels").arr() {
+        let position = spec
+            .get("position")
+            .str()
+            .unwrap_or(if kind.polar && kind.theta {
+                "inside"
+            } else {
+                props.label_position
+            })
+            .to_string();
+        let formatter = parse_formatter(spec.get("formatter"));
+        let fill = spec
+            .at("style")
+            .get("fill")
+            .str()
+            .and_then(Rgb::parse)
+            .or_else(|| spec.get("fill").str().and_then(Rgb::parse));
+        let dx = spec
+            .get("dx")
+            .num()
+            .or_else(|| spec.at("style").get("dx").num())
+            .unwrap_or(0.0)
+            / 8.0;
+        let dy = spec
+            .get("dy")
+            .num()
+            .or_else(|| spec.at("style").get("dy").num())
+            .unwrap_or(0.0)
+            / 16.0;
+        let selector = spec.get("selector").str();
+        for el in elements {
+            let st = &m.state;
+            let row = Row {
+                table: &st.data,
+                index: el.index as usize,
+            };
+            // 文字来源：字段名 / 表达式 / 通道名。
+            let raw = match spec.get("text") {
+                Opt::Str(f) if st.data.column(f).is_some() => st.data.get(el.index as usize, f),
+                Opt::Str(f) if st.channel(f).is_some() => st.value(f, el.index),
+                Opt::Str(s) => Expr::parse(s)
+                    .map(|e| e.eval(&RowScope { row, value: None }))
+                    .unwrap_or_else(|_| Value::from(s.to_string())),
+                Opt::Func(f) => f(row, None),
+                Opt::Num(n) => Value::Num(*n),
+                _ => continue,
+            };
+            let text = match &formatter {
+                Some(crate::scale::Formatter::Number(f)) => raw
+                    .as_f64()
+                    .map_or_else(|| raw.to_string(), |x| f.format(x)),
+                Some(crate::scale::Formatter::Expr(e)) => e
+                    .eval(&RowScope {
+                        row,
+                        value: Some(raw.clone()),
+                    })
+                    .to_string(),
+                Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
+                    || raw.to_string(),
+                    |x| crate::format::time_format(x as i64, p, 0),
+                ),
+                None => raw.to_string(),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            // 系列图元（折线）：标签放在 selector 选中的点（默认最后一个）。
+            let anchor_points: Vec<(f64, f64)> = if el.series.len() > 1 {
+                let i = match selector {
+                    Some("first") => 0,
+                    _ => el.points.len() - 1,
+                };
+                vec![el.points[i.min(el.points.len() - 1)]]
+            } else {
+                el.points.clone()
+            };
+            let (x0, y0, x1, y1) = anchor_points.iter().fold(
+                (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+            );
+            let w = f64::from(width(&text));
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let mut connector = Vec::new();
+            let (lx, ly, background) = if kind.polar && el.norm.len() >= 4 {
+                // 扇形：沿角平分线放在内部或外部。
+                let ((ox, oy), radius) = coord.center();
+                let mid_norm = (
+                    (el.norm[0].0 + el.norm[2].0) / 2.0,
+                    (el.norm[0].1 + el.norm[2].1) / 2.0,
+                );
+                let mid = coord.map(mid_norm);
+                let (dxn, dyn_) = (mid.0 - ox, (mid.1 - oy) / coord.aspect);
+                let len = (dxn * dxn + dyn_ * dyn_).sqrt().max(1e-9);
+                if position == "outside" || position == "spider" {
+                    let r = radius + 2.0;
+                    let px = ox + dxn / len * r;
+                    let py = oy + dyn_ / len * r * coord.aspect;
+                    connector = vec![
+                        (
+                            ox + dxn / len * radius,
+                            oy + dyn_ / len * radius * coord.aspect,
+                        ),
+                        (px, py),
+                    ];
+                    let lx = if px >= ox { px + 1.0 } else { px - w - 1.0 };
+                    (lx, py - 0.5, None)
+                } else {
+                    (mid.0 - w / 2.0, mid.1 - 0.5, Some(el.color))
+                }
+            } else {
+                match position.as_str() {
+                    "inside" | "center" => (cx - w / 2.0, cy - 0.5, Some(el.color)),
+                    "bottom" => (cx - w / 2.0, y1, None),
+                    "left" => (x0 - w - 1.0, cy - 0.5, None),
+                    "right" => (x1 + 1.0, cy - 0.5, None),
+                    "top-left" | "topLeft" => (x0, y0 - 1.0, None),
+                    "top-right" | "topRight" => (x1 - w, y0 - 1.0, None),
+                    _ if kind.transposed && el.norm.len() >= 4 => (x1 + 1.0, cy - 0.5, None),
+                    _ => (cx - w / 2.0, y0 - 1.0, None),
+                }
+            };
+            let background = if spec.get("background").bool() == Some(false) {
+                None
+            } else {
+                background
+            };
+            out.push(LabelPlan {
+                element: el.id,
+                text,
+                x: (lx + dx).round() as i32,
+                y: (ly + dy).round() as i32,
+                width: w as i32,
+                color: fill,
+                background,
+                show: true,
+                connector,
+            });
+        }
+        let _ = (scales, view);
+    }
+}
+
+/// 标签变换：overlapHide（默认）、overlapDodgeY、exceedAdjust、overflowHide、contrastReverse。
+fn label_transforms(view: &ViewPrep, labels: &mut [LabelPlan], rect: (i32, i32, i32, i32)) {
+    let mut transforms: Vec<String> = view
+        .opts
+        .get("labelTransform")
+        .arr()
+        .iter()
+        .filter_map(|t| t.get("type").str().map(str::to_string))
+        .collect();
+    for m in &view.marks {
+        for l in m.state.opts.get("labels").arr() {
+            for t in l.get("transform").arr() {
+                if let Some(n) = t.get("type").str() {
+                    transforms.push(n.to_string());
+                }
+            }
+        }
+    }
+    let (vx, vy, vw, vh) = rect;
+    for t in &transforms {
+        match t.as_str() {
+            "exceedAdjust" => {
+                for l in labels.iter_mut() {
+                    l.x = l.x.clamp(vx, (vx + vw - l.width).max(vx));
+                    l.y = l.y.clamp(vy, vy + vh - 1);
+                }
+            }
+            "overlapDodgeY" => {
+                labels.sort_by_key(|l| (l.y, l.x));
+                for i in 1..labels.len() {
+                    for j in 0..i {
+                        let (a, b) = (labels[j].clone(), &labels[i]);
+                        if a.y == b.y && a.x < b.x + b.width && b.x < a.x + a.width {
+                            labels[i].y = a.y + 1;
+                        }
+                    }
+                }
+            }
+            "overflowHide" => {
+                for l in labels.iter_mut() {
+                    if l.x < vx || l.x + l.width > vx + vw || l.y < vy || l.y >= vy + vh {
+                        l.show = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // 默认做 overlapHide：后面的标签与已显示的重叠就隐藏（终端里重叠的文字无法辨认）。
+    let mut shown: Vec<(i32, i32, i32)> = Vec::new();
+    for l in labels.iter_mut() {
+        if !l.show {
+            continue;
+        }
+        if shown
+            .iter()
+            .any(|&(x, y, w)| y == l.y && l.x < x + w + 1 && x < l.x + l.width + 1)
+        {
+            l.show = false;
+        } else {
+            shown.push((l.x, l.y, l.width));
+        }
+    }
+}

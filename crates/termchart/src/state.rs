@@ -1,0 +1,150 @@
+//! 交互状态：归宿主所有的普通数据。控制器产生 [`Action`]，宿主在事件处理函数里 `apply`，
+//! 然后请求重绘（符合 uiloop 的"处理函数只改状态"规则）。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// 图表的交互状态。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartState {
+    /// 指针所在格（悬停）。
+    pub pointer: Option<(u16, u16)>,
+    /// tooltip 是否锁定（点击锁定）。
+    pub locked: bool,
+    /// 高亮（active）的图元 key；非空时其余图元变暗（inactive）。
+    pub active: HashSet<Arc<str>>,
+    /// 选中（selected）的图元 key；非空时其余图元变暗（unselected）。
+    pub selected: HashSet<Arc<str>>,
+    /// 图例过滤隐藏的值：（视图下标，比例尺 key）→ 值。
+    pub hidden: HashMap<(usize, Arc<str>), HashSet<Arc<str>>>,
+    /// 图例高亮的值：（视图下标，比例尺 key）→ 值。
+    pub legend_active: HashMap<(usize, Arc<str>), Arc<str>>,
+    /// 每个视图的 x 视口（归一化 0..1 的区间，缩放平移、slider、brushX 过滤）。
+    pub viewport_x: HashMap<usize, (f64, f64)>,
+    /// 每个视图的 y 视口。
+    pub viewport_y: HashMap<usize, (f64, f64)>,
+    /// 正在拖动的框选（起点、终点，格坐标）。
+    pub brush: Option<((u16, u16), (u16, u16))>,
+    /// 键盘焦点所在图元 key。
+    pub focus: Option<Arc<str>>,
+    /// 动画：开始时刻与时长；`None` 表示没有进行中的动画。
+    pub animation: Option<(Instant, Duration)>,
+}
+
+/// 交互动作。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// 指针移动到某格（`None` 为离开）。
+    Pointer(Option<(u16, u16)>),
+    /// 设置高亮集合。
+    SetActive(HashSet<Arc<str>>),
+    /// 切换选中。
+    ToggleSelect(Arc<str>),
+    /// 清空选中。
+    ClearSelect,
+    /// 图例项开关。
+    ToggleLegend(usize, Arc<str>, Arc<str>),
+    /// 图例项高亮（`None` 清除）。
+    LegendActive(usize, Arc<str>, Option<Arc<str>>),
+    /// 设置 x 视口。
+    ViewportX(usize, Option<(f64, f64)>),
+    /// 设置 y 视口。
+    ViewportY(usize, Option<(f64, f64)>),
+    /// 框选进行中。
+    Brush(Option<((u16, u16), (u16, u16))>),
+    /// 键盘焦点。
+    Focus(Option<Arc<str>>),
+    /// tooltip 锁定开关。
+    Lock(bool),
+    /// 开始动画。
+    Animate(Instant, Duration),
+    /// 业务事件（交给宿主转发）。
+    Emit(String, Option<Arc<str>>),
+}
+
+impl ChartState {
+    /// 应用动作。返回是否改变了状态（不变时宿主无需重绘）。
+    pub fn apply(&mut self, action: Action) -> bool {
+        let before = self.clone();
+        match action {
+            Action::Pointer(p) => {
+                if !self.locked {
+                    self.pointer = p;
+                }
+            }
+            Action::SetActive(set) => self.active = set,
+            Action::ToggleSelect(key) => {
+                if !self.selected.remove(&key) {
+                    self.selected.insert(key);
+                }
+            }
+            Action::ClearSelect => self.selected.clear(),
+            Action::ToggleLegend(view, scale, value) => {
+                let set = self.hidden.entry((view, scale)).or_default();
+                if !set.remove(&value) {
+                    set.insert(value);
+                }
+            }
+            Action::LegendActive(view, scale, value) => match value {
+                Some(v) => {
+                    self.legend_active.insert((view, scale), v);
+                }
+                None => {
+                    self.legend_active.remove(&(view, scale));
+                }
+            },
+            Action::ViewportX(view, range) => match range {
+                Some(r) => {
+                    self.viewport_x.insert(view, r);
+                }
+                None => {
+                    self.viewport_x.remove(&view);
+                }
+            },
+            Action::ViewportY(view, range) => match range {
+                Some(r) => {
+                    self.viewport_y.insert(view, r);
+                }
+                None => {
+                    self.viewport_y.remove(&view);
+                }
+            },
+            Action::Brush(b) => self.brush = b,
+            Action::Focus(f) => self.focus = f,
+            Action::Lock(l) => self.locked = l,
+            Action::Animate(start, duration) => self.animation = Some((start, duration)),
+            Action::Emit(..) => return false,
+        }
+        *self != before
+    }
+
+    /// 某个值是否被图例隐藏。
+    pub fn is_hidden(&self, view: usize, scale: &Arc<str>, value: &str) -> bool {
+        self.hidden
+            .get(&(view, scale.clone()))
+            .is_some_and(|s| s.contains(value))
+    }
+
+    /// 影响布局的部分（图例过滤、视口）的摘要，用于缓存判断。
+    pub fn layout_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut hidden: Vec<String> = self
+            .hidden
+            .iter()
+            .flat_map(|((v, s), set)| set.iter().map(move |x| format!("{v}/{s}/{x}")))
+            .collect();
+        hidden.sort();
+        hidden.hash(&mut h);
+        let mut vp: Vec<String> = self
+            .viewport_x
+            .iter()
+            .chain(&self.viewport_y)
+            .map(|(k, (a, b))| format!("{k}:{a}:{b}"))
+            .collect();
+        vp.sort();
+        vp.hash(&mut h);
+        h.finish()
+    }
+}

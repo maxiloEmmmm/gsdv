@@ -1,0 +1,832 @@
+//! render 阶段：把布局结果光栅化成字符格画布，叠加交互状态（高亮、tooltip、十字线、框选）与动画。
+
+use crate::animate;
+use crate::canvas::{Canvas, Paint, Resolution};
+use crate::color::Rgb;
+use crate::layout::{Plan, truncate};
+use crate::mark::DrawCtx;
+use crate::model::{Element, TooltipItem, ViewPlan};
+use crate::raster::{Raster, Style, attr};
+use crate::state::ChartState;
+use crate::theme::Theme;
+use std::collections::HashMap;
+use std::sync::Arc;
+use unicode_width::UnicodeWidthStr;
+
+/// 渲染时的动画输入。
+#[derive(Debug, Clone, Copy)]
+pub struct Frame<'a> {
+    /// 上一份布局（数据更新时做 morph）。
+    pub previous: Option<&'a Plan>,
+    /// 动画进度 0..=1；1 表示没有动画。
+    pub progress: f64,
+}
+
+impl Default for Frame<'_> {
+    fn default() -> Self {
+        Frame {
+            previous: None,
+            progress: 1.0,
+        }
+    }
+}
+
+/// tooltip 内容（宿主也可以用它自己画）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TooltipContent {
+    /// 视图。
+    pub view: usize,
+    /// 锚点（格）。
+    pub x: i32,
+    /// 锚点（行）。
+    pub y: i32,
+    /// 标题。
+    pub title: String,
+    /// 项。
+    pub items: Vec<TooltipItem>,
+    /// 涉及的图元。
+    pub elements: Vec<u32>,
+    /// 十字线 x（共享 tooltip 时）。
+    pub crosshair_x: Option<i32>,
+}
+
+fn width(s: &str) -> i32 {
+    UnicodeWidthStr::width(s) as i32
+}
+
+/// 渲染。
+pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Raster) {
+    let background = plan.themes.first().and_then(|t| t.background);
+    raster.reset(plan.width, plan.height, background);
+    let mut canvas = Canvas::default();
+    let mut glyphs = Vec::new();
+    let previous: HashMap<&Arc<str>, &Element> = frame
+        .previous
+        .map(|p| p.elements.iter().map(|e| (&e.key, e)).collect())
+        .unwrap_or_default();
+    for (vi, view) in plan.views.iter().enumerate() {
+        let theme = &plan.themes[vi];
+        if theme.background.is_some() && theme.background != background {
+            let (x, y, w, h) = view.rect;
+            raster.fill_bg(x, y, w, h, theme.background);
+        }
+        draw_grid(view, theme, raster, &mut canvas);
+        draw_marks(
+            plan,
+            vi,
+            view,
+            theme,
+            state,
+            frame,
+            &previous,
+            raster,
+            &mut canvas,
+            &mut glyphs,
+        );
+        draw_axes(view, theme, raster);
+        draw_labels(plan, view, theme, state, raster, &mut canvas);
+        draw_legends(vi, view, theme, state, raster);
+        draw_title(view, theme, raster);
+    }
+    // 覆盖层：框选、tooltip。
+    if let Some((a, b)) = state.brush {
+        draw_brush(
+            a,
+            b,
+            plan.themes.first().cloned().unwrap_or_default(),
+            raster,
+        );
+    }
+    if let Some(tip) = tooltip(plan, state, raster) {
+        let theme = plan.themes.get(tip.view).cloned().unwrap_or_default();
+        draw_tooltip(&tip, &plan.views[tip.view], &theme, raster);
+    }
+}
+
+fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
+    let (px, py, pw, ph) = view.plot;
+    let style = theme.grid;
+    for axis in &view.axes {
+        if !axis.grid {
+            continue;
+        }
+        match axis.position {
+            "left" => {
+                for t in &axis.ticks {
+                    let row = t.pos.floor() as i32;
+                    if row >= (py + ph) as i32 - 1
+                        && view.axes.iter().any(|a| a.position == "bottom" && a.line)
+                    {
+                        continue;
+                    }
+                    for x in px as i32..(px + pw) as i32 {
+                        raster.put(x, row, theme.grid_h, style);
+                    }
+                }
+            }
+            "bottom" => {
+                for t in &axis.ticks {
+                    let col = t.pos.floor() as i32;
+                    for y in py as i32..(py + ph) as i32 {
+                        raster.put(col, y, theme.grid_v, style);
+                    }
+                }
+            }
+            "radius" | "arc" => {
+                // 极坐标网格：同心圆与辐射线，用弱化颜色的盲文点。
+                let ((cx, cy), r) = view.coord.center();
+                canvas.reset(
+                    Resolution::Braille,
+                    u32::from(raster.width()),
+                    u32::from(raster.height()),
+                );
+                let grid_color = style
+                    .fg
+                    .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
+                    .unwrap_or(Rgb(90, 90, 90));
+                canvas.set_paint(Paint {
+                    color: grid_color,
+                    priority: 0,
+                    element: crate::raster::NO_ELEMENT,
+                });
+                if axis.position == "radius" {
+                    // 同心圆：固定 y（半径），x 从 0 到 1 绕一圈。
+                    for t in &axis.ticks {
+                        let mapped: Vec<(f64, f64)> = (0..=96)
+                            .map(|i| view.coord.map((f64::from(i) / 96.0, t.pos)))
+                            .collect();
+                        canvas.polyline(&mapped);
+                    }
+                } else {
+                    for t in &axis.ticks {
+                        let outer = view.coord.map((t.pos, 0.0));
+                        canvas.line(cx, cy, outer.0, outer.1);
+                    }
+                    let _ = r;
+                }
+                let mut tmp = Raster::new(raster.width(), raster.height());
+                canvas.composite(&mut tmp, 0, 0);
+                for y in 0..raster.height() {
+                    for x in 0..raster.width() {
+                        let c = tmp.cell(x, y);
+                        if c.ch != ' ' {
+                            raster.put(
+                                i32::from(x),
+                                i32::from(y),
+                                c.ch,
+                                Style {
+                                    fg: c.fg,
+                                    bg: None,
+                                    attrs: style.attrs,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 图元在当前交互状态下的颜色与属性。
+fn element_style(
+    el: &Element,
+    state: &ChartState,
+    view_index: usize,
+    view: &ViewPlan,
+    theme: &Theme,
+) -> (Rgb, u8, u16) {
+    let (mut color, mut attrs) = theme.apply_opacity(el.color, el.opacity);
+    let mut priority = 0u16;
+    let mut faded = false;
+    if !state.active.is_empty() {
+        if state.active.contains(&el.key) {
+            priority += 2;
+            attrs |= attr::BOLD;
+        } else {
+            faded = true;
+        }
+    }
+    if !state.selected.is_empty() {
+        if state.selected.contains(&el.key) {
+            priority += 3;
+            attrs |= attr::BOLD;
+        } else {
+            faded = true;
+        }
+    }
+    if let Some(focus) = &state.focus
+        && *focus == el.key
+    {
+        priority += 2;
+        attrs |= attr::BOLD;
+    }
+    for ((v, key), value) in &state.legend_active {
+        if *v == view_index
+            && view
+                .scales
+                .iter()
+                .any(|s| &s.key == key && &*s.name == "color")
+            && el.color_value.to_key() != *value
+        {
+            faded = true;
+        }
+    }
+    if faded {
+        color = theme.fade(color);
+    }
+    (color, attrs, priority)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_marks(
+    plan: &Plan,
+    vi: usize,
+    view: &ViewPlan,
+    theme: &Theme,
+    state: &ChartState,
+    frame: Frame<'_>,
+    previous: &HashMap<&Arc<str>, &Element>,
+    raster: &mut Raster,
+    canvas: &mut Canvas,
+    glyphs: &mut Vec<(i32, i32, char, Style, u32)>,
+) {
+    for (mi, range) in view.marks.iter().enumerate() {
+        let els = &plan.elements[range.start as usize..range.end as usize];
+        if els.is_empty() {
+            continue;
+        }
+        let mut resolutions: Vec<Resolution> = els.iter().map(|e| e.resolution).collect();
+        resolutions.dedup();
+        resolutions.sort_by_key(|r| *r as u8);
+        resolutions.dedup();
+        for res in resolutions {
+            canvas.reset(res, u32::from(raster.width()), u32::from(raster.height()));
+            glyphs.clear();
+            for el in els.iter().filter(|e| e.resolution == res) {
+                let (color, attrs, priority) = element_style(el, state, vi, view, theme);
+                let Some((mark, mark_opts, mark_kind)) =
+                    plan.marks.get(el.view).and_then(|m| m.get(el.mark))
+                else {
+                    continue;
+                };
+                let animated = animate::frame(
+                    el,
+                    previous.get(&el.key).copied(),
+                    frame.progress,
+                    view.kind,
+                    mark_kind,
+                    mark_opts,
+                    theme,
+                );
+                let el = animated.as_ref().unwrap_or(el);
+                let mut ctx = DrawCtx {
+                    canvas,
+                    glyphs,
+                    coord: &view.coord,
+                    kind: view.kind,
+                    theme,
+                    color,
+                    attrs,
+                    priority: priority + (mi as u16) * 8,
+                    opts: mark_opts,
+                };
+                mark.draw(el, &mut ctx);
+            }
+            canvas.composite(raster, 0, 0);
+            for &(x, y, ch, style, id) in glyphs.iter() {
+                raster.put(x, y, ch, style);
+                raster.set_hit(x, y, id);
+            }
+        }
+    }
+}
+
+fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    let (px, py, pw, ph) = view.plot;
+    let (px, py, pw, ph) = (px as i32, py as i32, pw as i32, ph as i32);
+    let has_bottom_line = view.axes.iter().any(|a| a.position == "bottom" && a.line);
+    for axis in &view.axes {
+        match axis.position {
+            "left" => {
+                let x = px - 1;
+                if axis.line {
+                    for y in py..py + ph {
+                        raster.put(x, y, '│', theme.axis);
+                    }
+                }
+                for t in &axis.ticks {
+                    let row = (t.pos.floor() as i32).clamp(py, py + ph - 1);
+                    if axis.line {
+                        raster.put(x, row, '┤', theme.axis);
+                    }
+                    if t.show {
+                        let w = width(&t.label);
+                        raster.text(x - 1 - w, row, &t.label, theme.muted, x);
+                    }
+                }
+                if let Some(title) = &axis.title {
+                    let row = py - 1;
+                    let start = (view.rect.0).max(x - 1 - width(title)).max(view.rect.0);
+                    raster.text(
+                        start,
+                        row,
+                        &truncate(title, view.rect.2),
+                        theme.muted,
+                        view.rect.0 + view.rect.2,
+                    );
+                }
+            }
+            "bottom" => {
+                let row = py + ph;
+                let mut label_row = row;
+                if axis.line {
+                    for x in px..px + pw {
+                        raster.put(x, row, '─', theme.axis);
+                    }
+                    let left_line = view.axes.iter().any(|a| a.position == "left" && a.line);
+                    if left_line {
+                        raster.put(px - 1, row, '└', theme.axis);
+                    }
+                    label_row = row + 1;
+                }
+                for t in &axis.ticks {
+                    let col = t.pos.floor() as i32;
+                    if axis.line && col >= px && col < px + pw {
+                        raster.put(col, row, '┬', theme.axis);
+                    }
+                    if t.show {
+                        let w = width(&t.label);
+                        let start = (col - w / 2).clamp(
+                            view.rect.0,
+                            (view.rect.0 + view.rect.2 - w).max(view.rect.0),
+                        );
+                        raster.text(
+                            start,
+                            label_row,
+                            &t.label,
+                            theme.muted,
+                            view.rect.0 + view.rect.2,
+                        );
+                    }
+                }
+                if let Some(title) = &axis.title {
+                    let w = width(title);
+                    let start = (px + pw - w).max(view.rect.0);
+                    raster.text(
+                        start,
+                        label_row + 1,
+                        title,
+                        theme.muted,
+                        view.rect.0 + view.rect.2,
+                    );
+                }
+                let _ = has_bottom_line;
+            }
+            "arc" => {
+                let ((cx, cy), _) = view.coord.center();
+                for t in &axis.ticks {
+                    let (x, y) = view.coord.map((t.pos, 0.0));
+                    let dx = x - cx;
+                    let w = width(&t.label);
+                    let lx = if dx.abs() < 1.0 {
+                        x - f64::from(w) / 2.0
+                    } else if dx > 0.0 {
+                        x + 1.0
+                    } else {
+                        x - f64::from(w) - 1.0
+                    };
+                    let ly = if y < cy - 0.5 {
+                        y - 1.0
+                    } else if y > cy + 0.5 {
+                        y + 0.5
+                    } else {
+                        y - 0.5
+                    };
+                    raster.text(
+                        lx.round() as i32,
+                        ly.round() as i32,
+                        &t.label,
+                        theme.muted,
+                        view.rect.0 + view.rect.2,
+                    );
+                }
+            }
+            "radius" => {
+                for t in axis.ticks.iter().skip(1) {
+                    let (x, y) = view.coord.map((0.0, t.pos));
+                    raster.text(
+                        x.round() as i32 + 1,
+                        y.floor() as i32,
+                        &t.label,
+                        theme.muted,
+                        view.rect.0 + view.rect.2,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn draw_labels(
+    plan: &Plan,
+    view: &ViewPlan,
+    theme: &Theme,
+    state: &ChartState,
+    raster: &mut Raster,
+    canvas: &mut Canvas,
+) {
+    // 连接线。
+    let connectors: Vec<&Vec<(f64, f64)>> = view
+        .labels
+        .iter()
+        .filter(|l| l.show && l.connector.len() >= 2)
+        .map(|l| &l.connector)
+        .collect();
+    if !connectors.is_empty() {
+        canvas.reset(
+            Resolution::Braille,
+            u32::from(raster.width()),
+            u32::from(raster.height()),
+        );
+        for l in view
+            .labels
+            .iter()
+            .filter(|l| l.show && l.connector.len() >= 2)
+        {
+            let color = plan
+                .elements
+                .get(l.element as usize)
+                .map_or(Rgb(128, 128, 128), |e| e.color);
+            canvas.set_paint(Paint {
+                color,
+                priority: 0,
+                element: l.element,
+            });
+            canvas.polyline(&l.connector);
+        }
+        canvas.composite(raster, 0, 0);
+    }
+    for l in view.labels.iter().filter(|l| l.show) {
+        let el = plan.elements.get(l.element as usize);
+        let hidden = el.is_some_and(|e| !state.active.is_empty() && !state.active.contains(&e.key));
+        let style = match l.background {
+            Some(bg) => {
+                // 标签在图元内部：WCAG 对比度选黑或白（G2 contrastReverse）。
+                let fg = if bg.contrast(Rgb(0, 0, 0)) >= bg.contrast(Rgb(255, 255, 255)) {
+                    Rgb(0, 0, 0)
+                } else {
+                    Rgb(255, 255, 255)
+                };
+                Style {
+                    fg: Some(l.color.unwrap_or(fg)),
+                    bg: None,
+                    attrs: 0,
+                }
+            }
+            None => Style {
+                fg: l.color.or(theme.text.fg),
+                bg: None,
+                attrs: theme.text.attrs | if hidden { attr::DIM } else { 0 },
+            },
+        };
+        raster.text(l.x, l.y, &l.text, style, i32::from(raster.width()));
+    }
+}
+
+fn draw_legends(
+    vi: usize,
+    view: &ViewPlan,
+    theme: &Theme,
+    state: &ChartState,
+    raster: &mut Raster,
+) {
+    for l in &view.legends {
+        let key = &view.scales[l.scale].key;
+        if l.continuous {
+            let s = &view.scales[l.scale];
+            let (x, y, w, _) = l.rect;
+            let lo = s.format(&crate::data::Value::Num(s.d0));
+            let hi = s.format(&crate::data::Value::Num(s.d1));
+            let ramp_w = (w - width(&lo) - width(&hi) - 4).clamp(4, 24);
+            let total = width(&lo) + ramp_w + width(&hi) + 2;
+            let mut cx = x + (w - total) / 2;
+            cx += raster.text(cx, y, &lo, theme.muted, x + w) + 1;
+            for i in 0..ramp_w {
+                let t = f64::from(i) / f64::from((ramp_w - 1).max(1));
+                let v = s.d0 + (s.d1 - s.d0) * t;
+                let color = s
+                    .map_color(&crate::data::Value::Num(v))
+                    .unwrap_or(theme.color);
+                raster.put(cx + i, y, '█', Style::fg(color));
+            }
+            raster.text(cx + ramp_w + 1, y, &hi, theme.muted, x + w);
+            continue;
+        }
+        for it in &l.items {
+            let hidden = state.is_hidden(vi, key, &it.value.to_key());
+            let active = state.legend_active.get(&(vi, key.clone()));
+            let faded = hidden || active.is_some_and(|a| *a != it.value.to_key());
+            let color = if faded {
+                theme.fade(it.color)
+            } else {
+                it.color
+            };
+            raster.put(
+                it.x,
+                it.y,
+                if hidden { '○' } else { it.marker },
+                Style::fg(color),
+            );
+            let mut style = theme.muted;
+            if hidden {
+                style.attrs |= attr::DIM;
+            }
+            raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
+            raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
+        }
+    }
+}
+
+fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    let Some((title, sub)) = &view.title else {
+        return;
+    };
+    let (x, y, w, _) = view.rect;
+    raster.text(
+        x,
+        y,
+        &truncate(title, w),
+        theme.text.with(attr::BOLD),
+        x + w,
+    );
+    if let Some(sub) = sub {
+        raster.text(x, y + 1, &truncate(sub, w), theme.muted, x + w);
+    }
+}
+
+fn draw_brush(a: (u16, u16), b: (u16, u16), theme: Theme, raster: &mut Raster) {
+    let (x0, x1) = (i32::from(a.0.min(b.0)), i32::from(a.0.max(b.0)));
+    let (y0, y1) = (i32::from(a.1.min(b.1)), i32::from(a.1.max(b.1)));
+    let style = Style {
+        fg: Some(theme.color),
+        bg: None,
+        attrs: 0,
+    };
+    for x in x0..=x1 {
+        raster.put(x, y0, '─', style);
+        raster.put(x, y1, '─', style);
+    }
+    for y in y0..=y1 {
+        raster.put(x0, y, '│', style);
+        raster.put(x1, y, '│', style);
+    }
+    raster.put(x0, y0, '┌', style);
+    raster.put(x1, y0, '┐', style);
+    raster.put(x0, y1, '└', style);
+    raster.put(x1, y1, '┘', style);
+}
+
+/// 根据指针或键盘焦点求 tooltip 内容。柱、线、面积按 x 共享（G2 shared / series tooltip），
+/// 其他按命中的图元。`raster` 必须是已经画好图元的画布（用它的命中表）。
+pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<TooltipContent> {
+    let (px, py) = match (&state.focus, state.pointer) {
+        (Some(key), _) => {
+            let el = plan.elements.iter().find(|e| &e.key == key)?;
+            let p = el.points.last().copied()?;
+            ((p.0.max(0.0)) as u16, (p.1.max(0.0)) as u16)
+        }
+        (None, Some(p)) => p,
+        (None, None) => return None,
+    };
+    let vi = plan.views.iter().position(|v| {
+        let (x, y, w, h) = v.plot;
+        f64::from(px) >= x - 0.5
+            && f64::from(px) < x + w + 0.5
+            && f64::from(py) >= y - 0.5
+            && f64::from(py) < y + h + 0.5
+    })?;
+    let view = &plan.views[vi];
+    let hit = raster
+        .hit(px, py)
+        .and_then(|id| plan.elements.get(id as usize))
+        .filter(|e| e.view == vi);
+    let shared = !view.kind.polar
+        && view.marks.iter().any(|r| {
+            plan.elements[r.start as usize..r.end as usize]
+                .iter()
+                .any(|e| !e.series.is_empty() || e.norm.len() == 4)
+        });
+    if shared && hit.is_none_or(|e| !e.title.is_empty() || !e.items.is_empty()) {
+        // 按 x 找同一类别（或最近的点）的所有图元。
+        let (nx, _) = view
+            .coord
+            .invert((f64::from(px) + 0.5, f64::from(py) + 0.5));
+        let along = if view.kind.transposed {
+            f64::from(py) + 0.5
+        } else {
+            f64::from(px) + 0.5
+        };
+        let mut picked: Vec<(u32, TooltipItem)> = Vec::new();
+        let mut title = String::new();
+        let mut anchor = along;
+        for r in &view.marks {
+            for el in &plan.elements[r.start as usize..r.end as usize] {
+                if el.items.is_empty() && el.title.is_empty() {
+                    continue;
+                }
+                if !el.series.is_empty() {
+                    // 系列：取 x 最近的点。
+                    let best = el
+                        .points
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| !p.0.is_nan())
+                        .min_by(|a, b| {
+                            let da = if view.kind.transposed { a.1.1 } else { a.1.0 };
+                            let db = if view.kind.transposed { b.1.1 } else { b.1.0 };
+                            (da - along).abs().total_cmp(&(db - along).abs())
+                        });
+                    let Some((i, p)) = best else { continue };
+                    let d = if view.kind.transposed { p.1 } else { p.0 };
+                    if (d - along).abs() > (view.plot.2 / 2.0).max(2.0) {
+                        continue;
+                    }
+                    anchor = d;
+                    let row = el.series.get(i).copied().unwrap_or(el.index);
+                    let item = series_item(plan, el, row);
+                    if title.is_empty() {
+                        title = series_title(plan, el, row);
+                    }
+                    picked.push((el.id, item));
+                } else {
+                    let (lo, hi) = if view.kind.transposed {
+                        (el.bbox.1, el.bbox.3)
+                    } else {
+                        (el.bbox.0, el.bbox.2)
+                    };
+                    let band_lo = lo.floor().min(hi.floor());
+                    let band_hi = hi.ceil().max(band_lo + 1.0);
+                    if along >= band_lo && along < band_hi {
+                        if title.is_empty() {
+                            title = el.title.clone();
+                        }
+                        picked.extend(el.items.iter().cloned().map(|i| (el.id, i)));
+                        anchor = (lo + hi) / 2.0;
+                    }
+                }
+            }
+        }
+        let _ = nx;
+        if picked.is_empty() {
+            return None;
+        }
+        let crosshair = (!view.kind.transposed).then_some(anchor.floor() as i32);
+        return Some(TooltipContent {
+            view: vi,
+            x: if view.kind.transposed {
+                i32::from(px)
+            } else {
+                anchor.floor() as i32
+            },
+            y: if view.kind.transposed {
+                anchor.floor() as i32
+            } else {
+                i32::from(py)
+            },
+            title,
+            elements: picked.iter().map(|(id, _)| *id).collect(),
+            items: picked.into_iter().map(|(_, i)| i).collect(),
+            crosshair_x: crosshair,
+        });
+    }
+    let el = hit?;
+    if el.items.is_empty() && el.title.is_empty() {
+        return None;
+    }
+    Some(TooltipContent {
+        view: vi,
+        x: i32::from(px),
+        y: i32::from(py),
+        title: el.title.clone(),
+        items: el.items.clone(),
+        elements: vec![el.id],
+        crosshair_x: None,
+    })
+}
+
+/// 系列图元某一行的 tooltip 项（折线按点取值）。
+fn series_item(plan: &Plan, el: &Element, row: u32) -> TooltipItem {
+    let mut item = el.items.first().cloned().unwrap_or(TooltipItem {
+        name: String::new(),
+        value: String::new(),
+        color: Some(el.color),
+    });
+    if let Some(v) = plan.series_values.get(&(el.id, row)) {
+        item.value = v.1.clone();
+    }
+    item
+}
+
+fn series_title(plan: &Plan, el: &Element, row: u32) -> String {
+    plan.series_values
+        .get(&(el.id, row))
+        .map_or_else(|| el.title.clone(), |v| v.0.clone())
+}
+
+fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    let (_px, py, _pw, ph) = view.plot;
+    if let Some(cx) = tip.crosshair_x {
+        for y in py as i32..(py + ph) as i32 {
+            if raster.cell(cx as u16, y as u16).ch == ' ' {
+                raster.put(cx, y, '│', theme.grid);
+            }
+        }
+    }
+    let mut lines: Vec<(String, Option<Rgb>, bool)> = Vec::new();
+    if !tip.title.is_empty() {
+        lines.push((tip.title.clone(), None, true));
+    }
+    let name_w = tip.items.iter().map(|i| width(&i.name)).max().unwrap_or(0);
+    for it in &tip.items {
+        let pad = " ".repeat((name_w - width(&it.name)).max(0) as usize);
+        let text = if it.name.is_empty() {
+            it.value.clone()
+        } else {
+            format!("{}{pad}  {}", it.name, it.value)
+        };
+        lines.push((text, it.color, false));
+    }
+    let inner = lines
+        .iter()
+        .map(|(t, c, _)| width(t) + if c.is_some() { 2 } else { 0 })
+        .max()
+        .unwrap_or(0)
+        .min(i32::from(raster.width()) - 4);
+    let (bw, bh) = (inner + 4, lines.len() as i32 + 2);
+    let (rw, rh) = (i32::from(raster.width()), i32::from(raster.height()));
+    let mut x = tip.x + 2;
+    if x + bw > rw {
+        x = tip.x - bw - 1;
+    }
+    let x = x.clamp(0, (rw - bw).max(0));
+    let y = (tip.y - bh / 2).clamp(0, (rh - bh).max(0));
+    let border = Style {
+        fg: theme.axis.fg,
+        bg: theme.tooltip.bg,
+        attrs: theme.axis.attrs,
+    };
+    let body = Style {
+        fg: theme.tooltip.fg,
+        bg: theme.tooltip.bg,
+        attrs: 0,
+    };
+    for yy in y..y + bh {
+        for xx in x..x + bw {
+            let ch = match (xx == x, xx == x + bw - 1, yy == y, yy == y + bh - 1) {
+                (true, _, true, _) => '╭',
+                (_, true, true, _) => '╮',
+                (true, _, _, true) => '╰',
+                (_, true, _, true) => '╯',
+                (_, _, true, _) | (_, _, _, true) => '─',
+                (true, _, _, _) | (_, true, _, _) => '│',
+                _ => ' ',
+            };
+            let style = if ch == ' ' { body } else { border };
+            raster.put(
+                xx,
+                yy,
+                ch,
+                Style {
+                    bg: theme.tooltip.bg.or(theme.background),
+                    ..style
+                },
+            );
+        }
+    }
+    for (i, (text, color, bold)) in lines.iter().enumerate() {
+        let ty = y + 1 + i as i32;
+        let mut tx = x + 2;
+        if let Some(c) = color {
+            raster.put(
+                tx,
+                ty,
+                '■',
+                Style {
+                    fg: Some(*c),
+                    bg: theme.tooltip.bg.or(theme.background),
+                    attrs: 0,
+                },
+            );
+            tx += 2;
+        }
+        let style = Style {
+            fg: body.fg,
+            bg: theme.tooltip.bg.or(theme.background),
+            attrs: if *bold { attr::BOLD } else { 0 },
+        };
+        raster.text(tx, ty, &truncate(text, x + bw - 2 - tx), style, x + bw - 2);
+    }
+}

@@ -5661,6 +5661,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "termchart"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "termframe",
+ "unicode-width",
+]
+
+[[package]]
 name = "termframe"
 version = "0.1.0"
 dependencies = [

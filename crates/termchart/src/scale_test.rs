@@ -1,0 +1,166 @@
+use super::*;
+use crate::opt;
+
+fn desc(name: &str, kind: Kind, domain: Domain, opts: Opt) -> ScaleDesc {
+    ScaleDesc {
+        name: name.into(),
+        key: name.into(),
+        kind,
+        domain,
+        opts,
+        fields: vec![],
+        temporal: false,
+        pinned: vec![],
+    }
+}
+
+fn infer(name: &str, column: Column, opts: Opt) -> Kind {
+    let rows: Vec<u32> = (0..column.len() as u32).collect();
+    let mut b = DomainBuilder::new(false);
+    b.add(&column, &rows);
+    infer_kind(name, &b, &opts, None)
+}
+
+#[test]
+fn infers_types_like_g2() {
+    let strs = Column::Str(vec![Some("a".into()), Some("b".into())]);
+    assert_eq!(infer("x", strs.clone(), Opt::Null), Kind::Point);
+    assert_eq!(infer("color", strs, Opt::Null), Kind::Ordinal);
+    assert_eq!(
+        infer("y", Column::Num(vec![1.0, 2.0]), Opt::Null),
+        Kind::Linear
+    );
+    assert_eq!(
+        infer("color", Column::Num(vec![1.0, 2.0]), Opt::Null),
+        Kind::Sequential
+    );
+    assert_eq!(
+        infer("x", Column::Time(vec![Some(0), Some(1)]), Opt::Null),
+        Kind::Time
+    );
+    assert_eq!(
+        infer("y", Column::Num(vec![1.0]), opt! {"type" => "log"}),
+        Kind::Log
+    );
+    assert_eq!(
+        infer(
+            "x",
+            Column::Num(vec![1.0]),
+            opt! {"domain" => vec!["a", "b"]}
+        ),
+        Kind::Point
+    );
+}
+
+#[test]
+fn band_scale_positions_and_bandwidth() {
+    let cats = Domain::Cat(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+    let s = desc("x", Kind::Band, cats, opt! {"padding" => 0.0}).instantiate(&[], None);
+    assert_eq!(s.map(&"a".into()), 0.0);
+    assert_eq!(s.map(&"c".into()), 0.5);
+    assert_eq!(s.bandwidth(), 0.25);
+    assert!(s.map(&"zzz".into()).is_nan());
+    assert_eq!(s.invert(0.6), Value::from("c"));
+    let padded = desc(
+        "x",
+        Kind::Band,
+        Domain::Cat(vec!["a".into(), "b".into()]),
+        Opt::Null,
+    )
+    .instantiate(&[], None);
+    assert!(padded.bandwidth() < 0.5 && padded.map(&"a".into()) > 0.0);
+}
+
+#[test]
+fn linear_y_is_reversed_and_nice() {
+    let s = desc("y", Kind::Linear, Domain::Num(0.0, 275.0), Opt::Null).instantiate(&[], Some(5));
+    assert_eq!((s.d0, s.d1), (0.0, 300.0));
+    assert_eq!(s.map(&Value::Num(0.0)), 1.0);
+    assert_eq!(s.map(&Value::Num(300.0)), 0.0);
+    assert_eq!(s.invert(0.5), Value::Num(150.0));
+    let ticks: Vec<String> = s.ticks().iter().map(|t| s.format(t)).collect();
+    assert_eq!(ticks.first().map(String::as_str), Some("0"));
+    assert_eq!(ticks.last().map(String::as_str), Some("300"));
+    let fixed = desc(
+        "y",
+        Kind::Linear,
+        Domain::Num(3.0, 7.0),
+        opt! {"nice" => false, "zero" => true},
+    )
+    .instantiate(&[], Some(5));
+    assert_eq!((fixed.d0, fixed.d1), (0.0, 7.0));
+}
+
+#[test]
+fn color_scales_use_palettes_and_ramps() {
+    let palette = palette::categorical("category10").unwrap();
+    let s = desc(
+        "color",
+        Kind::Ordinal,
+        Domain::Cat(vec!["a".into(), "b".into()]),
+        Opt::Null,
+    )
+    .instantiate(&palette, None);
+    assert_eq!(s.map_color(&"b".into()), Some(palette[1]));
+    let seq = desc(
+        "color",
+        Kind::Sequential,
+        Domain::Num(0.0, 10.0),
+        opt! {"palette" => "blues"},
+    )
+    .instantiate(&palette, None);
+    assert_eq!(seq.map_color(&Value::Num(0.0)), Rgb::parse("#f7fbff"));
+    let custom = desc(
+        "color",
+        Kind::Ordinal,
+        Domain::Cat(vec!["x".into()]),
+        opt! {"range" => vec!["#ff0000"]},
+    )
+    .instantiate(&palette, None);
+    assert_eq!(custom.map_color(&"x".into()), Some(Rgb(255, 0, 0)));
+    let q = desc(
+        "color",
+        Kind::Quantize,
+        Domain::Num(0.0, 100.0),
+        opt! {"range" => vec!["#000000", "#ffffff"]},
+    )
+    .instantiate(&palette, None);
+    assert_eq!(q.map_color(&Value::Num(10.0)), Some(Rgb(0, 0, 0)));
+    assert_eq!(q.map_color(&Value::Num(90.0)), Some(Rgb(255, 255, 255)));
+}
+
+#[test]
+fn log_and_time_ticks_and_formatters() {
+    let s = desc("y", Kind::Log, Domain::Num(1.0, 950.0), Opt::Null).instantiate(&[], Some(5));
+    assert_eq!(s.d1, 1000.0);
+    assert_eq!(s.ticks().len(), 4);
+    let t0 = crate::time::parse_iso("2026-01-01").unwrap() as f64;
+    let t1 = crate::time::parse_iso("2026-12-31").unwrap() as f64;
+    let t = desc("x", Kind::Time, Domain::Num(t0, t1), Opt::Null).instantiate(&[], Some(4));
+    let labels: Vec<String> = t.ticks().iter().map(|v| t.format(v)).collect();
+    assert_eq!(labels, vec!["2026-01", "2026-04", "2026-07", "2026-10"]);
+    let f = desc(
+        "y",
+        Kind::Linear,
+        Domain::Num(0.0, 1.0),
+        opt! {"labelFormatter" => ".0%"},
+    )
+    .instantiate(&[], Some(3));
+    assert_eq!(f.format(&Value::Num(0.5)), "50%");
+    let e = desc(
+        "y",
+        Kind::Linear,
+        Domain::Num(0.0, 1.0),
+        opt! {"labelFormatter" => opt! {"expr" => "value * 10 + 'k'"}},
+    )
+    .instantiate(&[], Some(3));
+    assert_eq!(e.format(&Value::Num(0.5)), "5k");
+    let tf = desc(
+        "x",
+        Kind::Time,
+        Domain::Num(t0, t1),
+        opt! {"labelFormatter" => "%b"},
+    )
+    .instantiate(&[], Some(4));
+    assert_eq!(tf.format(&Value::Time(t0 as i64)), "Jan");
+}

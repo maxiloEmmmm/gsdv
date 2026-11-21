@@ -1,0 +1,981 @@
+//! mark 变换（G2 `src/transform`）：每个变换读写 [`MarkState`]（行下标 + 通道列）。
+//!
+//! 与 G2 相同，通道列的长度始终等于数据行数；聚合类变换把结果写在每组的代表行上，
+//! 并把 index 收缩为代表行。
+
+use crate::data::{Column, Row, Value};
+use crate::expr::{Expr, RowScope};
+use crate::model::{Channel, MarkState};
+use crate::opts::Opt;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+fn num_col(len: usize) -> Vec<f64> {
+    vec![f64::NAN; len]
+}
+
+fn set_num(state: &mut MarkState, name: &str, values: Vec<f64>, field: Option<Arc<str>>) {
+    state.set_channel(Channel {
+        name: Arc::from(name),
+        column: Arc::new(Column::Num(values)),
+        field,
+        constant: false,
+        visual: false,
+    });
+}
+
+fn field_of(state: &MarkState, name: &str) -> Option<Arc<str>> {
+    state.channel(name).and_then(|c| c.field.clone())
+}
+
+/// 按若干通道的值把 index 分组（保持首次出现顺序）。
+fn groups_by(state: &MarkState, channels: &[&str]) -> Vec<Vec<u32>> {
+    let cols: Vec<&Column> = channels
+        .iter()
+        .filter_map(|c| state.channel(c).map(|c| &*c.column))
+        .collect();
+    if cols.is_empty() {
+        return if state.index.is_empty() {
+            Vec::new()
+        } else {
+            vec![state.index.clone()]
+        };
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, Vec<u32>> = HashMap::new();
+    for &r in &state.index {
+        let mut key = String::new();
+        for c in &cols {
+            key.push_str(&c.get(r as usize).to_key());
+            key.push('\u{1f}');
+        }
+        map.entry(key.clone())
+            .or_insert_with(|| {
+                order.push(key);
+                Vec::new()
+            })
+            .push(r);
+    }
+    order.into_iter().filter_map(|k| map.remove(&k)).collect()
+}
+
+fn group_channels(o: &Opt, default: &[&str]) -> Vec<String> {
+    match o.get("groupBy") {
+        Opt::Str(s) => vec![s.to_string()],
+        Opt::Arr(a) => a
+            .iter()
+            .filter_map(|v| v.str().map(str::to_string))
+            .collect(),
+        _ => default.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// 聚合。
+pub fn reduce(name: &str, values: &[f64]) -> f64 {
+    let finite: Vec<f64> = values.iter().copied().filter(|v| !v.is_nan()).collect();
+    match name {
+        "count" => values.len() as f64,
+        "sum" => finite.iter().sum(),
+        "mean" | "avg" => {
+            if finite.is_empty() {
+                f64::NAN
+            } else {
+                finite.iter().sum::<f64>() / finite.len() as f64
+            }
+        }
+        "median" => {
+            let mut v = finite;
+            v.sort_by(f64::total_cmp);
+            match v.len() {
+                0 => f64::NAN,
+                n if n % 2 == 1 => v[n / 2],
+                n => (v[n / 2 - 1] + v[n / 2]) / 2.0,
+            }
+        }
+        "max" => finite.iter().copied().fold(f64::NAN, f64::max),
+        "min" => finite.iter().copied().fold(f64::NAN, f64::min),
+        "first" => values.first().copied().unwrap_or(f64::NAN),
+        "last" => values.last().copied().unwrap_or(f64::NAN),
+        "deviation" => {
+            let n = finite.len() as f64;
+            if n < 2.0 {
+                return f64::NAN;
+            }
+            let mean = finite.iter().sum::<f64>() / n;
+            (finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
+        }
+        "variance" => {
+            let n = finite.len() as f64;
+            if n < 2.0 {
+                return f64::NAN;
+            }
+            let mean = finite.iter().sum::<f64>() / n;
+            finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)
+        }
+        _ => f64::NAN,
+    }
+}
+
+/// 执行一个变换。未知变换返回错误。
+pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
+    let name = spec.str().or_else(|| spec.get("type").str()).unwrap_or("");
+    let len = state.data.len();
+    match name {
+        // ---- 推断变换 ----
+        "maybeZeroY1" => {
+            if state.channel("y1").is_none() && state.channel("y").is_some() {
+                set_num(state, "y1", vec![0.0; len], None);
+            }
+        }
+        "maybeZeroX" | "maybeZeroY" => {
+            let ch = if name == "maybeZeroX" { "x" } else { "y" };
+            if state.channel(ch).is_none() {
+                set_num(state, ch, vec![0.0; len], None);
+                state.opts.obj_mut();
+                let mut scale = state.opts.get("scale").clone();
+                let mut s = scale.get(ch).clone();
+                if s.get("guide").is_null() {
+                    s.obj_mut().set("guide", Opt::Bool(false));
+                }
+                scale.obj_mut().set(ch, s);
+                state.opts.obj_mut().set("scale", scale);
+            }
+        }
+        "maybeSeries" => {
+            if state.channel("series").is_none()
+                && let Some(c) = state.channel("color").cloned()
+            {
+                state.set_channel(Channel {
+                    name: Arc::from("series"),
+                    ..c
+                });
+            }
+        }
+        "maybeIdentityX" | "maybeIdentityY" => {
+            let (a, b) = if name == "maybeIdentityX" {
+                ("x", "x1")
+            } else {
+                ("y", "y1")
+            };
+            if state.channel(b).is_none()
+                && let Some(c) = state.channel(a).cloned()
+            {
+                state.set_channel(Channel {
+                    name: Arc::from(b),
+                    ..c
+                });
+            }
+        }
+        "maybeTuple" => {
+            if state.channel("x").is_none() && state.data.column("0").is_some() {
+                let c = state.data.column("0").cloned().expect("已检查");
+                state.set_channel(Channel {
+                    name: "x".into(),
+                    column: Arc::new(c),
+                    field: None,
+                    constant: false,
+                    visual: false,
+                });
+            }
+            if state.channel("y").is_none() && state.data.column("1").is_some() {
+                let c = state.data.column("1").cloned().expect("已检查");
+                state.set_channel(Channel {
+                    name: "y".into(),
+                    column: Arc::new(c),
+                    field: None,
+                    constant: false,
+                    visual: false,
+                });
+            }
+        }
+        "maybeSize" | "maybeKey" | "maybeTitle" | "maybeTooltip" | "stackEnter" => {}
+        // ---- 统计变换 ----
+        "stackY" => stack_y(spec, state),
+        "normalizeY" => normalize_y(spec, state),
+        "dodgeX" => dodge_x(spec, state),
+        "groupX" => group(spec, state, &["x"]),
+        "groupY" => group(spec, state, &["y"]),
+        "group" => group(spec, state, &["x", "y"]),
+        "groupColor" => group(spec, state, &["color"]),
+        "groupN" => group(spec, state, &[]),
+        "binX" => bin_x(spec, state),
+        "bin" => bin_xy(spec, state),
+        "sortX" => sort_domain(spec, state, "x"),
+        "sortY" => sort_domain(spec, state, "y"),
+        "sortColor" => sort_domain(spec, state, "color"),
+        "sort" => sort_index(spec, state),
+        "filter" => filter(spec, state)?,
+        "select" | "selectX" | "selectY" => select(spec, state, name),
+        "symmetryY" => symmetry_y(spec, state),
+        "diffY" => diff_y(spec, state),
+        "jitter" | "jitterX" | "jitterY" => jitter(spec, state, name),
+        "sample" => sample(spec, state),
+        "flexX" => flex_x(spec, state),
+        "" => return Err("变换缺少 type".into()),
+        other => return Err(format!("未知的变换 {other}")),
+    }
+    Ok(())
+}
+
+fn stack_y(spec: &Opt, state: &mut MarkState) {
+    let len = state.data.len();
+    let Some(y) = state.channel("y").cloned() else {
+        return;
+    };
+    if state.channel("x").is_none() {
+        return;
+    }
+    let reverse = spec.get("reverse").bool().unwrap_or(false);
+    let group_by = group_channels(spec, &["x"]);
+    let refs: Vec<&str> = group_by.iter().map(String::as_str).collect();
+    let mut groups = groups_by(state, &refs);
+    // orderBy：按某通道或 "value"（y 值）排序每组内的堆叠顺序。
+    let order_by = spec.get("orderBy").str().map(str::to_string);
+    let y1_initial = state.channel("y1").map(|c| c.column.clone());
+    let series_key = state
+        .channel("series")
+        .or_else(|| state.channel("color"))
+        .map(|c| c.column.clone());
+    if let Some(order) = &order_by {
+        // 按系列整体统计量排序：同一系列在每组里位置一致。
+        let mut totals: HashMap<Arc<str>, f64> = HashMap::new();
+        if let Some(keys) = &series_key {
+            for &r in &state.index {
+                let k = keys.get(r as usize).to_key();
+                let v = y.column.num(r as usize);
+                let e = totals.entry(k).or_insert(match order.as_str() {
+                    "maxIndex" => f64::NEG_INFINITY,
+                    _ => 0.0,
+                });
+                match order.as_str() {
+                    "maxIndex" => *e = e.max(v),
+                    _ => *e += v,
+                }
+            }
+        }
+        for g in &mut groups {
+            g.sort_by(|&a, &b| {
+                let key = |r: u32| {
+                    series_key.as_ref().map_or(0.0, |k| {
+                        totals
+                            .get(&k.get(r as usize).to_key())
+                            .copied()
+                            .unwrap_or(0.0)
+                    })
+                };
+                match order.as_str() {
+                    "value" => y
+                        .column
+                        .num(a as usize)
+                        .total_cmp(&y.column.num(b as usize)),
+                    "series" => series_key.as_ref().map_or(std::cmp::Ordering::Equal, |k| {
+                        k.get(a as usize).to_key().cmp(&k.get(b as usize).to_key())
+                    }),
+                    _ => key(b).total_cmp(&key(a)),
+                }
+            });
+        }
+    }
+    let mut top = num_col(len);
+    let mut bottom = num_col(len);
+    for mut g in groups {
+        if reverse {
+            g.reverse();
+        }
+        let start = y1_initial.as_ref().map_or(0.0, |c| {
+            let v = c.num(g[0] as usize);
+            if v.is_nan() { 0.0 } else { v }
+        });
+        // 有显式 y1 的区间（例如瀑布、甘特）：堆的是区间长度。
+        let has_range = state.channel("y1").is_some_and(|c| c.field.is_some());
+        let (mut pos, mut neg) = (start, start);
+        for &r in &g {
+            let v = y.column.num(r as usize)
+                - if has_range {
+                    y1_initial.as_ref().map_or(0.0, |c| c.num(r as usize))
+                } else {
+                    0.0
+                };
+            if v.is_nan() {
+                continue;
+            }
+            if v >= 0.0 {
+                bottom[r as usize] = pos;
+                pos += v;
+                top[r as usize] = pos;
+            } else {
+                bottom[r as usize] = neg;
+                neg += v;
+                top[r as usize] = neg;
+            }
+        }
+    }
+    let field = y.field.clone();
+    set_num(state, "y", top, field.clone());
+    set_num(state, "y1", bottom, field);
+}
+
+fn normalize_y(spec: &Opt, state: &mut MarkState) {
+    let len = state.data.len();
+    let group_by = group_channels(spec, &["x"]);
+    let refs: Vec<&str> = group_by.iter().map(String::as_str).collect();
+    let basis = spec.get("basis").str().unwrap_or("max").to_string();
+    let groups = groups_by(state, &refs);
+    let ys: Vec<String> = state
+        .channels
+        .iter()
+        .map(|c| c.name.to_string())
+        .filter(|n| n.starts_with('y'))
+        .collect();
+    for name in ys {
+        let Some(c) = state.channel(&name).cloned() else {
+            continue;
+        };
+        let mut out = num_col(len);
+        for g in &groups {
+            // 基准取所有 y* 通道在组内的统计量（G2：默认 max，用于堆叠后的百分比）。
+            let values: Vec<f64> = g.iter().map(|&r| state.num("y", r)).collect();
+            let base = match basis.as_str() {
+                "max" => values.iter().copied().fold(f64::NAN, f64::max).max(
+                    state
+                        .channels
+                        .iter()
+                        .filter(|c| c.name.starts_with('y'))
+                        .flat_map(|c| g.iter().map(move |&r| c.column.num(r as usize)))
+                        .fold(f64::NAN, f64::max),
+                ),
+                other => reduce(other, &values),
+            };
+            for &r in g {
+                out[r as usize] = c.column.num(r as usize) / base;
+            }
+        }
+        set_num(state, &name, out, c.field.clone());
+    }
+}
+
+fn dodge_x(spec: &Opt, state: &mut MarkState) {
+    let Some(source) = state
+        .channel("series")
+        .or_else(|| state.channel("color"))
+        .cloned()
+    else {
+        return;
+    };
+    state.set_channel(Channel {
+        name: Arc::from("series"),
+        ..source
+    });
+    let padding = spec.get("padding").num().unwrap_or(0.0);
+    let mut scale = state.opts.get("scale").clone();
+    let mut series = scale.get("series").clone();
+    series.obj_mut().set("type", Opt::from("band"));
+    if series.get("padding").is_null() {
+        series.obj_mut().set("paddingInner", Opt::Num(padding));
+        series.obj_mut().set("paddingOuter", Opt::Num(0.0));
+    }
+    series.obj_mut().set("guide", Opt::Bool(false));
+    scale.obj_mut().set("series", series);
+    state.opts.obj_mut().set("scale", scale);
+}
+
+fn group(spec: &Opt, state: &mut MarkState, by: &[&str]) {
+    let len = state.data.len();
+    let mut keys: Vec<String> = match spec.get("groupBy") {
+        Opt::Null => by.iter().map(|s| s.to_string()).collect(),
+        _ => group_channels(spec, by),
+    };
+    // 颜色、系列也参与分组（与 G2 groupN 的 `series` 行为一致）。
+    for extra in ["color", "series"] {
+        if state.channel(extra).is_some() && !keys.iter().any(|k| k == extra) {
+            keys.push(extra.to_string());
+        }
+    }
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let groups = groups_by(state, &refs);
+    let reducers: Vec<(String, String)> = spec
+        .as_obj()
+        .map(|o| {
+            o.iter()
+                .filter(|(k, _)| !matches!(*k, "type" | "groupBy"))
+                .filter_map(|(k, v)| v.str().map(|r| (k.to_string(), r.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (channel, reducer) in &reducers {
+        let source = state.channel(channel).cloned();
+        let mut out = num_col(len);
+        for g in &groups {
+            let values: Vec<f64> = g
+                .iter()
+                .map(|&r| {
+                    source
+                        .as_ref()
+                        .map_or(f64::NAN, |c| c.column.num(r as usize))
+                })
+                .collect();
+            out[g[0] as usize] = reduce(reducer, &values);
+        }
+        let field = source
+            .as_ref()
+            .and_then(|c| c.field.clone())
+            .or_else(|| (reducer == "count").then(|| Arc::from("count")));
+        set_num(state, channel, out, field);
+    }
+    state.index = groups.iter().map(|g| g[0]).collect();
+}
+
+fn thresholds(spec: &Opt, key: &str, min: f64, max: f64, n_values: usize) -> Vec<f64> {
+    match spec.get(key) {
+        Opt::Arr(a) => a.iter().filter_map(Opt::num).collect(),
+        other => {
+            // Sturges 公式（d3.thresholdSturges），再取整齐步长。
+            let count = other.num().map_or_else(
+                || ((n_values.max(1) as f64).log2().ceil() + 1.0) as usize,
+                |n| n as usize,
+            );
+            let t = crate::ticks::linear(min, max, count.max(1), true);
+            let step = t.step;
+            let mut edges = Vec::new();
+            let mut v = (min / step).floor() * step;
+            while v < max + step * 1e-9 && edges.len() < 10_000 {
+                edges.push(v);
+                v += step;
+            }
+            edges.push(v);
+            edges
+        }
+    }
+}
+
+fn bin_x(spec: &Opt, state: &mut MarkState) {
+    let len = state.data.len();
+    let Some(x) = state.channel("x").cloned() else {
+        return;
+    };
+    let values: Vec<f64> = state
+        .index
+        .iter()
+        .map(|&r| x.column.num(r as usize))
+        .filter(|v| !v.is_nan())
+        .collect();
+    if values.is_empty() {
+        return;
+    }
+    let (min, max) = values
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+            (a.min(v), b.max(v))
+        });
+    let edges = thresholds(spec, "thresholds", min, max, values.len());
+    let bin_of = |v: f64| -> Option<usize> {
+        if v.is_nan() || edges.len() < 2 {
+            return None;
+        }
+        let i = edges.partition_point(|&e| e <= v);
+        Some(i.saturating_sub(1).min(edges.len() - 2))
+    };
+    // 分组：bin × color/series。
+    let extra: Option<Arc<Column>> = state
+        .channel("color")
+        .or_else(|| state.channel("series"))
+        .map(|c| c.column.clone());
+    let mut order: Vec<(usize, String)> = Vec::new();
+    let mut members: HashMap<(usize, String), Vec<u32>> = HashMap::new();
+    for &r in &state.index {
+        let Some(b) = bin_of(x.column.num(r as usize)) else {
+            continue;
+        };
+        let k = extra
+            .as_ref()
+            .map_or(String::new(), |c| c.get(r as usize).to_key().to_string());
+        members
+            .entry((b, k.clone()))
+            .or_insert_with(|| {
+                order.push((b, k));
+                Vec::new()
+            })
+            .push(r);
+    }
+    let reducers: Vec<(String, String)> = spec
+        .as_obj()
+        .map(|o| {
+            o.iter()
+                .filter(|(k, _)| !matches!(*k, "type" | "thresholds" | "groupBy"))
+                .filter_map(|(k, v)| v.str().map(|r| (k.to_string(), r.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut x0 = num_col(len);
+    let mut x1 = num_col(len);
+    let mut index = Vec::new();
+    let mut outputs: Vec<(String, Vec<f64>, Option<Arc<str>>)> = Vec::new();
+    for (channel, reducer) in &reducers {
+        let source = state.channel(channel).cloned();
+        let mut out = num_col(len);
+        for key in &order {
+            let g = &members[key];
+            let vals: Vec<f64> = g
+                .iter()
+                .map(|&r| {
+                    source
+                        .as_ref()
+                        .map_or(f64::NAN, |c| c.column.num(r as usize))
+                })
+                .collect();
+            out[g[0] as usize] = reduce(reducer, &vals);
+        }
+        let field = source
+            .and_then(|c| c.field.clone())
+            .or_else(|| (reducer == "count").then(|| Arc::from("count")));
+        outputs.push((channel.clone(), out, field));
+    }
+    for key in &order {
+        let g = &members[key];
+        let r = g[0] as usize;
+        x0[r] = edges[key.0];
+        x1[r] = edges[key.0 + 1];
+        index.push(g[0]);
+    }
+    let field = x.field.clone();
+    set_num(state, "x", x0, field.clone());
+    set_num(state, "x1", x1, field);
+    for (channel, out, field) in outputs {
+        set_num(state, &channel, out, field);
+    }
+    state.index = index;
+}
+
+fn bin_xy(spec: &Opt, state: &mut MarkState) {
+    let len = state.data.len();
+    let (Some(x), Some(y)) = (state.channel("x").cloned(), state.channel("y").cloned()) else {
+        return;
+    };
+    let xs: Vec<f64> = state
+        .index
+        .iter()
+        .map(|&r| x.column.num(r as usize))
+        .filter(|v| !v.is_nan())
+        .collect();
+    let ys: Vec<f64> = state
+        .index
+        .iter()
+        .map(|&r| y.column.num(r as usize))
+        .filter(|v| !v.is_nan())
+        .collect();
+    if xs.is_empty() || ys.is_empty() {
+        return;
+    }
+    let range = |v: &[f64]| {
+        v.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
+                (a.min(x), b.max(x))
+            })
+    };
+    let (ax, bx) = range(&xs);
+    let (ay, by) = range(&ys);
+    let ex = thresholds(spec, "thresholdsX", ax, bx, xs.len());
+    let ey = thresholds(spec, "thresholdsY", ay, by, ys.len());
+    let find = |edges: &[f64], v: f64| -> Option<usize> {
+        (!v.is_nan() && edges.len() >= 2).then(|| {
+            edges
+                .partition_point(|&e| e <= v)
+                .saturating_sub(1)
+                .min(edges.len() - 2)
+        })
+    };
+    let mut order = Vec::new();
+    let mut members: HashMap<(usize, usize), Vec<u32>> = HashMap::new();
+    for &r in &state.index {
+        let (Some(i), Some(j)) = (
+            find(&ex, x.column.num(r as usize)),
+            find(&ey, y.column.num(r as usize)),
+        ) else {
+            continue;
+        };
+        members
+            .entry((i, j))
+            .or_insert_with(|| {
+                order.push((i, j));
+                Vec::new()
+            })
+            .push(r);
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (num_col(len), num_col(len), num_col(len), num_col(len));
+    let reducers: Vec<(String, String)> = spec
+        .as_obj()
+        .map(|o| {
+            o.iter()
+                .filter(|(k, _)| !matches!(*k, "type" | "thresholdsX" | "thresholdsY"))
+                .filter_map(|(k, v)| v.str().map(|r| (k.to_string(), r.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut outs: Vec<(String, Vec<f64>)> = Vec::new();
+    for (channel, reducer) in &reducers {
+        let source = state.channel(channel).cloned();
+        let mut out = num_col(len);
+        for k in &order {
+            let g = &members[k];
+            let vals: Vec<f64> = g
+                .iter()
+                .map(|&r| {
+                    source
+                        .as_ref()
+                        .map_or(f64::NAN, |c| c.column.num(r as usize))
+                })
+                .collect();
+            out[g[0] as usize] = reduce(reducer, &vals);
+        }
+        outs.push((channel.clone(), out));
+    }
+    let mut index = Vec::new();
+    for k in &order {
+        let r = members[k][0] as usize;
+        x0[r] = ex[k.0];
+        x1[r] = ex[k.0 + 1];
+        y0[r] = ey[k.1];
+        y1[r] = ey[k.1 + 1];
+        index.push(r as u32);
+    }
+    let (fx, fy) = (x.field.clone(), y.field.clone());
+    set_num(state, "x", x0, fx.clone());
+    set_num(state, "x1", x1, fx);
+    set_num(state, "y", y0, fy.clone());
+    set_num(state, "y1", y1, fy);
+    for (channel, out) in outs {
+        set_num(state, &channel, out, Some(Arc::from("count")));
+    }
+    state.index = index;
+}
+
+/// sortX / sortY / sortColor：按聚合值给通道的定义域排序（不改变数据顺序）；`slice` 只保留前 N 个。
+fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
+    let Some(key_col) = state.channel(channel).cloned() else {
+        return;
+    };
+    let by = spec
+        .get("by")
+        .str()
+        .unwrap_or(if channel == "y" { "x" } else { "y" })
+        .to_string();
+    let reducer = spec.get("reducer").str().unwrap_or("max").to_string();
+    let reverse = spec.get("reverse").bool().unwrap_or(false);
+    let mut order: Vec<Value> = Vec::new();
+    let mut values: HashMap<Arc<str>, Vec<f64>> = HashMap::new();
+    for &r in &state.index {
+        let v = key_col.column.get(r as usize);
+        let k = v.to_key();
+        let entry = values.entry(k).or_insert_with(|| {
+            order.push(v.clone());
+            Vec::new()
+        });
+        entry.push(state.num(&by, r));
+    }
+    let score = |v: &Value| -> f64 {
+        reduce(
+            &reducer,
+            values.get(&v.to_key()).map(Vec::as_slice).unwrap_or(&[]),
+        )
+    };
+    // 字符串字段按字典序（by 指向非数值时）。
+    let by_is_text = state
+        .channel(&by)
+        .is_some_and(|c| matches!(&*c.column, Column::Str(_)));
+    if by_is_text {
+        let text_of = |v: &Value| -> Arc<str> {
+            state
+                .index
+                .iter()
+                .find(|&&r| key_col.column.get(r as usize) == *v)
+                .map_or_else(|| Arc::from(""), |&r| state.value(&by, r).to_key())
+        };
+        order.sort_by_key(|v| text_of(v));
+    } else {
+        order.sort_by(|a, b| score(a).total_cmp(&score(b)));
+    }
+    if reverse {
+        order.reverse();
+    }
+    if let Some(n) = spec.get("slice").num() {
+        let n = n.max(0.0) as usize;
+        order.truncate(n);
+        let keep: std::collections::HashSet<Arc<str>> = order.iter().map(Value::to_key).collect();
+        state
+            .index
+            .retain(|&r| keep.contains(&key_col.column.get(r as usize).to_key()));
+    } else if let Some(range) = spec.get("slice").arr().get(0..2) {
+        let (a, b) = (
+            range[0].num().unwrap_or(0.0) as usize,
+            range[1].num().unwrap_or(order.len() as f64) as usize,
+        );
+        order = order
+            .into_iter()
+            .skip(a)
+            .take(b.saturating_sub(a))
+            .collect();
+        let keep: std::collections::HashSet<Arc<str>> = order.iter().map(Value::to_key).collect();
+        state
+            .index
+            .retain(|&r| keep.contains(&key_col.column.get(r as usize).to_key()));
+    }
+    let domain: Vec<Opt> = order
+        .iter()
+        .map(|v| match v {
+            Value::Num(n) => Opt::Num(*n),
+            Value::Bool(b) => Opt::Bool(*b),
+            other => Opt::Str(other.to_key()),
+        })
+        .collect();
+    let mut scale = state.opts.get("scale").clone();
+    let mut s = scale.get(channel).clone();
+    s.obj_mut().set("domain", Opt::Arr(domain));
+    scale.obj_mut().set(channel, s);
+    state.opts.obj_mut().set("scale", scale);
+}
+
+fn sort_index(spec: &Opt, state: &mut MarkState) {
+    let by = spec.get("by").str().unwrap_or("x").to_string();
+    let reverse = spec.get("reverse").bool().unwrap_or(false);
+    let state_ref = &*state;
+    let mut index = state.index.clone();
+    index.sort_by(|&a, &b| {
+        let (va, vb) = (state_ref.value(&by, a), state_ref.value(&by, b));
+        match (va.as_f64(), vb.as_f64()) {
+            (Some(x), Some(y)) if !matches!(va, Value::Str(_)) => x.total_cmp(&y),
+            _ => va.to_key().cmp(&vb.to_key()),
+        }
+    });
+    if reverse {
+        index.reverse();
+    }
+    state.index = index;
+}
+
+fn filter(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
+    // 支持 `{type:'filter', expr: "..."}`、`{type:'filter', callback: "..."}`，以及按通道的
+    // `{type:'filter', x: "...", y: "..."}`（表达式里 `value` 是通道值）。
+    let data = state.data.clone();
+    let mut tests: Vec<(Option<String>, Option<Expr>, Option<crate::opts::Func>)> = Vec::new();
+    for key in ["expr", "callback"] {
+        match spec.get(key) {
+            Opt::Str(s) => {
+                tests.push((None, Some(Expr::parse(s).map_err(|e| e.to_string())?), None))
+            }
+            Opt::Func(f) => tests.push((None, None, Some(f.clone()))),
+            _ => {}
+        }
+    }
+    if let Some(o) = spec.as_obj() {
+        for (k, v) in o.iter() {
+            if matches!(k, "type" | "expr" | "callback") {
+                continue;
+            }
+            match v {
+                Opt::Str(s) => tests.push((
+                    Some(k.to_string()),
+                    Some(Expr::parse(s).map_err(|e| e.to_string())?),
+                    None,
+                )),
+                Opt::Func(f) => tests.push((Some(k.to_string()), None, Some(f.clone()))),
+                _ => {}
+            }
+        }
+    }
+    let state_ref = &*state;
+    let keep: Vec<u32> = state_ref
+        .index
+        .iter()
+        .copied()
+        .filter(|&r| {
+            tests.iter().all(|(channel, expr, func)| {
+                let value = channel.as_deref().map(|c| state_ref.value(c, r));
+                let row = Row {
+                    table: &data,
+                    index: r as usize,
+                };
+                match (expr, func) {
+                    (Some(e), _) => e.eval(&RowScope { row, value }).truthy(),
+                    (_, Some(f)) => f(row, value.as_ref()).truthy(),
+                    _ => true,
+                }
+            })
+        })
+        .collect();
+    state.index = keep;
+    Ok(())
+}
+
+fn select(spec: &Opt, state: &mut MarkState, name: &str) {
+    let channel = spec
+        .get("channel")
+        .str()
+        .unwrap_or(match name {
+            "selectX" => "x",
+            _ => "y",
+        })
+        .to_string();
+    let selector = spec.get("selector").str().unwrap_or("first").to_string();
+    let group_by = group_channels(spec, &["series"]);
+    let refs: Vec<&str> = group_by.iter().map(String::as_str).collect();
+    let groups = groups_by(state, &refs);
+    let mut index = Vec::new();
+    for g in groups {
+        let pick = match selector.as_str() {
+            "last" => g.last().copied(),
+            "max" => g
+                .iter()
+                .copied()
+                .max_by(|&a, &b| state.num(&channel, a).total_cmp(&state.num(&channel, b))),
+            "min" => g
+                .iter()
+                .copied()
+                .min_by(|&a, &b| state.num(&channel, a).total_cmp(&state.num(&channel, b))),
+            _ => g.first().copied(),
+        };
+        index.extend(pick);
+    }
+    state.index = index;
+}
+
+fn symmetry_y(spec: &Opt, state: &mut MarkState) {
+    let len = state.data.len();
+    let group_by = group_channels(spec, &["x"]);
+    let refs: Vec<&str> = group_by.iter().map(String::as_str).collect();
+    let groups = groups_by(state, &refs);
+    let max_span = groups
+        .iter()
+        .map(|g| {
+            let (lo, hi) = g
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &r| {
+                    (
+                        a.min(state.num("y1", r).min(state.num("y", r))),
+                        b.max(state.num("y1", r).max(state.num("y", r))),
+                    )
+                });
+            hi - lo
+        })
+        .fold(0.0, f64::max);
+    for name in ["y", "y1"] {
+        let Some(c) = state.channel(name).cloned() else {
+            continue;
+        };
+        let mut out = num_col(len);
+        for g in &groups {
+            let (lo, hi) = g
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &r| {
+                    (
+                        a.min(state.num("y1", r).min(state.num("y", r))),
+                        b.max(state.num("y1", r).max(state.num("y", r))),
+                    )
+                });
+            let offset = (max_span - (hi - lo)) / 2.0 - lo;
+            for &r in g {
+                out[r as usize] = c.column.num(r as usize) + offset;
+            }
+        }
+        set_num(state, name, out, c.field.clone());
+    }
+}
+
+fn diff_y(_spec: &Opt, state: &mut MarkState) {
+    // G2 diffY：用 y1 表示与另一系列的差；这里按 x 分组取组内最小 y 作为下界。
+    let len = state.data.len();
+    let groups = groups_by(state, &["x"]);
+    let mut y1 = num_col(len);
+    for g in groups {
+        let min = g
+            .iter()
+            .map(|&r| state.num("y", r))
+            .fold(f64::NAN, f64::min);
+        for &r in &g {
+            y1[r as usize] = min;
+        }
+    }
+    let field = field_of(state, "y");
+    set_num(state, "y1", y1, field);
+}
+
+fn jitter(spec: &Opt, state: &mut MarkState, name: &str) {
+    // 确定性伪随机：按行号哈希，保证每次渲染一致。
+    let len = state.data.len();
+    let padding = spec.get("padding").num().unwrap_or(0.0);
+    let hash = |r: u32, salt: u32| -> f64 {
+        let mut h = r.wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7FEB_352D);
+        h ^= h >> 15;
+        f64::from(h) / f64::from(u32::MAX)
+    };
+    let channels: &[(&str, u32)] = match name {
+        "jitterX" => &[("x", 1)],
+        "jitterY" => &[("y", 2)],
+        _ => &[("x", 1), ("y", 2)],
+    };
+    let mut scale = state.opts.get("scale").clone();
+    for &(ch, salt) in channels {
+        let mut offsets = num_col(len);
+        for &r in &state.index {
+            offsets[r as usize] = padding + hash(r, salt) * (1.0 - 2.0 * padding);
+        }
+        set_num(state, &format!("d{ch}"), offsets, None);
+        let mut s = scale.get(&format!("d{ch}")).clone();
+        s.obj_mut().set("type", Opt::from("identity"));
+        scale.obj_mut().set(&format!("d{ch}"), s);
+    }
+    state.opts.obj_mut().set("scale", scale);
+}
+
+fn sample(spec: &Opt, state: &mut MarkState) {
+    let target = spec.get("thresholds").num().unwrap_or(2000.0) as usize;
+    if state.index.len() <= target || target < 3 {
+        return;
+    }
+    let strategy = spec.get("strategy").str().unwrap_or("median").to_string();
+    let groups = groups_by(state, &["series"]);
+    let per = (target / groups.len().max(1)).max(3);
+    let mut index = Vec::new();
+    for g in groups {
+        index.extend(match strategy.as_str() {
+            "lttb" => crate::stat::lttb(&g, |r| state.num("x", r), |r| state.num("y", r), per),
+            _ => crate::stat::m4(&g, |r| state.num("x", r), |r| state.num("y", r), per / 4),
+        });
+    }
+    state.index = index;
+}
+
+fn flex_x(spec: &Opt, state: &mut MarkState) {
+    // 马赛克图：x 带宽与某通道（默认 y）的总和成正比，写入比例尺的 flex 选项。
+    let field = spec.get("field").str().map(str::to_string);
+    let channel = spec.get("channel").str().unwrap_or("y").to_string();
+    let groups = groups_by(state, &["x"]);
+    let weights: Vec<Opt> = groups
+        .iter()
+        .map(|g| {
+            let s: f64 = g
+                .iter()
+                .map(|&r| match &field {
+                    Some(f) => state.data.get(r as usize, f).as_f64().unwrap_or(0.0),
+                    None => state.num(&channel, r),
+                })
+                .filter(|v| !v.is_nan())
+                .sum();
+            Opt::Num(s)
+        })
+        .collect();
+    let mut scale = state.opts.get("scale").clone();
+    let mut s = scale.get("x").clone();
+    s.obj_mut().set("flex", Opt::Arr(weights));
+    s.obj_mut().set(
+        "padding",
+        Opt::Num(spec.get("padding").num().unwrap_or(0.0)),
+    );
+    scale.obj_mut().set("x", s);
+    state.opts.obj_mut().set("scale", scale);
+}
+
+#[cfg(test)]
+#[path = "transform_test.rs"]
+mod tests;

@@ -1,0 +1,69 @@
+use super::*;
+use crate::data::{Row, Table};
+
+fn table() -> Table {
+    Table::from_rows(vec![vec![
+        ("sold", Value::from(275)),
+        ("genre", Value::from("Sports")),
+        ("unit price", Value::from(2.5)),
+    ]])
+}
+
+fn eval_on(src: &str, table: &Table) -> Value {
+    let expr = Expr::parse(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+    expr.eval(&RowScope {
+        row: Row { table, index: 0 },
+        value: Some(Value::from(0.256)),
+    })
+}
+
+#[test]
+fn arithmetic_precedence_and_power() {
+    let t = table();
+    assert_eq!(eval_on("1 + 2 * 3", &t), Value::Num(7.0));
+    assert_eq!(eval_on("(1 + 2) * 3", &t), Value::Num(9.0));
+    assert_eq!(eval_on("2 ** 3 ** 2", &t), Value::Num(512.0));
+    assert_eq!(eval_on("-d.sold / 5 % 7", &t), Value::Num(-55.0 % 7.0));
+}
+
+#[test]
+fn fields_strings_and_conditions() {
+    let t = table();
+    assert_eq!(
+        eval_on("d.sold > 100 && d.genre == 'Sports'", &t),
+        Value::Bool(true)
+    );
+    assert_eq!(eval_on("d['unit price'] * 2", &t), Value::Num(5.0));
+    assert_eq!(
+        eval_on("d.sold >= 300 ? 'hot' : 'cold'", &t),
+        Value::from("cold")
+    );
+    assert_eq!(eval_on("d.genre + '!'", &t), Value::from("Sports!"));
+    assert_eq!(eval_on("d.missing || 'n/a'", &t), Value::from("n/a"));
+    assert_eq!(eval_on("!d.missing", &t), Value::Bool(true));
+}
+
+#[test]
+fn builtin_functions() {
+    let t = table();
+    assert_eq!(
+        eval_on("format(d.sold * 1000, '~s')", &t),
+        Value::from("275k")
+    );
+    assert_eq!(eval_on("format(value, '.1%')", &t), Value::from("25.6%"));
+    assert_eq!(eval_on("round(3.14159, 2)", &t), Value::Num(3.14));
+    assert_eq!(eval_on("max(1, d.sold, 3)", &t), Value::Num(275.0));
+    assert_eq!(eval_on("upper(d.genre)", &t), Value::from("SPORTS"));
+    assert_eq!(eval_on("contains(d.genre, 'port')", &t), Value::Bool(true));
+    assert_eq!(eval_on("time(0, '%Y')", &t), Value::from("1970"));
+}
+
+#[test]
+fn errors_point_at_position() {
+    let err = Expr::parse("d.sold > ").unwrap_err();
+    assert_eq!(err.at, 9);
+    assert!(Expr::parse("x.y").is_err());
+    assert!(Expr::parse("'open").is_err());
+    assert!(Expr::parse("1 2").is_err());
+    assert_eq!(Expr::parse("d.a + d.b * d.a").unwrap().fields().len(), 2);
+}

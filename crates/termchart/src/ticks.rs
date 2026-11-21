@@ -1,0 +1,289 @@
+//! 刻度生成。
+//!
+//! 数值刻度用 Extended Wilkinson 算法（Talbot, Lin, Hanrahan, "An Extension of
+//! Wilkinson's Algorithm for Positioning Tick Labels on Axes", InfoVis 2010），
+//! 在简洁、覆盖、密度三个目标之间打分取最优。思路参考 malevich `src/scale/ticks.rs`
+//! （MIT OR Apache-2.0），实现按论文重写。
+
+use crate::time::{self, Unit};
+
+const Q: [f64; 6] = [1.0, 5.0, 2.0, 2.5, 4.0, 3.0];
+const W: [f64; 4] = [0.25, 0.2, 0.5, 0.05];
+const EPS: f64 = 1e-10;
+
+/// 一组数值刻度。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ticks {
+    /// 刻度值（升序）。
+    pub values: Vec<f64>,
+    /// 步长。
+    pub step: f64,
+    /// 覆盖范围下界（loose 模式下可能小于数据最小值）。
+    pub min: f64,
+    /// 覆盖范围上界。
+    pub max: f64,
+}
+
+fn simplicity(qi: usize, j: f64, lmin: f64, lmax: f64, lstep: f64) -> f64 {
+    let n = Q.len() as f64;
+    let rem = lmin.rem_euclid(lstep);
+    let has_zero = (rem < EPS || lstep - rem < EPS) && lmin <= 0.0 && lmax >= 0.0;
+    1.0 - qi as f64 / (n - 1.0) - j + f64::from(u8::from(has_zero))
+}
+
+fn simplicity_max(qi: usize, j: f64) -> f64 {
+    let n = Q.len() as f64;
+    1.0 - qi as f64 / (n - 1.0) - j + 1.0
+}
+
+fn coverage(dmin: f64, dmax: f64, lmin: f64, lmax: f64) -> f64 {
+    let range = dmax - dmin;
+    1.0 - 0.5 * ((dmax - lmax).powi(2) + (dmin - lmin).powi(2)) / (0.1 * range).powi(2)
+}
+
+fn coverage_max(dmin: f64, dmax: f64, span: f64) -> f64 {
+    let range = dmax - dmin;
+    if span > range {
+        let half = (span - range) / 2.0;
+        1.0 - 0.5 * (2.0 * half * half) / (0.1 * range).powi(2)
+    } else {
+        1.0
+    }
+}
+
+fn density(k: f64, m: f64, dmin: f64, dmax: f64, lmin: f64, lmax: f64) -> f64 {
+    let r = (k - 1.0) / (lmax - lmin);
+    let rt = (m - 1.0) / (lmax.max(dmax) - dmin.min(lmin));
+    2.0 - (r / rt).max(rt / r)
+}
+
+fn density_max(k: f64, m: f64) -> f64 {
+    if k >= m {
+        2.0 - (k - 1.0) / (m - 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// 数值刻度：在 `[min, max]` 上取大约 `target` 个刻度。
+///
+/// `loose` 为 true 时刻度范围覆盖整个数据范围（用于 nice 定义域）；否则刻度都落在数据范围内。
+pub fn linear(min: f64, max: f64, target: usize, loose: bool) -> Ticks {
+    let target = target.max(2) as f64;
+    if !min.is_finite() || !max.is_finite() {
+        return Ticks {
+            values: Vec::new(),
+            step: 1.0,
+            min,
+            max,
+        };
+    }
+    let (min, max) = if min > max { (max, min) } else { (min, max) };
+    if max - min < EPS * min.abs().max(1.0) {
+        // 退化范围：围绕该值展开一个单位。
+        let center = min;
+        let span = if center == 0.0 {
+            1.0
+        } else {
+            10f64.powf(center.abs().log10().floor())
+        };
+        return linear(center - span, center + span, target as usize, loose);
+    }
+    let mut best = -2.0;
+    let mut best_label = (min, max, (max - min) / (target - 1.0));
+    let mut j = 1.0;
+    'outer: while j < 50.0 {
+        for (qi, &q) in Q.iter().enumerate() {
+            let sm = simplicity_max(qi, j);
+            if W[0] * sm + W[1] + W[2] + W[3] < best {
+                break 'outer;
+            }
+            let mut k = 2.0;
+            while k < 200.0 {
+                let dm = density_max(k, target);
+                if W[0] * sm + W[1] + W[2] * dm + W[3] < best {
+                    break;
+                }
+                let delta = (max - min) / (k + 1.0) / j / q;
+                let mut z = delta.log10().ceil();
+                let mut z_iterations = 0;
+                while z_iterations < 40 {
+                    z_iterations += 1;
+                    let step = j * q * 10f64.powf(z);
+                    let cm = coverage_max(min, max, step * (k - 1.0));
+                    if W[0] * sm + W[1] * cm + W[2] * dm + W[3] < best {
+                        break;
+                    }
+                    let min_start = (max / step).floor() * j - (k - 1.0) * j;
+                    let max_start = (min / step).ceil() * j;
+                    if min_start > max_start {
+                        z += 1.0;
+                        continue;
+                    }
+                    let mut start = min_start;
+                    while start <= max_start {
+                        let lmin = start * (step / j);
+                        let lmax = lmin + step * (k - 1.0);
+                        let s = simplicity(qi, j, lmin, lmax, step);
+                        let c = coverage(min, max, lmin, lmax);
+                        let g = density(k, target, min, max, lmin, lmax);
+                        let score = W[0] * s + W[1] * c + W[2] * g + W[3];
+                        let fits = if loose {
+                            lmin <= min + EPS * step && lmax >= max - EPS * step
+                        } else {
+                            lmin >= min - EPS * step && lmax <= max + EPS * step
+                        };
+                        if score > best && fits {
+                            best = score;
+                            best_label = (lmin, lmax, step);
+                        }
+                        start += 1.0;
+                    }
+                    z += 1.0;
+                }
+                k += 1.0;
+            }
+        }
+        j += 1.0;
+    }
+    let (lmin, lmax, step) = best_label;
+    let decimals = decimals_of(step);
+    let round = |v: f64| {
+        let factor = 10f64.powi(decimals.min(15) as i32);
+        let r = (v * factor).round() / factor;
+        if r == 0.0 { 0.0 } else { r }
+    };
+    let count = ((lmax - lmin) / step).round() as usize + 1;
+    let values: Vec<f64> = (0..count)
+        .map(|i| round(lmin + i as f64 * step))
+        .filter(|&v| loose || (v >= min - EPS * step && v <= max + EPS * step))
+        .collect();
+    Ticks {
+        min: lmin.min(min),
+        max: lmax.max(max),
+        values,
+        step,
+    }
+}
+
+/// 步长需要的小数位数。
+pub fn decimals_of(step: f64) -> usize {
+    if step <= 0.0 || !step.is_finite() {
+        return 0;
+    }
+    let mut decimals = 0;
+    let mut scaled = step;
+    while decimals < 15 && (scaled - scaled.round()).abs() > 1e-9 * scaled.abs().max(1.0) {
+        scaled *= 10.0;
+        decimals += 1;
+    }
+    decimals
+}
+
+/// 对数刻度：10 的幂；太少时补 2、5 倍。
+pub fn log(min: f64, max: f64, target: usize, base: f64) -> Vec<f64> {
+    if min <= 0.0 || max <= 0.0 || !min.is_finite() || !max.is_finite() {
+        return Vec::new();
+    }
+    let (lo, hi) = (min.min(max), min.max(max));
+    let (a, b) = (lo.log(base).floor() as i32, hi.log(base).ceil() as i32);
+    let mut values: Vec<f64> = (a..=b)
+        .map(|e| base.powi(e))
+        .filter(|v| *v >= lo * (1.0 - 1e-9) && *v <= hi * (1.0 + 1e-9))
+        .collect();
+    if values.len() < target / 2 + 1 && base == 10.0 {
+        let mut more: Vec<f64> = (a..=b)
+            .flat_map(|e| [1.0, 2.0, 5.0].map(|m| m * 10f64.powi(e)))
+            .filter(|v| *v >= lo * (1.0 - 1e-9) && *v <= hi * (1.0 + 1e-9))
+            .collect();
+        more.dedup();
+        values = more;
+    }
+    if values.len() > target.max(2) * 2 {
+        let stride = values.len().div_ceil(target.max(2));
+        values = values.into_iter().step_by(stride).collect();
+    }
+    values
+}
+
+/// 时间刻度的间隔候选：（单位，倍数，近似毫秒数）。
+const TIME_INTERVALS: [(Unit, i64, i64); 22] = [
+    (Unit::Second, 1, 1_000),
+    (Unit::Second, 5, 5_000),
+    (Unit::Second, 15, 15_000),
+    (Unit::Second, 30, 30_000),
+    (Unit::Minute, 1, 60_000),
+    (Unit::Minute, 5, 300_000),
+    (Unit::Minute, 15, 900_000),
+    (Unit::Minute, 30, 1_800_000),
+    (Unit::Hour, 1, 3_600_000),
+    (Unit::Hour, 3, 10_800_000),
+    (Unit::Hour, 6, 21_600_000),
+    (Unit::Hour, 12, 43_200_000),
+    (Unit::Day, 1, 86_400_000),
+    (Unit::Day, 2, 172_800_000),
+    (Unit::Week, 1, 604_800_000),
+    (Unit::Month, 1, 2_592_000_000),
+    (Unit::Month, 3, 7_776_000_000),
+    (Unit::Month, 6, 15_552_000_000),
+    (Unit::Year, 1, 31_536_000_000),
+    (Unit::Year, 2, 63_072_000_000),
+    (Unit::Year, 5, 157_680_000_000),
+    (Unit::Year, 10, 315_360_000_000),
+];
+
+/// 时间刻度结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimeTicks {
+    /// 刻度（毫秒）。
+    pub values: Vec<i64>,
+    /// 刻度单位（决定标签格式）。
+    pub unit: Unit,
+    /// 单位倍数。
+    pub step: i64,
+}
+
+/// 时间刻度：选择让刻度数最接近 `target` 的日历间隔。跨度小于 1 秒时退回毫秒数值刻度。
+pub fn time(min: i64, max: i64, target: usize, offset_ms: i64) -> TimeTicks {
+    let (lo, hi) = (min.min(max), min.max(max));
+    let span = (hi - lo).max(1);
+    let target = target.max(2) as i64;
+    if span < 2_000 {
+        let ticks = linear(lo as f64, hi as f64, target as usize, false);
+        let step = (ticks.step.round() as i64).max(1);
+        return TimeTicks {
+            values: ticks.values.iter().map(|v| v.round() as i64).collect(),
+            unit: Unit::Millisecond,
+            step,
+        };
+    }
+    let ideal = span / target;
+    let (unit, step, _) = TIME_INTERVALS
+        .iter()
+        .copied()
+        .min_by_key(|&(_, _, size)| {
+            (size as f64 / ideal as f64).ln().abs().mul_add(1000.0, 0.0) as i64
+        })
+        .unwrap_or((Unit::Year, 1, 0));
+    // 年份跨度很大时用整数年步长。
+    let (unit, step) = if unit == Unit::Year && span / 31_536_000_000 > target * 10 {
+        let years = linear(0.0, (span / 31_536_000_000) as f64, target as usize, false).step;
+        (Unit::Year, years.max(1.0) as i64)
+    } else {
+        (unit, step)
+    };
+    let mut values = Vec::new();
+    let mut t = time::floor(lo, unit, step, offset_ms);
+    if t < lo {
+        t = time::add(t, unit, step, offset_ms);
+    }
+    while t <= hi && values.len() < 1000 {
+        values.push(t);
+        t = time::add(t, unit, step, offset_ms);
+    }
+    TimeTicks { values, unit, step }
+}
+
+#[cfg(test)]
+#[path = "ticks_test.rs"]
+mod tests;

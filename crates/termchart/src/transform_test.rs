@@ -1,0 +1,125 @@
+use super::*;
+use crate::data::Table;
+use crate::opt;
+
+fn state(rows: Vec<Vec<(&str, Value)>>, encode: &[(&str, &str)]) -> MarkState {
+    let table = Arc::new(Table::from_rows(rows));
+    let channels = encode
+        .iter()
+        .map(|(ch, field)| Channel {
+            name: Arc::from(*ch),
+            column: Arc::new(table.column(field).cloned().expect("字段存在")),
+            field: Some(Arc::from(*field)),
+            constant: false,
+            visual: false,
+        })
+        .collect();
+    MarkState {
+        index: (0..table.len() as u32).collect(),
+        data: table,
+        channels,
+        opts: Opt::obj(),
+    }
+}
+
+fn sales() -> MarkState {
+    state(
+        vec![
+            vec![("m", "Jan".into()), ("c", "A".into()), ("v", 3.into())],
+            vec![("m", "Jan".into()), ("c", "B".into()), ("v", 5.into())],
+            vec![("m", "Feb".into()), ("c", "A".into()), ("v", (-2).into())],
+            vec![("m", "Feb".into()), ("c", "B".into()), ("v", 4.into())],
+        ],
+        &[("x", "m"), ("y", "v"), ("color", "c")],
+    )
+}
+
+#[test]
+fn stack_y_stacks_positive_and_negative_separately() {
+    let mut s = sales();
+    apply(&opt! {"type" => "stackY"}, &mut s).unwrap();
+    let ys: Vec<(f64, f64)> = (0..4).map(|r| (s.num("y1", r), s.num("y", r))).collect();
+    assert_eq!(ys, vec![(0.0, 3.0), (3.0, 8.0), (0.0, -2.0), (0.0, 4.0)]);
+}
+
+#[test]
+fn normalize_y_divides_by_group_max() {
+    let mut s = sales();
+    apply(&opt! {"type" => "stackY"}, &mut s).unwrap();
+    apply(&opt! {"type" => "normalizeY"}, &mut s).unwrap();
+    assert_eq!(s.num("y", 1), 1.0);
+    assert_eq!(s.num("y", 0), 3.0 / 8.0);
+}
+
+#[test]
+fn group_x_counts_and_sums_per_group() {
+    let mut s = sales();
+    s.remove_channel("color");
+    apply(&opt! {"type" => "groupX", "y" => "sum"}, &mut s).unwrap();
+    assert_eq!(s.index, vec![0, 2]);
+    assert_eq!((s.num("y", 0), s.num("y", 2)), (8.0, 2.0));
+}
+
+#[test]
+fn bin_x_counts_values_into_thresholds() {
+    let rows = (0..10).map(|i| vec![("v", Value::from(i))]).collect();
+    let mut s = state(rows, &[("x", "v")]);
+    apply(
+        &opt! {"type" => "binX", "y" => "count", "thresholds" => vec![0.0, 5.0, 10.0]},
+        &mut s,
+    )
+    .unwrap();
+    assert_eq!(s.index.len(), 2);
+    let counts: Vec<f64> = s.index.iter().map(|&r| s.num("y", r)).collect();
+    assert_eq!(counts, vec![5.0, 5.0]);
+    assert_eq!(
+        (s.num("x", s.index[1]), s.num("x1", s.index[1])),
+        (5.0, 10.0)
+    );
+}
+
+#[test]
+fn sort_x_orders_domain_and_slices_top_n() {
+    let rows = vec![("a", 3), ("b", 9), ("c", 1), ("d", 7)]
+        .into_iter()
+        .map(|(k, v)| vec![("k", Value::from(k)), ("v", Value::from(v))])
+        .collect();
+    let mut s = state(rows, &[("x", "k"), ("y", "v")]);
+    apply(
+        &opt! {"type" => "sortX", "by" => "y", "reverse" => true, "slice" => 2},
+        &mut s,
+    )
+    .unwrap();
+    let domain: Vec<String> = s
+        .opts
+        .at("scale.x.domain")
+        .arr()
+        .iter()
+        .map(|d| d.str().unwrap().to_string())
+        .collect();
+    assert_eq!(domain, vec!["b", "d"]);
+    assert_eq!(s.index, vec![1, 3]);
+}
+
+#[test]
+fn filter_by_expression_and_channel() {
+    let mut s = sales();
+    apply(&opt! {"type" => "filter", "expr" => "d.v > 0"}, &mut s).unwrap();
+    assert_eq!(s.index, vec![0, 1, 3]);
+    apply(
+        &opt! {"type" => "filter", "color" => "value == 'B'"},
+        &mut s,
+    )
+    .unwrap();
+    assert_eq!(s.index, vec![1, 3]);
+    assert!(apply(&opt! {"type" => "filter", "expr" => "d.v >"}, &mut s).is_err());
+    assert!(apply(&opt! {"type" => "nope"}, &mut s).is_err());
+}
+
+#[test]
+fn dodge_x_uses_color_as_band_series() {
+    let mut s = sales();
+    apply(&opt! {"type" => "dodgeX"}, &mut s).unwrap();
+    assert!(s.channel("series").is_some());
+    assert_eq!(s.opts.at("scale.series.type").str(), Some("band"));
+}
