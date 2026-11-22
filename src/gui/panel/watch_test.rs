@@ -155,6 +155,24 @@ fn queued_sets_to_same_block_coalesce() {
 }
 
 #[test]
+fn coalesced_step_patches_keep_every_item_change() {
+    // "上一步 done、这一步 doing" 连着发：合并后两条都要在，不能只剩后一个 patch。
+    let outbox = outbox(false, None);
+    let mut state = outbox.lock();
+    state.opened = true;
+    state.enqueue(json!({"op": "set", "id": "steps", "patch": {"1": {"state": "done"}}}));
+    state.enqueue(json!({"op": "set", "id": "steps", "patch": {"2": {"state": "doing"}}}));
+    state.enqueue(json!({"op": "set", "id": "steps", "patch": {"2": {"text": "renamed"}}}));
+    let pending = state.take_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["patch"]["1"], json!({"state": "done"}));
+    assert_eq!(
+        pending[0]["patch"]["2"],
+        json!({"state": "doing", "text": "renamed"})
+    );
+}
+
+#[test]
 fn backlog_drops_oldest_appends_but_keeps_structure() {
     let outbox = outbox(false, None);
     let mut state = outbox.lock();
