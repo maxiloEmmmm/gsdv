@@ -45,7 +45,7 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 分类颜色 | 每次按出现顺序 | `Chart` 跨数据更新记住颜色分配（`set_stable_colors(false)` 关闭） | 实时数据排名变化时颜色不跳 |
 | px 单位 | 像素 | 换算成格：横向约 8px 一格、纵向约 16px 一行；点半径按 8px 一格（interval 的 `size`、`maxWidth` / `minWidth` / `minHeight` 同样换算） | |
 | 标签 / 文字的 px 偏移（`dx` / `dy`） | 像素 | 换算成格后与锚点一起四舍五入；锚点已经是整格（例如散点标签放在点的上一行）时，≥ 4px 的偏移至少挪一格，< 4px 当作微调忽略；偏移把标签挪到自己的点上时再沿偏移方向跨过那一格 | G2 常见的几 px 偏移换算后不到半格，四舍五入成 0 时标签压在自己的点上（point-range） |
-| text mark 的 px（`style.x` / `y`、`dx` / `dy`、`wordWrapWidth`） | 像素 | 按 G2 画布尺寸（根节点 `width` / `height`，默认 640×480，与 spaceLayer 相同）折算成绘图区的比例 | 文字的绝对位置、段落宽度和图表大小绑定；固定 8px 一格时大终端上文字挤在左上角 |
+| text mark 的 px（`style.x` / `y`、`dx` / `dy`、`wordWrapWidth`） | 像素 | 按 G2 画布尺寸（根节点 `width` / `height`，默认 640×480，与 spaceLayer 相同；显式 `padding` 时减去留白）折算成绘图区的比例；shape mark 的图形树同样 | 文字的绝对位置、段落宽度和图表大小绑定；固定 8px 一格时大终端上文字挤在左上角 |
 | text mark 默认对齐 | `textAlign: start`、`textBaseline: middle` | 默认居中（`center`）；`wordWrap` 的段落按 G2 的 `start` 排 | 字符比像素粗，居中更不容易压住旁边的图元；段落的 `dx` 通常按左边写 |
 | 文字 `wordWrap` / `connector` / `startMarker` / `background` | 按像素宽折行；引线、端点标记、圆角底框 | 按显示宽度折行（空格处、中文字之间可断，超长词硬断）；`connector` 从文字块边上连到数据点（盲文细线），`startMarker` / `endMarker` 是文字一端 / 数据点上的 `•`；`background` 把整个文字块铺成元素色底 | |
 | 带比例尺（柱、热力格） | 连续像素位置 | 每根柱同宽（整数格）、起点在整格；步长不是整数时相邻间距相差一格。有内边距且步长 ≥ 2 格时至少留一格空隙。只有设置 `terminal.bandStep` 或浪费很少（一般 ≤ 1/10，步长很小时 ≤ 1/4）时才把绘图区收缩成整数步长 × 类别数；收缩空出的行列平分到图表两侧（整体居中，底部图例紧贴坐标轴），设置 `terminal.bandStep` 时贴着上边 / 左边。无内边距、步长不是整数的带（热力格）按边取整，相邻带不留缝 | 半格的柱宽、半格的空隙在字符网格上画不出来；宽度不一致比间距不一致显眼 |
