@@ -168,6 +168,8 @@ fn repo_corpus() -> Vec<(String, Value)> {
     let mut out = Vec::new();
     for (file, lang) in [
         ("docs/charts.md", "chart"),
+        ("docs/chart-authoring.md", "chart"),
+        ("docs/chart-authoring.md", "json"),
         ("crates/termchart/docs/recipes.md", "json"),
     ] {
         let path = root.join(file);
@@ -188,7 +190,7 @@ fn repo_corpus() -> Vec<(String, Value)> {
 fn schema_accepts_every_spec_in_repo_docs() {
     let validator = specs::validator();
     let corpus = repo_corpus();
-    assert!(corpus.len() >= 5, "语料太少：{}", corpus.len());
+    assert!(corpus.len() >= 25, "语料太少：{}", corpus.len());
     let failures: Vec<String> = corpus
         .iter()
         .filter_map(|(name, v)| {
