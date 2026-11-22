@@ -1271,8 +1271,55 @@ fn layout_view(
         plan.rect = rect;
         return plan;
     }
-    let (mut coord, kind) =
-        Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    // G2 `inset` / `insetLeft`…（px）：坐标轴、网格、主区域框留在绘图区边上，图形映射到往里缩进
+    // 的区域（点不会压在坐标轴线上）。横向 8px、纵向 16px 一格，四舍五入，至少留一格绘图区。
+    let inset = |side: &str, per: f64| -> f64 {
+        view.opts
+            .get(side)
+            .num()
+            .or_else(|| view.opts.get("inset").num())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(0.0, |v| (v / per).round())
+    };
+    // 带比例尺的方向不缩：带已经按整格对齐（`snap_to_cells` 按绘图区宽度），带的内外边距本身
+    // 就把图形和坐标轴隔开。
+    let band_along = |horizontal: bool| {
+        view.scales.iter().any(|d| {
+            d.kind == Kind::Band
+                && ((&*d.name == "x" && horizontal != kind.transposed)
+                    || (&*d.name == "y" && horizontal == kind.transposed))
+        })
+    };
+    let (band_h, band_v) = (band_along(true), band_along(false));
+    let (il, ir, it, ib) = if kind.polar || kind.three {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        (
+            if band_h { 0.0 } else { inset("insetLeft", 8.0) },
+            if band_h {
+                0.0
+            } else {
+                inset("insetRight", 8.0)
+            },
+            if band_v { 0.0 } else { inset("insetTop", 16.0) },
+            if band_v {
+                0.0
+            } else {
+                inset("insetBottom", 16.0)
+            },
+        )
+    };
+    let (cx, cw) = if plot_w - il - ir >= 1.0 {
+        (plot_x + il, plot_w - il - ir)
+    } else {
+        (plot_x, plot_w)
+    };
+    let (cy, ch) = if plot_h - it - ib >= 1.0 {
+        (plot_y + it, plot_h - it - ib)
+    } else {
+        (plot_y, plot_h)
+    };
+    let (mut coord, kind) = Coordinate::new(coord_opts, cx, cy, cw, ch, options.aspect);
     if kind.three {
         coord.three = Some(Arc::new(crate::three::Projection::new(
             view.opts.get("_three"),
@@ -1413,12 +1460,8 @@ fn layout_view(
                 scale: a.scale,
                 ticks,
                 title: a.title.clone(),
-                grid: a
-                    .opts
-                    .get("grid")
-                    .bool()
-                    .unwrap_or(!kind.transposed || !s.is_discrete())
-                    && !s.is_discrete(),
+                // 离散 y 默认不画网格；显式 `grid: true`（点比例尺的类别行）照画。
+                grid: a.opts.get("grid").bool().unwrap_or(!s.is_discrete()),
                 line: a.opts.get("line").bool().unwrap_or(true),
                 colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (

@@ -180,7 +180,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
         draw_widgets(view, theme, raster);
-        draw_view_frames(view, raster);
+        draw_view_frames(view, theme, raster);
         fix_area_contrast(&areas, raster);
     }
     // 覆盖层：框选、tooltip。
@@ -1582,11 +1582,23 @@ fn draw_view_areas(
         (px + pw).ceil() as i32 - px.floor() as i32,
         (py + ph).ceil() as i32 - py.floor() as i32,
     );
+    // content 是图形映射的区域：`inset` 时比 main（绘图区）往里缩。
+    let c = &view.coord;
+    let content = if view.kind.polar || view.kind.three {
+        plot
+    } else {
+        (
+            c.x.floor() as i32,
+            c.y.floor() as i32,
+            (c.x + c.width).ceil() as i32 - c.x.floor() as i32,
+            (c.y + c.height).ceil() as i32 - c.y.floor() as i32,
+        )
+    };
     for (name, (x, y, w, h)) in [
         ("view", (vx, vy, vw, vh)),
         ("plot", (vx, vy, vw, vh)),
         ("main", plot),
-        ("content", plot),
+        ("content", content),
     ] {
         let key = |k: &str| st.get(&format!("{name}{k}"));
         let opacity = key("FillOpacity").num().unwrap_or(1.0) * key("Opacity").num().unwrap_or(1.0);
@@ -1638,7 +1650,7 @@ fn draw_view_areas(
 
 /// 视图区域的描边（`viewStroke`、`plotStroke`…）：在整个视图画完之后画，只画在空格上，
 /// 不盖住坐标轴标题、标签（终端里边框占据最外圈的格子，G2 的边框在组件下层）。
-fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
+fn draw_view_frames(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let st = &view.style;
     if st.is_null() {
         return;
@@ -1647,12 +1659,25 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
     let (px, py, pw, ph) = view.plot;
     // 主区域的框在绘图区外一圈；绘图区贴着视图边（`axis: false`、padding 0）时收回视图里，
     // 否则整个框都在画布外。
+    // `inset` 留出的边（图形映射区比绘图区小一格以上）：那一边的框画在留边里，不占绘图区外
+    // 那一行（常是坐标轴标题、图例）。
+    let c = &view.coord;
+    let inset_top = c.y - py >= 1.0 - 1e-9;
+    let inset_right = (px + pw) - (c.x + c.width) >= 1.0 - 1e-9;
     let (x0, y0) = (
         (px.floor() as i32 - 1).max(vx),
-        (py.floor() as i32 - 1).max(vy),
+        if inset_top {
+            py.floor() as i32
+        } else {
+            (py.floor() as i32 - 1).max(vy)
+        },
     );
     let (x1, y1) = (
-        ((px + pw).ceil() as i32 + 1).min(vx + vw),
+        if inset_right {
+            (px + pw).ceil() as i32
+        } else {
+            ((px + pw).ceil() as i32 + 1).min(vx + vw)
+        },
         ((py + ph).ceil() as i32 + 1).min(vy + vh),
     );
     let plot = (x0, y0, x1 - x0, y1 - y0);
@@ -1680,12 +1705,19 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
                 }
                 let cell = raster.cell(cx as u16, cy as u16);
                 if cell.ch == ' ' {
+                    // 按白色页面写的深色框线（`mainStroke: 'black'`）在深色底上看不见：
+                    // 对这一格的底色调亮度（保持色相）。
+                    let under = cell
+                        .bg
+                        .or(theme.background)
+                        .unwrap_or(crate::raster::ASSUMED_DARK);
                     raster.put(
                         cx,
                         cy,
                         ch,
                         Style {
                             bg: cell.bg,
+                            fg: style.fg.map(|f| f.legible_on(under, 2.0)),
                             ..style
                         },
                     );

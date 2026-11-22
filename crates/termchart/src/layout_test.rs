@@ -1247,3 +1247,39 @@ fn partition_levels_snap_to_whole_rows_so_labels_stay_in_their_level() {
     let steps: Vec<i32> = rows.windows(2).map(|w| w[1] - w[0]).collect();
     assert!(steps.windows(2).all(|w| w[0] == w[1]), "{rows:?}\n{text}");
 }
+
+#[test]
+fn inset_shrinks_the_mark_area_but_not_the_axes() {
+    // G2 `inset`（px）：坐标轴留在绘图区边上，图形映射到往里缩进的区域。
+    let spec = |inset: &str| {
+        format!(
+            r#"{{"type": "point", "data": [{{"x": 0, "y": 0}}, {{"x": 10, "y": 10}}],
+                "encode": {{"x": "x", "y": "y"}} {inset}}}"#
+        )
+    };
+    let (plain, _) = render(&spec(""), 40, 14);
+    let (inset, text) = render(&spec(r#", "inset": 16"#), 40, 14);
+    let (a, b) = (
+        &plain.plan().unwrap().views[0],
+        &inset.plan().unwrap().views[0],
+    );
+    assert_eq!(a.plot, b.plot, "{text}");
+    assert_eq!(b.coord.x - b.plot.0, 2.0, "{text}");
+    assert_eq!(b.coord.y - b.plot.1, 1.0, "{text}");
+    assert_eq!(b.coord.width, b.plot.2 - 4.0, "{text}");
+}
+
+#[test]
+fn explicit_grid_on_a_discrete_y_axis_is_drawn() {
+    // point-aggregated：y 是点比例尺、`grid: true`——每个类别一条网格线。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "d": "a"}, {"x": 5, "d": "b"}, {"x": 9, "d": "c"}],
+        "encode": {"x": "x", "y": "d"}, "scale": {"y": {"type": "point"}},
+        "axis": {"y": {"grid": true}}}"#;
+    let (c, _) = render(spec, 40, 14);
+    let view = &c.plan().unwrap().views[0];
+    assert!(view.axes.iter().any(|a| a.position == "left" && a.grid));
+    let spec = spec.replace(r#""axis": {"y": {"grid": true}}"#, r#""legend": false"#);
+    let (c, _) = render(&spec, 40, 14);
+    let view = &c.plan().unwrap().views[0];
+    assert!(!view.axes.iter().any(|a| a.position == "left" && a.grid));
+}
