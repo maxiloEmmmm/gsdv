@@ -1662,7 +1662,7 @@ fn draw_breaks(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     }
     let (px, py, pw, ph) = view.plot;
     let style = Style {
-        fg: Some(theme.muted.fg.unwrap_or(theme.color)),
+        fg: theme.axis.fg.or(theme.muted.fg),
         bg: theme.background,
         attrs: 0,
     };
