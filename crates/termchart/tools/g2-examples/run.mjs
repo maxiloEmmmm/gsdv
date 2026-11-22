@@ -14,13 +14,21 @@ for (const cat of fs.readdirSync(root)) for (const sub of fs.readdirSync(path.jo
   if (!fs.existsSync(demo)) continue;
   for (const f of fs.readdirSync(demo)) if (f.endsWith('.ts') || f.endsWith('.js')) files.push([cat, sub, f, path.join(demo, f)]);
 }
-const stub = { name: 'stub', setup(b) { b.onResolve({ filter: /^(@antv\/g$|@antv\/g-|@antv\/g2-extension|webfontloader|@antv\/g-lottie)/ }, () => ({ path: `${TOOLS}/mocks/stub.cjs` })); } };
+// 渲染器、G 插件、G2 扩展、字体加载器：每个包生成一个虚拟 CJS 模块，命名导出见 mocks/stub.cjs 的 make()。
+const stub = {
+  name: 'stub',
+  setup(b) {
+    b.onResolve({ filter: /^(@antv\/g$|@antv\/g-|@antv\/g2-extension|webfontloader|@antv\/g-lottie)/ }, (a) => ({ path: a.path, namespace: 'g2stub' }));
+    b.onLoad({ filter: /.*/, namespace: 'g2stub' }, (a) => ({ contents: `module.exports = require(${JSON.stringify(`${TOOLS}/mocks/stub.cjs`)}).make(${JSON.stringify(a.path)});`, loader: 'js', resolveDir: `${TOOLS}/mocks` }));
+  },
+};
 let ok = 0, fail = 0;
 for (const [cat, sub, f, file] of files) {
   const id = `${cat}__${sub}__${f.replace(/\.(ts|js)$/, '')}`;
   if (only && !id.includes(only)) continue;
   const out = `${WORK}/build/${id}.mjs`;
   const spec = `${WORK}/specs/${id}.json`;
+  for (const f of [spec, spec + '.err']) fs.rmSync(f, { force: true });
   try {
     await esbuild.build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, plugins: [stub], logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' } });
   } catch (e) { fs.writeFileSync(spec + '.err', 'build: ' + e.message); fail++; continue; }
