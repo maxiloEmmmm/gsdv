@@ -43,7 +43,7 @@ Live Panel 给 agent 一个**从外部和 gsdv 通信**的能力：打开一个�
 ## 4. `gsdv watch`
 
 ```sh
-gsdv watch [--id ID] [--title TITLE] [--layout right|bottom|modal|auto] [--delay MS] -- cmd args…
+gsdv watch [--id ID] [--title TITLE] [--layout right|bottom|modal|auto] [--panel [--delay MS]] -- cmd args…
 ```
 
 - **透明**：退出码 = cmd 的退出码（被信号杀死时按 shell 惯例 128+N）；stdout / stderr 分别原样写回，
@@ -53,14 +53,14 @@ gsdv watch [--id ID] [--title TITLE] [--layout right|bottom|modal|auto] [--delay
      `echo` / `print` 一行即可。
   2. **旁路 fd**：watch 打开一个管道，以 `GSDV_PANEL_FD=3`（以及等价的 `GSDV_PANEL_PIPE=/path`）传给子进程，
      写进去的每行一个 JSON 事件，完全不碰 stdout。适合本身输出就很多、或要严格保持 stdout 字节不变的程序。
-- **延迟出现**：默认面板在 cmd 运行超过 `--delay`（默认 1000ms）仍未结束时才打开；很快结束的命令
-  不弹任何面板，只透传输出。cmd 主动发出任何事件（如 `layout`）时立即打开。因此 LLM 不需要判断命令
-  会跑多久，可以无条件用 watch。
-- **默认面板**：cmd 不发任何事件时，watch 自动生成：标题（命令行）、运行时长、最近 N 行合并输出、
-  结束时的状态（成功 / 失败 + 退出码）。脚本一旦发出 `layout`，就换成脚本的布局（默认块仍可通过 id
-  `_log`、`_status` 引用）。
+- **是否开面板由调用者决定**：默认不自动开面板，只有 cmd 自己发出事件时才有面板。gsdv 不替 LLM 判断
+  "这个命令值不值得看"。
+- **默认面板（可选，`--panel`）**：标题（命令行）、运行时长、最近 N 行合并输出、结束时的状态
+  （成功 / 失败 + 退出码）。cmd 再发出 `layout` 时换成脚本的布局（默认块仍可通过 id `_log`、`_status`
+  引用）。
+- **延迟（可选，`--delay MS`，配合 `--panel`）**：cmd 运行超过 MS 仍未结束才打开默认面板；不给就不延迟。
 - **降级**：不在 gsdv 里（没有 `GSDV_HOOK_ENDPOINT`）或 socket 连不上时，照常运行 cmd，事件行照样剥掉，
-  不报错——LLM 可以一律用 watch。
+  不报错。
 - **背压**：发送在独立线程；socket 慢时合并同一 id 的 `set`、截断 `append` 积压（保留最新），
   **绝不阻塞子进程的输出**。
 - cmd 结束后面板保留（见 §8）；`--id` 让多次运行复用同一面板。
@@ -195,18 +195,17 @@ watch 默认填自己的 id）。
 
 ## 10. Skill：`gsdv-panel`
 
-替换 `gsdv-image`，告诉 LLM：
-- 什么时候用：可能耗时、或值得让用户看到进度的命令都用 `gsdv watch -- …`（不需要判断时长：
-  1 秒内结束的命令不会弹面板）；多步任务开 `steps` 面板并逐步更新；
-  有数字就配图表；结果汇报用 `modal`。
-- 怎么用：协议速查、几个可复制的脚本模板（bash / python）、和 ```` ```chart ```` 写法一致（链接
-  gsdv-chart 指南）。
-- 不在 gsdv 里时 watch 自动降级，所以可以无条件使用。
+替换 `gsdv-image`。**只说明能力，不规定用法**：用不用、什么时候用、开不开面板、用什么布局，都由 LLM
+自己判断。内容：
+- 能做什么：`gsdv watch` 的透传语义与每个可选参数、`gsdv panel` 单次命令、块类型与事件协议速查。
+- 几个可复制的示例（bash / python 脚本、计划清单、实时图表、结果汇报），和 ```` ```chart ```` 写法一致
+  （链接 gsdv-chart 指南）。
+- 事实说明：不在 gsdv 里时 watch 照常运行、事件行被剥掉。
 
 ## 11. 实现顺序
 
 1. 协议类型 + 解析（独立模块，TUI / GUI / CLI 共用）+ 测试。
-2. `gsdv watch`（透传、标记行、旁路 fd、默认面板、降级、背压）+ `gsdv panel`。
+2. `gsdv watch`（透传、标记行、旁路 fd、可选默认面板与延迟、降级、背压）+ `gsdv panel`。
 3. hook 长连接与 `AppEvent::Panel`、`PanelModel`。
 4. TUI 渲染与布局（right / bottom / modal、多面板标签）。
 5. GUI 渲染与布局。
@@ -217,3 +216,4 @@ watch 默认填自己的 id）。
 - 回传（§6.4）：第一版不做，协议与连接方向已预留。
 - 标记行前缀：`::gsdv `（纯文本；OSC 转义在终端里不可见，但 LLM 读输出时是乱码）。
 - 面板持久化（重启后恢复最近的已结束面板）：待定，第一版不做。
+- 开不开面板、用不用 watch 由 LLM 决定：默认不自动开面板，默认面板与延迟都是可选参数；skill 不规定用法。
