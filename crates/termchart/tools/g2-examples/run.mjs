@@ -8,6 +8,9 @@ const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').r
 const root = (process.env.G2_REPO || '/tmp/g2') + '/site/examples';
 for (const d of ['build', 'specs', 'data', 'resolved']) fs.mkdirSync(`${WORK}/${d}`, { recursive: true });
 const only = process.argv[2];
+// 示例在 UTC 时区里运行：`new Date('2023-06-28 03:30')` 这类本地时间字面量序列化（toISOString）后
+// 仍是写的那个时刻，不随本机时区偏移（bar-range-micro 在 +8 区会差 8 小时）；termchart 把没有时区的
+// 时间字符串当 UTC，两边一致。
 const files = [];
 for (const cat of fs.readdirSync(root)) for (const sub of fs.readdirSync(path.join(root, cat))) {
   const demo = path.join(root, cat, sub, 'demo');
@@ -66,7 +69,7 @@ for (const [cat, sub, f, file] of files) {
     const opts = { entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' }, banner: { js: 'globalThis.__g2scope = (n) => eval(n);' } };
     try { await esbuild.build({ ...opts, plugins: [stub, scopeInject(file)] }); } catch { await esbuild.build({ ...opts, plugins: [stub] }); }
   } catch (e) { fs.writeFileSync(spec + '.err', 'build: ' + e.message); fail++; continue; }
-  const r = spawnSync('node', ['--import', `${TOOLS}/setup.mjs`, out], { env: { ...process.env, SPEC_OUT: spec, RUN_MS: '6000', G2_TOOLS: TOOLS }, timeout: 20000, encoding: 'utf8' });
+  const r = spawnSync('node', ['--import', `${TOOLS}/setup.mjs`, out], { env: { ...process.env, TZ: 'UTC', SPEC_OUT: spec, RUN_MS: '6000', G2_TOOLS: TOOLS }, timeout: 20000, encoding: 'utf8' });
   if (fs.existsSync(spec)) ok++; else { fs.writeFileSync(spec + '.err', 'run: ' + (r.stderr || '').slice(0, 2000)); fail++; }
 }
 console.log(`ok=${ok} fail=${fail}`);

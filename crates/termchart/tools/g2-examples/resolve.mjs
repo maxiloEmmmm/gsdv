@@ -4,6 +4,8 @@ import crypto from 'node:crypto';
 import { csvParse, autoType } from 'd3-dsv';
 import { convert, IR } from './convert.mjs';
 const WORK = process.env.WORK || '/tmp/g2-harness';
+// 与 run.mjs 一样按 UTC 解析时间（d3-dsv autoType 把没有时区的日期时间当本地时间）。
+process.env.TZ = 'UTC';
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
 
 async function fetchCached(url) {
@@ -185,7 +187,26 @@ function fnValue(v, path) {
   }
   return r;
 }
+// 比例尺组变换回调（`scale.y.groupTransform`）：认出 G2 示例里的实现，换成 termchart 内置的同名变换
+// （termchart/src/scale.rs 的 sync_ticks_from_zero 就是 multi-line-sync 示例 syncTicksOfDomainsFromZero 的移植）。
+const GROUP_TRANSFORMS = [
+  {
+    name: 'syncTicksOfDomainsFromZero',
+    // 先 nice，再按 10 的幂把上限归一，放大到最大的归一值。
+    test: (src) => /scale\.update\(\{nice:(true|!0)\}\)/.test(src) && /Math\.pow\(10,Math\.ceil\(Math\.log\(\w+\)\/Math\.LN10\)\)/.test(src) && /Math\.max\(\.\.\.\w+\)/.test(src) && /domain:\[\w+\[0\],\w+\]/.test(src),
+  },
+];
+function groupTransformName(src) {
+  const compact = src.replace(/\s+/g, '');
+  const hit = GROUP_TRANSFORMS.find((g) => g.test(compact));
+  return hit ? hit.name : null;
+}
+
 function fnValueInner(v, path) {
+  if (/\.groupTransform$/.test(path)) {
+    const name = groupTransformName(v.__fn);
+    if (name) { stats.groupTransform = (stats.groupTransform || 0) + 1; return name; }
+  }
   // d3-interpolate 的颜色插值函数（interpolateHcl 等）：换成名字。
   if (/\.interpolate$/.test(path)) {
     const m = v.__fn.match(/\(start = (hcl|lab|hsl|cubehelix|rgb)\(start\)\)/);
@@ -255,7 +276,16 @@ async function walk(v, path) {
     // d3-regression 的回归函数：换成原生的 regression 数据变换。
     if (v.type === 'custom' && v.callback && v.callback.__fn) {
       const m = v.callback.__fn.match(/^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/);
-      if (m) return { type: 'regression', method: m[1] };
+      if (m) {
+        // d3-regression 的 .domain([min, max])（mocks/g2.js 读出的 __regression）：拟合曲线画在这个 x 区间上。
+        // .order() 只对多项式有意义；.bandwidth() 只对 loess 有意义。
+        const reg = v.callback.__regression || {};
+        const out = { type: 'regression', method: m[1] };
+        if (Array.isArray(reg.domain) && reg.domain.length === 2) out.domain = reg.domain;
+        if (m[1] === 'polynomial' && typeof reg.order === 'number') out.order = reg.order;
+        if (m[1] === 'loess' && typeof reg.bandwidth === 'number') out.bandwidth = reg.bandwidth;
+        return out;
+      }
     }
     // sort 数据变换的比较函数 `(a, b) => a.x - b.x`：两个参数是数据行，写成 `__data[a].x - __data[b].x`。
     if (v.type === 'sort' && v.callback && v.callback.__fn !== undefined) {

@@ -46,6 +46,16 @@ function g2mFnValue(fn, depth) {
   const out = env ? { __fn: src, __env: env } : { __fn: src };
   // 捕获时执行出的静态 G 图形树（g2mEvalShapes）：resolve.mjs 用它替换回调。
   if (G2M_FNTREE.has(fn)) out.__tree = G2M_FNTREE.get(fn);
+  // d3-regression 的回归函数：读出 .domain() / .order() / .bandwidth() 的当前值（resolve.mjs 写进
+  // regression 数据变换的同名选项）。
+  if (typeof fn.domain === 'function' && typeof fn.x === 'function' && typeof fn.y === 'function') {
+    const reg = {};
+    for (const k of ['domain', 'order', 'bandwidth']) {
+      if (typeof fn[k] !== 'function') continue;
+      try { const v = fn[k](); if (v !== undefined && typeof v !== 'function') reg[k] = ser(v, new WeakSet(), depth + 1); } catch {}
+    }
+    out.__regression = reg;
+  }
   return out;
 }
 
