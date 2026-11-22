@@ -75,7 +75,7 @@ fn nested_fields_methods_and_arrays() {
         ("properties.name", Value::from("China")),
         ("range.1", Value::from(9)),
         ("id", Value::from("sass")),
-        ("v", Value::from(3.14159)),
+        ("v", Value::from(1.23456)),
         ("minutes", Value::from("7")),
     ]]);
     assert_eq!(eval_on("d.date.getUTCMonth()", &t), Value::Num(2.0));
@@ -87,7 +87,7 @@ fn nested_fields_methods_and_arrays() {
         Value::from("end")
     );
     assert_eq!(eval_on("['优', '良', '差'][i]", &t), Value::from("优"));
-    assert_eq!(eval_on("d.v.toFixed(2)", &t), Value::from("3.14"));
+    assert_eq!(eval_on("d.v.toFixed(2)", &t), Value::from("1.23"));
     assert_eq!(eval_on("d.minutes.padStart(2, '0')", &t), Value::from("07"));
     assert_eq!(
         eval_on("Math.sign(-4) * Math.PI > -4", &t),

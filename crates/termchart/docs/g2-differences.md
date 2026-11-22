@@ -37,4 +37,14 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 
 ## 官方示例覆盖
 
-用 `tools/g2-examples` 转换 G2 仓库 `site/examples` 的 429 个示例（3D 15 个不计），再用 `examples/gallery.rs` 渲染。当前结果见最新一次 `report.md`；主要剩余项按类别记录在设计文档第 13.1 节。
+用 `tools/g2-examples` 转换 G2 仓库 `site/examples` 的 429 个示例，再用 `examples/gallery.rs` 在 100×30 画布上渲染（2026-11-22）：
+
+| 结果 | 数量 | 说明 |
+|---|---|---|
+| 提取成功 | 399 / 429 | 未提取的 30 个：3D / 渲染器示例、依赖扩展包的 sunburst、调用 G2 内部 API 的示例 |
+| 渲染出图元 | 377 | |
+| 只有组件、没有图元 | 10 | 例如单独的坐标轴、图例示例，属于正常结果 |
+| 不支持 | 12 | AVA 智能扩展（auto / insight）10 个；hexjson 六边形网格 1 个；依赖无法执行的 JS 回调 1 个 |
+| 崩溃 | 0 | |
+
+全部 mark 均已实现（含层级、关系、地理、仪表、水波、词云、蜂群、小提琴、热力、单元图）；组合含 timingKeyframe、facetCircle、geoView、geoPath。

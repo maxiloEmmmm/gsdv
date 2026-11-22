@@ -106,6 +106,9 @@ function fnToExpr(src) {
     .replace(/\+\s*d\b/g, '+d')
     .replace(/Number\(([^()]*)\)/g, 'number($1)')
     .replace(/String\(([^()]*)\)/g, 'string($1)');
+  body = body.replace(/\?\./g, '.');
+  // 正则字面量（/\W/ 等）不支持。
+  if (/(^|[(,=:\s])\/[^/*\s][^/]*\/[gimsuy]*/.test(body)) return null;
   // 表达式引擎已支持 .length / .split / .slice / .includes / d[0]；多语句、箭头、数组高阶方法仍不支持。
   if (/[;{}]|=>|\bfunction\b|\.map\(|\.filter\(|\.reduce\(|\.forEach\(|\bnew\b/.test(body)) return null;
   stats.fnOk++;

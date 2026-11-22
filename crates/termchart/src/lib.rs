@@ -38,6 +38,7 @@ pub mod theme;
 pub mod ticks;
 pub mod time;
 pub mod transform;
+pub mod venn;
 
 pub use chart::Chart;
 pub use data::{Column, Table, Value};

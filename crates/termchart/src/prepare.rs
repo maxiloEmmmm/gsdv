@@ -651,6 +651,7 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             Arc::new(Table::from_rows(rows))
         }
         "regression" => regression(&table, spec),
+        "venn" => crate::venn::layout(&table, spec),
         "join" => crate::geo::join(table, spec, path)?,
         "log" | "custom" | "inline" | "" => table,
         other => {
