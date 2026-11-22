@@ -651,6 +651,31 @@ fn spider_labels_line_up_in_two_columns_and_dodge_vertically() {
     }
 }
 
+#[test]
+fn spider_left_column_follows_slice_angle_so_connectors_do_not_braid() {
+    // 小扇形挤在 12 点左侧：左列从上到下应是离 12 点最近的扇形（数据最后一个）往回排，
+    // 而不是按取整后的理想行（同行时按数据顺序）排——那样引线会交叉成辫子。
+    let spec = r#"{"type": "interval",
+        "data": [{"t": "a", "v": 93}, {"t": "b", "v": 6.7}, {"t": "c", "v": 4.8}, {"t": "d", "v": 1.4},
+                 {"t": "e", "v": 1.1}, {"t": "f", "v": 1.05}, {"t": "g", "v": 0.8}, {"t": "h", "v": 0.4},
+                 {"t": "i", "v": 0.37}, {"t": "j", "v": 0.17}],
+        "encode": {"y": "v", "color": "t"}, "transform": [{"type": "stackY"}],
+        "coordinate": {"type": "theta"},
+        "labels": [{"text": "t", "position": "spider"}],
+        "legend": false}"#;
+    let (c, text) = render(spec, 100, 30);
+    let view = &c.plan().unwrap().views[0];
+    let ((ox, _), _) = view.coord.center();
+    let mut left: Vec<_> = view
+        .labels
+        .iter()
+        .filter(|l| l.show && f64::from(l.x) < ox)
+        .collect();
+    left.sort_by_key(|l| l.y);
+    let order: String = left.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(order, "jihgfedcb", "{text}");
+}
+
 fn transposed_letters(n: u8) -> String {
     format!(
         r#"{{"type": "interval", "data": {}, "encode": {{"x": "k", "y": "v"}},

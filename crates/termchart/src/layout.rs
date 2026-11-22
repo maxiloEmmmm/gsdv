@@ -3270,7 +3270,21 @@ fn place_labels(
 /// 块内逐行排开。引线的最后一点跟着文字的行走。
 fn spider_dodge(out: &mut [LabelPlan], group: &[(usize, usize)], (top, bottom): (i32, i32)) {
     let mut items: Vec<(usize, usize)> = group.to_vec();
-    items.sort_by_key(|&(i, _)| out[i].y);
+    // 按扇形方向（引线第一段的单位向量的 y 分量，同一侧内随角度单调）排序，而不是按取整后的
+    // 行：几个小扇形挤在 12 点方向时理想行相同、外沿半径又各不一样，按行或拐点高度排都会让
+    // 引线交叉成辫子。
+    let direction = |i: usize| match out[i].connector.as_slice() {
+        [a, b, ..] => {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            (len > 1e-9).then(|| dy / len)
+        }
+        _ => None,
+    };
+    items.sort_by(|&(a, _), &(b, _)| match (direction(a), direction(b)) {
+        (Some(ya), Some(yb)) => ya.total_cmp(&yb),
+        _ => out[a].y.cmp(&out[b].y),
+    });
     let room = (bottom - top + 1).max(0) as usize;
     while items.iter().map(|g| g.1).sum::<usize>() > room && !items.is_empty() {
         let (i, n) = items.remove(0);
