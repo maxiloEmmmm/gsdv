@@ -12,7 +12,12 @@ pub mod svgpath;
 
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text};
 pub use component::is_component;
+mod hierarchy;
+mod relation;
+
+pub use hierarchy::{Pack, PackCircle, Partition, TreeMark, Treemap};
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
+pub use relation::{Chord, ForceGraph, Sankey};
 
 use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
@@ -294,6 +299,15 @@ impl Default for Registry {
         more::register_composites(&mut r);
         component::register(&mut r);
         special::register(&mut r);
+        // 层级与关系布局（复合 mark）。
+        r.register("treemap", Treemap);
+        r.register("pack", Pack);
+        r.register("packCircle", PackCircle);
+        r.register("partition", Partition);
+        r.register("tree", TreeMark);
+        r.register("sankey", Sankey);
+        r.register("chord", Chord);
+        r.register("forceGraph", ForceGraph);
         r
     }
 }

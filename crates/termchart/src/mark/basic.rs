@@ -786,8 +786,18 @@ impl Mark for Rect {
             return;
         }
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));
-        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
-        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let (x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, mut y1) = (a.1.min(b.1), a.1.max(b.1));
+        // `_gap`（treemap / partition 内部用）：右、下边各收一个子像素，相邻色块之间留缝，
+        // 代替 G2 的白色描边 / inset（px 级的 inset 在终端里看不出来）。
+        if ctx.style("_gap").bool() == Some(true) {
+            let (sx, sy) = ctx.canvas.sub();
+            x1 -= 1.0 / f64::from(sx);
+            y1 -= 1.0 / f64::from(sy);
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+        }
         if &*el.shape == "hollow" {
             ctx.canvas
                 .polyline(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]);

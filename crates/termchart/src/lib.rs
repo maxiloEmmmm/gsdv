@@ -17,6 +17,7 @@ pub mod data;
 pub mod expr;
 mod facet_circle;
 pub mod format;
+pub mod graph;
 mod guide;
 pub mod interaction;
 pub mod keyframe;
