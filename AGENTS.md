@@ -69,8 +69,8 @@ cargo run --bin gsdv-gui
 Markdown files may contain ```` ```chart ```` blocks (one G2 v5 JSON spec each) that gsdv renders as live charts. Before writing one, read `docs/chart-authoring.md` (patterns, expression language, sizes, common mistakes); the spec's JSON Schema is `crates/termchart/schema/spec.schema.json`. Check every block before committing:
 
 ```sh
-cargo run -q -p termchart --example validate -- path/to/file.md --render   # in this repo (schema + render)
-~/.gsdv/hooks/chart-check path/to/file.md --render                          # any repo, installed by gsdv
+cargo run -q -p termchart --example validate -- --strict path/to/file.md --render   # in this repo (schema + render)
+~/.gsdv/hooks/chart-check --strict path/to/file.md --render                          # any repo, installed by gsdv
 ```
 
 gsdv also installs the guide as the `gsdv-chart` skill (`assets/skills/gsdv-chart/`) for Claude Code and Codex. When changing termchart's spec surface (marks, transforms, options), update the schema, the `termchart::check` name tables and the guide together; `cargo test -p termchart --test schema --test authoring_guide` keeps them in sync.

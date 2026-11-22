@@ -931,26 +931,26 @@ fn check_terminal(terminal: &Opt, path: &str) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// 编码引用的字段是否存在：只拒绝明显写错的字段名——与数据里某个字段只差大小写或一两个字母，
-/// 或位置通道（x / y）引用了不存在的字段。其他不是字段名的字符串按 G2 当作常量。
+/// 编码引用的字段是否存在：明显写错的字段名——与数据里某个字段只差大小写或一两个字母，
+/// 或位置通道（x / y）引用了不存在的字段——返回一条**警告**。
+///
+/// 不是错误：按 G2 语义，不是字段名的字符串就是常量，spec 合法、照常渲染（G2 官方示例里也有这种写法）。
+/// 警告由 [`crate::Chart::warnings`] 取出，`chart-check` / `validate` 显示，`--strict` 时算失败。
 pub fn check_encode_field(
     channel: &str,
     value: &Opt,
     table: &Table,
     path: &str,
-) -> Result<(), SpecError> {
+) -> Option<SpecError> {
     let field = match value {
         Opt::Str(s) => s.as_ref(),
         Opt::Obj(o) if o.get("type").and_then(Opt::str) == Some("field") => {
-            match o.get("value").and_then(Opt::str) {
-                Some(s) => s,
-                None => return Ok(()),
-            }
+            o.get("value").and_then(Opt::str)?
         }
-        _ => return Ok(()),
+        _ => return None,
     };
     if table.is_empty() || table.column(field).is_some() {
-        return Ok(());
+        return None;
     }
     let names: Vec<&str> = table
         .names()
@@ -968,18 +968,18 @@ pub fn check_encode_field(
         || crate::time::parse_iso(field).is_some()
         || (base.starts_with("color") && crate::color::Rgb::parse(field).is_some());
     if constant_ok {
-        return Ok(());
+        return None;
     }
     let close = suggest(field, names.iter().copied());
     // 位置通道：不是字段就是常量位置，几乎总是写错了字段名（常量位置请写数字或 {type: constant}）。
     if !position && close.is_none() {
-        return Ok(());
+        return None;
     }
     // 位置以外的通道（颜色、形状、文字）常写常量字符串：只有与某字段几乎相同时才当成拼错。
     if !position
         && close.is_some_and(|c| edit_distance(&c.to_lowercase(), &field.to_lowercase()) > 1)
     {
-        return Ok(());
+        return None;
     }
     let mut message = format!("字段 \"{field}\" 不在数据里。");
     if let Some(c) = close {
@@ -995,7 +995,7 @@ pub fn check_encode_field(
             "（要用常量写 {{\"type\": \"constant\", \"value\": \"{field}\"}}）"
         ));
     }
-    Err(err(path, message))
+    Some(err(path, message))
 }
 
 #[cfg(test)]

@@ -26,7 +26,9 @@ fn check_source_renders_valid_spec_at_preview_size() {
             width,
             height,
             preview,
+            warnings,
         } => {
+            assert!(warnings.is_empty(), "{warnings:?}");
             assert_eq!(kind, "interval");
             assert_eq!(elements, 2);
             assert_eq!((width, height), (60, 10), "height 160px = 10 rows");
@@ -88,20 +90,66 @@ fn report_exits_with_error_code_when_any_block_fails() {
     let mut out = String::new();
     let good_path = good.display().to_string();
     assert_eq!(
-        report(std::slice::from_ref(&good_path), false, false, 60, &mut out),
+        report(
+            std::slice::from_ref(&good_path),
+            false,
+            false,
+            false,
+            60,
+            &mut out
+        ),
         0
     );
     assert!(
         out.contains(&format!("✓ {good_path}:2 (chart #1)")),
         "{out}"
     );
+    // 字段名大小写写错：G2 当常量，spec 合法——默认只警告（退出码 0），`--strict` 时算失败。
     let mut out = String::new();
     let bad_path = bad.display().to_string();
     assert_eq!(
-        report(std::slice::from_ref(&bad_path), false, false, 60, &mut out),
+        report(
+            std::slice::from_ref(&bad_path),
+            false,
+            false,
+            false,
+            60,
+            &mut out
+        ),
+        0
+    );
+    assert!(out.contains(&format!("! {bad_path}:4 (chart #1)")), "{out}");
+    assert!(out.contains("$.encode.y"), "{out}");
+    let mut out = String::new();
+    assert_eq!(
+        report(
+            std::slice::from_ref(&bad_path),
+            false,
+            false,
+            true,
+            60,
+            &mut out
+        ),
         1
     );
-    assert!(out.contains(&format!("✗ {bad_path}:4 (chart #1)")), "{out}");
-    assert!(out.contains("$.encode.y"), "{out}");
+    let invalid = dir.join("invalid.md");
+    std::fs::write(&invalid, "```chart\n{\"type\": \"bars\"}\n```\n").unwrap();
+    let invalid_path = invalid.display().to_string();
+    let mut out = String::new();
+    assert_eq!(
+        report(
+            std::slice::from_ref(&invalid_path),
+            false,
+            false,
+            false,
+            60,
+            &mut out
+        ),
+        1
+    );
+    assert!(
+        out.contains(&format!("✗ {invalid_path}:2 (chart #1)")),
+        "{out}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
