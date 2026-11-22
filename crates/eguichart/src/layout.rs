@@ -728,7 +728,11 @@ fn infer_components(
         c.title = match lo.get("title") {
             Opt::Str(s) => Some(s.to_string()),
             Opt::Bool(false) => None,
-            _ if ck != CompKind::LegendCategory => desc.fields.first().map(|f| f.to_string()),
+            _ if ck != CompKind::LegendCategory => desc
+                .fields
+                .first()
+                .filter(|f| !f.starts_with("__"))
+                .map(|f| f.to_string()),
             _ => None,
         };
         comps.push(c);
@@ -1162,7 +1166,11 @@ fn compute_component_size(
             let fs = num(&c.style, "labelFontSize", 12.0) as f32;
             if !c.style.get("label").is_false() {
                 let si = c.scales[0];
-                let labels = tick_texts(&scales[si], &Opt::Null);
+                let labels = if c.kind == CompKind::LegendSize {
+                    crate::legend::size_ticks(&scales[si])
+                } else {
+                    tick_texts(&scales[si], &Opt::Null)
+                };
                 let key = |l: &str| {
                     let (w, h) = m.size(l, fs, false);
                     if vertical { w } else { h }

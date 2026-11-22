@@ -227,6 +227,19 @@ pub fn finish_category(
     let _ = theme;
 }
 
+/// 大小图例的刻度：比例尺映射到像素半径，位置按定义域归一化。
+pub fn size_ticks(s: &Scale) -> Vec<(Value, f64, String)> {
+    s.ticks()
+        .into_iter()
+        .filter_map(|v| {
+            let t = s.normalize(v.as_f64()?);
+            (-1e-9..=1.0 + 1e-9)
+                .contains(&t)
+                .then(|| (v.clone(), t, s.format(&v)))
+        })
+        .collect()
+}
+
 /// 连续 / 分段 / 大小图例：色带与刻度。
 pub fn finish_continuous(c: &mut Comp, view: &ViewPrep, scales: &[Scale], m: &Measure<'_>) {
     let si = c.scales[0];
@@ -238,6 +251,8 @@ pub fn finish_continuous(c: &mut Comp, view: &ViewPrep, scales: &[Scale], m: &Me
             .iter()
             .map(|&t| (Value::Num(t), 0.0, s.format(&Value::Num(t))))
             .collect()
+    } else if c.kind == CompKind::LegendSize {
+        size_ticks(s)
     } else {
         tl::tick_labels(s, &Opt::Null, i32::MAX)
     };
@@ -533,7 +548,30 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Mea
             // 刻度文字：首尾 + 中间刻度。
             let tick_color = style_color(st, "tickStroke", &["tickStrokeOpacity"], BLACK)
                 .unwrap_or(Color32::GRAY);
-            for t in &c.ticks {
+            // 横排文字重叠时隐藏（G2 axis labelAutoHide：保留首尾，中间按顺序放得下才画）。
+            let n = c.ticks.len();
+            let mut shown = vec![true; n];
+            if !vertical && n > 2 {
+                let span = |i: usize| {
+                    let x = rect.min.x + c.ticks[i].anchor.x.clamp(0.0, 1.0) * len;
+                    let w = m.width(&c.ticks[i].label, fs, false) / 2.0 + 2.0;
+                    (x - w, x + w)
+                };
+                let last = span(n - 1);
+                let mut prev = span(0);
+                for (i, keep) in shown.iter_mut().enumerate().take(n - 1).skip(1) {
+                    let s = span(i);
+                    if s.0 < prev.1 || s.1 > last.0 {
+                        *keep = false;
+                    } else {
+                        prev = s;
+                    }
+                }
+                if last.0 < span(0).1 {
+                    shown[n - 1] = false;
+                }
+            }
+            for (t, _) in c.ticks.iter().zip(&shown).filter(|(_, s)| **s) {
                 let f = t.anchor.x.clamp(0.0, 1.0);
                 let (at, tick_a, tick_b, anchor) = if vertical {
                     let y = rect.min.y + f * len;
