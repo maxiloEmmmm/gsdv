@@ -209,7 +209,7 @@ pub(crate) enum LivePanelKey {
 }
 
 /// 面板快捷键（与 TUI 一致）：F3 收起 / 显示、F4 换布局、F6 / Shift+F6 切标签；
-/// modal 可见时 Esc 收起、Tab / Shift+Tab 切标签，其余无修饰键被吞掉。
+/// modal 可见时 Esc 收起、x 关闭、l 换布局、Tab / Shift+Tab 切标签，其余无修饰键被吞掉。
 pub(crate) fn read_live_panel_key(
     input: &egui::InputState,
     panel: &LivePanelKeyContext,
@@ -243,6 +243,17 @@ pub(crate) fn read_live_panel_key(
         return Some(LivePanelKey::Command(PanelUiCommand::Hide(
             panel.id.clone(),
         )));
+    }
+    if !input.modifiers.shift && input.key_pressed(egui::Key::X) {
+        return Some(LivePanelKey::Command(PanelUiCommand::Close(
+            panel.id.clone(),
+        )));
+    }
+    if !input.modifiers.shift && input.key_pressed(egui::Key::L) {
+        return Some(LivePanelKey::Command(PanelUiCommand::SetLayout {
+            id: panel.id.clone(),
+            layout: next_layout(PlacementKind::Modal),
+        }));
     }
     if input.key_pressed(egui::Key::Tab) {
         return Some(LivePanelKey::Command(PanelUiCommand::Cycle {
@@ -899,15 +910,6 @@ fn tab(ui: &mut Ui, panel: &Panel, selected: bool, many: bool) -> egui::Response
         state_color(panel),
     );
     let text_pos = Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5);
-    let mut galley = galley;
-    if selected {
-        // 选中标签加粗：重新排一次（标题很短）。
-        galley = ui.painter().layout_no_wrap(
-            panel.title.clone(),
-            FontId::new(13.0, theme::markdown_strong_font_family()),
-            color,
-        );
-    }
     ui.painter().galley(text_pos, galley, color);
     if many {
         response.on_hover_cursor(CursorIcon::PointingHand)
@@ -1019,6 +1021,15 @@ fn render_block(
     });
 }
 
+/// 块声明的高度：大于 40 视为像素，否则按行（约 20px 一行，与 TUI 共用 spec）。
+pub(crate) fn block_height_px(height: Option<u32>, default: f32) -> f32 {
+    match height {
+        Some(height) if height > 40 => height as f32,
+        Some(rows) => rows.max(3) as f32 * 20.0,
+        None => default,
+    }
+}
+
 /// row 子块宽度：按权重分配（缺省权重 1），扣掉间距。
 pub(crate) fn child_widths(weights: &[f32], count: usize, width: f32) -> Vec<f32> {
     if count == 0 {
@@ -1091,11 +1102,7 @@ fn render_chart(
     width: f32,
     out: &mut PanelRenderOutput,
 ) {
-    let height = spec
-        .height
-        .map(|height| height as f32)
-        .unwrap_or(DEFAULT_CHART_HEIGHT)
-        .clamp(markdown_chart::MIN_CHART_HEIGHT * 0.5, 1200.0);
+    let height = block_height_px(spec.height, DEFAULT_CHART_HEIGHT).clamp(120.0, 1200.0);
     let size = Vec2::new(width, height);
     let Some(entry) = view.charts.get_mut(key) else {
         placeholder(ui, size, "Preparing chart…", theme::muted());
@@ -1205,20 +1212,36 @@ fn render_stat(
     tone: Tone,
     width: f32,
 ) {
-    card(ui, width, |ui, _| {
+    card(ui, width, |ui, inner| {
         if let Some(label) = label {
-            ui.label(RichText::new(label).size(12.0).color(theme::muted()));
+            ui.add(
+                egui::Label::new(RichText::new(label).size(12.0).color(theme::muted())).truncate(),
+            );
         }
-        ui.horizontal(|ui| {
-            let value_color = match tone {
-                Tone::Neutral => theme::text(),
-                tone => tone_color(tone),
-            };
-            ui.label(RichText::new(value).size(22.0).strong().color(value_color));
-            if let Some(delta) = delta {
-                ui.label(RichText::new(delta).size(12.0).color(tone_color(tone)));
+        let value_color = match tone {
+            Tone::Neutral => theme::text(),
+            tone => tone_color(tone),
+        };
+        let value_size = if inner >= 140.0 { 22.0 } else { 18.0 };
+        let value_text = RichText::new(value)
+            .size(value_size)
+            .strong()
+            .color(value_color);
+        // 宽卡片 delta 跟在数值后；窄卡片换行，数值不被挤成省略号。
+        let delta_text = delta.map(|delta| RichText::new(delta).size(12.0).color(tone_color(tone)));
+        if inner >= 180.0 {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(value_text).truncate());
+                if let Some(delta) = delta_text {
+                    ui.label(delta);
+                }
+            });
+        } else {
+            ui.add(egui::Label::new(value_text).truncate());
+            if let Some(delta) = delta_text {
+                ui.add(egui::Label::new(delta).truncate());
             }
-        });
+        }
     });
 }
 
@@ -1533,7 +1556,7 @@ fn render_image(
     };
     if let Some(image) = images.image_ref(path) {
         let natural = Vec2::new(image.width as f32, image.height as f32);
-        let max_height = height.map_or(360.0, |rows| rows as f32 * 18.0);
+        let max_height = block_height_px(height, 360.0);
         let scale = (width / natural.x)
             .min(max_height / natural.y)
             .clamp(0.01, 1.0);

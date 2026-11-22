@@ -155,6 +155,22 @@ fn queued_sets_to_same_block_coalesce() {
 }
 
 #[test]
+fn queued_step_patches_merge_per_item_instead_of_overwriting() {
+    let outbox = outbox(false, None);
+    let mut state = outbox.lock();
+    state.opened = true;
+    state.enqueue(json!({"op": "set", "id": "s", "patch": {"0": {"state": "doing"}}}));
+    state.enqueue(json!({"op": "set", "id": "s", "patch": {"0": {"state": "done"}}}));
+    state.enqueue(json!({"op": "set", "id": "s", "patch": {"1": {"state": "doing", "text": "b"}}}));
+    let pending = state.take_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0]["patch"],
+        json!({"0": {"state": "done"}, "1": {"state": "doing", "text": "b"}})
+    );
+}
+
+#[test]
 fn backlog_drops_oldest_appends_but_keeps_structure() {
     let outbox = outbox(false, None);
     let mut state = outbox.lock();

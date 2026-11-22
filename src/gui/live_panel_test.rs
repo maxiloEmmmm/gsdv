@@ -202,6 +202,17 @@ fn modal_panel_escape_hides_and_swallows_typing() {
         read_live_panel_key(&key_input(egui::Key::A, none), &modal),
         Some(LivePanelKey::Consumed)
     );
+    assert_eq!(
+        read_live_panel_key(&key_input(egui::Key::X, none), &modal),
+        Some(LivePanelKey::Command(PanelUiCommand::Close("p".into())))
+    );
+    assert_eq!(
+        read_live_panel_key(&key_input(egui::Key::L, none), &modal),
+        Some(LivePanelKey::Command(PanelUiCommand::SetLayout {
+            id: "p".into(),
+            layout: PanelLayout::Right
+        }))
+    );
     // 收起后的 modal 不再接管 Esc。
     let hidden = context(PlacementKind::Modal, true);
     assert_eq!(
@@ -218,6 +229,14 @@ fn row_children_split_width_by_weights() {
     let widths = child_widths(&[0.0], 3, 316.0);
     assert_eq!(widths, vec![100.0, 100.0, 100.0]);
     assert!(child_widths(&[], 0, 100.0).is_empty());
+}
+
+#[test]
+fn declared_heights_accept_rows_or_pixels() {
+    assert_eq!(block_height_px(Some(10), 220.0), 200.0);
+    assert_eq!(block_height_px(Some(1), 220.0), 60.0);
+    assert_eq!(block_height_px(Some(160), 220.0), 160.0);
+    assert_eq!(block_height_px(None, 220.0), 220.0);
 }
 
 #[test]

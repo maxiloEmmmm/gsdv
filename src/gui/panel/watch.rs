@@ -427,7 +427,7 @@ impl OutboxState {
         self.enqueue(json!({"op": "append", "id": DEFAULT_LOG_ID, "lines": [line]}));
     }
 
-    /// 入队并合并：同目标的 `set` 浅合并进尚未发送的那条。
+    /// 入队并合并：同目标的 `set` 浅合并进尚未发送的那条（steps `patch` 按条目合并）。
     fn enqueue(&mut self, event: Value) {
         let op = event.get("op").and_then(Value::as_str).unwrap_or("");
         let panel = event
@@ -444,7 +444,7 @@ impl OutboxState {
                         self.pending.get_mut((seq - self.pending_base) as usize)
                     && let Value::Object(fields) = event
                 {
-                    existing.extend(fields);
+                    merge_set_fields(existing, fields);
                     return;
                 }
                 self.set_index
@@ -823,6 +823,33 @@ fn read_side_channel(reader: impl Read, outbox: &Outbox) {
             _ => continue,
         }
         outbox.push(output);
+    }
+}
+
+/// 合并两条 `set`：字段浅合并；steps `patch` 按条目键合并（同一条目的字段再浅合并），
+/// 否则较早的条目补丁会被后来的整个 `patch` 覆盖。
+fn merge_set_fields(
+    existing: &mut serde_json::Map<String, Value>,
+    fields: serde_json::Map<String, Value>,
+) {
+    for (key, value) in fields {
+        match (key.as_str(), existing.get_mut(&key), value) {
+            ("patch", Some(Value::Object(old)), Value::Object(new)) => {
+                for (item, change) in new {
+                    match (old.get_mut(&item), change) {
+                        (Some(Value::Object(old_item)), Value::Object(new_item)) => {
+                            old_item.extend(new_item);
+                        }
+                        (_, change) => {
+                            old.insert(item, change);
+                        }
+                    }
+                }
+            }
+            (_, _, value) => {
+                existing.insert(key, value);
+            }
+        }
     }
 }
 
