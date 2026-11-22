@@ -121,3 +121,72 @@ fn rect_stroke_leaves_a_seam_between_adjacent_bins() {
         .count();
     assert_eq!(blanks, 0, "{}", solid.to_plain());
 }
+
+#[test]
+fn word_wrap_breaks_at_spaces_and_between_wide_chars() {
+    use super::wrap_text;
+    assert_eq!(
+        wrap_text("Call me Ishmael. Some years ago", 12),
+        vec!["Call me", "Ishmael.", "Some years", "ago"]
+    );
+    assert_eq!(wrap_text("受比特币影响", 5), vec!["受比", "特币", "影响"]);
+    assert_eq!(wrap_text("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
+    assert_eq!(wrap_text("", 4), vec![""]);
+}
+
+#[test]
+fn text_word_wrap_draws_a_paragraph_block() {
+    let spec = r#"{"type": "text", "data": [{"t": "one two three four five six seven eight"}],
+        "encode": {"text": "t"},
+        "style": {"x": "10%", "y": "10%", "wordWrap": true, "wordWrapWidth": 128, "textBaseline": "top"},
+        "width": 640, "height": 480, "axis": false}"#;
+    let r = render(spec, 64, 12);
+    let text = r.to_plain();
+    let rows: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    // 128px / 640px × 64 列 ≈ 13 列一行。
+    assert!(rows.len() >= 3, "{text}");
+    assert!(
+        rows.iter().all(|l| l.trim().chars().count() <= 13),
+        "{text}"
+    );
+    assert!(rows[0].trim_start().starts_with("one two"), "{text}");
+}
+
+#[test]
+fn text_px_position_is_relative_to_the_g2_canvas_size() {
+    // 640×480 画布上 (320, 360) 是水平居中、四分之三高度处，不论终端有多大。
+    for (w, h) in [(40u16, 12u16), (80, 24)] {
+        let spec = r#"{"type": "text", "style": {"text": "X", "x": 320, "y": 360}, "axis": false}"#;
+        let r = render(spec, w, h);
+        let text = r.to_plain();
+        let (row, line) = text
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains('X'))
+            .expect("X");
+        let col = line.chars().position(|c| c == 'X').unwrap() as f64;
+        assert!((col / f64::from(w) - 0.5).abs() < 0.1, "{w}x{h}\n{text}");
+        assert!(
+            (row as f64 / f64::from(h) - 0.75).abs() < 0.15,
+            "{w}x{h}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn text_connector_links_the_label_to_its_point() {
+    let spec = r#"{"type": "text", "data": [{"x": 5, "y": 5}],
+        "encode": {"x": "x", "y": "y"},
+        "scale": {"x": {"domain": [0, 10]}, "y": {"domain": [0, 10]}},
+        "style": {"text": "note", "dx": -200, "dy": 120, "connector": true, "startMarker": true},
+        "axis": false, "legend": false}"#;
+    let r = render(spec, 60, 20);
+    let text = r.to_plain();
+    let braille = text
+        .chars()
+        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+        .count();
+    assert!(text.contains("note"), "{text}");
+    assert!(braille >= 3, "连接线\n{text}");
+    assert!(text.contains('•'), "文字一端的标记\n{text}");
+}

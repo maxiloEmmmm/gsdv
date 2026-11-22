@@ -915,16 +915,17 @@ impl Mark for Text {
         let visual = ctx.state.opts.get("_visual");
         if !visual.is_null() {
             let c = ctx.coord;
-            let along = |o: &Opt, len: f64, per_cell: f64| match o {
+            let (sx, sy) = text_px_scale(&ctx.state.opts, c);
+            let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
                 Opt::Str(s) => s.strip_suffix('%').map_or_else(
-                    || s.trim().parse::<f64>().map_or(0.0, |px| px / per_cell),
+                    || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),
                     |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
                 ),
-                o => o.num().map_or(0.0, |px| px / per_cell),
+                o => o.num().map_or(0.0, |px| px * cells_per_px),
             };
             let cell = (
-                c.x + along(visual.get("x"), c.width, 8.0),
-                c.y + along(visual.get("y"), c.height, 16.0),
+                c.x + along(visual.get("x"), c.width, sx),
+                c.y + along(visual.get("y"), c.height, sy),
             );
             if let Some(&i) = ctx.state.index.first() {
                 out.push(Geom {
@@ -961,21 +962,55 @@ impl Mark for Text {
             return;
         };
         let (x, y) = ctx.coord.map(p);
-        let width = unicode_width::UnicodeWidthStr::width(text) as f64;
-        let align = ctx.style("textAlign").str().unwrap_or("center");
-        let dx = px_to_cells(ctx.opts.at("style"), "dx", 8.0);
-        let dy = px_to_cells(ctx.opts.at("style"), "dy", 16.0);
-        let left = match align {
-            "start" | "left" => x,
-            "end" | "right" => x - width,
-            _ => x - width / 2.0,
-        } + dx;
+        let (sx, sy) = text_px_scale(ctx.opts, ctx.coord);
+        let px = |key: &str| ctx.style(key).num().filter(|v| v.is_finite());
+        let wrap = ctx.style("wordWrap").bool() == Some(true);
+        // 多行：`\n` 拆行；`wordWrap` 按 `wordWrapWidth`（px，同样按画布比例换算）折行。
+        let lines: Vec<String> = text
+            .split('\n')
+            .flat_map(|line| match px("wordWrapWidth").filter(|_| wrap) {
+                Some(w) => wrap_text(line, ((w * sx).round() as usize).max(4)),
+                None => vec![line.to_string()],
+            })
+            .collect();
+        let width = lines
+            .iter()
+            .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
+            .max()
+            .unwrap_or(0) as f64;
+        let block = lines.len() as f64;
+        // G2 文字默认 textAlign 是 start；终端默认居中（文字比像素粗，居中更不容易压住旁边的图元），
+        // 但折行的段落按 G2 的 start 排（dx 通常按段落左边写）。
+        let align = ctx
+            .style("textAlign")
+            .str()
+            .unwrap_or(if wrap { "start" } else { "center" })
+            .to_string();
+        let align = align.as_str();
+        let (dx, dy) = (px("dx").unwrap_or(0.0), px("dy").unwrap_or(0.0));
+        let left = offset_round(
+            match align {
+                "start" | "left" => x,
+                "end" | "right" => x - width,
+                _ => x - width / 2.0,
+            },
+            dx,
+            sx,
+        );
         let baseline = ctx.style("textBaseline").str().unwrap_or("middle");
-        let top = match baseline {
-            "top" | "hanging" => y,
-            "bottom" | "alphabetic" => y - 1.0,
-            _ => y - 0.5,
-        } + dy;
+        let top = offset_round(
+            match baseline {
+                "top" | "hanging" => y,
+                "bottom" | "alphabetic" => y - block,
+                _ => y - block / 2.0,
+            },
+            dy,
+            sy,
+        );
+        // G2 `connector`：从文字块边上连到数据点；`startMarker` 在文字一端、`endMarker` 在数据点。
+        if ctx.style("connector").bool() == Some(true) {
+            draw_text_connector(el, ctx, (x, y), (left, top, width, block));
+        }
         let mut attrs = ctx.attrs;
         if ctx
             .style("fontWeight")
@@ -1003,7 +1038,154 @@ impl Mark for Text {
                 attrs,
             }
         };
-        ctx.text(left.round() as i32, top.round() as i32, text, style, el);
+        for (k, line) in lines.iter().enumerate() {
+            // 有背景时每行补齐到块宽，背景是一整块。
+            let line = if bg.is_some() {
+                format!(
+                    "{line}{}",
+                    " ".repeat(
+                        width as usize - unicode_width::UnicodeWidthStr::width(line.as_str())
+                    )
+                )
+            } else {
+                line.clone()
+            };
+            let lw = unicode_width::UnicodeWidthStr::width(line.as_str()) as f64;
+            let lx = match align {
+                "start" | "left" => left,
+                "end" | "right" => left + width - lw,
+                _ => left + ((width - lw) / 2.0).floor(),
+            };
+            ctx.text(lx as i32, top as i32 + k as i32, &line, style, el);
+        }
+    }
+}
+
+/// 文字位置 `base`（格）加 px 偏移后取整。几 px 的微调（< 4px）忽略；更大的偏移至少挪动一格
+/// ——否则换算成格之后与 `base` 一起四舍五入可能纹丝不动（例如峰值文字 `dy: -15` 仍压在点上）。
+fn offset_round(base: f64, px: f64, cells_per_px: f64) -> f64 {
+    let at = base.round();
+    if !px.is_finite() || px.abs() < 4.0 {
+        return at;
+    }
+    let moved = (base + px * cells_per_px).round();
+    if moved == at { at + px.signum() } else { moved }
+}
+
+/// text mark 的 px → 格：按 G2 画布尺寸（prepare 写进 `_chartSize`，默认 640×480）
+/// 换算成绘图区的比例；没有尺寸信息时按 8px 一格宽、16px 一行。
+fn text_px_scale(opts: &Opt, coord: &Coordinate) -> (f64, f64) {
+    match opts.get("_chartSize").arr() {
+        [w, h] => match (w.num(), h.num()) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (coord.width / w, coord.height / h),
+            _ => (1.0 / 8.0, 1.0 / 16.0),
+        },
+        _ => (1.0 / 8.0, 1.0 / 16.0),
+    }
+}
+
+/// 按显示宽度折行（G2 `wordWrap`）：在空格处断开，宽字符（中文）之间可以断开，
+/// 比一行还长的词硬断。
+pub(crate) fn wrap_text(text: &str, max: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let max = max.max(1);
+    // 词：连续的窄字符；每个宽字符单独成词；空格是分隔。
+    let mut words: Vec<(String, bool)> = Vec::new(); // (词, 前面有空格)
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space = true;
+            continue;
+        }
+        let wide = ch.width().unwrap_or(0) > 1;
+        match words.last_mut() {
+            Some((w, _))
+                if !space
+                    && !wide
+                    && !w.chars().last().is_some_and(|c| c.width().unwrap_or(0) > 1) =>
+            {
+                w.push(ch);
+            }
+            _ => words.push((ch.to_string(), space)),
+        }
+        space = false;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for (word, spaced) in words {
+        let ww = unicode_width::UnicodeWidthStr::width(word.as_str());
+        let gap = usize::from(spaced && !cur.is_empty());
+        if cur_w + gap + ww <= max {
+            if gap == 1 {
+                cur.push(' ');
+            }
+            cur.push_str(&word);
+            cur_w += gap + ww;
+            continue;
+        }
+        if !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        // 比一行还长：硬断。
+        for ch in word.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if cur_w + cw > max && !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = 0;
+            }
+            cur.push(ch);
+            cur_w += cw;
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// G2 text 的 `connector`：从文字块（`left, top, 宽, 行数`，格）边上离数据点最近的地方
+/// 连一条线到数据点 `anchor`；`startMarker` 画在文字一端、`endMarker` 画在数据点上。
+fn draw_text_connector(
+    el: &Element,
+    ctx: &mut DrawCtx<'_>,
+    anchor: (f64, f64),
+    (left, top, w, h): (f64, f64, f64, f64),
+) {
+    let (ax, ay) = anchor;
+    let from = (ax.clamp(left, left + w), ay.clamp(top, top + h));
+    let (vx, vy) = (ax - from.0, (ay - from.1) * 2.0);
+    let len = vx.hypot(vy);
+    if len < 1.0 {
+        return;
+    }
+    let color = ctx
+        .style("connectorStroke")
+        .str()
+        .and_then(Rgb::parse)
+        .unwrap_or(ctx.fill);
+    let opacity = ctx.style("connectorStrokeOpacity").num().unwrap_or(1.0) * ctx.opacity;
+    ctx.canvas
+        .set_paint(Paint::opaque(color, ctx.priority, el.id).with_opacity(opacity));
+    // 起点挪出文字块半格，线不压到文字上。
+    let (ux, uy) = (vx / len, vy / len / 2.0);
+    let start = (from.0 + ux * 0.6, from.1 + uy * 0.6);
+    ctx.canvas.line(start.0, start.1, ax, ay);
+    let inside_box = |(x, y): (i32, i32)| {
+        f64::from(x) >= left
+            && f64::from(x) < left + w
+            && f64::from(y) >= top
+            && f64::from(y) < top + h
+    };
+    if ctx.style("startMarker").bool() == Some(true) {
+        let cell = (start.0.floor() as i32, start.1.floor() as i32);
+        if !inside_box(cell) {
+            ctx.glyph(cell.0, cell.1, '•', el);
+        }
+    }
+    if ctx.style("endMarker").bool() == Some(true) {
+        ctx.glyph(ax.floor() as i32, ay.floor() as i32, '•', el);
     }
 }
 

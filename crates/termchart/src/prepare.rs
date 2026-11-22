@@ -1898,6 +1898,18 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
         prepared.push(prepare_view(v, i, registry, &theme)?);
     }
     sync_facet_scales(&mut prepared);
+    // text 的 px 位置、偏移、换行宽度按 G2 画布尺寸（`width` / `height`，默认 640×480，
+    // 与 spaceLayer 的换算一致）折算成绘图区的比例：视图在画布里占多大，就按多大的像素算。
+    let (cw, ch) = (
+        spec.get("width").num().unwrap_or(640.0).max(1.0),
+        spec.get("height").num().unwrap_or(480.0).max(1.0),
+    );
+    for v in &mut prepared {
+        let size = Opt::Arr(vec![Opt::Num(cw * v.area.w), Opt::Num(ch * v.area.h)]);
+        for m in v.marks.iter_mut().filter(|m| &*m.kind == "text") {
+            m.state.opts.obj_mut().set("_chartSize", size.clone());
+        }
+    }
     Ok(Prepared {
         views: prepared,
         theme,
