@@ -62,6 +62,8 @@ cargo fmt
 cargo run --bin gsdv-gui
 ```
 
+When running the app to verify a change (tests, demos, worktrees), set `GSDV_STORE_PATH` to a temporary store. That isolates the run: gsdv then skips installing global hooks/skills, which otherwise point `~/.gsdv/hooks/*` at the running binary and break every agent session once that binary is deleted.
+
 `cargo check` verifies compilation. `cargo test` runs unit tests, including reviewer git fixture tests. `cargo fmt` applies Rust formatting.
 
 ## Writing Charts

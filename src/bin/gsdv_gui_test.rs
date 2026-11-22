@@ -209,3 +209,14 @@ fn unique_temp_dir(name: &str) -> PathBuf {
         .as_nanos();
     std::env::temp_dir().join(format!("gsdv-{name}-{nanos}"))
 }
+
+/// 指定独立 store 的运行（测试、演示、worktree 里的临时构建）不改用户全局的 hook 与 skill。
+#[test]
+fn isolated_store_skips_global_hook_install() {
+    use std::ffi::OsStr;
+    assert!(skip_global_install_for(Some(OsStr::new(
+        "/tmp/gsdv-test/store.json"
+    ))));
+    assert!(!skip_global_install_for(Some(OsStr::new(""))));
+    assert!(!skip_global_install_for(None));
+}
