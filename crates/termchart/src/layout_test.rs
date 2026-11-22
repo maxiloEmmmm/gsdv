@@ -360,3 +360,35 @@ fn text_with_scalar_tuple_data_shares_the_time_axis() {
     assert!((peak.points[0].0 - line.points[1].0).abs() < 1.0, "{text}");
     assert!((peak.points[0].1 - line.points[1].1).abs() < 1.0, "{text}");
 }
+
+#[test]
+fn style_fill_callback_overrides_color_channel_but_bar_stroke_does_not() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 1}, {"k": "b", "v": 2}],
+        "encode": {"x": "k", "y": "v", "color": "k"},
+        "style": {"fill": {"expr": "d.k === 'a' ? '#ff0000' : '#00ff00'"}, "stroke": "#ffffff"}}"##;
+    let (c, _) = render(spec, 40, 12);
+    let colors: Vec<crate::color::Rgb> =
+        c.plan().unwrap().elements.iter().map(|e| e.color).collect();
+    assert_eq!(
+        colors,
+        vec![crate::color::Rgb(255, 0, 0), crate::color::Rgb(0, 255, 0)]
+    );
+    // 柱子的 stroke 是描边，不改变填充色。
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 1}],
+        "encode": {"x": "k", "y": "v", "color": "k"}, "style": {"stroke": "#ffffff"}}"##;
+    let (c, _) = render(spec, 40, 12);
+    assert_ne!(
+        c.plan().unwrap().elements[0].color,
+        crate::color::Rgb(255, 255, 255)
+    );
+}
+
+#[test]
+fn point_glyphs_outside_the_plot_are_clipped() {
+    // 定义域外的点（domain 固定、不 clamp）不画到坐标轴和刻度标签上。
+    let spec = r#"{"type": "point", "data": [{"x": 5, "y": 5}, {"x": -3, "y": 5}],
+        "encode": {"x": "x", "y": "y", "shape": "point"},
+        "scale": {"x": {"domain": [0, 10]}, "y": {"domain": [0, 10]}}}"#;
+    let (_, text) = render(spec, 40, 12);
+    assert_eq!(text.matches('●').count(), 1, "{text}");
+}

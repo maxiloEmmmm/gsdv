@@ -387,7 +387,21 @@ fn draw_marks(
                     raster.set_hit(x, y, id);
                 }
             }
+            // 数据图元的字形（点、箭头、符号）与子像素图形一样裁剪到绘图区，免得压住坐标轴和刻度标签；
+            // 文字类 mark 常故意放在绘图区外（标注），不裁剪。
+            let clip_glyphs = !clip_off
+                && plan
+                    .marks
+                    .get(vi)
+                    .and_then(|m| m.get(mi))
+                    .is_some_and(|(_, _, kind)| {
+                        !matches!(&**kind, "text" | "image" | "shape" | "connector")
+                    });
             for &(x, y, ch, style, id) in glyphs.iter() {
+                let inside = (clip.0..clip.2).contains(&x) && (clip.1..clip.3).contains(&y);
+                if clip_glyphs && !inside {
+                    continue;
+                }
                 raster.put(x, y, ch, style);
                 raster.set_hit(x, y, id);
                 if ch != ' ' {

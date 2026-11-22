@@ -1046,6 +1046,10 @@ fn build_elements(
     let mut seen_keys: HashMap<Arc<str>, u32> = HashMap::new();
     let text_channel = st.channel("text");
     let tooltip_opt = st.opts.get("tooltip");
+    let stroke_colored = matches!(
+        &*m.kind,
+        "line" | "lineX" | "lineY" | "link" | "connector" | "vector" | "trail"
+    );
     for g in geoms {
         let r = g.index as usize;
         let color_value = st.channel("color").map_or(Value::Null, |c| c.column.get(r));
@@ -1061,6 +1065,19 @@ fn build_elements(
                 )
             })
             .unwrap_or(theme.color);
+        // G2：style 的颜色优先于 color 通道（shape 里 `.call(applyStyle, style)` 最后执行）。
+        // fill 对所有 mark 生效；stroke 只对用描边上色的线类 mark 生效（柱、扇形的 stroke 是描边）。
+        let row_ref = Row {
+            table: &st.data,
+            index: r,
+        };
+        if let Some(c) = style_key_color(style, "fill", row_ref).or_else(|| {
+            stroke_colored
+                .then(|| style_key_color(style, "stroke", row_ref))
+                .flatten()
+        }) {
+            color = c;
+        }
         if let Some(c) = st.channel("color").filter(|c| c.visual)
             && let Some(rgb) = c
                 .column
@@ -1184,7 +1201,14 @@ fn build_elements(
 }
 
 fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
-    for key in ["fill", "stroke", "color"] {
+    ["fill", "stroke", "color"]
+        .iter()
+        .find_map(|key| style_key_color(style, key, row))
+}
+
+/// style 里某个颜色键（常量、表达式或回调）求出的颜色。
+fn style_key_color(style: &Opt, key: &str, row: Row<'_>) -> Option<Rgb> {
+    {
         let value = style.get(key);
         let value = match value {
             Opt::Obj(_) => match value.expr_src() {
