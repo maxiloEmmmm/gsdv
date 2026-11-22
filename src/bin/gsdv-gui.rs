@@ -40,7 +40,6 @@ static GLOBAL_ALLOCATOR: pprof_alloc::PprofAlloc = pprof_alloc::PprofAlloc::new(
     .with_stats();
 
 const GSDV_WF_SKILL: &str = include_str!("../../assets/skills/gsdv-wf/SKILL.md");
-const GSDV_IMAGE_SKILL: &str = include_str!("../../assets/skills/gsdv-image/SKILL.md");
 const GSDV_CHART_SKILL: &str = include_str!("../../assets/skills/gsdv-chart/SKILL.md");
 /// gsdv-chart skill 的参考文件：完整作图指南与 spec 的 JSON Schema。
 const GSDV_CHART_SKILL_FILES: [(&str, &str); 2] = [
@@ -162,10 +161,56 @@ fn install_self() -> Result<()> {
     install_agent_status_hook(&current)?;
     install_codex_hooks()?;
     install_claude_hooks()?;
-    install_show_image_hook(&current)?;
     install_chart_check_hook(&current)?;
     install_agent_skills()?;
+    remove_retired_assets()?;
     Ok(())
+}
+
+/// 已下线、但旧版本装过的 skill 目录名。
+const RETIRED_SKILLS: [&str; 1] = ["gsdv-image"];
+
+/// 删除旧版本安装、现已下线的 skill 与 hook（`gsdv-image` skill 与它用的 `show-image` hook）。
+///
+/// 只删 gsdv 自己写的东西：skill 目录的 SKILL.md 要声明同名 `name:`，hook 脚本要是 gsdv 生成的
+/// `image.show` 调用；用户自己放的同名文件不动。
+fn remove_retired_assets() -> Result<()> {
+    let home = home_dir().context("HOME is not set")?;
+    for agent in [".codex", ".claude"] {
+        for name in RETIRED_SKILLS {
+            remove_retired_skill(&home.join(agent).join("skills").join(name), name)?;
+        }
+    }
+    remove_retired_hook(
+        &gsdv_home_dir()?.join("hooks").join("show-image"),
+        "image.show",
+    )
+}
+
+fn remove_retired_skill(dir: &Path, name: &str) -> Result<()> {
+    let Ok(skill) = fs::read_to_string(dir.join("SKILL.md")) else {
+        return Ok(());
+    };
+    if !is_gsdv_skill(&skill, name) {
+        return Ok(());
+    }
+    fs::remove_dir_all(dir).with_context(|| format!("failed to remove {}", dir.display()))
+}
+
+/// SKILL.md 开头（front matter 所在的前几行）是否声明了 `name: <name>`。
+fn is_gsdv_skill(skill: &str, name: &str) -> bool {
+    let wanted = format!("name: {name}");
+    skill.lines().take(10).any(|line| line.trim() == wanted)
+}
+
+fn remove_retired_hook(path: &Path, key: &str) -> Result<()> {
+    let Ok(script) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    if !(script.contains("hook-client") && script.contains(&format!("--key {key}"))) {
+        return Ok(());
+    }
+    fs::remove_file(path).with_context(|| format!("failed to remove {}", path.display()))
 }
 
 /// 隔离运行（设置了 `GSDV_STORE_PATH`）时不安装全局 hook / skill。
@@ -204,23 +249,6 @@ fn set_hook_executable(path: &Path) -> Result<()> {
 fn agent_status_hook_script(gsdv_exe: &Path) -> String {
     let gsdv_exe = shell_quote(&agent_hook_shell_path(gsdv_exe));
     format!("#!/bin/sh\nexec {gsdv_exe} agent-status-hook\n")
-}
-
-/// 安装 skill 调用的图片展示 hook 脚本。
-///
-/// 适用场景：agent 需要把生成图片交给当前 GSDV。示例：绝对路径 -> `image.show`。
-fn install_show_image_hook(gsdv_exe: &Path) -> Result<()> {
-    let hook_dir = gsdv_home_dir()?.join("hooks");
-    fs::create_dir_all(&hook_dir)
-        .with_context(|| format!("failed to create {}", hook_dir.display()))?;
-    let hook_path = hook_dir.join("show-image");
-    let exe = shell_quote(&agent_hook_shell_path(gsdv_exe));
-    let script = format!(
-        "#!/bin/sh\nset -eu\n: \"${{GSDV_HOOK_ENDPOINT:?GSDV_HOOK_ENDPOINT is not set}}\"\n[ \"${{1:-}}\" != \"\" ]\nexec {exe} hook-client --endpoint \"$GSDV_HOOK_ENDPOINT\" --key image.show --data \"$1\"\n"
-    );
-    fs::write(&hook_path, script)
-        .with_context(|| format!("failed to write {}", hook_path.display()))?;
-    set_hook_executable(&hook_path)
 }
 
 /// 安装 `~/.gsdv/hooks/chart-check`：agent 在任何仓库里都能用它检查 Markdown 的 ```chart 块。
@@ -619,14 +647,6 @@ fn install_agent_skills() -> Result<()> {
     install_skill(
         &home.join(".claude").join("skills").join("gsdv-wf"),
         GSDV_WF_SKILL,
-    )?;
-    install_skill(
-        &home.join(".codex").join("skills").join("gsdv-image"),
-        GSDV_IMAGE_SKILL,
-    )?;
-    install_skill(
-        &home.join(".claude").join("skills").join("gsdv-image"),
-        GSDV_IMAGE_SKILL,
     )?;
     for agent in [".codex", ".claude"] {
         let dir = home.join(agent).join("skills").join("gsdv-chart");
