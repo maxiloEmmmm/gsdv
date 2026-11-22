@@ -1119,6 +1119,27 @@ fn build_elements(
             .map(|c| format_text(&c.column.get(r), st.opts.get("style").get("formatter")))
             .or_else(|| style.get("text").str().map(str::to_string));
         let resolution = terminal_res.unwrap_or_else(|| m.mark.resolution(kind, &shape));
+        // `style.gradient`（G2 MaybeGradient）：一条线内按每个点的颜色通道着色。
+        let gradient = match style.get("gradient") {
+            Opt::Null => false,
+            Opt::Bool(b) => *b,
+            _ => true,
+        };
+        let point_colors: Vec<Rgb> = match (color_scale, st.channel("color")) {
+            (Some(s), Some(c)) if gradient && g.series.len() > 1 => {
+                let colors: Vec<Rgb> = g
+                    .series
+                    .iter()
+                    .map(|&row| s.map_color(&c.column.get(row as usize)).unwrap_or(color))
+                    .collect();
+                if colors.iter().all(|&x| x == colors[0]) {
+                    Vec::new()
+                } else {
+                    colors
+                }
+            }
+            _ => Vec::new(),
+        };
         let (title, items) = tooltip_of(view, m, scales, &g, props.tooltip, tooltip_opt, color);
         if !g.series.is_empty() && !tooltip_opt.is_false() {
             let id = out.len() as u32;
@@ -1166,6 +1187,7 @@ fn build_elements(
             title,
             items,
             resolution,
+            point_colors,
         });
     }
 }

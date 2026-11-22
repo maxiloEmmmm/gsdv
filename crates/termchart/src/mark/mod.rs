@@ -135,7 +135,14 @@ impl GeomCtx<'_> {
     /// 按 series（没有则 color）分组，保持首次出现顺序。
     pub fn series_groups(&self) -> Vec<Vec<u32>> {
         let state = self.state;
-        let key_channel = state.channel("series").or_else(|| state.channel("color"));
+        // `style.gradient`（G2 MaybeGradient）：颜色只给点着色，不分系列。
+        let gradient = !matches!(
+            state.opts.at("style.gradient"),
+            Opt::Null | Opt::Bool(false)
+        );
+        let key_channel = state
+            .channel("series")
+            .or_else(|| (!gradient).then(|| state.channel("color")).flatten());
         let Some(channel) = key_channel else {
             return if state.index.is_empty() {
                 Vec::new()

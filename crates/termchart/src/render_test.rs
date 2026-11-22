@@ -257,3 +257,30 @@ fn rose_stroke_separates_same_colour_wedges_and_is_not_the_fill() {
         r.to_plain()
     );
 }
+
+#[test]
+fn gradient_line_is_one_series_coloured_per_segment() {
+    let spec = r#"{
+      "type": "line",
+      "data": [{"x": 1, "y": 1, "c": "a"}, {"x": 2, "y": 3, "c": "a"}, {"x": 3, "y": 2, "c": "b"}, {"x": 4, "y": 4, "c": "b"}],
+      "encode": {"x": "x", "y": "y", "color": "c"},
+      "style": {"gradient": "x"},
+      "legend": false
+    }"#;
+    let (c, r) = render(spec, 60, 20);
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements.len(), 1, "gradient 时颜色不分系列");
+    let el = &plan.elements[0];
+    assert_eq!(el.point_colors.len(), 4);
+    let (a, b) = (el.point_colors[0], el.point_colors[3]);
+    assert_ne!(a, b);
+    let mut seen = (false, false);
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            let fg = r.cell(x, y).fg;
+            seen.0 |= fg == Some(a);
+            seen.1 |= fg == Some(b);
+        }
+    }
+    assert!(seen.0 && seen.1, "两种颜色都画出来\n{}", r.to_plain());
+}

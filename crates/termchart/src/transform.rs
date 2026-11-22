@@ -142,7 +142,14 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
             }
         }
         "maybeSeries" => {
+            // G2 MaybeGradient 先于 MaybeSeries：有 `style.gradient` 时整条是一个系列，
+            // 颜色通道只给每个点着色。
+            let gradient = !matches!(
+                state.opts.at("style.gradient"),
+                Opt::Null | Opt::Bool(false)
+            );
             if state.channel("series").is_none()
+                && !gradient
                 && let Some(c) = state.channel("color").cloned()
             {
                 state.set_channel(Channel {
