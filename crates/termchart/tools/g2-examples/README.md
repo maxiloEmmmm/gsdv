@@ -5,7 +5,7 @@
 ```sh
 git clone --depth 1 https://github.com/antvis/G2 /tmp/g2          # G2 源码（示例）
 cd crates/termchart/tools/g2-examples && npm install
-WORK=/tmp/g2-harness node run.mjs          # esbuild 打包每个示例，用只记录不渲染的 Chart 捕获 chart.options(...)
+G2_AVA=/tmp/g2-ava WORK=/tmp/g2-harness node run.mjs   # esbuild 打包每个示例，用只记录不渲染的 Chart 捕获 chart.options(...)
 WORK=/tmp/g2-harness node run.mjs threed   # 第三个参数：只跑 id 含该子串的示例
 WORK=/tmp/g2-harness node resolve.mjs      # 内联远程数据（data: {type: 'fetch'}），把 JS 回调转成表达式
 WORK=/tmp/g2-harness node inventory.mjs    # 统计用到的 mark / 变换 / 坐标系等，与已支持的集合对比
@@ -21,6 +21,12 @@ cargo run --release -p termchart --example gallery -- /tmp/g2-harness/resolved /
   打包结果开头注入模块作用域的 `eval`，按 `jsfree.mjs` 算出的自由变量名取值。
   `chart.on('beforerender')` 的回调在写出前执行；`canvas.document.createElement` 记录成 G 树。
   数据变换里的 custom / map / filter 回调在捕获时执行一遍，结果记在 data 节点的 `__evaluated`。
+  `register('data.<名字>', fn)` 注册的数据变换同样在捕获时执行；所有 register 的名字按前缀记在根字段
+  `registered`（resolve 用它判断哪些变换要换成算好的数据，feature / mesh 由 termchart 原生处理）。
+  `@antv/g2-extension-ava` 的复合 mark（Auto / Insight / Trend …）：设置 `G2_AVA=<装了该扩展的目录>`
+  时，捕获阶段按 G2 的方式（继承外层 data / encode，数据解包成数组）调用真正的扩展，展开出的 mark
+  替换原节点，原选项留在每个 mark 的 `__composite: {mark, part, options}`。扩展在单独目录安装：
+  `mkdir /tmp/g2-ava && cd /tmp/g2-ava && npm init -y && npm install --ignore-scripts @antv/g2-extension-ava`。
 - `mocks/stub.cjs`：渲染器、G 插件、3D、字体等与 spec 无关的依赖；run.mjs 为每个包生成虚拟模块，
   命名导出由 `make(pkg)` 给出（esbuild 只拷贝自有属性，未列出的名字仍是 undefined）。
   `@antv/g-pattern` 的 `dots(cfg)` 返回 `{type: 'dots', ...cfg}`。

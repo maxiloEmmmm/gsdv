@@ -37,6 +37,7 @@ function g2mEnvOf(fn, depth) {
 }
 function g2mFnValue(fn, depth) {
   if (fn.__pattern) return { __pattern: fn.__pattern };
+  if (fn.__composite) return { __composite_mark: fn.__composite };
   const src = fn.toString();
   if (src.includes('[native code]')) return undefined;
   const env = g2mEnvOf(fn, depth + 1);
@@ -64,8 +65,12 @@ function ser(v, seen, depth = 0) {
   if (seen.has(v)) return { __cycle: true };
   seen.add(v);
   let out;
-  if (Array.isArray(v)) out = v.map((x) => ser(x, seen, depth));
-  else {
+  // 展开过的复合 mark（g2-extension-ava）：数组里就地换成展开后的 mark，单个节点换成一个 mark 或 view。
+  if (Array.isArray(v)) out = v.flatMap((x) => (x && G2M_COMPOSITE.has(x) ? g2mExpanded(x, seen, depth) : [ser(x, seen, depth)]));
+  else if (G2M_COMPOSITE.has(v)) {
+    const marks = g2mExpanded(v, seen, depth);
+    out = marks.length === 1 ? marks[0] : { type: 'view', children: marks.map(({ __composite, ...m }) => m), __composite: marks[0] && marks[0].__composite };
+  } else {
     const proto = Object.getPrototypeOf(v);
     if (proto && proto !== Object.prototype && !Array.isArray(v) && proto.constructor && proto.constructor.name && !['Object'].includes(proto.constructor.name) && typeof v.toJSON !== 'function') {
       // 第三方对象（DataSet View、G 图形等）：尽量取可枚举字段。
@@ -83,8 +88,65 @@ function ser(v, seen, depth = 0) {
 
 // ---- 捕获时执行数据变换里的回调（custom / map / filter），结果记在 data 节点的 `__evaluated` ----
 // resolve.mjs 在回调转换不了时改用这份数据（treemap / voronoi / DataSet / 累计和等）。
+// 示例 `register('data.<名字>', fn)` 注册的数据变换也在这里执行（hexjson-usa）。
 const G2M_EVALUATED = new WeakMap();
 const G2M_CALLBACK_TRANSFORMS = new Set(['custom', 'map', 'filter']);
+const G2M_REGISTRY = new Map();
+const g2mApplicable = (t) => !!t && ((G2M_CALLBACK_TRANSFORMS.has(t.type) && typeof t.callback === 'function') || G2M_REGISTRY.has(`data.${t.type}`));
+
+// ---- 复合 mark（@antv/g2-extension-ava 的 Auto / Insight / Trend …）----
+// mocks/stub.cjs 导出带 `__composite` 名字的占位函数；捕获时从 G2_AVA 目录加载真正的扩展，
+// 按 G2 的做法（继承外层视图的 data / encode，data 解包成数组）调用，展开结果记在这里。
+const G2M_COMPOSITE = new WeakMap();
+function g2mExpanded(node, seen, depth) {
+  const { mark, marks, options } = G2M_COMPOSITE.get(node);
+  return marks.map((m, part) => ({ ...ser(m, seen, depth), __composite: { mark, part, options } }));
+}
+let g2mAva;
+function g2mAvaLib() {
+  if (g2mAva === undefined) {
+    g2mAva = null;
+    const dir = process.env.G2_AVA;
+    if (dir) try { g2mAva = g2mNodeModule.createRequire(`${dir}/package.json`)('@antv/g2-extension-ava'); } catch (e) { process.stderr.write(`g2-extension-ava: ${e}\n`); }
+  }
+  return g2mAva;
+}
+// 复合 mark 节点和它外层的节点（由近到远）。
+function g2mCompositeNodes(o, out = [], seen = new Set(), ancestors = []) {
+  if (!o || typeof o !== 'object' || seen.has(o)) return out;
+  seen.add(o);
+  if (Array.isArray(o)) { o.forEach((x) => g2mCompositeNodes(x, out, seen, ancestors)); return out; }
+  if (typeof o.type === 'function' && o.type.__composite) out.push({ node: o, ancestors });
+  for (const [k, v] of Object.entries(o)) if (k !== 'data') g2mCompositeNodes(v, out, seen, [o, ...ancestors]);
+  return out;
+}
+async function g2mExpandComposites(chart) {
+  const found = g2mCompositeNodes(chart._opts);
+  if (!found.length) return;
+  const lib = g2mAvaLib();
+  for (const { node, ancestors } of found) {
+    const name = node.type.__composite;
+    const fn = lib && lib[name];
+    if (typeof fn !== 'function') { process.stderr.write(`composite ${name}: 扩展未加载（设置 G2_AVA）\n`); continue; }
+    try {
+      const chain = ancestors.map((a) => a.data).filter((d) => d !== undefined);
+      let rows = await g2mSource(node.data ?? {}, chain);
+      if (node.data && !Array.isArray(node.data) && Array.isArray(node.data.transform) && node.data.transform.length) {
+        const [r, upto] = g2mApply(rows, node.data.transform);
+        if (upto !== node.data.transform.length - 1) throw new Error('复合 mark 的数据变换无法执行');
+        rows = r;
+      }
+      const encode = Object.assign({}, ...ancestors.slice().reverse().map((a) => a.encode || {}), node.encode || {});
+      const { type, data, ...rest } = node;
+      const result = await fn({ ...rest, data: rows, encode });
+      const marks = (Array.isArray(result) ? result : [result]).filter((m) => m && typeof m === 'object' && Object.keys(m).length);
+      G2M_COMPOSITE.set(node, { mark: name, marks, options: ser(rest, new WeakSet(), 4) });
+      rewrite(chart);
+    } catch (e) {
+      process.stderr.write(`composite ${name}: ${e && e.stack || e}\n`);
+    }
+  }
+}
 
 // 数据行 → 普通 JSON：嵌套的类实例（d3 层次结构的 parent / children 等）丢掉，环截断。
 function g2mPlainRows(v, depth = 0, seen = new WeakSet()) {
@@ -131,7 +193,7 @@ function g2mDataNodes(o, out = [], seen = new Set(), chain = []) {
   const inner = o.data !== undefined ? [o.data, ...chain] : chain;
   for (const [k, v] of Object.entries(o)) {
     if (k === 'data' && v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.transform)
-      && v.transform.some((t) => t && G2M_CALLBACK_TRANSFORMS.has(t.type) && typeof t.callback === 'function')) out.push({ node: v, chain });
+      && v.transform.some(g2mApplicable)) out.push({ node: v, chain });
     else if (k !== 'data') g2mDataNodes(v, out, seen, inner);
   }
   return out;
@@ -140,8 +202,18 @@ function g2mDataNodes(o, out = [], seen = new Set(), chain = []) {
 function g2mApply(rows, transform = []) {
   let upto = -1;
   for (const [i, t] of transform.entries()) {
-    if (!t || !G2M_CALLBACK_TRANSFORMS.has(t.type) || typeof t.callback !== 'function') break;
-    if (t.type === 'custom') rows = t.callback(rows);
+    if (!g2mApplicable(t)) break;
+    if (G2M_REGISTRY.has(`data.${t.type}`) && !(G2M_CALLBACK_TRANSFORMS.has(t.type) && typeof t.callback === 'function')) {
+      // 注册的数据变换 `(options) => (data) => data`；对象数据在 G2 里包成 {value}，两种都试。
+      const fn = G2M_REGISTRY.get(`data.${t.type}`)(t);
+      let r;
+      try { r = fn(rows); } catch {}
+      if (!Array.isArray(r) && rows && !Array.isArray(rows)) {
+        try { const w = fn({ value: rows }); if (Array.isArray(w) || r === undefined) r = w; } catch {}
+      }
+      if (r === undefined) break;
+      rows = r;
+    } else if (t.type === 'custom') rows = t.callback(rows);
     else if (t.type === 'map') rows = rows.map(t.callback);
     else rows = rows.filter(t.callback);
     upto = i;
@@ -184,6 +256,14 @@ function write(chart) {
     // 3D：render().then(...) 里对 canvas.getCamera() 的调用、canvas.appendChild(光源)。
     if (chart._camera) { const { calls, ...rest } = chart._camera.state; out.camera = ser({ ...rest, calls }, new WeakSet()); }
     if (chart._lights.length) out.light = ser(chart._lights.length === 1 ? chart._lights[0] : chart._lights, new WeakSet());
+    // register('data.x' / 'mark.x' / 'shape.interval.x' …) 注册的名字，按前缀分组。
+    if (G2M_REGISTRY.size) {
+      out.registered = {};
+      for (const key of G2M_REGISTRY.keys()) {
+        const i = key.indexOf('.');
+        (out.registered[key.slice(0, i)] ||= []).push(key.slice(i + 1));
+      }
+    }
     fs.writeFileSync(file, JSON.stringify(out));
   } catch (e) {
     fs.writeFileSync(file + '.err', String(e && e.stack || e));
@@ -286,6 +366,7 @@ export class Chart {
     write(this);
     this._rendered = true;
     g2mEvaluateData(this);
+    g2mExpandComposites(this);
     return Promise.resolve(this);
   }
   call(fn, ...args) { fn(this, ...args); return this; }
@@ -318,7 +399,7 @@ export const stdlib = () => ({});
 export const plotlib = () => ({});
 export const geolib = () => ({});
 export const graphlib = () => ({});
-export const register = () => {};
+export const register = (key, value) => { if (typeof key === 'string') G2M_REGISTRY.set(key, value); };
 export const ChartEvent = new Proxy({}, { get: (_, k) => String(k) });
 export const MASK_CLASS_NAME = 'mask';
 export const typeSymbolFactor = () => () => {};

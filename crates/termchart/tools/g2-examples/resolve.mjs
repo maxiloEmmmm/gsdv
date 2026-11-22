@@ -189,8 +189,14 @@ function fnValue(v, path) {
 }
 
 // 数据变换里的回调能否转换（决定是否改用 mocks/g2.js 捕获时算好的数据）。
+// 示例自己 register('data.<名字>') 的数据变换（mocks/g2.js 记在根字段 registered）；
+// termchart 原生支持的（feature / mesh）照旧，其余用捕获时算好的数据。
+let registeredData = [];
+const NATIVE_DATA_TRANSFORMS = new Set(['feature', 'mesh']);
+
 function transformConvertible(t) {
   if (!t || typeof t !== 'object') return true;
+  if (registeredData.includes(t.type) && !NATIVE_DATA_TRANSFORMS.has(t.type)) return false;
   const cb = t.callback;
   if (!cb || cb.__fn === undefined) return true;
   if (t.type === 'custom' && /^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/.test(cb.__fn)) return true;
@@ -284,6 +290,7 @@ for (const f of fs.readdirSync(`${WORK}/specs`).filter((f) => f.endsWith('.json'
   currentFile = f;
   try {
     const raw = JSON.parse(fs.readFileSync(`${WORK}/specs/${f}`, 'utf8'));
+    registeredData = (raw.registered && raw.registered.data) || [];
     const spec = await walk(raw.options || {}, '$');
     if (raw.init && raw.init.theme && !spec.theme) spec.theme = raw.init.theme;
     // G2 把 new Chart({width, height}) 并进根节点：px 位置（spaceLayer 子节点、text 的 x / y）按它换算。

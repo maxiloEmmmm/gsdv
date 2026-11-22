@@ -57,6 +57,14 @@ function make(pkg) {
   }
   if (pkg === '@antv/g2-extension-3d') { m.threedlib = lib; return m; }
   if (pkg === '@antv/g2-extension-plot') { m.plotlib = lib; return m; }
+  if (pkg === '@antv/g2-extension-ava') {
+    // 复合 mark 的占位：mocks/g2.js 按 `__composite` 名字调用真正的扩展展开（G2_AVA）。
+    for (const n of ['Auto', 'Insight', 'Trend', 'TimeSeriesOutlier', 'ChangePoint', 'LowVariance', 'CategoryOutlier', 'Correlation']) {
+      m[n] = Object.assign(() => [], { __composite: n, props: { composite: true } });
+    }
+    m.autolib = lib;
+    return m;
+  }
   if (pkg === '@antv/g-pattern') {
     // `dots(cfg)` → `{type: 'dots', ...cfg}`（termchart 的 pattern 纹理）；`__pattern` 让 g2.js 捕获闭包时认出来。
     for (const n of ['lines', 'dots', 'squares']) m[n] = Object.assign((cfg = {}) => ({ type: n, ...cfg }), { __pattern: n });
