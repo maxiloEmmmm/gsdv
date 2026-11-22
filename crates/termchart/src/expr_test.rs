@@ -144,6 +144,14 @@ fn unicode_escapes_in_strings() {
 }
 
 #[test]
+fn hex_escapes_in_strings() {
+    let t = table();
+    assert_eq!(eval_on(r"'\xA5' + 5", &t), Value::from("¥5"));
+    assert_eq!(eval_on(r"'a\x41b'", &t), Value::from("aAb"));
+    assert!(Expr::parse(r"'\xZ1'").is_err());
+}
+
+#[test]
 fn new_date_parses_strings_numbers_and_parts() {
     let t = table();
     let jan1 = crate::time::parse_iso("2000-01-01").unwrap();

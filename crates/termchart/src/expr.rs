@@ -168,10 +168,26 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
                         s.push(ch);
                         i += used;
                     }
+                    // `\xHH`（JS 的 Latin-1 转义，例如 '\xA5' → ¥）。
+                    Some('\\') if chars.get(i + 1) == Some(&'x') => {
+                        let hex: String = chars[i + 2..(i + 4).min(chars.len())].iter().collect();
+                        let ch = (hex.len() == 2)
+                            .then(|| u32::from_str_radix(&hex, 16).ok())
+                            .flatten()
+                            .and_then(char::from_u32)
+                            .ok_or(ExprError {
+                                at: i,
+                                message: "\\x 转义不合法".into(),
+                            })?;
+                        s.push(ch);
+                        i += 4;
+                    }
                     Some('\\') => {
                         let escaped = match chars.get(i + 1) {
                             Some('n') => '\n',
                             Some('t') => '\t',
+                            Some('r') => '\r',
+                            Some('0') => '\0',
                             Some(&other) => other,
                             None => {
                                 return Err(ExprError {
