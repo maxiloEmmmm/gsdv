@@ -33,7 +33,7 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | binX 输出顺序 | 按数据里首次出现的分箱 | 按分箱从小到大 | 数据无序时直方图（带比例尺）不乱序 |
 | sortX / sortY 的排序依据 | `by` 默认是通道自己 | `by`，其次 `channel`；都没有时，通道本身是数值 / 时间（星期几、小时）就按自身排（同 G2），是文字类别时按另一个位置通道（数值）排；聚合值相同的按类别自身的值排 | G2 示例对文字类别几乎总是想按数值排 |
 | `labelFormatter`、`data.transform` 的 `map` 求值失败 | JS 运行时不会失败 | 标签退回默认格式；`map` 的某个字段整列求值失败时保留原列 | 转换工具没能还原的 JS（未知变量、外部函数）不该清空数据 |
-| update 动画 | 默认缓动 `ease`，几何按像素插值，旧图元默认淡出 | 默认 `cubicInOut`（`animate.update.easing` 可改）；直角坐标在格空间插值（绘图区变化时不动的图元不晃）；跨行 / 跨列移动的条用半格分辨率画，位置连续滑动；类别轴标签跟着条移动；数值标签从旧值数到新值；消失的图元按 enter 的逆过程退场（条缩回、其余淡出）；动画中途来新数据时从当前画面继续 | 终端按格变化，缓出曲线会把位移挤在前几帧，看起来像跳；整格取整会让换位的条互相重叠、空出行 |
+| update 动画 | 默认缓动 `ease`，几何按像素插值，旧图元默认淡出 | 默认 `cubicInOut`（`animate.update.easing` 可改）；直角坐标在格空间插值（绘图区变化时不动的图元不晃）；跨行 / 跨列移动的条用半格分辨率画，位置连续滑动；类别轴标签跟着条移动；数值标签从旧值数到新值；消失的图元默认按 enter 的逆过程退场（条缩回、其余淡出；`animate.exit.type` 显式指定时按它）；动画中途来新数据时从当前画面继续 | 终端按格变化，缓出曲线会把位移挤在前几帧，看起来像跳；整格取整会让换位的条互相重叠、空出行 |
 | `custom` 数据变换 | 执行回调 | 不执行（任意 JS），数据原样传递；位置通道引用的字段在数据里不存在、或 mark 是 polygon（顶点来自 voronoi / hexbin 等布局）时不画该 mark | 原样画出来是错误的图 |
 | 刻度数 | 固定 `tickCount: 5` | 按可用格数（纵向约每 3 行、横向按标签宽度）；显式 `tickCount` 优先。比例尺的定点格式（`.0%`、`.1f`）显示不出的步长换成更少的刻度（2.5% 换成 5%） | 不同终端尺寸差别很大；`.0%` 下 2.5% 的步长显示成 3%、8% |
 | 刻度标签 | `String(prettyNumber(d))` | 相同（不加千分位）；超过 7 位的大数用 SI 前缀 | 省横向空间 |
@@ -73,31 +73,49 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | link 的 `lineWidth` | 像素线宽 | 每段沿与它垂直的方向多画几遍；比 1px 粗的线至少两个子像素宽 | 盲文一个子像素已是半格：按比例换算时 4px 的 K 线实体和 1px 的影线一样细 |
 | rect 的 `style.stroke`（直方图的白色描边） | 描边 | 沿相邻方向（竖条的右边、横条的下边）收一个子像素当作缝；不足 3 个子像素宽的矩形不收 | 一格一个前景色，描边画不出来；白色描边本意是缝 |
 | 没有 dodgeX 的分组子柱（多个 interval 各用常量 series） | series 带默认 0.1 内边距 | 整格对齐后子柱不足两格、而组内步长够两格时，子柱占满整个步长 | 整格对齐的内边距至少一格，2–3 格的步长里子柱只剩 1 格 |
-| 渐变填充字符串 | 线性 / 径向渐变 | 取最后一个色标作纯色 | 一格画不出渐变 |
+| 渐变填充（`l(…)` / `r(…)` / CSS `linear-gradient` / `radial-gradient`，含 `scale.color.range` 与文字的 `fill`） | 按像素连续插值，坐标相对图元包围盒 | 同样按包围盒取色；半块分辨率逐子像素采样，其余分辨率每格取格中心一次（一格只有前景、背景两色，逐像素取色会被两色量化丢掉一部分，边缘出锯齿）；半透明渐变在背景未知时也按格采样；文字每个字按位置取色。G 旧格式 `r(x, y, r)` 与 G 一样忽略参数（圆心居中、半径到最远角），CSS 角度与 G 一样直接当 G 的角度 | 背景未知时一格里两种半透明颜色只能分别用"弱化前景"和"半亮度背景"近似，亮度不同会出横纹 |
+| 图案填充（`style.fill: {image, repetition, transform}`；`image` 是 `@antv/g-pattern` 的 `dots` / `lines` / `squares` 配置，或 G 图形树） | 平铺图片 | 按像素（4px 的盲文子像素）取样图案单元，支持 `rotate(…)` 与 `repeat-x / -y / no-repeat`；整个 mark 改用盲文分辨率：盖满的格子用图案底色作背景、图案的点线画成前景点；比子像素还细的线、点至少一个子像素；背景未知时半透明底色直接压暗成不透明色 | 块字形一格只有一两个像素，画不出图案；同色的半透明底与不透明点在合成时会并成一种颜色 |
+| 带宽权重（flexX、`scale.x.flex`） | 按权重的像素带宽 | 相同（`@antv/scale` 的 computeFlexBandState）；每条带的两条边各自取整到格（相邻带共用的边落在同一格），`paddingInner` > 0 时每两条带之间都留一格 | G2 的细缝取整后有的 0 格、有的 1 格，像分组 |
+| 图片（`image` mark） | 浏览器加载、绘制 | `data:` URI 由库解码；远程 URL / 本地文件由宿主读取后交给 `Chart::provide_image`（`Chart::image_sources` 列出缺的，库不做 IO）。PNG 由库解码（全部颜色类型、位深、Adam7、tRNS），按半块逐像素画（每个子像素取它覆盖区域的平均色）；画布同时记录放置，适配器 `ImageLayer` 按终端能力用 kitty（只传一次，之后只发放置）/ iTerm2 / Sixel（逐行条带，哪行重画哪行跟着重画）画原图。其他格式库不解码：iTerm2 直接显示，其余终端由宿主解码后 `provide_image_rgba`，否则占位 | |
+| 3D（`cartesian3D`、point3D / line3D / interval3D / surface3D，G2 extension-3d） | WebGL + G 相机 | 相机按 spec 根节点记录的 G 相机调用（`camera.calls`：rotate / dolly / setPerspective / setOrthographic）重放，默认与 G 一样是正面正交；投影后的场景等比缩放、居中放进绘图区；画家算法（图元按到相机的距离从远到近、只画朝向相机的面），面按 Lambert 着色并描出比面暗的棱；立方体 / 圆柱 / 圆锥用面片（24 边形）画，球按屏幕上的圆做明暗；曲面按 jet 色带；三面远墙与地面画网格、外沿的棱写刻度；拖动绘图区旋转相机。interval3D 的 z 带宽用 z 比例尺（G2 源码误用 x 的带宽） | 终端没有抗锯齿和细腻的明暗：相邻的柱、同一根柱的两个面在格子里常常连成一片，描棱才分得开；光线比 G2 多一点向上分量，顶面和侧面亮度不同 |
+| 动画类型与时序 | 每个图元的 Web Animations | 全部类型：fadeIn / fadeOut、scaleInX / Y、scaleOutX / Y（屏幕上以左边 / 底边为轴压扁）、growInX / Y（裁剪式展开：折线、面积在边上截断，形状用半平面裁剪）、zoomIn / zoomOut（点缩放半径）、pathIn（按长度）、waveIn（每个扇形从自己的起始角展开，非极坐标同 scaleInX）、morphing（点数不同的形状按周长重采样后插值）；`enterType` / `enterDelay` / `enterDuration` / `enterEasing`（update、exit 同理）通道与 stackEnter 变换逐图元错开；缓动支持 d3 与 G / CSS 的名字（含 bounce、elastic、cubic-bezier、steps）。默认 enter 效果按终端选择（柱从基线长出、线沿路径画出、饼扫开，G2 默认淡入） | 终端没有透明度：淡入淡出用"从背景色过渡到目标色"表示 |
+| 视图区域样式（`viewStyle`、主题的 `view`） | view / plot / main / content 四层矩形 | 填充（颜色、渐变、透明度）画在视图最底层，描边（`*Radius` > 0 时圆角框线）最后画、只画在空格上；终端布局没有 G2 的 margin、inset 像素边，view 与 plot、main 与 content 重合；浅色填充上主题文字色对比不足的文字换成对比色 | 框线占整格，盖住标题就读不出来 |
 | 不满一圈的极坐标（仪表盘、半圆） | 按整圆居中 | 弧与圆心的包围盒放大到填满绘图区并居中（整圆时与 G2 相同） | 270° 的仪表盘按整圆放会空出下面三分之一的行 |
 | radial 的角度轴（y） | 圆弧轴，网格只覆盖轨道 | 刻度标签沿外圈（仪表盘的 0…total），不画网格（辐射线），不压住已有文字；极坐标的刻度与直角坐标同样经过 `tickFilter`（参数 `d, i, ticks`）、`labelFormatter`；坐标轴标题只画显式写出的（圆弧轴在圆下方居中，半径轴跟在最外圈刻度后面） | 穿过整个圆的辐射线会压住图形；字段名作标题在圆周旁没有对应的轴线 |
 | 雷达坐标轴 | 每个维度一条轴，刻度标签全显示 | 每个维度一条轴；刻度标签与已有文字重叠时不画 | 格子少 |
 
-## 不支持 / 降级
+## 终端做不到的部分
 
-- 动画片质感的动画（逐帧精细补间、缓动堆叠）；支持终端可表达的 enter（growIn / pathIn / waveIn / fadeIn / zoomIn）与数据更新 morph、keyframe 过渡。
-- 3D（`cartesian3D`、z 通道、`@antv/g-plugin-3d`）。
-- HTML 渲染：`labelRender`、`tooltip.render`、`style.render`、自定义 shape 的绘制函数（转换时标为 `__unsupported_fn`，渲染时跳过）。
-- 渐变（降级为纯色，见上表）、图案（pattern）填充（无法解析的填充用编码颜色或主题色，不会退到描边色）；`image` mark 不下载图片，显示占位。
-- 依赖完整 JS 运行时的回调：多语句函数、`reduce` / `map` 等数组方法、闭包变量（例如 `channel.y[i]`、外部常量表）。
-- `flexX`：变换会写出 `scale.x.flex`，但带比例尺不按权重分宽度，柱子等宽。
-- 坐标轴 `breaks`（断轴）、`tickMethod` 回调。
+只列终端在物理上做不到的事（其余 G2 能力都已实现，或在下面"待实现"里）：
+
+- **HTML / CSS 渲染**（`labelRender`、`tooltip.render`、axis `labelRender`、label `render`、`style.render` 返回的 HTML）：终端只有等宽字符格，不能排版 HTML、CSS 字体与像素定位。转换工具把模板里看得见的文字取出来，换成 `labelFormatter` / `text` 表达式（原回调留在 `__html`）；tooltip 的 HTML 渲染用默认 tooltip。
+- **字号、字体、文字旋转、像素级描边宽度**：一格一个字，字形大小和方向由终端决定；`fontSize`、`fontFamily`、`textBaseline` 的像素差、`transform: rotate` 的文字只能按整格放置。
+- **透明度、模糊、阴影（`shadowBlur`）**：一格只有前景、背景两种颜色，没有 alpha 通道。半透明按"与格子里已有颜色混合"近似（见上表"颜色透明度"），阴影与模糊不画。
+- **任意 JS 运行时回调**：`style.render`、`slider.handleIconShape`、仪表盘 `pointerShape`、liquid 的 `shape` 函数等在运行时用 G API 命令式画图（循环、依赖坐标系几何）。这不是终端的限制，而是库不内嵌 JS 引擎：转换工具能静态翻译的（闭包常量、多语句 if / switch、对象字面量、正则、G 图形树、canvas 图案）都已翻译成表达式与 spec；剩下这 10 处仍是 `__unsupported_fn`，渲染时跳过（列表见转换工具输出 `unsupported.json`）。
+- **网页控件**：示例里用 DOM 按钮、HTML 图例驱动的交互（例如 3D 相机动画的"重置相机"按钮）不属于图表，宿主可以用 `ChartState` / `Action` 做同样的事。
+
+## 待实现
+
+终端可以做、还没做的（不属于上面的物理限制）：
+
+- 坐标轴断轴（`breaks`）、`tickMethod` 回调。
+- 坐标轴 / 图例的细粒度样式键：`labelFill`、`tickStroke`、`lineStroke` 的表达式形式，图例 `itemLabelText` / `itemMarker` 的表达式形式，`scale.color.interpolate: 'hcl'`。
+- `hexgird` / hexjson 数据变换（hexjson-usa）。
+- AVA 智能扩展：`auto`（按数据推荐图表类型）与 `insight`（离群点、趋势、变点检测后标注）。
+- rough 手绘风格渲染器（`style__rough__*`：抖动的轮廓、阴影线填充）。
+- 分面子视图的 `viewStyle`（只作用于单视图）。
 
 ## 官方示例覆盖
 
-用 `tools/g2-examples` 转换 G2 仓库 `site/examples` 的 429 个示例，再用 `examples/gallery.rs` 在 100×30 画布上渲染（2026-11-22）：
+用 `tools/g2-examples` 转换 G2 仓库 `site/examples` 的 429 个示例（3D、sunburst、rough、渲染器示例也能提取），再用 `examples/gallery.rs` 在 100×30 画布上渲染（2026-11-22，图片由 `TERMCHART_IMAGE_CACHE` 提供）：
 
 | 结果 | 数量 | 说明 |
 |---|---|---|
-| 提取成功 | 399 / 429 | 未提取的 30 个：3D / 渲染器示例、依赖扩展包的 sunburst、调用 G2 内部 API 的示例 |
-| 渲染出图元 | 380 | |
-| 只有组件、没有图元 | 8 | 例如单独的坐标轴、图例示例，属于正常结果 |
-| 不支持 | 11 | AVA 智能扩展（auto / insight）10 个；hexjson 六边形网格 1 个 |
+| 提取成功 | 429 / 429 | |
+| 渲染出图元 | 412 | 含 15 个 3D 示例、6 个 sunburst |
+| 只有组件、没有图元 | 6 | 例如单独的坐标轴、图例示例，属于正常结果 |
+| 不支持 | 11 | AVA 智能扩展（auto / insight）10 个；hexjson 六边形网格 1 个（见"待实现"） |
 | 崩溃 | 0 | |
+| 含 `__unsupported_fn` | 9 个文件 / 10 处 | 运行时 G API 命令式画图的回调（见上） |
 
-全部 mark 均已实现（含层级、关系、地理、仪表、水波、词云、蜂群、小提琴、热力、单元图）；组合含 timingKeyframe、facetCircle、geoView、geoPath。
+全部 mark 均已实现（含层级、关系、地理、仪表、水波、词云、蜂群、小提琴、热力、单元图、sunburst、3D）；组合含 timingKeyframe、facetCircle、geoView、geoPath。
