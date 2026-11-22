@@ -1346,7 +1346,7 @@ impl Mark for Point {
                         ctx.canvas.fill_polygon(&poly);
                         // 有颜色的描边（point-style 的黄色虚线圈）：填充作底、描边画成一圈点。
                         // 白色描边按 G2 白色页面的"缝"处理，不画。虚线在两三格大的符号上读不出来，画实线。
-                        if let super::Outline::Line(paint) = super::area_outline(ctx, el) {
+                        if let super::Outline::Line(paint) = point_outline(ctx, el) {
                             ctx.canvas.set_paint(paint);
                             let mut closed = poly.clone();
                             closed.push(poly[0]);
@@ -1358,7 +1358,7 @@ impl Mark for Point {
                         ctx.canvas.line(x + rx, y - ry, x - rx, y + ry);
                     }
                     None if hollow => draw_ellipse(ctx, x, y, rx, ry, true),
-                    None => match super::area_outline(ctx, el) {
+                    None => match point_outline(ctx, el) {
                         super::Outline::Line(paint) => {
                             ctx.canvas.set_fill(true);
                             draw_ellipse(ctx, x, y, rx, ry, false);
@@ -1370,6 +1370,23 @@ impl Mark for Point {
                 }
             }
         }
+    }
+}
+
+/// 按形状画的实心点的轮廓：`style.stroke`（见 [`super::area_outline`]），或者 G2 point 形状的
+/// 描边色就是图元颜色——写了 `lineWidth` 而填充半透明（3D 散点 `fillOpacity: 0.6`）时，
+/// 不透明的同色轮廓包着半透明的填充。
+fn point_outline(ctx: &DrawCtx<'_>, el: &Element) -> super::Outline {
+    match super::area_outline(ctx, el) {
+        super::Outline::None
+            if ctx.style("stroke").is_null()
+                && ctx.style("lineWidth").num().is_some_and(|w| w > 0.0)
+                && ctx.opacity < 0.999 =>
+        {
+            let alpha = ctx.style("strokeOpacity").num().unwrap_or(1.0);
+            super::Outline::Line(Paint::opaque(ctx.fill, ctx.priority, el.id).with_opacity(alpha))
+        }
+        other => other,
     }
 }
 
