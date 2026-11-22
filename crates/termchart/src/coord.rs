@@ -404,6 +404,20 @@ impl Coordinate {
             .fold((u, v), |acc, &op| unapply(op, acc))
     }
 
+    /// 极坐标内半径（`innerRadius`，与 [`Coordinate::center`] 的半径同单位：列）。
+    pub fn inner_radius(&self) -> f64 {
+        let (_, _, w, _) = self.square();
+        self.ops
+            .iter()
+            .find_map(|op| match op {
+                Op::Polar(_, _, r0, _) | Op::Helix(_, _, r0, _) => Some(r0.abs()),
+                _ => None,
+            })
+            .unwrap_or(0.0)
+            * w
+            / 2.0
+    }
+
     /// 极坐标的圆心（格坐标）与外半径（格，水平方向；含 `outerRadius`）。
     pub fn center(&self) -> ((f64, f64), f64) {
         let (x, y, w, h) = self.square();

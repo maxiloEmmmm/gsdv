@@ -1119,3 +1119,27 @@ fn label_word_wrap_breaks_long_text_into_rows() {
     let joined: Vec<&str> = labels.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(joined.join(" "), "Prelude to the Afternoon of a Faun");
 }
+
+#[test]
+fn center_legend_fits_inside_the_donut_hole() {
+    // legend.position 'center'（stacked-rose）：小尺寸下图例收进内圈空洞，标签截短，不压住环。
+    let spec = r#"{"type": "interval", "coordinate": {"type": "polar", "innerRadius": 0.4},
+        "data": [{"s": "a", "g": "Under 5 Years", "v": 3}, {"s": "b", "g": "Under 5 Years", "v": 4},
+                 {"s": "a", "g": "65 Years and Over", "v": 2}, {"s": "b", "g": "65 Years and Over", "v": 5},
+                 {"s": "a", "g": "18 to 24 Years", "v": 2}, {"s": "b", "g": "18 to 24 Years", "v": 1}],
+        "transform": [{"type": "stackY"}], "encode": {"x": "s", "y": "v", "color": "g"},
+        "legend": {"color": {"position": "center"}}, "axis": false}"#;
+    let (c, text) = render(spec, 60, 20);
+    let view = &c.plan().unwrap().views[0];
+    let ((cx, cy), _) = view.coord.center();
+    let hole = view.coord.inner_radius();
+    let lg = &view.legends[0];
+    assert_eq!(lg.items.len(), 3, "{text}");
+    for it in &lg.items {
+        for x in [it.x, it.x + it.width] {
+            let dx = f64::from(x) - cx;
+            let dy = (f64::from(it.y) + 0.5 - cy) / view.coord.aspect;
+            assert!(dx.hypot(dy) <= hole + 0.5, "{it:?}\n{text}");
+        }
+    }
+}

@@ -1281,6 +1281,9 @@ fn layout_view(
             options.aspect,
         )));
     }
+    if kind.polar {
+        fit_center_legends(&mut legends, &coord);
+    }
     // ---- 位置比例尺：按绘图区实例化 ----
     let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
     let vertical_len = if kind.polar { coord.square().3 } else { plot_h };
@@ -3274,6 +3277,48 @@ fn place_labels(
             spider_dodge(out, &group, rows);
         }
         let _ = (scales, view);
+    }
+}
+
+/// `legend.position: 'center'` 在环形图里：放进内圈的空洞（以真正的圆心为中心），标签按
+/// 空洞在这几行上的宽度截短，不压住环。空洞放不下（没有内半径、行数超过空洞高度、截到
+/// 不足 4 个字）时保持原样。
+fn fit_center_legends(legends: &mut [LegendPlan], coord: &Coordinate) {
+    let ((cx, cy), _) = coord.center();
+    let hole = coord.inner_radius();
+    let aspect = coord.aspect.max(1e-9);
+    for lg in legends.iter_mut() {
+        if lg.continuous || lg.opts.get("position").str() != Some("center") || lg.items.is_empty()
+        {
+            continue;
+        }
+        let n = lg.items.len() as f64;
+        // 文字块上下边离圆心最远 n/2 行（换成列单位），空洞在那里的半宽，两边各留一格。
+        let half_h = n / 2.0 / aspect;
+        if hole <= half_h {
+            continue;
+        }
+        let half_w = (hole * hole - half_h * half_h).sqrt() - 1.0;
+        let max_w = (2.0 * half_w).floor() as i32;
+        let lw = lg.items.iter().map(|i| i.width).max().unwrap_or(0);
+        let lw = if lw <= max_w {
+            lw
+        } else if max_w - 2 >= 4 {
+            for it in &mut lg.items {
+                it.label = truncate(&it.label, max_w - 2);
+                it.width = 2 + width(&it.label);
+            }
+            lg.items.iter().map(|i| i.width).max().unwrap_or(0)
+        } else {
+            continue;
+        };
+        let x0 = (cx - f64::from(lw) / 2.0).round() as i32;
+        let y0 = (cy - n / 2.0).round() as i32;
+        for (k, it) in lg.items.iter_mut().enumerate() {
+            it.x = x0;
+            it.y = y0 + k as i32;
+        }
+        lg.rect = (x0, y0, lw, n as i32);
     }
 }
 
