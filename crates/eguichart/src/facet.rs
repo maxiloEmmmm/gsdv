@@ -195,6 +195,37 @@ pub fn cell_view(view: &ViewPrep) -> ViewPrep {
     cv
 }
 
+/// facetCircle 的一格（`_facetCircle: {index, count}`）：外圈视图（极坐标，x 是分面值上的 band，
+/// `paddingInner 0.1`、`paddingOuter 0`）里第 `index` 个扇形的内切圆，取其内接正方形（G2
+/// `subLayoutFacetCircle`）。
+pub fn circle_cell(view: &ViewPrep, frame: &termchart::coord::Coordinate) -> Option<Rect> {
+    let cell = view.opts.get("_facetCircle");
+    let index = cell.get("index").num()?;
+    let count = cell.get("count").num()?.max(1.0);
+    let ((cx, cy), radius) = frame.center();
+    let step = 1.0 / (count - 0.1).max(0.9);
+    let band = step * 0.9;
+    let mid = index * step + band / 2.0;
+    // 扇形中线方向（取离圆心较远的一端）与内切圆半径 r = R·sin(θ/2) / (1 + sin(θ/2))。
+    let far = [frame.map((mid, 0.0)), frame.map((mid, 1.0))]
+        .into_iter()
+        .max_by(|a, b| {
+            let d = |p: (f64, f64)| (p.0 - cx).hypot(p.1 - cy);
+            d(*a).total_cmp(&d(*b))
+        })?;
+    let (dx, dy) = (far.0 - cx, far.1 - cy);
+    let len = dx.hypot(dy);
+    if !(len > 1e-9 && radius > 0.0) {
+        return None;
+    }
+    let sin = (std::f64::consts::PI * band).sin();
+    let r = radius * sin / (1.0 + sin);
+    let k = (radius - r) / len;
+    let center = pos2((cx + dx * k) as f32, (cy + dy * k) as f32);
+    let side = (r * std::f64::consts::SQRT_2) as f32;
+    Some(Rect::from_center_size(center, egui::vec2(side, side)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

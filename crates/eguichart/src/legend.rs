@@ -19,8 +19,8 @@ const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
 
 /// 主 mark 的默认图例标记（G2 各 shape 的 `defaultMarker`）。
 fn default_marker(view: &ViewPrep) -> &'static str {
-    // 分面（facetRect / repeatMatrix）的图例在框架视图上，G2 的框架是 `cell` mark。
-    if !view.opts.get("_facetFrame").is_null() {
+    // 分面（facetRect / repeatMatrix / facetCircle）的图例在框架视图上，G2 的框架是 `cell` mark。
+    if !view.opts.get("_facetFrame").is_null() || !view.opts.get("_facetCircleFrame").is_null() {
         return "square";
     }
     let Some(m) = view.marks.first() else {
