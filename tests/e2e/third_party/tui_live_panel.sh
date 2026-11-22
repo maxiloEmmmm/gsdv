@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Closed-loop Live Panel test against the real TUI: `gsdv watch` / `gsdv panel` talk to a running
+# `gsdv tui --fps 30` over its hook socket; the screen is captured through an isolated tmux server.
+# Covers: scripted layout + progress + streaming chart + log, default panel (`--panel`), quick
+# commands opening nothing, one-shot `gsdv panel` incl. `--md-file` refresh, modal Esc, tabs,
+# exit-code and stdout fidelity.
+# Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
+binary="${1:-$target_dir/release/gsdv}"
+binary="$(realpath "$binary")"
+capture_dir="${2:-}"
+# Short path: unix socket paths are limited to ~104 bytes.
+tmp_dir="$(mktemp -d /tmp/gsdv-panel.XXXXXX)"
+test_home="$tmp_dir/home"
+workspace="$tmp_dir/ws"
+store="$tmp_dir/store.json"
+socket_name="gsdv-tui-panel-$$"
+session_name="panel"
+target="$session_name:0.0"
+
+cleanup() {
+  pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$pane_pid" ]]; then
+    pkill -TERM -P "$pane_pid" 2>/dev/null || true
+    kill "$pane_pid" 2>/dev/null || true
+  fi
+  tmux -L "$socket_name" kill-server >/dev/null 2>&1 || true
+  find "$tmp_dir" -depth -delete 2>/dev/null || true
+}
+trap cleanup EXIT
+
+capture() { tmux -L "$socket_name" capture-pane -p -t "$target"; }
+
+snapshot() {
+  if [[ -n "$capture_dir" ]]; then
+    mkdir -p "$capture_dir"
+    capture >"$capture_dir/$1.txt"
+    tmux -L "$socket_name" capture-pane -p -e -t "$target" >"$capture_dir/$1.ansi"
+  fi
+}
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  capture >&2
+  exit 1
+}
+
+wait_for() {
+  for _ in $(seq 1 400); do
+    capture | grep -F -- "$1" >/dev/null && return 0
+    sleep 0.025
+  done
+  fail "timed out waiting for $1"
+}
+
+wait_gone() {
+  for _ in $(seq 1 400); do
+    capture | grep -F -- "$1" >/dev/null || return 0
+    sleep 0.025
+  done
+  fail "still visible: $1"
+}
+
+mkdir -p "$test_home/bin" "$workspace" "$tmp_dir/t"
+printf '%s\n' '#!/bin/sh' 'while :; do sleep 1; done' >"$test_home/bin/codex"
+chmod +x "$test_home/bin/codex"
+jq -n --arg path "$workspace" '{
+    active: 0,
+    default_agent_kind: "codex",
+    runtime_settings: {remote_server_enabled: false},
+    workspaces: [{path: $path, agent_kind: "codex", agent_id: "panel-agent"}]
+  }' >"$store"
+
+tmux -L "$socket_name" new-session -d -x 160 -y 48 -s "$session_name" \
+  "cd '$workspace' && exec env HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
+pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | head -n 1)"
+endpoint="$tmp_dir/t/gsdv/$pane_pid.sock"
+for _ in $(seq 1 200); do [[ -S "$endpoint" ]] && break; sleep 0.025; done
+[[ -S "$endpoint" ]] || fail "hook socket $endpoint missing"
+sleep 0.5
+
+# Clients run outside the TUI with the hook endpoint pointing at it (like a hosted terminal).
+gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
+
+# 1. Quick commands open nothing: no events, and `--panel --delay` that ends first.
+out="$(gsdv_client watch -- sh -c 'echo plain')"
+[[ "$out" == "plain" ]] || fail "plain watch stdout: $out"
+out="$(gsdv_client watch --panel --delay 1500 --id quick -- sh -c 'echo fast')"
+[[ "$out" == "fast" ]] || fail "quick watch stdout: $out"
+sleep 0.4
+if capture | grep -F -e 'echo plain' -e 'echo fast' >/dev/null; then fail "quick command opened a panel"; fi
+snapshot 01-quick-nothing
+
+# 2. Scripted panel: layout + progress + streaming chart + log; stdout identical minus markers.
+expected="$(bash "$repo_root/examples/panel/bench.sh" 24 0 | grep -v '^::gsdv ')"
+set +e
+actual="$(gsdv_client watch --id bench -- bash "$repo_root/examples/panel/bench.sh" 24 0.12)"
+code=$?
+set -e
+[[ "$code" == 0 ]] || fail "bench exit code $code"
+[[ "$actual" == "$expected" ]] || fail "bench stdout differs from the script's own output"
+wait_for 'Benchmark demo'
+wait_for '24 / 24'
+wait_for 'done · exit 0'
+snapshot 02-bench
+screen="$(capture)"
+for needle in 'throughput' 'p50 latency' 'ok case 24' '[×]'; do
+  grep -F -- "$needle" <<<"$screen" >/dev/null || fail "bench panel missing $needle"
+done
+grep -E '[⠁-⣿]|[─│╭╮]' <<<"$screen" >/dev/null || fail "chart glyphs missing"
+if grep -F '::gsdv' <<<"$screen" >/dev/null; then fail "marker lines leaked to the screen"; fi
+
+# Exit codes pass through (and a failing run shows failed).
+set +e
+gsdv_client watch --id failing -- sh -c 'echo "::gsdv {\"op\":\"layout\",\"title\":\"Failing run\"}"; exit 5' >/dev/null
+code=$?
+set -e
+[[ "$code" == 5 ]] || fail "exit code passthrough: $code"
+wait_for 'Failing run'
+wait_for 'failed · exit 5'
+snapshot 03-failed-tab
+
+# 3. Default panel for a plain command with --panel: elapsed time, output tail, final status.
+gsdv_client watch --panel --id slow --title 'slow job' -- sh -c 'echo step-one; sleep 2; echo done' >"$tmp_dir/slow.out" &
+watch_pid=$!
+wait_for 'slow job'
+wait_for 'step-one'
+wait_for 'running ·'
+snapshot 04-default-running
+wait "$watch_pid"
+[[ "$(cat "$tmp_dir/slow.out")" == $'step-one\ndone' ]] || fail "default panel stdout"
+wait_for 'done · exit 0'
+capture | grep -F 'exit 0' >/dev/null || fail "default status block"
+snapshot 05-default-done
+
+# Tabs: earlier panels are still listed.
+screen="$(capture)"
+grep -F 'Benchmark demo' <<<"$screen" >/dev/null || fail "bench tab missing"
+
+# 4. One-shot `gsdv panel` with --md-file; edits to the file refresh the panel.
+printf '# Plan\n\n- [x] protocol\n- [ ] renderer\n' >"$workspace/plan.md"
+(cd "$workspace" && gsdv_client panel open --id plan --title 'Work plan' --layout right --md-file plan.md)
+wait_for 'Work plan'
+wait_for 'renderer'
+printf '# Plan\n\n- [x] protocol\n- [x] renderer shipped\n' >"$workspace/plan.md"
+wait_for 'renderer shipped'
+gsdv_client panel set --id plan --block md --md 'replaced by **panel set**' 2>/dev/null || true
+gsdv_client panel append --id plan --block md --line 'appended line'
+wait_for 'appended line'
+snapshot 06-md-file
+
+# 5. Modal report: Esc hides it, F3 shows it again, x closes it.
+gsdv_client panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[{"id":"after","type":"stat","label":"after","value":"148 ms","delta":"-82%","tone":"good"}]}'
+wait_for '148 ms'
+wait_for '▣ modal'
+snapshot 07-modal
+tmux -L "$socket_name" send-keys -t "$target" Escape
+wait_gone '148 ms'
+tmux -L "$socket_name" send-keys -t "$target" F3
+wait_for '148 ms'
+tmux -L "$socket_name" send-keys -t "$target" x
+wait_gone '148 ms'
+snapshot 08-modal-closed
+
+# 6. Interrupted producer: killing watch marks the panel interrupted.
+gsdv_client watch --id killed -- sh -c 'echo "::gsdv {\"op\":\"layout\",\"title\":\"Killed run\"}"; sleep 30' >/dev/null &
+killed_pid=$!
+wait_for 'Killed run'
+children="$(pgrep -P "$killed_pid" || true)"
+kill -KILL "$killed_pid"
+[[ -n "$children" ]] && kill $children 2>/dev/null || true
+wait_for 'interrupted'
+snapshot 09-interrupted
+
+printf 'PASS: tui live panel\n'

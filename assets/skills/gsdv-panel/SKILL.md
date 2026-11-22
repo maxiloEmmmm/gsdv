@@ -103,7 +103,7 @@ Bash — progress + streaming chart + log via marker lines:
 
 ```bash
 #!/usr/bin/env bash
-emit() { printf '::gsdv %s\n' "$1"; }
+emit() { printf '::gsdv %s\n' "$(printf '%s' "$1" | tr -d '\n')"; }  # one event per line
 emit '{"op":"layout","title":"Benchmark","layout":"right","blocks":[
   {"id":"p","type":"progress","value":0,"label":"0 / 20"},
   {"id":"lat","type":"chart","window":200,"spec":{"type":"line","encode":{"x":"i","y":"ms"}}},
