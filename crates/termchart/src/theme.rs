@@ -241,6 +241,12 @@ impl Theme {
         }
     }
 
+    /// 按白色页面选的颜色在终端底色上的可读版本：与底色（主题背景；未知时假定深色底
+    /// [`crate::raster::ASSUMED_DARK`]，只会把太暗的颜色调亮）对比度不足 `min` 时保持色相调亮度。
+    pub fn legible(&self, color: Rgb, min: f64) -> Rgb {
+        color.legible_on(self.background.unwrap_or(crate::raster::ASSUMED_DARK), min)
+    }
+
     /// 变暗（非激活状态）。
     pub fn fade(&self, color: Rgb) -> Rgb {
         let target = self.background.unwrap_or(Rgb(110, 110, 110));

@@ -1320,8 +1320,9 @@ fn draw_labels(
                     attrs: 0,
                 }
             }
+            // 按白色页面写的标签颜色（`#000`、深灰）在终端底色上看不见：保持色相调亮度。
             None => Style {
-                fg: l.color.or(theme.text.fg),
+                fg: l.color.map(|c| theme.legible(c, 3.0)).or(theme.text.fg),
                 bg: None,
                 attrs: theme.text.attrs | if hidden { attr::DIM } else { 0 },
             },

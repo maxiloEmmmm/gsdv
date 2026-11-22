@@ -2100,12 +2100,14 @@ pub fn build_elements(
             table: &st.data,
             index: r,
         };
+        let mut styled = false;
         if let Some(c) = style_key_color(style, "fill", row_ref).or_else(|| {
             stroke_colored
                 .then(|| style_key_color(style, "stroke", row_ref))
                 .flatten()
         }) {
             color = c;
+            styled = true;
         }
         // 渐变 / 图案填充（线类 mark 也看描边）：逐子像素着色，`color` 取它的代表色。
         // 颜色比例尺的值域也可以是渐变（G2 gauge 的 `scale.color.range`）。
@@ -2152,6 +2154,30 @@ pub fn build_elements(
                 .and_then(|s| Rgb::parse(&s))
         {
             color = rgb;
+        }
+        // 示例的颜色是按白色页面写的：显式写的颜色（style、常量 / 视觉通道、主题色）在终端底色上
+        // 对比度不够时保持色相调亮度（文字、线、点 ≥ 3，区域 ≥ 2）。连续 / 分类比例尺映射出来的颜色
+        // 不动（会和图例对不上、压缩色带），只有其中的黑、灰（几乎没有彩度）照样调整。
+        if texture.is_none() {
+            let channel = st.channel("color");
+            let explicit = styled || channel.is_none_or(|c| c.constant || c.visual);
+            if explicit || color.to_hsl().1 < 0.15 {
+                let area = matches!(
+                    &*m.kind,
+                    "interval"
+                        | "area"
+                        | "rect"
+                        | "range"
+                        | "rangeX"
+                        | "rangeY"
+                        | "cell"
+                        | "polygon"
+                        | "density"
+                        | "heatmap"
+                        | "image"
+                );
+                color = theme.legible(color, if area { 2.0 } else { 3.0 });
+            }
         }
         let opacity = opacity_scale
             .map(|s| s.map(&st.value("opacity", g.index)))
