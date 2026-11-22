@@ -733,6 +733,13 @@ fn infer_components(
                 .first()
                 .filter(|f| !f.starts_with("__"))
                 .map(|f| f.to_string()),
+            // G2 facetRect / facetCircle 给颜色图例的标题：外层 `encode.color` 的字段名，没有时是空串
+            // （空串也占一行标题的高度）。
+            _ if !view.opts.get("_facetFrame").is_null()
+                || view.opts.get("_facetCircleFrame").bool() == Some(true) =>
+            {
+                Some(view.opts.at("encode.color").str().unwrap_or("").to_string())
+            }
             _ => None,
         };
         comps.push(c);

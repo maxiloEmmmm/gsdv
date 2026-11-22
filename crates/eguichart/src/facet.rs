@@ -202,27 +202,44 @@ pub fn circle_cell(view: &ViewPrep, frame: &termchart::coord::Coordinate) -> Opt
     let cell = view.opts.get("_facetCircle");
     let index = cell.get("index").num()?;
     let count = cell.get("count").num()?.max(1.0);
-    let ((cx, cy), radius) = frame.center();
-    let step = 1.0 / (count - 0.1).max(0.9);
+    let ((cx, cy), _) = frame.center();
+    // x：band（paddingInner 0.1、paddingOuter 0）；y：只有一个值的 band，d3 的 step = 1 / max(1, n - 0.1)，
+    // 所以扇形径向是 [0.05, 0.95]（不是整个半径）。
+    let step = 1.0 / (count - 0.1).max(1.0);
     let band = step * 0.9;
-    let mid = index * step + band / 2.0;
-    // 扇形中线方向（取离圆心较远的一端）与内切圆半径 r = R·sin(θ/2) / (1 + sin(θ/2))。
-    let far = [frame.map((mid, 0.0)), frame.map((mid, 1.0))]
-        .into_iter()
-        .max_by(|a, b| {
-            let d = |p: (f64, f64)| (p.0 - cx).hypot(p.1 - cy);
-            d(*a).total_cmp(&d(*b))
-        })?;
-    let (dx, dy) = (far.0 - cx, far.1 - cy);
-    let len = dx.hypot(dy);
-    if !(len > 1e-9 && radius > 0.0) {
+    let x0 = index * step;
+    let x1 = x0 + band;
+    let dist = |p: (f64, f64)| (p.0 - cx).hypot(p.1 - cy);
+    let (ya, yb) = (0.05, 0.95);
+    let (y_in, y_out) = if dist(frame.map((x0, ya))) <= dist(frame.map((x0, yb))) {
+        (ya, yb)
+    } else {
+        (yb, ya)
+    };
+    // G2 interval 的四个点：p0 / p1 外沿，p2 / p3 内沿（p3 与 p0 同在 x0 一侧）。
+    let p0 = frame.map((x0, y_out));
+    let p1 = frame.map((x1, y_out));
+    let p2 = frame.map((x1, y_in));
+    let p3 = frame.map((x0, y_in));
+    let v0 = (p0.0 - p3.0, p0.1 - p3.1);
+    let v1 = (p1.0 - p2.0, p1.1 - p2.1);
+    let (l0, l1) = (v0.0.hypot(v0.1), v1.0.hypot(v1.1));
+    if !(l0 > 1e-9 && l1 > 1e-9) {
         return None;
     }
-    let sin = (std::f64::consts::PI * band).sin();
-    let r = radius * sin / (1.0 + sin);
-    let k = (radius - r) / len;
-    let center = pos2((cx + dx * k) as f32, (cy + dy * k) as f32);
-    let side = (r * std::f64::consts::SQRT_2) as f32;
+    let cos = ((v0.0 * v1.0 + v0.1 * v1.1) / (l0 * l1)).clamp(-1.0, 1.0);
+    let half = cos.acos() / 2.0;
+    if half <= 1e-9 {
+        return None;
+    }
+    // 扇形内切圆（G2 subLayoutFacetCircle 原样：从 p2 沿两边的角平分线走 d）。
+    let t = 1.0 / half.sin();
+    let ir = l0 / (1.0 + t);
+    let d = ir * t;
+    let (bx, by) = (v0.0 / l0 + v1.0 / l1, v0.1 / l0 + v1.1 / l1);
+    let bl = bx.hypot(by).max(1e-12);
+    let center = pos2((p2.0 + d * bx / bl) as f32, (p2.1 + d * by / bl) as f32);
+    let side = (ir * std::f64::consts::SQRT_2) as f32;
     Some(Rect::from_center_size(center, egui::vec2(side, side)))
 }
 
