@@ -617,8 +617,9 @@ impl Mark for Boxplot {
         let x_field = encode.get("x").str().map(str::to_string);
         let y_field = encode.get("y").str().unwrap_or("y").to_string();
         let color_field = encode.get("color").str().map(str::to_string);
-        // 按 (x, color) 分组计算五数与离群点。
-        let mut groups: Vec<((Value, Value), Vec<f64>)> = Vec::new();
+        let series_field = encode.get("series").str().map(str::to_string);
+        // 按 (x, color, series) 分组计算五数与离群点（G2 groupX 的分组通道）。
+        let mut groups: Vec<((Value, Value, Value), Vec<f64>)> = Vec::new();
         for r in 0..table.len() {
             // 没有 x 时所有值一组；类别名为空，坐标轴上不出现虚构的 "0"。
             let x = x_field
@@ -627,17 +628,23 @@ impl Mark for Boxplot {
             let c = color_field
                 .as_deref()
                 .map_or(Value::Null, |f| table.get(r, f));
+            let s = series_field
+                .as_deref()
+                .map_or(Value::Null, |f| table.get(r, f));
             let Some(y) = table.get(r, &y_field).as_f64() else {
                 continue;
             };
-            match groups.iter_mut().find(|(k, _)| k.0 == x && k.1 == c) {
+            match groups
+                .iter_mut()
+                .find(|(k, _)| k.0 == x && k.1 == c && k.2 == s)
+            {
                 Some((_, v)) => v.push(y),
-                None => groups.push(((x, c), vec![y])),
+                None => groups.push(((x, c, s), vec![y])),
             }
         }
         let mut boxes: Vec<Vec<(String, Value)>> = Vec::new();
         let mut outliers: Vec<Vec<(String, Value)>> = Vec::new();
-        for ((x, c), mut values) in groups {
+        for ((x, c, s), mut values) in groups {
             values.sort_by(f64::total_cmp);
             let q = |p: f64| {
                 let h = (values.len() - 1) as f64 * p;
@@ -669,11 +676,17 @@ impl Mark for Boxplot {
             if color_field.is_some() {
                 row.push(("color".into(), c.clone()));
             }
+            if series_field.is_some() {
+                row.push(("series".into(), s.clone()));
+            }
             boxes.push(row);
             for v in values.iter().filter(|v| **v < lo || **v > hi) {
                 let mut row = vec![("x".to_string(), x.clone()), ("y".into(), Value::Num(*v))];
                 if color_field.is_some() {
                     row.push(("color".into(), c.clone()));
+                }
+                if series_field.is_some() {
+                    row.push(("series".into(), s.clone()));
                 }
                 outliers.push(row);
             }
@@ -683,6 +696,10 @@ impl Mark for Boxplot {
         if color_field.is_some() {
             box_encode = box_encode.with("color", "color").with("series", "color");
             point_encode = point_encode.with("color", "color").with("series", "color");
+        }
+        if series_field.is_some() {
+            box_encode = box_encode.with("series", "series");
+            point_encode = point_encode.with("series", "series");
         }
         // 坐标轴标题用原始字段（G2 显示 y 字段名，而不是 min, q1, … 这些中间列）。
         let mut axis = mark.get("axis").clone();

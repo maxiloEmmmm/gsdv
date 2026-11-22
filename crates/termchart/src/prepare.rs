@@ -2132,7 +2132,7 @@ fn prepare_view(
             infer_kind(&g.name, &g.builder, &g.opts, g.descriptor)
         };
         let temporal = g.builder.is_temporal();
-        if kind == Kind::Ordinal && g.name.starts_with("color") {
+        if matches!(kind, Kind::Ordinal | Kind::Band | Kind::Point) {
             g.builder.keep_null();
         }
         let domain = g.builder.finish(kind);

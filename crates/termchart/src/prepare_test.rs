@@ -604,3 +604,43 @@ fn scale_title_fields_come_from_the_first_mark_only() {
     // G2：标题用第一个 mark 的通道字段；第二个 mark 的 `median of v` 不追加。
     assert_eq!(x.fields.iter().map(|f| &**f).collect::<Vec<_>>(), ["v"]);
 }
+
+#[test]
+fn discrete_position_domains_keep_null_like_g2() {
+    // G2 inferDomainC 用 new Set(values)：x 带比例尺里 null 也是一个类别（movies 的 "null" 类型）。
+    let spec = r#"{"type": "interval",
+        "data": [{"g": "a", "v": 1}, {"g": null, "v": 2}, {"g": "b", "v": 3}],
+        "encode": {"x": "g", "y": "v"}}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    let prep = c.prepare().expect("prepared");
+    let x = prep.views[0]
+        .scales
+        .iter()
+        .find(|s| &*s.name == "x")
+        .expect("x");
+    assert!(
+        matches!(&x.domain, crate::scale::Domain::Cat(c) if c.len() == 3),
+        "{:?}",
+        x.domain
+    );
+}
+
+#[test]
+fn boxplot_groups_by_series_within_x() {
+    let spec = r#"{"type": "boxplot",
+        "data": [{"x": "a", "s": "m", "y": 1}, {"x": "a", "s": "m", "y": 2},
+                 {"x": "a", "s": "f", "y": 5}, {"x": "a", "s": "f", "y": 6}],
+        "encode": {"x": "x", "y": "y", "series": "s"}, "style": {"point": false}}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    let prep = c.prepare().expect("prepared");
+    let series = prep.views[0]
+        .scales
+        .iter()
+        .find(|s| &*s.name == "series")
+        .expect("series scale");
+    assert!(
+        matches!(&series.domain, crate::scale::Domain::Cat(c) if c.len() == 2),
+        "{:?}",
+        series.domain
+    );
+}
