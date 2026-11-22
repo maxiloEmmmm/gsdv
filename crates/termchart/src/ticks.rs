@@ -284,6 +284,145 @@ pub fn time(min: i64, max: i64, target: usize, offset_ms: i64) -> TimeTicks {
     TimeTicks { values, unit, step }
 }
 
+// ---- d3 / @antv/scale 刻度（像素后端的 G2 策略用）----
+// 移植自 d3-array `ticks.js`（ISC）与 @antv/scale `tick-methods/d3-ticks.ts`（MIT）。
+
+const E10: f64 = 7.0710678118654755; // sqrt(50)
+const E5: f64 = 3.1622776601683795; // sqrt(10)
+const E2: f64 = std::f64::consts::SQRT_2;
+
+/// d3 `tickIncrement`：正数是步长，负数是步长倒数的相反数（小于 1 的步长用倒数表示，避免浮点误差）。
+pub fn d3_tick_increment(start: f64, stop: f64, count: f64) -> f64 {
+    let step = (stop - start) / count.max(0.0);
+    let power = step.log10().floor();
+    let error = step / 10f64.powf(power);
+    let factor = if error >= E10 {
+        10.0
+    } else if error >= E5 {
+        5.0
+    } else if error >= E2 {
+        2.0
+    } else {
+        1.0
+    };
+    if power >= 0.0 {
+        factor * 10f64.powf(power)
+    } else {
+        -(10f64.powf(-power)) / factor
+    }
+}
+
+/// @antv/scale `d3Ticks`：在 `[begin, end]` 内取大约 `count` 个整齐刻度（G2 默认 5 个）。
+pub fn d3_ticks(begin: f64, end: f64, count: usize) -> Vec<f64> {
+    if !begin.is_finite() || !end.is_finite() {
+        return Vec::new();
+    }
+    if begin == end && count > 0 {
+        return vec![begin];
+    }
+    let reverse = end < begin;
+    let (start, stop) = if reverse { (end, begin) } else { (begin, end) };
+    let step = d3_tick_increment(start, stop, count as f64);
+    if step == 0.0 || !step.is_finite() {
+        return Vec::new();
+    }
+    let mut ticks: Vec<f64> = if step > 0.0 {
+        let (s, e) = ((start / step).ceil(), (stop / step).floor());
+        let n = (e - s + 1.0).ceil().max(0.0) as usize;
+        (0..n.min(10_000)).map(|i| (s + i as f64) * step).collect()
+    } else {
+        let step = -step;
+        let (s, e) = ((start * step).ceil(), (stop * step).floor());
+        let n = (e - s + 1.0).ceil().max(0.0) as usize;
+        (0..n.min(10_000)).map(|i| (s + i as f64) / step).collect()
+    };
+    if reverse {
+        ticks.reverse();
+    }
+    ticks
+}
+
+/// d3 `linear.nice(count)`：把定义域两端扩到刻度步长的整数倍（最多迭代 10 次直到步长稳定）。
+pub fn d3_nice(d0: f64, d1: f64, count: usize) -> (f64, f64) {
+    let reverse = d1 < d0;
+    let (mut start, mut stop) = if reverse { (d1, d0) } else { (d0, d1) };
+    if !start.is_finite() || !stop.is_finite() || start == stop {
+        return (d0, d1);
+    }
+    let mut prestep = f64::NAN;
+    for _ in 0..10 {
+        let step = d3_tick_increment(start, stop, count as f64);
+        if step == prestep {
+            break;
+        } else if step > 0.0 {
+            start = (start / step).floor() * step;
+            stop = (stop / step).ceil() * step;
+        } else if step < 0.0 {
+            start = (start * step).ceil() / step;
+            stop = (stop * step).floor() / step;
+        } else {
+            break;
+        }
+        prestep = step;
+    }
+    if reverse {
+        (stop, start)
+    } else {
+        (start, stop)
+    }
+}
+
+/// d3 `log.ticks(count)`：整数底数且跨度不超过 `count` 个数量级时取每个数量级的 1..base 倍，
+/// 太少时退回线性刻度；跨度大时按数量级取整齐刻度。
+pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
+    let (mut u, mut v) = (d0, d1);
+    let reverse = v < u;
+    if reverse {
+        std::mem::swap(&mut u, &mut v);
+    }
+    // NaN 也要拒绝（`u > 0.0` 对 NaN 为 false）。
+    if u.is_nan() || u <= 0.0 || !v.is_finite() {
+        return Vec::new();
+    }
+    let logs = |x: f64| x.ln() / base.ln();
+    let pows = |x: f64| base.powf(x);
+    let (mut i, mut j) = (logs(u), logs(v));
+    let n = count as f64;
+    let mut z: Vec<f64> = Vec::new();
+    if base.fract() == 0.0 && j - i < n {
+        i = i.floor();
+        j = j.ceil();
+        let mut e = i;
+        'outer: while e <= j {
+            let mut k = 1.0;
+            while k < base {
+                let t = if e < 0.0 { k / pows(-e) } else { k * pows(e) };
+                k += 1.0;
+                if t < u {
+                    continue;
+                }
+                if t > v {
+                    break 'outer;
+                }
+                z.push(t);
+            }
+            e += 1.0;
+        }
+        if (z.len() as f64) * 2.0 < n {
+            z = d3_ticks(u, v, count);
+        }
+    } else {
+        z = d3_ticks(i, j, (j - i).min(n).max(1.0) as usize)
+            .into_iter()
+            .map(pows)
+            .collect();
+    }
+    if reverse {
+        z.reverse();
+    }
+    z
+}
+
 #[cfg(test)]
 #[path = "ticks_test.rs"]
 mod tests;

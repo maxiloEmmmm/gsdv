@@ -66,3 +66,36 @@ fn time_ticks_follow_calendar_units() {
     assert_eq!(year.step, 3);
     assert_eq!(year.values.len(), 4);
 }
+
+#[test]
+fn d3_ticks_match_d3_array() {
+    assert_eq!(
+        d3_ticks(0.0, 275.0, 5),
+        vec![0.0, 50.0, 100.0, 150.0, 200.0, 250.0]
+    );
+    assert_eq!(d3_ticks(0.0, 1.0, 5), vec![0.0, 0.2, 0.4, 0.6, 0.8, 1.0]);
+    assert_eq!(d3_ticks(1.0, 0.0, 2), vec![1.0, 0.5, 0.0]);
+    assert_eq!(d3_ticks(3.0, 3.0, 5), vec![3.0]);
+}
+
+#[test]
+fn d3_nice_extends_to_step_multiples() {
+    assert_eq!(d3_nice(0.0, 275.0, 5), (0.0, 300.0));
+    assert_eq!(d3_nice(0.13, 0.97, 5), (0.0, 1.0));
+    assert_eq!(d3_nice(-12.0, 87.0, 10), (-20.0, 90.0));
+}
+
+#[test]
+fn d3_log_ticks_take_multiples_within_few_decades() {
+    assert_eq!(
+        d3_log_ticks(1.0, 100.0, 5, 10.0),
+        vec![
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0,
+            80.0, 90.0, 100.0
+        ]
+    );
+    assert_eq!(
+        d3_log_ticks(1.0, 1e9, 5, 10.0),
+        vec![1.0, 100.0, 10_000.0, 1_000_000.0, 100_000_000.0]
+    );
+}

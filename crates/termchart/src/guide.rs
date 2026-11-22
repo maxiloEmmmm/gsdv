@@ -108,7 +108,7 @@ fn component_axis(view: &ViewPrep, si: usize) -> Option<(&'static str, Opt)> {
 
 /// 主比例尺（key `x` / `y`）的坐标轴选项列表：`axis.y` 可以是数组（G2 一个比例尺多条坐标轴）。
 /// 空列表表示关闭。
-pub(crate) fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
+pub fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
     let axis = view.opts.get("axis");
     if axis.is_false() {
         return Vec::new();
@@ -140,7 +140,7 @@ pub(crate) fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
 }
 
 /// 主坐标轴里画在默认一侧（竖轴在左、横轴在下）的那条的下标；其余的由本模块画在对侧。
-pub(crate) fn primary_guide(guides: &[Opt], vertical: bool) -> Option<usize> {
+pub fn primary_guide(guides: &[Opt], vertical: bool) -> Option<usize> {
     guides.iter().position(|g| match g.get("position").str() {
         None => true,
         Some(p) => p == if vertical { "left" } else { "bottom" },
