@@ -832,3 +832,36 @@ fn labels_use_padding_where_no_axis_is_drawn_and_scrollbar_stays_clear() {
         .or_else(|| first.find('│'));
     assert!(bar_col.is_some_and(|c| c > name_end), "{text}");
 }
+
+#[test]
+fn per_row_opacity_callbacks_and_rgba_colours_reach_elements() {
+    // `fillOpacity` 回调、逐行拼出的 `rgba(…, a)` 按行求值；`opacity` 与 `fillOpacity` 相乘（G2）。
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1, "o": 0.2}, {"k": "b", "v": 2, "o": 0.6}],
+        "encode": {"x": "k", "y": "v"},
+        "style": {"fillOpacity": {"expr": "d.o"}, "opacity": 0.5}}"#;
+    let (c, _) = render(spec, 30, 10);
+    let ops: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.opacity)
+        .collect();
+    assert_eq!(ops.len(), 2);
+    assert!(
+        (ops[0] - 0.1).abs() < 1e-9 && (ops[1] - 0.3).abs() < 1e-9,
+        "{ops:?}"
+    );
+    let spec = r#"{"type": "point", "data": [{"x": 1, "a": 0.25}, {"x": 2, "a": 0.75}],
+        "encode": {"x": "x", "y": "x"},
+        "style": {"fill": {"expr": "'rgba(255,0,0,' + d.a + ')'"}}}"#;
+    let (c, _) = render(spec, 30, 10);
+    let ops: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.opacity)
+        .collect();
+    assert_eq!(ops, vec![0.25, 0.75]);
+}

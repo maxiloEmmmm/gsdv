@@ -2157,24 +2157,24 @@ pub fn build_elements(
             .map(|s| s.map(&st.value("opacity", g.index)))
             .filter(|v| !v.is_nan())
             .or_else(|| {
-                // 线类 mark 的透明度是描边透明度。
+                // 线类 mark 的透明度是描边透明度。逐行求值（G2 的回调 `fillOpacity: d => …`、
+                // 每行拼出的 `rgba(…, a)`），与 G2 一样 `opacity` × `fillOpacity` × 颜色里的 alpha。
                 let stroke_only =
                     matches!(&*m.kind, "line" | "link" | "lineX" | "lineY" | "vector");
-                style
-                    .get(if stroke_only {
-                        "strokeOpacity"
-                    } else {
-                        "fillOpacity"
-                    })
-                    .num()
-                    .or_else(|| style.get("opacity").num())
-                    // `rgba(…, a)` 颜色里的透明度。
-                    .or_else(|| {
-                        style
-                            .get(if stroke_only { "stroke" } else { "fill" })
-                            .str()
-                            .and_then(Rgb::parse_alpha)
-                    })
+                let (alpha_key, color_key) = if stroke_only {
+                    ("strokeOpacity", "stroke")
+                } else {
+                    ("fillOpacity", "fill")
+                };
+                let parts = [
+                    style_key_num(style, alpha_key, row_ref),
+                    style_key_num(style, "opacity", row_ref),
+                    style_key_alpha(style, color_key, row_ref),
+                ];
+                parts
+                    .iter()
+                    .any(Option::is_some)
+                    .then(|| parts.iter().flatten().product::<f64>().clamp(0.0, 1.0))
             })
             .unwrap_or(1.0);
         let shape: Arc<str> = shape_scale
@@ -2464,6 +2464,51 @@ fn style_texture(style: &Opt, key: &str, row: Row<'_>) -> Option<crate::texture:
         },
         _ => None,
     }
+}
+
+/// style 里某个数值键（常量、表达式或回调）按行求出的值。
+fn style_key_num(style: &Opt, key: &str, row: Row<'_>) -> Option<f64> {
+    let value = style.get(key);
+    if let Some(n) = value.num() {
+        return Some(n);
+    }
+    let scope = RowScope { row, value: None };
+    let v = match value {
+        Opt::Obj(_) => Expr::parse(value.expr_src()?).ok()?.eval(&scope),
+        Opt::Str(s) => Expr::parse(s).ok()?.eval(&scope),
+        Opt::Func(f) => f(row, None),
+        _ => return None,
+    };
+    v.as_f64().filter(|n| n.is_finite())
+}
+
+/// style 里某个颜色键按行求出的 `rgba(…, a)` / `#rrggbbaa` 透明度。
+fn style_key_alpha(style: &Opt, key: &str, row: Row<'_>) -> Option<f64> {
+    let value = style.get(key);
+    let scope = RowScope { row, value: None };
+    let text = match value {
+        Opt::Str(s) => match Rgb::parse_alpha(s) {
+            Some(a) => return Some(a),
+            // 普通颜色、渐变：没有透明度，不当表达式解析（每行都解析一次很慢）。
+            None if Rgb::parse(s).is_some() || crate::texture::Texture::parse(s).is_some() => {
+                return None;
+            }
+            None => match Expr::parse(s).ok()?.eval(&scope) {
+                Value::Str(v) => v,
+                _ => return None,
+            },
+        },
+        Opt::Obj(_) => match Expr::parse(value.expr_src()?).ok()?.eval(&scope) {
+            Value::Str(v) => v,
+            _ => return None,
+        },
+        Opt::Func(f) => match f(row, None) {
+            Value::Str(v) => v,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Rgb::parse_alpha(&text)
 }
 
 /// style 里某个颜色键（常量、表达式或回调）求出的颜色。
