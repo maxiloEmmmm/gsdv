@@ -149,7 +149,7 @@ fn widget_action(plan: &Plan, x: u16, y: u16, wheel: Option<i32>) -> Option<Acti
                 }
             };
             // 竖向控件从上往下画，y 通道的值从下往上：翻回数据方向。
-            let (na, nb) = if wdg.vertical && wdg.channel == "y" {
+            let (na, nb) = if wdg.reversed {
                 (1.0 - nb, 1.0 - na)
             } else {
                 (na, nb)

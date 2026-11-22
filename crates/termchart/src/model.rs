@@ -338,13 +338,30 @@ pub struct ViewPlan {
     /// 图例。
     pub legends: Vec<LegendPlan>,
     /// 标题。
-    pub title: Option<(String, Option<String>)>,
+    pub title: Option<TitlePlan>,
     /// 数据标签。
     pub labels: Vec<LabelPlan>,
     /// 额外的文字（分面的行列标题）：x, y, 最大宽度, 文字。
     pub captions: Vec<(i32, i32, i32, String)>,
     /// 缩略轴 / 滚动条（G2 slider / scrollbar）。
     pub widgets: Vec<WidgetPlan>,
+}
+
+/// 视图标题（G2 `title`）：主标题一行、副标题一行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitlePlan {
+    /// 主标题。
+    pub title: String,
+    /// 副标题。
+    pub subtitle: Option<String>,
+    /// 所在区域（格）：x, y（主标题那一行）, 宽。
+    pub rect: (i32, i32, i32),
+    /// 对齐：`left`（默认）/ `center` / `right`（G2 `align`）。
+    pub align: &'static str,
+    /// 主标题颜色（G2 `titleFill`），没有时用主题色。
+    pub fill: Option<crate::color::Rgb>,
+    /// 副标题颜色（G2 `subtitleFill`）。
+    pub subtitle_fill: Option<crate::color::Rgb>,
 }
 
 /// 缩略轴（slider）或滚动条（scrollbar）：一行（x）或一列（y）的控件，显示并控制视口。
@@ -360,6 +377,8 @@ pub struct WidgetPlan {
     pub rect: (i32, i32, i32, i32),
     /// 当前窗口（沿控件方向的归一化区间，0 在左 / 上）。
     pub window: (f64, f64),
+    /// 控件方向与数据方向相反（竖向控件从上往下画，而数据从下往上增长）：交互时要翻回去。
+    pub reversed: bool,
     /// 窗口两端的数值标签（slider）。
     pub labels: Option<(String, String)>,
 }

@@ -935,19 +935,35 @@ fn draw_captions(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
 }
 
 fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
-    let Some((title, sub)) = &view.title else {
+    let Some(t) = &view.title else {
         return;
     };
-    let (x, y, w, _) = view.rect;
-    raster.text(
-        x,
+    let (x, y, w) = t.rect;
+    let line = |raster: &mut Raster, row: i32, text: &str, style: Style| {
+        let text = truncate(text, w);
+        let x0 = match t.align {
+            "center" => x + (w - width(&text)) / 2,
+            "right" => x + w - width(&text),
+            _ => x,
+        };
+        raster.text(x0, row, &text, style, x + w);
+    };
+    let paint = |base: Style, fill: Option<crate::color::Rgb>| match fill {
+        Some(c) => Style {
+            fg: Some(c),
+            bg: base.bg,
+            attrs: 0,
+        },
+        None => base,
+    };
+    line(
+        raster,
         y,
-        &truncate(title, w),
-        theme.text.with(attr::BOLD),
-        x + w,
+        &t.title,
+        paint(theme.text, t.fill).with(attr::BOLD),
     );
-    if let Some(sub) = sub {
-        raster.text(x, y + 1, &truncate(sub, w), theme.muted, x + w);
+    if let Some(sub) = &t.subtitle {
+        line(raster, y + 1, sub, paint(theme.muted, t.subtitle_fill));
     }
 }
 

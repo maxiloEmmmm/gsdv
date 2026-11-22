@@ -93,12 +93,32 @@ pub fn truncate(s: &str, max: i32) -> String {
     out
 }
 
-fn title_of(o: &Opt) -> Option<(String, Option<String>)> {
+/// 视图标题：字符串，或 `{title | text, subtitle, align, titleFill, subtitleFill}`。
+fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
+    let color = |k: &str| o.get(k).str().and_then(Rgb::parse);
     match o {
-        Opt::Str(s) => Some((s.to_string(), None)),
+        Opt::Str(s) => Some(TitlePlan {
+            title: s.to_string(),
+            subtitle: None,
+            rect,
+            align: "left",
+            fill: None,
+            subtitle_fill: None,
+        }),
         Opt::Obj(_) => {
             let t = o.get("title").str().or_else(|| o.get("text").str())?;
-            Some((t.to_string(), o.get("subtitle").str().map(str::to_string)))
+            Some(TitlePlan {
+                title: t.to_string(),
+                subtitle: o.get("subtitle").str().map(str::to_string),
+                rect,
+                align: match o.get("align").str() {
+                    Some("center" | "middle") => "center",
+                    Some("right" | "end") => "right",
+                    _ => "left",
+                },
+                fill: color("titleFill"),
+                subtitle_fill: color("subtitleFill"),
+            })
         }
         _ => None,
     }
@@ -195,6 +215,78 @@ fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Op
     None
 }
 
+/// 离散位置比例尺的类别数（显式 `domain` 优先）。
+fn category_count(desc: &crate::scale::ScaleDesc) -> usize {
+    let explicit = desc.opts.get("domain").arr().len();
+    if explicit > 0 {
+        explicit
+    } else {
+        match &desc.domain {
+            crate::scale::Domain::Cat(c) => c.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// 类别放不下时的自动视口：x / y 的带或点比例尺类别数超过绘图区沿该方向的格数时，只显示
+/// 格数那么多的连续一段（一格一类，标签逐个可读，没有两类挤进同一行或被吞掉），起点取交互
+/// 状态里的视口（滚动位置）。没有滚动条时补一条，它占的行 / 列从绘图区里扣掉；分面格子里
+/// 没地方放就不补，显示的类别数取整组最小的绘图区（各格显示同样的类别）。返回（通道，视口）。
+fn overflow_viewports(
+    view: &ViewPrep,
+    state: &ChartState,
+    vi: usize,
+    kind: CoordKind,
+    (plot_w, plot_h): (&mut f64, &mut f64),
+    widget_specs: &mut Vec<(bool, &'static str, bool)>,
+    slot: &Slot,
+) -> Vec<(&'static str, (f64, f64))> {
+    let mut out = Vec::new();
+    if view.opts.at("terminal.overflow").str() == Some("squeeze") {
+        return out;
+    }
+    for desc in &view.scales {
+        let channel: &'static str = match &*desc.name {
+            "x" => "x",
+            "y" => "y",
+            _ => continue,
+        };
+        if !matches!(desc.kind, Kind::Band | Kind::Point) || out.iter().any(|(c, _)| *c == channel)
+        {
+            continue;
+        }
+        let total = category_count(desc);
+        let vertical = (channel == "x") == kind.transposed;
+        let group_len = |w: f64, h: f64| match slot.group_plot {
+            Some((gw, gh)) => (w.min(gw), h.min(gh)),
+            None => (w, h),
+        };
+        let (pw, ph) = group_len(*plot_w, *plot_h);
+        let len = if vertical { ph } else { pw }.floor();
+        let (a, b) = viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
+        let start = ((a * total as f64).round().max(0.0) as usize).min(total.max(1) - 1);
+        let visible = ((b * total as f64).round() as usize).clamp(start + 1, total.max(1)) - start;
+        if len < 1.0 || visible as f64 <= len {
+            continue;
+        }
+        if slot.plot.is_none() && !widget_specs.iter().any(|w| w.1 == channel) {
+            // 滚动条：竖向占右侧两列，横向占坐标轴下面一行。
+            if vertical {
+                *plot_w = (*plot_w - 2.0).max(1.0);
+            } else {
+                *plot_h = (*plot_h - 1.0).max(1.0);
+            }
+            widget_specs.push((false, channel, vertical));
+        }
+        let (pw, ph) = group_len(*plot_w, *plot_h);
+        let len = (if vertical { ph } else { pw }.floor() as usize).max(1);
+        let start = start.min(total - len);
+        let n = total as f64;
+        out.push((channel, (start as f64 / n, (start + len) as f64 / n)));
+    }
+    out
+}
+
 struct AxisSpec {
     scale: usize,
     opts: Opt,
@@ -289,9 +381,14 @@ struct Slot {
     measure: bool,
     /// 坐标轴标签宽度上限的参照宽度（分面：整组宽度）。
     room: Option<i32>,
+    /// 已按带比例尺整格对齐后的大小重新布局过（不再递归）。
+    recentered: bool,
+    /// 分面：整组里最小的绘图区宽高（类别放不下时各格显示同样多的类别）。
+    group_plot: Option<(f64, f64)>,
 }
 
-/// 按权重把 total 分成整数段（向下取整，余数留在末尾，等权时各段一样大；每段至少 1）。
+/// 按权重把 total 分成整数段（向下取整，等权时各段一样大；每段至少 1）。余数由调用方处理
+/// （分面网格把它平分到网格两侧，整组居中）。
 fn split_weighted(total: i32, ws: &[f64]) -> Vec<i32> {
     let sum: f64 = ws.iter().sum::<f64>().max(1e-9);
     ws.iter()
@@ -369,6 +466,8 @@ fn facet_grid(
                 plot: None,
                 measure: true,
                 room: Some(rw),
+                recentered: false,
+                group_plot: None,
             },
         );
         let (px, py, pw, ph) = vp.plot;
@@ -385,14 +484,21 @@ fn facet_grid(
         rh - top.iter().sum::<i32>() - bottom.iter().sum::<i32>() - gap_y * (rows as i32 - 1);
     let plot_w = split_weighted(inner_w.max(cols as i32), &cw);
     let plot_h = split_weighted(inner_h.max(rows as i32), &rwt);
+    let group_plot = Some((
+        f64::from(plot_w.iter().copied().min().unwrap_or(1)),
+        f64::from(plot_h.iter().copied().min().unwrap_or(1)),
+    ));
+    // 取整剩下的行列平分到网格两侧（整组居中），而不是全堆在最下面 / 最右边。
+    let rest_w = (inner_w - plot_w.iter().sum::<i32>()).max(0);
+    let rest_h = (inner_h - plot_h.iter().sum::<i32>()).max(0);
     let mut xs = Vec::with_capacity(cols);
-    let mut x = rx;
+    let mut x = rx + rest_w / 2;
     for c in 0..cols {
         xs.push(x + left[c]);
         x += left[c] + plot_w[c] + right[c] + gap_x;
     }
     let mut ys = Vec::with_capacity(rows);
-    let mut y = ry;
+    let mut y = ry + rest_h / 2;
     for r in 0..rows {
         ys.push(y + top[r]);
         y += top[r] + plot_h[r] + bottom[r] + gap_y;
@@ -420,6 +526,8 @@ fn facet_grid(
                     )),
                     measure: false,
                     room: Some(rw),
+                    recentered: false,
+                    group_plot,
                 },
             )
         })
@@ -440,6 +548,7 @@ fn layout_view(
     slot: Slot,
 ) -> ViewPlan {
     // chartIndex：按指针处的值归一化折线（改变 y 数据与定义域）。
+    let original_view = view;
     let indexed = crate::pointer::chart_index_view(view, vi, state);
     let view = indexed.as_ref().unwrap_or(view);
     let theme = &view.theme;
@@ -471,9 +580,9 @@ fn layout_view(
     let find = |name: &str| -> Option<usize> { view.scales.iter().position(|s| &*s.key == name) };
     // ---- 顶部：标题、图例 ----
     let mut top = 0;
-    let title = title_of(view.opts.get("title"));
-    if let Some((_, sub)) = &title {
-        top += 1 + i32::from(sub.is_some());
+    let title = title_of(view.opts.get("title"), (vx, vy, vw));
+    if let Some(t) = &title {
+        top += 1 + i32::from(t.subtitle.is_some());
     }
     let mut legends: Vec<LegendPlan> = Vec::new();
     let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>)> = Vec::new();
@@ -874,20 +983,37 @@ fn layout_view(
     // 或者收缩浪费的格数很少（一般 ≤ 1/10，步长很小时 ≤ 1/4）——否则大片空白比间距不均更难看。
     let mut snapped: Vec<(usize, bool)> = Vec::new();
     let (mut plot_w, mut plot_h) = (plot_w, plot_h);
+    let mut widget_specs = widget_specs;
+    // 类别比格子多（一格一类都放不下）时不挤压：只显示放得下的连续一段类别，配一条滚动条
+    // （`terminal.overflow: "squeeze"` 关闭，退回按小数位置挤在一起）。
+    let auto_viewports = if kind.polar || slot.measure {
+        Vec::new()
+    } else {
+        overflow_viewports(
+            view,
+            state,
+            vi,
+            kind,
+            (&mut plot_w, &mut plot_h),
+            &mut widget_specs,
+            &slot,
+        )
+    };
+    let viewport = |view: &ViewPrep, state: &ChartState, vi: usize, channel: &str| {
+        auto_viewports
+            .iter()
+            .find(|(c, _)| *c == channel)
+            .map(|(_, w)| *w)
+            .or_else(|| viewport(view, state, vi, channel))
+    };
+    let before_snap = (plot_w, plot_h);
+    let mut capped = false;
     if !kind.polar {
         for (si, desc) in view.scales.iter().enumerate() {
             if !(desc.kind == Kind::Band && (&*desc.name == "x" || &*desc.name == "y")) {
                 continue;
             }
-            let explicit = desc.opts.get("domain").arr().len();
-            let n = if explicit > 0 {
-                explicit
-            } else {
-                match &desc.domain {
-                    crate::scale::Domain::Cat(c) => c.len(),
-                    _ => 0,
-                }
-            };
+            let n = category_count(desc);
             // 视口（slider / scrollbar）只显示一部分类别。
             let n = match viewport(view, state, vi, &desc.name) {
                 Some((a, b)) => {
@@ -931,8 +1057,42 @@ fn layout_view(
                     plot_w = snapped_len;
                 }
             }
+            capped |= cap.is_some();
             snapped.push((si, shrink.is_some()));
         }
+    }
+    // 绘图区收缩成整数步长后空出来的行 / 列不留在绘图区下方（坐标轴标签下一片空白、底部图例
+    // 悬空）：视图按收缩后的大小重新布局，整体居中；`terminal.bandStep` 指定步长时（排行榜）
+    // 贴着上边。分面的绘图区由网格统一分配，不动。
+    let freed = (
+        (before_snap.0 - plot_w).floor() as i32,
+        (before_snap.1 - plot_h).floor() as i32,
+    );
+    if slot.plot.is_none() && !slot.recentered && (freed.0 > 0 || freed.1 > 0) {
+        let (rx, ry, rw, rh) = rect;
+        let (dx, dy) = if capped {
+            (0, 0)
+        } else {
+            (freed.0 / 2, freed.1 / 2)
+        };
+        let mut plan = layout_view(
+            vi,
+            original_view,
+            w,
+            h,
+            state,
+            options,
+            elements,
+            series_values,
+            Slot {
+                rect: Some((rx + dx, ry + dy, rw - freed.0, rh - freed.1)),
+                recentered: true,
+                ..slot
+            },
+        );
+        // 视图区域保持原样（宿主、spaceLayer 按它定位），只有内容整体移动。
+        plan.rect = rect;
+        return plan;
     }
     let (coord, kind) = Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
     // ---- 位置比例尺：按绘图区实例化 ----
@@ -1196,8 +1356,25 @@ fn layout_view(
         );
         for &(slider, channel, vertical) in &widget_specs {
             let window = viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
-            // 竖向控件从上往下：y 通道的值从下往上增长，窗口要翻过来。
-            let window = if vertical && channel == "y" {
+            // 竖向控件从上往下：数据从下往上排（连续 y 轴、从下往上的类别）时窗口要翻过来。
+            let reversed = vertical && {
+                let s = if channel == "x" { x_key } else { y_key }.map(|i| &scales[i]);
+                s.is_some_and(|s| {
+                    let at = |t: f64| {
+                        let p = s.map(&s.value_at(t));
+                        let p = if s.is_discrete() {
+                            p + s.bandwidth() / 2.0
+                        } else {
+                            p
+                        };
+                        coord
+                            .map(if channel == "x" { (p, 0.5) } else { (0.5, p) })
+                            .1
+                    };
+                    at(0.0) > at(1.0)
+                })
+            };
+            let window = if reversed {
                 (1.0 - window.1, 1.0 - window.0)
             } else {
                 window
@@ -1221,6 +1398,7 @@ fn layout_view(
                 vertical,
                 rect,
                 window,
+                reversed,
                 labels,
             });
         }

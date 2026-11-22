@@ -510,3 +510,131 @@ fn label_that_does_not_fit_after_the_longest_bar_moves_inside_its_end() {
         .unwrap();
     assert!(short.background.is_none());
 }
+
+fn transposed_letters(n: u8) -> String {
+    format!(
+        r#"{{"type": "interval", "data": {}, "encode": {{"x": "k", "y": "v"}},
+             "coordinate": {{"transform": [{{"type": "transpose"}}]}}, "legend": false}}"#,
+        letters(n)
+    )
+}
+
+#[test]
+fn more_categories_than_rows_scroll_instead_of_sharing_rows() {
+    // 26 个类别、绘图区不到 20 行：前若干个类别一行一个（标签逐行可见），配一条竖向滚动条。
+    let (c, text) = render(&transposed_letters(26), 40, 20);
+    let plan = c.plan().unwrap();
+    let view = &plan.views[0];
+    let rows = view.plot.3 as usize;
+    for i in 0..rows {
+        let label = format!("{} ┤", (b'A' + i as u8) as char);
+        assert!(text.contains(&label), "{label}\n{text}");
+    }
+    let hidden = format!("{} ┤", (b'A' + rows as u8) as char);
+    assert!(!text.contains(&hidden), "{text}");
+    let w = view.widgets.first().expect("自动滚动条");
+    assert!(w.vertical && !w.slider && w.channel == "x");
+    assert!(w.window.0 < 1e-9 && (w.window.1 - rows as f64 / 26.0).abs() < 1e-9);
+    // 每个可见类别正好一行。
+    let mut seen = std::collections::HashSet::new();
+    for e in plan.elements.iter().filter(|e| !e.bbox.1.is_nan()) {
+        assert!(
+            seen.insert(e.bbox.1.floor() as i64),
+            "两个条在同一行: {text}"
+        );
+    }
+}
+
+#[test]
+fn scrolled_category_viewport_starts_at_the_state_window() {
+    let mut c = Chart::from_json(&transposed_letters(26)).unwrap();
+    let mut state = ChartState::default();
+    state.viewport_x.insert(0, (0.5, 1.0));
+    let text = c.render(40, 20, &state, Instant::now()).to_plain();
+    assert!(text.contains("N ┤") && !text.contains("A ┤"), "{text}");
+}
+
+#[test]
+fn squeeze_overflow_keeps_every_category_in_the_plot() {
+    let spec = transposed_letters(26).replace(
+        r#""legend": false"#,
+        r#""legend": false, "terminal": {"overflow": "squeeze"}"#,
+    );
+    let (c, _) = render(&spec, 40, 20);
+    let plan = c.plan().unwrap();
+    assert!(plan.views[0].widgets.is_empty());
+    assert_eq!(plan.elements.len(), 26);
+}
+
+#[test]
+fn rows_freed_by_band_snapping_center_the_chart_and_keep_bottom_legend_attached() {
+    // 10 个无间距的热力行在 25 行里只能每行 2 格：空出来的行平分到上下，底部图例紧贴坐标轴。
+    let mut rows = Vec::new();
+    for y in 0..10 {
+        for x in 0..4 {
+            rows.push(format!(r#"{{"x": {x}, "y": {y}, "v": {}}}"#, (x + y) % 3));
+        }
+    }
+    let spec = format!(
+        r#"{{"type": "cell", "data": [{}], "encode": {{"x": "x", "y": "y", "color": "v"}},
+             "legend": {{"color": {{"position": "bottom"}}}}}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 40, 30);
+    let view = &c.plan().unwrap().views[0];
+    assert_eq!(view.rect, (0, 0, 40, 30), "视图区域不变");
+    let lines: Vec<&str> = text.lines().collect();
+    let blank = |l: &&&str| l.trim().is_empty();
+    let lead = lines.iter().take_while(blank).count();
+    let trail = lines.iter().rev().take_while(blank).count();
+    assert!(
+        lead > 0 && lead.abs_diff(trail) <= 1,
+        "{lead} {trail}\n{text}"
+    );
+    let legend = view.legends[0].rect.1;
+    let axis_bottom = (view.plot.1 + view.plot.3) as i32 + 2;
+    assert!(
+        legend <= axis_bottom + 1,
+        "图例不悬空: {legend} {axis_bottom}\n{text}"
+    );
+}
+
+#[test]
+fn facet_rows_split_the_remainder_evenly_around_the_grid() {
+    assert_eq!(super::split_weighted(20, &[1.0, 1.0, 1.0]), vec![6, 6, 6]);
+    let spec = r#"{"type": "facetRect", "encode": {"y": "g"},
+        "data": [{"g": "a", "x": 1, "y": 1}, {"g": "b", "x": 2, "y": 2}, {"g": "c", "x": 3, "y": 3}],
+        "children": [{"type": "point", "encode": {"x": "x", "y": "y"}}]}"#;
+    let (c, text) = render(spec, 60, 29);
+    let lines: Vec<&str> = text.lines().collect();
+    let trail = lines
+        .iter()
+        .rev()
+        .take_while(|l| l.trim().is_empty())
+        .count();
+    assert!(trail <= 1, "{text}");
+    let plots: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .views
+        .iter()
+        .skip(1)
+        .map(|v| v.plot.3)
+        .collect();
+    assert!(plots.iter().all(|h| *h == plots[0]), "{plots:?}");
+}
+
+#[test]
+fn title_align_right_and_subtitle_fill_are_applied() {
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1}], "encode": {"x": "k", "y": "v"},
+        "title": {"title": "Sales", "subtitle": "by genre", "align": "right", "subtitleFill": "red"}}"#;
+    let mut c = Chart::from_json(spec).unwrap();
+    let raster = c.render(40, 12, &ChartState::default(), Instant::now());
+    let text = raster.to_plain();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].trim_end().ends_with("Sales"), "{text}");
+    let right = lines[0].trim_end().chars().count();
+    assert_eq!(lines[1].trim_end().chars().count(), right, "{text}");
+    let cell = raster.cell(right as u16 - 1, 1);
+    assert_eq!(cell.fg, crate::color::Rgb::parse("red"));
+}
