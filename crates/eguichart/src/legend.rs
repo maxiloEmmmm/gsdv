@@ -495,6 +495,10 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Mea
         s.map_color(&v)
             .map_or(Color32::GRAY, |c| theme::rgba(c, 1.0))
     };
+    let tick_color =
+        style_color(st, "tickStroke", &["tickStrokeOpacity"], BLACK).unwrap_or(Color32::GRAY);
+    let show_tick = st.get("tick").bool() != Some(false);
+    let tick_len = num(st, "tickLength", 12.0) as f32;
     match c.kind {
         CompKind::LegendBlock => {
             let th = s.thresholds();
@@ -542,6 +546,16 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Mea
                 } else {
                     vec2(0.5, 0.0)
                 };
+                if show_tick {
+                    let (a, b) = if vertical {
+                        let y = rect.min.y + f * len;
+                        (pos2(rect.max.x, y), pos2(rect.max.x - tick_len, y))
+                    } else {
+                        let x = rect.min.x + f * len;
+                        (pos2(x, rect.max.y), pos2(x, rect.max.y - tick_len))
+                    };
+                    canvas.line(a, b, &LineStyle::solid(1.0, tick_color));
+                }
                 canvas.text(&t.label, at, fs, label_color, anchor, 0.0, false);
             }
         }
@@ -589,9 +603,7 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Mea
                 };
                 canvas.rect(r, [2.0; 4], Some(handle_fill), Some((1.0, handle_stroke)));
             }
-            // 刻度文字：首尾 + 中间刻度。
-            let tick_color = style_color(st, "tickStroke", &["tickStrokeOpacity"], BLACK)
-                .unwrap_or(Color32::GRAY);
+            // 刻度文字：首尾 + 中间刻度；刻度线从色带外缘向里横穿色带（G2 `tick`、`tickLength`）。
             // 横排文字重叠时隐藏（G2 axis labelAutoHide：保留首尾，中间按顺序放得下才画）。
             let n = c.ticks.len();
             let mut shown = vec![true; n];
@@ -622,7 +634,7 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Mea
                     (
                         pos2(rect.max.x + 6.0, y),
                         pos2(rect.max.x, y),
-                        pos2(rect.max.x + 3.0, y),
+                        pos2(rect.max.x - tick_len, y),
                         vec2(0.0, 0.5),
                     )
                 } else {
@@ -630,11 +642,13 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Mea
                     (
                         pos2(x, rect.max.y + 6.0),
                         pos2(x, rect.max.y),
-                        pos2(x, rect.max.y + 3.0),
+                        pos2(x, rect.max.y - tick_len),
                         vec2(0.5, 0.0),
                     )
                 };
-                canvas.line(tick_a, tick_b, &LineStyle::solid(1.0, tick_color));
+                if show_tick {
+                    canvas.line(tick_a, tick_b, &LineStyle::solid(1.0, tick_color));
+                }
                 canvas.text(&t.label, at, fs, label_color, anchor, 0.0, false);
             }
         }

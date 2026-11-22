@@ -136,6 +136,8 @@ pub struct Canvas<'a> {
     pub pending_images: bool,
     /// 还缺的图片地址（宿主读取后 `provide_image`）。
     pub missing_images: Vec<String>,
+    /// 多行文字的行距（G `lineHeight`）；`None` 用字体行高。
+    pub line_height: Option<f32>,
 }
 
 impl<'a> Canvas<'a> {
@@ -159,7 +161,19 @@ impl<'a> Canvas<'a> {
             images: None,
             pending_images: false,
             missing_images: Vec::new(),
+            line_height: None,
         }
+    }
+
+    /// 在 `line_height` 行距下执行 `f`（G 文字的 `lineHeight` 样式），之后恢复。
+    pub fn with_line_height<R>(&mut self, lh: Option<f64>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.line_height;
+        if let Some(lh) = lh.filter(|v| *v > 0.0) {
+            self.line_height = Some(lh as f32);
+        }
+        let out = f(self);
+        self.line_height = prev;
+        out
     }
 
     /// 结束，返回输出。
@@ -489,7 +503,7 @@ impl<'a> Canvas<'a> {
             return Rect::NOTHING;
         }
         let lines: Vec<&str> = text.split('\n').collect();
-        let line_h = size * 1.2;
+        let line_h = self.line_height.unwrap_or(size * 1.2);
         let box_h = self.metrics.height(size) + (lines.len() - 1) as f32 * line_h;
         let galleys: Vec<_> = lines
             .iter()
@@ -965,5 +979,42 @@ mod tests {
         fill_rings(&mut mesh, &rings, Color32::RED, 0.0);
         let area = opaque_area(&mesh);
         assert!((area - (10_000.0 - 400.0 + 2_500.0)).abs() < 1.0, "{area}");
+    }
+
+    #[test]
+    fn multiline_text_uses_line_height_when_set() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let tops = |lh: Option<f64>| {
+            let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+            let mut canvas = Canvas::new(&ctx, TextMetrics::default(), 1.0, rect);
+            canvas.with_line_height(lh, |c| {
+                c.text(
+                    "a\nb",
+                    pos2(100.0, 100.0),
+                    10.0,
+                    Color32::BLACK,
+                    vec2(0.0, 0.0),
+                    0.0,
+                    false,
+                );
+            });
+            assert_eq!(canvas.line_height, None, "restored after the call");
+            canvas
+                .finish()
+                .iter()
+                .filter_map(|(_, s)| match s {
+                    Shape::Text(t) => Some(t.pos.y),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let default = tops(None);
+        let tall = tops(Some(30.0));
+        assert_eq!(default.len(), 2);
+        assert!((default[1] - default[0] - 12.0).abs() < 0.01, "{default:?}");
+        assert!((tall[1] - tall[0] - 30.0).abs() < 0.01, "{tall:?}");
     }
 }

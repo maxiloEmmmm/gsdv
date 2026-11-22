@@ -1000,7 +1000,10 @@ fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas
             fonts: canvas.fonts,
             metrics: canvas.metrics,
         };
-        let (w, h) = m.size(&text, size, bold);
+        let (w, mut h) = m.size(&text, size, bold);
+        if let Some(lh) = o.get("lineHeight").num().filter(|v| *v > 0.0) {
+            h += text.matches('\n').count() as f32 * (lh as f32 - size * 1.2);
+        }
         let pad = o.get("backgroundPadding").arr();
         let (py, pxx) = match pad {
             [a, b, ..] => (a.num().unwrap_or(2.0) as f32, b.num().unwrap_or(4.0) as f32),
@@ -1021,24 +1024,26 @@ fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas
         let radius = o.get("backgroundRadius").num().unwrap_or(0.0) as f32;
         canvas.rect(r, [radius; 4], Some(bg), None);
     }
-    // 描边（文字外轮廓，G2 `stroke` + `lineWidth`）。
-    if let (Some(Paint::Solid(sc)), lw) = (&st.stroke, st.line_width)
-        && lw > 0.0
-        && o.get("stroke").str().is_some()
-    {
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            canvas.text(
-                &text,
-                at + vec2(dx, dy) * (lw / 2.0).min(2.0),
-                size,
-                *sc,
-                vec2(ax, ay),
-                rotate,
-                bold,
-            );
+    canvas.with_line_height(o.get("lineHeight").num(), |canvas| {
+        // 描边（文字外轮廓，G2 `stroke` + `lineWidth`）。
+        if let (Some(Paint::Solid(sc)), lw) = (&st.stroke, st.line_width)
+            && lw > 0.0
+            && o.get("stroke").str().is_some()
+        {
+            for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                canvas.text(
+                    &text,
+                    at + vec2(dx, dy) * (lw / 2.0).min(2.0),
+                    size,
+                    *sc,
+                    vec2(ax, ay),
+                    rotate,
+                    bold,
+                );
+            }
         }
-    }
-    canvas.text(&text, at, size, color, vec2(ax, ay), rotate, bold);
+        canvas.text(&text, at, size, color, vec2(ax, ay), rotate, bold);
+    });
 }
 
 fn parse_rotate_deg(s: &str) -> Option<f64> {

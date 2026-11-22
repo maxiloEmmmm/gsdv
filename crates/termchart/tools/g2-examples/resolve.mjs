@@ -113,7 +113,10 @@ function fnToExpr(src) {
   // 模板字符串 → 拼接。
   body = body.replace(/`([^`]*)`/g, (_, inner) => {
     const parts = inner.split(/\$\{([^}]*)\}/);
-    return '(' + parts.map((p, i) => (i % 2 ? `(${p})` : `'${p.replace(/'/g, "\\'")}'`)).filter((p) => p !== "''").join(' + ') + ')';
+    const out = parts.map((p, i) => (i % 2 ? `(${p})` : `'${p.replace(/'/g, "\\'")}'`)).filter((p) => p !== "''");
+    // 只有插值（`${d.year}`）时结果仍是字符串：前面拼 ''（否则数值字段变成连续比例尺）。
+    if (out.length > 0 && out.every((p, i) => !p.startsWith("'"))) out.unshift("''");
+    return '(' + out.join(' + ') + ')';
   });
   body = body
     .replace(/Math\.(abs|round|floor|ceil|sqrt|pow|log10|log|exp|min|max)\(/g, '$1(')

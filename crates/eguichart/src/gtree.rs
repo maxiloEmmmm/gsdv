@@ -222,15 +222,18 @@ fn paint_text(canvas: &mut Canvas<'_>, style: &Opt, m: Affine, color: Color32, o
     let bold = matches!(style.get("fontWeight"), Opt::Str(s) if &**s == "bold")
         || style.get("fontWeight").num().is_some_and(|w| w >= 600.0);
     let rotate = m.angle().to_radians() as f32;
-    canvas.text(
-        &text,
-        pos2(x as f32, y as f32),
-        size,
-        fill,
-        vec2(ax, ay),
-        rotate,
-        bold,
-    );
+    let lh = style.get("lineHeight").num().map(|v| v * m.scale_factor());
+    canvas.with_line_height(lh, |canvas| {
+        canvas.text(
+            &text,
+            pos2(x as f32, y as f32),
+            size,
+            fill,
+            vec2(ax, ay),
+            rotate,
+            bold,
+        );
+    });
 }
 
 /// 自定义图形（`shape` mark 的 `style.render`，或注册成 `<mark>.<shape>` 的图元形状闭包）：画了返回真。
