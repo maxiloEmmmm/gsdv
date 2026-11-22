@@ -82,6 +82,19 @@ function toE(x) {
     }
     case 'cond': return E(`${paren(toE(x.c), 2)} ? ${toE(x.a).s} : ${toE(x.b).s}`);
     case 'rowref': fail('整行数据不能写成表达式');
+    case 'gnode': {
+      // 文字模式（坐标轴 labelFormatter 返回 G 图形，如 medal(i)）：只留可见文字（各 text 节点的 style.text）。
+      if (!GTEXT) fail('G 图形不能写成表达式');
+      const texts = [];
+      const walk = (n) => {
+        if (n.k !== 'gnode') return;
+        if (n.type === 'text') texts.push(member(n.style, 'text'));
+        n.children.forEach(walk);
+      };
+      walk(x);
+      if (!texts.length) return toE(C(''));
+      return texts.slice(1).reduce((acc, t) => toE(binary('+', acc, t)), toE(texts[0]));
+    }
   }
   fail(`${x.k} 不能写成表达式`);
 }
@@ -105,6 +118,11 @@ function envValue(v, ctx) {
       if (!node) fail('闭包函数无法解析');
       return { k: 'fn', node, vars: new Map(), env: v.__env || {} };
     }
+    // Chart 实例（mocks/g2.js 只留标记）：`chart.getContext().canvas.document` 都当成 G 的 document。
+    if (v.__chart) return { k: 'gdoc' };
+    // mocks/g2.js 序列化的 Map / Set。
+    if (Array.isArray(v.__map)) return C(new Map(v.__map));
+    if (Array.isArray(v.__set)) return C(new Set(v.__set));
   }
   return C(v);
 }
@@ -203,6 +221,13 @@ function member(obj, prop, ctx) {
     }
     case 'regex': return { k: 'method', obj, name: isC(key) ? key.v : fail('正则的计算属性') };
     case 'fn': fail('函数的属性');
+    // G：chart / context / canvas / document 不区分，只认 createElement 等方法；图形节点只能调方法。
+    case 'gdoc': return isC(key) && ['createElement', 'getContext'].includes(key.v) ? { k: 'method', obj, name: key.v } : obj;
+    case 'gnode': {
+      if (isC(key) && ['appendChild', 'append', 'setAttribute', 'attr'].includes(key.v)) return { k: 'method', obj, name: key.v };
+      if (isC(key) && key.v === 'style') return obj.style;
+      fail('G 图形的属性');
+    }
   }
   // 表达式。
   if (isC(key) && key.v === 'length' && obj.k === 'expr') return E(`${atom(obj)}.length`, true);
@@ -263,8 +288,31 @@ function callMethod(m, args, ctx, vars, env) {
     if (name === 'test') return E(`${atom(args[0])}.testRegex(${regexArgs(obj)})`, true);
     fail(`正则方法 ${name}`);
   }
+  if (obj.k === 'gdoc') {
+    if (name === 'getContext') return obj;
+    // document.createElement(type, {style})：记录成可变的图形节点（appendChild 往里加子节点）。
+    const type = args[0] && isC(args[0]) && typeof args[0].v === 'string' ? args[0].v : fail('createElement 的类型');
+    const cfg = args[1] || C({});
+    const style = isC(cfg) && cfg.v === undefined ? C({}) : member(cfg, 'style', ctx);
+    return { k: 'gnode', type, style: isC(style) && style.v === undefined ? C({}) : style, children: [] };
+  }
+  if (obj.k === 'gnode') {
+    if (name === 'appendChild' || name === 'append') { obj.children.push(...args); return args[0] ?? UNDEF; }
+    fail(`G 图形的方法 ${name}`);
+  }
   if (obj.k === 'data') return dataMethod(name, args, ctx);
   if (obj.k === 'dops') return dataOps(obj, name, args, ctx);
+  // 常量 Map / Set：键是常量时直接取；否则写成对象字面量取下标 / 数组 includes。
+  if (isC(obj) && (obj.v instanceof Map || obj.v instanceof Set) && ['get', 'has'].includes(name) && !(name === 'get' && obj.v instanceof Set)) {
+    const m = obj.v;
+    if (isC(args[0])) return C(name === 'get' ? m.get(args[0].v) : m.has(args[0].v));
+    const keys = [...m.keys()];
+    if (!keys.every((k) => typeof k === 'string' || typeof k === 'number')) fail('Map 的键不是字符串 / 数字');
+    if (name === 'has') return E(`${literal(keys)}.includes(${toE(args[0]).s})`, true);
+    const l = literal(Object.fromEntries(m));
+    if (l === null) fail('Map 的值不能写成字面量');
+    return E(`${l}[${toE(args[0]).s}]`, true);
+  }
   // 常量上的方法：直接算。
   if (isC(obj) && args.every((a) => isC(a) || a.k === 'regex') && FOLD_METHODS.has(name)) {
     const v = obj.v;
@@ -686,6 +734,10 @@ function run(list, vars, env, ctx) {
         }
         if (e.type === 'CallExpression' && e.callee.type === 'MemberExpression' && e.callee.object.type === 'Identifier' && e.callee.object.name === 'console') continue;
         if (e.type === 'Literal') continue; // 'use strict'
+        if (e.type === 'CallExpression' && e.callee.type === 'MemberExpression') {
+          const target = conv(e.callee.object, vars, env, ctx);
+          if (target.k === 'gnode') { call(e, vars, env, ctx); continue; }
+        }
         fail(`语句 ${e.type}`);
       }
     }
@@ -726,6 +778,7 @@ function body(fn, vars, env, ctx) {
 function toSpec(x, top) {
   switch (x.k) {
     case 'expr': return { expr: x.s };
+    case 'gnode': return { expr: toE(x).s };
     case 'const': {
       const l = literal(x.v);
       if (plain(x.v) && l !== null && top) return toSpec({ k: 'obj', fields: new Map(Object.entries(x.v).map(([k, v]) => [k, C(v)])), spread: false }, true);
@@ -763,10 +816,13 @@ function toSpec(x, top) {
  * @param {object} opts {mode: 'row' | 'data', html: bool, params: [IR…]}
  * @returns {{ok: true, value} | {ok: false, reason}}
  */
+// 文字模式：返回的 G 图形只留文字（opts.gtext）。
+let GTEXT = false;
 export function convert(src, env = {}, opts = {}) {
   const node = parseFn(src);
   if (!node) return { ok: false, reason: '无法解析' };
   const ctx = new Ctx(opts);
+  GTEXT = !!opts.gtext;
   try {
     const vars = new Map();
     const params = opts.params || (opts.mode === 'data' ? [{ k: 'data' }] : [E('d', true), E('i', true), { k: 'data' }]);
