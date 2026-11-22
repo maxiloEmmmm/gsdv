@@ -822,3 +822,45 @@ fn blur_filter_spreads_a_halo_of_the_element_color() {
         .count();
     assert!(tinted >= 2, "{}", r.to_plain());
 }
+
+#[test]
+fn text_mark_on_bar_takes_bar_colour_as_background_with_readable_fg() {
+    // 文字压在条上：底色是条的颜色（不是终端背景的洞），字色与底色对比度至少 3，色相不变。
+    let spec = r##"{"type": "view", "children": [
+        {"type": "interval", "data": [{"k": "a", "v": 1}], "encode": {"x": "k", "y": "v"},
+         "style": {"fill": "#a0ff03"}, "axis": false},
+        {"type": "text", "style": {"text": "70%", "x": "50%", "y": "50%", "fill": "#b0f040", "textAlign": "center"}}]}"##;
+    let (_, r) = render(spec, 30, 10);
+    let text = r.to_plain();
+    let y = text
+        .lines()
+        .position(|l| l.contains("70%"))
+        .expect("文字行") as u16;
+    let x = (0..r.width()).find(|&x| r.cell(x, y).ch == '7').unwrap();
+    let cell = r.cell(x, y);
+    let (fg, bg) = (cell.fg.expect("前景"), cell.bg.expect("底色"));
+    assert_eq!(bg, crate::color::Rgb(0xa0, 0xff, 0x03));
+    assert!(fg.contrast(bg) >= 3.0, "{fg:?} on {bg:?}");
+}
+
+#[test]
+fn small_and_large_points_on_view_fill_adjust_to_the_same_colour() {
+    // 填充过的绘图区上，小点（● 字形）和大点（盲文）按同一规则（保持色相、调亮度）调整。
+    let spec = r##"{"type": "point", "data": [{"x": 1, "y": 1, "s": 1}, {"x": 5, "y": 5, "s": 40}],
+        "encode": {"x": "x", "y": "y", "size": "s"}, "scale": {"size": {"range": [1, 30]}},
+        "style": {"fill": "#7ab8b0", "stroke": "#7ab8b0"}, "legend": false,
+        "viewStyle": {"viewFill": "#7cb7b0"}}"##;
+    let (_, r) = render(spec, 40, 16);
+    let mut colours = std::collections::HashSet::new();
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            let c = r.cell(x, y);
+            if r.hit(x, y).is_some() && c.ch != ' ' && c.ch != '█' {
+                let (fg, bg) = (c.fg.unwrap(), c.bg.unwrap());
+                assert!(fg.contrast(bg) >= 3.0, "{:?} {fg:?} on {bg:?}", c.ch);
+                colours.insert(fg);
+            }
+        }
+    }
+    assert_eq!(colours.len(), 1, "{colours:?}");
+}

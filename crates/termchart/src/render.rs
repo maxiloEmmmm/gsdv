@@ -681,12 +681,17 @@ fn draw_marks(
             for p in placements.drain(..) {
                 raster.push_image(p);
             }
+            let text_mark = &**mark_kind == "text";
             for &(x, y, ch, style, id) in glyphs.iter() {
                 let inside = (clip.0..clip.2).contains(&x) && (clip.1..clip.3).contains(&y);
                 if clip_glyphs && !inside {
                     continue;
                 }
                 raster.put(x, y, ch, style);
+                // 文字压在色块上：底色是色块看起来的颜色（`put` 继承），字色不够清楚时调亮 / 调暗。
+                if text_mark && ch != ' ' {
+                    ensure_text_contrast(raster, x, y, theme.background);
+                }
                 raster.set_hit(x, y, id);
                 if ch != ' ' {
                     protected.push((x, y));
@@ -1346,8 +1351,8 @@ fn draw_labels(
             raster.text(x, y, text, style, i32::from(raster.width()));
             continue;
         }
-        // 没有指定背景的标签压在实心色块（例如条的末端）上时，用色块颜色作底、对比色写字，
-        // 否则字形替换掉 █ 之后这一格变成终端背景，像在条上挖了个洞。
+        // 没有指定背景的标签压在色块（例如条的末端、半透明填充）上时，`put` 让字形继承色块看起来的
+        // 颜色作底，再按底色调整字色，否则字形替换掉 █ 之后像在条上挖了个洞、或者字和底色一样看不见。
         let mut cx = x;
         for ch in text.chars() {
             let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
@@ -1357,27 +1362,13 @@ fn draw_labels(
             if cx + w > i32::from(raster.width()) {
                 break;
             }
-            let under = (0..w).find_map(|k| {
-                let (ux, uy) = (u16::try_from(cx + k).ok()?, u16::try_from(y).ok()?);
-                let c = raster.cell(ux, uy);
-                // 半格（动画中滑过的条）也算色块，取前景色作底。
-                matches!(c.ch, '█' | '▀' | '▄').then_some(c.fg).flatten()
-            });
-            let cell_style = match under {
-                Some(bg) => Style {
-                    fg: Some(contrast_text(bg, l.color)),
-                    bg: Some(bg),
-                    attrs: style.attrs,
-                },
-                None => style,
-            };
-            raster.put(cx, y, ch, cell_style);
+            raster.put(cx, y, ch, style);
+            ensure_text_contrast(raster, cx, y, theme.background);
             cx += w;
         }
     }
 }
 
-/// 写在色块 `bg` 上的文字颜色：指定颜色对比度够（≥ 3）就用它，否则取黑白里对比度高的。
 /// 视图区域（G2 `viewStyle`）的填充：`view` / `plot` 是整个视图，`main` / `content` 是绘图区
 /// （终端布局没有 G2 的 margin、inset 像素边，两两相同）。填充是颜色或渐变；描边见
 /// [`draw_view_frames`]。返回填充过的区域（之后修正压在上面的文字的对比度）。
@@ -1524,38 +1515,53 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
     }
 }
 
-/// 填充过的视图区域里，文字和线条的前景色与底色对比不足时换成对比色（主题的文字色是按终端
-/// 背景选的，画在浅色的 `viewFill` 上会看不清）。
+/// 文字（及线条字形）的前景色与这一格的底色对比度不足 3 时调整：有颜色的保持色相、只调亮度
+/// （[`Rgb::legible_on`]），终端默认前景色（不知道是什么颜色）换成黑白里对比度高的。底色就是主题背景、
+/// 前景是终端默认色时不动（终端自己保证可读）。
+fn ensure_text_contrast(raster: &mut Raster, x: i32, y: i32, page: Option<Rgb>) {
+    let Some(cell) = raster.cell_mut(x, y) else {
+        return;
+    };
+    let Some(bg) = cell.bg else { return };
+    match cell.fg {
+        Some(fg) if bg.contrast(fg) >= 3.0 => {}
+        Some(fg) => {
+            cell.fg = Some(fg.legible_on(bg, 3.0));
+            cell.attrs &= !attr::DIM;
+        }
+        None if Some(bg) == page => {}
+        None => {
+            cell.fg = Some(contrast_text(bg, None));
+            cell.attrs &= !attr::DIM;
+        }
+    }
+}
+
+/// 填充过的视图区域里，文字、线条与图元的点（`●`、盲文点）的前景色与底色对比不足时调整（主题的
+/// 文字色是按终端背景选的，画在浅色的 `viewFill` 上会看不清）。规则与 [`ensure_text_contrast`] 相同：
+/// 保持色相只调亮度，所以小点（字形）和大点（盲文）调整后颜色一致。色块（空格、块字形）不动。
 fn fix_area_contrast(areas: &[(i32, i32, i32, i32)], raster: &mut Raster) {
     for &(x, y, w, h) in areas {
         for yy in y.max(0)..(y + h).min(i32::from(raster.height())) {
             for xx in x.max(0)..(x + w).min(i32::from(raster.width())) {
-                let Some(cell) = raster.cell_mut(xx, yy) else {
-                    continue;
-                };
-                let Some(bg) = cell.bg else { continue };
-                // 只改文字与框线：图元的块字形、盲文点（两色合成的结果）不动。
-                let graphic = matches!(cell.ch, ' ' | '\u{2580}'..='\u{259f}' | '\u{2800}'..='\u{28ff}' | '\u{1fb00}'..='\u{1fbff}');
-                if graphic {
+                let cell = raster.cell(xx as u16, yy as u16);
+                if cell.bg.is_none() {
                     continue;
                 }
-                // 前景是终端默认色（主题没给颜色）时不知道对比度，一律换成对比色。
-                match cell.fg {
-                    Some(fg) if bg.contrast(fg) >= 3.0 => {}
-                    Some(fg) => {
-                        cell.fg = Some(contrast_text(bg, None).lerp(fg, 0.25));
-                        cell.attrs &= !attr::DIM;
-                    }
-                    None => {
-                        cell.fg = Some(contrast_text(bg, None).lerp(bg, 0.3));
-                        cell.attrs &= !attr::DIM;
-                    }
+                let block =
+                    matches!(cell.ch, ' ' | '\u{2580}'..='\u{259f}' | '\u{1fb00}'..='\u{1fbff}');
+                // 盲文：图元的点调整；没有图元的（网格线等）保持原样。
+                let braille = matches!(cell.ch, '\u{2800}'..='\u{28ff}');
+                if block || (braille && raster.hit(xx as u16, yy as u16).is_none()) {
+                    continue;
                 }
+                ensure_text_contrast(raster, xx, yy, None);
             }
         }
     }
 }
 
+/// 写在色块 `bg` 上的文字颜色：指定颜色对比度够（≥ 3）就用它，否则取黑白里对比度高的。
 fn contrast_text(bg: Rgb, preferred: Option<Rgb>) -> Rgb {
     if let Some(c) = preferred.filter(|c| bg.contrast(*c) >= 3.0) {
         return c;

@@ -132,10 +132,14 @@ pub fn block_coverage(ch: char) -> Option<f64> {
     })
 }
 
-/// 背景色没有弱化属性：弱化的前景色作背景时按"弱化"的常见效果（约半亮度）近似（深色终端上）。
+/// 背景色没有弱化属性：弱化的前景色作背景时按"弱化"的常见效果（与终端背景各半）近似，终端背景
+/// 未知时按常见的深色底（与 [`ASSUMED_DARK`] 一致）。
 pub fn dim_bg(color: Rgb) -> Rgb {
-    color.lerp(Rgb(0, 0, 0), 0.5)
+    color.lerp(ASSUMED_DARK, 0.5)
 }
+
+/// 终端背景未知时假定的深色底（坐标轴、标记的对比度回退也按它算）。
+pub const ASSUMED_DARK: Rgb = Rgb(30, 30, 30);
 
 /// 字符格画布。
 #[derive(Debug, Clone, Default, PartialEq)]
