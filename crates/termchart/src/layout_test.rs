@@ -867,32 +867,6 @@ fn per_row_opacity_callbacks_and_rgba_colours_reach_elements() {
 }
 
 #[test]
-fn explicit_dark_mark_colours_stay_visible_on_dark_and_unknown_backgrounds() {
-    // 按白色页面写的 `#000` 线、`#222` 文字：终端底色未知（假定深色）时调亮到对比度 ≥ 3，色相不变。
-    use crate::color::Rgb;
-    let spec = r##"{"type": "view", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}], "children": [
-        {"type": "line", "encode": {"x": "x", "y": "y"}, "style": {"stroke": "#000"}},
-        {"type": "text", "encode": {"x": "x", "y": "y", "text": "y"}, "style": {"fill": "#222"}},
-        {"type": "point", "encode": {"x": "x", "y": "y"}, "style": {"fill": "#1a237e"}}]}"##;
-    let (c, _) = render(spec, 30, 10);
-    let dark = crate::raster::ASSUMED_DARK;
-    for e in &c.plan().unwrap().elements {
-        assert!(e.color.contrast(dark) >= 3.0, "{:?}", e.color);
-    }
-    let point = c.plan().unwrap().elements.last().unwrap().color;
-    let (h0, _, _) = Rgb(0x1a, 0x23, 0x7e).to_hsl();
-    assert!((point.to_hsl().0 - h0).abs() < 3.0, "{point:?}");
-    // 浅色主题（背景已知为白）上不动深色。
-    let light = spec.replacen(
-        "\"type\": \"view\",",
-        "\"type\": \"view\", \"theme\": \"light\",",
-        1,
-    );
-    let (c, _) = render(&light, 30, 10);
-    assert_eq!(c.plan().unwrap().elements[0].color, Rgb(0, 0, 0));
-}
-
-#[test]
 fn scale_mapped_colours_are_not_contrast_adjusted() {
     // 比例尺映射的彩色（色带、分类色板）不调整，否则和图例对不上、压缩色带。
     let spec = r##"{"type": "point", "data": [{"x": 1, "c": "a"}, {"x": 2, "c": "b"}],

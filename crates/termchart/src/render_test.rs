@@ -879,3 +879,49 @@ fn label_badge_on_translucent_element_uses_the_translucent_colour() {
     let bg = r.cell(x, y).bg.expect("底色");
     assert!(bg.0 < 160 && bg.0 > 100, "{bg:?}");
 }
+
+#[test]
+fn explicit_dark_marks_adjust_to_the_cell_they_are_drawn_on() {
+    // 按白色页面写的 `#000` 线、`#222` 文字：终端底色未知（假定深色）时调亮到对比度 ≥ 3；
+    // 同样的黑线压在浅色填充上保持黑色（对比度本来就够）。
+    use crate::color::Rgb;
+    use crate::raster::ASSUMED_DARK;
+    let spec = r##"{"type": "view", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}], "children": [
+        {"type": "line", "encode": {"x": "x", "y": "y"}, "style": {"stroke": "#000"}},
+        {"type": "text", "encode": {"x": "x", "y": "y", "text": "y"}, "style": {"fill": "#222"}}]}"##;
+    let (c, r) = render(spec, 30, 10);
+    let text = c.plan().unwrap().elements.last().unwrap().color;
+    assert!(text.contrast(ASSUMED_DARK) >= 3.0, "{text:?}");
+    let line_ids: Vec<u32> = c.plan().unwrap().elements[..1]
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    let mut seen = 0;
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            if r.hit(x, y).is_some_and(|h| line_ids.contains(&h)) {
+                let cell = r.cell(x, y);
+                let fg = cell.fg.unwrap();
+                assert!(
+                    fg.contrast(cell.bg.unwrap_or(ASSUMED_DARK)) >= 3.0,
+                    "{cell:?}"
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0);
+    // 浅色填充上的黑线：不调。
+    let spec = r##"{"type": "view", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "viewStyle": {"plotFill": "#dddddd"}, "children": [
+        {"type": "line", "encode": {"x": "x", "y": "y"}, "style": {"stroke": "#000"}}]}"##;
+    let (c, r) = render(spec, 30, 10);
+    let id = c.plan().unwrap().elements[0].id;
+    let on_fill = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.hit(x, y) == Some(id))
+        .map(|(x, y)| r.cell(x, y))
+        .find(|c| c.bg == Some(Rgb(0xdd, 0xdd, 0xdd)))
+        .expect("填充上的线");
+    assert_eq!(on_fill.fg, Some(Rgb(0, 0, 0)));
+}

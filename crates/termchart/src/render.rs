@@ -699,6 +699,9 @@ fn draw_marks(
             }
             apply_effects(&effects, raster, &mut protected);
         }
+        if !area_like(mark_kind) && !matches!(&**mark_kind, "text" | "image") {
+            legible_strokes(raster, view, theme, els);
+        }
         // 阴影（`shadowColor` + `shadowBlur` / `shadowOffsetX` / `Y`）与模糊（`filter: blur(…)`）：
         // 画完这个 mark 之后按它占的格投到旁边的格上（格的背景色与效果色混合）。
         let style = mark_opts.get("style");
@@ -706,6 +709,66 @@ fn draw_marks(
         let blur = crate::shape::blur_radius(style);
         if shadow.is_some() || blur.is_some() {
             cast_shadow(raster, range.clone(), view, theme, shadow, blur);
+        }
+    }
+}
+
+/// 区域类 mark（颜色是填充）：对比度回退在布局时按页面底色做（区域 ≥ 2）。
+pub(crate) fn area_like(kind: &str) -> bool {
+    matches!(
+        kind,
+        "interval"
+            | "area"
+            | "rect"
+            | "range"
+            | "rangeX"
+            | "rangeY"
+            | "cell"
+            | "polygon"
+            | "density"
+            | "heatmap"
+            | "image"
+    )
+}
+
+/// 线、点类 mark 画完之后：显式写的颜色（没有颜色通道）和黑、灰（几乎没有彩度，多半是按白色页面
+/// 写的）画在页面底色（主题背景，未知时假定深色底）上的格调整到对比度 ≥ 3（保持色相，只调亮度）：
+/// 深色终端上的黑色影线、连线调亮；压在填充上的格不动（地图上浅灰州上的黑色航线、白色州界）。
+fn legible_strokes(raster: &mut Raster, view: &ViewPlan, theme: &Theme, els: &[Element]) {
+    let Some(first) = els.first().map(|e| e.id) else {
+        return;
+    };
+    let wanted: Vec<bool> = els
+        .iter()
+        .map(|e| e.color_value.is_null() || saturation(e.color) < 0.15)
+        .collect();
+    if !wanted.contains(&true) {
+        return;
+    }
+    let page = theme.background.unwrap_or(crate::raster::ASSUMED_DARK);
+    let (x, y, w, h) = view.rect;
+    for yy in y.max(0)..(y + h).min(i32::from(raster.height())) {
+        for xx in x.max(0)..(x + w).min(i32::from(raster.width())) {
+            let Some(id) = raster.hit(xx as u16, yy as u16) else {
+                continue;
+            };
+            let k = id.wrapping_sub(first) as usize;
+            if !wanted.get(k).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(cell) = raster.cell_mut(xx, yy) else {
+                continue;
+            };
+            // 只看画在页面底色上的格：压在填充上的线（地图上的白色州界、浅色州上的黑色航线）是图元
+            // 之间的关系，按白色页面设计的配色在填充上照样成立。
+            if matches!(cell.ch, ' ' | '█') || cell.bg.is_some_and(|b| Some(b) != theme.background)
+            {
+                continue;
+            }
+            let bg = cell.bg.unwrap_or(page);
+            if let Some(fg) = cell.fg.filter(|f| f.contrast(bg) < 3.0) {
+                cell.fg = Some(fg.legible_on(bg, 3.0));
+            }
         }
     }
 }

@@ -2180,27 +2180,15 @@ pub fn build_elements(
             })
             .unwrap_or(1.0);
         // 示例的颜色是按白色页面写的：显式写的颜色（style、常量 / 视觉通道、主题色）在终端底色上
-        // 对比度不够时保持色相调亮度（文字、线、点 ≥ 3，区域 ≥ 2）。比例尺映射出来的彩色不动（会和
-        // 图例对不上、压缩色带）；其中的黑、灰（几乎没有彩度）只对区域类 mark 调整（进度条的黑色轨道），
-        // 线常画在别的填充上（地图上的黑色线路），按页面底色调亮反而看不清。
-        if texture.is_none() {
+        // 对比度不够时保持色相调亮度（文字 ≥ 3，区域 ≥ 2）。比例尺映射出来的彩色不动（会和图例对不上、
+        // 压缩色带），其中的黑、灰（几乎没有彩度）照样调整（进度条的黑色轨道）。线、点常画在别的填充上
+        // （地图上的黑色航线），按页面底色调亮反而看不清：它们在渲染时按每格实际的底色调整
+        // （`render::legible_strokes`）。
+        if texture.is_none() && (crate::render::area_like(&m.kind) || &*m.kind == "text") {
             let channel = st.channel("color");
             let explicit = styled || channel.is_none_or(|c| c.constant || c.visual);
-            let area = matches!(
-                &*m.kind,
-                "interval"
-                    | "area"
-                    | "rect"
-                    | "range"
-                    | "rangeX"
-                    | "rangeY"
-                    | "cell"
-                    | "polygon"
-                    | "density"
-                    | "heatmap"
-                    | "image"
-            );
-            if explicit || (area && color.to_hsl().1 < 0.15) {
+            let area = crate::render::area_like(&m.kind);
+            if explicit || color.to_hsl().1 < 0.15 {
                 color = if &*m.kind == "text" {
                     // 文字：半透明（弱化）之后仍要看得清。
                     theme.legible_translucent(color, opacity, 3.0)
