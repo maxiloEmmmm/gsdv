@@ -86,6 +86,10 @@ fn parse_date_accepts_js_style_month_names() {
         parse_iso("2001-03-05T14:30")
     );
     assert_eq!(parse_date("2001-03-05"), parse_iso("2001-03-05"));
+    assert_eq!(parse_date("1875"), parse_iso("1875-01-01"));
+    assert_eq!(parse_date("2000-03"), parse_iso("2000-03-01"));
+    // V8：没有年份的 月-日 取 2001 年。
+    assert_eq!(parse_date("01-02"), parse_iso("2001-01-02"));
 }
 
 #[test]

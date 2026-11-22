@@ -1142,6 +1142,11 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
         "regression" => regression(&table, spec),
         "venn" => crate::venn::layout(&table, spec),
         "join" => crate::geo::join(table, spec, path)?,
+        // `custom` 的回调是任意 JS（返回新数组），无法执行：给空数据。原样传下去时，
+        // encode 引用的字段不存在，会变成常量字符串污染共享比例尺。
+        "custom" if !spec.get("callback").is_null() => Arc::new(Table::from_rows(Vec::<
+            Vec<(Arc<str>, crate::data::Value)>,
+        >::new())),
         "log" | "custom" | "inline" | "" => table,
         other => {
             return Err(err(

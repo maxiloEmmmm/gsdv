@@ -695,7 +695,8 @@ fn layout_view(
     };
     let axis_x = x_key.and_then(|i| main_axis("x", i));
     let axis_y = y_key.and_then(|i| main_axis("y", i));
-    let show_axes = !kind.theta;
+    // G2 不给 theta 与 helix 画坐标轴（helix 的刻度会叠在螺旋上）。
+    let show_axes = !kind.theta && !kind.helix;
     // 直角坐标：竖轴（左）、横轴（下）。转置时 x 在左、y 在下。
     let (left_axis, bottom_axis) = if kind.transposed {
         (axis_x.as_ref(), axis_y.as_ref())

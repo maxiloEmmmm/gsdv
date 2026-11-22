@@ -174,7 +174,26 @@ pub fn parse_iso(text: &str) -> Option<i64> {
 /// `Jan 1 2000`、`January 1, 2000 08:30`、`1 Jan 2000`、`2000/01/02`、`01/02/2000`（美式 月/日/年）。
 /// 没有时区按 UTC（渲染结果与运行环境无关）。
 pub fn parse_date(text: &str) -> Option<i64> {
-    parse_iso(text).or_else(|| parse_loose(text))
+    parse_iso(text)
+        .or_else(|| parse_year(text.trim()))
+        .or_else(|| parse_loose(text))
+}
+
+/// 只有年份：`1875`（JS 按 ISO 日期解析，UTC 1 月 1 日）。
+fn parse_year(text: &str) -> Option<i64> {
+    if text.len() != 4 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let dt = DateTime {
+        year: text.parse().ok()?,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millis: 0,
+    };
+    Some(dt.to_millis(0))
 }
 
 const MONTHS: [&str; 12] = [
@@ -212,11 +231,14 @@ fn parse_loose(text: &str) -> Option<i64> {
                 .split(['/', '-'])
                 .map(|p| p.parse().ok())
                 .collect::<Option<_>>()?;
-            let [a, b, c] = parts[..] else { return None };
-            if a > 31 {
-                (year, month, day) = (Some(a as i32), Some(b), Some(c));
-            } else {
-                (month, day, year) = (Some(a), Some(b), Some(c as i32));
+            match parts[..] {
+                [a, b, c] if a > 31 => (year, month, day) = (Some(a as i32), Some(b), Some(c)),
+                [a, b, c] => (month, day, year) = (Some(a), Some(b), Some(c as i32)),
+                // `2000-03`：年-月。
+                [a, b] if a > 31 => (year, month) = (Some(a as i32), Some(b)),
+                // `01-02`：V8 按 月-日 解析，年份取 2001。
+                [a, b] => (month, day, year) = (Some(a), Some(b), Some(2001)),
+                _ => return None,
             }
         } else if let Some(m) = MONTHS
             .iter()
