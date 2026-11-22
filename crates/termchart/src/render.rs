@@ -162,9 +162,16 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
     }
 }
 
+/// 极坐标同心环之间至少相隔的视觉格（约两行）。
+const POLAR_RING_GAP: f64 = 4.0;
+/// 半径小于这个视觉格数的环不画。
+const POLAR_MIN_RING: f64 = 3.0;
+/// 辐射线在外圈上至少相隔的视觉格。
+const POLAR_SPOKE_GAP: f64 = 6.0;
+
 /// 极坐标网格：同心圆（或 `gridConnect: 'line'` / 雷达的多边形）与辐射线，弱化颜色的盲文线，
-/// 画在图元之下。辐射线从相邻两条间距约两格的半径开始画、太密时隔几条画一条，
-/// 否则在圆心附近挤成一团点阵。
+/// 画在图元之下。网格要让位于数据：同心环按屏幕上的间距抽稀（至少约两行一圈），辐射线
+/// 在外圈上太密时隔几条画一条、从相邻两条间距约两行的半径开始画，否则在圆心附近挤成一团点阵。
 fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
     let coord = &view.coord;
     let aspect = coord.aspect;
@@ -216,12 +223,13 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
         .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
         .unwrap_or(Rgb(90, 90, 90));
     canvas.set_paint(Paint::opaque(grid_color, 0, crate::raster::NO_ELEMENT));
-    // 由内向外画；与上一个环相距不到一行的环跳过（挤在一起只是一片点阵）。
+    // 由外向内画（最外圈是边界，总保留）；与上一个保留的环相距不到 RING_GAP 的环跳过：
+    // 一行一圈的同心环在终端里只是一片点阵，盖过数据。
     rings.sort_by(|a, b| {
         let r = |pos: f64| dist(coord.map((0.0, pos)));
-        r(a.0).total_cmp(&r(b.0))
+        r(b.0).total_cmp(&r(a.0))
     });
-    let mut last_r = f64::NEG_INFINITY;
+    let mut last_r = f64::INFINITY;
     for &(pos, polygon) in &rings {
         let pts: Vec<(f64, f64)> = if polygon {
             let mut v: Vec<(f64, f64)> = angles.iter().map(|&u| coord.map((u, pos))).collect();
@@ -232,9 +240,9 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
                 .map(|i| coord.map((f64::from(i) / 96.0, pos)))
                 .collect()
         };
-        // 半径不到一格的环只是一团点。
+        // 半径太小的环只是一团点。
         let r = pts.iter().map(|&p| dist(p)).fold(0.0, f64::max);
-        if r < 1.5 || r - last_r < 2.0 {
+        if r < POLAR_MIN_RING || last_r - r < POLAR_RING_GAP {
             continue;
         }
         last_r = r;
@@ -254,8 +262,9 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
             .map(|w| (w[0].1.0 - w[1].1.0).hypot((w[0].1.1 - w[1].1.1) / aspect))
             .sum::<f64>()
             / (ends.len() - 1) as f64;
-        let step = if gap > 0.0 && gap < 3.0 {
-            (3.0 / gap).ceil() as usize
+        // 外圈上间距不到 POLAR_SPOKE_GAP 时隔几条画一条。
+        let step = if gap > 0.0 && gap < POLAR_SPOKE_GAP {
+            (POLAR_SPOKE_GAP / gap).ceil() as usize
         } else {
             1
         };
@@ -265,7 +274,14 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
             if r_out < 1e-9 {
                 continue;
             }
-            let from = (2.0 / gap.max(1e-9)).min(1.0).max(dist(inner) / r_out);
+            // 从相邻两条间距约 POLAR_RING_GAP 的半径开始画；起点离圆心很近时直接画到内圈。
+            let from = (POLAR_RING_GAP / gap.max(1e-9)).min(1.0);
+            let from = if from * r_out < POLAR_MIN_RING {
+                0.0
+            } else {
+                from
+            };
+            let from = from.max(dist(inner) / r_out);
             let start = (cx + (outer.0 - cx) * from, cy + (outer.1 - cy) * from);
             canvas.line(start.0, start.1, outer.0, outer.1);
         }
