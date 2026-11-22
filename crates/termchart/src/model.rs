@@ -229,6 +229,8 @@ pub struct Element {
     pub texture: Option<Arc<crate::texture::Texture>>,
     /// 3D mark 每个点的归一化 z（与 `norm` 对应）；2D mark 为空。
     pub z: Vec<f64>,
+    /// 按图元指定的动画参数（`enterType` / `enterDelay` / `enterDuration` / `enterEasing` 等通道）。
+    pub anim: Option<Arc<crate::animate::ElementAnim>>,
 }
 
 /// 坐标轴的一个刻度。

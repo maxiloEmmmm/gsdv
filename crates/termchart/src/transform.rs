@@ -273,7 +273,8 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 });
             }
         }
-        "maybeSize" | "maybeKey" | "maybeTitle" | "maybeTooltip" | "stackEnter" => {}
+        "maybeSize" | "maybeKey" | "maybeTitle" | "maybeTooltip" => {}
+        "stackEnter" => stack_enter(spec, state),
         // ---- 统计变换 ----
         "stackY" => stack_y(spec, state),
         "normalizeY" => normalize_y(spec, state),
@@ -1095,6 +1096,91 @@ fn sample(spec: &Opt, state: &mut MarkState) {
         });
     }
     state.index = index;
+}
+
+/// G2 stackEnter：按 groupBy 的通道逐层分组，组与组依次出场——每组的 enterDelay 等于前面各组
+/// 最长 enterDuration 之和（加上原来的 enterDelay）。`duration` 给定时平分成每组的时长，
+/// 否则用已有的 enterDuration（没有时 3000ms 平分）。
+fn stack_enter(spec: &Opt, state: &mut MarkState) {
+    let by: Vec<String> = match spec.get("groupBy") {
+        Opt::Arr(a) => a
+            .iter()
+            .filter_map(|o| o.str().map(str::to_string))
+            .collect(),
+        Opt::Str(s) => vec![s.to_string()],
+        _ => vec!["x".to_string()],
+    };
+    let mut groups: Vec<Vec<u32>> = vec![state.index.clone()];
+    for name in &by {
+        let Some(col) = state.channel(name).map(|c| c.column.clone()) else {
+            continue;
+        };
+        let mut next = Vec::new();
+        for g in &groups {
+            let mut order: Vec<Arc<str>> = Vec::new();
+            let mut map: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
+            for &r in g {
+                let k = col.get(r as usize).to_key();
+                map.entry(k.clone())
+                    .or_insert_with(|| {
+                        order.push(k);
+                        Vec::new()
+                    })
+                    .push(r);
+            }
+            next.extend(order.into_iter().filter_map(|k| map.remove(&k)));
+        }
+        groups = next;
+    }
+    if groups.is_empty() {
+        return;
+    }
+    if let Some(order_by) = spec.get("orderBy").str() {
+        groups.sort_by(|a, b| {
+            let v = |g: &Vec<u32>| state.num(order_by, g[0]);
+            v(a).total_cmp(&v(b))
+        });
+    }
+    if spec.get("reverse").bool() == Some(true) {
+        groups.reverse();
+    }
+    let len = state.data.len();
+    let duration = spec.get("duration").num();
+    let per = duration.unwrap_or(3000.0) / groups.len() as f64;
+    let own = |name: &str, r: u32| -> Option<f64> {
+        let c = state.channel(name)?;
+        // 视觉 / 常量通道是毫秒；字段通道要经过比例尺，这里只能用原值。
+        c.column
+            .num(r as usize)
+            .is_finite()
+            .then(|| c.column.num(r as usize))
+    };
+    let mut durations = vec![per; len];
+    if duration.is_none() {
+        for &r in &state.index {
+            if let Some(d) = own("enterDuration", r) {
+                durations[r as usize] = d;
+            }
+        }
+    }
+    let mut delays = vec![0.0; len];
+    let mut acc = 0.0;
+    for g in &groups {
+        let longest = g.iter().map(|&r| durations[r as usize]).fold(0.0, f64::max);
+        for &r in g {
+            delays[r as usize] = own("enterDelay", r).unwrap_or(0.0) + acc;
+        }
+        acc += longest;
+    }
+    for (name, v) in [("enterDuration", durations), ("enterDelay", delays)] {
+        state.set_channel(Channel {
+            name: Arc::from(name),
+            column: Arc::new(Column::Num(v)),
+            field: None,
+            constant: false,
+            visual: true,
+        });
+    }
 }
 
 fn flex_x(spec: &Opt, state: &mut MarkState) {

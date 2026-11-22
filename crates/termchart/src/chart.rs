@@ -38,6 +38,10 @@ pub struct Chart {
     options: LayoutOptions,
     window: Option<usize>,
     animation: Option<(Instant, Duration)>,
+    /// 当前动画的基准时长（没有单独指定时长的图元用它）。
+    anim_base: Duration,
+    /// 动画刚开始：渲染前按图元的延迟、时长重新算整段时长。
+    extent_dirty: bool,
     animate_updates: bool,
     pending_animation: bool,
     stable_colors: bool,
@@ -62,6 +66,8 @@ impl Chart {
             options: LayoutOptions::default(),
             window: None,
             animation: None,
+            anim_base: Duration::ZERO,
+            extent_dirty: false,
             animate_updates: false,
             pending_animation: false,
             stable_colors: true,
@@ -403,14 +409,14 @@ impl Chart {
             // 数据变化（版本号变了）才做 morph；尺寸或状态变化不动画。
             if self.pending_animation && self.plan_key.is_some_and(|k| k.3 != self.version) {
                 // 上一段动画还没播完：从画面上此刻的样子出发，而不是从上一段的终点跳过去。
-                let progress = self.progress(now);
+                let clock = self.clock(now);
                 self.previous = match (old, self.previous.take()) {
-                    (Some(target), Some(from)) if progress < 1.0 => {
-                        Some(crate::animate::snapshot(&target, &from, progress))
+                    (Some(target), Some(from)) if clock.progress < 1.0 => {
+                        Some(crate::animate::snapshot(&target, &from, clock))
                     }
                     (old, _) => old,
                 };
-                self.animation = Some((now, self.duration()));
+                self.start_animation(now, self.duration());
             }
             // timingKeyframe 换帧：上一帧按 key / groupKey 配对后做 morph。
             if let Some(k) = &mut self.keyframes
@@ -421,7 +427,8 @@ impl Chart {
                     (Some(p), Some(pp)) => Some(crate::keyframe::bridge(&p, next, &pp, &prepared)),
                     _ => None,
                 };
-                self.animation = Some((t0, k.timeline.duration));
+                let d = k.timeline.duration;
+                self.start_animation(t0, d);
             }
             self.pending_animation = false;
             self.plan_key = Some(key);
@@ -447,15 +454,33 @@ impl Chart {
             .num()
             .unwrap_or(600.0);
         self.previous = None;
-        self.animation = Some((now, Duration::from_millis(ms.max(0.0) as u64)));
+        self.start_animation(now, Duration::from_millis(ms.max(0.0) as u64));
     }
 
-    fn progress(&self, now: Instant) -> f64 {
+    /// 开始一段动画：`base` 是没有单独指定时长的图元所用的时长；整段时长在渲染前按图元的
+    /// 延迟、时长（`enterDelay` 等通道、mark 的 `animate`）补算。
+    fn start_animation(&mut self, start: Instant, base: Duration) {
+        self.animation = Some((start, base));
+        self.anim_base = base;
+        self.extent_dirty = true;
+    }
+
+    fn clock(&self, now: Instant) -> crate::animate::Clock {
         match self.animation {
-            Some((start, d)) if !d.is_zero() => {
-                (now.saturating_duration_since(start).as_secs_f64() / d.as_secs_f64()).min(1.0)
+            Some((start, d)) => {
+                let elapsed = now.saturating_duration_since(start).as_secs_f64() * 1e3;
+                let total = d.as_secs_f64() * 1e3;
+                crate::animate::Clock {
+                    elapsed,
+                    progress: if total > 0.0 {
+                        (elapsed / total).min(1.0)
+                    } else {
+                        1.0
+                    },
+                    base: self.anim_base.as_secs_f64() * 1e3,
+                }
             }
-            _ => 1.0,
+            None => crate::animate::Clock::DONE,
         }
     }
 
@@ -478,8 +503,16 @@ impl Chart {
             }
             return &self.raster;
         }
-        let progress = self.progress(now);
-        if progress >= 1.0 {
+        if self.extent_dirty
+            && let (Some((start, base)), Some(plan)) = (self.animation, self.plan.as_ref())
+        {
+            let base_ms = base.as_secs_f64() * 1e3;
+            let total = crate::animate::extent(plan, self.previous.as_ref(), base_ms).max(base_ms);
+            self.animation = Some((start, Duration::from_secs_f64(total / 1e3)));
+            self.extent_dirty = false;
+        }
+        let clock = self.clock(now);
+        if clock.progress >= 1.0 {
             self.animation = None;
             self.previous = None;
         }
@@ -489,8 +522,10 @@ impl Chart {
             state,
             Frame {
                 previous: self.previous.as_ref(),
-                progress,
+                progress: clock.progress,
                 images: Some(&self.images),
+                elapsed: clock.elapsed,
+                base: clock.base,
             },
             &mut self.raster,
         );

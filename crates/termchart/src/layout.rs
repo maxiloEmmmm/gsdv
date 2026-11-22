@@ -2094,6 +2094,7 @@ fn build_elements(
             point_sizes,
             texture,
             z: g.z,
+            anim: element_anim(st, &values, r),
         });
     }
     m.mark.fit(
@@ -2113,6 +2114,54 @@ fn build_elements(
             el.resolution = Resolution::Braille;
         }
     }
+}
+
+/// 按图元指定的动画参数：`enterType` / `enterDelay` / `enterDuration` / `enterEasing`
+/// （update、exit 同理）通道。延迟、时长取比例尺映射后的值（毫秒；G2 默认 enterDelay 映射到
+/// [0, 1000]、enterDuration 到 [300, 1000]，常量与视觉通道原样）。
+fn element_anim(
+    st: &MarkState,
+    values: &HashMap<Arc<str>, Vec<f64>>,
+    row: usize,
+) -> Option<Arc<crate::animate::ElementAnim>> {
+    use crate::animate::{ElementAnim, Override};
+    if !st.channels.iter().any(|c| {
+        ["enter", "update", "exit"]
+            .iter()
+            .any(|p| c.name.starts_with(p))
+    }) {
+        return None;
+    }
+    let phase = |p: &str| -> Override {
+        let text = |suffix: &str| -> Option<Arc<str>> {
+            let v = st.channel(&format!("{p}{suffix}"))?.column.get(row);
+            match v {
+                Value::Str(s) => Some(s),
+                Value::Bool(false) => Some(Arc::from("false")),
+                _ => None,
+            }
+        };
+        let num = |suffix: &str| -> Option<f64> {
+            let name = format!("{p}{suffix}");
+            values
+                .get(name.as_str())
+                .map(|v| v[row])
+                .filter(|v| v.is_finite())
+                .or_else(|| st.channel(&name)?.column.get(row).as_f64())
+        };
+        Override {
+            kind: text("Type"),
+            delay: num("Delay"),
+            duration: num("Duration"),
+            easing: text("Easing"),
+        }
+    };
+    let anim = ElementAnim {
+        enter: phase("enter"),
+        update: phase("update"),
+        exit: phase("exit"),
+    };
+    (anim != ElementAnim::default()).then(|| Arc::new(anim))
 }
 
 fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {

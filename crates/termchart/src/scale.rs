@@ -773,6 +773,11 @@ fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
             } else {
                 let (r0, r1) = if name.starts_with('y') || name.starts_with("position") {
                     (1.0, 0.0)
+                } else if name == "enterDelay" {
+                    // G2 inferRangeQ：毫秒。
+                    (0.0, 1000.0)
+                } else if name == "enterDuration" {
+                    (300.0, 1000.0)
                 } else if name == "size" {
                     (1.0, 10.0)
                 } else {

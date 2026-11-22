@@ -55,6 +55,21 @@ pub struct Frame<'a> {
     pub progress: f64,
     /// 图片（G2 image mark 的 `src` → 图片数据）。
     pub images: Option<&'a crate::image::ImageStore>,
+    /// 动画开始后经过的毫秒数（逐图元的延迟、时长按它算）。
+    pub elapsed: f64,
+    /// 没有单独指定时长的图元所用的基准时长（毫秒）。
+    pub base: f64,
+}
+
+impl Frame<'_> {
+    /// 动画时钟。
+    pub fn clock(&self) -> animate::Clock {
+        animate::Clock {
+            elapsed: self.elapsed,
+            progress: self.progress,
+            base: self.base,
+        }
+    }
 }
 
 impl Default for Frame<'_> {
@@ -63,6 +78,8 @@ impl Default for Frame<'_> {
             previous: None,
             progress: 1.0,
             images: None,
+            elapsed: f64::INFINITY,
+            base: 0.0,
         }
     }
 }
@@ -483,8 +500,8 @@ fn draw_marks(
             let animated = animate::frame(
                 el,
                 rebased.as_ref().or(prev),
-                frame.progress,
-                view.kind,
+                frame.clock(),
+                view,
                 mark_kind,
                 mark_opts,
                 theme,
@@ -509,8 +526,8 @@ fn draw_marks(
             let rebased = prev_view.and_then(|pv| animate::rebase(el, pv, view));
             let Some(mut a) = animate::exit(
                 rebased.as_ref().unwrap_or(el),
-                frame.progress,
-                view.kind,
+                frame.clock(),
+                view,
                 mark_kind,
                 mark_opts,
                 theme,
