@@ -1299,3 +1299,27 @@ fn view_stroke_frame_is_not_cut_by_tick_labels() {
         "{text}"
     );
 }
+
+#[test]
+fn thinned_vertical_ticks_are_evenly_spaced_and_labelled_exactly() {
+    // expr__base__expr 在矮的高度下：刻度 5M、15M、25M（步长 10M、不从 0 起）不能按 10M 的
+    // 精度写成 "20M"、"30M"；竖轴按步长隐藏，留下的刻度等距。
+    let spec = r#"{"type": "line", "data": [{"x": "a", "y": 5938752}, {"x": "b", "y": 21183639}],
+        "encode": {"x": "x", "y": "y"}, "scale": {"y": {"domain": [5000000, 25000000]}}}"#;
+    let (c, text) = render(spec, 60, 7);
+    let view = &c.plan().unwrap().views[0];
+    let left = view.axes.iter().find(|a| a.position == "left").unwrap();
+    let shown: Vec<&crate::model::Tick> = left.ticks.iter().filter(|t| t.show).collect();
+    for t in &shown {
+        let v = t.value.as_f64().unwrap();
+        assert_eq!(t.label, format!("{}M", v / 1e6), "{text}");
+    }
+    let steps: Vec<f64> = shown
+        .windows(2)
+        .map(|w| w[1].value.as_f64().unwrap() - w[0].value.as_f64().unwrap())
+        .collect();
+    assert!(
+        steps.windows(2).all(|w| (w[0] - w[1]).abs() < 1.0),
+        "{steps:?}\n{text}"
+    );
+}

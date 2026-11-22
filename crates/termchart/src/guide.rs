@@ -331,14 +331,7 @@ fn ticks(s: &Scale, o: &Opt, along: impl Fn(f64) -> f64, vertical: bool) -> Vec<
         })
         .collect();
     if vertical {
-        let mut last = i64::MIN;
-        for t in &mut out {
-            let row = t.pos.floor() as i64;
-            t.show = row != last;
-            if t.show {
-                last = row;
-            }
-        }
+        crate::layout::thin_vertical_ticks(&mut out, s.is_discrete());
     } else {
         let mut end = f64::NEG_INFINITY;
         for t in &mut out {

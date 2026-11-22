@@ -2026,7 +2026,31 @@ impl Scale {
                     || matches!(k, Kind::Quantize | Kind::Quantile | Kind::Threshold) =>
             {
                 let step = *self.tick_step.get_or_init(|| {
-                    ticks::linear(self.d0, self.d1, self.tick_count.max(2), false).step
+                    let mut step =
+                        ticks::linear(self.d0, self.d1, self.tick_count.max(2), false).step;
+                    // 实际刻度不一定是这个步长的整数倍（d3 的 5M、15M、25M 步长 10M）：精度细到
+                    // 每个刻度都能写准，否则 15M 按 10M 的精度写成 "20M"。
+                    let ticks: Vec<f64> = self.ticks().iter().filter_map(Value::as_f64).collect();
+                    let multiple_of = |p: f64| {
+                        ticks
+                            .iter()
+                            .all(|v| ((v / p) - (v / p).round()).abs() < 1e-6)
+                    };
+                    if step.is_finite()
+                        && step > 0.0
+                        && !multiple_of(10f64.powf(step.log10().floor()))
+                    {
+                        // 不大于步长、能整除所有刻度的 10 的幂（25M 要两位有效数字）。
+                        let mut p = 10f64.powf(step.log10().floor());
+                        for _ in 0..8 {
+                            if multiple_of(p) {
+                                break;
+                            }
+                            p /= 10.0;
+                        }
+                        step = p;
+                    }
+                    step
                 });
                 tick_formatter(step, self.d0.abs().max(self.d1.abs())).format(*x)
             }

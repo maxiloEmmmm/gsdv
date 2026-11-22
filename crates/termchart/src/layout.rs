@@ -2123,15 +2123,7 @@ fn axis_ticks(
         }
     }
     if !horizontal && ticks.len() > 1 {
-        // 竖轴：同一行只留一个标签。
-        let mut last_row = i64::MIN;
-        for t in &mut ticks {
-            let row = t.pos.floor() as i64;
-            t.show = row != last_row;
-            if t.show {
-                last_row = row;
-            }
-        }
+        thin_vertical_ticks(&mut ticks, s.is_discrete());
     }
     // `label: false`：保留刻度位置（网格线），不画标签。
     if o.get("label").is_false() {
@@ -2140,6 +2132,37 @@ fn axis_ticks(
         }
     }
     ticks
+}
+
+/// 竖轴刻度：同一行只留一个标签。连续比例尺按步长隐藏（每隔 k 个留一个，从第一个起），留下的
+/// 刻度间隔相等；逐个贪心会留下 5M、20M、30M 这种不等距的标签。离散比例尺逐个贪心。
+pub(crate) fn thin_vertical_ticks(ticks: &mut [Tick], discrete: bool) {
+    if discrete {
+        let mut last_row = i64::MIN;
+        for t in ticks.iter_mut() {
+            let row = t.pos.floor() as i64;
+            t.show = row != last_row;
+            if t.show {
+                last_row = row;
+            }
+        }
+        return;
+    }
+    let distinct = |stride: usize| {
+        let rows: Vec<i64> = ticks
+            .iter()
+            .step_by(stride)
+            .map(|t| t.pos.floor() as i64)
+            .collect();
+        rows.windows(2).all(|w| w[0] != w[1])
+    };
+    let mut stride = 1;
+    while stride < ticks.len() && !distinct(stride) {
+        stride += 1;
+    }
+    for (i, t) in ticks.iter_mut().enumerate() {
+        t.show = i % stride == 0;
+    }
 }
 
 /// 计算一个 mark 的图元：通道映射、mark 几何（归一化）、坐标变换，以及颜色 / 透明度 / 形状 /
