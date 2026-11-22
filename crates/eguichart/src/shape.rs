@@ -6,8 +6,9 @@ use crate::canvas::{Canvas, Cap, Gradient, LineStyle};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
 use crate::style::{ElemStyle, Paint};
-use egui::{Color32, Pos2, Rect, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::PI;
+use termchart::color::Rgb;
 use termchart::model::Element;
 use termchart::opts::Opt;
 
@@ -668,6 +669,25 @@ fn paint_area(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas:
             };
             let tc = path::curve(&t, c);
             let mut bc = path::curve(&b, c);
+            let grad = (el.point_colors.len() == n)
+                .then(|| area_gradient(&top[start..end], &el.point_colors[start..end]))
+                .flatten();
+            if let (Some(grad), Some(f)) = (&grad, &st.fill)
+                && tc.len() == bc.len()
+            {
+                // G2 `style.gradient`：沿 x 的线性渐变，每个数据点一个色标。按相邻点切成四边形，
+                // 顶点颜色线性插值（整块三角化会跨过很远的点）。
+                let alpha = f64::from(f.color().a()) / 255.0;
+                let col = |p: Pos2| crate::theme::rgba(grad.at(p), alpha);
+                for i in 0..tc.len() - 1 {
+                    canvas.fill_with(&[tc[i], tc[i + 1], bc[i + 1], bc[i]], col);
+                }
+                if let Some(ls) = line_style(st) {
+                    canvas.stroke(&tc, false, &ls);
+                }
+                continue_after(&mut start, end);
+                continue;
+            }
             bc.reverse();
             let mut poly = tc.clone();
             poly.extend(bc);
@@ -681,6 +701,56 @@ fn paint_area(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas:
         start = end.max(start + 1);
     }
     let _ = opts;
+}
+
+fn continue_after(start: &mut usize, end: usize) {
+    *start = end.max(*start + 1);
+}
+
+/// 面积的 x 向渐变：数据点在首尾连线上的投影位置作色标。
+struct AreaGradient {
+    origin: Pos2,
+    dir: Vec2,
+    stops: Vec<(f32, Rgb)>,
+}
+
+impl AreaGradient {
+    fn at(&self, p: Pos2) -> Rgb {
+        let t = (p - self.origin).dot(self.dir);
+        let i = self.stops.partition_point(|s| s.0 < t);
+        if i == 0 {
+            return self.stops[0].1;
+        }
+        if i == self.stops.len() {
+            return self.stops[i - 1].1;
+        }
+        let ((t0, a), (t1, b)) = (self.stops[i - 1], self.stops[i]);
+        let k = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+        let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * k).round() as u8;
+        Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+    }
+}
+
+fn area_gradient(top: &[Pos2], colors: &[Rgb]) -> Option<AreaGradient> {
+    let (first, last) = (*top.first()?, *top.last()?);
+    let d = last - first;
+    let len2 = d.length_sq();
+    if top.len() < 2 || len2 < 1e-6 || !finite(first) || !finite(last) {
+        return None;
+    }
+    let dir = d / len2;
+    let mut stops: Vec<(f32, Rgb)> = top
+        .iter()
+        .zip(colors)
+        .filter(|(p, _)| finite(**p))
+        .map(|(&p, &c)| ((p - first).dot(dir), c))
+        .collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(AreaGradient {
+        origin: first,
+        dir,
+        stops,
+    })
 }
 
 /// G2 点符号（`utils/marker.ts`）。`r` 是半径；`lw` 是描边类符号的线宽。

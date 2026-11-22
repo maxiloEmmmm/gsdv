@@ -299,6 +299,69 @@ pub fn time(min: i64, max: i64, target: usize, offset_ms: i64) -> TimeTicks {
 }
 
 // ---- d3 / @antv/scale 刻度（像素后端的 G2 策略用）----
+
+/// d3-time `tickInterval` 的候选（没有 6 个月、多年：跨度超过一年时按 `tickStep` 取整年）。
+const D3_TIME_INTERVALS: [(Unit, i64, i64); 18] = [
+    (Unit::Second, 1, 1_000),
+    (Unit::Second, 5, 5_000),
+    (Unit::Second, 15, 15_000),
+    (Unit::Second, 30, 30_000),
+    (Unit::Minute, 1, 60_000),
+    (Unit::Minute, 5, 300_000),
+    (Unit::Minute, 15, 900_000),
+    (Unit::Minute, 30, 1_800_000),
+    (Unit::Hour, 1, 3_600_000),
+    (Unit::Hour, 3, 10_800_000),
+    (Unit::Hour, 6, 21_600_000),
+    (Unit::Hour, 12, 43_200_000),
+    (Unit::Day, 1, 86_400_000),
+    (Unit::Day, 2, 172_800_000),
+    (Unit::Week, 1, 604_800_000),
+    (Unit::Month, 1, 2_592_000_000),
+    (Unit::Month, 3, 7_776_000_000),
+    (Unit::Year, 1, 31_536_000_000),
+];
+
+/// d3 `tickStep`（正的步长）。
+fn d3_tick_step(start: f64, stop: f64, count: f64) -> f64 {
+    let inc = d3_tick_increment(start.min(stop), start.max(stop), count);
+    if inc > 0.0 { inc } else { -1.0 / inc }
+}
+
+/// d3-time / @antv/scale `d3Time` 刻度（G2 时间比例尺）：间隔按 `tickInterval` 选（目标步长落在两个
+/// 候选之间时取比值更近的那个），刻度是 `[min, max]` 内对齐到该间隔的时刻。
+pub fn d3_time(min: i64, max: i64, count: usize, offset_ms: i64) -> TimeTicks {
+    let (lo, hi) = (min.min(max), min.max(max));
+    let count = count.max(1) as f64;
+    let target = (hi - lo) as f64 / count;
+    let i = D3_TIME_INTERVALS.partition_point(|&(_, _, size)| (size as f64) <= target);
+    if i == 0 {
+        return time(lo, hi, count as usize, offset_ms);
+    }
+    let (unit, step) = if i == D3_TIME_INTERVALS.len() {
+        const YEAR: f64 = 31_536_000_000.0;
+        let years = d3_tick_step(lo as f64 / YEAR, hi as f64 / YEAR, count).floor();
+        (Unit::Year, years.max(1.0) as i64)
+    } else {
+        let (prev, next) = (D3_TIME_INTERVALS[i - 1], D3_TIME_INTERVALS[i]);
+        let pick = if target / (prev.2 as f64) < next.2 as f64 / target {
+            prev
+        } else {
+            next
+        };
+        (pick.0, pick.1)
+    };
+    let mut values = Vec::new();
+    let mut t = time::floor(lo, unit, step, offset_ms);
+    if t < lo {
+        t = time::add(t, unit, step, offset_ms);
+    }
+    while t <= hi && values.len() < 1000 {
+        values.push(t);
+        t = time::add(t, unit, step, offset_ms);
+    }
+    TimeTicks { values, unit, step }
+}
 // 移植自 d3-array `ticks.js`（ISC）与 @antv/scale `tick-methods/d3-ticks.ts`（MIT）。
 
 const E10: f64 = 7.0710678118654755; // sqrt(50)

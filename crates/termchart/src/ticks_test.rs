@@ -107,3 +107,18 @@ fn millisecond_time_ticks_do_not_repeat_on_tiny_spans() {
     assert_eq!(ticks.values, vec![start, start + 1, start + 2, start + 3]);
     assert_eq!(ticks.step, 1);
 }
+
+#[test]
+fn d3_time_ticks_pick_quarters_for_two_years() {
+    // 两年 / 5 ≈ 146 天：落在 3 个月与 1 年之间，比值更近的是 3 个月（d3 没有 6 个月）。
+    let lo = crate::time::parse_iso("2010-10-01T00:00:00Z").unwrap();
+    let hi = crate::time::parse_iso("2012-09-30T00:00:00Z").unwrap();
+    let ticks = d3_time(lo, hi, 5, 0);
+    assert_eq!((ticks.unit, ticks.step), (Unit::Month, 3));
+    assert_eq!(ticks.values.len(), 8);
+    assert_eq!(ticks.values[0], lo);
+    // 跨度超过 5 年：整年步长（tickStep）。
+    let far = crate::time::parse_iso("2030-01-01T00:00:00Z").unwrap();
+    let ticks = d3_time(lo, far, 5, 0);
+    assert_eq!((ticks.unit, ticks.step), (Unit::Year, 5));
+}

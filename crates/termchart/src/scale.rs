@@ -1892,6 +1892,18 @@ impl Scale {
                         .map(Value::Num)
                         .collect();
                 }
+                Kind::Time => {
+                    return ticks::d3_time(
+                        self.d0 as i64,
+                        self.d1 as i64,
+                        self.tick_count,
+                        self.offset_ms,
+                    )
+                    .values
+                    .into_iter()
+                    .map(Value::Time)
+                    .collect();
+                }
                 _ => {}
             }
         }
