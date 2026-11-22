@@ -673,7 +673,19 @@ impl GsdvGuiApp {
                     document.markdown_preview_heading_offsets.clear();
                     document.markdown_preview_max_scroll_y = 0.0;
                 }
+                self.sync_document_charts(index);
                 self.request_document_local_images(index);
+            }
+            AppEvent::MarkdownChartPrepared {
+                index,
+                id,
+                background,
+                result,
+            } => {
+                self.apply_markdown_chart_prepared(index, id, background, result);
+            }
+            AppEvent::MarkdownChartCommand { index, id, command } => {
+                self.apply_markdown_chart_command(index, id, command);
             }
             AppEvent::RequestLocalImage { path, gallery } => {
                 self.request_local_image(path, gallery);
@@ -801,6 +813,7 @@ impl GsdvGuiApp {
                     document.markdown_preview_max_scroll_y = 0.0;
                     document.markdown_editor_max_scroll_y = 0.0;
                 }
+                self.sync_document_charts(index);
                 self.request_document_local_images(index);
             }
             AppEvent::DocumentSaved {

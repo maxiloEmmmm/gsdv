@@ -29,7 +29,7 @@ This app must stay free of tmux and legacy TUI dependencies. The architecture is
 - Workspace-level dialog 是只作用于 active workspace 的 egui modal window。
 - `GuiTerminalHost` 通过直接 `alacritty_terminal` 集成嵌入子进程；绘制路径只渲染，不消费 PTY runtime events。
 - Markdown editing 使用 egui native multiline text edit。
-- Markdown preview 使用 `egui_commonmark`。
+- Markdown preview 使用自研 pulldown-cmark 渲染器（`src/gui/markdown_preview.rs`）；```` ```chart ```` 块的状态、事件与绘制接入点（`paint_chart`）在 `src/gui/markdown_chart.rs`。
 - Reviewer logic 位于 `src/reviewer/`，负责 git review、provenance、diff 和 branch switching。
 - UI 事件循环、store writer、terminal PTY drain 的约束见 `docs/gui-event-architecture.md`。
 

@@ -8,6 +8,7 @@ use crate::gui::data::{
 use crate::gui::hook;
 use crate::gui::i18n;
 use crate::gui::local_image;
+use crate::gui::markdown_chart;
 use crate::gui::markdown_preview;
 #[cfg(test)]
 use crate::gui::outline::tree_row_content_width_from_label_width;
@@ -102,6 +103,9 @@ mod app_markdown;
 
 #[path = "app_local_image.rs"]
 mod app_local_image;
+
+#[path = "app_markdown_chart.rs"]
+mod app_markdown_chart;
 use app_markdown::*;
 
 #[path = "app_notifications.rs"]
@@ -1246,6 +1250,8 @@ struct DocumentState {
     markdown_preview_metrics: Option<markdown_preview::MarkdownRenderMetrics>,
     /// Width used to compute the cached preview block positions.
     markdown_preview_metrics_width: f32,
+    /// ```chart 块的后台构建结果、源码视图与交互状态（按块标识缓存）。
+    markdown_charts: markdown_chart::MarkdownCharts,
     markdown_preview_heading_offsets: Vec<f32>,
     markdown_preview_max_scroll_y: f32,
     markdown_editor_max_scroll_y: f32,
@@ -1773,6 +1779,23 @@ enum AppEvent {
         source_hash: u64,
         outline_entries: Vec<MarkdownOutlineEntry>,
         preview_blocks: Vec<markdown_preview::MarkdownBlock>,
+    },
+    /// 预览里的 ```chart 块后台 prepare 完成（`index` 为文档 / workspace 序号）。
+    MarkdownChartPrepared {
+        index: usize,
+        /// 块标识。
+        id: u64,
+        /// 构建时注入的主题背景；主题又变了时结果过期。
+        background: std::sync::Arc<str>,
+        /// 已 prepare 的图表或可读错误。
+        result: Result<markdown_chart::PreparedChart, String>,
+    },
+    /// 预览绘制收集的 chart 块命令（构建、源码视图、交互动作）。
+    MarkdownChartCommand {
+        index: usize,
+        /// 块标识。
+        id: u64,
+        command: markdown_chart::MarkdownChartCommand,
     },
     /// 请求在后台加载一张本地图片。
     RequestLocalImage {
