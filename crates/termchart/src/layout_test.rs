@@ -832,3 +832,23 @@ fn labels_use_padding_where_no_axis_is_drawn_and_scrollbar_stays_clear() {
         .or_else(|| first.find('│'));
     assert!(bar_col.is_some_and(|c| c > name_end), "{text}");
 }
+
+#[test]
+fn polar_category_labels_use_the_room_beside_the_circle() {
+    let spec = r#"{
+      "type": "line",
+      "coordinate": {"type": "polar"},
+      "data": [
+        {"k": "Research and Development", "v": 3},
+        {"k": "Customer Support", "v": 5},
+        {"k": "Administration", "v": 4},
+        {"k": "Marketing Operations", "v": 2}
+      ],
+      "encode": {"x": "k", "y": "v"}
+    }"#;
+    let (_, wide) = render(spec, 160, 30);
+    assert!(wide.contains("Research and Development"), "{wide}");
+    assert!(wide.contains("Marketing Operations"), "{wide}");
+    let (_, narrow) = render(spec, 40, 20);
+    assert!(!narrow.contains("Research and Development"));
+}

@@ -1433,8 +1433,12 @@ fn layout_view(
         // 极坐标的刻度与直角坐标走同一条路（tickFilter、labelFormatter）；位置是归一化值。
         // 标签宽度受环绕留边限制（见上面的 margin_x）。标题只画显式写出的（字段名当标题
         // 在圆周旁边没有对应的轴线可指）。
+        // 标签最长到圆两侧空出来的宽度（宽终端上圆两边很宽，不必截到 10 个字）。
+        let ((cx, _), r) = coord.center();
+        let side = (cx - r - f64::from(vx)).min(f64::from(vx + vw) - cx - r) - 1.0;
+        let max_label = (side.floor() as i32).clamp(10, 40);
         let polar_ticks = |a: &AxisSpec| -> Vec<Tick> {
-            tick_labels(&scales[a.scale], &a.opts, 10)
+            tick_labels(&scales[a.scale], &a.opts, max_label)
                 .into_iter()
                 .map(|(value, pos, label)| {
                     let (fill, stroke) = tick_colors(&a.opts, &value, &label);
@@ -1858,7 +1862,7 @@ pub fn tick_labels(s: &Scale, o: &Opt, max_label: i32) -> Vec<(Value, f64, Strin
             }
         }
         fn list(&self, n: &str) -> Option<Vec<Value>> {
-            matches!(n, "ticks" | "array" | "data").then(|| self.2.to_vec())
+            matches!(n, "ticks" | "array" | "data" | "__data").then(|| self.2.to_vec())
         }
     }
     let format = |v: &Value, index: usize| -> String {

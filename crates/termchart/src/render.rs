@@ -1103,7 +1103,13 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         continue;
                     }
                     taken.push((row, x0, x1));
-                    raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
+                    raster.text(
+                        x0,
+                        row,
+                        &t.label,
+                        tick_style(theme.muted, t.fill, theme),
+                        view.rect.0 + view.rect.2,
+                    );
                 }
                 // 标题：圆（弧）下方一行居中；放不下时放在上方。
                 if let Some(title) = &axis.title {

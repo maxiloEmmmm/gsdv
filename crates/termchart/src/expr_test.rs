@@ -353,7 +353,7 @@ fn list_variables_support_length_and_index() {
             Value::Null
         }
         fn list(&self, n: &str) -> Option<Vec<Value>> {
-            (n == "ticks").then(|| vec![Value::Num(1.0), Value::Num(5.0)])
+            matches!(n, "ticks" | "__data").then(|| vec![Value::Num(1.0), Value::Num(5.0)])
         }
     }
     let e = Expr::parse("ticks.length * 10 + ticks[1]").unwrap();
@@ -361,5 +361,10 @@ fn list_variables_support_length_and_index() {
     assert_eq!(
         Expr::parse("['a', 'b', 'c'].length").unwrap().eval(&S),
         Value::Num(3.0)
+    );
+    // 刻度回调的第三个参数写作 `data`：作用域把它当列表给出。
+    assert_eq!(
+        Expr::parse("data.length + data[1]").unwrap().eval(&S),
+        Value::Num(7.0)
     );
 }

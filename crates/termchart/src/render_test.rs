@@ -862,3 +862,42 @@ fn axis_grid_stroke_and_line_width_change_grid_colour_and_glyph() {
     let (_, plain) = render(&spec("{}"), 60, 20);
     assert_eq!(grid_cells(&faint, '┄'), grid_cells(&plain, '┄'));
 }
+
+#[test]
+fn polar_tick_labels_use_label_fill() {
+    let (_, r) = render(
+        r#"{"type": "interval", "coordinate": {"type": "polar"},
+            "data": [{"k": "Qq", "v": 3}, {"k": "Ww", "v": 5}, {"k": "Zz", "v": 4}],
+            "encode": {"x": "k", "y": "v"},
+            "axis": {"x": {"labelFill": "red"}}}"#,
+        60,
+        24,
+    );
+    let red = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.cell(x, y).ch == 'Q')
+        .all(|(x, y)| r.cell(x, y).fg == Some(crate::color::Rgb(255, 0, 0)));
+    assert!(red);
+    assert!((0..r.height()).any(|y| r.row_text(y).contains("Qq")));
+    // radial：角度刻度沿外圈（仪表盘）。
+    let (_, r) = render(
+        r#"{"type": "interval", "coordinate": {"type": "radial", "innerRadius": 0.3},
+            "data": [{"k": "Qq", "v": 3}, {"k": "Ww", "v": 5}, {"k": "Zz", "v": 4}],
+            "encode": {"x": "k", "y": "v"},
+            "axis": {"y": {"labelFill": "red"}}}"#,
+        60,
+        24,
+    );
+    let digits: Vec<_> = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.cell(x, y).ch.is_ascii_digit())
+        .map(|(x, y)| r.cell(x, y).fg)
+        .collect();
+    assert!(!digits.is_empty());
+    assert!(
+        digits
+            .iter()
+            .all(|c| *c == Some(crate::color::Rgb(255, 0, 0))),
+        "{digits:?}"
+    );
+}

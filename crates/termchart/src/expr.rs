@@ -641,7 +641,9 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
             scope.row_field(k, &name)
         }
         Node::Member(base, name)
-            if &**name == "length" && matches!(&**base, Node::Var(v) if &**v == "__data") =>
+            if &**name == "length"
+                && matches!(&**base, Node::Var(v) if &**v == "__data")
+                && scope.row_count().is_some() =>
         {
             scope
                 .row_count()
@@ -736,12 +738,18 @@ fn pick<'a>(node: &'a Node, scope: &dyn Scope) -> Option<&'a Node> {
 /// `__data[k]`：其他数据行的行号（负数、非整数给 usize::MAX，读出来是空值）。
 fn data_row(node: &Node, scope: &dyn Scope) -> Option<usize> {
     match node {
-        Node::Index(base, k) if matches!(&**base, Node::Var(v) if &**v == "__data") => Some(
-            eval(k, scope)
-                .as_f64()
-                .filter(|k| *k >= 0.0 && k.fract() == 0.0)
-                .map_or(usize::MAX, |k| k as usize),
-        ),
+        // 作用域把数据数组当列表给出时（刻度回调的第三个参数）按列表取值。
+        Node::Index(base, k)
+            if matches!(&**base, Node::Var(v) if &**v == "__data")
+                && scope.list("__data").is_none() =>
+        {
+            Some(
+                eval(k, scope)
+                    .as_f64()
+                    .filter(|k| *k >= 0.0 && k.fract() == 0.0)
+                    .map_or(usize::MAX, |k| k as usize),
+            )
+        }
         _ => None,
     }
 }
