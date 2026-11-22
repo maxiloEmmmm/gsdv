@@ -443,10 +443,12 @@ impl Canvas {
                     self.resolve(&slots, under, &mut local_slots, &mut local, &mut dim);
                     // 半透明颜料盖满整格、下面是线或文字：保留下层字形，前景、背景一起染色
                     // （下层的线仍然看得见，而不是被半透明填充擦掉）。
-                    let full = slots.iter().all(|&p| p != 0)
-                        && slots
-                            .iter()
-                            .all(|&p| self.paints[p as usize - 1].alpha < 255);
+                    let full = slots.iter().all(|&p| {
+                        p != 0 && {
+                            let paint = &self.paints[p as usize - 1];
+                            paint.alpha < 255 && paint.fill
+                        }
+                    });
                     if full
                         && !matches!(below.ch, ' ' | '█' | crate::raster::CONTINUATION)
                         && unicode_width::UnicodeWidthChar::width(below.ch) == Some(1)

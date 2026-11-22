@@ -125,3 +125,81 @@ fn polar_line_connects_points_with_chords_and_closes() {
         assert_eq!(cell.ch, ' ', "圆弧位置 {arc:?} 不应有线\n{}", r.to_plain());
     }
 }
+
+#[test]
+fn radar_coordinate_draws_one_axis_per_dimension() {
+    let spec = r#"{
+      "type": "line",
+      "coordinate": {"type": "radar"},
+      "data": [{"a": 1, "b": 5, "c": 3}, {"a": 4, "b": 2, "c": 6}],
+      "encode": {"position": ["a", "b", "c"]}
+    }"#;
+    let (c, r) = render(spec, 80, 30);
+    let axes: Vec<_> = c.plan().unwrap().views[0]
+        .axes
+        .iter()
+        .filter(|a| a.position == "radar")
+        .collect();
+    assert_eq!(axes.len(), 3, "每个维度一条径向轴");
+    assert!(axes[0].grid && !axes[1].grid, "只有第一条轴带网格");
+    let text = r.to_plain();
+    for title in ["a", "b", "c"] {
+        assert!(
+            text.lines()
+                .any(|l| l.split_whitespace().any(|w| w == title)),
+            "缺少维度标题 {title}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn grid_connect_line_draws_polygon_rings() {
+    let spec = SQUARE_RADAR.replace(
+        "\"axis\": false",
+        "\"axis\": {\"y\": {\"gridConnect\": \"line\"}, \"x\": {\"grid\": false}}",
+    );
+    let (c, r) = render(&spec, 80, 40);
+    let view = &c.plan().unwrap().views[0];
+    assert!(view.axes.iter().any(|a| a.position == "radius-line"));
+    // 四个类别：中间那一圈网格是正方形，边中点有网格点（圆弧会在更外面）。
+    let ring = view
+        .axes
+        .iter()
+        .find(|a| a.position == "radius-line")
+        .and_then(|a| {
+            a.ticks
+                .iter()
+                .map(|t| t.pos)
+                .min_by(|a, b| (a - 0.5).abs().total_cmp(&(b - 0.5).abs()))
+        })
+        .unwrap();
+    let ((cx, cy), _) = view.coord.center();
+    let arc = view.axes.iter().find(|a| a.position == "arc").unwrap();
+    let (p0, p1) = (
+        view.coord.map((arc.ticks[0].pos, ring)),
+        view.coord.map((arc.ticks[1].pos, ring)),
+    );
+    let mid = ((p0.0 + p1.0) / 2.0, (p0.1 + p1.1) / 2.0);
+    let near = |x: f64, y: f64| {
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| {
+                r.cell(
+                    (x.floor() as i32 + dx) as u16,
+                    (y.floor() as i32 + dy) as u16,
+                )
+                .ch != ' '
+            })
+        })
+    };
+    assert!(near(mid.0, mid.1), "多边形边中点 {mid:?}\n{}", r.to_plain());
+    let (dx, dy) = (mid.0 - cx, (mid.1 - cy) / view.coord.aspect);
+    let ra = (p0.0 - cx).hypot((p0.1 - cy) / view.coord.aspect);
+    let len = dx.hypot(dy);
+    let arc_pt = (cx + dx / len * ra, cy + dy / len * ra * view.coord.aspect);
+    assert_eq!(
+        r.cell(arc_pt.0.floor() as u16, arc_pt.1.floor() as u16).ch,
+        ' ',
+        "不是圆弧 {arc_pt:?}\n{}",
+        r.to_plain()
+    );
+}

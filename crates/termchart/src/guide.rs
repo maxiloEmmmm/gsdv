@@ -312,7 +312,39 @@ pub(crate) fn axes(
     out
 }
 
-/// 绘制额外的坐标轴（`render::draw_axes` 不认识的位置）。
+/// 雷达坐标系（parallel + polar）每个维度一条径向轴（G2 `axisRadar`）：刻度位置为归一化值，
+/// 第一条轴带多边形网格（`gridConnect: 'line'`）。由 `render` 按维度角度绘制。
+pub(crate) fn radar_axes(view: &ViewPrep, scales: &[Scale], kind: CoordKind) -> Vec<AxisPlan> {
+    if !(kind.parallel && kind.polar) || view.opts.get("axis").is_false() {
+        return Vec::new();
+    }
+    let dims = parallel_dims(view);
+    let mut out = Vec::new();
+    for (i, &(_, si)) in dims.iter().enumerate() {
+        let o = view.opts.get("axis").get(&view.scales[si].key);
+        if o.is_false() {
+            continue;
+        }
+        let s = &scales[si];
+        let mut t = ticks(s, o, |p| p, false);
+        for tick in &mut t {
+            tick.show = true;
+        }
+        out.push(AxisPlan {
+            position: "radar",
+            scale: si,
+            ticks: t,
+            title: axis_title(view, si, o),
+            grid: i == 0 && o.get("grid").bool() != Some(false),
+            line: o.get("line").bool().unwrap_or(true),
+            // 维度序号与总数（render 由此算角度）。
+            rect: (i as i32, dims.len() as i32, 0, 0),
+        });
+    }
+    out
+}
+
+/// 绘制额外的坐标轴（`render::draw_axis` 不认识的位置）。
 pub(crate) fn draw_axis(
     position: &str,
     axis: &AxisPlan,

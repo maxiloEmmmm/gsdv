@@ -426,7 +426,7 @@ fn layout_view(
     let (plot_x, plot_y, plot_w, plot_h);
     if kind.polar {
         // 极坐标：给环绕标签留边。
-        let arc_labels = show_axes && axis_x.is_some() && !kind.theta;
+        let arc_labels = show_axes && (axis_x.is_some() || kind.radar) && !kind.theta;
         // 外部标签（饼图 outside / spider）需要更宽的边：标签宽度 + 连接线。
         let outside = view
             .marks
@@ -694,6 +694,7 @@ fn layout_view(
                 rect: (vx, vy, vw, vh),
             });
         }
+        axes.extend(crate::guide::radar_axes(view, &scales, kind));
         if let Some(a) = axis_y.as_ref().filter(|_| !kind.radial) {
             let s = &scales[a.scale];
             let ticks = s
@@ -707,7 +708,12 @@ fn layout_view(
                 })
                 .collect();
             axes.push(AxisPlan {
-                position: "radius",
+                // `gridConnect: 'line'`：网格是连接各类别角度的多边形（G2 默认圆弧）。
+                position: if a.opts.get("gridConnect").str() == Some("line") {
+                    "radius-line"
+                } else {
+                    "radius"
+                },
                 scale: a.scale,
                 ticks,
                 title: None,
@@ -1038,8 +1044,15 @@ fn build_elements(
             .map(|s| s.map(&st.value("opacity", g.index)))
             .filter(|v| !v.is_nan())
             .or_else(|| {
+                // 线类 mark 的透明度是描边透明度。
+                let stroke_only =
+                    matches!(&*m.kind, "line" | "link" | "lineX" | "lineY" | "vector");
                 style
-                    .get("fillOpacity")
+                    .get(if stroke_only {
+                        "strokeOpacity"
+                    } else {
+                        "fillOpacity"
+                    })
                     .num()
                     .or_else(|| style.get("opacity").num())
             })
