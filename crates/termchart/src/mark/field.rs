@@ -5,7 +5,8 @@
 //!
 //! 终端做法：
 //! - density：本库的 `kde` 数据变换输出长表（每个采样点一行），这里按 (x, series) 分组还原每条
-//!   密度曲线，左右对称围成小提琴；宽度按全局最大密度归一到带宽。直角和极坐标都走多边形填充。
+//!   密度曲线，左右对称围成小提琴；每条曲线按自身最大密度归一到带宽（终端里格子太少，按全局
+//!   最大值归一时尖峰分布会把其余小提琴压成一条线）。直角和极坐标都走多边形填充。
 //! - heatmap：每个点按半径画径向衰减的 alpha（blur 0.85），alpha 按 source-over 叠加，再按渐变
 //!   上色；在半块分辨率（每格上下两色）上计算。颜色值不是数值时（例如数据缺少该字段）每点
 //!   权重为 1，相当于点密度。半径按 G2 默认 640×480 画布换算到绘图区。
@@ -64,13 +65,24 @@ impl Mark for Density {
         }
         for ((x, s), mut rows) in groups {
             rows.sort_by(|a, b| ys[*a as usize].total_cmp(&ys[*b as usize]));
+            let max = rows
+                .iter()
+                .map(|&r| sizes[r as usize])
+                .fold(0.0f64, f64::max);
+            if max <= 0.0 {
+                continue;
+            }
             let center = x + s * gw + width / 2.0;
             let half = |r: u32| sizes[r as usize] / max * width / 2.0 * 0.96;
             let mut points: Vec<(f64, f64)> = rows
                 .iter()
                 .map(|&r| (center + half(r), ys[r as usize]))
                 .collect();
-            points.extend(rows.iter().rev().map(|&r| (center - half(r), ys[r as usize])));
+            points.extend(
+                rows.iter()
+                    .rev()
+                    .map(|&r| (center - half(r), ys[r as usize])),
+            );
             out.push(Geom {
                 index: rows[0],
                 points,
@@ -193,7 +205,9 @@ impl Mark for Heatmap {
             .iter()
             .map(|&i| value(i))
             .filter(|v| v.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            });
         let mut points: Vec<(f64, f64)> = rows
             .iter()
             .map(|&i| (xs[i as usize], ys[i as usize]))
@@ -250,8 +264,14 @@ impl Mark for Heatmap {
             let rx = (r_px / 640.0 * c.width * sxf).max(1.0);
             let ry = (r_px / 480.0 * c.height * syf).max(1.0);
             let (pcx, pcy) = (cx * sxf - px0 as f64, cy * syf - py0 as f64);
-            let (xa, xb) = ((pcx - rx).floor().max(0.0) as usize, ((pcx + rx).ceil() as usize).min(w));
-            let (ya, yb) = ((pcy - ry).floor().max(0.0) as usize, ((pcy + ry).ceil() as usize).min(h));
+            let (xa, xb) = (
+                (pcx - rx).floor().max(0.0) as usize,
+                ((pcx + rx).ceil() as usize).min(w),
+            );
+            let (ya, yb) = (
+                (pcy - ry).floor().max(0.0) as usize,
+                ((pcy + ry).ceil() as usize).min(h),
+            );
             for py in ya..yb {
                 for px in xa..xb {
                     let dx = (px as f64 + 0.5 - pcx) / rx;
@@ -260,7 +280,11 @@ impl Mark for Heatmap {
                     if d >= 1.0 {
                         continue;
                     }
-                    let fall = if d <= INNER { 1.0 } else { (1.0 - d) / (1.0 - INNER) };
+                    let fall = if d <= INNER {
+                        1.0
+                    } else {
+                        (1.0 - d) / (1.0 - INNER)
+                    };
                     let a = t * fall;
                     let slot = &mut alpha[py * w + px];
                     *slot += a * (1.0 - *slot);
@@ -321,7 +345,13 @@ mod tests {
     #[test]
     fn heatmap_field_is_hottest_near_cluster() {
         let mut rows: Vec<String> = (0..30)
-            .map(|i| format!(r#"{{"x":{},"y":{},"v":5}}"#, 50.0 + (i % 3) as f64, 50.0 + (i % 5) as f64))
+            .map(|i| {
+                format!(
+                    r#"{{"x":{},"y":{},"v":5}}"#,
+                    50.0 + (i % 3) as f64,
+                    50.0 + (i % 5) as f64
+                )
+            })
             .collect();
         rows.push(r#"{"x":0,"y":0,"v":1}"#.into());
         rows.push(r#"{"x":100,"y":100,"v":1}"#.into());
@@ -361,5 +391,16 @@ mod tests {
         for el in &plan.elements {
             assert_eq!(el.norm.len(), 40, "左右各 20 个采样点");
         }
+    }
+
+    #[test]
+    fn child_transform_only_data_inherits_view_rows() {
+        // G2 小提琴示例：子 mark 的 data 只有 transform，数据来自视图。
+        let spec = r#"{"type":"view","data":{"type":"inline","value":[{"g":"A","v":1},{"g":"A","v":2},{"g":"A","v":2.5},{"g":"B","v":4},{"g":"B","v":5}]},
+            "children":[{"type":"density","data":{"transform":[{"type":"kde","field":"v","groupBy":["g"],"size":10}]},
+            "encode":{"x":"g","y":"y","size":"size","color":"g"}}]}"#;
+        let mut chart = Chart::from_json(spec).unwrap();
+        chart.render(40, 12, &ChartState::default(), Instant::now());
+        assert_eq!(chart.plan().unwrap().elements.len(), 2);
     }
 }

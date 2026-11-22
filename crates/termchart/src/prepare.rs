@@ -5,6 +5,7 @@ use crate::data::{Column, Row, Table, Value};
 use crate::expr::{Expr, RowScope};
 use crate::mark::Registry;
 use crate::model::{Area, Channel, MarkPrep, MarkState, Prepared, ViewPrep};
+use crate::opt;
 use crate::opts::{Opt, table_of};
 use crate::scale::{DomainBuilder, Kind, infer_kind};
 use crate::theme::Theme;
@@ -64,12 +65,26 @@ const VIEW_KEYS: [&str; 16] = [
 ];
 
 /// 合并 data：子节点没有 data 时继承父节点的。
+/// 子节点的 data 只有 `{transform}`（没有 value）时，沿用父节点的数据再追加这些变换（G2 mergeData）。
 fn merge_data(child: &Opt, parent: &Opt) -> Opt {
     if child.is_null() {
-        parent.clone()
-    } else {
-        child.clone()
+        return parent.clone();
     }
+    let transform_only = child.as_obj().is_some()
+        && child.get("value").is_null()
+        && !child.get("transform").is_null()
+        && !parent.is_null();
+    if !transform_only {
+        return child.clone();
+    }
+    let mut merged = match parent {
+        Opt::Obj(_) if !parent.get("value").is_null() => parent.clone(),
+        other => opt! {"type" => "inline"}.with("value", other.clone()),
+    };
+    let mut transforms = merged.get("transform").arr().to_vec();
+    transforms.extend(child.get("transform").arr().iter().cloned());
+    merged.obj_mut().set("transform", Opt::Arr(transforms));
+    merged
 }
 
 /// G2 View：把视图级的 data/scale/encode/transform/axis/legend 下发给子 mark。

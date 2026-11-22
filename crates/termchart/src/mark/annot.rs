@@ -3,8 +3,9 @@
 //! 移植自 AntV G2 v5（MIT）`src/mark/{image,connector,path,shape}.ts` 与 `src/shape/connector`。
 //!
 //! 终端限制：
-//! - image：不下载、不解码图片（远程 URL 与 `data:` URI 都一样），在编码位置按尺寸画一个
-//!   带边框的占位框，框内显示 `▣` 和图片文件名；尺寸太小时只画一个 `▣`。
+//! - image：不下载、不解码图片（远程 URL 与 `data:` URI 都一样），在编码位置按尺寸画占位：
+//!   大图是带边框的框，小图是浅色阴影块（`░`），中间显示 `▣` 和图片文件名（放不下只显示 `▣`）；
+//!   尺寸不足 3×2 格时只画一个 `▣`。
 //! - path：`d` 必须是 SVG 路径字符串。G2 的路径坐标是画布像素，终端不知道像素尺寸，所以把全部
 //!   路径的并集按等比缩放适配到绘图区。`d` 是函数（例如 venn 变换的输出）时无法计算，跳过该行。
 //! - shape：G2 的 `render` 是用户提供的绘制函数，无法执行，什么都不画（也不报错）。
@@ -37,7 +38,11 @@ pub fn image_label(src: &str) -> String {
         return "data".into();
     }
     let path = s.split(['?', '#']).next().unwrap_or(s);
-    let base = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    let base = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path);
     let stem = base.rsplit_once('.').map_or(base, |(a, _)| a);
     if stem.is_empty() || stem.contains(':') {
         "image".into()
@@ -135,34 +140,61 @@ impl Mark for Image {
             .clone()
             .or_else(|| style.get("src").str().map(str::to_string))
             .unwrap_or_default();
-        if w < 4 || h < 3 {
+        if w < 3 || h < 2 {
             ctx.glyph(cx.floor() as i32, cy.floor() as i32, '▣', el);
             return;
         }
-        let right = left + w - 1;
-        let bottom = top + h - 1;
-        for x in left + 1..right {
-            ctx.glyph(x, top, '─', el);
-            ctx.glyph(x, bottom, '─', el);
-        }
-        for y in top + 1..bottom {
-            ctx.glyph(left, y, '│', el);
-            ctx.glyph(right, y, '│', el);
-        }
-        ctx.glyph(left, top, '┌', el);
-        ctx.glyph(right, top, '┐', el);
-        ctx.glyph(left, bottom, '└', el);
-        ctx.glyph(right, bottom, '┘', el);
-        let inner = w - 2;
-        let label = format!("▣ {}", image_label(&src));
-        let label = crate::layout::truncate(&label, inner);
-        let lw = unicode_width::UnicodeWidthStr::width(label.as_str()) as i32;
-        let style = Style {
+        let dim = Style {
             fg: Some(ctx.color),
             bg: None,
             attrs: ctx.attrs | crate::raster::attr::DIM,
         };
-        ctx.text(left + 1 + (inner - lw) / 2, top + (h - 1) / 2, &label, style, el);
+        let right = left + w - 1;
+        let bottom = top + h - 1;
+        // 大图画边框；小图（常常互相重叠）用浅色阴影块，重叠时自然连成一片，不会出现残缺的边框。
+        let framed = w >= 12 && h >= 5;
+        if framed {
+            for x in left + 1..right {
+                ctx.glyph(x, top, '─', el);
+                ctx.glyph(x, bottom, '─', el);
+            }
+            for y in top + 1..bottom {
+                ctx.glyph(left, y, '│', el);
+                ctx.glyph(right, y, '│', el);
+            }
+            ctx.glyph(left, top, '┌', el);
+            ctx.glyph(right, top, '┐', el);
+            ctx.glyph(left, bottom, '└', el);
+            ctx.glyph(right, bottom, '┘', el);
+            // 清空框内，叠在一起的图片只显示最上面那张的名字。
+            for y in top + 1..bottom {
+                for x in left + 1..right {
+                    ctx.glyphs.push((x, y, ' ', dim, el.id));
+                }
+            }
+        } else {
+            for y in top..=bottom {
+                for x in left..=right {
+                    ctx.glyphs.push((x, y, '░', dim, el.id));
+                }
+            }
+        }
+        let inner = if framed { w - 2 } else { w };
+        // 文件名放得下才显示，否则只画 ▣。
+        let full = format!("▣ {}", image_label(&src));
+        let label = if unicode_width::UnicodeWidthStr::width(full.as_str()) as i32 <= inner {
+            full
+        } else {
+            "▣".to_string()
+        };
+        let lw = unicode_width::UnicodeWidthStr::width(label.as_str()) as i32;
+        let x0 = if framed { left + 1 } else { left };
+        let style = Style {
+            fg: Some(ctx.color),
+            bg: None,
+            attrs: ctx.attrs,
+        };
+        ctx.text(x0 + (inner - lw) / 2, top + (h - 1) / 2, &label, style, el);
     }
 }
 
@@ -226,13 +258,16 @@ impl Mark for Connector {
         let points = if ctx.kind.transposed {
             let x0 = a.0 + soy / 8.0;
             let x1 = b.0 + toy / 8.0;
-            let x = x0 + length1 / 8.0;
+            // 折线拐点不要跑出绘图区（G2 靠画布留白，终端里绘图区外常常就是边缘）。
+            let c = ctx.coord;
+            let x = (x0 + length1 / 8.0).clamp(c.x, c.x + c.width);
             let (y0, y1) = (a.1 + sox / 16.0, b.1 + tox / 16.0);
             vec![(x0, y0), (x, y0), (x, y1), (x1, y1)]
         } else {
             let y0 = a.1 - soy / 16.0;
             let y1 = b.1 - toy / 16.0;
-            let y = y0 - length1 / 16.0;
+            let c = ctx.coord;
+            let y = (y0 - length1 / 16.0).clamp(c.y, c.y + c.height);
             let (x0, x1) = (a.0 - sox / 8.0, b.0 - tox / 8.0);
             vec![(x0, y0), (x0, y), (x1, y), (x1, y1)]
         };
@@ -402,8 +437,16 @@ mod tests {
             40,
             12,
         );
-        assert!(out.contains('┌') && out.contains('┘'), "{out}");
-        assert!(out.contains("▣"), "{out}");
+        assert!(out.contains('░') && out.contains("▣"), "{out}");
+        let out = render(
+            r#"{"type":"image","data":[{"x":1,"y":1}],"encode":{"x":"x","y":"y","src":"https://a.com/logo.png","size":128},"axis":false}"#,
+            40,
+            12,
+        );
+        assert!(
+            out.contains('┌') && out.contains('┘') && out.contains("▣ logo"),
+            "{out}"
+        );
         let out = render(
             r#"{"type":"image","data":[{"x":1,"y":1}],"encode":{"x":"x","y":"y","src":{"__unsupported_fn":"() => 1"}},"axis":false}"#,
             40,
@@ -429,7 +472,10 @@ mod tests {
             40,
             16,
         );
-        assert!(out.chars().any(|c| c == '█' || ('▖'..='▟').contains(&c)), "{out}");
+        assert!(
+            out.chars().any(|c| c == '█' || ('▖'..='▟').contains(&c)),
+            "{out}"
+        );
         let out = render(
             r#"{"type":"view","children":[{"type":"shape","style":{"render":{"__unsupported_fn":"f"}}}]}"#,
             20,

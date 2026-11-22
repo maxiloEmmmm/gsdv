@@ -9,7 +9,9 @@
 //! - liquid 展开成两部分：半块分辨率的水波填充（前后两层正弦波），盲文分辨率的外框 + 百分比文字。
 //!   形状支持 circle / rect / pin / triangle / diamond（G2 的 SVG 路径原样解析）；自定义函数退回圆形。
 
-use super::special::{color_or_gradient, inside, part, ratio, style_rgb, sub_object, unescape_unicode};
+use super::special::{
+    color_or_gradient, inside, part, ratio, style_rgb, sub_object, unescape_unicode,
+};
 use super::svgpath;
 use super::*;
 use crate::canvas::Resolution;
@@ -73,7 +75,12 @@ impl GaugeData {
             target,
             total,
             name: d.get("name").to_value_or("score"),
-            thresholds: d.get("thresholds").arr().iter().filter_map(Opt::num).collect(),
+            thresholds: d
+                .get("thresholds")
+                .arr()
+                .iter()
+                .filter_map(Opt::num)
+                .collect(),
         }
     }
 }
@@ -136,7 +143,11 @@ fn gauge_text(text_style: &Opt, g: &GaugeData) -> String {
         total: g.total,
     };
     let src = match text_style.get("content") {
-        Opt::Obj(_) => text_style.get("content").get("expr").str().map(unescape_unicode),
+        Opt::Obj(_) => text_style
+            .get("content")
+            .get("expr")
+            .str()
+            .map(unescape_unicode),
         Opt::Str(s) => return unescape_unicode(s),
         _ => None,
     };
@@ -173,7 +184,11 @@ impl Mark for Gauge {
         let arc_style = sub_object(style, "arc");
         let text_style = sub_object(style, "text");
         let mut indicator_style = sub_object(style, "pointer").with("_pointer", true);
-        for (k, v) in sub_object(style, "pin").as_obj().into_iter().flat_map(|o| o.iter()) {
+        for (k, v) in sub_object(style, "pin")
+            .as_obj()
+            .into_iter()
+            .flat_map(|o| o.iter())
+        {
             indicator_style
                 .obj_mut()
                 .set(&format!("pin{}", capitalize(k)), v.clone());
@@ -201,7 +216,10 @@ impl Mark for Gauge {
             "startAngle" => -1.1 * PI,
             "endAngle" => 0.1 * PI,
         };
-        for (from, to) in [("innerRadius", "innerRadius"), ("outerRadius", "outerRadius")] {
+        for (from, to) in [
+            ("innerRadius", "innerRadius"),
+            ("outerRadius", "outerRadius"),
+        ] {
             if let Some(v) = arc_style.get(from).num() {
                 coordinate.obj_mut().set(to, Opt::Num(v));
             }
@@ -353,7 +371,9 @@ impl Mark for Gauge {
         let color = style_rgb(&ts, "fill").unwrap_or(Rgb(0x88, 0x88, 0x88));
         let weight = ts.get("fontWeight");
         let bold = weight.num().is_none_or(|w| w >= 600.0)
-            && weight.str().is_none_or(|w| w == "bold" || w.parse::<f64>().is_ok_and(|n| n >= 600.0));
+            && weight
+                .str()
+                .is_none_or(|w| w == "bold" || w.parse::<f64>().is_ok_and(|n| n >= 600.0));
         let st = Style {
             fg: Some(color),
             bg: None,
@@ -374,8 +394,9 @@ impl Mark for Gauge {
 
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
-    c.next()
-        .map_or_else(String::new, |f| f.to_ascii_uppercase().to_string() + c.as_str())
+    c.next().map_or_else(String::new, |f| {
+        f.to_ascii_uppercase().to_string() + c.as_str()
+    })
 }
 
 /// G2 `prettyNumber`：保留 10 位小数后去掉多余的 0。
@@ -483,7 +504,12 @@ impl LiquidLayout {
             center: (c.x + c.width / 2.0, c.y + c.height / 2.0),
             radius,
             inner: (radius - gap).max(1.0),
-            percent: ctx.opts.get("_percent").num().unwrap_or(0.0).clamp(0.0, 1.0),
+            percent: ctx
+                .opts
+                .get("_percent")
+                .num()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
             wave_length: style.get("waveLength").num().unwrap_or(192.0).max(8.0) / 8.0,
         }
     }
@@ -512,7 +538,14 @@ impl LiquidLayout {
     }
 
     /// 某格（中心点）的水色：前层、后层、背景或空。
-    fn color_at(&self, x: f64, y: f64, poly: &[(f64, f64)], aspect: f64, colors: &LiquidColors) -> Option<Rgb> {
+    fn color_at(
+        &self,
+        x: f64,
+        y: f64,
+        poly: &[(f64, f64)],
+        aspect: f64,
+        colors: &LiquidColors,
+    ) -> Option<Rgb> {
         if !inside(poly, x, y) {
             return None;
         }
@@ -564,7 +597,11 @@ impl Mark for Liquid {
             return Vec::new();
         }
         let d = inline_value(mark.get("data"));
-        let percent = d.num().or_else(|| d.get("percent").num()).unwrap_or(0.0).max(0.0);
+        let percent = d
+            .num()
+            .or_else(|| d.get("percent").num())
+            .unwrap_or(0.0)
+            .max(0.0);
         let style = mark.get("style");
         let mut content = sub_object(style, "text");
         content.merge(&sub_object(style, "content"));
@@ -621,7 +658,12 @@ impl Mark for Liquid {
                 let (sx, sy) = ctx.canvas.sub();
                 let (sxf, syf) = (f64::from(sx), f64::from(sy));
                 let (x0, y0, x1, y1) = poly.iter().fold(
-                    (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+                    (
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ),
                     |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
                 );
                 if !x0.is_finite() {
@@ -747,7 +789,10 @@ mod tests {
         assert!(out.contains("120"), "{out}");
         assert!(out.contains('◉'), "{out}");
         // 弧形轨道用子像素绘制：至少有若干非空白的图形字符。
-        let marks = out.chars().filter(|c| ('\u{2800}'..='\u{28ff}').contains(c) || "▀▄█".contains(*c)).count();
+        let marks = out
+            .chars()
+            .filter(|c| ('\u{2800}'..='\u{28ff}').contains(c) || "▀▄█".contains(*c))
+            .count();
         assert!(marks > 20, "{out}");
     }
 
@@ -768,7 +813,10 @@ mod tests {
             let poly = liquid_shape(name, (20.0, 10.0), 8.0, 0.5);
             assert!(poly.len() >= 3, "{name}");
             for &(x, y) in &poly {
-                assert!((11.0..=29.0).contains(&x) && (5.0..=15.0).contains(&y), "{name}: {x},{y}");
+                assert!(
+                    (11.0..=29.0).contains(&x) && (5.0..=15.0).contains(&y),
+                    "{name}: {x},{y}"
+                );
             }
         }
         assert_eq!(pretty_number(58.099999999999994), "58.1");

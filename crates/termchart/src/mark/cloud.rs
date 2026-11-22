@@ -26,20 +26,21 @@ struct Word {
     size: f64,
 }
 
-/// 螺旋上第 `t` 步的偏移（视觉单位：横向一格）。
-fn spiral(kind: &str, t: usize) -> (f64, f64) {
+/// 螺旋路径（视觉单位：横向一格），从中心向外直到半径超过 `max_r`。
+fn spiral_path(kind: &str, max_r: f64) -> Vec<(f64, f64)> {
+    let mut out = vec![(0.0, 0.0)];
     if kind == "rectangular" {
-        // d3-cloud rectangularSpiral：方形螺旋，边长逐圈加 1。
-        let mut x = 0i64;
-        let mut y = 0i64;
+        // d3-cloud rectangularSpiral：方形螺旋，每两条边边长加 1。
+        let (mut x, mut y) = (0i64, 0i64);
         let (mut leg, mut dir, mut walked, mut legs_done) = (1i64, 0usize, 0i64, 0usize);
-        for _ in 0..t {
+        while ((x * x + y * y) as f64).sqrt() <= max_r + 1.0 {
             match dir {
                 0 => x += 1,
                 1 => y += 1,
                 2 => x -= 1,
                 _ => y -= 1,
             }
+            out.push((x as f64, y as f64));
             walked += 1;
             if walked == leg {
                 walked = 0;
@@ -50,12 +51,18 @@ fn spiral(kind: &str, t: usize) -> (f64, f64) {
                 }
             }
         }
-        return (x as f64, y as f64);
+        return out;
     }
     // archimedean：r = a·θ，步长让相邻点间距约半格。
-    let theta = (t as f64).sqrt() * 1.6;
-    let r = 0.55 * theta;
-    (r * theta.cos(), r * theta.sin())
+    for t in 1.. {
+        let theta = f64::from(t).sqrt() * 1.6;
+        let r = 0.55 * theta;
+        if r > max_r + 1.0 {
+            break;
+        }
+        out.push((r * theta.cos(), r * theta.sin()));
+    }
+    out
 }
 
 impl Mark for WordCloud {
@@ -137,10 +144,16 @@ impl Mark for WordCloud {
             .iter()
             .map(|w| w.size)
             .filter(|v| v.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            });
         let font = layout.get("fontSize");
         for word in &mut words {
-            let v = if word.size.is_finite() { word.size } else { vmin };
+            let v = if word.size.is_finite() {
+                word.size
+            } else {
+                vmin
+            };
             word.size = match (font.num(), font.arr()) {
                 (Some(n), _) => n,
                 (None, [lo, hi]) => {
@@ -172,7 +185,9 @@ impl Mark for WordCloud {
             (a..b).all(|x| !occ[(row * w + x) as usize])
         };
         let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
-        let max_r = f64::from(w.max(h)) * 1.2;
+        // 螺旋半径（视觉单位）超过绘图区对角线的一半就停止。
+        let max_r = f64::from(w).hypot(f64::from(h) / c.aspect) / 2.0 + 2.0;
+        let path = spiral_path(spiral_kind, max_r);
         for word in &words {
             let tier = if fmax - fmin < 1e-9 {
                 2
@@ -187,11 +202,7 @@ impl Mark for WordCloud {
                 }
             };
             let mut placed = None;
-            for step in 0..20_000 {
-                let (dx, dy) = spiral(spiral_kind, step);
-                if dx.abs() > max_r && (dy * c.aspect).abs() > max_r {
-                    break;
-                }
+            for &(dx, dy) in &path {
                 let left = (cx + dx - f64::from(word.width) / 2.0).round() as i32;
                 let row = (cy + dy * c.aspect - 0.5).round() as i32;
                 if free(&occupied, left, row, word.width) {
@@ -337,15 +348,14 @@ impl Mark for Beeswarm {
                 .iter()
                 .map(|&i| (i, value_of(c.map((*center, ys[i as usize])))))
                 .collect();
-            // 先试整格（一格一点），再试盲文点（横 2、纵 4），都放不下就允许贴边重叠。
+            // 槽从粗到细依次尝试（单位：盲文点，横 0.5 格、纵 0.25 行）：先整格一个字形，
+            // 再逐步加密的盲文点；取第一个放得下的，蜂群尽量舒展。都放不下就允许贴边重叠。
             let mut done = false;
-            for (fine, (slot_band, slot_value)) in [(false, (1.0, 1.0)), (true, (0.5, 0.25))] {
-                let (slot_band, slot_value) = if transposed {
-                    // 转置后带的轴是纵向（行），数值轴是横向（列）。
-                    (slot_value, slot_band)
-                } else {
-                    (slot_band, slot_value)
-                };
+            for (h_dots, v_dots) in [(2.0, 4.0), (2.0, 2.0), (1.0, 2.0), (2.0, 1.0), (1.0, 1.0)] {
+                let fine = v_dots < 4.0;
+                let (h, v) = (h_dots * 0.5, v_dots * 0.25);
+                // 转置后带的轴是纵向（行），数值轴是横向（列）。
+                let (slot_band, slot_value) = if transposed { (v, h) } else { (h, v) };
                 let half = ((half_cells / slot_band).floor() as i64 - 1).max(0);
                 let vals: Vec<(usize, f64)> = screen
                     .iter()
@@ -404,7 +414,12 @@ impl Mark for Beeswarm {
                 (y * f64::from(sy)).floor() as i64,
             );
         } else {
-            ctx.glyph(x.floor() as i32, y.floor() as i32, point_glyph(&el.shape), el);
+            ctx.glyph(
+                x.floor() as i32,
+                y.floor() as i32,
+                point_glyph(&el.shape),
+                el,
+            );
         }
     }
 }
@@ -431,9 +446,11 @@ mod tests {
     #[test]
     fn spirals_start_at_center_and_grow() {
         for kind in ["archimedean", "rectangular"] {
-            assert_eq!(spiral(kind, 0), (0.0, 0.0));
-            let far = spiral(kind, 400);
-            assert!(far.0.hypot(far.1) > 5.0, "{kind}");
+            let path = spiral_path(kind, 10.0);
+            assert_eq!(path[0], (0.0, 0.0));
+            let far = path[path.len() - 1];
+            assert!(far.0.hypot(far.1) > 9.0, "{kind}");
+            assert!(path.iter().all(|p| p.0.hypot(p.1) <= 12.5), "{kind}");
         }
     }
 
@@ -465,7 +482,13 @@ mod tests {
     #[test]
     fn beeswarm_points_do_not_overlap() {
         let rows: Vec<String> = (0..60)
-            .map(|i| format!(r#"{{"x":"{}","y":{}}}"#, ["A", "B"][i % 2], 10.0 + (i % 5) as f64 * 0.1))
+            .map(|i| {
+                format!(
+                    r#"{{"x":"{}","y":{}}}"#,
+                    ["A", "B"][i % 2],
+                    10.0 + (i % 5) as f64 * 0.1
+                )
+            })
             .collect();
         let spec = format!(
             r#"{{"type":"beeswarm","data":[{}],"encode":{{"x":"x","y":"y","color":"x"}}}}"#,

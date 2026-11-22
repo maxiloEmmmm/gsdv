@@ -146,7 +146,8 @@ mod tests {
 
     #[test]
     fn sub_object_strips_prefix_and_lowercases() {
-        let style = opt! {"arcShape" => "round", "arcLineWidth" => 2.0, "archive" => 1.0, "pin" => 1.0};
+        let style =
+            opt! {"arcShape" => "round", "arcLineWidth" => 2.0, "archive" => 1.0, "pin" => 1.0};
         let arc = sub_object(&style, "arc");
         assert_eq!(arc.get("shape").str(), Some("round"));
         assert_eq!(arc.get("lineWidth").num(), Some(2.0));
