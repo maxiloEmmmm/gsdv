@@ -175,6 +175,17 @@ fn symmetry_y_centers_each_group_on_the_widest() {
 }
 
 #[test]
+fn bin_default_count_follows_g2_scott_rule_capped_at_200() {
+    let uniform: Vec<f64> = (0..200).map(f64::from).collect();
+    // Sturges 会给 9 箱；G2 的 thresholdScott 给 6。
+    assert_eq!(threshold_auto(&uniform, 0.0, 199.0), 6);
+    let mut spiky = vec![0.0; 9999];
+    spiky.push(1e6);
+    assert_eq!(threshold_auto(&spiky, 0.0, 1e6), 200);
+    assert_eq!(threshold_auto(&[3.0, 3.0], 3.0, 3.0), 1);
+}
+
+#[test]
 fn bin_x_outputs_bins_in_ascending_order_for_unsorted_input() {
     let rows = [7, 1, 9, 3, 5]
         .iter()

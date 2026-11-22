@@ -527,15 +527,31 @@ fn group(spec: &Opt, state: &mut MarkState, by: &[&str], with_series: bool) {
     state.index = groups.iter().map(|g| g[0]).collect();
 }
 
-fn thresholds(spec: &Opt, key: &str, min: f64, max: f64, n_values: usize) -> Vec<f64> {
+/// G2 默认的分箱数（`bin.ts` 的 `thresholdAuto`）：`min(200, d3.thresholdScott)`，
+/// 即 `ceil((max - min) · ∛n / (3.49 · σ))`；没有离散度时 1 箱。
+fn threshold_auto(values: &[f64], min: f64, max: f64) -> usize {
+    let v: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let n = v.len() as f64;
+    if v.len() < 2 {
+        return 1;
+    }
+    let mean = v.iter().sum::<f64>() / n;
+    // d3.deviation 是样本标准差（n - 1）。
+    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    if sd <= 0.0 || !sd.is_finite() {
+        return 1;
+    }
+    (((max - min) * n.cbrt() / (3.49 * sd)).ceil() as usize).clamp(1, 200)
+}
+
+fn thresholds(spec: &Opt, key: &str, min: f64, max: f64, values: &[f64]) -> Vec<f64> {
     match spec.get(key) {
         Opt::Arr(a) => a.iter().filter_map(Opt::num).collect(),
         other => {
-            // Sturges 公式（d3.thresholdSturges），再取整齐步长。
-            let count = other.num().map_or_else(
-                || ((n_values.max(1) as f64).log2().ceil() + 1.0) as usize,
-                |n| n as usize,
-            );
+            // G2 默认 min(200, Scott)，再按 d3.bin 取整齐步长。
+            let count = other
+                .num()
+                .map_or_else(|| threshold_auto(values, min, max), |n| n as usize);
             let t = crate::ticks::linear(min, max, count.max(1), true);
             let step = t.step;
             let mut edges = Vec::new();
@@ -569,7 +585,7 @@ fn bin_x(spec: &Opt, state: &mut MarkState) {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
             (a.min(v), b.max(v))
         });
-    let edges = thresholds(spec, "thresholds", min, max, values.len());
+    let edges = thresholds(spec, "thresholds", min, max, &values);
     let bin_of = |v: f64| -> Option<usize> {
         if v.is_nan() || edges.len() < 2 {
             return None;
@@ -678,8 +694,8 @@ fn bin_xy(spec: &Opt, state: &mut MarkState) {
     };
     let (ax, bx) = range(&xs);
     let (ay, by) = range(&ys);
-    let ex = thresholds(spec, "thresholdsX", ax, bx, xs.len());
-    let ey = thresholds(spec, "thresholdsY", ay, by, ys.len());
+    let ex = thresholds(spec, "thresholdsX", ax, bx, &xs);
+    let ey = thresholds(spec, "thresholdsY", ay, by, &ys);
     let find = |edges: &[f64], v: f64| -> Option<usize> {
         (!v.is_nan() && edges.len() >= 2).then(|| {
             edges
