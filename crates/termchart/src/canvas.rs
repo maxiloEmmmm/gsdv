@@ -611,7 +611,14 @@ impl Canvas {
                 let Some(below) = raster.cell_mut(cx, cy).map(|c| *c) else {
                     continue;
                 };
-                let under = backdrop(&below);
+                // 下层是盲文（线、大散点）时只取它的背景：新画的子像素图形与盲文点各占一格的一部分，
+                // 把密集的盲文当成整块前景色作底，会在新图形的点缝里露出一块下层颜色（K 线的影线在
+                // 实体后面变成灰色方块）。字形、文字压上去时才按整块算（`Raster::put`）。
+                let under = if is_line_glyph(below.ch) {
+                    below.bg
+                } else {
+                    backdrop(&below)
+                };
                 let out = if self.translucent
                     && slots
                         .iter()
@@ -653,6 +660,11 @@ impl Canvas {
                 };
                 let Some(out) = out else { continue };
                 raster.put(cx, cy, out.ch, out.style);
+                // 合成结果的背景已经按下层算过（`under`）；不要让 `put` 再按下层"看起来的颜色"补背景
+                // （密集的盲文线在新画的盲文点缝里露成一块）。
+                if let Some(cell) = raster.cell_mut(cx, cy) {
+                    cell.bg = out.style.bg;
+                }
                 if out.element != NO_ELEMENT {
                     raster.set_hit(cx, cy, out.element);
                 }

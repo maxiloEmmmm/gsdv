@@ -339,3 +339,15 @@ fn two_translucent_colours_in_one_cell_avoid_dark_background_without_backdrop() 
     assert_eq!((cell.ch, cell.bg), ('▄', Some(BLUE)), "{cell:?}");
     assert_ne!(cell.attrs & attr::DIM, 0);
 }
+
+#[test]
+fn braille_over_dense_braille_does_not_show_the_lower_line_as_background() {
+    // K 线：实体（盲文）画在密集的影线盲文上，点缝里不该露出一块影线颜色。
+    let mut raster = Raster::new(1, 1);
+    raster.put(0, 0, '⣿', crate::raster::Style::fg(RED));
+    let mut c = Canvas::new(Resolution::Braille, 1, 1);
+    c.set_paint(paint(BLUE, 0, 1));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    assert_eq!(raster.cell(0, 0).bg, None);
+}
