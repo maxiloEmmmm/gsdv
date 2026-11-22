@@ -1492,12 +1492,17 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
     }
     let (vx, vy, vw, vh) = view.rect;
     let (px, py, pw, ph) = view.plot;
-    let plot = (
-        px.floor() as i32 - 1,
-        py.floor() as i32 - 1,
-        (px + pw).ceil() as i32 - px.floor() as i32 + 2,
-        (py + ph).ceil() as i32 - py.floor() as i32 + 2,
+    // 主区域的框在绘图区外一圈；绘图区贴着视图边（`axis: false`、padding 0）时收回视图里，
+    // 否则整个框都在画布外。
+    let (x0, y0) = (
+        (px.floor() as i32 - 1).max(vx),
+        (py.floor() as i32 - 1).max(vy),
     );
+    let (x1, y1) = (
+        ((px + pw).ceil() as i32 + 1).min(vx + vw),
+        ((py + ph).ceil() as i32 + 1).min(vy + vh),
+    );
+    let plot = (x0, y0, x1 - x0, y1 - y0);
     for (name, (x, y, w, h)) in [
         ("view", (vx, vy, vw, vh)),
         ("plot", (vx, vy, vw, vh)),

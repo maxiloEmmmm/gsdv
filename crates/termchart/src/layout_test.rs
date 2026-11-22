@@ -901,3 +901,12 @@ fn legend_position_center_lists_items_in_the_middle() {
     let col = lines[row_a].split("■ Aa").next().unwrap().chars().count();
     assert!((20..=36).contains(&col), "{text}");
 }
+
+#[test]
+fn view_style_of_a_composite_view_is_its_area_style() {
+    let spec = r##"{"type": "view", "style": {"mainStroke": "#5B8FF9"}, "axis": false,
+      "children": [{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+                    "encode": {"x": "x", "y": "y"}}]}"##;
+    let (_, text) = render(spec, 40, 12);
+    assert!(text.contains('┌') && text.contains('┘'), "{text}");
+}

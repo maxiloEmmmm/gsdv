@@ -320,6 +320,16 @@ fn expand(
             }
             let mut opts = view;
             opts.obj_mut().remove("children");
+            // 视图（复合节点）的 `style` 就是视图区域样式（G2 plot.ts `bubbleOptions`：
+            // `style: viewStyle`，优先于子 mark 的 `viewStyle`）：`plotFill`、`mainStroke` 等。
+            if let Some(style) = node.get("style").as_obj().filter(|o| !o.0.is_empty()) {
+                let mut vs = opts.get("viewStyle").clone();
+                if !matches!(vs, Opt::Obj(_)) {
+                    vs = Opt::obj();
+                }
+                vs.merge(&Opt::Obj(style.clone()));
+                opts.obj_mut().set("viewStyle", vs);
+            }
             out.push(StdView { opts, marks, area });
         }
         "spaceLayer" => {
