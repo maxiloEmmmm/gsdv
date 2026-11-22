@@ -1992,10 +1992,16 @@ fn axis_ticks(
     }
     // 横轴避让：相邻标签至少间隔 1 格；放不下时按步长隐藏。
     if horizontal && ticks.len() > 1 {
+        // 竖排的标签（`labelTransform: rotate(±90)`）每个只占一列。
+        let vertical = crate::model::rotate_dir(o.get("labelTransform").str()) != 0;
         let fits = |stride: usize, ticks: &[Tick]| -> bool {
             let mut last_end = f64::NEG_INFINITY;
             for t in ticks.iter().step_by(stride) {
-                let w = f64::from(width(&t.label));
+                let w = if vertical {
+                    1.0
+                } else {
+                    f64::from(width(&t.label))
+                };
                 let start = t.pos - w / 2.0;
                 if start < last_end + 1.0 {
                     return false;

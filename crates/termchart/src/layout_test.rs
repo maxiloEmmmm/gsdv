@@ -924,3 +924,20 @@ fn axis_arrays_honour_tick_method_and_label_formatter() {
     assert!(text.contains("seven") && text.contains("start"), "{text}");
     assert!(!text.contains("10"), "{text}");
 }
+
+#[test]
+fn vertical_x_labels_are_thinned_by_one_column_each() {
+    let spec = r#"{"type": "interval",
+      "data": [{"k": "Alpha", "v": 1}, {"k": "Bravo", "v": 2}, {"k": "Charlie", "v": 3},
+               {"k": "Delta", "v": 4}, {"k": "Echo", "v": 5}, {"k": "Foxtrot", "v": 6}],
+      "encode": {"x": "k", "y": "v"},
+      "axis": {"x": {"labelTransform": "rotate(90)", "title": false}}}"#;
+    let (_, text) = render(spec, 30, 24);
+    let row = text
+        .lines()
+        .find(|l| l.contains('A') && l.contains('B'))
+        .unwrap_or_else(|| panic!("{text}"));
+    for c in ['A', 'B', 'C', 'D', 'E', 'F'] {
+        assert!(row.contains(c), "{text}");
+    }
+}
