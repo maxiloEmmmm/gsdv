@@ -1055,6 +1055,13 @@ fn build_elements(
                     })
                     .num()
                     .or_else(|| style.get("opacity").num())
+                    // `rgba(…, a)` 颜色里的透明度。
+                    .or_else(|| {
+                        style
+                            .get(if stroke_only { "stroke" } else { "fill" })
+                            .str()
+                            .and_then(Rgb::parse_alpha)
+                    })
             })
             .unwrap_or(1.0);
         let shape: Arc<str> = shape_scale
@@ -1161,6 +1168,11 @@ fn build_elements(
 fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
     for key in ["fill", "stroke", "color"] {
         let value = style.get(key);
+        // 显式给了填充但解析不出颜色：不要退到描边色（否则描边色被当成整块填充）。
+        // `none` / `transparent` 的填充则由描边色代表图元。
+        let explicit_fill = key == "fill"
+            && !value.is_null()
+            && !matches!(value.str(), Some("none" | "transparent"));
         let value = match value {
             Opt::Obj(_) => match value.expr_src() {
                 Some(src) => &Opt::from(src),
@@ -1170,24 +1182,27 @@ fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
         };
         match value {
             Opt::Str(s) => {
-                if let Some(c) = Rgb::parse(s) {
+                if let Some(c) = Rgb::parse_paint(s) {
                     return Some(c);
                 }
                 if let Ok(e) = Expr::parse(s)
                     && let Value::Str(v) = e.eval(&RowScope { row, value: None })
-                    && let Some(c) = Rgb::parse(&v)
+                    && let Some(c) = Rgb::parse_paint(&v)
                 {
                     return Some(c);
                 }
             }
             Opt::Func(f) => {
                 if let Value::Str(v) = f(row, None)
-                    && let Some(c) = Rgb::parse(&v)
+                    && let Some(c) = Rgb::parse_paint(&v)
                 {
                     return Some(c);
                 }
             }
             _ => {}
+        }
+        if explicit_fill {
+            return None;
         }
     }
     None

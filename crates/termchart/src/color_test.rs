@@ -46,3 +46,31 @@ fn ramp_interpolates_between_stops() {
         vec![Rgb(0, 0, 0), Rgb(100, 50, 0), Rgb(200, 100, 0)]
     );
 }
+
+#[test]
+fn parses_every_css_named_color() {
+    assert_eq!(Rgb::parse("skyblue"), Some(Rgb(135, 206, 235)));
+    assert_eq!(Rgb::parse("DeepSkyBlue"), Some(Rgb(0, 191, 255)));
+    assert_eq!(Rgb::parse("lightsteelblue"), Some(Rgb(176, 196, 222)));
+    assert_eq!(Rgb::parse("darkgreen"), Some(Rgb(0, 100, 0)));
+    assert_eq!(Rgb::parse("rebeccapurple"), Some(Rgb(102, 51, 153)));
+    assert_eq!(Rgb::parse("yellowgreen"), Some(Rgb(154, 205, 50)));
+    assert_eq!(Rgb::parse("aliceblue"), Some(Rgb(240, 248, 255)));
+    assert_eq!(Rgb::parse("notacolor"), None);
+}
+
+#[test]
+fn paint_strings_resolve_gradients_and_alpha() {
+    assert_eq!(
+        Rgb::parse_paint("l(270) 0:#ffffff 0.5:#7ec2f3 1:#1890ff"),
+        Some(Rgb(0x18, 0x90, 0xff))
+    );
+    assert_eq!(
+        Rgb::parse_paint("linear-gradient(-90deg, white 0%, darkgreen 100%)"),
+        Some(Rgb(0, 100, 0))
+    );
+    assert_eq!(Rgb::parse_paint("not a colour"), None);
+    assert_eq!(Rgb::parse_alpha("rgba(0, 0, 0, 0.25)"), Some(0.25));
+    assert_eq!(Rgb::parse_alpha("#ff000080"), Some(128.0 / 255.0));
+    assert_eq!(Rgb::parse_alpha("#ff0000"), None);
+}
