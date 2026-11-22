@@ -13,7 +13,7 @@ const G2 = process.env.G2_REPO || '/tmp/g2';
 const WORK = process.env.WORK || '/tmp/g2-tests';
 const category = process.argv[2] || 'static';
 const esbuild = await import(pathToFileURL(`${HARNESS}/node_modules/esbuild/lib/main.js`).href);
-const { csvParse, autoType } = await import(pathToFileURL(`${HARNESS}/node_modules/d3-dsv/dist/d3-dsv.mjs`).href);
+const { csvParse, tsvParse, autoType } = await import(pathToFileURL(`${HARNESS}/node_modules/d3-dsv/dist/d3-dsv.mjs`).href);
 const TOOLS = path.dirname(new URL(import.meta.url).pathname);
 for (const d of ['build', 'specs', 'resolved']) fs.mkdirSync(`${WORK}/${d}`, { recursive: true });
 
@@ -44,12 +44,12 @@ export const register2 = noop;
 `);
 fs.writeFileSync(`${WORK}/stub-fetch.mjs`, `
 import fs from 'node:fs';
-import { csvParse, autoType } from ${JSON.stringify(`${HARNESS}/node_modules/d3-dsv/dist/d3-dsv.mjs`)};
+import { csvParse, tsvParse, autoType } from ${JSON.stringify(`${HARNESS}/node_modules/d3-dsv/dist/d3-dsv.mjs`)};
 const local = (u) => ${JSON.stringify(dataDir)} + '/' + String(u).replace(/^.*data\\//, '');
 export async function csv(u, row) { return csvParse(fs.readFileSync(local(u), 'utf8'), row); }
 export async function json(u) { return JSON.parse(fs.readFileSync(local(u), 'utf8')); }
 export async function text(u) { return fs.readFileSync(local(u), 'utf8'); }
-export async function tsv(u, row) { return csv(u, row); }
+export async function tsv(u, row) { return tsvParse(fs.readFileSync(local(u), 'utf8'), row); }
 `);
 fs.writeFileSync(`${WORK}/stub-fecha.mjs`, `export const format = (d, f) => String(d); export default { format };`);
 
@@ -103,8 +103,9 @@ function inlineData(spec) {
         const file = `${dataDir}/${out.value.replace(/^.*data\//, '')}`;
         if (fs.existsSync(file)) {
           const text = fs.readFileSync(file, 'utf8');
-          const fmt = out.format || (file.endsWith('.csv') ? 'csv' : 'json');
-          const value = fmt === 'csv' ? csvParse(text, autoType).map((r) => ({ ...r })) : JSON.parse(text);
+          const fmt = out.format || (file.endsWith('.csv') ? 'csv' : file.endsWith('.tsv') ? 'tsv' : 'json');
+          const parse = { csv: csvParse, tsv: tsvParse }[fmt];
+          const value = parse ? parse(text, autoType).map((r) => ({ ...r })) : JSON.parse(text);
           const { value: _, format: __, ...rest } = out;
           return { ...rest, type: 'inline', value: ser(value), source: out.value };
         }
