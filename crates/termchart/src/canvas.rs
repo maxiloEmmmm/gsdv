@@ -989,7 +989,8 @@ fn two_colors(ranks: &[(u32, u32)], slots: &[u32], paints: &[Paint]) -> (Rgb, Op
 fn unknown_translucent(c: &mut Composed, dim: &[Rgb]) {
     let fg_dim = c.style.fg.is_some_and(|f| dim.contains(&f));
     let bg_dim = c.style.bg.is_some_and(|b| dim.contains(&b));
-    let coverage = crate::raster::block_coverage(c.ch);
+    // 盲文点留着（点太少，画成整格会把点吞掉）。
+    let coverage = crate::raster::block_coverage(c.ch).filter(|_| !is_line_glyph(c.ch));
     match (fg_dim, bg_dim, coverage) {
         (false, false, _) => {}
         (true, true, Some(cov)) => {

@@ -103,7 +103,7 @@ impl Cell {
     }
 }
 
-/// 块字形盖住格子的比例（不是块字形为 `None`）。
+/// 块字形盖住格子的比例（不是块字形为 `None`）。盲文点少于 6 个算 0（线、稀疏的点）。
 pub fn block_coverage(ch: char) -> Option<f64> {
     Some(match ch {
         '█' => 1.0,
@@ -116,6 +116,15 @@ pub fn block_coverage(ch: char) -> Option<f64> {
         '\u{2596}'..='\u{259f}' => {
             const QUAD: [u32; 10] = [1, 1, 1, 3, 2, 3, 3, 1, 2, 3];
             f64::from(QUAD[(ch as u32 - 0x2596) as usize]) / 4.0
+        }
+        // 盲文：点比格子小，但 6 个点以上（大散点、实心的盲文区域）看起来就是一块前景色。
+        '\u{2800}'..='\u{28ff}' => {
+            let dots = (ch as u32 - 0x2800).count_ones();
+            if dots >= 6 {
+                f64::from(dots) / 8.0
+            } else {
+                0.0
+            }
         }
         '\u{1fb00}'..='\u{1fb3b}' => {
             // 六分块：Unicode 跳过了等于半格（左、右列）的两个组合，按 bit 掩码数点。

@@ -76,5 +76,17 @@ fn block_coverage_counts_quadrant_and_sextant_cells() {
         block_coverage(crate::canvas::sextant_char(0b100_000)),
         Some(1.0 / 6.0)
     );
-    assert_eq!(block_coverage('⣿'), None);
+    assert_eq!(block_coverage('⣿'), Some(1.0));
+    assert_eq!(block_coverage('⠉'), Some(0.0));
+    assert_eq!(block_coverage('a'), None);
+}
+
+#[test]
+fn small_dot_on_dense_braille_point_keeps_the_point_colour_around_it() {
+    // 小点（`·`）画在大散点（满格盲文）上：底色是大点的颜色，不是在大点上挖个洞。
+    let mut r = Raster::new(1, 1);
+    let big = Rgb(255, 160, 0);
+    r.put(0, 0, '⣿', Style::fg(big));
+    r.put(0, 0, '·', Style::fg(Rgb(255, 255, 255)));
+    assert_eq!(r.cell(0, 0).bg, Some(big));
 }
