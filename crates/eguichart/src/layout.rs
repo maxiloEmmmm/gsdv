@@ -400,16 +400,19 @@ fn layout_view(
             .get(k)
             .str()
             .or_else(|| view.opts.get(k).str())
+            .or_else(|| view.opts.at("style").get(k).str())
             .or_else(|| {
                 (k == "viewFill")
                     .then(|| theme.get("viewFill").str())
                     .flatten()
             })?;
+        let ok = format!("{k}Opacity");
         let op = view
             .opts
             .at("viewStyle")
-            .get(&format!("{k}Opacity"))
+            .get(&ok)
             .num()
+            .or_else(|| view.opts.at("style").get(&ok).num())
             .unwrap_or(1.0);
         termchart::color::Rgb::parse(s).map(|c| theme::color(Some(s), op, c))
     };
