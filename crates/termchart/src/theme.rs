@@ -235,7 +235,7 @@ impl Theme {
     }
 
     /// 把颜色按透明度混合到背景上（终端没有 alpha）。背景未知时与子像素画布一样：低于
-    /// [`crate::color::DIM_BELOW`] 用弱化属性，并按透明度褪色（[`Rgb::unknown_backdrop`]）。
+    /// [`crate::color::DIM_BELOW`] 用弱化属性，并按透明度压暗（保持色相，[`Rgb::unknown_backdrop`]）。
     pub fn apply_opacity(&self, color: Rgb, opacity: f64) -> (Rgb, u8) {
         if opacity >= 0.999 {
             return (color, 0);
@@ -255,7 +255,7 @@ impl Theme {
         color.legible_on(self.background.unwrap_or(crate::raster::ASSUMED_DARK), min)
     }
 
-    /// 同 [`Theme::legible`]，但按半透明之后看到的颜色（背景已知时与背景混合，未知时按弱化 / 褪色的
+    /// 同 [`Theme::legible`]，但按半透明之后看到的颜色（背景已知时与背景混合，未知时按弱化 / 压暗的
     /// 近似）算对比度：半透明的文字调得更亮（深色底上），弱化之后仍然可读。
     pub fn legible_translucent(&self, color: Rgb, opacity: f64, min: f64) -> Rgb {
         let page = self.background.unwrap_or(crate::raster::ASSUMED_DARK);
