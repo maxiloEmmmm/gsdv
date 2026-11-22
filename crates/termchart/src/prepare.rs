@@ -1068,6 +1068,11 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                             })
                         })
                         .collect();
+                    // 回调求值全部失败（未知变量、外部函数：转换工具没能还原的 JS）时保留原列，
+                    // 不要把已有数据整列清空。
+                    if values.iter().all(Value::is_null) && table.column(field).is_some() {
+                        continue;
+                    }
                     out.set_column(field, Column::from_values(values));
                 }
             }
