@@ -535,3 +535,28 @@ fn panel_scroll_events_accumulate_until_the_panel_draws() {
     view.apply(event(PanelScroll::Bottom));
     assert_eq!(view.take_scroll("p"), Some(PanelScroll::Bottom));
 }
+
+#[test]
+fn markdown_block_images_resolve_against_the_workspace_for_background_loading() {
+    // md 块里的 `![..](img/a.png)` 交给与文档预览相同的后台图片加载（相对 workspace 根目录）。
+    let text = "# Plan\n\n![diagram](img/a.png)\n";
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "plan", "type": "md", "text": text}]}),
+    );
+    let mut view = LivePanelView::default();
+    let mut requests = Vec::new();
+    view.sync(1, SCOPE, panels.visible(), &mut requests);
+    assert!(view.markdown_image_paths().is_empty(), "还没解析");
+    let [LivePanelRequest::ParseMarkdown { key, hash, .. }] = requests.as_slice() else {
+        panic!("expected one parse request: {requests:?}");
+    };
+    view.apply(LivePanelViewEvent::MarkdownParsed {
+        key: key.clone(),
+        hash: *hash,
+        blocks: markdown_preview::parse(text),
+    });
+    let paths: Vec<_> = view.markdown_image_paths().into_iter().collect();
+    assert_eq!(paths, [Path::new(SCOPE).join("img/a.png")]);
+}

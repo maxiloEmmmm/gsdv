@@ -399,6 +399,8 @@ struct PanelMarkdown {
     blocks: Option<Vec<MarkdownBlock>>,
     charts: MarkdownCharts,
     alive: bool,
+    /// 相对图片路径的基准文件（md 块的 `file`，内联文本按 workspace 根目录）。
+    base: Option<std::path::PathBuf>,
 }
 
 /// GUI 面板视图状态（绘制缓存，归 app 所有）。
@@ -506,6 +508,11 @@ impl LivePanelView {
                         let hash = hash_text(text);
                         let entry = self.markdown.entry(key.clone()).or_default();
                         entry.alive = true;
+                        entry.base = Some(match &md.file {
+                            Some(file) if file.is_absolute() => file.clone(),
+                            Some(file) => std::path::Path::new(scope).join(file),
+                            None => std::path::Path::new(scope).join("live-panel.md"),
+                        });
                         // 文本变了才解析；旧结果显示到新结果到达。
                         if !entry.requested || entry.hash != hash {
                             entry.requested = true;
@@ -687,6 +694,31 @@ impl LivePanelView {
                 };
                 self.scroll = Some((panel, merged));
                 true
+            }
+        }
+    }
+
+    /// md 块里引用的本地图片（按块的基准文件解析成绝对路径），交给后台图片加载。
+    pub(crate) fn markdown_image_paths(&self) -> std::collections::BTreeSet<std::path::PathBuf> {
+        let mut out = std::collections::BTreeSet::new();
+        for entry in self.markdown.values() {
+            let (Some(blocks), Some(base)) = (&entry.blocks, &entry.base) else {
+                continue;
+            };
+            for source in markdown_preview::image_sources(blocks) {
+                if let Some(path) = crate::gui::local_image::resolve_markdown_image(base, source) {
+                    out.insert(path);
+                }
+            }
+        }
+        out
+    }
+
+    /// 把已加载图片的纹理引用合并进 md 块（解析完成、图片加载完成时调用）。
+    pub(crate) fn decorate_markdown_images(&mut self, store: &LocalImageStore) {
+        for entry in self.markdown.values_mut() {
+            if let (Some(blocks), Some(base)) = (entry.blocks.as_mut(), entry.base.as_ref()) {
+                markdown_preview::decorate_images(blocks, base, store);
             }
         }
     }
