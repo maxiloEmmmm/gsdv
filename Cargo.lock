@@ -2909,6 +2909,7 @@ dependencies = [
  "gix",
  "glow",
  "image",
+ "libc",
  "log",
  "notify",
  "pprof",

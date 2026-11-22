@@ -86,6 +86,12 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if first_arg.as_deref() == Some("watch") {
+        std::process::exit(gui::panel::watch::run_watch(std::env::args_os().skip(2)));
+    }
+    if first_arg.as_deref() == Some("panel") {
+        std::process::exit(gui::panel::cli::run_panel(std::env::args().skip(2)));
+    }
     if first_arg.as_deref() == Some("chart-check") {
         std::process::exit(gui::chart_check::run(std::env::args().skip(2)));
     }
