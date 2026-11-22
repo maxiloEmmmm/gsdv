@@ -180,7 +180,7 @@ fn pack_modifier_places_one_unit_per_cell_from_the_bottom() {
             z: Vec::new(),
         })
         .collect();
-    apply_modifier(s.opts.get("_modifier"), &coord, &mut geoms);
+    apply_modifier(s.opts.get("_modifier"), &coord, &mut geoms, false);
     let cells: Vec<(i32, i32)> = geoms
         .iter()
         .map(|g| {

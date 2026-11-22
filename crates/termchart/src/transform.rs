@@ -1295,9 +1295,13 @@ pub fn apply_modifier(
     modifier: &Opt,
     coord: &crate::coord::Coordinate,
     geoms: &mut [crate::model::Geom],
-) {
+    pixel: bool,
+) -> Option<f64> {
     if modifier.get("type").str() != Some("pack") || geoms.is_empty() {
-        return;
+        return None;
+    }
+    if pixel {
+        return Some(pack_pixel(modifier, coord, geoms));
     }
     let n = geoms.len();
     let col_major = modifier.get("direction").str() == Some("row");
@@ -1350,6 +1354,7 @@ pub fn apply_modifier(
             })
             .collect();
     }
+    None
 }
 
 /// pack 的网格：返回（列数，行数，单位宽（格），单位高（行））。
@@ -1357,6 +1362,86 @@ pub fn apply_modifier(
 /// 终端里点是一格一个字形，所以单位优先取整数格（`a` 格 × `b` 行），网格整齐、点不会重叠：
 /// 在放得下的方案里取视觉上最小边最大的，再取最接近正方形的。格子不够时退回 G2 的算法
 /// （按视觉正方形排，单位会小于一格）。
+/// G2 `pack` 的像素版（移植 `transform/pack.ts`）：列数 ≈ √(n / 高宽比)，格子是正方形，放不下就加列；
+/// 行间把剩余高度均分（第一行贴底、最后一行贴顶）。每个图形的外框缩放到格子大小
+/// （`size - padding`），返回格子边长（单点图形的半径由调用方设成它的一半）。
+fn pack_pixel(
+    modifier: &Opt,
+    coord: &crate::coord::Coordinate,
+    geoms: &mut [crate::model::Geom],
+) -> f64 {
+    let n = geoms.len();
+    let (w, h) = (coord.width.max(1e-9), coord.height.max(1e-9));
+    let padding = modifier.get("padding").num().unwrap_or(0.0).max(0.0);
+    let by_row = modifier.get("direction").str() == Some("row");
+    let mut col = ((n as f64 / (h / w)).sqrt().ceil() as usize).max(1);
+    let mut size = w / col as f64;
+    let mut row = n.div_ceil(col);
+    while row as f64 * size > h && col < n.max(1) * 4 {
+        col += 1;
+        size = w / col as f64;
+        row = n.div_ceil(col);
+    }
+    let space = h - row as f64 * size;
+    let interval_y = if row <= 1 {
+        0.0
+    } else {
+        space / (row - 1) as f64
+    };
+    let (offset_x, offset_y) = if row <= 1 {
+        (
+            if n > 1 {
+                (w - n as f64 * size) / (n - 1) as f64
+            } else {
+                0.0
+            },
+            (h - size) / 2.0,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let cell = (size - padding).max(0.0);
+    for (m, g) in geoms.iter_mut().enumerate() {
+        let (i, j) = if by_row {
+            (m / row, m % row)
+        } else {
+            (m % col, m / col)
+        };
+        let x0 = coord.x + i as f64 * size + offset_x * i as f64 + padding / 2.0;
+        let y0 = coord.y + (row - j - 1) as f64 * size + space
+            - interval_y * j as f64
+            - offset_y
+            + padding / 2.0;
+        let mapped: Vec<(f64, f64)> = g.points.iter().map(|&p| coord.map(p)).collect();
+        let (bx0, by0, bx1, by1) = mapped.iter().fold(
+            (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+        );
+        g.points = mapped
+            .iter()
+            .map(|&(x, y)| {
+                let u = if bx1 - bx0 > 1e-9 {
+                    (x - bx0) / (bx1 - bx0)
+                } else {
+                    0.5
+                };
+                let v = if by1 - by0 > 1e-9 {
+                    (y - by0) / (by1 - by0)
+                } else {
+                    0.5
+                };
+                coord.invert((x0 + u * cell, y0 + v * cell))
+            })
+            .collect();
+    }
+    cell
+}
+
 fn pack_grid(n: usize, width: f64, height: f64, aspect: f64) -> (usize, usize, f64, f64) {
     let aspect = aspect.max(1e-9);
     // 右侧留一列空白，相邻分面的点阵不会连成一片。

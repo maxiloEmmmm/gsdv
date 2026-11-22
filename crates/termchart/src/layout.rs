@@ -2162,7 +2162,7 @@ pub fn build_elements(
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);
-    crate::transform::apply_modifier(st.opts.get("_modifier"), coord, &mut geoms);
+    let pack_cell = crate::transform::apply_modifier(st.opts.get("_modifier"), coord, &mut geoms, pixel);
     let props = m.mark.props();
     let style = st.opts.get("style");
     let color_scale = by_name.get("color").copied();
@@ -2331,6 +2331,11 @@ pub fn build_elements(
             .filter(|v| !v.is_nan())
             .or_else(|| style.get("r").num().or_else(|| style.get("size").num()))
             .unwrap_or(3.0);
+        // 像素后端的 pack：单点图形（point）缩放到格子大小，半径是格子边长的一半。
+        let size = match pack_cell {
+            Some(cell) if g.points.len() == 1 => cell / 2.0,
+            _ => size,
+        };
         let points: Vec<(f64, f64)> = g.points.iter().map(|&p| coord.map(p)).collect();
         let bbox = points
             .iter()
