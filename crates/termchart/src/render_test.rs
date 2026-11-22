@@ -1051,3 +1051,28 @@ fn polar_arc_axis_line_true_draws_the_outer_circle() {
     assert!(braille(&with) > 30, "{}", with.to_plain());
     assert_eq!(braille(&without), 0, "{}", without.to_plain());
 }
+
+#[test]
+fn image_pattern_fill_uses_the_provided_image() {
+    // G 的图片图案 `p(a)url`：图片由宿主提供（image_sources / provide_image），铺满图元。
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1}], "encode": {"x": "k", "y": "v"},
+        "axis": false, "style": {"fill": "p(a)tile.png"}}"#;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.render(20, 10, &ChartState::default(), Instant::now());
+    assert_eq!(c.image_sources(), ["tile.png"]);
+    let red = [200u8, 30, 30, 255];
+    c.provide_image_rgba("tile.png", 4, 4, red.repeat(16))
+        .unwrap();
+    let r = c.render(20, 10, &ChartState::default(), Instant::now());
+    let reddish = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let cell = r.cell(x, y);
+            [cell.fg, cell.bg]
+                .iter()
+                .flatten()
+                .any(|c| c.0 > 150 && c.1 < 80 && c.2 < 80)
+        })
+        .count();
+    assert!(reddish > 20, "{}", r.to_plain());
+}

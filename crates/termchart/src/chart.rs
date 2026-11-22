@@ -411,6 +411,17 @@ impl Chart {
                 out.push(src.to_string());
             }
         }
+        // 图片图案（`p(a)url`）。
+        for el in &plan.elements {
+            for src in el.texture.iter().flat_map(|t| t.image_sources()) {
+                if crate::image::needs_host(src)
+                    && !self.images.has(src)
+                    && !out.iter().any(|s| s == src)
+                {
+                    out.push(src.to_string());
+                }
+            }
+        }
         for el in &plan.elements {
             let image_mark = plan
                 .marks

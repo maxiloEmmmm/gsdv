@@ -128,3 +128,49 @@ fn thin_pattern_lines_cover_at_least_one_subpixel() {
     .unwrap();
     assert!(p.sample(3.0, 1.9, (4.0, 4.0)).is_some());
 }
+
+#[test]
+fn pattern_finer_than_two_subpixels_becomes_its_average_tone() {
+    // 4px 的交叉线（custom-pattern）在 4px 的子像素上只剩摩尔纹：整块按平均色画，
+    // 疏密不同的图案是深浅不同的颜色。
+    let tile = |size: f64| {
+        Pattern::from_opt(&opt! {"image" => opt!{
+            "type" => "rect",
+            "style" => opt!{"width" => size, "height" => size, "fill" => "#edaa53"},
+            "children" => vec![opt!{"type" => "path", "style" => opt!{
+                "d" => format!("M 0 0 L {size} {size} M 0 {size} L {size} 0"),
+                "stroke" => "#44120c", "lineWidth" => 1.0}}]
+        }})
+        .unwrap()
+    };
+    let dense = tile(4.24);
+    let samples: Vec<Sample> = (0..12)
+        .map(|i| {
+            dense
+                .sample(f64::from(i) * 1.7, f64::from(i) * 2.3, (4.0, 4.0))
+                .unwrap()
+        })
+        .collect();
+    assert!(samples.iter().all(|s| s == &samples[0] && !s.foreground));
+    let sparse = tile(7.07).sample(1.0, 1.0, (4.0, 4.0)).unwrap();
+    assert!(samples[0].color.luminance() < sparse.color.luminance());
+    // 子像素更细（1px）时照常画图案。
+    let on = dense.sample(2.12, 2.12, (1.0, 1.0)).unwrap();
+    assert!(on.foreground);
+}
+
+#[test]
+fn image_pattern_parses_legacy_p_syntax() {
+    let t = Texture::parse("p(a)https://example.com/tile.png").unwrap();
+    assert_eq!(t.image_sources(), ["https://example.com/tile.png"]);
+    let Texture::Pattern(p) = &t else {
+        panic!("pattern")
+    };
+    assert!(p.repeat_x && p.repeat_y);
+    let Texture::Pattern(p) = Texture::parse("p(n)tile.png").unwrap() else {
+        panic!("pattern")
+    };
+    assert!(!p.repeat_x && !p.repeat_y);
+    // 图片没提供时绘制按普通颜色。
+    assert!(Texture::with_images(&Arc::new(t), None).is_none());
+}
