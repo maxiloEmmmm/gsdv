@@ -710,12 +710,19 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 }
                 let _ = has_bottom_line;
             }
-            "arc" => {
+            "arc" | "arc-y" => {
                 let ((cx, cy), _) = view.coord.center();
+                let dist = |p: (f64, f64)| (p.0 - cx).hypot((p.1 - cy) / view.coord.aspect);
                 // 标签互相压住时跳过后来的（radial 的类别沿半径排在同一行，挨得很近）。
                 let mut taken: Vec<(i32, i32, i32)> = Vec::new();
                 for t in axis.ticks.iter().filter(|t| t.show) {
-                    let (x, y) = view.coord.map((t.pos, 0.0));
+                    // x 的圆弧轴：(pos, 0) 在外圈；radial 的 y（角度）：取该角度上离圆心更远的一端。
+                    let (x, y) = if axis.position == "arc" {
+                        view.coord.map((t.pos, 0.0))
+                    } else {
+                        let (a, b) = (view.coord.map((0.0, t.pos)), view.coord.map((1.0, t.pos)));
+                        if dist(a) >= dist(b) { a } else { b }
+                    };
                     let dx = x - cx;
                     let w = width(&t.label);
                     let lx = if dx.abs() < 1.0 {
@@ -732,7 +739,9 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     } else {
                         y - 0.5
                     };
-                    let (x0, row) = (lx.round() as i32, ly.round() as i32);
+                    // 圆弧最低处的标签落在视图外一行时收回最后一行（浮点误差决定 29.5 舍入到哪行）。
+                    let row = (ly.round() as i32).clamp(view.rect.1, view.rect.1 + view.rect.3 - 1);
+                    let x0 = lx.round() as i32;
                     let x1 = x0 + w;
                     if taken
                         .iter()
@@ -740,21 +749,56 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     {
                         continue;
                     }
+                    // radial 的角度刻度画在类别标签（x 的圆弧轴）之后：不压住已有的文字和图形。
+                    let blank = |xx: i32| {
+                        let c = raster.cell(xx.max(0) as u16, row.max(0) as u16);
+                        c.ch == ' ' || ('\u{2800}'..='\u{28ff}').contains(&c.ch)
+                    };
+                    if axis.position == "arc-y" && !(x0..x1).all(blank) {
+                        continue;
+                    }
                     taken.push((row, x0, x1));
                     raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
+                }
+                // 标题：圆（弧）下方一行居中；放不下时放在上方。
+                if let Some(title) = &axis.title {
+                    let bottom = (0..=48)
+                        .flat_map(|i| {
+                            let u = f64::from(i) / 48.0;
+                            [view.coord.map((u, 0.0)), view.coord.map((0.0, u))]
+                        })
+                        .map(|p| p.1)
+                        .fold(cy, f64::max);
+                    let w = width(title);
+                    let row = (bottom.floor() as i32 + 2).min(view.rect.1 + view.rect.3 - 1);
+                    let x0 = (cx.round() as i32 - w / 2).max(view.rect.0);
+                    if !taken
+                        .iter()
+                        .any(|&(r, a, b)| r == row && x0 <= b && x0 + w >= a)
+                    {
+                        raster.text(x0, row, title, theme.muted, view.rect.0 + view.rect.2);
+                    }
                 }
             }
             "radar" => draw_radar_axis(axis, view, theme, raster),
             "radius" | "radius-line" => {
-                for t in axis.ticks.iter().skip(1) {
+                let mut outer: Option<(i32, i32)> = None;
+                let ((cx, cy), _) = view.coord.center();
+                for t in axis.ticks.iter().filter(|t| t.show) {
                     let (x, y) = view.coord.map((0.0, t.pos));
-                    raster.text(
-                        x.round() as i32 + 1,
-                        y.floor() as i32,
-                        &t.label,
-                        theme.muted,
-                        view.rect.0 + view.rect.2,
-                    );
+                    // 内圈（定义域最小值）与圆心处的刻度不标。
+                    if t.pos >= 1.0 - 1e-9 || (x - cx).hypot((y - cy) / view.coord.aspect) < 1.0 {
+                        continue;
+                    }
+                    let (x0, row) = (x.round() as i32 + 1, y.floor() as i32);
+                    let w = raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
+                    if outer.is_none_or(|(_, r)| row < r) {
+                        outer = Some((x0 + w, row));
+                    }
+                }
+                // 标题跟在最外圈刻度标签后面（半径轴没有单独的标题位置）。
+                if let (Some(title), Some((end, row))) = (&axis.title, outer) {
+                    raster.text(end + 1, row, title, theme.muted, view.rect.0 + view.rect.2);
                 }
             }
             other => crate::guide::draw_axis(other, axis, view, theme, raster),

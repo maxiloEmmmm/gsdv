@@ -836,7 +836,9 @@ fn layout_view(
     let (plot_x, plot_y, plot_w, plot_h);
     if kind.polar {
         // 极坐标：给环绕标签留边。
-        let arc_labels = show_axes && (axis_x.is_some() || kind.radar) && !kind.theta;
+        let arc_labels = show_axes
+            && (axis_x.is_some() || kind.radar || (kind.radial && axis_y.is_some()))
+            && !kind.theta;
         // 外部标签（饼图 outside / spider）需要更宽的边：标签宽度 + 连接线。
         let outside = view
             .marks
@@ -1217,56 +1219,51 @@ fn layout_view(
             });
         }
     } else if show_axes && kind.polar {
-        if let Some(a) = axis_x.as_ref() {
-            let s = &scales[a.scale];
-            let mut ticks = Vec::new();
-            for v in s.ticks() {
-                let p = s.map(&v);
-                if p.is_nan() {
-                    continue;
-                }
-                let t = p + s.bandwidth() / 2.0;
-                ticks.push(Tick {
-                    label: truncate(&s.format(&v), 10),
-                    value: v,
-                    pos: t,
+        // 极坐标的刻度与直角坐标走同一条路（tickFilter、labelFormatter）；位置是归一化值。
+        // 标签宽度受环绕留边限制（见上面的 margin_x）。标题只画显式写出的（字段名当标题
+        // 在圆周旁边没有对应的轴线可指）。
+        let polar_ticks = |a: &AxisSpec| -> Vec<Tick> {
+            tick_labels(&scales[a.scale], &a.opts, 10)
+                .into_iter()
+                .map(|(value, pos, label)| Tick {
+                    label,
+                    value,
+                    pos,
                     show: true,
-                });
-            }
+                })
+                .collect()
+        };
+        let explicit_title = |a: &AxisSpec| a.opts.get("title").str().map(str::to_string);
+        if let Some(a) = axis_x.as_ref() {
             axes.push(AxisPlan {
                 position: "arc",
                 scale: a.scale,
-                ticks,
-                title: None,
+                ticks: polar_ticks(a),
+                title: explicit_title(a),
                 grid: a.opts.get("grid").bool().unwrap_or(true),
                 line: true,
                 rect: (vx, vy, vw, vh),
             });
         }
         axes.extend(crate::guide::radar_axes(view, &scales, kind));
-        if let Some(a) = axis_y.as_ref().filter(|_| !kind.radial) {
-            let s = &scales[a.scale];
-            let ticks = s
-                .ticks()
-                .into_iter()
-                .map(|v| Tick {
-                    label: s.format(&v),
-                    pos: s.map(&v),
-                    value: v,
-                    show: true,
-                })
-                .collect();
-            axes.push(AxisPlan {
+        if let Some(a) = axis_y.as_ref() {
+            let ticks = polar_ticks(a);
+            // radial 的 y 是角度：标签沿外圈（仪表盘的刻度）；网格（辐射线）默认不画——G2 的
+            // 网格只覆盖轨道那一段，终端里画成穿过整个圆的辐射线反而压住图形。
+            let (position, grid) = if kind.radial {
+                ("arc-y", a.opts.get("grid").bool().unwrap_or(false))
+            } else if a.opts.get("gridConnect").str() == Some("line") {
                 // `gridConnect: 'line'`：网格是连接各类别角度的多边形（G2 默认圆弧）。
-                position: if a.opts.get("gridConnect").str() == Some("line") {
-                    "radius-line"
-                } else {
-                    "radius"
-                },
+                ("radius-line", a.opts.get("grid").bool().unwrap_or(true))
+            } else {
+                ("radius", a.opts.get("grid").bool().unwrap_or(true))
+            };
+            axes.push(AxisPlan {
+                position,
                 scale: a.scale,
                 ticks,
-                title: None,
-                grid: a.opts.get("grid").bool().unwrap_or(true),
+                title: explicit_title(a),
+                grid,
                 line: false,
                 rect: (vx, vy, vw, vh),
             });
@@ -1543,17 +1540,30 @@ fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
 }
 
 /// 计算坐标轴刻度及避让：放不下时先隐藏一部分（每 N 个显示一个），最后截断。
-fn axis_ticks(
-    s: &Scale,
-    coord: &Coordinate,
-    horizontal: bool,
-    _kind: CoordKind,
-    o: &Opt,
-    max_label: i32,
-) -> Vec<Tick> {
+/// 坐标轴的刻度值与文字：按 `tickFilter`（`(d, i, ticks)`）过滤、按坐标轴的 `labelFormatter`
+/// （其次比例尺的格式）格式化、截断到 `max_label` 格。返回（值，归一化位置（带中心），文字）。
+/// 直角坐标与极坐标（圆弧轴）共用。
+pub(crate) fn tick_labels(s: &Scale, o: &Opt, max_label: i32) -> Vec<(Value, f64, String)> {
     // 坐标轴级 labelFormatter 优先于比例尺级。
     let axis_formatter = parse_formatter(o.get("labelFormatter"));
-    // 表达式里可以用 `i`（刻度序号，从 0 开始），对应 G2 labelFormatter 的 `(d, i, array)`。
+    let all = s.ticks();
+    // 回调参数：值（d / value）、序号（i，从 0 开始）、全部刻度（ticks）。
+    struct V<'a>(&'a Value, usize, &'a [Value]);
+    impl crate::expr::Scope for V<'_> {
+        fn field(&self, _: &str) -> Value {
+            Value::Null
+        }
+        fn var(&self, n: &str) -> Option<Value> {
+            match n {
+                "value" | "v" | "d" | "datum" => Some(self.0.clone()),
+                "i" | "index" => Some(Value::Num(self.1 as f64)),
+                _ => None,
+            }
+        }
+        fn list(&self, n: &str) -> Option<Vec<Value>> {
+            matches!(n, "ticks" | "array" | "data").then(|| self.2.to_vec())
+        }
+    }
     let format = |v: &Value, index: usize| -> String {
         match &axis_formatter {
             Some(crate::scale::Formatter::Number(f)) => {
@@ -1563,61 +1573,50 @@ fn axis_ticks(
                 || v.to_string(),
                 |x| crate::format::time_format(x as i64, p, s.offset_ms),
             ),
-            Some(crate::scale::Formatter::Expr(e)) => {
-                struct V<'a>(&'a Value, usize);
-                impl crate::expr::Scope for V<'_> {
-                    fn field(&self, _: &str) -> Value {
-                        Value::Null
-                    }
-                    fn var(&self, n: &str) -> Option<Value> {
-                        match n {
-                            "value" | "v" | "d" => Some(self.0.clone()),
-                            "i" | "index" => Some(Value::Num(self.1 as f64)),
-                            _ => None,
-                        }
-                    }
-                }
-                // 求值失败（未知变量、外部函数）时退回默认格式，而不是空标签。
-                match e.eval(&V(v, index)) {
-                    Value::Null => s.format(v),
-                    r => r.to_string(),
-                }
-            }
+            // 求值失败（未知变量、外部函数）时退回默认格式，而不是空标签。
+            Some(crate::scale::Formatter::Expr(e)) => match e.eval(&V(v, index, &all)) {
+                Value::Null => s.format(v),
+                r => r.to_string(),
+            },
             None => s.format(v),
         }
     };
-    // tickFilter：`(d, i) => 布尔`（表达式），过滤刻度。
     let tick_filter = o
         .get("tickFilter")
         .expr_src()
         .and_then(|src| Expr::parse(src).ok());
     let keep = |v: &Value, index: usize| -> bool {
         let Some(e) = &tick_filter else { return true };
-        struct V<'a>(&'a Value, usize);
-        impl crate::expr::Scope for V<'_> {
-            fn field(&self, _: &str) -> Value {
-                Value::Null
-            }
-            fn var(&self, n: &str) -> Option<Value> {
-                match n {
-                    "value" | "v" | "d" | "datum" => Some(self.0.clone()),
-                    "i" | "index" => Some(Value::Num(self.1 as f64)),
-                    _ => None,
-                }
-            }
-        }
-        match e.eval(&V(v, index)) {
+        match e.eval(&V(v, index, &all)) {
             Value::Null => true,
             r => r.truthy(),
         }
     };
-    let mut ticks: Vec<Tick> = Vec::new();
-    for (index, v) in s.ticks().into_iter().enumerate() {
-        let p = s.map(&v);
-        if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) || !keep(&v, index) {
+    let mut out = Vec::new();
+    for (index, v) in all.iter().enumerate() {
+        let p = s.map(v);
+        if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) || !keep(v, index) {
             continue;
         }
-        let p = s.band_center(&v);
+        out.push((
+            v.clone(),
+            s.band_center(v),
+            truncate(&format(v, index), max_label),
+        ));
+    }
+    out
+}
+
+fn axis_ticks(
+    s: &Scale,
+    coord: &Coordinate,
+    horizontal: bool,
+    _kind: CoordKind,
+    o: &Opt,
+    max_label: i32,
+) -> Vec<Tick> {
+    let mut ticks: Vec<Tick> = Vec::new();
+    for (v, p, label) in tick_labels(s, o, max_label) {
         // 沿轴位置：x 通道映射 (p, 0)，y 通道映射 (0, p)，再取横向或纵向分量（转置自动处理）。
         let norm = if s.name.starts_with('x') {
             (p, 0.0)
@@ -1627,7 +1626,7 @@ fn axis_ticks(
         let (cx, cy) = coord.map(norm);
         let pos = if horizontal { cx } else { cy };
         ticks.push(Tick {
-            label: truncate(&format(&v, index), max_label),
+            label,
             value: v,
             pos,
             show: true,

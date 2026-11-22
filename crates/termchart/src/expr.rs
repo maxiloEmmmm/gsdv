@@ -22,6 +22,10 @@ pub trait Scope {
     fn var(&self, _name: &str) -> Option<Value> {
         None
     }
+    /// 读取列表变量（G2 回调的数组参数，例如 tickFilter 的 `ticks`）：`ticks.length`、`ticks[i]`。
+    fn list(&self, _name: &str) -> Option<Vec<Value>> {
+        None
+    }
 }
 
 /// 解析错误。
@@ -563,8 +567,9 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
         Node::Member(base, name) => {
             let v = eval(base, scope);
             match &**name {
-                "length" => match &v {
-                    Value::Str(s) => Value::Num(s.chars().count() as f64),
+                "length" => match (&v, list(base, scope)) {
+                    (_, Some(items)) => Value::Num(items.len() as f64),
+                    (Value::Str(s), None) => Value::Num(s.chars().count() as f64),
                     _ => Value::Null,
                 },
                 _ => Value::Null,
@@ -621,6 +626,7 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
 /// 能当作列表求值的节点：数组字面量、`split(...)`。
 fn list(node: &Node, scope: &dyn Scope) -> Option<Vec<Value>> {
     match node {
+        Node::Var(name) => scope.list(name),
         Node::Arr(items) => Some(items.iter().map(|x| eval(x, scope)).collect()),
         Node::Method(base, name, args) if &**name == "split" => {
             let s = eval(base, scope).to_string();

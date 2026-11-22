@@ -14,7 +14,7 @@ use crate::layout::truncate;
 use crate::model::{AxisPlan, LegendPlan, Tick, ViewPlan, ViewPrep};
 use crate::opts::Opt;
 use crate::raster::{Raster, attr};
-use crate::scale::{Scale, is_position, parse_formatter};
+use crate::scale::{Scale, is_position};
 use crate::theme::Theme;
 use unicode_width::UnicodeWidthStr;
 
@@ -281,27 +281,18 @@ pub(crate) fn reserve(
     r
 }
 
-fn format_with(s: &Scale, o: &Opt, v: &Value) -> String {
-    parse_formatter(o.get("labelFormatter"))
-        .and_then(|f| f.apply(v, s.offset_ms))
-        .unwrap_or_else(|| s.format(v))
-}
-
-/// 一条轴的刻度：`along` 把归一化值映射成沿轴位置（格）。
+/// 一条轴的刻度（`tickFilter`、`labelFormatter` 与主坐标轴相同）：`along` 把归一化值映射成
+/// 沿轴位置（格）。
 fn ticks(s: &Scale, o: &Opt, along: impl Fn(f64) -> f64, vertical: bool) -> Vec<Tick> {
-    let mut out: Vec<Tick> = Vec::new();
-    for v in s.ticks() {
-        let p = s.map(&v);
-        if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) {
-            continue;
-        }
-        out.push(Tick {
-            label: truncate(&format_with(s, o, &v), 12),
-            pos: along(p + s.bandwidth() / 2.0),
-            value: v,
+    let mut out: Vec<Tick> = crate::layout::tick_labels(s, o, 12)
+        .into_iter()
+        .map(|(value, p, label)| Tick {
+            label,
+            pos: along(p),
+            value,
             show: true,
-        });
-    }
+        })
+        .collect();
     if vertical {
         let mut last = i64::MIN;
         for t in &mut out {

@@ -99,3 +99,22 @@ fn polar_center_radius_honours_outer_radius() {
         .fold(0.0, f64::max);
     assert!((d - r).abs() < 1e-6, "{d} vs {r}");
 }
+
+#[test]
+fn partial_arc_fits_its_bounding_box_instead_of_a_full_circle() {
+    // 上半圆（-180°..0°）：只需要圆的上半部分，40 × 10 的绘图区里半径取满宽度的一半
+    // （整圆时只有 10 行高可用、半径 10 格）。
+    let spec = opt! {"type" => "polar", "startAngle" => -std::f64::consts::PI, "endAngle" => 0.0};
+    let (c, _) = Coordinate::new(&spec, 0.0, 0.0, 40.0, 10.0, 0.5);
+    let ((cx, cy), r) = c.center();
+    assert!(
+        (r - 20.0).abs() < 1e-9 && (cx - 20.0).abs() < 1e-9,
+        "{cx} {cy} {r}"
+    );
+    assert!((cy - 10.0).abs() < 1e-9, "圆心在绘图区底边: {cy}");
+    let left = c.map((0.0, 0.0));
+    assert!(close(left, (0.0, 10.0)), "{left:?}");
+    for p in [(0.1, 0.3), (0.6, 0.8)] {
+        assert!(close(c.invert(c.map(p)), p));
+    }
+}

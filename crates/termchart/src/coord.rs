@@ -39,6 +39,9 @@ pub struct Coordinate {
     /// 格子宽高比（宽 / 高）。
     pub aspect: f64,
     isotropic: bool,
+    /// 等比映射时要放进绘图区的归一化区域（u0, v0, u1, v1）：整圆是 [0, 1]²；不满一圈的极坐标
+    /// （仪表盘的 270° 弧、半圆）只取弧与圆心的包围盒，空出来的部分不占绘图区。
+    fit: (f64, f64, f64, f64),
 }
 
 /// 坐标系类型摘要（决定组件和 mark 的绘制方式）。
@@ -181,6 +184,42 @@ fn matrix_runs_reversed(ops: Vec<Op>) -> Vec<Op> {
     out
 }
 
+/// 不满一圈的极坐标里弧（外半径按 1 算，与整圆的正方形一致）与圆心的归一化包围盒；
+/// 其他坐标系返回 [0, 1]²。
+fn arc_bounds(ops: &[Op]) -> (f64, f64, f64, f64) {
+    let full = (0.0, 0.0, 1.0, 1.0);
+    let Some((a0, a1)) = ops.iter().find_map(|op| match *op {
+        Op::Polar(a0, a1, _, _) => Some((a0, a1)),
+        _ => None,
+    }) else {
+        return full;
+    };
+    // 极坐标之后还有变换（平移、翻转）时不知道最终朝向，按整圆处理。
+    let after_polar = ops
+        .iter()
+        .skip_while(|op| !matches!(op, Op::Polar(..)))
+        .skip(1)
+        .count();
+    if after_polar > 0 || (a1 - a0).abs() >= 2.0 * PI - 1e-6 {
+        return full;
+    }
+    let (mut u0, mut v0, mut u1, mut v1) = (0.5_f64, 0.5_f64, 0.5_f64, 0.5_f64);
+    let mut add = |theta: f64| {
+        let (u, v) = (0.5 + theta.cos() / 2.0, 0.5 + theta.sin() / 2.0);
+        (u0, v0, u1, v1) = (u0.min(u), v0.min(v), u1.max(u), v1.max(v));
+    };
+    add(a0);
+    add(a1);
+    // 弧经过的 0°、90°、180°、270° 是包围盒的边。
+    let (lo, hi) = (a0.min(a1), a0.max(a1));
+    let mut k = (lo / (PI / 2.0)).ceil();
+    while k * PI / 2.0 <= hi {
+        add(k * PI / 2.0);
+        k += 1.0;
+    }
+    (u0, v0, u1, v1)
+}
+
 fn apply(op: Op, (x, y): (f64, f64)) -> (f64, f64) {
     match op {
         Op::Translate(dx, dy) => (x + dx, y + dy),
@@ -273,6 +312,7 @@ impl Coordinate {
     ) -> (Coordinate, CoordKind) {
         let (ops, kind) = parse(spec);
         let isotropic = kind.polar;
+        let fit = arc_bounds(&ops);
         (
             Coordinate {
                 ops,
@@ -282,6 +322,7 @@ impl Coordinate {
                 height: height.max(0.0),
                 aspect: aspect.max(0.05),
                 isotropic,
+                fit,
             },
             kind,
         )
@@ -297,6 +338,7 @@ impl Coordinate {
             height,
             aspect: 0.5,
             isotropic: false,
+            fit: (0.0, 0.0, 1.0, 1.0),
         }
     }
 
@@ -307,13 +349,15 @@ impl Coordinate {
 
     /// 等比映射时使用的正方形（格坐标）：左上角、宽（格）、高（行）。
     pub fn square(&self) -> (f64, f64, f64, f64) {
-        let visual_h = self.height / self.aspect;
-        let side = self.width.min(visual_h);
+        // 归一化区域 fit 按等比放大到正好放进绘图区并居中；整圆时就是绘图区里最大的正方形。
+        let (u0, v0, u1, v1) = self.fit;
+        let (fw, fh) = ((u1 - u0).max(1e-9), (v1 - v0).max(1e-9));
+        let side = (self.width / fw).min(self.height / self.aspect / fh);
         let w = side;
         let h = side * self.aspect;
         (
-            self.x + (self.width - w) / 2.0,
-            self.y + (self.height - h) / 2.0,
+            self.x + (self.width - w * fw) / 2.0 - w * u0,
+            self.y + (self.height - h * fh) / 2.0 - h * v0,
             w,
             h,
         )

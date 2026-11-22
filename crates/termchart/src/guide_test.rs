@@ -330,3 +330,24 @@ fn clicking_slider_track_moves_the_window() {
     assert!((b - a - 0.2).abs() < 1e-9, "宽度不变");
     assert!(a > 0.5, "窗口移到点击处 {a}");
 }
+
+#[test]
+fn top_axis_applies_tick_filter() {
+    // cell-heatmap：x 轴在上方，只留整十年。
+    let rows: Vec<String> = (1928..1940)
+        .map(|y| format!(r#"{{"year": {y}, "v": 1}}"#))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "cell", "data": [{}], "encode": {{"x": "year", "y": "v"}},
+             "axis": {{"x": {{"position": "top", "tickFilter": "d % 10 === 0"}}}}, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 60, 12);
+    let top = c.plan().unwrap().views[0]
+        .axes
+        .iter()
+        .find(|a| a.position == "top")
+        .expect("上方坐标轴");
+    let labels: Vec<&str> = top.ticks.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["1930"]);
+}

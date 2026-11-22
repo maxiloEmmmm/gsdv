@@ -165,3 +165,22 @@ fn new_date_parses_strings_numbers_and_parts() {
     assert_eq!(eval_on("Date.UTC(2000, 0, 1)", &t), Value::Num(jan1 as f64));
     assert_eq!(eval_on("'Jan 1 2000'.getMonth()", &t), Value::Num(0.0));
 }
+
+#[test]
+fn list_variables_support_length_and_index() {
+    struct S;
+    impl Scope for S {
+        fn field(&self, _: &str) -> Value {
+            Value::Null
+        }
+        fn list(&self, n: &str) -> Option<Vec<Value>> {
+            (n == "ticks").then(|| vec![Value::Num(1.0), Value::Num(5.0)])
+        }
+    }
+    let e = Expr::parse("ticks.length * 10 + ticks[1]").unwrap();
+    assert_eq!(e.eval(&S), Value::Num(25.0));
+    assert_eq!(
+        Expr::parse("['a', 'b', 'c'].length").unwrap().eval(&S),
+        Value::Num(3.0)
+    );
+}

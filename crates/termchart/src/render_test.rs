@@ -284,3 +284,47 @@ fn gradient_line_is_one_series_coloured_per_segment() {
     }
     assert!(seen.0 && seen.1, "两种颜色都画出来\n{}", r.to_plain());
 }
+
+#[test]
+fn gauge_arc_fills_the_plot_and_labels_its_ticks() {
+    let spec = r#"{"type": "gauge", "data": {"value": {"target": 120, "total": 400, "name": "score"}}, "legend": false}"#;
+    let (c, r) = render(spec, 100, 30);
+    let text = r.to_plain();
+    let lines: Vec<&str> = text.lines().collect();
+    // 270° 左右的弧：最下面几行也有弧（不是整圆留出的空白）。
+    assert!(lines[26..].iter().any(|l| l.contains('█')), "{text}");
+    let view = &c.plan().unwrap().views[0];
+    let arc = view
+        .axes
+        .iter()
+        .find(|a| a.position == "arc-y")
+        .expect("角度刻度");
+    let labels: Vec<&str> = arc.ticks.iter().map(|t| t.label.as_str()).collect();
+    assert!(
+        labels.contains(&"0") && labels.contains(&"400"),
+        "{labels:?}"
+    );
+    for l in ["0", "200", "400"] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.split_whitespace().any(|w| w == l)),
+            "{l}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn polar_angle_axis_uses_tick_filter_formatter_and_title() {
+    let spec = r#"{"type": "line", "coordinate": {"type": "polar"},
+        "data": [{"k": "a", "v": 1}, {"k": "b", "v": 2}, {"k": "c", "v": 3}, {"k": "d", "v": 2}],
+        "encode": {"x": "k", "y": "v"},
+        "axis": {"x": {"tickFilter": "i && i !== ticks.length - 1", "labelFormatter": "d.toUpperCase()", "title": "Keys"}}}"#;
+    let (c, r) = render(spec, 60, 24);
+    let text = r.to_plain();
+    let view = &c.plan().unwrap().views[0];
+    let arc = view.axes.iter().find(|a| a.position == "arc").unwrap();
+    let labels: Vec<&str> = arc.ticks.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["B", "C"]);
+    assert!(text.contains("Keys"), "{text}");
+}
