@@ -330,3 +330,42 @@ fn column_data_connector_turns_columns_into_rows() {
     let (c, _) = render(spec, 40, 12);
     assert_eq!(c.plan().unwrap().elements.len(), 2);
 }
+
+#[test]
+fn g2_template_parameters_become_datum_and_index() {
+    use super::template_expr;
+    assert_eq!(
+        template_expr("a.value > 10 ? 'a' : b"),
+        "d.value > 10 ? 'a' : i"
+    );
+    assert_eq!(template_expr(r#""*" + a.name"#), r#""*" + d.name"#);
+    assert_eq!(
+        template_expr("b < c.length - 3 ? a.value : \"\""),
+        "i < __rows - 3 ? d.value : \"\""
+    );
+    // 属性名、字符串里的 a / b 不改。
+    assert_eq!(template_expr("a.b + \"a b\""), "d.b + \"a b\"");
+}
+
+#[test]
+fn g2_template_strings_in_labels_and_encode_are_evaluated() {
+    let spec = r#"{"type": "interval", "data": [{"k": "x", "v": 3}, {"k": "y", "v": 5}],
+        "encode": {"x": "k", "y": "{a.v * 2}"},
+        "labels": [{"text": "{'#' + a.k + b}"}],
+        "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 30, 10);
+    let labels: Vec<String> = c.plan().unwrap().views[0]
+        .labels
+        .iter()
+        .map(|l| l.text.clone())
+        .collect();
+    assert_eq!(labels, vec!["#x0", "#y1"], "{text}");
+    let ys: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.bbox.1)
+        .collect();
+    assert!(ys[1] < ys[0], "y 通道的模板也求值：{ys:?}\n{text}");
+}
