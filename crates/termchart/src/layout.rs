@@ -1402,11 +1402,21 @@ fn layout_view(
     // 数据标签留在绘图区里（直角坐标）：左边不压 y 轴标签、上边不压标题 / 图例 / y 轴标题、
     // 下边不压 x 轴那一行；右边可以用到视图右边（绘图区右侧本来就留了空）。
     // 极坐标的外部标签本来就放在绘图区外的留边里，按视图收。
+    // 没画坐标轴的一边（`axis: false`，常配合 `terminal.padding` 把标签放在留边里）不限制，
+    // 标签可以用到视图边缘；右侧竖向 slider / scrollbar 占的列不给标签。
+    let vertical_widgets = widget_specs.iter().filter(|w| w.2).count() as i32;
     let label_area = if kind.polar {
         (vx, vy, vw, vh)
     } else {
         let (px, py, ph) = (plot_x as i32, plot_y as i32, plot_h as i32);
-        (px, py, (vx + vw - px).max(1), ph.max(1))
+        let drawn = |pos: &str| {
+            axes.iter()
+                .any(|a| a.position == pos && (a.line || a.ticks.iter().any(|t| t.show)))
+        };
+        let left = if drawn("left") { px } else { vx };
+        let bottom = if drawn("bottom") { py + ph } else { vy + vh };
+        let right = vx + vw - 2 * vertical_widgets;
+        (left, py, (right - left).max(1), (bottom - py).max(1))
     };
     label_transforms(view, &mut labels, label_area, elements);
     // slider / scrollbar 控件的位置：横向的在 x 轴标签（和标题）下面，竖向的在右侧坐标轴之外。
@@ -1430,10 +1440,17 @@ fn layout_view(
                     + 3
             })
             .sum();
-        let (mut row, mut col) = (
-            (plot_y + plot_h) as i32 + below,
-            (plot_x + plot_w) as i32 + right_axes.max(1),
-        );
+        // 竖向控件紧跟在绘图区、右侧坐标轴和最右边的数据标签（例如留边里的名字）之后，最远到视图边缘。
+        let labels_right = labels
+            .iter()
+            .filter(|l| l.show)
+            .map(|l| l.x + l.width + 1)
+            .max()
+            .unwrap_or(0);
+        let first_col = ((plot_x + plot_w) as i32 + right_axes.max(1))
+            .max(labels_right)
+            .min(vx + vw - 1 - 2 * (vertical_widgets - 1).max(0));
+        let (mut row, mut col) = ((plot_y + plot_h) as i32 + below, first_col);
         for &(slider, channel, vertical) in &widget_specs {
             let window = viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
             // 竖向控件从上往下：数据从下往上排（连续 y 轴、从下往上的类别）时窗口要翻过来。

@@ -804,3 +804,31 @@ fn line_labels_stay_inside_the_plot_and_dodge_up_from_the_x_axis() {
         assert!(l.y >= py as i32 && l.y < (py + ph) as i32, "{l:?}\n{text}");
     }
 }
+
+#[test]
+fn labels_use_padding_where_no_axis_is_drawn_and_scrollbar_stays_clear() {
+    // 名字在右、数值在左（`axis: false` + `terminal.padding` 留边）；类别比行数多，自动出现竖向滚动条。
+    let rows: Vec<String> = (0..30)
+        .map(|i| format!(r#"{{"k": "item{i:02}", "v": {}}}"#, 100 - i))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{}],
+        "encode": {{"x": "k", "y": "v"}},
+        "coordinate": {{"transform": [{{"type": "transpose"}}]}},
+        "labels": [{{"text": "v", "position": "left"}}, {{"text": "k", "position": "right"}}],
+        "axis": false, "legend": false,
+        "terminal": {{"padding": [0, 12, 0, 6], "bandStep": 1}}}}"#,
+        rows.join(",")
+    );
+    let (_, text) = render(&spec, 50, 8);
+    let first = text.lines().next().unwrap();
+    // 数值在留边里，和条之间隔一格。
+    assert!(first.trim_start().starts_with("100 █"), "{text}");
+    // 名字完整，滚动条在名字后面。
+    let name_end = first.find("item00").expect("name") + "item00".len();
+    let bar_col = first
+        .find('┃')
+        .or_else(|| first.find('▄'))
+        .or_else(|| first.find('│'));
+    assert!(bar_col.is_some_and(|c| c > name_end), "{text}");
+}
