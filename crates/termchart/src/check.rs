@@ -607,7 +607,11 @@ pub fn check_node(node: &Opt, path: &str) -> Result<(), SpecError> {
     ] {
         match get(key) {
             Opt::Null | Opt::Num(_) => {}
-            Opt::Str(s) if key == "padding" && s.as_ref() == "auto" => {}
+            Opt::Str(s) if key.starts_with("padding") && s.as_ref() == "auto" => {}
+            Opt::Arr(a)
+                if key == "padding"
+                    && (1..=4).contains(&a.len())
+                    && a.iter().all(|v| matches!(v, Opt::Num(_))) => {}
             other => {
                 return Err(wrong_type(
                     &at(key),

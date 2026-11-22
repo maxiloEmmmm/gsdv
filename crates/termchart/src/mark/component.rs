@@ -53,6 +53,15 @@ const AXIS_KEYS: [&str; 8] = [
 
 const MARKER: &str = "__component";
 
+/// 写在 axis 组件 mark 上、属于坐标轴样式的键（`labelFontSize`、`gridStroke`、`tickLength` ...）。
+fn is_axis_style_key(k: &str) -> bool {
+    ["label", "tick", "grid", "line", "title", "axis"]
+        .iter()
+        .any(|p| {
+            k.len() > p.len() && k.starts_with(p) && k.as_bytes()[p.len()].is_ascii_uppercase()
+        })
+}
+
 /// 是否是组件 mark（它的 `title` 是坐标轴或图例的标题，不是视图标题）。
 pub fn is_component(name: &str) -> bool {
     matches!(name, "axisX" | "axisY" | "legends")
@@ -106,7 +115,23 @@ impl Component {
             leaf.obj_mut().set("scale", s);
         }
         let mut axis = Opt::obj();
-        for k in AXIS_KEYS {
+        // G2 的 axis 组件把 `label*` / `tick*` / `grid*` / `line*` / `title*` / `axis*` 这些样式键
+        // 直接写在 mark 上（`{type: 'axisY', labelFontSize: 14, gridStroke: 'red'}`）。
+        let style_keys: Vec<String> = mark
+            .as_obj()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, _)| k)
+                    .filter(|k| is_axis_style_key(k))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for k in AXIS_KEYS
+            .iter()
+            .copied()
+            .chain(style_keys.iter().map(String::as_str))
+        {
             let v = mark.get(k);
             if !v.is_null() {
                 axis.obj_mut().set(k, v.clone());

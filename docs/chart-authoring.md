@@ -88,7 +88,7 @@ Everything except `type`, `data` and `encode` is optional; omit what you do not 
 |---|---|
 | `height` | px; the block is `round(height / 16)` rows tall, at least 4. Default 16 rows. |
 | `width` | px; `width / 8` columns, never wider than the preview. Default: full preview width. |
-| `padding*`, `inset`, `dx`/`dy`, `size` | px: about 8px per column, 16px per row. |
+| `padding*`, `inset`, `dx`/`dy`, `size` | px: about 8px per column, 16px per row. `padding` may also be `"auto"` or a CSS-order array `[top, right, bottom, left]`; `paddingLeft` etc. may be `"auto"`. |
 | `terminal.padding` | cells, `n` or `[top, right, bottom, left]`. |
 
 Rows needed: title 1, legend 1, x axis 2, plus the plot. Suggested heights: sparkline 48–64,

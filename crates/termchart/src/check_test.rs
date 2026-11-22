@@ -311,3 +311,17 @@ fn unknown_group_transform_is_rejected_but_builtin_and_registered_pass() {
     crate::scale::register_group_transform("test.keep", |_| {});
     assert!(Chart::from_json(&bar(r#", "scale": {"y": {"groupTransform": "test.keep"}}"#)).is_ok());
 }
+
+#[test]
+fn padding_accepts_css_arrays_and_auto_sides() {
+    assert!(Chart::from_json(&bar(r#", "padding": [50, 40, 30, 20]"#)).is_ok());
+    assert!(Chart::from_json(&bar(r#", "padding": 10, "paddingLeft": "auto""#)).is_ok());
+    let e = error_of(&bar(r#", "padding": [1, 2, 3, 4, 5]"#));
+    assert!(e.to_string().contains("padding"), "{e}");
+    let o = crate::opt! {"padding" => vec![50.0, 40.0, 30.0], "paddingTop" => "auto"};
+    let side = |i| crate::layout::side_padding(&o, i);
+    assert_eq!(
+        (side(0), side(1), side(2), side(3)),
+        (None, Some(40.0), Some(30.0), Some(40.0))
+    );
+}
