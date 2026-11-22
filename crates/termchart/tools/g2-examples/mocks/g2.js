@@ -355,6 +355,8 @@ function write() {
   try {
     const charts = G2M_CHARTS.filter((c) => c._renderCalled);
     const out = charts.length === 1 ? g2mChartOut(charts[0]) : { charts: charts.map(g2mChartOut) };
+    // 捕获不到的命令式效果（mocks/stub.cjs 记录，如 lottie）。
+    if (globalThis.__g2lost && globalThis.__g2lost.length) out.lost = globalThis.__g2lost;
     // register('data.x' / 'mark.x' / 'shape.interval.x' …) 注册的名字，按前缀分组。
     if (G2M_REGISTRY.size) {
       out.registered = {};
@@ -368,6 +370,8 @@ function write() {
     fs.writeFileSync(file + '.err', String(e && e.stack || e));
   }
 }
+// render 之后异步发生的、捕获不到的效果（lottie 在 await fetch 之后加载）：退出前再写一次。
+process.on('exit', () => { if (globalThis.__g2lost && globalThis.__g2lost.length && G2M_CHARTS.some((c) => c._renderCalled)) write(); });
 // render 之后的修改（相机、光源、emit）：合并到下一个宏任务再重写一次文件。
 let g2mRewrite = null;
 function rewrite(chart) {

@@ -382,6 +382,12 @@ for (const f of fs.readdirSync(`${WORK}/specs`).filter((f) => f.endsWith('.json'
   try {
     const raw = JSON.parse(fs.readFileSync(`${WORK}/specs/${f}`, 'utf8'));
     registeredData = (raw.registered && raw.registered.data) || [];
+    // 示例 register 的自定义图形 / mark 等（数据变换以外）：JS 实现，spec 里只剩名字。
+    for (const [kind, names] of Object.entries(raw.registered || {})) {
+      if (kind === 'data') continue;
+      for (const name of names) unsupported.push({ file: f, path: `register('${kind}.${name}')`, reason: '示例注册的自定义实现（JS）：spec 只引用名字，termchart 没有同名实现时按默认画' });
+    }
+    for (const x of raw.lost || []) unsupported.push({ file: f, path: x.what, reason: x.reason });
     const spec = Array.isArray(raw.charts)
       ? stackCharts(await Promise.all(raw.charts.map((c, i) => resolveChart(c, `$.children[${i}]`))))
       : await resolveChart(raw, '$');
