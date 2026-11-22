@@ -170,7 +170,6 @@ pub fn place(
                     (pts[0], 0.0f32, 0.5f32, 0.0f32);
                 if pts.len() == 1 {
                     // 单点（系列图元的每个点、点图元）：G2 inferIdentityStyle。
-                    at = pts[0];
                     if &*mk.kind == "point" && !series {
                         // 点图元：按点的包围盒（半径）定位。
                         let r = el.size as f32;
@@ -453,7 +452,7 @@ fn parse_transform(t: &str) -> (f32, f32, Option<f32>) {
         let name = rest[..i].trim();
         let Some(j) = rest[i..].find(')') else { break };
         let args: Vec<f32> = rest[i + 1..i + j]
-            .split(|c| c == ',' || c == ' ')
+            .split([',', ' '])
             .filter_map(|s| {
                 s.trim()
                     .trim_end_matches("px")

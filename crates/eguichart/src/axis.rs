@@ -332,7 +332,7 @@ pub fn finish_radius(
     let labels = crate::layout_ticks(s, &c.style);
     // 半径方向的映射：polar 的 y、radial 的 x。
     let ((cx, cy), _) = coord.center();
-    let center = pos2(cx as f32, cy as f32);
+    let _center = pos2(cx as f32, cy as f32);
     let at = |t: f64, a: f64| -> Pos2 {
         if s.name.starts_with('y') {
             p(coord.map((a, t)))

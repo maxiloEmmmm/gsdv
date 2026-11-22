@@ -206,10 +206,8 @@ fn paint_rect_like(
             }
         }
     }
-    if r.width() <= 0.0 || r.height() <= 0.0 {
-        if r.width() <= 0.0 && r.height() <= 0.0 {
-            return;
-        }
+    if (r.width() <= 0.0 || r.height() <= 0.0) && r.width() <= 0.0 && r.height() <= 0.0 {
+        return;
     }
     // 圆角：G2 的顶边是值那一端（转置时顺时针转 90°）。值为负（柱子朝下）时上下互换。
     let mut radius = st.radius;

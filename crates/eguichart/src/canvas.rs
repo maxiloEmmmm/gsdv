@@ -569,7 +569,7 @@ fn fill_polygon_gridded(
     // 先画完整的填充（含羽化边），再把内部三角形换成细分后的：记下内部三角形的下标区间后删掉。
     let start_idx = mesh.indices.len();
     let start_vtx = mesh.vertices.len();
-    fill_polygon(mesh, pts, |p| color(p), feather);
+    fill_polygon(mesh, pts, color, feather);
     if mesh.vertices.len() == start_vtx {
         return;
     }

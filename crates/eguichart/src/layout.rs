@@ -20,18 +20,10 @@ use termchart::scale::{Domain, Kind, Scale, TickPolicy, is_position};
 use termchart::state::ChartState;
 
 /// 布局参数。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayoutOptions {
     /// 文字框度量。
     pub metrics: TextMetrics,
-}
-
-impl Default for LayoutOptions {
-    fn default() -> Self {
-        LayoutOptions {
-            metrics: TextMetrics::default(),
-        }
-    }
 }
 
 /// 布局全部视图。
@@ -83,9 +75,7 @@ pub fn layout(
 #[derive(Debug, Clone)]
 struct Group {
     members: Vec<usize>,
-    size: f32,
     order: f64,
-    cross_padding: f32,
 }
 
 /// 视图的四边：（左、右、上、下）。`None` 表示 `auto`。
@@ -952,21 +942,19 @@ fn group_components(comps: &mut [Comp], members: &[usize], cross: f32) -> Vec<Gr
         }
     }
     for &i in members {
-        if grouped && comps[i].kind.is_legend() {
-            if let Some(g) = groups
+        if grouped
+            && comps[i].kind.is_legend()
+            && let Some(g) = groups
                 .iter_mut()
                 .find(|g| comps[g.members[0]].kind.is_legend())
-            {
-                g.members.push(i);
-                g.order = g.order.max(comps[i].order);
-                continue;
-            }
+        {
+            g.members.push(i);
+            g.order = g.order.max(comps[i].order);
+            continue;
         }
         groups.push(Group {
             members: vec![i],
-            size: 0.0,
             order: comps[i].order,
-            cross_padding: comps[i].cross_padding,
         });
     }
     groups

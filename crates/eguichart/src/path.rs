@@ -475,10 +475,7 @@ fn svg_arc(
     let cyp = -co * ry * x1p / rx;
     let cx = cp * cxp - sp * cyp + (p0.x + p1.x) / 2.0;
     let cy = sp * cxp + cp * cyp + (p0.y + p1.y) / 2.0;
-    let ang = |ux: f32, uy: f32, vx: f32, vy: f32| {
-        let a = (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
-        a
-    };
+    let ang = |ux: f32, uy: f32, vx: f32, vy: f32| (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
     let t1 = ang(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
     let mut dt = ang(
         (x1p - cxp) / rx,

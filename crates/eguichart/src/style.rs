@@ -228,7 +228,6 @@ fn value_opt(v: Value) -> Opt {
         Value::Num(n) => Opt::Num(n),
         Value::Str(s) => Opt::Str(s),
         Value::Time(t) => Opt::Num(t as f64),
-        other => Opt::Str(other.to_string().into()),
     }
 }
 
@@ -254,25 +253,16 @@ fn color_attribute(kind: &str, shape: &str) -> &'static str {
             if shape == "trail" { "fill" } else { "stroke" }
         }
         "vector" => "stroke",
-        "point" => {
-            if shape.starts_with("hollow")
+        "point"
+            if (shape.starts_with("hollow")
                 || matches!(
                     shape,
                     "plus" | "cross" | "line" | "tick" | "hyphen" | "dot" | "dash"
-                )
-            {
-                "stroke"
-            } else {
-                "fill"
-            }
+                )) =>
+        {
+            "stroke"
         }
-        "interval" | "rect" | "cell" => {
-            if shape == "hollow" {
-                "stroke"
-            } else {
-                "fill"
-            }
-        }
+        "interval" | "rect" | "cell" if shape == "hollow" => "stroke",
         _ => "fill",
     }
 }
@@ -370,15 +360,16 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
                 }
             };
             let solid = |c: Rgb, a: f32| Paint::Solid(theme::rgba(c, f64::from(a)));
-            let (mut fill, mut stroke) = (None, None);
             // 颜色属性先取元素颜色，再被用户的同名样式覆盖（G2：`.style(colorAttribute, color)` 后 `applyStyle(rest)`）。
-            if attr == "fill" {
-                fill = Some(solid(base, fill_opacity * channel_opacity));
-                // 描边默认取元素颜色（宽度为 0 时不画）。
-                stroke = Some(solid(base, stroke_opacity));
+            // 填充类的描边默认也取元素颜色（宽度为 0 时不画）。
+            let (mut fill, mut stroke) = if attr == "fill" {
+                (
+                    Some(solid(base, fill_opacity * channel_opacity)),
+                    Some(solid(base, stroke_opacity)),
+                )
             } else {
-                stroke = Some(solid(base, stroke_opacity * channel_opacity));
-            }
+                (None, Some(solid(base, stroke_opacity * channel_opacity)))
+            };
             match st.get("fill") {
                 Opt::Str(s) => {
                     fill = parse_paint(s, fill_opacity * channel_opacity).or_else(|| {
@@ -398,9 +389,7 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
                 _ => {}
             }
             // 默认线宽：描边类 1；填充类有显式 stroke 时 1，否则 0（G2 interval / point）。
-            let lw_default = if attr == "stroke" {
-                1.0
-            } else if !st.get("stroke").is_null() {
+            let lw_default = if attr == "stroke" || !st.get("stroke").is_null() {
                 1.0
             } else {
                 0.0

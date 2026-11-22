@@ -215,7 +215,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     out.push(Action::LegendActive(v, key, Some(value)));
                 }
             } else if !state.legend_active.is_empty() {
-                for ((v, k), _) in &state.legend_active {
+                for (v, k) in state.legend_active.keys() {
                     out.push(Action::LegendActive(*v, k.clone(), None));
                 }
             }
@@ -245,7 +245,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
             if !state.active.is_empty() {
                 out.push(Action::SetActive(HashSet::new()));
             }
-            for ((v, k), _) in &state.legend_active {
+            for (v, k) in state.legend_active.keys() {
                 out.push(Action::LegendActive(*v, k.clone(), None));
             }
         }
@@ -279,7 +279,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     Some(el) => {
                         let keys = group_keys(plan, el, by);
                         let all_selected = keys.iter().all(|k| state.selected.contains(k));
-                        if !enabled(&inter.get("elementSelect"), "multiple", false) && !all_selected
+                        if !enabled(inter.get("elementSelect"), "multiple", false) && !all_selected
                         {
                             out.push(Action::ClearSelect);
                         }
