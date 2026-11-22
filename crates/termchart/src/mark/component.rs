@@ -31,7 +31,12 @@ pub struct Component {
 pub fn register(r: &mut Registry) {
     r.register("axisX", Component { kind: Kind2::AxisX });
     r.register("axisY", Component { kind: Kind2::AxisY });
-    r.register("legends", Component { kind: Kind2::Legends });
+    r.register(
+        "legends",
+        Component {
+            kind: Kind2::Legends,
+        },
+    );
 }
 
 /// 坐标轴组件上可以直接写、要转交给 `axis.<key>` 的选项。
@@ -90,11 +95,10 @@ impl Component {
         // 独立比例尺：换成 `y@right` 这样的 key，坐标轴画在另一侧。
         let mut key = dim.to_string();
         if scale.get("independent").bool() == Some(true) && scale.get("key").is_null() {
-            let side = mark.get("position").str().unwrap_or(if dim == "x" {
-                "top"
-            } else {
-                "right"
-            });
+            let side =
+                mark.get("position")
+                    .str()
+                    .unwrap_or(if dim == "x" { "top" } else { "right" });
             key = format!("{dim}@{side}");
             let mut s = mark.get("scale").clone();
             s.obj_mut()

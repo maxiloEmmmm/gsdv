@@ -84,7 +84,12 @@ pub(crate) fn view_at(plan: &Plan, x: u16, y: u16) -> Option<usize> {
     })
 }
 
-pub(crate) fn element_at<'a>(plan: &'a Plan, raster: &Raster, x: u16, y: u16) -> Option<&'a Element> {
+pub(crate) fn element_at<'a>(
+    plan: &'a Plan,
+    raster: &Raster,
+    x: u16,
+    y: u16,
+) -> Option<&'a Element> {
     raster
         .hit(x, y)
         .and_then(|id| plan.elements.get(id as usize))

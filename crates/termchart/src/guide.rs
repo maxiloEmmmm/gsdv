@@ -238,11 +238,10 @@ pub(crate) fn axes(
     let (px, py, pw, ph) = plot;
     let mut out = Vec::new();
     if !kind.polar {
-        for si in 0..view.scales.len() {
+        for (si, s) in scales.iter().enumerate().take(view.scales.len()) {
             let Some((position, o)) = component_axis(view, si) else {
                 continue;
             };
-            let s = &scales[si];
             let is_x = s.name.starts_with('x');
             let vertical = is_x == kind.transposed;
             let t = ticks(
@@ -279,7 +278,11 @@ pub(crate) fn axes(
                 continue;
             }
             let s = &scales[si];
-            let u = if n > 1 { i as f64 / (n - 1) as f64 } else { 0.5 };
+            let u = if n > 1 {
+                i as f64 / (n - 1) as f64
+            } else {
+                0.5
+            };
             let (ax, ay) = coord.map((u, 0.0));
             let t = ticks(
                 s,
@@ -338,7 +341,13 @@ pub(crate) fn draw_axis(
             }
             if let Some(title) = &axis.title {
                 let tw = width(title).min(vw);
-                raster.text((right - tw).max(vx), y - 1, &truncate(title, vw), theme.muted, right);
+                raster.text(
+                    (right - tw).max(vx),
+                    y - 1,
+                    &truncate(title, vw),
+                    theme.muted,
+                    right,
+                );
             }
         }
         "top" => {
@@ -363,8 +372,11 @@ pub(crate) fn draw_axis(
             }
         }
         "parallel" => {
-            let siblings: Vec<&AxisPlan> =
-                view.axes.iter().filter(|a| a.position == "parallel").collect();
+            let siblings: Vec<&AxisPlan> = view
+                .axes
+                .iter()
+                .filter(|a| a.position == "parallel")
+                .collect();
             let index = siblings
                 .iter()
                 .position(|a| std::ptr::eq(*a, axis))
@@ -394,12 +406,27 @@ pub(crate) fn draw_axis(
                     .iter()
                     .filter_map(|a| a.title.as_ref())
                     .any(|t| width(t) >= spacing);
-                let room = if stagger { spacing * 2 - 1 } else { spacing - 1 }.max(3);
+                let room = if stagger {
+                    spacing * 2 - 1
+                } else {
+                    spacing - 1
+                }
+                .max(3);
                 let text = truncate(title, room);
                 let tw = width(&text);
-                let row = if stagger && index % 2 == 0 { y - 2 } else { y - 1 };
+                let row = if stagger && index % 2 == 0 {
+                    y - 2
+                } else {
+                    y - 1
+                };
                 let start = (x - tw / 2).clamp(vx, (right - tw).max(vx));
-                raster.text(start, row.max(vy), &text, theme.text.with(attr::BOLD), right);
+                raster.text(
+                    start,
+                    row.max(vy),
+                    &text,
+                    theme.text.with(attr::BOLD),
+                    right,
+                );
             }
         }
         "parallelH" => {
@@ -421,7 +448,13 @@ pub(crate) fn draw_axis(
             }
             if let Some(title) = &axis.title {
                 let room = (x - vx - 1).max(3);
-                raster.text(vx, y, &truncate(title, room), theme.text.with(attr::BOLD), x - 1);
+                raster.text(
+                    vx,
+                    y,
+                    &truncate(title, room),
+                    theme.text.with(attr::BOLD),
+                    x - 1,
+                );
             }
         }
         _ => {}
@@ -429,7 +462,12 @@ pub(crate) fn draw_axis(
 }
 
 /// 连续大小图例：`标题  最小值 ▁▂▃▄▅▆▇█ 最大值`。
-pub(crate) fn draw_size_legend(l: &LegendPlan, view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+pub(crate) fn draw_size_legend(
+    l: &LegendPlan,
+    view: &ViewPlan,
+    theme: &Theme,
+    raster: &mut Raster,
+) {
     const RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let s = &view.scales[l.scale];
     let (x, y, w, _) = l.rect;
@@ -437,7 +475,8 @@ pub(crate) fn draw_size_legend(l: &LegendPlan, view: &ViewPlan, theme: &Theme, r
     let hi = s.format(&Value::Num(s.d1));
     let title = l.title.clone().unwrap_or_default();
     let ramp_w = 16.min((w - width(&lo) - width(&hi) - width(&title) - 4).max(4));
-    let total = width(&title) + i32::from(!title.is_empty()) * 2 + width(&lo) + ramp_w + width(&hi) + 2;
+    let total =
+        width(&title) + i32::from(!title.is_empty()) * 2 + width(&lo) + ramp_w + width(&hi) + 2;
     let mut cx = x + ((w - total) / 2).max(0);
     if !title.is_empty() {
         cx += raster.text(cx, y, &title, theme.text.with(attr::BOLD), x + w) + 2;
@@ -450,3 +489,7 @@ pub(crate) fn draw_size_legend(l: &LegendPlan, view: &ViewPlan, theme: &Theme, r
     }
     raster.text(cx + ramp_w + 1, y, &hi, theme.muted, x + w);
 }
+
+#[cfg(test)]
+#[path = "guide_test.rs"]
+mod tests;

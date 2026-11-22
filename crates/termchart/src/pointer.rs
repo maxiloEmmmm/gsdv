@@ -88,7 +88,9 @@ pub(crate) fn handle(
             if !enabled(&inter, "elementPointMove", false) {
                 return out;
             }
-            if let Some(el) = element_at(plan, raster, x, y)
+            // 折线、点很细：没正中时取 2 格内最近的数据点所在图元。
+            let el = element_at(plan, raster, x, y).or_else(|| nearest_point(plan, vi, x, y));
+            if let Some(el) = el
                 && let Some(m) = point_move(plan, el, None, (x, y), inter.get("elementPointMove"))
             {
                 out.push(Action::PointMove(Some(m)));
@@ -122,6 +124,27 @@ pub(crate) fn handle(
         _ => {}
     }
     out
+}
+
+fn nearest_point(plan: &Plan, vi: usize, x: u16, y: u16) -> Option<&Element> {
+    let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+    plan.views
+        .get(vi)?
+        .marks
+        .iter()
+        .flat_map(|r| &plan.elements[r.start as usize..r.end as usize])
+        .flat_map(|e| {
+            let n = if e.series.is_empty() {
+                e.points.len()
+            } else {
+                e.series.len()
+            };
+            e.points.iter().take(n).map(move |p| (e, p))
+        })
+        .map(|(e, p)| (e, (p.0 - cx).abs().max((p.1 - cy).abs())))
+        .filter(|(_, d)| d.is_finite() && *d <= 2.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(e, _)| e)
 }
 
 fn in_plot(view: &ViewPlan, x: u16, y: u16) -> bool {
@@ -203,11 +226,7 @@ fn point_move(
         Some(p) => p.from,
         None => value_at(top)?,
     };
-    let value = if prev.is_some() {
-        value_at(ny)?
-    } else {
-        from
-    };
+    let value = if prev.is_some() { value_at(ny)? } else { from };
     let field = plan
         .marks
         .get(el.view)
@@ -364,7 +383,13 @@ pub(crate) fn draw_overlay(plan: &Plan, state: &ChartState, raster: &mut Raster)
     }
 }
 
-fn draw_point_move(plan: &Plan, m: &PointMove, view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+fn draw_point_move(
+    plan: &Plan,
+    m: &PointMove,
+    view: &ViewPlan,
+    theme: &Theme,
+    raster: &mut Raster,
+) {
     let Some(el) = plan.element(&m.key) else {
         return;
     };
@@ -392,7 +417,12 @@ fn draw_point_move(plan: &Plan, m: &PointMove, view: &ViewPlan, theme: &Theme, r
                 .map_or(0.5, |p| p.0)
         };
         let (ax, ay) = view.coord.map((along, top));
-        let (bx, by) = view.coord.map((along, view.coord.invert((f64::from(cx) + 0.5, f64::from(cy) + 0.5)).1));
+        let (bx, by) = view.coord.map((
+            along,
+            view.coord
+                .invert((f64::from(cx) + 0.5, f64::from(cy) + 0.5))
+                .1,
+        ));
         let dim = Style {
             fg: theme.axis.fg,
             bg: None,

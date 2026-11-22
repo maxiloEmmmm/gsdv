@@ -204,7 +204,14 @@ fn expand(
         // 静态展开只取第一个关键帧；播放由 `Chart` 的关键帧时钟负责（见 `keyframe` 模块）。
         "timingKeyframe" => {
             if let Some(first) = crate::keyframe::Timeline::frame_spec(node, 0) {
-                expand(&first, area, &data, &format!("{path}.children[0]"), registry, out)?;
+                expand(
+                    &first,
+                    area,
+                    &data,
+                    &format!("{path}.children[0]"),
+                    registry,
+                    out,
+                )?;
             }
         }
         "" => return Err(err(&format!("{path}.type"), "缺少 type")),

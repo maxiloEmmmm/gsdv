@@ -67,3 +67,32 @@ fn errors_point_at_position() {
     assert!(Expr::parse("1 2").is_err());
     assert_eq!(Expr::parse("d.a + d.b * d.a").unwrap().fields().len(), 2);
 }
+
+#[test]
+fn method_calls_on_values_format_like_js() {
+    let eval = |src: &str, column: crate::data::Column| {
+        let mut table = crate::data::Table::new();
+        table.set_column("v", column);
+        Expr::parse(src)
+            .expect("parse")
+            .eval(&RowScope {
+                row: crate::data::Row {
+                    table: &table,
+                    index: 0,
+                },
+                value: None,
+            })
+            .to_string()
+    };
+    assert_eq!(
+        eval(
+            "d.v.toLocaleDateString()",
+            crate::data::Column::Time(vec![Some(86_400_000)])
+        ),
+        "1970-01-02"
+    );
+    assert_eq!(
+        eval("d.v.toFixed(1)", crate::data::Column::Num(vec![2.345])),
+        "2.3"
+    );
+}

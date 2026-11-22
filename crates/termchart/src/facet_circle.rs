@@ -54,10 +54,7 @@ pub(crate) fn rewrite(node: &Opt, data: &Opt, path: &str) -> Result<Opt, SpecErr
     let mut frame = Opt::obj()
         .with("type", "view")
         .with("_facetCircleFrame", true)
-        .with(
-            "coordinate",
-            Opt::obj().with("type", "polar"),
-        )
+        .with("coordinate", Opt::obj().with("type", "polar"))
         .with(
             "scale",
             Opt::obj().with(
@@ -90,10 +87,7 @@ pub(crate) fn rewrite(node: &Opt, data: &Opt, path: &str) -> Result<Opt, SpecErr
         let mut view = Opt::obj()
             .with("type", "view")
             .with("facet", true)
-            .with(
-                "_facetCircle",
-                Opt::obj().with("index", i).with("count", n),
-            )
+            .with("_facetCircle", Opt::obj().with("index", i).with("count", n))
             .with("axis", false)
             .with("legend", false)
             .with("children", Opt::Arr(vec![mark]));

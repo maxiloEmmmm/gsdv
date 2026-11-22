@@ -55,8 +55,8 @@ fn range(direction: &str, iteration: usize, n: i64) -> (i64, i64) {
     let reverse = (-n + 1, 1);
     match direction {
         "reverse" => reverse,
-        "alternate" if iteration % 2 == 1 => reverse,
-        "reverse-alternate" if iteration % 2 == 0 => reverse,
+        "alternate" if !iteration.is_multiple_of(2) => reverse,
+        "reverse-alternate" if iteration.is_multiple_of(2) => reverse,
         _ => normal,
     }
 }
@@ -95,7 +95,9 @@ impl Timeline {
         Some(Timeline {
             frames: n,
             sequence,
-            duration: Duration::from_millis(spec.get("duration").num().unwrap_or(1000.0).max(1.0) as u64),
+            duration: Duration::from_millis(
+                spec.get("duration").num().unwrap_or(1000.0).max(1.0) as u64
+            ),
             easing: spec
                 .get("easing")
                 .arc_str()
@@ -188,7 +190,9 @@ pub fn unify_keys(prepared: &mut Prepared) {
 }
 
 /// 图元的配对标识：（key 通道值，groupKey 通道值）。
-fn idents(prep: &Prepared, el: &Element) -> (Option<Arc<str>>, Option<Arc<str>>) {
+type Idents = (Option<Arc<str>>, Option<Arc<str>>);
+
+fn idents(prep: &Prepared, el: &Element) -> Idents {
     let Some(m) = prep.views.get(el.view).and_then(|v| v.marks.get(el.mark)) else {
         return (None, None);
     };
@@ -203,10 +207,8 @@ fn idents(prep: &Prepared, el: &Element) -> (Option<Arc<str>>, Option<Arc<str>>)
 /// 构造过渡用的"上一帧"：对新一帧的每个图元找到上一帧里对应的图元（必要时合并、换算坐标、
 /// 重采样点数），以新图元的 key 存放，交给 [`crate::render::Frame::previous`] 做 morph。
 pub fn bridge(prev: &Plan, next: &Plan, prev_prep: &Prepared, next_prep: &Prepared) -> Plan {
-    let by_key: HashMap<&str, &Element> =
-        prev.elements.iter().map(|e| (&*e.key, e)).collect();
-    let prev_ids: Vec<(Option<Arc<str>>, Option<Arc<str>>)> =
-        prev.elements.iter().map(|e| idents(prev_prep, e)).collect();
+    let by_key: HashMap<&str, &Element> = prev.elements.iter().map(|e| (&*e.key, e)).collect();
+    let prev_ids: Vec<Idents> = prev.elements.iter().map(|e| idents(prev_prep, e)).collect();
     let mut out = prev.clone();
     out.elements.clear();
     for e in &next.elements {
@@ -267,7 +269,10 @@ pub fn bridge(prev: &Plan, next: &Plan, prev_prep: &Prepared, next_prep: &Prepar
 
 /// 把点列重采样到 `n` 个点：收成一个点时取中心，从一个点展开时重复。
 fn resample(points: &[(f64, f64)], n: usize) -> Vec<(f64, f64)> {
-    let valid: Vec<&(f64, f64)> = points.iter().filter(|p| !p.0.is_nan() && !p.1.is_nan()).collect();
+    let valid: Vec<&(f64, f64)> = points
+        .iter()
+        .filter(|p| !p.0.is_nan() && !p.1.is_nan())
+        .collect();
     if n == 1 || valid.len() <= 1 {
         let k = valid.len().max(1) as f64;
         let c = (
@@ -276,9 +281,7 @@ fn resample(points: &[(f64, f64)], n: usize) -> Vec<(f64, f64)> {
         );
         return vec![c; n];
     }
-    (0..n)
-        .map(|i| *valid[i * valid.len() / n])
-        .collect()
+    (0..n).map(|i| *valid[i * valid.len() / n]).collect()
 }
 
 /// 宿主时钟驱动的关键帧播放状态（`Chart` 内部使用）。

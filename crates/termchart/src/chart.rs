@@ -339,9 +339,7 @@ impl Chart {
             {
                 let next = self.plan.as_ref().expect("刚刚设置");
                 self.previous = match (self.previous.take(), k.previous.take()) {
-                    (Some(p), Some(pp)) => {
-                        Some(crate::keyframe::bridge(&p, next, &pp, &prepared))
-                    }
+                    (Some(p), Some(pp)) => Some(crate::keyframe::bridge(&p, next, &pp, &prepared)),
                     _ => None,
                 };
                 self.animation = Some((t0, k.timeline.duration));
