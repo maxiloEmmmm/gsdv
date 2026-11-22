@@ -171,6 +171,36 @@ fn install_skill_overwrites_existing_skill_file() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// 验证 gsdv-chart skill 带上完整作图指南与 JSON Schema 两个参考文件。
+#[test]
+fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
+    let root = unique_temp_dir("install-chart-skill");
+    let skill_dir = root.join("skills/gsdv-chart");
+
+    install_skill(&skill_dir, GSDV_CHART_SKILL).unwrap();
+    install_skill_files(&skill_dir, &GSDV_CHART_SKILL_FILES).unwrap();
+
+    let skill = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+    assert!(skill.contains("name: gsdv-chart"));
+    assert!(skill.contains("~/.gsdv/hooks/chart-check"));
+    let guide = fs::read_to_string(skill_dir.join("chart-authoring.md")).unwrap();
+    assert!(guide.contains("```chart"));
+    let schema: Value =
+        serde_json::from_str(&fs::read_to_string(skill_dir.join("spec.schema.json")).unwrap())
+            .unwrap();
+    assert!(schema["$defs"]["nodeType"]["enum"].is_array());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 验证 chart-check hook 把全部参数转发给 `gsdv chart-check`。
+#[test]
+fn chart_check_hook_forwards_all_arguments() {
+    let script = chart_check_hook_script(Path::new("/opt/gsdv bin/gsdv"));
+    assert!(script.starts_with("#!/bin/sh\n"));
+    assert!(script.contains("exec '/opt/gsdv bin/gsdv' chart-check \"$@\""));
+}
+
 /// 生成不会和并发测试互相覆盖的临时目录。
 fn unique_temp_dir(name: &str) -> PathBuf {
     let nanos = SystemTime::now()

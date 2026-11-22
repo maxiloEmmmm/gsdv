@@ -1945,7 +1945,7 @@ impl GsdvGuiApp {
                                 self.app_language,
                                 "The embedded agent process ended with {status}. You can try the same command outside gsdv to inspect the failure.",
                                 "{status}",
-                                exit.status.to_string(),
+                                &exit.status,
                             )));
                         });
                     });

@@ -29,7 +29,7 @@ This app must stay free of tmux and legacy TUI dependencies. The architecture is
 - Workspace-level dialog 是只作用于 active workspace 的 egui modal window。
 - `GuiTerminalHost` 通过直接 `alacritty_terminal` 集成嵌入子进程；绘制路径只渲染，不消费 PTY runtime events。
 - Markdown editing 使用 egui native multiline text edit。
-- Markdown preview 使用 `egui_commonmark`。
+- Markdown preview 使用自研 pulldown-cmark 渲染器（`src/gui/markdown_preview.rs`）；```` ```chart ```` 块的状态、事件与绘制接入点（`paint_chart`）在 `src/gui/markdown_chart.rs`。
 - Reviewer logic 位于 `src/reviewer/`，负责 git review、provenance、diff 和 branch switching。
 - UI 事件循环、store writer、terminal PTY drain 的约束见 `docs/gui-event-architecture.md`。
 
@@ -63,6 +63,17 @@ cargo run --bin gsdv-gui
 ```
 
 `cargo check` verifies compilation. `cargo test` runs unit tests, including reviewer git fixture tests. `cargo fmt` applies Rust formatting.
+
+## Writing Charts
+
+Markdown files may contain ```` ```chart ```` blocks (one G2 v5 JSON spec each) that gsdv renders as live charts. Before writing one, read `docs/chart-authoring.md` (patterns, expression language, sizes, common mistakes); the spec's JSON Schema is `crates/termchart/schema/spec.schema.json`. Check every block before committing:
+
+```sh
+cargo run -q -p termchart --example validate -- path/to/file.md --render   # in this repo (schema + render)
+~/.gsdv/hooks/chart-check path/to/file.md --render                          # any repo, installed by gsdv
+```
+
+gsdv also installs the guide as the `gsdv-chart` skill (`assets/skills/gsdv-chart/`) for Claude Code and Codex. When changing termchart's spec surface (marks, transforms, options), update the schema, the `termchart::check` name tables and the guide together; `cargo test -p termchart --test schema --test authoring_guide` keeps them in sync.
 
 ## codex rust code
 

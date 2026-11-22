@@ -67,25 +67,13 @@ impl ActiveColumn {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReviewerSelection {
     pub change_row_index: usize,
     pub repo_index: usize,
     pub file_index: usize,
     pub column_scrolls: [usize; 3],
     pub row_offsets: [usize; 3],
-}
-
-impl Default for ReviewerSelection {
-    fn default() -> Self {
-        Self {
-            change_row_index: 0,
-            repo_index: 0,
-            file_index: 0,
-            column_scrolls: [0; 3],
-            row_offsets: [0; 3],
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -3034,33 +3022,24 @@ impl ReviewerRuntime {
                 let file = self.selected_file();
 
                 format!(
-                    "{} {} {} {}",
-                    format!(
-                        "group {}",
-                        match self.selected_row() {
-                            Some(ChangeListRow::Plan { plan_index }) => self
-                                .session
-                                .phase
-                                .as_ref()
-                                .map(|phase| format!("plan:{}", phase.plans[plan_index].id))
-                                .unwrap_or_else(|| "none".to_string()),
-                            Some(ChangeListRow::Task { .. }) => group
-                                .map(|item| format!("{}:{}", item.task_index, item.task_name))
-                                .unwrap_or_else(|| "none".to_string()),
-                            None => "none".to_string(),
-                        }
-                    ),
-                    format!(
-                        "repo {}",
-                        repo.map(|bucket| ui_repo_label(&bucket))
-                            .unwrap_or_else(|| "none".to_string())
-                    ),
-                    format!(
-                        "file {}",
-                        file.map(|entry| entry.path)
-                            .unwrap_or_else(|| "none".to_string())
-                    ),
-                    format!("diff {}", self.diff_kind_label())
+                    "group {} repo {} file {} diff {}",
+                    match self.selected_row() {
+                        Some(ChangeListRow::Plan { plan_index }) => self
+                            .session
+                            .phase
+                            .as_ref()
+                            .map(|phase| format!("plan:{}", phase.plans[plan_index].id))
+                            .unwrap_or_else(|| "none".to_string()),
+                        Some(ChangeListRow::Task { .. }) => group
+                            .map(|item| format!("{}:{}", item.task_index, item.task_name))
+                            .unwrap_or_else(|| "none".to_string()),
+                        None => "none".to_string(),
+                    },
+                    repo.map(|bucket| ui_repo_label(&bucket))
+                        .unwrap_or_else(|| "none".to_string()),
+                    file.map(|entry| entry.path)
+                        .unwrap_or_else(|| "none".to_string()),
+                    self.diff_kind_label()
                 )
             }
             ReviewerMode::Git => format!(
@@ -3116,10 +3095,8 @@ impl ReviewerRuntime {
 
     fn clamp_row_offsets(&mut self, height: usize, rows: [&[String]; 3]) {
         let visible_rows = height.saturating_sub(1);
-        for index in 0..3 {
-            let max_offset = rows[index].len().saturating_sub(visible_rows);
-            self.session.selection.row_offsets[index] =
-                self.session.selection.row_offsets[index].min(max_offset);
+        for (offset, column_rows) in self.session.selection.row_offsets.iter_mut().zip(rows) {
+            *offset = (*offset).min(column_rows.len().saturating_sub(visible_rows));
         }
     }
 
@@ -4020,10 +3997,10 @@ pub(crate) fn checkout_branch(repo_root: &Path, checkout: &BranchCheckout) -> Re
 
 fn compact_task_name(value: &str) -> String {
     let trimmed = value.trim();
-    if let Some(rest) = trimmed.strip_prefix("Task ") {
-        if let Some((_, remainder)) = rest.split_once(':') {
-            return remainder.trim().to_string();
-        }
+    if let Some(rest) = trimmed.strip_prefix("Task ")
+        && let Some((_, remainder)) = rest.split_once(':')
+    {
+        return remainder.trim().to_string();
     }
     trimmed.to_string()
 }
@@ -4464,7 +4441,7 @@ fn tab_display_width(visible: usize) -> usize {
 fn parse_csi_sequence(chars: &mut Peekable<Chars<'_>>) -> String {
     let mut seq = String::from("\u{1b}[");
     chars.next();
-    while let Some(next) = chars.next() {
+    for next in chars.by_ref() {
         seq.push(next);
         if ('@'..='~').contains(&next) {
             break;
@@ -4624,7 +4601,7 @@ fn render_diff_metadata(metadata: &DiffLineMetadata) -> String {
     }
 }
 
-fn strip_diff_line_prefix<'a>(line: &'a str) -> &'a str {
+fn strip_diff_line_prefix(line: &str) -> &str {
     line.strip_prefix("> ")
         .or_else(|| line.strip_prefix("  "))
         .unwrap_or(line)
@@ -4642,7 +4619,7 @@ fn strip_all_ansi(value: &str) -> String {
 
         if matches!(chars.peek(), Some('[')) {
             chars.next();
-            while let Some(next) = chars.next() {
+            for next in chars.by_ref() {
                 if ('@'..='~').contains(&next) {
                     break;
                 }

@@ -5,9 +5,10 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
+    #[default]
     Codex,
     Claude,
 }
@@ -126,12 +127,6 @@ impl AgentIntegration for ClaudeIntegration {
     }
 }
 
-impl Default for AgentKind {
-    fn default() -> Self {
-        Self::Codex
-    }
-}
-
 impl FromStr for AgentKind {
     type Err = AgentKindParseError;
 
@@ -201,10 +196,10 @@ impl AgentLaunchConfig {
                 config.coder_args.push(value.to_string());
                 continue;
             }
-            if arg == "--coder-arg" {
-                if let Some(value) = args.next() {
-                    config.coder_args.push(value);
-                }
+            if arg == "--coder-arg"
+                && let Some(value) = args.next()
+            {
+                config.coder_args.push(value);
             }
         }
         config

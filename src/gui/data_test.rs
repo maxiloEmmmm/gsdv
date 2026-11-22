@@ -257,7 +257,7 @@ fn attached_outline_directory_is_visible_beside_workspace_root() {
     fs::create_dir_all(&attached).unwrap();
     fs::write(attached.join("README.md"), "# Notes\n").unwrap();
 
-    let outline = build_outline(&workspace, &[attached.clone()]);
+    let outline = build_outline(&workspace, std::slice::from_ref(&attached));
 
     assert!(outline_contains_file(&outline, &attached.join("README.md")));
     assert!(outline.iter().any(|node| matches!(

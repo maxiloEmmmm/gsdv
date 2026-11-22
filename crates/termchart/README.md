@@ -86,6 +86,13 @@ cargo run -p termchart --features termframe --example top_live -- --demo      # 
 
 上限固化在 `tests/perf_gates.rs`（`cargo test -p termchart --release --test perf_gates`）。
 
+## 写 spec：指南、Schema 与检查
+
+- 作图指南（写给 LLM agent，20 多个验证过的模式）：仓库 `docs/chart-authoring.md`。
+- JSON Schema：[`schema/spec.schema.json`](schema/spec.schema.json)（draft 2020-12；`tests/schema.rs` 保证与注册表、`termchart::check` 的名字表一致，并校验文档与 G2 示例语料）。
+- spec 错误带 JSON 路径、期望写法和"是不是 …"建议（`termchart::check`）。
+- 检查 Markdown 里的 ```` ```chart ```` 块或 spec 文件：`cargo run -q -p termchart --example validate -- file.md --render`（JSON 语法 → prepare → Schema → 按 gsdv 预览尺寸渲染）。
+
 ## G2 官方示例验收
 
 `examples/gallery.rs` 批量渲染 G2 官网示例转换出来的 JSON（转换工具见 `docs/g2-differences.md`），生成每个示例的文本快照与报告。

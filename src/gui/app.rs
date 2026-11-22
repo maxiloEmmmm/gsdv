@@ -2369,7 +2369,7 @@ enum WorkspaceAddTaskResult {
     /// 新 workspace 已完成磁盘侧数据加载。
     New {
         /// 需要插入 UI 状态树的 workspace。
-        workspace: WorkspaceViewData,
+        workspace: Box<WorkspaceViewData>,
     },
 }
 
@@ -2396,7 +2396,7 @@ enum WorkspaceDirectoryChangeTaskResult {
         /// 任务启动时捕获的旧 workspace 路径。
         old_path: PathBuf,
         /// 新目录对应的目录派生渲染状态。
-        directory: WorkspaceViewData,
+        directory: Box<WorkspaceViewData>,
     },
 }
 

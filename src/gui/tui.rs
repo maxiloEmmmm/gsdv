@@ -2714,14 +2714,14 @@ impl TuiState {
                 TuiMainView::Helix => self.helix_terminal.as_mut(),
                 TuiMainView::Agents | TuiMainView::Workflow | TuiMainView::Directory => None,
             };
-            if let Some(cache) = cache {
-                if cache.source.update(
+            if let Some(cache) = cache
+                && cache.source.update(
                     &mut cache.output_state,
                     &mut cache.frame,
                     cache.scroll_offset,
-                ) {
-                    self.dirty = true;
-                }
+                )
+            {
+                self.dirty = true;
             }
             return;
         }
@@ -3834,31 +3834,21 @@ impl TuiState {
         column: u16,
         row: u16,
     ) -> Option<(AgentTarget, usize, TerminalTuiOutputMatch)> {
-        let Some(pane) = self
+        let pane = self
             .visible_panes
             .iter()
-            .find(|pane| pane_body_rect(pane).contains(column, row))
-        else {
-            return None;
-        };
+            .find(|pane| pane_body_rect(pane).contains(column, row))?;
         let body = pane_body_rect(pane);
-        let Some(line) = self.renderer.previous().get(usize::from(row)) else {
-            return None;
-        };
+        let line = self.renderer.previous().get(usize::from(row))?;
         let local_column = usize::from(column.saturating_sub(body.x));
         let local_row = usize::from(row.saturating_sub(body.y));
-        let Some(ansi_row) = line
+        let ansi_row = line
             .overlays
             .iter()
             .rev()
             .find(|overlay| overlay.x == body.x)
-            .map(|overlay| &*overlay.text)
-        else {
-            return None;
-        };
-        let Some(cache) = self.panes.get(&pane.target) else {
-            return None;
-        };
+            .map(|overlay| &*overlay.text)?;
+        let cache = self.panes.get(&pane.target)?;
         let matched = cache.source.output_match_in_row(ansi_row, local_column)?;
         Some((pane.target.clone(), local_row, matched))
     }
@@ -5834,11 +5824,14 @@ impl TuiState {
                 let active = target == pane.target;
                 let stopped = app.agent_slot_manually_stopped(target.workspace_index, &target.slot);
                 let activity = app.agent_slot_activity(target.workspace_index, &target.slot);
-                let star = app
+                let star = if app
                     .spotlight_agent_level(target.workspace_index, &target.slot)
                     .is_some()
-                    .then_some("★")
-                    .unwrap_or_default();
+                {
+                    "★"
+                } else {
+                    ""
+                };
                 let text = format!(
                     " {} {}{} ",
                     status_marker(activity, stopped, self.busy_frame),
