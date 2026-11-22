@@ -35,6 +35,18 @@ static GLOBAL_ALLOCATOR: pprof_alloc::PprofAlloc = pprof_alloc::PprofAlloc::new(
 
 const GSDV_WF_SKILL: &str = include_str!("../../assets/skills/gsdv-wf/SKILL.md");
 const GSDV_IMAGE_SKILL: &str = include_str!("../../assets/skills/gsdv-image/SKILL.md");
+const GSDV_CHART_SKILL: &str = include_str!("../../assets/skills/gsdv-chart/SKILL.md");
+/// gsdv-chart skill 的参考文件：完整作图指南与 spec 的 JSON Schema。
+const GSDV_CHART_SKILL_FILES: [(&str, &str); 2] = [
+    (
+        "chart-authoring.md",
+        include_str!("../../docs/chart-authoring.md"),
+    ),
+    (
+        "spec.schema.json",
+        include_str!("../../crates/termchart/schema/spec.schema.json"),
+    ),
+];
 const CODEX_AGENT_STATUS_HOOK_EVENTS: [&str; 5] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -68,6 +80,9 @@ fn main() -> eframe::Result<()> {
             std::process::exit(1);
         }
         return Ok(());
+    }
+    if first_arg.as_deref() == Some("chart-check") {
+        std::process::exit(gui::chart_check::run(std::env::args().skip(2)));
     }
     if first_arg.as_deref() == Some("hook-client") {
         if let Err(error) = gui::hook::run_hook_client_from_args(std::env::args().skip(2)) {
@@ -136,6 +151,7 @@ fn install_self() -> Result<()> {
     install_codex_hooks()?;
     install_claude_hooks()?;
     install_show_image_hook(&current)?;
+    install_chart_check_hook(&current)?;
     install_agent_skills()?;
     Ok(())
 }
@@ -184,6 +200,23 @@ fn install_show_image_hook(gsdv_exe: &Path) -> Result<()> {
     fs::write(&hook_path, script)
         .with_context(|| format!("failed to write {}", hook_path.display()))?;
     set_hook_executable(&hook_path)
+}
+
+/// 安装 `~/.gsdv/hooks/chart-check`：agent 在任何仓库里都能用它检查 Markdown 的 ```chart 块。
+fn install_chart_check_hook(gsdv_exe: &Path) -> Result<()> {
+    let hook_dir = gsdv_home_dir()?.join("hooks");
+    fs::create_dir_all(&hook_dir)
+        .with_context(|| format!("failed to create {}", hook_dir.display()))?;
+    let hook_path = hook_dir.join("chart-check");
+    fs::write(&hook_path, chart_check_hook_script(gsdv_exe))
+        .with_context(|| format!("failed to write {}", hook_path.display()))?;
+    set_hook_executable(&hook_path)
+}
+
+/// chart-check hook 脚本：转发全部参数给 `gsdv chart-check`。
+fn chart_check_hook_script(gsdv_exe: &Path) -> String {
+    let exe = shell_quote(&agent_hook_shell_path(gsdv_exe));
+    format!("#!/bin/sh\nexec {exe} chart-check \"$@\"\n")
 }
 
 /// 安装 Codex hooks，并把 gsdv 自己写入的 hook 标记为已信任。
@@ -574,6 +607,21 @@ fn install_agent_skills() -> Result<()> {
         &home.join(".claude").join("skills").join("gsdv-image"),
         GSDV_IMAGE_SKILL,
     )?;
+    for agent in [".codex", ".claude"] {
+        let dir = home.join(agent).join("skills").join("gsdv-chart");
+        install_skill(&dir, GSDV_CHART_SKILL)?;
+        install_skill_files(&dir, &GSDV_CHART_SKILL_FILES)?;
+    }
+    Ok(())
+}
+
+/// 写入 skill 目录里的参考文件（与 SKILL.md 一样每次启动覆盖）。
+fn install_skill_files(skill_dir: &Path, files: &[(&str, &str)]) -> Result<()> {
+    for (name, content) in files {
+        let path = skill_dir.join(name);
+        fs::write(&path, ensure_trailing_newline(content))
+            .with_context(|| format!("failed to write {}", path.display()))?;
+    }
     Ok(())
 }
 

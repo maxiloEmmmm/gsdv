@@ -9,10 +9,15 @@ whenever numbers are easier to read as a picture.
 - Validate before committing (checks every ```` ```chart ```` block, exit code 1 on errors):
 
   ```sh
-  cargo run -q -p termchart --example validate -- path/to/file.md            # report
-  cargo run -q -p termchart --example validate -- path/to/file.md --render   # + text preview
-  gsdv chart-check path/to/file.md                                           # same checks, any repo
+  # Any repository (installed by gsdv; same rules and size as the preview):
+  ~/.gsdv/hooks/chart-check path/to/file.md            # report, exit 1 on errors
+  ~/.gsdv/hooks/chart-check path/to/file.md --render   # + text preview of each chart
+  # In the gsdv repository (also checks the JSON Schema):
+  cargo run -q -p termchart --example validate -- path/to/file.md --render
   ```
+
+- gsdv installs this guide as the `gsdv-chart` skill for Claude Code and Codex
+  (`~/.claude/skills/gsdv-chart/`, `~/.codex/skills/gsdv-chart/`).
 
 - Every example below is rendered by `cargo test -p termchart --test authoring_guide`.
 
