@@ -427,7 +427,7 @@ impl OutboxState {
         self.enqueue(json!({"op": "append", "id": DEFAULT_LOG_ID, "lines": [line]}));
     }
 
-    /// 入队并合并：同目标的 `set` 浅合并进尚未发送的那条（steps `patch` 按条目合并）。
+    /// 入队并合并：同目标的 `set` 合并进尚未发送的那条（字段浅合并，steps 的 `patch` 按条目合并）。
     fn enqueue(&mut self, event: Value) {
         let op = event.get("op").and_then(Value::as_str).unwrap_or("");
         let panel = event
@@ -826,8 +826,12 @@ fn read_side_channel(reader: impl Read, outbox: &Outbox) {
     }
 }
 
-/// 合并两条 `set`：字段浅合并；steps `patch` 按条目键合并（同一条目的字段再浅合并），
-/// 否则较早的条目补丁会被后来的整个 `patch` 覆盖。
+#[cfg(test)]
+#[path = "watch_test.rs"]
+mod tests;
+
+/// 合并两个 `set` 的字段：后来的字段覆盖先前的；steps 的 `patch` 按条目（下标或 id）合并，
+/// 否则连续的"上一步 done、这一步 doing"会只剩后一个。
 fn merge_set_fields(
     existing: &mut serde_json::Map<String, Value>,
     fields: serde_json::Map<String, Value>,
@@ -852,7 +856,3 @@ fn merge_set_fields(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "watch_test.rs"]
-mod tests;
