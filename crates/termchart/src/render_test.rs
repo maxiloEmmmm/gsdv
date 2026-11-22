@@ -1028,3 +1028,26 @@ fn radial_category_labels_line_up_along_the_start_radius() {
         assert!((row as f64) < cy && (col as f64) < cx, "{label}\n{text}");
     }
 }
+
+#[test]
+fn polar_arc_axis_line_true_draws_the_outer_circle() {
+    // complex-radial：圆弧轴 `line: true` 沿外圈画一圈轴线；默认（G2 不画轴线）没有。
+    let spec = |line: bool| {
+        format!(
+            r#"{{"type": "point", "coordinate": {{"type": "polar"}},
+                "data": [{{"x": 0, "y": 0}}, {{"x": 1, "y": 0}}],
+                "encode": {{"x": "x", "y": "y"}},
+                "axis": {{"x": {{"line": {line}, "grid": false, "label": false}}, "y": false}}}}"#
+        )
+    };
+    let braille = |r: &Raster| {
+        r.to_plain()
+            .chars()
+            .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+            .count()
+    };
+    let (_, with) = render(&spec(true), 40, 20);
+    let (_, without) = render(&spec(false), 40, 20);
+    assert!(braille(&with) > 30, "{}", with.to_plain());
+    assert_eq!(braille(&without), 0, "{}", without.to_plain());
+}

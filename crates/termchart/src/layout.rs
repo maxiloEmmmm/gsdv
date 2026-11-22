@@ -1479,7 +1479,8 @@ fn layout_view(
                 ticks: polar_ticks(a),
                 title: explicit_title(a),
                 grid: a.opts.get("grid").bool().unwrap_or(true),
-                line: true,
+                // G2 的轴线默认不画；`line: true` 时圆弧轴画外圈（见 render 的 draw_polar_axis_line）。
+                line: a.opts.get("line").bool().unwrap_or(false),
                 colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });

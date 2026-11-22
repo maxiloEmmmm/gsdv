@@ -203,6 +203,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
 fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
     if view.kind.polar {
         draw_polar_grid(view, theme, raster, canvas);
+        draw_polar_axis_line(view, theme, raster, canvas);
     }
     let (px, py, pw, ph) = view.plot;
     for axis in &view.axes {
@@ -402,6 +403,50 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
                         fg: c.fg,
                         bg: None,
                         attrs: theme.grid.attrs,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// 圆弧轴（极坐标的 x）的 `line: true`：沿外圈画一圈轴线（盲文细线，轴线颜色），在图元之下。
+/// radial 的 x 是半径方向，没有外圈轴线。
+fn draw_polar_axis_line(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
+    let Some(axis) = view
+        .axes
+        .iter()
+        .find(|a| a.position == "arc" && a.line && !view.kind.radial)
+    else {
+        return;
+    };
+    canvas.reset(
+        Resolution::Braille,
+        u32::from(raster.width()),
+        u32::from(raster.height()),
+    );
+    let style = tick_style(theme.axis, axis.colors.line, theme);
+    let color = style.fg.unwrap_or(Rgb(150, 150, 150));
+    canvas.set_paint(Paint::opaque(color, 0, crate::raster::NO_ELEMENT));
+    let coord = &view.coord;
+    let pts: Vec<(f64, f64)> = (0..=192)
+        .map(|i| coord.map((f64::from(i) / 192.0, 0.0)))
+        .collect();
+    canvas.polyline(&pts);
+    let mut tmp = Raster::new(raster.width(), raster.height());
+    canvas.composite(&mut tmp, 0, 0);
+    for y in 0..raster.height() {
+        for x in 0..raster.width() {
+            let c = tmp.cell(x, y);
+            if c.ch != ' ' {
+                raster.put(
+                    i32::from(x),
+                    i32::from(y),
+                    c.ch,
+                    Style {
+                        fg: c.fg,
+                        bg: None,
+                        attrs: style.attrs,
                     },
                 );
             }
