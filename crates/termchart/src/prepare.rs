@@ -320,6 +320,16 @@ fn expand(
             }
             let mut opts = view;
             opts.obj_mut().remove("children");
+            // 视图（复合节点）的 `style` 就是视图区域样式（G2 plot.ts `bubbleOptions`：
+            // `style: viewStyle`，优先于子 mark 的 `viewStyle`）：`plotFill`、`mainStroke` 等。
+            if let Some(style) = node.get("style").as_obj().filter(|o| !o.0.is_empty()) {
+                let mut vs = opts.get("viewStyle").clone();
+                if !matches!(vs, Opt::Obj(_)) {
+                    vs = Opt::obj();
+                }
+                vs.merge(&Opt::Obj(style.clone()));
+                opts.obj_mut().set("viewStyle", vs);
+            }
             out.push(StdView { opts, marks, area });
         }
         "spaceLayer" => {
@@ -658,7 +668,14 @@ fn facet_rect(
             let title_of = |ch: &str, v: &Value| -> String {
                 crate::scale::parse_formatter(node_axis.get(ch).get("labelFormatter"))
                     .and_then(|f| f.apply(v, 0))
-                    .unwrap_or_else(|| v.to_string())
+                    // 空值也是一个分面（G2 的标题是 `String(null)`）。
+                    .unwrap_or_else(|| {
+                        if v.is_null() {
+                            "null".into()
+                        } else {
+                            v.to_string()
+                        }
+                    })
             };
             let col_bottom = node_axis.get("x").get("position").str() == Some("bottom");
             let row_left = node_axis.get("y").get("position").str() == Some("left");
@@ -1270,11 +1287,24 @@ fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
     if pts.len() < 2 {
         return Arc::new(Table::new());
     }
-    let (lo, hi) = pts
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-            (a.min(p.0), b.max(p.0))
-        });
+    // d3-regression `.domain([a, b])`：曲线画到给定的 x 范围（可以超出数据）。
+    let (lo, hi) = match spec.get("domain").arr() {
+        [a, b] if a.num().is_some() && b.num().is_some() => {
+            (a.num().unwrap_or(0.0), b.num().unwrap_or(0.0))
+        }
+        _ => pts
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p.0), b.max(p.0))
+            }),
+    };
+    if method == "loess" {
+        return Arc::new(Table::from_rows(
+            loess(&pts, spec.get("bandwidth").num().unwrap_or(0.3))
+                .into_iter()
+                .map(|(x, y)| vec![("0", Value::Num(x)), ("1", Value::Num(y))]),
+        ));
+    }
     // 多项式最小二乘：解正规方程。
     let polyfit = |xs: &[f64], ys: &[f64], order: usize| -> Vec<f64> {
         let n = order + 1;
@@ -1354,6 +1384,94 @@ fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
         vec![("0", Value::Num(x)), ("1", Value::Num(f(x)))]
     });
     Arc::new(Table::from_rows(rows))
+}
+
+/// d3-regression `regressionLoess`：每个数据点用最近的 `bandwidth · n` 个点做三次方权重的局部线性回归，
+/// 外加两轮稳健性迭代（双平方权重压低离群点）。输出按 x 排序的拟合点。
+fn loess(pts: &[(f64, f64)], bandwidth: f64) -> Vec<(f64, f64)> {
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = p.len();
+    let k = ((bandwidth * n as f64).floor() as usize).clamp(2, n);
+    let mut robust = vec![1.0; n];
+    let mut fit = vec![0.0; n];
+    for iter in 0..3 {
+        for i in 0..n {
+            let x = p[i].0;
+            // 最近的 k 个点：窗口 [l, l + k) 向较近的一侧移动。
+            let mut l = i.saturating_sub(k - 1).min(n - k);
+            while l + k < n && (p[l + k].0 - x).abs() < (x - p[l].0).abs() {
+                l += 1;
+            }
+            let window = &p[l..l + k];
+            let max_d = window
+                .iter()
+                .map(|q| (q.0 - x).abs())
+                .fold(0.0, f64::max)
+                .max(1e-12);
+            let (mut sw, mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for (j, q) in window.iter().enumerate() {
+                let d = (q.0 - x).abs() / max_d;
+                let w = (1.0 - d.powi(3)).max(0.0).powi(3) * robust[l + j];
+                sw += w;
+                sx += w * q.0;
+                sy += w * q.1;
+                sxx += w * q.0 * q.0;
+                sxy += w * q.0 * q.1;
+            }
+            fit[i] = if sw <= 0.0 {
+                p[i].1
+            } else {
+                let (mx, my) = (sx / sw, sy / sw);
+                let var = sxx / sw - mx * mx;
+                let slope = if var.abs() < 1e-12 {
+                    0.0
+                } else {
+                    (sxy / sw - mx * my) / var
+                };
+                my + slope * (x - mx)
+            };
+        }
+        if iter == 2 {
+            break;
+        }
+        let mut res: Vec<f64> = (0..n).map(|i| (p[i].1 - fit[i]).abs()).collect();
+        let mut sorted = res.clone();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[n / 2];
+        if median < 1e-12 {
+            break;
+        }
+        for (r, w) in res.iter_mut().zip(&mut robust) {
+            let u = *r / (6.0 * median);
+            *w = if u < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
+        }
+    }
+    p.iter().zip(fit).map(|(q, y)| (q.0, y)).collect()
+}
+
+/// 字符串列的值都是数字（或空）时转成数值列；否则 None。
+fn numeric_strings(column: &Column) -> Option<Column> {
+    if !matches!(column, Column::Str(_)) {
+        return None;
+    }
+    let values: Option<Vec<Value>> = (0..column.len())
+        .map(|r| match column.get(r) {
+            Value::Str(s) => s.trim().parse::<f64>().ok().map(Value::Num),
+            v => Some(v),
+        })
+        .collect();
+    values.map(Column::from_values)
+}
+
+/// 选项树里有没有字符串包含 `needle`（表达式源码）。
+fn mentions(o: &Opt, needle: &str) -> bool {
+    match o {
+        Opt::Str(s) => s.contains(needle),
+        Opt::Arr(items) => items.iter().any(|x| mentions(x, needle)),
+        Opt::Obj(obj) => obj.iter().any(|(k, v)| k != "data" && mentions(v, needle)),
+        _ => false,
+    }
 }
 
 /// 把 encode 的一个值解析成通道列。
@@ -1672,7 +1790,15 @@ fn build_mark(
                 &channel_path,
             ));
         }
-        if let Some(c) = resolve_encode(&name, &value, &table, &channel_path)? {
+        if let Some(mut c) = resolve_encode(&name, &value, &table, &channel_path)? {
+            // 显式的连续比例尺上，数字字符串按数值用（G2 的 linear 比例尺对输入做 `+x`）。
+            let prefix = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
+            let scale_type = mark_opts.at("scale").get(prefix).get("type").str();
+            if matches!(scale_type, Some("linear" | "log" | "pow" | "sqrt"))
+                && let Some(col) = numeric_strings(&c.column)
+            {
+                c.column = Arc::new(col);
+            }
             channels.push(c);
         }
     }
@@ -1693,6 +1819,17 @@ fn build_mark(
     }
     for t in &props.post {
         transform::apply(&Opt::from(*t), &mut state).map_err(|e| err(path, e))?;
+    }
+    // 回调读 `channel.y[i]`（G2 回调的第四个参数）：把变换后的通道列写进数据表。
+    if mentions(&state.opts, "channel.") {
+        let len = state.data.len();
+        let mut table = (*state.data).clone();
+        for c in &state.channels {
+            if c.column.len() == len {
+                table.set_column(format!("channel.{}", c.name), (*c.column).clone());
+            }
+        }
+        state.data = Arc::new(table);
     }
     for c in &props.channels {
         // 平行坐标用 position 通道代替 x / y。
@@ -1964,8 +2101,10 @@ fn prepare_view(
     let (_, coord_kind) = crate::coord::parse(opts.get("coordinate"));
     let angular_y = coord_kind.polar && coord_kind.transposed;
     let mut scales = Vec::new();
+    // 不画 y 轴时（迷你图 `axis: false`）没有刻度要对齐，取整只会在上下留空行。
+    let y_axis_off = opts.get("axis").is_false() || opts.get("axis").get("y").is_false();
     for (key, mut g) in groups {
-        if angular_y && g.name.starts_with('y') && g.opts.get("nice").is_null() {
+        if (angular_y || y_axis_off) && g.name.starts_with('y') && g.opts.get("nice").is_null() {
             g.opts.obj_mut().set("nice", Opt::Bool(false));
         }
         let kind = if g.visual {
@@ -1976,6 +2115,9 @@ fn prepare_view(
             infer_kind(&g.name, &g.builder, &g.opts, g.descriptor)
         };
         let temporal = g.builder.is_temporal();
+        if kind == Kind::Ordinal && g.name.starts_with("color") {
+            g.builder.keep_null();
+        }
         let domain = g.builder.finish(kind);
         let idx = scales.len();
         // G2 `inferPadding`：theta 坐标系（饼、环）的带比例尺没有间距，否则扇形在圆心留洞。
@@ -2065,11 +2207,23 @@ fn view_scale_opts(view: &Opt, mark: &Opt, channel: &str) -> Opt {
         o.merge(mark.at("scale").get(channel));
     }
     // G2 axisBreaks 预处理：坐标轴上的 `breaks` 写进比例尺；`tickMethod` 同样可以写在坐标轴上。
+    // `axis.x` 可以是数组（一个比例尺多条坐标轴，例如上下各一条）：取第一条写了的。
+    let axis_key = |axis: &Opt, key: &str| -> Opt {
+        match axis {
+            Opt::Arr(items) => items
+                .iter()
+                .map(|a| a.get(key))
+                .find(|v| !v.is_null())
+                .cloned()
+                .unwrap_or(Opt::Null),
+            a => a.get(key).clone(),
+        }
+    };
     for key in ["breaks", "tickMethod"] {
         if o.get(key).is_null() {
-            let mut from_axis = mark.at("axis").get(prefix).get(key).clone();
+            let mut from_axis = axis_key(mark.at("axis").get(prefix), key);
             if from_axis.is_null() {
-                from_axis = view.at("axis").get(prefix).get(key).clone();
+                from_axis = axis_key(view.at("axis").get(prefix), key);
             }
             if !from_axis.is_null() {
                 o.obj_mut().set(key, from_axis);

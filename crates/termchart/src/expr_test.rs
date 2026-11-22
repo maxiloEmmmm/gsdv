@@ -217,6 +217,48 @@ fn data_array_reads_other_rows() {
 }
 
 #[test]
+fn data_parameter_name_is_an_alias_of_the_data_array() {
+    let t = Table::from_rows(vec![
+        vec![("v", Value::from(1)), ("name", Value::from("Ann Lee"))],
+        vec![("v", Value::from(2)), ("name", Value::from("Bo"))],
+        vec![("v", Value::from(3)), ("name", Value::from("Cy"))],
+    ]);
+    let at = |src: &str, index: usize| {
+        Expr::parse(src).unwrap().eval(&RowScope {
+            row: Row { table: &t, index },
+            value: None,
+        })
+    };
+    assert_eq!(at("i < data.length - 1 ? d.v : ''", 0), Value::Num(1.0));
+    assert_eq!(at("i < data.length - 1 ? d.v : ''", 2), Value::from(""));
+    assert_eq!(at("data[0].name", 2), Value::from("Ann Lee"));
+}
+
+#[test]
+fn field_length_reads_the_string_length() {
+    let t = Table::from_rows(vec![vec![("name", Value::from("Ann Lee"))]]);
+    assert_eq!(eval_on("d.name.length", &t), Value::Num(7.0));
+    assert_eq!(eval_on("d['name'].length > 5", &t), Value::Bool(true));
+}
+
+#[test]
+fn common_string_methods_follow_javascript() {
+    let t = Table::from_rows(vec![vec![("s", Value::from("a/b/c "))]]);
+    assert_eq!(eval_on("d.s.lastIndexOf('/')", &t), Value::Num(3.0));
+    assert_eq!(eval_on("d.s.lastIndexOf('x')", &t), Value::Num(-1.0));
+    assert_eq!(
+        eval_on("d.s.slice(d.s.lastIndexOf('/') + 1)", &t),
+        Value::from("c ")
+    );
+    assert_eq!(eval_on("d.s.trimEnd()", &t), Value::from("a/b/c"));
+    assert_eq!(eval_on("'ab'.repeat(2)", &t), Value::from("abab"));
+    assert_eq!(eval_on("'ab'.at(-1)", &t), Value::from("b"));
+    assert_eq!(eval_on("'ab'.concat('c', 1)", &t), Value::from("abc1"));
+    assert_eq!(eval_on("'A'.charCodeAt(0)", &t), Value::Num(65.0));
+    assert_eq!(eval_on("'a'.localeCompare('b')", &t), Value::Num(-1.0));
+}
+
+#[test]
 fn regex_methods_replace_split_and_test() {
     let t = Table::from_rows(vec![vec![
         (
@@ -311,7 +353,7 @@ fn list_variables_support_length_and_index() {
             Value::Null
         }
         fn list(&self, n: &str) -> Option<Vec<Value>> {
-            (n == "ticks").then(|| vec![Value::Num(1.0), Value::Num(5.0)])
+            matches!(n, "ticks" | "__data").then(|| vec![Value::Num(1.0), Value::Num(5.0)])
         }
     }
     let e = Expr::parse("ticks.length * 10 + ticks[1]").unwrap();
@@ -319,5 +361,44 @@ fn list_variables_support_length_and_index() {
     assert_eq!(
         Expr::parse("['a', 'b', 'c'].length").unwrap().eval(&S),
         Value::Num(3.0)
+    );
+    // 刻度回调的第三个参数写作 `data`：作用域把它当列表给出。
+    assert_eq!(
+        Expr::parse("data.length + data[1]").unwrap().eval(&S),
+        Value::Num(7.0)
+    );
+}
+
+#[test]
+fn field_length_works_inside_method_arguments() {
+    let t = Table::from_rows(vec![vec![("s", Value::from("2023-06-28 03:30:33.900123"))]]);
+    assert_eq!(eval_on("d.s.slice(d.s.length - 3)", &t), Value::from("123"));
+    assert_eq!(
+        eval_on("+('0.' + d.s.slice(d.s.length - 3))", &t),
+        Value::Num(0.123)
+    );
+    let ms = crate::time::parse_date("2023-06-28T03:30:33.900Z").unwrap() as f64;
+    assert_eq!(
+        eval_on("+Date(d.s) + +('0.' + d.s.slice(d.s.length - 3))", &t),
+        Value::Num(ms + 0.123)
+    );
+}
+
+#[test]
+fn channel_argument_reads_transformed_channel_values() {
+    let t = Table::from_rows(vec![
+        vec![("channel.y", Value::from(5)), ("v", Value::from(1))],
+        vec![("channel.y", Value::from(12)), ("v", Value::from(2))],
+    ]);
+    let at = |src: &str, index: usize| {
+        Expr::parse(src).unwrap().eval(&RowScope {
+            row: Row { table: &t, index },
+            value: None,
+        })
+    };
+    assert_eq!(at("channel.y[i]", 1), Value::Num(12.0));
+    assert_eq!(
+        at("channel.y[i] < 10 ? 'low' : 'high'", 0),
+        Value::from("low")
     );
 }

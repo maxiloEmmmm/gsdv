@@ -486,6 +486,8 @@ fn infer_time(column: Column) -> Column {
         match value {
             None => times.push(None),
             Some(s) => match crate::time::parse_iso(s) {
+                // 毫秒以下的精度（`33.900123`）转成时间会丢掉；保留字符串，回调里可以自己切。
+                Some(_) if sub_millisecond(s) => return column,
                 Some(t) if s.len() >= 10 => {
                     any = true;
                     times.push(Some(t));
@@ -495,6 +497,13 @@ fn infer_time(column: Column) -> Column {
         }
     }
     if any { Column::Time(times) } else { column }
+}
+
+/// 时间字符串的秒带三位以上小数。
+pub(crate) fn sub_millisecond(s: &str) -> bool {
+    s.rsplit_once('.').is_some_and(|(head, frac)| {
+        head.contains(':') && frac.chars().take_while(char::is_ascii_digit).count() > 3
+    })
 }
 
 /// 表里的一行，供表达式和闭包读取。

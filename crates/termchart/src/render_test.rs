@@ -824,6 +824,85 @@ fn blur_filter_spreads_a_halo_of_the_element_color() {
 }
 
 #[test]
+fn axis_grid_stroke_and_line_width_change_grid_colour_and_glyph() {
+    let spec = |axis: &str| {
+        format!(
+            r#"{{"type": "line", "data": [{{"x": 1, "y": 1}}, {{"x": 9, "y": 9}}],
+              "encode": {{"x": "x", "y": "y"}}, "axis": {{"y": {axis}}}}}"#
+        )
+    };
+    let grid_cells = |r: &Raster, ch: char| {
+        (0..r.height())
+            .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| r.cell(x, y).ch == ch)
+            .map(|(x, y)| r.cell(x, y).fg)
+            .collect::<Vec<_>>()
+    };
+    let (_, red) = render(
+        &spec(r#"{"gridStroke": "red", "gridLineWidth": 10}"#),
+        60,
+        20,
+    );
+    let heavy = grid_cells(&red, '━');
+    assert!(heavy.len() > 20, "粗网格线");
+    assert!(
+        heavy
+            .iter()
+            .all(|c| *c == Some(crate::color::Rgb(255, 0, 0)))
+    );
+    let (_, styled) = render(&spec(r#"{"style": {"gridLineDash": [0, 0]}}"#), 60, 20);
+    assert!(
+        grid_cells(&styled, '─').len() > 20,
+        "style 里的 gridLineDash"
+    );
+    let (_, hidden) = render(&spec(r#"{"gridLineWidth": 0}"#), 60, 20);
+    assert!(grid_cells(&hidden, '┄').is_empty());
+    // 白底上很淡的网格色在深色终端里不变成最亮的线。
+    let (_, faint) = render(&spec(r##"{"gridStroke": "#efefef"}"##), 60, 20);
+    let (_, plain) = render(&spec("{}"), 60, 20);
+    assert_eq!(grid_cells(&faint, '┄'), grid_cells(&plain, '┄'));
+}
+
+#[test]
+fn polar_tick_labels_use_label_fill() {
+    let (_, r) = render(
+        r#"{"type": "interval", "coordinate": {"type": "polar"},
+            "data": [{"k": "Qq", "v": 3}, {"k": "Ww", "v": 5}, {"k": "Zz", "v": 4}],
+            "encode": {"x": "k", "y": "v"},
+            "axis": {"x": {"labelFill": "red"}}}"#,
+        60,
+        24,
+    );
+    let red = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.cell(x, y).ch == 'Q')
+        .all(|(x, y)| r.cell(x, y).fg == Some(crate::color::Rgb(255, 0, 0)));
+    assert!(red);
+    assert!((0..r.height()).any(|y| r.row_text(y).contains("Qq")));
+    // radial：角度刻度沿外圈（仪表盘）。
+    let (_, r) = render(
+        r#"{"type": "interval", "coordinate": {"type": "radial", "innerRadius": 0.3},
+            "data": [{"k": "Qq", "v": 3}, {"k": "Ww", "v": 5}, {"k": "Zz", "v": 4}],
+            "encode": {"x": "k", "y": "v"},
+            "axis": {"y": {"labelFill": "red"}}}"#,
+        60,
+        24,
+    );
+    let digits: Vec<_> = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.cell(x, y).ch.is_ascii_digit())
+        .map(|(x, y)| r.cell(x, y).fg)
+        .collect();
+    assert!(!digits.is_empty());
+    assert!(
+        digits
+            .iter()
+            .all(|c| *c == Some(crate::color::Rgb(255, 0, 0))),
+        "{digits:?}"
+    );
+}
+
+#[test]
 fn text_mark_on_bar_takes_bar_colour_as_background_with_readable_fg() {
     // 文字压在条上：底色是条的颜色（不是终端背景的洞），字色与底色对比度至少 3，色相不变。
     let spec = r##"{"type": "view", "children": [

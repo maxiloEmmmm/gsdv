@@ -511,3 +511,76 @@ fn legend_of_a_scale_without_data_is_hidden() {
     let (c, _) = render(spec, 40, 12);
     assert!(c.plan().unwrap().views[0].legends.is_empty());
 }
+
+#[test]
+fn regression_curve_extends_across_its_domain() {
+    use crate::data::{Table, Value};
+    let rows = (1..=5).map(|i| {
+        vec![
+            ("x", Value::from(f64::from(i))),
+            ("y", Value::from(f64::from(i * i))),
+        ]
+    });
+    let table = Table::from_rows(rows);
+    let spec = crate::opt! {"type" => "regression", "method" => "quadratic",
+    "domain" => vec![-4.0, 8.0]};
+    let out = super::regression(&table, &spec);
+    let first = (out.get(0, "0").as_f64(), out.get(0, "1").as_f64());
+    let last = out.len() - 1;
+    let end = (out.get(last, "0").as_f64(), out.get(last, "1").as_f64());
+    assert_eq!(first.0, Some(-4.0));
+    assert!((first.1.unwrap() - 16.0).abs() < 1e-6, "{first:?}");
+    assert_eq!(end.0, Some(8.0));
+    assert!((end.1.unwrap() - 64.0).abs() < 1e-6, "{end:?}");
+}
+
+#[test]
+fn loess_regression_smooths_through_the_points() {
+    let pts: Vec<(f64, f64)> = (0..20)
+        .map(|i| {
+            let x = f64::from(i);
+            let noise = if i % 2 == 0 { 0.5 } else { -0.5 };
+            (x, 2.0 * x + noise + if i == 10 { 30.0 } else { 0.0 })
+        })
+        .collect();
+    let fit = super::loess(&pts, 0.5);
+    assert_eq!(fit.len(), 20);
+    // 稳健性迭代压低离群点：第 10 个点仍贴着直线。
+    assert!((fit[10].1 - 20.0).abs() < 1.5, "{:?}", fit[10]);
+    assert!((fit[3].1 - 6.0).abs() < 1.0, "{:?}", fit[3]);
+}
+
+#[test]
+fn numeric_strings_on_an_explicit_linear_scale_are_numbers() {
+    let spec = r#"{"type": "point",
+      "data": [{"x": "1", "y": 1}, {"x": "2", "y": 2}, {"x": "10", "y": 3}],
+      "encode": {"x": "x", "y": "y", "shape": "point"}, "scale": {"x": {"type": "linear"}}}"#;
+    let (_, text) = render(spec, 60, 12);
+    // 三个点都画出来（不是全部落在 NaN 上），x 轴是数值刻度。
+    assert_eq!(text.matches('●').count(), 3, "{text}");
+    assert!(text.contains('8'), "{text}");
+}
+
+#[test]
+fn scalar_line_y_data_overrides_the_inherited_y_field() {
+    let spec = r#"{"type": "view",
+      "data": [{"k": "a", "v": 2}, {"k": "b", "v": 8}],
+      "encode": {"x": "k", "y": "v"},
+      "children": [{"type": "interval"}, {"type": "lineY", "data": [5]}]}"#;
+    let (c, text) = render(spec, 40, 12);
+    // y 仍是数值轴（不是把字段名当成类别），有 0 和 8。
+    assert!(text.contains(" 0 ┤") && text.contains(" 8 ┤"), "{text}");
+    assert!(!text.contains(" v ┤"), "{text}");
+    let _ = c;
+}
+
+#[test]
+fn null_is_its_own_color_category() {
+    let spec = r#"{"type": "interval",
+      "data": [{"k": "a", "s": "M"}, {"k": "a", "s": null}, {"k": "a", "s": "F"}],
+      "encode": {"x": "k", "y": 1, "color": "s"},
+      "transform": [{"type": "stackY"}]}"#;
+    let (_, text) = render(spec, 50, 12);
+    let legend = text.lines().next().unwrap();
+    assert!(legend.contains("■ M  ■ null  ■ F"), "{legend}");
+}

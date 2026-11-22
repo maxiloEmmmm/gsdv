@@ -93,6 +93,32 @@ fn linear_y_is_reversed_and_nice() {
 }
 
 #[test]
+fn color_offset_reshapes_the_palette_like_g2() {
+    let blues = palette::ramp("blues").unwrap();
+    let reversed = desc(
+        "color",
+        Kind::Sequential,
+        Domain::Num(0.0, 10.0),
+        opt! {"palette" => "blues", "offset" => opt! {"expr" => "1 - d"}},
+    )
+    .instantiate(&[], None);
+    assert_eq!(reversed.map_color(&Value::Num(0.0)), Some(blues.at(1.0)));
+    assert_eq!(reversed.map_color(&Value::Num(10.0)), Some(blues.at(0.0)));
+    let cats: Vec<Value> = (0..4).map(|i| Value::from(i.to_string())).collect();
+    let inset = desc(
+        "color",
+        Kind::Ordinal,
+        Domain::Cat(cats),
+        opt! {"palette" => "spectral", "offset" => opt! {"expr" => "d * 0.8 + 0.1"}},
+    )
+    .instantiate(&[], None);
+    let spectral = palette::ramp("spectral").unwrap();
+    // interpolator(offset(i / n))
+    assert_eq!(inset.map_color(&"0".into()), Some(spectral.at(0.1)));
+    assert_eq!(inset.map_color(&"2".into()), Some(spectral.at(0.5)));
+}
+
+#[test]
 fn color_scales_use_palettes_and_ramps() {
     let palette = palette::categorical("category10").unwrap();
     let s = desc(
@@ -369,4 +395,22 @@ fn color_interpolate_hcl_differs_from_rgb_in_the_middle() {
     assert_ne!(a, b);
     // 端点不变。
     assert_eq!(hcl.map_color(&Value::Num(0.0)), Some(Rgb(255, 0, 0)));
+}
+
+#[test]
+fn color_relations_map_values_before_the_scale() {
+    let s = desc(
+        "color",
+        Kind::Sequential,
+        Domain::Num(0.0, 10.0),
+        opt! {"palette" => "blues", "relations" => vec![
+            Opt::Arr(vec![opt! {"expr" => "d === null"}, Opt::from("#eeeeee")]),
+            Opt::Arr(vec![Opt::from(0.0), Opt::from("#ffffff")]),
+        ]},
+    )
+    .instantiate(&[], None);
+    assert_eq!(s.map_color(&Value::Null), Rgb::parse("#eeeeee"));
+    assert_eq!(s.map_color(&Value::Num(0.0)), Rgb::parse("#ffffff"));
+    let blues = palette::ramp("blues").unwrap();
+    assert_eq!(s.map_color(&Value::Num(10.0)), Some(blues.at(1.0)));
 }
