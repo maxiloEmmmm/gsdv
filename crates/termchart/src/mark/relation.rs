@@ -81,12 +81,17 @@ fn initialize(mark: &Opt, node_key: &str) -> (Vec<Edge>, Vec<String>, Vec<Opt>) 
             (edges, ids, nodes)
         }
         None => {
+            // G2 `initializeData`：`new Set([...sources, ...targets])`——先全部源、再全部目标
+            // （节点顺序决定列内初始顺序，进而决定松弛后的上下次序）。
             let mut ids: Vec<String> = Vec::new();
-            for e in &edges {
-                for id in [&e.source, &e.target] {
-                    if !ids.contains(id) {
-                        ids.push(id.clone());
-                    }
+            let mut seen = std::collections::HashSet::new();
+            for id in edges
+                .iter()
+                .map(|e| &e.source)
+                .chain(edges.iter().map(|e| &e.target))
+            {
+                if seen.insert(id.as_str()) {
+                    ids.push(id.clone());
                 }
             }
             let datas = ids
