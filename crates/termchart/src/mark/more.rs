@@ -295,9 +295,10 @@ impl Mark for Boxplot {
         // 按 (x, color) 分组计算五数与离群点。
         let mut groups: Vec<((Value, Value), Vec<f64>)> = Vec::new();
         for r in 0..table.len() {
+            // 没有 x 时所有值一组；类别名为空，坐标轴上不出现虚构的 "0"。
             let x = x_field
                 .as_deref()
-                .map_or(Value::Num(0.0), |f| table.get(r, f));
+                .map_or(Value::Str("".into()), |f| table.get(r, f));
             let c = color_field
                 .as_deref()
                 .map_or(Value::Null, |f| table.get(r, f));
@@ -354,11 +355,27 @@ impl Mark for Boxplot {
             box_encode = box_encode.with("color", "color").with("series", "color");
             point_encode = point_encode.with("color", "color").with("series", "color");
         }
+        // 坐标轴标题用原始字段（G2 显示 y 字段名，而不是 min, q1, … 这些中间列）。
+        let mut axis = mark.get("axis").clone();
+        if !axis.is_false() {
+            for (ch, field) in [("y", Some(y_field.clone())), ("x", x_field.clone())] {
+                let mut a = axis.get(ch).clone();
+                if a.is_false() || !a.get("title").is_null() {
+                    continue;
+                }
+                a.obj_mut().set(
+                    "title",
+                    field.map_or(Opt::Bool(false), |f| Opt::from(f.as_str())),
+                );
+                axis.obj_mut().set(ch, a);
+            }
+        }
         let mut box_mark = mark.clone();
         let o = box_mark.obj_mut();
         o.set("type", Opt::from("box"));
         o.set("data", Opt::Table(Arc::new(Table::from_rows(boxes))));
         o.set("encode", box_encode);
+        o.set("axis", axis);
         let mut point_mark = opt! {"type" => "point", "encode" => point_encode, "tooltip" => false};
         point_mark
             .obj_mut()

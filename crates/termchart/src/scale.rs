@@ -213,6 +213,8 @@ pub struct Scale {
     pinned: HashMap<Arc<str>, usize>,
     /// 刻度步长缓存（格式化标签时用，避免每个标签都重算刻度）。
     tick_step: std::sync::OnceLock<f64>,
+    /// 离散比例尺里时间值的格式（按类别间隔选，缓存）。
+    time_pattern: std::sync::OnceLock<&'static str>,
 }
 
 /// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
@@ -466,6 +468,7 @@ impl ScaleDesc {
                 .map(|(i, v)| (v.to_key(), i))
                 .collect(),
             tick_step: std::sync::OnceLock::new(),
+            time_pattern: std::sync::OnceLock::new(),
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -815,6 +818,11 @@ impl Scale {
         }
     }
 
+    /// 分段比例尺（quantize / quantile / threshold）的分段点。
+    pub fn thresholds(&self) -> &[f64] {
+        &self.thresholds
+    }
+
     /// 窗口端点（归一化位置）处的定义域值：连续比例尺按数值插值，离散比例尺取所在类别。
     pub fn value_at(&self, t: f64) -> Value {
         if self.kind.is_continuous() {
@@ -1157,6 +1165,12 @@ impl Scale {
             return s;
         }
         match (self.kind, value) {
+            (k, Value::Time(t)) if k.is_discrete() => {
+                let pattern = *self
+                    .time_pattern
+                    .get_or_init(|| discrete_time_pattern(&self.cats, self.offset_ms));
+                time_format(*t, pattern, self.offset_ms)
+            }
             (_, Value::Time(t)) => {
                 let span = (self.d1 - self.d0).abs() as i64;
                 let unit = if self.kind == Kind::Time {
@@ -1174,6 +1188,10 @@ impl Scale {
                 };
                 time_format(*t, time_tick_pattern(unit), self.offset_ms)
             }
+            // 对数刻度跨数量级（0.1、1、10…），没有统一步长：取最短表示。
+            (Kind::Log, Value::Num(x)) => {
+                crate::format::shortest(crate::format::round_to_significant(*x, 6))
+            }
             (k, Value::Num(x))
                 if k.is_continuous()
                     || matches!(k, Kind::Quantize | Kind::Quantile | Kind::Threshold) =>
@@ -1185,6 +1203,49 @@ impl Scale {
             }
             _ => value.to_string(),
         }
+    }
+}
+
+/// 带 / 序数比例尺里的时间类别（K 线的交易日、按小时的类别）：按类别之间的间隔和跨度选格式，
+/// 而不是按归一化定义域（那只是序号的跨度）。
+fn discrete_time_pattern(cats: &[Value], offset_ms: i64) -> &'static str {
+    const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 86_400_000;
+    let mut times: Vec<i64> = cats
+        .iter()
+        .filter_map(|v| match v {
+            Value::Time(t) => Some(*t),
+            _ => None,
+        })
+        .collect();
+    times.sort_unstable();
+    times.dedup();
+    let span = times.last().copied().unwrap_or(0) - times.first().copied().unwrap_or(0);
+    let gap = times.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(DAY);
+    let midnight = times.iter().all(|t| (t + offset_ms).rem_euclid(DAY) == 0);
+    if midnight {
+        let day = |t: i64| time_format(t, "%d", offset_ms);
+        let month = |t: i64| time_format(t, "%m", offset_ms);
+        if times.iter().all(|&t| day(t) == "01" && month(t) == "01") && gap >= 365 * DAY {
+            "%Y"
+        } else if times.iter().all(|&t| day(t) == "01") && gap >= 28 * DAY {
+            "%Y-%m"
+        } else if span < 365 * DAY {
+            "%m-%d"
+        } else {
+            "%Y-%m-%d"
+        }
+    } else if gap >= HOUR {
+        if span >= 2 * DAY {
+            "%m-%d %H:%M"
+        } else {
+            "%H:%M"
+        }
+    } else if gap >= MINUTE {
+        "%H:%M"
+    } else {
+        "%H:%M:%S"
     }
 }
 

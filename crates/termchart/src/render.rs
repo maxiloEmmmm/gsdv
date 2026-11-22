@@ -551,7 +551,9 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             }
             "arc" => {
                 let ((cx, cy), _) = view.coord.center();
-                for t in &axis.ticks {
+                // 标签互相压住时跳过后来的（radial 的类别沿半径排在同一行，挨得很近）。
+                let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+                for t in axis.ticks.iter().filter(|t| t.show) {
                     let (x, y) = view.coord.map((t.pos, 0.0));
                     let dx = x - cx;
                     let w = width(&t.label);
@@ -569,13 +571,16 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     } else {
                         y - 0.5
                     };
-                    raster.text(
-                        lx.round() as i32,
-                        ly.round() as i32,
-                        &t.label,
-                        theme.muted,
-                        view.rect.0 + view.rect.2,
-                    );
+                    let (x0, row) = (lx.round() as i32, ly.round() as i32);
+                    let x1 = x0 + w;
+                    if taken
+                        .iter()
+                        .any(|&(r, a, b)| r == row && x0 <= b && x1 >= a)
+                    {
+                        continue;
+                    }
+                    taken.push((row, x0, x1));
+                    raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
                 }
             }
             "radar" => draw_radar_axis(axis, view, theme, raster),

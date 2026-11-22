@@ -528,7 +528,7 @@ fn layout_view(
             continue;
         }
         // 分类图例：`● 标签` 流式排列。
-        let entries = legend_entries(view, scale, name);
+        let entries = legend_entries(view, scale, name, &lo);
         let max_rows = lo.get("maxRows").num().map_or(3, |n| n as i32);
         if matches!(position.as_str(), "right" | "left") {
             // 竖排：每项一行，放在绘图区一侧（宽度取最长标签，最多三分之一宽）。
@@ -1224,8 +1224,54 @@ fn layout_view(
 /// 一个分类图例项：（值，文字，颜色，标记）。
 type LegendEntry = (Value, String, Rgb, char);
 
-/// 分类图例的各项（未截断）。
-fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str) -> Vec<LegendEntry> {
+/// 分类图例的各项（未截断）。图例的 `labelFormatter` 优先于比例尺的格式。
+/// 分段颜色比例尺（quantize / quantile / threshold）每段一项：`< a`、`a–b`、`≥ b`。
+fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
+    let formatter = parse_formatter(lo.get("labelFormatter"));
+    let fmt = |v: &Value| -> String {
+        formatter
+            .as_ref()
+            .and_then(|f| f.apply(v, scale.offset_ms))
+            .unwrap_or_else(|| scale.format(v))
+    };
+    if matches!(
+        scale.kind,
+        Kind::Quantize | Kind::Quantile | Kind::Threshold
+    ) {
+        // 分段点没有刻度步长可参照：默认取最短表示。
+        let fmt = |v: &Value| -> String {
+            formatter
+                .as_ref()
+                .and_then(|f| f.apply(v, scale.offset_ms))
+                .unwrap_or_else(|| {
+                    v.as_f64().map_or_else(
+                        || v.to_string(),
+                        |x| crate::format::shortest(crate::format::round_to_significant(x, 6)),
+                    )
+                })
+        };
+        let t = scale.thresholds();
+        if t.is_empty() {
+            return Vec::new();
+        }
+        let marker = legend_marker(view);
+        return (0..=t.len())
+            .map(|i| {
+                let rep = if i == 0 { t[0] - 1.0 } else { t[i - 1] };
+                let label = if i == 0 {
+                    format!("< {}", fmt(&Value::Num(t[0])))
+                } else if i == t.len() {
+                    format!("≥ {}", fmt(&Value::Num(t[i - 1])))
+                } else {
+                    format!("{}–{}", fmt(&Value::Num(t[i - 1])), fmt(&Value::Num(t[i])))
+                };
+                let color = scale
+                    .map_color(&Value::Num(rep))
+                    .unwrap_or(view.theme.color);
+                (Value::Num(i as f64), label, color, marker)
+            })
+            .collect();
+    }
     scale
         .cats
         .iter()
@@ -1240,7 +1286,7 @@ fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str) -> Vec<LegendEntry
             } else {
                 legend_marker(view)
             };
-            (v.clone(), scale.format(v), color, marker)
+            (v.clone(), fmt(v), color, marker)
         })
         .collect()
 }

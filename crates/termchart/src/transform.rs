@@ -528,6 +528,8 @@ fn bin_x(spec: &Opt, state: &mut MarkState) {
             })
             .push(r);
     }
+    // 分箱按数值从小到大输出（带比例尺按首次出现排类别：数据无序时直方图会乱序）。
+    order.sort_by_key(|(b, _)| *b);
     let reducers: Vec<(String, String)> = spec
         .as_obj()
         .map(|o| {
@@ -685,9 +687,12 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
     let Some(key_col) = state.channel(channel).cloned() else {
         return;
     };
+    // G2 的 `by` 默认是通道自己（`{type: 'sortX', channel: 'x'}` 按 x 自身排序）；
+    // 什么都没给时终端版按另一个位置通道（数值）排序，这是 G2 示例里几乎总是想要的效果。
     let by = spec
         .get("by")
         .str()
+        .or_else(|| spec.get("channel").str())
         .unwrap_or(if channel == "y" { "x" } else { "y" })
         .to_string();
     let reducer = spec.get("reducer").str().unwrap_or("max").to_string();

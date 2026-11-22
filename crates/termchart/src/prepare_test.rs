@@ -288,3 +288,45 @@ fn repeat_matrix_position_builds_square_matrix_with_outer_axes() {
     assert!(labelled(&cells[6], "bottom") && !labelled(&cells[0], "bottom"));
     assert_eq!(text.matches('●').count(), 27, "{text}");
 }
+
+#[test]
+fn threshold_colour_scales_get_one_legend_item_per_bucket() {
+    let spec = r##"{"type": "cell", "data": [{"x": "a", "v": 5}, {"x": "b", "v": 50}, {"x": "c", "v": 500}],
+        "encode": {"x": "x", "color": "v"},
+        "scale": {"color": {"type": "threshold", "domain": [10, 100], "range": ["#eee", "pink", "red"]}}}"##;
+    let (c, text) = render(spec, 60, 12);
+    let legend = &c.plan().unwrap().views[0].legends[0];
+    let labels: Vec<&str> = legend.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, vec!["< 10", "10–100", "≥ 100"], "{text}");
+    assert_ne!(legend.items[0].color, legend.items[2].color);
+}
+
+#[test]
+fn boxplot_axis_titles_use_the_original_fields() {
+    let mut rows = Vec::new();
+    for (g, base) in [("a", 10), ("b", 20)] {
+        for i in 0..8 {
+            rows.push(format!(r#"{{"grp": "{g}", "speed": {}}}"#, base + i));
+        }
+    }
+    let spec = format!(
+        r#"{{"type": "boxplot", "data": [{}], "encode": {{"x": "grp", "y": "speed"}}}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 60, 16);
+    let titles: Vec<Option<String>> = c.plan().unwrap().views[0]
+        .axes
+        .iter()
+        .map(|a| a.title.clone())
+        .collect();
+    assert!(titles.contains(&Some("speed".into())), "{text}");
+    assert!(titles.contains(&Some("grp".into())), "{text}");
+}
+
+#[test]
+fn column_data_connector_turns_columns_into_rows() {
+    let spec = r#"{"type": "interval", "data": {"type": "column", "value": {"k": ["a", "b"], "v": [1, 2]}},
+        "encode": {"x": "k", "y": "v"}}"#;
+    let (c, _) = render(spec, 40, 12);
+    assert_eq!(c.plan().unwrap().elements.len(), 2);
+}

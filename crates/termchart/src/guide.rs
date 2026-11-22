@@ -264,7 +264,8 @@ pub(crate) fn reserve(
         let max_title = titles.iter().map(|t| width(t)).max().unwrap_or(0);
         if kind.transposed {
             r.left = (max_title.min(vw / 4) + 1).max(r.left);
-            r.bottom = r.bottom.max(1);
+            // 最后一个维度的轴线落在绘图区下边界的下一行，标签再下一行。
+            r.bottom = r.bottom.max(2);
         } else {
             let spacing = (vw - 8) / (n - 1);
             r.top = r.top.max(if max_title < spacing { 1 } else { 2 });

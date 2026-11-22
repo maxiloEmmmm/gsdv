@@ -167,12 +167,9 @@ impl NumberFormat {
         let negative = value < 0.0;
         let abs = value.abs();
         let (mut body, suffix) = match self.kind {
-            Some('f') => (
-                format!("{:.*}", self.precision.unwrap_or(6), abs),
-                String::new(),
-            ),
+            Some('f') => (to_fixed(abs, self.precision.unwrap_or(6)), String::new()),
             Some('%') => (
-                format!("{:.*}", self.precision.unwrap_or(6), abs * 100.0),
+                to_fixed(abs * 100.0, self.precision.unwrap_or(6)),
                 "%".to_string(),
             ),
             Some('e') => (exp(abs, self.precision.unwrap_or(6)), String::new()),
@@ -323,6 +320,16 @@ fn group_thousands(body: &str) -> String {
     out
 }
 
+/// JS `toFixed`：正好在两数中间时取较大的（Rust 的格式化是四舍六入五成双，2.5 → "2"）。
+fn to_fixed(x: f64, precision: usize) -> String {
+    let factor = 10f64.powi(precision.min(20) as i32);
+    let scaled = x * factor;
+    if scaled.abs() < 1e15 && (scaled.fract() - 0.5).abs() < 1e-9 {
+        return format!("{:.*}", precision, (scaled.trunc() + 1.0) / factor);
+    }
+    format!("{:.*}", precision, x)
+}
+
 /// 按刻度步长选择小数位数的默认数值格式（类似 d3 的 `tickFormat`）。
 pub fn tick_formatter(step: f64, max_abs: f64) -> NumberFormat {
     let step = step.abs();
@@ -333,18 +340,18 @@ pub fn tick_formatter(step: f64, max_abs: f64) -> NumberFormat {
             (max_abs.log10().floor() - step.log10().floor() + 1.0).clamp(1.0, 6.0) as usize;
         return NumberFormat::parse(&format!(".{digits}~s")).expect("内置格式合法");
     }
-    let decimals = if step > 0.0 && step < 1.0 {
-        (-step.log10().floor()) as usize + usize::from(!is_power_of_ten_multiple(step))
+    // 小数位数取能精确表示步长的最少位数：2.5 → 1 位，0.25 → 2 位，5 → 0 位。
+    let decimals = if step > 0.0 && step.is_finite() {
+        (0..=10)
+            .find(|&d| {
+                let scaled = step * 10f64.powi(d);
+                (scaled - scaled.round()).abs() < 1e-6 * scaled.abs().max(1.0)
+            })
+            .unwrap_or(10) as usize
     } else {
         0
     };
     NumberFormat::parse(&format!(".{}f", decimals.min(10))).expect("内置格式合法")
-}
-
-fn is_power_of_ten_multiple(step: f64) -> bool {
-    let magnitude = 10f64.powf(step.log10().floor());
-    let ratio = step / magnitude;
-    (ratio - ratio.round()).abs() < 1e-9
 }
 
 /// strftime 子集：`%Y %y %m %d %e %H %I %M %S %L %p %b %B %a %A %j %%`。

@@ -53,3 +53,14 @@ fn time_format_patterns() {
     assert_eq!(time_format(t, "%b %e %a %I%p %j", 0), "Nov 21 Sat 08AM 325");
     assert_eq!(iso(t), "2026-11-21T08:05:09.007Z");
 }
+
+#[test]
+fn tick_formatter_keeps_decimals_for_fractional_steps_and_to_fixed_rounds_half_up() {
+    // 步长 2.5：刻度 2.5、7.5 需要一位小数，不能显示成 2、8。
+    assert_eq!(tick_formatter(2.5, 10.0).format(7.5), "7.5");
+    assert_eq!(tick_formatter(5.0, 10.0).format(10.0), "10");
+    // d3-format 用 JS toFixed：正好一半时进位。
+    assert_eq!(f(".0%", 0.025), "3%");
+    assert_eq!(f(".0f", 2.5), "3");
+    assert_eq!(f(".1f", 0.25), "0.3");
+}

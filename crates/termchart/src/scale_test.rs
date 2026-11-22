@@ -165,3 +165,42 @@ fn log_and_time_ticks_and_formatters() {
     .instantiate(&[], Some(4));
     assert_eq!(tf.format(&Value::Time(t0 as i64)), "Jan");
 }
+
+#[test]
+fn band_scale_of_dates_formats_by_category_spacing() {
+    let day = 86_400_000i64;
+    let cats: Vec<Value> = (0..5)
+        .map(|i| Value::Time(1_700_006_400_000 + i * day))
+        .collect();
+    let s = desc("x", Kind::Band, Domain::Cat(cats.clone()), Opt::Null).instantiate(&[], None);
+    // 按天的类别：月-日，而不是 00:00。
+    assert_eq!(s.format(&cats[0]), "11-15");
+    let hours: Vec<Value> = (0..5).map(|i| Value::Time(i * 3_600_000)).collect();
+    let s = desc("x", Kind::Band, Domain::Cat(hours.clone()), Opt::Null).instantiate(&[], None);
+    assert_eq!(s.format(&hours[2]), "02:00");
+}
+
+#[test]
+fn log_scale_labels_use_shortest_form_and_constant_domain_centres() {
+    let s = desc("y", Kind::Log, Domain::Num(0.1, 1000.0), Opt::Null).instantiate(&[], None);
+    assert_eq!(s.format(&Value::Num(0.1)), "0.1");
+    assert_eq!(s.format(&Value::Num(100.0)), "100");
+    let s = desc("y", Kind::Linear, Domain::Num(5.0, 5.0), Opt::Null).instantiate(&[], None);
+    assert!((s.normalize(5.0) - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn nice_applies_to_y_only_and_respects_domain_min_max() {
+    let x = desc("x", Kind::Linear, Domain::Num(0.0, 21.0), Opt::Null).instantiate(&[], None);
+    assert_eq!(x.d1, 21.0, "x 连续轴不取整");
+    let y = desc("y", Kind::Linear, Domain::Num(3.0, 21.0), Opt::Null).instantiate(&[], None);
+    assert!(y.d1 > 21.0 && y.d0 <= 3.0);
+    let y = desc(
+        "y",
+        Kind::Linear,
+        Domain::Num(3.0, 21.0),
+        opt! {"domainMax" => 22.0},
+    )
+    .instantiate(&[], None);
+    assert_eq!(y.d1, 22.0, "domainMax 保持原值");
+}
