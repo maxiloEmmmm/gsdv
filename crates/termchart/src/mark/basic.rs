@@ -54,19 +54,30 @@ impl Mark for Interval {
         } else {
             ctx.coord.width
         };
-        let widened = series.and_then(|_| ctx.scale("series")).and_then(|s| {
-            let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
-            let bw_cells = width * axis_cells;
-            (!ctx.kind.polar && bw_cells < 2.0 - 1e-9 && step_cells.floor() > bw_cells + 1e-9)
-                .then(|| step_cells.floor() / axis_cells)
-        });
+        let widened = series
+            .filter(|_| !ctx.pixel)
+            .and_then(|_| ctx.scale("series"))
+            .and_then(|s| {
+                let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
+                let bw_cells = width * axis_cells;
+                (!ctx.kind.polar && bw_cells < 2.0 - 1e-9 && step_cells.floor() > bw_cells + 1e-9)
+                    .then(|| step_cells.floor() / axis_cells)
+            });
         let old_width = width;
         if let Some(w) = widened {
             width = w;
         }
         // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
         let sizes = ctx.v("size");
-        let size_scale = {
+        let size_scale = if ctx.pixel {
+            // 像素后端：size 就是 px，除以带方向上的绘图区长度。
+            let len = if ctx.kind.transposed && !ctx.kind.polar {
+                ctx.coord.height
+            } else {
+                ctx.coord.width
+            };
+            1.0 / len.max(1.0)
+        } else {
             let len = if ctx.kind.polar {
                 ctx.coord.width
             } else if ctx.kind.transposed {
@@ -629,7 +640,12 @@ impl Mark for Line {
             return;
         };
         // 点数远超像素列时自动 M4 降采样（盲文每格 2 列），外观不变、开销与宽度成正比。
-        let columns = (ctx.coord.width.max(1.0) * 2.0) as usize;
+        // 像素后端按像素列（每列首 / 末 / 最小 / 最大）。
+        let columns = if ctx.pixel {
+            ctx.coord.width.max(1.0) as usize
+        } else {
+            (ctx.coord.width.max(1.0) * 2.0) as usize
+        };
         for group in ctx.series_groups() {
             let group = if group.len() > columns * 8
                 && ctx.state.opts.at("terminal.sample").bool() != Some(false)
@@ -1164,7 +1180,11 @@ impl Mark for Text {
         let visual = ctx.state.opts.get("_visual");
         if !visual.is_null() {
             let c = ctx.coord;
-            let (sx, sy) = text_px_scale(&ctx.state.opts, c);
+            let (sx, sy) = if ctx.pixel {
+                (1.0, 1.0)
+            } else {
+                text_px_scale(&ctx.state.opts, c)
+            };
             let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
                 Opt::Str(s) => s.strip_suffix('%').map_or_else(
                     || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),

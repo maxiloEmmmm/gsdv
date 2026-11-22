@@ -114,6 +114,8 @@ pub struct GeomCtx<'a> {
     pub coord: &'a Coordinate,
     /// 坐标系类型。
     pub kind: CoordKind,
+    /// 像素后端（eguichart）：坐标系单位是 px、不做整格对齐；终端后端为 `false`。
+    pub pixel: bool,
 }
 
 impl GeomCtx<'_> {

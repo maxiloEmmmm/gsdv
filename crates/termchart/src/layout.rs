@@ -125,7 +125,7 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
 }
 
 /// 某通道是否用了离散颜色（图例、tooltip 名字）。
-fn channel_scale<'a>(
+pub fn channel_scale<'a>(
     view: &'a ViewPrep,
     scales: &'a [Scale],
     mark: &MarkPrep,
@@ -138,7 +138,8 @@ fn channel_scale<'a>(
         .map(|(_, i)| &scales[*i])
 }
 
-fn legend_opts(view: &ViewPrep, key: &str) -> Option<Opt> {
+/// 某比例尺（按 key）的图例选项；`legend: false` 或该比例尺图例关闭时为 `None`。
+pub fn legend_opts(view: &ViewPrep, key: &str) -> Option<Opt> {
     let legend = view.opts.get("legend");
     if legend.is_false() {
         return None;
@@ -175,7 +176,7 @@ fn apply_viewport(scale: &mut Scale, range: Option<&(f64, f64)>) {
 }
 
 /// 视图某个位置通道上的 slider / scrollbar 选项（`slider: {x: {...}}`、`slider: {x: true}`）。
-fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
+pub fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
     let o = view.opts.get(kind);
     if o.is_false() {
         return None;
@@ -189,7 +190,12 @@ fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
 
 /// 视口：交互状态里的优先；没有时取 spec 的初始值——slider 的 `values`，scrollbar 的
 /// `ratio`（可见比例，默认 0.5）与 `value`（滚动位置 0..1）。
-fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Option<(f64, f64)> {
+pub fn viewport(
+    view: &ViewPrep,
+    state: &ChartState,
+    vi: usize,
+    channel: &str,
+) -> Option<(f64, f64)> {
     let live = if channel == "x" {
         state.viewport_x.get(&vi)
     } else {
@@ -217,7 +223,7 @@ fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Op
 
 /// G2 sliderFilter 的 adaptiveMode（默认 `filter`）：只有 x 方向的 slider 且窗口不是全部时，
 /// 主 y 比例尺（没有显式定义域）的定义域取窗口内各行的 y 值范围。返回（y 比例尺下标，最小，最大）。
-fn adaptive_y_domain(
+pub fn adaptive_y_domain(
     view: &ViewPrep,
     state: &ChartState,
     vi: usize,
@@ -267,7 +273,7 @@ fn adaptive_y_domain(
 }
 
 /// 离散位置比例尺的类别数（显式 `domain` 优先）。
-fn category_count(desc: &crate::scale::ScaleDesc) -> usize {
+pub fn category_count(desc: &crate::scale::ScaleDesc) -> usize {
     let explicit = desc.opts.get("domain").arr().len();
     if explicit > 0 {
         explicit
@@ -1386,6 +1392,7 @@ fn layout_view(
             state,
             elements,
             series_values,
+            false,
         );
         let end = elements.len() as u32;
         mark_ranges.push(start..end);
@@ -1536,11 +1543,11 @@ fn layout_view(
 }
 
 /// 一个分类图例项：（值，文字，颜色，标记）。
-type LegendEntry = (Value, String, Rgb, char);
+pub type LegendEntry = (Value, String, Rgb, char);
 
 /// 分类图例的各项（未截断）。图例的 `labelFormatter` 优先于比例尺的格式。
 /// 分段颜色比例尺（quantize / quantile / threshold）每段一项：`< a`、`a–b`、`≥ b`。
-fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
+pub fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
     let formatter = parse_formatter(lo.get("labelFormatter"));
     let fmt = |v: &Value| -> String {
         formatter
@@ -1605,7 +1612,8 @@ fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<L
         .collect()
 }
 
-fn legend_marker(view: &ViewPrep) -> char {
+/// 分类图例的默认标记字形（按第一个 mark 的类型）。
+pub fn legend_marker(view: &ViewPrep) -> char {
     match view.marks.first().map(|m| &*m.kind) {
         Some("line") => '━',
         Some("point") => '●',
@@ -1613,7 +1621,8 @@ fn legend_marker(view: &ViewPrep) -> char {
     }
 }
 
-fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
+/// 坐标轴标题：坐标轴选项的 `title` 优先，其次比例尺的 `title`，最后是字段名。
+pub fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
     match o.get("title") {
         Opt::Bool(false) => None,
         Opt::Str(s) => Some(s.to_string()),
@@ -1643,7 +1652,7 @@ fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
 /// 坐标轴的刻度值与文字：按 `tickFilter`（`(d, i, ticks)`）过滤、按坐标轴的 `labelFormatter`
 /// （其次比例尺的格式）格式化、截断到 `max_label` 格。返回（值，归一化位置（带中心），文字）。
 /// 直角坐标与极坐标（圆弧轴）共用。
-pub(crate) fn tick_labels(s: &Scale, o: &Opt, max_label: i32) -> Vec<(Value, f64, String)> {
+pub fn tick_labels(s: &Scale, o: &Opt, max_label: i32) -> Vec<(Value, f64, String)> {
     // 坐标轴级 labelFormatter 优先于比例尺级。
     let axis_formatter = parse_formatter(o.get("labelFormatter"));
     let all = s.ticks();
@@ -1774,9 +1783,14 @@ fn axis_ticks(
     ticks
 }
 
-/// 计算一个 mark 的图元。
+/// 计算一个 mark 的图元：通道映射、mark 几何（归一化）、坐标变换，以及颜色 / 透明度 / 形状 /
+/// 大小 / tooltip / 匹配 key 等视觉属性（G2 `initializeMarks` + `plotView` 的视觉部分）。
+///
+/// `pixel` 为真时是像素后端（eguichart）：几何按 px 单位计算，不调用终端专用的 [`Mark::fit`]。
+///
+/// [`Mark::fit`]: crate::mark::Mark::fit
 #[allow(clippy::too_many_arguments)]
-fn build_elements(
+pub fn build_elements(
     vi: usize,
     mi: usize,
     view: &ViewPrep,
@@ -1787,6 +1801,7 @@ fn build_elements(
     state: &ChartState,
     out: &mut Vec<Element>,
     series_values: &mut HashMap<(u32, u32), (String, String)>,
+    pixel: bool,
 ) {
     let st = &m.state;
     let len = st.data.len();
@@ -1844,6 +1859,7 @@ fn build_elements(
         scales: &by_name,
         coord,
         kind,
+        pixel,
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);
@@ -2067,12 +2083,14 @@ fn build_elements(
             point_sizes,
         });
     }
-    m.mark.fit(
-        &mut out[first_element..],
-        coord,
-        kind,
-        terminal_res.is_some(),
-    );
+    if !pixel {
+        m.mark.fit(
+            &mut out[first_element..],
+            coord,
+            kind,
+            terminal_res.is_some(),
+        );
+    }
 }
 
 fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {

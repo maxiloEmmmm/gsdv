@@ -122,6 +122,21 @@ pub struct ScaleDesc {
     pub guide: Opt,
 }
 
+/// 刻度、取整与刻度标签的策略。
+///
+/// - `Terminal`（默认，字符格后端）：刻度数按可用格数、y 默认 nice、Extended Wilkinson 刻度、
+///   按步长定小数位的标签。
+/// - `G2`（像素后端）：与 G2 / @antv/scale 一致——不默认 nice（显式 `nice: true` 时用 d3 nice）、
+///   `tickCount` 默认 5、d3 ticks、标签 `String(prettyNumber(d))`、时间轴用 d3 多尺度时间格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TickPolicy {
+    /// 字符格后端。
+    #[default]
+    Terminal,
+    /// G2（像素后端）。
+    G2,
+}
+
 /// 值域。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Range {
@@ -217,6 +232,8 @@ pub struct Scale {
     time_pattern: std::sync::OnceLock<&'static str>,
     /// 带比例尺对齐整格：归一化值域 `[0, 1]` 对应的格数（0 表示不对齐）。见 [`Scale::snap_to_cells`]。
     cells: f64,
+    /// 刻度与标签策略。
+    pub policy: TickPolicy,
 }
 
 /// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
@@ -450,6 +467,16 @@ fn opt_f64(opts: &Opt, key: &str) -> Option<f64> {
 impl ScaleDesc {
     /// 实例化。`tick_target` 为该比例尺可容纳的刻度数（位置比例尺由布局给出）。
     pub fn instantiate(&self, category: &[Rgb], tick_target: Option<usize>) -> Scale {
+        self.instantiate_policy(category, tick_target, TickPolicy::Terminal)
+    }
+
+    /// 按指定刻度策略实例化（像素后端用 [`TickPolicy::G2`]）。
+    pub fn instantiate_policy(
+        &self,
+        category: &[Rgb],
+        tick_target: Option<usize>,
+        policy: TickPolicy,
+    ) -> Scale {
         let opts = &self.opts;
         let name = self.name.clone();
         let mut scale = Scale {
@@ -494,6 +521,7 @@ impl ScaleDesc {
             tick_step: std::sync::OnceLock::new(),
             time_pattern: std::sync::OnceLock::new(),
             cells: 0.0,
+            policy,
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -587,7 +615,12 @@ impl ScaleDesc {
                     && explicit.is_empty()
                     && !(min.is_some() && max.is_some());
                 let nice = opts.get("nice").bool();
-                if nice.unwrap_or(nice_default) {
+                if policy == TickPolicy::G2 {
+                    // G2：只有显式 `nice: true` 才取整（d3 nice，两端都扩）。
+                    if nice == Some(true) {
+                        scale.nice();
+                    }
+                } else if nice.unwrap_or(nice_default) {
                     scale.nice();
                     if nice.is_none() {
                         if let Some(v) = min {
@@ -885,6 +918,9 @@ impl Scale {
                 }
             }
             Kind::Time => {}
+            _ if self.policy == TickPolicy::G2 => {
+                (self.d0, self.d1) = ticks::d3_nice(self.d0, self.d1, self.tick_count.max(1));
+            }
             _ => {
                 let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), true);
                 if !t.values.is_empty() {
@@ -1216,6 +1252,23 @@ impl Scale {
         if let Some(values) = &self.tick_values {
             return values.clone();
         }
+        if self.policy == TickPolicy::G2 {
+            match self.kind {
+                Kind::Log => {
+                    return ticks::d3_log_ticks(self.d0, self.d1, self.tick_count, self.base)
+                        .into_iter()
+                        .map(Value::Num)
+                        .collect();
+                }
+                Kind::Linear | Kind::Pow | Kind::Sqrt | Kind::Sequential if !self.temporal => {
+                    return ticks::d3_ticks(self.d0, self.d1, self.tick_count)
+                        .into_iter()
+                        .map(Value::Num)
+                        .collect();
+                }
+                _ => {}
+            }
+        }
         match self.kind {
             Kind::Band | Kind::Point | Kind::Ordinal => self.cats.clone(),
             Kind::Log => ticks::log(self.d0, self.d1, self.tick_count, self.base)
@@ -1306,6 +1359,19 @@ impl Scale {
             .and_then(|f| f.apply(value, self.offset_ms))
         {
             return s;
+        }
+        if self.policy == TickPolicy::G2 {
+            // G2：数值 `String(prettyNumber(d))`；连续时间轴用 d3 多尺度时间格式；
+            // 离散比例尺里的时间值（JSON 里的 ISO 字符串）按 ISO 原样显示。
+            match (self.kind, value) {
+                (k, Value::Time(t)) if k.is_discrete() => return crate::format::iso(*t),
+                (_, Value::Time(t)) => return crate::format::d3_multi_time(*t, self.offset_ms),
+                (_, Value::Num(x)) if self.temporal && self.kind.is_continuous() => {
+                    return crate::format::d3_multi_time(*x as i64, self.offset_ms);
+                }
+                (_, Value::Num(x)) => return crate::format::js_number(*x),
+                _ => return value.to_string(),
+            }
         }
         match (self.kind, value) {
             (k, Value::Time(t)) if k.is_discrete() => {

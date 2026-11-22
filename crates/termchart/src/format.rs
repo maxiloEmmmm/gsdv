@@ -430,6 +430,60 @@ pub fn time_format(ms: i64, pattern: &str, offset_ms: i64) -> String {
     out
 }
 
+/// G2 刻度标签的默认数值文字：`String(prettyNumber(x))`——先按 `toFixed(15)` 去掉浮点噪声，
+/// 再按 JS `Number#toString` 输出（最短往返表示；≥ 1e21 或 < 1e-6 用指数）。
+pub fn js_number(x: f64) -> String {
+    if x.is_nan() {
+        return "NaN".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    let x = if x.abs() < 1e-15 {
+        x
+    } else {
+        format!("{x:.15}").parse::<f64>().unwrap_or(x)
+    };
+    if x == 0.0 {
+        return "0".into();
+    }
+    let abs = x.abs();
+    if abs >= 1e21 || abs < 1e-6 {
+        let s = format!("{x:e}");
+        return match s.split_once('e') {
+            Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
+            _ => s,
+        };
+    }
+    format!("{x}")
+}
+
+/// d3 默认的多尺度时间格式（G2 时间轴刻度）：按时间戳落在哪一级日历边界上选格式——
+/// 毫秒 `.%L`、秒 `:%S`、分 `%I:%M`、时 `%I %p`、日 `%a %d`（周日 `%b %d`）、月 `%B`、年 `%Y`。
+pub fn d3_multi_time(ms: i64, offset_ms: i64) -> String {
+    use crate::time::floor;
+    let pattern = if floor(ms, Unit::Second, 1, offset_ms) < ms {
+        ".%L"
+    } else if floor(ms, Unit::Minute, 1, offset_ms) < ms {
+        ":%S"
+    } else if floor(ms, Unit::Hour, 1, offset_ms) < ms {
+        "%I:%M"
+    } else if floor(ms, Unit::Day, 1, offset_ms) < ms {
+        "%I %p"
+    } else if floor(ms, Unit::Month, 1, offset_ms) < ms {
+        if DateTime::from_millis(ms, offset_ms).weekday() != 0 {
+            "%a %d"
+        } else {
+            "%b %d"
+        }
+    } else if floor(ms, Unit::Year, 1, offset_ms) < ms {
+        "%B"
+    } else {
+        "%Y"
+    };
+    time_format(ms, pattern, offset_ms)
+}
+
 /// 时间刻度的默认格式：按刻度单位选择最短而不含糊的写法。
 pub fn time_tick_pattern(unit: Unit) -> &'static str {
     match unit {
