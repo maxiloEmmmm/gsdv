@@ -3057,3 +3057,121 @@ fn collect_app_events(events: &mut uiloop::Runtime<AppEvent>) -> Vec<AppEvent> {
     events.drain(&mut collect, Duration::from_secs(1));
     collect.0
 }
+
+/// 验证 ```chart 块的事件流：解析同步 -> Prepare 派发 -> 结果合并 -> 源码视图，且都让预览重新测量。
+#[test]
+fn markdown_chart_events_sync_prepare_and_merge_results() {
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+    });
+    let ctx = egui::Context::default();
+    let spec = r#"{"type":"line","data":[{"x":1,"y":2}],"encode":{"x":"x","y":"y"}}"#;
+    let text = format!("# Chart\n\n```chart\n{spec}\n```\n");
+    app.documents[0].text = text.clone();
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownParsed {
+            index: 0,
+            source_hash: markdown_text_hash(&text),
+            outline_entries: Vec::new(),
+            preview_blocks: markdown_preview::parse(&text),
+        },
+    );
+    let id = app.documents[0].markdown_charts.ids()[0];
+    let entry = app.documents[0].markdown_charts.entry(id).unwrap();
+    assert!(!entry.is_ready());
+
+    let background: std::sync::Arc<str> = std::sync::Arc::from("#ffffff");
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartCommand {
+            index: 0,
+            id,
+            command: markdown_chart::MarkdownChartCommand::Prepare {
+                background: background.clone(),
+            },
+        },
+    );
+    assert!(
+        app.documents[0]
+            .markdown_charts
+            .begin_prepare(id, &background)
+            .is_none(),
+        "Prepare handler must mark the block as requested"
+    );
+
+    app.documents[0].markdown_preview_metrics = Some(Default::default());
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartPrepared {
+            index: 0,
+            id,
+            background: background.clone(),
+            result: markdown_chart::PreparedChart::build(spec, &background),
+        },
+    );
+    assert!(
+        app.documents[0]
+            .markdown_charts
+            .entry(id)
+            .unwrap()
+            .is_ready()
+    );
+    assert!(app.documents[0].markdown_preview_metrics.is_none());
+
+    // 结果到了别的文档序号或已消失的块：丢弃，不影响当前文档。
+    app.documents[0].markdown_preview_metrics = Some(Default::default());
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartPrepared {
+            index: 0,
+            id: id ^ 1,
+            background: background.clone(),
+            result: Err("stale".to_string()),
+        },
+    );
+    assert!(app.documents[0].markdown_preview_metrics.is_some());
+
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartCommand {
+            index: 0,
+            id,
+            command: markdown_chart::MarkdownChartCommand::ToggleSource,
+        },
+    );
+    assert!(
+        app.documents[0]
+            .markdown_charts
+            .entry(id)
+            .unwrap()
+            .show_source()
+    );
+    assert!(app.documents[0].markdown_preview_metrics.is_none());
+
+    // 只改其他段落：块标识不变，已 prepare 的结果保留。
+    let edited = text.replace("# Chart", "# Edited chart");
+    app.documents[0].text = edited.clone();
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownParsed {
+            index: 0,
+            source_hash: markdown_text_hash(&edited),
+            outline_entries: Vec::new(),
+            preview_blocks: markdown_preview::parse(&edited),
+        },
+    );
+    assert_eq!(app.documents[0].markdown_charts.ids(), &[id]);
+    assert!(
+        app.documents[0]
+            .markdown_charts
+            .entry(id)
+            .unwrap()
+            .is_ready()
+    );
+}

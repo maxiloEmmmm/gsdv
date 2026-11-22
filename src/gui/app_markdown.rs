@@ -101,7 +101,10 @@ impl GsdvGuiApp {
                                     let preview_width = (ui.available_width() - 4.0).max(80.0);
                                     let preview_height = ui.available_height().max(120.0);
                                     let theme_mode = app.theme_mode;
-                                    ui.scope(|ui| {
+                                    let document_index = app.active_workspace;
+                                    let mut chart_commands = Vec::new();
+                                    let mut chart_next_frame = None;
+                                    let next_scroll_y = ui.scope(|ui| {
                                         ui.set_style(theme::markdown_style(theme_mode));
                                         let output = ScrollArea::vertical()
                                             .id_salt("workspace-preview")
@@ -114,6 +117,11 @@ impl GsdvGuiApp {
                                                 ui.set_min_width(preview_width);
                                                 ui.set_max_width(preview_width);
                                                 if let Some(document) = app.active_document_mut() {
+                                                    let mut chart_ctx =
+                                                        markdown_chart::ChartRenderContext::new(
+                                                            &mut document.markdown_charts,
+                                                            theme_mode,
+                                                        );
                                                     let needs_metrics = document
                                                         .markdown_preview_metrics
                                                         .as_ref()
@@ -135,6 +143,7 @@ impl GsdvGuiApp {
                                                                 &document.markdown_preview_blocks,
                                                                 preview_width,
                                                                 theme_mode,
+                                                                Some(&mut chart_ctx),
                                                             );
                                                         document.markdown_preview_heading_offsets =
                                                             metrics.heading_offsets.clone();
@@ -155,11 +164,14 @@ impl GsdvGuiApp {
                                                             &document.markdown_preview_blocks,
                                                             preview_width,
                                                             theme_mode,
+                                                            Some(&mut chart_ctx),
                                                             metrics,
                                                             viewport.min.y,
                                                             viewport.height(),
                                                         );
                                                     }
+                                                    (chart_commands, chart_next_frame) =
+                                                        chart_ctx.finish();
                                                 }
                                             });
                                         let max_scroll_y = app
@@ -176,7 +188,14 @@ impl GsdvGuiApp {
                                         }
                                         output.state.clamped_offset().y.min(max_scroll_y)
                                     })
-                                    .inner
+                                    .inner;
+                                    app.queue_markdown_chart_commands(
+                                        ui.ctx(),
+                                        document_index,
+                                        chart_commands,
+                                        chart_next_frame,
+                                    );
+                                    next_scroll_y
                                 }
                             },
                         )
