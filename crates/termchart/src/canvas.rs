@@ -339,8 +339,11 @@ impl Canvas {
     pub fn fill_rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
         let (ax, ay) = self.to_pixel(x0.min(x1), y0.min(y1));
         let (bx, by) = self.to_pixel(x0.max(x1), y0.max(y1));
-        let (px0, px1) = (ax.round() as i64, bx.round() as i64);
-        let (py0, py1) = (ay.round() as i64, by.round() as i64);
+        // 每条边各自取整（x.5 一律进位，容差吸收浮点误差）：相邻矩形共用的边两侧取到同一个像素，
+        // 既不重叠也不留缝。
+        let edge = |v: f64| (v + 0.5 + 1e-7).floor() as i64;
+        let (px0, px1) = (edge(ax), edge(bx));
+        let (py0, py1) = (edge(ay), edge(by));
         self.filling(|c| {
             for y in py0..py1 {
                 for x in px0..px1 {

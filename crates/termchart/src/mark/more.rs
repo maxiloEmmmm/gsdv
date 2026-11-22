@@ -15,7 +15,7 @@ impl Mark for Cell {
                 ChannelDesc::new("x").scale(Kind::Band).required(),
                 ChannelDesc::new("y").scale(Kind::Band).required(),
             ],
-            pre: vec!["maybeZeroX", "maybeZeroY"],
+            pre: vec!["maybeZeroX", "maybeZeroY", "maybeZeroPadding"],
             post: vec![],
             default_shape: "cell",
             tooltip: TooltipMode::TwoD,
@@ -111,11 +111,24 @@ impl Mark for Link {
         ctx.paint(el);
         let mut path = Vec::new();
         ctx.coord.map_segment(el.norm[0], el.norm[1], &mut path);
-        if &*el.shape == "smooth" && path.len() >= 2 {
-            path = super::relation::smooth_path(path[0], path[path.len() - 1]);
+        if path.len() < 2 {
+            return;
+        }
+        let (from, to) = (path[0], path[path.len() - 1]);
+        match &*el.shape {
+            "smooth" => path = super::relation::smooth_path(from, to),
+            "vhv" => path = vhv_path(from, to, ctx.kind.transposed, 1.0 / 3.0),
+            "arc" if ctx.kind.polar => {
+                path = quadratic_path(from, ctx.coord.center().0, to);
+            }
+            "arc" => path = half_circle_path(from, to, ctx.coord.aspect),
+            _ => {}
         }
         ctx.canvas.polyline(&path);
-        if &*el.shape == "arrow" {
+        // G2 link 形状的 style.arrow：终点画箭头（smooth / vhv / arc 形状没有箭头）。
+        let arrow =
+            matches!(&*el.shape, "link" | "line") && ctx.style("arrow").bool() == Some(true);
+        if &*el.shape == "arrow" || arrow {
             arrow_head(
                 el,
                 ctx,
@@ -124,6 +137,52 @@ impl Mark for Link {
             );
         }
     }
+}
+
+/// G2 link `vhv`：先沿纵向走 `ratio`，横向到终点所在列，再纵向到终点（转置时横纵互换）。
+fn vhv_path(from: (f64, f64), to: (f64, f64), transposed: bool, ratio: f64) -> Vec<(f64, f64)> {
+    if transposed {
+        let mx = from.0 + (to.0 - from.0) * ratio;
+        vec![from, (mx, from.1), (mx, to.1), to]
+    } else {
+        let my = from.1 + (to.1 - from.1) * ratio;
+        vec![from, (from.0, my), (to.0, my), to]
+    }
+}
+
+/// G2 link `arc`（直角坐标）：以两点为直径的半圆，按屏幕方向顺时针从起点画到终点。
+/// 格子不是正方形：先把纵向换算成与横向同一尺度（除以宽高比），算完再换回来。
+fn half_circle_path(from: (f64, f64), to: (f64, f64), aspect: f64) -> Vec<(f64, f64)> {
+    let aspect = if aspect > 0.0 { aspect } else { 0.5 };
+    let (fx, fy) = (from.0, from.1 / aspect);
+    let (tx, ty) = (to.0, to.1 / aspect);
+    let (cx, cy) = ((fx + tx) / 2.0, (fy + ty) / 2.0);
+    let r = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt() / 2.0;
+    if r < 1e-9 {
+        return vec![from, to];
+    }
+    let a0 = (fy - cy).atan2(fx - cx);
+    let steps = ((r * 2.0) as usize).clamp(12, 96);
+    (0..=steps)
+        .map(|k| {
+            let a = a0 + std::f64::consts::PI * k as f64 / steps as f64;
+            (cx + r * a.cos(), (cy + r * a.sin()) * aspect)
+        })
+        .collect()
+}
+
+/// 二次贝塞尔曲线（G2 link `arc` 在极坐标下以圆心为控制点）。
+fn quadratic_path(a: (f64, f64), c: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+    (0..=32)
+        .map(|k| {
+            let t = f64::from(k) / 32.0;
+            let u = 1.0 - t;
+            (
+                u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0,
+                u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1,
+            )
+        })
+        .collect()
 }
 
 fn arrow_head(el: &Element, ctx: &mut DrawCtx<'_>, from: (f64, f64), to: (f64, f64)) {
@@ -140,6 +199,8 @@ fn arrow_head(el: &Element, ctx: &mut DrawCtx<'_>, from: (f64, f64), to: (f64, f
         6 => '↑',
         _ => '↗',
     };
+    // 终点恰好在绘图区右 / 下边界上时收进来（否则箭头落在坐标轴那一格、被裁掉）。
+    let to = onto_plot(ctx.coord, to);
     ctx.glyph(to.0.floor() as i32, to.1.floor() as i32, glyph, el);
 }
 
@@ -354,6 +415,12 @@ impl Mark for Boxplot {
             box_encode = box_encode.with("color", "color").with("series", "color");
             point_encode = point_encode.with("color", "color").with("series", "color");
         }
+        // 形状（例如 G2 小提琴图里叠在 density 上的 'violin' 细箱）保留到 box 子 mark。
+        if !encode.get("shape").is_null() {
+            box_encode
+                .obj_mut()
+                .set("shape", encode.get("shape").clone());
+        }
         let mut box_mark = mark.clone();
         let o = box_mark.obj_mut();
         o.set("type", Opt::from("box"));
@@ -429,14 +496,36 @@ impl Mark for Boxplot {
         }
         ctx.paint(el);
         let m: Vec<(f64, f64)> = el.norm.iter().map(|&p| ctx.coord.map(p)).collect();
+        let line = |c: &mut Canvas, a: (f64, f64), b: (f64, f64)| c.line(a.0, a.1, b.0, b.1);
+        let median_color = ctx.theme.background.unwrap_or(Rgb(255, 255, 255));
+        // G2 box 的 violin 形状：叠在小提琴（density）上的细箱——中线贯穿须线，
+        // q1..q3 一个约 1 格（8px）宽的窄条，中位数一个背景色的点；不画整宽箱体，免得盖住小提琴。
+        if &*el.shape == "violin" && !ctx.kind.polar {
+            line(ctx.canvas, m[0], m[9]);
+            let (q3, q1) = (m[1], m[8]);
+            let off = if ctx.kind.transposed {
+                (0.0, 0.25)
+            } else {
+                (0.5, 0.0)
+            };
+            ctx.canvas.fill_polygon(&[
+                (q3.0 - off.0, q3.1 - off.1),
+                (q3.0 + off.0, q3.1 + off.1),
+                (q1.0 + off.0, q1.1 + off.1),
+                (q1.0 - off.0, q1.1 - off.1),
+            ]);
+            let med = ((m[6].0 + m[7].0) / 2.0, (m[6].1 + m[7].1) / 2.0);
+            ctx.canvas
+                .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
+            line(ctx.canvas, med, med);
+            return;
+        }
         // 箱体（填充）、中位线、上下须线与端线。
         ctx.canvas.fill_polygon(&[m[2], m[3], m[4], m[5]]);
-        let line = |c: &mut Canvas, a: (f64, f64), b: (f64, f64)| c.line(a.0, a.1, b.0, b.1);
         line(ctx.canvas, m[0], m[1]);
         line(ctx.canvas, m[8], m[9]);
         line(ctx.canvas, m[10], m[11]);
         line(ctx.canvas, m[12], m[13]);
-        let median_color = ctx.theme.background.unwrap_or(Rgb(255, 255, 255));
         ctx.canvas
             .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
         line(ctx.canvas, m[6], m[7]);

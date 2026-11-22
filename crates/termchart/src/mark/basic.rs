@@ -46,6 +46,18 @@ impl Mark for Interval {
             1.0
         };
         let width = group_width * ratio;
+        // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
+        let sizes = ctx.v("size");
+        let size_scale = {
+            let len = if ctx.kind.polar {
+                ctx.coord.width
+            } else if ctx.kind.transposed {
+                ctx.coord.height * 16.0 / 8.0
+            } else {
+                ctx.coord.width
+            };
+            1.0 / (8.0 * len.max(1.0))
+        };
         for &i in &ctx.state.index {
             let r = i as usize;
             let x = xs[r];
@@ -61,7 +73,13 @@ impl Mark for Interval {
             let offset =
                 series.map_or(0.0, |s| if s[r].is_nan() { 0.0 } else { s[r] }) * group_width;
             let x0 = x + offset;
-            let (x1, x2) = (x0, x0 + width);
+            let (x1, x2) = match sizes.map(|v| v[r]).filter(|v| v.is_finite()) {
+                Some(px) => {
+                    let (mid, half) = (x0 + width / 2.0, px * size_scale / 2.0);
+                    (mid - half, mid + half)
+                }
+                None => (x0, x0 + width),
+            };
             out.push(Geom {
                 index: i,
                 points: vec![(x1, y), (x2, y), (x2, y1), (x1, y1)],
@@ -101,12 +119,39 @@ impl Mark for Interval {
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));
         let (mut x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
         let (mut y0, mut y1) = (a.1.min(b.1), a.1.max(b.1));
-        // 带方向对齐到整格：与坐标轴标签同一规则（标签在 floor(中心) 那一格），至少占一格，
+        // G2 rect 形状的 minWidth / maxWidth（带方向）与 minHeight（数值方向），像素换算成格：
+        // 横向约 8px 一格、纵向约 16px 一行。宽度被限制时以带中心为准，高度不足时从基线向外长。
+        let px = |key: &str| ctx.style(key).num();
+        let (band_px, value_px) = if ctx.kind.transposed {
+            (16.0, 8.0)
+        } else {
+            (8.0, 16.0)
+        };
+        let (min_w, max_w) = (
+            px("minWidth").map_or(0.0, |v| v / band_px),
+            px("maxWidth").map_or(f64::INFINITY, |v| v / band_px),
+        );
+        let clamp_band = |lo: f64, hi: f64| -> (f64, f64) {
+            let w = hi - lo;
+            let cw = w.clamp(min_w.min(max_w), max_w);
+            if (cw - w).abs() < 1e-12 {
+                return snap_band(lo, hi);
+            }
+            snap_centered((lo + hi) / 2.0, cw)
+        };
+        // 带方向对齐到整格（与坐标轴标签同一规则），至少占一格，
         // 否则带宽不足一格时柱子和标签会错行、或者被相邻柱子覆盖。
         if ctx.kind.transposed {
-            (y0, y1) = snap_band(y0, y1);
+            (y0, y1) = clamp_band(y0, y1);
         } else {
-            (x0, x1) = snap_band(x0, x1);
+            (x0, x1) = clamp_band(x0, x1);
+        }
+        if let Some(min_h) = px("minHeight").map(|v| v / value_px) {
+            if ctx.kind.transposed && x1 - x0 < min_h {
+                x1 = x0 + min_h;
+            } else if !ctx.kind.transposed && y1 - y0 < min_h {
+                y0 = y1 - min_h;
+            }
         }
         if hollow {
             ctx.canvas.polyline(&[
@@ -152,13 +197,28 @@ fn sector_separators(el: &Element, ctx: &mut DrawCtx<'_>) {
     }
 }
 
-/// 把带区间 `[a, b)`（格）对齐到整格：占 `max(1, round(宽))` 格，以 `floor(中心)` 为中心。
+/// 把带区间 `[a, b)`（格）对齐到整格：两条边各自取整（x.5 进位，带容差吸收浮点误差），至少一格。
+///
+/// 带比例尺已经对齐整格时（`Scale::snap_to_cells`）输入本来就是整数，这里不改变；
+/// 无内边距、步长不是整数的带（热力格、直方图）按边取整，相邻带共用同一条边，不重叠也不留缝。
+/// 坐标轴标签在带中心所在格，总落在这个区间里。
 pub fn snap_band(a: f64, b: f64) -> (f64, f64) {
     let (lo, hi) = (a.min(b), a.max(b));
-    let cells = (hi - lo).round().max(1.0);
-    // 以精确中心为准；一格时等价于 floor(中心)，与坐标轴标签所在行一致。
-    let start = ((lo + hi) / 2.0 - cells / 2.0).round();
+    let start = cell_edge(lo);
+    (start, cell_edge(hi).max(start + 1.0))
+}
+
+/// 以 `center` 为中心放一个 `width` 格宽的带：宽度取整（至少一格），起点按中心取整。
+/// 中心相同小数部分的带（同一带比例尺）宽度、对齐方式一致。
+pub fn snap_centered(center: f64, width: f64) -> (f64, f64) {
+    let cells = (width + 1e-9).round().max(1.0);
+    let start = cell_edge(center - cells / 2.0);
     (start, start + cells)
+}
+
+/// 格边界取整：`round`，但 x.5 附近的浮点误差统一进位，共用的边两侧算出同一个整数。
+pub fn cell_edge(x: f64) -> f64 {
+    (x + 0.5 + 1e-7).floor()
 }
 
 /// 曲线插值：把一段归一化折线按形状变换（阶梯、平滑）。
@@ -246,7 +306,13 @@ fn monotone(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// 把归一化折线映射到格坐标。极坐标下与 G2（`lineRadial` / `areaRadial` + `curveLinear`）
 /// 一样相邻点之间连直线（弦），不沿圆弧细分：四个等半径的点是正方形而不是圆。
 fn map_path(ctx: &DrawCtx<'_>, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    points.iter().map(|&p| ctx.coord.map(p)).collect()
+    if ctx.kind.polar {
+        return points.iter().map(|&p| ctx.coord.map(p)).collect();
+    }
+    points
+        .iter()
+        .map(|&p| onto_plot(ctx.coord, ctx.coord.map(p)))
+        .collect()
 }
 
 /// 极坐标闭合路径（G2 `curveLinearClosed`）的终点：角度方向整圈时用 `x + 1`
@@ -343,7 +409,27 @@ impl Mark for Line {
             draw_gradient_line(el, ctx, close, width);
             return;
         }
-        for mut seg in segments(&el.norm) {
+        if &*el.shape == "trail" && el.point_sizes.len() == el.norm.len() && !ctx.kind.polar {
+            draw_trail(el, ctx);
+            return;
+        }
+        let segs = segments(&el.norm);
+        // G2 `style.connect`：用 connectStroke（默认同色）把缺失值两侧的段连起来。
+        if ctx.style("connect").bool() == Some(true) && segs.len() > 1 {
+            if let Some(c) = ctx.style("connectStroke").str().and_then(Rgb::parse) {
+                ctx.canvas
+                    .set_paint(Paint::opaque(c, ctx.priority, el.id).with_opacity(ctx.opacity));
+            }
+            for w in segs.windows(2) {
+                let (Some(&a), Some(&b)) = (w[0].last(), w[1].first()) else {
+                    continue;
+                };
+                let path = map_path(ctx, &[a, b]);
+                ctx.canvas.polyline(&path);
+            }
+            ctx.paint(el);
+        }
+        for mut seg in segs {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
                 seg.push(closing_point(ctx, seg[0]));
             }
@@ -358,6 +444,40 @@ impl Mark for Line {
             }
         }
     }
+}
+
+/// G2 trail：线宽随 size 通道变化的折线，画成填充多边形（沿法线两侧各偏移半个线宽）。
+/// 线宽是 px：先换算到"方格"单位（横向 8px、纵向 16px 一格）算法线，再换回格坐标。
+fn draw_trail(el: &Element, ctx: &mut DrawCtx<'_>) {
+    let pts: Vec<(f64, f64)> = el.norm.iter().map(|&p| ctx.coord.map(p)).collect();
+    let n = pts.len();
+    let mut upper = Vec::with_capacity(n);
+    let mut lower = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+        // px 空间里的切线与法线。
+        let (tx, ty) = ((b.0 - a.0) * 8.0, (b.1 - a.1) * 16.0);
+        let len = tx.hypot(ty);
+        let (nx, ny) = if len > 1e-9 {
+            (-ty / len, tx / len)
+        } else {
+            (0.0, 1.0)
+        };
+        let half = el.point_sizes[i].max(1.0) / 2.0;
+        let (ox, oy) = (nx * half / 8.0, ny * half / 16.0);
+        let p = pts[i];
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            continue;
+        }
+        upper.push((p.0 + ox, p.1 + oy));
+        lower.push((p.0 - ox, p.1 - oy));
+    }
+    ctx.paint(el);
+    let mut poly = upper.clone();
+    poly.extend(lower.iter().rev());
+    ctx.canvas.fill_polygon(&poly);
+    // 很细的部分填充不出像素：再沿中线画一条，保证连续。
+    ctx.canvas.polyline(&pts);
 }
 
 /// 逐段着色的折线（G2 `style.gradient`）。终端里每格只有一个前景色，所以不做连续渐变：
@@ -542,20 +662,32 @@ impl Mark for Point {
         };
         let series = ctx.v("series");
         let bw = ctx.bandwidth("x");
+        // G2 point：有 x1 / y1（例如 bin 的区间）时取中点；dx / dy（jitter）是归一化偏移。
+        let (x1s, y1s) = (ctx.v("x1"), ctx.v("y1"));
+        let (dxs, dys) = (ctx.v("dx"), ctx.v("dy"));
+        let mid = |a: f64, b: Option<&[f64]>, r: usize| match b.map(|v| v[r]) {
+            Some(b) if b.is_finite() => (a + b) / 2.0,
+            _ => a,
+        };
+        let shift = |v: Option<&[f64]>, r: usize| match v.map(|v| v[r]) {
+            Some(d) if d.is_finite() => d,
+            _ => 0.0,
+        };
         for &i in &ctx.state.index {
             let r = i as usize;
             if xs[r].is_nan() || ys[r].is_nan() {
                 continue;
             }
+            let (x0, y0) = (mid(xs[r], x1s, r), mid(ys[r], y1s, r));
             let offset = series.map_or(0.0, |s| s[r] * bw);
             let x = if series.is_some() {
-                xs[r] + offset + ctx.bandwidth("series") * bw / 2.0
+                x0 + offset + ctx.bandwidth("series") * bw / 2.0
             } else {
-                x_center(ctx, xs[r])
+                x_center(ctx, x0)
             };
             out.push(Geom {
                 index: i,
-                points: vec![(x, y_center(ctx, ys[r]))],
+                points: vec![(x + shift(dxs, r), y_center(ctx, y0) + shift(dys, r))],
                 series: Vec::new(),
             });
         }
@@ -567,39 +699,118 @@ impl Mark for Point {
 
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         let Some(&p) = el.norm.first() else { return };
-        let (x, y) = ctx.coord.map(p);
-        // 大小：G2 半径单位是 px；按约 8px 一格换算。半径不足一格时画字形。
-        let radius = el.size / 8.0;
-        if radius >= 0.9 {
-            ctx.paint(el);
-            let hollow = el.shape.starts_with("hollow");
-            let (sx, sy) = ctx.canvas.sub();
-            let (rx, ry) = (
-                radius * f64::from(sx),
-                radius * ctx.coord.aspect * f64::from(sy),
-            );
-            let (cx, cy) = (x * f64::from(sx), y * f64::from(sy));
-            let (x0, x1) = ((cx - rx).floor() as i64, (cx + rx).ceil() as i64);
-            let (y0, y1) = ((cy - ry).floor() as i64, (cy + ry).ceil() as i64);
-            for py in y0..=y1 {
-                for px in x0..=x1 {
-                    let d = ((px as f64 + 0.5 - cx) / rx).powi(2)
-                        + ((py as f64 + 0.5 - cy) / ry).powi(2);
-                    let edge = d <= 1.0 && d >= (1.0 - 2.0 / rx.max(1.0)).powi(2);
-                    if (hollow && edge) || (!hollow && d <= 1.0) {
-                        ctx.canvas.plot(px, py);
-                    }
-                }
-            }
+        let (x, y) = onto_plot(ctx.coord, ctx.coord.map(p));
+        if !(x.is_finite() && y.is_finite()) {
             return;
         }
-        ctx.glyph(
-            x.floor() as i32,
-            y.floor() as i32,
-            point_glyph(&el.shape),
-            el,
-        );
+        // 大小：G2 半径单位是 px；横向按约 8px 一格换算，纵向再乘格子宽高比。
+        // 半径不足一格时画字形（按半径分大小档），否则按形状画。
+        let radius = el.size / 8.0;
+        let shape = &*el.shape;
+        let (col, row) = (x.floor() as i32, y.floor() as i32);
+        if radius < 0.9 {
+            ctx.glyph(col, row, point_glyph_sized(shape, el.size), el);
+            return;
+        }
+        let (rx, ry) = (radius, radius * ctx.coord.aspect);
+        // 线形符号的格范围：至少包含中心所在格。
+        let cols = || ((x - rx).round() as i32).min(col)..=((x + rx).round() as i32 - 1).max(col);
+        let rows = || ((y - ry).round() as i32).min(row)..=((y + ry).round() as i32 - 1).max(row);
+        match shape {
+            // 竖线 / 横线 / 加号：用制表符，一格一个，比子像素线清楚，也不会变成圆斑。
+            "line" | "tick" => {
+                for yy in rows() {
+                    ctx.glyph(col, yy, '│', el);
+                }
+            }
+            "hyphen" | "dash" | "dot" => {
+                for xx in cols() {
+                    ctx.glyph(xx, row, '─', el);
+                }
+            }
+            "plus" => {
+                for xx in cols() {
+                    ctx.glyph(xx, row, '─', el);
+                }
+                for yy in rows() {
+                    ctx.glyph(col, yy, if yy == row { '┼' } else { '│' }, el);
+                }
+            }
+            _ => {
+                ctx.paint(el);
+                let hollow = shape.starts_with("hollow");
+                match marker_polygon(shape, x, y, rx, ry) {
+                    Some(poly) if hollow => {
+                        let mut closed = poly.clone();
+                        closed.push(poly[0]);
+                        ctx.canvas.polyline(&closed);
+                    }
+                    Some(poly) => ctx.canvas.fill_polygon(&poly),
+                    None if shape == "cross" => {
+                        ctx.canvas.line(x - rx, y - ry, x + rx, y + ry);
+                        ctx.canvas.line(x + rx, y - ry, x - rx, y + ry);
+                    }
+                    None => draw_ellipse(ctx, x, y, rx, ry, hollow),
+                }
+            }
+        }
     }
+}
+
+/// 实心 / 空心椭圆（子像素；`rx`、`ry` 是格坐标下的横纵半径）。
+fn draw_ellipse(ctx: &mut DrawCtx<'_>, x: f64, y: f64, rx: f64, ry: f64, hollow: bool) {
+    let (sx, sy) = ctx.canvas.sub();
+    let (rx, ry) = (rx * f64::from(sx), ry * f64::from(sy));
+    let (cx, cy) = (x * f64::from(sx), y * f64::from(sy));
+    let (x0, x1) = ((cx - rx).floor() as i64, (cx + rx).ceil() as i64);
+    let (y0, y1) = ((cy - ry).floor() as i64, (cy + ry).ceil() as i64);
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let d = ((px as f64 + 0.5 - cx) / rx).powi(2) + ((py as f64 + 0.5 - cy) / ry).powi(2);
+            let edge = d <= 1.0 && d >= (1.0 - 2.0 / rx.max(1.0)).powi(2);
+            if (hollow && edge) || (!hollow && d <= 1.0) {
+                ctx.canvas.plot(px, py);
+            }
+        }
+    }
+}
+
+/// G2 `utils/marker.ts` 的多边形符号（格坐标，`rx`、`ry` 是横纵半径）。圆形与线形返回 `None`。
+fn marker_polygon(shape: &str, x: f64, y: f64, rx: f64, ry: f64) -> Option<Vec<(f64, f64)>> {
+    let base = shape.strip_prefix("hollow").unwrap_or(shape);
+    Some(match base.to_ascii_lowercase().as_str() {
+        "square" | "rect" => vec![
+            (x - rx, y - ry),
+            (x + rx, y - ry),
+            (x + rx, y + ry),
+            (x - rx, y + ry),
+        ],
+        "diamond" => {
+            let hr = rx * 0.618;
+            vec![(x - hr, y), (x, y - ry), (x + hr, y), (x, y + ry)]
+        }
+        "triangle" => {
+            let d = ry * (std::f64::consts::PI / 3.0).sin();
+            vec![(x - rx, y + d), (x, y - d), (x + rx, y + d)]
+        }
+        "triangledown" => {
+            let d = ry * (std::f64::consts::PI / 3.0).sin();
+            vec![(x - rx, y - d), (x + rx, y - d), (x, y + d)]
+        }
+        "hexagon" => (0..6)
+            .map(|k| {
+                let a = std::f64::consts::PI / 3.0 * f64::from(k) + std::f64::consts::PI / 6.0;
+                (x + rx * a.cos(), y + ry * a.sin())
+            })
+            .collect(),
+        "bowtie" => vec![
+            (x - rx, y + ry),
+            (x + rx, y - ry),
+            (x + rx, y + ry),
+            (x - rx, y - ry),
+        ],
+        _ => return None,
+    })
 }
 
 /// 文字（G2 text）。
@@ -615,7 +826,8 @@ impl Mark for Text {
                 ChannelDesc::new("fontSize").scale(Kind::Identity),
                 ChannelDesc::new("rotate").scale(Kind::Identity),
             ],
-            pre: vec!["maybeTuple", "maybeZeroX", "maybeZeroY"],
+            // G2 text 没有 maybeZeroX / maybeZeroY：缺 x / y 时放在中间，不往共享比例尺里塞 0。
+            pre: vec!["maybeTuple", "maybeVisualPosition"],
             post: vec![],
             default_shape: "text",
             tooltip: TooltipMode::None,
@@ -624,6 +836,30 @@ impl Mark for Text {
     }
 
     fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
+        // style.x / style.y（G2 visualMark）：绘图区内的像素或百分比，不经过比例尺和坐标变换。
+        let visual = ctx.state.opts.get("_visual");
+        if !visual.is_null() {
+            let c = ctx.coord;
+            let along = |o: &Opt, len: f64, per_cell: f64| match o {
+                Opt::Str(s) => s.strip_suffix('%').map_or_else(
+                    || s.trim().parse::<f64>().map_or(0.0, |px| px / per_cell),
+                    |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
+                ),
+                o => o.num().map_or(0.0, |px| px / per_cell),
+            };
+            let cell = (
+                c.x + along(visual.get("x"), c.width, 8.0),
+                c.y + along(visual.get("y"), c.height, 16.0),
+            );
+            if let Some(&i) = ctx.state.index.first() {
+                out.push(Geom {
+                    index: i,
+                    points: vec![c.invert(cell)],
+                    series: Vec::new(),
+                });
+            }
+            return;
+        }
         let xs = ctx.v("x");
         let ys = ctx.v("y");
         for &i in &ctx.state.index {

@@ -181,6 +181,8 @@ pub struct Scale {
     pinned: HashMap<Arc<str>, usize>,
     /// 刻度步长缓存（格式化标签时用，避免每个标签都重算刻度）。
     tick_step: std::sync::OnceLock<f64>,
+    /// 带比例尺对齐整格：归一化值域 `[0, 1]` 对应的格数（0 表示不对齐）。见 [`Scale::snap_to_cells`]。
+    cells: f64,
 }
 
 /// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
@@ -434,6 +436,7 @@ impl ScaleDesc {
                 .map(|(i, v)| (v.to_key(), i))
                 .collect(),
             tick_step: std::sync::OnceLock::new(),
+            cells: 0.0,
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -814,12 +817,91 @@ impl Scale {
         (offset, step, bandwidth)
     }
 
-    /// 带宽（值域单位）。点比例尺为 0。
+    /// 带宽（值域单位）。点比例尺为 0。对齐整格时是整数格。
     pub fn bandwidth(&self) -> f64 {
         if self.kind == Kind::Band {
-            self.band().2
+            match self.cell_band() {
+                Some(w) => w / self.cells,
+                None => self.band().2,
+            }
         } else {
             0.0
+        }
+    }
+
+    /// 内边距（`paddingInner`）。
+    pub fn padding_inner(&self) -> f64 {
+        self.padding_inner
+    }
+
+    /// 让带比例尺的每个带落在整格上：归一化 `[0, 1]` 对应 `cells` 格（绘图区沿该轴的格数）。
+    ///
+    /// 所有带宽度相同（整数格），起点按精确中心取整；步长不是整数时相邻间距相差一格，
+    /// 但柱宽一致（宽度不一致比间距不一致显眼得多）。有内边距且步长 ≥ 2 格时至少留一格空隙，
+    /// 否则相邻柱子连成一片。坐标轴标签、柱子、分组（dodge）都经过 `map` / `bandwidth`，
+    /// 共用同一取整规则。
+    pub fn snap_to_cells(&mut self, cells: f64) {
+        if self.kind == Kind::Band && cells >= 1.0 {
+            self.cells = cells;
+        }
+    }
+
+    /// 分组柱（dodge）的 series 比例尺：在 `cells` 格宽的组内对齐整格。无内边距且放不下整数步长时，
+    /// 子柱取同样的整数宽度、整组居中（组内两侧留空），而不是宽窄交替地铺满。
+    pub fn pack_to_cells(&mut self, cells: f64) {
+        let n = self.cats.len() as f64;
+        if self.kind != Kind::Band || n == 0.0 || cells < 1.0 {
+            return;
+        }
+        if self.padding_inner <= 1e-9 && self.padding_outer <= 1e-9 {
+            let sub = (cells / n + 1e-9).floor();
+            if sub >= 1.0 {
+                let off = ((cells - n * sub) / 2.0).floor();
+                self.range = Range::Num(vec![off / cells, (off + n * sub) / cells]);
+            }
+        }
+        self.snap_to_cells(cells);
+    }
+
+    /// 对齐整格时每个带的宽度（格）。步长不足一格（类别比格多）或无内边距且步长不是整数时
+    /// 返回 `None`：前者没法对齐，后者交给绘制时按边取整（相邻带共用边、不留缝）。
+    fn cell_band(&self) -> Option<f64> {
+        if self.cells <= 0.0 || self.cats.is_empty() {
+            return None;
+        }
+        let (_, step, bw) = self.band();
+        let (r0, r1) = self.num_range();
+        if (r1 - r0).abs() < 1e-12 {
+            return None;
+        }
+        let step_c = step * self.cells;
+        let bw_c = bw * self.cells;
+        if step_c < 1.0 - 1e-9 {
+            return None;
+        }
+        let whole = (step_c + 1e-9).floor();
+        let gapless = self.padding_inner <= 1e-9;
+        if gapless && (step_c - whole).abs() > 1e-6 {
+            return None;
+        }
+        let max = if !gapless && whole >= 2.0 {
+            whole - 1.0
+        } else {
+            whole
+        };
+        Some((bw_c + 1e-9).round().clamp(1.0, max))
+    }
+
+    /// 带中心（值域单位），坐标轴标签用。带宽是偶数格时中心落在格边界上，向起点偏 1/4 格，
+    /// 保证标签总在柱子中间那两格里的同一侧，不会因为浮点误差在上下两格之间跳。
+    pub fn band_center(&self, value: &Value) -> f64 {
+        let p = self.map(value);
+        let bw = self.bandwidth();
+        match self.cell_band() {
+            Some(w) if self.kind == Kind::Band && w as i64 % 2 == 0 => {
+                p + bw / 2.0 - 0.25 / self.cells
+            }
+            _ => p + bw / 2.0,
         }
     }
 
@@ -873,13 +955,17 @@ impl Scale {
                 let Some(i) = self.index_of(value) else {
                     return f64::NAN;
                 };
-                let (offset, step, _) = self.band();
+                let (offset, step, bw) = self.band();
                 let (r0, r1) = self.num_range();
                 let pos = offset + step * i as f64;
-                if r1 < r0 {
-                    r0 + r1 - pos - self.bandwidth()
-                } else {
-                    pos
+                let pos = if r1 < r0 { r0 + r1 - pos - bw } else { pos };
+                match self.cell_band() {
+                    // 整格：按精确中心放一个 w 格宽的带，起点取整（x.5 一律进位，带一点容差吸收浮点误差）。
+                    Some(w) => {
+                        let center = (pos + bw / 2.0) * self.cells;
+                        (center - w / 2.0 + 0.5 + 1e-7).floor() / self.cells
+                    }
+                    None => pos,
                 }
             }
             Kind::Ordinal => match &self.range {
