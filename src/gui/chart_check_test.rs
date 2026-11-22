@@ -1,0 +1,107 @@
+use super::*;
+
+const BAR: &str = r#"{"type": "interval", "height": 160,
+  "data": [{"genre": "Sports", "sold": 275}, {"genre": "Strategy", "sold": 115}],
+  "encode": {"x": "genre", "y": "sold"}}"#;
+
+#[test]
+fn chart_sources_report_first_content_line_and_skip_other_fences() {
+    let markdown = format!(
+        "# Plan\n\n```json\n{{\"type\": \"interval\"}}\n```\n\n```chart\n{BAR}\n```\n\n~~~Chart json\n{{}}\n~~~\n"
+    );
+    let blocks = chart_sources(&markdown);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].line, 8);
+    assert!(blocks[0].source.starts_with("{\"type\": \"interval\""));
+    assert_eq!(blocks[1].line, 14, "BAR spans three lines");
+    assert_eq!(blocks[1].source, "{}\n");
+}
+
+#[test]
+fn check_source_renders_valid_spec_at_preview_size() {
+    match check_source(BAR, 1, 60) {
+        Verdict::Ok {
+            kind,
+            elements,
+            width,
+            height,
+            preview,
+        } => {
+            assert_eq!(kind, "interval");
+            assert_eq!(elements, 2);
+            assert_eq!((width, height), (60, 10), "height 160px = 10 rows");
+            assert!(preview.contains("Sports"), "{preview}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn check_source_maps_json_syntax_errors_to_file_lines() {
+    let source = "{\"type\": \"line\",\n \"data\": [1, 2],\n}";
+    match check_source(source, 20, 60) {
+        Verdict::Error(message) => {
+            assert!(message.contains("文件第 22 行"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn check_source_reports_spec_errors_with_json_path_and_suggestion() {
+    let source =
+        r#"{"type": "bars", "data": [{"a": "x", "b": 1}], "encode": {"x": "a", "y": "b"}}"#;
+    match check_source(source, 1, 60) {
+        Verdict::Error(message) => {
+            assert!(message.starts_with("$.type"), "{message}");
+            assert!(message.contains("\"interval\""), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn check_source_warns_when_nothing_is_drawn() {
+    let source = r#"{"type": "interval", "data": [{"a": "x", "b": 1}],
+        "encode": {"x": "a", "y": "b"}, "transform": [{"type": "filter", "expr": "d.b > 5"}]}"#;
+    assert!(matches!(check_source(source, 1, 60), Verdict::Empty { .. }));
+}
+
+#[test]
+fn report_exits_with_error_code_when_any_block_fails() {
+    let dir = std::env::temp_dir().join(format!(
+        "gsdv-chart-check-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("good.md");
+    let bad = dir.join("bad.md");
+    std::fs::write(&good, format!("```chart\n{BAR}\n```\n")).unwrap();
+    std::fs::write(
+        &bad,
+        "text\n\n```chart\n{\"type\": \"interval\", \"data\": [{\"a\": 1}], \"encode\": {\"x\": \"a\", \"y\": \"A\"}}\n```\n",
+    )
+    .unwrap();
+    let mut out = String::new();
+    let good_path = good.display().to_string();
+    assert_eq!(
+        report(std::slice::from_ref(&good_path), false, false, 60, &mut out),
+        0
+    );
+    assert!(
+        out.contains(&format!("✓ {good_path}:2 (chart #1)")),
+        "{out}"
+    );
+    let mut out = String::new();
+    let bad_path = bad.display().to_string();
+    assert_eq!(
+        report(std::slice::from_ref(&bad_path), false, false, 60, &mut out),
+        1
+    );
+    assert!(out.contains(&format!("✗ {bad_path}:4 (chart #1)")), "{out}");
+    assert!(out.contains("$.encode.y"), "{out}");
+    let _ = std::fs::remove_dir_all(dir);
+}
