@@ -247,3 +247,44 @@ fn constant_position_encode_joins_shared_scale() {
     assert_eq!(ys.len(), 1);
     assert!(ys[0].d1 >= 100.0);
 }
+
+#[test]
+fn space_layer_child_pixel_box_becomes_a_proportional_area() {
+    let spec = r#"{"type": "spaceLayer", "data": [{"k": "a", "v": 1}, {"k": "b", "v": 2}],
+        "children": [
+          {"type": "interval", "encode": {"x": "k", "y": "v"}},
+          {"type": "interval", "x": 320, "y": 0, "width": 320, "height": 240,
+           "encode": {"y": "v", "color": "k"}, "transform": [{"type": "stackY"}],
+           "coordinate": {"type": "theta"}, "legend": false}]}"#;
+    let (c, _) = render(spec, 80, 24);
+    let views = &c.plan().unwrap().views;
+    assert_eq!(views[0].rect, (0, 0, 80, 24));
+    assert_eq!(views[1].rect, (40, 0, 40, 12), "右上四分之一");
+}
+
+#[test]
+fn repeat_matrix_position_builds_square_matrix_with_outer_axes() {
+    let spec = r#"{"type": "repeatMatrix",
+        "data": [{"a": 1, "b": 5, "c": 9}, {"a": 2, "b": 3, "c": 7}, {"a": 3, "b": 4, "c": 8}],
+        "encode": {"position": ["a", "b", "c"]},
+        "children": [{"type": "point"}]}"#;
+    let (mut c, text) = render(spec, 90, 30);
+    let cells = cells(&mut c);
+    assert_eq!(cells.len(), 9, "{text}");
+    // 第一行的 y 是倒序的最后一个字段 c，第一列的 x 是 a。
+    let y0 = cells[0].scales.iter().find(|s| &*s.key == "y").unwrap();
+    let x0 = cells[0].scales.iter().find(|s| &*s.key == "x").unwrap();
+    assert!(y0.d1 >= 9.0 && x0.d1 <= 3.5, "{text}");
+    // 各格不同步：右上格的 x 是 c（7..9）。
+    let x2 = cells[2].scales.iter().find(|s| &*s.key == "x").unwrap();
+    assert!(x2.d0 >= 6.0, "{text}");
+    // 只有最下行有 x 轴标签、最左列有 y 轴标签。
+    let labelled = |v: &ViewPlan, pos: &str| {
+        v.axes
+            .iter()
+            .any(|a| a.position == pos && a.ticks.iter().any(|t| t.show))
+    };
+    assert!(labelled(&cells[0], "left") && !labelled(&cells[1], "left"));
+    assert!(labelled(&cells[6], "bottom") && !labelled(&cells[0], "bottom"));
+    assert_eq!(text.matches('●').count(), 27, "{text}");
+}

@@ -297,10 +297,27 @@ fn expand(
             out.push(StdView { opts, marks, area });
         }
         "spaceLayer" => {
+            // 子节点的 x / y / width / height（像素）按父节点的像素尺寸（默认 G2 画布 640×480）
+            // 换算成比例：终端尺寸各不相同，按比例放比按每格像素数放更稳。
+            let pw = node.get("width").num().unwrap_or(640.0).max(1.0);
+            let ph = node.get("height").num().unwrap_or(480.0).max(1.0);
             for (i, child) in children.iter().enumerate() {
+                let px = |k: &str| child.get(k).num();
+                let sub = if ["x", "y", "width", "height"]
+                    .iter()
+                    .any(|k| px(k).is_some())
+                {
+                    let x = (px("x").unwrap_or(0.0) / pw).clamp(0.0, 1.0);
+                    let y = (px("y").unwrap_or(0.0) / ph).clamp(0.0, 1.0);
+                    let w = px("width").map_or(1.0 - x, |v| v / pw).clamp(0.0, 1.0 - x);
+                    let h = px("height").map_or(1.0 - y, |v| v / ph).clamp(0.0, 1.0 - y);
+                    area.sub(x, y, w, h)
+                } else {
+                    area
+                };
                 expand(
                     child,
-                    area,
+                    sub,
                     &data,
                     &format!("{path}.children[{i}]"),
                     registry,
@@ -369,58 +386,19 @@ fn expand(
     Ok(())
 }
 
-/// 分面（G2 `facetRect`）：按 encode.x / encode.y 字段把数据切成网格。
-///
-/// 展开成：
-/// - 一个框架视图（`_facetFrame`）：整个分面的标题和图例（G2 `inferColor`：颜色编码取子节点里
-///   最后出现的那个，图例只画一次，按 `legend.color.position` 放）；
-/// - 每格一个视图（`_facet`：分组、行列、列标题、行标题、行列权重），包含**全部**子 mark。
-///   位置比例尺在同组分面之间同步（[`sync_facet_scales`]，`scale.y.facet: false` 的不同步），
-///   绘图区在 layout 时按网格对齐（`layout::facet_plots`）。
-///
-/// 分面自己的 `scale.x` / `scale.y` 描述的是行列（定义域决定顺序），不会传给子 mark；
-/// `scale.color` 等其他比例尺选项会传下去。嵌套的 facetRect 放进外层格子（`_facetParent`）。
-fn facet_rect(
+/// 分面类组合（facetRect、repeatMatrix）的框架视图：整体的标题与图例（G2 `inferColor`：
+/// 颜色编码取子节点里最后出现的那个，图例只画一次）。返回整体的颜色定义域（子 mark 用它，
+/// 保证各格的颜色与图例一致）。
+fn facet_frame(
     node: &Opt,
+    table: &Arc<Table>,
+    group: usize,
     area: Area,
-    data: &Opt,
     path: &str,
     registry: &Registry,
     out: &mut Vec<StdView>,
-) -> Result<(), SpecError> {
-    let mut table =
-        table_of(data).ok_or_else(|| err(&format!("{path}.data"), "facetRect 需要数据"))?;
-    for (i, t) in data.get("transform").arr().iter().enumerate() {
-        table = data_transform(table, t, &format!("{path}.data.transform[{i}]"))?;
-    }
-    let fx = node.at("encode.x").str();
-    let fy = node.at("encode.y").str();
-    let values = |field: Option<&str>, channel: &str| -> Vec<Value> {
-        let Some(f) = field else {
-            return vec![Value::Null];
-        };
-        let explicit = node.at("scale").get(channel).get("domain").arr();
-        if !explicit.is_empty() {
-            return explicit.iter().map(Opt::to_value).collect();
-        }
-        let mut seen: Vec<Value> = Vec::new();
-        for r in 0..table.len() {
-            let v = table.get(r, f);
-            if !seen.contains(&v) {
-                seen.push(v);
-            }
-        }
-        seen
-    };
-    let (xs, ys) = (values(fx, "x"), values(fy, "y"));
+) -> Result<Option<Opt>, SpecError> {
     let children = node.get("children").arr();
-    let group = out.len();
-    // 分面自己的 axis：false 时不画行列标题（G2 的行列标题是分面 cell 的坐标轴）。
-    let mut node_axis = node.get("axis").clone();
-    if matches!(node.as_obj().and_then(|o| o.get("axis")), Some(Opt::Null)) {
-        node_axis = Opt::Bool(false);
-    }
-    let titles_off = |ch: &str| node_axis.is_false() || node_axis.get(ch).is_false();
     // ---- 整个分面共用的颜色（G2 inferColor）----
     let mut color_encode = node.at("encode.color").clone();
     let mut color_scale = node.at("scale.color").clone();
@@ -511,6 +489,62 @@ fn facet_rect(
             .set("_facetParent", node.get("_facetParent").clone());
     }
     expand(&frame, area, &Opt::Null, path, registry, out)?;
+    Ok(color_domain)
+}
+
+/// 分面（G2 `facetRect`）：按 encode.x / encode.y 字段把数据切成网格。
+///
+/// 展开成：
+/// - 一个框架视图（`_facetFrame`）：整个分面的标题和图例（G2 `inferColor`：颜色编码取子节点里
+///   最后出现的那个，图例只画一次，按 `legend.color.position` 放）；
+/// - 每格一个视图（`_facet`：分组、行列、列标题、行标题、行列权重），包含**全部**子 mark。
+///   位置比例尺在同组分面之间同步（[`sync_facet_scales`]，`scale.y.facet: false` 的不同步），
+///   绘图区在 layout 时按网格对齐（`layout::facet_plots`）。
+///
+/// 分面自己的 `scale.x` / `scale.y` 描述的是行列（定义域决定顺序），不会传给子 mark；
+/// `scale.color` 等其他比例尺选项会传下去。嵌套的 facetRect 放进外层格子（`_facetParent`）。
+fn facet_rect(
+    node: &Opt,
+    area: Area,
+    data: &Opt,
+    path: &str,
+    registry: &Registry,
+    out: &mut Vec<StdView>,
+) -> Result<(), SpecError> {
+    let mut table =
+        table_of(data).ok_or_else(|| err(&format!("{path}.data"), "facetRect 需要数据"))?;
+    for (i, t) in data.get("transform").arr().iter().enumerate() {
+        table = data_transform(table, t, &format!("{path}.data.transform[{i}]"))?;
+    }
+    let fx = node.at("encode.x").str();
+    let fy = node.at("encode.y").str();
+    let values = |field: Option<&str>, channel: &str| -> Vec<Value> {
+        let Some(f) = field else {
+            return vec![Value::Null];
+        };
+        let explicit = node.at("scale").get(channel).get("domain").arr();
+        if !explicit.is_empty() {
+            return explicit.iter().map(Opt::to_value).collect();
+        }
+        let mut seen: Vec<Value> = Vec::new();
+        for r in 0..table.len() {
+            let v = table.get(r, f);
+            if !seen.contains(&v) {
+                seen.push(v);
+            }
+        }
+        seen
+    };
+    let (xs, ys) = (values(fx, "x"), values(fy, "y"));
+    let children = node.get("children").arr();
+    let group = out.len();
+    // 分面自己的 axis：false 时不画行列标题（G2 的行列标题是分面 cell 的坐标轴）。
+    let mut node_axis = node.get("axis").clone();
+    if matches!(node.as_obj().and_then(|o| o.get("axis")), Some(Opt::Null)) {
+        node_axis = Opt::Bool(false);
+    }
+    let titles_off = |ch: &str| node_axis.is_false() || node_axis.get(ch).is_false();
+    let color_domain = facet_frame(node, &table, group, area, path, registry, out)?;
     // ---- 行列（shareSize：按每行 / 列的数据量分配宽高）----
     let share_size = node.get("shareSize").bool() == Some(true);
     let weights = |vals: &[Value], field: Option<&str>| -> Vec<Opt> {
@@ -679,7 +713,9 @@ fn facet_rect(
                     }
                     axis.obj_mut().set(ch, a);
                 }
-                m.obj_mut().set("axis", axis);
+                if !axis.is_null() {
+                    m.obj_mut().set("axis", axis);
+                }
             }
             let mut view = cell_view
                 .with("type", "view")
@@ -712,7 +748,10 @@ fn facet_rect(
     Ok(())
 }
 
-/// 重复矩阵：`encode: {x: [字段…], y: [字段…]}`，每个 (x, y) 组合一个视图。
+/// 重复矩阵（G2 `repeatMatrix`）：`encode: {x: [字段…], y: [字段…]}` 或 `encode: {position: [字段…]}`
+/// （x 取 position、y 取倒序的 position），每个 (x, y) 组合一格，数据都是全部数据。
+/// 与 facetRect 共用框架视图（整体图例）和网格布局；各格的位置比例尺不同步（字段不同），
+/// 只有最左列画 y 轴、最下行画 x 轴，内部格子只留网格线。
 fn repeat_matrix(
     node: &Opt,
     area: Area,
@@ -721,37 +760,110 @@ fn repeat_matrix(
     registry: &Registry,
     out: &mut Vec<StdView>,
 ) -> Result<(), SpecError> {
-    let list = |k: &str| -> Vec<Opt> { node.at(&format!("encode.{k}")).arr().to_vec() };
-    let (xs, ys) = (list("x"), list("y"));
-    let xs = if xs.is_empty() { vec![Opt::Null] } else { xs };
-    let ys = if ys.is_empty() { vec![Opt::Null] } else { ys };
-    let child = node
-        .get("children")
-        .arr()
-        .first()
-        .cloned()
-        .unwrap_or_default();
-    let (nx, ny) = (xs.len() as f64, ys.len() as f64);
+    let list = |o: &Opt| -> Vec<Opt> {
+        match o {
+            Opt::Arr(a) => a.to_vec(),
+            Opt::Null => Vec::new(),
+            other => vec![other.clone()],
+        }
+    };
+    let position = list(node.at("encode.position"));
+    let mut xs = list(node.at("encode.x"));
+    let mut ys = list(node.at("encode.y"));
+    if xs.is_empty() {
+        xs = position.clone();
+    }
+    if ys.is_empty() {
+        ys = position.iter().rev().cloned().collect();
+    }
+    if xs.is_empty() {
+        xs = vec![Opt::Null];
+    }
+    if ys.is_empty() {
+        ys = vec![Opt::Null];
+    }
+    let mut table = table_of(data).unwrap_or_else(|| Arc::new(Table::new()));
+    for (i, t) in data.get("transform").arr().iter().enumerate() {
+        table = data_transform(table, t, &format!("{path}.data.transform[{i}]"))?;
+    }
+    let group = out.len();
+    let color_domain = facet_frame(node, &table, group, area, path, registry, out)?;
+    let (nx, ny) = (xs.len(), ys.len());
     for (j, yf) in ys.iter().enumerate() {
         for (i, xf) in xs.iter().enumerate() {
-            let mut view = child.clone();
-            let mut encode = child.get("encode").clone();
-            if !xf.is_null() {
-                encode.obj_mut().set("x", xf.clone());
+            let info = Opt::obj()
+                .with("group", group)
+                .with("col", i)
+                .with("row", j)
+                .with("cols", nx)
+                .with("rows", ny);
+            let mut marks = Vec::new();
+            for child in node.get("children").arr() {
+                let mut m = child.clone();
+                normalize_guides(&mut m);
+                let mut encode = m.get("encode").clone();
+                if !xf.is_null() {
+                    encode.obj_mut().set("x", xf.clone());
+                }
+                if !yf.is_null() {
+                    encode.obj_mut().set("y", yf.clone());
+                }
+                m.obj_mut().set("encode", encode);
+                if m.get("data").is_null() {
+                    m.obj_mut().set("data", Opt::Table(table.clone()));
+                }
+                // 各格位置比例尺不同步；颜色用整体的定义域。
+                let mut scale = m.get("scale").clone();
+                for ch in ["x", "y"] {
+                    let mut sc = scale.get(ch).clone();
+                    if sc.get("facet").is_null() {
+                        sc.obj_mut().set("facet", Opt::Bool(false));
+                    }
+                    scale.obj_mut().set(ch, sc);
+                }
+                if let Some(d) = &color_domain {
+                    let mut sc = scale.get("color").clone();
+                    sc.obj_mut().set("domain", d.clone());
+                    scale.obj_mut().set("color", sc);
+                }
+                m.obj_mut().set("scale", scale);
+                m.obj_mut().set("legend", Opt::Bool(false));
+                let mut axis = m.get("axis").clone();
+                if !axis.is_false() {
+                    for (ch, show) in [("x", j + 1 == ny), ("y", i == 0)] {
+                        let a = axis.get(ch).clone();
+                        if a.is_false() || show {
+                            continue;
+                        }
+                        let inner = Opt::obj()
+                            .with("title", false)
+                            .with("label", false)
+                            .with("line", false);
+                        axis.obj_mut()
+                            .set(ch, inner.merged(&a).with("title", false));
+                    }
+                    // 注意不能写回显式的 Null（会被当成 `axis: null` 关闭）。
+                    if !axis.is_null() {
+                        m.obj_mut().set("axis", axis);
+                    }
+                }
+                marks.push(m);
             }
-            if !yf.is_null() {
-                encode.obj_mut().set("y", yf.clone());
-            }
-            view.obj_mut().set("encode", encode);
-            view.obj_mut()
-                .set("data", merge_data(child.get("data"), data));
-            if i > 0 || j > 0 {
-                view.obj_mut().set("legend", Opt::Bool(false));
-            }
+            let view = Opt::obj()
+                .with("type", "view")
+                .with("facet", true)
+                .with("_facet", info)
+                .with("legend", false)
+                .with("children", Opt::Arr(marks));
             expand(
                 &view,
-                area.sub(i as f64 / nx, j as f64 / ny, 1.0 / nx, 1.0 / ny),
-                data,
+                area.sub(
+                    i as f64 / nx as f64,
+                    j as f64 / ny as f64,
+                    1.0 / nx as f64,
+                    1.0 / ny as f64,
+                ),
+                &Opt::Null,
                 &format!("{path}.children[0]"),
                 registry,
                 out,
