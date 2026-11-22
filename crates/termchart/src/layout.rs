@@ -1041,6 +1041,7 @@ fn layout_view(
             labels: Vec::new(),
             captions: Vec::new(),
             widgets: Vec::new(),
+            style: Opt::Null,
         };
     }
     // 带比例尺对齐整格（见 `Scale::snap_to_cells`）：每个带宽度取整、起点取整，步长可以是小数。
@@ -1542,6 +1543,7 @@ fn layout_view(
         labels,
         captions,
         widgets,
+        style: view_style(view),
     }
 }
 
@@ -2113,6 +2115,20 @@ fn build_elements(
         for el in &mut out[first_element..] {
             el.resolution = Resolution::Braille;
         }
+    }
+}
+
+/// 视图区域样式：主题的 `view` 与 spec 的 `viewStyle` 合并（G2 `Object.assign({}, theme.view, style)`）。
+fn view_style(view: &ViewPrep) -> Opt {
+    let mut out = view.opts.at("theme.view").clone();
+    let own = view.opts.get("viewStyle");
+    if !own.is_null() {
+        out.merge(own);
+    }
+    if out.as_obj().is_some_and(|o| o.0.is_empty()) {
+        Opt::Null
+    } else {
+        out
     }
 }
 

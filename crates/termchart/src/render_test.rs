@@ -591,3 +591,28 @@ fn image_sources_lists_remote_images_until_the_host_provides_them() {
     assert_eq!(r.images().len(), 1);
     assert!(c.image_sources().is_empty());
 }
+
+#[test]
+fn view_style_fills_areas_strokes_frames_and_keeps_labels_readable() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 3}, {"k": "b", "v": 5}],
+        "encode": {"x": "k", "y": "v"},
+        "viewStyle": {"viewFill": "#DCEEFE", "contentFill": "l(90) 0:#ffffff 1:#ff0000", "viewStroke": "#333333", "viewRadius": 4}}"##;
+    let (c, r) = render(spec, 30, 12);
+    let view = &c.plan().unwrap().views[0];
+    assert_eq!(r.cell(29, 11).ch, '╯', "圆角边框（画在空格上）");
+    // 绘图区填充是自上而下的渐变。
+    let (px, py, _, ph) = view.plot;
+    let top = r.cell(px as u16 + 1, py as u16).bg.unwrap();
+    let bottom = r.cell(px as u16 + 1, (py + ph) as u16 - 1).bg.unwrap();
+    assert_ne!(top, bottom);
+    // 浅色底上的坐标轴标签换成了深色。
+    let text = r.to_plain();
+    let ly = text
+        .lines()
+        .position(|l| l.split_whitespace().any(|w| w == "a") && l.contains('b'))
+        .expect("x 轴标签行") as u16;
+    let lx = (0..r.width()).find(|&x| r.cell(x, ly).ch == 'a').unwrap();
+    let cell = r.cell(lx, ly);
+    let (fg, bg) = (cell.fg.expect("前景"), cell.bg.expect("底色"));
+    assert!(fg.contrast(bg) >= 3.0, "{fg:?} on {bg:?}");
+}

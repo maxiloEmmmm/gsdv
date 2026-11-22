@@ -353,6 +353,9 @@ pub struct ViewPlan {
     pub captions: Vec<(i32, i32, i32, String)>,
     /// 缩略轴 / 滚动条（G2 slider / scrollbar）。
     pub widgets: Vec<WidgetPlan>,
+    /// 视图各区域的样式（G2 `viewStyle`：`viewFill`、`plotStroke`、`mainFill`、`contentFill`…，
+    /// 以及主题的 `view`）。
+    pub style: Opt,
 }
 
 /// 视图标题（G2 `title`）：主标题一行、副标题一行。

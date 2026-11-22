@@ -45,7 +45,8 @@ struct StdView {
     area: Area,
 }
 
-const VIEW_KEYS: [&str; 18] = [
+const VIEW_KEYS: [&str; 19] = [
+    "viewStyle",
     "slider",
     "scrollbar",
     "coordinate",
