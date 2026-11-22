@@ -3,7 +3,7 @@
 //! 与 G2 相同，通道列的长度始终等于数据行数；聚合类变换把结果写在每组的代表行上，
 //! 并把 index 收缩为代表行。
 
-use crate::data::{Column, Row, Value};
+use crate::data::{Column, Row, Table, Value};
 use crate::expr::{Expr, RowScope};
 use crate::model::{Channel, MarkState};
 use crate::opts::Opt;
@@ -197,7 +197,50 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 });
             }
         }
+        // G2 maybeVisualPosition（text）：style.x / style.y 都写了时，文字按绘图区的像素 / 百分比定位，
+        // 只画一个，不参与位置比例尺（不影响、也不隐藏视图的坐标轴）。
+        "maybeVisualPosition" => {
+            let style = state.opts.get("style");
+            let (x, y) = (style.get("x").clone(), style.get("y").clone());
+            if !x.is_null() && !y.is_null() {
+                if state.data.is_empty() {
+                    state.data = Arc::new(Table::from_rows([[("value", Value::Num(0.0))]]));
+                }
+                state.index = vec![0];
+                state
+                    .channels
+                    .retain(|c| &*c.name != "x" && &*c.name != "y");
+                state.opts.obj_mut();
+                let mut visual = Opt::Null;
+                visual.obj_mut().set("x", x);
+                visual.obj_mut().set("y", y);
+                state.opts.obj_mut().set("_visual", visual);
+            }
+        }
         "maybeTuple" => {
+            // 标量数组数据 `[x, y]`（G2：数组里没有对象时当成一个点）：载入后是两行的 value 列。
+            if state.channel("x").is_none()
+                && state.channel("y").is_none()
+                && state.data.len() == 2
+                && state.data.column("value").is_some()
+                && state.data.names().len() == 1
+            {
+                let pick = |r: usize| match state.data.get(r, "value") {
+                    Value::Str(s) => crate::time::parse_iso(&s).map_or(Value::Str(s), Value::Time),
+                    v => v,
+                };
+                let (x, y) = (pick(0), pick(1));
+                for (name, v) in [("x", x), ("y", y)] {
+                    state.set_channel(Channel {
+                        name: name.into(),
+                        column: Arc::new(Column::from_values(vec![v.clone(), v])),
+                        field: None,
+                        constant: false,
+                        visual: false,
+                    });
+                }
+                state.index = vec![0];
+            }
             if state.channel("x").is_none() && state.data.column("0").is_some() {
                 let c = state.data.column("0").cloned().expect("已检查");
                 state.set_channel(Channel {

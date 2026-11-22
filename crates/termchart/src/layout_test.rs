@@ -318,3 +318,45 @@ fn overflow_hide_hides_labels_wider_than_their_bar() {
     let (c, text) = render(&spec, 40, 12);
     assert!(labels_of(&c).iter().all(|l| !l.3), "{text}");
 }
+
+const LINE_DATA: &str = r#"[{"t": "2020-01-01", "v": 10}, {"t": "2020-06-01", "v": 40},
+    {"t": "2021-01-01", "v": 20}]"#;
+
+#[test]
+fn data_less_text_with_style_position_keeps_view_axes() {
+    let spec = format!(
+        r#"{{"type": "view", "children": [
+            {{"type": "line", "data": {LINE_DATA}, "encode": {{"x": "t", "y": "v"}}}},
+            {{"type": "text", "style": {{"text": "HELLO", "x": "50%", "y": "50%", "textAlign": "center"}}}}
+        ]}}"#
+    );
+    let (_, text) = render(&spec, 60, 16);
+    assert!(text.contains("HELLO"), "{text}");
+    assert!(text.contains('└'), "坐标轴还在:\n{text}");
+    // 在绘图区中间附近。
+    let row = text.lines().position(|l| l.contains("HELLO")).unwrap();
+    assert!((5..=9).contains(&row), "{text}");
+}
+
+#[test]
+fn text_with_scalar_tuple_data_shares_the_time_axis() {
+    // data: [date, 100]（G2 maybeTuple：一个点）不应把共享的时间 x 轴弄坏。
+    let spec = format!(
+        r#"{{"type": "view", "children": [
+            {{"type": "line", "data": {LINE_DATA}, "encode": {{"x": "t", "y": "v"}}}},
+            {{"type": "text", "data": ["2020-06-01T00:00:00.000Z", 40], "style": {{"text": "PEAK"}}}}
+        ]}}"#
+    );
+    let (c, text) = render(&spec, 60, 16);
+    assert!(text.contains("PEAK") && text.contains('└'), "{text}");
+    let plan = c.plan().unwrap();
+    let peak = plan
+        .elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("PEAK"))
+        .unwrap();
+    // 落在折线第二个点（2020-06-01, 40）上。
+    let line = plan.elements.iter().find(|e| e.points.len() == 3).unwrap();
+    assert!((peak.points[0].0 - line.points[1].0).abs() < 1.0, "{text}");
+    assert!((peak.points[0].1 - line.points[1].1).abs() < 1.0, "{text}");
+}

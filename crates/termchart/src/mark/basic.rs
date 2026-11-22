@@ -671,7 +671,8 @@ impl Mark for Text {
                 ChannelDesc::new("fontSize").scale(Kind::Identity),
                 ChannelDesc::new("rotate").scale(Kind::Identity),
             ],
-            pre: vec!["maybeTuple", "maybeZeroX", "maybeZeroY"],
+            // G2 text 没有 maybeZeroX / maybeZeroY：缺 x / y 时放在中间，不往共享比例尺里塞 0。
+            pre: vec!["maybeTuple", "maybeVisualPosition"],
             post: vec![],
             default_shape: "text",
             tooltip: TooltipMode::None,
@@ -680,6 +681,30 @@ impl Mark for Text {
     }
 
     fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
+        // style.x / style.y（G2 visualMark）：绘图区内的像素或百分比，不经过比例尺和坐标变换。
+        let visual = ctx.state.opts.get("_visual");
+        if !visual.is_null() {
+            let c = ctx.coord;
+            let along = |o: &Opt, len: f64, per_cell: f64| match o {
+                Opt::Str(s) => s.strip_suffix('%').map_or_else(
+                    || s.trim().parse::<f64>().map_or(0.0, |px| px / per_cell),
+                    |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
+                ),
+                o => o.num().map_or(0.0, |px| px / per_cell),
+            };
+            let cell = (
+                c.x + along(visual.get("x"), c.width, 8.0),
+                c.y + along(visual.get("y"), c.height, 16.0),
+            );
+            if let Some(&i) = ctx.state.index.first() {
+                out.push(Geom {
+                    index: i,
+                    points: vec![c.invert(cell)],
+                    series: Vec::new(),
+                });
+            }
+            return;
+        }
         let xs = ctx.v("x");
         let ys = ctx.v("y");
         for &i in &ctx.state.index {
