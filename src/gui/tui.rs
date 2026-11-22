@@ -25,6 +25,8 @@ use unicode_width::UnicodeWidthChar;
 mod chart;
 #[path = "tui/column_browser.rs"]
 mod column_browser;
+#[path = "tui/panel.rs"]
+mod live_panel;
 #[path = "tui/markdown.rs"]
 mod markdown;
 #[path = "tui/menu.rs"]
@@ -41,6 +43,7 @@ mod workflow;
 pub(super) use chart::TuiChartBuilt;
 use chart::*;
 use column_browser::*;
+use live_panel::*;
 use markdown::*;
 use menu::*;
 use pomodoro::*;
@@ -1220,6 +1223,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.finish_pending_markdown_navigation(app);
         tui.request_markdown_images(app);
         tui.request_markdown_charts(app);
+        tui.sync_live_panel(app);
         tui.refresh_chart_animation();
         tui.refresh_state_fingerprint(app);
         tui.refresh_pomodoro_countdown(app);
@@ -1246,6 +1250,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         }
         // 图表动画：只为可见图表安排下一帧，出帧频率仍受 --fps 上限约束。
         if let Some(at) = tui.next_chart_frame() {
+            loop_ctx.wake_at(at);
+        }
+        // Live Panel：图表动画与运行时长时钟。
+        if let Some(at) = tui.next_live_panel_frame(app) {
             loop_ctx.wake_at(at);
         }
     }
@@ -1884,6 +1892,8 @@ struct TuiState {
     state_fingerprint: String,
     /// 当前鼠标命中区。
     hit_regions: Vec<HitRegion>,
+    /// Live Panel 视图状态（滚动、图表、命中区）。
+    panel_view: PanelView,
     /// 当前 frame 的可拖动 splitter 命中区。
     splitter_regions: Vec<SplitterRegion>,
     /// 当前进行中的 splitter 拖动。
@@ -1943,6 +1953,7 @@ impl TuiState {
             dirty: true,
             state_fingerprint: String::new(),
             hit_regions: Vec::new(),
+            panel_view: PanelView::default(),
             splitter_regions: Vec::new(),
             splitter_drag: None,
             splitter_hover: None,
@@ -2385,6 +2396,12 @@ impl TuiState {
             id,
             result,
         } = built;
+        if workbench.starts_with(PANEL_CHART_PREFIX) {
+            self.panel_view
+                .apply_built(&workbench, id, result, Instant::now());
+            self.dirty = true;
+            return;
+        }
         if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench)
             && item.charts.apply_built(id, result, Instant::now())
         {
@@ -2604,6 +2621,8 @@ impl TuiState {
             width: width.saturating_sub(sidebar.saturating_add(sidebar_separator)),
             height: height.saturating_sub(1),
         };
+        // Live Panel 右 / 下分屏时让出面板区域。
+        let body = self.panel_split_body(app, body);
         if self.spotlight_mode {
             let spotlight_agents = app.spotlight_agents();
             let target = self
@@ -2949,6 +2968,8 @@ impl TuiState {
                     self.handle_overlay_key(key, app);
                 } else if matches!(self.layer, Some(TuiLayer::Menu(_))) {
                     self.handle_menu_key(key, app);
+                } else if self.handle_live_panel_key(&key, app) {
+                    // Live Panel：F3 / F4 / F6，modal 可见时接管键盘。
                 } else if self.handle_global_key(key, app) {
                     return Ok(true);
                 } else if self.markdown_workbenches.editing()
@@ -3422,6 +3443,9 @@ impl TuiState {
                 MouseEventKind::ScrollDown => self.move_menu_selection(true),
                 _ => {}
             }
+            return;
+        }
+        if self.handle_live_panel_mouse(&event, app) {
             return;
         }
         if matches!(
@@ -5186,6 +5210,7 @@ impl TuiState {
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
             }
+            self.draw_live_panel(&mut frame, app);
             self.draw_layer(&mut frame, app);
         }
         let cursor = self

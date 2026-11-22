@@ -880,7 +880,7 @@ fn panel_shell(panel: &Panel) -> Panel {
 }
 
 /// steps `patch`：键是下标或条目 id，值浅合并进条目。
-fn patch_steps(items: &mut Vec<StepItem>, patch: &Value) -> Result<(), String> {
+fn patch_steps(items: &mut [StepItem], patch: &Value) -> Result<(), String> {
     let Some(patch) = patch.as_object() else {
         return Err("`patch` must be an object keyed by item index or id".into());
     };

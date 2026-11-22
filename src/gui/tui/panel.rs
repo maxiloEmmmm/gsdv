@@ -1,0 +1,1549 @@
+//! TUI Live Panel：right / bottom 分屏（可拖动分隔条）、modal 弹窗、多面板标签与块渲染。
+//!
+//! 只读 app 的 [`WorkspacePanels`]；用户操作以 `AppEvent::Panel(Ui(..))` 回到 app。
+//! 图表在后台构建（`TuiChartBuilt`，key 以 [`PANEL_CHART_PREFIX`] 开头），流式数据在
+//! batch_end 里 `push_rows`，渲染按尺寸 + 数据版本缓存。
+
+use super::*;
+use crate::gui::panel::host::{PanelAppEvent, PanelUiCommand};
+use crate::gui::panel::model::{BlockBuffer, Lifecycle, Panel, PanelBlock, status_label};
+use crate::gui::panel::protocol::{BlockKind, PanelLayout, RunState, StepState, Tone};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// 面板图表构建请求的 workbench key 前缀。
+pub(super) const PANEL_CHART_PREFIX: &str = "panel\u{1f}";
+/// 默认面板占比。
+const DEFAULT_SPLIT: f32 = 0.42;
+/// auto 布局：宽于此值放右侧。
+const AUTO_RIGHT_MIN_WIDTH: u16 = 110;
+/// 块之间的空行。
+const BLOCK_GAP: u16 = 1;
+/// 未声明高度的图表行数。
+const DEFAULT_CHART_ROWS: u16 = 12;
+
+const ACCENT: (u8, u8, u8) = (37, 99, 235);
+const GOOD: (u8, u8, u8) = (34, 197, 94);
+const BAD: (u8, u8, u8) = (248, 113, 113);
+const WARN: (u8, u8, u8) = (251, 191, 36);
+const TAB_BG: (u8, u8, u8) = (30, 41, 59);
+
+/// 实际摆放方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlacementKind {
+    Right,
+    Bottom,
+    Modal,
+}
+
+/// 面板摆放：面板矩形、分隔条、留给 Agent pane 的剩余区域。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PanelPlacement {
+    pub kind: PlacementKind,
+    pub rect: TuiRect,
+    pub splitter: Option<TuiRect>,
+    /// 分屏后 pane 可用区域（modal 时等于 `area`）。
+    pub rest: TuiRect,
+    /// 分屏前的区域（拖动换算比例用）。
+    pub area: TuiRect,
+}
+
+/// auto 按宽度落到 right / bottom。
+pub(super) fn resolve_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind {
+    match layout {
+        PanelLayout::Right => PlacementKind::Right,
+        PanelLayout::Bottom => PlacementKind::Bottom,
+        PanelLayout::Modal => PlacementKind::Modal,
+        PanelLayout::Auto if area.width >= AUTO_RIGHT_MIN_WIDTH => PlacementKind::Right,
+        PanelLayout::Auto => PlacementKind::Bottom,
+    }
+}
+
+/// 计算面板摆放。`area` 是 Agent 视图主体，`screen` 是整个终端（modal 居中用）。
+pub(super) fn placement(panel: &Panel, area: TuiRect, screen: (u16, u16)) -> PanelPlacement {
+    let mut kind = resolve_kind(panel.layout(), area);
+    let fraction = panel.user_split.unwrap_or(DEFAULT_SPLIT);
+    if kind == PlacementKind::Right && area.width < 60 {
+        kind = PlacementKind::Bottom;
+    }
+    if kind == PlacementKind::Bottom && area.height < 14 {
+        kind = PlacementKind::Modal;
+    }
+    match kind {
+        PlacementKind::Right => {
+            let width = ((f32::from(area.width) * fraction).round() as u16)
+                .clamp(24, area.width.saturating_sub(21));
+            let rest_width = area.width - width - 1;
+            PanelPlacement {
+                kind,
+                rect: TuiRect::new(area.x + rest_width + 1, area.y, width, area.height),
+                splitter: Some(TuiRect::new(area.x + rest_width, area.y, 1, area.height)),
+                rest: TuiRect::new(area.x, area.y, rest_width, area.height),
+                area,
+            }
+        }
+        PlacementKind::Bottom => {
+            let height = ((f32::from(area.height) * fraction).round() as u16)
+                .clamp(6, area.height.saturating_sub(6));
+            let rest_height = area.height - height - 1;
+            PanelPlacement {
+                kind,
+                rect: TuiRect::new(area.x, area.y + rest_height + 1, area.width, height),
+                splitter: Some(TuiRect::new(area.x, area.y + rest_height, area.width, 1)),
+                rest: TuiRect::new(area.x, area.y, area.width, rest_height),
+                area,
+            }
+        }
+        PlacementKind::Modal => {
+            let width = (screen.0.saturating_mul(4) / 5).clamp(20.min(screen.0), 120);
+            let height = (screen.1.saturating_mul(4) / 5).max(6.min(screen.1));
+            PanelPlacement {
+                kind,
+                rect: TuiRect::new(
+                    (screen.0 - width) / 2,
+                    (screen.1 - height) / 2,
+                    width,
+                    height,
+                ),
+                splitter: None,
+                rest: area,
+                area,
+            }
+        }
+    }
+}
+
+/// 分屏后留给 pane 的区域：没有可见面板或面板是 modal 时不变。
+pub(super) fn split_area(
+    panels: Option<&crate::gui::panel::model::WorkspacePanels>,
+    area: TuiRect,
+    screen: (u16, u16),
+) -> TuiRect {
+    panels
+        .and_then(|panels| panels.visible())
+        .map_or(area, |panel| placement(panel, area, screen).rest)
+}
+
+/// 面板上的鼠标目标。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum PanelHit {
+    Tab(String),
+    Close(String),
+    Layout(String),
+    Splitter,
+}
+
+/// 下一个布局：right -> bottom -> modal -> right。
+pub(super) fn next_layout(kind: PlacementKind) -> PanelLayout {
+    match kind {
+        PlacementKind::Right => PanelLayout::Bottom,
+        PlacementKind::Bottom => PanelLayout::Modal,
+        PlacementKind::Modal => PanelLayout::Right,
+    }
+}
+
+/// 图表渲染缓存：(宽, 高, 数据版本, 是否动画中, ANSI 行)。
+type RenderedPanelChart = (u16, u16, u64, bool, Vec<Arc<str>>);
+
+/// 流式图表块的 TUI 状态。
+struct PanelChart {
+    spec_hash: u64,
+    generation: u64,
+    seen_total: u64,
+    requested: Option<(u64, u64)>,
+    chart: Option<Box<termchart::Chart>>,
+    error: Option<String>,
+    window: usize,
+    /// 数据版本：push / 重建时递增，渲染缓存按它失效。
+    version: u64,
+    cache: Option<RenderedPanelChart>,
+    state: termchart::ChartState,
+    alive: bool,
+}
+
+/// md 块的 TUI 状态。
+#[derive(Default)]
+struct PanelMarkdown {
+    cache: termframe::markdown::MarkdownCache,
+    charts: ChartBlocks,
+    alive: bool,
+}
+
+/// 面板拖动。
+#[derive(Debug, Clone)]
+struct PanelDrag {
+    id: String,
+    kind: PlacementKind,
+    area: TuiRect,
+}
+
+/// TUI 面板视图状态（滚动、图表、命中区）。
+#[derive(Default)]
+pub(super) struct PanelView {
+    seen_rev: u64,
+    scroll: HashMap<String, usize>,
+    charts: HashMap<String, PanelChart>,
+    markdown: HashMap<String, PanelMarkdown>,
+    pub hits: Vec<(TuiRect, PanelHit)>,
+    drag: Option<PanelDrag>,
+    /// 上一帧的摆放与前台面板 id。
+    pub drawn: Option<(PanelPlacement, String)>,
+    /// 上一帧内容总行数与可视行数（滚动夹取）。
+    content_rows: usize,
+    view_rows: usize,
+    last_tick: Option<Instant>,
+}
+
+/// 后台构建请求：(workbench key, id, source)。
+pub(super) type ChartRequest = (String, u64, Arc<str>);
+
+/// 块的视图状态 key：有 id 用 id；没有 id 用块地址（块树不变时稳定，重排后重建）。
+fn block_key(workspace: &str, panel: &str, block: &PanelBlock) -> String {
+    match block.id.as_deref() {
+        Some(id) => format!("{PANEL_CHART_PREFIX}{workspace}\u{1f}{panel}\u{1f}{id}"),
+        None => format!(
+            "{PANEL_CHART_PREFIX}{workspace}\u{1f}{panel}\u{1f}@{:p}",
+            block as *const PanelBlock
+        ),
+    }
+}
+
+fn hash_text(text: &str) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+}
+
+/// serde JSON 行 -> termchart 行。
+fn chart_row(row: &serde_json::Value) -> Vec<(String, termchart::Value)> {
+    let Some(object) = row.as_object() else {
+        return Vec::new();
+    };
+    object
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                serde_json::Value::Null => termchart::Value::Null,
+                serde_json::Value::Bool(flag) => termchart::Value::Bool(*flag),
+                serde_json::Value::Number(number) => {
+                    termchart::Value::Num(number.as_f64().unwrap_or(f64::NAN))
+                }
+                serde_json::Value::String(text) => termchart::Value::from(text.as_str()),
+                other => termchart::Value::from(other.to_string()),
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+impl PanelView {
+    /// 面板模型变化 / 时钟跳秒 / 流式数据：返回是否需要重绘，并收集图表构建请求。
+    pub(super) fn sync(
+        &mut self,
+        rev: u64,
+        workspace: &str,
+        panel: Option<&Panel>,
+        now: Instant,
+        requests: &mut Vec<ChartRequest>,
+    ) -> bool {
+        let mut dirty = rev != self.seen_rev;
+        self.seen_rev = rev;
+        for chart in self.charts.values_mut() {
+            chart.alive = false;
+        }
+        for markdown in self.markdown.values_mut() {
+            markdown.alive = false;
+        }
+        if let Some(panel) = panel {
+            let mut stack = panel.blocks.iter().collect::<Vec<_>>();
+            while let Some(block) = stack.pop() {
+                stack.extend(block.children.iter());
+                let key = block_key(workspace, &panel.id, block);
+                match (&block.kind, &block.buffer) {
+                    (BlockKind::Chart(spec), BlockBuffer::Chart(rows)) => {
+                        dirty |= self.sync_chart(key, spec, rows, requests);
+                    }
+                    (BlockKind::Md(md), _) => {
+                        let text = markdown_text(md, block);
+                        let entry = self.markdown.entry(key.clone()).or_default();
+                        entry.alive = true;
+                        dirty |= entry.charts.sync(&text);
+                        for (id, source) in entry.charts.take_requests() {
+                            requests.push((key.clone(), id, source));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // 运行中的面板每秒刷新时长。
+            if !panel.finished()
+                && self
+                    .last_tick
+                    .is_none_or(|tick| now.duration_since(tick) >= Duration::from_secs(1))
+            {
+                self.last_tick = Some(now);
+                dirty = true;
+            }
+        }
+        self.charts.retain(|_, chart| chart.alive);
+        self.markdown.retain(|_, markdown| markdown.alive);
+        dirty
+    }
+
+    fn sync_chart(
+        &mut self,
+        key: String,
+        spec: &crate::gui::panel::protocol::ChartBlock,
+        rows: &crate::gui::panel::model::ChartRows,
+        requests: &mut Vec<ChartRequest>,
+    ) -> bool {
+        let spec_hash = hash_text(&spec.spec.to_string());
+        let window = spec.window.unwrap_or(600).max(1);
+        let entry = self
+            .charts
+            .entry(key.clone())
+            .or_insert_with(|| PanelChart {
+                spec_hash,
+                generation: u64::MAX,
+                seen_total: 0,
+                requested: None,
+                chart: None,
+                error: None,
+                window,
+                version: 0,
+                cache: None,
+                state: termchart::ChartState::default(),
+                alive: true,
+            });
+        entry.alive = true;
+        entry.window = window;
+        let spec_changed = entry.spec_hash != spec_hash;
+        let generation_changed = entry.generation != rows.generation;
+        let pending = !spec_changed
+            && entry.requested.map(|(generation, _)| generation) == Some(rows.generation);
+        if (spec_changed || generation_changed) && !pending {
+            // 整体重建：spec + 当前窗口数据，后台 prepare。
+            let mut source = spec.spec.clone();
+            if let Some(object) = source.as_object_mut() {
+                object.insert(
+                    "data".into(),
+                    serde_json::Value::Array(rows.rows.iter().cloned().collect()),
+                );
+            }
+            entry.spec_hash = spec_hash;
+            entry.requested = Some((rows.generation, rows.total));
+            requests.push((key, rows.generation, Arc::from(source.to_string())));
+            return false;
+        }
+        if generation_changed {
+            return false;
+        }
+        // 增量：只推新行（窗口外的旧行由 Chart 的窗口裁掉）。
+        let Some(chart) = entry.chart.as_mut() else {
+            return false;
+        };
+        if rows.total <= entry.seen_total {
+            return false;
+        }
+        let fresh = ((rows.total - entry.seen_total) as usize).min(rows.rows.len());
+        chart.push_rows(
+            rows.rows
+                .iter()
+                .skip(rows.rows.len() - fresh)
+                .map(chart_row),
+        );
+        entry.seen_total = rows.total;
+        entry.version += 1;
+        true
+    }
+
+    /// 后台图表构建完成。返回是否属于面板（无论是否仍需要）。
+    pub(super) fn apply_built(
+        &mut self,
+        workbench: &str,
+        id: u64,
+        result: Result<termchart::Chart, String>,
+        now: Instant,
+    ) -> bool {
+        if let Some(entry) = self.charts.get_mut(workbench) {
+            let Some((generation, total)) = entry.requested else {
+                return true;
+            };
+            if generation != id {
+                return true;
+            }
+            entry.requested = None;
+            entry.generation = generation;
+            entry.seen_total = total;
+            entry.version += 1;
+            entry.cache = None;
+            match result {
+                Ok(mut chart) => {
+                    chart.set_window(Some(entry.window));
+                    chart.set_animate_updates(true);
+                    if entry.chart.is_none() {
+                        chart.animate_enter(now);
+                    }
+                    entry.chart = Some(Box::new(chart));
+                    entry.error = None;
+                }
+                Err(error) => {
+                    entry.chart = None;
+                    entry.error = Some(error);
+                }
+            }
+            return true;
+        }
+        if let Some(markdown) = self.markdown.get_mut(workbench) {
+            markdown.charts.apply_built(id, result, now);
+        }
+        true
+    }
+
+    /// 可见图表最早的动画帧。
+    pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
+        let charts = self
+            .charts
+            .values()
+            .filter_map(|entry| entry.chart.as_ref()?.next_frame(now));
+        let markdown = self
+            .markdown
+            .values()
+            .filter_map(|entry| entry.charts.next_frame(now));
+        charts.chain(markdown).min()
+    }
+
+    /// 滚动前台面板（行数，可负）。
+    pub(super) fn scroll_by(&mut self, panel: &str, delta: i32) -> bool {
+        let max = self.content_rows.saturating_sub(self.view_rows);
+        let scroll = self.scroll.entry(panel.to_string()).or_default();
+        let next = (*scroll as i64 + i64::from(delta)).clamp(0, max as i64) as usize;
+        let changed = next != *scroll;
+        *scroll = next;
+        changed
+    }
+
+    /// 面板命中。
+    pub(super) fn hit_at(&self, x: u16, y: u16) -> Option<&PanelHit> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(x, y))
+            .map(|(_, hit)| hit)
+    }
+}
+
+/// md 块显示文本：绑定文件优先。
+fn markdown_text(md: &crate::gui::panel::protocol::MdBlock, block: &PanelBlock) -> String {
+    match (&md.file, &block.file_text) {
+        (Some(_), Some(text)) => text.clone(),
+        (Some(path), None) => format!("_loading {}…_", path.display()),
+        (None, _) => md.text.clone(),
+    }
+}
+
+/// 一行内容：样式片段或原始 ANSI。
+enum PanelRow {
+    Styled(Vec<(String, termframe::Style)>),
+    Raw(Arc<str>),
+}
+
+fn style(fg: (u8, u8, u8), bold: bool) -> termframe::Style {
+    let background = tui_markdown_palette().background;
+    termframe::Style::new()
+        .fg(fg)
+        .bg(background)
+        .attr(termframe::Style::BOLD, bold)
+}
+
+/// 绘制上下文：视口裁剪（虚拟行 -> 屏幕行）。
+struct DrawCtx<'a> {
+    frame: &'a mut [RenderLine],
+    top: u16,
+    scroll: usize,
+    view_rows: usize,
+    now: Instant,
+    images: &'a local_image::LocalImageStore,
+    hit_regions: &'a mut Vec<HitRegion>,
+}
+
+impl DrawCtx<'_> {
+    /// 虚拟行在屏幕上的 y（不可见返回 None）。
+    fn screen_y(&self, virtual_y: usize) -> Option<u16> {
+        (virtual_y >= self.scroll && virtual_y < self.scroll + self.view_rows)
+            .then(|| self.top + (virtual_y - self.scroll) as u16)
+    }
+
+    fn put_row(&mut self, x: u16, virtual_y: usize, width: u16, row: &PanelRow) {
+        let Some(y) = self.screen_y(virtual_y) else {
+            return;
+        };
+        match row {
+            PanelRow::Styled(segments) => {
+                let mut column = 0_u16;
+                for (text, style) in segments {
+                    if column >= width {
+                        break;
+                    }
+                    let text = clip_text(text, width - column);
+                    termframe::frame::styled_text(self.frame, y, x + column, &text, *style);
+                    column += termframe::text::display_width(&text) as u16;
+                }
+            }
+            PanelRow::Raw(text) => {
+                if let Some(line) = self.frame.get_mut(usize::from(y)) {
+                    line.push_raw_with_width(x, width, text.clone());
+                }
+            }
+        }
+    }
+}
+
+/// 按宽度裁剪 ANSI 文本：只保留 SGR，去掉其他控制序列，末尾 reset。
+pub(super) fn sanitize_ansi(text: &str, width: u16, base: &str) -> String {
+    let mut out = String::from(base);
+    let mut used = 0_usize;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{1b}' => match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    let mut sequence = String::new();
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            if next == 'm' {
+                                if sequence.is_empty() || sequence == "0" {
+                                    out.push_str("\u{1b}[0m");
+                                    out.push_str(base);
+                                } else {
+                                    out.push_str("\u{1b}[");
+                                    out.push_str(&sequence);
+                                    out.push('m');
+                                }
+                            }
+                            break;
+                        }
+                        sequence.push(next);
+                    }
+                }
+                Some(']') => {
+                    // OSC：跳到 BEL 或 ST。
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}'
+                            || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+                        {
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    chars.next();
+                }
+            },
+            '\t' => {
+                let spaces = (4 - used % 4).min(usize::from(width).saturating_sub(used));
+                out.push_str(&" ".repeat(spaces));
+                used += spaces;
+            }
+            ch if ch.is_control() => {}
+            ch => {
+                let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if used + char_width > usize::from(width) {
+                    break;
+                }
+                used += char_width;
+                out.push(ch);
+            }
+        }
+        if used >= usize::from(width) {
+            break;
+        }
+    }
+    out.push_str("\u{1b}[0m");
+    out
+}
+
+fn base_sgr() -> String {
+    let palette = tui_markdown_palette();
+    let (fr, fg, fb) = palette.body;
+    let (br, bg, bb) = palette.background;
+    format!("\u{1b}[38;2;{fr};{fg};{fb}m\u{1b}[48;2;{br};{bg};{bb}m")
+}
+
+fn tone_color(tone: Tone) -> (u8, u8, u8) {
+    match tone {
+        Tone::Good => GOOD,
+        Tone::Bad => BAD,
+        Tone::Neutral => tui_markdown_palette().heading,
+    }
+}
+
+fn chart_rows_for(height: Option<u32>) -> u16 {
+    match height {
+        // 大于 40 视为像素（与 GUI 共用 spec），约 16px 一行。
+        Some(height) if height > 40 => (height / 16).clamp(4, 40) as u16,
+        Some(height) => (height as u16).max(3),
+        None => DEFAULT_CHART_ROWS,
+    }
+}
+
+/// 块高度（行）。
+fn measure(
+    view: &mut PanelView,
+    key_of: &dyn Fn(&PanelBlock) -> String,
+    block: &PanelBlock,
+    width: u16,
+    viewport: u16,
+    images: &local_image::LocalImageStore,
+) -> u16 {
+    match (&block.kind, &block.buffer) {
+        (BlockKind::Md(md), _) => {
+            let key = key_of(block);
+            let text = markdown_text(md, block);
+            let entry = view.markdown.entry(key.clone()).or_default();
+            let mut hits = Vec::new();
+            let renderer = TuiChartRenderer {
+                workbench: &key,
+                charts: &mut entry.charts,
+                viewport_rows: viewport,
+                focused: None,
+                hit_regions: &mut hits,
+                now: Instant::now(),
+            };
+            let lines = entry
+                .cache
+                .document(&text, width.max(1), &renderer)
+                .lines
+                .len();
+            u16::try_from(lines).unwrap_or(u16::MAX).max(1)
+        }
+        (BlockKind::Chart(chart), _) => chart_rows_for(chart.height),
+        (BlockKind::Progress(progress), _) => 1 + u16::from(progress.label.is_some()),
+        (BlockKind::Stat(stat), _) => 1 + u16::from(stat.label.is_some()),
+        (BlockKind::Log(log), BlockBuffer::Log(lines)) => {
+            (lines.len().min(log.lines).min(12) as u16).max(1)
+        }
+        (BlockKind::Table(_), BlockBuffer::Table(rows)) => 2 + rows.len() as u16,
+        (BlockKind::Steps(steps), _) => (steps.items.len() as u16).max(1),
+        (BlockKind::Image(image), _) => {
+            let ready = block
+                .image_path
+                .as_deref()
+                .and_then(|path| images.ready(path))
+                .is_some();
+            if ready {
+                image
+                    .height
+                    .map_or(12, |height| (height as u16).clamp(3, 40))
+            } else {
+                1
+            }
+        }
+        (BlockKind::Row(_), _) => {
+            let widths = child_widths(block, width);
+            block
+                .children
+                .iter()
+                .zip(widths)
+                .map(|(child, (_, child_width))| {
+                    measure(view, key_of, child, child_width, viewport, images)
+                })
+                .max()
+                .unwrap_or(1)
+        }
+        (BlockKind::Col(_), _) => {
+            let count = block.children.len() as u16;
+            block
+                .children
+                .iter()
+                .map(|child| measure(view, key_of, child, width, viewport, images))
+                .sum::<u16>()
+                + count.saturating_sub(1) * BLOCK_GAP
+        }
+        _ => 1,
+    }
+}
+
+/// row 子块的 (x 偏移, 宽度)：按 weights 分配，子块之间留 2 列。
+fn child_widths(block: &PanelBlock, width: u16) -> Vec<(u16, u16)> {
+    let count = block.children.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let weights = match &block.kind {
+        BlockKind::Row(container) | BlockKind::Col(container) => &container.weights,
+        _ => return vec![(0, width); count],
+    };
+    let gap = 2_u16;
+    let usable = width.saturating_sub(gap * (count as u16 - 1));
+    let weights = (0..count)
+        .map(|index| {
+            weights
+                .get(index)
+                .copied()
+                .filter(|w| *w > 0.0)
+                .unwrap_or(1.0)
+        })
+        .collect::<Vec<_>>();
+    let total = weights.iter().sum::<f32>();
+    let mut offset = 0;
+    let mut out = Vec::with_capacity(count);
+    for (index, weight) in weights.iter().enumerate() {
+        let child = if index + 1 == count {
+            usable.saturating_sub(offset - (gap * index as u16).min(offset))
+        } else {
+            (f32::from(usable) * weight / total).floor() as u16
+        };
+        out.push((offset, child));
+        offset += child + gap;
+    }
+    out
+}
+
+/// 叶子块的行内容。
+fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<PanelRow> {
+    let palette = tui_markdown_palette();
+    match (&block.kind, &block.buffer) {
+        (BlockKind::Progress(progress), _) => {
+            let mut rows = Vec::new();
+            let fraction = progress.fraction();
+            if let Some(label) = &progress.label {
+                let percent = fraction.map_or(String::new(), |f| format!("{:>4.0}%", f * 100.0));
+                let gap = usize::from(width)
+                    .saturating_sub(termframe::text::display_width(label) + percent.len());
+                rows.push(PanelRow::Styled(vec![
+                    (label.clone(), style(palette.body, false)),
+                    (" ".repeat(gap), style(palette.body, false)),
+                    (percent, style(palette.muted, false)),
+                ]));
+            }
+            let bar = match fraction {
+                Some(fraction) => {
+                    let filled = (f64::from(width) * fraction).round() as usize;
+                    vec![
+                        ("█".repeat(filled), style(ACCENT, false)),
+                        (
+                            "░".repeat(usize::from(width).saturating_sub(filled)),
+                            style(TAB_BG, false),
+                        ),
+                    ]
+                }
+                None => {
+                    // 不定进度：按时间移动的一段。
+                    let span = usize::from((width / 5).max(3));
+                    let period = usize::from(width) + span;
+                    let tick = (now.elapsed().as_millis() as usize / 120) % period.max(1);
+                    let start = tick.saturating_sub(span);
+                    let end = tick.min(usize::from(width));
+                    vec![
+                        ("░".repeat(start), style(TAB_BG, false)),
+                        ("█".repeat(end - start), style(ACCENT, false)),
+                        (
+                            "░".repeat(usize::from(width).saturating_sub(end)),
+                            style(TAB_BG, false),
+                        ),
+                    ]
+                }
+            };
+            rows.push(PanelRow::Styled(bar));
+            rows
+        }
+        (BlockKind::Stat(stat), _) => {
+            let mut rows = Vec::new();
+            if let Some(label) = &stat.label {
+                rows.push(PanelRow::Styled(vec![(
+                    label.clone(),
+                    style(palette.muted, false),
+                )]));
+            }
+            let mut value = vec![(stat.value.clone(), style(tone_color(stat.tone), true))];
+            if let Some(delta) = &stat.delta {
+                let color = if delta.starts_with('-') { BAD } else { GOOD };
+                value.push((format!("  {delta}"), style(color, false)));
+            }
+            rows.push(PanelRow::Styled(value));
+            rows
+        }
+        (BlockKind::Log(_), BlockBuffer::Log(lines)) => {
+            let base = base_sgr();
+            let skip = lines.len().saturating_sub(usize::from(height));
+            lines
+                .iter()
+                .skip(skip)
+                .map(|line| PanelRow::Raw(Arc::from(sanitize_ansi(line, width, &base))))
+                .collect()
+        }
+        (BlockKind::Table(table), BlockBuffer::Table(rows)) => {
+            let columns = table
+                .columns
+                .len()
+                .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+            if columns == 0 {
+                return vec![PanelRow::Styled(vec![(
+                    "(empty table)".into(),
+                    style(palette.muted, false),
+                )])];
+            }
+            let mut widths = (0..columns)
+                .map(|index| {
+                    let header = table
+                        .columns
+                        .get(index)
+                        .map_or(0, |c| termframe::text::display_width(c));
+                    rows.iter()
+                        .filter_map(|row| row.get(index))
+                        .map(|cell| termframe::text::display_width(cell))
+                        .max()
+                        .unwrap_or(0)
+                        .max(header)
+                        .max(1)
+                })
+                .collect::<Vec<_>>();
+            // 超宽时按比例压缩。
+            let total = widths.iter().sum::<usize>() + 2 * (columns - 1);
+            if total > usize::from(width) {
+                let budget = usize::from(width)
+                    .saturating_sub(2 * (columns - 1))
+                    .max(columns);
+                let sum = widths.iter().sum::<usize>().max(1);
+                for value in &mut widths {
+                    *value = (*value * budget / sum).max(1);
+                }
+            }
+            let render = |cells: &[String], cell_style: termframe::Style| {
+                let mut segments = Vec::new();
+                for (index, cell_width) in widths.iter().enumerate() {
+                    let text = cells.get(index).map_or("", String::as_str);
+                    let text = termframe::text::pad_to_width(
+                        &clip_text(text, *cell_width as u16),
+                        *cell_width as u16,
+                    );
+                    segments.push((text, cell_style));
+                    if index + 1 < widths.len() {
+                        segments.push(("  ".to_string(), cell_style));
+                    }
+                }
+                PanelRow::Styled(segments)
+            };
+            let mut out = vec![render(&table.columns, style(palette.heading, true))];
+            out.push(PanelRow::Styled(vec![(
+                "─".repeat(usize::from(width)),
+                style(palette.rule, false),
+            )]));
+            out.extend(
+                rows.iter()
+                    .map(|row| render(row, style(palette.body, false))),
+            );
+            out
+        }
+        (BlockKind::Steps(steps), _) => steps
+            .items
+            .iter()
+            .map(|item| {
+                let (icon, color) = match item.state {
+                    StepState::Todo => ("○", palette.muted),
+                    StepState::Doing => ("◐", ACCENT),
+                    StepState::Done => ("✓", GOOD),
+                    StepState::Failed => ("✗", BAD),
+                    StepState::Skipped => ("–", palette.muted),
+                };
+                let text_color = match item.state {
+                    StepState::Done | StepState::Skipped => palette.muted,
+                    _ => palette.body,
+                };
+                PanelRow::Styled(vec![
+                    (format!("{icon} "), style(color, true)),
+                    (
+                        item.text.clone(),
+                        style(text_color, item.state == StepState::Doing),
+                    ),
+                ])
+            })
+            .collect(),
+        (BlockKind::Image(image), _) => vec![PanelRow::Styled(vec![(
+            format!(
+                "🖼 {}",
+                image
+                    .path
+                    .as_ref()
+                    .map_or("image".to_string(), |path| path.display().to_string())
+            ),
+            style(palette.muted, false),
+        )])],
+        _ => Vec::new(),
+    }
+}
+
+/// 绘制一个块（含容器）于虚拟行 `vy`。
+fn draw_block(
+    view: &mut PanelView,
+    ctx: &mut DrawCtx<'_>,
+    key_of: &dyn Fn(&PanelBlock) -> String,
+    block: &PanelBlock,
+    x: u16,
+    vy: usize,
+    width: u16,
+    height: u16,
+) {
+    let visible_start = vy.max(ctx.scroll);
+    let visible_end = (vy + usize::from(height)).min(ctx.scroll + ctx.view_rows);
+    if visible_start >= visible_end {
+        return;
+    }
+    match (&block.kind, &block.buffer) {
+        (BlockKind::Row(_), _) => {
+            for (child, (offset, child_width)) in
+                block.children.iter().zip(child_widths(block, width))
+            {
+                let child_height = measure(
+                    view,
+                    key_of,
+                    child,
+                    child_width,
+                    ctx.view_rows as u16,
+                    ctx.images,
+                );
+                draw_block(
+                    view,
+                    ctx,
+                    key_of,
+                    child,
+                    x + offset,
+                    vy,
+                    child_width,
+                    child_height,
+                );
+            }
+        }
+        (BlockKind::Col(_), _) => {
+            let mut y = vy;
+            for child in &block.children {
+                let child_height =
+                    measure(view, key_of, child, width, ctx.view_rows as u16, ctx.images);
+                draw_block(view, ctx, key_of, child, x, y, width, child_height);
+                y += usize::from(child_height + BLOCK_GAP);
+            }
+        }
+        (BlockKind::Md(md), _) => {
+            let key = key_of(block);
+            let text = markdown_text(md, block);
+            let entry = view.markdown.entry(key.clone()).or_default();
+            let screen_y = ctx.top + (visible_start - ctx.scroll) as u16;
+            let mut scroll = visible_start - vy;
+            let mut renderer = TuiChartRenderer {
+                workbench: &key,
+                charts: &mut entry.charts,
+                viewport_rows: ctx.view_rows as u16,
+                focused: None,
+                hit_regions: ctx.hit_regions,
+                now: ctx.now,
+            };
+            termframe::markdown::draw_with(
+                ctx.frame,
+                &mut entry.cache,
+                &text,
+                TuiRect::new(x, screen_y, width, (visible_end - visible_start) as u16),
+                &mut scroll,
+                &tui_markdown_palette().to_termframe(),
+                &mut renderer,
+            );
+        }
+        (BlockKind::Chart(_), _) => {
+            let key = key_of(block);
+            let Some(entry) = view.charts.get_mut(&key) else {
+                ctx.put_row(
+                    x,
+                    vy,
+                    width,
+                    &PanelRow::Styled(vec![(
+                        "preparing chart…".into(),
+                        style(tui_markdown_palette().muted, false),
+                    )]),
+                );
+                return;
+            };
+            let rows: Vec<PanelRow> = if let Some(chart) = entry.chart.as_mut() {
+                let fresh = entry
+                    .cache
+                    .as_ref()
+                    .is_some_and(|(w, h, version, animating, _)| {
+                        *w == width && *h == height && *version == entry.version && !animating
+                    });
+                if !fresh {
+                    let raster = chart.render(width, height, &entry.state, ctx.now);
+                    let rows = raster_rows(raster, tui_markdown_palette().background);
+                    let animating = chart.next_frame(ctx.now).is_some();
+                    entry.cache = Some((width, height, entry.version, animating, rows));
+                }
+                entry
+                    .cache
+                    .as_ref()
+                    .map(|cache| {
+                        cache
+                            .4
+                            .iter()
+                            .map(|row| PanelRow::Raw(row.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else if let Some(error) = &entry.error {
+                termframe::markdown::wrap_display_text(&format!("✗ {error}"), width.max(1))
+                    .into_iter()
+                    .map(|line| PanelRow::Styled(vec![(line, style(BAD, false))]))
+                    .collect()
+            } else {
+                vec![PanelRow::Styled(vec![(
+                    "preparing chart…".into(),
+                    style(tui_markdown_palette().muted, false),
+                )])]
+            };
+            for (index, row) in rows.iter().enumerate().take(usize::from(height)) {
+                ctx.put_row(x, vy + index, width, row);
+            }
+        }
+        (BlockKind::Image(_), _) => {
+            let ready = block
+                .image_path
+                .as_deref()
+                .and_then(|path| ctx.images.ready(path));
+            match ready {
+                // 图片只在顶部可见时整体绘制（半格字符不支持部分滚动）。
+                Some(image) if vy >= ctx.scroll => {
+                    let y = ctx.top + (vy - ctx.scroll) as u16;
+                    let rows = (visible_end - visible_start) as u16;
+                    draw_decoded_image(ctx.frame, TuiRect::new(x, y, width, rows), &image.decoded);
+                }
+                Some(_) => {}
+                None => {
+                    for (index, row) in leaf_rows(block, width, height, ctx.now).iter().enumerate()
+                    {
+                        ctx.put_row(x, vy + index, width, row);
+                    }
+                }
+            }
+        }
+        _ => {
+            for (index, row) in leaf_rows(block, width, height, ctx.now).iter().enumerate() {
+                ctx.put_row(x, vy + index, width, row);
+            }
+        }
+    }
+}
+
+/// 状态点颜色。
+fn state_color(panel: &Panel) -> (u8, u8, u8) {
+    match (&panel.status, panel.lifecycle) {
+        (_, Lifecycle::Interrupted) => WARN,
+        (Some((RunState::Failed, _)), _) => BAD,
+        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended) => GOOD,
+        _ => ACCENT,
+    }
+}
+
+/// 绘制前台面板（标签栏、状态行、块）。`hit_regions` 供 md 内图表使用。
+pub(super) fn draw_panel(
+    view: &mut PanelView,
+    frame: &mut [RenderLine],
+    panels: &crate::gui::panel::model::WorkspacePanels,
+    workspace: &str,
+    place: PanelPlacement,
+    hovered_splitter: bool,
+    images: &local_image::LocalImageStore,
+    hit_regions: &mut Vec<HitRegion>,
+    now: Instant,
+) {
+    view.hits.clear();
+    let Some(panel) = panels.visible() else {
+        view.drawn = None;
+        return;
+    };
+    view.drawn = Some((place, panel.id.clone()));
+    let palette = tui_markdown_palette();
+    let background = termframe::Style::new()
+        .fg(palette.body)
+        .bg(palette.background);
+    let mut inner = place.rect;
+    if let Some(splitter) = place.splitter {
+        let dragging = view.drag.is_some();
+        let color = if dragging || hovered_splitter {
+            ACCENT
+        } else {
+            palette.rule
+        };
+        let glyph = if place.kind == PlacementKind::Right {
+            "│"
+        } else {
+            "─"
+        };
+        for y in splitter.y..splitter.y + splitter.height {
+            for x in splitter.x..splitter.x + splitter.width {
+                termframe::frame::styled_text(frame, y, x, glyph, style(color, false));
+            }
+        }
+        view.hits.push((splitter, PanelHit::Splitter));
+    }
+    termframe::frame::fill(frame, place.rect, background);
+    if place.kind == PlacementKind::Modal {
+        termframe::frame::draw_box(
+            frame,
+            place.rect,
+            &format!(" {} ", panel.title),
+            style(ACCENT, false),
+        );
+        inner = TuiRect::new(
+            place.rect.x + 1,
+            place.rect.y + 1,
+            place.rect.width.saturating_sub(2),
+            place.rect.height.saturating_sub(2),
+        );
+    }
+    if inner.width < 8 || inner.height < 3 {
+        return;
+    }
+    let x = inner.x + 1;
+    let width = inner.width.saturating_sub(2);
+    // 标签栏。
+    let close = "[×]";
+    let layout_label = format!(
+        "[{}]",
+        match place.kind {
+            PlacementKind::Right => "⇥ right",
+            PlacementKind::Bottom => "⤓ bottom",
+            PlacementKind::Modal => "▣ modal",
+        }
+    );
+    let buttons_width = (termframe::text::display_width(&layout_label) + 1 + 3) as u16;
+    let tabs_width = width.saturating_sub(buttons_width + 1);
+    let mut column = 0_u16;
+    for tab in panels.panels() {
+        if column >= tabs_width {
+            break;
+        }
+        let active = tab.id == panel.id;
+        let title = clip_text(&tab.title, 22);
+        let label = format!(" {title} ");
+        let label_width =
+            (termframe::text::display_width(&label) as u16 + 1).min(tabs_width - column);
+        let bg = if active { ACCENT } else { TAB_BG };
+        let fg = if active {
+            (255, 255, 255)
+        } else {
+            palette.body
+        };
+        let dot_style = termframe::Style::new()
+            .fg(if active {
+                (255, 255, 255)
+            } else {
+                state_color(tab)
+            })
+            .bg(bg);
+        termframe::frame::styled_text(frame, inner.y, x + column, "●", dot_style);
+        let text = clip_text(&label, label_width.saturating_sub(1));
+        termframe::frame::styled_text(
+            frame,
+            inner.y,
+            x + column + 1,
+            &text,
+            termframe::Style::new()
+                .fg(fg)
+                .bg(bg)
+                .attr(termframe::Style::BOLD, active),
+        );
+        view.hits.push((
+            TuiRect::new(x + column, inner.y, label_width, 1),
+            PanelHit::Tab(tab.id.clone()),
+        ));
+        column += label_width + 1;
+    }
+    let buttons_x = x + width - buttons_width;
+    termframe::frame::styled_text(
+        frame,
+        inner.y,
+        buttons_x,
+        &layout_label,
+        style(palette.muted, false),
+    );
+    let layout_width = termframe::text::display_width(&layout_label) as u16;
+    view.hits.push((
+        TuiRect::new(buttons_x, inner.y, layout_width, 1),
+        PanelHit::Layout(panel.id.clone()),
+    ));
+    let close_x = buttons_x + layout_width + 1;
+    termframe::frame::styled_text(frame, inner.y, close_x, close, style(BAD, false));
+    view.hits.push((
+        TuiRect::new(close_x, inner.y, 3, 1),
+        PanelHit::Close(panel.id.clone()),
+    ));
+    // 状态行。
+    let status = status_label(panel, now);
+    let mut status_segments = vec![(status, style(state_color(panel), false))];
+    if panel.invalid_updates > 0 {
+        let error = panel.last_error.as_deref().unwrap_or("");
+        status_segments.push((
+            format!(
+                "  ⚠ {} invalid update{}: {error}",
+                panel.invalid_updates,
+                if panel.invalid_updates == 1 { "" } else { "s" }
+            ),
+            style(WARN, false),
+        ));
+    }
+    let header_row = PanelRow::Styled(status_segments);
+    // 正文。
+    let body_top = inner.y + 2;
+    let view_rows = usize::from(inner.y + inner.height - body_top);
+    let scroll = view.scroll.get(&panel.id).copied().unwrap_or(0);
+    let key_of = |block: &PanelBlock| -> String { block_key(workspace, &panel.id, block) };
+    let heights = panel
+        .blocks
+        .iter()
+        .map(|block| measure(view, &key_of, block, width, view_rows as u16, images))
+        .collect::<Vec<_>>();
+    let mut heights = heights;
+    let total = heights.iter().map(|h| usize::from(*h)).sum::<usize>()
+        + usize::from(BLOCK_GAP) * heights.len().saturating_sub(1);
+    // 最后一个 log 块填满剩余空间。
+    if total < view_rows
+        && let Some(last) = panel.blocks.last()
+        && let (BlockKind::Log(log), BlockBuffer::Log(lines)) = (&last.kind, &last.buffer)
+    {
+        let extra = (view_rows - total) as u16;
+        let wanted = lines.len().min(log.lines) as u16;
+        if let Some(height) = heights.last_mut() {
+            *height = (*height + extra).min(wanted.max(*height));
+        }
+    }
+    let content_rows = heights.iter().map(|h| usize::from(*h)).sum::<usize>()
+        + usize::from(BLOCK_GAP) * heights.len().saturating_sub(1);
+    view.content_rows = content_rows;
+    view.view_rows = view_rows;
+    let scroll = scroll.min(content_rows.saturating_sub(view_rows));
+    let mut ctx = DrawCtx {
+        frame,
+        top: body_top,
+        scroll,
+        view_rows,
+        now,
+        images,
+        hit_regions,
+    };
+    // 状态行不滚动。
+    let header_ctx_top = ctx.top;
+    ctx.top = inner.y + 1;
+    let saved = (ctx.scroll, ctx.view_rows);
+    ctx.scroll = 0;
+    ctx.view_rows = 1;
+    ctx.put_row(x, 0, width, &header_row);
+    ctx.top = header_ctx_top;
+    ctx.scroll = saved.0;
+    ctx.view_rows = saved.1;
+    if panel.blocks.is_empty() {
+        ctx.put_row(
+            x,
+            0,
+            width,
+            &PanelRow::Styled(vec![(
+                "(no blocks yet)".into(),
+                style(palette.muted, false),
+            )]),
+        );
+    }
+    let mut vy = 0_usize;
+    for (block, height) in panel.blocks.iter().zip(heights) {
+        draw_block(view, &mut ctx, &key_of, block, x, vy, width, height);
+        vy += usize::from(height + BLOCK_GAP);
+    }
+    if content_rows > view_rows {
+        // 滚动指示。
+        let indicator = format!(
+            " {}/{} ",
+            scroll + view_rows.min(content_rows),
+            content_rows
+        );
+        let ix = inner.x + inner.width - termframe::text::display_width(&indicator) as u16;
+        termframe::frame::styled_text(
+            ctx.frame,
+            inner.y + inner.height - 1,
+            ix,
+            &indicator,
+            style(palette.muted, false),
+        );
+    }
+}
+
+/// 面板键盘：modal 可见时接管键盘；否则只处理 F3 / F4 / F6。
+pub(super) enum PanelKey {
+    Ui(PanelUiCommand),
+    Scroll(i32),
+    /// 被面板吞掉但不产生动作。
+    Consumed,
+}
+
+pub(super) fn panel_key(
+    key: &KeyEvent,
+    active: Option<&Panel>,
+    kind: Option<PlacementKind>,
+    view_rows: usize,
+) -> Option<PanelKey> {
+    let panel = active?;
+    let modal = !panel.hidden && kind == Some(PlacementKind::Modal);
+    let page = view_rows.max(2) as i32 - 1;
+    match key.code {
+        KeyCode::F(3) => Some(PanelKey::Ui(if panel.hidden {
+            PanelUiCommand::Show
+        } else {
+            PanelUiCommand::Hide(panel.id.clone())
+        })),
+        KeyCode::F(4) => Some(PanelKey::Ui(PanelUiCommand::SetLayout {
+            id: panel.id.clone(),
+            layout: next_layout(kind.unwrap_or(PlacementKind::Right)),
+        })),
+        KeyCode::F(6) => Some(PanelKey::Ui(PanelUiCommand::Cycle { forward: true })),
+        _ if !modal => None,
+        KeyCode::Esc => Some(PanelKey::Ui(PanelUiCommand::Hide(panel.id.clone()))),
+        KeyCode::Tab => Some(PanelKey::Ui(PanelUiCommand::Cycle { forward: true })),
+        KeyCode::BackTab => Some(PanelKey::Ui(PanelUiCommand::Cycle { forward: false })),
+        KeyCode::Char('x') => Some(PanelKey::Ui(PanelUiCommand::Close(panel.id.clone()))),
+        KeyCode::Char('l') => Some(PanelKey::Ui(PanelUiCommand::SetLayout {
+            id: panel.id.clone(),
+            layout: next_layout(PlacementKind::Modal),
+        })),
+        KeyCode::Up | KeyCode::Char('k') => Some(PanelKey::Scroll(-1)),
+        KeyCode::Down | KeyCode::Char('j') => Some(PanelKey::Scroll(1)),
+        KeyCode::PageUp => Some(PanelKey::Scroll(-page)),
+        KeyCode::PageDown | KeyCode::Char(' ') => Some(PanelKey::Scroll(page)),
+        KeyCode::Home => Some(PanelKey::Scroll(i32::MIN / 2)),
+        KeyCode::End => Some(PanelKey::Scroll(i32::MAX / 2)),
+        _ => Some(PanelKey::Consumed),
+    }
+}
+
+impl PanelView {
+    /// 面板鼠标：返回是否消费，以及需要投递的 UI 命令。
+    pub(super) fn handle_mouse(
+        &mut self,
+        event: &MouseEvent,
+        commands: &mut Vec<PanelUiCommand>,
+    ) -> (bool, bool) {
+        // (consumed, dirty)
+        if let Some(drag) = self.drag.clone() {
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let area = drag.area;
+                    let fraction = match drag.kind {
+                        PlacementKind::Right => {
+                            f32::from((area.x + area.width).saturating_sub(event.column + 1))
+                                / f32::from(area.width.max(1))
+                        }
+                        _ => {
+                            f32::from((area.y + area.height).saturating_sub(event.row + 1))
+                                / f32::from(area.height.max(1))
+                        }
+                    };
+                    commands.push(PanelUiCommand::SetSplit {
+                        id: drag.id,
+                        fraction,
+                    });
+                    return (true, true);
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.drag = None;
+                    return (true, true);
+                }
+                _ => {}
+            }
+        }
+        let Some((place, id)) = self.drawn.clone() else {
+            return (false, false);
+        };
+        let inside = place.rect.contains(event.column, event.row)
+            || place
+                .splitter
+                .is_some_and(|s| s.contains(event.column, event.row));
+        if !inside {
+            return (false, false);
+        }
+        match event.kind {
+            MouseEventKind::ScrollUp => return (true, self.scroll_by(&id, -3)),
+            MouseEventKind::ScrollDown => return (true, self.scroll_by(&id, 3)),
+            MouseEventKind::Down(MouseButton::Left) => {
+                match self.hit_at(event.column, event.row).cloned() {
+                    Some(PanelHit::Tab(tab)) => commands.push(PanelUiCommand::Select(tab)),
+                    Some(PanelHit::Close(panel)) => commands.push(PanelUiCommand::Close(panel)),
+                    Some(PanelHit::Layout(panel)) => commands.push(PanelUiCommand::SetLayout {
+                        id: panel,
+                        layout: next_layout(place.kind),
+                    }),
+                    Some(PanelHit::Splitter) => {
+                        self.drag = Some(PanelDrag {
+                            id,
+                            kind: place.kind,
+                            area: place.area,
+                        });
+                        return (true, true);
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        (true, !commands.is_empty())
+    }
+}
+
+/// 把面板 UI 命令投递到唯一事件队列。
+pub(super) fn queue_panel_commands(app: &GsdvGuiApp, commands: Vec<PanelUiCommand>) {
+    for command in commands {
+        app.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(command)));
+    }
+}
+
+impl TuiState {
+    /// Agent 视图主体（侧栏右侧、状态栏上方），面板在这里分屏。
+    fn live_panel_area(&self) -> TuiRect {
+        let (width, height) = self.size;
+        let sidebar = sidebar_width(width, self.sidebar_collapsed);
+        let separator = u16::from(sidebar > 0);
+        TuiRect::new(
+            sidebar + separator,
+            0,
+            width.saturating_sub(sidebar + separator),
+            height.saturating_sub(1),
+        )
+    }
+
+    /// pane 布局用的主体：右 / 下分屏时让出面板区域。
+    pub(super) fn panel_split_body(&self, app: &GsdvGuiApp, body: TuiRect) -> TuiRect {
+        split_area(app.active_workspace_panels(), body, self.size)
+    }
+
+    fn active_workspace_key(app: &GsdvGuiApp) -> String {
+        app.workspaces
+            .get(app.active_workspace)
+            .map(|workspace| workspace.path.display().to_string())
+            .unwrap_or_default()
+    }
+
+    /// batch_end：模型变化、流式图表、时长时钟。
+    pub(super) fn sync_live_panel(&mut self, app: &GsdvGuiApp) {
+        let workspace = Self::active_workspace_key(app);
+        let panel = app
+            .active_workspace_panels()
+            .and_then(|panels| panels.visible());
+        let mut requests = Vec::new();
+        if self.panel_view.sync(
+            app.panels.rev(),
+            &workspace,
+            panel,
+            Instant::now(),
+            &mut requests,
+        ) {
+            self.dirty = true;
+        }
+        if requests.is_empty() {
+            return;
+        }
+        let background = {
+            let (r, g, b) = tui_markdown_palette().background;
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        for (workbench, id, source) in requests {
+            let tx = app.app_event_tx.clone();
+            let background = background.clone();
+            app.background_runtime.spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::gui::chart_block::build_chart(&source, Some(&background))
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+                let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {
+                    workbench,
+                    id,
+                    result,
+                }));
+            });
+        }
+    }
+
+    /// 面板下一次需要出帧的时刻（图表动画、运行时长）。
+    pub(super) fn next_live_panel_frame(&self, app: &GsdvGuiApp) -> Option<Instant> {
+        let now = Instant::now();
+        let panel = app
+            .active_workspace_panels()
+            .and_then(|panels| panels.visible())?;
+        let mut next = self.panel_view.next_frame(now);
+        if !panel.finished() {
+            let tick = now + Duration::from_secs(1);
+            next = Some(next.map_or(tick, |at| at.min(tick)));
+        }
+        next
+    }
+
+    /// 绘制前台面板（Agent 视图分屏；modal 覆盖任意视图）。
+    pub(super) fn draw_live_panel(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
+        let visible = app
+            .active_workspace_panels()
+            .and_then(|panels| panels.visible().map(|panel| (panels, panel)));
+        let Some((panels, panel)) = visible else {
+            self.panel_view.drawn = None;
+            self.panel_view.hits.clear();
+            return;
+        };
+        let place = placement(panel, self.live_panel_area(), self.size);
+        if place.kind != PlacementKind::Modal && self.main_view != TuiMainView::Agents {
+            self.panel_view.drawn = None;
+            self.panel_view.hits.clear();
+            return;
+        }
+        let workspace = Self::active_workspace_key(app);
+        draw_panel(
+            &mut self.panel_view,
+            frame,
+            panels,
+            &workspace,
+            place,
+            false,
+            &app.local_images,
+            &mut self.hit_regions,
+            Instant::now(),
+        );
+    }
+
+    /// 面板键盘；返回是否消费。
+    pub(super) fn handle_live_panel_key(&mut self, key: &KeyEvent, app: &GsdvGuiApp) -> bool {
+        let active = app
+            .active_workspace_panels()
+            .and_then(|panels| panels.active());
+        let kind = active.map(|panel| resolve_kind(panel.layout(), self.live_panel_area()));
+        let Some(action) = panel_key(key, active, kind, self.panel_view.view_rows) else {
+            return false;
+        };
+        match action {
+            PanelKey::Ui(command) => queue_panel_commands(app, vec![command]),
+            PanelKey::Scroll(delta) => {
+                if let Some(panel) = active
+                    && self.panel_view.scroll_by(&panel.id, delta)
+                {
+                    self.dirty = true;
+                }
+            }
+            PanelKey::Consumed => {}
+        }
+        true
+    }
+
+    /// 面板鼠标；返回是否消费。
+    pub(super) fn handle_live_panel_mouse(&mut self, event: &MouseEvent, app: &GsdvGuiApp) -> bool {
+        let mut commands = Vec::new();
+        let (consumed, dirty) = self.panel_view.handle_mouse(event, &mut commands);
+        if dirty {
+            self.dirty = true;
+        }
+        queue_panel_commands(app, commands);
+        consumed
+    }
+}
+
+#[cfg(test)]
+#[path = "panel_test.rs"]
+mod tests;
