@@ -132,6 +132,18 @@ fn maybe_default_x_reads_a_flat_array_as_one_range_of_dates() {
 }
 
 #[test]
+fn maybe_tuple_overrides_inherited_encode_for_a_scalar_pair() {
+    let mut s = state(
+        vec![vec![("value", "1992/01".into())], vec![("value", 8.into())]],
+        &[("y", "value")],
+    );
+    apply(&Opt::from("maybeTuple"), &mut s).unwrap();
+    assert_eq!(s.index, vec![0]);
+    assert_eq!(s.channel("x").unwrap().column.get(0), Value::from("1992/01"));
+    assert_eq!(s.channel("y").unwrap().column.get(0), Value::Num(8.0));
+}
+
+#[test]
 fn maybe_default_y_reads_nested_arrays_as_ranges() {
     let mut s = state(
         vec![

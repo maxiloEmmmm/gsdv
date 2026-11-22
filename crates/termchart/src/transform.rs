@@ -283,9 +283,8 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
         }
         "maybeTuple" => {
             // 标量数组数据 `[x, y]`（G2：数组里没有对象时当成一个点）：载入后是两行的 value 列。
-            if state.channel("x").is_none()
-                && state.channel("y").is_none()
-                && state.data.len() == 2
+            // G2 MaybeTuple 用这个点覆盖 encode 里的 x / y（`encode: {x: 'time'}` 在标量上读不到字段）。
+            if state.data.len() == 2
                 && state.data.column("value").is_some()
                 && state.data.names().len() == 1
             {
