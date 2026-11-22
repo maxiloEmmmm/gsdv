@@ -36,6 +36,7 @@ pub mod interact;
 pub mod label;
 pub mod layout;
 pub mod legend;
+pub mod liquid;
 #[cfg(feature = "offscreen")]
 pub mod offscreen;
 pub mod paint;

@@ -89,8 +89,9 @@ pub fn paint(
         "vector" => paint_vector(el, st, view, canvas),
         "box" | "boxplot" => paint_box(el, st, view, canvas),
         "image" => paint_image(el, opts, view, canvas),
+        "liquid" => crate::liquid::paint(el, opts, view, canvas),
         "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape"
-        | "gauge" | "liquid" | "wordCloud" | "treemap" | "partition" | "pack" | "sankey"
+        | "gauge" | "wordCloud" | "treemap" | "partition" | "pack" | "sankey"
         | "chord" => paint_generic(el, st, kind, view, canvas),
         _ => paint_generic(el, st, kind, view, canvas),
     }

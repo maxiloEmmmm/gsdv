@@ -327,6 +327,10 @@ impl<'a> Canvas<'a> {
         let stroke = Stroke::new(width, color);
         let mut pts: Vec<Pos2> = pts.to_vec();
         pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-6);
+        // 闭合线的终点与起点重合（SVG 路径 `… Z`）：去掉，否则接合处方向退化、斜接尖刺。
+        while closed && pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-4 {
+            pts.pop();
+        }
         if pts.len() < 2 {
             if cap == Cap::Round && width > 0.0 {
                 self.tess.tessellate_circle(
@@ -335,6 +339,52 @@ impl<'a> Canvas<'a> {
                 );
             }
             return;
+        }
+        // 尖角（转角 > ~150°）：egui 的斜接没有上限，粗线会拉出长刺；按 SVG `miterlimit` 4 的效果在尖角处
+        // 断开（平头相接）。
+        if width > 1.0 && pts.len() >= 3 {
+            let n = pts.len();
+            let sharp = |i: usize| -> bool {
+                let (prev, next) = match (i, closed) {
+                    (0, false) => return false,
+                    (0, true) => (pts[n - 1], pts[1]),
+                    (i, false) if i == n - 1 => return false,
+                    (i, true) if i == n - 1 => (pts[i - 1], pts[0]),
+                    (i, _) => (pts[i - 1], pts[i + 1]),
+                };
+                (pts[i] - prev).normalized().dot((next - pts[i]).normalized()) < -0.85
+            };
+            let cuts: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
+            if !cuts.is_empty() {
+                let mut segs: Vec<Vec<Pos2>> = Vec::new();
+                if closed {
+                    for (k, &c) in cuts.iter().enumerate() {
+                        let end = cuts[(k + 1) % cuts.len()];
+                        let mut seg = vec![pts[c]];
+                        let mut i = c;
+                        loop {
+                            i = (i + 1) % n;
+                            seg.push(pts[i]);
+                            if i == end {
+                                break;
+                            }
+                        }
+                        segs.push(seg);
+                    }
+                } else {
+                    let mut start = 0;
+                    for &c in &cuts {
+                        segs.push(pts[start..=c].to_vec());
+                        start = c;
+                    }
+                    segs.push(pts[start..].to_vec());
+                }
+                let cap = if closed { Cap::Butt } else { cap };
+                for seg in &segs {
+                    self.polyline(seg, false, width, color, cap);
+                }
+                return;
+            }
         }
         if !closed && cap == Cap::Square {
             let n = pts.len();
