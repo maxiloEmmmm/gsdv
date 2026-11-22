@@ -18,6 +18,37 @@ use crate::scale::{Scale, is_position};
 use crate::theme::Theme;
 use unicode_width::UnicodeWidthStr;
 
+/// 图例项的表达式作用域（`itemMarker`、`itemLabelText`）：`d` 是项的值，`d.label` / `d.value` / `d.color` /
+/// `d.id`，`i` 是序号。
+pub(crate) struct LegendScope {
+    pub label: String,
+    pub value: crate::data::Value,
+    pub color: crate::color::Rgb,
+    pub index: usize,
+}
+
+impl crate::expr::Scope for LegendScope {
+    fn field(&self, name: &str) -> crate::data::Value {
+        use crate::data::Value;
+        match name {
+            "label" => Value::from(self.label.as_str()),
+            "value" | "id" => self.value.clone(),
+            "color" => Value::from(self.color.to_string().as_str()),
+            "index" => Value::Num(self.index as f64),
+            _ => Value::Null,
+        }
+    }
+
+    fn var(&self, name: &str) -> Option<crate::data::Value> {
+        match name {
+            "d" | "datum" => Some(self.value.clone()),
+            "i" | "index" => Some(crate::data::Value::Num(self.index as f64)),
+            "label" => Some(crate::data::Value::from(self.label.as_str())),
+            _ => None,
+        }
+    }
+}
+
 fn width(s: &str) -> i32 {
     UnicodeWidthStr::width(s) as i32
 }
@@ -229,6 +260,7 @@ pub(crate) fn reserve(
                 continuous: true,
                 items: Vec::new(),
                 rect: (vx, vy + r.legend_rows, vw, 1),
+                opts: lo.clone(),
             });
             r.legend_rows += 1;
         }

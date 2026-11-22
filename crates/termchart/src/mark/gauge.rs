@@ -5,9 +5,11 @@
 //! 终端做法：
 //! - gauge 展开成三部分：stackY 的 interval（radial 坐标里的弧形轨道与数值弧，复用现有
 //!   interval）、指针（子像素线段 + 圆心字形）、中心文字（支持 `textContent` 表达式与多行）。
-//!   自定义的 `pointerShape` / `pinShape` 函数无法执行，退回默认指针。
+//!   自定义的 `pointerShape` / `pinShape` 是 G 图形树（原点在圆心、x 轴沿指针方向，px）或注册的
+//!   自定义图形（见 [`crate::shape`]）；无法执行的 JS 函数退回默认指针。
 //! - liquid 展开成两部分：半块分辨率的水波填充（前后两层正弦波），盲文分辨率的外框 + 百分比文字。
-//!   形状支持 circle / rect / pin / triangle / diamond（G2 的 SVG 路径原样解析）；自定义函数退回圆形。
+//!   形状支持 circle / rect / pin / triangle / diamond（G2 的 SVG 路径原样解析），以及 G 图形树（单位半径）
+//!   或注册的自定义图形（见 [`crate::shape`]）；无法执行的 JS 函数退回圆形。
 
 use super::special::{inside, part, ratio, style_rgb, sub_object, unescape_unicode};
 use super::svgpath;
@@ -277,6 +279,7 @@ impl Mark for Gauge {
         ind_o.set("axis", axis);
         ind_o.set("style", indicator_style);
         ind_o.set("_textStyle", text_style);
+        ind_o.set("_percent", Opt::Num(g.target / g.total.max(1e-12)));
         vec![arc, indicator]
     }
 
@@ -314,7 +317,33 @@ impl Mark for Gauge {
         let (dx, dy) = (tip.0 - cx, (tip.1 - cy) / aspect);
         let len = dx.hypot(dy);
         let pointer_on = !style.get("pointerShape").is_false();
-        if len > 1e-9 && pointer_on {
+        // 自定义指针 / 指针轴心（G 图形树或注册的自定义图形）：树的坐标系原点在圆心、x 轴沿指针方向（px）；
+        // 闭包拿到画布 px 的圆心、数值点与角度（同 G2 回调的 `points`、`coordinate.getCenter()`）。
+        let frame = crate::shape::PxFrame::screen(aspect);
+        let mut args = ctx.shape_args("pointer", el);
+        let angle = dy.atan2(dx);
+        args.angle = angle;
+        args.value = ctx.opts.get("_percent").num().unwrap_or(0.0);
+        args.radius = r / frame.scale.0;
+        let center_px = frame.unmap((cx, cy));
+        let local = crate::shape::Affine::translate(center_px.0, center_px.1)
+            .then(&crate::shape::Affine::rotate(angle.to_degrees()));
+        let custom_pointer = (len > 1e-9)
+            .then(|| crate::shape::resolve(style.get("pointerShape"), "", &args))
+            .flatten();
+        let custom_pin = {
+            let mut a = args.clone();
+            a.part = "pin";
+            crate::shape::resolve(style.get("pinShape"), "", &a)
+        };
+        if let Some((tree, from_fn)) = &custom_pointer {
+            let m = if *from_fn {
+                crate::shape::Affine::default()
+            } else {
+                local
+            };
+            ctx.painter(el).draw(tree, frame, m);
+        } else if len > 1e-9 && pointer_on {
             let length = style.get("radius").num().unwrap_or(0.6).clamp(0.05, 1.2) * r;
             let (ux, uy) = (dx / len, dy / len);
             let end = (cx + ux * length, cy + uy * length * aspect);
@@ -331,7 +360,14 @@ impl Mark for Gauge {
                 ctx.canvas.line(cx + ox, cy + oy, end.0 + ox, end.1 + oy);
             }
         }
-        if !style.get("pinShape").is_false() {
+        if let Some((tree, from_fn)) = &custom_pin {
+            let m = if *from_fn {
+                crate::shape::Affine::default()
+            } else {
+                crate::shape::Affine::translate(center_px.0, center_px.1)
+            };
+            ctx.painter(el).draw(tree, frame, m);
+        } else if !style.get("pinShape").is_false() {
             ctx.glyph(cx.floor() as i32, cy.floor() as i32, '◉', el);
         }
         // 中心文字（G2 默认在绘图区 50% / 60% 处，灰色粗体）。
@@ -466,6 +502,8 @@ fn liquid_shape(name: &str, (cx, cy): (f64, f64), r: f64, aspect: f64) -> Vec<(f
 /// liquid 的几何参数（两部分共用）。
 struct LiquidLayout {
     shape: &'static str,
+    /// 自定义形状（单位半径的轮廓，视觉单位，原点在中心）。
+    custom: Option<Vec<(f64, f64)>>,
     center: (f64, f64),
     radius: f64,
     inner: f64,
@@ -487,11 +525,24 @@ impl LiquidLayout {
             Some("diamond") => "diamond",
             _ => "circle",
         };
+        // 自定义形状：G 图形树（单位半径，原点在中心）或注册的自定义图形（闭包按 x = y = 0、r = 1 调用，
+        // 同 G2 `shape(x, y, r)`），取第一个闭合轮廓。
+        let custom = {
+            let args = crate::shape::ShapeArgs {
+                part: "liquid",
+                radius: 1.0,
+                ..Default::default()
+            };
+            crate::shape::resolve(style.get("shape"), "", &args)
+                .map(|(tree, _)| crate::shape::outline(&tree))
+                .filter(|p| p.len() >= 3)
+        };
         let border = style.get("outlineBorder").num().unwrap_or(2.0);
         let distance = style.get("outlineDistance").num().unwrap_or(0.0);
         let gap = ((border / 2.0 + distance) / 8.0).max(1.5);
         LiquidLayout {
             shape,
+            custom,
             center: (c.x + c.width / 2.0, c.y + c.height / 2.0),
             radius,
             inner: (radius - gap).max(1.0),
@@ -507,7 +558,18 @@ impl LiquidLayout {
 
     /// 内部填充区（格坐标多边形）。
     fn inner_poly(&self, aspect: f64) -> Vec<(f64, f64)> {
-        liquid_shape(self.shape, self.center, self.inner, aspect)
+        self.poly(self.inner, aspect)
+    }
+
+    /// 半径 `r`（格）的形状轮廓。
+    fn poly(&self, r: f64, aspect: f64) -> Vec<(f64, f64)> {
+        match &self.custom {
+            Some(unit) => unit
+                .iter()
+                .map(|&(u, v)| (self.center.0 + u * r, self.center.1 + v * r * aspect))
+                .collect(),
+            None => liquid_shape(self.shape, self.center, r, aspect),
+        }
     }
 
     /// 某列处的前、后两层水面（行坐标）。
@@ -678,7 +740,7 @@ impl Mark for Liquid {
             }
             _ => {
                 // 外框：形状放大到外半径。
-                let mut outer = liquid_shape(layout.shape, layout.center, layout.radius, aspect);
+                let mut outer = layout.poly(layout.radius, aspect);
                 if let Some(&first) = outer.first() {
                     outer.push(first);
                 }

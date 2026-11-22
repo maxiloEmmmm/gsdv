@@ -305,6 +305,8 @@ pub struct LegendPlan {
     pub items: Vec<LegendItem>,
     /// 区域（格）。
     pub rect: (i32, i32, i32, i32),
+    /// 图例选项（`itemMarker` 等在绘制时按项求值）。
+    pub opts: crate::opts::Opt,
 }
 
 /// 数据标签。
@@ -382,7 +384,7 @@ pub struct TitlePlan {
 }
 
 /// 缩略轴（slider）或滚动条（scrollbar）：一行（x）或一列（y）的控件，显示并控制视口。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct WidgetPlan {
     /// `true` 为 slider（带两端手柄和数值），`false` 为 scrollbar。
     pub slider: bool,
@@ -398,4 +400,6 @@ pub struct WidgetPlan {
     pub reversed: bool,
     /// 窗口两端的数值标签（slider）。
     pub labels: Option<(String, String)>,
+    /// 控件选项（`slider.x` / `scrollbar.y` 等：`handleIconShape`、`handleIconFill`、`trackFill`…）。
+    pub opts: crate::opts::Opt,
 }

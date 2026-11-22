@@ -926,7 +926,7 @@ fn quadrant_char(mask: u32) -> char {
     CHARS[(mask & 15) as usize]
 }
 
-fn sextant_char(mask: u32) -> char {
+pub(crate) fn sextant_char(mask: u32) -> char {
     // 位：0 (0,0) 1 (1,0) 2 (0,1) 3 (1,1) 4 (0,2) 5 (1,2)。U+1FB00 起按掩码 1..=62 排列，跳过 21（▌）和 42（▐）。
     match mask & 63 {
         0 => ' ',

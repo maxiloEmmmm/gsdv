@@ -16,6 +16,7 @@
 #[cfg(feature = "termframe")]
 pub mod adapter;
 pub mod animate;
+pub mod bigtext;
 pub mod canvas;
 pub mod chart;
 pub mod check;
@@ -41,6 +42,7 @@ pub mod prepare;
 pub mod raster;
 pub mod render;
 pub mod scale;
+pub mod shape;
 pub mod stat;
 pub mod state;
 pub mod texture;
@@ -56,6 +58,6 @@ pub use data::{Column, Table, Value};
 pub use interaction::{Input, Key};
 pub use opts::Opt;
 pub use prepare::SpecError;
-pub use raster::Raster;
+pub use raster::{Raster, ScaledText};
 pub use state::{Action, ChartState, PointMove};
 pub use theme::Theme;

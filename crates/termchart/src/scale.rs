@@ -656,6 +656,68 @@ impl ScaleDesc {
     }
 }
 
+/// 比例尺组变换（G2 `scale.<通道>.groupTransform`）：同一视图里同名的连续比例尺的定义域一起调整。
+pub type GroupTransform = std::sync::Arc<dyn Fn(&mut [(f64, f64)]) + Send + Sync>;
+
+fn group_transforms()
+-> &'static std::sync::RwLock<std::collections::HashMap<String, GroupTransform>> {
+    static R: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<String, GroupTransform>>,
+    > = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// 注册比例尺组变换（全局），spec 里 `groupTransform: "名字"` 引用。内置 `syncTicks`（G2 示例
+/// `syncTicksOfDomainsFromZero`：各自取整后把上限按 10 的幂归一，再放大到同一个归一化上限，使多条 y 轴的刻度对齐）。
+pub fn register_group_transform(name: &str, f: impl Fn(&mut [(f64, f64)]) + Send + Sync + 'static) {
+    if let Ok(mut r) = group_transforms().write() {
+        r.insert(name.to_string(), std::sync::Arc::new(f));
+    }
+}
+
+/// spec 的 `groupTransform` → 组变换。
+pub fn group_transform(o: &Opt) -> Option<GroupTransform> {
+    let name = o.str()?;
+    if let Some(f) = group_transforms().read().ok()?.get(name) {
+        return Some(f.clone());
+    }
+    match name {
+        "syncTicks" | "syncTicksFromZero" | "syncTicksOfDomainsFromZero" => {
+            Some(std::sync::Arc::new(sync_ticks_from_zero))
+        }
+        _ => None,
+    }
+}
+
+/// 双轴刻度对齐：各自取整到整齐刻度后，上限除以 10 的幂得到 (0.1, 1] 里的归一值，
+/// 所有比例尺的上限都放大到最大的归一值（同 G2 示例 `syncTicksOfDomainsFromZero`）。
+pub fn sync_ticks_from_zero(domains: &mut [(f64, f64)]) {
+    for d in domains.iter_mut() {
+        let t = ticks::linear(d.0, d.1, 5, true);
+        if !t.values.is_empty() {
+            *d = (t.min, t.max);
+        }
+    }
+    let normalize = |v: f64| v / 10f64.powf(v.log10().ceil());
+    let normalized: Vec<f64> = domains
+        .iter()
+        .map(|d| if d.1 > 0.0 { normalize(d.1) } else { f64::NAN })
+        .collect();
+    let max = normalized
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::NAN, f64::max);
+    if !max.is_finite() {
+        return;
+    }
+    for (d, n) in domains.iter_mut().zip(normalized) {
+        if n.is_finite() && n > 0.0 {
+            d.1 = crate::format::round_to_significant(max * (d.1 / n), 12);
+        }
+    }
+}
+
 /// 解析格式化器：d3-format 字符串、含 `%` 的时间格式（如 `%Y-%m`）、`{"expr": ...}` 或其他字符串表达式。
 pub fn parse_formatter(o: &Opt) -> Option<Formatter> {
     match o {

@@ -1176,30 +1176,7 @@ impl Mark for Text {
     }
 
     fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
-        // style.x / style.y（G2 visualMark）：绘图区内的像素或百分比，不经过比例尺和坐标变换。
-        let visual = ctx.state.opts.get("_visual");
-        if !visual.is_null() {
-            let c = ctx.coord;
-            let (sx, sy) = text_px_scale(&ctx.state.opts, c);
-            let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
-                Opt::Str(s) => s.strip_suffix('%').map_or_else(
-                    || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),
-                    |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
-                ),
-                o => o.num().map_or(0.0, |px| px * cells_per_px),
-            };
-            let cell = (
-                c.x + along(visual.get("x"), c.width, sx),
-                c.y + along(visual.get("y"), c.height, sy),
-            );
-            if let Some(&i) = ctx.state.index.first() {
-                out.push(Geom {
-                    index: i,
-                    points: vec![c.invert(cell)],
-                    series: Vec::new(),
-                    z: Vec::new(),
-                });
-            }
+        if visual_geometry(ctx, out) {
             return;
         }
         let xs = ctx.v("x");
@@ -1353,9 +1330,40 @@ fn offset_round(base: f64, px: f64, cells_per_px: f64) -> f64 {
     if moved == at { at + px.signum() } else { moved }
 }
 
+/// style.x / style.y（G2 visualMark）：绘图区内的像素或百分比，不经过比例尺和坐标变换；只画一个。
+/// 返回是否按这种方式定位。
+pub(crate) fn visual_geometry(ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) -> bool {
+    let visual = ctx.state.opts.get("_visual");
+    if visual.is_null() {
+        return false;
+    }
+    let c = ctx.coord;
+    let (sx, sy) = text_px_scale(&ctx.state.opts, c);
+    let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
+        Opt::Str(s) => s.strip_suffix('%').map_or_else(
+            || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),
+            |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
+        ),
+        o => o.num().map_or(0.0, |px| px * cells_per_px),
+    };
+    let cell = (
+        c.x + along(visual.get("x"), c.width, sx),
+        c.y + along(visual.get("y"), c.height, sy),
+    );
+    if let Some(&i) = ctx.state.index.first() {
+        out.push(Geom {
+            index: i,
+            points: vec![c.invert(cell)],
+            series: Vec::new(),
+            z: Vec::new(),
+        });
+    }
+    true
+}
+
 /// text mark 的 px → 格：按 G2 画布尺寸（prepare 写进 `_chartSize`，默认 640×480）
 /// 换算成绘图区的比例；没有尺寸信息时按 8px 一格宽、16px 一行。
-fn text_px_scale(opts: &Opt, coord: &Coordinate) -> (f64, f64) {
+pub(crate) fn text_px_scale(opts: &Opt, coord: &Coordinate) -> (f64, f64) {
     match opts.get("_chartSize").arr() {
         [w, h] => match (w.num(), h.num()) {
             (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (coord.width / w, coord.height / h),

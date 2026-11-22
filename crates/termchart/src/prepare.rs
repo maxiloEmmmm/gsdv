@@ -2034,7 +2034,11 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
             v.opts.obj_mut().set("_three", three);
         }
         let size = Opt::Arr(vec![Opt::Num(cw * v.area.w), Opt::Num(ch * v.area.h)]);
-        for m in v.marks.iter_mut().filter(|m| &*m.kind == "text") {
+        for m in v
+            .marks
+            .iter_mut()
+            .filter(|m| matches!(&*m.kind, "text" | "shape"))
+        {
             m.state.opts.obj_mut().set("_chartSize", size.clone());
         }
     }

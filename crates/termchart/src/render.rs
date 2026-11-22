@@ -6,6 +6,7 @@ use crate::color::Rgb;
 use crate::layout::{Plan, truncate};
 use crate::mark::DrawCtx;
 use crate::model::{Element, LabelPlan, TooltipItem, ViewPlan};
+use crate::opts::Opt;
 use crate::raster::{Raster, Style, attr};
 use crate::state::ChartState;
 use crate::theme::Theme;
@@ -174,7 +175,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             &shifts,
             tween.as_ref(),
         );
-        draw_legends(vi, view, theme, state, raster);
+        draw_legends(vi, view, theme, state, raster, frame.images);
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
         draw_widgets(view, theme, raster);
@@ -184,6 +185,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
     // 覆盖层：框选、tooltip。
     if let Some((a, b)) = state.brush {
         draw_brush(
+            plan,
             a,
             b,
             plan.themes.first().cloned().unwrap_or_default(),
@@ -553,6 +555,7 @@ fn draw_marks(
         for (order, res) in groups {
             canvas.reset(res, u32::from(raster.width()), u32::from(raster.height()));
             glyphs.clear();
+            let mut effects = crate::shape::Effects::default();
             for item in items.iter().filter(|i| i.order == order && i.res == res) {
                 let el = item.el;
                 let (fill, attrs, priority, tint) = element_style(el, state, vi, view, theme);
@@ -604,8 +607,11 @@ fn draw_marks(
                     tint,
                     images: frame.images,
                     placements: &mut placements,
+                    effects: &mut effects,
                 };
-                mark.draw(el, &mut ctx);
+                if !custom_element_shape(mark_kind, el, &mut ctx) {
+                    mark.draw(el, &mut ctx);
+                }
             }
             // 子像素图形裁剪到绘图区（极坐标用整个视图），避免压住坐标轴标签；
             // `clip: false` 关闭。字形与文字不裁剪（标注常放在绘图区外）。
@@ -678,6 +684,58 @@ fn draw_marks(
                     protected.push((x, y));
                 }
             }
+            apply_effects(&effects, raster, &mut protected);
+        }
+    }
+}
+
+/// 注册了 `<mark>.<形状名>` 的图元按自定义图形画（G2 `register('shape.interval.petal', …)`）。
+fn custom_element_shape(kind: &str, el: &Element, ctx: &mut DrawCtx<'_>) -> bool {
+    if el.shape.is_empty() {
+        return false;
+    }
+    let Some(f) = crate::shape::lookup(&format!("{kind}.{}", el.shape)) else {
+        return false;
+    };
+    let args = ctx.shape_args("element", el);
+    let tree = f(&args);
+    ctx.draw_tree(el, &tree, (0.0, 0.0), true);
+    true
+}
+
+/// 写入格级效果：竖排文字、放大文字（放不下时按一行写）。
+pub(crate) fn apply_effects(
+    effects: &crate::shape::Effects,
+    raster: &mut Raster,
+    protected: &mut Vec<(i32, i32)>,
+) {
+    for (x, y, text, style, id) in &effects.vertical {
+        let n = raster.vertical_text(*x, *y, text, *style, i32::MAX);
+        for k in 0..n {
+            raster.set_hit(*x, y + k, *id);
+            protected.push((*x, y + k));
+        }
+    }
+    for (x, y, text, style, id) in &effects.scaled {
+        let w = match raster.put_scaled(*x, *y, text, *style, i32::MAX) {
+            Some(w) => {
+                for k in 0..w {
+                    raster.set_hit(x + k, y + 1, *id);
+                    protected.push((x + k, y + 1));
+                }
+                w
+            }
+            None => raster.text(
+                *x,
+                *y,
+                text,
+                style.with(crate::raster::attr::BOLD),
+                i32::MAX,
+            ),
+        };
+        for k in 0..w {
+            raster.set_hit(x + k, *y, *id);
+            protected.push((x + k, *y));
         }
     }
 }
@@ -1328,6 +1386,7 @@ fn draw_legends(
     theme: &Theme,
     state: &ChartState,
     raster: &mut Raster,
+    images: Option<&crate::image::ImageStore>,
 ) {
     for l in &view.legends {
         let key = &view.scales[l.scale].key;
@@ -1355,7 +1414,7 @@ fn draw_legends(
             raster.text(cx + ramp_w + 1, y, &hi, theme.muted, x + w);
             continue;
         }
-        for it in &l.items {
+        for (idx, it) in l.items.iter().enumerate() {
             let hidden = state.is_hidden(vi, key, &it.value.to_key());
             let active = state.legend_active.get(&(vi, key.clone()));
             let faded = hidden || active.is_some_and(|a| *a != it.value.to_key());
@@ -1364,12 +1423,41 @@ fn draw_legends(
             } else {
                 it.color
             };
-            raster.put(
-                it.x,
-                it.y,
-                if hidden { '○' } else { it.marker },
-                Style::fg(color),
-            );
+            let custom = (!hidden && !l.opts.get("itemMarker").is_null())
+                .then(|| legend_item_marker(l, it, idx, images))
+                .flatten();
+            match custom {
+                Some(ItemMarker::Glyph(ch)) => raster.put(it.x, it.y, ch, Style::fg(color)),
+                Some(ItemMarker::Tree(tree, from_fn)) => {
+                    let frame = crate::shape::PxFrame::screen(0.5);
+                    let center = frame.unmap((f64::from(it.x) + 0.5, f64::from(it.y) + 0.5));
+                    let m = if from_fn {
+                        crate::shape::Affine::default()
+                    } else {
+                        crate::shape::Affine::translate(center.0, center.1)
+                    };
+                    raster.put(it.x, it.y, ' ', Style::default());
+                    crate::shape::render_tree(
+                        raster,
+                        theme,
+                        &tree,
+                        frame,
+                        m,
+                        (it.x, it.y, 1, 1),
+                        color,
+                        images,
+                    );
+                }
+                Some(ItemMarker::Image(src)) => {
+                    draw_marker_image(raster, images, &src, (it.x, it.y), color);
+                }
+                None => raster.put(
+                    it.x,
+                    it.y,
+                    if hidden { '○' } else { it.marker },
+                    Style::fg(color),
+                ),
+            }
             let mut style = theme.muted;
             if hidden {
                 style.attrs |= attr::DIM;
@@ -1378,6 +1466,125 @@ fn draw_legends(
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
         }
     }
+}
+
+/// 自定义的图例符号。
+enum ItemMarker {
+    Glyph(char),
+    Tree(Opt, bool),
+    Image(String),
+}
+
+/// 图例项的 `itemMarker`：符号名 / 一个字符、注册的符号（`symbol.<名字>`）、G 图形树、图片地址，
+/// 或者按项求值的表达式（`d` 是图例项的值，`d.label` / `d.value` / `d.color`，`i` 是序号）返回上面任意一种。
+fn legend_item_marker(
+    l: &crate::model::LegendPlan,
+    it: &crate::model::LegendItem,
+    index: usize,
+    images: Option<&crate::image::ImageStore>,
+) -> Option<ItemMarker> {
+    let o = l.opts.get("itemMarker");
+    let scope = crate::guide::LegendScope {
+        label: it.label.clone(),
+        value: it.value.clone(),
+        color: it.color,
+        index,
+    };
+    let frame = crate::shape::PxFrame::screen(0.5);
+    let (cx, cy) = frame.unmap((f64::from(it.x) + 0.5, f64::from(it.y) + 0.5));
+    let args = crate::shape::ShapeArgs {
+        part: "marker",
+        x: cx,
+        y: cy,
+        radius: 4.0,
+        index,
+        label: it.label.clone(),
+        color: it.color,
+        bounds: (cx - 4.0, cy - 8.0, 8.0, 16.0),
+        cell_px: (8.0, 16.0),
+        ..Default::default()
+    };
+    let named = |name: &str| -> Option<ItemMarker> {
+        if let Some(f) = crate::shape::registered("symbol", name) {
+            return Some(ItemMarker::Tree(f(&args), true));
+        }
+        if name.starts_with("data:")
+            || name.contains("://")
+            || name.ends_with(".png")
+            || images.is_some_and(|s| s.has(name))
+        {
+            return Some(ItemMarker::Image(name.to_string()));
+        }
+        crate::shape::symbol_glyph(name).map(ItemMarker::Glyph)
+    };
+    match o {
+        Opt::Str(name) => named(name),
+        Opt::Func(f) => {
+            let row = crate::data::Table::from_rows([[
+                ("label", crate::data::Value::from(it.label.as_str())),
+                ("value", it.value.clone()),
+            ]]);
+            let r = crate::data::Row {
+                table: &row,
+                index: 0,
+            };
+            named(&f(r, Some(&it.value)).to_string())
+        }
+        Opt::Obj(_) if !o.get("type").is_null() => Some(ItemMarker::Tree(o.clone(), false)),
+        Opt::Arr(_) => Some(ItemMarker::Tree(o.clone(), false)),
+        _ => {
+            let expr = crate::expr::Expr::parse(o.expr_src()?).ok()?;
+            named(&expr.eval(&scope).to_string())
+        }
+    }
+}
+
+/// 图例符号位置的图片：字符格里按半块画两格，终端支持图片协议时适配器画原图。
+fn draw_marker_image(
+    raster: &mut Raster,
+    images: Option<&crate::image::ImageStore>,
+    src: &str,
+    (x, y): (i32, i32),
+    color: Rgb,
+) {
+    let Some(image) = images.and_then(|s| s.get(src)) else {
+        raster.put(x, y, '▣', Style::fg(color));
+        return;
+    };
+    if image.rgba.is_some() {
+        for c in 0..2 {
+            let u0 = f64::from(c) / 2.0;
+            let half = |k: f64| {
+                image
+                    .sample_area(u0, k / 2.0, u0 + 0.5, k / 2.0 + 0.5)
+                    .filter(|(_, a)| *a > 0.3)
+                    .map(|(c, _)| c)
+            };
+            match (half(0.0), half(1.0)) {
+                (Some(t), Some(b)) => raster.put(
+                    x + c,
+                    y,
+                    '▀',
+                    Style {
+                        fg: Some(t),
+                        bg: Some(b),
+                        attrs: 0,
+                    },
+                ),
+                (Some(t), None) => raster.put(x + c, y, '▀', Style::fg(t)),
+                (None, Some(b)) => raster.put(x + c, y, '▄', Style::fg(b)),
+                (None, None) => {}
+            }
+        }
+    }
+    raster.push_image(crate::image::ImagePlacement {
+        x,
+        y,
+        cols: 2,
+        rows: 1,
+        image,
+        element: crate::raster::NO_ELEMENT,
+    });
 }
 
 /// slider / scrollbar：轨道用坐标轴颜色的细线，窗口用主题色的粗线；slider 两端有手柄，
@@ -1412,8 +1619,10 @@ fn draw_widgets(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             raster.put(x, y + end - 1, '▀', accent);
             continue;
         }
-        raster.put(x + start, y, '▐', accent);
-        raster.put(x + end - 1, y, '▌', accent);
+        if !draw_handle_icons(wdg, theme, raster, (x + start, x + end - 1, y)) {
+            raster.put(x + start, y, '▐', accent);
+            raster.put(x + end - 1, y, '▌', accent);
+        }
         if let Some((lo, hi)) = &wdg.labels {
             let room = end - start - 2;
             if width(lo) + width(hi) + 2 <= room {
@@ -1422,6 +1631,62 @@ fn draw_widgets(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             }
         }
     }
+}
+
+/// slider 手柄的自定义图标（`handleIconShape`）：符号名 / 一个字符画成字形（颜色取 `handleIconFill`，
+/// 渐变取代表色），G 图形树（原点在手柄中心，px）或注册的自定义图形（闭包拿到 `label` = `start` / `end`、
+/// 手柄中心的画布 px）在手柄两侧各一格的范围里画。没有设置时返回 `false`（画默认的 `▐ ▌`）。
+fn draw_handle_icons(
+    wdg: &crate::model::WidgetPlan,
+    theme: &Theme,
+    raster: &mut Raster,
+    (start, end, y): (i32, i32, i32),
+) -> bool {
+    let icon = wdg.opts.get("handleIconShape");
+    if icon.is_null() || !icon.get("__unsupported_fn").is_null() {
+        return false;
+    }
+    let fill = wdg
+        .opts
+        .get("handleIconFill")
+        .str()
+        .and_then(crate::mark::special::color_or_gradient)
+        .unwrap_or(theme.color);
+    let frame = crate::shape::PxFrame::screen(0.5);
+    let mut drawn = false;
+    for (x, which) in [(start, "start"), (end, "end")] {
+        let (cx, cy) = frame.unmap((f64::from(x) + 0.5, f64::from(y) + 0.5));
+        let args = crate::shape::ShapeArgs {
+            part: "handle",
+            x: cx,
+            y: cy,
+            radius: 8.0,
+            value: wdg.window.0,
+            label: which.to_string(),
+            color: fill,
+            cell_px: (8.0, 16.0),
+            ..Default::default()
+        };
+        if let Some(ch) = icon.str().and_then(crate::shape::symbol_glyph)
+            && crate::shape::registered("", icon.str().unwrap_or("")).is_none()
+        {
+            raster.put(x, y, ch, Style::fg(fill));
+            drawn = true;
+            continue;
+        }
+        let Some((tree, from_fn)) = crate::shape::resolve(icon, "", &args) else {
+            continue;
+        };
+        let m = if from_fn {
+            crate::shape::Affine::default()
+        } else {
+            crate::shape::Affine::translate(cx, cy)
+        };
+        raster.put(x, y, ' ', Style::default());
+        crate::shape::render_tree(raster, theme, &tree, frame, m, (x - 1, y, 3, 1), fill, None);
+        drawn = true;
+    }
+    drawn
 }
 
 fn draw_captions(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
@@ -1463,9 +1728,29 @@ fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     }
 }
 
-fn draw_brush(a: (u16, u16), b: (u16, u16), theme: Theme, raster: &mut Raster) {
-    let (x0, x1) = (i32::from(a.0.min(b.0)), i32::from(a.0.max(b.0)));
-    let (y0, y1) = (i32::from(a.1.min(b.1)), i32::from(a.1.max(b.1)));
+fn draw_brush(plan: &Plan, a: (u16, u16), b: (u16, u16), theme: Theme, raster: &mut Raster) {
+    let (mut x0, mut x1) = (i32::from(a.0.min(b.0)), i32::from(a.0.max(b.0)));
+    let (mut y0, mut y1) = (i32::from(a.1.min(b.1)), i32::from(a.1.max(b.1)));
+    // 框选遮罩（G2 `maskFill` / `maskOpacity`）与两端手柄（`maskHandle{W,E,N,S}Render`：G 图形树，
+    // 原点在手柄所在边的中点；或注册的自定义图形，闭包拿到遮罩的画布 px：`bounds`）。
+    if let Some((vi, kind)) = crate::interaction::brush_kind(plan, a.0, a.1) {
+        let o = crate::interaction::view_interaction(plan, vi)
+            .get(&kind)
+            .clone();
+        let custom = ["maskFill", "maskHandleWRender", "maskHandleERender"]
+            .iter()
+            .any(|k| !o.get(k).is_null() && o.get(k).get("__unsupported_fn").is_null());
+        if custom {
+            let (px, py, pw, ph) = plan.views[vi].plot;
+            if kind.starts_with("brushX") {
+                (y0, y1) = (py.floor() as i32, (py + ph).ceil() as i32 - 1);
+            } else if kind.starts_with("brushY") {
+                (x0, x1) = (px.floor() as i32, (px + pw).ceil() as i32 - 1);
+            }
+            draw_brush_mask(&o, (x0, y0, x1, y1), &theme, raster);
+            return;
+        }
+    }
     let style = Style {
         fg: Some(theme.color),
         bg: None,
@@ -1483,6 +1768,70 @@ fn draw_brush(a: (u16, u16), b: (u16, u16), theme: Theme, raster: &mut Raster) {
     raster.put(x1, y0, '┐', style);
     raster.put(x0, y1, '└', style);
     raster.put(x1, y1, '┘', style);
+}
+
+/// 自定义的框选遮罩：区域内的格按 `maskFill` / `maskOpacity` 染色，手柄按 `maskHandle*Render` 画。
+fn draw_brush_mask(
+    o: &Opt,
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+    theme: &Theme,
+    raster: &mut Raster,
+) {
+    let fill = o
+        .get("maskFill")
+        .str()
+        .and_then(crate::mark::special::color_or_gradient)
+        .unwrap_or(Rgb(0x77, 0x77, 0x77));
+    let alpha = o.get("maskOpacity").num().unwrap_or(0.3).clamp(0.0, 1.0);
+    let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if let Some(c) = raster.cell_mut(x, y) {
+                crate::shape::tint_cell(c, fill, alpha, page);
+            }
+        }
+    }
+    let frame = crate::shape::PxFrame::screen(0.5);
+    let (bx0, by0) = frame.unmap((f64::from(x0), f64::from(y0)));
+    let (bx1, by1) = frame.unmap((f64::from(x1 + 1), f64::from(y1 + 1)));
+    let mid_y = (by0 + by1) / 2.0;
+    for (edge, key) in [(x0, "W"), (x1 + 1, "E")] {
+        let render = o.get(&format!("maskHandle{key}Render"));
+        let color = o
+            .get(&format!("maskHandle{key}Fill"))
+            .str()
+            .and_then(crate::mark::special::color_or_gradient)
+            .unwrap_or(theme.color);
+        let ex = frame.unmap((f64::from(edge), 0.0)).0;
+        let args = crate::shape::ShapeArgs {
+            part: "mask",
+            x: ex,
+            y: mid_y,
+            label: key.to_string(),
+            color,
+            bounds: (bx0, by0, bx1 - bx0, by1 - by0),
+            cell_px: (8.0, 16.0),
+            ..Default::default()
+        };
+        let Some((tree, from_fn)) = crate::shape::resolve(render, "", &args) else {
+            continue;
+        };
+        let m = if from_fn {
+            crate::shape::Affine::default()
+        } else {
+            crate::shape::Affine::translate(ex, mid_y)
+        };
+        crate::shape::render_tree(
+            raster,
+            theme,
+            &tree,
+            frame,
+            m,
+            (edge - 2, y0, 4, y1 - y0 + 1),
+            color,
+            None,
+        );
+    }
 }
 
 /// 根据指针或键盘焦点求 tooltip 内容。柱、线、面积按 x 共享（G2 shared / series tooltip），

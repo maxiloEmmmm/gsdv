@@ -636,7 +636,7 @@ fn layout_view(
         top += 1 + i32::from(t.subtitle.is_some());
     }
     let mut legends: Vec<LegendPlan> = Vec::new();
-    let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>)> = Vec::new();
+    let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>, Opt)> = Vec::new();
     let mut legend_rows_bottom = 0;
     for (si, desc) in view.scales.iter().enumerate() {
         let name = &*desc.name;
@@ -690,6 +690,7 @@ fn layout_view(
                 continuous: true,
                 items: Vec::new(),
                 rect: (vx, y, lw, 1),
+                opts: lo.clone(),
             });
             if position == "bottom" {
                 legend_rows_bottom += 1
@@ -706,7 +707,7 @@ fn layout_view(
             let cap = (vw / 3).max(6) - 2;
             let labels: Vec<String> = entries.iter().map(|e| truncate(&e.1, cap)).collect();
             let lw = labels.iter().map(|l| width(l) + 2).max().unwrap_or(0);
-            side_legends.push((si, position == "left", lw, entries, labels));
+            side_legends.push((si, position == "left", lw, entries, labels, lo.clone()));
             continue;
         }
         let mut items = Vec::new();
@@ -768,6 +769,7 @@ fn layout_view(
             continuous: false,
             items,
             rect: (vx, base, vw, rows),
+            opts: lo.clone(),
         });
         if position == "bottom" {
             legend_rows_bottom += rows
@@ -777,7 +779,7 @@ fn layout_view(
     }
     // 竖排图例（legend.position: right / left）：在标题、横排图例之下垂直居中。
     let (mut side_left, mut side_right) = (0, 0);
-    for (si, left, lw, entries, labels) in side_legends {
+    for (si, left, lw, entries, labels, lo) in side_legends {
         let avail = (vh - top - legend_rows_bottom).max(1);
         let n = (entries.len() as i32).min(avail);
         let y0 = vy + top + ((avail - n) / 2).max(0);
@@ -808,6 +810,7 @@ fn layout_view(
             continuous: false,
             items,
             rect: (x0, y0, lw, n),
+            opts: lo,
         });
         if left {
             side_left += lw + 1;
@@ -1234,6 +1237,32 @@ fn layout_view(
         }
         scales[si] = s;
     }
+    // G2 `scale.y.groupTransform`：同一视图里同名（y）的连续比例尺一起调整定义域（双轴刻度对齐）。
+    for name in ["x", "y"] {
+        let group: Vec<usize> = view
+            .scales
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| &*d.name == name && scales[*i].kind.is_continuous())
+            .map(|(i, _)| i)
+            .collect();
+        let Some(t) = group.iter().find_map(|&i| {
+            crate::scale::group_transform(view.scales[i].opts.get("groupTransform"))
+        }) else {
+            continue;
+        };
+        let mut domains: Vec<(f64, f64)> = group
+            .iter()
+            .map(|&i| (scales[i].d0, scales[i].d1))
+            .collect();
+        t(&mut domains);
+        for (&i, (d0, d1)) in group.iter().zip(domains) {
+            if d0.is_finite() && d1.is_finite() {
+                scales[i].d0 = d0;
+                scales[i].d1 = d1;
+            }
+        }
+    }
     // 分组柱（dodgeX）：series 带比例尺在一个 x 带内部取值 [0, 1]，按 x 带的整格宽度对齐，
     // 每根子柱同宽、起点在整格上。
     if let Some(&(xi, _)) = snapped.iter().find(|(i, _)| &*view.scales[*i].name == "x") {
@@ -1507,6 +1536,11 @@ fn layout_view(
                 .then(|| slider_labels.iter().find(|(c, _)| *c == channel))
                 .flatten()
                 .map(|(_, l)| l.clone());
+            let opts = view
+                .opts
+                .get(if slider { "slider" } else { "scrollbar" })
+                .get(channel)
+                .clone();
             widgets.push(WidgetPlan {
                 slider,
                 channel,
@@ -1515,6 +1549,7 @@ fn layout_view(
                 window,
                 reversed,
                 labels,
+                opts,
             });
         }
     }
@@ -1560,6 +1595,49 @@ type LegendEntry = (Value, String, Rgb, char);
 /// 分类图例的各项（未截断）。图例的 `labelFormatter` 优先于比例尺的格式。
 /// 分段颜色比例尺（quantize / quantile / threshold）每段一项：`< a`、`a–b`、`≥ b`。
 fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
+    let mut entries = legend_entries_raw(view, scale, name, lo);
+    // G2 `itemLabelText`：常量文字，或按项求值的表达式（`d.label` / `d.value`、`i`）。
+    let text = lo.get("itemLabelText");
+    if !text.is_null() {
+        let expr = match text {
+            Opt::Str(s) if s.contains("d.") || s.contains("label") => {
+                crate::expr::Expr::parse(s).ok()
+            }
+            Opt::Str(_) => None,
+            o => o.expr_src().and_then(|s| crate::expr::Expr::parse(s).ok()),
+        };
+        for (i, (value, label, color, _)) in entries.iter_mut().enumerate() {
+            let scope = crate::guide::LegendScope {
+                label: label.clone(),
+                value: value.clone(),
+                color: *color,
+                index: i,
+            };
+            match (&expr, text) {
+                (Some(e), _) => match e.eval(&scope) {
+                    Value::Null => {}
+                    v => *label = v.to_string(),
+                },
+                (None, Opt::Str(s)) => *label = s.to_string(),
+                (None, Opt::Func(f)) => {
+                    let row = crate::data::Table::from_rows([[
+                        ("label", Value::from(label.as_str())),
+                        ("value", value.clone()),
+                    ]]);
+                    let r = crate::data::Row {
+                        table: &row,
+                        index: 0,
+                    };
+                    *label = f(r, Some(value)).to_string();
+                }
+                _ => {}
+            }
+        }
+    }
+    entries
+}
+
+fn legend_entries_raw(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
     let formatter = parse_formatter(lo.get("labelFormatter"));
     let fmt = |v: &Value| -> String {
         formatter
