@@ -1256,6 +1256,10 @@ pub fn apply_modifier(
     geoms: &mut [crate::model::Geom],
     data_domain: Option<f64>,
 ) -> Option<f64> {
+    if modifier.get("type").str() == Some("partitionRows") {
+        partition_rows(modifier, coord, geoms);
+        return None;
+    }
     if modifier.get("type").str() != Some("pack") || geoms.is_empty() {
         return None;
     }
@@ -1315,6 +1319,32 @@ pub fn apply_modifier(
             .collect();
     }
     (cw < 1.0 - 1e-9 || ch < 1.0 - 1e-9).then(|| cw.min(ch / coord.aspect.max(1e-9)))
+}
+
+/// partition 的层对齐整行：`levels` 层平分绘图区高度时每层是小数行（例如 1.5 行），整格的标签
+/// 会跨进相邻那层。改成每层 `k = ⌊高 / 层数⌋` 整行、从绘图区底边往上排（根在 x 轴旁边），
+/// 多出的行留在最上面。层数比行数还多时不动。
+fn partition_rows(
+    modifier: &Opt,
+    coord: &crate::coord::Coordinate,
+    geoms: &mut [crate::model::Geom],
+) {
+    let levels = modifier.get("levels").num().unwrap_or(0.0).round();
+    if levels < 1.0 || coord.height < levels {
+        return;
+    }
+    let k = (coord.height / levels).floor();
+    let (top, bottom) = (coord.y, (coord.y + coord.height).floor());
+    let level_h = coord.height / levels;
+    for g in geoms.iter_mut() {
+        for p in &mut g.points {
+            let (x, y) = coord.map(*p);
+            // 原来的层边界（自上而下第 l 条），换成整行上的边界。
+            let l = ((y - top) / level_h).round();
+            let ny = bottom - (levels - l) * k;
+            *p = coord.invert((x, ny));
+        }
+    }
 }
 
 /// pack 的网格：返回（列数，行数，单位宽（格），单位高（行））。

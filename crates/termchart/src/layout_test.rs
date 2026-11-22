@@ -1221,3 +1221,29 @@ fn share_data_packs_every_facet_with_the_same_unit_size() {
     let own = spacing(false);
     assert!((own[0] - own[1]).abs() > 1e-6, "{own:?}");
 }
+
+#[test]
+fn partition_levels_snap_to_whole_rows_so_labels_stay_in_their_level() {
+    // 5 层平分 12 行是每层 2.4 行：层边界落在格子中间，整格的标签跨进相邻那层。
+    // 改成每层 2 整行、从底边往上排。
+    let spec = r#"{"type": "partition",
+        "data": {"value": {"name": "root", "children": [
+            {"name": "a", "children": [{"name": "a1", "children": [{"name": "a11", "children": [{"name": "a111", "value": 3}]}]}]},
+            {"name": "b", "value": 2}]}},
+        "encode": {"value": "value"}, "labels": [{"text": "name", "position": "left"}]}"#;
+    let (c, text) = render(spec, 60, 14);
+    let view = &c.plan().unwrap().views[0];
+    let plan = c.plan().unwrap();
+    let mut rows = Vec::new();
+    for el in &plan.elements {
+        for &p in &el.norm {
+            let y = view.coord.map(p).1;
+            assert!((y - y.round()).abs() < 1e-6, "{y}\n{text}");
+            rows.push(y.round() as i32);
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    let steps: Vec<i32> = rows.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps.windows(2).all(|w| w[0] == w[1]), "{rows:?}\n{text}");
+}
