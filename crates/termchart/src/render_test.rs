@@ -643,3 +643,17 @@ fn axis_label_fill_and_tick_stroke_colour_each_tick() {
         Some(crate::color::Rgb(0, 0xaa, 0xff))
     );
 }
+
+#[test]
+fn rough_fill_styles_draw_hatching() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 10}],
+        "encode": {"x": "k", "y": "v"}, "axis": false,
+        "style": {"fill": "#ff8800", "fillStyle": "hachure", "lineWidth": 2}}"##;
+    let (_, r) = render(spec, 20, 12);
+    let hatched = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| ('\u{2801}'..='\u{28fe}').contains(&r.cell(x, y).ch))
+        .count();
+    assert!(hatched > 20, "斜线填充是盲文点阵\n{}", r.to_plain());
+    assert!(crate::texture::Texture::rough("solid", crate::color::Rgb(0, 0, 0), 1.0).is_none());
+}

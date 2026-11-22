@@ -193,6 +193,68 @@ impl Texture {
         !matches!(self, Texture::Pattern(_)) && !matches!(resolution, R::HalfBlock | R::Cell)
     }
 
+    /// rough.js 的填充样式（G 的 rough 渲染器插件：`style.fillStyle`）：`hachure`（-41° 斜线）、
+    /// `cross-hatch`（交叉斜线）、`zigzag`（双向斜线，间距加倍）、`dots`、`dashed`、`zigzag-line`；
+    /// `solid` 返回 `None`。线距按 rough.js 默认（线宽 × 4），至少 8px（两个盲文子像素），
+    /// 否则斜线挤成实心。
+    pub fn rough(fill_style: &str, color: Rgb, line_width: f64) -> Option<Texture> {
+        let lw = line_width.max(1.0);
+        let gap = (lw * 4.0).max(8.0);
+        let stroke = (color, 1.0, (lw / 2.0).max(1.0));
+        let lines = |s: f64, cross: bool| {
+            let mut segments = vec![((0.0, 0.0), (s, 0.0))];
+            if cross {
+                segments.push(((0.0, 0.0), (0.0, s)));
+            }
+            vec![PatternShape::Path { segments, stroke }]
+        };
+        let (side, shapes) = match fill_style {
+            "solid" | "" => return None,
+            "cross-hatch" => (gap, lines(gap, true)),
+            "zigzag" => (gap * 1.5, lines(gap * 1.5, true)),
+            "dots" => (
+                gap,
+                vec![PatternShape::Circle {
+                    cx: gap / 2.0,
+                    cy: gap / 2.0,
+                    r: lw.max(1.5),
+                    fill: Some((color, 1.0)),
+                    stroke: None,
+                }],
+            ),
+            "dashed" => (
+                gap,
+                vec![PatternShape::Path {
+                    segments: vec![((0.0, 0.0), (gap * 0.6, 0.0))],
+                    stroke,
+                }],
+            ),
+            "zigzag-line" => (
+                gap,
+                lines(gap, false)
+                    .into_iter()
+                    .map(|s| match s {
+                        PatternShape::Path { segments, stroke } => PatternShape::Path {
+                            segments,
+                            stroke: (stroke.0, stroke.1, stroke.2 * 2.0),
+                        },
+                        other => other,
+                    })
+                    .collect(),
+            ),
+            _ => (gap, lines(gap, false)),
+        };
+        Some(Texture::Pattern(Pattern {
+            width: side,
+            height: side,
+            background: None,
+            shapes,
+            rotate: (-41f64).to_radians(),
+            repeat_x: true,
+            repeat_y: true,
+        }))
+    }
+
     /// 有半透明的颜色。
     pub fn translucent(&self) -> bool {
         match self {

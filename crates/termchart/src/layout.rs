@@ -1939,6 +1939,24 @@ fn build_elements(
         if let Some(c) = texture.as_ref().and_then(|t| t.representative()) {
             color = c;
         }
+        // rough 渲染器（G 插件）的 `fillStyle`：阴影线、交叉线、点等手绘填充。`colorAttribute:
+        // 'fillStyle'` 时颜色通道映射出来的是填充样式名。
+        let texture = texture.or_else(|| {
+            let fill_style = if style.get("colorAttribute").str() == Some("fillStyle") {
+                color_scale.and_then(|s| s.map_str(&color_value))
+            } else {
+                style.get("fillStyle").arc_str()
+            }?;
+            let lw = style.get("lineWidth").num().unwrap_or(1.0);
+            // 示例按白色页面写的黑色线条在终端底色上看不见：退回主题文字色。
+            let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+            let ink = if color.contrast(page) < 2.0 {
+                theme.text.fg.unwrap_or(Rgb(200, 200, 200))
+            } else {
+                color
+            };
+            crate::texture::Texture::rough(&fill_style, ink, lw).map(Arc::new)
+        });
         if let Some(c) = st.channel("color").filter(|c| c.visual)
             && let Some(rgb) = c
                 .column
