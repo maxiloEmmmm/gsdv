@@ -286,7 +286,7 @@ fn repeat_matrix_position_builds_square_matrix_with_outer_axes() {
     };
     assert!(labelled(&cells[0], "left") && !labelled(&cells[1], "left"));
     assert!(labelled(&cells[6], "bottom") && !labelled(&cells[0], "bottom"));
-    assert_eq!(text.matches('●').count(), 27, "{text}");
+    assert_eq!(text.matches('○').count(), 27, "{text}");
 }
 
 #[test]

@@ -223,3 +223,70 @@ fn series_sub_bars_without_dodge_are_not_squeezed_to_one_cell() {
         b.bbox
     );
 }
+
+/// 所有格子（用于找点的字形）。
+fn cells(r: &Raster) -> Vec<crate::raster::Cell> {
+    (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .map(|(x, y)| r.cell(x, y))
+        .collect()
+}
+
+#[test]
+fn point_default_shape_is_hollow_like_g2() {
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 10);
+    let all = cells(&r);
+    assert!(all.iter().any(|c| c.ch == '○'), "{}", r.to_plain());
+    assert!(!all.iter().any(|c| c.ch == '●'), "{}", r.to_plain());
+    // 显式写 shape: point 时仍是实心。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "encode": {"x": "x", "y": "y", "shape": "point"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 10);
+    assert!(cells(&r).iter().any(|c| c.ch == '●'), "{}", r.to_plain());
+}
+
+#[test]
+fn hollow_point_takes_stroke_color_not_fill() {
+    // G2 line base：point 的 style.fill 是白色内部，空心点的颜色是描边（主题色）。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "style": {"fill": "white"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 10);
+    let c = cells(&r)
+        .into_iter()
+        .find(|c| c.ch == '○')
+        .expect("hollow glyph");
+    assert_ne!(c.fg, Some(crate::color::Rgb(255, 255, 255)));
+}
+
+#[test]
+fn trail_splits_at_missing_values() {
+    let spec = format!(
+        r#"{{"type": "line", "data": {GAP_DATA}, "encode": {{"x": "x", "y": "y", "size": 4, "shape": "trail"}},
+           "axis": false, "legend": false}}"#
+    );
+    let r = render(&spec, 40, 10);
+    // x = 2.5 在 40 列里约第 20 列：缺口处不连接。
+    assert!(!column_has_ink(&r, 20), "{}", r.to_plain());
+    assert!(
+        column_has_ink(&r, 2) && column_has_ink(&r, 37),
+        "{}",
+        r.to_plain()
+    );
+}
+
+#[test]
+fn vector_rotate_is_in_degrees() {
+    // rotate: 90（度）是竖直向上的箭头：只占一列。按弧度算（cos 90 ≈ -0.45）会横向伸出好几格。
+    let spec = r#"{"type": "vector", "data": [{"x": 0, "y": 0, "r": 90}, {"x": 10, "y": 10, "r": 90}],
+        "encode": {"x": "x", "y": "y", "rotate": "r", "size": 60}, "axis": false, "legend": false}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    c.render(60, 20, &ChartState::default(), Instant::now());
+    let plan = c.plan().unwrap();
+    for e in &plan.elements {
+        let (a, b) = (e.points[0], e.points[1]);
+        assert!((a.0 - b.0).abs() < 0.5, "{:?}", e.points);
+        assert!(b.1 < a.1 - 1.0, "向上：{:?}", e.points);
+    }
+}

@@ -771,7 +771,32 @@ fn dashed_polyline(canvas: &mut crate::canvas::Canvas, points: &[(f64, f64)]) {
 /// G2 trail：线宽随 size 通道变化的折线，画成填充多边形（沿法线两侧各偏移半个线宽）。
 /// 线宽是 px：先换算到"方格"单位（横向 8px、纵向 16px 一格）算法线，再换回格坐标。
 fn draw_trail(el: &Element, ctx: &mut DrawCtx<'_>) {
-    let pts: Vec<(f64, f64)> = el.norm.iter().map(|&p| ctx.coord.map(p)).collect();
+    ctx.paint(el);
+    // 缺失值（x / y 或 size 不是有限数）把轨迹切成多段，和 line 一样不跨过缺口连接。
+    let ok = |i: usize| {
+        let p = el.norm[i];
+        p.0.is_finite() && p.1.is_finite() && el.point_sizes.get(i).is_none_or(|s| s.is_finite())
+    };
+    let mut start = 0;
+    let n = el.norm.len();
+    while start < n {
+        while start < n && !ok(start) {
+            start += 1;
+        }
+        let mut end = start;
+        while end < n && ok(end) {
+            end += 1;
+        }
+        if end > start {
+            draw_trail_run(el, ctx, start..end);
+        }
+        start = end;
+    }
+}
+
+fn draw_trail_run(el: &Element, ctx: &mut DrawCtx<'_>, run: std::ops::Range<usize>) {
+    let sizes = &el.point_sizes[run.start.min(el.point_sizes.len())..];
+    let pts: Vec<(f64, f64)> = el.norm[run].iter().map(|&p| ctx.coord.map(p)).collect();
     let n = pts.len();
     let mut upper = Vec::with_capacity(n);
     let mut lower = Vec::with_capacity(n);
@@ -785,7 +810,7 @@ fn draw_trail(el: &Element, ctx: &mut DrawCtx<'_>) {
         } else {
             (0.0, 1.0)
         };
-        let half = el.point_sizes[i].max(1.0) / 2.0;
+        let half = sizes.get(i).copied().unwrap_or(1.0).max(1.0) / 2.0;
         let (ox, oy) = (nx * half / 8.0, ny * half / 16.0);
         let p = pts[i];
         if !(p.0.is_finite() && p.1.is_finite()) {
@@ -794,7 +819,6 @@ fn draw_trail(el: &Element, ctx: &mut DrawCtx<'_>) {
         upper.push((p.0 + ox, p.1 + oy));
         lower.push((p.0 - ox, p.1 - oy));
     }
-    ctx.paint(el);
     let mut poly = upper.clone();
     poly.extend(lower.iter().rev());
     ctx.canvas.fill_polygon(&poly);
@@ -1002,7 +1026,8 @@ impl Mark for Point {
             ],
             pre: vec!["maybeZeroX", "maybeZeroY"],
             post: vec!["maybeSize"],
-            default_shape: "point",
+            // G2 point.ts：默认形状是空心圆（hollow），实心要显式写 `shape: 'point'`。
+            default_shape: "hollow",
             tooltip: TooltipMode::TwoD,
             label_position: "top",
         }

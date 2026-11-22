@@ -529,7 +529,7 @@ fn small_px_label_offset_moves_at_least_one_cell_and_skips_its_own_point() {
     for line in ["A", "B", "C"] {
         assert!(text.contains(line), "{text}");
     }
-    let dots = text.chars().filter(|c| "●•·".contains(*c)).count();
+    let dots = text.chars().filter(|c| "○◦●•·".contains(*c)).count();
     assert_eq!(dots, 3, "点没有被标签盖住\n{text}");
     // 没有偏移时标签在点的上一行（不随点在格内的位置落到点自己那一行）。
     let (c, text) = render(&spec.replace(r#", "dy": 6"#, ""), 40, 13);

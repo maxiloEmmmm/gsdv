@@ -1802,9 +1802,22 @@ fn legend_entries_raw(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> V
 
 /// 分类图例的默认标记字形（按第一个 mark 的类型）。
 pub fn legend_marker(view: &ViewPrep) -> char {
-    match view.marks.first().map(|m| &*m.kind) {
-        Some("line") => '━',
-        Some("point") => '●',
+    let Some(m) = view.marks.first() else {
+        return '■';
+    };
+    match &*m.kind {
+        "line" => '━',
+        // 图例符号跟着散点的形状走：G2 默认空心圆。
+        "point" => {
+            let st = &m.state;
+            let shape = st
+                .channel("shape")
+                .filter(|c| c.constant && !c.column.is_empty())
+                .map(|c| c.column.get(0).to_key())
+                .or_else(|| st.opts.at("style").get("shape").arc_str())
+                .or_else(|| st.opts.get("shape").arc_str());
+            crate::mark::point_glyph(shape.as_deref().unwrap_or("hollow"))
+        }
         _ => '■',
     }
 }
@@ -2077,31 +2090,50 @@ pub fn build_elements(
     for g in geoms {
         let r = g.index as usize;
         let color_value = st.channel("color").map_or(Value::Null, |c| c.column.get(r));
-        let mut color = color_scale
-            .and_then(|s| s.map_color(&color_value))
+        let shape: Arc<str> = shape_scale
+            .and_then(|s| s.map_str(&st.value("shape", g.index)))
             .or_else(|| {
-                style_color(
-                    style,
-                    Row {
-                        table: &st.data,
-                        index: r,
-                    },
-                    // 区域类 mark 的 stroke 是轮廓（例如扇形间的白色分隔线），不是图元颜色。
-                    matches!(
-                        &*m.kind,
-                        "interval" | "area" | "rect" | "range" | "rangeX" | "rangeY" | "cell"
-                    ),
-                )
+                st.channel("shape")
+                    .filter(|c| c.constant)
+                    .map(|c| c.column.get(r).to_key())
             })
-            .unwrap_or(theme.color);
-        // G2：style 的颜色优先于 color 通道（shape 里 `.call(applyStyle, style)` 最后执行）。
-        // fill 对所有 mark 生效；stroke 只对用描边上色的线类 mark 生效（柱、扇形的 stroke 是描边）。
+            .or_else(|| style.get("shape").arc_str())
+            .or_else(|| st.opts.get("shape").arc_str())
+            .unwrap_or_else(|| Arc::from(props.default_shape));
+        // G2 空心点（point 的默认形状）用 stroke 上色，fill 只是内部：一个字形只有一种颜色，取描边色。
+        let hollow_point = &*m.kind == "point" && shape.starts_with("hollow");
         let row_ref = Row {
             table: &st.data,
             index: r,
         };
-        if let Some(c) = style_key_color(style, "fill", row_ref).or_else(|| {
-            stroke_colored
+        let mut color = color_scale
+            .and_then(|s| s.map_color(&color_value))
+            .or_else(|| {
+                if hollow_point {
+                    style_key_color(style, "stroke", row_ref)
+                        .or_else(|| style_key_color(style, "color", row_ref))
+                } else {
+                    style_color(
+                        style,
+                        row_ref,
+                        // 区域类 mark 的 stroke 是轮廓（例如扇形间的白色分隔线），不是图元颜色。
+                        matches!(
+                            &*m.kind,
+                            "interval" | "area" | "rect" | "range" | "rangeX" | "rangeY" | "cell"
+                        ),
+                    )
+                }
+            })
+            .unwrap_or(theme.color);
+        // G2：style 的颜色优先于 color 通道（shape 里 `.call(applyStyle, style)` 最后执行）。
+        // fill 对所有 mark 生效；stroke 只对用描边上色的线类 mark 生效（柱、扇形的 stroke 是描边）。
+        let fill_override = if hollow_point {
+            None
+        } else {
+            style_key_color(style, "fill", row_ref)
+        };
+        if let Some(c) = fill_override.or_else(|| {
+            (stroke_colored || hollow_point)
                 .then(|| style_key_color(style, "stroke", row_ref))
                 .flatten()
         }) {
@@ -2109,9 +2141,11 @@ pub fn build_elements(
         }
         // 渐变 / 图案填充（线类 mark 也看描边）：逐子像素着色，`color` 取它的代表色。
         // 颜色比例尺的值域也可以是渐变（G2 gauge 的 `scale.color.range`）。
-        let texture = style_texture(style, "fill", row_ref)
+        let texture = (!hollow_point)
+            .then(|| style_texture(style, "fill", row_ref))
+            .flatten()
             .or_else(|| {
-                stroke_colored
+                (stroke_colored || hollow_point)
                     .then(|| style_texture(style, "stroke", row_ref))
                     .flatten()
             })
@@ -2158,8 +2192,8 @@ pub fn build_elements(
             .filter(|v| !v.is_nan())
             .or_else(|| {
                 // 线类 mark 的透明度是描边透明度。
-                let stroke_only =
-                    matches!(&*m.kind, "line" | "link" | "lineX" | "lineY" | "vector");
+                let stroke_only = hollow_point
+                    || matches!(&*m.kind, "line" | "link" | "lineX" | "lineY" | "vector");
                 style
                     .get(if stroke_only {
                         "strokeOpacity"
@@ -2177,16 +2211,6 @@ pub fn build_elements(
                     })
             })
             .unwrap_or(1.0);
-        let shape: Arc<str> = shape_scale
-            .and_then(|s| s.map_str(&st.value("shape", g.index)))
-            .or_else(|| {
-                st.channel("shape")
-                    .filter(|c| c.constant)
-                    .map(|c| c.column.get(r).to_key())
-            })
-            .or_else(|| style.get("shape").arc_str())
-            .or_else(|| st.opts.get("shape").arc_str())
-            .unwrap_or_else(|| Arc::from(props.default_shape));
         let size = size_scale
             .map(|s| s.map(&st.value("size", g.index)))
             .filter(|v| !v.is_nan())

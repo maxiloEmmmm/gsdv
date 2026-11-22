@@ -262,7 +262,7 @@ fn point_at_domain_maximum_stays_inside_plot() {
     let spec = r#"{"type": "point", "data": [{"x": 0, "y": 0}, {"x": 10, "y": 5}],
                    "encode": {"x": "x", "y": "y"}, "scale": {"x": {"nice": false}}}"#;
     let (c, text) = render(spec, 40, 12);
-    assert_eq!(text.matches('●').count(), 2, "{text}");
+    assert_eq!(text.matches('○').count(), 2, "{text}");
     let _ = c;
 }
 
@@ -285,7 +285,7 @@ fn slider_values_set_initial_viewport_and_draw_one_row_widget() {
         Some(("25", "75"))
     );
     // 视口外的点不画（只剩 x = 50）。
-    assert_eq!(text.matches('●').count(), 1, "{text}");
+    assert_eq!(text.matches('○').count(), 1, "{text}");
 }
 
 #[test]

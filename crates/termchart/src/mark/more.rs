@@ -281,26 +281,20 @@ impl Mark for Vector {
             if x.is_nan() || y.is_nan() {
                 continue;
             }
-            if ctx.pixel {
-                // G2 vector：rotate 是角度（度），以 (x, y) 为中点，长度 size（px）。
-                let angle = rot.map_or(0.0, |v| v[r]).to_radians();
-                let s = size.map_or(6.0, |s| s[r]);
-                let vx = s / ctx.coord.width.max(1.0) * angle.cos();
-                let vy = -s / ctx.coord.height.max(1.0) * angle.sin();
-                out.push(Geom {
-                    index: i,
-                    points: vec![(x - vx / 2.0, y - vy / 2.0), (x + vx / 2.0, y + vy / 2.0)],
-                    series: Vec::new(),
-                    z: Vec::new(),
-                });
-                continue;
-            }
-            // 长度按 px 换算成归一化单位（以绘图区宽约 80 格、每格 8px 估算）。
-            let len = size.map_or(6.0, |s| s[r]) / 640.0;
-            let a = rot.map_or(0.0, |v| v[r]);
+            // G2 vector：rotate 是角度（度），以 (x, y) 为中点，长度 size（px）。
+            let angle = rot.map_or(0.0, |v| v[r]).to_radians();
+            let s = size.map_or(6.0, |s| s[r]);
+            // 像素后端直接用 px；终端按横 8px 一列、纵 `8 / 宽高比` px 一行换算成格。
+            let (sx, sy) = if ctx.pixel {
+                (s, s)
+            } else {
+                (s / 8.0, s / 8.0 * ctx.coord.aspect)
+            };
+            let vx = sx / ctx.coord.width.max(1e-9) * angle.cos();
+            let vy = -sy / ctx.coord.height.max(1e-9) * angle.sin();
             out.push(Geom {
                 index: i,
-                points: vec![(x, y), (x + len * a.cos(), y - len * a.sin())],
+                points: vec![(x - vx / 2.0, y - vy / 2.0), (x + vx / 2.0, y + vy / 2.0)],
                 series: Vec::new(),
                 z: Vec::new(),
             });
