@@ -891,6 +891,7 @@ fn build_elements(
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);
+    crate::transform::apply_modifier(st.opts.get("_modifier"), coord, &mut geoms);
     let props = m.mark.props();
     let style = st.opts.get("style");
     let color_scale = by_name.get("color").copied();
@@ -1240,15 +1241,20 @@ fn place_labels(
 ) {
     let props = m.mark.props();
     for spec in m.state.opts.get("labels").arr() {
-        let position = spec
+        let position_expr = row_expr(spec.get("position"));
+        let static_position = spec
             .get("position")
             .str()
+            .filter(|_| position_expr.is_none())
             .unwrap_or(if kind.polar && kind.theta {
                 "inside"
             } else {
                 props.label_position
             })
             .to_string();
+        let (dx_expr, dy_expr) = (row_expr(spec.get("dx")), row_expr(spec.get("dy")));
+        let inside = spec.get("inside").bool() == Some(true);
+        let clip = matches!(spec.get("textOverflow").str(), Some("clip" | "ellipsis"));
         let formatter = parse_formatter(spec.get("formatter"));
         let fill = spec
             .at("style")
@@ -1284,8 +1290,24 @@ fn place_labels(
                     .unwrap_or_else(|_| Value::from(s.to_string())),
                 Opt::Func(f) => f(row, None),
                 Opt::Num(n) => Value::Num(*n),
+                o @ Opt::Obj(_) => match row_expr(o) {
+                    Some(e) => e.eval(&RowScope { row, value: None }),
+                    None => continue,
+                },
                 _ => continue,
             };
+            let eval_row = |e: &Expr| e.eval(&RowScope { row, value: None });
+            let position = position_expr
+                .as_ref()
+                .map_or_else(|| static_position.clone(), |e| eval_row(e).to_string());
+            let dx = dx_expr
+                .as_ref()
+                .and_then(|e| eval_row(e).as_f64())
+                .map_or(dx, |v| v / 8.0);
+            let dy = dy_expr
+                .as_ref()
+                .and_then(|e| eval_row(e).as_f64())
+                .map_or(dy, |v| v / 16.0);
             let text = match &formatter {
                 Some(crate::scale::Formatter::Number(f)) => raw
                     .as_f64()
@@ -1306,7 +1328,7 @@ fn place_labels(
                 continue;
             }
             // 系列图元（折线）：标签放在 selector 选中的点（默认最后一个）。
-            let anchor_points: Vec<(f64, f64)> = if el.series.len() > 1 {
+            let anchor_points: Vec<(f64, f64)> = if el.series.len() > 1 && &*m.kind != "polygon" {
                 let i = match selector {
                     Some("first") => 0,
                     _ => el.points.len() - 1,
@@ -1324,6 +1346,25 @@ fn place_labels(
                 ),
                 |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
             );
+            // 区域图元的内部标签（G2 `inferNonCircularStyle`：left / top 等位置在图元边界以内），
+            // 可按图元宽度截断（`textOverflow`）。
+            if inside && !kind.polar && el.norm.len() >= 2 {
+                if let Some(l) = inside_label(&text, &position, (x0, y0, x1, y1), (dx, dy), clip) {
+                    out.push(LabelPlan {
+                        element: el.id,
+                        width: width(&l.0),
+                        text: l.0,
+                        x: l.1,
+                        y: l.2,
+                        color: fill,
+                        background: (spec.get("background").bool() != Some(false))
+                            .then_some(el.color),
+                        show: true,
+                        connector: Vec::new(),
+                    });
+                }
+                continue;
+            }
             let w = f64::from(width(&text));
             let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
             let mut connector = Vec::new();
@@ -1384,6 +1425,62 @@ fn place_labels(
         }
         let _ = (scales, view);
     }
+}
+
+/// 逐行求值的标签选项：`{expr: "…"}`，或不是位置关键字、含 `d.` 的表达式字符串。
+fn row_expr(o: &Opt) -> Option<Expr> {
+    match o {
+        Opt::Obj(_) => o.get("expr").str().and_then(|s| Expr::parse(s).ok()),
+        Opt::Str(s) if s.contains("d.") => Expr::parse(s).ok(),
+        _ => None,
+    }
+}
+
+/// 图元内部的标签位置（格）：返回（文字，x，y）。`clip` 时按可用宽度截断，放不下（少于 5 格）就不显示；
+/// 图元不足半行高时也不显示。
+fn inside_label(
+    text: &str,
+    position: &str,
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+    (dx, dy): (f64, f64),
+    clip: bool,
+) -> Option<(String, i32, i32)> {
+    let (cx0, cx1) = (x0.round() as i32, x1.round() as i32);
+    let (cy0, cy1) = (y0.round() as i32, y1.round() as i32);
+    if cy1 <= cy0 || cx1 <= cx0 {
+        return None;
+    }
+    let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+    let left = position.contains("left");
+    let right = position.contains("right");
+    let row = if position.starts_with("top") {
+        cy0
+    } else if position.starts_with("bottom") {
+        cy1 - 1
+    } else {
+        (((y0 + y1) / 2.0).floor() as i32).clamp(cy0, cy1 - 1)
+    } + dy;
+    let start = if left { cx0 + dx } else { cx0 };
+    let end = if right { cx1 + dx } else { cx1 };
+    let avail = end.min(cx1) - start.max(cx0);
+    let full = width(text);
+    let text = if clip && full > avail {
+        if avail < full.min(5) {
+            return None;
+        }
+        truncate(text, avail)
+    } else {
+        text.to_string()
+    };
+    let w = width(&text);
+    let x = if left {
+        start.max(cx0)
+    } else if right {
+        end.min(cx1) - w
+    } else {
+        ((x0 + x1) / 2.0 - f64::from(w) / 2.0).round() as i32 + dx
+    };
+    Some((text, x, row))
 }
 
 /// 标签变换：overlapHide（默认）、overlapDodgeY、exceedAdjust、overflowHide、contrastReverse。

@@ -198,11 +198,7 @@ pub fn layout(
     } else {
         o.node_padding
     };
-    let mut s = Sankey {
-        nodes,
-        links,
-        py,
-    };
+    let mut s = Sankey { nodes, links, py };
     s.initialize_breadths(&columns);
     for i in 0..o.iterations {
         let alpha = 0.99f64.powi(i as i32);
@@ -343,6 +339,7 @@ impl Sankey<'_> {
         y
     }
 
+    #[allow(clippy::needless_range_loop)]
     fn relax_left_to_right(&mut self, columns: &mut [Vec<usize>], alpha: f64, beta: f64) {
         for c in 1..columns.len() {
             for &target in &columns[c] {

@@ -211,6 +211,7 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
         "jitter" | "jitterX" | "jitterY" => jitter(spec, state, name),
         "sample" => sample(spec, state),
         "flexX" => flex_x(spec, state),
+        "pack" => pack(spec, state),
         "" => return Err("变换缺少 type".into()),
         other => return Err(format!("未知的变换 {other}")),
     }
@@ -974,6 +975,122 @@ fn flex_x(spec: &Opt, state: &mut MarkState) {
     );
     scale.obj_mut().set("x", s);
     state.opts.obj_mut().set("scale", scale);
+}
+
+/// pack（G2 `transform/pack`）：与 G2 一样是布局阶段的修饰器（modifier）。这里只记下选项、关闭坐标轴，
+/// 真正的排列在 [`apply_modifier`] 里按绘图区尺寸完成。
+fn pack(spec: &Opt, state: &mut MarkState) {
+    let mut o = spec.clone();
+    o.obj_mut().set("type", Opt::from("pack"));
+    state.opts.obj_mut().set("_modifier", o);
+    state.opts.obj_mut().set("axis", Opt::Bool(false));
+}
+
+/// 布局阶段的修饰器：几何算完之后按绘图区调整图元位置（目前只有 pack）。
+pub fn apply_modifier(
+    modifier: &Opt,
+    coord: &crate::coord::Coordinate,
+    geoms: &mut [crate::model::Geom],
+) {
+    if modifier.get("type").str() != Some("pack") || geoms.is_empty() {
+        return;
+    }
+    let n = geoms.len();
+    let col_major = modifier.get("direction").str() == Some("row");
+    let (cols, rows, cw, ch) = pack_grid(n, coord.width, coord.height, coord.aspect);
+    let used_cols = if col_major { n.div_ceil(rows) } else { cols };
+    // 水平居中，底部对齐（G2 从底行往上排）。
+    let left = coord.x
+        + ((coord.width - used_cols as f64 * cw) / 2.0)
+            .floor()
+            .max(0.0);
+    let bottom = coord.y + coord.height;
+    let padding = modifier.get("padding").num().unwrap_or(0.0).max(0.0);
+    for (m, g) in geoms.iter_mut().enumerate() {
+        let (i, j) = if col_major {
+            (m / rows, m % rows)
+        } else {
+            (m % cols, m / cols)
+        };
+        let cell_x0 = left + i as f64 * cw;
+        let cell_y0 = bottom - (j + 1) as f64 * ch;
+        let mapped: Vec<(f64, f64)> = g.points.iter().map(|&p| coord.map(p)).collect();
+        let (bx0, by0, bx1, by1) = mapped.iter().fold(
+            (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+        );
+        let (pw, ph) = (
+            (padding / 8.0).min(cw / 2.0),
+            (padding / 16.0).min(ch / 2.0),
+        );
+        let (tx0, ty0, tw, th) = (cell_x0 + pw / 2.0, cell_y0 + ph / 2.0, cw - pw, ch - ph);
+        g.points = mapped
+            .iter()
+            .map(|&(x, y)| {
+                let u = if bx1 - bx0 > 1e-9 {
+                    (x - bx0) / (bx1 - bx0)
+                } else {
+                    0.5
+                };
+                let v = if by1 - by0 > 1e-9 {
+                    (y - by0) / (by1 - by0)
+                } else {
+                    0.5
+                };
+                coord.invert((tx0 + u * tw, ty0 + v * th))
+            })
+            .collect();
+    }
+}
+
+/// pack 的网格：返回（列数，行数，单位宽（格），单位高（行））。
+///
+/// 终端里点是一格一个字形，所以单位优先取整数格（`a` 格 × `b` 行），网格整齐、点不会重叠：
+/// 在放得下的方案里取视觉上最小边最大的，再取最接近正方形的。格子不够时退回 G2 的算法
+/// （按视觉正方形排，单位会小于一格）。
+fn pack_grid(n: usize, width: f64, height: f64, aspect: f64) -> (usize, usize, f64, f64) {
+    let aspect = aspect.max(1e-9);
+    // 右侧留一列空白，相邻分面的点阵不会连成一片。
+    let wc = (width.floor() as usize)
+        .saturating_sub(usize::from(width >= 8.0))
+        .max(1);
+    let hc = height.floor().max(1.0) as usize;
+    // （得分，列，行，单位宽，单位高）
+    type Candidate = ((f64, f64), usize, usize, usize, usize);
+    let mut best: Option<Candidate> = None;
+    if n <= wc * hc {
+        for a in 1..=wc {
+            for b in 1..=hc {
+                let (cols, rows) = (wc / a, hc / b);
+                if cols * rows < n {
+                    continue;
+                }
+                let (vw, vh) = (a as f64, b as f64 / aspect);
+                let score = (vw.min(vh), -(vw / vh).ln().abs());
+                if best.is_none_or(|bst| score > bst.0) {
+                    best = Some((score, cols, rows, a, b));
+                }
+            }
+        }
+    }
+    if let Some((_, cols, rows, a, b)) = best {
+        return (cols, rows, a as f64, b as f64);
+    }
+    let visual_h = height / aspect;
+    let mut cols = ((n as f64 * width / visual_h.max(1e-9)).sqrt().ceil() as usize).max(1);
+    loop {
+        let size = width / cols as f64;
+        let rows = n.div_ceil(cols);
+        if rows as f64 * size <= visual_h + 1e-9 || cols >= n {
+            return (cols, rows, size, size * aspect);
+        }
+        cols += 1;
+    }
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@
 //! 与层级 mark 一样是复合 mark：`expand` 里算好布局，展开成 polygon / link / point。
 
 use super::hierarchy::{
-    RowVec, composite_mark, fix_expr, merge_tooltip, push_scalars, raw_data,
-    rows_opt, set_field, sub_object, usable_text,
+    RowVec, composite_mark, fix_expr, merge_tooltip, push_scalars, raw_data, rows_opt, set_field,
+    sub_object, usable_text,
 };
 use super::*;
 use crate::canvas::Resolution;
@@ -89,7 +89,10 @@ fn initialize(mark: &Opt, node_key: &str) -> (Vec<Edge>, Vec<String>, Vec<Opt>) 
                     }
                 }
             }
-            let datas = ids.iter().map(|id| opt! {node_key => id.as_str()}).collect();
+            let datas = ids
+                .iter()
+                .map(|id| opt! {node_key => id.as_str()})
+                .collect();
             (edges, ids, datas)
         }
     }
@@ -260,7 +263,8 @@ impl Mark for Sankey {
             "axis" => false,
             "legend" => false,
         };
-        vec![node, link]
+        // G2 先画节点再画边（边半透明）；终端里没有真正的透明，边先画、节点压在上面更清楚。
+        vec![link, node]
     }
 
     fn geometry(&self, _ctx: &GeomCtx<'_>, _out: &mut Vec<Geom>) {}
@@ -456,7 +460,12 @@ impl Mark for ForceGraph {
             .collect();
         let pairs: Vec<(usize, usize)> = edges
             .iter()
-            .filter_map(|e| Some((*index.get(e.source.as_str())?, *index.get(e.target.as_str())?)))
+            .filter_map(|e| {
+                Some((
+                    *index.get(e.source.as_str())?,
+                    *index.get(e.target.as_str())?,
+                ))
+            })
             .collect();
         let options = force::ForceOptions {
             joint: layout.get("joint").bool().unwrap_or(true),
@@ -478,7 +487,10 @@ impl Mark for ForceGraph {
         let link_rows: Vec<RowVec> = edges
             .iter()
             .filter_map(|e| {
-                let (s, t) = (*index.get(e.source.as_str())?, *index.get(e.target.as_str())?);
+                let (s, t) = (
+                    *index.get(e.source.as_str())?,
+                    *index.get(e.target.as_str())?,
+                );
                 let mut row = RowVec::new();
                 push_scalars(&e.data, &mut row);
                 set_field(&mut row, "source", e.source.clone());
@@ -507,7 +519,8 @@ impl Mark for ForceGraph {
             "axis" => false,
             "legend" => false,
         };
-        let mut ne = opt! {"x" => "x", "y" => "y", "size" => 5.0, "color" => "group", "shape" => "point"};
+        let mut ne =
+            opt! {"x" => "x", "y" => "y", "size" => 5.0, "color" => "group", "shape" => "point"};
         ne.merge(&sub_object(encode, "node"));
         if let Some(o) = ne.as_obj_mut() {
             // `nodeKey` 经 subObject 变成 `key`，正好作为图元匹配 key。
@@ -550,7 +563,13 @@ impl Mark for ForceGraph {
 // ---------------------------------------------------------------------------
 
 /// 三次贝塞尔采样（格坐标）。
-fn cubic(p0: (f64, f64), c1: (f64, f64), c2: (f64, f64), p1: (f64, f64), out: &mut Vec<(f64, f64)>) {
+fn cubic(
+    p0: (f64, f64),
+    c1: (f64, f64),
+    c2: (f64, f64),
+    p1: (f64, f64),
+    out: &mut Vec<(f64, f64)>,
+) {
     let len = ((p1.0 - p0.0).abs() + (p1.1 - p0.1).abs() * 2.0).max(1.0);
     let steps = ((len * 2.0).ceil() as usize).clamp(4, 256);
     for i in 1..=steps {
@@ -588,7 +607,11 @@ pub fn smooth_path(a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
 
 /// G2 `ribbon` 多边形（格坐标）：直角坐标下是桑基图的带子，极坐标下是和弦图穿过圆心的弦带。
 /// `norm` 为 p0..p3（p0、p1 在源端，p2、p3 在目标端）。
-pub fn ribbon_polygon(norm: &[(f64, f64)], coord: &crate::coord::Coordinate, polar: bool) -> Vec<(f64, f64)> {
+pub fn ribbon_polygon(
+    norm: &[(f64, f64)],
+    coord: &crate::coord::Coordinate,
+    polar: bool,
+) -> Vec<(f64, f64)> {
     let p: Vec<(f64, f64)> = norm.iter().map(|&q| coord.map(q)).collect();
     let mut out = vec![p[0]];
     if polar {

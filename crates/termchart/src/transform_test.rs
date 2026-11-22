@@ -123,3 +123,33 @@ fn dodge_x_uses_color_as_band_series() {
     assert!(s.channel("series").is_some());
     assert_eq!(s.opts.at("scale.series.type").str(), Some("band"));
 }
+
+#[test]
+fn pack_modifier_places_one_unit_per_cell_from_the_bottom() {
+    let mut s = sales();
+    apply(&opt! {"type" => "pack"}, &mut s).unwrap();
+    assert!(s.opts.get("axis").is_false());
+    let coord = crate::coord::Coordinate::cartesian(0.0, 0.0, 20.0, 10.0);
+    let mut geoms: Vec<crate::model::Geom> = (0..7)
+        .map(|i| crate::model::Geom {
+            index: i,
+            points: vec![(0.5, 0.5)],
+            series: Vec::new(),
+        })
+        .collect();
+    apply_modifier(s.opts.get("_modifier"), &coord, &mut geoms);
+    let cells: Vec<(i32, i32)> = geoms
+        .iter()
+        .map(|g| {
+            let (x, y) = coord.map(g.points[0]);
+            (x.floor() as i32, y.floor() as i32)
+        })
+        .collect();
+    let mut unique = cells.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 7, "每个单位一格，不重叠：{cells:?}");
+    let bottom = cells.iter().map(|c| c.1).max().unwrap();
+    assert_eq!(cells[0].1, bottom, "从底行开始：{cells:?}");
+    assert!(bottom >= 8);
+}

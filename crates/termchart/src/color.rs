@@ -40,7 +40,44 @@ impl Rgb {
             };
             return Some(Rgb(next()?, next()?, next()?));
         }
+        if let Some(body) = lower
+            .strip_prefix("hsla(")
+            .or_else(|| lower.strip_prefix("hsl("))
+            .and_then(|b| b.strip_suffix(')'))
+        {
+            let mut parts = body.split(',').map(|p| {
+                p.trim()
+                    .trim_end_matches('%')
+                    .trim_end_matches("deg")
+                    .parse::<f64>()
+                    .ok()
+            });
+            let (h, sat, l) = (
+                parts.next()??,
+                parts.next()?? / 100.0,
+                parts.next()?? / 100.0,
+            );
+            return Some(Rgb::from_hsl(h, sat, l));
+        }
         named(&lower)
+    }
+
+    /// HSL（色相为度，饱和度、亮度为 0..1）转 RGB。
+    pub fn from_hsl(h: f64, s: f64, l: f64) -> Rgb {
+        let h = h.rem_euclid(360.0) / 60.0;
+        let c = (1.0 - (2.0 * l - 1.0).abs()) * s.clamp(0.0, 1.0);
+        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+        let (r, g, b) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = l.clamp(0.0, 1.0) - c / 2.0;
+        let to = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+        Rgb(to(r), to(g), to(b))
     }
 
     /// 线性插值，`t` 在 [0,1]。

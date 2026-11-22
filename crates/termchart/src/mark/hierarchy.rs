@@ -10,7 +10,7 @@
 //! - 布局在虚拟像素空间计算（treemap 默认 800×400，pack 默认 640×480，可用 `layout.size` 指定），
 //!   只有宽高比影响结果；
 //! - 区域类标签默认放在图元内部并按图元宽度截断（G2 的 `textOverflow: clip` + `wordWrap`）；
-//! - 相邻色块之间留一个子像素的缝（代替 G2 的白色描边）。
+//! - 相邻色块之间留一个子像素的缝（rect 的内部样式 `_gap`，代替 G2 的白色描边与 px 级 inset）。
 
 use super::*;
 use crate::canvas::Resolution;
@@ -38,7 +38,9 @@ pub(crate) fn raw_data(mark: &Opt) -> Opt {
                     .collect(),
             ),
             Opt::Obj(o) => match o.get("value") {
-                Some(v) if o.get("type").is_some() || o.0.len() == 1 || o.get("source").is_some() => {
+                Some(v)
+                    if o.get("type").is_some() || o.0.len() == 1 || o.get("source").is_some() =>
+                {
                     unwrap(v)
                 }
                 _ => d.clone(),
@@ -177,9 +179,13 @@ pub(crate) fn merge_tooltip(user: &Opt, defaults: Opt) -> Opt {
     }
 }
 
-/// 标签文字是否可用（字段名或表达式；无法执行的函数不可用）。
+/// 标签文字是否可用（字段名或本库能解析的表达式；JS 回调、正则等不可用，调用方退回默认文字）。
 pub(crate) fn usable_text(o: &Opt) -> bool {
-    matches!(fix_expr(o), Opt::Str(_) | Opt::Num(_))
+    match fix_expr(o) {
+        Opt::Str(s) => crate::expr::Expr::parse(&s).is_ok(),
+        Opt::Num(_) => true,
+        _ => false,
+    }
 }
 
 /// 用户标签：规范表达式，并按区域图元的方式放置（G2：left / top 等位置在图元内部）。
@@ -256,7 +262,12 @@ fn build_tree(data: &Opt, path: &Opt) -> Result<Tree, String> {
 }
 
 /// 按 `encode.value` 汇总（没有时按叶子计数），再按 `sort`（默认降序）排序子节点。
-fn sum_and_sort(tree: &mut Tree, value_field: Option<&str>, ignore_parent: bool, sort: Option<bool>) {
+fn sum_and_sort(
+    tree: &mut Tree,
+    value_field: Option<&str>,
+    ignore_parent: bool,
+    sort: Option<bool>,
+) {
     match value_field {
         Some(f) => tree.sum(|n: &Node| {
             if ignore_parent && !n.children.is_empty() {
@@ -396,7 +407,10 @@ impl Mark for Treemap {
         );
         let tile = Tile::parse(
             layout.get("tile").str().unwrap_or("treemapSquarify"),
-            layout.get("ratio").num().unwrap_or(crate::graph::hierarchy::PHI),
+            layout
+                .get("ratio")
+                .num()
+                .unwrap_or(crate::graph::hierarchy::PHI),
         );
         let num = |k: &str| layout.get(k).num();
         let outer = num("paddingOuter").or(num("padding")).unwrap_or(0.0);
@@ -449,14 +463,18 @@ impl Mark for Treemap {
         }
         let label_style = sub_object(style, "label");
         let mut label = opt! {"text" => "label", "position" => "inside"};
-        for (k, v) in label_style.as_obj().map(|o| o.0.clone()).unwrap_or_default() {
+        for (k, v) in label_style
+            .as_obj()
+            .map(|o| o.0.clone())
+            .unwrap_or_default()
+        {
             if &*k != "text" || usable_text(&v) {
                 label.obj_mut().set(&k, v);
             }
         }
         let mut mark_style = omit_prefix(style, &["label"]);
-        if mark_style.get("inset").is_null() {
-            mark_style.obj_mut().set("inset", Opt::Num(1.0));
+        if mark_style.get("_gap").is_null() {
+            mark_style.obj_mut().set("_gap", Opt::Bool(true));
         }
         let mut child = passthrough(mark, &["interaction"]);
         let c = child.obj_mut();
@@ -622,8 +640,8 @@ impl Mark for Partition {
             area_labels(None, mark.get("labels"))
         };
         let mut style = omit_prefix(mark.get("style"), &["label"]);
-        if style.get("inset").is_null() {
-            style.obj_mut().set("inset", Opt::Num(0.5));
+        if style.get("_gap").is_null() {
+            style.obj_mut().set("_gap", Opt::Bool(true));
         }
         let mut child = passthrough(mark, &["interaction", "axis"]);
         let c = child.obj_mut();
@@ -725,7 +743,11 @@ impl Mark for Pack {
         }
         let label_style = sub_object(style, "label");
         let mut label = opt! {"text" => "", "position" => "inside"};
-        for (k, v) in label_style.as_obj().map(|o| o.0.clone()).unwrap_or_default() {
+        for (k, v) in label_style
+            .as_obj()
+            .map(|o| o.0.clone())
+            .unwrap_or_default()
+        {
             if &*k != "text" || usable_text(&v) {
                 label.obj_mut().set(&k, v);
             }
@@ -875,6 +897,8 @@ impl Mark for TreeMark {
         let encode = mark.get("encode");
         let style = mark.get("style");
         let scale = fix_expr(mark.get("scale"));
+        // 深度方向两端留白：终端里根和叶子的标签放在节点外侧，贴边会被裁掉。
+        let depth_scale = opt! {"y" => opt!{"domain" => vec![-0.12, 1.25], "nice" => false}};
         let value_field = encode
             .get("value")
             .str()
@@ -923,7 +947,8 @@ impl Mark for TreeMark {
                 ]
             })
             .collect();
-        let mut link_encode = opt! {"x" => "x", "x1" => "x1", "y" => "y", "y1" => "y1", "shape" => "smooth"};
+        let mut link_encode =
+            opt! {"x" => "x", "x1" => "x1", "y" => "y", "y1" => "y1", "shape" => "smooth"};
         link_encode.merge(&sub_object(encode, "link"));
         let mut link_style = opt! {"stroke" => "#999"};
         link_style.merge(&sub_object(style, "link"));
@@ -931,7 +956,7 @@ impl Mark for TreeMark {
             "type" => "link",
             "data" => rows_opt(edges),
             "encode" => link_encode,
-            "scale" => sub_object(&scale, "link"),
+            "scale" => depth_scale.merged(&sub_object(&scale, "link")),
             "style" => link_style,
             "labels" => fix_expr(mark.get("linkLabels")),
             "tooltip" => merge_tooltip(
@@ -951,7 +976,7 @@ impl Mark for TreeMark {
             "type" => "point",
             "data" => rows_opt(nodes),
             "encode" => node_encode,
-            "scale" => sub_object(&scale, "node"),
+            "scale" => depth_scale.merged(&sub_object(&scale, "node")),
             "style" => sub_object(style, "node"),
             "labels" => Opt::Arr(labels),
             "tooltip" => merge_tooltip(

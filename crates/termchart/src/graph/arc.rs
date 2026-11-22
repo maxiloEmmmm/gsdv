@@ -56,7 +56,7 @@ impl Default for ArcOptions {
 }
 
 /// 带权重的布局（和弦图用，G2 `Arc({weight: true})`）。
-pub fn layout(nodes: &mut Vec<ArcNode>, edges: &mut [ArcEdge], o: &ArcOptions) {
+pub fn layout(nodes: &mut [ArcNode], edges: &mut [ArcEdge], o: &ArcOptions) {
     for node in nodes.iter_mut() {
         let sources: Vec<&ArcEdge> = edges.iter().filter(|e| e.source == node.id).collect();
         let targets: Vec<&ArcEdge> = edges.iter().filter(|e| e.target == node.id).collect();
@@ -66,7 +66,7 @@ pub fn layout(nodes: &mut Vec<ArcNode>, edges: &mut [ArcEdge], o: &ArcOptions) {
     }
     match o.sort_by.as_deref() {
         Some("weight") => nodes.sort_by(|a, b| b.value.total_cmp(&a.value)),
-        Some("frequency") => nodes.sort_by(|a, b| b.frequency.cmp(&a.frequency)),
+        Some("frequency") => nodes.sort_by_key(|n| std::cmp::Reverse(n.frequency)),
         Some("id" | "name") => nodes.sort_by(|a, b| a.id.cmp(&b.id)),
         _ => {}
     }

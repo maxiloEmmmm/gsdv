@@ -81,7 +81,11 @@ fn normalize_path(path: &str) -> String {
     if p.ends_with('/') && !p.ends_with("//") {
         p.pop();
     }
-    if p.starts_with('/') { p } else { format!("/{p}") }
+    if p.starts_with('/') {
+        p
+    } else {
+        format!("/{p}")
+    }
 }
 
 /// 父路径："/a/b" → "/a"，"/a" → "/"，"/" → ""。
@@ -421,11 +425,7 @@ pub struct Padding {
 pub const PHI: f64 = 1.618_033_988_749_895;
 
 fn dice(t: &mut Tree, children: &[usize], value: f64, x0: f64, y0: f64, x1: f64, y1: f64) {
-    let k = if value != 0.0 {
-        (x1 - x0) / value
-    } else {
-        0.0
-    };
+    let k = if value != 0.0 { (x1 - x0) / value } else { 0.0 };
     let mut x = x0;
     for &c in children {
         let n = &mut t.nodes[c];
@@ -438,11 +438,7 @@ fn dice(t: &mut Tree, children: &[usize], value: f64, x0: f64, y0: f64, x1: f64,
 }
 
 fn slice(t: &mut Tree, children: &[usize], value: f64, x0: f64, y0: f64, x1: f64, y1: f64) {
-    let k = if value != 0.0 {
-        (y1 - y0) / value
-    } else {
-        0.0
-    };
+    let k = if value != 0.0 { (y1 - y0) / value } else { 0.0 };
     let mut y = y0;
     for &c in children {
         let n = &mut t.nodes[c];
@@ -1085,7 +1081,8 @@ impl Tree {
                     vom = next_left(&w, vom).unwrap_or(vom);
                     vop = next_right(&w, vop).unwrap_or(vop);
                     w[vop].a = v;
-                    let shift = w[vim].z + sim - w[vip].z - sip + separation(self, orig(vim), orig(vip));
+                    let shift =
+                        w[vim].z + sim - w[vip].z - sip + separation(self, orig(vim), orig(vip));
                     if shift > 0.0 {
                         let wm = if w[w[vim].a].parent == w[v].parent {
                             w[vim].a
@@ -1158,8 +1155,12 @@ impl Tree {
                 self.nodes[i].y = 0.0;
                 previous = Some(i);
             } else {
-                let mean = children.iter().map(|&c| self.nodes[c].x).sum::<f64>() / children.len() as f64;
-                let max_y = children.iter().map(|&c| self.nodes[c].y).fold(0.0, f64::max);
+                let mean =
+                    children.iter().map(|&c| self.nodes[c].x).sum::<f64>() / children.len() as f64;
+                let max_y = children
+                    .iter()
+                    .map(|&c| self.nodes[c].y)
+                    .fold(0.0, f64::max);
                 self.nodes[i].x = mean;
                 self.nodes[i].y = 1.0 + max_y;
             }

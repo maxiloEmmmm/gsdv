@@ -480,9 +480,10 @@ fn draw_labels(
                 } else {
                     Rgb(255, 255, 255)
                 };
+                // 背景铺图元颜色：字形会盖住色块，不铺底色时文字下面就成了终端默认背景。
                 Style {
                     fg: Some(l.color.unwrap_or(fg)),
-                    bg: None,
+                    bg: Some(bg),
                     attrs: 0,
                 }
             }
