@@ -111,9 +111,9 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 结果 | 数量 | 说明 |
 |---|---|---|
 | 提取成功 | 429 / 429 | |
-| 渲染出图元 | 423 | 含 15 个 3D 示例、6 个 sunburst、4 个 rough、AVA 的 auto / insight 10 个（转换工具用真正的扩展展开成具体的 mark）、hexjson（用户注册的数据变换在转换时执行） |
+| 渲染出图元 | 421 | 含 15 个 3D 示例、6 个 sunburst、4 个 rough、AVA 的 auto / insight 10 个（转换工具用真正的扩展展开成具体的 mark）、hexjson（用户注册的数据变换在转换时执行） |
 | 只有组件、没有图元 | 6 | 例如单独的坐标轴、图例示例，属于正常结果 |
-| 不支持 | 0 | |
+| spec 检查拒绝 | 2 | 转换结果里引用了数据中不存在的字段（polygon treemap 的 `size: "r"`、AVA low-variance 展开出的 `lineY` 的 `x: "date"`），G2 会当常量忽略，`check` 按写错的字段报错 |
 | 崩溃 | 0 | |
 | 含 `__unsupported_fn` | 9 个文件 / 10 处 | 运行时 G API 命令式画图的回调（见上） |
 
