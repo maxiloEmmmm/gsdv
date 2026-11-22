@@ -959,3 +959,19 @@ fn facet_cells_that_cannot_show_every_category_say_so() {
     let (_, text) = render(&spec, 50, 12);
     assert!(text.contains("/10 ↓"), "{text}");
 }
+
+#[test]
+fn chart_index_normalizes_to_the_first_x_before_the_pointer_arrives() {
+    let spec = r#"{"type": "line",
+      "data": [{"x": 1, "y": 10, "s": "a"}, {"x": 2, "y": 40, "s": "a"},
+               {"x": 1, "y": 200, "s": "b"}, {"x": 2, "y": 100, "s": "b"}],
+      "encode": {"x": "x", "y": "y", "color": "s"},
+      "interaction": {"chartIndex": true}, "legend": false}"#;
+    let (_, text) = render(spec, 40, 16);
+    // 两条线都从 1 出发：y 轴是比值（含 1），不是原始数值（200）。
+    assert!(
+        text.lines().any(|l| l.trim_start().starts_with("1 ┤")),
+        "{text}"
+    );
+    assert!(!text.contains("200"), "{text}");
+}
