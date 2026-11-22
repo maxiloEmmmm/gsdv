@@ -948,14 +948,47 @@ fn jitter(spec: &Opt, state: &mut MarkState, name: &str) {
     };
     let mut scale = state.opts.get("scale").clone();
     for &(ch, salt) in channels {
+        let p = spec
+            .get(if ch == "x" { "paddingX" } else { "paddingY" })
+            .num()
+            .unwrap_or(padding);
+        // G2 rangeOf：按该通道的类别数建一个 [0, 1] 的带比例尺（padding = p），偏移在 ±带宽/2 之间
+        // （归一化坐标，Point 直接加到位置上）；没有该通道时 ±0.5。
+        let (lo, hi) = match state.channel(ch) {
+            None => (-0.5, 0.5),
+            Some(c) => {
+                let explicit = scale.get(ch).get("domain").arr().len();
+                let n = if explicit > 0 {
+                    explicit
+                } else {
+                    let mut seen = std::collections::HashSet::new();
+                    for &r in &state.index {
+                        seen.insert(c.column.get(r as usize).to_key());
+                    }
+                    seen.len()
+                };
+                let step = 1.0 / (n.max(1) as f64 + p);
+                let bw = step * (1.0 - p);
+                (-bw / 2.0, bw / 2.0)
+            }
+        };
         let mut offsets = num_col(len);
         for &r in &state.index {
-            offsets[r as usize] = padding + hash(r, salt) * (1.0 - 2.0 * padding);
+            offsets[r as usize] = lo + hash(r, salt) * (hi - lo);
         }
         set_num(state, &format!("d{ch}"), offsets, None);
         let mut s = scale.get(&format!("d{ch}")).clone();
         s.obj_mut().set("type", Opt::from("identity"));
         scale.obj_mut().set(&format!("d{ch}"), s);
+        // G2：抖动的通道比例尺默认 padding 0.5（mark 自己写了则不变），点落在各自的步长里。
+        let mut sc = scale.get(ch).clone();
+        if ["padding", "paddingInner", "paddingOuter"]
+            .iter()
+            .all(|k| sc.get(k).is_null())
+        {
+            sc.obj_mut().set("padding", Opt::Num(0.5));
+            scale.obj_mut().set(ch, sc);
+        }
     }
     state.opts.obj_mut().set("scale", scale);
 }

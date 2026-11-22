@@ -145,3 +145,93 @@ fn interval_max_width_and_size_limit_bar_width_in_pixels() {
         assert!((mid - 20.0).abs() <= 1.5, "{mid}\n{text}");
     }
 }
+
+#[test]
+fn large_point_shapes_keep_their_form() {
+    // shape 'line' 半径 16px（2 格）：竖线，不是圆斑；'hyphen' 是横线。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}],
+        "encode": {"x": "x", "y": "y", "shape": "line", "size": 16},
+        "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 30, 12);
+    assert!(text.contains('│'), "{text}");
+    assert!(
+        !text.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
+        "{text}"
+    );
+    let spec = spec.replace("\"line\"", "\"hyphen\"");
+    let (_, text) = render(&spec, 30, 12);
+    assert!(text.contains("──"), "{text}");
+}
+
+#[test]
+fn small_point_sizes_get_distinct_glyphs() {
+    let spec = r#"{"type": "point",
+        "data": [{"x": 1, "y": 1, "s": 1}, {"x": 2, "y": 2, "s": 2}, {"x": 3, "y": 3, "s": 4}],
+        "encode": {"x": "x", "y": "y", "size": "s", "shape": "point"},
+        "scale": {"size": {"type": "identity"}}, "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 30, 12);
+    for g in ['·', '•', '●'] {
+        assert!(text.contains(g), "{g}\n{text}");
+    }
+}
+
+#[test]
+fn point_uses_midpoint_of_x1_and_y_axis_minimum_stays_visible() {
+    // x 区间 [0, 10] 的点画在 5（定义域 [0, 20] 的 1/4）；y 等于最小值的点画在绘图区最后一行，不被坐标轴盖住。
+    let spec = r#"{"type": "point",
+        "data": [{"x": 0, "x1": 10, "y": 0}, {"x": 20, "x1": 20, "y": 10}],
+        "encode": {"x": "x", "x1": "x1", "y": "y", "shape": "point"},
+        "scale": {"x": {"domain": [0, 20], "nice": false}, "y": {"domain": [0, 10], "nice": false}},
+        "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 41, 11);
+    let plan = c.plan().unwrap();
+    assert!(
+        (plan.elements[0].norm[0].0 - 0.25).abs() < 1e-9,
+        "{:?}\n{text}",
+        plan.elements[0].norm
+    );
+    let rows: Vec<&str> = text.lines().collect();
+    let last = rows.iter().rposition(|l| l.contains('●')).unwrap();
+    assert_eq!(last, 10, "{text}");
+    assert_eq!(rows[10].chars().position(|c| c == '●'), Some(10), "{text}");
+}
+
+#[test]
+fn point_glyph_wins_over_later_thin_line_in_same_cell() {
+    let spec = r#"{"type": "view", "data": [{"x": 0, "y": 1}, {"x": 1, "y": 1}, {"x": 2, "y": 1}],
+        "axis": false, "legend": false,
+        "children": [
+          {"type": "point", "encode": {"x": "x", "y": "y", "shape": "point"}},
+          {"type": "line", "encode": {"x": "x", "y": "y"}}
+        ]}"#;
+    let (_, text) = render(spec, 30, 9);
+    assert_eq!(text.matches('●').count(), 3, "{text}");
+}
+
+#[test]
+fn jitter_spreads_points_across_their_band() {
+    let rows: Vec<String> = (0..40)
+        .map(|i| format!(r#"{{"k": "{}", "v": {}}}"#, ["a", "b"][i % 2], i % 5))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "point", "data": [{}], "transform": [{{"type": "jitterX"}}],
+             "encode": {{"x": "k", "y": "v", "shape": "point"}}, "scale": {{"x": {{"type": "point"}}}},
+             "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 60, 10);
+    let xs: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.norm[0].0)
+        .collect();
+    // 两个类别各占一半：a 在 [0, 0.5)，b 在 (0.5, 1]，每组内部散开。
+    let (a, b): (Vec<f64>, Vec<f64>) = xs.iter().partition(|&&x| x < 0.5);
+    assert_eq!((a.len(), b.len()), (20, 20), "{xs:?}");
+    let spread = |v: &[f64]| {
+        v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+    };
+    assert!(spread(&a) > 0.2 && spread(&b) > 0.2, "{xs:?}");
+}

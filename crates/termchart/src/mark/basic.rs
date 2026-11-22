@@ -275,7 +275,10 @@ fn monotone(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// 把归一化折线映射到格坐标；极坐标下逐段细分成弧。
 fn map_path(ctx: &DrawCtx<'_>, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     if !ctx.kind.polar {
-        return points.iter().map(|&p| ctx.coord.map(p)).collect();
+        return points
+            .iter()
+            .map(|&p| onto_plot(ctx.coord, ctx.coord.map(p)))
+            .collect();
     }
     let mut out = Vec::with_capacity(points.len() * 4);
     for w in points.windows(2) {
@@ -504,20 +507,32 @@ impl Mark for Point {
         };
         let series = ctx.v("series");
         let bw = ctx.bandwidth("x");
+        // G2 point：有 x1 / y1（例如 bin 的区间）时取中点；dx / dy（jitter）是归一化偏移。
+        let (x1s, y1s) = (ctx.v("x1"), ctx.v("y1"));
+        let (dxs, dys) = (ctx.v("dx"), ctx.v("dy"));
+        let mid = |a: f64, b: Option<&[f64]>, r: usize| match b.map(|v| v[r]) {
+            Some(b) if b.is_finite() => (a + b) / 2.0,
+            _ => a,
+        };
+        let shift = |v: Option<&[f64]>, r: usize| match v.map(|v| v[r]) {
+            Some(d) if d.is_finite() => d,
+            _ => 0.0,
+        };
         for &i in &ctx.state.index {
             let r = i as usize;
             if xs[r].is_nan() || ys[r].is_nan() {
                 continue;
             }
+            let (x0, y0) = (mid(xs[r], x1s, r), mid(ys[r], y1s, r));
             let offset = series.map_or(0.0, |s| s[r] * bw);
             let x = if series.is_some() {
-                xs[r] + offset + ctx.bandwidth("series") * bw / 2.0
+                x0 + offset + ctx.bandwidth("series") * bw / 2.0
             } else {
-                x_center(ctx, xs[r])
+                x_center(ctx, x0)
             };
             out.push(Geom {
                 index: i,
-                points: vec![(x, y_center(ctx, ys[r]))],
+                points: vec![(x + shift(dxs, r), y_center(ctx, y0) + shift(dys, r))],
                 series: Vec::new(),
             });
         }
@@ -529,39 +544,118 @@ impl Mark for Point {
 
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         let Some(&p) = el.norm.first() else { return };
-        let (x, y) = ctx.coord.map(p);
-        // 大小：G2 半径单位是 px；按约 8px 一格换算。半径不足一格时画字形。
-        let radius = el.size / 8.0;
-        if radius >= 0.9 {
-            ctx.paint(el);
-            let hollow = el.shape.starts_with("hollow");
-            let (sx, sy) = ctx.canvas.sub();
-            let (rx, ry) = (
-                radius * f64::from(sx),
-                radius * ctx.coord.aspect * f64::from(sy),
-            );
-            let (cx, cy) = (x * f64::from(sx), y * f64::from(sy));
-            let (x0, x1) = ((cx - rx).floor() as i64, (cx + rx).ceil() as i64);
-            let (y0, y1) = ((cy - ry).floor() as i64, (cy + ry).ceil() as i64);
-            for py in y0..=y1 {
-                for px in x0..=x1 {
-                    let d = ((px as f64 + 0.5 - cx) / rx).powi(2)
-                        + ((py as f64 + 0.5 - cy) / ry).powi(2);
-                    let edge = d <= 1.0 && d >= (1.0 - 2.0 / rx.max(1.0)).powi(2);
-                    if (hollow && edge) || (!hollow && d <= 1.0) {
-                        ctx.canvas.plot(px, py);
-                    }
-                }
-            }
+        let (x, y) = onto_plot(ctx.coord, ctx.coord.map(p));
+        if !(x.is_finite() && y.is_finite()) {
             return;
         }
-        ctx.glyph(
-            x.floor() as i32,
-            y.floor() as i32,
-            point_glyph(&el.shape),
-            el,
-        );
+        // 大小：G2 半径单位是 px；横向按约 8px 一格换算，纵向再乘格子宽高比。
+        // 半径不足一格时画字形（按半径分大小档），否则按形状画。
+        let radius = el.size / 8.0;
+        let shape = &*el.shape;
+        let (col, row) = (x.floor() as i32, y.floor() as i32);
+        if radius < 0.9 {
+            ctx.glyph(col, row, point_glyph_sized(shape, el.size), el);
+            return;
+        }
+        let (rx, ry) = (radius, radius * ctx.coord.aspect);
+        // 线形符号的格范围：至少包含中心所在格。
+        let cols = || ((x - rx).round() as i32).min(col)..=((x + rx).round() as i32 - 1).max(col);
+        let rows = || ((y - ry).round() as i32).min(row)..=((y + ry).round() as i32 - 1).max(row);
+        match shape {
+            // 竖线 / 横线 / 加号：用制表符，一格一个，比子像素线清楚，也不会变成圆斑。
+            "line" | "tick" => {
+                for yy in rows() {
+                    ctx.glyph(col, yy, '│', el);
+                }
+            }
+            "hyphen" | "dash" | "dot" => {
+                for xx in cols() {
+                    ctx.glyph(xx, row, '─', el);
+                }
+            }
+            "plus" => {
+                for xx in cols() {
+                    ctx.glyph(xx, row, '─', el);
+                }
+                for yy in rows() {
+                    ctx.glyph(col, yy, if yy == row { '┼' } else { '│' }, el);
+                }
+            }
+            _ => {
+                ctx.paint(el);
+                let hollow = shape.starts_with("hollow");
+                match marker_polygon(shape, x, y, rx, ry) {
+                    Some(poly) if hollow => {
+                        let mut closed = poly.clone();
+                        closed.push(poly[0]);
+                        ctx.canvas.polyline(&closed);
+                    }
+                    Some(poly) => ctx.canvas.fill_polygon(&poly),
+                    None if shape == "cross" => {
+                        ctx.canvas.line(x - rx, y - ry, x + rx, y + ry);
+                        ctx.canvas.line(x + rx, y - ry, x - rx, y + ry);
+                    }
+                    None => draw_ellipse(ctx, x, y, rx, ry, hollow),
+                }
+            }
+        }
     }
+}
+
+/// 实心 / 空心椭圆（子像素；`rx`、`ry` 是格坐标下的横纵半径）。
+fn draw_ellipse(ctx: &mut DrawCtx<'_>, x: f64, y: f64, rx: f64, ry: f64, hollow: bool) {
+    let (sx, sy) = ctx.canvas.sub();
+    let (rx, ry) = (rx * f64::from(sx), ry * f64::from(sy));
+    let (cx, cy) = (x * f64::from(sx), y * f64::from(sy));
+    let (x0, x1) = ((cx - rx).floor() as i64, (cx + rx).ceil() as i64);
+    let (y0, y1) = ((cy - ry).floor() as i64, (cy + ry).ceil() as i64);
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let d = ((px as f64 + 0.5 - cx) / rx).powi(2) + ((py as f64 + 0.5 - cy) / ry).powi(2);
+            let edge = d <= 1.0 && d >= (1.0 - 2.0 / rx.max(1.0)).powi(2);
+            if (hollow && edge) || (!hollow && d <= 1.0) {
+                ctx.canvas.plot(px, py);
+            }
+        }
+    }
+}
+
+/// G2 `utils/marker.ts` 的多边形符号（格坐标，`rx`、`ry` 是横纵半径）。圆形与线形返回 `None`。
+fn marker_polygon(shape: &str, x: f64, y: f64, rx: f64, ry: f64) -> Option<Vec<(f64, f64)>> {
+    let base = shape.strip_prefix("hollow").unwrap_or(shape);
+    Some(match base.to_ascii_lowercase().as_str() {
+        "square" | "rect" => vec![
+            (x - rx, y - ry),
+            (x + rx, y - ry),
+            (x + rx, y + ry),
+            (x - rx, y + ry),
+        ],
+        "diamond" => {
+            let hr = rx * 0.618;
+            vec![(x - hr, y), (x, y - ry), (x + hr, y), (x, y + ry)]
+        }
+        "triangle" => {
+            let d = ry * (std::f64::consts::PI / 3.0).sin();
+            vec![(x - rx, y + d), (x, y - d), (x + rx, y + d)]
+        }
+        "triangledown" => {
+            let d = ry * (std::f64::consts::PI / 3.0).sin();
+            vec![(x - rx, y - d), (x + rx, y - d), (x, y + d)]
+        }
+        "hexagon" => (0..6)
+            .map(|k| {
+                let a = std::f64::consts::PI / 3.0 * f64::from(k) + std::f64::consts::PI / 6.0;
+                (x + rx * a.cos(), y + ry * a.sin())
+            })
+            .collect(),
+        "bowtie" => vec![
+            (x - rx, y + ry),
+            (x + rx, y - ry),
+            (x + rx, y + ry),
+            (x - rx, y - ry),
+        ],
+        _ => return None,
+    })
 }
 
 /// 文字（G2 text）。

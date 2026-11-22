@@ -361,6 +361,46 @@ pub fn point_glyph(shape: &str) -> char {
     }
 }
 
+/// 按半径（px）挑字形：不足一格的点按大小分三档（G2 size 通道常见的 1–10px 能看出差别），
+/// 没有小号字形的形状不变。
+pub fn point_glyph_sized(shape: &str, radius_px: f64) -> char {
+    let tier = if radius_px < 1.5 {
+        0
+    } else if radius_px < 2.5 {
+        1
+    } else {
+        2
+    };
+    let normal = point_glyph(shape);
+    match (normal, tier) {
+        ('●', 0) => '·',
+        ('●', 1) => '•',
+        ('○', 0 | 1) => '◦',
+        ('■', 0 | 1) => '▪',
+        ('□', 0 | 1) => '▫',
+        _ => normal,
+    }
+}
+
+/// 恰好落在绘图区下边界 / 右边界上的点（例如 y 轴最小值、x 轴最大值）往里收一点：
+/// 格坐标 `bottom` 向下取整是坐标轴那一行，会被裁掉或被轴线盖住。
+pub fn onto_plot(coord: &Coordinate, (x, y): (f64, f64)) -> (f64, f64) {
+    const EPS: f64 = 1e-6;
+    let (right, bottom) = (coord.x + coord.width, coord.y + coord.height);
+    (
+        if (x - right).abs() < EPS {
+            right - EPS
+        } else {
+            x
+        },
+        if (y - bottom).abs() < EPS {
+            bottom - EPS
+        } else {
+            y
+        },
+    )
+}
+
 /// 某格是否在绘图区内（裁剪用）。
 pub fn in_plot(coord: &Coordinate, x: f64, y: f64) -> bool {
     x >= coord.x - 1e-6

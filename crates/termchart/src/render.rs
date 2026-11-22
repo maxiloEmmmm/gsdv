@@ -267,6 +267,8 @@ fn draw_marks(
     glyphs: &mut Vec<(i32, i32, char, Style, u32)>,
     shifts: &mut HashMap<u32, LabelShift>,
 ) {
+    // 本视图里已经写下字形的格（后面的细线不覆盖它们）。
+    let mut protected: Vec<(i32, i32)> = Vec::new();
     for (mi, range) in view.marks.iter().enumerate() {
         let els = &plan.elements[range.start as usize..range.end as usize];
         if els.is_empty() {
@@ -362,10 +364,35 @@ fn draw_marks(
                     (py + ph).ceil() as i32,
                 )
             };
+            // 细线（盲文）合成到已有字形（散点、符号、文字）的格上时，字形优先：
+            // 一个盲文格只画得出几个点，盖住 ● 等于把点删掉；G2 里线从点上穿过，点仍然看得见。
+            let thin = res == Resolution::Braille;
+            let saved: Vec<(i32, i32, crate::raster::Cell, Option<u32>)> = if thin {
+                protected
+                    .iter()
+                    .filter_map(|&(x, y)| {
+                        let (cx, cy) = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                        Some((x, y, raster.cell(cx, cy), raster.hit(cx, cy)))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             canvas.composite_clip(raster, 0, 0, clip);
+            for (x, y, cell, hit) in saved {
+                if let Some(c) = raster.cell_mut(x, y) {
+                    *c = cell;
+                }
+                if let Some(id) = hit {
+                    raster.set_hit(x, y, id);
+                }
+            }
             for &(x, y, ch, style, id) in glyphs.iter() {
                 raster.put(x, y, ch, style);
                 raster.set_hit(x, y, id);
+                if ch != ' ' {
+                    protected.push((x, y));
+                }
             }
         }
     }
