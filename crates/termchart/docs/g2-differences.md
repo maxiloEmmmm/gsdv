@@ -99,7 +99,7 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 终端可以做、还没做的（不属于上面的物理限制）：
 
 - 坐标轴断轴（`breaks`）、`tickMethod` 回调。
-- 坐标轴 / 图例的细粒度样式键：`labelFill`、`tickStroke`、`lineStroke` 的表达式形式，图例 `itemLabelText` / `itemMarker` 的表达式形式，`scale.color.interpolate: 'hcl'`。
+- 坐标轴 `lineStroke` / `titleFill`、图例 `itemLabelText` / `itemMarker` 的表达式形式、`scale.color.interpolate: 'hcl'`（坐标轴 `labelFill` / `tickStroke` 已支持，颜色或按刻度求值的表达式；按白色页面选的、在终端底色上看不清的颜色退回主题色）。
 - `hexgird` / hexjson 数据变换（hexjson-usa）。
 - AVA 智能扩展：`auto`（按数据推荐图表类型）与 `insight`（离群点、趋势、变点检测后标注）。
 - rough 手绘风格渲染器（`style__rough__*`：抖动的轮廓、阴影线填充）。
