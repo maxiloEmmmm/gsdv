@@ -57,6 +57,12 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
             terminal_input_suppressed = true;
             events.push(AppEvent::InputReviewerDiffAction(action));
         }
+        InputRuntimeKeyboardAction::LivePanel(command) => {
+            terminal_input_suppressed = true;
+            events.push(AppEvent::Panel(crate::gui::panel::host::PanelAppEvent::Ui(
+                command,
+            )));
+        }
         InputRuntimeKeyboardAction::SuppressTerminalInput => {
             terminal_input_suppressed = true;
             if agent_escape_debug && agent_escape_pressed {
@@ -115,6 +121,8 @@ enum InputRuntimeKeyboardAction {
     Command(UiCommand),
     /// 解析出 reviewer diff 动作。
     ReviewerDiff(crate::gui::diff_viewer::DiffViewerAction),
+    /// 解析出 Live Panel 操作。
+    LivePanel(crate::gui::panel::host::PanelUiCommand),
     /// 输入已被当前 route 消费，只需要阻止 terminal 默认输入。
     SuppressTerminalInput,
     /// 当前输入不属于 app 快捷键。
@@ -209,6 +217,19 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         // 不能继续走全局快捷键：终端界面只归 app 处理 T/W。
         // 防止回归：M/N/X/数字切换等快捷键抢走终端输入。
         return InputRuntimeKeyboardAction::None;
+    }
+    // Live Panel 是 workspace route 上的一层：modal 可见时接管键盘，否则只取 F3 / F4 / F6。
+    if let Some(panel) = request.live_panel.as_ref()
+        && let Some(key) = crate::gui::live_panel::read_live_panel_key(input, panel)
+    {
+        return match key {
+            crate::gui::live_panel::LivePanelKey::Command(command) => {
+                InputRuntimeKeyboardAction::LivePanel(command)
+            }
+            crate::gui::live_panel::LivePanelKey::Consumed => {
+                InputRuntimeKeyboardAction::SuppressTerminalInput
+            }
+        };
     }
     if matches!(request.route, Route::Workspace)
         && matches!(request.center_mode, CenterMode::Editor)

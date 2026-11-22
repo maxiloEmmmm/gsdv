@@ -1,0 +1,1555 @@
+//! egui 侧 Live Panel：摆放计算、键盘路由、渲染缓存与块渲染器。
+//!
+//! 模型（`panel::model`）由 app 的 `AppEvent::Panel` 合并；这里只保存 GUI 派生状态：
+//! - [`LivePanelView::sync`] 在 GUI `ui` 的事件阶段（绘制前）运行，面板版本变化时才做事：
+//!   流式图表增量 `push_rows` + prepare（窗口有界），整体替换 / 新 md 文本派发后台工作；
+//! - 后台结果以 [`LivePanelViewEvent`] 回到唯一 `AppEvent` 队列，处理函数只合并状态；
+//! - 绘制只读已准备好的状态，交互（图表悬停、md 图表命令、面板按钮）收集成命令 / 事件，
+//!   在 pass 不会被丢弃时投递。
+
+use crate::gui::local_image::LocalImageStore;
+use crate::gui::markdown_chart::{
+    self, ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
+};
+use crate::gui::markdown_preview::{self, MarkdownBlock};
+use crate::gui::panel::host::PanelUiCommand;
+use crate::gui::panel::model::{
+    BlockBuffer, ChartRows, Lifecycle, Panel, PanelBlock, WorkspacePanels, status_label,
+};
+use crate::gui::panel::protocol::{
+    BlockKind, ChartBlock, MdBlock, PanelLayout, RunState, StepState, Tone,
+};
+use crate::gui::theme;
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2,
+    Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    text::{LayoutJob, TextFormat},
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// 分屏默认面板占比。
+pub(crate) const DEFAULT_SPLIT: f32 = 0.42;
+/// auto 落到 right 需要的最小宽度（points）。
+pub(crate) const AUTO_RIGHT_MIN_WIDTH: f32 = 960.0;
+/// right 分屏需要的最小区域宽度，再窄退到 bottom。
+const RIGHT_MIN_AREA_WIDTH: f32 = 560.0;
+/// bottom 分屏需要的最小区域高度，再矮退到 modal。
+const BOTTOM_MIN_AREA_HEIGHT: f32 = 260.0;
+/// 分隔条粗细。
+pub(crate) const SPLITTER: f32 = 6.0;
+/// 面板最小宽 / 高。
+const MIN_PANEL_WIDTH: f32 = 280.0;
+const MIN_PANEL_HEIGHT: f32 = 160.0;
+/// 分屏后留给工作区的最小宽 / 高。
+const MIN_REST_WIDTH: f32 = 240.0;
+const MIN_REST_HEIGHT: f32 = 120.0;
+/// 用户拖动比例范围（与 model 一致）。
+const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
+/// chart 块默认高度（points）。
+const DEFAULT_CHART_HEIGHT: f32 = 220.0;
+/// 块间距（8px 节奏）。
+const BLOCK_GAP: f32 = 8.0;
+/// 头部高度。
+const TAB_ROW_HEIGHT: f32 = 32.0;
+/// 默认图表窗口（与 TUI 一致）。
+const DEFAULT_CHART_WINDOW: usize = 600;
+
+// ---------------------------------------------------------------------------
+// 摆放
+// ---------------------------------------------------------------------------
+
+/// 实际摆放方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlacementKind {
+    Right,
+    Bottom,
+    Modal,
+}
+
+/// 面板摆放：面板矩形、分隔条、留给工作区的剩余区域。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PanelPlacement {
+    pub kind: PlacementKind,
+    pub rect: Rect,
+    pub splitter: Option<Rect>,
+    /// 分屏后工作区可用区域（modal 时等于 `area`）。
+    pub rest: Rect,
+    /// 分屏前的区域（拖动换算比例用）。
+    pub area: Rect,
+}
+
+/// auto 按宽度落到 right / bottom。
+pub(crate) fn resolve_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
+    match layout {
+        PanelLayout::Right => PlacementKind::Right,
+        PanelLayout::Bottom => PlacementKind::Bottom,
+        PanelLayout::Modal => PlacementKind::Modal,
+        PanelLayout::Auto if area.width() >= AUTO_RIGHT_MIN_WIDTH => PlacementKind::Right,
+        PanelLayout::Auto => PlacementKind::Bottom,
+    }
+}
+
+/// 计算摆放。`area` 是工作区中心视图，`screen` 是整个窗口（modal 居中用）。
+pub(crate) fn placement(
+    layout: PanelLayout,
+    user_split: Option<f32>,
+    area: Rect,
+    screen: Rect,
+) -> PanelPlacement {
+    let mut kind = resolve_kind(layout, area);
+    let fraction = user_split
+        .unwrap_or(DEFAULT_SPLIT)
+        .clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
+    if kind == PlacementKind::Right && area.width() < RIGHT_MIN_AREA_WIDTH {
+        kind = PlacementKind::Bottom;
+    }
+    if kind == PlacementKind::Bottom && area.height() < BOTTOM_MIN_AREA_HEIGHT {
+        kind = PlacementKind::Modal;
+    }
+    match kind {
+        PlacementKind::Right => {
+            let max = (area.width() - MIN_REST_WIDTH - SPLITTER).max(MIN_PANEL_WIDTH);
+            let width = (area.width() * fraction)
+                .round()
+                .clamp(MIN_PANEL_WIDTH, max);
+            let rest_right = area.right() - width - SPLITTER;
+            PanelPlacement {
+                kind,
+                rect: Rect::from_min_max(Pos2::new(rest_right + SPLITTER, area.top()), area.max),
+                splitter: Some(Rect::from_min_max(
+                    Pos2::new(rest_right, area.top()),
+                    Pos2::new(rest_right + SPLITTER, area.bottom()),
+                )),
+                rest: Rect::from_min_max(area.min, Pos2::new(rest_right, area.bottom())),
+                area,
+            }
+        }
+        PlacementKind::Bottom => {
+            let max = (area.height() - MIN_REST_HEIGHT - SPLITTER).max(MIN_PANEL_HEIGHT);
+            let height = (area.height() * fraction)
+                .round()
+                .clamp(MIN_PANEL_HEIGHT, max);
+            let rest_bottom = area.bottom() - height - SPLITTER;
+            PanelPlacement {
+                kind,
+                rect: Rect::from_min_max(Pos2::new(area.left(), rest_bottom + SPLITTER), area.max),
+                splitter: Some(Rect::from_min_max(
+                    Pos2::new(area.left(), rest_bottom),
+                    Pos2::new(area.right(), rest_bottom + SPLITTER),
+                )),
+                rest: Rect::from_min_max(area.min, Pos2::new(area.right(), rest_bottom)),
+                area,
+            }
+        }
+        PlacementKind::Modal => {
+            let width = (screen.width() * 0.8).clamp(screen.width().min(320.0), 1100.0);
+            let height = (screen.height() * 0.8).max(screen.height().min(200.0));
+            PanelPlacement {
+                kind,
+                rect: Rect::from_center_size(screen.center(), Vec2::new(width, height)),
+                splitter: None,
+                rest: area,
+                area,
+            }
+        }
+    }
+}
+
+/// 拖动分隔条时指针位置对应的面板占比（夹在 0.15..=0.85）。
+pub(crate) fn split_fraction(kind: PlacementKind, area: Rect, pointer: Pos2) -> Option<f32> {
+    let fraction = match kind {
+        PlacementKind::Right => (area.right() - pointer.x - SPLITTER * 0.5) / area.width(),
+        PlacementKind::Bottom => (area.bottom() - pointer.y - SPLITTER * 0.5) / area.height(),
+        PlacementKind::Modal => return None,
+    };
+    fraction
+        .is_finite()
+        .then(|| fraction.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1))
+}
+
+/// 下一个布局：right -> bottom -> modal -> right。
+pub(crate) fn next_layout(kind: PlacementKind) -> PanelLayout {
+    match kind {
+        PlacementKind::Right => PanelLayout::Bottom,
+        PlacementKind::Bottom => PanelLayout::Modal,
+        PlacementKind::Modal => PanelLayout::Right,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 键盘
+// ---------------------------------------------------------------------------
+
+/// 键盘路由需要的面板快照（input runtime 只读）。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LivePanelKeyContext {
+    /// 前台面板 id。
+    pub id: String,
+    /// 前台面板被收起。
+    pub hidden: bool,
+    /// 上一帧的实际摆放（还没画过时按 right）。
+    pub kind: PlacementKind,
+}
+
+impl LivePanelKeyContext {
+    /// modal 正在显示（接管键盘）。
+    pub(crate) fn modal_visible(&self) -> bool {
+        !self.hidden && self.kind == PlacementKind::Modal
+    }
+}
+
+/// 面板键盘结果。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LivePanelKey {
+    Command(PanelUiCommand),
+    /// modal 吞掉但不产生动作（阻止终端输入）。
+    Consumed,
+}
+
+/// 面板快捷键（与 TUI 一致）：F3 收起 / 显示、F4 换布局、F6 / Shift+F6 切标签；
+/// modal 可见时 Esc 收起、Tab / Shift+Tab 切标签，其余无修饰键被吞掉。
+pub(crate) fn read_live_panel_key(
+    input: &egui::InputState,
+    panel: &LivePanelKeyContext,
+) -> Option<LivePanelKey> {
+    let plain = !input.modifiers.command && !input.modifiers.ctrl && !input.modifiers.alt;
+    if !plain {
+        return None;
+    }
+    if input.key_pressed(egui::Key::F3) {
+        return Some(LivePanelKey::Command(if panel.hidden {
+            PanelUiCommand::Show
+        } else {
+            PanelUiCommand::Hide(panel.id.clone())
+        }));
+    }
+    if input.key_pressed(egui::Key::F4) {
+        return Some(LivePanelKey::Command(PanelUiCommand::SetLayout {
+            id: panel.id.clone(),
+            layout: next_layout(panel.kind),
+        }));
+    }
+    if input.key_pressed(egui::Key::F6) {
+        return Some(LivePanelKey::Command(PanelUiCommand::Cycle {
+            forward: !input.modifiers.shift,
+        }));
+    }
+    if !panel.modal_visible() {
+        return None;
+    }
+    if input.key_pressed(egui::Key::Escape) {
+        return Some(LivePanelKey::Command(PanelUiCommand::Hide(
+            panel.id.clone(),
+        )));
+    }
+    if input.key_pressed(egui::Key::Tab) {
+        return Some(LivePanelKey::Command(PanelUiCommand::Cycle {
+            forward: !input.modifiers.shift,
+        }));
+    }
+    let typed = input.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+        )
+    });
+    typed.then_some(LivePanelKey::Consumed)
+}
+
+// ---------------------------------------------------------------------------
+// 派生状态
+// ---------------------------------------------------------------------------
+
+/// 需要派发到后台的工作。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LivePanelRequest {
+    /// 整体（重）建图表：spec + 当前窗口数据。
+    BuildChart {
+        key: String,
+        generation: u64,
+        total: u64,
+        source: String,
+    },
+    /// 解析 md 块。
+    ParseMarkdown {
+        key: String,
+        hash: u64,
+        text: String,
+    },
+}
+
+/// 后台结果与绘制收集的交互，经 `AppEvent::LivePanelView` 回到 app。
+pub(crate) enum LivePanelViewEvent {
+    ChartBuilt {
+        key: String,
+        generation: u64,
+        total: u64,
+        result: Result<termchart::Chart, String>,
+    },
+    MarkdownParsed {
+        key: String,
+        hash: u64,
+        blocks: Vec<MarkdownBlock>,
+    },
+    MarkdownChart {
+        key: String,
+        id: u64,
+        command: MarkdownChartCommand,
+    },
+    MarkdownChartPrepared {
+        key: String,
+        id: u64,
+        background: Arc<str>,
+        result: Result<PreparedChart, String>,
+    },
+    ChartActions {
+        key: String,
+        actions: Vec<termchart::Action>,
+    },
+}
+
+/// 流式图表块。
+struct PanelChart {
+    spec_hash: u64,
+    generation: u64,
+    seen_total: u64,
+    requested: Option<(u64, u64)>,
+    chart: Option<Box<eguichart::Chart>>,
+    error: Option<String>,
+    window: usize,
+    state: termchart::ChartState,
+    /// 增量追加次数（测试与调试用）。
+    pushes: u64,
+    alive: bool,
+}
+
+/// md 块：已解析 blocks + 其中的 ```chart。
+#[derive(Default)]
+struct PanelMarkdown {
+    hash: u64,
+    requested: bool,
+    blocks: Option<Vec<MarkdownBlock>>,
+    charts: MarkdownCharts,
+    alive: bool,
+}
+
+/// GUI 面板视图状态（绘制缓存，归 app 所有）。
+#[derive(Default)]
+pub(crate) struct LivePanelView {
+    seen: Option<(String, u64)>,
+    charts: HashMap<String, PanelChart>,
+    markdown: HashMap<String, PanelMarkdown>,
+    /// log 块排版缓存：(块版本, 深色主题, 排版)。
+    logs: HashMap<String, (u64, bool, LayoutJob)>,
+    /// 上一帧的前台面板与实际摆放（键盘 F4 / modal 判断用）。
+    pub drawn: Option<(String, PlacementKind)>,
+}
+
+/// 块的视图 key：有 id 用 id，没有 id 用块在树里的位置。
+pub(crate) fn block_key(scope: &str, panel: &str, block: &PanelBlock, path: &str) -> String {
+    match block.id.as_deref() {
+        Some(id) => format!("{scope}\u{1f}{panel}\u{1f}{id}"),
+        None => format!("{scope}\u{1f}{panel}\u{1f}#{path}"),
+    }
+}
+
+fn hash_text(text: &str) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+}
+
+/// serde JSON 行 -> termchart 行。
+fn chart_row(row: &serde_json::Value) -> Vec<(String, termchart::Value)> {
+    let Some(object) = row.as_object() else {
+        return Vec::new();
+    };
+    object
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                serde_json::Value::Null => termchart::Value::Null,
+                serde_json::Value::Bool(flag) => termchart::Value::Bool(*flag),
+                serde_json::Value::Number(number) => {
+                    termchart::Value::Num(number.as_f64().unwrap_or(f64::NAN))
+                }
+                serde_json::Value::String(text) => termchart::Value::from(text.as_str()),
+                other => termchart::Value::from(other.to_string()),
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// md 块显示文本：绑定文件优先。
+fn markdown_text<'a>(md: &'a MdBlock, block: &'a PanelBlock) -> &'a str {
+    block.file_text.as_deref().unwrap_or(&md.text)
+}
+
+impl LivePanelView {
+    /// 面板模型变化时同步派生状态（事件阶段调用，版本不变时直接返回）。
+    ///
+    /// 返回是否有可见变化；需要后台的工作放进 `requests`。
+    pub(crate) fn sync(
+        &mut self,
+        rev: u64,
+        scope: &str,
+        panel: Option<&Panel>,
+        requests: &mut Vec<LivePanelRequest>,
+    ) -> bool {
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|(seen_scope, seen_rev)| seen_scope == scope && *seen_rev == rev)
+        {
+            return false;
+        }
+        self.seen = Some((scope.to_string(), rev));
+        for chart in self.charts.values_mut() {
+            chart.alive = false;
+        }
+        for markdown in self.markdown.values_mut() {
+            markdown.alive = false;
+        }
+        let mut dirty = false;
+        let mut live_logs = std::collections::HashSet::new();
+        if let Some(panel) = panel {
+            let mut stack = panel
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(index, block)| (index.to_string(), block))
+                .collect::<Vec<_>>();
+            while let Some((path, block)) = stack.pop() {
+                stack.extend(
+                    block
+                        .children
+                        .iter()
+                        .enumerate()
+                        .map(|(index, child)| (format!("{path}.{index}"), child)),
+                );
+                let key = block_key(scope, &panel.id, block, &path);
+                match (&block.kind, &block.buffer) {
+                    (BlockKind::Chart(spec), BlockBuffer::Chart(rows)) => {
+                        dirty |= self.sync_chart(key, spec, rows, requests);
+                    }
+                    (BlockKind::Md(md), _) => {
+                        let text = markdown_text(md, block);
+                        let hash = hash_text(text);
+                        let entry = self.markdown.entry(key.clone()).or_default();
+                        entry.alive = true;
+                        // 文本变了才解析；旧结果显示到新结果到达。
+                        if !entry.requested || entry.hash != hash {
+                            entry.requested = true;
+                            entry.hash = hash;
+                            requests.push(LivePanelRequest::ParseMarkdown {
+                                key,
+                                hash,
+                                text: text.to_string(),
+                            });
+                        }
+                    }
+                    (BlockKind::Log(_), _) => {
+                        live_logs.insert(key);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.charts.retain(|_, chart| chart.alive);
+        self.markdown.retain(|_, markdown| markdown.alive);
+        self.logs.retain(|key, _| live_logs.contains(key));
+        dirty
+    }
+
+    fn sync_chart(
+        &mut self,
+        key: String,
+        spec: &ChartBlock,
+        rows: &ChartRows,
+        requests: &mut Vec<LivePanelRequest>,
+    ) -> bool {
+        let spec_hash = hash_text(&spec.spec.to_string());
+        let window = spec.window.unwrap_or(DEFAULT_CHART_WINDOW).max(1);
+        let entry = self
+            .charts
+            .entry(key.clone())
+            .or_insert_with(|| PanelChart {
+                spec_hash,
+                generation: u64::MAX,
+                seen_total: 0,
+                requested: None,
+                chart: None,
+                error: None,
+                window,
+                state: termchart::ChartState::default(),
+                pushes: 0,
+                alive: true,
+            });
+        entry.alive = true;
+        entry.window = window;
+        let spec_changed = entry.spec_hash != spec_hash;
+        let generation_changed = entry.generation != rows.generation;
+        let pending = !spec_changed
+            && entry.requested.map(|(generation, _)| generation) == Some(rows.generation);
+        if (spec_changed || generation_changed) && !pending {
+            // 整体重建：spec + 当前窗口数据，后台 prepare。
+            let mut source = spec.spec.clone();
+            if let Some(object) = source.as_object_mut() {
+                object.insert(
+                    "data".into(),
+                    serde_json::Value::Array(rows.rows.iter().cloned().collect()),
+                );
+            }
+            entry.spec_hash = spec_hash;
+            entry.requested = Some((rows.generation, rows.total));
+            requests.push(LivePanelRequest::BuildChart {
+                key,
+                generation: rows.generation,
+                total: rows.total,
+                source: source.to_string(),
+            });
+            return false;
+        }
+        if generation_changed {
+            return false;
+        }
+        // 增量：只推新行（窗口外的旧行由 Chart 的窗口裁掉），随后 prepare（窗口有界）。
+        let Some(chart) = entry.chart.as_mut() else {
+            return false;
+        };
+        if rows.total <= entry.seen_total {
+            return false;
+        }
+        let fresh = ((rows.total - entry.seen_total) as usize).min(rows.rows.len());
+        let core = chart.core_mut();
+        core.push_rows(
+            rows.rows
+                .iter()
+                .skip(rows.rows.len() - fresh)
+                .map(chart_row),
+        );
+        let _ = core.prepare();
+        entry.seen_total = rows.total;
+        entry.pushes += 1;
+        true
+    }
+
+    /// 合并后台结果 / 交互。返回是否有可见变化。
+    pub(crate) fn apply(&mut self, event: LivePanelViewEvent) -> bool {
+        match event {
+            LivePanelViewEvent::ChartBuilt {
+                key,
+                generation,
+                total,
+                result,
+            } => {
+                let Some(entry) = self.charts.get_mut(&key) else {
+                    return false;
+                };
+                if entry.requested.map(|(requested, _)| requested) != Some(generation) {
+                    return false;
+                }
+                entry.requested = None;
+                entry.generation = generation;
+                entry.seen_total = total;
+                match result {
+                    Ok(mut core) => {
+                        core.set_window(Some(entry.window));
+                        core.set_stable_colors(true);
+                        let mut chart = eguichart::Chart::from_core(core);
+                        chart.set_animate_updates(true);
+                        if entry.chart.is_none() {
+                            chart.set_animate_enter(true);
+                        }
+                        entry.chart = Some(Box::new(chart));
+                        entry.error = None;
+                    }
+                    Err(error) => {
+                        entry.chart = None;
+                        entry.error = Some(error);
+                    }
+                }
+                true
+            }
+            LivePanelViewEvent::MarkdownParsed { key, hash, blocks } => {
+                let Some(entry) = self.markdown.get_mut(&key) else {
+                    return false;
+                };
+                if entry.hash != hash {
+                    return false;
+                }
+                entry.charts.sync(&blocks);
+                entry.blocks = Some(blocks);
+                true
+            }
+            LivePanelViewEvent::MarkdownChart { key, id, command } => self
+                .markdown
+                .get_mut(&key)
+                .is_some_and(|entry| entry.charts.apply_command(id, command)),
+            LivePanelViewEvent::MarkdownChartPrepared {
+                key,
+                id,
+                background,
+                result,
+            } => self
+                .markdown
+                .get_mut(&key)
+                .is_some_and(|entry| entry.charts.apply_prepared(id, &background, result)),
+            LivePanelViewEvent::ChartActions { key, actions } => {
+                let Some(entry) = self.charts.get_mut(&key) else {
+                    return false;
+                };
+                let mut changed = false;
+                for action in actions {
+                    changed |= entry.state.apply(action);
+                }
+                changed
+            }
+        }
+    }
+
+    /// md 块的 chart Prepare 命令：返回需要后台构建的 spec 原文。
+    pub(crate) fn begin_markdown_chart_prepare(
+        &mut self,
+        key: &str,
+        id: u64,
+        background: &Arc<str>,
+    ) -> Option<Arc<str>> {
+        self.markdown
+            .get_mut(key)?
+            .charts
+            .begin_prepare(id, background)
+    }
+
+    /// 图表增量追加次数（测试用）。
+    #[cfg(test)]
+    pub(crate) fn chart_pushes(&self, key: &str) -> Option<u64> {
+        self.charts.get(key).map(|chart| chart.pushes)
+    }
+
+    /// 图表是否已构建（测试用）。
+    #[cfg(test)]
+    pub(crate) fn chart_ready(&self, key: &str) -> bool {
+        self.charts
+            .get(key)
+            .is_some_and(|chart| chart.chart.is_some())
+    }
+
+    /// md 块是否已解析（测试用）。
+    #[cfg(test)]
+    pub(crate) fn markdown_ready(&self, key: &str) -> bool {
+        self.markdown
+            .get(key)
+            .is_some_and(|entry| entry.blocks.is_some())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 绘制
+// ---------------------------------------------------------------------------
+
+/// 一次面板绘制收集的输出（调用方在 pass 不会被丢弃时投递）。
+#[derive(Default)]
+pub(crate) struct PanelRenderOutput {
+    pub commands: Vec<PanelUiCommand>,
+    pub events: Vec<LivePanelViewEvent>,
+    /// 最早的动画帧（只用于唤醒）。
+    pub next_frame: Option<Instant>,
+}
+
+impl PanelRenderOutput {
+    fn command(&mut self, command: PanelUiCommand) {
+        if !self.commands.contains(&command) {
+            self.commands.push(command);
+        }
+    }
+
+    fn wake(&mut self, at: Option<Instant>) {
+        self.next_frame = match (self.next_frame, at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
+/// 绘制所需的只读上下文。
+pub(crate) struct PanelRenderCtx<'a> {
+    pub scope: &'a str,
+    pub kind: PlacementKind,
+    pub images: &'a LocalImageStore,
+    pub now: Instant,
+    pub mode: theme::ThemeMode,
+}
+
+/// 面板状态点颜色。
+pub(crate) fn state_color(panel: &Panel) -> Color32 {
+    match (&panel.status, panel.lifecycle) {
+        (_, Lifecycle::Interrupted) | (Some((RunState::Failed, _)), _) => theme::danger(),
+        (Some((RunState::Ok, _)), _) => theme::success(),
+        (_, Lifecycle::Ended) => theme::muted(),
+        _ => theme::primary(),
+    }
+}
+
+/// 面板：标签栏 + 头部 + 内容。`rect` 是面板矩形。
+pub(crate) fn render_panel(
+    ui: &mut Ui,
+    rect: Rect,
+    view: &mut LivePanelView,
+    panels: &WorkspacePanels,
+    panel: &Panel,
+    ctx: &PanelRenderCtx<'_>,
+    out: &mut PanelRenderOutput,
+) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::bg());
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(12.0, 8.0)))
+            .layout(Layout::top_down(Align::Min))
+            .id_salt(("live-panel", panel.id.as_str())),
+    );
+    child.set_clip_rect(rect);
+    let ui = &mut child;
+    render_header(ui, panels, panel, ctx, out);
+    ui.add_space(4.0);
+    let line_y = ui.cursor().top();
+    ui.painter()
+        .hline(rect.x_range(), line_y, Stroke::new(1.0, theme::border()));
+    ui.add_space(8.0);
+    ScrollArea::vertical()
+        .id_salt(("live-panel-body", panel.id.as_str()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_width(width);
+            if panel.blocks.is_empty() {
+                ui.label(
+                    RichText::new("Waiting for content…")
+                        .size(13.0)
+                        .color(theme::muted()),
+                );
+            }
+            for (index, block) in panel.blocks.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(BLOCK_GAP);
+                }
+                render_block(ui, view, panel, block, &index.to_string(), width, ctx, out);
+            }
+            ui.add_space(BLOCK_GAP);
+        });
+}
+
+/// 头部：标签（或标题）+ 布局切换 / 收起 / 关闭；下一行状态文字与无效更新提示。
+fn render_header(
+    ui: &mut Ui,
+    panels: &WorkspacePanels,
+    panel: &Panel,
+    ctx: &PanelRenderCtx<'_>,
+    out: &mut PanelRenderOutput,
+) {
+    let width = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(Vec2::new(width, TAB_ROW_HEIGHT), Sense::hover());
+    let mut tabs = ui.new_child(
+        UiBuilder::new()
+            .max_rect(row)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    // 右侧控件先画（right_to_left），剩余宽度给标签。
+    tabs.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if icon_button(ui, "✕", "Close panel").clicked() {
+            out.command(PanelUiCommand::Close(panel.id.clone()));
+        }
+        if icon_button(ui, "–", "Hide panel (F3)").clicked() {
+            out.command(PanelUiCommand::Hide(panel.id.clone()));
+        }
+        ui.add_space(4.0);
+        for (kind, label) in [
+            (PlacementKind::Modal, "Modal"),
+            (PlacementKind::Bottom, "Bottom"),
+            (PlacementKind::Right, "Right"),
+        ] {
+            let layout = match kind {
+                PlacementKind::Right => PanelLayout::Right,
+                PlacementKind::Bottom => PanelLayout::Bottom,
+                PlacementKind::Modal => PanelLayout::Modal,
+            };
+            if segment(ui, label, ctx.kind == kind)
+                .on_hover_text("Panel layout (F4 cycles)")
+                .clicked()
+                && ctx.kind != kind
+            {
+                out.command(PanelUiCommand::SetLayout {
+                    id: panel.id.clone(),
+                    layout,
+                });
+            }
+        }
+        ui.add_space(8.0);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ScrollArea::horizontal()
+                .id_salt(("live-panel-tabs", panel.id.as_str()))
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let many = panels.panels().len() > 1;
+                        for candidate in panels.panels() {
+                            let selected = candidate.id == panel.id;
+                            if !many && !selected {
+                                continue;
+                            }
+                            if tab(ui, candidate, selected, many).clicked() && !selected {
+                                out.command(PanelUiCommand::Select(candidate.id.clone()));
+                            }
+                        }
+                    });
+                });
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(
+            RichText::new(status_label(panel, ctx.now))
+                .size(12.0)
+                .color(theme::muted()),
+        );
+        if panel.invalid_updates > 0 {
+            let text = format!(
+                "⚠ {} invalid update{}",
+                panel.invalid_updates,
+                if panel.invalid_updates == 1 { "" } else { "s" }
+            );
+            let response = ui.label(RichText::new(text).size(12.0).color(theme::warning()));
+            if let Some(error) = &panel.last_error {
+                response.on_hover_text(error);
+            }
+        } else if let Some(error) = &panel.last_error {
+            ui.label(RichText::new(error).size(12.0).color(theme::warning()));
+        }
+    });
+}
+
+fn icon_button(ui: &mut Ui, icon: &str, hover: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(icon).size(13.0).color(theme::muted()))
+            .frame(false)
+            .min_size(Vec2::splat(22.0)),
+    )
+    .on_hover_text(hover)
+}
+
+/// 布局切换段。
+fn segment(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
+    let text = RichText::new(label).size(12.0).color(if selected {
+        theme::primary()
+    } else {
+        theme::muted()
+    });
+    let button = egui::Button::new(text)
+        .fill(if selected {
+            theme::primary_soft()
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(Stroke::new(
+            1.0,
+            if selected {
+                theme::primary_border()
+            } else {
+                theme::border()
+            },
+        ))
+        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+        .min_size(Vec2::new(0.0, 22.0));
+    ui.add(button)
+}
+
+/// 面板标签：状态点 + 标题。
+fn tab(ui: &mut Ui, panel: &Panel, selected: bool, many: bool) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let color = if selected || !many {
+        theme::text()
+    } else {
+        theme::muted()
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(panel.title.clone(), font, color);
+    let size = Vec2::new(galley.size().x + 30.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    if many && selected {
+        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::surface());
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.0, theme::border()),
+            StrokeKind::Inside,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::hover());
+    }
+    painter.circle_filled(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        4.0,
+        state_color(panel),
+    );
+    let text_pos = Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5);
+    let mut galley = galley;
+    if selected {
+        // 选中标签加粗：重新排一次（标题很短）。
+        galley = ui.painter().layout_no_wrap(
+            panel.title.clone(),
+            FontId::new(13.0, theme::markdown_strong_font_family()),
+            color,
+        );
+    }
+    ui.painter().galley(text_pos, galley, color);
+    if many {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// 绘制一个块。
+#[allow(clippy::too_many_arguments)]
+fn render_block(
+    ui: &mut Ui,
+    view: &mut LivePanelView,
+    panel: &Panel,
+    block: &PanelBlock,
+    path: &str,
+    width: f32,
+    ctx: &PanelRenderCtx<'_>,
+    out: &mut PanelRenderOutput,
+) {
+    let key = block_key(ctx.scope, &panel.id, block, path);
+    ui.push_id(("live-panel-block", key.as_str()), |ui| match &block.kind {
+        BlockKind::Row(container) => {
+            let widths = child_widths(&container.weights, block.children.len(), width);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = BLOCK_GAP;
+                for (index, (child, child_width)) in
+                    block.children.iter().zip(widths.iter()).enumerate()
+                {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(*child_width, ui.available_height().max(1.0)),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(*child_width);
+                            render_block(
+                                ui,
+                                view,
+                                panel,
+                                child,
+                                &format!("{path}.{index}"),
+                                *child_width,
+                                ctx,
+                                out,
+                            );
+                        },
+                    );
+                }
+            });
+        }
+        BlockKind::Col(_) => {
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                for (index, child) in block.children.iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(BLOCK_GAP);
+                    }
+                    render_block(
+                        ui,
+                        view,
+                        panel,
+                        child,
+                        &format!("{path}.{index}"),
+                        width,
+                        ctx,
+                        out,
+                    );
+                }
+            });
+        }
+        BlockKind::Md(_) => render_markdown(ui, view, &key, width, ctx, out),
+        BlockKind::Chart(spec) => render_chart(ui, view, &key, spec, width, out),
+        BlockKind::Progress(progress) => render_progress(
+            ui,
+            progress.fraction(),
+            progress.label.as_deref(),
+            width,
+            ctx,
+        ),
+        BlockKind::Stat(stat) => render_stat(
+            ui,
+            &stat.value,
+            stat.label.as_deref(),
+            stat.delta.as_deref(),
+            stat.tone,
+            width,
+        ),
+        BlockKind::Log(log) => {
+            let lines = match &block.buffer {
+                BlockBuffer::Log(lines) => Some(lines),
+                _ => None,
+            };
+            render_log(ui, view, &key, block.rev, lines, log.lines, width, ctx.mode);
+        }
+        BlockKind::Table(table) => {
+            let rows = match &block.buffer {
+                BlockBuffer::Table(rows) => Some(rows),
+                _ => None,
+            };
+            render_table(ui, &table.columns, rows, width);
+        }
+        BlockKind::Steps(steps) => render_steps(ui, &steps.items, width),
+        BlockKind::Image(image) => render_image(
+            ui,
+            block.image_path.as_deref(),
+            image.height,
+            width,
+            ctx.images,
+        ),
+    });
+}
+
+/// row 子块宽度：按权重分配（缺省权重 1），扣掉间距。
+pub(crate) fn child_widths(weights: &[f32], count: usize, width: f32) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let weights = (0..count)
+        .map(|index| {
+            weights
+                .get(index)
+                .copied()
+                .filter(|weight| weight.is_finite() && *weight > 0.0)
+                .unwrap_or(1.0)
+        })
+        .collect::<Vec<_>>();
+    let total = weights.iter().sum::<f32>();
+    let usable = (width - BLOCK_GAP * (count - 1) as f32).max(count as f32 * 40.0);
+    weights
+        .iter()
+        .map(|weight| (usable * weight / total).floor().max(40.0))
+        .collect()
+}
+
+/// 卡片外框（浅边框 + 8px 内边距）。
+fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
+    Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let inner = (width - 18.0).max(40.0);
+            ui.set_width(inner);
+            add(ui, inner);
+        });
+}
+
+fn render_markdown(
+    ui: &mut Ui,
+    view: &mut LivePanelView,
+    key: &str,
+    width: f32,
+    ctx: &PanelRenderCtx<'_>,
+    out: &mut PanelRenderOutput,
+) {
+    let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
+        return;
+    };
+    let Some(blocks) = blocks.as_ref() else {
+        ui.label(RichText::new("…").color(theme::muted()));
+        return;
+    };
+    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode);
+    markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, Some(&mut chart_ctx));
+    let (commands, next_frame) = chart_ctx.finish();
+    for (id, command) in commands {
+        out.events.push(LivePanelViewEvent::MarkdownChart {
+            key: key.to_string(),
+            id,
+            command,
+        });
+    }
+    out.wake(next_frame);
+}
+
+fn render_chart(
+    ui: &mut Ui,
+    view: &mut LivePanelView,
+    key: &str,
+    spec: &ChartBlock,
+    width: f32,
+    out: &mut PanelRenderOutput,
+) {
+    let height = spec
+        .height
+        .map(|height| height as f32)
+        .unwrap_or(DEFAULT_CHART_HEIGHT)
+        .clamp(markdown_chart::MIN_CHART_HEIGHT * 0.5, 1200.0);
+    let size = Vec2::new(width, height);
+    let Some(entry) = view.charts.get_mut(key) else {
+        placeholder(ui, size, "Preparing chart…", theme::muted());
+        return;
+    };
+    if let Some(chart) = entry.chart.as_mut() {
+        let response = chart.show(ui, size, &entry.state);
+        if !response.actions.is_empty() {
+            out.events.push(LivePanelViewEvent::ChartActions {
+                key: key.to_string(),
+                actions: response.actions,
+            });
+        }
+        out.wake(response.next_frame);
+    } else if let Some(error) = &entry.error {
+        placeholder(ui, size, error, theme::danger());
+    } else {
+        placeholder(ui, size, "Preparing chart…", theme::muted());
+    }
+}
+
+fn placeholder(ui: &mut Ui, size: Vec2, text: &str, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        Stroke::new(1.0, theme::border()),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(12.0),
+        color,
+    );
+}
+
+fn render_progress(
+    ui: &mut Ui,
+    fraction: Option<f64>,
+    label: Option<&str>,
+    width: f32,
+    ctx: &PanelRenderCtx<'_>,
+) {
+    ui.horizontal(|ui| {
+        ui.set_width(width);
+        ui.label(
+            RichText::new(label.unwrap_or(""))
+                .size(12.0)
+                .color(theme::text()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let text = fraction.map_or_else(
+                || "…".to_string(),
+                |fraction| format!("{:.0}%", fraction * 100.0),
+            );
+            ui.label(RichText::new(text).size(12.0).strong().color(theme::text()));
+        });
+    });
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
+    let radius = CornerRadius::same(4);
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, theme::hover());
+    match fraction {
+        Some(fraction) => {
+            let filled = Rect::from_min_size(
+                rect.min,
+                Vec2::new(rect.width() * fraction as f32, rect.height()),
+            );
+            painter.rect_filled(filled, radius, theme::primary());
+        }
+        None => {
+            // 不定进度：按时钟滑动的一段（唤醒每 50ms，只在可见时）。
+            let t = indeterminate_phase(ui.ctx().input(|input| input.time));
+            let segment = rect.width() * 0.3;
+            let left = rect.left() + (rect.width() + segment) * t - segment;
+            let filled = Rect::from_min_max(
+                Pos2::new(left.max(rect.left()), rect.top()),
+                Pos2::new((left + segment).min(rect.right()), rect.bottom()),
+            );
+            painter.rect_filled(filled, radius, theme::primary());
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+    }
+}
+
+/// 不定进度条位置（0..1，周期 1.4s）。
+fn indeterminate_phase(time: f64) -> f32 {
+    ((time % 1.4) / 1.4) as f32
+}
+
+fn tone_color(tone: Tone) -> Color32 {
+    match tone {
+        Tone::Good => theme::success(),
+        Tone::Bad => theme::danger(),
+        Tone::Neutral => theme::muted(),
+    }
+}
+
+fn render_stat(
+    ui: &mut Ui,
+    value: &str,
+    label: Option<&str>,
+    delta: Option<&str>,
+    tone: Tone,
+    width: f32,
+) {
+    card(ui, width, |ui, _| {
+        if let Some(label) = label {
+            ui.label(RichText::new(label).size(12.0).color(theme::muted()));
+        }
+        ui.horizontal(|ui| {
+            let value_color = match tone {
+                Tone::Neutral => theme::text(),
+                tone => tone_color(tone),
+            };
+            ui.label(RichText::new(value).size(22.0).strong().color(value_color));
+            if let Some(delta) = delta {
+                ui.label(RichText::new(delta).size(12.0).color(tone_color(tone)));
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_log(
+    ui: &mut Ui,
+    view: &mut LivePanelView,
+    key: &str,
+    rev: u64,
+    lines: Option<&std::collections::VecDeque<String>>,
+    keep: usize,
+    width: f32,
+    mode: theme::ThemeMode,
+) {
+    let dark = matches!(mode, theme::ThemeMode::Dark);
+    let cached = view
+        .logs
+        .get(key)
+        .is_some_and(|(cached_rev, cached_dark, _)| *cached_rev == rev && *cached_dark == dark);
+    if !cached {
+        let job = ansi_layout_job(
+            lines.into_iter().flatten().map(String::as_str),
+            FontId::monospace(12.0),
+            dark,
+        );
+        view.logs.insert(key.to_string(), (rev, dark, job));
+    }
+    let Some((_, _, job)) = view.logs.get(key) else {
+        return;
+    };
+    let job = job.clone();
+    let visible_rows = keep.clamp(3, 16) as f32;
+    Frame::new()
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width((width - 18.0).max(40.0));
+            ScrollArea::both()
+                .id_salt(("live-panel-log", key))
+                .max_height(visible_rows * 16.0)
+                .stick_to_bottom(true)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if job.text.is_empty() {
+                        ui.label(
+                            RichText::new("(no output)")
+                                .size(12.0)
+                                .color(theme::muted()),
+                        );
+                    } else {
+                        ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                    }
+                });
+        });
+}
+
+/// ANSI SGR 前景色 / 粗体 -> egui LayoutJob（其他转义序列丢弃）。
+pub(crate) fn ansi_layout_job<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    font: FontId,
+    dark: bool,
+) -> LayoutJob {
+    let default = if dark {
+        theme::text_for(theme::ThemeMode::Dark)
+    } else {
+        theme::text_for(theme::ThemeMode::Light)
+    };
+    let mut job = LayoutJob::default();
+    let mut first = true;
+    for line in lines {
+        if !first {
+            job.append("\n", 0.0, TextFormat::simple(font.clone(), default));
+        }
+        first = false;
+        let mut color = default;
+        let mut chars = line.chars().peekable();
+        let mut text = String::new();
+        let flush = |job: &mut LayoutJob, text: &mut String, color: Color32| {
+            if !text.is_empty() {
+                job.append(text, 0.0, TextFormat::simple(font.clone(), color));
+                text.clear();
+            }
+        };
+        while let Some(ch) = chars.next() {
+            if ch != '\u{1b}' {
+                if ch != '\r' {
+                    text.push(ch);
+                }
+                continue;
+            }
+            // ESC [ params final
+            if chars.peek() != Some(&'[') {
+                continue;
+            }
+            chars.next();
+            let mut params = String::new();
+            let mut final_byte = None;
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    final_byte = Some(next);
+                    break;
+                }
+                params.push(next);
+            }
+            if final_byte != Some('m') {
+                continue;
+            }
+            flush(&mut job, &mut text, color);
+            color = apply_sgr(&params, color, default, dark);
+        }
+        flush(&mut job, &mut text, color);
+    }
+    job
+}
+
+fn apply_sgr(params: &str, current: Color32, default: Color32, dark: bool) -> Color32 {
+    let codes = params
+        .split(';')
+        .map(|part| part.parse::<u16>().unwrap_or(0))
+        .collect::<Vec<_>>();
+    let mut color = current;
+    let mut index = 0;
+    while index < codes.len() {
+        match codes[index] {
+            0 | 39 => color = default,
+            code @ 30..=37 => color = ansi_color((code - 30) as u8, dark, default),
+            code @ 90..=97 => color = ansi_color((code - 90 + 8) as u8, dark, default),
+            38 => match codes.get(index + 1) {
+                Some(5) => {
+                    if let Some(n) = codes.get(index + 2) {
+                        color = ansi_256(*n as u8, dark, default);
+                    }
+                    index += 2;
+                }
+                Some(2) => {
+                    if let (Some(r), Some(g), Some(b)) = (
+                        codes.get(index + 2),
+                        codes.get(index + 3),
+                        codes.get(index + 4),
+                    ) {
+                        color = Color32::from_rgb(*r as u8, *g as u8, *b as u8);
+                    }
+                    index += 4;
+                }
+                _ => {}
+            },
+            48 => {
+                // 背景色不画：跳过参数。
+                index += match codes.get(index + 1) {
+                    Some(5) => 2,
+                    Some(2) => 4,
+                    _ => 0,
+                };
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    color
+}
+
+/// 16 色调色板（按明暗主题调整黑 / 白，保证可读）。
+fn ansi_color(index: u8, dark: bool, default: Color32) -> Color32 {
+    let muted = if dark {
+        Color32::from_rgb(0x94, 0xA3, 0xB8)
+    } else {
+        Color32::from_rgb(0x64, 0x74, 0x8B)
+    };
+    match index {
+        0 => {
+            if dark {
+                muted
+            } else {
+                Color32::from_rgb(0x1F, 0x29, 0x37)
+            }
+        }
+        1 => Color32::from_rgb(0xDC, 0x26, 0x26),
+        2 => Color32::from_rgb(0x16, 0xA3, 0x4A),
+        3 => Color32::from_rgb(0xCA, 0x8A, 0x04),
+        4 => Color32::from_rgb(0x25, 0x63, 0xEB),
+        5 => Color32::from_rgb(0xC0, 0x26, 0xD3),
+        6 => Color32::from_rgb(0x08, 0x91, 0xB2),
+        7 => {
+            if dark {
+                default
+            } else {
+                muted
+            }
+        }
+        8 => muted,
+        9 => Color32::from_rgb(0xEF, 0x44, 0x44),
+        10 => Color32::from_rgb(0x22, 0xC5, 0x5E),
+        11 => Color32::from_rgb(0xEA, 0xB3, 0x08),
+        12 => Color32::from_rgb(0x3B, 0x82, 0xF6),
+        13 => Color32::from_rgb(0xD9, 0x46, 0xEF),
+        14 => Color32::from_rgb(0x06, 0xB6, 0xD4),
+        _ => default,
+    }
+}
+
+fn ansi_256(index: u8, dark: bool, default: Color32) -> Color32 {
+    match index {
+        0..=15 => ansi_color(index, dark, default),
+        16..=231 => {
+            let n = index - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            Color32::from_rgb(level(n / 36), level((n / 6) % 6), level(n % 6))
+        }
+        _ => {
+            let gray = 8 + (index - 232) * 10;
+            Color32::from_rgb(gray, gray, gray)
+        }
+    }
+}
+
+fn render_table(
+    ui: &mut Ui,
+    columns: &[String],
+    rows: Option<&std::collections::VecDeque<Vec<String>>>,
+    width: f32,
+) {
+    card(ui, width, |ui, inner| {
+        let count = rows.map_or(0, |rows| rows.len());
+        if columns.is_empty() && count == 0 {
+            ui.label(
+                RichText::new("(empty table)")
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+            return;
+        }
+        ScrollArea::horizontal()
+            .id_salt("live-panel-table")
+            .auto_shrink([false, true])
+            .max_width(inner)
+            .show(ui, |ui| {
+                egui::Grid::new("live-panel-table-grid")
+                    .striped(true)
+                    .spacing(Vec2::new(16.0, 4.0))
+                    .show(ui, |ui| {
+                        if !columns.is_empty() {
+                            for column in columns {
+                                ui.label(
+                                    RichText::new(column)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme::muted()),
+                                );
+                            }
+                            ui.end_row();
+                        }
+                        for row in rows.into_iter().flatten() {
+                            for cell in row {
+                                ui.label(RichText::new(cell).size(12.0).color(theme::text()));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
+}
+
+fn step_icon(state: StepState) -> (&'static str, Color32) {
+    match state {
+        StepState::Done => ("✓", theme::success()),
+        StepState::Doing => ("●", theme::primary()),
+        StepState::Failed => ("✗", theme::danger()),
+        StepState::Skipped => ("–", theme::muted()),
+        StepState::Todo => ("○", theme::muted()),
+    }
+}
+
+fn render_steps(ui: &mut Ui, items: &[crate::gui::panel::protocol::StepItem], width: f32) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for item in items {
+            ui.horizontal_top(|ui| {
+                let (icon, color) = step_icon(item.state);
+                ui.add_sized(
+                    Vec2::new(16.0, 18.0),
+                    egui::Label::new(RichText::new(icon).size(13.0).color(color)),
+                );
+                let mut text = RichText::new(&item.text).size(13.0);
+                text = match item.state {
+                    StepState::Done | StepState::Skipped => text.color(theme::muted()),
+                    StepState::Doing => text.strong().color(theme::text()),
+                    StepState::Failed => text.color(theme::danger()),
+                    StepState::Todo => text.color(theme::text()),
+                };
+                if item.state == StepState::Skipped {
+                    text = text.strikethrough();
+                }
+                ui.add(egui::Label::new(text).wrap());
+            });
+        }
+    });
+}
+
+fn render_image(
+    ui: &mut Ui,
+    path: Option<&std::path::Path>,
+    height: Option<u32>,
+    width: f32,
+    images: &LocalImageStore,
+) {
+    let Some(path) = path else {
+        ui.label(RichText::new("(no image)").size(12.0).color(theme::muted()));
+        return;
+    };
+    if let Some(image) = images.image_ref(path) {
+        let natural = Vec2::new(image.width as f32, image.height as f32);
+        let max_height = height.map_or(360.0, |rows| rows as f32 * 18.0);
+        let scale = (width / natural.x)
+            .min(max_height / natural.y)
+            .clamp(0.01, 1.0);
+        let size = natural * scale;
+        ui.add(egui::Image::from_texture((image.texture_id, size)).corner_radius(4));
+    } else if let Some(error) = images.error(path) {
+        ui.label(
+            RichText::new(format!("{}: {error}", path.display()))
+                .size(12.0)
+                .color(theme::danger()),
+        );
+    } else {
+        placeholder(ui, Vec2::new(width, 64.0), "Loading image…", theme::muted());
+    }
+}
+
+#[cfg(test)]
+#[path = "live_panel_test.rs"]
+mod tests;

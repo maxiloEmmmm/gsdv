@@ -67,6 +67,9 @@ mod app_dialogs;
 #[path = "app_panel.rs"]
 mod app_panel;
 
+#[path = "app_live_panel.rs"]
+mod app_live_panel;
+
 #[path = "app_document.rs"]
 mod app_document;
 
@@ -469,6 +472,8 @@ struct GsdvGuiApp {
     local_images: local_image::LocalImageStore,
     /// Live Panel：每个 workspace 的面板与生产者连接（运行时状态，不持久化）。
     panels: crate::gui::panel::host::PanelHost,
+    /// GUI 面板派生状态（图表、md 解析、log 排版缓存）。
+    live_panel_view: crate::gui::live_panel::LivePanelView,
     /// md 文件监听任务的停止标记：(workspace, panel, file) -> stop。
     panel_file_watches: BTreeMap<(PathBuf, String, PathBuf), Arc<AtomicBool>>,
     /// socket 图片展示请求形成的顶层内存画廊。
@@ -1016,6 +1021,7 @@ impl GsdvGuiApp {
             documents,
             local_images: local_image::LocalImageStore::default(),
             panels: crate::gui::panel::host::PanelHost::default(),
+            live_panel_view: crate::gui::live_panel::LivePanelView::default(),
             panel_file_watches: BTreeMap::new(),
             image_gallery: local_image::ImageGalleryState::default(),
             app_dialogs,
@@ -2087,6 +2093,8 @@ enum AppEvent {
     ExternalHook(hook::ExternalHookEvent),
     /// Live Panel：连接、事件批、断开、后台结果与用户操作。
     Panel(crate::gui::panel::host::PanelAppEvent),
+    /// GUI Live Panel 派生状态：后台结果与绘制收集的交互。
+    LivePanelView(crate::gui::live_panel::LivePanelViewEvent),
 }
 
 /// input runtime 消费的 egui 原生输入快照。
@@ -2137,6 +2145,8 @@ struct InputRuntimeRequest {
     helix_shortcut_allowed: bool,
     /// reviewer diff 当前键盘选中行。
     selected_reviewer_diff_row: Option<usize>,
+    /// active workspace 的前台 Live Panel（workspace route 才有）。
+    live_panel: Option<crate::gui::live_panel::LivePanelKeyContext>,
     /// 默认 terminal 输入目标。
     terminal_input_target: Option<TerminalSurfaceKind>,
     /// 可见 terminal surface 是否已经接管本帧键盘输入。
@@ -2909,6 +2919,7 @@ impl eframe::App for GsdvGuiApp {
         self.enqueue_consumed_frame_shortcuts(&ctx);
         self.process_update_events(&ctx);
         self.process_workspace_store_writer(&ctx);
+        self.sync_live_panel_view();
         self.paint_update_frame(ui);
         self.process_agent_input_translation_auto_trigger(&ctx);
         self.finish_update_frame(&ctx);
@@ -3122,6 +3133,9 @@ impl GsdvGuiApp {
         let translation = self.next_agent_input_translation_delay();
         count_next_update_candidate("app.next_update.translation", translation);
         next = min_optional_duration(next, translation);
+        let live_panel = self.next_live_panel_tick_delay();
+        count_next_update_candidate("app.next_update.live_panel", live_panel);
+        next = min_optional_duration(next, live_panel);
         let toast = self.next_toast_expiration_delay();
         count_next_update_candidate("app.next_update.toast", toast);
         next = min_optional_duration(next, toast);

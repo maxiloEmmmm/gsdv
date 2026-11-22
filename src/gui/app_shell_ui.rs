@@ -1148,7 +1148,7 @@ impl GsdvGuiApp {
         if route == Route::Workspace {
             let mut agent_tab_action = None;
             if self.app_fullscreen {
-                self.workspace_center_surface(ui, current_mode);
+                self.workspace_center_with_live_panel(ui, current_mode);
                 // 触发条件：F11 全屏下用户按住 Alt。
                 // 不能复用普通 header：它会挤压全屏内容布局。
                 // 防止回归：全屏需要临时访问 Rest/Reset/Help。
@@ -1187,7 +1187,7 @@ impl GsdvGuiApp {
                                     });
                                 });
                         });
-                        strip.cell(|ui| self.workspace_center_surface(ui, current_mode));
+                        strip.cell(|ui| self.workspace_center_with_live_panel(ui, current_mode));
                     });
             }
             if let Some(action) = agent_tab_action {
@@ -1266,7 +1266,7 @@ impl GsdvGuiApp {
     }
 
     /// Renders the route content that remains visible in F11 app fullscreen.
-    fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
+    pub(super) fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
         let workflow_context = (self.outline_panel_tabs.get(self.active_workspace)
             == Some(&OutlinePanelTab::Workflow))
         .then(|| {

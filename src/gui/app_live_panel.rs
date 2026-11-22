@@ -1,0 +1,419 @@
+//! egui Live Panel 宿主：工作区中心视图的分屏 / modal 摆放、派生状态同步与后台派发。
+//!
+//! 绘制与缓存在 `live_panel`；这里把它接到 app：
+//! - `sync_live_panel_view` 在 `ui` 的事件阶段（绘制前）运行；
+//! - `apply_live_panel_view_event` 是 `AppEvent::LivePanelView` 的处理函数（只合并 / 派发）；
+//! - `workspace_center_with_live_panel` 取代中心视图绘制入口，按摆放切出面板区域。
+
+use super::*;
+use crate::gui::live_panel::{
+    self, LivePanelKeyContext, LivePanelRequest, LivePanelViewEvent, PanelRenderCtx,
+    PanelRenderOutput, PlacementKind,
+};
+use crate::gui::panel::host::{PanelAppEvent, PanelUiCommand};
+use std::sync::Arc;
+
+/// 运行中面板的时长刷新间隔。
+const LIVE_PANEL_TICK: Duration = Duration::from_secs(1);
+
+impl GsdvGuiApp {
+    /// 当前 workspace 的视图作用域（派生状态 key 前缀）。
+    fn live_panel_scope(&self) -> Option<String> {
+        self.current_workspace()
+            .map(|workspace| workspace.path.display().to_string())
+    }
+
+    /// 绘制前同步派生状态：面板版本不变时立即返回；慢工作派发到后台。
+    pub(super) fn sync_live_panel_view(&mut self) {
+        let Some(scope) = self.live_panel_scope() else {
+            return;
+        };
+        let rev = self.panels.rev();
+        let mut requests = Vec::new();
+        let panel = self
+            .workspaces
+            .get(self.active_workspace)
+            .and_then(|workspace| self.panels.workspace(&workspace.path))
+            .and_then(|panels| panels.visible());
+        let changed = self.live_panel_view.sync(rev, &scope, panel, &mut requests);
+        if changed {
+            self.render_dirty = true;
+        }
+        for request in requests {
+            self.spawn_live_panel_request(request);
+        }
+    }
+
+    fn spawn_live_panel_request(&self, request: LivePanelRequest) {
+        let tx = self.app_event_tx.clone();
+        let repaint_ctx = self.app_repaint_ctx.clone();
+        let repaint_controller = self.repaint_controller.clone();
+        let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
+        self.background_runtime.spawn(async move {
+            let event = tokio::task::spawn_blocking(move || match request {
+                LivePanelRequest::BuildChart {
+                    key,
+                    generation,
+                    total,
+                    source,
+                } => LivePanelViewEvent::ChartBuilt {
+                    key,
+                    generation,
+                    total,
+                    result: crate::gui::chart_block::build_chart(&source, Some(&background)),
+                },
+                LivePanelRequest::ParseMarkdown { key, hash, text } => {
+                    LivePanelViewEvent::MarkdownParsed {
+                        key,
+                        hash,
+                        blocks: markdown_preview::parse(&text),
+                    }
+                }
+            })
+            .await;
+            if let Ok(event) = event {
+                let _ = tx.send(AppEvent::LivePanelView(event));
+                if let Some(ctx) = repaint_ctx {
+                    repaint_controller.request_repaint(&ctx);
+                }
+            }
+        });
+    }
+
+    /// `AppEvent::LivePanelView` 处理：md 图表 Prepare 派发后台，其余只合并状态。
+    pub(super) fn apply_live_panel_view_event(&mut self, event: LivePanelViewEvent) {
+        if let LivePanelViewEvent::MarkdownChart {
+            key,
+            id,
+            command: markdown_chart::MarkdownChartCommand::Prepare { background },
+        } = &event
+        {
+            if let Some(source) = self
+                .live_panel_view
+                .begin_markdown_chart_prepare(key, *id, background)
+            {
+                let tx = self.app_event_tx.clone();
+                let (key, id, background) = (key.clone(), *id, background.clone());
+                self.background_runtime.spawn(async move {
+                    let build_background = background.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        markdown_chart::PreparedChart::build(&source, &build_background).map(
+                            |mut chart| {
+                                chart.set_animate_enter(true);
+                                chart
+                            },
+                        )
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                    let _ = tx.send(AppEvent::LivePanelView(
+                        LivePanelViewEvent::MarkdownChartPrepared {
+                            key,
+                            id,
+                            background,
+                            result,
+                        },
+                    ));
+                });
+            }
+            return;
+        }
+        if self.live_panel_view.apply(event) {
+            self.render_dirty = true;
+        }
+    }
+
+    /// 键盘路由用的面板快照（没有面板时为 `None`）。
+    pub(super) fn live_panel_key_context(&self) -> Option<LivePanelKeyContext> {
+        let panel = self.active_workspace_panels()?.active()?;
+        let kind = self
+            .live_panel_view
+            .drawn
+            .as_ref()
+            .filter(|(id, _)| *id == panel.id)
+            .map(|(_, kind)| *kind)
+            .unwrap_or_else(|| match panel.layout() {
+                crate::gui::panel::protocol::PanelLayout::Modal => PlacementKind::Modal,
+                crate::gui::panel::protocol::PanelLayout::Bottom => PlacementKind::Bottom,
+                _ => PlacementKind::Right,
+            });
+        Some(LivePanelKeyContext {
+            id: panel.id.clone(),
+            hidden: panel.hidden,
+            kind,
+        })
+    }
+
+    /// modal 面板正在显示（终端不接收键盘）。
+    pub(super) fn live_panel_modal_visible(&self) -> bool {
+        self.current_workspace()
+            .is_some_and(|workspace| workspace.route == Route::Workspace)
+            && self
+                .live_panel_key_context()
+                .is_some_and(|context| context.modal_visible())
+    }
+
+    /// 当前 workspace 有面板（Agent 终端让出 F3 / F4 / F6）。
+    pub(super) fn active_workspace_has_live_panels(&self) -> bool {
+        self.active_workspace_panels().is_some()
+    }
+
+    /// Agent 终端的快捷键范围：有面板时让出 F3 / F4 / F6。
+    pub(super) fn agent_terminal_shortcut_scope(&self) -> TerminalInputShortcutScope {
+        if self.active_workspace_has_live_panels() {
+            TerminalInputShortcutScope::AgentSurfaceWithPanel
+        } else {
+            TerminalInputShortcutScope::AgentSurface
+        }
+    }
+
+    /// 运行中且可见的面板每秒刷新一次时长。
+    pub(super) fn next_live_panel_tick_delay(&self) -> Option<Duration> {
+        let workspace = self.current_workspace()?;
+        self.panels
+            .has_running_visible(&workspace.path)
+            .then_some(LIVE_PANEL_TICK)
+    }
+
+    /// 中心视图 + 面板：分屏时切出面板区域，modal 时叠加在上层。
+    pub(super) fn workspace_center_with_live_panel(&mut self, ui: &mut Ui, mode: CenterMode) {
+        let Some(scope) = self.live_panel_scope() else {
+            self.workspace_center_surface(ui, mode);
+            return;
+        };
+        let area = ui.available_rect_before_wrap();
+        let screen = ui.ctx().content_rect();
+        let visible = self
+            .active_workspace_panels()
+            .and_then(|panels| panels.visible())
+            .map(|panel| {
+                (
+                    panel.id.clone(),
+                    live_panel::placement(panel.layout(), panel.user_split, area, screen),
+                )
+            });
+        let Some((panel_id, placement)) = visible else {
+            self.live_panel_view.drawn = None;
+            self.workspace_center_surface(ui, mode);
+            self.live_panel_hidden_chip(ui, area);
+            return;
+        };
+        self.live_panel_view.drawn = Some((panel_id.clone(), placement.kind));
+
+        let mut rest_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(placement.rest)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        rest_ui.set_clip_rect(placement.rest.intersect(ui.clip_rect()));
+        self.workspace_center_surface(&mut rest_ui, mode);
+        ui.allocate_rect(area, Sense::hover());
+
+        let mut out = PanelRenderOutput::default();
+        if let Some(splitter) = placement.splitter {
+            self.live_panel_splitter(ui, &panel_id, &placement, splitter, &mut out);
+        }
+        let ctx = ui.ctx().clone();
+        let render_ctx = PanelRenderCtx {
+            scope: &scope,
+            kind: placement.kind,
+            images: &self.local_images,
+            now: Instant::now(),
+            mode: theme::current_mode(),
+        };
+        let Some(panels) = self
+            .workspaces
+            .get(self.active_workspace)
+            .and_then(|workspace| self.panels.workspace(&workspace.path))
+        else {
+            return;
+        };
+        let Some(panel) = panels.visible() else {
+            return;
+        };
+        let view = &mut self.live_panel_view;
+        match placement.kind {
+            PlacementKind::Right | PlacementKind::Bottom => {
+                live_panel::render_panel(
+                    ui,
+                    placement.rect,
+                    view,
+                    panels,
+                    panel,
+                    &render_ctx,
+                    &mut out,
+                );
+            }
+            PlacementKind::Modal => {
+                // 背板：点击收起（不关闭）。
+                egui::Area::new(egui::Id::unique("live-panel-backdrop"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(screen.min)
+                    .show(&ctx, |ui| {
+                        let response = ui.allocate_rect(screen, Sense::click());
+                        ui.painter().rect_filled(
+                            screen,
+                            CornerRadius::ZERO,
+                            Color32::from_black_alpha(48),
+                        );
+                        if response.clicked() {
+                            out.commands.push(PanelUiCommand::Hide(panel.id.clone()));
+                        }
+                    });
+                egui::Area::new(egui::Id::unique("live-panel-modal"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(placement.rect.min)
+                    .show(&ctx, |ui| {
+                        let rect = placement.rect;
+                        ui.painter().rect(
+                            rect.expand(1.0),
+                            CornerRadius::same(theme::RADIUS_LG),
+                            theme::bg(),
+                            Stroke::new(1.0, theme::border()),
+                            egui::StrokeKind::Outside,
+                        );
+                        let inner = rect.shrink(4.0);
+                        ui.allocate_rect(rect, Sense::hover());
+                        live_panel::render_panel(
+                            ui,
+                            inner,
+                            view,
+                            panels,
+                            panel,
+                            &render_ctx,
+                            &mut out,
+                        );
+                    });
+            }
+        }
+        self.queue_live_panel_output(&ctx, out);
+    }
+
+    /// 分隔条：拖动产生 `SetSplit`。
+    fn live_panel_splitter(
+        &self,
+        ui: &mut Ui,
+        panel_id: &str,
+        placement: &live_panel::PanelPlacement,
+        splitter: Rect,
+        out: &mut PanelRenderOutput,
+    ) {
+        let response = ui.interact(
+            splitter,
+            egui::Id::unique(("live-panel-splitter", panel_id)),
+            Sense::drag(),
+        );
+        let vertical = placement.kind == PlacementKind::Right;
+        let active = response.hovered() || response.dragged();
+        if active {
+            ui.ctx().set_cursor_icon(if vertical {
+                egui::CursorIcon::ResizeHorizontal
+            } else {
+                egui::CursorIcon::ResizeVertical
+            });
+        }
+        let color = if active {
+            theme::primary()
+        } else {
+            theme::border()
+        };
+        let painter = ui.painter();
+        if vertical {
+            painter.vline(
+                splitter.center().x,
+                splitter.y_range(),
+                Stroke::new(1.0, color),
+            );
+        } else {
+            painter.hline(
+                splitter.x_range(),
+                splitter.center().y,
+                Stroke::new(1.0, color),
+            );
+        }
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+            && let Some(fraction) =
+                live_panel::split_fraction(placement.kind, placement.area, pointer)
+        {
+            out.commands.push(PanelUiCommand::SetSplit {
+                id: panel_id.to_string(),
+                fraction,
+            });
+        }
+    }
+
+    /// 面板被收起时右下角的小标签：点击重新显示。
+    fn live_panel_hidden_chip(&self, ui: &mut Ui, area: Rect) {
+        let Some(panels) = self.active_workspace_panels() else {
+            return;
+        };
+        let Some(panel) = panels.active() else {
+            return;
+        };
+        let text = if panels.panels().len() > 1 {
+            format!("{}  +{}  ·  F3", panel.title, panels.panels().len() - 1)
+        } else {
+            format!("{}  ·  F3", panel.title)
+        };
+        let font = egui::FontId::proportional(12.0);
+        let galley = ui.painter().layout_no_wrap(text, font, theme::text());
+        let size = Vec2::new(galley.size().x + 32.0, 26.0);
+        let pos = egui::pos2(area.right() - size.x - 12.0, area.bottom() - size.y - 12.0);
+        let color = live_panel::state_color(panel);
+        let mut clicked = false;
+        egui::Area::new(egui::Id::unique("live-panel-hidden-chip"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let painter = ui.painter();
+                let fill = if response.hovered() {
+                    theme::hover()
+                } else {
+                    theme::surface_elevated()
+                };
+                painter.rect(
+                    rect,
+                    CornerRadius::same(13),
+                    fill,
+                    Stroke::new(1.0, theme::border()),
+                    egui::StrokeKind::Inside,
+                );
+                painter.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, color);
+                painter.galley(
+                    egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    theme::text(),
+                );
+                clicked = response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Show live panel (F3)")
+                    .clicked();
+            });
+        if clicked && !ui.ctx().will_discard() {
+            self.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(PanelUiCommand::Show)));
+        }
+    }
+
+    /// 投递一次面板绘制收集的命令 / 交互（egui 会丢弃的 pass 不投递）。
+    fn queue_live_panel_output(&self, ctx: &egui::Context, out: PanelRenderOutput) {
+        if let Some(at) = out.next_frame {
+            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
+        if ctx.will_discard() {
+            return;
+        }
+        for command in out.commands {
+            self.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(command)));
+        }
+        for event in out.events {
+            self.queue_app_event(AppEvent::LivePanelView(event));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "app_live_panel_test.rs"]
+mod tests;

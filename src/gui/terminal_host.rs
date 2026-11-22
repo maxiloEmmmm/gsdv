@@ -270,6 +270,8 @@ pub struct TerminalHostUiOutput {
 pub enum TerminalInputShortcutScope {
     /// Agent 主 surface，需要保留全局 app 快捷键。
     AgentSurface,
+    /// Agent 主 surface，且当前 workspace 有 Live Panel：额外让出 F3 / F4 / F6。
+    AgentSurfaceWithPanel,
     /// Workspace terminal 抽屉，只保留 terminal 自己拥有的快捷键。
     WorkspaceDrawerSurface,
     /// Helix 抽屉，需要额外保留 Helix 抽屉开关。
@@ -2801,6 +2803,15 @@ fn app_reserved_terminal_key_event(
         TerminalInputShortcutScope::HelixDrawerSurface => {
             reviewer_helix_drawer_reserved_key(key, physical_key, modifiers)
         }
+        TerminalInputShortcutScope::AgentSurfaceWithPanel => {
+            live_panel_reserved_key(key, modifiers)
+                || app_reserved_terminal_key_event(
+                    key,
+                    physical_key,
+                    modifiers,
+                    TerminalInputShortcutScope::AgentSurface,
+                )
+        }
         TerminalInputShortcutScope::AgentSurface => {
             workspace_terminal_drawer_reserved_key(key, physical_key, modifiers)
                 || (command_or_alt && matches_physical_or_logical_key(key, physical_key, Key::K))
@@ -2813,6 +2824,14 @@ fn app_reserved_terminal_key_event(
                 || workspace_cycle_reserved_key(key, physical_key, modifiers)
         }
     }
+}
+
+/// Live Panel 快捷键：无 Cmd / Ctrl / Alt 的 F3、F4、F6（Shift+F6 反向切换）。
+fn live_panel_reserved_key(key: Key, modifiers: Modifiers) -> bool {
+    !modifiers.command
+        && !modifiers.ctrl
+        && !modifiers.alt
+        && matches!(key, Key::F3 | Key::F4 | Key::F6)
 }
 
 /// 检测 workspace terminal 抽屉归 app 处理的快捷键。

@@ -146,6 +146,11 @@ impl PreparedChart {
         self.chart.core_mut()
     }
 
+    /// 首次显示时播放 enter 动画（Live Panel 的 md 图表开启）。
+    pub(crate) fn set_animate_enter(&mut self, on: bool) {
+        self.chart.set_animate_enter(on);
+    }
+
     /// spec 顶层 `type`（复合图表为 `view` 等）。
     pub(crate) fn mark_type(&self) -> Option<&str> {
         self.chart.core().spec().get("type").str()

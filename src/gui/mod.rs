@@ -8,6 +8,7 @@ mod diff_viewer;
 mod glow_gravity_lens;
 pub(crate) mod hook;
 mod i18n;
+mod live_panel;
 mod local_image;
 mod markdown_chart;
 mod markdown_preview;

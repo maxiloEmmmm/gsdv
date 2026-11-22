@@ -3177,3 +3177,8 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
             .is_ready()
     );
 }
+
+/// Live Panel 测试复用的 workspace。
+pub(super) fn test_workspace_for_live_panel() -> WorkspaceViewData {
+    test_workspace()
+}

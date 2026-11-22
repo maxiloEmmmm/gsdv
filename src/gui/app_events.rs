@@ -281,6 +281,9 @@ impl GsdvGuiApp {
                 .flatten(),
             helix_shortcut_allowed,
             selected_reviewer_diff_row: self.selected_reviewer_diff_row_for_keyboard(),
+            live_panel: (route == Route::Workspace)
+                .then(|| self.live_panel_key_context())
+                .flatten(),
             terminal_input_target,
             terminal_surface_owns_input,
             terminal_kitty_keyboard_protocol,
@@ -1329,6 +1332,7 @@ impl GsdvGuiApp {
                 self.handle_external_hook(ctx, event);
             }
             AppEvent::Panel(event) => self.handle_panel_event(event),
+            AppEvent::LivePanelView(event) => self.apply_live_panel_view_event(event),
         }
     }
 

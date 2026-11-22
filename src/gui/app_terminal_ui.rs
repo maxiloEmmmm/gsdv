@@ -112,7 +112,9 @@ impl GsdvGuiApp {
             && self.active_reviewer_dialog().is_none()
             && !self.extra_tools.open
             && !self.notifications.open
-            && !self.suppress_default_agent_input;
+            && !self.suppress_default_agent_input
+            && !(kind == TerminalSurfaceKind::Agent && self.live_panel_modal_visible());
+        let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
         let request_focus = accept_input;
         self.respawn_exited_terminal_host(ui.ctx(), kind);
         let agent_slot = self
@@ -182,7 +184,7 @@ impl GsdvGuiApp {
         let custom_quick_replies = self.runtime_settings.agent_custom_quick_replies.clone();
         let terminal_output = ui.allocate_ui(terminal_size, |ui| {
             let shortcut_scope = match kind {
-                TerminalSurfaceKind::Agent => TerminalInputShortcutScope::AgentSurface,
+                TerminalSurfaceKind::Agent => agent_shortcut_scope,
                 TerminalSurfaceKind::Workspace => {
                     TerminalInputShortcutScope::WorkspaceDrawerSurface
                 }
@@ -294,7 +296,9 @@ impl GsdvGuiApp {
             && self.active_reviewer_dialog().is_none()
             && !self.extra_tools.open
             && !self.notifications.open
-            && !self.suppress_default_agent_input;
+            && !self.suppress_default_agent_input
+            && !self.live_panel_modal_visible();
+        let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
         let request_focus = accept_input;
         self.respawn_exited_agent_terminal_host(ui.ctx(), &agent_slot);
         let spawn_key = TerminalSpawnKey {
@@ -364,7 +368,7 @@ impl GsdvGuiApp {
                 include_agent_input_rect,
                 request_focus,
                 accept_input,
-                TerminalInputShortcutScope::AgentSurface,
+                agent_shortcut_scope,
             );
             let agent_exit = if host.launched_with_resume() {
                 host.take_abnormal_agent_exit()
