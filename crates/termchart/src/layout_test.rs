@@ -1283,3 +1283,19 @@ fn explicit_grid_on_a_discrete_y_axis_is_drawn() {
     let view = &c.plan().unwrap().views[0];
     assert!(!view.axes.iter().any(|a| a.position == "left" && a.grid));
 }
+
+#[test]
+fn view_stroke_frame_is_not_cut_by_tick_labels() {
+    // rect-frame：`plotStroke` 的框占视图最外圈；内容往里收一格，y 轴标签不压在框线上。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 100}, {"x": 9, "y": 1300}],
+        "encode": {"x": "x", "y": "y"}, "viewStyle": {"plotStroke": "red"}}"#;
+    let (_, text) = render(spec, 40, 14);
+    let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+    for (y, line) in lines.iter().enumerate().take(13).skip(1) {
+        assert_eq!(line.first(), Some(&'│'), "row {y}\n{text}");
+    }
+    assert!(
+        lines[0].iter().skip(1).take(30).all(|&c| c == '─'),
+        "{text}"
+    );
+}

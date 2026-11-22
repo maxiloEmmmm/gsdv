@@ -646,7 +646,26 @@ fn layout_view(
     let view = indexed.as_ref().unwrap_or(view);
     let theme = &view.theme;
     let rect = slot.rect.unwrap_or_else(|| view_rect(view.area, w, h));
-    let (vx, vy, vw, vh) = rect;
+    // 视图有描边（`viewStroke` / `plotStroke`）时框线占最外圈的格子：内容往里收一格，
+    // 坐标轴标签、标题不压在框线上（G2 的框在组件下层，像素宽的线不占地方）。
+    let framed = {
+        let st = view_style(view);
+        ["viewStroke", "plotStroke"].iter().any(|k| {
+            st.get(k)
+                .str()
+                .is_some_and(|s| !matches!(s, "transparent" | "none"))
+                && st
+                    .get(&k.replace("Stroke", "LineWidth"))
+                    .num()
+                    .unwrap_or(1.0)
+                    > 0.0
+        })
+    };
+    let (vx, vy, vw, vh) = if framed && rect.2 >= 8 && rect.3 >= 6 {
+        (rect.0 + 1, rect.1 + 1, rect.2 - 2, rect.3 - 2)
+    } else {
+        rect
+    };
     // fisheye 交互：在坐标系上追加焦点跟随指针的 fisheye 变换。
     let fisheye = crate::pointer::fisheye_coordinate(view, vi, state);
     let coord_opts = fisheye.as_ref().unwrap_or(view.opts.get("coordinate"));
