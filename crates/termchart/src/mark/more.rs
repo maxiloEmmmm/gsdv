@@ -111,11 +111,24 @@ impl Mark for Link {
         ctx.paint(el);
         let mut path = Vec::new();
         ctx.coord.map_segment(el.norm[0], el.norm[1], &mut path);
-        if &*el.shape == "smooth" && path.len() >= 2 {
-            path = super::relation::smooth_path(path[0], path[path.len() - 1]);
+        if path.len() < 2 {
+            return;
+        }
+        let (from, to) = (path[0], path[path.len() - 1]);
+        match &*el.shape {
+            "smooth" => path = super::relation::smooth_path(from, to),
+            "vhv" => path = vhv_path(from, to, ctx.kind.transposed, 1.0 / 3.0),
+            "arc" if ctx.kind.polar => {
+                path = quadratic_path(from, ctx.coord.center().0, to);
+            }
+            "arc" => path = half_circle_path(from, to, ctx.coord.aspect),
+            _ => {}
         }
         ctx.canvas.polyline(&path);
-        if &*el.shape == "arrow" {
+        // G2 link 形状的 style.arrow：终点画箭头（smooth / vhv / arc 形状没有箭头）。
+        let arrow =
+            matches!(&*el.shape, "link" | "line") && ctx.style("arrow").bool() == Some(true);
+        if &*el.shape == "arrow" || arrow {
             arrow_head(
                 el,
                 ctx,
@@ -124,6 +137,52 @@ impl Mark for Link {
             );
         }
     }
+}
+
+/// G2 link `vhv`：先沿纵向走 `ratio`，横向到终点所在列，再纵向到终点（转置时横纵互换）。
+fn vhv_path(from: (f64, f64), to: (f64, f64), transposed: bool, ratio: f64) -> Vec<(f64, f64)> {
+    if transposed {
+        let mx = from.0 + (to.0 - from.0) * ratio;
+        vec![from, (mx, from.1), (mx, to.1), to]
+    } else {
+        let my = from.1 + (to.1 - from.1) * ratio;
+        vec![from, (from.0, my), (to.0, my), to]
+    }
+}
+
+/// G2 link `arc`（直角坐标）：以两点为直径的半圆，按屏幕方向顺时针从起点画到终点。
+/// 格子不是正方形：先把纵向换算成与横向同一尺度（除以宽高比），算完再换回来。
+fn half_circle_path(from: (f64, f64), to: (f64, f64), aspect: f64) -> Vec<(f64, f64)> {
+    let aspect = if aspect > 0.0 { aspect } else { 0.5 };
+    let (fx, fy) = (from.0, from.1 / aspect);
+    let (tx, ty) = (to.0, to.1 / aspect);
+    let (cx, cy) = ((fx + tx) / 2.0, (fy + ty) / 2.0);
+    let r = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt() / 2.0;
+    if r < 1e-9 {
+        return vec![from, to];
+    }
+    let a0 = (fy - cy).atan2(fx - cx);
+    let steps = ((r * 2.0) as usize).clamp(12, 96);
+    (0..=steps)
+        .map(|k| {
+            let a = a0 + std::f64::consts::PI * k as f64 / steps as f64;
+            (cx + r * a.cos(), (cy + r * a.sin()) * aspect)
+        })
+        .collect()
+}
+
+/// 二次贝塞尔曲线（G2 link `arc` 在极坐标下以圆心为控制点）。
+fn quadratic_path(a: (f64, f64), c: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+    (0..=32)
+        .map(|k| {
+            let t = f64::from(k) / 32.0;
+            let u = 1.0 - t;
+            (
+                u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0,
+                u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1,
+            )
+        })
+        .collect()
 }
 
 fn arrow_head(el: &Element, ctx: &mut DrawCtx<'_>, from: (f64, f64), to: (f64, f64)) {
