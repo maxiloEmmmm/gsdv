@@ -333,24 +333,66 @@ fn paint_gauge_pointer(
     args.center = (cx, cy);
     (args.x, args.y) = (cx, cy);
     args.points = vec![(cx, cy), tip];
-    let Some((tree, from_fn)) = resolve(style.get("pointerShape"), "", &args) else {
-        return false;
-    };
-    let local = Affine::translate(cx, cy).then(&Affine::rotate(args.angle.to_degrees()));
-    paint_tree(
-        canvas,
-        &tree,
-        if from_fn { Affine::default() } else { local },
-        color,
-    );
+    // G2 `isUnset`：null / false 不画；没给时用默认的线和圆。
+    let unset = |v: &Opt| matches!(v, Opt::Bool(false));
+    let line_width = style.get("lineWidth").num().unwrap_or(4.0) as f32;
+    let pointer = style.get("pointerShape");
+    if let Some((tree, from_fn)) = resolve(pointer, "", &args) {
+        let local = Affine::translate(cx, cy).then(&Affine::rotate(args.angle.to_degrees()));
+        paint_tree(
+            canvas,
+            &tree,
+            if from_fn { Affine::default() } else { local },
+            color,
+        );
+    } else if !unset(pointer) {
+        // 默认指针：圆心到 0.75 半径处的线（G2 indicator 的 radial outerRadius 0.6、innerRadius 0.9，
+        // 点在带宽中间），线宽 4、圆头。
+        let len = 0.75 * r;
+        let end = (cx + len * args.angle.cos(), cy + len * args.angle.sin());
+        let stroke = style
+            .get("pointerStroke")
+            .str()
+            .and_then(|c| parse_paint(c, 1.0))
+            .map_or(color, |p| p.color());
+        let width = style.get("pointerLineWidth").num().map_or(line_width, |w| w as f32);
+        let cap = match style.get("pointerLineCap").str() {
+            Some("butt") => crate::canvas::Cap::Butt,
+            Some("square") => crate::canvas::Cap::Square,
+            _ => crate::canvas::Cap::Round,
+        };
+        let ls = LineStyle {
+            width,
+            color: stroke,
+            dash: Vec::new(),
+            cap,
+        };
+        canvas.line(pos2(cx as f32, cy as f32), pos2(end.0 as f32, end.1 as f32), &ls);
+    }
     args.part = "pin";
-    if let Some((tree, from_fn)) = resolve(style.get("pinShape"), "", &args) {
+    let pin = style.get("pinShape");
+    if let Some((tree, from_fn)) = resolve(pin, "", &args) {
         let m = if from_fn {
             Affine::default()
         } else {
             Affine::translate(cx, cy)
         };
         paint_tree(canvas, &tree, m, color);
+    } else if !unset(pin) {
+        // 默认轴心：r 10、白色填充、指针颜色描边。
+        let pr = style.get("pinR").num().unwrap_or(10.0) as f32;
+        let fill = style
+            .get("pinFill")
+            .str()
+            .and_then(|c| parse_paint(c, 1.0))
+            .map_or(Color32::WHITE, |p| p.color());
+        let stroke = style
+            .get("pinStroke")
+            .str()
+            .and_then(|c| parse_paint(c, 1.0))
+            .map_or(color, |p| p.color());
+        let width = style.get("pinLineWidth").num().map_or(line_width, |w| w as f32);
+        canvas.circle(pos2(cx as f32, cy as f32), pr, Some(fill), Some((width, stroke)));
     }
     true
 }

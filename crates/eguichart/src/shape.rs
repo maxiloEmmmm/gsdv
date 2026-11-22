@@ -50,6 +50,65 @@ pub fn paint(
     canvas: &mut Canvas<'_>,
     neighbors: (Option<&Element>, Option<&Element>),
 ) {
+    paint_element(el, st, kind, opts, view, canvas, neighbors);
+    if kind == "gauge" && opts.get("_part").str() == Some("indicator") {
+        paint_gauge_text(opts, view, canvas);
+    }
+}
+
+/// 仪表盘中心文字（G2 gauge 的 text mark：绘图区 (50%, 60%)，20px、粗 800、#888，`text*` 样式覆盖）。
+fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let text = opts.get("_text").str().unwrap_or("");
+    if text.is_empty() {
+        return;
+    }
+    let ts = opts.get("_textStyle");
+    let plot = view.plot;
+    let x = length(ts.get("x"), plot.width()).unwrap_or(plot.width() * 0.5);
+    let y = length(ts.get("y"), plot.height()).unwrap_or(plot.height() * 0.6);
+    let size = ts.get("fontSize").num().unwrap_or(20.0) as f32;
+    let color = ts
+        .get("fill")
+        .str()
+        .and_then(|c| crate::style::parse_paint(c, 1.0))
+        .map_or(Color32::from_gray(0x88), |p| p.color())
+        .gamma_multiply(
+            (ts.get("fillOpacity").num().unwrap_or(1.0) * ts.get("opacity").num().unwrap_or(1.0))
+                as f32,
+        );
+    let weight = ts.get("fontWeight");
+    let bold = weight.num().is_none_or(|w| w >= 600.0)
+        && !matches!(weight.str(), Some("normal" | "lighter" | "100" | "200" | "300" | "400"));
+    let ax = match ts.get("textAlign").str() {
+        Some("left" | "start") => 0.0,
+        Some("right" | "end") => 1.0,
+        _ => 0.5,
+    };
+    let ay = match ts.get("textBaseline").str() {
+        Some("top" | "hanging") => 0.0,
+        Some("bottom" | "alphabetic") => 1.0,
+        _ => 0.5,
+    };
+    canvas.text(
+        text,
+        plot.min + vec2(x, y),
+        size,
+        color,
+        vec2(ax, ay),
+        0.0,
+        bold,
+    );
+}
+
+fn paint_element(
+    el: &Element,
+    st: &ElemStyle,
+    kind: &str,
+    opts: &Opt,
+    view: &ViewPlan,
+    canvas: &mut Canvas<'_>,
+    neighbors: (Option<&Element>, Option<&Element>),
+) {
     if crate::gtree::paint_custom(el, st, kind, opts, view, canvas) {
         return;
     }
