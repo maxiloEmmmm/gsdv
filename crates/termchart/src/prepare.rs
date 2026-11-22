@@ -2101,8 +2101,10 @@ fn prepare_view(
     let (_, coord_kind) = crate::coord::parse(opts.get("coordinate"));
     let angular_y = coord_kind.polar && coord_kind.transposed;
     let mut scales = Vec::new();
+    // 不画 y 轴时（迷你图 `axis: false`）没有刻度要对齐，取整只会在上下留空行。
+    let y_axis_off = opts.get("axis").is_false() || opts.get("axis").get("y").is_false();
     for (key, mut g) in groups {
-        if angular_y && g.name.starts_with('y') && g.opts.get("nice").is_null() {
+        if (angular_y || y_axis_off) && g.name.starts_with('y') && g.opts.get("nice").is_null() {
             g.opts.obj_mut().set("nice", Opt::Bool(false));
         }
         let kind = if g.visual {

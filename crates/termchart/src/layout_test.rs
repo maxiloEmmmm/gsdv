@@ -996,3 +996,17 @@ fn null_facet_gets_a_title() {
     let (_, text) = render(spec, 60, 12);
     assert!(text.contains("null"), "{text}");
 }
+
+#[test]
+fn hidden_y_axis_does_not_nice_the_domain() {
+    let spec = r#"{"type": "line", "data": [192, 983, 430, 264],
+      "encode": {"x": {"expr": "i"}, "y": {"expr": "d"}}, "axis": false}"#;
+    let (_, text) = render(spec, 40, 12);
+    let lines: Vec<&str> = text.lines().collect();
+    // 最低点贴着最后一行、最高点贴着第一行：没有取整留下的空行。
+    assert!(
+        lines.first().is_some_and(|l| !l.trim().is_empty()),
+        "{text}"
+    );
+    assert!(lines.last().is_some_and(|l| !l.trim().is_empty()), "{text}");
+}
