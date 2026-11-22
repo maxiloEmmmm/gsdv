@@ -154,13 +154,19 @@ impl Mark for Interval {
             px("minWidth").map_or(0.0, |v| v / band_px),
             px("maxWidth").map_or(f64::INFINITY, |v| v / band_px),
         );
+        // 带方向对齐到画布在该方向的子格：通常是整格（EighthsH / EighthsV 在带方向只有 1 级），
+        // 动画中跨行移动的条用半格分辨率画，对齐到半格，位置连续滑动。
+        let (sub_x, sub_y) = ctx.canvas.resolution().sub();
+        let n = f64::from(if ctx.kind.transposed { sub_y } else { sub_x }).max(1.0);
         let clamp_band = |lo: f64, hi: f64| -> (f64, f64) {
             let w = hi - lo;
             let cw = w.clamp(min_w.min(max_w), max_w);
-            if (cw - w).abs() < 1e-12 {
-                return snap_band(lo, hi);
-            }
-            snap_centered((lo + hi) / 2.0, cw)
+            let (a, b) = if (cw - w).abs() < 1e-12 {
+                snap_band(lo * n, hi * n)
+            } else {
+                snap_centered((lo + hi) / 2.0 * n, cw * n)
+            };
+            (a / n, b / n)
         };
         // 带方向对齐到整格（与坐标轴标签同一规则），至少占一格，
         // 否则带宽不足一格时柱子和标签会错行、或者被相邻柱子覆盖。

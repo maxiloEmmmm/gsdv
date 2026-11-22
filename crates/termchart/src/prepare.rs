@@ -1142,11 +1142,6 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
         "regression" => regression(&table, spec),
         "venn" => crate::venn::layout(&table, spec),
         "join" => crate::geo::join(table, spec, path)?,
-        // `custom` 的回调是任意 JS（返回新数组），无法执行：给空数据。原样传下去时，
-        // encode 引用的字段不存在，会变成常量字符串污染共享比例尺。
-        "custom" if !spec.get("callback").is_null() => Arc::new(Table::from_rows(Vec::<
-            Vec<(Arc<str>, crate::data::Value)>,
-        >::new())),
         "log" | "custom" | "inline" | "" => table,
         other => {
             return Err(err(
@@ -1475,6 +1470,24 @@ fn build_mark(
     let mut table = table_of(&data_opt).unwrap_or_else(|| Arc::new(Table::new()));
     for (i, t) in data_opt.get("transform").arr().iter().enumerate() {
         table = data_transform(table, t, &format!("{path}.data.transform[{i}]"))?;
+    }
+    // `custom` 回调是任意 JS（数据 → 数据），不执行，数据原样传递；但位置通道引用的字段在数据里不存在时，
+    // 说明这些字段本该由回调生成——此时按 G2 规则它们会变成常量字符串，污染共享比例尺。不画这个 mark。
+    let custom_failed = data_opt.get("transform").arr().iter().any(|t| {
+        // 回调（无论是否转成了表达式）都不执行。
+        t.get("type").str() == Some("custom") && !t.get("callback").is_null()
+    });
+    if custom_failed && !table.is_empty() {
+        let absent = |f: &str| table.column(f).is_none() && f.parse::<f64>().is_err();
+        let missing = ["x", "y"].iter().any(|ch| {
+            let enc = mark_opts.get("encode").get(ch);
+            // 单个字段或字段数组（`x: ['x1', 'x2']`）。
+            enc.str().is_some_and(absent) || enc.arr().iter().filter_map(Opt::str).any(absent)
+        });
+        // polygon 的顶点几乎总是由布局回调（voronoi、hexbin…）生成：原始数据画出来只是一团乱码。
+        if missing || kind == "polygon" {
+            table = Arc::new(Table::new());
+        }
     }
     // 编码。
     let mut channels = Vec::new();

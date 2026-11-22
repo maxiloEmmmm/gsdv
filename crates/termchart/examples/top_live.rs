@@ -31,7 +31,7 @@ const SPEC: &str = r#"{
   "axis": {"x": {"title": false}, "y": {"title": "CPU %"}},
   "title": "Top 20 · CPU",
   "terminal": {"bandStep": 1},
-  "animate": {"update": {"duration": 350}}
+  "animate": {"update": {"duration": 500}}
 }"#;
 
 /// 另一种布局（`--names-right`）：左边是数值，中间是条，最右边是进程名；不画坐标轴。
@@ -52,7 +52,7 @@ const SPEC_NAMES_RIGHT: &str = r#"{
   "legend": false,
   "title": "Top 20 · CPU %",
   "terminal": {"padding": [0, 26, 0, 7], "bandStep": 1},
-  "animate": {"update": {"duration": 350}}
+  "animate": {"update": {"duration": 500}}
 }"#;
 
 /// 排行榜布局（`--rank`）：左边是排名，数值写在条内左侧，最右边是进程名。
@@ -78,7 +78,7 @@ const SPEC_RANK: &str = r#"{
   "legend": false,
   "title": "Top 20 · CPU",
   "terminal": {"padding": [0, 26, 0, 4], "bandStep": 1},
-  "animate": {"update": {"duration": 350}}
+  "animate": {"update": {"duration": 500}}
 }"#;
 
 fn new_chart() -> Chart {

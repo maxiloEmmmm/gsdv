@@ -5,7 +5,7 @@ use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
 use crate::layout::{Plan, truncate};
 use crate::mark::DrawCtx;
-use crate::model::{Element, TooltipItem, ViewPlan};
+use crate::model::{Element, LabelPlan, TooltipItem, ViewPlan};
 use crate::raster::{Raster, Style, attr};
 use crate::state::ChartState;
 use crate::theme::Theme;
@@ -21,6 +21,29 @@ struct LabelShift {
     y: f64,
     /// 终点包围盒的右边界：标签在它右侧时跟随右端。
     end_x: f64,
+}
+
+/// 一帧里要画的图元（含动画中的几何与退场图元）。
+struct AnimItem<'a> {
+    el: &'a Element,
+    animated: Option<Element>,
+    res: Resolution,
+    /// 绘制批次：0 退场（先画、裁剪到整个视图——绘图区可能已经缩小），1 静止，2 跨行移动（后画，压在上面）。
+    order: u8,
+}
+
+/// 带方向（转置时纵向）上，动画中的图元离终点是否还有明显距离（超过 1/20 格）。
+fn band_moving(animated: &Element, el: &Element, view: &ViewPlan) -> bool {
+    if view.kind.polar || animated.norm.is_empty() || el.norm.is_empty() {
+        return false;
+    }
+    let (a, b) = (view.coord.map(animated.norm[0]), view.coord.map(el.norm[0]));
+    let d = if view.kind.transposed {
+        a.1 - b.1
+    } else {
+        a.0 - b.0
+    };
+    d.abs() > 0.05
 }
 
 /// 渲染时的动画输入。
@@ -95,8 +118,37 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             &mut glyphs,
             &mut shifts,
         );
-        draw_axes(view, theme, raster);
-        draw_labels(plan, view, theme, state, raster, &mut canvas, &shifts);
+        // 动画中：类别轴的刻度标签跟着图元从旧位置移到新位置（否则名字先跳到新顺序，和条对不上）。
+        match frame.previous.and_then(|p| p.views.get(vi)) {
+            Some(prev) if frame.progress < 1.0 => {
+                let mut moving = view.clone();
+                animate::interpolate_axes(
+                    &mut moving,
+                    prev,
+                    animate::view_ease(plan, vi, frame.progress),
+                );
+                draw_axes(&moving, theme, raster);
+            }
+            _ => draw_axes(view, theme, raster),
+        }
+        // 动画中：数值标签从旧值数到新值（同一图元的第 k 个标签对应）。
+        let tween = match frame.previous {
+            Some(prev) if frame.progress < 1.0 => Some((
+                previous_label_texts(prev, vi),
+                animate::view_ease(plan, vi, frame.progress),
+            )),
+            _ => None,
+        };
+        draw_labels(
+            plan,
+            view,
+            theme,
+            state,
+            raster,
+            &mut canvas,
+            &shifts,
+            tween.as_ref(),
+        );
         draw_legends(vi, view, theme, state, raster);
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
@@ -379,36 +431,97 @@ fn draw_marks(
 ) {
     // 本视图里已经写下字形的格（后面的细线不覆盖它们）。
     let mut protected: Vec<(i32, i32)> = Vec::new();
+    let current_keys: std::collections::HashSet<&Arc<str>> =
+        if frame.previous.is_some() && frame.progress < 1.0 {
+            plan.elements.iter().map(|e| &e.key).collect()
+        } else {
+            Default::default()
+        };
     for (mi, range) in view.marks.iter().enumerate() {
         let els = &plan.elements[range.start as usize..range.end as usize];
-        if els.is_empty() {
+        let Some((mark, mark_opts, mark_kind)) = plan.marks.get(vi).and_then(|m| m.get(mi)) else {
+            continue;
+        };
+        // 退场：上一份布局里同一 mark 有、这一份没有的图元（例如掉出前 N 名的条）。
+        let exiting: Vec<&Element> = match frame.previous {
+            Some(prev) if frame.progress < 1.0 => prev
+                .views
+                .get(vi)
+                .and_then(|v| v.marks.get(mi))
+                .map(|r| &prev.elements[r.start as usize..r.end as usize])
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| !current_keys.contains(&e.key))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if els.is_empty() && exiting.is_empty() {
             continue;
         }
-        let mut resolutions: Vec<Resolution> = els.iter().map(|e| e.resolution).collect();
-        resolutions.dedup();
-        resolutions.sort_by_key(|r| *r as u8);
-        resolutions.dedup();
-        for res in resolutions {
+        let mut items: Vec<AnimItem<'_>> = Vec::with_capacity(els.len() + exiting.len());
+        let prev_view = frame.previous.and_then(|p| p.views.get(vi));
+        for el in els {
+            let prev = previous.get(&el.key).copied();
+            let rebased = prev.and_then(|p| animate::rebase(p, prev_view?, view));
+            let animated = animate::frame(
+                el,
+                rebased.as_ref().or(prev),
+                frame.progress,
+                view.kind,
+                mark_kind,
+                mark_opts,
+                theme,
+            );
+            let moving = animated
+                .as_ref()
+                .is_some_and(|a| previous.contains_key(&el.key) && band_moving(a, el, view));
+            // 跨行（转置）/ 跨列移动的条：带方向按半格画，位置连续滑动，而不是整格跳。
+            let res = match (moving, el.resolution) {
+                (true, Resolution::EighthsH) => Resolution::HalfBlock,
+                (true, Resolution::EighthsV) => Resolution::Quadrant,
+                (_, r) => r,
+            };
+            items.push(AnimItem {
+                el,
+                animated,
+                res,
+                order: 1 + u8::from(moving),
+            });
+        }
+        for el in exiting {
+            let rebased = prev_view.and_then(|pv| animate::rebase(el, pv, view));
+            let Some(mut a) = animate::exit(
+                rebased.as_ref().unwrap_or(el),
+                frame.progress,
+                view.kind,
+                mark_kind,
+                mark_opts,
+                theme,
+            ) else {
+                continue;
+            };
+            // 退场图元不参与命中（id 不在新布局里）。
+            a.id = u32::MAX;
+            items.push(AnimItem {
+                el,
+                animated: Some(a),
+                res: el.resolution,
+                order: 0,
+            });
+        }
+        // 先画静止的，再画移动中的（移动的条从别的条上方滑过）。
+        let mut groups: Vec<(u8, Resolution)> = items.iter().map(|i| (i.order, i.res)).collect();
+        groups.sort_by_key(|&(o, r)| (o, r as u8));
+        groups.dedup();
+        for (order, res) in groups {
             canvas.reset(res, u32::from(raster.width()), u32::from(raster.height()));
             glyphs.clear();
-            for el in els.iter().filter(|e| e.resolution == res) {
+            for item in items.iter().filter(|i| i.order == order && i.res == res) {
+                let el = item.el;
                 let (fill, attrs, priority) = element_style(el, state, vi, view, theme);
                 let (color, dim) = theme.apply_opacity(fill, el.opacity);
-                let Some((mark, mark_opts, mark_kind)) =
-                    plan.marks.get(el.view).and_then(|m| m.get(el.mark))
-                else {
-                    continue;
-                };
-                let animated = animate::frame(
-                    el,
-                    previous.get(&el.key).copied(),
-                    frame.progress,
-                    view.kind,
-                    mark_kind,
-                    mark_opts,
-                    theme,
-                );
-                if let Some(a) = &animated {
+                let animated = &item.animated;
+                if let Some(a) = animated.as_ref().filter(|a| a.id != u32::MAX) {
                     // 动画中的图元：记录包围盒位移，标签跟着走（否则标签先跳到终点、与图元错位）。
                     let bbox = a
                         .norm
@@ -461,7 +574,7 @@ fn draw_marks(
                 .get(vi)
                 .and_then(|m| m.get(mi))
                 .is_some_and(|(_, o, _)| o.get("clip").is_false());
-            let clip = if view.kind.polar || clip_off {
+            let clip = if view.kind.polar || clip_off || order == 0 {
                 (
                     view.rect.0,
                     view.rect.1,
@@ -538,12 +651,15 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         raster.put(x, y, '│', theme.axis);
                     }
                 }
+                let mut rows_taken: Vec<i32> = Vec::new();
                 for t in &axis.ticks {
                     let row = (t.pos.floor() as i32).clamp(py, py + ph - 1);
                     if axis.line {
                         raster.put(x, row, '┤', theme.axis);
                     }
-                    if t.show {
+                    // 一行只写一个标签（动画中移动的类别名不盖住停在原位的）。
+                    if t.show && !rows_taken.contains(&row) {
+                        rows_taken.push(row);
                         let w = width(&t.label);
                         raster.text(x - 1 - w, row, &t.label, theme.muted, x);
                     }
@@ -573,17 +689,21 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     }
                     label_row = row + 1;
                 }
+                let mut spans: Vec<(i32, i32)> = Vec::new();
                 for t in &axis.ticks {
                     let col = t.pos.floor() as i32;
                     if axis.line && col >= px && col < px + pw {
                         raster.put(col, row, '┬', theme.axis);
                     }
-                    if t.show {
-                        let w = width(&t.label);
-                        let start = (col - w / 2).clamp(
-                            view.rect.0,
-                            (view.rect.0 + view.rect.2 - w).max(view.rect.0),
-                        );
+                    let w = width(&t.label);
+                    let start = (col - w / 2).clamp(
+                        view.rect.0,
+                        (view.rect.0 + view.rect.2 - w).max(view.rect.0),
+                    );
+                    // 与已写的标签重叠就不写（动画中移动的类别名不盖住停在原位的）。
+                    let free = !spans.iter().any(|&(a, b)| start < b && a < start + w);
+                    if t.show && free {
+                        spans.push((start, start + w));
                         raster.text(
                             start,
                             label_row,
@@ -724,6 +844,24 @@ fn draw_radar_axis(
     }
 }
 
+/// 上一份布局里某个视图的标签文字：（图元 key，该图元的第几个标签）→ 文字。
+fn previous_label_texts(prev: &Plan, vi: usize) -> HashMap<(Arc<str>, usize), String> {
+    let mut out = HashMap::new();
+    let mut nth: HashMap<u32, usize> = HashMap::new();
+    if let Some(view) = prev.views.get(vi) {
+        for l in &view.labels {
+            let Some(el) = prev.elements.get(l.element as usize) else {
+                continue;
+            };
+            let k = nth.entry(l.element).or_insert(0);
+            out.insert((el.key.clone(), *k), l.text.clone());
+            *k += 1;
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_labels(
     plan: &Plan,
     view: &ViewPlan,
@@ -732,7 +870,24 @@ fn draw_labels(
     raster: &mut Raster,
     canvas: &mut Canvas,
     shifts: &HashMap<u32, LabelShift>,
+    tween: Option<&(HashMap<(Arc<str>, usize), String>, f64)>,
 ) {
+    // 每个标签在所属图元里的序号（与上一份布局的标签对应）。
+    let mut nth: HashMap<u32, usize> = HashMap::new();
+    let tweened: Vec<Option<String>> = view
+        .labels
+        .iter()
+        .map(|l| {
+            let k = nth.entry(l.element).or_insert(0);
+            let i = *k;
+            *k += 1;
+            let (old, t) = tween?;
+            let el = plan.elements.get(l.element as usize)?;
+            let from = old.get(&(el.key.clone(), i))?;
+            animate::tween_text(from, &l.text, *t)
+        })
+        .collect();
+
     // 连接线。
     let connectors: Vec<&Vec<(f64, f64)>> = view
         .labels
@@ -760,7 +915,22 @@ fn draw_labels(
         }
         canvas.composite(raster, 0, 0);
     }
-    for l in view.labels.iter().filter(|l| l.show) {
+    // 先画位置不动的标签，再画跟着动画图元移动的；移动中的标签碰到已画的标签就先不画，
+    // 免得两段文字叠成乱码（例如 "15" 滑过 "40" 显示成 "140"）。
+    let moved = |l: &&LabelPlan| {
+        shifts.get(&l.element).is_some_and(|sh| {
+            sh.y.round() != 0.0 || sh.left.round() != 0.0 || sh.right.round() != 0.0
+        })
+    };
+    let ordered: Vec<usize> = (0..view.labels.len())
+        .filter(|&i| view.labels[i].show && !moved(&&view.labels[i]))
+        .chain((0..view.labels.len()).filter(|&i| view.labels[i].show && moved(&&view.labels[i])))
+        .collect();
+    let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+    for i in ordered {
+        let l = &view.labels[i];
+        let text = tweened[i].as_deref().unwrap_or(&l.text);
+        let tw = width(text);
         let el = plan.elements.get(l.element as usize);
         let hidden = el.is_some_and(|e| !state.active.is_empty() && !state.active.contains(&e.key));
         let style = match l.background {
@@ -796,14 +966,23 @@ fn draw_labels(
             }
             None => (l.x, l.y),
         };
+        // 静止标签已在布局时去过重叠，照常画；只有移动中的标签需要避让。
+        if moved(&l)
+            && taken
+                .iter()
+                .any(|&(r, a, b)| r == y && x < b + 1 && a < x + tw + 1)
+        {
+            continue;
+        }
+        taken.push((y, x, x + tw));
         if l.background.is_some() {
-            raster.text(x, y, &l.text, style, i32::from(raster.width()));
+            raster.text(x, y, text, style, i32::from(raster.width()));
             continue;
         }
         // 没有指定背景的标签压在实心色块（例如条的末端）上时，用色块颜色作底、对比色写字，
         // 否则字形替换掉 █ 之后这一格变成终端背景，像在条上挖了个洞。
         let mut cx = x;
-        for ch in l.text.chars() {
+        for ch in text.chars() {
             let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
             if w == 0 {
                 continue;
@@ -814,7 +993,8 @@ fn draw_labels(
             let under = (0..w).find_map(|k| {
                 let (ux, uy) = (u16::try_from(cx + k).ok()?, u16::try_from(y).ok()?);
                 let c = raster.cell(ux, uy);
-                (c.ch == '█').then_some(c.fg).flatten()
+                // 半格（动画中滑过的条）也算色块，取前景色作底。
+                matches!(c.ch, '█' | '▀' | '▄').then_some(c.fg).flatten()
             });
             let cell_style = match under {
                 Some(bg) => Style {
