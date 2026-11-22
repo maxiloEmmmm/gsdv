@@ -986,3 +986,13 @@ fn overflow_hide_hides_labels_on_bars_thinner_than_half_a_row() {
     assert!(text.contains("100"), "{text}");
     assert!(!text.contains("0.5"), "{text}");
 }
+
+#[test]
+fn null_facet_gets_a_title() {
+    let spec = r#"{"type": "facetRect",
+      "data": [{"s": "M", "x": 1, "y": 1}, {"s": null, "x": 2, "y": 2}],
+      "encode": {"x": "s"},
+      "children": [{"type": "point", "encode": {"x": "x", "y": "y"}}]}"#;
+    let (_, text) = render(spec, 60, 12);
+    assert!(text.contains("null"), "{text}");
+}

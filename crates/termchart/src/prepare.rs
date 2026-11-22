@@ -668,7 +668,14 @@ fn facet_rect(
             let title_of = |ch: &str, v: &Value| -> String {
                 crate::scale::parse_formatter(node_axis.get(ch).get("labelFormatter"))
                     .and_then(|f| f.apply(v, 0))
-                    .unwrap_or_else(|| v.to_string())
+                    // 空值也是一个分面（G2 的标题是 `String(null)`）。
+                    .unwrap_or_else(|| {
+                        if v.is_null() {
+                            "null".into()
+                        } else {
+                            v.to_string()
+                        }
+                    })
             };
             let col_bottom = node_axis.get("x").get("position").str() == Some("bottom");
             let row_left = node_axis.get("y").get("position").str() == Some("left");
