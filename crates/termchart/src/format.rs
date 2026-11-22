@@ -448,7 +448,7 @@ pub fn js_number(x: f64) -> String {
         return "0".into();
     }
     let abs = x.abs();
-    if abs >= 1e21 || abs < 1e-6 {
+    if !(1e-6..1e21).contains(&abs) {
         let s = format!("{x:e}");
         return match s.split_once('e') {
             Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),

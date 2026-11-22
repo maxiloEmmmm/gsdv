@@ -380,7 +380,8 @@ pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
     if reverse {
         std::mem::swap(&mut u, &mut v);
     }
-    if !(u > 0.0) || !v.is_finite() {
+    // NaN 也要拒绝（`u > 0.0` 对 NaN 为 false）。
+    if u.is_nan() || u <= 0.0 || !v.is_finite() {
         return Vec::new();
     }
     let logs = |x: f64| x.ln() / base.ln();
