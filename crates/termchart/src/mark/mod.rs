@@ -10,6 +10,7 @@ mod more;
 pub(crate) mod special;
 pub mod svgpath;
 
+pub(crate) use basic::wrap_text;
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text, cell_edge};
 pub use component::is_component;
 mod hierarchy;

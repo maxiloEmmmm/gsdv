@@ -3003,7 +3003,19 @@ fn place_labels(
                     continue;
                 }
                 // 多行文字（`\n`）：每行一个标签，整块按位置对齐（上方的标签向上堆叠）。
-                let lines: Vec<&str> = text.split('\n').collect();
+                // `wordWrap` + `wordWrapWidth`（px，按标签 px 偏移同样的 8 px 一格换算）再折行。
+                let wrap_cols = (spec.get("wordWrap").bool() == Some(true))
+                    .then(|| spec.get("wordWrapWidth").num())
+                    .flatten()
+                    .filter(|w| w.is_finite() && *w > 0.0)
+                    .map(|w| ((w / 8.0).round() as usize).max(4));
+                let lines: Vec<String> = text
+                    .split('\n')
+                    .flat_map(|line| match wrap_cols {
+                        Some(cols) => crate::mark::wrap_text(line, cols),
+                        None => vec![line.to_string()],
+                    })
+                    .collect();
                 let w = lines
                     .iter()
                     .map(|l| f64::from(width(l)))

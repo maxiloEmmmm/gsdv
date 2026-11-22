@@ -1101,3 +1101,21 @@ fn translucent_dark_text_stays_readable_after_dimming() {
         e.color
     );
 }
+
+#[test]
+fn label_word_wrap_breaks_long_text_into_rows() {
+    // G2 标签 `wordWrap` + `wordWrapWidth`（px）：长标签按宽度折成几行（时间轴的作品名）。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "t": "Prelude to the Afternoon of a Faun"}],
+        "encode": {"x": "x", "y": 1}, "axis": false,
+        "labels": [{"text": "t", "wordWrap": true, "wordWrapWidth": 96}]}"#;
+    let (c, text) = render(spec, 60, 16);
+    let labels: Vec<_> = c.plan().unwrap().views[0]
+        .labels
+        .iter()
+        .filter(|l| l.show)
+        .collect();
+    assert!(labels.len() >= 3, "{text}");
+    assert!(labels.iter().all(|l| l.width <= 12), "{text}");
+    let joined: Vec<&str> = labels.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(joined.join(" "), "Prelude to the Afternoon of a Faun");
+}
