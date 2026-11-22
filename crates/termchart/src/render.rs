@@ -902,11 +902,16 @@ fn cast_shadow(
         }
     };
     // 不知道终端底色时，灰黑色的阴影（按白色页面写的"变暗"）画不出来：深色底上看不见，浅色底上
-    // 按深色底算出的颜色又是一块黑；很浅的颜色（白色页面上的淡影）在深色底上反而成了一圈亮光。
-    // 只画有颜色、不太浅的光晕（发光效果）。
-    let shadow = shadow.filter(|s| {
-        theme.background.is_some() || (saturation(s.color) > 0.25 && s.color.luminance() < 0.6)
-    });
+    // 按深色底算出的颜色又是一块黑。有颜色的阴影照画成光晕；很浅的颜色（白色页面上的淡粉影，
+    // contributor）强度压低，是一圈淡淡的同色光晕，不是一圈亮光。
+    let shadow = shadow
+        .filter(|s| theme.background.is_some() || saturation(s.color) > 0.25)
+        .map(|mut s| {
+            if theme.background.is_none() && s.color.luminance() >= 0.6 {
+                s.alpha = s.alpha.min(0.35);
+            }
+            s
+        });
     for (&(x, y), &c) in &body {
         if let Some(s) = shadow {
             let ox = (s.dx / 8.0).round() as i32;

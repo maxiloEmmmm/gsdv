@@ -1076,3 +1076,58 @@ fn image_pattern_fill_uses_the_provided_image() {
         .count();
     assert!(reddish > 20, "{}", r.to_plain());
 }
+
+#[test]
+fn image_shadow_glows_around_the_picture() {
+    // contributor：头像 `shadowColor` + `shadowBlur`（背景已知时按颜色混合到周围的格）。
+    let spec = r##"{"type": "image", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "src": "a.png", "size": 48},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"shadowColor": "#fad7e0", "shadowBlur": 40, "shadowOffsetY": 20}, "axis": false}"##;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.set_terminal_background(Some(crate::color::Rgb(20, 20, 20)));
+    c.render(40, 16, &ChartState::default(), Instant::now());
+    c.provide_image_rgba("a.png", 2, 2, [40u8, 90, 200, 255].repeat(4))
+        .unwrap();
+    let r = c.render(40, 16, &ChartState::default(), Instant::now());
+    let pink = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            r.cell(x, y)
+                .bg
+                .is_some_and(|b| b.0 > b.1 + 8 && b.0 > 40 && b.2 > b.1)
+        })
+        .count();
+    assert!(
+        pink >= 4,
+        "{}",
+        r.to_ansi(crate::color::ColorDepth::TrueColor)
+    );
+}
+
+#[test]
+fn light_coloured_shadow_glows_even_when_the_background_is_unknown() {
+    // 背景未知时浅色的彩色阴影（白色页面上的淡粉影）画成压低强度的同色光晕，不丢掉。
+    let spec = r##"{"type": "image", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "src": "a.png", "size": 48},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"shadowColor": "#fad7e0", "shadowBlur": 40, "shadowOffsetY": 20}, "axis": false}"##;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.render(40, 16, &ChartState::default(), Instant::now());
+    c.provide_image_rgba("a.png", 2, 2, [40u8, 90, 200, 255].repeat(4))
+        .unwrap();
+    let r = c.render(40, 16, &ChartState::default(), Instant::now());
+    let pink = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            r.cell(x, y)
+                .bg
+                .is_some_and(|b| b.0 > b.1 + 8 && b.0 > 40 && b.2 > b.1)
+        })
+        .count();
+    assert!(
+        pink >= 4,
+        "{}",
+        r.to_ansi(crate::color::ColorDepth::TrueColor)
+    );
+}
