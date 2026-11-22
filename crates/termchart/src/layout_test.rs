@@ -392,3 +392,82 @@ fn point_glyphs_outside_the_plot_are_clipped() {
     let (_, text) = render(spec, 40, 12);
     assert_eq!(text.matches('●').count(), 1, "{text}");
 }
+
+fn braille_cells(text: &str) -> usize {
+    text.chars()
+        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+        .count()
+}
+
+#[test]
+fn line_connect_bridges_missing_values() {
+    let spec = r#"{"type": "line",
+        "data": [{"x": 0, "y": 1}, {"x": 1, "y": 2}, {"x": 2, "y": null}, {"x": 3, "y": null},
+                 {"x": 4, "y": 2}, {"x": 5, "y": 1}],
+        "encode": {"x": "x", "y": "y"}, "axis": false, "style": {"connect": true}}"#;
+    let (_, with) = render(spec, 40, 10);
+    let (_, without) = render(
+        &spec.replace("\"connect\": true", "\"connect\": false"),
+        40,
+        10,
+    );
+    assert!(
+        braille_cells(&with) > braille_cells(&without) + 5,
+        "{with}\n{without}"
+    );
+}
+
+#[test]
+fn trail_shape_gets_thicker_with_size() {
+    let spec = r#"{"type": "line",
+        "data": [{"x": 0, "y": 1, "s": 1}, {"x": 1, "y": 1, "s": 1}, {"x": 2, "y": 1, "s": 40},
+                 {"x": 3, "y": 1, "s": 40}],
+        "encode": {"x": "x", "y": "y", "size": "s"}, "scale": {"size": {"type": "identity"}},
+        "style": {"shape": "trail"}, "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 40, 12);
+    // 右半段线宽 40px（约 2.5 行），左半段 1px：右边占的行数更多。
+    let rows = |range: std::ops::Range<usize>| {
+        text.lines()
+            .filter(|l| {
+                l.chars()
+                    .enumerate()
+                    .any(|(i, c)| range.contains(&i) && c != ' ')
+            })
+            .count()
+    };
+    assert!(rows(30..38) > rows(2..10), "{text}");
+}
+
+#[test]
+fn link_vhv_draws_an_elbow_and_arrow_style_draws_a_head() {
+    let base = r#"{"type": "link", "data": [{"x": 0, "y": 0, "x1": 10, "y1": 10}],
+        "encode": {"x": ["x", "x1"], "y": ["y", "y1"]}, "axis": false, "style": {SHAPE}}"#;
+    let (_, vhv) = render(&base.replace("{SHAPE}", r#"{"shape": "vhv"}"#), 40, 12);
+    // 肘形：有一整段水平线（盲文最上 / 最下一排点连成一行）。
+    assert!(
+        vhv.lines()
+            .any(|l| l.matches(['⠉', '⠒', '⠤', '⣀']).count() >= 15),
+        "{vhv}"
+    );
+    let (_, arrow) = render(&base.replace("{SHAPE}", r#"{"arrow": true}"#), 40, 12);
+    assert!(arrow.contains(['↗', '↘', '→', '↑']), "{arrow}");
+}
+
+#[test]
+fn boxplot_violin_shape_is_a_thin_box() {
+    let rows: Vec<String> = (0..40)
+        .map(|i| format!(r#"{{"k": "a", "v": {}}}"#, (i * 7) % 23))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "boxplot", "data": [{}], "encode": {{"x": "k", "y": "v", "shape": "violin"}},
+             "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (_, text) = render(&spec, 40, 12);
+    let widest = text
+        .lines()
+        .map(|l| l.chars().filter(|c| *c != ' ').count())
+        .max()
+        .unwrap_or(0);
+    assert!((1..=3).contains(&widest), "{text}");
+}

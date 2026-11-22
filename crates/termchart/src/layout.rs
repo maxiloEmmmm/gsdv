@@ -1195,6 +1195,16 @@ fn build_elements(
             }
             _ => Vec::new(),
         };
+        // G2 trail：size 通道给每个点一个线宽。
+        let point_sizes: Vec<f64> = match size_scale {
+            Some(s) if &*shape == "trail" && g.series.len() > 1 => g
+                .series
+                .iter()
+                .map(|&row| s.map(&st.value("size", row)))
+                .map(|v| if v.is_finite() { v } else { size })
+                .collect(),
+            _ => Vec::new(),
+        };
         let (title, items) = tooltip_of(view, m, scales, &g, props.tooltip, tooltip_opt, color);
         if !g.series.is_empty() && !tooltip_opt.is_false() {
             let id = out.len() as u32;
@@ -1243,6 +1253,7 @@ fn build_elements(
             items,
             resolution,
             point_colors,
+            point_sizes,
         });
     }
 }

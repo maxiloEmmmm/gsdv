@@ -199,6 +199,8 @@ fn arrow_head(el: &Element, ctx: &mut DrawCtx<'_>, from: (f64, f64), to: (f64, f
         6 => '↑',
         _ => '↗',
     };
+    // 终点恰好在绘图区右 / 下边界上时收进来（否则箭头落在坐标轴那一格、被裁掉）。
+    let to = onto_plot(ctx.coord, to);
     ctx.glyph(to.0.floor() as i32, to.1.floor() as i32, glyph, el);
 }
 
@@ -413,6 +415,12 @@ impl Mark for Boxplot {
             box_encode = box_encode.with("color", "color").with("series", "color");
             point_encode = point_encode.with("color", "color").with("series", "color");
         }
+        // 形状（例如 G2 小提琴图里叠在 density 上的 'violin' 细箱）保留到 box 子 mark。
+        if !encode.get("shape").is_null() {
+            box_encode
+                .obj_mut()
+                .set("shape", encode.get("shape").clone());
+        }
         let mut box_mark = mark.clone();
         let o = box_mark.obj_mut();
         o.set("type", Opt::from("box"));
@@ -488,14 +496,36 @@ impl Mark for Boxplot {
         }
         ctx.paint(el);
         let m: Vec<(f64, f64)> = el.norm.iter().map(|&p| ctx.coord.map(p)).collect();
+        let line = |c: &mut Canvas, a: (f64, f64), b: (f64, f64)| c.line(a.0, a.1, b.0, b.1);
+        let median_color = ctx.theme.background.unwrap_or(Rgb(255, 255, 255));
+        // G2 box 的 violin 形状：叠在小提琴（density）上的细箱——中线贯穿须线，
+        // q1..q3 一个约 1 格（8px）宽的窄条，中位数一个背景色的点；不画整宽箱体，免得盖住小提琴。
+        if &*el.shape == "violin" && !ctx.kind.polar {
+            line(ctx.canvas, m[0], m[9]);
+            let (q3, q1) = (m[1], m[8]);
+            let off = if ctx.kind.transposed {
+                (0.0, 0.25)
+            } else {
+                (0.5, 0.0)
+            };
+            ctx.canvas.fill_polygon(&[
+                (q3.0 - off.0, q3.1 - off.1),
+                (q3.0 + off.0, q3.1 + off.1),
+                (q1.0 + off.0, q1.1 + off.1),
+                (q1.0 - off.0, q1.1 - off.1),
+            ]);
+            let med = ((m[6].0 + m[7].0) / 2.0, (m[6].1 + m[7].1) / 2.0);
+            ctx.canvas
+                .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
+            line(ctx.canvas, med, med);
+            return;
+        }
         // 箱体（填充）、中位线、上下须线与端线。
         ctx.canvas.fill_polygon(&[m[2], m[3], m[4], m[5]]);
-        let line = |c: &mut Canvas, a: (f64, f64), b: (f64, f64)| c.line(a.0, a.1, b.0, b.1);
         line(ctx.canvas, m[0], m[1]);
         line(ctx.canvas, m[8], m[9]);
         line(ctx.canvas, m[10], m[11]);
         line(ctx.canvas, m[12], m[13]);
-        let median_color = ctx.theme.background.unwrap_or(Rgb(255, 255, 255));
         ctx.canvas
             .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
         line(ctx.canvas, m[6], m[7]);

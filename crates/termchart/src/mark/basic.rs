@@ -409,7 +409,27 @@ impl Mark for Line {
             draw_gradient_line(el, ctx, close, width);
             return;
         }
-        for mut seg in segments(&el.norm) {
+        if &*el.shape == "trail" && el.point_sizes.len() == el.norm.len() && !ctx.kind.polar {
+            draw_trail(el, ctx);
+            return;
+        }
+        let segs = segments(&el.norm);
+        // G2 `style.connect`：用 connectStroke（默认同色）把缺失值两侧的段连起来。
+        if ctx.style("connect").bool() == Some(true) && segs.len() > 1 {
+            if let Some(c) = ctx.style("connectStroke").str().and_then(Rgb::parse) {
+                ctx.canvas
+                    .set_paint(Paint::opaque(c, ctx.priority, el.id).with_opacity(ctx.opacity));
+            }
+            for w in segs.windows(2) {
+                let (Some(&a), Some(&b)) = (w[0].last(), w[1].first()) else {
+                    continue;
+                };
+                let path = map_path(ctx, &[a, b]);
+                ctx.canvas.polyline(&path);
+            }
+            ctx.paint(el);
+        }
+        for mut seg in segs {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
                 seg.push(closing_point(ctx, seg[0]));
             }
@@ -424,6 +444,40 @@ impl Mark for Line {
             }
         }
     }
+}
+
+/// G2 trail：线宽随 size 通道变化的折线，画成填充多边形（沿法线两侧各偏移半个线宽）。
+/// 线宽是 px：先换算到"方格"单位（横向 8px、纵向 16px 一格）算法线，再换回格坐标。
+fn draw_trail(el: &Element, ctx: &mut DrawCtx<'_>) {
+    let pts: Vec<(f64, f64)> = el.norm.iter().map(|&p| ctx.coord.map(p)).collect();
+    let n = pts.len();
+    let mut upper = Vec::with_capacity(n);
+    let mut lower = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+        // px 空间里的切线与法线。
+        let (tx, ty) = ((b.0 - a.0) * 8.0, (b.1 - a.1) * 16.0);
+        let len = tx.hypot(ty);
+        let (nx, ny) = if len > 1e-9 {
+            (-ty / len, tx / len)
+        } else {
+            (0.0, 1.0)
+        };
+        let half = el.point_sizes[i].max(1.0) / 2.0;
+        let (ox, oy) = (nx * half / 8.0, ny * half / 16.0);
+        let p = pts[i];
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            continue;
+        }
+        upper.push((p.0 + ox, p.1 + oy));
+        lower.push((p.0 - ox, p.1 - oy));
+    }
+    ctx.paint(el);
+    let mut poly = upper.clone();
+    poly.extend(lower.iter().rev());
+    ctx.canvas.fill_polygon(&poly);
+    // 很细的部分填充不出像素：再沿中线画一条，保证连续。
+    ctx.canvas.polyline(&pts);
 }
 
 /// 逐段着色的折线（G2 `style.gradient`）。终端里每格只有一个前景色，所以不做连续渐变：
