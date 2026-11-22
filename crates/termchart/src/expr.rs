@@ -536,41 +536,50 @@ impl Expr {
 
     /// 引用到的字段（用于校验）。
     pub fn fields(&self) -> Vec<Arc<str>> {
-        let mut out = Vec::new();
-        collect_fields(&self.root, &mut out);
+        let mut out: Vec<Arc<str>> = Vec::new();
+        visit(&self.root, &mut |n| {
+            if let Node::Field(f) = n
+                && !out.contains(f)
+            {
+                out.push(f.clone());
+            }
+        });
         out
+    }
+
+    /// 是否引用了变量 `name`（`i`、`a`、`b` 等；`d.x` 是字段，不算）。
+    pub fn uses_var(&self, name: &str) -> bool {
+        let mut found = false;
+        visit(&self.root, &mut |n| {
+            if let Node::Var(v) = n {
+                found |= &**v == name;
+            }
+        });
+        found
     }
 }
 
-fn collect_fields(node: &Node, out: &mut Vec<Arc<str>>) {
+/// 先序遍历语法树。
+fn visit(node: &Node, f: &mut dyn FnMut(&Node)) {
+    f(node);
     match node {
-        Node::Field(f) => {
-            if !out.contains(f) {
-                out.push(f.clone());
-            }
-        }
-        Node::Unary(_, a) => collect_fields(a, out),
-        Node::Binary(_, a, b) => {
-            collect_fields(a, out);
-            collect_fields(b, out);
+        Node::Unary(_, a) | Node::Member(a, _) => visit(a, f),
+        Node::Binary(_, a, b) | Node::Index(a, b) => {
+            visit(a, f);
+            visit(b, f);
         }
         Node::Cond(a, b, c) => {
-            collect_fields(a, out);
-            collect_fields(b, out);
-            collect_fields(c, out);
+            visit(a, f);
+            visit(b, f);
+            visit(c, f);
         }
-        Node::Call(_, args) | Node::Arr(args) => args.iter().for_each(|a| collect_fields(a, out)),
-        Node::Obj(fields) => fields.iter().for_each(|(_, a)| collect_fields(a, out)),
-        Node::Member(a, _) => collect_fields(a, out),
-        Node::Index(a, b) => {
-            collect_fields(a, out);
-            collect_fields(b, out);
-        }
+        Node::Call(_, args) | Node::Arr(args) => args.iter().for_each(|a| visit(a, f)),
+        Node::Obj(fields) => fields.iter().for_each(|(_, a)| visit(a, f)),
         Node::Method(a, _, args) => {
-            collect_fields(a, out);
-            args.iter().for_each(|x| collect_fields(x, out));
+            visit(a, f);
+            args.iter().for_each(|x| visit(x, f));
         }
-        Node::Lit(_) | Node::Var(_) => {}
+        Node::Field(_) | Node::Lit(_) | Node::Var(_) => {}
     }
 }
 

@@ -82,6 +82,7 @@ pub fn paint(
             }
         }
         "link" | "connector" => paint_link(el, st, shape, view, canvas),
+        "packCircle" => paint_pack_circle(el, st, canvas),
         "vector" => paint_vector(el, st, view, canvas),
         "box" | "boxplot" => paint_box(el, st, view, canvas),
         "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape" | "image"
@@ -102,10 +103,27 @@ fn paint_generic(
         let _ = t;
         return paint_text(el, st, view, canvas);
     }
+    // G2 ribbon（桑基图的带子、和弦图穿过圆心的弦带）：四个角点 + 曲线边。
+    if &*el.shape == "ribbon" && el.norm.len() == 4 {
+        let pts: Vec<Pos2> =
+            termchart::mark::ribbon_polygon(&el.norm, &view.coord, view.kind.polar)
+                .into_iter()
+                .map(px)
+                .filter(|p| finite(*p))
+                .collect();
+        if let Some(f) = &st.fill {
+            fill_paint(canvas, &pts, f);
+        }
+        if let Some(ls) = line_style(st) {
+            canvas.stroke(&pts, true, &ls);
+        }
+        return;
+    }
     match el.norm.len() {
         0 => {}
         1 => paint_point(el, st, view, canvas),
         2 => paint_link(el, st, "link", view, canvas),
+        _ if el.norm.iter().any(|p| p.0.is_nan()) => paint_subpaths(el, st, view, canvas),
         _ => {
             let pts: Vec<Pos2> = if view.kind.polar {
                 view.coord
@@ -124,6 +142,55 @@ fn paint_generic(
                 canvas.stroke(&pts, true, &ls);
             }
             let _ = kind;
+        }
+    }
+}
+
+/// 多段路径（geoPath 的 MultiPolygon / MultiLineString）：`norm` 里 `(NaN, 闭合?)` 分段。
+/// 闭合段按奇偶规则一起填充（洞、飞地），每段单独描边，开放段不填充。
+fn paint_subpaths(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let mut parts: Vec<(bool, Vec<Pos2>)> = Vec::new();
+    for (i, &n) in el.norm.iter().enumerate() {
+        if n.0.is_nan() {
+            parts.push((n.1 != 0.0, Vec::new()));
+            continue;
+        }
+        let p = if view.kind.polar {
+            px(view.coord.map(n))
+        } else {
+            match el.points.get(i) {
+                Some(&p) => px(p),
+                None => continue,
+            }
+        };
+        if !finite(p) {
+            continue;
+        }
+        match parts.last_mut() {
+            Some(last) => last.1.push(p),
+            None => parts.push((false, vec![p])),
+        }
+    }
+    if let Some(f) = &st.fill {
+        let rings: Vec<Vec<Pos2>> = parts
+            .iter()
+            .filter(|(closed, pts)| *closed && pts.len() >= 3)
+            .map(|(_, pts)| pts.clone())
+            .collect();
+        match f {
+            Paint::Solid(c) => canvas.fill_rings(&rings, *c),
+            Paint::Gradient(_) => {
+                for r in &rings {
+                    fill_paint(canvas, r, f);
+                }
+            }
+        }
+    }
+    if let Some(ls) = line_style(st) {
+        for (closed, pts) in &parts {
+            if pts.len() >= 2 {
+                canvas.stroke(pts, *closed, &ls);
+            }
         }
     }
 }
@@ -675,6 +742,26 @@ pub fn symbol_styled(
             }
         }
     }
+}
+
+/// pack 的圆：几何是圆的左、右、上、下四个点（termchart `packCircle`）。
+fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut Canvas<'_>) {
+    let [l, r, t, b] = match el.points.as_slice() {
+        [l, r, t, b, ..] => [*l, *r, *t, *b].map(px),
+        _ => return,
+    };
+    let c = pos2((l.x + r.x) / 2.0, (t.y + b.y) / 2.0);
+    let radius = (r.x - l.x) / 2.0;
+    if !finite(c) || !radius.is_finite() {
+        return;
+    }
+    let fill = st.fill.as_ref().map(Paint::color);
+    let stroke = st
+        .stroke
+        .as_ref()
+        .filter(|_| st.line_width > 0.0)
+        .map(|s| (st.line_width, s.color()));
+    canvas.circle(c, radius, fill, stroke);
 }
 
 fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {

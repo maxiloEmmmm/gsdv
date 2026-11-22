@@ -332,6 +332,40 @@ fn column_data_connector_turns_columns_into_rows() {
 }
 
 #[test]
+fn sort_transform_callback_can_be_a_g2_comparator() {
+    let spec = r#"{"type": "interval", "data": {"type": "inline",
+        "value": [{"k": "a", "v": 3}, {"k": "b", "v": 1}, {"k": "c", "v": 2}],
+        "transform": [{"type": "sort", "callback": {"expr": "__data[b].v - __data[a].v"}}]},
+        "encode": {"x": "k", "y": "v"}}"#;
+    let (c, _) = render(spec, 40, 12);
+    // x 是带比例尺，类别按数据顺序：a(3)、c(2)、b(1) 从左到右。
+    let mut bars: Vec<(f64, f64)> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| (e.bbox.0, e.bbox.3 - e.bbox.1))
+        .collect();
+    bars.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(bars[0].1 > bars[1].1 && bars[1].1 > bars[2].1, "{bars:?}");
+}
+
+#[test]
+fn rename_transform_takes_g2_top_level_pairs_and_map() {
+    for t in [
+        r#"{"type": "rename", "a": "k", "b": "v"}"#,
+        r#"{"type": "rename", "map": {"a": "k", "b": "v"}}"#,
+    ] {
+        let spec = format!(
+            r#"{{"type": "interval", "data": {{"type": "inline", "value": [{{"a": "x", "b": 1}}, {{"a": "y", "b": 2}}],
+            "transform": [{t}]}}, "encode": {{"x": "k", "y": "v"}}}}"#
+        );
+        let (c, _) = render(&spec, 40, 12);
+        assert_eq!(c.plan().unwrap().elements.len(), 2, "{t}");
+    }
+}
+
+#[test]
 fn g2_template_parameters_become_datum_and_index() {
     use super::template_expr;
     assert_eq!(

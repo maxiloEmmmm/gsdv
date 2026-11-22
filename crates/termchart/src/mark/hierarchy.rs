@@ -914,7 +914,8 @@ impl Mark for Pack {
             o.set(k, Opt::from(f));
         }
         // 没有颜色编码时 G2 用浅灰填充、黑色描边；终端里改为按深度着色，层次更清楚。
-        if o.get("color").is_none() {
+        let default_color = o.get("color").is_none();
+        if default_color {
             o.set("color", Opt::from("depth"));
         }
         let label_style = sub_object(style, "label");
@@ -944,6 +945,10 @@ impl Mark for Pack {
         );
         c.set("style", omit_prefix(style, &["label"]));
         c.set("_size", Opt::from(vec![size.0, size.1]));
+        // 像素后端按 G2 的默认样式画（叶子 #ddd 填充，其余白底黑边），终端不用这个标记。
+        if default_color {
+            c.set("_g2DefaultColor", Opt::Bool(true));
+        }
         c.set("labels", area_labels(Some(label), mark.get("labels")));
         c.set(
             "tooltip",

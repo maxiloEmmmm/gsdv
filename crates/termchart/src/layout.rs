@@ -233,6 +233,31 @@ pub fn viewport(
 }
 
 /// G2 sliderFilter 的 adaptiveMode（默认 `filter`）：只有 x 方向的 slider 且窗口不是全部时，
+/// 视图某一边的 padding（像素）：`paddingLeft` 等单边优先，否则取 `padding`。`padding` 可以是数字、
+/// `"auto"` 或 CSS 顺序的数组（`[全部]`、`[上下, 左右]`、`[上, 左右, 下]`、`[上, 右, 下, 左]`）。
+/// `"auto"`（或没写）返回 `None`。`side`：0 上、1 右、2 下、3 左。
+pub fn side_padding(opts: &Opt, side: usize) -> Option<f64> {
+    const EACH: [&str; 4] = ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"];
+    match opts.get(EACH[side]) {
+        Opt::Null => {}
+        v => return v.num(),
+    }
+    let all = opts.get("padding");
+    if let Some(v) = all.num() {
+        return Some(v);
+    }
+    let a = all.arr();
+    let i = match (a.len(), side) {
+        (1, _) => 0,
+        (2, s) => s % 2,
+        (3, 3) => 1,
+        (3, s) => s,
+        (4, s) => s,
+        _ => return None,
+    };
+    a[i].num()
+}
+
 /// 主 y 比例尺（没有显式定义域）的定义域取窗口内各行的 y 值范围。返回（y 比例尺下标，最小，最大）。
 pub fn adaptive_y_domain(
     view: &ViewPrep,
@@ -1044,6 +1069,23 @@ fn layout_view(
         }
         if let Some(v) = px("paddingBottom", 16.0) {
             pb = v;
+        }
+        // 数组 padding（CSS 顺序）：没有单边值的边取数组里的值。
+        if !view.opts.get("padding").arr().is_empty() {
+            let side =
+                |i: usize, per: f64| side_padding(&view.opts, i).map(|v| (v / per).round() as i32);
+            if let Some(v) = side(3, 8.0) {
+                pl = v.max(left_w);
+            }
+            if let Some(v) = side(1, 8.0) {
+                pr = v;
+            }
+            if let Some(v) = side(0, 16.0) {
+                pt = v;
+            }
+            if let Some(v) = side(2, 16.0) {
+                pb = v;
+            }
         }
         let tp = view.opts.at("terminal.padding");
         match (tp.num(), tp.arr()) {

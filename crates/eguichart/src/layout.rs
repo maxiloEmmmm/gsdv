@@ -114,10 +114,6 @@ struct Sides<T> {
     bottom: T,
 }
 
-fn side_opt(o: &Opt, all: &str, each: &str) -> Option<f64> {
-    o.get(each).num().or_else(|| o.get(all).num())
-}
-
 fn is_continuous_legend_scale(k: Kind) -> bool {
     matches!(
         k,
@@ -225,10 +221,10 @@ fn layout_view(
         bottom: vo.get("marginBottom").num().unwrap_or(margin_all) as f32,
     };
     let padding: Sides<Option<f32>> = Sides {
-        left: side_opt(vo, "padding", "paddingLeft").map(|v| v as f32),
-        right: side_opt(vo, "padding", "paddingRight").map(|v| v as f32),
-        top: side_opt(vo, "padding", "paddingTop").map(|v| v as f32),
-        bottom: side_opt(vo, "padding", "paddingBottom").map(|v| v as f32),
+        left: termchart::layout::side_padding(vo, 3).map(|v| v as f32),
+        right: termchart::layout::side_padding(vo, 1).map(|v| v as f32),
+        top: termchart::layout::side_padding(vo, 0).map(|v| v as f32),
+        bottom: termchart::layout::side_padding(vo, 2).map(|v| v as f32),
     };
     let (width, height) = (rect.width(), rect.height());
     // 极坐标：按圆弧标签算 inset（G2 computeInset）。
@@ -270,7 +266,11 @@ fn layout_view(
     };
     let rough = |p: Option<f32>| p.unwrap_or(20.0);
     let (rpt, rpb) = (rough(padding.top), rough(padding.bottom));
-    let has_marks = !view.marks.is_empty();
+    // G2 的 axisX / axisY / legends 是组合（视图里没有 mark），不参与“内容区至少 1/4”的收缩。
+    let has_marks = view
+        .marks
+        .iter()
+        .any(|m| m.state.opts.get("__component").is_null());
     let clamp = |view_size: f32, a: Option<f32>, b: Option<f32>, a0: f32, b0: f32| -> (f32, f32) {
         const MIN: f32 = 0.25;
         if !has_marks {

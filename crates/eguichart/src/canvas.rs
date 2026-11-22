@@ -203,6 +203,16 @@ impl<'a> Canvas<'a> {
         fill_polygon(&mut self.mesh, pts, |_| color, self.feather);
     }
 
+    /// 填充多个环组成的路径（地图的 MultiPolygon、带洞多边形）：按奇偶规则，
+    /// 被奇数个环包住的环是洞。每个外环与它的洞一起三角化，边都带抗锯齿。
+    pub fn fill_rings(&mut self, rings: &[Vec<Pos2>], color: Color32) {
+        let color = self.a(color);
+        if color.a() == 0 {
+            return;
+        }
+        fill_rings(&mut self.mesh, rings, color, self.feather);
+    }
+
     /// 按点着色填充（渐变）。
     pub fn fill_with(&mut self, pts: &[Pos2], color: impl Fn(Pos2) -> Color32) {
         if pts.len() < 3 {
@@ -426,6 +436,11 @@ pub fn signed_area(pts: &[Pos2]) -> f32 {
     a / 2.0
 }
 
+thread_local! {
+    static EARCUT: std::cell::RefCell<earcut::Earcut<f32>> =
+        std::cell::RefCell::new(earcut::Earcut::new());
+}
+
 /// 三角化多边形（mapbox earcut：z-order 哈希加速的耳切，处理自相交 / 退化输入），
 /// 返回顶点下标三元组。地图边界这类上千点的多边形也是近线性耗时。
 pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
@@ -449,10 +464,6 @@ pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
     }
     if !(pos && neg) {
         return (1..n as u32 - 1).map(|k| [0, k, k + 1]).collect();
-    }
-    thread_local! {
-        static EARCUT: std::cell::RefCell<earcut::Earcut<f32>> =
-            std::cell::RefCell::new(earcut::Earcut::new());
     }
     let mut flat: Vec<u32> = Vec::with_capacity((n - 2) * 3);
     EARCUT.with(|e| {
@@ -527,6 +538,134 @@ fn fill_polygon(mesh: &mut Mesh, pts: &[Pos2], color: impl Fn(Pos2) -> Color32, 
         );
         mesh.add_triangle(ii, io, jo);
         mesh.add_triangle(ii, jo, ji);
+    }
+}
+
+/// 清理一个环：去掉非有限点、重复点与首尾重复；点数不足或面积为 0 时返回 `None`。
+fn clean_ring(pts: &[Pos2]) -> Option<Vec<Pos2>> {
+    let mut pts: Vec<Pos2> = pts
+        .iter()
+        .copied()
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect();
+    pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-8);
+    while pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-8 {
+        pts.pop();
+    }
+    (pts.len() >= 3 && signed_area(&pts).abs() >= 1e-6).then_some(pts)
+}
+
+/// 点是否在多边形内（射线法）。
+fn point_in_ring(p: Pos2, ring: &[Pos2]) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[j]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// 环的羽化顶点：每点一对（不透明、透明），不透明的一侧朝填充区。`hole` 时填充区在环外。
+/// 返回不透明顶点的位置（三角化用）。
+fn feather_ring(mesh: &mut Mesh, pts: &[Pos2], color: Color32, half: f32, hole: bool) -> Vec<Pos2> {
+    let n = pts.len();
+    let area = signed_area(pts);
+    let sign = if area > 0.0 { 1.0 } else { -1.0 };
+    let toward_fill = if hole { 1.0 } else { -1.0 };
+    let base = mesh.vertices.len() as u32;
+    let mut opaque = Vec::with_capacity(n);
+    for i in 0..n {
+        let (prev, cur, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let e0 = (cur - prev).normalized();
+        let e1 = (next - cur).normalized();
+        let n0 = vec2(e0.y, -e0.x) * -sign;
+        let n1 = vec2(e1.y, -e1.x) * -sign;
+        let mut nm = n0 + n1;
+        let len = nm.length();
+        if len < 1e-4 {
+            nm = n0;
+        } else {
+            nm /= len;
+            nm /= nm.dot(n0).max(0.25);
+        }
+        let o = cur + nm * half * toward_fill;
+        mesh.colored_vertex(o, color);
+        mesh.colored_vertex(cur - nm * half * toward_fill, Color32::TRANSPARENT);
+        opaque.push(o);
+    }
+    for i in 0..n as u32 {
+        let j = (i + 1) % n as u32;
+        let (ii, io, ji, jo) = (
+            base + 2 * i,
+            base + 2 * i + 1,
+            base + 2 * j,
+            base + 2 * j + 1,
+        );
+        mesh.add_triangle(ii, io, jo);
+        mesh.add_triangle(ii, jo, ji);
+    }
+    opaque
+}
+
+fn fill_rings(mesh: &mut Mesh, rings: &[Vec<Pos2>], color: Color32, feather: f32) {
+    let rings: Vec<Vec<Pos2>> = rings.iter().filter_map(|r| clean_ring(r)).collect();
+    if rings.len() <= 1 {
+        if let Some(r) = rings.first() {
+            fill_polygon(mesh, r, |_| color, feather);
+        }
+        return;
+    }
+    // 包围盒预筛 + 射线法：每个环被几个环包住（奇偶规则的深度）。
+    let boxes: Vec<Rect> = rings.iter().map(|r| Rect::from_points(r)).collect();
+    let containers = |i: usize| -> Vec<usize> {
+        let p = rings[i][0];
+        (0..rings.len())
+            .filter(|&j| j != i && boxes[j].contains(p) && point_in_ring(p, &rings[j]))
+            .collect()
+    };
+    let parents: Vec<Vec<usize>> = (0..rings.len()).map(containers).collect();
+    let depth: Vec<usize> = parents.iter().map(Vec::len).collect();
+    let half = feather / 2.0;
+    for (i, ring) in rings.iter().enumerate() {
+        if depth[i] % 2 == 1 {
+            continue;
+        }
+        // 这个外环的洞：深度多 1、直接被它包住的环。
+        let holes: Vec<usize> = (0..rings.len())
+            .filter(|&h| depth[h] == depth[i] + 1 && parents[h].contains(&i))
+            .collect();
+        if holes.is_empty() {
+            fill_polygon(mesh, ring, |_| color, feather);
+            continue;
+        }
+        let mut flat: Vec<Pos2> = feather_ring(mesh, ring, color, half, false);
+        let mut bases = vec![mesh.vertices.len() as u32 - 2 * ring.len() as u32];
+        let mut hole_starts: Vec<u32> = Vec::with_capacity(holes.len());
+        for &h in &holes {
+            hole_starts.push(flat.len() as u32);
+            bases.push(mesh.vertices.len() as u32);
+            flat.extend(feather_ring(mesh, &rings[h], color, half, true));
+        }
+        // flat 的第 k 个点 → 网格里的不透明顶点：找它所在的环。
+        let mut starts = vec![0u32];
+        starts.extend(&hole_starts);
+        let vertex = |k: u32| -> u32 {
+            let r = starts.partition_point(|&s| s <= k) - 1;
+            bases[r] + 2 * (k - starts[r])
+        };
+        let mut tris: Vec<u32> = Vec::new();
+        EARCUT.with(|e| {
+            e.borrow_mut()
+                .earcut(flat.iter().map(|p| [p.x, p.y]), &hole_starts, &mut tris)
+        });
+        for t in tris.chunks_exact(3) {
+            mesh.add_triangle(vertex(t[0]), vertex(t[1]), vertex(t[2]));
+        }
     }
 }
 
@@ -681,5 +820,43 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
+    }
+
+    /// 网格里不透明三角形覆盖的面积（羽化边带是半透明的，只计不透明顶点组成的三角形）。
+    fn opaque_area(mesh: &Mesh) -> f32 {
+        mesh.indices
+            .chunks_exact(3)
+            .filter(|t| {
+                t.iter()
+                    .all(|&i| mesh.vertices[i as usize].color.a() == 255)
+            })
+            .map(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum()
+    }
+
+    fn square(x: f32, y: f32, s: f32) -> Vec<Pos2> {
+        vec![
+            Pos2::new(x, y),
+            Pos2::new(x + s, y),
+            Pos2::new(x + s, y + s),
+            Pos2::new(x, y + s),
+        ]
+    }
+
+    #[test]
+    fn fill_rings_keeps_separate_polygons_apart_and_cuts_holes() {
+        // 两个分开的方块（MultiPolygon）+ 第一个方块里的洞：面积 = 100² - 20² + 50²。
+        let rings = [
+            square(0.0, 0.0, 100.0),
+            square(200.0, 0.0, 50.0),
+            square(40.0, 40.0, 20.0),
+        ];
+        let mut mesh = Mesh::default();
+        fill_rings(&mut mesh, &rings, Color32::RED, 0.0);
+        let area = opaque_area(&mesh);
+        assert!((area - (10_000.0 - 400.0 + 2_500.0)).abs() < 1.0, "{area}");
     }
 }

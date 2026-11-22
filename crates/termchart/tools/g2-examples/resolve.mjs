@@ -180,6 +180,13 @@ function fnValue(v, path) {
     const m = v.__fn.match(/\(start = (hcl|lab|hsl|cubehelix|rgb)\(start\)\)/);
     if (m) return m[1];
   }
+  // 数据标签的 formatter(text, datum, i, data)：termchart 里单独的 `d` 是文字、`d.x` 是数据行字段，
+  // 所以前两个参数都绑到 `d`。
+  if (/\.labels\[\d+\]\.formatter$/.test(path) && /^\s*(function\s*\w*\s*)?\(\s*\w+\s*,\s*\w+/.test(v.__fn)) {
+    const d = IR.expr('d');
+    const r = convertFn(v, path, { params: [d, d, IR.expr('i'), IR.data()] });
+    if (r !== null) return r;
+  }
   const e = fnToExpr(v.__fn);
   if (e !== null && !usesEnv(e, v.__env)) return typeof e === 'object' ? e : { expr: e };
   const r = convertFn(v, path, {});
@@ -237,6 +244,15 @@ async function walk(v, path) {
     if (v.type === 'custom' && v.callback && v.callback.__fn) {
       const m = v.callback.__fn.match(/^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/);
       if (m) return { type: 'regression', method: m[1] };
+    }
+    // sort 数据变换的比较函数 `(a, b) => a.x - b.x`：两个参数是数据行，写成 `__data[a].x - __data[b].x`。
+    if (v.type === 'sort' && v.callback && v.callback.__fn !== undefined) {
+      const rowref = (name) => ({ k: 'rowref', i: IR.expr(name) });
+      const r = convertFn(v.callback, `${path}.callback`, { params: [rowref('a'), rowref('b')] });
+      if (r !== null) {
+        const { callback, ...rest } = v;
+        return { ...rest, callback: r };
+      }
     }
     if (v.__fn !== undefined) return fnValue(v, path);
     // 捕获时算好的数据（mocks/g2.js 执行了数据变换里的回调）：回调转换不了时直接用。

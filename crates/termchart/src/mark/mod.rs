@@ -17,7 +17,7 @@ mod relation;
 
 pub use hierarchy::{Pack, PackCircle, Partition, Sunburst, TreeMark, Treemap};
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
-pub use relation::{Chord, ForceGraph, Sankey};
+pub use relation::{Chord, ForceGraph, Sankey, ribbon_polygon};
 
 use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
