@@ -189,7 +189,7 @@ The reviewer provides repository, commit, file, diff, and provenance views. Revi
 On startup, `gsdv` installs local integration assets for the current user:
 
 - agent status hooks under `~/.gsdv/hooks`
-- the bundled `gsdv-wf` and `gsdv-image` skills
+- the bundled `gsdv-wf` and `gsdv-chart` skills (retired ones, such as `gsdv-image`, are removed)
 - a local hook endpoint used by agent status and Helix actions
 
 Runtime state lives under `~/.gsdv`, including workspace metadata, settings, recent documents, favorites, notifications, reviewer scripts, and extra tools.

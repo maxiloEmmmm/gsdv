@@ -220,3 +220,57 @@ fn isolated_store_skips_global_hook_install() {
     assert!(!skip_global_install_for(Some(OsStr::new(""))));
     assert!(!skip_global_install_for(None));
 }
+
+/// 已下线的 skill：只删 gsdv 装的（SKILL.md 声明同名），用户自己的同名目录保留。
+#[test]
+fn retired_skill_cleanup_removes_only_gsdv_installed_dirs() {
+    let root = std::env::temp_dir().join(format!(
+        "gsdv-retired-skill-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ours = root.join("ours");
+    let theirs = root.join("theirs");
+    fs::create_dir_all(&ours).unwrap();
+    fs::create_dir_all(&theirs).unwrap();
+    fs::write(
+        ours.join("SKILL.md"),
+        "---\nname: gsdv-image\ndescription: \"Show a local image\"\n---\n\nbody\n",
+    )
+    .unwrap();
+    fs::write(theirs.join("SKILL.md"), "---\nname: my-image\n---\n").unwrap();
+    remove_retired_skill(&ours, "gsdv-image").unwrap();
+    remove_retired_skill(&theirs, "gsdv-image").unwrap();
+    remove_retired_skill(&root.join("missing"), "gsdv-image").unwrap();
+    assert!(!ours.exists());
+    assert!(theirs.join("SKILL.md").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 已下线的 show-image hook：只删 gsdv 生成的 `image.show` 脚本。
+#[test]
+fn retired_hook_cleanup_removes_only_matching_gsdv_script() {
+    let root = std::env::temp_dir().join(format!(
+        "gsdv-retired-hook-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let ours = root.join("show-image");
+    let theirs = root.join("other");
+    fs::write(
+        &ours,
+        "#!/bin/sh\nexec '/x/gsdv' hook-client --endpoint \"$E\" --key image.show --data \"$1\"\n",
+    )
+    .unwrap();
+    fs::write(&theirs, "#!/bin/sh\necho mine\n").unwrap();
+    remove_retired_hook(&ours, "image.show").unwrap();
+    remove_retired_hook(&theirs, "image.show").unwrap();
+    assert!(!ours.exists());
+    assert!(theirs.exists());
+    let _ = fs::remove_dir_all(root);
+}
