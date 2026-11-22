@@ -117,7 +117,7 @@ impl Mark for Interval {
                 }
             }
         }
-        close_subpixel_gaps(elements, coord);
+        close_subpixel_gaps(elements, coord, kind.transposed);
     }
 
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
@@ -244,7 +244,10 @@ fn band_thickness(coord: &Coordinate, n: &[(f64, f64)]) -> f64 {
 /// 露出来，扇形、圆环上满是小洞。这样的空隙要么加宽到一个子像素（两侧有同色图元、加宽后带仍
 /// 至少一个子像素厚时：同色的带靠缝区分），要么合上（两侧的图元各向外扩一半：颜色已经能区分，
 /// 或者带本身太细）。够宽的空隙保持不变。
-fn close_subpixel_gaps(elements: &mut [Element], coord: &Coordinate) {
+///
+/// 只有带沿半径方向排列（`radial`，转置）时缝宽处处相同、才加宽；扇形之间的缝越往圆心越窄，
+/// 加宽到一个像素也只有外圈连续、里面照样断成虚线，所以只合上。
+fn close_subpixel_gaps(elements: &mut [Element], coord: &Coordinate, radial: bool) {
     struct Gap {
         lo: f64,
         hi: f64,
@@ -308,7 +311,7 @@ fn close_subpixel_gaps(elements: &mut [Element], coord: &Coordinate) {
         .map(|g| {
             let mid = (g.lo + g.hi) / 2.0;
             let same_color = g.left.iter().any(|c| g.right.contains(c));
-            if same_color && g.thin - (pixel - g.width) >= pixel {
+            if radial && same_color && g.thin - (pixel - g.width) >= pixel {
                 let half = (g.hi - g.lo) * pixel / g.width / 2.0;
                 (g.lo, g.hi, mid - half, mid + half)
             } else {
