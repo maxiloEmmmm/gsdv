@@ -323,6 +323,17 @@ impl Chart {
 
     /// 布局（按尺寸与影响布局的状态缓存）。
     pub fn layout(&mut self, width: u16, height: u16, state: &ChartState) -> Option<&Plan> {
+        self.layout_at(width, height, state, Instant::now())
+    }
+
+    /// 布局；`now` 是动画时钟（与 `render` 收到的时间一致）。
+    fn layout_at(
+        &mut self,
+        width: u16,
+        height: u16,
+        state: &ChartState,
+        now: Instant,
+    ) -> Option<&Plan> {
         let key = (width, height, state.layout_key(), self.version);
         if self.plan_key != Some(key) {
             let prepared = self.prepare().ok()?.clone();
@@ -330,8 +341,15 @@ impl Chart {
             let old = self.plan.replace(plan);
             // 数据变化（版本号变了）才做 morph；尺寸或状态变化不动画。
             if self.pending_animation && self.plan_key.is_some_and(|k| k.3 != self.version) {
-                self.previous = old;
-                self.animation = Some((Instant::now(), self.duration()));
+                // 上一段动画还没播完：从画面上此刻的样子出发，而不是从上一段的终点跳过去。
+                let progress = self.progress(now);
+                self.previous = match (old, self.previous.take()) {
+                    (Some(target), Some(from)) if progress < 1.0 => {
+                        Some(crate::animate::snapshot(&target, &from, progress))
+                    }
+                    (old, _) => old,
+                };
+                self.animation = Some((now, self.duration()));
             }
             // timingKeyframe 换帧：上一帧按 key / groupKey 配对后做 morph。
             if let Some(k) = &mut self.keyframes
@@ -383,7 +401,7 @@ impl Chart {
     /// 渲染到内部画布并返回它。spec 有错时画出错误信息。
     pub fn render(&mut self, width: u16, height: u16, state: &ChartState, now: Instant) -> &Raster {
         self.advance_keyframes(now);
-        if self.layout(width, height, state).is_none() {
+        if self.layout_at(width, height, state, now).is_none() {
             self.raster.reset(width, height, None);
             if let Some(e) = &self.error {
                 let msg = format!("图表配置错误 {e}");
