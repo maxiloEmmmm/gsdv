@@ -749,7 +749,13 @@ impl ScaleDesc {
                 }
                 // 常量定义域（所有值相同）：两侧各扩一半，值落在中间（G2 归一化退化定义域时取 0.5），
                 // 不再除零或贴边。带 zero 的全零定义域取 [0, 1]。
-                if d0 == d1 && explicit.is_empty() && min.is_none() && max.is_none() {
+                // G2（像素后端）保持退化定义域：归一化取 0.5，刻度只有这个值（d3 ticks(v, v) = [v]）。
+                if d0 == d1
+                    && policy != TickPolicy::G2
+                    && explicit.is_empty()
+                    && min.is_none()
+                    && max.is_none()
+                {
                     if d0 == 0.0 && opts.get("zero").bool() == Some(true) {
                         d1 = 1.0;
                     } else {
