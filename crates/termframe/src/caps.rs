@@ -19,6 +19,12 @@ pub struct Capabilities {
     pub background_color_erase: bool,
     /// 运行在 tmux 内。
     pub in_tmux: bool,
+    /// 支持 kitty 文字尺寸协议（OSC 66：`ESC ] 66 ; s=2 ; 文字 ST` 画放大的字，可以只占一行里的一段）。
+    /// 由查询检测：`OSC 66 ; w=2 ; 空格` 前后各发一次光标位置查询，光标前进两格即支持。
+    pub text_sizing: bool,
+    /// 支持 DEC 双宽双高行（`ESC # 3` / `ESC # 4` / `ESC # 6`）。没有查询方法，按环境变量推断
+    /// （xterm、VTE、Konsole、Windows Terminal、Terminal.app、WezTerm、mintty）；作用于整行。
+    pub double_size_lines: bool,
     /// 终端是否回复了查询（false 表示超时或未查询，以上查询类字段为保守值）。
     pub queried: bool,
 }
@@ -33,6 +39,8 @@ impl Default for Capabilities {
             scroll_regions: true,
             background_color_erase: true,
             in_tmux: false,
+            text_sizing: false,
+            double_size_lines: false,
             queried: false,
         }
     }
@@ -49,6 +57,7 @@ impl Capabilities {
                 || colorterm.contains("24bit")
                 || !term.is_empty(),
             in_tmux: !env("TMUX").is_empty(),
+            double_size_lines: double_size_lines_from_env(|k| std::env::var(k).ok()),
             // 极少数终端没有 BCE；`TERM=dumb` 等情况保守处理。
             background_color_erase: term != "dumb",
             scroll_regions: term != "dumb",
@@ -64,12 +73,28 @@ impl Capabilities {
             self.synchronized_output = parsed.synchronized_output;
             self.kitty_keyboard = parsed.kitty_keyboard;
             self.sixel = parsed.sixel;
+            self.text_sizing = parsed.text_sizing;
         }
     }
 }
 
-/// 查询序列：同步输出模式、kitty 键盘、最后 DA1 作为哨兵。
-pub const QUERY: &[u8] = b"\x1b[?2026$p\x1b[?u\x1b[c";
+/// 按环境变量推断终端是否支持 DEC 双宽双高行（tmux 里不用：tmux 不转发行属性）。
+pub fn double_size_lines_from_env(env: impl Fn(&str) -> Option<String>) -> bool {
+    let has = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+    if has("TMUX") {
+        return false;
+    }
+    let program = env("TERM_PROGRAM").unwrap_or_default();
+    has("XTERM_VERSION")
+        || has("VTE_VERSION")
+        || has("KONSOLE_VERSION")
+        || has("WT_SESSION")
+        || matches!(program.as_str(), "Apple_Terminal" | "WezTerm" | "mintty")
+}
+
+/// 查询序列：同步输出模式、kitty 键盘、kitty 文字尺寸（回车后光标位置 → `OSC 66 w=2` 的空格 →
+/// 光标位置，再回车擦掉这一行），最后 DA1 作为哨兵。
+pub const QUERY: &[u8] = b"\x1b[?2026$p\x1b[?u\r\x1b[6n\x1b]66;w=2; \x07\x1b[6n\r\x1b[2K\x1b[c";
 
 /// 解析出的查询结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,6 +107,8 @@ pub struct QueryReplies {
     pub kitty_keyboard: bool,
     /// DA1 参数包含 4（Sixel）。
     pub sixel: bool,
+    /// 两次光标位置回复之间前进了两格（kitty 文字尺寸协议，`OSC 66 ; w=2`）。
+    pub text_sizing: bool,
 }
 
 /// 解析终端回复字节流中的 DECRPM / kitty / DA1。
@@ -89,6 +116,7 @@ pub struct QueryReplies {
 /// 示例：`ESC[?2026;2$y ESC[?0u ESC[?62;4c` -> 同步输出、kitty、Sixel 都为 true。
 pub fn parse_replies(bytes: &[u8]) -> QueryReplies {
     let mut result = QueryReplies::default();
+    let mut cpr_cols: Vec<u32> = Vec::new();
     let mut index = 0;
     while index + 2 < bytes.len() {
         if bytes[index] != 0x1b || bytes[index + 1] != b'[' {
@@ -115,6 +143,17 @@ pub fn parse_replies(bytes: &[u8]) -> QueryReplies {
                 result.synchronized_output = (1..=4).contains(&state);
             }
             b'u' if params.first() == Some(&b'?') => result.kitty_keyboard = true,
+            b'R' if !params.starts_with(b"?") => {
+                // CPR：`行;列R`。
+                let col = params.split(|byte| *byte == b';').nth(1).map(|part| {
+                    part.iter()
+                        .take_while(|byte| byte.is_ascii_digit())
+                        .fold(0_u32, |acc, byte| acc * 10 + u32::from(byte - b'0'))
+                });
+                if let Some(col) = col {
+                    cpr_cols.push(col);
+                }
+            }
             b'c' if params.first() == Some(&b'?') => {
                 result.da1 = true;
                 result.sixel = params[1..]
@@ -125,6 +164,7 @@ pub fn parse_replies(bytes: &[u8]) -> QueryReplies {
         }
         index = end + 1;
     }
+    result.text_sizing = matches!(cpr_cols.as_slice(), [a, b, ..] if *b == a + 2);
     result
 }
 

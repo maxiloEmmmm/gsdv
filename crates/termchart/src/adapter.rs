@@ -1,5 +1,6 @@
 //! termframe 适配器（feature `termframe`）：把字符格画布画进 termframe 帧（图片用终端图片协议画，
-//! 见 [`ImageLayer`]），并把 crossterm 输入转成图表输入。
+//! 见 [`ImageLayer`]；放大的文字用 kitty 文字尺寸协议或 DEC 双宽双高行画，见 [`TextLayer`]），
+//! 并把 crossterm 输入转成图表输入。
 
 use crate::interaction::{Input, Key};
 use crate::raster::{CONTINUATION, Raster, Style};
@@ -223,6 +224,137 @@ impl ImageLayer {
     }
 }
 
+/// 放大文字的画法（见 [`TextLayer`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextScaling {
+    /// 不画（字符格里的块字体就是最终画面）。
+    Off,
+    /// kitty 文字尺寸协议（OSC 66 `s=2`）：可以只占一行里的一段。
+    Kitty,
+    /// DEC 双宽双高行（`ESC # 3` / `ESC # 4`）：作用于整行，只在图表占满整行、
+    /// 那两行里只有这段文字时使用。
+    Dec,
+}
+
+/// 用终端的放大文字画 [`Raster::scaled_text`]（大标题、仪表盘 / 水波图中心数字、统计卡片）。
+///
+/// 字符格里已经按块字体画好了替代，所以不支持的终端什么都不用做；支持时在 [`draw`] 之后调用
+/// [`TextLayer::draw`]，同一位置画真正放大的字（一个窄字符占 2 列 × 2 行，与块字体的几何相同）：
+/// - kitty（OSC 66）：放大的字是跨两行的一个格，下一行重画（擦行）时会把它擦掉，所以两行各放一个
+///   overlay（第二行的 overlay 用绝对定位回到第一行重画），哪一行重画都会把字补上。
+/// - DEC：两行分别设成双高的上半、下半（`ESC # 3` / `ESC # 4`），整行擦掉后按半宽的列写字；
+///   上一帧是双高、这一帧不是的行发 `ESC # 5` 恢复单宽。
+#[derive(Debug)]
+pub struct TextLayer {
+    mode: TextScaling,
+    /// 上一帧设成双高的行（帧坐标）。
+    double_rows: Vec<u16>,
+}
+
+impl TextLayer {
+    /// 指定画法。
+    pub fn new(mode: TextScaling) -> TextLayer {
+        TextLayer {
+            mode,
+            double_rows: Vec::new(),
+        }
+    }
+
+    /// 按终端能力选择：kitty 文字尺寸协议优先，其次 DEC 双宽双高行（tmux 里都不用）。
+    pub fn detect(caps: &termframe::Capabilities) -> TextLayer {
+        TextLayer::new(if caps.in_tmux {
+            TextScaling::Off
+        } else if caps.text_sizing {
+            TextScaling::Kitty
+        } else if caps.double_size_lines {
+            TextScaling::Dec
+        } else {
+            TextScaling::Off
+        })
+    }
+
+    /// 当前画法。
+    pub fn mode(&self) -> TextScaling {
+        self.mode
+    }
+
+    /// 把画布 `raster`（画在帧的 `(x, y)` 处）里放大的文字用终端协议画出来。
+    pub fn draw(&mut self, raster: &Raster, frame: &mut termframe::Frame, x: u16, y: u16) {
+        match self.mode {
+            TextScaling::Off => {}
+            TextScaling::Kitty => draw_kitty_text(raster, frame, x, y),
+            TextScaling::Dec => self.draw_dec(raster, frame, x, y),
+        }
+    }
+
+    fn draw_dec(&mut self, raster: &Raster, frame: &mut termframe::Frame, x: u16, y: u16) {
+        let mut rows: Vec<u16> = Vec::new();
+        // 整行属性：图表必须占满整行，而且那两行里除了这段文字都是空的。
+        let full_width = x == 0 && raster.width() == frame.size().0;
+        for run in raster.scaled_text() {
+            let (Ok(rx), Ok(ry)) = (u16::try_from(run.x), u16::try_from(run.y)) else {
+                continue;
+            };
+            let inside = |col: i32| col >= run.x && col < run.x + run.cols();
+            let alone = (ry..ry + 2).all(|row| {
+                (0..raster.width())
+                    .all(|col| inside(i32::from(col)) || raster.cell(col, row).ch == ' ')
+            });
+            if !full_width || !alone || rows.contains(&(y + ry)) {
+                continue;
+            }
+            for (k, attr) in [(0u16, '3'), (1, '4')] {
+                let row = y + ry + k;
+                let mut seq = format!("\x1b#{attr}\x1b[0m\x1b[2K\x1b[{}G", rx / 2 + 1);
+                push_styled(&mut seq, &run.text, run.style);
+                frame.raw_with_width(0, row, frame.size().0, seq);
+                rows.push(row);
+            }
+        }
+        for &row in &self.double_rows {
+            if !rows.contains(&row) && row < frame.size().1 {
+                frame.raw_with_width(0, row, 0, "\x1b#5");
+            }
+        }
+        self.double_rows = rows;
+    }
+}
+
+/// kitty 文字尺寸协议：每段文字在第一行放一个 overlay，第二行放一个绝对定位回第一行的同样内容。
+fn draw_kitty_text(raster: &Raster, frame: &mut termframe::Frame, x: u16, y: u16) {
+    for run in raster.scaled_text() {
+        let (Ok(rx), Ok(ry), Ok(cols)) = (
+            u16::try_from(run.x),
+            u16::try_from(run.y),
+            u16::try_from(run.cols()),
+        ) else {
+            continue;
+        };
+        let (col, row) = (x + rx, y + ry);
+        let mut body = String::new();
+        convert(run.style).write_sgr(&mut body);
+        body.push_str(&format!(
+            "\x1b]66;s={};{}\x07\x1b[0m",
+            run.scale,
+            run.text.replace(['\x07', '\x1b'], "")
+        ));
+        frame.raw_with_width(col, row, cols, body.clone());
+        frame.raw_with_width(
+            col,
+            row + 1,
+            cols,
+            format!("\x1b[{};{}H{body}", row + 1, col + 1),
+        );
+    }
+}
+
+/// 写一段带样式的文字（SGR + 文字 + 重置）。
+fn push_styled(out: &mut String, text: &str, style: Style) {
+    let mut painted = String::new();
+    convert(style).paint_into(text, &mut painted);
+    out.push_str(&painted);
+}
+
 /// crossterm 事件 → 图表输入（坐标换算成相对图表左上角 `(x, y)`）。不相关的事件返回 `None`。
 pub fn input(event: &crossterm::event::Event, x: u16, y: u16) -> Option<Input> {
     use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
@@ -300,6 +432,76 @@ mod tests {
         let mut frame = termframe::Frame::new((30, 12));
         layer.draw(&Raster::new(30, 12), &mut frame, 0, 0);
         assert!(overlays(&frame).join("").contains("a=d,d=i,i=1,p=1"));
+    }
+
+    fn big_title_chart() -> Raster {
+        let mut chart = Chart::from_json(
+            r#"{"type":"interval","data":[{"x":"a","y":1}],"encode":{"x":"x","y":"y"},
+                "title":{"title":"42","titleFontSize":32}}"#,
+        )
+        .unwrap();
+        chart
+            .render(30, 10, &ChartState::default(), Instant::now())
+            .clone()
+    }
+
+    #[test]
+    fn kitty_text_layer_draws_scaled_text_on_both_rows() {
+        let raster = big_title_chart();
+        let mut layer = TextLayer::new(TextScaling::Kitty);
+        let mut frame = termframe::Frame::new((30, 10));
+        draw(&raster, &mut frame, 0, 0);
+        layer.draw(&raster, &mut frame, 0, 0);
+        let first = frame.lines()[0].overlays.last().unwrap();
+        assert!(
+            first.text.contains("\x1b]66;s=2;42\x07"),
+            "{:?}",
+            first.text
+        );
+        assert_eq!(first.width, 4);
+        // 第二行的 overlay 绝对定位回第一行重画（第二行重画擦掉了跨行的大字时补上）。
+        let second = frame.lines()[1].overlays.last().unwrap();
+        assert!(second.text.starts_with("\x1b[1;1H") && second.text.contains("66;s=2;42"));
+    }
+
+    #[test]
+    fn dec_text_layer_sets_double_height_lines_and_restores_them() {
+        let raster = big_title_chart();
+        let mut layer = TextLayer::new(TextScaling::Dec);
+        let mut frame = termframe::Frame::new((30, 10));
+        draw(&raster, &mut frame, 0, 0);
+        layer.draw(&raster, &mut frame, 0, 0);
+        let top = &frame.lines()[0].overlays.last().unwrap().text;
+        let bottom = &frame.lines()[1].overlays.last().unwrap().text;
+        assert!(top.starts_with("\x1b#3") && top.contains("42"), "{top:?}");
+        assert!(
+            bottom.starts_with("\x1b#4") && bottom.contains("42"),
+            "{bottom:?}"
+        );
+        // 下一帧没有大字：两行恢复单宽。
+        let mut frame = termframe::Frame::new((30, 10));
+        layer.draw(&Raster::new(30, 10), &mut frame, 0, 0);
+        assert_eq!(&*frame.lines()[0].overlays[0].text, "\x1b#5");
+        assert_eq!(&*frame.lines()[1].overlays[0].text, "\x1b#5");
+        // 图表不占满整行时不用整行属性。
+        let mut frame = termframe::Frame::new((40, 10));
+        let mut layer = TextLayer::new(TextScaling::Dec);
+        layer.draw(&raster, &mut frame, 0, 0);
+        assert!(frame.lines()[0].overlays.is_empty());
+    }
+
+    #[test]
+    fn text_layer_detects_kitty_then_dec_and_skips_tmux() {
+        let mut caps = termframe::Capabilities {
+            text_sizing: true,
+            double_size_lines: true,
+            ..Default::default()
+        };
+        assert_eq!(TextLayer::detect(&caps).mode(), TextScaling::Kitty);
+        caps.text_sizing = false;
+        assert_eq!(TextLayer::detect(&caps).mode(), TextScaling::Dec);
+        caps.in_tmux = true;
+        assert_eq!(TextLayer::detect(&caps).mode(), TextScaling::Off);
     }
 
     #[test]
