@@ -433,6 +433,23 @@ pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
     if n < 3 {
         return Vec::new();
     }
+    // 凸多边形（矩形、扇形、圆）直接扇形三角化：最常见，也最便宜。
+    let cross = |i: usize| {
+        let (a, b, c) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+        (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+    };
+    let (mut pos, mut neg) = (false, false);
+    for i in 0..n {
+        let z = cross(i);
+        pos |= z > 1e-6;
+        neg |= z < -1e-6;
+        if pos && neg {
+            break;
+        }
+    }
+    if !(pos && neg) {
+        return (1..n as u32 - 1).map(|k| [0, k, k + 1]).collect();
+    }
     thread_local! {
         static EARCUT: std::cell::RefCell<earcut::Earcut<f32>> =
             std::cell::RefCell::new(earcut::Earcut::new());
