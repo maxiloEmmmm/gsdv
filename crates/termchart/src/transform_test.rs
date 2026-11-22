@@ -172,3 +172,46 @@ fn symmetry_y_centers_each_group_on_the_widest() {
     assert_eq!((s.num("y1", 0), s.num("y", 1)), (0.0, 8.0));
     assert_eq!((s.num("y", 2), s.num("y", 3)), (1.0, 7.0));
 }
+
+#[test]
+fn bin_x_outputs_bins_in_ascending_order_for_unsorted_input() {
+    let rows = [7, 1, 9, 3, 5]
+        .iter()
+        .map(|&v| vec![("v", Value::from(v))])
+        .collect();
+    let mut s = state(rows, &[("x", "v")]);
+    apply(
+        &opt! {"type" => "binX", "y" => "count", "thresholds" => vec![0.0, 4.0, 8.0, 12.0]},
+        &mut s,
+    )
+    .unwrap();
+    let starts: Vec<f64> = s.index.iter().map(|&r| s.num("x", r)).collect();
+    assert_eq!(starts, vec![0.0, 4.0, 8.0]);
+}
+
+#[test]
+fn maybe_zero_y1_is_added_before_y_exists() {
+    let rows = (0..4).map(|i| vec![("v", Value::from(i))]).collect();
+    let mut s = state(rows, &[("x", "v")]);
+    apply(&opt! {"type" => "maybeZeroY1"}, &mut s).unwrap();
+    apply(&opt! {"type" => "binX", "y" => "count"}, &mut s).unwrap();
+    assert!(s.channel("y").is_some() && s.channel("y1").is_some());
+}
+
+#[test]
+fn sort_x_channel_option_sorts_by_that_channel() {
+    let rows = vec![("b", 3), ("a", 9), ("c", 1)]
+        .into_iter()
+        .map(|(k, v)| vec![("k", Value::from(k)), ("v", Value::from(v))])
+        .collect();
+    let mut s = state(rows, &[("x", "k"), ("y", "v")]);
+    apply(&opt! {"type" => "sortX", "channel" => "x"}, &mut s).unwrap();
+    let domain: Vec<String> = s
+        .opts
+        .at("scale.x.domain")
+        .arr()
+        .iter()
+        .map(|d| d.str().unwrap().to_string())
+        .collect();
+    assert_eq!(domain, vec!["a", "b", "c"]);
+}

@@ -54,11 +54,11 @@ spec ──prepare（与尺寸无关，可在后台线程）──▶ Prepared �
 |---|---|
 | mark | interval line area point text lineX lineY rect range rangeX rangeY cell link vector polygon box boxplot（层级、关系、地理、仪表等见 `docs/g2-differences.md` 的覆盖表） |
 | 变换 | stackY normalizeY dodgeX groupX groupY group groupColor groupN binX bin sortX sortY sortColor sort filter select selectX selectY symmetryY diffY jitter jitterX jitterY sample flexX，以及 G2 的 maybe* 推断变换 |
-| 数据变换 | filter slice sort sortBy pick rename fold map ema kde（`fetch` 由宿主负责） |
+| 数据变换 | filter slice sort sortBy pick rename fold map ema kde join venn regression；数据连接器 inline、column（`fetch` 由宿主负责） |
 | 比例尺 | linear log pow sqrt time band point ordinal identity sequential quantize quantile threshold；Extended Wilkinson 刻度、日历时间刻度、d3-format / strftime |
 | 坐标系 | cartesian transpose polar theta radial radar helix fisheye |
 | 组合 | view spaceLayer spaceFlex facetRect repeatMatrix |
-| 组件 | 坐标轴（标签自动隐藏/截断，不旋转）、分类与连续图例、标题、数据标签（overlapHide / overlapDodgeY / exceedAdjust / overflowHide / contrastReverse）、tooltip + 十字线 |
+| 组件 | 坐标轴（标签自动隐藏/截断，不旋转；独立 y 比例尺的副轴画在右侧）、分类与连续图例（上 / 下 / 左右竖排）、slider 与 scrollbar（一行的轨道，控制视口）、标题、数据标签（overlapHide / overlapDodgeY / exceedAdjust / overflowHide / contrastReverse）、tooltip + 十字线 |
 | 交互 | tooltip、legendFilter、legendHighlight、elementHighlight(ByColor/ByX)、elementSelect(ByColor/ByX)、brushX/Y/XY Filter 与 Highlight、滚轮缩放、键盘导航 |
 | 表达式 | 代替 JS 回调：`d.a.b`、`d.x[0]`、日期/数字/字符串方法、`Math.*`、三元、数组字面量 |
 

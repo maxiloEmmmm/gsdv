@@ -150,3 +150,183 @@ fn facet_circle_places_one_view_per_value_around_a_circle() {
     assert!(text.contains("Jan") && text.contains("Apr"));
     assert!(plan.elements.len() >= 8);
 }
+
+const DUAL: &str = r#"[
+  {"t": "a", "w": 2, "p": 300}, {"t": "b", "w": 6, "p": 100}, {"t": "c", "w": 4, "p": 200}
+]"#;
+
+#[test]
+fn independent_y_scale_gets_own_domain_and_right_axis() {
+    let spec = format!(
+        r#"{{"type": "view", "data": {DUAL}, "children": [
+            {{"type": "interval", "encode": {{"x": "t", "y": "w"}}, "axis": {{"y": {{"title": "Waiting"}}}}}},
+            {{"type": "line", "encode": {{"x": "t", "y": "p"}}, "scale": {{"y": {{"independent": true}}}},
+              "axis": {{"y": {{"position": "right", "title": "People"}}}}}}]}}"#
+    );
+    let (c, text) = render(&spec, 60, 16);
+    let view = &c.plan().expect("plan").views[0];
+    let left = view
+        .axes
+        .iter()
+        .find(|a| a.position == "left")
+        .expect("left");
+    let right = view
+        .axes
+        .iter()
+        .find(|a| a.position == "right")
+        .expect("right");
+    assert_ne!(left.scale, right.scale);
+    assert_eq!(left.title.as_deref(), Some("Waiting"));
+    assert_eq!(right.title.as_deref(), Some("People"));
+    assert!(
+        right.rect.0 >= (view.plot.0 + view.plot.2) as i32,
+        "右侧轴在绘图区右边"
+    );
+    // 各自的定义域：左轴到 6，右轴到 300。
+    assert!(view.scales[left.scale].d1 < 10.0);
+    assert!(view.scales[right.scale].d1 >= 300.0);
+    assert!(text.contains("300") && text.contains("People"), "{text}");
+}
+
+#[test]
+fn all_independent_y_scales_use_first_as_left_and_stack_others_right() {
+    let spec = format!(
+        r#"{{"type": "view", "data": {DUAL}, "children": [
+            {{"type": "line", "encode": {{"x": "t", "y": "w"}}, "scale": {{"y": {{"independent": true}}}}}},
+            {{"type": "line", "encode": {{"x": "t", "y": "p"}}, "scale": {{"y": {{"independent": true}}}}}},
+            {{"type": "line", "encode": {{"x": "t", "y": {{"expr": "d.p * 10"}}}}, "scale": {{"y": {{"independent": true}}}}}}]}}"#
+    );
+    let (c, _) = render(&spec, 70, 16);
+    let view = &c.plan().expect("plan").views[0];
+    assert_eq!(view.axes.iter().filter(|a| a.position == "left").count(), 1);
+    let rights: Vec<_> = view.axes.iter().filter(|a| a.position == "right").collect();
+    assert_eq!(rights.len(), 2);
+    assert!(rights[0].rect.0 < rights[1].rect.0, "右侧轴并排不重叠");
+}
+
+#[test]
+fn main_axis_position_and_axis_arrays_move_axes_to_other_side() {
+    let spec = format!(
+        r#"{{"type": "interval", "data": {DUAL}, "encode": {{"x": "t", "y": "w"}},
+            "axis": {{"x": {{"position": "top"}}, "y": [{{"title": false}}, {{"position": "right"}}]}}}}"#
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let positions: Vec<&str> = c.plan().expect("plan").views[0]
+        .axes
+        .iter()
+        .map(|a| a.position)
+        .collect();
+    assert!(positions.contains(&"top"), "{positions:?}");
+    assert!(!positions.contains(&"bottom"), "{positions:?}");
+    assert!(
+        positions.contains(&"left") && positions.contains(&"right"),
+        "{positions:?}"
+    );
+}
+
+#[test]
+fn mark_axis_false_only_hides_channels_of_that_mark() {
+    // 文字 mark 没有 x / y 通道，它的 axis: false 不影响视图的坐标轴（G2 按通道合并）。
+    let spec = format!(
+        r#"{{"type": "view", "data": {DUAL}, "children": [
+            {{"type": "interval", "encode": {{"x": "t", "y": "w"}}}},
+            {{"type": "text", "data": [{{"s": "hi"}}], "encode": {{"text": "s"}},
+              "style": {{"x": "50%", "y": "50%"}}, "axis": false}}]}}"#
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let view = &c.plan().expect("plan").views[0];
+    assert!(view.axes.iter().any(|a| a.position == "left"));
+    assert!(view.axes.iter().any(|a| a.position == "bottom"));
+}
+
+#[test]
+fn null_legend_and_null_axis_title_hide_them() {
+    let spec = format!(
+        r#"{{"type": "interval", "data": {DUAL}, "encode": {{"x": "t", "y": "w", "color": "t"}},
+            "legend": null, "axis": {{"y": {{"title": null}}, "x": null}}}}"#
+    );
+    let (c, text) = render(&spec, 60, 16);
+    let view = &c.plan().expect("plan").views[0];
+    assert!(view.legends.is_empty(), "{text}");
+    assert!(!view.axes.iter().any(|a| a.position == "bottom"), "{text}");
+    let left = view
+        .axes
+        .iter()
+        .find(|a| a.position == "left")
+        .expect("left");
+    assert_eq!(left.title, None);
+}
+
+#[test]
+fn point_at_domain_maximum_stays_inside_plot() {
+    let spec = r#"{"type": "point", "data": [{"x": 0, "y": 0}, {"x": 10, "y": 5}],
+                   "encode": {"x": "x", "y": "y"}, "scale": {"x": {"nice": false}}}"#;
+    let (c, text) = render(spec, 40, 12);
+    assert_eq!(text.matches('●').count(), 2, "{text}");
+    let _ = c;
+}
+
+#[test]
+fn slider_values_set_initial_viewport_and_draw_one_row_widget() {
+    let spec = r#"{"type": "point", "data": [{"x": 0, "y": 1}, {"x": 50, "y": 2}, {"x": 100, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "slider": {"x": {"values": [0.25, 0.75]}}}"#;
+    let (c, text) = render(spec, 60, 16);
+    let view = &c.plan().unwrap().views[0];
+    let x = view.scales.iter().find(|s| &*s.key == "x").unwrap();
+    assert_eq!((x.d0, x.d1), (25.0, 75.0));
+    assert_eq!(view.widgets.len(), 1);
+    let w = &view.widgets[0];
+    assert!(w.slider && !w.vertical);
+    assert_eq!(w.window, (0.25, 0.75));
+    assert_eq!(w.rect.3, 1, "一行");
+    assert!(w.rect.1 > (view.plot.1 + view.plot.3) as i32, "在 x 轴下面");
+    assert_eq!(
+        w.labels.as_ref().map(|l| (l.0.as_str(), l.1.as_str())),
+        Some(("25", "75"))
+    );
+    // 视口外的点不画（只剩 x = 50）。
+    assert_eq!(text.matches('●').count(), 1, "{text}");
+}
+
+#[test]
+fn scrollbar_ratio_and_value_window_band_categories() {
+    let rows: Vec<String> = (0..10)
+        .map(|i| format!(r#"{{"k": "c{i}", "v": {}}}"#, i + 1))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{}], "encode": {{"x": "k", "y": "v"}},
+            "scrollbar": {{"x": {{"ratio": 0.3, "value": 1}}, "y": {{}}}}}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let view = &c.plan().unwrap().views[0];
+    let x = view.scales.iter().find(|s| &*s.key == "x").unwrap();
+    assert_eq!(x.cats.len(), 3);
+    assert_eq!(x.cats[0].to_string(), "c7", "滚到最后");
+    let kinds: Vec<(bool, bool)> = view
+        .widgets
+        .iter()
+        .map(|w| (w.slider, w.vertical))
+        .collect();
+    assert_eq!(kinds, vec![(false, false), (false, true)]);
+}
+
+#[test]
+fn clicking_slider_track_moves_the_window() {
+    let spec = r#"{"type": "line", "data": [{"x": 0, "y": 1}, {"x": 100, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "slider": {"x": {"values": [0, 0.2]}}}"#;
+    let (c, _) = render(spec, 60, 16);
+    let w = c.plan().unwrap().views[0].widgets[0].clone();
+    let (x, y) = (w.rect.0 + w.rect.2 * 3 / 4, w.rect.1);
+    let actions = c.handle(
+        &ChartState::default(),
+        crate::interaction::Input::Click(x as u16, y as u16),
+    );
+    let window = actions.iter().find_map(|a| match a {
+        crate::state::Action::ViewportX(0, Some(r)) => Some(*r),
+        _ => None,
+    });
+    let (a, b) = window.expect("ViewportX");
+    assert!((b - a - 0.2).abs() < 1e-9, "宽度不变");
+    assert!(a > 0.5, "窗口移到点击处 {a}");
+}

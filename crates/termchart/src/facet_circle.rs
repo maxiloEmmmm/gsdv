@@ -110,7 +110,7 @@ pub(crate) fn rewrite(node: &Opt, data: &Opt, path: &str) -> Result<Opt, SpecErr
         .with("children", Opt::Arr(layers)))
 }
 
-fn value_opt(v: &Value) -> Opt {
+pub(crate) fn value_opt(v: &Value) -> Opt {
     match v {
         Value::Num(n) => Opt::from(*n),
         Value::Bool(b) => Opt::from(*b),

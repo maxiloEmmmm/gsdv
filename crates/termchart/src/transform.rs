@@ -122,14 +122,18 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
     let len = state.data.len();
     match name {
         // ---- 推断变换 ----
+        // G2 只看 y1：没有 y 时也补 y1 = 0（binX 之类的变换随后才生成 y）。
         "maybeZeroY1" => {
-            if state.channel("y1").is_none() && state.channel("y").is_some() {
+            if state.channel("y1").is_none() {
                 set_num(state, "y1", vec![0.0; len], None);
             }
         }
         "maybeZeroX" | "maybeZeroY" => {
             let ch = if name == "maybeZeroX" { "x" } else { "y" };
-            if state.channel(ch).is_none() {
+            // G2 的 text 不做 maybeZero（缺位置时用 style.x / style.y 的独立比例尺），
+            // 补出来的 0 会并进共享比例尺并用 guide: false 关掉整个视图的坐标轴。
+            let text = state.opts.get("type").str() == Some("text");
+            if state.channel(ch).is_none() && !text {
                 set_num(state, ch, vec![0.0; len], None);
                 state.opts.obj_mut();
                 let mut scale = state.opts.get("scale").clone();
@@ -583,6 +587,8 @@ fn bin_x(spec: &Opt, state: &mut MarkState) {
             })
             .push(r);
     }
+    // 分箱按数值从小到大输出（带比例尺按首次出现排类别：数据无序时直方图会乱序）。
+    order.sort_by_key(|(b, _)| *b);
     let reducers: Vec<(String, String)> = spec
         .as_obj()
         .map(|o| {
@@ -740,9 +746,12 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
     let Some(key_col) = state.channel(channel).cloned() else {
         return;
     };
+    // G2 的 `by` 默认是通道自己（`{type: 'sortX', channel: 'x'}` 按 x 自身排序）；
+    // 什么都没给时终端版按另一个位置通道（数值）排序，这是 G2 示例里几乎总是想要的效果。
     let by = spec
         .get("by")
         .str()
+        .or_else(|| spec.get("channel").str())
         .unwrap_or(if channel == "y" { "x" } else { "y" })
         .to_string();
     let reducer = spec.get("reducer").str().unwrap_or("max").to_string();

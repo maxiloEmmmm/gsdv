@@ -117,6 +117,9 @@ pub struct ScaleDesc {
     pub temporal: bool,
     /// 稳定的类别顺序（跨数据更新记住的颜色分配；空表示不固定）。
     pub pinned: Vec<Value>,
+    /// 这个比例尺自己的坐标轴 / 图例选项：成员 mark 的 `axis.<通道>` / `legend.<通道>`
+    /// 按 mark 顺序合并（`false` 表示关闭，`Null` 表示没有设置）。独立比例尺的副坐标轴用它。
+    pub guide: Opt,
 }
 
 /// 值域。
@@ -141,6 +144,35 @@ pub enum Formatter {
     Time(Arc<str>),
     /// 表达式（变量 `value` / `d`）。
     Expr(Expr),
+}
+
+impl Formatter {
+    /// 格式化；不适用（数值格式遇到文字）或表达式求值失败（结果为空）时返回 `None`，
+    /// 调用方退回默认格式。
+    pub fn apply(&self, value: &Value, offset_ms: i64) -> Option<String> {
+        match self {
+            Formatter::Number(f) => match value.as_f64() {
+                Some(x) if !matches!(value, Value::Str(_)) => Some(f.format(x)),
+                _ => None,
+            },
+            Formatter::Time(p) => value.as_f64().map(|t| time_format(t as i64, p, offset_ms)),
+            Formatter::Expr(e) => {
+                struct V<'a>(&'a Value);
+                impl Scope for V<'_> {
+                    fn field(&self, _: &str) -> Value {
+                        Value::Null
+                    }
+                    fn var(&self, name: &str) -> Option<Value> {
+                        matches!(name, "value" | "v" | "d" | "datum").then(|| self.0.clone())
+                    }
+                }
+                match e.eval(&V(value)) {
+                    Value::Null => None,
+                    r => Some(r.to_string()),
+                }
+            }
+        }
+    }
 }
 
 /// 实例化的比例尺。
@@ -181,6 +213,8 @@ pub struct Scale {
     pinned: HashMap<Arc<str>, usize>,
     /// 刻度步长缓存（格式化标签时用，避免每个标签都重算刻度）。
     tick_step: std::sync::OnceLock<f64>,
+    /// 离散比例尺里时间值的格式（按类别间隔选，缓存）。
+    time_pattern: std::sync::OnceLock<&'static str>,
     /// 带比例尺对齐整格：归一化值域 `[0, 1]` 对应的格数（0 表示不对齐）。见 [`Scale::snap_to_cells`]。
     cells: f64,
 }
@@ -436,6 +470,7 @@ impl ScaleDesc {
                 .map(|(i, v)| (v.to_key(), i))
                 .collect(),
             tick_step: std::sync::OnceLock::new(),
+            time_pattern: std::sync::OnceLock::new(),
             cells: 0.0,
         };
         // 定义域。
@@ -487,24 +522,50 @@ impl ScaleDesc {
                     d0 = d0.min(0.0);
                     d1 = d1.max(0.0);
                 }
-                if let Some(v) = opt_f64(opts, "domainMin") {
+                let (min, max) = (opt_f64(opts, "domainMin"), opt_f64(opts, "domainMax"));
+                if let Some(v) = min {
                     d0 = v;
                 }
-                if let Some(v) = opt_f64(opts, "domainMax") {
+                if let Some(v) = max {
                     d1 = v;
                 }
                 if !d0.is_finite() || !d1.is_finite() {
                     (d0, d1) = (0.0, 1.0);
+                }
+                // 常量定义域（所有值相同）：两侧各扩一半，值落在中间（G2 归一化退化定义域时取 0.5），
+                // 不再除零或贴边。带 zero 的全零定义域取 [0, 1]。
+                if d0 == d1 && explicit.is_empty() && min.is_none() && max.is_none() {
+                    if d0 == 0.0 && opts.get("zero").bool() == Some(true) {
+                        d1 = 1.0;
+                    } else {
+                        let pad = if d0 == 0.0 { 1.0 } else { d0.abs() * 0.5 };
+                        d0 -= pad;
+                        d1 += pad;
+                    }
                 }
                 if self.kind == Kind::Log && d0 <= 0.0 {
                     d0 = if d1 > 1.0 { 1.0 } else { d1 / 10.0 };
                 }
                 scale.d0 = d0;
                 scale.d1 = d1;
-                let nice_default =
-                    is_position(&name) && self.kind != Kind::Time && explicit.is_empty();
-                if opts.get("nice").bool().unwrap_or(nice_default) {
+                // 终端默认只对数值轴（y）取整：x 连续轴（序号、时间）取整会在右侧留出大片空白，
+                // 极坐标的角度（theta / radial 的 y）取整会让饼图合不拢（由 prepare 写入 nice: false）。
+                // 显式 domainMin / domainMax 的一端保持原值，只取整另一端。
+                let nice_default = name.starts_with('y')
+                    && self.kind != Kind::Time
+                    && explicit.is_empty()
+                    && !(min.is_some() && max.is_some());
+                let nice = opts.get("nice").bool();
+                if nice.unwrap_or(nice_default) {
                     scale.nice();
+                    if nice.is_none() {
+                        if let Some(v) = min {
+                            scale.d0 = v;
+                        }
+                        if let Some(v) = max {
+                            scale.d1 = v;
+                        }
+                    }
                 }
             }
         }
@@ -742,6 +803,45 @@ impl Scale {
     /// 是否离散。
     pub fn is_discrete(&self) -> bool {
         self.kind.is_discrete()
+    }
+
+    /// 视口：把定义域缩到归一化区间 [a, b]。连续比例尺缩数值区间；离散比例尺取类别的
+    /// 连续子集（滚动条在很多类别里翻页）。
+    pub fn window(&mut self, a: f64, b: f64) {
+        if self.kind.is_continuous() {
+            let (d0, d1) = (self.d0, self.d1);
+            self.d0 = d0 + (d1 - d0) * a;
+            self.d1 = d0 + (d1 - d0) * b;
+        } else if matches!(self.kind, Kind::Band | Kind::Point) && !self.cats.is_empty() {
+            let n = self.cats.len();
+            let start = ((a * n as f64).round().max(0.0) as usize).min(n - 1);
+            let end = ((b * n as f64).round() as usize).clamp(start + 1, n);
+            self.cats = self.cats[start..end].to_vec();
+            self.reindex();
+        }
+    }
+
+    /// 分段比例尺（quantize / quantile / threshold）的分段点。
+    pub fn thresholds(&self) -> &[f64] {
+        &self.thresholds
+    }
+
+    /// 窗口端点（归一化位置）处的定义域值：连续比例尺按数值插值，离散比例尺取所在类别。
+    pub fn value_at(&self, t: f64) -> Value {
+        if self.kind.is_continuous() {
+            let (a, b) = (self.transform(self.d0), self.transform(self.d1));
+            let x = self.untransform(a + t.clamp(0.0, 1.0) * (b - a));
+            if self.temporal {
+                Value::Time(x.round() as i64)
+            } else {
+                Value::Num(x)
+            }
+        } else if self.cats.is_empty() {
+            Value::Null
+        } else {
+            let n = self.cats.len();
+            self.cats[((t * n as f64) as usize).min(n - 1)].clone()
+        }
     }
 
     /// 连续定义域扩展到整齐刻度。
@@ -1143,31 +1243,20 @@ impl Scale {
 
     /// 格式化一个值（刻度标签、图例）。
     pub fn format(&self, value: &Value) -> String {
-        match &self.formatter {
-            Some(Formatter::Number(f)) => match value.as_f64() {
-                Some(x) if !matches!(value, Value::Str(_)) => return f.format(x),
-                _ => {}
-            },
-            Some(Formatter::Time(p)) => {
-                if let Some(t) = value.as_f64() {
-                    return time_format(t as i64, p, self.offset_ms);
-                }
-            }
-            Some(Formatter::Expr(e)) => {
-                struct V<'a>(&'a Value);
-                impl Scope for V<'_> {
-                    fn field(&self, _: &str) -> Value {
-                        Value::Null
-                    }
-                    fn var(&self, name: &str) -> Option<Value> {
-                        matches!(name, "value" | "v" | "d").then(|| self.0.clone())
-                    }
-                }
-                return e.eval(&V(value)).to_string();
-            }
-            None => {}
+        if let Some(s) = self
+            .formatter
+            .as_ref()
+            .and_then(|f| f.apply(value, self.offset_ms))
+        {
+            return s;
         }
         match (self.kind, value) {
+            (k, Value::Time(t)) if k.is_discrete() => {
+                let pattern = *self
+                    .time_pattern
+                    .get_or_init(|| discrete_time_pattern(&self.cats, self.offset_ms));
+                time_format(*t, pattern, self.offset_ms)
+            }
             (_, Value::Time(t)) => {
                 let span = (self.d1 - self.d0).abs() as i64;
                 let unit = if self.kind == Kind::Time {
@@ -1185,6 +1274,10 @@ impl Scale {
                 };
                 time_format(*t, time_tick_pattern(unit), self.offset_ms)
             }
+            // 对数刻度跨数量级（0.1、1、10…），没有统一步长：取最短表示。
+            (Kind::Log, Value::Num(x)) => {
+                crate::format::shortest(crate::format::round_to_significant(*x, 6))
+            }
             (k, Value::Num(x))
                 if k.is_continuous()
                     || matches!(k, Kind::Quantize | Kind::Quantile | Kind::Threshold) =>
@@ -1196,6 +1289,49 @@ impl Scale {
             }
             _ => value.to_string(),
         }
+    }
+}
+
+/// 带 / 序数比例尺里的时间类别（K 线的交易日、按小时的类别）：按类别之间的间隔和跨度选格式，
+/// 而不是按归一化定义域（那只是序号的跨度）。
+fn discrete_time_pattern(cats: &[Value], offset_ms: i64) -> &'static str {
+    const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 86_400_000;
+    let mut times: Vec<i64> = cats
+        .iter()
+        .filter_map(|v| match v {
+            Value::Time(t) => Some(*t),
+            _ => None,
+        })
+        .collect();
+    times.sort_unstable();
+    times.dedup();
+    let span = times.last().copied().unwrap_or(0) - times.first().copied().unwrap_or(0);
+    let gap = times.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(DAY);
+    let midnight = times.iter().all(|t| (t + offset_ms).rem_euclid(DAY) == 0);
+    if midnight {
+        let day = |t: i64| time_format(t, "%d", offset_ms);
+        let month = |t: i64| time_format(t, "%m", offset_ms);
+        if times.iter().all(|&t| day(t) == "01" && month(t) == "01") && gap >= 365 * DAY {
+            "%Y"
+        } else if times.iter().all(|&t| day(t) == "01") && gap >= 28 * DAY {
+            "%Y-%m"
+        } else if span < 365 * DAY {
+            "%m-%d"
+        } else {
+            "%Y-%m-%d"
+        }
+    } else if gap >= HOUR {
+        if span >= 2 * DAY {
+            "%m-%d %H:%M"
+        } else {
+            "%H:%M"
+        }
+    } else if gap >= MINUTE {
+        "%H:%M"
+    } else {
+        "%H:%M:%S"
     }
 }
 

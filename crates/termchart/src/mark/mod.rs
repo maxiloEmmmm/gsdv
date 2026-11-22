@@ -210,6 +210,31 @@ impl DrawCtx<'_> {
 
     /// 写一个字形（合成后）。
     pub fn glyph(&mut self, x: i32, y: i32, ch: char, element: &Element) {
+        // 正好落在绘图区右边 / 下边界上的点（定义域最大值、y 最小值）属于最后一格，
+        // 否则 floor 之后会落到绘图区外（坐标轴那一行）被裁掉。
+        let (right, bottom) = (
+            (self.coord.x + self.coord.width).round() as i32,
+            (self.coord.y + self.coord.height).round() as i32,
+        );
+        let x = if x == right && self.coord.width >= 1.0 {
+            x - 1
+        } else {
+            x
+        };
+        let y = if y == bottom && self.coord.height >= 1.0 {
+            y - 1
+        } else {
+            y
+        };
+        // 与子像素图形一样裁剪到绘图区（`clip: false` 关闭）：视口（slider、缩放）之外的点不画到坐标轴上。
+        let left = self.coord.x.floor() as i32;
+        let top = self.coord.y.floor() as i32;
+        if self.opts.get("clip").bool() != Some(false)
+            && !self.kind.polar
+            && (x < left || x >= right || y < top || y >= bottom)
+        {
+            return;
+        }
         let style = Style {
             fg: Some(self.color),
             bg: None,

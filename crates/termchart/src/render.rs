@@ -99,6 +99,8 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         draw_labels(plan, view, theme, state, raster, &mut canvas, &shifts);
         draw_legends(vi, view, theme, state, raster);
         draw_title(view, theme, raster);
+        draw_captions(view, theme, raster);
+        draw_widgets(view, theme, raster);
     }
     // 覆盖层：框选、tooltip。
     if let Some((a, b)) = state.brush {
@@ -127,9 +129,13 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
             continue;
         }
         match axis.position {
-            "left" => {
+            "left" | "right" => {
                 for t in &axis.ticks {
                     let row = t.pos.floor() as i32;
+                    // 落在绘图区外的刻度（定义域端点正好在下边界）不画网格线。
+                    if row < py as i32 || row >= (py + ph) as i32 {
+                        continue;
+                    }
                     if row >= (py + ph) as i32 - 1
                         && view.axes.iter().any(|a| a.position == "bottom" && a.line)
                     {
@@ -140,9 +146,12 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                     }
                 }
             }
-            "bottom" => {
+            "bottom" | "top" => {
                 for t in &axis.ticks {
                     let col = t.pos.floor() as i32;
+                    if col < px as i32 || col >= (px + pw) as i32 {
+                        continue;
+                    }
                     for y in py as i32..(py + ph) as i32 {
                         raster.put(col, y, theme.grid_v, style);
                     }
@@ -583,7 +592,9 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             }
             "arc" => {
                 let ((cx, cy), _) = view.coord.center();
-                for t in &axis.ticks {
+                // 标签互相压住时跳过后来的（radial 的类别沿半径排在同一行，挨得很近）。
+                let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+                for t in axis.ticks.iter().filter(|t| t.show) {
                     let (x, y) = view.coord.map((t.pos, 0.0));
                     let dx = x - cx;
                     let w = width(&t.label);
@@ -601,13 +612,16 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     } else {
                         y - 0.5
                     };
-                    raster.text(
-                        lx.round() as i32,
-                        ly.round() as i32,
-                        &t.label,
-                        theme.muted,
-                        view.rect.0 + view.rect.2,
-                    );
+                    let (x0, row) = (lx.round() as i32, ly.round() as i32);
+                    let x1 = x0 + w;
+                    if taken
+                        .iter()
+                        .any(|&(r, a, b)| r == row && x0 <= b && x1 >= a)
+                    {
+                        continue;
+                    }
+                    taken.push((row, x0, x1));
+                    raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
                 }
             }
             "radar" => draw_radar_axis(axis, view, theme, raster),
@@ -867,6 +881,56 @@ fn draw_legends(
             raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
         }
+    }
+}
+
+/// slider / scrollbar：轨道用坐标轴颜色的细线，窗口用主题色的粗线；slider 两端有手柄，
+/// 窗口够宽时在里面写两端的数值。
+fn draw_widgets(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    let accent = Style::fg(theme.color);
+    for wdg in &view.widgets {
+        let (x, y, w, h) = wdg.rect;
+        let len = if wdg.vertical { h } else { w };
+        if len <= 0 {
+            continue;
+        }
+        let (a, b) = wdg.window;
+        let start = ((a * f64::from(len)).floor() as i32).clamp(0, len - 1);
+        let end = ((b * f64::from(len)).ceil() as i32).clamp(start + 1, len);
+        for i in 0..len {
+            let inside = i >= start && i < end;
+            let (ch, style) = match (wdg.vertical, inside) {
+                (false, false) => ('─', theme.axis),
+                (false, true) => ('━', accent),
+                (true, false) => ('│', theme.axis),
+                (true, true) => ('┃', accent),
+            };
+            let (cx, cy) = if wdg.vertical { (x, y + i) } else { (x + i, y) };
+            raster.put(cx, cy, ch, style);
+        }
+        if !wdg.slider {
+            continue;
+        }
+        if wdg.vertical {
+            raster.put(x, y + start, '▄', accent);
+            raster.put(x, y + end - 1, '▀', accent);
+            continue;
+        }
+        raster.put(x + start, y, '▐', accent);
+        raster.put(x + end - 1, y, '▌', accent);
+        if let Some((lo, hi)) = &wdg.labels {
+            let room = end - start - 2;
+            if width(lo) + width(hi) + 2 <= room {
+                raster.text(x + start + 1, y, lo, theme.text, x + end - 1);
+                raster.text(x + end - 1 - width(hi), y, hi, theme.text, x + end - 1);
+            }
+        }
+    }
+}
+
+fn draw_captions(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    for (x, y, w, text) in &view.captions {
+        raster.text(*x, *y, text, theme.text, x + w);
     }
 }
 

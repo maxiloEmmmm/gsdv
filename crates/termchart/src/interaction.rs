@@ -109,10 +109,76 @@ fn group_keys(plan: &Plan, el: &Element, by: &str) -> HashSet<Arc<str>> {
         .collect()
 }
 
+/// slider / scrollbar：点击或拖动轨道移动窗口（slider 点在手柄附近时只移动那一端），
+/// 滚轮在控件上缩放窗口。返回 `None` 表示不在控件上。
+fn widget_action(plan: &Plan, x: u16, y: u16, wheel: Option<i32>) -> Option<Action> {
+    let (x, y) = (i32::from(x), i32::from(y));
+    for (vi, view) in plan.views.iter().enumerate() {
+        for wdg in &view.widgets {
+            let (rx, ry, rw, rh) = wdg.rect;
+            if x < rx || x >= rx + rw || y < ry || y >= ry + rh {
+                continue;
+            }
+            let (len, at) = if wdg.vertical {
+                (rh, y - ry)
+            } else {
+                (rw, x - rx)
+            };
+            let len = f64::from(len.max(1));
+            let t = (f64::from(at) + 0.5) / len;
+            let (a, b) = wdg.window;
+            let d = b - a;
+            let (na, nb) = match wheel {
+                Some(delta) => {
+                    let factor = if delta > 0 { 0.8 } else { 1.25 };
+                    let c = (a + b) / 2.0;
+                    let half = (d / 2.0 * factor).max(0.01);
+                    ((c - half).max(0.0), (c + half).min(1.0))
+                }
+                None => {
+                    let cell = |v: f64| (v * len).floor();
+                    let here = f64::from(at);
+                    if wdg.slider && (here - cell(a)).abs() <= 1.0 {
+                        (t.min(b - 0.02).max(0.0), b)
+                    } else if wdg.slider && (here - cell(b) + 1.0).abs() <= 1.0 {
+                        (a, t.max(a + 0.02).min(1.0))
+                    } else {
+                        let na = (t - d / 2.0).clamp(0.0, 1.0 - d);
+                        (na, na + d)
+                    }
+                }
+            };
+            // 竖向控件从上往下画，y 通道的值从下往上：翻回数据方向。
+            let (na, nb) = if wdg.vertical && wdg.channel == "y" {
+                (1.0 - nb, 1.0 - na)
+            } else {
+                (na, nb)
+            };
+            let window = (na > 1e-9 || nb < 1.0 - 1e-9).then_some((na, nb));
+            return Some(if wdg.channel == "x" {
+                Action::ViewportX(vi, window)
+            } else {
+                Action::ViewportY(vi, window)
+            });
+        }
+    }
+    None
+}
+
 /// 处理输入，返回动作。
 pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) -> Vec<Action> {
     // elementPointMove / elementHoverScale / chartIndex / fisheye 见 `pointer` 模块。
     let mut out = crate::pointer::handle(plan, raster, state, input);
+    let widget = match input {
+        Input::Click(x, y) | Input::DragStart(x, y) => widget_action(plan, x, y, None),
+        Input::Drag(x, y) if state.brush.is_none() => widget_action(plan, x, y, None),
+        Input::Wheel(x, y, delta) => widget_action(plan, x, y, Some(i32::from(delta))),
+        _ => None,
+    };
+    if let Some(a) = widget {
+        out.push(a);
+        return out;
+    }
     match input {
         Input::Move(x, y) => {
             out.push(Action::Pointer(Some((x, y))));

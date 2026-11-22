@@ -341,4 +341,25 @@ pub struct ViewPlan {
     pub title: Option<(String, Option<String>)>,
     /// 数据标签。
     pub labels: Vec<LabelPlan>,
+    /// 额外的文字（分面的行列标题）：x, y, 最大宽度, 文字。
+    pub captions: Vec<(i32, i32, i32, String)>,
+    /// 缩略轴 / 滚动条（G2 slider / scrollbar）。
+    pub widgets: Vec<WidgetPlan>,
+}
+
+/// 缩略轴（slider）或滚动条（scrollbar）：一行（x）或一列（y）的控件，显示并控制视口。
+#[derive(Debug, Clone, PartialEq)]
+pub struct WidgetPlan {
+    /// `true` 为 slider（带两端手柄和数值），`false` 为 scrollbar。
+    pub slider: bool,
+    /// 控制的位置通道：`x` 或 `y`（数据通道，转置时 x 画成竖向）。
+    pub channel: &'static str,
+    /// 是否竖向（一列）。
+    pub vertical: bool,
+    /// 区域（格）：x, y, w, h。
+    pub rect: (i32, i32, i32, i32),
+    /// 当前窗口（沿控件方向的归一化区间，0 在左 / 上）。
+    pub window: (f64, f64),
+    /// 窗口两端的数值标签（slider）。
+    pub labels: Option<(String, String)>,
 }
