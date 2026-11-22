@@ -1,0 +1,305 @@
+//! G2 主题（`src/theme/create.ts` + `light.ts` / `dark.ts`）：与 G2 一样是一棵选项树，组件样式
+//! 按 `deepMix(theme.axis, theme.axisBottom, 用户选项)` 合并后按键读取。
+//!
+//! 移植自 AntV G2 v5（MIT）。
+
+use egui::Color32;
+use termchart::color::Rgb;
+use termchart::opt;
+use termchart::opts::Opt;
+
+/// 主题 token（G2 `create({...})` 的参数）。
+#[derive(Debug, Clone)]
+pub struct Tokens {
+    /// 主要文字、坐标轴颜色。
+    pub black: &'static str,
+    /// 反色（条内标签）。
+    pub white: &'static str,
+    /// 辅助线条（lineX / rangeX / connector）。
+    pub stroke: &'static str,
+    /// 默认图元颜色。
+    pub default: &'static str,
+    /// 背景（`None` 透明）。
+    pub background: Option<&'static str>,
+    /// 网格透明度（light 0.1，dark 0.25）。
+    pub alpha10: f64,
+}
+
+impl Tokens {
+    /// G2 light。
+    pub const LIGHT: Tokens = Tokens {
+        black: "#1D2129",
+        white: "#ffffff",
+        stroke: "#416180",
+        default: "#1783FF",
+        background: None,
+        alpha10: 0.1,
+    };
+
+    /// G2 dark。
+    pub const DARK: Tokens = Tokens {
+        black: "#ffffff",
+        white: "#000000",
+        stroke: "#416180",
+        default: "#1783FF",
+        background: Some("#141414"),
+        alpha10: 0.25,
+    };
+}
+
+fn arr(v: &[f64]) -> Opt {
+    Opt::Arr(v.iter().map(|x| Opt::Num(*x)).collect())
+}
+
+/// 按 token 生成主题树（G2 `create`）。
+pub fn create(t: &Tokens) -> Opt {
+    let (black, white, stroke, default) = (t.black, t.white, t.stroke, t.default);
+    let (p1, p2) = (8.0, 12.0);
+    let (a90, a65, a45, a25, a10) = (0.9, 0.65, 0.45, 0.25, t.alpha10);
+    opt! {
+        "padding" => "auto",
+        "margin" => 16.0,
+        "color" => default,
+        "viewFill" => t.background.map_or(Opt::Null, Opt::from),
+        "enter" => opt!{"duration" => 300.0, "delay" => 0.0},
+        "update" => opt!{"duration" => 300.0, "delay" => 0.0},
+        "exit" => opt!{"duration" => 300.0, "delay" => 0.0},
+        "line" => opt!{"line" => opt!{"lineWidth" => 1.0, "strokeOpacity" => 1.0, "lineCap" => "round"}},
+        "point" => opt!{
+            "point" => opt!{"r" => 3.0, "fillOpacity" => 0.95, "lineWidth" => 0.0},
+            "hollow" => opt!{"r" => 3.0, "strokeOpacity" => 0.95, "lineWidth" => 1.0},
+            "plus" => opt!{"r" => 3.0, "strokeOpacity" => 0.95, "lineWidth" => 3.0},
+            "diamond" => opt!{"r" => 3.0, "strokeOpacity" => 0.95, "lineWidth" => 1.0}
+        },
+        "interval" => opt!{
+            "rect" => opt!{"fillOpacity" => 0.95},
+            "hollow" => opt!{"strokeOpacity" => 1.0, "lineWidth" => 2.0}
+        },
+        "area" => opt!{"area" => opt!{"fillOpacity" => 0.85, "lineWidth" => 0.0}},
+        "polygon" => opt!{"polygon" => opt!{"fillOpacity" => 0.95}},
+        "cell" => opt!{
+            "cell" => opt!{"fillOpacity" => 0.95},
+            "hollow" => opt!{"strokeOpacity" => 1.0, "lineWidth" => 2.0}
+        },
+        "rect" => opt!{
+            "rect" => opt!{"fillOpacity" => 0.95},
+            "hollow" => opt!{"strokeOpacity" => 1.0, "lineWidth" => 2.0}
+        },
+        "link" => opt!{"link" => opt!{"strokeOpacity" => 1.0}},
+        "vector" => opt!{"vector" => opt!{"fillOpacity" => 1.0}},
+        "box" => opt!{"box" => opt!{"fillOpacity" => 0.95, "stroke" => black, "lineWidth" => 1.0}},
+        "text" => opt!{"text" => opt!{
+            "fill" => "#1D2129", "fontSize" => 12.0, "lineWidth" => 0.0,
+            "connectorStroke" => stroke, "connectorStrokeOpacity" => 0.45, "connectorLineWidth" => 1.0,
+            "backgroundFill" => stroke, "backgroundFillOpacity" => 0.15, "backgroundPadding" => arr(&[2.0, 4.0]),
+            "startMarkerSymbol" => "circle", "startMarkerSize" => 4.0,
+            "endMarkerSymbol" => "circle", "endMarkerSize" => 4.0
+        }},
+        "lineX" => opt!{"line" => opt!{"stroke" => stroke, "strokeOpacity" => 0.45, "lineWidth" => 1.0}},
+        "lineY" => opt!{"line" => opt!{"stroke" => stroke, "strokeOpacity" => 0.45, "lineWidth" => 1.0}},
+        "rangeX" => opt!{"range" => opt!{"fill" => stroke, "fillOpacity" => 0.15, "lineWidth" => 0.0}},
+        "rangeY" => opt!{"range" => opt!{"fill" => stroke, "fillOpacity" => 0.15, "lineWidth" => 0.0}},
+        "connector" => opt!{"connector" => opt!{
+            "stroke" => stroke, "strokeOpacity" => 0.45, "lineWidth" => 1.0, "connectLength1" => 12.0,
+            "endMarker" => true, "endMarkerSize" => 6.0, "endMarkerFill" => stroke, "endMarkerFillOpacity" => 0.95
+        }},
+        "axis" => opt!{
+            "arrow" => false,
+            "gridLineDash" => arr(&[3.0, 4.0]),
+            "gridLineWidth" => 0.5,
+            "gridStroke" => black,
+            "gridStrokeOpacity" => a10,
+            "labelAlign" => "horizontal",
+            "labelFill" => black,
+            "labelOpacity" => a45,
+            "labelFontSize" => 12.0,
+            "labelFontWeight" => "normal",
+            "labelSpacing" => p1,
+            "line" => false,
+            "lineLineWidth" => 0.5,
+            "lineStroke" => black,
+            "lineStrokeOpacity" => a45,
+            "tickLength" => 4.0,
+            "tickLineWidth" => 1.0,
+            "tickStroke" => black,
+            "tickOpacity" => a45,
+            "titleFill" => black,
+            "titleOpacity" => a90,
+            "titleFontSize" => 12.0,
+            "titleFontWeight" => "normal",
+            "titleSpacing" => 12.0,
+            "lineArrowOffset" => 6.0,
+            "lineArrowSize" => 6.0
+        },
+        "axisTop" => opt!{"titleSpacing" => 12.0, "labelSpacing" => 4.0},
+        "axisBottom" => opt!{"titleSpacing" => 12.0, "labelSpacing" => 4.0},
+        "axisLeft" => opt!{"labelSpacing" => 4.0, "titleSpacing" => 12.0},
+        "axisRight" => opt!{"labelSpacing" => 4.0, "titleSpacing" => 12.0},
+        "axisLinear" => opt!{"titleSpacing" => 0.0},
+        "axisArc" => opt!{"title" => false, "line" => false, "tick" => true, "labelSpacing" => 4.0},
+        "axisRadar" => opt!{"gridStrokeOpacity" => 0.3, "tick" => false},
+        "legendCategory" => opt!{
+            "itemLabelFill" => black,
+            "itemLabelFillOpacity" => a90,
+            "itemLabelFontSize" => 12.0,
+            "itemMarkerFillOpacity" => 1.0,
+            "itemMarkerSize" => 8.0,
+            "itemSpacing" => arr(&[p1, p1, p1 / 2.0]),
+            "itemValueFill" => black,
+            "itemValueFillOpacity" => 0.65,
+            "itemValueFontSize" => 12.0,
+            "navButtonFill" => black,
+            "navButtonFillOpacity" => 0.65,
+            "navPageNumFill" => black,
+            "navPageNumFillOpacity" => 0.45,
+            "navPageNumFontSize" => 12.0,
+            "titleFill" => black,
+            "titleFillOpacity" => 0.65,
+            "titleFontSize" => 12.0,
+            "titleSpacing" => 4.0,
+            "rowPadding" => p1,
+            "colPadding" => p2,
+            "maxRows" => 3.0,
+            "maxCols" => 3.0
+        },
+        "legendContinuous" => opt!{
+            "handleHeight" => 12.0,
+            "labelFill" => black,
+            "labelFillOpacity" => a45,
+            "labelFontSize" => 12.0,
+            "labelSpacing" => 3.0,
+            "tick" => true,
+            "tickLength" => 12.0,
+            "ribbonSize" => 12.0,
+            "ribbonFill" => "#aaa",
+            "handleIconSize" => 12.0 / 1.8,
+            "titleFontSize" => 12.0,
+            "titleSpacing" => 4.0,
+            "titleFill" => black,
+            "titleFillOpacity" => a90,
+            "tickStroke" => black,
+            "tickStrokeOpacity" => a45
+        },
+        "label" => opt!{
+            "fill" => black,
+            "fillOpacity" => a65,
+            "fontSize" => 12.0,
+            "offset" => 12.0,
+            "connectorStroke" => black,
+            "connectorStrokeOpacity" => a45,
+            "connectorLineWidth" => 1.0,
+            "connectorLength" => 12.0,
+            "connectorLength2" => 8.0,
+            "connectorDistance" => 4.0
+        },
+        "innerLabel" => opt!{"fill" => white, "fontSize" => 12.0, "fillOpacity" => 0.85, "offset" => 0.0},
+        "slider" => opt!{
+            "trackSize" => 16.0,
+            "trackFill" => stroke,
+            "trackFillOpacity" => 1.0,
+            "selectionFill" => default,
+            "selectionFillOpacity" => 0.15,
+            "handleIconSize" => 10.0,
+            "handleIconFill" => "#f7f7f7",
+            "handleIconStroke" => black,
+            "handleIconStrokeOpacity" => a25,
+            "handleLabelFill" => black,
+            "handleLabelFillOpacity" => a45,
+            "handleLabelFontSize" => 12.0
+        },
+        "scrollbar" => opt!{
+            "trackSize" => 6.0,
+            "trackFill" => "#e5e5e5",
+            "trackFillOpacity" => 0.0,
+            "thumbFill" => "#000",
+            "thumbFillOpacity" => 0.15
+        },
+        "title" => opt!{
+            "spacing" => 8.0,
+            "titleFill" => black,
+            "titleFillOpacity" => a90,
+            "titleFontSize" => 16.0,
+            "titleFontWeight" => "bold",
+            "subtitleFill" => black,
+            "subtitleFillOpacity" => a65,
+            "subtitleFontSize" => 12.0
+        },
+        "tooltip" => opt!{
+            "background" => if t.background.is_some() { "#1f1f1f" } else { "#ffffff" },
+            "color" => black
+        }
+    }
+}
+
+/// 按主题名取 token：`dark` / `classicDark` 为深色，其余为浅色。
+pub fn tokens_for(name: &str) -> &'static Tokens {
+    match name {
+        "dark" | "classicDark" => &Tokens::DARK,
+        _ => &Tokens::LIGHT,
+    }
+}
+
+/// 视图的主题树：内置 token 生成的树，再合并 spec 里的 `theme`（对象部分，G2 `deepMix`）。
+pub fn view_theme(name: &str, spec_theme: &Opt) -> Opt {
+    let mut t = create(tokens_for(name));
+    if spec_theme.as_obj().is_some() {
+        t.merge(spec_theme);
+    }
+    t
+}
+
+/// 颜色字符串 + 透明度 → egui 颜色（解析失败时用 `fallback`）。`rgba()` 自带的透明度相乘。
+pub fn color(text: Option<&str>, opacity: f64, fallback: Rgb) -> Color32 {
+    let rgb = text.and_then(Rgb::parse).unwrap_or(fallback);
+    let alpha = text.and_then(Rgb::parse_alpha).unwrap_or(1.0) * opacity;
+    rgba(rgb, alpha)
+}
+
+/// RGB + 透明度。
+pub fn rgba(c: Rgb, alpha: f64) -> Color32 {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(c.0, c.1, c.2, a)
+}
+
+/// 选项里的颜色（键名 + 透明度键名），按 G2 的命名：`labelFill` + `labelOpacity` / `labelFillOpacity`。
+pub fn style_color(o: &Opt, fill: &str, opacity_keys: &[&str], fallback: Rgb) -> Option<Color32> {
+    let value = o.get(fill);
+    if value.is_false() {
+        return None;
+    }
+    let text = value.str();
+    if matches!(text, Some("none" | "transparent" | "")) {
+        return None;
+    }
+    let mut alpha = 1.0;
+    for k in opacity_keys {
+        if let Some(a) = o.get(k).num() {
+            alpha *= a;
+        }
+    }
+    Some(color(text, alpha, fallback))
+}
+
+/// 数值选项。
+pub fn num(o: &Opt, key: &str, default: f64) -> f64 {
+    o.get(key).num().unwrap_or(default)
+}
+
+/// G2 `subObject`：取出带前缀的键并去掉前缀（`labelFill` → `fill`）。
+pub fn sub(o: &Opt, prefix: &str) -> Opt {
+    let mut out = Opt::obj();
+    let Some(obj) = o.as_obj() else { return out };
+    for (k, v) in obj.iter() {
+        let Some(rest) = k.strip_prefix(prefix) else {
+            continue;
+        };
+        let mut chars = rest.chars();
+        let Some(first) = chars.next() else { continue };
+        if !first.is_ascii_uppercase() {
+            continue;
+        }
+        let key = first.to_ascii_lowercase().to_string() + chars.as_str();
+        out.obj_mut().set(&key, v.clone());
+    }
+    out
+}

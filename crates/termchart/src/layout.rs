@@ -13,6 +13,8 @@ use crate::opts::Opt;
 use crate::scale::{Kind, Scale, is_position, parse_formatter};
 use crate::state::ChartState;
 use crate::theme::Theme;
+/// 坐标轴选项（`axis.x` 可以是数组）与主坐标轴的选取：两个后端共用。
+pub use crate::guide::{main_guides, primary_guide};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
@@ -2419,36 +2421,8 @@ fn place_labels(
                     table: &st.data,
                     index: row_index as usize,
                 };
-                // 文字来源：字段名 / 表达式 / 通道名。
-                let raw = match spec.get("text") {
-                    Opt::Str(f) if st.data.column(f).is_some() => {
-                        st.data.get(row_index as usize, f)
-                    }
-                    Opt::Str(f) if st.channel(f).is_some() => st.value(f, row_index),
-                    // 既不是字段也不是通道：表达式；普通单词（例如 'hazardous'）求不出值时按常量文字。
-                    Opt::Str(s) => match Expr::parse(s) {
-                        Ok(e) => {
-                            let v = e.eval(&RowScope { row, value: None });
-                            let word = s
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-'));
-                            if v.is_null() && word {
-                                Value::from(s.to_string())
-                            } else {
-                                v
-                            }
-                        }
-                        // G2 spec 模式的 `{…}` 模板表达式不支持：不画，免得把源码当标签显示出来。
-                        Err(_) if s.starts_with('{') && s.ends_with('}') => continue,
-                        Err(_) => Value::from(s.to_string()),
-                    },
-                    Opt::Func(f) => f(row, None),
-                    Opt::Num(n) => Value::Num(*n),
-                    o @ Opt::Obj(_) => match row_expr(o) {
-                        Some(e) => e.eval(&RowScope { row, value: None }),
-                        None => continue,
-                    },
-                    _ => continue,
+                let Some(text) = label_text(spec, st, formatter.as_ref(), row_index) else {
+                    continue;
                 };
                 let eval_row = |e: &Expr| e.eval(&RowScope { row, value: None });
                 // fill 也可以是逐行表达式（例如大值白字、小值黑字）。
@@ -2468,25 +2442,6 @@ fn place_labels(
                     .and_then(|e| eval_row(e).as_f64())
                     .unwrap_or(dy);
                 let (dx, dy) = (px_offset_cells(dx_px, 8.0), px_offset_cells(dy_px, 16.0));
-                let text = match &formatter {
-                    Some(crate::scale::Formatter::Number(f)) => raw
-                        .as_f64()
-                        .map_or_else(|| raw.to_string(), |x| f.format(x)),
-                    Some(crate::scale::Formatter::Expr(e)) => e
-                        .eval(&RowScope {
-                            row,
-                            value: Some(raw.clone()),
-                        })
-                        .to_string(),
-                    Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
-                        || raw.to_string(),
-                        |x| crate::format::time_format(x as i64, p, 0),
-                    ),
-                    None => raw.to_string(),
-                };
-                if text.trim().is_empty() {
-                    continue;
-                }
                 let (x0, y0, x1, y1) = anchor_points.iter().fold(
                     (
                         f64::INFINITY,
@@ -2945,6 +2900,64 @@ impl Align {
 }
 
 /// 逐行求值的标签选项：`{expr: "…"}`，或不是位置关键字、含 `d.` 的表达式字符串。
+/// 数据标签的文字（G2 `labels[].text` + `formatter`）：字段名、通道名、表达式（普通单词求不出值时按
+/// 常量文字）、闭包或常数，再经 formatter。`None` 表示这一行不画标签（不支持的 `{…}` 模板、空文字）。
+/// 两个后端共用。
+pub fn label_text(
+    spec: &Opt,
+    st: &MarkState,
+    formatter: Option<&crate::scale::Formatter>,
+    row_index: u32,
+) -> Option<String> {
+    let row = Row {
+        table: &st.data,
+        index: row_index as usize,
+    };
+    // 文字来源：字段名 / 表达式 / 通道名。
+    let raw = match spec.get("text") {
+        Opt::Str(f) if st.data.column(f).is_some() => st.data.get(row_index as usize, f),
+        Opt::Str(f) if st.channel(f).is_some() => st.value(f, row_index),
+        // 既不是字段也不是通道：表达式；普通单词（例如 'hazardous'）求不出值时按常量文字。
+        Opt::Str(s) => match Expr::parse(s) {
+            Ok(e) => {
+                let v = e.eval(&RowScope { row, value: None });
+                let word = s
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-'));
+                if v.is_null() && word {
+                    Value::from(s.to_string())
+                } else {
+                    v
+                }
+            }
+            // G2 spec 模式的 `{…}` 模板表达式不支持：不画，免得把源码当标签显示出来。
+            Err(_) if s.starts_with('{') && s.ends_with('}') => return None,
+            Err(_) => Value::from(s.to_string()),
+        },
+        Opt::Func(f) => f(row, None),
+        Opt::Num(n) => Value::Num(*n),
+        o @ Opt::Obj(_) => row_expr(o)?.eval(&RowScope { row, value: None }),
+        _ => return None,
+    };
+    let text = match formatter {
+        Some(crate::scale::Formatter::Number(f)) => raw
+            .as_f64()
+            .map_or_else(|| raw.to_string(), |x| f.format(x)),
+        Some(crate::scale::Formatter::Expr(e)) => e
+            .eval(&RowScope {
+                row,
+                value: Some(raw.clone()),
+            })
+            .to_string(),
+        Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
+            || raw.to_string(),
+            |x| crate::format::time_format(x as i64, p, 0),
+        ),
+        None => raw.to_string(),
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 fn row_expr(o: &Opt) -> Option<Expr> {
     match o {
         Opt::Obj(_) => o.get("expr").str().and_then(|s| Expr::parse(s).ok()),

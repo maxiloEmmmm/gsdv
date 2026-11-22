@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/termframe", "crates/termchart", "crates/uiloop"]
+members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart"]
 
 [package]
 name = "gsdv"

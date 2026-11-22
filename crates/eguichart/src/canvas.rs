@@ -1,0 +1,668 @@
+//! 批量绘制：几何直接细分进同一个 `Mesh`（一次绘制调用），文字穿插时才切批，保持 z 序。
+//!
+//! epaint 的多边形填充按扇形三角化，只对凸多边形正确；面积、扇环、凹多边形用耳切法三角化，
+//! 再沿边加 1px 的羽化边（与 epaint 的抗锯齿做法一致）。
+
+use crate::text::{Fonts, TextMetrics};
+use egui::epaint::{
+    CircleShape, CornerRadius, Mesh, PathShape, RectShape, Stroke, StrokeKind, TessellationOptions,
+    Tessellator, TextShape,
+};
+use egui::{Color32, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use std::sync::Arc;
+
+/// 线端（G2 `lineCap`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap {
+    /// 平头。
+    Butt,
+    /// 圆头。
+    Round,
+    /// 方头。
+    Square,
+}
+
+/// 线型。
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineStyle {
+    /// 宽度。
+    pub width: f32,
+    /// 颜色。
+    pub color: Color32,
+    /// 虚线（实、空交替，px）。
+    pub dash: Vec<f32>,
+    /// 线端。
+    pub cap: Cap,
+}
+
+impl LineStyle {
+    /// 实线。
+    pub fn solid(width: f32, color: Color32) -> LineStyle {
+        LineStyle {
+            width,
+            color,
+            dash: Vec::new(),
+            cap: Cap::Butt,
+        }
+    }
+}
+
+/// 渐变（G2 `l(angle) 0:#a 1:#b` / `r(x, y, r) …`）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gradient {
+    /// 线性：方向角（度，0 为从左到右）与色标。
+    Linear(f32, Vec<(f32, Color32)>),
+    /// 径向：中心（包围盒比例）、半径（比例）与色标。
+    Radial(Pos2, f32, Vec<(f32, Color32)>),
+}
+
+impl Gradient {
+    /// 色标处插值。
+    pub fn at(stops: &[(f32, Color32)], t: f32) -> Color32 {
+        if stops.is_empty() {
+            return Color32::TRANSPARENT;
+        }
+        if t <= stops[0].0 {
+            return stops[0].1;
+        }
+        for w in stops.windows(2) {
+            if t <= w[1].0 {
+                let span = (w[1].0 - w[0].0).max(1e-6);
+                return lerp_color(w[0].1, w[1].1, (t - w[0].0) / span);
+            }
+        }
+        stops[stops.len() - 1].1
+    }
+
+    /// 在包围盒 `bbox` 内某点的颜色。
+    pub fn color(&self, bbox: Rect, p: Pos2) -> Color32 {
+        match self {
+            Gradient::Linear(deg, stops) => {
+                let (s, c) = deg.to_radians().sin_cos();
+                let dir = vec2(c, s);
+                // 投影到方向上，按包围盒在该方向的范围归一化。
+                let corners = [
+                    bbox.left_top(),
+                    bbox.right_top(),
+                    bbox.left_bottom(),
+                    bbox.right_bottom(),
+                ];
+                let proj: Vec<f32> = corners.iter().map(|q| q.to_vec2().dot(dir)).collect();
+                let (lo, hi) = proj
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                let t = (p.to_vec2().dot(dir) - lo) / (hi - lo).max(1e-6);
+                Gradient::at(stops, t)
+            }
+            Gradient::Radial(center, r, stops) => {
+                let c = pos2(
+                    bbox.min.x + center.x * bbox.width(),
+                    bbox.min.y + center.y * bbox.height(),
+                );
+                let radius = r * bbox.width().max(bbox.height()).max(1e-6);
+                Gradient::at(stops, (p - c).length() / radius)
+            }
+        }
+    }
+}
+
+/// 两色插值（未预乘的分量上插值）。
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let (a, b) = (a.to_srgba_unmultiplied(), b.to_srgba_unmultiplied());
+    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(l(a[0], b[0]), l(a[1], b[1]), l(a[2], b[2]), l(a[3], b[3]))
+}
+
+/// 绘制输出：（裁剪区域，形状）。
+pub type Output = Vec<(Rect, Shape)>;
+
+/// 批量画布。
+pub struct Canvas<'a> {
+    /// 字体。
+    pub fonts: &'a dyn Fonts,
+    /// 文字框度量。
+    pub metrics: TextMetrics,
+    tess: Tessellator,
+    mesh: Mesh,
+    out: Output,
+    clip: Rect,
+    feather: f32,
+    /// 整体不透明度（动画、淡入）。
+    pub alpha: f32,
+}
+
+impl<'a> Canvas<'a> {
+    /// 新画布。
+    pub fn new(
+        fonts: &'a dyn Fonts,
+        metrics: TextMetrics,
+        pixels_per_point: f32,
+        clip: Rect,
+    ) -> Self {
+        let options = TessellationOptions::default();
+        Canvas {
+            fonts,
+            metrics,
+            tess: Tessellator::new(pixels_per_point, options, [1, 1], Vec::new()),
+            mesh: Mesh::default(),
+            out: Vec::new(),
+            clip,
+            feather: 1.0 / pixels_per_point,
+            alpha: 1.0,
+        }
+    }
+
+    /// 结束，返回输出。
+    pub fn finish(mut self) -> Output {
+        self.flush();
+        self.out
+    }
+
+    /// 把当前批次放进输出。
+    pub fn flush(&mut self) {
+        if !self.mesh.is_empty() {
+            let mesh = std::mem::take(&mut self.mesh);
+            self.out.push((self.clip, Shape::Mesh(Arc::new(mesh))));
+        }
+    }
+
+    /// 当前裁剪区域。
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    /// 换裁剪区域。
+    pub fn set_clip(&mut self, clip: Rect) {
+        if clip != self.clip {
+            self.flush();
+            self.clip = clip;
+        }
+    }
+
+    /// 直接加一个形状（保持顺序）。
+    pub fn shape(&mut self, shape: Shape) {
+        self.flush();
+        self.out.push((self.clip, shape));
+    }
+
+    fn a(&self, c: Color32) -> Color32 {
+        if self.alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(self.alpha.max(0.0))
+        }
+    }
+
+    /// 填充任意简单多边形（凹多边形用耳切法），带抗锯齿边。
+    pub fn fill(&mut self, pts: &[Pos2], color: Color32) {
+        let color = self.a(color);
+        if pts.len() < 3 || color.a() == 0 {
+            return;
+        }
+        fill_polygon(&mut self.mesh, pts, |_| color, self.feather);
+    }
+
+    /// 按点着色填充（渐变）。
+    pub fn fill_with(&mut self, pts: &[Pos2], color: impl Fn(Pos2) -> Color32) {
+        if pts.len() < 3 {
+            return;
+        }
+        let alpha = self.alpha;
+        let f = |p: Pos2| {
+            let c = color(p);
+            if alpha >= 1.0 {
+                c
+            } else {
+                c.gamma_multiply(alpha.max(0.0))
+            }
+        };
+        fill_polygon(&mut self.mesh, pts, f, self.feather);
+    }
+
+    /// 渐变填充：先把多边形沿渐变方向细分，保证颜色变化平滑。
+    pub fn fill_gradient(&mut self, pts: &[Pos2], gradient: &Gradient) {
+        if pts.len() < 3 {
+            return;
+        }
+        let bbox = Rect::from_points(pts);
+        // 细分长边，让顶点色插值接近真实渐变。
+        let mut dense = Vec::with_capacity(pts.len() * 4);
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            let n = ((b - a).length() / 6.0).ceil().clamp(1.0, 64.0) as usize;
+            for k in 0..n {
+                dense.push(a + (b - a) * (k as f32 / n as f32));
+            }
+        }
+        let g = gradient.clone();
+        // 内部也需要顶点：按网格切成条带（凸包里扫描线）。
+        let alpha = self.alpha;
+        let color = move |p: Pos2| {
+            let c = g.color(bbox, p);
+            if alpha >= 1.0 {
+                c
+            } else {
+                c.gamma_multiply(alpha.max(0.0))
+            }
+        };
+        fill_polygon_gridded(&mut self.mesh, &dense, &color, self.feather, bbox);
+    }
+
+    /// 画折线 / 闭合线。
+    pub fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle) {
+        let color = self.a(style.color);
+        if pts.len() < 2 || style.width <= 0.0 || color.a() == 0 {
+            return;
+        }
+        if !style.dash.is_empty() && style.dash.iter().any(|d| *d > 0.0) {
+            for seg in dash_path(pts, closed, &style.dash) {
+                self.polyline(&seg, false, style.width, color, style.cap);
+            }
+            return;
+        }
+        self.polyline(pts, closed, style.width, color, style.cap);
+    }
+
+    fn polyline(&mut self, pts: &[Pos2], closed: bool, width: f32, color: Color32, cap: Cap) {
+        let stroke = Stroke::new(width, color);
+        let mut pts: Vec<Pos2> = pts.to_vec();
+        pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-6);
+        if pts.len() < 2 {
+            if cap == Cap::Round && width > 0.0 {
+                self.tess.tessellate_circle(
+                    CircleShape::filled(pts[0], width / 2.0, color),
+                    &mut self.mesh,
+                );
+            }
+            return;
+        }
+        if !closed && cap == Cap::Square {
+            let n = pts.len();
+            let d0 = (pts[0] - pts[1]).normalized() * width / 2.0;
+            let d1 = (pts[n - 1] - pts[n - 2]).normalized() * width / 2.0;
+            pts[0] += d0;
+            pts[n - 1] += d1;
+        }
+        let shape = if closed {
+            PathShape::closed_line(pts.clone(), stroke)
+        } else {
+            PathShape::line(pts.clone(), stroke)
+        };
+        self.tess.tessellate_path(&shape, &mut self.mesh);
+        if !closed && cap == Cap::Round && width > 1.5 {
+            let n = pts.len();
+            for p in [pts[0], pts[n - 1]] {
+                self.tess
+                    .tessellate_circle(CircleShape::filled(p, width / 2.0, color), &mut self.mesh);
+            }
+        }
+    }
+
+    /// 线段。
+    pub fn line(&mut self, a: Pos2, b: Pos2, style: &LineStyle) {
+        self.stroke(&[a, b], false, style);
+    }
+
+    /// 圆。
+    pub fn circle(
+        &mut self,
+        c: Pos2,
+        r: f32,
+        fill: Option<Color32>,
+        stroke: Option<(f32, Color32)>,
+    ) {
+        if r <= 0.0 {
+            return;
+        }
+        let fill = fill.map(|f| self.a(f)).unwrap_or(Color32::TRANSPARENT);
+        let stroke = stroke.map_or(Stroke::NONE, |(w, c)| Stroke::new(w, self.a(c)));
+        self.tess.tessellate_circle(
+            CircleShape {
+                center: c,
+                radius: r,
+                fill,
+                stroke,
+            },
+            &mut self.mesh,
+        );
+    }
+
+    /// 矩形（四角半径：左上、右上、右下、左下）。
+    pub fn rect(
+        &mut self,
+        r: Rect,
+        radius: [f32; 4],
+        fill: Option<Color32>,
+        stroke: Option<(f32, Color32)>,
+    ) {
+        if !(r.width() >= 0.0 && r.height() >= 0.0) {
+            return;
+        }
+        let fill = fill.map(|f| self.a(f)).unwrap_or(Color32::TRANSPARENT);
+        let stroke = stroke.map_or(Stroke::NONE, |(w, c)| Stroke::new(w, self.a(c)));
+        let max = r.width().min(r.height()) / 2.0;
+        let cr = |v: f32| v.clamp(0.0, max).round().min(255.0) as u8;
+        let corner = CornerRadius {
+            nw: cr(radius[0]),
+            ne: cr(radius[1]),
+            se: cr(radius[2]),
+            sw: cr(radius[3]),
+        };
+        self.tess.tessellate_rect(
+            &RectShape::new(r, corner, fill, stroke, StrokeKind::Middle),
+            &mut self.mesh,
+        );
+    }
+
+    /// 文字：`anchor` 是文字框上的比例点（0,0 左上，0.5,0.5 中心），旋转绕锚点。
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        text: &str,
+        pos: Pos2,
+        size: f32,
+        color: Color32,
+        anchor: Vec2,
+        rotate: f32,
+        bold: bool,
+    ) -> Rect {
+        let color = self.a(color);
+        if text.is_empty() || color.a() == 0 {
+            return Rect::NOTHING;
+        }
+        let lines: Vec<&str> = text.split('\n').collect();
+        let line_h = size * 1.2;
+        let box_h = self.metrics.height(size) + (lines.len() - 1) as f32 * line_h;
+        let galleys: Vec<_> = lines
+            .iter()
+            .map(|l| self.fonts.galley(l, size, bold, color))
+            .collect();
+        let w = galleys.iter().map(|g| g.rect.width()).fold(0.0, f32::max);
+        let (sin, cos) = rotate.sin_cos();
+        let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+        let faux_bold = bold && !self.fonts.has_bold();
+        self.flush();
+        for (i, g) in galleys.into_iter().enumerate() {
+            let gw = g.rect.width();
+            let gh = g.rect.height();
+            // 行内水平对齐按锚点比例（多行文字每行各自对齐）。
+            let line_top =
+                (box_h - (lines.len() - 1) as f32 * line_h - gh) / 2.0 + i as f32 * line_h;
+            // 这一行左上角相对锚点的位置（未旋转），再绕锚点旋转。
+            let d = vec2(
+                (w - gw) * anchor.x - anchor.x * w,
+                line_top - anchor.y * box_h,
+            );
+            let top_left = pos + rot(d);
+            let mut shape = TextShape::new(top_left, g.clone(), color);
+            shape.angle = rotate;
+            self.out.push((self.clip, Shape::Text(shape)));
+            if faux_bold {
+                let mut s2 = TextShape::new(top_left + rot(vec2(size * 0.05, 0.0)), g, color);
+                s2.angle = rotate;
+                self.out.push((self.clip, Shape::Text(s2)));
+            }
+        }
+        // 返回未旋转时的文字框（旋转时为包围盒）。
+        let corners = [
+            vec2(0.0, 0.0),
+            vec2(w, 0.0),
+            vec2(0.0, box_h),
+            vec2(w, box_h),
+        ];
+        let origin = vec2(anchor.x * w, anchor.y * box_h);
+        Rect::from_points(&corners.map(|c| pos + rot(c - origin)))
+    }
+}
+
+/// 有向面积（正为顺时针，屏幕坐标 y 向下）。
+pub fn signed_area(pts: &[Pos2]) -> f32 {
+    let mut a = 0.0;
+    for i in 0..pts.len() {
+        let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+        a += p.x * q.y - q.x * p.y;
+    }
+    a / 2.0
+}
+
+/// 耳切法三角化（简单多边形）。返回顶点下标三元组。点数很多时退回扇形。
+pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n.saturating_sub(2));
+    if n < 3 {
+        return out;
+    }
+    let ccw = signed_area(pts) > 0.0;
+    let mut idx: Vec<usize> = (0..n).collect();
+    let cross = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let convex = |a: Pos2, b: Pos2, c: Pos2| {
+        let z = cross(a, b, c);
+        if ccw { z > 0.0 } else { z < 0.0 }
+    };
+    let inside = |p: Pos2, a: Pos2, b: Pos2, c: Pos2| {
+        let (d1, d2, d3) = (cross(a, b, p), cross(b, c, p), cross(c, a, p));
+        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(neg && pos)
+    };
+    let mut guard = 0usize;
+    let mut i = 0usize;
+    // 大多边形的 O(n²) 代价可控：上限之外直接按扇形处理。
+    if n > 4000 {
+        for k in 1..n - 1 {
+            out.push([0, k as u32, (k + 1) as u32]);
+        }
+        return out;
+    }
+    while idx.len() > 3 && guard < n * n {
+        guard += 1;
+        let m = idx.len();
+        let (ia, ib, ic) = (idx[(i + m - 1) % m], idx[i % m], idx[(i + 1) % m]);
+        let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
+        let mut ear = convex(a, b, c);
+        if ear {
+            for &j in &idx {
+                if j == ia || j == ib || j == ic {
+                    continue;
+                }
+                if inside(pts[j], a, b, c) && pts[j] != a && pts[j] != b && pts[j] != c {
+                    ear = false;
+                    break;
+                }
+            }
+        }
+        if ear {
+            out.push([ia as u32, ib as u32, ic as u32]);
+            idx.remove(i % m);
+            i = i.saturating_sub(1);
+        } else {
+            i = (i + 1) % m;
+        }
+        if guard > n * 4 && out.is_empty() {
+            break;
+        }
+    }
+    if idx.len() == 3 {
+        out.push([idx[0] as u32, idx[1] as u32, idx[2] as u32]);
+    } else if idx.len() > 3 {
+        // 自相交或退化：剩下的按扇形。
+        for k in 1..idx.len() - 1 {
+            out.push([idx[0] as u32, idx[k] as u32, idx[k + 1] as u32]);
+        }
+    }
+    out
+}
+
+/// 填充多边形：三角化内部 + 沿边羽化（外侧顶点透明）。
+fn fill_polygon(mesh: &mut Mesh, pts: &[Pos2], color: impl Fn(Pos2) -> Color32, feather: f32) {
+    let mut pts: Vec<Pos2> = pts
+        .iter()
+        .copied()
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect();
+    pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-8);
+    while pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-8 {
+        pts.pop();
+    }
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+    let area = signed_area(&pts);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    // 外法线方向：顺时针（y 向下时面积为正）多边形的边法线朝右。
+    let sign = if area > 0.0 { 1.0 } else { -1.0 };
+    let base = mesh.vertices.len() as u32;
+    let half = feather / 2.0;
+    let mut normals = Vec::with_capacity(n);
+    for i in 0..n {
+        let (prev, cur, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let e0 = (cur - prev).normalized();
+        let e1 = (next - cur).normalized();
+        let n0 = vec2(e0.y, -e0.x) * -sign;
+        let n1 = vec2(e1.y, -e1.x) * -sign;
+        let mut nm = n0 + n1;
+        let len = nm.length();
+        if len < 1e-4 {
+            nm = n0;
+        } else {
+            nm /= len;
+            let cos = nm.dot(n0).max(0.25);
+            nm /= cos;
+        }
+        normals.push(nm);
+    }
+    // 内圈（不透明）与外圈（透明）顶点。
+    for i in 0..n {
+        let c = color(pts[i]);
+        mesh.colored_vertex(pts[i] - normals[i] * half, c);
+        mesh.colored_vertex(pts[i] + normals[i] * half, Color32::TRANSPARENT);
+    }
+    let inner: Vec<Pos2> = (0..n).map(|i| pts[i] - normals[i] * half).collect();
+    for t in triangulate(&inner) {
+        mesh.add_triangle(base + 2 * t[0], base + 2 * t[1], base + 2 * t[2]);
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (ii, io, ji, jo) = (
+            base + 2 * i as u32,
+            base + 2 * i as u32 + 1,
+            base + 2 * j as u32,
+            base + 2 * j as u32 + 1,
+        );
+        mesh.add_triangle(ii, io, jo);
+        mesh.add_triangle(ii, jo, ji);
+    }
+}
+
+/// 渐变填充：多边形三角化后把大三角形细分，让顶点色插值贴近渐变。
+fn fill_polygon_gridded(
+    mesh: &mut Mesh,
+    pts: &[Pos2],
+    color: &dyn Fn(Pos2) -> Color32,
+    feather: f32,
+    _bbox: Rect,
+) {
+    // 先画完整的填充（含羽化边），再把内部三角形换成细分后的：记下内部三角形的下标区间后删掉。
+    let start_idx = mesh.indices.len();
+    let start_vtx = mesh.vertices.len();
+    fill_polygon(mesh, pts, |p| color(p), feather);
+    if mesh.vertices.len() == start_vtx {
+        return;
+    }
+    // fill_polygon 先写内部三角形（triangulate 的结果），再写边带（每边 2 个三角形）。
+    let n_ring = (mesh.vertices.len() - start_vtx) / 2;
+    let fringe = n_ring * 6;
+    let interior_end = mesh.indices.len() - fringe;
+    let interior: Vec<u32> = mesh.indices.drain(start_idx..interior_end).collect();
+    for t in interior.chunks(3) {
+        let (a, b, c) = (
+            mesh.vertices[t[0] as usize].pos,
+            mesh.vertices[t[1] as usize].pos,
+            mesh.vertices[t[2] as usize].pos,
+        );
+        subdivide(mesh, a, b, c, color, 0);
+    }
+}
+
+fn subdivide(
+    mesh: &mut Mesh,
+    a: Pos2,
+    b: Pos2,
+    c: Pos2,
+    color: &dyn Fn(Pos2) -> Color32,
+    depth: u32,
+) {
+    let longest = (a - b).length().max((b - c).length()).max((c - a).length());
+    if longest <= 12.0 || depth > 8 {
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, color(a));
+        mesh.colored_vertex(b, color(b));
+        mesh.colored_vertex(c, color(c));
+        mesh.add_triangle(i, i + 1, i + 2);
+        return;
+    }
+    let (ab, bc, ca) = (a.lerp(b, 0.5), b.lerp(c, 0.5), c.lerp(a, 0.5));
+    subdivide(mesh, a, ab, ca, color, depth + 1);
+    subdivide(mesh, ab, b, bc, color, depth + 1);
+    subdivide(mesh, ca, bc, c, color, depth + 1);
+    subdivide(mesh, ab, bc, ca, color, depth + 1);
+}
+
+/// 把路径按虚线模式切段。
+pub fn dash_path(pts: &[Pos2], closed: bool, dash: &[f32]) -> Vec<Vec<Pos2>> {
+    let pattern: Vec<f32> = if dash.len() % 2 == 1 {
+        dash.iter().chain(dash.iter()).copied().collect()
+    } else {
+        dash.to_vec()
+    };
+    let total: f32 = pattern.iter().sum();
+    if total <= 0.0 {
+        return vec![pts.to_vec()];
+    }
+    let mut path = pts.to_vec();
+    if closed && !pts.is_empty() {
+        path.push(pts[0]);
+    }
+    let mut out = Vec::new();
+    let mut cur: Vec<Pos2> = Vec::new();
+    let (mut k, mut left) = (0usize, pattern[0]);
+    let mut on = true;
+    for w in path.windows(2) {
+        let (mut a, b) = (w[0], w[1]);
+        let mut seg = (b - a).length();
+        if seg <= 0.0 {
+            continue;
+        }
+        let dir = (b - a) / seg;
+        while seg > 0.0 {
+            let step = left.min(seg);
+            let next = a + dir * step;
+            if on {
+                if cur.is_empty() {
+                    cur.push(a);
+                }
+                cur.push(next);
+            }
+            a = next;
+            seg -= step;
+            left -= step;
+            if left <= 1e-6 {
+                if on && cur.len() >= 2 {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.clear();
+                k = (k + 1) % pattern.len();
+                left = pattern[k];
+                on = !on;
+            }
+        }
+    }
+    if on && cur.len() >= 2 {
+        out.push(cur);
+    }
+    out
+}

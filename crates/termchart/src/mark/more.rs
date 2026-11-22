@@ -279,6 +279,19 @@ impl Mark for Vector {
             if x.is_nan() || y.is_nan() {
                 continue;
             }
+            if ctx.pixel {
+                // G2 vector：rotate 是角度（度），以 (x, y) 为中点，长度 size（px）。
+                let angle = rot.map_or(0.0, |v| v[r]).to_radians();
+                let s = size.map_or(6.0, |s| s[r]);
+                let vx = s / ctx.coord.width.max(1.0) * angle.cos();
+                let vy = -s / ctx.coord.height.max(1.0) * angle.sin();
+                out.push(Geom {
+                    index: i,
+                    points: vec![(x - vx / 2.0, y - vy / 2.0), (x + vx / 2.0, y + vy / 2.0)],
+                    series: Vec::new(),
+                });
+                continue;
+            }
             // 长度按 px 换算成归一化单位（以绘图区宽约 80 格、每格 8px 估算）。
             let len = size.map_or(6.0, |s| s[r]) / 640.0;
             let a = rot.map_or(0.0, |v| v[r]);
