@@ -190,3 +190,36 @@ fn text_connector_links_the_label_to_its_point() {
     assert!(braille >= 3, "连接线\n{text}");
     assert!(text.contains('•'), "文字一端的标记\n{text}");
 }
+
+#[test]
+fn series_sub_bars_without_dodge_are_not_squeezed_to_one_cell() {
+    // G2 bar-multi-measure：两个 interval 各自用常量 series，没有 dodgeX（series 带默认 0.1 内边距）。
+    let rows: Vec<String> = (0..12)
+        .map(|i| format!(r#"{{"g": "g{i}", "a": {}, "b": {}}}"#, 10 + i, 5 + i))
+        .collect();
+    let data = rows.join(",");
+    let spec = format!(
+        r#"{{"type": "view", "data": [{data}], "children": [
+            {{"type": "interval", "encode": {{"x": "g", "y": "a", "series": {{"expr": "'A'"}}, "color": {{"expr": "'A'"}}}}}},
+            {{"type": "interval", "encode": {{"x": "g", "y": "b", "series": {{"expr": "'B'"}}, "color": {{"expr": "'B'"}}}}}}
+        ], "axis": false, "legend": false}}"#
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    let text = c
+        .render(84, 20, &ChartState::default(), Instant::now())
+        .to_plain();
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements.len(), 24);
+    for e in &plan.elements {
+        let w = e.bbox.2 - e.bbox.0;
+        assert!(w >= 2.0 - 1e-6, "子柱至少两格宽：{w}\n{text}");
+    }
+    // 同组的两根子柱不重叠。
+    let (a, b) = (&plan.elements[0], &plan.elements[12]);
+    assert!(
+        a.bbox.2 <= b.bbox.0 + 1e-6,
+        "{:?} {:?}\n{text}",
+        a.bbox,
+        b.bbox
+    );
+}

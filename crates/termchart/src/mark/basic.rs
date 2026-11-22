@@ -45,7 +45,25 @@ impl Mark for Interval {
         } else {
             1.0
         };
-        let width = group_width * ratio;
+        let mut width = group_width * ratio;
+        // 分组子柱（series 带比例尺，没有 dodgeX 时带 G2 默认 0.1 内边距）：整格对齐后内边距
+        // 至少一格，组内步长只有两三格时子柱被挤成 1 格宽、中间空一格（bar-multi-measure）。
+        // 子柱之间本来就靠颜色区分：这时让子柱占满整个步长（整格），组内不留缝。
+        let axis_cells = if ctx.kind.transposed {
+            ctx.coord.height
+        } else {
+            ctx.coord.width
+        };
+        let widened = series.and_then(|_| ctx.scale("series")).and_then(|s| {
+            let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
+            let bw_cells = width * axis_cells;
+            (!ctx.kind.polar && bw_cells < 2.0 - 1e-9 && step_cells.floor() > bw_cells + 1e-9)
+                .then(|| step_cells.floor() / axis_cells)
+        });
+        let old_width = width;
+        if let Some(w) = widened {
+            width = w;
+        }
         // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
         let sizes = ctx.v("size");
         let size_scale = {
@@ -72,7 +90,12 @@ impl Mark for Interval {
             }
             let offset =
                 series.map_or(0.0, |s| if s[r].is_nan() { 0.0 } else { s[r] }) * group_width;
-            let x0 = x + offset;
+            let mut x0 = x + offset;
+            if widened.is_some() {
+                // 按原来的子柱中心放加宽后的子柱，起点落在整格上。
+                let center = (x0 + old_width / 2.0) * axis_cells;
+                x0 = (center - width * axis_cells / 2.0 + 0.5 + 1e-7).floor() / axis_cells;
+            }
             let (x1, x2) = match sizes.map(|v| v[r]).filter(|v| v.is_finite()) {
                 Some(px) => {
                     let (mid, half) = (x0 + width / 2.0, px * size_scale / 2.0);
