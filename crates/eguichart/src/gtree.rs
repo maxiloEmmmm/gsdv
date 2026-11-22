@@ -249,6 +249,9 @@ pub fn paint_custom(
         style: opts.get("style").clone(),
         ..ShapeArgs::default()
     };
+    if kind == "gauge" && opts.get("_part").str() == Some("indicator") {
+        return paint_gauge_pointer(el, opts, view, canvas, args, color);
+    }
     if kind == "shape" {
         let render = match st.opts.get("render") {
             Opt::Null => opts.at("style.render"),
@@ -282,5 +285,55 @@ pub fn paint_custom(
     args.bounds = (x0, y0, x1 - x0, y1 - y0);
     args.radius = (x1 - x0).abs().max((y1 - y0).abs()) / 2.0;
     paint_tree(canvas, &f(&args), Affine::default(), color);
+    true
+}
+
+/// 仪表盘自定义指针 / 轴心（`style.pointerShape` / `pinShape`）：spec 树的原点在圆心、x 轴沿指针方向；
+/// 闭包拿到画布 px 的圆心、数值点与角度。没有自定义指针时返回假（走默认画法）。
+fn paint_gauge_pointer(
+    el: &termchart::model::Element,
+    opts: &Opt,
+    view: &crate::plan::ViewPlan,
+    canvas: &mut Canvas<'_>,
+    mut args: termchart::shape::ShapeArgs,
+    color: Color32,
+) -> bool {
+    use termchart::shape::resolve;
+    let style = opts.get("style");
+    let Some(&p) = el.norm.first() else {
+        return false;
+    };
+    let tip = view.coord.map(p);
+    let ((cx, cy), r) = view.coord.center();
+    let (dx, dy) = (tip.0 - cx, tip.1 - cy);
+    if dx.hypot(dy) < 1e-9 {
+        return false;
+    }
+    args.part = "pointer";
+    args.angle = dy.atan2(dx);
+    args.value = opts.get("_percent").num().unwrap_or(0.0);
+    args.radius = r;
+    args.center = (cx, cy);
+    (args.x, args.y) = (cx, cy);
+    args.points = vec![(cx, cy), tip];
+    let Some((tree, from_fn)) = resolve(style.get("pointerShape"), "", &args) else {
+        return false;
+    };
+    let local = Affine::translate(cx, cy).then(&Affine::rotate(args.angle.to_degrees()));
+    paint_tree(
+        canvas,
+        &tree,
+        if from_fn { Affine::default() } else { local },
+        color,
+    );
+    args.part = "pin";
+    if let Some((tree, from_fn)) = resolve(style.get("pinShape"), "", &args) {
+        let m = if from_fn {
+            Affine::default()
+        } else {
+            Affine::translate(cx, cy)
+        };
+        paint_tree(canvas, &tree, m, color);
+    }
     true
 }
