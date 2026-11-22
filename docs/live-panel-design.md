@@ -1,0 +1,219 @@
+# Live Panel 设计（草案）
+
+状态：已评审，实现中（2026-11-22）。取代 `gsdv-image` skill。第一版不做回传（§6.4 只预留）；事件行前缀定为 `::gsdv `。
+
+## 1. 要解决的问题
+
+和 LLM 协作时，大量时间花在"等"：等它跑测试、等压测、等迁移、等多个子 agent。终端里滚动的原始输出
+不直观，而 agent 想表达的状态（进度、计划、对比、图表、截图）又没有地方放。
+
+Live Panel 给 agent 一个**从外部和 gsdv 通信**的能力：打开一个面板，往里放内容，并**实时更新**。
+内容是什么 gsdv 不关心——Markdown、图表、进度、日志、表格、图片，由 agent 决定；gsdv 负责在 TUI 和 GUI
+里把它直观地画出来。
+
+## 2. 场景
+
+| 场景 | 谁在更新 | 典型内容 |
+|---|---|---|
+| 长任务进度（测试、benchmark、迁移） | `gsdv watch` 包住的命令 / 脚本 | 进度条、通过 / 失败数、阶段耗时图、日志尾部 |
+| 工作计划同步 | LLM 在两次工具调用之间 | 步骤清单（✅ / ⏳ / ✗）、当前在改的文件 |
+| 实时数据监控（压测、资源） | 后台进程，**LLM 不参与** | 每秒刷新的折线图、大号数字 |
+| 结果汇报 | LLM 一次性 | 总结、前后对比图表、截图 |
+| 多 agent 总览 | 各子 agent | 每个子 agent 一行状态 |
+| 普通命令（`cargo test`）不写任何协议 | `gsdv watch` 自动 | 运行时长、滚动日志、结束状态 |
+
+## 3. 总体结构
+
+```text
+ agent 终端（gsdv 托管，注入 GSDV_HOOK_ENDPOINT / GSDV_PANEL_SCOPE）
+ ┌──────────────────────────────────────────────┐
+ │ gsdv watch [opts] -- cmd …                   │   gsdv panel open|set|append|close …
+ │   ├─ 运行 cmd，stdout/stderr 原样透传          │   （LLM 两次工具调用之间的单次更新）
+ │   ├─ 截下 `::gsdv {json}` 行 / GSDV_PANEL_FD  │
+ │   └─ 合并后经 socket 发送面板事件              │
+ └───────────────┬──────────────────────────────┘
+                 │ hook socket（新 key：panel，长连接流式帧）
+                 ▼
+ gsdv app：hook 监听 → AppEvent::Panel(op) → drain 里轻量合并到 PanelModel
+                 │
+                 ▼  渲染（帧率内）
+      TUI：termframe 分屏 / 弹窗 + termchart      GUI：egui 分屏 / modal + eguichart
+```
+
+## 4. `gsdv watch`
+
+```sh
+gsdv watch [--id ID] [--title TITLE] [--layout right|bottom|modal|auto] [--delay MS] -- cmd args…
+```
+
+- **透明**：退出码 = cmd 的退出码（被信号杀死时按 shell 惯例 128+N）；stdout / stderr 分别原样写回，
+  只去掉事件行。stdin 透传。LLM 看到的结果和不用 watch 完全一样。
+- **事件来源**（两种都支持）：
+  1. **标记行**：stdout 或 stderr 中以 `::gsdv ` 开头的整行，后面是一个 JSON 事件。最适合 LLM 写的脚本，
+     `echo` / `print` 一行即可。
+  2. **旁路 fd**：watch 打开一个管道，以 `GSDV_PANEL_FD=3`（以及等价的 `GSDV_PANEL_PIPE=/path`）传给子进程，
+     写进去的每行一个 JSON 事件，完全不碰 stdout。适合本身输出就很多、或要严格保持 stdout 字节不变的程序。
+- **延迟出现**：默认面板在 cmd 运行超过 `--delay`（默认 1000ms）仍未结束时才打开；很快结束的命令
+  不弹任何面板，只透传输出。cmd 主动发出任何事件（如 `layout`）时立即打开。因此 LLM 不需要判断命令
+  会跑多久，可以无条件用 watch。
+- **默认面板**：cmd 不发任何事件时，watch 自动生成：标题（命令行）、运行时长、最近 N 行合并输出、
+  结束时的状态（成功 / 失败 + 退出码）。脚本一旦发出 `layout`，就换成脚本的布局（默认块仍可通过 id
+  `_log`、`_status` 引用）。
+- **降级**：不在 gsdv 里（没有 `GSDV_HOOK_ENDPOINT`）或 socket 连不上时，照常运行 cmd，事件行照样剥掉，
+  不报错——LLM 可以一律用 watch。
+- **背压**：发送在独立线程；socket 慢时合并同一 id 的 `set`、截断 `append` 积压（保留最新），
+  **绝不阻塞子进程的输出**。
+- cmd 结束后面板保留（见 §8）；`--id` 让多次运行复用同一面板。
+
+## 5. `gsdv panel`（单次命令）
+
+给 LLM 在两次工具调用之间直接操作面板，不需要常驻进程：
+
+```sh
+gsdv panel open  --id plan --title "重构计划" --layout right --md-file plan.md
+gsdv panel set   --id plan --block step3 --md "⏳ 正在迁移 storage 层"
+gsdv panel append --id bench --block latency --rows '[{"t": 12, "ms": 3.1}]'
+gsdv panel close --id plan
+gsdv panel send '{"op": "...", ...}'          # 直接发原始事件
+```
+
+`--md-file` 让面板绑定一个 Markdown 文件：gsdv 监听文件变化自动刷新。LLM 用它本来就会的"写文件"工具
+更新内容，不受单帧大小限制——这是"工作计划同步"场景最自然的写法。
+
+## 6. 事件协议
+
+每个事件一个 JSON 对象（标记行、旁路 fd、`panel send` 共用）。所有事件可带 `panel`（面板 id，
+watch 默认填自己的 id）。
+
+### 6.1 布局
+
+```json
+{"op": "layout", "title": "压测", "layout": "right",
+ "blocks": [
+   {"id": "status", "type": "stat", "label": "吞吐", "value": "—"},
+   {"type": "row", "children": [
+     {"id": "progress", "type": "progress", "value": 0, "label": "0 / 100"},
+     {"id": "eta", "type": "md", "text": "预计 **3 分钟**"}
+   ]},
+   {"id": "tput", "type": "chart", "height": 200,
+    "spec": {"type": "line", "encode": {"x": "t", "y": "mbps", "color": "stream"}},
+    "window": 600},
+   {"id": "log", "type": "log", "lines": 8}
+ ]}
+```
+
+- 块按顺序纵向排列（block 布局）；`row` 的子块横向并排（inline 布局），可带 `weights`。
+- `col`（显式纵向容器）可嵌套在 `row` 里。
+
+### 6.2 块类型
+
+| type | 内容字段 | 说明 |
+|---|---|---|
+| `md` | `text` / `file` | 任意 Markdown，含 ```` ```chart ````、表格、图片 |
+| `chart` | `spec`，`data` | G2 spec（同 ```` ```chart ````）；`append` 流式追加行，`window` 保留最近 N 行 |
+| `progress` | `value`（0–1 或配 `max`），`label` | 进度条；`value: null` 为不定进度 |
+| `stat` | `value`，`label`，`delta`，`tone` | 大号数字卡片（`tone`：good / bad / neutral） |
+| `log` | `lines`（保留行数） | `append` 追加文本行；保留 ANSI 颜色 |
+| `table` | `columns`，`rows`，`max_rows` | `append` 追加行，`set` 整体替换 |
+| `steps` | `items: [{text, state}]` | 计划清单：`todo` / `doing` / `done` / `failed` / `skipped` |
+| `image` | `path` / `data`（data URL） | 图片（取代 gsdv-image）；TUI 用图片协议或半格降级 |
+| `row` / `col` | `children`，`weights` | 容器 |
+
+### 6.3 更新
+
+```json
+{"op": "set",    "id": "progress", "value": 0.42, "label": "42 / 100"}
+{"op": "append", "id": "tput", "rows": [{"t": 12, "stream": "#5", "mbps": 940}]}
+{"op": "append", "id": "log",  "lines": ["test foo ... ok"]}
+{"op": "set",    "id": "steps", "patch": {"2": {"state": "done"}}}
+{"op": "remove", "id": "eta"}
+{"op": "insert", "after": "status", "block": {"id": "warn", "type": "md", "text": "⚠ 丢包"}}
+{"op": "status", "state": "running|ok|failed", "text": "…"}
+{"op": "close"}
+```
+
+- `set` 只改给出的字段（浅合并）；`replace: true` 整块替换。
+- 未知 id 的更新忽略并计数（面板角落显示"N 条无效更新"，方便 agent 调试）。
+- 版本：首个事件可带 `"v": 1`；未来不兼容变更升版本号。
+
+### 6.4 回传（预留，第一版不实现）
+
+块可声明 `actions: [{"id": "pick-a", "label": "选 A"}]`；用户点击后 gsdv 把
+`{"panel", "action"}` 写回 watch 的连接，watch 以 `::gsdv-action {...}` 形式写到子进程 stdin（或旁路 fd 的
+反向管道）。协议、连接方向已为此留好。
+
+## 7. 传输
+
+- 复用现有 hook socket（`GSDV_HOOK_ENDPOINT`，每个 gsdv 进程一个 unix socket）。新增 key `panel`。
+- 现有 hook 是"一次连接一帧、单帧 ≤ 64KB"。面板流量大且持续，扩展为**长连接**：
+  watch / panel 连接一次，之后连续发送长度前缀帧；连接断开 = 生产者结束（watch 异常退出时面板标记为中断）。
+- 单帧仍 ≤ 64KB；更大的内容用文件引用（`md.file`、`image.path`、`chart.data_file`），gsdv 在后台读取。
+- **归属**：gsdv 给托管终端额外注入 `GSDV_PANEL_SCOPE`（workspace + 终端 id），watch / panel 随连接发送，
+  面板挂到发起它的 workspace。没有 scope（外部终端）时挂到当前 active workspace。
+
+## 8. gsdv 端
+
+### 8.1 状态与事件流（遵守 AGENTS.md）
+
+- hook 监听线程只解码帧 → 投递 `AppEvent::Panel { scope, panel, ops }`；**同一连接一批帧合并成一个事件**，
+  避免每帧一个事件。
+- drain 里只做轻量合并：更新 `PanelModel`（块树 + 每块的有界缓冲：log 最多 N 行、chart 窗口 N 行、
+  table 最多 N 行），标记 dirty。文件引用、图片解码、chart prepare 派发到后台，结果再以事件回来。
+- 渲染按帧率读取已准备好的状态；chart 用 termchart / eguichart 的缓存（size + state 不变时复用）。
+- 高频更新（每秒上百条）在 drain 里合并，渲染频率受 max_frame_rate 限制，不会卡 UI。
+
+### 8.2 布局（TUI 与 GUI 同一模型）
+
+- `right`：工作区右半边（可拖动分隔条，复用 TUI 的 splitter 与 GUI 的分栏）。
+- `bottom`：下半边。
+- `modal`：居中弹窗，适合结果汇报；Esc 收起（不关闭）。
+- `auto`：宽屏 `right`，窄屏 `bottom`。
+- **用户优先**：用户改过的布局 / 尺寸记在面板上，agent 后续的 `layout` 不再覆盖位置，只更新内容。
+- 多个面板：每个 workspace 同时显示一个，其余收成面板栏里的标签（显示标题 + 状态点）；新面板打开或有
+  `failed` 状态时自动切到前台（可在设置里关掉自动切换）。
+
+### 8.3 生命周期
+
+- 生产者结束后面板保留，标题栏显示"已结束 · 成功 / 失败 · 用时"，由用户关闭；
+  `{"op": "close"}` 或 `gsdv panel close` 主动关闭。
+- gsdv 重启不恢复面板（是运行时状态）；`md.file` 绑定的面板可从"最近面板"里重新打开。
+
+### 8.4 渲染
+
+| 块 | TUI | GUI |
+|---|---|---|
+| md | termframe Markdown（含 ```` ```chart ```` 钩子） | 现有 Markdown 预览渲染器 |
+| chart | termchart（实时数据走 `set_data` + morph 动画） | eguichart |
+| progress / stat / steps / table / log | termframe 组件 | egui 组件，按 docs/design 视觉规范 |
+| image | 图片协议 / 半格降级 | 纹理 |
+
+## 9. 安全与资源
+
+- 只有本机 unix socket（权限 0600），不开网络端口。
+- 每个面板的缓冲有上限；每个 workspace 面板数有上限（默认 8，超出时关闭最旧的已结束面板）。
+- 事件里的路径只读不写；`md.file` 只监听用户 / agent 指定的文件。
+
+## 10. Skill：`gsdv-panel`
+
+替换 `gsdv-image`，告诉 LLM：
+- 什么时候用：可能耗时、或值得让用户看到进度的命令都用 `gsdv watch -- …`（不需要判断时长：
+  1 秒内结束的命令不会弹面板）；多步任务开 `steps` 面板并逐步更新；
+  有数字就配图表；结果汇报用 `modal`。
+- 怎么用：协议速查、几个可复制的脚本模板（bash / python）、和 ```` ```chart ```` 写法一致（链接
+  gsdv-chart 指南）。
+- 不在 gsdv 里时 watch 自动降级，所以可以无条件使用。
+
+## 11. 实现顺序
+
+1. 协议类型 + 解析（独立模块，TUI / GUI / CLI 共用）+ 测试。
+2. `gsdv watch`（透传、标记行、旁路 fd、默认面板、降级、背压）+ `gsdv panel`。
+3. hook 长连接与 `AppEvent::Panel`、`PanelModel`。
+4. TUI 渲染与布局（right / bottom / modal、多面板标签）。
+5. GUI 渲染与布局。
+6. `gsdv-panel` skill、文档、端到端测试（tmux 驱动 TUI；GUI 截图）。
+
+## 12. 决定与待定
+
+- 回传（§6.4）：第一版不做，协议与连接方向已预留。
+- 标记行前缀：`::gsdv `（纯文本；OSC 转义在终端里不可见，但 LLM 读输出时是乱码）。
+- 面板持久化（重启后恢复最近的已结束面板）：待定，第一版不做。
