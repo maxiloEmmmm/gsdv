@@ -64,7 +64,7 @@ spec ──prepare（与尺寸无关，可在后台线程）──▶ Prepared �
 
 ## 终端渲染
 
-每个 mark 可以选子像素分辨率（`terminal.resolution`）：`braille`（2×4，折线、散点默认）、`halfblock`（1×2，面积）、`quadrant`、`sextant`、`eighths`（柱、条端部 1/8 格精度）、`cell`（热力格）。同一格多个图元按优先级（z 序、交互状态）决定颜色；需要两色的字形取占比最多的两种颜色。
+每个 mark 可以选子像素分辨率（`terminal.resolution`）：`braille`（2×4，折线、散点默认）、`halfblock`（1×2，面积）、`quadrant`、`sextant`、`eighths`（柱、条端部 1/8 格精度）、`cell`（热力格）。同一格多个图元按优先级（z 序、交互状态）决定颜色；需要两色的字形取占比最多的两种颜色。半透明图元与格子里已有的颜色（下层图元或主题背景）混合；背景未知时用弱化属性近似。宿主若知道终端背景色，设置主题 `background` 可得到准确的混合。
 
 ## 与 termframe 集成
 
