@@ -1309,6 +1309,7 @@ fn layout_view(
                     .unwrap_or(!kind.transposed || !s.is_discrete())
                     && !s.is_discrete(),
                 line: a.opts.get("line").bool().unwrap_or(true),
+                colors: crate::model::AxisColors::of(&a.opts),
                 rect: (
                     plot_x as i32 - label_w - 2,
                     plot_y as i32,
@@ -1331,6 +1332,7 @@ fn layout_view(
                     .bool()
                     .unwrap_or(kind.transposed && !s.is_discrete()),
                 line: a.opts.get("line").bool().unwrap_or(true),
+                colors: crate::model::AxisColors::of(&a.opts),
                 rect: (plot_x as i32, (plot_y + plot_h) as i32, plot_w as i32, 2),
             });
         }
@@ -1363,6 +1365,7 @@ fn layout_view(
                 title: explicit_title(a),
                 grid: a.opts.get("grid").bool().unwrap_or(true),
                 line: true,
+                colors: crate::model::AxisColors::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
         }
@@ -1386,6 +1389,7 @@ fn layout_view(
                 title: explicit_title(a),
                 grid,
                 line: false,
+                colors: crate::model::AxisColors::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
         }

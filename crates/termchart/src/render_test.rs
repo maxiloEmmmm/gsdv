@@ -669,3 +669,50 @@ fn polygon_rows_with_vertex_arrays_are_one_polygon_each() {
     assert_eq!(els.len(), 2);
     assert!(els.iter().all(|e| e.norm.len() == 4));
 }
+
+#[test]
+fn axis_line_stroke_and_title_fill_color_the_axis() {
+    let (_, r) = render(
+        r#"{"type":"line","data":[{"x":1,"y":1},{"x":2,"y":3}],"encode":{"x":"x","y":"y"},
+           "axis":{"y":{"lineStroke":"red","titleFill":"lime","title":"YY"}}}"#,
+        30,
+        10,
+    );
+    let mut line = false;
+    let mut title = false;
+    for y in 0..10 {
+        for x in 0..30 {
+            let c = r.cell(x, y);
+            line |= c.ch == '│' && c.fg == Some(crate::color::Rgb(255, 0, 0));
+            title |= c.ch == 'Y' && c.fg == Some(crate::color::Rgb(0, 255, 0));
+        }
+    }
+    assert!(line && title, "{}", r.to_plain());
+}
+
+#[test]
+fn axis_breaks_draw_a_break_band_across_the_plot() {
+    let (_, r) = render(
+        r#"{"type":"interval","data":[{"x":"a","y":5},{"x":"b","y":1000}],"encode":{"x":"x","y":"y"},
+           "axis":{"y":{"breaks":[{"start":10,"end":900}]}}}"#,
+        30,
+        14,
+    );
+    let plain = r.to_plain();
+    assert!(
+        plain.lines().any(|l| l.matches('≈').count() > 10),
+        "{plain}"
+    );
+}
+
+#[test]
+fn facet_children_view_style_frames_each_cell() {
+    let (_, r) = render(
+        r#"{"type":"facetRect","data":[{"s":"a","x":1,"y":1},{"s":"b","x":2,"y":2}],"encode":{"x":"s"},
+           "children":[{"type":"point","encode":{"x":"x","y":"y"},"viewStyle":{"plotStroke":"red"}}]}"#,
+        60,
+        12,
+    );
+    let plain = r.to_plain();
+    assert_eq!(plain.matches('┌').count(), 2, "{plain}");
+}

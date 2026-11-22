@@ -175,6 +175,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             &shifts,
             tween.as_ref(),
         );
+        draw_breaks(view, theme, raster);
         draw_legends(vi, view, theme, state, raster, frame.images);
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
@@ -609,6 +610,13 @@ fn draw_marks(
                     placements: &mut placements,
                     effects: &mut effects,
                 };
+                // rough 渲染器（`style.roughness`，或者只有 rough 才有的 `fillStyle`）：手绘抖动的线与轮廓。
+                let rough = mark_opts
+                    .at("style.roughness")
+                    .num()
+                    .or_else(|| (!mark_opts.at("style.fillStyle").is_null()).then_some(1.0));
+                ctx.canvas
+                    .set_rough(rough.map_or(0.0, |r| r.clamp(0.0, 10.0) * 0.6));
                 if !custom_element_shape(mark_kind, el, &mut ctx) {
                     mark.draw(el, &mut ctx);
                 }
@@ -743,7 +751,7 @@ pub(crate) fn apply_effects(
 /// 刻度自己的颜色（`labelFill` / `tickStroke`）覆盖主题样式。G2 示例的颜色是按白色页面选的
 /// （例如 `#000` 的标签），与终端底色（主题背景；未知时按主题的配色假定深色）对比不足时用主题色，
 /// 否则标签看不见。
-fn tick_style(base: Style, color: Option<Rgb>, theme: &Theme) -> Style {
+pub(crate) fn tick_style(base: Style, color: Option<Rgb>, theme: &Theme) -> Style {
     let page = theme.background.unwrap_or(Rgb(30, 30, 30));
     let color = color.filter(|c| c.contrast(page) >= 2.0);
     match color {
@@ -761,12 +769,14 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let (px, py, pw, ph) = (px as i32, py as i32, pw as i32, ph as i32);
     let has_bottom_line = view.axes.iter().any(|a| a.position == "bottom" && a.line);
     for axis in &view.axes {
+        let line_style = tick_style(theme.axis, axis.colors.line, theme);
+        let title_style = tick_style(theme.muted, axis.colors.title, theme);
         match axis.position {
             "left" => {
                 let x = px - 1;
                 if axis.line {
                     for y in py..py + ph {
-                        raster.put(x, y, '│', theme.axis);
+                        raster.put(x, y, '│', line_style);
                     }
                 }
                 let mut rows_taken: Vec<i32> = Vec::new();
@@ -795,7 +805,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         start,
                         row,
                         &truncate(title, view.rect.2),
-                        theme.muted,
+                        title_style,
                         view.rect.0 + view.rect.2,
                     );
                 }
@@ -805,11 +815,11 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 let mut label_row = row;
                 if axis.line {
                     for x in px..px + pw {
-                        raster.put(x, row, '─', theme.axis);
+                        raster.put(x, row, '─', line_style);
                     }
                     let left_line = view.axes.iter().any(|a| a.position == "left" && a.line);
                     if left_line {
-                        raster.put(px - 1, row, '└', theme.axis);
+                        raster.put(px - 1, row, '└', line_style);
                     }
                     label_row = row + 1;
                 }
@@ -844,7 +854,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         start,
                         label_row + 1,
                         title,
-                        theme.muted,
+                        title_style,
                         view.rect.0 + view.rect.2,
                     );
                 }
@@ -916,7 +926,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         .iter()
                         .any(|&(r, a, b)| r == row && x0 <= b && x0 + w >= a)
                     {
-                        raster.text(x0, row, title, theme.muted, view.rect.0 + view.rect.2);
+                        raster.text(x0, row, title, title_style, view.rect.0 + view.rect.2);
                     }
                 }
             }
@@ -944,7 +954,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 }
                 // 标题跟在最外圈刻度标签后面（半径轴没有单独的标题位置）。
                 if let (Some(title), Some((end, row))) = (&axis.title, outer) {
-                    raster.text(end + 1, row, title, theme.muted, view.rect.0 + view.rect.2);
+                    raster.text(end + 1, row, title, title_style, view.rect.0 + view.rect.2);
                 }
             }
             other => crate::guide::draw_axis(other, axis, view, theme, raster),
@@ -1464,6 +1474,57 @@ fn draw_legends(
             }
             raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
+        }
+    }
+}
+
+/// 断轴（`breaks`）：断开区间的中线上画一行（列）`≈`，盖住穿过它的柱子与坐标轴线（G2 的白色波浪带）。
+fn draw_breaks(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    if view.kind.polar {
+        return;
+    }
+    let (px, py, pw, ph) = view.plot;
+    let style = Style {
+        fg: Some(theme.muted.fg.unwrap_or(theme.color)),
+        bg: theme.background,
+        attrs: 0,
+    };
+    for s in &view.scales {
+        if s.breaks.is_empty() || !(s.name.starts_with('x') || s.name.starts_with('y')) {
+            continue;
+        }
+        for &(start, end, _) in &s.breaks {
+            let t = (s.normalize(start) + s.normalize(end)) / 2.0;
+            let p = if s.name.starts_with('y') {
+                (0.5, t)
+            } else {
+                (t, 0.5)
+            };
+            let (x, y) = view.coord.map(p);
+            let (ax, ay) = view.coord.map(if s.name.starts_with('y') {
+                (0.0, t)
+            } else {
+                (t, 0.0)
+            });
+            let (bx, by) = view.coord.map(if s.name.starts_with('y') {
+                (1.0, t)
+            } else {
+                (t, 1.0)
+            });
+            if !(x.is_finite() && y.is_finite()) {
+                continue;
+            }
+            if (ay - by).abs() < (ax - bx).abs() {
+                let row = y.floor() as i32;
+                for c in (px.floor() as i32 - 1)..(px + pw).ceil() as i32 {
+                    raster.put(c, row, '≈', style);
+                }
+            } else {
+                let col = x.floor() as i32;
+                for r in py.floor() as i32..((py + ph).ceil() as i32 + 1) {
+                    raster.put(col, r, '⦚', style);
+                }
+            }
         }
     }
 }

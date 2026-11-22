@@ -676,6 +676,12 @@ fn facet_rect(
             for c in children {
                 let ty = c.get("type").str().unwrap_or("");
                 if registry.has(ty) {
+                    // mark 上的视图区域样式（`viewStyle`）作用于它所在的分面格（G2 每格一个视图）。
+                    if !c.get("viewStyle").is_null() {
+                        let mut vs = cell_view.get("viewStyle").clone();
+                        vs.merge(c.get("viewStyle"));
+                        cell_view.obj_mut().set("viewStyle", vs);
+                    }
                     marks.push(adapt(c));
                 } else if ty == "view" {
                     // 普通 view：视图选项给这一格，子 mark 继承它（G2 嵌套视图的效果）。
@@ -1988,6 +1994,18 @@ fn view_scale_opts(view: &Opt, mark: &Opt, channel: &str) -> Opt {
         .merged(mark.at("scale").get(prefix));
     if prefix != channel {
         o.merge(mark.at("scale").get(channel));
+    }
+    // G2 axisBreaks 预处理：坐标轴上的 `breaks` 写进比例尺；`tickMethod` 同样可以写在坐标轴上。
+    for key in ["breaks", "tickMethod"] {
+        if o.get(key).is_null() {
+            let mut from_axis = mark.at("axis").get(prefix).get(key).clone();
+            if from_axis.is_null() {
+                from_axis = view.at("axis").get(prefix).get(key).clone();
+            }
+            if !from_axis.is_null() {
+                o.obj_mut().set(key, from_axis);
+            }
+        }
     }
     o
 }

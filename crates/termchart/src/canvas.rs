@@ -194,6 +194,8 @@ pub struct Canvas {
     translucent: bool,
     /// 着色器（渐变、图案）；设置普通颜料时清除。
     shader: Option<Shader>,
+    /// 手绘抖动（rough 渲染器的 `roughness`，子像素）：线段画成抖动的折线，填充区域补一圈抖动的轮廓。
+    rough: f64,
 }
 
 impl Canvas {
@@ -221,6 +223,13 @@ impl Canvas {
         self.blends.clear();
         self.translucent = false;
         self.shader = None;
+        self.rough = 0.0;
+    }
+
+    /// 手绘抖动幅度（子像素，0 关闭）：rough.js 的 `roughness`。之后画的线段沿法向按确定的噪声
+    /// 偏移（同一条线每帧一样），填充的多边形 / 矩形外面补一圈抖动的轮廓。
+    pub fn set_rough(&mut self, amplitude: f64) {
+        self.rough = amplitude.max(0.0);
     }
 
     /// 分辨率。
@@ -403,6 +412,48 @@ impl Canvas {
         if !(ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite()) {
             return;
         }
+        if self.rough > 0.0 {
+            self.rough_line((ax, ay), (bx, by));
+            return;
+        }
+        self.line_px(ax, ay, bx, by);
+    }
+
+    /// 抖动的线段（像素坐标）：每隔约 6 个子像素一个节点，节点沿法向偏移 ±`rough`（按端点取的确定噪声），
+    /// 节点之间直线相连。
+    fn rough_line(&mut self, (ax, ay): (f64, f64), (bx, by): (f64, f64)) {
+        let len = (bx - ax).hypot(by - ay);
+        let n = ((len / 6.0).ceil() as usize).clamp(1, 4096);
+        let (nx, ny) = if len > 0.0 {
+            (-(by - ay) / len, (bx - ax) / len)
+        } else {
+            (0.0, 0.0)
+        };
+        let seed = (ax * 12.9898 + ay * 78.233 + bx * 37.719 + by * 4.581).sin() * 43758.5453;
+        let noise = |i: usize| {
+            if i == 0 || i == n {
+                // 端点也稍微偏一点，但相邻线段共用的端点要接得上：用端点本身的坐标取噪声。
+                return 0.0;
+            }
+            let v = ((seed + i as f64 * 7.13).sin() * 9973.17).fract();
+            v * 2.0 - 1.0
+        };
+        let amp = self.rough;
+        let at = |i: usize| {
+            let t = i as f64 / n as f64;
+            let o = noise(i) * amp;
+            (ax + (bx - ax) * t + nx * o, ay + (by - ay) * t + ny * o)
+        };
+        let mut prev = at(0);
+        for i in 1..=n {
+            let next = at(i);
+            self.line_px(prev.0, prev.1, next.0, next.1);
+            prev = next;
+        }
+    }
+
+    /// 画线段（像素坐标，Bresenham）。
+    fn line_px(&mut self, ax: f64, ay: f64, bx: f64, by: f64) {
         // 像素中心在 +0.5：取 floor。
         let (mut x, mut y) = (ax.floor() as i64, ay.floor() as i64);
         let (ex, ey) = (bx.floor() as i64, by.floor() as i64);
@@ -460,6 +511,10 @@ impl Canvas {
                 }
             }
         });
+        if self.rough > 0.0 {
+            let (l, t, r, b) = (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+            self.rough_outline(&[(l, t), (r, t), (r, b), (l, b)]);
+        }
     }
 
     /// 填充多边形（格坐标），偶奇规则，按像素中心判定。
@@ -469,6 +524,26 @@ impl Canvas {
             return;
         }
         self.filling(|c| c.fill_polygon_pixels(points));
+        self.rough_outline(points);
+    }
+
+    /// 手绘模式下给填充区域补一圈抖动的轮廓（用基础颜料，不用图案着色器）。
+    fn rough_outline(&mut self, points: &[(f64, f64)]) {
+        if self.rough <= 0.0 || points.len() < 2 {
+            return;
+        }
+        let saved = (self.shader.take(), self.current, self.current_opaque);
+        if let Some(sh) = &saved.0 {
+            self.push_paint(Paint {
+                fill: false,
+                pattern: false,
+                ..sh.base
+            });
+        }
+        let mut ring = points.to_vec();
+        ring.extend(points.first());
+        self.polyline(&ring);
+        (self.shader, self.current, self.current_opaque) = saved;
     }
 
     fn fill_polygon_pixels(&mut self, points: &[(f64, f64)]) {

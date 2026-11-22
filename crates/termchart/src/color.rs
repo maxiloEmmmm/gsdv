@@ -438,17 +438,298 @@ fn named(name: &str) -> Option<Rgb> {
         .map(|i| NAMED[i].1)
 }
 
+/// 颜色插值的色彩空间（G2 / d3 `interpolate`：`rgb`、`hcl`、`hcl-long`、`lab`、`hsl`、`hsl-long`、
+/// `cubehelix`、`cubehelix-long`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Interp {
+    /// sRGB 分量线性插值（d3 `interpolateRgb`，默认）。
+    #[default]
+    Rgb,
+    /// CIELAB。
+    Lab,
+    /// CIELCh（色相走短弧）。
+    Hcl,
+    /// CIELCh（色相不取短弧）。
+    HclLong,
+    /// HSL（色相走短弧）。
+    Hsl,
+    /// HSL（色相不取短弧）。
+    HslLong,
+    /// d3 cubehelix（色相走短弧）。
+    Cubehelix,
+    /// d3 cubehelix（色相不取短弧）。
+    CubehelixLong,
+}
+
+impl Interp {
+    /// 由名字解析（也接受 d3 的函数名 `interpolateHcl` 等）。
+    pub fn parse(name: &str) -> Option<Interp> {
+        let n = name
+            .trim()
+            .trim_start_matches("interpolate")
+            .to_ascii_lowercase()
+            .replace('_', "-");
+        Some(match n.as_str() {
+            "rgb" | "number" | "" => Interp::Rgb,
+            "lab" => Interp::Lab,
+            "hcl" | "lch" => Interp::Hcl,
+            "hcl-long" | "hcllong" => Interp::HclLong,
+            "hsl" => Interp::Hsl,
+            "hsl-long" | "hsllong" => Interp::HslLong,
+            "cubehelix" => Interp::Cubehelix,
+            "cubehelix-long" | "cubehelixlong" => Interp::CubehelixLong,
+            _ => return None,
+        })
+    }
+
+    /// 在 `a`、`b` 之间插值。
+    pub fn mix(self, a: Rgb, b: Rgb, t: f64) -> Rgb {
+        let lerp = |x: f64, y: f64| x + (y - x) * t;
+        // d3 `hue`：短弧；一端没有色相（灰色）时取另一端。
+        let hue = |h0: f64, h1: f64, long: bool| -> f64 {
+            match (h0.is_nan(), h1.is_nan()) {
+                (true, true) => 0.0,
+                (true, false) => h1,
+                (false, true) => h0,
+                _ => {
+                    let mut d = h1 - h0;
+                    if !long && !(-180.0..=180.0).contains(&d) {
+                        d -= 360.0 * (d / 360.0).round();
+                    }
+                    h0 + d * t
+                }
+            }
+        };
+        match self {
+            Interp::Rgb => a.lerp(b, t),
+            Interp::Lab => {
+                let (x, y) = (a.to_lab(), b.to_lab());
+                Rgb::from_lab(lerp(x.0, y.0), lerp(x.1, y.1), lerp(x.2, y.2))
+            }
+            Interp::Hcl | Interp::HclLong => {
+                let (x, y) = (a.to_hcl(), b.to_hcl());
+                // 没有彩度的一端用另一端的彩度（d3 `interpolateHcl` 的 `nogamma`：NaN 取对端）。
+                let c = match (x.1.is_nan(), y.1.is_nan()) {
+                    (true, false) => y.1,
+                    (false, true) => x.1,
+                    _ => lerp(x.1, y.1),
+                };
+                Rgb::from_hcl(hue(x.0, y.0, self == Interp::HclLong), c, lerp(x.2, y.2))
+            }
+            Interp::Hsl | Interp::HslLong => {
+                let (x, y) = (a.to_hsl(), b.to_hsl());
+                Rgb::from_hsl(
+                    hue(x.0, y.0, self == Interp::HslLong).rem_euclid(360.0),
+                    lerp(x.1, y.1),
+                    lerp(x.2, y.2),
+                )
+            }
+            Interp::Cubehelix | Interp::CubehelixLong => {
+                let (x, y) = (a.to_cubehelix(), b.to_cubehelix());
+                let s = match (x.1.is_nan(), y.1.is_nan()) {
+                    (true, false) => y.1,
+                    (false, true) => x.1,
+                    (true, true) => 0.0,
+                    _ => lerp(x.1, y.1),
+                };
+                Rgb::from_cubehelix(
+                    hue(x.0, y.0, self == Interp::CubehelixLong),
+                    s,
+                    lerp(x.2, y.2),
+                )
+            }
+        }
+    }
+}
+
+const LAB_T0: f64 = 4.0 / 29.0;
+const LAB_T1: f64 = 6.0 / 29.0;
+const LAB_T2: f64 = 3.0 * LAB_T1 * LAB_T1;
+const LAB_T3: f64 = LAB_T1 * LAB_T1 * LAB_T1;
+const LAB_XN: f64 = 0.96422;
+const LAB_ZN: f64 = 0.82521;
+
+fn srgb_to_linear(x: u8) -> f64 {
+    let x = f64::from(x) / 255.0;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(x: f64) -> u8 {
+    let v = if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    };
+    (v * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+impl Rgb {
+    /// CIELAB（d3-color 的 D50 白点）。
+    pub fn to_lab(self) -> (f64, f64, f64) {
+        let (r, g, b) = (
+            srgb_to_linear(self.0),
+            srgb_to_linear(self.1),
+            srgb_to_linear(self.2),
+        );
+        let f = |t: f64| {
+            if t > LAB_T3 {
+                t.cbrt()
+            } else {
+                t / LAB_T2 + LAB_T0
+            }
+        };
+        let y = f(0.2225045 * r + 0.7168786 * g + 0.0606169 * b);
+        if self.0 == self.1 && self.1 == self.2 {
+            return (116.0 * y - 16.0, 0.0, 0.0);
+        }
+        let x = f((0.4360747 * r + 0.3850649 * g + 0.1430804 * b) / LAB_XN);
+        let z = f((0.0139322 * r + 0.0971045 * g + 0.7141733 * b) / LAB_ZN);
+        (116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z))
+    }
+
+    /// 由 CIELAB 构造。
+    pub fn from_lab(l: f64, a: f64, b: f64) -> Rgb {
+        let inv = |t: f64| {
+            if t > LAB_T1 {
+                t * t * t
+            } else {
+                LAB_T2 * (t - LAB_T0)
+            }
+        };
+        let y = (l + 16.0) / 116.0;
+        let x = LAB_XN * inv(y + a / 500.0);
+        let z = LAB_ZN * inv(y - b / 200.0);
+        let y = inv(y);
+        Rgb(
+            linear_to_srgb(3.1338561 * x - 1.6168667 * y - 0.4906146 * z),
+            linear_to_srgb(-0.9787684 * x + 1.9161415 * y + 0.0334540 * z),
+            linear_to_srgb(0.0719453 * x - 0.2289914 * y + 1.4052427 * z),
+        )
+    }
+
+    /// CIELCh：（色相（度，灰色为 NaN）、彩度、亮度）。
+    pub fn to_hcl(self) -> (f64, f64, f64) {
+        let (l, a, b) = self.to_lab();
+        let c = a.hypot(b);
+        let h = if c < 1e-6 {
+            f64::NAN
+        } else {
+            b.atan2(a).to_degrees().rem_euclid(360.0)
+        };
+        (
+            h,
+            if c < 1e-6 && (l <= 0.0 || l >= 100.0) {
+                f64::NAN
+            } else {
+                c
+            },
+            l,
+        )
+    }
+
+    /// 由 CIELCh 构造。
+    pub fn from_hcl(h: f64, c: f64, l: f64) -> Rgb {
+        let h = if h.is_nan() { 0.0 } else { h.to_radians() };
+        let c = if c.is_nan() { 0.0 } else { c };
+        Rgb::from_lab(l, c * h.cos(), c * h.sin())
+    }
+
+    /// HSL：（色相（度，灰色为 NaN）、饱和度、亮度，0..1）。
+    pub fn to_hsl(self) -> (f64, f64, f64) {
+        let (r, g, b) = (
+            f64::from(self.0) / 255.0,
+            f64::from(self.1) / 255.0,
+            f64::from(self.2) / 255.0,
+        );
+        let (min, max) = (r.min(g).min(b), r.max(g).max(b));
+        let l = (max + min) / 2.0;
+        let d = max - min;
+        if d < 1e-12 {
+            return (f64::NAN, 0.0, l);
+        }
+        let s = if l < 0.5 {
+            d / (max + min)
+        } else {
+            d / (2.0 - max - min)
+        };
+        let h = if r == max {
+            (g - b) / d + if g < b { 6.0 } else { 0.0 }
+        } else if g == max {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        (h * 60.0, s, l)
+    }
+
+    /// d3 cubehelix：（色相（度，灰色为 NaN）、饱和度、亮度）。
+    pub fn to_cubehelix(self) -> (f64, f64, f64) {
+        const A: f64 = -0.14861;
+        const B: f64 = 1.78277;
+        const C: f64 = -0.29227;
+        const D: f64 = -0.90649;
+        const E: f64 = 1.97294;
+        let (ed, eb, bc_da) = (E * D, E * B, B * C - D * A);
+        let (r, g, b) = (
+            f64::from(self.0) / 255.0,
+            f64::from(self.1) / 255.0,
+            f64::from(self.2) / 255.0,
+        );
+        let l = (bc_da * b + ed * r - eb * g) / (bc_da + ed - eb);
+        let bl = b - l;
+        let k = (E * (g - l) - C * bl) / D;
+        let s = (k * k + bl * bl).sqrt() / (E * l * (1.0 - l));
+        let h = if s.is_finite() && s > 0.0 {
+            k.atan2(bl).to_degrees() - 120.0
+        } else {
+            f64::NAN
+        };
+        (h, if s.is_finite() { s } else { f64::NAN }, l)
+    }
+
+    /// 由 d3 cubehelix 构造。
+    pub fn from_cubehelix(h: f64, s: f64, l: f64) -> Rgb {
+        let h = if h.is_nan() {
+            0.0
+        } else {
+            (h + 120.0).to_radians()
+        };
+        let a = if s.is_nan() { 0.0 } else { s * l * (1.0 - l) };
+        let (cosh, sinh) = (h.cos(), h.sin());
+        let c = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        Rgb(
+            c(l + a * (-0.14861 * cosh + 1.78277 * sinh)),
+            c(l + a * (-0.29227 * cosh - 0.90649 * sinh)),
+            c(l + a * (1.97294 * cosh)),
+        )
+    }
+}
+
 /// 颜色插值器：把 [0,1] 映射到颜色（sequential / diverging 方案）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ramp {
     stops: Vec<Rgb>,
+    mode: Interp,
 }
 
 impl Ramp {
     /// 由等距色标构造。
     pub fn new(stops: Vec<Rgb>) -> Self {
         assert!(!stops.is_empty(), "色带至少要有一个颜色");
-        Self { stops }
+        Self {
+            stops,
+            mode: Interp::Rgb,
+        }
+    }
+
+    /// 换插值的色彩空间。
+    pub fn with_mode(mut self, mode: Interp) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// 插值。
@@ -458,7 +739,8 @@ impl Ramp {
         }
         let t = t.clamp(0.0, 1.0) * (self.stops.len() - 1) as f64;
         let i = (t.floor() as usize).min(self.stops.len() - 2);
-        self.stops[i].lerp(self.stops[i + 1], t - i as f64)
+        self.mode
+            .mix(self.stops[i], self.stops[i + 1], t - i as f64)
     }
 
     /// 均匀取 `n` 个颜色。

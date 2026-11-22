@@ -269,6 +269,8 @@ pub struct AxisPlan {
     pub line: bool,
     /// 标签区域（格）：x, y, w, h。
     pub rect: (i32, i32, i32, i32),
+    /// 轴线、标题的颜色（`lineStroke`、`titleFill`）。
+    pub colors: AxisColors,
 }
 
 /// 图例项。
@@ -402,4 +404,29 @@ pub struct WidgetPlan {
     pub labels: Option<(String, String)>,
     /// 控件选项（`slider.x` / `scrollbar.y` 等：`handleIconShape`、`handleIconFill`、`trackFill`…）。
     pub opts: crate::opts::Opt,
+}
+
+/// 坐标轴自己的颜色（G2 `lineStroke`、`titleFill`；渐变取代表色）。按白色页面选、在终端底色上看不清的
+/// 颜色绘制时退回主题色（同 `labelFill` / `tickStroke`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AxisColors {
+    /// 轴线。
+    pub line: Option<Rgb>,
+    /// 标题。
+    pub title: Option<Rgb>,
+}
+
+impl AxisColors {
+    /// 从坐标轴选项读取。
+    pub fn of(o: &crate::opts::Opt) -> AxisColors {
+        let color = |k: &str| {
+            o.get(k)
+                .str()
+                .and_then(crate::mark::special::color_or_gradient)
+        };
+        AxisColors {
+            line: color("lineStroke"),
+            title: color("titleFill"),
+        }
+    }
 }
