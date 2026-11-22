@@ -1,0 +1,229 @@
+//! app 侧面板宿主：连接表 + 每个 workspace 的 [`WorkspacePanels`]。
+//!
+//! 只做内存合并；返回的 [`PanelWork`] 由 app 派发到后台。TUI 与 GUI 都只读这里的状态。
+
+use super::client::PanelHello;
+use super::model::{PanelWork, WorkspacePanels};
+use super::protocol::{PanelEvent, PanelLayout, ProtocolError};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// hook 监听线程 / 后台任务 / UI 投递给 app 的面板事件。
+#[derive(Debug, Clone)]
+pub(crate) enum PanelAppEvent {
+    /// 新的生产者连接（hello 已解析）。
+    Connected { conn: u64, hello: PanelHello },
+    /// 同一连接一批帧里的事件（监听线程已解析）。
+    Batch {
+        conn: u64,
+        events: Vec<Result<PanelEvent, ProtocolError>>,
+    },
+    /// 连接断开：`clean` 表示收到过 bye。
+    Disconnected { conn: u64, clean: bool },
+    /// 后台读到 md 文件。
+    FileLoaded {
+        workspace: PathBuf,
+        panel: String,
+        path: PathBuf,
+        text: String,
+    },
+    /// 用户操作（作用于 active workspace）。
+    Ui(PanelUiCommand),
+}
+
+/// 用户对面板的操作。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PanelUiCommand {
+    Select(String),
+    Cycle {
+        forward: bool,
+    },
+    Close(String),
+    SetLayout {
+        id: String,
+        layout: PanelLayout,
+    },
+    SetSplit {
+        id: String,
+        fraction: f32,
+    },
+    Hide(String),
+    /// 重新显示被收起的前台面板。
+    Show,
+}
+
+struct ConnectionInfo {
+    workspace: PathBuf,
+    hello: PanelHello,
+    /// 本连接写过的面板（断开时更新生命周期）。
+    touched: BTreeSet<String>,
+}
+
+/// 所有 workspace 的面板。
+#[derive(Default)]
+pub(crate) struct PanelHost {
+    workspaces: HashMap<PathBuf, WorkspacePanels>,
+    connections: HashMap<u64, ConnectionInfo>,
+    /// 任何可见变化递增：前端据此判断是否重绘。
+    rev: u64,
+}
+
+/// 作用域：`GSDV_PANEL_SCOPE` 的 JSON（`{"workspace": ..., "terminal": ...}`）。
+pub(crate) fn scope_value(workspace: &Path, terminal: &str) -> String {
+    serde_json::json!({"workspace": workspace.display().to_string(), "terminal": terminal})
+        .to_string()
+}
+
+fn scope_workspace(scope: Option<&str>) -> Option<PathBuf> {
+    let value = serde_json::from_str::<Value>(scope?).ok()?;
+    value
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+}
+
+impl PanelHost {
+    pub(crate) fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    /// workspace 的面板（没有返回 `None`）。
+    pub(crate) fn workspace(&self, path: &Path) -> Option<&WorkspacePanels> {
+        self.workspaces
+            .get(path)
+            .filter(|panels| !panels.is_empty())
+    }
+
+    fn bump(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// 处理一个面板事件。`known` 是现有 workspace 路径，`active` 是当前 workspace。
+    /// 返回需要后台执行的工作（附带所属 workspace）。
+    pub(crate) fn handle(
+        &mut self,
+        event: PanelAppEvent,
+        known: &[&Path],
+        active: Option<&Path>,
+        now: Instant,
+    ) -> Vec<(PathBuf, PanelWork)> {
+        let mut work = Vec::new();
+        match event {
+            PanelAppEvent::Connected { conn, hello } => {
+                let workspace = scope_workspace(hello.scope.as_deref())
+                    .filter(|path| known.contains(&path.as_path()))
+                    .or_else(|| active.map(Path::to_path_buf));
+                if let Some(workspace) = workspace {
+                    self.connections.insert(
+                        conn,
+                        ConnectionInfo {
+                            workspace,
+                            hello,
+                            touched: BTreeSet::new(),
+                        },
+                    );
+                }
+            }
+            PanelAppEvent::Batch { conn, events } => {
+                let Some(info) = self.connections.get_mut(&conn) else {
+                    return work;
+                };
+                let panels = self.workspaces.entry(info.workspace.clone()).or_default();
+                let base = info.hello.cwd.as_deref().map(Path::new);
+                for event in events {
+                    match event {
+                        Ok(event) => {
+                            let target = event
+                                .panel
+                                .clone()
+                                .unwrap_or_else(|| info.hello.panel.clone());
+                            let closing = matches!(event.op, super::protocol::PanelOp::Close);
+                            for item in panels.apply(event, &info.hello.panel, base, now) {
+                                work.push((info.workspace.clone(), item));
+                            }
+                            if closing {
+                                info.touched.remove(&target);
+                            } else if !info.hello.oneshot && info.touched.insert(target.clone()) {
+                                panels.producer_attached(&target);
+                            }
+                        }
+                        Err(error) => {
+                            panels.record_invalid(&info.hello.panel, error.0);
+                        }
+                    }
+                }
+                self.bump();
+            }
+            PanelAppEvent::Disconnected { conn, clean } => {
+                let Some(info) = self.connections.remove(&conn) else {
+                    return work;
+                };
+                if info.hello.oneshot {
+                    return work;
+                }
+                if let Some(panels) = self.workspaces.get_mut(&info.workspace) {
+                    for panel in &info.touched {
+                        panels.producer_detached(panel, clean, now);
+                    }
+                }
+                self.bump();
+            }
+            PanelAppEvent::FileLoaded {
+                workspace,
+                panel,
+                path,
+                text,
+            } => {
+                if let Some(panels) = self.workspaces.get_mut(&workspace)
+                    && panels.apply_file_text(&panel, &path, text)
+                {
+                    self.bump();
+                }
+            }
+            PanelAppEvent::Ui(command) => {
+                let Some(active) = active else {
+                    return work;
+                };
+                let Some(panels) = self.workspaces.get_mut(active) else {
+                    return work;
+                };
+                let changed = match command {
+                    PanelUiCommand::Select(id) => panels.select(&id),
+                    PanelUiCommand::Cycle { forward } => panels.cycle(forward),
+                    PanelUiCommand::Close(id) => {
+                        for item in panels.close(&id) {
+                            work.push((active.to_path_buf(), item));
+                        }
+                        true
+                    }
+                    PanelUiCommand::SetLayout { id, layout } => panels.set_user_layout(&id, layout),
+                    PanelUiCommand::SetSplit { id, fraction } => {
+                        panels.set_user_split(&id, fraction)
+                    }
+                    PanelUiCommand::Hide(id) => panels.set_hidden(&id, true),
+                    PanelUiCommand::Show => panels
+                        .active_id()
+                        .map(str::to_string)
+                        .is_some_and(|id| panels.set_hidden(&id, false)),
+                };
+                if changed {
+                    self.bump();
+                }
+            }
+        }
+        work
+    }
+
+    /// 有正在运行的面板（需要每秒刷新时长）。
+    pub(crate) fn has_running_visible(&self, workspace: &Path) -> bool {
+        self.workspace(workspace)
+            .and_then(WorkspacePanels::visible)
+            .is_some_and(|panel| !panel.finished())
+    }
+}
+
+#[cfg(test)]
+#[path = "host_test.rs"]
+mod tests;

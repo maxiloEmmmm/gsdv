@@ -64,6 +64,9 @@ use std::{env, fs};
 #[path = "app_dialogs.rs"]
 mod app_dialogs;
 
+#[path = "app_panel.rs"]
+mod app_panel;
+
 #[path = "app_document.rs"]
 mod app_document;
 
@@ -464,6 +467,10 @@ struct GsdvGuiApp {
     documents: Vec<DocumentState>,
     /// GUI/TUI 共用的本地图片解码与纹理缓存。
     local_images: local_image::LocalImageStore,
+    /// Live Panel：每个 workspace 的面板与生产者连接（运行时状态，不持久化）。
+    panels: crate::gui::panel::host::PanelHost,
+    /// md 文件监听任务的停止标记：(workspace, panel, file) -> stop。
+    panel_file_watches: BTreeMap<(PathBuf, String, PathBuf), Arc<AtomicBool>>,
     /// socket 图片展示请求形成的顶层内存画廊。
     image_gallery: local_image::ImageGalleryState,
     app_dialogs: Vec<Option<AppDialog>>,
@@ -1008,6 +1015,8 @@ impl GsdvGuiApp {
             pending_agent_theme_restarts,
             documents,
             local_images: local_image::LocalImageStore::default(),
+            panels: crate::gui::panel::host::PanelHost::default(),
+            panel_file_watches: BTreeMap::new(),
             image_gallery: local_image::ImageGalleryState::default(),
             app_dialogs,
             pending_workflow_agent_binding: None,
@@ -2076,6 +2085,8 @@ enum AppEvent {
     ExpireToasts,
     /// 外部 hook 通过 socket/pipe 投递的数据。
     ExternalHook(hook::ExternalHookEvent),
+    /// Live Panel：连接、事件批、断开、后台结果与用户操作。
+    Panel(crate::gui::panel::host::PanelAppEvent),
 }
 
 /// input runtime 消费的 egui 原生输入快照。

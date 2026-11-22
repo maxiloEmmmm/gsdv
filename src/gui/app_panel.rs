@@ -1,0 +1,123 @@
+//! Live Panel 事件合并与后台工作派发（TUI / GUI 共用）。
+
+use super::*;
+use crate::gui::panel::host::PanelAppEvent;
+use crate::gui::panel::model::{PanelWork, WorkspacePanels};
+
+/// md 文件轮询间隔。
+const PANEL_FILE_POLL: Duration = Duration::from_millis(300);
+
+impl GsdvGuiApp {
+    /// 合并面板事件（drain 内：只改内存状态，慢工作派发到后台）。
+    pub(super) fn handle_panel_event(&mut self, event: PanelAppEvent) {
+        let known = self
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.path.as_path())
+            .collect::<Vec<_>>();
+        let active = self
+            .workspaces
+            .get(self.active_workspace)
+            .map(|workspace| workspace.path.as_path());
+        let before = self.panels.rev();
+        let work = self.panels.handle(event, &known, active, Instant::now());
+        if self.panels.rev() != before {
+            self.render_dirty = true;
+        }
+        for (workspace, item) in work {
+            self.dispatch_panel_work(workspace, item);
+        }
+    }
+
+    /// 当前 workspace 的面板。
+    pub(super) fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
+        let workspace = self.workspaces.get(self.active_workspace)?;
+        self.panels.workspace(&workspace.path)
+    }
+
+    fn dispatch_panel_work(&mut self, workspace: PathBuf, work: PanelWork) {
+        match work {
+            PanelWork::WatchFile { panel, path } => {
+                let key = (workspace.clone(), panel.clone(), path.clone());
+                if self.panel_file_watches.contains_key(&key) {
+                    return;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                self.panel_file_watches.insert(key, stop.clone());
+                let tx = self.app_event_tx.clone();
+                self.background_runtime.spawn(async move {
+                    let mut last = None;
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Ok(meta) = tokio::fs::metadata(&path).await {
+                            let stamp = (meta.modified().ok(), meta.len());
+                            if last != Some(stamp)
+                                && let Ok(text) = tokio::fs::read_to_string(&path).await
+                            {
+                                last = Some(stamp);
+                                let event = PanelAppEvent::FileLoaded {
+                                    workspace: workspace.clone(),
+                                    panel: panel.clone(),
+                                    path: path.clone(),
+                                    text,
+                                };
+                                if tx.send(AppEvent::Panel(event)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        tokio::time::sleep(PANEL_FILE_POLL).await;
+                    }
+                });
+            }
+            PanelWork::UnwatchPanel { panel } => {
+                self.panel_file_watches.retain(|(ws, id, _), stop| {
+                    let matches = *ws == workspace && *id == panel;
+                    if matches {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    !matches
+                });
+            }
+            PanelWork::LoadImage { path } => {
+                self.queue_app_event(AppEvent::RequestLocalImage {
+                    path,
+                    gallery: false,
+                });
+            }
+            PanelWork::MaterializeImage { data, path } => {
+                let tx = self.app_event_tx.clone();
+                self.background_runtime.spawn(async move {
+                    let written = tokio::task::spawn_blocking({
+                        let path = path.clone();
+                        move || write_data_url(&data, &path)
+                    })
+                    .await;
+                    if matches!(written, Ok(Ok(()))) {
+                        let _ = tx.send(AppEvent::RequestLocalImage {
+                            path,
+                            gallery: false,
+                        });
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// `data:image/png;base64,...` 解码后写入文件（已存在则跳过）。
+fn write_data_url(data: &str, path: &Path) -> anyhow::Result<()> {
+    use base64::Engine;
+    if path.exists() {
+        return Ok(());
+    }
+    let encoded = data
+        .split_once(";base64,")
+        .map(|(_, encoded)| encoded)
+        .ok_or_else(|| anyhow::anyhow!("only base64 data URLs are supported"))?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.trim())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)?;
+    Ok(())
+}

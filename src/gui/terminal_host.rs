@@ -5466,6 +5466,16 @@ fn terminal_env(
         env.insert("GWS".to_string(), gws.display().to_string());
     }
     env.insert("GSDV_HOOK_ENDPOINT".to_string(), hook::app_hook_endpoint());
+    // Live Panel 归属：面板挂到发起它的 workspace。
+    let terminal = match kind {
+        TerminalSurfaceKind::Agent => format!("agent:{}", workspace.agent_id),
+        TerminalSurfaceKind::Workspace => "workspace".to_string(),
+        TerminalSurfaceKind::Helix => "helix".to_string(),
+    };
+    env.insert(
+        crate::gui::panel::client::PANEL_SCOPE_ENV.to_string(),
+        crate::gui::panel::host::scope_value(&workspace.path, &terminal),
+    );
     env.insert(
         "GSDV_WORKSPACE_DIR".to_string(),
         workspace.path.display().to_string(),

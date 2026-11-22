@@ -1595,6 +1595,10 @@ async fn run_external_hook_server(
                     return;
                 }
                 match hook::parse_hook_payload(&payload) {
+                    Ok(event) if event.key == crate::gui::panel::client::PANEL_KEY => {
+                        // 面板长连接：之后连续读取帧，按批投递。
+                        serve_panel_stream(stream, &event.data, tx).await;
+                    }
                     Ok(event) => {
                         hook::hook_info(format_args!(
                             "server parsed key={} data={}",
@@ -1676,4 +1680,96 @@ async fn run_external_hook_server(
 
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// 单批最多合并的帧数：防止一个快速生产者独占一个事件。
+#[cfg(unix)]
+const PANEL_BATCH_MAX_FRAMES: usize = 256;
+
+/// 面板长连接：hello 之后连续读取长度前缀帧，同一批已到达的帧合并成一个 `AppEvent::Panel`。
+/// 事件在这里（后台）完成 JSON 与协议解析，drain 只做合并。
+#[cfg(unix)]
+async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: AppEventSender) {
+    use crate::gui::panel::client::{PANEL_KEY, PanelHello};
+    use crate::gui::panel::host::PanelAppEvent;
+    use crate::gui::panel::protocol;
+    use std::sync::atomic::AtomicU64;
+    use tokio::io::{AsyncReadExt, BufReader};
+
+    static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+    let Some(hello) = serde_json::from_str::<serde_json::Value>(hello)
+        .ok()
+        .as_ref()
+        .and_then(PanelHello::from_value)
+    else {
+        hook::hook_info(format_args!("panel stream rejected invalid hello"));
+        return;
+    };
+    let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    if tx
+        .send(AppEvent::Panel(PanelAppEvent::Connected { conn, hello }))
+        .is_err()
+    {
+        return;
+    }
+    let mut reader = BufReader::with_capacity(256 * 1024, stream);
+    let mut clean = false;
+    'connection: loop {
+        let mut events = Vec::new();
+        let mut frames = 0;
+        loop {
+            // 第一帧等待；之后只读已经完整缓冲的帧。
+            if frames > 0 {
+                let buffered = reader.buffer();
+                if frames >= PANEL_BATCH_MAX_FRAMES || buffered.len() < 4 {
+                    break;
+                }
+                let len = u32::from_be_bytes([buffered[0], buffered[1], buffered[2], buffered[3]]);
+                if buffered.len() < 4 + len as usize {
+                    break;
+                }
+            }
+            let mut len = [0_u8; 4];
+            if reader.read_exact(&mut len).await.is_err() {
+                if !events.is_empty() {
+                    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Batch { conn, events }));
+                }
+                break 'connection;
+            }
+            let len = u32::from_be_bytes(len) as usize;
+            if len > hook::MAX_HOOK_PAYLOAD_LEN {
+                hook::hook_info(format_args!("panel stream rejected frame len={len}"));
+                break 'connection;
+            }
+            let mut payload = vec![0_u8; len];
+            if reader.read_exact(&mut payload).await.is_err() {
+                break 'connection;
+            }
+            frames += 1;
+            let Ok(frame) = hook::parse_hook_payload(&payload) else {
+                continue;
+            };
+            if frame.key != PANEL_KEY {
+                continue;
+            }
+            match serde_json::from_str::<serde_json::Value>(&frame.data) {
+                Ok(value) if value.get("bye").is_some() => clean = true,
+                Ok(serde_json::Value::Array(items)) => {
+                    events.extend(items.iter().map(protocol::parse_event));
+                }
+                Ok(value) => events.push(protocol::parse_event(&value)),
+                Err(error) => events.push(Err(protocol::ProtocolError(format!(
+                    "invalid panel frame JSON: {error}"
+                )))),
+            }
+        }
+        if !events.is_empty()
+            && tx
+                .send(AppEvent::Panel(PanelAppEvent::Batch { conn, events }))
+                .is_err()
+        {
+            return;
+        }
+    }
+    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Disconnected { conn, clean }));
 }

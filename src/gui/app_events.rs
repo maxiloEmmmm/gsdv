@@ -1328,6 +1328,7 @@ impl GsdvGuiApp {
             AppEvent::ExternalHook(event) => {
                 self.handle_external_hook(ctx, event);
             }
+            AppEvent::Panel(event) => self.handle_panel_event(event),
         }
     }
 
