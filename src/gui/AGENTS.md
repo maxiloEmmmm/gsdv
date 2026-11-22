@@ -28,9 +28,18 @@ another render for the same logical change after the merge, because the current
 queued result events than the current frame budget can process.
 
 The render phase must be dumb: read already-prepared state, run egui layout, and
-paint. Layout calculation is allowed. Parsing, IO, event handling, cache rebuilding,
-diffing, persistence, process work, and clone-heavy data preparation are not allowed
-in render paths.
+paint. Layout calculation is allowed. Parsing, IO, event handling, diffing,
+persistence, process work, and heavy CPU or clone-heavy data preparation are not
+allowed in render paths.
+
+Derived rendering is allowed in render paths when its inputs were already prepared
+off the render path, its cost is bounded, and its result is cached by its inputs
+(for example rasterizing a chart whose spec was parsed and prepared in the
+background: layout + rasterize, reused while size and interaction state are
+unchanged). If such work can become unbounded (huge data), move it to the
+background instead of to another main-thread phase. In egui, remember that one
+frame may run `ui` more than once: derived results must be cached, never rebuilt
+per pass.
 
 ## Keyboard Event Routing
 
