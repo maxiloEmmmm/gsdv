@@ -5,6 +5,13 @@
 //! 交互状态 [`ChartState`] 归宿主所有，控制器只产生 [`Action`]。设计见仓库 `docs/termchart-design.md`。
 
 #![warn(missing_docs)]
+// 数值代码（矩阵、多数组同下标）用下标循环更清楚；let-else 循环与带否定的条件保持原写法。
+#![allow(
+    clippy::needless_range_loop,
+    clippy::nonminimal_bool,
+    clippy::while_let_loop,
+    clippy::type_complexity
+)]
 
 #[cfg(feature = "termframe")]
 pub mod adapter;

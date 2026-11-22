@@ -55,12 +55,12 @@ impl<A> HitRegions<A> for [HitRegion<A>] {
         &self,
         x: u16,
         y: u16,
-        mut pick: impl FnMut(&HitRegion<A>) -> Option<T>,
+        pick: impl FnMut(&HitRegion<A>) -> Option<T>,
     ) -> Option<T> {
         self.iter()
             .rev()
             .filter(|region| region.rect.contains(x, y))
-            .find_map(|region| pick(region))
+            .find_map(pick)
     }
 
     fn left_at(&self, x: u16, y: u16) -> Option<&A> {

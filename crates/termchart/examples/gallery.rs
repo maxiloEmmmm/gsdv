@@ -91,7 +91,7 @@ fn main() {
         entries.len()
     );
     let mut sorted: Vec<_> = reasons.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|r| std::cmp::Reverse(r.1));
     for (r, n) in sorted {
         report.push_str(&format!("| {} | {n} |\n", r.replace('|', "\\|")));
     }

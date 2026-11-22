@@ -274,6 +274,8 @@ impl Renderer {
     /// 寻找能复用最多旧行的整行垂直平移。
     ///
     /// 用行哈希给候选平移投票，只验证票数最多的几个候选。
+    // 行循环多走一步（`row == height` 作为哨兵收尾），用下标比迭代器清楚。
+    #[allow(clippy::needless_range_loop)]
     fn detect_vertical_scroll(&mut self, next: &[Line]) -> Option<VerticalScroll> {
         let height = next.len();
         self.next_hashes.clear();

@@ -278,14 +278,14 @@ mod oracle {
             let color = (index * 37 % 200) as u8;
             let text = format!("{index:04} {word}");
             let style = Style::new().fg(Rgb(color, 200, 100)).bg(Rgb(10, 12, 14));
-            let pane_width = if variant % 3 == 0 {
+            let pane_width = if variant.is_multiple_of(3) {
                 (width - sidebar - 1) / 2
             } else {
                 width - sidebar - 1
             };
             let padded = crate::text::pad_to_width(&text, pane_width);
             frame.text(sidebar + 1, row, &padded, style);
-            if variant % 3 == 0 {
+            if variant.is_multiple_of(3) {
                 let right = crate::text::pad_to_width(
                     &format!("R{} {}", row, WORDS[(row as usize + variant as usize) % 6]),
                     pane_width,
