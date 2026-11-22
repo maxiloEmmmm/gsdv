@@ -204,7 +204,13 @@ impl Opt {
             Opt::Bool(b) => Value::Bool(*b),
             Opt::Num(n) => Value::Num(*n),
             Opt::Str(s) => match crate::time::parse_iso(s) {
-                Some(t) if s.len() >= 10 && s.as_bytes()[4] == b'-' => Value::Time(t),
+                Some(t)
+                    if s.len() >= 10
+                        && s.as_bytes()[4] == b'-'
+                        && !crate::data::sub_millisecond(s) =>
+                {
+                    Value::Time(t)
+                }
                 _ => Value::Str(s.clone()),
             },
             _ => Value::Null,

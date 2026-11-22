@@ -368,3 +368,18 @@ fn list_variables_support_length_and_index() {
         Value::Num(7.0)
     );
 }
+
+#[test]
+fn field_length_works_inside_method_arguments() {
+    let t = Table::from_rows(vec![vec![("s", Value::from("2023-06-28 03:30:33.900123"))]]);
+    assert_eq!(eval_on("d.s.slice(d.s.length - 3)", &t), Value::from("123"));
+    assert_eq!(
+        eval_on("+('0.' + d.s.slice(d.s.length - 3))", &t),
+        Value::Num(0.123)
+    );
+    let ms = crate::time::parse_date("2023-06-28T03:30:33.900Z").unwrap() as f64;
+    assert_eq!(
+        eval_on("+Date(d.s) + +('0.' + d.s.slice(d.s.length - 3))", &t),
+        Value::Num(ms + 0.123)
+    );
+}
