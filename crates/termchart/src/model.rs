@@ -244,6 +244,10 @@ pub struct Tick {
     pub label: String,
     /// 是否显示标签（避让后）。
     pub show: bool,
+    /// 标签颜色（G2 `labelFill`，常量或按刻度求值的表达式）。
+    pub fill: Option<Rgb>,
+    /// 刻度线颜色（G2 `tickStroke`）。
+    pub stroke: Option<Rgb>,
 }
 
 /// 布局后的坐标轴。

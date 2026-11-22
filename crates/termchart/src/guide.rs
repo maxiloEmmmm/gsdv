@@ -286,11 +286,16 @@ pub(crate) fn reserve(
 fn ticks(s: &Scale, o: &Opt, along: impl Fn(f64) -> f64, vertical: bool) -> Vec<Tick> {
     let mut out: Vec<Tick> = crate::layout::tick_labels(s, o, 12)
         .into_iter()
-        .map(|(value, p, label)| Tick {
-            label,
-            pos: along(p),
-            value,
-            show: true,
+        .map(|(value, p, label)| {
+            let (fill, stroke) = crate::layout::tick_colors(o, &value, &label);
+            Tick {
+                label,
+                pos: along(p),
+                value,
+                show: true,
+                fill,
+                stroke,
+            }
         })
         .collect();
     if vertical {

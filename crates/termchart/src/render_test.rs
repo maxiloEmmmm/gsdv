@@ -616,3 +616,30 @@ fn view_style_fills_areas_strokes_frames_and_keeps_labels_readable() {
     let (fg, bg) = (cell.fg.expect("前景"), cell.bg.expect("底色"));
     assert!(fg.contrast(bg) >= 3.0, "{fg:?} on {bg:?}");
 }
+
+#[test]
+fn axis_label_fill_and_tick_stroke_colour_each_tick() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 3}, {"k": "b", "v": 5}],
+        "encode": {"x": "k", "y": "v"},
+        "axis": {"x": {"labelFill": {"expr": "d.label == 'a' ? '#ff0000' : '#00ff00'"}, "tickStroke": "#00aaff"}}}"##;
+    let (_, r) = render(spec, 30, 12);
+    let text = r.to_plain();
+    let row = text
+        .lines()
+        .position(|l| l.split_whitespace().any(|w| w == "a") && l.contains('b'))
+        .expect("x 轴标签行") as u16;
+    let colour_of = |ch: char| {
+        let x = (0..r.width()).find(|&x| r.cell(x, row).ch == ch).unwrap();
+        r.cell(x, row).fg
+    };
+    assert_eq!(colour_of('a'), Some(crate::color::Rgb(255, 0, 0)));
+    assert_eq!(colour_of('b'), Some(crate::color::Rgb(0, 255, 0)));
+    let tick = (0..r.width())
+        .flat_map(|x| (0..r.height()).map(move |y| (x, y)))
+        .find(|&(x, y)| r.cell(x, y).ch == '┬')
+        .expect("刻度线");
+    assert_eq!(
+        r.cell(tick.0, tick.1).fg,
+        Some(crate::color::Rgb(0, 0xaa, 0xff))
+    );
+}

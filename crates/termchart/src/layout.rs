@@ -5,7 +5,7 @@
 use crate::canvas::Resolution;
 use crate::color::Rgb;
 use crate::coord::{CoordKind, Coordinate};
-use crate::data::{Row, Value};
+use crate::data::{Row, Table, Value};
 use crate::expr::{Expr, RowScope};
 use crate::mark::{GeomCtx, TooltipMode};
 use crate::model::*;
@@ -1312,11 +1312,16 @@ fn layout_view(
         let polar_ticks = |a: &AxisSpec| -> Vec<Tick> {
             tick_labels(&scales[a.scale], &a.opts, 10)
                 .into_iter()
-                .map(|(value, pos, label)| Tick {
-                    label,
-                    value,
-                    pos,
-                    show: true,
+                .map(|(value, pos, label)| {
+                    let (fill, stroke) = tick_colors(&a.opts, &value, &label);
+                    Tick {
+                        label,
+                        value,
+                        pos,
+                        show: true,
+                        fill,
+                        stroke,
+                    }
                 })
                 .collect()
         };
@@ -1739,11 +1744,14 @@ fn axis_ticks(
         };
         let (cx, cy) = coord.map(norm);
         let pos = if horizontal { cx } else { cy };
+        let (fill, stroke) = tick_colors(o, &v, &label);
         ticks.push(Tick {
             label,
             value: v,
             pos,
             show: true,
+            fill,
+            stroke,
         });
     }
     // 横轴避让：相邻标签至少间隔 1 格；放不下时按步长隐藏。
@@ -2118,6 +2126,26 @@ fn build_elements(
             el.resolution = Resolution::Braille;
         }
     }
+}
+
+/// 刻度的标签颜色与刻度线颜色（G2 `labelFill` / `tickStroke`：颜色，或以刻度
+/// `{value, label}` 为 `d` 的表达式）。
+pub(crate) fn tick_colors(o: &Opt, value: &Value, label: &str) -> (Option<Rgb>, Option<Rgb>) {
+    if o.get("labelFill").is_null() && o.get("tickStroke").is_null() {
+        return (None, None);
+    }
+    let table = Table::from_rows(vec![vec![
+        ("value", value.clone()),
+        ("label", Value::from(label)),
+    ]]);
+    let row = Row {
+        table: &table,
+        index: 0,
+    };
+    (
+        style_key_color(o, "labelFill", row),
+        style_key_color(o, "tickStroke", row),
+    )
 }
 
 /// 视图区域样式：主题的 `view` 与 spec 的 `viewStyle` 合并（G2 `Object.assign({}, theme.view, style)`）。

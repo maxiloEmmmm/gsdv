@@ -682,6 +682,22 @@ fn draw_marks(
     }
 }
 
+/// 刻度自己的颜色（`labelFill` / `tickStroke`）覆盖主题样式。G2 示例的颜色是按白色页面选的
+/// （例如 `#000` 的标签），与终端底色（主题背景；未知时按主题的配色假定深色）对比不足时用主题色，
+/// 否则标签看不见。
+fn tick_style(base: Style, color: Option<Rgb>, theme: &Theme) -> Style {
+    let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+    let color = color.filter(|c| c.contrast(page) >= 2.0);
+    match color {
+        Some(c) => Style {
+            fg: Some(c),
+            attrs: base.attrs & !attr::DIM,
+            ..base
+        },
+        None => base,
+    }
+}
+
 fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let (px, py, pw, ph) = view.plot;
     let (px, py, pw, ph) = (px as i32, py as i32, pw as i32, ph as i32);
@@ -699,13 +715,19 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 for t in &axis.ticks {
                     let row = (t.pos.floor() as i32).clamp(py, py + ph - 1);
                     if axis.line {
-                        raster.put(x, row, '┤', theme.axis);
+                        raster.put(x, row, '┤', tick_style(theme.axis, t.stroke, theme));
                     }
                     // 一行只写一个标签（动画中移动的类别名不盖住停在原位的）。
                     if t.show && !rows_taken.contains(&row) {
                         rows_taken.push(row);
                         let w = width(&t.label);
-                        raster.text(x - 1 - w, row, &t.label, theme.muted, x);
+                        raster.text(
+                            x - 1 - w,
+                            row,
+                            &t.label,
+                            tick_style(theme.muted, t.fill, theme),
+                            x,
+                        );
                     }
                 }
                 if let Some(title) = &axis.title {
@@ -737,7 +759,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 for t in &axis.ticks {
                     let col = t.pos.floor() as i32;
                     if axis.line && col >= px && col < px + pw {
-                        raster.put(col, row, '┬', theme.axis);
+                        raster.put(col, row, '┬', tick_style(theme.axis, t.stroke, theme));
                     }
                     let w = width(&t.label);
                     let start = (col - w / 2).clamp(
@@ -752,7 +774,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                             start,
                             label_row,
                             &t.label,
-                            theme.muted,
+                            tick_style(theme.muted, t.fill, theme),
                             view.rect.0 + view.rect.2,
                         );
                     }
@@ -851,7 +873,13 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         continue;
                     }
                     let (x0, row) = (x.round() as i32 + 1, y.floor() as i32);
-                    let w = raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
+                    let w = raster.text(
+                        x0,
+                        row,
+                        &t.label,
+                        tick_style(theme.muted, t.fill, theme),
+                        view.rect.0 + view.rect.2,
+                    );
                     if outer.is_none_or(|(_, r)| row < r) {
                         outer = Some((x0 + w, row));
                     }
@@ -893,7 +921,13 @@ fn draw_radar_axis(
         let (lx, ly) = (x.round() as i32 + 1, y.floor() as i32);
         let w = width(&t.label);
         if free(raster, lx, ly, w) {
-            raster.text(lx, ly, &t.label, theme.muted, limit);
+            raster.text(
+                lx,
+                ly,
+                &t.label,
+                tick_style(theme.muted, t.fill, theme),
+                limit,
+            );
         }
     }
     if let Some(title) = &axis.title {
