@@ -737,6 +737,10 @@ fn facet_rect(
                         vs.merge(c.get("viewStyle"));
                         cell_view.obj_mut().set("viewStyle", vs);
                     }
+                    // mark 上的 `frame`（G2 分面子节点 `frame: false` 关掉格子的边框）。
+                    if let Some(f) = c.get("frame").bool() {
+                        cell_view.obj_mut().set("frame", Opt::Bool(f));
+                    }
                     marks.push(adapt(c));
                 } else if ty == "view" {
                     // 普通 view：视图选项给这一格，子 mark 继承它（G2 嵌套视图的效果）。
