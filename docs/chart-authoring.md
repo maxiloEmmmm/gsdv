@@ -680,7 +680,18 @@ or an expression using `value`: `"value + ' ms'"`.
 - Fixed colors per category: `"scale": {"color": {"domain": ["ok", "fail"], "range": ["#16A34A", "#DC2626"]}}`.
 - Coordinates: `cartesian` (default), `transpose` (as a transform), `theta` (pie / donut;
   `innerRadius` 0..1 for donuts), `polar` (rose / radial bars), `radial`, `radar`, `parallel`,
-  `helix`, `fisheye`.
+  `helix`, `fisheye`, `cartesian3D` (with `point3D`, `line3D`, `interval3D`, `surface3D`; root
+  `"depth": 400` and `"camera": {"rotate": [-40, 30, 0], "projection": "perspective"}`; dragging
+  the plot rotates it).
+- `flexX` transform (or `"scale": {"x": {"flex": [...]}}`): band widths proportional to a field
+  (marimekko).
+- Fills: `"fill": "l(270) 0:#ffffff 1:#2563EB"` (linear gradient, angle in degrees, 0 = left to
+  right, 270 = bottom to top), `"r(0.5, 0.5, 0.1) 0:#fff 1:#000"` (radial), or a pattern
+  `{"image": {"type": "lines", "stroke": "#2563EB", "spacing": 6}, "transform": "rotate(45deg)"}`
+  (`dots`, `lines`, `squares`). Gradients also work in `scale.color.range` and text `fill`.
+- `image` mark: `"src"` can be a `data:` URI (PNG decoded and drawn); remote / local images are
+  loaded by the host and shown with the terminal's image protocol when available.
+- `viewStyle`: `{"viewFill": "...", "contentFill": "...", "plotStroke": "...", "viewRadius": 4}`.
 
 ## Components and interaction
 
@@ -698,8 +709,11 @@ or an expression using `value`: `"value + ' ms'"`.
   window), … — `{"name": true}` or an options object.
 - `slider` / `scrollbar`: `{"x": true}` adds a one-row track that shows and pans the window.
 - `animate`: `false`, or `{"enter": {"type": "growInY", "duration": 600}, "update":
-  {"duration": 400}}`. Enter types: `growInX growInY scaleInX scaleInY pathIn waveIn zoomIn
-  fadeIn`.
+  {"duration": 400}, "exit": {"type": "fadeOut"}}`. Types: `growInX growInY scaleInX scaleInY
+  scaleOutX scaleOutY pathIn waveIn zoomIn zoomOut fadeIn fadeOut morphing`; easing names like
+  `"ease-in-out"`, `"easeOutBounce"`, `"cubic-bezier(0.4, 0, 0.2, 1)"`. Per element: encode
+  `enterDelay` / `enterDuration` (ms; scale `{"type": "identity"}` for raw values),
+  `enterType`, `enterEasing`; the `stackEnter` transform staggers groups.
 - `theme`: `"light"`, `"dark"`, `"classic"`, `"academy"`, `"gsdv"`; gsdv picks a theme matching
   its background when omitted.
 

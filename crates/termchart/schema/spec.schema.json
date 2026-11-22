@@ -75,7 +75,14 @@
         "clip": { "type": "boolean", "description": "false lets sub-pixel graphics draw outside the plot area." },
         "zIndex": { "type": "number" },
         "class": { "type": "string" },
-        "viewStyle": { "$ref": "#/$defs/style" },
+        "viewStyle": { "$ref": "#/$defs/style", "description": "Area styles: view|plot|main|content + Fill / FillOpacity / Stroke / LineWidth / Radius (fills may be gradients)." },
+        "depth": { "type": "number", "description": "cartesian3D: scene depth in pixels (relative to width, default 640)." },
+        "camera": {
+          "type": "object",
+          "description": "cartesian3D camera (G camera API): rotate [azimuth, elevation, roll] in degrees, dolly (percent of distance), projection \"perspective\" | \"orthographic\", or the recorded calls [[\"rotate\", az, el, roll], [\"dolly\", v], [\"setPerspective\", near, far, fov, aspect], ...]. Default: G's front orthographic view; dragging the plot rotates it.",
+          "additionalProperties": true
+        },
+        "light": { "type": "object", "description": "cartesian3D directional light: {direction: [x, y, z]} (towards the light).", "additionalProperties": true },
         "labelTransform": {
           "description": "View-level label transforms (applied to every mark's labels).",
           "anyOf": [
@@ -126,6 +133,7 @@
         "forceGraph", "gauge", "heatmap", "image", "interval", "legends", "line", "lineX", "lineY", "link",
         "liquid", "pack", "packCircle", "partition", "path", "point", "polygon", "range", "rangeX", "rangeY",
         "rect", "sankey", "shape", "text", "tree", "treemap", "vector", "wordCloud",
+        "sunburst", "point3D", "line3D", "interval3D", "surface3D",
         "view", "spaceLayer", "spaceFlex", "facetRect", "repeatMatrix", "facetCircle", "timingKeyframe", "geoView", "geoPath"
       ]
     },
@@ -340,7 +348,7 @@
       "additionalProperties": true
     },
     "coordinate": {
-      "description": "Coordinate system: cartesian (default), polar, theta (pie / donut), radial, radar, parallel, helix, fisheye; plus transform [{\"type\": \"transpose\"}] for horizontal bars. geoView takes map projections.",
+      "description": "Coordinate system: cartesian (default), polar, theta (pie / donut), radial, radar, parallel, helix, fisheye, cartesian3D (3D marks; root depth / camera); plus transform [{\"type\": \"transpose\"}] for horizontal bars. geoView takes map projections.",
       "type": "object",
       "properties": {
         "type": {
@@ -348,7 +356,7 @@
             {
               "enum": [
                 "cartesian", "polar", "theta", "radial", "radar", "parallel", "helix", "transpose", "fisheye",
-                "equirectangular", "mercator", "transverseMercator", "naturalEarth1", "naturalEarth", "equalEarth",
+                "cartesian3D", "equirectangular", "mercator", "transverseMercator", "naturalEarth1", "naturalEarth", "equalEarth",
                 "orthographic", "stereographic", "gnomonic", "azimuthalEqualArea", "azimuthalEquidistant",
                 "conicEqualArea", "albers", "conicConformal", "conicEquidistant", "polyconic",
                 "rectangularPolyconic", "albersUsa"
@@ -507,7 +515,7 @@
       ]
     },
     "style": {
-      "description": "Visual style (fill, stroke, lineWidth, fillOpacity, opacity, radius, inset, shape, gradient, connect, ...). Values may be expressions.",
+      "description": "Visual style (fill, stroke, lineWidth, fillOpacity, opacity, radius, inset, shape, gradient, connect, ...). Values may be expressions. fill / stroke may be a gradient string (\"l(270) 0:#fff 1:#1890ff\", \"r(0.5, 0.5, 0.1) 0:#fff 1:#000\", CSS linear-gradient / radial-gradient) or a pattern {image: {type: dots | lines | squares, ...g-pattern options} | G element tree, repetition, transform: \"rotate(30deg)\"}; fillStyle (rough.js: hachure, cross-hatch, zigzag, dots, dashed) draws hatching.",
       "type": "object",
       "additionalProperties": true
     },
@@ -573,8 +581,8 @@
           "properties": {
             "type": {
               "type": ["string", "null"],
-              "description": "Terminal-supported enter types: growInX, growInY, scaleInX, scaleInY, pathIn, waveIn, zoomIn, scaleIn, fadeIn (others fall back to the mark default).",
-              "examples": ["growInX", "growInY", "scaleInX", "scaleInY", "pathIn", "waveIn", "zoomIn", "scaleIn", "fadeIn"]
+              "description": "Animation type (all G2 types): growInX, growInY, scaleInX, scaleInY, scaleOutX, scaleOutY, pathIn, waveIn, zoomIn, zoomOut, fadeIn, fadeOut, morphing (update). Per-element: encode enterType / enterDelay / enterDuration / enterEasing (update*, exit* too).",
+              "examples": ["growInX", "growInY", "scaleInX", "scaleInY", "scaleOutX", "scaleOutY", "pathIn", "waveIn", "zoomIn", "zoomOut", "scaleIn", "fadeIn", "fadeOut", "morphing"]
             },
             "duration": { "type": "number", "description": "Milliseconds." },
             "delay": { "type": "number" },

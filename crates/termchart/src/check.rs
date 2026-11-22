@@ -107,6 +107,7 @@ pub const COORDINATES: &[&str] = &[
     "helix",
     "transpose",
     "fisheye",
+    "cartesian3D",
 ];
 
 /// 比例尺类型。
@@ -172,9 +173,22 @@ pub const THEMES: &[&str] = &[
     "gsdv",
 ];
 
-/// 支持的 enter 动画（`animate.enter.type`）。
+/// 支持的动画类型（`animate.enter.type` / `update.type` / `exit.type`，以及 `enterType` 等通道）。
 pub const ENTER_ANIMATIONS: &[&str] = &[
-    "growInX", "growInY", "scaleInX", "scaleInY", "pathIn", "waveIn", "zoomIn", "scaleIn", "fadeIn",
+    "growInX",
+    "growInY",
+    "scaleInX",
+    "scaleInY",
+    "scaleOutX",
+    "scaleOutY",
+    "pathIn",
+    "waveIn",
+    "zoomIn",
+    "zoomOut",
+    "scaleIn",
+    "fadeIn",
+    "fadeOut",
+    "morphing",
 ];
 
 /// 支持的交互（`interaction` 的键）。
