@@ -903,7 +903,30 @@ fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canva
         shape,
         "plus" | "cross" | "line" | "tick" | "hyphen" | "dot" | "dash"
     );
-    if line_like || shape.starts_with("hollow") {
+    // G2 的 hollow 形状只是默认不填充：样式里显式的 fill 照样填，显式 lineWidth: 0 不描边。
+    let explicit_fill = !line_like && st.opts.get("fill").str().is_some() && fill.is_some();
+    if explicit_fill {
+        let stroke = (st.line_width > 0.0)
+            .then(|| st.stroke.as_ref().map(|s| (st.line_width, s.color())))
+            .flatten();
+        let solid = shape.strip_prefix("hollow").map_or("point", |s| {
+            if s.is_empty() || s == "Circle" || s == "Point" {
+                "point"
+            } else {
+                s
+            }
+        });
+        let solid = match solid {
+            "Square" => "square",
+            "Diamond" => "diamond",
+            "Triangle" => "triangle",
+            "TriangleDown" => "triangleDown",
+            "Hexagon" => "hexagon",
+            "Bowtie" => "bowtie",
+            s => s,
+        };
+        symbol_styled(canvas, solid, c, r, fill, stroke);
+    } else if line_like || shape.starts_with("hollow") {
         let w = if st.line_width > 0.0 {
             st.line_width
         } else {

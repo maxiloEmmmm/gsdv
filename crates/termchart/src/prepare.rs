@@ -728,6 +728,16 @@ fn facet_rect(
                 c.obj_mut().set("legend", Opt::Bool(false));
                 c
             };
+            // mark 上的 `frame`：G2 每个子 mark 自己画格子边框，全部 `frame: false` 时格子才没有边框。
+            let mut mark_children = children
+                .iter()
+                .filter(|c| registry.has(c.get("type").str().unwrap_or("")))
+                .peekable();
+            if mark_children.peek().is_some()
+                && mark_children.all(|c| c.get("frame").bool() == Some(false))
+            {
+                cell_view.obj_mut().set("frame", Opt::Bool(false));
+            }
             for c in children {
                 let ty = c.get("type").str().unwrap_or("");
                 if registry.has(ty) {
@@ -736,10 +746,6 @@ fn facet_rect(
                         let mut vs = cell_view.get("viewStyle").clone();
                         vs.merge(c.get("viewStyle"));
                         cell_view.obj_mut().set("viewStyle", vs);
-                    }
-                    // mark 上的 `frame`（G2 分面子节点 `frame: false` 关掉格子的边框）。
-                    if let Some(f) = c.get("frame").bool() {
-                        cell_view.obj_mut().set("frame", Opt::Bool(f));
                     }
                     marks.push(adapt(c));
                 } else if ty == "view" {
