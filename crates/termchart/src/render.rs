@@ -53,6 +53,8 @@ pub struct Frame<'a> {
     pub previous: Option<&'a Plan>,
     /// 动画进度 0..=1；1 表示没有动画。
     pub progress: f64,
+    /// 图片（G2 image mark 的 `src` → 图片数据）。
+    pub images: Option<&'a crate::image::ImageStore>,
 }
 
 impl Default for Frame<'_> {
@@ -60,6 +62,7 @@ impl Default for Frame<'_> {
         Frame {
             previous: None,
             progress: 1.0,
+            images: None,
         }
     }
 }
@@ -440,6 +443,7 @@ fn draw_marks(
 ) {
     // 本视图里已经写下字形的格（后面的细线不覆盖它们）。
     let mut protected: Vec<(i32, i32)> = Vec::new();
+    let mut placements: Vec<crate::image::ImagePlacement> = Vec::new();
     let current_keys: std::collections::HashSet<&Arc<str>> =
         if frame.previous.is_some() && frame.progress < 1.0 {
             plan.elements.iter().map(|e| &e.key).collect()
@@ -574,6 +578,8 @@ fn draw_marks(
                     priority: priority + (mi as u16) * 8,
                     opts: mark_opts,
                     tint,
+                    images: frame.images,
+                    placements: &mut placements,
                 };
                 mark.draw(el, &mut ctx);
             }
@@ -584,7 +590,8 @@ fn draw_marks(
                 .get(vi)
                 .and_then(|m| m.get(mi))
                 .is_some_and(|(_, o, _)| o.get("clip").is_false());
-            let clip = if view.kind.polar || clip_off || order == 0 {
+            // 图片常放在绘图区外（logo、图标），与字形一样不裁剪到绘图区。
+            let clip = if view.kind.polar || clip_off || order == 0 || &**mark_kind == "image" {
                 (
                     view.rect.0,
                     view.rect.1,
@@ -633,6 +640,9 @@ fn draw_marks(
                     .is_some_and(|(_, _, kind)| {
                         !matches!(&**kind, "text" | "image" | "shape" | "connector")
                     });
+            for p in placements.drain(..) {
+                raster.push_image(p);
+            }
             for &(x, y, ch, style, id) in glyphs.iter() {
                 let inside = (clip.0..clip.2).contains(&x) && (clip.1..clip.3).contains(&y);
                 if clip_glyphs && !inside {

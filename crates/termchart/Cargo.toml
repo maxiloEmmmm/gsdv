@@ -12,7 +12,7 @@ default = ["json"]
 # 从 JSON 解析 spec（G2 兼容写法）。
 json = ["dep:serde_json"]
 # 把字符格画布画进 termframe 的帧，并把 crossterm 输入转成图表输入。
-termframe = ["dep:termframe", "dep:crossterm"]
+termframe = ["dep:termframe", "termframe/image", "dep:crossterm"]
 
 [dependencies]
 unicode-width = "0.2"

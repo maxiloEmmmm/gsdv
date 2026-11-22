@@ -25,6 +25,7 @@ pub mod expr;
 mod facet_circle;
 pub mod format;
 pub mod geo;
+pub mod image;
 pub mod graph;
 mod guide;
 pub mod interaction;

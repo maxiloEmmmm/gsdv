@@ -239,6 +239,10 @@ pub struct DrawCtx<'a> {
     pub opts: &'a Opt,
     /// 交互状态的颜色调整（纹理用）。
     pub tint: Tint,
+    /// 图片（image mark）。
+    pub images: Option<&'a crate::image::ImageStore>,
+    /// 本次绘制产生的图片放置（适配器用图片协议画原图）。
+    pub placements: &'a mut Vec<crate::image::ImagePlacement>,
 }
 
 impl DrawCtx<'_> {

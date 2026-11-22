@@ -44,6 +44,7 @@ pub struct Chart {
     color_memory: std::collections::HashMap<(Arc<str>, Arc<str>), Vec<Value>>,
     x_window: Option<(String, f64)>,
     keyframes: Option<crate::keyframe::Clock>,
+    images: crate::image::ImageStore,
 }
 
 impl Chart {
@@ -67,6 +68,7 @@ impl Chart {
             color_memory: std::collections::HashMap::new(),
             x_window: None,
             keyframes: crate::keyframe::Clock::new(&spec),
+            images: crate::image::ImageStore::default(),
             spec,
         }
     }
@@ -316,6 +318,65 @@ impl Chart {
         prepare(spec, registry)
     }
 
+    /// 提供一张图片（G2 image mark 的 `src`）：远程 URL、本地文件由宿主读取后交给图表
+    /// （库不做 IO）。PNG 会解码出像素（字符格里按半块显示）；其他格式只有终端图片协议能显示。
+    pub fn provide_image(
+        &mut self,
+        src: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), crate::image::ImageError> {
+        let image = crate::image::LoadedImage::from_bytes(bytes)?;
+        self.images.insert(src, image);
+        Ok(())
+    }
+
+    /// 提供宿主自己解码好的图片（RGBA8，行优先）。
+    pub fn provide_image_rgba(
+        &mut self,
+        src: &str,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), crate::image::ImageError> {
+        let image = crate::image::LoadedImage::from_rgba(width, height, rgba)?;
+        self.images.insert(src, image);
+        Ok(())
+    }
+
+    /// 当前布局里还缺的图片地址（不是 `data:` URI、也还没提供）。宿主读取后调用
+    /// [`Chart::provide_image`]，再重绘。
+    pub fn image_sources(&self) -> Vec<String> {
+        let Some(plan) = &self.plan else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for el in &plan.elements {
+            let image_mark = plan
+                .marks
+                .get(el.view)
+                .and_then(|m| m.get(el.mark))
+                .is_some_and(|(_, _, kind)| &**kind == "image");
+            if !image_mark {
+                continue;
+            }
+            let src = el.text.clone().or_else(|| {
+                plan.marks[el.view][el.mark]
+                    .1
+                    .at("style.src")
+                    .str()
+                    .map(str::to_string)
+            });
+            if let Some(src) = src
+                && crate::image::needs_host(&src)
+                && !self.images.has(&src)
+                && !out.contains(&src)
+            {
+                out.push(src);
+            }
+        }
+        out
+    }
+
     /// 最近一次 prepare 的错误。
     pub fn error(&self) -> Option<&SpecError> {
         self.error.as_ref()
@@ -429,6 +490,7 @@ impl Chart {
             Frame {
                 previous: self.previous.as_ref(),
                 progress,
+                images: Some(&self.images),
             },
             &mut self.raster,
         );

@@ -552,3 +552,42 @@ fn flex_x_bands_are_as_wide_as_their_weights() {
     let ratio = width(1) / width(0);
     assert!((ratio - 3.0).abs() < 0.3, "宽度比 {ratio}");
 }
+
+/// 3×2 RGBA PNG（第一行红、绿、半透明蓝）。
+const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAH0lEQVR42mP4z8DwHwwZ/jcwcInI/dcwsmFwC4j6DwB97gk8WRwaJAAAAABJRU5ErkJggg==";
+
+#[test]
+fn image_mark_draws_data_url_pixels_and_records_a_placement() {
+    let spec = format!(
+        r#"{{"type": "image", "data": [{{"a": 1}}], "axis": false,
+            "style": {{"x": "50%", "y": "50%", "width": 48, "height": 64,
+                       "src": "data:image/png;base64,{TINY_PNG}"}}}}"#
+    );
+    let (_, r) = render(&spec, 30, 12);
+    let placements = r.images();
+    assert_eq!(placements.len(), 1, "{}", r.to_plain());
+    let p = &placements[0];
+    assert_eq!((p.cols, p.rows), (6, 4));
+    assert_eq!((p.image.width, p.image.height), (3, 2));
+    // 半块里画出了图片：左上角是红色。
+    let cell = r.cell(p.x as u16, p.y as u16);
+    assert_eq!(cell.fg, Some(crate::color::Rgb(255, 0, 0)), "{cell:?}");
+}
+
+#[test]
+fn image_sources_lists_remote_images_until_the_host_provides_them() {
+    let spec = r#"{"type": "image", "data": [{"a": 1}], "axis": false,
+        "style": {"x": "50%", "y": "50%", "width": 48, "height": 64, "src": "https://example.com/a.png"}}"#;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.render(30, 12, &ChartState::default(), Instant::now());
+    assert_eq!(
+        c.image_sources(),
+        vec!["https://example.com/a.png".to_string()]
+    );
+    assert!(c.raster().images().is_empty());
+    let png = crate::image::base64_decode(TINY_PNG).unwrap();
+    c.provide_image("https://example.com/a.png", png).unwrap();
+    let r = c.render(30, 12, &ChartState::default(), Instant::now());
+    assert_eq!(r.images().len(), 1);
+    assert!(c.image_sources().is_empty());
+}
