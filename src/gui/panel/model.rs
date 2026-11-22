@@ -1,0 +1,1069 @@
+//! Live Panel 运行时模型：每个 workspace 一组面板，块树 + 每块有界缓冲。
+//!
+//! 只做内存合并（AppEvent drain 里调用），与渲染后端无关：TUI 与 GUI 读同一份状态。
+//! 需要慢工作（读文件、解码图片）时返回 [`PanelWork`]，由 app 派发到后台，结果再以事件回来。
+
+use super::protocol::{
+    AppendData, Block, BlockData, BlockKind, InsertAnchor, PanelEvent, PanelLayout, PanelOp,
+    RunState, StepItem, display_text, split_block_object, table_row,
+};
+use serde_json::{Map, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// 资源上限：每块缓冲、每 workspace 面板数等。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PanelLimits {
+    pub max_panels: usize,
+    pub max_blocks: usize,
+    pub max_log_lines: usize,
+    pub max_line_chars: usize,
+    pub max_chart_rows: usize,
+    pub default_chart_window: usize,
+    pub max_table_rows: usize,
+    pub max_steps: usize,
+    pub max_md_bytes: usize,
+}
+
+impl Default for PanelLimits {
+    fn default() -> Self {
+        Self {
+            max_panels: 8,
+            max_blocks: 256,
+            max_log_lines: 2000,
+            max_line_chars: 2000,
+            max_chart_rows: 5000,
+            default_chart_window: 600,
+            max_table_rows: 1000,
+            max_steps: 500,
+            max_md_bytes: 512 * 1024,
+        }
+    }
+}
+
+/// 面板生命周期。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lifecycle {
+    /// 有生产者连接，或单次命令打开后尚未结束。
+    Live,
+    /// 生产者正常结束。
+    Ended,
+    /// 生产者异常断开（watch 被杀、崩溃）。
+    Interrupted,
+}
+
+/// 需要派发到后台的慢工作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PanelWork {
+    /// 监听 Markdown 文件并把内容送回 `apply_file_text`。
+    WatchFile { panel: String, path: PathBuf },
+    /// 停止监听（面板关闭或块不再引用该文件）。
+    UnwatchPanel { panel: String },
+    /// 解码本地图片。
+    LoadImage { path: PathBuf },
+    /// data URL 写入临时文件后解码。
+    MaterializeImage { data: String, path: PathBuf },
+}
+
+/// 块的有界缓冲。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) enum BlockBuffer {
+    #[default]
+    None,
+    Log(VecDeque<String>),
+    Chart(ChartRows),
+    Table(VecDeque<Vec<String>>),
+}
+
+/// 图表滑动窗口：渲染端用 `generation` + `total` 判断是增量追加还是整体替换。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct ChartRows {
+    pub rows: VecDeque<Value>,
+    /// 整体替换（set data / 换 spec）时递增。
+    pub generation: u64,
+    /// 本 generation 内累计追加的行数。
+    pub total: u64,
+}
+
+/// 模型里的块。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PanelBlock {
+    pub id: Option<String>,
+    pub kind: BlockKind,
+    pub children: Vec<PanelBlock>,
+    pub buffer: BlockBuffer,
+    /// md `file` 已读到的内容（后台读取）。
+    pub file_text: Option<String>,
+    /// image 块解析后的本地路径（`path` 或 data URL 落盘位置）。
+    pub image_path: Option<PathBuf>,
+    /// 内容版本：任何变化递增，渲染缓存按它失效。
+    pub rev: u64,
+}
+
+/// 一个面板。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Panel {
+    pub id: String,
+    pub title: String,
+    /// agent 请求的位置。
+    pub agent_layout: PanelLayout,
+    /// 用户改过的位置：优先于 agent。
+    pub user_layout: Option<PanelLayout>,
+    /// 用户拖动过的分栏比例（面板占比，0.15..=0.85）。
+    pub user_split: Option<f32>,
+    /// modal 被 Esc 收起（不关闭）。
+    pub hidden: bool,
+    pub blocks: Vec<PanelBlock>,
+    pub lifecycle: Lifecycle,
+    pub status: Option<(RunState, Option<String>)>,
+    pub started_at: Instant,
+    pub ended_at: Option<Instant>,
+    /// 无效更新计数（未知 id、类型不匹配、解析失败）。
+    pub invalid_updates: u32,
+    pub last_error: Option<String>,
+    /// 内容版本。
+    pub rev: u64,
+    producers: usize,
+    next_rev: u64,
+}
+
+impl Panel {
+    fn new(id: &str, now: Instant) -> Self {
+        Self {
+            id: id.to_string(),
+            title: id.to_string(),
+            agent_layout: PanelLayout::Auto,
+            user_layout: None,
+            user_split: None,
+            hidden: false,
+            blocks: Vec::new(),
+            lifecycle: Lifecycle::Live,
+            status: None,
+            started_at: now,
+            ended_at: None,
+            invalid_updates: 0,
+            last_error: None,
+            rev: 0,
+            producers: 0,
+            next_rev: 0,
+        }
+    }
+
+    /// 实际位置：用户优先。
+    pub(crate) fn layout(&self) -> PanelLayout {
+        self.user_layout.unwrap_or(self.agent_layout)
+    }
+
+    /// 是否已结束（生产者断开或报告了终态）。
+    pub(crate) fn finished(&self) -> bool {
+        self.lifecycle != Lifecycle::Live
+            || matches!(self.status, Some((RunState::Ok | RunState::Failed, _)))
+    }
+
+    /// 运行时长（结束后冻结）。
+    pub(crate) fn elapsed(&self, now: Instant) -> std::time::Duration {
+        self.ended_at
+            .unwrap_or(now)
+            .saturating_duration_since(self.started_at)
+    }
+
+    /// 按 id 查找块（深度优先）。
+    pub(crate) fn block(&self, id: &str) -> Option<&PanelBlock> {
+        find_block(&self.blocks, id)
+    }
+
+    fn touch(&mut self) -> u64 {
+        self.next_rev += 1;
+        self.rev = self.next_rev;
+        self.rev
+    }
+
+    fn invalid(&mut self, message: String) {
+        self.invalid_updates = self.invalid_updates.saturating_add(1);
+        self.last_error = Some(message);
+        self.touch();
+    }
+
+    fn end(&mut self, lifecycle: Lifecycle, now: Instant) {
+        self.lifecycle = lifecycle;
+        if self.ended_at.is_none() {
+            self.ended_at = Some(now);
+        }
+        self.touch();
+    }
+}
+
+/// 一个 workspace 的全部面板。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WorkspacePanels {
+    panels: Vec<Panel>,
+    active: Option<String>,
+    limits: PanelLimits,
+}
+
+impl WorkspacePanels {
+    pub(crate) fn with_limits(limits: PanelLimits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn panels(&self) -> &[Panel] {
+        &self.panels
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.panels.is_empty()
+    }
+
+    pub(crate) fn panel(&self, id: &str) -> Option<&Panel> {
+        self.panels.iter().find(|panel| panel.id == id)
+    }
+
+    fn panel_mut(&mut self, id: &str) -> Option<&mut Panel> {
+        self.panels.iter_mut().find(|panel| panel.id == id)
+    }
+
+    /// 前台面板 id。
+    pub(crate) fn active_id(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
+    /// 前台面板。
+    pub(crate) fn active(&self) -> Option<&Panel> {
+        self.active.as_deref().and_then(|id| self.panel(id))
+    }
+
+    /// 前台且未收起的面板（应当绘制的那个）。
+    pub(crate) fn visible(&self) -> Option<&Panel> {
+        self.active().filter(|panel| !panel.hidden)
+    }
+
+    /// 切换前台面板（同时取消收起）。
+    pub(crate) fn select(&mut self, id: &str) -> bool {
+        let Some(panel) = self.panel_mut(id) else {
+            return false;
+        };
+        panel.hidden = false;
+        self.active = Some(id.to_string());
+        true
+    }
+
+    /// 前台面板按顺序切到下一个 / 上一个。
+    pub(crate) fn cycle(&mut self, forward: bool) -> bool {
+        if self.panels.len() < 2 {
+            return false;
+        }
+        let index = self
+            .active
+            .as_deref()
+            .and_then(|id| self.panels.iter().position(|panel| panel.id == id))
+            .unwrap_or(0);
+        let len = self.panels.len();
+        let next = if forward {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        let id = self.panels[next].id.clone();
+        self.select(&id)
+    }
+
+    /// 用户关闭面板。返回需要停止的后台工作。
+    pub(crate) fn close(&mut self, id: &str) -> Vec<PanelWork> {
+        let Some(index) = self.panels.iter().position(|panel| panel.id == id) else {
+            return Vec::new();
+        };
+        self.panels.remove(index);
+        if self.active.as_deref() == Some(id) {
+            self.active = self
+                .panels
+                .get(index.saturating_sub(1))
+                .or_else(|| self.panels.first())
+                .map(|panel| panel.id.clone());
+        }
+        vec![PanelWork::UnwatchPanel {
+            panel: id.to_string(),
+        }]
+    }
+
+    /// 用户改位置：之后 agent 的 layout 不再覆盖。
+    pub(crate) fn set_user_layout(&mut self, id: &str, layout: PanelLayout) -> bool {
+        let Some(panel) = self.panel_mut(id) else {
+            return false;
+        };
+        panel.user_layout = Some(layout);
+        panel.hidden = false;
+        panel.touch();
+        true
+    }
+
+    /// 用户拖动分栏。
+    pub(crate) fn set_user_split(&mut self, id: &str, fraction: f32) -> bool {
+        let Some(panel) = self.panel_mut(id) else {
+            return false;
+        };
+        let fraction = fraction.clamp(0.15, 0.85);
+        if panel.user_split == Some(fraction) {
+            return false;
+        }
+        panel.user_split = Some(fraction);
+        true
+    }
+
+    /// 收起 / 展开（modal 的 Esc）。
+    pub(crate) fn set_hidden(&mut self, id: &str, hidden: bool) -> bool {
+        let Some(panel) = self.panel_mut(id) else {
+            return false;
+        };
+        if panel.hidden == hidden {
+            return false;
+        }
+        panel.hidden = hidden;
+        true
+    }
+
+    /// 生产者连接开始向面板写入。
+    pub(crate) fn producer_attached(&mut self, id: &str) {
+        if let Some(panel) = self.panel_mut(id) {
+            panel.producers += 1;
+            if panel.lifecycle != Lifecycle::Live {
+                panel.lifecycle = Lifecycle::Live;
+                panel.ended_at = None;
+                panel.status = None;
+                panel.started_at = Instant::now();
+            }
+            panel.touch();
+        }
+    }
+
+    /// 生产者断开：`clean` 为正常结束，否则标记中断。
+    pub(crate) fn producer_detached(&mut self, id: &str, clean: bool, now: Instant) {
+        let Some(panel) = self.panel_mut(id) else {
+            return;
+        };
+        panel.producers = panel.producers.saturating_sub(1);
+        if panel.producers > 0 {
+            return;
+        }
+        panel.end(
+            if clean {
+                Lifecycle::Ended
+            } else {
+                Lifecycle::Interrupted
+            },
+            now,
+        );
+    }
+
+    /// 后台读到 md 文件内容。
+    pub(crate) fn apply_file_text(&mut self, id: &str, path: &Path, text: String) -> bool {
+        let max = self.limits.max_md_bytes;
+        let Some(panel) = self.panel_mut(id) else {
+            return false;
+        };
+        let text = truncate_bytes(text, max);
+        let mut changed = false;
+        let mut rev = panel.next_rev;
+        visit_blocks_mut(&mut panel.blocks, &mut |block| {
+            if let BlockKind::Md(md) = &block.kind
+                && md.file.as_deref() == Some(path)
+                && block.file_text.as_deref() != Some(text.as_str())
+            {
+                block.file_text = Some(text.clone());
+                rev += 1;
+                block.rev = rev;
+                changed = true;
+            }
+        });
+        if changed {
+            panel.next_rev = rev;
+            panel.touch();
+        }
+        changed
+    }
+
+    /// 应用一个协议事件。`default_panel` 是连接的默认面板 id，`base_dir` 解析相对路径。
+    pub(crate) fn apply(
+        &mut self,
+        event: PanelEvent,
+        default_panel: &str,
+        base_dir: Option<&Path>,
+        now: Instant,
+    ) -> Vec<PanelWork> {
+        let id = event.panel.unwrap_or_else(|| default_panel.to_string());
+        if matches!(event.op, PanelOp::Close) {
+            return self.close(&id);
+        }
+        let mut work = Vec::new();
+        if self.panel(&id).is_none() {
+            work.extend(self.evict_for_new_panel());
+            self.panels.push(Panel::new(&id, now));
+            self.active = Some(id.clone());
+        }
+        let limits = self.limits;
+        let Some(panel) = self.panel_mut(&id) else {
+            return work;
+        };
+        match event.op {
+            PanelOp::Layout {
+                title,
+                layout,
+                blocks,
+            } => {
+                if let Some(title) = title {
+                    panel.title = title;
+                }
+                if let Some(layout) = layout {
+                    panel.agent_layout = layout;
+                }
+                if let Some(blocks) = blocks {
+                    let mut old = HashMap::new();
+                    drain_blocks_by_id(std::mem::take(&mut panel.blocks), &mut old);
+                    let mut count = 0;
+                    let mut new_blocks = Vec::with_capacity(blocks.len());
+                    for block in blocks {
+                        if let Some(block) = build_block(
+                            panel, block, &limits, base_dir, &mut old, &mut count, &mut work,
+                        ) {
+                            new_blocks.push(block);
+                        }
+                    }
+                    panel.blocks = new_blocks;
+                    if count > limits.max_blocks {
+                        panel.invalid(format!("too many blocks (limit {})", limits.max_blocks));
+                    }
+                }
+                panel.touch();
+            }
+            PanelOp::Set {
+                id: block_id,
+                fields,
+                replace,
+            } => apply_set(
+                panel, &block_id, fields, replace, &limits, base_dir, &mut work,
+            ),
+            PanelOp::Append { id: block_id, data } => apply_append(panel, &block_id, data, &limits),
+            PanelOp::Insert { anchor, block } => {
+                let mut old = HashMap::new();
+                let mut count = count_blocks(&panel.blocks);
+                let Some(block) = build_block(
+                    panel, block, &limits, base_dir, &mut old, &mut count, &mut work,
+                ) else {
+                    return work;
+                };
+                if count > limits.max_blocks {
+                    panel.invalid(format!("too many blocks (limit {})", limits.max_blocks));
+                    return work;
+                }
+                if let Err(message) = insert_block(&mut panel.blocks, anchor, block) {
+                    panel.invalid(message);
+                } else {
+                    panel.touch();
+                }
+            }
+            PanelOp::Remove { id: block_id } => {
+                if remove_block(&mut panel.blocks, &block_id) {
+                    panel.touch();
+                } else {
+                    panel.invalid(format!("remove: unknown block id `{block_id}`"));
+                }
+            }
+            PanelOp::Status { state, text } => {
+                panel.status = Some((state, text));
+                match state {
+                    RunState::Running => {
+                        panel.ended_at = None;
+                    }
+                    RunState::Ok | RunState::Failed => {
+                        if panel.ended_at.is_none() {
+                            panel.ended_at = Some(now);
+                        }
+                    }
+                }
+                panel.touch();
+                if state == RunState::Failed {
+                    // 失败自动切到前台。
+                    panel.hidden = false;
+                    self.active = Some(id.clone());
+                }
+            }
+            PanelOp::Action(_) => {
+                panel.invalid("actions are reserved and not supported in protocol v1".into());
+            }
+            PanelOp::Close => {}
+        }
+        work
+    }
+
+    /// 记录一条解析失败的事件（面板角落显示计数）。
+    pub(crate) fn record_invalid(&mut self, panel_id: &str, message: String) {
+        if let Some(panel) = self.panel_mut(panel_id) {
+            panel.invalid(message);
+        }
+    }
+
+    /// 面板数到上限时关闭最旧的已结束面板（没有已结束的就关最旧的）。
+    fn evict_for_new_panel(&mut self) -> Vec<PanelWork> {
+        if self.panels.len() < self.limits.max_panels.max(1) {
+            return Vec::new();
+        }
+        let victim = self
+            .panels
+            .iter()
+            .find(|panel| panel.finished())
+            .or_else(|| self.panels.first())
+            .map(|panel| panel.id.clone());
+        victim.map(|id| self.close(&id)).unwrap_or_default()
+    }
+}
+
+fn truncate_bytes(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+fn truncate_chars(text: String, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => {
+            let mut text = text;
+            text.truncate(end);
+            text
+        }
+        None => text,
+    }
+}
+
+fn find_block<'a>(blocks: &'a [PanelBlock], id: &str) -> Option<&'a PanelBlock> {
+    for block in blocks {
+        if block.id.as_deref() == Some(id) {
+            return Some(block);
+        }
+        if let Some(found) = find_block(&block.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_block_mut<'a>(blocks: &'a mut [PanelBlock], id: &str) -> Option<&'a mut PanelBlock> {
+    for block in blocks {
+        if block.id.as_deref() == Some(id) {
+            return Some(block);
+        }
+        if let Some(found) = find_block_mut(&mut block.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn visit_blocks_mut(blocks: &mut [PanelBlock], visit: &mut impl FnMut(&mut PanelBlock)) {
+    for block in blocks {
+        visit(block);
+        visit_blocks_mut(&mut block.children, visit);
+    }
+}
+
+fn count_blocks(blocks: &[PanelBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|block| 1 + count_blocks(&block.children))
+        .sum()
+}
+
+fn drain_blocks_by_id(blocks: Vec<PanelBlock>, out: &mut HashMap<String, PanelBlock>) {
+    for mut block in blocks {
+        drain_blocks_by_id(std::mem::take(&mut block.children), out);
+        if let Some(id) = block.id.clone() {
+            out.insert(id, block);
+        }
+    }
+}
+
+/// 协议块 -> 模型块：同 id 同类型的旧块保留缓冲（重排不丢日志）。
+fn build_block(
+    panel: &mut Panel,
+    block: Block,
+    limits: &PanelLimits,
+    base_dir: Option<&Path>,
+    old: &mut HashMap<String, PanelBlock>,
+    count: &mut usize,
+    work: &mut Vec<PanelWork>,
+) -> Option<PanelBlock> {
+    *count += 1;
+    if *count > limits.max_blocks {
+        return None;
+    }
+    let Block {
+        id,
+        kind,
+        children,
+        data,
+    } = block;
+    let previous = id
+        .as_ref()
+        .and_then(|id| old.remove(id))
+        .filter(|previous| previous.kind.type_name() == kind.type_name());
+    let mut children_out = Vec::with_capacity(children.len());
+    for child in children {
+        if let Some(child) = build_block(panel, child, limits, base_dir, old, count, work) {
+            children_out.push(child);
+        }
+    }
+    let mut block = PanelBlock {
+        id,
+        kind,
+        children: children_out,
+        buffer: BlockBuffer::None,
+        file_text: None,
+        image_path: None,
+        rev: panel.touch(),
+    };
+    resolve_paths(&mut block.kind, base_dir);
+    block.buffer = empty_buffer(&block.kind);
+    if let Some(previous) = previous {
+        block.buffer = previous.buffer;
+        if let (BlockKind::Md(new), BlockKind::Md(old)) = (&block.kind, &previous.kind)
+            && new.file == old.file
+        {
+            block.file_text = previous.file_text;
+        }
+        if let (BlockKind::Chart(new), BlockKind::Chart(old)) = (&block.kind, &previous.kind)
+            && new.spec != old.spec
+            && let BlockBuffer::Chart(rows) = &mut block.buffer
+        {
+            rows.generation += 1;
+            rows.total = rows.rows.len() as u64;
+        }
+    }
+    replace_data(&mut block, data, limits);
+    enforce_capacity(&mut block, limits);
+    queue_block_work(panel, &mut block, work);
+    Some(block)
+}
+
+fn empty_buffer(kind: &BlockKind) -> BlockBuffer {
+    match kind {
+        BlockKind::Log(_) => BlockBuffer::Log(VecDeque::new()),
+        BlockKind::Chart(_) => BlockBuffer::Chart(ChartRows::default()),
+        BlockKind::Table(_) => BlockBuffer::Table(VecDeque::new()),
+        _ => BlockBuffer::None,
+    }
+}
+
+/// 相对路径按事件来源目录解析。
+fn resolve_paths(kind: &mut BlockKind, base_dir: Option<&Path>) {
+    let resolve = |path: &mut PathBuf| {
+        if path.is_relative()
+            && let Some(base) = base_dir
+        {
+            *path = base.join(&*path);
+        }
+    };
+    match kind {
+        BlockKind::Md(md) => {
+            if let Some(path) = md.file.as_mut() {
+                resolve(path);
+            }
+        }
+        BlockKind::Image(image) => {
+            if let Some(path) = image.path.as_mut() {
+                resolve(path);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// md 文件监听、图片解码。
+fn queue_block_work(panel: &Panel, block: &mut PanelBlock, work: &mut Vec<PanelWork>) {
+    match &block.kind {
+        BlockKind::Md(md) => {
+            if let Some(path) = &md.file {
+                work.push(PanelWork::WatchFile {
+                    panel: panel.id.clone(),
+                    path: path.clone(),
+                });
+            }
+        }
+        BlockKind::Image(image) => {
+            if let Some(path) = &image.path {
+                block.image_path = Some(path.clone());
+                work.push(PanelWork::LoadImage { path: path.clone() });
+            } else if let Some(data) = &image.data {
+                let hash = xxhash_rust::xxh3::xxh3_64(data.as_bytes());
+                let path = std::env::temp_dir()
+                    .join("gsdv")
+                    .join(format!("panel-image-{hash:016x}.img"));
+                block.image_path = Some(path.clone());
+                work.push(PanelWork::MaterializeImage {
+                    data: data.clone(),
+                    path,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 用初始 / set 数据整体替换缓冲。
+fn replace_data(block: &mut PanelBlock, data: BlockData, limits: &PanelLimits) {
+    match (data, &mut block.buffer) {
+        (BlockData::None, _) => {}
+        (BlockData::LogLines(lines), BlockBuffer::Log(buffer)) => {
+            buffer.clear();
+            buffer.extend(
+                lines
+                    .into_iter()
+                    .map(|line| truncate_chars(line, limits.max_line_chars)),
+            );
+        }
+        (BlockData::ChartRows(rows), BlockBuffer::Chart(buffer)) => {
+            buffer.rows = rows.into_iter().filter(Value::is_object).collect();
+            buffer.generation += 1;
+            buffer.total = buffer.rows.len() as u64;
+        }
+        (BlockData::TableRows(rows), BlockBuffer::Table(buffer)) => {
+            buffer.clear();
+            buffer.extend(rows);
+        }
+        _ => {}
+    }
+}
+
+/// 缓冲按块声明与全局上限截断（保留最新）。
+fn enforce_capacity(block: &mut PanelBlock, limits: &PanelLimits) {
+    match (&block.kind, &mut block.buffer) {
+        (BlockKind::Log(log), BlockBuffer::Log(buffer)) => {
+            let cap = log.lines.clamp(1, limits.max_log_lines);
+            while buffer.len() > cap {
+                buffer.pop_front();
+            }
+        }
+        (BlockKind::Chart(chart), BlockBuffer::Chart(buffer)) => {
+            let cap = chart
+                .window
+                .unwrap_or(limits.default_chart_window)
+                .clamp(1, limits.max_chart_rows);
+            while buffer.rows.len() > cap {
+                buffer.rows.pop_front();
+            }
+        }
+        (BlockKind::Table(table), BlockBuffer::Table(buffer)) => {
+            let cap = table.max_rows.clamp(1, limits.max_table_rows);
+            while buffer.len() > cap {
+                buffer.pop_front();
+            }
+        }
+        (BlockKind::Steps(steps), _) if steps.items.len() > limits.max_steps => {
+            if let BlockKind::Steps(steps) = &mut block.kind {
+                steps.items.truncate(limits.max_steps);
+            }
+        }
+        (BlockKind::Md(md), _) if md.text.len() > limits.max_md_bytes => {
+            if let BlockKind::Md(md) = &mut block.kind {
+                md.text = truncate_bytes(std::mem::take(&mut md.text), limits.max_md_bytes);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_set(
+    panel: &mut Panel,
+    block_id: &str,
+    mut fields: Map<String, Value>,
+    replace: bool,
+    limits: &PanelLimits,
+    base_dir: Option<&Path>,
+    work: &mut Vec<PanelWork>,
+) {
+    let rev = panel.next_rev + 1;
+    let Some(block) = find_block_mut(&mut panel.blocks, block_id) else {
+        panel.invalid(format!("set: unknown block id `{block_id}`"));
+        return;
+    };
+    let current_type = block.kind.type_name();
+    let type_name = match fields.remove("type") {
+        Some(Value::String(type_name)) if replace => type_name,
+        Some(Value::String(type_name)) if type_name != current_type => {
+            panel.invalid(format!(
+                "set `{block_id}`: cannot change type {current_type} -> {type_name} without `replace: true`"
+            ));
+            return;
+        }
+        _ => current_type.to_string(),
+    };
+    let patch = fields.remove("patch");
+    let at = format!("set `{block_id}`");
+    let (props, data) = match split_block_object(&type_name, &fields, &at) {
+        Ok(split) => split,
+        Err(error) => {
+            panel.invalid(error.0);
+            return;
+        }
+    };
+    let merged = if replace {
+        props
+    } else {
+        let mut merged = block.kind.props();
+        merged.extend(props);
+        merged
+    };
+    let mut kind = match BlockKind::from_props(&type_name, &merged, &at) {
+        Ok(kind) => kind,
+        Err(error) => {
+            panel.invalid(error.0);
+            return;
+        }
+    };
+    if let (Some(patch), BlockKind::Steps(steps)) = (patch, &mut kind)
+        && let Err(message) = patch_steps(&mut steps.items, &patch)
+    {
+        panel.invalid(format!("{at}: {message}"));
+        return;
+    }
+    resolve_paths(&mut kind, base_dir);
+    let type_changed = kind.type_name() != current_type;
+    let file_changed = match (&kind, &block.kind) {
+        (BlockKind::Md(new), BlockKind::Md(old)) => new.file != old.file,
+        (BlockKind::Md(new), _) => new.file.is_some(),
+        _ => false,
+    };
+    let image_changed = match (&kind, &block.kind) {
+        (BlockKind::Image(new), BlockKind::Image(old)) => new != old,
+        (BlockKind::Image(_), _) => true,
+        _ => false,
+    };
+    let spec_changed = matches!(
+        (&kind, &block.kind),
+        (BlockKind::Chart(new), BlockKind::Chart(old)) if new.spec != old.spec
+    );
+    block.kind = kind;
+    if type_changed || replace {
+        block.buffer = empty_buffer(&block.kind);
+        block.file_text = None;
+        block.image_path = None;
+    }
+    if spec_changed && let BlockBuffer::Chart(rows) = &mut block.buffer {
+        rows.generation += 1;
+        rows.total = rows.rows.len() as u64;
+    }
+    if file_changed {
+        block.file_text = None;
+    }
+    replace_data(block, data, limits);
+    enforce_capacity(block, limits);
+    block.rev = rev;
+    let mut block_work = Vec::new();
+    if file_changed || image_changed || type_changed {
+        let snapshot = panel_shell(panel);
+        let block = find_block_mut(&mut panel.blocks, block_id).expect("block exists");
+        queue_block_work(&snapshot, block, &mut block_work);
+    }
+    work.extend(block_work);
+    panel.touch();
+}
+
+/// 只带 id 的面板壳，用于在借用块时生成后台工作。
+fn panel_shell(panel: &Panel) -> Panel {
+    Panel::new(&panel.id, panel.started_at)
+}
+
+/// steps `patch`：键是下标或条目 id，值浅合并进条目。
+fn patch_steps(items: &mut Vec<StepItem>, patch: &Value) -> Result<(), String> {
+    let Some(patch) = patch.as_object() else {
+        return Err("`patch` must be an object keyed by item index or id".into());
+    };
+    for (key, value) in patch {
+        let index = key
+            .parse::<usize>()
+            .ok()
+            .filter(|index| *index < items.len())
+            .or_else(|| {
+                items
+                    .iter()
+                    .position(|item| item.id.as_deref() == Some(key))
+            });
+        let Some(index) = index else {
+            return Err(format!("patch: no step `{key}`"));
+        };
+        let mut merged = match serde_json::to_value(&items[index]) {
+            Ok(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        match value {
+            Value::Object(fields) => merged.extend(fields.clone()),
+            Value::String(state) => {
+                merged.insert("state".into(), Value::String(state.clone()));
+            }
+            _ => return Err(format!("patch `{key}` must be an object")),
+        }
+        items[index] = serde_json::from_value(Value::Object(merged))
+            .map_err(|error| format!("patch `{key}`: {error}"))?;
+    }
+    Ok(())
+}
+
+fn apply_append(panel: &mut Panel, block_id: &str, data: AppendData, limits: &PanelLimits) {
+    let rev = panel.next_rev + 1;
+    let Some(block) = find_block_mut(&mut panel.blocks, block_id) else {
+        panel.invalid(format!("append: unknown block id `{block_id}`"));
+        return;
+    };
+    let ok = match (&mut block.kind, &mut block.buffer) {
+        (BlockKind::Log(_), BlockBuffer::Log(buffer)) if !data.lines.is_empty() => {
+            buffer.extend(
+                data.lines
+                    .into_iter()
+                    .map(|line| truncate_chars(line, limits.max_line_chars)),
+            );
+            true
+        }
+        (BlockKind::Chart(_), BlockBuffer::Chart(buffer)) if !data.rows.is_empty() => {
+            let before = buffer.rows.len();
+            buffer
+                .rows
+                .extend(data.rows.into_iter().filter(Value::is_object));
+            buffer.total += (buffer.rows.len() - before) as u64;
+            true
+        }
+        (BlockKind::Table(table), BlockBuffer::Table(buffer)) if !data.rows.is_empty() => {
+            buffer.extend(data.rows.iter().map(|row| table_row(row, &table.columns)));
+            true
+        }
+        (BlockKind::Steps(steps), _) if !data.items.is_empty() => {
+            steps.items.extend(data.items);
+            true
+        }
+        (BlockKind::Md(md), _) if !data.lines.is_empty() => {
+            for line in data.lines {
+                if !md.text.is_empty() && !md.text.ends_with('\n') {
+                    md.text.push('\n');
+                }
+                md.text.push_str(&line);
+            }
+            true
+        }
+        (kind, _) => {
+            let type_name = kind.type_name();
+            panel.invalid(format!(
+                "append `{block_id}`: {type_name} block does not accept this data"
+            ));
+            return;
+        }
+    };
+    if ok {
+        enforce_capacity(block, limits);
+        block.rev = rev;
+        panel.touch();
+    }
+}
+
+fn insert_block(
+    blocks: &mut Vec<PanelBlock>,
+    anchor: InsertAnchor,
+    block: PanelBlock,
+) -> Result<(), String> {
+    fn place(
+        blocks: &mut Vec<PanelBlock>,
+        target: &str,
+        offset: usize,
+        block: &mut Option<PanelBlock>,
+    ) -> bool {
+        if let Some(index) = blocks
+            .iter()
+            .position(|candidate| candidate.id.as_deref() == Some(target))
+        {
+            blocks.insert(index + offset, block.take().expect("placed once"));
+            return true;
+        }
+        blocks
+            .iter_mut()
+            .any(|candidate| place(&mut candidate.children, target, offset, block))
+    }
+    let mut slot = Some(block);
+    match anchor {
+        InsertAnchor::End => {
+            blocks.push(slot.take().expect("block"));
+            Ok(())
+        }
+        InsertAnchor::After(target) => place(blocks, &target, 1, &mut slot)
+            .then_some(())
+            .ok_or_else(|| format!("insert: unknown block id `{target}`")),
+        InsertAnchor::Before(target) => place(blocks, &target, 0, &mut slot)
+            .then_some(())
+            .ok_or_else(|| format!("insert: unknown block id `{target}`")),
+        InsertAnchor::Parent(target) => match find_block_mut(blocks, &target) {
+            Some(parent) if parent.kind.is_container() => {
+                parent.children.push(slot.take().expect("block"));
+                Ok(())
+            }
+            Some(_) => Err(format!("insert: `{target}` is not a row/col container")),
+            None => Err(format!("insert: unknown block id `{target}`")),
+        },
+    }
+}
+
+fn remove_block(blocks: &mut Vec<PanelBlock>, id: &str) -> bool {
+    if let Some(index) = blocks
+        .iter()
+        .position(|block| block.id.as_deref() == Some(id))
+    {
+        blocks.remove(index);
+        return true;
+    }
+    blocks
+        .iter_mut()
+        .any(|block| remove_block(&mut block.children, id))
+}
+
+/// 面板标题栏状态文字：运行中 / 已结束 · 成功 / 失败 · 用时。
+pub(crate) fn status_label(panel: &Panel, now: Instant) -> String {
+    let elapsed = format_elapsed(panel.elapsed(now));
+    let state = match (&panel.status, panel.lifecycle) {
+        (_, Lifecycle::Interrupted) => "interrupted".to_string(),
+        (Some((RunState::Ok, text)), _) => match text {
+            Some(text) => format!("done · {text}"),
+            None => "done".to_string(),
+        },
+        (Some((RunState::Failed, text)), _) => match text {
+            Some(text) => format!("failed · {text}"),
+            None => "failed".to_string(),
+        },
+        (Some((RunState::Running, Some(text))), _) => text.clone(),
+        (_, Lifecycle::Ended) => "ended".to_string(),
+        _ => "running".to_string(),
+    };
+    format!("{state} · {elapsed}")
+}
+
+/// 时长显示：`4.2s`、`3m05s`、`1h02m`。
+pub(crate) fn format_elapsed(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{:.1}s", elapsed.as_secs_f64())
+    } else if secs < 3600 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// 表格单元格 / stat 文本（供渲染端复用）。
+pub(crate) fn cell_text(value: &Value) -> String {
+    display_text(value)
+}
+
+#[cfg(test)]
+#[path = "model_test.rs"]
+mod tests;

@@ -12,6 +12,7 @@ mod local_image;
 mod markdown_chart;
 mod markdown_preview;
 mod outline;
+pub(crate) mod panel;
 mod perf_log;
 mod repaint_gate;
 mod reviewer_adapter;

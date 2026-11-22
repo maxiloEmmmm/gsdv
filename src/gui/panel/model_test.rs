@@ -1,0 +1,330 @@
+use super::*;
+use crate::gui::panel::protocol::{StepState, parse_event};
+use serde_json::json;
+
+fn apply(panels: &mut WorkspacePanels, value: Value) -> Vec<PanelWork> {
+    let event = parse_event(&value).expect("valid event");
+    panels.apply(event, "p", Some(Path::new("/base")), Instant::now())
+}
+
+fn log_lines(panels: &WorkspacePanels, id: &str) -> Vec<String> {
+    match &panels.panel("p").unwrap().block(id).unwrap().buffer {
+        BlockBuffer::Log(lines) => lines.iter().cloned().collect(),
+        other => panic!("not a log: {other:?}"),
+    }
+}
+
+#[test]
+fn first_event_creates_and_focuses_panel() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "title": "T", "layout": "bottom",
+        "blocks": [{"id": "log", "type": "log", "lines": 3}]}),
+    );
+    let panel = panels.active().unwrap();
+    assert_eq!(panel.title, "T");
+    assert_eq!(panel.layout(), PanelLayout::Bottom);
+    assert_eq!(panel.lifecycle, Lifecycle::Live);
+}
+
+#[test]
+fn log_buffer_keeps_latest_lines_within_declared_capacity() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "log", "type": "log", "lines": 3}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "log", "lines": ["1", "2", "3", "4", "5"]}),
+    );
+    assert_eq!(log_lines(&panels, "log"), vec!["3", "4", "5"]);
+}
+
+#[test]
+fn chart_window_trims_rows_and_counts_streamed_total() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+        {"id": "c", "type": "chart", "window": 2, "spec": {"type": "line"}}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "c", "rows": [{"t": 1}, {"t": 2}, {"t": 3}]}),
+    );
+    let BlockBuffer::Chart(rows) = &panels.panel("p").unwrap().block("c").unwrap().buffer else {
+        panic!("chart buffer");
+    };
+    assert_eq!(rows.rows.len(), 2);
+    assert_eq!(rows.total, 3);
+    assert_eq!(rows.rows[0]["t"], 2);
+}
+
+#[test]
+fn set_merges_fields_shallowly_and_replace_swaps_block() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+        {"id": "s", "type": "stat", "label": "吞吐", "value": "—"}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "set", "id": "s", "value": 940, "tone": "good"}),
+    );
+    let BlockKind::Stat(stat) = &panels.panel("p").unwrap().block("s").unwrap().kind else {
+        panic!("stat");
+    };
+    assert_eq!(stat.value, "940");
+    assert_eq!(stat.label.as_deref(), Some("吞吐"));
+    apply(
+        &mut panels,
+        json!({"op": "set", "id": "s", "replace": true, "type": "md", "text": "hi"}),
+    );
+    assert!(matches!(
+        &panels.panel("p").unwrap().block("s").unwrap().kind,
+        BlockKind::Md(md) if md.text == "hi"
+    ));
+}
+
+#[test]
+fn steps_patch_updates_items_by_index_and_id() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "plan", "type": "steps",
+        "items": [{"text": "a"}, {"id": "b", "text": "b"}]}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "set", "id": "plan",
+        "patch": {"0": {"state": "done"}, "b": "doing"}}),
+    );
+    let BlockKind::Steps(steps) = &panels.panel("p").unwrap().block("plan").unwrap().kind else {
+        panic!("steps");
+    };
+    assert_eq!(steps.items[0].state, StepState::Done);
+    assert_eq!(steps.items[1].state, StepState::Doing);
+}
+
+#[test]
+fn unknown_ids_and_type_mismatches_are_counted_not_fatal() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "s", "type": "stat"}]}),
+    );
+    apply(&mut panels, json!({"op": "set", "id": "nope", "value": 1}));
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "s", "lines": ["x"]}),
+    );
+    apply(&mut panels, json!({"op": "set", "id": "s", "type": "md"}));
+    let panel = panels.panel("p").unwrap();
+    assert_eq!(panel.invalid_updates, 3);
+    assert!(
+        panel
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("cannot change type")
+    );
+}
+
+#[test]
+fn relayout_keeps_buffers_of_blocks_with_same_id_and_type() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "log", "type": "log"}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "log", "lines": ["kept"]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+        {"id": "head", "type": "md", "text": "x"}, {"id": "log", "type": "log"}]}),
+    );
+    assert_eq!(log_lines(&panels, "log"), vec!["kept"]);
+}
+
+#[test]
+fn insert_and_remove_work_inside_containers() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "r", "type": "row", "children": [
+        {"id": "a", "type": "md", "text": "a"}]}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "insert", "after": "a", "block": {"id": "b", "type": "md", "text": "b"}}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "insert", "parent": "r", "block": {"id": "c", "type": "md", "text": "c"}}),
+    );
+    let ids = |panels: &WorkspacePanels| {
+        panels
+            .panel("p")
+            .unwrap()
+            .block("r")
+            .unwrap()
+            .children
+            .iter()
+            .map(|b| b.id.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&panels), vec!["a", "b", "c"]);
+    apply(&mut panels, json!({"op": "remove", "id": "b"}));
+    assert_eq!(ids(&panels), vec!["a", "c"]);
+}
+
+#[test]
+fn user_layout_override_wins_over_agent_layout() {
+    let mut panels = WorkspacePanels::default();
+    apply(&mut panels, json!({"op": "layout", "layout": "right"}));
+    assert!(panels.set_user_layout("p", PanelLayout::Bottom));
+    apply(
+        &mut panels,
+        json!({"op": "layout", "layout": "modal", "title": "new"}),
+    );
+    let panel = panels.panel("p").unwrap();
+    assert_eq!(panel.layout(), PanelLayout::Bottom);
+    assert_eq!(panel.title, "new");
+}
+
+#[test]
+fn disconnect_marks_ended_or_interrupted_and_panel_stays() {
+    let mut panels = WorkspacePanels::default();
+    apply(&mut panels, json!({"op": "layout"}));
+    panels.producer_attached("p");
+    panels.producer_detached("p", false, Instant::now());
+    assert_eq!(panels.panel("p").unwrap().lifecycle, Lifecycle::Interrupted);
+    panels.producer_attached("p");
+    panels.producer_detached("p", true, Instant::now());
+    assert_eq!(panels.panel("p").unwrap().lifecycle, Lifecycle::Ended);
+    assert!(
+        panels.panel("p").is_some(),
+        "ended panels stay until closed"
+    );
+}
+
+#[test]
+fn close_op_removes_panel_and_unwatches_files() {
+    let mut panels = WorkspacePanels::default();
+    let work = apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+        {"id": "plan", "type": "md", "file": "plan.md"}]}),
+    );
+    assert_eq!(
+        work,
+        vec![PanelWork::WatchFile {
+            panel: "p".into(),
+            path: PathBuf::from("/base/plan.md")
+        }]
+    );
+    assert!(panels.apply_file_text("p", Path::new("/base/plan.md"), "# Plan".into()));
+    assert_eq!(
+        panels
+            .panel("p")
+            .unwrap()
+            .block("plan")
+            .unwrap()
+            .file_text
+            .as_deref(),
+        Some("# Plan")
+    );
+    let work = apply(&mut panels, json!({"op": "close"}));
+    assert_eq!(work, vec![PanelWork::UnwatchPanel { panel: "p".into() }]);
+    assert!(panels.is_empty());
+}
+
+#[test]
+fn panel_limit_evicts_oldest_finished_panel() {
+    let mut panels = WorkspacePanels::with_limits(PanelLimits {
+        max_panels: 2,
+        ..PanelLimits::default()
+    });
+    for id in ["a", "b"] {
+        apply(&mut panels, json!({"op": "layout", "panel": id}));
+    }
+    apply(
+        &mut panels,
+        json!({"op": "status", "panel": "b", "state": "ok"}),
+    );
+    apply(&mut panels, json!({"op": "layout", "panel": "c"}));
+    let ids = panels
+        .panels()
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec!["a", "c"]);
+    assert_eq!(panels.active_id(), Some("c"));
+}
+
+#[test]
+fn failed_status_brings_panel_to_front() {
+    let mut panels = WorkspacePanels::default();
+    apply(&mut panels, json!({"op": "layout", "panel": "a"}));
+    apply(&mut panels, json!({"op": "layout", "panel": "b"}));
+    assert_eq!(panels.active_id(), Some("b"));
+    apply(
+        &mut panels,
+        json!({"op": "status", "panel": "a", "state": "failed"}),
+    );
+    assert_eq!(panels.active_id(), Some("a"));
+    assert!(status_label(panels.active().unwrap(), Instant::now()).starts_with("failed"));
+}
+
+#[test]
+fn modal_hide_and_cycle_tabs() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "panel": "a", "layout": "modal"}),
+    );
+    apply(&mut panels, json!({"op": "layout", "panel": "b"}));
+    assert!(panels.cycle(true));
+    assert_eq!(panels.active_id(), Some("a"));
+    assert!(panels.set_hidden("a", true));
+    assert!(panels.visible().is_none());
+    assert!(panels.select("a"));
+    assert!(panels.visible().is_some());
+}
+
+#[test]
+fn image_data_urls_materialize_to_stable_temp_paths() {
+    let mut panels = WorkspacePanels::default();
+    let work = apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+        {"id": "i", "type": "image", "data": "data:image/png;base64,AAAA"}]}),
+    );
+    let [PanelWork::MaterializeImage { path, .. }] = work.as_slice() else {
+        panic!("materialize work: {work:?}");
+    };
+    assert_eq!(
+        panels
+            .panel("p")
+            .unwrap()
+            .block("i")
+            .unwrap()
+            .image_path
+            .as_ref(),
+        Some(path)
+    );
+}
+
+#[test]
+fn elapsed_formats_seconds_minutes_hours() {
+    use std::time::Duration;
+    assert_eq!(format_elapsed(Duration::from_millis(4200)), "4.2s");
+    assert_eq!(format_elapsed(Duration::from_secs(185)), "3m05s");
+    assert_eq!(format_elapsed(Duration::from_secs(3720)), "1h02m");
+}
