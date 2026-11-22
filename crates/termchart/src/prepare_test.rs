@@ -219,3 +219,31 @@ fn nested_facet_rect_lays_inner_grid_inside_outer_cell() {
         );
     }
 }
+
+#[test]
+fn theta_pie_angle_scale_is_not_niced_so_the_pie_closes() {
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 37}, {"k": "b", "v": 26}],
+        "encode": {"y": "v", "color": "k"}, "transform": [{"type": "stackY"}],
+        "coordinate": {"type": "theta"}}"#;
+    let (c, _) = render(spec, 40, 16);
+    let view = &c.plan().unwrap().views[0];
+    let y = view.scales.iter().find(|s| &*s.key == "y").unwrap();
+    assert_eq!(y.d1, 63.0);
+}
+
+#[test]
+fn constant_position_encode_joins_shared_scale() {
+    // G2：位置通道的常量是普通的值列（y: 100 的背景条与 y: v 共用比例尺）。
+    let spec = r#"{"type": "view", "data": [{"k": "a", "v": 40}, {"k": "b", "v": 60}], "children": [
+        {"type": "interval", "encode": {"x": "k", "y": 100}},
+        {"type": "interval", "encode": {"x": "k", "y": "v"}}]}"#;
+    let (c, _) = render(spec, 40, 16);
+    let view = &c.plan().unwrap().views[0];
+    let ys: Vec<_> = view
+        .scales
+        .iter()
+        .filter(|s| s.name.starts_with('y'))
+        .collect();
+    assert_eq!(ys.len(), 1);
+    assert!(ys[0].d1 >= 100.0);
+}

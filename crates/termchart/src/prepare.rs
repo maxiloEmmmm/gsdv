@@ -1635,8 +1635,14 @@ fn prepare_view(
             g.members.push((mi, c.name.clone()));
         }
     }
+    // 极坐标里转置后的 y 是角度（theta 饼图、radial 径向条）：不取整，否则饼合不拢。
+    let (_, coord_kind) = crate::coord::parse(opts.get("coordinate"));
+    let angular_y = coord_kind.polar && coord_kind.transposed;
     let mut scales = Vec::new();
-    for (key, g) in groups {
+    for (key, mut g) in groups {
+        if angular_y && g.name.starts_with('y') && g.opts.get("nice").is_null() {
+            g.opts.obj_mut().set("nice", Opt::Bool(false));
+        }
         let kind = if g.visual {
             Kind::Identity
         } else if g.constant {
