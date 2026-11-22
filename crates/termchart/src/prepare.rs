@@ -643,6 +643,7 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             }
             Arc::new(Table::from_rows(rows))
         }
+        "regression" => regression(&table, spec),
         "log" | "custom" | "inline" | "" => table,
         other => {
             return Err(err(
@@ -651,6 +652,113 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             ));
         }
     })
+}
+
+/// 回归拟合（对应 G2 示例里的 d3-regression）：输出拟合曲线上的点，字段 `"0"`、`"1"`
+/// （与 d3-regression 返回的 `[x, y]` 元组一致）。输入取 `x`/`y` 字段，没有时取 `0`/`1`。
+fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
+    let (fx, fy) = if table.column("x").is_some() {
+        ("x", "y")
+    } else {
+        ("0", "1")
+    };
+    let pts: Vec<(f64, f64)> = (0..table.len())
+        .map(|r| {
+            (
+                table.get(r, fx).as_f64().unwrap_or(f64::NAN),
+                table.get(r, fy).as_f64().unwrap_or(f64::NAN),
+            )
+        })
+        .filter(|p| p.0.is_finite() && p.1.is_finite())
+        .collect();
+    let method = spec.get("method").str().unwrap_or("linear");
+    if pts.len() < 2 {
+        return Arc::new(Table::new());
+    }
+    let (lo, hi) = pts
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+            (a.min(p.0), b.max(p.0))
+        });
+    // 多项式最小二乘：解正规方程。
+    let polyfit = |xs: &[f64], ys: &[f64], order: usize| -> Vec<f64> {
+        let n = order + 1;
+        let mut m = vec![vec![0.0; n + 1]; n];
+        for (&x, &y) in xs.iter().zip(ys) {
+            for i in 0..n {
+                for j in 0..n {
+                    m[i][j] += x.powi((i + j) as i32);
+                }
+                m[i][n] += y * x.powi(i as i32);
+            }
+        }
+        for c in 0..n {
+            let pivot = (c..n)
+                .max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))
+                .unwrap_or(c);
+            m.swap(c, pivot);
+            let d = m[c][c];
+            if d.abs() < 1e-12 {
+                continue;
+            }
+            for k in c..=n {
+                m[c][k] /= d;
+            }
+            for r in 0..n {
+                if r != c {
+                    let f = m[r][c];
+                    for k in c..=n {
+                        m[r][k] -= f * m[c][k];
+                    }
+                }
+            }
+        }
+        m.iter().map(|row| row[n]).collect()
+    };
+    let xs: Vec<f64> = pts.iter().map(|p| p.0).collect();
+    let ys: Vec<f64> = pts.iter().map(|p| p.1).collect();
+    let f: Box<dyn Fn(f64) -> f64> = match method {
+        "exponential" => {
+            let ly: Vec<f64> = ys.iter().map(|y| y.max(1e-12).ln()).collect();
+            let c = polyfit(&xs, &ly, 1);
+            Box::new(move |x| (c[0] + c[1] * x).exp())
+        }
+        "logarithmic" => {
+            let lx: Vec<f64> = xs.iter().map(|x| x.max(1e-12).ln()).collect();
+            let c = polyfit(&lx, &ys, 1);
+            Box::new(move |x| c[0] + c[1] * x.max(1e-12).ln())
+        }
+        "power" => {
+            let lx: Vec<f64> = xs.iter().map(|x| x.max(1e-12).ln()).collect();
+            let ly: Vec<f64> = ys.iter().map(|y| y.max(1e-12).ln()).collect();
+            let c = polyfit(&lx, &ly, 1);
+            Box::new(move |x| (c[0] + c[1] * x.max(1e-12).ln()).exp())
+        }
+        "quadratic" | "polynomial" => {
+            let order = if method == "quadratic" {
+                2
+            } else {
+                spec.get("order").num().map_or(3, |o| o as usize)
+            };
+            let c = polyfit(&xs, &ys, order);
+            Box::new(move |x| {
+                c.iter()
+                    .enumerate()
+                    .map(|(i, k)| k * x.powi(i as i32))
+                    .sum()
+            })
+        }
+        _ => {
+            let c = polyfit(&xs, &ys, 1);
+            Box::new(move |x| c[0] + c[1] * x)
+        }
+    };
+    let steps = if method == "linear" { 1 } else { 64 };
+    let rows = (0..=steps).map(|i| {
+        let x = lo + (hi - lo) * i as f64 / steps as f64;
+        vec![("0", Value::Num(x)), ("1", Value::Num(f(x)))]
+    });
+    Arc::new(Table::from_rows(rows))
 }
 
 /// 把 encode 的一个值解析成通道列。
@@ -802,6 +910,25 @@ fn flat_encode(encode: &Opt, data: &Table) -> Vec<(String, Opt)> {
                         format!("{k}{i}")
                     };
                     out.push((name, item.clone()));
+                }
+            }
+            // 数组值字段（例如箱线图 `y: [min, q1, median, q3, max]`、区间 `[start, end]`）：
+            // 载入时展开成 `y.0`…`y.n`，这里展开成 y、y1、y2…（与 G2 对数组值的处理一致）。
+            Opt::Str(f)
+                if data.column(&format!("{f}.1")).is_some()
+                    && !k.starts_with("color")
+                    && k != "series"
+                    && k != "key" =>
+            {
+                let mut i = 0;
+                while data.column(&format!("{f}.{i}")).is_some() {
+                    let name = if i == 0 {
+                        k.to_string()
+                    } else {
+                        format!("{k}{i}")
+                    };
+                    out.push((name, Opt::from(format!("{f}.{i}"))));
+                    i += 1;
                 }
             }
             _ => out.push((k.to_string(), v.clone())),
@@ -1030,10 +1157,19 @@ fn prepare_view(
             if g.descriptor.is_none() {
                 g.descriptor = descriptor;
             }
-            if let Some(f) = &c.field
-                && !g.fields.contains(f)
-            {
-                g.fields.push(f.clone());
+            // 数组值字段展开出来的 `y.0`、`y.1` 在标题里收回成 `y`。
+            if let Some(f) = &c.field {
+                let base: Arc<str> = match f.rsplit_once('.') {
+                    Some((head, tail))
+                        if tail.chars().all(|ch| ch.is_ascii_digit()) && !head.is_empty() =>
+                    {
+                        Arc::from(head)
+                    }
+                    _ => f.clone(),
+                };
+                if !g.fields.contains(&base) {
+                    g.fields.push(base);
+                }
             }
             g.builder.add(&c.column, &m.state.index);
             g.members.push((mi, c.name.clone()));

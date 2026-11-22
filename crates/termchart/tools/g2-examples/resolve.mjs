@@ -106,7 +106,8 @@ function fnToExpr(src) {
     .replace(/\+\s*d\b/g, '+d')
     .replace(/Number\(([^()]*)\)/g, 'number($1)')
     .replace(/String\(([^()]*)\)/g, 'string($1)');
-  if (/[;{}]|=>|\bfunction\b|\.map\(|\.filter\(|\.reduce\(|\bnew\b|\.length\b|\.split\(|\.slice\(|\.indexOf\(|\.includes\(|\[\d+\]/.test(body)) return null;
+  // 表达式引擎已支持 .length / .split / .slice / .includes / d[0]；多语句、箭头、数组高阶方法仍不支持。
+  if (/[;{}]|=>|\bfunction\b|\.map\(|\.filter\(|\.reduce\(|\.forEach\(|\bnew\b/.test(body)) return null;
   stats.fnOk++;
   return body;
 }
@@ -114,6 +115,11 @@ function fnToExpr(src) {
 async function walk(v, path) {
   if (Array.isArray(v)) return Promise.all(v.map((x, i) => walk(x, `${path}[${i}]`)));
   if (v && typeof v === 'object') {
+    // d3-regression 的回归函数：换成原生的 regression 数据变换。
+    if (v.type === 'custom' && v.callback && v.callback.__fn) {
+      const m = v.callback.__fn.match(/^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/);
+      if (m) return { type: 'regression', method: m[1] };
+    }
     if (v.__fn !== undefined) {
       const e = fnToExpr(v.__fn);
       if (e && typeof e === 'object') return e;
