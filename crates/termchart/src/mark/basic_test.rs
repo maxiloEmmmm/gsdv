@@ -358,6 +358,22 @@ fn boxplot_point_false_has_no_outliers_and_whiskers_reach_extremes() {
 }
 
 #[test]
+fn boxplot_without_axes_shares_the_y_scale_between_box_and_outliers() {
+    // 顶层 `axis: false` 时箱子和离群点仍共用一个 y 比例尺：离群点 40 在最上面一行，
+    // 最小值 10 的端线在最下面一行，箱体按同一比例落在中间偏下。
+    let spec = format!(
+        r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}, "axis": false}}"#
+    );
+    let r = render(&spec, 20, 24);
+    let text = r.to_plain();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].contains('○'), "{text}");
+    assert!(lines[23].contains('─'), "{text}");
+    let body = lines.iter().position(|l| l.contains('█')).expect("箱体");
+    assert!((18..23).contains(&body), "{text}");
+}
+
+#[test]
 fn boxplot_box_prefixed_style_colors_the_box() {
     let spec = format!(
         r##"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}},
