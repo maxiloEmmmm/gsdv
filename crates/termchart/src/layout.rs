@@ -2073,6 +2073,8 @@ fn place_labels(
             .or_else(|| spec.at("style").get("dy").num())
             .unwrap_or(0.0);
         let selector = spec.get("selector").str();
+        // spider 标签：(第一行在 out 里的下标, 行数, 在右列)。
+        let mut spider: Vec<(usize, usize, bool)> = Vec::new();
         // G2 的 textAlign / textBaseline（标签选项顶层或 style 里）。
         // 可以是逐行表达式（例如树图按是否叶子节点选 start / end）。
         let align_opt = match spec.get("textAlign") {
@@ -2225,6 +2227,7 @@ fn place_labels(
                 let block = lines.len() as f64;
                 let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
                 let mut connector = Vec::new();
+                let mut spider_side: Option<bool> = None;
                 // (左边, 第一行的行, 背景, 对齐时的锚点 x)
                 let area_anchor = (position == "area" && !kind.polar)
                     .then(|| area_label_anchor(&el.points))
@@ -2245,7 +2248,38 @@ fn place_labels(
                     let mid = coord.map(mid_norm);
                     let (dxn, dyn_) = (mid.0 - ox, (mid.1 - oy) / coord.aspect);
                     let len = (dxn * dxn + dyn_ * dyn_).sqrt().max(1e-9);
-                    if position == "outside" || position == "spider" {
+                    if position == "spider" {
+                        // G2 spider：文字排成圆左右两列（列边距圆 `full` + 2 格），引线从扇形外端
+                        // 沿角平分线出来再水平拐到列边。列内的上下避让在所有标签放完之后做。
+                        let full = radius;
+                        let edge_r = el
+                            .points
+                            .iter()
+                            .map(|p| (p.0 - ox).hypot((p.1 - oy) / coord.aspect))
+                            .filter(|d| d.is_finite())
+                            .fold(0.0, f64::max)
+                            .min(full)
+                            .max(1.0);
+                        let r = edge_r + 1.5;
+                        let (px, py) = (ox + dxn / len * r, oy + dyn_ / len * r * coord.aspect);
+                        let right = dxn >= 0.0;
+                        let col = if right {
+                            ox + full + 2.0
+                        } else {
+                            ox - full - 2.0
+                        };
+                        connector = vec![
+                            (
+                                ox + dxn / len * edge_r,
+                                oy + dyn_ / len * edge_r * coord.aspect,
+                            ),
+                            (px, py),
+                            (col, py),
+                        ];
+                        spider_side = Some(right);
+                        let lx = if right { col + 1.0 } else { col - w - 1.0 };
+                        (lx, py - block / 2.0, None, None)
+                    } else if position == "outside" {
                         // 从扇形外端（玫瑰图各扇形长短不一）向外引线。
                         let radius = el
                             .points
@@ -2380,6 +2414,7 @@ fn place_labels(
                 } else {
                     background
                 };
+                let first = out.len();
                 for (k, line) in lines.iter().enumerate() {
                     if line.trim().is_empty() {
                         continue;
@@ -2425,9 +2460,83 @@ fn place_labels(
                         },
                     });
                 }
+                if let Some(right) = spider_side.filter(|_| out.len() > first) {
+                    spider.push((first, out.len() - first, right));
+                }
             }
         }
+        let rows = (
+            coord.y.floor() as i32,
+            (coord.y + coord.height).ceil() as i32 - 1,
+        );
+        for side in [false, true] {
+            let group: Vec<(usize, usize)> = spider
+                .iter()
+                .filter(|g| g.2 == side)
+                .map(|g| (g.0, g.1))
+                .collect();
+            spider_dodge(out, &group, rows);
+        }
         let _ = (scales, view);
+    }
+}
+
+/// G2 spider 标签的 `hideAndDodgeY`（`shape/label/position/utils.ts`），按行计：一列里放不下的
+/// 标签从最上面开始隐藏；其余按理想行排序，重叠的合并成块、块整体收进 `rows`（含两端），
+/// 块内逐行排开。引线的最后一点跟着文字的行走。
+fn spider_dodge(out: &mut [LabelPlan], group: &[(usize, usize)], (top, bottom): (i32, i32)) {
+    let mut items: Vec<(usize, usize)> = group.to_vec();
+    items.sort_by_key(|&(i, _)| out[i].y);
+    let room = (bottom - top + 1).max(0) as usize;
+    while items.iter().map(|g| g.1).sum::<usize>() > room && !items.is_empty() {
+        let (i, n) = items.remove(0);
+        for l in &mut out[i..i + n] {
+            l.show = false;
+        }
+    }
+    // (起始行, 结束行（不含）, 成员)
+    let mut boxes: Vec<(i32, i32, Vec<(usize, usize)>)> = items
+        .iter()
+        .map(|&(i, n)| (out[i].y, out[i].y + n as i32, vec![(i, n)]))
+        .collect();
+    let clamp = |b: &mut (i32, i32, Vec<(usize, usize)>)| {
+        let h = b.1 - b.0;
+        b.1 = b.1.min(bottom + 1).max(top + h);
+        b.0 = b.1 - h;
+    };
+    for b in &mut boxes {
+        clamp(b);
+    }
+    let mut overlap = true;
+    while overlap {
+        overlap = false;
+        let mut k = boxes.len();
+        while k > 1 {
+            k -= 1;
+            if boxes[k - 1].1 > boxes[k].0 {
+                overlap = true;
+                let b = boxes.remove(k);
+                let prev = &mut boxes[k - 1];
+                prev.1 += b.1 - b.0;
+                prev.2.extend(b.2);
+                clamp(prev);
+            }
+        }
+    }
+    for (start, _, members) in boxes {
+        let mut row = start;
+        for (i, n) in members {
+            let shift = row - out[i].y;
+            for l in &mut out[i..i + n] {
+                l.y += shift;
+            }
+            // 引线最后一段从拐点直接斜着连到文字行（每个标签一条线；先水平再竖直的走法会让
+            // 挤在一起的小扇形共用一段竖线，分不清谁连谁）。
+            if let Some(last) = out[i].connector.last_mut() {
+                last.1 = f64::from(row) + n as f64 / 2.0;
+            }
+            row += n as i32;
+        }
     }
 }
 

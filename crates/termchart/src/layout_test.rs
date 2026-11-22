@@ -616,3 +616,37 @@ fn explicit_overlap_hide_hides_labels_that_cover_the_line() {
         );
     }
 }
+
+#[test]
+fn spider_labels_line_up_in_two_columns_and_dodge_vertically() {
+    // 很多小扇形挤在一起（G2 spider-label-overlap）：标签排成左右两列、逐行错开，不互相隐藏。
+    let spec = r#"{"type": "interval",
+        "data": [{"t": "a", "v": 93}, {"t": "b", "v": 6.7}, {"t": "c", "v": 4.8}, {"t": "d", "v": 1.4},
+                 {"t": "e", "v": 1.1}, {"t": "f", "v": 1.05}, {"t": "g", "v": 0.8}, {"t": "h", "v": 0.4}],
+        "encode": {"y": "v", "color": "t"}, "transform": [{"type": "stackY"}],
+        "coordinate": {"type": "theta"},
+        "labels": [{"text": "t", "position": "spider"}],
+        "legend": false}"#;
+    let (c, text) = render(spec, 80, 24);
+    let view = &c.plan().unwrap().views[0];
+    let ((ox, _), _) = view.coord.center();
+    let shown: Vec<_> = view.labels.iter().filter(|l| l.show).collect();
+    assert_eq!(shown.len(), 8, "{text}");
+    let (left, right): (Vec<&crate::model::LabelPlan>, Vec<_>) =
+        shown.iter().copied().partition(|l| f64::from(l.x) < ox);
+    assert!(!left.is_empty() && !right.is_empty(), "{text}");
+    // 同一列的标签：右列左对齐，左列右对齐。
+    assert!(right.iter().all(|l| l.x == right[0].x), "{text}");
+    assert!(
+        left.iter()
+            .all(|l| l.x + l.width == left[0].x + left[0].width),
+        "{text}"
+    );
+    // 每个标签一行，同一列里不重叠。
+    for col in [&left, &right] {
+        let mut rows: Vec<i32> = col.iter().map(|l| l.y).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows.len(), col.len(), "{text}");
+    }
+}
