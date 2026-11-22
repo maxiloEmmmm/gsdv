@@ -262,7 +262,7 @@ fn color_attribute(kind: &str, shape: &str) -> &'static str {
         {
             "stroke"
         }
-        "interval" | "rect" | "cell" if shape == "hollow" => "stroke",
+        "interval" | "rect" | "cell" | "polygon" | "geoPathMark" if shape == "hollow" => "stroke",
         _ => "fill",
     }
 }
@@ -335,7 +335,16 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
             let user_color = !st.get("fill").is_null()
                 || !st.get("stroke").is_null()
                 || !st.get("color").is_null();
-            let base = if has_color_channel || user_color {
+            // 颜色比例尺的 unknown（G2 `scale.color.unknown`）：没有匹配值的图元（地图里没数据的国家）。
+            let unknown_color = has_color_channel
+                && (matches!(el.color_value, Value::Null)
+                    || matches!(el.color_value, Value::Num(n) if n.is_nan()));
+            let base = if let Some(c) = unknown_color
+                .then(|| opts.at("scale.color.unknown").str().and_then(Rgb::parse))
+                .flatten()
+            {
+                c
+            } else if has_color_channel || user_color {
                 el.color
             } else {
                 defaults

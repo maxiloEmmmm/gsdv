@@ -1071,7 +1071,7 @@ fn layout_view(
             pb = v;
         }
         // 数组 padding（CSS 顺序）：没有单边值的边取数组里的值。
-        if view.opts.get("padding").arr().len() > 0 {
+        if !view.opts.get("padding").arr().is_empty() {
             let side =
                 |i: usize, per: f64| side_padding(&view.opts, i).map(|v| (v / per).round() as i32);
             if let Some(v) = side(3, 8.0) {

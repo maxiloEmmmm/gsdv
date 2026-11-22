@@ -106,6 +106,7 @@ fn paint_generic(
         0 => {}
         1 => paint_point(el, st, view, canvas),
         2 => paint_link(el, st, "link", view, canvas),
+        _ if el.norm.iter().any(|p| p.0.is_nan()) => paint_subpaths(el, st, view, canvas),
         _ => {
             let pts: Vec<Pos2> = if view.kind.polar {
                 view.coord
@@ -124,6 +125,55 @@ fn paint_generic(
                 canvas.stroke(&pts, true, &ls);
             }
             let _ = kind;
+        }
+    }
+}
+
+/// 多段路径（geoPath 的 MultiPolygon / MultiLineString）：`norm` 里 `(NaN, 闭合?)` 分段。
+/// 闭合段按奇偶规则一起填充（洞、飞地），每段单独描边，开放段不填充。
+fn paint_subpaths(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let mut parts: Vec<(bool, Vec<Pos2>)> = Vec::new();
+    for (i, &n) in el.norm.iter().enumerate() {
+        if n.0.is_nan() {
+            parts.push((n.1 != 0.0, Vec::new()));
+            continue;
+        }
+        let p = if view.kind.polar {
+            px(view.coord.map(n))
+        } else {
+            match el.points.get(i) {
+                Some(&p) => px(p),
+                None => continue,
+            }
+        };
+        if !finite(p) {
+            continue;
+        }
+        match parts.last_mut() {
+            Some(last) => last.1.push(p),
+            None => parts.push((false, vec![p])),
+        }
+    }
+    if let Some(f) = &st.fill {
+        let rings: Vec<Vec<Pos2>> = parts
+            .iter()
+            .filter(|(closed, pts)| *closed && pts.len() >= 3)
+            .map(|(_, pts)| pts.clone())
+            .collect();
+        match f {
+            Paint::Solid(c) => canvas.fill_rings(&rings, *c),
+            Paint::Gradient(_) => {
+                for r in &rings {
+                    fill_paint(canvas, r, f);
+                }
+            }
+        }
+    }
+    if let Some(ls) = line_style(st) {
+        for (closed, pts) in &parts {
+            if pts.len() >= 2 {
+                canvas.stroke(pts, *closed, &ls);
+            }
         }
     }
 }
