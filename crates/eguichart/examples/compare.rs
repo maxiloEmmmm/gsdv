@@ -37,8 +37,40 @@ fn gray(img: &Image, x: u32, y: u32) -> f32 {
     lum * a + (1.0 - a)
 }
 
-/// 拼图：G2 | egui | 叠加。返回（拼图，差异分数 0..1）。
-fn compose(g2: &Image, ours: &Image) -> (Image, f64) {
+/// 墨迹图（1 − 灰度）在 `r` 像素方框内的最大值（可分离的最大值滤波）。
+fn dilate(ink: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut tmp = vec![0.0f32; ink.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
+            tmp[y * w + x] = ink[y * w + a..=y * w + b].iter().copied().fold(0.0, f32::max);
+        }
+    }
+    let mut out = vec![0.0f32; ink.len()];
+    for y in 0..h {
+        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
+        for x in 0..w {
+            out[y * w + x] = (a..=b).map(|yy| tmp[yy * w + x]).fold(0.0, f32::max);
+        }
+    }
+    out
+}
+
+/// 容差分数：一边的墨迹在另一边 2px 邻域内找得到就不算差（1～2px 的位移、抗锯齿差异不计），
+/// 只留下结构差异（缺失 / 多余的元素、错位的组件、颜色深浅）。
+fn tolerant_score(ia: &[f32], ib: &[f32], w: usize, h: usize) -> f64 {
+    let (da, db) = (dilate(ia, w, h, 2), dilate(ib, w, h, 2));
+    let mut diff = 0.0f64;
+    let mut ink = 0.0f64;
+    for i in 0..ia.len() {
+        diff += f64::from((ia[i] - db[i]).max(0.0) + (ib[i] - da[i]).max(0.0));
+        ink += f64::from(ia[i].max(ib[i]));
+    }
+    if ink > 0.0 { diff / ink / 2.0 } else { 0.0 }
+}
+
+/// 拼图：G2 | egui | 叠加。返回（拼图，差异分数 0..1，容差分数 0..1）。
+fn compose(g2: &Image, ours: &Image) -> (Image, f64, f64) {
     let w = g2.width.max(ours.width);
     let h = g2.height.max(ours.height);
     let gap = 8;
@@ -60,6 +92,7 @@ fn compose(g2: &Image, ours: &Image) -> (Image, f64) {
     };
     let mut diff = 0.0f64;
     let mut ink = 0.0f64;
+    let mut inks = (vec![0.0f32; (w * h) as usize], vec![0.0f32; (w * h) as usize]);
     for y in 0..h {
         for x in 0..w {
             put(&mut rgba, x, y, src(g2, x, y));
@@ -73,6 +106,8 @@ fn compose(g2: &Image, ours: &Image) -> (Image, f64) {
             put(&mut rgba, 2 * (w + gap) + x, y, [r, g, bch, 255]);
             diff += f64::from((a - b).abs());
             ink += f64::from(ia.max(ib));
+            inks.0[(y * w + x) as usize] = ia;
+            inks.1[(y * w + x) as usize] = ib;
         }
     }
     (
@@ -82,6 +117,7 @@ fn compose(g2: &Image, ours: &Image) -> (Image, f64) {
             rgba,
         },
         if ink > 0.0 { diff / ink } else { 0.0 },
+        tolerant_score(&inks.0, &inks.1, w as usize, h as usize),
     )
 }
 
@@ -110,15 +146,16 @@ fn main() {
         .filter(|n| filter.as_ref().is_none_or(|f| n.contains(f.as_str())))
         .collect();
     names.sort();
-    let mut rows: Vec<(f64, String, String)> = Vec::new();
+    // （分数，容差分数，名字，备注）
+    let mut rows: Vec<(f64, f64, String, String)> = Vec::new();
     for name in &names {
         let spec_path = Path::new(specs).join(format!("{name}.json"));
         let Ok(text) = fs::read_to_string(&spec_path) else {
-            rows.push((2.0, name.clone(), "无 spec".into()));
+            rows.push((2.0, 2.0, name.clone(), "无 spec".into()));
             continue;
         };
         let Some(g2) = render_svg(&Path::new(svgs).join(format!("{name}.svg")), &opt) else {
-            rows.push((2.0, name.clone(), "svg 渲染失败".into()));
+            rows.push((2.0, 2.0, name.clone(), "svg 渲染失败".into()));
             continue;
         };
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Image, String> {
@@ -130,32 +167,33 @@ fn main() {
         }));
         match result {
             Ok(Ok(ours)) => {
-                let (sheet, score) = compose(&g2, &ours);
+                let (sheet, score, tol) = compose(&g2, &ours);
                 sheet
                     .save_png(&Path::new(out).join(format!("{name}.png")))
                     .ok();
-                rows.push((score, name.clone(), String::new()));
+                rows.push((score, tol, name.clone(), String::new()));
             }
             Ok(Err(e)) => rows.push((
+                3.0,
                 3.0,
                 name.clone(),
                 format!("错误：{}", e.chars().take(100).collect::<String>()),
             )),
-            Err(_) => rows.push((4.0, name.clone(), "崩溃".into())),
+            Err(_) => rows.push((4.0, 4.0, name.clone(), "崩溃".into())),
         }
     }
-    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.total_cmp(&a.0)));
     let mut md = String::from(
-        "# G2 集成测试快照对照\n\n左：G2（resvg 渲染 SVG），中：eguichart，右：叠加（品红 G2、绿 egui）。分数 = 灰度差 / 墨迹量（越小越接近）。\n\n| 快照 | 分数 | 备注 |\n|---|---|---|\n",
+        "# G2 集成测试快照对照\n\n左：G2（resvg 渲染 SVG），中：eguichart，右：叠加（品红 G2、绿 egui）。分数 = 灰度差 / 墨迹量（越小越接近）；容差 = 2px 邻域内找不到对应墨迹的比例（不计细小位移，按它排序）。\n\n| 快照 | 分数 | 容差 | 备注 |\n|---|---|---|---|\n",
     );
     let mut html = String::from(
         "<!doctype html><meta charset=utf-8><title>G2 vs eguichart</title><style>body{font:12px sans-serif}img{width:100%;max-width:1960px;border:1px solid #ccc}</style>",
     );
-    for (score, name, note) in &rows {
-        md.push_str(&format!("| {name} | {score:.3} | {note} |\n"));
+    for (score, tol, name, note) in &rows {
+        md.push_str(&format!("| {name} | {score:.3} | {tol:.3} | {note} |\n"));
         if note.is_empty() {
             html.push_str(&format!(
-                "<h4>{name} — {score:.3}</h4><img loading=lazy src=\"{name}.png\">"
+                "<h4>{name} — {score:.3} / {tol:.3}</h4><img loading=lazy src=\"{name}.png\">"
             ));
         }
     }
