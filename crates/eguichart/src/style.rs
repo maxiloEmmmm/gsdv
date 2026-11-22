@@ -249,8 +249,20 @@ impl ExprCache {
 /// G2 shape 的 colorAttribute：哪些 mark / 形状用颜色作填充、哪些作描边。
 fn color_attribute(kind: &str, shape: &str) -> &'static str {
     match kind {
-        "line" | "lineX" | "lineY" | "link" | "connector" | "trail" | "path" => {
-            if shape == "trail" { "fill" } else { "stroke" }
+        // G2 的 path mark 默认 shape `path` 是填充的（colorAttribute fill），`hollow` 才描边。
+        "path" => {
+            if shape == "hollow" {
+                "stroke"
+            } else {
+                "fill"
+            }
+        }
+        "line" | "lineX" | "lineY" | "link" | "connector" | "trail" => {
+            if shape == "trail" {
+                "fill"
+            } else {
+                "stroke"
+            }
         }
         "vector" => "stroke",
         "point"

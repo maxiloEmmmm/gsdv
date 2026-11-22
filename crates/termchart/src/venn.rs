@@ -78,6 +78,33 @@ fn sets_of(table: &Table, field: &str, row: usize) -> Vec<String> {
     out
 }
 
+/// 摆正方向，和 G2（venn.js `greedyLayout`）一致：交集总量最大的集合在原点，第二个在它右边
+/// （+x），第三个在下方（+y，屏幕向下）。梯度下降的结果只差一个旋转 / 镜像。
+fn orient_like_greedy(pos: &mut [(f64, f64)], overlap: &[f64]) {
+    let n = pos.len();
+    if n < 2 {
+        return;
+    }
+    // venn.js：按与其他集合的两两交集大小之和排序（稳定排序，相同时按数据顺序）。
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| overlap[b].total_cmp(&overlap[a]));
+    let o = pos[order[0]];
+    for p in pos.iter_mut() {
+        *p = (p.0 - o.0, p.1 - o.1);
+    }
+    let s = pos[order[1]];
+    let rot = -s.1.atan2(s.0);
+    let (c, sn) = (rot.cos(), rot.sin());
+    for p in pos.iter_mut() {
+        *p = (c * p.0 - sn * p.1, sn * p.0 + c * p.1);
+    }
+    if n > 2 && pos[order[2]].1 < 0.0 {
+        for p in pos.iter_mut() {
+            p.1 = -p.1;
+        }
+    }
+}
+
 /// 数据变换入口：`{type: 'venn', sets: 'sets', size: 'size', as: ['key', 'path']}`。
 pub fn layout(table: &Table, spec: &Opt) -> Arc<Table> {
     let sets_field = spec.get("sets").str().unwrap_or("sets");
@@ -120,8 +147,11 @@ pub fn layout(table: &Table, spec: &Opt) -> Arc<Table> {
         .collect();
     // 两两目标距离。
     let mut target = vec![vec![None::<f64>; n]; n];
+    let mut overlap_sum = vec![0.0; n];
     for (s, size) in rows.iter().filter(|(s, _)| s.len() == 2) {
         if let (Some(&a), Some(&b)) = (index.get(s[0].as_str()), index.get(s[1].as_str())) {
+            overlap_sum[a] += size;
+            overlap_sum[b] += size;
             let d = distance_for(radius[a], radius[b], *size);
             target[a][b] = Some(d);
             target[b][a] = Some(d);
@@ -166,6 +196,7 @@ pub fn layout(table: &Table, spec: &Opt) -> Arc<Table> {
         }
         step *= 0.993;
     }
+    orient_like_greedy(&mut pos, &overlap_sum);
     // 路径：集合画圆，交集画各圆公共区域的采样多边形。
     let circle_points = |i: usize, k: usize| -> Vec<(f64, f64)> {
         (0..k)
@@ -266,5 +297,15 @@ mod tests {
         for r in 0..3 {
             assert!(out.get(r, "path").to_string().starts_with('M'), "{r}");
         }
+    }
+
+    #[test]
+    fn orientation_follows_venn_js_greedy_layout() {
+        // A 交集最多 → 原点；B → 右边；C → 下方（屏幕 y 向下）。
+        let mut pos = vec![(3.0, 4.0), (1.0, 6.0), (6.0, 7.0)];
+        orient_like_greedy(&mut pos, &[4.0, 3.0, 3.0]);
+        assert!(pos[0].0.abs() < 1e-9 && pos[0].1.abs() < 1e-9);
+        assert!(pos[1].0 > 0.0 && pos[1].1.abs() < 1e-9, "{pos:?}");
+        assert!(pos[2].1 > 0.0, "{pos:?}");
     }
 }
