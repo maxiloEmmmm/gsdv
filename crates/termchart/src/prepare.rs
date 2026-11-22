@@ -1280,11 +1280,24 @@ fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
     if pts.len() < 2 {
         return Arc::new(Table::new());
     }
-    let (lo, hi) = pts
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-            (a.min(p.0), b.max(p.0))
-        });
+    // d3-regression `.domain([a, b])`：曲线画到给定的 x 范围（可以超出数据）。
+    let (lo, hi) = match spec.get("domain").arr() {
+        [a, b] if a.num().is_some() && b.num().is_some() => {
+            (a.num().unwrap_or(0.0), b.num().unwrap_or(0.0))
+        }
+        _ => pts
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p.0), b.max(p.0))
+            }),
+    };
+    if method == "loess" {
+        return Arc::new(Table::from_rows(
+            loess(&pts, spec.get("bandwidth").num().unwrap_or(0.3))
+                .into_iter()
+                .map(|(x, y)| vec![("0", Value::Num(x)), ("1", Value::Num(y))]),
+        ));
+    }
     // 多项式最小二乘：解正规方程。
     let polyfit = |xs: &[f64], ys: &[f64], order: usize| -> Vec<f64> {
         let n = order + 1;
@@ -1364,6 +1377,70 @@ fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
         vec![("0", Value::Num(x)), ("1", Value::Num(f(x)))]
     });
     Arc::new(Table::from_rows(rows))
+}
+
+/// d3-regression `regressionLoess`：每个数据点用最近的 `bandwidth · n` 个点做三次方权重的局部线性回归，
+/// 外加两轮稳健性迭代（双平方权重压低离群点）。输出按 x 排序的拟合点。
+fn loess(pts: &[(f64, f64)], bandwidth: f64) -> Vec<(f64, f64)> {
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = p.len();
+    let k = ((bandwidth * n as f64).floor() as usize).clamp(2, n);
+    let mut robust = vec![1.0; n];
+    let mut fit = vec![0.0; n];
+    for iter in 0..3 {
+        for i in 0..n {
+            let x = p[i].0;
+            // 最近的 k 个点：窗口 [l, l + k) 向较近的一侧移动。
+            let mut l = i.saturating_sub(k - 1).min(n - k);
+            while l + k < n && (p[l + k].0 - x).abs() < (x - p[l].0).abs() {
+                l += 1;
+            }
+            let window = &p[l..l + k];
+            let max_d = window
+                .iter()
+                .map(|q| (q.0 - x).abs())
+                .fold(0.0, f64::max)
+                .max(1e-12);
+            let (mut sw, mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for (j, q) in window.iter().enumerate() {
+                let d = (q.0 - x).abs() / max_d;
+                let w = (1.0 - d.powi(3)).max(0.0).powi(3) * robust[l + j];
+                sw += w;
+                sx += w * q.0;
+                sy += w * q.1;
+                sxx += w * q.0 * q.0;
+                sxy += w * q.0 * q.1;
+            }
+            fit[i] = if sw <= 0.0 {
+                p[i].1
+            } else {
+                let (mx, my) = (sx / sw, sy / sw);
+                let var = sxx / sw - mx * mx;
+                let slope = if var.abs() < 1e-12 {
+                    0.0
+                } else {
+                    (sxy / sw - mx * my) / var
+                };
+                my + slope * (x - mx)
+            };
+        }
+        if iter == 2 {
+            break;
+        }
+        let mut res: Vec<f64> = (0..n).map(|i| (p[i].1 - fit[i]).abs()).collect();
+        let mut sorted = res.clone();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[n / 2];
+        if median < 1e-12 {
+            break;
+        }
+        for (r, w) in res.iter_mut().zip(&mut robust) {
+            let u = *r / (6.0 * median);
+            *w = if u < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
+        }
+    }
+    p.iter().zip(fit).map(|(q, y)| (q.0, y)).collect()
 }
 
 /// 把 encode 的一个值解析成通道列。

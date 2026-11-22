@@ -661,7 +661,9 @@ Mark transforms (`transform: [...]`, run in order):
 Data transforms (`data: {"value": [...], "transform": [...]}`, run before encode): `fold`
 (`fields`, `key`, `value`), `filter` (`callback` expression), `sortBy` (`fields`), `slice`
 (`start`, `end`), `map` (`callback`: `{"newField": "expression"}`), `pick`, `rename`, `ema`, `kde`,
-`join`, `venn`, `regression`.
+`join`, `venn`, `regression` (d3-regression: `method` linear / exponential / logarithmic / power /
+quadratic / polynomial (`order`) / loess (`bandwidth`, default 0.3); `domain: [x0, x1]` extends the
+curve across that x range; output rows have fields `"0"` (x) and `"1"` (y)).
 
 ## Expressions (instead of JS callbacks)
 

@@ -511,3 +511,41 @@ fn legend_of_a_scale_without_data_is_hidden() {
     let (c, _) = render(spec, 40, 12);
     assert!(c.plan().unwrap().views[0].legends.is_empty());
 }
+
+#[test]
+fn regression_curve_extends_across_its_domain() {
+    use crate::data::{Table, Value};
+    let rows = (1..=5).map(|i| {
+        vec![
+            ("x", Value::from(f64::from(i))),
+            ("y", Value::from(f64::from(i * i))),
+        ]
+    });
+    let table = Table::from_rows(rows);
+    let spec = crate::opt! {"type" => "regression", "method" => "quadratic",
+    "domain" => vec![-4.0, 8.0]};
+    let out = super::regression(&table, &spec);
+    let first = (out.get(0, "0").as_f64(), out.get(0, "1").as_f64());
+    let last = out.len() - 1;
+    let end = (out.get(last, "0").as_f64(), out.get(last, "1").as_f64());
+    assert_eq!(first.0, Some(-4.0));
+    assert!((first.1.unwrap() - 16.0).abs() < 1e-6, "{first:?}");
+    assert_eq!(end.0, Some(8.0));
+    assert!((end.1.unwrap() - 64.0).abs() < 1e-6, "{end:?}");
+}
+
+#[test]
+fn loess_regression_smooths_through_the_points() {
+    let pts: Vec<(f64, f64)> = (0..20)
+        .map(|i| {
+            let x = f64::from(i);
+            let noise = if i % 2 == 0 { 0.5 } else { -0.5 };
+            (x, 2.0 * x + noise + if i == 10 { 30.0 } else { 0.0 })
+        })
+        .collect();
+    let fit = super::loess(&pts, 0.5);
+    assert_eq!(fit.len(), 20);
+    // 稳健性迭代压低离群点：第 10 个点仍贴着直线。
+    assert!((fit[10].1 - 20.0).abs() < 1.5, "{:?}", fit[10]);
+    assert!((fit[3].1 - 6.0).abs() < 1.0, "{:?}", fit[3]);
+}
