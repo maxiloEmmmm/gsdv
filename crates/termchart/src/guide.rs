@@ -23,8 +23,12 @@ fn width(s: &str) -> i32 {
 }
 
 /// 布局需要额外留出的边（格）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Reserve {
+    /// 右侧副坐标轴从左到右依次占的宽度（比例尺下标，宽度）。
+    pub right_axes: Vec<(usize, i32)>,
+    /// 右侧副坐标轴有标题：绘图区上方要留一行。
+    pub title_row: bool,
     /// 左。
     pub left: i32,
     /// 右。
@@ -47,10 +51,13 @@ fn dimension(name: &str) -> Option<usize> {
     }
 }
 
-/// 组件 mark 产生的独立位置比例尺（key 形如 `y@right`）。
+/// 副坐标轴：组件 mark 产生的独立位置比例尺（key 形如 `y@right`），以及独立比例尺
+/// （`scale.y.independent`、`scale.y.key`）——它们的 key 不是 `x` / `y`。
 fn component_axis(view: &ViewPrep, si: usize) -> Option<(&'static str, Opt)> {
     let desc = &view.scales[si];
-    let (dim, pos) = desc.key.split_once('@')?;
+    let Some((dim, pos)) = desc.key.split_once('@') else {
+        return secondary_axis(view, si);
+    };
     if !is_position(dim) {
         return None;
     }
@@ -66,6 +73,98 @@ fn component_axis(view: &ViewPrep, si: usize) -> Option<(&'static str, Opt)> {
         _ => "right",
     };
     Some((position, o.clone()))
+}
+
+/// 主比例尺（key `x` / `y`）的坐标轴选项列表：`axis.y` 可以是数组（G2 一个比例尺多条坐标轴）。
+/// 空列表表示关闭。
+pub(crate) fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
+    let axis = view.opts.get("axis");
+    if axis.is_false() {
+        return Vec::new();
+    }
+    let off = view
+        .scales
+        .iter()
+        .find(|s| &*s.key == key)
+        .is_some_and(|s| s.opts.get("guide").is_false() || s.opts.get("axis").is_false());
+    if off {
+        return Vec::new();
+    }
+    match axis.get(key) {
+        Opt::Bool(false) => Vec::new(),
+        Opt::Arr(items) => items
+            .iter()
+            .filter(|g| !g.is_false())
+            .map(|g| {
+                if g.as_obj().is_some() {
+                    g.clone()
+                } else {
+                    Opt::obj()
+                }
+            })
+            .collect(),
+        Opt::Obj(_) => vec![axis.get(key).clone()],
+        _ => vec![Opt::Null],
+    }
+}
+
+/// 主坐标轴里画在默认一侧（竖轴在左、横轴在下）的那条的下标；其余的由本模块画在对侧。
+pub(crate) fn primary_guide(guides: &[Opt], vertical: bool) -> Option<usize> {
+    guides.iter().position(|g| match g.get("position").str() {
+        None => true,
+        Some(p) => p == if vertical { "left" } else { "bottom" },
+    })
+}
+
+/// 本模块负责的坐标轴：（比例尺下标，选项，是否主比例尺）。
+fn side_axes(view: &ViewPrep, kind: CoordKind) -> Vec<(usize, Opt, bool)> {
+    let mut out = Vec::new();
+    for (si, desc) in view.scales.iter().enumerate() {
+        if matches!(&*desc.key, "x" | "y") {
+            let vertical = (&*desc.key == "x") == kind.transposed;
+            let guides = main_guides(view, &desc.key);
+            let primary = primary_guide(&guides, vertical);
+            for (i, g) in guides.into_iter().enumerate() {
+                if Some(i) != primary {
+                    out.push((si, g, true));
+                }
+            }
+        } else if let Some((_, o)) = component_axis(view, si) {
+            out.push((si, o, false));
+        }
+    }
+    out
+}
+
+/// 独立比例尺的副坐标轴：选项取比例尺自己的 guide（成员 mark 的 `axis.y`），
+/// 位置取 `position`，默认 y 在右侧、x 在上方（G2 默认都在左 / 下，与主轴叠在一起；
+/// 终端里分到对侧更清楚）。
+fn secondary_axis(view: &ViewPrep, si: usize) -> Option<(&'static str, Opt)> {
+    let desc = &view.scales[si];
+    let dim = desc.name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if !matches!(dim, "x" | "y") || &*desc.key == dim || desc.key.contains('#') {
+        return None;
+    }
+    if view.opts.get("axis").is_false()
+        || desc.guide.is_false()
+        || desc.opts.get("guide").is_false()
+        || desc.opts.get("axis").is_false()
+    {
+        return None;
+    }
+    let o = if desc.guide.as_obj().is_some() {
+        desc.guide.clone()
+    } else {
+        Opt::obj()
+    };
+    let position = match (o.get("position").str(), dim) {
+        (Some("top"), _) => "top",
+        (Some("bottom"), _) => "bottom2",
+        (Some("left"), _) => "left2",
+        (_, "x") => "top",
+        _ => "right",
+    };
+    Some((position, o))
 }
 
 fn parallel_dims(view: &ViewPrep) -> Vec<(usize, usize)> {
@@ -136,17 +235,18 @@ pub(crate) fn reserve(
     }
     // 组件的独立坐标轴。
     if !kind.polar {
-        for si in 0..view.scales.len() {
-            let Some((position, o)) = component_axis(view, si) else {
-                continue;
-            };
-            match position {
-                "right" => {
-                    let target = ((vh / 3).clamp(2, 10)) as usize;
-                    r.right = r.right.max(label_width(view, si, target) + 2);
-                }
-                "top" => r.top = r.top.max(2 + i32::from(axis_title(view, si, &o).is_some())),
-                _ => {}
+        for (si, o, _) in side_axes(view, kind) {
+            // 与 `axes` 一致：竖向的副坐标轴都画在右侧，横向的画在上方。
+            let vertical = view.scales[si].name.starts_with('x') == kind.transposed;
+            if vertical {
+                // 多条右侧坐标轴并排：每条占 轴线 + 空格 + 标签宽 + 1 格间隔。
+                let target = ((vh / 3).clamp(2, 10)) as usize;
+                let w = label_width(view, si, target) + 3;
+                r.right_axes.push((si, w));
+                r.right += w;
+                r.title_row |= axis_title(view, si, &o).is_some();
+            } else {
+                r.top = r.top.max(2 + i32::from(axis_title(view, si, &o).is_some()));
             }
         }
     }
@@ -181,12 +281,9 @@ pub(crate) fn reserve(
 }
 
 fn format_with(s: &Scale, o: &Opt, v: &Value) -> String {
-    match parse_formatter(o.get("labelFormatter")) {
-        Some(crate::scale::Formatter::Number(f)) => {
-            v.as_f64().map_or_else(|| v.to_string(), |x| f.format(x))
-        }
-        _ => s.format(v),
-    }
+    parse_formatter(o.get("labelFormatter"))
+        .and_then(|f| f.apply(v, s.offset_ms))
+        .unwrap_or_else(|| s.format(v))
 }
 
 /// 一条轴的刻度：`along` 把归一化值映射成沿轴位置（格）。
@@ -234,14 +331,13 @@ pub(crate) fn axes(
     coord: &Coordinate,
     kind: CoordKind,
     plot: (f64, f64, f64, f64),
+    extra: &Reserve,
 ) -> Vec<AxisPlan> {
     let (px, py, pw, ph) = plot;
     let mut out = Vec::new();
     if !kind.polar {
-        for (si, s) in scales.iter().enumerate().take(view.scales.len()) {
-            let Some((position, o)) = component_axis(view, si) else {
-                continue;
-            };
+        for (si, o, main) in side_axes(view, kind) {
+            let s = &scales[si];
             let is_x = s.name.starts_with('x');
             let vertical = is_x == kind.transposed;
             let t = ticks(
@@ -253,17 +349,32 @@ pub(crate) fn axes(
                 },
                 vertical,
             );
-            let (position, rect) = match (position, vertical) {
-                ("right" | "left2", true) => ("right", ((px + pw) as i32, py as i32, 1, ph as i32)),
-                (_, true) => ("right", ((px + pw) as i32, py as i32, 1, ph as i32)),
-                _ => ("top", (px as i32, py as i32 - 1, pw as i32, 1)),
+            // 右侧坐标轴按 reserve 里的顺序并排。
+            let offset: i32 = extra
+                .right_axes
+                .iter()
+                .take_while(|(i, _)| *i != si)
+                .map(|(_, w)| *w)
+                .sum();
+            let (position, rect) = if vertical {
+                (
+                    "right",
+                    ((px + pw) as i32 + offset, py as i32, 1, ph as i32),
+                )
+            } else {
+                ("top", (px as i32, py as i32 - 1, pw as i32, 1))
             };
+            // 主比例尺移到对侧的坐标轴保留网格线（与左侧 / 下方时的默认一致）。
+            let grid = main
+                && o.get("grid")
+                    .bool()
+                    .unwrap_or(!s.is_discrete() && vertical != kind.transposed);
             out.push(AxisPlan {
                 position,
                 scale: si,
                 ticks: t,
                 title: axis_title(view, si, &o),
-                grid: false,
+                grid,
                 line: o.get("line").bool().unwrap_or(true),
                 rect,
             });
@@ -340,14 +451,26 @@ pub(crate) fn draw_axis(
                 }
             }
             if let Some(title) = &axis.title {
-                let tw = width(title).min(vw);
-                raster.text(
-                    (right - tw).max(vx),
-                    y - 1,
-                    &truncate(title, vw),
-                    theme.muted,
-                    right,
-                );
+                // 多条右侧坐标轴的标题在同一行从右往左排：最右的轴贴着视图右边，
+                // 其余的结束在下一条轴标题开始之前。
+                let rights: Vec<&AxisPlan> = view
+                    .axes
+                    .iter()
+                    .filter(|a| a.position == "right" && a.title.is_some())
+                    .collect();
+                let index = rights
+                    .iter()
+                    .position(|a| std::ptr::eq(*a, axis))
+                    .unwrap_or(0);
+                let mut end = right;
+                for later in rights.iter().skip(index + 1).rev() {
+                    let t = later.title.as_deref().unwrap_or("");
+                    end -= width(t).min(vw) + 2;
+                }
+                let room = (end - vx).max(1);
+                let text = truncate(title, room);
+                let tw = width(&text);
+                raster.text((end - tw).max(vx), y - 1, &text, theme.muted, end);
             }
         }
         "top" => {

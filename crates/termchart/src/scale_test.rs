@@ -11,6 +11,7 @@ fn desc(name: &str, kind: Kind, domain: Domain, opts: Opt) -> ScaleDesc {
         fields: vec![],
         temporal: false,
         pinned: vec![],
+        guide: Opt::Null,
     }
 }
 

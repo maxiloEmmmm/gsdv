@@ -118,27 +118,6 @@ fn channel_scale<'a>(
         .map(|(_, i)| &scales[*i])
 }
 
-/// 坐标轴选项：`axis: false`、`axis.x: false`、比例尺 `guide: false` 都会关闭。
-fn axis_opts(view: &ViewPrep, desc_key: &str) -> Option<Opt> {
-    let axis = view.opts.get("axis");
-    if axis.is_false() {
-        return None;
-    }
-    let o = axis.get(desc_key);
-    if o.is_false() {
-        return None;
-    }
-    let guide_off = view
-        .scales
-        .iter()
-        .find(|s| &*s.key == desc_key)
-        .is_some_and(|s| s.opts.get("guide").is_false() || s.opts.get("axis").is_false());
-    if guide_off {
-        return None;
-    }
-    Some(o.clone())
-}
-
 fn legend_opts(view: &ViewPrep, key: &str) -> Option<Opt> {
     let legend = view.opts.get("legend");
     if legend.is_false() {
@@ -196,11 +175,45 @@ pub fn layout(prep: &Prepared, w: u16, h: u16, state: &ChartState, options: Layo
         marks: Vec::new(),
         series_values: HashMap::new(),
     };
+    // facetRect：每格的位置约束（第一次遇到某组分面时整组算好）、每格绘图区（嵌套分面用）。
+    let mut slots: HashMap<usize, Slot> = HashMap::new();
+    let mut cell_plots: HashMap<(i64, i64, i64), (i32, i32, i32, i32)> = HashMap::new();
+    let cell_key = |o: &Opt| -> Option<(i64, i64, i64)> {
+        Some((
+            o.get("group").num()? as i64,
+            o.get("col").num()? as i64,
+            o.get("row").num()? as i64,
+        ))
+    };
     for (vi, view) in prep.views.iter().enumerate() {
         // facetCircle 的分面按外圈视图的极坐标放进各自的扇形（需要已布局的外圈视图）。
         let placed =
             crate::facet_circle::place(view, &prep.views[..vi], &plan.views, w, h, options.aspect);
         let view = placed.as_ref().unwrap_or(view);
+        let mut slot = slots.remove(&vi).unwrap_or_default();
+        // 嵌套分面的框架视图放进外层那一格的绘图区。
+        if let Some(r) = cell_key(view.opts.get("_facetParent")).and_then(|k| cell_plots.get(&k)) {
+            slot.rect = Some(*r);
+        }
+        if let Some(g) = view.opts.at("_facet.group").num()
+            && slot.plot.is_none()
+        {
+            let frame = (0..vi)
+                .rev()
+                .find(|&i| prep.views[i].opts.get("_facetFrame").num() == Some(g));
+            let region = frame.map_or_else(
+                || view_rect(view.area, w, h),
+                |f| {
+                    let (x, y, pw, ph) = plan.views[f].plot;
+                    (x as i32, y as i32, pw as i32, ph as i32)
+                },
+            );
+            let members: Vec<usize> = (vi..prep.views.len())
+                .filter(|&i| prep.views[i].opts.at("_facet.group").num() == Some(g))
+                .collect();
+            slots.extend(facet_grid(prep, &members, region, w, h, state, options));
+            slot = slots.remove(&vi).unwrap_or_default();
+        }
         let vp = layout_view(
             vi,
             view,
@@ -210,7 +223,12 @@ pub fn layout(prep: &Prepared, w: u16, h: u16, state: &ChartState, options: Layo
             options,
             &mut plan.elements,
             &mut plan.series_values,
+            slot,
         );
+        if let Some(k) = cell_key(view.opts.get("_facet")) {
+            let (x, y, pw, ph) = vp.plot;
+            cell_plots.insert(k, (x as i32, y as i32, pw as i32, ph as i32));
+        }
         plan.views.push(vp);
         plan.themes.push(view.theme.clone());
         plan.marks.push(
@@ -221,6 +239,154 @@ pub fn layout(prep: &Prepared, w: u16, h: u16, state: &ChartState, options: Layo
         );
     }
     plan
+}
+
+/// 视图的位置约束（分面网格用）。
+#[derive(Debug, Clone, Copy, Default)]
+struct Slot {
+    /// 视图区域（格），代替 `area` 换算。
+    rect: Option<(i32, i32, i32, i32)>,
+    /// 绘图区（格），代替按坐标轴、图例留边算出来的区域。
+    plot: Option<(f64, f64, f64, f64)>,
+    /// 只量绘图区（不生成图元）。
+    measure: bool,
+    /// 坐标轴标签宽度上限的参照宽度（分面：整组宽度）。
+    room: Option<i32>,
+}
+
+/// 按权重把 total 分成整数段（向下取整，余数留在末尾，等权时各段一样大；每段至少 1）。
+fn split_weighted(total: i32, ws: &[f64]) -> Vec<i32> {
+    let sum: f64 = ws.iter().sum::<f64>().max(1e-9);
+    ws.iter()
+        .map(|w| ((f64::from(total) * w / sum).floor() as i32).max(1))
+        .collect()
+}
+
+/// 一组分面的网格（G2 facetRect 的 cell 布局）：先在等分的格子里量出每格的四边留白
+/// （坐标轴、行列标题），每列取左右留白的最大值、每行取上下留白的最大值，再把剩下的宽高按
+/// 列 / 行权重（shareSize）分给各格绘图区。这样同一列的绘图区左右对齐、同一行上下对齐，
+/// 只有最左列留 y 轴的宽度、最下行留 x 轴的高度。
+#[allow(clippy::too_many_arguments)]
+fn facet_grid(
+    prep: &Prepared,
+    members: &[usize],
+    region: (i32, i32, i32, i32),
+    w: u16,
+    h: u16,
+    state: &ChartState,
+    options: LayoutOptions,
+) -> Vec<(usize, Slot)> {
+    let (rx, ry, rw, rh) = region;
+    let info = |i: usize| prep.views[i].opts.get("_facet");
+    let Some(&first) = members.first() else {
+        return Vec::new();
+    };
+    let count = |k: &str| info(first).get(k).num().unwrap_or(1.0).max(1.0) as usize;
+    let (cols, rows) = (count("cols"), count("rows"));
+    let weights = |k: &str, n: usize| -> Vec<f64> {
+        let w: Vec<f64> = info(first)
+            .get(k)
+            .arr()
+            .iter()
+            .map(|v| v.num().unwrap_or(1.0).max(1e-9))
+            .collect();
+        if w.len() == n { w } else { vec![1.0; n] }
+    };
+    let (cw, rwt) = (weights("colWeights", cols), weights("rowWeights", rows));
+    let pos = |i: usize| -> (usize, usize) {
+        let o = info(i);
+        (
+            (o.get("col").num().unwrap_or(0.0) as usize).min(cols - 1),
+            (o.get("row").num().unwrap_or(0.0) as usize).min(rows - 1),
+        )
+    };
+    // 1. 等分格子里量留白。
+    let gap_x = if cols > 1 { 2 } else { 0 };
+    let gap_y = if rows > 1 { 1 } else { 0 };
+    let naive_w = split_weighted(rw - gap_x * (cols as i32 - 1), &cw);
+    let naive_h = split_weighted(rh - gap_y * (rows as i32 - 1), &rwt);
+    let offset = |sizes: &[i32], gap: i32, k: usize| -> i32 {
+        sizes[..k].iter().sum::<i32>() + gap * k as i32
+    };
+    let (mut left, mut right) = (vec![0; cols], vec![0; cols]);
+    let (mut top, mut bottom) = (vec![0; rows], vec![0; rows]);
+    for &i in members {
+        let (c, r) = pos(i);
+        let rect = (
+            rx + offset(&naive_w, gap_x, c),
+            ry + offset(&naive_h, gap_y, r),
+            naive_w[c],
+            naive_h[r],
+        );
+        let vp = layout_view(
+            i,
+            &prep.views[i],
+            w,
+            h,
+            state,
+            options,
+            &mut Vec::new(),
+            &mut HashMap::new(),
+            Slot {
+                rect: Some(rect),
+                plot: None,
+                measure: true,
+                room: Some(rw),
+            },
+        );
+        let (px, py, pw, ph) = vp.plot;
+        let (px, py, pw, ph) = (px as i32, py as i32, pw as i32, ph as i32);
+        left[c] = left[c].max(px - rect.0);
+        right[c] = right[c].max(rect.0 + rect.2 - (px + pw));
+        top[r] = top[r].max(py - rect.1);
+        bottom[r] = bottom[r].max(rect.1 + rect.3 - (py + ph));
+    }
+    // 2. 剩下的宽高按权重分给绘图区。
+    let inner_w =
+        rw - left.iter().sum::<i32>() - right.iter().sum::<i32>() - gap_x * (cols as i32 - 1);
+    let inner_h =
+        rh - top.iter().sum::<i32>() - bottom.iter().sum::<i32>() - gap_y * (rows as i32 - 1);
+    let plot_w = split_weighted(inner_w.max(cols as i32), &cw);
+    let plot_h = split_weighted(inner_h.max(rows as i32), &rwt);
+    let mut xs = Vec::with_capacity(cols);
+    let mut x = rx;
+    for c in 0..cols {
+        xs.push(x + left[c]);
+        x += left[c] + plot_w[c] + right[c] + gap_x;
+    }
+    let mut ys = Vec::with_capacity(rows);
+    let mut y = ry;
+    for r in 0..rows {
+        ys.push(y + top[r]);
+        y += top[r] + plot_h[r] + bottom[r] + gap_y;
+    }
+    members
+        .iter()
+        .map(|&i| {
+            let (c, r) = pos(i);
+            let plot = (xs[c], ys[r], plot_w[c], plot_h[r]);
+            let rect = (
+                plot.0 - left[c],
+                plot.1 - top[r],
+                left[c] + plot.2 + right[c],
+                top[r] + plot.3 + bottom[r],
+            );
+            (
+                i,
+                Slot {
+                    rect: Some(rect),
+                    plot: Some((
+                        f64::from(plot.0),
+                        f64::from(plot.1),
+                        f64::from(plot.2),
+                        f64::from(plot.3),
+                    )),
+                    measure: false,
+                    room: Some(rw),
+                },
+            )
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_lines)]
@@ -234,12 +400,13 @@ fn layout_view(
     options: LayoutOptions,
     elements: &mut Vec<Element>,
     series_values: &mut HashMap<(u32, u32), (String, String)>,
+    slot: Slot,
 ) -> ViewPlan {
     // chartIndex：按指针处的值归一化折线（改变 y 数据与定义域）。
     let indexed = crate::pointer::chart_index_view(view, vi, state);
     let view = indexed.as_ref().unwrap_or(view);
     let theme = &view.theme;
-    let rect = view_rect(view.area, w, h);
+    let rect = slot.rect.unwrap_or_else(|| view_rect(view.area, w, h));
     let (vx, vy, vw, vh) = rect;
     // fisheye 交互：在坐标系上追加焦点跟随指针的 fisheye 变换。
     let fisheye = crate::pointer::fisheye_coordinate(view, vi, state);
@@ -272,6 +439,7 @@ fn layout_view(
         top += 1 + i32::from(sub.is_some());
     }
     let mut legends: Vec<LegendPlan> = Vec::new();
+    let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>)> = Vec::new();
     let mut legend_rows_bottom = 0;
     for (si, desc) in view.scales.iter().enumerate() {
         let name = &*desc.name;
@@ -323,38 +491,47 @@ fn layout_view(
             continue;
         }
         // 分类图例：`● 标签` 流式排列。
-        let mut items = Vec::new();
-        let (mut x, mut row) = (vx, 0);
-        let max_label = (vw - 4).max(4);
-        for v in &scale.cats {
-            let label = truncate(&scale.format(v), max_label.min(24));
-            let color = if name == "color" {
-                scale.map_color(v).unwrap_or(theme.color)
-            } else {
-                theme.color
-            };
-            let marker = if name == "shape" {
-                crate::mark::point_glyph(scale.map_str(v).as_deref().unwrap_or("point"))
-            } else {
-                legend_marker(view)
-            };
-            let item_w = 2 + width(&label);
-            if x > vx && x + item_w > vx + vw {
-                row += 1;
-                x = vx;
-            }
-            items.push(LegendItem {
-                value: v.clone(),
-                label,
-                color,
-                marker,
-                x,
-                y: row,
-                width: item_w,
-            });
-            x += item_w + 2;
+        let entries = legend_entries(view, scale, name);
+        let max_rows = lo.get("maxRows").num().map_or(3, |n| n as i32);
+        if matches!(position.as_str(), "right" | "left") {
+            // 竖排：每项一行，放在绘图区一侧（宽度取最长标签，最多三分之一宽）。
+            let cap = (vw / 3).max(6) - 2;
+            let labels: Vec<String> = entries.iter().map(|e| truncate(&e.1, cap)).collect();
+            let lw = labels.iter().map(|l| width(l) + 2).max().unwrap_or(0);
+            side_legends.push((si, position == "left", lw, entries, labels));
+            continue;
         }
-        let rows = (row + 1).min(lo.get("maxRows").num().map_or(3, |n| n as i32));
+        let mut items = Vec::new();
+        // 标签放得下就不截断；行数超过 maxRows 时才逐级截短。
+        let mut row = 0;
+        for cap in [i32::MAX, 24, 16, 10, 6] {
+            items.clear();
+            let mut x = vx;
+            row = 0;
+            let max_label = (vw - 4).max(4).min(cap);
+            for (v, text, color, marker) in &entries {
+                let label = truncate(text, max_label);
+                let item_w = 2 + width(&label);
+                if x > vx && x + item_w > vx + vw {
+                    row += 1;
+                    x = vx;
+                }
+                items.push(LegendItem {
+                    value: v.clone(),
+                    label,
+                    color: *color,
+                    marker: *marker,
+                    x,
+                    y: row,
+                    width: item_w,
+                });
+                x += item_w + 2;
+            }
+            if row < max_rows {
+                break;
+            }
+        }
+        let rows = (row + 1).min(max_rows);
         items.retain(|i| i.y < rows);
         let base = if position == "bottom" { 0 } else { vy + top };
         for it in &mut items {
@@ -390,26 +567,97 @@ fn layout_view(
             top += rows
         }
     }
+    // 竖排图例（legend.position: right / left）：在标题、横排图例之下垂直居中。
+    let (mut side_left, mut side_right) = (0, 0);
+    for (si, left, lw, entries, labels) in side_legends {
+        let avail = (vh - top - legend_rows_bottom).max(1);
+        let n = (entries.len() as i32).min(avail);
+        let y0 = vy + top + ((avail - n) / 2).max(0);
+        let x0 = if left {
+            vx + side_left
+        } else {
+            vx + vw - side_right - lw
+        };
+        let items: Vec<LegendItem> = entries
+            .into_iter()
+            .zip(labels)
+            .take(n as usize)
+            .enumerate()
+            .map(|(i, ((value, _, color, marker), label))| LegendItem {
+                value,
+                width: 2 + width(&label),
+                label,
+                color,
+                marker,
+                x: x0,
+                y: y0 + i as i32,
+            })
+            .collect();
+        legends.push(LegendPlan {
+            scale: si,
+            channel: view.scales[si].name.clone(),
+            title: None,
+            continuous: false,
+            items,
+            rect: (x0, y0, lw, n),
+        });
+        if left {
+            side_left += lw + 1;
+        } else {
+            side_right += lw + 1;
+        }
+    }
+    // 分面的行列标题（`_facet.colTitle` / `rowTitle`）：列标题占上方（或下方）一行，
+    // 行标题占右侧（或左侧）一列，宽度取标题宽、最多三分之一。
+    let facet_info = view.opts.get("_facet");
+    let col_title = facet_info.get("colTitle").str().map(str::to_string);
+    let row_title = facet_info.get("rowTitle").str().map(str::to_string);
+    let col_bottom = facet_info.get("colTitlePos").str() == Some("bottom");
+    let row_left = facet_info.get("rowTitlePos").str() == Some("left");
+    if col_title.is_some() {
+        if col_bottom {
+            legend_rows_bottom += 1;
+        } else {
+            top += 1;
+        }
+    }
+    let row_title_w = row_title
+        .as_deref()
+        .map_or(0, |t| width(t).min((vw / 3).max(3)) + 1);
+    if row_left {
+        side_left += row_title_w;
+    } else {
+        side_right += row_title_w;
+    }
+    // 竖排图例与行标题占的列从绘图用的区域里去掉（视图 rect 不变）。
+    let (vx, vw) = (vx + side_left, (vw - side_left - side_right).max(1));
+    // 坐标轴标签宽度上限的参照宽度：分面里取整组的宽度（只有最左列画 y 轴，标签不必挤在一格里）。
+    let room = slot.room.unwrap_or(vw);
     // 组件坐标轴、平行坐标轴、连续大小图例需要的额外空间。
     let extra = crate::guide::reserve(view, kind, (vx, vy + top, vw, vh - top), &mut legends);
     top += extra.legend_rows;
     // ---- 坐标轴 ----
     let x_key = find("x");
     let y_key = find("y");
-    let axis_x = x_key.and_then(|i| {
-        axis_opts(view, "x").map(|o| AxisSpec {
+    // 主坐标轴：`axis.x` 可以是数组；画在默认一侧（左 / 下）的那条走这里，其余由 guide 画在对侧。
+    // 极坐标没有对侧，取第一条。
+    let main_axis = |key: &str, i: usize| -> Option<AxisSpec> {
+        let guides = crate::guide::main_guides(view, key);
+        let vertical = (key == "x") == kind.transposed;
+        let pick = if kind.polar {
+            (!guides.is_empty()).then_some(0)
+        } else {
+            crate::guide::primary_guide(&guides, vertical)
+        };
+        let o = guides.into_iter().nth(pick?)?;
+        Some(AxisSpec {
             title: axis_title(&o, &view.scales[i]),
             scale: i,
             opts: o,
         })
-    });
-    let axis_y = y_key.and_then(|i| {
-        axis_opts(view, "y").map(|o| AxisSpec {
-            title: axis_title(&o, &view.scales[i]),
-            scale: i,
-            opts: o,
-        })
-    });
+    };
+    let axis_x = x_key.and_then(|i| main_axis("x", i));
+    let axis_y = y_key.and_then(|i| main_axis("y", i));
     let show_axes = !kind.theta;
     // 直角坐标：竖轴（左）、横轴（下）。转置时 x 在左、y 在下。
     let (left_axis, bottom_axis) = if kind.transposed {
@@ -449,7 +697,8 @@ fn layout_view(
         let bottom_rows_for = |spec: Option<&AxisSpec>| -> i32 {
             match spec {
                 Some(a) if show_axes => {
-                    1 + i32::from(a.title.is_some())
+                    i32::from(!a.opts.get("label").is_false())
+                        + i32::from(a.title.is_some())
                         + i32::from(a.opts.get("line").bool() != Some(false))
                 }
                 _ => 0,
@@ -457,7 +706,9 @@ fn layout_view(
         };
         let bottom = bottom_rows_for(bottom_axis) + legend_rows_bottom;
         // y 轴标题放在绘图区上方一行。
-        let left_title_row = i32::from(left_axis.is_some_and(|a| a.title.is_some()) && show_axes);
+        let left_title_row = i32::from(
+            (left_axis.is_some_and(|a| a.title.is_some()) || extra.title_row) && show_axes,
+        );
         let mut ph = (vh - top - bottom - left_title_row).max(1);
         // 先按高度实例化竖轴比例尺，测标签宽度。
         let mut left_w = 0;
@@ -474,19 +725,24 @@ fn layout_view(
                 },
             );
             let max_cat = if s.is_discrete() {
-                (vw / 4).clamp(4, 20)
+                (room / 4).clamp(4, 20)
             } else {
                 20
             };
             // 用坐标轴自己的 labelFormatter 测宽（例如排名 `i + 1` 只占一两格）。
             let probe = Coordinate::cartesian(0.0, 0.0, 1.0, 1.0);
-            left_w = axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
-                .iter()
-                .map(|t| width(&t.label))
-                .max()
-                .unwrap_or(0)
-                + 2;
-            left_w = left_w.min(vw / 2);
+            left_w = if a.opts.get("label").is_false() {
+                // 不画标签（分面内部的坐标轴）：只留轴线的一格。
+                i32::from(a.opts.get("line").bool() != Some(false))
+            } else {
+                axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
+                    .iter()
+                    .map(|t| width(&t.label))
+                    .max()
+                    .unwrap_or(0)
+                    + 2
+            };
+            left_w = left_w.min(room / 2);
         }
         let right = if bottom_axis.is_some() && show_axes {
             2
@@ -535,6 +791,25 @@ fn layout_view(
         plot_y = f64::from(vy + top + left_title_row + pt);
         plot_w = f64::from((vw - pl - pr).max(1));
         plot_h = f64::from(ph);
+    }
+    let (plot_x, plot_y, plot_w, plot_h) = slot.plot.unwrap_or((plot_x, plot_y, plot_w, plot_h));
+    if slot.measure {
+        let (coord, kind) =
+            Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+        return ViewPlan {
+            rect,
+            plot: (plot_x, plot_y, plot_w, plot_h),
+            coord,
+            kind,
+            scales,
+            scale_by_name,
+            marks: Vec::new(),
+            axes: Vec::new(),
+            legends,
+            title,
+            labels: Vec::new(),
+            captions: Vec::new(),
+        };
     }
     // 带比例尺对齐整格：类别数不超过可用格数时，步长取整（floor(长度 / 类别数)），
     // 绘图区收缩成步长的整数倍，多出来的格留在末尾，而不是散落成柱子之间的空行。
@@ -619,7 +894,7 @@ fn layout_view(
         if let Some(a) = left_axis {
             let s = &scales[a.scale];
             let max_cat = if s.is_discrete() {
-                (vw / 4).clamp(4, 20)
+                (room / 4).clamp(4, 20)
             } else {
                 40
             };
@@ -723,6 +998,7 @@ fn layout_view(
         &coord,
         kind,
         (plot_x, plot_y, plot_w, plot_h),
+        &extra,
     ));
     // 底部图例的行位置。
     let bottom_y = vy + vh - legend_rows_bottom;
@@ -773,6 +1049,24 @@ fn layout_view(
         );
     }
     label_transforms(view, &mut labels, (vx, vy, vw, vh));
+    // 分面行列标题：列标题在视图最上（或最下）一行、对着绘图区居中；行标题在右（或左）侧、
+    // 对着绘图区垂直居中。
+    let mut captions = Vec::new();
+    let (rx, ry, rw, rh) = rect;
+    if let Some(t) = col_title {
+        let text = truncate(&t, (plot_w as i32).max(1));
+        let tw = width(&text);
+        let x = (plot_x as i32 + (plot_w as i32 - tw) / 2).max(rx);
+        let y = if col_bottom { ry + rh - 1 } else { ry };
+        captions.push((x, y, plot_w as i32, text));
+    }
+    if let Some(t) = row_title {
+        let text = truncate(&t, (row_title_w - 1).max(1));
+        let tw = width(&text);
+        let x = if row_left { rx } else { rx + rw - tw };
+        let y = (plot_y + plot_h / 2.0).floor() as i32;
+        captions.push((x, y, row_title_w, text));
+    }
     ViewPlan {
         rect,
         plot: (plot_x, plot_y, plot_w, plot_h),
@@ -785,7 +1079,32 @@ fn layout_view(
         legends,
         title,
         labels,
+        captions,
     }
+}
+
+/// 一个分类图例项：（值，文字，颜色，标记）。
+type LegendEntry = (Value, String, Rgb, char);
+
+/// 分类图例的各项（未截断）。
+fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str) -> Vec<LegendEntry> {
+    scale
+        .cats
+        .iter()
+        .map(|v| {
+            let color = if name == "color" {
+                scale.map_color(v).unwrap_or(view.theme.color)
+            } else {
+                view.theme.color
+            };
+            let marker = if name == "shape" {
+                crate::mark::point_glyph(scale.map_str(v).as_deref().unwrap_or("point"))
+            } else {
+                legend_marker(view)
+            };
+            (v.clone(), scale.format(v), color, marker)
+        })
+        .collect()
 }
 
 fn legend_marker(view: &ViewPrep) -> char {
@@ -857,15 +1176,44 @@ fn axis_ticks(
                         }
                     }
                 }
-                e.eval(&V(v, index)).to_string()
+                // 求值失败（未知变量、外部函数）时退回默认格式，而不是空标签。
+                match e.eval(&V(v, index)) {
+                    Value::Null => s.format(v),
+                    r => r.to_string(),
+                }
             }
             None => s.format(v),
+        }
+    };
+    // tickFilter：`(d, i) => 布尔`（表达式），过滤刻度。
+    let tick_filter = o
+        .get("tickFilter")
+        .expr_src()
+        .and_then(|src| Expr::parse(src).ok());
+    let keep = |v: &Value, index: usize| -> bool {
+        let Some(e) = &tick_filter else { return true };
+        struct V<'a>(&'a Value, usize);
+        impl crate::expr::Scope for V<'_> {
+            fn field(&self, _: &str) -> Value {
+                Value::Null
+            }
+            fn var(&self, n: &str) -> Option<Value> {
+                match n {
+                    "value" | "v" | "d" | "datum" => Some(self.0.clone()),
+                    "i" | "index" => Some(Value::Num(self.1 as f64)),
+                    _ => None,
+                }
+            }
+        }
+        match e.eval(&V(v, index)) {
+            Value::Null => true,
+            r => r.truthy(),
         }
     };
     let mut ticks: Vec<Tick> = Vec::new();
     for (index, v) in s.ticks().into_iter().enumerate() {
         let p = s.map(&v);
-        if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) {
+        if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) || !keep(&v, index) {
             continue;
         }
         let p = p + s.bandwidth() / 2.0;
@@ -915,6 +1263,12 @@ fn axis_ticks(
             if t.show {
                 last_row = row;
             }
+        }
+    }
+    // `label: false`：保留刻度位置（网格线），不画标签。
+    if o.get("label").is_false() {
+        for t in &mut ticks {
+            t.show = false;
         }
     }
     ticks

@@ -337,4 +337,6 @@ pub struct ViewPlan {
     pub title: Option<(String, Option<String>)>,
     /// 数据标签。
     pub labels: Vec<LabelPlan>,
+    /// 额外的文字（分面的行列标题）：x, y, 最大宽度, 文字。
+    pub captions: Vec<(i32, i32, i32, String)>,
 }

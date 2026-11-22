@@ -129,7 +129,10 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
         }
         "maybeZeroX" | "maybeZeroY" => {
             let ch = if name == "maybeZeroX" { "x" } else { "y" };
-            if state.channel(ch).is_none() {
+            // G2 的 text 不做 maybeZero（缺位置时用 style.x / style.y 的独立比例尺），
+            // 补出来的 0 会并进共享比例尺并用 guide: false 关掉整个视图的坐标轴。
+            let text = state.opts.get("type").str() == Some("text");
+            if state.channel(ch).is_none() && !text {
                 set_num(state, ch, vec![0.0; len], None);
                 state.opts.obj_mut();
                 let mut scale = state.opts.get("scale").clone();

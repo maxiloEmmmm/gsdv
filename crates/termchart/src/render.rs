@@ -99,6 +99,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         draw_labels(plan, view, theme, state, raster, &mut canvas, &shifts);
         draw_legends(vi, view, theme, state, raster);
         draw_title(view, theme, raster);
+        draw_captions(view, theme, raster);
     }
     // 覆盖层：框选、tooltip。
     if let Some((a, b)) = state.brush {
@@ -124,9 +125,13 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
             continue;
         }
         match axis.position {
-            "left" => {
+            "left" | "right" => {
                 for t in &axis.ticks {
                     let row = t.pos.floor() as i32;
+                    // 落在绘图区外的刻度（定义域端点正好在下边界）不画网格线。
+                    if row < py as i32 || row >= (py + ph) as i32 {
+                        continue;
+                    }
                     if row >= (py + ph) as i32 - 1
                         && view.axes.iter().any(|a| a.position == "bottom" && a.line)
                     {
@@ -137,9 +142,12 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                     }
                 }
             }
-            "bottom" => {
+            "bottom" | "top" => {
                 for t in &axis.ticks {
                     let col = t.pos.floor() as i32;
+                    if col < px as i32 || col >= (px + pw) as i32 {
+                        continue;
+                    }
                     for y in py as i32..(py + ph) as i32 {
                         raster.put(col, y, theme.grid_v, style);
                     }
@@ -633,6 +641,12 @@ fn draw_legends(
             raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
         }
+    }
+}
+
+fn draw_captions(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    for (x, y, w, text) in &view.captions {
+        raster.text(*x, *y, text, theme.text, x + w);
     }
 }
 

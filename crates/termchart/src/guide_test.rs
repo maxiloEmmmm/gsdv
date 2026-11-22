@@ -150,3 +150,118 @@ fn facet_circle_places_one_view_per_value_around_a_circle() {
     assert!(text.contains("Jan") && text.contains("Apr"));
     assert!(plan.elements.len() >= 8);
 }
+
+const DUAL: &str = r#"[
+  {"t": "a", "w": 2, "p": 300}, {"t": "b", "w": 6, "p": 100}, {"t": "c", "w": 4, "p": 200}
+]"#;
+
+#[test]
+fn independent_y_scale_gets_own_domain_and_right_axis() {
+    let spec = format!(
+        r#"{{"type": "view", "data": {DUAL}, "children": [
+            {{"type": "interval", "encode": {{"x": "t", "y": "w"}}, "axis": {{"y": {{"title": "Waiting"}}}}}},
+            {{"type": "line", "encode": {{"x": "t", "y": "p"}}, "scale": {{"y": {{"independent": true}}}},
+              "axis": {{"y": {{"position": "right", "title": "People"}}}}}}]}}"#
+    );
+    let (c, text) = render(&spec, 60, 16);
+    let view = &c.plan().expect("plan").views[0];
+    let left = view
+        .axes
+        .iter()
+        .find(|a| a.position == "left")
+        .expect("left");
+    let right = view
+        .axes
+        .iter()
+        .find(|a| a.position == "right")
+        .expect("right");
+    assert_ne!(left.scale, right.scale);
+    assert_eq!(left.title.as_deref(), Some("Waiting"));
+    assert_eq!(right.title.as_deref(), Some("People"));
+    assert!(
+        right.rect.0 >= (view.plot.0 + view.plot.2) as i32,
+        "右侧轴在绘图区右边"
+    );
+    // 各自的定义域：左轴到 6，右轴到 300。
+    assert!(view.scales[left.scale].d1 < 10.0);
+    assert!(view.scales[right.scale].d1 >= 300.0);
+    assert!(text.contains("300") && text.contains("People"), "{text}");
+}
+
+#[test]
+fn all_independent_y_scales_use_first_as_left_and_stack_others_right() {
+    let spec = format!(
+        r#"{{"type": "view", "data": {DUAL}, "children": [
+            {{"type": "line", "encode": {{"x": "t", "y": "w"}}, "scale": {{"y": {{"independent": true}}}}}},
+            {{"type": "line", "encode": {{"x": "t", "y": "p"}}, "scale": {{"y": {{"independent": true}}}}}},
+            {{"type": "line", "encode": {{"x": "t", "y": {{"expr": "d.p * 10"}}}}, "scale": {{"y": {{"independent": true}}}}}}]}}"#
+    );
+    let (c, _) = render(&spec, 70, 16);
+    let view = &c.plan().expect("plan").views[0];
+    assert_eq!(view.axes.iter().filter(|a| a.position == "left").count(), 1);
+    let rights: Vec<_> = view.axes.iter().filter(|a| a.position == "right").collect();
+    assert_eq!(rights.len(), 2);
+    assert!(rights[0].rect.0 < rights[1].rect.0, "右侧轴并排不重叠");
+}
+
+#[test]
+fn main_axis_position_and_axis_arrays_move_axes_to_other_side() {
+    let spec = format!(
+        r#"{{"type": "interval", "data": {DUAL}, "encode": {{"x": "t", "y": "w"}},
+            "axis": {{"x": {{"position": "top"}}, "y": [{{"title": false}}, {{"position": "right"}}]}}}}"#
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let positions: Vec<&str> = c.plan().expect("plan").views[0]
+        .axes
+        .iter()
+        .map(|a| a.position)
+        .collect();
+    assert!(positions.contains(&"top"), "{positions:?}");
+    assert!(!positions.contains(&"bottom"), "{positions:?}");
+    assert!(
+        positions.contains(&"left") && positions.contains(&"right"),
+        "{positions:?}"
+    );
+}
+
+#[test]
+fn mark_axis_false_only_hides_channels_of_that_mark() {
+    // 文字 mark 没有 x / y 通道，它的 axis: false 不影响视图的坐标轴（G2 按通道合并）。
+    let spec = format!(
+        r#"{{"type": "view", "data": {DUAL}, "children": [
+            {{"type": "interval", "encode": {{"x": "t", "y": "w"}}}},
+            {{"type": "text", "data": [{{"s": "hi"}}], "encode": {{"text": "s"}},
+              "style": {{"x": "50%", "y": "50%"}}, "axis": false}}]}}"#
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let view = &c.plan().expect("plan").views[0];
+    assert!(view.axes.iter().any(|a| a.position == "left"));
+    assert!(view.axes.iter().any(|a| a.position == "bottom"));
+}
+
+#[test]
+fn null_legend_and_null_axis_title_hide_them() {
+    let spec = format!(
+        r#"{{"type": "interval", "data": {DUAL}, "encode": {{"x": "t", "y": "w", "color": "t"}},
+            "legend": null, "axis": {{"y": {{"title": null}}, "x": null}}}}"#
+    );
+    let (c, text) = render(&spec, 60, 16);
+    let view = &c.plan().expect("plan").views[0];
+    assert!(view.legends.is_empty(), "{text}");
+    assert!(!view.axes.iter().any(|a| a.position == "bottom"), "{text}");
+    let left = view
+        .axes
+        .iter()
+        .find(|a| a.position == "left")
+        .expect("left");
+    assert_eq!(left.title, None);
+}
+
+#[test]
+fn point_at_domain_maximum_stays_inside_plot() {
+    let spec = r#"{"type": "point", "data": [{"x": 0, "y": 0}, {"x": 10, "y": 5}],
+                   "encode": {"x": "x", "y": "y"}, "scale": {"x": {"nice": false}}}"#;
+    let (c, text) = render(spec, 40, 12);
+    assert_eq!(text.matches('●').count(), 2, "{text}");
+    let _ = c;
+}
