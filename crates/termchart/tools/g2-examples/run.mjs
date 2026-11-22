@@ -30,9 +30,10 @@ for (const [cat, sub, f, file] of files) {
   const spec = `${WORK}/specs/${id}.json`;
   for (const f of [spec, spec + '.err']) fs.rmSync(f, { force: true });
   try {
-    await esbuild.build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, plugins: [stub], logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' } });
+    // banner：模块作用域里的 eval，mocks/g2.js 用它按名字取回调引用的闭包变量（写进 `__env`）。
+    await esbuild.build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, plugins: [stub], logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' }, banner: { js: 'globalThis.__g2scope = (n) => eval(n);' } });
   } catch (e) { fs.writeFileSync(spec + '.err', 'build: ' + e.message); fail++; continue; }
-  const r = spawnSync('node', ['--import', `${TOOLS}/setup.mjs`, out], { env: { ...process.env, SPEC_OUT: spec, RUN_MS: '6000' }, timeout: 20000, encoding: 'utf8' });
+  const r = spawnSync('node', ['--import', `${TOOLS}/setup.mjs`, out], { env: { ...process.env, SPEC_OUT: spec, RUN_MS: '6000', G2_TOOLS: TOOLS }, timeout: 20000, encoding: 'utf8' });
   if (fs.existsSync(spec)) ok++; else { fs.writeFileSync(spec + '.err', 'run: ' + (r.stderr || '').slice(0, 2000)); fail++; }
 }
 console.log(`ok=${ok} fail=${fail}`);

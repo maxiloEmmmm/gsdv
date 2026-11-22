@@ -17,8 +17,18 @@ cargo run --release -p termchart --example gallery -- /tmp/g2-harness/resolved /
   3D：`chart.getContext().canvas.getCamera()` 上的调用记录为根字段 `camera`（`type` / `projection` /
   `near` / `far` / `fov` / `aspect`，`rotate`、`dolly` 累加，`landmarks`，`calls` 保留原始调用顺序），
   `canvas.appendChild(new DirectionalLight({ style }))` 记录为 `light`；`render()` 之后的这些调用会重写 JSON。
+  回调引用的闭包变量（模块里的常量、辅助函数、pattern 对象）记在 `{__fn, __env}`：run.mjs 在
+  打包结果开头注入模块作用域的 `eval`，按 `jsfree.mjs` 算出的自由变量名取值。
+  `chart.on('beforerender')` 的回调在写出前执行；`canvas.document.createElement` 记录成 G 树。
+  数据变换里的 custom / map / filter 回调在捕获时执行一遍，结果记在 data 节点的 `__evaluated`。
 - `mocks/stub.cjs`：渲染器、G 插件、3D、字体等与 spec 无关的依赖；run.mjs 为每个包生成虚拟模块，
   命名导出由 `make(pkg)` 给出（esbuild 只拷贝自有属性，未列出的名字仍是 undefined）。
-- `setup.mjs`：最小 DOM、带磁盘缓存的 fetch、超时退出。
+  `@antv/g-pattern` 的 `dots(cfg)` 返回 `{type: 'dots', ...cfg}`。
+- `setup.mjs`：最小 DOM、带磁盘缓存的 fetch、超时退出、固定种子的 `Math.random`；
+  `<canvas>` 的 2D 上下文记录 fillRect / fill / stroke，序列化成 G 树。
 - `resolve.mjs`：根节点补上 `new Chart({ width, height, depth })` 以及 `camera` / `light`；回调转换规则见文件内注释（箭头函数单返回值、模板字符串、`Math.*`、`toFixed`、
-  解构参数、返回对象字面量 → `__object`）；无法转换的回调保留为 `__unsupported_fn`，渲染时跳过。
+  解构参数、返回对象字面量 → `__object`）；转换不了或引用了闭包变量时改用 `convert.mjs`
+  （acorn 解析：多语句 / if / switch → 三元，闭包常量内联，辅助函数展开，正则 → `replaceRegex` 等，
+  `data => data.map(…)` → map / filter 数据变换，html 回调只留文本）；数据变换回调仍转换不了时
+  用 `__evaluated` 的结果当内联数据。剩下的保留为 `__unsupported_fn`（原因写在 `WORK/unsupported.json`），
+  渲染时跳过。

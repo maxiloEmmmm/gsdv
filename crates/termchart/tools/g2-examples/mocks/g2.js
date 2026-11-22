@@ -1,28 +1,181 @@
 // 只记录、不渲染的 G2：捕获 chart.options(...)，render() 时写出 JSON。
 import fs from 'node:fs';
-function ser(v, seen) {
-  if (typeof v === 'function') return { __fn: v.toString() };
+import * as g2mNodeModule from 'node:module';
+
+// acorn（jsfree.mjs）与 d3-dsv 在运行时从工具目录加载，不打进示例的包：打进去会和示例的顶层
+// 变量重名，esbuild 改名后回调源码（data → data2 等）就和以前的捕获不一样了。
+// 本文件新增的顶层名字也都带 g2m 前缀，同样是为了不触发改名。
+const g2mTools = process.env.G2_TOOLS;
+const g2mLoad = (p) => import(String(p));
+const g2mJsfree = g2mTools ? await g2mLoad(`${g2mTools}/jsfree.mjs`) : null;
+const g2mDsv = g2mTools ? await g2mLoad(g2mNodeModule.createRequire(`${g2mTools}/package.json`).resolve('d3-dsv')) : null;
+
+// 回调引用的闭包变量：run.mjs 在打包结果开头注入 `globalThis.__g2scope = (n) => eval(n)`，
+// 在模块作用域里按名字取值。值写进 `{__fn, __env: {名字: 值}}`，convert.mjs 转换时内联。
+const g2mFreeCache = new Map();
+function g2mFreeNames(src) {
+  if (!g2mJsfree) return [];
+  if (!g2mFreeCache.has(src)) {
+    const node = g2mJsfree.parseFn(src);
+    g2mFreeCache.set(src, node ? g2mJsfree.freeVars(node) : []);
+  }
+  return g2mFreeCache.get(src);
+}
+function g2mEnvOf(fn, depth) {
+  const scope = globalThis.__g2scope;
+  if (typeof scope !== 'function' || depth > 3) return undefined;
+  const env = {};
+  for (const name of g2mFreeNames(fn.toString())) {
+    if (name in globalThis || name === 'arguments') continue;
+    let value;
+    try { value = scope(name); } catch { continue; }
+    if (value === undefined || value === globalThis.__g2chart) continue;
+    const s = g2mEnvValue(value, depth);
+    if (s !== undefined) env[name] = s;
+  }
+  return Object.keys(env).length ? env : undefined;
+}
+function g2mFnValue(fn, depth) {
+  if (fn.__pattern) return { __pattern: fn.__pattern };
+  const src = fn.toString();
+  if (src.includes('[native code]')) return undefined;
+  const env = g2mEnvOf(fn, depth + 1);
+  return env ? { __fn: src, __env: env } : { __fn: src };
+}
+function g2mEnvValue(v, depth) {
+  if (typeof v === 'function') return g2mFnValue(v, depth);
+  if (v && typeof v === 'object' && v.__esModule) {
+    // 被替换的包（mocks/stub.cjs）：只保留 g-pattern 这类有意义的导出。
+    const out = {};
+    for (const k of Object.keys(v)) if (typeof v[k] === 'function' && v[k].__pattern) out[k] = { __pattern: v[k].__pattern };
+    return Object.keys(out).length ? out : undefined;
+  }
+  const s = ser(v, new WeakSet(), depth + 1);
+  // 太大的值（整份数据等）不内联。
+  return JSON.stringify(s ?? null).length > 200000 ? undefined : s;
+}
+
+function ser(v, seen, depth = 0) {
+  if (typeof v === 'function') return depth > 3 ? { __fn: v.toString() } : g2mFnValue(v, depth);
   if (v === null || typeof v !== 'object') return typeof v === 'number' && !Number.isFinite(v) ? null : v;
+  if (typeof v.__gtree === 'function') return v.__gtree();
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v)) return Array.from(v);
   if (seen.has(v)) return { __cycle: true };
   seen.add(v);
   let out;
-  if (Array.isArray(v)) out = v.map((x) => ser(x, seen));
+  if (Array.isArray(v)) out = v.map((x) => ser(x, seen, depth));
   else {
     const proto = Object.getPrototypeOf(v);
     if (proto && proto !== Object.prototype && !Array.isArray(v) && proto.constructor && proto.constructor.name && !['Object'].includes(proto.constructor.name) && typeof v.toJSON !== 'function') {
       // 第三方对象（DataSet View、G 图形等）：尽量取可枚举字段。
       out = { __obj: proto.constructor.name };
-      if (Array.isArray(v.rows)) out.rows = ser(v.rows, seen);
+      if (Array.isArray(v.rows)) out.rows = ser(v.rows, seen, depth);
     } else {
       out = {};
-      for (const k of Object.keys(v)) out[k] = ser(v[k], seen);
+      for (const k of Object.keys(v)) out[k] = ser(v[k], seen, depth);
+    }
+  }
+  if (G2M_EVALUATED.has(v) && !Array.isArray(out)) out.__evaluated = G2M_EVALUATED.get(v);
+  seen.delete(v);
+  return out;
+}
+
+// ---- 捕获时执行数据变换里的回调（custom / map / filter），结果记在 data 节点的 `__evaluated` ----
+// resolve.mjs 在回调转换不了时改用这份数据（treemap / voronoi / DataSet / 累计和等）。
+const G2M_EVALUATED = new WeakMap();
+const G2M_CALLBACK_TRANSFORMS = new Set(['custom', 'map', 'filter']);
+
+// 数据行 → 普通 JSON：嵌套的类实例（d3 层次结构的 parent / children 等）丢掉，环截断。
+function g2mPlainRows(v, depth = 0, seen = new WeakSet()) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'object') return typeof v === 'function' ? undefined : v;
+  if (v instanceof Date) return v.toISOString();
+  if (seen.has(v) || depth > 6) return undefined;
+  seen.add(v);
+  let out;
+  if (Array.isArray(v)) {
+    out = v.map((x) => g2mPlainRows(x, depth + 1, seen)).filter((x) => x !== undefined);
+  } else {
+    const proto = Object.getPrototypeOf(v);
+    if (depth > 1 && proto && proto !== Object.prototype && proto !== null) out = undefined;
+    else {
+      out = {};
+      for (const k of Object.keys(v)) {
+        const x = g2mPlainRows(v[k], depth + 1, seen);
+        if (x !== undefined) out[k] = x;
+      }
     }
   }
   seen.delete(v);
   return out;
 }
+
+async function g2mRawData(data) {
+  if (data.type === 'fetch' && typeof data.value === 'string') {
+    const res = await fetch(data.value);
+    const text = await res.text();
+    const fmt = data.format || (data.value.endsWith('.csv') ? 'csv' : 'json');
+    return fmt === 'csv' ? g2mDsv.csvParse(text, g2mDsv.autoType) : JSON.parse(text);
+  }
+  if ((data.type === undefined || data.type === 'inline') && data.value !== undefined) return structuredClone(data.value);
+  return undefined;
+}
+
+// chain：外层视图的 data（由近到远）；子节点的 data 只有 transform 时继承父视图的数据。
+function g2mDataNodes(o, out = [], seen = new Set(), chain = []) {
+  if (!o || typeof o !== 'object' || seen.has(o)) return out;
+  seen.add(o);
+  if (Array.isArray(o)) { o.forEach((x) => g2mDataNodes(x, out, seen, chain)); return out; }
+  const inner = o.data !== undefined ? [o.data, ...chain] : chain;
+  for (const [k, v] of Object.entries(o)) {
+    if (k === 'data' && v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.transform)
+      && v.transform.some((t) => t && G2M_CALLBACK_TRANSFORMS.has(t.type) && typeof t.callback === 'function')) out.push({ node: v, chain });
+    else if (k !== 'data') g2mDataNodes(v, out, seen, inner);
+  }
+  return out;
+}
+// 依次执行回调类变换；返回 [行, 最后执行的下标]。
+function g2mApply(rows, transform = []) {
+  let upto = -1;
+  for (const [i, t] of transform.entries()) {
+    if (!t || !G2M_CALLBACK_TRANSFORMS.has(t.type) || typeof t.callback !== 'function') break;
+    if (t.type === 'custom') rows = t.callback(rows);
+    else if (t.type === 'map') rows = rows.map(t.callback);
+    else rows = rows.filter(t.callback);
+    upto = i;
+  }
+  return [rows, upto];
+}
+// 数据节点的原始数据；没有自己的数据时取父视图（父视图的变换必须全部能执行）。
+async function g2mSource(data, chain) {
+  if (Array.isArray(data)) return structuredClone(data);
+  if (data && (data.type !== undefined || data.value !== undefined)) return g2mRawData(data);
+  if (!chain.length) return undefined;
+  const [parent, ...rest] = chain;
+  const rows = await g2mSource(parent, rest);
+  if (rows === undefined || Array.isArray(parent) || !parent.transform || !parent.transform.length) return rows;
+  const [out, upto] = g2mApply(rows, parent.transform);
+  return upto === parent.transform.length - 1 ? out : undefined;
+}
+
+async function g2mEvaluateData(chart) {
+  for (const { node, chain } of g2mDataNodes(chart._opts)) {
+    if (G2M_EVALUATED.has(node)) continue;
+    try {
+      const raw = await g2mSource(node, chain);
+      if (raw === undefined) continue;
+      const [rows, upto] = g2mApply(raw, node.transform);
+      if (upto < 0) continue;
+      const value = g2mPlainRows(rows);
+      if (JSON.stringify(value).length > 8e6) continue;
+      G2M_EVALUATED.set(node, { upto, value });
+      rewrite(chart);
+    } catch {}
+  }
+}
+
 function write(chart) {
   const file = process.env.SPEC_OUT;
   if (!file) return;
@@ -75,6 +228,35 @@ function camera(chart) {
   return { state, api };
 }
 
+// G 的 document：createElement(type, {style}) 记录成 `{type, style, children}` 树
+// （custom-pattern-with-g-api 用它画 pattern）。方法不可枚举，序列化只剩数据。
+function g2mGNode(type, cfg = {}) {
+  const n = { type, style: { ...(cfg.style || {}) } };
+  const hidden = {
+    appendChild(c) { (n.children ||= []).push(c); return c; },
+    append(...cs) { for (const c of cs) hidden.appendChild(c); },
+    removeChild(c) { if (n.children) n.children = n.children.filter((x) => x !== c); return c; },
+    setAttribute(k, v) { n.style[k] = v; },
+    getAttribute(k) { return n.style[k]; },
+    attr(k, v) { if (typeof k === 'object') Object.assign(n.style, k); else n.style[k] = v; return n; },
+    addEventListener() {}, removeEventListener() {},
+    setPosition() {}, translate() {}, translateLocal() {}, setLocalPosition() {}, rotate() {}, scale() {},
+    getBounds: () => ({ min: [0, 0], max: [0, 0] }), getRenderBounds: () => ({ min: [0, 0], max: [0, 0] }),
+  };
+  for (const [k, f] of Object.entries(hidden)) Object.defineProperty(n, k, { value: f, enumerable: false });
+  return n;
+}
+function g2mGDocument() {
+  return {
+    createElement: (type, cfg) => g2mGNode(type, cfg),
+    documentElement: g2mGNode('g'),
+    getElementsByClassName: () => [],
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+}
+
 // API 风格（chart.text().style(...)）：节点方法改写成 options 字段。
 const MARKS = ['interval', 'rect', 'point', 'area', 'line', 'vector', 'link', 'polygon', 'image', 'text', 'box', 'boxplot', 'shape', 'lineX', 'lineY', 'range', 'rangeX', 'rangeY', 'connector', 'cell', 'path', 'density', 'heatmap', 'wordCloud', 'gauge', 'liquid'];
 const OBJECT_PROPS = ['encode', 'scale', 'style', 'axis', 'legend', 'interaction', 'state', 'animate', 'theme', 'attr'];
@@ -98,9 +280,17 @@ export class Chart {
     for (const m of MARKS) this[m] = () => node(addChild(this._opts, { type: m }));
   }
   options(o) { if (o === undefined) return this._opts; this._opts = o; return this; }
-  render() { write(this); this._rendered = true; return Promise.resolve(this); }
+  render() {
+    // beforerender 里常常创建 pattern 等闭包对象（custom-pattern-with-g-api）。
+    for (const fn of (this._handlers && this._handlers.beforerender) || []) { try { fn(); } catch {} }
+    write(this);
+    this._rendered = true;
+    g2mEvaluateData(this);
+    return Promise.resolve(this);
+  }
   call(fn, ...args) { fn(this, ...args); return this; }
-  on() { return this; } off() { return this; } once() { return this; } emit() { return this; }
+  on(event, fn) { if (typeof fn === 'function') ((this._handlers ||= {})[event] ||= []).push(fn); return this; }
+  off() { return this; } once() { return this; } emit() { return this; }
   forceFit() { return this; } changeSize() { return this; } clear() { return this; } destroy() { return this; }
   getContainer() { return globalThis.document.createElement('div'); }
   getContext() {
@@ -111,7 +301,7 @@ export class Chart {
       removeChild(c) { return c; },
       addEventListener() {}, removeEventListener() {},
       getConfig: () => ({}),
-      document: globalThis.document,
+      document: g2mGDocument(),
     };
     return { canvas: this._canvas };
   }

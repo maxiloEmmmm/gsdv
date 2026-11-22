@@ -7,6 +7,11 @@
 //! - 函数：`abs min max round floor ceil sqrt pow log log10 exp`，
 //!   `format(v, ",.2f")`，`time(v, "%Y-%m")`，`len upper lower trim contains startsWith endsWith`，
 //!   `number string`
+//! - 字面量对象 / 数组上取值：`{a: 'x', 'b c': 2}[d.k]`、`{a: {x: 1}}[k].x`、`[{v: 1}][0].v`
+//! - 其他数据行：`__data[0].pv`、`__data[i - 1].x`、`__data.length`（G2 回调的数据数组参数）
+//! - 正则（转换工具把 JS 正则字面量写成方法）：`s.replaceRegex('\\.', 'g', '/')`、
+//!   `s.splitRegex('\\W')[0]`、`s.testRegex('^a', 'i')`；支持字符类、`\d \w \s \b`、分组、`|`、
+//!   量词（含惰性）、`^ $`、先行断言 `(?=…)` `(?!…)`，标志 `g` `i`；替换串支持 `$&`
 //!
 //! 没有循环、赋值和外部访问；解析一次后可以反复求值。
 
@@ -24,6 +29,14 @@ pub trait Scope {
     }
     /// 读取列表变量（G2 回调的数组参数，例如 tickFilter 的 `ticks`）：`ticks.length`、`ticks[i]`。
     fn list(&self, _name: &str) -> Option<Vec<Value>> {
+        None
+    }
+    /// 读取其他数据行的字段：`__data[k].field`（G2 回调的数据数组参数）。
+    fn row_field(&self, _index: usize, _name: &str) -> Value {
+        Value::Null
+    }
+    /// 数据行数：`__data.length`。
+    fn row_count(&self) -> Option<usize> {
         None
     }
 }
@@ -64,6 +77,8 @@ enum Node {
     Call(Arc<str>, Vec<Node>),
     /// 数组字面量（只在下标、includes 等处求值）。
     Arr(Vec<Node>),
+    /// 对象字面量（只在下标、属性处求值）：`{a: 1, 'b': 2}[k]`。
+    Obj(Vec<(Arc<str>, Node)>),
     /// 属性：`x.length`。
     Member(Box<Node>, Arc<str>),
     /// 下标：`[..][i]`、`d.x[expr]`。
@@ -104,9 +119,9 @@ enum Tok {
 }
 
 fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
-    const SYMS: [&str; 31] = [
+    const SYMS: [&str; 33] = [
         ">>>", "===", "!==", "**", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+", "-", "*",
-        "/", "%", "<", ">", "!", "?", ":", "(", ")", "[", "]", ".", ",", "=", "|", "&",
+        "/", "%", "<", ">", "!", "?", ":", "(", ")", "[", "]", ".", ",", "=", "|", "&", "{", "}",
     ];
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
@@ -356,6 +371,29 @@ impl Parser {
                 }
                 Node::Arr(items)
             }
+            Tok::Sym("{") => {
+                let mut fields = Vec::new();
+                while !self.eat("}") {
+                    let at = self.at();
+                    let key: Arc<str> = match self.next() {
+                        Tok::Ident(k) | Tok::Str(k) => Arc::from(k),
+                        Tok::Num(n) => Value::Num(n).to_key(),
+                        _ => {
+                            return Err(ExprError {
+                                at,
+                                message: "对象的键应该是名字、字符串或数字".into(),
+                            });
+                        }
+                    };
+                    self.expect(":")?;
+                    fields.push((key, self.expr()?));
+                    if !self.eat(",") {
+                        self.expect("}")?;
+                        break;
+                    }
+                }
+                Node::Obj(fields)
+            }
             Tok::Ident(name) => match name.as_str() {
                 "true" => Node::Lit(Value::Bool(true)),
                 "false" => Node::Lit(Value::Bool(false)),
@@ -518,6 +556,7 @@ fn collect_fields(node: &Node, out: &mut Vec<Arc<str>>) {
             collect_fields(c, out);
         }
         Node::Call(_, args) | Node::Arr(args) => args.iter().for_each(|a| collect_fields(a, out)),
+        Node::Obj(fields) => fields.iter().for_each(|(_, a)| collect_fields(a, out)),
         Node::Member(a, _) => collect_fields(a, out),
         Node::Index(a, b) => {
             collect_fields(a, out);
@@ -564,6 +603,28 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
             call(name, &vals)
         }
         Node::Arr(items) => items.first().map_or(Value::Null, |x| eval(x, scope)),
+        Node::Obj(_) => Value::Null,
+        // 字面量对象 / 数组上的取值（可以多层）。
+        Node::Member(..) | Node::Index(..) if pick(node, scope).is_some() => {
+            pick(node, scope).map_or(Value::Null, |n| eval(n, scope))
+        }
+        // 其他数据行：`__data[k].field`、`__data[k]['field']`。
+        Node::Member(base, _) | Node::Index(base, _) if data_row(base, scope).is_some() => {
+            let k = data_row(base, scope).unwrap_or(usize::MAX);
+            let name = match node {
+                Node::Index(_, key) => eval(key, scope).to_key(),
+                Node::Member(_, name) => name.clone(),
+                _ => return Value::Null,
+            };
+            scope.row_field(k, &name)
+        }
+        Node::Member(base, name)
+            if &**name == "length" && matches!(&**base, Node::Var(v) if &**v == "__data") =>
+        {
+            scope
+                .row_count()
+                .map_or(Value::Null, |n| Value::Num(n as f64))
+        }
         Node::Member(base, name) => {
             let v = eval(base, scope);
             match &**name {
@@ -623,11 +684,64 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
     }
 }
 
-/// 能当作列表求值的节点：数组字面量、`split(...)`。
+/// 字面量对象 / 数组上取值选中的子节点：`{a: {x: 1}}[k].x` → `1`；选不到（键不存在、
+/// 基底不是字面量、数组的 `.length`）返回 None。
+fn pick<'a>(node: &'a Node, scope: &dyn Scope) -> Option<&'a Node> {
+    fn child(base: &Node, key: Value) -> Option<&Node> {
+        match base {
+            Node::Obj(fields) => {
+                let k = key.to_key();
+                fields.iter().rev().find(|(n, _)| *n == k).map(|(_, v)| v)
+            }
+            Node::Arr(items) => key
+                .as_f64()
+                .filter(|i| *i >= 0.0 && i.fract() == 0.0)
+                .and_then(|i| items.get(i as usize)),
+            _ => None,
+        }
+    }
+    match node {
+        Node::Obj(_) | Node::Arr(_) => Some(node),
+        Node::Index(base, key) => child(pick(base, scope)?, eval(key, scope)),
+        Node::Member(base, name) => match pick(base, scope)? {
+            Node::Arr(_) => None,
+            b => child(b, Value::Str(name.clone())),
+        },
+        _ => None,
+    }
+}
+
+/// `__data[k]`：其他数据行的行号（负数、非整数给 usize::MAX，读出来是空值）。
+fn data_row(node: &Node, scope: &dyn Scope) -> Option<usize> {
+    match node {
+        Node::Index(base, k) if matches!(&**base, Node::Var(v) if &**v == "__data") => Some(
+            eval(k, scope)
+                .as_f64()
+                .filter(|k| *k >= 0.0 && k.fract() == 0.0)
+                .map_or(usize::MAX, |k| k as usize),
+        ),
+        _ => None,
+    }
+}
+
+/// 能当作列表求值的节点：数组字面量、`split(...)`、`splitRegex(...)`。
 fn list(node: &Node, scope: &dyn Scope) -> Option<Vec<Value>> {
     match node {
         Node::Var(name) => scope.list(name),
         Node::Arr(items) => Some(items.iter().map(|x| eval(x, scope)).collect()),
+        Node::Method(base, name, args) if &**name == "splitRegex" => {
+            let s = eval(base, scope).to_string();
+            let arg = |i: usize| {
+                args.get(i)
+                    .map(|a| eval(a, scope).to_string())
+                    .unwrap_or_default()
+            };
+            Some(
+                regex::Regex::parse(&arg(0), &arg(1))
+                    .map(|re| re.split(&s).into_iter().map(Value::from).collect())
+                    .unwrap_or_default(),
+            )
+        }
         Node::Method(base, name, args) if &**name == "split" => {
             let s = eval(base, scope).to_string();
             let sep = args
@@ -671,6 +785,7 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
             "getHours" | "getUTCHours" => Some(Value::Num(f64::from(dt.hour))),
             "getMinutes" | "getUTCMinutes" => Some(Value::Num(f64::from(dt.minute))),
             "getSeconds" | "getUTCSeconds" => Some(Value::Num(f64::from(dt.second))),
+            "getMilliseconds" | "getUTCMilliseconds" => Some(Value::Num(f64::from(dt.millis))),
             "getTime" | "valueOf" => Some(Value::Num(t as f64)),
             "toLocaleDateString" | "toLocaleDatestring" => {
                 Some(Value::from(crate::format::time_format(t, "%Y-%m-%d", 0)))
@@ -748,6 +863,14 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
                 .map_or(-1.0, |p| v.to_string()[..p].chars().count() as f64),
         ),
         "replace" | "replaceAll" => Value::from(v.to_string().replace(&arg_s(0), &arg_s(1))),
+        "replaceRegex" => match regex::Regex::parse(&arg_s(0), &arg_s(1)) {
+            Some(re) => Value::from(re.replace(&v.to_string(), &arg_s(2))),
+            None => Value::Null,
+        },
+        "testRegex" => match regex::Regex::parse(&arg_s(0), &arg_s(1)) {
+            Some(re) => Value::Bool(re.is_match(&v.to_string())),
+            None => Value::Null,
+        },
         "charAt" => Value::from(
             v.to_string()
                 .chars()
@@ -949,6 +1072,425 @@ impl Scope for RowScope<'_> {
             // 单独的 `d`：标量数据（字段 value）或当前值。
             "d" | "datum" => self.value.clone().or_else(|| Some(self.row.get("value"))),
             _ => None,
+        }
+    }
+
+    fn row_field(&self, index: usize, name: &str) -> Value {
+        if index < self.row.table.len() {
+            crate::data::Row {
+                table: self.row.table,
+                index,
+            }
+            .get(name)
+        } else {
+            Value::Null
+        }
+    }
+
+    fn row_count(&self) -> Option<usize> {
+        Some(self.row.table.len())
+    }
+}
+
+/// 小型回溯正则（JS 正则语法的子集），给 `replaceRegex` / `splitRegex` / `testRegex` 用。
+mod regex {
+    #[derive(Debug, Clone)]
+    enum Item {
+        Char(char),
+        Range(char, char),
+        /// `\d` / `\D`（true 表示取反）。
+        Digit(bool),
+        Word(bool),
+        Space(bool),
+    }
+
+    #[derive(Debug, Clone)]
+    enum Re {
+        Char(char),
+        Any,
+        Class(Vec<Item>, bool),
+        Start,
+        End,
+        /// `\b`；true 表示 `\B`。
+        Boundary(bool),
+        Group(Vec<Vec<Re>>),
+        /// 先行断言；true 表示 `(?!…)`。
+        Look(Vec<Vec<Re>>, bool),
+        /// (内容, 最少, 最多, 贪婪)。
+        Repeat(Box<Re>, usize, usize, bool),
+    }
+
+    /// 已解析的正则。
+    pub struct Regex {
+        alt: Vec<Vec<Re>>,
+        global: bool,
+        icase: bool,
+    }
+
+    fn word(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_'
+    }
+
+    fn escape_char(e: char) -> char {
+        match e {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'f' => '\u{c}',
+            'v' => '\u{b}',
+            '0' => '\0',
+            c => c,
+        }
+    }
+
+    fn class_escape(e: char) -> Item {
+        match e {
+            'd' => Item::Digit(false),
+            'D' => Item::Digit(true),
+            'w' => Item::Word(false),
+            'W' => Item::Word(true),
+            's' => Item::Space(false),
+            'S' => Item::Space(true),
+            c => Item::Char(escape_char(c)),
+        }
+    }
+
+    struct Parser<'a> {
+        c: &'a [char],
+        i: usize,
+    }
+
+    impl Parser<'_> {
+        fn peek(&self, k: usize) -> Option<char> {
+            self.c.get(self.i + k).copied()
+        }
+
+        fn alt(&mut self) -> Option<Vec<Vec<Re>>> {
+            let mut out = vec![self.seq()?];
+            while self.peek(0) == Some('|') {
+                self.i += 1;
+                out.push(self.seq()?);
+            }
+            Some(out)
+        }
+
+        fn seq(&mut self) -> Option<Vec<Re>> {
+            let mut out = Vec::new();
+            while let Some(c) = self.peek(0) {
+                if c == '|' || c == ')' {
+                    break;
+                }
+                let atom = self.atom()?;
+                out.push(self.quant(atom));
+            }
+            Some(out)
+        }
+
+        fn quant(&mut self, atom: Re) -> Re {
+            let (min, max) = match self.peek(0) {
+                Some('*') => (0, usize::MAX),
+                Some('+') => (1, usize::MAX),
+                Some('?') => (0, 1),
+                Some('{') => {
+                    let body: String = self.c[self.i + 1..]
+                        .iter()
+                        .take_while(|c| **c != '}')
+                        .collect();
+                    let close = self.i + 1 + body.chars().count();
+                    let mut parts = body.splitn(2, ',');
+                    let lo = parts.next().and_then(|p| p.trim().parse::<usize>().ok());
+                    let hi = match parts.next() {
+                        None => lo,
+                        Some(h) if h.trim().is_empty() => Some(usize::MAX),
+                        Some(h) => h.trim().parse::<usize>().ok(),
+                    };
+                    match (lo, hi) {
+                        (Some(lo), Some(hi)) if close < self.c.len() => {
+                            self.i = close;
+                            (lo, hi)
+                        }
+                        // 不是量词：`{` 当普通字符。
+                        _ => return atom,
+                    }
+                }
+                _ => return atom,
+            };
+            self.i += 1;
+            let greedy = if self.peek(0) == Some('?') {
+                self.i += 1;
+                false
+            } else {
+                true
+            };
+            Re::Repeat(Box::new(atom), min, max, greedy)
+        }
+
+        fn atom(&mut self) -> Option<Re> {
+            let c = self.peek(0)?;
+            self.i += 1;
+            Some(match c {
+                '.' => Re::Any,
+                '^' => Re::Start,
+                '$' => Re::End,
+                '(' => {
+                    let look = if self.peek(0) == Some('?') {
+                        let kind = self.peek(1)?;
+                        self.i += 2;
+                        match kind {
+                            ':' => None,
+                            '=' => Some(false),
+                            '!' => Some(true),
+                            _ => return None,
+                        }
+                    } else {
+                        None
+                    };
+                    let alt = self.alt()?;
+                    if self.peek(0) != Some(')') {
+                        return None;
+                    }
+                    self.i += 1;
+                    match look {
+                        Some(neg) => Re::Look(alt, neg),
+                        None => Re::Group(alt),
+                    }
+                }
+                '[' => {
+                    let neg = self.peek(0) == Some('^');
+                    if neg {
+                        self.i += 1;
+                    }
+                    let mut items = Vec::new();
+                    loop {
+                        let c = self.peek(0)?;
+                        self.i += 1;
+                        if c == ']' {
+                            break;
+                        }
+                        let item = if c == '\\' {
+                            let e = self.peek(0)?;
+                            self.i += 1;
+                            class_escape(e)
+                        } else {
+                            Item::Char(c)
+                        };
+                        match item {
+                            Item::Char(lo)
+                                if self.peek(0) == Some('-')
+                                    && self.peek(1).is_some_and(|c| c != ']') =>
+                            {
+                                let mut hi = self.peek(1)?;
+                                self.i += 2;
+                                if hi == '\\' {
+                                    hi = escape_char(self.peek(0)?);
+                                    self.i += 1;
+                                }
+                                items.push(Item::Range(lo, hi));
+                            }
+                            item => items.push(item),
+                        }
+                    }
+                    Re::Class(items, neg)
+                }
+                '\\' => {
+                    let e = self.peek(0)?;
+                    self.i += 1;
+                    match e {
+                        'b' => Re::Boundary(false),
+                        'B' => Re::Boundary(true),
+                        _ => match class_escape(e) {
+                            Item::Char(c) => Re::Char(c),
+                            item => Re::Class(vec![item], false),
+                        },
+                    }
+                }
+                '*' | '+' | '?' => return None,
+                c => Re::Char(c),
+            })
+        }
+    }
+
+    struct Matcher<'a> {
+        s: &'a [char],
+        icase: bool,
+    }
+
+    type Cont<'k> = &'k mut dyn FnMut(usize) -> bool;
+
+    impl Matcher<'_> {
+        fn same(&self, a: char, b: char) -> bool {
+            a == b || (self.icase && a.to_lowercase().eq(b.to_lowercase()))
+        }
+
+        fn item(&self, it: &Item, c: char) -> bool {
+            match it {
+                Item::Char(x) => self.same(*x, c),
+                Item::Range(a, b) => {
+                    (*a..=*b).contains(&c)
+                        || (self.icase
+                            && ((*a..=*b).contains(&c.to_ascii_lowercase())
+                                || (*a..=*b).contains(&c.to_ascii_uppercase())))
+                }
+                Item::Digit(neg) => c.is_ascii_digit() != *neg,
+                Item::Word(neg) => word(c) != *neg,
+                Item::Space(neg) => c.is_whitespace() != *neg,
+            }
+        }
+
+        fn alt(&self, alt: &[Vec<Re>], i: usize, k: Cont<'_>) -> bool {
+            alt.iter().any(|seq| self.seq(seq, i, k))
+        }
+
+        fn seq(&self, seq: &[Re], i: usize, k: Cont<'_>) -> bool {
+            match seq.split_first() {
+                None => k(i),
+                Some((first, rest)) => self.node(first, i, &mut |j| self.seq(rest, j, k)),
+            }
+        }
+
+        fn node(&self, n: &Re, i: usize, k: Cont<'_>) -> bool {
+            let s = self.s;
+            match n {
+                Re::Char(c) => i < s.len() && self.same(*c, s[i]) && k(i + 1),
+                Re::Any => i < s.len() && s[i] != '\n' && k(i + 1),
+                Re::Class(items, neg) => {
+                    i < s.len() && items.iter().any(|it| self.item(it, s[i])) != *neg && k(i + 1)
+                }
+                Re::Start => i == 0 && k(i),
+                Re::End => i == s.len() && k(i),
+                Re::Boundary(neg) => {
+                    let before = i > 0 && word(s[i - 1]);
+                    let after = i < s.len() && word(s[i]);
+                    (before != after) != *neg && k(i)
+                }
+                Re::Group(alt) => self.alt(alt, i, k),
+                Re::Look(alt, neg) => self.alt(alt, i, &mut |_| true) != *neg && k(i),
+                Re::Repeat(inner, min, max, greedy) => {
+                    self.repeat(inner, (*min, *max, *greedy), i, 0, k)
+                }
+            }
+        }
+
+        fn repeat(
+            &self,
+            inner: &Re,
+            (min, max, greedy): (usize, usize, bool),
+            i: usize,
+            count: usize,
+            k: Cont<'_>,
+        ) -> bool {
+            let spec = (min, max, greedy);
+            if count < min {
+                return self.node(inner, i, &mut |j| self.repeat(inner, spec, j, count + 1, k));
+            }
+            let more = |k: Cont<'_>| {
+                count < max
+                    && self.node(inner, i, &mut |j| {
+                        j != i && self.repeat(inner, spec, j, count + 1, k)
+                    })
+            };
+            // 顺序决定先试哪种匹配（贪婪先多后少），`||` 在这里不能交换。
+            #[allow(clippy::if_same_then_else)]
+            if greedy {
+                more(k) || k(i)
+            } else {
+                k(i) || more(k)
+            }
+        }
+    }
+
+    impl Regex {
+        /// 解析 JS 正则源码与标志（`g` 全局、`i` 忽略大小写）。
+        pub fn parse(pattern: &str, flags: &str) -> Option<Regex> {
+            let chars: Vec<char> = pattern.chars().collect();
+            let mut p = Parser { c: &chars, i: 0 };
+            let alt = p.alt()?;
+            (p.i == chars.len()).then_some(Regex {
+                alt,
+                global: flags.contains('g'),
+                icase: flags.contains('i'),
+            })
+        }
+
+        /// 从 `at` 开始锚定匹配，返回结束位置。
+        fn match_at(&self, s: &[char], at: usize) -> Option<usize> {
+            let m = Matcher {
+                s,
+                icase: self.icase,
+            };
+            let mut end = None;
+            m.alt(&self.alt, at, &mut |e| {
+                end = Some(e);
+                true
+            });
+            end
+        }
+
+        /// 从 `from` 起第一个匹配：(开始, 结束)。
+        fn find(&self, s: &[char], from: usize) -> Option<(usize, usize)> {
+            (from..=s.len()).find_map(|q| self.match_at(s, q).map(|e| (q, e)))
+        }
+
+        /// `test`。
+        pub fn is_match(&self, s: &str) -> bool {
+            let chars: Vec<char> = s.chars().collect();
+            self.find(&chars, 0).is_some()
+        }
+
+        /// `replace`：`g` 时替换全部；替换串里的 `$&` 是匹配到的文本。
+        pub fn replace(&self, s: &str, with: &str) -> String {
+            let chars: Vec<char> = s.chars().collect();
+            let mut out = String::new();
+            let mut pos = 0;
+            while pos <= chars.len() {
+                let Some((a, b)) = self.find(&chars, pos) else {
+                    break;
+                };
+                out.extend(&chars[pos..a]);
+                let matched: String = chars[a..b].iter().collect();
+                out.push_str(&with.replace("$&", &matched));
+                pos = if b == a {
+                    if let Some(c) = chars.get(a) {
+                        out.push(*c);
+                    }
+                    a + 1
+                } else {
+                    b
+                };
+                if !self.global {
+                    break;
+                }
+            }
+            if pos < chars.len() {
+                out.extend(&chars[pos..]);
+            }
+            out
+        }
+
+        /// `split`（JS 语义：空匹配不切出空串）。
+        pub fn split(&self, s: &str) -> Vec<String> {
+            let chars: Vec<char> = s.chars().collect();
+            if chars.is_empty() {
+                return if self.match_at(&chars, 0).is_some() {
+                    Vec::new()
+                } else {
+                    vec![String::new()]
+                };
+            }
+            let mut parts = Vec::new();
+            let (mut p, mut q) = (0, 0);
+            while q < chars.len() {
+                match self.match_at(&chars, q) {
+                    Some(e) if e != p => {
+                        parts.push(chars[p..q].iter().collect());
+                        p = e;
+                        q = p;
+                    }
+                    _ => q += 1,
+                }
+            }
+            parts.push(chars[p..].iter().collect());
+            parts
         }
     }
 }

@@ -57,7 +57,11 @@ function make(pkg) {
   }
   if (pkg === '@antv/g2-extension-3d') { m.threedlib = lib; return m; }
   if (pkg === '@antv/g2-extension-plot') { m.plotlib = lib; return m; }
-  if (pkg === '@antv/g-pattern') { for (const n of ['lines', 'dots', 'squares']) m[n] = () => stub(); return m; }
+  if (pkg === '@antv/g-pattern') {
+    // `dots(cfg)` → `{type: 'dots', ...cfg}`（termchart 的 pattern 纹理）；`__pattern` 让 g2.js 捕获闭包时认出来。
+    for (const n of ['lines', 'dots', 'squares']) m[n] = Object.assign((cfg = {}) => ({ type: n, ...cfg }), { __pattern: n });
+    return m;
+  }
   if (pkg === '@antv/g-lottie-player') { m.loadAnimation = () => stub(); return m; }
   return m;
 }

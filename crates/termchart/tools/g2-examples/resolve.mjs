@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { csvParse, autoType } from 'd3-dsv';
+import { convert, IR } from './convert.mjs';
 const WORK = process.env.WORK || '/tmp/g2-harness';
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
 
@@ -129,21 +130,137 @@ function fnToExpr(src) {
   return body;
 }
 
+// 旧转换的结果是否引用了闭包常量（mocks/g2.js 捕获的 `__env`）：引用了就改用 convert.mjs 内联。
+function usesEnv(e, env) {
+  if (!env) return false;
+  const text = typeof e === 'string' ? e : JSON.stringify(e);
+  return Object.keys(env).some((name) => new RegExp(`(?<![\\w$.'"])${name.replace(/[$]/g, '\\$')}(?![\\w$'"])`).test(text));
+}
+
+// 未能转换的回调（写到 WORK/unsupported.json，供统计）。
+const unsupported = [];
+let currentFile = '';
+
+function convertFn(v, path, opts) {
+  const r = convert(v.__fn, v.__env || {}, opts);
+  if (r.ok) { stats.fnNew = (stats.fnNew || 0) + 1; return r.value; }
+  unsupported.push({ file: currentFile, path, reason: r.reason });
+  return null;
+}
+
+// html 回调（终端画不了 html）：只留可见文本。返回 {key: 新值} 或 null。
+// - 坐标轴 `labelRender(datum)` → `labelFormatter`（datum.label / datum.value → 刻度值 d）；
+// - 标签 `render(text, datum, i, data)` → 标签的 `text`；
+// - tooltip `render` → 不转换（用默认 tooltip）。
+// 原回调保留在 `{__html: 源码}`。
+function htmlRender(v, k, path) {
+  const fn = v[k];
+  if (!fn || typeof fn !== 'object' || fn.__fn === undefined) return null;
+  const html = { __html: fn.__fn };
+  if (k === 'render' && /\.tooltip$/.test(path)) return { [k]: html };
+  if (k === 'labelRender') {
+    const datum = IR.obj({ label: IR.expr('d'), value: IR.expr('d'), id: IR.expr('i') });
+    const r = convertFn(fn, `${path}.${k}`, { html: true, params: [datum, IR.expr('i'), IR.data()] });
+    if (!r || !r.expr) return null;
+    return v.labelFormatter === undefined ? { [k]: html, labelFormatter: r } : { [k]: html };
+  }
+  if (k === 'render' && /\.labels\[\d+\]$/.test(path)) {
+    const text = typeof v.text === 'string' ? IR.expr(/^[A-Za-z_$][\w$]*$/.test(v.text) ? `d.${v.text}` : `d[${JSON.stringify(v.text)}]`) : IR.expr('d');
+    const r = convertFn(fn, `${path}.${k}`, { html: true, params: [text, IR.expr('d'), IR.expr('i'), IR.data()] });
+    if (!r || !r.expr) return null;
+    return { [k]: html, text: r };
+  }
+  return null;
+}
+
+// 回调转换：旧的正则转换优先（结果保持不变）；失败或引用了闭包常量时用 convert.mjs。
+function fnValue(v, path) {
+  // d3-interpolate 的颜色插值函数（interpolateHcl 等）：换成名字。
+  if (/\.interpolate$/.test(path)) {
+    const m = v.__fn.match(/\(start = (hcl|lab|hsl|cubehelix|rgb)\(start\)\)/);
+    if (m) return m[1];
+  }
+  const e = fnToExpr(v.__fn);
+  if (e !== null && !usesEnv(e, v.__env)) return typeof e === 'object' ? e : { expr: e };
+  const r = convertFn(v, path, {});
+  if (r !== null) return r;
+  if (e !== null) return typeof e === 'object' ? e : { expr: e };
+  return { __unsupported_fn: v.__fn };
+}
+
+// 数据变换里的回调能否转换（决定是否改用 mocks/g2.js 捕获时算好的数据）。
+function transformConvertible(t) {
+  if (!t || typeof t !== 'object') return true;
+  const cb = t.callback;
+  if (!cb || cb.__fn === undefined) return true;
+  if (t.type === 'custom' && /^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/.test(cb.__fn)) return true;
+  // 旧转换能处理的保持原样（例如 sankey 的 `data => ({links: data})`）。
+  const old = fnToExpr(cb.__fn);
+  if (old !== null && !usesEnv(old, cb.__env)) return true;
+  return convert(cb.__fn, cb.__env || {}, t.type === 'custom' ? { mode: 'data' } : {}).ok;
+}
+
 async function walk(v, path) {
-  if (Array.isArray(v)) return Promise.all(v.map((x, i) => walk(x, `${path}[${i}]`)));
+  if (Array.isArray(v)) {
+    const items = await Promise.all(v.map((x, i) => walk(x, `${path}[${i}]`)));
+    // custom 数据变换：`data => data.map(…)` 换成 map / filter 变换。
+    if (/\.data\.transform$/.test(path)) {
+      const out = [];
+      items.forEach((t, i) => {
+        const cb = v[i] && v[i].type === 'custom' && v[i].callback;
+        if (cb && cb.__fn !== undefined && t.type === 'custom') {
+          const old = fnToExpr(cb.__fn);
+          if (old === null || usesEnv(old, cb.__env)) {
+            const at = `${path}[${i}].callback`;
+            const r = convertFn(cb, at, { mode: 'data' });
+            if (r) {
+              for (let j = unsupported.length - 1; j >= 0; j--) if (unsupported[j].file === currentFile && unsupported[j].path === at) unsupported.splice(j, 1);
+              out.push(...r);
+              return;
+            }
+          }
+        }
+        out.push(t);
+      });
+      return out;
+    }
+    return items;
+  }
   if (v && typeof v === 'object') {
     // d3-regression 的回归函数：换成原生的 regression 数据变换。
     if (v.type === 'custom' && v.callback && v.callback.__fn) {
       const m = v.callback.__fn.match(/^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/);
       if (m) return { type: 'regression', method: m[1] };
     }
-    if (v.__fn !== undefined) {
-      const e = fnToExpr(v.__fn);
-      if (e && typeof e === 'object') return e;
-      return e === null ? { __unsupported_fn: v.__fn } : { expr: e };
+    if (v.__fn !== undefined) return fnValue(v, path);
+    // 捕获时算好的数据（mocks/g2.js 执行了数据变换里的回调）：回调转换不了时直接用。
+    if (v.__evaluated && Array.isArray(v.transform)) {
+      const upto = v.__evaluated.upto;
+      if (!v.transform.slice(0, upto + 1).every(transformConvertible)) {
+        stats.evaluated = (stats.evaluated || 0) + 1;
+        const { __evaluated, transform, value, format, type, ...rest } = v;
+        const out = {};
+        for (const [k, x] of Object.entries(rest)) out[k] = await walk(x, `${path}.${k}`);
+        out.type = 'inline';
+        out.value = __evaluated.value;
+        const left = transform.slice(upto + 1);
+        if (left.length) out.transform = await walk(left, `${path}.transform`);
+        if (type === 'fetch' && typeof value === 'string') out.source = value;
+        return out;
+      }
     }
     const out = {};
-    for (const [k, x] of Object.entries(v)) out[k] = await walk(x, `${path}.${k}`);
+    const html = [];
+    for (const [k, x] of Object.entries(v)) {
+      if (k === '__evaluated') continue;
+      // 只处理旧转换失败的（返回纯文本的 render 维持原样）。
+      if ((k === 'render' || k === 'labelRender') && x && x.__fn !== undefined && fnToExpr(x.__fn) === null) {
+        const h = htmlRender(v, k, path);
+        if (h) { out[k] = null; html.push(h); continue; }
+      }
+      out[k] = await walk(x, `${path}.${k}`);
+    }
+    for (const h of html) Object.assign(out, h);
     // 远程数据：下载并内联。
     if (k_is_data(path) && out.type === 'fetch' && typeof out.value === 'string') {
       stats.fetch++;
@@ -164,6 +281,7 @@ async function walk(v, path) {
 function k_is_data(path) { return /\.data$/.test(path); }
 
 for (const f of fs.readdirSync(`${WORK}/specs`).filter((f) => f.endsWith('.json'))) {
+  currentFile = f;
   try {
     const raw = JSON.parse(fs.readFileSync(`${WORK}/specs/${f}`, 'utf8'));
     const spec = await walk(raw.options || {}, '$');
@@ -181,4 +299,5 @@ for (const f of fs.readdirSync(`${WORK}/specs`).filter((f) => f.endsWith('.json'
     console.error(f, String(e).slice(0, 200));
   }
 }
+fs.writeFileSync(`${WORK}/unsupported.json`, JSON.stringify(unsupported, null, 1));
 console.log(JSON.stringify(stats));
