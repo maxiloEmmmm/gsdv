@@ -43,13 +43,13 @@ pub struct Chart {
     stable_colors: bool,
     color_memory: std::collections::HashMap<(Arc<str>, Arc<str>), Vec<Value>>,
     x_window: Option<(String, f64)>,
+    keyframes: Option<crate::keyframe::Clock>,
 }
 
 impl Chart {
     /// 由 spec 创建。
     pub fn new(spec: Opt) -> Chart {
         Chart {
-            spec,
             registry: Arc::new(Registry::default()),
             prepared: None,
             error: None,
@@ -66,6 +66,8 @@ impl Chart {
             stable_colors: true,
             color_memory: std::collections::HashMap::new(),
             x_window: None,
+            keyframes: crate::keyframe::Clock::new(&spec),
+            spec,
         }
     }
 
@@ -126,6 +128,7 @@ impl Chart {
 
     /// 替换 spec。
     pub fn set_spec(&mut self, spec: Opt) {
+        self.keyframes = crate::keyframe::Clock::new(&spec);
         self.spec = spec;
         self.invalidate();
     }
@@ -140,6 +143,9 @@ impl Chart {
         self.prepared = None;
         self.error = None;
         self.version += 1;
+        if let Some(k) = &mut self.keyframes {
+            k.cache.iter_mut().for_each(|c| *c = None);
+        }
         if self.animate_updates {
             self.pending_animation = true;
         }
@@ -255,8 +261,26 @@ impl Chart {
     /// 执行 prepare（如已缓存则直接返回）。
     pub fn prepare(&mut self) -> Result<&Arc<Prepared>, SpecError> {
         if self.prepared.is_none() {
-            match prepare(&self.spec, &self.registry) {
+            // timingKeyframe：prepare 当前关键帧（每帧结果缓存）。
+            let frame = self.keyframes.as_ref().map(|k| k.frame());
+            if let Some(cached) = frame.and_then(|f| self.keyframes.as_ref()?.cache[f].clone()) {
+                self.prepared = Some(cached);
+                return Ok(self.prepared.as_ref().expect("刚刚设置"));
+            }
+            let frame_spec =
+                frame.and_then(|f| crate::keyframe::Timeline::frame_spec(&self.spec, f));
+            match prepare(frame_spec.as_ref().unwrap_or(&self.spec), &self.registry) {
                 Ok(mut p) => {
+                    if let Some(f) = frame {
+                        crate::keyframe::unify_keys(&mut p);
+                        self.pin_colors(&mut p);
+                        let p = Arc::new(p);
+                        if let Some(k) = &mut self.keyframes {
+                            k.cache[f] = Some(p.clone());
+                        }
+                        self.prepared = Some(p);
+                        return Ok(self.prepared.as_ref().expect("刚刚设置"));
+                    }
                     self.pin_colors(&mut p);
                     self.prepared = Some(Arc::new(p));
                     self.error = None;
@@ -309,6 +333,17 @@ impl Chart {
                 self.previous = old;
                 self.animation = Some((Instant::now(), self.duration()));
             }
+            // timingKeyframe 换帧：上一帧按 key / groupKey 配对后做 morph。
+            if let Some(k) = &mut self.keyframes
+                && let Some(t0) = k.transition.take()
+            {
+                let next = self.plan.as_ref().expect("刚刚设置");
+                self.previous = match (self.previous.take(), k.previous.take()) {
+                    (Some(p), Some(pp)) => Some(crate::keyframe::bridge(&p, next, &pp, &prepared)),
+                    _ => None,
+                };
+                self.animation = Some((t0, k.timeline.duration));
+            }
             self.pending_animation = false;
             self.plan_key = Some(key);
         }
@@ -347,6 +382,7 @@ impl Chart {
 
     /// 渲染到内部画布并返回它。spec 有错时画出错误信息。
     pub fn render(&mut self, width: u16, height: u16, state: &ChartState, now: Instant) -> &Raster {
+        self.advance_keyframes(now);
         if self.layout(width, height, state).is_none() {
             self.raster.reset(width, height, None);
             if let Some(e) = &self.error {
@@ -381,8 +417,45 @@ impl Chart {
         &self.raster
     }
 
+    /// 推进 timingKeyframe 时间线（`render` 会自动调用）。换帧时切换到新关键帧的 prepare 结果，
+    /// 下一次布局接上过渡动画。
+    pub fn advance_keyframes(&mut self, now: Instant) {
+        let Some(k) = &mut self.keyframes else {
+            return;
+        };
+        if k.advance(now) {
+            k.previous = self.prepared.take();
+            self.version += 1;
+            self.pending_animation = true;
+        }
+    }
+
+    /// 从头播放 timingKeyframe 序列。
+    pub fn restart_keyframes(&mut self, now: Instant) {
+        if let Some(k) = &mut self.keyframes {
+            if k.step != 0 {
+                k.previous = None;
+                self.prepared = None;
+                self.version += 1;
+            }
+            k.restart(now);
+            self.animation = None;
+            self.previous = None;
+        }
+    }
+
+    /// timingKeyframe 的进度：（当前步，总步数）；不是关键帧动画时为 `None`。
+    pub fn keyframe_step(&self) -> Option<(usize, usize)> {
+        self.keyframes
+            .as_ref()
+            .map(|k| (k.step, k.timeline.sequence.len()))
+    }
+
     /// 动画进行中时返回下一帧时间（交给 uiloop 的 `wake_at`）。
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
+        if let Some(t) = self.keyframes.as_ref().and_then(|k| k.next_frame(now)) {
+            return Some(t);
+        }
         let (start, d) = self.animation?;
         (now < start + d).then(|| now + Duration::from_millis(16))
     }

@@ -624,7 +624,7 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
             "getSeconds" | "getUTCSeconds" => Some(Value::Num(f64::from(dt.second))),
             "getTime" | "valueOf" => Some(Value::Num(t as f64)),
             "toLocaleDateString" | "toLocaleDatestring" => {
-                Some(Value::from(crate::format::time_format(t, "%Y/%m/%d", 0)))
+                Some(Value::from(crate::format::time_format(t, "%Y-%m-%d", 0)))
             }
             "toUTCString" | "toUTCstring" => Some(Value::from(crate::format::time_format(
                 t,

@@ -197,6 +197,10 @@ pub fn layout(prep: &Prepared, w: u16, h: u16, state: &ChartState, options: Layo
         series_values: HashMap::new(),
     };
     for (vi, view) in prep.views.iter().enumerate() {
+        // facetCircle 的分面按外圈视图的极坐标放进各自的扇形（需要已布局的外圈视图）。
+        let placed =
+            crate::facet_circle::place(view, &prep.views[..vi], &plan.views, w, h, options.aspect);
+        let view = placed.as_ref().unwrap_or(view);
         let vp = layout_view(
             vi,
             view,
@@ -231,10 +235,15 @@ fn layout_view(
     elements: &mut Vec<Element>,
     series_values: &mut HashMap<(u32, u32), (String, String)>,
 ) -> ViewPlan {
+    // chartIndex：按指针处的值归一化折线（改变 y 数据与定义域）。
+    let indexed = crate::pointer::chart_index_view(view, vi, state);
+    let view = indexed.as_ref().unwrap_or(view);
     let theme = &view.theme;
     let rect = view_rect(view.area, w, h);
     let (vx, vy, vw, vh) = rect;
-    let coord_opts = view.opts.get("coordinate");
+    // fisheye 交互：在坐标系上追加焦点跟随指针的 fisheye 变换。
+    let fisheye = crate::pointer::fisheye_coordinate(view, vi, state);
+    let coord_opts = fisheye.as_ref().unwrap_or(view.opts.get("coordinate"));
     let (_, kind) = crate::coord::parse(coord_opts);
     let facet = view.opts.get("facet").bool() == Some(true);
     // ---- 非位置比例尺（与尺寸无关）----
@@ -381,6 +390,9 @@ fn layout_view(
             top += rows
         }
     }
+    // 组件坐标轴、平行坐标轴、连续大小图例需要的额外空间。
+    let extra = crate::guide::reserve(view, kind, (vx, vy + top, vw, vh - top), &mut legends);
+    top += extra.legend_rows;
     // ---- 坐标轴 ----
     let x_key = find("x");
     let y_key = find("y");
@@ -484,6 +496,12 @@ fn layout_view(
             Some(p) => (p.max(left_w), p, p, p),
             None => (left_w, right, 0, 0),
         };
+        let (pl, pr, pt, pb) = (
+            pl + extra.left,
+            pr.max(extra.right),
+            pt + extra.top,
+            pb + extra.bottom,
+        );
         ph = (ph - pt - pb).max(1);
         plot_x = f64::from(vx + pl);
         plot_y = f64::from(vy + top + left_title_row + pt);
@@ -627,6 +645,13 @@ fn layout_view(
             });
         }
     }
+    axes.extend(crate::guide::axes(
+        view,
+        &scales,
+        &coord,
+        kind,
+        (plot_x, plot_y, plot_w, plot_h),
+    ));
     // 底部图例的行位置。
     let bottom_y = vy + vh - legend_rows_bottom;
     for l in &mut legends {

@@ -117,7 +117,8 @@ fn expand(
         mark.obj_mut().set("data", data.clone());
         let mut view = Opt::obj();
         for key in VIEW_KEYS {
-            if !node.get(key).is_null() {
+            // 组件 mark 的 title 属于坐标轴或图例。
+            if !node.get(key).is_null() && !(key == "title" && crate::mark::is_component(ty)) {
                 view.obj_mut().set(key, node.get(key).clone());
             }
         }
@@ -196,6 +197,23 @@ fn expand(
         }
         "facetRect" => facet_rect(node, area, &data, path, registry, out)?,
         "repeatMatrix" => repeat_matrix(node, area, &data, path, registry, out)?,
+        "facetCircle" => {
+            let layered = crate::facet_circle::rewrite(node, &data, path)?;
+            expand(&layered, area, &data, path, registry, out)?;
+        }
+        // 静态展开只取第一个关键帧；播放由 `Chart` 的关键帧时钟负责（见 `keyframe` 模块）。
+        "timingKeyframe" => {
+            if let Some(first) = crate::keyframe::Timeline::frame_spec(node, 0) {
+                expand(
+                    &first,
+                    area,
+                    &data,
+                    &format!("{path}.children[0]"),
+                    registry,
+                    out,
+                )?;
+            }
+        }
         "" => return Err(err(&format!("{path}.type"), "缺少 type")),
         other => {
             return Err(err(
@@ -837,7 +855,9 @@ fn build_mark(
         transform::apply(&Opt::from(*t), &mut state).map_err(|e| err(path, e))?;
     }
     for c in &props.channels {
-        if c.required && state.channel(c.name).is_none() {
+        // 平行坐标用 position 通道代替 x / y。
+        let parallel = state.channel("position").is_some() && matches!(c.name, "x" | "y");
+        if c.required && state.channel(c.name).is_none() && !parallel {
             let fields: Vec<&str> = state.data.names().iter().map(|n| &**n).collect();
             return Err(err(
                 &format!("{path}.encode.{}", c.name),
@@ -951,8 +971,15 @@ fn prepare_view(
     for (mi, m) in marks.iter().enumerate() {
         let props = m.mark.props();
         for c in &m.state.channels {
+            let independent = props
+                .channels
+                .iter()
+                .any(|d| d.independent && c.name.starts_with(d.name));
             let key = if c.constant || c.visual {
                 format!("{}#{mi}", c.name)
+            } else if independent {
+                // 独立通道（position、position1…）各自一个比例尺（G2 `independent`）。
+                c.name.to_string()
             } else {
                 scale_key(&c.name, &m.state.opts)
             };

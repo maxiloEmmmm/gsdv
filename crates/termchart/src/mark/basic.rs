@@ -259,6 +259,7 @@ impl Mark for Line {
             channels: vec![
                 ChannelDesc::new("x").required(),
                 ChannelDesc::new("y").required(),
+                ChannelDesc::new("position").independent(),
                 ChannelDesc::new("series").scale(Kind::Identity),
                 ChannelDesc::new("size"),
             ],
@@ -271,6 +272,10 @@ impl Mark for Line {
     }
 
     fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
+        if ctx.kind.parallel && ctx.v("position").is_some() {
+            component::parallel_geometry(ctx, out);
+            return;
+        }
         let (Some(xs), Some(ys)) = (ctx.v("x"), ctx.v("y")) else {
             return;
         };

@@ -106,3 +106,32 @@ fn nested_fields_methods_and_arrays() {
     assert!(eval_on("void 0", &t).is_null());
     assert!(eval_on("NaN", &t).is_null());
 }
+
+#[test]
+fn method_calls_on_values_format_like_js() {
+    let eval = |src: &str, column: crate::data::Column| {
+        let mut table = crate::data::Table::new();
+        table.set_column("v", column);
+        Expr::parse(src)
+            .expect("parse")
+            .eval(&RowScope {
+                row: crate::data::Row {
+                    table: &table,
+                    index: 0,
+                },
+                value: None,
+            })
+            .to_string()
+    };
+    assert_eq!(
+        eval(
+            "d.v.toLocaleDateString()",
+            crate::data::Column::Time(vec![Some(86_400_000)])
+        ),
+        "1970-01-02"
+    );
+    assert_eq!(
+        eval("d.v.toFixed(1)", crate::data::Column::Num(vec![2.345])),
+        "2.3"
+    );
+}

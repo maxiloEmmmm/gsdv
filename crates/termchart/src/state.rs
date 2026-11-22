@@ -30,6 +30,33 @@ pub struct ChartState {
     pub focus: Option<Arc<str>>,
     /// 动画：开始时刻与时长；`None` 表示没有进行中的动画。
     pub animation: Option<(Instant, Duration)>,
+    /// elementHoverScale：指针下被放大强调的图元 key（不让其他图元变暗）。
+    pub hover: HashSet<Arc<str>>,
+    /// elementPointMove：正在拖动的点（预览，松开时发出 [`Action::PointMoved`]）。
+    pub point_move: Option<PointMove>,
+    /// chartIndex：（视图下标，x 数据值）；折线按该 x 处的值归一化（影响布局）。
+    pub chart_index: Option<(usize, f64)>,
+    /// fisheye：（视图下标，焦点 x，焦点 y），焦点是绘图区内的归一化位置（影响布局）。
+    pub fisheye: Option<(usize, f64, f64)>,
+}
+
+/// elementPointMove 拖动中的点：宿主在收到 [`Action::PointMoved`] 后自行修改数据。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointMove {
+    /// 视图下标。
+    pub view: usize,
+    /// 图元 key。
+    pub key: Arc<str>,
+    /// 数据行。
+    pub row: u32,
+    /// 被修改的字段（y 通道的来源字段；没有字段时为 `y`）。
+    pub field: Arc<str>,
+    /// 原值（数据单位，已减去堆叠基线）。
+    pub from: f64,
+    /// 新值（数据单位，已减去堆叠基线）。
+    pub value: f64,
+    /// 拖动点所在格。
+    pub cell: (u16, u16),
 }
 
 /// 交互动作。
@@ -61,6 +88,16 @@ pub enum Action {
     Animate(Instant, Duration),
     /// 业务事件（交给宿主转发）。
     Emit(String, Option<Arc<str>>),
+    /// elementHoverScale：设置被放大强调的图元。
+    Hover(HashSet<Arc<str>>),
+    /// elementPointMove：拖动预览（`None` 结束）。
+    PointMove(Option<PointMove>),
+    /// elementPointMove 完成：业务事件，宿主据此修改数据（`apply` 不改状态）。
+    PointMoved(PointMove),
+    /// chartIndex：设置索引位置（`None` 恢复原图）。
+    ChartIndex(Option<(usize, f64)>),
+    /// fisheye：设置焦点（`None` 取消）。
+    Fisheye(Option<(usize, f64, f64)>),
 }
 
 impl ChartState {
@@ -114,7 +151,11 @@ impl ChartState {
             Action::Focus(f) => self.focus = f,
             Action::Lock(l) => self.locked = l,
             Action::Animate(start, duration) => self.animation = Some((start, duration)),
-            Action::Emit(..) => return false,
+            Action::Emit(..) | Action::PointMoved(_) => return false,
+            Action::Hover(set) => self.hover = set,
+            Action::PointMove(m) => self.point_move = m,
+            Action::ChartIndex(c) => self.chart_index = c,
+            Action::Fisheye(f) => self.fisheye = f,
         }
         *self != before
     }
@@ -145,6 +186,13 @@ impl ChartState {
             .collect();
         vp.sort();
         vp.hash(&mut h);
+        // chartIndex 与 fisheye 改变比例尺或坐标系，需要重新布局。
+        if let Some((v, x)) = self.chart_index {
+            (v, x.to_bits()).hash(&mut h);
+        }
+        if let Some((v, x, y)) = self.fisheye {
+            (v, x.to_bits(), y.to_bits()).hash(&mut h);
+        }
         h.finish()
     }
 }
