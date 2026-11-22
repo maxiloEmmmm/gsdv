@@ -1443,6 +1443,20 @@ fn loess(pts: &[(f64, f64)], bandwidth: f64) -> Vec<(f64, f64)> {
     p.iter().zip(fit).map(|(q, y)| (q.0, y)).collect()
 }
 
+/// 字符串列的值都是数字（或空）时转成数值列；否则 None。
+fn numeric_strings(column: &Column) -> Option<Column> {
+    if !matches!(column, Column::Str(_)) {
+        return None;
+    }
+    let values: Option<Vec<Value>> = (0..column.len())
+        .map(|r| match column.get(r) {
+            Value::Str(s) => s.trim().parse::<f64>().ok().map(Value::Num),
+            v => Some(v),
+        })
+        .collect();
+    values.map(Column::from_values)
+}
+
 /// 选项树里有没有字符串包含 `needle`（表达式源码）。
 fn mentions(o: &Opt, needle: &str) -> bool {
     match o {
@@ -1769,7 +1783,15 @@ fn build_mark(
                 &channel_path,
             ));
         }
-        if let Some(c) = resolve_encode(&name, &value, &table, &channel_path)? {
+        if let Some(mut c) = resolve_encode(&name, &value, &table, &channel_path)? {
+            // 显式的连续比例尺上，数字字符串按数值用（G2 的 linear 比例尺对输入做 `+x`）。
+            let prefix = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
+            let scale_type = mark_opts.at("scale").get(prefix).get("type").str();
+            if matches!(scale_type, Some("linear" | "log" | "pow" | "sqrt"))
+                && let Some(col) = numeric_strings(&c.column)
+            {
+                c.column = Arc::new(col);
+            }
             channels.push(c);
         }
     }

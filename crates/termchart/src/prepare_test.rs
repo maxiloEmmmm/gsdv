@@ -549,3 +549,14 @@ fn loess_regression_smooths_through_the_points() {
     assert!((fit[10].1 - 20.0).abs() < 1.5, "{:?}", fit[10]);
     assert!((fit[3].1 - 6.0).abs() < 1.0, "{:?}", fit[3]);
 }
+
+#[test]
+fn numeric_strings_on_an_explicit_linear_scale_are_numbers() {
+    let spec = r#"{"type": "point",
+      "data": [{"x": "1", "y": 1}, {"x": "2", "y": 2}, {"x": "10", "y": 3}],
+      "encode": {"x": "x", "y": "y", "shape": "point"}, "scale": {"x": {"type": "linear"}}}"#;
+    let (_, text) = render(spec, 60, 12);
+    // 三个点都画出来（不是全部落在 NaN 上），x 轴是数值刻度。
+    assert_eq!(text.matches('●').count(), 3, "{text}");
+    assert!(text.contains('8'), "{text}");
+}
