@@ -143,42 +143,42 @@ impl Mark for Link {
     }
 }
 
-/// 按 `lineWidth`（px，横向约 8px 一格）加粗的折线：沿与线的主方向垂直的轴多画几遍、
-/// 每遍错开一个子像素。比默认线宽（1px）粗的线至少两个子像素宽——盲文一个子像素
-/// 已是半格，按比例换算会和 1px 的线一样细（K 线的实体和影线分不出来）。
+/// 按 `lineWidth`（px，横向约 8px 一格）加粗的折线：每段沿与它垂直的轴多画几遍、
+/// 每遍错开一个子像素（大体竖直的段横向加粗，否则纵向加粗）。比默认线宽（1px）粗的线
+/// 至少两个子像素宽——盲文一个子像素已是半格，按比例换算会和 1px 的线一样细
+/// （K 线的实体和影线分不出来）。
 pub(crate) fn thick_polyline(canvas: &mut crate::canvas::Canvas, path: &[(f64, f64)], width: f64) {
     let (sx, sy) = canvas.sub();
-    let (dx, dy) = path.windows(2).fold((0.0, 0.0), |(ax, ay), w| {
-        (
-            ax + (w[1].0 - w[0].0).abs(),
-            ay + (w[1].1 - w[0].1).abs() * 2.0,
-        )
-    });
-    // 偏移方向：大体竖直的线横向加粗，否则纵向加粗。
-    let vertical = dy > dx;
-    let per_cell = if vertical {
-        f64::from(sx)
-    } else {
-        f64::from(sy)
-    };
-    let cells = if vertical { width / 8.0 } else { width / 16.0 };
-    let mut n = (cells * per_cell).round().max(1.0) as i32;
-    if width >= 2.5 {
-        n = n.max(2);
-    }
-    let step = 1.0 / per_cell;
-    let first = -f64::from(n - 1) / 2.0;
-    for k in 0..n {
-        let off = (first + f64::from(k)) * step;
-        if off == 0.0 {
-            canvas.polyline(path);
-            continue;
+    let copies = |vertical: bool| -> (i32, f64) {
+        let per_cell = if vertical {
+            f64::from(sx)
+        } else {
+            f64::from(sy)
+        };
+        let cells = if vertical { width / 8.0 } else { width / 16.0 };
+        let mut n = (cells * per_cell).round().max(1.0) as i32;
+        if width >= 2.5 {
+            n = n.max(2);
         }
-        let shifted: Vec<(f64, f64)> = path
-            .iter()
-            .map(|&(x, y)| if vertical { (x + off, y) } else { (x, y + off) })
-            .collect();
-        canvas.polyline(&shifted);
+        (n, 1.0 / per_cell)
+    };
+    if path.len() == 1 || copies(true).0 == 1 && copies(false).0 == 1 {
+        canvas.polyline(path);
+        return;
+    }
+    for w in path.windows(2) {
+        let ((ax, ay), (bx, by)) = (w[0], w[1]);
+        let vertical = (by - ay).abs() * 2.0 > (bx - ax).abs();
+        let (n, step) = copies(vertical);
+        let first = -f64::from(n - 1) / 2.0;
+        for k in 0..n {
+            let off = (first + f64::from(k)) * step;
+            if vertical {
+                canvas.line(ax + off, ay, bx + off, by);
+            } else {
+                canvas.line(ax, ay + off, bx, by + off);
+            }
+        }
     }
 }
 
