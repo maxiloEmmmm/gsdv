@@ -1,8 +1,14 @@
 //! Mark：把通道值变成几何（G2 `src/mark`），并把图元光栅化（G2 `src/shape` 的终端版）。
 
+mod annot;
 mod basic;
+mod cloud;
 mod component;
+mod field;
+mod gauge;
 mod more;
+mod special;
+pub mod svgpath;
 
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text};
 pub use component::is_component;
@@ -287,6 +293,7 @@ impl Default for Registry {
         r.register("boxplot", Boxplot { composite: true });
         more::register_composites(&mut r);
         component::register(&mut r);
+        special::register(&mut r);
         r
     }
 }
