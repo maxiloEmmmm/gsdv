@@ -163,3 +163,21 @@ fn tween_text_interpolates_only_the_number() {
     assert_eq!(tween_text("2020-01", "2021-01", 0.5), None);
     assert_eq!(tween_text("7", "7", 0.5), None);
 }
+
+#[test]
+fn background_prepared_update_plays_morph() {
+    // 后台 prepare 的结果经 set_prepared 交回：与 set_data 一样播放 update 动画。
+    let mut c = Chart::from_json(SPEC).unwrap();
+    c.set_animate_updates(true);
+    let t0 = Instant::now();
+    c.set_data(table(BEFORE));
+    c.render(30, 8, &ChartState::default(), t0);
+    let mut spec = c.spec().clone();
+    spec.obj_mut()
+        .set("data", crate::Opt::Table(std::sync::Arc::new(table(AFTER))));
+    let prepared = Chart::prepare_spec(&spec, c.registry()).unwrap();
+    let t1 = t0 + Duration::from_secs(10);
+    c.set_prepared(std::sync::Arc::new(prepared));
+    c.render(30, 8, &ChartState::default(), t1);
+    assert!(c.next_frame(t1).is_some());
+}
