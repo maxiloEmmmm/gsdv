@@ -560,7 +560,14 @@ fn layout_view(
             if n == 0 || (n as f64) > len.floor() {
                 continue;
             }
-            let step = (len.floor() / n as f64).floor();
+            // `terminal.bandStep`：每个类别最多占几格（排行榜一行一项用 1）。
+            let cap = view
+                .opts
+                .at("terminal.bandStep")
+                .num()
+                .unwrap_or(f64::INFINITY)
+                .max(1.0);
+            let step = (len.floor() / n as f64).floor().min(cap.floor());
             let snapped_len = step * n as f64;
             if vertical {
                 plot_h = snapped_len;

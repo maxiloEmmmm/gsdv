@@ -30,6 +30,7 @@ const SPEC: &str = r#"{
   "legend": false,
   "axis": {"x": {"title": false}, "y": {"title": "CPU %"}},
   "title": "Top 20 · CPU",
+  "terminal": {"bandStep": 1},
   "animate": {"update": {"duration": 350}}
 }"#;
 
@@ -50,7 +51,7 @@ const SPEC_NAMES_RIGHT: &str = r#"{
   "axis": false,
   "legend": false,
   "title": "Top 20 · CPU %",
-  "terminal": {"padding": [0, 26, 0, 7]},
+  "terminal": {"padding": [0, 26, 0, 7], "bandStep": 1},
   "animate": {"update": {"duration": 350}}
 }"#;
 
@@ -76,7 +77,7 @@ const SPEC_RANK: &str = r#"{
   },
   "legend": false,
   "title": "Top 20 · CPU",
-  "terminal": {"padding": [0, 26, 0, 4]},
+  "terminal": {"padding": [0, 26, 0, 4], "bandStep": 1},
   "animate": {"update": {"duration": 350}}
 }"#;
 

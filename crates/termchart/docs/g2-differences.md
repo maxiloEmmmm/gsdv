@@ -12,7 +12,7 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 嵌套数据 | 对象任意嵌套 | 载入时展开成点路径列：`{properties: {name}}` → `properties.name`，标量数组 → `x.0`、`x.1` |
 | 远程数据 `data: {type: 'fetch'}` | 库内请求 | 不做：数据由宿主加载（终端程序的 IO 应在后台线程） |
 | `Math.random()` | 随机 | 固定 0.5，保证同一 spec 渲染结果可重复 |
-| 终端专有选项 | — | `terminal` 命名空间：`terminal.resolution`（`braille`/`halfblock`/`quadrant`/`sextant`/`eighths`/`cell`）、`terminal.sample: false`（关闭自动降采样） |
+| 终端专有选项 | — | `terminal` 命名空间：`terminal.resolution`（`braille`/`halfblock`/`quadrant`/`sextant`/`eighths`/`cell`）、`terminal.sample: false`（关闭自动降采样）、`terminal.padding`（格，数字或 `[上, 右, 下, 左]`）、`terminal.bandStep`（每个类别最多占几格；排行榜一行一项用 1，默认铺满） |
 
 ## 默认值
 
