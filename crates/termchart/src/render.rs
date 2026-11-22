@@ -277,7 +277,8 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
     let mut spokes: Vec<f64> = Vec::new();
     let shows_grid =
         |a: &crate::model::AxisPlan| a.grid && a.colors.grid_line != crate::model::GridLine::Hidden;
-    if arc.is_some_and(shows_grid) || radar.iter().any(|a| a.line) {
+    // radial 的 x 是半径方向的类别：它的网格不是辐射线（按角度画出来是起止角之间的弦）。
+    if (!view.kind.radial && arc.is_some_and(shows_grid)) || radar.iter().any(|a| a.line) {
         spokes = angles.clone();
     }
     // 同心环：（归一化半径，是否多边形）。
@@ -1128,9 +1129,14 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 let dist = |p: (f64, f64)| (p.0 - cx).hypot((p.1 - cy) / view.coord.aspect);
                 // 标签互相压住时跳过后来的（radial 的类别沿半径排在同一行，挨得很近）。
                 let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+                // radial 的类别（G2 `axisLinear`）沿起始角那条半径排（数值 0 所在的边，归一化
+                // y = 1），文字放在扫过方向的反面：条从那里开始顺着角度长出去，不压住条的起点。
+                let radial_x = view.kind.radial && axis.position == "arc";
                 for t in axis.ticks.iter().filter(|t| t.show) {
                     // x 的圆弧轴：(pos, 0) 在外圈；radial 的 y（角度）：取该角度上离圆心更远的一端。
-                    let (x, y) = if axis.position == "arc" {
+                    let (x, y) = if radial_x {
+                        view.coord.map((t.pos, 1.0))
+                    } else if axis.position == "arc" {
                         view.coord.map((t.pos, 0.0))
                     } else {
                         let (a, b) = (view.coord.map((0.0, t.pos)), view.coord.map((1.0, t.pos)));
@@ -1138,6 +1144,42 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     };
                     let dx = x - cx;
                     let w = width(&t.label);
+                    let sweep = radial_x.then(|| {
+                        let (nx, ny) = view.coord.map((t.pos, 0.98));
+                        (nx - x, (ny - y) / view.coord.aspect)
+                    });
+                    if let Some((sx, sy)) = sweep {
+                        // 起始半径大致竖直（扫过方向横向）：文字放在左 / 右；大致水平：放上 / 下。
+                        let (x0, row) = if sx.abs() >= sy.abs() {
+                            let x0 = if sx > 0.0 {
+                                x - f64::from(w) - 1.0
+                            } else {
+                                x + 1.0
+                            };
+                            (x0.round() as i32, y.floor() as i32)
+                        } else {
+                            let row = if sy > 0.0 { y - 1.0 } else { y + 0.5 };
+                            ((x - f64::from(w) / 2.0).round() as i32, row.floor() as i32)
+                        };
+                        let row = row.clamp(view.rect.1, view.rect.1 + view.rect.3 - 1);
+                        let x0 = x0.max(view.rect.0);
+                        let x1 = x0 + w;
+                        if taken
+                            .iter()
+                            .any(|&(r, a, b)| r == row && x0 <= b && x1 >= a)
+                        {
+                            continue;
+                        }
+                        taken.push((row, x0, x1));
+                        raster.text(
+                            x0,
+                            row,
+                            &t.label,
+                            tick_style(theme.muted, t.fill, theme),
+                            view.rect.0 + view.rect.2,
+                        );
+                        continue;
+                    }
                     let lx = if dx.abs() < 1.0 {
                         x - f64::from(w) / 2.0
                     } else if dx > 0.0 {

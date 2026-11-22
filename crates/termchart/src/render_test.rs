@@ -1004,3 +1004,27 @@ fn explicit_dark_marks_adjust_to_the_cell_they_are_drawn_on() {
         .expect("填充上的线");
     assert_eq!(on_fill.fg, Some(Rgb(0, 0, 0)));
 }
+
+#[test]
+fn radial_category_labels_line_up_along_the_start_radius() {
+    // G2 radial 的 x 轴（axisLinear）在起始角那条半径上：12 点方向竖着一列，一行一个类别，
+    // 放在条扫过方向的反面（左边）；横着排在 9 点那条半径上只放得下两三个。
+    let spec = r#"{"type": "interval", "coordinate": {"type": "radial", "innerRadius": 0.1, "endAngle": 3.141592653589793},
+        "data": [{"q": "q1", "v": 0.2}, {"q": "q2", "v": 0.3}, {"q": "q3", "v": 0.4}, {"q": "q4", "v": 0.5},
+                 {"q": "q5", "v": 0.6}, {"q": "q6", "v": 0.8}, {"q": "q7", "v": 1.0}, {"q": "q8", "v": 1.2}],
+        "encode": {"x": "q", "y": "v"}, "legend": false}"#;
+    let (c, r) = render(spec, 100, 30);
+    let text = r.to_plain();
+    let view = &c.plan().unwrap().views[0];
+    let ((cx, cy), _) = view.coord.center();
+    let lines: Vec<&str> = text.lines().collect();
+    for i in 1..=8 {
+        let label = format!("q{i}");
+        let (row, col) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(y, l)| l.find(&label).map(|x| (y, x)))
+            .unwrap_or_else(|| panic!("{label} 缺失\n{text}"));
+        assert!((row as f64) < cy && (col as f64) < cx, "{label}\n{text}");
+    }
+}
