@@ -171,7 +171,16 @@ impl Mark for Interval {
         ctx.paint(el);
         let hollow = &*el.shape == "hollow";
         if ctx.kind.polar {
-            let poly = ctx.coord.map_polygon(&el.norm);
+            // 径向条（radial）的白色描边是环与环之间的缝：外沿收一个子像素，不画条端的白线。
+            let ring_gap = ctx.kind.transposed && !ctx.kind.theta
+                && !hollow
+                && super::area_outline(ctx, el) == super::Outline::Gap;
+            let norm = if ring_gap {
+                ring_with_gap(el, ctx)
+            } else {
+                el.norm.clone()
+            };
+            let poly = ctx.coord.map_polygon(&norm);
             if hollow {
                 let mut closed = poly.clone();
                 closed.push(poly[0]);
@@ -179,7 +188,9 @@ impl Mark for Interval {
             } else {
                 ctx.canvas.fill_polygon(&poly);
                 sector_spines(el, ctx);
-                sector_separators(el, ctx);
+                if !ring_gap {
+                    sector_separators(el, ctx);
+                }
             }
             return;
         }
@@ -238,6 +249,41 @@ impl Mark for Interval {
             ctx.canvas.fill_rect(x0, y0, x1, y1);
         }
     }
+}
+
+/// 径向条外沿收一个子像素（按屏幕上最大的子像素边长算），留出环与环之间的缝；
+/// 条不到三个子像素厚时不收（缝会把条吃掉）。
+fn ring_with_gap(el: &Element, ctx: &DrawCtx<'_>) -> Vec<(f64, f64)> {
+    let n = &el.norm;
+    let (sx, sy) = ctx.canvas.sub();
+    let px = (1.0 / f64::from(sx)).max(1.0 / f64::from(sy) / ctx.coord.aspect);
+    let thickness = band_thickness(ctx.coord, n);
+    let ym = (n[0].1 + n[2].1) / 2.0;
+    let unit = mapped_length(ctx.coord, (0.0, ym), (1.0, ym));
+    if thickness < 3.0 * px || unit <= 1e-9 {
+        return n.clone();
+    }
+    let ((cx, cy), _) = ctx.coord.center();
+    let dist = |x: f64| {
+        let p = ctx.coord.map((x, ym));
+        (p.0 - cx).hypot((p.1 - cy) / ctx.coord.aspect)
+    };
+    let (x0, x1) = (n[0].0.min(n[2].0), n[0].0.max(n[2].0));
+    let d = px / unit;
+    let (outer, shrunk) = if dist(x1) >= dist(x0) {
+        (x1, x1 - d)
+    } else {
+        (x0, x0 + d)
+    };
+    n.iter()
+        .map(|&(x, y)| {
+            if (x - outer).abs() < 1e-12 {
+                (shrunk, y)
+            } else {
+                (x, y)
+            }
+        })
+        .collect()
 }
 
 /// 扇形的 `style.stroke`：只画两条径向边作分隔线（同色扇形——玫瑰图、单色饼——否则连成一片）。
@@ -725,18 +771,27 @@ impl Mark for Line {
             draw_trail(el, ctx);
             return;
         }
+        // `lineDash`：按格隔一格画（见 `dashed_polyline`）。
+        let dashed = ctx.style("lineDash").arr().iter().any(|v| v.num() > Some(0.0));
         for mut seg in segs {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
                 seg.push(closing_point(ctx, seg[0]));
             }
             let path = map_path(ctx, &curve(&seg, &el.shape));
-            ctx.canvas.polyline(&path);
+            let stroke = |canvas: &mut crate::canvas::Canvas, p: &[(f64, f64)]| {
+                if dashed {
+                    dashed_polyline(canvas, p);
+                } else {
+                    canvas.polyline(p);
+                }
+            };
+            stroke(ctx.canvas, &path);
             if width >= 2.0 {
                 // 加粗：向下偏移一个子像素再画一遍。
                 let (_, sy) = ctx.canvas.sub();
                 let dy = 1.0 / f64::from(sy);
                 let shifted: Vec<(f64, f64)> = path.iter().map(|&(x, y)| (x, y + dy)).collect();
-                ctx.canvas.polyline(&shifted);
+                stroke(ctx.canvas, &shifted);
             }
         }
     }
@@ -1131,12 +1186,31 @@ impl Mark for Point {
                         closed.push(poly[0]);
                         ctx.canvas.polyline(&closed);
                     }
-                    Some(poly) => ctx.canvas.fill_polygon(&poly),
+                    Some(poly) => {
+                        ctx.canvas.fill_polygon(&poly);
+                        // 有颜色的描边（point-style 的黄色虚线圈）：填充作底、描边画成一圈点。
+                        // 白色描边按 G2 白色页面的"缝"处理，不画。虚线在两三格大的符号上读不出来，画实线。
+                        if let super::Outline::Line(paint) = super::area_outline(ctx, el) {
+                            ctx.canvas.set_paint(paint);
+                            let mut closed = poly.clone();
+                            closed.push(poly[0]);
+                            ctx.canvas.polyline(&closed);
+                        }
+                    }
                     None if shape == "cross" => {
                         ctx.canvas.line(x - rx, y - ry, x + rx, y + ry);
                         ctx.canvas.line(x + rx, y - ry, x - rx, y + ry);
                     }
-                    None => draw_ellipse(ctx, x, y, rx, ry, hollow),
+                    None if hollow => draw_ellipse(ctx, x, y, rx, ry, true),
+                    None => match super::area_outline(ctx, el) {
+                        super::Outline::Line(paint) => {
+                            ctx.canvas.set_fill(true);
+                            draw_ellipse(ctx, x, y, rx, ry, false);
+                            ctx.canvas.set_paint(paint);
+                            draw_ellipse_outline(ctx, x, y, rx, ry);
+                        }
+                        _ => draw_ellipse(ctx, x, y, rx, ry, false),
+                    },
                 }
             }
         }
@@ -1155,6 +1229,30 @@ fn draw_ellipse(ctx: &mut DrawCtx<'_>, x: f64, y: f64, rx: f64, ry: f64, hollow:
             let d = ((px as f64 + 0.5 - cx) / rx).powi(2) + ((py as f64 + 0.5 - cy) / ry).powi(2);
             let edge = d <= 1.0 && d >= (1.0 - 2.0 / rx.max(1.0)).powi(2);
             if (hollow && edge) || (!hollow && d <= 1.0) {
+                ctx.canvas.plot(px, py);
+            }
+        }
+    }
+}
+
+/// 椭圆的一像素轮廓：在椭圆内、且上下左右有一个邻居在椭圆外的子像素。小符号（两三格）里
+/// 留出内部的像素，描边画在填充的底色上（point-style：天蓝底、黄色描边点）。
+fn draw_ellipse_outline(ctx: &mut DrawCtx<'_>, x: f64, y: f64, rx: f64, ry: f64) {
+    let (sx, sy) = ctx.canvas.sub();
+    let (rx, ry) = (rx * f64::from(sx), ry * f64::from(sy));
+    let (cx, cy) = (x * f64::from(sx), y * f64::from(sy));
+    let inside = |px: i64, py: i64| {
+        ((px as f64 + 0.5 - cx) / rx).powi(2) + ((py as f64 + 0.5 - cy) / ry).powi(2) <= 1.0
+    };
+    let (x0, x1) = ((cx - rx).floor() as i64, (cx + rx).ceil() as i64);
+    let (y0, y1) = ((cy - ry).floor() as i64, (cy + ry).ceil() as i64);
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            if inside(px, py)
+                && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|(dx, dy)| !inside(px + dx, py + dy))
+            {
                 ctx.canvas.plot(px, py);
             }
         }
