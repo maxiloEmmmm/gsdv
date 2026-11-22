@@ -141,6 +141,22 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 state.opts.obj_mut().set("scale", scale);
             }
         }
+        // G2 maybeZeroPadding（cell）：x、y 带比例尺默认无间距；mark 自己写的 padding 优先。
+        "maybeZeroPadding" => {
+            state.opts.obj_mut();
+            let mut scale = state.opts.get("scale").clone();
+            for ch in ["x", "y"] {
+                let mut s = scale.get(ch).clone();
+                let explicit = ["padding", "paddingInner", "paddingOuter"]
+                    .iter()
+                    .any(|k| !s.get(k).is_null());
+                if !explicit {
+                    s.obj_mut().set("padding", Opt::Num(0.0));
+                    scale.obj_mut().set(ch, s);
+                }
+            }
+            state.opts.obj_mut().set("scale", scale);
+        }
         "maybeSeries" => {
             if state.channel("series").is_none()
                 && let Some(c) = state.channel("color").cloned()

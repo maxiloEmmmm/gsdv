@@ -536,9 +536,10 @@ fn layout_view(
         plot_w = f64::from((vw - pl - pr).max(1));
         plot_h = f64::from(ph);
     }
-    // 带比例尺对齐整格：类别数不超过可用格数时，步长取整（floor(长度 / 类别数)），
-    // 绘图区收缩成步长的整数倍，多出来的格留在末尾，而不是散落成柱子之间的空行。
-    let mut snapped: Vec<usize> = Vec::new();
+    // 带比例尺对齐整格（见 `Scale::snap_to_cells`）：每个带宽度取整、起点取整，步长可以是小数。
+    // 只有两种情况把绘图区收缩成"整数步长 × 类别数"：设置了 `terminal.bandStep`（每类最多几格），
+    // 或者收缩浪费的格数很少（一般 ≤ 1/10，步长很小时 ≤ 1/4）——否则大片空白比间距不均更难看。
+    let mut snapped: Vec<(usize, bool)> = Vec::new();
     let (mut plot_w, mut plot_h) = (plot_w, plot_h);
     if !kind.polar {
         for (si, desc) in view.scales.iter().enumerate() {
@@ -565,16 +566,31 @@ fn layout_view(
                 .opts
                 .at("terminal.bandStep")
                 .num()
-                .unwrap_or(f64::INFINITY)
-                .max(1.0);
-            let step = (len.floor() / n as f64).floor().min(cap.floor());
-            let snapped_len = step * n as f64;
-            if vertical {
-                plot_h = snapped_len;
+                .map(|c| c.max(1.0).floor());
+            let whole = (len.floor() / n as f64).floor();
+            let waste = len.floor() - whole * n as f64;
+            // 步长小时间距或宽度忽大忽小很显眼，容忍更多空白：不足 2 格的柱（间隙零星出现，像分组），
+            // 以及不足 4 格的无间距热力格（宽窄交替 2、3、2、3 行）。步长更大时相差一格不明显，铺满。
+            let gapless = desc.instantiate(&[], None).padding_inner() <= 1e-9;
+            let tolerance = if whole < 2.0 || (gapless && whole < 4.0) {
+                0.25
             } else {
-                plot_w = snapped_len;
+                0.1
+            };
+            let shrink = match cap {
+                Some(c) => Some(whole.min(c)),
+                None if waste <= len.floor() * tolerance => Some(whole),
+                None => None,
+            };
+            if let Some(step) = shrink {
+                let snapped_len = step * n as f64;
+                if vertical {
+                    plot_h = snapped_len;
+                } else {
+                    plot_w = snapped_len;
+                }
             }
-            snapped.push(si);
+            snapped.push((si, shrink.is_some()));
         }
     }
     let (coord, kind) = Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
@@ -609,10 +625,32 @@ fn layout_view(
         apply_viewport(&mut s, vp);
         // 分面：位置比例尺不随单个分面收缩（定义域已在 prepare 同步）。
         let _ = facet;
-        if snapped.contains(&si) {
-            s.snap_band_padding();
+        if let Some(&(_, shrunk)) = snapped.iter().find(|(i, _)| *i == si) {
+            if shrunk {
+                s.snap_band_padding();
+            }
+            let vertical = desc.name.starts_with('x') == kind.transposed;
+            s.snap_to_cells(if vertical { plot_h } else { plot_w });
         }
         scales[si] = s;
+    }
+    // 分组柱（dodgeX）：series 带比例尺在一个 x 带内部取值 [0, 1]，按 x 带的整格宽度对齐，
+    // 每根子柱同宽、起点在整格上。
+    if let Some(&(xi, _)) = snapped.iter().find(|(i, _)| &*view.scales[*i].name == "x") {
+        let group_cells = {
+            let cells = scales[xi].bandwidth() * if kind.transposed { plot_h } else { plot_w };
+            let whole = cells.round();
+            if (cells - whole).abs() < 1e-6 {
+                whole
+            } else {
+                0.0
+            }
+        };
+        for (si, desc) in view.scales.iter().enumerate() {
+            if &*desc.name == "series" && desc.kind == Kind::Band {
+                scales[si].pack_to_cells(group_cells);
+            }
+        }
     }
     // ---- 坐标轴刻度 ----
     if show_axes && !kind.polar {
@@ -868,7 +906,7 @@ fn axis_ticks(
         if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) {
             continue;
         }
-        let p = p + s.bandwidth() / 2.0;
+        let p = s.band_center(&v);
         // 沿轴位置：x 通道映射 (p, 0)，y 通道映射 (0, p)，再取横向或纵向分量（转置自动处理）。
         let norm = if s.name.starts_with('x') {
             (p, 0.0)
@@ -1694,3 +1732,7 @@ fn label_transforms(view: &ViewPrep, labels: &mut [LabelPlan], rect: (i32, i32, 
         }
     }
 }
+
+#[cfg(test)]
+#[path = "layout_test.rs"]
+mod tests;

@@ -15,7 +15,7 @@ impl Mark for Cell {
                 ChannelDesc::new("x").scale(Kind::Band).required(),
                 ChannelDesc::new("y").scale(Kind::Band).required(),
             ],
-            pre: vec!["maybeZeroX", "maybeZeroY"],
+            pre: vec!["maybeZeroX", "maybeZeroY", "maybeZeroPadding"],
             post: vec![],
             default_shape: "cell",
             tooltip: TooltipMode::TwoD,

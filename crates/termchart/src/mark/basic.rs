@@ -121,13 +121,20 @@ impl Mark for Interval {
     }
 }
 
-/// 把带区间 `[a, b)`（格）对齐到整格：占 `max(1, round(宽))` 格，以 `floor(中心)` 为中心。
+/// 把带区间 `[a, b)`（格）对齐到整格：两条边各自取整（x.5 进位，带容差吸收浮点误差），至少一格。
+///
+/// 带比例尺已经对齐整格时（`Scale::snap_to_cells`）输入本来就是整数，这里不改变；
+/// 无内边距、步长不是整数的带（热力格、直方图）按边取整，相邻带共用同一条边，不重叠也不留缝。
+/// 坐标轴标签在带中心所在格，总落在这个区间里。
 pub fn snap_band(a: f64, b: f64) -> (f64, f64) {
     let (lo, hi) = (a.min(b), a.max(b));
-    let cells = (hi - lo).round().max(1.0);
-    // 以精确中心为准；一格时等价于 floor(中心)，与坐标轴标签所在行一致。
-    let start = ((lo + hi) / 2.0 - cells / 2.0).round();
-    (start, start + cells)
+    let start = cell_edge(lo);
+    (start, cell_edge(hi).max(start + 1.0))
+}
+
+/// 格边界取整：`round`，但 x.5 附近的浮点误差统一进位，共用的边两侧算出同一个整数。
+pub fn cell_edge(x: f64) -> f64 {
+    (x + 0.5 + 1e-7).floor()
 }
 
 /// 曲线插值：把一段归一化折线按形状变换（阶梯、平滑）。
