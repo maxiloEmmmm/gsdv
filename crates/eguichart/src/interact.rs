@@ -516,13 +516,26 @@ pub fn from_egui(
             if state.pointer != Some(lp) {
                 out.extend(handle(plan, state, Input::Move(lp.0, lp.1)));
             }
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.5 {
-                out.extend(handle(
-                    plan,
-                    state,
-                    Input::Wheel(lp.0, lp.1, if scroll > 0.0 { 1 } else { -1 }),
-                ));
+            // 滚轮缩放只在图表有焦点（滚轮）或按住 Ctrl / ⌘（egui 的 zoom_delta）时生效，
+            // 否则滚轮留给外层滚动区（例如 Markdown 预览）。
+            let focused = response.has_focus();
+            let wheel = ui.input(|i| {
+                let zoom = i.zoom_delta();
+                if (zoom - 1.0).abs() > 1e-3 {
+                    Some(if zoom > 1.0 { 1 } else { -1 })
+                } else if focused && i.smooth_scroll_delta.y.abs() > 0.5 {
+                    Some(if i.smooth_scroll_delta.y > 0.0 { 1 } else { -1 })
+                } else {
+                    None
+                }
+            });
+            if let Some(d) = wheel {
+                let actions = handle(plan, state, Input::Wheel(lp.0, lp.1, d));
+                if !actions.is_empty() && focused {
+                    // 图表用掉了这次滚动：外层滚动区不再滚。
+                    ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+                }
+                out.extend(actions);
             }
         }
         None => {

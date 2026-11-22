@@ -2976,6 +2976,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "egui_glow",
+ "eguichart",
  "futures",
  "gix",
  "glow",

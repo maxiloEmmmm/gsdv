@@ -1204,7 +1204,11 @@ fn overflow_x(c: &Comp, scales: &[Scale], cross: f32, cp: (f32, f32)) -> bool {
         .ticks
         .iter()
         .map(|t| {
-            let a = if reversed { 1.0 - t.anchor.x } else { t.anchor.x };
+            let a = if reversed {
+                1.0 - t.anchor.x
+            } else {
+                t.anchor.x
+            };
             (a * cross, t.bbox.width())
         })
         .collect();

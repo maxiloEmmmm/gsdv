@@ -14,7 +14,8 @@
 //!   `termchart` prepare），完成后投递 `AppEvent::MarkdownChartPrepared`，处理函数只合并状态；
 //! - 影响块高度的变化（源码视图、错误、首次结果）让文档的预览 metrics 失效，下一帧重新测量。
 //!
-//! 像素图表（`eguichart`）接入点是 [`paint_chart`]：目前画 "chart renderer pending" 占位。
+//! 像素图表由 [`paint_chart`] 用 `eguichart` 绘制（G2 像素布局、抗锯齿、交互）；滚轮缩放只在图表
+//! 有焦点或按住 Ctrl 时生效，其余滚轮照常滚动预览。
 
 use crate::gui::markdown_preview::{self, MarkdownBlock};
 use crate::gui::{chart_block, theme};
@@ -113,12 +114,10 @@ impl ChartOccurrences {
     }
 }
 
-/// 后台准备好的图表：spec 已解析、主题背景已注入、termchart 已 prepare。
-///
-/// eguichart 接入时把内部换成 `eguichart::Chart`（同样在后台 `core_mut().prepare()`），
-/// [`paint_chart`] 调它的 `show`；本类型对外的构建与访问方式不变。
+/// 后台准备好的图表：spec 已解析、主题背景已注入、termchart 已 prepare，包在 `eguichart::Chart` 里
+/// （像素布局 / 网格缓存随它保存，绘制时按尺寸与状态复用）。
 pub(crate) struct PreparedChart {
-    chart: termchart::Chart,
+    chart: eguichart::Chart,
 }
 
 impl std::fmt::Debug for PreparedChart {
@@ -132,22 +131,24 @@ impl PreparedChart {
     ///
     /// 适用场景：`MarkdownChartCommand::Prepare` 派发的后台任务。示例：非法 JSON -> `Err("invalid JSON: …")`。
     pub(crate) fn build(source: &str, background: &str) -> Result<Self, String> {
-        chart_block::build_chart(source, Some(background)).map(|chart| Self { chart })
+        chart_block::build_chart(source, Some(background)).map(|chart| Self {
+            chart: eguichart::Chart::from_core(chart),
+        })
     }
 
     /// 共享核心（spec、prepare 结果）。
     pub(crate) fn core(&self) -> &termchart::Chart {
-        &self.chart
+        self.chart.core()
     }
 
     /// 共享核心（可变）：绘制后端的布局 / 栅格缓存需要。
     pub(crate) fn core_mut(&mut self) -> &mut termchart::Chart {
-        &mut self.chart
+        self.chart.core_mut()
     }
 
     /// spec 顶层 `type`（复合图表为 `view` 等）。
     pub(crate) fn mark_type(&self) -> Option<&str> {
-        self.chart.spec().get("type").str()
+        self.chart.core().spec().get("type").str()
     }
 }
 
@@ -169,22 +170,14 @@ pub(crate) struct ChartPaintOutput {
     pub next_frame: Option<Instant>,
 }
 
-/// 像素图表绘制接入点（eguichart 落地后只改这里）。
+/// 用 eguichart 画图表。
 ///
 /// 约定：
-/// - `rect` 已由调用方按 [`chart_body_size`] 分配（`Sense::hover`），只在可见时调用；
-///   实现可以在 `ui.new_child(UiBuilder::new().max_rect(rect))` 里分配自己的交互区域；
+/// - `rect` 已由调用方按 [`chart_body_size`] 分配（`Sense::hover`），只在可见时调用；图表在
+///   `ui.new_child(UiBuilder::new().max_rect(rect))` 里分配自己的交互区域；
 /// - 只读 `state`；交互产生的动作放进返回值，由宿主作为 `AppEvent` 应用，
-///   不要在这里修改 app 状态（egui multipass 可能对同一帧调用多次）；
-/// - 布局 / 栅格结果要按（尺寸、状态）缓存在 `chart` 里，不要每次重建。
-///
-/// eguichart 接入示例：
-///
-/// ```ignore
-/// let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-/// let response = chart.inner.show(&mut child, rect.size(), &state.chart);
-/// ChartPaintOutput { actions: response.actions, next_frame: response.next_frame }
-/// ```
+///   不在这里修改 app 状态（egui multipass 可能对同一帧调用多次）；
+/// - 布局 / 网格按（尺寸、状态、原点）缓存在 `chart` 里，多次调用不重建。
 pub(crate) fn paint_chart(
     ui: &mut Ui,
     rect: Rect,
@@ -192,35 +185,13 @@ pub(crate) fn paint_chart(
     state: &ChartUiState,
     mode: theme::ThemeMode,
 ) -> ChartPaintOutput {
-    let _ = state;
-    let painter = ui.painter_at(rect);
-    painter.rect(
-        rect,
-        egui::CornerRadius::same(theme::RADIUS_SM),
-        theme::muted_for(mode).gamma_multiply(0.06),
-        Stroke::new(1.0, theme::muted_for(mode).gamma_multiply(0.35)),
-        egui::StrokeKind::Inside,
-    );
-    let center = rect.center();
-    painter.text(
-        center - Vec2::new(0.0, 10.0),
-        Align2::CENTER_CENTER,
-        "chart renderer pending",
-        FontId::proportional(14.0),
-        theme::text_for(mode),
-    );
-    let detail = match chart.mark_type() {
-        Some(kind) => format!("spec prepared · {kind}"),
-        None => "spec prepared".to_string(),
-    };
-    painter.text(
-        center + Vec2::new(0.0, 10.0),
-        Align2::CENTER_CENTER,
-        detail,
-        FontId::proportional(12.0),
-        theme::muted_for(mode),
-    );
-    ChartPaintOutput::default()
+    let _ = mode; // 主题背景已在构建时注入 spec。
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    let response = chart.chart.show(&mut child, rect.size(), &state.chart);
+    ChartPaintOutput {
+        actions: response.actions,
+        next_frame: response.next_frame,
+    }
 }
 
 /// 图表块当前内容。

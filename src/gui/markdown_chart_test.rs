@@ -275,7 +275,7 @@ fn preview_shows_spec_errors_inline() {
 }
 
 #[test]
-fn preview_paints_pending_renderer_for_prepared_chart() {
+fn preview_paints_prepared_chart_with_eguichart() {
     let blocks = markdown_preview::parse(&chart_markdown(BAR));
     let mut charts = MarkdownCharts::default();
     charts.sync(&blocks);
@@ -286,8 +286,9 @@ fn preview_paints_pending_renderer_for_prepared_chart() {
 
     let (_, commands, text) = render_once(&blocks, &mut charts);
     assert!(commands.is_empty(), "{commands:?}");
-    assert!(text.contains("chart renderer pending"), "{text}");
-    assert!(text.contains("spec prepared · interval"), "{text}");
+    assert!(!text.contains("chart renderer pending"), "{text}");
+    // G2 刻度（d3 ticks 0..2）与类目标签由 eguichart 画出。
+    assert!(text.contains("1.5"), "{text}");
 }
 
 #[test]
@@ -326,13 +327,13 @@ fn source_view_renders_spec_text() {
     assert!(text.contains("Chart"), "{text}");
 }
 
-#[test]
-fn wheel_over_chart_area_still_scrolls_preview() {
+/// 指针停在图表内容区中间滚一次滚轮，返回（预览滚动距离，图表发出的命令）。
+fn wheel_over_chart(spec: &str, modifiers: egui::Modifiers) -> (f32, Vec<MarkdownChartCommand>) {
     let mut markdown = String::new();
     for index in 0..10 {
         markdown.push_str(&format!("Paragraph {index}.\n\n"));
     }
-    markdown.push_str(&format!("```chart\n{BAR}\n```\n\n"));
+    markdown.push_str(&format!("```chart\n{spec}\n```\n\n"));
     for index in 0..40 {
         markdown.push_str(&format!("Tail {index}.\n\n"));
     }
@@ -346,6 +347,7 @@ fn wheel_over_chart_area_still_scrolls_preview() {
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 500.0));
     let mut offset = 0.0;
     let mut chart_top = None;
+    let mut commands = Vec::new();
     for frame in 0..12 {
         let mut input = egui::RawInput {
             screen_rect: Some(screen),
@@ -361,7 +363,7 @@ fn wheel_over_chart_area_still_scrolls_preview() {
             input.events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: Vec2::new(0.0, -120.0),
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
             });
@@ -381,6 +383,7 @@ fn wheel_over_chart_area_still_scrolls_preview() {
                             theme::ThemeMode::Light,
                             Some(&mut chart_ctx),
                         );
+                        commands.extend(chart_ctx.finish().0.into_iter().map(|(_, c)| c));
                         let index = blocks
                             .iter()
                             .position(|block| matches!(block, MarkdownBlock::Chart(_)))
@@ -394,5 +397,37 @@ fn wheel_over_chart_area_still_scrolls_preview() {
         });
         output.textures_delta.clear();
     }
+    (offset, commands)
+}
+
+/// 可缩放（sliderWheel）的折线图。
+const ZOOMABLE: &str = r#"{"type":"line","data":[{"a":1,"b":1},{"a":2,"b":3},{"a":3,"b":2},{"a":4,"b":5}],"encode":{"x":"a","y":"b"},"interaction":{"sliderWheel":true}}"#;
+
+fn zoom_commands(commands: &[MarkdownChartCommand]) -> usize {
+    commands
+        .iter()
+        .filter(|c| {
+            matches!(c, MarkdownChartCommand::Apply(actions)
+                if actions.iter().any(|a| matches!(a, termchart::Action::ViewportX(..))))
+        })
+        .count()
+}
+
+#[test]
+fn wheel_over_chart_area_still_scrolls_preview() {
+    let (offset, _) = wheel_over_chart(BAR, egui::Modifiers::NONE);
     assert!(offset > 0.0, "wheel over the chart must scroll the preview");
+}
+
+#[test]
+fn wheel_over_unfocused_zoomable_chart_scrolls_preview_without_zooming() {
+    let (offset, commands) = wheel_over_chart(ZOOMABLE, egui::Modifiers::NONE);
+    assert!(offset > 0.0, "unfocused chart must not capture the wheel");
+    assert_eq!(zoom_commands(&commands), 0, "{commands:?}");
+}
+
+#[test]
+fn ctrl_wheel_over_zoomable_chart_zooms() {
+    let (_, commands) = wheel_over_chart(ZOOMABLE, egui::Modifiers::CTRL);
+    assert!(zoom_commands(&commands) > 0, "{commands:?}");
 }

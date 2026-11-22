@@ -70,6 +70,11 @@ impl Chart {
         Ok(Chart::wrap(termchart::Chart::from_json(text)?))
     }
 
+    /// 包装一个已有的 termchart 图表（例如在后台线程已经 `prepare` 过的）。
+    pub fn from_core(inner: termchart::Chart) -> Chart {
+        Chart::wrap(inner)
+    }
+
     fn wrap(inner: termchart::Chart) -> Chart {
         Chart {
             inner,
@@ -268,6 +273,10 @@ impl Chart {
     /// 在 egui 里显示：分配 `size` 的区域、处理输入、绘制。返回动作与下一帧时间。
     pub fn show(&mut self, ui: &mut egui::Ui, size: Vec2, state: &ChartState) -> ChartResponse {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if response.clicked() {
+            // 单击取得焦点（只在点击这一帧请求，不每帧抢焦点）：之后滚轮缩放、方向键导航。
+            response.request_focus();
+        }
         let now = Instant::now();
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
