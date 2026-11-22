@@ -975,3 +975,14 @@ fn chart_index_normalizes_to_the_first_x_before_the_pointer_arrives() {
     );
     assert!(!text.contains("200"), "{text}");
 }
+
+#[test]
+fn overflow_hide_hides_labels_on_bars_thinner_than_half_a_row() {
+    let spec = r#"{"type": "interval",
+      "data": [{"k": "a", "v": 100}, {"k": "b", "v": 0.5}],
+      "encode": {"x": "k", "y": "v"},
+      "labels": [{"text": "v", "position": "inside", "transform": [{"type": "overflowHide"}]}]}"#;
+    let (_, text) = render(spec, 40, 20);
+    assert!(text.contains("100"), "{text}");
+    assert!(!text.contains("0.5"), "{text}");
+}

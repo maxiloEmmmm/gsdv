@@ -3587,8 +3587,16 @@ fn label_transforms(
                         .or_else(|| elements.iter().find(|e| e.id == l.element));
                     let Some(el) = el else { continue };
                     let (x0, y0, x1, y1) = el.bbox;
-                    let (bx0, by0) = (crate::mark::cell_edge(x0) as i32, y0.floor() as i32);
-                    let (bx1, by1) = (crate::mark::cell_edge(x1) as i32, y1.ceil() as i32);
+                    // 纵向与横向同一个规则：不到半格的部分算在图元外（几乎为 0 的柱只有
+                    // 一条细线，标签放不进去）。
+                    let (bx0, by0) = (
+                        crate::mark::cell_edge(x0) as i32,
+                        crate::mark::cell_edge(y0) as i32,
+                    );
+                    let (bx1, by1) = (
+                        crate::mark::cell_edge(x1) as i32,
+                        crate::mark::cell_edge(y1) as i32,
+                    );
                     if l.x < bx0 || l.x + l.width > bx1 || l.y < by0 || l.y >= by1 {
                         l.show = false;
                     }
