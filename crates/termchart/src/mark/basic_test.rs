@@ -338,6 +338,47 @@ fn polar_rect_stroke_separates_same_colored_sectors() {
     );
 }
 
+fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],
+          "encode": {{"x": "k", "y": "v", "shape": "{shape}"}}, "transform": [{{"type": "symmetryY"}}],
+          "coordinate": {{"transform": [{{"type": "transpose"}}]}}, "scale": {{"x": {{"padding": 0}}}},
+          "style": {style}, "axis": false, "legend": false}}"#
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(40, 15, &ChartState::default(), Instant::now());
+    c.plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.norm.clone())
+        .collect()
+}
+
+#[test]
+fn funnel_shape_connects_each_level_to_the_next() {
+    let els = funnel_plan("funnel", "{}");
+    assert_eq!(els.len(), 3);
+    // 远端（p1、p2）的数值范围等于下一层近端（p0、p3）。
+    for k in 0..2 {
+        assert!((els[k][1].1 - els[k + 1][0].1).abs() < 1e-9, "{els:?}");
+        assert!((els[k][2].1 - els[k + 1][3].1).abs() < 1e-9, "{els:?}");
+    }
+    // 最后一层保持矩形。
+    assert!((els[2][1].1 - els[2][0].1).abs() < 1e-9);
+}
+
+#[test]
+fn pyramid_shape_closes_to_a_point_and_reverse_uses_previous() {
+    let els = funnel_plan("pyramid", "{}");
+    let last = &els[2];
+    assert!((last[1].1 - last[2].1).abs() < 1e-9, "收成一点：{last:?}");
+    let els = funnel_plan("pyramid", r#"{"reverse": true}"#);
+    let first = &els[0];
+    assert!((first[0].1 - first[3].1).abs() < 1e-9, "{first:?}");
+    assert!((els[1][0].1 - els[0][1].1).abs() < 1e-9, "{els:?}");
+}
+
 #[test]
 fn line_dash_draws_every_other_cell() {
     let spec = r#"{"type": "line", "data": [{"x": 0, "y": 1}, {"x": 1, "y": 1}],

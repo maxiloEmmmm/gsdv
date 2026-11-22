@@ -89,6 +89,7 @@ impl Mark for Interval {
             };
             1.0 / (8.0 * len.max(1.0))
         };
+        let start = out.len();
         for &i in &ctx.state.index {
             let r = i as usize;
             let x = xs[r];
@@ -129,6 +130,9 @@ impl Mark for Interval {
                 series: Vec::new(),
                 z: Vec::new(),
             });
+        }
+        if !ctx.kind.polar {
+            funnel_points(ctx, &mut out[start..]);
         }
     }
 
@@ -197,6 +201,13 @@ impl Mark for Interval {
             }
             return;
         }
+        // 漏斗 / 金字塔：几何已在 `funnel_points` 里连成梯形。条带方向一格一级（EighthsH / V），
+        // 每行按像素中心取样，梯形就是逐行收窄的阶梯，宽度在 1/8 格精度上变化。
+        if matches!(&*el.shape, "funnel" | "pyramid") {
+            let poly = ctx.coord.map_polygon(&el.norm);
+            ctx.canvas.fill_polygon(&poly);
+            return;
+        }
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));
         let (mut x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
         let (mut y0, mut y1) = (a.1.min(b.1), a.1.max(b.1));
@@ -250,6 +261,62 @@ impl Mark for Interval {
             ]);
         } else {
             ctx.canvas.fill_rect(x0, y0, x1, y1);
+        }
+    }
+}
+
+/// G2 `shape: 'funnel' | 'pyramid'`（shape/interval/funnel.ts、pyramid.ts）：每个条的远端
+/// （x1 那一侧）接到下一个条近端的数值范围，连成梯形；pyramid 的最后一个收成一点。
+/// `style.reverse` 反过来用上一个条。按数据顺序（G2 `point2d[index ± 1]`），在归一化空间里做，
+/// 转置只是换轴，所以与 G2 按屏幕坐标调整等价。
+fn funnel_points(ctx: &GeomCtx<'_>, geoms: &mut [Geom]) {
+    let st = ctx.state;
+    let shape = st
+        .channel("shape")
+        .filter(|c| c.constant && !c.column.is_empty())
+        .map(|c| c.column.get(0).to_key().to_string())
+        .or_else(|| st.opts.at("style").get("shape").str().map(str::to_string))
+        .or_else(|| st.opts.get("shape").str().map(str::to_string));
+    let pyramid = match shape.as_deref() {
+        Some("funnel") => false,
+        Some("pyramid") => true,
+        _ => return,
+    };
+    let reverse = st.opts.at("style").get("reverse").bool() == Some(true);
+    let orig: Vec<Vec<(f64, f64)>> = geoms.iter().map(|g| g.points.clone()).collect();
+    let n = orig.len();
+    for (k, g) in geoms.iter_mut().enumerate() {
+        let p = &mut g.points;
+        if p.len() != 4 {
+            continue;
+        }
+        if reverse {
+            // 近端（p0、p3）接上一个条的远端（p1、p2）。
+            match k.checked_sub(1).map(|j| &orig[j]) {
+                Some(prev) => {
+                    p[0].1 = prev[1].1;
+                    p[3].1 = prev[2].1;
+                }
+                None if pyramid => {
+                    let mid = (p[0].1 + p[3].1) / 2.0;
+                    p[0].1 = mid;
+                    p[3].1 = mid;
+                }
+                None => {}
+            }
+        } else {
+            match (k + 1 < n).then(|| &orig[k + 1]) {
+                Some(next) => {
+                    p[1].1 = next[0].1;
+                    p[2].1 = next[3].1;
+                }
+                None if pyramid => {
+                    let mid = (p[1].1 + p[2].1) / 2.0;
+                    p[1].1 = mid;
+                    p[2].1 = mid;
+                }
+                None => {}
+            }
         }
     }
 }
