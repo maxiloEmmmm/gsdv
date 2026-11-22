@@ -30,6 +30,7 @@ pub mod axis;
 pub mod canvas;
 pub mod chart;
 pub mod facet;
+pub mod gtree;
 pub mod interact;
 pub mod label;
 pub mod layout;

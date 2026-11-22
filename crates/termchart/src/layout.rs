@@ -2189,12 +2189,14 @@ pub fn build_elements(
             table: &st.data,
             index: r,
         };
+        let mut styled = false;
         if let Some(c) = style_key_color(style, "fill", row_ref).or_else(|| {
             stroke_colored
                 .then(|| style_key_color(style, "stroke", row_ref))
                 .flatten()
         }) {
             color = c;
+            styled = true;
         }
         // 渐变 / 图案填充（线类 mark 也看描边）：逐子像素着色，`color` 取它的代表色。
         // 颜色比例尺的值域也可以是渐变（G2 gauge 的 `scale.color.range`）。
@@ -2246,26 +2248,44 @@ pub fn build_elements(
             .map(|s| s.map(&st.value("opacity", g.index)))
             .filter(|v| !v.is_nan())
             .or_else(|| {
-                // 线类 mark 的透明度是描边透明度。
+                // 线类 mark 的透明度是描边透明度。逐行求值（G2 的回调 `fillOpacity: d => …`、
+                // 每行拼出的 `rgba(…, a)`），与 G2 一样 `opacity` × `fillOpacity` × 颜色里的 alpha。
                 let stroke_only =
                     matches!(&*m.kind, "line" | "link" | "lineX" | "lineY" | "vector");
-                style
-                    .get(if stroke_only {
-                        "strokeOpacity"
-                    } else {
-                        "fillOpacity"
-                    })
-                    .num()
-                    .or_else(|| style.get("opacity").num())
-                    // `rgba(…, a)` 颜色里的透明度。
-                    .or_else(|| {
-                        style
-                            .get(if stroke_only { "stroke" } else { "fill" })
-                            .str()
-                            .and_then(Rgb::parse_alpha)
-                    })
+                let (alpha_key, color_key) = if stroke_only {
+                    ("strokeOpacity", "stroke")
+                } else {
+                    ("fillOpacity", "fill")
+                };
+                let parts = [
+                    style_key_num(style, alpha_key, row_ref),
+                    style_key_num(style, "opacity", row_ref),
+                    style_key_alpha(style, color_key, row_ref),
+                ];
+                parts
+                    .iter()
+                    .any(Option::is_some)
+                    .then(|| parts.iter().flatten().product::<f64>().clamp(0.0, 1.0))
             })
             .unwrap_or(1.0);
+        // 示例的颜色是按白色页面写的：显式写的颜色（style、常量 / 视觉通道、主题色）在终端底色上
+        // 对比度不够时保持色相调亮度（文字 ≥ 3，区域 ≥ 2）。比例尺映射出来的彩色不动（会和图例对不上、
+        // 压缩色带），其中的黑、灰（几乎没有彩度）照样调整（进度条的黑色轨道）。线、点常画在别的填充上
+        // （地图上的黑色航线），按页面底色调亮反而看不清：它们在渲染时按每格实际的底色调整
+        // （`render::legible_strokes`）。
+        if texture.is_none() && (crate::render::area_like(&m.kind) || &*m.kind == "text") {
+            let channel = st.channel("color");
+            let explicit = styled || channel.is_none_or(|c| c.constant || c.visual);
+            let area = crate::render::area_like(&m.kind);
+            if explicit || color.to_hsl().1 < 0.15 {
+                color = if &*m.kind == "text" {
+                    // 文字：半透明（弱化）之后仍要看得清。
+                    theme.legible_translucent(color, opacity, 3.0)
+                } else {
+                    theme.legible(color, if area { 2.0 } else { 3.0 })
+                };
+            }
+        }
         let shape: Arc<str> = shape_scale
             .and_then(|s| s.map_str(&st.value("shape", g.index)))
             .or_else(|| {
@@ -2553,6 +2573,51 @@ fn style_texture(style: &Opt, key: &str, row: Row<'_>) -> Option<crate::texture:
         },
         _ => None,
     }
+}
+
+/// style 里某个数值键（常量、表达式或回调）按行求出的值。
+fn style_key_num(style: &Opt, key: &str, row: Row<'_>) -> Option<f64> {
+    let value = style.get(key);
+    if let Some(n) = value.num() {
+        return Some(n);
+    }
+    let scope = RowScope { row, value: None };
+    let v = match value {
+        Opt::Obj(_) => Expr::parse(value.expr_src()?).ok()?.eval(&scope),
+        Opt::Str(s) => Expr::parse(s).ok()?.eval(&scope),
+        Opt::Func(f) => f(row, None),
+        _ => return None,
+    };
+    v.as_f64().filter(|n| n.is_finite())
+}
+
+/// style 里某个颜色键按行求出的 `rgba(…, a)` / `#rrggbbaa` 透明度。
+fn style_key_alpha(style: &Opt, key: &str, row: Row<'_>) -> Option<f64> {
+    let value = style.get(key);
+    let scope = RowScope { row, value: None };
+    let text = match value {
+        Opt::Str(s) => match Rgb::parse_alpha(s) {
+            Some(a) => return Some(a),
+            // 普通颜色、渐变：没有透明度，不当表达式解析（每行都解析一次很慢）。
+            None if Rgb::parse(s).is_some() || crate::texture::Texture::parse(s).is_some() => {
+                return None;
+            }
+            None => match Expr::parse(s).ok()?.eval(&scope) {
+                Value::Str(v) => v,
+                _ => return None,
+            },
+        },
+        Opt::Obj(_) => match Expr::parse(value.expr_src()?).ok()?.eval(&scope) {
+            Value::Str(v) => v,
+            _ => return None,
+        },
+        Opt::Func(f) => match f(row, None) {
+            Value::Str(v) => v,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Rgb::parse_alpha(&text)
 }
 
 /// style 里某个颜色键（常量、表达式或回调）求出的颜色。

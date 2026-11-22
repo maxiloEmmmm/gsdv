@@ -43,3 +43,50 @@ fn hits_record_elements() {
     r.reset(2, 2, None);
     assert_eq!(r.hit(1, 1), None);
 }
+
+#[test]
+fn glyph_on_solid_block_inherits_block_colour_as_background() {
+    let mut r = Raster::new(4, 1);
+    let red = Rgb(200, 30, 30);
+    r.put(0, 0, '█', Style::fg(red));
+    r.put(1, 0, '█', Style::fg(red).with(attr::DIM));
+    r.put(2, 0, '▀', Style::fg(red));
+    r.put(3, 0, '▁', Style::fg(red));
+    for x in 0..4 {
+        r.put(x, 0, '●', Style::fg(Rgb(255, 255, 255)));
+    }
+    assert_eq!(r.cell(0, 0).bg, Some(red));
+    // 弱化的整格块：背景取同一近似（半亮度），不是终端背景。
+    assert_eq!(r.cell(1, 0).bg, Some(dim_bg(red)));
+    // 半格盖住一半：取前景色；八分之一的底边：仍是终端背景。
+    assert_eq!(r.cell(2, 0).bg, Some(red));
+    assert_eq!(r.cell(3, 0).bg, None);
+}
+
+#[test]
+fn block_coverage_counts_quadrant_and_sextant_cells() {
+    assert_eq!(block_coverage('▝'), Some(0.25));
+    assert_eq!(block_coverage('▙'), Some(0.75));
+    assert_eq!(block_coverage('▉'), Some(0.875));
+    assert_eq!(
+        block_coverage(crate::canvas::sextant_char(0b111_011)),
+        Some(5.0 / 6.0)
+    );
+    assert_eq!(
+        block_coverage(crate::canvas::sextant_char(0b100_000)),
+        Some(1.0 / 6.0)
+    );
+    assert_eq!(block_coverage('⣿'), Some(1.0));
+    assert_eq!(block_coverage('⠉'), Some(0.0));
+    assert_eq!(block_coverage('a'), None);
+}
+
+#[test]
+fn small_dot_on_dense_braille_point_keeps_the_point_colour_around_it() {
+    // 小点（`·`）画在大散点（满格盲文）上：底色是大点的颜色，不是在大点上挖个洞。
+    let mut r = Raster::new(1, 1);
+    let big = Rgb(255, 160, 0);
+    r.put(0, 0, '⣿', Style::fg(big));
+    r.put(0, 0, '·', Style::fg(Rgb(255, 255, 255)));
+    assert_eq!(r.cell(0, 0).bg, Some(big));
+}

@@ -53,6 +53,10 @@ spec / data ──prepare──▶ Prepared（数据变换、mark 变换、通�
 4. `layout.rs`：几个已有函数改为 `pub`，`build_elements` 加 `fit` 参数的包装。
 5. `coord.rs`：`Coordinate::fit_full_circle`。
 
+6. 只给像素后端的 G2 默认：复合 mark 展开时可以带 `_pixelStyle`（mark 级，垫在用户 `style` 下面）和标签的
+   `_pixel`（垫在标签选项下面），终端忽略它们。sankey 用它给节点描边 `#000`、边 `fillOpacity 0.5`、
+   节点标签 `textAlign start/end` + `fontSize 10`。
+
 验收：`gallery` 在 `/tmp/g2-harness/resolved` 上 100×30 的输出与改动前逐字节相同；`cargo test -p termchart`、
 `perf_gates` 全部通过。
 
@@ -113,6 +117,14 @@ crates/eguichart/
   径向渐变按同心环细分。线的渐变（`style.gradient`）按点着色。
 - 图案（`pattern`）：`dot` / `line` / `square`，裁剪到图元多边形内的几何。
 - 文字：`TextShape` 支持旋转（`angle`）；对齐（textAlign / textBaseline）按 G2 语义换算锚点。
+- 自定义图形（`gtree.rs`）：termchart `shape` 的 G 图形树（spec 里的树或注册闭包的返回值）按真实像素画：
+  `g`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`path`、`text`，`transform`、透明度、渐变、
+  虚线。接入点：shape mark 的 `style.render`、`<mark>.<shape>` 图元形状闭包、仪表盘 `pointerShape` /
+  `pinShape`、图例 `symbol.<名字>`。尚未接入：liquid `shape`、slider `handleIconShape`、框选
+  `maskHandle*Render`、图片（`image` 节点、图片图例标记）。
+- 主题：`dark` / `classicDark`，或任何背景是深色（相对亮度 < 0.2，例如 gsdv 暗色模式注入的宿主背景）的主题
+  用深色 token（文字 / 刻度 0.65、网格 0.15）；宿主背景时视图不铺 #141414。gsdv 浅色主题刻度文字 0.5
+  （WCAG ≥ 3）。
 - 每层一份 `Mesh`（不含文字），按 plan + 样式状态（高亮 / 选中 / 过滤）+ 原点缓存；只有 tooltip 变化时
   不重新细分。文字每帧由 galley 缓存生成。
 

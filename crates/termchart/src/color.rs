@@ -195,7 +195,79 @@ impl Rgb {
             self.lerp(Rgb(0, 0, 0), -amount)
         }
     }
+
+    /// 相对亮度相同的灰色。
+    pub fn grey(self) -> Rgb {
+        let l = self.luminance();
+        let v = if l <= 0.003_130_8 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        let u = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        Rgb(u, u, u)
+    }
+
+    /// 向同亮度的灰色褪色 `t`（0..1）：只降低彩度，不改变明暗。
+    pub fn desaturate(self, t: f64) -> Rgb {
+        self.lerp(self.grey(), t)
+    }
+
+    /// 与 `bg` 的对比度至少 `min`：保持色相、饱和度，只沿远离背景的方向调整 HSL 亮度，取改动最小的
+    /// 亮度（二分）；够了原样返回，调到头也不够时返回端点（白 / 黑方向上该色相最亮 / 最暗的颜色）。
+    pub fn legible_on(self, bg: Rgb, min: f64) -> Rgb {
+        if self.contrast(bg) >= min {
+            return self;
+        }
+        let (h, s, l) = self.to_hsl();
+        let h = if h.is_nan() { 0.0 } else { h };
+        // 往白还是往黑：哪一端与背景的对比度大往哪一端。
+        let lighten = bg.contrast(Rgb(255, 255, 255)) >= bg.contrast(Rgb(0, 0, 0));
+        let (mut lo, mut hi) = if lighten { (l, 1.0) } else { (0.0, l) };
+        let end = Rgb::from_hsl(h, s, if lighten { 1.0 } else { 0.0 });
+        if end.contrast(bg) < min {
+            return end;
+        }
+        for _ in 0..20 {
+            let mid = (lo + hi) / 2.0;
+            let ok = Rgb::from_hsl(h, s, mid).contrast(bg) >= min;
+            if ok == lighten {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let out = Rgb::from_hsl(h, s, if lighten { hi } else { lo });
+        if out.contrast(bg) >= min { out } else { end }
+    }
+
+    /// 背景未知时半透明颜色的近似：返回颜色与是否加弱化属性（DIM，终端按自己的背景把前景淡化，
+    /// 约等于不透明度 0.5）。不透明度低于 [`DIM_BELOW`] 用弱化；两段内部再按透明度向同亮度的灰色
+    /// 褪色、并略微压向假定的深色底（[`crate::raster::ASSUMED_DARK`]，灰色没有彩度可褪），让不同的
+    /// 透明度（以及同色半透明叠加出的更高不透明度）仍然分得开——只有 DIM 时只剩"弱化 / 不弱化"两档。
+    pub fn unknown_backdrop(self, opacity: f64) -> (Rgb, bool) {
+        let a = if opacity.is_nan() {
+            1.0
+        } else {
+            opacity.clamp(0.0, 1.0)
+        };
+        if a >= 0.999 {
+            return (self, false);
+        }
+        let below = f64::from(DIM_BELOW) / 255.0;
+        let dark = crate::raster::ASSUMED_DARK;
+        if a >= below {
+            let t = (1.0 - a) / (1.0 - below);
+            (self.desaturate(t * 0.3).lerp(dark, t * 0.15), false)
+        } else {
+            let t = (below - a) / below;
+            (self.desaturate(t * 0.55).lerp(dark, t * 0.4), true)
+        }
+    }
 }
+
+/// 背景未知时，不透明度（0..=255）低于这个值的半透明颜色用弱化属性画（见 [`Rgb::unknown_backdrop`]）。
+pub const DIM_BELOW: u8 = 204;
 
 /// 终端颜色深度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

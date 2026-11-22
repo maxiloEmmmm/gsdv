@@ -50,6 +50,9 @@ pub fn paint(
     canvas: &mut Canvas<'_>,
     neighbors: (Option<&Element>, Option<&Element>),
 ) {
+    if crate::gtree::paint_custom(el, st, kind, opts, view, canvas) {
+        return;
+    }
     let shape: &str = &el.shape;
     if matches!(shape, "funnel" | "pyramid") && el.points.len() >= 4 {
         return paint_funnel(el, st, view, canvas, neighbors);

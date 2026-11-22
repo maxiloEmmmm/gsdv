@@ -219,6 +219,11 @@ impl Mark for Sankey {
             "text" => text,
             "position" => "d.x0 < 0.5 ? \"right\" : \"left\"",
             "dx" => format!("d.x0 < 0.5 ? {spacing} : -{spacing}"),
+            // 像素后端的 G2 默认（终端忽略 `_pixel`）：标签写在节点外侧、字号 10。
+            "_pixel" => opt!{
+                "textAlign" => "d.x0 < 0.5 ? \"start\" : \"end\"",
+                "fontSize" => 10.0,
+            },
         };
         label.merge(&label_style);
         let mut labels = vec![label];
@@ -232,6 +237,8 @@ impl Mark for Sankey {
             "encode" => ne,
             "scale" => identity_xy().merged(&fix_expr(mark.get("scale"))),
             "style" => sub_object(style, "node"),
+            // 像素后端的 G2 默认样式（`style` 覆盖它；终端忽略）。
+            "_pixelStyle" => opt!{"stroke" => "#000"},
             "labels" => Opt::Arr(labels),
             "tooltip" => merge_tooltip(
                 &sub_object(mark.get("tooltip"), "node"),
@@ -253,6 +260,7 @@ impl Mark for Sankey {
             "encode" => le,
             "scale" => identity_xy(),
             "style" => ls,
+            "_pixelStyle" => opt!{"fillOpacity" => 0.5},
             "labels" => fix_expr(mark.get("linkLabels")),
             "tooltip" => merge_tooltip(
                 &sub_object(mark.get("tooltip"), "link"),

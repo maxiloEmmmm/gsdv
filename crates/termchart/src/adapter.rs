@@ -14,6 +14,13 @@ fn convert(style: Style) -> termframe::Style {
     }
 }
 
+/// 终端检测到的背景色（OSC 11，见 [`termframe::Capabilities::background`]），交给
+/// [`crate::Chart::set_terminal_background`]：半透明颜色按真实背景混合、对比度按真实底色调整，
+/// 只有终端不回复时才退回弱化属性的近似。
+pub fn terminal_background(caps: &termframe::Capabilities) -> Option<crate::color::Rgb> {
+    caps.background.map(|(r, g, b)| crate::color::Rgb(r, g, b))
+}
+
 /// 把画布画进 termframe 帧的 `(x, y)` 处。同样式的连续格合成一段文字，开销与行数成正比。
 pub fn draw(raster: &Raster, frame: &mut termframe::Frame, x: u16, y: u16) {
     let mut run = String::new();
@@ -488,6 +495,36 @@ mod tests {
         let mut layer = TextLayer::new(TextScaling::Dec);
         layer.draw(&raster, &mut frame, 0, 0);
         assert!(frame.lines()[0].overlays.is_empty());
+    }
+
+    #[test]
+    fn detected_terminal_background_becomes_the_chart_background() {
+        let caps = termframe::Capabilities {
+            background: Some((250, 250, 250)),
+            ..Default::default()
+        };
+        let mut chart = crate::Chart::from_json(
+            r#"{"type": "interval", "data": [{"k": "a", "v": 1}], "encode": {"x": "k", "y": "v"},
+                "style": {"fillOpacity": 0.5}, "axis": false}"#,
+        )
+        .unwrap();
+        chart.set_terminal_background(terminal_background(&caps));
+        let raster = chart
+            .render(
+                10,
+                6,
+                &crate::ChartState::default(),
+                std::time::Instant::now(),
+            )
+            .clone();
+        // 背景已知：半透明按背景混合成浅色，不用弱化属性。
+        let cell = (0..10)
+            .flat_map(|x| (0..6).map(move |y| (x, y)))
+            .map(|(x, y)| raster.cell(x, y))
+            .find(|c| c.ch == '█' || c.ch == '▄' || c.ch == '▀')
+            .expect("条");
+        assert_eq!(cell.attrs & crate::raster::attr::DIM, 0);
+        assert!(cell.fg.unwrap().luminance() > 0.3, "{cell:?}");
     }
 
     #[test]

@@ -1010,3 +1010,69 @@ fn hidden_y_axis_does_not_nice_the_domain() {
     );
     assert!(lines.last().is_some_and(|l| !l.trim().is_empty()), "{text}");
 }
+
+#[test]
+fn per_row_opacity_callbacks_and_rgba_colours_reach_elements() {
+    // `fillOpacity` 回调、逐行拼出的 `rgba(…, a)` 按行求值；`opacity` 与 `fillOpacity` 相乘（G2）。
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1, "o": 0.2}, {"k": "b", "v": 2, "o": 0.6}],
+        "encode": {"x": "k", "y": "v"},
+        "style": {"fillOpacity": {"expr": "d.o"}, "opacity": 0.5}}"#;
+    let (c, _) = render(spec, 30, 10);
+    let ops: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.opacity)
+        .collect();
+    assert_eq!(ops.len(), 2);
+    assert!(
+        (ops[0] - 0.1).abs() < 1e-9 && (ops[1] - 0.3).abs() < 1e-9,
+        "{ops:?}"
+    );
+    let spec = r#"{"type": "point", "data": [{"x": 1, "a": 0.25}, {"x": 2, "a": 0.75}],
+        "encode": {"x": "x", "y": "x"},
+        "style": {"fill": {"expr": "'rgba(255,0,0,' + d.a + ')'"}}}"#;
+    let (c, _) = render(spec, 30, 10);
+    let ops: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.opacity)
+        .collect();
+    assert_eq!(ops, vec![0.25, 0.75]);
+}
+
+#[test]
+fn scale_mapped_colours_are_not_contrast_adjusted() {
+    // 比例尺映射的彩色（色带、分类色板）不调整，否则和图例对不上、压缩色带。
+    let spec = r##"{"type": "point", "data": [{"x": 1, "c": "a"}, {"x": 2, "c": "b"}],
+        "encode": {"x": "x", "y": "x", "color": "c"},
+        "scale": {"color": {"range": ["#1a237e", "#ffeb3b"]}}}"##;
+    let (c, _) = render(spec, 30, 10);
+    assert_eq!(
+        c.plan().unwrap().elements[0].color,
+        crate::color::Rgb(0x1a, 0x23, 0x7e)
+    );
+}
+
+#[test]
+fn translucent_dark_text_stays_readable_after_dimming() {
+    // category-outlier：`#2C3542` + opacity 0.65 的文字；背景未知时弱化之后对比度仍 ≥ 3。
+    let spec = r##"{"type": "text", "data": [{"x": 1, "t": "93.51"}],
+        "encode": {"x": "x", "y": "x", "text": "t"}, "style": {"fill": "#2C3542", "opacity": 0.65}}"##;
+    let (c, _) = render(spec, 30, 10);
+    let e = &c.plan().unwrap().elements[0];
+    let (seen, dim) = e.color.unknown_backdrop(e.opacity);
+    let seen = if dim {
+        crate::raster::dim_bg(seen)
+    } else {
+        seen
+    };
+    assert!(
+        seen.contrast(crate::raster::ASSUMED_DARK) >= 3.0,
+        "{:?}",
+        e.color
+    );
+}

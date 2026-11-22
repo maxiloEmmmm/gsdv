@@ -98,3 +98,39 @@ fn lab_hcl_hsl_and_cubehelix_round_trip() {
     assert_eq!(Interp::parse("interpolateHcl"), Some(Interp::Hcl));
     assert_eq!(Interp::parse("hsl-long"), Some(Interp::HslLong));
 }
+
+#[test]
+fn legible_on_keeps_hue_and_reaches_contrast() {
+    let dark = Rgb(20, 20, 20);
+    let navy = Rgb(20, 30, 90);
+    let out = navy.legible_on(dark, 3.0);
+    assert!(out.contrast(dark) >= 3.0, "{out:?}");
+    let (h0, _, _) = navy.to_hsl();
+    let (h1, _, _) = out.to_hsl();
+    assert!((h0 - h1).abs() < 3.0, "{h0} {h1}");
+    // 已经够的颜色不动；浅色底上把浅色调暗。
+    assert_eq!(Rgb(255, 200, 0).legible_on(dark, 3.0), Rgb(255, 200, 0));
+    let white = Rgb(255, 255, 255);
+    assert!(Rgb(250, 240, 120).legible_on(white, 3.0).contrast(white) >= 3.0);
+    // 黑色在深色底上变成灰色。
+    let black = Rgb(0, 0, 0).legible_on(dark, 3.0);
+    assert!(black.contrast(dark) >= 3.0 && black.0 == black.1 && black.1 == black.2);
+}
+
+#[test]
+fn unknown_backdrop_keeps_opacity_levels_apart() {
+    let blue = Rgb(23, 131, 255);
+    let levels: Vec<(Rgb, bool)> = [1.0, 0.9, 0.7, 0.5, 0.3, 0.1]
+        .iter()
+        .map(|&a| blue.unknown_backdrop(a))
+        .collect();
+    for (i, a) in levels.iter().enumerate() {
+        for b in &levels[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
+    assert!(!levels[1].1 && levels[2].1);
+    // 灰色没有彩度可褪，仍然分得开（同色半透明叠加：0.4 与叠了两层的 0.64）。
+    let grey = Rgb(170, 170, 170);
+    assert_ne!(grey.unknown_backdrop(0.4), grey.unknown_backdrop(0.64));
+}

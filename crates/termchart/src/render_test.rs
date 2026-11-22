@@ -901,3 +901,106 @@ fn polar_tick_labels_use_label_fill() {
         "{digits:?}"
     );
 }
+
+#[test]
+fn text_mark_on_bar_takes_bar_colour_as_background_with_readable_fg() {
+    // 文字压在条上：底色是条的颜色（不是终端背景的洞），字色与底色对比度至少 3，色相不变。
+    let spec = r##"{"type": "view", "children": [
+        {"type": "interval", "data": [{"k": "a", "v": 1}], "encode": {"x": "k", "y": "v"},
+         "style": {"fill": "#a0ff03"}, "axis": false},
+        {"type": "text", "style": {"text": "70%", "x": "50%", "y": "50%", "fill": "#b0f040", "textAlign": "center"}}]}"##;
+    let (_, r) = render(spec, 30, 10);
+    let text = r.to_plain();
+    let y = text
+        .lines()
+        .position(|l| l.contains("70%"))
+        .expect("文字行") as u16;
+    let x = (0..r.width()).find(|&x| r.cell(x, y).ch == '7').unwrap();
+    let cell = r.cell(x, y);
+    let (fg, bg) = (cell.fg.expect("前景"), cell.bg.expect("底色"));
+    assert_eq!(bg, crate::color::Rgb(0xa0, 0xff, 0x03));
+    assert!(fg.contrast(bg) >= 3.0, "{fg:?} on {bg:?}");
+}
+
+#[test]
+fn small_and_large_points_on_view_fill_adjust_to_the_same_colour() {
+    // 填充过的绘图区上，小点（● 字形）和大点（盲文）按同一规则（保持色相、调亮度）调整。
+    let spec = r##"{"type": "point", "data": [{"x": 1, "y": 1, "s": 1}, {"x": 5, "y": 5, "s": 40}],
+        "encode": {"x": "x", "y": "y", "size": "s"}, "scale": {"size": {"range": [1, 30]}},
+        "style": {"fill": "#7ab8b0", "stroke": "#7ab8b0"}, "legend": false,
+        "viewStyle": {"viewFill": "#7cb7b0"}}"##;
+    let (_, r) = render(spec, 40, 16);
+    let mut colours = std::collections::HashSet::new();
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            let c = r.cell(x, y);
+            if r.hit(x, y).is_some() && c.ch != ' ' && c.ch != '█' {
+                let (fg, bg) = (c.fg.unwrap(), c.bg.unwrap());
+                assert!(fg.contrast(bg) >= 3.0, "{:?} {fg:?} on {bg:?}", c.ch);
+                colours.insert(fg);
+            }
+        }
+    }
+    assert_eq!(colours.len(), 1, "{colours:?}");
+}
+
+#[test]
+fn label_badge_on_translucent_element_uses_the_translucent_colour() {
+    // 矩形树图：块半透明时，标签的底色也按同样的透明度画，而不是全亮的元素色。
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 3}],
+        "encode": {"x": "k", "y": "v"}, "theme": {"background": "#000000"},
+        "style": {"fill": "#ff0000", "fillOpacity": 0.5},
+        "labels": [{"text": "k", "position": "inside", "background": true}], "axis": false}"##;
+    let (_, r) = render(spec, 20, 10);
+    let text = r.to_plain();
+    let y = text.lines().position(|l| l.contains('a')).expect("标签行") as u16;
+    let x = (0..r.width()).find(|&x| r.cell(x, y).ch == 'a').unwrap();
+    let bg = r.cell(x, y).bg.expect("底色");
+    assert!(bg.0 < 160 && bg.0 > 100, "{bg:?}");
+}
+
+#[test]
+fn explicit_dark_marks_adjust_to_the_cell_they_are_drawn_on() {
+    // 按白色页面写的 `#000` 线、`#222` 文字：终端底色未知（假定深色）时调亮到对比度 ≥ 3；
+    // 同样的黑线压在浅色填充上保持黑色（对比度本来就够）。
+    use crate::color::Rgb;
+    use crate::raster::ASSUMED_DARK;
+    let spec = r##"{"type": "view", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}], "children": [
+        {"type": "line", "encode": {"x": "x", "y": "y"}, "style": {"stroke": "#000"}},
+        {"type": "text", "encode": {"x": "x", "y": "y", "text": "y"}, "style": {"fill": "#222"}}]}"##;
+    let (c, r) = render(spec, 30, 10);
+    let text = c.plan().unwrap().elements.last().unwrap().color;
+    assert!(text.contrast(ASSUMED_DARK) >= 3.0, "{text:?}");
+    let line_ids: Vec<u32> = c.plan().unwrap().elements[..1]
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    let mut seen = 0;
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            if r.hit(x, y).is_some_and(|h| line_ids.contains(&h)) {
+                let cell = r.cell(x, y);
+                let fg = cell.fg.unwrap();
+                assert!(
+                    fg.contrast(cell.bg.unwrap_or(ASSUMED_DARK)) >= 3.0,
+                    "{cell:?}"
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0);
+    // 浅色填充上的黑线：不调。
+    let spec = r##"{"type": "view", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "viewStyle": {"plotFill": "#dddddd"}, "children": [
+        {"type": "line", "encode": {"x": "x", "y": "y"}, "style": {"stroke": "#000"}}]}"##;
+    let (c, r) = render(spec, 30, 10);
+    let id = c.plan().unwrap().elements[0].id;
+    let on_fill = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.hit(x, y) == Some(id))
+        .map(|(x, y)| r.cell(x, y))
+        .find(|c| c.bg == Some(Rgb(0xdd, 0xdd, 0xdd)))
+        .expect("填充上的线");
+    assert_eq!(on_fill.fg, Some(Rgb(0, 0, 0)));
+}

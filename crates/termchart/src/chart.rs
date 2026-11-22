@@ -1,5 +1,6 @@
 //! 面向使用者的入口：持有 spec 与数据，按需 prepare / layout / render，并缓存各阶段结果。
 
+use crate::color::Rgb;
 use crate::data::{Table, Value};
 use crate::interaction::{self, Input};
 use crate::layout::{LayoutOptions, Plan, layout};
@@ -49,6 +50,8 @@ pub struct Chart {
     x_window: Option<(String, f64)>,
     keyframes: Option<crate::keyframe::Clock>,
     images: crate::image::ImageStore,
+    /// 宿主知道的终端背景色（见 [`Chart::set_terminal_background`]）。
+    terminal_background: Option<Rgb>,
 }
 
 impl Chart {
@@ -75,6 +78,7 @@ impl Chart {
             x_window: None,
             keyframes: crate::keyframe::Clock::new(&spec),
             images: crate::image::ImageStore::default(),
+            terminal_background: None,
             spec,
         }
     }
@@ -239,6 +243,32 @@ impl Chart {
     }
 
     /// 稳定颜色：把记住的类别顺序写进颜色比例尺，并记住新出现的类别。
+    /// 终端的背景色（宿主查询到的，例如 termframe 的 `Capabilities::background`，即 OSC 11）。
+    /// 主题没有背景色（默认的 `terminal` 主题）时用它：半透明颜色按真实背景混合（而不是弱化属性的
+    /// 近似），对比度调整也按它算（浅色终端上把浅色调暗，而不是假定深色底）。主题自带背景时不变。
+    pub fn set_terminal_background(&mut self, background: Option<Rgb>) {
+        if self.terminal_background == background {
+            return;
+        }
+        self.terminal_background = background;
+        self.prepared = None;
+        if let Some(k) = &mut self.keyframes {
+            k.cache.iter_mut().for_each(|c| *c = None);
+        }
+        self.plan_key = None;
+    }
+
+    /// prepare 结果的宿主侧调整：终端背景、稳定的分类颜色。
+    fn adjust(&mut self, prepared: &mut Prepared) {
+        if let Some(bg) = self.terminal_background {
+            prepared.theme.background.get_or_insert(bg);
+            for view in &mut prepared.views {
+                view.theme.background.get_or_insert(bg);
+            }
+        }
+        self.pin_colors(prepared);
+    }
+
     fn pin_colors(&mut self, prepared: &mut Prepared) {
         if !self.stable_colors {
             return;
@@ -281,7 +311,7 @@ impl Chart {
                 Ok(mut p) => {
                     if let Some(f) = frame {
                         crate::keyframe::unify_keys(&mut p);
-                        self.pin_colors(&mut p);
+                        self.adjust(&mut p);
                         let p = Arc::new(p);
                         if let Some(k) = &mut self.keyframes {
                             k.cache[f] = Some(p.clone());
@@ -289,7 +319,7 @@ impl Chart {
                         self.prepared = Some(p);
                         return Ok(self.prepared.as_ref().expect("刚刚设置"));
                     }
-                    self.pin_colors(&mut p);
+                    self.adjust(&mut p);
                     self.prepared = Some(Arc::new(p));
                     self.error = None;
                 }
@@ -305,9 +335,9 @@ impl Chart {
     /// 交给后台线程算好的 prepare 结果（见 [`Chart::prepare_spec`]）。
     pub fn set_prepared(&mut self, prepared: Arc<Prepared>) {
         let mut prepared = prepared;
-        if self.stable_colors {
+        if self.stable_colors || self.terminal_background.is_some() {
             let mut p = (*prepared).clone();
-            self.pin_colors(&mut p);
+            self.adjust(&mut p);
             prepared = Arc::new(p);
         }
         self.prepared = Some(prepared);

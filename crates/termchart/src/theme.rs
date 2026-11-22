@@ -192,6 +192,14 @@ impl Theme {
             .or_else(|| o.at("view.viewFill").str())
         {
             theme.background = Rgb::parse(bg);
+            // gsdv 暗色模式：主色换成设计规范的暗色主色 #60A5FA（#2563EB 在深底上对比度不足 3.5）。
+            if theme.name == "gsdv" && theme.background.is_some_and(|b| b.luminance() < 0.2) {
+                let primary = c("#60A5FA");
+                theme.color = primary;
+                if let Some(first) = theme.category10.first_mut() {
+                    *first = primary;
+                }
+            }
         }
         if let Some(color) = o.get("color").str().and_then(Rgb::parse) {
             theme.color = color;
@@ -226,15 +234,46 @@ impl Theme {
         }
     }
 
-    /// 把颜色按透明度混合到背景上（终端没有 alpha）。背景未知时：透明度低于 0.5 用弱化属性。
+    /// 把颜色按透明度混合到背景上（终端没有 alpha）。背景未知时与子像素画布一样：低于
+    /// [`crate::color::DIM_BELOW`] 用弱化属性，并按透明度褪色（[`Rgb::unknown_backdrop`]）。
     pub fn apply_opacity(&self, color: Rgb, opacity: f64) -> (Rgb, u8) {
         if opacity >= 0.999 {
             return (color, 0);
         }
         match self.background {
             Some(bg) => (bg.lerp(color, opacity), 0),
-            None if opacity < 0.5 => (color, attr::DIM),
-            None => (color, 0),
+            None => match color.unknown_backdrop(opacity) {
+                (c, true) => (c, attr::DIM),
+                (c, false) => (c, 0),
+            },
+        }
+    }
+
+    /// 按白色页面选的颜色在终端底色上的可读版本：与底色（主题背景；未知时假定深色底
+    /// [`crate::raster::ASSUMED_DARK`]，只会把太暗的颜色调亮）对比度不足 `min` 时保持色相调亮度。
+    pub fn legible(&self, color: Rgb, min: f64) -> Rgb {
+        color.legible_on(self.background.unwrap_or(crate::raster::ASSUMED_DARK), min)
+    }
+
+    /// 同 [`Theme::legible`]，但按半透明之后看到的颜色（背景已知时与背景混合，未知时按弱化 / 褪色的
+    /// 近似）算对比度：半透明的文字调得更亮（深色底上），弱化之后仍然可读。
+    pub fn legible_translucent(&self, color: Rgb, opacity: f64, min: f64) -> Rgb {
+        let page = self.background.unwrap_or(crate::raster::ASSUMED_DARK);
+        let seen = |c: Rgb| match self.background {
+            _ if opacity >= 0.999 => c,
+            Some(bg) => bg.lerp(c, opacity),
+            None => match c.unknown_backdrop(opacity) {
+                (d, true) => crate::raster::dim_bg(d),
+                (d, false) => d,
+            },
+        };
+        let mut target = min;
+        loop {
+            let c = color.legible_on(page, target);
+            if seen(c).contrast(page) >= min || target >= 21.0 {
+                return c;
+            }
+            target = (target * 1.5).min(21.0);
         }
     }
 

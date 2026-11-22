@@ -21,8 +21,12 @@ pub struct Tokens {
     pub default: &'static str,
     /// 背景（`None` 透明）。
     pub background: Option<&'static str>,
-    /// 网格透明度（light 0.1，dark 0.25）。
+    /// 网格透明度（light 0.1，dark 0.15）。
     pub alpha10: f64,
+    /// 次要文字 / 刻度线透明度（light 0.45；dark 0.65，深底上 ≈ #A6A6A6，保证可读）。
+    pub alpha45: f64,
+    /// 深色主题（tooltip 底色等跟着切换）。
+    pub dark: bool,
 }
 
 impl Tokens {
@@ -34,6 +38,8 @@ impl Tokens {
         default: "#1783FF",
         background: None,
         alpha10: 0.1,
+        alpha45: 0.45,
+        dark: false,
     };
 
     /// G2 dark。
@@ -43,7 +49,21 @@ impl Tokens {
         stroke: "#416180",
         default: "#1783FF",
         background: Some("#141414"),
-        alpha10: 0.25,
+        alpha10: 0.15,
+        alpha45: 0.65,
+        dark: true,
+    };
+
+    /// 宿主给了深色背景（如 gsdv 暗色主题）：深色 token，但视图不铺 #141414，透出宿主背景。
+    pub const DARK_HOST: Tokens = Tokens {
+        background: None,
+        ..Tokens::DARK
+    };
+
+    /// gsdv 浅色：刻度文字透明度 0.5（G2 的 0.45 在白底上对比度 2.8，略低于 WCAG 3）。
+    pub const GSDV_LIGHT: Tokens = Tokens {
+        alpha45: 0.5,
+        ..Tokens::LIGHT
     };
 }
 
@@ -55,7 +75,7 @@ fn arr(v: &[f64]) -> Opt {
 pub fn create(t: &Tokens) -> Opt {
     let (black, white, stroke, default) = (t.black, t.white, t.stroke, t.default);
     let (p1, p2) = (8.0, 12.0);
-    let (a90, a65, a45, a25, a10) = (0.9, 0.65, 0.45, 0.25, t.alpha10);
+    let (a90, a65, a45, a25, a10) = (0.9, 0.65, t.alpha45, 0.25, t.alpha10);
     opt! {
         "padding" => "auto",
         "margin" => 16.0,
@@ -89,7 +109,7 @@ pub fn create(t: &Tokens) -> Opt {
         "vector" => opt!{"vector" => opt!{"fillOpacity" => 1.0}},
         "box" => opt!{"box" => opt!{"fillOpacity" => 0.95, "stroke" => black, "lineWidth" => 1.0}},
         "text" => opt!{"text" => opt!{
-            "fill" => "#1D2129", "fontSize" => 12.0, "lineWidth" => 0.0,
+            "fill" => if t.dark { black } else { "#1D2129" }, "fontSize" => 12.0, "lineWidth" => 0.0,
             "connectorStroke" => stroke, "connectorStrokeOpacity" => 0.45, "connectorLineWidth" => 1.0,
             "backgroundFill" => stroke, "backgroundFillOpacity" => 0.15, "backgroundPadding" => arr(&[2.0, 4.0]),
             "startMarkerSymbol" => "circle", "startMarkerSize" => 4.0,
@@ -211,7 +231,7 @@ pub fn create(t: &Tokens) -> Opt {
             "trackSize" => 6.0,
             "trackFill" => "#e5e5e5",
             "trackFillOpacity" => 0.0,
-            "thumbFill" => "#000",
+            "thumbFill" => if t.dark { "#fff" } else { "#000" },
             "thumbFillOpacity" => 0.15
         },
         "title" => opt!{
@@ -225,23 +245,31 @@ pub fn create(t: &Tokens) -> Opt {
             "subtitleFontSize" => 12.0
         },
         "tooltip" => opt!{
-            "background" => if t.background.is_some() { "#1f1f1f" } else { "#ffffff" },
+            "background" => if t.dark { "#1f1f1f" } else { "#ffffff" },
             "color" => black
         }
     }
 }
 
-/// 按主题名取 token：`dark` / `classicDark` 为深色，其余为浅色。
-pub fn tokens_for(name: &str) -> &'static Tokens {
+/// 按主题名与背景取 token：`dark` / `classicDark` 为深色；其余主题背景是深色（如 gsdv 暗色模式
+/// 注入的宿主背景）时用深色 token 但不铺视图底色，否则为浅色（gsdv 主题略提高刻度文字对比度）。
+pub fn tokens_for(name: &str, background: Option<Rgb>) -> &'static Tokens {
     match name {
         "dark" | "classicDark" => &Tokens::DARK,
+        _ if background.is_some_and(is_dark) => &Tokens::DARK_HOST,
+        "gsdv" => &Tokens::GSDV_LIGHT,
         _ => &Tokens::LIGHT,
     }
 }
 
+/// 深色背景：WCAG 相对亮度 < 0.2（白字对比度 > 4）。
+pub fn is_dark(background: Rgb) -> bool {
+    background.luminance() < 0.2
+}
+
 /// 视图的主题树：内置 token 生成的树，再合并 spec 里的 `theme`（对象部分，G2 `deepMix`）。
-pub fn view_theme(name: &str, spec_theme: &Opt) -> Opt {
-    let mut t = create(tokens_for(name));
+pub fn view_theme(name: &str, background: Option<Rgb>, spec_theme: &Opt) -> Opt {
+    let mut t = create(tokens_for(name, background));
     if spec_theme.as_obj().is_some() {
         t.merge(spec_theme);
     }
@@ -317,4 +345,53 @@ pub fn sub(o: &Opt, prefix: &str) -> Opt {
         out.obj_mut().set(&key, v.clone());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 主题树里 `fill` 按 `opacity` 合成到背景上的颜色。
+    fn shown(t: &Opt, group: &str, fill: &str, opacity: &str, bg: Rgb) -> Rgb {
+        let g = t.get(group);
+        let c = g.get(fill).str().and_then(Rgb::parse).expect(fill);
+        bg.lerp(c, g.get(opacity).num().unwrap_or(1.0))
+    }
+
+    /// gsdv 宿主注入 `{type: "gsdv", background}` 后，坐标轴 / 图例文字与图元主色在浅色、深色背景上都可读。
+    #[test]
+    fn host_light_and_dark_backgrounds_keep_text_contrast_at_least_3() {
+        for bg_hex in ["#FFFFFF", "#0B1016"] {
+            let bg = Rgb::parse(bg_hex).unwrap();
+            let spec = opt! {"type" => "gsdv", "background" => bg_hex};
+            let core = termchart::theme::Theme::from_opt(&spec);
+            let t = view_theme(&core.name, core.background, &spec);
+            for (group, fill, opacity) in [
+                ("axis", "labelFill", "labelOpacity"),
+                ("axis", "titleFill", "titleOpacity"),
+                ("legendCategory", "itemLabelFill", "itemLabelFillOpacity"),
+                ("legendContinuous", "labelFill", "labelFillOpacity"),
+                ("label", "fill", "fillOpacity"),
+                ("title", "titleFill", "titleFillOpacity"),
+            ] {
+                let c = shown(&t, group, fill, opacity, bg);
+                assert!(
+                    c.contrast(bg) >= 3.0,
+                    "{bg_hex} {group}.{fill}: {:.2}",
+                    c.contrast(bg)
+                );
+            }
+            assert!(core.color.contrast(bg) >= 3.0, "{bg_hex} primary");
+            // 深色背景不铺 G2 的 #141414，透出宿主背景。
+            assert!(t.get("viewFill").str().is_none());
+        }
+    }
+
+    #[test]
+    fn named_dark_theme_keeps_g2_view_fill() {
+        let t = view_theme("dark", None, &Opt::Null);
+        assert_eq!(t.get("viewFill").str(), Some("#141414"));
+        let light = view_theme("light", Rgb::parse("#ffffff"), &Opt::Null);
+        assert_eq!(light.at("axis.labelFill").str(), Some("#1D2129"));
+    }
 }

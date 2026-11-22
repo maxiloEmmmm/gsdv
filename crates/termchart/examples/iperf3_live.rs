@@ -161,7 +161,14 @@ fn main() -> std::io::Result<()> {
     let session = termframe::Session::builder().mouse(true).enter()?;
     uiloop::crossterm::spawn_input(runtime.sender(), |e| Some(Event::Input(e)))?;
     let mut state = State {
-        chart: new_chart(),
+        chart: {
+            // 终端回复了背景色（OSC 11）时按它混合半透明、调整对比度。
+            let mut chart = new_chart();
+            chart.set_terminal_background(termchart::adapter::terminal_background(
+                &session.capabilities(),
+            ));
+            chart
+        },
         ui: ChartState::default(),
         session,
         frame: termframe::Frame::default(),

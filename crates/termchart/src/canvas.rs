@@ -107,8 +107,7 @@ pub fn alpha_u8(opacity: f64) -> u8 {
     }
 }
 
-/// 半透明低于这个值且背景未知时，前景用弱化属性。
-const DIM_BELOW: u8 = 204;
+use crate::raster::dim_bg;
 
 /// "over" 合成：`top` 盖在 `bottom` 上（直通 alpha）。
 fn over(top: Rgb, ta: u8, bottom: Rgb, ba: u8) -> (Rgb, u8) {
@@ -132,18 +131,9 @@ fn over(top: Rgb, ta: u8, bottom: Rgb, ba: u8) -> (Rgb, u8) {
     )
 }
 
-/// 格子里已经能看到的颜色（下层图元或背景）：整格块取前景色（弱化的按半亮度），其余取背景色。
+/// 格子里已经能看到的颜色（下层图元或背景），见 [`Cell::visible`]。
 pub fn backdrop(cell: &Cell) -> Option<Rgb> {
-    match cell.fg {
-        Some(fg) if cell.ch == '█' && cell.attrs & attr::REVERSE == 0 => {
-            Some(if cell.attrs & attr::DIM != 0 {
-                dim_bg(fg)
-            } else {
-                fg
-            })
-        }
-        _ => cell.bg,
-    }
+    cell.visible()
 }
 
 /// 着色器：按位置给每个子像素一种颜色（渐变、图案）。参数是采样点的格坐标（浮点），
@@ -621,7 +611,14 @@ impl Canvas {
                 let Some(below) = raster.cell_mut(cx, cy).map(|c| *c) else {
                     continue;
                 };
-                let under = backdrop(&below);
+                // 下层是盲文（线、大散点）时只取它的背景：新画的子像素图形与盲文点各占一格的一部分，
+                // 把密集的盲文当成整块前景色作底，会在新图形的点缝里露出一块下层颜色（K 线的影线在
+                // 实体后面变成灰色方块）。字形、文字压上去时才按整块算（`Raster::put`）。
+                let under = if is_line_glyph(below.ch) {
+                    below.bg
+                } else {
+                    backdrop(&below)
+                };
                 let out = if self.translucent
                     && slots
                         .iter()
@@ -654,12 +651,7 @@ impl Canvas {
                         Some(tinted)
                     } else {
                         compose(self.resolution, &local_slots, &local, under).map(|mut c| {
-                            if c.style.fg.is_some_and(|f| dim.contains(&f)) {
-                                c.style.attrs |= attr::DIM;
-                            }
-                            if let Some(b) = c.style.bg.filter(|b| dim.contains(b)) {
-                                c.style.bg = Some(dim_bg(b));
-                            }
+                            unknown_translucent(&mut c, &dim);
                             c
                         })
                     }
@@ -668,6 +660,11 @@ impl Canvas {
                 };
                 let Some(out) = out else { continue };
                 raster.put(cx, cy, out.ch, out.style);
+                // 合成结果的背景已经按下层算过（`under`）；不要让 `put` 再按下层"看起来的颜色"补背景
+                // （密集的盲文线在新画的盲文点缝里露成一块）。
+                if let Some(cell) = raster.cell_mut(cx, cy) {
+                    cell.bg = out.style.bg;
+                }
                 if out.element != NO_ELEMENT {
                     raster.set_hit(cx, cy, out.element);
                 }
@@ -704,11 +701,16 @@ impl Canvas {
             if paint.alpha < 255 {
                 match under {
                     Some(u) => paint.color = u.lerp(paint.color, f64::from(paint.alpha) / 255.0),
-                    None if paint.alpha < DIM_BELOW => {
-                        dim.push(paint.color);
-                        dimmed |= 1 << local.len().min(31);
+                    None => {
+                        // 背景未知：弱化属性 + 按透明度褪色（见 `Rgb::unknown_backdrop`）。
+                        let (c, dimmed_paint) =
+                            paint.color.unknown_backdrop(f64::from(paint.alpha) / 255.0);
+                        paint.color = c;
+                        if dimmed_paint {
+                            dim.push(c);
+                            dimmed |= 1 << local.len().min(31);
+                        }
                     }
-                    None => {}
                 }
                 paint.alpha = 255;
             }
@@ -750,12 +752,6 @@ fn is_line_glyph(ch: char) -> bool {
     matches!(ch, '\u{2800}'..='\u{28ff}' | '\u{2500}'..='\u{257f}')
 }
 
-/// 背景色没有弱化属性：背景未知时，半透明颜色作背景按"弱化"的常见效果（约半亮度）近似，
-/// 与同一填充里用 DIM 前景画的整格一致（深色终端上）。
-fn dim_bg(color: Rgb) -> Rgb {
-    color.lerp(Rgb(0, 0, 0), 0.5)
-}
-
 /// 半透明颜料盖满一格时给下层字形染色：前景、背景都按 "over" 混合。
 fn tint(below: &Cell, slots: &[u32], paints: &[Paint]) -> Option<Composed> {
     let ranks = ranked(slots, paints);
@@ -764,8 +760,10 @@ fn tint(below: &Cell, slots: &[u32], paints: &[Paint]) -> Option<Composed> {
     let t = f64::from(paint.alpha) / 255.0;
     let bg = match below.bg {
         Some(b) => b.lerp(paint.color, t),
-        None if paint.alpha < DIM_BELOW => dim_bg(paint.color),
-        None => paint.color,
+        None => match paint.color.unknown_backdrop(t) {
+            (c, true) => dim_bg(c),
+            (c, false) => c,
+        },
     };
     Some(Composed {
         ch: below.ch,
@@ -991,6 +989,68 @@ fn two_colors(ranks: &[(u32, u32)], slots: &[u32], paints: &[Paint]) -> (Rgb, Op
         .filter(|r| r.1 >= empty)
         .map(|r| paints[r.0 as usize - 1].color);
     (a, second)
+}
+
+/// 背景未知时一格里的半透明颜色（`dim`，见 `Canvas::resolve`）怎么画：前景用弱化属性（终端按真实
+/// 背景淡化，深浅色终端都对）；背景色没有弱化属性，只能按假定的深色底近似（[`dim_bg`]），在浅色终端上
+/// 是一块深色。所以尽量不把半透明颜色放到背景：
+/// - 前景、背景都是半透明（两种半透明颜色各占一部分）：整格画占多数的那一种（弱化前景），否则"弱化
+///   前景"和"近似背景"深浅不同，填充出一道道横纹；
+/// - 只有背景半透明、块字形有互补字形（`▀`↔`▄`、四分块、六分块）：换成互补字形，半透明的作前景；
+/// - 其余（盲文点）：背景按近似画，前景也按同一近似，同一格里深浅一致。
+fn unknown_translucent(c: &mut Composed, dim: &[Rgb]) {
+    let fg_dim = c.style.fg.is_some_and(|f| dim.contains(&f));
+    let bg_dim = c.style.bg.is_some_and(|b| dim.contains(&b));
+    // 盲文点留着（点太少，画成整格会把点吞掉）。
+    let coverage = crate::raster::block_coverage(c.ch).filter(|_| !is_line_glyph(c.ch));
+    match (fg_dim, bg_dim, coverage) {
+        (false, false, _) => {}
+        (true, true, Some(cov)) => {
+            if cov < 0.5 {
+                c.style.fg = c.style.bg;
+            }
+            c.ch = '█';
+            c.style.bg = None;
+            c.style.attrs |= attr::DIM;
+        }
+        (false, true, Some(_)) if complement(c.ch).is_some() => {
+            c.ch = complement(c.ch).unwrap_or(c.ch);
+            std::mem::swap(&mut c.style.fg, &mut c.style.bg);
+            c.style.attrs |= attr::DIM;
+        }
+        (true, false, _) => c.style.attrs |= attr::DIM,
+        (fg_dim, _, _) => {
+            c.style.bg = c.style.bg.map(dim_bg);
+            if fg_dim {
+                c.style.fg = c.style.fg.map(dim_bg);
+            }
+        }
+    }
+}
+
+/// 块字形的互补字形（前景、背景对调后画出同一图形）。
+fn complement(ch: char) -> Option<char> {
+    const QUAD: [char; 16] = [
+        ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+    ];
+    if let Some(m) = QUAD
+        .iter()
+        .position(|&q| q == ch)
+        .filter(|&m| m != 0 && m != 15)
+    {
+        return Some(QUAD[15 - m]);
+    }
+    if ('\u{1fb00}'..='\u{1fb3b}').contains(&ch) {
+        let mut m = ch as u32 - 0x1fb00 + 1;
+        if m >= 21 {
+            m += 1;
+        }
+        if m >= 42 {
+            m += 1;
+        }
+        return Some(sextant_char(63 ^ m));
+    }
+    None
 }
 
 fn quadrant_char(mask: u32) -> char {
