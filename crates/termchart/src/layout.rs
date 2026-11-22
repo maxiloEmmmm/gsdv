@@ -1900,6 +1900,23 @@ fn build_elements(
         }) {
             color = c;
         }
+        // 渐变 / 图案填充（线类 mark 也看描边）：逐子像素着色，`color` 取它的代表色。
+        // 颜色比例尺的值域也可以是渐变（G2 gauge 的 `scale.color.range`）。
+        let texture = style_texture(style, "fill", row_ref)
+            .or_else(|| {
+                stroke_colored
+                    .then(|| style_texture(style, "stroke", row_ref))
+                    .flatten()
+            })
+            .or_else(|| {
+                color_scale
+                    .and_then(|s| s.map_str(&color_value))
+                    .and_then(|n| crate::texture::Texture::parse(&n))
+            })
+            .map(Arc::new);
+        if let Some(c) = texture.as_ref().and_then(|t| t.representative()) {
+            color = c;
+        }
         if let Some(c) = st.channel("color").filter(|c| c.visual)
             && let Some(rgb) = c
                 .column
@@ -2065,6 +2082,7 @@ fn build_elements(
             resolution,
             point_colors,
             point_sizes,
+            texture,
         });
     }
     m.mark.fit(
@@ -2073,6 +2091,17 @@ fn build_elements(
         kind,
         terminal_res.is_some(),
     );
+    // 图案填充是子像素点阵：整个 mark 改用盲文（2×4，最细；盖满的格子背景色作图案底色、
+    // 点作图案前景）。块字形一格只有一两个像素，图案画不出来。
+    if terminal_res.is_none()
+        && out[first_element..]
+            .iter()
+            .any(|e| e.texture.as_ref().is_some_and(|t| t.is_pattern()))
+    {
+        for el in &mut out[first_element..] {
+            el.resolution = Resolution::Braille;
+        }
+    }
 }
 
 fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
@@ -2096,6 +2125,33 @@ fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
         }
     }
     None
+}
+
+/// style 里某个颜色键的纹理（渐变字符串、图案对象，或求出它们的表达式 / 回调）。
+fn style_texture(style: &Opt, key: &str, row: Row<'_>) -> Option<crate::texture::Texture> {
+    use crate::texture::Texture;
+    let value = style.get(key);
+    match value {
+        Opt::Str(s) => Texture::parse(s).or_else(|| match Expr::parse(s) {
+            Ok(e) => match e.eval(&RowScope { row, value: None }) {
+                Value::Str(v) => Texture::parse(&v),
+                _ => None,
+            },
+            Err(_) => None,
+        }),
+        Opt::Obj(_) => match value.expr_src() {
+            Some(src) => match Expr::parse(src).ok()?.eval(&RowScope { row, value: None }) {
+                Value::Str(v) => Texture::parse(&v),
+                _ => None,
+            },
+            None => Texture::from_opt(&crate::opts::eval_object(value, row)),
+        },
+        Opt::Func(f) => match f(row, None) {
+            Value::Str(v) => Texture::parse(&v),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// style 里某个颜色键（常量、表达式或回调）求出的颜色。

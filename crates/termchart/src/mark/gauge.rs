@@ -9,9 +9,7 @@
 //! - liquid 展开成两部分：半块分辨率的水波填充（前后两层正弦波），盲文分辨率的外框 + 百分比文字。
 //!   形状支持 circle / rect / pin / triangle / diamond（G2 的 SVG 路径原样解析）；自定义函数退回圆形。
 
-use super::special::{
-    color_or_gradient, inside, part, ratio, style_rgb, sub_object, unescape_unicode,
-};
+use super::special::{inside, part, ratio, style_rgb, sub_object, unescape_unicode};
 use super::svgpath;
 use super::*;
 use crate::canvas::Resolution;
@@ -96,24 +94,6 @@ impl ValueOr for Opt {
             v => v,
         }
     }
-}
-
-/// 颜色值域里的渐变字符串换成纯色（终端没有渐变）。
-fn solid_range(scale: &mut Opt) {
-    let range = scale.at("color.range").arr().to_vec();
-    if range.is_empty() {
-        return;
-    }
-    let solid: Vec<Opt> = range
-        .iter()
-        .map(|c| match c.str().and_then(color_or_gradient) {
-            Some(rgb) => Opt::from(rgb.to_string()),
-            None => c.clone(),
-        })
-        .collect();
-    let mut color = scale.get("color").clone();
-    color.obj_mut().set("range", Opt::Arr(solid));
-    scale.obj_mut().set("color", color);
 }
 
 struct TextScope {
@@ -209,7 +189,6 @@ impl Mark for Gauge {
             "color" => opt!{"range" => vec!["#30BF78", "#D0D0D0"]},
         };
         scale.merge(mark.get("scale"));
-        solid_range(&mut scale);
         let mut coordinate = opt! {
             "type" => "radial",
             "innerRadius" => 0.9,
@@ -380,15 +359,25 @@ impl Mark for Gauge {
             bg: None,
             attrs: if bold { attr::BOLD } else { 0 },
         };
+        // 渐变文字（G2 示例的 `textFill: 'l(270) …'`）：每个字按它在文字块里的位置取色。
+        let texture = ts
+            .get("fill")
+            .str()
+            .and_then(crate::texture::Texture::parse)
+            .map(std::sync::Arc::new);
+        let block_w = lines
+            .iter()
+            .map(|l| unicode_width::UnicodeWidthStr::width(*l))
+            .max()
+            .unwrap_or(0) as f64;
+        let bbox = (tx - block_w / 2.0, top, tx + block_w / 2.0, top + n);
         for (i, line) in lines.iter().enumerate() {
             let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
-            ctx.text(
-                (tx - w / 2.0).round() as i32,
-                top as i32 + i as i32,
-                line,
-                st,
-                el,
-            );
+            let at = ((tx - w / 2.0).round() as i32, top as i32 + i as i32);
+            match &texture {
+                Some(t) => ctx.text_textured(at, line, st, el, t, bbox),
+                None => ctx.text(at.0, at.1, line, st, el),
+            }
         }
     }
 }

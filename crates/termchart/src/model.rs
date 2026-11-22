@@ -223,6 +223,8 @@ pub struct Element {
     pub point_colors: Vec<Rgb>,
     /// 系列图元每个点的大小（px；`trail` 形状：线宽随点变化）；通常为空。
     pub point_sizes: Vec<f64>,
+    /// 纹理填充（渐变、图案）；`color` 是它的代表色。
+    pub texture: Option<Arc<crate::texture::Texture>>,
 }
 
 /// 坐标轴的一个刻度。

@@ -479,3 +479,76 @@ fn polar_angle_axis_uses_tick_filter_formatter_and_title() {
     assert_eq!(labels, ["B", "C"]);
     assert!(text.contains("Keys"), "{text}");
 }
+
+#[test]
+fn gradient_fill_varies_colour_along_the_bar() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 10}],
+        "encode": {"x": "k", "y": "v"}, "axis": false,
+        "style": {"fill": "l(270) 0:#000000 1:#ffffff"}}"##;
+    let (_, r) = render(spec, 20, 20);
+    let colors: Vec<_> = (0..r.height())
+        .filter_map(|y| {
+            (0..r.width())
+                .map(|x| r.cell(x, y))
+                .find(|c| c.ch == '█')
+                .and_then(|c| c.fg)
+        })
+        .collect();
+    assert!(colors.len() > 5, "{}", r.to_plain());
+    // 自上而下由亮到暗（l(270)：起点在下）。
+    assert!(
+        colors.first().unwrap().0 > 200 && colors.last().unwrap().0 < 60,
+        "{colors:?}"
+    );
+    assert!(colors.windows(2).all(|w| w[0].0 >= w[1].0), "{colors:?}");
+}
+
+#[test]
+fn gradient_colour_scale_range_shades_each_threshold() {
+    // 仪表盘的 `scale.color.range` 写渐变：每段圆弧沿自己的包围盒变色。
+    let spec = r##"{"type": "gauge", "data": {"value": {"target": 159, "total": 400, "thresholds": [200, 400]}},
+        "scale": {"color": {"range": ["l(0):0:#000000 1:#00ff00", "l(0):0:#000000 1:#ff0000"]}}, "legend": false}"##;
+    let (_, r) = render(spec, 60, 24);
+    let greens: std::collections::HashSet<u8> = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter_map(|(x, y)| r.cell(x, y).fg)
+        .filter(|c| c.0 == 0 && c.2 == 0)
+        .map(|c| c.1)
+        .collect();
+    assert!(greens.len() > 4, "渐变应有多种绿：{greens:?}");
+}
+
+#[test]
+fn pattern_fill_draws_background_cells_with_foreground_dots() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 10}],
+        "encode": {"x": "k", "y": "v"}, "axis": false,
+        "style": {"fill": {"image": {"type": "dots", "size": 6, "padding": 2,
+            "fill": "#ff0000", "backgroundColor": "#0000ff"}}}}"##;
+    let (_, r) = render(spec, 20, 20);
+    let mut textured = 0;
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            let c = r.cell(x, y);
+            if ('\u{2801}'..='\u{28fe}').contains(&c.ch)
+                && c.bg == Some(crate::color::Rgb(0, 0, 255))
+            {
+                assert_eq!(c.fg, Some(crate::color::Rgb(255, 0, 0)));
+                textured += 1;
+            }
+        }
+    }
+    assert!(textured > 10, "图案：蓝底红点\n{}", r.to_plain());
+}
+
+#[test]
+fn flex_x_bands_are_as_wide_as_their_weights() {
+    let spec = r##"{"type": "interval",
+        "data": [{"k": "a", "v": 1, "w": 1}, {"k": "b", "v": 1, "w": 3}],
+        "transform": [{"type": "flexX", "field": "w"}],
+        "encode": {"x": "k", "y": "v"}, "axis": false}"##;
+    let (c, _) = render(spec, 41, 10);
+    let els = &c.plan().unwrap().elements;
+    let width = |i: usize| els[i].bbox.2 - els[i].bbox.0;
+    let ratio = width(1) / width(0);
+    assert!((ratio - 3.0).abs() < 0.3, "宽度比 {ratio}");
+}

@@ -370,8 +370,9 @@ fn element_style(
     view_index: usize,
     view: &ViewPlan,
     theme: &Theme,
-) -> (Rgb, u8, u16) {
+) -> (Rgb, u8, u16, crate::mark::Tint) {
     let mut color = el.color;
+    let mut tint = crate::mark::Tint::default();
     let mut attrs = 0u8;
     let mut priority = 0u16;
     let mut faded = false;
@@ -410,9 +411,17 @@ fn element_style(
     }
     if faded {
         color = theme.fade(color);
+        tint.push(
+            theme.background.unwrap_or(Rgb(110, 110, 110)),
+            theme.inactive_fade,
+        );
     }
+    let before = color;
     crate::pointer::emphasize(el, state, &mut color, &mut attrs, &mut priority);
-    (color, attrs, priority)
+    if color != before {
+        tint.push(Rgb(255, 255, 255), 0.2);
+    }
+    (color, attrs, priority, tint)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -518,7 +527,7 @@ fn draw_marks(
             glyphs.clear();
             for item in items.iter().filter(|i| i.order == order && i.res == res) {
                 let el = item.el;
-                let (fill, attrs, priority) = element_style(el, state, vi, view, theme);
+                let (fill, attrs, priority, tint) = element_style(el, state, vi, view, theme);
                 let (color, dim) = theme.apply_opacity(fill, el.opacity);
                 let animated = &item.animated;
                 if let Some(a) = animated.as_ref().filter(|a| a.id != u32::MAX) {
@@ -564,6 +573,7 @@ fn draw_marks(
                     attrs: attrs | dim,
                     priority: priority + (mi as u16) * 8,
                     opts: mark_opts,
+                    tint,
                 };
                 mark.draw(el, &mut ctx);
             }

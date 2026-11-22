@@ -432,3 +432,61 @@ pub fn table_of(data: &Opt) -> Option<Arc<Table>> {
         _ => None,
     }
 }
+
+/// 数据值 → spec 值。
+pub fn opt_of_value(v: &Value) -> Opt {
+    match v {
+        Value::Null => Opt::Null,
+        Value::Bool(b) => Opt::Bool(*b),
+        Value::Num(n) => Opt::Num(*n),
+        Value::Str(s) => Opt::Str(s.clone()),
+        Value::Time(t) => Opt::Num(*t as f64),
+    }
+}
+
+/// 按一行数据求出回调转换来的对象（G2 里返回对象的回调）：
+/// - `{__object: {k: {expr}, …}}`：逐个字段求值（字段里可以再嵌套对象）；
+/// - `{__pick: {expr}, of: [a, b, …]}`：按表达式算出的下标在若干常量里选一个
+///   （回调返回闭包里的常量对象，例如 `v > 50 ? pattern1 : pattern2`）；
+/// - `{expr}`：表达式的值。
+///
+/// 其他对象、数组按原样递归处理。
+pub fn eval_object(o: &Opt, row: Row<'_>) -> Opt {
+    use crate::expr::{Expr, RowScope};
+    let eval = |src: &str| -> Value {
+        Expr::parse(src)
+            .map(|e| e.eval(&RowScope { row, value: None }))
+            .unwrap_or(Value::Null)
+    };
+    match o {
+        Opt::Obj(obj) => {
+            if let Some(fields) = obj.get("__object") {
+                return eval_object(fields, row);
+            }
+            if let Some(pick) = obj.get("__pick") {
+                let i = pick.expr_src().map(eval).and_then(|v| v.as_f64());
+                return match i {
+                    Some(i) if i >= 0.0 => o
+                        .get("of")
+                        .arr()
+                        .get(i as usize)
+                        .map_or(Opt::Null, |x| eval_object(x, row)),
+                    _ => Opt::Null,
+                };
+            }
+            if obj.0.len() == 1
+                && let Some(src) = obj.get("expr").and_then(Opt::str)
+            {
+                return opt_of_value(&eval(src));
+            }
+            Opt::Obj(Obj(obj
+                .0
+                .iter()
+                .map(|(k, v)| (k.clone(), eval_object(v, row)))
+                .collect()))
+        }
+        Opt::Arr(items) => Opt::Arr(items.iter().map(|x| eval_object(x, row)).collect()),
+        Opt::Func(f) => opt_of_value(&f(row, None)),
+        other => other.clone(),
+    }
+}

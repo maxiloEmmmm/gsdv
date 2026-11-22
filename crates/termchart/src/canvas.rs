@@ -74,6 +74,8 @@ pub struct Paint {
     pub alpha: u8,
     /// 区域填充（而不是描边）：盖满一格的多色格子里，填充色作背景、描边画成点。
     pub fill: bool,
+    /// 图案纹理（盲文格里图案底色总是作背景、图案的点总是作前景，见 [`Canvas::set_shader`]）。
+    pub pattern: bool,
 }
 
 impl Paint {
@@ -85,6 +87,7 @@ impl Paint {
             element,
             alpha: 255,
             fill: false,
+            pattern: false,
         }
     }
 
@@ -143,6 +146,31 @@ pub fn backdrop(cell: &Cell) -> Option<Rgb> {
     }
 }
 
+/// 着色器：按位置给每个子像素一种颜色（渐变、图案）。参数是采样点的格坐标（浮点），
+/// 返回颜色、不透明度（乘到当前颜料上）与是否是前景（图案的点、线：按描边合成，
+/// 盖满的盲文格里画成点，图案底色作背景）；`None` 表示该像素不画（图案的空白处）。
+pub type ShadeFn = std::sync::Arc<dyn Fn(f64, f64) -> Option<(Rgb, f64, bool)> + Send + Sync>;
+
+/// 当前着色器。
+#[derive(Clone)]
+struct Shader {
+    f: ShadeFn,
+    /// 按格采样（每格取格中心一次）而不是逐子像素。
+    per_cell: bool,
+    /// 基础颜料（优先级、图元、不透明度）。
+    base: Paint,
+    /// （颜色, 不透明度, 填充）→ 颜料下标 + 1。
+    cache: HashMap<(Rgb, u8, bool), u32>,
+}
+
+impl std::fmt::Debug for Shader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shader")
+            .field("per_cell", &self.per_cell)
+            .finish()
+    }
+}
+
 /// 子像素画布，覆盖一块整格矩形。
 #[derive(Debug, Clone, Default)]
 pub struct Canvas {
@@ -164,6 +192,8 @@ pub struct Canvas {
     blends: HashMap<(u32, u32), u32>,
     /// 有半透明颜料。
     translucent: bool,
+    /// 着色器（渐变、图案）；设置普通颜料时清除。
+    shader: Option<Shader>,
 }
 
 impl Canvas {
@@ -190,6 +220,7 @@ impl Canvas {
         self.source.clear();
         self.blends.clear();
         self.translucent = false;
+        self.shader = None;
     }
 
     /// 分辨率。
@@ -209,6 +240,11 @@ impl Canvas {
 
     /// 设置后续绘制用的颜料。
     pub fn set_paint(&mut self, paint: Paint) {
+        self.shader = None;
+        self.push_paint(paint);
+    }
+
+    fn push_paint(&mut self, paint: Paint) {
         if paint.alpha == 0 {
             // 完全透明：不画。
             self.current = 0;
@@ -227,21 +263,82 @@ impl Canvas {
 
     /// 后续像素是区域填充还是描边（[`Paint::fill`]）。
     pub fn set_fill(&mut self, fill: bool) {
+        if let Some(sh) = &mut self.shader {
+            sh.base.fill = fill;
+            return;
+        }
         if self.current == 0 {
             return;
         }
         let paint = self.paints[self.current as usize - 1];
         if paint.fill != fill {
-            self.set_paint(Paint { fill, ..paint });
+            self.push_paint(Paint { fill, ..paint });
         }
+    }
+
+    /// 设置着色器：后续像素的颜色由 `f` 按位置给出（渐变、图案），优先级、图元、不透明度取 `base`。
+    /// `per_cell` 为真时每格只在格中心采样一次（盲文、八分块一格只能有一个前景色）。
+    pub fn set_shader(&mut self, base: Paint, f: ShadeFn, per_cell: bool) {
+        self.set_paint(base);
+        if self.current == 0 {
+            return;
+        }
+        self.shader = Some(Shader {
+            f,
+            per_cell,
+            base,
+            cache: HashMap::new(),
+        });
     }
 
     /// 以填充模式画，画完恢复当前颜料。
     fn filling(&mut self, draw: impl FnOnce(&mut Canvas)) {
         let (current, opaque) = (self.current, self.current_opaque);
+        let shader_fill = self.shader.as_ref().map(|s| s.base.fill);
         self.set_fill(true);
         draw(self);
         (self.current, self.current_opaque) = (current, opaque);
+        if let (Some(sh), Some(fill)) = (&mut self.shader, shader_fill) {
+            sh.base.fill = fill;
+        }
+    }
+
+    /// 着色器在像素 `(x, y)` 给出的颜料（下标 + 1，0 为不画）与是否不透明。
+    fn shade(&mut self, x: i64, y: i64) -> (u32, bool) {
+        let (sx, sy) = (f64::from(self.sx), f64::from(self.sy));
+        let Some(sh) = &self.shader else {
+            return (self.current, self.current_opaque);
+        };
+        let (fx, fy) = if sh.per_cell {
+            ((x as f64 / sx).floor() + 0.5, (y as f64 / sy).floor() + 0.5)
+        } else {
+            ((x as f64 + 0.5) / sx, (y as f64 + 0.5) / sy)
+        };
+        let Some((color, alpha, foreground)) = (sh.f)(fx, fy) else {
+            return (0, true);
+        };
+        let alpha = alpha_u8(f64::from(sh.base.alpha) / 255.0 * alpha);
+        if alpha == 0 {
+            return (0, true);
+        }
+        let fill = sh.base.fill && !foreground;
+        if let Some(&id) = sh.cache.get(&(color, alpha, fill)) {
+            return (id, alpha == 255);
+        }
+        let paint = Paint {
+            color,
+            alpha,
+            fill,
+            ..sh.base
+        };
+        self.paints.push(paint);
+        self.source.push(self.paints.len() as u32);
+        let id = self.paints.len() as u32;
+        self.translucent |= alpha < 255;
+        if let Some(sh) = &mut self.shader {
+            sh.cache.insert((color, alpha, fill), id);
+        }
+        (id, alpha == 255)
     }
 
     /// 画一个像素（像素坐标）。
@@ -251,8 +348,15 @@ impl Canvas {
             return;
         }
         let i = y as usize * w as usize + x as usize;
+        let (cur, opaque) = if self.shader.is_some() {
+            self.shade(x, y)
+        } else {
+            (self.current, self.current_opaque)
+        };
+        if cur == 0 {
+            return;
+        }
         let old = self.pixels[i];
-        let cur = self.current;
         if old == 0 {
             self.pixels[i] = cur;
             return;
@@ -262,7 +366,7 @@ impl Canvas {
         {
             return;
         }
-        if self.current_opaque {
+        if opaque {
             self.pixels[i] = cur;
         } else if self.source[old as usize - 1] != cur {
             // 半透明盖在已有像素上：混合（同一颜料重复画同一像素不再叠加）。
@@ -510,6 +614,8 @@ impl Canvas {
         local.clear();
         dim.clear();
         let mut ids: [u32; 8] = [0; 8];
+        // 哪些 local 颜料是"背景未知的半透明"（位掩码）。
+        let mut dimmed = 0u32;
         for &p in slots {
             if p == 0 {
                 local_slots.push(0);
@@ -523,7 +629,10 @@ impl Canvas {
             if paint.alpha < 255 {
                 match under {
                     Some(u) => paint.color = u.lerp(paint.color, f64::from(paint.alpha) / 255.0),
-                    None if paint.alpha < DIM_BELOW => dim.push(paint.color),
+                    None if paint.alpha < DIM_BELOW => {
+                        dim.push(paint.color);
+                        dimmed |= 1 << local.len().min(31);
+                    }
                     None => {}
                 }
                 paint.alpha = 255;
@@ -533,6 +642,30 @@ impl Canvas {
             }
             local.push(paint);
             local_slots.push(local.len() as u32);
+        }
+        // 背景未知时同色的半透明与不透明颜料（图案：半透明底色上画同色的点）合成时会按颜色
+        // 并成一种，图案就看不见了。半透明的那种改动最低位，让它们分开（半透明的作背景时按半亮度画）。
+        if dimmed != 0 {
+            let solid = |i: usize| i >= 32 || dimmed & (1 << i) == 0;
+            let opaque: Vec<Rgb> = (0..local.len())
+                .filter(|&i| solid(i))
+                .map(|i| local[i].color)
+                .collect();
+            for i in 0..local.len() {
+                if solid(i) || !local[i].pattern {
+                    continue;
+                }
+                let c = local[i].color;
+                if opaque.contains(&c) {
+                    local[i].color = Rgb(c.0, c.1, c.2 ^ 1);
+                }
+            }
+            dim.clear();
+            dim.extend(
+                (0..local.len())
+                    .filter(|&i| !solid(i))
+                    .map(|i| local[i].color),
+            );
         }
     }
 }
@@ -641,8 +774,17 @@ fn compose(
             // 盖满一格的多种颜色（例如填充上画了描边）：像素最多的颜色作背景，其余像素按优先级
             // 最高的颜色画成点，否则描边或填充会有一个整格消失。
             if ranks.len() > 1 && slots.iter().all(|&p| p != 0) {
-                let (major, _) = *ranks.iter().max_by_key(|r| (r.1, std::cmp::Reverse(r.0)))?;
-                // 只对"填充 + 描边"这样做；全是描边（密集折线）时保持原样（整格点阵）。
+                // 背景取像素最多的填充色（填充上的描边、图案的点都画成前景点，哪怕点比底色多）；
+                // 全是描边（密集折线）时保持原样（整格点阵）。
+                // 图案：底色（填充）总是背景，哪怕图案的点比底色多。其余按像素最多的颜色。
+                let pattern = ranks.iter().any(|r| paints[r.0 as usize - 1].pattern);
+                let Some(&(major, _)) = ranks
+                    .iter()
+                    .filter(|r| !pattern || paints[r.0 as usize - 1].fill)
+                    .max_by_key(|r| (r.1, std::cmp::Reverse(r.0)))
+                else {
+                    return Some(fg(char::from_u32(0x28ff)?, under));
+                };
                 if !paints[major as usize - 1].fill {
                     return Some(fg(char::from_u32(0x28ff)?, under));
                 }
@@ -664,6 +806,14 @@ fn compose(
                     },
                     element: top_paint.element,
                 });
+            }
+            // 图案底色盖满整格：实心块（`⣿` 的点之间有缝，和旁边"背景色 + 点"的格子深浅不一）。
+            if ranks.len() == 1
+                && top_paint.fill
+                && top_paint.pattern
+                && slots.iter().all(|&p| p != 0)
+            {
+                return Some(fg('█', under));
             }
             let mut mask = 0u8;
             for (i, &p) in slots.iter().enumerate() {

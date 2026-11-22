@@ -40,6 +40,7 @@ pub mod raster;
 pub mod render;
 pub mod scale;
 pub mod stat;
+pub mod texture;
 pub mod state;
 pub mod theme;
 pub mod ticks;

@@ -54,16 +54,21 @@ impl Mark for Interval {
         } else {
             ctx.coord.width
         };
-        let widened = series.and_then(|_| ctx.scale("series")).and_then(|s| {
-            let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
-            let bw_cells = width * axis_cells;
-            (!ctx.kind.polar && bw_cells < 2.0 - 1e-9 && step_cells.floor() > bw_cells + 1e-9)
-                .then(|| step_cells.floor() / axis_cells)
-        });
+        let flex = ctx.scale("x").is_some_and(|s| s.flex_bands().is_some());
+        let widened = series
+            .filter(|_| !flex)
+            .and_then(|_| ctx.scale("series"))
+            .and_then(|s| {
+                let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
+                let bw_cells = width * axis_cells;
+                (!ctx.kind.polar && bw_cells < 2.0 - 1e-9 && step_cells.floor() > bw_cells + 1e-9)
+                    .then(|| step_cells.floor() / axis_cells)
+            });
         let old_width = width;
         if let Some(w) = widened {
             width = w;
         }
+
         // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
         let sizes = ctx.v("size");
         let size_scale = {
@@ -88,6 +93,13 @@ impl Mark for Interval {
             if x.is_nan() || y.is_nan() || y1.is_nan() {
                 continue;
             }
+            // flexX：每个类别的带宽不同（马赛克图）。
+            let (group_width, width, old_width) = if flex {
+                let g = ctx.bandwidth_at("x", x);
+                (g, g * ratio, g * ratio)
+            } else {
+                (group_width, width, old_width)
+            };
             let offset =
                 series.map_or(0.0, |s| if s[r].is_nan() { 0.0 } else { s[r] }) * group_width;
             let mut x0 = x + offset;
@@ -1305,7 +1317,21 @@ impl Mark for Text {
                 "end" | "right" => left + width - lw,
                 _ => left + ((width - lw) / 2.0).floor(),
             };
-            ctx.text(lx as i32, top as i32 + k as i32, &line, style, el);
+            match el.texture.as_ref().filter(|_| bg.is_none()) {
+                // 渐变文字（G `fill: 'l(270) …'`）：每个字按它在文字块里的位置取色。
+                Some(texture) => {
+                    let texture = texture.clone();
+                    ctx.text_textured(
+                        (lx as i32, top as i32 + k as i32),
+                        &line,
+                        style,
+                        el,
+                        &texture,
+                        (left, top, left + width, top + block),
+                    );
+                }
+                None => ctx.text(lx as i32, top as i32 + k as i32, &line, style, el),
+            }
         }
     }
 }

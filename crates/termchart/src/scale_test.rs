@@ -267,3 +267,43 @@ fn dodge_series_packs_equal_sub_bars_centred_in_group() {
     let starts: Vec<f64> = cats.iter().map(|c| (s.map(c) * 14.0).round()).collect();
     assert_eq!(starts, vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
 }
+
+#[test]
+fn flex_band_widths_follow_weights_and_share_edges() {
+    let cats = Domain::Cat(vec!["a".into(), "b".into(), "c".into()]);
+    let mut s = desc(
+        "x",
+        Kind::Band,
+        cats,
+        opt! {"padding" => 0.0, "flex" => vec![1.0, 2.0, 1.0]},
+    )
+    .instantiate(&[], None);
+    assert!((s.bandwidth_of(&"b".into()) - 0.5).abs() < 1e-9);
+    assert!((s.map(&"c".into()) - 0.75).abs() < 1e-9);
+    assert_eq!(s.invert(0.5), Value::from("b"));
+    // 对齐整格：相邻带共用的边落在同一格，不留缝也不重叠。
+    s.snap_to_cells(10.0);
+    let a_end = s.map(&"a".into()) + s.bandwidth_of(&"a".into());
+    assert!((a_end - s.map(&"b".into())).abs() < 1e-9);
+    assert!(((s.bandwidth_of(&"b".into())) * 10.0).fract().abs() < 1e-9);
+}
+
+#[test]
+fn flex_bands_with_inner_padding_keep_a_one_cell_gap() {
+    let cats = Domain::Cat(vec!["a".into(), "b".into(), "c".into()]);
+    let mut s = desc(
+        "x",
+        Kind::Band,
+        cats.clone(),
+        opt! {"paddingInner" => 0.01, "paddingOuter" => 0.0, "flex" => vec![3.0, 1.0, 2.0]},
+    )
+    .instantiate(&[], None);
+    s.snap_to_cells(40.0);
+    let gaps: Vec<f64> = [("a", "b"), ("b", "c")]
+        .iter()
+        .map(|(l, r)| {
+            (s.map(&(*r).into()) - s.map(&(*l).into()) - s.bandwidth_of(&(*l).into())) * 40.0
+        })
+        .collect();
+    assert!(gaps.iter().all(|g| (g - 1.0).abs() < 1e-9), "{gaps:?}");
+}
