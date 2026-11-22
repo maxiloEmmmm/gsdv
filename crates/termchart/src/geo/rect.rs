@@ -209,10 +209,7 @@ impl<'a> RectClip<'a> {
             if v && pv {
                 self.active().point(x, y, 0);
             } else {
-                let mut a = [
-                    px.clamp(-CLIP_MAX, CLIP_MAX),
-                    py.clamp(-CLIP_MAX, CLIP_MAX),
-                ];
+                let mut a = [px.clamp(-CLIP_MAX, CLIP_MAX), py.clamp(-CLIP_MAX, CLIP_MAX)];
                 x = x.clamp(-CLIP_MAX, CLIP_MAX);
                 y = y.clamp(-CLIP_MAX, CLIP_MAX);
                 let mut b = [x, y];

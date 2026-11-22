@@ -7,6 +7,7 @@ pub const PI: f64 = std::f64::consts::PI;
 pub const HALF_PI: f64 = PI / 2.0;
 pub const QUARTER_PI: f64 = PI / 4.0;
 pub const TAU: f64 = PI * 2.0;
+#[allow(dead_code)]
 pub const DEGREES: f64 = 180.0 / PI;
 pub const RADIANS: f64 = PI / 180.0;
 

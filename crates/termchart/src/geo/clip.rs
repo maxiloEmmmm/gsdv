@@ -74,6 +74,7 @@ fn link(nodes: &mut [Inter], ids: &[usize]) {
 pub type Interpolate<'a> = &'a dyn Fn(Option<&P3>, Option<&P3>, i32, &mut dyn Stream);
 
 /// 把切开的多边形线段沿裁剪边重新连接（d3 `clipRejoin`）。
+#[allow(clippy::needless_range_loop)]
 pub fn rejoin(
     mut segments: Vec<Vec<P3>>,
     compare: &dyn Fn(&P3, &P3) -> f64,
@@ -240,10 +241,12 @@ pub fn polygon_contains(polygon: &[Vec<P2>], point: P2) -> bool {
             let abs_delta = sgn * delta;
             let antimeridian = abs_delta > PI;
             let k = sin_phi0 * sin_phi1;
-            sum.add(
-                (k * sgn * abs_delta.sin()).atan2(cos_phi0 * cos_phi1 + k * abs_delta.cos()),
-            );
-            angle += if antimeridian { delta + sgn * TAU } else { delta };
+            sum.add((k * sgn * abs_delta.sin()).atan2(cos_phi0 * cos_phi1 + k * abs_delta.cos()));
+            angle += if antimeridian {
+                delta + sgn * TAU
+            } else {
+                delta
+            };
             if antimeridian ^ (lambda0 >= lambda) ^ (lambda1 >= lambda) {
                 let arc = normalize(cross(
                     cartesian(point0[0], point0[1]),
@@ -886,4 +889,3 @@ impl Stream for Clip<'_> {
         self.sink.polygon_end();
     }
 }
-

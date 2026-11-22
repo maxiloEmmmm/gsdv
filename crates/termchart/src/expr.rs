@@ -339,6 +339,8 @@ impl Parser {
 fn member(node: Node, field: Arc<str>, at: usize) -> Result<Node, ExprError> {
     match node {
         Node::Var(v) if &*v == "d" || &*v == "datum" => Ok(Node::Field(field)),
+        // 嵌套字段拍平成点分字段名：`d.properties.name` → `properties.name`（地图要素属性）。
+        Node::Field(parent) => Ok(Node::Field(format!("{parent}.{field}").into())),
         _ => Err(ExprError {
             at,
             message: "只能访问 d 的字段".into(),

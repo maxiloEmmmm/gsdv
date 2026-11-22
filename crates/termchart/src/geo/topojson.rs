@@ -70,7 +70,10 @@ impl<'a> Topology<'a> {
             .filter_map(Opt::num)
             .collect();
         if scale.len() == 2 && translate.len() == 2 {
-            [p[0] * scale[0] + translate[0], p[1] * scale[1] + translate[1]]
+            [
+                p[0] * scale[0] + translate[0],
+                p[1] * scale[1] + translate[1],
+            ]
         } else {
             p
         }
@@ -127,7 +130,9 @@ impl<'a> Topology<'a> {
                     .filter_map(|g| self.geometry(g, transform))
                     .collect(),
             ),
-            "Point" => Geometry::Point(self.transform_point(point_of(o.get("coordinates"))?, transform)),
+            "Point" => {
+                Geometry::Point(self.transform_point(point_of(o.get("coordinates"))?, transform))
+            }
             "MultiPoint" => Geometry::MultiPoint(
                 o.get("coordinates")
                     .arr()

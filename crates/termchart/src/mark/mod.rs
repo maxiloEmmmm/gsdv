@@ -278,6 +278,7 @@ impl Default for Registry {
         r.register("box", Boxplot { composite: false });
         r.register("boxplot", Boxplot { composite: true });
         more::register_composites(&mut r);
+        crate::geo::register(&mut r);
         r
     }
 }

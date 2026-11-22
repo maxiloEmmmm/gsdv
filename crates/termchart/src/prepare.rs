@@ -111,6 +111,10 @@ fn expand(
         } else {
             "view"
         });
+    if crate::geo::is_composition(ty) {
+        let view = crate::geo::to_view(node, data, path)?;
+        return expand(&view, area, data, path, registry, out);
+    }
     let data = merge_data(node.get("data"), data);
     if registry.has(ty) {
         let mut mark = node.clone();
@@ -139,7 +143,10 @@ fn expand(
                 let child_type = child.get("type").str().unwrap_or("");
                 if registry.has(child_type) {
                     marks.push((inherit(&view, child), child_path));
-                } else if child_type == "view" || !child.get("children").arr().is_empty() {
+                } else if child_type == "view"
+                    || crate::geo::is_composition(child_type)
+                    || !child.get("children").arr().is_empty()
+                {
                     // 嵌套视图：与 spaceLayer 一样叠在同一区域。
                     let nested = inherit(&view, child);
                     expand(&nested, area, &data, &child_path, registry, out)?;
@@ -340,7 +347,8 @@ fn repeat_matrix(
 fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table>, SpecError> {
     let ty = spec.get("type").str().unwrap_or("");
     let expr = |key: &str| -> Result<Option<Expr>, SpecError> {
-        match spec.get(key).str() {
+        // 字符串表达式，或 `{expr: "…"}`。
+        match spec.get(key).str().or_else(|| spec.get(key).get("expr").str()) {
             Some(s) => Expr::parse(s)
                 .map(Some)
                 .map_err(|e| err(&format!("{path}.{key}"), e.to_string())),
@@ -584,6 +592,7 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             }
             Arc::new(Table::from_rows(rows))
         }
+        "join" => crate::geo::join(table, spec, path)?,
         "log" | "custom" | "inline" | "" => table,
         other => {
             return Err(err(
@@ -874,7 +883,7 @@ fn prepare_view(
     }
     let mut marks = Vec::new();
     for (i, (m, p)) in flat.into_iter().enumerate() {
-        marks.push(build_mark(m, &p, registry, &key, i)?);
+        marks.push(crate::geo::wrap(build_mark(m, &p, registry, &key, i)?));
     }
     // 视图选项：mark 上的 coordinate / interaction / axis / legend 合并到视图（G2 bubbleOptions）。
     let mut opts = view.opts;

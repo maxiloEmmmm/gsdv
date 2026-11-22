@@ -12,7 +12,7 @@ use crate::opts::Opt;
 
 /// 投影原函数（输入、输出都是弧度 / 单位球坐标）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Raw {
+pub(crate) enum Raw {
     Equirectangular,
     Mercator,
     TransverseMercator,
@@ -99,7 +99,8 @@ impl Raw {
                         * (0.8707 - 0.131979 * phi2
                             + phi4 * (-0.013791 + phi4 * (0.003971 * phi2 - 0.001529 * phi4))),
                     phi * (1.007226
-                        + phi2 * (0.015085 + phi4 * (-0.044475 + 0.028874 * phi2 - 0.005916 * phi4))),
+                        + phi2
+                            * (0.015085 + phi4 * (-0.044475 + 0.028874 * phi2 - 0.005916 * phi4))),
                 )
             }
             Raw::EqualEarth => {
@@ -289,7 +290,9 @@ impl Single {
         let (tx, ty) = self.project_rotate_transform(l, p);
         self.extent = Some(match self.user_extent {
             None => [tx - k, ty - k, tx + k, ty + k],
-            Some(u) if self.raw == Raw::Mercator => [(tx - k).max(u[0]), u[1], (tx + k).min(u[2]), u[3]],
+            Some(u) if self.raw == Raw::Mercator => {
+                [(tx - k).max(u[0]), u[1], (tx + k).min(u[2]), u[3]]
+            }
             Some(u) => [u[0], (ty - k).max(u[1]), u[2], (ty + k).min(u[3])],
         });
     }
@@ -459,12 +462,12 @@ impl<'a> Resample<'a> {
             let m = (a * a + b * b + c * c).sqrt();
             let c = c / m;
             let phi2 = asin(c);
-            let lambda2 = if ((c.abs() - 1.0).abs() < EPSILON) || (lambda0 - lambda1).abs() < EPSILON
-            {
-                (lambda0 + lambda1) / 2.0
-            } else {
-                b.atan2(a)
-            };
+            let lambda2 =
+                if ((c.abs() - 1.0).abs() < EPSILON) || (lambda0 - lambda1).abs() < EPSILON {
+                    (lambda0 + lambda1) / 2.0
+                } else {
+                    b.atan2(a)
+                };
             let (x2, y2) = self.proj.project_transform(lambda2, phi2);
             let (dx2, dy2) = (x2 - x0, y2 - y0);
             let dz = dy * dx2 - dx * dy2;
@@ -606,13 +609,14 @@ pub fn named(name: &str) -> Option<Projection> {
         "stereographic" => single(azimuthal(Raw::Stereographic, 250.0, 142.0)),
         "gnomonic" => single(azimuthal(Raw::Gnomonic, 144.049, 60.0)),
         "azimuthalEqualArea" => single(azimuthal(Raw::AzimuthalEqualArea, 124.75, 180.0 - 1e-3)),
-        "azimuthalEquidistant" => single(azimuthal(
-            Raw::AzimuthalEquidistant,
-            79.4188,
-            180.0 - 1e-3,
-        )),
+        "azimuthalEquidistant" => {
+            single(azimuthal(Raw::AzimuthalEquidistant, 79.4188, 180.0 - 1e-3))
+        }
         "conicEqualArea" => {
-            let mut p = conic(Raw::conic_equal_area(default_parallels.0, default_parallels.1));
+            let mut p = conic(Raw::conic_equal_area(
+                default_parallels.0,
+                default_parallels.1,
+            ));
             p.set_scale(155.424).set_center(0.0, 33.6442);
             single(p)
         }
@@ -623,7 +627,10 @@ pub fn named(name: &str) -> Option<Projection> {
             single(p)
         }
         "conicEquidistant" => {
-            let mut p = conic(Raw::conic_equidistant(default_parallels.0, default_parallels.1));
+            let mut p = conic(Raw::conic_equidistant(
+                default_parallels.0,
+                default_parallels.1,
+            ));
             p.set_scale(131.154).set_center(0.0, 13.9389);
             single(p)
         }
@@ -802,21 +809,28 @@ impl Projection {
             }
             Projection::AlbersUsa(ps) => {
                 let k = ps[0].k;
-                ps[0]
-                    .set_translate(x, y)
-                    .set_clip_extent(Some([x - 0.455 * k, y - 0.238 * k, x + 0.455 * k, y + 0.238 * k]));
-                ps[1].set_translate(x - 0.307 * k, y + 0.201 * k).set_clip_extent(Some([
-                    x - 0.425 * k + EPSILON,
-                    y + 0.120 * k + EPSILON,
-                    x - 0.214 * k - EPSILON,
-                    y + 0.234 * k - EPSILON,
+                ps[0].set_translate(x, y).set_clip_extent(Some([
+                    x - 0.455 * k,
+                    y - 0.238 * k,
+                    x + 0.455 * k,
+                    y + 0.238 * k,
                 ]));
-                ps[2].set_translate(x - 0.205 * k, y + 0.212 * k).set_clip_extent(Some([
-                    x - 0.214 * k + EPSILON,
-                    y + 0.166 * k + EPSILON,
-                    x - 0.115 * k - EPSILON,
-                    y + 0.234 * k - EPSILON,
-                ]));
+                ps[1]
+                    .set_translate(x - 0.307 * k, y + 0.201 * k)
+                    .set_clip_extent(Some([
+                        x - 0.425 * k + EPSILON,
+                        y + 0.120 * k + EPSILON,
+                        x - 0.214 * k - EPSILON,
+                        y + 0.234 * k - EPSILON,
+                    ]));
+                ps[2]
+                    .set_translate(x - 0.205 * k, y + 0.212 * k)
+                    .set_clip_extent(Some([
+                        x - 0.214 * k + EPSILON,
+                        y + 0.166 * k + EPSILON,
+                        x - 0.115 * k - EPSILON,
+                        y + 0.234 * k - EPSILON,
+                    ]));
             }
         }
     }
@@ -841,10 +855,11 @@ impl Projection {
                 let (x, y) = s.project(lon, lat);
                 (x.is_finite() && y.is_finite()).then_some([x, y])
             }
+            // 点经过整条流水线只剩投影 + 分区矩形的可见性判断，直接算。
             Projection::AlbersUsa(ps) => ps.iter().find_map(|s| {
-                let mut sink = PathSink::default();
-                s.stream(&Geometry::Point([lon, lat]), &mut sink);
-                sink.parts.first().and_then(|p| p.points.first().copied())
+                let (x, y) = s.project(lon, lat);
+                let e = s.extent?;
+                (e[0] <= x && x <= e[2] && e[1] <= y && y <= e[3]).then_some([x, y])
             }),
         }
     }
