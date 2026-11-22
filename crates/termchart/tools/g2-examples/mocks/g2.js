@@ -22,14 +22,16 @@ function g2mFreeNames(src) {
   return g2mFreeCache.get(src);
 }
 function g2mEnvOf(fn, depth) {
-  const scope = globalThis.__g2scope;
+  const scope = g2mScope || globalThis.__g2scope;
   if (typeof scope !== 'function' || depth > 3) return undefined;
   const env = {};
   for (const name of g2mFreeNames(fn.toString())) {
     if (name in globalThis || name === 'arguments') continue;
     let value;
     try { value = scope(name); } catch { continue; }
-    if (value === undefined || value instanceof Chart) continue;
+    if (value === undefined) continue;
+    // Chart 实例（medal(i) 里 chart.getContext().canvas.document 建 G 图形）：只留标记。
+    if (value instanceof Chart) { env[name] = { __chart: true }; continue; }
     const s = g2mEnvValue(value, depth);
     if (s !== undefined) env[name] = s;
   }
@@ -318,7 +320,13 @@ async function g2mEvaluateData(chart) {
 }
 
 // 一个 Chart 的捕获结果：`{init, options, camera?, light?, emit?}`。
+// 正在序列化的 Chart 在 render() 时记下的局部作用域（run.mjs 注入的 __g2nextScope）。
+let g2mScope = null;
 function g2mChartOut(chart) {
+  g2mScope = chart._scope || null;
+  try { return g2mChartOutIn(chart); } finally { g2mScope = null; }
+}
+function g2mChartOutIn(chart) {
   g2mEvalShapes(chart._opts);
   const out = { init: ser(chart._init, new WeakSet()), options: ser(chart._opts, new WeakSet()) };
   // 3D：render().then(...) 里对 canvas.getCamera() 的调用、canvas.appendChild(光源)。
@@ -447,6 +455,7 @@ export class Chart {
     // beforerender 里常常创建 pattern 等闭包对象（custom-pattern-with-g-api）。
     for (const fn of (this._handlers && this._handlers.beforerender) || []) { try { fn(); } catch {} }
     this._renderCalled = true;
+    this._scope = globalThis.__g2nextScope; globalThis.__g2nextScope = undefined;
     write();
     this._rendered = true;
     g2mEvaluateData(this);

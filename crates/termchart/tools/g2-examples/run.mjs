@@ -22,6 +22,38 @@ const stub = {
     b.onLoad({ filter: /.*/, namespace: 'g2stub' }, (a) => ({ contents: `module.exports = require(${JSON.stringify(`${TOOLS}/mocks/stub.cjs`)}).make(${JSON.stringify(a.path)});`, loader: 'js', resolveDir: `${TOOLS}/mocks` }));
   },
 };
+// 函数里（fetch(...).then(data => { … chart.render(); })）的局部变量模块作用域的 eval 取不到：在缩进的
+// `xxx.render(` 语句前插入 `globalThis.__g2nextScope = (n) => { switch (n) { case 'a': return a; … } }`
+// （文件里出现过的所有标识符；不是变量的名字执行到时抛 ReferenceError，由 mocks/g2.js 忽略）。
+// 不用直接 eval：那会让 esbuild 把模块当成 CommonJS 包装，顶层 await 失效。
+// mocks/g2.js 在 render() 时记下这个作用域，捕获回调的闭包变量时优先用它。插入后打包失败时退回原文。
+const RESERVED = new Set('break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof new return super switch this throw try typeof var void while with yield let static enum await implements package protected interface private public null true false undefined NaN Infinity eval arguments as from of type readonly declare keyof infer is any number string boolean object unknown never symbol bigint'.split(' '));
+function scopeAccessor(src) {
+  const code = src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, ' ');
+  const names = [...new Set(code.match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) || [])].filter((n) => !RESERVED.has(n));
+  return `globalThis.__g2nextScope = (n) => { switch (n) { ${names.map((n) => `case ${JSON.stringify(n)}: return ${n};`).join(' ')} } };`;
+}
+const scopeInject = (file) => ({
+  name: 'scope',
+  setup(b) {
+    b.onLoad({ filter: /.*/ }, (a) => {
+      if (fs.realpathSync(a.path) !== fs.realpathSync(file)) return undefined;
+      const src = fs.readFileSync(file, 'utf8');
+      const lines = src.split('\n');
+      let accessor = null;
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(/^(\s+)([A-Za-z_$][\w$]*)\.render\(/);
+        if (!m) continue;
+        let j = i - 1;
+        while (j >= 0 && !lines[j].trim()) j--;
+        if (j >= 0 && !/[;{}]\s*$|^\s*\/\//.test(lines[j])) continue;
+        accessor ??= scopeAccessor(src);
+        lines[i] = `${m[1]}${accessor}\n${lines[i]}`;
+      }
+      return { contents: lines.join('\n'), loader: file.endsWith('.ts') ? 'ts' : 'js' };
+    });
+  },
+});
 let ok = 0, fail = 0;
 for (const [cat, sub, f, file] of files) {
   const id = `${cat}__${sub}__${f.replace(/\.(ts|js)$/, '')}`;
@@ -31,7 +63,8 @@ for (const [cat, sub, f, file] of files) {
   for (const f of [spec, spec + '.err']) fs.rmSync(f, { force: true });
   try {
     // banner：模块作用域里的 eval，mocks/g2.js 用它按名字取回调引用的闭包变量（写进 `__env`）。
-    await esbuild.build({ entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, plugins: [stub], logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' }, banner: { js: 'globalThis.__g2scope = (n) => eval(n);' } });
+    const opts = { entryPoints: [file], bundle: true, platform: 'node', format: 'esm', outfile: out, alias: { '@antv/g2': `${TOOLS}/mocks/g2.js` }, logLevel: 'silent', nodePaths: [`${TOOLS}/node_modules`], loader: { '.ts': 'ts' }, banner: { js: 'globalThis.__g2scope = (n) => eval(n);' } };
+    try { await esbuild.build({ ...opts, plugins: [stub, scopeInject(file)] }); } catch { await esbuild.build({ ...opts, plugins: [stub] }); }
   } catch (e) { fs.writeFileSync(spec + '.err', 'build: ' + e.message); fail++; continue; }
   const r = spawnSync('node', ['--import', `${TOOLS}/setup.mjs`, out], { env: { ...process.env, SPEC_OUT: spec, RUN_MS: '6000', G2_TOOLS: TOOLS }, timeout: 20000, encoding: 'utf8' });
   if (fs.existsSync(spec)) ok++; else { fs.writeFileSync(spec + '.err', 'run: ' + (r.stderr || '').slice(0, 2000)); fail++; }

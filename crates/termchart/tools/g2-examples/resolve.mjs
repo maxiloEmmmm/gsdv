@@ -200,7 +200,8 @@ function fnValueInner(v, path) {
   }
   const e = fnToExpr(v.__fn);
   if (e !== null && !usesEnv(e, v.__env)) return typeof e === 'object' ? e : { expr: e };
-  const r = convertFn(v, path, {});
+  // 坐标轴 / 图例的文字回调返回 G 图形（axis 的 medal(i)）：终端只画文字，图形里只留 text 节点的文字。
+  const r = convertFn(v, path, /\.(labelFormatter|itemLabelText|formatter)$/.test(path) ? { gtext: true } : {});
   if (r !== null) return r;
   if (e !== null) return typeof e === 'object' ? e : { expr: e };
   return { __unsupported_fn: v.__fn };
