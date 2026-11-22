@@ -1307,6 +1307,17 @@ fn draw_labels(
         let hidden = el.is_some_and(|e| !state.active.is_empty() && !state.active.contains(&e.key));
         let style = match l.background {
             Some(bg) => {
+                // 标签底色是图元颜色：图元半透明（矩形树图的浅色块）时底色也按同样的透明度画，
+                // 否则标签像一块块全亮的牌子贴在变暗的块上。
+                let bg = match el {
+                    Some(e) if e.opacity < 0.999 && bg == e.color => {
+                        match theme.apply_opacity(bg, e.opacity) {
+                            (c, 0) => c,
+                            (c, _) => crate::raster::dim_bg(c),
+                        }
+                    }
+                    _ => bg,
+                };
                 // 标签在图元内部：WCAG 对比度选黑或白（G2 contrastReverse）。
                 let fg = if bg.contrast(Rgb(0, 0, 0)) >= bg.contrast(Rgb(255, 255, 255)) {
                     Rgb(0, 0, 0)

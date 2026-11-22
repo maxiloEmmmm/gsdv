@@ -864,3 +864,18 @@ fn small_and_large_points_on_view_fill_adjust_to_the_same_colour() {
     }
     assert_eq!(colours.len(), 1, "{colours:?}");
 }
+
+#[test]
+fn label_badge_on_translucent_element_uses_the_translucent_colour() {
+    // 矩形树图：块半透明时，标签的底色也按同样的透明度画，而不是全亮的元素色。
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 3}],
+        "encode": {"x": "k", "y": "v"}, "theme": {"background": "#000000"},
+        "style": {"fill": "#ff0000", "fillOpacity": 0.5},
+        "labels": [{"text": "k", "position": "inside", "background": true}], "axis": false}"##;
+    let (_, r) = render(spec, 20, 10);
+    let text = r.to_plain();
+    let y = text.lines().position(|l| l.contains('a')).expect("标签行") as u16;
+    let x = (0..r.width()).find(|&x| r.cell(x, y).ch == 'a').unwrap();
+    let bg = r.cell(x, y).bg.expect("底色");
+    assert!(bg.0 < 160 && bg.0 > 100, "{bg:?}");
+}
