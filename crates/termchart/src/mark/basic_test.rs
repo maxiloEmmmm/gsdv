@@ -223,3 +223,360 @@ fn series_sub_bars_without_dodge_are_not_squeezed_to_one_cell() {
         b.bbox
     );
 }
+
+/// 所有格子（用于找点的字形）。
+fn cells(r: &Raster) -> Vec<crate::raster::Cell> {
+    (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .map(|(x, y)| r.cell(x, y))
+        .collect()
+}
+
+#[test]
+fn point_default_shape_is_hollow_like_g2() {
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 10);
+    let all = cells(&r);
+    assert!(all.iter().any(|c| c.ch == '○'), "{}", r.to_plain());
+    assert!(!all.iter().any(|c| c.ch == '●'), "{}", r.to_plain());
+    // 显式写 shape: point 时仍是实心。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "encode": {"x": "x", "y": "y", "shape": "point"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 10);
+    assert!(cells(&r).iter().any(|c| c.ch == '●'), "{}", r.to_plain());
+}
+
+#[test]
+fn hollow_point_takes_stroke_color_not_fill() {
+    // G2 line base：point 的 style.fill 是白色内部，空心点的颜色是描边（主题色）。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "style": {"fill": "white"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 10);
+    let c = cells(&r)
+        .into_iter()
+        .find(|c| c.ch == '○')
+        .expect("hollow glyph");
+    assert_ne!(c.fg, Some(crate::color::Rgb(255, 255, 255)));
+}
+
+#[test]
+fn trail_splits_at_missing_values() {
+    let spec = format!(
+        r#"{{"type": "line", "data": {GAP_DATA}, "encode": {{"x": "x", "y": "y", "size": 4, "shape": "trail"}},
+           "axis": false, "legend": false}}"#
+    );
+    let r = render(&spec, 40, 10);
+    // x = 2.5 在 40 列里约第 20 列：缺口处不连接。
+    assert!(!column_has_ink(&r, 20), "{}", r.to_plain());
+    assert!(
+        column_has_ink(&r, 2) && column_has_ink(&r, 37),
+        "{}",
+        r.to_plain()
+    );
+}
+
+/// 两个相邻的方块多边形（共享 x = 1 那条边）。
+fn two_squares(style: &str) -> String {
+    format!(
+        r#"{{"type": "polygon", "data": [
+            {{"x": [0, 1, 1, 0], "y": [0, 0, 1, 1], "c": "a"}},
+            {{"x": [1, 2, 2, 1], "y": [0, 0, 1, 1], "c": "a"}}],
+          "encode": {{"x": "x", "y": "y", "color": "c"}},
+          "scale": {{"x": {{"domain": [0, 2]}}, "y": {{"domain": [0, 1]}}}},
+          "style": {style}, "axis": false, "legend": false}}"#
+    )
+}
+
+#[test]
+fn polygon_white_stroke_leaves_a_gap_between_neighbours() {
+    let r = render(
+        &two_squares(r##"{"stroke": "#fff", "lineWidth": 2}"##),
+        40,
+        10,
+    );
+    // 共享边在第 20 列附近：白色描边在终端里是一条缝（那几列不是满格）。
+    let row = 5;
+    let full = |x: u16| r.cell(x, row).ch == '█';
+    assert!(
+        !(18..22).all(full),
+        "相邻多边形之间要有缝\n{}",
+        r.to_plain()
+    );
+    let plain = render(&two_squares("{}"), 40, 10);
+    assert!((18..22).all(|x| plain.cell(x, row).ch == '█'));
+}
+
+#[test]
+fn polygon_colored_stroke_draws_an_outline() {
+    let r = render(&two_squares(r#"{"stroke": "red"}"#), 40, 10);
+    let red = crate::color::Rgb(255, 0, 0);
+    assert!(
+        cells(&r)
+            .iter()
+            .any(|c| c.fg == Some(red) || c.bg == Some(red)),
+        "{}",
+        r.to_plain()
+    );
+}
+
+#[test]
+fn polar_rect_stroke_separates_same_colored_sectors() {
+    // 旭日图展开后是极坐标 rect：同色的兄弟节点之间画径向分隔线。
+    let spec = r#"{"type": "rect", "data": [{"a": 0, "b": 0.5, "c": "k"}, {"a": 0.5, "b": 1, "c": "k"}],
+        "encode": {"x": "a", "x1": "b", "y": 0, "y1": 1, "color": "c"},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "coordinate": {"type": "polar"}, "style": {"stroke": "red"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 40, 20);
+    let red = crate::color::Rgb(255, 0, 0);
+    assert!(
+        cells(&r)
+            .iter()
+            .any(|c| c.fg == Some(red) || c.bg == Some(red)),
+        "{}",
+        r.to_plain()
+    );
+}
+
+const SPEEDS: &str = r#"[{"g": "a", "v": 10}, {"g": "a", "v": 11}, {"g": "a", "v": 12}, {"g": "a", "v": 13},
+    {"g": "a", "v": 14}, {"g": "a", "v": 15}, {"g": "a", "v": 40}]"#;
+
+#[test]
+fn boxplot_point_false_has_no_outliers_and_whiskers_reach_extremes() {
+    let spec = format!(
+        r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}, "style": {{"point": false}}}}"#
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(30, 20, &ChartState::default(), Instant::now());
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements.len(), 1, "只有箱子，没有离群点");
+    let with_points =
+        format!(r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}}}"#);
+    let mut c = Chart::from_json(&with_points).expect("spec");
+    c.render(30, 20, &ChartState::default(), Instant::now());
+    assert_eq!(c.plan().unwrap().elements.len(), 2, "40 是离群点");
+}
+
+#[test]
+fn boxplot_box_prefixed_style_colors_the_box() {
+    let spec = format!(
+        r##"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}},
+            "style": {{"boxFill": "#aaaaaa", "pointStroke": "#ff0000"}}}}"##
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(30, 20, &ChartState::default(), Instant::now());
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements[0].color, crate::color::Rgb(0xaa, 0xaa, 0xaa));
+    assert_eq!(plan.elements[1].color, crate::color::Rgb(255, 0, 0));
+}
+
+#[test]
+fn box_body_is_solid_blocks_with_whisker_glyphs() {
+    let spec =
+        format!(r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}}}"#);
+    let r = render(&spec, 20, 24);
+    let text = r.to_plain();
+    assert!(
+        !text.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "箱体不是盲文点阵\n{text}"
+    );
+    assert!(text.contains('█') && text.contains('│'), "{text}");
+}
+
+#[test]
+fn text_badge_draws_a_filled_label_pointing_at_the_point() {
+    let spec = r##"{"type": "text", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "shape": "badge"},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"text": "100", "markerFill": "#6395FA"}, "axis": false, "legend": false}"##;
+    let r = render(spec, 30, 11);
+    let text = r.to_plain();
+    let lines: Vec<&str> = text.lines().collect();
+    let tip = lines.iter().position(|l| l.contains('▼')).expect("指针");
+    assert!(lines[tip - 1].contains("100"), "{text}");
+    let x = lines[tip - 1].find('1').unwrap() as u16;
+    assert_eq!(
+        r.cell(x, tip as u16 - 1).bg,
+        Some(crate::color::Rgb(0x63, 0x95, 0xFA))
+    );
+}
+
+#[test]
+fn cell_inset_leaves_gaps_between_cells() {
+    let spec = r##"{"type": "cell", "data": [{"x": "a", "y": "p", "v": 1}, {"x": "b", "y": "p", "v": 2},
+        {"x": "a", "y": "q", "v": 3}, {"x": "b", "y": "q", "v": 4}],
+        "encode": {"x": "x", "y": "y", "color": "v"}, "style": {"inset": 2, "stroke": "#000"},
+        "axis": false, "legend": false}"##;
+    let r = render(spec, 40, 10);
+    // 两列格子之间有一整列空白，两行之间有半行（▀ / ▄）的缝。
+    let blank_col = (1..39).any(|x| !column_has_ink(&r, x));
+    assert!(blank_col, "{}", r.to_plain());
+    let text = r.to_plain();
+    assert!(text.contains('▀') || text.contains('▄'), "{text}");
+    let plain = render(
+        &spec.replace(r##""inset": 2, "stroke": "#000""##, ""),
+        40,
+        10,
+    );
+    assert!((0..40).all(|x| column_has_ink(&plain, x)));
+}
+
+#[test]
+fn floating_interval_keeps_a_minimum_thickness() {
+    // K 线实体：开盘、收盘几乎相同，按比例不到一个子像素。
+    let spec = r#"{"type": "interval", "data": [{"d": "a", "o": 50, "c": 50.05}],
+        "encode": {"x": "d", "y": ["o", "c"]}, "scale": {"y": {"domain": [0, 100]}},
+        "axis": false, "legend": false}"#;
+    let r = render(spec, 20, 10);
+    assert!(
+        (0..20).any(|x| column_has_ink(&r, x)),
+        "实体至少画出一点\n{}",
+        r.to_plain()
+    );
+}
+
+#[test]
+fn medium_filled_points_are_solid_blocks_not_sparse_braille() {
+    // bin-size：半径 1–2 格的实心点用盲文画是稀疏的点阵，比 `●` 还淡。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1, "s": 1}, {"x": 2, "y": 2, "s": 12}],
+        "encode": {"x": "x", "y": "y", "size": "s", "shape": "point"},
+        "scale": {"size": {"type": "identity"}, "x": {"domain": [0, 3]}, "y": {"domain": [0, 3]}},
+        "axis": false, "legend": false}"#;
+    let text = render(spec, 40, 12).to_plain();
+    assert!(
+        !text.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "{text}"
+    );
+    assert!(text.contains('█') || text.contains('▄'), "{text}");
+}
+
+#[test]
+fn beeswarm_size_channel_picks_glyph_tiers() {
+    let rows: Vec<String> = (0..12)
+        .map(|i| format!(r#"{{"g": "a", "v": {i}}}"#))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "beeswarm", "data": [{}], "encode": {{"x": "g", "y": "v", "size": "v"}},
+            "scale": {{"size": {{"range": [1, 6]}}}}, "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let text = render(&spec, 30, 20).to_plain();
+    assert!(text.contains('●'), "{text}");
+    assert!(text.contains('·') || text.contains('•'), "{text}");
+}
+
+#[test]
+fn polar_interval_size_is_relative_to_the_g2_canvas_width() {
+    // apple-activity：244px 宽的画布里 52px 粗的环（G2 按坐标系 px 宽度归一化）。
+    let spec = r#"{"type": "interval", "width": 244, "height": 244,
+        "data": [{"k": "a", "v": 0.5}, {"k": "b", "v": 0.7}, {"k": "c", "v": 0.9}],
+        "encode": {"x": "k", "y": "v", "size": 52}, "coordinate": {"type": "radial", "innerRadius": 0.2},
+        "axis": false, "legend": false}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    c.render(100, 30, &ChartState::default(), Instant::now());
+    for e in &c.plan().unwrap().elements {
+        let w = (e.norm[1].0 - e.norm[0].0).abs();
+        assert!((w - 52.0 / 244.0).abs() < 1e-6, "{w}");
+    }
+}
+
+fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],
+          "encode": {{"x": "k", "y": "v", "shape": "{shape}"}}, "transform": [{{"type": "symmetryY"}}],
+          "coordinate": {{"transform": [{{"type": "transpose"}}]}}, "scale": {{"x": {{"padding": 0}}}},
+          "style": {style}, "axis": false, "legend": false}}"#
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(40, 15, &ChartState::default(), Instant::now());
+    c.plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.norm.clone())
+        .collect()
+}
+
+#[test]
+fn funnel_shape_connects_each_level_to_the_next() {
+    let els = funnel_plan("funnel", "{}");
+    assert_eq!(els.len(), 3);
+    // 远端（p1、p2）的数值范围等于下一层近端（p0、p3）。
+    for k in 0..2 {
+        assert!((els[k][1].1 - els[k + 1][0].1).abs() < 1e-9, "{els:?}");
+        assert!((els[k][2].1 - els[k + 1][3].1).abs() < 1e-9, "{els:?}");
+    }
+    // 最后一层保持矩形。
+    assert!((els[2][1].1 - els[2][0].1).abs() < 1e-9);
+}
+
+#[test]
+fn pyramid_shape_closes_to_a_point_and_reverse_uses_previous() {
+    let els = funnel_plan("pyramid", "{}");
+    let last = &els[2];
+    assert!((last[1].1 - last[2].1).abs() < 1e-9, "收成一点：{last:?}");
+    let els = funnel_plan("pyramid", r#"{"reverse": true}"#);
+    let first = &els[0];
+    assert!((first[0].1 - first[3].1).abs() < 1e-9, "{first:?}");
+    assert!((els[1][0].1 - els[0][1].1).abs() < 1e-9, "{els:?}");
+}
+
+#[test]
+fn line_dash_draws_every_other_cell() {
+    let spec = r#"{"type": "line", "data": [{"x": 0, "y": 1}, {"x": 1, "y": 1}],
+        "encode": {"x": "x", "y": "y"}, "style": {"lineDash": [4, 8]}, "axis": false, "legend": false}"#;
+    let r = render(spec, 40, 10);
+    let inked = (0..40).filter(|&x| column_has_ink(&r, x)).count();
+    assert!((15..=25).contains(&inked), "{inked}\n{}", r.to_plain());
+    let solid = render(&spec.replace(r#""lineDash": [4, 8]"#, ""), 40, 10);
+    assert!((0..40).filter(|&x| column_has_ink(&solid, x)).count() >= 38);
+}
+
+#[test]
+fn big_point_with_colored_stroke_keeps_fill_and_outline() {
+    let spec = r#"{"type": "point", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "size": 40, "shape": "point"},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"fill": "blue", "stroke": "red"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 40, 20);
+    let (red, blue) = (crate::color::Rgb(255, 0, 0), crate::color::Rgb(0, 0, 255));
+    let all = cells(&r);
+    let has = |c: crate::color::Rgb| all.iter().any(|x| x.fg == Some(c) || x.bg == Some(c));
+    assert!(has(red) && has(blue), "{}", r.to_plain());
+}
+
+#[test]
+fn radial_bars_with_white_stroke_leave_gaps_between_rings() {
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1}, {"k": "b", "v": 1}, {"k": "c", "v": 1}],
+        "encode": {"x": "k", "y": "v"}, "scale": {"y": {"domain": [0, 1]}, "x": {"padding": 0}},
+        "coordinate": {"type": "radial", "innerRadius": 0.2}, "style": {"stroke": "white", "fill": "steelblue"},
+        "axis": false, "legend": false}"#;
+    let r = render(spec, 60, 30);
+    let white = crate::color::Rgb(255, 255, 255);
+    let all = cells(&r);
+    assert!(
+        !all.iter()
+            .any(|c| c.fg == Some(white) || c.bg == Some(white)),
+        "白色描边不画成白线\n{}",
+        r.to_plain()
+    );
+    // 沿圆心那一行往右：三个环之间有缝，满格段至少三段。
+    let row: Vec<char> = (30..60).map(|x| r.cell(x, 15).ch).collect();
+    let runs = row.split(|&c| c != '█').filter(|s| !s.is_empty()).count();
+    assert!(runs >= 3, "{row:?}\n{}", r.to_plain());
+}
+
+#[test]
+fn vector_rotate_is_in_degrees() {
+    // rotate: 90（度）是竖直向上的箭头：只占一列。按弧度算（cos 90 ≈ -0.45）会横向伸出好几格。
+    let spec = r#"{"type": "vector", "data": [{"x": 0, "y": 0, "r": 90}, {"x": 10, "y": 10, "r": 90}],
+        "encode": {"x": "x", "y": "y", "rotate": "r", "size": 60}, "axis": false, "legend": false}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    c.render(60, 20, &ChartState::default(), Instant::now());
+    let plan = c.plan().unwrap();
+    for e in &plan.elements {
+        let (a, b) = (e.points[0], e.points[1]);
+        assert!((a.0 - b.0).abs() < 0.5, "{:?}", e.points);
+        assert!(b.1 < a.1 - 1.0, "向上：{:?}", e.points);
+    }
+}

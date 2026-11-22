@@ -153,3 +153,50 @@ fn sunburst_drops_the_root_and_colours_by_first_level_ancestor() {
     };
     assert!(opacity("analytics / cluster") < opacity("/analytics"));
 }
+
+#[test]
+fn sunburst_fill_opacity_callback_is_encoded_per_node() {
+    // G2 sunburst-style：`fillOpacity: (d) => d.fillOpacity` 逐节点取透明度。
+    let spec = format!(
+        r#"{{"type": "sunburst", "data": {{"value": {FLARE}}}, "encode": {{"value": "value"}},
+            "style": {{"fillOpacity": {{"expr": "d[\"fillOpacity\"]"}}}}}}"#
+    );
+    let (_, chart) = render(&spec, 60, 24);
+    let plan = chart.plan().unwrap();
+    let opacity = |path: &str| {
+        plan.elements
+            .iter()
+            .find(|e| e.key.ends_with(path))
+            .unwrap()
+            .opacity
+    };
+    assert!(opacity("analytics / cluster") < opacity("/analytics"));
+}
+
+#[test]
+fn sunburst_pattern_fill_object_survives_expansion() {
+    let spec = format!(
+        r#"{{"type": "sunburst", "data": {{"value": {FLARE}}}, "encode": {{"value": "value"}},
+            "style": {{"fill": {{"__object": {{"image": {{"__object": {{"type": {{"expr": "'lines'"}},
+              "backgroundColor": {{"expr": "['#e8c1a0', '#f47560'][i % 2]"}}, "stroke": {{"expr": "'#61cdbb'"}}}}}},
+              "repetition": {{"expr": "'repeat'"}}}}, "spread": false}}}}}}"#
+    );
+    let (_, chart) = render(&spec, 60, 24);
+    let plan = chart.plan().unwrap();
+    assert!(!plan.elements.is_empty());
+    assert!(plan.elements.iter().all(|e| e.texture.is_some()));
+}
+
+#[test]
+fn hierarchy_sort_reads_converted_comparator_params() {
+    use super::sort_desc;
+    use crate::opts::Opt;
+    // 转换工具把 `(a, b) => b.value - a.value` 写成 `i.value - d.value`。
+    assert_eq!(sort_desc(&Opt::from("i.value - d.value")), Some(true));
+    assert_eq!(sort_desc(&Opt::from("d.value - i.value")), Some(false));
+    assert_eq!(
+        sort_desc(&Opt::from("(a, b) => b.value - a.value")),
+        Some(true)
+    );
+    assert_eq!(sort_desc(&Opt::from("a.value - b.value")), Some(false));
+}

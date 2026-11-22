@@ -228,8 +228,9 @@ impl Projection {
             y0 = y0.min(sy);
             y1 = y1.max(sy);
         }
-        let avail_w = (pw - 10.0).max(pw * 0.6).max(1.0);
-        let avail_h = (ph / aspect - 4.0).max(ph / aspect * 0.6).max(1.0);
+        // 左右各留约 9 列（刻度标签 + 轴标题），上下各留约两行。
+        let avail_w = (pw - 18.0).max(pw * 0.6).max(1.0);
+        let avail_h = (ph / aspect - 8.0).max(ph / aspect * 0.6).max(1.0);
         p.scale = (avail_w / (x1 - x0).max(1e-9)).min(avail_h / (y1 - y0).max(1e-9));
         p.center = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         p
@@ -676,9 +677,17 @@ fn draw_sphere(
             if d2 > 1.0 {
                 continue;
             }
-            let w = (1.0 - d2).sqrt();
+            // 明暗按格中心取一次：四分块一格只有两种颜色，逐像素取色时三四种相近的颜色被量化
+            // 丢掉一部分，球碎成竖条（sphere-shape）。
+            let cu = ((px.div_euclid(i64::from(sx)) as f64 + 0.5) - cx) / r;
+            let cv = ((py.div_euclid(i64::from(sy)) as f64 + 0.5) - cy) / ry;
+            let (cu, cv) = {
+                let n = (cu * cu + cv * cv).sqrt();
+                if n > 1.0 { (cu / n, cv / n) } else { (cu, cv) }
+            };
+            let w = (1.0 - cu * cu - cv * cv).max(0.0).sqrt();
             // 球面法线（屏幕空间：右 u、上 -v、朝向观察者 w）。
-            let k = 0.45 + 0.55 * (u * lx - v * ly + w * lz).max(0.0);
+            let k = 0.45 + 0.55 * (cu * lx - cv * ly + w * lz).max(0.0);
             ctx.canvas.set_paint(
                 Paint::opaque(shaded(fill, k), ctx.priority, el.id).with_opacity(ctx.opacity),
             );
@@ -756,6 +765,29 @@ impl Mark for Line3D {
             None => el.points.clone(),
         };
         ctx.canvas.polyline(&pts);
+        // size 是线宽（px）：比 1px 粗的线每段沿与它垂直的方向（按主方向取横 / 竖）多画几遍，
+        // 至少两个子像素宽（盲文一个子像素已是半格宽：4px 的线和 1px 的线否则一样细）。
+        let extra = if el.size >= 6.0 {
+            2
+        } else {
+            usize::from(el.size >= 2.0)
+        };
+        let (sx, sy) = ctx.canvas.sub();
+        let (px, py) = (1.0 / f64::from(sx), 1.0 / f64::from(sy));
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let horizontal =
+                ((b.0 - a.0) * f64::from(sx)).abs() >= ((b.1 - a.1) * f64::from(sy)).abs();
+            for k in 1..=extra {
+                let s = if k % 2 == 1 { 1.0 } else { -1.0 } * k.div_ceil(2) as f64;
+                let (ox, oy) = if horizontal {
+                    (0.0, s * py)
+                } else {
+                    (s * px, 0.0)
+                };
+                ctx.canvas.line(a.0 + ox, a.1 + oy, b.0 + ox, b.1 + oy);
+            }
+        }
     }
 }
 
@@ -996,7 +1028,9 @@ pub fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &m
     let mid = proj.project((0.5, 0.5, 0.5));
     let style: Style = theme.axis;
     let mut taken: Vec<(i32, i32, i32)> = Vec::new();
-    let mut put = |raster: &mut Raster, at: (f64, f64, f64), text: &str, push: f64| {
+    let (rw, rh) = (i32::from(raster.width()), i32::from(raster.height()));
+    // 标签整块收进画布（贴边的刻度不被截成 "150"），与已放的标签重叠时不画；成功返回 true。
+    let mut put = |raster: &mut Raster, at: (f64, f64, f64), text: &str, push: f64| -> bool {
         let (x, y, _) = proj.project(at);
         let (dx, dy) = (x - mid.0, (y - mid.1) / proj.aspect);
         let len = (dx * dx + dy * dy).sqrt().max(1e-9);
@@ -1009,16 +1043,30 @@ pub fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &m
         } else {
             (ox - f64::from(w) / 2.0).round() as i32
         };
-        let row = oy.round() as i32;
+        let left = left.clamp(0, (rw - w).max(0));
+        let row = (oy.round() as i32).clamp(0, rh - 1);
         if taken
             .iter()
             .any(|&(r, a, b)| r == row && left < b + 1 && left + w + 1 > a)
         {
-            return;
+            return false;
         }
         taken.push((row, left, left + w));
-        raster.text(left, row, text, style, i32::from(raster.width()));
+        raster.text(left, row, text, style, rw);
+        true
     };
+    let title = |s: Option<&Scale>| s.and_then(|s| s.title.as_deref().map(str::to_string));
+    // 轴标题先放（刻度多、标题只有一个，标题让位会整个丢掉）；被占时换一个推出距离再试。
+    let titles = [
+        (title(sx), (0.5, floor, nz), [3.0, 2.5, 4.0, 5.0]),
+        (title(sz), (nx, floor, 0.5), [3.0, 2.5, 4.0, 5.0]),
+        (title(sy), (fx, 0.0, nz), [1.5, 2.5, 3.5, 1.0]),
+    ];
+    for (t, at, pushes) in &titles {
+        if let Some(t) = t {
+            let _ = pushes.iter().any(|&p| put(raster, *at, t, p));
+        }
+    }
     for (p, l) in &tx {
         put(raster, (*p, floor, nz), l, 1.5);
     }
@@ -1027,16 +1075,6 @@ pub fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &m
     }
     for (p, l) in &ty {
         put(raster, (fx, *p, nz), l, 1.5);
-    }
-    let title = |s: Option<&Scale>| s.and_then(|s| s.title.as_deref().map(str::to_string));
-    if let Some(t) = title(sx) {
-        put(raster, (0.5, floor, nz), &t, 4.0);
-    }
-    if let Some(t) = title(sz) {
-        put(raster, (nx, floor, 0.5), &t, 4.0);
-    }
-    if let Some(t) = title(sy) {
-        put(raster, (fx, 0.0, nz), &t, 2.0);
     }
 }
 

@@ -353,9 +353,13 @@ impl Mark for GeoWrap {
         self.inner.resolution(kind, shape)
     }
 
+    fn resolution_with(&self, kind: CoordKind, shape: &str, opts: &Opt) -> Resolution {
+        self.inner.resolution_with(kind, shape, opts)
+    }
+
     fn draw(&self, element: &Element, ctx: &mut DrawCtx<'_>) {
         // 地图上的小点（G2 半径 ≤ 1.5px，如机场分布）画成一个子像素，整格字形会盖住底图。
-        if self.inner.props().default_shape == "point"
+        if matches!(self.inner.props().default_shape, "point" | "hollow")
             && element.size <= 1.5
             && element.norm.len() == 1
         {

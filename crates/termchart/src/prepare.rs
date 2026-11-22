@@ -2274,11 +2274,24 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
             }
             v.opts.obj_mut().set("_three", three);
         }
-        let size = Opt::Arr(vec![Opt::Num(cw * v.area.w), Opt::Num(ch * v.area.h)]);
+        // 显式写了 G2 `padding`（数字或 paddingLeft…）时，px 坐标相对的是去掉留白后的绘图区
+        // （messi 的球场：700×500 画布、padding 50，球场 600×400 正好铺满绘图区）。
+        let whole = v.area.w >= 1.0 - 1e-9 && v.area.h >= 1.0 - 1e-9;
+        let pad = |side: &str| {
+            let key = format!("padding{side}");
+            let of = |o: &Opt| o.get(&key).num().or_else(|| o.get("padding").num());
+            of(&v.opts)
+                .or_else(|| whole.then(|| of(spec)).flatten())
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        let pw = (cw * v.area.w - pad("Left") - pad("Right")).max(1.0);
+        let ph = (ch * v.area.h - pad("Top") - pad("Bottom")).max(1.0);
+        let size = Opt::Arr(vec![Opt::Num(pw), Opt::Num(ph)]);
         for m in v
             .marks
             .iter_mut()
-            .filter(|m| matches!(&*m.kind, "text" | "shape"))
+            .filter(|m| matches!(&*m.kind, "text" | "shape" | "interval"))
         {
             m.state.opts.obj_mut().set("_chartSize", size.clone());
         }

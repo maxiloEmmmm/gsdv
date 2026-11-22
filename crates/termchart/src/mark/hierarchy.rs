@@ -64,21 +64,32 @@ fn value_opt(v: &Value) -> Opt {
 /// 把 G2 回调的 JSON 形式规范成本库可用的形式：`{expr: "…"}` → `"…"`，`d.data.x` → `d.x`
 /// （展平后的节点行里，原始数据字段与布局字段在同一层），无法转换的函数变成 `Null`。
 pub(crate) fn fix_expr(o: &Opt) -> Opt {
+    fix_expr_in(o, false)
+}
+
+/// `keep`：保留 `{expr}` 外壳（`{__object: …}` 里的字段只认 `{expr}`，裸字符串是常量）。
+fn fix_expr_in(o: &Opt, keep: bool) -> Opt {
     match o {
         Opt::Obj(ob) => {
             if let Some(e) = ob.get("expr").and_then(Opt::str) {
-                return Opt::from(e.replace("d.data.", "d.").replace("datum.data.", "datum."));
+                let e = e.replace("d.data.", "d.").replace("datum.data.", "datum.");
+                return if keep {
+                    opt! {"expr" => e}
+                } else {
+                    Opt::from(e)
+                };
             }
             if ob.get("__unsupported_fn").is_some() {
                 return Opt::Null;
             }
             let mut out = Opt::obj();
             for (k, v) in ob.iter() {
-                out.obj_mut().set(k, fix_expr(v));
+                out.obj_mut()
+                    .set(k, fix_expr_in(v, keep || k == "__object"));
             }
             out
         }
-        Opt::Arr(a) => Opt::Arr(a.iter().map(fix_expr).collect()),
+        Opt::Arr(a) => Opt::Arr(a.iter().map(|v| fix_expr_in(v, keep)).collect()),
         Opt::Str(s) if s.contains("d.data.") => Opt::from(s.replace("d.data.", "d.")),
         other => other.clone(),
     }
@@ -163,8 +174,9 @@ pub(crate) fn sort_desc(o: &Opt) -> Option<bool> {
         _ => return Some(true),
     };
     let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-    // 第一个操作数是 b（第二个参数）时为降序。
-    Some(compact.starts_with("b.") || compact.contains("=>b."))
+    // 第一个操作数是第二个参数时为降序。转换工具把 `(a, b) =>` 写成 `d`（第一个）、`i`（第二个）。
+    let body = compact.rsplit("=>").next().unwrap_or(&compact);
+    Some(body.starts_with("b.") || body.starts_with("i."))
 }
 
 /// tooltip：用户给了完整配置（title / items）时与默认合并，`false` 关闭（G2 `maybeTooltip`）。
@@ -801,9 +813,11 @@ impl Mark for Sunburst {
         }
         // fillOpacity 写的是字段名（G2 默认 `'fillOpacity'`）时按字段编码成透明度通道。
         let style = mark.get("style");
+        // 回调（`(d) => d.fillOpacity`）同样逐行编码成透明度通道（sunburst-style）。
         let opacity_field = match style.get("fillOpacity") {
-            Opt::Null => Some("fillOpacity".to_string()),
-            Opt::Str(s) => Some(s.to_string()),
+            Opt::Null => Some(Opt::from("fillOpacity")),
+            Opt::Str(s) => Some(Opt::from(&**s)),
+            v @ Opt::Obj(_) if v.expr_src().is_some() => Some(fix_expr_in(v, true)),
             _ => None,
         };
         let mut scale = opt! {
@@ -813,7 +827,7 @@ impl Mark for Sunburst {
         if let Some(f) = &opacity_field
             && o.get("opacity").is_none()
         {
-            o.set("opacity", Opt::from(f.as_str()));
+            o.set("opacity", f.clone());
             scale.obj_mut().set("opacity", opt! {"type" => "identity"});
         }
         let mut style = omit_prefix(style, &["label"]);

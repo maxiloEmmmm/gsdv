@@ -185,3 +185,56 @@ fn surface3d_colours_quads_by_height() {
     }
     assert!(colours.len() > 4, "按高度着色：{colours:?}");
 }
+
+#[test]
+fn axis_titles_and_end_ticks_fit_inside_the_canvas() {
+    let rows: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"alpha": {}, "beta": {}, "gamma": {}}}"#,
+                40 + i * 10,
+                10 + i * 2,
+                1500 + i * 150
+            )
+        })
+        .collect();
+    let spec = format!(
+        r#"{{"type": "point3D", "data": [{}], "encode": {{"x": "alpha", "y": "beta", "z": "gamma"}},
+            "coordinate": {{"type": "cartesian3D"}}, "scale": {{"x": {{"nice": true}}, "y": {{"nice": true}}, "z": {{"nice": true}}}},
+            "legend": false, "depth": 400,
+            "camera": {{"projection": "perspective", "near": 0.1, "far": 5000, "fov": 45, "aspect": 1.333}}}}"#,
+        rows.join(",")
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    let text = c
+        .render(100, 30, &ChartState::default(), Instant::now())
+        .to_plain();
+    for t in ["alpha", "beta", "gamma"] {
+        assert!(text.contains(t), "缺轴标题 {t}\n{text}");
+    }
+    assert!(text.contains("1500") || text.contains("1,500"), "{text}");
+}
+
+#[test]
+fn line3d_size_draws_a_thicker_line() {
+    let spec = |size: f64| {
+        format!(
+            r#"{{"type": "line3D", "data": [{{"x": 0, "y": 0, "z": 0}}, {{"x": 1, "y": 1, "z": 1}}],
+                "encode": {{"x": "x", "y": "y", "z": "z", "size": {size}}}, "coordinate": {{"type": "cartesian3D"}},
+                "axis": false, "legend": false}}"#
+        )
+    };
+    let ink = |size: f64| {
+        let mut c = Chart::from_json(&spec(size)).expect("spec");
+        let r = c
+            .render(60, 20, &ChartState::default(), Instant::now())
+            .clone();
+        (0..r.height())
+            .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+            .map(|(x, y)| r.cell(x, y).ch)
+            .filter(|&ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+            .map(|ch| (ch as u32 - 0x2800).count_ones())
+            .sum::<u32>()
+    };
+    assert!(ink(4.0) > ink(1.0), "{} vs {}", ink(4.0), ink(1.0));
+}

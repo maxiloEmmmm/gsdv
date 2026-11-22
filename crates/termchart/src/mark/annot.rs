@@ -595,6 +595,31 @@ mod tests {
     }
 
     #[test]
+    fn shape_tree_px_fill_plot_area_inside_explicit_padding() {
+        // G2 messi：700×500 画布、padding 50，球场 600×400 正好铺满绘图区。
+        let spec = r#"{"type":"view","width":700,"height":500,"padding":50,"children":[
+            {"type":"shape","style":{"x":"0%","y":"0%","render":{"type":"rect","style":
+              {"x":0,"y":0,"width":600,"height":400,"fill":"red"}}}},
+            {"type":"point","data":[{"x":0,"y":0},{"x":1,"y":1}],"encode":{"x":"x","y":"y"},
+             "scale":{"x":{"domain":[0,1]},"y":{"domain":[0,1]}},"style":{"opacity":0}}],
+            "axis":false,"legend":false}"#;
+        let mut chart = Chart::from_json(spec).expect("spec");
+        let raster = chart
+            .render(60, 20, &ChartState::default(), Instant::now())
+            .clone();
+        let plot = chart.plan().unwrap().views[0].plot;
+        let right = (plot.0 + plot.2) as u16 - 1;
+        let mid = (plot.1 + plot.3 / 2.0) as u16;
+        let red = crate::color::Rgb(255, 0, 0);
+        let c = raster.cell(right, mid);
+        assert!(
+            c.fg == Some(red) || c.bg == Some(red),
+            "球场铺到绘图区右边 {plot:?}\n{}",
+            raster.to_plain()
+        );
+    }
+
+    #[test]
     fn connector_draws_bracket_with_arrow() {
         let out = render(
             r#"{"type":"connector","data":[{"a":"A","b":"C","y":10,"y1":10}],"encode":{"x":"a","x1":"b","y":"y","y1":"y1"},"scale":{"x":{"type":"band","domain":["A","B","C"]},"y":{"domain":[0,20]}},"axis":false}"#,
