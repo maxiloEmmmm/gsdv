@@ -387,7 +387,7 @@
           "description": "Adjust the domains of all continuous scales of this channel in the view together: syncTicks (align the ticks of dual / multiple y axes; aliases syncTicksFromZero, syncTicksOfDomainsFromZero) or a name registered with termchart::scale::register_group_transform.",
           "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/unsupportedFn" }]
         },
-        "offset": {},
+        "offset": { "description": "Color scales: transform of t in [0, 1] before reading the palette, as an expression of d ({\"expr\": \"1 - d\"}). Time scales: timezone offset in ms." },
         "unknown": {},
         "utc": { "type": "boolean" },
         "facet": { "type": "boolean" },

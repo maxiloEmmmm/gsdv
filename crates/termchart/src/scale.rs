@@ -905,6 +905,36 @@ fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
     }
 }
 
+/// 颜色比例尺的 `offset`（G2 `runtime/scale.ts`：插值前先变换 `t`，例如 `d => 1 - d` 反转色带、
+/// `d => d * 0.8 + 0.1` 去掉两端）。数值形式的 `offset` 是时间比例尺的时区偏移，不在这里处理。
+fn color_offset(opts: &Opt) -> Option<impl Fn(f64) -> f64> {
+    let o = opts.get("offset");
+    if o.num().is_some() && !matches!(o, Opt::Str(_)) {
+        return None;
+    }
+    let e = Expr::parse(o.expr_src()?).ok()?;
+    Some(move |t: f64| {
+        struct V(f64);
+        impl Scope for V {
+            fn field(&self, _: &str) -> Value {
+                Value::Null
+            }
+            fn var(&self, name: &str) -> Option<Value> {
+                matches!(name, "d" | "t" | "x" | "value").then_some(Value::Num(self.0))
+            }
+        }
+        e.eval(&V(t)).as_f64().map_or(t, |v| v.clamp(0.0, 1.0))
+    })
+}
+
+/// 对色带套用 `offset`：重新采样成等距色标。
+fn offset_ramp(ramp: Ramp, opts: &Opt) -> Ramp {
+    match color_offset(opts) {
+        Some(f) => Ramp::new((0..=64).map(|k| ramp.at(f(f64::from(k) / 64.0))).collect()),
+        None => ramp,
+    }
+}
+
 fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
     let opts = &desc.opts;
     let name = &*desc.name;
@@ -973,6 +1003,11 @@ fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
                 return colors;
             }
             if let Some(ramp) = palette::ramp(name) {
+                // G2 interpolatedColors：`interpolator(offset(i / n))`。
+                if let Some(f) = color_offset(opts) {
+                    let n = scale.cats.len().max(1);
+                    return (0..n).map(|i| ramp.at(f(i as f64 / n as f64))).collect();
+                }
                 return ramp.sample(scale.cats.len().clamp(2, 64));
             }
         }
@@ -1043,9 +1078,10 @@ fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
         }
         Kind::Sequential => {
             let name = palette_name.str().unwrap_or("ylGnBu");
-            Range::Ramp(
+            Range::Ramp(offset_ramp(
                 palette::ramp(name).unwrap_or_else(|| palette::ramp("ylGnBu").expect("内置色带")),
-            )
+                opts,
+            ))
         }
         Kind::Quantize | Kind::Quantile | Kind::Threshold => {
             let n = match desc.kind {

@@ -701,7 +701,8 @@ or an expression using `value`: `"value + ' ms'"`.
 - Scale types: `linear log pow sqrt time band point ordinal identity sequential quantize
   quantile threshold`. Common options: `domain`, `range`, `domainMin`/`domainMax`, `nice`,
   `zero`, `padding`, `palette` (`category10`, `tableau10`, `blues`, `greens`, `reds`,
-  `viridis`, …), `independent` (second axis).
+  `viridis`, …), `offset` for palette colors (`{"expr": "1 - d"}` reverses the palette,
+  `"d * 0.8 + 0.1"` skips its ends), `independent` (second axis).
 - Fixed colors per category: `"scale": {"color": {"domain": ["ok", "fail"], "range": ["#16A34A", "#DC2626"]}}`.
 - Coordinates: `cartesian` (default), `transpose` (as a transform), `theta` (pie / donut;
   `innerRadius` 0..1 for donuts), `polar` (rose / radial bars), `radial`, `radar`, `parallel`,
