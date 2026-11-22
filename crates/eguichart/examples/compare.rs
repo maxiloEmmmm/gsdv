@@ -124,7 +124,9 @@ fn main() {
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Image, String> {
             let mut chart = Chart::from_json(&text).map_err(|e| e.to_string())?;
             chart.set_text_metrics(eguichart::TextMetrics::G2_NODE);
-            Ok(eguichart::offscreen::render_spec(&mut off, &mut chart, g2.width, g2.height, 1.0))
+            Ok(eguichart::offscreen::render_spec(
+                &mut off, &mut chart, g2.width, g2.height, 1.0,
+            ))
         }));
         match result {
             Ok(Ok(ours)) => {
@@ -134,17 +136,27 @@ fn main() {
                     .ok();
                 rows.push((score, name.clone(), String::new()));
             }
-            Ok(Err(e)) => rows.push((3.0, name.clone(), format!("错误：{}", e.chars().take(100).collect::<String>()))),
+            Ok(Err(e)) => rows.push((
+                3.0,
+                name.clone(),
+                format!("错误：{}", e.chars().take(100).collect::<String>()),
+            )),
             Err(_) => rows.push((4.0, name.clone(), "崩溃".into())),
         }
     }
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut md = String::from("# G2 集成测试快照对照\n\n左：G2（resvg 渲染 SVG），中：eguichart，右：叠加（品红 G2、绿 egui）。分数 = 灰度差 / 墨迹量（越小越接近）。\n\n| 快照 | 分数 | 备注 |\n|---|---|---|\n");
-    let mut html = String::from("<!doctype html><meta charset=utf-8><title>G2 vs eguichart</title><style>body{font:12px sans-serif}img{width:100%;max-width:1960px;border:1px solid #ccc}</style>");
+    let mut md = String::from(
+        "# G2 集成测试快照对照\n\n左：G2（resvg 渲染 SVG），中：eguichart，右：叠加（品红 G2、绿 egui）。分数 = 灰度差 / 墨迹量（越小越接近）。\n\n| 快照 | 分数 | 备注 |\n|---|---|---|\n",
+    );
+    let mut html = String::from(
+        "<!doctype html><meta charset=utf-8><title>G2 vs eguichart</title><style>body{font:12px sans-serif}img{width:100%;max-width:1960px;border:1px solid #ccc}</style>",
+    );
     for (score, name, note) in &rows {
         md.push_str(&format!("| {name} | {score:.3} | {note} |\n"));
         if note.is_empty() {
-            html.push_str(&format!("<h4>{name} — {score:.3}</h4><img loading=lazy src=\"{name}.png\">"));
+            html.push_str(&format!(
+                "<h4>{name} — {score:.3}</h4><img loading=lazy src=\"{name}.png\">"
+            ));
         }
     }
     fs::write(Path::new(out).join("report.md"), md).ok();

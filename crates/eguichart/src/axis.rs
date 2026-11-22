@@ -218,11 +218,23 @@ pub fn finish_arc(
     let spacing = num(&c.style, "labelSpacing", 4.0) as f32;
     let labels = crate::layout_ticks(s, &c.style);
     // 轴线：外圈圆弧。
+    // 外圈：另一维取 0 或 1 中离圆心更远的那端（极坐标先做了 y 翻转，radial 还有转置）。
+    let outer_v = {
+        let d = |v: f64| {
+            let q = if s.name.starts_with('x') {
+                coord.map((0.5, v))
+            } else {
+                coord.map((v, 0.5))
+            };
+            (q.0 - cx).hypot(q.1 - cy)
+        };
+        if d(0.0) >= d(1.0) { 0.0 } else { 1.0 }
+    };
     let along = |t: f64| -> Pos2 {
         if s.name.starts_with('x') {
-            p(coord.map((t, 1.0)))
+            p(coord.map((t, outer_v)))
         } else {
-            p(coord.map((1.0, t)))
+            p(coord.map((outer_v, t)))
         }
     };
     c.line = (0..=128).map(|i| along(i as f64 / 128.0)).collect();
@@ -319,6 +331,8 @@ pub fn finish_radius(
     c.grid = c.style.get("grid").bool().unwrap_or(!s.is_discrete());
     let labels = crate::layout_ticks(s, &c.style);
     // 半径方向的映射：polar 的 y、radial 的 x。
+    let ((cx, cy), _) = coord.center();
+    let center = pos2(cx as f32, cy as f32);
     let at = |t: f64, a: f64| -> Pos2 {
         if s.name.starts_with('y') {
             p(coord.map((a, t)))
@@ -328,8 +342,11 @@ pub fn finish_radius(
     };
     let ((cx, cy), _) = coord.center();
     let center = pos2(cx as f32, cy as f32);
-    let start = at(0.0, 0.0);
-    let end = at(1.0, 0.0);
+    // 轴线从圆心（或内半径）指向外圈。
+    let (mut start, mut end) = (at(0.0, 0.0), at(1.0, 0.0));
+    if (start - center).length() > (end - center).length() {
+        std::mem::swap(&mut start, &mut end);
+    }
     c.line = vec![start, end];
     let dir = (end - start).normalized();
     // 标签在轴线左侧（G2 labelDirection positive，竖直轴时文字在左边）。
@@ -375,6 +392,11 @@ pub fn finish_radius(
     }
     hide_overlap(&mut ticks, dir.x.abs() > dir.y.abs());
     c.ticks = ticks;
+    // 标题在轴线末端外侧（G2 axisLinear `titlePosition: top`）。
+    if c.title.is_some() {
+        let th = m.height(num(&c.style, "titleFontSize", 12.0) as f32);
+        c.title_at = Some((end + dir * (th / 2.0 + 4.0), 0.0));
+    }
     let _ = (kind, center);
 }
 
@@ -419,6 +441,38 @@ pub fn paint_grid(c: &Comp, canvas: &mut Canvas<'_>) {
         dash,
         cap: Cap::Butt,
     };
+    // 网格带（gridAreaFill）：相邻两条网格线之间隔一个填一个。
+    let area = match c.style.get("gridAreaFill") {
+        Opt::Str(s) => vec![s.to_string()],
+        Opt::Arr(a) => a
+            .iter()
+            .filter_map(|v| v.str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !area.is_empty() {
+        let grids: Vec<&Vec<egui::Pos2>> = c
+            .ticks
+            .iter()
+            .map(|t| &t.grid)
+            .filter(|g| g.len() >= 2)
+            .collect();
+        for (i, w) in grids.windows(2).enumerate() {
+            let fill = if area.len() > 1 {
+                Some(&area[i % area.len()])
+            } else if i % 2 == 0 {
+                Some(&area[0])
+            } else {
+                None
+            };
+            let Some(f) = fill.and_then(|s| crate::style::parse_paint(s, 1.0)) else {
+                continue;
+            };
+            let mut poly: Vec<egui::Pos2> = w[0].clone();
+            poly.extend(w[1].iter().rev());
+            crate::shape::fill_paint(canvas, &poly, &f);
+        }
+    }
     for t in &c.ticks {
         if t.grid.len() >= 2 {
             canvas.stroke(&t.grid, false, &style);

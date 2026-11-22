@@ -7,14 +7,14 @@ use crate::color::Rgb;
 use crate::coord::{CoordKind, Coordinate};
 use crate::data::{Row, Value};
 use crate::expr::{Expr, RowScope};
+/// 坐标轴选项（`axis.x` 可以是数组）与主坐标轴的选取：两个后端共用。
+pub use crate::guide::{main_guides, primary_guide};
 use crate::mark::{GeomCtx, TooltipMode};
 use crate::model::*;
 use crate::opts::Opt;
 use crate::scale::{Kind, Scale, is_position, parse_formatter};
 use crate::state::ChartState;
 use crate::theme::Theme;
-/// 坐标轴选项（`axis.x` 可以是数组）与主坐标轴的选取：两个后端共用。
-pub use crate::guide::{main_guides, primary_guide};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;

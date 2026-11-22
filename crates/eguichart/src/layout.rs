@@ -401,17 +401,38 @@ fn layout_view(
     crate::label::transforms(view, &mut labels, &plan.elements, rect, m);
     // 比例尺 map 结果用到的通道名。
     let _ = &mut scales;
-    let view_fill = view
-        .opts
-        .get("viewFill")
-        .str()
-        .or_else(|| theme.get("viewFill").str())
-        .and_then(|s| termchart::color::Rgb::parse(s).map(|c| theme::color(Some(s), 1.0, c)));
-    let plot_fill = view
-        .opts
-        .get("plotFill")
-        .str()
-        .and_then(|s| termchart::color::Rgb::parse(s).map(|c| theme::color(Some(s), 1.0, c)));
+    // G2 视图的四层区域背景：view（整个）、plot（去掉 margin）、main（去掉 padding）、content（去掉 inset）。
+    // 选项在 `viewStyle` 里或视图顶层（`viewFill` 等），view 默认取主题。
+    let fill_of = |k: &str| -> Option<egui::Color32> {
+        let s = view
+            .opts
+            .at("viewStyle")
+            .get(k)
+            .str()
+            .or_else(|| view.opts.get(k).str())
+            .or_else(|| {
+                (k == "viewFill")
+                    .then(|| theme.get("viewFill").str())
+                    .flatten()
+            })?;
+        let op = view
+            .opts
+            .at("viewStyle")
+            .get(&format!("{k}Opacity"))
+            .num()
+            .unwrap_or(1.0);
+        termchart::color::Rgb::parse(s).map(|c| theme::color(Some(s), op, c))
+    };
+    let fills = [
+        fill_of("viewFill").map(|c| (rect, c)),
+        fill_of("plotFill").map(|c| (main, c)),
+        fill_of("mainFill").map(|c| (inner, c)),
+        fill_of("contentFill").map(|c| (plot, c)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let view_fill = fill_of("viewFill");
     ViewPlan {
         rect,
         main,
@@ -426,7 +447,7 @@ fn layout_view(
         labels,
         theme,
         view_fill,
-        plot_fill,
+        fills,
         clip: view.opts.get("clip").bool() == Some(true),
     }
 }
@@ -451,12 +472,18 @@ fn axis_style(theme: &Opt, side: Side, user: &Opt) -> Opt {
         Side::Inner | Side::Outer => "axisArc",
     };
     s.merge(theme.get(key));
+    // G2 inferArcStyle：圆弧轴外侧标签平行于切线、内侧垂直（覆盖主题的 horizontal，用户可再改）。
+    match side {
+        Side::Outer => s.obj_mut().set("labelAlign", Opt::from("parallel")),
+        Side::Inner => s.obj_mut().set("labelAlign", Opt::from("perpendicular")),
+        _ => {}
+    }
     if user.as_obj().is_some() {
-        s.merge(user);
+        theme::deep_mix(&mut s, user);
         // G2 axis 的 `style` 子对象等价于顶层键。
         let style = user.get("style").clone();
         if style.as_obj().is_some() {
-            s.merge(&style);
+            theme::deep_mix(&mut s, &style);
         }
     }
     s
@@ -649,6 +676,22 @@ fn infer_components(
                 Vec::new()
             } else {
                 vec![o.clone()]
+            }
+        } else if let Some((_, pos)) = desc.key.split_once('@') {
+            // 组件 mark（axisX / axisY）产生的独立比例尺：key 形如 `y@right`，选项在 `axis.<key>`。
+            let o = view.opts.get("axis").get(&desc.key);
+            if view.opts.get("axis").is_false() || o.is_false() {
+                Vec::new()
+            } else {
+                let mut o = if o.as_obj().is_some() {
+                    o.clone()
+                } else {
+                    Opt::obj()
+                };
+                if o.get("position").is_null() {
+                    o.obj_mut().set("position", Opt::from(pos));
+                }
+                vec![o]
             }
         } else {
             // 独立比例尺（`scale.y.independent` / `scale.y.key`）：选项取比例尺自己的 guide。
@@ -1374,8 +1417,68 @@ fn finish_component(
             if let Some(&si) = c.scales.first() {
                 let desc = &view.scales[si];
                 let full = desc.instantiate_policy(&[], None, TickPolicy::G2);
-                let fmt = |t: f64| full.format(&full.value_at(t));
+                // G2 slider 的手柄文字：比例尺的默认格式；时间显示 `YYYY/M/D`。
+                let fmt = |t: f64| match full.value_at(t) {
+                    Value::Time(ms) => {
+                        let d = termchart::time::DateTime::from_millis(ms, full.offset_ms);
+                        format!("{}/{}/{}", d.year, d.month, d.day)
+                    }
+                    v if desc.temporal => {
+                        let d = termchart::time::DateTime::from_millis(
+                            v.as_f64().unwrap_or(0.0) as i64,
+                            full.offset_ms,
+                        );
+                        format!("{}/{}/{}", d.year, d.month, d.day)
+                    }
+                    v => full.format(&v),
+                };
                 c.handle_labels = Some((fmt(c.window.0), fmt(c.window.1)));
+                // 缩略折线（G2 sparkline）：第一个 line / area / interval 的 y，按 x 排序。
+                if c.channel == "x"
+                    && let Some(mk) = view
+                        .marks
+                        .iter()
+                        .find(|m| matches!(&*m.kind, "line" | "area" | "interval"))
+                {
+                    let st = &mk.state;
+                    let mut groups: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
+                    for &r in &st.index {
+                        let key = st.value("series", r).to_key().to_string();
+                        let key = if key.is_empty() {
+                            st.value("color", r).to_key().to_string()
+                        } else {
+                            key
+                        };
+                        let x = full.map(&st.value("x", r));
+                        let y = st.num("y", r);
+                        if !x.is_finite() || !y.is_finite() {
+                            continue;
+                        }
+                        match groups.iter_mut().find(|g| g.0 == key) {
+                            Some(g) => g.1.push((x, y)),
+                            None => groups.push((key, vec![(x, y)])),
+                        }
+                    }
+                    let (lo, hi) = groups
+                        .iter()
+                        .flat_map(|g| g.1.iter().map(|p| p.1))
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), y| {
+                            (a.min(y), b.max(y))
+                        });
+                    if hi > lo {
+                        for (_, mut g) in groups.into_iter().take(8) {
+                            g.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            // 降到最多 200 点。
+                            let step = (g.len() / 200).max(1);
+                            c.spark.push(
+                                g.iter()
+                                    .step_by(step)
+                                    .map(|p| ((p.1 - lo) / (hi - lo)) as f32)
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
             }
         }
         _ => {}

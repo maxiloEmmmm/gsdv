@@ -48,8 +48,12 @@ pub fn paint(
     opts: &Opt,
     view: &ViewPlan,
     canvas: &mut Canvas<'_>,
+    neighbors: (Option<&Element>, Option<&Element>),
 ) {
     let shape: &str = &el.shape;
+    if matches!(shape, "funnel" | "pyramid") && el.points.len() >= 4 {
+        return paint_funnel(el, st, view, canvas, neighbors);
+    }
     match kind {
         "interval" | "rect" | "range" | "rangeX" | "rangeY" | "cell" | "heatmapCell" => {
             paint_rect_like(el, st, kind, view, canvas)
@@ -497,7 +501,28 @@ fn paint_area(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas:
 
 /// G2 点符号（`utils/marker.ts`）。`r` 是半径；`lw` 是描边类符号的线宽。
 pub fn symbol(canvas: &mut Canvas<'_>, name: &str, c: Pos2, r: f32, color: Color32, lw: f32) {
-    symbol_styled(canvas, name, c, r, Some(color), Some((lw, color)));
+    // 填充类符号不描边（描边会让符号变大）；线类、hollow 只描边。
+    let stroked = name.starts_with("hollow")
+        || matches!(
+            name,
+            "line"
+                | "cross"
+                | "tick"
+                | "plus"
+                | "hyphen"
+                | "dot"
+                | "dash"
+                | "smooth"
+                | "hv"
+                | "vh"
+                | "hvh"
+                | "vhv"
+        );
+    if stroked {
+        symbol_styled(canvas, name, c, r, None, Some((lw, color)));
+    } else {
+        symbol_styled(canvas, name, c, r, Some(color), None);
+    }
 }
 
 /// 符号：填充色与描边分开（hollow 只描边，线类只描边）。
@@ -664,12 +689,8 @@ fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canva
     if !finite(c) {
         return;
     }
-    let r = st
-        .opts
-        .get("r")
-        .num()
-        .map_or(el.size as f32, |v| v as f32)
-        .max(0.0);
+    // G2：`r = size 通道 || style.r || 主题 r`——build_elements 已按这个顺序算进 el.size。
+    let r = (el.size as f32).max(0.0);
     let shape: &str = &el.shape;
     let shape = match shape {
         "point" | "circle" => "point",
@@ -947,6 +968,75 @@ fn paint_box(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<
     canvas.line(m[8], m[9], &ls);
     canvas.line(m[10], m[11], &ls);
     canvas.line(m[12], m[13], &ls);
+}
+
+/// G2 funnel / pyramid：每个梯形的下底取下一个图元的上底（reverse 时上底取上一个的下底）；
+/// pyramid 的最后一个收成尖。
+fn paint_funnel(
+    el: &Element,
+    st: &ElemStyle,
+    view: &ViewPlan,
+    canvas: &mut Canvas<'_>,
+    (prev, next): (Option<&Element>, Option<&Element>),
+) {
+    let p: Vec<Pos2> = el.points.iter().map(|&q| px(q)).collect();
+    let q = |e: Option<&Element>| -> Option<Vec<Pos2>> {
+        e.filter(|e| e.points.len() >= 4)
+            .map(|e| e.points.iter().map(|&q| px(q)).collect())
+    };
+    let (prev, next) = (q(prev), q(next));
+    let pyramid = &*el.shape == "pyramid";
+    let reverse = st.opts.get("reverse").bool() == Some(true);
+    let tp = view.kind.transposed;
+    let (mut p0, mut p1, mut p2, mut p3) = (p[0], p[1], p[2], p[3]);
+    let get = |v: Pos2| if tp { v.x } else { v.y };
+    let set = |v: &mut Pos2, val: f32| if tp { v.x = val } else { v.y = val };
+    if reverse {
+        let a = prev.as_ref().map_or(
+            if pyramid {
+                (get(p0) + get(p3)) / 2.0
+            } else {
+                get(p0)
+            },
+            |pp| get(pp[1]),
+        );
+        let b = prev.as_ref().map_or(
+            if pyramid {
+                (get(p0) + get(p3)) / 2.0
+            } else {
+                get(p3)
+            },
+            |pp| get(pp[2]),
+        );
+        set(&mut p0, a);
+        set(&mut p3, b);
+    } else {
+        let a = next.as_ref().map_or(
+            if pyramid {
+                (get(p1) + get(p2)) / 2.0
+            } else {
+                get(p1)
+            },
+            |np| get(np[0]),
+        );
+        let b = next.as_ref().map_or(
+            if pyramid {
+                (get(p1) + get(p2)) / 2.0
+            } else {
+                get(p2)
+            },
+            |np| get(np[3]),
+        );
+        set(&mut p1, a);
+        set(&mut p2, b);
+    }
+    let poly = [p0, p1, p2, p3];
+    if let Some(f) = &st.fill {
+        fill_paint(canvas, &poly, f);
+    }
+    if let Some(ls) = line_style(st) {
+        canvas.stroke(&poly, true, &ls);
+    }
 }
 
 /// 线性渐变的便捷构造（两色）。

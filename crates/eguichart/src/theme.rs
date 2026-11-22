@@ -280,6 +280,21 @@ pub fn style_color(o: &Opt, fill: &str, opacity_keys: &[&str], fallback: Rgb) ->
     Some(color(text, alpha, fallback))
 }
 
+/// G2 `deepMix`：对象递归合并；与 `Opt::merge` 不同，`null` 也会覆盖（`gridLineDash: null` 表示实线）。
+pub fn deep_mix(dst: &mut Opt, src: &Opt) {
+    match (dst as &mut Opt, src) {
+        (Opt::Obj(a), Opt::Obj(b)) => {
+            for (k, v) in &b.0 {
+                match a.0.iter_mut().find(|(ka, _)| ka == k) {
+                    Some((_, existing)) => deep_mix(existing, v),
+                    None => a.0.push((k.clone(), v.clone())),
+                }
+            }
+        }
+        (slot, value) => *slot = value.clone(),
+    }
+}
+
 /// 数值选项。
 pub fn num(o: &Opt, key: &str, default: f64) -> f64 {
     o.get(key).num().unwrap_or(default)

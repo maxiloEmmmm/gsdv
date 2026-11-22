@@ -131,11 +131,8 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
     let full = Rect::from_min_size(pos2(0.0, 0.0), plan.size);
     let base_clip = canvas.clip();
     for (vi, view) in plan.views.iter().enumerate() {
-        if let Some(c) = view.view_fill {
-            canvas.rect(view.rect, [0.0; 4], Some(c), None);
-        }
-        if let Some(c) = view.plot_fill {
-            canvas.rect(view.inner, [0.0; 4], Some(c), None);
+        for (r, c) in &view.fills {
+            canvas.rect(*r, [0.0; 4], Some(*c), None);
         }
         for c in &view.comps {
             crate::axis::paint_grid(c, canvas);
@@ -171,7 +168,9 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
                 let st = apply_state(st, s, opts);
                 let a = input.alpha.and_then(|a| a.get(i)).copied().unwrap_or(1.0);
                 canvas.alpha = a;
-                crate::shape::paint(el, &st, kind, opts, view, canvas);
+                let prev = (id > range.start).then(|| elements.get(i - 1)).flatten();
+                let next = (id + 1 < range.end).then(|| elements.get(i + 1)).flatten();
+                crate::shape::paint(el, &st, kind, opts, view, canvas, (prev, next));
                 canvas.alpha = 1.0;
             }
             if mark_clip {
@@ -281,6 +280,24 @@ fn paint_slider(c: &Comp, canvas: &mut Canvas<'_>) {
     .unwrap_or(Color32::TRANSPARENT)
     .gamma_multiply(0.05);
     canvas.rect(track, [0.0; 4], Some(track_fill), None);
+    // 缩略折线（G2 sparkline）。
+    if c.side.horizontal() {
+        let spark_color = sel_color(st).gamma_multiply(2.5);
+        for series in &c.spark {
+            let n = series.len().max(2);
+            let pts: Vec<egui::Pos2> = series
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    pos2(
+                        track.min.x + track.width() * i as f32 / (n - 1) as f32,
+                        track.max.y - 1.0 - (track.height() - 2.0) * v,
+                    )
+                })
+                .collect();
+            canvas.stroke(&pts, false, &LineStyle::solid(1.0, spark_color));
+        }
+    }
     let sel = window_rect(c, track);
     let sel_fill = style_color(
         st,
@@ -348,6 +365,16 @@ fn paint_slider(c: &Comp, canvas: &mut Canvas<'_>) {
             }
         }
     }
+}
+
+fn sel_color(st: &Opt) -> Color32 {
+    style_color(
+        st,
+        "selectionFill",
+        &["selectionFillOpacity"],
+        Rgb(0x17, 0x83, 0xFF),
+    )
+    .unwrap_or(Color32::TRANSPARENT)
 }
 
 fn paint_scrollbar(c: &Comp, canvas: &mut Canvas<'_>) {

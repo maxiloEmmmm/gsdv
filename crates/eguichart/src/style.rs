@@ -138,18 +138,18 @@ pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
     {
         // CSS：可选的 `to right` / `90deg`，色标 `#fff 0%`。
         let parts = split_top(body);
-        let mut deg = 180.0f32;
+        let mut deg = 90.0f32;
         let mut stops = Vec::new();
         let n = parts.len();
         for (i, p) in parts.iter().enumerate() {
             let p = p.trim();
             if i == 0 && (p.ends_with("deg") || p.starts_with("to ")) {
                 deg = match p {
-                    "to right" => 90.0,
-                    "to left" => 270.0,
-                    "to bottom" => 180.0,
-                    "to top" => 0.0,
-                    _ => p.trim_end_matches("deg").trim().parse().unwrap_or(180.0),
+                    "to right" => 0.0,
+                    "to left" => 180.0,
+                    "to bottom" => 90.0,
+                    "to top" => -90.0,
+                    _ => p.trim_end_matches("deg").trim().parse().unwrap_or(90.0),
                 };
                 continue;
             }
@@ -169,8 +169,8 @@ pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
                 stops.push((t, theme::rgba(rgb, f64::from(a))));
             }
         }
-        // CSS 角度：0deg 向上、90deg 向右；转成屏幕方向角（0 向右）。
-        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Linear(deg - 90.0, stops)));
+        // @antv/g 的约定：角度就是屏幕方向角（0 向右、90 向下，起点色 → 终点色），与 CSS 不同。
+        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Linear(deg, stops)));
     }
     None
 }

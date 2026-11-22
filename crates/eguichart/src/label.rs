@@ -102,6 +102,7 @@ pub fn place(
         }
         user.merge(spec.get("style"));
         let mut cache = crate::style::ExprCache::default();
+        let first_label = out.len();
         for el in elements {
             let series = el.series.len() > 1 && &*mk.kind != "polygon";
             let targets: Vec<(u32, Vec<Pos2>)> = if series {
@@ -254,7 +255,84 @@ pub fn place(
                 });
             }
         }
+        if static_position == "spider" && kind.polar {
+            spider(&mut out[first_label..], coord);
+        }
     }
+}
+
+/// G2 spider：标签按左右两列对齐在圆外（半径 + connectorLength + connectorLength2 + distance），
+/// 每列 hideAndDodgeY（放不下时从上面开始隐藏，其余按行避让），引线从扇形外端折到文字。
+fn spider(labels: &mut [Label], coord: &Coordinate) {
+    let ((cx, cy), r) = coord.center();
+    let (cx, cy) = (cx as f32, cy as f32);
+    let height = coord.height as f32;
+    let top = coord.y as f32;
+    for right in [false, true] {
+        let mut col: Vec<usize> = (0..labels.len())
+            .filter(|&i| (labels[i].pos.x >= cx) == right && labels[i].connector.len() >= 2)
+            .collect();
+        if col.is_empty() {
+            continue;
+        }
+        let st = &labels[col[0]].style;
+        let len1 = st.get("connectorLength").num().unwrap_or(12.0) as f32;
+        let len2 = st.get("connectorLength2").num().unwrap_or(8.0) as f32;
+        let dist = st.get("connectorDistance").num().unwrap_or(4.0) as f32;
+        let sign = if right { 1.0 } else { -1.0 };
+        let x = cx + (r as f32 + len1 + len2 + dist) * sign;
+        col.sort_by(|&a, &b| labels[a].pos.y.total_cmp(&labels[b].pos.y));
+        let lh = col
+            .iter()
+            .map(|&i| labels[i].bbox.height())
+            .fold(14.0f32, f32::max);
+        let max = (height / lh).ceil() as usize;
+        if col.len() > max {
+            for &i in &col[..col.len() - max] {
+                labels[i].show = false;
+            }
+            col.drain(..col.len() - max);
+        }
+        // dodgeY：合并重叠的盒子，盒子限制在 [top, top + height]。
+        let mut boxes: Vec<(f32, f32, Vec<usize>)> = col
+            .iter()
+            .map(|&i| {
+                let y = labels[i].pos.y - lh / 2.0;
+                (y, y + lh, vec![i])
+            })
+            .collect();
+        let mut overlap = true;
+        while overlap {
+            overlap = false;
+            let mut i = boxes.len();
+            while i > 1 {
+                i -= 1;
+                if boxes[i - 1].1 > boxes[i].0 {
+                    overlap = true;
+                    let b = boxes.remove(i);
+                    let pre = &mut boxes[i - 1];
+                    pre.2.extend(b.2);
+                    pre.1 += b.1 - b.0;
+                    let h = pre.1 - pre.0;
+                    pre.1 = pre.1.min(top + height).max(top + h);
+                    pre.0 = pre.1 - h;
+                }
+            }
+        }
+        for (y0, _, members) in boxes {
+            for (k, i) in members.into_iter().enumerate() {
+                let y = y0 + lh * k as f32 + lh / 2.0;
+                let l = &mut labels[i];
+                let d = egui::vec2(x - l.pos.x, y - l.pos.y);
+                l.pos += d;
+                l.bbox = l.bbox.translate(d);
+                let p0 = l.connector[0];
+                let p1 = l.connector[1];
+                l.connector = vec![p0, p1, pos2(x - dist * sign, y)];
+            }
+        }
+    }
+    let _ = cy;
 }
 
 /// G2 inferNonCircularStyle：按包围盒的边 / 角 / 中心定位。

@@ -45,7 +45,8 @@ struct StdView {
     area: Area,
 }
 
-const VIEW_KEYS: [&str; 18] = [
+// 后半部分（margin*、inset*、viewStyle）只有像素后端（eguichart）读，终端布局不用。
+const VIEW_KEYS: [&str; 28] = [
     "slider",
     "scrollbar",
     "coordinate",
@@ -64,6 +65,16 @@ const VIEW_KEYS: [&str; 18] = [
     "frame",
     "inset",
     "terminal",
+    "margin",
+    "marginTop",
+    "marginBottom",
+    "marginLeft",
+    "marginRight",
+    "insetTop",
+    "insetBottom",
+    "insetLeft",
+    "insetRight",
+    "viewStyle",
 ];
 
 /// 合并 data：子节点没有 data 时继承父节点的。

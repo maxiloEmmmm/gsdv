@@ -188,6 +188,8 @@ pub struct Comp {
     pub window: (f64, f64),
     /// slider 两端的文字。
     pub handle_labels: Option<(String, String)>,
+    /// slider 轨道里的缩略折线（每个系列一组归一化 y，0 在下）。
+    pub spark: Vec<Vec<f32>>,
     /// 雷达轴的序号与总数。
     pub radar: Option<(usize, usize)>,
     /// 坐标轴线（点列）。
@@ -219,6 +221,7 @@ impl Comp {
             channel: "x",
             window: (0.0, 1.0),
             handle_labels: None,
+            spark: Vec::new(),
             radar: None,
             line: Vec::new(),
             title_at: None,
@@ -286,8 +289,8 @@ pub struct ViewPlan {
     pub theme: Opt,
     /// 视图背景（`viewFill`）。
     pub view_fill: Option<egui::Color32>,
-    /// 绘图区背景（`plotFill`）。
-    pub plot_fill: Option<egui::Color32>,
+    /// 区域背景（viewStyle：view / plot / main / content），按层叠顺序。
+    pub fills: Vec<(Rect, egui::Color32)>,
     /// 图元裁剪到绘图区（`clip: true`）。
     pub clip: bool,
 }
