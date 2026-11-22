@@ -196,7 +196,12 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
         // G2 maybeTupleX / maybeTupleY：数据是标量数组（字段 value）时把它当 x / y。
         "maybeTupleX" | "maybeTupleY" => {
             let ch = if name == "maybeTupleX" { "x" } else { "y" };
-            if state.channel(ch).is_none()
+            // G2 用标量覆盖 encode 里的 y（视图继承下来的 `y: 'fertility'` 在标量上读不到）。
+            let scalar = state.data.names().len() == 1;
+            let inherited = state
+                .channel(ch)
+                .is_some_and(|c| scalar && c.field.as_deref() != Some("value"));
+            if (state.channel(ch).is_none() || inherited)
                 && let Some(c) = state.data.column("value").cloned()
             {
                 state.set_channel(Channel {

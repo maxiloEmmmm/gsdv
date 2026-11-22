@@ -560,3 +560,16 @@ fn numeric_strings_on_an_explicit_linear_scale_are_numbers() {
     assert_eq!(text.matches('●').count(), 3, "{text}");
     assert!(text.contains('8'), "{text}");
 }
+
+#[test]
+fn scalar_line_y_data_overrides_the_inherited_y_field() {
+    let spec = r#"{"type": "view",
+      "data": [{"k": "a", "v": 2}, {"k": "b", "v": 8}],
+      "encode": {"x": "k", "y": "v"},
+      "children": [{"type": "interval"}, {"type": "lineY", "data": [5]}]}"#;
+    let (c, text) = render(spec, 40, 12);
+    // y 仍是数值轴（不是把字段名当成类别），有 0 和 8。
+    assert!(text.contains(" 0 ┤") && text.contains(" 8 ┤"), "{text}");
+    assert!(!text.contains(" v ┤"), "{text}");
+    let _ = c;
+}
