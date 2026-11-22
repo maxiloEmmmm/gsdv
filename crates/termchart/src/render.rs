@@ -100,6 +100,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         draw_legends(vi, view, theme, state, raster);
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
+        draw_widgets(view, theme, raster);
     }
     // 覆盖层：框选、tooltip。
     if let Some((a, b)) = state.brush {
@@ -640,6 +641,50 @@ fn draw_legends(
             }
             raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
+        }
+    }
+}
+
+/// slider / scrollbar：轨道用坐标轴颜色的细线，窗口用主题色的粗线；slider 两端有手柄，
+/// 窗口够宽时在里面写两端的数值。
+fn draw_widgets(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
+    let accent = Style::fg(theme.color);
+    for wdg in &view.widgets {
+        let (x, y, w, h) = wdg.rect;
+        let len = if wdg.vertical { h } else { w };
+        if len <= 0 {
+            continue;
+        }
+        let (a, b) = wdg.window;
+        let start = ((a * f64::from(len)).floor() as i32).clamp(0, len - 1);
+        let end = ((b * f64::from(len)).ceil() as i32).clamp(start + 1, len);
+        for i in 0..len {
+            let inside = i >= start && i < end;
+            let (ch, style) = match (wdg.vertical, inside) {
+                (false, false) => ('─', theme.axis),
+                (false, true) => ('━', accent),
+                (true, false) => ('│', theme.axis),
+                (true, true) => ('┃', accent),
+            };
+            let (cx, cy) = if wdg.vertical { (x, y + i) } else { (x + i, y) };
+            raster.put(cx, cy, ch, style);
+        }
+        if !wdg.slider {
+            continue;
+        }
+        if wdg.vertical {
+            raster.put(x, y + start, '▄', accent);
+            raster.put(x, y + end - 1, '▀', accent);
+            continue;
+        }
+        raster.put(x + start, y, '▐', accent);
+        raster.put(x + end - 1, y, '▌', accent);
+        if let Some((lo, hi)) = &wdg.labels {
+            let room = end - start - 2;
+            if width(lo) + width(hi) + 2 <= room {
+                raster.text(x + start + 1, y, lo, theme.text, x + end - 1);
+                raster.text(x + end - 1 - width(hi), y, hi, theme.text, x + end - 1);
+            }
         }
     }
 }

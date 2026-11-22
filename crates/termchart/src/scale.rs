@@ -799,6 +799,40 @@ impl Scale {
         self.kind.is_discrete()
     }
 
+    /// 视口：把定义域缩到归一化区间 [a, b]。连续比例尺缩数值区间；离散比例尺取类别的
+    /// 连续子集（滚动条在很多类别里翻页）。
+    pub fn window(&mut self, a: f64, b: f64) {
+        if self.kind.is_continuous() {
+            let (d0, d1) = (self.d0, self.d1);
+            self.d0 = d0 + (d1 - d0) * a;
+            self.d1 = d0 + (d1 - d0) * b;
+        } else if matches!(self.kind, Kind::Band | Kind::Point) && !self.cats.is_empty() {
+            let n = self.cats.len();
+            let start = ((a * n as f64).round().max(0.0) as usize).min(n - 1);
+            let end = ((b * n as f64).round() as usize).clamp(start + 1, n);
+            self.cats = self.cats[start..end].to_vec();
+            self.reindex();
+        }
+    }
+
+    /// 窗口端点（归一化位置）处的定义域值：连续比例尺按数值插值，离散比例尺取所在类别。
+    pub fn value_at(&self, t: f64) -> Value {
+        if self.kind.is_continuous() {
+            let (a, b) = (self.transform(self.d0), self.transform(self.d1));
+            let x = self.untransform(a + t.clamp(0.0, 1.0) * (b - a));
+            if self.temporal {
+                Value::Time(x.round() as i64)
+            } else {
+                Value::Num(x)
+            }
+        } else if self.cats.is_empty() {
+            Value::Null
+        } else {
+            let n = self.cats.len();
+            self.cats[((t * n as f64) as usize).min(n - 1)].clone()
+        }
+    }
+
     /// 连续定义域扩展到整齐刻度。
     pub fn nice(&mut self) {
         match self.kind {

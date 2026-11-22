@@ -217,6 +217,15 @@ impl DrawCtx<'_> {
         } else {
             y
         };
+        // 与子像素图形一样裁剪到绘图区（`clip: false` 关闭）：视口（slider、缩放）之外的点不画到坐标轴上。
+        let left = self.coord.x.floor() as i32;
+        let top = self.coord.y.floor() as i32;
+        if self.opts.get("clip").bool() != Some(false)
+            && !self.kind.polar
+            && (x < left || x >= right || y < top || y >= bottom)
+        {
+            return;
+        }
         let style = Style {
             fg: Some(self.color),
             bg: None,

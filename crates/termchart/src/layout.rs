@@ -148,14 +148,51 @@ fn view_rect(area: Area, w: u16, h: u16) -> (i32, i32, i32, i32) {
     (x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
 }
 
-/// 应用视口：把连续比例尺的定义域缩到 [a, b]（归一化区间）。
+/// 应用视口：把比例尺的定义域缩到 [a, b]（归一化区间，见 [`Scale::window`]）。
 fn apply_viewport(scale: &mut Scale, range: Option<&(f64, f64)>) {
     let Some(&(a, b)) = range else { return };
-    if scale.kind.is_continuous() {
-        let (d0, d1) = (scale.d0, scale.d1);
-        scale.d0 = d0 + (d1 - d0) * a;
-        scale.d1 = d0 + (d1 - d0) * b;
+    scale.window(a, b);
+}
+
+/// 视图某个位置通道上的 slider / scrollbar 选项（`slider: {x: {...}}`、`slider: {x: true}`）。
+fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
+    let o = view.opts.get(kind);
+    if o.is_false() {
+        return None;
     }
+    match o.get(channel) {
+        Opt::Null | Opt::Bool(false) => None,
+        Opt::Obj(_) => Some(o.get(channel).clone()),
+        _ => Some(Opt::obj()),
+    }
+}
+
+/// 视口：交互状态里的优先；没有时取 spec 的初始值——slider 的 `values`，scrollbar 的
+/// `ratio`（可见比例，默认 0.5）与 `value`（滚动位置 0..1）。
+fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Option<(f64, f64)> {
+    let live = if channel == "x" {
+        state.viewport_x.get(&vi)
+    } else {
+        state.viewport_y.get(&vi)
+    };
+    if let Some(v) = live {
+        return Some(*v);
+    }
+    if let Some(o) = widget_opts(view, "slider", channel) {
+        let v = o.get("values").arr();
+        if let [a, b] = v {
+            let (a, b) = (a.num()?, b.num()?);
+            let (a, b) = (a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0));
+            return (b > a && (a > 0.0 || b < 1.0)).then_some((a, b));
+        }
+    }
+    if let Some(o) = widget_opts(view, "scrollbar", channel) {
+        let ratio = o.get("ratio").num().unwrap_or(0.5).clamp(0.01, 1.0);
+        let value = o.get("value").num().unwrap_or(0.0).clamp(0.0, 1.0);
+        let a = value * (1.0 - ratio);
+        return (ratio < 1.0).then_some((a, a + ratio));
+    }
+    None
 }
 
 struct AxisSpec {
@@ -671,6 +708,21 @@ fn layout_view(
         .get("padding")
         .num()
         .map(|p| (p / 8.0).round() as i32);
+    // slider / scrollbar（只在直角坐标里画）：（是否 slider，通道，是否竖向）。
+    let widget_specs: Vec<(bool, &'static str, bool)> = if kind.polar {
+        Vec::new()
+    } else {
+        let mut v = Vec::new();
+        for channel in ["x", "y"] {
+            for (kind_name, slider) in [("slider", true), ("scrollbar", false)] {
+                if widget_opts(view, kind_name, channel).is_some() {
+                    v.push((slider, channel, (channel == "x") == kind.transposed));
+                }
+            }
+        }
+        v
+    };
+    let mut slider_labels: Vec<(&'static str, (String, String))> = Vec::new();
     let (plot_x, plot_y, plot_w, plot_h);
     if kind.polar {
         // 极坐标：给环绕标签留边。
@@ -718,11 +770,7 @@ fn layout_view(
             let mut s = s;
             apply_viewport(
                 &mut s,
-                if kind.transposed {
-                    state.viewport_x.get(&vi)
-                } else {
-                    state.viewport_y.get(&vi)
-                },
+                viewport(view, state, vi, if kind.transposed { "x" } else { "y" }).as_ref(),
             );
             let max_cat = if s.is_discrete() {
                 (room / 4).clamp(4, 20)
@@ -780,11 +828,19 @@ fn layout_view(
             }
             _ => {}
         }
+        // slider / scrollbar：横向的占坐标轴下面一行，竖向的占右侧一列。
+        let (widget_rows, widget_cols) =
+            widget_specs.iter().fold(
+                (0, 0),
+                |(r, c), w| {
+                    if w.2 { (r, c + 2) } else { (r + 1, c) }
+                },
+            );
         let (pl, pr, pt, pb) = (
             pl + extra.left,
-            pr.max(extra.right),
+            pr.max(extra.right) + widget_cols,
             pt + extra.top,
-            pb + extra.bottom,
+            pb + extra.bottom + widget_rows,
         );
         ph = (ph - pt - pb).max(1);
         plot_x = f64::from(vx + pl);
@@ -809,6 +865,7 @@ fn layout_view(
             title,
             labels: Vec::new(),
             captions: Vec::new(),
+            widgets: Vec::new(),
         };
     }
     // 带比例尺对齐整格：类别数不超过可用格数时，步长取整（floor(长度 / 类别数)），
@@ -828,6 +885,14 @@ fn layout_view(
                     crate::scale::Domain::Cat(c) => c.len(),
                     _ => 0,
                 }
+            };
+            // 视口（slider / scrollbar）只显示一部分类别。
+            let n = match viewport(view, state, vi, &desc.name) {
+                Some((a, b)) => {
+                    let start = ((a * n as f64).round().max(0.0) as usize).min(n.max(1) - 1);
+                    ((b * n as f64).round() as usize).clamp(start + 1, n.max(1)) - start
+                }
+                None => n,
             };
             // x 通道在转置时沿纵向。
             let vertical = (&*desc.name == "x") == kind.transposed;
@@ -876,12 +941,22 @@ fn layout_view(
             _ => 10,
         };
         let mut s = desc.instantiate(theme.categorical(n), Some(target));
-        let vp = if desc.name.starts_with('x') {
-            state.viewport_x.get(&vi)
-        } else {
-            state.viewport_y.get(&vi)
-        };
-        apply_viewport(&mut s, vp);
+        let channel = if desc.name.starts_with('x') { "x" } else { "y" };
+        let vp = viewport(view, state, vi, channel);
+        // slider 两端的数值标签用整个定义域（视口之前）的值。
+        if &*desc.key == channel
+            && let Some(o) = widget_opts(view, "slider", channel)
+        {
+            let (a, b) = vp.unwrap_or((0.0, 1.0));
+            let fmt = |t: f64| -> String {
+                let v = s.value_at(t);
+                crate::scale::parse_formatter(o.get("labelFormatter"))
+                    .and_then(|f| f.apply(&v, s.offset_ms))
+                    .unwrap_or_else(|| s.format(&v))
+            };
+            slider_labels.push((channel, (fmt(a), fmt(b))));
+        }
+        apply_viewport(&mut s, vp.as_ref());
         // 分面：位置比例尺不随单个分面收缩（定义域已在 prepare 同步）。
         let _ = facet;
         if snapped.contains(&si) {
@@ -1049,6 +1124,62 @@ fn layout_view(
         );
     }
     label_transforms(view, &mut labels, (vx, vy, vw, vh));
+    // slider / scrollbar 控件的位置：横向的在 x 轴标签（和标题）下面，竖向的在右侧坐标轴之外。
+    let mut widgets = Vec::new();
+    {
+        let below = axes.iter().find(|a| a.position == "bottom").map_or(0, |a| {
+            i32::from(a.line)
+                + i32::from(a.ticks.iter().any(|t| t.show))
+                + i32::from(a.title.is_some())
+        });
+        let right_axes: i32 = axes
+            .iter()
+            .filter(|a| a.position == "right")
+            .map(|a| {
+                a.ticks
+                    .iter()
+                    .filter(|t| t.show)
+                    .map(|t| width(&t.label))
+                    .max()
+                    .unwrap_or(0)
+                    + 3
+            })
+            .sum();
+        let (mut row, mut col) = (
+            (plot_y + plot_h) as i32 + below,
+            (plot_x + plot_w) as i32 + right_axes.max(1),
+        );
+        for &(slider, channel, vertical) in &widget_specs {
+            let window = viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
+            // 竖向控件从上往下：y 通道的值从下往上增长，窗口要翻过来。
+            let window = if vertical && channel == "y" {
+                (1.0 - window.1, 1.0 - window.0)
+            } else {
+                window
+            };
+            let rect = if vertical {
+                let r = (col, plot_y as i32, 1, plot_h as i32);
+                col += 2;
+                r
+            } else {
+                let r = (plot_x as i32, row, plot_w as i32, 1);
+                row += 1;
+                r
+            };
+            let labels = slider
+                .then(|| slider_labels.iter().find(|(c, _)| *c == channel))
+                .flatten()
+                .map(|(_, l)| l.clone());
+            widgets.push(WidgetPlan {
+                slider,
+                channel,
+                vertical,
+                rect,
+                window,
+                labels,
+            });
+        }
+    }
     // 分面行列标题：列标题在视图最上（或最下）一行、对着绘图区居中；行标题在右（或左）侧、
     // 对着绘图区垂直居中。
     let mut captions = Vec::new();
@@ -1080,6 +1211,7 @@ fn layout_view(
         title,
         labels,
         captions,
+        widgets,
     }
 }
 

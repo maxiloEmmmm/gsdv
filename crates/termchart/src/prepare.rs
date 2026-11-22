@@ -45,7 +45,9 @@ struct StdView {
     area: Area,
 }
 
-const VIEW_KEYS: [&str; 16] = [
+const VIEW_KEYS: [&str; 18] = [
+    "slider",
+    "scrollbar",
     "coordinate",
     "axis",
     "legend",
@@ -1467,6 +1469,8 @@ fn prepare_view(
             "title",
             "tooltip",
             "theme",
+            "slider",
+            "scrollbar",
         ] {
             let mv = m.state.opts.get(k);
             if mv.is_null() {

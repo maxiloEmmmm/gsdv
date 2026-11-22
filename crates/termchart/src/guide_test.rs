@@ -265,3 +265,68 @@ fn point_at_domain_maximum_stays_inside_plot() {
     assert_eq!(text.matches('●').count(), 2, "{text}");
     let _ = c;
 }
+
+#[test]
+fn slider_values_set_initial_viewport_and_draw_one_row_widget() {
+    let spec = r#"{"type": "point", "data": [{"x": 0, "y": 1}, {"x": 50, "y": 2}, {"x": 100, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "slider": {"x": {"values": [0.25, 0.75]}}}"#;
+    let (c, text) = render(spec, 60, 16);
+    let view = &c.plan().unwrap().views[0];
+    let x = view.scales.iter().find(|s| &*s.key == "x").unwrap();
+    assert_eq!((x.d0, x.d1), (25.0, 75.0));
+    assert_eq!(view.widgets.len(), 1);
+    let w = &view.widgets[0];
+    assert!(w.slider && !w.vertical);
+    assert_eq!(w.window, (0.25, 0.75));
+    assert_eq!(w.rect.3, 1, "一行");
+    assert!(w.rect.1 > (view.plot.1 + view.plot.3) as i32, "在 x 轴下面");
+    assert_eq!(
+        w.labels.as_ref().map(|l| (l.0.as_str(), l.1.as_str())),
+        Some(("25", "75"))
+    );
+    // 视口外的点不画（只剩 x = 50）。
+    assert_eq!(text.matches('●').count(), 1, "{text}");
+}
+
+#[test]
+fn scrollbar_ratio_and_value_window_band_categories() {
+    let rows: Vec<String> = (0..10)
+        .map(|i| format!(r#"{{"k": "c{i}", "v": {}}}"#, i + 1))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{}], "encode": {{"x": "k", "y": "v"}},
+            "scrollbar": {{"x": {{"ratio": 0.3, "value": 1}}, "y": {{}}}}}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let view = &c.plan().unwrap().views[0];
+    let x = view.scales.iter().find(|s| &*s.key == "x").unwrap();
+    assert_eq!(x.cats.len(), 3);
+    assert_eq!(x.cats[0].to_string(), "c7", "滚到最后");
+    let kinds: Vec<(bool, bool)> = view
+        .widgets
+        .iter()
+        .map(|w| (w.slider, w.vertical))
+        .collect();
+    assert_eq!(kinds, vec![(false, false), (false, true)]);
+}
+
+#[test]
+fn clicking_slider_track_moves_the_window() {
+    let spec = r#"{"type": "line", "data": [{"x": 0, "y": 1}, {"x": 100, "y": 3}],
+        "encode": {"x": "x", "y": "y"}, "slider": {"x": {"values": [0, 0.2]}}}"#;
+    let (c, _) = render(spec, 60, 16);
+    let w = c.plan().unwrap().views[0].widgets[0].clone();
+    let (x, y) = (w.rect.0 + w.rect.2 * 3 / 4, w.rect.1);
+    let actions = c.handle(
+        &ChartState::default(),
+        crate::interaction::Input::Click(x as u16, y as u16),
+    );
+    let window = actions.iter().find_map(|a| match a {
+        crate::state::Action::ViewportX(0, Some(r)) => Some(*r),
+        _ => None,
+    });
+    let (a, b) = window.expect("ViewportX");
+    assert!((b - a - 0.2).abs() < 1e-9, "宽度不变");
+    assert!(a > 0.5, "窗口移到点击处 {a}");
+}
