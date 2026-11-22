@@ -386,6 +386,8 @@ pub struct DomainBuilder {
     seen: HashMap<Arc<str>, ()>,
     all: Vec<f64>,
     keep_all: bool,
+    /// 文字列里第一个空值出现时已有的类别数（G2 的离散定义域里 null 也是一类）。
+    null_at: Option<usize>,
 }
 
 impl DomainBuilder {
@@ -425,7 +427,11 @@ impl DomainBuilder {
                 for &r in rows {
                     let value = other.get(r as usize);
                     match &value {
-                        Value::Null => {}
+                        Value::Null => {
+                            if self.null_at.is_none() {
+                                self.null_at = Some(self.cats.len());
+                            }
+                        }
                         Value::Num(n) => {
                             self.all_time = false;
                             self.push_num(*n);
@@ -480,6 +486,17 @@ impl DomainBuilder {
     /// 是否全为时间。
     pub fn is_temporal(&self) -> bool {
         self.all_time && self.any_num
+    }
+
+    /// 把空值作为一个类别加进离散定义域（按出现顺序；G2 `inferDomainC` 用 `new Set(values)`，
+    /// 颜色图例里 null 单独一类）。
+    pub fn keep_null(&mut self) {
+        if let Some(at) = self.null_at.take()
+            && self.ordinal
+        {
+            let at = at.min(self.cats.len());
+            self.cats.insert(at, Value::Null);
+        }
     }
 
     /// 生成定义域摘要。

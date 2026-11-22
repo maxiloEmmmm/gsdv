@@ -573,3 +573,14 @@ fn scalar_line_y_data_overrides_the_inherited_y_field() {
     assert!(!text.contains(" v ┤"), "{text}");
     let _ = c;
 }
+
+#[test]
+fn null_is_its_own_color_category() {
+    let spec = r#"{"type": "interval",
+      "data": [{"k": "a", "s": "M"}, {"k": "a", "s": null}, {"k": "a", "s": "F"}],
+      "encode": {"x": "k", "y": 1, "color": "s"},
+      "transform": [{"type": "stackY"}]}"#;
+    let (_, text) = render(spec, 50, 12);
+    let legend = text.lines().next().unwrap();
+    assert!(legend.contains("■ M  ■ null  ■ F"), "{legend}");
+}

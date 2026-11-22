@@ -1721,6 +1721,12 @@ pub type LegendEntry = (Value, String, Rgb, char);
 /// 分段颜色比例尺（quantize / quantile / threshold）每段一项：`< a`、`a–b`、`≥ b`。
 pub fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
     let mut entries = legend_entries_raw(view, scale, name, lo);
+    // 空值类别（G2 的离散定义域保留 null）：图例写 `null`。
+    for (value, label, _, _) in &mut entries {
+        if value.is_null() && label.is_empty() {
+            *label = "null".to_string();
+        }
+    }
     // G2 `itemLabelText`：常量文字，或按项求值的表达式（`d.label` / `d.value`、`i`）。
     let text = lo.get("itemLabelText");
     if !text.is_null() {

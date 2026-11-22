@@ -2106,6 +2106,9 @@ fn prepare_view(
             infer_kind(&g.name, &g.builder, &g.opts, g.descriptor)
         };
         let temporal = g.builder.is_temporal();
+        if kind == Kind::Ordinal && g.name.starts_with("color") {
+            g.builder.keep_null();
+        }
         let domain = g.builder.finish(kind);
         let idx = scales.len();
         // G2 `inferPadding`：theta 坐标系（饼、环）的带比例尺没有间距，否则扇形在圆心留洞。
