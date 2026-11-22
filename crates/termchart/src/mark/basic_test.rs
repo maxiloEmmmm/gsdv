@@ -1,0 +1,123 @@
+//! 基础 mark 的绘制细节回归。
+
+use crate::Chart;
+use crate::raster::Raster;
+use crate::state::ChartState;
+use std::time::Instant;
+
+fn render(json: &str, w: u16, h: u16) -> Raster {
+    let mut c = Chart::from_json(json).expect("spec");
+    c.render(w, h, &ChartState::default(), Instant::now())
+        .clone()
+}
+
+/// 某列（x）上有没有画出东西。
+fn column_has_ink(r: &Raster, x: u16) -> bool {
+    (0..r.height()).any(|y| r.cell(x, y).ch != ' ')
+}
+
+const GAP_DATA: &str = r#"[{"x": 0, "y": 2}, {"x": 1, "y": 3}, {"x": 2, "y": null}, {"x": 3, "y": null}, {"x": 4, "y": 3}, {"x": 5, "y": 2}]"#;
+
+#[test]
+fn gradient_line_with_connect_bridges_missing_values() {
+    let spec = format!(
+        r#"{{"type": "line", "data": {GAP_DATA}, "encode": {{"x": "x", "y": "y", "color": "x"}},
+           "style": {{"gradient": "x", "connect": true}}, "axis": false, "legend": false}}"#
+    );
+    let r = render(&spec, 40, 10);
+    // x = 2.5 在 40 列里约第 20 列：缺失值之间应有连接线。
+    assert!(
+        column_has_ink(&r, 20),
+        "缺失值两侧应连起来\n{}",
+        r.to_plain()
+    );
+}
+
+#[test]
+fn line_connect_line_dash_leaves_blank_cells() {
+    let spec = format!(
+        r#"{{"type": "line", "data": {GAP_DATA}, "encode": {{"x": "x", "y": "y"}},
+           "style": {{"connect": true, "connectLineDash": [2, 4]}}, "axis": false, "legend": false}}"#
+    );
+    let r = render(&spec, 40, 10);
+    let (from, to) = (12u16, 28u16);
+    let inked = (from..to).filter(|&x| column_has_ink(&r, x)).count();
+    assert!(
+        inked > 4 && inked < (to - from) as usize - 4,
+        "虚线：连接段一半的格子是空的（{inked}）\n{}",
+        r.to_plain()
+    );
+}
+
+#[test]
+fn area_connect_fills_the_gap_between_segments() {
+    let spec = format!(
+        r#"{{"type": "area", "data": {GAP_DATA}, "encode": {{"x": "x", "y": "y"}},
+           "style": {{"connect": true, "connectFill": "grey"}}, "axis": false, "legend": false}}"#
+    );
+    let r = render(&spec, 40, 10);
+    assert!(
+        column_has_ink(&r, 20),
+        "缺失值之间补一块面积\n{}",
+        r.to_plain()
+    );
+    let without = render(
+        &spec.replace("\"connect\": true", "\"connect\": false"),
+        40,
+        10,
+    );
+    assert!(!column_has_ink(&without, 20), "{}", without.to_plain());
+}
+
+#[test]
+fn thick_link_is_wider_than_a_hairline() {
+    let spec = |w: f64| {
+        format!(
+            r#"{{"type": "link", "data": [{{"x": 1, "a": 0, "b": 10}}, {{"x": 2, "a": 0, "b": 10}}],
+               "encode": {{"x": "x", "y": ["a", "b"]}}, "scale": {{"x": {{"type": "linear", "domain": [0, 3]}}}},
+               "style": {{"lineWidth": {w}}}, "axis": false, "legend": false}}"#
+        )
+    };
+    // 每行亮着的盲文子像素列数：两条线各一列（细）或各两列（粗）。
+    let pixel_columns = |r: &Raster| {
+        let y = r.height() / 2;
+        (0..r.width())
+            .map(|x| {
+                let c = r.cell(x, y).ch as u32;
+                if !(0x2800..=0x28ff).contains(&c) {
+                    return 0;
+                }
+                let bits = c - 0x2800;
+                usize::from(bits & 0x47 != 0) + usize::from(bits & 0xb8 != 0)
+            })
+            .sum::<usize>()
+    };
+    let thin = render(&spec(1.0), 30, 10);
+    let thick = render(&spec(4.0), 30, 10);
+    assert_eq!(pixel_columns(&thin), 2, "{}", thin.to_plain());
+    assert_eq!(
+        pixel_columns(&thick),
+        4,
+        "lineWidth 4 至少两个子像素宽\n{}",
+        thick.to_plain()
+    );
+}
+
+#[test]
+fn rect_stroke_leaves_a_seam_between_adjacent_bins() {
+    let spec = r#"{"type": "rect", "data": [{"a": 0, "b": 1, "v": 5}, {"a": 1, "b": 2, "v": 5}, {"a": 2, "b": 3, "v": 5}],
+        "encode": {"x": "a", "x1": "b", "y": "v"}, "style": {"stroke": "white"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 30, 8);
+    let row = r.height() - 1;
+    let blanks = (0..r.width()).filter(|&x| r.cell(x, row).ch == ' ').count();
+    assert!(blanks >= 2, "相邻矩形之间留缝\n{}", r.to_plain());
+    let solid = render(
+        &spec.replace(r#""style": {"stroke": "white"}, "#, ""),
+        30,
+        8,
+    );
+    let blanks = (0..solid.width())
+        .filter(|&x| solid.cell(x, row).ch == ' ')
+        .count();
+    assert_eq!(blanks, 0, "{}", solid.to_plain());
+}

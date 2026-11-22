@@ -129,7 +129,8 @@ impl Scope for TextScope {
     fn var(&self, name: &str) -> Option<Value> {
         match name {
             "d" | "target" | "value" => Some(Value::Num(self.target)),
-            "total" => Some(Value::Num(self.total)),
+            // G2 调用 `textContent(target, total)`：转换工具把两个参数改名为 d、i。
+            "total" | "i" => Some(Value::Num(self.total)),
             "percent" => Some(Value::Num(self.target / self.total.max(1e-12))),
             _ => None,
         }
@@ -770,6 +771,19 @@ mod tests {
         let style = opt! {"content" => opt!{"expr" => "('\\u5F97\\u5206\\uFF1A' + (d) + '\n' + (d / total * 100) + '%')"}};
         assert_eq!(gauge_text(&style, &g), "得分：159\n39.75%");
         assert_eq!(gauge_text(&Opt::obj(), &g), "159");
+    }
+
+    #[test]
+    fn gauge_text_binds_second_callback_parameter_to_total() {
+        // G2 `textContent: (target, total) => …` 转换后参数名是 d、i。
+        let g = GaugeData {
+            target: 120.0,
+            total: 400.0,
+            name: Value::from("score"),
+            thresholds: vec![],
+        };
+        let style = opt! {"content" => opt!{"expr" => "('占比：' + (d / i * 100) + '%')"}};
+        assert_eq!(gauge_text(&style, &g), "占比：30%");
     }
 
     #[test]

@@ -124,7 +124,11 @@ impl Mark for Link {
             "arc" => path = half_circle_path(from, to, ctx.coord.aspect),
             _ => {}
         }
-        ctx.canvas.polyline(&path);
+        thick_polyline(
+            ctx.canvas,
+            &path,
+            ctx.style("lineWidth").num().unwrap_or(1.0),
+        );
         // G2 link 形状的 style.arrow：终点画箭头（smooth / vhv / arc 形状没有箭头）。
         let arrow =
             matches!(&*el.shape, "link" | "line") && ctx.style("arrow").bool() == Some(true);
@@ -136,6 +140,45 @@ impl Mark for Link {
                 path[path.len() - 1],
             );
         }
+    }
+}
+
+/// 按 `lineWidth`（px，横向约 8px 一格）加粗的折线：沿与线的主方向垂直的轴多画几遍、
+/// 每遍错开一个子像素。比默认线宽（1px）粗的线至少两个子像素宽——盲文一个子像素
+/// 已是半格，按比例换算会和 1px 的线一样细（K 线的实体和影线分不出来）。
+pub(crate) fn thick_polyline(canvas: &mut crate::canvas::Canvas, path: &[(f64, f64)], width: f64) {
+    let (sx, sy) = canvas.sub();
+    let (dx, dy) = path.windows(2).fold((0.0, 0.0), |(ax, ay), w| {
+        (
+            ax + (w[1].0 - w[0].0).abs(),
+            ay + (w[1].1 - w[0].1).abs() * 2.0,
+        )
+    });
+    // 偏移方向：大体竖直的线横向加粗，否则纵向加粗。
+    let vertical = dy > dx;
+    let per_cell = if vertical {
+        f64::from(sx)
+    } else {
+        f64::from(sy)
+    };
+    let cells = if vertical { width / 8.0 } else { width / 16.0 };
+    let mut n = (cells * per_cell).round().max(1.0) as i32;
+    if width >= 2.5 {
+        n = n.max(2);
+    }
+    let step = 1.0 / per_cell;
+    let first = -f64::from(n - 1) / 2.0;
+    for k in 0..n {
+        let off = (first + f64::from(k)) * step;
+        if off == 0.0 {
+            canvas.polyline(path);
+            continue;
+        }
+        let shifted: Vec<(f64, f64)> = path
+            .iter()
+            .map(|&(x, y)| if vertical { (x + off, y) } else { (x, y + off) })
+            .collect();
+        canvas.polyline(&shifted);
     }
 }
 

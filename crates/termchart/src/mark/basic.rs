@@ -404,6 +404,28 @@ impl Mark for Line {
         let close =
             ctx.kind.polar && !ctx.kind.helix && ctx.opts.get("closed").bool() != Some(false);
         let width = ctx.style("lineWidth").num().unwrap_or(1.0);
+        let segs = segments(&el.norm);
+        // G2 `style.connect`：用 connectStroke（默认同色）把缺失值两侧的段连起来，
+        // `connectLineDash` 时画成虚线。渐变线、trail 同样连接，所以先画。
+        if ctx.style("connect").bool() == Some(true) && segs.len() > 1 {
+            if let Some(c) = ctx.style("connectStroke").str().and_then(Rgb::parse) {
+                ctx.canvas
+                    .set_paint(Paint::opaque(c, ctx.priority, el.id).with_opacity(ctx.opacity));
+            }
+            let dashed = !ctx.style("connectLineDash").arr().is_empty();
+            for w in segs.windows(2) {
+                let (Some(&a), Some(&b)) = (w[0].last(), w[1].first()) else {
+                    continue;
+                };
+                let path = map_path(ctx, &[a, b]);
+                if dashed {
+                    dashed_polyline(ctx.canvas, &path);
+                } else {
+                    ctx.canvas.polyline(&path);
+                }
+            }
+            ctx.paint(el);
+        }
         // 渐变（`style.gradient`）：逐段换颜色；交互状态改了颜色（变暗、高亮）时用统一颜色。
         if el.point_colors.len() == el.norm.len() && ctx.fill == el.color {
             draw_gradient_line(el, ctx, close, width);
@@ -412,22 +434,6 @@ impl Mark for Line {
         if &*el.shape == "trail" && el.point_sizes.len() == el.norm.len() && !ctx.kind.polar {
             draw_trail(el, ctx);
             return;
-        }
-        let segs = segments(&el.norm);
-        // G2 `style.connect`：用 connectStroke（默认同色）把缺失值两侧的段连起来。
-        if ctx.style("connect").bool() == Some(true) && segs.len() > 1 {
-            if let Some(c) = ctx.style("connectStroke").str().and_then(Rgb::parse) {
-                ctx.canvas
-                    .set_paint(Paint::opaque(c, ctx.priority, el.id).with_opacity(ctx.opacity));
-            }
-            for w in segs.windows(2) {
-                let (Some(&a), Some(&b)) = (w[0].last(), w[1].first()) else {
-                    continue;
-                };
-                let path = map_path(ctx, &[a, b]);
-                ctx.canvas.polyline(&path);
-            }
-            ctx.paint(el);
         }
         for mut seg in segs {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
@@ -442,6 +448,40 @@ impl Mark for Line {
                 let shifted: Vec<(f64, f64)> = path.iter().map(|&(x, y)| (x, y + dy)).collect();
                 ctx.canvas.polyline(&shifted);
             }
+        }
+    }
+}
+
+/// 虚线（`lineDash` 一类选项）：终端里不按 px 复现划线长度，按格隔一格画一格
+/// （大体横向的线按列、大体纵向的线按行），空出的格子是整格空白，读得出是虚线。
+fn dashed_polyline(canvas: &mut crate::canvas::Canvas, points: &[(f64, f64)]) {
+    for w in points.windows(2) {
+        let ((ax, ay), (bx, by)) = (w[0], w[1]);
+        if !(ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite()) {
+            continue;
+        }
+        let horizontal = (bx - ax).abs() >= (by - ay).abs() * 2.0;
+        let (a, b) = if horizontal { (ax, bx) } else { (ay, by) };
+        if (b - a).abs() < 1e-9 {
+            canvas.line(ax, ay, bx, by);
+            continue;
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut cell = lo.floor();
+        while cell < hi {
+            if (cell as i64).rem_euclid(2) == 0 {
+                let (u0, u1) = (
+                    ((cell.max(lo) - a) / (b - a)).clamp(0.0, 1.0),
+                    (((cell + 1.0).min(hi) - 1e-6 - a) / (b - a)).clamp(0.0, 1.0),
+                );
+                canvas.line(
+                    ax + (bx - ax) * u0,
+                    ay + (by - ay) * u0,
+                    ax + (bx - ax) * u1,
+                    ay + (by - ay) * u1,
+                );
+            }
+            cell += 1.0;
         }
     }
 }
@@ -607,6 +647,35 @@ impl Mark for Area {
             &el.shape
         };
         let close = ctx.kind.polar && !ctx.kind.helix;
+        // G2 `style.connect`：缺失值两侧的段之间补一块面积。有 `connect*` 样式（connectFill、
+        // connectFillOpacity…）时用它画，否则与面积本身同色（等于跳过缺失值连成一块）。
+        if ctx.style("connect").bool() == Some(true) {
+            let defined: Vec<usize> = (0..n)
+                .filter(|&i| !top[i].1.is_nan() && !bottom[i].1.is_nan())
+                .collect();
+            let fill = ctx
+                .style("connectFill")
+                .str()
+                .and_then(Rgb::parse)
+                .unwrap_or(ctx.fill);
+            let opacity = ctx
+                .style("connectFillOpacity")
+                .num()
+                .or_else(|| ctx.style("connectOpacity").num())
+                .map_or(ctx.opacity, |o| o.clamp(0.0, 1.0) * ctx.opacity);
+            ctx.canvas
+                .set_paint(Paint::opaque(fill, ctx.priority, el.id).with_opacity(opacity));
+            for w in defined.windows(2) {
+                let (i, j) = (w[0], w[1]);
+                if j == i + 1 {
+                    continue;
+                }
+                let mut poly = map_path(ctx, &[top[i], top[j]]);
+                poly.extend(map_path(ctx, &[bottom[j], bottom[i]]));
+                ctx.canvas.fill_polygon(&poly);
+            }
+            ctx.paint(el);
+        }
         // 缺失值把面积切成多段。
         let mut start = 0;
         while start < n {
@@ -1134,6 +1203,27 @@ impl Mark for Rect {
                 return;
             }
         }
+        // G2 直方图常用的 `style.stroke`（通常是白色）在相邻矩形之间画出"缝"。终端里
+        // 一格只有一个前景色，描边画不出来：沿相邻方向（竖条的右边、横条的下边）收一个
+        // 子像素留缝，矩形不足 3 个子像素宽时不收（缝会吃掉矩形本身）。
+        if self.kind == RectKind::Rect
+            && &*el.shape != "hollow"
+            && ctx.style("stroke").str().is_some()
+            && ctx.style("lineWidth").num().is_none_or(|w| w > 0.0)
+        {
+            let (sx, sy) = ctx.canvas.sub();
+            if ctx.kind.transposed {
+                let px = 1.0 / f64::from(sy);
+                if y1 - y0 >= 3.0 * px {
+                    y1 -= px;
+                }
+            } else {
+                let px = 1.0 / f64::from(sx);
+                if x1 - x0 >= 3.0 * px {
+                    x1 -= px;
+                }
+            }
+        }
         if &*el.shape == "hollow" {
             ctx.canvas
                 .polyline(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]);
@@ -1142,3 +1232,7 @@ impl Mark for Rect {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "basic_test.rs"]
+mod tests;
