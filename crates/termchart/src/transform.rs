@@ -122,8 +122,9 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
     let len = state.data.len();
     match name {
         // ---- 推断变换 ----
+        // G2 只看 y1：没有 y 时也补 y1 = 0（binX 之类的变换随后才生成 y）。
         "maybeZeroY1" => {
-            if state.channel("y1").is_none() && state.channel("y").is_some() {
+            if state.channel("y1").is_none() {
                 set_num(state, "y1", vec![0.0; len], None);
             }
         }
