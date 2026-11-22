@@ -1514,6 +1514,31 @@ fn layout_view(
         (plot_x, plot_y, plot_w, plot_h),
         &extra,
     ));
+    // 分面格子里放不下全部类别、又没有地方放滚动条时，坐标轴标题注明只显示了几类
+    // （`variety 1–3/10 ↓`），不悄悄丢数据。
+    if slot.plot.is_some() {
+        for (channel, (a, b)) in &auto_viewports {
+            if widget_specs.iter().any(|w| w.1 == *channel) {
+                continue;
+            }
+            for axis in &mut axes {
+                let s = &scales[axis.scale];
+                if &*s.name != *channel || !s.is_discrete() {
+                    continue;
+                }
+                let total = view
+                    .scales
+                    .iter()
+                    .find(|d| &*d.name == *channel)
+                    .map_or(0, category_count);
+                let first = (a * total as f64).round() as usize;
+                let last = ((b * total as f64).round() as usize).min(total);
+                if let Some(t) = axis.title.as_mut().filter(|_| last - first < total) {
+                    t.push_str(&format!(" {}–{}/{total} ↓", first + 1, last));
+                }
+            }
+        }
+    }
     // 底部图例的行位置。
     let bottom_y = vy + vh - legend_rows_bottom;
     for l in &mut legends {

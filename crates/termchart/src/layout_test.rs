@@ -941,3 +941,21 @@ fn vertical_x_labels_are_thinned_by_one_column_each() {
         assert!(row.contains(c), "{text}");
     }
 }
+
+#[test]
+fn facet_cells_that_cannot_show_every_category_say_so() {
+    let rows: Vec<String> = (0..10)
+        .flat_map(|i| {
+            ["A", "B"]
+                .iter()
+                .map(move |f| format!(r#"{{"k": "c{i}", "v": {i}, "f": "{f}"}}"#))
+        })
+        .collect();
+    let spec = format!(
+        r#"{{"type": "facetRect", "data": [{}], "encode": {{"y": "f"}},
+            "children": [{{"type": "point", "encode": {{"x": "v", "y": "k"}}}}]}}"#,
+        rows.join(",")
+    );
+    let (_, text) = render(&spec, 50, 12);
+    assert!(text.contains("/10 ↓"), "{text}");
+}
