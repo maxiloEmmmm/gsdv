@@ -485,9 +485,9 @@ fn infer_time(column: Column) -> Column {
     for value in values {
         match value {
             None => times.push(None),
-            // 毫秒以下的精度（`33.900123`）转成时间会丢掉；保留字符串，回调里可以自己切。
-            Some(s) if sub_millisecond(s) => return column,
             Some(s) => match crate::time::parse_iso(s) {
+                // 毫秒以下的精度（`33.900123`）转成时间会丢掉；保留字符串，回调里可以自己切。
+                Some(_) if sub_millisecond(s) => return column,
                 Some(t) if s.len() >= 10 => {
                     any = true;
                     times.push(Some(t));
