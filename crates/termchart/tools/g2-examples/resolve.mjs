@@ -238,6 +238,15 @@ async function walk(v, path) {
       const m = v.callback.__fn.match(/^function\s+(linear|exponential|logarithmic|polynomial|quadratic|power|loess)\s*\(/);
       if (m) return { type: 'regression', method: m[1] };
     }
+    // sort 数据变换的比较函数 `(a, b) => a.x - b.x`：两个参数是数据行，写成 `__data[a].x - __data[b].x`。
+    if (v.type === 'sort' && v.callback && v.callback.__fn !== undefined) {
+      const rowref = (name) => ({ k: 'rowref', i: IR.expr(name) });
+      const r = convertFn(v.callback, `${path}.callback`, { params: [rowref('a'), rowref('b')] });
+      if (r !== null) {
+        const { callback, ...rest } = v;
+        return { ...rest, callback: r };
+      }
+    }
     if (v.__fn !== undefined) return fnValue(v, path);
     // 捕获时算好的数据（mocks/g2.js 执行了数据变换里的回调）：回调转换不了时直接用。
     if (v.__evaluated && Array.isArray(v.transform)) {

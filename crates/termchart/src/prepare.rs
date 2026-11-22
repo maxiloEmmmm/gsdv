@@ -1014,7 +1014,27 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             };
             let mut rows: Vec<u32> = (0..table.len() as u32).collect();
             let order = expr("callback")?;
+            // G2 的 `callback` 是比较函数 `(a, b) => number`：表达式里写 `__data[a].x - __data[b].x`
+            // （a、b 是行号）。只引用 `d` 的表达式按排序键处理（升序）。
+            let comparator = order
+                .as_ref()
+                .is_some_and(|e| e.uses_var("a") && e.uses_var("b"));
             rows.sort_by(|&a, &b| {
+                if let Some(e) = order.as_ref().filter(|_| comparator) {
+                    let v = e.eval(&PairScope {
+                        row: RowScope {
+                            row: Row {
+                                table: &table,
+                                index: a as usize,
+                            },
+                            value: None,
+                        },
+                        a,
+                        b,
+                    });
+                    let v = v.as_f64().unwrap_or(0.0);
+                    return v.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal);
+                }
                 if let Some(e) = &order {
                     let va = e.eval(&RowScope {
                         row: Row {
@@ -1063,10 +1083,21 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             Arc::new(out)
         }
         "rename" => {
-            let map = spec.get("map");
+            // G2：`{type: 'rename', old: 'new'}`；也接受 `{map: {old: 'new'}}`。
+            let map = match spec.get("map") {
+                Opt::Null => spec,
+                m => m,
+            };
             let mut out = Table::new();
             for name in table.names() {
-                let new = map.get(name).str().unwrap_or(name);
+                let new = match map.get(name).str() {
+                    Some(n)
+                        if name.as_ref() != "type" || map.get("type").str() != Some("rename") =>
+                    {
+                        n
+                    }
+                    _ => name,
+                };
                 out.set_column(new, table.column(name).cloned().expect("列存在"));
             }
             Arc::new(out)
@@ -2281,3 +2312,32 @@ fn sync_facet_scales(views: &mut [ViewPrep]) {
 #[cfg(test)]
 #[path = "prepare_test.rs"]
 mod tests;
+
+/// 比较函数的作用域：`a`、`b` 是两行的行号，其余同 `RowScope`（`d` 是 a 行）。
+struct PairScope<'t> {
+    row: RowScope<'t>,
+    a: u32,
+    b: u32,
+}
+
+impl crate::expr::Scope for PairScope<'_> {
+    fn field(&self, name: &str) -> Value {
+        self.row.field(name)
+    }
+
+    fn var(&self, name: &str) -> Option<Value> {
+        match name {
+            "a" => Some(Value::Num(self.a as f64)),
+            "b" => Some(Value::Num(self.b as f64)),
+            _ => self.row.var(name),
+        }
+    }
+
+    fn row_field(&self, index: usize, name: &str) -> Value {
+        self.row.row_field(index, name)
+    }
+
+    fn row_count(&self) -> Option<usize> {
+        self.row.row_count()
+    }
+}
