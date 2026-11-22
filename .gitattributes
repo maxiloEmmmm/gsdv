@@ -1,0 +1,2 @@
+# 所有文本文件在工作区统一用 LF（不受个人 core.autocrlf 影响；CRLF 会让 shell 脚本无法运行）。
+* text=auto eol=lf
