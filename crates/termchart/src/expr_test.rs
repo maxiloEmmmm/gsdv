@@ -142,3 +142,18 @@ fn unicode_escapes_in_strings() {
     assert_eq!(eval_on(r#"'第' + 1 + '名'"#, &t), Value::from("第1名"));
     assert_eq!(eval_on(r#""\u{1F4CD}""#, &t), Value::from("📍"));
 }
+
+#[test]
+fn new_date_parses_strings_numbers_and_parts() {
+    let t = table();
+    let jan1 = crate::time::parse_iso("2000-01-01").unwrap();
+    assert_eq!(eval_on("new Date('Jan 1 2000')", &t), Value::Time(jan1));
+    assert_eq!(
+        eval_on("new Date('Feb 1 2000').getFullYear()", &t),
+        Value::Num(2000.0)
+    );
+    assert_eq!(eval_on("Date(0)", &t), Value::Time(0));
+    assert_eq!(eval_on("new Date(2000, 0, 1)", &t), Value::Time(jan1));
+    assert_eq!(eval_on("Date.UTC(2000, 0, 1)", &t), Value::Num(jan1 as f64));
+    assert_eq!(eval_on("'Jan 1 2000'.getMonth()", &t), Value::Num(0.0));
+}
