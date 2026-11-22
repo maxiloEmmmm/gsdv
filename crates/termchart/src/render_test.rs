@@ -657,3 +657,15 @@ fn rough_fill_styles_draw_hatching() {
     assert!(hatched > 20, "斜线填充是盲文点阵\n{}", r.to_plain());
     assert!(crate::texture::Texture::rough("solid", crate::color::Rgb(0, 0, 0), 1.0).is_none());
 }
+
+#[test]
+fn polygon_rows_with_vertex_arrays_are_one_polygon_each() {
+    let spec = r#"{"type": "polygon", "axis": false, "data": [
+        {"k": "a", "x": [0, 1, 1, 0], "y": [0, 0, 1, 1]},
+        {"k": "b", "x": [2, 3, 3, 2], "y": [0, 0, 1, 1]}],
+        "encode": {"x": "x", "y": "y", "color": "k"}}"#;
+    let (c, _) = render(spec, 30, 10);
+    let els = &c.plan().unwrap().elements;
+    assert_eq!(els.len(), 2);
+    assert!(els.iter().all(|e| e.norm.len() == 4));
+}
