@@ -30,7 +30,7 @@ fn transform_rotates_around_origin_and_translates() {
 }
 
 #[test]
-fn rotated_text_snaps_to_vertical_and_reads_bottom_to_top_at_minus_90() {
+fn rotated_text_snaps_to_vertical_and_anchors_the_end_at_minus_90() {
     let down = place_text("ab", (5.0, 5.0), 2.0, "start", "middle", 12.0, 90.0);
     assert_eq!(
         down,
@@ -46,7 +46,7 @@ fn rotated_text_snaps_to_vertical_and_reads_bottom_to_top_at_minus_90() {
         TextPlacement::Column {
             x: 5,
             y: 3,
-            text: "ba".into()
+            text: "ab".into()
         }
     );
     // 30° 按水平写。

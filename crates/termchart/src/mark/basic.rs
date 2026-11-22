@@ -1222,7 +1222,44 @@ impl Mark for Text {
             .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
             .max()
             .unwrap_or(0) as f64;
-        let block = lines.len() as f64;
+        // 旋转（`style.transform: rotate(…)`、`style.rotate`，度）：接近 ±90° 时竖排，其余按水平写。
+        let angle = ctx.style("transform").str().map_or(0.0, |t| {
+            crate::shape::parse_transform(t, (0.0, 0.0)).angle()
+        }) + ctx.style("rotate").num().unwrap_or(0.0);
+        let single = lines.len() == 1 && !wrap && ctx.style("background").bool() != Some(true);
+        if single
+            && let crate::shape::TextPlacement::Column { x: cx, y: cy, text } =
+                crate::shape::place_text(
+                    &lines[0],
+                    (
+                        x + px("dx").unwrap_or(0.0) * sx,
+                        y + px("dy").unwrap_or(0.0) * sy,
+                    ),
+                    width,
+                    ctx.style("textAlign").str().unwrap_or("center"),
+                    "middle",
+                    0.0,
+                    angle,
+                )
+        {
+            let style = Style {
+                fg: Some(ctx.color),
+                bg: None,
+                attrs: ctx.attrs,
+            };
+            ctx.effects.vertical.push((cx, cy, text, style, el.id));
+            return;
+        }
+        // 大字号（统计卡片、饼图中心的数字）：放大两倍，占 2 × 宽度列、两行。
+        let big = single
+            && el.texture.is_none()
+            && ctx.style("fontSize").num().unwrap_or(12.0) >= crate::shape::BIG_FONT;
+        let (width, scale) = if big {
+            (width * 2.0, 2.0)
+        } else {
+            (width, 1.0)
+        };
+        let block = lines.len() as f64 * scale;
         // G2 文字默认 textAlign 是 start；终端默认居中（文字比像素粗，居中更不容易压住旁边的图元），
         // 但折行的段落按 G2 的 start 排（dx 通常按段落左边写）。
         let align = ctx
@@ -1312,6 +1349,11 @@ impl Mark for Text {
                         &texture,
                         (left, top, left + width, top + block),
                     );
+                }
+                None if big => {
+                    ctx.effects
+                        .scaled
+                        .push((lx as i32, top as i32, line, style, el.id));
                 }
                 None => ctx.text(lx as i32, top as i32 + k as i32, &line, style, el),
             }

@@ -405,7 +405,7 @@ pub(crate) fn axes(
                 title: axis_title(view, si, &o),
                 grid,
                 line: o.get("line").bool().unwrap_or(true),
-                colors: crate::model::AxisColors::of(&o),
+                colors: crate::model::AxisStyle::of(&o),
                 rect,
             });
         }
@@ -446,7 +446,7 @@ pub(crate) fn axes(
                 title: axis_title(view, si, o),
                 grid: false,
                 line: o.get("line").bool().unwrap_or(true),
-                colors: crate::model::AxisColors::of(o),
+                colors: crate::model::AxisStyle::of(o),
                 rect,
             });
         }
@@ -480,7 +480,7 @@ pub(crate) fn radar_axes(view: &ViewPrep, scales: &[Scale], kind: CoordKind) -> 
             grid: i == 0 && o.get("grid").bool() != Some(false),
             line: o.get("line").bool().unwrap_or(true),
             // 维度序号与总数（render 由此算角度）。
-            colors: crate::model::AxisColors::of(o),
+            colors: crate::model::AxisStyle::of(o),
             rect: (i as i32, dims.len() as i32, 0, 0),
         });
     }

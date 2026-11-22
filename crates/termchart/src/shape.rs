@@ -992,7 +992,7 @@ pub enum TextPlacement {
         /// 放大两倍。
         scaled: bool,
     },
-    /// 竖排：列、首行、按从上到下排好的文字。
+    /// 竖排：列、首行、文字（从上往下一行一个字）。
     Column {
         /// 列。
         x: i32,
@@ -1007,7 +1007,7 @@ pub enum TextPlacement {
 pub const BIG_FONT: f64 = 24.0;
 
 /// 文字在格子里的位置：`(x, y)` 是锚点（格），`w` 是显示宽度，`angle` 是旋转角（度）。
-/// 旋转角就近取 0 / 90 / 180 / 270：90°（顺时针）从上往下竖排，270°（-90°）从下往上（字倒序），
+/// 旋转角就近取 0 / 90 / 180 / 270：±90° 竖排（每个字正立，按阅读顺序从上往下；-90° 时锚点在文字末端），
 /// 180° 按水平写（终端里倒过来的字读不出来）。
 pub fn place_text(
     text: &str,
@@ -1023,12 +1023,9 @@ pub fn place_text(
     if vertical {
         let chars: Vec<char> = text.chars().filter(|c| !c.is_control()).collect();
         let n = chars.len() as f64;
+        // 每个字正立、按阅读顺序从上往下排；逆时针 90°（从下往上读）只影响对齐的那一端。
         let upward = (225.0..315.0).contains(&a);
-        let text: String = if upward {
-            chars.iter().rev().collect()
-        } else {
-            chars.iter().collect()
-        };
+        let text: String = chars.iter().collect();
         // 文字方向上的对齐（start / center / end）沿竖直方向。
         let start = match (align, upward) {
             ("center" | "middle", _) => y - n / 2.0,

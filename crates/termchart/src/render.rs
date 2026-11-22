@@ -694,6 +694,115 @@ fn draw_marks(
             }
             apply_effects(&effects, raster, &mut protected);
         }
+        // 阴影（`shadowColor` + `shadowBlur` / `shadowOffsetX` / `Y`）与模糊（`filter: blur(…)`）：
+        // 画完这个 mark 之后按它占的格投到旁边的格上（格的背景色与效果色混合）。
+        let style = mark_opts.get("style");
+        let shadow = crate::shape::Shadow::from_style(style);
+        let blur = crate::shape::blur_radius(style);
+        if shadow.is_some() || blur.is_some() {
+            cast_shadow(raster, range.clone(), view, theme, shadow, blur);
+        }
+    }
+}
+
+/// HSL 饱和度（0..1）。
+fn saturation(c: Rgb) -> f64 {
+    let (_, s, _) = c.to_hsl();
+    s
+}
+
+/// 格级阴影与光晕：`range` 内的图元占的格（命中表）是"本体"；阴影按偏移（px 换算成格）投出去，
+/// 模糊半径内的格按距离渐淡；`blur` 用本体自己的颜色向四周晕开。只改本体以外、不是整格色块的格的背景
+/// （阴影在图形后面）。
+fn cast_shadow(
+    raster: &mut Raster,
+    range: std::ops::Range<u32>,
+    view: &ViewPlan,
+    theme: &Theme,
+    shadow: Option<crate::shape::Shadow>,
+    blur: Option<f64>,
+) {
+    let (vx, vy, vw, vh) = view.rect;
+    let aspect = view.coord.aspect;
+    let mut body: HashMap<(i32, i32), Rgb> = HashMap::new();
+    for y in vy.max(0)..(vy + vh).min(i32::from(raster.height())) {
+        for x in vx.max(0)..(vx + vw).min(i32::from(raster.width())) {
+            if raster
+                .hit(x as u16, y as u16)
+                .is_some_and(|id| range.contains(&id))
+            {
+                let cell = raster.cell(x as u16, y as u16);
+                if let Some(c) = crate::canvas::backdrop(&cell).or(cell.fg) {
+                    body.insert((x, y), c);
+                }
+            }
+        }
+    }
+    if body.is_empty() {
+        return;
+    }
+    let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+    // 每个目标格：（颜色, 强度）取最强的一个。
+    let mut target: HashMap<(i32, i32), (Rgb, f64)> = HashMap::new();
+    let mut spread = |(x, y): (i32, i32), color: Rgb, alpha: f64, blur_px: f64| {
+        let (rx, ry) = (
+            (blur_px / 8.0)
+                .round()
+                .max(f64::from(u8::from(blur_px > 0.0))) as i32,
+            (blur_px * aspect / 8.0).round() as i32,
+        );
+        for dy in -ry..=ry {
+            for dx in -rx..=rx {
+                let d = (f64::from(dx) / f64::from(rx.max(1)))
+                    .hypot(f64::from(dy) / f64::from(ry.max(1)));
+                if d > 1.0 + 1e-9 {
+                    continue;
+                }
+                // 本体偏移后的格是实影，模糊半径里的格是淡得多的晕。
+                let a = if dx == 0 && dy == 0 {
+                    alpha
+                } else {
+                    alpha * 0.45 * (1.0 - d * 0.5)
+                };
+                let e = target.entry((x + dx, y + dy)).or_insert((color, 0.0));
+                if a > e.1 {
+                    *e = (color, a);
+                }
+            }
+        }
+    };
+    // 不知道终端底色时，灰黑色的阴影（按白色页面写的"变暗"）画不出来：深色底上看不见，浅色底上
+    // 按深色底算出的颜色又是一块黑；很浅的颜色（白色页面上的淡影）在深色底上反而成了一圈亮光。
+    // 只画有颜色、不太浅的光晕（发光效果）。
+    let shadow = shadow.filter(|s| {
+        theme.background.is_some() || (saturation(s.color) > 0.25 && s.color.luminance() < 0.6)
+    });
+    for (&(x, y), &c) in &body {
+        if let Some(s) = shadow {
+            let ox = (s.dx / 8.0).round() as i32;
+            let oy = (s.dy * aspect / 8.0).round() as i32;
+            spread((x + ox, y + oy), s.color, s.alpha, s.blur);
+        }
+        if let Some(r) = blur {
+            spread((x, y), c, 0.45, r);
+        }
+    }
+    for ((x, y), (color, alpha)) in target {
+        if body.contains_key(&(x, y)) || !(vx..vx + vw).contains(&x) || !(vy..vy + vh).contains(&y)
+        {
+            continue;
+        }
+        if let Some(cell) = raster.cell_mut(x, y) {
+            if cell.ch == '█' {
+                continue;
+            }
+            let under = cell.bg.unwrap_or(page);
+            let mixed = under.lerp(color, alpha.clamp(0.0, 1.0));
+            // 与底色几乎一样（深色底上的黑影）时不改，免得给没有背景的格平白写上背景色。
+            if mixed.distance2(under) > 12 {
+                cell.bg = Some(mixed);
+            }
+        }
     }
 }
 
@@ -785,6 +894,30 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     if axis.line {
                         raster.put(x, row, '┤', tick_style(theme.axis, t.stroke, theme));
                     }
+                    if t.show && axis.colors.label_dir != 0 {
+                        // 竖排标签：以刻度那一行为中心，一行一个字，与已写的标签不重叠。
+                        let text = vertical_order(&t.label, axis.colors.label_dir);
+                        let n = text.chars().count() as i32;
+                        let top = (row - n / 2).clamp(py, (py + ph - n).max(py));
+                        if !(top..top + n).any(|r| rows_taken.contains(&r)) {
+                            rows_taken.extend(top..top + n);
+                            let cw = text
+                                .chars()
+                                .map(|c| {
+                                    unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) as i32
+                                })
+                                .max()
+                                .unwrap_or(1);
+                            raster.vertical_text(
+                                x - 1 - cw,
+                                top,
+                                &text,
+                                tick_style(theme.muted, t.fill, theme),
+                                py + ph,
+                            );
+                        }
+                        continue;
+                    }
                     // 一行只写一个标签（动画中移动的类别名不盖住停在原位的）。
                     if t.show && !rows_taken.contains(&row) {
                         rows_taken.push(row);
@@ -798,7 +931,13 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         );
                     }
                 }
-                if let Some(title) = &axis.title {
+                if let Some(title) = axis.title.as_ref().filter(|_| axis.colors.title_dir != 0) {
+                    // 竖排标题：视图最左一列，对着绘图区垂直居中。
+                    let text = vertical_order(title, axis.colors.title_dir);
+                    let n = text.chars().count() as i32;
+                    let top = (py + (ph - n) / 2).max(view.rect.1);
+                    raster.vertical_text(view.rect.0, top, &text, title_style, py + ph);
+                } else if let Some(title) = &axis.title {
                     let row = py - 1;
                     let start = (view.rect.0).max(x - 1 - width(title)).max(view.rect.0);
                     raster.text(
@@ -834,6 +973,28 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         view.rect.0,
                         (view.rect.0 + view.rect.2 - w).max(view.rect.0),
                     );
+                    if t.show && axis.colors.label_dir != 0 {
+                        // 竖排标签：刻度正下方一列，从标签行往下写；相邻的列被占时跳过。
+                        let text = vertical_order(&t.label, axis.colors.label_dir);
+                        let cw = text
+                            .chars()
+                            .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) as i32)
+                            .max()
+                            .unwrap_or(1);
+                        if !spans.iter().any(|&(a, b)| col < b && a < col + cw + 1) {
+                            spans.push((col, col + cw));
+                            let max_rows =
+                                view.rect.1 + view.rect.3 - i32::from(axis.title.is_some());
+                            raster.vertical_text(
+                                col,
+                                label_row,
+                                &text,
+                                tick_style(theme.muted, t.fill, theme),
+                                max_rows,
+                            );
+                        }
+                        continue;
+                    }
                     // 与已写的标签重叠就不写（动画中移动的类别名不盖住停在原位的）。
                     let free = !spans.iter().any(|&(a, b)| start < b && a < start + w);
                     if t.show && free {
@@ -850,9 +1011,19 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 if let Some(title) = &axis.title {
                     let w = width(title);
                     let start = (px + pw - w).max(view.rect.0);
+                    let label_rows = if axis.colors.label_dir != 0 {
+                        axis.ticks
+                            .iter()
+                            .filter(|t| t.show)
+                            .map(|t| t.label.chars().count() as i32)
+                            .max()
+                            .unwrap_or(1)
+                    } else {
+                        1
+                    };
                     raster.text(
                         start,
-                        label_row + 1,
+                        (label_row + label_rows).min(view.rect.1 + view.rect.3 - 1),
                         title,
                         title_style,
                         view.rect.0 + view.rect.2,
@@ -960,6 +1131,12 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             other => crate::guide::draw_axis(other, axis, view, theme, raster),
         }
     }
+}
+
+/// 竖排文字的书写顺序：每个字正立、从上往下按阅读顺序排（±90° 都一样）。把逆时针 90° 的字倒过来
+/// 排虽然更像"转过去"，但终端里的字不会跟着转，倒序的字读不出来。
+fn vertical_order(text: &str, _dir: i8) -> String {
+    text.to_string()
 }
 
 /// 雷达的一条维度轴：刻度标签沿轴（避开已有文字），标题在轴外端。
@@ -1778,14 +1955,26 @@ fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
         },
         None => base,
     };
-    line(
-        raster,
-        y,
-        &t.title,
-        paint(theme.text, t.fill).with(attr::BOLD),
-    );
+    let style = paint(theme.text, t.fill).with(attr::BOLD);
+    let big = t.scale > 1 && {
+        let tw = 2 * width(&t.title);
+        let x0 = match t.align {
+            "center" => x + (w - tw) / 2,
+            "right" => x + w - tw,
+            _ => x,
+        };
+        raster.put_scaled(x0, y, &t.title, style, x + w).is_some()
+    };
+    if !big {
+        line(raster, y, &t.title, style);
+    }
     if let Some(sub) = &t.subtitle {
-        line(raster, y + 1, sub, paint(theme.muted, t.subtitle_fill));
+        line(
+            raster,
+            y + i32::from(t.scale),
+            sub,
+            paint(theme.muted, t.subtitle_fill),
+        );
     }
 }
 

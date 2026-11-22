@@ -104,6 +104,7 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
             align: "left",
             fill: None,
             subtitle_fill: None,
+            scale: 1,
         }),
         Opt::Obj(_) => {
             let t = o.get("title").str().or_else(|| o.get("text").str())?;
@@ -118,6 +119,14 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
                 },
                 fill: color("titleFill"),
                 subtitle_fill: color("subtitleFill"),
+                // 大字号标题放大两倍（终端支持时适配器画真正的大字，否则是块字体）。
+                scale: if o.get("titleFontSize").num().unwrap_or(14.0) >= crate::shape::BIG_FONT
+                    && 2 * width(t) <= rect.2
+                {
+                    2
+                } else {
+                    1
+                },
             })
         }
         _ => None,
@@ -633,7 +642,7 @@ fn layout_view(
     let mut top = 0;
     let title = title_of(view.opts.get("title"), (vx, vy, vw));
     if let Some(t) = &title {
-        top += 1 + i32::from(t.subtitle.is_some());
+        top += i32::from(t.scale) + i32::from(t.subtitle.is_some());
     }
     let mut legends: Vec<LegendPlan> = Vec::new();
     let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>, Opt)> = Vec::new();
@@ -924,10 +933,28 @@ fn layout_view(
         plot_w = f64::from((vw - 2 * margin_x).max(1));
         plot_h = f64::from((vh - top - legend_rows_bottom - 2 * margin_y).max(1));
     } else {
+        // 竖排的刻度标签（`labelTransform: rotate(±90)`）：占最长标签字数那么多行（最多视图高度的三分之一）。
+        let vertical_rows = |a: &AxisSpec| -> i32 {
+            let s = view.scales[a.scale].instantiate(&[], Some(10));
+            let probe = Coordinate::cartesian(0.0, 0.0, 1.0, 1.0);
+            axis_ticks(&s, &probe, true, kind, &a.opts, 40)
+                .iter()
+                .map(|t| t.label.chars().count() as i32)
+                .max()
+                .unwrap_or(1)
+                .clamp(1, (vh / 3).max(1))
+        };
         let bottom_rows_for = |spec: Option<&AxisSpec>| -> i32 {
             match spec {
                 Some(a) if show_axes => {
-                    i32::from(!a.opts.get("label").is_false())
+                    let labels = if a.opts.get("label").is_false() {
+                        0
+                    } else if crate::model::rotate_dir(a.opts.get("labelTransform").str()) != 0 {
+                        vertical_rows(a)
+                    } else {
+                        1
+                    };
+                    labels
                         + i32::from(a.title.is_some())
                         + i32::from(a.opts.get("line").bool() != Some(false))
                 }
@@ -936,8 +963,14 @@ fn layout_view(
         };
         let bottom = bottom_rows_for(bottom_axis) + legend_rows_bottom;
         // y 轴标题放在绘图区上方一行。
+        // 竖排的 y 轴标题（`titleTransform: rotate(±90)`）放在标签左边一列，不占上方那一行。
+        let left_title_vertical = left_axis.is_some_and(|a| {
+            a.title.is_some() && crate::model::rotate_dir(a.opts.get("titleTransform").str()) != 0
+        });
         let left_title_row = i32::from(
-            (left_axis.is_some_and(|a| a.title.is_some()) || extra.title_row) && show_axes,
+            (left_axis.is_some_and(|a| a.title.is_some() && !left_title_vertical)
+                || extra.title_row)
+                && show_axes,
         );
         let mut ph = (vh - top - bottom - left_title_row).max(1);
         // 先按高度实例化竖轴比例尺，测标签宽度。
@@ -957,9 +990,19 @@ fn layout_view(
             };
             // 用坐标轴自己的 labelFormatter 测宽（例如排名 `i + 1` 只占一两格）。
             let probe = Coordinate::cartesian(0.0, 0.0, 1.0, 1.0);
+            let vertical_labels = crate::model::rotate_dir(a.opts.get("labelTransform").str()) != 0;
             left_w = if a.opts.get("label").is_false() {
                 // 不画标签（分面内部的坐标轴）：只留轴线的一格。
                 i32::from(a.opts.get("line").bool() != Some(false))
+            } else if vertical_labels {
+                // 竖排标签：一列字（宽字符两格）。
+                axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
+                    .iter()
+                    .flat_map(|t| t.label.chars())
+                    .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) as i32)
+                    .max()
+                    .unwrap_or(1)
+                    + 2
             } else {
                 axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
                     .iter()
@@ -968,7 +1011,7 @@ fn layout_view(
                     .unwrap_or(0)
                     + 2
             };
-            left_w = left_w.min(room / 2);
+            left_w = left_w.min(room / 2) + if left_title_vertical { 2 } else { 0 };
         }
         let right = if bottom_axis.is_some() && show_axes {
             2
@@ -1309,7 +1352,7 @@ fn layout_view(
                     .unwrap_or(!kind.transposed || !s.is_discrete())
                     && !s.is_discrete(),
                 line: a.opts.get("line").bool().unwrap_or(true),
-                colors: crate::model::AxisColors::of(&a.opts),
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (
                     plot_x as i32 - label_w - 2,
                     plot_y as i32,
@@ -1332,7 +1375,7 @@ fn layout_view(
                     .bool()
                     .unwrap_or(kind.transposed && !s.is_discrete()),
                 line: a.opts.get("line").bool().unwrap_or(true),
-                colors: crate::model::AxisColors::of(&a.opts),
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (plot_x as i32, (plot_y + plot_h) as i32, plot_w as i32, 2),
             });
         }
@@ -1365,7 +1408,7 @@ fn layout_view(
                 title: explicit_title(a),
                 grid: a.opts.get("grid").bool().unwrap_or(true),
                 line: true,
-                colors: crate::model::AxisColors::of(&a.opts),
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
         }
@@ -1389,7 +1432,7 @@ fn layout_view(
                 title: explicit_title(a),
                 grid,
                 line: false,
-                colors: crate::model::AxisColors::of(&a.opts),
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
         }

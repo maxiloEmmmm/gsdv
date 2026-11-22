@@ -408,6 +408,18 @@ impl Mark for Gauge {
             .max()
             .unwrap_or(0) as f64;
         let bbox = (tx - block_w / 2.0, top, tx + block_w / 2.0, top + n);
+        // 中心的数值是仪表盘的主角：一行、放得下（两行高、两倍宽）时放大（G2 默认 20px，比正文大得多）。
+        if let [line] = lines.as_slice()
+            && texture.is_none()
+            && center_text_big(&ts, block_w, coord.width)
+            && top + 2.0 <= coord.y + coord.height + 1.0
+        {
+            let x0 = (tx - block_w).round() as i32;
+            ctx.effects
+                .scaled
+                .push((x0, top as i32, line.to_string(), st, el.id));
+            return;
+        }
         for (i, line) in lines.iter().enumerate() {
             let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
             let at = ((tx - w / 2.0).round() as i32, top as i32 + i as i32);
@@ -417,6 +429,11 @@ impl Mark for Gauge {
             }
         }
     }
+}
+
+/// 仪表盘 / 水波图中心文字是否放大两倍：字号（默认 20px，G2 默认值）≥ 18px，且两倍宽放得下。
+fn center_text_big(style: &Opt, width: f64, room: f64) -> bool {
+    style.get("fontSize").num().unwrap_or(20.0) >= 18.0 && width * 2.0 <= room && width > 0.0
 }
 
 fn capitalize(s: &str) -> String {
@@ -757,6 +774,31 @@ impl Mark for Liquid {
                 let poly = layout.inner_poly(aspect);
                 let fg = style_rgb(&ts, "fill").unwrap_or(Rgb(0x88, 0x88, 0x88));
                 let lines: Vec<&str> = text.lines().collect();
+                if let [line] = lines.as_slice() {
+                    let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
+                    if center_text_big(&ts, w, layout.radius * 1.6) {
+                        let (x, y) = (
+                            (layout.center.0 - w).round() as i32,
+                            (layout.center.1 - 1.0).round() as i32,
+                        );
+                        let bg = layout.color_at(
+                            layout.center.0,
+                            f64::from(y) + 1.0,
+                            &poly,
+                            aspect,
+                            &colors,
+                        );
+                        let style = Style {
+                            fg: Some(fg),
+                            bg,
+                            attrs: attr::BOLD,
+                        };
+                        ctx.effects
+                            .scaled
+                            .push((x, y, line.to_string(), style, el.id));
+                        return;
+                    }
+                }
                 let top = (layout.center.1 - (lines.len() as f64 - 1.0) / 2.0).floor() as i32;
                 for (li, line) in lines.iter().enumerate() {
                     let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
@@ -797,9 +839,10 @@ mod tests {
 
     fn render(spec: &str, w: u16, h: u16) -> String {
         let mut chart = Chart::from_json(spec).expect("spec");
-        chart
-            .render(w, h, &ChartState::default(), Instant::now())
-            .to_plain()
+        let r = chart.render(w, h, &ChartState::default(), Instant::now());
+        // 放大的文字在字符格里是块字形：把原文附在后面，便于断言。
+        let big: Vec<String> = r.scaled_text().iter().map(|t| t.text.clone()).collect();
+        format!("{}\n[big] {}", r.to_plain(), big.join(" | "))
     }
 
     #[test]
@@ -846,7 +889,7 @@ mod tests {
             60,
             20,
         );
-        assert!(out.contains("120"), "{out}");
+        assert!(out.contains("[big] 120"), "中心数值放大：{out}");
         assert!(out.contains('◉'), "{out}");
         // 弧形轨道用子像素绘制：至少有若干非空白的图形字符。
         let marks = out
@@ -859,8 +902,8 @@ mod tests {
     #[test]
     fn liquid_fills_bottom_and_shows_percent() {
         let out = render(r#"{"type":"liquid","data":0.3}"#, 40, 16);
-        assert!(out.contains("30 %"), "{out}");
-        let rows: Vec<&str> = out.lines().collect();
+        assert!(out.contains("[big] 30 %"), "{out}");
+        let rows: Vec<&str> = out.lines().filter(|l| !l.starts_with("[big]")).collect();
         let filled = |r: &str| r.chars().filter(|c| "▀▄█".contains(*c)).count();
         let top_half: usize = rows[..rows.len() / 2].iter().map(|r| filled(r)).sum();
         let bottom_half: usize = rows[rows.len() / 2..].iter().map(|r| filled(r)).sum();
