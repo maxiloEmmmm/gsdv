@@ -247,6 +247,28 @@ impl Theme {
         color.legible_on(self.background.unwrap_or(crate::raster::ASSUMED_DARK), min)
     }
 
+    /// 同 [`Theme::legible`]，但按半透明之后看到的颜色（背景已知时与背景混合，未知时按弱化 / 褪色的
+    /// 近似）算对比度：半透明的文字调得更亮（深色底上），弱化之后仍然可读。
+    pub fn legible_translucent(&self, color: Rgb, opacity: f64, min: f64) -> Rgb {
+        let page = self.background.unwrap_or(crate::raster::ASSUMED_DARK);
+        let seen = |c: Rgb| match self.background {
+            _ if opacity >= 0.999 => c,
+            Some(bg) => bg.lerp(c, opacity),
+            None => match c.unknown_backdrop(opacity) {
+                (d, true) => crate::raster::dim_bg(d),
+                (d, false) => d,
+            },
+        };
+        let mut target = min;
+        loop {
+            let c = color.legible_on(page, target);
+            if seen(c).contrast(page) >= min || target >= 21.0 {
+                return c;
+            }
+            target = (target * 1.5).min(21.0);
+        }
+    }
+
     /// 变暗（非激活状态）。
     pub fn fade(&self, color: Rgb) -> Rgb {
         let target = self.background.unwrap_or(Rgb(110, 110, 110));

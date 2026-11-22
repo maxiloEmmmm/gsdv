@@ -904,3 +904,23 @@ fn scale_mapped_colours_are_not_contrast_adjusted() {
         crate::color::Rgb(0x1a, 0x23, 0x7e)
     );
 }
+
+#[test]
+fn translucent_dark_text_stays_readable_after_dimming() {
+    // category-outlier：`#2C3542` + opacity 0.65 的文字；背景未知时弱化之后对比度仍 ≥ 3。
+    let spec = r##"{"type": "text", "data": [{"x": 1, "t": "93.51"}],
+        "encode": {"x": "x", "y": "x", "text": "t"}, "style": {"fill": "#2C3542", "opacity": 0.65}}"##;
+    let (c, _) = render(spec, 30, 10);
+    let e = &c.plan().unwrap().elements[0];
+    let (seen, dim) = e.color.unknown_backdrop(e.opacity);
+    let seen = if dim {
+        crate::raster::dim_bg(seen)
+    } else {
+        seen
+    };
+    assert!(
+        seen.contrast(crate::raster::ASSUMED_DARK) >= 3.0,
+        "{:?}",
+        e.color
+    );
+}

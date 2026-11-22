@@ -2155,30 +2155,6 @@ pub fn build_elements(
         {
             color = rgb;
         }
-        // 示例的颜色是按白色页面写的：显式写的颜色（style、常量 / 视觉通道、主题色）在终端底色上
-        // 对比度不够时保持色相调亮度（文字、线、点 ≥ 3，区域 ≥ 2）。连续 / 分类比例尺映射出来的颜色
-        // 不动（会和图例对不上、压缩色带），只有其中的黑、灰（几乎没有彩度）照样调整。
-        if texture.is_none() {
-            let channel = st.channel("color");
-            let explicit = styled || channel.is_none_or(|c| c.constant || c.visual);
-            if explicit || color.to_hsl().1 < 0.15 {
-                let area = matches!(
-                    &*m.kind,
-                    "interval"
-                        | "area"
-                        | "rect"
-                        | "range"
-                        | "rangeX"
-                        | "rangeY"
-                        | "cell"
-                        | "polygon"
-                        | "density"
-                        | "heatmap"
-                        | "image"
-                );
-                color = theme.legible(color, if area { 2.0 } else { 3.0 });
-            }
-        }
         let opacity = opacity_scale
             .map(|s| s.map(&st.value("opacity", g.index)))
             .filter(|v| !v.is_nan())
@@ -2203,6 +2179,35 @@ pub fn build_elements(
                     .then(|| parts.iter().flatten().product::<f64>().clamp(0.0, 1.0))
             })
             .unwrap_or(1.0);
+        // 示例的颜色是按白色页面写的：显式写的颜色（style、常量 / 视觉通道、主题色）在终端底色上
+        // 对比度不够时保持色相调亮度（文字、线、点 ≥ 3，区域 ≥ 2）。连续 / 分类比例尺映射出来的颜色
+        // 不动（会和图例对不上、压缩色带），只有其中的黑、灰（几乎没有彩度）照样调整。
+        if texture.is_none() {
+            let channel = st.channel("color");
+            let explicit = styled || channel.is_none_or(|c| c.constant || c.visual);
+            if explicit || color.to_hsl().1 < 0.15 {
+                let area = matches!(
+                    &*m.kind,
+                    "interval"
+                        | "area"
+                        | "rect"
+                        | "range"
+                        | "rangeX"
+                        | "rangeY"
+                        | "cell"
+                        | "polygon"
+                        | "density"
+                        | "heatmap"
+                        | "image"
+                );
+                color = if &*m.kind == "text" {
+                    // 文字：半透明（弱化）之后仍要看得清。
+                    theme.legible_translucent(color, opacity, 3.0)
+                } else {
+                    theme.legible(color, if area { 2.0 } else { 3.0 })
+                };
+            }
+        }
         let shape: Arc<str> = shape_scale
             .and_then(|s| s.map_str(&st.value("shape", g.index)))
             .or_else(|| {
