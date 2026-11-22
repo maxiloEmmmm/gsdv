@@ -1,0 +1,232 @@
+//! 检查图表 spec：Markdown 里每个 ```` ```chart ```` 块，或单独的 spec JSON 文件。
+//!
+//! ```sh
+//! cargo run -q -p termchart --example validate -- docs/plan.md            # 检查每个 ```chart 块
+//! cargo run -q -p termchart --example validate -- spec.json --render      # 另外打印预览
+//! cat spec.json | cargo run -q -p termchart --example validate -- -       # 从标准输入读
+//! ```
+//!
+//! 每个 spec 依次检查：JSON 语法 → JSON Schema（`schema/spec.schema.json`）→ termchart prepare
+//! （字段、变换、表达式；错误带 JSON 路径和改法）→ 按 gsdv 预览的尺寸渲染（`height` px / 16 行，
+//! 缺省 16 行；宽度取 `--width`，缺省 80 列），渲染不出任何图元时给出警告。
+//! 有错误时退出码为 1。
+//!
+//! 选项：`--render` 打印纯文本预览，`--ansi` 打印彩色预览，`--width N` 预览宽度，`--quiet` 只打印问题。
+
+#[path = "support/specs.rs"]
+mod specs;
+
+use std::io::Read;
+
+struct Options {
+    render: bool,
+    ansi: bool,
+    quiet: bool,
+    width: u16,
+    files: Vec<String>,
+}
+
+fn parse_args() -> Result<Options, String> {
+    let mut o = Options {
+        render: false,
+        ansi: false,
+        quiet: false,
+        width: 80,
+        files: Vec::new(),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--render" => o.render = true,
+            "--ansi" => {
+                o.render = true;
+                o.ansi = true;
+            }
+            "--quiet" | "-q" => o.quiet = true,
+            "--width" => {
+                let v = args.next().ok_or("--width 需要一个数字")?;
+                o.width = v.parse().map_err(|_| format!("--width 不是数字：{v}"))?;
+            }
+            "-h" | "--help" => {
+                return Err(
+                    "用法：validate [--render|--ansi] [--width N] [--quiet] <file.md|spec.json|->..."
+                        .into(),
+                );
+            }
+            _ => o.files.push(a),
+        }
+    }
+    if o.files.is_empty() {
+        return Err(
+            "用法：validate [--render|--ansi] [--width N] [--quiet] <file.md|spec.json|->..."
+                .into(),
+        );
+    }
+    Ok(o)
+}
+
+/// 一个待检查的 spec：显示名、内容第一行在文件里的行号、源码。
+struct Item {
+    label: String,
+    line: usize,
+    source: String,
+}
+
+fn items_of(file: &str) -> Result<Vec<Item>, String> {
+    let text = if file == "-" {
+        let mut s = String::new();
+        std::io::stdin()
+            .read_to_string(&mut s)
+            .map_err(|e| format!("读取标准输入：{e}"))?;
+        s
+    } else {
+        std::fs::read_to_string(file).map_err(|e| format!("{file}: 读取失败：{e}"))?
+    };
+    let markdown = file.ends_with(".md") || file.ends_with(".markdown") || {
+        // 标准输入：不是以 { 开头就按 Markdown 处理。
+        file == "-" && !text.trim_start().starts_with('{')
+    };
+    if !markdown {
+        return Ok(vec![Item {
+            label: file.to_string(),
+            line: 1,
+            source: text,
+        }]);
+    }
+    Ok(specs::chart_blocks(&text)
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| Item {
+            label: format!("{file}:{} (chart #{})", b.line, i + 1),
+            line: b.line,
+            source: b.source,
+        })
+        .collect())
+}
+
+fn main() {
+    let options = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let validator = specs::validator();
+    let (mut checked, mut failed, mut warned) = (0, 0, 0);
+    for file in &options.files {
+        let items = match items_of(file) {
+            Ok(items) => items,
+            Err(e) => {
+                println!("✗ {e}");
+                failed += 1;
+                continue;
+            }
+        };
+        if items.is_empty() && !options.quiet {
+            println!("- {file}: 没有 ```chart 块");
+        }
+        for item in items {
+            checked += 1;
+            match check(&item, &validator, &options) {
+                Outcome::Ok(summary, preview) => {
+                    if !options.quiet {
+                        println!("✓ {}: {summary}", item.label);
+                    }
+                    if let Some(p) = preview {
+                        print!("{p}");
+                    }
+                }
+                Outcome::Warn(message, preview) => {
+                    warned += 1;
+                    println!("! {}: {message}", item.label);
+                    if let Some(p) = preview {
+                        print!("{p}");
+                    }
+                }
+                Outcome::Fail(problems) => {
+                    failed += 1;
+                    println!("✗ {}", item.label);
+                    for p in problems {
+                        println!("    {p}");
+                    }
+                }
+            }
+        }
+    }
+    if !options.quiet || failed > 0 || warned > 0 {
+        println!("{checked} 个 spec：{failed} 个错误，{warned} 个警告");
+    }
+    if failed > 0 {
+        std::process::exit(1);
+    }
+}
+
+enum Outcome {
+    Ok(String, Option<String>),
+    Warn(String, Option<String>),
+    Fail(Vec<String>),
+}
+
+fn check(item: &Item, validator: &jsonschema::Validator, options: &Options) -> Outcome {
+    let value: serde_json::Value = match serde_json::from_str(&item.source) {
+        Ok(v) => v,
+        Err(e) => {
+            return Outcome::Fail(vec![format!(
+                "JSON 语法错误（文件第 {} 行第 {} 列）：{e}",
+                item.line + e.line().saturating_sub(1),
+                e.column()
+            )]);
+        }
+    };
+    let mut problems: Vec<String> = Vec::new();
+    // termchart 自己的检查信息更具体（改法、可用字段），放在前面。
+    let (width, height) = specs::gsdv_size(&value, options.width);
+    let rendered = match specs::render(&item.source, width, height) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            problems.push(format!("termchart: {e}"));
+            None
+        }
+    };
+    problems.extend(
+        specs::schema_errors(validator, &value)
+            .into_iter()
+            .map(|e| format!("schema: {e}")),
+    );
+    if !problems.is_empty() {
+        return Outcome::Fail(problems);
+    }
+    let Some(r) = rendered else {
+        return Outcome::Fail(problems);
+    };
+    let preview = options.render.then(|| {
+        let text = if options.ansi { &r.ansi } else { &r.plain };
+        let mut out = String::new();
+        for line in text.lines() {
+            out.push_str("    ");
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        if options.ansi {
+            out.push_str("\x1b[0m");
+        }
+        out
+    });
+    let kind = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("view");
+    if r.elements == 0 {
+        return Outcome::Warn(
+            format!(
+                "{kind}：渲染出 0 个图元（数据为空？filter 全部过滤掉了？字段值都不是数字？），{width}×{height}"
+            ),
+            preview,
+        );
+    }
+    Outcome::Ok(
+        format!("{kind}，{} 个图元，{width}×{height}", r.elements),
+        preview,
+    )
+}

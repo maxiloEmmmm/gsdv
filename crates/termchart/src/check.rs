@@ -349,7 +349,12 @@ fn err(path: &str, message: impl Into<String>) -> SpecError {
 
 /// 类型不对：`期望 {expected}，实际是 {kind} {preview}`。
 fn wrong_type(path: &str, expected: &str, got: &Opt, hint: &str) -> SpecError {
-    let mut message = format!("期望{expected}，实际是{} {}", kind_name(got), preview(got));
+    let mut message = match got {
+        Opt::Str(_) | Opt::Num(_) | Opt::Bool(_) => {
+            format!("期望{expected}，实际是{} {}", kind_name(got), preview(got))
+        }
+        _ => format!("期望{expected}，实际是{}", kind_name(got)),
+    };
     if !hint.is_empty() {
         message.push('；');
         message.push_str(hint);
@@ -439,6 +444,10 @@ pub fn check_node(node: &Opt, path: &str) -> Result<(), SpecError> {
         ));
     };
     for (key, value) in obj.iter() {
+        // 坐标轴组件 mark（axisX / axisY）的 `label: false` 是合法选项。
+        if key == "label" && matches!(value, Opt::Bool(_) | Opt::Null) {
+            continue;
+        }
         if let Some((_, right)) = MISNAMED_KEYS.iter().find(|(wrong, _)| *wrong == key) {
             let extra = match (key, value) {
                 ("mark", Opt::Str(s)) => mark_alias(s)

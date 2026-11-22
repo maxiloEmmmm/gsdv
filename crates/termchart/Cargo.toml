@@ -25,6 +25,8 @@ serde_json = "1"
 termframe = { path = "../termframe", default-features = false }
 crossterm = "0.29"
 uiloop = { path = "../uiloop", features = ["crossterm"] }
+# JSON Schema 校验（schema/spec.schema.json 与语料一致性测试、`validate` 示例）；关掉 HTTP 解析。
+jsonschema = { version = "0.62", default-features = false }
 
 [[example]]
 name = "iperf3_live"
