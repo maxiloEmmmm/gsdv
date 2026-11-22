@@ -1675,14 +1675,52 @@ fn draw_legends(
                     Style::fg(color),
                 ),
             }
-            let mut style = theme.muted;
+            // G2 `itemLabelFill`、`itemBackgroundFill`（+ `itemBackgroundFillOpacity`）：常量或按项求值。
+            let item_color = |k: &str| legend_item_color(l.opts.get(k), it, idx);
+            let mut style = tick_style(theme.muted, item_color("itemLabelFill"), theme);
             if hidden {
                 style.attrs |= attr::DIM;
+            }
+            if let Some(bg) = item_color("itemBackgroundFill").filter(|_| !hidden) {
+                let a = l
+                    .opts
+                    .get("itemBackgroundFillOpacity")
+                    .num()
+                    .or_else(|| l.opts.get("itemBackgroundOpacity").num())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0);
+                let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+                let bg = page.lerp(bg, a);
+                for x in it.x..it.x + it.width {
+                    if let Some(c) = raster.cell_mut(x, it.y) {
+                        c.bg = Some(bg);
+                    }
+                }
+                style.bg = Some(bg);
             }
             raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
         }
     }
+}
+
+/// 图例项的颜色选项：颜色字符串，或按项求值的表达式（`d.color`、`i`，同 `itemMarker`）。
+fn legend_item_color(
+    o: &crate::opts::Opt,
+    it: &crate::model::LegendItem,
+    idx: usize,
+) -> Option<Rgb> {
+    if let Some(c) = o.str().and_then(Rgb::parse) {
+        return Some(c);
+    }
+    let e = crate::expr::Expr::parse(o.expr_src()?).ok()?;
+    let scope = crate::guide::LegendScope {
+        label: it.label.clone(),
+        value: it.value.clone(),
+        color: it.color,
+        index: idx,
+    };
+    Rgb::parse(&e.eval(&scope).to_string())
 }
 
 /// 断轴（`breaks`）：断开区间的中线上画一行（列）`≈`，盖住穿过它的柱子与坐标轴线（G2 的白色波浪带）。

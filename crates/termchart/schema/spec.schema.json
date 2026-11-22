@@ -495,9 +495,14 @@
     "legend": {
       "type": "object",
       "properties": {
-        "position": { "type": "string", "examples": ["top", "bottom", "left", "right"] },
+        "position": { "type": "string", "description": "center lists the items vertically in the middle of the plot (inside a donut hole).", "examples": ["top", "bottom", "left", "right", "center"] },
         "title": { "type": ["string", "boolean", "null"] },
-        "layout": {},
+        "layout": {
+          "type": "object",
+          "description": "Flex layout of a top / bottom legend: justifyContent flex-start | center (default) | flex-end aligns the rows.",
+          "properties": { "justifyContent": { "type": "string", "examples": ["flex-start", "center", "flex-end"] } },
+          "additionalProperties": true
+        },
         "labelFormatter": { "$ref": "#/$defs/formatter" },
         "maxRows": { "type": "number" },
         "itemMarker": {
@@ -507,7 +512,20 @@
         "itemLabelText": {
           "description": "Item label: constant text or an expression over d.label / d.value and i.",
           "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/exprObject" }, { "$ref": "#/$defs/unsupportedFn" }]
-        }
+        },
+        "itemValueText": {
+          "description": "Value written after each item label: constant or an expression over d.label / d.value / d.color and i.",
+          "anyOf": [{ "type": ["string", "number"] }, { "$ref": "#/$defs/exprObject" }]
+        },
+        "itemLabelFill": {
+          "description": "Item label color, or an expression returning one (d.color, i).",
+          "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/exprObject" }]
+        },
+        "itemBackgroundFill": {
+          "description": "Item background color, or an expression returning one (d.color, i); itemBackgroundFillOpacity mixes it with the page.",
+          "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/exprObject" }]
+        },
+        "itemBackgroundFillOpacity": { "type": "number" }
       },
       "additionalProperties": true
     },

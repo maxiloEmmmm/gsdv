@@ -852,3 +852,52 @@ fn polar_category_labels_use_the_room_beside_the_circle() {
     let (_, narrow) = render(spec, 40, 20);
     assert!(!narrow.contains("Research and Development"));
 }
+
+const LEGEND_BARS: &str = r#"{"type": "interval",
+  "data": [{"g": "Aa", "v": 3}, {"g": "Bb", "v": 5}],
+  "encode": {"x": "g", "y": "v", "color": "g"}, "legend": {"color": LEGEND}}"#;
+
+#[test]
+fn legend_layout_justify_content_aligns_the_items() {
+    let spec = |legend: &str| LEGEND_BARS.replace("LEGEND", legend);
+    let (_, start) = render(
+        &spec(r#"{"layout": {"justifyContent": "flex-start"}}"#),
+        60,
+        12,
+    );
+    assert!(start.lines().next().unwrap().starts_with("■ Aa"), "{start}");
+    let (_, end) = render(
+        &spec(r#"{"layout": {"justifyContent": "flex-end"}}"#),
+        60,
+        12,
+    );
+    assert!(end.lines().next().unwrap().trim_end().ends_with("■ Bb"));
+    assert!(end.lines().next().unwrap().trim_end().chars().count() >= 59);
+}
+
+#[test]
+fn legend_item_value_text_follows_the_label() {
+    let spec = LEGEND_BARS.replace("LEGEND", r#"{"itemValueText": {"expr": "[10, 20][i]"}}"#);
+    let (_, text) = render(&spec, 60, 12);
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.contains("■ Aa 10") && first.contains("■ Bb 20"),
+        "{first}"
+    );
+}
+
+#[test]
+fn legend_position_center_lists_items_in_the_middle() {
+    let spec = r#"{"type": "interval", "coordinate": {"type": "theta", "innerRadius": 0.5},
+      "data": [{"g": "Aa", "v": 3}, {"g": "Bb", "v": 5}],
+      "transform": [{"type": "stackY"}],
+      "encode": {"y": "v", "color": "g"}, "legend": {"color": {"position": "center"}}}"#;
+    let (_, text) = render(spec, 60, 20);
+    let lines: Vec<&str> = text.lines().collect();
+    let row_a = lines.iter().position(|l| l.contains("■ Aa")).expect("Aa");
+    let row_b = lines.iter().position(|l| l.contains("■ Bb")).expect("Bb");
+    assert_eq!(row_b, row_a + 1, "{text}");
+    assert!((7..=12).contains(&row_a), "{text}");
+    let col = lines[row_a].split("■ Aa").next().unwrap().chars().count();
+    assert!((20..=36).contains(&col), "{text}");
+}

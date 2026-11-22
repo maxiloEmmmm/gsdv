@@ -678,7 +678,7 @@ fn layout_view(
         top += i32::from(t.scale) + i32::from(t.subtitle.is_some());
     }
     let mut legends: Vec<LegendPlan> = Vec::new();
-    let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>, Opt)> = Vec::new();
+    let mut side_legends: Vec<(usize, Side, i32, Vec<LegendEntry>, Vec<String>, Opt)> = Vec::new();
     let mut legend_rows_bottom = 0;
     for (si, desc) in view.scales.iter().enumerate() {
         let name = &*desc.name;
@@ -744,12 +744,18 @@ fn layout_view(
         // 分类图例：`● 标签` 流式排列。
         let entries = legend_entries(view, scale, name, &lo);
         let max_rows = lo.get("maxRows").num().map_or(3, |n| n as i32);
-        if matches!(position.as_str(), "right" | "left") {
-            // 竖排：每项一行，放在绘图区一侧（宽度取最长标签，最多三分之一宽）。
+        if matches!(position.as_str(), "right" | "left" | "center") {
+            // 竖排：每项一行，放在绘图区一侧（宽度取最长标签，最多三分之一宽）；
+            // `center`（G2：绘图区中央、纵向排列，常放在环形图中间）不占边。
             let cap = (vw / 3).max(6) - 2;
             let labels: Vec<String> = entries.iter().map(|e| truncate(&e.1, cap)).collect();
             let lw = labels.iter().map(|l| width(l) + 2).max().unwrap_or(0);
-            side_legends.push((si, position == "left", lw, entries, labels, lo.clone()));
+            let side = match position.as_str() {
+                "left" => Side::Left,
+                "right" => Side::Right,
+                _ => Side::Center,
+            };
+            side_legends.push((si, side, lw, entries, labels, lo.clone()));
             continue;
         }
         let mut items = Vec::new();
@@ -788,7 +794,12 @@ fn layout_view(
         for it in &mut items {
             it.y += base;
         }
-        // 居中（G2 图例默认居中）。
+        // 横向对齐：默认居中；`layout.justifyContent`（G2 flex 布局）可以靠左 / 靠右。
+        let justify = lo
+            .at("layout")
+            .get("justifyContent")
+            .str()
+            .unwrap_or("center");
         for r in 0..rows {
             let row_items: Vec<usize> = items
                 .iter()
@@ -798,7 +809,11 @@ fn layout_view(
                 .collect();
             if let (Some(&first), Some(&last)) = (row_items.first(), row_items.last()) {
                 let used = items[last].x + items[last].width - items[first].x;
-                let shift = ((vw - used) / 2).max(0);
+                let shift = match justify {
+                    "flex-start" | "start" | "left" => 0,
+                    "flex-end" | "end" | "right" => (vw - used).max(0),
+                    _ => ((vw - used) / 2).max(0),
+                };
                 for &i in &row_items {
                     items[i].x += shift;
                 }
@@ -821,14 +836,14 @@ fn layout_view(
     }
     // 竖排图例（legend.position: right / left）：在标题、横排图例之下垂直居中。
     let (mut side_left, mut side_right) = (0, 0);
-    for (si, left, lw, entries, labels, lo) in side_legends {
+    for (si, side, lw, entries, labels, lo) in side_legends {
         let avail = (vh - top - legend_rows_bottom).max(1);
         let n = (entries.len() as i32).min(avail);
         let y0 = vy + top + ((avail - n) / 2).max(0);
-        let x0 = if left {
-            vx + side_left
-        } else {
-            vx + vw - side_right - lw
+        let x0 = match side {
+            Side::Left => vx + side_left,
+            Side::Right => vx + vw - side_right - lw,
+            Side::Center => vx + ((vw - lw) / 2).max(0),
         };
         let items: Vec<LegendItem> = entries
             .into_iter()
@@ -854,10 +869,10 @@ fn layout_view(
             rect: (x0, y0, lw, n),
             opts: lo,
         });
-        if left {
-            side_left += lw + 1;
-        } else {
-            side_right += lw + 1;
+        match side {
+            Side::Left => side_left += lw + 1,
+            Side::Right => side_right += lw + 1,
+            Side::Center => {}
         }
     }
     // 分面的行列标题（`_facet.colTitle` / `rowTitle`）：列标题占上方（或下方）一行，
@@ -1691,6 +1706,14 @@ fn layout_view(
     }
 }
 
+/// 竖排图例放在哪里。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+    Center,
+}
+
 /// 一个分类图例项：（值，文字，颜色，标记）。
 pub type LegendEntry = (Value, String, Rgb, char);
 
@@ -1733,6 +1756,31 @@ pub fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> V
                     *label = f(r, Some(value)).to_string();
                 }
                 _ => {}
+            }
+        }
+    }
+    // G2 `itemValueText`：标签后面的数值（常量或按项求值）。
+    let value_text = lo.get("itemValueText");
+    if !value_text.is_null() {
+        let expr = value_text
+            .expr_src()
+            .filter(|_| !matches!(value_text, Opt::Num(_)))
+            .and_then(|s| crate::expr::Expr::parse(s).ok());
+        for (i, (value, label, color, _)) in entries.iter_mut().enumerate() {
+            let scope = crate::guide::LegendScope {
+                label: label.clone(),
+                value: value.clone(),
+                color: *color,
+                index: i,
+            };
+            let v = match (&expr, value_text) {
+                (Some(e), _) => e.eval(&scope),
+                (None, Opt::Num(n)) => Value::Num(*n),
+                _ => Value::Null,
+            };
+            if !v.is_null() {
+                label.push(' ');
+                label.push_str(&v.to_string());
             }
         }
     }

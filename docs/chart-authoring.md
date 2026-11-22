@@ -741,7 +741,11 @@ or an expression using `value`: `"value + ' ms'"`.
   vertically (one character per row — use it only for short category names).
 - `legend`: `false` or `{"color": {"position": "top" | "bottom" | "left" | "right",
   "itemMarker": "diamond", "itemLabelText": {"expr": "d.label + ' (' + (i + 1) + ')'"}}}`
-  (`itemMarker` may also be an expression returning a symbol name per item).
+  (`itemMarker` may also be an expression returning a symbol name per item). `itemValueText`
+  appends a value after each label; `itemLabelFill` / `itemBackgroundFill` (+
+  `itemBackgroundFillOpacity`) color the label / item background (string or expression over
+  `d.color`, `i`); `"layout": {"justifyContent": "flex-start"}` left-aligns a top legend;
+  `"position": "center"` lists the items in the middle of the plot (inside a donut).
 - `labels`: array of `{"text": field | expr, "position": "top" | "right" | "inside" |
   "outside" | ..., "formatter": "...", "transform": [{"type": "overlapHide"}]}`.
 - `tooltip`: `false` or `{"title": "field", "items": ["field", {"field": "v", "name": "Value",
