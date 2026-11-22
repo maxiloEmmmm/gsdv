@@ -398,6 +398,22 @@ impl PanelView {
         true
     }
 
+    /// 面板 md 块里的 ```chart：上一帧出现在屏幕上、还没播 enter 动画的从现在开始（`batch_end` 调用）。
+    pub(super) fn start_visible_enters(&mut self, now: Instant) -> bool {
+        let mut started = false;
+        for markdown in self.markdown.values_mut() {
+            started |= markdown.charts.start_visible_enters(now);
+        }
+        started
+    }
+
+    /// 新一帧开始前清 md 块里图表的可见标记（绘制时重新标记）。
+    pub(super) fn begin_frame(&mut self) {
+        for markdown in self.markdown.values_mut() {
+            markdown.charts.begin_frame();
+        }
+    }
+
     /// 可见图表最早的动画帧。
     pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
         let charts = self

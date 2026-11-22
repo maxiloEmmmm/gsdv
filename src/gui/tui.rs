@@ -2417,6 +2417,10 @@ impl TuiState {
                 self.dirty = true;
             }
         }
+        // 面板 md 块里的 ```chart 同样等到第一次出现在屏幕上再播 enter 动画。
+        if self.panel_view.start_visible_enters(now) {
+            self.dirty = true;
+        }
         if self
             .markdown_workbenches
             .items
@@ -5149,6 +5153,7 @@ impl TuiState {
         for item in self.markdown_workbenches.items.values_mut() {
             item.charts.begin_frame();
         }
+        self.panel_view.begin_frame();
         self.splitter_regions.clear();
         self.cursor_position = None;
         // 复用上上帧的内存：Renderer 提交时与 self.frame 交换。
