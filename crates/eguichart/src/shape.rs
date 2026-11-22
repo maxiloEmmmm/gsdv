@@ -103,6 +103,22 @@ fn paint_generic(
         let _ = t;
         return paint_text(el, st, view, canvas);
     }
+    // G2 ribbon（桑基图的带子、和弦图穿过圆心的弦带）：四个角点 + 曲线边。
+    if &*el.shape == "ribbon" && el.norm.len() == 4 {
+        let pts: Vec<Pos2> =
+            termchart::mark::ribbon_polygon(&el.norm, &view.coord, view.kind.polar)
+                .into_iter()
+                .map(px)
+                .filter(|p| finite(*p))
+                .collect();
+        if let Some(f) = &st.fill {
+            fill_paint(canvas, &pts, f);
+        }
+        if let Some(ls) = line_style(st) {
+            canvas.stroke(&pts, true, &ls);
+        }
+        return;
+    }
     match el.norm.len() {
         0 => {}
         1 => paint_point(el, st, view, canvas),
