@@ -389,6 +389,7 @@
         },
         "offset": { "description": "Color scales: transform of t in [0, 1] before reading the palette, as an expression of d ({\"expr\": \"1 - d\"}). Time scales: timezone offset in ms." },
         "unknown": {},
+        "relations": { "type": "array", "description": "[[condition, output], ...] applied before the scale: condition is a value or an expression of d ({\"expr\": \"d === null\"}); e.g. [[{\"expr\": \"d === null\"}, \"#eee\"]] colors missing values." },
         "utc": { "type": "boolean" },
         "facet": { "type": "boolean" },
         "labelFormatter": { "$ref": "#/$defs/formatter" }

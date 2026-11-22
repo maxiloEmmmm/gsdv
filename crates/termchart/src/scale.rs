@@ -245,6 +245,29 @@ pub struct Scale {
     knots: Vec<(f64, f64)>,
     /// 自定义刻度（G2 `tickMethod`）。
     tick_method: Option<TickFn>,
+    /// G2 `relations`：`[[条件, 输出], …]`，条件是值或表达式（`{expr: "d === null"}`），先于比例尺映射。
+    relations: Vec<(Relation, Opt)>,
+}
+
+/// `relations` 的条件。
+#[derive(Debug, Clone)]
+enum Relation {
+    Value(Value),
+    Test(Expr),
+}
+
+fn parse_relations(o: &Opt) -> Vec<(Relation, Opt)> {
+    o.arr()
+        .iter()
+        .filter_map(|pair| {
+            let (cond, out) = (pair.arr().first()?, pair.arr().get(1)?);
+            let rel = match cond {
+                Opt::Obj(_) => Relation::Test(Expr::parse(cond.expr_src()?).ok()?),
+                c => Relation::Value(c.to_value()),
+            };
+            Some((rel, out.clone()))
+        })
+        .collect()
 }
 
 /// [`TickMethod`] 的包装（比例尺可以 `Debug`）。
@@ -638,6 +661,7 @@ impl ScaleDesc {
             breaks: Vec::new(),
             knots: Vec::new(),
             tick_method: tick_method(opts.get("tickMethod")).map(TickFn),
+            relations: parse_relations(opts.get("relations")),
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -1668,8 +1692,43 @@ impl Scale {
         }
     }
 
+    /// `relations` 里命中的输出（G2：函数条件优先，再按值查）。
+    fn related(&self, value: &Value) -> Option<&Opt> {
+        if self.relations.is_empty() {
+            return None;
+        }
+        // 数值列里的缺失值是 NaN；JS 里是 null。
+        let value = &match value {
+            Value::Num(n) if n.is_nan() => Value::Null,
+            v => v.clone(),
+        };
+        struct V<'a>(&'a Value);
+        impl Scope for V<'_> {
+            fn field(&self, _: &str) -> Value {
+                Value::Null
+            }
+            fn var(&self, name: &str) -> Option<Value> {
+                matches!(name, "d" | "value" | "x" | "datum").then(|| self.0.clone())
+            }
+        }
+        let tests = self.relations.iter().filter_map(|(r, out)| match r {
+            Relation::Test(e) => e.eval(&V(value)).truthy().then_some(out),
+            Relation::Value(_) => None,
+        });
+        let values = self.relations.iter().filter_map(|(r, out)| match r {
+            Relation::Value(v) => {
+                (v.is_null() == value.is_null() && v.to_key() == value.to_key()).then_some(out)
+            }
+            Relation::Test(_) => None,
+        });
+        tests.chain(values).next()
+    }
+
     /// 映射到颜色。
     pub fn map_color(&self, value: &Value) -> Option<Rgb> {
+        if let Some(out) = self.related(value) {
+            return out.str().and_then(Rgb::parse);
+        }
         match (&self.range, self.kind) {
             (_, Kind::Identity) | (_, Kind::Constant) => match value {
                 Value::Str(s) => Rgb::parse(s),
@@ -1715,6 +1774,9 @@ impl Scale {
 
     /// 映射到字符串（形状名）。
     pub fn map_str(&self, value: &Value) -> Option<Arc<str>> {
+        if let Some(out) = self.related(value) {
+            return out.arc_str();
+        }
         match &self.range {
             Range::Str(names) if !names.is_empty() => {
                 self.index_of(value).map(|i| names[i % names.len()].clone())

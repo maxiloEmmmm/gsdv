@@ -396,3 +396,21 @@ fn color_interpolate_hcl_differs_from_rgb_in_the_middle() {
     // 端点不变。
     assert_eq!(hcl.map_color(&Value::Num(0.0)), Some(Rgb(255, 0, 0)));
 }
+
+#[test]
+fn color_relations_map_values_before_the_scale() {
+    let s = desc(
+        "color",
+        Kind::Sequential,
+        Domain::Num(0.0, 10.0),
+        opt! {"palette" => "blues", "relations" => vec![
+            Opt::Arr(vec![opt! {"expr" => "d === null"}, Opt::from("#eeeeee")]),
+            Opt::Arr(vec![Opt::from(0.0), Opt::from("#ffffff")]),
+        ]},
+    )
+    .instantiate(&[], None);
+    assert_eq!(s.map_color(&Value::Null), Rgb::parse("#eeeeee"));
+    assert_eq!(s.map_color(&Value::Num(0.0)), Rgb::parse("#ffffff"));
+    let blues = palette::ramp("blues").unwrap();
+    assert_eq!(s.map_color(&Value::Num(10.0)), Some(blues.at(1.0)));
+}
