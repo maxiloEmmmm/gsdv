@@ -353,6 +353,28 @@ impl DomainBuilder {
     }
 }
 
+/// 用比较表达式比较两个类别：变量 `a` / `d` 是第一个，`b` / `i` 是第二个（转换工具把
+/// `(a, b) =>` 的第二个参数写成 `i`）。结果不是数时视为相等。
+fn compare_with(e: &crate::expr::Expr, a: &Value, b: &Value) -> std::cmp::Ordering {
+    struct Pair<'a>(&'a Value, &'a Value);
+    impl crate::expr::Scope for Pair<'_> {
+        fn field(&self, _: &str) -> Value {
+            Value::Null
+        }
+        fn var(&self, n: &str) -> Option<Value> {
+            match n {
+                "a" | "d" | "datum" => Some(self.0.clone()),
+                "b" | "i" => Some(self.1.clone()),
+                _ => None,
+            }
+        }
+    }
+    e.eval(&Pair(a, b))
+        .as_f64()
+        .filter(|x| !x.is_nan())
+        .map_or(std::cmp::Ordering::Equal, |x| x.total_cmp(&0.0))
+}
+
 /// 推断比例尺类型（G2 `inferScaleType`）。
 pub fn infer_kind(
     name: &str,
@@ -492,6 +514,14 @@ impl ScaleDesc {
                         _ => a.to_key().cmp(&b.to_key()),
                     });
                 }
+                // G2 `compare: (a, b) => number`：按比较函数给类别排序（转换后 a、b 是 d、i）。
+                if let Some(cmp) = opts
+                    .get("compare")
+                    .expr_src()
+                    .and_then(|src| crate::expr::Expr::parse(src).ok())
+                {
+                    scale.cats.sort_by(|a, b| compare_with(&cmp, a, b));
+                }
                 scale.reindex();
             }
             Kind::Quantile => {
@@ -551,8 +581,9 @@ impl ScaleDesc {
                 // 终端默认只对数值轴（y）取整：x 连续轴（序号、时间）取整会在右侧留出大片空白，
                 // 极坐标的角度（theta / radial 的 y）取整会让饼图合不拢（由 prepare 写入 nice: false）。
                 // 显式 domainMin / domainMax 的一端保持原值，只取整另一端。
+                // 对数轴不默认取整：取整到 10 的幂会让 0.5..7 的数据只占一半高度。
                 let nice_default = name.starts_with('y')
-                    && self.kind != Kind::Time
+                    && !matches!(self.kind, Kind::Time | Kind::Log)
                     && explicit.is_empty()
                     && !(min.is_some() && max.is_some());
                 let nice = opts.get("nice").bool();
@@ -1205,7 +1236,11 @@ impl Scale {
                 self.thresholds.iter().map(|&t| Value::Num(t)).collect()
             }
             _ => {
-                let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), false);
+                let resolution = match &self.formatter {
+                    Some(Formatter::Number(f)) if !self.temporal => f.resolution(),
+                    _ => None,
+                };
+                let t = self.linear_ticks(resolution);
                 if self.temporal {
                     t.values
                         .into_iter()
@@ -1216,6 +1251,28 @@ impl Scale {
                 }
             }
         }
+    }
+
+    /// 线性刻度；`resolution`（定点格式能区分的最小间隔）给定时，步长取它的整数倍：
+    /// 逐步减少刻度数直到步长合适（`.0%` 下 2.5% 的步长换成 5%）。
+    fn linear_ticks(&self, resolution: Option<f64>) -> ticks::Ticks {
+        let target = self.tick_count.max(2);
+        let t = ticks::linear(self.d0, self.d1, target, false);
+        let Some(r) = resolution.filter(|r| *r > 0.0) else {
+            return t;
+        };
+        let fits = |t: &ticks::Ticks| {
+            let k = t.step / r;
+            k >= 1.0 - 1e-9 && (k - k.round()).abs() < 1e-6
+        };
+        if fits(&t) {
+            return t;
+        }
+        (2..target)
+            .rev()
+            .map(|n| ticks::linear(self.d0, self.d1, n, false))
+            .find(|t| fits(t))
+            .unwrap_or(t)
     }
 
     /// 完整精度的格式化（tooltip）：有用户格式化器时用它，否则数值取最短表示、时间精确到秒。

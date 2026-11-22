@@ -330,3 +330,111 @@ fn column_data_connector_turns_columns_into_rows() {
     let (c, _) = render(spec, 40, 12);
     assert_eq!(c.plan().unwrap().elements.len(), 2);
 }
+
+fn y_scale(c: &Chart) -> crate::scale::Scale {
+    let view = &c.plan().unwrap().views[0];
+    view.scales
+        .iter()
+        .find(|s| &*s.name == "y")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn log_y_is_not_niced_to_powers_of_ten_by_default() {
+    let spec = r#"{"type": "line", "data": [{"x": 1, "y": 0.5}, {"x": 2, "y": 7}],
+        "encode": {"x": "x", "y": "y"}, "scale": {"y": {"type": "log"}}}"#;
+    let (c, _) = render(spec, 60, 20);
+    let s = y_scale(&c);
+    assert_eq!((s.d0, s.d1), (0.5, 7.0));
+}
+
+#[test]
+fn fixed_precision_formatter_gets_ticks_at_its_resolution() {
+    // `.0%` 只能显示整数百分比：2.5% 的步长会显示成 3%、8%…，改用 5% 的步长。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 0}, {"x": 2, "y": 0.225}],
+        "encode": {"x": "x", "y": "y"}, "scale": {"y": {"labelFormatter": ".0%", "tickCount": 10}}}"#;
+    let (c, _) = render(spec, 60, 30);
+    let s = y_scale(&c);
+    let labels: Vec<String> = s.ticks().iter().map(|v| s.format(v)).collect();
+    for w in s.ticks().windows(2) {
+        let step = w[1].as_f64().unwrap() - w[0].as_f64().unwrap();
+        assert!(
+            ((step * 100.0) - (step * 100.0).round()).abs() < 1e-9,
+            "{labels:?}"
+        );
+    }
+}
+
+#[test]
+fn scale_compare_orders_categories() {
+    let spec = r#"{"type": "interval", "data": [{"t": "2015-11-19", "v": 1}, {"t": "2015-11-17", "v": 2}, {"t": "2015-11-18", "v": 3}],
+        "encode": {"x": "t", "y": "v"},
+        "scale": {"x": {"type": "band", "compare": {"expr": "Date(d).getTime() - Date(i).getTime()"}}}}"#;
+    let (c, _) = render(spec, 60, 20);
+    let view = &c.plan().unwrap().views[0];
+    let x = view.scales.iter().find(|s| &*s.name == "x").unwrap();
+    let days: Vec<i64> = x
+        .cats
+        .iter()
+        .map(|v| match v {
+            crate::data::Value::Time(t) => *t,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(days.windows(2).all(|w| w[0] < w[1]), "{days:?}");
+}
+
+#[test]
+fn axis_array_entry_title_null_hides_the_title() {
+    let spec = r#"{"type": "line", "data": [{"d": 1, "t": 1}, {"d": 2, "t": 3}], "encode": {"x": "d", "y": "t"},
+        "axis": {"x": [{"title": null, "position": "top"}, {"title": null}]}}"#;
+    let (c, _) = render(spec, 60, 20);
+    let view = &c.plan().unwrap().views[0];
+    let x_axes: Vec<_> = view
+        .axes
+        .iter()
+        .filter(|a| matches!(a.position, "top" | "bottom"))
+        .collect();
+    assert_eq!(x_axes.len(), 2);
+    assert!(x_axes.iter().all(|a| a.title.is_none()), "{x_axes:?}");
+}
+
+#[test]
+fn encode_expression_returning_an_array_splits_into_y_and_y1() {
+    let spec = r#"{"type": "link", "data": [{"k": "a", "v": 30}, {"k": "b", "v": 10}],
+        "encode": {"x": ["k", "k"], "y": {"expr": "[0, d.v]"}}}"#;
+    let (c, _) = render(spec, 40, 16);
+    let plan = c.plan().unwrap();
+    let el = &plan.elements[0];
+    // 线段从 0 画到 v：两个端点的 y 不同。
+    assert!((el.norm[0].1 - el.norm[1].1).abs() > 0.5, "{:?}", el.norm);
+}
+
+#[test]
+fn x_slider_window_refits_the_y_domain() {
+    let rows: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"x": {i}, "y": {}}}"#,
+                if i < 10 { 10 } else { 100 + i }
+            )
+        })
+        .collect();
+    let spec = format!(
+        r#"{{"type": "line", "data": [{}], "encode": {{"x": "x", "y": "y"}},
+             "slider": {{"x": {{"values": [0, 0.4]}}}}}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 60, 20);
+    let s = y_scale(&c);
+    assert!(s.d1 < 50.0, "窗口里只有 10：{} {}", s.d0, s.d1);
+}
+
+#[test]
+fn legend_of_a_scale_without_data_is_hidden() {
+    let spec = r#"{"type": "cell", "data": [{"x": "a", "y": "b"}],
+        "encode": {"x": "x", "y": "y", "color": {"expr": "d.missing"}}}"#;
+    let (c, _) = render(spec, 40, 12);
+    assert!(c.plan().unwrap().views[0].legends.is_empty());
+}

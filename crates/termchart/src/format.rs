@@ -81,6 +81,17 @@ pub struct NumberFormat {
 }
 
 impl NumberFormat {
+    /// 定点格式（`f`、`%`）能区分的最小数值间隔：`.0%` → 0.01，`.1f` → 0.1。其他格式（有效数字、
+    /// SI 前缀、默认）返回 `None`。刻度步长要是它的整数倍，否则 2.5% 会显示成 3%。
+    pub fn resolution(&self) -> Option<f64> {
+        let p = self.precision? as i32;
+        match self.kind {
+            Some('f') => Some(10f64.powi(-p)),
+            Some('%') => Some(10f64.powi(-p) / 100.0),
+            _ => None,
+        }
+    }
+
     /// 解析规格；不合法时返回 `None`。
     pub fn parse(spec: &str) -> Option<NumberFormat> {
         let chars: Vec<char> = spec.chars().collect();

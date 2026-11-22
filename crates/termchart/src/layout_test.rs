@@ -638,3 +638,29 @@ fn title_align_right_and_subtitle_fill_are_applied() {
     let cell = raster.cell(right as u16 - 1, 1);
     assert_eq!(cell.fg, crate::color::Rgb::parse("red"));
 }
+
+#[test]
+fn line_labels_stay_inside_the_plot_and_dodge_up_from_the_x_axis() {
+    // 最低点的标签（下方）和最左边点的标签不压坐标轴。
+    let rows: Vec<String> = (0..6)
+        .flat_map(|i| {
+            [
+                format!(r#"{{"x": {i}, "y": {}, "s": "a"}}"#, 1 + i % 2),
+                format!(r#"{{"x": {i}, "y": {}, "s": "b"}}"#, 1 + (i + 1) % 2),
+            ]
+        })
+        .collect();
+    let spec = format!(
+        r#"{{"type": "line", "data": [{}], "encode": {{"x": "x", "y": "y", "series": "s"}},
+             "labels": [{{"text": "y", "dy": 20, "transform": [{{"type": "overlapDodgeY"}}]}},
+                        {{"text": "s", "dx": -40, "selector": "first"}}], "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 50, 14);
+    let view = &c.plan().unwrap().views[0];
+    let (px, py, _, ph) = view.plot;
+    for l in view.labels.iter().filter(|l| l.show) {
+        assert!(l.x >= px as i32, "{l:?}\n{text}");
+        assert!(l.y >= py as i32 && l.y < (py + ph) as i32, "{l:?}\n{text}");
+    }
+}

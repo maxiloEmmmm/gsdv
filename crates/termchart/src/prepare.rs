@@ -116,9 +116,9 @@ pub(crate) fn normalize_guides(o: &mut Opt) {
             .as_obj()
             .map(|g| g.iter().map(|(k, _)| k.to_string()).collect())
             .unwrap_or_default();
-        for ch in entries {
-            let entry = guides.get(&ch).clone();
-            let fixed = match entry {
+        // 子选项里的 null 也是关闭；`axis.x` 是数组（一个比例尺多条坐标轴）时逐条处理。
+        let fix_entry = |entry: Opt| -> Opt {
+            match entry {
                 Opt::Null => Opt::Bool(false),
                 Opt::Obj(_) => {
                     let mut e = entry;
@@ -130,6 +130,13 @@ pub(crate) fn normalize_guides(o: &mut Opt) {
                     e
                 }
                 other => other,
+            }
+        };
+        for ch in entries {
+            let entry = guides.get(&ch).clone();
+            let fixed = match entry {
+                Opt::Arr(items) => Opt::Arr(items.into_iter().map(fix_entry).collect()),
+                other => fix_entry(other),
             };
             guides.obj_mut().set(&ch, fixed);
         }
@@ -1431,10 +1438,53 @@ fn flat_encode(encode: &Opt, data: &Table) -> Vec<(String, Opt)> {
                     i += 1;
                 }
             }
+            // 返回数组的表达式（G2 `y: (d) => [0, d.value]`）：每个元素一个通道 y、y1…
+            _ if v.expr_src().and_then(array_items).is_some() => {
+                let items = v.expr_src().and_then(array_items).unwrap_or_default();
+                for (i, item) in items.into_iter().enumerate() {
+                    let name = if i == 0 {
+                        k.to_string()
+                    } else {
+                        format!("{k}{i}")
+                    };
+                    let mut e = Opt::obj();
+                    e.obj_mut().set("expr", Opt::from(item));
+                    out.push((name, e));
+                }
+            }
             _ => out.push((k.to_string(), v.clone())),
         }
     }
     out
+}
+
+/// 顶层是数组字面量的表达式（`[0, d.value]`）按顶层逗号拆成元素源码；不是时返回 `None`。
+fn array_items(src: &str) -> Option<Vec<String>> {
+    let inner = src.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut items = Vec::new();
+    let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0usize);
+    for (i, c) in inner.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => {
+                depth -= 1;
+                // `[a][0]`、`[a].concat(b)` 之类不是单个数组字面量。
+                if depth < 0 {
+                    return None;
+                }
+            }
+            (None, ',') if depth == 0 => {
+                items.push(inner[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(inner[start..].trim().to_string());
+    (items.len() >= 2 && items.iter().all(|s| !s.is_empty())).then_some(items)
 }
 
 /// 通道分组 key：`x1` → `x`，`y2` → `y`；独立通道用自身名字。

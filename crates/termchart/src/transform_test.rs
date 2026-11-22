@@ -215,3 +215,50 @@ fn sort_x_channel_option_sorts_by_that_channel() {
         .collect();
     assert_eq!(domain, vec!["a", "b", "c"]);
 }
+
+#[test]
+fn sort_y_without_by_sorts_numeric_categories_by_themselves() {
+    // point-aggregated：y 是星期几（数值），x 是小时；按 x 的最大值排会因为并列得到 4,5,6,0…
+    let mut rows = Vec::new();
+    for day in [4, 5, 6, 0, 1, 2, 3] {
+        for hour in [0, 23] {
+            rows.push(vec![("h", Value::from(hour)), ("d", Value::from(day))]);
+        }
+    }
+    let mut s = state(rows, &[("x", "h"), ("y", "d")]);
+    apply(&opt! {"type" => "sortY"}, &mut s).unwrap();
+    let domain: Vec<f64> = s
+        .opts
+        .at("scale.y.domain")
+        .arr()
+        .iter()
+        .filter_map(Opt::num)
+        .collect();
+    assert_eq!(domain, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+}
+
+#[test]
+fn group_merges_colors_at_the_same_xy_but_group_x_keeps_them() {
+    let rows = vec![
+        vec![
+            ("x", Value::from(1)),
+            ("y", Value::from(1)),
+            ("c", "a".into()),
+            ("v", 2.into()),
+        ],
+        vec![
+            ("x", Value::from(1)),
+            ("y", Value::from(1)),
+            ("c", "b".into()),
+            ("v", 3.into()),
+        ],
+    ];
+    let enc = [("x", "x"), ("y", "y"), ("color", "c"), ("size", "v")];
+    let mut s = state(rows.clone(), &enc);
+    apply(&opt! {"type" => "group", "size" => "sum"}, &mut s).unwrap();
+    assert_eq!(s.index.len(), 1);
+    assert_eq!(s.num("size", s.index[0]), 5.0);
+    let mut s = state(rows, &enc);
+    apply(&opt! {"type" => "groupX", "size" => "sum"}, &mut s).unwrap();
+    assert_eq!(s.index.len(), 2);
+}

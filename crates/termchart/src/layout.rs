@@ -215,6 +215,57 @@ fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Op
     None
 }
 
+/// G2 sliderFilter 的 adaptiveMode（默认 `filter`）：只有 x 方向的 slider 且窗口不是全部时，
+/// 主 y 比例尺（没有显式定义域）的定义域取窗口内各行的 y 值范围。返回（y 比例尺下标，最小，最大）。
+fn adaptive_y_domain(
+    view: &ViewPrep,
+    state: &ChartState,
+    vi: usize,
+    viewport: &dyn Fn(&ViewPrep, &ChartState, usize, &str) -> Option<(f64, f64)>,
+) -> Option<(usize, f64, f64)> {
+    if widget_opts(view, "slider", "x").is_none() || widget_opts(view, "slider", "y").is_some() {
+        return None;
+    }
+    let window = viewport(view, state, vi, "x")?;
+    let xi = view.scales.iter().position(|s| &*s.key == "x")?;
+    let yi = view.scales.iter().position(|s| &*s.key == "y")?;
+    let yd = &view.scales[yi];
+    if !yd.kind.is_continuous()
+        || ["domain", "domainMin", "domainMax"]
+            .iter()
+            .any(|k| !yd.opts.get(k).is_null())
+    {
+        return None;
+    }
+    let mut xs = view.scales[xi].instantiate(&[], None);
+    apply_viewport(&mut xs, Some(&window));
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for m in &view.marks {
+        let channels = |i: usize| -> Vec<&str> {
+            m.scale_of
+                .iter()
+                .filter(|(_, s)| *s == i)
+                .map(|(c, _)| &**c)
+                .collect()
+        };
+        let (xc, yc) = (channels(xi), channels(yi));
+        let Some(&x) = xc.first() else { continue };
+        for &r in &m.state.index {
+            let p = xs.map(&m.state.value(x, r));
+            if !(-1e-9..=1.0 + 1e-9).contains(&p) {
+                continue;
+            }
+            for &y in &yc {
+                let v = m.state.num(y, r);
+                if v.is_finite() {
+                    (lo, hi) = (lo.min(v), hi.max(v));
+                }
+            }
+        }
+    }
+    (lo <= hi).then_some((yi, lo, hi))
+}
+
 /// 离散位置比例尺的类别数（显式 `domain` 优先）。
 fn category_count(desc: &crate::scale::ScaleDesc) -> usize {
     let explicit = desc.opts.get("domain").arr().len();
@@ -598,6 +649,17 @@ fn layout_view(
         let Some(lo) = legend_opts(view, &desc.key) else {
             continue;
         };
+        // 没有数据的比例尺（自定义回调没能求值、数据为空）不画图例：0–1 的色带没有意义。
+        let explicit_domain = !desc.opts.get("domain").arr().is_empty();
+        let empty = match &desc.domain {
+            crate::scale::Domain::Empty => true,
+            crate::scale::Domain::Cat(c) => c.is_empty(),
+            crate::scale::Domain::Sorted(v) => v.is_empty(),
+            crate::scale::Domain::Num(a, b) => !(a.is_finite() && b.is_finite()),
+        };
+        if empty && !explicit_domain {
+            continue;
+        }
         let scale = &scales[si];
         // 同一字段的多个分类图例合并（G2 按字段合并 color / shape / size 图例）。
         if let Some(existing) = legends.iter_mut().find(|l| {
@@ -1100,10 +1162,22 @@ fn layout_view(
     // ---- 位置比例尺：按绘图区实例化 ----
     let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
     let vertical_len = if kind.polar { coord.square().3 } else { plot_h };
+    let adaptive = adaptive_y_domain(view, state, vi, &viewport);
     for (si, desc) in view.scales.iter().enumerate() {
         if !is_position(&desc.name) {
             continue;
         }
+        // slider 只控制 x 时，y 按窗口里的数据重新取定义域（G2 sliderFilter 的 adaptiveMode）。
+        let adapted;
+        let desc = match adaptive {
+            Some((yi, lo, hi)) if yi == si => {
+                let mut d = desc.clone();
+                d.domain = crate::scale::Domain::Num(lo, hi);
+                adapted = d;
+                &adapted
+            }
+            _ => desc,
+        };
         let along_x = (desc.name.starts_with('x')) != kind.transposed;
         let axis_o = if desc.name.starts_with('x') {
             axis_x.as_ref().map(|a| &a.opts)
@@ -1325,7 +1399,16 @@ fn layout_view(
             &mut labels,
         );
     }
-    label_transforms(view, &mut labels, (vx, vy, vw, vh), elements);
+    // 数据标签留在绘图区里（直角坐标）：左边不压 y 轴标签、上边不压标题 / 图例 / y 轴标题、
+    // 下边不压 x 轴那一行；右边可以用到视图右边（绘图区右侧本来就留了空）。
+    // 极坐标的外部标签本来就放在绘图区外的留边里，按视图收。
+    let label_area = if kind.polar {
+        (vx, vy, vw, vh)
+    } else {
+        let (px, py, ph) = (plot_x as i32, plot_y as i32, plot_h as i32);
+        (px, py, (vx + vw - px).max(1), ph.max(1))
+    };
+    label_transforms(view, &mut labels, label_area, elements);
     // slider / scrollbar 控件的位置：横向的在 x 轴标签（和标题）下面，竖向的在右侧坐标轴之外。
     let mut widgets = Vec::new();
     {
@@ -2732,7 +2815,8 @@ fn keep_in_view(
 }
 
 /// 标签变换：overlapHide（默认）、overlapDodgeY、exceedAdjust、overflowHide、contrastReverse。
-/// 最后把标签收进视图（终端里画到画布外的文字会被截掉）。
+/// 最后把标签收进标签区 `rect`（直角坐标是绘图区加右侧留边，极坐标是视图；终端里画到区外的
+/// 文字要么被截掉，要么压住坐标轴）。
 fn label_transforms(
     view: &ViewPrep,
     labels: &mut [LabelPlan],
@@ -2765,12 +2849,27 @@ fn label_transforms(
                 }
             }
             "overlapDodgeY" => {
+                let overlaps =
+                    |a: &LabelPlan, b: &LabelPlan| a.x < b.x + b.width && b.x < a.x + a.width;
                 labels.sort_by_key(|l| (l.y, l.x));
                 for i in 1..labels.len() {
                     for j in 0..i {
                         let (a, b) = (labels[j].clone(), &labels[i]);
-                        if a.y == b.y && a.x < b.x + b.width && b.x < a.x + a.width {
+                        if a.y == b.y && overlaps(&a, b) {
                             labels[i].y = a.y + 1;
+                        }
+                    }
+                }
+                // 往下推出了标签区（x 轴那一行）：从最下面往上收，压到的标签依次上移。
+                let bottom = vy + vh - 1;
+                for i in (0..labels.len()).rev() {
+                    if labels[i].y > bottom {
+                        labels[i].y = bottom;
+                    }
+                    let below = labels[i].clone();
+                    for j in (0..i).rev() {
+                        if labels[j].y >= below.y && overlaps(&labels[j], &below) {
+                            labels[j].y = below.y - 1;
                         }
                     }
                 }

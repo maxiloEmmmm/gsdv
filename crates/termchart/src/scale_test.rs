@@ -132,7 +132,16 @@ fn color_scales_use_palettes_and_ramps() {
 
 #[test]
 fn log_and_time_ticks_and_formatters() {
+    // 对数轴默认不取整（数据 1..950 占满高度）；显式 nice 时取整到 10 的幂。
     let s = desc("y", Kind::Log, Domain::Num(1.0, 950.0), Opt::Null).instantiate(&[], Some(5));
+    assert_eq!(s.d1, 950.0);
+    let s = desc(
+        "y",
+        Kind::Log,
+        Domain::Num(1.0, 950.0),
+        opt! {"nice" => true},
+    )
+    .instantiate(&[], Some(5));
     assert_eq!(s.d1, 1000.0);
     assert_eq!(s.ticks().len(), 4);
     let t0 = crate::time::parse_iso("2026-01-01").unwrap() as f64;

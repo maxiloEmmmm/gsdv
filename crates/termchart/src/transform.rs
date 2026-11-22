@@ -278,11 +278,13 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
         "stackY" => stack_y(spec, state),
         "normalizeY" => normalize_y(spec, state),
         "dodgeX" => dodge_x(spec, state),
-        "groupX" => group(spec, state, &["x"]),
-        "groupY" => group(spec, state, &["y"]),
-        "group" => group(spec, state, &["x", "y"]),
-        "groupColor" => group(spec, state, &["color"]),
-        "groupN" => group(spec, state, &[]),
+        // G2：groupX / groupY 按 [x | y, color, series] 分组；group 按 `channels`（默认 [x, y]），
+        // 颜色不同的点在同一 (x, y) 上合并成一个（point-aggregated 的气泡）。
+        "groupX" => group(spec, state, &["x"], true),
+        "groupY" => group(spec, state, &["y"], true),
+        "group" => group(spec, state, &["x", "y"], false),
+        "groupColor" => group(spec, state, &["color"], false),
+        "groupN" => group(spec, state, &[], true),
         "binX" => bin_x(spec, state),
         "bin" => bin_xy(spec, state),
         "sortX" => sort_domain(spec, state, "x"),
@@ -469,15 +471,24 @@ fn dodge_x(spec: &Opt, state: &mut MarkState) {
     state.opts.obj_mut().set("scale", scale);
 }
 
-fn group(spec: &Opt, state: &mut MarkState, by: &[&str]) {
+fn group(spec: &Opt, state: &mut MarkState, by: &[&str], with_series: bool) {
     let len = state.data.len();
+    let channels: Vec<&str> = spec
+        .get("channels")
+        .arr()
+        .iter()
+        .filter_map(Opt::str)
+        .collect();
     let mut keys: Vec<String> = match spec.get("groupBy") {
+        Opt::Null if !channels.is_empty() && !with_series => {
+            channels.iter().map(|s| s.to_string()).collect()
+        }
         Opt::Null => by.iter().map(|s| s.to_string()).collect(),
         _ => group_channels(spec, by),
     };
-    // 颜色、系列也参与分组（与 G2 groupN 的 `series` 行为一致）。
+    // groupX / groupY：颜色、系列也参与分组。
     for extra in ["color", "series"] {
-        if state.channel(extra).is_some() && !keys.iter().any(|k| k == extra) {
+        if with_series && state.channel(extra).is_some() && !keys.iter().any(|k| k == extra) {
             keys.push(extra.to_string());
         }
     }
@@ -746,13 +757,21 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
     let Some(key_col) = state.channel(channel).cloned() else {
         return;
     };
-    // G2 的 `by` 默认是通道自己（`{type: 'sortX', channel: 'x'}` 按 x 自身排序）；
-    // 什么都没给时终端版按另一个位置通道（数值）排序，这是 G2 示例里几乎总是想要的效果。
+    // G2 的 `by` 默认是通道自己（`{type: 'sortX', channel: 'x'}` 按 x 自身排序）。
+    // 什么都没给时：通道本身是数值或时间（星期几、小时）就按自身排（与 G2 相同）；是文字类别时
+    // 终端版按另一个位置通道（数值）排序，这是 G2 示例里几乎总是想要的效果。
+    let own_numeric = matches!(&*key_col.column, Column::Num(_) | Column::Time(_));
     let by = spec
         .get("by")
         .str()
         .or_else(|| spec.get("channel").str())
-        .unwrap_or(if channel == "y" { "x" } else { "y" })
+        .unwrap_or(if own_numeric {
+            channel
+        } else if channel == "y" {
+            "x"
+        } else {
+            "y"
+        })
         .to_string();
     let reducer = spec.get("reducer").str().unwrap_or("max").to_string();
     let reverse = spec.get("reverse").bool().unwrap_or(false);
@@ -787,7 +806,15 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
         };
         order.sort_by_key(|v| text_of(v));
     } else {
-        order.sort_by(|a, b| score(a).total_cmp(&score(b)));
+        // 聚合值相同时按类别自身的值排（而不是数据里首次出现的顺序）。
+        order.sort_by(|a, b| {
+            score(a)
+                .total_cmp(&score(b))
+                .then_with(|| match (a.as_f64(), b.as_f64()) {
+                    (Some(x), Some(y)) => x.total_cmp(&y),
+                    _ => std::cmp::Ordering::Equal,
+                })
+        });
     }
     if reverse {
         order.reverse();
