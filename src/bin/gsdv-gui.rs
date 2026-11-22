@@ -1,3 +1,9 @@
+// egui render helpers and terminal/TUI painters deliberately take the borrowed
+// pieces of state they need (ui, theme, rects, ids, callbacks) as plain
+// arguments; bundling them into ad-hoc structs across ~50 call sites would add
+// churn without clarity.
+#![allow(clippy::too_many_arguments)]
+
 #[allow(dead_code, unused_imports, unused_variables)]
 #[path = "../ai/mod.rs"]
 mod ai;
