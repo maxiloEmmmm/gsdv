@@ -6,7 +6,9 @@
 //! 终端做法：
 //! - wordCloud：字号无法改变，改为三档强调——大字加粗、中等正常、小字弱化；颜色照常编码。
 //!   沿螺旋（archimedean / rectangular）从中心向外找第一个放得下的位置，词与词左右至少隔一格，
-//!   完全确定性（不旋转、不随机）。放不下的词丢弃（与 d3-cloud 一样）。`imageMask` 不支持。
+//!   完全确定性（不旋转、不随机）。放不下的词丢弃（与 d3-cloud 一样）。字号最大的一档（只含块字形
+//!   字符时）放大两倍（[`crate::raster::Raster::put_scaled`]）。`imageMask`：与 d3-cloud 一样，
+//!   图片拉伸到绘图区，近白（RGB ≥ 250）的像素处不放词；图片由宿主提供（[`attach_image_masks`]）。
 //! - beeswarm：不用力导向模拟，改为按格（或盲文点）的贪心放置：每个点保持数值轴位置，在带宽内
 //!   从中线向两侧找第一个空位。整格放得下时每点一个字形，放不下时降到盲文点（每格 2×4）。
 
@@ -16,12 +18,84 @@ use crate::canvas::Resolution;
 use crate::raster::attr;
 use std::collections::HashMap;
 
+/// 遮罩网格最大边长（图片像素多于这个数时按比例取样；终端绘图区远小于它）。
+const MASK_MAX: u32 = 256;
+
+/// 把词云 `layout.imageMask` 的图片取样成遮罩网格，写进 mark 选项 `_imageMask`
+/// （`{w, h, bits}`，`bits` 一行行拼起来，`1` 表示近白、不放词）。图片还没提供时不写，
+/// 词照常铺满绘图区。由 [`crate::Chart`] 在布局前调用（布局本身拿不到图片仓库）。
+pub(crate) fn attach_image_masks(
+    prepared: &mut std::sync::Arc<crate::model::Prepared>,
+    images: &crate::image::ImageStore,
+) {
+    let mut found = Vec::new();
+    for (vi, view) in prepared.views.iter().enumerate() {
+        for (mi, m) in view.marks.iter().enumerate() {
+            if &*m.kind != "wordCloud" {
+                continue;
+            }
+            let Some(src) = m.state.opts.at("layout.imageMask").str() else {
+                continue;
+            };
+            if let Some(img) = images.get(src).filter(|i| i.width > 0 && i.height > 0) {
+                found.push((vi, mi, img));
+            }
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    // 只有真有遮罩时才复制一份 prepare 结果（通常与缓存共享）。
+    let prepared = std::sync::Arc::make_mut(prepared);
+    for (vi, mi, img) in found {
+        let m = &mut prepared.views[vi].marks[mi];
+        let (w, h) = (img.width.min(MASK_MAX), img.height.min(MASK_MAX));
+        let mut bits = String::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let px = (u64::from(x) * 2 + 1) * u64::from(img.width) / (2 * u64::from(w));
+                let py = (u64::from(y) * 2 + 1) * u64::from(img.height) / (2 * u64::from(h));
+                // d3-cloud createMask：画到空白画布上取像素，RGB 都 ≥ 250 的格子不放词
+                // （透明像素在画布上是 0，可以放）。
+                let white = img
+                    .pixel(px as u32, py as u32)
+                    .is_some_and(|(c, a)| a > 0.0 && c.0 >= 250 && c.1 >= 250 && c.2 >= 250);
+                bits.push(if white { '1' } else { '0' });
+            }
+        }
+        let mask = Opt::obj()
+            .with("w", f64::from(w))
+            .with("h", f64::from(h))
+            .with("bits", Opt::from(bits.as_str()));
+        m.state.opts.obj_mut().set("_imageMask", mask);
+    }
+}
+
+/// 绘图区 `w × h` 格里被遮罩挡住的格子（按格中心取样）。
+fn mask_cells(mask: &Opt, w: i32, h: i32) -> Option<Vec<bool>> {
+    let (mw, mh) = (mask.get("w").num()? as usize, mask.get("h").num()? as usize);
+    let bits = mask.get("bits").str()?.as_bytes();
+    if mw == 0 || mh == 0 || bits.len() != mw * mh {
+        return None;
+    }
+    let mut out = vec![false; (w * h) as usize];
+    for row in 0..h {
+        let my = ((f64::from(row) + 0.5) / f64::from(h) * mh as f64) as usize;
+        for x in 0..w {
+            let mx = ((f64::from(x) + 0.5) / f64::from(w) * mw as f64) as usize;
+            out[(row * w + x) as usize] = bits[my.min(mh - 1) * mw + mx.min(mw - 1)] == b'1';
+        }
+    }
+    Some(out)
+}
+
 /// 词云（G2 wordCloud，复合 mark：补齐 text / value 编码后展开成自身的放置部分）。
 pub struct WordCloud;
 
 /// 一个待放置的词。
 struct Word {
     row: u32,
+    text: String,
     width: i32,
     size: f64,
 }
@@ -131,6 +205,7 @@ impl Mark for WordCloud {
                 let width = unicode_width::UnicodeWidthStr::width(t.trim()) as i32;
                 (width > 0).then(|| Word {
                     row,
+                    text: t.clone(),
                     width,
                     size: ctx.state.num("value", row),
                 })
@@ -176,8 +251,15 @@ impl Mark for WordCloud {
         words.sort_by(|a, b| b.size.total_cmp(&a.size));
         let spiral_kind = layout.get("spiral").str().unwrap_or("archimedean");
         let mut occupied = vec![false; (w * h) as usize];
+        // `imageMask`：遮罩挡住的格子不放词（词自己的格子；左右的间隔可以落在遮罩上）。
+        let blocked = mask_cells(ctx.state.opts.get("_imageMask"), w, h);
         let free = |occ: &[bool], left: i32, row: i32, width: i32| -> bool {
             if row < 0 || row >= h || left < 0 || left + width > w {
+                return false;
+            }
+            if let Some(b) = &blocked
+                && (left..left + width).any(|x| b[(row * w + x) as usize])
+            {
                 return false;
             }
             // 左右各留一格间隔（贴边时不要求）。
@@ -201,25 +283,42 @@ impl Mark for WordCloud {
                     1
                 }
             };
+            // 字号最大的一档（加粗那档）放大两倍（每个字 2 列 × 2 行；kitty OSC 66 /
+            // DEC 双宽双高行的真大字，否则 3×5 块字体）；放不下时退回加粗的一行字。没有块字形的
+            // 字（中文）在不支持大字的终端上只会被拆成稀疏的单字，仍写成加粗的一行。
+            let big =
+                tier == 3 && h >= 8 && word.text.trim().chars().all(crate::bigtext::has_glyph);
+            let attempts: &[(i32, i32)] = if big {
+                &[(2, 4), (1, tier)]
+            } else {
+                &[(1, tier)]
+            };
             let mut placed = None;
-            for &(dx, dy) in &path {
-                let left = (cx + dx - f64::from(word.width) / 2.0).round() as i32;
-                let row = (cy + dy * c.aspect - 0.5).round() as i32;
-                if free(&occupied, left, row, word.width) {
-                    placed = Some((left, row));
-                    break;
+            'tries: for &(scale, mark) in attempts {
+                let (ww, wh) = (word.width * scale, scale);
+                for &(dx, dy) in &path {
+                    let left = (cx + dx - f64::from(ww) / 2.0).round() as i32;
+                    let row = (cy + dy * c.aspect - f64::from(wh) / 2.0).round() as i32;
+                    if (row..row + wh).all(|r| free(&occupied, left, r, ww)) {
+                        placed = Some((left, row, ww, wh, mark as usize));
+                        break 'tries;
+                    }
                 }
             }
-            let Some((left, row)) = placed else { continue };
-            for x in left..left + word.width {
-                occupied[(row * w + x) as usize] = true;
+            let Some((left, row, ww, wh, mark)) = placed else {
+                continue;
+            };
+            for r in row..row + wh {
+                for x in left..left + ww {
+                    occupied[(r * w + x) as usize] = true;
+                }
             }
             let u = (ox + f64::from(left) + 0.5 - c.x) / c.width;
             let v = (oy + f64::from(row) + 0.5 - c.y) / c.height;
-            // 点的个数记录强调档位（1 弱化、2 正常、3 加粗），不影响包围盒。
+            // 点的个数记录强调档位（1 弱化、2 正常、3 加粗、4 放大），不影响包围盒。
             out.push(Geom {
                 index: word.row,
-                points: vec![(u, v); tier],
+                points: vec![(u, v); mark],
                 series: Vec::new(),
                 z: Vec::new(),
             });
@@ -236,7 +335,7 @@ impl Mark for WordCloud {
         };
         let (x, y) = ctx.coord.map(p);
         let attrs = match el.norm.len() {
-            3 => attr::BOLD,
+            3 | 4 => attr::BOLD,
             1 => attr::DIM,
             _ => 0,
         };
@@ -245,6 +344,16 @@ impl Mark for WordCloud {
             bg: None,
             attrs: ctx.attrs | attrs,
         };
+        if el.norm.len() == 4 {
+            ctx.effects.scaled.push((
+                x.floor() as i32,
+                y.floor() as i32,
+                text.trim().to_string(),
+                style,
+                el.id,
+            ));
+            return;
+        }
         ctx.text(x.floor() as i32, y.floor() as i32, text.trim(), style, el);
     }
 }
@@ -470,16 +579,77 @@ mod tests {
         let raster = chart.render(60, 16, &ChartState::default(), Instant::now());
         let plain = raster.to_plain();
         // 每个放下的词都完整出现（没有被别的词覆盖）。
+        let scaled: Vec<String> = raster
+            .scaled_text()
+            .iter()
+            .map(|s| s.text.clone())
+            .collect();
         let plan = chart.plan().unwrap();
         assert!(plan.elements.len() >= 20, "{plain}");
         for el in &plan.elements {
             let t = el.text.as_deref().unwrap();
             assert!(
-                plain.lines().any(|l| l.split_whitespace().any(|w| w == t)),
+                scaled.iter().any(|s| s == t)
+                    || plain.lines().any(|l| l.split_whitespace().any(|w| w == t)),
                 "{t} 被覆盖\n{plain}"
             );
         }
-        assert!(plain.contains("word0"), "最大的词一定放得下\n{plain}");
+        assert!(
+            scaled.iter().any(|s| s == "word0"),
+            "最大的词放大两倍\n{plain}"
+        );
+    }
+
+    #[test]
+    fn word_cloud_draws_biggest_words_as_big_text_but_not_cjk() {
+        let spec = r#"{"type":"wordCloud","data":[{"text":"big","value":100},{"text":"大字","value":99},
+            {"text":"tiny","value":1},{"text":"small","value":2}],"layout":{"fontSize":[10,60]}}"#;
+        let mut chart = Chart::from_json(spec).unwrap();
+        let raster = chart.render(60, 16, &ChartState::default(), Instant::now());
+        let scaled: Vec<&str> = raster
+            .scaled_text()
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(scaled, ["big"], "{}", raster.to_plain());
+        assert!(raster.to_plain().contains("大字"));
+    }
+
+    #[test]
+    fn word_cloud_image_mask_keeps_words_off_white_pixels() {
+        // 左半白、右半黑的遮罩：d3-cloud 的近白像素不放词，所有词都落在右半边。
+        let (w, h) = (40u32, 20u32);
+        let mut rgba = Vec::new();
+        for _ in 0..h {
+            for x in 0..w {
+                let v = if x < w / 2 { 255 } else { 0 };
+                rgba.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let words: Vec<String> = (0..20)
+            .map(|i| format!(r#"{{"text":"w{i}","value":1}}"#))
+            .collect();
+        let spec = format!(
+            r#"{{"type":"wordCloud","data":[{}],"layout":{{"imageMask":"mask.png","fontSize":12}}}}"#,
+            words.join(",")
+        );
+        let mut chart = Chart::from_json(&spec).unwrap();
+        chart.render(60, 16, &ChartState::default(), Instant::now());
+        assert_eq!(chart.image_sources(), ["mask.png"]);
+        chart.provide_image_rgba("mask.png", w, h, rgba).unwrap();
+        let raster = chart.render(60, 16, &ChartState::default(), Instant::now());
+        let plain = raster.to_plain();
+        assert!(chart.image_sources().is_empty());
+        let mut seen = 0;
+        for line in plain.lines() {
+            for (i, ch) in line.chars().enumerate() {
+                if ch != ' ' {
+                    seen += 1;
+                    assert!(i >= 30, "遮罩白色一侧有字\n{plain}");
+                }
+            }
+        }
+        assert!(seen > 0, "{plain}");
     }
 
     #[test]

@@ -363,7 +363,20 @@ impl Chart {
     ) -> Result<(), crate::image::ImageError> {
         let image = crate::image::LoadedImage::from_bytes(bytes)?;
         self.images.insert(src, image);
+        self.invalidate_masks(src);
         Ok(())
+    }
+
+    /// 词云遮罩在布局时取样：遮罩图片到了要重新布局（图片 mark 在绘制时取图，不用）。
+    fn invalidate_masks(&mut self, src: &str) {
+        let uses = self.plan.as_ref().is_some_and(|p| {
+            p.marks.iter().flatten().any(|(_, opts, kind)| {
+                &**kind == "wordCloud" && opts.at("layout.imageMask").str() == Some(src)
+            })
+        });
+        if uses {
+            self.plan_key = None;
+        }
     }
 
     /// 提供宿主自己解码好的图片（RGBA8，行优先）。
@@ -376,6 +389,7 @@ impl Chart {
     ) -> Result<(), crate::image::ImageError> {
         let image = crate::image::LoadedImage::from_rgba(width, height, rgba)?;
         self.images.insert(src, image);
+        self.invalidate_masks(src);
         Ok(())
     }
 
@@ -391,6 +405,28 @@ impl Chart {
             return Vec::new();
         };
         let mut out: Vec<String> = Vec::new();
+        // 词云的 `layout.imageMask`（布局时取样成遮罩）。
+        for (_, opts, kind) in plan.marks.iter().flatten() {
+            if &**kind == "wordCloud"
+                && let Some(src) = opts.at("layout.imageMask").str()
+                && crate::image::needs_host(src)
+                && !self.images.has(src)
+                && !out.iter().any(|s| s == src)
+            {
+                out.push(src.to_string());
+            }
+        }
+        // 图片图案（`p(a)url`）。
+        for el in &plan.elements {
+            for src in el.texture.iter().flat_map(|t| t.image_sources()) {
+                if crate::image::needs_host(src)
+                    && !self.images.has(src)
+                    && !out.iter().any(|s| s == src)
+                {
+                    out.push(src.to_string());
+                }
+            }
+        }
         for el in &plan.elements {
             let image_mark = plan
                 .marks
@@ -452,7 +488,8 @@ impl Chart {
     ) -> Option<&Plan> {
         let key = (width, height, state.layout_key(), self.version);
         if self.plan_key != Some(key) {
-            let prepared = self.prepare().ok()?.clone();
+            let mut prepared = self.prepare().ok()?.clone();
+            crate::mark::attach_image_masks(&mut prepared, &self.images);
             let plan = layout(&prepared, width, height, state, self.options);
             let old = self.plan.replace(plan);
             // 数据变化（版本号变了）才做 morph；尺寸或状态变化不动画。

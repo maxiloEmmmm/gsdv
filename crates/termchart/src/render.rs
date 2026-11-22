@@ -180,7 +180,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
         draw_widgets(view, theme, raster);
-        draw_view_frames(view, raster);
+        draw_view_frames(view, theme, raster);
         fix_area_contrast(&areas, raster);
     }
     // 覆盖层：框选、tooltip。
@@ -203,6 +203,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
 fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
     if view.kind.polar {
         draw_polar_grid(view, theme, raster, canvas);
+        draw_polar_axis_line(view, theme, raster, canvas);
     }
     let (px, py, pw, ph) = view.plot;
     for axis in &view.axes {
@@ -277,7 +278,8 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
     let mut spokes: Vec<f64> = Vec::new();
     let shows_grid =
         |a: &crate::model::AxisPlan| a.grid && a.colors.grid_line != crate::model::GridLine::Hidden;
-    if arc.is_some_and(shows_grid) || radar.iter().any(|a| a.line) {
+    // radial 的 x 是半径方向的类别：它的网格不是辐射线（按角度画出来是起止角之间的弦）。
+    if (!view.kind.radial && arc.is_some_and(shows_grid)) || radar.iter().any(|a| a.line) {
         spokes = angles.clone();
     }
     // 同心环：（归一化半径，是否多边形）。
@@ -401,6 +403,50 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
                         fg: c.fg,
                         bg: None,
                         attrs: theme.grid.attrs,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// 圆弧轴（极坐标的 x）的 `line: true`：沿外圈画一圈轴线（盲文细线，轴线颜色），在图元之下。
+/// radial 的 x 是半径方向，没有外圈轴线。
+fn draw_polar_axis_line(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
+    let Some(axis) = view
+        .axes
+        .iter()
+        .find(|a| a.position == "arc" && a.line && !view.kind.radial)
+    else {
+        return;
+    };
+    canvas.reset(
+        Resolution::Braille,
+        u32::from(raster.width()),
+        u32::from(raster.height()),
+    );
+    let style = tick_style(theme.axis, axis.colors.line, theme);
+    let color = style.fg.unwrap_or(Rgb(150, 150, 150));
+    canvas.set_paint(Paint::opaque(color, 0, crate::raster::NO_ELEMENT));
+    let coord = &view.coord;
+    let pts: Vec<(f64, f64)> = (0..=192)
+        .map(|i| coord.map((f64::from(i) / 192.0, 0.0)))
+        .collect();
+    canvas.polyline(&pts);
+    let mut tmp = Raster::new(raster.width(), raster.height());
+    canvas.composite(&mut tmp, 0, 0);
+    for y in 0..raster.height() {
+        for x in 0..raster.width() {
+            let c = tmp.cell(x, y);
+            if c.ch != ' ' {
+                raster.put(
+                    i32::from(x),
+                    i32::from(y),
+                    c.ch,
+                    Style {
+                        fg: c.fg,
+                        bg: None,
+                        attrs: style.attrs,
                     },
                 );
             }
@@ -856,11 +902,16 @@ fn cast_shadow(
         }
     };
     // 不知道终端底色时，灰黑色的阴影（按白色页面写的"变暗"）画不出来：深色底上看不见，浅色底上
-    // 按深色底算出的颜色又是一块黑；很浅的颜色（白色页面上的淡影）在深色底上反而成了一圈亮光。
-    // 只画有颜色、不太浅的光晕（发光效果）。
-    let shadow = shadow.filter(|s| {
-        theme.background.is_some() || (saturation(s.color) > 0.25 && s.color.luminance() < 0.6)
-    });
+    // 按深色底算出的颜色又是一块黑。有颜色的阴影照画成光晕；很浅的颜色（白色页面上的淡粉影，
+    // contributor）强度压低，是一圈淡淡的同色光晕，不是一圈亮光。
+    let shadow = shadow
+        .filter(|s| theme.background.is_some() || saturation(s.color) > 0.25)
+        .map(|mut s| {
+            if theme.background.is_none() && s.color.luminance() >= 0.6 {
+                s.alpha = s.alpha.min(0.35);
+            }
+            s
+        });
     for (&(x, y), &c) in &body {
         if let Some(s) = shadow {
             let ox = (s.dx / 8.0).round() as i32;
@@ -1128,9 +1179,14 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 let dist = |p: (f64, f64)| (p.0 - cx).hypot((p.1 - cy) / view.coord.aspect);
                 // 标签互相压住时跳过后来的（radial 的类别沿半径排在同一行，挨得很近）。
                 let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+                // radial 的类别（G2 `axisLinear`）沿起始角那条半径排（数值 0 所在的边，归一化
+                // y = 1），文字放在扫过方向的反面：条从那里开始顺着角度长出去，不压住条的起点。
+                let radial_x = view.kind.radial && axis.position == "arc";
                 for t in axis.ticks.iter().filter(|t| t.show) {
                     // x 的圆弧轴：(pos, 0) 在外圈；radial 的 y（角度）：取该角度上离圆心更远的一端。
-                    let (x, y) = if axis.position == "arc" {
+                    let (x, y) = if radial_x {
+                        view.coord.map((t.pos, 1.0))
+                    } else if axis.position == "arc" {
                         view.coord.map((t.pos, 0.0))
                     } else {
                         let (a, b) = (view.coord.map((0.0, t.pos)), view.coord.map((1.0, t.pos)));
@@ -1138,6 +1194,42 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     };
                     let dx = x - cx;
                     let w = width(&t.label);
+                    let sweep = radial_x.then(|| {
+                        let (nx, ny) = view.coord.map((t.pos, 0.98));
+                        (nx - x, (ny - y) / view.coord.aspect)
+                    });
+                    if let Some((sx, sy)) = sweep {
+                        // 起始半径大致竖直（扫过方向横向）：文字放在左 / 右；大致水平：放上 / 下。
+                        let (x0, row) = if sx.abs() >= sy.abs() {
+                            let x0 = if sx > 0.0 {
+                                x - f64::from(w) - 1.0
+                            } else {
+                                x + 1.0
+                            };
+                            (x0.round() as i32, y.floor() as i32)
+                        } else {
+                            let row = if sy > 0.0 { y - 1.0 } else { y + 0.5 };
+                            ((x - f64::from(w) / 2.0).round() as i32, row.floor() as i32)
+                        };
+                        let row = row.clamp(view.rect.1, view.rect.1 + view.rect.3 - 1);
+                        let x0 = x0.max(view.rect.0);
+                        let x1 = x0 + w;
+                        if taken
+                            .iter()
+                            .any(|&(r, a, b)| r == row && x0 <= b && x1 >= a)
+                        {
+                            continue;
+                        }
+                        taken.push((row, x0, x1));
+                        raster.text(
+                            x0,
+                            row,
+                            &t.label,
+                            tick_style(theme.muted, t.fill, theme),
+                            view.rect.0 + view.rect.2,
+                        );
+                        continue;
+                    }
                     let lx = if dx.abs() < 1.0 {
                         x - f64::from(w) / 2.0
                     } else if dx > 0.0 {
@@ -1495,11 +1587,23 @@ fn draw_view_areas(
         (px + pw).ceil() as i32 - px.floor() as i32,
         (py + ph).ceil() as i32 - py.floor() as i32,
     );
+    // content 是图形映射的区域：`inset` 时比 main（绘图区）往里缩。
+    let c = &view.coord;
+    let content = if view.kind.polar || view.kind.three {
+        plot
+    } else {
+        (
+            c.x.floor() as i32,
+            c.y.floor() as i32,
+            (c.x + c.width).ceil() as i32 - c.x.floor() as i32,
+            (c.y + c.height).ceil() as i32 - c.y.floor() as i32,
+        )
+    };
     for (name, (x, y, w, h)) in [
         ("view", (vx, vy, vw, vh)),
         ("plot", (vx, vy, vw, vh)),
         ("main", plot),
-        ("content", plot),
+        ("content", content),
     ] {
         let key = |k: &str| st.get(&format!("{name}{k}"));
         let opacity = key("FillOpacity").num().unwrap_or(1.0) * key("Opacity").num().unwrap_or(1.0);
@@ -1551,7 +1655,7 @@ fn draw_view_areas(
 
 /// 视图区域的描边（`viewStroke`、`plotStroke`…）：在整个视图画完之后画，只画在空格上，
 /// 不盖住坐标轴标题、标签（终端里边框占据最外圈的格子，G2 的边框在组件下层）。
-fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
+fn draw_view_frames(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let st = &view.style;
     if st.is_null() {
         return;
@@ -1560,12 +1664,25 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
     let (px, py, pw, ph) = view.plot;
     // 主区域的框在绘图区外一圈；绘图区贴着视图边（`axis: false`、padding 0）时收回视图里，
     // 否则整个框都在画布外。
+    // `inset` 留出的边（图形映射区比绘图区小一格以上）：那一边的框画在留边里，不占绘图区外
+    // 那一行（常是坐标轴标题、图例）。
+    let c = &view.coord;
+    let inset_top = c.y - py >= 1.0 - 1e-9;
+    let inset_right = (px + pw) - (c.x + c.width) >= 1.0 - 1e-9;
     let (x0, y0) = (
         (px.floor() as i32 - 1).max(vx),
-        (py.floor() as i32 - 1).max(vy),
+        if inset_top {
+            py.floor() as i32
+        } else {
+            (py.floor() as i32 - 1).max(vy)
+        },
     );
     let (x1, y1) = (
-        ((px + pw).ceil() as i32 + 1).min(vx + vw),
+        if inset_right {
+            (px + pw).ceil() as i32
+        } else {
+            ((px + pw).ceil() as i32 + 1).min(vx + vw)
+        },
         ((py + ph).ceil() as i32 + 1).min(vy + vh),
     );
     let plot = (x0, y0, x1 - x0, y1 - y0);
@@ -1593,12 +1710,19 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
                 }
                 let cell = raster.cell(cx as u16, cy as u16);
                 if cell.ch == ' ' {
+                    // 按白色页面写的深色框线（`mainStroke: 'black'`）在深色底上看不见：
+                    // 对这一格的底色调亮度（保持色相）。
+                    let under = cell
+                        .bg
+                        .or(theme.background)
+                        .unwrap_or(crate::raster::ASSUMED_DARK);
                     raster.put(
                         cx,
                         cy,
                         ch,
                         Style {
                             bg: cell.bg,
+                            fg: style.fg.map(|f| f.legible_on(under, 2.0)),
                             ..style
                         },
                     );

@@ -143,3 +143,30 @@ fn without_panels_function_keys_stay_with_the_terminal() {
         TerminalInputShortcutScope::AgentSurface
     );
 }
+
+#[test]
+fn arrow_keys_in_modal_panel_scroll_it_instead_of_the_terminal() {
+    let (app, ctx) = app_with_panel("modal");
+    let events = route_key(&app, &ctx, egui::Key::PageDown);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AppEvent::LivePanelView(crate::gui::live_panel::LivePanelViewEvent::Scroll {
+            scroll: crate::gui::live_panel::PanelScroll::Pages(1),
+            ..
+        })
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AppEvent::InputTerminalBytes { .. })),
+        "PageDown must not be written to the agent terminal"
+    );
+    // 停靠的面板：方向键照常给终端。
+    let (app, ctx) = app_with_panel("right");
+    let events = route_key(&app, &ctx, egui::Key::ArrowDown);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AppEvent::LivePanelView(_)))
+    );
+}

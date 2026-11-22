@@ -242,9 +242,9 @@ impl Rgb {
     }
 
     /// 背景未知时半透明颜色的近似：返回颜色与是否加弱化属性（DIM，终端按自己的背景把前景淡化，
-    /// 约等于不透明度 0.5）。不透明度低于 [`DIM_BELOW`] 用弱化；两段内部再按透明度向同亮度的灰色
-    /// 褪色、并略微压向假定的深色底（[`crate::raster::ASSUMED_DARK`]，灰色没有彩度可褪），让不同的
-    /// 透明度（以及同色半透明叠加出的更高不透明度）仍然分得开——只有 DIM 时只剩"弱化 / 不弱化"两档。
+    /// 约等于不透明度 0.5）。不透明度低于 [`DIM_BELOW`] 用弱化；两段内部再按透明度压向假定的深色底
+    /// （[`crate::raster::ASSUMED_DARK`]）、保持色相与饱和度，让不同的透明度（以及同色半透明叠加出的
+    /// 更高不透明度）仍然分得开——只有 DIM 时只剩"弱化 / 不弱化"两档。
     pub fn unknown_backdrop(self, opacity: f64) -> (Rgb, bool) {
         let a = if opacity.is_nan() {
             1.0
@@ -256,12 +256,25 @@ impl Rgb {
         }
         let below = f64::from(DIM_BELOW) / 255.0;
         let dark = crate::raster::ASSUMED_DARK;
+        // 只压暗、不褪色：向近黑的深色底插值约等于按比例缩小 RGB，色相与（HSL）饱和度基本不变；
+        // 褪成灰色会让低透明度的浅色填充（象限图的浅绿 / 米色）只剩一样的灰。
+        // 压暗之后把 HSL 饱和度补回原色的水平：与灰色底混合会把彩度一起冲淡，弱化（DIM）和
+        // 整格底色的半亮度近似再冲一次，浅色填充就分不出色相了。
+        let (_, s0, _) = self.to_hsl();
+        let keep_hue = |c: Rgb| {
+            let (h, s, l) = c.to_hsl();
+            if h.is_nan() || s >= s0 {
+                c
+            } else {
+                Rgb::from_hsl(h, s0, l)
+            }
+        };
         if a >= below {
             let t = (1.0 - a) / (1.0 - below);
-            (self.desaturate(t * 0.3).lerp(dark, t * 0.15), false)
+            (keep_hue(self.lerp(dark, t * 0.2)), false)
         } else {
             let t = (below - a) / below;
-            (self.desaturate(t * 0.55).lerp(dark, t * 0.4), true)
+            (keep_hue(self.lerp(dark, t * 0.45)), true)
         }
     }
 }

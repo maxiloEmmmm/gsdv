@@ -355,7 +355,10 @@ fn paint_gauge_pointer(
             .str()
             .and_then(|c| parse_paint(c, 1.0))
             .map_or(color, |p| p.color());
-        let width = style.get("pointerLineWidth").num().map_or(line_width, |w| w as f32);
+        let width = style
+            .get("pointerLineWidth")
+            .num()
+            .map_or(line_width, |w| w as f32);
         let cap = match style.get("pointerLineCap").str() {
             Some("butt") => crate::canvas::Cap::Butt,
             Some("square") => crate::canvas::Cap::Square,
@@ -367,7 +370,11 @@ fn paint_gauge_pointer(
             dash: Vec::new(),
             cap,
         };
-        canvas.line(pos2(cx as f32, cy as f32), pos2(end.0 as f32, end.1 as f32), &ls);
+        canvas.line(
+            pos2(cx as f32, cy as f32),
+            pos2(end.0 as f32, end.1 as f32),
+            &ls,
+        );
     }
     args.part = "pin";
     let pin = style.get("pinShape");
@@ -391,8 +398,16 @@ fn paint_gauge_pointer(
             .str()
             .and_then(|c| parse_paint(c, 1.0))
             .map_or(color, |p| p.color());
-        let width = style.get("pinLineWidth").num().map_or(line_width, |w| w as f32);
-        canvas.circle(pos2(cx as f32, cy as f32), pr, Some(fill), Some((width, stroke)));
+        let width = style
+            .get("pinLineWidth")
+            .num()
+            .map_or(line_width, |w| w as f32);
+        canvas.circle(
+            pos2(cx as f32, cy as f32),
+            pr,
+            Some(fill),
+            Some((width, stroke)),
+        );
     }
     true
 }

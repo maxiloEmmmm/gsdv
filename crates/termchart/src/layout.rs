@@ -217,7 +217,10 @@ pub fn viewport(
     }
     // slider / scrollbar 的值是沿组件从上到下（从左到右）的屏幕比例；G2 的 y 比例尺 range 是 [1, 0]，
     // 所以非转置的 y 要翻过来才是定义域比例（sliderFilter 的 `scale.invert`）。
-    let flip = channel == "y" && !crate::coord::parse(view.opts.get("coordinate")).1.transposed;
+    let flip = channel == "y"
+        && !crate::coord::parse(view.opts.get("coordinate"))
+            .1
+            .transposed;
     let domain = |a: f64, b: f64| if flip { (1.0 - b, 1.0 - a) } else { (a, b) };
     if let Some(o) = widget_opts(view, "slider", channel) {
         let v = o.get("values").arr();
@@ -652,7 +655,26 @@ fn layout_view(
     let view = indexed.as_ref().unwrap_or(view);
     let theme = &view.theme;
     let rect = slot.rect.unwrap_or_else(|| view_rect(view.area, w, h));
-    let (vx, vy, vw, vh) = rect;
+    // 视图有描边（`viewStroke` / `plotStroke`）时框线占最外圈的格子：内容往里收一格，
+    // 坐标轴标签、标题不压在框线上（G2 的框在组件下层，像素宽的线不占地方）。
+    let framed = {
+        let st = view_style(view);
+        ["viewStroke", "plotStroke"].iter().any(|k| {
+            st.get(k)
+                .str()
+                .is_some_and(|s| !matches!(s, "transparent" | "none"))
+                && st
+                    .get(&k.replace("Stroke", "LineWidth"))
+                    .num()
+                    .unwrap_or(1.0)
+                    > 0.0
+        })
+    };
+    let (vx, vy, vw, vh) = if framed && rect.2 >= 8 && rect.3 >= 6 {
+        (rect.0 + 1, rect.1 + 1, rect.2 - 2, rect.3 - 2)
+    } else {
+        rect
+    };
     // fisheye 交互：在坐标系上追加焦点跟随指针的 fisheye 变换。
     let fisheye = crate::pointer::fisheye_coordinate(view, vi, state);
     let coord_opts = fisheye.as_ref().unwrap_or(view.opts.get("coordinate"));
@@ -1277,8 +1299,55 @@ fn layout_view(
         plan.rect = rect;
         return plan;
     }
-    let (mut coord, kind) =
-        Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    // G2 `inset` / `insetLeft`…（px）：坐标轴、网格、主区域框留在绘图区边上，图形映射到往里缩进
+    // 的区域（点不会压在坐标轴线上）。横向 8px、纵向 16px 一格，四舍五入，至少留一格绘图区。
+    let inset = |side: &str, per: f64| -> f64 {
+        view.opts
+            .get(side)
+            .num()
+            .or_else(|| view.opts.get("inset").num())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(0.0, |v| (v / per).round())
+    };
+    // 带比例尺的方向不缩：带已经按整格对齐（`snap_to_cells` 按绘图区宽度），带的内外边距本身
+    // 就把图形和坐标轴隔开。
+    let band_along = |horizontal: bool| {
+        view.scales.iter().any(|d| {
+            d.kind == Kind::Band
+                && ((&*d.name == "x" && horizontal != kind.transposed)
+                    || (&*d.name == "y" && horizontal == kind.transposed))
+        })
+    };
+    let (band_h, band_v) = (band_along(true), band_along(false));
+    let (il, ir, it, ib) = if kind.polar || kind.three {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        (
+            if band_h { 0.0 } else { inset("insetLeft", 8.0) },
+            if band_h {
+                0.0
+            } else {
+                inset("insetRight", 8.0)
+            },
+            if band_v { 0.0 } else { inset("insetTop", 16.0) },
+            if band_v {
+                0.0
+            } else {
+                inset("insetBottom", 16.0)
+            },
+        )
+    };
+    let (cx, cw) = if plot_w - il - ir >= 1.0 {
+        (plot_x + il, plot_w - il - ir)
+    } else {
+        (plot_x, plot_w)
+    };
+    let (cy, ch) = if plot_h - it - ib >= 1.0 {
+        (plot_y + it, plot_h - it - ib)
+    } else {
+        (plot_y, plot_h)
+    };
+    let (mut coord, kind) = Coordinate::new(coord_opts, cx, cy, cw, ch, options.aspect);
     if kind.three {
         coord.three = Some(Arc::new(crate::three::Projection::new(
             view.opts.get("_three"),
@@ -1286,6 +1355,9 @@ fn layout_view(
             (plot_x, plot_y, plot_w, plot_h),
             options.aspect,
         )));
+    }
+    if kind.polar {
+        fit_center_legends(&mut legends, &coord);
     }
     // ---- 位置比例尺：按绘图区实例化 ----
     let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
@@ -1416,12 +1488,8 @@ fn layout_view(
                 scale: a.scale,
                 ticks,
                 title: a.title.clone(),
-                grid: a
-                    .opts
-                    .get("grid")
-                    .bool()
-                    .unwrap_or(!kind.transposed || !s.is_discrete())
-                    && !s.is_discrete(),
+                // 离散 y 默认不画网格；显式 `grid: true`（点比例尺的类别行）照画。
+                grid: a.opts.get("grid").bool().unwrap_or(!s.is_discrete()),
                 line: a.opts.get("line").bool().unwrap_or(true),
                 colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (
@@ -1482,7 +1550,8 @@ fn layout_view(
                 ticks: polar_ticks(a),
                 title: explicit_title(a),
                 grid: a.opts.get("grid").bool().unwrap_or(true),
-                line: true,
+                // G2 的轴线默认不画；`line: true` 时圆弧轴画外圈（见 render 的 draw_polar_axis_line）。
+                line: a.opts.get("line").bool().unwrap_or(false),
                 colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
@@ -2063,15 +2132,7 @@ fn axis_ticks(
         }
     }
     if !horizontal && ticks.len() > 1 {
-        // 竖轴：同一行只留一个标签。
-        let mut last_row = i64::MIN;
-        for t in &mut ticks {
-            let row = t.pos.floor() as i64;
-            t.show = row != last_row;
-            if t.show {
-                last_row = row;
-            }
-        }
+        thin_vertical_ticks(&mut ticks, s.is_discrete());
     }
     // `label: false`：保留刻度位置（网格线），不画标签。
     if o.get("label").is_false() {
@@ -2080,6 +2141,37 @@ fn axis_ticks(
         }
     }
     ticks
+}
+
+/// 竖轴刻度：同一行只留一个标签。连续比例尺按步长隐藏（每隔 k 个留一个，从第一个起），留下的
+/// 刻度间隔相等；逐个贪心会留下 5M、20M、30M 这种不等距的标签。离散比例尺逐个贪心。
+pub(crate) fn thin_vertical_ticks(ticks: &mut [Tick], discrete: bool) {
+    if discrete {
+        let mut last_row = i64::MIN;
+        for t in ticks.iter_mut() {
+            let row = t.pos.floor() as i64;
+            t.show = row != last_row;
+            if t.show {
+                last_row = row;
+            }
+        }
+        return;
+    }
+    let distinct = |stride: usize| {
+        let rows: Vec<i64> = ticks
+            .iter()
+            .step_by(stride)
+            .map(|t| t.pos.floor() as i64)
+            .collect();
+        rows.windows(2).all(|w| w[0] != w[1])
+    };
+    let mut stride = 1;
+    while stride < ticks.len() && !distinct(stride) {
+        stride += 1;
+    }
+    for (i, t) in ticks.iter_mut().enumerate() {
+        t.show = i % stride == 0;
+    }
 }
 
 /// 计算一个 mark 的图元：通道映射、mark 几何（归一化）、坐标变换，以及颜色 / 透明度 / 形状 /
@@ -2162,7 +2254,15 @@ pub fn build_elements(
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);
-    let pack_cell = crate::transform::apply_modifier(st.opts.get("_modifier"), coord, &mut geoms, pixel);
+    let packed_unit = crate::transform::apply_modifier(
+        st.opts.get("_modifier"),
+        coord,
+        &mut geoms,
+        view.opts.get("dataDomain").num(),
+        pixel,
+    );
+    // 像素后端返回 pack 的格子边长（px），终端返回单位的视觉边长（格）。
+    let pack_cell = packed_unit.filter(|_| pixel);
     let props = m.mark.props();
     let style = st.opts.get("style");
     let color_scale = by_name.get("color").copied();
@@ -2455,6 +2555,7 @@ pub fn build_elements(
             texture,
             z: g.z,
             anim: element_anim(st, &values, r),
+            packed: packed_unit.filter(|_| !pixel && &*m.kind == "point"),
         });
     }
     if pixel {
@@ -3014,7 +3115,19 @@ fn place_labels(
                     continue;
                 }
                 // 多行文字（`\n`）：每行一个标签，整块按位置对齐（上方的标签向上堆叠）。
-                let lines: Vec<&str> = text.split('\n').collect();
+                // `wordWrap` + `wordWrapWidth`（px，按标签 px 偏移同样的 8 px 一格换算）再折行。
+                let wrap_cols = (spec.get("wordWrap").bool() == Some(true))
+                    .then(|| spec.get("wordWrapWidth").num())
+                    .flatten()
+                    .filter(|w| w.is_finite() && *w > 0.0)
+                    .map(|w| ((w / 8.0).round() as usize).max(4));
+                let lines: Vec<String> = text
+                    .split('\n')
+                    .flat_map(|line| match wrap_cols {
+                        Some(cols) => crate::mark::wrap_text(line, cols),
+                        None => vec![line.to_string()],
+                    })
+                    .collect();
                 let w = lines
                     .iter()
                     .map(|l| f64::from(width(l)))
@@ -3276,12 +3389,67 @@ fn place_labels(
     }
 }
 
+/// `legend.position: 'center'` 在环形图里：放进内圈的空洞（以真正的圆心为中心），标签按
+/// 空洞在这几行上的宽度截短，不压住环。空洞放不下（没有内半径、行数超过空洞高度、截到
+/// 不足 4 个字）时保持原样。
+fn fit_center_legends(legends: &mut [LegendPlan], coord: &Coordinate) {
+    let ((cx, cy), _) = coord.center();
+    let hole = coord.inner_radius();
+    let aspect = coord.aspect.max(1e-9);
+    for lg in legends.iter_mut() {
+        if lg.continuous || lg.opts.get("position").str() != Some("center") || lg.items.is_empty() {
+            continue;
+        }
+        let n = lg.items.len() as f64;
+        // 文字块上下边离圆心最远 n/2 行（换成列单位），空洞在那里的半宽，两边各留一格。
+        let half_h = n / 2.0 / aspect;
+        if hole <= half_h {
+            continue;
+        }
+        let half_w = (hole * hole - half_h * half_h).sqrt() - 1.0;
+        let max_w = (2.0 * half_w).floor() as i32;
+        let lw = lg.items.iter().map(|i| i.width).max().unwrap_or(0);
+        let lw = if lw <= max_w {
+            lw
+        } else if max_w - 2 >= 4 {
+            for it in &mut lg.items {
+                it.label = truncate(&it.label, max_w - 2);
+                it.width = 2 + width(&it.label);
+            }
+            lg.items.iter().map(|i| i.width).max().unwrap_or(0)
+        } else {
+            continue;
+        };
+        let x0 = (cx - f64::from(lw) / 2.0).round() as i32;
+        let y0 = (cy - n / 2.0).round() as i32;
+        for (k, it) in lg.items.iter_mut().enumerate() {
+            it.x = x0;
+            it.y = y0 + k as i32;
+        }
+        lg.rect = (x0, y0, lw, n as i32);
+    }
+}
+
 /// G2 spider 标签的 `hideAndDodgeY`（`shape/label/position/utils.ts`），按行计：一列里放不下的
 /// 标签从最上面开始隐藏；其余按理想行排序，重叠的合并成块、块整体收进 `rows`（含两端），
 /// 块内逐行排开。引线的最后一点跟着文字的行走。
 fn spider_dodge(out: &mut [LabelPlan], group: &[(usize, usize)], (top, bottom): (i32, i32)) {
     let mut items: Vec<(usize, usize)> = group.to_vec();
-    items.sort_by_key(|&(i, _)| out[i].y);
+    // 按扇形方向（引线第一段的单位向量的 y 分量，同一侧内随角度单调）排序，而不是按取整后的
+    // 行：几个小扇形挤在 12 点方向时理想行相同、外沿半径又各不一样，按行或拐点高度排都会让
+    // 引线交叉成辫子。
+    let direction = |i: usize| match out[i].connector.as_slice() {
+        [a, b, ..] => {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            (len > 1e-9).then(|| dy / len)
+        }
+        _ => None,
+    };
+    items.sort_by(|&(a, _), &(b, _)| match (direction(a), direction(b)) {
+        (Some(ya), Some(yb)) => ya.total_cmp(&yb),
+        _ => out[a].y.cmp(&out[b].y),
+    });
     let room = (bottom - top + 1).max(0) as usize;
     while items.iter().map(|g| g.1).sum::<usize>() > room && !items.is_empty() {
         let (i, n) = items.remove(0);

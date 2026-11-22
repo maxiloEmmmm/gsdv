@@ -632,6 +632,11 @@ impl Mark for Partition {
                 rows.push(row);
             }
         }
+        let levels = rows
+            .iter()
+            .filter_map(|r| r.iter().find(|(k, _)| k == "depth")?.1.as_f64())
+            .fold(0.0, f64::max)
+            + 1.0;
         let mut enc = user_encode(encode, &["value", "name", "x", "y"]);
         let o = enc.obj_mut();
         for (k, f) in [("x", "x0"), ("x1", "x1"), ("y", "y0"), ("y1", "y1")] {
@@ -689,6 +694,12 @@ impl Mark for Partition {
         if c.get("terminal").is_none() {
             c.set("terminal", opt! {"resolution" => "quadrant"});
         }
+        // 层对齐整行（布局阶段的修饰器，见 `transform::apply_modifier`）：每层占同样多的整行，
+        // 标签所在的行只属于一层，不会跨进相邻那层的条里。
+        c.set(
+            "_modifier",
+            opt! {"type" => "partitionRows", "levels" => levels},
+        );
         vec![child]
     }
 

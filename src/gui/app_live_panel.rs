@@ -119,8 +119,17 @@ impl GsdvGuiApp {
             }
             return;
         }
+        let parsed = matches!(event, LivePanelViewEvent::MarkdownParsed { .. });
         if self.live_panel_view.apply(event) {
             self.render_dirty = true;
+            if parsed {
+                // md 块里的图片走与文档预览相同的后台加载（已缓存的直接合并）。
+                for path in self.live_panel_view.markdown_image_paths() {
+                    self.request_local_image(path, false);
+                }
+                self.live_panel_view
+                    .decorate_markdown_images(&self.local_images);
+            }
         }
     }
 

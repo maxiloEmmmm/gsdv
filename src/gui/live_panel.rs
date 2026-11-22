@@ -204,12 +204,18 @@ impl LivePanelKeyContext {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum LivePanelKey {
     Command(PanelUiCommand),
+    /// 键盘滚动面板内容（视图层的动作，不经过面板模型）。
+    Scroll {
+        panel: String,
+        scroll: PanelScroll,
+    },
     /// modal 吞掉但不产生动作（阻止终端输入）。
     Consumed,
 }
 
 /// 面板快捷键（与 TUI 一致）：F3 收起 / 显示、F4 换布局、F6 / Shift+F6 切标签；
-/// modal 可见时 Esc 收起、x 关闭、l 换布局、Tab / Shift+Tab 切标签，其余无修饰键被吞掉。
+/// modal 可见时 Esc 收起、x 关闭、l 换布局、Tab / Shift+Tab 切标签，↑ / ↓ / j / k、PageUp / PageDown /
+/// 空格、Home / End / g / G 滚动内容，其余无修饰键被吞掉。
 pub(crate) fn read_live_panel_key(
     input: &egui::InputState,
     panel: &LivePanelKeyContext,
@@ -260,6 +266,12 @@ pub(crate) fn read_live_panel_key(
             forward: !input.modifiers.shift,
         }));
     }
+    if let Some(scroll) = read_scroll_key(input) {
+        return Some(LivePanelKey::Scroll {
+            panel: panel.id.clone(),
+            scroll,
+        });
+    }
     let typed = input.events.iter().any(|event| {
         matches!(
             event,
@@ -267,6 +279,31 @@ pub(crate) fn read_live_panel_key(
         )
     });
     typed.then_some(LivePanelKey::Consumed)
+}
+
+/// modal 里的滚动键：↑ / ↓ / k / j 一行，PageUp / PageDown / 空格（Shift+空格向上）一页，
+/// Home / End（g / G）到顶 / 到底。
+fn read_scroll_key(input: &egui::InputState) -> Option<PanelScroll> {
+    let shift = input.modifiers.shift;
+    if input.key_pressed(egui::Key::ArrowDown) || (!shift && input.key_pressed(egui::Key::J)) {
+        return Some(PanelScroll::Lines(1));
+    }
+    if input.key_pressed(egui::Key::ArrowUp) || (!shift && input.key_pressed(egui::Key::K)) {
+        return Some(PanelScroll::Lines(-1));
+    }
+    if input.key_pressed(egui::Key::PageDown) || (!shift && input.key_pressed(egui::Key::Space)) {
+        return Some(PanelScroll::Pages(1));
+    }
+    if input.key_pressed(egui::Key::PageUp) || (shift && input.key_pressed(egui::Key::Space)) {
+        return Some(PanelScroll::Pages(-1));
+    }
+    if input.key_pressed(egui::Key::Home) || (!shift && input.key_pressed(egui::Key::G)) {
+        return Some(PanelScroll::Top);
+    }
+    if input.key_pressed(egui::Key::End) || (shift && input.key_pressed(egui::Key::G)) {
+        return Some(PanelScroll::Bottom);
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +356,25 @@ pub(crate) enum LivePanelViewEvent {
         key: String,
         actions: Vec<termchart::Action>,
     },
+    /// 键盘滚动面板内容（modal 可见时 ↑ / ↓ / PageUp / PageDown / Home / End / 空格）。
+    Scroll { panel: String, scroll: PanelScroll },
 }
+
+/// 面板内容的键盘滚动。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PanelScroll {
+    /// 按行（正数向下）。
+    Lines(i32),
+    /// 按页（正数向下）。
+    Pages(i32),
+    /// 到顶。
+    Top,
+    /// 到底。
+    Bottom,
+}
+
+/// 一行的滚动距离（px）。
+const SCROLL_LINE_PX: f32 = 40.0;
 
 /// 流式图表块。
 struct PanelChart {
@@ -344,6 +399,8 @@ struct PanelMarkdown {
     blocks: Option<Vec<MarkdownBlock>>,
     charts: MarkdownCharts,
     alive: bool,
+    /// 相对图片路径的基准文件（md 块的 `file`，内联文本按 workspace 根目录）。
+    base: Option<std::path::PathBuf>,
 }
 
 /// GUI 面板视图状态（绘制缓存，归 app 所有）。
@@ -356,6 +413,8 @@ pub(crate) struct LivePanelView {
     logs: HashMap<String, (u64, bool, LayoutJob)>,
     /// 上一帧的前台面板与实际摆放（键盘 F4 / modal 判断用）。
     pub drawn: Option<(String, PlacementKind)>,
+    /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
+    scroll: Option<(String, PanelScroll)>,
 }
 
 /// 块的视图 key：有 id 用 id，没有 id 用块在树里的位置。
@@ -449,6 +508,11 @@ impl LivePanelView {
                         let hash = hash_text(text);
                         let entry = self.markdown.entry(key.clone()).or_default();
                         entry.alive = true;
+                        entry.base = Some(match &md.file {
+                            Some(file) if file.is_absolute() => file.clone(),
+                            Some(file) => std::path::Path::new(scope).join(file),
+                            None => std::path::Path::new(scope).join("live-panel.md"),
+                        });
                         // 文本变了才解析；旧结果显示到新结果到达。
                         if !entry.requested || entry.hash != hash {
                             entry.requested = true;
@@ -617,6 +681,53 @@ impl LivePanelView {
                 }
                 changed
             }
+            LivePanelViewEvent::Scroll { panel, scroll } => {
+                // 同一面板连按的行 / 页滚动累加，到顶 / 到底覆盖之前的。
+                let merged = match (self.scroll.take(), scroll) {
+                    (Some((p, PanelScroll::Lines(a))), PanelScroll::Lines(b)) if p == panel => {
+                        PanelScroll::Lines(a + b)
+                    }
+                    (Some((p, PanelScroll::Pages(a))), PanelScroll::Pages(b)) if p == panel => {
+                        PanelScroll::Pages(a + b)
+                    }
+                    _ => scroll,
+                };
+                self.scroll = Some((panel, merged));
+                true
+            }
+        }
+    }
+
+    /// md 块里引用的本地图片（按块的基准文件解析成绝对路径），交给后台图片加载。
+    pub(crate) fn markdown_image_paths(&self) -> std::collections::BTreeSet<std::path::PathBuf> {
+        let mut out = std::collections::BTreeSet::new();
+        for entry in self.markdown.values() {
+            let (Some(blocks), Some(base)) = (&entry.blocks, &entry.base) else {
+                continue;
+            };
+            for source in markdown_preview::image_sources(blocks) {
+                if let Some(path) = crate::gui::local_image::resolve_markdown_image(base, source) {
+                    out.insert(path);
+                }
+            }
+        }
+        out
+    }
+
+    /// 把已加载图片的纹理引用合并进 md 块（解析完成、图片加载完成时调用）。
+    pub(crate) fn decorate_markdown_images(&mut self, store: &LocalImageStore) {
+        for entry in self.markdown.values_mut() {
+            if let (Some(blocks), Some(base)) = (entry.blocks.as_mut(), entry.base.as_ref()) {
+                markdown_preview::decorate_images(blocks, base, store);
+            }
+        }
+    }
+
+    /// 取出发给 `panel` 的待执行滚动（绘制时调用一次）。
+    pub(crate) fn take_scroll(&mut self, panel: &str) -> Option<PanelScroll> {
+        match &self.scroll {
+            Some((p, _)) if p == panel => self.scroll.take().map(|(_, s)| s),
+            _ => None,
         }
     }
 
@@ -729,10 +840,23 @@ pub(crate) fn render_panel(
     ui.painter()
         .hline(rect.x_range(), line_y, Stroke::new(1.0, theme::border()));
     ui.add_space(8.0);
+    let scroll = view.take_scroll(&panel.id);
     ScrollArea::vertical()
         .id_salt(("live-panel-body", panel.id.as_str()))
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if let Some(scroll) = scroll {
+                // egui 的 scroll delta：正数是内容向下移（向上滚）。
+                let page = (ui.clip_rect().height() - SCROLL_LINE_PX).max(SCROLL_LINE_PX);
+                let dy = match scroll {
+                    PanelScroll::Lines(n) => -(n as f32) * SCROLL_LINE_PX,
+                    PanelScroll::Pages(n) => -(n as f32) * page,
+                    PanelScroll::Top => f32::INFINITY,
+                    PanelScroll::Bottom => f32::NEG_INFINITY,
+                };
+                let dy = dy.clamp(-1.0e7, 1.0e7);
+                ui.scroll_with_delta(Vec2::new(0.0, dy));
+            }
             let width = ui.available_width();
             ui.set_width(width);
             if panel.blocks.is_empty() {

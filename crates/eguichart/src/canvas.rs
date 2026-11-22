@@ -195,7 +195,12 @@ impl<'a> Canvas<'a> {
             crate::image::Tex::Ready(tex, _) => {
                 let tint = self.a(Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
                 let mut mesh = Mesh::with_texture(tex);
-                let uv = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+                let uv = [
+                    pos2(0.0, 0.0),
+                    pos2(1.0, 0.0),
+                    pos2(1.0, 1.0),
+                    pos2(0.0, 1.0),
+                ];
                 for (p, uv) in quad.iter().zip(uv) {
                     mesh.vertices.push(egui::epaint::Vertex {
                         pos: *p,
@@ -352,7 +357,10 @@ impl<'a> Canvas<'a> {
                     (i, true) if i == n - 1 => (pts[i - 1], pts[0]),
                     (i, _) => (pts[i - 1], pts[i + 1]),
                 };
-                (pts[i] - prev).normalized().dot((next - pts[i]).normalized()) < -0.85
+                (pts[i] - prev)
+                    .normalized()
+                    .dot((next - pts[i]).normalized())
+                    < -0.85
             };
             let cuts: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
             if !cuts.is_empty() {

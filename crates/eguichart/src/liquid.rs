@@ -106,7 +106,11 @@ fn outline(shape: &Opt, x: f64, y: f64, r: f64) -> Vec<Pos2> {
 fn wave_positions(x: f64, stage: usize, len: f64, amp: f64) -> [(f64, f64); 3] {
     let q = 0.5 * len / PI / 2.0;
     match stage {
-        0 => [(x + q, amp / 2.0), (x + 0.5 * len / PI, amp), (x + len / 4.0, amp)],
+        0 => [
+            (x + q, amp / 2.0),
+            (x + 0.5 * len / PI, amp),
+            (x + len / 4.0, amp),
+        ],
         1 => [
             (x + q * (PI - 2.0), amp),
             (x + q * (PI - 1.0), amp / 2.0),
@@ -144,7 +148,12 @@ fn wave_path(radius: f64, level: f64, len: f64, amp: f64, cx: f64, cy: f64) -> S
         ));
         right = p[2].0;
     }
-    d.push_str(&format!(" L {} {} L {left} {} Z", right + left, cy + radius, cy + radius));
+    d.push_str(&format!(
+        " L {} {} L {left} {} Z",
+        right + left,
+        cy + radius,
+        cy + radius
+    ));
     d
 }
 
@@ -252,7 +261,11 @@ fn intersect(a: &[Pos2], b: &[Pos2]) -> Vec<Vec<Pos2>> {
             let forward = list[k].entry;
             poly.push(list[k].p);
             loop {
-                k = if forward { (k + 1) % len } else { (k + len - 1) % len };
+                k = if forward {
+                    (k + 1) % len
+                } else {
+                    (k + len - 1) % len
+                };
                 poly.push(list[k].p);
                 guard += 1;
                 if list[k].inter.is_some() || guard > 100_000 {
@@ -313,9 +326,16 @@ pub fn paint(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>)
     match opts.get("_part").str() {
         Some("fill") => {
             let background = sub(style, "background");
-            if background.as_obj().is_some_and(|o| o.iter().next().is_some()) {
-                let fill = paint_color(background.get("fill"), Color32::WHITE)
-                    .gamma_multiply(num(&background, "fillOpacity", 1.0) as f32);
+            if background
+                .as_obj()
+                .is_some_and(|o| o.iter().next().is_some())
+            {
+                let fill = paint_color(background.get("fill"), Color32::WHITE).gamma_multiply(num(
+                    &background,
+                    "fillOpacity",
+                    1.0,
+                )
+                    as f32);
                 canvas.fill(&path, fill);
             }
             let percent = opts.get("_percent").num().unwrap_or(0.0).max(0.0);

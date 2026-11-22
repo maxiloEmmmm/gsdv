@@ -10,7 +10,9 @@ mod more;
 pub(crate) mod special;
 pub mod svgpath;
 
+pub(crate) use basic::wrap_text;
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text, cell_edge};
+pub(crate) use cloud::attach_image_masks;
 pub use component::is_component;
 mod hierarchy;
 mod relation;
@@ -321,7 +323,12 @@ impl DrawCtx<'_> {
     /// 设置图元颜料；图元有纹理（渐变、图案）时按位置着色。
     pub fn paint(&mut self, element: &Element) {
         let base = Paint::opaque(self.fill, self.priority, element.id).with_opacity(self.opacity);
-        match &element.texture {
+        // 图片图案（`p(a)url`）在这里取到图片；还没提供时按普通颜色画。
+        let texture = element
+            .texture
+            .as_ref()
+            .and_then(|t| crate::texture::Texture::with_images(t, self.images));
+        match &texture {
             Some(texture) => {
                 // 半透明且背景未知时，一格里的两种颜色分别用"弱化前景"和"半亮度背景"近似，
                 // 亮度不一样，渐变会出横纹：按格采样，整格一种颜色。

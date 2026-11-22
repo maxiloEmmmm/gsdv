@@ -78,7 +78,10 @@ fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
         );
     let weight = ts.get("fontWeight");
     let bold = weight.num().is_none_or(|w| w >= 600.0)
-        && !matches!(weight.str(), Some("normal" | "lighter" | "100" | "200" | "300" | "400"));
+        && !matches!(
+            weight.str(),
+            Some("normal" | "lighter" | "100" | "200" | "300" | "400")
+        );
     let ax = match ts.get("textAlign").str() {
         Some("left" | "start") => 0.0,
         Some("right" | "end") => 1.0,
@@ -149,9 +152,10 @@ fn paint_element(
         "box" | "boxplot" => paint_box(el, st, view, canvas),
         "image" => paint_image(el, opts, view, canvas),
         "liquid" => crate::liquid::paint(el, opts, view, canvas),
-        "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape"
-        | "gauge" | "wordCloud" | "treemap" | "partition" | "pack" | "sankey"
-        | "chord" => paint_generic(el, st, kind, view, canvas),
+        "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape" | "gauge"
+        | "wordCloud" | "treemap" | "partition" | "pack" | "sankey" | "chord" => {
+            paint_generic(el, st, kind, view, canvas)
+        }
         _ => paint_generic(el, st, kind, view, canvas),
     }
 }
@@ -191,7 +195,12 @@ fn paint_image(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_
         .unwrap_or_default();
     let r = Rect::from_center_size(c, vec2(w, h));
     let opacity = (el.opacity * style.get("opacity").num().unwrap_or(1.0)) as f32;
-    let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    let quad = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
     if !canvas.image(&src, quad, opacity) {
         let ls = LineStyle::solid(1.0, Color32::from_gray(200).gamma_multiply(opacity));
         canvas.stroke(&quad, true, &ls);

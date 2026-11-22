@@ -127,8 +127,14 @@ fn maybe_default_x_reads_a_flat_array_as_one_range_of_dates() {
     );
     apply(&Opt::from("maybeDefaultX"), &mut s).unwrap();
     assert_eq!(s.index, vec![0]);
-    assert!(matches!(s.channel("x").unwrap().column.get(0), Value::Time(_)));
-    assert!(matches!(s.channel("x1").unwrap().column.get(0), Value::Time(_)));
+    assert!(matches!(
+        s.channel("x").unwrap().column.get(0),
+        Value::Time(_)
+    ));
+    assert!(matches!(
+        s.channel("x1").unwrap().column.get(0),
+        Value::Time(_)
+    ));
 }
 
 #[test]
@@ -139,7 +145,10 @@ fn maybe_tuple_overrides_inherited_encode_for_a_scalar_pair() {
     );
     apply(&Opt::from("maybeTuple"), &mut s).unwrap();
     assert_eq!(s.index, vec![0]);
-    assert_eq!(s.channel("x").unwrap().column.get(0), Value::from("1992/01"));
+    assert_eq!(
+        s.channel("x").unwrap().column.get(0),
+        Value::from("1992/01")
+    );
     assert_eq!(s.channel("y").unwrap().column.get(0), Value::Num(8.0));
 }
 
@@ -180,7 +189,7 @@ fn pack_modifier_places_one_unit_per_cell_from_the_bottom() {
             z: Vec::new(),
         })
         .collect();
-    apply_modifier(s.opts.get("_modifier"), &coord, &mut geoms, false);
+    apply_modifier(s.opts.get("_modifier"), &coord, &mut geoms, None, false);
     let cells: Vec<(i32, i32)> = geoms
         .iter()
         .map(|g| {

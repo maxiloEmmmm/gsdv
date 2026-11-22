@@ -118,6 +118,8 @@ impl GsdvGuiApp {
         for index in 0..self.documents.len() {
             self.decorate_document_images(index);
         }
+        self.live_panel_view
+            .decorate_markdown_images(&self.local_images);
         if gallery && self.local_images.ready(&path).is_some() {
             self.image_gallery.push(path);
         }

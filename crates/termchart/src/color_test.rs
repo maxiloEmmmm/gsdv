@@ -134,3 +134,17 @@ fn unknown_backdrop_keeps_opacity_levels_apart() {
     let grey = Rgb(170, 170, 170);
     assert_ne!(grey.unknown_backdrop(0.4), grey.unknown_backdrop(0.64));
 }
+
+#[test]
+fn unknown_backdrop_keeps_the_hue_of_faint_fills() {
+    // quadrant-scatter：浅绿与米色、不透明度 0.2。背景未知时只压暗、补回饱和度，色相分得开，
+    // 半亮度的整格底色（dim_bg）之后也一样。
+    let (green, beige) = (Rgb(0xa3, 0xdd, 0xa1), Rgb(0xd8, 0xd0, 0xc0));
+    let seen = |c: Rgb| crate::raster::dim_bg(c.unknown_backdrop(0.2).0);
+    let (g, b) = (seen(green).to_hsl(), seen(beige).to_hsl());
+    let dh = (g.0 - b.0).abs().min(360.0 - (g.0 - b.0).abs());
+    assert!(dh > 60.0, "{g:?} {b:?}");
+    assert!(g.1 > 0.25, "绿色仍有彩度：{g:?}");
+    // 不透明度不同仍然深浅不同。
+    assert!(green.unknown_backdrop(0.2).0.luminance() < green.unknown_backdrop(0.6).0.luminance());
+}

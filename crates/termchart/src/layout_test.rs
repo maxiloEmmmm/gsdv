@@ -651,6 +651,31 @@ fn spider_labels_line_up_in_two_columns_and_dodge_vertically() {
     }
 }
 
+#[test]
+fn spider_left_column_follows_slice_angle_so_connectors_do_not_braid() {
+    // 小扇形挤在 12 点左侧：左列从上到下应是离 12 点最近的扇形（数据最后一个）往回排，
+    // 而不是按取整后的理想行（同行时按数据顺序）排——那样引线会交叉成辫子。
+    let spec = r#"{"type": "interval",
+        "data": [{"t": "a", "v": 93}, {"t": "b", "v": 6.7}, {"t": "c", "v": 4.8}, {"t": "d", "v": 1.4},
+                 {"t": "e", "v": 1.1}, {"t": "f", "v": 1.05}, {"t": "g", "v": 0.8}, {"t": "h", "v": 0.4},
+                 {"t": "i", "v": 0.37}, {"t": "j", "v": 0.17}],
+        "encode": {"y": "v", "color": "t"}, "transform": [{"type": "stackY"}],
+        "coordinate": {"type": "theta"},
+        "labels": [{"text": "t", "position": "spider"}],
+        "legend": false}"#;
+    let (c, text) = render(spec, 100, 30);
+    let view = &c.plan().unwrap().views[0];
+    let ((ox, _), _) = view.coord.center();
+    let mut left: Vec<_> = view
+        .labels
+        .iter()
+        .filter(|l| l.show && f64::from(l.x) < ox)
+        .collect();
+    left.sort_by_key(|l| l.y);
+    let order: String = left.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(order, "jihgfedcb", "{text}");
+}
+
 fn transposed_letters(n: u8) -> String {
     format!(
         r#"{{"type": "interval", "data": {}, "encode": {{"x": "k", "y": "v"}},
@@ -1074,5 +1099,227 @@ fn translucent_dark_text_stays_readable_after_dimming() {
         seen.contrast(crate::raster::ASSUMED_DARK) >= 3.0,
         "{:?}",
         e.color
+    );
+}
+
+#[test]
+fn label_word_wrap_breaks_long_text_into_rows() {
+    // G2 标签 `wordWrap` + `wordWrapWidth`（px）：长标签按宽度折成几行（时间轴的作品名）。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "t": "Prelude to the Afternoon of a Faun"}],
+        "encode": {"x": "x", "y": 1}, "axis": false,
+        "labels": [{"text": "t", "wordWrap": true, "wordWrapWidth": 96}]}"#;
+    let (c, text) = render(spec, 60, 16);
+    let labels: Vec<_> = c.plan().unwrap().views[0]
+        .labels
+        .iter()
+        .filter(|l| l.show)
+        .collect();
+    assert!(labels.len() >= 3, "{text}");
+    assert!(labels.iter().all(|l| l.width <= 12), "{text}");
+    let joined: Vec<&str> = labels.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(joined.join(" "), "Prelude to the Afternoon of a Faun");
+}
+
+#[test]
+fn center_legend_fits_inside_the_donut_hole() {
+    // legend.position 'center'（stacked-rose）：小尺寸下图例收进内圈空洞，标签截短，不压住环。
+    let spec = r#"{"type": "interval", "coordinate": {"type": "polar", "innerRadius": 0.4},
+        "data": [{"s": "a", "g": "Under 5 Years", "v": 3}, {"s": "b", "g": "Under 5 Years", "v": 4},
+                 {"s": "a", "g": "65 Years and Over", "v": 2}, {"s": "b", "g": "65 Years and Over", "v": 5},
+                 {"s": "a", "g": "18 to 24 Years", "v": 2}, {"s": "b", "g": "18 to 24 Years", "v": 1}],
+        "transform": [{"type": "stackY"}], "encode": {"x": "s", "y": "v", "color": "g"},
+        "legend": {"color": {"position": "center"}}, "axis": false}"#;
+    let (c, text) = render(spec, 60, 20);
+    let view = &c.plan().unwrap().views[0];
+    let ((cx, cy), _) = view.coord.center();
+    let hole = view.coord.inner_radius();
+    let lg = &view.legends[0];
+    assert_eq!(lg.items.len(), 3, "{text}");
+    for it in &lg.items {
+        for x in [it.x, it.x + it.width] {
+            let dx = f64::from(x) - cx;
+            let dy = (f64::from(it.y) + 0.5 - cy) / view.coord.aspect;
+            assert!(dx.hypot(dy) <= hole + 0.5, "{it:?}\n{text}");
+        }
+    }
+}
+
+#[test]
+fn pack_with_more_units_than_cells_draws_subpixel_dots() {
+    // 300 个单位放进 20×8 格：单位比一格小，点画成子像素（盲文）点，不再一格一个 `○` 互相盖住。
+    let rows: Vec<String> = (0..300).map(|i| format!(r#"{{"i": {i}}}"#)).collect();
+    let spec = format!(
+        r#"{{"type": "point", "data": [{}], "transform": [{{"type": "pack"}}], "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 20, 8);
+    let plan = c.plan().unwrap();
+    assert!(plan.elements.iter().all(|e| e.packed.is_some()), "{text}");
+    assert!(!text.contains('○'), "{text}");
+    let braille = text
+        .chars()
+        .filter(|ch| ('\u{2801}'..='\u{28ff}').contains(ch))
+        .count();
+    assert!(braille >= 100, "{text}");
+    // 放得下时照旧一格一个字形。
+    let few = spec.replace(&rows[100..].join(","), "").replace(",]", "]");
+    let (c, text) = render(&few, 20, 8);
+    assert!(
+        c.plan()
+            .unwrap()
+            .elements
+            .iter()
+            .all(|e| e.packed.is_none())
+    );
+    assert!(text.contains('○'), "{text}");
+}
+
+#[test]
+fn share_data_packs_every_facet_with_the_same_unit_size() {
+    // facetRect `shareData`（G2 dataDomain）：各分面按最多的那格排网格，单位一样大。
+    let mut rows = Vec::new();
+    for i in 0..40 {
+        rows.push(format!(r#"{{"g": "a", "i": {i}}}"#));
+    }
+    for i in 0..10 {
+        rows.push(format!(r#"{{"g": "b", "i": {i}}}"#));
+    }
+    let spec = |share: bool| {
+        format!(
+            r#"{{"type": "facetRect", "data": [{}], "encode": {{"x": "g"}}, "shareData": {share},
+                "children": [{{"type": "point", "transform": [{{"type": "pack"}}]}}]}}"#,
+            rows.join(",")
+        )
+    };
+    let spacing = |share: bool| -> Vec<f64> {
+        let (c, _) = render(&spec(share), 80, 20);
+        let plan = c.plan().unwrap();
+        let mut out = Vec::new();
+        for v in 0..plan.views.len() {
+            let mut xs: Vec<f64> = plan
+                .elements
+                .iter()
+                .filter(|e| e.view == v)
+                .map(|e| e.points[0].0)
+                .collect();
+            if xs.is_empty() {
+                continue;
+            }
+            xs.sort_by(f64::total_cmp);
+            xs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            let step = xs
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .fold(f64::INFINITY, f64::min);
+            out.push(step);
+        }
+        out
+    };
+    let shared = spacing(true);
+    assert_eq!(shared.len(), 2);
+    assert!((shared[0] - shared[1]).abs() < 1e-6, "{shared:?}");
+    let own = spacing(false);
+    assert!((own[0] - own[1]).abs() > 1e-6, "{own:?}");
+}
+
+#[test]
+fn partition_levels_snap_to_whole_rows_so_labels_stay_in_their_level() {
+    // 5 层平分 12 行是每层 2.4 行：层边界落在格子中间，整格的标签跨进相邻那层。
+    // 改成每层 2 整行、从底边往上排。
+    let spec = r#"{"type": "partition",
+        "data": {"value": {"name": "root", "children": [
+            {"name": "a", "children": [{"name": "a1", "children": [{"name": "a11", "children": [{"name": "a111", "value": 3}]}]}]},
+            {"name": "b", "value": 2}]}},
+        "encode": {"value": "value"}, "labels": [{"text": "name", "position": "left"}]}"#;
+    let (c, text) = render(spec, 60, 14);
+    let view = &c.plan().unwrap().views[0];
+    let plan = c.plan().unwrap();
+    let mut rows = Vec::new();
+    for el in &plan.elements {
+        for &p in &el.norm {
+            let y = view.coord.map(p).1;
+            assert!((y - y.round()).abs() < 1e-6, "{y}\n{text}");
+            rows.push(y.round() as i32);
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    let steps: Vec<i32> = rows.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps.windows(2).all(|w| w[0] == w[1]), "{rows:?}\n{text}");
+}
+
+#[test]
+fn inset_shrinks_the_mark_area_but_not_the_axes() {
+    // G2 `inset`（px）：坐标轴留在绘图区边上，图形映射到往里缩进的区域。
+    let spec = |inset: &str| {
+        format!(
+            r#"{{"type": "point", "data": [{{"x": 0, "y": 0}}, {{"x": 10, "y": 10}}],
+                "encode": {{"x": "x", "y": "y"}} {inset}}}"#
+        )
+    };
+    let (plain, _) = render(&spec(""), 40, 14);
+    let (inset, text) = render(&spec(r#", "inset": 16"#), 40, 14);
+    let (a, b) = (
+        &plain.plan().unwrap().views[0],
+        &inset.plan().unwrap().views[0],
+    );
+    assert_eq!(a.plot, b.plot, "{text}");
+    assert_eq!(b.coord.x - b.plot.0, 2.0, "{text}");
+    assert_eq!(b.coord.y - b.plot.1, 1.0, "{text}");
+    assert_eq!(b.coord.width, b.plot.2 - 4.0, "{text}");
+}
+
+#[test]
+fn explicit_grid_on_a_discrete_y_axis_is_drawn() {
+    // point-aggregated：y 是点比例尺、`grid: true`——每个类别一条网格线。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "d": "a"}, {"x": 5, "d": "b"}, {"x": 9, "d": "c"}],
+        "encode": {"x": "x", "y": "d"}, "scale": {"y": {"type": "point"}},
+        "axis": {"y": {"grid": true}}}"#;
+    let (c, _) = render(spec, 40, 14);
+    let view = &c.plan().unwrap().views[0];
+    assert!(view.axes.iter().any(|a| a.position == "left" && a.grid));
+    let spec = spec.replace(r#""axis": {"y": {"grid": true}}"#, r#""legend": false"#);
+    let (c, _) = render(&spec, 40, 14);
+    let view = &c.plan().unwrap().views[0];
+    assert!(!view.axes.iter().any(|a| a.position == "left" && a.grid));
+}
+
+#[test]
+fn view_stroke_frame_is_not_cut_by_tick_labels() {
+    // rect-frame：`plotStroke` 的框占视图最外圈；内容往里收一格，y 轴标签不压在框线上。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 100}, {"x": 9, "y": 1300}],
+        "encode": {"x": "x", "y": "y"}, "viewStyle": {"plotStroke": "red"}}"#;
+    let (_, text) = render(spec, 40, 14);
+    let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+    for (y, line) in lines.iter().enumerate().take(13).skip(1) {
+        assert_eq!(line.first(), Some(&'│'), "row {y}\n{text}");
+    }
+    assert!(
+        lines[0].iter().skip(1).take(30).all(|&c| c == '─'),
+        "{text}"
+    );
+}
+
+#[test]
+fn thinned_vertical_ticks_are_evenly_spaced_and_labelled_exactly() {
+    // expr__base__expr 在矮的高度下：刻度 5M、15M、25M（步长 10M、不从 0 起）不能按 10M 的
+    // 精度写成 "20M"、"30M"；竖轴按步长隐藏，留下的刻度等距。
+    let spec = r#"{"type": "line", "data": [{"x": "a", "y": 5938752}, {"x": "b", "y": 21183639}],
+        "encode": {"x": "x", "y": "y"}, "scale": {"y": {"domain": [5000000, 25000000]}}}"#;
+    let (c, text) = render(spec, 60, 7);
+    let view = &c.plan().unwrap().views[0];
+    let left = view.axes.iter().find(|a| a.position == "left").unwrap();
+    let shown: Vec<&crate::model::Tick> = left.ticks.iter().filter(|t| t.show).collect();
+    for t in &shown {
+        let v = t.value.as_f64().unwrap();
+        assert_eq!(t.label, format!("{}M", v / 1e6), "{text}");
+    }
+    let steps: Vec<f64> = shown
+        .windows(2)
+        .map(|w| w[1].value.as_f64().unwrap() - w[0].value.as_f64().unwrap())
+        .collect();
+    assert!(
+        steps.windows(2).all(|w| (w[0] - w[1]).abs() < 1.0),
+        "{steps:?}\n{text}"
     );
 }

@@ -549,6 +549,8 @@
         "transform": { "type": "array", "items": { "$ref": "#/$defs/labelTransform" } },
         "dx": { "anyOf": [{ "type": "number" }, { "$ref": "#/$defs/exprObject" }] },
         "dy": { "anyOf": [{ "type": "number" }, { "$ref": "#/$defs/exprObject" }] },
+        "wordWrap": { "type": "boolean", "description": "Wrap the label text at wordWrapWidth (px, 8 px per terminal column)." },
+        "wordWrapWidth": { "type": "number" },
         "style": { "$ref": "#/$defs/style" }
       },
       "additionalProperties": true

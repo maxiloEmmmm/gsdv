@@ -1004,3 +1004,130 @@ fn explicit_dark_marks_adjust_to_the_cell_they_are_drawn_on() {
         .expect("填充上的线");
     assert_eq!(on_fill.fg, Some(Rgb(0, 0, 0)));
 }
+
+#[test]
+fn radial_category_labels_line_up_along_the_start_radius() {
+    // G2 radial 的 x 轴（axisLinear）在起始角那条半径上：12 点方向竖着一列，一行一个类别，
+    // 放在条扫过方向的反面（左边）；横着排在 9 点那条半径上只放得下两三个。
+    let spec = r#"{"type": "interval", "coordinate": {"type": "radial", "innerRadius": 0.1, "endAngle": 3.141592653589793},
+        "data": [{"q": "q1", "v": 0.2}, {"q": "q2", "v": 0.3}, {"q": "q3", "v": 0.4}, {"q": "q4", "v": 0.5},
+                 {"q": "q5", "v": 0.6}, {"q": "q6", "v": 0.8}, {"q": "q7", "v": 1.0}, {"q": "q8", "v": 1.2}],
+        "encode": {"x": "q", "y": "v"}, "legend": false}"#;
+    let (c, r) = render(spec, 100, 30);
+    let text = r.to_plain();
+    let view = &c.plan().unwrap().views[0];
+    let ((cx, cy), _) = view.coord.center();
+    let lines: Vec<&str> = text.lines().collect();
+    for i in 1..=8 {
+        let label = format!("q{i}");
+        let (row, col) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(y, l)| l.find(&label).map(|x| (y, x)))
+            .unwrap_or_else(|| panic!("{label} 缺失\n{text}"));
+        assert!((row as f64) < cy && (col as f64) < cx, "{label}\n{text}");
+    }
+}
+
+#[test]
+fn polar_arc_axis_line_true_draws_the_outer_circle() {
+    // complex-radial：圆弧轴 `line: true` 沿外圈画一圈轴线；默认（G2 不画轴线）没有。
+    let spec = |line: bool| {
+        format!(
+            r#"{{"type": "point", "coordinate": {{"type": "polar"}},
+                "data": [{{"x": 0, "y": 0}}, {{"x": 1, "y": 0}}],
+                "encode": {{"x": "x", "y": "y"}},
+                "axis": {{"x": {{"line": {line}, "grid": false, "label": false}}, "y": false}}}}"#
+        )
+    };
+    let braille = |r: &Raster| {
+        r.to_plain()
+            .chars()
+            .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+            .count()
+    };
+    let (_, with) = render(&spec(true), 40, 20);
+    let (_, without) = render(&spec(false), 40, 20);
+    assert!(braille(&with) > 30, "{}", with.to_plain());
+    assert_eq!(braille(&without), 0, "{}", without.to_plain());
+}
+
+#[test]
+fn image_pattern_fill_uses_the_provided_image() {
+    // G 的图片图案 `p(a)url`：图片由宿主提供（image_sources / provide_image），铺满图元。
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1}], "encode": {"x": "k", "y": "v"},
+        "axis": false, "style": {"fill": "p(a)tile.png"}}"#;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.render(20, 10, &ChartState::default(), Instant::now());
+    assert_eq!(c.image_sources(), ["tile.png"]);
+    let red = [200u8, 30, 30, 255];
+    c.provide_image_rgba("tile.png", 4, 4, red.repeat(16))
+        .unwrap();
+    let r = c.render(20, 10, &ChartState::default(), Instant::now());
+    let reddish = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let cell = r.cell(x, y);
+            [cell.fg, cell.bg]
+                .iter()
+                .flatten()
+                .any(|c| c.0 > 150 && c.1 < 80 && c.2 < 80)
+        })
+        .count();
+    assert!(reddish > 20, "{}", r.to_plain());
+}
+
+#[test]
+fn image_shadow_glows_around_the_picture() {
+    // contributor：头像 `shadowColor` + `shadowBlur`（背景已知时按颜色混合到周围的格）。
+    let spec = r##"{"type": "image", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "src": "a.png", "size": 48},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"shadowColor": "#fad7e0", "shadowBlur": 40, "shadowOffsetY": 20}, "axis": false}"##;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.set_terminal_background(Some(crate::color::Rgb(20, 20, 20)));
+    c.render(40, 16, &ChartState::default(), Instant::now());
+    c.provide_image_rgba("a.png", 2, 2, [40u8, 90, 200, 255].repeat(4))
+        .unwrap();
+    let r = c.render(40, 16, &ChartState::default(), Instant::now());
+    let pink = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            r.cell(x, y)
+                .bg
+                .is_some_and(|b| b.0 > b.1 + 8 && b.0 > 40 && b.2 > b.1)
+        })
+        .count();
+    assert!(
+        pink >= 4,
+        "{}",
+        r.to_ansi(crate::color::ColorDepth::TrueColor)
+    );
+}
+
+#[test]
+fn light_coloured_shadow_glows_even_when_the_background_is_unknown() {
+    // 背景未知时浅色的彩色阴影（白色页面上的淡粉影）画成压低强度的同色光晕，不丢掉。
+    let spec = r##"{"type": "image", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "src": "a.png", "size": 48},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"shadowColor": "#fad7e0", "shadowBlur": 40, "shadowOffsetY": 20}, "axis": false}"##;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.render(40, 16, &ChartState::default(), Instant::now());
+    c.provide_image_rgba("a.png", 2, 2, [40u8, 90, 200, 255].repeat(4))
+        .unwrap();
+    let r = c.render(40, 16, &ChartState::default(), Instant::now());
+    let pink = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            r.cell(x, y)
+                .bg
+                .is_some_and(|b| b.0 > b.1 + 8 && b.0 > 40 && b.2 > b.1)
+        })
+        .count();
+    assert!(
+        pink >= 4,
+        "{}",
+        r.to_ansi(crate::color::ColorDepth::TrueColor)
+    );
+}

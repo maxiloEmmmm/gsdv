@@ -1291,19 +1291,38 @@ fn pack(spec: &Opt, state: &mut MarkState) {
 }
 
 /// 布局阶段的修饰器：几何算完之后按绘图区调整图元位置（目前只有 pack）。
+///
+/// 单位比一格小（单位数多于格子数）时返回单位的视觉边长（格，纵向按宽高比折算）：一格一个字形会互相覆盖，
+/// 调用方让点改画子像素点（与 G2 一样把图形缩进单位格里）。
+///
+/// `data_domain`：分面 `shareData` 时各格数据量的最大值（G2 `dataDomain`）：所有分面按同样多的
+/// 单位排网格，单位大小一致、可以直接比较。
 pub fn apply_modifier(
     modifier: &Opt,
     coord: &crate::coord::Coordinate,
     geoms: &mut [crate::model::Geom],
+    data_domain: Option<f64>,
     pixel: bool,
 ) -> Option<f64> {
+    if pixel {
+        // 像素后端：只有 G2 的 pack（partitionRows 是终端的整行对齐）。
+        if modifier.get("type").str() != Some("pack") || geoms.is_empty() {
+            return None;
+        }
+        return Some(pack_pixel(modifier, coord, geoms, data_domain));
+    }
+    if modifier.get("type").str() == Some("partitionRows") {
+        partition_rows(modifier, coord, geoms);
+        return None;
+    }
     if modifier.get("type").str() != Some("pack") || geoms.is_empty() {
         return None;
     }
-    if pixel {
-        return Some(pack_pixel(modifier, coord, geoms));
-    }
-    let n = geoms.len();
+    let n = geoms.len().max(
+        data_domain
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map_or(0, |d| d as usize),
+    );
     let col_major = modifier.get("direction").str() == Some("row");
     let (cols, rows, cw, ch) = pack_grid(n, coord.width, coord.height, coord.aspect);
     let used_cols = if col_major { n.div_ceil(rows) } else { cols };
@@ -1354,7 +1373,33 @@ pub fn apply_modifier(
             })
             .collect();
     }
-    None
+    (cw < 1.0 - 1e-9 || ch < 1.0 - 1e-9).then(|| cw.min(ch / coord.aspect.max(1e-9)))
+}
+
+/// partition 的层对齐整行：`levels` 层平分绘图区高度时每层是小数行（例如 1.5 行），整格的标签
+/// 会跨进相邻那层。改成每层 `k = ⌊高 / 层数⌋` 整行、从绘图区底边往上排（根在 x 轴旁边），
+/// 多出的行留在最上面。层数比行数还多时不动。
+fn partition_rows(
+    modifier: &Opt,
+    coord: &crate::coord::Coordinate,
+    geoms: &mut [crate::model::Geom],
+) {
+    let levels = modifier.get("levels").num().unwrap_or(0.0).round();
+    if levels < 1.0 || coord.height < levels {
+        return;
+    }
+    let k = (coord.height / levels).floor();
+    let (top, bottom) = (coord.y, (coord.y + coord.height).floor());
+    let level_h = coord.height / levels;
+    for g in geoms.iter_mut() {
+        for p in &mut g.points {
+            let (x, y) = coord.map(*p);
+            // 原来的层边界（自上而下第 l 条），换成整行上的边界。
+            let l = ((y - top) / level_h).round();
+            let ny = bottom - (levels - l) * k;
+            *p = coord.invert((x, ny));
+        }
+    }
 }
 
 /// pack 的网格：返回（列数，行数，单位宽（格），单位高（行））。
@@ -1369,18 +1414,21 @@ fn pack_pixel(
     modifier: &Opt,
     coord: &crate::coord::Coordinate,
     geoms: &mut [crate::model::Geom],
+    data_domain: Option<f64>,
 ) -> f64 {
     let n = geoms.len();
+    // G2 `dataDomain`（分面 shareData）：网格按各格里最多的数据量排。
+    let count = data_domain.map_or(n, |d| (d.max(0.0) as usize).max(n));
     let (w, h) = (coord.width.max(1e-9), coord.height.max(1e-9));
     let padding = modifier.get("padding").num().unwrap_or(0.0).max(0.0);
     let by_row = modifier.get("direction").str() == Some("row");
-    let mut col = ((n as f64 / (h / w)).sqrt().ceil() as usize).max(1);
+    let mut col = ((count as f64 / (h / w)).sqrt().ceil() as usize).max(1);
     let mut size = w / col as f64;
-    let mut row = n.div_ceil(col);
-    while row as f64 * size > h && col < n.max(1) * 4 {
+    let mut row = count.div_ceil(col);
+    while row as f64 * size > h && col < count.max(1) * 4 {
         col += 1;
         size = w / col as f64;
-        row = n.div_ceil(col);
+        row = count.div_ceil(col);
     }
     let space = h - row as f64 * size;
     let interval_y = if row <= 1 {
@@ -1408,9 +1456,7 @@ fn pack_pixel(
             (m % col, m / col)
         };
         let x0 = coord.x + i as f64 * size + offset_x * i as f64 + padding / 2.0;
-        let y0 = coord.y + (row - j - 1) as f64 * size + space
-            - interval_y * j as f64
-            - offset_y
+        let y0 = coord.y + (row - j - 1) as f64 * size + space - interval_y * j as f64 - offset_y
             + padding / 2.0;
         let mapped: Vec<(f64, f64)> = g.points.iter().map(|&p| coord.map(p)).collect();
         let (bx0, by0, bx1, by1) = mapped.iter().fold(

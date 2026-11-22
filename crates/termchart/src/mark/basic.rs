@@ -1311,6 +1311,21 @@ impl Mark for Point {
         let radius = el.size / 8.0;
         let shape = &*el.shape;
         let (col, row) = (x.floor() as i32, y.floor() as i32);
+        // pack 的单位比一格小（[`Element::packed`]）：G2 把图形缩进单位格，这里画成单位格里
+        // 一块子像素（四周留一个子像素的缝），每个单位都看得见、互不覆盖。
+        if let Some(unit) = el.packed {
+            let (sx, sy) = ctx.canvas.sub();
+            let (sx, sy) = (f64::from(sx), f64::from(sy));
+            let w = ((unit * sx).floor() - 1.0).max(1.0) / sx;
+            let h = ((unit * ctx.coord.aspect * sy).floor() - 1.0).max(1.0) / sy;
+            let (x0, y0) = (
+                ((x - w / 2.0) * sx).round() / sx,
+                ((y - h / 2.0) * sy).round() / sy,
+            );
+            ctx.paint(el);
+            ctx.canvas.fill_rect(x0, y0, x0 + w, y0 + h);
+            return;
+        }
         if radius < 0.9 {
             ctx.glyph(col, row, point_glyph_sized(shape, el.size), el);
             return;

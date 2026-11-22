@@ -165,15 +165,7 @@ pub fn finish_category(
         let item_marker = c.style.get("itemMarker");
         // 回调 / 表达式 / 图形树：按项求值（`d` 是项的值，`i` 是序号）。
         let custom = (!item_marker.is_null() && item_marker.str().is_none())
-            .then(|| {
-                termchart::shape::item_marker_spec(
-                    item_marker,
-                    &e.1,
-                    &e.0,
-                    e.2,
-                    items.len(),
-                )
-            })
+            .then(|| termchart::shape::item_marker_spec(item_marker, &e.1, &e.0, e.2, items.len()))
             .flatten();
         let marker_name = match (custom, shape_scale) {
             (Some(termchart::shape::ItemMarkerSpec::Named(n)), _) => Arc::from(n.as_str()),
@@ -403,7 +395,12 @@ fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
         } else if crate::image::is_image_src(&it.marker, canvas.images) {
             // 图片标记：标记大小的方块（G2 image marker）。
             let r = Rect::from_center_size(center, vec2(marker, marker));
-            let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+            let quad = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ];
             let opacity = if faded { 0.35 } else { 1.0 };
             if !canvas.image(&it.marker, quad, opacity) {
                 symbol(canvas, "point", center, marker / 2.0, color, 2.0);

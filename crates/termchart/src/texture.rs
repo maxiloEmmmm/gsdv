@@ -8,6 +8,7 @@
 
 use crate::color::Rgb;
 use crate::opts::Opt;
+use std::sync::Arc;
 
 /// 每格的像素宽、高（与 px 单位换算一致）。
 pub const CELL_PX: (f64, f64) = (8.0, 16.0);
@@ -86,6 +87,58 @@ pub enum PatternShape {
         /// 描边（颜色、不透明度、线宽）。
         stroke: (Rgb, f64, f64),
     },
+    /// 图片铺满单元（G 的图片图案 `p(a)url`）：单元就是图片的像素尺寸。图片由宿主提供，
+    /// 绘制时用 [`Texture::with_images`] 从图片仓库取到。
+    Image {
+        /// 图片地址。
+        src: String,
+        /// 已取到的图片（布局时为 `None`）。
+        image: Option<PatternImage>,
+    },
+}
+
+/// 图案里的图片：像素与平均亮度（比平均暗的像素当图案前景点）。
+#[derive(Debug, Clone)]
+pub struct PatternImage {
+    /// 图片。
+    pub image: Arc<crate::image::LoadedImage>,
+    /// 平均亮度（0..=1）。
+    pub mean: f64,
+    /// 平均颜色（图案的代表色）。
+    pub average: Rgb,
+}
+
+impl PartialEq for PatternImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.image.id == other.image.id
+    }
+}
+
+impl PatternImage {
+    fn new(image: Arc<crate::image::LoadedImage>) -> Option<PatternImage> {
+        let rgba = image.rgba.as_ref()?;
+        let (mut sum, mut n) = ([0.0f64; 3], 0.0);
+        for p in rgba.chunks_exact(4) {
+            let a = f64::from(p[3]) / 255.0;
+            for k in 0..3 {
+                sum[k] += f64::from(p[k]) * a;
+            }
+            n += a;
+        }
+        if n <= 0.0 {
+            return None;
+        }
+        let average = Rgb(
+            (sum[0] / n).round() as u8,
+            (sum[1] / n).round() as u8,
+            (sum[2] / n).round() as u8,
+        );
+        Some(PatternImage {
+            mean: average.luminance(),
+            average,
+            image,
+        })
+    }
 }
 
 /// 图案：一个重复的单元。
@@ -105,6 +158,18 @@ pub struct Pattern {
     pub repeat_x: bool,
     /// 纵向重复（`repeat` / `repeat-y`）。
     pub repeat_y: bool,
+    /// 单元平均色的缓存（单元比两个子像素还小时整块按平均色画）。
+    pub average: AverageCache,
+}
+
+/// 图案单元平均色（颜色、不透明度）的缓存；比较图案时忽略。
+#[derive(Debug, Clone, Default)]
+pub struct AverageCache(std::sync::OnceLock<Option<(Rgb, f64)>>);
+
+impl PartialEq for AverageCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// 一次采样的结果。
@@ -128,10 +193,34 @@ impl Texture {
         }
     }
 
-    /// 解析渐变字符串；普通颜色返回 `None`。
+    /// 解析渐变字符串（以及 G 的图片图案 `p(a)url`）；普通颜色返回 `None`。
     pub fn parse(text: &str) -> Option<Texture> {
         let s = text.trim();
         let lower = s.to_ascii_lowercase();
+        // G 的图片图案：`p(a)`（两个方向重复）/ `p(x)` / `p(y)` / `p(n)`（不重复）后跟图片地址。
+        if let Some(rest) = lower.strip_prefix("p(")
+            && let Some(mode) = rest.chars().next()
+            && rest[mode.len_utf8()..].starts_with(')')
+            && matches!(mode, 'a' | 'x' | 'y' | 'n')
+        {
+            let src = s[3 + mode.len_utf8()..].trim();
+            if src.is_empty() {
+                return None;
+            }
+            return Some(Texture::Pattern(Pattern {
+                width: 0.0,
+                height: 0.0,
+                background: None,
+                shapes: vec![PatternShape::Image {
+                    src: src.to_string(),
+                    image: None,
+                }],
+                rotate: 0.0,
+                repeat_x: matches!(mode, 'a' | 'x'),
+                repeat_y: matches!(mode, 'a' | 'y'),
+                average: AverageCache::default(),
+            }));
+        }
         if lower.starts_with("linear-gradient(") || lower.starts_with("radial-gradient(") {
             return parse_css(s);
         }
@@ -179,9 +268,55 @@ impl Texture {
                         fill.map(|f| f.0).or(stroke.map(|s| s.0))
                     }
                     PatternShape::Path { stroke, .. } => Some(stroke.0),
+                    PatternShape::Image { image, .. } => image.as_ref().map(|i| i.average),
                 })
                 .or(p.background.map(|b| b.0)),
         }
+    }
+
+    /// 图片图案用到的图片地址（宿主要提供的图片，见 [`crate::Chart::image_sources`]）。
+    pub fn image_sources(&self) -> Vec<&str> {
+        match self {
+            Texture::Pattern(p) => p
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    PatternShape::Image { src, .. } => Some(src.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 绘制前取到图片图案的图片：没有图片的纹理原样返回；图片还没提供（或解不出像素）时返回
+    /// `None`，调用方按普通颜色画。
+    pub fn with_images(
+        texture: &Arc<Texture>,
+        images: Option<&crate::image::ImageStore>,
+    ) -> Option<Arc<Texture>> {
+        let Texture::Pattern(p) = &**texture else {
+            return Some(texture.clone());
+        };
+        if !p
+            .shapes
+            .iter()
+            .any(|s| matches!(s, PatternShape::Image { image: None, .. }))
+        {
+            return Some(texture.clone());
+        }
+        let mut p = p.clone();
+        for shape in &mut p.shapes {
+            if let PatternShape::Image { src, image } = shape
+                && image.is_none()
+            {
+                let loaded = PatternImage::new(images?.get(src)?)?;
+                p.width = f64::from(loaded.image.width);
+                p.height = f64::from(loaded.image.height);
+                *image = Some(loaded);
+            }
+        }
+        Some(Arc::new(Texture::Pattern(p)))
     }
 
     /// 渐变的颜色在一格内也会变化，但一格最多两种颜色（盲文、八分块的前景只有一种）：
@@ -252,6 +387,7 @@ impl Texture {
             rotate: (-41f64).to_radians(),
             repeat_x: true,
             repeat_y: true,
+            average: AverageCache::default(),
         }))
     }
 
@@ -628,6 +764,7 @@ impl Pattern {
                     rotate: 0.0,
                     repeat_x: true,
                     repeat_y: true,
+                    average: AverageCache::default(),
                 })
             }
             "lines" => {
@@ -652,6 +789,7 @@ impl Pattern {
                     rotate: 0.0,
                     repeat_x: true,
                     repeat_y: true,
+                    average: AverageCache::default(),
                 })
             }
             _ => {
@@ -669,13 +807,71 @@ impl Pattern {
                     rotate: 0.0,
                     repeat_x: true,
                     repeat_y: true,
+                    average: AverageCache::default(),
                 })
             }
         }
     }
 
+    /// 单元平均色：在单元里按 16×16 个点取样、按覆盖比例混合图形与底色。
+    fn average_color(&self) -> Option<(Rgb, f64)> {
+        const N: usize = 16;
+        let (mut sum, mut alpha, mut n) = ([0.0f64; 3], 0.0, 0.0);
+        for j in 0..N {
+            for i in 0..N {
+                let u = (i as f64 + 0.5) / N as f64 * self.width;
+                let v = (j as f64 + 0.5) / N as f64 * self.height;
+                let hit = self
+                    .shapes
+                    .iter()
+                    .rev()
+                    .find_map(|s| shape_hit(s, u, v, 0.0))
+                    .or(self.background.map(|(color, alpha)| Sample {
+                        color,
+                        alpha,
+                        foreground: false,
+                    }));
+                n += 1.0;
+                if let Some(h) = hit {
+                    sum[0] += f64::from(h.color.0) * h.alpha;
+                    sum[1] += f64::from(h.color.1) * h.alpha;
+                    sum[2] += f64::from(h.color.2) * h.alpha;
+                    alpha += h.alpha;
+                }
+            }
+        }
+        (alpha > 0.0).then(|| {
+            (
+                Rgb(
+                    (sum[0] / alpha).round() as u8,
+                    (sum[1] / alpha).round() as u8,
+                    (sum[2] / alpha).round() as u8,
+                ),
+                alpha / n,
+            )
+        })
+    }
+
     /// 在单元坐标（相对图元包围盒左上角，px）采样。
     pub fn sample(&self, x: f64, y: f64, pixel: (f64, f64)) -> Option<Sample> {
+        // 单元比两个子像素还小（例如 4px 的交叉线）：按子像素取样只剩摩尔纹（大块的空白和
+        // 实心交替），改成整块的平均色——疏密不同的图案变成深浅不同的颜色。
+        let image = self
+            .shapes
+            .iter()
+            .any(|s| matches!(s, PatternShape::Image { .. }));
+        if !image
+            && self.width > 0.0
+            && self.height > 0.0
+            && (self.width < 2.0 * pixel.0 || self.height < 2.0 * pixel.1)
+        {
+            let avg = *self.average.0.get_or_init(|| self.average_color());
+            return avg.map(|(color, alpha)| Sample {
+                color,
+                alpha,
+                foreground: false,
+            });
+        }
         let (s, c) = (-self.rotate).sin_cos();
         let (u, v) = (x * c - y * s, x * s + y * c);
         let wrap = |p: f64, size: f64, repeat: bool| -> Option<f64> {
@@ -819,6 +1015,43 @@ fn shape_hit(shape: &PatternShape, x: f64, y: f64, min_half: f64) -> Option<Samp
                 .iter()
                 .any(|&(a, b)| segment_distance((x, y), a, b) <= half)
                 .then(|| fg((stroke.0, stroke.1)))
+        }
+        PatternShape::Image { image, .. } => {
+            let img = image.as_ref()?;
+            let (w, h) = (f64::from(img.image.width), f64::from(img.image.height));
+            if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+                return None;
+            }
+            // 一个子像素盖住的图片像素取平均：细密的纹理按子像素中心取样会出摩尔纹。
+            let r = min_half.max(0.5);
+            let (mut sum, mut a_sum, mut n) = ([0.0f64; 3], 0.0, 0.0);
+            let (x0, x1) = ((x - r).max(0.0) as u32, ((x + r).min(w - 1.0)) as u32);
+            let (y0, y1) = ((y - r).max(0.0) as u32, ((y + r).min(h - 1.0)) as u32);
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    if let Some((c, a)) = img.image.pixel(px, py) {
+                        sum[0] += f64::from(c.0) * a;
+                        sum[1] += f64::from(c.1) * a;
+                        sum[2] += f64::from(c.2) * a;
+                        a_sum += a;
+                        n += 1.0;
+                    }
+                }
+            }
+            if a_sum <= 0.0 {
+                return None;
+            }
+            let color = Rgb(
+                (sum[0] / a_sum).round() as u8,
+                (sum[1] / a_sum).round() as u8,
+                (sum[2] / a_sum).round() as u8,
+            );
+            // 明显比平均暗的地方是图案的点（前景），其余是底色。
+            Some(Sample {
+                color,
+                alpha: a_sum / n,
+                foreground: color.luminance() < img.mean - 0.05,
+            })
         }
     }
 }

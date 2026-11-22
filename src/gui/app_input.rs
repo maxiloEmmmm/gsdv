@@ -63,6 +63,12 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
                 command,
             )));
         }
+        InputRuntimeKeyboardAction::LivePanelScroll(panel, scroll) => {
+            terminal_input_suppressed = true;
+            events.push(AppEvent::LivePanelView(
+                crate::gui::live_panel::LivePanelViewEvent::Scroll { panel, scroll },
+            ));
+        }
         InputRuntimeKeyboardAction::SuppressTerminalInput => {
             terminal_input_suppressed = true;
             if agent_escape_debug && agent_escape_pressed {
@@ -123,6 +129,8 @@ enum InputRuntimeKeyboardAction {
     ReviewerDiff(crate::gui::diff_viewer::DiffViewerAction),
     /// 解析出 Live Panel 操作。
     LivePanel(crate::gui::panel::host::PanelUiCommand),
+    /// Live Panel 键盘滚动（面板 id、动作；视图层，不经过面板模型）。
+    LivePanelScroll(String, crate::gui::live_panel::PanelScroll),
     /// 输入已被当前 route 消费，只需要阻止 terminal 默认输入。
     SuppressTerminalInput,
     /// 当前输入不属于 app 快捷键。
@@ -225,6 +233,9 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         return match key {
             crate::gui::live_panel::LivePanelKey::Command(command) => {
                 InputRuntimeKeyboardAction::LivePanel(command)
+            }
+            crate::gui::live_panel::LivePanelKey::Scroll { panel, scroll } => {
+                InputRuntimeKeyboardAction::LivePanelScroll(panel, scroll)
             }
             crate::gui::live_panel::LivePanelKey::Consumed => {
                 InputRuntimeKeyboardAction::SuppressTerminalInput
