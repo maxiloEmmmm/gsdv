@@ -105,6 +105,9 @@ function envValue(v, ctx) {
       if (!node) fail('闭包函数无法解析');
       return { k: 'fn', node, vars: new Map(), env: v.__env || {} };
     }
+    // mocks/g2.js 序列化的 Map / Set。
+    if (Array.isArray(v.__map)) return C(new Map(v.__map));
+    if (Array.isArray(v.__set)) return C(new Set(v.__set));
   }
   return C(v);
 }
@@ -265,6 +268,17 @@ function callMethod(m, args, ctx, vars, env) {
   }
   if (obj.k === 'data') return dataMethod(name, args, ctx);
   if (obj.k === 'dops') return dataOps(obj, name, args, ctx);
+  // 常量 Map / Set：键是常量时直接取；否则写成对象字面量取下标 / 数组 includes。
+  if (isC(obj) && (obj.v instanceof Map || obj.v instanceof Set) && ['get', 'has'].includes(name) && !(name === 'get' && obj.v instanceof Set)) {
+    const m = obj.v;
+    if (isC(args[0])) return C(name === 'get' ? m.get(args[0].v) : m.has(args[0].v));
+    const keys = [...m.keys()];
+    if (!keys.every((k) => typeof k === 'string' || typeof k === 'number')) fail('Map 的键不是字符串 / 数字');
+    if (name === 'has') return E(`${literal(keys)}.includes(${toE(args[0]).s})`, true);
+    const l = literal(Object.fromEntries(m));
+    if (l === null) fail('Map 的值不能写成字面量');
+    return E(`${l}[${toE(args[0]).s}]`, true);
+  }
   // 常量上的方法：直接算。
   if (isC(obj) && args.every((a) => isC(a) || a.k === 'regex') && FOLD_METHODS.has(name)) {
     const v = obj.v;

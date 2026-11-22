@@ -133,7 +133,8 @@ function fnToExpr(src) {
 // 旧转换的结果是否引用了闭包常量（mocks/g2.js 捕获的 `__env`）：引用了就改用 convert.mjs 内联。
 function usesEnv(e, env) {
   if (!env) return false;
-  const text = typeof e === 'string' ? e : JSON.stringify(e);
+  // `{__object}` 结果：逐个字段的表达式文本（JSON 文本里名字前面是引号，会被当成字符串跳过）。
+  const text = typeof e === 'string' ? e : e && e.__object ? Object.values(e.__object).map((x) => (x && x.expr) || '').join('\n') : JSON.stringify(e);
   return Object.keys(env).some((name) => new RegExp(`(?<![\\w$.'"])${name.replace(/[$]/g, '\\$')}(?![\\w$'"])`).test(text));
 }
 
@@ -302,20 +303,47 @@ async function walk(v, path) {
 }
 function k_is_data(path) { return /\.data$/.test(path); }
 
+// new Chart({...}) 里只给 G2 运行时（容器、渲染器）用的字段；其余字段 G2 并进根节点（Runtime 构造函数）。
+const INIT_RUNTIME = new Set(['container', 'canvas', 'renderer', 'plugins', 'lib', 'createCanvas', 'autoFit']);
+
+// 一个 Chart 的捕获结果 → spec。
+async function resolveChart(raw, path) {
+  const spec = await walk(raw.options || {}, path);
+  // new Chart({ width, height, padding*, margin*, inset*, theme, depth … })：G2 把这些并进根节点
+  // （chart.options 里写了的优先）。px 位置（spaceLayer 子节点、text 的 x / y）按 width / height 换算；
+  // 3D：depth 是 cartesian3D 的 z 方向像素深度。
+  for (const [k, v] of Object.entries(raw.init || {})) {
+    if (INIT_RUNTIME.has(k) || spec[k] !== undefined || v === undefined || v === null) continue;
+    spec[k] = await walk(v, `${path}.${k}`);
+  }
+  // 3D：mocks/g2.js 记录的 canvas.getCamera() 调用与 DirectionalLight。
+  for (const k of ['camera', 'light']) if (raw[k] !== undefined && spec[k] === undefined) spec[k] = raw[k];
+  // afterrender 里 chart.emit(...)：termchart 的 spec 没有初始交互状态，原样留在 `__emit`（渲染时忽略）。
+  if (raw.emit !== undefined) {
+    spec.__emit = raw.emit;
+    for (const [event] of raw.emit) unsupported.push({ file: currentFile, path: `${path}.emit(${event})`, reason: 'chart.emit 初始交互状态：spec 没有对应选项' });
+  }
+  return spec;
+}
+
+// 页面上的多个 Chart（每个一个 div，上下排列）→ spaceFlex（direction: 'col'），按各自的 height
+// （没写时 G2 默认 480）分配高度；每个子节点保留自己的 padding / height 等。
+function stackCharts(specs) {
+  const heights = specs.map((s) => (typeof s.height === 'number' ? s.height : 480));
+  const out = { type: 'spaceFlex', direction: 'col', ratio: heights, children: specs, height: heights.reduce((a, b) => a + b, 0) };
+  const widths = specs.map((s) => s.width).filter((w) => typeof w === 'number');
+  if (widths.length) out.width = Math.max(...widths);
+  return out;
+}
+
 for (const f of fs.readdirSync(`${WORK}/specs`).filter((f) => f.endsWith('.json'))) {
   currentFile = f;
   try {
     const raw = JSON.parse(fs.readFileSync(`${WORK}/specs/${f}`, 'utf8'));
     registeredData = (raw.registered && raw.registered.data) || [];
-    const spec = await walk(raw.options || {}, '$');
-    if (raw.init && raw.init.theme && !spec.theme) spec.theme = raw.init.theme;
-    // G2 把 new Chart({width, height}) 并进根节点：px 位置（spaceLayer 子节点、text 的 x / y）按它换算。
-    // 3D：new Chart({ depth }) 是 cartesian3D 的 z 方向像素深度。
-    for (const k of ['width', 'height', 'depth']) {
-      if (raw.init && typeof raw.init[k] === 'number' && spec[k] === undefined) spec[k] = raw.init[k];
-    }
-    // 3D：mocks/g2.js 记录的 canvas.getCamera() 调用与 DirectionalLight。
-    for (const k of ['camera', 'light']) if (raw[k] !== undefined && spec[k] === undefined) spec[k] = raw[k];
+    const spec = Array.isArray(raw.charts)
+      ? stackCharts(await Promise.all(raw.charts.map((c, i) => resolveChart(c, `$.children[${i}]`))))
+      : await resolveChart(raw, '$');
     fs.writeFileSync(`${WORK}/resolved/${f}`, JSON.stringify(spec));
   } catch (e) {
     stats.error = (stats.error || 0) + 1;

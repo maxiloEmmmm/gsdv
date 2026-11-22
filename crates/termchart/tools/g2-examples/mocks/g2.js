@@ -29,7 +29,7 @@ function g2mEnvOf(fn, depth) {
     if (name in globalThis || name === 'arguments') continue;
     let value;
     try { value = scope(name); } catch { continue; }
-    if (value === undefined || value === globalThis.__g2chart) continue;
+    if (value === undefined || value instanceof Chart) continue;
     const s = g2mEnvValue(value, depth);
     if (s !== undefined) env[name] = s;
   }
@@ -62,6 +62,9 @@ function ser(v, seen, depth = 0) {
   if (typeof v.__gtree === 'function') return v.__gtree();
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v)) return Array.from(v);
+  // Map / Set（闭包常量，如 area__label 的 RegionStateMap）：convert.mjs 还原后在常量上调用 get / has。
+  if (v instanceof Map) return { __map: [...v.entries()].map((e) => ser(e, seen, depth)) };
+  if (v instanceof Set) return { __set: [...v].map((x) => ser(x, seen, depth)) };
   if (seen.has(v)) return { __cycle: true };
   seen.add(v);
   let out;
@@ -248,14 +251,25 @@ async function g2mEvaluateData(chart) {
   }
 }
 
-function write(chart) {
+// 一个 Chart 的捕获结果：`{init, options, camera?, light?, emit?}`。
+function g2mChartOut(chart) {
+  const out = { init: ser(chart._init, new WeakSet()), options: ser(chart._opts, new WeakSet()) };
+  // 3D：render().then(...) 里对 canvas.getCamera() 的调用、canvas.appendChild(光源)。
+  if (chart._camera) { const { calls, ...rest } = chart._camera.state; out.camera = ser({ ...rest, calls }, new WeakSet()); }
+  if (chart._lights.length) out.light = ser(chart._lights.length === 1 ? chart._lights[0] : chart._lights, new WeakSet());
+  // afterrender 里 chart.emit(...) 的初始状态（tooltip:show 等）。
+  if (chart._emits && chart._emits.length) out.emit = ser(chart._emits, new WeakSet());
+  return out;
+}
+// 示例里所有 render() 过的 Chart（k-and-column、focus-context 各有两个）：只有一个时写成
+// `{init, options, …}`，多个时写成 `{charts: [{init, options, …}, …]}`，由 resolve.mjs 组合。
+const G2M_CHARTS = [];
+function write() {
   const file = process.env.SPEC_OUT;
   if (!file) return;
   try {
-    const out = { init: ser(chart._init, new WeakSet()), options: ser(chart._opts, new WeakSet()) };
-    // 3D：render().then(...) 里对 canvas.getCamera() 的调用、canvas.appendChild(光源)。
-    if (chart._camera) { const { calls, ...rest } = chart._camera.state; out.camera = ser({ ...rest, calls }, new WeakSet()); }
-    if (chart._lights.length) out.light = ser(chart._lights.length === 1 ? chart._lights[0] : chart._lights, new WeakSet());
+    const charts = G2M_CHARTS.filter((c) => c._renderCalled);
+    const out = charts.length === 1 ? g2mChartOut(charts[0]) : { charts: charts.map(g2mChartOut) };
     // register('data.x' / 'mark.x' / 'shape.interval.x' …) 注册的名字，按前缀分组。
     if (G2M_REGISTRY.size) {
       out.registered = {};
@@ -269,10 +283,11 @@ function write(chart) {
     fs.writeFileSync(file + '.err', String(e && e.stack || e));
   }
 }
-// render 之后的修改（相机、光源）：合并到下一个宏任务再重写一次文件。
+// render 之后的修改（相机、光源、emit）：合并到下一个宏任务再重写一次文件。
+let g2mRewrite = null;
 function rewrite(chart) {
-  if (!chart._rendered || chart._rewrite) return;
-  chart._rewrite = setTimeout(() => { chart._rewrite = null; write(chart); }, 0);
+  if (!chart._rendered || g2mRewrite) return;
+  g2mRewrite = setTimeout(() => { g2mRewrite = null; write(); }, 0);
 }
 
 // G 相机记录器：setPerspective / setOrthographic / setType 记录最后一次，rotate / dolly / pan 累加；
@@ -357,21 +372,31 @@ function addChild(parent, child) {
 export class Chart {
   constructor(init = {}) {
     this._init = init; this._opts = {}; this._lights = []; globalThis.__g2chart = this;
+    G2M_CHARTS.push(this);
     for (const m of MARKS) this[m] = () => node(addChild(this._opts, { type: m }));
   }
   options(o) { if (o === undefined) return this._opts; this._opts = o; return this; }
   render() {
     // beforerender 里常常创建 pattern 等闭包对象（custom-pattern-with-g-api）。
     for (const fn of (this._handlers && this._handlers.beforerender) || []) { try { fn(); } catch {} }
-    write(this);
+    this._renderCalled = true;
+    write();
     this._rendered = true;
     g2mEvaluateData(this);
     g2mExpandComposites(this);
+    // afterrender：示例常在这里 emit 初始状态（auto-tooltip 的 tooltip:show）。G2 的 render 是异步的，
+    // render() 之后才注册的 afterrender 回调也会执行，所以放到下一个宏任务。
+    setTimeout(() => { for (const fn of (this._handlers && this._handlers.afterrender) || []) { try { fn(); } catch {} } }, 0);
     return Promise.resolve(this);
   }
   call(fn, ...args) { fn(this, ...args); return this; }
   on(event, fn) { if (typeof fn === 'function') ((this._handlers ||= {})[event] ||= []).push(fn); return this; }
-  off() { return this; } once() { return this; } emit() { return this; }
+  off() { return this; } once() { return this; }
+  emit(event, payload) {
+    // 只记录 render 之后直接执行到的 emit（afterrender 回调、render().then）；其他事件回调在这里不会运行。
+    if (this._rendered && typeof event === 'string') { (this._emits ||= []).push(payload === undefined ? [event] : [event, payload]); rewrite(this); }
+    return this;
+  }
   forceFit() { return this; } changeSize() { return this; } clear() { return this; } destroy() { return this; }
   getContainer() { return globalThis.document.createElement('div'); }
   getContext() {
@@ -400,7 +425,8 @@ export const plotlib = () => ({});
 export const geolib = () => ({});
 export const graphlib = () => ({});
 export const register = (key, value) => { if (typeof key === 'string') G2M_REGISTRY.set(key, value); };
-export const ChartEvent = new Proxy({}, { get: (_, k) => String(k) });
+// G2 的 ChartEvent：AFTER_RENDER → 'afterrender' 等（全小写、去掉下划线）。
+export const ChartEvent = new Proxy({}, { get: (_, k) => String(k).replace(/_/g, '').toLowerCase() });
 export const MASK_CLASS_NAME = 'mask';
 export const typeSymbolFactor = () => () => {};
 export default { Chart };
