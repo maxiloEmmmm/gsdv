@@ -297,7 +297,7 @@ impl Mark for Heatmap {
         let stops = gradient_stops(style.get("gradient"));
         let opacity = style.get("opacity").num().filter(|o| *o > 0.0);
         let bg = ctx.theme.background;
-        let mut current: Option<Rgb> = None;
+        let mut current: Option<(Rgb, u64)> = None;
         for py in 0..h {
             for px in 0..w {
                 let a = alpha[py * w + px];
@@ -305,18 +305,17 @@ impl Mark for Heatmap {
                     continue;
                 }
                 let color = gradient_at(&stops, a);
-                // 有背景色时按透明度混合；G2 的 opacity 在终端里下限 0.6，否则看不清。
-                let color = match bg {
-                    Some(b) => {
-                        let f = opacity.map_or(a.max(0.35), |o| o.max(0.6));
-                        b.lerp(color, f)
-                    }
-                    None => color,
+                // 按透明度与下层合成（G2 的 opacity 在终端里下限 0.6，否则看不清）：背景已知时直接混合
+                // 成不透明色；未知时交给画布（与下层图元混合，最后按弱化 + 褪色近似），而不是不透明。
+                let f = opacity.map_or(a.max(0.35), |o| o.max(0.6));
+                let (color, f) = match bg {
+                    Some(b) => (b.lerp(color, f), 1.0),
+                    None => (color, f),
                 };
-                if current != Some(color) {
+                if current != Some((color, f.to_bits())) {
                     ctx.canvas
-                        .set_paint(Paint::opaque(color, ctx.priority, el.id));
-                    current = Some(color);
+                        .set_paint(Paint::opaque(color, ctx.priority, el.id).with_opacity(f));
+                    current = Some((color, f.to_bits()));
                 }
                 ctx.canvas.plot(px as i64 + px0, py as i64 + py0);
             }

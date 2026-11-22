@@ -226,15 +226,18 @@ impl Theme {
         }
     }
 
-    /// 把颜色按透明度混合到背景上（终端没有 alpha）。背景未知时：透明度低于 0.5 用弱化属性。
+    /// 把颜色按透明度混合到背景上（终端没有 alpha）。背景未知时与子像素画布一样：低于
+    /// [`crate::color::DIM_BELOW`] 用弱化属性，并按透明度褪色（[`Rgb::unknown_backdrop`]）。
     pub fn apply_opacity(&self, color: Rgb, opacity: f64) -> (Rgb, u8) {
         if opacity >= 0.999 {
             return (color, 0);
         }
         match self.background {
             Some(bg) => (bg.lerp(color, opacity), 0),
-            None if opacity < 0.5 => (color, attr::DIM),
-            None => (color, 0),
+            None => match color.unknown_backdrop(opacity) {
+                (c, true) => (c, attr::DIM),
+                (c, false) => (c, 0),
+            },
         }
     }
 

@@ -130,7 +130,7 @@ fn unknown_backdrop_keeps_opacity_levels_apart() {
         }
     }
     assert!(!levels[1].1 && levels[2].1);
-    // 褪色只降彩度，不改明暗。
-    let (c, _) = blue.unknown_backdrop(0.1);
-    assert!((c.luminance() - blue.luminance()).abs() < 0.03);
+    // 灰色没有彩度可褪，仍然分得开（同色半透明叠加：0.4 与叠了两层的 0.64）。
+    let grey = Rgb(170, 170, 170);
+    assert_ne!(grey.unknown_backdrop(0.4), grey.unknown_backdrop(0.64));
 }

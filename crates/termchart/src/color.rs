@@ -243,7 +243,8 @@ impl Rgb {
 
     /// 背景未知时半透明颜色的近似：返回颜色与是否加弱化属性（DIM，终端按自己的背景把前景淡化，
     /// 约等于不透明度 0.5）。不透明度低于 [`DIM_BELOW`] 用弱化；两段内部再按透明度向同亮度的灰色
-    /// 褪色，让不同的透明度仍然分得开（只有 DIM 时所有透明度只剩"弱化 / 不弱化"两档）。
+    /// 褪色、并略微压向假定的深色底（[`crate::raster::ASSUMED_DARK`]，灰色没有彩度可褪），让不同的
+    /// 透明度（以及同色半透明叠加出的更高不透明度）仍然分得开——只有 DIM 时只剩"弱化 / 不弱化"两档。
     pub fn unknown_backdrop(self, opacity: f64) -> (Rgb, bool) {
         let a = if opacity.is_nan() {
             1.0
@@ -254,10 +255,13 @@ impl Rgb {
             return (self, false);
         }
         let below = f64::from(DIM_BELOW) / 255.0;
+        let dark = crate::raster::ASSUMED_DARK;
         if a >= below {
-            (self.desaturate((1.0 - a) / (1.0 - below) * 0.35), false)
+            let t = (1.0 - a) / (1.0 - below);
+            (self.desaturate(t * 0.3).lerp(dark, t * 0.15), false)
         } else {
-            (self.desaturate((below - a) / below * 0.7), true)
+            let t = (below - a) / below;
+            (self.desaturate(t * 0.55).lerp(dark, t * 0.4), true)
         }
     }
 }
