@@ -79,6 +79,12 @@ impl Mark for Interval {
                 ctx.coord.width
             };
             1.0 / len.max(1.0)
+        } else if let (true, [w, _]) = (ctx.kind.polar, ctx.state.opts.get("_chartSize").arr())
+            && let Some(w) = w.num().filter(|w| *w > 0.0)
+        {
+            // 极坐标：G2 按坐标系的 px 宽度归一化（apple-activity：244px 的画布里 52px 的环），
+            // 和 text 的 px 一样按 G2 画布尺寸折算；按 8px 一格算环只有一半粗、环间空出大缝。
+            1.0 / w
         } else {
             let len = if ctx.kind.polar {
                 ctx.coord.width

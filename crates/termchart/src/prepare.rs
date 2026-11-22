@@ -2137,7 +2137,7 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
         for m in v
             .marks
             .iter_mut()
-            .filter(|m| matches!(&*m.kind, "text" | "shape"))
+            .filter(|m| matches!(&*m.kind, "text" | "shape" | "interval"))
         {
             m.state.opts.obj_mut().set("_chartSize", size.clone());
         }

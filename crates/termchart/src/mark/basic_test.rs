@@ -465,6 +465,21 @@ fn beeswarm_size_channel_picks_glyph_tiers() {
     assert!(text.contains('·') || text.contains('•'), "{text}");
 }
 
+#[test]
+fn polar_interval_size_is_relative_to_the_g2_canvas_width() {
+    // apple-activity：244px 宽的画布里 52px 粗的环（G2 按坐标系 px 宽度归一化）。
+    let spec = r#"{"type": "interval", "width": 244, "height": 244,
+        "data": [{"k": "a", "v": 0.5}, {"k": "b", "v": 0.7}, {"k": "c", "v": 0.9}],
+        "encode": {"x": "k", "y": "v", "size": 52}, "coordinate": {"type": "radial", "innerRadius": 0.2},
+        "axis": false, "legend": false}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    c.render(100, 30, &ChartState::default(), Instant::now());
+    for e in &c.plan().unwrap().elements {
+        let w = (e.norm[1].0 - e.norm[0].0).abs();
+        assert!((w - 52.0 / 244.0).abs() < 1e-6, "{w}");
+    }
+}
+
 fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
     let spec = format!(
         r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],
