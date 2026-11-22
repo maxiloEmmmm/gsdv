@@ -1513,10 +1513,12 @@ fn finish_component(
         CompKind::AxisLinear => crate::axis::finish_radius(c, scales, coord, kind, m),
         CompKind::AxisRadar => crate::axis::finish_radar(c, view, scales, coord, kind, m),
         CompKind::LegendCategory => {
-            crate::legend::finish_category(c, view, scales, theme, m, state, vi)
+            crate::legend::finish_category(c, view, scales, theme, m, state, vi);
+            crate::legend::justify(c, m);
         }
         CompKind::LegendContinuous | CompKind::LegendBlock | CompKind::LegendSize => {
-            crate::legend::finish_continuous(c, view, scales, m)
+            crate::legend::finish_continuous(c, view, scales, m);
+            crate::legend::justify(c, m);
         }
         CompKind::Slider => {
             if let Some(&si) = c.scales.first() {

@@ -240,6 +240,53 @@ pub fn size_ticks(s: &Scale) -> Vec<(Value, f64, String)> {
         .collect()
 }
 
+/// 横排图例的水平对齐（G2 `layout.justifyContent`：`flex-start` 默认、`center`、`flex-end`）。
+/// 分类图例按行移动各项；连续图例把组件框收窄到色带长度后移动。
+pub fn justify(c: &mut Comp, m: &Measure<'_>) {
+    if matches!(c.side, Side::Left | Side::Right) {
+        return;
+    }
+    let k = match c.style.at("layout.justifyContent").str() {
+        Some("center") => 0.5,
+        Some("flex-end" | "end" | "right") => 1.0,
+        _ => return,
+    };
+    let avail = c.bbox.width();
+    if c.kind == CompKind::LegendCategory {
+        let mut rows: Vec<(usize, f32, f32, f32)> = Vec::new();
+        for it in &c.items {
+            let key = (it.page, it.rect.min.y);
+            match rows
+                .iter_mut()
+                .find(|r| r.0 == key.0 && (r.1 - key.1).abs() < 0.5)
+            {
+                Some(r) => {
+                    r.2 = r.2.min(it.rect.min.x);
+                    r.3 = r.3.max(it.rect.max.x);
+                }
+                None => rows.push((key.0, key.1, it.rect.min.x, it.rect.max.x)),
+            }
+        }
+        for it in &mut c.items {
+            if let Some(r) = rows
+                .iter()
+                .find(|r| r.0 == it.page && (r.1 - it.rect.min.y).abs() < 0.5)
+            {
+                let dx = ((avail - (r.3 - r.2)) * k).max(0.0) - (r.2 - c.bbox.min.x);
+                it.rect = it.rect.translate(vec2(dx, 0.0));
+            }
+        }
+        return;
+    }
+    let len = c.length.unwrap_or(200.0).min(avail);
+    let title_w = c.title.as_ref().map_or(0.0, |t| {
+        m.width(t, num(&c.style, "titleFontSize", 12.0) as f32, false)
+    });
+    let w = len.max(title_w);
+    let dx = ((avail - w) * k).max(0.0);
+    c.bbox = Rect::from_min_size(c.bbox.min + vec2(dx, 0.0), vec2(w, c.bbox.height()));
+}
+
 /// 连续 / 分段 / 大小图例：色带与刻度。
 pub fn finish_continuous(c: &mut Comp, view: &ViewPrep, scales: &[Scale], m: &Measure<'_>) {
     let si = c.scales[0];
