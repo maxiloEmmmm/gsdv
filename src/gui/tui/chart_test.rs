@@ -26,6 +26,10 @@ fn ready(blocks: &mut ChartBlocks, markdown: &str) -> Vec<u64> {
             Instant::now(),
         );
     }
+    // 静态断言：跳过 enter 动画（动画测试自己打开）。
+    for entry in blocks.entries.values_mut() {
+        entry.enter_pending = false;
+    }
     blocks.order.clone()
 }
 
@@ -266,17 +270,17 @@ fn render_is_cached_until_size_or_state_changes() {
 fn enter_animation_schedules_frames_only_while_visible() {
     let mut blocks = ChartBlocks::default();
     let markdown = doc(&[BAR]);
-    ready(&mut blocks, &markdown);
+    let ids = ready(&mut blocks, &markdown);
+    blocks.entries.get_mut(&ids[0]).unwrap().enter_pending = true;
     let now = Instant::now();
-    assert!(blocks.next_frame(now).is_none(), "not drawn yet");
+    assert!(!blocks.start_visible_enters(now), "not on screen yet");
     let mut cache = termframe::markdown::MarkdownCache::default();
-    draw_preview(
-        &mut blocks,
-        &mut cache,
-        &markdown,
-        TuiRect::new(0, 0, 50, 30),
-        &mut 0,
-    );
+    let rect = TuiRect::new(0, 0, 50, 30);
+    // 第一次出现：内容区留空，batch_end 才开始动画。
+    draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
+    assert!(blocks.entries[&ids[0]].rendered.is_none());
+    assert!(blocks.start_visible_enters(Instant::now()));
+    draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
     assert!(blocks.animating());
     assert!(blocks.next_frame(Instant::now()).is_some());
     blocks.begin_frame();
@@ -400,6 +404,21 @@ fn hover_moves_into_chart_and_leaves_when_pointer_exits() {
     let route = pointer.route(&mouse(MouseEventKind::Moved, 1, 1), None);
     assert_eq!(
         route,
+        ChartRoute::PassThrough(vec![ChartCommand::Input {
+            key: "directory".into(),
+            id: 7,
+            input: ChartInput::Leave,
+        }])
+    );
+    assert_eq!(pointer.hovered, None);
+}
+
+#[test]
+fn scrolling_preview_hides_tooltip_of_hovered_chart() {
+    let mut pointer = ChartPointer::default();
+    pointer.route(&mouse(MouseEventKind::Moved, 11, 5), Some(region(7)));
+    assert_eq!(
+        pointer.route(&mouse(MouseEventKind::ScrollDown, 11, 5), Some(region(7))),
         ChartRoute::PassThrough(vec![ChartCommand::Input {
             key: "directory".into(),
             id: 7,

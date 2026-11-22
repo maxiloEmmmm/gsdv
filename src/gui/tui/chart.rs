@@ -63,6 +63,8 @@ pub(super) struct ChartEntry {
     rendered: Option<RenderedChart>,
     /// 上一帧是否画出（只为可见图表安排动画唤醒）。
     visible: bool,
+    /// enter 动画等到图表第一次出现在屏幕上再开始（文档打开时屏幕外的图表也能看到动画）。
+    enter_pending: bool,
 }
 
 impl ChartEntry {
@@ -76,6 +78,7 @@ impl ChartEntry {
             show_source: false,
             rendered: None,
             visible: false,
+            enter_pending: false,
         }
     }
 
@@ -210,9 +213,7 @@ impl ChartBlocks {
                     _ => false,
                 };
                 if !morphed {
-                    if !chart.spec().get("animate").is_false() {
-                        chart.animate_enter(now);
-                    }
+                    entry.enter_pending = !chart.spec().get("animate").is_false();
                     entry.body = ChartBody::Ready(Box::new(chart));
                 }
             }
@@ -285,6 +286,25 @@ impl ChartBlocks {
                     .as_ref()
                     .is_some_and(|rendered| rendered.animating)
         })
+    }
+
+    /// 上一帧出现在屏幕上、还没播 enter 动画的图表从现在开始播放。返回是否有图表开始。
+    ///
+    /// 在 `batch_end` 调用（不在绘制路径里改动画时钟）；等待期间图表内容区留空一帧。
+    pub(super) fn start_visible_enters(&mut self, now: Instant) -> bool {
+        let mut started = false;
+        for entry in self.entries.values_mut() {
+            if entry.visible
+                && entry.enter_pending
+                && let ChartBody::Ready(chart) = &mut entry.body
+            {
+                chart.animate_enter(now);
+                entry.enter_pending = false;
+                entry.rendered = None;
+                started = true;
+            }
+        }
+        started
     }
 
     /// 新一帧开始前清可见标记（绘制时重新标记）。
@@ -459,12 +479,25 @@ impl ChartPointer {
                 ChartRoute::Consumed(vec![command])
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                // 预览滚动会把图表移出指针下方：先让悬停的图表收起 tooltip。
+                let leave = |pointer: &mut Self| {
+                    pointer
+                        .hovered
+                        .take()
+                        .map(|(key, id)| ChartCommand::Input {
+                            key,
+                            id,
+                            input: ChartInput::Leave,
+                        })
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                };
                 let Some(region) = hit else {
-                    return ChartRoute::PassThrough(Vec::new());
+                    return ChartRoute::PassThrough(leave(self));
                 };
                 let focused = self.focused.as_ref() == Some(&(region.key.clone(), region.id));
                 if !focused && !event.modifiers.contains(KeyModifiers::CONTROL) {
-                    return ChartRoute::PassThrough(Vec::new());
+                    return ChartRoute::PassThrough(leave(self));
                 }
                 let (x, y) = region.local(event.column, event.row);
                 let delta = if event.kind == MouseEventKind::ScrollUp {
@@ -724,6 +757,7 @@ impl TuiChartRenderer<'_> {
                     );
                 }
             }
+            ChartBody::Ready(_) if entry.enter_pending => {}
             ChartBody::Ready(chart) => {
                 let width = chart_block::chart_columns(
                     chart_block::spec_size_hint(&entry.source),

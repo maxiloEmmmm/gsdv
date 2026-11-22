@@ -2394,6 +2394,12 @@ impl TuiState {
 
     /// 可见图表停在动画中间帧时再出一帧。
     fn refresh_chart_animation(&mut self) {
+        let now = Instant::now();
+        for item in self.markdown_workbenches.items.values_mut() {
+            if item.charts.start_visible_enters(now) {
+                self.dirty = true;
+            }
+        }
         if self
             .markdown_workbenches
             .items
