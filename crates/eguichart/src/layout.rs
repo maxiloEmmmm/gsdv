@@ -171,6 +171,19 @@ fn layout_view(
             };
             let mut desc_owned;
             let mut desc = d;
+            // G2 `style.columnWidthRatio`（interval）= `scale.x.padding: 1 - ratio`（option-preprocess）。
+            if &*d.key == "x"
+                && d.kind == Kind::Band
+                && let Some(r) = view.marks.iter().find_map(|mk| {
+                    (&*mk.kind == "interval")
+                        .then(|| mk.state.opts.at("style.columnWidthRatio").num())
+                        .flatten()
+                })
+            {
+                desc_owned = d.clone();
+                desc_owned.opts.obj_mut().set("padding", Opt::from(1.0 - r));
+                desc = &desc_owned;
+            }
             if let Some((yi, lo, hi)) = adaptive
                 && yi == si
             {
@@ -405,6 +418,19 @@ fn layout_view(
             true,
         );
         let end = plan.elements.len() as u32;
+        // G2 point 的 defaultShape 是 `hollow`（终端默认实心点，形状没写时这里按 G2 改回空心）。
+        if &*mk.kind == "point"
+            && mk.state.channel("shape").is_none()
+            && mk.state.opts.at("style.shape").is_null()
+            && mk.state.opts.get("shape").is_null()
+        {
+            let hollow: Arc<str> = Arc::from("hollow");
+            for el in &mut plan.elements[start as usize..end as usize] {
+                if &*el.shape == "point" {
+                    el.shape = hollow.clone();
+                }
+            }
+        }
         mark_ranges.push(start..end);
         let styles = crate::style::resolve(
             mk,
