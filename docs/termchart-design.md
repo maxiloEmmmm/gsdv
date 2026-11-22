@@ -11,6 +11,8 @@ crate 名称：`termchart`（crates.io 可用），位置 `crates/termchart/`。
 2. 通用库：给任何 Rust 终端程序用，API 稳定、文档完整。
 3. agent 生成图表：agent 输出一份 JSON spec，终端直接渲染。
 
+**对齐原则**：在**建模与 API** 上对齐 G2（spec 结构、mark / 变换 / 比例尺 / 坐标系 / 组合 / 组件 / 交互的概念与字段名、推断规则），**具体算法与视觉细节按终端选择**，不为了和网页版逐像素一致而硬实现不适合终端的东西。例：刻度用 Extended Wilkinson 并按可用格数决定刻度数（G2 用 d3 ticks、固定 5 个）；坐标轴标签不旋转而是隐藏或截断；排行榜可以用 `terminal.bandStep` 一行一项。与 G2 的差异记录在 `crates/termchart/docs/g2-differences.md`。
+
 **硬性约束**
 - 核心不依赖 termframe、crossterm 或任何终端 IO：核心只把 spec 变成"字符格画布 + 命中表"。接 termframe 是一个 feature 里的适配器。这和 G2 把流程与 `@antv/g` 渲染分开是同一个思路，以后接 egui 或像素后端也只换适配器。
 - 不引入 Ratatui（项目约束）。
