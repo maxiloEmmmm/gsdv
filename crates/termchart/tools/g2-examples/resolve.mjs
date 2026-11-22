@@ -176,6 +176,16 @@ function htmlRender(v, k, path) {
 
 // 回调转换：旧的正则转换优先（结果保持不变）；失败或引用了闭包常量时用 convert.mjs。
 function fnValue(v, path) {
+  // 自定义图形回调在捕获时执行出的静态 G 图形树（mocks/g2.js 的 g2mEvalShapes）。
+  if (v.__tree && !v.__tree.__tree_error) { stats.tree = (stats.tree || 0) + 1; return v.__tree; }
+  const r = fnValueInner(v, path);
+  if (v.__tree && r && r.__unsupported_fn !== undefined) {
+    const u = unsupported.findLast((x) => x.file === currentFile && x.path === path);
+    if (u) u.reason += `；执行成图形树失败：${v.__tree.__tree_error}`;
+  }
+  return r;
+}
+function fnValueInner(v, path) {
   // d3-interpolate 的颜色插值函数（interpolateHcl 等）：换成名字。
   if (/\.interpolate$/.test(path)) {
     const m = v.__fn.match(/\(start = (hcl|lab|hsl|cubehelix|rgb)\(start\)\)/);

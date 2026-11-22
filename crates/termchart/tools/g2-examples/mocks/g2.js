@@ -41,7 +41,73 @@ function g2mFnValue(fn, depth) {
   const src = fn.toString();
   if (src.includes('[native code]')) return undefined;
   const env = g2mEnvOf(fn, depth + 1);
-  return env ? { __fn: src, __env: env } : { __fn: src };
+  const out = env ? { __fn: src, __env: env } : { __fn: src };
+  // 捕获时执行出的静态 G 图形树（g2mEvalShapes）：resolve.mjs 用它替换回调。
+  if (G2M_FNTREE.has(fn)) out.__tree = G2M_FNTREE.get(fn);
+  return out;
+}
+
+// ---- 自定义图形回调 → 静态 G 图形树 ----
+// shape mark 的 `style.render(style, context)`、liquid 的 `style.shape(x, y, r)` 只依赖参数与闭包常量时，
+// 捕获时按 termchart 的约定调用一次：render 的坐标相对挂载点（x = y = 0），liquid 是单位半径、原点在
+// 中心（x = y = 0、r = 1）。render 再用另一个挂载点调用一次核对：结果只能是整体平移（或完全不依赖挂载点
+// 且挂载点就是 0），否则不转换（原因记在 `__tree_error`）。
+const G2M_FNTREE = new WeakMap();
+const g2mPlainTree = (t) => JSON.parse(JSON.stringify(t));
+function g2mTranslated(a, b, dx, dy) {
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => g2mTranslated(x, b[i], dx, dy));
+  if (a && typeof a === 'object') {
+    if (!b || typeof b !== 'object') return false;
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) {
+      const x = a[k], y = b[k];
+      if (typeof x === 'number' && typeof y === 'number' && x !== y) {
+        if (['x', 'cx', 'x1', 'x2'].includes(k) && Math.abs(y - x - dx) < 1e-9) continue;
+        if (['y', 'cy', 'y1', 'y2'].includes(k) && Math.abs(y - x - dy) < 1e-9) continue;
+        return false;
+      }
+      if (!g2mTranslated(x, y, dx, dy)) return false;
+    }
+    return true;
+  }
+  return a === b;
+}
+function g2mShapeTree(kind, fn, style) {
+  const doc = () => g2mGDocument();
+  if (kind === 'liquid') {
+    const r = fn(0, 0, 1);
+    if (typeof r === 'string' || Array.isArray(r)) return { type: 'path', style: { d: r } };
+    throw new Error('liquid shape 没有返回 path');
+  }
+  const { render, ...rest } = style;
+  const at = (x, y) => {
+    const d = doc();
+    const t = fn({ ...rest, x, y }, { document: d, canvas: { document: d } });
+    if (!t || typeof t !== 'object' || typeof t.type !== 'string') throw new Error('render 没有返回 G 图形');
+    return g2mPlainTree(t);
+  };
+  const t0 = at(0, 0), t1 = at(13, 7);
+  const zero = (v) => v === undefined || v === 0 || v === '0%';
+  if (JSON.stringify(t0) === JSON.stringify(t1)) {
+    if (zero(rest.x) && zero(rest.y)) return t0;
+    throw new Error('图形不随挂载点移动，而挂载点不是 0');
+  }
+  if (g2mTranslated(t0, t1, 13, 7)) return t0;
+  throw new Error('图形随挂载点变化，不只是平移');
+}
+function g2mEvalShapes(o, seen = new Set()) {
+  if (!o || typeof o !== 'object' || seen.has(o)) return;
+  seen.add(o);
+  if (Array.isArray(o)) { o.forEach((x) => g2mEvalShapes(x, seen)); return; }
+  const st = o.style;
+  const kind = o.type === 'shape' && st && typeof st.render === 'function' ? 'render' : o.type === 'liquid' && st && typeof st.shape === 'function' ? 'liquid' : null;
+  if (kind) {
+    const fn = kind === 'render' ? st.render : st.shape;
+    if (!G2M_FNTREE.has(fn)) {
+      try { G2M_FNTREE.set(fn, g2mShapeTree(kind, fn, st)); } catch (e) { G2M_FNTREE.set(fn, { __tree_error: String(e && e.message || e) }); }
+    }
+  }
+  for (const [k, v] of Object.entries(o)) if (k !== 'data') g2mEvalShapes(v, seen);
 }
 function g2mEnvValue(v, depth) {
   if (typeof v === 'function') return g2mFnValue(v, depth);
@@ -253,6 +319,7 @@ async function g2mEvaluateData(chart) {
 
 // 一个 Chart 的捕获结果：`{init, options, camera?, light?, emit?}`。
 function g2mChartOut(chart) {
+  g2mEvalShapes(chart._opts);
   const out = { init: ser(chart._init, new WeakSet()), options: ser(chart._opts, new WeakSet()) };
   // 3D：render().then(...) 里对 canvas.getCamera() 的调用、canvas.appendChild(光源)。
   if (chart._camera) { const { calls, ...rest } = chart._camera.state; out.camera = ser({ ...rest, calls }, new WeakSet()); }
