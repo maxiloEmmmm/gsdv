@@ -1,6 +1,7 @@
 pub(crate) mod agent;
 pub(crate) mod agent_status_hook;
 mod app;
+mod chart_block;
 mod data;
 mod diff_viewer;
 mod glow_gravity_lens;

@@ -306,7 +306,7 @@ impl Chart {
         }
         self.prepared = Some(prepared);
         self.error = None;
-        self.plan_key = None;
+        // 不清 plan_key：版本号变化已让布局缓存失效，保留旧 key 才能判断"数据变了"并播放 update 动画。
         self.version += 1;
         if self.animate_updates {
             self.pending_animation = true;

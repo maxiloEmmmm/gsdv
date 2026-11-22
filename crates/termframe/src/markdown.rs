@@ -2,12 +2,15 @@
 //!
 //! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、数学、分隔线，
 //! 按显示宽度折行（宽字符不切半）。
+//!
+//! 自定义围栏块：实现 [`FencedBlockRenderer`] 可以接管指定语言的围栏代码块（例如 ```` ```chart ````），
+//! 解析时为它预留若干行，绘制时只把可见部分（带裁剪偏移）交给渲染器。
 
 use crate::frame::{Line, styled_text};
 use crate::geom::Rect;
 use crate::style::{Rgb, Style};
 use crate::text::clip_text_to;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 /// 行类型。
@@ -24,6 +27,13 @@ pub enum LineKind {
     Code,
     /// 分隔线。
     Rule,
+    /// 自定义围栏块的占位行：`block` 是 [`MarkdownDocument::blocks`] 下标，`row` 是块内行号。
+    Block {
+        /// 块下标。
+        block: u32,
+        /// 块内行号。
+        row: u16,
+    },
 }
 
 /// 一行渲染结果（显示宽度不超过折行宽度）。
@@ -63,7 +73,7 @@ impl MarkdownPalette {
             LineKind::Quote => (self.muted, false),
             LineKind::Code => (self.code, false),
             LineKind::Rule => (self.rule, false),
-            LineKind::Body => (self.body, false),
+            LineKind::Body | LineKind::Block { .. } => (self.body, false),
         };
         Style::new()
             .fg(fg)
@@ -72,23 +82,211 @@ impl MarkdownPalette {
     }
 }
 
-/// 解析 Markdown 并按 `width` 折行。
-pub fn markdown_lines(markdown: &str, width: u16) -> Vec<MarkdownLine> {
+/// 被自定义渲染器接管的围栏块（解析结果的一部分）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FencedBlock {
+    /// 围栏 info 字符串（例如 `chart`）。
+    pub info: String,
+    /// 块内原文。
+    pub source: String,
+    /// 稳定标识：见 [`fenced_block_id`]。
+    pub id: u64,
+    /// 预留行数（至少 1）。
+    pub height: u16,
+    /// 第一行在 [`MarkdownDocument::lines`] 中的下标。
+    pub first_line: usize,
+}
+
+/// 文档中的一个围栏代码块（未经渲染器筛选），用于宿主在后台预处理。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FencedSource {
+    /// 围栏 info 字符串。
+    pub info: String,
+    /// 块内原文。
+    pub source: String,
+    /// 稳定标识：见 [`fenced_block_id`]。
+    pub id: u64,
+}
+
+/// 自定义围栏块渲染器。
+///
+/// 解析阶段调用 [`measure`](Self::measure)（结果随解析缓存，必须廉价、只依赖参数与
+/// [`layout_key`](Self::layout_key) 涵盖的状态）；绘制阶段只为可见部分调用 [`draw`](Self::draw)。
+pub trait FencedBlockRenderer {
+    /// 接管该块时返回预留行数；`None` 表示按普通代码块渲染。
+    fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16>;
+
+    /// 影响 `measure` 结果的外部状态摘要（例如视口高度、块的显示模式），参与解析缓存键。
+    fn layout_key(&self) -> u64 {
+        0
+    }
+
+    /// 绘制块的可见部分：`area` 是屏幕上的可见矩形，`skip` 是块顶部被滚出可见区的行数，
+    /// 即 `area.y` 对应块内第 `skip` 行。
+    fn draw(&mut self, lines: &mut [Line], block: &FencedBlock, area: Rect, skip: u16);
+}
+
+/// 不接管任何围栏块的渲染器。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoFencedBlocks;
+
+impl FencedBlockRenderer for NoFencedBlocks {
+    fn measure(&self, _: &str, _: &str, _: u64, _: u16) -> Option<u16> {
+        None
+    }
+
+    fn draw(&mut self, _: &mut [Line], _: &FencedBlock, _: Rect, _: u16) {}
+}
+
+/// 围栏块的稳定标识：由 info 与原文决定，同一文档中完全相同的块按出现次序区分。
+///
+/// 只改动其他段落时标识不变，宿主可以据此保留块的交互状态与后台结果。
+pub fn fenced_block_id(info: &str, source: &str, occurrence: usize) -> u64 {
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    hasher.update(info.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(source.as_bytes());
+    hasher.update(&(occurrence as u64).to_le_bytes());
+    hasher.digest()
+}
+
+/// 按出现次序给相同块编号。
+#[derive(Default)]
+struct Occurrences(std::collections::HashMap<(String, u64), usize>);
+
+impl Occurrences {
+    fn id(&mut self, info: &str, source: &str) -> u64 {
+        let content = xxhash_rust::xxh3::xxh3_64(source.as_bytes());
+        let count = self.0.entry((info.to_string(), content)).or_insert(0);
+        let id = fenced_block_id(info, source, *count);
+        *count += 1;
+        id
+    }
+}
+
+fn parse_options() -> Options {
     let mut options = Options::empty();
     options
         .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
+    options
+}
+
+/// 列出文档中所有带 info 的围栏代码块（与解析时的标识一致）。
+pub fn fenced_sources(markdown: &str) -> Vec<FencedSource> {
+    let mut out = Vec::new();
+    let mut occurrences = Occurrences::default();
+    let mut current: Option<(String, String)> = None;
+    for event in Parser::new_ext(markdown, parse_options()) {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if !info.trim().is_empty() =>
+            {
+                current = Some((info.trim().to_string(), String::new()));
+            }
+            Event::Text(text) => {
+                if let Some((_, source)) = &mut current {
+                    source.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some((info, source)) = current.take() {
+                    let id = occurrences.id(&info, &source);
+                    out.push(FencedSource { info, source, id });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 解析结果：渲染行与自定义块。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkdownDocument {
+    /// 渲染行（自定义块用 [`LineKind::Block`] 占位）。
+    pub lines: Vec<MarkdownLine>,
+    /// 被接管的围栏块。
+    pub blocks: Vec<FencedBlock>,
+}
+
+/// 解析 Markdown 并按 `width` 折行。
+pub fn markdown_lines(markdown: &str, width: u16) -> Vec<MarkdownLine> {
+    markdown_document(markdown, width, &NoFencedBlocks).lines
+}
+
+/// 解析 Markdown 并按 `width` 折行；`renderer` 接管的围栏块预留占位行。
+pub fn markdown_document(
+    markdown: &str,
+    width: u16,
+    renderer: &dyn FencedBlockRenderer,
+) -> MarkdownDocument {
+    let options = parse_options();
     let mut out = Builder {
         lines: Vec::new(),
         current: String::new(),
         width,
     };
+    let mut blocks = Vec::new();
+    let mut occurrences = Occurrences::default();
+    // 带 info 的围栏块：先收集原文，结束时决定交给渲染器还是按代码行输出。
+    let mut fenced: Option<(String, String)> = None;
     let mut kind = LineKind::Body;
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut links: Vec<String> = Vec::new();
     let mut quote_depth = 0_usize;
     let mut in_code = false;
     for event in Parser::new_ext(markdown, options) {
+        if let Some((_, source)) = &mut fenced {
+            match event {
+                Event::Text(text) => {
+                    source.push_str(&text);
+                    continue;
+                }
+                Event::End(TagEnd::CodeBlock) => {
+                    let (info, source) = fenced.take().expect("刚刚检查过");
+                    let id = occurrences.id(&info, &source);
+                    out.flush(kind);
+                    match renderer.measure(&info, &source, id, width) {
+                        Some(height) => {
+                            let height = height.max(1);
+                            let block = u32::try_from(blocks.len()).unwrap_or(u32::MAX);
+                            blocks.push(FencedBlock {
+                                info,
+                                source,
+                                id,
+                                height,
+                                first_line: out.lines.len(),
+                            });
+                            for row in 0..height {
+                                out.lines.push(MarkdownLine {
+                                    text: String::new(),
+                                    kind: LineKind::Block { block, row },
+                                });
+                            }
+                        }
+                        None => {
+                            for line in source.strip_suffix('\n').unwrap_or(&source).split('\n') {
+                                out.current.push_str(line);
+                                out.flush(LineKind::Code);
+                            }
+                        }
+                    }
+                    in_code = false;
+                    kind = LineKind::Body;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if !info.trim().is_empty() =>
+            {
+                out.flush(kind);
+                in_code = true;
+                kind = LineKind::Code;
+                fenced = Some((info.trim().to_string(), String::new()));
+            }
             Event::Start(Tag::Heading { level, .. }) => {
                 out.flush(kind);
                 kind = LineKind::Heading(heading_level(level));
@@ -202,7 +400,10 @@ pub fn markdown_lines(markdown: &str, width: u16) -> Vec<MarkdownLine> {
         }
     }
     out.flush(kind);
-    out.lines
+    MarkdownDocument {
+        lines: out.lines,
+        blocks,
+    }
 }
 
 struct Builder {
@@ -255,10 +456,10 @@ pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
     lines
 }
 
-/// 解析结果缓存：按（内容哈希, 宽度）保留最近若干份，避免每帧重新解析。
+/// 解析结果缓存：按（内容哈希, 宽度, 渲染器布局键）保留最近若干份，避免每帧重新解析。
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownCache {
-    entries: Vec<(u64, u16, Vec<MarkdownLine>)>,
+    entries: Vec<(u64, u16, u64, MarkdownDocument)>,
 }
 
 /// 缓存条目上限。
@@ -267,21 +468,39 @@ const CACHE_ENTRIES: usize = 8;
 impl MarkdownCache {
     /// 取得（必要时解析）渲染行。
     pub fn lines(&mut self, markdown: &str, width: u16) -> &[MarkdownLine] {
+        &self.document(markdown, width, &NoFencedBlocks).lines
+    }
+
+    /// 取得（必要时解析）带自定义围栏块的解析结果。
+    pub fn document(
+        &mut self,
+        markdown: &str,
+        width: u16,
+        renderer: &dyn FencedBlockRenderer,
+    ) -> &MarkdownDocument {
         let hash = xxhash_rust::xxh3::xxh3_64(markdown.as_bytes());
+        let layout = renderer.layout_key();
         if let Some(index) = self
             .entries
             .iter()
-            .position(|(entry_hash, entry_width, _)| *entry_hash == hash && *entry_width == width)
+            .position(|(h, w, l, _)| *h == hash && *w == width && *l == layout)
         {
             // 命中移到队首（最近使用）。
             let entry = self.entries.remove(index);
             self.entries.insert(0, entry);
         } else {
-            self.entries
-                .insert(0, (hash, width, markdown_lines(markdown, width)));
+            self.entries.insert(
+                0,
+                (
+                    hash,
+                    width,
+                    layout,
+                    markdown_document(markdown, width, renderer),
+                ),
+            );
             self.entries.truncate(CACHE_ENTRIES);
         }
-        &self.entries[0].2
+        &self.entries[0].3
     }
 }
 
@@ -294,10 +513,32 @@ pub fn draw(
     scroll: &mut usize,
     palette: &MarkdownPalette,
 ) {
+    draw_with(
+        lines,
+        cache,
+        markdown,
+        rect,
+        scroll,
+        palette,
+        &mut NoFencedBlocks,
+    );
+}
+
+/// 同 [`draw`]，自定义围栏块交给 `renderer` 绘制可见部分（部分滚出视口时按行裁剪）。
+pub fn draw_with(
+    lines: &mut [Line],
+    cache: &mut MarkdownCache,
+    markdown: &str,
+    rect: Rect,
+    scroll: &mut usize,
+    palette: &MarkdownPalette,
+    renderer: &mut dyn FencedBlockRenderer,
+) {
     if rect.is_empty() {
         return;
     }
-    let rendered = cache.lines(markdown, rect.width.max(1));
+    let document = cache.document(markdown, rect.width.max(1), &*renderer);
+    let rendered = &document.lines;
     *scroll = (*scroll).min(rendered.len().saturating_sub(usize::from(rect.height)));
     if rendered.is_empty() {
         styled_text(
@@ -309,19 +550,34 @@ pub fn draw(
         );
         return;
     }
-    for (screen, line) in rendered
-        .iter()
-        .skip(*scroll)
-        .take(usize::from(rect.height))
-        .enumerate()
-    {
+    let visible = &rendered[*scroll..rendered.len().min(*scroll + usize::from(rect.height))];
+    let mut screen = 0_usize;
+    while screen < visible.len() {
+        let line = &visible[screen];
+        let y = rect.y + screen as u16;
+        if let LineKind::Block { block, row } = line.kind {
+            // 同一块连续的可见行一次交给渲染器。
+            let run = visible[screen..]
+                .iter()
+                .take_while(
+                    |next| matches!(next.kind, LineKind::Block { block: b, .. } if b == block),
+                )
+                .count();
+            if let Some(fenced) = document.blocks.get(block as usize) {
+                let area = Rect::new(rect.x, y, rect.width, run as u16);
+                renderer.draw(lines, fenced, area, row);
+            }
+            screen += run;
+            continue;
+        }
         styled_text(
             lines,
-            rect.y + screen as u16,
+            y,
             rect.x,
             clip_text_to(&line.text, usize::from(rect.width)),
             palette.style(line.kind),
         );
+        screen += 1;
     }
 }
 
