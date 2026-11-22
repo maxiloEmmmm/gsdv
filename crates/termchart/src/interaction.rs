@@ -350,7 +350,7 @@ fn legend_item_at(plan: &Plan, vi: usize, x: u16, y: u16) -> Option<(Arc<str>, A
 }
 
 /// 视图开启的框选类型：`brushXFilter`、`brushYFilter`、`brushFilter`、`brushXHighlight`…
-fn brush_kind(plan: &Plan, x: u16, y: u16) -> Option<(usize, String)> {
+pub(crate) fn brush_kind(plan: &Plan, x: u16, y: u16) -> Option<(usize, String)> {
     let vi = view_at(plan, x, y)?;
     let inter = view_interaction(plan, vi);
     [

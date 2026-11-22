@@ -1,0 +1,414 @@
+//! 整张图的绘制顺序：背景 → 网格 → 图元 → 数据标签 → 坐标轴 → 图例 → 标题 / slider / scrollbar。
+//! 交互状态（高亮、选中、图例过滤）按 G2 的状态样式叠加。
+
+use crate::canvas::{Canvas, LineStyle};
+use crate::plan::{Comp, CompKind, Plan, ViewPlan};
+use crate::style::{ElemStyle, Paint};
+use crate::text::Measure;
+use crate::theme::{self, num, style_color};
+use egui::{Color32, Rect, pos2, vec2};
+use termchart::color::Rgb;
+use termchart::model::Element;
+use termchart::opts::Opt;
+use termchart::state::ChartState;
+
+const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
+
+/// 图元的交互状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElemState {
+    /// 无。
+    Normal,
+    /// 高亮。
+    Active,
+    /// 高亮时的其余图元。
+    Inactive,
+    /// 选中。
+    Selected,
+    /// 选中时的其余图元。
+    Unselected,
+}
+
+/// 图元当前的状态（选中优先于高亮，与 G2 优先级一致）。
+pub fn elem_state(el: &Element, state: &ChartState, legend_active: Option<&str>) -> ElemState {
+    if !state.selected.is_empty() {
+        return if state.selected.contains(&el.key) {
+            ElemState::Selected
+        } else {
+            ElemState::Unselected
+        };
+    }
+    if let Some(v) = legend_active {
+        return if &*el.color_value.to_key() == v {
+            ElemState::Active
+        } else {
+            ElemState::Inactive
+        };
+    }
+    if !state.active.is_empty() {
+        return if state.active.contains(&el.key) {
+            ElemState::Active
+        } else {
+            ElemState::Inactive
+        };
+    }
+    ElemState::Normal
+}
+
+/// 叠加状态样式（mark 的 `state.active` 等；G2 默认 active / selected 加 1px 黑色描边）。
+pub fn apply_state(st: &ElemStyle, s: ElemState, mark_opts: &Opt) -> ElemStyle {
+    let (key, default_stroke) = match s {
+        ElemState::Normal => return st.clone(),
+        ElemState::Active => ("active", true),
+        ElemState::Selected => ("selected", true),
+        ElemState::Inactive => ("inactive", false),
+        ElemState::Unselected => ("unselected", false),
+    };
+    let o = mark_opts.at("state").get(key);
+    let mut out = st.clone();
+    if default_stroke && o.is_null() {
+        out.stroke = Some(Paint::Solid(Color32::BLACK));
+        out.line_width = out.line_width.max(1.0);
+        return out;
+    }
+    let opacity = o.get("opacity").num().map(|v| v as f32);
+    let fill_opacity = o.get("fillOpacity").num().map(|v| v as f32).or(opacity);
+    let stroke_opacity = o.get("strokeOpacity").num().map(|v| v as f32).or(opacity);
+    if let Some(a) = fill_opacity {
+        out.fill = out.fill.map(|f| f.alpha(a));
+    }
+    if let Some(a) = stroke_opacity {
+        out.stroke = out.stroke.map(|f| f.alpha(a));
+    }
+    if let Some(c) = o
+        .get("fill")
+        .str()
+        .and_then(|s| crate::style::parse_paint(s, 1.0))
+    {
+        out.fill = Some(c);
+    }
+    if let Some(c) = o
+        .get("stroke")
+        .str()
+        .and_then(|s| crate::style::parse_paint(s, 1.0))
+    {
+        out.stroke = Some(c);
+        if out.line_width <= 0.0 {
+            out.line_width = 1.0;
+        }
+    }
+    if let Some(w) = o
+        .get("lineWidth")
+        .num()
+        .or_else(|| o.get("lineWidth").str().and_then(|s| s.parse().ok()))
+    {
+        out.line_width = w as f32;
+    }
+    out
+}
+
+/// 绘制参数。
+pub struct PaintInput<'a> {
+    /// 布局。
+    pub plan: &'a Plan,
+    /// 图元样式（与 `plan.elements` 同序）。
+    pub styles: &'a [ElemStyle],
+    /// 交互状态。
+    pub state: &'a ChartState,
+    /// 动画中的图元（替换同 id 的图元；`None` 时用布局结果）。
+    pub animated: Option<&'a [Element]>,
+    /// 每个图元的整体不透明度（淡入淡出），与 `animated` 同序。
+    pub alpha: Option<&'a [f32]>,
+}
+
+/// 画整张图（不含 tooltip 等浮层）。
+pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
+    let plan = input.plan;
+    let m = Measure {
+        fonts: canvas.fonts,
+        metrics: canvas.metrics,
+    };
+    let full = Rect::from_min_size(pos2(0.0, 0.0), plan.size);
+    let base_clip = canvas.clip();
+    for (vi, view) in plan.views.iter().enumerate() {
+        for (r, c) in &view.fills {
+            canvas.rect(*r, [0.0; 4], Some(*c), None);
+        }
+        if let Some(r) = view.frame {
+            canvas.rect(r, [0.0; 4], None, Some((1.0, egui::Color32::BLACK)));
+        }
+        for c in &view.comps {
+            crate::axis::paint_grid(c, canvas);
+        }
+        if view.clip {
+            canvas.set_clip(view.plot.intersect(base_clip));
+        }
+        // 图例高亮（legendHighlight）。
+        let legend_active = input
+            .state
+            .legend_active
+            .iter()
+            .find(|((v, _), _)| *v == vi)
+            .map(|(_, val)| val.to_string());
+        let elements: &[Element] = input.animated.unwrap_or(&plan.elements);
+        for (mi, range) in view.marks.iter().enumerate() {
+            let Some((_, opts, kind)) = plan.marks.get(vi).and_then(|m| m.get(mi)) else {
+                continue;
+            };
+            let mark_clip = opts.get("clip").bool() == Some(true) && !view.clip;
+            if mark_clip {
+                canvas.set_clip(view.plot.intersect(base_clip));
+            }
+            for id in range.clone() {
+                let i = id as usize;
+                let Some(el) = elements.get(i).or_else(|| plan.elements.get(i)) else {
+                    continue;
+                };
+                let Some(st) = input.styles.get(i) else {
+                    continue;
+                };
+                let s = elem_state(el, input.state, legend_active.as_deref());
+                let st = apply_state(st, s, opts);
+                let a = input.alpha.and_then(|a| a.get(i)).copied().unwrap_or(1.0);
+                canvas.alpha = a;
+                let prev = (id > range.start).then(|| elements.get(i - 1)).flatten();
+                let next = (id + 1 < range.end).then(|| elements.get(i + 1)).flatten();
+                crate::shape::paint(el, &st, kind, opts, view, canvas, (prev, next));
+                canvas.alpha = 1.0;
+            }
+            if mark_clip {
+                canvas.set_clip(base_clip);
+            }
+        }
+        if view.clip {
+            canvas.set_clip(base_clip);
+        }
+        for l in &view.labels {
+            let a = input
+                .alpha
+                .and_then(|a| a.get(l.element as usize))
+                .copied()
+                .unwrap_or(1.0);
+            canvas.alpha = a;
+            crate::label::paint(l, canvas);
+            canvas.alpha = 1.0;
+        }
+        for c in &view.comps {
+            paint_component(c, view, canvas, &m);
+        }
+    }
+    let _ = full;
+}
+
+/// 画一个组件。
+pub fn paint_component(c: &Comp, view: &ViewPlan, canvas: &mut Canvas<'_>, m: &Measure<'_>) {
+    match c.kind {
+        k if k.is_axis() => crate::axis::paint(c, canvas),
+        k if k.is_legend() => crate::legend::paint(c, &view.scales, canvas, m),
+        CompKind::Title => paint_title(c, canvas),
+        CompKind::Slider => paint_slider(c, canvas),
+        CompKind::Scrollbar => paint_scrollbar(c, canvas),
+        _ => {}
+    }
+}
+
+fn paint_title(c: &Comp, canvas: &mut Canvas<'_>) {
+    let st = &c.style;
+    let Some(title) = &c.title else { return };
+    let b = c.bbox;
+    let (x, ax) = match st.get("align").str() {
+        Some("center" | "middle") => (b.center().x, 0.5),
+        Some("right" | "end") => (b.max.x, 1.0),
+        _ => (b.min.x, 0.0),
+    };
+    let fs = num(st, "titleFontSize", 16.0) as f32;
+    let bold = !matches!(
+        st.get("titleFontWeight").str(),
+        Some("normal" | "lighter" | "400")
+    ) && st.get("titleFontWeight").num().is_none_or(|w| w >= 600.0);
+    let color =
+        style_color(st, "titleFill", &["titleFillOpacity"], BLACK).unwrap_or(Color32::BLACK);
+    let r = canvas.text(title, pos2(x, b.min.y), fs, color, vec2(ax, 0.0), 0.0, bold);
+    if let Some((sub, _)) = &c.handle_labels {
+        let sfs = num(st, "subtitleFontSize", 12.0) as f32;
+        let sc = style_color(st, "subtitleFill", &["subtitleFillOpacity"], BLACK)
+            .unwrap_or(Color32::GRAY);
+        let y = b.min.y + canvas.metrics.height(fs) + num(st, "spacing", 8.0) as f32;
+        canvas.text(sub, pos2(x, y), sfs, sc, vec2(ax, 0.0), 0.0, false);
+    }
+    let _ = r;
+}
+
+fn slider_track(c: &Comp, size: f32) -> Rect {
+    let b = c.bbox;
+    if c.side.horizontal() {
+        Rect::from_min_size(
+            pos2(b.min.x, b.center().y - size / 2.0),
+            vec2(b.width(), size),
+        )
+    } else {
+        Rect::from_min_size(
+            pos2(b.center().x - size / 2.0, b.min.y),
+            vec2(size, b.height()),
+        )
+    }
+}
+
+/// slider / scrollbar 的窗口在控件上的范围（竖向时上下翻转：数据从下往上）。
+pub fn window_rect(c: &Comp, track: Rect) -> Rect {
+    let (a, b) = c.window;
+    if c.side.horizontal() {
+        Rect::from_min_max(
+            pos2(track.min.x + a as f32 * track.width(), track.min.y),
+            pos2(track.min.x + b as f32 * track.width(), track.max.y),
+        )
+    } else {
+        Rect::from_min_max(
+            pos2(track.min.x, track.max.y - b as f32 * track.height()),
+            pos2(track.max.x, track.max.y - a as f32 * track.height()),
+        )
+    }
+}
+
+fn paint_slider(c: &Comp, canvas: &mut Canvas<'_>) {
+    let st = &c.style;
+    let size = num(st, "trackSize", 16.0) as f32;
+    let track = slider_track(c, size);
+    let track_fill = style_color(
+        st,
+        "trackFill",
+        &["trackFillOpacity"],
+        Rgb(0x41, 0x61, 0x80),
+    )
+    .unwrap_or(Color32::TRANSPARENT)
+    .gamma_multiply(0.05);
+    canvas.rect(track, [0.0; 4], Some(track_fill), None);
+    // 缩略折线（G2 sparkline）。
+    if c.side.horizontal() {
+        let spark_color = sel_color(st).gamma_multiply(2.5);
+        for series in &c.spark {
+            let n = series.len().max(2);
+            let pts: Vec<egui::Pos2> = series
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    pos2(
+                        track.min.x + track.width() * i as f32 / (n - 1) as f32,
+                        track.max.y - 1.0 - (track.height() - 2.0) * v,
+                    )
+                })
+                .collect();
+            canvas.stroke(&pts, false, &LineStyle::solid(1.0, spark_color));
+        }
+    }
+    let sel = window_rect(c, track);
+    let sel_fill = style_color(
+        st,
+        "selectionFill",
+        &["selectionFillOpacity"],
+        Rgb(0x17, 0x83, 0xFF),
+    )
+    .unwrap_or(Color32::TRANSPARENT);
+    canvas.rect(sel, [0.0; 4], Some(sel_fill), None);
+    // 手柄：圆角小矩形 + 两道竖纹。
+    let icon = num(st, "handleIconSize", 10.0) as f32;
+    let fill = style_color(
+        st,
+        "handleIconFill",
+        &["handleIconFillOpacity"],
+        Rgb(0xf7, 0xf7, 0xf7),
+    )
+    .unwrap_or(Color32::WHITE);
+    let stroke = style_color(st, "handleIconStroke", &["handleIconStrokeOpacity"], BLACK)
+        .unwrap_or(Color32::GRAY);
+    let horizontal = c.side.horizontal();
+    let ends = if horizontal {
+        [
+            pos2(sel.min.x, sel.center().y),
+            pos2(sel.max.x, sel.center().y),
+        ]
+    } else {
+        [
+            pos2(sel.center().x, sel.max.y),
+            pos2(sel.center().x, sel.min.y),
+        ]
+    };
+    let lc = style_color(st, "handleLabelFill", &["handleLabelFillOpacity"], BLACK)
+        .unwrap_or(Color32::GRAY);
+    for (i, p) in ends.iter().enumerate() {
+        let r = if horizontal {
+            Rect::from_center_size(*p, vec2(icon, icon * 2.4))
+        } else {
+            Rect::from_center_size(*p, vec2(icon * 2.4, icon))
+        };
+        canvas.rect(r, [2.0; 4], Some(fill), Some((1.0, stroke)));
+        if horizontal {
+            for dx in [-1.5, 1.5] {
+                canvas.line(
+                    pos2(p.x + dx, p.y - icon * 0.5),
+                    pos2(p.x + dx, p.y + icon * 0.5),
+                    &LineStyle::solid(1.0, stroke),
+                );
+            }
+        }
+        if let Some((a, b)) = &c.handle_labels {
+            let text = if i == 0 { a } else { b };
+            if st.get("handleLabel").bool() != Some(false) && horizontal {
+                let anchor = if i == 0 {
+                    vec2(1.0, 0.5)
+                } else {
+                    vec2(0.0, 0.5)
+                };
+                let off = if i == 0 {
+                    -icon / 2.0 - 4.0
+                } else {
+                    icon / 2.0 + 4.0
+                };
+                canvas.text(text, pos2(p.x + off, p.y), 12.0, lc, anchor, 0.0, false);
+            }
+        }
+    }
+}
+
+fn sel_color(st: &Opt) -> Color32 {
+    style_color(
+        st,
+        "selectionFill",
+        &["selectionFillOpacity"],
+        Rgb(0x17, 0x83, 0xFF),
+    )
+    .unwrap_or(Color32::TRANSPARENT)
+}
+
+fn paint_scrollbar(c: &Comp, canvas: &mut Canvas<'_>) {
+    let st = &c.style;
+    let size = num(st, "trackSize", 6.0) as f32;
+    let track = slider_track(c, size);
+    let tf = style_color(
+        st,
+        "trackFill",
+        &["trackFillOpacity"],
+        Rgb(0xe5, 0xe5, 0xe5),
+    )
+    .unwrap_or(Color32::TRANSPARENT);
+    canvas.rect(track, [size / 2.0; 4], Some(tf), None);
+    let thumb = window_rect(c, track);
+    let fill =
+        style_color(st, "thumbFill", &["thumbFillOpacity"], Rgb(0, 0, 0)).unwrap_or(Color32::GRAY);
+    canvas.rect(thumb, [size / 2.0; 4], Some(fill), None);
+}
+
+/// 背景色（主题 viewFill）：浅色主题透明，深色主题 #141414。
+pub fn background(plan: &Plan) -> Option<Color32> {
+    plan.views.first().and_then(|v| v.view_fill)
+}
+
+/// 颜色辅助：G2 主题文字色。
+pub fn text_color(theme: &Opt) -> Color32 {
+    theme
+        .get("axis")
+        .get("labelFill")
+        .str()
+        .and_then(Rgb::parse)
+        .map_or(Color32::BLACK, |c| theme::rgba(c, 1.0))
+}

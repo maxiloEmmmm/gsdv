@@ -1,0 +1,242 @@
+//! tooltip 浮层、十字线、系列标记点与框选遮罩（G2 `interaction/tooltip.ts` 的默认外观：白底圆角
+//! 阴影框，标题 + 每项「色点 名字 …… 值」）。
+
+use crate::canvas::{Canvas, LineStyle};
+use crate::interact::{self, view_at};
+use crate::plan::Plan;
+use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
+use termchart::model::Element;
+use termchart::state::ChartState;
+
+/// tooltip 内容。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Content {
+    /// 标题。
+    pub title: String,
+    /// 项：（颜色，名字，值）。
+    pub items: Vec<(Color32, String, String)>,
+    /// 十字线 x（系列图元）。
+    pub crosshair: Option<(Pos2, Pos2)>,
+    /// 系列在该 x 处的点。
+    pub markers: Vec<(Pos2, Color32)>,
+}
+
+fn is_series_kind(kind: &str) -> bool {
+    matches!(kind, "line" | "area" | "trail")
+}
+
+/// 指针处的 tooltip 内容。
+pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
+    let (x, y) = state.pointer?;
+    let p = pos2(f32::from(x), f32::from(y));
+    let vi = view_at(plan, p)?;
+    let view = &plan.views[vi];
+    let opts = plan.marks.get(vi)?.first()?.1.clone();
+    if opts.get("tooltip").is_false() || opts.at("interaction.tooltip").is_false() {
+        return None;
+    }
+    // 系列图元：按 x 找最近的点（G2 seriesTooltip），所有系列共享。
+    let series: Vec<&Element> = plan
+        .elements
+        .iter()
+        .filter(|e| e.view == vi && !e.series.is_empty())
+        .filter(|e| plan.mark_of(e).is_some_and(|(_, k)| is_series_kind(k)))
+        .collect();
+    if !series.is_empty() && view.plot.expand(8.0).contains(p) {
+        let horizontal = !view.kind.transposed;
+        let along = |q: (f64, f64)| if horizontal { q.0 as f32 } else { q.1 as f32 };
+        let target = if horizontal { p.x } else { p.y };
+        // 所有系列点中离指针最近的 x。
+        let mut best: Option<f32> = None;
+        for e in &series {
+            for q in &e.points {
+                let v = along(*q);
+                if v.is_finite() && best.is_none_or(|b| (v - target).abs() < (b - target).abs()) {
+                    best = Some(v);
+                }
+            }
+        }
+        let bx = best?;
+        let mut items = Vec::new();
+        let mut markers = Vec::new();
+        let mut title = String::new();
+        for e in &series {
+            let Some(k) = e.points.iter().position(|q| (along(*q) - bx).abs() < 0.5) else {
+                continue;
+            };
+            let Some(&row) = e.series.get(k) else {
+                continue;
+            };
+            let color = crate::theme::rgba(e.color, 1.0);
+            let q = e.points[k];
+            if q.1.is_finite() {
+                markers.push((pos2(q.0 as f32, q.1 as f32), color));
+            }
+            if let Some((t, v)) = plan.series_values.get(&(e.id, row)) {
+                if title.is_empty() {
+                    title = t.clone();
+                }
+                let name = e.items.first().map_or_else(String::new, |i| i.name.clone());
+                items.push((color, name, v.clone()));
+            }
+        }
+        let crosshair = if horizontal {
+            Some((pos2(bx, view.plot.min.y), pos2(bx, view.plot.max.y)))
+        } else {
+            Some((pos2(view.plot.min.x, bx), pos2(view.plot.max.x, bx)))
+        };
+        if items.is_empty() {
+            return None;
+        }
+        return Some(Content {
+            title,
+            items,
+            crosshair,
+            markers,
+        });
+    }
+    let el = interact::pick(plan, p)?;
+    if el.items.is_empty() && el.title.is_empty() {
+        return None;
+    }
+    Some(Content {
+        title: el.title.clone(),
+        items: el
+            .items
+            .iter()
+            .map(|i| {
+                (
+                    crate::theme::rgba(i.color.unwrap_or(el.color), 1.0),
+                    i.name.clone(),
+                    i.value.clone(),
+                )
+            })
+            .collect(),
+        crosshair: None,
+        markers: Vec::new(),
+    })
+}
+
+/// 画浮层（局部坐标 + `offset`）。
+pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut Canvas<'_>, offset: Vec2) {
+    // 框选遮罩。
+    if let Some((a, b)) = state.brush {
+        let (a, b) = (
+            pos2(f32::from(a.0), f32::from(a.1)),
+            pos2(f32::from(b.0), f32::from(b.1)),
+        );
+        if let Some(vi) = view_at(plan, a) {
+            let inter = plan.marks[vi]
+                .first()
+                .map(|m| m.1.get("interaction").clone())
+                .unwrap_or_default();
+            let r = interact::brush_rect(plan, vi, &inter, a, b).translate(offset);
+            canvas.rect(
+                r,
+                [0.0; 4],
+                Some(Color32::from_rgba_unmultiplied(0x77, 0x77, 0x77, 77)),
+                None,
+            );
+        }
+    }
+    let Some(c) = content(plan, state) else {
+        return;
+    };
+    if let Some((a, b)) = c.crosshair {
+        canvas.line(
+            a + offset,
+            b + offset,
+            &LineStyle::solid(1.0, Color32::from_rgba_unmultiplied(0x1b, 0x1e, 0x23, 64)),
+        );
+    }
+    for (p, col) in &c.markers {
+        canvas.circle(*p + offset, 4.0, Some(*col), Some((1.5, Color32::WHITE)));
+    }
+    let Some((x, y)) = state.pointer else { return };
+    let p = pos2(f32::from(x), f32::from(y)) + offset;
+    let fs = 12.0;
+    let m = crate::text::Measure {
+        fonts: canvas.fonts,
+        metrics: canvas.metrics,
+    };
+    let line_h = 20.0f32;
+    let pad = 12.0f32;
+    let title_w = m.width(&c.title, fs, false);
+    let item_w = c
+        .items
+        .iter()
+        .map(|(_, n, v)| 8.0 + 8.0 + m.width(n, fs, false) + 24.0 + m.width(v, fs, false))
+        .fold(0.0, f32::max);
+    let w = title_w.max(item_w) + pad * 2.0;
+    let h = pad * 2.0
+        + if c.title.is_empty() {
+            0.0
+        } else {
+            line_h + 4.0
+        }
+        + c.items.len() as f32 * line_h;
+    let bounds = canvas.clip();
+    let mut at = p + vec2(10.0, 10.0);
+    if at.x + w > bounds.max.x {
+        at.x = p.x - 10.0 - w;
+    }
+    if at.y + h > bounds.max.y {
+        at.y = (bounds.max.y - h).max(bounds.min.y);
+    }
+    at.x = at.x.max(bounds.min.x);
+    let r = Rect::from_min_size(at, vec2(w, h));
+    // 阴影（box-shadow 0 6px 12px rgba(0,0,0,.12)）。
+    for i in (1..=6).rev() {
+        let e = i as f32 * 2.0;
+        canvas.rect(
+            r.translate(vec2(0.0, 6.0)).expand(e),
+            [4.0 + e; 4],
+            Some(Color32::from_rgba_unmultiplied(
+                0,
+                0,
+                0,
+                (5 - i.min(4)) as u8 * 2 + 1,
+            )),
+            None,
+        );
+    }
+    canvas.rect(r, [4.0; 4], Some(Color32::WHITE), None);
+    let mut y0 = r.min.y + pad;
+    let text = Color32::from_rgba_unmultiplied(0x1D, 0x21, 0x29, 230);
+    let muted = Color32::from_rgba_unmultiplied(0x1D, 0x21, 0x29, 166);
+    if !c.title.is_empty() {
+        canvas.text(
+            &c.title,
+            pos2(r.min.x + pad, y0 + line_h / 2.0),
+            fs,
+            muted,
+            vec2(0.0, 0.5),
+            0.0,
+            false,
+        );
+        y0 += line_h + 4.0;
+    }
+    for (col, name, value) in &c.items {
+        let cy = y0 + line_h / 2.0;
+        canvas.circle(pos2(r.min.x + pad + 4.0, cy), 4.0, Some(*col), None);
+        canvas.text(
+            name,
+            pos2(r.min.x + pad + 16.0, cy),
+            fs,
+            muted,
+            vec2(0.0, 0.5),
+            0.0,
+            false,
+        );
+        canvas.text(
+            value,
+            pos2(r.max.x - pad, cy),
+            fs,
+            text,
+            vec2(1.0, 0.5),
+            0.0,
+            false,
+        );
+        y0 += line_h;
+    }
+}

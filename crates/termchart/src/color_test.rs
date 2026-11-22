@@ -74,3 +74,27 @@ fn paint_strings_resolve_gradients_and_alpha() {
     assert_eq!(Rgb::parse_alpha("#ff000080"), Some(128.0 / 255.0));
     assert_eq!(Rgb::parse_alpha("#ff0000"), None);
 }
+
+#[test]
+fn lab_hcl_hsl_and_cubehelix_round_trip() {
+    for c in [
+        Rgb(37, 99, 235),
+        Rgb(250, 200, 10),
+        Rgb(128, 128, 128),
+        Rgb(0, 0, 0),
+    ] {
+        let (l, a, b) = c.to_lab();
+        assert!(Rgb::from_lab(l, a, b).distance2(c) <= 3, "{c:?}");
+        let (h, ch, l) = c.to_hcl();
+        assert!(Rgb::from_hcl(h, ch, l).distance2(c) <= 3, "{c:?}");
+        let (h, s, l) = c.to_cubehelix();
+        assert!(Rgb::from_cubehelix(h, s, l).distance2(c) <= 3, "{c:?}");
+        let (h, s, l) = c.to_hsl();
+        assert!(
+            Rgb::from_hsl(if h.is_nan() { 0.0 } else { h }, s, l).distance2(c) <= 3,
+            "{c:?}"
+        );
+    }
+    assert_eq!(Interp::parse("interpolateHcl"), Some(Interp::Hcl));
+    assert_eq!(Interp::parse("hsl-long"), Some(Interp::HslLong));
+}

@@ -1,0 +1,81 @@
+# eguichart
+
+egui 图表：[termchart](../termchart) 的像素后端，按 AntV G2 v5 的语义与默认外观绘制。
+spec 与 termchart 相同（G2 兼容 JSON 或 `opt!`），数据变换、比例尺、坐标系、mark 几何、视觉映射、
+交互状态都来自 termchart 的共享核心；这里负责 G2 的像素布局（`computeLayout` / `placeComponents`
+移植）、组件与图元绘制（egui `Shape` / `Mesh`，抗锯齿、真实 alpha、渐变）、动画与交互。
+设计见 [`docs/eguichart-design.md`](../../docs/eguichart-design.md)。
+
+```rust,no_run
+# fn demo(ui: &mut egui::Ui, state: &mut eguichart::ChartState) {
+let mut chart = eguichart::Chart::from_json(r#"{
+  "type": "interval",
+  "data": [{"genre": "Sports", "sold": 275}, {"genre": "Strategy", "sold": 115}],
+  "encode": {"x": "genre", "y": "sold", "color": "genre"}
+}"#).unwrap();
+let r = chart.show(ui, egui::vec2(640.0, 480.0), state);
+for a in r.actions {
+    state.apply(a); // 宿主里应作为事件投递（gsdv：AppEvent）
+}
+// r.next_frame：动画的下一帧时间，交给 request_repaint_after。
+# }
+```
+
+- 库不修改状态：`show` 返回动作，宿主应用。后台线程可以先 `core_mut().prepare()`，再用
+  `Chart::from_core` 包进 UI 线程（gsdv 的 Markdown 预览就是这样）。
+- 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
+  egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
+- 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点（单击取得）或按住 Ctrl / ⌘ 时生效，
+  其余滚轮留给外层滚动区。
+
+## 性能
+
+`cargo run --release -p eguichart --example bench`：960×540 逻辑像素，一次迭代 = 数据更新 → layout →
+画到 egui `Shape` → egui 细分（`Context::tessellate`，上传 GPU 前的最后一步）。
+Intel i7-1068NG7（4 核，测量时机器负载约 5，数字偏保守）：
+
+| 场景 | p50 | p99 |
+|---|---:|---:|
+| 100 万点折线 layout + 画 + 细分（M4 降采样后 2064 点） | 19–29 ms | 25–38 ms |
+| Top 20 替换（约 300 行，groupX + sortX + 标签）+ 整帧 | 0.9–2.0 ms | 4–6.5 ms |
+| 流式追加（iperf3 5 系列，60 s 窗口）+ 整帧 | 1.0–2.6 ms | 3.7–5.9 ms |
+| 悬停：命中 + tooltip + 整帧细分 | 65–280 µs | 1.6–3.6 ms |
+
+性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
+100 万点 < 75 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms。
+
+多边形用 earcut 三角化（凸多边形直接扇形）：世界地图 choropleth 从 36 s 降到 1 s 以内（含软件光栅）。
+
+## 验收
+
+两套画廊，都通过本库自己的 API 渲染（不执行 JS）：
+
+```sh
+# G2 官网示例（429 个，termchart/tools/g2-examples 转换）→ PNG + report.md + index.html
+TERMCHART_IMAGE_CACHE=/tmp/g2-images cargo run --release -p eguichart --features offscreen \
+  --example gallery -- /tmp/g2-resolved-v3 /tmp/eg-site
+# G2 集成测试快照（tools/g2-tests/extract.mjs 提取 spec）：左 G2（resvg 渲染 SVG）、中 egui、右叠加
+cargo run --release -p eguichart --features offscreen --example compare -- \
+  /tmp/g2-tests/resolved /tmp/g2/__tests__/integration/snapshots/static /tmp/eg-cmp
+```
+
+官网示例：429 个全部渲染，0 错误 0 崩溃；6 个“空图”是只有坐标轴 / 图例的组件示例。
+
+快照对照有两个分数：**严格分** = 逐像素灰度差 / 墨迹量；**容差分** = 2px 邻域内找不到对应墨迹的比例
+（不计 1～2px 位移与抗锯齿差异，只反映结构差异，报告按它排序）。两者都是越小越好，0.5 / 1.0 = 完全不同。
+G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不同，所以严格分对细线图（折线、散点）偏高。
+
+342 张有 spec 的快照（另有 10 张 spec 不支持或缺失）：
+
+| | 容差分均值 | 中位数 | p90 | <0.1 | 0.1–0.2 | 0.2–0.3 | 0.3–0.5 | ≥0.5 | 严格分均值 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 本轮之前 | 0.139 | 0.071 | 0.409 | 193 | 47 | 40 | 58 | 4 | 0.461 |
+| 现在 | 0.117 | 0.056 | 0.332 | 211 | 49 | 39 | 39 | 4 | 0.418 |
+
+本轮修正：分面（facetRect / repeatMatrix 的 G2 网格、分面坐标轴、格子边框）、视图背景
+（`style.viewFill/plotFill/mainFill/contentFill`）、point 默认空心、interval `columnWidthRatio`、
+反向比例尺的横轴标签旋转判断、分面图例方形标记。
+
+按类别（容差分均值，现在）：point 0.138、line 0.132、interval 0.065、area 0.063、其他组合 0.186。
+最差的剩余类别：pack / circlePack 布局、venn、chord、force、sankey、地图投影、facetCircle、
+只有图例 / 坐标轴的 mock 组件。

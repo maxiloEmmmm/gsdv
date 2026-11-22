@@ -7,7 +7,7 @@ mod component;
 mod field;
 mod gauge;
 mod more;
-mod special;
+pub(crate) mod special;
 pub mod svgpath;
 
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text, cell_edge};
@@ -114,6 +114,8 @@ pub struct GeomCtx<'a> {
     pub coord: &'a Coordinate,
     /// 坐标系类型。
     pub kind: CoordKind,
+    /// 像素后端（eguichart）：坐标系单位是 px、不做整格对齐；终端后端为 `false`。
+    pub pixel: bool,
 }
 
 impl GeomCtx<'_> {
@@ -243,9 +245,79 @@ pub struct DrawCtx<'a> {
     pub images: Option<&'a crate::image::ImageStore>,
     /// 本次绘制产生的图片放置（适配器用图片协议画原图）。
     pub placements: &'a mut Vec<crate::image::ImagePlacement>,
+    /// 合成之后的格级效果（放大文字、竖排文字）。
+    pub effects: &'a mut crate::shape::Effects,
 }
 
 impl DrawCtx<'_> {
+    /// 自定义图形的绘制目标（G 图形树，见 [`crate::shape`]）。
+    pub fn painter(&mut self, element: &Element) -> crate::shape::Painter<'_> {
+        crate::shape::Painter {
+            canvas: self.canvas,
+            glyphs: self.glyphs,
+            effects: self.effects,
+            theme: self.theme,
+            priority: self.priority,
+            element: element.id,
+            opacity: self.opacity,
+            tint: self.tint,
+            color: self.fill,
+            images: self.images,
+        }
+    }
+
+    /// 画一棵 G 图形树：JSON 写的树坐标相对 `anchor`（格），闭包返回的树是画布 px（`from_fn`）。
+    pub fn draw_tree(&mut self, element: &Element, tree: &Opt, anchor: (f64, f64), from_fn: bool) {
+        let frame = crate::shape::PxFrame::screen(self.coord.aspect);
+        let m = if from_fn {
+            crate::shape::Affine::default()
+        } else {
+            let (ax, ay) = frame.unmap(anchor);
+            crate::shape::Affine::translate(ax, ay)
+        };
+        self.painter(element).draw(tree, frame, m);
+    }
+
+    /// 自定义图形闭包的参数：坐标换算成画布 px（横 8px 一格，纵 `8 / 宽高比` px 一行）。
+    pub fn shape_args(&self, part: &'static str, element: &Element) -> crate::shape::ShapeArgs {
+        let frame = crate::shape::PxFrame::screen(self.coord.aspect);
+        let px = |p: (f64, f64)| frame.unmap(p);
+        let ((cx, cy), r) = self.coord.center();
+        let points: Vec<(f64, f64)> = element
+            .norm
+            .iter()
+            .map(|&p| px(self.coord.map(p)))
+            .collect();
+        let (x, y) = if points.is_empty() {
+            px((
+                (element.bbox.0 + element.bbox.2) / 2.0,
+                (element.bbox.1 + element.bbox.3) / 2.0,
+            ))
+        } else {
+            let n = points.len() as f64;
+            (
+                points.iter().map(|p| p.0).sum::<f64>() / n,
+                points.iter().map(|p| p.1).sum::<f64>() / n,
+            )
+        };
+        let (bx0, by0) = px((element.bbox.0, element.bbox.1));
+        let (bx1, by1) = px((element.bbox.2, element.bbox.3));
+        crate::shape::ShapeArgs {
+            part,
+            x,
+            y,
+            points,
+            center: px((cx, cy)),
+            radius: r / frame.scale.0,
+            index: element.index as usize,
+            color: self.fill,
+            bounds: (bx0, by0, bx1 - bx0, by1 - by0),
+            cell_px: (1.0 / frame.scale.0, 1.0 / frame.scale.1),
+            style: self.opts.get("style").clone(),
+            ..Default::default()
+        }
+    }
+
     /// 设置图元颜料；图元有纹理（渐变、图案）时按位置着色。
     pub fn paint(&mut self, element: &Element) {
         let base = Paint::opaque(self.fill, self.priority, element.id).with_opacity(self.opacity);

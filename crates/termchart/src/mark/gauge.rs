@@ -5,9 +5,11 @@
 //! 终端做法：
 //! - gauge 展开成三部分：stackY 的 interval（radial 坐标里的弧形轨道与数值弧，复用现有
 //!   interval）、指针（子像素线段 + 圆心字形）、中心文字（支持 `textContent` 表达式与多行）。
-//!   自定义的 `pointerShape` / `pinShape` 函数无法执行，退回默认指针。
+//!   自定义的 `pointerShape` / `pinShape` 是 G 图形树（原点在圆心、x 轴沿指针方向，px）或注册的
+//!   自定义图形（见 [`crate::shape`]）；无法执行的 JS 函数退回默认指针。
 //! - liquid 展开成两部分：半块分辨率的水波填充（前后两层正弦波），盲文分辨率的外框 + 百分比文字。
-//!   形状支持 circle / rect / pin / triangle / diamond（G2 的 SVG 路径原样解析）；自定义函数退回圆形。
+//!   形状支持 circle / rect / pin / triangle / diamond（G2 的 SVG 路径原样解析），以及 G 图形树（单位半径）
+//!   或注册的自定义图形（见 [`crate::shape`]）；无法执行的 JS 函数退回圆形。
 
 use super::special::{inside, part, ratio, style_rgb, sub_object, unescape_unicode};
 use super::svgpath;
@@ -277,6 +279,7 @@ impl Mark for Gauge {
         ind_o.set("axis", axis);
         ind_o.set("style", indicator_style);
         ind_o.set("_textStyle", text_style);
+        ind_o.set("_percent", Opt::Num(g.target / g.total.max(1e-12)));
         vec![arc, indicator]
     }
 
@@ -314,7 +317,33 @@ impl Mark for Gauge {
         let (dx, dy) = (tip.0 - cx, (tip.1 - cy) / aspect);
         let len = dx.hypot(dy);
         let pointer_on = !style.get("pointerShape").is_false();
-        if len > 1e-9 && pointer_on {
+        // 自定义指针 / 指针轴心（G 图形树或注册的自定义图形）：树的坐标系原点在圆心、x 轴沿指针方向（px）；
+        // 闭包拿到画布 px 的圆心、数值点与角度（同 G2 回调的 `points`、`coordinate.getCenter()`）。
+        let frame = crate::shape::PxFrame::screen(aspect);
+        let mut args = ctx.shape_args("pointer", el);
+        let angle = dy.atan2(dx);
+        args.angle = angle;
+        args.value = ctx.opts.get("_percent").num().unwrap_or(0.0);
+        args.radius = r / frame.scale.0;
+        let center_px = frame.unmap((cx, cy));
+        let local = crate::shape::Affine::translate(center_px.0, center_px.1)
+            .then(&crate::shape::Affine::rotate(angle.to_degrees()));
+        let custom_pointer = (len > 1e-9)
+            .then(|| crate::shape::resolve(style.get("pointerShape"), "", &args))
+            .flatten();
+        let custom_pin = {
+            let mut a = args.clone();
+            a.part = "pin";
+            crate::shape::resolve(style.get("pinShape"), "", &a)
+        };
+        if let Some((tree, from_fn)) = &custom_pointer {
+            let m = if *from_fn {
+                crate::shape::Affine::default()
+            } else {
+                local
+            };
+            ctx.painter(el).draw(tree, frame, m);
+        } else if len > 1e-9 && pointer_on {
             let length = style.get("radius").num().unwrap_or(0.6).clamp(0.05, 1.2) * r;
             let (ux, uy) = (dx / len, dy / len);
             let end = (cx + ux * length, cy + uy * length * aspect);
@@ -331,7 +360,14 @@ impl Mark for Gauge {
                 ctx.canvas.line(cx + ox, cy + oy, end.0 + ox, end.1 + oy);
             }
         }
-        if !style.get("pinShape").is_false() {
+        if let Some((tree, from_fn)) = &custom_pin {
+            let m = if *from_fn {
+                crate::shape::Affine::default()
+            } else {
+                crate::shape::Affine::translate(center_px.0, center_px.1)
+            };
+            ctx.painter(el).draw(tree, frame, m);
+        } else if !style.get("pinShape").is_false() {
             ctx.glyph(cx.floor() as i32, cy.floor() as i32, '◉', el);
         }
         // 中心文字（G2 默认在绘图区 50% / 60% 处，灰色粗体）。
@@ -372,6 +408,18 @@ impl Mark for Gauge {
             .max()
             .unwrap_or(0) as f64;
         let bbox = (tx - block_w / 2.0, top, tx + block_w / 2.0, top + n);
+        // 中心的数值是仪表盘的主角：一行、放得下（两行高、两倍宽）时放大（G2 默认 20px，比正文大得多）。
+        if let [line] = lines.as_slice()
+            && texture.is_none()
+            && center_text_big(&ts, block_w, coord.width)
+            && top + 2.0 <= coord.y + coord.height + 1.0
+        {
+            let x0 = (tx - block_w).round() as i32;
+            ctx.effects
+                .scaled
+                .push((x0, top as i32, line.to_string(), st, el.id));
+            return;
+        }
         for (i, line) in lines.iter().enumerate() {
             let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
             let at = ((tx - w / 2.0).round() as i32, top as i32 + i as i32);
@@ -381,6 +429,11 @@ impl Mark for Gauge {
             }
         }
     }
+}
+
+/// 仪表盘 / 水波图中心文字是否放大两倍：字号（默认 20px，G2 默认值）≥ 18px，且两倍宽放得下。
+fn center_text_big(style: &Opt, width: f64, room: f64) -> bool {
+    style.get("fontSize").num().unwrap_or(20.0) >= 18.0 && width * 2.0 <= room && width > 0.0
 }
 
 fn capitalize(s: &str) -> String {
@@ -466,6 +519,8 @@ fn liquid_shape(name: &str, (cx, cy): (f64, f64), r: f64, aspect: f64) -> Vec<(f
 /// liquid 的几何参数（两部分共用）。
 struct LiquidLayout {
     shape: &'static str,
+    /// 自定义形状（单位半径的轮廓，视觉单位，原点在中心）。
+    custom: Option<Vec<(f64, f64)>>,
     center: (f64, f64),
     radius: f64,
     inner: f64,
@@ -487,11 +542,24 @@ impl LiquidLayout {
             Some("diamond") => "diamond",
             _ => "circle",
         };
+        // 自定义形状：G 图形树（单位半径，原点在中心）或注册的自定义图形（闭包按 x = y = 0、r = 1 调用，
+        // 同 G2 `shape(x, y, r)`），取第一个闭合轮廓。
+        let custom = {
+            let args = crate::shape::ShapeArgs {
+                part: "liquid",
+                radius: 1.0,
+                ..Default::default()
+            };
+            crate::shape::resolve(style.get("shape"), "", &args)
+                .map(|(tree, _)| crate::shape::outline(&tree))
+                .filter(|p| p.len() >= 3)
+        };
         let border = style.get("outlineBorder").num().unwrap_or(2.0);
         let distance = style.get("outlineDistance").num().unwrap_or(0.0);
         let gap = ((border / 2.0 + distance) / 8.0).max(1.5);
         LiquidLayout {
             shape,
+            custom,
             center: (c.x + c.width / 2.0, c.y + c.height / 2.0),
             radius,
             inner: (radius - gap).max(1.0),
@@ -507,7 +575,18 @@ impl LiquidLayout {
 
     /// 内部填充区（格坐标多边形）。
     fn inner_poly(&self, aspect: f64) -> Vec<(f64, f64)> {
-        liquid_shape(self.shape, self.center, self.inner, aspect)
+        self.poly(self.inner, aspect)
+    }
+
+    /// 半径 `r`（格）的形状轮廓。
+    fn poly(&self, r: f64, aspect: f64) -> Vec<(f64, f64)> {
+        match &self.custom {
+            Some(unit) => unit
+                .iter()
+                .map(|&(u, v)| (self.center.0 + u * r, self.center.1 + v * r * aspect))
+                .collect(),
+            None => liquid_shape(self.shape, self.center, r, aspect),
+        }
     }
 
     /// 某列处的前、后两层水面（行坐标）。
@@ -678,7 +757,7 @@ impl Mark for Liquid {
             }
             _ => {
                 // 外框：形状放大到外半径。
-                let mut outer = liquid_shape(layout.shape, layout.center, layout.radius, aspect);
+                let mut outer = layout.poly(layout.radius, aspect);
                 if let Some(&first) = outer.first() {
                     outer.push(first);
                 }
@@ -695,6 +774,31 @@ impl Mark for Liquid {
                 let poly = layout.inner_poly(aspect);
                 let fg = style_rgb(&ts, "fill").unwrap_or(Rgb(0x88, 0x88, 0x88));
                 let lines: Vec<&str> = text.lines().collect();
+                if let [line] = lines.as_slice() {
+                    let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
+                    if center_text_big(&ts, w, layout.radius * 1.6) {
+                        let (x, y) = (
+                            (layout.center.0 - w).round() as i32,
+                            (layout.center.1 - 1.0).round() as i32,
+                        );
+                        let bg = layout.color_at(
+                            layout.center.0,
+                            f64::from(y) + 1.0,
+                            &poly,
+                            aspect,
+                            &colors,
+                        );
+                        let style = Style {
+                            fg: Some(fg),
+                            bg,
+                            attrs: attr::BOLD,
+                        };
+                        ctx.effects
+                            .scaled
+                            .push((x, y, line.to_string(), style, el.id));
+                        return;
+                    }
+                }
                 let top = (layout.center.1 - (lines.len() as f64 - 1.0) / 2.0).floor() as i32;
                 for (li, line) in lines.iter().enumerate() {
                     let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
@@ -735,9 +839,10 @@ mod tests {
 
     fn render(spec: &str, w: u16, h: u16) -> String {
         let mut chart = Chart::from_json(spec).expect("spec");
-        chart
-            .render(w, h, &ChartState::default(), Instant::now())
-            .to_plain()
+        let r = chart.render(w, h, &ChartState::default(), Instant::now());
+        // 放大的文字在字符格里是块字形：把原文附在后面，便于断言。
+        let big: Vec<String> = r.scaled_text().iter().map(|t| t.text.clone()).collect();
+        format!("{}\n[big] {}", r.to_plain(), big.join(" | "))
     }
 
     #[test]
@@ -784,7 +889,7 @@ mod tests {
             60,
             20,
         );
-        assert!(out.contains("120"), "{out}");
+        assert!(out.contains("[big] 120"), "中心数值放大：{out}");
         assert!(out.contains('◉'), "{out}");
         // 弧形轨道用子像素绘制：至少有若干非空白的图形字符。
         let marks = out
@@ -797,8 +902,8 @@ mod tests {
     #[test]
     fn liquid_fills_bottom_and_shows_percent() {
         let out = render(r#"{"type":"liquid","data":0.3}"#, 40, 16);
-        assert!(out.contains("30 %"), "{out}");
-        let rows: Vec<&str> = out.lines().collect();
+        assert!(out.contains("[big] 30 %"), "{out}");
+        let rows: Vec<&str> = out.lines().filter(|l| !l.starts_with("[big]")).collect();
         let filled = |r: &str| r.chars().filter(|c| "▀▄█".contains(*c)).count();
         let top_half: usize = rows[..rows.len() / 2].iter().map(|r| filled(r)).sum();
         let bottom_half: usize = rows[rows.len() / 2..].iter().map(|r| filled(r)).sum();

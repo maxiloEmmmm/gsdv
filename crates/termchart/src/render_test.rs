@@ -669,3 +669,156 @@ fn polygon_rows_with_vertex_arrays_are_one_polygon_each() {
     assert_eq!(els.len(), 2);
     assert!(els.iter().all(|e| e.norm.len() == 4));
 }
+
+#[test]
+fn axis_line_stroke_and_title_fill_color_the_axis() {
+    let (_, r) = render(
+        r#"{"type":"line","data":[{"x":1,"y":1},{"x":2,"y":3}],"encode":{"x":"x","y":"y"},
+           "axis":{"y":{"lineStroke":"red","titleFill":"lime","title":"YY"}}}"#,
+        30,
+        10,
+    );
+    let mut line = false;
+    let mut title = false;
+    for y in 0..10 {
+        for x in 0..30 {
+            let c = r.cell(x, y);
+            line |= c.ch == '│' && c.fg == Some(crate::color::Rgb(255, 0, 0));
+            title |= c.ch == 'Y' && c.fg == Some(crate::color::Rgb(0, 255, 0));
+        }
+    }
+    assert!(line && title, "{}", r.to_plain());
+}
+
+#[test]
+fn axis_breaks_draw_a_break_band_across_the_plot() {
+    let (_, r) = render(
+        r#"{"type":"interval","data":[{"x":"a","y":5},{"x":"b","y":1000}],"encode":{"x":"x","y":"y"},
+           "axis":{"y":{"breaks":[{"start":10,"end":900}]}}}"#,
+        30,
+        14,
+    );
+    let plain = r.to_plain();
+    assert!(
+        plain.lines().any(|l| l.matches('≈').count() > 10),
+        "{plain}"
+    );
+}
+
+#[test]
+fn facet_children_view_style_frames_each_cell() {
+    let (_, r) = render(
+        r#"{"type":"facetRect","data":[{"s":"a","x":1,"y":1},{"s":"b","x":2,"y":2}],"encode":{"x":"s"},
+           "children":[{"type":"point","encode":{"x":"x","y":"y"},"viewStyle":{"plotStroke":"red"}}]}"#,
+        60,
+        12,
+    );
+    let plain = r.to_plain();
+    assert_eq!(plain.matches('┌').count(), 2, "{plain}");
+}
+
+#[test]
+fn big_title_takes_two_rows_and_is_recorded_as_scaled_text() {
+    let (_, r) = render(
+        r#"{"type":"interval","data":[{"x":"a","y":1}],"encode":{"x":"x","y":"y"},
+           "title":{"title":"Sales 2024","titleFontSize":30}}"#,
+        60,
+        14,
+    );
+    let runs = r.scaled_text();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        (runs[0].x, runs[0].y, runs[0].text.as_str()),
+        (0, 0, "Sales 2024")
+    );
+    assert_eq!((runs[0].cols(), runs[0].rows()), (20, 2));
+    // 字符格里是块字体（六分块），不是原文。
+    assert!(!r.row_text(0).contains("Sales"), "{}", r.to_plain());
+}
+
+#[test]
+fn big_text_mark_falls_back_to_one_row_when_it_does_not_fit() {
+    let spec = |w: u16| {
+        let (_, r) = render(
+            r#"{"type":"text","style":{"text":"12345","x":"50%","y":"50%","fontSize":40}}"#,
+            w,
+            8,
+        );
+        r
+    };
+    assert_eq!(spec(40).scaled_text().len(), 1);
+    let narrow = spec(8);
+    assert!(narrow.scaled_text().is_empty());
+    assert!(narrow.to_plain().contains("12345"), "{}", narrow.to_plain());
+}
+
+#[test]
+fn rotated_text_mark_is_written_vertically() {
+    let (_, r) = render(
+        r#"{"type":"text","style":{"text":"ABC","x":"50%","y":"50%","transform":"rotate(90)"}}"#,
+        20,
+        9,
+    );
+    let col: Vec<String> = (0..9).map(|y| r.row_text(y).trim().to_string()).collect();
+    let joined: String = col.concat();
+    assert_eq!(joined, "ABC", "{}", r.to_plain());
+}
+
+#[test]
+fn bottom_axis_label_transform_rotate_stacks_labels_vertically() {
+    let (_, r) = render(
+        r#"{"type":"interval","data":[{"x":"abcd","y":1},{"x":"wxyz","y":2}],"encode":{"x":"x","y":"y"},
+           "axis":{"x":{"labelTransform":"rotate(90)"}}}"#,
+        30,
+        16,
+    );
+    let plain = r.to_plain();
+    let lines: Vec<&str> = plain.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with('a'))
+        .expect(&plain);
+    for (k, ch) in ['b', 'c', 'd'].into_iter().enumerate() {
+        assert!(lines[at + k + 1].contains(ch), "{plain}");
+    }
+}
+
+#[test]
+fn shadow_tints_cells_beside_the_mark_when_the_background_is_known() {
+    let spec = |bg: &str| {
+        format!(
+            r#"{{"type":"interval","data":[{{"x":"a","y":1}}],"encode":{{"x":"x","y":"y"}},"axis":false,{bg}
+               "style":{{"shadowColor":"black","shadowOffsetX":16,"shadowBlur":0}}}}"#
+        )
+    };
+    let (_, lit) = render(&spec(r##""theme":{"background":"#ffffff"},"##), 20, 8);
+    let (_, unknown) = render(&spec(""), 20, 8);
+    let shaded = |r: &crate::raster::Raster| {
+        (0..8)
+            .flat_map(|y| (0..20).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let c = r.cell(x, y);
+                c.ch == ' ' && c.bg.is_some_and(|b| b != crate::color::Rgb(255, 255, 255))
+            })
+            .count()
+    };
+    assert!(shaded(&lit) > 0, "{}", lit.to_plain());
+    // 不知道底色时灰黑色的影子不画（画出来不是看不见就是一块黑）。
+    assert_eq!(shaded(&unknown), 0);
+}
+
+#[test]
+fn blur_filter_spreads_a_halo_of_the_element_color() {
+    let (_, r) = render(
+        r##"{"type":"point","data":[{"x":1,"y":1}],"encode":{"x":"x","y":"y","shape":"square"},"axis":false,
+            "scale":{"x":{"domain":[0,2]},"y":{"domain":[0,2]}},
+            "style":{"fill":"#ff0000","filter":"blur(12px)"}}"##,
+        21,
+        9,
+    );
+    let tinted = (0..9)
+        .flat_map(|y| (0..21).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.cell(x, y).bg.is_some_and(|b| b.0 > b.1 + 20))
+        .count();
+    assert!(tinted >= 2, "{}", r.to_plain());
+}

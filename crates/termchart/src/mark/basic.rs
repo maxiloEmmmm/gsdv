@@ -56,7 +56,7 @@ impl Mark for Interval {
         };
         let flex = ctx.scale("x").is_some_and(|s| s.flex_bands().is_some());
         let widened = series
-            .filter(|_| !flex)
+            .filter(|_| !flex && !ctx.pixel)
             .and_then(|_| ctx.scale("series"))
             .and_then(|s| {
                 let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
@@ -71,7 +71,15 @@ impl Mark for Interval {
 
         // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
         let sizes = ctx.v("size");
-        let size_scale = {
+        let size_scale = if ctx.pixel {
+            // 像素后端：size 就是 px，除以带方向上的绘图区长度。
+            let len = if ctx.kind.transposed && !ctx.kind.polar {
+                ctx.coord.height
+            } else {
+                ctx.coord.width
+            };
+            1.0 / len.max(1.0)
+        } else {
             let len = if ctx.kind.polar {
                 ctx.coord.width
             } else if ctx.kind.transposed {
@@ -642,7 +650,12 @@ impl Mark for Line {
             return;
         };
         // 点数远超像素列时自动 M4 降采样（盲文每格 2 列），外观不变、开销与宽度成正比。
-        let columns = (ctx.coord.width.max(1.0) * 2.0) as usize;
+        // 像素后端按像素列（每列首 / 末 / 最小 / 最大）。
+        let columns = if ctx.pixel {
+            ctx.coord.width.max(1.0) as usize
+        } else {
+            (ctx.coord.width.max(1.0) * 2.0) as usize
+        };
         for group in ctx.series_groups() {
             let group = if group.len() > columns * 8
                 && ctx.state.opts.at("terminal.sample").bool() != Some(false)
@@ -1176,30 +1189,7 @@ impl Mark for Text {
     }
 
     fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
-        // style.x / style.y（G2 visualMark）：绘图区内的像素或百分比，不经过比例尺和坐标变换。
-        let visual = ctx.state.opts.get("_visual");
-        if !visual.is_null() {
-            let c = ctx.coord;
-            let (sx, sy) = text_px_scale(&ctx.state.opts, c);
-            let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
-                Opt::Str(s) => s.strip_suffix('%').map_or_else(
-                    || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),
-                    |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
-                ),
-                o => o.num().map_or(0.0, |px| px * cells_per_px),
-            };
-            let cell = (
-                c.x + along(visual.get("x"), c.width, sx),
-                c.y + along(visual.get("y"), c.height, sy),
-            );
-            if let Some(&i) = ctx.state.index.first() {
-                out.push(Geom {
-                    index: i,
-                    points: vec![c.invert(cell)],
-                    series: Vec::new(),
-                    z: Vec::new(),
-                });
-            }
+        if visual_geometry(ctx, out) {
             return;
         }
         let xs = ctx.v("x");
@@ -1245,7 +1235,44 @@ impl Mark for Text {
             .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
             .max()
             .unwrap_or(0) as f64;
-        let block = lines.len() as f64;
+        // 旋转（`style.transform: rotate(…)`、`style.rotate`，度）：接近 ±90° 时竖排，其余按水平写。
+        let angle = ctx.style("transform").str().map_or(0.0, |t| {
+            crate::shape::parse_transform(t, (0.0, 0.0)).angle()
+        }) + ctx.style("rotate").num().unwrap_or(0.0);
+        let single = lines.len() == 1 && !wrap && ctx.style("background").bool() != Some(true);
+        if single
+            && let crate::shape::TextPlacement::Column { x: cx, y: cy, text } =
+                crate::shape::place_text(
+                    &lines[0],
+                    (
+                        x + px("dx").unwrap_or(0.0) * sx,
+                        y + px("dy").unwrap_or(0.0) * sy,
+                    ),
+                    width,
+                    ctx.style("textAlign").str().unwrap_or("center"),
+                    "middle",
+                    0.0,
+                    angle,
+                )
+        {
+            let style = Style {
+                fg: Some(ctx.color),
+                bg: None,
+                attrs: ctx.attrs,
+            };
+            ctx.effects.vertical.push((cx, cy, text, style, el.id));
+            return;
+        }
+        // 大字号（统计卡片、饼图中心的数字）：放大两倍，占 2 × 宽度列、两行。
+        let big = single
+            && el.texture.is_none()
+            && ctx.style("fontSize").num().unwrap_or(12.0) >= crate::shape::BIG_FONT;
+        let (width, scale) = if big {
+            (width * 2.0, 2.0)
+        } else {
+            (width, 1.0)
+        };
+        let block = lines.len() as f64 * scale;
         // G2 文字默认 textAlign 是 start；终端默认居中（文字比像素粗，居中更不容易压住旁边的图元），
         // 但折行的段落按 G2 的 start 排（dx 通常按段落左边写）。
         let align = ctx
@@ -1336,6 +1363,11 @@ impl Mark for Text {
                         (left, top, left + width, top + block),
                     );
                 }
+                None if big => {
+                    ctx.effects
+                        .scaled
+                        .push((lx as i32, top as i32, line, style, el.id));
+                }
                 None => ctx.text(lx as i32, top as i32 + k as i32, &line, style, el),
             }
         }
@@ -1353,9 +1385,45 @@ fn offset_round(base: f64, px: f64, cells_per_px: f64) -> f64 {
     if moved == at { at + px.signum() } else { moved }
 }
 
+/// style.x / style.y（G2 visualMark）：绘图区内的像素或百分比，不经过比例尺和坐标变换；只画一个。
+/// 返回是否按这种方式定位。
+pub(crate) fn visual_geometry(ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) -> bool {
+    let visual = ctx.state.opts.get("_visual");
+    if visual.is_null() {
+        return false;
+    }
+    let c = ctx.coord;
+    // 像素后端（eguichart）里坐标单位就是 px；终端按图表尺寸把 px 换算成格。
+    let (sx, sy) = if ctx.pixel {
+        (1.0, 1.0)
+    } else {
+        text_px_scale(&ctx.state.opts, c)
+    };
+    let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
+        Opt::Str(s) => s.strip_suffix('%').map_or_else(
+            || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),
+            |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
+        ),
+        o => o.num().map_or(0.0, |px| px * cells_per_px),
+    };
+    let cell = (
+        c.x + along(visual.get("x"), c.width, sx),
+        c.y + along(visual.get("y"), c.height, sy),
+    );
+    if let Some(&i) = ctx.state.index.first() {
+        out.push(Geom {
+            index: i,
+            points: vec![c.invert(cell)],
+            series: Vec::new(),
+            z: Vec::new(),
+        });
+    }
+    true
+}
+
 /// text mark 的 px → 格：按 G2 画布尺寸（prepare 写进 `_chartSize`，默认 640×480）
 /// 换算成绘图区的比例；没有尺寸信息时按 8px 一格宽、16px 一行。
-fn text_px_scale(opts: &Opt, coord: &Coordinate) -> (f64, f64) {
+pub(crate) fn text_px_scale(opts: &Opt, coord: &Coordinate) -> (f64, f64) {
     match opts.get("_chartSize").arr() {
         [w, h] => match (w.num(), h.num()) {
             (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (coord.width / w, coord.height / h),

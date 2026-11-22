@@ -10,7 +10,7 @@
 //!   尺寸不足 3×2 格时只画一个 `▣`。
 //! - path：`d` 必须是 SVG 路径字符串。G2 的路径坐标是画布像素，终端不知道像素尺寸，所以把全部
 //!   路径的并集按等比缩放适配到绘图区。`d` 是函数（例如 venn 变换的输出）时无法计算，跳过该行。
-//! - shape：G2 的 `render` 是用户提供的绘制函数，无法执行，什么都不画（也不报错）。
+//! - shape：`style.render` 是 G 图形树或注册的自定义图形（见 [`crate::shape`]）；无法执行的 JS 函数什么都不画。
 
 use super::special::{length, part, ratio};
 use super::svgpath;
@@ -431,14 +431,16 @@ impl Mark for PathMark {
     }
 }
 
-/// 自定义图形（G2 shape）：`render` 是用户函数，终端里无法执行，什么都不画。
+/// 自定义图形（G2 shape）：`style.render` 是 G 图形树（坐标是 px，相对 `style.x` / `style.y` 定位的挂载点，
+/// px 按 G2 画布尺寸换算到绘图区，与 text mark 相同），或注册的自定义图形名字（[`crate::shape::register`]，
+/// 闭包拿到挂载点与绘图区的 px 坐标）。有数据和 x / y 通道时每行画一个。
 pub struct ShapeMark;
 
 impl Mark for ShapeMark {
     fn props(&self) -> MarkProps {
         MarkProps {
-            channels: vec![],
-            pre: vec![],
+            channels: vec![ChannelDesc::new("x"), ChannelDesc::new("y")],
+            pre: vec!["maybeVisualPosition"],
             post: vec![],
             default_shape: "shape",
             tooltip: TooltipMode::None,
@@ -446,13 +448,74 @@ impl Mark for ShapeMark {
         }
     }
 
-    fn geometry(&self, _ctx: &GeomCtx<'_>, _out: &mut Vec<Geom>) {}
+    fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
+        if super::basic::visual_geometry(ctx, out) {
+            return;
+        }
+        let (xs, ys) = (ctx.v("x"), ctx.v("y"));
+        if xs.is_none() && ys.is_none() {
+            // 没有挂载点：绘图区左上角（G2 的 x / y 缺省为 0）。
+            if let Some(&i) = ctx.state.index.first() {
+                out.push(Geom {
+                    index: i,
+                    points: vec![ctx.coord.invert((ctx.coord.x, ctx.coord.y))],
+                    series: Vec::new(),
+                    z: Vec::new(),
+                });
+            }
+            return;
+        }
+        let (bwx, bwy) = (ctx.bandwidth("x") / 2.0, ctx.bandwidth("y") / 2.0);
+        for &i in &ctx.state.index {
+            let r = i as usize;
+            let x = xs.map_or(0.0, |v| v[r] + bwx);
+            let y = ys.map_or(0.0, |v| v[r] + bwy);
+            if x.is_nan() || y.is_nan() {
+                continue;
+            }
+            out.push(Geom {
+                index: i,
+                points: vec![(x, y)],
+                series: Vec::new(),
+                z: Vec::new(),
+            });
+        }
+    }
 
     fn resolution(&self, _kind: CoordKind, _shape: &str) -> Resolution {
         Resolution::Braille
     }
 
-    fn draw(&self, _el: &Element, _ctx: &mut DrawCtx<'_>) {}
+    fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
+        let Some(&p) = el.norm.first() else { return };
+        let anchor = ctx.coord.map(p);
+        if !anchor.0.is_finite() || !anchor.1.is_finite() {
+            return;
+        }
+        let c = ctx.coord;
+        let (sx, sy) = super::basic::text_px_scale(ctx.opts, c);
+        let frame = crate::shape::PxFrame {
+            origin: (c.x, c.y),
+            scale: (sx, sy),
+            aspect: c.aspect,
+        };
+        let mut args = ctx.shape_args("shape", el);
+        let (ax, ay) = frame.unmap(anchor);
+        args.x = ax;
+        args.y = ay;
+        args.bounds = (0.0, 0.0, c.width / sx, c.height / sy);
+        args.center = (c.width / sx / 2.0, c.height / sy / 2.0);
+        args.cell_px = (1.0 / sx, 1.0 / sy);
+        let Some((tree, from_fn)) = crate::shape::resolve(ctx.style("render"), "", &args) else {
+            return;
+        };
+        let m = if from_fn {
+            crate::shape::Affine::default()
+        } else {
+            crate::shape::Affine::translate(ax, ay)
+        };
+        ctx.painter(el).draw(&tree, frame, m);
+    }
 }
 
 #[cfg(test)]

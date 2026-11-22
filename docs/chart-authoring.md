@@ -416,6 +416,9 @@ Two marks in a `view`; `scale.y.independent` gives the second its own y scale, d
 }
 ```
 
+To make the two y axes share grid lines, add `"groupTransform": "syncTicks"` to the first
+mark's `scale.y` (each domain is rounded and scaled so the tick positions line up).
+
 ### 17. Small multiples (facets)
 
 `facetRect` splits the data by `encode.x` (columns) and/or `encode.y` (rows); children are
@@ -523,6 +526,26 @@ No axes, no legend, a few rows. `{"expr": "i"}` uses the row index as x.
   "axis": false,
   "legend": false,
   "style": {"fillOpacity": 0.5}
+}
+```
+
+### 20b. Statistic card with a stamp
+
+A big number (`fontSize` ≥ 24 is drawn twice as large), a caption, and a `shape` mark drawing a
+translucent stamp from a G shape tree.
+
+```chart
+{
+  "type": "view",
+  "height": 160,
+  "children": [
+    {"type": "text", "style": {"text": "1,284", "x": "50%", "y": "40%", "fontSize": 36, "fontWeight": "bold", "fill": "#2563EB", "textAlign": "center"}},
+    {"type": "text", "style": {"text": "orders today", "x": "50%", "y": "70%", "textAlign": "center", "fill": "#64748B"}},
+    {"type": "shape", "style": {"x": "85%", "y": "45%", "render": {"type": "g", "children": [
+      {"type": "circle", "style": {"cx": 0, "cy": 0, "r": 36, "stroke": "#DC2626", "lineWidth": 2, "opacity": 0.5}},
+      {"type": "text", "style": {"x": 0, "y": 0, "text": "LIVE", "fill": "#DC2626", "textAlign": "center", "textBaseline": "middle"}}
+    ]}}}
+  ]
 }
 ```
 
@@ -691,15 +714,29 @@ or an expression using `value`: `"value + ' ms'"`.
   (`dots`, `lines`, `squares`). Gradients also work in `scale.color.range` and text `fill`.
 - `image` mark: `"src"` can be a `data:` URI (PNG decoded and drawn); remote / local images are
   loaded by the host and shown with the terminal's image protocol when available.
-- `viewStyle`: `{"viewFill": "...", "contentFill": "...", "plotStroke": "...", "viewRadius": 4}`.
+- `viewStyle`: `{"viewFill": "...", "contentFill": "...", "plotStroke": "...", "viewRadius": 4}`;
+  on a facet child it styles every cell.
+- Continuous color ranges interpolate in RGB; `"interpolate": "hcl"` (also `lab`, `hsl`,
+  `cubehelix`, `hcl-long`, …) picks another color space.
+- Axis breaks for values of very different size:
+  `"axis": {"y": {"breaks": [{"start": 6000, "end": 100000, "gap": "3%"}]}}` — the range is
+  squeezed into a thin `≈` band. Custom ticks: `"tickMethod": "[0, 50, 100]"` or
+  `{"expr": "start + (end - start) * i / 4"}`.
 
 ## Components and interaction
 
-- `title`: string or `{"title": "...", "subtitle": "...", "align": "center"}`.
+- `title`: string or `{"title": "...", "subtitle": "...", "align": "center"}`;
+  `"titleFontSize": 28` (≥ 24) draws the title twice as large (two rows; real big text in
+  terminals with kitty text sizing or DEC double-height lines, block letters elsewhere).
+- Big numbers (statistic cards, the center of a donut): a `text` mark with `"fontSize": 32`
+  (≥ 24) is drawn twice as large; gauge and liquid center values are enlarged automatically.
 - `axis`: `false` hides all; per channel `{"x": {"title": "...", "labelFormatter": "...",
-  "tickCount": 5, "grid": false}, "y": false}`. Labels never rotate in a terminal; crowded
-  labels are hidden or truncated.
-- `legend`: `false` or `{"color": {"position": "top" | "bottom" | "left" | "right"}}`.
+  "tickCount": 5, "grid": false, "lineStroke": "#888", "titleFill": "#2563EB"}, "y": false}`.
+  Crowded labels are hidden or truncated; `"labelTransform": "rotate(90)"` writes labels
+  vertically (one character per row — use it only for short category names).
+- `legend`: `false` or `{"color": {"position": "top" | "bottom" | "left" | "right",
+  "itemMarker": "diamond", "itemLabelText": {"expr": "d.label + ' (' + (i + 1) + ')'"}}}`
+  (`itemMarker` may also be an expression returning a symbol name per item).
 - `labels`: array of `{"text": field | expr, "position": "top" | "right" | "inside" |
   "outside" | ..., "formatter": "...", "transform": [{"type": "overlapHide"}]}`.
 - `tooltip`: `false` or `{"title": "field", "items": ["field", {"field": "v", "name": "Value",
@@ -707,7 +744,16 @@ or an expression using `value`: `"value + ' ms'"`.
 - `interaction`: `tooltip`, `legendFilter` (click legend), `elementHighlight`,
   `elementHighlightByColor`, `elementSelect`, `brushXFilter`, `sliderWheel` (wheel zooms the x
   window), … — `{"name": true}` or an options object.
-- `slider` / `scrollbar`: `{"x": true}` adds a one-row track that shows and pans the window.
+- `slider` / `scrollbar`: `{"x": true}` adds a one-row track that shows and pans the window;
+  `{"x": {"handleIconShape": "diamond", "handleIconFill": "#DB2777"}}` changes the handles.
+- Effects: `style.shadowColor` with `shadowBlur` / `shadowOffsetX` / `shadowOffsetY` casts a
+  cell shadow (grey shadows only show with a known theme background), `"filter": "blur(8px)"`
+  spreads a soft halo, `"transform": "rotate(90)"` on a text mark writes it vertically.
+- Custom drawings: a `shape` mark with `"style": {"x": "80%", "y": "20%", "render": {"type":
+  "g", "children": [{"type": "circle", "style": {"cx": 0, "cy": 0, "r": 40, "stroke": "red"}},
+  {"type": "text", "style": {"text": "DRAFT", "fill": "red", "textAlign": "center"}}]}}`
+  draws a G shape tree (px, 8 per column / 16 per row, relative to `x` / `y`); gauge
+  `pointerShape` / `pinShape` and liquid `shape` accept trees too.
 - `animate`: `false`, or `{"enter": {"type": "growInY", "duration": 600}, "update":
   {"duration": 400}, "exit": {"type": "fadeOut"}}`. Types: `growInX growInY scaleInX scaleInY
   scaleOutX scaleOutY pathIn waveIn zoomIn zoomOut fadeIn fadeOut morphing`; easing names like

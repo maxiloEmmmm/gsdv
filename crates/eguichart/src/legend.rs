@@ -1,0 +1,511 @@
+//! 图例（G2 `component/legendCategory.ts` / `legendContinuous.ts` + @antv/component 的默认外观）。
+
+use crate::canvas::{Canvas, Gradient, LineStyle};
+use crate::plan::{Comp, CompKind, LegendItem, Side};
+use crate::shape::symbol;
+use crate::text::Measure;
+use crate::theme::{self, num, style_color};
+use egui::{Color32, Pos2, Rect, pos2, vec2};
+use std::sync::Arc;
+use termchart::color::Rgb;
+use termchart::data::Value;
+use termchart::layout as tl;
+use termchart::model::ViewPrep;
+use termchart::opts::Opt;
+use termchart::scale::{Kind, Scale};
+use termchart::state::ChartState;
+
+const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
+
+/// 主 mark 的默认图例标记（G2 各 shape 的 `defaultMarker`）。
+fn default_marker(view: &ViewPrep) -> &'static str {
+    // 分面（facetRect / repeatMatrix）的图例在框架视图上，G2 的框架是 `cell` mark。
+    if !view.opts.get("_facetFrame").is_null() {
+        return "square";
+    }
+    let Some(m) = view.marks.first() else {
+        return "point";
+    };
+    let shape = m
+        .state
+        .opts
+        .at("style.shape")
+        .str()
+        .or_else(|| m.state.opts.get("shape").str());
+    match (&*m.kind, shape) {
+        ("interval", Some("hollow")) => "hollowSquare",
+        (
+            "interval" | "rect" | "cell" | "polygon" | "density" | "heatmap" | "treemap"
+            | "partition",
+            _,
+        ) => "square",
+        ("area", Some("smooth")) => "smooth",
+        ("area", Some(s @ ("hv" | "vh" | "hvh"))) => leak(s),
+        ("area", _) => "square",
+        (
+            "line" | "trail" | "lineX" | "lineY" | "link" | "connector" | "vector",
+            Some("smooth"),
+        ) => "smooth",
+        ("line", Some(s @ ("hv" | "vh" | "hvh"))) => leak(s),
+        ("line" | "trail" | "lineX" | "lineY" | "link" | "connector" | "vector", _) => "line",
+        ("point", Some(s)) => leak(s),
+        _ => "point",
+    }
+}
+
+fn leak(s: &str) -> &'static str {
+    match s {
+        "hv" => "hv",
+        "vh" => "vh",
+        "hvh" => "hvh",
+        "smooth" => "smooth",
+        "square" => "square",
+        "hollow" | "hollowPoint" | "hollowCircle" => "hollowPoint",
+        "hollowSquare" => "hollowSquare",
+        "diamond" => "diamond",
+        "hollowDiamond" => "hollowDiamond",
+        "triangle" => "triangle",
+        "hollowTriangle" => "hollowTriangle",
+        "triangleDown" => "triangleDown",
+        "hollowTriangleDown" => "hollowTriangleDown",
+        "hexagon" => "hexagon",
+        "hollowHexagon" => "hollowHexagon",
+        "bowtie" => "bowtie",
+        "hollowBowtie" => "hollowBowtie",
+        "cross" => "cross",
+        "plus" => "plus",
+        "tick" => "tick",
+        "line" => "line",
+        "hyphen" => "hyphen",
+        _ => "point",
+    }
+}
+
+/// 分类图例：项的位置（G2 flex 布局，横排换行，超过 maxRows 分页）。
+pub fn finish_category(
+    c: &mut Comp,
+    view: &ViewPrep,
+    scales: &[Scale],
+    theme: &Opt,
+    m: &Measure<'_>,
+    state: &ChartState,
+    vi: usize,
+) {
+    let si = c.scales[0];
+    let desc = &view.scales[si];
+    let lo = tl::legend_opts(view, &desc.key).unwrap_or_default();
+    let entries = tl::legend_entries(view, &scales[si], &desc.name, &lo);
+    let shape_scale = c
+        .scales
+        .iter()
+        .find(|&&i| &*view.scales[i].name == "shape")
+        .map(|&i| &scales[i]);
+    let base_marker: Arc<str> = Arc::from(
+        c.style
+            .get("itemMarker")
+            .str()
+            .map_or_else(|| default_marker(view).to_string(), str::to_string),
+    );
+    let st = &c.style;
+    let marker = num(st, "itemMarkerSize", 8.0) as f32;
+    let spacing0 = st
+        .get("itemSpacing")
+        .arr()
+        .first()
+        .and_then(Opt::num)
+        .unwrap_or(8.0) as f32;
+    let row_padding = num(st, "rowPadding", 8.0) as f32;
+    let col_padding = num(st, "colPadding", 12.0) as f32;
+    let fs = num(st, "itemLabelFontSize", 12.0) as f32;
+    let label_h = m.height(fs);
+    let item_h = label_h.max(marker);
+    let vertical = matches!(c.side, Side::Left | Side::Right);
+    let max_rows = st
+        .get("maxRows")
+        .num()
+        .map_or(usize::MAX, |v| v.max(1.0) as usize);
+    let title_h = c.title.as_ref().map_or(0.0, |_| {
+        m.height(num(st, "titleFontSize", 12.0) as f32) + num(st, "titleSpacing", 4.0) as f32
+    });
+    let b = c.bbox;
+    let origin = pos2(b.min.x, b.min.y + title_h);
+    let mut items = Vec::new();
+    let (mut x, mut y, mut page, mut row) = (0.0f32, 0.0f32, 0usize, 0usize);
+    let avail_w = b.width();
+    let avail_h = (b.height() - title_h).max(item_h);
+    let col_w = entries
+        .iter()
+        .map(|e| marker + spacing0 + m.width(&e.1, fs, false) + col_padding)
+        .fold(0.0, f32::max);
+    for e in &entries {
+        let w = marker + spacing0 + m.width(&e.1, fs, false);
+        if vertical {
+            if y > 0.0 && y + item_h > avail_h + 1e-3 {
+                y = 0.0;
+                x += col_w;
+                if x + col_w > avail_w + col_w * 0.5 {
+                    page += 1;
+                    x = 0.0;
+                }
+            }
+        } else if x > 0.0 && x + w > avail_w + 1e-3 {
+            x = 0.0;
+            y += item_h + row_padding;
+            row += 1;
+            if row >= max_rows {
+                row = 0;
+                y = 0.0;
+                page += 1;
+            }
+        }
+        let rect = Rect::from_min_size(origin + vec2(x, y), vec2(w, item_h));
+        let marker_name = match shape_scale {
+            Some(s) => Arc::from(leak(s.map_str(&e.0).as_deref().unwrap_or("point"))),
+            None => base_marker.clone(),
+        };
+        let hidden = state.is_hidden(vi, &desc.key, &e.0.to_key());
+        let color = theme::rgba(e.2, if hidden { 0.25 } else { 1.0 });
+        items.push(LegendItem {
+            value: e.0.clone(),
+            label: e.1.clone(),
+            color,
+            marker: marker_name,
+            rect,
+            page,
+        });
+        if vertical {
+            y += item_h + row_padding;
+        } else {
+            x += w + col_padding;
+        }
+    }
+    // 竖排：整列在区域里垂直居中（G2 alignItems center）。
+    if vertical {
+        let used = items
+            .iter()
+            .filter(|i| i.page == 0)
+            .map(|i| i.rect.max.y)
+            .fold(origin.y, f32::max)
+            - origin.y;
+        let dy = ((avail_h - used) / 2.0).max(0.0);
+        for it in &mut items {
+            it.rect = it.rect.translate(vec2(0.0, dy));
+        }
+    } else {
+        // 横排：只有一行时整行垂直居中在区域里。
+        let used = items
+            .iter()
+            .filter(|i| i.page == 0)
+            .map(|i| i.rect.max.y)
+            .fold(origin.y, f32::max)
+            - origin.y;
+        let dy = ((avail_h - used) / 2.0).max(0.0);
+        for it in &mut items {
+            it.rect = it.rect.translate(vec2(0.0, dy));
+        }
+    }
+    c.pages = (0, page + 1);
+    c.items = items;
+    let _ = theme;
+}
+
+/// 连续 / 分段 / 大小图例：色带与刻度。
+pub fn finish_continuous(c: &mut Comp, view: &ViewPrep, scales: &[Scale], m: &Measure<'_>) {
+    let si = c.scales[0];
+    let s = &scales[si];
+    let _ = (view, m);
+    let fs = num(&c.style, "labelFontSize", 12.0) as f32;
+    let labels: Vec<(Value, f64, String)> = if c.kind == CompKind::LegendBlock {
+        s.thresholds()
+            .iter()
+            .map(|&t| (Value::Num(t), 0.0, s.format(&Value::Num(t))))
+            .collect()
+    } else {
+        tl::tick_labels(s, &Opt::Null, i32::MAX)
+    };
+    c.ticks = labels
+        .into_iter()
+        .map(|(value, t, label)| crate::plan::Tick {
+            value,
+            anchor: pos2(t as f32, 0.0),
+            normal: vec2(0.0, 1.0),
+            label,
+            bbox: Rect::NOTHING,
+            rotate: 0.0,
+            show: true,
+            grid: Vec::new(),
+        })
+        .collect();
+    let _ = fs;
+}
+
+/// 画图例。
+pub fn paint(c: &Comp, view_scales: &[Scale], canvas: &mut Canvas<'_>, m: &Measure<'_>) {
+    match c.kind {
+        CompKind::LegendCategory => paint_category(c, canvas),
+        CompKind::LegendContinuous | CompKind::LegendBlock | CompKind::LegendSize => {
+            paint_continuous(c, view_scales, canvas, m)
+        }
+        _ => {}
+    }
+}
+
+fn paint_title(c: &Comp, canvas: &mut Canvas<'_>) -> f32 {
+    let st = &c.style;
+    let Some(t) = &c.title else { return 0.0 };
+    let fs = num(st, "titleFontSize", 12.0) as f32;
+    let color =
+        style_color(st, "titleFill", &["titleFillOpacity"], BLACK).unwrap_or(Color32::TRANSPARENT);
+    let h = canvas.metrics.height(fs);
+    canvas.text(t, c.bbox.min, fs, color, vec2(0.0, 0.0), 0.0, false);
+    h + num(st, "titleSpacing", 4.0) as f32
+}
+
+fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
+    let st = &c.style;
+    paint_title(c, canvas);
+    let marker = num(st, "itemMarkerSize", 8.0) as f32;
+    let spacing0 = st
+        .get("itemSpacing")
+        .arr()
+        .first()
+        .and_then(Opt::num)
+        .unwrap_or(8.0) as f32;
+    let fs = num(st, "itemLabelFontSize", 12.0) as f32;
+    let label_color = style_color(st, "itemLabelFill", &["itemLabelFillOpacity"], BLACK)
+        .unwrap_or(Color32::TRANSPARENT);
+    let marker_opacity = num(st, "itemMarkerFillOpacity", 1.0) as f32;
+    let page = c.pages.0;
+    for it in c.items.iter().filter(|i| i.page == page) {
+        let cy = it.rect.center().y;
+        let center = pos2(it.rect.min.x + marker / 2.0, cy);
+        let faded = it.color.a() < 200;
+        let color = if faded {
+            Color32::from_gray(200)
+        } else {
+            it.color.gamma_multiply(marker_opacity)
+        };
+        symbol(canvas, &it.marker, center, marker / 2.0, color, 2.0);
+        let lc = if faded {
+            label_color.gamma_multiply(0.35)
+        } else {
+            label_color
+        };
+        canvas.text(
+            &it.label,
+            pos2(it.rect.min.x + marker + spacing0, cy),
+            fs,
+            lc,
+            vec2(0.0, 0.5),
+            0.0,
+            false,
+        );
+    }
+    if c.pages.1 > 1 {
+        // 分页导航：右侧 "1/3" 与箭头。
+        let text = format!("{}/{}", page + 1, c.pages.1);
+        let nav = style_color(st, "navPageNumFill", &["navPageNumFillOpacity"], BLACK)
+            .unwrap_or(Color32::GRAY);
+        let btn = style_color(st, "navButtonFill", &["navButtonFillOpacity"], BLACK)
+            .unwrap_or(Color32::GRAY);
+        let right = c
+            .items
+            .iter()
+            .filter(|i| i.page == page)
+            .map(|i| i.rect.max.x)
+            .fold(c.bbox.min.x, f32::max)
+            + 12.0;
+        let cy = c
+            .items
+            .first()
+            .map_or(c.bbox.center().y, |i| i.rect.center().y);
+        canvas.fill(
+            &[
+                pos2(right, cy),
+                pos2(right + 8.0, cy - 5.0),
+                pos2(right + 8.0, cy + 5.0),
+            ],
+            btn,
+        );
+        let r = canvas.text(
+            &text,
+            pos2(right + 12.0, cy),
+            12.0,
+            nav,
+            vec2(0.0, 0.5),
+            0.0,
+            false,
+        );
+        let x = r.max.x + 4.0;
+        canvas.fill(
+            &[pos2(x + 8.0, cy), pos2(x, cy - 5.0), pos2(x, cy + 5.0)],
+            btn,
+        );
+    }
+}
+
+fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Measure<'_>) {
+    let st = &c.style;
+    let Some(&si) = c.scales.first() else { return };
+    let s = &scales[si];
+    let title_h = paint_title(c, canvas);
+    let ribbon = num(st, "ribbonSize", 12.0) as f32;
+    let vertical = matches!(c.side, Side::Left | Side::Right);
+    let len = c.length.unwrap_or(200.0).min(if vertical {
+        c.bbox.height()
+    } else {
+        c.bbox.width()
+    });
+    let fs = num(st, "labelFontSize", 12.0) as f32;
+    let label_color =
+        style_color(st, "labelFill", &["labelFillOpacity"], BLACK).unwrap_or(Color32::GRAY);
+    let (r0, r1) = if vertical {
+        let x = c.bbox.min.x;
+        let y = c.bbox.min.y + title_h;
+        (pos2(x, y), pos2(x + ribbon, y + len))
+    } else {
+        let y = c.bbox.min.y + title_h;
+        (pos2(c.bbox.min.x, y), pos2(c.bbox.min.x + len, y + ribbon))
+    };
+    let rect = Rect::from_min_max(r0, r1);
+    let color_at = |t: f64| -> Color32 {
+        let v = s.value_at(t);
+        s.map_color(&v)
+            .map_or(Color32::GRAY, |c| theme::rgba(c, 1.0))
+    };
+    match c.kind {
+        CompKind::LegendBlock => {
+            let th = s.thresholds();
+            let n = th.len() + 1;
+            for i in 0..n {
+                let rep = if i == 0 {
+                    th.first().copied().unwrap_or(0.0) - 1.0
+                } else {
+                    th[i - 1]
+                };
+                let col = s
+                    .map_color(&Value::Num(rep))
+                    .map_or(Color32::GRAY, |c| theme::rgba(c, 1.0));
+                let (a, b) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+                let cell = if vertical {
+                    Rect::from_min_max(
+                        pos2(rect.min.x, rect.min.y + a * len),
+                        pos2(rect.max.x, rect.min.y + b * len),
+                    )
+                } else {
+                    Rect::from_min_max(
+                        pos2(rect.min.x + a * len, rect.min.y),
+                        pos2(rect.min.x + b * len, rect.max.y),
+                    )
+                };
+                canvas.rect(
+                    cell.shrink2(vec2(
+                        if vertical { 0.0 } else { 0.5 },
+                        if vertical { 0.5 } else { 0.0 },
+                    )),
+                    [0.0; 4],
+                    Some(col),
+                    None,
+                );
+            }
+            for (i, t) in c.ticks.iter().enumerate() {
+                let f = (i + 1) as f32 / n as f32;
+                let at = if vertical {
+                    pos2(rect.max.x + 3.0, rect.min.y + f * len)
+                } else {
+                    pos2(rect.min.x + f * len, rect.max.y + 3.0)
+                };
+                let anchor = if vertical {
+                    vec2(0.0, 0.5)
+                } else {
+                    vec2(0.5, 0.0)
+                };
+                canvas.text(&t.label, at, fs, label_color, anchor, 0.0, false);
+            }
+        }
+        _ => {
+            if c.kind == CompKind::LegendSize {
+                // 大小图例：从细到粗的三角色带。
+                let col = theme::rgba(Rgb(0xaa, 0xaa, 0xaa), 1.0);
+                let pts = if vertical {
+                    vec![rect.left_top(), rect.left_bottom(), rect.right_bottom()]
+                } else {
+                    vec![rect.left_bottom(), rect.right_top(), rect.right_bottom()]
+                };
+                canvas.fill(&pts, col);
+            } else {
+                let stops: Vec<(f32, Color32)> = (0..=16)
+                    .map(|i| (i as f32 / 16.0, color_at(i as f64 / 16.0)))
+                    .collect();
+                let g = if vertical {
+                    Gradient::Linear(90.0, stops)
+                } else {
+                    Gradient::Linear(0.0, stops)
+                };
+                let pts = [
+                    rect.left_top(),
+                    rect.right_top(),
+                    rect.right_bottom(),
+                    rect.left_bottom(),
+                ];
+                canvas.fill_gradient(&pts, &g);
+            }
+            // 两端手柄（G2 slider 形手柄）。
+            let handle_fill = theme::rgba(Rgb(0xf7, 0xf7, 0xf7), 1.0);
+            let handle_stroke = theme::rgba(BLACK, 0.25);
+            for t in [0.0f32, 1.0] {
+                let r = if vertical {
+                    Rect::from_center_size(
+                        pos2(rect.center().x, rect.min.y + t * len),
+                        vec2(ribbon + 4.0, 6.0),
+                    )
+                } else {
+                    Rect::from_center_size(
+                        pos2(rect.min.x + t * len, rect.center().y),
+                        vec2(6.0, ribbon + 4.0),
+                    )
+                };
+                canvas.rect(r, [2.0; 4], Some(handle_fill), Some((1.0, handle_stroke)));
+            }
+            // 刻度文字：首尾 + 中间刻度。
+            let tick_color = style_color(st, "tickStroke", &["tickStrokeOpacity"], BLACK)
+                .unwrap_or(Color32::GRAY);
+            for t in &c.ticks {
+                let f = t.anchor.x.clamp(0.0, 1.0);
+                let (at, tick_a, tick_b, anchor) = if vertical {
+                    let y = rect.min.y + f * len;
+                    (
+                        pos2(rect.max.x + 6.0, y),
+                        pos2(rect.max.x, y),
+                        pos2(rect.max.x + 3.0, y),
+                        vec2(0.0, 0.5),
+                    )
+                } else {
+                    let x = rect.min.x + f * len;
+                    (
+                        pos2(x, rect.max.y + 6.0),
+                        pos2(x, rect.max.y),
+                        pos2(x, rect.max.y + 3.0),
+                        vec2(0.5, 0.0),
+                    )
+                };
+                canvas.line(tick_a, tick_b, &LineStyle::solid(1.0, tick_color));
+                canvas.text(&t.label, at, fs, label_color, anchor, 0.0, false);
+            }
+        }
+    }
+    let _ = m;
+}
+
+/// 命中图例项（交互）。
+pub fn item_at(c: &Comp, p: Pos2) -> Option<&LegendItem> {
+    c.items
+        .iter()
+        .filter(|i| i.page == c.pages.0)
+        .find(|i| i.rect.expand(2.0).contains(p))
+}
+
+/// 比例尺类型是否连续（图例插值用）。
+pub fn is_continuous(k: Kind) -> bool {
+    k.is_continuous()
+}

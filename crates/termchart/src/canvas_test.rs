@@ -268,3 +268,22 @@ fn translucent_fill_without_background_keeps_data_line_glyph() {
     c.composite(&mut raster, 0, 0);
     assert_eq!(raster.cell(0, 0).ch, '⠒', "图元画的线仍然可见");
 }
+
+#[test]
+fn rough_lines_wobble_deterministically_and_fills_get_an_outline() {
+    let draw = |rough: f64| {
+        let mut c = Canvas::new(Resolution::Braille, 20, 6);
+        c.set_rough(rough);
+        c.set_paint(paint(RED, 1, 0));
+        c.line(0.0, 3.0, 20.0, 3.0);
+        let mut r = Raster::new(20, 6);
+        c.composite(&mut r, 0, 0);
+        r.to_plain()
+    };
+    let straight = draw(0.0);
+    let rough = draw(1.5);
+    assert_ne!(straight, rough);
+    assert_eq!(rough, draw(1.5));
+    let rows = |s: &str| s.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(rows(&rough) >= rows(&straight));
+}

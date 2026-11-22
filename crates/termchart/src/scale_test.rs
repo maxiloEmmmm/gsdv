@@ -307,3 +307,66 @@ fn flex_bands_with_inner_padding_keep_a_one_cell_gap() {
         .collect();
     assert!(gaps.iter().all(|g| (g - 1.0).abs() < 1e-9), "{gaps:?}");
 }
+
+#[test]
+fn axis_breaks_compress_the_broken_range_into_a_gap() {
+    let o = opt! {"nice" => false, "breaks" => vec![opt!{"start" => 10.0, "end" => 90.0, "gap" => "4%"}]};
+    let s = desc("y", Kind::Linear, Domain::Num(0.0, 100.0), o).instantiate(&[], Some(5));
+    let (a, b) = (s.normalize(10.0), s.normalize(90.0));
+    // 断开区间只占 4%，并且被放进值域的 [0.2, 0.8] 里。
+    assert!(((b - a) - 0.04).abs() < 1e-9, "{a} {b}");
+    assert!(a >= 0.2 - 1e-9 && b <= 0.8 + 1e-9);
+    // 两侧各自单调，0 和 100 在两端。
+    assert!(s.normalize(0.0).abs() < 1e-9 && (s.normalize(100.0) - 1.0).abs() < 1e-9);
+    assert!(s.normalize(5.0) < a && s.normalize(95.0) > b);
+    // 刻度不落在断开区间里，断点本身是刻度。
+    let ticks: Vec<f64> = s.ticks().iter().filter_map(Value::as_f64).collect();
+    assert!(ticks.contains(&10.0) && ticks.contains(&90.0), "{ticks:?}");
+    assert!(!ticks.iter().any(|&t| t > 10.0 && t < 90.0), "{ticks:?}");
+    // 反算回来。
+    let v = s.invert(s.map(&Value::Num(95.0))).as_f64().unwrap();
+    assert!((v - 95.0).abs() < 1e-6, "{v}");
+}
+
+#[test]
+fn tick_method_expression_and_registered_function_replace_ticks() {
+    let o = opt! {"nice" => false, "tickMethod" => opt!{"expr" => "start + (end - start) * i / 2"}};
+    let s = desc("y", Kind::Linear, Domain::Num(0.0, 10.0), o).instantiate(&[], Some(3));
+    let t: Vec<f64> = s.ticks().iter().filter_map(Value::as_f64).collect();
+    assert_eq!(t, vec![0.0, 5.0, 10.0]);
+    let o = opt! {"nice" => false, "tickMethod" => opt!{"expr" => "[1, 4, 9]"}};
+    let s = desc("y", Kind::Linear, Domain::Num(0.0, 10.0), o).instantiate(&[], Some(3));
+    let t: Vec<f64> = s.ticks().iter().filter_map(Value::as_f64).collect();
+    assert_eq!(t, vec![1.0, 4.0, 9.0]);
+    register_tick_method("test.ends", |a, b, _| vec![a, b]);
+    let o = opt! {"nice" => false, "tickMethod" => "test.ends"};
+    let s = desc("y", Kind::Linear, Domain::Num(2.0, 8.0), o).instantiate(&[], Some(5));
+    let t: Vec<f64> = s.ticks().iter().filter_map(Value::as_f64).collect();
+    assert_eq!(t, vec![2.0, 8.0]);
+}
+
+#[test]
+fn color_interpolate_hcl_differs_from_rgb_in_the_middle() {
+    let range = vec!["#ff0000", "#0000ff"];
+    let rgb = desc(
+        "color",
+        Kind::Linear,
+        Domain::Num(0.0, 1.0),
+        opt! {"range" => range.clone()},
+    )
+    .instantiate(&[], None);
+    let hcl = desc(
+        "color",
+        Kind::Linear,
+        Domain::Num(0.0, 1.0),
+        opt! {"range" => range, "interpolate" => "hcl"},
+    )
+    .instantiate(&[], None);
+    let (a, b) = (
+        rgb.map_color(&Value::Num(0.5)).unwrap(),
+        hcl.map_color(&Value::Num(0.5)).unwrap(),
+    );
+    assert_ne!(a, b);
+    // 端点不变。
+    assert_eq!(hcl.map_color(&Value::Num(0.0)), Some(Rgb(255, 0, 0)));
+}

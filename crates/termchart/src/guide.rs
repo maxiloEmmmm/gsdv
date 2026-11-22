@@ -18,6 +18,37 @@ use crate::scale::{Scale, is_position};
 use crate::theme::Theme;
 use unicode_width::UnicodeWidthStr;
 
+/// 图例项的表达式作用域（`itemMarker`、`itemLabelText`）：`d` 是项的值，`d.label` / `d.value` / `d.color` /
+/// `d.id`，`i` 是序号。
+pub(crate) struct LegendScope {
+    pub label: String,
+    pub value: crate::data::Value,
+    pub color: crate::color::Rgb,
+    pub index: usize,
+}
+
+impl crate::expr::Scope for LegendScope {
+    fn field(&self, name: &str) -> crate::data::Value {
+        use crate::data::Value;
+        match name {
+            "label" => Value::from(self.label.as_str()),
+            "value" | "id" => self.value.clone(),
+            "color" => Value::from(self.color.to_string().as_str()),
+            "index" => Value::Num(self.index as f64),
+            _ => Value::Null,
+        }
+    }
+
+    fn var(&self, name: &str) -> Option<crate::data::Value> {
+        match name {
+            "d" | "datum" => Some(self.value.clone()),
+            "i" | "index" => Some(crate::data::Value::Num(self.index as f64)),
+            "label" => Some(crate::data::Value::from(self.label.as_str())),
+            _ => None,
+        }
+    }
+}
+
 fn width(s: &str) -> i32 {
     UnicodeWidthStr::width(s) as i32
 }
@@ -77,7 +108,7 @@ fn component_axis(view: &ViewPrep, si: usize) -> Option<(&'static str, Opt)> {
 
 /// 主比例尺（key `x` / `y`）的坐标轴选项列表：`axis.y` 可以是数组（G2 一个比例尺多条坐标轴）。
 /// 空列表表示关闭。
-pub(crate) fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
+pub fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
     let axis = view.opts.get("axis");
     if axis.is_false() {
         return Vec::new();
@@ -109,7 +140,7 @@ pub(crate) fn main_guides(view: &ViewPrep, key: &str) -> Vec<Opt> {
 }
 
 /// 主坐标轴里画在默认一侧（竖轴在左、横轴在下）的那条的下标；其余的由本模块画在对侧。
-pub(crate) fn primary_guide(guides: &[Opt], vertical: bool) -> Option<usize> {
+pub fn primary_guide(guides: &[Opt], vertical: bool) -> Option<usize> {
     guides.iter().position(|g| match g.get("position").str() {
         None => true,
         Some(p) => p == if vertical { "left" } else { "bottom" },
@@ -229,6 +260,7 @@ pub(crate) fn reserve(
                 continuous: true,
                 items: Vec::new(),
                 rect: (vx, vy + r.legend_rows, vw, 1),
+                opts: lo.clone(),
             });
             r.legend_rows += 1;
         }
@@ -373,6 +405,7 @@ pub(crate) fn axes(
                 title: axis_title(view, si, &o),
                 grid,
                 line: o.get("line").bool().unwrap_or(true),
+                colors: crate::model::AxisStyle::of(&o),
                 rect,
             });
         }
@@ -413,6 +446,7 @@ pub(crate) fn axes(
                 title: axis_title(view, si, o),
                 grid: false,
                 line: o.get("line").bool().unwrap_or(true),
+                colors: crate::model::AxisStyle::of(o),
                 rect,
             });
         }
@@ -446,6 +480,7 @@ pub(crate) fn radar_axes(view: &ViewPrep, scales: &[Scale], kind: CoordKind) -> 
             grid: i == 0 && o.get("grid").bool() != Some(false),
             line: o.get("line").bool().unwrap_or(true),
             // 维度序号与总数（render 由此算角度）。
+            colors: crate::model::AxisStyle::of(o),
             rect: (i as i32, dims.len() as i32, 0, 0),
         });
     }
@@ -462,18 +497,22 @@ pub(crate) fn draw_axis(
 ) {
     let (vx, vy, vw, _) = view.rect;
     let right = vx + vw;
+    let line_style = crate::render::tick_style(theme.axis, axis.colors.line, theme);
+    let title_style = crate::render::tick_style(theme.muted, axis.colors.title, theme);
+    let title_bold =
+        crate::render::tick_style(theme.text, axis.colors.title, theme).with(attr::BOLD);
     let (x, y, w, h) = axis.rect;
     match position {
         "right" => {
             if axis.line {
                 for yy in y..y + h {
-                    raster.put(x, yy, '│', theme.axis);
+                    raster.put(x, yy, '│', line_style);
                 }
             }
             for t in &axis.ticks {
                 let row = (t.pos.floor() as i32).clamp(y, y + h - 1);
                 if axis.line {
-                    raster.put(x, row, '├', theme.axis);
+                    raster.put(x, row, '├', line_style);
                 }
                 if t.show {
                     raster.text(x + 2, row, &t.label, theme.muted, right);
@@ -499,19 +538,19 @@ pub(crate) fn draw_axis(
                 let room = (end - vx).max(1);
                 let text = truncate(title, room);
                 let tw = width(&text);
-                raster.text((end - tw).max(vx), y - 1, &text, theme.muted, end);
+                raster.text((end - tw).max(vx), y - 1, &text, title_style, end);
             }
         }
         "top" => {
             if axis.line {
                 for xx in x..x + w {
-                    raster.put(xx, y, '─', theme.axis);
+                    raster.put(xx, y, '─', line_style);
                 }
             }
             for t in &axis.ticks {
                 let col = t.pos.floor() as i32;
                 if axis.line && col >= x && col < x + w {
-                    raster.put(col, y, '┴', theme.axis);
+                    raster.put(col, y, '┴', line_style);
                 }
                 if t.show {
                     let lw = width(&t.label);
@@ -520,7 +559,7 @@ pub(crate) fn draw_axis(
                 }
             }
             if let Some(title) = &axis.title {
-                raster.text(x, (y - 2).max(vy), title, theme.muted, right);
+                raster.text(x, (y - 2).max(vy), title, title_style, right);
             }
         }
         "parallel" => {
@@ -540,13 +579,13 @@ pub(crate) fn draw_axis(
             };
             if axis.line {
                 for yy in y..y + h {
-                    raster.put(x, yy, '│', theme.axis);
+                    raster.put(x, yy, '│', line_style);
                 }
             }
             for t in &axis.ticks {
                 let row = (t.pos.floor() as i32).clamp(y, y + h - 1);
                 if axis.line {
-                    raster.put(x, row, '├', theme.axis);
+                    raster.put(x, row, '├', line_style);
                 }
                 if t.show {
                     raster.text(x + 1, row, &t.label, theme.muted, right);
@@ -572,25 +611,19 @@ pub(crate) fn draw_axis(
                     y - 1
                 };
                 let start = (x - tw / 2).clamp(vx, (right - tw).max(vx));
-                raster.text(
-                    start,
-                    row.max(vy),
-                    &text,
-                    theme.text.with(attr::BOLD),
-                    right,
-                );
+                raster.text(start, row.max(vy), &text, title_bold, right);
             }
         }
         "parallelH" => {
             if axis.line {
                 for xx in x..x + w {
-                    raster.put(xx, y, '─', theme.axis);
+                    raster.put(xx, y, '─', line_style);
                 }
             }
             for t in &axis.ticks {
                 let col = t.pos.floor() as i32;
                 if axis.line && col >= x && col < x + w {
-                    raster.put(col, y, '┬', theme.axis);
+                    raster.put(col, y, '┬', line_style);
                 }
                 if t.show {
                     let lw = width(&t.label);
@@ -600,13 +633,7 @@ pub(crate) fn draw_axis(
             }
             if let Some(title) = &axis.title {
                 let room = (x - vx - 1).max(3);
-                raster.text(
-                    vx,
-                    y,
-                    &truncate(title, room),
-                    theme.text.with(attr::BOLD),
-                    x - 1,
-                );
+                raster.text(vx, y, &truncate(title, room), title_bold, x - 1);
             }
         }
         _ => {}

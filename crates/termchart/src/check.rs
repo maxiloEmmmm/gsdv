@@ -130,6 +130,43 @@ pub const SCALE_TYPES: &[&str] = &[
     "constant",
 ];
 
+/// 连续颜色比例尺的插值色彩空间（`scale.color.interpolate`）。
+pub const COLOR_INTERPOLATORS: &[&str] = &[
+    "rgb",
+    "lab",
+    "hcl",
+    "hcl-long",
+    "hsl",
+    "hsl-long",
+    "cubehelix",
+    "cubehelix-long",
+    "interpolateRgb",
+    "interpolateLab",
+    "interpolateHcl",
+    "interpolateHclLong",
+    "interpolateHsl",
+    "interpolateHslLong",
+    "interpolateCubehelix",
+    "interpolateCubehelixLong",
+];
+
+/// 内置的比例尺组变换（`scale.y.groupTransform`；Rust 可以另外注册）。
+pub const GROUP_TRANSFORMS: &[&str] = &[
+    "syncTicks",
+    "syncTicksFromZero",
+    "syncTicksOfDomainsFromZero",
+];
+
+/// 内置的刻度方法名（`tickMethod`；也可以是表达式或 Rust 注册的名字）。
+pub const TICK_METHODS: &[&str] = &[
+    "linear",
+    "wilkinson-extended",
+    "d3-ticks",
+    "pretty",
+    "d3-log",
+    "log",
+];
+
 /// 聚合（groupX / binX 等变换里 `通道: 聚合`）。
 pub const REDUCERS: &[&str] = &[
     "count",
@@ -850,6 +887,27 @@ fn check_scale(scale: &Opt, path: &str) -> Result<(), SpecError> {
                         "比例尺类型",
                         ty,
                         SCALE_TYPES,
+                    ));
+                }
+                if let Some(Opt::Str(name)) = so.get("interpolate")
+                    && !COLOR_INTERPOLATORS.contains(&name.as_ref())
+                {
+                    return Err(unknown_name(
+                        &format!("{p}.interpolate"),
+                        "颜色插值",
+                        name,
+                        COLOR_INTERPOLATORS,
+                    ));
+                }
+                if let Some(Opt::Str(name)) = so.get("groupTransform")
+                    && !GROUP_TRANSFORMS.contains(&name.as_ref())
+                    && crate::scale::group_transform(&Opt::Str(name.clone())).is_none()
+                {
+                    return Err(unknown_name(
+                        &format!("{p}.groupTransform"),
+                        "比例尺组变换（内置或 register_group_transform 注册的名字）",
+                        name,
+                        GROUP_TRANSFORMS,
                     ));
                 }
             }

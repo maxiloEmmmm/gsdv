@@ -290,3 +290,24 @@ fn height_as_string_reports_expected_number() {
     assert_eq!(e.path, "$.height");
     assert!(e.message.contains("期望数字"), "{e}");
 }
+
+#[test]
+fn unknown_color_interpolator_suggests_closest_name() {
+    let e = error_of(&bar(
+        r#", "encode": {"x": "genre", "y": "sold", "color": "sold"}, "scale": {"color": {"interpolate": "hlc"}}"#,
+    ));
+    let text = e.to_string();
+    assert!(
+        text.contains("interpolate") && text.contains("hcl"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unknown_group_transform_is_rejected_but_builtin_and_registered_pass() {
+    let e = error_of(&bar(r#", "scale": {"y": {"groupTransform": "syncTick"}}"#));
+    assert!(e.to_string().contains("syncTicks"), "{e}");
+    assert!(Chart::from_json(&bar(r#", "scale": {"y": {"groupTransform": "syncTicks"}}"#)).is_ok());
+    crate::scale::register_group_transform("test.keep", |_| {});
+    assert!(Chart::from_json(&bar(r#", "scale": {"y": {"groupTransform": "test.keep"}}"#)).is_ok());
+}

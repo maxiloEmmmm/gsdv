@@ -269,6 +269,8 @@ pub struct AxisPlan {
     pub line: bool,
     /// 标签区域（格）：x, y, w, h。
     pub rect: (i32, i32, i32, i32),
+    /// 轴线、标题的颜色（`lineStroke`、`titleFill`）。
+    pub colors: AxisStyle,
 }
 
 /// 图例项。
@@ -305,6 +307,8 @@ pub struct LegendPlan {
     pub items: Vec<LegendItem>,
     /// 区域（格）。
     pub rect: (i32, i32, i32, i32),
+    /// 图例选项（`itemMarker` 等在绘制时按项求值）。
+    pub opts: crate::opts::Opt,
 }
 
 /// 数据标签。
@@ -379,10 +383,12 @@ pub struct TitlePlan {
     pub fill: Option<crate::color::Rgb>,
     /// 副标题颜色（G2 `subtitleFill`）。
     pub subtitle_fill: Option<crate::color::Rgb>,
+    /// 标题放大倍数（`titleFontSize` ≥ 24 且放得下时为 2：占两行，见 [`crate::raster::ScaledText`]）。
+    pub scale: u8,
 }
 
 /// 缩略轴（slider）或滚动条（scrollbar）：一行（x）或一列（y）的控件，显示并控制视口。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct WidgetPlan {
     /// `true` 为 slider（带两端手柄和数值），`false` 为 scrollbar。
     pub slider: bool,
@@ -398,4 +404,53 @@ pub struct WidgetPlan {
     pub reversed: bool,
     /// 窗口两端的数值标签（slider）。
     pub labels: Option<(String, String)>,
+    /// 控件选项（`slider.x` / `scrollbar.y` 等：`handleIconShape`、`handleIconFill`、`trackFill`…）。
+    pub opts: crate::opts::Opt,
+}
+
+/// 坐标轴自己的样式：颜色（G2 `lineStroke`、`titleFill`；渐变取代表色，按白色页面选、在终端底色上
+/// 看不清的颜色绘制时退回主题色，同 `labelFill` / `tickStroke`）与文字方向（`labelTransform` /
+/// `titleTransform` 的 `rotate(±90)`：竖排）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AxisStyle {
+    /// 轴线。
+    pub line: Option<Rgb>,
+    /// 标题。
+    pub title: Option<Rgb>,
+    /// 刻度标签竖排：1 从上往下读（顺时针 90°），-1 从下往上读（逆时针 90°），0 横排。
+    pub label_dir: i8,
+    /// 标题竖排（同上）。
+    pub title_dir: i8,
+}
+
+/// `transform` 字符串里的旋转 → 竖排方向（接近 ±90° 时 ±1，其余 0：终端只能横排或竖排）。
+pub fn rotate_dir(transform: Option<&str>) -> i8 {
+    let Some(t) = transform else { return 0 };
+    let a = crate::shape::parse_transform(t, (0.0, 0.0))
+        .angle()
+        .rem_euclid(360.0);
+    if (45.0..135.0).contains(&a) {
+        1
+    } else if (225.0..315.0).contains(&a) {
+        -1
+    } else {
+        0
+    }
+}
+
+impl AxisStyle {
+    /// 从坐标轴选项读取。
+    pub fn of(o: &crate::opts::Opt) -> AxisStyle {
+        let color = |k: &str| {
+            o.get(k)
+                .str()
+                .and_then(crate::mark::special::color_or_gradient)
+        };
+        AxisStyle {
+            line: color("lineStroke"),
+            title: color("titleFill"),
+            label_dir: rotate_dir(o.get("labelTransform").str()),
+            title_dir: rotate_dir(o.get("titleTransform").str()),
+        }
+    }
 }

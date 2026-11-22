@@ -83,6 +83,10 @@ fn schema_name_tables_match_check_module() {
         strings(&def(&schema, "themeName")["enum"]),
         set(check::THEMES)
     );
+    assert_eq!(
+        strings(&def(&schema, "scale")["properties"]["interpolate"]["anyOf"][0]["enum"]),
+        set(check::COLOR_INTERPOLATORS)
+    );
     let terminal = &def(&schema, "terminal")["properties"];
     assert_eq!(
         terminal
@@ -151,6 +155,24 @@ fn every_listed_name_is_understood_by_the_implementation() {
         assert!(
             termchart::canvas::Resolution::parse(r).is_some(),
             "resolution {r}"
+        );
+    }
+    for name in check::COLOR_INTERPOLATORS {
+        assert!(
+            termchart::color::Interp::parse(name).is_some(),
+            "插值 {name} 不认识"
+        );
+    }
+    for name in check::GROUP_TRANSFORMS {
+        assert!(
+            termchart::scale::group_transform(&termchart::Opt::from(*name)).is_some(),
+            "组变换 {name} 不认识"
+        );
+    }
+    for name in check::TICK_METHODS {
+        assert!(
+            termchart::scale::tick_method(&termchart::Opt::from(*name)).is_some(),
+            "刻度方法 {name} 不认识"
         );
     }
     for t in check::THEMES {

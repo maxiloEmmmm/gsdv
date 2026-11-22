@@ -92,6 +92,38 @@ pub struct Raster {
     cells: Vec<Cell>,
     hits: Vec<u32>,
     images: Vec<crate::image::ImagePlacement>,
+    scaled: Vec<ScaledText>,
+}
+
+/// 放大的一段文字（标题、仪表盘 / 水波图中心数字、统计卡片：`fontSize` 足够大时）。
+///
+/// 占 `scale × 显示宽度` 列、`scale` 行。字符格里已经画了可移植的替代（ASCII 用块字体，见
+/// [`crate::bigtext`]；其他字符照常写在第一行）；终端支持 kitty 文字尺寸协议（OSC 66）或 DEC 双宽双高行时，
+/// 适配器在同一位置画真正放大的字（`adapter::TextLayer`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScaledText {
+    /// 左上角列。
+    pub x: i32,
+    /// 左上角行。
+    pub y: i32,
+    /// 放大倍数（目前为 2）。
+    pub scale: u8,
+    /// 文字。
+    pub text: String,
+    /// 样式。
+    pub style: Style,
+}
+
+impl ScaledText {
+    /// 占用的列数。
+    pub fn cols(&self) -> i32 {
+        i32::from(self.scale) * unicode_width::UnicodeWidthStr::width(self.text.as_str()) as i32
+    }
+
+    /// 占用的行数。
+    pub fn rows(&self) -> i32 {
+        i32::from(self.scale)
+    }
 }
 
 impl Raster {
@@ -118,6 +150,87 @@ impl Raster {
         self.hits.clear();
         self.hits.resize(n, NO_ELEMENT);
         self.images.clear();
+        self.scaled.clear();
+    }
+
+    /// 放大的文字（见 [`ScaledText`]）。
+    pub fn scaled_text(&self) -> &[ScaledText] {
+        &self.scaled
+    }
+
+    /// 写放大 `scale` 倍（2）的文字，左上角在 `(x, y)`；返回占用的列数。放不下（超出画布或 `max_x`）时
+    /// 返回 `None`，什么都不写，调用方照常写一行文字。
+    ///
+    /// 字符格里画可移植的替代：有块字形的字符（数字、拉丁字母、常见符号）画成 2×2 格的块字，
+    /// 其他字符（中文等）写在第一行、在自己的放大宽度里居中。同时记录这一段，适配器在支持的终端上画真正的大字。
+    pub fn put_scaled(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        style: Style,
+        max_x: i32,
+    ) -> Option<i32> {
+        let run = ScaledText {
+            x,
+            y,
+            scale: 2,
+            text: text.to_string(),
+            style,
+        };
+        let (cols, rows) = (run.cols(), run.rows());
+        if text.is_empty()
+            || x < 0
+            || y < 0
+            || x + cols > max_x.min(i32::from(self.width))
+            || y + rows > i32::from(self.height)
+        {
+            return None;
+        }
+        let mut cx = x;
+        for ch in text.chars() {
+            let w = ch.width().unwrap_or(0) as i32;
+            if w == 0 {
+                continue;
+            }
+            match crate::bigtext::block_cells(ch) {
+                Some(cells) if w == 1 => {
+                    for (dy, row) in cells.iter().enumerate() {
+                        for (dx, &c) in row.iter().enumerate() {
+                            self.put(cx + dx as i32, y + dy as i32, c, style);
+                        }
+                    }
+                }
+                _ => {
+                    for dy in 0..rows {
+                        for dx in 0..2 * w {
+                            self.put(cx + dx, y + dy, ' ', style);
+                        }
+                    }
+                    self.put(cx + w / 2, y, ch, style.with(attr::BOLD));
+                }
+            }
+            cx += 2 * w;
+        }
+        self.scaled.push(run);
+        Some(cols)
+    }
+
+    /// 竖排文字（G2 的 `transform: rotate(±90)`、竖直坐标轴标题）：一行一个字，从 `(x, y)` 往下写，
+    /// 超出 `max_y`（不含）的截断；返回写下的行数。从下往上读的文字（逆时针 90°）由调用方先把字倒过来。
+    pub fn vertical_text(&mut self, x: i32, y: i32, text: &str, style: Style, max_y: i32) -> i32 {
+        let mut cy = y;
+        for ch in text.chars() {
+            if ch.width().unwrap_or(0) == 0 || ch == ' ' && cy == y {
+                continue;
+            }
+            if cy >= max_y.min(i32::from(self.height)) {
+                break;
+            }
+            self.put(x, cy, ch, style);
+            cy += 1;
+        }
+        cy - y
     }
 
     /// 图片放置（G2 image mark）。字符格里已经按半块画了图片（或占位）；终端支持图片协议时，

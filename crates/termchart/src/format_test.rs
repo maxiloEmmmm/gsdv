@@ -64,3 +64,23 @@ fn tick_formatter_keeps_decimals_for_fractional_steps_and_to_fixed_rounds_half_u
     assert_eq!(f(".0f", 2.5), "3");
     assert_eq!(f(".1f", 0.25), "0.3");
 }
+
+#[test]
+fn js_number_matches_g2_pretty_number() {
+    assert_eq!(js_number(0.1 + 0.2), "0.3");
+    assert_eq!(js_number(250.0), "250");
+    assert_eq!(js_number(-0.5), "-0.5");
+    assert_eq!(js_number(1e21), "1e+21");
+    assert_eq!(js_number(1.5e-7), "1.5e-7");
+    assert_eq!(js_number(1234567.0), "1234567");
+}
+
+#[test]
+fn d3_multi_time_picks_coarsest_boundary() {
+    let t = |s: &str| crate::time::parse_iso(s).unwrap();
+    assert_eq!(d3_multi_time(t("2010-01-01"), 0), "2010");
+    assert_eq!(d3_multi_time(t("2010-04-01"), 0), "April");
+    assert_eq!(d3_multi_time(t("2010-04-04"), 0), "Apr 04");
+    assert_eq!(d3_multi_time(t("2010-04-05"), 0), "Mon 05");
+    assert_eq!(d3_multi_time(t("2010-04-05T13:00:00Z"), 0), "01 PM");
+}

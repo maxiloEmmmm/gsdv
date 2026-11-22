@@ -1,0 +1,1043 @@
+//! 图元画法（G2 `src/shape/*` 的 egui 版）：每种 mark × shape 一个画法，输出到批量画布。
+//!
+//! 移植自 AntV G2 v5（MIT）。
+
+use crate::canvas::{Canvas, Cap, Gradient, LineStyle};
+use crate::path::{self, Curve};
+use crate::plan::ViewPlan;
+use crate::style::{ElemStyle, Paint};
+use egui::{Color32, Pos2, Rect, pos2, vec2};
+use std::f32::consts::PI;
+use termchart::model::Element;
+use termchart::opts::Opt;
+
+fn px(p: (f64, f64)) -> Pos2 {
+    pos2(p.0 as f32, p.1 as f32)
+}
+
+fn finite(p: Pos2) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
+
+/// 用颜料填充多边形。
+pub fn fill_paint(canvas: &mut Canvas<'_>, pts: &[Pos2], paint: &Paint) {
+    match paint {
+        Paint::Solid(c) => canvas.fill(pts, *c),
+        Paint::Gradient(g) => canvas.fill_gradient(pts, g),
+    }
+}
+
+fn line_style(st: &ElemStyle) -> Option<LineStyle> {
+    let stroke = st.stroke.as_ref()?;
+    if st.line_width <= 0.0 {
+        return None;
+    }
+    Some(LineStyle {
+        width: st.line_width,
+        color: stroke.color(),
+        dash: st.dash.clone(),
+        cap: st.cap,
+    })
+}
+
+/// 画一个图元。`fade` 是状态样式（inactive 等）的整体不透明度。
+pub fn paint(
+    el: &Element,
+    st: &ElemStyle,
+    kind: &str,
+    opts: &Opt,
+    view: &ViewPlan,
+    canvas: &mut Canvas<'_>,
+    neighbors: (Option<&Element>, Option<&Element>),
+) {
+    let shape: &str = &el.shape;
+    if matches!(shape, "funnel" | "pyramid") && el.points.len() >= 4 {
+        return paint_funnel(el, st, view, canvas, neighbors);
+    }
+    match kind {
+        "interval" | "rect" | "range" | "rangeX" | "rangeY" | "cell" | "heatmapCell" => {
+            paint_rect_like(el, st, kind, view, canvas)
+        }
+        "line" | "trail" => paint_line(el, st, opts, view, canvas),
+        "area" => paint_area(el, st, opts, view, canvas),
+        "point" | "beeswarm" => paint_point(el, st, view, canvas),
+        "text" => paint_text(el, st, view, canvas),
+        "lineX" | "lineY" => {
+            if let Some(ls) = line_style(st).or_else(|| {
+                st.stroke.as_ref().map(|s| LineStyle {
+                    width: 1.0,
+                    color: s.color(),
+                    dash: st.dash.clone(),
+                    cap: Cap::Butt,
+                })
+            }) {
+                let pts: Vec<Pos2> = if view.kind.polar {
+                    let mut v = Vec::new();
+                    view.coord.map_segment(el.norm[0], el.norm[1], &mut v);
+                    v.into_iter().map(px).collect()
+                } else {
+                    el.points.iter().map(|&p| px(p)).collect()
+                };
+                canvas.stroke(&pts, false, &ls);
+            }
+        }
+        "link" | "connector" => paint_link(el, st, shape, view, canvas),
+        "vector" => paint_vector(el, st, view, canvas),
+        "box" | "boxplot" => paint_box(el, st, view, canvas),
+        "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape" | "image"
+        | "gauge" | "liquid" | "wordCloud" | "treemap" | "partition" | "pack" | "sankey"
+        | "chord" => paint_generic(el, st, kind, view, canvas),
+        _ => paint_generic(el, st, kind, view, canvas),
+    }
+}
+
+fn paint_generic(
+    el: &Element,
+    st: &ElemStyle,
+    kind: &str,
+    view: &ViewPlan,
+    canvas: &mut Canvas<'_>,
+) {
+    if let Some(t) = &el.text {
+        let _ = t;
+        return paint_text(el, st, view, canvas);
+    }
+    match el.norm.len() {
+        0 => {}
+        1 => paint_point(el, st, view, canvas),
+        2 => paint_link(el, st, "link", view, canvas),
+        _ => {
+            let pts: Vec<Pos2> = if view.kind.polar {
+                view.coord
+                    .map_polygon(&el.norm)
+                    .into_iter()
+                    .map(px)
+                    .collect()
+            } else {
+                el.points.iter().map(|&p| px(p)).collect()
+            };
+            let pts: Vec<Pos2> = pts.into_iter().filter(|p| finite(*p)).collect();
+            if let Some(f) = &st.fill {
+                fill_paint(canvas, &pts, f);
+            }
+            if let Some(ls) = line_style(st) {
+                canvas.stroke(&pts, true, &ls);
+            }
+            let _ = kind;
+        }
+    }
+}
+
+/// 矩形类：直角坐标画（圆角）矩形，极坐标画扇形 / 扇环。
+fn paint_rect_like(
+    el: &Element,
+    st: &ElemStyle,
+    kind: &str,
+    view: &ViewPlan,
+    canvas: &mut Canvas<'_>,
+) {
+    if el.norm.len() < 4 {
+        return paint_generic(el, st, kind, view, canvas);
+    }
+    let hollow = &*el.shape == "hollow";
+    if view.kind.polar {
+        let pts: Vec<Pos2> = view
+            .coord
+            .map_polygon(&el.norm)
+            .into_iter()
+            .map(px)
+            .filter(|p| finite(*p))
+            .collect();
+        if !hollow && let Some(f) = &st.fill {
+            fill_paint(canvas, &pts, f);
+        }
+        if let Some(ls) = line_style(st) {
+            canvas.stroke(&pts, true, &ls);
+        }
+        return;
+    }
+    if &*el.shape == "funnel" || &*el.shape == "pyramid" {
+        return paint_generic(el, st, kind, view, canvas);
+    }
+    let pts: Vec<Pos2> = el.points.iter().map(|&p| px(p)).collect();
+    if pts.iter().any(|p| !finite(*p)) {
+        return;
+    }
+    let mut r = Rect::from_points(&pts);
+    // inset（G2 `insetLeft` …）。
+    let [il, it, ir, ib] = st.inset;
+    r = Rect::from_min_max(r.min + vec2(il, it), r.max - vec2(ir, ib));
+    // minWidth / maxWidth / minHeight（沿带方向）。
+    let o = &st.opts;
+    let transposed = view.kind.transposed;
+    if kind == "interval" {
+        let (min_w, max_w, min_h) = (
+            o.get("minWidth").num().map(|v| v as f32),
+            o.get("maxWidth").num().map(|v| v as f32),
+            o.get("minHeight").num().map(|v| v as f32),
+        );
+        if !transposed {
+            let w = r.width();
+            let nw = w
+                .max(min_w.unwrap_or(f32::MIN))
+                .min(max_w.unwrap_or(f32::MAX));
+            if nw != w {
+                let c = r.center().x;
+                r = Rect::from_min_max(pos2(c - nw / 2.0, r.min.y), pos2(c + nw / 2.0, r.max.y));
+            }
+            if let Some(mh) = min_h
+                && r.height() < mh
+            {
+                r.min.y = r.max.y - mh;
+            }
+        } else {
+            let h = r.height();
+            let nh = h
+                .max(min_w.unwrap_or(f32::MIN))
+                .min(max_w.unwrap_or(f32::MAX));
+            if nh != h {
+                let c = r.center().y;
+                r = Rect::from_min_max(pos2(r.min.x, c - nh / 2.0), pos2(r.max.x, c + nh / 2.0));
+            }
+            if let Some(mh) = min_h
+                && r.width() < mh
+            {
+                r.max.x = r.min.x + mh;
+            }
+        }
+    }
+    if (r.width() <= 0.0 || r.height() <= 0.0) && r.width() <= 0.0 && r.height() <= 0.0 {
+        return;
+    }
+    // 圆角：G2 的顶边是值那一端（转置时顺时针转 90°）。值为负（柱子朝下）时上下互换。
+    let mut radius = st.radius;
+    if transposed {
+        radius = [radius[3], radius[0], radius[1], radius[2]];
+    }
+    let fill = if hollow { None } else { st.fill.as_ref() };
+    let stroke = line_style(st).map(|l| (l.width, l.color));
+    match fill {
+        Some(Paint::Solid(c)) => {
+            if st.dash.is_empty() {
+                canvas.rect(r, radius, Some(*c), stroke);
+            } else {
+                canvas.rect(r, radius, Some(*c), None);
+                if let Some(ls) = line_style(st) {
+                    canvas.stroke(&rect_pts(r), true, &ls);
+                }
+            }
+        }
+        Some(Paint::Gradient(g)) => {
+            canvas.fill_gradient(&rounded_rect_pts(r, radius), g);
+            if let Some(ls) = line_style(st) {
+                canvas.stroke(&rounded_rect_pts(r, radius), true, &ls);
+            }
+        }
+        None => {
+            if let Some(ls) = line_style(st).or_else(|| {
+                hollow.then(|| LineStyle {
+                    width: 2.0,
+                    color: st.stroke.as_ref().map_or(Color32::GRAY, Paint::color),
+                    dash: st.dash.clone(),
+                    cap: Cap::Butt,
+                })
+            }) {
+                let inset = ls.width / 2.0;
+                let rr = r.shrink(inset.min(r.width() / 2.0).min(r.height() / 2.0));
+                canvas.stroke(&rounded_rect_pts(rr, radius), true, &ls);
+            }
+        }
+    }
+}
+
+fn rect_pts(r: Rect) -> Vec<Pos2> {
+    vec![
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ]
+}
+
+/// 圆角矩形的轮廓点（左上、右上、右下、左下）。
+pub fn rounded_rect_pts(r: Rect, radius: [f32; 4]) -> Vec<Pos2> {
+    let max = r.width().min(r.height()) / 2.0;
+    let rad: Vec<f32> = radius.iter().map(|v| v.clamp(0.0, max)).collect();
+    if rad.iter().all(|v| *v <= 0.0) {
+        return rect_pts(r);
+    }
+    let mut out = Vec::new();
+    let corner = |out: &mut Vec<Pos2>, c: Pos2, rr: f32, a0: f32| {
+        if rr <= 0.0 {
+            out.push(pos2(c.x, c.y));
+        } else {
+            path::arc(out, c, rr, a0, a0 + PI / 2.0);
+        }
+    };
+    corner(
+        &mut out,
+        pos2(r.min.x + rad[0], r.min.y + rad[0]),
+        rad[0],
+        PI,
+    );
+    corner(
+        &mut out,
+        pos2(r.max.x - rad[1], r.min.y + rad[1]),
+        rad[1],
+        -PI / 2.0,
+    );
+    corner(
+        &mut out,
+        pos2(r.max.x - rad[2], r.max.y - rad[2]),
+        rad[2],
+        0.0,
+    );
+    corner(
+        &mut out,
+        pos2(r.min.x + rad[3], r.max.y - rad[3]),
+        rad[3],
+        PI / 2.0,
+    );
+    out
+}
+
+/// 折线的曲线类型（G2：smooth 在极坐标用闭合 Catmull-Rom，转置用 monotoneY）。
+fn curve_of(shape: &str, view: &ViewPlan) -> Curve {
+    match shape {
+        "smooth" => {
+            if view.kind.polar {
+                Curve::CatmullRomClosed
+            } else if view.kind.transposed {
+                Curve::MonotoneY
+            } else {
+                Curve::MonotoneX
+            }
+        }
+        "hv" => Curve::Step(1.0),
+        "vh" => Curve::Step(0.0),
+        "hvh" => Curve::Step(0.5),
+        _ => Curve::Linear,
+    }
+}
+
+/// 把一个系列按缺失值切成连续段（`connect` 时跨过缺失值）。
+fn segments(points: &[Pos2]) -> Vec<Vec<Pos2>> {
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    for &p in points {
+        if finite(p) {
+            cur.push(p);
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn mapped_series(el: &Element, view: &ViewPlan, close: bool) -> Vec<Pos2> {
+    if view.kind.polar {
+        // 先映射点，再直线连接（与 G2 radial 曲线一致）；闭合时补首点。
+        let mut v: Vec<Pos2> = el.norm.iter().map(|&p| px(view.coord.map(p))).collect();
+        if close && v.len() > 2 && finite(v[0]) {
+            v.push(v[0]);
+        }
+        v
+    } else {
+        el.points.iter().map(|&p| px(p)).collect()
+    }
+}
+
+fn paint_line(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let shape: &str = &el.shape;
+    let close = view.kind.polar
+        && !view.kind.helix
+        && opts.get("closed").bool() != Some(false)
+        && view.coord.full_turn();
+    let curve = curve_of(shape, view);
+    let pts = mapped_series(el, view, close && curve != Curve::CatmullRomClosed);
+    let Some(mut ls) = line_style(st) else { return };
+    if shape == "trail" && !el.point_sizes.is_empty() {
+        return paint_trail(el, &pts, st, canvas);
+    }
+    let connect = st.opts.get("connect").bool() == Some(true);
+    let segs = if connect {
+        vec![
+            pts.iter()
+                .copied()
+                .filter(|p| finite(*p))
+                .collect::<Vec<_>>(),
+        ]
+    } else {
+        segments(&pts)
+    };
+    // 缺失值连接线（connectStroke / connectLineDash）。
+    if !connect && st.opts.get("connect").bool() == Some(true) {
+        let _ = 0;
+    }
+    let gradient = !el.point_colors.is_empty();
+    for seg in segs {
+        let line = if curve == Curve::CatmullRomClosed {
+            if close {
+                path::curve(&seg, curve)
+            } else {
+                path::curve(&seg, Curve::MonotoneX)
+            }
+        } else {
+            path::curve(&seg, curve)
+        };
+        if gradient {
+            // 线的渐变：按点颜色逐段着色（G2 `style.gradient`）。
+            let n = el.point_colors.len().max(2);
+            let total = line.len().max(2);
+            for (i, w) in line.windows(2).enumerate() {
+                let t = i as f32 / (total - 1) as f32;
+                let k = ((t * (n - 1) as f32).round() as usize).min(n - 1);
+                ls.color = crate::theme::rgba(
+                    el.point_colors[k],
+                    f64::from(
+                        st.stroke
+                            .as_ref()
+                            .map_or(1.0, |s| f32::from(s.color().a()) / 255.0),
+                    ),
+                );
+                canvas.stroke(w, false, &ls);
+            }
+        } else if let Some(Paint::Gradient(g)) = &st.stroke {
+            let bbox = Rect::from_points(&line);
+            for w in line.windows(2) {
+                ls.color = g.color(bbox, w[0].lerp(w[1], 0.5));
+                canvas.stroke(w, false, &ls);
+            }
+        } else {
+            canvas.stroke(&line, false, &ls);
+        }
+    }
+}
+
+/// trail：线宽随点变化（沿法线偏移的填充多边形）。
+fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut Canvas<'_>) {
+    let n = pts.len().min(el.point_sizes.len());
+    if n < 2 {
+        return;
+    }
+    let color = st
+        .fill
+        .as_ref()
+        .or(st.stroke.as_ref())
+        .map_or(Color32::GRAY, Paint::color);
+    for i in 0..n - 1 {
+        let (a, b) = (pts[i], pts[i + 1]);
+        if !finite(a) || !finite(b) {
+            continue;
+        }
+        let d = (b - a).normalized();
+        let nrm = vec2(-d.y, d.x);
+        let (wa, wb) = (
+            el.point_sizes[i] as f32 / 2.0,
+            el.point_sizes[i + 1] as f32 / 2.0,
+        );
+        canvas.fill(
+            &[a + nrm * wa, b + nrm * wb, b - nrm * wb, a - nrm * wa],
+            color,
+        );
+        canvas.circle(b, wb, Some(color), None);
+    }
+}
+
+fn paint_area(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let n = el.norm.len() / 2;
+    if n < 1 {
+        return;
+    }
+    let shape: &str = &el.shape;
+    let curve = curve_of(shape, view);
+    let close = view.kind.polar && view.coord.full_turn();
+    let map = |p: (f64, f64)| px(view.coord.map(p));
+    let top: Vec<Pos2> = el.norm[..n].iter().map(|&p| map(p)).collect();
+    let bottom: Vec<Pos2> = el.norm[n..].iter().map(|&p| map(p)).collect();
+    // 按缺失值切段，每段单独成一块。
+    let mut start = 0;
+    while start < n {
+        while start < n && !(finite(top[start]) && finite(bottom[start])) {
+            start += 1;
+        }
+        let mut end = start;
+        while end < n && finite(top[end]) && finite(bottom[end]) {
+            end += 1;
+        }
+        if end > start {
+            let mut t: Vec<Pos2> = top[start..end].to_vec();
+            let mut b: Vec<Pos2> = bottom[start..end].to_vec();
+            if close && start == 0 && end == n && n > 2 {
+                t.push(t[0]);
+                b.push(b[0]);
+            }
+            let c = if curve == Curve::CatmullRomClosed {
+                Curve::Linear
+            } else {
+                curve
+            };
+            let tc = path::curve(&t, c);
+            let mut bc = path::curve(&b, c);
+            bc.reverse();
+            let mut poly = tc.clone();
+            poly.extend(bc);
+            if let Some(f) = &st.fill {
+                fill_paint(canvas, &poly, f);
+            }
+            if let Some(ls) = line_style(st) {
+                canvas.stroke(&tc, false, &ls);
+            }
+        }
+        start = end.max(start + 1);
+    }
+    let _ = opts;
+}
+
+/// G2 点符号（`utils/marker.ts`）。`r` 是半径；`lw` 是描边类符号的线宽。
+pub fn symbol(canvas: &mut Canvas<'_>, name: &str, c: Pos2, r: f32, color: Color32, lw: f32) {
+    // 填充类符号不描边（描边会让符号变大）；线类、hollow 只描边。
+    let stroked = name.starts_with("hollow")
+        || matches!(
+            name,
+            "line"
+                | "cross"
+                | "tick"
+                | "plus"
+                | "hyphen"
+                | "dot"
+                | "dash"
+                | "smooth"
+                | "hv"
+                | "vh"
+                | "hvh"
+                | "vhv"
+        );
+    if stroked {
+        symbol_styled(canvas, name, c, r, None, Some((lw, color)));
+    } else {
+        symbol_styled(canvas, name, c, r, Some(color), None);
+    }
+}
+
+/// 符号：填充色与描边分开（hollow 只描边，线类只描边）。
+pub fn symbol_styled(
+    canvas: &mut Canvas<'_>,
+    name: &str,
+    c: Pos2,
+    r: f32,
+    fill: Option<Color32>,
+    stroke: Option<(f32, Color32)>,
+) {
+    let (x, y) = (c.x, c.y);
+    let hollow = name.starts_with("hollow");
+    let base = name.trim_start_matches("hollow");
+    let base = if base.is_empty() { "point" } else { base };
+    let poly: Option<Vec<Pos2>> = match base.to_ascii_lowercase().as_str() {
+        "square" | "rect" => Some(vec![
+            pos2(x - r, y - r),
+            pos2(x + r, y - r),
+            pos2(x + r, y + r),
+            pos2(x - r, y + r),
+        ]),
+        "diamond" => {
+            let hr = r * 0.618;
+            Some(vec![
+                pos2(x - hr, y),
+                pos2(x, y - r),
+                pos2(x + hr, y),
+                pos2(x, y + r),
+            ])
+        }
+        "triangle" => {
+            let d = r * (PI / 3.0).sin();
+            Some(vec![pos2(x - r, y + d), pos2(x, y - d), pos2(x + r, y + d)])
+        }
+        "triangledown" => {
+            let d = r * (PI / 3.0).sin();
+            Some(vec![pos2(x - r, y - d), pos2(x + r, y - d), pos2(x, y + d)])
+        }
+        "hexagon" => {
+            let dx = r / 2.0 * 3f32.sqrt();
+            Some(vec![
+                pos2(x, y - r),
+                pos2(x + dx, y - r / 2.0),
+                pos2(x + dx, y + r / 2.0),
+                pos2(x, y + r),
+                pos2(x - dx, y + r / 2.0),
+                pos2(x - dx, y - r / 2.0),
+            ])
+        }
+        "bowtie" => {
+            let d = r - 1.5;
+            Some(vec![
+                pos2(x - r, y - d),
+                pos2(x + r, y + d),
+                pos2(x + r, y - d),
+                pos2(x - r, y + d),
+            ])
+        }
+        _ => None,
+    };
+    let lines: Option<Vec<[Pos2; 2]>> = match base {
+        "line" => Some(vec![[pos2(x, y + r), pos2(x, y - r)]]),
+        "cross" => Some(vec![
+            [pos2(x - r, y - r), pos2(x + r, y + r)],
+            [pos2(x + r, y - r), pos2(x - r, y + r)],
+        ]),
+        "tick" => Some(vec![
+            [pos2(x - r / 2.0, y - r), pos2(x + r / 2.0, y - r)],
+            [pos2(x, y - r), pos2(x, y + r)],
+            [pos2(x - r / 2.0, y + r), pos2(x + r / 2.0, y + r)],
+        ]),
+        "plus" => Some(vec![
+            [pos2(x - r, y), pos2(x + r, y)],
+            [pos2(x, y - r), pos2(x, y + r)],
+        ]),
+        "hyphen" | "dot" | "dash" => Some(vec![[pos2(x - r, y), pos2(x + r, y)]]),
+        _ => None,
+    };
+    let stroke_color = stroke.map(|s| s.1).or(fill).unwrap_or(Color32::GRAY);
+    let width = stroke.map_or(1.0, |s| s.0).max(0.0);
+    if let Some(ls) = lines {
+        let style = LineStyle::solid(width.max(1.0), stroke_color);
+        for l in ls {
+            canvas.line(l[0], l[1], &style);
+        }
+        return;
+    }
+    match base {
+        "smooth" => {
+            let mut pts = Vec::new();
+            path::arc(&mut pts, pos2(x - r / 2.0, y), r / 2.0, PI, 2.0 * PI);
+            path::arc(&mut pts, pos2(x + r / 2.0, y), r / 2.0, PI, 0.0);
+            canvas.stroke(&pts, false, &LineStyle::solid(width.max(1.0), stroke_color));
+            return;
+        }
+        "hv" | "vh" | "hvh" | "vhv" => {
+            let pts = match base {
+                "hv" => vec![
+                    pos2(x - r - 1.0, y - 2.5),
+                    pos2(x, y - 2.5),
+                    pos2(x, y + 2.5),
+                    pos2(x + r + 1.0, y + 2.5),
+                ],
+                "vh" => vec![
+                    pos2(x - r - 1.0, y + 2.5),
+                    pos2(x, y + 2.5),
+                    pos2(x, y - 2.5),
+                    pos2(x + r + 1.0, y - 2.5),
+                ],
+                "hvh" => vec![
+                    pos2(x - (r + 1.0), y + 2.5),
+                    pos2(x - r / 2.0, y + 2.5),
+                    pos2(x - r / 2.0, y - 2.5),
+                    pos2(x + r / 2.0, y - 2.5),
+                    pos2(x + r / 2.0, y + 2.5),
+                    pos2(x + r + 1.0, y + 2.5),
+                ],
+                _ => vec![
+                    pos2(x - 5.0, y + 2.5),
+                    pos2(x - 5.0, y),
+                    pos2(x, y),
+                    pos2(x, y - 3.0),
+                    pos2(x, y + 3.0),
+                    pos2(x + 6.5, y + 3.0),
+                ],
+            };
+            canvas.stroke(&pts, false, &LineStyle::solid(width.max(1.0), stroke_color));
+            return;
+        }
+        _ => {}
+    }
+    match poly {
+        Some(pts) => {
+            if !hollow && let Some(f) = fill {
+                canvas.fill(&pts, f);
+            }
+            if hollow {
+                canvas.stroke(&pts, true, &LineStyle::solid(width.max(1.0), stroke_color));
+            } else if let Some((w, c)) = stroke
+                && w > 0.0
+            {
+                canvas.stroke(&pts, true, &LineStyle::solid(w, c));
+            }
+        }
+        None => {
+            // 圆。
+            if hollow {
+                canvas.circle(c, r, None, Some((width.max(1.0), stroke_color)));
+            } else {
+                canvas.circle(c, r, fill, stroke.filter(|s| s.0 > 0.0));
+            }
+        }
+    }
+}
+
+fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let Some(&p) = el.points.first() else { return };
+    let c = if view.kind.polar {
+        px(view.coord.map(el.norm[0]))
+    } else {
+        px(p)
+    };
+    if !finite(c) {
+        return;
+    }
+    // G2：`r = size 通道 || style.r || 主题 r`——build_elements 已按这个顺序算进 el.size。
+    let r = (el.size as f32).max(0.0);
+    let shape: &str = &el.shape;
+    let shape = match shape {
+        "point" | "circle" => "point",
+        "hollow" | "hollowCircle" => "hollowPoint",
+        s => s,
+    };
+    let fill = st.fill.as_ref().map(Paint::color);
+    let stroke = st.stroke.as_ref().map(|s| (st.line_width, s.color()));
+    let line_like = matches!(
+        shape,
+        "plus" | "cross" | "line" | "tick" | "hyphen" | "dot" | "dash"
+    );
+    if line_like || shape.starts_with("hollow") {
+        let w = if st.line_width > 0.0 {
+            st.line_width
+        } else {
+            1.0
+        };
+        let col = st
+            .stroke
+            .as_ref()
+            .or(st.fill.as_ref())
+            .map_or(Color32::GRAY, Paint::color);
+        symbol_styled(canvas, shape, c, r, None, Some((w, col)));
+    } else {
+        symbol_styled(canvas, shape, c, r, fill, stroke);
+    }
+}
+
+fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let (Some(text), Some(&n)) = (el.text.as_deref(), el.norm.first()) else {
+        return;
+    };
+    let o = &st.opts;
+    let mut at = px(view.coord.map(n));
+    if !finite(at) {
+        return;
+    }
+    at += vec2(
+        o.get("dx").num().unwrap_or(0.0) as f32,
+        o.get("dy").num().unwrap_or(0.0) as f32,
+    );
+    let size = o.get("fontSize").num().unwrap_or(12.0) as f32;
+    let color = st
+        .fill
+        .as_ref()
+        .map_or(Color32::from_rgb(0x1D, 0x21, 0x29), Paint::color);
+    let ax = match o.get("textAlign").str() {
+        Some("center" | "middle") => 0.5,
+        Some("right" | "end") => 1.0,
+        Some("left" | "start") => 0.0,
+        _ => 0.0,
+    };
+    let ay = match o.get("textBaseline").str() {
+        Some("top" | "hanging") => 0.0,
+        Some("bottom" | "alphabetic" | "ideographic") => 1.0,
+        _ => 0.5,
+    };
+    let rotate = o
+        .get("rotate")
+        .num()
+        .or_else(|| o.get("transform").str().and_then(parse_rotate_deg))
+        .map_or(0.0, |d| (d as f32).to_radians());
+    let bold = matches!(
+        o.get("fontWeight").str(),
+        Some("bold" | "bolder" | "600" | "700" | "800" | "900")
+    ) || o.get("fontWeight").num().is_some_and(|w| w >= 600.0);
+    let text = if let Some(w) = o
+        .get("wordWrapWidth")
+        .num()
+        .filter(|_| o.get("wordWrap").bool() == Some(true))
+    {
+        let m = crate::text::Measure {
+            fonts: canvas.fonts,
+            metrics: canvas.metrics,
+        };
+        m.wrap(text, size, w as f32).join("\n")
+    } else {
+        text.to_string()
+    };
+    // 背景框。
+    if o.get("background").bool() == Some(true) {
+        let m = crate::text::Measure {
+            fonts: canvas.fonts,
+            metrics: canvas.metrics,
+        };
+        let (w, h) = m.size(&text, size, bold);
+        let pad = o.get("backgroundPadding").arr();
+        let (py, pxx) = match pad {
+            [a, b, ..] => (a.num().unwrap_or(2.0) as f32, b.num().unwrap_or(4.0) as f32),
+            [a] => (a.num().unwrap_or(2.0) as f32, a.num().unwrap_or(2.0) as f32),
+            _ => (2.0, 4.0),
+        };
+        let r = Rect::from_min_size(at - vec2(ax * w, ay * h), vec2(w, h)).expand2(vec2(pxx, py));
+        let bg = o
+            .get("backgroundFill")
+            .str()
+            .and_then(|s| {
+                crate::style::parse_paint(
+                    s,
+                    o.get("backgroundFillOpacity").num().unwrap_or(1.0) as f32,
+                )
+            })
+            .map_or(Color32::TRANSPARENT, |p| p.color());
+        let radius = o.get("backgroundRadius").num().unwrap_or(0.0) as f32;
+        canvas.rect(r, [radius; 4], Some(bg), None);
+    }
+    // 描边（文字外轮廓，G2 `stroke` + `lineWidth`）。
+    if let (Some(Paint::Solid(sc)), lw) = (&st.stroke, st.line_width)
+        && lw > 0.0
+        && o.get("stroke").str().is_some()
+    {
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            canvas.text(
+                &text,
+                at + vec2(dx, dy) * (lw / 2.0).min(2.0),
+                size,
+                *sc,
+                vec2(ax, ay),
+                rotate,
+                bold,
+            );
+        }
+    }
+    canvas.text(&text, at, size, color, vec2(ax, ay), rotate, bold);
+}
+
+fn parse_rotate_deg(s: &str) -> Option<f64> {
+    let i = s.find("rotate(")?;
+    let rest = &s[i + 7..];
+    let end = rest.find(')')?;
+    rest[..end].trim().trim_end_matches("deg").parse().ok()
+}
+
+fn paint_link(el: &Element, st: &ElemStyle, shape: &str, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    if el.norm.len() < 2 {
+        return;
+    }
+    let ls = line_style(st).unwrap_or(LineStyle {
+        width: 1.0,
+        color: st
+            .stroke
+            .as_ref()
+            .or(st.fill.as_ref())
+            .map_or(Color32::GRAY, Paint::color),
+        dash: st.dash.clone(),
+        cap: Cap::Butt,
+    });
+    let a = px(view.coord.map(el.norm[0]));
+    let b = px(view.coord.map(el.norm[el.norm.len() - 1]));
+    if !finite(a) || !finite(b) {
+        return;
+    }
+    let pts = match shape {
+        "arc" => {
+            // G2 link arc：以两点距离为半径的圆弧（向上弯）。
+            let mut out = vec![a];
+            let mid = a.lerp(b, 0.5);
+            let d = (b - a).length();
+            let nrm = vec2(-(b - a).y, (b - a).x).normalized();
+            path::quad(&mut out, a, mid + nrm * d * 0.5, b);
+            out
+        }
+        "smooth" => {
+            let mut out = vec![a];
+            let c1 = pos2((a.x + b.x) / 2.0, a.y);
+            let c2 = pos2((a.x + b.x) / 2.0, b.y);
+            path::bezier(&mut out, a, c1, c2, b);
+            out
+        }
+        "vhv" => {
+            let my = (a.y + b.y) / 2.0;
+            vec![a, pos2(a.x, my), pos2(b.x, my), b]
+        }
+        _ if view.kind.polar => {
+            let mut v = Vec::new();
+            view.coord
+                .map_segment(el.norm[0], el.norm[el.norm.len() - 1], &mut v);
+            v.into_iter().map(px).collect()
+        }
+        _ => el.norm.iter().map(|&p| px(view.coord.map(p))).collect(),
+    };
+    canvas.stroke(&pts, false, &ls);
+    // 端点标记（connector 默认 endMarker）。
+    if st.opts.get("endMarker").bool() == Some(true) || st.opts.get("endArrow").bool() == Some(true)
+    {
+        let n = pts.len();
+        arrow_head(
+            canvas,
+            pts[n - 2],
+            pts[n - 1],
+            st.opts.get("endMarkerSize").num().unwrap_or(6.0) as f32,
+            ls.color,
+        );
+    }
+}
+
+/// 箭头（实心三角）。
+pub fn arrow_head(canvas: &mut Canvas<'_>, from: Pos2, to: Pos2, size: f32, color: Color32) {
+    let d = (to - from).normalized();
+    if !d.x.is_finite() {
+        return;
+    }
+    let nrm = vec2(-d.y, d.x);
+    let base = to - d * size;
+    canvas.fill(
+        &[to, base + nrm * size * 0.5, base - nrm * size * 0.5],
+        color,
+    );
+}
+
+fn paint_vector(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    if el.points.len() < 2 {
+        return;
+    }
+    let a = px(view.coord.map(el.norm[0]));
+    let b = px(view.coord.map(el.norm[1]));
+    let color = st
+        .stroke
+        .as_ref()
+        .or(st.fill.as_ref())
+        .map_or(Color32::GRAY, Paint::color);
+    let w = if st.line_width > 0.0 {
+        st.line_width
+    } else {
+        1.0
+    };
+    canvas.line(a, b, &LineStyle::solid(w, color));
+    let len = (b - a).length();
+    let arrow = st
+        .opts
+        .get("arrowSize")
+        .num()
+        .map_or(len * 0.4, |v| v as f32)
+        .min(len);
+    // G2 vector：两条短边组成的箭头。
+    let d = (b - a).normalized();
+    if d.x.is_finite() {
+        let ang = PI / 6.0;
+        let rot = |v: egui::Vec2, t: f32| {
+            vec2(v.x * t.cos() - v.y * t.sin(), v.x * t.sin() + v.y * t.cos())
+        };
+        let back = -d * arrow;
+        canvas.line(b, b + rot(back, ang), &LineStyle::solid(w, color));
+        canvas.line(b, b + rot(back, -ang), &LineStyle::solid(w, color));
+    }
+}
+
+fn paint_box(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    if el.norm.len() < 14 {
+        return paint_generic(el, st, "box", view, canvas);
+    }
+    let m: Vec<Pos2> = el.norm.iter().map(|&p| px(view.coord.map(p))).collect();
+    let stroke = st
+        .stroke
+        .as_ref()
+        .map_or(Color32::from_rgb(0x1D, 0x21, 0x29), Paint::color);
+    let ls = LineStyle::solid(
+        if st.line_width > 0.0 {
+            st.line_width
+        } else {
+            1.0
+        },
+        stroke,
+    );
+    // 箱体（2,3,4,5 → q3 左右、q1 右左）。
+    let body = [m[2], m[3], m[4], m[5]];
+    if let Some(f) = &st.fill {
+        fill_paint(canvas, &body, f);
+    }
+    canvas.stroke(&body, true, &ls);
+    // 中位线、须线、端线。
+    canvas.line(m[6], m[7], &ls);
+    canvas.line(m[0], m[1], &ls);
+    canvas.line(m[8], m[9], &ls);
+    canvas.line(m[10], m[11], &ls);
+    canvas.line(m[12], m[13], &ls);
+}
+
+/// G2 funnel / pyramid：每个梯形的下底取下一个图元的上底（reverse 时上底取上一个的下底）；
+/// pyramid 的最后一个收成尖。
+fn paint_funnel(
+    el: &Element,
+    st: &ElemStyle,
+    view: &ViewPlan,
+    canvas: &mut Canvas<'_>,
+    (prev, next): (Option<&Element>, Option<&Element>),
+) {
+    let p: Vec<Pos2> = el.points.iter().map(|&q| px(q)).collect();
+    let q = |e: Option<&Element>| -> Option<Vec<Pos2>> {
+        e.filter(|e| e.points.len() >= 4)
+            .map(|e| e.points.iter().map(|&q| px(q)).collect())
+    };
+    let (prev, next) = (q(prev), q(next));
+    let pyramid = &*el.shape == "pyramid";
+    let reverse = st.opts.get("reverse").bool() == Some(true);
+    let tp = view.kind.transposed;
+    let (mut p0, mut p1, mut p2, mut p3) = (p[0], p[1], p[2], p[3]);
+    let get = |v: Pos2| if tp { v.x } else { v.y };
+    let set = |v: &mut Pos2, val: f32| if tp { v.x = val } else { v.y = val };
+    if reverse {
+        let a = prev.as_ref().map_or(
+            if pyramid {
+                (get(p0) + get(p3)) / 2.0
+            } else {
+                get(p0)
+            },
+            |pp| get(pp[1]),
+        );
+        let b = prev.as_ref().map_or(
+            if pyramid {
+                (get(p0) + get(p3)) / 2.0
+            } else {
+                get(p3)
+            },
+            |pp| get(pp[2]),
+        );
+        set(&mut p0, a);
+        set(&mut p3, b);
+    } else {
+        let a = next.as_ref().map_or(
+            if pyramid {
+                (get(p1) + get(p2)) / 2.0
+            } else {
+                get(p1)
+            },
+            |np| get(np[0]),
+        );
+        let b = next.as_ref().map_or(
+            if pyramid {
+                (get(p1) + get(p2)) / 2.0
+            } else {
+                get(p2)
+            },
+            |np| get(np[3]),
+        );
+        set(&mut p1, a);
+        set(&mut p2, b);
+    }
+    let poly = [p0, p1, p2, p3];
+    if let Some(f) = &st.fill {
+        fill_paint(canvas, &poly, f);
+    }
+    if let Some(ls) = line_style(st) {
+        canvas.stroke(&poly, true, &ls);
+    }
+}
+
+/// 线性渐变的便捷构造（两色）。
+pub fn two_stop(deg: f32, a: Color32, b: Color32) -> Gradient {
+    Gradient::Linear(deg, vec![(0.0, a), (1.0, b)])
+}

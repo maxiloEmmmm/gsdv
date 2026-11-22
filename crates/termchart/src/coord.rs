@@ -349,6 +349,12 @@ impl Coordinate {
         }
     }
 
+    /// 极坐标按整圆内切绘图区（G2 / @antv/coord 的做法；像素后端用）。默认（终端）把不满一圈的弧
+    /// 与圆心的包围盒放大填满绘图区。
+    pub fn fit_full_circle(&mut self) {
+        self.fit = (0.0, 0.0, 1.0, 1.0);
+    }
+
     /// 是否等比（含极坐标）。
     pub fn is_isotropic(&self) -> bool {
         self.isotropic

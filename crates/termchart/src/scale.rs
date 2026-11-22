@@ -122,6 +122,21 @@ pub struct ScaleDesc {
     pub guide: Opt,
 }
 
+/// 刻度、取整与刻度标签的策略。
+///
+/// - `Terminal`（默认，字符格后端）：刻度数按可用格数、y 默认 nice、Extended Wilkinson 刻度、
+///   按步长定小数位的标签。
+/// - `G2`（像素后端）：与 G2 / @antv/scale 一致——不默认 nice（显式 `nice: true` 时用 d3 nice）、
+///   `tickCount` 默认 5、d3 ticks、标签 `String(prettyNumber(d))`、时间轴用 d3 多尺度时间格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TickPolicy {
+    /// 字符格后端。
+    #[default]
+    Terminal,
+    /// G2（像素后端）。
+    G2,
+}
+
 /// 值域。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Range {
@@ -217,10 +232,113 @@ pub struct Scale {
     time_pattern: std::sync::OnceLock<&'static str>,
     /// 带比例尺对齐整格：归一化值域 `[0, 1]` 对应的格数（0 表示不对齐）。见 [`Scale::snap_to_cells`]。
     cells: f64,
+    /// 刻度与标签策略。
+    pub policy: TickPolicy,
     /// 各类别的带宽权重（G2 `flex`，flexX 变换写入）；空表示等宽。
     flex: Vec<f64>,
     /// 按权重算出的每个带（起点、带宽，值域单位，已对齐整格）缓存。
     flex_bands: std::sync::OnceLock<Vec<(f64, f64)>>,
+    /// 断轴（G2 `axis.y.breaks` / `scale.y.breaks`）：（起点、终点、gap），按起点排序。
+    pub breaks: Vec<(f64, f64, f64)>,
+    /// 断轴的分段线性映射节点（定义域值, 归一化位置），按 @antv/scale `transformDomain` 计算；
+    /// 也是断轴时的刻度。
+    knots: Vec<(f64, f64)>,
+    /// 自定义刻度（G2 `tickMethod`）。
+    tick_method: Option<TickFn>,
+}
+
+/// [`TickMethod`] 的包装（比例尺可以 `Debug`）。
+#[derive(Clone)]
+struct TickFn(TickMethod);
+
+impl std::fmt::Debug for TickFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<tickMethod>")
+    }
+}
+
+/// 刻度生成函数（G2 `tickMethod(start, end, count)`）。
+pub type TickMethod = std::sync::Arc<dyn Fn(f64, f64, usize) -> Vec<f64> + Send + Sync>;
+
+type TickMethods = std::sync::RwLock<std::collections::HashMap<String, TickMethod>>;
+
+fn tick_methods() -> &'static TickMethods {
+    static R: std::sync::OnceLock<TickMethods> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// 注册刻度生成函数（全局），spec 里 `tickMethod: "名字"` 引用。
+pub fn register_tick_method(
+    name: &str,
+    f: impl Fn(f64, f64, usize) -> Vec<f64> + Send + Sync + 'static,
+) {
+    if let Ok(mut r) = tick_methods().write() {
+        r.insert(name.to_string(), std::sync::Arc::new(f));
+    }
+}
+
+/// 表达式形式的 tickMethod 的作用域。
+struct TickScope {
+    a: f64,
+    b: f64,
+    n: usize,
+    i: usize,
+}
+
+impl crate::expr::Scope for TickScope {
+    fn field(&self, name: &str) -> Value {
+        self.var(name).unwrap_or(Value::Null)
+    }
+
+    fn var(&self, name: &str) -> Option<Value> {
+        Some(Value::Num(match name {
+            "start" | "min" | "d" => self.a,
+            "end" | "max" => self.b,
+            "count" | "n" => self.n as f64,
+            "i" | "index" => self.i as f64,
+            _ => return None,
+        }))
+    }
+}
+
+/// spec 的 `tickMethod` → 刻度函数：注册的名字、内置名字（`linear` / `wilkinson-extended` / `d3-ticks` /
+/// `pretty` 按 d3 规则、`d3-log` / `log`），或表达式 `{expr}`：对 `i = 0..count` 求值（变量 `start`、`end`、
+/// `count`、`i`），结果不是数时停止，给出第 i 个刻度（G2 返回数组的回调写成逐项公式）。
+pub fn tick_method(o: &Opt) -> Option<TickMethod> {
+    if let Some(name) = o.str() {
+        if let Some(f) = tick_methods().read().ok()?.get(name) {
+            return Some(f.clone());
+        }
+        match name {
+            "d3-ticks" | "pretty" | "linear" | "wilkinson-extended" => {
+                return Some(std::sync::Arc::new(|a, b, n| {
+                    ticks::linear(a, b, n.max(2), false).values
+                }));
+            }
+            "d3-log" | "log" => {
+                return Some(std::sync::Arc::new(|a, b, n| ticks::log(a, b, n, 10.0)));
+            }
+            _ => {}
+        }
+    }
+    let src = match o {
+        Opt::Str(s) => s.to_string(),
+        Opt::Obj(_) => o.get("expr").str()?.to_string(),
+        _ => return None,
+    };
+    // 返回常量数组的回调（转换工具写成 `[0, 50, 100]`）：逐项取 `[...][i]`，直到取不到。
+    let literal = src.trim_start().starts_with('[') && src.trim_end().ends_with(']');
+    let src = if literal { format!("({src})[i]") } else { src };
+    let expr = Expr::parse(&src).ok()?;
+    Some(std::sync::Arc::new(move |a, b, n| {
+        (0..if literal { 1000 } else { n.clamp(1, 1000) })
+            .map_while(|i| {
+                expr.eval(&TickScope { a, b, n, i })
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+            })
+            .collect()
+    }))
 }
 
 /// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
@@ -455,6 +573,16 @@ fn opt_f64(opts: &Opt, key: &str) -> Option<f64> {
 impl ScaleDesc {
     /// 实例化。`tick_target` 为该比例尺可容纳的刻度数（位置比例尺由布局给出）。
     pub fn instantiate(&self, category: &[Rgb], tick_target: Option<usize>) -> Scale {
+        self.instantiate_policy(category, tick_target, TickPolicy::Terminal)
+    }
+
+    /// 按指定刻度策略实例化（像素后端用 [`TickPolicy::G2`]）。
+    pub fn instantiate_policy(
+        &self,
+        category: &[Rgb],
+        tick_target: Option<usize>,
+        policy: TickPolicy,
+    ) -> Scale {
         let opts = &self.opts;
         let name = self.name.clone();
         let mut scale = Scale {
@@ -499,6 +627,7 @@ impl ScaleDesc {
             tick_step: std::sync::OnceLock::new(),
             time_pattern: std::sync::OnceLock::new(),
             cells: 0.0,
+            policy,
             flex: opts
                 .get("flex")
                 .arr()
@@ -506,6 +635,9 @@ impl ScaleDesc {
                 .map(|v| v.num().unwrap_or(1.0))
                 .collect(),
             flex_bands: std::sync::OnceLock::new(),
+            breaks: Vec::new(),
+            knots: Vec::new(),
+            tick_method: tick_method(opts.get("tickMethod")).map(TickFn),
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -599,7 +731,12 @@ impl ScaleDesc {
                     && explicit.is_empty()
                     && !(min.is_some() && max.is_some());
                 let nice = opts.get("nice").bool();
-                if nice.unwrap_or(nice_default) {
+                if policy == TickPolicy::G2 {
+                    // G2：只有显式 `nice: true` 才取整（d3 nice，两端都扩）。
+                    if nice == Some(true) {
+                        scale.nice();
+                    }
+                } else if nice.unwrap_or(nice_default) {
                     scale.nice();
                     if nice.is_none() {
                         if let Some(v) = min {
@@ -611,6 +748,12 @@ impl ScaleDesc {
                     }
                 }
             }
+        }
+        if matches!(
+            self.kind,
+            Kind::Linear | Kind::Pow | Kind::Sqrt | Kind::Time
+        ) {
+            scale.set_breaks(opts.get("breaks"));
         }
         // 离散间距（G2 `inferOptionsC` / `inferPadding`）。
         let default_padding = match self.kind {
@@ -656,6 +799,68 @@ impl ScaleDesc {
     }
 }
 
+/// 比例尺组变换（G2 `scale.<通道>.groupTransform`）：同一视图里同名的连续比例尺的定义域一起调整。
+pub type GroupTransform = std::sync::Arc<dyn Fn(&mut [(f64, f64)]) + Send + Sync>;
+
+fn group_transforms()
+-> &'static std::sync::RwLock<std::collections::HashMap<String, GroupTransform>> {
+    static R: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<String, GroupTransform>>,
+    > = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// 注册比例尺组变换（全局），spec 里 `groupTransform: "名字"` 引用。内置 `syncTicks`（G2 示例
+/// `syncTicksOfDomainsFromZero`：各自取整后把上限按 10 的幂归一，再放大到同一个归一化上限，使多条 y 轴的刻度对齐）。
+pub fn register_group_transform(name: &str, f: impl Fn(&mut [(f64, f64)]) + Send + Sync + 'static) {
+    if let Ok(mut r) = group_transforms().write() {
+        r.insert(name.to_string(), std::sync::Arc::new(f));
+    }
+}
+
+/// spec 的 `groupTransform` → 组变换。
+pub fn group_transform(o: &Opt) -> Option<GroupTransform> {
+    let name = o.str()?;
+    if let Some(f) = group_transforms().read().ok()?.get(name) {
+        return Some(f.clone());
+    }
+    match name {
+        "syncTicks" | "syncTicksFromZero" | "syncTicksOfDomainsFromZero" => {
+            Some(std::sync::Arc::new(sync_ticks_from_zero))
+        }
+        _ => None,
+    }
+}
+
+/// 双轴刻度对齐：各自取整到整齐刻度后，上限除以 10 的幂得到 (0.1, 1] 里的归一值，
+/// 所有比例尺的上限都放大到最大的归一值（同 G2 示例 `syncTicksOfDomainsFromZero`）。
+pub fn sync_ticks_from_zero(domains: &mut [(f64, f64)]) {
+    for d in domains.iter_mut() {
+        let t = ticks::linear(d.0, d.1, 5, true);
+        if !t.values.is_empty() {
+            *d = (t.min, t.max);
+        }
+    }
+    let normalize = |v: f64| v / 10f64.powf(v.log10().ceil());
+    let normalized: Vec<f64> = domains
+        .iter()
+        .map(|d| if d.1 > 0.0 { normalize(d.1) } else { f64::NAN })
+        .collect();
+    let max = normalized
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::NAN, f64::max);
+    if !max.is_finite() {
+        return;
+    }
+    for (d, n) in domains.iter_mut().zip(normalized) {
+        if n.is_finite() && n > 0.0 {
+            d.1 = crate::format::round_to_significant(max * (d.1 / n), 12);
+        }
+    }
+}
+
 /// 解析格式化器：d3-format 字符串、含 `%` 的时间格式（如 `%Y-%m`）、`{"expr": ...}` 或其他字符串表达式。
 pub fn parse_formatter(o: &Opt) -> Option<Formatter> {
     match o {
@@ -683,6 +888,24 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
 }
 
 fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
+    let range = infer_range_rgb(desc, scale, category);
+    // G2 `interpolate`：连续颜色比例尺在哪个色彩空间插值（hcl、lab、hsl、cubehelix…）。
+    match (
+        range,
+        desc.opts
+            .get("interpolate")
+            .str()
+            .and_then(crate::color::Interp::parse),
+    ) {
+        (Range::Ramp(r), Some(mode)) => Range::Ramp(r.with_mode(mode)),
+        (Range::Color(c), Some(mode)) if desc.kind.is_continuous() && c.len() >= 2 => {
+            Range::Ramp(Ramp::new(c).with_mode(mode))
+        }
+        (range, _) => range,
+    }
+}
+
+fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
     let opts = &desc.opts;
     let name = &*desc.name;
     let range = opts.get("range");
@@ -913,6 +1136,9 @@ impl Scale {
                 }
             }
             Kind::Time => {}
+            _ if self.policy == TickPolicy::G2 => {
+                (self.d0, self.d1) = ticks::d3_nice(self.d0, self.d1, self.tick_count.max(1));
+            }
             _ => {
                 let t = ticks::linear(self.d0, self.d1, self.tick_count.max(2), true);
                 if !t.values.is_empty() {
@@ -941,6 +1167,10 @@ impl Scale {
 
     /// 连续定义域上的归一化位置 [0,1]。
     pub fn normalize(&self, x: f64) -> f64 {
+        if !self.breaks.is_empty() {
+            let t = self.normalize_broken(x);
+            return if self.clamp { t.clamp(0.0, 1.0) } else { t };
+        }
         let (a, b) = (self.transform(self.d0), self.transform(self.d1));
         let t = if b == a {
             0.5
@@ -948,6 +1178,135 @@ impl Scale {
             (self.transform(x) - a) / (b - a)
         };
         if self.clamp { t.clamp(0.0, 1.0) } else { t }
+    }
+
+    /// 读取断轴配置（`[{start, end, gap, compress}]`），移植 @antv/scale Linear 的 `transformDomain`：
+    /// 节点 = d3 刻度并入断点、去掉断开区间里的刻度；位置先按线性比例，再把每个断开区间的两端
+    /// 收拢成以中点（`compress: start / end` 取一端）为中心、宽 `gap`（默认 3%）的一段，并限制在
+    /// 值域的 [0.2, 0.8] 内；顺序被打乱的节点删掉。映射是节点之间的分段线性插值。
+    pub fn set_breaks(&mut self, o: &Opt) {
+        let (lo, hi) = (self.d0.min(self.d1), self.d0.max(self.d1));
+        let mut breaks: Vec<(f64, f64, f64, &str)> = o
+            .arr()
+            .iter()
+            .filter_map(|b| {
+                let (s, e) = (b.get("start").num()?, b.get("end").num()?);
+                let gap = match b.get("gap") {
+                    Opt::Str(g) => g
+                        .trim_end_matches('%')
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .map(|v| if g.ends_with('%') { v / 100.0 } else { v }),
+                    o => o.num(),
+                }
+                .unwrap_or(0.03)
+                .clamp(0.0, 1.0);
+                let compress = b.get("compress").str().unwrap_or("middle");
+                (e > s && e < hi && s >= lo).then_some((s, e, gap, compress))
+            })
+            .collect();
+        if breaks.is_empty() {
+            return;
+        }
+        breaks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let count = self.tick_count.max(2);
+        let mut domain: Vec<f64> = ticks::linear(lo, hi, count, false).values;
+        domain.extend(breaks.iter().flat_map(|b| [b.0, b.1]));
+        domain.sort_by(f64::total_cmp);
+        domain.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        domain.retain(|&t| !breaks.iter().any(|b| t > b.0 && t < b.1));
+        let mut max = hi;
+        if let Some(&last) = domain.last()
+            && last < max
+        {
+            let step = ticks::linear(0.0, max - last, 3, true).max;
+            domain.push(last + step);
+            max = last + step;
+        }
+        let min = lo.min(domain.first().copied().unwrap_or(lo));
+        if max <= min {
+            return;
+        }
+        let mut range: Vec<f64> = domain.iter().map(|d| (d - min) / (max - min)).collect();
+        for &(s, e, gap, compress) in &breaks {
+            let (Some(si), Some(ei)) = (
+                domain.iter().position(|d| (d - s).abs() < 1e-12),
+                domain.iter().position(|d| (d - e).abs() < 1e-12),
+            ) else {
+                continue;
+            };
+            let value = match compress {
+                "start" => range[si],
+                "end" => range[ei],
+                _ => (range[si] + range[ei]) / 2.0,
+            };
+            let half = gap / 2.0;
+            let (mut a, mut b) = (value - half, value + half);
+            if a < 0.2 {
+                b += 0.2 - a;
+                a = 0.2;
+            }
+            if b > 0.8 {
+                a -= b - 0.8;
+                b = 0.8;
+            }
+            range[si] = a;
+            range[ei] = b;
+        }
+        // 去掉顺序被打乱的节点（@antv/scale `removeUnsortedValues`）。
+        let mut knots: Vec<(f64, f64)> = Vec::new();
+        for (d, r) in domain.into_iter().zip(range) {
+            if knots.last().is_none_or(|&(_, last)| r >= last) {
+                knots.push((d, r));
+            }
+        }
+        self.breaks = breaks.iter().map(|b| (b.0, b.1, b.2)).collect();
+        self.knots = knots;
+        self.d0 = min;
+        self.d1 = max;
+    }
+
+    /// 有断轴时的归一化位置：节点之间分段线性。
+    fn normalize_broken(&self, x: f64) -> f64 {
+        let k = &self.knots;
+        if k.len() < 2 {
+            return 0.5;
+        }
+        let i = k
+            .windows(2)
+            .position(|w| x <= w[1].0)
+            .unwrap_or(k.len() - 2);
+        let (a, b) = (k[i], k[i + 1]);
+        let t = if b.0 == a.0 {
+            a.1
+        } else {
+            a.1 + (x - a.0) / (b.0 - a.0) * (b.1 - a.1)
+        };
+        if self.d1 < self.d0 { 1.0 - t } else { t }
+    }
+
+    /// 有断轴时归一化位置 → 值。
+    fn denormalize_broken(&self, t: f64) -> f64 {
+        let k = &self.knots;
+        if k.len() < 2 {
+            return self.d0;
+        }
+        let i = k
+            .windows(2)
+            .position(|w| t <= w[1].1)
+            .unwrap_or(k.len() - 2);
+        let (a, b) = (k[i], k[i + 1]);
+        if b.1 == a.1 {
+            a.0
+        } else {
+            a.0 + (t - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        }
+    }
+
+    /// 有断轴时的刻度：节点本身（@antv/scale 把 `tickMethod` 换成节点）。
+    fn broken_ticks(&self) -> Vec<f64> {
+        self.knots.iter().map(|k| k.0).collect()
     }
 
     fn num_range(&self) -> (f64, f64) {
@@ -1191,7 +1550,11 @@ impl Scale {
 
     /// 线性映射系数：线性、时间比例尺（不 clamp）的 `x * k + c`。其他返回 `None`。
     pub fn linear_coefficients(&self) -> Option<(f64, f64)> {
-        if !matches!(self.kind, Kind::Linear | Kind::Time) || self.clamp || self.d1 == self.d0 {
+        if !matches!(self.kind, Kind::Linear | Kind::Time)
+            || self.clamp
+            || self.d1 == self.d0
+            || !self.breaks.is_empty()
+        {
             return None;
         }
         let (r0, r1) = self.num_range();
@@ -1357,7 +1720,11 @@ impl Scale {
                     (pos - r0) / (r1 - r0)
                 };
                 let (a, b) = (self.transform(self.d0), self.transform(self.d1));
-                let x = self.untransform(a + t * (b - a));
+                let x = if self.breaks.is_empty() {
+                    self.untransform(a + t * (b - a))
+                } else {
+                    self.denormalize_broken(t)
+                };
                 if self.temporal {
                     Value::Time(x.round() as i64)
                 } else {
@@ -1372,6 +1739,40 @@ impl Scale {
     pub fn ticks(&self) -> Vec<Value> {
         if let Some(values) = &self.tick_values {
             return values.clone();
+        }
+        let custom = match (&self.tick_method, self.kind.is_continuous()) {
+            (Some(f), true) => Some((f.0)(self.d0, self.d1, self.tick_count.max(2))),
+            _ if !self.breaks.is_empty() => Some(self.broken_ticks()),
+            _ => None,
+        };
+        if let Some(values) = custom {
+            return values
+                .into_iter()
+                .map(|v| {
+                    if self.temporal {
+                        Value::Time(v as i64)
+                    } else {
+                        Value::Num(v)
+                    }
+                })
+                .collect();
+        }
+        if self.policy == TickPolicy::G2 {
+            match self.kind {
+                Kind::Log => {
+                    return ticks::d3_log_ticks(self.d0, self.d1, self.tick_count, self.base)
+                        .into_iter()
+                        .map(Value::Num)
+                        .collect();
+                }
+                Kind::Linear | Kind::Pow | Kind::Sqrt | Kind::Sequential if !self.temporal => {
+                    return ticks::d3_ticks(self.d0, self.d1, self.tick_count)
+                        .into_iter()
+                        .map(Value::Num)
+                        .collect();
+                }
+                _ => {}
+            }
         }
         match self.kind {
             Kind::Band | Kind::Point | Kind::Ordinal => self.cats.clone(),
@@ -1463,6 +1864,19 @@ impl Scale {
             .and_then(|f| f.apply(value, self.offset_ms))
         {
             return s;
+        }
+        if self.policy == TickPolicy::G2 {
+            // G2：数值 `String(prettyNumber(d))`；连续时间轴用 d3 多尺度时间格式；
+            // 离散比例尺里的时间值（JSON 里的 ISO 字符串）按 ISO 原样显示。
+            match (self.kind, value) {
+                (k, Value::Time(t)) if k.is_discrete() => return crate::format::iso(*t),
+                (_, Value::Time(t)) => return crate::format::d3_multi_time(*t, self.offset_ms),
+                (_, Value::Num(x)) if self.temporal && self.kind.is_continuous() => {
+                    return crate::format::d3_multi_time(*x as i64, self.offset_ms);
+                }
+                (_, Value::Num(x)) => return crate::format::js_number(*x),
+                _ => return value.to_string(),
+            }
         }
         match (self.kind, value) {
             (k, Value::Time(t)) if k.is_discrete() => {

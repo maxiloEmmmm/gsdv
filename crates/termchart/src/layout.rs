@@ -7,6 +7,8 @@ use crate::color::Rgb;
 use crate::coord::{CoordKind, Coordinate};
 use crate::data::{Row, Table, Value};
 use crate::expr::{Expr, RowScope};
+/// 坐标轴选项（`axis.x` 可以是数组）与主坐标轴的选取：两个后端共用。
+pub use crate::guide::{main_guides, primary_guide};
 use crate::mark::{GeomCtx, TooltipMode};
 use crate::model::*;
 use crate::opts::Opt;
@@ -104,6 +106,7 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
             align: "left",
             fill: None,
             subtitle_fill: None,
+            scale: 1,
         }),
         Opt::Obj(_) => {
             let t = o.get("title").str().or_else(|| o.get("text").str())?;
@@ -118,6 +121,14 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
                 },
                 fill: color("titleFill"),
                 subtitle_fill: color("subtitleFill"),
+                // 大字号标题放大两倍（终端支持时适配器画真正的大字，否则是块字体）。
+                scale: if o.get("titleFontSize").num().unwrap_or(14.0) >= crate::shape::BIG_FONT
+                    && 2 * width(t) <= rect.2
+                {
+                    2
+                } else {
+                    1
+                },
             })
         }
         _ => None,
@@ -125,7 +136,7 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
 }
 
 /// 某通道是否用了离散颜色（图例、tooltip 名字）。
-fn channel_scale<'a>(
+pub fn channel_scale<'a>(
     view: &'a ViewPrep,
     scales: &'a [Scale],
     mark: &MarkPrep,
@@ -138,7 +149,8 @@ fn channel_scale<'a>(
         .map(|(_, i)| &scales[*i])
 }
 
-fn legend_opts(view: &ViewPrep, key: &str) -> Option<Opt> {
+/// 某比例尺（按 key）的图例选项；`legend: false` 或该比例尺图例关闭时为 `None`。
+pub fn legend_opts(view: &ViewPrep, key: &str) -> Option<Opt> {
     let legend = view.opts.get("legend");
     if legend.is_false() {
         return None;
@@ -175,7 +187,7 @@ fn apply_viewport(scale: &mut Scale, range: Option<&(f64, f64)>) {
 }
 
 /// 视图某个位置通道上的 slider / scrollbar 选项（`slider: {x: {...}}`、`slider: {x: true}`）。
-fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
+pub fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
     let o = view.opts.get(kind);
     if o.is_false() {
         return None;
@@ -189,7 +201,12 @@ fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
 
 /// 视口：交互状态里的优先；没有时取 spec 的初始值——slider 的 `values`，scrollbar 的
 /// `ratio`（可见比例，默认 0.5）与 `value`（滚动位置 0..1）。
-fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Option<(f64, f64)> {
+pub fn viewport(
+    view: &ViewPrep,
+    state: &ChartState,
+    vi: usize,
+    channel: &str,
+) -> Option<(f64, f64)> {
     let live = if channel == "x" {
         state.viewport_x.get(&vi)
     } else {
@@ -217,7 +234,7 @@ fn viewport(view: &ViewPrep, state: &ChartState, vi: usize, channel: &str) -> Op
 
 /// G2 sliderFilter 的 adaptiveMode（默认 `filter`）：只有 x 方向的 slider 且窗口不是全部时，
 /// 主 y 比例尺（没有显式定义域）的定义域取窗口内各行的 y 值范围。返回（y 比例尺下标，最小，最大）。
-fn adaptive_y_domain(
+pub fn adaptive_y_domain(
     view: &ViewPrep,
     state: &ChartState,
     vi: usize,
@@ -267,7 +284,7 @@ fn adaptive_y_domain(
 }
 
 /// 离散位置比例尺的类别数（显式 `domain` 优先）。
-fn category_count(desc: &crate::scale::ScaleDesc) -> usize {
+pub fn category_count(desc: &crate::scale::ScaleDesc) -> usize {
     let explicit = desc.opts.get("domain").arr().len();
     if explicit > 0 {
         explicit
@@ -633,10 +650,10 @@ fn layout_view(
     let mut top = 0;
     let title = title_of(view.opts.get("title"), (vx, vy, vw));
     if let Some(t) = &title {
-        top += 1 + i32::from(t.subtitle.is_some());
+        top += i32::from(t.scale) + i32::from(t.subtitle.is_some());
     }
     let mut legends: Vec<LegendPlan> = Vec::new();
-    let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>)> = Vec::new();
+    let mut side_legends: Vec<(usize, bool, i32, Vec<LegendEntry>, Vec<String>, Opt)> = Vec::new();
     let mut legend_rows_bottom = 0;
     for (si, desc) in view.scales.iter().enumerate() {
         let name = &*desc.name;
@@ -690,6 +707,7 @@ fn layout_view(
                 continuous: true,
                 items: Vec::new(),
                 rect: (vx, y, lw, 1),
+                opts: lo.clone(),
             });
             if position == "bottom" {
                 legend_rows_bottom += 1
@@ -706,7 +724,7 @@ fn layout_view(
             let cap = (vw / 3).max(6) - 2;
             let labels: Vec<String> = entries.iter().map(|e| truncate(&e.1, cap)).collect();
             let lw = labels.iter().map(|l| width(l) + 2).max().unwrap_or(0);
-            side_legends.push((si, position == "left", lw, entries, labels));
+            side_legends.push((si, position == "left", lw, entries, labels, lo.clone()));
             continue;
         }
         let mut items = Vec::new();
@@ -768,6 +786,7 @@ fn layout_view(
             continuous: false,
             items,
             rect: (vx, base, vw, rows),
+            opts: lo.clone(),
         });
         if position == "bottom" {
             legend_rows_bottom += rows
@@ -777,7 +796,7 @@ fn layout_view(
     }
     // 竖排图例（legend.position: right / left）：在标题、横排图例之下垂直居中。
     let (mut side_left, mut side_right) = (0, 0);
-    for (si, left, lw, entries, labels) in side_legends {
+    for (si, left, lw, entries, labels, lo) in side_legends {
         let avail = (vh - top - legend_rows_bottom).max(1);
         let n = (entries.len() as i32).min(avail);
         let y0 = vy + top + ((avail - n) / 2).max(0);
@@ -808,6 +827,7 @@ fn layout_view(
             continuous: false,
             items,
             rect: (x0, y0, lw, n),
+            opts: lo,
         });
         if left {
             side_left += lw + 1;
@@ -921,10 +941,28 @@ fn layout_view(
         plot_w = f64::from((vw - 2 * margin_x).max(1));
         plot_h = f64::from((vh - top - legend_rows_bottom - 2 * margin_y).max(1));
     } else {
+        // 竖排的刻度标签（`labelTransform: rotate(±90)`）：占最长标签字数那么多行（最多视图高度的三分之一）。
+        let vertical_rows = |a: &AxisSpec| -> i32 {
+            let s = view.scales[a.scale].instantiate(&[], Some(10));
+            let probe = Coordinate::cartesian(0.0, 0.0, 1.0, 1.0);
+            axis_ticks(&s, &probe, true, kind, &a.opts, 40)
+                .iter()
+                .map(|t| t.label.chars().count() as i32)
+                .max()
+                .unwrap_or(1)
+                .clamp(1, (vh / 3).max(1))
+        };
         let bottom_rows_for = |spec: Option<&AxisSpec>| -> i32 {
             match spec {
                 Some(a) if show_axes => {
-                    i32::from(!a.opts.get("label").is_false())
+                    let labels = if a.opts.get("label").is_false() {
+                        0
+                    } else if crate::model::rotate_dir(a.opts.get("labelTransform").str()) != 0 {
+                        vertical_rows(a)
+                    } else {
+                        1
+                    };
+                    labels
                         + i32::from(a.title.is_some())
                         + i32::from(a.opts.get("line").bool() != Some(false))
                 }
@@ -933,8 +971,14 @@ fn layout_view(
         };
         let bottom = bottom_rows_for(bottom_axis) + legend_rows_bottom;
         // y 轴标题放在绘图区上方一行。
+        // 竖排的 y 轴标题（`titleTransform: rotate(±90)`）放在标签左边一列，不占上方那一行。
+        let left_title_vertical = left_axis.is_some_and(|a| {
+            a.title.is_some() && crate::model::rotate_dir(a.opts.get("titleTransform").str()) != 0
+        });
         let left_title_row = i32::from(
-            (left_axis.is_some_and(|a| a.title.is_some()) || extra.title_row) && show_axes,
+            (left_axis.is_some_and(|a| a.title.is_some() && !left_title_vertical)
+                || extra.title_row)
+                && show_axes,
         );
         let mut ph = (vh - top - bottom - left_title_row).max(1);
         // 先按高度实例化竖轴比例尺，测标签宽度。
@@ -954,9 +998,19 @@ fn layout_view(
             };
             // 用坐标轴自己的 labelFormatter 测宽（例如排名 `i + 1` 只占一两格）。
             let probe = Coordinate::cartesian(0.0, 0.0, 1.0, 1.0);
+            let vertical_labels = crate::model::rotate_dir(a.opts.get("labelTransform").str()) != 0;
             left_w = if a.opts.get("label").is_false() {
                 // 不画标签（分面内部的坐标轴）：只留轴线的一格。
                 i32::from(a.opts.get("line").bool() != Some(false))
+            } else if vertical_labels {
+                // 竖排标签：一列字（宽字符两格）。
+                axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
+                    .iter()
+                    .flat_map(|t| t.label.chars())
+                    .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) as i32)
+                    .max()
+                    .unwrap_or(1)
+                    + 2
             } else {
                 axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
                     .iter()
@@ -965,7 +1019,7 @@ fn layout_view(
                     .unwrap_or(0)
                     + 2
             };
-            left_w = left_w.min(room / 2);
+            left_w = left_w.min(room / 2) + if left_title_vertical { 2 } else { 0 };
         }
         let right = if bottom_axis.is_some() && show_axes {
             2
@@ -1234,6 +1288,32 @@ fn layout_view(
         }
         scales[si] = s;
     }
+    // G2 `scale.y.groupTransform`：同一视图里同名（y）的连续比例尺一起调整定义域（双轴刻度对齐）。
+    for name in ["x", "y"] {
+        let group: Vec<usize> = view
+            .scales
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| &*d.name == name && scales[*i].kind.is_continuous())
+            .map(|(i, _)| i)
+            .collect();
+        let Some(t) = group.iter().find_map(|&i| {
+            crate::scale::group_transform(view.scales[i].opts.get("groupTransform"))
+        }) else {
+            continue;
+        };
+        let mut domains: Vec<(f64, f64)> = group
+            .iter()
+            .map(|&i| (scales[i].d0, scales[i].d1))
+            .collect();
+        t(&mut domains);
+        for (&i, (d0, d1)) in group.iter().zip(domains) {
+            if d0.is_finite() && d1.is_finite() {
+                scales[i].d0 = d0;
+                scales[i].d1 = d1;
+            }
+        }
+    }
     // 分组柱（dodgeX）：series 带比例尺在一个 x 带内部取值 [0, 1]，按 x 带的整格宽度对齐，
     // 每根子柱同宽、起点在整格上。
     if let Some(&(xi, _)) = snapped.iter().find(|(i, _)| &*view.scales[*i].name == "x") {
@@ -1280,6 +1360,7 @@ fn layout_view(
                     .unwrap_or(!kind.transposed || !s.is_discrete())
                     && !s.is_discrete(),
                 line: a.opts.get("line").bool().unwrap_or(true),
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (
                     plot_x as i32 - label_w - 2,
                     plot_y as i32,
@@ -1302,6 +1383,7 @@ fn layout_view(
                     .bool()
                     .unwrap_or(kind.transposed && !s.is_discrete()),
                 line: a.opts.get("line").bool().unwrap_or(true),
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (plot_x as i32, (plot_y + plot_h) as i32, plot_w as i32, 2),
             });
         }
@@ -1334,6 +1416,7 @@ fn layout_view(
                 title: explicit_title(a),
                 grid: a.opts.get("grid").bool().unwrap_or(true),
                 line: true,
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
         }
@@ -1357,6 +1440,7 @@ fn layout_view(
                 title: explicit_title(a),
                 grid,
                 line: false,
+                colors: crate::model::AxisStyle::of(&a.opts),
                 rect: (vx, vy, vw, vh),
             });
         }
@@ -1404,6 +1488,7 @@ fn layout_view(
             state,
             elements,
             series_values,
+            false,
         );
         let end = elements.len() as u32;
         mark_ranges.push(start..end);
@@ -1507,6 +1592,11 @@ fn layout_view(
                 .then(|| slider_labels.iter().find(|(c, _)| *c == channel))
                 .flatten()
                 .map(|(_, l)| l.clone());
+            let opts = view
+                .opts
+                .get(if slider { "slider" } else { "scrollbar" })
+                .get(channel)
+                .clone();
             widgets.push(WidgetPlan {
                 slider,
                 channel,
@@ -1515,6 +1605,7 @@ fn layout_view(
                 window,
                 reversed,
                 labels,
+                opts,
             });
         }
     }
@@ -1555,11 +1646,54 @@ fn layout_view(
 }
 
 /// 一个分类图例项：（值，文字，颜色，标记）。
-type LegendEntry = (Value, String, Rgb, char);
+pub type LegendEntry = (Value, String, Rgb, char);
 
 /// 分类图例的各项（未截断）。图例的 `labelFormatter` 优先于比例尺的格式。
 /// 分段颜色比例尺（quantize / quantile / threshold）每段一项：`< a`、`a–b`、`≥ b`。
-fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
+pub fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
+    let mut entries = legend_entries_raw(view, scale, name, lo);
+    // G2 `itemLabelText`：常量文字，或按项求值的表达式（`d.label` / `d.value`、`i`）。
+    let text = lo.get("itemLabelText");
+    if !text.is_null() {
+        let expr = match text {
+            Opt::Str(s) if s.contains("d.") || s.contains("label") => {
+                crate::expr::Expr::parse(s).ok()
+            }
+            Opt::Str(_) => None,
+            o => o.expr_src().and_then(|s| crate::expr::Expr::parse(s).ok()),
+        };
+        for (i, (value, label, color, _)) in entries.iter_mut().enumerate() {
+            let scope = crate::guide::LegendScope {
+                label: label.clone(),
+                value: value.clone(),
+                color: *color,
+                index: i,
+            };
+            match (&expr, text) {
+                (Some(e), _) => match e.eval(&scope) {
+                    Value::Null => {}
+                    v => *label = v.to_string(),
+                },
+                (None, Opt::Str(s)) => *label = s.to_string(),
+                (None, Opt::Func(f)) => {
+                    let row = crate::data::Table::from_rows([[
+                        ("label", Value::from(label.as_str())),
+                        ("value", value.clone()),
+                    ]]);
+                    let r = crate::data::Row {
+                        table: &row,
+                        index: 0,
+                    };
+                    *label = f(r, Some(value)).to_string();
+                }
+                _ => {}
+            }
+        }
+    }
+    entries
+}
+
+fn legend_entries_raw(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<LegendEntry> {
     let formatter = parse_formatter(lo.get("labelFormatter"));
     let fmt = |v: &Value| -> String {
         formatter
@@ -1624,7 +1758,8 @@ fn legend_entries(view: &ViewPrep, scale: &Scale, name: &str, lo: &Opt) -> Vec<L
         .collect()
 }
 
-fn legend_marker(view: &ViewPrep) -> char {
+/// 分类图例的默认标记字形（按第一个 mark 的类型）。
+pub fn legend_marker(view: &ViewPrep) -> char {
     match view.marks.first().map(|m| &*m.kind) {
         Some("line") => '━',
         Some("point") => '●',
@@ -1632,7 +1767,8 @@ fn legend_marker(view: &ViewPrep) -> char {
     }
 }
 
-fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
+/// 坐标轴标题：坐标轴选项的 `title` 优先，其次比例尺的 `title`，最后是字段名。
+pub fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
     match o.get("title") {
         Opt::Bool(false) => None,
         Opt::Str(s) => Some(s.to_string()),
@@ -1662,7 +1798,7 @@ fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
 /// 坐标轴的刻度值与文字：按 `tickFilter`（`(d, i, ticks)`）过滤、按坐标轴的 `labelFormatter`
 /// （其次比例尺的格式）格式化、截断到 `max_label` 格。返回（值，归一化位置（带中心），文字）。
 /// 直角坐标与极坐标（圆弧轴）共用。
-pub(crate) fn tick_labels(s: &Scale, o: &Opt, max_label: i32) -> Vec<(Value, f64, String)> {
+pub fn tick_labels(s: &Scale, o: &Opt, max_label: i32) -> Vec<(Value, f64, String)> {
     // 坐标轴级 labelFormatter 优先于比例尺级。
     let axis_formatter = parse_formatter(o.get("labelFormatter"));
     let all = s.ticks();
@@ -1796,9 +1932,14 @@ fn axis_ticks(
     ticks
 }
 
-/// 计算一个 mark 的图元。
+/// 计算一个 mark 的图元：通道映射、mark 几何（归一化）、坐标变换，以及颜色 / 透明度 / 形状 /
+/// 大小 / tooltip / 匹配 key 等视觉属性（G2 `initializeMarks` + `plotView` 的视觉部分）。
+///
+/// `pixel` 为真时是像素后端（eguichart）：几何按 px 单位计算，不调用终端专用的 [`Mark::fit`]。
+///
+/// [`Mark::fit`]: crate::mark::Mark::fit
 #[allow(clippy::too_many_arguments)]
-fn build_elements(
+pub fn build_elements(
     vi: usize,
     mi: usize,
     view: &ViewPrep,
@@ -1809,6 +1950,7 @@ fn build_elements(
     state: &ChartState,
     out: &mut Vec<Element>,
     series_values: &mut HashMap<(u32, u32), (String, String)>,
+    pixel: bool,
 ) {
     let st = &m.state;
     let len = st.data.len();
@@ -1866,6 +2008,7 @@ fn build_elements(
         scales: &by_name,
         coord,
         kind,
+        pixel,
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);
@@ -2126,6 +2269,9 @@ fn build_elements(
             z: g.z,
             anim: element_anim(st, &values, r),
         });
+    }
+    if pixel {
+        return;
     }
     m.mark.fit(
         &mut out[first_element..],
@@ -2581,36 +2727,8 @@ fn place_labels(
                     table: &st.data,
                     index: row_index as usize,
                 };
-                // 文字来源：字段名 / 表达式 / 通道名。
-                let raw = match spec.get("text") {
-                    Opt::Str(f) if st.data.column(f).is_some() => {
-                        st.data.get(row_index as usize, f)
-                    }
-                    Opt::Str(f) if st.channel(f).is_some() => st.value(f, row_index),
-                    // 既不是字段也不是通道：表达式；普通单词（例如 'hazardous'）求不出值时按常量文字。
-                    Opt::Str(s) => match Expr::parse(s) {
-                        Ok(e) => {
-                            let v = e.eval(&RowScope { row, value: None });
-                            let word = s
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-'));
-                            if v.is_null() && word {
-                                Value::from(s.to_string())
-                            } else {
-                                v
-                            }
-                        }
-                        // G2 spec 模式的 `{…}` 模板表达式不支持：不画，免得把源码当标签显示出来。
-                        Err(_) if s.starts_with('{') && s.ends_with('}') => continue,
-                        Err(_) => Value::from(s.to_string()),
-                    },
-                    Opt::Func(f) => f(row, None),
-                    Opt::Num(n) => Value::Num(*n),
-                    o @ Opt::Obj(_) => match row_expr(o) {
-                        Some(e) => e.eval(&RowScope { row, value: None }),
-                        None => continue,
-                    },
-                    _ => continue,
+                let Some(text) = label_text(spec, st, formatter.as_ref(), row_index) else {
+                    continue;
                 };
                 let eval_row = |e: &Expr| e.eval(&RowScope { row, value: None });
                 // fill 也可以是逐行表达式（例如大值白字、小值黑字）。
@@ -2630,25 +2748,6 @@ fn place_labels(
                     .and_then(|e| eval_row(e).as_f64())
                     .unwrap_or(dy);
                 let (dx, dy) = (px_offset_cells(dx_px, 8.0), px_offset_cells(dy_px, 16.0));
-                let text = match &formatter {
-                    Some(crate::scale::Formatter::Number(f)) => raw
-                        .as_f64()
-                        .map_or_else(|| raw.to_string(), |x| f.format(x)),
-                    Some(crate::scale::Formatter::Expr(e)) => e
-                        .eval(&RowScope {
-                            row,
-                            value: Some(raw.clone()),
-                        })
-                        .to_string(),
-                    Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
-                        || raw.to_string(),
-                        |x| crate::format::time_format(x as i64, p, 0),
-                    ),
-                    None => raw.to_string(),
-                };
-                if text.trim().is_empty() {
-                    continue;
-                }
                 let (x0, y0, x1, y1) = anchor_points.iter().fold(
                     (
                         f64::INFINITY,
@@ -3107,6 +3206,64 @@ impl Align {
 }
 
 /// 逐行求值的标签选项：`{expr: "…"}`，或不是位置关键字、含 `d.` 的表达式字符串。
+/// 数据标签的文字（G2 `labels[].text` + `formatter`）：字段名、通道名、表达式（普通单词求不出值时按
+/// 常量文字）、闭包或常数，再经 formatter。`None` 表示这一行不画标签（不支持的 `{…}` 模板、空文字）。
+/// 两个后端共用。
+pub fn label_text(
+    spec: &Opt,
+    st: &MarkState,
+    formatter: Option<&crate::scale::Formatter>,
+    row_index: u32,
+) -> Option<String> {
+    let row = Row {
+        table: &st.data,
+        index: row_index as usize,
+    };
+    // 文字来源：字段名 / 表达式 / 通道名。
+    let raw = match spec.get("text") {
+        Opt::Str(f) if st.data.column(f).is_some() => st.data.get(row_index as usize, f),
+        Opt::Str(f) if st.channel(f).is_some() => st.value(f, row_index),
+        // 既不是字段也不是通道：表达式；普通单词（例如 'hazardous'）求不出值时按常量文字。
+        Opt::Str(s) => match Expr::parse(s) {
+            Ok(e) => {
+                let v = e.eval(&RowScope { row, value: None });
+                let word = s
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-'));
+                if v.is_null() && word {
+                    Value::from(s.to_string())
+                } else {
+                    v
+                }
+            }
+            // G2 spec 模式的 `{…}` 模板表达式不支持：不画，免得把源码当标签显示出来。
+            Err(_) if s.starts_with('{') && s.ends_with('}') => return None,
+            Err(_) => Value::from(s.to_string()),
+        },
+        Opt::Func(f) => f(row, None),
+        Opt::Num(n) => Value::Num(*n),
+        o @ Opt::Obj(_) => row_expr(o)?.eval(&RowScope { row, value: None }),
+        _ => return None,
+    };
+    let text = match formatter {
+        Some(crate::scale::Formatter::Number(f)) => raw
+            .as_f64()
+            .map_or_else(|| raw.to_string(), |x| f.format(x)),
+        Some(crate::scale::Formatter::Expr(e)) => e
+            .eval(&RowScope {
+                row,
+                value: Some(raw.clone()),
+            })
+            .to_string(),
+        Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
+            || raw.to_string(),
+            |x| crate::format::time_format(x as i64, p, 0),
+        ),
+        None => raw.to_string(),
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 fn row_expr(o: &Opt) -> Option<Expr> {
     match o {
         Opt::Obj(_) => o.get("expr").str().and_then(|s| Expr::parse(s).ok()),

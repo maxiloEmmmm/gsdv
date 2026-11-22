@@ -50,7 +50,8 @@ struct StdView {
     area: Area,
 }
 
-const VIEW_KEYS: [&str; 19] = [
+// 末尾的 margin*、inset* 只有像素后端（eguichart）读，终端布局不用。
+const VIEW_KEYS: [&str; 28] = [
     "viewStyle",
     "slider",
     "scrollbar",
@@ -70,6 +71,15 @@ const VIEW_KEYS: [&str; 19] = [
     "frame",
     "inset",
     "terminal",
+    "margin",
+    "marginTop",
+    "marginBottom",
+    "marginLeft",
+    "marginRight",
+    "insetTop",
+    "insetBottom",
+    "insetLeft",
+    "insetRight",
 ];
 
 /// 合并 data：子节点没有 data 时继承父节点的。
@@ -498,6 +508,27 @@ fn facet_frame(
             frame.obj_mut().set(key, node.get(key).clone());
         }
     }
+    // 分面自己的 margin / padding：终端布局不用（它按格对齐），像素后端照 G2 用在框架视图上。
+    let mut spacing = Opt::obj();
+    for key in [
+        "margin",
+        "marginTop",
+        "marginBottom",
+        "marginLeft",
+        "marginRight",
+        "padding",
+        "paddingTop",
+        "paddingBottom",
+        "paddingLeft",
+        "paddingRight",
+    ] {
+        if !node.get(key).is_null() {
+            spacing.obj_mut().set(key, node.get(key).clone());
+        }
+    }
+    if spacing.as_obj().is_some_and(|o| !o.0.is_empty()) {
+        frame.obj_mut().set("_facetSpacing", spacing);
+    }
     let mut legend = node.get("legend").clone();
     if !legend_off && !legend_color.is_null() && legend.get("color").is_null() {
         legend.obj_mut().set("color", legend_color);
@@ -633,12 +664,19 @@ fn facet_rect(
             let row_left = node_axis.get("y").get("position").str() == Some("left");
             if fx.is_some() && !titles_off("x") && j == if col_bottom { ny - 1 } else { 0 } {
                 info = info.with("colTitle", title_of("x", xv));
+                if let Some(f) = fx.filter(|_| !node_axis.get("x").get("title").is_false()) {
+                    // 像素后端的分面坐标轴标题（G2：分面 x 比例尺的字段名）。
+                    info = info.with("colField", f);
+                }
                 if col_bottom {
                     info = info.with("colTitlePos", "bottom");
                 }
             }
             if fy.is_some() && !titles_off("y") && i == if row_left { 0 } else { nx - 1 } {
                 info = info.with("rowTitle", title_of("y", yv));
+                if let Some(f) = fy.filter(|_| !node_axis.get("y").get("title").is_false()) {
+                    info = info.with("rowField", f);
+                }
                 if row_left {
                     info = info.with("rowTitlePos", "left");
                 }
@@ -676,6 +714,12 @@ fn facet_rect(
             for c in children {
                 let ty = c.get("type").str().unwrap_or("");
                 if registry.has(ty) {
+                    // mark 上的视图区域样式（`viewStyle`）作用于它所在的分面格（G2 每格一个视图）。
+                    if !c.get("viewStyle").is_null() {
+                        let mut vs = cell_view.get("viewStyle").clone();
+                        vs.merge(c.get("viewStyle"));
+                        cell_view.obj_mut().set("viewStyle", vs);
+                    }
                     marks.push(adapt(c));
                 } else if ty == "view" {
                     // 普通 view：视图选项给这一格，子 mark 继承它（G2 嵌套视图的效果）。
@@ -1989,6 +2033,18 @@ fn view_scale_opts(view: &Opt, mark: &Opt, channel: &str) -> Opt {
     if prefix != channel {
         o.merge(mark.at("scale").get(channel));
     }
+    // G2 axisBreaks 预处理：坐标轴上的 `breaks` 写进比例尺；`tickMethod` 同样可以写在坐标轴上。
+    for key in ["breaks", "tickMethod"] {
+        if o.get(key).is_null() {
+            let mut from_axis = mark.at("axis").get(prefix).get(key).clone();
+            if from_axis.is_null() {
+                from_axis = view.at("axis").get(prefix).get(key).clone();
+            }
+            if !from_axis.is_null() {
+                o.obj_mut().set(key, from_axis);
+            }
+        }
+    }
     o
 }
 
@@ -2034,7 +2090,11 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
             v.opts.obj_mut().set("_three", three);
         }
         let size = Opt::Arr(vec![Opt::Num(cw * v.area.w), Opt::Num(ch * v.area.h)]);
-        for m in v.marks.iter_mut().filter(|m| &*m.kind == "text") {
+        for m in v
+            .marks
+            .iter_mut()
+            .filter(|m| matches!(&*m.kind, "text" | "shape"))
+        {
             m.state.opts.obj_mut().set("_chartSize", size.clone());
         }
     }

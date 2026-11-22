@@ -11,8 +11,47 @@ fn parse_replies_reads_sync_kitty_and_da1() {
             synchronized_output: true,
             kitty_keyboard: true,
             sixel: true,
+            text_sizing: false,
         }
     );
+}
+
+/// 文字尺寸协议：`OSC 66 ; w=2` 让光标前进两格才算支持；不认识的终端光标不动。
+#[test]
+fn parse_replies_detects_kitty_text_sizing_from_cursor_reports() {
+    let yes = parse_replies(b"\x1b[?0u\x1b[5;1R\x1b[5;3R\x1b[?62;22c");
+    assert!(yes.text_sizing && yes.da1 && yes.kitty_keyboard);
+    let no = parse_replies(b"\x1b[5;1R\x1b[5;1R\x1b[?62c");
+    assert!(!no.text_sizing && no.da1);
+    let mut caps = Capabilities::default();
+    caps.apply_replies(b"\x1b[1;1R\x1b[1;3R\x1b[?62c");
+    assert!(caps.text_sizing);
+}
+
+/// DEC 双宽双高行按环境变量推断，tmux 里关闭。
+#[test]
+fn double_size_lines_follow_terminal_environment() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    assert!(double_size_lines_from_env(env(&[("VTE_VERSION", "7600")])));
+    assert!(double_size_lines_from_env(env(&[(
+        "TERM_PROGRAM",
+        "Apple_Terminal"
+    )])));
+    assert!(!double_size_lines_from_env(env(&[(
+        "TERM_PROGRAM",
+        "kitty"
+    )])));
+    assert!(!double_size_lines_from_env(env(&[
+        ("XTERM_VERSION", "390"),
+        ("TMUX", "/tmp/tmux")
+    ])));
 }
 
 /// 验证不识别 2026（状态 0）和只有 DA1 的终端。
