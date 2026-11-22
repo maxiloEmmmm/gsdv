@@ -52,8 +52,8 @@ Live updates: rewrite only `data` of the same block; set `encode.key` to the ent
 ## Validate before you finish
 
 ```sh
-~/.gsdv/hooks/chart-check path/to/file.md            # every ```chart block; exit 1 on errors
-~/.gsdv/hooks/chart-check path/to/file.md --render   # also print a text preview of each chart
+~/.gsdv/hooks/chart-check --strict path/to/file.md   # every ```chart block; exit 1 on errors or warnings (e.g. field typos)
+~/.gsdv/hooks/chart-check --strict path/to/file.md --render   # also print a text preview of each chart
 ```
 
 Errors read `JSON path: problem; fix` (messages are Chinese: 未知的 = unknown, 是不是 = did you

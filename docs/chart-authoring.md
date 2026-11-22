@@ -10,10 +10,10 @@ whenever numbers are easier to read as a picture.
 
   ```sh
   # Any repository (installed by gsdv; same rules and size as the preview):
-  ~/.gsdv/hooks/chart-check path/to/file.md            # report, exit 1 on errors
-  ~/.gsdv/hooks/chart-check path/to/file.md --render   # + text preview of each chart
+  ~/.gsdv/hooks/chart-check --strict path/to/file.md   # report; exit 1 on errors or warnings
+  ~/.gsdv/hooks/chart-check --strict path/to/file.md --render   # + text preview of each chart
   # In the gsdv repository (also checks the JSON Schema):
-  cargo run -q -p termchart --example validate -- path/to/file.md --render
+  cargo run -q -p termchart --example validate -- --strict path/to/file.md --render
   ```
 
 - gsdv installs this guide as the `gsdv-chart` skill for Claude Code and Codex
@@ -730,13 +730,16 @@ or an expression using `value`: `"value + ' ms'"`.
 ## Common mistakes and how errors read
 
 Errors are `JSON path: what is wrong; what to write instead`. The validator prints termchart's
-message first (most specific) and then JSON Schema findings:
+message first (most specific) and then JSON Schema findings. A field name in `encode` that is not in
+the data is a **warning** (`!`), not an error: G2 treats such strings as constants, so the spec is
+valid and still renders — but it is almost always a typo. Run the checker with `--strict` so
+warnings fail too:
 
 ```text
 ✗ notes.md:12 (chart #1)
     termchart: $.type: 未知的 mark 类型 "bar"。是不是 "interval"？柱状图 / 条形图用 interval；横向条加 "coordinate": {"transform": [{"type": "transpose"}]}，直方图加 binX 变换。可用 mark：…
     schema: $.type: "bar" is not one of "area", "axisX" or 45 other candidates
-✗ notes.md:30 (chart #2)
+! notes.md:30 (chart #2)
     termchart: $.encode.y: 字段 "Sold" 不在数据里。是不是 "sold"？数据字段：genre, sold（常量位置写数字，或 {"type": "constant", "value": "Sold"}）
 ✗ notes.md:41 (chart #3)
     termchart: $.transform: 期望数组，实际是对象；变换按顺序执行，写成 "transform": [{"type": "stackY"}]
@@ -754,7 +757,7 @@ message first (most specific) and then JSON Schema findings:
 | `"coordinate": "theta"`, `"scale": {"y": "log"}` | `{"type": "theta"}`, `{"y": {"type": "log"}}` |
 | `"data": "file.csv"`, `{"type": "fetch"}`, `{"values": [...]}` | inline rows: `"data": [...]` or `{"type": "inline", "value": [...]}` |
 | `fold` in `transform` / `stackY` in `data.transform` | `fold` is a data transform, `stackY` a mark transform |
-| Field typo or wrong case in `encode` | use the exact field name (the error lists them) |
+| Field typo or wrong case in `encode` | use the exact field name (the warning lists them; `--strict` fails on it) |
 | Pie with `x` encoded | pies encode only `y` + `color`, with `stackY` |
 | Numbers as strings (`"sold": "275"`) | write JSON numbers, otherwise they are categories |
 | Many categories in a short chart | more `height`, `sortX` + `slice`, or horizontal bars |

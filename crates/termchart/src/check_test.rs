@@ -1,6 +1,14 @@
 use super::*;
 use crate::Chart;
 
+/// prepare 一个 spec，返回唯一的警告（spec 合法、照常渲染，但多半写错了）。
+fn warning_of(json: &str) -> SpecError {
+    let chart = Chart::from_json(json).unwrap_or_else(|e| panic!("spec 应该合法：{e}"));
+    let mut warnings = chart.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    warnings.remove(0)
+}
+
 /// prepare 一个 spec，返回错误（期望失败）。
 fn error_of(json: &str) -> SpecError {
     match Chart::from_json(json) {
@@ -127,8 +135,8 @@ fn unknown_reducer_lists_reducers() {
 }
 
 #[test]
-fn encode_field_with_wrong_case_suggests_the_field() {
-    let e = error_of(&format!(
+fn encode_field_with_wrong_case_warns_and_suggests_the_field() {
+    let e = warning_of(&format!(
         r#"{{"type": "interval", "data": {SALES}, "encode": {{"x": "genre", "y": "Sold"}}}}"#
     ));
     assert_eq!(e.path, "$.encode.y");
@@ -138,8 +146,9 @@ fn encode_field_with_wrong_case_suggests_the_field() {
 }
 
 #[test]
-fn position_channel_with_unknown_field_lists_available_fields() {
-    let e = error_of(&format!(
+fn position_channel_with_unknown_field_warns_with_available_fields() {
+    // G2 把不是字段名的字符串当常量：spec 合法（G2 官方示例里也有），只给警告。
+    let e = warning_of(&format!(
         r#"{{"type": "line", "data": {SALES}, "encode": {{"x": "genre", "y": "revenue"}}}}"#
     ));
     assert_eq!(e.path, "$.encode.y");

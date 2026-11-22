@@ -134,6 +134,8 @@ pub struct Rendered {
     pub plain: String,
     /// 带颜色的画面。
     pub ansi: String,
+    /// 不影响渲染的警告（例如 encode 里像是拼错的字段名），已格式化成 `路径: 说明`。
+    pub warnings: Vec<String>,
 }
 
 /// 按给定尺寸 prepare + 渲染；spec 错误返回 termchart 的错误信息（带 JSON 路径）。
@@ -143,9 +145,11 @@ pub fn render(source: &str, width: u16, height: u16) -> Result<Rendered, String>
     let plain = raster.to_plain();
     let ansi = raster.to_ansi(termchart::color::ColorDepth::TrueColor);
     let elements = chart.plan().map_or(0, |p| p.elements.len());
+    let warnings = chart.warnings().iter().map(ToString::to_string).collect();
     Ok(Rendered {
         elements,
         plain,
         ansi,
+        warnings,
     })
 }

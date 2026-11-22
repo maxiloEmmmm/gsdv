@@ -1596,10 +1596,16 @@ fn build_mark(
             .iter()
             .any(|t| !t.get(channel).is_null())
     };
+    let mut warnings = Vec::new();
     for (name, value) in flat_encode(mark_opts.get("encode"), &table) {
         let channel_path = format!("{path}.encode.{name}");
         if data_trusted && !rewritten(&name) {
-            crate::check::check_encode_field(&name, &value, &table, &channel_path)?;
+            warnings.extend(crate::check::check_encode_field(
+                &name,
+                &value,
+                &table,
+                &channel_path,
+            ));
         }
         if let Some(c) = resolve_encode(&name, &value, &table, &channel_path)? {
             channels.push(c);
@@ -1654,6 +1660,7 @@ fn build_mark(
         key,
         state,
         scale_of: Vec::new(),
+        warnings,
     })
 }
 

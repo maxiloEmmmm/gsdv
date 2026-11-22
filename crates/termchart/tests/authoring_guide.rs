@@ -66,12 +66,25 @@ fn guide_examples_declare_a_height() {
 }
 
 #[test]
+fn guide_field_typo_is_a_warning_not_an_error() {
+    // G2 把不是字段名的字符串当常量，所以 spec 合法；但多半是拼错了，validate / chart-check 报警告。
+    let bad = r#"{"type": "interval", "data": [{"genre": "Sports", "sold": 275}], "encode": {"x": "genre", "y": "Sold"}}"#;
+    let chart = termchart::Chart::from_json(bad).expect("合法 spec");
+    let warnings = chart.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].path, "$.encode.y");
+    assert!(
+        warnings[0].message.contains("是不是 \"sold\""),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn guide_mistake_table_examples_are_rejected() {
     // 指南"常见错误"里的写法确实会报错（防止文档与实现脱节）。
     let data = r#""data": [{"genre": "Sports", "sold": 275}]"#;
     for bad in [
         format!(r#"{{"type": "bar", {data}, "encode": {{"x": "genre", "y": "sold"}}}}"#),
-        format!(r#"{{"type": "interval", {data}, "encode": {{"x": "genre", "y": "Sold"}}}}"#),
         format!(
             r#"{{"type": "interval", {data}, "encode": {{"x": "genre", "y": "sold"}}, "transform": {{"type": "stackY"}}}}"#
         ),

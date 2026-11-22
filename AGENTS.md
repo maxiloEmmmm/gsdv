@@ -62,6 +62,8 @@ cargo fmt
 cargo run --bin gsdv-gui
 ```
 
+When running the app to verify a change (tests, demos, worktrees), set `GSDV_STORE_PATH` to a temporary store. That isolates the run: gsdv then skips installing global hooks/skills, which otherwise point `~/.gsdv/hooks/*` at the running binary and break every agent session once that binary is deleted.
+
 `cargo check` verifies compilation. `cargo test` runs unit tests, including reviewer git fixture tests. `cargo fmt` applies Rust formatting.
 
 ## Writing Charts
@@ -69,8 +71,8 @@ cargo run --bin gsdv-gui
 Markdown files may contain ```` ```chart ```` blocks (one G2 v5 JSON spec each) that gsdv renders as live charts. Before writing one, read `docs/chart-authoring.md` (patterns, expression language, sizes, common mistakes); the spec's JSON Schema is `crates/termchart/schema/spec.schema.json`. Check every block before committing:
 
 ```sh
-cargo run -q -p termchart --example validate -- path/to/file.md --render   # in this repo (schema + render)
-~/.gsdv/hooks/chart-check path/to/file.md --render                          # any repo, installed by gsdv
+cargo run -q -p termchart --example validate -- --strict path/to/file.md --render   # in this repo (schema + render)
+~/.gsdv/hooks/chart-check --strict path/to/file.md --render                          # any repo, installed by gsdv
 ```
 
 gsdv also installs the guide as the `gsdv-chart` skill (`assets/skills/gsdv-chart/`) for Claude Code and Codex. When changing termchart's spec surface (marks, transforms, options), update the schema, the `termchart::check` name tables and the guide together; `cargo test -p termchart --test schema --test authoring_guide` keeps them in sync.

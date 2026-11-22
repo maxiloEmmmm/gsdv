@@ -152,6 +152,12 @@ fn parse_tui_fps(args: impl IntoIterator<Item = String>) -> std::result::Result<
 }
 
 fn install_self() -> Result<()> {
+    // 指定了独立 store（测试、演示、agent 在 worktree 里验证）就是隔离运行：不改用户全局的
+    // ~/.gsdv/hooks、~/.claude、~/.codex。否则临时构建会把全局 hook 指到随后被删掉的二进制，
+    // 之后每个 agent 会话的 hook 都报错。
+    if skip_global_install() {
+        return Ok(());
+    }
     let current = std::env::current_exe().context("failed to resolve current executable")?;
     install_agent_status_hook(&current)?;
     install_codex_hooks()?;
@@ -160,6 +166,15 @@ fn install_self() -> Result<()> {
     install_chart_check_hook(&current)?;
     install_agent_skills()?;
     Ok(())
+}
+
+/// 隔离运行（设置了 `GSDV_STORE_PATH`）时不安装全局 hook / skill。
+fn skip_global_install() -> bool {
+    skip_global_install_for(std::env::var_os("GSDV_STORE_PATH").as_deref())
+}
+
+fn skip_global_install_for(store_path: Option<&std::ffi::OsStr>) -> bool {
+    store_path.is_some_and(|path| !path.is_empty())
 }
 
 fn install_agent_status_hook(gsdv_exe: &Path) -> Result<()> {

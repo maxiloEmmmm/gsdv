@@ -83,6 +83,8 @@ pub struct MarkPrep {
     pub state: MarkState,
     /// 每个通道对应的比例尺下标（`view.scales`）。
     pub scale_of: Vec<(Arc<str>, usize)>,
+    /// 不影响渲染的提示（例如 encode 里像是拼错的字段名：按 G2 语义当常量渲染，但多半是写错了）。
+    pub warnings: Vec<crate::prepare::SpecError>,
 }
 
 impl std::fmt::Debug for MarkPrep {

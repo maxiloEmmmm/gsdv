@@ -69,6 +69,8 @@ pub(crate) enum Verdict {
         width: u16,
         height: u16,
         preview: String,
+        /// 不影响渲染的警告（例如 encode 里像是拼错的字段名；G2 把它当常量）。
+        warnings: Vec<String>,
     },
     /// 没有错误，但一个图元都没画出来。
     Empty {
@@ -125,17 +127,19 @@ pub(crate) fn check_source(source: &str, first_line: usize, columns: u16) -> Ver
             width,
             height,
             preview,
+            warnings: chart.warnings().iter().map(ToString::to_string).collect(),
         }
     }
 }
 
 const USAGE: &str =
-    "usage: gsdv chart-check [--render] [--width N] [--quiet] <file.md|spec.json|->...";
+    "usage: gsdv chart-check [--strict] [--render] [--width N] [--quiet] <file.md|spec.json|->...";
 
 /// `gsdv chart-check` 入口：打印报告，返回退出码。
 pub(crate) fn run(args: impl IntoIterator<Item = String>) -> i32 {
     let mut render = false;
     let mut quiet = false;
+    let mut strict = false;
     let mut columns = DEFAULT_COLUMNS;
     let mut files = Vec::new();
     let mut args = args.into_iter();
@@ -143,6 +147,7 @@ pub(crate) fn run(args: impl IntoIterator<Item = String>) -> i32 {
         match arg.as_str() {
             "--render" => render = true,
             "--quiet" | "-q" => quiet = true,
+            "--strict" => strict = true,
             "--width" => match args.next().and_then(|v| v.parse().ok()) {
                 Some(width) => columns = width,
                 None => {
@@ -162,13 +167,20 @@ pub(crate) fn run(args: impl IntoIterator<Item = String>) -> i32 {
         return 2;
     }
     let mut out = String::new();
-    let code = report(&files, render, quiet, columns, &mut out);
+    let code = report(&files, render, quiet, strict, columns, &mut out);
     print!("{out}");
     code
 }
 
 /// 检查文件并把报告写进 `out`，返回退出码。
-fn report(files: &[String], render: bool, quiet: bool, columns: u16, out: &mut String) -> i32 {
+fn report(
+    files: &[String],
+    render: bool,
+    quiet: bool,
+    strict: bool,
+    columns: u16,
+    out: &mut String,
+) -> i32 {
     use std::fmt::Write;
     let (mut checked, mut failed, mut warned) = (0, 0, 0);
     for file in files {
@@ -214,8 +226,16 @@ fn report(files: &[String], render: bool, quiet: bool, columns: u16, out: &mut S
                     width,
                     height,
                     preview,
+                    warnings,
                 } => {
-                    if !quiet {
+                    if !warnings.is_empty() {
+                        warned += 1;
+                        let _ =
+                            writeln!(out, "! {label}: {kind}, {elements} marks, {width}×{height}");
+                        for warning in &warnings {
+                            let _ = writeln!(out, "    {warning}");
+                        }
+                    } else if !quiet {
                         let _ =
                             writeln!(out, "✓ {label}: {kind}, {elements} marks, {width}×{height}");
                     }
@@ -251,7 +271,8 @@ fn report(files: &[String], render: bool, quiet: bool, columns: u16, out: &mut S
             "{checked} chart(s): {failed} error(s), {warned} warning(s)"
         );
     }
-    i32::from(failed > 0)
+    // `--strict`：警告（多半是拼错的字段名、画不出图元）也算失败，agent 提交前自检用。
+    i32::from(failed > 0 || (strict && warned > 0))
 }
 
 fn indent(text: &str, out: &mut String) {

@@ -22,6 +22,7 @@ struct Options {
     render: bool,
     ansi: bool,
     quiet: bool,
+    strict: bool,
     width: u16,
     files: Vec<String>,
 }
@@ -31,6 +32,7 @@ fn parse_args() -> Result<Options, String> {
         render: false,
         ansi: false,
         quiet: false,
+        strict: false,
         width: 80,
         files: Vec::new(),
     };
@@ -43,13 +45,15 @@ fn parse_args() -> Result<Options, String> {
                 o.ansi = true;
             }
             "--quiet" | "-q" => o.quiet = true,
+            // 警告（例如 encode 里像是拼错的字段名）也算失败：agent 自检时用。
+            "--strict" => o.strict = true,
             "--width" => {
                 let v = args.next().ok_or("--width 需要一个数字")?;
                 o.width = v.parse().map_err(|_| format!("--width 不是数字：{v}"))?;
             }
             "-h" | "--help" => {
                 return Err(
-                    "用法：validate [--render|--ansi] [--width N] [--quiet] <file.md|spec.json|->..."
+                    "用法：validate [--strict] [--render|--ansi] [--width N] [--quiet] <file.md|spec.json|->..."
                         .into(),
                 );
             }
@@ -58,7 +62,7 @@ fn parse_args() -> Result<Options, String> {
     }
     if o.files.is_empty() {
         return Err(
-            "用法：validate [--render|--ansi] [--width N] [--quiet] <file.md|spec.json|->..."
+            "用法：validate [--strict] [--render|--ansi] [--width N] [--quiet] <file.md|spec.json|->..."
                 .into(),
         );
     }
@@ -157,7 +161,7 @@ fn main() {
     if !options.quiet || failed > 0 || warned > 0 {
         println!("{checked} 个 spec：{failed} 个错误，{warned} 个警告");
     }
-    if failed > 0 {
+    if failed > 0 || (options.strict && warned > 0) {
         std::process::exit(1);
     }
 }
@@ -217,6 +221,9 @@ fn check(item: &Item, validator: &jsonschema::Validator, options: &Options) -> O
         .get("type")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("view");
+    if !r.warnings.is_empty() {
+        return Outcome::Warn(format!("{kind}：{}", r.warnings.join("；")), preview);
+    }
     if r.elements == 0 {
         return Outcome::Warn(
             format!(

@@ -388,6 +388,20 @@ impl Chart {
         self.error.as_ref()
     }
 
+    /// 不影响渲染的警告（例如 encode 里像是拼错的字段名，按 G2 语义当常量渲染）。
+    /// 没有 prepare 过、或 prepare 失败时为空；需要时先调用 `render` / `layout`。
+    pub fn warnings(&self) -> Vec<SpecError> {
+        self.prepared
+            .as_ref()
+            .map(|p| {
+                p.views
+                    .iter()
+                    .flat_map(|v| v.marks.iter().flat_map(|m| m.warnings.iter().cloned()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// 布局（按尺寸与影响布局的状态缓存）。
     pub fn layout(&mut self, width: u16, height: u16, state: &ChartState) -> Option<&Plan> {
         self.layout_at(width, height, state, Instant::now())
