@@ -6,6 +6,7 @@ use crate::interact::{self, view_at};
 use crate::plan::Plan;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use termchart::model::Element;
+use termchart::opts::Opt;
 use termchart::state::ChartState;
 
 /// tooltip 内容。
@@ -117,6 +118,70 @@ pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
     })
 }
 
+/// 框选交互的选项（`brushHighlight` / `brushXFilter` / …里第一个对象）。
+fn brush_options(inter: &Opt) -> Opt {
+    inter
+        .as_obj()
+        .into_iter()
+        .flat_map(|o| o.iter())
+        .find(|(k, v)| k.starts_with("brush") && matches!(v, Opt::Obj(_)))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+/// 框选遮罩（`maskFill` 默认 #777、`maskOpacity` 默认 0.3）与两端手柄（`maskHandleWRender` /
+/// `maskHandleERender`：G 图形树相对边的中点，或注册的图形闭包按画布 px 调用）。
+fn paint_brush_mask(canvas: &mut Canvas<'_>, inter: &Opt, r: Rect) {
+    let o = brush_options(inter);
+    let opacity = o.get("maskOpacity").num().unwrap_or(0.3) as f32;
+    let fill = o
+        .get("maskFill")
+        .str()
+        .and_then(|s| crate::style::parse_paint(s, 1.0))
+        .map_or(Color32::from_rgb(0x77, 0x77, 0x77), |p| p.color())
+        .gamma_multiply(opacity);
+    canvas.rect(r, [0.0; 4], Some(fill), None);
+    let mid = f64::from(r.center().y);
+    for (edge, key) in [(r.min.x, "W"), (r.max.x, "E")] {
+        let render = o.get(&format!("maskHandle{key}Render"));
+        if render.is_null() {
+            continue;
+        }
+        let color = o
+            .get(&format!("maskHandle{key}Fill"))
+            .str()
+            .and_then(|s| crate::style::parse_paint(s, 1.0))
+            .map_or(Color32::from_rgb(0x17, 0x83, 0xFF), |p| p.color());
+        let [cr, cg, cb, _] = color.to_srgba_unmultiplied();
+        let ex = f64::from(edge);
+        let args = termchart::shape::ShapeArgs {
+            part: "mask",
+            x: ex,
+            y: mid,
+            center: (ex, mid),
+            label: key.to_string(),
+            color: termchart::color::Rgb(cr, cg, cb),
+            bounds: (
+                f64::from(r.min.x),
+                f64::from(r.min.y),
+                f64::from(r.width()),
+                f64::from(r.height()),
+            ),
+            cell_px: (1.0, 1.0),
+            ..Default::default()
+        };
+        let Some((tree, from_fn)) = termchart::shape::resolve(render, "", &args) else {
+            continue;
+        };
+        let m = if from_fn {
+            termchart::shape::Affine::default()
+        } else {
+            termchart::shape::Affine::translate(ex, mid)
+        };
+        crate::gtree::paint_tree(canvas, &tree, m, color);
+    }
+}
+
 /// 画浮层（局部坐标 + `offset`）。
 pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut Canvas<'_>, offset: Vec2) {
     // 框选遮罩。
@@ -131,12 +196,7 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut Canvas<'_>, o
                 .map(|m| m.1.get("interaction").clone())
                 .unwrap_or_default();
             let r = interact::brush_rect(plan, vi, &inter, a, b).translate(offset);
-            canvas.rect(
-                r,
-                [0.0; 4],
-                Some(Color32::from_rgba_unmultiplied(0x77, 0x77, 0x77, 77)),
-                None,
-            );
+            paint_brush_mask(canvas, &inter, r);
         }
     }
     let Some(c) = content(plan, state) else {

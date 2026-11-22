@@ -505,6 +505,12 @@ fn layout_view(
     .flatten()
     .collect::<Vec<_>>();
     let view_fill = fill_of("viewFill");
+    // slider / scrollbar 窗口外的数据：G2 按窗口过滤数据，这里保留相邻点保证连续，所以裁到绘图区。
+    let clip = view.opts.get("clip").bool() == Some(true)
+        || comps.iter().any(|c| {
+            matches!(c.kind, CompKind::Slider | CompKind::Scrollbar)
+                && (c.window.0 > 1e-9 || c.window.1 < 1.0 - 1e-9)
+        });
     ViewPlan {
         rect,
         main,
@@ -521,7 +527,7 @@ fn layout_view(
         view_fill,
         fills,
         frame: (view.opts.get("frame").bool() == Some(true)).then_some(inner),
-        clip: view.opts.get("clip").bool() == Some(true),
+        clip,
     }
 }
 

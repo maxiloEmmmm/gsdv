@@ -31,9 +31,7 @@ fn main() {
             ("logo:wechat", (7, 193, 96)),
             ("logo:chrome", (66, 133, 244)),
         ] {
-            let _ = chart
-                .core_mut()
-                .provide_image_rgba(src, 8, 8, effects::logo(c));
+            let _ = chart.provide_image_rgba(src, 8, 8, effects::logo(c));
         }
         let mut state = ChartState::default();
         if name == "focus-context" {

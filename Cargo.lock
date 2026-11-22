@@ -1353,6 +1353,7 @@ version = "0.1.0"
 dependencies = [
  "earcut",
  "egui",
+ "image",
  "png 0.18.1",
  "resvg",
  "serde_json",

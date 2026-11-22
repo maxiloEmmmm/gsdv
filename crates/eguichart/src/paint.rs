@@ -270,6 +270,58 @@ pub fn window_rect(c: &Comp, track: Rect) -> Rect {
     }
 }
 
+/// slider 的 `handleIconShape`：符号名、注册的图形（闭包按手柄中心、`label` = start / end 调用）或
+/// G 图形树（坐标相对手柄中心）。返回是否画了。
+fn paint_handle_icon(
+    c: &Comp,
+    canvas: &mut Canvas<'_>,
+    center: egui::Pos2,
+    index: usize,
+    size: f32,
+    fill: Color32,
+) -> bool {
+    let icon = c.style.get("handleIconShape");
+    if icon.is_null() {
+        return false;
+    }
+    let [r, g, b, _] = fill.to_srgba_unmultiplied();
+    let (x, y) = (f64::from(center.x), f64::from(center.y));
+    let args = termchart::shape::ShapeArgs {
+        part: "handle",
+        x,
+        y,
+        center: (x, y),
+        radius: f64::from(size),
+        value: if index == 0 { c.window.0 } else { c.window.1 },
+        label: if index == 0 { "start" } else { "end" }.to_string(),
+        color: Rgb(r, g, b),
+        bounds: (
+            x - f64::from(size),
+            y - f64::from(size),
+            2.0 * f64::from(size),
+            2.0 * f64::from(size),
+        ),
+        cell_px: (1.0, 1.0),
+        ..Default::default()
+    };
+    if let Some(name) = icon.str()
+        && termchart::shape::registered("", name).is_none()
+    {
+        crate::shape::symbol(canvas, name, center, size / 2.0, fill, 1.0);
+        return true;
+    }
+    let Some((tree, from_fn)) = termchart::shape::resolve(icon, "", &args) else {
+        return false;
+    };
+    let m = if from_fn {
+        termchart::shape::Affine::default()
+    } else {
+        termchart::shape::Affine::translate(x, y)
+    };
+    crate::gtree::paint_tree(canvas, &tree, m, fill);
+    true
+}
+
 fn paint_slider(c: &Comp, canvas: &mut Canvas<'_>) {
     let st = &c.style;
     let size = num(st, "trackSize", 16.0) as f32;
@@ -341,8 +393,12 @@ fn paint_slider(c: &Comp, canvas: &mut Canvas<'_>) {
         } else {
             Rect::from_center_size(*p, vec2(icon * 2.4, icon))
         };
-        canvas.rect(r, [2.0; 4], Some(fill), Some((1.0, stroke)));
-        if horizontal {
+        if paint_handle_icon(c, canvas, *p, i, icon, fill) {
+            // 自定义手柄图形（handleIconShape）。
+        } else {
+            canvas.rect(r, [2.0; 4], Some(fill), Some((1.0, stroke)));
+        }
+        if horizontal && st.get("handleIconShape").is_null() {
             for dx in [-1.5, 1.5] {
                 canvas.line(
                     pos2(p.x + dx, p.y - icon * 0.5),

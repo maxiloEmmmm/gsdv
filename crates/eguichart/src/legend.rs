@@ -81,6 +81,9 @@ fn leak(s: &str) -> &'static str {
     }
 }
 
+/// 图例标记是 `itemMarker` 里的 G 图形树（坐标相对标记中心）。
+const TREE_MARKER: &str = "\u{0}tree";
+
 /// 分类图例：项的位置（G2 flex 布局，横排换行，超过 maxRows 分页）。
 pub fn finish_category(
     c: &mut Comp,
@@ -159,9 +162,24 @@ pub fn finish_category(
             }
         }
         let rect = Rect::from_min_size(origin + vec2(x, y), vec2(w, item_h));
-        let marker_name = match shape_scale {
-            Some(s) => Arc::from(leak(s.map_str(&e.0).as_deref().unwrap_or("point"))),
-            None => base_marker.clone(),
+        let item_marker = c.style.get("itemMarker");
+        // 回调 / 表达式 / 图形树：按项求值（`d` 是项的值，`i` 是序号）。
+        let custom = (!item_marker.is_null() && item_marker.str().is_none())
+            .then(|| {
+                termchart::shape::item_marker_spec(
+                    item_marker,
+                    &e.1,
+                    &e.0,
+                    e.2,
+                    items.len(),
+                )
+            })
+            .flatten();
+        let marker_name = match (custom, shape_scale) {
+            (Some(termchart::shape::ItemMarkerSpec::Named(n)), _) => Arc::from(n.as_str()),
+            (Some(termchart::shape::ItemMarkerSpec::Tree(_)), _) => Arc::from(TREE_MARKER),
+            (None, Some(s)) => Arc::from(leak(s.map_str(&e.0).as_deref().unwrap_or("point"))),
+            (None, None) => base_marker.clone(),
         };
         let hidden = state.is_hidden(vi, &desc.key, &e.0.to_key());
         let color = theme::rgba(e.2, if hidden { 0.25 } else { 1.0 });
@@ -313,6 +331,21 @@ fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
                 termchart::shape::Affine::default(),
                 color,
             );
+        } else if &*it.marker == TREE_MARKER {
+            crate::gtree::paint_tree(
+                canvas,
+                st.get("itemMarker"),
+                termchart::shape::Affine::translate(f64::from(center.x), f64::from(center.y)),
+                color,
+            );
+        } else if crate::image::is_image_src(&it.marker, canvas.images) {
+            // 图片标记：标记大小的方块（G2 image marker）。
+            let r = Rect::from_center_size(center, vec2(marker, marker));
+            let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+            let opacity = if faded { 0.35 } else { 1.0 };
+            if !canvas.image(&it.marker, quad, opacity) {
+                symbol(canvas, "point", center, marker / 2.0, color, 2.0);
+            }
         } else {
             symbol(canvas, &it.marker, center, marker / 2.0, color, 2.0);
         }

@@ -124,6 +124,23 @@ fn node_paint(canvas: &mut Canvas<'_>, node: &Opt, outer: Affine, color: Color32
             }
         }
         "text" => paint_text(canvas, style, m, color, opacity),
+        "image" => {
+            // G Image：`src`（或旧名 `img`）画进 (x, y, width, height)，缺宽高时用图片固有尺寸。
+            let src = style
+                .get("src")
+                .str()
+                .or_else(|| style.get("img").str())
+                .unwrap_or("");
+            let natural = canvas.image_size(src).unwrap_or([0, 0]);
+            let w = style.get("width").num().unwrap_or(natural[0] as f64);
+            let h = style.get("height").num().unwrap_or(natural[1] as f64);
+            let (x, y) = (num("x"), num("y"));
+            let quad = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|p| {
+                let (px, py) = m.apply(p);
+                pos2(px as f32, py as f32)
+            });
+            canvas.image(src, quad, opacity as f32);
+        }
         _ => {}
     }
     let to_px = |pts: &Vec<(f64, f64)>| -> Vec<Pos2> {
