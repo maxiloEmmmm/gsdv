@@ -82,6 +82,7 @@ pub fn paint(
             }
         }
         "link" | "connector" => paint_link(el, st, shape, view, canvas),
+        "packCircle" => paint_pack_circle(el, st, canvas),
         "vector" => paint_vector(el, st, view, canvas),
         "box" | "boxplot" => paint_box(el, st, view, canvas),
         "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape" | "image"
@@ -725,6 +726,26 @@ pub fn symbol_styled(
             }
         }
     }
+}
+
+/// pack 的圆：几何是圆的左、右、上、下四个点（termchart `packCircle`）。
+fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut Canvas<'_>) {
+    let [l, r, t, b] = match el.points.as_slice() {
+        [l, r, t, b, ..] => [*l, *r, *t, *b].map(px),
+        _ => return,
+    };
+    let c = pos2((l.x + r.x) / 2.0, (t.y + b.y) / 2.0);
+    let radius = (r.x - l.x) / 2.0;
+    if !finite(c) || !radius.is_finite() {
+        return;
+    }
+    let fill = st.fill.as_ref().map(Paint::color);
+    let stroke = st
+        .stroke
+        .as_ref()
+        .filter(|_| st.line_width > 0.0)
+        .map(|s| (st.line_width, s.color()));
+    canvas.circle(c, radius, fill, stroke);
 }
 
 fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {

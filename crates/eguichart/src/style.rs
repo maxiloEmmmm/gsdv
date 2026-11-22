@@ -302,6 +302,7 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
         .is_some_and(|c| !c.constant || c.visual)
         || mk.state.channel("color").is_some();
     let has_opacity_channel = mk.state.channel("opacity").is_some();
+    let pack_default = kind == "packCircle" && opts.get("_g2DefaultColor").bool() == Some(true);
     let mtheme = theme.get(theme_mark(kind));
     let theme_color = theme
         .get("color")
@@ -410,11 +411,27 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
                 _ => {}
             }
             // 默认线宽：描边类 1；填充类有显式 stroke 时 1，否则 0（G2 interval / point）。
-            let lw_default = if attr == "stroke" || !st.get("stroke").is_null() {
+            let mut lw_default = if attr == "stroke" || !st.get("stroke").is_null() {
                 1.0
             } else {
                 0.0
             };
+            // G2 pack 没有颜色编码时：叶子 #ddd 填充无描边，其余节点白底黑边。
+            if pack_default {
+                let leaf = data.get(el.index as usize, "height").as_f64() == Some(0.0);
+                if st.get("fill").is_null() {
+                    let c = if leaf {
+                        Rgb(0xdd, 0xdd, 0xdd)
+                    } else {
+                        Rgb(0xff, 0xff, 0xff)
+                    };
+                    fill = Some(solid(c, fill_opacity));
+                }
+                if st.get("stroke").is_null() {
+                    stroke = (!leaf).then(|| solid(Rgb(0, 0, 0), stroke_opacity));
+                    lw_default = if leaf { 0.0 } else { 1.0 };
+                }
+            }
             let line_width = numk("lineWidth").unwrap_or(lw_default) as f32;
             let dash: Vec<f32> = match get("lineDash") {
                 Some(Opt::Arr(a)) => a.iter().filter_map(|v| v.num().map(|x| x as f32)).collect(),
