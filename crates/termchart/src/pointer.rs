@@ -502,16 +502,28 @@ pub(crate) fn fisheye_coordinate(view: &ViewPrep, vi: usize, state: &ChartState)
 
 /// chartIndex：以指针 x 处的值为基准，把每条折线归一化（G2 用 normalizeY 的 basis 重绘），
 /// y 定义域取 `[1/k, k]`，k 为各系列最大值与最小值之比的最大者。
+///
+/// 指针还没进来时以第一个 x 为基准（G2 渲染后先 `updateBasisByRerender([0, 0])`）。
 pub(crate) fn chart_index_view(view: &ViewPrep, vi: usize, state: &ChartState) -> Option<ViewPrep> {
-    let (v, focus) = state.chart_index?;
-    if v != vi || !view_enabled(view, "chartIndex") {
+    if !view_enabled(view, "chartIndex") {
         return None;
     }
+    let pointer = match state.chart_index {
+        Some((v, _)) if v != vi => return None,
+        other => other.map(|(_, f)| f),
+    };
     let mi = view.marks.iter().position(|m| &*m.kind == "line")?;
     let mut out = view.clone();
     let mark = &mut out.marks[mi];
     let st = &mark.state;
     let (xc, yc) = (st.channel("x")?, st.channel("y")?);
+    let focus = pointer.unwrap_or_else(|| {
+        st.index
+            .iter()
+            .map(|&r| xc.column.num(r as usize))
+            .filter(|x| x.is_finite())
+            .fold(f64::INFINITY, f64::min)
+    });
     let key = st.channel("series").or_else(|| st.channel("color"));
     let mut groups: Vec<(Arc<str>, Vec<u32>)> = Vec::new();
     for &r in &st.index {

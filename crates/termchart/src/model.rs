@@ -417,6 +417,10 @@ pub struct AxisStyle {
     pub line: Option<Rgb>,
     /// 标题。
     pub title: Option<Rgb>,
+    /// 网格线颜色（G2 `gridStroke`）。
+    pub grid: Option<Rgb>,
+    /// 网格线字形：G2 `gridLineWidth` / `gridLineDash` 换成终端字形（见 [`GridLine`]）。
+    pub grid_line: GridLine,
     /// 刻度标签竖排：1 从上往下读（顺时针 90°），-1 从下往上读（逆时针 90°），0 横排。
     pub label_dir: i8,
     /// 标题竖排（同上）。
@@ -438,6 +442,53 @@ pub fn rotate_dir(transform: Option<&str>) -> i8 {
     }
 }
 
+/// 直角坐标网格线的字形：终端里线宽只有"细 / 粗"，虚实由字形决定。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GridLine {
+    /// 主题默认（虚线 `┄ ┆`）。
+    #[default]
+    Default,
+    /// 实线 `─ │`（`gridLineDash: [0, 0]` 或 `gridLineWidth` ≥ 2）。
+    Solid,
+    /// 粗线 `━ ┃`（`gridLineWidth` ≥ 4）。
+    Heavy,
+    /// 不画（`gridLineWidth: 0`、`gridStrokeOpacity: 0`）。
+    Hidden,
+}
+
+impl GridLine {
+    /// 从坐标轴选项读取（`gridLineWidth` 也接受 `gridStrokeWidth` 的写法）。
+    pub fn of(o: &crate::opts::Opt) -> GridLine {
+        let width = o
+            .get("gridLineWidth")
+            .num()
+            .or_else(|| o.get("gridStrokeWidth").num());
+        let opacity = o
+            .get("gridStrokeOpacity")
+            .num()
+            .or_else(|| o.get("gridOpacity").num());
+        let dash = o.get("gridLineDash").arr();
+        let dash_solid = !dash.is_empty() && dash.iter().all(|d| d.num() == Some(0.0));
+        match width {
+            Some(w) if w <= 0.0 => GridLine::Hidden,
+            _ if opacity.is_some_and(|a| a <= 0.0) => GridLine::Hidden,
+            Some(w) if w >= 4.0 => GridLine::Heavy,
+            Some(w) if w >= 2.0 => GridLine::Solid,
+            _ if dash_solid => GridLine::Solid,
+            _ => GridLine::Default,
+        }
+    }
+
+    /// 横、竖网格线的字形；`Default` 用主题的。
+    pub fn glyphs(self, theme_h: char, theme_v: char) -> (char, char) {
+        match self {
+            GridLine::Solid => ('─', '│'),
+            GridLine::Heavy => ('━', '┃'),
+            GridLine::Default | GridLine::Hidden => (theme_h, theme_v),
+        }
+    }
+}
+
 impl AxisStyle {
     /// 从坐标轴选项读取。
     pub fn of(o: &crate::opts::Opt) -> AxisStyle {
@@ -449,6 +500,8 @@ impl AxisStyle {
         AxisStyle {
             line: color("lineStroke"),
             title: color("titleFill"),
+            grid: color("gridStroke"),
+            grid_line: GridLine::of(o),
             label_dir: rotate_dir(o.get("labelTransform").str()),
             title_dir: rotate_dir(o.get("titleTransform").str()),
         }

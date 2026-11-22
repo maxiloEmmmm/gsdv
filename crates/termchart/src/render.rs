@@ -205,11 +205,12 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
         draw_polar_grid(view, theme, raster, canvas);
     }
     let (px, py, pw, ph) = view.plot;
-    let style = theme.grid;
     for axis in &view.axes {
-        if !axis.grid {
+        if !axis.grid || axis.colors.grid_line == crate::model::GridLine::Hidden {
             continue;
         }
+        let style = tick_style(theme.grid, grid_stroke(axis.colors.grid, theme), theme);
+        let (grid_h, grid_v) = axis.colors.grid_line.glyphs(theme.grid_h, theme.grid_v);
         match axis.position {
             "left" | "right" => {
                 for t in &axis.ticks {
@@ -224,7 +225,7 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                         continue;
                     }
                     for x in px as i32..(px + pw) as i32 {
-                        raster.put(x, row, theme.grid_h, style);
+                        raster.put(x, row, grid_h, style);
                     }
                 }
             }
@@ -235,7 +236,7 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                         continue;
                     }
                     for y in py as i32..(py + ph) as i32 {
-                        raster.put(col, y, theme.grid_v, style);
+                        raster.put(col, y, grid_v, style);
                     }
                 }
             }
@@ -274,18 +275,27 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
     };
     // 辐射线（圆弧轴的网格、雷达的轴线）。
     let mut spokes: Vec<f64> = Vec::new();
-    if arc.is_some_and(|a| a.grid) || radar.iter().any(|a| a.line) {
+    let shows_grid =
+        |a: &crate::model::AxisPlan| a.grid && a.colors.grid_line != crate::model::GridLine::Hidden;
+    if arc.is_some_and(shows_grid) || radar.iter().any(|a| a.line) {
         spokes = angles.clone();
     }
     // 同心环：（归一化半径，是否多边形）。
     let mut rings: Vec<(f64, bool)> = Vec::new();
+    let mut ring_color = None;
     for axis in &view.axes {
         match axis.position {
-            "radius" | "radius-line" if axis.grid => {
+            "radius" | "radius-line" | "radar" if shows_grid(axis) && ring_color.is_none() => {
+                ring_color = axis.colors.grid;
+            }
+            _ => {}
+        }
+        match axis.position {
+            "radius" | "radius-line" if shows_grid(axis) => {
                 let polygon = axis.position == "radius-line" && angles.len() >= 3;
                 rings.extend(axis.ticks.iter().map(|t| (t.pos, polygon)));
             }
-            "radar" if axis.grid => {
+            "radar" if shows_grid(axis) => {
                 rings.extend(axis.ticks.iter().map(|t| (t.pos, angles.len() >= 3)));
             }
             _ => {}
@@ -304,7 +314,12 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
         .fg
         .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
         .unwrap_or(Rgb(90, 90, 90));
-    canvas.set_paint(Paint::opaque(grid_color, 0, crate::raster::NO_ELEMENT));
+    // `gridStroke`：按白色页面写的颜色在终端底色上看不清时退回主题色（同 tick_style）。
+    let paint = |c: Option<Rgb>| {
+        let c = grid_stroke(c, theme).unwrap_or(grid_color);
+        Paint::opaque(c, 0, crate::raster::NO_ELEMENT)
+    };
+    canvas.set_paint(paint(ring_color));
     // 由外向内画（最外圈是边界，总保留）；与上一个保留的环相距不到 RING_GAP 的环跳过：
     // 一行一圈的同心环在终端里只是一片点阵，盖过数据。
     rings.sort_by(|a, b| {
@@ -330,6 +345,7 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
         last_r = r;
         canvas.polyline(&pts);
     }
+    canvas.set_paint(paint(arc.and_then(|a| a.colors.grid)));
     if spokes.len() >= 2 {
         // 外圈上相邻辐射线的平均间距（视觉格）。
         let ends: Vec<((f64, f64), (f64, f64))> = spokes
@@ -928,6 +944,14 @@ pub(crate) fn apply_effects(
 /// 刻度自己的颜色（`labelFill` / `tickStroke`）覆盖主题样式。G2 示例的颜色是按白色页面选的
 /// （例如 `#000` 的标签），与终端底色（主题背景；未知时按主题的配色假定深色）对比不足时用主题色，
 /// 否则标签看不见。
+/// `gridStroke`：G2 按白色页面写网格色。白底上很淡的网格（`#efefef`）是"弱化"的意思，
+/// 深色终端里原样画出来反而最亮，这时用主题的网格色；在终端底色上看不清的也退回主题色。
+fn grid_stroke(c: Option<Rgb>, theme: &Theme) -> Option<Rgb> {
+    let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+    c.filter(|c| c.contrast(page) >= 2.0)
+        .filter(|c| c.contrast(Rgb(255, 255, 255)) >= 1.5)
+}
+
 pub(crate) fn tick_style(base: Style, color: Option<Rgb>, theme: &Theme) -> Style {
     let page = theme.background.unwrap_or(Rgb(30, 30, 30));
     let color = color.filter(|c| c.contrast(page) >= 2.0);
@@ -1147,7 +1171,13 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         continue;
                     }
                     taken.push((row, x0, x1));
-                    raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
+                    raster.text(
+                        x0,
+                        row,
+                        &t.label,
+                        tick_style(theme.muted, t.fill, theme),
+                        view.rect.0 + view.rect.2,
+                    );
                 }
                 // 标题：圆（弧）下方一行居中；放不下时放在上方。
                 if let Some(title) = &axis.title {
@@ -1528,12 +1558,17 @@ fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
     }
     let (vx, vy, vw, vh) = view.rect;
     let (px, py, pw, ph) = view.plot;
-    let plot = (
-        px.floor() as i32 - 1,
-        py.floor() as i32 - 1,
-        (px + pw).ceil() as i32 - px.floor() as i32 + 2,
-        (py + ph).ceil() as i32 - py.floor() as i32 + 2,
+    // 主区域的框在绘图区外一圈；绘图区贴着视图边（`axis: false`、padding 0）时收回视图里，
+    // 否则整个框都在画布外。
+    let (x0, y0) = (
+        (px.floor() as i32 - 1).max(vx),
+        (py.floor() as i32 - 1).max(vy),
     );
+    let (x1, y1) = (
+        ((px + pw).ceil() as i32 + 1).min(vx + vw),
+        ((py + ph).ceil() as i32 + 1).min(vy + vh),
+    );
+    let plot = (x0, y0, x1 - x0, y1 - y0);
     for (name, (x, y, w, h)) in [
         ("view", (vx, vy, vw, vh)),
         ("plot", (vx, vy, vw, vh)),
@@ -1726,14 +1761,52 @@ fn draw_legends(
                     Style::fg(color),
                 ),
             }
-            let mut style = theme.muted;
+            // G2 `itemLabelFill`、`itemBackgroundFill`（+ `itemBackgroundFillOpacity`）：常量或按项求值。
+            let item_color = |k: &str| legend_item_color(l.opts.get(k), it, idx);
+            let mut style = tick_style(theme.muted, item_color("itemLabelFill"), theme);
             if hidden {
                 style.attrs |= attr::DIM;
+            }
+            if let Some(bg) = item_color("itemBackgroundFill").filter(|_| !hidden) {
+                let a = l
+                    .opts
+                    .get("itemBackgroundFillOpacity")
+                    .num()
+                    .or_else(|| l.opts.get("itemBackgroundOpacity").num())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0);
+                let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+                let bg = page.lerp(bg, a);
+                for x in it.x..it.x + it.width {
+                    if let Some(c) = raster.cell_mut(x, it.y) {
+                        c.bg = Some(bg);
+                    }
+                }
+                style.bg = Some(bg);
             }
             raster.text(it.x + 2, it.y, &it.label, style, it.x + it.width);
             raster.set_hit(it.x, it.y, crate::raster::NO_ELEMENT);
         }
     }
+}
+
+/// 图例项的颜色选项：颜色字符串，或按项求值的表达式（`d.color`、`i`，同 `itemMarker`）。
+fn legend_item_color(
+    o: &crate::opts::Opt,
+    it: &crate::model::LegendItem,
+    idx: usize,
+) -> Option<Rgb> {
+    if let Some(c) = o.str().and_then(Rgb::parse) {
+        return Some(c);
+    }
+    let e = crate::expr::Expr::parse(o.expr_src()?).ok()?;
+    let scope = crate::guide::LegendScope {
+        label: it.label.clone(),
+        value: it.value.clone(),
+        color: it.color,
+        index: idx,
+    };
+    Rgb::parse(&e.eval(&scope).to_string())
 }
 
 /// 断轴（`breaks`）：断开区间的中线上画一行（列）`≈`，盖住穿过它的柱子与坐标轴线（G2 的白色波浪带）。

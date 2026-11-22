@@ -249,10 +249,24 @@ pub fn time(min: i64, max: i64, target: usize, offset_ms: i64) -> TimeTicks {
     let span = (hi - lo).max(1);
     let target = target.max(2) as i64;
     if span < 2_000 {
-        let ticks = linear(lo as f64, hi as f64, target as usize, false);
+        // 毫秒是最小单位：跨度只有几毫秒时步长不能小于 1ms（否则取整后刻度重复）。
+        // 相对时间戳本身跨度太小（几毫秒 / 1.6e12），按退化范围处理；先减去起点再取刻度。
+        let base = lo - lo.rem_euclid(1_000);
+        let ticks = linear(
+            (lo - base) as f64,
+            (hi - base) as f64,
+            target.min(span) as usize,
+            false,
+        );
         let step = (ticks.step.round() as i64).max(1);
+        let mut values: Vec<i64> = ticks
+            .values
+            .iter()
+            .map(|v| base + v.round() as i64)
+            .collect();
+        values.dedup();
         return TimeTicks {
-            values: ticks.values.iter().map(|v| v.round() as i64).collect(),
+            values,
             unit: Unit::Millisecond,
             step,
         };

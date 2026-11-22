@@ -99,3 +99,11 @@ fn d3_log_ticks_take_multiples_within_few_decades() {
         vec![1.0, 100.0, 10_000.0, 1_000_000.0, 100_000_000.0]
     );
 }
+
+#[test]
+fn millisecond_time_ticks_do_not_repeat_on_tiny_spans() {
+    let start = 1_687_923_033_900;
+    let ticks = time(start, start + 3, 5, 0);
+    assert_eq!(ticks.values, vec![start, start + 1, start + 2, start + 3]);
+    assert_eq!(ticks.step, 1);
+}

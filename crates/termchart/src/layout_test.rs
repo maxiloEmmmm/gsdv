@@ -834,6 +834,184 @@ fn labels_use_padding_where_no_axis_is_drawn_and_scrollbar_stays_clear() {
 }
 
 #[test]
+fn polar_category_labels_use_the_room_beside_the_circle() {
+    let spec = r#"{
+      "type": "line",
+      "coordinate": {"type": "polar"},
+      "data": [
+        {"k": "Research and Development", "v": 3},
+        {"k": "Customer Support", "v": 5},
+        {"k": "Administration", "v": 4},
+        {"k": "Marketing Operations", "v": 2}
+      ],
+      "encode": {"x": "k", "y": "v"}
+    }"#;
+    let (_, wide) = render(spec, 160, 30);
+    assert!(wide.contains("Research and Development"), "{wide}");
+    assert!(wide.contains("Marketing Operations"), "{wide}");
+    let (_, narrow) = render(spec, 40, 20);
+    assert!(!narrow.contains("Research and Development"));
+}
+
+const LEGEND_BARS: &str = r#"{"type": "interval",
+  "data": [{"g": "Aa", "v": 3}, {"g": "Bb", "v": 5}],
+  "encode": {"x": "g", "y": "v", "color": "g"}, "legend": {"color": LEGEND}}"#;
+
+#[test]
+fn legend_layout_justify_content_aligns_the_items() {
+    let spec = |legend: &str| LEGEND_BARS.replace("LEGEND", legend);
+    let (_, start) = render(
+        &spec(r#"{"layout": {"justifyContent": "flex-start"}}"#),
+        60,
+        12,
+    );
+    assert!(start.lines().next().unwrap().starts_with("■ Aa"), "{start}");
+    let (_, end) = render(
+        &spec(r#"{"layout": {"justifyContent": "flex-end"}}"#),
+        60,
+        12,
+    );
+    assert!(end.lines().next().unwrap().trim_end().ends_with("■ Bb"));
+    assert!(end.lines().next().unwrap().trim_end().chars().count() >= 59);
+}
+
+#[test]
+fn legend_item_value_text_follows_the_label() {
+    let spec = LEGEND_BARS.replace("LEGEND", r#"{"itemValueText": {"expr": "[10, 20][i]"}}"#);
+    let (_, text) = render(&spec, 60, 12);
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.contains("■ Aa 10") && first.contains("■ Bb 20"),
+        "{first}"
+    );
+}
+
+#[test]
+fn legend_position_center_lists_items_in_the_middle() {
+    let spec = r#"{"type": "interval", "coordinate": {"type": "theta", "innerRadius": 0.5},
+      "data": [{"g": "Aa", "v": 3}, {"g": "Bb", "v": 5}],
+      "transform": [{"type": "stackY"}],
+      "encode": {"y": "v", "color": "g"}, "legend": {"color": {"position": "center"}}}"#;
+    let (_, text) = render(spec, 60, 20);
+    let lines: Vec<&str> = text.lines().collect();
+    let row_a = lines.iter().position(|l| l.contains("■ Aa")).expect("Aa");
+    let row_b = lines.iter().position(|l| l.contains("■ Bb")).expect("Bb");
+    assert_eq!(row_b, row_a + 1, "{text}");
+    assert!((7..=12).contains(&row_a), "{text}");
+    let col = lines[row_a].split("■ Aa").next().unwrap().chars().count();
+    assert!((20..=36).contains(&col), "{text}");
+}
+
+#[test]
+fn view_style_of_a_composite_view_is_its_area_style() {
+    let spec = r##"{"type": "view", "style": {"mainStroke": "#5B8FF9"}, "axis": false,
+      "children": [{"type": "point", "data": [{"x": 1, "y": 1}, {"x": 2, "y": 3}],
+                    "encode": {"x": "x", "y": "y"}}]}"##;
+    let (_, text) = render(spec, 40, 12);
+    assert!(text.contains('┌') && text.contains('┘'), "{text}");
+}
+
+#[test]
+fn axis_arrays_honour_tick_method_and_label_formatter() {
+    let axis = r#"{"tickMethod": {"expr": "[0, 7]"},
+                   "labelFormatter": {"expr": "{'0': 'start', '7': 'seven'}[d]"}}"#;
+    let spec = format!(
+        r#"{{"type": "line", "data": [{{"x": 0, "y": 1}}, {{"x": 10, "y": 3}}],
+            "encode": {{"x": "x", "y": "y"}},
+            "axis": {{"x": [{axis}, {axis}]}}}}"#
+    );
+    let (_, text) = render(&spec, 60, 14);
+    assert!(text.contains("seven") && text.contains("start"), "{text}");
+    assert!(!text.contains("10"), "{text}");
+}
+
+#[test]
+fn vertical_x_labels_are_thinned_by_one_column_each() {
+    let spec = r#"{"type": "interval",
+      "data": [{"k": "Alpha", "v": 1}, {"k": "Bravo", "v": 2}, {"k": "Charlie", "v": 3},
+               {"k": "Delta", "v": 4}, {"k": "Echo", "v": 5}, {"k": "Foxtrot", "v": 6}],
+      "encode": {"x": "k", "y": "v"},
+      "axis": {"x": {"labelTransform": "rotate(90)", "title": false}}}"#;
+    let (_, text) = render(spec, 30, 24);
+    let row = text
+        .lines()
+        .find(|l| l.contains('A') && l.contains('B'))
+        .unwrap_or_else(|| panic!("{text}"));
+    for c in ['A', 'B', 'C', 'D', 'E', 'F'] {
+        assert!(row.contains(c), "{text}");
+    }
+}
+
+#[test]
+fn facet_cells_that_cannot_show_every_category_say_so() {
+    let rows: Vec<String> = (0..10)
+        .flat_map(|i| {
+            ["A", "B"]
+                .iter()
+                .map(move |f| format!(r#"{{"k": "c{i}", "v": {i}, "f": "{f}"}}"#))
+        })
+        .collect();
+    let spec = format!(
+        r#"{{"type": "facetRect", "data": [{}], "encode": {{"y": "f"}},
+            "children": [{{"type": "point", "encode": {{"x": "v", "y": "k"}}}}]}}"#,
+        rows.join(",")
+    );
+    let (_, text) = render(&spec, 50, 12);
+    assert!(text.contains("/10 ↓"), "{text}");
+}
+
+#[test]
+fn chart_index_normalizes_to_the_first_x_before_the_pointer_arrives() {
+    let spec = r#"{"type": "line",
+      "data": [{"x": 1, "y": 10, "s": "a"}, {"x": 2, "y": 40, "s": "a"},
+               {"x": 1, "y": 200, "s": "b"}, {"x": 2, "y": 100, "s": "b"}],
+      "encode": {"x": "x", "y": "y", "color": "s"},
+      "interaction": {"chartIndex": true}, "legend": false}"#;
+    let (_, text) = render(spec, 40, 16);
+    // 两条线都从 1 出发：y 轴是比值（含 1），不是原始数值（200）。
+    assert!(
+        text.lines().any(|l| l.trim_start().starts_with("1 ┤")),
+        "{text}"
+    );
+    assert!(!text.contains("200"), "{text}");
+}
+
+#[test]
+fn overflow_hide_hides_labels_on_bars_thinner_than_half_a_row() {
+    let spec = r#"{"type": "interval",
+      "data": [{"k": "a", "v": 100}, {"k": "b", "v": 0.5}],
+      "encode": {"x": "k", "y": "v"},
+      "labels": [{"text": "v", "position": "inside", "transform": [{"type": "overflowHide"}]}]}"#;
+    let (_, text) = render(spec, 40, 20);
+    assert!(text.contains("100"), "{text}");
+    assert!(!text.contains("0.5"), "{text}");
+}
+
+#[test]
+fn null_facet_gets_a_title() {
+    let spec = r#"{"type": "facetRect",
+      "data": [{"s": "M", "x": 1, "y": 1}, {"s": null, "x": 2, "y": 2}],
+      "encode": {"x": "s"},
+      "children": [{"type": "point", "encode": {"x": "x", "y": "y"}}]}"#;
+    let (_, text) = render(spec, 60, 12);
+    assert!(text.contains("null"), "{text}");
+}
+
+#[test]
+fn hidden_y_axis_does_not_nice_the_domain() {
+    let spec = r#"{"type": "line", "data": [192, 983, 430, 264],
+      "encode": {"x": {"expr": "i"}, "y": {"expr": "d"}}, "axis": false}"#;
+    let (_, text) = render(spec, 40, 12);
+    let lines: Vec<&str> = text.lines().collect();
+    // 最低点贴着最后一行、最高点贴着第一行：没有取整留下的空行。
+    assert!(
+        lines.first().is_some_and(|l| !l.trim().is_empty()),
+        "{text}"
+    );
+    assert!(lines.last().is_some_and(|l| !l.trim().is_empty()), "{text}");
+}
+
+#[test]
 fn per_row_opacity_callbacks_and_rgba_colours_reach_elements() {
     // `fillOpacity` 回调、逐行拼出的 `rgba(…, a)` 按行求值；`opacity` 与 `fillOpacity` 相乘（G2）。
     let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1, "o": 0.2}, {"k": "b", "v": 2, "o": 0.6}],

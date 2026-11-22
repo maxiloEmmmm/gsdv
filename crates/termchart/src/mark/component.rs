@@ -145,6 +145,14 @@ impl Component {
         if mark.at("style.grid").is_false() {
             axis.obj_mut().set("grid", Opt::Bool(false));
         }
+        // 写在 `style` 里的样式键（`.style({gridStroke: 'red'})`）同样属于坐标轴；直接写的优先。
+        if let Some(style) = mark.get("style").as_obj() {
+            for (k, v) in style.iter() {
+                if is_axis_style_key(k) && axis.get(k).is_null() {
+                    axis.obj_mut().set(k, v.clone());
+                }
+            }
+        }
         let merged = mark.at("axis").get(&key).merged(&axis);
         let mut axes = mark.get("axis").clone();
         if axes.is_false() || axes.is_null() {

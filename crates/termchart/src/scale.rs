@@ -245,6 +245,29 @@ pub struct Scale {
     knots: Vec<(f64, f64)>,
     /// 自定义刻度（G2 `tickMethod`）。
     tick_method: Option<TickFn>,
+    /// G2 `relations`：`[[条件, 输出], …]`，条件是值或表达式（`{expr: "d === null"}`），先于比例尺映射。
+    relations: Vec<(Relation, Opt)>,
+}
+
+/// `relations` 的条件。
+#[derive(Debug, Clone)]
+enum Relation {
+    Value(Value),
+    Test(Expr),
+}
+
+fn parse_relations(o: &Opt) -> Vec<(Relation, Opt)> {
+    o.arr()
+        .iter()
+        .filter_map(|pair| {
+            let (cond, out) = (pair.arr().first()?, pair.arr().get(1)?);
+            let rel = match cond {
+                Opt::Obj(_) => Relation::Test(Expr::parse(cond.expr_src()?).ok()?),
+                c => Relation::Value(c.to_value()),
+            };
+            Some((rel, out.clone()))
+        })
+        .collect()
 }
 
 /// [`TickMethod`] 的包装（比例尺可以 `Debug`）。
@@ -363,6 +386,8 @@ pub struct DomainBuilder {
     seen: HashMap<Arc<str>, ()>,
     all: Vec<f64>,
     keep_all: bool,
+    /// 文字列里第一个空值出现时已有的类别数（G2 的离散定义域里 null 也是一类）。
+    null_at: Option<usize>,
 }
 
 impl DomainBuilder {
@@ -402,7 +427,11 @@ impl DomainBuilder {
                 for &r in rows {
                     let value = other.get(r as usize);
                     match &value {
-                        Value::Null => {}
+                        Value::Null => {
+                            if self.null_at.is_none() {
+                                self.null_at = Some(self.cats.len());
+                            }
+                        }
                         Value::Num(n) => {
                             self.all_time = false;
                             self.push_num(*n);
@@ -457,6 +486,17 @@ impl DomainBuilder {
     /// 是否全为时间。
     pub fn is_temporal(&self) -> bool {
         self.all_time && self.any_num
+    }
+
+    /// 把空值作为一个类别加进离散定义域（按出现顺序；G2 `inferDomainC` 用 `new Set(values)`，
+    /// 颜色图例里 null 单独一类）。
+    pub fn keep_null(&mut self) {
+        if let Some(at) = self.null_at.take()
+            && self.ordinal
+        {
+            let at = at.min(self.cats.len());
+            self.cats.insert(at, Value::Null);
+        }
     }
 
     /// 生成定义域摘要。
@@ -638,6 +678,7 @@ impl ScaleDesc {
             breaks: Vec::new(),
             knots: Vec::new(),
             tick_method: tick_method(opts.get("tickMethod")).map(TickFn),
+            relations: parse_relations(opts.get("relations")),
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -905,6 +946,36 @@ fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
     }
 }
 
+/// 颜色比例尺的 `offset`（G2 `runtime/scale.ts`：插值前先变换 `t`，例如 `d => 1 - d` 反转色带、
+/// `d => d * 0.8 + 0.1` 去掉两端）。数值形式的 `offset` 是时间比例尺的时区偏移，不在这里处理。
+fn color_offset(opts: &Opt) -> Option<impl Fn(f64) -> f64> {
+    let o = opts.get("offset");
+    if o.num().is_some() && !matches!(o, Opt::Str(_)) {
+        return None;
+    }
+    let e = Expr::parse(o.expr_src()?).ok()?;
+    Some(move |t: f64| {
+        struct V(f64);
+        impl Scope for V {
+            fn field(&self, _: &str) -> Value {
+                Value::Null
+            }
+            fn var(&self, name: &str) -> Option<Value> {
+                matches!(name, "d" | "t" | "x" | "value").then_some(Value::Num(self.0))
+            }
+        }
+        e.eval(&V(t)).as_f64().map_or(t, |v| v.clamp(0.0, 1.0))
+    })
+}
+
+/// 对色带套用 `offset`：重新采样成等距色标。
+fn offset_ramp(ramp: Ramp, opts: &Opt) -> Ramp {
+    match color_offset(opts) {
+        Some(f) => Ramp::new((0..=64).map(|k| ramp.at(f(f64::from(k) / 64.0))).collect()),
+        None => ramp,
+    }
+}
+
 fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
     let opts = &desc.opts;
     let name = &*desc.name;
@@ -973,6 +1044,11 @@ fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
                 return colors;
             }
             if let Some(ramp) = palette::ramp(name) {
+                // G2 interpolatedColors：`interpolator(offset(i / n))`。
+                if let Some(f) = color_offset(opts) {
+                    let n = scale.cats.len().max(1);
+                    return (0..n).map(|i| ramp.at(f(i as f64 / n as f64))).collect();
+                }
                 return ramp.sample(scale.cats.len().clamp(2, 64));
             }
         }
@@ -1043,9 +1119,10 @@ fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
         }
         Kind::Sequential => {
             let name = palette_name.str().unwrap_or("ylGnBu");
-            Range::Ramp(
+            Range::Ramp(offset_ramp(
                 palette::ramp(name).unwrap_or_else(|| palette::ramp("ylGnBu").expect("内置色带")),
-            )
+                opts,
+            ))
         }
         Kind::Quantize | Kind::Quantile | Kind::Threshold => {
             let n = match desc.kind {
@@ -1632,8 +1709,43 @@ impl Scale {
         }
     }
 
+    /// `relations` 里命中的输出（G2：函数条件优先，再按值查）。
+    fn related(&self, value: &Value) -> Option<&Opt> {
+        if self.relations.is_empty() {
+            return None;
+        }
+        // 数值列里的缺失值是 NaN；JS 里是 null。
+        let value = &match value {
+            Value::Num(n) if n.is_nan() => Value::Null,
+            v => v.clone(),
+        };
+        struct V<'a>(&'a Value);
+        impl Scope for V<'_> {
+            fn field(&self, _: &str) -> Value {
+                Value::Null
+            }
+            fn var(&self, name: &str) -> Option<Value> {
+                matches!(name, "d" | "value" | "x" | "datum").then(|| self.0.clone())
+            }
+        }
+        let tests = self.relations.iter().filter_map(|(r, out)| match r {
+            Relation::Test(e) => e.eval(&V(value)).truthy().then_some(out),
+            Relation::Value(_) => None,
+        });
+        let values = self.relations.iter().filter_map(|(r, out)| match r {
+            Relation::Value(v) => {
+                (v.is_null() == value.is_null() && v.to_key() == value.to_key()).then_some(out)
+            }
+            Relation::Test(_) => None,
+        });
+        tests.chain(values).next()
+    }
+
     /// 映射到颜色。
     pub fn map_color(&self, value: &Value) -> Option<Rgb> {
+        if let Some(out) = self.related(value) {
+            return out.str().and_then(Rgb::parse);
+        }
         match (&self.range, self.kind) {
             (_, Kind::Identity) | (_, Kind::Constant) => match value {
                 Value::Str(s) => Rgb::parse(s),
@@ -1679,6 +1791,9 @@ impl Scale {
 
     /// 映射到字符串（形状名）。
     pub fn map_str(&self, value: &Value) -> Option<Arc<str>> {
+        if let Some(out) = self.related(value) {
+            return out.arc_str();
+        }
         match &self.range {
             Range::Str(names) if !names.is_empty() => {
                 self.index_of(value).map(|i| names[i % names.len()].clone())

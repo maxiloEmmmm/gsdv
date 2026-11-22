@@ -661,7 +661,9 @@ Mark transforms (`transform: [...]`, run in order):
 Data transforms (`data: {"value": [...], "transform": [...]}`, run before encode): `fold`
 (`fields`, `key`, `value`), `filter` (`callback` expression), `sortBy` (`fields`), `slice`
 (`start`, `end`), `map` (`callback`: `{"newField": "expression"}`), `pick`, `rename`, `ema`, `kde`,
-`join`, `venn`, `regression`.
+`join`, `venn`, `regression` (d3-regression: `method` linear / exponential / logarithmic / power /
+quadratic / polynomial (`order`) / loess (`bandwidth`, default 0.3); `domain: [x0, x1]` extends the
+curve across that x range; output rows have fields `"0"` (x) and `"1"` (y)).
 
 ## Expressions (instead of JS callbacks)
 
@@ -669,7 +671,9 @@ Strings or `{"expr": "..."}` wherever G2 takes a function: encode values, `filte
 formatters, tooltip items, `style` values.
 
 - Variables: `d` (the row: `d.sold`, `d['field with space']`, `d.a.b`, `d.arr[0]`), `i` (row
-  index), `value` (the value being formatted, in formatters).
+  index), `value` (the value being formatted, in formatters), `data` (all rows, like G2's third
+  callback argument: `data.length`, `data[i - 1].x`), `channel` (G2's fourth argument:
+  `channel.y[i]` is the transformed y value of row i, e.g. after `groupX`).
 - Operators: `+ - * / % **`, `== != === !== < <= > >=`, `&& || !`, `a ? b : c`, `|` (`x | 0`
   truncates), string concatenation with `+`.
 - `Math.*`: `abs sign floor ceil round trunc sqrt cbrt pow exp log log2 log10 sin cos tan atan
@@ -678,8 +682,9 @@ formatters, tooltip items, `style` values.
 - Helpers: `format(x, ",.2f")` (d3-format), `time(t, "%Y-%m")` (strftime), `len upper lower trim
   contains startsWith endsWith`.
 - Numbers: `x.toFixed(1)`, `x.toPrecision(3)`, `x.toLocaleString()` (thousands separators).
-- Strings: `.length`, `toUpperCase toLowerCase trim padStart padEnd slice substring substr
-  includes startsWith endsWith indexOf replace charAt split`; arrays: `['a', 'b'][i]`,
+- Strings: `.length`, `toUpperCase toLowerCase trim trimStart trimEnd padStart padEnd slice
+  substring substr includes startsWith endsWith indexOf lastIndexOf replace charAt charCodeAt at
+  repeat concat localeCompare split`; arrays: `['a', 'b'][i]`,
   `[...].includes(x)`, `.join(', ')`.
 - Dates (UTC): `new Date(d.day)`, `Date.UTC(y, m, d)`, `Date.parse(s)`, `.getFullYear()`,
   `.getMonth()` (0-based), `.getDate() .getDay() .getHours() .getMinutes() .getTime()`,
@@ -699,7 +704,9 @@ or an expression using `value`: `"value + ' ms'"`.
 - Scale types: `linear log pow sqrt time band point ordinal identity sequential quantize
   quantile threshold`. Common options: `domain`, `range`, `domainMin`/`domainMax`, `nice`,
   `zero`, `padding`, `palette` (`category10`, `tableau10`, `blues`, `greens`, `reds`,
-  `viridis`, …), `independent` (second axis).
+  `viridis`, …), `offset` for palette colors (`{"expr": "1 - d"}` reverses the palette,
+  `"d * 0.8 + 0.1"` skips its ends), `relations` (`[[{"expr": "d === null"}, "#eee"], [0, "#fff"]]`
+  maps values before the scale), `independent` (second axis).
 - Fixed colors per category: `"scale": {"color": {"domain": ["ok", "fail"], "range": ["#16A34A", "#DC2626"]}}`.
 - Coordinates: `cartesian` (default), `transpose` (as a transform), `theta` (pie / donut;
   `innerRadius` 0..1 for donuts), `polar` (rose / radial bars), `radial`, `radar`, `parallel`,
@@ -732,11 +739,17 @@ or an expression using `value`: `"value + ' ms'"`.
   (≥ 24) is drawn twice as large; gauge and liquid center values are enlarged automatically.
 - `axis`: `false` hides all; per channel `{"x": {"title": "...", "labelFormatter": "...",
   "tickCount": 5, "grid": false, "lineStroke": "#888", "titleFill": "#2563EB"}, "y": false}`.
+  Grid lines: `gridStroke` (color), `gridLineWidth` (`0` hides, `>= 2` solid `─`, `>= 4` heavy
+  `━`), `gridLineDash: [0, 0]` (solid); these keys may also sit in the axis `style` object.
   Crowded labels are hidden or truncated; `"labelTransform": "rotate(90)"` writes labels
   vertically (one character per row — use it only for short category names).
 - `legend`: `false` or `{"color": {"position": "top" | "bottom" | "left" | "right",
   "itemMarker": "diamond", "itemLabelText": {"expr": "d.label + ' (' + (i + 1) + ')'"}}}`
-  (`itemMarker` may also be an expression returning a symbol name per item).
+  (`itemMarker` may also be an expression returning a symbol name per item). `itemValueText`
+  appends a value after each label; `itemLabelFill` / `itemBackgroundFill` (+
+  `itemBackgroundFillOpacity`) color the label / item background (string or expression over
+  `d.color`, `i`); `"layout": {"justifyContent": "flex-start"}` left-aligns a top legend;
+  `"position": "center"` lists the items in the middle of the plot (inside a donut).
 - `labels`: array of `{"text": field | expr, "position": "top" | "right" | "inside" |
   "outside" | ..., "formatter": "...", "transform": [{"type": "overlapHide"}]}`.
 - `tooltip`: `false` or `{"title": "field", "items": ["field", {"field": "v", "name": "Value",
