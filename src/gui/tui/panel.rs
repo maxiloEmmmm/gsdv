@@ -1114,7 +1114,22 @@ pub(super) fn draw_panel(
     let buttons_width = (termframe::text::display_width(&layout_label) + 1 + 3) as u16;
     let tabs_width = width.saturating_sub(buttons_width + 1);
     let mut column = 0_u16;
-    for tab in panels.panels() {
+    // 标签放不下时从靠后的位置开始，保证前台面板的标签可见。
+    let tab_width =
+        |tab: &Panel| termframe::text::display_width(&clip_text(&tab.title, 22)) as u16 + 4;
+    let tabs = panels.panels();
+    let active_index = tabs.iter().position(|tab| tab.id == panel.id).unwrap_or(0);
+    let mut first = 0;
+    while first < active_index
+        && tabs[first..=active_index]
+            .iter()
+            .map(tab_width)
+            .sum::<u16>()
+            > tabs_width
+    {
+        first += 1;
+    }
+    for tab in &tabs[first..] {
         if column >= tabs_width {
             break;
         }

@@ -136,9 +136,11 @@ wait_for 'done · exit 0'
 capture | grep -F 'exit 0' >/dev/null || fail "default status block"
 snapshot 05-default-done
 
-# Tabs: earlier panels are still listed.
-screen="$(capture)"
-grep -F 'Benchmark demo' <<<"$screen" >/dev/null || fail "bench tab missing"
+# Tabs: earlier panels stay; F6 cycles back to the first one (the benchmark).
+tmux -L "$socket_name" send-keys -t "$target" F6
+wait_for 'throughput'
+wait_for 'Benchmark demo'
+snapshot 05b-tab-cycle
 
 # 4. One-shot `gsdv panel` with --md-file; edits to the file refresh the panel.
 printf '# Plan\n\n- [x] protocol\n- [ ] renderer\n' >"$workspace/plan.md"
@@ -147,7 +149,8 @@ wait_for 'Work plan'
 wait_for 'renderer'
 printf '# Plan\n\n- [x] protocol\n- [x] renderer shipped\n' >"$workspace/plan.md"
 wait_for 'renderer shipped'
-gsdv_client panel set --id plan --block md --md 'replaced by **panel set**' 2>/dev/null || true
+gsdv_client panel set --id plan --block md --md 'replaced by **panel set**'
+wait_for 'replaced by panel set'
 gsdv_client panel append --id plan --block md --line 'appended line'
 wait_for 'appended line'
 snapshot 06-md-file

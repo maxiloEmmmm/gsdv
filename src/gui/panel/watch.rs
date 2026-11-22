@@ -501,7 +501,9 @@ impl OutboxState {
     /// 结束事件：状态块与面板状态。
     fn push_final(&mut self, code: i32, elapsed: Duration) {
         let ok = code == 0;
-        let text = format!("exit {code} · {}", super::model::format_elapsed(elapsed));
+        // 用时由面板标题栏显示。
+        let _ = elapsed;
+        let text = format!("exit {code}");
         if self.route_status {
             self.enqueue(json!({
                 "op": "set", "id": DEFAULT_STATUS_ID, "value": format!("exit {code}"),

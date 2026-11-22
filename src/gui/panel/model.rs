@@ -832,6 +832,13 @@ fn apply_set(
         panel.invalid(format!("{at}: {message}"));
         return;
     }
+    // 直接给出 `text` 时解除文件绑定（显式文本优先）。
+    if let BlockKind::Md(md) = &mut kind
+        && fields.contains_key("text")
+        && !fields.contains_key("file")
+    {
+        md.file = None;
+    }
     resolve_paths(&mut kind, base_dir);
     let type_changed = kind.type_name() != current_type;
     let file_changed = match (&kind, &block.kind) {
