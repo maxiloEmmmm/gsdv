@@ -152,7 +152,10 @@ fn translucent_fill_without_background_uses_dim() {
     c.set_paint(paint(RED, 0, 1).with_opacity(0.3));
     c.fill_rect(0.0, 0.0, 1.0, 1.0);
     let r = render(&c, 1, 1);
-    assert_eq!(r.cell(0, 0).fg, Some(RED));
+    assert_eq!(
+        r.cell(0, 0).fg,
+        Some(RED.unknown_backdrop(f64::from(alpha_u8(0.3)) / 255.0).0)
+    );
     assert_ne!(
         r.cell(0, 0).attrs & attr::DIM,
         0,
@@ -286,4 +289,65 @@ fn rough_lines_wobble_deterministically_and_fills_get_an_outline() {
     assert_eq!(rough, draw(1.5));
     let rows = |s: &str| s.lines().filter(|l| !l.trim().is_empty()).count();
     assert!(rows(&rough) >= rows(&straight));
+}
+
+#[test]
+fn translucent_levels_without_background_stay_distinguishable() {
+    // 背景未知时不同透明度不只剩"弱化 / 不弱化"两档：同一颜色按透明度褪色。
+    let mut seen = Vec::new();
+    for a in [0.15, 0.35, 0.6, 0.9] {
+        let mut c = Canvas::new(Resolution::HalfBlock, 1, 1);
+        c.set_paint(paint(BLUE, 0, 1).with_opacity(a));
+        c.fill_rect(0.0, 0.0, 1.0, 1.0);
+        let cell = render(&c, 1, 1).cell(0, 0);
+        assert!(!seen.contains(&(cell.fg, cell.attrs)), "{a}: {cell:?}");
+        seen.push((cell.fg, cell.attrs));
+    }
+}
+
+#[test]
+fn same_colour_translucent_overlap_accumulates_without_background() {
+    // 两条同色半透明的带（桑基图的边）重叠的地方比单独一条更实。
+    let mut c = Canvas::new(Resolution::HalfBlock, 2, 1);
+    c.set_paint(paint(BLUE, 0, 1).with_opacity(0.3));
+    c.fill_rect(0.0, 0.0, 2.0, 1.0);
+    c.set_paint(paint(BLUE, 0, 2).with_opacity(0.3));
+    c.fill_rect(1.0, 0.0, 2.0, 1.0);
+    let r = render(&c, 2, 1);
+    assert_ne!(r.cell(0, 0).fg, r.cell(1, 0).fg);
+}
+
+#[test]
+fn two_translucent_colours_in_one_cell_avoid_dark_background_without_backdrop() {
+    // 背景未知、半格里上下两种半透明颜色：不把其中一种画成"假定深色底"的背景色（浅色终端上是一道黑纹），
+    // 整格画成弱化前景。
+    let mut c = Canvas::new(Resolution::HalfBlock, 1, 1);
+    c.set_paint(paint(BLUE, 0, 1).with_opacity(0.4));
+    c.fill_rect(0.0, 0.0, 1.0, 0.5);
+    c.set_paint(paint(RED, 0, 2).with_opacity(0.3));
+    c.fill_rect(0.0, 0.5, 1.0, 1.0);
+    let cell = render(&c, 1, 1).cell(0, 0);
+    assert_eq!(cell.bg, None, "{cell:?}");
+    assert_ne!(cell.attrs & attr::DIM, 0);
+    // 只有下半半透明、上半不透明：换成互补字形，半透明的作弱化前景。
+    let mut c = Canvas::new(Resolution::HalfBlock, 1, 1);
+    c.set_paint(paint(BLUE, 0, 1));
+    c.fill_rect(0.0, 0.0, 1.0, 0.5);
+    c.set_paint(paint(RED, 0, 2).with_opacity(0.3));
+    c.fill_rect(0.0, 0.5, 1.0, 1.0);
+    let cell = render(&c, 1, 1).cell(0, 0);
+    assert_eq!((cell.ch, cell.bg), ('▄', Some(BLUE)), "{cell:?}");
+    assert_ne!(cell.attrs & attr::DIM, 0);
+}
+
+#[test]
+fn braille_over_dense_braille_does_not_show_the_lower_line_as_background() {
+    // K 线：实体（盲文）画在密集的影线盲文上，点缝里不该露出一块影线颜色。
+    let mut raster = Raster::new(1, 1);
+    raster.put(0, 0, '⣿', crate::raster::Style::fg(RED));
+    let mut c = Canvas::new(Resolution::Braille, 1, 1);
+    c.set_paint(paint(BLUE, 0, 1));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    assert_eq!(raster.cell(0, 0).bg, None);
 }

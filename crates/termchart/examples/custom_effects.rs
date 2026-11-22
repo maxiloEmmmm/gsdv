@@ -47,7 +47,7 @@ fn polyline_d(points: &[(f64, f64)]) -> String {
 }
 
 /// 注册全部自定义图形（与 G2 示例里的回调一一对应）。
-fn register_shapes() {
+pub fn register_shapes() {
     // annotation/shape/watermark：两个半透明红圈 + 旋转 30° 的"数据保密"（终端里文字按水平写）。
     register("watermark", |a: &ShapeArgs| {
         let red = |w: f64| {
@@ -304,7 +304,7 @@ fn series(n: usize) -> String {
 }
 
 /// （名字，spec，交互状态的准备）。
-fn specs() -> Vec<(&'static str, String)> {
+pub fn specs() -> Vec<(&'static str, String)> {
     let shots = {
         let rows: Vec<String> = (0..400)
             .map(|i| {
@@ -428,7 +428,7 @@ fn specs() -> Vec<(&'static str, String)> {
 }
 
 /// 纯色方块"图标"（代替远程 logo；宿主通常用 `provide_image` 交真正的图片）。
-fn logo(color: (u8, u8, u8)) -> Vec<u8> {
+pub fn logo(color: (u8, u8, u8)) -> Vec<u8> {
     let mut rgba = Vec::new();
     for y in 0..8 {
         for x in 0..8 {

@@ -74,6 +74,25 @@ impl Default for Cell {
 }
 
 impl Cell {
+    /// 这一格看起来是什么颜色（之后画在上面的字形、文字的背景）：整格块取前景色（弱化的按半亮度），
+    /// 半格、八分块、四分块、六分块按覆盖面积取多数的那一种（前景盖住一半以上取前景色），其余（文字、
+    /// 盲文点、线条字形）取背景色。`None` 是终端背景。
+    pub fn visible(&self) -> Option<Rgb> {
+        let Some(fg) = self.fg else { return self.bg };
+        if self.attrs & attr::REVERSE != 0 {
+            return self.bg;
+        }
+        let fg = if self.attrs & attr::DIM != 0 {
+            dim_bg(fg)
+        } else {
+            fg
+        };
+        match block_coverage(self.ch) {
+            Some(f) if f >= 0.5 => Some(fg),
+            _ => self.bg,
+        }
+    }
+
     /// 样式部分。
     pub fn style(&self) -> Style {
         Style {
@@ -83,6 +102,53 @@ impl Cell {
         }
     }
 }
+
+/// 块字形盖住格子的比例（不是块字形为 `None`）。盲文点少于 6 个算 0（线、稀疏的点）。
+pub fn block_coverage(ch: char) -> Option<f64> {
+    Some(match ch {
+        '█' => 1.0,
+        '▀' | '▄' | '▌' | '▐' | '▒' => 0.5,
+        '░' => 0.25,
+        '▓' => 0.75,
+        '▔' | '▕' => 0.125,
+        '\u{2581}'..='\u{2587}' => f64::from(ch as u32 - 0x2580) / 8.0,
+        '\u{2589}'..='\u{258f}' => f64::from(0x2590 - ch as u32) / 8.0,
+        '\u{2596}'..='\u{259f}' => {
+            const QUAD: [u32; 10] = [1, 1, 1, 3, 2, 3, 3, 1, 2, 3];
+            f64::from(QUAD[(ch as u32 - 0x2596) as usize]) / 4.0
+        }
+        // 盲文：点比格子小，但 6 个点以上（大散点、实心的盲文区域）看起来就是一块前景色。
+        '\u{2800}'..='\u{28ff}' => {
+            let dots = (ch as u32 - 0x2800).count_ones();
+            if dots >= 6 {
+                f64::from(dots) / 8.0
+            } else {
+                0.0
+            }
+        }
+        '\u{1fb00}'..='\u{1fb3b}' => {
+            // 六分块：Unicode 跳过了等于半格（左、右列）的两个组合，按 bit 掩码数点。
+            let mut n = ch as u32 - 0x1fb00 + 1;
+            if n >= 21 {
+                n += 1;
+            }
+            if n >= 42 {
+                n += 1;
+            }
+            f64::from(n.count_ones()) / 6.0
+        }
+        _ => return None,
+    })
+}
+
+/// 背景色没有弱化属性：弱化的前景色作背景时按"弱化"的常见效果（与终端背景各半）近似，终端背景
+/// 未知时按常见的深色底（与 [`ASSUMED_DARK`] 一致）。
+pub fn dim_bg(color: Rgb) -> Rgb {
+    color.lerp(ASSUMED_DARK, 0.5)
+}
+
+/// 终端背景未知时假定的深色底（坐标轴、标记的对比度回退也按它算）。
+pub const ASSUMED_DARK: Rgb = Rgb(30, 30, 30);
 
 /// 字符格画布。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -314,7 +380,9 @@ impl Raster {
         }
         let Some(i) = self.index(x, y) else { return };
         self.clear_wide_neighbor(x, y);
-        let bg = style.bg.or(self.cells[i].bg);
+        // 没有指定背景时继承这一格看起来的颜色：字形压在实心块（`█` 的前景色）、半格上时，
+        // 不能露出终端背景（在色块上挖个黑洞）。
+        let bg = style.bg.or_else(|| self.cells[i].visible());
         self.cells[i] = Cell {
             ch,
             fg: style.fg,

@@ -60,7 +60,23 @@ pub fn layout(
                 (view.area.h * f64::from(size.y)) as f32,
             ),
         );
-        let vp = if let Some(g) = view.opts.get("_facetFrame").num() {
+        // facetCircle 的分面：放进最近的外圈视图（已布局）里对应扇形的内切圆。
+        let circle_cell = view.opts.get("_facetCircle").as_obj().and_then(|_| {
+            let frame = prep.views[..vi]
+                .iter()
+                .rposition(|v| v.opts.get("_facetCircleFrame").bool() == Some(true))?;
+            crate::facet::circle_cell(view, &plan.views.get(frame)?.coord)
+        });
+        let vp = if let Some(cell) = circle_cell {
+            layout_view(
+                vi,
+                &crate::facet::cell_view(view),
+                cell,
+                state,
+                &m,
+                &mut plan,
+            )
+        } else if let Some(g) = view.opts.get("_facetFrame").num() {
             // 分面框架：加上分面坐标轴，按它的绘图区排出各格。
             let members: Vec<(usize, &ViewPrep)> = prep
                 .views
@@ -140,7 +156,7 @@ fn layout_view(
         .str()
         .or_else(|| spec_theme.str())
         .unwrap_or(&view.theme.name);
-    let theme = theme::view_theme(theme_name, spec_theme);
+    let theme = theme::view_theme(theme_name, view.theme.background, spec_theme);
     let coord_opts = view.opts.get("coordinate");
     let (_, kind) = termchart::coord::parse(coord_opts);
 

@@ -12,6 +12,7 @@ fn parse_replies_reads_sync_kitty_and_da1() {
             kitty_keyboard: true,
             sixel: true,
             text_sizing: false,
+            background: None,
         }
     );
 }
@@ -63,4 +64,21 @@ fn parse_replies_handles_unsupported_terminal() {
     let mut caps = Capabilities::default();
     caps.apply_replies(b"");
     assert!(!caps.queried && !caps.synchronized_output);
+}
+
+/// 背景色：OSC 11 回复（BEL / ST 结尾、1–4 位分量），不回复时为 None。
+#[test]
+fn parse_replies_reads_terminal_background_from_osc11() {
+    let r = parse_replies(b"\x1b]11;rgb:1e1e/1e1e/2020\x07\x1b[?62c");
+    assert_eq!(r.background, Some((30, 30, 32)));
+    assert!(r.da1);
+    assert_eq!(
+        parse_osc11(b"\x1b]11;rgb:ff/80/0\x1b\\"),
+        Some((255, 128, 0))
+    );
+    assert_eq!(parse_osc11(b"\x1b[?62c"), None);
+    let mut caps = Capabilities::default();
+    caps.apply_replies(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62c");
+    assert_eq!(caps.background, Some((255, 255, 255)));
+    assert!(QUERY.windows(7).any(|w| w == b"\x1b]11;?\x07"));
 }

@@ -34,3 +34,11 @@ required-features = ["offscreen"]
 [[example]]
 name = "compare"
 required-features = ["offscreen"]
+
+[[example]]
+name = "theme_modes"
+required-features = ["offscreen"]
+
+[[example]]
+name = "custom_effects"
+required-features = ["offscreen"]

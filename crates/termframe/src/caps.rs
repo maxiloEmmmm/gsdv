@@ -25,6 +25,9 @@ pub struct Capabilities {
     /// 支持 DEC 双宽双高行（`ESC # 3` / `ESC # 4` / `ESC # 6`）。没有查询方法，按环境变量推断
     /// （xterm、VTE、Konsole、Windows Terminal、Terminal.app、WezTerm、mintty）；作用于整行。
     pub double_size_lines: bool,
+    /// 终端背景色（OSC 11 查询的回复，RGB）；终端不回复时为 `None`。图表等需要按背景混合半透明颜色、
+    /// 调整对比度的组件用它代替"假定深色底"。
+    pub background: Option<(u8, u8, u8)>,
     /// 终端是否回复了查询（false 表示超时或未查询，以上查询类字段为保守值）。
     pub queried: bool,
 }
@@ -41,6 +44,7 @@ impl Default for Capabilities {
             in_tmux: false,
             text_sizing: false,
             double_size_lines: false,
+            background: None,
             queried: false,
         }
     }
@@ -75,6 +79,9 @@ impl Capabilities {
             self.sixel = parsed.sixel;
             self.text_sizing = parsed.text_sizing;
         }
+        if parsed.background.is_some() {
+            self.background = parsed.background;
+        }
     }
 }
 
@@ -93,8 +100,9 @@ pub fn double_size_lines_from_env(env: impl Fn(&str) -> Option<String>) -> bool 
 }
 
 /// 查询序列：同步输出模式、kitty 键盘、kitty 文字尺寸（回车后光标位置 → `OSC 66 w=2` 的空格 →
-/// 光标位置，再回车擦掉这一行），最后 DA1 作为哨兵。
-pub const QUERY: &[u8] = b"\x1b[?2026$p\x1b[?u\r\x1b[6n\x1b]66;w=2; \x07\x1b[6n\r\x1b[2K\x1b[c";
+/// 光标位置，再回车擦掉这一行）、背景色（`OSC 11 ; ?`），最后 DA1 作为哨兵。
+pub const QUERY: &[u8] =
+    b"\x1b[?2026$p\x1b[?u\r\x1b[6n\x1b]66;w=2; \x07\x1b[6n\r\x1b[2K\x1b]11;?\x07\x1b[c";
 
 /// 解析出的查询结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -109,6 +117,8 @@ pub struct QueryReplies {
     pub sixel: bool,
     /// 两次光标位置回复之间前进了两格（kitty 文字尺寸协议，`OSC 66 ; w=2`）。
     pub text_sizing: bool,
+    /// 背景色（`OSC 11 ; rgb:RRRR/GGGG/BBBB` 回复）。
+    pub background: Option<(u8, u8, u8)>,
 }
 
 /// 解析终端回复字节流中的 DECRPM / kitty / DA1。
@@ -165,7 +175,34 @@ pub fn parse_replies(bytes: &[u8]) -> QueryReplies {
         index = end + 1;
     }
     result.text_sizing = matches!(cpr_cols.as_slice(), [a, b, ..] if *b == a + 2);
+    result.background = parse_osc11(bytes);
     result
+}
+
+/// 解析 `OSC 11 ; rgb:R/G/B`（BEL 或 ST 结尾；每个分量 1–4 位十六进制，按位数缩放到 0..=255）。
+///
+/// 示例：`ESC ] 11 ; rgb:1e1e/1e1e/2020 BEL` -> `Some((30, 30, 32))`。
+pub fn parse_osc11(bytes: &[u8]) -> Option<(u8, u8, u8)> {
+    let start = bytes.windows(5).position(|w| w == b"\x1b]11;")? + 5;
+    let rest = &bytes[start..];
+    let end = rest
+        .iter()
+        .position(|&b| b == 0x07 || b == 0x1b)
+        .unwrap_or(rest.len());
+    let body = std::str::from_utf8(&rest[..end]).ok()?;
+    let body = body
+        .strip_prefix("rgb:")
+        .or_else(|| body.strip_prefix("rgba:"))?;
+    let mut parts = body.split('/').map(|part| {
+        let digits = part.len();
+        if digits == 0 || digits > 4 {
+            return None;
+        }
+        let value = u32::from_str_radix(part, 16).ok()?;
+        let max = (1_u32 << (4 * digits)) - 1;
+        Some(((value * 255 + max / 2) / max) as u8)
+    });
+    Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
 /// 在 raw mode 下向终端发送查询并在超时内收集回复（仅 Unix）。
