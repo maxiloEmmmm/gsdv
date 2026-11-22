@@ -669,7 +669,8 @@ Strings or `{"expr": "..."}` wherever G2 takes a function: encode values, `filte
 formatters, tooltip items, `style` values.
 
 - Variables: `d` (the row: `d.sold`, `d['field with space']`, `d.a.b`, `d.arr[0]`), `i` (row
-  index), `value` (the value being formatted, in formatters).
+  index), `value` (the value being formatted, in formatters), `data` (all rows, like G2's third
+  callback argument: `data.length`, `data[i - 1].x`).
 - Operators: `+ - * / % **`, `== != === !== < <= > >=`, `&& || !`, `a ? b : c`, `|` (`x | 0`
   truncates), string concatenation with `+`.
 - `Math.*`: `abs sign floor ceil round trunc sqrt cbrt pow exp log log2 log10 sin cos tan atan
@@ -678,8 +679,9 @@ formatters, tooltip items, `style` values.
 - Helpers: `format(x, ",.2f")` (d3-format), `time(t, "%Y-%m")` (strftime), `len upper lower trim
   contains startsWith endsWith`.
 - Numbers: `x.toFixed(1)`, `x.toPrecision(3)`, `x.toLocaleString()` (thousands separators).
-- Strings: `.length`, `toUpperCase toLowerCase trim padStart padEnd slice substring substr
-  includes startsWith endsWith indexOf replace charAt split`; arrays: `['a', 'b'][i]`,
+- Strings: `.length`, `toUpperCase toLowerCase trim trimStart trimEnd padStart padEnd slice
+  substring substr includes startsWith endsWith indexOf lastIndexOf replace charAt charCodeAt at
+  repeat concat localeCompare split`; arrays: `['a', 'b'][i]`,
   `[...].includes(x)`, `.join(', ')`.
 - Dates (UTC): `new Date(d.day)`, `Date.UTC(y, m, d)`, `Date.parse(s)`, `.getFullYear()`,
   `.getMonth()` (0-based), `.getDate() .getDay() .getHours() .getMinutes() .getTime()`,

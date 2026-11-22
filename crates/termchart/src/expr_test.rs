@@ -217,6 +217,48 @@ fn data_array_reads_other_rows() {
 }
 
 #[test]
+fn data_parameter_name_is_an_alias_of_the_data_array() {
+    let t = Table::from_rows(vec![
+        vec![("v", Value::from(1)), ("name", Value::from("Ann Lee"))],
+        vec![("v", Value::from(2)), ("name", Value::from("Bo"))],
+        vec![("v", Value::from(3)), ("name", Value::from("Cy"))],
+    ]);
+    let at = |src: &str, index: usize| {
+        Expr::parse(src).unwrap().eval(&RowScope {
+            row: Row { table: &t, index },
+            value: None,
+        })
+    };
+    assert_eq!(at("i < data.length - 1 ? d.v : ''", 0), Value::Num(1.0));
+    assert_eq!(at("i < data.length - 1 ? d.v : ''", 2), Value::from(""));
+    assert_eq!(at("data[0].name", 2), Value::from("Ann Lee"));
+}
+
+#[test]
+fn field_length_reads_the_string_length() {
+    let t = Table::from_rows(vec![vec![("name", Value::from("Ann Lee"))]]);
+    assert_eq!(eval_on("d.name.length", &t), Value::Num(7.0));
+    assert_eq!(eval_on("d['name'].length > 5", &t), Value::Bool(true));
+}
+
+#[test]
+fn common_string_methods_follow_javascript() {
+    let t = Table::from_rows(vec![vec![("s", Value::from("a/b/c "))]]);
+    assert_eq!(eval_on("d.s.lastIndexOf('/')", &t), Value::Num(3.0));
+    assert_eq!(eval_on("d.s.lastIndexOf('x')", &t), Value::Num(-1.0));
+    assert_eq!(
+        eval_on("d.s.slice(d.s.lastIndexOf('/') + 1)", &t),
+        Value::from("c ")
+    );
+    assert_eq!(eval_on("d.s.trimEnd()", &t), Value::from("a/b/c"));
+    assert_eq!(eval_on("'ab'.repeat(2)", &t), Value::from("abab"));
+    assert_eq!(eval_on("'ab'.at(-1)", &t), Value::from("b"));
+    assert_eq!(eval_on("'ab'.concat('c', 1)", &t), Value::from("abc1"));
+    assert_eq!(eval_on("'A'.charCodeAt(0)", &t), Value::Num(65.0));
+    assert_eq!(eval_on("'a'.localeCompare('b')", &t), Value::Num(-1.0));
+}
+
+#[test]
 fn regex_methods_replace_split_and_test() {
     let t = Table::from_rows(vec![vec![
         (

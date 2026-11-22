@@ -8,7 +8,7 @@
 //!   `format(v, ",.2f")`，`time(v, "%Y-%m")`，`len upper lower trim contains startsWith endsWith`，
 //!   `number string`
 //! - 字面量对象 / 数组上取值：`{a: 'x', 'b c': 2}[d.k]`、`{a: {x: 1}}[k].x`、`[{v: 1}][0].v`
-//! - 其他数据行：`__data[0].pv`、`__data[i - 1].x`、`__data.length`（G2 回调的数据数组参数）
+//! - 其他数据行：`__data[0].pv`、`__data[i - 1].x`、`__data.length`（G2 回调的数据数组参数，也可写作 `data`）
 //! - 正则（转换工具把 JS 正则字面量写成方法）：`s.replaceRegex('\\.', 'g', '/')`、
 //!   `s.splitRegex('\\W')[0]`、`s.testRegex('^a', 'i')`；支持字符类、`\d \w \s \b`、分组、`|`、
 //!   量词（含惰性）、`^ $`、先行断言 `(?=…)` `(?!…)`，标志 `g` `i`；替换串支持 `$&`
@@ -409,6 +409,8 @@ impl Parser {
                     return self.postfix();
                 }
                 _ if self.eat("(") => Node::Call(Arc::from(name), self.args()?),
+                // G2 回调的第三个参数常写作 `data`：与 `__data` 相同（数据数组）。
+                "data" => Node::Var(Arc::from("__data")),
                 _ => Node::Var(Arc::from(name)),
             },
             other => {
@@ -590,7 +592,14 @@ fn num(v: &Value) -> f64 {
 fn eval(node: &Node, scope: &dyn Scope) -> Value {
     match node {
         Node::Lit(v) => v.clone(),
-        Node::Field(f) => scope.field(f),
+        Node::Field(f) => match scope.field(f) {
+            // `d.name.length`：解析时字段路径折叠成 `name.length`；没有这个嵌套字段时取字符串长度。
+            Value::Null if f.ends_with(".length") => match scope.field(&f[..f.len() - 7]) {
+                Value::Str(s) => Value::Num(s.chars().count() as f64),
+                _ => Value::Null,
+            },
+            v => v,
+        },
         Node::Var(v) => scope.var(v).unwrap_or(Value::Null),
         Node::Unary('!', a) => Value::Bool(!eval(a, scope).truthy()),
         Node::Unary('-', a) => Value::Num(-num(&eval(a, scope))),
@@ -875,6 +884,38 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
                 .find(&arg_s(0))
                 .map_or(-1.0, |p| v.to_string()[..p].chars().count() as f64),
         ),
+        "lastIndexOf" => Value::Num(
+            v.to_string()
+                .rfind(&arg_s(0))
+                .map_or(-1.0, |p| v.to_string()[..p].chars().count() as f64),
+        ),
+        "trimStart" | "trimLeft" => Value::from(v.to_string().trim_start().to_string()),
+        "trimEnd" | "trimRight" => Value::from(v.to_string().trim_end().to_string()),
+        "repeat" => Value::from(v.to_string().repeat(arg_n(0).clamp(0.0, 1e4) as usize)),
+        "concat" => Value::from(
+            std::iter::once(v.to_string())
+                .chain(args.iter().map(|a| a.to_string()))
+                .collect::<String>(),
+        ),
+        "at" => {
+            let chars: Vec<char> = v.to_string().chars().collect();
+            let k = arg_n(0);
+            let k = if k < 0.0 { chars.len() as f64 + k } else { k };
+            chars
+                .get(k.max(0.0) as usize)
+                .filter(|_| k >= 0.0)
+                .map_or(Value::Null, |c| Value::from(c.to_string()))
+        }
+        "charCodeAt" | "codePointAt" => v
+            .to_string()
+            .chars()
+            .nth(args.first().map_or(0.0, num) as usize)
+            .map_or(Value::Num(f64::NAN), |c| Value::Num(f64::from(u32::from(c)))),
+        "localeCompare" => Value::Num(match v.to_string().cmp(&arg_s(0)) {
+            std::cmp::Ordering::Less => -1.0,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => 1.0,
+        }),
         "replace" | "replaceAll" => Value::from(v.to_string().replace(&arg_s(0), &arg_s(1))),
         "replaceRegex" => match regex::Regex::parse(&arg_s(0), &arg_s(1)) {
             Some(re) => Value::from(re.replace(&v.to_string(), &arg_s(2))),
