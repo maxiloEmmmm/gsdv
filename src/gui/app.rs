@@ -1765,6 +1765,8 @@ enum AppEvent {
     TuiInput(crossterm::event::Event),
     /// TUI 可见 terminal 有新输出（合并通知，处理时 reset）。GUI 不会产生。
     TuiTerminalOutput,
+    /// TUI Markdown 预览的 chart 块在后台构建完成。由 TUI 循环消费；GUI 不会产生。
+    TuiChartBuilt(tui_runtime::TuiChartBuilt),
     /// 单个 workspace 文档的 Markdown 解析完成。
     MarkdownParsed {
         index: usize,

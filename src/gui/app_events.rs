@@ -656,7 +656,7 @@ impl GsdvGuiApp {
     pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
         match event {
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
-            AppEvent::TuiInput(_) | AppEvent::TuiTerminalOutput => {}
+            AppEvent::TuiInput(_) | AppEvent::TuiTerminalOutput | AppEvent::TuiChartBuilt(_) => {}
             AppEvent::MarkdownParsed {
                 index,
                 source_hash,

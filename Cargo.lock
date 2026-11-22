@@ -2852,6 +2852,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "termchart",
  "termframe",
  "thiserror 2.0.18",
  "tokio",
