@@ -473,6 +473,7 @@ impl Default for Registry {
         r.register("chord", Chord);
         r.register("forceGraph", ForceGraph);
         crate::geo::register(&mut r);
+        crate::three::register(&mut r);
         r
     }
 }

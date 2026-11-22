@@ -867,7 +867,8 @@ fn layout_view(
     let axis_x = x_key.and_then(|i| main_axis("x", i));
     let axis_y = y_key.and_then(|i| main_axis("y", i));
     // G2 不给 theta 与 helix 画坐标轴（helix 的刻度会叠在螺旋上）。
-    let show_axes = !kind.theta && !kind.helix;
+    // 3D 的坐标轴画在场景里（`three::draw_axes`），不占绘图区四周。
+    let show_axes = !kind.theta && !kind.helix && !kind.three;
     // 直角坐标：竖轴（左）、横轴（下）。转置时 x 在左、y 在下。
     let (left_axis, bottom_axis) = if kind.transposed {
         (axis_x.as_ref(), axis_y.as_ref())
@@ -1050,7 +1051,7 @@ fn layout_view(
     let mut widget_specs = widget_specs;
     // 类别比格子多（一格一类都放不下）时不挤压：只显示放得下的连续一段类别，配一条滚动条
     // （`terminal.overflow: "squeeze"` 关闭，退回按小数位置挤在一起）。
-    let auto_viewports = if kind.polar || slot.measure {
+    let auto_viewports = if kind.polar || kind.three || slot.measure {
         Vec::new()
     } else {
         overflow_viewports(
@@ -1072,7 +1073,7 @@ fn layout_view(
     };
     let before_snap = (plot_w, plot_h);
     let mut capped = false;
-    if !kind.polar {
+    if !kind.polar && !kind.three {
         for (si, desc) in view.scales.iter().enumerate() {
             if !(desc.kind == Kind::Band && (&*desc.name == "x" || &*desc.name == "y")) {
                 continue;
@@ -1158,7 +1159,16 @@ fn layout_view(
         plan.rect = rect;
         return plan;
     }
-    let (coord, kind) = Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    let (mut coord, kind) =
+        Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    if kind.three {
+        coord.three = Some(Arc::new(crate::three::Projection::new(
+            view.opts.get("_three"),
+            state.rotation.get(&vi).copied().unwrap_or((0.0, 0.0)),
+            (plot_x, plot_y, plot_w, plot_h),
+            options.aspect,
+        )));
+    }
     // ---- 位置比例尺：按绘图区实例化 ----
     let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
     let vertical_len = if kind.polar { coord.square().3 } else { plot_h };
@@ -2083,6 +2093,7 @@ fn build_elements(
             point_colors,
             point_sizes,
             texture,
+            z: g.z,
         });
     }
     m.mark.fit(

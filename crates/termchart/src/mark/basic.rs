@@ -119,6 +119,7 @@ impl Mark for Interval {
                 index: i,
                 points: vec![(x1, y), (x2, y), (x2, y1), (x1, y1)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -658,6 +659,7 @@ impl Mark for Line {
                 index: group[0],
                 points,
                 series: group,
+                z: Vec::new(),
             });
         }
     }
@@ -892,6 +894,7 @@ impl Mark for Area {
                 index: group[0],
                 points,
                 series: group,
+                z: Vec::new(),
             });
         }
     }
@@ -1025,6 +1028,7 @@ impl Mark for Point {
                 index: i,
                 points: vec![(x + shift(dxs, r), y_center(ctx, y0) + shift(dys, r))],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -1193,6 +1197,7 @@ impl Mark for Text {
                     index: i,
                     points: vec![c.invert(cell)],
                     series: Vec::new(),
+                    z: Vec::new(),
                 });
             }
             return;
@@ -1210,6 +1215,7 @@ impl Mark for Text {
                 index: i,
                 points: vec![(x, y)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -1505,6 +1511,7 @@ impl Mark for LineXY {
                 index: i,
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -1625,6 +1632,7 @@ impl Mark for Rect {
                 index: i,
                 points: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

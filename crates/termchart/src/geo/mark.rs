@@ -153,6 +153,7 @@ impl Mark for GeoPath {
                     index: row,
                     points,
                     series: Vec::new(),
+                    z: Vec::new(),
                 });
             }
         }

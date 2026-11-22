@@ -269,6 +269,7 @@ pub(super) fn parallel_geometry(ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
             index: i,
             points,
             series: Vec::new(),
+            z: Vec::new(),
         });
     }
 }

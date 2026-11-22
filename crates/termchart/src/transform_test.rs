@@ -135,6 +135,7 @@ fn pack_modifier_places_one_unit_per_cell_from_the_bottom() {
             index: i,
             points: vec![(0.5, 0.5)],
             series: Vec::new(),
+            z: Vec::new(),
         })
         .collect();
     apply_modifier(s.opts.get("_modifier"), &coord, &mut geoms);

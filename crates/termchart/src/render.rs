@@ -106,7 +106,11 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             let (x, y, w, h) = view.rect;
             raster.fill_bg(x, y, w, h, theme.background);
         }
-        draw_grid(view, theme, raster, &mut canvas);
+        if view.kind.three {
+            crate::three::draw_axes(view, theme, raster, &mut canvas);
+        } else {
+            draw_grid(view, theme, raster, &mut canvas);
+        }
         let mut shifts: HashMap<u32, LabelShift> = HashMap::new();
         draw_marks(
             plan,

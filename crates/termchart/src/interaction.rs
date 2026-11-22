@@ -165,10 +165,39 @@ fn widget_action(plan: &Plan, x: u16, y: u16, wheel: Option<i32>) -> Option<Acti
     None
 }
 
+/// 3D 视图的拖动旋转：横向一格转 3°（向右拖，场景向右转），纵向一行转 6°（向下拖，从更高处看）。
+fn orbit(plan: &Plan, state: &ChartState, input: Input) -> Option<Vec<Action>> {
+    match input {
+        Input::DragStart(x, y) => {
+            let vi = view_at(plan, x, y)?;
+            let view = &plan.views[vi];
+            let (px, py, pw, ph) = view.plot;
+            let inside =
+                (px..px + pw).contains(&f64::from(x)) && (py..py + ph).contains(&f64::from(y));
+            (view.kind.three && inside).then(|| vec![Action::Orbit(Some((vi, x, y)))])
+        }
+        Input::Drag(x, y) => {
+            let (vi, ax, ay) = state.orbit?;
+            let (dx, dy) = (f64::from(x) - f64::from(ax), f64::from(y) - f64::from(ay));
+            Some(vec![
+                Action::Rotate3D(vi, -3.0 * dx, 6.0 * dy),
+                Action::Orbit(Some((vi, x, y))),
+            ])
+        }
+        Input::DragEnd(..) => state.orbit.map(|_| vec![Action::Orbit(None)]),
+        _ => None,
+    }
+}
+
 /// 处理输入，返回动作。
 pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) -> Vec<Action> {
     // elementPointMove / elementHoverScale / chartIndex / fisheye 见 `pointer` 模块。
     let mut out = crate::pointer::handle(plan, raster, state, input);
+    // cartesian3D：在绘图区里拖动旋转相机（G 的 orbit 控件）。
+    if let Some(actions) = orbit(plan, state, input) {
+        out.extend(actions);
+        return out;
+    }
     let widget = match input {
         Input::Click(x, y) | Input::DragStart(x, y) => widget_action(plan, x, y, None),
         Input::Drag(x, y) if state.brush.is_none() => widget_action(plan, x, y, None),

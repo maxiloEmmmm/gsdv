@@ -229,7 +229,8 @@ pub fn is_position(name: &str) -> bool {
 }
 
 fn is_quantitative_name(name: &str) -> bool {
-    is_position(name) || name.starts_with("size")
+    // z：cartesian3D 的第三个位置通道（文字类别用点比例尺，而不是颜色似的序数比例尺）。
+    is_position(name) || name.starts_with("size") || name == "z"
 }
 
 /// 收集通道值摘要用的累加器。

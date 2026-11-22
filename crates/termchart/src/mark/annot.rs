@@ -137,6 +137,7 @@ impl Mark for Image {
                 index: i,
                 points: vec![(x, y)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -277,6 +278,7 @@ impl Mark for Connector {
                 index: i,
                 points: p.to_vec(),
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -395,6 +397,7 @@ impl Mark for PathMark {
                 index: i,
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

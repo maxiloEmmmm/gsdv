@@ -1955,6 +1955,22 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
         spec.get("height").num().unwrap_or(480.0).max(1.0),
     );
     for v in &mut prepared {
+        // cartesian3D：相机、光源、深度与画布宽（深度按画布宽折算）在根节点上（G2 的 Chart 选项与
+        // G 相机调用，转换工具记录成 `camera` / `light` / `depth`）。
+        if v.opts.at("coordinate.type").str() == Some("cartesian3D") {
+            let mut three = Opt::obj();
+            for k in ["camera", "light", "depth", "width", "height"] {
+                let o = if v.opts.get(k).is_null() {
+                    spec.get(k)
+                } else {
+                    v.opts.get(k)
+                };
+                if !o.is_null() {
+                    three.obj_mut().set(k, o.clone());
+                }
+            }
+            v.opts.obj_mut().set("_three", three);
+        }
         let size = Opt::Arr(vec![Opt::Num(cw * v.area.w), Opt::Num(ch * v.area.h)]);
         for m in v.marks.iter_mut().filter(|m| &*m.kind == "text") {
             m.state.opts.obj_mut().set("_chartSize", size.clone());

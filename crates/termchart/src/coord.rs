@@ -42,6 +42,8 @@ pub struct Coordinate {
     /// 等比映射时要放进绘图区的归一化区域（u0, v0, u1, v1）：整圆是 [0, 1]²；不满一圈的极坐标
     /// （仪表盘的 270° 弧、半圆）只取弧与圆心的包围盒，空出来的部分不占绘图区。
     fit: (f64, f64, f64, f64),
+    /// cartesian3D 的投影（布局时按相机与绘图区建立）。
+    pub three: Option<std::sync::Arc<crate::three::Projection>>,
 }
 
 /// 坐标系类型摘要（决定组件和 mark 的绘制方式）。
@@ -61,6 +63,8 @@ pub struct CoordKind {
     pub parallel: bool,
     /// helix。
     pub helix: bool,
+    /// cartesian3D（3D mark，见 [`crate::three`]）。
+    pub three: bool,
 }
 
 fn angle(o: &Opt, key: &str, default: f64) -> f64 {
@@ -121,6 +125,7 @@ pub fn parse(spec: &Opt) -> (Vec<Op>, CoordKind) {
             kind.radial = true;
             kind.transposed = true;
         }
+        "cartesian3D" => kind.three = true,
         "radar" => {
             ops.extend(polar_prefix);
             ops.push(polar(o));
@@ -323,6 +328,7 @@ impl Coordinate {
                 aspect: aspect.max(0.05),
                 isotropic,
                 fit,
+                three: None,
             },
             kind,
         )
@@ -339,6 +345,7 @@ impl Coordinate {
             aspect: 0.5,
             isotropic: false,
             fit: (0.0, 0.0, 1.0, 1.0),
+            three: None,
         }
     }
 

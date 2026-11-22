@@ -38,6 +38,7 @@ impl Mark for Cell {
                 index: i,
                 points: vec![(x, y), (x + bwx, y), (x + bwx, y + bwy), (x, y + bwy)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -99,6 +100,7 @@ impl Mark for Link {
                 index: i,
                 points: p.to_vec(),
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -286,6 +288,7 @@ impl Mark for Vector {
                 index: i,
                 points: vec![(x, y), (x + len * a.cos(), y - len * a.sin())],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -336,6 +339,7 @@ impl Mark for Polygon {
                     index: group[0],
                     points,
                     series: group,
+                    z: Vec::new(),
                 });
             }
         }
@@ -542,6 +546,7 @@ impl Mark for Boxplot {
                 index: i,
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

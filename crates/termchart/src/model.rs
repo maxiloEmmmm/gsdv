@@ -165,6 +165,8 @@ pub struct Geom {
     pub points: Vec<(f64, f64)>,
     /// 系列包含的行（折线、面积）。
     pub series: Vec<u32>,
+    /// 3D mark 每个点的归一化 z（cartesian3D）；2D mark 为空。
+    pub z: Vec<f64>,
 }
 
 /// tooltip 里的一项。
@@ -225,6 +227,8 @@ pub struct Element {
     pub point_sizes: Vec<f64>,
     /// 纹理填充（渐变、图案）；`color` 是它的代表色。
     pub texture: Option<Arc<crate::texture::Texture>>,
+    /// 3D mark 每个点的归一化 z（与 `norm` 对应）；2D mark 为空。
+    pub z: Vec<f64>,
 }
 
 /// 坐标轴的一个刻度。

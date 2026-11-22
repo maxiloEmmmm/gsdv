@@ -839,6 +839,7 @@ impl Mark for PackCircle {
                 index: i,
                 points: vec![(u - ru, v), (u + ru, v), (u, v - rv), (u, v + rv)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

@@ -295,6 +295,7 @@ impl Mark for Gauge {
                 index: i,
                 points: vec![(x, y)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -630,6 +631,7 @@ impl Mark for Liquid {
                 index: i,
                 points: vec![(0.5, 0.5)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
