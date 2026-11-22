@@ -4,11 +4,7 @@ const RED: Rgb = Rgb(255, 0, 0);
 const BLUE: Rgb = Rgb(0, 0, 255);
 
 fn paint(color: Rgb, priority: u16, element: u32) -> Paint {
-    Paint {
-        color,
-        priority,
-        element,
-    }
+    Paint::opaque(color, priority, element)
 }
 
 fn render(canvas: &Canvas, w: u16, h: u16) -> Raster {
@@ -117,4 +113,124 @@ fn sextant_chars_skip_half_blocks() {
     assert_eq!(sextant_char(21), '▌');
     assert_eq!(sextant_char(22), '\u{1FB14}');
     assert_eq!(sextant_char(62), '\u{1FB3B}');
+}
+
+const GREEN: Rgb = Rgb(0, 200, 0);
+
+#[test]
+fn translucent_fill_blends_with_lower_layer_in_cell() {
+    let mut raster = Raster::new(1, 1);
+    raster.put(0, 0, '█', Style::fg(BLUE));
+    let mut c = Canvas::new(Resolution::Quadrant, 1, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.5));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    let cell = raster.cell(0, 0);
+    assert_eq!(
+        cell.fg,
+        Some(BLUE.lerp(RED, 128.0 / 255.0)),
+        "与下层颜色混合"
+    );
+    assert_eq!(cell.attrs & attr::DIM, 0);
+}
+
+#[test]
+fn translucent_fill_blends_with_known_background() {
+    let mut raster = Raster::new(1, 1);
+    raster.reset(1, 1, Some(Rgb(255, 255, 255)));
+    let mut c = Canvas::new(Resolution::HalfBlock, 1, 1);
+    c.set_paint(paint(BLUE, 0, 1).with_opacity(0.2));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    let fg = raster.cell(0, 0).fg.unwrap();
+    assert!(fg.0 > 150 && fg.2 == 255, "浅色背景上变淡：{fg}");
+}
+
+#[test]
+fn translucent_fill_without_background_uses_dim() {
+    let mut c = Canvas::new(Resolution::HalfBlock, 1, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.3));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    let r = render(&c, 1, 1);
+    assert_eq!(r.cell(0, 0).fg, Some(RED));
+    assert_ne!(
+        r.cell(0, 0).attrs & attr::DIM,
+        0,
+        "背景未知时退化为弱化属性"
+    );
+}
+
+#[test]
+fn overlapping_translucent_paints_mix_instead_of_replacing() {
+    let mut c = Canvas::new(Resolution::HalfBlock, 2, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.5));
+    c.fill_rect(0.0, 0.0, 2.0, 1.0);
+    c.set_paint(paint(BLUE, 0, 2).with_opacity(0.5));
+    c.fill_rect(1.0, 0.0, 2.0, 1.0);
+    let mut raster = Raster::new(2, 1);
+    raster.reset(2, 1, Some(Rgb(0, 0, 0)));
+    c.composite(&mut raster, 0, 0);
+    let (a, b) = (raster.cell(0, 0).fg.unwrap(), raster.cell(1, 0).fg.unwrap());
+    assert_eq!(a.2, 0, "只有红色：{a}");
+    assert!(b.0 > 40 && b.2 > 80, "重叠处红蓝都在：{b}");
+}
+
+#[test]
+fn translucent_paint_does_not_blend_with_itself() {
+    let mut c = Canvas::new(Resolution::Braille, 1, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.5));
+    c.plot(0, 0);
+    c.plot(0, 0);
+    c.line(0.0, 0.0, 0.0, 0.9);
+    let mut raster = Raster::new(1, 1);
+    raster.reset(1, 1, Some(Rgb(0, 0, 0)));
+    c.composite(&mut raster, 0, 0);
+    assert_eq!(
+        raster.cell(0, 0).fg,
+        Some(Rgb(0, 0, 0).lerp(RED, 128.0 / 255.0))
+    );
+}
+
+#[test]
+fn braille_stroke_keeps_lower_fill_as_background() {
+    let mut raster = Raster::new(1, 1);
+    raster.put(0, 0, '█', Style::fg(GREEN));
+    let mut c = Canvas::new(Resolution::Braille, 1, 1);
+    c.set_paint(paint(BLUE, 0, 1));
+    c.line(0.0, 0.5, 0.99, 0.5);
+    c.composite(&mut raster, 0, 0);
+    let cell = raster.cell(0, 0);
+    assert_eq!(
+        (cell.fg, cell.bg),
+        (Some(BLUE), Some(GREEN)),
+        "下层填充没有被擦掉"
+    );
+}
+
+#[test]
+fn stroke_over_fill_in_same_braille_cell_keeps_both_colors() {
+    let mut c = Canvas::new(Resolution::Braille, 1, 1);
+    c.set_paint(paint(GREEN, 0, 1));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.set_paint(paint(BLUE, 0, 1));
+    c.line(0.0, 0.1, 0.99, 0.1);
+    let r = render(&c, 1, 1);
+    let cell = r.cell(0, 0);
+    assert_eq!((cell.fg, cell.bg), (Some(BLUE), Some(GREEN)));
+    assert_eq!(cell.ch, '\u{2809}', "只有描边的点");
+}
+
+#[test]
+fn translucent_fill_over_line_keeps_the_line_glyph() {
+    let mut raster = Raster::new(1, 1);
+    raster.reset(1, 1, Some(Rgb(0, 0, 0)));
+    raster.put(0, 0, '⠒', Style::fg(GREEN));
+    let mut c = Canvas::new(Resolution::Quadrant, 1, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.4));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    let cell = raster.cell(0, 0);
+    assert_eq!(cell.ch, '⠒', "下层的线仍然可见");
+    assert_eq!(cell.fg, Some(GREEN.lerp(RED, 102.0 / 255.0)));
+    assert_eq!(cell.bg, Some(Rgb(0, 0, 0).lerp(RED, 102.0 / 255.0)));
 }

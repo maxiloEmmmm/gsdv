@@ -219,6 +219,8 @@ pub struct Element {
     pub items: Vec<TooltipItem>,
     /// 子像素分辨率。
     pub resolution: crate::canvas::Resolution,
+    /// 系列图元每个点的颜色（`style.gradient`：一条线内颜色随点变化）；通常为空。
+    pub point_colors: Vec<Rgb>,
 }
 
 /// 坐标轴的一个刻度。
