@@ -401,11 +401,29 @@ impl Mark for Polygon {
             let mut closed = poly.clone();
             closed.extend(poly.first());
             ctx.canvas.polyline(&closed);
-        } else {
-            ctx.canvas.fill_polygon(&poly);
+            return;
+        }
+        match super::area_outline(ctx, el) {
+            super::Outline::Gap => {
+                let (sx, sy) = ctx.canvas.sub();
+                ctx.canvas
+                    .fill_polygon(&super::shrink_polygon(&poly, (sx, sy), GAP_PX));
+            }
+            super::Outline::Line(paint) => {
+                ctx.canvas.fill_polygon(&poly);
+                ctx.canvas.set_paint(paint);
+                let mut closed = poly.clone();
+                closed.extend(poly.first());
+                ctx.canvas.polyline(&closed);
+            }
+            super::Outline::None => ctx.canvas.fill_polygon(&poly),
         }
     }
 }
+
+/// 与页面同色的描边在终端里画成缝：多边形每个顶点向内收的子像素数（两侧各收一点，合起来
+/// 至少空出一排像素中心）。
+const GAP_PX: f64 = 1.2;
 
 /// 箱线（G2 box）：y..y4 依次为最小、下四分位、中位、上四分位、最大。
 pub struct Boxplot {

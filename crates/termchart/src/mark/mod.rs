@@ -432,6 +432,77 @@ impl DrawCtx<'_> {
     }
 }
 
+/// 区域图元（多边形、矩形）的 `style.stroke` 在终端里怎么画。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outline {
+    /// 没有描边（没写、线宽 0、与填充同色）。
+    None,
+    /// G2 示例按白色页面写的白色 / 与背景同色描边：视觉上是相邻图元之间的缝。深色终端上画成
+    /// 白线是一张网，所以留缝（图形向内收一点）。
+    Gap,
+    /// 有颜色的描边：画一圈轮廓。
+    Line(crate::canvas::Paint),
+}
+
+/// 看 `style.stroke` / `lineWidth` / `strokeOpacity` 决定区域图元的描边（见 [`Outline`]）。
+pub fn area_outline(ctx: &DrawCtx<'_>, element: &Element) -> Outline {
+    let Some(stroke) = ctx.style("stroke").str().and_then(Rgb::parse) else {
+        return Outline::None;
+    };
+    if stroke == ctx.fill || ctx.style("lineWidth").num() == Some(0.0) {
+        return Outline::None;
+    }
+    let page = match ctx.theme.background {
+        Some(bg) => stroke.distance2(bg) < 24 * 24 || stroke.luminance() > 0.85,
+        None => stroke.luminance() > 0.85,
+    };
+    if page {
+        return Outline::Gap;
+    }
+    let opacity = ctx
+        .style("strokeOpacity")
+        .num()
+        .or_else(|| ctx.style("opacity").num())
+        .unwrap_or(1.0);
+    Outline::Line(Paint::opaque(stroke, ctx.priority, element.id).with_opacity(opacity))
+}
+
+/// 多边形每个顶点朝重心收 `px` 个子像素（`sub` 是每格子像素数）。图形不到 4 个子像素宽 / 高时
+/// 不收（收完就没了）。
+pub fn shrink_polygon(poly: &[(f64, f64)], sub: (u32, u32), px: f64) -> Vec<(f64, f64)> {
+    let (sx, sy) = (f64::from(sub.0), f64::from(sub.1));
+    if poly.len() < 3 {
+        return poly.to_vec();
+    }
+    let n = poly.len() as f64;
+    let (cx, cy) = (
+        poly.iter().map(|p| p.0).sum::<f64>() / n * sx,
+        poly.iter().map(|p| p.1).sum::<f64>() / n * sy,
+    );
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in poly {
+        x0 = x0.min(p.0 * sx);
+        x1 = x1.max(p.0 * sx);
+        y0 = y0.min(p.1 * sy);
+        y1 = y1.max(p.1 * sy);
+    }
+    if x1 - x0 < 4.0 || y1 - y0 < 4.0 {
+        return poly.to_vec();
+    }
+    poly.iter()
+        .map(|&(x, y)| {
+            let (px_, py_) = (x * sx, y * sy);
+            let (dx, dy) = (cx - px_, cy - py_);
+            let d = dx.hypot(dy);
+            if d < 1e-9 {
+                return (x, y);
+            }
+            let k = px.min(d);
+            ((px_ + dx / d * k) / sx, (py_ + dy / d * k) / sy)
+        })
+        .collect()
+}
+
 /// 纹理着色函数：格坐标 → 颜色。`bbox` 为图元包围盒（格），`sub` 为每格子像素数。
 pub fn texture_shader(
     texture: &Arc<crate::texture::Texture>,

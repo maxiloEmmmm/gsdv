@@ -251,11 +251,19 @@ fn sector_separators(el: &Element, ctx: &mut DrawCtx<'_>) {
     }
     let n = &el.norm;
     // 角度来自 y（theta / radial，转置）时径向边是 y 不变的两条边，否则是 x 不变的两条。
-    let edges = if ctx.kind.transposed {
-        [(n[0], n[1]), (n[2], n[3])]
+    let (edges, arcs) = if ctx.kind.transposed {
+        ([(n[0], n[1]), (n[2], n[3])], [(n[1], n[2]), (n[3], n[0])])
     } else {
-        [(n[1], n[2]), (n[3], n[0])]
+        ([(n[1], n[2]), (n[3], n[0])], [(n[0], n[1]), (n[2], n[3])])
     };
+    // 外弧不到两格宽的细扇形（旭日图外圈的叶子）：分隔线比扇形本身还显眼，一圈白色毛刺。
+    let arc = arcs
+        .iter()
+        .map(|&(a, b)| mapped_length(ctx.coord, a, b))
+        .fold(0.0, f64::max);
+    if arc < 2.0 {
+        return;
+    }
     ctx.canvas
         .set_paint(Paint::opaque(stroke, ctx.priority, el.id).with_opacity(ctx.opacity));
     let full = ctx.coord.full_turn();
@@ -1752,6 +1760,8 @@ impl Mark for Rect {
         if ctx.kind.polar {
             let poly = ctx.coord.map_polygon(&el.norm);
             ctx.canvas.fill_polygon(&poly);
+            // 与 interval 的扇形一样：描边画成径向分隔线（旭日图同一祖先的兄弟节点同色）。
+            sector_separators(el, ctx);
             return;
         }
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));

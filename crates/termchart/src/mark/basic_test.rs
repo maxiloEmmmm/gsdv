@@ -276,6 +276,68 @@ fn trail_splits_at_missing_values() {
     );
 }
 
+/// 两个相邻的方块多边形（共享 x = 1 那条边）。
+fn two_squares(style: &str) -> String {
+    format!(
+        r#"{{"type": "polygon", "data": [
+            {{"x": [0, 1, 1, 0], "y": [0, 0, 1, 1], "c": "a"}},
+            {{"x": [1, 2, 2, 1], "y": [0, 0, 1, 1], "c": "a"}}],
+          "encode": {{"x": "x", "y": "y", "color": "c"}},
+          "scale": {{"x": {{"domain": [0, 2]}}, "y": {{"domain": [0, 1]}}}},
+          "style": {style}, "axis": false, "legend": false}}"#
+    )
+}
+
+#[test]
+fn polygon_white_stroke_leaves_a_gap_between_neighbours() {
+    let r = render(
+        &two_squares(r##"{"stroke": "#fff", "lineWidth": 2}"##),
+        40,
+        10,
+    );
+    // 共享边在第 20 列附近：白色描边在终端里是一条缝（那几列不是满格）。
+    let row = 5;
+    let full = |x: u16| r.cell(x, row).ch == '█';
+    assert!(
+        !(18..22).all(full),
+        "相邻多边形之间要有缝\n{}",
+        r.to_plain()
+    );
+    let plain = render(&two_squares("{}"), 40, 10);
+    assert!((18..22).all(|x| plain.cell(x, row).ch == '█'));
+}
+
+#[test]
+fn polygon_colored_stroke_draws_an_outline() {
+    let r = render(&two_squares(r#"{"stroke": "red"}"#), 40, 10);
+    let red = crate::color::Rgb(255, 0, 0);
+    assert!(
+        cells(&r)
+            .iter()
+            .any(|c| c.fg == Some(red) || c.bg == Some(red)),
+        "{}",
+        r.to_plain()
+    );
+}
+
+#[test]
+fn polar_rect_stroke_separates_same_colored_sectors() {
+    // 旭日图展开后是极坐标 rect：同色的兄弟节点之间画径向分隔线。
+    let spec = r#"{"type": "rect", "data": [{"a": 0, "b": 0.5, "c": "k"}, {"a": 0.5, "b": 1, "c": "k"}],
+        "encode": {"x": "a", "x1": "b", "y": 0, "y1": 1, "color": "c"},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "coordinate": {"type": "polar"}, "style": {"stroke": "red"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 40, 20);
+    let red = crate::color::Rgb(255, 0, 0);
+    assert!(
+        cells(&r)
+            .iter()
+            .any(|c| c.fg == Some(red) || c.bg == Some(red)),
+        "{}",
+        r.to_plain()
+    );
+}
+
 #[test]
 fn vector_rotate_is_in_degrees() {
     // rotate: 90（度）是竖直向上的箭头：只占一列。按弧度算（cos 90 ≈ -0.45）会横向伸出好几格。
