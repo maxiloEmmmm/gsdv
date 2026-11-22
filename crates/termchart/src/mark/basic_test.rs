@@ -435,6 +435,36 @@ fn floating_interval_keeps_a_minimum_thickness() {
     );
 }
 
+#[test]
+fn medium_filled_points_are_solid_blocks_not_sparse_braille() {
+    // bin-size：半径 1–2 格的实心点用盲文画是稀疏的点阵，比 `●` 还淡。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1, "s": 1}, {"x": 2, "y": 2, "s": 12}],
+        "encode": {"x": "x", "y": "y", "size": "s", "shape": "point"},
+        "scale": {"size": {"type": "identity"}, "x": {"domain": [0, 3]}, "y": {"domain": [0, 3]}},
+        "axis": false, "legend": false}"#;
+    let text = render(spec, 40, 12).to_plain();
+    assert!(
+        !text.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "{text}"
+    );
+    assert!(text.contains('█') || text.contains('▄'), "{text}");
+}
+
+#[test]
+fn beeswarm_size_channel_picks_glyph_tiers() {
+    let rows: Vec<String> = (0..12)
+        .map(|i| format!(r#"{{"g": "a", "v": {i}}}"#))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "beeswarm", "data": [{}], "encode": {{"x": "g", "y": "v", "size": "v"}},
+            "scale": {{"size": {{"range": [1, 6]}}}}, "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let text = render(&spec, 30, 20).to_plain();
+    assert!(text.contains('●'), "{text}");
+    assert!(text.contains('·') || text.contains('•'), "{text}");
+}
+
 fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
     let spec = format!(
         r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],

@@ -1268,6 +1268,32 @@ impl Mark for Point {
         Resolution::Braille
     }
 
+    fn fit(&self, elements: &mut [Element], _coord: &Coordinate, _kind: CoordKind, fixed: bool) {
+        // 按形状画的实心大点：盲文的 ⣿ 点之间有缝，比旁边的 `●` 字形还"轻"，大小编码读反了
+        // （bin-size 最大的格子最淡）。整个 mark 改用四分块，实心符号是实心的；空心符号保持
+        // 盲文的细轮廓。
+        let big_filled = |e: &Element| {
+            e.size / 8.0 >= 0.9
+                && !e.shape.starts_with("hollow")
+                && !matches!(
+                    &*e.shape,
+                    "line" | "tick" | "hyphen" | "dash" | "dot" | "plus" | "cross"
+                )
+                && e.texture.is_none()
+        };
+        // 只在大点都不太大（半径 < 2 格）时换：更大的气泡用盲文轮廓更圆，点阵的稀疏也不明显。
+        let largest = elements
+            .iter()
+            .filter(|e| big_filled(e))
+            .map(|e| e.size / 8.0)
+            .fold(0.0, f64::max);
+        if !fixed && largest > 0.0 && largest < 2.0 {
+            for e in elements.iter_mut() {
+                e.resolution = Resolution::Quadrant;
+            }
+        }
+    }
+
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         let Some(&p) = el.norm.first() else { return };
         let (x, y) = onto_plot(ctx.coord, ctx.coord.map(p));
@@ -1351,7 +1377,12 @@ impl Mark for Point {
 fn draw_ellipse(ctx: &mut DrawCtx<'_>, x: f64, y: f64, rx: f64, ry: f64, hollow: bool) {
     let (sx, sy) = ctx.canvas.sub();
     let (rx, ry) = (rx * f64::from(sx), ry * f64::from(sy));
-    let (cx, cy) = (x * f64::from(sx), y * f64::from(sy));
+    let (mut cx, mut cy) = (x * f64::from(sx), y * f64::from(sy));
+    // 四分块里一个像素是半格：圆心落在像素中间时，两三格大的圆左右上下不对称（缺一角）。
+    // 圆心对齐到像素角，形状对称。
+    if (sx, sy) == (2, 2) {
+        (cx, cy) = (cx.round(), cy.round());
+    }
     let (x0, x1) = ((cx - rx).floor() as i64, (cx + rx).ceil() as i64);
     let (y0, y1) = ((cy - ry).floor() as i64, (cy + ry).ceil() as i64);
     for py in y0..=y1 {

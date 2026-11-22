@@ -419,7 +419,8 @@ impl Mark for Beeswarm {
             ctx.glyph(
                 x.floor() as i32,
                 y.floor() as i32,
-                point_glyph(&el.shape),
+                // size 通道（px 半径）按大小分档选字形（`•` / `●`、`▪` / `■`），大小编码才看得出来。
+                super::point_glyph_sized(&el.shape, el.size),
                 el,
             );
         }
