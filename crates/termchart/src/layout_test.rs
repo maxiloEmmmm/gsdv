@@ -1143,3 +1143,81 @@ fn center_legend_fits_inside_the_donut_hole() {
         }
     }
 }
+
+#[test]
+fn pack_with_more_units_than_cells_draws_subpixel_dots() {
+    // 300 个单位放进 20×8 格：单位比一格小，点画成子像素（盲文）点，不再一格一个 `○` 互相盖住。
+    let rows: Vec<String> = (0..300).map(|i| format!(r#"{{"i": {i}}}"#)).collect();
+    let spec = format!(
+        r#"{{"type": "point", "data": [{}], "transform": [{{"type": "pack"}}], "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 20, 8);
+    let plan = c.plan().unwrap();
+    assert!(plan.elements.iter().all(|e| e.packed.is_some()), "{text}");
+    assert!(!text.contains('○'), "{text}");
+    let braille = text
+        .chars()
+        .filter(|ch| ('\u{2801}'..='\u{28ff}').contains(ch))
+        .count();
+    assert!(braille >= 100, "{text}");
+    // 放得下时照旧一格一个字形。
+    let few = spec.replace(&rows[100..].join(","), "").replace(",]", "]");
+    let (c, text) = render(&few, 20, 8);
+    assert!(
+        c.plan()
+            .unwrap()
+            .elements
+            .iter()
+            .all(|e| e.packed.is_none())
+    );
+    assert!(text.contains('○'), "{text}");
+}
+
+#[test]
+fn share_data_packs_every_facet_with_the_same_unit_size() {
+    // facetRect `shareData`（G2 dataDomain）：各分面按最多的那格排网格，单位一样大。
+    let mut rows = Vec::new();
+    for i in 0..40 {
+        rows.push(format!(r#"{{"g": "a", "i": {i}}}"#));
+    }
+    for i in 0..10 {
+        rows.push(format!(r#"{{"g": "b", "i": {i}}}"#));
+    }
+    let spec = |share: bool| {
+        format!(
+            r#"{{"type": "facetRect", "data": [{}], "encode": {{"x": "g"}}, "shareData": {share},
+                "children": [{{"type": "point", "transform": [{{"type": "pack"}}]}}]}}"#,
+            rows.join(",")
+        )
+    };
+    let spacing = |share: bool| -> Vec<f64> {
+        let (c, _) = render(&spec(share), 80, 20);
+        let plan = c.plan().unwrap();
+        let mut out = Vec::new();
+        for v in 0..plan.views.len() {
+            let mut xs: Vec<f64> = plan
+                .elements
+                .iter()
+                .filter(|e| e.view == v)
+                .map(|e| e.points[0].0)
+                .collect();
+            if xs.is_empty() {
+                continue;
+            }
+            xs.sort_by(f64::total_cmp);
+            xs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+            let step = xs
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .fold(f64::INFINITY, f64::min);
+            out.push(step);
+        }
+        out
+    };
+    let shared = spacing(true);
+    assert_eq!(shared.len(), 2);
+    assert!((shared[0] - shared[1]).abs() < 1e-6, "{shared:?}");
+    let own = spacing(false);
+    assert!((own[0] - own[1]).abs() > 1e-6, "{own:?}");
+}

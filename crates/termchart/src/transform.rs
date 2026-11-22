@@ -1244,15 +1244,26 @@ fn pack(spec: &Opt, state: &mut MarkState) {
 }
 
 /// 布局阶段的修饰器：几何算完之后按绘图区调整图元位置（目前只有 pack）。
+///
+/// 单位比一格小（单位数多于格子数）时返回单位的视觉边长（格，纵向按宽高比折算）：一格一个字形会互相覆盖，
+/// 调用方让点改画子像素点（与 G2 一样把图形缩进单位格里）。
+///
+/// `data_domain`：分面 `shareData` 时各格数据量的最大值（G2 `dataDomain`）：所有分面按同样多的
+/// 单位排网格，单位大小一致、可以直接比较。
 pub fn apply_modifier(
     modifier: &Opt,
     coord: &crate::coord::Coordinate,
     geoms: &mut [crate::model::Geom],
-) {
+    data_domain: Option<f64>,
+) -> Option<f64> {
     if modifier.get("type").str() != Some("pack") || geoms.is_empty() {
-        return;
+        return None;
     }
-    let n = geoms.len();
+    let n = geoms.len().max(
+        data_domain
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map_or(0, |d| d as usize),
+    );
     let col_major = modifier.get("direction").str() == Some("row");
     let (cols, rows, cw, ch) = pack_grid(n, coord.width, coord.height, coord.aspect);
     let used_cols = if col_major { n.div_ceil(rows) } else { cols };
@@ -1303,6 +1314,7 @@ pub fn apply_modifier(
             })
             .collect();
     }
+    (cw < 1.0 - 1e-9 || ch < 1.0 - 1e-9).then(|| cw.min(ch / coord.aspect.max(1e-9)))
 }
 
 /// pack 的网格：返回（列数，行数，单位宽（格），单位高（行））。

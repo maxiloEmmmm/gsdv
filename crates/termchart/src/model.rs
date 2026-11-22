@@ -233,6 +233,9 @@ pub struct Element {
     pub z: Vec<f64>,
     /// 按图元指定的动画参数（`enterType` / `enterDelay` / `enterDuration` / `enterEasing` 等通道）。
     pub anim: Option<Arc<crate::animate::ElementAnim>>,
+    /// pack 修饰器把单位缩到一格以下时单位格的视觉边长（格）：点画成单位格里的一块子像素，
+    /// 不再一格一个字形互相覆盖。通常为 `None`。
+    pub packed: Option<f64>,
 }
 
 /// 坐标轴的一个刻度。

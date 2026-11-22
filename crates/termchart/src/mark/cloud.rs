@@ -579,7 +579,11 @@ mod tests {
         let raster = chart.render(60, 16, &ChartState::default(), Instant::now());
         let plain = raster.to_plain();
         // 每个放下的词都完整出现（没有被别的词覆盖）。
-        let scaled: Vec<String> = raster.scaled_text().iter().map(|s| s.text.clone()).collect();
+        let scaled: Vec<String> = raster
+            .scaled_text()
+            .iter()
+            .map(|s| s.text.clone())
+            .collect();
         let plan = chart.plan().unwrap();
         assert!(plan.elements.len() >= 20, "{plain}");
         for el in &plan.elements {
@@ -602,7 +606,11 @@ mod tests {
             {"text":"tiny","value":1},{"text":"small","value":2}],"layout":{"fontSize":[10,60]}}"#;
         let mut chart = Chart::from_json(spec).unwrap();
         let raster = chart.render(60, 16, &ChartState::default(), Instant::now());
-        let scaled: Vec<&str> = raster.scaled_text().iter().map(|s| s.text.as_str()).collect();
+        let scaled: Vec<&str> = raster
+            .scaled_text()
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
         assert_eq!(scaled, ["big"], "{}", raster.to_plain());
         assert!(raster.to_plain().contains("大字"));
     }

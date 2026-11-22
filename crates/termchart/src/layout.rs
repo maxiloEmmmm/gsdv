@@ -2159,7 +2159,12 @@ pub fn build_elements(
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);
-    crate::transform::apply_modifier(st.opts.get("_modifier"), coord, &mut geoms);
+    let packed_unit = crate::transform::apply_modifier(
+        st.opts.get("_modifier"),
+        coord,
+        &mut geoms,
+        view.opts.get("dataDomain").num(),
+    );
     let props = m.mark.props();
     let style = st.opts.get("style");
     let color_scale = by_name.get("color").copied();
@@ -2447,6 +2452,7 @@ pub fn build_elements(
             texture,
             z: g.z,
             anim: element_anim(st, &values, r),
+            packed: packed_unit.filter(|_| &*m.kind == "point"),
         });
     }
     if pixel {
