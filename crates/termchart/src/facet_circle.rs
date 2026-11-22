@@ -91,15 +91,11 @@ pub(crate) fn rewrite(node: &Opt, data: &Opt, path: &str) -> Result<Opt, SpecErr
             .with("axis", false)
             .with("legend", false)
             .with("children", Opt::Arr(vec![mark]));
+        // 分面沿用子节点的坐标系（G2：没写时是直角坐标，每格一组柱子）。
         let coord = child.get("coordinate");
-        view.obj_mut().set(
-            "coordinate",
-            if coord.is_null() {
-                Opt::obj().with("type", "polar")
-            } else {
-                coord.clone()
-            },
-        );
+        if !coord.is_null() {
+            view.obj_mut().set("coordinate", coord.clone());
+        }
         if !node.get("theme").is_null() {
             view.obj_mut().set("theme", node.get("theme").clone());
         }

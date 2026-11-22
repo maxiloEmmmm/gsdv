@@ -19,8 +19,8 @@ const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
 
 /// 主 mark 的默认图例标记（G2 各 shape 的 `defaultMarker`）。
 fn default_marker(view: &ViewPrep) -> &'static str {
-    // 分面（facetRect / repeatMatrix）的图例在框架视图上，G2 的框架是 `cell` mark。
-    if !view.opts.get("_facetFrame").is_null() {
+    // 分面（facetRect / repeatMatrix / facetCircle）的图例在框架视图上，G2 的框架是 `cell` mark。
+    if !view.opts.get("_facetFrame").is_null() || !view.opts.get("_facetCircleFrame").is_null() {
         return "square";
     }
     let Some(m) = view.marks.first() else {
@@ -276,7 +276,7 @@ fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
         .unwrap_or(Color32::TRANSPARENT);
     let marker_opacity = num(st, "itemMarkerFillOpacity", 1.0) as f32;
     let page = c.pages.0;
-    for it in c.items.iter().filter(|i| i.page == page) {
+    for (index, it) in c.items.iter().enumerate().filter(|(_, i)| i.page == page) {
         let cy = it.rect.center().y;
         let center = pos2(it.rect.min.x + marker / 2.0, cy);
         let faded = it.color.a() < 200;
@@ -285,7 +285,37 @@ fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
         } else {
             it.color.gamma_multiply(marker_opacity)
         };
-        symbol(canvas, &it.marker, center, marker / 2.0, color, 2.0);
+        // 注册的图例符号（`symbol.<名字>` 闭包，坐标是画布 px）。
+        if let Some(f) = termchart::shape::registered("symbol", &it.marker) {
+            let [r, g, b, _] = color.to_srgba_unmultiplied();
+            let half = f64::from(marker / 2.0);
+            let args = termchart::shape::ShapeArgs {
+                part: "marker",
+                x: f64::from(center.x),
+                y: f64::from(center.y),
+                center: (f64::from(center.x), f64::from(center.y)),
+                radius: half,
+                index,
+                label: it.label.clone(),
+                color: Rgb(r, g, b),
+                bounds: (
+                    f64::from(center.x) - half,
+                    f64::from(center.y) - half,
+                    2.0 * half,
+                    2.0 * half,
+                ),
+                cell_px: (1.0, 1.0),
+                ..Default::default()
+            };
+            crate::gtree::paint_tree(
+                canvas,
+                &f(&args),
+                termchart::shape::Affine::default(),
+                color,
+            );
+        } else {
+            symbol(canvas, &it.marker, center, marker / 2.0, color, 2.0);
+        }
         let lc = if faded {
             label_color.gamma_multiply(0.35)
         } else {
