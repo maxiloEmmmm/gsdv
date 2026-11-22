@@ -275,7 +275,7 @@ impl GsdvGuiApp {
                     };
                 }
                 WorkspaceAddTaskResult::New {
-                    workspace: data::new_workspace(path, agent_kind),
+                    workspace: Box::new(data::new_workspace(path, agent_kind)),
                 }
             })
             .await
@@ -324,7 +324,7 @@ impl GsdvGuiApp {
                 WorkspaceDirectoryChangeTaskResult::Changed {
                     index,
                     old_path,
-                    directory: data::new_workspace(canonical_new, agent_kind),
+                    directory: Box::new(data::new_workspace(canonical_new, agent_kind)),
                 }
             })
             .await
@@ -377,9 +377,7 @@ impl GsdvGuiApp {
         let repaint_controller = self.repaint_controller.clone();
         self.background_runtime.spawn(async move {
             let error = async {
-                let Some(path) = data::workspace_memo_path(&workspace_path) else {
-                    return None;
-                };
+                let path = data::workspace_memo_path(&workspace_path)?;
                 if let Some(parent) = path.parent()
                     && let Err(error) = tokio::fs::create_dir_all(parent).await
                 {

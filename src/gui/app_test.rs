@@ -691,8 +691,10 @@ fn pomodoro_warning_cat_uses_rest_bounce_motion() {
 /// 验证哈基米预警阈值按剩余百分比换算。
 #[test]
 fn pomodoro_warning_progress_uses_remaining_percent() {
-    let mut settings = RuntimeSettings::default();
-    settings.pomodoro_warning_remaining_percent = 20;
+    let mut settings = RuntimeSettings {
+        pomodoro_warning_remaining_percent: 20,
+        ..RuntimeSettings::default()
+    };
 
     assert_eq!(pomodoro_warning_progress(&settings), 0.8);
 

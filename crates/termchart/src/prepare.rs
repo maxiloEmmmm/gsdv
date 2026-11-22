@@ -38,6 +38,11 @@ fn err(path: &str, message: impl Into<String>) -> SpecError {
     }
 }
 
+/// 表达式解析错误：带上表达式原文，方便对照字符位置。
+fn expr_err(path: &str, src: &str, e: &crate::expr::ExprError) -> SpecError {
+    err(path, format!("{e}；表达式：{src}"))
+}
+
 /// 展开后的标准视图（尚未处理 mark）。
 struct StdView {
     opts: Opt,
@@ -293,10 +298,13 @@ fn expand(
                     // 嵌套视图：与 spaceLayer 一样叠在同一区域。
                     let nested = inherit(&view, child);
                     expand(&nested, area, &data, &child_path, registry, out)?;
+                } else if child_type.is_empty() {
+                    return Err(missing_type(&child_path));
                 } else {
-                    return Err(err(
+                    return Err(crate::check::unknown_type(
                         &format!("{child_path}.type"),
-                        format!("未知的 mark 类型 {child_type:?}"),
+                        child_type,
+                        registry,
                     ));
                 }
             }
@@ -380,18 +388,24 @@ fn expand(
                 )?;
             }
         }
-        "" => return Err(err(&format!("{path}.type"), "缺少 type")),
+        "" => return Err(missing_type(path)),
         other => {
-            return Err(err(
+            return Err(crate::check::unknown_type(
                 &format!("{path}.type"),
-                format!(
-                    "未知的类型 {other:?}（可用 mark：{}）",
-                    registry.names().join(", ")
-                ),
+                other,
+                registry,
             ));
         }
     }
     Ok(())
+}
+
+/// 节点缺少 `type`。
+fn missing_type(path: &str) -> SpecError {
+    err(
+        &format!("{path}.type"),
+        "缺少 type；期望 mark 名（interval、line、area、point、text、cell…）或组合（view、spaceLayer、spaceFlex、facetRect…）",
+    )
 }
 
 /// 分面类组合（facetRect、repeatMatrix）的框架视图：整体的标题与图例（G2 `inferColor`：
@@ -888,7 +902,7 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
         match spec.get(key).expr_src() {
             Some(s) => Expr::parse(s)
                 .map(Some)
-                .map_err(|e| err(&format!("{path}.{key}"), e.to_string())),
+                .map_err(|e| expr_err(&format!("{path}.{key}"), s, &e)),
             None => Ok(None),
         }
     };
@@ -1064,7 +1078,7 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                 for (field, e) in o.iter() {
                     let Some(src) = e.expr_src() else { continue };
                     let e = Expr::parse(src)
-                        .map_err(|x| err(&format!("{path}.callback.{field}"), x.to_string()))?;
+                        .map_err(|x| expr_err(&format!("{path}.callback.{field}"), src, &x))?;
                     let values: Vec<Value> = (0..table.len())
                         .map(|r| {
                             e.eval(&RowScope {
@@ -1152,9 +1166,9 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
         "join" => crate::geo::join(table, spec, path)?,
         "log" | "custom" | "inline" | "" => table,
         other => {
-            return Err(err(
+            return Err(crate::check::unknown_data_transform(
                 &format!("{path}.type"),
-                format!("未知的数据变换 {other}"),
+                other,
             ));
         }
     })
@@ -1362,8 +1376,7 @@ fn resolve_encode(
         Opt::Obj(o) if o.get("__unsupported_fn").is_some() => return Ok(None),
         Opt::Obj(_) => {
             if let Some(src) = value.get("expr").str() {
-                let e =
-                    Expr::parse(src).map_err(|x| err(&format!("{path}.expr"), x.to_string()))?;
+                let e = Expr::parse(src).map_err(|x| expr_err(&format!("{path}.expr"), src, &x))?;
                 from_expr(&e)
             } else {
                 match value.get("type").str() {
@@ -1380,21 +1393,40 @@ fn resolve_encode(
                     Some("transform") => match value.get("value") {
                         Opt::Str(s) => from_expr(
                             &Expr::parse(s)
-                                .map_err(|x| err(&format!("{path}.value"), x.to_string()))?,
+                                .map_err(|x| expr_err(&format!("{path}.value"), s, &x))?,
                         ),
                         other => return resolve_encode(name, other, data, path),
                     },
-                    _ => {
-                        return Err(err(
-                            path,
-                            "无法识别的编码；可用字段名、常量、{expr}、{type, value}",
-                        ));
-                    }
+                    _ => return Err(unknown_encode(value, path)),
                 }
             }
         }
         Opt::Table(_) => return Err(err(path, "编码不能是表")),
     }))
+}
+
+/// 无法识别的对象编码：说明支持的写法；Vega-Lite 式的 `{field, type}` 给出对应的 G2 写法。
+fn unknown_encode(value: &Opt, path: &str) -> SpecError {
+    let keys: Vec<&str> = value
+        .as_obj()
+        .map(|o| o.iter().map(|(k, _)| k).collect())
+        .unwrap_or_default();
+    let mut message = format!(
+        "无法识别的编码 {{{}}}；期望字段名（\"sales\"）、常量（数字 / 颜色）、{{\"expr\": \"d.a * 2\"}} 或 {{\"type\": \"field\" | \"constant\" | \"column\" | \"transform\", \"value\": ...}}",
+        keys.join(", ")
+    );
+    if let Some(field) = value.get("field").str() {
+        message.push_str(&format!(
+            "。这是 Vega-Lite 写法：G2 直接写字段名 \"{field}\"，比例尺类型放在 \"scale\" 里"
+        ));
+    } else if let Some(ty) = value.get("type").str() {
+        message.push_str(&format!(
+            "。type \"{ty}\" 不是编码类型{}",
+            crate::check::suggest(ty, ["field", "constant", "column", "transform"])
+                .map_or_else(String::new, |s| format!("，是不是 \"{s}\"？"))
+        ));
+    }
+    err(path, message)
 }
 
 /// G2 flatEncode：数组编码 `y: [a, b, c]`（都是字段名）展开成 y、y1、y2。
@@ -1514,7 +1546,7 @@ fn build_mark(
     let kind = mark_opts.get("type").str().unwrap_or("").to_string();
     let mark = registry
         .get(&kind)
-        .ok_or_else(|| err(&format!("{path}.type"), format!("未知的 mark {kind:?}")))?;
+        .ok_or_else(|| crate::check::unknown_type(&format!("{path}.type"), &kind, registry))?;
     let props = mark.props();
     // 数据与数据变换。
     let data_opt = mark_opts.get("data").clone();
@@ -1542,8 +1574,24 @@ fn build_mark(
     }
     // 编码。
     let mut channels = Vec::new();
+    // 字段引用检查：数据经过没能执行的回调（custom、转换不了的 JS）时字段不可信，不查；
+    // 聚合变换会重写的通道（binX 的 `y: "count"`）里的常量字符串无所谓。
+    let data_trusted = !data_opt.get("transform").arr().iter().any(|t| {
+        t.get("type").str() == Some("custom") || !t.at("callback.__unsupported_fn").is_null()
+    });
+    let rewritten = |channel: &str| {
+        mark_opts
+            .get("transform")
+            .arr()
+            .iter()
+            .any(|t| !t.get(channel).is_null())
+    };
     for (name, value) in flat_encode(mark_opts.get("encode"), &table) {
-        if let Some(c) = resolve_encode(&name, &value, &table, &format!("{path}.encode.{name}"))? {
+        let channel_path = format!("{path}.encode.{name}");
+        if data_trusted && !rewritten(&name) {
+            crate::check::check_encode_field(&name, &value, &table, &channel_path)?;
+        }
+        if let Some(c) = resolve_encode(&name, &value, &table, &channel_path)? {
             channels.push(c);
         }
     }
@@ -1573,9 +1621,14 @@ fn build_mark(
             return Err(err(
                 &format!("{path}.encode.{}", c.name),
                 format!(
-                    "{kind} 需要 {} 通道；数据字段：{}",
+                    "{kind} 需要 {} 通道：在 encode 里加 \"{}\": \"<字段名>\"；数据字段：{}",
                     c.name,
-                    fields.join(", ")
+                    c.name,
+                    if fields.is_empty() {
+                        "（没有数据）".to_string()
+                    } else {
+                        fields.join(", ")
+                    }
                 ),
             ));
         }
@@ -1618,7 +1671,7 @@ fn prepare_view(
         let ty = m.get("type").str().unwrap_or("");
         let impl_ = registry
             .get(ty)
-            .ok_or_else(|| err(&format!("{p}.type"), format!("未知的 mark {ty:?}")))?;
+            .ok_or_else(|| crate::check::unknown_type(&format!("{p}.type"), ty, registry))?;
         let children = impl_.expand(&m);
         if children.is_empty() {
             flat.push((m, p));
@@ -1943,6 +1996,7 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
     } else {
         root
     };
+    check_tree(spec, "$")?;
     expand(spec, Area::FULL, &Opt::Null, "$", registry, &mut views)?;
     let mut prepared = Vec::with_capacity(views.len());
     for (i, v) in views.into_iter().enumerate() {
@@ -1982,6 +2036,15 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
         theme,
         root: root.clone(),
     })
+}
+
+/// 检查用户写的节点树（每个节点的结构与名字，见 [`crate::check::check_node`]）。
+fn check_tree(node: &Opt, path: &str) -> Result<(), SpecError> {
+    crate::check::check_node(node, path)?;
+    for (i, child) in node.get("children").arr().iter().enumerate() {
+        check_tree(child, &format!("{path}.children[{i}]"))?;
+    }
+    Ok(())
 }
 
 /// G2 spec 模式的 `{…}` 模板表达式（`utils/expr.ts` parseOptionsExpr）只在这些键下面求值；

@@ -1,0 +1,645 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:termchart:spec-schema",
+  "title": "termchart chart spec (G2 v5 compatible)",
+  "description": "A chart spec rendered by termchart (terminal) and gsdv ```chart blocks. Mental model: data -> encode (channel: field) -> transform -> scale -> coordinate -> mark. Strict on structure and names (marks, transforms, coordinates, scale types, terminal options), permissive on styling keys. Authoring guide: docs/chart-authoring.md. Kept in sync with crates/termchart/src/check.rs and the mark registry by crates/termchart/tests/schema.rs.",
+  "$ref": "#/$defs/node",
+  "$defs": {
+    "node": {
+      "description": "A mark (interval, line, ...), a view with children, or a composition (spaceFlex, facetRect, ...). Children inherit data / encode / scale / transform / axis / legend from their parent view.",
+      "type": "object",
+      "properties": {
+        "$schema": { "type": "string" },
+        "type": { "$ref": "#/$defs/nodeType" },
+        "key": { "type": "string", "description": "Stable identity for animations and state matching." },
+        "data": { "$ref": "#/$defs/data" },
+        "encode": { "$ref": "#/$defs/encode" },
+        "transform": {
+          "description": "Mark transforms, applied in order after encode (stackY, dodgeX, groupX, binX, sortX, ...).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/markTransform" }
+        },
+        "scale": { "$ref": "#/$defs/scales" },
+        "coordinate": { "$ref": "#/$defs/coordinate" },
+        "axis": { "$ref": "#/$defs/axes" },
+        "legend": { "$ref": "#/$defs/legends" },
+        "labels": {
+          "description": "Data labels: one entry per label layer.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/label" }
+        },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "title": { "$ref": "#/$defs/title" },
+        "style": { "$ref": "#/$defs/style" },
+        "state": {
+          "description": "Styles for interaction states.",
+          "type": "object",
+          "properties": {
+            "active": { "$ref": "#/$defs/style" },
+            "inactive": { "$ref": "#/$defs/style" },
+            "selected": { "$ref": "#/$defs/style" },
+            "unselected": { "$ref": "#/$defs/style" }
+          },
+          "additionalProperties": true
+        },
+        "interaction": { "$ref": "#/$defs/interaction" },
+        "animate": { "$ref": "#/$defs/animate" },
+        "theme": { "$ref": "#/$defs/theme" },
+        "slider": { "$ref": "#/$defs/viewportWidget" },
+        "scrollbar": { "$ref": "#/$defs/viewportWidget" },
+        "terminal": { "$ref": "#/$defs/terminal" },
+        "children": {
+          "description": "Child marks / views (view, spaceLayer, spaceFlex, facetRect, repeatMatrix, facetCircle, timingKeyframe, geoView).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/node" }
+        },
+        "width": { "type": "number", "description": "Pixels. In gsdv a ```chart block is width/8 columns wide (capped by the preview width)." },
+        "height": { "type": "number", "description": "Pixels. In gsdv a ```chart block is height/16 rows tall (default 16 rows, min 4)." },
+        "autoFit": { "type": "boolean" },
+        "padding": { "anyOf": [{ "type": "number" }, { "const": "auto" }], "description": "Pixels (about 8px per column, 16px per row)." },
+        "paddingTop": { "type": "number" },
+        "paddingRight": { "type": "number" },
+        "paddingBottom": { "type": "number" },
+        "paddingLeft": { "type": "number" },
+        "margin": { "type": "number" },
+        "marginTop": { "type": "number" },
+        "marginRight": { "type": "number" },
+        "marginBottom": { "type": "number" },
+        "marginLeft": { "type": "number" },
+        "inset": { "type": "number" },
+        "insetTop": { "type": "number" },
+        "insetRight": { "type": "number" },
+        "insetBottom": { "type": "number" },
+        "insetLeft": { "type": "number" },
+        "frame": { "type": "boolean" },
+        "clip": { "type": "boolean", "description": "false lets sub-pixel graphics draw outside the plot area." },
+        "zIndex": { "type": "number" },
+        "class": { "type": "string" },
+        "viewStyle": { "$ref": "#/$defs/style" },
+        "labelTransform": {
+          "description": "View-level label transforms (applied to every mark's labels).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/labelTransform" } },
+            { "$ref": "#/$defs/labelTransform" }
+          ]
+        },
+        "layout": { "type": "object", "description": "Layout options of layout marks (treemap, pack, partition, tree, sankey, wordCloud, forceGraph).", "additionalProperties": true },
+        "nodeLabels": { "type": "array", "items": { "$ref": "#/$defs/label" }, "description": "Node labels of tree / sankey / forceGraph / chord." },
+        "linkLabels": { "type": "array", "items": { "$ref": "#/$defs/label" }, "description": "Link labels of tree / sankey / forceGraph / chord." },
+        "direction": { "type": "string", "description": "spaceFlex: \"row\" (default) or \"col\". timingKeyframe: \"normal\" | \"reverse\" | \"alternate\" | \"reverse-alternate\"." },
+        "ratio": { "type": "array", "items": { "type": "number" }, "description": "spaceFlex: relative size of each child." },
+        "x": { "type": "number", "description": "spaceLayer child: left offset in parent pixels." },
+        "y": { "type": "number", "description": "spaceLayer child: top offset in parent pixels." },
+        "shareData": { "type": "boolean" },
+        "shareSize": { "type": "boolean" },
+        "facet": { "type": "boolean", "description": "Child of facetRect: false shows the whole data instead of the cell's subset." },
+        "iterationCount": { "anyOf": [{ "type": "number" }, { "const": "infinite" }] },
+        "duration": { "type": "number", "description": "timingKeyframe: milliseconds per keyframe." },
+        "easing": { "type": "string" },
+        "tickCount": { "type": "number", "description": "axisX / axisY component marks." },
+        "tickFilter": { "$ref": "#/$defs/expression" },
+        "labelFormatter": { "$ref": "#/$defs/formatter" },
+        "position": { "type": "string", "description": "axisX / axisY / legends component marks." },
+        "grid": { "type": ["boolean", "null"] },
+        "line": { "type": ["boolean", "null"] },
+        "tick": { "type": ["boolean", "null"] },
+        "label": { "type": ["boolean", "null"], "description": "axisX / axisY component marks only; data labels are \"labels\": [...]." },
+        "size": { "type": "number" },
+        "length": { "type": "number" }
+      },
+      "patternProperties": {
+        "^_": { "description": "Internal keys produced by expansion." },
+        "^(title|subtitle|label|line|tick|grid|item|nav|view|plot|main|content|area|marker|background|ribbon|handle|indicator)[A-Z]": {
+          "description": "G2 style shorthands (titleFontSize, labelFill, gridLineWidth, ...). Accepted; mostly ignored in the terminal."
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["type"] },
+        { "required": ["children"], "description": "A node without type is a view." }
+      ]
+    },
+    "nodeType": {
+      "description": "Mark or composition name. Bar/column/histogram/pie/donut are all \"interval\"; scatter/bubble is \"point\".",
+      "enum": [
+        "area", "axisX", "axisY", "beeswarm", "box", "boxplot", "cell", "chord", "connector", "density",
+        "forceGraph", "gauge", "heatmap", "image", "interval", "legends", "line", "lineX", "lineY", "link",
+        "liquid", "pack", "packCircle", "partition", "path", "point", "polygon", "range", "rangeX", "rangeY",
+        "rect", "sankey", "shape", "text", "tree", "treemap", "vector", "wordCloud",
+        "view", "spaceLayer", "spaceFlex", "facetRect", "repeatMatrix", "facetCircle", "timingKeyframe", "geoView", "geoPath"
+      ]
+    },
+    "expression": {
+      "description": "Expression instead of a JS callback: a string like \"d.sold > 100\" or {\"expr\": \"...\"}. Variables: d (row), i (row index), value (formatter input). See docs/chart-authoring.md.",
+      "anyOf": [
+        { "type": "string" },
+        { "$ref": "#/$defs/exprObject" },
+        { "$ref": "#/$defs/unsupportedFn" }
+      ]
+    },
+    "exprObject": {
+      "type": "object",
+      "properties": { "expr": { "type": "string" } },
+      "required": ["expr"],
+      "additionalProperties": false
+    },
+    "unsupportedFn": {
+      "description": "Marker written by the G2 example converter for JS callbacks it could not translate; skipped when rendering.",
+      "type": "object",
+      "properties": { "__unsupported_fn": { "type": "string" } },
+      "required": ["__unsupported_fn"]
+    },
+    "formatter": {
+      "description": "d3-format string (\",.0f\", \".1%\", \"~s\"), strftime string for time (\"%Y-%m\"), or an expression using `value` / `d`.",
+      "anyOf": [
+        { "type": "string" },
+        { "$ref": "#/$defs/exprObject" },
+        { "$ref": "#/$defs/unsupportedFn" },
+        { "type": "object" }
+      ]
+    },
+    "data": {
+      "description": "Inline rows. Fields of nested objects become dotted columns (d.a.b); ISO-8601 date strings become time values. termchart never fetches remote data.",
+      "anyOf": [
+        {
+          "type": "array",
+          "description": "Rows: objects (usual), arrays (tuples, fields \"0\", \"1\", ...) or scalars (field \"value\")."
+        },
+        { "type": "number" },
+        {
+          "type": "object",
+          "description": "{\"type\": \"inline\", \"value\": [...], \"transform\": [...]}, {\"transform\": [...]} (extends the parent's data), or column-major {\"a\": [..], \"b\": [..]}.",
+          "properties": {
+            "type": { "type": "string", "examples": ["inline", "graticule10", "sphere"] },
+            "value": {},
+            "values": false,
+            "transform": { "type": "array", "items": { "$ref": "#/$defs/dataTransform" } },
+            "format": {},
+            "source": {}
+          },
+          "additionalProperties": true
+        },
+        { "type": "null" }
+      ]
+    },
+    "dataTransform": {
+      "description": "Row-level data transforms run before encode: fold (wide -> long), filter, sortBy, slice, map, pick, rename, ema, kde, join, venn, regression.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "filter", "slice", "sort", "sortBy", "pick", "rename", "fold", "map", "ema", "kde", "join",
+            "venn", "regression", "custom", "log", "inline", "feature", "mesh"
+          ]
+        },
+        "callback": {},
+        "fields": { "type": "array" },
+        "key": { "type": "string" },
+        "value": { "type": "string" },
+        "as": {},
+        "start": { "type": "number" },
+        "end": { "type": "number" },
+        "by": { "type": "string" },
+        "reverse": { "type": "boolean" }
+      },
+      "required": ["type"],
+      "additionalProperties": true
+    },
+    "encode": {
+      "description": "Channel -> value. Common channels: x, y, x1, y1, color, size, shape, opacity, series, key, text, tooltip, position (parallel). A string that names a data field reads that field; other strings are constants (x/y must be fields).",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/encodeValue" }
+    },
+    "encodeValue": {
+      "anyOf": [
+        { "type": "string", "description": "Field name (or a constant when no such field exists; colors like \"#2563EB\" are used as-is)." },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" },
+        { "type": "array", "description": "Several fields (y: [\"low\", \"high\"] -> y, y1) or one value per row." },
+        { "$ref": "#/$defs/exprObject" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "enum": ["field", "constant", "column", "transform"] },
+            "value": {}
+          },
+          "required": ["type"],
+          "additionalProperties": false
+        },
+        { "$ref": "#/$defs/unsupportedFn" }
+      ]
+    },
+    "markTransform": {
+      "anyOf": [
+        { "$ref": "#/$defs/markTransformName" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "$ref": "#/$defs/markTransformName" },
+            "groupBy": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+            "orderBy": {},
+            "reverse": { "type": "boolean" },
+            "by": { "type": "string" },
+            "channel": { "type": "string" },
+            "reducer": { "type": "string" },
+            "slice": { "anyOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" } }] },
+            "thresholds": {},
+            "padding": { "type": "number" },
+            "selector": { "type": "string" },
+            "basis": { "type": "string" },
+            "strategy": { "type": "string" },
+            "expr": { "$ref": "#/$defs/expression" },
+            "callback": { "$ref": "#/$defs/expression" }
+          },
+          "required": ["type"],
+          "additionalProperties": true,
+          "allOf": [
+            {
+              "if": {
+                "properties": { "type": { "enum": ["groupX", "groupY", "group", "groupColor", "groupN", "binX", "bin"] } },
+                "required": ["type"]
+              },
+              "then": {
+                "description": "Aggregations: channel -> reducer, e.g. {\"type\": \"groupX\", \"y\": \"sum\"}.",
+                "properties": {
+                  "type": true,
+                  "groupBy": true,
+                  "channels": true,
+                  "thresholds": true,
+                  "thresholdsX": true,
+                  "thresholdsY": true
+                },
+                "additionalProperties": {
+                  "anyOf": [{ "$ref": "#/$defs/reducer" }, { "not": { "type": "string" } }]
+                }
+              }
+            }
+          ]
+        },
+        { "$ref": "#/$defs/unsupportedFn" }
+      ]
+    },
+    "markTransformName": {
+      "enum": [
+        "stackY", "normalizeY", "dodgeX", "groupX", "groupY", "group", "groupColor", "groupN", "binX", "bin",
+        "sortX", "sortY", "sortColor", "sort", "filter", "select", "selectX", "selectY", "symmetryY", "diffY",
+        "jitter", "jitterX", "jitterY", "sample", "flexX", "pack", "stackEnter",
+        "maybeZeroY1", "maybeZeroX", "maybeZeroY", "maybeZeroPadding", "maybeSeries", "maybeIdentityX",
+        "maybeIdentityY", "maybeTupleX", "maybeTupleY", "maybeVisualPosition", "maybeTuple", "maybeSize",
+        "maybeKey", "maybeTitle", "maybeTooltip"
+      ]
+    },
+    "reducer": {
+      "enum": ["count", "sum", "mean", "avg", "median", "max", "min", "first", "last", "deviation", "variance"]
+    },
+    "scales": {
+      "description": "Channel -> scale options, e.g. {\"y\": {\"type\": \"log\"}, \"color\": {\"range\": [\"#2563EB\", \"#F59E0B\"]}}.",
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [{ "$ref": "#/$defs/scale" }, { "type": "boolean" }, { "type": "null" }]
+      }
+    },
+    "scale": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "linear", "log", "pow", "sqrt", "time", "utc", "band", "point", "ordinal", "identity",
+            "sequential", "diverging", "quantize", "quantile", "threshold", "constant"
+          ]
+        },
+        "domain": { "type": "array" },
+        "range": {
+          "anyOf": [{ "type": "array" }, { "type": "string", "description": "Gradient shorthand \"#BAE7FF-#1890FF-#0050B3\"." }]
+        },
+        "domainMin": {},
+        "domainMax": {},
+        "rangeMin": { "type": "number" },
+        "rangeMax": { "type": "number" },
+        "nice": { "type": ["boolean", "number"] },
+        "zero": { "type": "boolean" },
+        "clamp": { "type": "boolean" },
+        "padding": { "type": "number" },
+        "paddingInner": { "type": "number" },
+        "paddingOuter": { "type": "number" },
+        "align": { "type": "number" },
+        "palette": { "type": "string", "description": "Named palette (category10, tableau10, blues, viridis, ...)." },
+        "independent": { "type": "boolean", "description": "Separate scale for this mark (dual axis: second y axis on the right)." },
+        "key": { "type": "string" },
+        "base": { "type": "number" },
+        "exponent": { "type": "number" },
+        "tickCount": { "type": "number" },
+        "tickValues": { "type": "array" },
+        "offset": {},
+        "unknown": {},
+        "utc": { "type": "boolean" },
+        "facet": { "type": "boolean" },
+        "labelFormatter": { "$ref": "#/$defs/formatter" }
+      },
+      "additionalProperties": true
+    },
+    "coordinate": {
+      "description": "Coordinate system: cartesian (default), polar, theta (pie / donut), radial, radar, parallel, helix, fisheye; plus transform [{\"type\": \"transpose\"}] for horizontal bars. geoView takes map projections.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "anyOf": [
+            {
+              "enum": [
+                "cartesian", "polar", "theta", "radial", "radar", "parallel", "helix", "transpose", "fisheye",
+                "equirectangular", "mercator", "transverseMercator", "naturalEarth1", "naturalEarth", "equalEarth",
+                "orthographic", "stereographic", "gnomonic", "azimuthalEqualArea", "azimuthalEquidistant",
+                "conicEqualArea", "albers", "conicConformal", "conicEquidistant", "polyconic",
+                "rectangularPolyconic", "albersUsa"
+              ]
+            },
+            { "$ref": "#/$defs/exprObject" },
+            { "$ref": "#/$defs/unsupportedFn" }
+          ]
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": ["transpose", "fisheye", "cartesian", "polar", "theta", "radial", "radar", "parallel", "helix"]
+              }
+            },
+            "required": ["type"]
+          }
+        },
+        "innerRadius": { "type": "number", "description": "0..1; > 0 makes a donut." },
+        "outerRadius": { "type": "number" },
+        "startAngle": { "type": "number", "description": "Radians." },
+        "endAngle": { "type": "number", "description": "Radians." },
+        "focusX": { "type": "number" },
+        "focusY": { "type": "number" },
+        "distortionX": { "type": "number" },
+        "distortionY": { "type": "number" }
+      },
+      "additionalProperties": true
+    },
+    "axes": {
+      "description": "false hides all axes; {\"x\": {...}, \"y\": false} configures per channel.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              { "type": "boolean" },
+              { "type": "null" },
+              { "$ref": "#/$defs/axis" },
+              { "type": "array", "items": { "$ref": "#/$defs/axis" } }
+            ]
+          }
+        }
+      ]
+    },
+    "axis": {
+      "type": "object",
+      "properties": {
+        "title": { "type": ["string", "number", "boolean", "null"] },
+        "position": { "type": "string", "examples": ["bottom", "top", "left", "right", "inner", "arc"] },
+        "grid": { "type": ["boolean", "null"] },
+        "line": { "type": ["boolean", "null"] },
+        "tick": { "type": ["boolean", "null"] },
+        "label": { "type": ["boolean", "null"] },
+        "labelFormatter": { "$ref": "#/$defs/formatter" },
+        "tickCount": { "type": "number" },
+        "tickFilter": { "$ref": "#/$defs/expression" }
+      },
+      "additionalProperties": true
+    },
+    "legends": {
+      "description": "false hides all legends; {\"color\": {\"position\": \"right\"}} configures per channel (color, size, shape, opacity).",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "$ref": "#/$defs/legend" }]
+          }
+        }
+      ]
+    },
+    "legend": {
+      "type": "object",
+      "properties": {
+        "position": { "type": "string", "examples": ["top", "bottom", "left", "right"] },
+        "title": { "type": ["string", "boolean", "null"] },
+        "layout": {},
+        "labelFormatter": { "$ref": "#/$defs/formatter" },
+        "maxRows": { "type": "number" }
+      },
+      "additionalProperties": true
+    },
+    "label": {
+      "description": "A data label layer: {\"text\": \"sales\", \"position\": \"top\"}. text is a field name, constant or expression.",
+      "type": "object",
+      "properties": {
+        "text": { "$ref": "#/$defs/encodeValue" },
+        "position": {
+          "anyOf": [
+            {
+              "type": "string",
+              "examples": ["top", "bottom", "left", "right", "inside", "center", "outside", "spider", "area", "top-left", "top-right", "bottom-left", "bottom-right"]
+            },
+            { "$ref": "#/$defs/exprObject" }
+          ]
+        },
+        "formatter": { "$ref": "#/$defs/formatter" },
+        "selector": { "type": "string", "description": "first | last | (series lines) which point gets the label." },
+        "transform": { "type": "array", "items": { "$ref": "#/$defs/labelTransform" } },
+        "dx": { "anyOf": [{ "type": "number" }, { "$ref": "#/$defs/exprObject" }] },
+        "dy": { "anyOf": [{ "type": "number" }, { "$ref": "#/$defs/exprObject" }] },
+        "style": { "$ref": "#/$defs/style" }
+      },
+      "additionalProperties": true
+    },
+    "labelTransform": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["overlapHide", "overlapDodgeY", "exceedAdjust", "overflowHide", "contrastReverse"] }
+      },
+      "required": ["type"],
+      "additionalProperties": true
+    },
+    "tooltip": {
+      "description": "false disables; {\"title\": ..., \"items\": [\"field\" | {\"field\", \"name\", \"valueFormatter\"} | {\"channel\": \"y\"}]}.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "title": {},
+            "items": { "type": "array" }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "title": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "title": { "type": ["string", "number"] },
+            "subtitle": { "type": ["string", "number", "null"] },
+            "align": { "enum": ["left", "center", "right"] },
+            "titleFill": { "type": "string" },
+            "subtitleFill": { "type": "string" }
+          },
+          "patternProperties": {
+            "^(title|subtitle)[A-Z]": {}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "style": {
+      "description": "Visual style (fill, stroke, lineWidth, fillOpacity, opacity, radius, inset, shape, gradient, connect, ...). Values may be expressions.",
+      "type": "object",
+      "additionalProperties": true
+    },
+    "interaction": {
+      "description": "Interaction name -> true / false / options. Unknown G2 interactions are ignored.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "tooltip": { "$ref": "#/$defs/interactionValue" },
+            "legendFilter": { "$ref": "#/$defs/interactionValue" },
+            "legendHighlight": { "$ref": "#/$defs/interactionValue" },
+            "elementHighlight": { "$ref": "#/$defs/interactionValue" },
+            "elementHighlightByColor": { "$ref": "#/$defs/interactionValue" },
+            "elementHighlightByX": { "$ref": "#/$defs/interactionValue" },
+            "elementSelect": { "$ref": "#/$defs/interactionValue" },
+            "elementSelectByColor": { "$ref": "#/$defs/interactionValue" },
+            "elementSelectByX": { "$ref": "#/$defs/interactionValue" },
+            "elementHoverScale": { "$ref": "#/$defs/interactionValue" },
+            "elementPointMove": { "$ref": "#/$defs/interactionValue" },
+            "brushFilter": { "$ref": "#/$defs/interactionValue" },
+            "brushHighlight": { "$ref": "#/$defs/interactionValue" },
+            "brushXFilter": { "$ref": "#/$defs/interactionValue" },
+            "brushXHighlight": { "$ref": "#/$defs/interactionValue" },
+            "brushYFilter": { "$ref": "#/$defs/interactionValue" },
+            "brushYHighlight": { "$ref": "#/$defs/interactionValue" },
+            "sliderWheel": { "$ref": "#/$defs/interactionValue" },
+            "chartIndex": { "$ref": "#/$defs/interactionValue" },
+            "fisheye": { "$ref": "#/$defs/interactionValue" },
+            "treemapDrillDown": { "$ref": "#/$defs/interactionValue" }
+          },
+          "additionalProperties": { "$ref": "#/$defs/interactionValue" }
+        }
+      ]
+    },
+    "interactionValue": {
+      "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "type": "object" }]
+    },
+    "animate": {
+      "description": "false disables animation; enter plays when the chart first appears, update morphs elements with the same key when data changes.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "enter": { "$ref": "#/$defs/animation" },
+            "update": { "$ref": "#/$defs/animation" },
+            "exit": { "$ref": "#/$defs/animation" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "animation": {
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": ["string", "null"],
+              "description": "Terminal-supported enter types: growInX, growInY, scaleInX, scaleInY, pathIn, waveIn, zoomIn, scaleIn, fadeIn (others fall back to the mark default).",
+              "examples": ["growInX", "growInY", "scaleInX", "scaleInY", "pathIn", "waveIn", "zoomIn", "scaleIn", "fadeIn"]
+            },
+            "duration": { "type": "number", "description": "Milliseconds." },
+            "delay": { "type": "number" },
+            "easing": { "type": "string" }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "theme": {
+      "anyOf": [
+        { "$ref": "#/$defs/themeName" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "$ref": "#/$defs/themeName" },
+            "background": { "type": "string", "description": "Known background color makes translucent fills blend exactly." },
+            "color": { "type": "string" },
+            "category10": { "type": "array", "items": { "type": "string" } },
+            "category20": { "type": "array", "items": { "type": "string" } },
+            "view": { "type": "object" }
+          },
+          "additionalProperties": true
+        },
+        { "type": "null" }
+      ]
+    },
+    "themeName": {
+      "enum": ["terminal", "default", "light", "dark", "classic", "classicDark", "academy", "gsdv"]
+    },
+    "viewportWidget": {
+      "description": "One-row track under the x axis (or one column right of the plot) that shows and pans the visible window.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "x": { "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "type": "object" }] },
+            "y": { "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "type": "object" }] }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "terminal": {
+      "description": "termchart-only options (ignored by G2).",
+      "type": "object",
+      "properties": {
+        "resolution": {
+          "description": "Sub-cell resolution: braille 2x4 (lines, points), halfblock 1x2 (areas), quadrant 2x2, sextant 2x3, eighths 1x8 (bars), eighthsH 8x1, cell (heatmaps).",
+          "enum": ["braille", "halfblock", "half", "quadrant", "sextant", "eighths", "eighthsV", "eighthsH", "cell"]
+        },
+        "sample": { "type": "boolean", "description": "false disables automatic M4 down-sampling of long lines." },
+        "padding": {
+          "description": "Cells: one number or [top, right, bottom, left].",
+          "anyOf": [
+            { "type": "number" },
+            { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+          ]
+        },
+        "bandStep": { "type": "number", "description": "Max cells per category (1 = one row per item in a leaderboard)." },
+        "overflow": { "enum": ["squeeze", "scroll"], "description": "Too many categories: scroll (default, adds a scrollbar) or squeeze." }
+      },
+      "additionalProperties": false
+    }
+  }
+}

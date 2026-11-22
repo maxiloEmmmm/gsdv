@@ -640,7 +640,7 @@ fn push_inline_style(
     mutate(inline_style);
 }
 
-fn append_text(stack: &mut Vec<BlockContext>, text: &str, style: &InlineStyle) {
+fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
     if text.is_empty() {
         return;
     }
@@ -706,7 +706,7 @@ fn render_blocks(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    mut metrics: Option<&mut MarkdownRenderMetrics>,
+    metrics: Option<&mut MarkdownRenderMetrics>,
 ) {
     render_blocks_range(
         ui,
@@ -717,7 +717,7 @@ fn render_blocks(
         depth,
         heading_offsets,
         origin_y,
-        metrics.as_deref_mut(),
+        metrics,
     );
 }
 
@@ -831,8 +831,7 @@ fn render_image(
         let max_height = 640.0_f32.min(ui.available_height().max(160.0));
         let scale = (width / original.x)
             .min(max_height / original.y)
-            .min(1.0)
-            .max(0.01);
+            .clamp(0.01, 1.0);
         ui.add(egui::Image::new((image.texture_id, original * scale)));
         if !alt.trim().is_empty() {
             ui.label(RichText::new(alt).small().color(theme::muted_for(mode)));
@@ -871,9 +870,7 @@ fn render_list(
     };
     let gap = 8.0;
     let text_width = (width - marker_width - gap).max(80.0);
-    let mut number = list.start.unwrap_or(1);
-
-    for item in &list.items {
+    for (number, item) in (list.start.unwrap_or(1)..).zip(&list.items) {
         ui.horizontal_top(|ui| {
             ui.set_width(width);
             draw_list_marker(
@@ -899,7 +896,6 @@ fn render_list(
                 );
             });
         });
-        number += 1;
     }
 }
 
@@ -1267,9 +1263,7 @@ fn inline_layout_job(
             } else {
                 FontId::new(size, font_family)
             },
-            color: if heading {
-                theme::primary_for(mode)
-            } else if span.style.link.is_some() {
+            color: if heading || span.style.link.is_some() {
                 theme::primary_for(mode)
             } else if span.style.code {
                 inline_code_text_color(mode)

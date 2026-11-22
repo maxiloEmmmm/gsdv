@@ -14,7 +14,7 @@ impl GsdvGuiApp {
                 .or(document.save_error.as_ref())
         });
         if let Some(error) = document_error {
-            document_error_strip(ui, &error);
+            document_error_strip(ui, error);
             ui.add_space(8.0);
         }
 

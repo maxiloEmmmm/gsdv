@@ -513,10 +513,10 @@ impl GsdvGuiApp {
         if path.is_absolute() {
             return path.to_path_buf();
         }
-        if let Some(rest) = path.strip_prefix("~").ok() {
-            if let Some(home) = crate::home::home_dir() {
-                return home.join(rest);
-            }
+        if let Ok(rest) = path.strip_prefix("~")
+            && let Some(home) = crate::home::home_dir()
+        {
+            return home.join(rest);
         }
         self.current_workspace()
             .map(|workspace| workspace.path.join(path))

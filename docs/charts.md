@@ -5,6 +5,10 @@ and renders as a live chart in the TUI preview. Hover for tooltips, click a lege
 item to filter, click a chart to focus it (then wheel / arrow keys / +/- go to the
 chart, Esc releases). `[Source]` shows the JSON, `[Copy]` copies it.
 
+Writing charts (patterns, expressions, sizes, common mistakes): see
+[`chart-authoring.md`](chart-authoring.md). Check a file with
+`~/.gsdv/hooks/chart-check file.md --render`.
+
 ## Bar
 
 ```chart

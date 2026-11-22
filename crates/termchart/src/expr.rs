@@ -414,7 +414,11 @@ impl Parser {
             other => {
                 return Err(ExprError {
                     at,
-                    message: format!("意外的 {other:?}"),
+                    message: match other {
+                        Tok::End => "表达式不完整（运算符后面缺少操作数）".to_string(),
+                        Tok::Sym(s) => format!("意外的 `{s}`"),
+                        other => format!("意外的 {other:?}"),
+                    },
                 });
             }
         };

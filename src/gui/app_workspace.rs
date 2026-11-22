@@ -234,7 +234,7 @@ impl GsdvGuiApp {
                     self.switch_workspace(index);
                     return;
                 }
-                self.workspaces.push(workspace);
+                self.workspaces.push(*workspace);
             }
         }
         self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
@@ -345,7 +345,7 @@ impl GsdvGuiApp {
                     self.switch_workspace(existing_index);
                     return;
                 }
-                self.apply_workspace_directory_fields(index, directory);
+                self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
                 self.active_workspace = index;
                 self.mark_extra_tools_scan_due();
@@ -900,17 +900,16 @@ impl GsdvGuiApp {
                 }
             }
         }
-        if self.active_agent_slots.get(index) == Some(&slot) {
-            if let Some(active) = self.active_agent_slots.get_mut(index) {
-                *active = AgentSlotId::Main;
-            }
+        if self.active_agent_slots.get(index) == Some(&slot)
+            && let Some(active) = self.active_agent_slots.get_mut(index)
+        {
+            *active = AgentSlotId::Main;
         }
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
-            if let Some(mut agent) = hosts.agents.remove(&slot)
-                && let Some(host) = agent.host.as_mut()
-            {
-                host.request_graceful_exit();
-            }
+        if let Some(hosts) = self.terminal_hosts.get_mut(index)
+            && let Some(mut agent) = hosts.agents.remove(&slot)
+            && let Some(host) = agent.host.as_mut()
+        {
+            host.request_graceful_exit();
         }
         if let Some(states) = self.agent_busy_watchdogs.get_mut(index) {
             states.remove(&slot);

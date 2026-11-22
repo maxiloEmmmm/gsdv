@@ -18,6 +18,7 @@ pub mod adapter;
 pub mod animate;
 pub mod canvas;
 pub mod chart;
+pub mod check;
 pub mod color;
 pub mod coord;
 pub mod data;

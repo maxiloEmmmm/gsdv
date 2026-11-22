@@ -646,19 +646,19 @@ impl NetworkSettings {
         }
         if proxy_is_socks5(proxy) {
             env.push(("all_proxy".to_string(), proxy.to_string()));
-            if self.mirror_proxy_protocol {
-                if let Some(http_proxy) = mirrored_http_proxy(proxy) {
-                    env.push(("http_proxy".to_string(), http_proxy.clone()));
-                    env.push(("https_proxy".to_string(), http_proxy));
-                }
+            if self.mirror_proxy_protocol
+                && let Some(http_proxy) = mirrored_http_proxy(proxy)
+            {
+                env.push(("http_proxy".to_string(), http_proxy.clone()));
+                env.push(("https_proxy".to_string(), http_proxy));
             }
         } else {
             env.push(("http_proxy".to_string(), proxy.to_string()));
             env.push(("https_proxy".to_string(), proxy.to_string()));
-            if self.mirror_proxy_protocol {
-                if let Some(socks_proxy) = mirrored_socks5_proxy(proxy) {
-                    env.push(("all_proxy".to_string(), socks_proxy));
-                }
+            if self.mirror_proxy_protocol
+                && let Some(socks_proxy) = mirrored_socks5_proxy(proxy)
+            {
+                env.push(("all_proxy".to_string(), socks_proxy));
             }
         }
         env.push(("no_proxy".to_string(), self.effective_no_proxy()));

@@ -1,0 +1,267 @@
+//! `gsdv chart-check <file.md|spec.json>...`：检查 Markdown 里每个 ```` ```chart ```` 块（或单个
+//! spec 文件）能否在 gsdv 预览里画出来，给 agent 提交前自查。
+//!
+//! 识别、尺寸、解析与预览完全相同（[`chart_block`]）：块内容第一行的文件行号、JSON 语法错误位置、
+//! termchart 的 spec 错误（带 JSON 路径与改法），按预览尺寸渲染后没有图元时给出警告。
+//! 有错误时退出码为 1，用法错误为 2。
+
+use super::chart_block;
+use std::io::Read;
+use std::time::Instant;
+use termchart::ChartState;
+
+/// 默认预览宽度（列）。
+const DEFAULT_COLUMNS: u16 = 80;
+/// 检查时的行数上限（预览不限制滚动，这里只防止异常大的 `height`）。
+const MAX_ROWS: u16 = 200;
+
+/// Markdown 里的一个 chart 块。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChartSource {
+    /// 块内容第一行在文件里的行号（从 1 开始）。
+    pub line: usize,
+    /// 块内容。
+    pub source: String,
+}
+
+/// 取出 Markdown 里的 chart 块（与预览相同的围栏识别规则）。
+///
+/// 适用场景：`chart-check` 逐块检查。示例：第 3 行开始的 ```` ```chart ```` 块 -> `line: 4`。
+pub(crate) fn chart_sources(markdown: &str) -> Vec<ChartSource> {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+    let mut out = Vec::new();
+    let mut current: Option<ChartSource> = None;
+    for (event, range) in Parser::new(markdown).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if chart_block::is_chart_fence(&info) =>
+            {
+                // 内容从围栏行的下一行开始。
+                let fence_line = markdown[..range.start].matches('\n').count() + 1;
+                current = Some(ChartSource {
+                    line: fence_line + 1,
+                    source: String::new(),
+                });
+            }
+            Event::Text(text) => {
+                if let Some(block) = &mut current {
+                    block.source.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(block) = current.take() {
+                    out.push(block);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 一个 spec 的检查结果。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Verdict {
+    /// 能画出来：类型、图元数、宽、高、纯文本预览。
+    Ok {
+        kind: String,
+        elements: usize,
+        width: u16,
+        height: u16,
+        preview: String,
+    },
+    /// 没有错误，但一个图元都没画出来。
+    Empty {
+        kind: String,
+        width: u16,
+        height: u16,
+        preview: String,
+    },
+    /// 错误说明（JSON 语法错误的行号已换算成文件行号）。
+    Error(String),
+}
+
+/// 按预览规则检查一个 spec。`first_line` 是内容第一行的文件行号，`columns` 是预览宽度。
+///
+/// 适用场景：`chart-check`。示例：`{"type":"bars"}` -> `Error("$.type: 未知的 mark 类型 …")`。
+pub(crate) fn check_source(source: &str, first_line: usize, columns: u16) -> Verdict {
+    let value: serde_json::Value = match serde_json::from_str(source) {
+        Ok(value) => value,
+        Err(error) => {
+            return Verdict::Error(format!(
+                "JSON 语法错误（文件第 {} 行第 {} 列）：{error}",
+                first_line + error.line().saturating_sub(1),
+                error.column()
+            ));
+        }
+    };
+    let mut chart = match chart_block::build_chart(source, None) {
+        Ok(chart) => chart,
+        Err(message) => return Verdict::Error(message),
+    };
+    let hint = chart_block::spec_size_hint(source);
+    let width = chart_block::chart_columns(hint, columns);
+    let height = chart_block::chart_rows(hint, MAX_ROWS);
+    let preview = chart
+        .render(width, height, &ChartState::default(), Instant::now())
+        .to_plain();
+    let elements = chart.plan().map_or(0, |plan| plan.elements.len());
+    let kind = value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("view")
+        .to_string();
+    if elements == 0 {
+        Verdict::Empty {
+            kind,
+            width,
+            height,
+            preview,
+        }
+    } else {
+        Verdict::Ok {
+            kind,
+            elements,
+            width,
+            height,
+            preview,
+        }
+    }
+}
+
+const USAGE: &str =
+    "usage: gsdv chart-check [--render] [--width N] [--quiet] <file.md|spec.json|->...";
+
+/// `gsdv chart-check` 入口：打印报告，返回退出码。
+pub(crate) fn run(args: impl IntoIterator<Item = String>) -> i32 {
+    let mut render = false;
+    let mut quiet = false;
+    let mut columns = DEFAULT_COLUMNS;
+    let mut files = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--render" => render = true,
+            "--quiet" | "-q" => quiet = true,
+            "--width" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(width) => columns = width,
+                None => {
+                    eprintln!("--width needs a number\n{USAGE}");
+                    return 2;
+                }
+            },
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return 0;
+            }
+            _ => files.push(arg),
+        }
+    }
+    if files.is_empty() {
+        eprintln!("{USAGE}");
+        return 2;
+    }
+    let mut out = String::new();
+    let code = report(&files, render, quiet, columns, &mut out);
+    print!("{out}");
+    code
+}
+
+/// 检查文件并把报告写进 `out`，返回退出码。
+fn report(files: &[String], render: bool, quiet: bool, columns: u16, out: &mut String) -> i32 {
+    use std::fmt::Write;
+    let (mut checked, mut failed, mut warned) = (0, 0, 0);
+    for file in files {
+        let text = if file == "-" {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).map(|_| text)
+        } else {
+            std::fs::read_to_string(file)
+        };
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => {
+                let _ = writeln!(out, "✗ {file}: {error}");
+                failed += 1;
+                continue;
+            }
+        };
+        let markdown = file.ends_with(".md")
+            || file.ends_with(".markdown")
+            || (file == "-" && !text.trim_start().starts_with('{'));
+        let blocks = if markdown {
+            chart_sources(&text)
+        } else {
+            vec![ChartSource {
+                line: 1,
+                source: text,
+            }]
+        };
+        if blocks.is_empty() && !quiet {
+            let _ = writeln!(out, "- {file}: no ```chart blocks");
+        }
+        for (index, block) in blocks.iter().enumerate() {
+            checked += 1;
+            let label = if markdown {
+                format!("{file}:{} (chart #{})", block.line, index + 1)
+            } else {
+                file.clone()
+            };
+            match check_source(&block.source, block.line, columns) {
+                Verdict::Ok {
+                    kind,
+                    elements,
+                    width,
+                    height,
+                    preview,
+                } => {
+                    if !quiet {
+                        let _ =
+                            writeln!(out, "✓ {label}: {kind}, {elements} marks, {width}×{height}");
+                    }
+                    if render {
+                        indent(&preview, out);
+                    }
+                }
+                Verdict::Empty {
+                    kind,
+                    width,
+                    height,
+                    preview,
+                } => {
+                    warned += 1;
+                    let _ = writeln!(
+                        out,
+                        "! {label}: {kind} drew 0 marks at {width}×{height} (empty data, everything filtered, or y values are strings?)"
+                    );
+                    if render {
+                        indent(&preview, out);
+                    }
+                }
+                Verdict::Error(message) => {
+                    failed += 1;
+                    let _ = writeln!(out, "✗ {label}\n    {message}");
+                }
+            }
+        }
+    }
+    if !quiet || failed > 0 || warned > 0 {
+        let _ = writeln!(
+            out,
+            "{checked} chart(s): {failed} error(s), {warned} warning(s)"
+        );
+    }
+    i32::from(failed > 0)
+}
+
+fn indent(text: &str, out: &mut String) {
+    for line in text.lines() {
+        out.push_str("    ");
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+}
+
+#[cfg(test)]
+#[path = "chart_check_test.rs"]
+mod tests;
