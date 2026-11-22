@@ -13,6 +13,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
+/// 动画中图元相对终点的位移（格），用于移动它的标签。
+#[derive(Debug, Clone, Copy)]
+struct LabelShift {
+    left: f64,
+    right: f64,
+    y: f64,
+    /// 终点包围盒的右边界：标签在它右侧时跟随右端。
+    end_x: f64,
+}
+
 /// 渲染时的动画输入。
 #[derive(Debug, Clone, Copy)]
 pub struct Frame<'a> {
@@ -71,6 +81,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             raster.fill_bg(x, y, w, h, theme.background);
         }
         draw_grid(view, theme, raster, &mut canvas);
+        let mut shifts: HashMap<u32, LabelShift> = HashMap::new();
         draw_marks(
             plan,
             vi,
@@ -82,9 +93,10 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             raster,
             &mut canvas,
             &mut glyphs,
+            &mut shifts,
         );
         draw_axes(view, theme, raster);
-        draw_labels(plan, view, theme, state, raster, &mut canvas);
+        draw_labels(plan, view, theme, state, raster, &mut canvas, &shifts);
         draw_legends(vi, view, theme, state, raster);
         draw_title(view, theme, raster);
     }
@@ -253,6 +265,7 @@ fn draw_marks(
     raster: &mut Raster,
     canvas: &mut Canvas,
     glyphs: &mut Vec<(i32, i32, char, Style, u32)>,
+    shifts: &mut HashMap<u32, LabelShift>,
 ) {
     for (mi, range) in view.marks.iter().enumerate() {
         let els = &plan.elements[range.start as usize..range.end as usize];
@@ -282,6 +295,34 @@ fn draw_marks(
                     mark_opts,
                     theme,
                 );
+                if let Some(a) = &animated {
+                    // 动画中的图元：记录包围盒位移，标签跟着走（否则标签先跳到终点、与图元错位）。
+                    let bbox = a
+                        .norm
+                        .iter()
+                        .map(|&p| view.coord.map(p))
+                        .filter(|p| p.0.is_finite() && p.1.is_finite())
+                        .fold(
+                            (
+                                f64::INFINITY,
+                                f64::INFINITY,
+                                f64::NEG_INFINITY,
+                                f64::NEG_INFINITY,
+                            ),
+                            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+                        );
+                    if bbox.0.is_finite() && el.bbox.0.is_finite() {
+                        shifts.insert(
+                            el.id,
+                            LabelShift {
+                                left: bbox.0 - el.bbox.0,
+                                right: bbox.2 - el.bbox.2,
+                                y: (bbox.1 + bbox.3 - el.bbox.1 - el.bbox.3) / 2.0,
+                                end_x: el.bbox.2,
+                            },
+                        );
+                    }
+                }
                 let el = animated.as_ref().unwrap_or(el);
                 let adjusted = crate::pointer::adjust(el, state, view);
                 let el = adjusted.as_ref().unwrap_or(el);
@@ -464,6 +505,7 @@ fn draw_labels(
     state: &ChartState,
     raster: &mut Raster,
     canvas: &mut Canvas,
+    shifts: &HashMap<u32, LabelShift>,
 ) {
     // 连接线。
     let connectors: Vec<&Vec<(f64, f64)>> = view
@@ -520,7 +562,19 @@ fn draw_labels(
                 attrs: theme.text.attrs | if hidden { attr::DIM } else { 0 },
             },
         };
-        raster.text(l.x, l.y, &l.text, style, i32::from(raster.width()));
+        let (x, y) = match shifts.get(&l.element) {
+            // 在图元右侧的标签跟着右端走，其余跟着左端走；竖直方向跟着中心。
+            Some(sh) => {
+                let dx = if f64::from(l.x) >= sh.end_x {
+                    sh.right
+                } else {
+                    sh.left
+                };
+                (l.x + dx.round() as i32, l.y + sh.y.round() as i32)
+            }
+            None => (l.x, l.y),
+        };
+        raster.text(x, y, &l.text, style, i32::from(raster.width()));
     }
 }
 
