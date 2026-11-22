@@ -45,7 +45,25 @@ impl Mark for Interval {
         } else {
             1.0
         };
-        let width = group_width * ratio;
+        let mut width = group_width * ratio;
+        // 分组子柱（series 带比例尺，没有 dodgeX 时带 G2 默认 0.1 内边距）：整格对齐后内边距
+        // 至少一格，组内步长只有两三格时子柱被挤成 1 格宽、中间空一格（bar-multi-measure）。
+        // 子柱之间本来就靠颜色区分：这时让子柱占满整个步长（整格），组内不留缝。
+        let axis_cells = if ctx.kind.transposed {
+            ctx.coord.height
+        } else {
+            ctx.coord.width
+        };
+        let widened = series.and_then(|_| ctx.scale("series")).and_then(|s| {
+            let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
+            let bw_cells = width * axis_cells;
+            (!ctx.kind.polar && bw_cells < 2.0 - 1e-9 && step_cells.floor() > bw_cells + 1e-9)
+                .then(|| step_cells.floor() / axis_cells)
+        });
+        let old_width = width;
+        if let Some(w) = widened {
+            width = w;
+        }
         // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
         let sizes = ctx.v("size");
         let size_scale = {
@@ -72,7 +90,12 @@ impl Mark for Interval {
             }
             let offset =
                 series.map_or(0.0, |s| if s[r].is_nan() { 0.0 } else { s[r] }) * group_width;
-            let x0 = x + offset;
+            let mut x0 = x + offset;
+            if widened.is_some() {
+                // 按原来的子柱中心放加宽后的子柱，起点落在整格上。
+                let center = (x0 + old_width / 2.0) * axis_cells;
+                x0 = (center - width * axis_cells / 2.0 + 0.5 + 1e-7).floor() / axis_cells;
+            }
             let (x1, x2) = match sizes.map(|v| v[r]).filter(|v| v.is_finite()) {
                 Some(px) => {
                     let (mid, half) = (x0 + width / 2.0, px * size_scale / 2.0);
@@ -98,6 +121,28 @@ impl Mark for Interval {
         }
     }
 
+    fn fit(&self, elements: &mut [Element], coord: &Coordinate, kind: CoordKind, fixed: bool) {
+        if !kind.polar || elements.is_empty() || elements.iter().any(|e| e.norm.len() < 4) {
+            return;
+        }
+        // 极坐标的扇形 / 径向条：多数图元在带方向上不到一格厚（细径向条）时本来就是一条线，
+        // 用盲文画成连续的细线；块字形会碎成零散的 `▗▖▘▝`。
+        if !fixed {
+            let mut widths: Vec<f64> = elements
+                .iter()
+                .map(|e| band_thickness(coord, &e.norm))
+                .filter(|w| w.is_finite())
+                .collect();
+            widths.sort_by(f64::total_cmp);
+            if widths.get(widths.len() / 2).is_some_and(|&w| w < 1.0) {
+                for el in elements.iter_mut() {
+                    el.resolution = Resolution::Braille;
+                }
+            }
+        }
+        close_subpixel_gaps(elements, coord, kind.transposed);
+    }
+
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         if el.norm.len() < 4 {
             return;
@@ -112,6 +157,7 @@ impl Mark for Interval {
                 ctx.canvas.polyline(&closed);
             } else {
                 ctx.canvas.fill_polygon(&poly);
+                sector_spines(el, ctx);
                 sector_separators(el, ctx);
             }
             return;
@@ -200,6 +246,209 @@ fn sector_separators(el: &Element, ctx: &mut DrawCtx<'_>) {
         }
         let (pa, pb) = (ctx.coord.map(a), ctx.coord.map(b));
         ctx.canvas.line(pa.0, pa.1, pb.0, pb.1);
+    }
+}
+
+/// 极坐标下一条归一化线段映射后的长度（视觉格：纵向按 `aspect` 换算成列宽）。
+fn mapped_length(coord: &Coordinate, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let mut pts = Vec::new();
+    coord.map_segment(a, b, &mut pts);
+    pts.windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot((w[1].1 - w[0].1) / coord.aspect))
+        .sum()
+}
+
+/// 扇形 / 径向条在带方向（x）上的厚度：取两个数值端里较宽的一端（视觉格）。
+fn band_thickness(coord: &Coordinate, n: &[(f64, f64)]) -> f64 {
+    mapped_length(coord, n[0], n[1]).max(mapped_length(coord, n[3], n[2]))
+}
+
+/// 极坐标下带之间不到一个子像素宽的空隙（带比例尺的 padding）按像素中心取样时只有零星几个像素
+/// 露出来，扇形、圆环上满是小洞。这样的空隙要么加宽到一个子像素（两侧有同色图元、加宽后带仍
+/// 至少一个子像素厚时：同色的带靠缝区分），要么合上（两侧的图元各向外扩一半：颜色已经能区分，
+/// 或者带本身太细）。够宽的空隙保持不变。
+///
+/// 只有带沿半径方向排列（`radial`，转置）时缝宽处处相同、才加宽；扇形之间的缝越往圆心越窄，
+/// 加宽到一个像素也只有外圈连续、里面照样断成虚线，所以只合上。
+fn close_subpixel_gaps(elements: &mut [Element], coord: &Coordinate, radial: bool) {
+    struct Gap {
+        lo: f64,
+        hi: f64,
+        /// 屏幕上的最大宽度（视觉格）。
+        width: f64,
+        /// 两侧图元在带方向上最薄的厚度（视觉格）。
+        thin: f64,
+        left: Vec<Rgb>,
+        right: Vec<Rgb>,
+    }
+    let (sx, sy) = elements[0].resolution.sub();
+    // 子像素在视觉格（列宽）里最长的一边：一行约 1 / aspect 列。宽度不小于它的缝在任何方向上
+    // 每列 / 每行都能取到一个像素中心。
+    let pixel = (1.0 / f64::from(sx)).max(1.0 / coord.aspect / f64::from(sy));
+    let band = |e: &Element| {
+        let (a, b) = (e.norm[0].0, e.norm[1].0);
+        (a.min(b), a.max(b))
+    };
+    let mut edges: Vec<(f64, f64)> = elements.iter().map(band).collect();
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    edges.dedup();
+    let mut gaps: Vec<Gap> = edges
+        .windows(2)
+        .filter(|w| w[1].0 > w[0].1 + 1e-12)
+        .map(|w| Gap {
+            lo: w[0].1,
+            hi: w[1].0,
+            width: 0.0,
+            thin: f64::INFINITY,
+            left: Vec::new(),
+            right: Vec::new(),
+        })
+        .collect();
+    if gaps.is_empty() {
+        return;
+    }
+    // 空隙在屏幕上的宽度随半径变化（扇形之间的缝越往外越宽）：取紧挨着它的图元两个数值端里最宽的。
+    for el in elements.iter() {
+        let (lo, hi) = band(el);
+        let thick = band_thickness(coord, &el.norm);
+        for g in gaps.iter_mut() {
+            let (left, right) = ((g.lo - hi).abs() < 1e-12, (g.hi - lo).abs() < 1e-12);
+            if !(left || right) {
+                continue;
+            }
+            for y in [el.norm[0].1, el.norm[2].1] {
+                g.width = g.width.max(mapped_length(coord, (g.lo, y), (g.hi, y)));
+            }
+            g.thin = g.thin.min(thick);
+            if left {
+                g.left.push(el.color);
+            } else {
+                g.right.push(el.color);
+            }
+        }
+    }
+    // 每个空隙的新边界：(原左边, 原右边, 新左边, 新右边)。
+    let moves: Vec<(f64, f64, f64, f64)> = gaps
+        .iter()
+        .filter(|g| g.width < pixel && g.width > 0.0)
+        .map(|g| {
+            let mid = (g.lo + g.hi) / 2.0;
+            let same_color = g.left.iter().any(|c| g.right.contains(c));
+            if radial && same_color && g.thin - (pixel - g.width) >= pixel {
+                let half = (g.hi - g.lo) * pixel / g.width / 2.0;
+                (g.lo, g.hi, mid - half, mid + half)
+            } else {
+                (g.lo, g.hi, mid, mid)
+            }
+        })
+        .collect();
+    if moves.is_empty() {
+        return;
+    }
+    for el in elements.iter_mut() {
+        let (lo, hi) = band(el);
+        let (mut new_lo, mut new_hi) = (lo, hi);
+        for &(g_lo, g_hi, to_lo, to_hi) in &moves {
+            if (g_lo - hi).abs() < 1e-12 {
+                new_hi = to_lo;
+            }
+            if (g_hi - lo).abs() < 1e-12 {
+                new_lo = to_hi;
+            }
+        }
+        if new_lo == lo && new_hi == hi {
+            continue;
+        }
+        for p in el.norm.iter_mut() {
+            if (p.0 - lo).abs() < 1e-12 {
+                p.0 = new_lo;
+            } else if (p.0 - hi).abs() < 1e-12 {
+                p.0 = new_hi;
+            }
+        }
+        el.points = el.norm.iter().map(|&p| coord.map(p)).collect();
+        el.bbox = el
+            .points
+            .iter()
+            .filter(|p| p.0.is_finite() && p.1.is_finite())
+            .fold(
+                (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+            );
+    }
+}
+
+/// 很细的扇形 / 径向条补中线：按像素中心填充时，不到两个子像素宽的部分只能取到零散的像素
+/// （碎成 `▗▖▘▝`）。在细的那一段沿中线以填充颜料画一条线，保证形状连续；粗的部分不画，
+/// 免得线端探出扇形边缘。
+fn sector_spines(el: &Element, ctx: &mut DrawCtx<'_>) {
+    let n = &el.norm;
+    let (sx, sy) = ctx.canvas.sub();
+    let (sx, sy) = (f64::from(sx), f64::from(sy));
+    let coord = ctx.coord;
+    // 映射后长度（子像素）。
+    let px_len = |a: (f64, f64), b: (f64, f64)| -> f64 {
+        let mut pts = Vec::new();
+        coord.map_segment(a, b, &mut pts);
+        pts.windows(2)
+            .map(|w| ((w[1].0 - w[0].0) * sx).hypot((w[1].1 - w[0].1) * sy))
+            .sum()
+    };
+    const THIN: f64 = 2.0;
+    let lerp =
+        |a: (f64, f64), b: (f64, f64), t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    // 两个方向：沿数值方向的中线（跨带方向细），沿带方向的中线（跨数值方向细）。
+    // 每条中线只画厚度小于 THIN 的那一段（厚度沿中线线性变化：极坐标下与半径成正比）。
+    let spines = [
+        // 中线从数值起点到终点，两端的厚度是两条带方向边的长度。
+        (
+            lerp(n[0], n[1], 0.5),
+            lerp(n[3], n[2], 0.5),
+            px_len(n[0], n[1]),
+            px_len(n[3], n[2]),
+        ),
+        // 中线从带的一边到另一边，两端的厚度是两条数值方向边的长度。
+        (
+            lerp(n[0], n[3], 0.5),
+            lerp(n[1], n[2], 0.5),
+            px_len(n[0], n[3]),
+            px_len(n[1], n[2]),
+        ),
+    ];
+    let mut path = Vec::new();
+    for (a, b, wa, wb) in spines {
+        if wa >= THIN && wb >= THIN {
+            continue;
+        }
+        let (mut t0, mut t1) = if wa < THIN && wb < THIN {
+            (0.0, 1.0)
+        } else {
+            let t = (THIN - wa) / (wb - wa);
+            if wa < THIN { (0.0, t) } else { (t, 1.0) }
+        };
+        // 收成一点的一端（扇形的尖、圆心）是相邻扇形共用的像素，中线不画到那里，
+        // 否则最后画的扇形在圆心染上一个杂色像素。
+        let len = px_len(a, b);
+        if len > 0.0 {
+            let tip = 1.0 / len;
+            if wa < 0.5 {
+                t0 = t0.max(tip);
+            }
+            if wb < 0.5 {
+                t1 = t1.min(1.0 - tip);
+            }
+        }
+        if t1 <= t0 {
+            continue;
+        }
+        path.clear();
+        coord.map_segment(lerp(a, b, t0), lerp(a, b, t1), &mut path);
+        ctx.canvas.fill_polyline(&path);
     }
 }
 
@@ -410,6 +659,28 @@ impl Mark for Line {
         let close =
             ctx.kind.polar && !ctx.kind.helix && ctx.opts.get("closed").bool() != Some(false);
         let width = ctx.style("lineWidth").num().unwrap_or(1.0);
+        let segs = segments(&el.norm);
+        // G2 `style.connect`：用 connectStroke（默认同色）把缺失值两侧的段连起来，
+        // `connectLineDash` 时画成虚线。渐变线、trail 同样连接，所以先画。
+        if ctx.style("connect").bool() == Some(true) && segs.len() > 1 {
+            if let Some(c) = ctx.style("connectStroke").str().and_then(Rgb::parse) {
+                ctx.canvas
+                    .set_paint(Paint::opaque(c, ctx.priority, el.id).with_opacity(ctx.opacity));
+            }
+            let dashed = !ctx.style("connectLineDash").arr().is_empty();
+            for w in segs.windows(2) {
+                let (Some(&a), Some(&b)) = (w[0].last(), w[1].first()) else {
+                    continue;
+                };
+                let path = map_path(ctx, &[a, b]);
+                if dashed {
+                    dashed_polyline(ctx.canvas, &path);
+                } else {
+                    ctx.canvas.polyline(&path);
+                }
+            }
+            ctx.paint(el);
+        }
         // 渐变（`style.gradient`）：逐段换颜色；交互状态改了颜色（变暗、高亮）时用统一颜色。
         if el.point_colors.len() == el.norm.len() && ctx.fill == el.color {
             draw_gradient_line(el, ctx, close, width);
@@ -418,22 +689,6 @@ impl Mark for Line {
         if &*el.shape == "trail" && el.point_sizes.len() == el.norm.len() && !ctx.kind.polar {
             draw_trail(el, ctx);
             return;
-        }
-        let segs = segments(&el.norm);
-        // G2 `style.connect`：用 connectStroke（默认同色）把缺失值两侧的段连起来。
-        if ctx.style("connect").bool() == Some(true) && segs.len() > 1 {
-            if let Some(c) = ctx.style("connectStroke").str().and_then(Rgb::parse) {
-                ctx.canvas
-                    .set_paint(Paint::opaque(c, ctx.priority, el.id).with_opacity(ctx.opacity));
-            }
-            for w in segs.windows(2) {
-                let (Some(&a), Some(&b)) = (w[0].last(), w[1].first()) else {
-                    continue;
-                };
-                let path = map_path(ctx, &[a, b]);
-                ctx.canvas.polyline(&path);
-            }
-            ctx.paint(el);
         }
         for mut seg in segs {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
@@ -448,6 +703,40 @@ impl Mark for Line {
                 let shifted: Vec<(f64, f64)> = path.iter().map(|&(x, y)| (x, y + dy)).collect();
                 ctx.canvas.polyline(&shifted);
             }
+        }
+    }
+}
+
+/// 虚线（`lineDash` 一类选项）：终端里不按 px 复现划线长度，按格隔一格画一格
+/// （大体横向的线按列、大体纵向的线按行），空出的格子是整格空白，读得出是虚线。
+fn dashed_polyline(canvas: &mut crate::canvas::Canvas, points: &[(f64, f64)]) {
+    for w in points.windows(2) {
+        let ((ax, ay), (bx, by)) = (w[0], w[1]);
+        if !(ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite()) {
+            continue;
+        }
+        let horizontal = (bx - ax).abs() >= (by - ay).abs() * 2.0;
+        let (a, b) = if horizontal { (ax, bx) } else { (ay, by) };
+        if (b - a).abs() < 1e-9 {
+            canvas.line(ax, ay, bx, by);
+            continue;
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut cell = lo.floor();
+        while cell < hi {
+            if (cell as i64).rem_euclid(2) == 0 {
+                let (u0, u1) = (
+                    ((cell.max(lo) - a) / (b - a)).clamp(0.0, 1.0),
+                    (((cell + 1.0).min(hi) - 1e-6 - a) / (b - a)).clamp(0.0, 1.0),
+                );
+                canvas.line(
+                    ax + (bx - ax) * u0,
+                    ay + (by - ay) * u0,
+                    ax + (bx - ax) * u1,
+                    ay + (by - ay) * u1,
+                );
+            }
+            cell += 1.0;
         }
     }
 }
@@ -613,6 +902,35 @@ impl Mark for Area {
             &el.shape
         };
         let close = ctx.kind.polar && !ctx.kind.helix;
+        // G2 `style.connect`：缺失值两侧的段之间补一块面积。有 `connect*` 样式（connectFill、
+        // connectFillOpacity…）时用它画，否则与面积本身同色（等于跳过缺失值连成一块）。
+        if ctx.style("connect").bool() == Some(true) {
+            let defined: Vec<usize> = (0..n)
+                .filter(|&i| !top[i].1.is_nan() && !bottom[i].1.is_nan())
+                .collect();
+            let fill = ctx
+                .style("connectFill")
+                .str()
+                .and_then(Rgb::parse)
+                .unwrap_or(ctx.fill);
+            let opacity = ctx
+                .style("connectFillOpacity")
+                .num()
+                .or_else(|| ctx.style("connectOpacity").num())
+                .map_or(ctx.opacity, |o| o.clamp(0.0, 1.0) * ctx.opacity);
+            ctx.canvas
+                .set_paint(Paint::opaque(fill, ctx.priority, el.id).with_opacity(opacity));
+            for w in defined.windows(2) {
+                let (i, j) = (w[0], w[1]);
+                if j == i + 1 {
+                    continue;
+                }
+                let mut poly = map_path(ctx, &[top[i], top[j]]);
+                poly.extend(map_path(ctx, &[bottom[j], bottom[i]]));
+                ctx.canvas.fill_polygon(&poly);
+            }
+            ctx.paint(el);
+        }
         // 缺失值把面积切成多段。
         let mut start = 0;
         while start < n {
@@ -846,16 +1164,17 @@ impl Mark for Text {
         let visual = ctx.state.opts.get("_visual");
         if !visual.is_null() {
             let c = ctx.coord;
-            let along = |o: &Opt, len: f64, per_cell: f64| match o {
+            let (sx, sy) = text_px_scale(&ctx.state.opts, c);
+            let along = |o: &Opt, len: f64, cells_per_px: f64| match o {
                 Opt::Str(s) => s.strip_suffix('%').map_or_else(
-                    || s.trim().parse::<f64>().map_or(0.0, |px| px / per_cell),
+                    || s.trim().parse::<f64>().map_or(0.0, |px| px * cells_per_px),
                     |p| p.trim().parse::<f64>().map_or(0.0, |p| p / 100.0 * len),
                 ),
-                o => o.num().map_or(0.0, |px| px / per_cell),
+                o => o.num().map_or(0.0, |px| px * cells_per_px),
             };
             let cell = (
-                c.x + along(visual.get("x"), c.width, 8.0),
-                c.y + along(visual.get("y"), c.height, 16.0),
+                c.x + along(visual.get("x"), c.width, sx),
+                c.y + along(visual.get("y"), c.height, sy),
             );
             if let Some(&i) = ctx.state.index.first() {
                 out.push(Geom {
@@ -892,21 +1211,55 @@ impl Mark for Text {
             return;
         };
         let (x, y) = ctx.coord.map(p);
-        let width = unicode_width::UnicodeWidthStr::width(text) as f64;
-        let align = ctx.style("textAlign").str().unwrap_or("center");
-        let dx = px_to_cells(ctx.opts.at("style"), "dx", 8.0);
-        let dy = px_to_cells(ctx.opts.at("style"), "dy", 16.0);
-        let left = match align {
-            "start" | "left" => x,
-            "end" | "right" => x - width,
-            _ => x - width / 2.0,
-        } + dx;
+        let (sx, sy) = text_px_scale(ctx.opts, ctx.coord);
+        let px = |key: &str| ctx.style(key).num().filter(|v| v.is_finite());
+        let wrap = ctx.style("wordWrap").bool() == Some(true);
+        // 多行：`\n` 拆行；`wordWrap` 按 `wordWrapWidth`（px，同样按画布比例换算）折行。
+        let lines: Vec<String> = text
+            .split('\n')
+            .flat_map(|line| match px("wordWrapWidth").filter(|_| wrap) {
+                Some(w) => wrap_text(line, ((w * sx).round() as usize).max(4)),
+                None => vec![line.to_string()],
+            })
+            .collect();
+        let width = lines
+            .iter()
+            .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
+            .max()
+            .unwrap_or(0) as f64;
+        let block = lines.len() as f64;
+        // G2 文字默认 textAlign 是 start；终端默认居中（文字比像素粗，居中更不容易压住旁边的图元），
+        // 但折行的段落按 G2 的 start 排（dx 通常按段落左边写）。
+        let align = ctx
+            .style("textAlign")
+            .str()
+            .unwrap_or(if wrap { "start" } else { "center" })
+            .to_string();
+        let align = align.as_str();
+        let (dx, dy) = (px("dx").unwrap_or(0.0), px("dy").unwrap_or(0.0));
+        let left = offset_round(
+            match align {
+                "start" | "left" => x,
+                "end" | "right" => x - width,
+                _ => x - width / 2.0,
+            },
+            dx,
+            sx,
+        );
         let baseline = ctx.style("textBaseline").str().unwrap_or("middle");
-        let top = match baseline {
-            "top" | "hanging" => y,
-            "bottom" | "alphabetic" => y - 1.0,
-            _ => y - 0.5,
-        } + dy;
+        let top = offset_round(
+            match baseline {
+                "top" | "hanging" => y,
+                "bottom" | "alphabetic" => y - block,
+                _ => y - block / 2.0,
+            },
+            dy,
+            sy,
+        );
+        // G2 `connector`：从文字块边上连到数据点；`startMarker` 在文字一端、`endMarker` 在数据点。
+        if ctx.style("connector").bool() == Some(true) {
+            draw_text_connector(el, ctx, (x, y), (left, top, width, block));
+        }
         let mut attrs = ctx.attrs;
         if ctx
             .style("fontWeight")
@@ -934,7 +1287,154 @@ impl Mark for Text {
                 attrs,
             }
         };
-        ctx.text(left.round() as i32, top.round() as i32, text, style, el);
+        for (k, line) in lines.iter().enumerate() {
+            // 有背景时每行补齐到块宽，背景是一整块。
+            let line = if bg.is_some() {
+                format!(
+                    "{line}{}",
+                    " ".repeat(
+                        width as usize - unicode_width::UnicodeWidthStr::width(line.as_str())
+                    )
+                )
+            } else {
+                line.clone()
+            };
+            let lw = unicode_width::UnicodeWidthStr::width(line.as_str()) as f64;
+            let lx = match align {
+                "start" | "left" => left,
+                "end" | "right" => left + width - lw,
+                _ => left + ((width - lw) / 2.0).floor(),
+            };
+            ctx.text(lx as i32, top as i32 + k as i32, &line, style, el);
+        }
+    }
+}
+
+/// 文字位置 `base`（格）加 px 偏移后取整。几 px 的微调（< 4px）忽略；更大的偏移至少挪动一格
+/// ——否则换算成格之后与 `base` 一起四舍五入可能纹丝不动（例如峰值文字 `dy: -15` 仍压在点上）。
+fn offset_round(base: f64, px: f64, cells_per_px: f64) -> f64 {
+    let at = base.round();
+    if !px.is_finite() || px.abs() < 4.0 {
+        return at;
+    }
+    let moved = (base + px * cells_per_px).round();
+    if moved == at { at + px.signum() } else { moved }
+}
+
+/// text mark 的 px → 格：按 G2 画布尺寸（prepare 写进 `_chartSize`，默认 640×480）
+/// 换算成绘图区的比例；没有尺寸信息时按 8px 一格宽、16px 一行。
+fn text_px_scale(opts: &Opt, coord: &Coordinate) -> (f64, f64) {
+    match opts.get("_chartSize").arr() {
+        [w, h] => match (w.num(), h.num()) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (coord.width / w, coord.height / h),
+            _ => (1.0 / 8.0, 1.0 / 16.0),
+        },
+        _ => (1.0 / 8.0, 1.0 / 16.0),
+    }
+}
+
+/// 按显示宽度折行（G2 `wordWrap`）：在空格处断开，宽字符（中文）之间可以断开，
+/// 比一行还长的词硬断。
+pub(crate) fn wrap_text(text: &str, max: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let max = max.max(1);
+    // 词：连续的窄字符；每个宽字符单独成词；空格是分隔。
+    let mut words: Vec<(String, bool)> = Vec::new(); // (词, 前面有空格)
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space = true;
+            continue;
+        }
+        let wide = ch.width().unwrap_or(0) > 1;
+        match words.last_mut() {
+            Some((w, _))
+                if !space
+                    && !wide
+                    && !w.chars().last().is_some_and(|c| c.width().unwrap_or(0) > 1) =>
+            {
+                w.push(ch);
+            }
+            _ => words.push((ch.to_string(), space)),
+        }
+        space = false;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for (word, spaced) in words {
+        let ww = unicode_width::UnicodeWidthStr::width(word.as_str());
+        let gap = usize::from(spaced && !cur.is_empty());
+        if cur_w + gap + ww <= max {
+            if gap == 1 {
+                cur.push(' ');
+            }
+            cur.push_str(&word);
+            cur_w += gap + ww;
+            continue;
+        }
+        if !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        // 比一行还长：硬断。
+        for ch in word.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if cur_w + cw > max && !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = 0;
+            }
+            cur.push(ch);
+            cur_w += cw;
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// G2 text 的 `connector`：从文字块（`left, top, 宽, 行数`，格）边上离数据点最近的地方
+/// 连一条线到数据点 `anchor`；`startMarker` 画在文字一端、`endMarker` 画在数据点上。
+fn draw_text_connector(
+    el: &Element,
+    ctx: &mut DrawCtx<'_>,
+    anchor: (f64, f64),
+    (left, top, w, h): (f64, f64, f64, f64),
+) {
+    let (ax, ay) = anchor;
+    let from = (ax.clamp(left, left + w), ay.clamp(top, top + h));
+    let (vx, vy) = (ax - from.0, (ay - from.1) * 2.0);
+    let len = vx.hypot(vy);
+    if len < 1.0 {
+        return;
+    }
+    let color = ctx
+        .style("connectorStroke")
+        .str()
+        .and_then(Rgb::parse)
+        .unwrap_or(ctx.fill);
+    let opacity = ctx.style("connectorStrokeOpacity").num().unwrap_or(1.0) * ctx.opacity;
+    ctx.canvas
+        .set_paint(Paint::opaque(color, ctx.priority, el.id).with_opacity(opacity));
+    // 起点挪出文字块半格，线不压到文字上。
+    let (ux, uy) = (vx / len, vy / len / 2.0);
+    let start = (from.0 + ux * 0.6, from.1 + uy * 0.6);
+    ctx.canvas.line(start.0, start.1, ax, ay);
+    let inside_box = |(x, y): (i32, i32)| {
+        f64::from(x) >= left
+            && f64::from(x) < left + w
+            && f64::from(y) >= top
+            && f64::from(y) < top + h
+    };
+    if ctx.style("startMarker").bool() == Some(true) {
+        let cell = (start.0.floor() as i32, start.1.floor() as i32);
+        if !inside_box(cell) {
+            ctx.glyph(cell.0, cell.1, '•', el);
+        }
+    }
+    if ctx.style("endMarker").bool() == Some(true) {
+        ctx.glyph(ax.floor() as i32, ay.floor() as i32, '•', el);
     }
 }
 
@@ -1140,6 +1640,27 @@ impl Mark for Rect {
                 return;
             }
         }
+        // G2 直方图常用的 `style.stroke`（通常是白色）在相邻矩形之间画出"缝"。终端里
+        // 一格只有一个前景色，描边画不出来：沿相邻方向（竖条的右边、横条的下边）收一个
+        // 子像素留缝，矩形不足 3 个子像素宽时不收（缝会吃掉矩形本身）。
+        if self.kind == RectKind::Rect
+            && &*el.shape != "hollow"
+            && ctx.style("stroke").str().is_some()
+            && ctx.style("lineWidth").num().is_none_or(|w| w > 0.0)
+        {
+            let (sx, sy) = ctx.canvas.sub();
+            if ctx.kind.transposed {
+                let px = 1.0 / f64::from(sy);
+                if y1 - y0 >= 3.0 * px {
+                    y1 -= px;
+                }
+            } else {
+                let px = 1.0 / f64::from(sx);
+                if x1 - x0 >= 3.0 * px {
+                    x1 -= px;
+                }
+            }
+        }
         if &*el.shape == "hollow" {
             ctx.canvas
                 .polyline(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]);
@@ -1148,3 +1669,7 @@ impl Mark for Rect {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "basic_test.rs"]
+mod tests;

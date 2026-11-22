@@ -943,6 +943,8 @@ impl Scope for RowScope<'_> {
     fn var(&self, name: &str) -> Option<Value> {
         match name {
             "i" | "index" => Some(Value::Num(self.row.index as f64)),
+            // G2 模板里的 `c.length`（数据行数）。
+            "__rows" => Some(Value::Num(self.row.table.len() as f64)),
             "value" | "v" => self.value.clone(),
             // 单独的 `d`：标量数据（字段 value）或当前值。
             "d" | "datum" => self.value.clone().or_else(|| Some(self.row.get("value"))),

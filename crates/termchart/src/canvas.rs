@@ -335,6 +335,11 @@ impl Canvas {
         }
     }
 
+    /// 以填充模式画折线（格坐标）：给很细的填充区域补一条中线，保证连续。
+    pub fn fill_polyline(&mut self, points: &[(f64, f64)]) {
+        self.filling(|c| c.polyline(points));
+    }
+
     /// 填充轴对齐矩形（格坐标，半开区间按像素中心判定）。
     pub fn fill_rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
         let (ax, ay) = self.to_pixel(x0.min(x1), y0.min(y1));
@@ -452,7 +457,17 @@ impl Canvas {
                             paint.alpha < 255 && paint.fill
                         }
                     });
+                    // 背景未知时，网格线（没有图元、线条字形）上的半透明填充按"盖在空格上"画：
+                    // 染色的格只能用半亮度背景近似，旁边的填充格用弱化前景，两者在终端里亮度不同，
+                    // 填充会被网格线切成一条条（或一块块）。背景已知时两边都按同一背景混合，保留网格线。
+                    let grid_below = below.bg.is_none()
+                        && is_line_glyph(below.ch)
+                        && u16::try_from(cx)
+                            .ok()
+                            .zip(u16::try_from(cy).ok())
+                            .is_none_or(|(hx, hy)| raster.hit(hx, hy).is_none());
                     if full
+                        && !grid_below
                         && !matches!(below.ch, ' ' | '█' | crate::raster::CONTINUATION)
                         && unicode_width::UnicodeWidthChar::width(below.ch) == Some(1)
                         && let Some(tinted) = tint(&below, &slots, &self.paints)
@@ -520,6 +535,11 @@ impl Canvas {
             local_slots.push(local.len() as u32);
         }
     }
+}
+
+/// 线条字形（盲文、制表符）：网格线、坐标轴线所用的字形。
+fn is_line_glyph(ch: char) -> bool {
+    matches!(ch, '\u{2800}'..='\u{28ff}' | '\u{2500}'..='\u{257f}')
 }
 
 /// 背景色没有弱化属性：背景未知时，半透明颜色作背景按"弱化"的常见效果（约半亮度）近似，

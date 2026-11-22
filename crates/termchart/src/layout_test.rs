@@ -497,9 +497,10 @@ fn label_that_does_not_fit_after_the_longest_bar_moves_inside_its_end() {
     let chars: Vec<char> = line.chars().collect();
     let at = line[..line.find("99.5").unwrap()].chars().count();
     assert_eq!(chars[at - 1], '█', "bar continues before the label: {line}");
+    // 标签写到条尾，后面不露出条尾的半格字形残片。
     assert!(
-        at + 4 < chars.len(),
-        "one cell of bar after the label: {line}"
+        chars[at + 4..].iter().all(|c| *c == ' '),
+        "no bar-end remnant after the label: {line}"
     );
     // 短条的标签仍在条外。
     let short = plan
@@ -509,6 +510,145 @@ fn label_that_does_not_fit_after_the_longest_bar_moves_inside_its_end() {
         .find(|l| l.text == "40.0")
         .unwrap();
     assert!(short.background.is_none());
+}
+
+#[test]
+fn small_px_label_offset_moves_at_least_one_cell_and_skips_its_own_point() {
+    // G2 point-range：`dy: 6` 让标签略低于点；四舍五入成 0 行时标签压在点上。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1, "n": "A"}, {"x": 2, "y": 2, "n": "B"}, {"x": 3, "y": 1.37, "n": "C"}],
+        "encode": {"x": "x", "y": "y"}, "scale": {"x": {"domain": [0, 4]}, "y": {"domain": [0, 3]}},
+        "labels": [{"text": "n", "dy": 6}], "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 40, 13);
+    let plan = c.plan().unwrap();
+    for (el, label) in plan.elements.iter().zip(&plan.views[0].labels) {
+        let (px, py) = (el.points[0].0.floor() as i32, el.points[0].1.floor() as i32);
+        assert!(label.show, "{text}");
+        assert_eq!(label.y, py + 1, "标签在点的下一行：{label:?}\n{text}");
+        assert!(label.x <= px && px < label.x + label.width, "{text}");
+    }
+    for line in ["A", "B", "C"] {
+        assert!(text.contains(line), "{text}");
+    }
+    let dots = text.chars().filter(|c| "●•·".contains(*c)).count();
+    assert_eq!(dots, 3, "点没有被标签盖住\n{text}");
+    // 没有偏移时标签在点的上一行（不随点在格内的位置落到点自己那一行）。
+    let (c, text) = render(&spec.replace(r#", "dy": 6"#, ""), 40, 13);
+    let plan = c.plan().unwrap();
+    for (el, label) in plan.elements.iter().zip(&plan.views[0].labels) {
+        assert_eq!(label.y, el.points[0].1.floor() as i32 - 1, "{text}");
+    }
+}
+
+#[test]
+fn px_offsets_below_a_quarter_cell_are_ignored() {
+    assert_eq!(super::px_offset_cells(3.0, 8.0), 0);
+    assert_eq!(super::px_offset_cells(4.0, 8.0), 1);
+    assert_eq!(super::px_offset_cells(6.0, 16.0), 1);
+    assert_eq!(super::px_offset_cells(-6.0, 16.0), -1);
+    assert_eq!(super::px_offset_cells(40.0, 16.0), 3);
+    assert_eq!(super::px_offset_cells(f64::NAN, 16.0), 0);
+}
+
+#[test]
+fn area_position_label_sits_in_the_thickest_part_of_its_band() {
+    let spec = r#"{"type": "area",
+        "data": [{"x": 0, "y": 1, "s": "thin"}, {"x": 1, "y": 1, "s": "thin"}, {"x": 2, "y": 1, "s": "thin"}, {"x": 3, "y": 1, "s": "thin"},
+                 {"x": 0, "y": 1, "s": "wide"}, {"x": 1, "y": 2, "s": "wide"}, {"x": 2, "y": 9, "s": "wide"}, {"x": 3, "y": 2, "s": "wide"}],
+        "encode": {"x": "x", "y": "y", "color": "s"}, "transform": [{"type": "stackY"}],
+        "scale": {"y": {"domain": [0, 40]}},
+        "labels": [{"text": "s", "position": "area", "selector": "first"}],
+        "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 40, 20);
+    let labels = labels_of(&c);
+    let wide = labels.iter().find(|l| l.0 == "wide").expect("wide 标签");
+    // 最厚处在 x = 2（第 3 个点，约第 27 列），标签居中在那里、在面积中线附近。
+    assert!((22..=30).contains(&(wide.1 + 2)), "{labels:?}\n{text}");
+    assert!(wide.2 > 10, "{labels:?}\n{text}");
+    // 不到一行厚的面积放不下文字：不画标签。
+    let thin_rows = labels.iter().filter(|l| l.0 == "thin").count();
+    assert_eq!(thin_rows, 0, "{labels:?}\n{text}");
+}
+
+#[test]
+fn explicit_overlap_hide_hides_labels_that_cover_the_line() {
+    // 锯齿折线：每个点的标签都在上一行，大多压在相邻线段上。
+    let rows: Vec<String> = (0..30)
+        .map(|i| format!(r#"{{"x": {i}, "y": {}}}"#, if i % 2 == 0 { 0 } else { 10 }))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "line", "data": [{}], "encode": {{"x": "x", "y": "y"}},
+           "scale": {{"y": {{"domain": [0, 20]}}}},
+           "labels": [{{"text": "y", "transform": [{{"type": "overlapHide"}}]}}],
+           "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 60, 12);
+    let plan = c.plan().unwrap();
+    let shown: Vec<_> = plan.views[0].labels.iter().filter(|l| l.show).collect();
+    assert!(!shown.is_empty(), "{text}");
+    assert!(
+        shown.len() < plan.views[0].labels.len(),
+        "压线的标签被隐藏\n{text}"
+    );
+    // 渲染时被标签盖住的格子不再是盲文；所以改用不带 overlapHide 的同一张图找线占的格子。
+    let (_, bare) = render(
+        &spec
+            .replace(r#", "transform": [{"type": "overlapHide"}]"#, "")
+            .replace(r#""labels": [{"text": "y"}],"#, ""),
+        60,
+        12,
+    );
+    let line: std::collections::HashSet<(i32, i32)> = bare
+        .lines()
+        .enumerate()
+        .flat_map(|(y, l)| {
+            l.chars()
+                .enumerate()
+                .filter(|(_, ch)| ('\u{2801}'..='\u{28ff}').contains(ch))
+                .map(move |(x, _)| (x as i32, y as i32))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for l in &shown {
+        assert!(
+            (l.x..l.x + l.width).all(|x| !line.contains(&(x, l.y))),
+            "显示的标签不压线：{l:?}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn spider_labels_line_up_in_two_columns_and_dodge_vertically() {
+    // 很多小扇形挤在一起（G2 spider-label-overlap）：标签排成左右两列、逐行错开，不互相隐藏。
+    let spec = r#"{"type": "interval",
+        "data": [{"t": "a", "v": 93}, {"t": "b", "v": 6.7}, {"t": "c", "v": 4.8}, {"t": "d", "v": 1.4},
+                 {"t": "e", "v": 1.1}, {"t": "f", "v": 1.05}, {"t": "g", "v": 0.8}, {"t": "h", "v": 0.4}],
+        "encode": {"y": "v", "color": "t"}, "transform": [{"type": "stackY"}],
+        "coordinate": {"type": "theta"},
+        "labels": [{"text": "t", "position": "spider"}],
+        "legend": false}"#;
+    let (c, text) = render(spec, 80, 24);
+    let view = &c.plan().unwrap().views[0];
+    let ((ox, _), _) = view.coord.center();
+    let shown: Vec<_> = view.labels.iter().filter(|l| l.show).collect();
+    assert_eq!(shown.len(), 8, "{text}");
+    let (left, right): (Vec<&crate::model::LabelPlan>, Vec<_>) =
+        shown.iter().copied().partition(|l| f64::from(l.x) < ox);
+    assert!(!left.is_empty() && !right.is_empty(), "{text}");
+    // 同一列的标签：右列左对齐，左列右对齐。
+    assert!(right.iter().all(|l| l.x == right[0].x), "{text}");
+    assert!(
+        left.iter()
+            .all(|l| l.x + l.width == left[0].x + left[0].width),
+        "{text}"
+    );
+    // 每个标签一行，同一列里不重叠。
+    for col in [&left, &right] {
+        let mut rows: Vec<i32> = col.iter().map(|l| l.y).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows.len(), col.len(), "{text}");
+    }
 }
 
 fn transposed_letters(n: u8) -> String {

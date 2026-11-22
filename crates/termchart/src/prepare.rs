@@ -1935,17 +1935,141 @@ fn view_scale_opts(view: &Opt, mark: &Opt, channel: &str) -> Opt {
 pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
     let theme = Theme::from_opt(root.get("theme"));
     let mut views = Vec::new();
-    expand(root, Area::FULL, &Opt::Null, "$", registry, &mut views)?;
+    let templated;
+    let spec = if has_templates(root, true) {
+        templated = with_templates(root, true);
+        &templated
+    } else {
+        root
+    };
+    expand(spec, Area::FULL, &Opt::Null, "$", registry, &mut views)?;
     let mut prepared = Vec::with_capacity(views.len());
     for (i, v) in views.into_iter().enumerate() {
         prepared.push(prepare_view(v, i, registry, &theme)?);
     }
     sync_facet_scales(&mut prepared);
+    // text 的 px 位置、偏移、换行宽度按 G2 画布尺寸（`width` / `height`，默认 640×480，
+    // 与 spaceLayer 的换算一致）折算成绘图区的比例：视图在画布里占多大，就按多大的像素算。
+    let (cw, ch) = (
+        spec.get("width").num().unwrap_or(640.0).max(1.0),
+        spec.get("height").num().unwrap_or(480.0).max(1.0),
+    );
+    for v in &mut prepared {
+        let size = Opt::Arr(vec![Opt::Num(cw * v.area.w), Opt::Num(ch * v.area.h)]);
+        for m in v.marks.iter_mut().filter(|m| &*m.kind == "text") {
+            m.state.opts.obj_mut().set("_chartSize", size.clone());
+        }
+    }
     Ok(Prepared {
         views: prepared,
         theme,
         root: root.clone(),
     })
+}
+
+/// G2 spec 模式的 `{…}` 模板表达式（`utils/expr.ts` parseOptionsExpr）只在这些键下面求值；
+/// `children` 里的子节点按根节点同样处理。
+const TEMPLATE_KEYS: [&str; 4] = ["style", "encode", "labels", "children"];
+
+fn template_src(o: &Opt) -> Option<&str> {
+    let s = o.str()?.trim();
+    (s.len() >= 2 && s.starts_with('{') && s.ends_with('}')).then(|| &s[1..s.len() - 1])
+}
+
+/// 是否有 `{…}` 模板（只看 G2 会求值的键，不碰数据）。
+fn has_templates(o: &Opt, root: bool) -> bool {
+    match o {
+        Opt::Arr(a) => a.iter().any(|x| has_templates(x, root)),
+        Opt::Obj(obj) => obj.iter().any(|(k, v)| {
+            if root {
+                TEMPLATE_KEYS.contains(&k) && has_templates(v, k == "children")
+            } else {
+                has_templates(v, false)
+            }
+        }),
+        o => !root && template_src(o).is_some(),
+    }
+}
+
+/// 把 `{…}` 模板换成 termchart 表达式 `{expr: …}`。
+fn with_templates(o: &Opt, root: bool) -> Opt {
+    match o {
+        Opt::Arr(a) => Opt::Arr(a.iter().map(|x| with_templates(x, root)).collect()),
+        Opt::Obj(obj) => {
+            let mut out = Opt::obj();
+            for (k, v) in obj.iter() {
+                let v = if !root {
+                    with_templates(v, false)
+                } else if TEMPLATE_KEYS.contains(&k) {
+                    with_templates(v, k == "children")
+                } else {
+                    v.clone()
+                };
+                out.obj_mut().set(k, v);
+            }
+            out
+        }
+        o if !root => match template_src(o) {
+            Some(src) => Opt::obj().with("expr", template_expr(src)),
+            None => o.clone(),
+        },
+        o => o.clone(),
+    }
+}
+
+/// G2 模板的参数按位置命名 a、b、c…（回调的 datum、index、data）：换成 termchart 表达式的
+/// `d`、`i`；`c.length`（数据行数）换成 `__rows`。字符串字面量和属性名（`.` 之后）不改。
+pub(crate) fn template_expr(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(c, '"' | '\'' | '`') {
+            // 字符串字面量原样复制（含转义）。
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                let ch = chars[i];
+                out.push(ch);
+                i += 1;
+                if ch == '\\' && i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                } else if ch == c {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' || c == '$' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '$')) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let member = chars[..start]
+                .iter()
+                .rev()
+                .find(|c| !c.is_whitespace())
+                .is_some_and(|&p| p == '.');
+            let rest: String = chars[i..].iter().collect();
+            let after = rest.trim_start();
+            match word.as_str() {
+                "a" if !member => out.push('d'),
+                "b" if !member => out.push('i'),
+                "c" if !member && after.starts_with(".length") => {
+                    out.push_str("__rows");
+                    i += rest.len() - after.len() + ".length".len();
+                }
+                _ => out.push_str(&word),
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// 同一组分面之间同步 x / y 比例尺的定义域（G2 `syncFacetsScales`）：连续的取并集范围，

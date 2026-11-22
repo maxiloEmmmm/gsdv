@@ -234,3 +234,37 @@ fn translucent_fill_over_line_keeps_the_line_glyph() {
     assert_eq!(cell.fg, Some(GREEN.lerp(RED, 102.0 / 255.0)));
     assert_eq!(cell.bg, Some(Rgb(0, 0, 0).lerp(RED, 102.0 / 255.0)));
 }
+
+#[test]
+fn translucent_fill_over_grid_line_matches_fill_over_blank_without_background() {
+    // 背景未知：网格线（没有图元的线条字形）上的半透明填充与空白处的填充一模一样，不出条纹。
+    let mut raster = Raster::new(3, 1);
+    raster.put(0, 0, '┄', Style::default().with(attr::DIM));
+    raster.put(1, 0, '⠒', Style::fg(GREEN));
+    let mut c = Canvas::new(Resolution::HalfBlock, 3, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.4));
+    c.fill_rect(0.0, 0.0, 3.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    let blank = raster.cell(2, 0);
+    assert_eq!(blank.attrs & attr::DIM, attr::DIM);
+    for x in 0..2 {
+        let grid = raster.cell(x, 0);
+        assert_eq!(
+            (grid.ch, grid.fg, grid.bg, grid.attrs),
+            (blank.ch, blank.fg, blank.bg, blank.attrs),
+            "第 {x} 格"
+        );
+    }
+}
+
+#[test]
+fn translucent_fill_without_background_keeps_data_line_glyph() {
+    let mut raster = Raster::new(1, 1);
+    raster.put(0, 0, '⠒', Style::fg(GREEN));
+    raster.set_hit(0, 0, 7);
+    let mut c = Canvas::new(Resolution::HalfBlock, 1, 1);
+    c.set_paint(paint(RED, 0, 1).with_opacity(0.4));
+    c.fill_rect(0.0, 0.0, 1.0, 1.0);
+    c.composite(&mut raster, 0, 0);
+    assert_eq!(raster.cell(0, 0).ch, '⠒', "图元画的线仍然可见");
+}

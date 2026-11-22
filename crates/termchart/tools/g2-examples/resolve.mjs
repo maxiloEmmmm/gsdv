@@ -168,6 +168,10 @@ for (const f of fs.readdirSync(`${WORK}/specs`).filter((f) => f.endsWith('.json'
     const raw = JSON.parse(fs.readFileSync(`${WORK}/specs/${f}`, 'utf8'));
     const spec = await walk(raw.options || {}, '$');
     if (raw.init && raw.init.theme && !spec.theme) spec.theme = raw.init.theme;
+    // G2 把 new Chart({width, height}) 并进根节点：px 位置（spaceLayer 子节点、text 的 x / y）按它换算。
+    for (const k of ['width', 'height']) {
+      if (raw.init && typeof raw.init[k] === 'number' && spec[k] === undefined) spec[k] = raw.init[k];
+    }
     fs.writeFileSync(`${WORK}/resolved/${f}`, JSON.stringify(spec));
   } catch (e) {
     stats.error = (stats.error || 0) + 1;
