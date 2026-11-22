@@ -291,6 +291,8 @@ pub struct ViewPlan {
     pub view_fill: Option<egui::Color32>,
     /// 区域背景（viewStyle：view / plot / main / content），按层叠顺序。
     pub fills: Vec<(Rect, egui::Color32)>,
+    /// 主区域描边（G2 view `frame: true`：`mainStroke` #000、`mainLineWidth` 1）。
+    pub frame: Option<Rect>,
     /// 图元裁剪到绘图区（`clip: true`）。
     pub clip: bool,
 }

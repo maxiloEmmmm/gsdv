@@ -134,6 +134,9 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
         for (r, c) in &view.fills {
             canvas.rect(*r, [0.0; 4], Some(*c), None);
         }
+        if let Some(r) = view.frame {
+            canvas.rect(r, [0.0; 4], None, Some((1.0, egui::Color32::BLACK)));
+        }
         for c in &view.comps {
             crate::axis::paint_grid(c, canvas);
         }

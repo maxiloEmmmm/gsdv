@@ -29,6 +29,7 @@ pub mod animate;
 pub mod axis;
 pub mod canvas;
 pub mod chart;
+pub mod facet;
 pub mod interact;
 pub mod label;
 pub mod layout;

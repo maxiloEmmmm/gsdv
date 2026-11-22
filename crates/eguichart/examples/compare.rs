@@ -43,7 +43,10 @@ fn dilate(ink: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     for y in 0..h {
         for x in 0..w {
             let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
-            tmp[y * w + x] = ink[y * w + a..=y * w + b].iter().copied().fold(0.0, f32::max);
+            tmp[y * w + x] = ink[y * w + a..=y * w + b]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max);
         }
     }
     let mut out = vec![0.0f32; ink.len()];
@@ -92,7 +95,10 @@ fn compose(g2: &Image, ours: &Image) -> (Image, f64, f64) {
     };
     let mut diff = 0.0f64;
     let mut ink = 0.0f64;
-    let mut inks = (vec![0.0f32; (w * h) as usize], vec![0.0f32; (w * h) as usize]);
+    let mut inks = (
+        vec![0.0f32; (w * h) as usize],
+        vec![0.0f32; (w * h) as usize],
+    );
     for y in 0..h {
         for x in 0..w {
             put(&mut rgba, x, y, src(g2, x, y));

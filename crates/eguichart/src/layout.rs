@@ -47,6 +47,8 @@ pub fn layout(
         styles: Vec::new(),
         themes: Vec::new(),
     };
+    // 分面格子的区域（框架视图布局后得到）。
+    let mut cells: HashMap<usize, Rect> = HashMap::new();
     for (vi, view) in prep.views.iter().enumerate() {
         let rect = Rect::from_min_size(
             pos2(
@@ -58,7 +60,32 @@ pub fn layout(
                 (view.area.h * f64::from(size.y)) as f32,
             ),
         );
-        let vp = layout_view(vi, view, rect, state, &m, &mut plan);
+        let vp = if let Some(g) = view.opts.get("_facetFrame").num() {
+            // 分面框架：加上分面坐标轴，按它的绘图区排出各格。
+            let members: Vec<(usize, &ViewPrep)> = prep
+                .views
+                .iter()
+                .enumerate()
+                .skip(vi + 1)
+                .filter(|(_, v)| v.opts.at("_facet.group").num() == Some(g))
+                .collect();
+            let refs: Vec<&ViewPrep> = members.iter().map(|(_, v)| *v).collect();
+            let fv = crate::facet::frame_view(view, &refs);
+            let vp = layout_view(vi, &fv, rect, state, &m, &mut plan);
+            cells.extend(crate::facet::cell_rects(&members, vp.plot));
+            vp
+        } else if let Some(cell) = cells.remove(&vi) {
+            let cv = crate::facet::cell_view(view);
+            let mut vp = layout_view(vi, &cv, cell, state, &m, &mut plan);
+            if view.opts.get("frame").bool() != Some(false)
+                && vp.marks.iter().any(|r| !r.is_empty())
+            {
+                vp.frame = Some(vp.inner);
+            }
+            vp
+        } else {
+            layout_view(vi, view, rect, state, &m, &mut plan)
+        };
         plan.views.push(vp);
         plan.themes.push(view.theme.clone());
         plan.marks.push(
@@ -258,7 +285,13 @@ fn layout_view(
         m,
     );
     let view_w = width - margin.left - margin.right;
-    let (mut pl, mut pr) = clamp(view_w, padding.left, padding.right, pl0, pr0);
+    // 分面格子：组件按 auto 量尺寸（G2 里格子坐标轴的大小照常计算），但绘图区占满格子（padding 0）。
+    let facet_cell = vo.get("_facetCell").bool() == Some(true);
+    let (mut pl, mut pr) = if facet_cell {
+        (0.0, 0.0)
+    } else {
+        clamp(view_w, padding.left, padding.right, pl0, pr0)
+    };
     let mut iw = view_w - pl - pr;
     let (pb0, pt0) = compute_padding(
         &mut comps,
@@ -271,7 +304,11 @@ fn layout_view(
         m,
     );
     let view_h = height - margin.top - margin.bottom;
-    let (pb, pt) = clamp(view_h, padding.bottom, padding.top, pb0, pt0);
+    let (pb, pt) = if facet_cell {
+        (0.0, 0.0)
+    } else {
+        clamp(view_h, padding.bottom, padding.top, pb0, pt0)
+    };
     let ih = view_h - pb - pt;
     // 显式 padding 时横轴首尾标签超出则扩边（G2 computeLayout 末尾）。
     if let Some(ax) = comps
@@ -441,6 +478,7 @@ fn layout_view(
         theme,
         view_fill,
         fills,
+        frame: (view.opts.get("frame").bool() == Some(true)).then_some(inner),
         clip: view.opts.get("clip").bool() == Some(true),
     }
 }
