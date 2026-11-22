@@ -471,6 +471,9 @@
         "breaks": { "$ref": "#/$defs/breaks" },
         "lineStroke": { "type": "string", "description": "Axis line color." },
         "titleFill": { "type": "string", "description": "Axis title color." },
+        "gridStroke": { "type": "string", "description": "Grid line color (a color that is faint on a white page keeps the theme grid color)." },
+        "gridLineWidth": { "type": "number", "description": "0 hides the grid; >= 2 draws solid lines, >= 4 heavy lines." },
+        "gridLineDash": { "type": ["array", "null"], "description": "[0, 0] draws solid grid lines instead of the default dashed ones." },
         "labelTransform": { "type": "string", "description": "rotate(90) / rotate(-90) writes tick labels vertically (one upright character per row); other angles stay horizontal." },
         "titleTransform": { "type": "string", "description": "rotate(±90) writes the left axis title vertically in the leftmost column." }
       },

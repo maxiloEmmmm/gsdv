@@ -735,6 +735,8 @@ or an expression using `value`: `"value + ' ms'"`.
   (≥ 24) is drawn twice as large; gauge and liquid center values are enlarged automatically.
 - `axis`: `false` hides all; per channel `{"x": {"title": "...", "labelFormatter": "...",
   "tickCount": 5, "grid": false, "lineStroke": "#888", "titleFill": "#2563EB"}, "y": false}`.
+  Grid lines: `gridStroke` (color), `gridLineWidth` (`0` hides, `>= 2` solid `─`, `>= 4` heavy
+  `━`), `gridLineDash: [0, 0]` (solid); these keys may also sit in the axis `style` object.
   Crowded labels are hidden or truncated; `"labelTransform": "rotate(90)"` writes labels
   vertically (one character per row — use it only for short category names).
 - `legend`: `false` or `{"color": {"position": "top" | "bottom" | "left" | "right",

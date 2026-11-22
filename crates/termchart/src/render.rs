@@ -205,11 +205,12 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
         draw_polar_grid(view, theme, raster, canvas);
     }
     let (px, py, pw, ph) = view.plot;
-    let style = theme.grid;
     for axis in &view.axes {
-        if !axis.grid {
+        if !axis.grid || axis.colors.grid_line == crate::model::GridLine::Hidden {
             continue;
         }
+        let style = tick_style(theme.grid, grid_stroke(axis.colors.grid, theme), theme);
+        let (grid_h, grid_v) = axis.colors.grid_line.glyphs(theme.grid_h, theme.grid_v);
         match axis.position {
             "left" | "right" => {
                 for t in &axis.ticks {
@@ -224,7 +225,7 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                         continue;
                     }
                     for x in px as i32..(px + pw) as i32 {
-                        raster.put(x, row, theme.grid_h, style);
+                        raster.put(x, row, grid_h, style);
                     }
                 }
             }
@@ -235,7 +236,7 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                         continue;
                     }
                     for y in py as i32..(py + ph) as i32 {
-                        raster.put(col, y, theme.grid_v, style);
+                        raster.put(col, y, grid_v, style);
                     }
                 }
             }
@@ -274,18 +275,27 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
     };
     // 辐射线（圆弧轴的网格、雷达的轴线）。
     let mut spokes: Vec<f64> = Vec::new();
-    if arc.is_some_and(|a| a.grid) || radar.iter().any(|a| a.line) {
+    let shows_grid =
+        |a: &crate::model::AxisPlan| a.grid && a.colors.grid_line != crate::model::GridLine::Hidden;
+    if arc.is_some_and(shows_grid) || radar.iter().any(|a| a.line) {
         spokes = angles.clone();
     }
     // 同心环：（归一化半径，是否多边形）。
     let mut rings: Vec<(f64, bool)> = Vec::new();
+    let mut ring_color = None;
     for axis in &view.axes {
         match axis.position {
-            "radius" | "radius-line" if axis.grid => {
+            "radius" | "radius-line" | "radar" if shows_grid(axis) && ring_color.is_none() => {
+                ring_color = axis.colors.grid;
+            }
+            _ => {}
+        }
+        match axis.position {
+            "radius" | "radius-line" if shows_grid(axis) => {
                 let polygon = axis.position == "radius-line" && angles.len() >= 3;
                 rings.extend(axis.ticks.iter().map(|t| (t.pos, polygon)));
             }
-            "radar" if axis.grid => {
+            "radar" if shows_grid(axis) => {
                 rings.extend(axis.ticks.iter().map(|t| (t.pos, angles.len() >= 3)));
             }
             _ => {}
@@ -304,7 +314,12 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
         .fg
         .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
         .unwrap_or(Rgb(90, 90, 90));
-    canvas.set_paint(Paint::opaque(grid_color, 0, crate::raster::NO_ELEMENT));
+    // `gridStroke`：按白色页面写的颜色在终端底色上看不清时退回主题色（同 tick_style）。
+    let paint = |c: Option<Rgb>| {
+        let c = grid_stroke(c, theme).unwrap_or(grid_color);
+        Paint::opaque(c, 0, crate::raster::NO_ELEMENT)
+    };
+    canvas.set_paint(paint(ring_color));
     // 由外向内画（最外圈是边界，总保留）；与上一个保留的环相距不到 RING_GAP 的环跳过：
     // 一行一圈的同心环在终端里只是一片点阵，盖过数据。
     rings.sort_by(|a, b| {
@@ -330,6 +345,7 @@ fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: 
         last_r = r;
         canvas.polyline(&pts);
     }
+    canvas.set_paint(paint(arc.and_then(|a| a.colors.grid)));
     if spokes.len() >= 2 {
         // 外圈上相邻辐射线的平均间距（视觉格）。
         let ends: Vec<((f64, f64), (f64, f64))> = spokes
@@ -860,6 +876,14 @@ pub(crate) fn apply_effects(
 /// 刻度自己的颜色（`labelFill` / `tickStroke`）覆盖主题样式。G2 示例的颜色是按白色页面选的
 /// （例如 `#000` 的标签），与终端底色（主题背景；未知时按主题的配色假定深色）对比不足时用主题色，
 /// 否则标签看不见。
+/// `gridStroke`：G2 按白色页面写网格色。白底上很淡的网格（`#efefef`）是"弱化"的意思，
+/// 深色终端里原样画出来反而最亮，这时用主题的网格色；在终端底色上看不清的也退回主题色。
+fn grid_stroke(c: Option<Rgb>, theme: &Theme) -> Option<Rgb> {
+    let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+    c.filter(|c| c.contrast(page) >= 2.0)
+        .filter(|c| c.contrast(Rgb(255, 255, 255)) >= 1.5)
+}
+
 pub(crate) fn tick_style(base: Style, color: Option<Rgb>, theme: &Theme) -> Style {
     let page = theme.background.unwrap_or(Rgb(30, 30, 30));
     let color = color.filter(|c| c.contrast(page) >= 2.0);

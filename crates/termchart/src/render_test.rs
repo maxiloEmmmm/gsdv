@@ -822,3 +822,43 @@ fn blur_filter_spreads_a_halo_of_the_element_color() {
         .count();
     assert!(tinted >= 2, "{}", r.to_plain());
 }
+
+#[test]
+fn axis_grid_stroke_and_line_width_change_grid_colour_and_glyph() {
+    let spec = |axis: &str| {
+        format!(
+            r#"{{"type": "line", "data": [{{"x": 1, "y": 1}}, {{"x": 9, "y": 9}}],
+              "encode": {{"x": "x", "y": "y"}}, "axis": {{"y": {axis}}}}}"#
+        )
+    };
+    let grid_cells = |r: &Raster, ch: char| {
+        (0..r.height())
+            .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| r.cell(x, y).ch == ch)
+            .map(|(x, y)| r.cell(x, y).fg)
+            .collect::<Vec<_>>()
+    };
+    let (_, red) = render(
+        &spec(r#"{"gridStroke": "red", "gridLineWidth": 10}"#),
+        60,
+        20,
+    );
+    let heavy = grid_cells(&red, '━');
+    assert!(heavy.len() > 20, "粗网格线");
+    assert!(
+        heavy
+            .iter()
+            .all(|c| *c == Some(crate::color::Rgb(255, 0, 0)))
+    );
+    let (_, styled) = render(&spec(r#"{"style": {"gridLineDash": [0, 0]}}"#), 60, 20);
+    assert!(
+        grid_cells(&styled, '─').len() > 20,
+        "style 里的 gridLineDash"
+    );
+    let (_, hidden) = render(&spec(r#"{"gridLineWidth": 0}"#), 60, 20);
+    assert!(grid_cells(&hidden, '┄').is_empty());
+    // 白底上很淡的网格色在深色终端里不变成最亮的线。
+    let (_, faint) = render(&spec(r##"{"gridStroke": "#efefef"}"##), 60, 20);
+    let (_, plain) = render(&spec("{}"), 60, 20);
+    assert_eq!(grid_cells(&faint, '┄'), grid_cells(&plain, '┄'));
+}

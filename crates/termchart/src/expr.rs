@@ -910,7 +910,9 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
             .to_string()
             .chars()
             .nth(args.first().map_or(0.0, num) as usize)
-            .map_or(Value::Num(f64::NAN), |c| Value::Num(f64::from(u32::from(c)))),
+            .map_or(Value::Num(f64::NAN), |c| {
+                Value::Num(f64::from(u32::from(c)))
+            }),
         "localeCompare" => Value::Num(match v.to_string().cmp(&arg_s(0)) {
             std::cmp::Ordering::Less => -1.0,
             std::cmp::Ordering::Equal => 0.0,
