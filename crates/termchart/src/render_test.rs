@@ -79,3 +79,49 @@ fn pie_outside_labels_sit_next_to_the_ring() {
         );
     }
 }
+
+const SQUARE_RADAR: &str = r#"{
+  "type": "line",
+  "coordinate": {"type": "polar"},
+  "data": [{"k": "a", "v": 1}, {"k": "b", "v": 1}, {"k": "c", "v": 1}, {"k": "d", "v": 1}],
+  "encode": {"x": "k", "y": "v"},
+  "scale": {"y": {"domain": [0, 1]}},
+  "axis": false
+}"#;
+
+#[test]
+fn polar_line_connects_points_with_chords_and_closes() {
+    let (c, r) = render(SQUARE_RADAR, 80, 40);
+    let plan = c.plan().unwrap();
+    let view = &plan.views[0];
+    let ((cx, cy), _) = view.coord.center();
+    let el = &plan.elements[0];
+    assert_eq!(el.points.len(), 4);
+    let painted = |x: f64, y: f64| {
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| {
+                r.cell(
+                    (x.floor() as i32 + dx) as u16,
+                    (y.floor() as i32 + dy) as u16,
+                )
+                .ch != ' '
+            })
+        })
+    };
+    for i in 0..4 {
+        let (a, b) = (el.points[i], el.points[(i + 1) % 4]);
+        let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        assert!(
+            painted(mid.0, mid.1),
+            "弦中点 {mid:?} 应该有线（含闭合段）\n{}",
+            r.to_plain()
+        );
+        // 同一角度上外接圆的位置不应该有线（不是圆弧）。
+        let (dx, dy) = (mid.0 - cx, (mid.1 - cy) / view.coord.aspect);
+        let len = dx.hypot(dy);
+        let ra = (a.0 - cx).hypot((a.1 - cy) / view.coord.aspect);
+        let arc = (cx + dx / len * ra, cy + dy / len * ra * view.coord.aspect);
+        let cell = r.cell(arc.0.floor() as u16, arc.1.floor() as u16);
+        assert_eq!(cell.ch, ' ', "圆弧位置 {arc:?} 不应有线\n{}", r.to_plain());
+    }
+}

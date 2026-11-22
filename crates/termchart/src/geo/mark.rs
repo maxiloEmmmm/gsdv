@@ -197,6 +197,7 @@ impl Mark for GeoPath {
         };
         if fill {
             paint(ctx.canvas, base, el.opacity);
+            ctx.canvas.set_fill(true);
             fill_nonzero(ctx.canvas, parts.iter().filter(|(c, _)| *c).map(|(_, p)| p));
         }
         let stroke_opacity = style.get("strokeOpacity").num();

@@ -212,23 +212,20 @@ fn monotone(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     out
 }
 
-/// 把归一化折线映射到格坐标；极坐标下逐段细分成弧。
+/// 把归一化折线映射到格坐标。极坐标下与 G2（`lineRadial` / `areaRadial` + `curveLinear`）
+/// 一样相邻点之间连直线（弦），不沿圆弧细分：四个等半径的点是正方形而不是圆。
 fn map_path(ctx: &DrawCtx<'_>, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if !ctx.kind.polar {
-        return points.iter().map(|&p| ctx.coord.map(p)).collect();
+    points.iter().map(|&p| ctx.coord.map(p)).collect()
+}
+
+/// 极坐标闭合路径（G2 `curveLinearClosed`）的终点：角度方向整圈时用 `x + 1`
+/// （映射到同一点，平滑插值时 x 仍单调递增），否则回到起点。
+fn closing_point(ctx: &DrawCtx<'_>, first: (f64, f64)) -> (f64, f64) {
+    if !ctx.kind.transposed && ctx.coord.full_turn() {
+        (first.0 + 1.0, first.1)
+    } else {
+        first
     }
-    let mut out = Vec::with_capacity(points.len() * 4);
-    for w in points.windows(2) {
-        let start = out.len();
-        ctx.coord.map_segment(w[0], w[1], &mut out);
-        if out.len() > start + 1 && w[1] != points[points.len() - 1] {
-            out.pop();
-        }
-    }
-    if points.len() == 1 {
-        out.push(ctx.coord.map(points[0]));
-    }
-    out
 }
 
 /// 按 NaN 切成连续段。
@@ -312,7 +309,7 @@ impl Mark for Line {
         let width = ctx.style("lineWidth").num().unwrap_or(1.0);
         for mut seg in segments(&el.norm) {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
-                seg.push(seg[0]);
+                seg.push(closing_point(ctx, seg[0]));
             }
             let path = map_path(ctx, &curve(&seg, &el.shape));
             ctx.canvas.polyline(&path);
@@ -403,8 +400,8 @@ impl Mark for Area {
                 let mut t: Vec<(f64, f64)> = top[start..end].to_vec();
                 let mut b: Vec<(f64, f64)> = bottom[start..end].to_vec();
                 if close && start == 0 && end == n && n > 2 {
-                    t.push(t[0]);
-                    b.push(b[0]);
+                    t.push(closing_point(ctx, t[0]));
+                    b.push(closing_point(ctx, b[0]));
                 }
                 let t = map_path(ctx, &curve(&t, shape));
                 let mut b = map_path(ctx, &curve(&b, shape));
@@ -654,7 +651,9 @@ impl Mark for LineXY {
         let dashed = !ctx.style("lineDash").arr().is_empty();
         if ctx.kind.polar {
             ctx.paint(el);
-            let path = map_path(ctx, &[el.norm[0], el.norm[1]]);
+            // 参考线在极坐标下沿圆弧 / 半径方向（细分映射）。
+            let mut path = Vec::new();
+            ctx.coord.map_segment(el.norm[0], el.norm[1], &mut path);
             ctx.canvas.polyline(&path);
             return;
         }

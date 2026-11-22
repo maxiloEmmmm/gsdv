@@ -72,6 +72,8 @@ pub struct Paint {
     pub element: u32,
     /// 不透明度（255 为不透明）。
     pub alpha: u8,
+    /// 区域填充（而不是描边）：盖满一格的多色格子里，填充色作背景、描边画成点。
+    pub fill: bool,
 }
 
 impl Paint {
@@ -82,6 +84,7 @@ impl Paint {
             priority,
             element,
             alpha: 255,
+            fill: false,
         }
     }
 
@@ -222,6 +225,25 @@ impl Canvas {
         self.translucent |= !self.current_opaque;
     }
 
+    /// 后续像素是区域填充还是描边（[`Paint::fill`]）。
+    pub fn set_fill(&mut self, fill: bool) {
+        if self.current == 0 {
+            return;
+        }
+        let paint = self.paints[self.current as usize - 1];
+        if paint.fill != fill {
+            self.set_paint(Paint { fill, ..paint });
+        }
+    }
+
+    /// 以填充模式画，画完恢复当前颜料。
+    fn filling(&mut self, draw: impl FnOnce(&mut Canvas)) {
+        let (current, opaque) = (self.current, self.current_opaque);
+        self.set_fill(true);
+        draw(self);
+        (self.current, self.current_opaque) = (current, opaque);
+    }
+
     /// 画一个像素（像素坐标）。
     pub fn plot(&mut self, x: i64, y: i64) {
         let (w, h) = self.pixel_size();
@@ -319,11 +341,13 @@ impl Canvas {
         let (bx, by) = self.to_pixel(x0.max(x1), y0.max(y1));
         let (px0, px1) = (ax.round() as i64, bx.round() as i64);
         let (py0, py1) = (ay.round() as i64, by.round() as i64);
-        for y in py0..py1 {
-            for x in px0..px1 {
-                self.plot(x, y);
+        self.filling(|c| {
+            for y in py0..py1 {
+                for x in px0..px1 {
+                    c.plot(x, y);
+                }
             }
-        }
+        });
     }
 
     /// 填充多边形（格坐标），偶奇规则，按像素中心判定。
@@ -332,6 +356,10 @@ impl Canvas {
             self.polyline(points);
             return;
         }
+        self.filling(|c| c.fill_polygon_pixels(points));
+    }
+
+    fn fill_polygon_pixels(&mut self, points: &[(f64, f64)]) {
         let pts: Vec<(f64, f64)> = points.iter().map(|&(x, y)| self.to_pixel(x, y)).collect();
         let (h, w) = (self.pixel_size().1 as i64, self.pixel_size().0 as i64);
         let min_y = pts
@@ -589,6 +617,10 @@ fn compose(
             // 最高的颜色画成点，否则描边或填充会有一个整格消失。
             if ranks.len() > 1 && slots.iter().all(|&p| p != 0) {
                 let (major, _) = *ranks.iter().max_by_key(|r| (r.1, std::cmp::Reverse(r.0)))?;
+                // 只对"填充 + 描边"这样做；全是描边（密集折线）时保持原样（整格点阵）。
+                if !paints[major as usize - 1].fill {
+                    return Some(fg(char::from_u32(0x28ff)?, under));
+                }
                 let major_color = paints[major as usize - 1].color;
                 let &(minor, _) = ranks.iter().find(|r| r.0 != major)?;
                 let minor_paint = paints[minor as usize - 1];

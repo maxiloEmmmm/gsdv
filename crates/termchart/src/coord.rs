@@ -361,6 +361,13 @@ impl Coordinate {
         ((x + w / 2.0, y + h / 2.0), w / 2.0 * outer)
     }
 
+    /// 极坐标的角度范围是否正好一整圈（闭合路径首尾相接）。
+    pub fn full_turn(&self) -> bool {
+        self.ops.iter().any(
+            |op| matches!(op, Op::Polar(a0, a1, _, _) if ((a1 - a0).abs() - 2.0 * PI).abs() < 1e-6),
+        )
+    }
+
     /// 变换列表。
     pub fn ops(&self) -> &[Op] {
         &self.ops
