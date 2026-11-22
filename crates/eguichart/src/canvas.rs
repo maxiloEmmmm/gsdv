@@ -130,6 +130,12 @@ pub struct Canvas<'a> {
     feather: f32,
     /// 整体不透明度（动画、淡入）。
     pub alpha: f32,
+    /// 宿主提供的图片（image mark、图形树的 image 节点、图例图片标记）。
+    pub images: Option<&'a termchart::image::ImageStore>,
+    /// 有图片还在后台解码（这一帧的输出不能缓存）。
+    pub pending_images: bool,
+    /// 还缺的图片地址（宿主读取后 `provide_image`）。
+    pub missing_images: Vec<String>,
 }
 
 impl<'a> Canvas<'a> {
@@ -150,6 +156,9 @@ impl<'a> Canvas<'a> {
             clip,
             feather: 1.0 / pixels_per_point,
             alpha: 1.0,
+            images: None,
+            pending_images: false,
+            missing_images: Vec::new(),
         }
     }
 
@@ -177,6 +186,46 @@ impl<'a> Canvas<'a> {
         if clip != self.clip {
             self.flush();
             self.clip = clip;
+        }
+    }
+
+    /// 画一张图片到四边形（左上、右上、右下、左下）。图片还没就绪时记下（解码中 / 缺图），返回是否画了。
+    pub fn image(&mut self, src: &str, quad: [Pos2; 4], opacity: f32) -> bool {
+        match self.fonts.image(src, self.images) {
+            crate::image::Tex::Ready(tex, _) => {
+                let tint = self.a(Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
+                let mut mesh = Mesh::with_texture(tex);
+                let uv = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+                for (p, uv) in quad.iter().zip(uv) {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: *p,
+                        uv,
+                        color: tint,
+                    });
+                }
+                mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+                self.shape(Shape::Mesh(Arc::new(mesh)));
+                true
+            }
+            crate::image::Tex::Pending => {
+                self.pending_images = true;
+                false
+            }
+            crate::image::Tex::Missing => {
+                let s = src.trim();
+                if termchart::image::needs_host(s) && !self.missing_images.iter().any(|m| m == s) {
+                    self.missing_images.push(s.to_string());
+                }
+                false
+            }
+        }
+    }
+
+    /// 图片的像素宽高（就绪时）。
+    pub fn image_size(&mut self, src: &str) -> Option<[usize; 2]> {
+        match self.fonts.image(src, self.images) {
+            crate::image::Tex::Ready(_, size) => Some(size),
+            _ => None,
         }
     }
 

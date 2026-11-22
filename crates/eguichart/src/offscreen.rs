@@ -58,6 +58,8 @@ impl Offscreen {
     /// 默认字体（egui 内置）。
     pub fn new() -> Offscreen {
         let ctx = egui::Context::default();
+        // 离屏一帧就要出图：图片同步解码。
+        crate::image::set_sync(&ctx, true);
         Offscreen {
             ctx,
             textures: HashMap::new(),

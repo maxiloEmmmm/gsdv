@@ -1802,13 +1802,13 @@ fn legend_item_marker(
     index: usize,
     images: Option<&crate::image::ImageStore>,
 ) -> Option<ItemMarker> {
-    let o = l.opts.get("itemMarker");
-    let scope = crate::guide::LegendScope {
-        label: it.label.clone(),
-        value: it.value.clone(),
-        color: it.color,
+    let spec = crate::shape::item_marker_spec(
+        l.opts.get("itemMarker"),
+        &it.label,
+        &it.value,
+        it.color,
         index,
-    };
+    )?;
     let frame = crate::shape::PxFrame::screen(0.5);
     let (cx, cy) = frame.unmap((f64::from(it.x) + 0.5, f64::from(it.y) + 0.5));
     let args = crate::shape::ShapeArgs {
@@ -1836,25 +1836,9 @@ fn legend_item_marker(
         }
         crate::shape::symbol_glyph(name).map(ItemMarker::Glyph)
     };
-    match o {
-        Opt::Str(name) => named(name),
-        Opt::Func(f) => {
-            let row = crate::data::Table::from_rows([[
-                ("label", crate::data::Value::from(it.label.as_str())),
-                ("value", it.value.clone()),
-            ]]);
-            let r = crate::data::Row {
-                table: &row,
-                index: 0,
-            };
-            named(&f(r, Some(&it.value)).to_string())
-        }
-        Opt::Obj(_) if !o.get("type").is_null() => Some(ItemMarker::Tree(o.clone(), false)),
-        Opt::Arr(_) => Some(ItemMarker::Tree(o.clone(), false)),
-        _ => {
-            let expr = crate::expr::Expr::parse(o.expr_src()?).ok()?;
-            named(&expr.eval(&scope).to_string())
-        }
+    match spec {
+        crate::shape::ItemMarkerSpec::Named(name) => named(&name),
+        crate::shape::ItemMarkerSpec::Tree(tree) => Some(ItemMarker::Tree(tree, false)),
     }
 }
 

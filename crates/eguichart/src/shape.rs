@@ -88,10 +88,53 @@ pub fn paint(
         "packCircle" => paint_pack_circle(el, st, canvas),
         "vector" => paint_vector(el, st, view, canvas),
         "box" | "boxplot" => paint_box(el, st, view, canvas),
-        "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape" | "image"
+        "image" => paint_image(el, opts, view, canvas),
+        "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape"
         | "gauge" | "liquid" | "wordCloud" | "treemap" | "partition" | "pack" | "sankey"
         | "chord" => paint_generic(el, st, kind, view, canvas),
         _ => paint_generic(el, st, kind, view, canvas),
+    }
+}
+
+/// 长度：数字是 px，`"50%"` 按 `full` 的比例。
+fn length(v: &Opt, full: f32) -> Option<f32> {
+    match v {
+        Opt::Str(t) => t
+            .trim()
+            .strip_suffix('%')
+            .and_then(|p| p.trim().parse::<f32>().ok())
+            .map(|p| p / 100.0 * full),
+        _ => v.num().map(|n| n as f32),
+    }
+}
+
+/// G2 image：中心在位置点，宽高取 `style.width / height`（px 或绘图区百分比），缺省为 `size`（32）。
+/// 图片还没有时（宿主未提供 / 解码中）画浅色占位框。
+fn paint_image(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+    let Some(&p) = el.points.first() else { return };
+    let c = px(p);
+    if !finite(c) {
+        return;
+    }
+    let style = opts.get("style");
+    let has_size = !opts.at("encode.size").is_null()
+        || !style.get("size").is_null()
+        || !style.get("r").is_null();
+    let size = if has_size { el.size as f32 } else { 32.0 };
+    let plot = view.plot;
+    let w = length(style.get("width"), plot.width()).unwrap_or(size);
+    let h = length(style.get("height"), plot.height()).unwrap_or(size);
+    let src = el
+        .text
+        .clone()
+        .or_else(|| style.get("src").str().map(str::to_string))
+        .unwrap_or_default();
+    let r = Rect::from_center_size(c, vec2(w, h));
+    let opacity = (el.opacity * style.get("opacity").num().unwrap_or(1.0)) as f32;
+    let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    if !canvas.image(&src, quad, opacity) {
+        let ls = LineStyle::solid(1.0, Color32::from_gray(200).gamma_multiply(opacity));
+        canvas.stroke(&quad, true, &ls);
     }
 }
 

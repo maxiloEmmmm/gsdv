@@ -379,6 +379,11 @@ impl Chart {
         Ok(())
     }
 
+    /// 宿主提供的图片（像素后端按地址取图片数据）。
+    pub fn images(&self) -> &crate::image::ImageStore {
+        &self.images
+    }
+
     /// 当前布局里还缺的图片地址（不是 `data:` URI、也还没提供）。宿主读取后调用
     /// [`Chart::provide_image`]，再重绘。
     pub fn image_sources(&self) -> Vec<String> {

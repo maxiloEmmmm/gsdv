@@ -8,7 +8,9 @@ keywords = ["chart", "egui", "visualization", "grammar-of-graphics", "g2"]
 categories = ["visualization", "gui"]
 
 [features]
-default = []
+default = ["svg"]
+# SVG 图片（image mark / 图形树 image 节点的 .svg 地址）用 resvg 光栅化。
+svg = ["dep:resvg"]
 # 离屏渲染：egui 细分 → 软件光栅 → PNG（画廊、快照测试）。
 offscreen = ["dep:png", "egui/default_fonts"]
 
@@ -18,6 +20,9 @@ egui = { version = "0.37", default-features = false }
 png = { version = "0.18", optional = true }
 # 多边形三角化（mapbox earcut 的移植：带洞、退化多边形稳健，O(n log n) 级）。
 earcut = "0.4"
+# 图片解码（JPEG / GIF / WebP；PNG 也可用 termchart 自带的解码器）。
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+resvg = { version = "0.45", default-features = false, optional = true }
 
 [dev-dependencies]
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }

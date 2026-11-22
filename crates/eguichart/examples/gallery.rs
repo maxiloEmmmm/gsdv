@@ -63,7 +63,29 @@ fn main() {
             if node_metrics {
                 chart.set_text_metrics(eguichart::TextMetrics::G2_NODE);
             }
-            let img = eguichart::offscreen::render_spec(&mut off, &mut chart, w, h, 1.0);
+            let mut img = eguichart::offscreen::render_spec(&mut off, &mut chart, w, h, 1.0);
+            // 图片由宿主加载（库不做 IO）：本地文件直接读，远程 URL 从 `TERMCHART_IMAGE_CACHE`
+            // 目录找（文件名是把 URL 的非字母数字换成 `_`）。
+            let sources = chart.image_sources();
+            let mut provided = false;
+            for src in &sources {
+                let cached = std::env::var("TERMCHART_IMAGE_CACHE").ok().map(|dir| {
+                    let name: String = src
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                        .collect();
+                    format!("{dir}/{name}")
+                });
+                let bytes = termchart::image::read_local(src)
+                    .ok()
+                    .or_else(|| cached.and_then(|f| fs::read(f).ok()));
+                if let Some(bytes) = bytes {
+                    provided |= chart.provide_image(src, bytes).is_ok();
+                }
+            }
+            if provided {
+                img = eguichart::offscreen::render_spec(&mut off, &mut chart, w, h, 1.0);
+            }
             img.save_png(&std::path::Path::new(out).join(format!("{name}.png")))
                 .map_err(|e| e.to_string())?;
             Ok(chart.plan().map_or(0, |p| p.elements.len()))

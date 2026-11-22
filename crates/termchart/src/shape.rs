@@ -102,6 +102,53 @@ pub fn resolve(value: &Opt, prefix: &str, args: &ShapeArgs) -> Option<(Opt, bool
     }
 }
 
+/// 图例项 `itemMarker` 的解析结果（与后端无关）。
+#[derive(Debug, Clone)]
+pub enum ItemMarkerSpec {
+    /// 名字：符号名、注册的符号（`symbol.<名字>`）或图片地址，由后端解释。
+    Named(String),
+    /// spec 里的 G 图形树（坐标相对标记中心）。
+    Tree(Opt),
+}
+
+/// 解析图例项的 `itemMarker`：字符串原样；G 图形树（对象 / 数组）；回调或表达式按项求值
+/// （`d` 是项的值，`d.label` / `d.value` / `d.color`，`i` 是序号），结果当作名字。
+pub fn item_marker_spec(
+    o: &Opt,
+    label: &str,
+    value: &crate::data::Value,
+    color: crate::color::Rgb,
+    index: usize,
+) -> Option<ItemMarkerSpec> {
+    match o {
+        Opt::Null => None,
+        Opt::Str(name) => Some(ItemMarkerSpec::Named(name.to_string())),
+        Opt::Func(f) => {
+            let row = crate::data::Table::from_rows([[
+                ("label", crate::data::Value::from(label)),
+                ("value", value.clone()),
+            ]]);
+            let r = crate::data::Row {
+                table: &row,
+                index: 0,
+            };
+            Some(ItemMarkerSpec::Named(f(r, Some(value)).to_string()))
+        }
+        Opt::Obj(_) if !o.get("type").is_null() => Some(ItemMarkerSpec::Tree(o.clone())),
+        Opt::Arr(_) => Some(ItemMarkerSpec::Tree(o.clone())),
+        _ => {
+            let expr = crate::expr::Expr::parse(o.expr_src()?).ok()?;
+            let scope = crate::guide::LegendScope {
+                label: label.to_string(),
+                value: value.clone(),
+                color,
+                index,
+            };
+            Some(ItemMarkerSpec::Named(expr.eval(&scope).to_string()))
+        }
+    }
+}
+
 /// 按名字查找（`prefix` 非空时先找 `prefix.名字`）。
 pub fn registered(prefix: &str, name: &str) -> Option<ShapeFn> {
     (!prefix.is_empty())

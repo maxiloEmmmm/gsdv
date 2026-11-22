@@ -48,6 +48,15 @@ pub trait Fonts {
     fn galley(&self, text: &str, size: f32, bold: bool, color: Color32) -> Arc<Galley>;
     /// 是否有真正的粗体字族。
     fn has_bold(&self) -> bool;
+    /// 图片纹理（[`crate::image::texture`]）；没有纹理系统时没有图片。
+    fn image(
+        &self,
+        src: &str,
+        store: Option<&termchart::image::ImageStore>,
+    ) -> crate::image::Tex {
+        let _ = (src, store);
+        crate::image::Tex::Missing
+    }
 }
 
 impl Fonts for egui::Context {
@@ -77,6 +86,14 @@ impl Fonts for egui::Context {
                 .families
                 .contains_key(&FontFamily::Name(BOLD_FAMILY.into()))
         })
+    }
+
+    fn image(
+        &self,
+        src: &str,
+        store: Option<&termchart::image::ImageStore>,
+    ) -> crate::image::Tex {
+        crate::image::texture(self, src, store)
     }
 }
 

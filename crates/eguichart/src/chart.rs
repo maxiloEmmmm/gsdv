@@ -53,6 +53,8 @@ pub struct Chart {
     plan_key: Option<PlanKey>,
     options: LayoutOptions,
     cache: Option<(PaintKey, Arc<Output>)>,
+    /// 绘制时发现还缺的图片地址（图形树、图例标记；image mark 的由 termchart 列出）。
+    missing_images: Vec<String>,
     anim: Anim,
     animate_updates: bool,
     animate_enter: bool,
@@ -83,6 +85,7 @@ impl Chart {
             plan_key: None,
             options: LayoutOptions::default(),
             cache: None,
+            missing_images: Vec::new(),
             anim: Anim::default(),
             animate_updates: true,
             animate_enter: false,
@@ -186,6 +189,44 @@ impl Chart {
         self.plan.clone()
     }
 
+    /// 还缺的图片地址（不是 `data:` URI、宿主也还没提供）：宿主读取后调用
+    /// [`Chart::provide_image`]，图表下一次绘制就会画出图片。
+    pub fn image_sources(&self) -> Vec<String> {
+        let mut out = self.inner.image_sources();
+        for src in &self.missing_images {
+            if !out.contains(src) && !self.inner.images().has(src) {
+                out.push(src.clone());
+            }
+        }
+        out
+    }
+
+    /// 提供一张图片（编码数据：PNG / JPEG / GIF / WebP）。像素在绘制时后台解码。
+    pub fn provide_image(
+        &mut self,
+        src: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), termchart::image::ImageError> {
+        self.inner.provide_image(src, bytes)?;
+        self.missing_images.retain(|s| s != src);
+        self.cache = None;
+        Ok(())
+    }
+
+    /// 提供宿主解码好的图片（RGBA8，行优先）。
+    pub fn provide_image_rgba(
+        &mut self,
+        src: &str,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), termchart::image::ImageError> {
+        self.inner.provide_image_rgba(src, width, height, rgba)?;
+        self.missing_images.retain(|s| s != src);
+        self.cache = None;
+        Ok(())
+    }
+
     /// 画到形状列表（坐标原点为 `origin`）。`fonts` 是 egui 上下文。
     pub fn paint(
         &mut self,
@@ -218,6 +259,7 @@ impl Chart {
             pixels_per_point,
             local.expand(4096.0),
         );
+        canvas.images = Some(self.inner.images());
         let input = PaintInput {
             plan: &plan,
             styles: &plan.styles,
@@ -226,7 +268,14 @@ impl Chart {
             alpha: frame.as_ref().map(|f| f.alpha.as_slice()),
         };
         paint_plan(&input, &mut canvas);
+        let pending_images = canvas.pending_images;
+        let missing = std::mem::take(&mut canvas.missing_images);
         let mut out = canvas.finish();
+        for src in missing {
+            if !self.missing_images.contains(&src) {
+                self.missing_images.push(src);
+            }
+        }
         let delta = rect.min.to_vec2();
         if delta != Vec2::ZERO {
             for (clip, shape) in &mut out {
@@ -235,7 +284,8 @@ impl Chart {
             }
         }
         let out = Arc::new(out);
-        if frame.is_none() {
+        // 图片还在后台解码时不缓存：解码线程完成后请求重绘，下一帧重画。
+        if frame.is_none() && !pending_images {
             self.cache = Some((key, out.clone()));
         }
         out
