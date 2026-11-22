@@ -379,6 +379,13 @@ impl Chart {
         }
     }
 
+    /// 提供已经在宿主后台线程建好的图片（[`crate::image::LoadedImage::from_bytes`] 在后台解码 PNG，
+    /// UI 线程只做插入）。
+    pub fn provide_loaded_image(&mut self, src: &str, image: crate::image::LoadedImage) {
+        self.images.insert(src, image);
+        self.invalidate_masks(src);
+    }
+
     /// 提供宿主自己解码好的图片（RGBA8，行优先）。
     pub fn provide_image_rgba(
         &mut self,

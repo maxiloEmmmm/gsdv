@@ -17,6 +17,7 @@
 //! 像素图表由 [`paint_chart`] 用 `eguichart` 绘制（G2 像素布局、抗锯齿、交互）；滚轮缩放只在图表
 //! 有焦点或按住 Ctrl 时生效，其余滚轮照常滚动预览。
 
+use crate::gui::chart_image::{self, ChartImages};
 use crate::gui::markdown_preview::{self, MarkdownBlock};
 use crate::gui::{chart_block, theme};
 use eframe::egui::{
@@ -173,6 +174,8 @@ pub(crate) struct ChartPaintOutput {
     pub actions: Vec<termchart::Action>,
     /// 动画进行中时下一帧的时间（只用作唤醒）。
     pub next_frame: Option<Instant>,
+    /// 绘制后还缺的图片地址（宿主后台加载后提供）。
+    pub images: Vec<String>,
 }
 
 /// 用 eguichart 画图表。
@@ -196,6 +199,7 @@ pub(crate) fn paint_chart(
     ChartPaintOutput {
         actions: response.actions,
         next_frame: response.next_frame,
+        images: chart.chart.image_sources(),
     }
 }
 
@@ -277,6 +281,8 @@ pub(crate) enum MarkdownChartCommand {
     ToggleSource,
     /// 应用图表交互动作。
     Apply(Vec<termchart::Action>),
+    /// 图表缺这些图片（app 派发后台加载，已缓存的直接提供）。
+    LoadImages(Vec<String>),
 }
 
 /// 一个文档里的全部 chart 块（`DocumentState` 拥有）。
@@ -286,6 +292,8 @@ pub(crate) struct MarkdownCharts {
     order: Vec<u64>,
     /// 标识 -> 状态。
     entries: HashMap<u64, ChartEntry>,
+    /// 文档内图表共用的图片缓存。
+    images: ChartImages,
 }
 
 impl std::fmt::Debug for MarkdownCharts {
@@ -372,7 +380,10 @@ impl MarkdownCharts {
             return false;
         }
         entry.body = match result {
-            Ok(chart) => ChartBody::Ready(Box::new(chart)),
+            Ok(mut chart) => {
+                self.images.provide_ready(&mut chart.chart);
+                ChartBody::Ready(Box::new(chart))
+            }
             Err(message) => ChartBody::Failed(message),
         };
         entry.updating = false;
@@ -385,7 +396,7 @@ impl MarkdownCharts {
             return false;
         };
         match command {
-            MarkdownChartCommand::Prepare { .. } => false,
+            MarkdownChartCommand::Prepare { .. } | MarkdownChartCommand::LoadImages(_) => false,
             MarkdownChartCommand::ToggleSource => {
                 entry.show_source = !entry.show_source;
                 true
@@ -397,6 +408,42 @@ impl MarkdownCharts {
                 false
             }
         }
+    }
+}
+
+impl MarkdownCharts {
+    /// `LoadImages` 命令：已缓存的图片交给块 `id` 的图表，返回需要后台加载的新地址。
+    ///
+    /// 适用场景：app 处理 `MarkdownChartCommand::LoadImages`。示例：同一地址第二次 -> 空。
+    pub(crate) fn request_images(&mut self, id: u64, srcs: Vec<String>) -> Vec<String> {
+        let chart = self
+            .entries
+            .get_mut(&id)
+            .and_then(|entry| match &mut entry.body {
+                ChartBody::Ready(chart) => Some(&mut chart.chart),
+                ChartBody::Pending | ChartBody::Failed(_) => None,
+            });
+        self.images.request(srcs, chart)
+    }
+
+    /// 合并后台图片结果并交给缺它的图表。返回是否有图表拿到了图片。
+    pub(crate) fn finish_image(
+        &mut self,
+        src: &str,
+        result: Result<termchart::image::LoadedImage, String>,
+    ) -> bool {
+        let Some(image) = self.images.finish(src, result) else {
+            return false;
+        };
+        let mut provided = false;
+        for entry in self.entries.values_mut() {
+            if let ChartBody::Ready(chart) = &mut entry.body {
+                let before = chart.chart.image_sources().len();
+                chart_image::provide_if_missing(&mut chart.chart, src, &image);
+                provided |= chart.chart.image_sources().len() != before;
+            }
+        }
+        provided
     }
 }
 
@@ -581,6 +628,10 @@ fn render_body(
     };
     if !output.actions.is_empty() {
         ctx.push(block.id, MarkdownChartCommand::Apply(output.actions));
+    }
+    let images = ctx.charts.images.wanted(output.images);
+    if !images.is_empty() {
+        ctx.push(block.id, MarkdownChartCommand::LoadImages(images));
     }
     if let Some(at) = output.next_frame {
         ctx.next_frame = Some(ctx.next_frame.map_or(at, |current| current.min(at)));

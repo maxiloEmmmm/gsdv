@@ -431,3 +431,113 @@ fn ctrl_wheel_over_zoomable_chart_zooms() {
     let (_, commands) = wheel_over_chart(ZOOMABLE, egui::Modifiers::CTRL);
     assert!(zoom_commands(&commands) > 0, "{commands:?}");
 }
+
+const IMAGE_SPEC: &str = r#"{"type":"image","data":[{"x":1,"y":1,"src":"pic.png"}],"encode":{"x":"x","y":"y","src":"src"},"style":{"width":40,"height":40}}"#;
+
+fn png_bytes() -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn load_image_commands(commands: &[(u64, MarkdownChartCommand)]) -> Vec<Vec<String>> {
+    commands
+        .iter()
+        .filter_map(|(_, command)| match command {
+            MarkdownChartCommand::LoadImages(srcs) => Some(srcs.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn chart_image_requests_are_loaded_once_and_provided_to_the_chart() {
+    let blocks = markdown_preview::parse(&chart_markdown(IMAGE_SPEC));
+    let mut charts = MarkdownCharts::default();
+    charts.sync(&blocks);
+    prepare_all(&mut charts);
+    let id = charts.ids()[0];
+
+    // 绘制后图表报告缺的本地图片，预览投递 LoadImages。
+    let (_, commands, _) = render_once(&blocks, &mut charts);
+    assert_eq!(
+        load_image_commands(&commands),
+        vec![vec!["pic.png".to_string()]]
+    );
+
+    // 处理函数只把新地址交给后台一次；加载中不再投递。
+    assert_eq!(
+        charts.request_images(id, vec!["pic.png".into()]),
+        vec!["pic.png"]
+    );
+    assert!(charts.request_images(id, vec!["pic.png".into()]).is_empty());
+    let (_, commands, _) = render_once(&blocks, &mut charts);
+    assert!(load_image_commands(&commands).is_empty());
+
+    // 后台结果合并后图表拿到图片，不再缺。
+    let image = termchart::image::LoadedImage::from_bytes(png_bytes()).unwrap();
+    assert!(charts.finish_image("pic.png", Ok(image)));
+    let (_, commands, _) = render_once(&blocks, &mut charts);
+    assert!(load_image_commands(&commands).is_empty());
+    let ChartBody::Ready(chart) = &charts.entries[&id].body else {
+        panic!("chart not ready");
+    };
+    assert!(chart.chart.image_sources().is_empty());
+}
+
+#[test]
+fn rebuilt_chart_reuses_loaded_images_and_failed_sources_are_not_retried() {
+    let blocks = markdown_preview::parse(&chart_markdown(IMAGE_SPEC));
+    let mut charts = MarkdownCharts::default();
+    charts.sync(&blocks);
+    prepare_all(&mut charts);
+    let id = charts.ids()[0];
+    charts.request_images(id, vec!["pic.png".into(), "https://x/remote.png".into()]);
+    let image = termchart::image::LoadedImage::from_bytes(png_bytes()).unwrap();
+    charts.finish_image("pic.png", Ok(image));
+    charts.finish_image("https://x/remote.png", Err("unsupported".into()));
+
+    // 主题变化重建：新图表直接拿到缓存的图片。
+    let dark: Arc<str> = Arc::from("#111111");
+    let source = charts.begin_prepare(id, &dark).unwrap();
+    charts.apply_prepared(id, &dark, PreparedChart::build(&source, &dark));
+    let ChartBody::Ready(chart) = &charts.entries[&id].body else {
+        panic!("chart not ready");
+    };
+    assert!(chart.chart.core().images().has("pic.png"));
+    assert!(
+        charts
+            .request_images(id, vec!["https://x/remote.png".into()])
+            .is_empty()
+    );
+}
+
+#[test]
+fn chart_image_sources_resolve_against_the_markdown_file() {
+    use crate::gui::chart_image::resolve;
+    let doc = std::path::Path::new("/w/docs/a.md");
+    assert_eq!(
+        resolve(Some(doc), "img/x.png"),
+        Some(std::path::PathBuf::from("/w/docs/img/x.png"))
+    );
+    assert_eq!(
+        resolve(Some(doc), "file:///abs/y.png"),
+        Some(std::path::PathBuf::from("/abs/y.png"))
+    );
+    assert_eq!(resolve(Some(doc), "https://example.com/z.png"), None);
+    assert_eq!(resolve(Some(doc), "data:image/png;base64,AAAA"), None);
+    assert_eq!(resolve(None, "rel.png"), None);
+}
+
+#[test]
+fn chart_image_load_reads_png_and_rejects_missing_files() {
+    let dir = std::env::temp_dir().join(format!("gsdv-chart-image-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pic.png");
+    std::fs::write(&path, png_bytes()).unwrap();
+    let image = crate::gui::chart_image::load(&path).unwrap();
+    assert_eq!((image.width, image.height), (2, 2));
+    assert!(crate::gui::chart_image::load(&dir.join("missing.png")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1805,6 +1805,13 @@ enum AppEvent {
         /// 已 prepare 的图表或可读错误。
         result: Result<markdown_chart::PreparedChart, String>,
     },
+    /// 预览 chart 块引用的图片后台加载完成（`index` 为文档序号，按地址合并进文档的图片缓存）。
+    MarkdownChartImageLoaded {
+        index: usize,
+        /// 图表里的原始地址。
+        src: String,
+        result: Result<termchart::image::LoadedImage, String>,
+    },
     /// 预览绘制收集的 chart 块命令（构建、源码视图、交互动作）。
     MarkdownChartCommand {
         index: usize,

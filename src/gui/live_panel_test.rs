@@ -560,3 +560,36 @@ fn markdown_block_images_resolve_against_the_workspace_for_background_loading() 
     let paths: Vec<_> = view.markdown_image_paths().into_iter().collect();
     assert_eq!(paths, [Path::new(SCOPE).join("img/a.png")]);
 }
+
+#[test]
+fn streaming_chart_images_resolve_against_the_workspace_and_load_once() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "title": "img", "layout": "right", "blocks": [
+            {"id": "pics", "type": "chart",
+             "spec": {"type": "image", "encode": {"x": "x", "y": "y", "src": "src"}},
+             "data": [{"x": 1, "y": 1, "src": "pic.png"}]},
+        ]}),
+    );
+    let mut view = LivePanelView::default();
+    let mut requests = Vec::new();
+    view.sync(1, SCOPE, panels.visible(), &mut requests);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}pics");
+    let (fresh, base) = view.request_chart_images(&key, None, vec!["pic.png".into()]);
+    assert_eq!(fresh, vec!["pic.png"]);
+    assert_eq!(
+        crate::gui::chart_image::resolve(base.as_deref(), "pic.png"),
+        Some(std::path::PathBuf::from("/ws/pic.png"))
+    );
+    let (again, _) = view.request_chart_images(&key, None, vec!["pic.png".into()]);
+    assert!(again.is_empty(), "loading sources are not re-requested");
+    let image = termchart::image::LoadedImage::from_rgba(1, 1, vec![0, 0, 0, 255]).unwrap();
+    assert!(view.apply(LivePanelViewEvent::ChartImageLoaded {
+        key,
+        markdown: false,
+        src: "pic.png".into(),
+        result: Ok(image),
+    }));
+}

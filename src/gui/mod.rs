@@ -3,6 +3,7 @@ pub(crate) mod agent_status_hook;
 mod app;
 mod chart_block;
 pub(crate) mod chart_check;
+mod chart_image;
 mod data;
 mod diff_viewer;
 mod glow_gravity_lens;

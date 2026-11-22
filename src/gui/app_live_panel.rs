@@ -119,6 +119,29 @@ impl GsdvGuiApp {
             }
             return;
         }
+        let images = match &event {
+            LivePanelViewEvent::ChartLoadImages { key, srcs } => Some((key, None, srcs)),
+            LivePanelViewEvent::MarkdownChart {
+                key,
+                id,
+                command: markdown_chart::MarkdownChartCommand::LoadImages(srcs),
+            } => Some((key, Some(*id), srcs)),
+            _ => None,
+        };
+        if let Some((key, markdown_id, srcs)) = images {
+            let (fresh, base) =
+                self.live_panel_view
+                    .request_chart_images(key, markdown_id, srcs.clone());
+            for src in fresh {
+                self.spawn_live_panel_chart_image(
+                    key.clone(),
+                    markdown_id.is_some(),
+                    base.clone(),
+                    src,
+                );
+            }
+            return;
+        }
         let parsed = matches!(event, LivePanelViewEvent::MarkdownParsed { .. });
         if self.live_panel_view.apply(event) {
             self.render_dirty = true;
@@ -131,6 +154,42 @@ impl GsdvGuiApp {
                     .decorate_markdown_images(&self.local_images);
             }
         }
+    }
+
+    /// 后台读取面板图表引用的本地图片，完成后投递 `LivePanelViewEvent::ChartImageLoaded`。
+    fn spawn_live_panel_chart_image(
+        &self,
+        key: String,
+        markdown: bool,
+        base: Option<std::path::PathBuf>,
+        src: String,
+    ) {
+        let path = crate::gui::chart_image::resolve(base.as_deref(), &src);
+        let tx = self.app_event_tx.clone();
+        let repaint_ctx = self.app_repaint_ctx.clone();
+        let repaint_controller = self.repaint_controller.clone();
+        self.background_runtime.spawn(async move {
+            let result = match path {
+                Some(path) => {
+                    tokio::task::spawn_blocking(move || crate::gui::chart_image::load(&path))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result)
+                }
+                None => Err(format!("unsupported image source: {src}")),
+            };
+            let _ = tx.send(AppEvent::LivePanelView(
+                LivePanelViewEvent::ChartImageLoaded {
+                    key,
+                    markdown,
+                    src,
+                    result,
+                },
+            ));
+            if let Some(ctx) = repaint_ctx {
+                repaint_controller.request_repaint(&ctx);
+            }
+        });
     }
 
     /// 键盘路由用的面板快照（没有面板时为 `None`）。

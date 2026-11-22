@@ -4,6 +4,7 @@
 //! 不做解析、IO 或 prepare。
 
 use super::*;
+use crate::gui::chart_image;
 use std::sync::Arc;
 
 impl GsdvGuiApp {
@@ -36,6 +37,14 @@ impl GsdvGuiApp {
             }
             return;
         }
+        if let markdown_chart::MarkdownChartCommand::LoadImages(srcs) = command {
+            let fresh = document.markdown_charts.request_images(id, srcs);
+            let base = document.absolute_path.clone();
+            for src in fresh {
+                self.spawn_markdown_chart_image(index, base.as_deref(), src);
+            }
+            return;
+        }
         if document.markdown_charts.apply_command(id, command) {
             invalidate_preview_metrics(document);
         }
@@ -58,6 +67,45 @@ impl GsdvGuiApp {
         {
             invalidate_preview_metrics(document);
         }
+    }
+
+    /// 合并 chart 块图片的后台结果，交给缺它的图表。
+    pub(super) fn apply_markdown_chart_image(
+        &mut self,
+        index: usize,
+        src: &str,
+        result: Result<termchart::image::LoadedImage, String>,
+    ) {
+        if let Some(document) = self.documents.get_mut(index) {
+            document.markdown_charts.finish_image(src, result);
+        }
+    }
+
+    /// 后台读取 chart 块引用的本地图片（相对文档文件），完成后投递 `MarkdownChartImageLoaded`。
+    /// 远程地址没有后台获取，直接投递失败结果（不再重复请求）。
+    fn spawn_markdown_chart_image(
+        &self,
+        index: usize,
+        base: Option<&std::path::Path>,
+        src: String,
+    ) {
+        let path = chart_image::resolve(base, &src);
+        let tx = self.app_event_tx.clone();
+        let repaint_ctx = self.app_repaint_ctx.clone();
+        let repaint_controller = self.repaint_controller.clone();
+        self.background_runtime.spawn(async move {
+            let result = match path {
+                Some(path) => tokio::task::spawn_blocking(move || chart_image::load(&path))
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result),
+                None => Err(format!("unsupported image source: {src}")),
+            };
+            let _ = tx.send(AppEvent::MarkdownChartImageLoaded { index, src, result });
+            if let Some(ctx) = repaint_ctx {
+                repaint_controller.request_repaint(&ctx);
+            }
+        });
     }
 
     /// 后台解析 spec、注入主题背景并 prepare，完成后投递 `MarkdownChartPrepared`。

@@ -213,6 +213,14 @@ impl Chart {
         Ok(())
     }
 
+    /// 提供宿主后台线程建好的图片（[`termchart::image::LoadedImage::from_bytes`]）：UI 线程只插入，
+    /// 不解码。
+    pub fn provide_loaded_image(&mut self, src: &str, image: termchart::image::LoadedImage) {
+        self.inner.provide_loaded_image(src, image);
+        self.missing_images.retain(|s| s != src);
+        self.cache = None;
+    }
+
     /// 提供宿主解码好的图片（RGBA8，行优先）。
     pub fn provide_image_rgba(
         &mut self,

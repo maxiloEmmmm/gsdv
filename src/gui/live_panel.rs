@@ -7,6 +7,7 @@
 //! - 绘制只读已准备好的状态，交互（图表悬停、md 图表命令、面板按钮）收集成命令 / 事件，
 //!   在 pass 不会被丢弃时投递。
 
+use crate::gui::chart_image::{self, ChartImages};
 use crate::gui::local_image::LocalImageStore;
 use crate::gui::markdown_chart::{
     self, ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
@@ -356,6 +357,15 @@ pub(crate) enum LivePanelViewEvent {
         key: String,
         actions: Vec<termchart::Action>,
     },
+    /// 流式图表绘制后还缺的图片（app 派发后台加载，已缓存的直接提供）。
+    ChartLoadImages { key: String, srcs: Vec<String> },
+    /// 图片后台加载完成：`markdown` 为真时属于 md 块（合并进它的 chart 块），否则属于流式图表。
+    ChartImageLoaded {
+        key: String,
+        markdown: bool,
+        src: String,
+        result: Result<termchart::image::LoadedImage, String>,
+    },
     /// 键盘滚动面板内容（modal 可见时 ↑ / ↓ / PageUp / PageDown / Home / End / 空格）。
     Scroll { panel: String, scroll: PanelScroll },
 }
@@ -389,6 +399,10 @@ struct PanelChart {
     /// 增量追加次数（测试与调试用）。
     pushes: u64,
     alive: bool,
+    /// 图片缓存（重建图表时沿用）。
+    images: ChartImages,
+    /// 相对图片路径的基准文件（workspace 根目录下的虚拟文件）。
+    base: std::path::PathBuf,
 }
 
 /// md 块：已解析 blocks + 其中的 ```chart。
@@ -501,7 +515,8 @@ impl LivePanelView {
                 let key = block_key(scope, &panel.id, block, &path);
                 match (&block.kind, &block.buffer) {
                     (BlockKind::Chart(spec), BlockBuffer::Chart(rows)) => {
-                        dirty |= self.sync_chart(key, spec, rows, requests);
+                        let base = std::path::Path::new(scope).join("live-panel.json");
+                        dirty |= self.sync_chart(key, spec, rows, base, requests);
                     }
                     (BlockKind::Md(md), _) => {
                         let text = markdown_text(md, block);
@@ -542,6 +557,7 @@ impl LivePanelView {
         key: String,
         spec: &ChartBlock,
         rows: &ChartRows,
+        base: std::path::PathBuf,
         requests: &mut Vec<LivePanelRequest>,
     ) -> bool {
         let spec_hash = hash_text(&spec.spec.to_string());
@@ -560,7 +576,10 @@ impl LivePanelView {
                 state: termchart::ChartState::default(),
                 pushes: 0,
                 alive: true,
+                images: ChartImages::default(),
+                base: base.clone(),
             });
+        entry.base = base;
         entry.alive = true;
         entry.window = window;
         let spec_changed = entry.spec_hash != spec_hash;
@@ -637,6 +656,7 @@ impl LivePanelView {
                         if entry.chart.is_none() {
                             chart.set_animate_enter(true);
                         }
+                        entry.images.provide_ready(&mut chart);
                         entry.chart = Some(Box::new(chart));
                         entry.error = None;
                     }
@@ -671,6 +691,33 @@ impl LivePanelView {
                 .markdown
                 .get_mut(&key)
                 .is_some_and(|entry| entry.charts.apply_prepared(id, &background, result)),
+            LivePanelViewEvent::ChartLoadImages { .. } => false,
+            LivePanelViewEvent::ChartImageLoaded {
+                key,
+                markdown: true,
+                src,
+                result,
+            } => self
+                .markdown
+                .get_mut(&key)
+                .is_some_and(|entry| entry.charts.finish_image(&src, result)),
+            LivePanelViewEvent::ChartImageLoaded {
+                key,
+                markdown: false,
+                src,
+                result,
+            } => {
+                let Some(entry) = self.charts.get_mut(&key) else {
+                    return false;
+                };
+                let Some(image) = entry.images.finish(&src, result) else {
+                    return false;
+                };
+                if let Some(chart) = entry.chart.as_mut() {
+                    chart_image::provide_if_missing(chart, &src, &image);
+                }
+                true
+            }
             LivePanelViewEvent::ChartActions { key, actions } => {
                 let Some(entry) = self.charts.get_mut(&key) else {
                     return false;
@@ -728,6 +775,30 @@ impl LivePanelView {
         match &self.scroll {
             Some((p, _)) if p == panel => self.scroll.take().map(|(_, s)| s),
             _ => None,
+        }
+    }
+
+    /// 图表缺图片的命令：已缓存的直接提供，返回需要后台加载的（地址，基准文件）。
+    ///
+    /// 适用场景：`ChartLoadImages` 与 md 块的 `LoadImages`。示例：同一地址第二次 -> 空。
+    pub(crate) fn request_chart_images(
+        &mut self,
+        key: &str,
+        markdown_id: Option<u64>,
+        srcs: Vec<String>,
+    ) -> (Vec<String>, Option<std::path::PathBuf>) {
+        match markdown_id {
+            Some(id) => match self.markdown.get_mut(key) {
+                Some(entry) => (entry.charts.request_images(id, srcs), entry.base.clone()),
+                None => (Vec::new(), None),
+            },
+            None => match self.charts.get_mut(key) {
+                Some(entry) => (
+                    entry.images.request(srcs, entry.chart.as_deref_mut()),
+                    Some(entry.base.clone()),
+                ),
+                None => (Vec::new(), None),
+            },
         }
     }
 
@@ -1241,6 +1312,13 @@ fn render_chart(
             });
         }
         out.wake(response.next_frame);
+        let srcs = entry.images.wanted(chart.image_sources());
+        if !srcs.is_empty() {
+            out.events.push(LivePanelViewEvent::ChartLoadImages {
+                key: key.to_string(),
+                srcs,
+            });
+        }
     } else if let Some(error) = &entry.error {
         placeholder(ui, size, error, theme::danger());
     } else {

@@ -687,6 +687,9 @@ impl GsdvGuiApp {
             } => {
                 self.apply_markdown_chart_prepared(index, id, background, result);
             }
+            AppEvent::MarkdownChartImageLoaded { index, src, result } => {
+                self.apply_markdown_chart_image(index, &src, result);
+            }
             AppEvent::MarkdownChartCommand { index, id, command } => {
                 self.apply_markdown_chart_command(index, id, command);
             }
