@@ -536,6 +536,40 @@ fn layout_view(
         plot_w = f64::from((vw - pl - pr).max(1));
         plot_h = f64::from(ph);
     }
+    // 带比例尺对齐整格：类别数不超过可用格数时，步长取整（floor(长度 / 类别数)），
+    // 绘图区收缩成步长的整数倍，多出来的格留在末尾，而不是散落成柱子之间的空行。
+    let mut snapped: Vec<usize> = Vec::new();
+    let (mut plot_w, mut plot_h) = (plot_w, plot_h);
+    if !kind.polar {
+        for (si, desc) in view.scales.iter().enumerate() {
+            if !(desc.kind == Kind::Band && (&*desc.name == "x" || &*desc.name == "y")) {
+                continue;
+            }
+            let explicit = desc.opts.get("domain").arr().len();
+            let n = if explicit > 0 {
+                explicit
+            } else {
+                match &desc.domain {
+                    crate::scale::Domain::Cat(c) => c.len(),
+                    _ => 0,
+                }
+            };
+            // x 通道在转置时沿纵向。
+            let vertical = (&*desc.name == "x") == kind.transposed;
+            let len = if vertical { plot_h } else { plot_w };
+            if n == 0 || (n as f64) > len.floor() {
+                continue;
+            }
+            let step = (len.floor() / n as f64).floor();
+            let snapped_len = step * n as f64;
+            if vertical {
+                plot_h = snapped_len;
+            } else {
+                plot_w = snapped_len;
+            }
+            snapped.push(si);
+        }
+    }
     let (coord, kind) = Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
     // ---- 位置比例尺：按绘图区实例化 ----
     let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
@@ -568,6 +602,9 @@ fn layout_view(
         apply_viewport(&mut s, vp);
         // 分面：位置比例尺不随单个分面收缩（定义域已在 prepare 同步）。
         let _ = facet;
+        if snapped.contains(&si) {
+            s.snap_band_padding();
+        }
         scales[si] = s;
     }
     // ---- 坐标轴刻度 ----

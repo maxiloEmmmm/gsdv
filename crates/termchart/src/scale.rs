@@ -832,6 +832,14 @@ impl Scale {
         }
     }
 
+    /// 让带比例尺的步长恰好是"值域长度 / 类别数"（外边距取内边距的一半）。
+    /// 布局把绘图区长度取成步长的整数倍时调用，柱子就能落在整格上。
+    pub fn snap_band_padding(&mut self) {
+        if self.kind == Kind::Band {
+            self.padding_outer = self.padding_inner / 2.0;
+        }
+    }
+
     /// 线性映射系数：线性、时间比例尺（不 clamp）的 `x * k + c`。其他返回 `None`。
     pub fn linear_coefficients(&self) -> Option<(f64, f64)> {
         if !matches!(self.kind, Kind::Linear | Kind::Time) || self.clamp || self.d1 == self.d0 {

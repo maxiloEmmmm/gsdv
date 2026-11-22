@@ -125,8 +125,8 @@ impl Mark for Interval {
 pub fn snap_band(a: f64, b: f64) -> (f64, f64) {
     let (lo, hi) = (a.min(b), a.max(b));
     let cells = (hi - lo).round().max(1.0);
-    let center = ((lo + hi) / 2.0).floor();
-    let start = center - ((cells - 1.0) / 2.0).floor();
+    // 以精确中心为准；一格时等价于 floor(中心)，与坐标轴标签所在行一致。
+    let start = ((lo + hi) / 2.0 - cells / 2.0).round();
     (start, start + cells)
 }
 
