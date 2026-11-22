@@ -910,3 +910,17 @@ fn view_style_of_a_composite_view_is_its_area_style() {
     let (_, text) = render(spec, 40, 12);
     assert!(text.contains('┌') && text.contains('┘'), "{text}");
 }
+
+#[test]
+fn axis_arrays_honour_tick_method_and_label_formatter() {
+    let axis = r#"{"tickMethod": {"expr": "[0, 7]"},
+                   "labelFormatter": {"expr": "{'0': 'start', '7': 'seven'}[d]"}}"#;
+    let spec = format!(
+        r#"{{"type": "line", "data": [{{"x": 0, "y": 1}}, {{"x": 10, "y": 3}}],
+            "encode": {{"x": "x", "y": "y"}},
+            "axis": {{"x": [{axis}, {axis}]}}}}"#
+    );
+    let (_, text) = render(&spec, 60, 14);
+    assert!(text.contains("seven") && text.contains("start"), "{text}");
+    assert!(!text.contains("10"), "{text}");
+}

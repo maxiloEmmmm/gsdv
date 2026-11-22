@@ -2075,11 +2075,23 @@ fn view_scale_opts(view: &Opt, mark: &Opt, channel: &str) -> Opt {
         o.merge(mark.at("scale").get(channel));
     }
     // G2 axisBreaks 预处理：坐标轴上的 `breaks` 写进比例尺；`tickMethod` 同样可以写在坐标轴上。
+    // `axis.x` 可以是数组（一个比例尺多条坐标轴，例如上下各一条）：取第一条写了的。
+    let axis_key = |axis: &Opt, key: &str| -> Opt {
+        match axis {
+            Opt::Arr(items) => items
+                .iter()
+                .map(|a| a.get(key))
+                .find(|v| !v.is_null())
+                .cloned()
+                .unwrap_or(Opt::Null),
+            a => a.get(key).clone(),
+        }
+    };
     for key in ["breaks", "tickMethod"] {
         if o.get(key).is_null() {
-            let mut from_axis = mark.at("axis").get(prefix).get(key).clone();
+            let mut from_axis = axis_key(mark.at("axis").get(prefix), key);
             if from_axis.is_null() {
-                from_axis = view.at("axis").get(prefix).get(key).clone();
+                from_axis = axis_key(view.at("axis").get(prefix), key);
             }
             if !from_axis.is_null() {
                 o.obj_mut().set(key, from_axis);
