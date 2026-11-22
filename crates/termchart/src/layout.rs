@@ -1960,7 +1960,11 @@ fn inside_label(
 /// 纵向：同一图元的标签整体平移（保留多行、多个标签之间的相对位置）。
 /// 横向：超出不到一半时平移；超出更多（例如条末端的长标签）时截断到剩余宽度，
 /// 剩余不足 4 格才平移——平移太多会盖住别的图元，也和自己的图元脱离。
-fn keep_in_view(labels: &mut [LabelPlan], (vx, vy, vw, vh): (i32, i32, i32, i32)) {
+fn keep_in_view(
+    labels: &mut [LabelPlan],
+    (vx, vy, vw, vh): (i32, i32, i32, i32),
+    elements: &[Element],
+) {
     let (top, bottom) = (vy, vy + vh - 1);
     let mut shift: HashMap<u32, i32> = HashMap::new();
     for l in labels.iter().filter(|l| l.y < top) {
@@ -1984,6 +1988,31 @@ fn keep_in_view(labels: &mut [LabelPlan], (vx, vy, vw, vh): (i32, i32, i32, i32)
                 l.width = width(&l.text);
             } else {
                 l.x = (right - l.width).max(vx);
+                // 平移后压到自己的实心图元（例如最长的条）上：放进图元末端内侧、留一格，
+                // 用图元颜色做背景（前景自动取反差色），不贴着条尾、也不盖住条。
+                if let Some(el) = elements
+                    .get(l.element as usize)
+                    .filter(|e| e.id == l.element)
+                    .or_else(|| elements.iter().find(|e| e.id == l.element))
+                {
+                    let (x0, y0, x1, y1) = el.bbox;
+                    let (bx0, bx1) = (
+                        crate::mark::cell_edge(x0) as i32,
+                        crate::mark::cell_edge(x1) as i32,
+                    );
+                    let on_row = l.y >= y0.floor() as i32 && l.y < y1.ceil() as i32;
+                    // 只对实心的单个图元（条、矩形）；折线、面积等系列图元的包围盒覆盖整个绘图区。
+                    let solid = el.series.len() <= 1 && !el.shape.contains("line");
+                    if solid
+                        && on_row
+                        && l.x < bx1
+                        && bx1 - bx0 >= l.width + 2
+                        && l.background.is_none()
+                    {
+                        l.x = bx1 - l.width - 1;
+                        l.background = Some(el.color);
+                    }
+                }
             }
         }
         if l.x < vx {
@@ -2055,7 +2084,7 @@ fn label_transforms(
             _ => {}
         }
     }
-    keep_in_view(labels, rect);
+    keep_in_view(labels, rect, elements);
     // 默认做 overlapHide：后面的标签与已显示的重叠就隐藏（终端里重叠的文字无法辨认）。
     let mut shown: Vec<(i32, i32, i32)> = Vec::new();
     for l in labels.iter_mut() {

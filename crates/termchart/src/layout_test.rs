@@ -471,3 +471,42 @@ fn boxplot_violin_shape_is_a_thin_box() {
         .unwrap_or(0);
     assert!((1..=3).contains(&widest), "{text}");
 }
+
+#[test]
+fn label_that_does_not_fit_after_the_longest_bar_moves_inside_its_end() {
+    // 最长的条贴到右边界：数值放不下，应进入条末端内侧（不贴着条尾、不盖到别处）。
+    let spec = r#"{"type": "interval",
+        "data": [{"k": "a", "v": 99.5}, {"k": "b", "v": 40}],
+        "encode": {"x": "k", "y": "v"},
+        "scale": {"y": {"domain": [0, 100], "nice": false}},
+        "coordinate": {"transform": [{"type": "transpose"}]},
+        "labels": [{"text": "v", "formatter": ".1f"}],
+        "axis": false, "legend": false,
+        "terminal": {"bandStep": 1}}"#;
+    let (c, text) = render(spec, 40, 4);
+    let plan = c.plan().unwrap();
+    let long = plan
+        .views
+        .iter()
+        .flat_map(|v| v.labels.iter())
+        .find(|l| l.text == "99.5")
+        .expect("99.5 label");
+    assert!(long.show, "{text}");
+    assert!(long.background.is_some(), "label sits on the bar: {text}");
+    let line = text.lines().find(|l| l.contains("99.5")).unwrap();
+    let chars: Vec<char> = line.chars().collect();
+    let at = line[..line.find("99.5").unwrap()].chars().count();
+    assert_eq!(chars[at - 1], '█', "bar continues before the label: {line}");
+    assert!(
+        at + 4 < chars.len(),
+        "one cell of bar after the label: {line}"
+    );
+    // 短条的标签仍在条外。
+    let short = plan
+        .views
+        .iter()
+        .flat_map(|v| v.labels.iter())
+        .find(|l| l.text == "40.0")
+        .unwrap();
+    assert!(short.background.is_none());
+}
