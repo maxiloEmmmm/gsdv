@@ -70,7 +70,11 @@ function make(pkg) {
     for (const n of ['lines', 'dots', 'squares']) m[n] = Object.assign((cfg = {}) => ({ type: n, ...cfg }), { __pattern: n });
     return m;
   }
-  if (pkg === '@antv/g-lottie-player') { m.loadAnimation = () => stub(); return m; }
+  if (pkg === '@antv/g-lottie-player') {
+    // lottie 动画叠加在画布上：termchart 没有对应能力，记到 `lost`（mocks/g2.js 写出，resolve.mjs 列进 unsupported）。
+    m.loadAnimation = () => { (globalThis.__g2lost ||= []).push({ what: 'lottie', reason: '@antv/g-lottie-player 叠加的 lottie 动画（canvas 命令式绘制）' }); return stub(); };
+    return m;
+  }
   return m;
 }
 
