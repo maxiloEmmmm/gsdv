@@ -192,6 +192,14 @@ impl Theme {
             .or_else(|| o.at("view.viewFill").str())
         {
             theme.background = Rgb::parse(bg);
+            // gsdv 暗色模式：主色换成设计规范的暗色主色 #60A5FA（#2563EB 在深底上对比度不足 3.5）。
+            if theme.name == "gsdv" && theme.background.is_some_and(|b| b.luminance() < 0.2) {
+                let primary = c("#60A5FA");
+                theme.color = primary;
+                if let Some(first) = theme.category10.first_mut() {
+                    *first = primary;
+                }
+            }
         }
         if let Some(color) = o.get("color").str().and_then(Rgb::parse) {
             theme.color = color;

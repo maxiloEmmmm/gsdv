@@ -44,6 +44,8 @@ pub struct Offscreen {
     /// egui 上下文。
     pub ctx: egui::Context,
     textures: HashMap<TextureId, ColorImage>,
+    /// 底色（默认白色；深色主题验收时设成宿主背景）。
+    pub clear: Color32,
 }
 
 impl Default for Offscreen {
@@ -59,6 +61,7 @@ impl Offscreen {
         Offscreen {
             ctx,
             textures: HashMap::new(),
+            clear: Color32::WHITE,
         }
     }
 
@@ -186,8 +189,10 @@ impl Offscreen {
             (width as f32 * scale).round() as usize,
             (height as f32 * scale).round() as usize,
         );
-        // 预乘 RGBA（gamma 空间，与 egui_glow 一致），白底。
-        let mut buf = vec![[1.0f32, 1.0, 1.0, 1.0]; w * h];
+        // 预乘 RGBA（gamma 空间，与 egui_glow 一致），底色 `clear`（默认白）。
+        let [r, g, b, _] = self.clear.to_array();
+        let bg = [r, g, b].map(|c| f32::from(c) / 255.0);
+        let mut buf = vec![[bg[0], bg[1], bg[2], 1.0f32]; w * h];
         for p in prims {
             let Primitive::Mesh(mesh) = &p.primitive else {
                 continue;

@@ -140,7 +140,7 @@ fn layout_view(
         .str()
         .or_else(|| spec_theme.str())
         .unwrap_or(&view.theme.name);
-    let theme = theme::view_theme(theme_name, spec_theme);
+    let theme = theme::view_theme(theme_name, view.theme.background, spec_theme);
     let coord_opts = view.opts.get("coordinate");
     let (_, kind) = termchart::coord::parse(coord_opts);
 
