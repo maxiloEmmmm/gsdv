@@ -203,3 +203,23 @@ fn grid_connect_line_draws_polygon_rings() {
         r.to_plain()
     );
 }
+
+#[test]
+fn polar_tooltip_follows_the_angle_under_the_pointer() {
+    let spec = SQUARE_RADAR.replace("\"v\": 1}, {\"k\": \"b\"", "\"v\": 0.5}, {\"k\": \"b\"");
+    let (c, _) = render(&spec, 80, 40);
+    let plan = c.plan().unwrap();
+    let el = &plan.elements[0];
+    for (i, k) in ["a", "b", "c", "d"].iter().enumerate() {
+        let p = el.points[i];
+        let state = ChartState {
+            pointer: Some((p.0 as u16, p.1 as u16)),
+            ..ChartState::default()
+        };
+        let mut c2 = Chart::from_json(&spec).unwrap();
+        let raster = c2.render(80, 40, &state, Instant::now()).clone();
+        let tip =
+            crate::render::tooltip(c2.plan().unwrap(), &state, &raster).expect("应有 tooltip");
+        assert_eq!(tip.title, *k, "指针在第 {i} 个点上");
+    }
+}

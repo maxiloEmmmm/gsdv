@@ -859,6 +859,12 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         .hit(px, py)
         .and_then(|id| plan.elements.get(id as usize))
         .filter(|e| e.view == vi);
+    if view.kind.polar
+        && hit.is_none_or(|e| !e.series.is_empty())
+        && let Some(tip) = polar_series_tooltip(plan, vi, (px, py))
+    {
+        return Some(tip);
+    }
     let shared = !view.kind.polar
         && view.marks.iter().any(|r| {
             plan.elements[r.start as usize..r.end as usize]
@@ -959,6 +965,60 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         title: el.title.clone(),
         items: el.items.clone(),
         elements: vec![el.id],
+        crosshair_x: None,
+    })
+}
+
+/// 极坐标的系列图元（雷达、径向折线）：把指针反算回归一化坐标，按角度方向取每个系列
+/// 最近的点（整圈时按环形距离），而不是按屏幕 x。
+fn polar_series_tooltip(plan: &Plan, vi: usize, (px, py): (u16, u16)) -> Option<TooltipContent> {
+    let view = &plan.views[vi];
+    let (nx, ny) = view
+        .coord
+        .invert((f64::from(px) + 0.5, f64::from(py) + 0.5));
+    let along = |p: (f64, f64)| if view.kind.transposed { p.1 } else { p.0 };
+    let key = along((nx, ny));
+    let full = view.coord.full_turn();
+    let gap = |v: f64| {
+        let d = (v - key).abs();
+        if full {
+            let d = d.rem_euclid(1.0);
+            d.min(1.0 - d)
+        } else {
+            d
+        }
+    };
+    let mut picked: Vec<(u32, TooltipItem)> = Vec::new();
+    let mut title = String::new();
+    for r in &view.marks {
+        for el in &plan.elements[r.start as usize..r.end as usize] {
+            if el.series.is_empty() || (el.items.is_empty() && el.title.is_empty()) {
+                continue;
+            }
+            let n = el.series.len().min(el.norm.len());
+            let Some(i) = (0..n)
+                .filter(|&i| !along(el.norm[i]).is_nan())
+                .min_by(|&a, &b| gap(along(el.norm[a])).total_cmp(&gap(along(el.norm[b]))))
+            else {
+                continue;
+            };
+            let row = el.series[i];
+            if title.is_empty() {
+                title = series_title(plan, el, row);
+            }
+            picked.push((el.id, series_item(plan, el, row)));
+        }
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    Some(TooltipContent {
+        view: vi,
+        x: i32::from(px),
+        y: i32::from(py),
+        title,
+        elements: picked.iter().map(|(id, _)| *id).collect(),
+        items: picked.into_iter().map(|(_, i)| i).collect(),
         crosshair_x: None,
     })
 }
