@@ -625,6 +625,10 @@ fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut Canvas<'
             &[a + nrm * wa, b + nrm * wb, b - nrm * wb, a - nrm * wa],
             color,
         );
+        // G2 trail 每段两端都是圆头。
+        if i == 0 {
+            canvas.circle(a, wa, Some(color), None);
+        }
         canvas.circle(b, wb, Some(color), None);
     }
 }

@@ -1165,19 +1165,55 @@ fn jitter(spec: &Opt, state: &mut MarkState, name: &str) {
 }
 
 fn sample(spec: &Opt, state: &mut MarkState) {
-    let target = spec.get("thresholds").num().unwrap_or(2000.0) as usize;
-    if state.index.len() <= target || target < 3 {
-        return;
-    }
+    // G2 sample：按 groupBy（默认 series、color）分组，每组按数据顺序切成
+    // floor(n / thresholds) 大小的帧，每帧按策略取一个点（median / min / max 看 y）；lttb 另算。
+    let target = spec.get("thresholds").num().unwrap_or(2000.0).max(1.0) as usize;
     let strategy = spec.get("strategy").str().unwrap_or("median").to_string();
-    let groups = groups_by(state, &["series"]);
-    let per = (target / groups.len().max(1)).max(3);
+    let by: Vec<String> = match spec.get("groupBy") {
+        Opt::Arr(a) => a
+            .iter()
+            .filter_map(|o| o.str().map(str::to_string))
+            .collect(),
+        Opt::Str(s) => vec![s.to_string()],
+        _ => vec!["series".to_string(), "color".to_string()],
+    };
+    let by: Vec<&str> = by
+        .iter()
+        .map(String::as_str)
+        .filter(|c| state.channel(c).is_some_and(|ch| !ch.constant))
+        .collect();
+    let groups = groups_by(state, &by);
+    let y = |r: u32| state.num("y", r);
     let mut index = Vec::new();
     for g in groups {
-        index.extend(match strategy.as_str() {
-            "lttb" => crate::stat::lttb(&g, |r| state.num("x", r), |r| state.num("y", r), per),
-            _ => crate::stat::m4(&g, |r| state.num("x", r), |r| state.num("y", r), per / 4),
-        });
+        if strategy == "lttb" {
+            index.extend(crate::stat::lttb(&g, |r| state.num("x", r), y, target));
+            continue;
+        }
+        let frame = (g.len() / target).max(1);
+        for f in g.chunks(frame) {
+            let pick = match strategy.as_str() {
+                "first" => Some(f[0]),
+                "last" => f.last().copied(),
+                "min" => f
+                    .iter()
+                    .copied()
+                    .filter(|&r| y(r).is_finite())
+                    .reduce(|a, b| if y(b) < y(a) { b } else { a }),
+                "max" => f
+                    .iter()
+                    .copied()
+                    .filter(|&r| y(r).is_finite())
+                    .reduce(|a, b| if y(b) > y(a) { b } else { a }),
+                _ => {
+                    // d3.medianIndex：有效值按 y 排序后取 floor((n - 1) / 2)。
+                    let mut v: Vec<u32> = f.iter().copied().filter(|&r| y(r).is_finite()).collect();
+                    v.sort_by(|&a, &b| y(a).total_cmp(&y(b)));
+                    v.get(v.len().saturating_sub(1) / 2).copied()
+                }
+            };
+            index.extend(pick);
+        }
     }
     state.index = index;
 }

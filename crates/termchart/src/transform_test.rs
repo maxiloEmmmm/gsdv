@@ -334,3 +334,31 @@ fn group_merges_colors_at_the_same_xy_but_group_x_keeps_them() {
     apply(&opt! {"type" => "groupX", "size" => "sum"}, &mut s).unwrap();
     assert_eq!(s.index.len(), 2);
 }
+
+#[test]
+fn sample_picks_one_point_per_frame_like_g2() {
+    // 10 行、thresholds 5 → 帧大小 2：[0,1] [2,3] …，median 取每帧 y 较小的那个（floor((n-1)/2)）。
+    let rows: Vec<Vec<(&str, Value)>> = (0..10)
+        .map(|i| {
+            vec![
+                ("x", Value::from(i)),
+                ("y", Value::from(if i % 2 == 0 { 10 - i } else { i })),
+            ]
+        })
+        .collect();
+    let enc = [("x", "x"), ("y", "y")];
+    let mut s = state(rows.clone(), &enc);
+    apply(&opt! {"type" => "sample", "thresholds" => 5}, &mut s).unwrap();
+    assert_eq!(s.index, vec![1, 3, 5, 6, 8]);
+    let mut s = state(rows.clone(), &enc);
+    apply(
+        &opt! {"type" => "sample", "thresholds" => 5, "strategy" => "max"},
+        &mut s,
+    )
+    .unwrap();
+    assert_eq!(s.index, vec![0, 2, 4, 7, 9]);
+    // 行数不超过 thresholds 时每帧一个点：全部保留。
+    let mut s = state(rows, &enc);
+    apply(&opt! {"type" => "sample", "thresholds" => 50}, &mut s).unwrap();
+    assert_eq!(s.index.len(), 10);
+}
