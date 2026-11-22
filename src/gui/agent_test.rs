@@ -118,7 +118,8 @@ fn codex_args_escape_model_provider_override() {
         AgentKind::Codex,
         None,
         None,
-        Some("quote\"slash\\tab\t"),
+        // 制表符放在中间：首尾空白会被 trim 掉（有意为之）。
+        Some("quote\"slash\\tab\tend"),
         None,
         None,
         None,
@@ -126,7 +127,7 @@ fn codex_args_escape_model_provider_override() {
 
     assert!(
         args.windows(2)
-            .any(|pair| pair == ["-c", "model_provider=\"quote\\\"slash\\\\tab\\t\""])
+            .any(|pair| pair == ["-c", "model_provider=\"quote\\\"slash\\\\tab\\tend\""])
     );
 }
 
