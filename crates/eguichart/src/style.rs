@@ -288,7 +288,17 @@ fn theme_mark(kind: &str) -> &str {
 /// 计算一个 mark 全部图元的样式。
 pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> Vec<ElemStyle> {
     let opts = &mk.state.opts;
-    let user = opts.get("style");
+    // termchart 复合 mark 给像素后端的 G2 默认样式（`_pixelStyle`，终端忽略），用户 `style` 覆盖它。
+    let pixel_style;
+    let user = match opts.get("_pixelStyle") {
+        Opt::Null => opts.get("style"),
+        p => {
+            let mut merged = p.clone();
+            merged.merge(opts.get("style"));
+            pixel_style = merged;
+            &pixel_style
+        }
+    };
     let data: &Table = &mk.state.data;
     let mut cache = ExprCache::default();
     let has_color_channel = mk

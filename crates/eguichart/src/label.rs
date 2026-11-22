@@ -20,7 +20,8 @@ use termchart::scale::{Scale, parse_formatter};
 const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
 
 /// 标签选项里不属于样式的键。
-const NON_STYLE: [&str; 7] = [
+const NON_STYLE: [&str; 8] = [
+    "_pixel",
     "text",
     "position",
     "formatter",
@@ -92,7 +93,11 @@ pub fn place(
         let formatter = parse_formatter(spec.get("formatter"));
         let selector = spec.get("selector").str();
         // 用户样式：标签选项顶层的样式键 + style。
-        let mut user = Opt::obj();
+        // `_pixel`：termchart 复合 mark 给像素后端的 G2 默认（终端忽略），其余键覆盖它。
+        let mut user = match spec.get("_pixel") {
+            Opt::Null => Opt::obj(),
+            p => p.clone(),
+        };
         if let Some(o) = spec.as_obj() {
             for (k, v) in o.iter() {
                 if !NON_STYLE.contains(&k) {
