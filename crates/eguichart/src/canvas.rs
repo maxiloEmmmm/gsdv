@@ -426,72 +426,27 @@ pub fn signed_area(pts: &[Pos2]) -> f32 {
     a / 2.0
 }
 
-/// 耳切法三角化（简单多边形）。返回顶点下标三元组。点数很多时退回扇形。
+/// 三角化多边形（mapbox earcut：z-order 哈希加速的耳切，处理自相交 / 退化输入），
+/// 返回顶点下标三元组。地图边界这类上千点的多边形也是近线性耗时。
 pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
     let n = pts.len();
-    let mut out = Vec::with_capacity(n.saturating_sub(2));
     if n < 3 {
-        return out;
+        return Vec::new();
     }
-    let ccw = signed_area(pts) > 0.0;
-    let mut idx: Vec<usize> = (0..n).collect();
-    let cross = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    let convex = |a: Pos2, b: Pos2, c: Pos2| {
-        let z = cross(a, b, c);
-        if ccw { z > 0.0 } else { z < 0.0 }
-    };
-    let inside = |p: Pos2, a: Pos2, b: Pos2, c: Pos2| {
-        let (d1, d2, d3) = (cross(a, b, p), cross(b, c, p), cross(c, a, p));
-        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-        !(neg && pos)
-    };
-    let mut guard = 0usize;
-    let mut i = 0usize;
-    // 大多边形的 O(n²) 代价可控：上限之外直接按扇形处理。
-    if n > 4000 {
-        for k in 1..n - 1 {
-            out.push([0, k as u32, (k + 1) as u32]);
-        }
-        return out;
+    thread_local! {
+        static EARCUT: std::cell::RefCell<earcut::Earcut<f32>> =
+            std::cell::RefCell::new(earcut::Earcut::new());
     }
-    while idx.len() > 3 && guard < n * n {
-        guard += 1;
-        let m = idx.len();
-        let (ia, ib, ic) = (idx[(i + m - 1) % m], idx[i % m], idx[(i + 1) % m]);
-        let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
-        let mut ear = convex(a, b, c);
-        if ear {
-            for &j in &idx {
-                if j == ia || j == ib || j == ic {
-                    continue;
-                }
-                if inside(pts[j], a, b, c) && pts[j] != a && pts[j] != b && pts[j] != c {
-                    ear = false;
-                    break;
-                }
-            }
-        }
-        if ear {
-            out.push([ia as u32, ib as u32, ic as u32]);
-            idx.remove(i % m);
-            i = i.saturating_sub(1);
-        } else {
-            i = (i + 1) % m;
-        }
-        if guard > n * 4 && out.is_empty() {
-            break;
-        }
+    let mut flat: Vec<u32> = Vec::with_capacity((n - 2) * 3);
+    EARCUT.with(|e| {
+        e.borrow_mut()
+            .earcut(pts.iter().map(|p| [p.x, p.y]), &[] as &[u32], &mut flat)
+    });
+    if flat.is_empty() {
+        // 完全退化（共线、零面积）：扇形兜底，交给描边与羽化处理。
+        return (1..n as u32 - 1).map(|k| [0, k, k + 1]).collect();
     }
-    if idx.len() == 3 {
-        out.push([idx[0] as u32, idx[1] as u32, idx[2] as u32]);
-    } else if idx.len() > 3 {
-        // 自相交或退化：剩下的按扇形。
-        for k in 1..idx.len() - 1 {
-            out.push([idx[0] as u32, idx[k] as u32, idx[k + 1] as u32]);
-        }
-    }
-    out
+    flat.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect()
 }
 
 /// 填充多边形：三角化内部 + 沿边羽化（外侧顶点透明）。
@@ -665,4 +620,49 @@ pub fn dash_path(pts: &[Pos2], closed: bool, dash: &[f32]) -> Vec<Vec<Pos2>> {
         out.push(cur);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 锯齿边界（类似国界）的大多边形：三角化不能退化成 O(n³)。
+    fn jagged(n: usize) -> Vec<Pos2> {
+        (0..n)
+            .map(|i| {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                let r = if i % 2 == 0 { 100.0 } else { 93.0 };
+                Pos2::new(r * a.cos(), r * a.sin())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn triangulate_covers_concave_polygon_with_n_minus_2_triangles() {
+        let pts = jagged(64);
+        let tris = triangulate(&pts);
+        assert_eq!(tris.len(), 62);
+        let area: f32 = tris
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| pts[i as usize]);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        assert!((area - signed_area(&pts).abs()).abs() < 1.0, "{area}");
+    }
+
+    #[test]
+    fn triangulate_large_jagged_polygon_is_fast() {
+        let pts = jagged(20_000);
+        let t = std::time::Instant::now();
+        let tris = triangulate(&pts);
+        assert_eq!(tris.len(), 19_998);
+        // debug 构建下也远低于 2 秒（旧的耳切在国界这类多边形上要数十秒）。
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
+    }
 }
