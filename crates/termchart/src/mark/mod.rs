@@ -179,8 +179,12 @@ pub struct DrawCtx<'a> {
     pub kind: CoordKind,
     /// 主题。
     pub theme: &'a Theme,
-    /// 图元颜色（已应用状态与透明度）。
+    /// 字形、文字用的图元颜色（已应用状态与透明度）。
     pub color: Rgb,
+    /// 子像素画布用的颜色（已应用状态，未混合透明度：合成时与下层颜色混合）。
+    pub fill: Rgb,
+    /// 图元不透明度（0..=1）。
+    pub opacity: f64,
     /// 额外属性。
     pub attrs: u8,
     /// 优先级。
@@ -192,11 +196,9 @@ pub struct DrawCtx<'a> {
 impl DrawCtx<'_> {
     /// 设置图元颜料。
     pub fn paint(&mut self, element: &Element) {
-        self.canvas.set_paint(Paint {
-            color: self.color,
-            priority: self.priority,
-            element: element.id,
-        });
+        self.canvas.set_paint(
+            Paint::opaque(self.fill, self.priority, element.id).with_opacity(self.opacity),
+        );
     }
 
     /// 写一个字形（合成后）。

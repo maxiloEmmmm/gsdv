@@ -312,11 +312,8 @@ impl Mark for Heatmap {
                     None => color,
                 };
                 if current != Some(color) {
-                    ctx.canvas.set_paint(Paint {
-                        color,
-                        priority: ctx.priority,
-                        element: el.id,
-                    });
+                    ctx.canvas
+                        .set_paint(Paint::opaque(color, ctx.priority, el.id));
                     current = Some(color);
                 }
                 ctx.canvas.plot(px as i64 + px0, py as i64 + py0);

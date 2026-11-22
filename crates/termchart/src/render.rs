@@ -157,11 +157,7 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                     .fg
                     .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
                     .unwrap_or(Rgb(90, 90, 90));
-                canvas.set_paint(Paint {
-                    color: grid_color,
-                    priority: 0,
-                    element: crate::raster::NO_ELEMENT,
-                });
+                canvas.set_paint(Paint::opaque(grid_color, 0, crate::raster::NO_ELEMENT));
                 if axis.position == "radius" {
                     // 同心圆：固定 y（半径），x 从 0 到 1 绕一圈。
                     for t in &axis.ticks {
@@ -202,7 +198,8 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
     }
 }
 
-/// 图元在当前交互状态下的颜色与属性。
+/// 图元在当前交互状态下的颜色（未混合透明度）、属性与优先级。透明度由画布合成时处理
+/// （与下层颜色混合），字形与文字用 [`Theme::apply_opacity`]。
 fn element_style(
     el: &Element,
     state: &ChartState,
@@ -210,7 +207,8 @@ fn element_style(
     view: &ViewPlan,
     theme: &Theme,
 ) -> (Rgb, u8, u16) {
-    let (mut color, mut attrs) = theme.apply_opacity(el.color, el.opacity);
+    let mut color = el.color;
+    let mut attrs = 0u8;
     let mut priority = 0u16;
     let mut faded = false;
     if !state.active.is_empty() {
@@ -280,7 +278,8 @@ fn draw_marks(
             canvas.reset(res, u32::from(raster.width()), u32::from(raster.height()));
             glyphs.clear();
             for el in els.iter().filter(|e| e.resolution == res) {
-                let (color, attrs, priority) = element_style(el, state, vi, view, theme);
+                let (fill, attrs, priority) = element_style(el, state, vi, view, theme);
+                let (color, dim) = theme.apply_opacity(fill, el.opacity);
                 let Some((mark, mark_opts, mark_kind)) =
                     plan.marks.get(el.view).and_then(|m| m.get(el.mark))
                 else {
@@ -333,7 +332,9 @@ fn draw_marks(
                     kind: view.kind,
                     theme,
                     color,
-                    attrs,
+                    fill,
+                    opacity: el.opacity,
+                    attrs: attrs | dim,
                     priority: priority + (mi as u16) * 8,
                     opts: mark_opts,
                 };
@@ -529,11 +530,7 @@ fn draw_labels(
                 .elements
                 .get(l.element as usize)
                 .map_or(Rgb(128, 128, 128), |e| e.color);
-            canvas.set_paint(Paint {
-                color,
-                priority: 0,
-                element: l.element,
-            });
+            canvas.set_paint(Paint::opaque(color, 0, l.element));
             canvas.polyline(&l.connector);
         }
         canvas.composite(raster, 0, 0);
