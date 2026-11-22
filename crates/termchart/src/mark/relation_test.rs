@@ -29,10 +29,13 @@ fn sankey_from_link_array_labels_nodes_on_the_outer_side() {
         assert!(text.contains(name), "缺少 {name}：\n{text}");
     }
     // 左列节点标签在节点右侧，右列在左侧。
-    let row = text.lines().find(|l| l.contains("Homes")).unwrap();
-    assert!(row.find("Homes").unwrap() > 40, "{text}");
-    let row = text.lines().find(|l| l.contains("Coal")).unwrap();
-    assert!(row.find("Coal").unwrap() < 10, "{text}");
+    // 按字符（列）计数：块字符是多字节的，不能用字节下标。
+    let col = |name: &str| -> usize {
+        let row = text.lines().find(|l| l.contains(name)).unwrap();
+        row[..row.find(name).unwrap()].chars().count()
+    };
+    assert!(col("Homes") > 40, "{text}");
+    assert!(col("Coal") < 10, "{text}");
 }
 
 #[test]

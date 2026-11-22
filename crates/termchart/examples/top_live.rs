@@ -4,6 +4,8 @@
 //! cargo run -p termchart --features termframe --example top_live            # 每秒读取 ps
 //! cargo run -p termchart --features termframe --example top_live -- --demo  # 模拟数据
 //! cargo run -p termchart --features termframe --example top_live -- --snapshot   # 输出一帧文本
+//! cargo run -p termchart --features termframe --example top_live -- --names-right  # 左边数值、右边进程名
+//! cargo run -p termchart --features termframe --example top_live -- --rank         # 左边排名、条内数值、右边进程名
 //! ```
 //!
 //! 采样（`ps`）在后台线程执行，处理函数只替换数据；排序、取前 20、按名汇总都写在 spec 里。
@@ -31,8 +33,63 @@ const SPEC: &str = r#"{
   "animate": {"update": {"duration": 350}}
 }"#;
 
+/// 另一种布局（`--names-right`）：左边是数值，中间是条，最右边是进程名；不画坐标轴。
+/// `terminal.padding` 是 [上, 右, 下, 左]（格）：左边给数值、右边给名字留出位置。
+const SPEC_NAMES_RIGHT: &str = r#"{
+  "type": "interval",
+  "encode": {"x": "name", "y": "cpu", "color": "name"},
+  "transform": [
+    {"type": "groupX", "y": "sum"},
+    {"type": "sortX", "by": "y", "reverse": true, "slice": 20}
+  ],
+  "coordinate": {"transform": [{"type": "transpose"}]},
+  "labels": [
+    {"text": "cpu", "position": "left", "formatter": ".1f"},
+    {"text": "name", "position": "right"}
+  ],
+  "axis": false,
+  "legend": false,
+  "title": "Top 20 · CPU %",
+  "terminal": {"padding": [0, 26, 0, 7]},
+  "animate": {"update": {"duration": 350}}
+}"#;
+
+/// 排行榜布局（`--rank`）：左边是排名，数值写在条内左侧，最右边是进程名。
+/// - 排名：x 轴（转置后在左边）的标签格式化成刻度序号 `i + 1`；
+/// - 数值：`position: left` + `inside: true`，字色按条的颜色自动选黑或白；
+/// - 名字：`position: right`，条太短、数值溢出时自动排在数值后面。
+const SPEC_RANK: &str = r#"{
+  "type": "interval",
+  "encode": {"x": "name", "y": "cpu", "color": "name"},
+  "transform": [
+    {"type": "groupX", "y": "sum"},
+    {"type": "sortX", "by": "y", "reverse": true, "slice": 20}
+  ],
+  "coordinate": {"transform": [{"type": "transpose"}]},
+  "labels": [
+    {"text": "cpu", "position": "left", "inside": true, "formatter": {"expr": "format(value, '.1f') + '%'"}},
+    {"text": "name", "position": "right"}
+  ],
+  "axis": {
+    "x": {"title": false, "line": false, "labelFormatter": {"expr": "i + 1"}},
+    "y": false
+  },
+  "legend": false,
+  "title": "Top 20 · CPU",
+  "terminal": {"padding": [0, 26, 0, 4]},
+  "animate": {"update": {"duration": 350}}
+}"#;
+
 fn new_chart() -> Chart {
-    let value: serde_json::Value = serde_json::from_str(SPEC).expect("内置 spec 合法");
+    let has = |flag: &str| std::env::args().any(|a| a == flag);
+    let spec = if has("--rank") {
+        SPEC_RANK
+    } else if has("--names-right") {
+        SPEC_NAMES_RIGHT
+    } else {
+        SPEC
+    };
+    let value: serde_json::Value = serde_json::from_str(spec).expect("内置 spec 合法");
     let mut chart = Chart::new(Opt::from_json(&value));
     chart.set_animate_updates(true);
     chart

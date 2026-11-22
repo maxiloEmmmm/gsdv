@@ -478,10 +478,11 @@ fn layout_view(
             } else {
                 20
             };
-            left_w = s
-                .ticks()
+            // 用坐标轴自己的 labelFormatter 测宽（例如排名 `i + 1` 只占一两格）。
+            let probe = Coordinate::cartesian(0.0, 0.0, 1.0, 1.0);
+            left_w = axis_ticks(&s, &probe, false, kind, &a.opts, max_cat)
                 .iter()
-                .map(|t| width(&truncate(&s.format(t), max_cat)))
+                .map(|t| width(&t.label))
                 .max()
                 .unwrap_or(0)
                 + 2;
@@ -492,10 +493,37 @@ fn layout_view(
         } else {
             0
         };
-        let (pl, pr, pt, pb) = match pad {
+        let (mut pl, mut pr, mut pt, mut pb) = match pad {
             Some(p) => (p.max(left_w), p, p, p),
             None => (left_w, right, 0, 0),
         };
+        // G2 的 paddingLeft / paddingRight / paddingTop / paddingBottom（像素，约 8px 一格、16px 一行），
+        // 以及终端专用的 `terminal.padding`（格；数字或 [上, 右, 下, 左]），后者优先。
+        let px = |k: &str, per: f64| view.opts.get(k).num().map(|v| (v / per).round() as i32);
+        if let Some(v) = px("paddingLeft", 8.0) {
+            pl = v.max(left_w);
+        }
+        if let Some(v) = px("paddingRight", 8.0) {
+            pr = v;
+        }
+        if let Some(v) = px("paddingTop", 16.0) {
+            pt = v;
+        }
+        if let Some(v) = px("paddingBottom", 16.0) {
+            pb = v;
+        }
+        let tp = view.opts.at("terminal.padding");
+        match (tp.num(), tp.arr()) {
+            (Some(v), _) => {
+                let v = v as i32;
+                (pl, pr, pt, pb) = (v.max(left_w), v, v, v);
+            }
+            (None, [t, r, b, l]) => {
+                let n = |o: &Opt| o.num().unwrap_or(0.0) as i32;
+                (pt, pr, pb, pl) = (n(t), n(r), n(b), n(l).max(left_w));
+            }
+            _ => {}
+        }
         let (pl, pr, pt, pb) = (
             pl + extra.left,
             pr.max(extra.right),
@@ -761,7 +789,8 @@ fn axis_ticks(
 ) -> Vec<Tick> {
     // 坐标轴级 labelFormatter 优先于比例尺级。
     let axis_formatter = parse_formatter(o.get("labelFormatter"));
-    let format = |v: &Value| -> String {
+    // 表达式里可以用 `i`（刻度序号，从 0 开始），对应 G2 labelFormatter 的 `(d, i, array)`。
+    let format = |v: &Value, index: usize| -> String {
         match &axis_formatter {
             Some(crate::scale::Formatter::Number(f)) => {
                 v.as_f64().map_or_else(|| v.to_string(), |x| f.format(x))
@@ -771,22 +800,26 @@ fn axis_ticks(
                 |x| crate::format::time_format(x as i64, p, s.offset_ms),
             ),
             Some(crate::scale::Formatter::Expr(e)) => {
-                struct V<'a>(&'a Value);
+                struct V<'a>(&'a Value, usize);
                 impl crate::expr::Scope for V<'_> {
                     fn field(&self, _: &str) -> Value {
                         Value::Null
                     }
                     fn var(&self, n: &str) -> Option<Value> {
-                        matches!(n, "value" | "v" | "d").then(|| self.0.clone())
+                        match n {
+                            "value" | "v" | "d" => Some(self.0.clone()),
+                            "i" | "index" => Some(Value::Num(self.1 as f64)),
+                            _ => None,
+                        }
                     }
                 }
-                e.eval(&V(v)).to_string()
+                e.eval(&V(v, index)).to_string()
             }
             None => s.format(v),
         }
     };
     let mut ticks: Vec<Tick> = Vec::new();
-    for v in s.ticks() {
+    for (index, v) in s.ticks().into_iter().enumerate() {
         let p = s.map(&v);
         if p.is_nan() || !(-1e-9..=1.0 + 1e-9).contains(&p) {
             continue;
@@ -801,7 +834,7 @@ fn axis_ticks(
         let (cx, cy) = coord.map(norm);
         let pos = if horizontal { cx } else { cy };
         ticks.push(Tick {
-            label: truncate(&format(&v), max_label),
+            label: truncate(&format(&v, index), max_label),
             value: v,
             pos,
             show: true,
@@ -1456,11 +1489,23 @@ fn place_labels(
                 match position.as_str() {
                     "inside" | "center" => (cx - w / 2.0, cy - 0.5, Some(el.color)),
                     "bottom" => (cx - w / 2.0, y1, None),
-                    "left" => (x0 - w - 1.0, cy - 0.5, None),
-                    "right" => (x1 + 1.0, cy - 0.5, None),
+                    // `inside: true`（G2 语义）：放在图元内部靠这一侧，背景是图元颜色。
+                    "left" if inside => (x0.floor() + 1.0, cy - 0.5, Some(el.color)),
+                    "right" if inside => (x1.ceil() - w - 1.0, cy - 0.5, Some(el.color)),
+                    // 按图元占用的整格边界留一格空隙（条的末端可能是半格字形）；
+                    // 同一图元已有的标签（例如溢出条外的数值）后面再接着放。
+                    "left" => (x0.floor() - w - 1.0, cy - 0.5, None),
+                    "right" => {
+                        let after = out
+                            .iter()
+                            .filter(|l| l.element == el.id && l.y == (cy - 0.5).round() as i32)
+                            .map(|l| f64::from(l.x + l.width + 1))
+                            .fold(x1.ceil() + 1.0, f64::max);
+                        (after, cy - 0.5, None)
+                    }
                     "top-left" | "topLeft" => (x0, y0 - 1.0, None),
                     "top-right" | "topRight" => (x1 - w, y0 - 1.0, None),
-                    _ if kind.transposed && el.norm.len() >= 4 => (x1 + 1.0, cy - 0.5, None),
+                    _ if kind.transposed && el.norm.len() >= 4 => (x1.ceil() + 1.0, cy - 0.5, None),
                     _ => (cx - w / 2.0, y0 - 1.0, None),
                 }
             };
