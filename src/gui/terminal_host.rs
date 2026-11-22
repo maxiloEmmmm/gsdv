@@ -264,6 +264,8 @@ pub struct TerminalHostUiOutput {
     pub output_click_copy_only: bool,
 }
 
+// The shared `Surface` suffix names which terminal surface owns the input.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalInputShortcutScope {
     /// Agent 主 surface，需要保留全局 app 快捷键。
@@ -2622,11 +2624,11 @@ pub(super) fn agent_input_bytes_from_events_with_kitty_protocol(
                 }
                 if copy_key_event_should_interrupt(*key, *modifiers, copy_event_can_interrupt) {
                     bytes.push(0x03);
-                } else if terminal_copy_key_event(*key, *modifiers) {
-                    continue;
-                } else if app_shortcut_scope.is_some_and(|scope| {
-                    app_reserved_terminal_key_event(*key, *physical_key, *modifiers, scope)
-                }) {
+                } else if terminal_copy_key_event(*key, *modifiers)
+                    || app_shortcut_scope.is_some_and(|scope| {
+                        app_reserved_terminal_key_event(*key, *physical_key, *modifiers, scope)
+                    })
+                {
                     continue;
                 } else if let Some(sequence) =
                     kitty_super_key_event_sequence(*key, *modifiers, kitty_keyboard_protocol)
@@ -2820,8 +2822,9 @@ fn workspace_terminal_drawer_reserved_key(
     modifiers: Modifiers,
 ) -> bool {
     let command_or_alt = terminal_command_or_alt_shortcut_modifier(modifiers);
-    (command_or_alt && matches_physical_or_logical_key(key, physical_key, Key::T))
-        || (command_or_alt && matches_physical_or_logical_key(key, physical_key, Key::W))
+    command_or_alt
+        && (matches_physical_or_logical_key(key, physical_key, Key::T)
+            || matches_physical_or_logical_key(key, physical_key, Key::W))
 }
 
 /// 检测 Helix 抽屉归 app 处理的快捷键。

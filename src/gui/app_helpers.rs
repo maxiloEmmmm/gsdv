@@ -801,11 +801,13 @@ pub(super) fn pomodoro_warning_progress(settings: &RuntimeSettings) -> f32 {
 
 /// 检测能让哈基米离开待工作状态的用户输入。
 pub(super) fn pomodoro_ready_input_detected(input: &egui::InputState) -> bool {
-    input.events.iter().any(|event| match event {
-        egui::Event::PointerMoved(_) => true,
-        egui::Event::PointerButton { pressed: true, .. } => true,
-        egui::Event::Key { pressed: true, .. } => true,
-        _ => false,
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::PointerMoved(_)
+                | egui::Event::PointerButton { pressed: true, .. }
+                | egui::Event::Key { pressed: true, .. }
+        )
     })
 }
 

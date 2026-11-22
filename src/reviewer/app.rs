@@ -3022,33 +3022,24 @@ impl ReviewerRuntime {
                 let file = self.selected_file();
 
                 format!(
-                    "{} {} {} {}",
-                    format!(
-                        "group {}",
-                        match self.selected_row() {
-                            Some(ChangeListRow::Plan { plan_index }) => self
-                                .session
-                                .phase
-                                .as_ref()
-                                .map(|phase| format!("plan:{}", phase.plans[plan_index].id))
-                                .unwrap_or_else(|| "none".to_string()),
-                            Some(ChangeListRow::Task { .. }) => group
-                                .map(|item| format!("{}:{}", item.task_index, item.task_name))
-                                .unwrap_or_else(|| "none".to_string()),
-                            None => "none".to_string(),
-                        }
-                    ),
-                    format!(
-                        "repo {}",
-                        repo.map(|bucket| ui_repo_label(&bucket))
-                            .unwrap_or_else(|| "none".to_string())
-                    ),
-                    format!(
-                        "file {}",
-                        file.map(|entry| entry.path)
-                            .unwrap_or_else(|| "none".to_string())
-                    ),
-                    format!("diff {}", self.diff_kind_label())
+                    "group {} repo {} file {} diff {}",
+                    match self.selected_row() {
+                        Some(ChangeListRow::Plan { plan_index }) => self
+                            .session
+                            .phase
+                            .as_ref()
+                            .map(|phase| format!("plan:{}", phase.plans[plan_index].id))
+                            .unwrap_or_else(|| "none".to_string()),
+                        Some(ChangeListRow::Task { .. }) => group
+                            .map(|item| format!("{}:{}", item.task_index, item.task_name))
+                            .unwrap_or_else(|| "none".to_string()),
+                        None => "none".to_string(),
+                    },
+                    repo.map(|bucket| ui_repo_label(&bucket))
+                        .unwrap_or_else(|| "none".to_string()),
+                    file.map(|entry| entry.path)
+                        .unwrap_or_else(|| "none".to_string()),
+                    self.diff_kind_label()
                 )
             }
             ReviewerMode::Git => format!(
@@ -3104,10 +3095,8 @@ impl ReviewerRuntime {
 
     fn clamp_row_offsets(&mut self, height: usize, rows: [&[String]; 3]) {
         let visible_rows = height.saturating_sub(1);
-        for index in 0..3 {
-            let max_offset = rows[index].len().saturating_sub(visible_rows);
-            self.session.selection.row_offsets[index] =
-                self.session.selection.row_offsets[index].min(max_offset);
+        for (offset, column_rows) in self.session.selection.row_offsets.iter_mut().zip(rows) {
+            *offset = (*offset).min(column_rows.len().saturating_sub(visible_rows));
         }
     }
 

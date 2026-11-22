@@ -234,7 +234,7 @@ impl GsdvGuiApp {
                     self.switch_workspace(index);
                     return;
                 }
-                self.workspaces.push(workspace);
+                self.workspaces.push(*workspace);
             }
         }
         self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
@@ -345,7 +345,7 @@ impl GsdvGuiApp {
                     self.switch_workspace(existing_index);
                     return;
                 }
-                self.apply_workspace_directory_fields(index, directory);
+                self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
                 self.active_workspace = index;
                 self.mark_extra_tools_scan_due();

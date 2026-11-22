@@ -2289,8 +2289,8 @@ impl GsdvGuiApp {
         if available.x <= 1.0 || available.y <= 1.0 {
             return;
         }
-        let first_width = available.x.min(260.0).max(220.0);
-        let second_width = available.x.min(300.0).max(240.0);
+        let first_width = available.x.clamp(220.0, 260.0);
+        let second_width = available.x.clamp(240.0, 300.0);
         StripBuilder::new(ui)
             .size(Size::exact(first_width))
             .size(Size::exact(8.0))
@@ -3000,7 +3000,7 @@ impl GsdvGuiApp {
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, theme::bg());
 
-        let panel_width = rect.width().min(620.0).max(320.0);
+        let panel_width = rect.width().clamp(320.0, 620.0);
         let panel_height = 232.0_f32.min(rect.height().max(1.0));
         let panel_top = rect.top() + ((rect.height() - panel_height) * 0.38).max(24.0);
         let panel_rect = Rect::from_center_size(

@@ -3834,31 +3834,21 @@ impl TuiState {
         column: u16,
         row: u16,
     ) -> Option<(AgentTarget, usize, TerminalTuiOutputMatch)> {
-        let Some(pane) = self
+        let pane = self
             .visible_panes
             .iter()
-            .find(|pane| pane_body_rect(pane).contains(column, row))
-        else {
-            return None;
-        };
+            .find(|pane| pane_body_rect(pane).contains(column, row))?;
         let body = pane_body_rect(pane);
-        let Some(line) = self.renderer.previous().get(usize::from(row)) else {
-            return None;
-        };
+        let line = self.renderer.previous().get(usize::from(row))?;
         let local_column = usize::from(column.saturating_sub(body.x));
         let local_row = usize::from(row.saturating_sub(body.y));
-        let Some(ansi_row) = line
+        let ansi_row = line
             .overlays
             .iter()
             .rev()
             .find(|overlay| overlay.x == body.x)
-            .map(|overlay| &*overlay.text)
-        else {
-            return None;
-        };
-        let Some(cache) = self.panes.get(&pane.target) else {
-            return None;
-        };
+            .map(|overlay| &*overlay.text)?;
+        let cache = self.panes.get(&pane.target)?;
         let matched = cache.source.output_match_in_row(ansi_row, local_column)?;
         Some((pane.target.clone(), local_row, matched))
     }
