@@ -1026,6 +1026,11 @@ fn build_elements(
                         table: &st.data,
                         index: r,
                     },
+                    // 区域类 mark 的 stroke 是轮廓（例如扇形间的白色分隔线），不是图元颜色。
+                    matches!(
+                        &*m.kind,
+                        "interval" | "area" | "rect" | "range" | "rangeX" | "rangeY" | "cell"
+                    ),
                 )
             })
             .unwrap_or(theme.color);
@@ -1165,8 +1170,13 @@ fn build_elements(
     }
 }
 
-fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
-    for key in ["fill", "stroke", "color"] {
+fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
+    let keys: &[&str] = if area_mark {
+        &["fill", "color"]
+    } else {
+        &["fill", "stroke", "color"]
+    };
+    for &key in keys {
         let value = style.get(key);
         // 显式给了填充但解析不出颜色：不要退到描边色（否则描边色被当成整块填充）。
         // `none` / `transparent` 的填充则由描边色代表图元。

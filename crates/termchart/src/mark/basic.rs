@@ -94,6 +94,7 @@ impl Mark for Interval {
                 ctx.canvas.polyline(&closed);
             } else {
                 ctx.canvas.fill_polygon(&poly);
+                sector_separators(el, ctx);
             }
             return;
         }
@@ -118,6 +119,36 @@ impl Mark for Interval {
         } else {
             ctx.canvas.fill_rect(x0, y0, x1, y1);
         }
+    }
+}
+
+/// 扇形的 `style.stroke`：只画两条径向边作分隔线（同色扇形——玫瑰图、单色饼——否则连成一片）。
+/// 外弧不画：G2 常用与背景同色的白色描边表示"缝"，深色终端上一圈白边反而突兀。
+fn sector_separators(el: &Element, ctx: &mut DrawCtx<'_>) {
+    let Some(stroke) = ctx.style("stroke").str().and_then(Rgb::parse) else {
+        return;
+    };
+    if stroke == ctx.fill || ctx.style("lineWidth").num() == Some(0.0) {
+        return;
+    }
+    let n = &el.norm;
+    // 角度来自 y（theta / radial，转置）时径向边是 y 不变的两条边，否则是 x 不变的两条。
+    let edges = if ctx.kind.transposed {
+        [(n[0], n[1]), (n[2], n[3])]
+    } else {
+        [(n[1], n[2]), (n[3], n[0])]
+    };
+    ctx.canvas
+        .set_paint(Paint::opaque(stroke, ctx.priority, el.id).with_opacity(ctx.opacity));
+    let full = ctx.coord.full_turn();
+    for (a, b) in edges {
+        // 不满一圈时（仪表、半圆）起止角上的边不与别的扇形相邻，不画。
+        let angle = if ctx.kind.transposed { a.1 } else { a.0 };
+        if !full && !(1e-9..=1.0 - 1e-9).contains(&angle) {
+            continue;
+        }
+        let (pa, pb) = (ctx.coord.map(a), ctx.coord.map(b));
+        ctx.canvas.line(pa.0, pa.1, pb.0, pb.1);
     }
 }
 

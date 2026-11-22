@@ -223,3 +223,37 @@ fn polar_tooltip_follows_the_angle_under_the_pointer() {
         assert_eq!(tip.title, *k, "指针在第 {i} 个点上");
     }
 }
+
+#[test]
+fn rose_stroke_separates_same_colour_wedges_and_is_not_the_fill() {
+    let spec = r##"{
+      "type": "interval",
+      "coordinate": {"type": "polar"},
+      "data": [{"k": "a", "v": 3}, {"k": "b", "v": 5}, {"k": "c", "v": 4}, {"k": "d", "v": 6}],
+      "encode": {"x": "k", "y": "v"},
+      "scale": {"x": {"padding": 0}},
+      "style": {"stroke": "#fff", "lineWidth": 1},
+      "axis": false
+    }"##;
+    let (c, r) = render(spec, 60, 30);
+    let theme_color = crate::theme::Theme::default().color;
+    assert_eq!(
+        c.plan().unwrap().elements[0].color,
+        theme_color,
+        "stroke 不是填充色"
+    );
+    let white = crate::color::Rgb(255, 255, 255);
+    let (mut fill, mut sep) = (0, 0);
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            let cell = r.cell(x, y);
+            fill += usize::from(cell.fg == Some(theme_color) || cell.bg == Some(theme_color));
+            sep += usize::from(cell.fg == Some(white) || cell.bg == Some(white));
+        }
+    }
+    assert!(
+        fill > 50 && sep > 5,
+        "填充 {fill} 格，分隔线 {sep} 格\n{}",
+        r.to_plain()
+    );
+}
