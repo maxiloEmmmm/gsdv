@@ -189,8 +189,17 @@ The reviewer provides repository, commit, file, diff, and provenance views. Revi
 On startup, `gsdv` installs local integration assets for the current user:
 
 - agent status hooks under `~/.gsdv/hooks`
-- the bundled `gsdv-wf` and `gsdv-chart` skills (retired ones, such as `gsdv-image`, are removed)
+- the bundled `gsdv-wf`, `gsdv-chart` and `gsdv-panel` skills (retired ones, such as `gsdv-image`, are removed)
 - a local hook endpoint used by agent status and Helix actions
+
+### Live Panel
+
+Agents and scripts can open a live panel beside the agent terminal (right, bottom or modal) and update it in real time: Markdown, streaming charts, progress, stats, logs, tables, step lists and images.
+
+- `gsdv watch [--id ID] [--title T] [--layout right|bottom|modal|auto] [--panel] [--delay MS] -- cmd …` runs a command transparently (stdin, stdout/stderr bytes and exit code are preserved) and forwards panel events the command writes as `::gsdv {json}` lines or to `$GSDV_PANEL_FD`. No panel opens unless the command emits events or `--panel` asks for the default panel (elapsed time, output tail, final status); `--delay` defers that default panel so quick commands open nothing.
+- `gsdv panel open|set|append|status|close|send` sends one-shot updates; `--md-file` binds a Markdown file that gsdv re-reads when it changes.
+- Hosted terminals get `GSDV_PANEL_SCOPE`, so a panel attaches to the workspace that started it. Outside gsdv both commands degrade silently.
+- TUI: F3 hide/show, F4 cycle layout, F6 next panel; in a modal Esc hides and `x` closes. Protocol: `docs/live-panel-design.md`; agent guide: the `gsdv-panel` skill; demos: `examples/panel/`.
 
 Runtime state lives under `~/.gsdv`, including workspace metadata, settings, recent documents, favorites, notifications, reviewer scripts, and extra tools.
 

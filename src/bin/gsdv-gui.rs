@@ -41,6 +41,7 @@ static GLOBAL_ALLOCATOR: pprof_alloc::PprofAlloc = pprof_alloc::PprofAlloc::new(
 
 const GSDV_WF_SKILL: &str = include_str!("../../assets/skills/gsdv-wf/SKILL.md");
 const GSDV_CHART_SKILL: &str = include_str!("../../assets/skills/gsdv-chart/SKILL.md");
+const GSDV_PANEL_SKILL: &str = include_str!("../../assets/skills/gsdv-panel/SKILL.md");
 /// gsdv-chart skill 的参考文件：完整作图指南与 spec 的 JSON Schema。
 const GSDV_CHART_SKILL_FILES: [(&str, &str); 2] = [
     (
@@ -658,6 +659,10 @@ fn install_agent_skills() -> Result<()> {
         let dir = home.join(agent).join("skills").join("gsdv-chart");
         install_skill(&dir, GSDV_CHART_SKILL)?;
         install_skill_files(&dir, &GSDV_CHART_SKILL_FILES)?;
+        install_skill(
+            &home.join(agent).join("skills").join("gsdv-panel"),
+            GSDV_PANEL_SKILL,
+        )?;
     }
     Ok(())
 }
