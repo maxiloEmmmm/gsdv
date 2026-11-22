@@ -151,6 +151,44 @@
       "required": ["expr"],
       "additionalProperties": false
     },
+    "shapeTree": {
+      "description": "G shape tree drawn on the sub-cell canvas (custom shapes: shape mark style.render, gauge pointerShape / pinShape, liquid shape, slider handleIconShape, legend itemMarker, brush maskHandle*Render). A node is {type, style, children}; type is g | group | rect | circle | ellipse | line | polyline | polygon | path | text | image. Coordinates are px (8px per column, 16px per row) relative to the attachment point (gauge pointer: origin at the center, x along the pointer; liquid: unit radius); style.transform supports translate / rotate / scale and groups move by style.x / style.y; fill may be a gradient; shadowColor / shadowBlur / shadowOffsetX / shadowOffsetY draw a translucent offset copy; text with fontSize >= 24 is drawn twice as large and text rotated near ±90° is written vertically. A string names a shape registered from Rust (termchart::shape::register).",
+      "anyOf": [
+        { "type": "string" },
+        { "type": "boolean" },
+        { "type": "array" },
+        { "$ref": "#/$defs/unsupportedFn" },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "examples": ["g", "group", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "image"] },
+            "style": { "type": "object", "additionalProperties": true },
+            "children": { "type": "array" }
+          },
+          "required": ["type"],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "breaks": {
+      "description": "Axis breaks (G2 axis.y.breaks / scale.y.breaks): each [start, end] range is compressed into gap (ratio or percentage, default 3%) placed inside 20%–80% of the axis (compress: start | middle | end picks the anchor) and drawn as a row of ≈ across the plot; ticks are the d3 ticks plus the break edges.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "start": { "type": "number" },
+          "end": { "type": "number" },
+          "gap": { "type": ["number", "string"] },
+          "compress": { "enum": ["start", "middle", "end"] }
+        },
+        "required": ["start", "end"],
+        "additionalProperties": true
+      }
+    },
+    "tickMethod": {
+      "description": "Custom ticks (G2 tickMethod): a built-in name (linear, wilkinson-extended, d3-ticks, pretty, d3-log, log), a name registered with termchart::scale::register_tick_method, an array literal \"[0, 50, 100]\", or a per-index expression {\"expr\": \"start + (end - start) * i / 4\"} (variables start, end, count, i; stops at the first non-number).",
+      "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/exprObject" }, { "$ref": "#/$defs/unsupportedFn" }]
+    },
     "unsupportedFn": {
       "description": "Marker written by the G2 example converter for JS callbacks it could not translate; skipped when rendering.",
       "type": "object",
@@ -339,6 +377,16 @@
         "exponent": { "type": "number" },
         "tickCount": { "type": "number" },
         "tickValues": { "type": "array" },
+        "tickMethod": { "$ref": "#/$defs/tickMethod" },
+        "breaks": { "$ref": "#/$defs/breaks" },
+        "interpolate": {
+          "description": "Color space for continuous color ranges (d3 interpolators; the interpolateXxx names are accepted too).",
+          "anyOf": [{ "enum": ["rgb", "lab", "hcl", "hcl-long", "hsl", "hsl-long", "cubehelix", "cubehelix-long", "interpolateRgb", "interpolateLab", "interpolateHcl", "interpolateHclLong", "interpolateHsl", "interpolateHslLong", "interpolateCubehelix", "interpolateCubehelixLong"] }, { "$ref": "#/$defs/unsupportedFn" }]
+        },
+        "groupTransform": {
+          "description": "Adjust the domains of all continuous scales of this channel in the view together: syncTicks (align the ticks of dual / multiple y axes; aliases syncTicksFromZero, syncTicksOfDomainsFromZero) or a name registered with termchart::scale::register_group_transform.",
+          "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/unsupportedFn" }]
+        },
         "offset": {},
         "unknown": {},
         "utc": { "type": "boolean" },
@@ -418,7 +466,13 @@
         "label": { "type": ["boolean", "null"] },
         "labelFormatter": { "$ref": "#/$defs/formatter" },
         "tickCount": { "type": "number" },
-        "tickFilter": { "$ref": "#/$defs/expression" }
+        "tickFilter": { "$ref": "#/$defs/expression" },
+        "tickMethod": { "$ref": "#/$defs/tickMethod" },
+        "breaks": { "$ref": "#/$defs/breaks" },
+        "lineStroke": { "type": "string", "description": "Axis line color." },
+        "titleFill": { "type": "string", "description": "Axis title color." },
+        "labelTransform": { "type": "string", "description": "rotate(90) / rotate(-90) writes tick labels vertically (one upright character per row); other angles stay horizontal." },
+        "titleTransform": { "type": "string", "description": "rotate(±90) writes the left axis title vertically in the leftmost column." }
       },
       "additionalProperties": true
     },
@@ -442,7 +496,15 @@
         "title": { "type": ["string", "boolean", "null"] },
         "layout": {},
         "labelFormatter": { "$ref": "#/$defs/formatter" },
-        "maxRows": { "type": "number" }
+        "maxRows": { "type": "number" },
+        "itemMarker": {
+          "description": "Item marker: a symbol name (circle, square, line, diamond, triangle, star, heart, ...), one character, an image URL, a symbol registered as symbol.<name>, a shape tree, or an expression {expr} over d (item value; d.label, d.value, d.color) and i returning any of these.",
+          "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/exprObject" }, { "$ref": "#/$defs/shapeTree" }]
+        },
+        "itemLabelText": {
+          "description": "Item label: constant text or an expression over d.label / d.value and i.",
+          "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/exprObject" }, { "$ref": "#/$defs/unsupportedFn" }]
+        }
       },
       "additionalProperties": true
     },
@@ -515,7 +577,7 @@
       ]
     },
     "style": {
-      "description": "Visual style (fill, stroke, lineWidth, fillOpacity, opacity, radius, inset, shape, gradient, connect, ...). Values may be expressions. fill / stroke may be a gradient string (\"l(270) 0:#fff 1:#1890ff\", \"r(0.5, 0.5, 0.1) 0:#fff 1:#000\", CSS linear-gradient / radial-gradient) or a pattern {image: {type: dots | lines | squares, ...g-pattern options} | G element tree, repetition, transform: \"rotate(30deg)\"}; fillStyle (rough.js: hachure, cross-hatch, zigzag, dots, dashed) draws hatching.",
+      "description": "Visual style (fill, stroke, lineWidth, fillOpacity, opacity, radius, inset, shape, gradient, connect, ...). Values may be expressions. fill / stroke may be a gradient string (\"l(270) 0:#fff 1:#1890ff\", \"r(0.5, 0.5, 0.1) 0:#fff 1:#000\", CSS linear-gradient / radial-gradient) or a pattern {image: {type: dots | lines | squares, ...g-pattern options} | G element tree, repetition, transform: \"rotate(30deg)\"}; fillStyle (rough.js: hachure, cross-hatch, zigzag, dots, dashed) draws hatching and roughness jitters strokes and outlines. render (shape mark), pointerShape / pinShape (gauge) and shape (liquid) take a shape tree or a registered shape name; shadowColor + shadowBlur / shadowOffsetX / shadowOffsetY cast a blended shadow beside the mark (grey shadows need a known theme background); filter: \"blur(Npx)\" spreads a halo; transform: \"rotate(±90)\" writes text vertically; fontSize >= 24 draws text twice as large.",
       "type": "object",
       "additionalProperties": true
     },
@@ -621,12 +683,22 @@
         {
           "type": "object",
           "properties": {
-            "x": { "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "type": "object" }] },
-            "y": { "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "type": "object" }] }
+            "x": { "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "$ref": "#/$defs/viewportWidgetAxis" }] },
+            "y": { "anyOf": [{ "type": "boolean" }, { "type": "null" }, { "$ref": "#/$defs/viewportWidgetAxis" }] }
           },
           "additionalProperties": false
         }
       ]
+    },
+    "viewportWidgetAxis": {
+      "type": "object",
+      "properties": {
+        "values": { "type": "array" },
+        "labelFormatter": { "$ref": "#/$defs/formatter" },
+        "handleIconShape": { "$ref": "#/$defs/shapeTree", "description": "Slider handles: a symbol name / one character (drawn as a glyph in handleIconFill), a shape tree around the handle center, or a registered shape (called with label start / end)." },
+        "handleIconFill": { "type": "string" }
+      },
+      "additionalProperties": true
     },
     "terminal": {
       "description": "termchart-only options (ignored by G2).",

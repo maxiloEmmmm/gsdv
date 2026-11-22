@@ -58,9 +58,11 @@ spec ──prepare（与尺寸无关，可在后台线程）──▶ Prepared �
 | 数据变换 | filter slice sort sortBy pick rename fold map ema kde join venn regression；数据连接器 inline、column（`fetch` 由宿主负责） |
 | 比例尺 | linear log pow sqrt time band point ordinal identity sequential quantize quantile threshold；Extended Wilkinson 刻度、日历时间刻度、d3-format / strftime |
 | 坐标系 | cartesian transpose polar theta radial radar helix fisheye cartesian3D（相机、拖动旋转） |
-| 填充 | 纯色、渐变（`l(…)` / `r(…)` / CSS gradient）、图案（g-pattern 的 dots / lines / squares 或 G 图形树）、`viewStyle` 区域样式 |
+| 填充 | 纯色、渐变（`l(…)` / `r(…)` / CSS gradient）、图案（g-pattern 的 dots / lines / squares 或 G 图形树）、`viewStyle` 区域样式、阴影与光晕（`shadowColor` / `filter: blur()`）、rough 手绘抖动 |
+| 自定义图形 | G 图形树（spec 里的 JSON）或 Rust 注册闭包（`termchart::shape::register`）：shape mark `render`、图元形状 `<mark>.<shape>`、仪表盘指针 / 轴心、liquid 形状、slider 手柄、图例符号、框选手柄；比例尺组变换（`syncTicks`）与 `tickMethod` 也可以注册。`examples/custom_effects.rs` 重现 G2 示例里全部 JS 回调的效果 |
+| 文字 | `fontSize` ≥ 24 放大两倍（块字体；终端支持时适配器用 kitty 文字尺寸协议或 DEC 双宽双高行画真正的大字）、旋转 ±90° 竖排 |
 | 组合 | view spaceLayer spaceFlex facetRect repeatMatrix |
-| 组件 | 坐标轴（标签自动隐藏/截断，不旋转；独立 y 比例尺的副轴画在右侧）、分类与连续图例（上 / 下 / 左右竖排）、slider 与 scrollbar（一行的轨道，控制视口）、标题、数据标签（overlapHide / overlapDodgeY / exceedAdjust / overflowHide / contrastReverse）、tooltip + 十字线 |
+| 组件 | 坐标轴（标签自动隐藏/截断，`labelTransform: rotate(±90)` 竖排；断轴 `breaks`；独立 y 比例尺的副轴画在右侧）、分类与连续图例（上 / 下 / 左右竖排）、slider 与 scrollbar（一行的轨道，控制视口）、标题、数据标签（overlapHide / overlapDodgeY / exceedAdjust / overflowHide / contrastReverse）、tooltip + 十字线 |
 | 交互 | tooltip、legendFilter、legendHighlight、elementHighlight(ByColor/ByX)、elementSelect(ByColor/ByX)、brushX/Y/XY Filter 与 Highlight、滚轮缩放、键盘导航 |
 | 表达式 | 代替 JS 回调：`d.a.b`、`d.x[0]`、日期/数字/字符串方法、`Math.*`、三元、数组字面量 |
 
@@ -70,7 +72,8 @@ spec ──prepare（与尺寸无关，可在后台线程）──▶ Prepared �
 
 ## 与 termframe 集成
 
-开启 feature `termframe`：`termchart::adapter::draw(raster, &mut frame, x, y)` 把画布画进帧；`termchart::adapter::input(&event, x, y)` 把 crossterm 事件转成图表输入。完整示例：
+开启 feature `termframe`：`termchart::adapter::draw(raster, &mut frame, x, y)` 把画布画进帧（之后可选
+`ImageLayer::detect(&caps).draw(...)` 画图片、`TextLayer::detect(&caps).draw(...)` 画放大的文字）；`termchart::adapter::input(&event, x, y)` 把 crossterm 事件转成图表输入。完整示例：
 
 ```sh
 cargo run -p termchart --features termframe --example iperf3_live -- --demo   # 多流实时折线
