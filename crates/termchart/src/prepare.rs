@@ -2011,6 +2011,8 @@ fn prepare_view(
         visual: bool,
         members: Vec<(usize, Arc<str>)>,
         guide: Opt,
+        /// 提供标题字段的 mark（第一个有字段的）。
+        title_mark: Option<usize>,
     }
     let mut groups: Vec<(String, Group)> = Vec::new();
     for (mi, m) in marks.iter().enumerate() {
@@ -2053,6 +2055,7 @@ fn prepare_view(
                             visual: c.visual,
                             members: Vec::new(),
                             guide: Opt::Null,
+                            title_mark: None,
                         },
                     ));
                     groups.len() - 1
@@ -2090,7 +2093,11 @@ fn prepare_view(
                 g.descriptor = descriptor;
             }
             // 数组值字段展开出来的 `y.0`、`y.1` 在标题里收回成 `y`。
-            if let Some(f) = &c.field {
+            // G2 只用第一个 mark 的通道字段作标题（plot.ts "Use the fields of the first channel"）：
+            // 后面的 mark（groupY 的 `min of x` 等）不追加。
+            let first_mark = g.title_mark.is_none_or(|tm| tm == mi);
+            if let Some(f) = c.field.as_ref().filter(|_| first_mark) {
+                g.title_mark = Some(mi);
                 let base: Arc<str> = match f.rsplit_once('.') {
                     Some((head, tail))
                         if tail.chars().all(|ch| ch.is_ascii_digit()) && !head.is_empty() =>

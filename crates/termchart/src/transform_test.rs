@@ -321,6 +321,15 @@ fn group_merges_colors_at_the_same_xy_but_group_x_keeps_them() {
     apply(&opt! {"type" => "group", "size" => "sum"}, &mut s).unwrap();
     assert_eq!(s.index.len(), 1);
     assert_eq!(s.num("size", s.index[0]), 5.0);
+    // G2 groupN：内置 reducer 把字段名写成 `sum of v`（图例 / 轴标题，且与未聚合的同字段通道分开）。
+    assert_eq!(
+        s.channel("size").and_then(|c| c.field.as_deref()),
+        Some("sum of v")
+    );
+    assert_eq!(
+        s.channel("color").and_then(|c| c.field.as_deref()),
+        Some("c")
+    );
     let mut s = state(rows, &enc);
     apply(&opt! {"type" => "groupX", "size" => "sum"}, &mut s).unwrap();
     assert_eq!(s.index.len(), 2);

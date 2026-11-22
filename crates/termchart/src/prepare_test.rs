@@ -584,3 +584,23 @@ fn null_is_its_own_color_category() {
     let legend = text.lines().next().unwrap();
     assert!(legend.contains("■ M  ■ null  ■ F"), "{legend}");
 }
+
+#[test]
+fn scale_title_fields_come_from_the_first_mark_only() {
+    let spec = r#"{"type": "view",
+        "data": [{"k": "a", "v": 1}, {"k": "a", "v": 3}, {"k": "b", "v": 2}],
+        "children": [
+          {"type": "point", "encode": {"x": "v", "y": "k"}},
+          {"type": "point", "encode": {"x": "v", "y": "k"},
+           "transform": [{"type": "groupY", "x": "median"}]}
+        ]}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    let prep = c.prepare().expect("prepared");
+    let x = prep.views[0]
+        .scales
+        .iter()
+        .find(|s| &*s.name == "x")
+        .expect("x");
+    // G2：标题用第一个 mark 的通道字段；第二个 mark 的 `median of v` 不追加。
+    assert_eq!(x.fields.iter().map(|f| &**f).collect::<Vec<_>>(), ["v"]);
+}

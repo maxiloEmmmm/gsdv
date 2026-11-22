@@ -24,6 +24,20 @@ fn set_num(state: &mut MarkState, name: &str, values: Vec<f64>, field: Option<Ar
     });
 }
 
+/// 聚合后通道的字段名（G2 groupN 的 builtinFormatter）：内置 reducer 输出 `sum of sold`，
+/// 没有源字段时就是 reducer 名（`count`）；其余 reducer 保留源字段。
+fn reduced_field(reducer: &str, field: Option<Arc<str>>) -> Option<Arc<str>> {
+    match reducer {
+        "count" | "sum" | "mean" | "median" | "max" | "min" | "first" | "last" => {
+            Some(match field {
+                Some(f) => Arc::from(format!("{reducer} of {f}")),
+                None => Arc::from(reducer),
+            })
+        }
+        _ => field,
+    }
+}
+
 fn field_of(state: &MarkState, name: &str) -> Option<Arc<str>> {
     state.channel(name).and_then(|c| c.field.clone())
 }
@@ -577,10 +591,7 @@ fn group(spec: &Opt, state: &mut MarkState, by: &[&str], with_series: bool) {
                 .collect();
             out[g[0] as usize] = reduce(reducer, &values);
         }
-        let field = source
-            .as_ref()
-            .and_then(|c| c.field.clone())
-            .or_else(|| (reducer == "count").then(|| Arc::from("count")));
+        let field = reduced_field(reducer, source.as_ref().and_then(|c| c.field.clone()));
         set_num(state, channel, out, field);
     }
     state.index = groups.iter().map(|g| g[0]).collect();
@@ -704,9 +715,7 @@ fn bin_x(spec: &Opt, state: &mut MarkState) {
                 .collect();
             out[g[0] as usize] = reduce(reducer, &vals);
         }
-        let field = source
-            .and_then(|c| c.field.clone())
-            .or_else(|| (reducer == "count").then(|| Arc::from("count")));
+        let field = reduced_field(reducer, source.and_then(|c| c.field.clone()));
         outputs.push((channel.clone(), out, field));
     }
     for key in &order {
