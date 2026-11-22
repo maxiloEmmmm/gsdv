@@ -10,7 +10,7 @@ mod more;
 mod special;
 pub mod svgpath;
 
-pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text};
+pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text, cell_edge};
 pub use component::is_component;
 mod hierarchy;
 mod relation;

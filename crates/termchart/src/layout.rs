@@ -810,7 +810,7 @@ fn layout_view(
             &mut labels,
         );
     }
-    label_transforms(view, &mut labels, (vx, vy, vw, vh));
+    label_transforms(view, &mut labels, (vx, vy, vw, vh), elements);
     ViewPlan {
         rect,
         plot: (plot_x, plot_y, plot_w, plot_h),
@@ -1435,6 +1435,10 @@ fn place_labels(
             .str()
             .and_then(Rgb::parse)
             .or_else(|| spec.get("fill").str().and_then(Rgb::parse));
+        let fill_expr = match spec.at("style").get("fill") {
+            Opt::Null => row_expr(spec.get("fill")),
+            o => row_expr(o),
+        };
         let dx = spec
             .get("dx")
             .num()
@@ -1448,167 +1452,352 @@ fn place_labels(
             .unwrap_or(0.0)
             / 16.0;
         let selector = spec.get("selector").str();
+        // G2 的 textAlign / textBaseline（标签选项顶层或 style 里）。
+        // 可以是逐行表达式（例如树图按是否叶子节点选 start / end）。
+        let align_opt = match spec.get("textAlign") {
+            Opt::Null => spec.at("style").get("textAlign"),
+            o => o,
+        };
+        let align_expr = row_expr(align_opt);
+        let static_align = align_opt.str().and_then(Align::parse);
+        let baseline_opt = match spec.get("textBaseline") {
+            Opt::Null => spec.at("style").get("textBaseline"),
+            o => o,
+        };
+        let baseline_expr = row_expr(baseline_opt);
+        let static_baseline = baseline_opt.str().map(str::to_string);
         for el in elements {
             let st = &m.state;
-            let row = Row {
-                table: &st.data,
-                index: el.index as usize,
-            };
-            // 文字来源：字段名 / 表达式 / 通道名。
-            let raw = match spec.get("text") {
-                Opt::Str(f) if st.data.column(f).is_some() => st.data.get(el.index as usize, f),
-                Opt::Str(f) if st.channel(f).is_some() => st.value(f, el.index),
-                Opt::Str(s) => Expr::parse(s)
-                    .map(|e| e.eval(&RowScope { row, value: None }))
-                    .unwrap_or_else(|_| Value::from(s.to_string())),
-                Opt::Func(f) => f(row, None),
-                Opt::Num(n) => Value::Num(*n),
-                o @ Opt::Obj(_) => match row_expr(o) {
-                    Some(e) => e.eval(&RowScope { row, value: None }),
-                    None => continue,
-                },
-                _ => continue,
-            };
-            let eval_row = |e: &Expr| e.eval(&RowScope { row, value: None });
-            let position = position_expr
-                .as_ref()
-                .map_or_else(|| static_position.clone(), |e| eval_row(e).to_string());
-            let dx = dx_expr
-                .as_ref()
-                .and_then(|e| eval_row(e).as_f64())
-                .map_or(dx, |v| v / 8.0);
-            let dy = dy_expr
-                .as_ref()
-                .and_then(|e| eval_row(e).as_f64())
-                .map_or(dy, |v| v / 16.0);
-            let text = match &formatter {
-                Some(crate::scale::Formatter::Number(f)) => raw
-                    .as_f64()
-                    .map_or_else(|| raw.to_string(), |x| f.format(x)),
-                Some(crate::scale::Formatter::Expr(e)) => e
-                    .eval(&RowScope {
-                        row,
-                        value: Some(raw.clone()),
-                    })
-                    .to_string(),
-                Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
-                    || raw.to_string(),
-                    |x| crate::format::time_format(x as i64, p, 0),
-                ),
-                None => raw.to_string(),
-            };
-            if text.is_empty() {
-                continue;
-            }
-            // 系列图元（折线）：标签放在 selector 选中的点（默认最后一个）。
-            let anchor_points: Vec<(f64, f64)> = if el.series.len() > 1 && &*m.kind != "polygon" {
-                let i = match selector {
-                    Some("first") => 0,
-                    _ => el.points.len() - 1,
+            // 系列图元（折线、面积）：G2 给每个点一个标签（文字取该点所在行），selector 选 first / last。
+            // 其他图元：一个标签，锚在图元包围盒上。
+            let series_targets = el.series.len() > 1 && &*m.kind != "polygon";
+            let targets: Vec<(u32, Vec<(f64, f64)>)> = if series_targets {
+                let n = el.series.len().min(el.points.len());
+                let pick: Vec<usize> = match selector {
+                    Some("first") => vec![0],
+                    Some("last") => vec![n.saturating_sub(1)],
+                    None => (0..n).collect(),
+                    // 不认识的 selector（G2 会报错）：退回最后一个点。
+                    Some(_) => vec![n.saturating_sub(1)],
                 };
-                vec![el.points[i.min(el.points.len() - 1)]]
+                pick.into_iter()
+                    .filter(|&k| k < n)
+                    .map(|k| (el.series[k], vec![el.points[k]]))
+                    .collect()
             } else {
-                el.points.clone()
+                vec![(el.index, el.points.clone())]
             };
-            let (x0, y0, x1, y1) = anchor_points.iter().fold(
-                (
-                    f64::INFINITY,
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                ),
-                |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
-            );
-            // 区域图元的内部标签（G2 `inferNonCircularStyle`：left / top 等位置在图元边界以内），
-            // 可按图元宽度截断（`textOverflow`）。
-            if inside && !kind.polar && el.norm.len() >= 2 {
-                if let Some(l) = inside_label(&text, &position, (x0, y0, x1, y1), (dx, dy), clip) {
+            for (row_index, anchor_points) in targets {
+                let row = Row {
+                    table: &st.data,
+                    index: row_index as usize,
+                };
+                // 文字来源：字段名 / 表达式 / 通道名。
+                let raw = match spec.get("text") {
+                    Opt::Str(f) if st.data.column(f).is_some() => {
+                        st.data.get(row_index as usize, f)
+                    }
+                    Opt::Str(f) if st.channel(f).is_some() => st.value(f, row_index),
+                    // 既不是字段也不是通道：表达式；普通单词（例如 'hazardous'）求不出值时按常量文字。
+                    Opt::Str(s) => match Expr::parse(s) {
+                        Ok(e) => {
+                            let v = e.eval(&RowScope { row, value: None });
+                            let word = s
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-'));
+                            if v.is_null() && word {
+                                Value::from(s.to_string())
+                            } else {
+                                v
+                            }
+                        }
+                        // G2 spec 模式的 `{…}` 模板表达式不支持：不画，免得把源码当标签显示出来。
+                        Err(_) if s.starts_with('{') && s.ends_with('}') => continue,
+                        Err(_) => Value::from(s.to_string()),
+                    },
+                    Opt::Func(f) => f(row, None),
+                    Opt::Num(n) => Value::Num(*n),
+                    o @ Opt::Obj(_) => match row_expr(o) {
+                        Some(e) => e.eval(&RowScope { row, value: None }),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                let eval_row = |e: &Expr| e.eval(&RowScope { row, value: None });
+                // fill 也可以是逐行表达式（例如大值白字、小值黑字）。
+                let fill = fill_expr
+                    .as_ref()
+                    .and_then(|e| Rgb::parse(&eval_row(e).to_string()))
+                    .or(fill);
+                let position = position_expr
+                    .as_ref()
+                    .map_or_else(|| static_position.clone(), |e| eval_row(e).to_string());
+                let dx = dx_expr
+                    .as_ref()
+                    .and_then(|e| eval_row(e).as_f64())
+                    .map_or(dx, |v| v / 8.0);
+                let dy = dy_expr
+                    .as_ref()
+                    .and_then(|e| eval_row(e).as_f64())
+                    .map_or(dy, |v| v / 16.0);
+                let text = match &formatter {
+                    Some(crate::scale::Formatter::Number(f)) => raw
+                        .as_f64()
+                        .map_or_else(|| raw.to_string(), |x| f.format(x)),
+                    Some(crate::scale::Formatter::Expr(e)) => e
+                        .eval(&RowScope {
+                            row,
+                            value: Some(raw.clone()),
+                        })
+                        .to_string(),
+                    Some(crate::scale::Formatter::Time(p)) => raw.as_f64().map_or_else(
+                        || raw.to_string(),
+                        |x| crate::format::time_format(x as i64, p, 0),
+                    ),
+                    None => raw.to_string(),
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let (x0, y0, x1, y1) = anchor_points.iter().fold(
+                    (
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ),
+                    |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+                );
+                if !(x0.is_finite() && y0.is_finite()) {
+                    continue;
+                }
+                // 区域图元的内部标签（G2 `inferNonCircularStyle`：left / top 等位置在图元边界以内），
+                // 可按图元宽度截断（`textOverflow`）。
+                if inside && !kind.polar && el.norm.len() >= 2 {
+                    if let Some(l) =
+                        inside_label(&text, &position, (x0, y0, x1, y1), (dx, dy), clip)
+                    {
+                        out.push(LabelPlan {
+                            element: el.id,
+                            width: width(&l.0),
+                            text: l.0,
+                            x: l.1,
+                            y: l.2,
+                            color: fill,
+                            background: (spec.get("background").bool() != Some(false))
+                                .then_some(el.color),
+                            show: true,
+                            connector: Vec::new(),
+                        });
+                    }
+                    continue;
+                }
+                // 多行文字（`\n`）：每行一个标签，整块按位置对齐（上方的标签向上堆叠）。
+                let lines: Vec<&str> = text.split('\n').collect();
+                let w = lines
+                    .iter()
+                    .map(|l| f64::from(width(l)))
+                    .fold(0.0, f64::max);
+                let block = lines.len() as f64;
+                let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                let mut connector = Vec::new();
+                // (左边, 第一行的行, 背景, 对齐时的锚点 x)
+                let (lx, ly, background, anchor) = if kind.polar && el.norm.len() >= 4 {
+                    // 扇形：沿角平分线放在内部或外部。
+                    let ((ox, oy), radius) = coord.center();
+                    let mid_norm = (
+                        (el.norm[0].0 + el.norm[2].0) / 2.0,
+                        (el.norm[0].1 + el.norm[2].1) / 2.0,
+                    );
+                    let mid = coord.map(mid_norm);
+                    let (dxn, dyn_) = (mid.0 - ox, (mid.1 - oy) / coord.aspect);
+                    let len = (dxn * dxn + dyn_ * dyn_).sqrt().max(1e-9);
+                    if position == "outside" || position == "spider" {
+                        let r = radius + 2.0;
+                        let px = ox + dxn / len * r;
+                        let py = oy + dyn_ / len * r * coord.aspect;
+                        connector = vec![
+                            (
+                                ox + dxn / len * radius,
+                                oy + dyn_ / len * radius * coord.aspect,
+                            ),
+                            (px, py),
+                        ];
+                        let lx = if px >= ox { px + 1.0 } else { px - w - 1.0 };
+                        (lx, py - block / 2.0, None, None)
+                    } else {
+                        (mid.0 - w / 2.0, mid.1 - block / 2.0, Some(el.color), None)
+                    }
+                } else if let Some((ax, ay)) = label_offset(spec, (x0, y0, x1, y1)) {
+                    // G2 标签的 x / y（px 或百分比）：相对图元包围盒左上角的锚点。
+                    let text_align = align_expr
+                        .as_ref()
+                        .and_then(|e| Align::parse(&eval_row(e).to_string()))
+                        .or(static_align)
+                        .unwrap_or(Align::Start);
+                    let baseline = baseline_expr
+                        .as_ref()
+                        .map(|e| eval_row(e).to_string())
+                        .or_else(|| static_baseline.clone());
+                    let ly = match baseline.as_deref() {
+                        Some("top" | "hanging") => ay.floor(),
+                        Some("bottom" | "alphabetic") => (ay - block).round(),
+                        _ => ay - block / 2.0,
+                    };
+                    (text_align.left(ax, w), ly, None, Some((text_align, ax)))
+                } else {
+                    // 终端默认：标签放在图元外侧、隔一格（top 在上一行，left / right 在左右）。
+                    // 显式写了与默认不同的 textAlign 时按 G2 语义：以图元该侧的边为锚点对齐
+                    // （例如 position 'left' + textAlign 'start'：从点的位置向右写）。
+                    let middle = cy - block / 2.0;
+                    let above = y0 - block;
+                    let (default, anchor_x) = match position.as_str() {
+                        "inside" | "center" => (Align::Center, cx),
+                        "left" | "bottom-left" | "bottomLeft" => (Align::End, x0),
+                        "right" | "bottom-right" | "bottomRight" => (Align::Start, x1),
+                        "top-left" | "topLeft" => (Align::Start, x0),
+                        "top-right" | "topRight" => (Align::End, x1),
+                        _ if kind.transposed && el.norm.len() >= 4 => (Align::Start, x1),
+                        _ => (Align::Center, cx),
+                    };
+                    let ly = match position.as_str() {
+                        "bottom" | "bottom-left" | "bottomLeft" | "bottom-right"
+                        | "bottomRight" => y1,
+                        "top-left" | "topLeft" | "top-right" | "topRight" => above,
+                        "inside" | "center" | "left" | "right" => middle,
+                        _ if kind.transposed && el.norm.len() >= 4 => middle,
+                        _ => above,
+                    };
+                    // textBaseline：middle 锚点上的标签按 G2 基线上下移动（bottom = 文字在锚点所在行的上方，
+                    // top = 下方；锚点所在行留给图元本身，例如 lineY 的线）。
+                    let text_baseline = baseline_expr
+                        .as_ref()
+                        .map(|e| eval_row(e).to_string())
+                        .or_else(|| static_baseline.clone());
+                    let ly = match (text_baseline.as_deref(), ly == middle) {
+                        (Some("bottom" | "alphabetic"), true) => cy.floor() - block,
+                        (Some("top" | "hanging"), true) => cy.floor() + 1.0,
+                        (Some("top" | "hanging"), false) if ly == above => y0,
+                        _ => ly,
+                    };
+                    let background =
+                        matches!(position.as_str(), "inside" | "center").then_some(el.color);
+                    let text_align = align_expr
+                        .as_ref()
+                        .and_then(|e| Align::parse(&eval_row(e).to_string()))
+                        .or(static_align);
+                    match text_align.filter(|a| *a != default) {
+                        Some(a) => (a.left(anchor_x, w), ly, background, Some((a, anchor_x))),
+                        None => {
+                            let lx = match (position.as_str(), default) {
+                                // 按图元占用的整格边界留一格空隙（条的末端可能是半格字形）。
+                                ("left", _) => x0.floor() - w - 1.0,
+                                ("right", _) => {
+                                    // 同一图元已有的标签（例如溢出条外的数值）后面再接着放。
+                                    out.iter()
+                                        .filter(|l| l.element == el.id && l.y == ly.round() as i32)
+                                        .map(|l| f64::from(l.x + l.width + 1))
+                                        .fold(x1.ceil() + 1.0, f64::max)
+                                }
+                                (_, Align::Start) if anchor_x == x1 && x1 > x0 => x1.ceil() + 1.0,
+                                (_, a) => a.left(anchor_x, w),
+                            };
+                            (lx, ly, background, Some((default, anchor_x)))
+                        }
+                    }
+                };
+                let background = if spec.get("background").bool() == Some(false) {
+                    None
+                } else {
+                    background
+                };
+                for (k, line) in lines.iter().enumerate() {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let lw = f64::from(width(line));
+                    // 多行：每行按同一对齐方式各自定位。
+                    let left = match anchor {
+                        Some((a, _)) if lines.len() > 1 => match a {
+                            Align::Start => lx,
+                            Align::End => lx + w - lw,
+                            Align::Center => lx + (w - lw) / 2.0,
+                        },
+                        _ if lines.len() > 1 => lx + (w - lw) / 2.0,
+                        _ => lx,
+                    };
                     out.push(LabelPlan {
                         element: el.id,
-                        width: width(&l.0),
-                        text: l.0,
-                        x: l.1,
-                        y: l.2,
+                        text: (*line).to_string(),
+                        x: (left + dx).round() as i32,
+                        y: (ly + k as f64 + dy).round() as i32,
+                        width: lw as i32,
                         color: fill,
-                        background: (spec.get("background").bool() != Some(false))
-                            .then_some(el.color),
+                        background,
                         show: true,
-                        connector: Vec::new(),
+                        connector: if k == 0 {
+                            connector.clone()
+                        } else {
+                            Vec::new()
+                        },
                     });
                 }
-                continue;
             }
-            let w = f64::from(width(&text));
-            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            let mut connector = Vec::new();
-            let (lx, ly, background) = if kind.polar && el.norm.len() >= 4 {
-                // 扇形：沿角平分线放在内部或外部。
-                let ((ox, oy), radius) = coord.center();
-                let mid_norm = (
-                    (el.norm[0].0 + el.norm[2].0) / 2.0,
-                    (el.norm[0].1 + el.norm[2].1) / 2.0,
-                );
-                let mid = coord.map(mid_norm);
-                let (dxn, dyn_) = (mid.0 - ox, (mid.1 - oy) / coord.aspect);
-                let len = (dxn * dxn + dyn_ * dyn_).sqrt().max(1e-9);
-                if position == "outside" || position == "spider" {
-                    let r = radius + 2.0;
-                    let px = ox + dxn / len * r;
-                    let py = oy + dyn_ / len * r * coord.aspect;
-                    connector = vec![
-                        (
-                            ox + dxn / len * radius,
-                            oy + dyn_ / len * radius * coord.aspect,
-                        ),
-                        (px, py),
-                    ];
-                    let lx = if px >= ox { px + 1.0 } else { px - w - 1.0 };
-                    (lx, py - 0.5, None)
-                } else {
-                    (mid.0 - w / 2.0, mid.1 - 0.5, Some(el.color))
-                }
-            } else {
-                match position.as_str() {
-                    "inside" | "center" => (cx - w / 2.0, cy - 0.5, Some(el.color)),
-                    "bottom" => (cx - w / 2.0, y1, None),
-                    // `inside: true`（G2 语义）：放在图元内部靠这一侧，背景是图元颜色。
-                    "left" if inside => (x0.floor() + 1.0, cy - 0.5, Some(el.color)),
-                    "right" if inside => (x1.ceil() - w - 1.0, cy - 0.5, Some(el.color)),
-                    // 按图元占用的整格边界留一格空隙（条的末端可能是半格字形）；
-                    // 同一图元已有的标签（例如溢出条外的数值）后面再接着放。
-                    "left" => (x0.floor() - w - 1.0, cy - 0.5, None),
-                    "right" => {
-                        let after = out
-                            .iter()
-                            .filter(|l| l.element == el.id && l.y == (cy - 0.5).round() as i32)
-                            .map(|l| f64::from(l.x + l.width + 1))
-                            .fold(x1.ceil() + 1.0, f64::max);
-                        (after, cy - 0.5, None)
-                    }
-                    "top-left" | "topLeft" => (x0, y0 - 1.0, None),
-                    "top-right" | "topRight" => (x1 - w, y0 - 1.0, None),
-                    _ if kind.transposed && el.norm.len() >= 4 => (x1.ceil() + 1.0, cy - 0.5, None),
-                    _ => (cx - w / 2.0, y0 - 1.0, None),
-                }
-            };
-            let background = if spec.get("background").bool() == Some(false) {
-                None
-            } else {
-                background
-            };
-            out.push(LabelPlan {
-                element: el.id,
-                text,
-                x: (lx + dx).round() as i32,
-                y: (ly + dy).round() as i32,
-                width: w as i32,
-                color: fill,
-                background,
-                show: true,
-                connector,
-            });
         }
         let _ = (scales, view);
+    }
+}
+
+/// 标签选项 `x` / `y`（G2 `inferNonCircularStyle`：px 或 `'50%'`，相对图元包围盒左上角）。
+/// 两个都没写时返回 `None`；只写一个时另一个取包围盒中心。
+fn label_offset(spec: &Opt, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Option<(f64, f64)> {
+    let along = |o: &Opt, len: f64, per_cell: f64| -> Option<f64> {
+        match o {
+            Opt::Num(px) => Some(px / per_cell),
+            Opt::Str(s) => s
+                .strip_suffix('%')
+                .and_then(|p| p.trim().parse::<f64>().ok())
+                .map(|p| p / 100.0 * len),
+            _ => None,
+        }
+    };
+    let ox = along(spec.get("x"), x1 - x0, 8.0);
+    let oy = along(spec.get("y"), y1 - y0, 16.0);
+    if ox.is_none() && oy.is_none() {
+        return None;
+    }
+    Some((
+        x0 + ox.unwrap_or((x1 - x0) / 2.0),
+        y0 + oy.unwrap_or((y1 - y0) / 2.0),
+    ))
+}
+
+/// 标签的水平对齐（G2 textAlign）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Start,
+    Center,
+    End,
+}
+
+impl Align {
+    /// G2 textAlign 关键字。
+    fn parse(s: &str) -> Option<Align> {
+        match s {
+            "start" | "left" => Some(Align::Start),
+            "end" | "right" => Some(Align::End),
+            "center" | "middle" => Some(Align::Center),
+            _ => None,
+        }
+    }
+
+    /// 以 `anchor` 为锚点、宽 `w` 的文字左边。
+    fn left(self, anchor: f64, w: f64) -> f64 {
+        match self {
+            Align::Start => anchor,
+            Align::Center => anchor - w / 2.0,
+            Align::End => anchor - w,
+        }
     }
 }
 
@@ -1668,8 +1857,51 @@ fn inside_label(
     Some((text, x, row))
 }
 
+/// 把标签收进视图（终端里画到画布外的文字直接丢失）。
+///
+/// 纵向：同一图元的标签整体平移（保留多行、多个标签之间的相对位置）。
+/// 横向：超出不到一半时平移；超出更多（例如条末端的长标签）时截断到剩余宽度，
+/// 剩余不足 4 格才平移——平移太多会盖住别的图元，也和自己的图元脱离。
+fn keep_in_view(labels: &mut [LabelPlan], (vx, vy, vw, vh): (i32, i32, i32, i32)) {
+    let (top, bottom) = (vy, vy + vh - 1);
+    let mut shift: HashMap<u32, i32> = HashMap::new();
+    for l in labels.iter().filter(|l| l.y < top) {
+        let e = shift.entry(l.element).or_insert(0);
+        *e = (*e).max(top - l.y);
+    }
+    for l in labels.iter().filter(|l| l.y > bottom) {
+        let e = shift.entry(l.element).or_insert(0);
+        if *e <= 0 {
+            *e = (*e).min(bottom - l.y);
+        }
+    }
+    for l in labels.iter_mut() {
+        l.y = (l.y + shift.get(&l.element).copied().unwrap_or(0)).clamp(top, bottom.max(top));
+        let right = vx + vw;
+        let over = l.x + l.width - right;
+        if over > 0 {
+            let room = right - l.x;
+            if over * 2 > l.width && room >= 4 {
+                l.text = truncate(&l.text, room);
+                l.width = width(&l.text);
+            } else {
+                l.x = (right - l.width).max(vx);
+            }
+        }
+        if l.x < vx {
+            l.x = vx;
+        }
+    }
+}
+
 /// 标签变换：overlapHide（默认）、overlapDodgeY、exceedAdjust、overflowHide、contrastReverse。
-fn label_transforms(view: &ViewPrep, labels: &mut [LabelPlan], rect: (i32, i32, i32, i32)) {
+/// 最后把标签收进视图（终端里画到画布外的文字会被截掉）。
+fn label_transforms(
+    view: &ViewPrep,
+    labels: &mut [LabelPlan],
+    rect: (i32, i32, i32, i32),
+    elements: &[Element],
+) {
     let mut transforms: Vec<String> = view
         .opts
         .get("labelTransform")
@@ -1706,9 +1938,18 @@ fn label_transforms(view: &ViewPrep, labels: &mut [LabelPlan], rect: (i32, i32, 
                     }
                 }
             }
+            // G2 overflowHide：标签超出所属图元的包围盒就隐藏（按图元占用的整格算）。
             "overflowHide" => {
                 for l in labels.iter_mut() {
-                    if l.x < vx || l.x + l.width > vx + vw || l.y < vy || l.y >= vy + vh {
+                    let el = elements
+                        .get(l.element as usize)
+                        .filter(|e| e.id == l.element)
+                        .or_else(|| elements.iter().find(|e| e.id == l.element));
+                    let Some(el) = el else { continue };
+                    let (x0, y0, x1, y1) = el.bbox;
+                    let (bx0, by0) = (crate::mark::cell_edge(x0) as i32, y0.floor() as i32);
+                    let (bx1, by1) = (crate::mark::cell_edge(x1) as i32, y1.ceil() as i32);
+                    if l.x < bx0 || l.x + l.width > bx1 || l.y < by0 || l.y >= by1 {
                         l.show = false;
                     }
                 }
@@ -1716,6 +1957,7 @@ fn label_transforms(view: &ViewPrep, labels: &mut [LabelPlan], rect: (i32, i32, 
             _ => {}
         }
     }
+    keep_in_view(labels, rect);
     // 默认做 overlapHide：后面的标签与已显示的重叠就隐藏（终端里重叠的文字无法辨认）。
     let mut shown: Vec<(i32, i32, i32)> = Vec::new();
     for l in labels.iter_mut() {

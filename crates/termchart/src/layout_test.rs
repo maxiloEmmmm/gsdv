@@ -235,3 +235,86 @@ fn jitter_spreads_points_across_their_band() {
     };
     assert!(spread(&a) > 0.2 && spread(&b) > 0.2, "{xs:?}");
 }
+
+fn labels_of(c: &Chart) -> Vec<(String, i32, i32, bool)> {
+    c.plan().unwrap().views[0]
+        .labels
+        .iter()
+        .map(|l| (l.text.clone(), l.x, l.y, l.show))
+        .collect()
+}
+
+#[test]
+fn line_labels_every_point_with_its_own_row_text() {
+    let data = r#"[{"x": 1, "y": 10}, {"x": 2, "y": 20}, {"x": 3, "y": 30}]"#;
+    let spec = format!(
+        r#"{{"type": "line", "data": {data}, "encode": {{"x": "x", "y": "y"}},
+             "labels": [{{"text": "y"}}], "legend": false}}"#
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let texts: Vec<String> = labels_of(&c).into_iter().map(|l| l.0).collect();
+    assert_eq!(texts, vec!["10", "20", "30"]);
+    // selector: 'last' 只标最后一个点，文字取最后一行（不是系列第一行）。
+    let spec = spec.replace(r#""text": "y""#, r#""text": "y", "selector": "last""#);
+    let (c, _) = render(&spec, 60, 16);
+    let texts: Vec<String> = labels_of(&c).into_iter().map(|l| l.0).collect();
+    assert_eq!(texts, vec!["30"]);
+}
+
+#[test]
+fn multi_line_label_text_is_split_into_rows() {
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 5}],
+        "encode": {"x": "k", "y": "v"},
+        "labels": [{"text": {"expr": "d.k + '\n' + d.v"}, "position": "inside"}],
+        "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 30, 12);
+    let labels = labels_of(&c);
+    assert_eq!(labels.len(), 2, "{labels:?}\n{text}");
+    assert_eq!((labels[0].0.as_str(), labels[1].0.as_str()), ("a", "5"));
+    assert_eq!(labels[1].2, labels[0].2 + 1);
+}
+
+#[test]
+fn label_past_the_right_edge_stays_on_canvas() {
+    // lineY 的标签放在线的右侧：超出画布时收进来，而不是画到画布外丢掉；
+    // 普通单词的 text（不是字段）按常量文字显示。
+    let spec = r#"{"type": "view", "data": [{"x": "a", "y": 1}, {"x": "b", "y": 3}],
+        "axis": false, "legend": false,
+        "children": [
+          {"type": "interval", "encode": {"x": "x", "y": "y"}},
+          {"type": "lineY", "data": [2], "labels": [{"text": "limit", "position": "right"}]}
+        ]}"#;
+    let (_, text) = render(spec, 40, 12);
+    assert!(text.contains("limit"), "{text}");
+}
+
+#[test]
+fn explicit_text_align_anchors_label_at_element_edge() {
+    // position 'left' + textAlign 'start'（G2 point-label）：从点的位置向右写，不跑到点左边。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1, "n": "name"}],
+        "encode": {"x": "x", "y": "y", "shape": "point"},
+        "scale": {"x": {"domain": [0, 2]}, "y": {"domain": [0, 2]}},
+        "labels": [{"text": "n", "position": "left", "textAlign": "start", "dx": 10}],
+        "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 41, 11);
+    let row = text.lines().find(|l| l.contains('●')).unwrap();
+    let point = row.chars().position(|c| c == '●').unwrap();
+    let label = row.find("name").map(|b| row[..b].chars().count()).unwrap();
+    assert!(label > point, "{text}");
+}
+
+#[test]
+fn overflow_hide_hides_labels_wider_than_their_bar() {
+    let rows: Vec<String> = (0..10)
+        .map(|i| format!(r#"{{"k": "c{i}", "v": {}}}"#, i + 1))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{}], "encode": {{"x": "k", "y": "v"}},
+             "labels": [{{"text": {{"expr": "'value ' + d.v"}}, "position": "inside",
+                          "transform": [{{"type": "overflowHide"}}]}}],
+             "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 40, 12);
+    assert!(labels_of(&c).iter().all(|l| !l.3), "{text}");
+}

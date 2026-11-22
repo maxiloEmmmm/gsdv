@@ -601,7 +601,49 @@ fn draw_labels(
             }
             None => (l.x, l.y),
         };
-        raster.text(x, y, &l.text, style, i32::from(raster.width()));
+        if l.background.is_some() {
+            raster.text(x, y, &l.text, style, i32::from(raster.width()));
+            continue;
+        }
+        // 没有指定背景的标签压在实心色块（例如条的末端）上时，用色块颜色作底、对比色写字，
+        // 否则字形替换掉 █ 之后这一格变成终端背景，像在条上挖了个洞。
+        let mut cx = x;
+        for ch in l.text.chars() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
+            if w == 0 {
+                continue;
+            }
+            if cx + w > i32::from(raster.width()) {
+                break;
+            }
+            let under = (0..w).find_map(|k| {
+                let (ux, uy) = (u16::try_from(cx + k).ok()?, u16::try_from(y).ok()?);
+                let c = raster.cell(ux, uy);
+                (c.ch == '█').then_some(c.fg).flatten()
+            });
+            let cell_style = match under {
+                Some(bg) => Style {
+                    fg: Some(contrast_text(bg, l.color)),
+                    bg: Some(bg),
+                    attrs: style.attrs,
+                },
+                None => style,
+            };
+            raster.put(cx, y, ch, cell_style);
+            cx += w;
+        }
+    }
+}
+
+/// 写在色块 `bg` 上的文字颜色：指定颜色对比度够（≥ 3）就用它，否则取黑白里对比度高的。
+fn contrast_text(bg: Rgb, preferred: Option<Rgb>) -> Rgb {
+    if let Some(c) = preferred.filter(|c| bg.contrast(*c) >= 3.0) {
+        return c;
+    }
+    if bg.contrast(Rgb(0, 0, 0)) >= bg.contrast(Rgb(255, 255, 255)) {
+        Rgb(0, 0, 0)
+    } else {
+        Rgb(255, 255, 255)
     }
 }
 
