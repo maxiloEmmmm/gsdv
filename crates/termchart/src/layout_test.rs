@@ -121,3 +121,27 @@ fn cell_heatmap_rows_have_uniform_height_and_no_padding() {
         .unwrap();
     assert!((next.norm[0].0 - first.norm[1].0).abs() < 1e-9);
 }
+
+#[test]
+fn interval_max_width_and_size_limit_bar_width_in_pixels() {
+    // maxWidth 80px ≈ 10 格；size 通道 40px ≈ 5 格。都以带中心为准。
+    let data = r#"[{"k": "a", "v": 1}, {"k": "b", "v": 1}]"#;
+    for (encode, want) in [
+        (
+            r#""encode": {"x": "k", "y": "v"}, "style": {"maxWidth": 80}"#,
+            10,
+        ),
+        (r#""encode": {"x": "k", "y": "v", "size": 40}"#, 5),
+    ] {
+        let spec = format!(
+            r#"{{"type": "interval", "data": {data}, {encode}, "axis": false, "legend": false}}"#
+        );
+        let (_, text) = render(&spec, 80, 10);
+        let r = runs(text.lines().nth(6).unwrap());
+        assert_eq!(r.len(), 2, "{text}");
+        assert!(r.iter().all(|&(_, w)| w == want), "{encode}: {r:?}\n{text}");
+        // 居中：第一根柱子的中心在第一个带（40 格）的中心附近。
+        let mid = r[0].0 as f64 + r[0].1 as f64 / 2.0;
+        assert!((mid - 20.0).abs() <= 1.5, "{mid}\n{text}");
+    }
+}

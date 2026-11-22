@@ -46,6 +46,18 @@ impl Mark for Interval {
             1.0
         };
         let width = group_width * ratio;
+        // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
+        let sizes = ctx.v("size");
+        let size_scale = {
+            let len = if ctx.kind.polar {
+                ctx.coord.width
+            } else if ctx.kind.transposed {
+                ctx.coord.height * 16.0 / 8.0
+            } else {
+                ctx.coord.width
+            };
+            1.0 / (8.0 * len.max(1.0))
+        };
         for &i in &ctx.state.index {
             let r = i as usize;
             let x = xs[r];
@@ -61,7 +73,13 @@ impl Mark for Interval {
             let offset =
                 series.map_or(0.0, |s| if s[r].is_nan() { 0.0 } else { s[r] }) * group_width;
             let x0 = x + offset;
-            let (x1, x2) = (x0, x0 + width);
+            let (x1, x2) = match sizes.map(|v| v[r]).filter(|v| v.is_finite()) {
+                Some(px) => {
+                    let (mid, half) = (x0 + width / 2.0, px * size_scale / 2.0);
+                    (mid - half, mid + half)
+                }
+                None => (x0, x0 + width),
+            };
             out.push(Geom {
                 index: i,
                 points: vec![(x1, y), (x2, y), (x2, y1), (x1, y1)],
@@ -100,12 +118,39 @@ impl Mark for Interval {
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));
         let (mut x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
         let (mut y0, mut y1) = (a.1.min(b.1), a.1.max(b.1));
-        // 带方向对齐到整格：与坐标轴标签同一规则（标签在 floor(中心) 那一格），至少占一格，
+        // G2 rect 形状的 minWidth / maxWidth（带方向）与 minHeight（数值方向），像素换算成格：
+        // 横向约 8px 一格、纵向约 16px 一行。宽度被限制时以带中心为准，高度不足时从基线向外长。
+        let px = |key: &str| ctx.style(key).num();
+        let (band_px, value_px) = if ctx.kind.transposed {
+            (16.0, 8.0)
+        } else {
+            (8.0, 16.0)
+        };
+        let (min_w, max_w) = (
+            px("minWidth").map_or(0.0, |v| v / band_px),
+            px("maxWidth").map_or(f64::INFINITY, |v| v / band_px),
+        );
+        let clamp_band = |lo: f64, hi: f64| -> (f64, f64) {
+            let w = hi - lo;
+            let cw = w.clamp(min_w.min(max_w), max_w);
+            if (cw - w).abs() < 1e-12 {
+                return snap_band(lo, hi);
+            }
+            snap_centered((lo + hi) / 2.0, cw)
+        };
+        // 带方向对齐到整格（与坐标轴标签同一规则），至少占一格，
         // 否则带宽不足一格时柱子和标签会错行、或者被相邻柱子覆盖。
         if ctx.kind.transposed {
-            (y0, y1) = snap_band(y0, y1);
+            (y0, y1) = clamp_band(y0, y1);
         } else {
-            (x0, x1) = snap_band(x0, x1);
+            (x0, x1) = clamp_band(x0, x1);
+        }
+        if let Some(min_h) = px("minHeight").map(|v| v / value_px) {
+            if ctx.kind.transposed && x1 - x0 < min_h {
+                x1 = x0 + min_h;
+            } else if !ctx.kind.transposed && y1 - y0 < min_h {
+                y0 = y1 - min_h;
+            }
         }
         if hollow {
             ctx.canvas.polyline(&[
@@ -130,6 +175,14 @@ pub fn snap_band(a: f64, b: f64) -> (f64, f64) {
     let (lo, hi) = (a.min(b), a.max(b));
     let start = cell_edge(lo);
     (start, cell_edge(hi).max(start + 1.0))
+}
+
+/// 以 `center` 为中心放一个 `width` 格宽的带：宽度取整（至少一格），起点按中心取整。
+/// 中心相同小数部分的带（同一带比例尺）宽度、对齐方式一致。
+pub fn snap_centered(center: f64, width: f64) -> (f64, f64) {
+    let cells = (width + 1e-9).round().max(1.0);
+    let start = cell_edge(center - cells / 2.0);
+    (start, start + cells)
 }
 
 /// 格边界取整：`round`，但 x.5 附近的浮点误差统一进位，共用的边两侧算出同一个整数。
