@@ -346,6 +346,10 @@ impl Parser {
                     let _ = self.unary()?;
                     Node::Lit(Value::Null)
                 }
+                // `new Date(x)` 与 `Date(x)` 相同：构造函数只支持 Date。
+                "new" if matches!(self.peek(), Tok::Ident(n) if n == "Date") => {
+                    return self.postfix();
+                }
                 _ if self.eat("(") => Node::Call(Arc::from(name), self.args()?),
                 _ => Node::Var(Arc::from(name)),
             },
@@ -370,6 +374,9 @@ impl Parser {
                     node = match node {
                         Node::Var(v) if &*v == "Math" || &*v == "Number" || &*v == "String" => {
                             Node::Call(Arc::from(field), args)
+                        }
+                        Node::Var(v) if &*v == "Date" => {
+                            Node::Call(Arc::from(format!("Date.{field}")), args)
                         }
                         other => Node::Method(Box::new(other), Arc::from(field), args),
                     };
@@ -621,7 +628,7 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
     let arg_s = |i: usize| args.get(i).map(|v| v.to_string()).unwrap_or_default();
     let time = match &v {
         Value::Time(t) => Some(*t),
-        Value::Str(s) => crate::time::parse_iso(s),
+        Value::Str(s) => crate::time::parse_date(s),
         Value::Num(n)
             if name.starts_with("get")
                 || name.starts_with("toLocaleDate")
@@ -837,6 +844,23 @@ fn call(name: &str, args: &[Value]) -> Value {
             Some(f) => text(f.format(n(0))),
             None => text(s(0)),
         },
+        // JS `new Date(...)`：无参数时固定为 0（渲染可重复），一个参数解析日期，多个参数按本地 = UTC。
+        "Date" => match args {
+            [] => Value::Time(0),
+            [Value::Time(t)] => Value::Time(*t),
+            [Value::Num(ms)] => Value::Time(*ms as i64),
+            [Value::Str(text)] => crate::time::parse_date(text).map_or(Value::Null, Value::Time),
+            [_] => Value::Null,
+            _ => date_utc(args),
+        },
+        "Date.UTC" => match date_utc(args) {
+            Value::Time(t) => Value::Num(t as f64),
+            other => other,
+        },
+        "Date.parse" => {
+            crate::time::parse_date(&s(0)).map_or(Value::Num(f64::NAN), |t| Value::Num(t as f64))
+        }
+        "Date.now" => Value::Num(0.0),
         "time" => match args.first() {
             Some(Value::Time(t)) => text(crate::format::time_format(*t, &s(1), 0)),
             Some(v) => match v.as_f64() {
@@ -846,6 +870,38 @@ fn call(name: &str, args: &[Value]) -> Value {
             None => Value::Null,
         },
         _ => Value::Null,
+    }
+}
+
+/// `Date.UTC(year, monthIndex, day, h, m, s, ms)`；月份从 0 开始，可溢出（与 JS 一致）。
+fn date_utc(args: &[Value]) -> Value {
+    let part = |i: usize, default: f64| args.get(i).map_or(default, num);
+    let year = part(0, f64::NAN);
+    let month = part(1, 0.0);
+    if !year.is_finite() || !month.is_finite() {
+        return Value::Null;
+    }
+    let total_months = year as i64 * 12 + month as i64;
+    let dt = crate::time::DateTime {
+        year: total_months.div_euclid(12) as i32,
+        month: total_months.rem_euclid(12) as u32 + 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millis: 0,
+    };
+    let base = dt.to_millis(0) as f64;
+    let ms = base
+        + (part(2, 1.0) - 1.0) * 86_400_000.0
+        + part(3, 0.0) * 3_600_000.0
+        + part(4, 0.0) * 60_000.0
+        + part(5, 0.0) * 1_000.0
+        + part(6, 0.0);
+    if ms.is_finite() {
+        Value::Time(ms as i64)
+    } else {
+        Value::Null
     }
 }
 

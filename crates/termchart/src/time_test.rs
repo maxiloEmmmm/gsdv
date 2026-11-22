@@ -71,3 +71,27 @@ fn local_offset_shifts_day_boundaries() {
     );
     assert_eq!(DateTime::from_millis(t, offset).day, 22);
 }
+
+#[test]
+fn parse_date_accepts_js_style_month_names() {
+    let jan1 = parse_iso("2000-01-01").unwrap();
+    assert_eq!(parse_date("Jan 1 2000"), Some(jan1));
+    assert_eq!(parse_date("January 1, 2000"), Some(jan1));
+    assert_eq!(parse_date("1 Jan 2000"), Some(jan1));
+    assert_eq!(parse_date("Sat, 01 Jan 2000 00:00:00 GMT"), Some(jan1));
+    assert_eq!(parse_date("2000/01/01"), Some(jan1));
+    assert_eq!(parse_date("01/01/2000"), Some(jan1));
+    assert_eq!(
+        parse_date("Mar 5 2001 2:30 pm"),
+        parse_iso("2001-03-05T14:30")
+    );
+    assert_eq!(parse_date("2001-03-05"), parse_iso("2001-03-05"));
+}
+
+#[test]
+fn parse_date_rejects_plain_words_and_numbers() {
+    assert_eq!(parse_date("hello"), None);
+    assert_eq!(parse_date("42"), None);
+    assert_eq!(parse_date("MSFT"), None);
+    assert_eq!(parse_date(""), None);
+}
