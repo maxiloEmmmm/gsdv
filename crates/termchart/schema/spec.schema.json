@@ -332,7 +332,7 @@
         "sortX", "sortY", "sortColor", "sort", "filter", "select", "selectX", "selectY", "symmetryY", "diffY",
         "jitter", "jitterX", "jitterY", "sample", "flexX", "pack", "stackEnter",
         "maybeZeroY1", "maybeZeroX", "maybeZeroY", "maybeZeroPadding", "maybeSeries", "maybeIdentityX",
-        "maybeIdentityY", "maybeTupleX", "maybeTupleY", "maybeVisualPosition", "maybeTuple", "maybeSize",
+        "maybeIdentityY", "maybeDefaultX", "maybeDefaultY", "maybeTupleX", "maybeTupleY", "maybeVisualPosition", "maybeTuple", "maybeSize",
         "maybeKey", "maybeTitle", "maybeTooltip"
       ]
     },

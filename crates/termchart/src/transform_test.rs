@@ -117,6 +117,36 @@ fn filter_by_expression_and_channel() {
 }
 
 #[test]
+fn maybe_default_x_reads_a_flat_array_as_one_range_of_dates() {
+    let mut s = state(
+        vec![
+            vec![("value", "2010-01-01T00:00:00.000Z".into())],
+            vec![("value", "2011-01-01T00:00:00.000Z".into())],
+        ],
+        &[],
+    );
+    apply(&Opt::from("maybeDefaultX"), &mut s).unwrap();
+    assert_eq!(s.index, vec![0]);
+    assert!(matches!(s.channel("x").unwrap().column.get(0), Value::Time(_)));
+    assert!(matches!(s.channel("x1").unwrap().column.get(0), Value::Time(_)));
+}
+
+#[test]
+fn maybe_default_y_reads_nested_arrays_as_ranges() {
+    let mut s = state(
+        vec![
+            vec![("0", 350.into()), ("1", 400.into())],
+            vec![("0", 500.into()), ("1", 600.into())],
+        ],
+        &[],
+    );
+    apply(&Opt::from("maybeDefaultY"), &mut s).unwrap();
+    assert_eq!(s.channel("y").unwrap().column.get(1), Value::Num(500.0));
+    assert_eq!(s.channel("y1").unwrap().column.get(1), Value::Num(600.0));
+    assert!(s.channel("x").is_none());
+}
+
+#[test]
 fn dodge_x_uses_color_as_band_series() {
     let mut s = sales();
     apply(&opt! {"type" => "dodgeX"}, &mut s).unwrap();

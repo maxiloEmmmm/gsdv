@@ -193,6 +193,54 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 });
             }
         }
+        // G2 MaybeDefaultX / MaybeDefaultY（rangeX / rangeY）：数据是数组的数组时每行 `[起, 止]`；
+        // 是标量数组时整个数组是一段 `[起, 止]`。ISO 日期字符串按时间读。
+        "maybeDefaultX" | "maybeDefaultY" => {
+            let (a, b) = if name == "maybeDefaultX" {
+                ("x", "x1")
+            } else {
+                ("y", "y1")
+            };
+            let names = state.data.names();
+            let cell = |v: Value| match v {
+                Value::Str(s) => crate::time::parse_iso(&s).map_or(Value::Str(s), Value::Time),
+                v => v,
+            };
+            let cols: Option<(Vec<Value>, Vec<Value>)> = if state.channel(a).is_some() {
+                None
+            } else if names.len() == 1 && state.data.column("value").is_some() {
+                let n = state.data.len();
+                (n >= 2).then(|| {
+                    (
+                        vec![cell(state.data.get(0, "value"))],
+                        vec![cell(state.data.get(1, "value"))],
+                    )
+                })
+            } else if state.data.column("0").is_some() && state.data.column("1").is_some() {
+                let n = state.data.len();
+                Some((
+                    (0..n).map(|r| cell(state.data.get(r, "0"))).collect(),
+                    (0..n).map(|r| cell(state.data.get(r, "1"))).collect(),
+                ))
+            } else {
+                None
+            };
+            if let Some((c0, c1)) = cols {
+                let n = c0.len();
+                for (ch, vals) in [(a, c0), (b, c1)] {
+                    state.set_channel(Channel {
+                        name: ch.into(),
+                        column: Arc::new(Column::from_values(vals)),
+                        field: None,
+                        constant: false,
+                        visual: false,
+                    });
+                }
+                if state.index.len() > n {
+                    state.index.retain(|&i| (i as usize) < n);
+                }
+            }
+        }
         // G2 maybeTupleX / maybeTupleY：数据是标量数组（字段 value）时把它当 x / y。
         "maybeTupleX" | "maybeTupleY" => {
             let ch = if name == "maybeTupleX" { "x" } else { "y" };

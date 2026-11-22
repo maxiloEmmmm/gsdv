@@ -2019,8 +2019,8 @@ impl Mark for Rect {
             channels,
             pre: match self.kind {
                 RectKind::Rect => vec!["maybeTupleX", "maybeZeroY1"],
-                RectKind::RangeX => vec!["maybeTupleX", "maybeTuple"],
-                RectKind::RangeY => vec!["maybeTupleY", "maybeTuple"],
+                RectKind::RangeX => vec!["maybeDefaultX"],
+                RectKind::RangeY => vec!["maybeDefaultY"],
                 _ => vec!["maybeTuple"],
             },
             post: vec![],

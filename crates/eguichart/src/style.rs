@@ -483,7 +483,8 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
 
 fn default_shape(kind: &str) -> &'static str {
     match kind {
-        "interval" | "rect" | "range" | "rangeX" | "rangeY" => "rect",
+        "interval" | "rect" | "range" => "rect",
+        "rangeX" | "rangeY" => "range",
         "line" | "lineX" | "lineY" => "line",
         "area" => "area",
         "point" | "beeswarm" => "point",

@@ -64,6 +64,8 @@ pub const INFERENCE_TRANSFORMS: &[&str] = &[
     "maybeSeries",
     "maybeIdentityX",
     "maybeIdentityY",
+    "maybeDefaultX",
+    "maybeDefaultY",
     "maybeTupleX",
     "maybeTupleY",
     "maybeVisualPosition",
