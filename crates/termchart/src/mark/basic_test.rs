@@ -339,6 +339,51 @@ fn polar_rect_stroke_separates_same_colored_sectors() {
 }
 
 #[test]
+fn line_dash_draws_every_other_cell() {
+    let spec = r#"{"type": "line", "data": [{"x": 0, "y": 1}, {"x": 1, "y": 1}],
+        "encode": {"x": "x", "y": "y"}, "style": {"lineDash": [4, 8]}, "axis": false, "legend": false}"#;
+    let r = render(spec, 40, 10);
+    let inked = (0..40).filter(|&x| column_has_ink(&r, x)).count();
+    assert!((15..=25).contains(&inked), "{inked}\n{}", r.to_plain());
+    let solid = render(&spec.replace(r#""lineDash": [4, 8]"#, ""), 40, 10);
+    assert!((0..40).filter(|&x| column_has_ink(&solid, x)).count() >= 38);
+}
+
+#[test]
+fn big_point_with_colored_stroke_keeps_fill_and_outline() {
+    let spec = r#"{"type": "point", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "size": 40, "shape": "point"},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"fill": "blue", "stroke": "red"}, "axis": false, "legend": false}"#;
+    let r = render(spec, 40, 20);
+    let (red, blue) = (crate::color::Rgb(255, 0, 0), crate::color::Rgb(0, 0, 255));
+    let all = cells(&r);
+    let has = |c: crate::color::Rgb| all.iter().any(|x| x.fg == Some(c) || x.bg == Some(c));
+    assert!(has(red) && has(blue), "{}", r.to_plain());
+}
+
+#[test]
+fn radial_bars_with_white_stroke_leave_gaps_between_rings() {
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 1}, {"k": "b", "v": 1}, {"k": "c", "v": 1}],
+        "encode": {"x": "k", "y": "v"}, "scale": {"y": {"domain": [0, 1]}, "x": {"padding": 0}},
+        "coordinate": {"type": "radial", "innerRadius": 0.2}, "style": {"stroke": "white", "fill": "steelblue"},
+        "axis": false, "legend": false}"#;
+    let r = render(spec, 60, 30);
+    let white = crate::color::Rgb(255, 255, 255);
+    let all = cells(&r);
+    assert!(
+        !all.iter()
+            .any(|c| c.fg == Some(white) || c.bg == Some(white)),
+        "白色描边不画成白线\n{}",
+        r.to_plain()
+    );
+    // 沿圆心那一行往右：三个环之间有缝，满格段至少三段。
+    let row: Vec<char> = (30..60).map(|x| r.cell(x, 15).ch).collect();
+    let runs = row.split(|&c| c != '█').filter(|s| !s.is_empty()).count();
+    assert!(runs >= 3, "{row:?}\n{}", r.to_plain());
+}
+
+#[test]
 fn vector_rotate_is_in_degrees() {
     // rotate: 90（度）是竖直向上的箭头：只占一列。按弧度算（cos 90 ≈ -0.45）会横向伸出好几格。
     let spec = r#"{"type": "vector", "data": [{"x": 0, "y": 0, "r": 90}, {"x": 10, "y": 10, "r": 90}],

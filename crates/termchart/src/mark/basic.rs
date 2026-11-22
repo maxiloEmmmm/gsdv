@@ -172,8 +172,11 @@ impl Mark for Interval {
         let hollow = &*el.shape == "hollow";
         if ctx.kind.polar {
             // 径向条（radial）的白色描边是环与环之间的缝：外沿收一个子像素，不画条端的白线。
-            let ring_gap = ctx.kind.transposed && !ctx.kind.theta
+            // 只有一个环（仪表盘：带比半径的一半还宽）时没有相邻的环，按扇形处理。
+            let ring_gap = ctx.kind.transposed
+                && !ctx.kind.theta
                 && !hollow
+                && (el.norm[0].0 - el.norm[2].0).abs() < 0.5
                 && super::area_outline(ctx, el) == super::Outline::Gap;
             let norm = if ring_gap {
                 ring_with_gap(el, ctx)
@@ -772,7 +775,11 @@ impl Mark for Line {
             return;
         }
         // `lineDash`：按格隔一格画（见 `dashed_polyline`）。
-        let dashed = ctx.style("lineDash").arr().iter().any(|v| v.num() > Some(0.0));
+        let dashed = ctx
+            .style("lineDash")
+            .arr()
+            .iter()
+            .any(|v| v.num() > Some(0.0));
         for mut seg in segs {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
                 seg.push(closing_point(ctx, seg[0]));
