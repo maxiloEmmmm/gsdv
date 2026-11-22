@@ -630,6 +630,19 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
         Node::Member(..) | Node::Index(..) if pick(node, scope).is_some() => {
             pick(node, scope).map_or(Value::Null, |n| eval(n, scope))
         }
+        // G2 回调第四个参数 `{channel}`：`channel.y[k]` 是第 k 行 y 通道（变换之后）的值，
+        // prepare 把通道列写进数据表的 `channel.<名字>` 字段。
+        Node::Index(base, k) if matches!(&**base, Node::Member(b, _) if matches!(&**b, Node::Var(v) if &**v == "channel")) =>
+        {
+            let Node::Member(_, name) = &**base else {
+                return Value::Null;
+            };
+            let k = eval(k, scope)
+                .as_f64()
+                .filter(|k| *k >= 0.0 && k.fract() == 0.0)
+                .map_or(usize::MAX, |k| k as usize);
+            scope.row_field(k, &format!("channel.{name}"))
+        }
         // 其他数据行：`__data[k].field`、`__data[k]['field']`。
         Node::Member(base, _) | Node::Index(base, _) if data_row(base, scope).is_some() => {
             let k = data_row(base, scope).unwrap_or(usize::MAX);

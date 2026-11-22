@@ -672,7 +672,8 @@ formatters, tooltip items, `style` values.
 
 - Variables: `d` (the row: `d.sold`, `d['field with space']`, `d.a.b`, `d.arr[0]`), `i` (row
   index), `value` (the value being formatted, in formatters), `data` (all rows, like G2's third
-  callback argument: `data.length`, `data[i - 1].x`).
+  callback argument: `data.length`, `data[i - 1].x`), `channel` (G2's fourth argument:
+  `channel.y[i]` is the transformed y value of row i, e.g. after `groupX`).
 - Operators: `+ - * / % **`, `== != === !== < <= > >=`, `&& || !`, `a ? b : c`, `|` (`x | 0`
   truncates), string concatenation with `+`.
 - `Math.*`: `abs sign floor ceil round trunc sqrt cbrt pow exp log log2 log10 sin cos tan atan

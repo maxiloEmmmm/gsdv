@@ -1443,6 +1443,16 @@ fn loess(pts: &[(f64, f64)], bandwidth: f64) -> Vec<(f64, f64)> {
     p.iter().zip(fit).map(|(q, y)| (q.0, y)).collect()
 }
 
+/// 选项树里有没有字符串包含 `needle`（表达式源码）。
+fn mentions(o: &Opt, needle: &str) -> bool {
+    match o {
+        Opt::Str(s) => s.contains(needle),
+        Opt::Arr(items) => items.iter().any(|x| mentions(x, needle)),
+        Opt::Obj(obj) => obj.iter().any(|(k, v)| k != "data" && mentions(v, needle)),
+        _ => false,
+    }
+}
+
 /// 把 encode 的一个值解析成通道列。
 fn resolve_encode(
     name: &str,
@@ -1780,6 +1790,17 @@ fn build_mark(
     }
     for t in &props.post {
         transform::apply(&Opt::from(*t), &mut state).map_err(|e| err(path, e))?;
+    }
+    // 回调读 `channel.y[i]`（G2 回调的第四个参数）：把变换后的通道列写进数据表。
+    if mentions(&state.opts, "channel.") {
+        let len = state.data.len();
+        let mut table = (*state.data).clone();
+        for c in &state.channels {
+            if c.column.len() == len {
+                table.set_column(format!("channel.{}", c.name), (*c.column).clone());
+            }
+        }
+        state.data = Arc::new(table);
     }
     for c in &props.channels {
         // 平行坐标用 position 通道代替 x / y。

@@ -383,3 +383,22 @@ fn field_length_works_inside_method_arguments() {
         Value::Num(ms + 0.123)
     );
 }
+
+#[test]
+fn channel_argument_reads_transformed_channel_values() {
+    let t = Table::from_rows(vec![
+        vec![("channel.y", Value::from(5)), ("v", Value::from(1))],
+        vec![("channel.y", Value::from(12)), ("v", Value::from(2))],
+    ]);
+    let at = |src: &str, index: usize| {
+        Expr::parse(src).unwrap().eval(&RowScope {
+            row: Row { table: &t, index },
+            value: None,
+        })
+    };
+    assert_eq!(at("channel.y[i]", 1), Value::Num(12.0));
+    assert_eq!(
+        at("channel.y[i] < 10 ? 'low' : 'high'", 0),
+        Value::from("low")
+    );
+}
