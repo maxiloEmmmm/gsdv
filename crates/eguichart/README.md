@@ -65,17 +65,28 @@ cargo run --release -p eguichart --features offscreen --example compare -- \
 （不计 1～2px 位移与抗锯齿差异，只反映结构差异，报告按它排序）。两者都是越小越好，0.5 / 1.0 = 完全不同。
 G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不同，所以严格分对细线图（折线、散点）偏高。
 
-342 张有 spec 的快照（另有 10 张 spec 不支持或缺失）：
+346 张能渲染的快照（另有 6 张 spec 不支持；空图按 0.5 计）：
 
 | | 容差分均值 | 中位数 | p90 | <0.1 | 0.1–0.2 | 0.2–0.3 | 0.3–0.5 | ≥0.5 | 严格分均值 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 本轮之前 | 0.139 | 0.071 | 0.409 | 193 | 47 | 40 | 58 | 4 | 0.461 |
-| 现在 | 0.117 | 0.056 | 0.332 | 211 | 49 | 39 | 39 | 4 | 0.418 |
+| 第 4 轮之前（master 79b3df1） | 0.119 | 0.053 | 0.322 | 218 | 53 | 36 | 35 | 4 | 0.411 |
+| 现在 | 0.116 | 0.052 | 0.322 | 222 | 53 | 32 | 35 | 4 | 0.407 |
 
-本轮修正：分面（facetRect / repeatMatrix 的 G2 网格、分面坐标轴、格子边框）、视图背景
-（`style.viewFill/plotFill/mainFill/contentFill`）、point 默认空心、interval `columnWidthRatio`、
-反向比例尺的横轴标签旋转判断、分面图例方形标记。
+第 4 轮修正：深色宿主背景用 G2 深色 token；sankey 的 G2 像素默认（节点描边、边 0.5 透明、标签在节点外侧、
+字号 10）；forceGraph 的多体力改用与 d3 相同的 Barnes-Hut 四叉树（布局与 G2 逐点一致）；facetCircle
+分面放进各自扇形；G 图形树（shape `render`、`<mark>.<shape>` 闭包、仪表盘指针、图例符号）。
 
-按类别（容差分均值，现在）：point 0.138、line 0.132、interval 0.065、area 0.063、其他组合 0.186。
-最差的剩余类别：pack / circlePack 布局、venn、chord、force、sankey、地图投影、facetCircle、
-只有图例 / 坐标轴的 mock 组件。
+最差的剩余类别：pack / circlePack 布局、chord、地图投影、facetCircle 的格子尺寸、只有图例 / 坐标轴的
+mock 组件（图例行高与位置）、`unemploymentChoropleth`（提取出的 spec 里 TSV 数据没有解析，join 全部落空）。
+
+## 深色主题
+
+宿主背景是深色时（gsdv 暗色模式注入 `theme: {type: "gsdv", background}`），自动换成 G2 深色 token；
+`cargo run --release -p eguichart --features offscreen --example theme_modes -- /tmp/eg-theme` 把折线、面积、
+带标签的柱、带图例的环图画在浅色与深色底上。坐标轴 / 图例文字与背景的 WCAG 对比度在两种模式下都 ≥ 3
+（`theme::tests`）。
+
+## 自定义图形
+
+`cargo run --release -p eguichart --features offscreen --example custom_effects -- /tmp/eg-effects` 用 termchart
+`examples/custom_effects.rs` 的同一组 spec 与注册闭包画 PNG。
