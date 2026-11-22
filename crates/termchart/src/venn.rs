@@ -258,6 +258,10 @@ pub fn layout(table: &Table, spec: &Opt) -> Arc<Table> {
         }
         let mut row: Vec<(Arc<str>, Value)> =
             table.row(r).map(|(k, v)| (Arc::from(k), v)).collect();
+        // G2 把 `size` 选项指的字段复制成 `size`（formatter 里常写 `d.size`）。
+        if size_field != "size" && table.column("size").is_none() {
+            row.push((Arc::from("size"), table.get(r, size_field)));
+        }
         row.push((Arc::from(key_name.as_str()), Value::from(sets.join("&"))));
         row.push((
             Arc::from(path_name.as_str()),

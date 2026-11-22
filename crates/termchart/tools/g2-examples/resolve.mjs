@@ -180,6 +180,13 @@ function fnValue(v, path) {
     const m = v.__fn.match(/\(start = (hcl|lab|hsl|cubehelix|rgb)\(start\)\)/);
     if (m) return m[1];
   }
+  // 数据标签的 formatter(text, datum, i, data)：termchart 里单独的 `d` 是文字、`d.x` 是数据行字段，
+  // 所以前两个参数都绑到 `d`。
+  if (/\.labels\[\d+\]\.formatter$/.test(path) && /^\s*(function\s*\w*\s*)?\(\s*\w+\s*,\s*\w+/.test(v.__fn)) {
+    const d = IR.expr('d');
+    const r = convertFn(v, path, { params: [d, d, IR.expr('i'), IR.data()] });
+    if (r !== null) return r;
+  }
   const e = fnToExpr(v.__fn);
   if (e !== null && !usesEnv(e, v.__env)) return typeof e === 'object' ? e : { expr: e };
   const r = convertFn(v, path, {});
