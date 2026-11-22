@@ -1,0 +1,473 @@
+use crate::Chart;
+use crate::state::ChartState;
+use std::time::Instant;
+
+fn render(json: &str, w: u16, h: u16) -> (Chart, String) {
+    let mut c = Chart::from_json(json).expect("spec");
+    let text = c
+        .render(w, h, &ChartState::default(), Instant::now())
+        .to_plain();
+    (c, text)
+}
+
+/// 一行里连续 `█` 的 (起点, 长度)，按字符计。
+fn runs(line: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '█' {
+            let s = i;
+            while i < chars.len() && chars[i] == '█' {
+                i += 1;
+            }
+            out.push((s, i - s));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn letters(n: u8) -> String {
+    let rows: Vec<String> = (0..n)
+        .map(|i| format!(r#"{{"k": "{}", "v": 1}}"#, (b'A' + i) as char))
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+#[test]
+fn band_bars_have_equal_width_and_gap_and_use_full_width() {
+    let spec = format!(
+        r#"{{"type": "interval", "data": {}, "encode": {{"x": "k", "y": "v"}},
+             "axis": false, "legend": false}}"#,
+        letters(26)
+    );
+    let (_, text) = render(&spec, 95, 12);
+    let line = text.lines().nth(8).unwrap();
+    let r = runs(line);
+    assert_eq!(r.len(), 26, "{text}");
+    assert!(r.iter().all(|&(_, w)| w == r[0].1), "宽度一致: {r:?}");
+    for pair in r.windows(2) {
+        assert!(pair[1].0 > pair[0].0 + pair[0].1, "至少一格空隙: {r:?}");
+    }
+    let last = r[25];
+    assert!(last.0 + last.1 >= 90, "不应收缩绘图区留下大片空白: {r:?}");
+}
+
+#[test]
+fn transposed_band_labels_sit_on_a_bar_row_with_constant_spacing() {
+    // 10 个类别、每类 2 行（偶数步长）：标签总在条所在的行，不在上下两行之间跳。
+    let rows: Vec<String> = (0..10)
+        .map(|i| format!(r#"{{"k": "c{i}", "v": {}}}"#, i + 1))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{}], "encode": {{"x": "k", "y": "v"}},
+             "coordinate": {{"transform": [{{"type": "transpose"}}]}},
+             "scale": {{"x": {{"padding": 0}}}}, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (_, text) = render(&spec, 60, 24);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut label_rows = Vec::new();
+    for i in 0..10 {
+        let label = format!("c{i} ┤");
+        let row = lines
+            .iter()
+            .position(|l| l.contains(&label))
+            .unwrap_or_else(|| panic!("{label}\n{text}"));
+        let rest = &lines[row][lines[row].find('┤').unwrap() + '┤'.len_utf8()..];
+        assert!(
+            rest.starts_with('█') || rest.starts_with(|c: char| ('▏'..='▉').contains(&c)),
+            "标签所在行应该有条: {label}\n{text}"
+        );
+        label_rows.push(row);
+    }
+    let gaps: Vec<i64> = label_rows
+        .windows(2)
+        .map(|w| w[1] as i64 - w[0] as i64)
+        .collect();
+    assert!(gaps.iter().all(|&g| g == gaps[0]), "{gaps:?}\n{text}");
+}
+
+#[test]
+fn cell_heatmap_rows_have_uniform_height_and_no_padding() {
+    let mut rows = Vec::new();
+    for y in 0..10 {
+        for x in 0..4 {
+            rows.push(format!(r#"{{"x": {x}, "y": {y}, "v": {}}}"#, (x + y) % 3));
+        }
+    }
+    let spec = format!(
+        r#"{{"type": "cell", "data": [{}], "encode": {{"x": "x", "y": "y", "color": "v"}},
+             "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 40, 25);
+    let plan = c.plan().unwrap();
+    let heights: Vec<i64> = plan
+        .elements
+        .iter()
+        .map(|e| ((e.norm[2].1 - e.norm[0].1).abs() * 1e6).round() as i64)
+        .collect();
+    assert!(heights.iter().all(|&h| h == heights[0]), "{heights:?}");
+    // G2 maybeZeroPadding：相邻格之间没有间距。
+    let first = &plan.elements[0];
+    let next = plan
+        .elements
+        .iter()
+        .filter(|e| e.norm[0].0 > first.norm[0].0 + 1e-9)
+        .min_by(|a, b| a.norm[0].0.total_cmp(&b.norm[0].0))
+        .unwrap();
+    assert!((next.norm[0].0 - first.norm[1].0).abs() < 1e-9);
+}
+
+#[test]
+fn interval_max_width_and_size_limit_bar_width_in_pixels() {
+    // maxWidth 80px ≈ 10 格；size 通道 40px ≈ 5 格。都以带中心为准。
+    let data = r#"[{"k": "a", "v": 1}, {"k": "b", "v": 1}]"#;
+    for (encode, want) in [
+        (
+            r#""encode": {"x": "k", "y": "v"}, "style": {"maxWidth": 80}"#,
+            10,
+        ),
+        (r#""encode": {"x": "k", "y": "v", "size": 40}"#, 5),
+    ] {
+        let spec = format!(
+            r#"{{"type": "interval", "data": {data}, {encode}, "axis": false, "legend": false}}"#
+        );
+        let (_, text) = render(&spec, 80, 10);
+        let r = runs(text.lines().nth(6).unwrap());
+        assert_eq!(r.len(), 2, "{text}");
+        assert!(r.iter().all(|&(_, w)| w == want), "{encode}: {r:?}\n{text}");
+        // 居中：第一根柱子的中心在第一个带（40 格）的中心附近。
+        let mid = r[0].0 as f64 + r[0].1 as f64 / 2.0;
+        assert!((mid - 20.0).abs() <= 1.5, "{mid}\n{text}");
+    }
+}
+
+#[test]
+fn large_point_shapes_keep_their_form() {
+    // shape 'line' 半径 16px（2 格）：竖线，不是圆斑；'hyphen' 是横线。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1}],
+        "encode": {"x": "x", "y": "y", "shape": "line", "size": 16},
+        "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 30, 12);
+    assert!(text.contains('│'), "{text}");
+    assert!(
+        !text.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
+        "{text}"
+    );
+    let spec = spec.replace("\"line\"", "\"hyphen\"");
+    let (_, text) = render(&spec, 30, 12);
+    assert!(text.contains("──"), "{text}");
+}
+
+#[test]
+fn small_point_sizes_get_distinct_glyphs() {
+    let spec = r#"{"type": "point",
+        "data": [{"x": 1, "y": 1, "s": 1}, {"x": 2, "y": 2, "s": 2}, {"x": 3, "y": 3, "s": 4}],
+        "encode": {"x": "x", "y": "y", "size": "s", "shape": "point"},
+        "scale": {"size": {"type": "identity"}}, "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 30, 12);
+    for g in ['·', '•', '●'] {
+        assert!(text.contains(g), "{g}\n{text}");
+    }
+}
+
+#[test]
+fn point_uses_midpoint_of_x1_and_y_axis_minimum_stays_visible() {
+    // x 区间 [0, 10] 的点画在 5（定义域 [0, 20] 的 1/4）；y 等于最小值的点画在绘图区最后一行，不被坐标轴盖住。
+    let spec = r#"{"type": "point",
+        "data": [{"x": 0, "x1": 10, "y": 0}, {"x": 20, "x1": 20, "y": 10}],
+        "encode": {"x": "x", "x1": "x1", "y": "y", "shape": "point"},
+        "scale": {"x": {"domain": [0, 20], "nice": false}, "y": {"domain": [0, 10], "nice": false}},
+        "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 41, 11);
+    let plan = c.plan().unwrap();
+    assert!(
+        (plan.elements[0].norm[0].0 - 0.25).abs() < 1e-9,
+        "{:?}\n{text}",
+        plan.elements[0].norm
+    );
+    let rows: Vec<&str> = text.lines().collect();
+    let last = rows.iter().rposition(|l| l.contains('●')).unwrap();
+    assert_eq!(last, 10, "{text}");
+    assert_eq!(rows[10].chars().position(|c| c == '●'), Some(10), "{text}");
+}
+
+#[test]
+fn point_glyph_wins_over_later_thin_line_in_same_cell() {
+    let spec = r#"{"type": "view", "data": [{"x": 0, "y": 1}, {"x": 1, "y": 1}, {"x": 2, "y": 1}],
+        "axis": false, "legend": false,
+        "children": [
+          {"type": "point", "encode": {"x": "x", "y": "y", "shape": "point"}},
+          {"type": "line", "encode": {"x": "x", "y": "y"}}
+        ]}"#;
+    let (_, text) = render(spec, 30, 9);
+    assert_eq!(text.matches('●').count(), 3, "{text}");
+}
+
+#[test]
+fn jitter_spreads_points_across_their_band() {
+    let rows: Vec<String> = (0..40)
+        .map(|i| format!(r#"{{"k": "{}", "v": {}}}"#, ["a", "b"][i % 2], i % 5))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "point", "data": [{}], "transform": [{{"type": "jitterX"}}],
+             "encode": {{"x": "k", "y": "v", "shape": "point"}}, "scale": {{"x": {{"type": "point"}}}},
+             "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, _) = render(&spec, 60, 10);
+    let xs: Vec<f64> = c
+        .plan()
+        .unwrap()
+        .elements
+        .iter()
+        .map(|e| e.norm[0].0)
+        .collect();
+    // 两个类别各占一半：a 在 [0, 0.5)，b 在 (0.5, 1]，每组内部散开。
+    let (a, b): (Vec<f64>, Vec<f64>) = xs.iter().partition(|&&x| x < 0.5);
+    assert_eq!((a.len(), b.len()), (20, 20), "{xs:?}");
+    let spread = |v: &[f64]| {
+        v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)
+    };
+    assert!(spread(&a) > 0.2 && spread(&b) > 0.2, "{xs:?}");
+}
+
+fn labels_of(c: &Chart) -> Vec<(String, i32, i32, bool)> {
+    c.plan().unwrap().views[0]
+        .labels
+        .iter()
+        .map(|l| (l.text.clone(), l.x, l.y, l.show))
+        .collect()
+}
+
+#[test]
+fn line_labels_every_point_with_its_own_row_text() {
+    let data = r#"[{"x": 1, "y": 10}, {"x": 2, "y": 20}, {"x": 3, "y": 30}]"#;
+    let spec = format!(
+        r#"{{"type": "line", "data": {data}, "encode": {{"x": "x", "y": "y"}},
+             "labels": [{{"text": "y"}}], "legend": false}}"#
+    );
+    let (c, _) = render(&spec, 60, 16);
+    let texts: Vec<String> = labels_of(&c).into_iter().map(|l| l.0).collect();
+    assert_eq!(texts, vec!["10", "20", "30"]);
+    // selector: 'last' 只标最后一个点，文字取最后一行（不是系列第一行）。
+    let spec = spec.replace(r#""text": "y""#, r#""text": "y", "selector": "last""#);
+    let (c, _) = render(&spec, 60, 16);
+    let texts: Vec<String> = labels_of(&c).into_iter().map(|l| l.0).collect();
+    assert_eq!(texts, vec!["30"]);
+}
+
+#[test]
+fn multi_line_label_text_is_split_into_rows() {
+    let spec = r#"{"type": "interval", "data": [{"k": "a", "v": 5}],
+        "encode": {"x": "k", "y": "v"},
+        "labels": [{"text": {"expr": "d.k + '\n' + d.v"}, "position": "inside"}],
+        "axis": false, "legend": false}"#;
+    let (c, text) = render(spec, 30, 12);
+    let labels = labels_of(&c);
+    assert_eq!(labels.len(), 2, "{labels:?}\n{text}");
+    assert_eq!((labels[0].0.as_str(), labels[1].0.as_str()), ("a", "5"));
+    assert_eq!(labels[1].2, labels[0].2 + 1);
+}
+
+#[test]
+fn label_past_the_right_edge_stays_on_canvas() {
+    // lineY 的标签放在线的右侧：超出画布时收进来，而不是画到画布外丢掉；
+    // 普通单词的 text（不是字段）按常量文字显示。
+    let spec = r#"{"type": "view", "data": [{"x": "a", "y": 1}, {"x": "b", "y": 3}],
+        "axis": false, "legend": false,
+        "children": [
+          {"type": "interval", "encode": {"x": "x", "y": "y"}},
+          {"type": "lineY", "data": [2], "labels": [{"text": "limit", "position": "right"}]}
+        ]}"#;
+    let (_, text) = render(spec, 40, 12);
+    assert!(text.contains("limit"), "{text}");
+}
+
+#[test]
+fn explicit_text_align_anchors_label_at_element_edge() {
+    // position 'left' + textAlign 'start'（G2 point-label）：从点的位置向右写，不跑到点左边。
+    let spec = r#"{"type": "point", "data": [{"x": 1, "y": 1, "n": "name"}],
+        "encode": {"x": "x", "y": "y", "shape": "point"},
+        "scale": {"x": {"domain": [0, 2]}, "y": {"domain": [0, 2]}},
+        "labels": [{"text": "n", "position": "left", "textAlign": "start", "dx": 10}],
+        "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 41, 11);
+    let row = text.lines().find(|l| l.contains('●')).unwrap();
+    let point = row.chars().position(|c| c == '●').unwrap();
+    let label = row.find("name").map(|b| row[..b].chars().count()).unwrap();
+    assert!(label > point, "{text}");
+}
+
+#[test]
+fn overflow_hide_hides_labels_wider_than_their_bar() {
+    let rows: Vec<String> = (0..10)
+        .map(|i| format!(r#"{{"k": "c{i}", "v": {}}}"#, i + 1))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "data": [{}], "encode": {{"x": "k", "y": "v"}},
+             "labels": [{{"text": {{"expr": "'value ' + d.v"}}, "position": "inside",
+                          "transform": [{{"type": "overflowHide"}}]}}],
+             "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (c, text) = render(&spec, 40, 12);
+    assert!(labels_of(&c).iter().all(|l| !l.3), "{text}");
+}
+
+const LINE_DATA: &str = r#"[{"t": "2020-01-01", "v": 10}, {"t": "2020-06-01", "v": 40},
+    {"t": "2021-01-01", "v": 20}]"#;
+
+#[test]
+fn data_less_text_with_style_position_keeps_view_axes() {
+    let spec = format!(
+        r#"{{"type": "view", "children": [
+            {{"type": "line", "data": {LINE_DATA}, "encode": {{"x": "t", "y": "v"}}}},
+            {{"type": "text", "style": {{"text": "HELLO", "x": "50%", "y": "50%", "textAlign": "center"}}}}
+        ]}}"#
+    );
+    let (_, text) = render(&spec, 60, 16);
+    assert!(text.contains("HELLO"), "{text}");
+    assert!(text.contains('└'), "坐标轴还在:\n{text}");
+    // 在绘图区中间附近。
+    let row = text.lines().position(|l| l.contains("HELLO")).unwrap();
+    assert!((5..=9).contains(&row), "{text}");
+}
+
+#[test]
+fn text_with_scalar_tuple_data_shares_the_time_axis() {
+    // data: [date, 100]（G2 maybeTuple：一个点）不应把共享的时间 x 轴弄坏。
+    let spec = format!(
+        r#"{{"type": "view", "children": [
+            {{"type": "line", "data": {LINE_DATA}, "encode": {{"x": "t", "y": "v"}}}},
+            {{"type": "text", "data": ["2020-06-01T00:00:00.000Z", 40], "style": {{"text": "PEAK"}}}}
+        ]}}"#
+    );
+    let (c, text) = render(&spec, 60, 16);
+    assert!(text.contains("PEAK") && text.contains('└'), "{text}");
+    let plan = c.plan().unwrap();
+    let peak = plan
+        .elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("PEAK"))
+        .unwrap();
+    // 落在折线第二个点（2020-06-01, 40）上。
+    let line = plan.elements.iter().find(|e| e.points.len() == 3).unwrap();
+    assert!((peak.points[0].0 - line.points[1].0).abs() < 1.0, "{text}");
+    assert!((peak.points[0].1 - line.points[1].1).abs() < 1.0, "{text}");
+}
+
+#[test]
+fn style_fill_callback_overrides_color_channel_but_bar_stroke_does_not() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 1}, {"k": "b", "v": 2}],
+        "encode": {"x": "k", "y": "v", "color": "k"},
+        "style": {"fill": {"expr": "d.k === 'a' ? '#ff0000' : '#00ff00'"}, "stroke": "#ffffff"}}"##;
+    let (c, _) = render(spec, 40, 12);
+    let colors: Vec<crate::color::Rgb> =
+        c.plan().unwrap().elements.iter().map(|e| e.color).collect();
+    assert_eq!(
+        colors,
+        vec![crate::color::Rgb(255, 0, 0), crate::color::Rgb(0, 255, 0)]
+    );
+    // 柱子的 stroke 是描边，不改变填充色。
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 1}],
+        "encode": {"x": "k", "y": "v", "color": "k"}, "style": {"stroke": "#ffffff"}}"##;
+    let (c, _) = render(spec, 40, 12);
+    assert_ne!(
+        c.plan().unwrap().elements[0].color,
+        crate::color::Rgb(255, 255, 255)
+    );
+}
+
+#[test]
+fn point_glyphs_outside_the_plot_are_clipped() {
+    // 定义域外的点（domain 固定、不 clamp）不画到坐标轴和刻度标签上。
+    let spec = r#"{"type": "point", "data": [{"x": 5, "y": 5}, {"x": -3, "y": 5}],
+        "encode": {"x": "x", "y": "y", "shape": "point"},
+        "scale": {"x": {"domain": [0, 10]}, "y": {"domain": [0, 10]}}}"#;
+    let (_, text) = render(spec, 40, 12);
+    assert_eq!(text.matches('●').count(), 1, "{text}");
+}
+
+fn braille_cells(text: &str) -> usize {
+    text.chars()
+        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+        .count()
+}
+
+#[test]
+fn line_connect_bridges_missing_values() {
+    let spec = r#"{"type": "line",
+        "data": [{"x": 0, "y": 1}, {"x": 1, "y": 2}, {"x": 2, "y": null}, {"x": 3, "y": null},
+                 {"x": 4, "y": 2}, {"x": 5, "y": 1}],
+        "encode": {"x": "x", "y": "y"}, "axis": false, "style": {"connect": true}}"#;
+    let (_, with) = render(spec, 40, 10);
+    let (_, without) = render(
+        &spec.replace("\"connect\": true", "\"connect\": false"),
+        40,
+        10,
+    );
+    assert!(
+        braille_cells(&with) > braille_cells(&without) + 5,
+        "{with}\n{without}"
+    );
+}
+
+#[test]
+fn trail_shape_gets_thicker_with_size() {
+    let spec = r#"{"type": "line",
+        "data": [{"x": 0, "y": 1, "s": 1}, {"x": 1, "y": 1, "s": 1}, {"x": 2, "y": 1, "s": 40},
+                 {"x": 3, "y": 1, "s": 40}],
+        "encode": {"x": "x", "y": "y", "size": "s"}, "scale": {"size": {"type": "identity"}},
+        "style": {"shape": "trail"}, "axis": false, "legend": false}"#;
+    let (_, text) = render(spec, 40, 12);
+    // 右半段线宽 40px（约 2.5 行），左半段 1px：右边占的行数更多。
+    let rows = |range: std::ops::Range<usize>| {
+        text.lines()
+            .filter(|l| {
+                l.chars()
+                    .enumerate()
+                    .any(|(i, c)| range.contains(&i) && c != ' ')
+            })
+            .count()
+    };
+    assert!(rows(30..38) > rows(2..10), "{text}");
+}
+
+#[test]
+fn link_vhv_draws_an_elbow_and_arrow_style_draws_a_head() {
+    let base = r#"{"type": "link", "data": [{"x": 0, "y": 0, "x1": 10, "y1": 10}],
+        "encode": {"x": ["x", "x1"], "y": ["y", "y1"]}, "axis": false, "style": {SHAPE}}"#;
+    let (_, vhv) = render(&base.replace("{SHAPE}", r#"{"shape": "vhv"}"#), 40, 12);
+    // 肘形：有一整段水平线（盲文最上 / 最下一排点连成一行）。
+    assert!(
+        vhv.lines()
+            .any(|l| l.matches(['⠉', '⠒', '⠤', '⣀']).count() >= 15),
+        "{vhv}"
+    );
+    let (_, arrow) = render(&base.replace("{SHAPE}", r#"{"arrow": true}"#), 40, 12);
+    assert!(arrow.contains(['↗', '↘', '→', '↑']), "{arrow}");
+}
+
+#[test]
+fn boxplot_violin_shape_is_a_thin_box() {
+    let rows: Vec<String> = (0..40)
+        .map(|i| format!(r#"{{"k": "a", "v": {}}}"#, (i * 7) % 23))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "boxplot", "data": [{}], "encode": {{"x": "k", "y": "v", "shape": "violin"}},
+             "axis": false, "legend": false}}"#,
+        rows.join(",")
+    );
+    let (_, text) = render(&spec, 40, 12);
+    let widest = text
+        .lines()
+        .map(|l| l.chars().filter(|c| *c != ' ').count())
+        .max()
+        .unwrap_or(0);
+    assert!((1..=3).contains(&widest), "{text}");
+}

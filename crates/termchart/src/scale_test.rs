@@ -204,3 +204,57 @@ fn nice_applies_to_y_only_and_respects_domain_min_max() {
     .instantiate(&[], None);
     assert_eq!(y.d1, 22.0, "domainMax 保持原值");
 }
+
+#[test]
+fn band_scale_snapped_to_cells_has_equal_whole_cell_bands_with_gaps() {
+    // 26 个类别铺在 95 格上：步长 3.65 格不是整数，但每根柱同宽、起点在整格、相邻至少隔一格，并铺满全长。
+    let cats: Vec<Value> = (b'A'..=b'Z')
+        .map(|c| Value::from((c as char).to_string()))
+        .collect();
+    let mut s = desc("x", Kind::Band, Domain::Cat(cats.clone()), Opt::Null).instantiate(&[], None);
+    s.snap_to_cells(95.0);
+    let w = s.bandwidth() * 95.0;
+    assert!((w - w.round()).abs() < 1e-9 && w >= 1.0, "{w}");
+    let starts: Vec<f64> = cats.iter().map(|c| s.map(c) * 95.0).collect();
+    for p in &starts {
+        assert!((p - p.round()).abs() < 1e-6, "{p}");
+    }
+    for pair in starts.windows(2) {
+        assert!(pair[1] - pair[0] - w >= 1.0 - 1e-9, "{starts:?} w={w}");
+    }
+    assert!(starts[0] < 2.0 && starts[25] + w > 92.0, "{starts:?}");
+    // 标签中心总在柱子里面；偶数宽度时也不落在格边界上（避免浮点误差让标签在两行之间跳）。
+    for c in &cats {
+        let center = s.band_center(c) * 95.0;
+        let start = s.map(c) * 95.0;
+        assert!(center > start && center < start + w, "{center} {start}");
+        assert!((center - center.round()).abs() > 0.1, "{center}");
+    }
+}
+
+#[test]
+fn gapless_band_with_fractional_step_is_left_for_edge_rounding() {
+    let cats: Vec<Value> = (0..10).map(|i| Value::Num(f64::from(i))).collect();
+    let mut s =
+        desc("y", Kind::Band, Domain::Cat(cats), opt! {"padding" => 0.0}).instantiate(&[], None);
+    s.snap_to_cells(25.0);
+    // 步长 2.5 行、无间距：不改成统一宽度（否则相邻带之间零星出现空行），交给绘制时按边取整。
+    assert!((s.bandwidth() * 25.0 - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn dodge_series_packs_equal_sub_bars_centred_in_group() {
+    let cats: Vec<Value> = (0..9).map(|i| Value::Num(f64::from(i))).collect();
+    let mut s = desc(
+        "series",
+        Kind::Band,
+        Domain::Cat(cats.clone()),
+        opt! {"padding" => 0.0},
+    )
+    .instantiate(&[], None);
+    s.pack_to_cells(14.0);
+    // 9 个子柱放进 14 格：每个 1 格，整组居中。
+    assert!((s.bandwidth() * 14.0 - 1.0).abs() < 1e-9);
+    let starts: Vec<f64> = cats.iter().map(|c| (s.map(c) * 14.0).round()).collect();
+    assert_eq!(starts, vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+}

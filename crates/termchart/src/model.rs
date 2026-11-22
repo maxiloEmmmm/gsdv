@@ -221,6 +221,8 @@ pub struct Element {
     pub resolution: crate::canvas::Resolution,
     /// 系列图元每个点的颜色（`style.gradient`：一条线内颜色随点变化）；通常为空。
     pub point_colors: Vec<Rgb>,
+    /// 系列图元每个点的大小（px；`trail` 形状：线宽随点变化）；通常为空。
+    pub point_sizes: Vec<f64>,
 }
 
 /// 坐标轴的一个刻度。

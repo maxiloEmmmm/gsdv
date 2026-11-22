@@ -3,7 +3,7 @@
 //! 与 G2 相同，通道列的长度始终等于数据行数；聚合类变换把结果写在每组的代表行上，
 //! 并把 index 收缩为代表行。
 
-use crate::data::{Column, Row, Value};
+use crate::data::{Column, Row, Table, Value};
 use crate::expr::{Expr, RowScope};
 use crate::model::{Channel, MarkState};
 use crate::opts::Opt;
@@ -145,6 +145,22 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 state.opts.obj_mut().set("scale", scale);
             }
         }
+        // G2 maybeZeroPadding（cell）：x、y 带比例尺默认无间距；mark 自己写的 padding 优先。
+        "maybeZeroPadding" => {
+            state.opts.obj_mut();
+            let mut scale = state.opts.get("scale").clone();
+            for ch in ["x", "y"] {
+                let mut s = scale.get(ch).clone();
+                let explicit = ["padding", "paddingInner", "paddingOuter"]
+                    .iter()
+                    .any(|k| !s.get(k).is_null());
+                if !explicit {
+                    s.obj_mut().set("padding", Opt::Num(0.0));
+                    scale.obj_mut().set(ch, s);
+                }
+            }
+            state.opts.obj_mut().set("scale", scale);
+        }
         "maybeSeries" => {
             // G2 MaybeGradient 先于 MaybeSeries：有 `style.gradient` 时整条是一个系列，
             // 颜色通道只给每个点着色。
@@ -192,7 +208,50 @@ pub fn apply(spec: &Opt, state: &mut MarkState) -> Result<(), String> {
                 });
             }
         }
+        // G2 maybeVisualPosition（text）：style.x / style.y 都写了时，文字按绘图区的像素 / 百分比定位，
+        // 只画一个，不参与位置比例尺（不影响、也不隐藏视图的坐标轴）。
+        "maybeVisualPosition" => {
+            let style = state.opts.get("style");
+            let (x, y) = (style.get("x").clone(), style.get("y").clone());
+            if !x.is_null() && !y.is_null() {
+                if state.data.is_empty() {
+                    state.data = Arc::new(Table::from_rows([[("value", Value::Num(0.0))]]));
+                }
+                state.index = vec![0];
+                state
+                    .channels
+                    .retain(|c| &*c.name != "x" && &*c.name != "y");
+                state.opts.obj_mut();
+                let mut visual = Opt::Null;
+                visual.obj_mut().set("x", x);
+                visual.obj_mut().set("y", y);
+                state.opts.obj_mut().set("_visual", visual);
+            }
+        }
         "maybeTuple" => {
+            // 标量数组数据 `[x, y]`（G2：数组里没有对象时当成一个点）：载入后是两行的 value 列。
+            if state.channel("x").is_none()
+                && state.channel("y").is_none()
+                && state.data.len() == 2
+                && state.data.column("value").is_some()
+                && state.data.names().len() == 1
+            {
+                let pick = |r: usize| match state.data.get(r, "value") {
+                    Value::Str(s) => crate::time::parse_iso(&s).map_or(Value::Str(s), Value::Time),
+                    v => v,
+                };
+                let (x, y) = (pick(0), pick(1));
+                for (name, v) in [("x", x), ("y", y)] {
+                    state.set_channel(Channel {
+                        name: name.into(),
+                        column: Arc::new(Column::from_values(vec![v.clone(), v])),
+                        field: None,
+                        constant: false,
+                        visual: false,
+                    });
+                }
+                state.index = vec![0];
+            }
             if state.channel("x").is_none() && state.data.column("0").is_some() {
                 let c = state.data.column("0").cloned().expect("已检查");
                 state.set_channel(Channel {
@@ -948,14 +1007,47 @@ fn jitter(spec: &Opt, state: &mut MarkState, name: &str) {
     };
     let mut scale = state.opts.get("scale").clone();
     for &(ch, salt) in channels {
+        let p = spec
+            .get(if ch == "x" { "paddingX" } else { "paddingY" })
+            .num()
+            .unwrap_or(padding);
+        // G2 rangeOf：按该通道的类别数建一个 [0, 1] 的带比例尺（padding = p），偏移在 ±带宽/2 之间
+        // （归一化坐标，Point 直接加到位置上）；没有该通道时 ±0.5。
+        let (lo, hi) = match state.channel(ch) {
+            None => (-0.5, 0.5),
+            Some(c) => {
+                let explicit = scale.get(ch).get("domain").arr().len();
+                let n = if explicit > 0 {
+                    explicit
+                } else {
+                    let mut seen = std::collections::HashSet::new();
+                    for &r in &state.index {
+                        seen.insert(c.column.get(r as usize).to_key());
+                    }
+                    seen.len()
+                };
+                let step = 1.0 / (n.max(1) as f64 + p);
+                let bw = step * (1.0 - p);
+                (-bw / 2.0, bw / 2.0)
+            }
+        };
         let mut offsets = num_col(len);
         for &r in &state.index {
-            offsets[r as usize] = padding + hash(r, salt) * (1.0 - 2.0 * padding);
+            offsets[r as usize] = lo + hash(r, salt) * (hi - lo);
         }
         set_num(state, &format!("d{ch}"), offsets, None);
         let mut s = scale.get(&format!("d{ch}")).clone();
         s.obj_mut().set("type", Opt::from("identity"));
         scale.obj_mut().set(&format!("d{ch}"), s);
+        // G2：抖动的通道比例尺默认 padding 0.5（mark 自己写了则不变），点落在各自的步长里。
+        let mut sc = scale.get(ch).clone();
+        if ["padding", "paddingInner", "paddingOuter"]
+            .iter()
+            .all(|k| sc.get(k).is_null())
+        {
+            sc.obj_mut().set("padding", Opt::Num(0.5));
+            scale.obj_mut().set(ch, sc);
+        }
     }
     state.opts.obj_mut().set("scale", scale);
 }
