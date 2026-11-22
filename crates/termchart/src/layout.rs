@@ -215,19 +215,25 @@ pub fn viewport(
     if let Some(v) = live {
         return Some(*v);
     }
+    // slider / scrollbar 的值是沿组件从上到下（从左到右）的屏幕比例；G2 的 y 比例尺 range 是 [1, 0]，
+    // 所以非转置的 y 要翻过来才是定义域比例（sliderFilter 的 `scale.invert`）。
+    let flip = channel == "y" && !crate::coord::parse(view.opts.get("coordinate")).1.transposed;
+    let domain = |a: f64, b: f64| if flip { (1.0 - b, 1.0 - a) } else { (a, b) };
     if let Some(o) = widget_opts(view, "slider", channel) {
         let v = o.get("values").arr();
         if let [a, b] = v {
             let (a, b) = (a.num()?, b.num()?);
             let (a, b) = (a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0));
-            return (b > a && (a > 0.0 || b < 1.0)).then_some((a, b));
+            return (b > a && (a > 0.0 || b < 1.0)).then(|| domain(a, b));
         }
     }
     if let Some(o) = widget_opts(view, "scrollbar", channel) {
         let ratio = o.get("ratio").num().unwrap_or(0.5).clamp(0.01, 1.0);
-        let value = o.get("value").num().unwrap_or(0.0).clamp(0.0, 1.0);
+        // G2 Scrollbar 的初始值：range 正向为 0、反向（y）为 1——都是定义域的起点。
+        let default = if flip { 1.0 } else { 0.0 };
+        let value = o.get("value").num().unwrap_or(default).clamp(0.0, 1.0);
         let a = value * (1.0 - ratio);
-        return (ratio < 1.0).then_some((a, a + ratio));
+        return (ratio < 1.0).then(|| domain(a, a + ratio));
     }
     None
 }
