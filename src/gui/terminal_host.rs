@@ -1807,10 +1807,10 @@ impl GuiTerminalHost {
     /// 将当前 Web 会话的全屏滚轮交给现有终端输入路径。
     /// 例：当前会话、delta=3、cell=(46,13) -> 在该 TUI pane 上滚三行。
     pub fn scroll_remote(&mut self, session_id: u64, delta: i32, pointer_cell: Option<(u16, u16)>) {
-        if !self
+        if self
             .remote_session
             .as_ref()
-            .is_some_and(|session| session.session_id == session_id)
+            .is_none_or(|session| session.session_id != session_id)
         {
             return;
         }
@@ -1846,10 +1846,10 @@ impl GuiTerminalHost {
     ///
     /// Example: current session + `Up` -> terminal receives CSI A.
     pub fn send_remote_key(&mut self, session_id: u64, key: TerminalRemoteKey) {
-        if !self
+        if self
             .remote_session
             .as_ref()
-            .is_some_and(|session| session.session_id == session_id)
+            .is_none_or(|session| session.session_id != session_id)
         {
             return;
         }
@@ -2271,12 +2271,11 @@ impl GuiTerminalHost {
             .lock()
             .ok()
             .and_then(|mut state| state.pending_clipboard_text.take());
-        if let Some((clipboard_type, text)) = pending {
-            if set_terminal_clipboard_text(clipboard_type, &text).is_err()
-                && clipboard_type == term::ClipboardType::Clipboard
-            {
-                ctx.copy_text(text);
-            }
+        if let Some((clipboard_type, text)) = pending
+            && set_terminal_clipboard_text(clipboard_type, &text).is_err()
+            && clipboard_type == term::ClipboardType::Clipboard
+        {
+            ctx.copy_text(text);
         }
     }
 
@@ -3639,21 +3638,19 @@ fn handle_terminal_pointer(
         return;
     }
 
-    if response.drag_started() {
-        if let Some(pos) = response
+    if response.drag_started()
+        && let Some(pos) = response
             .interact_pointer_pos()
             .filter(|pos| rect.contains(*pos))
-        {
-            backend.start_selection(rect, pos);
-        }
+    {
+        backend.start_selection(rect, pos);
     }
-    if response.dragged() {
-        if let Some(pos) = response
+    if response.dragged()
+        && let Some(pos) = response
             .interact_pointer_pos()
             .filter(|pos| rect.contains(*pos))
-        {
-            backend.update_selection(rect, pos);
-        }
+    {
+        backend.update_selection(rect, pos);
     }
     if response.hovered()
         && ui
@@ -5488,7 +5485,7 @@ fn spawn_backend_with_env(
     env: &HashMap<String, String>,
 ) -> Result<TerminalBackend> {
     if env.is_empty() {
-        return Ok(TerminalBackend::new(id, egui_ctx, event_tx, settings)?);
+        return TerminalBackend::new(id, egui_ctx, event_tx, settings);
     }
     let _guard = TERMINAL_SPAWN_ENV_LOCK
         .lock()
@@ -5511,7 +5508,7 @@ fn spawn_backend_with_env(
             }
         }
     }
-    Ok(result?)
+    result
 }
 
 fn helix_args(spec: &HelixLaunchSpec) -> Vec<String> {

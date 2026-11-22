@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn configure_defaults_to_dark_mode() {
     egui::__run_test_ctx(|ctx| {
-        configure(&ctx);
+        configure(ctx);
         assert_eq!(current_mode(), ThemeMode::Dark);
         assert!(ctx.global_style().visuals.dark_mode);
     });

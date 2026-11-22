@@ -706,7 +706,7 @@ fn render_blocks(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    mut metrics: Option<&mut MarkdownRenderMetrics>,
+    metrics: Option<&mut MarkdownRenderMetrics>,
 ) {
     render_blocks_range(
         ui,
@@ -717,7 +717,7 @@ fn render_blocks(
         depth,
         heading_offsets,
         origin_y,
-        metrics.as_deref_mut(),
+        metrics,
     );
 }
 

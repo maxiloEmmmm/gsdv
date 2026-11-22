@@ -156,7 +156,7 @@ pub(super) fn activity_color(activity: WorkspaceActivity, stopped: bool) -> (u8,
 ///
 /// 适用场景：Busy marker 与 pane header。示例：偶数帧绿色，奇数帧青色。
 pub(super) fn busy_animation_color(busy_frame: usize) -> (u8, u8, u8) {
-    if busy_frame % 2 == 0 {
+    if busy_frame.is_multiple_of(2) {
         (74, 222, 128)
     } else {
         (34, 211, 238)
@@ -167,7 +167,7 @@ pub(super) fn busy_animation_color(busy_frame: usize) -> (u8, u8, u8) {
 ///
 /// 适用场景：蓝色 current 背景会吞掉绿/青状态色。示例：偶数帧亮黄，奇数帧白色。
 pub(super) fn current_busy_color(busy_frame: usize) -> (u8, u8, u8) {
-    if busy_frame % 2 == 0 {
+    if busy_frame.is_multiple_of(2) {
         (250, 204, 21)
     } else {
         (255, 255, 255)

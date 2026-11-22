@@ -217,31 +217,31 @@ impl GsdvGuiApp {
             }
         }
         let mut quick_reply = None;
-        if kind == TerminalSurfaceKind::Agent {
-            if let Some(host_output) = host_output.as_ref() {
-                host_output.response.context_menu(|ui| {
-                    ui.horizontal(|ui| {
-                        for reply in AGENT_QUICK_REPLIES {
+        if kind == TerminalSurfaceKind::Agent
+            && let Some(host_output) = host_output.as_ref()
+        {
+            host_output.response.context_menu(|ui| {
+                ui.horizontal(|ui| {
+                    for reply in AGENT_QUICK_REPLIES {
+                        if ui.button(reply).clicked() {
+                            quick_reply = Some(reply);
+                            ui.close();
+                        }
+                    }
+                });
+                let custom_replies = agent_custom_quick_reply_lines(&custom_quick_replies);
+                if !custom_replies.is_empty() {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        for reply in custom_replies {
                             if ui.button(reply).clicked() {
                                 quick_reply = Some(reply);
                                 ui.close();
                             }
                         }
                     });
-                    let custom_replies = agent_custom_quick_reply_lines(&custom_quick_replies);
-                    if !custom_replies.is_empty() {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            for reply in custom_replies {
-                                if ui.button(reply).clicked() {
-                                    quick_reply = Some(reply);
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                });
-            }
+                }
+            });
         }
         if let Some(reply) = quick_reply {
             self.submit_agent_quick_reply(ui.ctx(), &agent_slot, reply);

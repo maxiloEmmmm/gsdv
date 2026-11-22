@@ -759,10 +759,10 @@ impl GsdvGuiApp {
                 theme::success(),
             );
         } else if let Some(key) = toggled_project_key {
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace) {
-                if !state.collapsed_project_keys.remove(&key) {
-                    state.collapsed_project_keys.insert(key);
-                }
+            if let Some(state) = self.workflow_states.get_mut(self.active_workspace)
+                && !state.collapsed_project_keys.remove(&key)
+            {
+                state.collapsed_project_keys.insert(key);
             }
             self.request_app_repaint();
         } else if let Some(target) = target {
@@ -2377,10 +2377,10 @@ impl GsdvGuiApp {
         } else if scan_sub_workflows {
             self.request_sub_workflow_scan(ui.ctx(), self.active_workspace);
         } else if let Some(key) = toggled_project_key {
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace) {
-                if !state.collapsed_project_keys.remove(&key) {
-                    state.collapsed_project_keys.insert(key);
-                }
+            if let Some(state) = self.workflow_states.get_mut(self.active_workspace)
+                && !state.collapsed_project_keys.remove(&key)
+            {
+                state.collapsed_project_keys.insert(key);
             }
             self.request_app_repaint();
         } else if let Some(target) = target {

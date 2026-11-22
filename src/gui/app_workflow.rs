@@ -1026,9 +1026,8 @@ impl GsdvGuiApp {
         if !self.workflow_request_identity_matches(index, &workspace_path) {
             return;
         }
-        let result = result.map(|tree| {
-            self.merge_loaded_workflow_agents(index, &tree);
-            tree
+        let result = result.inspect(|tree| {
+            self.merge_loaded_workflow_agents(index, tree);
         });
         let Some(state) = self.workflow_states.get_mut(index) else {
             return;

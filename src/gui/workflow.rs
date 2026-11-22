@@ -1385,7 +1385,7 @@ fn sorted_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
             dirs.push(path);
         }
     }
-    dirs.sort_by(|left, right| file_name_string(left).cmp(&file_name_string(right)));
+    dirs.sort_by_key(|left| file_name_string(left));
     Ok(dirs)
 }
 
@@ -1411,7 +1411,7 @@ fn sorted_markdown_tasks(root: &Path) -> Result<Vec<PathBuf>, String> {
             tasks.push(path);
         }
     }
-    tasks.sort_by(|left, right| file_name_string(left).cmp(&file_name_string(right)));
+    tasks.sort_by_key(|left| file_name_string(left));
     Ok(tasks)
 }
 
@@ -1483,7 +1483,7 @@ pub(super) fn save_workflow_step_content(
     if let Some(step_text) = request.step_text.as_deref() {
         validate_workflow_step_desc(step_text)?;
     }
-    let mut lines = markdown_lines(&content);
+    let mut lines = markdown_lines(content);
     replace_task_desc(&mut lines, &request.task_text);
     if let (Some(step_path), Some(step_text)) = (&request.step_path, request.step_text.as_deref()) {
         replace_step_desc(&mut lines, step_path, step_text)?;
@@ -1724,7 +1724,7 @@ fn add_workflow_step(
 /// 例：`空 task + build -> ## [ ] build`。
 fn add_workflow_step_content(content: &str, key: &str, desc: &str) -> Result<String, String> {
     let key = validate_workflow_step_title(key)?;
-    let mut lines = markdown_lines(&content);
+    let mut lines = markdown_lines(content);
     let records = parse_step_records(content);
     if records.iter().any(|record| record.title == key) {
         return Err(format!("step already exists at this level: {key}"));
@@ -1839,8 +1839,8 @@ fn rename_workflow_step_content(
     new_key: &str,
 ) -> Result<String, String> {
     let new_key = validate_workflow_step_title(new_key)?;
-    let mut lines = markdown_lines(&content);
-    let records = parse_step_records(&content);
+    let mut lines = markdown_lines(content);
+    let records = parse_step_records(content);
     let index = records
         .iter()
         .position(|record| record.path == step_path)
@@ -1899,8 +1899,8 @@ fn delete_workflow_step(
 /// 适用场景：Remote 删除必须先在本机按现有索引规则生成新文档。
 /// 例：`[0] -> 删除首个 step 块`。
 fn delete_workflow_step_content(content: &str, step_path: &[usize]) -> Result<String, String> {
-    let mut lines = markdown_lines(&content);
-    let records = parse_step_records(&content);
+    let mut lines = markdown_lines(content);
+    let records = parse_step_records(content);
     let index = records
         .iter()
         .position(|record| record.path == step_path)
@@ -1939,8 +1939,8 @@ fn merge_workflow_steps_content(
     if step_paths.len() < 2 {
         return Err("Select at least two steps to merge".to_string());
     }
-    let mut lines = markdown_lines(&content);
-    let records = parse_step_records(&content);
+    let mut lines = markdown_lines(content);
+    let records = parse_step_records(content);
     let selected_indices = workflow_step_indices_for_merge(&records, step_paths)?;
     let first_index = *selected_indices
         .first()

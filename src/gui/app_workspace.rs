@@ -900,17 +900,16 @@ impl GsdvGuiApp {
                 }
             }
         }
-        if self.active_agent_slots.get(index) == Some(&slot) {
-            if let Some(active) = self.active_agent_slots.get_mut(index) {
-                *active = AgentSlotId::Main;
-            }
+        if self.active_agent_slots.get(index) == Some(&slot)
+            && let Some(active) = self.active_agent_slots.get_mut(index)
+        {
+            *active = AgentSlotId::Main;
         }
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
-            if let Some(mut agent) = hosts.agents.remove(&slot)
-                && let Some(host) = agent.host.as_mut()
-            {
-                host.request_graceful_exit();
-            }
+        if let Some(hosts) = self.terminal_hosts.get_mut(index)
+            && let Some(mut agent) = hosts.agents.remove(&slot)
+            && let Some(host) = agent.host.as_mut()
+        {
+            host.request_graceful_exit();
         }
         if let Some(states) = self.agent_busy_watchdogs.get_mut(index) {
             states.remove(&slot);
