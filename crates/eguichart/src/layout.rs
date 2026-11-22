@@ -1198,18 +1198,27 @@ fn overflow_x(c: &Comp, scales: &[Scale], cross: f32, cp: (f32, f32)) -> bool {
         return false;
     };
     let _ = &scales[si];
-    let xs: Vec<f32> = c.ticks.iter().map(|t| t.anchor.x * cross).collect();
-    for i in 0..c.ticks.len() {
-        let w = c.ticks[i].bbox.width();
-        let (x0, x1) = (xs[i] - w / 2.0, xs[i] + w / 2.0);
+    // G2 把比例尺的 range 换成 [0, crossSize] 再量：反向的比例尺（转置后的 y）也按从左到右排。
+    let reversed = c.ticks.len() > 1 && c.ticks[0].anchor.x > c.ticks[c.ticks.len() - 1].anchor.x;
+    let mut xs: Vec<(f32, f32)> = c
+        .ticks
+        .iter()
+        .map(|t| {
+            let a = if reversed { 1.0 - t.anchor.x } else { t.anchor.x };
+            (a * cross, t.bbox.width())
+        })
+        .collect();
+    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for i in 0..xs.len() {
+        let (x, w) = xs[i];
+        let (x0, x1) = (x - w / 2.0, x + w / 2.0);
         if x0 < -cp.0 || x1 > cross + cp.1 {
             return true;
         }
-        if let Some(&y) = xs.get(i + 1) {
-            let y0 = y - c.ticks[i + 1].bbox.width() / 2.0;
-            if x1 > y0 {
-                return true;
-            }
+        if let Some(&(y, wy)) = xs.get(i + 1)
+            && x1 > y - wy / 2.0
+        {
+            return true;
         }
     }
     false
