@@ -12,6 +12,7 @@ pub mod svgpath;
 
 pub(crate) use basic::wrap_text;
 pub use basic::{Area, Interval, Line, LineXY, Point, Rect, Text, cell_edge};
+pub(crate) use cloud::attach_image_masks;
 pub use component::is_component;
 mod hierarchy;
 mod relation;

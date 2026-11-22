@@ -3288,8 +3288,7 @@ fn fit_center_legends(legends: &mut [LegendPlan], coord: &Coordinate) {
     let hole = coord.inner_radius();
     let aspect = coord.aspect.max(1e-9);
     for lg in legends.iter_mut() {
-        if lg.continuous || lg.opts.get("position").str() != Some("center") || lg.items.is_empty()
-        {
+        if lg.continuous || lg.opts.get("position").str() != Some("center") || lg.items.is_empty() {
             continue;
         }
         let n = lg.items.len() as f64;
