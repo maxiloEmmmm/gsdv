@@ -109,13 +109,13 @@ JS 回调不是终端的限制：库不内嵌 JS 引擎，G2 示例里命令式�
 
 ## 官方示例覆盖
 
-用 `tools/g2-examples` 转换 G2 仓库 `site/examples` 的 429 个示例（3D、sunburst、rough、渲染器示例也能提取），再用 `examples/gallery.rs` 在 100×30 画布上渲染（2026-11-22，图片由 `TERMCHART_IMAGE_CACHE` 提供）：
+用 `tools/g2-examples` 转换 G2 仓库 `site/examples` 的 429 个示例（3D、sunburst、rough、渲染器示例也能提取），再用 `examples/gallery.rs` 在 100×30 画布上渲染（2026-11-23，图片由 `TERMCHART_IMAGE_CACHE` 提供）：
 
 | 结果 | 数量 | 说明 |
 |---|---|---|
 | 提取成功 | 429 / 429 | |
-| 渲染出图元 | 423 | 含 15 个 3D 示例、6 个 sunburst、4 个 rough、AVA 的 auto / insight 10 个（转换工具用真正的扩展展开成具体的 mark）、hexjson（用户注册的数据变换在转换时执行） |
-| 只有组件、没有图元 | 6 | 例如单独的坐标轴、图例示例，属于正常结果 |
+| 渲染出图元 | 424 | 含 15 个 3D 示例、6 个 sunburst、4 个 rough、AVA 的 auto / insight 10 个（转换工具用真正的扩展展开成具体的 mark）、hexjson（用户注册的数据变换在转换时执行） |
+| 只有组件、没有图元 | 5 | 例如单独的坐标轴、图例示例，属于正常结果 |
 | spec 检查拒绝 | 0 | |
 | 崩溃 | 0 | |
 | 含 `__unsupported_fn` | 9 个文件 / 10 处 | 运行时 G API 命令式画图的回调：spec 里按默认样子画，同样的效果由 `examples/custom_effects.rs` 用注册闭包 / 图形树重现（见上） |
