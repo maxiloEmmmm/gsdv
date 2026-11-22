@@ -15,7 +15,7 @@ pub use component::is_component;
 mod hierarchy;
 mod relation;
 
-pub use hierarchy::{Pack, PackCircle, Partition, TreeMark, Treemap};
+pub use hierarchy::{Pack, PackCircle, Partition, Sunburst, TreeMark, Treemap};
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
 pub use relation::{Chord, ForceGraph, Sankey};
 
@@ -468,6 +468,7 @@ impl Default for Registry {
         r.register("pack", Pack);
         r.register("packCircle", PackCircle);
         r.register("partition", Partition);
+        r.register("sunburst", Sunburst);
         r.register("tree", TreeMark);
         r.register("sankey", Sankey);
         r.register("chord", Chord);

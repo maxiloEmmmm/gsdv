@@ -119,3 +119,37 @@ fn hsl_colors_parse_for_scale_ranges() {
         Some(crate::color::Rgb(0, 128, 0))
     );
 }
+
+#[test]
+fn sunburst_drops_the_root_and_colours_by_first_level_ancestor() {
+    let spec = format!(r#"{{"type": "sunburst", "data": {{"value": {FLARE}}}}}"#);
+    let (_, chart) = render(&spec, 60, 24);
+    let plan = chart.plan().unwrap();
+    // 7 个非根节点：analytics、animate、data 与 4 个叶子。
+    assert_eq!(plan.elements.len(), 7);
+    assert!(plan.views[0].kind.polar);
+    let color_of = |path: &str| {
+        plan.elements
+            .iter()
+            .find(|e| e.key.ends_with(path))
+            .map(|e| e.color)
+            .unwrap_or_else(|| panic!("缺 {path}"))
+    };
+    assert_eq!(
+        color_of("analytics / cluster"),
+        color_of("analytics / graph")
+    );
+    assert_ne!(
+        color_of("analytics / cluster"),
+        color_of("animate / Easing")
+    );
+    // 深一层更透明（0.85^depth）。
+    let opacity = |path: &str| {
+        plan.elements
+            .iter()
+            .find(|e| e.key.ends_with(path))
+            .unwrap()
+            .opacity
+    };
+    assert!(opacity("analytics / cluster") < opacity("/analytics"));
+}

@@ -690,6 +690,182 @@ impl Mark for Partition {
 }
 
 // ---------------------------------------------------------------------------
+// sunburst
+// ---------------------------------------------------------------------------
+
+/// 旭日图（G2 `@antv/g2-extension-plot` 的 sunburst）：d3 partition（只累加叶子的值、按值降序），
+/// 去掉根，每个节点一个 rect，画在 polar 坐标里；颜色按第一层祖先，透明度 0.85^depth。
+pub struct Sunburst;
+composite_mark!(Sunburst);
+
+impl Mark for Sunburst {
+    fn props(&self) -> MarkProps {
+        Self::empty_props()
+    }
+
+    fn expand(&self, mark: &Opt) -> Vec<Opt> {
+        let encode = mark.get("encode");
+        let value_field = encode.get("value").str().unwrap_or("value").to_string();
+        let data = raw_data(mark);
+        let root = match &data {
+            Opt::Arr(a) if a.len() == 1 => a[0].clone(),
+            Opt::Arr(a) => opt! {"name" => "root", "children" => Opt::Arr(a.clone())},
+            o => o.clone(),
+        };
+        let mut tree = Tree::from_nested(&root);
+        sum_and_sort(&mut tree, Some(&value_field), true, Some(true));
+        let total = tree.nodes[tree.root].value;
+        if total <= 0.0 {
+            return Vec::new();
+        }
+        let max_depth = tree.nodes.iter().map(|n| n.depth).max().unwrap_or(0);
+        // 颜色字段：节点自己没有时从父节点继承（G2 同）。
+        let color_field = encode
+            .get("color")
+            .str()
+            .filter(|f| *f != "ancestor-node")
+            .map(str::to_string);
+        let mut rows = Vec::new();
+        let mut stack = vec![(tree.root, 0.0, total)];
+        while let Some((i, x0, x1)) = stack.pop() {
+            let n = &tree.nodes[i];
+            if n.depth > 0 {
+                let mut row = RowVec::new();
+                push_scalars(&n.data, &mut row);
+                // 节点名：`name`，没有时用 `label`（G2 同）；路径从第一层开始。
+                let label = |k: usize| -> String {
+                    let d = &tree.nodes[k].data;
+                    match (d.get("name"), d.get("label")) {
+                        (Opt::Null, Opt::Str(l)) => l.to_string(),
+                        (Opt::Null, Opt::Num(v)) => crate::format::shortest(*v),
+                        _ => tree.nodes[k].name(),
+                    }
+                };
+                let mut path: Vec<String> = Vec::new();
+                let mut at = Some(i);
+                while let Some(k) = at.filter(|&k| tree.nodes[k].depth > 0) {
+                    path.push(label(k));
+                    at = tree.nodes[k].parent;
+                }
+                path.reverse();
+                let name = label(i);
+                set_field(&mut row, "name", name);
+                set_field(&mut row, "path", path.join(" / "));
+                set_field(
+                    &mut row,
+                    "ancestor-node",
+                    path.first().cloned().unwrap_or_default(),
+                );
+                set_field(&mut row, "depth", n.depth as f64);
+                set_field(&mut row, &value_field, n.value);
+                set_field(&mut row, "childNodeCount", n.children.len() as f64);
+                set_field(&mut row, "fillOpacity", 0.85f64.powi(n.depth as i32));
+                if let Some(f) = &color_field
+                    && n.data.get(f).is_null()
+                {
+                    let mut p = n.parent;
+                    while let Some(pi) = p {
+                        let v = tree.nodes[pi].data.get(f);
+                        if !v.is_null() {
+                            row.push((f.clone(), v.to_value()));
+                            break;
+                        }
+                        p = tree.nodes[pi].parent;
+                    }
+                }
+                set_field(&mut row, "x0", x0 / total);
+                set_field(&mut row, "x1", x1 / total);
+                set_field(&mut row, "y0", n.depth as f64);
+                set_field(&mut row, "y1", n.depth as f64 + 1.0);
+                rows.push(row);
+            }
+            let mut start = x0;
+            let mut next = Vec::new();
+            for &c in &n.children {
+                let w = tree.nodes[c].value;
+                next.push((c, start, start + w));
+                start += w;
+            }
+            stack.extend(next.into_iter().rev());
+        }
+        let mut enc = user_encode(encode, &["value", "x", "y"]);
+        let o = enc.obj_mut();
+        for (k, f) in [("x", "x0"), ("x1", "x1"), ("y", "y0"), ("y1", "y1")] {
+            o.set(k, Opt::from(f));
+        }
+        if o.get("key").is_none() {
+            o.set("key", Opt::from("path"));
+        }
+        if o.get("color").is_none() {
+            o.set("color", Opt::from("ancestor-node"));
+        }
+        // fillOpacity 写的是字段名（G2 默认 `'fillOpacity'`）时按字段编码成透明度通道。
+        let style = mark.get("style");
+        let opacity_field = match style.get("fillOpacity") {
+            Opt::Null => Some("fillOpacity".to_string()),
+            Opt::Str(s) => Some(s.to_string()),
+            _ => None,
+        };
+        let mut scale = opt! {
+            "x" => opt!{"domain" => vec![0.0, 1.0], "nice" => false},
+            "y" => opt!{"domain" => vec![0.0, max_depth as f64 + 1.0], "nice" => false}
+        };
+        if let Some(f) = &opacity_field
+            && o.get("opacity").is_none()
+        {
+            o.set("opacity", Opt::from(f.as_str()));
+            scale.obj_mut().set("opacity", opt! {"type" => "identity"});
+        }
+        let mut style = omit_prefix(style, &["label"]);
+        if opacity_field.is_some() {
+            style.obj_mut().remove("fillOpacity");
+        }
+        let mut st = opt! {"stroke" => "#fff", "lineWidth" => 0.5};
+        st.merge(&style);
+        let mut child = passthrough(mark, &["axis"]);
+        let c = child.obj_mut();
+        c.set("type", Opt::from("rect"));
+        c.set("data", rows_opt(rows));
+        c.set("encode", enc);
+        c.set("scale", scale.merged(&fix_expr(mark.get("scale"))));
+        if !mark.get("labels").arr().is_empty() {
+            c.set("labels", mark.get("labels").clone());
+        }
+        c.set("style", st);
+        let mut coordinate = opt! {"type" => "polar", "innerRadius" => 0.2};
+        coordinate.merge(mark.get("coordinate"));
+        if coordinate
+            .get("innerRadius")
+            .num()
+            .is_some_and(|r| r < 1e-5)
+        {
+            coordinate.obj_mut().set("innerRadius", Opt::Num(1e-5));
+        }
+        c.set("coordinate", coordinate);
+        c.set(
+            "tooltip",
+            merge_tooltip(
+                mark.get("tooltip"),
+                opt! {"title" => "path", "items" => vec![opt!{"field" => &*value_field}]},
+            ),
+        );
+        c.set("axis", Opt::Bool(false));
+        if c.get("legend").is_none() {
+            c.set("legend", Opt::Bool(false));
+        }
+        vec![child]
+    }
+
+    fn geometry(&self, _ctx: &GeomCtx<'_>, _out: &mut Vec<Geom>) {}
+
+    fn resolution(&self, _kind: CoordKind, _shape: &str) -> Resolution {
+        Resolution::Quadrant
+    }
+
+    fn draw(&self, _el: &Element, _ctx: &mut DrawCtx<'_>) {}
+}
+
+// ---------------------------------------------------------------------------
 // pack
 // ---------------------------------------------------------------------------
 
