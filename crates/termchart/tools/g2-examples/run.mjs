@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
+import * as acorn from 'acorn';
+import { patternNames } from './jsfree.mjs';
 const WORK = process.env.WORK || '/tmp/g2-harness';
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
 const root = (process.env.G2_REPO || '/tmp/g2') + '/site/examples';
@@ -25,35 +27,72 @@ const stub = {
     b.onLoad({ filter: /.*/, namespace: 'g2stub' }, (a) => ({ contents: `module.exports = require(${JSON.stringify(`${TOOLS}/mocks/stub.cjs`)}).make(${JSON.stringify(a.path)});`, loader: 'js', resolveDir: `${TOOLS}/mocks` }));
   },
 };
-// 函数里（fetch(...).then(data => { … chart.render(); })）的局部变量模块作用域的 eval 取不到：在缩进的
-// `xxx.render(` 语句前插入 `globalThis.__g2nextScope = (n) => { switch (n) { case 'a': return a; … } }`
-// （文件里出现过的所有标识符；不是变量的名字执行到时抛 ReferenceError，由 mocks/g2.js 忽略）。
+// 函数里（fetch(...).then(data => { … chart.render(); })）的局部变量模块作用域的 eval 取不到：先用 esbuild
+// 把示例转成 JS，acorn 找出函数里的 `xxx.render(…)` 语句，在它前面插入
+// `globalThis.__g2nextScope = (n) => { switch (n) { case 'a': return a; … } }`，名字是这条语句所在的
+// 各层作用域里声明的变量与参数（只列确实绑定的名字：引用没绑定的名字会让 esbuild 给同名局部变量改名）。
 // 不用直接 eval：那会让 esbuild 把模块当成 CommonJS 包装，顶层 await 失效。
-// mocks/g2.js 在 render() 时记下这个作用域，捕获回调的闭包变量时优先用它。插入后打包失败时退回原文。
-const RESERVED = new Set('break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof new return super switch this throw try typeof var void while with yield let static enum await implements package protected interface private public null true false undefined NaN Infinity eval arguments as from of type readonly declare keyof infer is any number string boolean object unknown never symbol bigint'.split(' '));
-function scopeAccessor(src) {
-  const code = src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, ' ');
-  const names = [...new Set(code.match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) || [])].filter((n) => !RESERVED.has(n));
-  return `globalThis.__g2nextScope = (n) => { switch (n) { ${names.map((n) => `case ${JSON.stringify(n)}: return ${n};`).join(' ')} } };`;
+// mocks/g2.js 在 render() 时记下这个作用域，捕获回调的闭包变量时优先用它。插入失败时用原文。
+function blockNames(body, out) {
+  for (const st of body) {
+    const d = st.type === 'ExportNamedDeclaration' ? st.declaration : st;
+    if (!d) continue;
+    if (d.type === 'VariableDeclaration') for (const x of d.declarations) patternNames(x.id, out);
+    else if ((d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') && d.id) out.push(d.id.name);
+    else if (d.type === 'ImportDeclaration') for (const x of d.specifiers) out.push(x.local.name);
+  }
+}
+function isRender(e) {
+  // xxx.render(…) / xxx.render().then(…)
+  while (e && e.type === 'CallExpression' && e.callee.type === 'MemberExpression') {
+    if (!e.callee.computed && e.callee.property.name === 'render' && e.callee.object.type === 'Identifier') return true;
+    e = e.callee.object;
+  }
+  return false;
+}
+function injectScopes(js) {
+  const ast = acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'module', allowAwaitOutsideFunction: true });
+  const inserts = [];
+  const walk = (node, scopes, inFn) => {
+    if (!node || typeof node.type !== 'string') return;
+    let here = scopes;
+    if (/Function/.test(node.type)) {
+      const names = [];
+      for (const p of node.params) patternNames(p, names);
+      if (node.type === 'FunctionExpression' && node.id) names.push(node.id.name);
+      here = [...scopes, names];
+      inFn = true;
+    }
+    if ((node.type === 'BlockStatement' || node.type === 'Program') && Array.isArray(node.body)) {
+      const names = [];
+      blockNames(node.body, names);
+      here = [...here, names];
+      if (inFn) for (const st of node.body) if (st.type === 'ExpressionStatement' && isRender(st.expression)) inserts.push([st.start, here.flat()]);
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'type' || k === 'start' || k === 'end') continue;
+      if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && walk(x, here, inFn));
+      else if (v && typeof v === 'object') walk(v, here, inFn);
+    }
+  };
+  walk(ast, [], false);
+  let out = js;
+  for (const [at, list] of inserts.sort((x, y) => y[0] - x[0])) {
+    const names = [...new Set(list)].filter((n) => n !== 'arguments');
+    out = `${out.slice(0, at)}globalThis.__g2nextScope = (n) => { switch (n) { ${names.map((n) => `case ${JSON.stringify(n)}: return ${n};`).join(' ')} } };\n${out.slice(at)}`;
+  }
+  return inserts.length ? out : null;
 }
 const scopeInject = (file) => ({
   name: 'scope',
   setup(b) {
-    b.onLoad({ filter: /.*/ }, (a) => {
+    b.onLoad({ filter: /.*/ }, async (a) => {
       if (fs.realpathSync(a.path) !== fs.realpathSync(file)) return undefined;
       const src = fs.readFileSync(file, 'utf8');
-      const lines = src.split('\n');
-      let accessor = null;
-      for (let i = 0; i < lines.length; i++) {
-        const m = lines[i].match(/^(\s+)([A-Za-z_$][\w$]*)\.render\(/);
-        if (!m) continue;
-        let j = i - 1;
-        while (j >= 0 && !lines[j].trim()) j--;
-        if (j >= 0 && !/[;{}]\s*$|^\s*\/\//.test(lines[j])) continue;
-        accessor ??= scopeAccessor(src);
-        lines[i] = `${m[1]}${accessor}\n${lines[i]}`;
-      }
-      return { contents: lines.join('\n'), loader: file.endsWith('.ts') ? 'ts' : 'js' };
+      const { code } = await esbuild.transform(src, { loader: file.endsWith('.ts') ? 'ts' : 'js', format: 'esm', target: 'esnext' });
+      const js = injectScopes(code);
+      // 没有要插入的地方：按原文件加载（与以前的打包结果完全一样）。
+      return js ? { contents: js, loader: 'js', resolveDir: path.dirname(file) } : undefined;
     });
   },
 });
