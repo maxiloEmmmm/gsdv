@@ -135,3 +135,10 @@ fn method_calls_on_values_format_like_js() {
         "2.3"
     );
 }
+
+#[test]
+fn unicode_escapes_in_strings() {
+    let t = table();
+    assert_eq!(eval_on(r#"'第' + 1 + '名'"#, &t), Value::from("第1名"));
+    assert_eq!(eval_on(r#""\u{1F4CD}""#, &t), Value::from("📍"));
+}

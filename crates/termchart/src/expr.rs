@@ -148,6 +148,26 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
                         i += 1;
                         break;
                     }
+                    // `\uXXXX` / `\u{X…}`：JS 源码经常把中文写成转义（G2 示例转换出来的表达式里很多）。
+                    Some('\\') if chars.get(i + 1) == Some(&'u') => {
+                        let (hex, used): (String, usize) = if chars.get(i + 2) == Some(&'{') {
+                            let h: String =
+                                chars[i + 3..].iter().take_while(|c| **c != '}').collect();
+                            let n = h.chars().count();
+                            (h, n + 4)
+                        } else {
+                            (chars[i + 2..(i + 6).min(chars.len())].iter().collect(), 6)
+                        };
+                        let ch = u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .ok_or(ExprError {
+                                at: i,
+                                message: "\\u 转义不合法".into(),
+                            })?;
+                        s.push(ch);
+                        i += used;
+                    }
                     Some('\\') => {
                         let escaped = match chars.get(i + 1) {
                             Some('n') => '\n',

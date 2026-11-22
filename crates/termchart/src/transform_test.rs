@@ -153,3 +153,22 @@ fn pack_modifier_places_one_unit_per_cell_from_the_bottom() {
     assert_eq!(cells[0].1, bottom, "从底行开始：{cells:?}");
     assert!(bottom >= 8);
 }
+
+#[test]
+fn normalize_y_uses_pre_transform_values_for_y1() {
+    // 两层堆叠：y1 必须用原始 max 归一化，否则顶层的下界会被二次缩放。
+    let mut s = sales();
+    apply(&opt! {"type" => "stackY"}, &mut s).unwrap();
+    apply(&opt! {"type" => "normalizeY"}, &mut s).unwrap();
+    assert_eq!((s.num("y1", 1), s.num("y", 1)), (3.0 / 8.0, 1.0));
+}
+
+#[test]
+fn symmetry_y_centers_each_group_on_the_widest() {
+    let mut s = sales();
+    apply(&opt! {"type" => "stackY"}, &mut s).unwrap();
+    apply(&opt! {"type" => "symmetryY"}, &mut s).unwrap();
+    // Jan 跨度 8（最宽，不动）；Feb 跨度 6（-2..4），平移到 1..7 居中。
+    assert_eq!((s.num("y1", 0), s.num("y", 1)), (0.0, 8.0));
+    assert_eq!((s.num("y", 2), s.num("y", 3)), (1.0, 7.0));
+}

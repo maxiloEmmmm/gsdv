@@ -343,25 +343,29 @@ fn normalize_y(spec: &Opt, state: &mut MarkState) {
         .map(|c| c.name.to_string())
         .filter(|n| n.starts_with('y'))
         .collect();
+    // 先按组算好基准（用变换前的值），再统一改写所有 y* 通道。
+    // 否则改写 y 之后再算 y1 的基准会用到已经归一化的值（堆叠百分比图丢掉最上面一层）。
+    let bases: Vec<f64> = groups
+        .iter()
+        .map(|g| match basis.as_str() {
+            "max" => ys
+                .iter()
+                .flat_map(|n| g.iter().map(move |&r| (n, r)))
+                .map(|(n, r)| state.num(n, r))
+                .filter(|v| !v.is_nan())
+                .fold(f64::NAN, f64::max),
+            other => reduce(
+                other,
+                &g.iter().map(|&r| state.num("y", r)).collect::<Vec<_>>(),
+            ),
+        })
+        .collect();
     for name in ys {
         let Some(c) = state.channel(&name).cloned() else {
             continue;
         };
         let mut out = num_col(len);
-        for g in &groups {
-            // 基准取所有 y* 通道在组内的统计量（G2：默认 max，用于堆叠后的百分比）。
-            let values: Vec<f64> = g.iter().map(|&r| state.num("y", r)).collect();
-            let base = match basis.as_str() {
-                "max" => values.iter().copied().fold(f64::NAN, f64::max).max(
-                    state
-                        .channels
-                        .iter()
-                        .filter(|c| c.name.starts_with('y'))
-                        .flat_map(|c| g.iter().map(move |&r| c.column.num(r as usize)))
-                        .fold(f64::NAN, f64::max),
-                ),
-                other => reduce(other, &values),
-            };
+        for (g, base) in groups.iter().zip(&bases) {
             for &r in g {
                 out[r as usize] = c.column.num(r as usize) / base;
             }
@@ -860,35 +864,30 @@ fn symmetry_y(spec: &Opt, state: &mut MarkState) {
     let group_by = group_channels(spec, &["x"]);
     let refs: Vec<&str> = group_by.iter().map(String::as_str).collect();
     let groups = groups_by(state, &refs);
-    let max_span = groups
+    // 每组的上下界（变换前的值）：所有组按最大跨度居中对齐（漏斗、河流图）。
+    let extents: Vec<(f64, f64)> = groups
         .iter()
         .map(|g| {
-            let (lo, hi) = g
-                .iter()
+            g.iter()
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &r| {
-                    (
-                        a.min(state.num("y1", r).min(state.num("y", r))),
-                        b.max(state.num("y1", r).max(state.num("y", r))),
-                    )
-                });
-            hi - lo
+                    let (y, y1) = (state.num("y", r), state.num("y1", r));
+                    let lo = if y1.is_nan() { y } else { y.min(y1) };
+                    let hi = if y1.is_nan() { y } else { y.max(y1) };
+                    (a.min(lo), b.max(hi))
+                })
         })
-        .fold(0.0, f64::max);
+        .collect();
+    let max_span = extents.iter().map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+    let offsets: Vec<f64> = extents
+        .iter()
+        .map(|(lo, hi)| (max_span - (hi - lo)) / 2.0 - lo)
+        .collect();
     for name in ["y", "y1"] {
         let Some(c) = state.channel(name).cloned() else {
             continue;
         };
         let mut out = num_col(len);
-        for g in &groups {
-            let (lo, hi) = g
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &r| {
-                    (
-                        a.min(state.num("y1", r).min(state.num("y", r))),
-                        b.max(state.num("y1", r).max(state.num("y", r))),
-                    )
-                });
-            let offset = (max_span - (hi - lo)) / 2.0 - lo;
+        for (g, offset) in groups.iter().zip(&offsets) {
             for &r in g {
                 out[r as usize] = c.column.num(r as usize) + offset;
             }
