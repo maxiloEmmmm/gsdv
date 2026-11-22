@@ -401,6 +401,40 @@ fn text_badge_draws_a_filled_label_pointing_at_the_point() {
     );
 }
 
+#[test]
+fn cell_inset_leaves_gaps_between_cells() {
+    let spec = r##"{"type": "cell", "data": [{"x": "a", "y": "p", "v": 1}, {"x": "b", "y": "p", "v": 2},
+        {"x": "a", "y": "q", "v": 3}, {"x": "b", "y": "q", "v": 4}],
+        "encode": {"x": "x", "y": "y", "color": "v"}, "style": {"inset": 2, "stroke": "#000"},
+        "axis": false, "legend": false}"##;
+    let r = render(spec, 40, 10);
+    // 两列格子之间有一整列空白，两行之间有半行（▀ / ▄）的缝。
+    let blank_col = (1..39).any(|x| !column_has_ink(&r, x));
+    assert!(blank_col, "{}", r.to_plain());
+    let text = r.to_plain();
+    assert!(text.contains('▀') || text.contains('▄'), "{text}");
+    let plain = render(
+        &spec.replace(r##""inset": 2, "stroke": "#000""##, ""),
+        40,
+        10,
+    );
+    assert!((0..40).all(|x| column_has_ink(&plain, x)));
+}
+
+#[test]
+fn floating_interval_keeps_a_minimum_thickness() {
+    // K 线实体：开盘、收盘几乎相同，按比例不到一个子像素。
+    let spec = r#"{"type": "interval", "data": [{"d": "a", "o": 50, "c": 50.05}],
+        "encode": {"x": "d", "y": ["o", "c"]}, "scale": {"y": {"domain": [0, 100]}},
+        "axis": false, "legend": false}"#;
+    let r = render(spec, 20, 10);
+    assert!(
+        (0..20).any(|x| column_has_ink(&r, x)),
+        "实体至少画出一点\n{}",
+        r.to_plain()
+    );
+}
+
 fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
     let spec = format!(
         r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],

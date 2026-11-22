@@ -2250,7 +2250,8 @@ pub fn build_elements(
         let text = text_channel
             .map(|c| format_text(&c.column.get(r), st.opts.get("style").get("formatter")))
             .or_else(|| style.get("text").str().map(str::to_string));
-        let resolution = terminal_res.unwrap_or_else(|| m.mark.resolution(kind, &shape));
+        let resolution =
+            terminal_res.unwrap_or_else(|| m.mark.resolution_with(kind, &shape, &st.opts));
         // `style.gradient`（G2 MaybeGradient）：一条线内按每个点的颜色通道着色。
         let gradient = match style.get("gradient") {
             Opt::Null => false,

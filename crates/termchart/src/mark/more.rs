@@ -52,6 +52,15 @@ impl Mark for Cell {
         }
     }
 
+    fn resolution_with(&self, kind: CoordKind, shape: &str, opts: &Opt) -> Resolution {
+        // 要留缝（inset / 描边）时用半块：竖向能留半行的缝，2 行高的格子也分得开。
+        if !kind.polar && cell_gap(opts.get("style")) {
+            Resolution::HalfBlock
+        } else {
+            self.resolution(kind, shape)
+        }
+    }
+
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         ctx.paint(el);
         if ctx.kind.polar {
@@ -60,9 +69,37 @@ impl Mark for Cell {
             return;
         }
         let (a, b) = (ctx.coord.map(el.norm[0]), ctx.coord.map(el.norm[2]));
-        ctx.canvas
-            .fill_rect(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        let (x0, y0, mut x1, mut y1) = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        // G2 的 inset / 描边在相邻格之间留出缝：px 级的缝在终端里取整成 0，按格留——右边空一列
+        // （格子至少 3 列宽）、下边空一个子像素（至少 3 个子像素高），太小的格子不留。
+        if cell_gap(ctx.opts.get("style")) {
+            let (sx, sy) = ctx.canvas.sub();
+            let (px, py) = (1.0 / f64::from(sx), 1.0 / f64::from(sy));
+            if x1 - x0 >= 3.0 - 1e-9 {
+                x1 = (x1 - 1.0).max(x0 + px);
+            }
+            if y1 - y0 >= 3.0 * py - 1e-9 {
+                y1 -= py;
+            }
+        }
+        ctx.canvas.fill_rect(x0, y0, x1, y1);
     }
+}
+
+/// cell 的 `inset`（≥ 1px）或描边是否要在格子之间留缝。
+fn cell_gap(style: &Opt) -> bool {
+    let inset = [
+        "inset",
+        "insetLeft",
+        "insetRight",
+        "insetTop",
+        "insetBottom",
+    ]
+    .iter()
+    .any(|k| style.get(k).num().is_some_and(|v| v >= 1.0));
+    let stroke =
+        style.get("stroke").str().is_some() && style.get("lineWidth").num().is_none_or(|w| w > 0.0);
+    inset || stroke
 }
 
 /// 连线（G2 link）：从 (x, y) 到 (x1, y1)。

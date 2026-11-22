@@ -147,7 +147,11 @@ impl Mark for Interval {
     }
 
     fn fit(&self, elements: &mut [Element], coord: &Coordinate, kind: CoordKind, fixed: bool) {
-        if !kind.polar || elements.is_empty() || elements.iter().any(|e| e.norm.len() < 4) {
+        if elements.is_empty() || elements.iter().any(|e| e.norm.len() < 4) {
+            return;
+        }
+        if !kind.polar {
+            min_floating_thickness(elements, coord, kind);
             return;
         }
         // 极坐标的扇形 / 径向条：多数图元在带方向上不到一格厚（细径向条）时本来就是一条线，
@@ -261,6 +265,58 @@ impl Mark for Interval {
             ]);
         } else {
             ctx.canvas.fill_rect(x0, y0, x1, y1);
+        }
+    }
+}
+
+/// 悬空的区间（两端都不在绘图区边上，也不与同一带里的别的图元共用一端：K 线实体、区间条）
+/// 不到两个子像素厚时按像素中心取样会整个消失；以中点为准补到两个子像素（EighthsV 里四分之一
+/// 行）。贴着基线的柱子、堆叠的段（与相邻段共用边，补了会把整根柱子撑高）不补。
+fn min_floating_thickness(elements: &mut [Element], coord: &Coordinate, kind: CoordKind) {
+    let len = if kind.transposed {
+        coord.width
+    } else {
+        coord.height
+    };
+    if len <= 0.0 {
+        return;
+    }
+    let span = |e: &Element| {
+        let (a, b) = (e.norm[0].1, e.norm[2].1);
+        (a.min(b), a.max(b))
+    };
+    let band = |e: &Element| {
+        let (a, b) = (e.norm[0].0, e.norm[2].0);
+        (a.min(b), a.max(b))
+    };
+    let spans: Vec<((f64, f64), (f64, f64))> =
+        elements.iter().map(|e| (span(e), band(e))).collect();
+    for (k, e) in elements.iter_mut().enumerate() {
+        let ((lo, hi), (b0, b1)) = spans[k];
+        if lo <= 1e-6 || hi >= 1.0 - 1e-6 || hi - lo <= 1e-12 {
+            continue;
+        }
+        let (sx, sy) = e.resolution.sub();
+        let sub = f64::from(if kind.transposed { sx } else { sy });
+        let min = 2.0 / sub / len;
+        if hi - lo >= min {
+            continue;
+        }
+        let touches = spans.iter().enumerate().any(|(j, &((l, h), (c0, c1)))| {
+            j != k
+                && c0 < b1 - 1e-9
+                && c1 > b0 + 1e-9
+                && [l, h]
+                    .iter()
+                    .any(|v| (v - lo).abs() < 1e-9 || (v - hi).abs() < 1e-9)
+        });
+        if touches {
+            continue;
+        }
+        let mid = (lo + hi) / 2.0;
+        let (nlo, nhi) = (mid - min / 2.0, mid + min / 2.0);
+        for p in &mut e.norm {
+            p.1 = if (p.1 - lo).abs() < 1e-12 { nlo } else { nhi };
         }
     }
 }

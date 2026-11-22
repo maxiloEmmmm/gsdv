@@ -546,6 +546,11 @@ pub trait Mark: Send + Sync {
     /// 默认分辨率。
     fn resolution(&self, kind: CoordKind, shape: &str) -> Resolution;
 
+    /// 按 mark 选项（`style` 等）选分辨率；默认同 [`Mark::resolution`]。
+    fn resolution_with(&self, kind: CoordKind, shape: &str, _opts: &Opt) -> Resolution {
+        self.resolution(kind, shape)
+    }
+
     /// 按整个 mark 的几何（已映射的图元）调整终端绘制：改选分辨率（`fixed` 为真时分辨率由
     /// spec 指定，不改）、调整子像素画不出的细节。同一 mark 的图元用同一种分辨率，否则相邻图元
     /// 分在两张画布里合成会出缝。
