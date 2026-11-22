@@ -8,7 +8,7 @@ use egui::Color32;
 use eguichart::Chart;
 use eguichart::offscreen::{Offscreen, render_spec};
 
-const CHARTS: [(&str, &str); 4] = [
+const CHARTS: [(&str, &str); 7] = [
     (
         "line",
         r#"{"type":"line","data":[{"t":0,"v":20,"k":"p50"},{"t":1,"v":24,"k":"p50"},{"t":2,"v":22,"k":"p50"},{"t":3,"v":27,"k":"p50"},
@@ -32,6 +32,19 @@ const CHARTS: [(&str, &str); 4] = [
         r#"{"type":"interval","data":[{"c":"2xx","n":920},{"c":"3xx","n":40},{"c":"4xx","n":30},{"c":"5xx","n":10}],
         "encode":{"y":"n","color":"c"},"transform":[{"type":"stackY"}],
         "coordinate":{"type":"theta","innerRadius":0.6},"labels":[{"text":"c","position":"outside"}]}"#,
+    ),
+    (
+        "gauge",
+        r#"{"type":"gauge","data":{"value":{"target":120,"total":400,"name":"score"}},"legend":false}"#,
+    ),
+    (
+        "liquid",
+        r#"{"type":"liquid","data":0.42,"style":{"outlineBorder":4,"outlineDistance":8}}"#,
+    ),
+    (
+        "bubbles",
+        r#"{"type":"point","data":[{"x":1,"y":2,"s":10,"c":"a"},{"x":2,"y":4,"s":40,"c":"b"},{"x":3,"y":3,"s":90,"c":"a"}],
+        "encode":{"x":"x","y":"y","size":"s","color":"c"},"legend":{"color":{"layout":{"justifyContent":"center"}}}}"#,
     ),
 ];
 
