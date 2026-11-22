@@ -1514,6 +1514,15 @@ fn place_labels(
                 let (dxn, dyn_) = (mid.0 - ox, (mid.1 - oy) / coord.aspect);
                 let len = (dxn * dxn + dyn_ * dyn_).sqrt().max(1e-9);
                 if position == "outside" || position == "spider" {
+                    // 从扇形外端（玫瑰图各扇形长短不一）向外引线。
+                    let radius = el
+                        .points
+                        .iter()
+                        .map(|p| (p.0 - ox).hypot((p.1 - oy) / coord.aspect))
+                        .filter(|d| d.is_finite())
+                        .fold(0.0, f64::max)
+                        .min(radius)
+                        .max(1.0);
                     let r = radius + 2.0;
                     let px = ox + dxn / len * r;
                     let py = oy + dyn_ / len * r * coord.aspect;

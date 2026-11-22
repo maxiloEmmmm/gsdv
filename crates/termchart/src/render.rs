@@ -922,3 +922,7 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
         raster.text(tx, ty, &truncate(text, x + bw - 2 - tx), style, x + bw - 2);
     }
 }
+
+#[cfg(test)]
+#[path = "render_test.rs"]
+mod tests;

@@ -347,10 +347,18 @@ impl Coordinate {
             .fold((u, v), |acc, &op| unapply(op, acc))
     }
 
-    /// 极坐标的圆心（格坐标）与外半径（格，水平方向）。
+    /// 极坐标的圆心（格坐标）与外半径（格，水平方向；含 `outerRadius`）。
     pub fn center(&self) -> ((f64, f64), f64) {
         let (x, y, w, h) = self.square();
-        ((x + w / 2.0, y + h / 2.0), w / 2.0)
+        let outer = self
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                Op::Polar(_, _, _, r1) | Op::Helix(_, _, _, r1) => Some(r1.abs()),
+                _ => None,
+            })
+            .unwrap_or(1.0);
+        ((x + w / 2.0, y + h / 2.0), w / 2.0 * outer)
     }
 
     /// 变换列表。
