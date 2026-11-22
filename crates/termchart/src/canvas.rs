@@ -107,8 +107,8 @@ pub fn alpha_u8(opacity: f64) -> u8 {
     }
 }
 
-/// 半透明低于这个值且背景未知时，前景用弱化属性。
-const DIM_BELOW: u8 = 204;
+use crate::color::DIM_BELOW;
+use crate::raster::dim_bg;
 
 /// "over" 合成：`top` 盖在 `bottom` 上（直通 alpha）。
 fn over(top: Rgb, ta: u8, bottom: Rgb, ba: u8) -> (Rgb, u8) {
@@ -132,18 +132,9 @@ fn over(top: Rgb, ta: u8, bottom: Rgb, ba: u8) -> (Rgb, u8) {
     )
 }
 
-/// 格子里已经能看到的颜色（下层图元或背景）：整格块取前景色（弱化的按半亮度），其余取背景色。
+/// 格子里已经能看到的颜色（下层图元或背景），见 [`Cell::visible`]。
 pub fn backdrop(cell: &Cell) -> Option<Rgb> {
-    match cell.fg {
-        Some(fg) if cell.ch == '█' && cell.attrs & attr::REVERSE == 0 => {
-            Some(if cell.attrs & attr::DIM != 0 {
-                dim_bg(fg)
-            } else {
-                fg
-            })
-        }
-        _ => cell.bg,
-    }
+    cell.visible()
 }
 
 /// 着色器：按位置给每个子像素一种颜色（渐变、图案）。参数是采样点的格坐标（浮点），
@@ -748,12 +739,6 @@ impl Canvas {
 /// 线条字形（盲文、制表符）：网格线、坐标轴线所用的字形。
 fn is_line_glyph(ch: char) -> bool {
     matches!(ch, '\u{2800}'..='\u{28ff}' | '\u{2500}'..='\u{257f}')
-}
-
-/// 背景色没有弱化属性：背景未知时，半透明颜色作背景按"弱化"的常见效果（约半亮度）近似，
-/// 与同一填充里用 DIM 前景画的整格一致（深色终端上）。
-fn dim_bg(color: Rgb) -> Rgb {
-    color.lerp(Rgb(0, 0, 0), 0.5)
 }
 
 /// 半透明颜料盖满一格时给下层字形染色：前景、背景都按 "over" 混合。
