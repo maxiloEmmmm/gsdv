@@ -1196,6 +1196,14 @@ fn prepare_view(
         let temporal = g.builder.is_temporal();
         let domain = g.builder.finish(kind);
         let idx = scales.len();
+        // G2 `inferPadding`：theta 坐标系（饼、环）的带比例尺没有间距，否则扇形在圆心留洞。
+        let mut scale_opts = g.opts;
+        if kind == Kind::Band
+            && opts.at("coordinate.type").str() == Some("theta")
+            && scale_opts.get("defaultPadding").is_null()
+        {
+            scale_opts = scale_opts.with("defaultPadding", 0.0);
+        }
         for (mi, ch) in &g.members {
             marks[*mi].scale_of.push((ch.clone(), idx));
         }
@@ -1204,7 +1212,7 @@ fn prepare_view(
             key: Arc::from(key),
             kind,
             domain,
-            opts: g.opts,
+            opts: scale_opts,
             fields: g.fields,
             temporal,
             pinned: Vec::new(),

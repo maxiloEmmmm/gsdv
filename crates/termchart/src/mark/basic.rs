@@ -112,6 +112,7 @@ impl Mark for Interval {
                 ctx.canvas.polyline(&closed);
             } else {
                 ctx.canvas.fill_polygon(&poly);
+                sector_separators(el, ctx);
             }
             return;
         }
@@ -163,6 +164,36 @@ impl Mark for Interval {
         } else {
             ctx.canvas.fill_rect(x0, y0, x1, y1);
         }
+    }
+}
+
+/// 扇形的 `style.stroke`：只画两条径向边作分隔线（同色扇形——玫瑰图、单色饼——否则连成一片）。
+/// 外弧不画：G2 常用与背景同色的白色描边表示"缝"，深色终端上一圈白边反而突兀。
+fn sector_separators(el: &Element, ctx: &mut DrawCtx<'_>) {
+    let Some(stroke) = ctx.style("stroke").str().and_then(Rgb::parse) else {
+        return;
+    };
+    if stroke == ctx.fill || ctx.style("lineWidth").num() == Some(0.0) {
+        return;
+    }
+    let n = &el.norm;
+    // 角度来自 y（theta / radial，转置）时径向边是 y 不变的两条边，否则是 x 不变的两条。
+    let edges = if ctx.kind.transposed {
+        [(n[0], n[1]), (n[2], n[3])]
+    } else {
+        [(n[1], n[2]), (n[3], n[0])]
+    };
+    ctx.canvas
+        .set_paint(Paint::opaque(stroke, ctx.priority, el.id).with_opacity(ctx.opacity));
+    let full = ctx.coord.full_turn();
+    for (a, b) in edges {
+        // 不满一圈时（仪表、半圆）起止角上的边不与别的扇形相邻，不画。
+        let angle = if ctx.kind.transposed { a.1 } else { a.0 };
+        if !full && !(1e-9..=1.0 - 1e-9).contains(&angle) {
+            continue;
+        }
+        let (pa, pb) = (ctx.coord.map(a), ctx.coord.map(b));
+        ctx.canvas.line(pa.0, pa.1, pb.0, pb.1);
     }
 }
 
@@ -272,26 +303,26 @@ fn monotone(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     out
 }
 
-/// 把归一化折线映射到格坐标；极坐标下逐段细分成弧。
+/// 把归一化折线映射到格坐标。极坐标下与 G2（`lineRadial` / `areaRadial` + `curveLinear`）
+/// 一样相邻点之间连直线（弦），不沿圆弧细分：四个等半径的点是正方形而不是圆。
 fn map_path(ctx: &DrawCtx<'_>, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if !ctx.kind.polar {
-        return points
-            .iter()
-            .map(|&p| onto_plot(ctx.coord, ctx.coord.map(p)))
-            .collect();
+    if ctx.kind.polar {
+        return points.iter().map(|&p| ctx.coord.map(p)).collect();
     }
-    let mut out = Vec::with_capacity(points.len() * 4);
-    for w in points.windows(2) {
-        let start = out.len();
-        ctx.coord.map_segment(w[0], w[1], &mut out);
-        if out.len() > start + 1 && w[1] != points[points.len() - 1] {
-            out.pop();
-        }
+    points
+        .iter()
+        .map(|&p| onto_plot(ctx.coord, ctx.coord.map(p)))
+        .collect()
+}
+
+/// 极坐标闭合路径（G2 `curveLinearClosed`）的终点：角度方向整圈时用 `x + 1`
+/// （映射到同一点，平滑插值时 x 仍单调递增），否则回到起点。
+fn closing_point(ctx: &DrawCtx<'_>, first: (f64, f64)) -> (f64, f64) {
+    if !ctx.kind.transposed && ctx.coord.full_turn() {
+        (first.0 + 1.0, first.1)
+    } else {
+        first
     }
-    if points.len() == 1 {
-        out.push(ctx.coord.map(points[0]));
-    }
-    out
 }
 
 /// 按 NaN 切成连续段。
@@ -373,9 +404,14 @@ impl Mark for Line {
         let close =
             ctx.kind.polar && !ctx.kind.helix && ctx.opts.get("closed").bool() != Some(false);
         let width = ctx.style("lineWidth").num().unwrap_or(1.0);
+        // 渐变（`style.gradient`）：逐段换颜色；交互状态改了颜色（变暗、高亮）时用统一颜色。
+        if el.point_colors.len() == el.norm.len() && ctx.fill == el.color {
+            draw_gradient_line(el, ctx, close, width);
+            return;
+        }
         for mut seg in segments(&el.norm) {
             if close && seg.len() > 2 && seg.len() == el.norm.len() {
-                seg.push(seg[0]);
+                seg.push(closing_point(ctx, seg[0]));
             }
             let path = map_path(ctx, &curve(&seg, &el.shape));
             ctx.canvas.polyline(&path);
@@ -386,6 +422,71 @@ impl Mark for Line {
                 let shifted: Vec<(f64, f64)> = path.iter().map(|&(x, y)| (x, y + dy)).collect();
                 ctx.canvas.polyline(&shifted);
             }
+        }
+    }
+}
+
+/// 逐段着色的折线（G2 `style.gradient`）。终端里每格只有一个前景色，所以不做连续渐变：
+/// 每段按 `gradientColor` 取色——`start` 用段起点色，`end` 用终点色，默认 `between`
+/// 在两点中间换色。
+fn draw_gradient_line(el: &Element, ctx: &mut DrawCtx<'_>, close: bool, width: f64) {
+    let mode = ctx
+        .style("gradientColor")
+        .str()
+        .unwrap_or("between")
+        .to_string();
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for (i, p) in el.norm.iter().enumerate() {
+        if p.0.is_nan() || p.1.is_nan() {
+            if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
+        } else {
+            run.push(i);
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    let closed = close && runs.len() == 1 && runs[0].len() == el.norm.len() && el.norm.len() > 2;
+    let (_, sy) = ctx.canvas.sub();
+    let dy = 1.0 / f64::from(sy);
+    for run in runs {
+        let mut seg: Vec<(f64, f64)> = run.iter().map(|&i| el.norm[i]).collect();
+        let mut colors: Vec<Rgb> = run.iter().map(|&i| el.point_colors[i]).collect();
+        if closed {
+            seg.push(closing_point(ctx, seg[0]));
+            colors.push(colors[0]);
+        }
+        let xs: Vec<f64> = seg.iter().map(|p| p.0).collect();
+        let curved = curve(&seg, &el.shape);
+        let path = map_path(ctx, &curved);
+        for (k, w) in path.windows(2).enumerate() {
+            // 曲线点所在的原始区间（按归一化 x）。
+            let mid = (curved[k].0 + curved[k + 1].0) / 2.0;
+            let i = xs
+                .partition_point(|&x| x <= mid)
+                .saturating_sub(1)
+                .min(colors.len().saturating_sub(2));
+            let j = (i + 1).min(colors.len() - 1);
+            let color = match mode.as_str() {
+                "start" => colors[i],
+                "end" => colors[j],
+                _ if mid < (xs[i] + xs[j]) / 2.0 => colors[i],
+                _ => colors[j],
+            };
+            ctx.canvas
+                .set_paint(Paint::opaque(color, ctx.priority, el.id).with_opacity(ctx.opacity));
+            ctx.canvas.line(w[0].0, w[0].1, w[1].0, w[1].1);
+            if width >= 2.0 {
+                ctx.canvas.line(w[0].0, w[0].1 + dy, w[1].0, w[1].1 + dy);
+            }
+        }
+        if path.len() == 1 {
+            ctx.canvas
+                .set_paint(Paint::opaque(colors[0], ctx.priority, el.id));
+            ctx.canvas.polyline(&path);
         }
     }
 }
@@ -466,8 +567,8 @@ impl Mark for Area {
                 let mut t: Vec<(f64, f64)> = top[start..end].to_vec();
                 let mut b: Vec<(f64, f64)> = bottom[start..end].to_vec();
                 if close && start == 0 && end == n && n > 2 {
-                    t.push(t[0]);
-                    b.push(b[0]);
+                    t.push(closing_point(ctx, t[0]));
+                    b.push(closing_point(ctx, b[0]));
                 }
                 let t = map_path(ctx, &curve(&t, shape));
                 let mut b = map_path(ctx, &curve(&b, shape));
@@ -833,7 +934,9 @@ impl Mark for LineXY {
         let dashed = !ctx.style("lineDash").arr().is_empty();
         if ctx.kind.polar {
             ctx.paint(el);
-            let path = map_path(ctx, &[el.norm[0], el.norm[1]]);
+            // 参考线在极坐标下沿圆弧 / 半径方向（细分映射）。
+            let mut path = Vec::new();
+            ctx.coord.map_segment(el.norm[0], el.norm[1], &mut path);
             ctx.canvas.polyline(&path);
             return;
         }

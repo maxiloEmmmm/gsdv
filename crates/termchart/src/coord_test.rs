@@ -75,3 +75,27 @@ fn polar_segments_are_subdivided() {
     c.map_segment((0.0, 0.0), (0.5, 0.0), &mut out);
     assert!(out.len() > 10, "半圆应细分成多段，实际 {}", out.len());
 }
+
+#[test]
+fn polar_center_radius_honours_outer_radius() {
+    let (c, _) = Coordinate::new(
+        &opt! {"type" => "theta", "outerRadius" => 0.8},
+        0.0,
+        0.0,
+        40.0,
+        10.0,
+        0.5,
+    );
+    let ((cx, cy), r) = c.center();
+    assert_eq!((cx, cy), (20.0, 5.0));
+    assert!((r - 8.0).abs() < 1e-9, "外半径 0.8 × 10 格：{r}");
+    // 与扇形实际映射到的外圈一致。
+    let d = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        .iter()
+        .map(|&p| {
+            let e = c.map(p);
+            (e.0 - cx).hypot((e.1 - cy) / 0.5)
+        })
+        .fold(0.0, f64::max);
+    assert!((d - r).abs() < 1e-6, "{d} vs {r}");
+}

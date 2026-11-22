@@ -496,11 +496,8 @@ impl Mark for Boxplot {
         line(ctx.canvas, m[10], m[11]);
         line(ctx.canvas, m[12], m[13]);
         let median_color = ctx.theme.background.unwrap_or(Rgb(255, 255, 255));
-        ctx.canvas.set_paint(Paint {
-            color: median_color,
-            priority: ctx.priority + 1,
-            element: el.id,
-        });
+        ctx.canvas
+            .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
         line(ctx.canvas, m[6], m[7]);
     }
 }

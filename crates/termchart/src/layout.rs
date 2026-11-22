@@ -426,7 +426,7 @@ fn layout_view(
     let (plot_x, plot_y, plot_w, plot_h);
     if kind.polar {
         // 极坐标：给环绕标签留边。
-        let arc_labels = show_axes && axis_x.is_some() && !kind.theta;
+        let arc_labels = show_axes && (axis_x.is_some() || kind.radar) && !kind.theta;
         // 外部标签（饼图 outside / spider）需要更宽的边：标签宽度 + 连接线。
         let outside = view
             .marks
@@ -732,6 +732,7 @@ fn layout_view(
                 rect: (vx, vy, vw, vh),
             });
         }
+        axes.extend(crate::guide::radar_axes(view, &scales, kind));
         if let Some(a) = axis_y.as_ref().filter(|_| !kind.radial) {
             let s = &scales[a.scale];
             let ticks = s
@@ -745,7 +746,12 @@ fn layout_view(
                 })
                 .collect();
             axes.push(AxisPlan {
-                position: "radius",
+                // `gridConnect: 'line'`：网格是连接各类别角度的多边形（G2 默认圆弧）。
+                position: if a.opts.get("gridConnect").str() == Some("line") {
+                    "radius-line"
+                } else {
+                    "radius"
+                },
                 scale: a.scale,
                 ticks,
                 title: None,
@@ -1062,6 +1068,11 @@ fn build_elements(
                         table: &st.data,
                         index: r,
                     },
+                    // 区域类 mark 的 stroke 是轮廓（例如扇形间的白色分隔线），不是图元颜色。
+                    matches!(
+                        &*m.kind,
+                        "interval" | "area" | "rect" | "range" | "rangeX" | "rangeY" | "cell"
+                    ),
                 )
             })
             .unwrap_or(theme.color);
@@ -1093,10 +1104,24 @@ fn build_elements(
             .map(|s| s.map(&st.value("opacity", g.index)))
             .filter(|v| !v.is_nan())
             .or_else(|| {
+                // 线类 mark 的透明度是描边透明度。
+                let stroke_only =
+                    matches!(&*m.kind, "line" | "link" | "lineX" | "lineY" | "vector");
                 style
-                    .get("fillOpacity")
+                    .get(if stroke_only {
+                        "strokeOpacity"
+                    } else {
+                        "fillOpacity"
+                    })
                     .num()
                     .or_else(|| style.get("opacity").num())
+                    // `rgba(…, a)` 颜色里的透明度。
+                    .or_else(|| {
+                        style
+                            .get(if stroke_only { "stroke" } else { "fill" })
+                            .str()
+                            .and_then(Rgb::parse_alpha)
+                    })
             })
             .unwrap_or(1.0);
         let shape: Arc<str> = shape_scale
@@ -1149,6 +1174,27 @@ fn build_elements(
             .map(|c| format_text(&c.column.get(r), st.opts.get("style").get("formatter")))
             .or_else(|| style.get("text").str().map(str::to_string));
         let resolution = terminal_res.unwrap_or_else(|| m.mark.resolution(kind, &shape));
+        // `style.gradient`（G2 MaybeGradient）：一条线内按每个点的颜色通道着色。
+        let gradient = match style.get("gradient") {
+            Opt::Null => false,
+            Opt::Bool(b) => *b,
+            _ => true,
+        };
+        let point_colors: Vec<Rgb> = match (color_scale, st.channel("color")) {
+            (Some(s), Some(c)) if gradient && g.series.len() > 1 => {
+                let colors: Vec<Rgb> = g
+                    .series
+                    .iter()
+                    .map(|&row| s.map_color(&c.column.get(row as usize)).unwrap_or(color))
+                    .collect();
+                if colors.iter().all(|&x| x == colors[0]) {
+                    Vec::new()
+                } else {
+                    colors
+                }
+            }
+            _ => Vec::new(),
+        };
         let (title, items) = tooltip_of(view, m, scales, &g, props.tooltip, tooltip_opt, color);
         if !g.series.is_empty() && !tooltip_opt.is_false() {
             let id = out.len() as u32;
@@ -1196,50 +1242,58 @@ fn build_elements(
             title,
             items,
             resolution,
+            point_colors,
         });
     }
 }
 
-fn style_color(style: &Opt, row: Row<'_>) -> Option<Rgb> {
-    ["fill", "stroke", "color"]
-        .iter()
-        .find_map(|key| style_key_color(style, key, row))
+fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
+    let keys: &[&str] = if area_mark {
+        &["fill", "color"]
+    } else {
+        &["fill", "stroke", "color"]
+    };
+    for &key in keys {
+        if let Some(c) = style_key_color(style, key, row) {
+            return Some(c);
+        }
+        // 显式给了填充但解析不出颜色：不要退到描边色（否则描边色被当成整块填充）。
+        // `none` / `transparent` 的填充则由描边色代表图元。
+        let value = style.get(key);
+        let explicit_fill = key == "fill"
+            && !value.is_null()
+            && !matches!(value.str(), Some("none" | "transparent"));
+        if explicit_fill {
+            return None;
+        }
+    }
+    None
 }
 
 /// style 里某个颜色键（常量、表达式或回调）求出的颜色。
 fn style_key_color(style: &Opt, key: &str, row: Row<'_>) -> Option<Rgb> {
-    {
-        let value = style.get(key);
-        let value = match value {
-            Opt::Obj(_) => match value.expr_src() {
-                Some(src) => &Opt::from(src),
-                None => value,
+    let value = style.get(key);
+    let value = match value {
+        Opt::Obj(_) => match value.expr_src() {
+            Some(src) => &Opt::from(src),
+            None => value,
+        },
+        other => other,
+    };
+    match value {
+        Opt::Str(s) => Rgb::parse_paint(s).or_else(|| match Expr::parse(s) {
+            Ok(e) => match e.eval(&RowScope { row, value: None }) {
+                Value::Str(v) => Rgb::parse_paint(&v),
+                _ => None,
             },
-            other => other,
-        };
-        match value {
-            Opt::Str(s) => {
-                if let Some(c) = Rgb::parse(s) {
-                    return Some(c);
-                }
-                if let Ok(e) = Expr::parse(s)
-                    && let Value::Str(v) = e.eval(&RowScope { row, value: None })
-                    && let Some(c) = Rgb::parse(&v)
-                {
-                    return Some(c);
-                }
-            }
-            Opt::Func(f) => {
-                if let Value::Str(v) = f(row, None)
-                    && let Some(c) = Rgb::parse(&v)
-                {
-                    return Some(c);
-                }
-            }
-            _ => {}
-        }
+            Err(_) => None,
+        }),
+        Opt::Func(f) => match f(row, None) {
+            Value::Str(v) => Rgb::parse_paint(&v),
+            _ => None,
+        },
+        _ => None,
     }
-    None
 }
 
 fn format_text(v: &Value, formatter: &Opt) -> String {
@@ -1637,6 +1691,15 @@ fn place_labels(
                     let (dxn, dyn_) = (mid.0 - ox, (mid.1 - oy) / coord.aspect);
                     let len = (dxn * dxn + dyn_ * dyn_).sqrt().max(1e-9);
                     if position == "outside" || position == "spider" {
+                        // 从扇形外端（玫瑰图各扇形长短不一）向外引线。
+                        let radius = el
+                            .points
+                            .iter()
+                            .map(|p| (p.0 - ox).hypot((p.1 - oy) / coord.aspect))
+                            .filter(|d| d.is_finite())
+                            .fold(0.0, f64::max)
+                            .min(radius)
+                            .max(1.0);
                         let r = radius + 2.0;
                         let px = ox + dxn / len * r;
                         let py = oy + dyn_ / len * r * coord.aspect;

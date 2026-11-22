@@ -117,6 +117,9 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
 }
 
 fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
+    if view.kind.polar {
+        draw_polar_grid(view, theme, raster, canvas);
+    }
     let (px, py, pw, ph) = view.plot;
     let style = theme.grid;
     for axis in &view.axes {
@@ -145,64 +148,145 @@ fn draw_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut C
                     }
                 }
             }
-            "radius" | "arc" => {
-                // 极坐标网格：同心圆与辐射线，用弱化颜色的盲文点。
-                let ((cx, cy), r) = view.coord.center();
-                canvas.reset(
-                    Resolution::Braille,
-                    u32::from(raster.width()),
-                    u32::from(raster.height()),
-                );
-                let grid_color = style
-                    .fg
-                    .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
-                    .unwrap_or(Rgb(90, 90, 90));
-                canvas.set_paint(Paint {
-                    color: grid_color,
-                    priority: 0,
-                    element: crate::raster::NO_ELEMENT,
-                });
-                if axis.position == "radius" {
-                    // 同心圆：固定 y（半径），x 从 0 到 1 绕一圈。
-                    for t in &axis.ticks {
-                        let mapped: Vec<(f64, f64)> = (0..=96)
-                            .map(|i| view.coord.map((f64::from(i) / 96.0, t.pos)))
-                            .collect();
-                        canvas.polyline(&mapped);
-                    }
-                } else {
-                    for t in &axis.ticks {
-                        let outer = view.coord.map((t.pos, 0.0));
-                        canvas.line(cx, cy, outer.0, outer.1);
-                    }
-                    let _ = r;
-                }
-                let mut tmp = Raster::new(raster.width(), raster.height());
-                canvas.composite(&mut tmp, 0, 0);
-                for y in 0..raster.height() {
-                    for x in 0..raster.width() {
-                        let c = tmp.cell(x, y);
-                        if c.ch != ' ' {
-                            raster.put(
-                                i32::from(x),
-                                i32::from(y),
-                                c.ch,
-                                Style {
-                                    fg: c.fg,
-                                    bg: None,
-                                    attrs: style.attrs,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
             _ => {}
         }
     }
 }
 
-/// 图元在当前交互状态下的颜色与属性。
+/// 极坐标网格：同心圆（或 `gridConnect: 'line'` / 雷达的多边形）与辐射线，弱化颜色的盲文线，
+/// 画在图元之下。辐射线从相邻两条间距约两格的半径开始画、太密时隔几条画一条，
+/// 否则在圆心附近挤成一团点阵。
+fn draw_polar_grid(view: &ViewPlan, theme: &Theme, raster: &mut Raster, canvas: &mut Canvas) {
+    let coord = &view.coord;
+    let aspect = coord.aspect;
+    let ((cx, cy), _) = coord.center();
+    let dist = |p: (f64, f64)| (p.0 - cx).hypot((p.1 - cy) / aspect);
+    // 角度方向的位置（归一化 x）：圆弧轴的刻度，或雷达各维度。
+    let arc = view.axes.iter().find(|a| a.position == "arc");
+    let radar: Vec<&crate::model::AxisPlan> =
+        view.axes.iter().filter(|a| a.position == "radar").collect();
+    let angles: Vec<f64> = if radar.is_empty() {
+        arc.map(|a| a.ticks.iter().map(|t| t.pos).collect())
+            .unwrap_or_default()
+    } else {
+        radar
+            .iter()
+            .map(|a| f64::from(a.rect.0) / f64::from(a.rect.1.max(1)))
+            .collect()
+    };
+    // 辐射线（圆弧轴的网格、雷达的轴线）。
+    let mut spokes: Vec<f64> = Vec::new();
+    if arc.is_some_and(|a| a.grid) || radar.iter().any(|a| a.line) {
+        spokes = angles.clone();
+    }
+    // 同心环：（归一化半径，是否多边形）。
+    let mut rings: Vec<(f64, bool)> = Vec::new();
+    for axis in &view.axes {
+        match axis.position {
+            "radius" | "radius-line" if axis.grid => {
+                let polygon = axis.position == "radius-line" && angles.len() >= 3;
+                rings.extend(axis.ticks.iter().map(|t| (t.pos, polygon)));
+            }
+            "radar" if axis.grid => {
+                rings.extend(axis.ticks.iter().map(|t| (t.pos, angles.len() >= 3)));
+            }
+            _ => {}
+        }
+    }
+    if spokes.is_empty() && rings.is_empty() {
+        return;
+    }
+    canvas.reset(
+        Resolution::Braille,
+        u32::from(raster.width()),
+        u32::from(raster.height()),
+    );
+    let grid_color = theme
+        .grid
+        .fg
+        .or(theme.background.map(|b| b.lerp(Rgb(128, 128, 128), 0.6)))
+        .unwrap_or(Rgb(90, 90, 90));
+    canvas.set_paint(Paint::opaque(grid_color, 0, crate::raster::NO_ELEMENT));
+    // 由内向外画；与上一个环相距不到一行的环跳过（挤在一起只是一片点阵）。
+    rings.sort_by(|a, b| {
+        let r = |pos: f64| dist(coord.map((0.0, pos)));
+        r(a.0).total_cmp(&r(b.0))
+    });
+    let mut last_r = f64::NEG_INFINITY;
+    for &(pos, polygon) in &rings {
+        let pts: Vec<(f64, f64)> = if polygon {
+            let mut v: Vec<(f64, f64)> = angles.iter().map(|&u| coord.map((u, pos))).collect();
+            v.push(v[0]);
+            v
+        } else {
+            (0..=96)
+                .map(|i| coord.map((f64::from(i) / 96.0, pos)))
+                .collect()
+        };
+        // 半径不到一格的环只是一团点。
+        let r = pts.iter().map(|&p| dist(p)).fold(0.0, f64::max);
+        if r < 1.5 || r - last_r < 2.0 {
+            continue;
+        }
+        last_r = r;
+        canvas.polyline(&pts);
+    }
+    if spokes.len() >= 2 {
+        // 外圈上相邻辐射线的平均间距（视觉格）。
+        let ends: Vec<((f64, f64), (f64, f64))> = spokes
+            .iter()
+            .map(|&u| {
+                let (a, b) = (coord.map((u, 1.0)), coord.map((u, 0.0)));
+                if dist(a) <= dist(b) { (a, b) } else { (b, a) }
+            })
+            .collect();
+        let gap = ends
+            .windows(2)
+            .map(|w| (w[0].1.0 - w[1].1.0).hypot((w[0].1.1 - w[1].1.1) / aspect))
+            .sum::<f64>()
+            / (ends.len() - 1) as f64;
+        let step = if gap > 0.0 && gap < 3.0 {
+            (3.0 / gap).ceil() as usize
+        } else {
+            1
+        };
+        let gap = gap * step as f64;
+        for &(inner, outer) in ends.iter().step_by(step) {
+            let r_out = dist(outer);
+            if r_out < 1e-9 {
+                continue;
+            }
+            let from = (2.0 / gap.max(1e-9)).min(1.0).max(dist(inner) / r_out);
+            let start = (cx + (outer.0 - cx) * from, cy + (outer.1 - cy) * from);
+            canvas.line(start.0, start.1, outer.0, outer.1);
+        }
+    } else if let [u] = spokes[..] {
+        let (a, b) = (coord.map((u, 1.0)), coord.map((u, 0.0)));
+        canvas.line(a.0, a.1, b.0, b.1);
+    }
+    let mut tmp = Raster::new(raster.width(), raster.height());
+    canvas.composite(&mut tmp, 0, 0);
+    for y in 0..raster.height() {
+        for x in 0..raster.width() {
+            let c = tmp.cell(x, y);
+            if c.ch != ' ' {
+                raster.put(
+                    i32::from(x),
+                    i32::from(y),
+                    c.ch,
+                    Style {
+                        fg: c.fg,
+                        bg: None,
+                        attrs: theme.grid.attrs,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// 图元在当前交互状态下的颜色（未混合透明度）、属性与优先级。透明度由画布合成时处理
+/// （与下层颜色混合），字形与文字用 [`Theme::apply_opacity`]。
 fn element_style(
     el: &Element,
     state: &ChartState,
@@ -210,7 +294,8 @@ fn element_style(
     view: &ViewPlan,
     theme: &Theme,
 ) -> (Rgb, u8, u16) {
-    let (mut color, mut attrs) = theme.apply_opacity(el.color, el.opacity);
+    let mut color = el.color;
+    let mut attrs = 0u8;
     let mut priority = 0u16;
     let mut faded = false;
     if !state.active.is_empty() {
@@ -282,7 +367,8 @@ fn draw_marks(
             canvas.reset(res, u32::from(raster.width()), u32::from(raster.height()));
             glyphs.clear();
             for el in els.iter().filter(|e| e.resolution == res) {
-                let (color, attrs, priority) = element_style(el, state, vi, view, theme);
+                let (fill, attrs, priority) = element_style(el, state, vi, view, theme);
+                let (color, dim) = theme.apply_opacity(fill, el.opacity);
                 let Some((mark, mark_opts, mark_kind)) =
                     plan.marks.get(el.view).and_then(|m| m.get(el.mark))
                 else {
@@ -335,7 +421,9 @@ fn draw_marks(
                     kind: view.kind,
                     theme,
                     color,
-                    attrs,
+                    fill,
+                    opacity: el.opacity,
+                    attrs: attrs | dim,
                     priority: priority + (mi as u16) * 8,
                     opts: mark_opts,
                 };
@@ -522,7 +610,8 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                     );
                 }
             }
-            "radius" => {
+            "radar" => draw_radar_axis(axis, view, theme, raster),
+            "radius" | "radius-line" => {
                 for t in axis.ticks.iter().skip(1) {
                     let (x, y) = view.coord.map((0.0, t.pos));
                     raster.text(
@@ -536,6 +625,72 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             }
             other => crate::guide::draw_axis(other, axis, view, theme, raster),
         }
+    }
+}
+
+/// 雷达的一条维度轴：刻度标签沿轴（避开已有文字），标题在轴外端。
+fn draw_radar_axis(
+    axis: &crate::model::AxisPlan,
+    view: &ViewPlan,
+    theme: &Theme,
+    raster: &mut Raster,
+) {
+    let coord = &view.coord;
+    let ((cx, cy), _) = coord.center();
+    let u = f64::from(axis.rect.0) / f64::from(axis.rect.1.max(1));
+    let limit = view.rect.0 + view.rect.2;
+    let free = |raster: &Raster, x: i32, y: i32, w: i32| {
+        x >= view.rect.0
+            && x + w <= limit
+            && (x..x + w).all(|xx| {
+                let c = raster.cell(xx.max(0) as u16, y.max(0) as u16);
+                c.ch == ' ' || ('\u{2800}'..='\u{28ff}').contains(&c.ch)
+            })
+    };
+    for t in axis.ticks.iter().filter(|t| t.show) {
+        let (x, y) = coord.map((u, t.pos));
+        if (x - cx).hypot((y - cy) / coord.aspect) < 1.0 {
+            continue;
+        }
+        let (lx, ly) = (x.round() as i32 + 1, y.floor() as i32);
+        let w = width(&t.label);
+        if free(raster, lx, ly, w) {
+            raster.text(lx, ly, &t.label, theme.muted, limit);
+        }
+    }
+    if let Some(title) = &axis.title {
+        let (a, b) = (coord.map((u, 0.0)), coord.map((u, 1.0)));
+        let outer = if (a.0 - cx).hypot((a.1 - cy) / coord.aspect)
+            >= (b.0 - cx).hypot((b.1 - cy) / coord.aspect)
+        {
+            a
+        } else {
+            b
+        };
+        let w = width(title);
+        let dx = outer.0 - cx;
+        let lx = if dx.abs() < 1.0 {
+            outer.0 - f64::from(w) / 2.0
+        } else if dx > 0.0 {
+            outer.0 + 1.0
+        } else {
+            outer.0 - f64::from(w) - 1.0
+        };
+        let ly = if outer.1 < cy - 0.5 {
+            outer.1 - 1.0
+        } else if outer.1 > cy + 0.5 {
+            outer.1 + 0.5
+        } else {
+            outer.1 - 0.5
+        };
+        let lx = (lx.round() as i32).clamp(view.rect.0, (limit - w).max(view.rect.0));
+        raster.text(
+            lx,
+            ly.round() as i32,
+            &truncate(title, view.rect.2),
+            theme.muted,
+            limit,
+        );
     }
 }
 
@@ -570,11 +725,7 @@ fn draw_labels(
                 .elements
                 .get(l.element as usize)
                 .map_or(Rgb(128, 128, 128), |e| e.color);
-            canvas.set_paint(Paint {
-                color,
-                priority: 0,
-                element: l.element,
-            });
+            canvas.set_paint(Paint::opaque(color, 0, l.element));
             canvas.polyline(&l.connector);
         }
         canvas.composite(raster, 0, 0);
@@ -791,6 +942,12 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         .hit(px, py)
         .and_then(|id| plan.elements.get(id as usize))
         .filter(|e| e.view == vi);
+    if view.kind.polar
+        && hit.is_none_or(|e| !e.series.is_empty())
+        && let Some(tip) = polar_series_tooltip(plan, vi, (px, py))
+    {
+        return Some(tip);
+    }
     let shared = !view.kind.polar
         && view.marks.iter().any(|r| {
             plan.elements[r.start as usize..r.end as usize]
@@ -891,6 +1048,60 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         title: el.title.clone(),
         items: el.items.clone(),
         elements: vec![el.id],
+        crosshair_x: None,
+    })
+}
+
+/// 极坐标的系列图元（雷达、径向折线）：把指针反算回归一化坐标，按角度方向取每个系列
+/// 最近的点（整圈时按环形距离），而不是按屏幕 x。
+fn polar_series_tooltip(plan: &Plan, vi: usize, (px, py): (u16, u16)) -> Option<TooltipContent> {
+    let view = &plan.views[vi];
+    let (nx, ny) = view
+        .coord
+        .invert((f64::from(px) + 0.5, f64::from(py) + 0.5));
+    let along = |p: (f64, f64)| if view.kind.transposed { p.1 } else { p.0 };
+    let key = along((nx, ny));
+    let full = view.coord.full_turn();
+    let gap = |v: f64| {
+        let d = (v - key).abs();
+        if full {
+            let d = d.rem_euclid(1.0);
+            d.min(1.0 - d)
+        } else {
+            d
+        }
+    };
+    let mut picked: Vec<(u32, TooltipItem)> = Vec::new();
+    let mut title = String::new();
+    for r in &view.marks {
+        for el in &plan.elements[r.start as usize..r.end as usize] {
+            if el.series.is_empty() || (el.items.is_empty() && el.title.is_empty()) {
+                continue;
+            }
+            let n = el.series.len().min(el.norm.len());
+            let Some(i) = (0..n)
+                .filter(|&i| !along(el.norm[i]).is_nan())
+                .min_by(|&a, &b| gap(along(el.norm[a])).total_cmp(&gap(along(el.norm[b]))))
+            else {
+                continue;
+            };
+            let row = el.series[i];
+            if title.is_empty() {
+                title = series_title(plan, el, row);
+            }
+            picked.push((el.id, series_item(plan, el, row)));
+        }
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    Some(TooltipContent {
+        view: vi,
+        x: i32::from(px),
+        y: i32::from(py),
+        title,
+        elements: picked.iter().map(|(id, _)| *id).collect(),
+        items: picked.into_iter().map(|(_, i)| i).collect(),
         crosshair_x: None,
     })
 }
@@ -1008,3 +1219,7 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
         raster.text(tx, ty, &truncate(text, x + bw - 2 - tx), style, x + bw - 2);
     }
 }
+
+#[cfg(test)]
+#[path = "render_test.rs"]
+mod tests;

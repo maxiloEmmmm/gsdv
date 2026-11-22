@@ -3,9 +3,14 @@
 //! 每个像素记录一个"颜料"（颜色、优先级、图元）。合成时每格只能有一个前景色和一个背景色，
 //! 冲突按优先级解决，同优先级取像素多的、再取后画的（参考 tui-chart 的优先级规则与
 //! chafa 的两色量化）。
+//!
+//! 半透明颜料（`alpha < 255`）：画在已有像素上时与它混合（"over" 运算，结果记成新颜料）；
+//! 合成时再与格子里已有的颜色（下层图元或背景色）混合。什么都不知道时（透明终端背景）
+//! 退化为弱化属性（DIM）。
 
 use crate::color::Rgb;
-use crate::raster::{NO_ELEMENT, Raster, Style, attr};
+use crate::raster::{Cell, NO_ELEMENT, Raster, Style, attr};
+use std::collections::HashMap;
 
 /// 子像素分辨率。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -65,6 +70,77 @@ pub struct Paint {
     pub priority: u16,
     /// 图元 id（命中测试用），没有时为 [`NO_ELEMENT`]。
     pub element: u32,
+    /// 不透明度（255 为不透明）。
+    pub alpha: u8,
+    /// 区域填充（而不是描边）：盖满一格的多色格子里，填充色作背景、描边画成点。
+    pub fill: bool,
+}
+
+impl Paint {
+    /// 不透明颜料。
+    pub fn opaque(color: Rgb, priority: u16, element: u32) -> Paint {
+        Paint {
+            color,
+            priority,
+            element,
+            alpha: 255,
+            fill: false,
+        }
+    }
+
+    /// 由 0..=1 的不透明度生成。
+    pub fn with_opacity(mut self, opacity: f64) -> Paint {
+        self.alpha = alpha_u8(opacity);
+        self
+    }
+}
+
+/// 0..=1 的不透明度 → 0..=255（NaN 视为不透明）。
+pub fn alpha_u8(opacity: f64) -> u8 {
+    if opacity.is_nan() {
+        255
+    } else {
+        (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+}
+
+/// 半透明低于这个值且背景未知时，前景用弱化属性。
+const DIM_BELOW: u8 = 204;
+
+/// "over" 合成：`top` 盖在 `bottom` 上（直通 alpha）。
+fn over(top: Rgb, ta: u8, bottom: Rgb, ba: u8) -> (Rgb, u8) {
+    let (a, b) = (f64::from(ta) / 255.0, f64::from(ba) / 255.0);
+    let out = a + b * (1.0 - a);
+    if out <= 0.0 {
+        return (top, 0);
+    }
+    let mix = |t: u8, u: u8| {
+        ((f64::from(t) * a + f64::from(u) * b * (1.0 - a)) / out)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (
+        Rgb(
+            mix(top.0, bottom.0),
+            mix(top.1, bottom.1),
+            mix(top.2, bottom.2),
+        ),
+        (out * 255.0).round() as u8,
+    )
+}
+
+/// 格子里已经能看到的颜色（下层图元或背景）：整格块取前景色（弱化的按半亮度），其余取背景色。
+pub fn backdrop(cell: &Cell) -> Option<Rgb> {
+    match cell.fg {
+        Some(fg) if cell.ch == '█' && cell.attrs & attr::REVERSE == 0 => {
+            Some(if cell.attrs & attr::DIM != 0 {
+                dim_bg(fg)
+            } else {
+                fg
+            })
+        }
+        _ => cell.bg,
+    }
 }
 
 /// 子像素画布，覆盖一块整格矩形。
@@ -80,6 +156,14 @@ pub struct Canvas {
     paints: Vec<Paint>,
     /// 当前颜料（画图元前设置）。
     current: u32,
+    /// 当前颜料不透明（快速路径）。
+    current_opaque: bool,
+    /// 每个颜料最上层的原始颜料（混合产物指向盖上去的那个半透明颜料，原始颜料指向自己）。
+    source: Vec<u32>,
+    /// （下层，上层）→ 混合产物。
+    blends: HashMap<(u32, u32), u32>,
+    /// 有半透明颜料。
+    translucent: bool,
 }
 
 impl Canvas {
@@ -102,6 +186,10 @@ impl Canvas {
         self.pixels.resize((cols * sx * rows * sy) as usize, 0);
         self.paints.clear();
         self.current = 0;
+        self.current_opaque = true;
+        self.source.clear();
+        self.blends.clear();
+        self.translucent = false;
     }
 
     /// 分辨率。
@@ -121,10 +209,39 @@ impl Canvas {
 
     /// 设置后续绘制用的颜料。
     pub fn set_paint(&mut self, paint: Paint) {
-        if self.paints.last() != Some(&paint) {
+        if paint.alpha == 0 {
+            // 完全透明：不画。
+            self.current = 0;
+            return;
+        }
+        if self.paints.last() != Some(&paint)
+            || self.source.last() != Some(&(self.paints.len() as u32))
+        {
             self.paints.push(paint);
+            self.source.push(self.paints.len() as u32);
         }
         self.current = self.paints.len() as u32;
+        self.current_opaque = paint.alpha == 255;
+        self.translucent |= !self.current_opaque;
+    }
+
+    /// 后续像素是区域填充还是描边（[`Paint::fill`]）。
+    pub fn set_fill(&mut self, fill: bool) {
+        if self.current == 0 {
+            return;
+        }
+        let paint = self.paints[self.current as usize - 1];
+        if paint.fill != fill {
+            self.set_paint(Paint { fill, ..paint });
+        }
+    }
+
+    /// 以填充模式画，画完恢复当前颜料。
+    fn filling(&mut self, draw: impl FnOnce(&mut Canvas)) {
+        let (current, opaque) = (self.current, self.current_opaque);
+        self.set_fill(true);
+        draw(self);
+        (self.current, self.current_opaque) = (current, opaque);
     }
 
     /// 画一个像素（像素坐标）。
@@ -135,12 +252,39 @@ impl Canvas {
         }
         let i = y as usize * w as usize + x as usize;
         let old = self.pixels[i];
-        if old == 0
-            || self.paints[old as usize - 1].priority
-                <= self.paints[self.current as usize - 1].priority
-        {
-            self.pixels[i] = self.current;
+        let cur = self.current;
+        if old == 0 {
+            self.pixels[i] = cur;
+            return;
         }
+        if old == cur
+            || self.paints[old as usize - 1].priority > self.paints[cur as usize - 1].priority
+        {
+            return;
+        }
+        if self.current_opaque {
+            self.pixels[i] = cur;
+        } else if self.source[old as usize - 1] != cur {
+            // 半透明盖在已有像素上：混合（同一颜料重复画同一像素不再叠加）。
+            self.pixels[i] = self.blend(old, cur);
+        }
+    }
+
+    /// 半透明颜料 `top` 盖在 `under` 上的混合产物（缓存）。
+    fn blend(&mut self, under: u32, top: u32) -> u32 {
+        if let Some(&p) = self.blends.get(&(under, top)) {
+            return p;
+        }
+        let (u, t) = (
+            self.paints[under as usize - 1],
+            self.paints[top as usize - 1],
+        );
+        let (color, alpha) = over(t.color, t.alpha, u.color, u.alpha);
+        self.paints.push(Paint { color, alpha, ..t });
+        self.source.push(top);
+        let id = self.paints.len() as u32;
+        self.blends.insert((under, top), id);
+        id
     }
 
     /// 格坐标（浮点）→ 像素坐标。
@@ -200,11 +344,13 @@ impl Canvas {
         let edge = |v: f64| (v + 0.5 + 1e-7).floor() as i64;
         let (px0, px1) = (edge(ax), edge(bx));
         let (py0, py1) = (edge(ay), edge(by));
-        for y in py0..py1 {
-            for x in px0..px1 {
-                self.plot(x, y);
+        self.filling(|c| {
+            for y in py0..py1 {
+                for x in px0..px1 {
+                    c.plot(x, y);
+                }
             }
-        }
+        });
     }
 
     /// 填充多边形（格坐标），偶奇规则，按像素中心判定。
@@ -213,6 +359,10 @@ impl Canvas {
             self.polyline(points);
             return;
         }
+        self.filling(|c| c.fill_polygon_pixels(points));
+    }
+
+    fn fill_polygon_pixels(&mut self, points: &[(f64, f64)]) {
         let pts: Vec<(f64, f64)> = points.iter().map(|&(x, y)| self.to_pixel(x, y)).collect();
         let (h, w) = (self.pixel_size().1 as i64, self.pixel_size().0 as i64);
         let min_y = pts
@@ -257,7 +407,11 @@ impl Canvas {
 
     /// 合成，只写入 `clip`（本画布格坐标：x0, y0, x1, y1，半开）范围内的格。
     pub fn composite_clip(&self, raster: &mut Raster, x: i32, y: i32, clip: (i32, i32, i32, i32)) {
-        let mut slots: Vec<u32> = Vec::with_capacity((self.sx * self.sy) as usize);
+        let n = (self.sx * self.sy) as usize;
+        let mut slots: Vec<u32> = Vec::with_capacity(n);
+        let mut local_slots: Vec<u32> = Vec::with_capacity(n);
+        let mut local: Vec<Paint> = Vec::with_capacity(n);
+        let mut dim: Vec<Rgb> = Vec::with_capacity(n);
         let (cx0, cy0) = (clip.0.max(0) as u32, clip.1.max(0) as u32);
         let (cx1, cy1) = (
             clip.2.clamp(0, self.cols as i32) as u32,
@@ -280,10 +434,45 @@ impl Canvas {
                     continue;
                 }
                 let (cx, cy) = (x + col as i32, y + row as i32);
-                let under = raster.cell_mut(cx, cy).map(|c| c.bg).unwrap_or(None);
-                let Some(out) = compose(self.resolution, &slots, &self.paints, under) else {
+                let Some(below) = raster.cell_mut(cx, cy).map(|c| *c) else {
                     continue;
                 };
+                let under = backdrop(&below);
+                let out = if self.translucent
+                    && slots
+                        .iter()
+                        .any(|&p| p != 0 && self.paints[p as usize - 1].alpha < 255)
+                {
+                    self.resolve(&slots, under, &mut local_slots, &mut local, &mut dim);
+                    // 半透明颜料盖满整格、下面是线或文字：保留下层字形，前景、背景一起染色
+                    // （下层的线仍然看得见，而不是被半透明填充擦掉）。
+                    let full = slots.iter().all(|&p| {
+                        p != 0 && {
+                            let paint = &self.paints[p as usize - 1];
+                            paint.alpha < 255 && paint.fill
+                        }
+                    });
+                    if full
+                        && !matches!(below.ch, ' ' | '█' | crate::raster::CONTINUATION)
+                        && unicode_width::UnicodeWidthChar::width(below.ch) == Some(1)
+                        && let Some(tinted) = tint(&below, &slots, &self.paints)
+                    {
+                        Some(tinted)
+                    } else {
+                        compose(self.resolution, &local_slots, &local, under).map(|mut c| {
+                            if c.style.fg.is_some_and(|f| dim.contains(&f)) {
+                                c.style.attrs |= attr::DIM;
+                            }
+                            if let Some(b) = c.style.bg.filter(|b| dim.contains(b)) {
+                                c.style.bg = Some(dim_bg(b));
+                            }
+                            c
+                        })
+                    }
+                } else {
+                    compose(self.resolution, &slots, &self.paints, under)
+                };
+                let Some(out) = out else { continue };
                 raster.put(cx, cy, out.ch, out.style);
                 if out.element != NO_ELEMENT {
                     raster.set_hit(cx, cy, out.element);
@@ -291,6 +480,74 @@ impl Canvas {
             }
         }
     }
+
+    /// 把一格里的半透明颜料与下层颜色混合成不透明颜料（重编号到 `local`）。
+    /// 下层未知时保留原色，记入 `dim`（输出时加弱化属性）。
+    fn resolve(
+        &self,
+        slots: &[u32],
+        under: Option<Rgb>,
+        local_slots: &mut Vec<u32>,
+        local: &mut Vec<Paint>,
+        dim: &mut Vec<Rgb>,
+    ) {
+        local_slots.clear();
+        local.clear();
+        dim.clear();
+        let mut ids: [u32; 8] = [0; 8];
+        for &p in slots {
+            if p == 0 {
+                local_slots.push(0);
+                continue;
+            }
+            if let Some(j) = ids[..local.len()].iter().position(|&q| q == p) {
+                local_slots.push(j as u32 + 1);
+                continue;
+            }
+            let mut paint = self.paints[p as usize - 1];
+            if paint.alpha < 255 {
+                match under {
+                    Some(u) => paint.color = u.lerp(paint.color, f64::from(paint.alpha) / 255.0),
+                    None if paint.alpha < DIM_BELOW => dim.push(paint.color),
+                    None => {}
+                }
+                paint.alpha = 255;
+            }
+            if local.len() < ids.len() {
+                ids[local.len()] = p;
+            }
+            local.push(paint);
+            local_slots.push(local.len() as u32);
+        }
+    }
+}
+
+/// 背景色没有弱化属性：背景未知时，半透明颜色作背景按"弱化"的常见效果（约半亮度）近似，
+/// 与同一填充里用 DIM 前景画的整格一致（深色终端上）。
+fn dim_bg(color: Rgb) -> Rgb {
+    color.lerp(Rgb(0, 0, 0), 0.5)
+}
+
+/// 半透明颜料盖满一格时给下层字形染色：前景、背景都按 "over" 混合。
+fn tint(below: &Cell, slots: &[u32], paints: &[Paint]) -> Option<Composed> {
+    let ranks = ranked(slots, paints);
+    let &(top, _) = ranks.first()?;
+    let paint = paints[top as usize - 1];
+    let t = f64::from(paint.alpha) / 255.0;
+    let bg = match below.bg {
+        Some(b) => b.lerp(paint.color, t),
+        None if paint.alpha < DIM_BELOW => dim_bg(paint.color),
+        None => paint.color,
+    };
+    Some(Composed {
+        ch: below.ch,
+        style: Style {
+            fg: below.fg.map(|f| f.lerp(paint.color, t)),
+            bg: Some(bg),
+            attrs: below.attrs,
+        },
+        element: paint.element,
+    })
 }
 
 /// 一格的合成结果。
@@ -361,6 +618,33 @@ fn compose(
         },
         Resolution::Braille => {
             const BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+            // 盖满一格的多种颜色（例如填充上画了描边）：像素最多的颜色作背景，其余像素按优先级
+            // 最高的颜色画成点，否则描边或填充会有一个整格消失。
+            if ranks.len() > 1 && slots.iter().all(|&p| p != 0) {
+                let (major, _) = *ranks.iter().max_by_key(|r| (r.1, std::cmp::Reverse(r.0)))?;
+                // 只对"填充 + 描边"这样做；全是描边（密集折线）时保持原样（整格点阵）。
+                if !paints[major as usize - 1].fill {
+                    return Some(fg(char::from_u32(0x28ff)?, under));
+                }
+                let major_color = paints[major as usize - 1].color;
+                let &(minor, _) = ranks.iter().find(|r| r.0 != major)?;
+                let minor_paint = paints[minor as usize - 1];
+                let mut mask = 0u8;
+                for (i, &p) in slots.iter().enumerate() {
+                    if paints[p as usize - 1].color != major_color {
+                        mask |= BITS[i / 2][i % 2];
+                    }
+                }
+                return Some(Composed {
+                    ch: char::from_u32(0x2800 + u32::from(mask))?,
+                    style: Style {
+                        fg: Some(minor_paint.color),
+                        bg: Some(major_color),
+                        attrs: 0,
+                    },
+                    element: top_paint.element,
+                });
+            }
             let mut mask = 0u8;
             for (i, &p) in slots.iter().enumerate() {
                 if p != 0 {

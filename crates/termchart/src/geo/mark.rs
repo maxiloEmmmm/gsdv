@@ -176,7 +176,6 @@ impl Mark for GeoPath {
             }
         }
         let style = ctx.opts.get("style");
-        let theme = ctx.theme;
         let parse = |key: &str| style.get(key).str().and_then(Rgb::parse);
         let fill_none = style.get("fill").str() == Some("none") || &*el.shape == "hollow";
         let fill = !fill_none && parts.iter().any(|(c, _)| *c);
@@ -189,37 +188,28 @@ impl Mark for GeoPath {
                 .at("scale.color.unknown")
                 .str()
                 .and_then(Rgb::parse)
-                .map(|c| theme.apply_opacity(c, el.opacity).0)
-                .unwrap_or(ctx.color)
+                .unwrap_or(ctx.fill)
         } else {
-            ctx.color
+            ctx.fill
         };
-        let paint = |canvas: &mut crate::canvas::Canvas, color: Rgb| {
-            canvas.set_paint(Paint {
-                color,
-                priority: ctx.priority,
-                element: el.id,
-            })
+        let paint = |canvas: &mut crate::canvas::Canvas, color: Rgb, opacity: f64| {
+            canvas.set_paint(Paint::opaque(color, ctx.priority, el.id).with_opacity(opacity))
         };
         if fill {
-            paint(ctx.canvas, base);
+            paint(ctx.canvas, base, el.opacity);
+            ctx.canvas.set_fill(true);
             fill_nonzero(ctx.canvas, parts.iter().filter(|(c, _)| *c).map(|(_, p)| p));
         }
         let stroke_opacity = style.get("strokeOpacity").num();
         let line = if fill {
             parse("stroke").filter(|s| *s != base && style.get("lineWidth").num() != Some(0.0))
         } else {
-            Some(match (stroke_opacity, has_color_channel) {
-                (Some(o), _) => theme.apply_opacity(el.color, o).0,
-                _ => base,
-            })
+            Some(base)
         };
         if let Some(color) = line {
-            let color = match (fill, stroke_opacity) {
-                (true, Some(o)) => theme.apply_opacity(color, o).0,
-                _ => color,
-            };
-            paint(ctx.canvas, color);
+            // 描边透明度：显式 strokeOpacity，否则无填充时沿用图元透明度。
+            let opacity = stroke_opacity.unwrap_or(if fill { 1.0 } else { el.opacity });
+            paint(ctx.canvas, color, opacity);
             for (closed, pts) in &parts {
                 if pts.len() == 1 {
                     ctx.canvas.polyline(pts);

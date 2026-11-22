@@ -677,11 +677,7 @@ impl Mark for Liquid {
                             continue;
                         };
                         if current != Some(c) {
-                            ctx.canvas.set_paint(Paint {
-                                color: c,
-                                priority: ctx.priority,
-                                element: el.id,
-                            });
+                            ctx.canvas.set_paint(Paint::opaque(c, ctx.priority, el.id));
                             current = Some(c);
                         }
                         ctx.canvas.plot(px, py);
@@ -695,11 +691,8 @@ impl Mark for Liquid {
                     outer.push(first);
                 }
                 let stroke = style_rgb(ctx.opts.get("style"), "outlineStroke").unwrap_or(ctx.color);
-                ctx.canvas.set_paint(Paint {
-                    color: stroke,
-                    priority: ctx.priority,
-                    element: el.id,
-                });
+                ctx.canvas
+                    .set_paint(Paint::opaque(stroke, ctx.priority, el.id));
                 ctx.canvas.polyline(&outer);
                 // 百分比文字：背景取所在格的水色，保证字压在水波上时也看得清。
                 let text = ctx.opts.get("_text").str().unwrap_or("").to_string();
