@@ -154,14 +154,21 @@ fn radar_coordinate_draws_one_axis_per_dimension() {
 
 #[test]
 fn grid_connect_line_draws_polygon_rings() {
-    let spec = SQUARE_RADAR.replace(
-        "\"axis\": false",
-        "\"axis\": {\"y\": {\"gridConnect\": \"line\"}, \"x\": {\"grid\": false}}",
-    );
+    let spec = SQUARE_RADAR
+        .replace(
+            "\"axis\": false",
+            "\"axis\": {\"y\": {\"gridConnect\": \"line\"}, \"x\": {\"grid\": false}}",
+        )
+        .replace("\"v\": 1}", "\"v\": 0.2}");
     let (c, r) = render(&spec, 80, 40);
     let view = &c.plan().unwrap().views[0];
     assert!(view.axes.iter().any(|a| a.position == "radius-line"));
-    // 四个类别：中间那一圈网格是正方形，边中点有网格点（圆弧会在更外面）。
+    // 四个类别：最外一圈网格（总会画）是正方形，边中点有网格点（圆弧会在更外面）。
+    let ((cx, cy), _) = view.coord.center();
+    let radius = |pos: f64| {
+        let p = view.coord.map((0.0, pos));
+        (p.0 - cx).hypot((p.1 - cy) / view.coord.aspect)
+    };
     let ring = view
         .axes
         .iter()
@@ -170,10 +177,9 @@ fn grid_connect_line_draws_polygon_rings() {
             a.ticks
                 .iter()
                 .map(|t| t.pos)
-                .min_by(|a, b| (a - 0.5).abs().total_cmp(&(b - 0.5).abs()))
+                .max_by(|a, b| radius(*a).total_cmp(&radius(*b)))
         })
         .unwrap();
-    let ((cx, cy), _) = view.coord.center();
     let arc = view.axes.iter().find(|a| a.position == "arc").unwrap();
     let (p0, p1) = (
         view.coord.map((arc.ticks[0].pos, ring)),
@@ -254,6 +260,151 @@ fn rose_stroke_separates_same_colour_wedges_and_is_not_the_fill() {
     assert!(
         fill > 50 && sep > 5,
         "填充 {fill} 格，分隔线 {sep} 格\n{}",
+        r.to_plain()
+    );
+}
+
+/// 径向条：`n` 个类别，`size` 为空时按带宽，`color` 为真时每条一种颜色。
+fn radial_bars(n: usize, size: Option<u32>, color: bool) -> String {
+    let data: Vec<String> = (0..n)
+        .map(|i| format!(r#"{{"k": "k{i}", "v": {}}}"#, 10 + i * 7))
+        .collect();
+    let size = size.map_or(String::new(), |s| format!(r#", "size": {s}"#));
+    let color = if color { r#", "color": "k""# } else { "" };
+    format!(
+        r#"{{
+      "type": "interval",
+      "coordinate": {{"type": "radial", "innerRadius": 0.2}},
+      "data": [{}],
+      "encode": {{"x": "k", "y": "v"{size}{color}}},
+      "axis": false, "legend": false
+    }}"#,
+        data.join(", ")
+    )
+}
+
+/// 沿每个图元数值方向的中线走都没有断开：`reach` 为 0 时中线经过的格本身有字形，
+/// 为 1 时 3×3 格内有这个图元自己画的格（盲文细线斜着走时会落在相邻格）。
+fn spine_is_continuous(c: &Chart, r: &Raster, reach: i32) {
+    let plan = c.plan().unwrap();
+    let coord = &plan.views[0].coord;
+    for el in &plan.elements {
+        let n = &el.norm;
+        let xm = (n[0].0 + n[1].0) / 2.0;
+        // 两端各留 1/10：端点附近的格可能只擦到边、取不到像素中心。
+        for k in 8..=72 {
+            let t = f64::from(k) / 80.0;
+            let p = coord.map((xm, n[1].1 + (n[2].1 - n[1].1) * t));
+            let (x, y) = (p.0.floor() as i32, p.1.floor() as i32);
+            let near = (-reach..=reach).any(|dx| {
+                (-reach..=reach).any(|dy| {
+                    let (cx, cy) = ((x + dx) as u16, (y + dy) as u16);
+                    r.cell(cx, cy).ch != ' ' && (reach == 0 || r.hit(cx, cy) == Some(el.id))
+                })
+            });
+            assert!(near, "{} 在 {p:?} 断开\n{}", el.key, r.to_plain());
+        }
+    }
+}
+
+#[test]
+fn thin_radial_bars_render_as_continuous_braille_arcs() {
+    let (c, r) = render(&radial_bars(8, Some(5), false), 80, 30);
+    let plan = c.plan().unwrap();
+    assert!(
+        plan.elements
+            .iter()
+            .all(|e| e.resolution == crate::canvas::Resolution::Braille),
+        "不到一格厚的径向条用盲文画成线"
+    );
+    spine_is_continuous(&c, &r, 1);
+}
+
+#[test]
+fn narrow_rose_wedges_stay_continuous() {
+    let data: Vec<String> = (0..90)
+        .map(|i| format!(r#"{{"k": "k{i}", "v": {}}}"#, 20 + (i * 37) % 50))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "interval", "coordinate": {{"type": "polar", "innerRadius": 0.3}},
+        "data": [{}], "encode": {{"x": "k", "y": "v"}}, "axis": false}}"#,
+        data.join(", ")
+    );
+    let (c, r) = render(&spec, 60, 24);
+    spine_is_continuous(&c, &r, 0);
+}
+
+/// 相邻两个带之间的空隙在屏幕上的宽度（视觉格，取外端）。
+fn band_gaps(c: &Chart) -> Vec<f64> {
+    let plan = c.plan().unwrap();
+    let coord = &plan.views[0].coord;
+    let mut bands: Vec<(f64, f64, f64)> = plan
+        .elements
+        .iter()
+        .map(|e| {
+            let (a, b) = (e.norm[0].0, e.norm[1].0);
+            (a.min(b), a.max(b), e.norm[2].1.max(e.norm[1].1))
+        })
+        .collect();
+    bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    bands
+        .windows(2)
+        .map(|w| {
+            let y = w[0].2.min(w[1].2);
+            let (p, q) = (coord.map((w[0].1, y)), coord.map((w[1].0, y)));
+            (p.0 - q.0).hypot((p.1 - q.1) / coord.aspect)
+        })
+        .collect()
+}
+
+#[test]
+fn subpixel_gaps_between_same_colour_radial_bars_widen_to_a_pixel() {
+    let (c, _) = render(&radial_bars(8, None, false), 80, 30);
+    let gaps = band_gaps(&c);
+    // Quadrant 的子像素纵向约一列宽（半行）：缝至少这么宽才不会断成零星的洞。
+    assert!(
+        gaps.iter().all(|&g| g >= 1.0 - 1e-6),
+        "同色的带靠缝区分，缝 {gaps:?}"
+    );
+}
+
+#[test]
+fn subpixel_gaps_between_differently_coloured_radial_bars_close() {
+    let (c, _) = render(&radial_bars(8, None, true), 80, 30);
+    let gaps = band_gaps(&c);
+    assert!(
+        gaps.iter().all(|&g| g < 1e-6),
+        "颜色已经区分，缝合上 {gaps:?}"
+    );
+}
+
+#[test]
+fn polar_grid_rings_are_at_least_two_rows_apart() {
+    let spec = r#"{
+      "type": "line",
+      "coordinate": {"type": "polar"},
+      "data": [{"k": "a", "v": 1}, {"k": "b", "v": 1}, {"k": "c", "v": 1}],
+      "encode": {"x": "k", "y": "v"},
+      "scale": {"y": {"domain": [0, 40]}},
+      "axis": {"y": {"tickCount": 40, "label": false, "title": false}, "x": {"grid": false, "label": false}}
+    }"#;
+    let (c, r) = render(spec, 80, 40);
+    let ((cx, cy), _) = c.plan().unwrap().views[0].coord.center();
+    let (x, y0) = (cx.floor() as u16, cy.floor() as u16);
+    let rows: Vec<u16> = (y0 + 2..r.height())
+        .filter(|&y| r.cell(x, y).ch != ' ')
+        .collect();
+    // 一个环在盲文里可能跨两行（压在格边界上）：相连的行算一个环，环与环之间要有空行。
+    let mut rings: Vec<Vec<u16>> = Vec::new();
+    for y in rows {
+        match rings.last_mut() {
+            Some(ring) if ring.last() == Some(&(y - 1)) => ring.push(y),
+            _ => rings.push(vec![y]),
+        }
+    }
+    assert!(
+        rings.len() >= 3 && rings.iter().all(|ring| ring.len() <= 2),
+        "40 个刻度只画隔开的几圈 {rings:?}\n{}",
         r.to_plain()
     );
 }

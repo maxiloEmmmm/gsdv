@@ -121,6 +121,28 @@ impl Mark for Interval {
         }
     }
 
+    fn fit(&self, elements: &mut [Element], coord: &Coordinate, kind: CoordKind, fixed: bool) {
+        if !kind.polar || elements.is_empty() || elements.iter().any(|e| e.norm.len() < 4) {
+            return;
+        }
+        // 极坐标的扇形 / 径向条：多数图元在带方向上不到一格厚（细径向条）时本来就是一条线，
+        // 用盲文画成连续的细线；块字形会碎成零散的 `▗▖▘▝`。
+        if !fixed {
+            let mut widths: Vec<f64> = elements
+                .iter()
+                .map(|e| band_thickness(coord, &e.norm))
+                .filter(|w| w.is_finite())
+                .collect();
+            widths.sort_by(f64::total_cmp);
+            if widths.get(widths.len() / 2).is_some_and(|&w| w < 1.0) {
+                for el in elements.iter_mut() {
+                    el.resolution = Resolution::Braille;
+                }
+            }
+        }
+        close_subpixel_gaps(elements, coord, kind.transposed);
+    }
+
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         if el.norm.len() < 4 {
             return;
@@ -135,6 +157,7 @@ impl Mark for Interval {
                 ctx.canvas.polyline(&closed);
             } else {
                 ctx.canvas.fill_polygon(&poly);
+                sector_spines(el, ctx);
                 sector_separators(el, ctx);
             }
             return;
@@ -223,6 +246,209 @@ fn sector_separators(el: &Element, ctx: &mut DrawCtx<'_>) {
         }
         let (pa, pb) = (ctx.coord.map(a), ctx.coord.map(b));
         ctx.canvas.line(pa.0, pa.1, pb.0, pb.1);
+    }
+}
+
+/// 极坐标下一条归一化线段映射后的长度（视觉格：纵向按 `aspect` 换算成列宽）。
+fn mapped_length(coord: &Coordinate, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let mut pts = Vec::new();
+    coord.map_segment(a, b, &mut pts);
+    pts.windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot((w[1].1 - w[0].1) / coord.aspect))
+        .sum()
+}
+
+/// 扇形 / 径向条在带方向（x）上的厚度：取两个数值端里较宽的一端（视觉格）。
+fn band_thickness(coord: &Coordinate, n: &[(f64, f64)]) -> f64 {
+    mapped_length(coord, n[0], n[1]).max(mapped_length(coord, n[3], n[2]))
+}
+
+/// 极坐标下带之间不到一个子像素宽的空隙（带比例尺的 padding）按像素中心取样时只有零星几个像素
+/// 露出来，扇形、圆环上满是小洞。这样的空隙要么加宽到一个子像素（两侧有同色图元、加宽后带仍
+/// 至少一个子像素厚时：同色的带靠缝区分），要么合上（两侧的图元各向外扩一半：颜色已经能区分，
+/// 或者带本身太细）。够宽的空隙保持不变。
+///
+/// 只有带沿半径方向排列（`radial`，转置）时缝宽处处相同、才加宽；扇形之间的缝越往圆心越窄，
+/// 加宽到一个像素也只有外圈连续、里面照样断成虚线，所以只合上。
+fn close_subpixel_gaps(elements: &mut [Element], coord: &Coordinate, radial: bool) {
+    struct Gap {
+        lo: f64,
+        hi: f64,
+        /// 屏幕上的最大宽度（视觉格）。
+        width: f64,
+        /// 两侧图元在带方向上最薄的厚度（视觉格）。
+        thin: f64,
+        left: Vec<Rgb>,
+        right: Vec<Rgb>,
+    }
+    let (sx, sy) = elements[0].resolution.sub();
+    // 子像素在视觉格（列宽）里最长的一边：一行约 1 / aspect 列。宽度不小于它的缝在任何方向上
+    // 每列 / 每行都能取到一个像素中心。
+    let pixel = (1.0 / f64::from(sx)).max(1.0 / coord.aspect / f64::from(sy));
+    let band = |e: &Element| {
+        let (a, b) = (e.norm[0].0, e.norm[1].0);
+        (a.min(b), a.max(b))
+    };
+    let mut edges: Vec<(f64, f64)> = elements.iter().map(band).collect();
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    edges.dedup();
+    let mut gaps: Vec<Gap> = edges
+        .windows(2)
+        .filter(|w| w[1].0 > w[0].1 + 1e-12)
+        .map(|w| Gap {
+            lo: w[0].1,
+            hi: w[1].0,
+            width: 0.0,
+            thin: f64::INFINITY,
+            left: Vec::new(),
+            right: Vec::new(),
+        })
+        .collect();
+    if gaps.is_empty() {
+        return;
+    }
+    // 空隙在屏幕上的宽度随半径变化（扇形之间的缝越往外越宽）：取紧挨着它的图元两个数值端里最宽的。
+    for el in elements.iter() {
+        let (lo, hi) = band(el);
+        let thick = band_thickness(coord, &el.norm);
+        for g in gaps.iter_mut() {
+            let (left, right) = ((g.lo - hi).abs() < 1e-12, (g.hi - lo).abs() < 1e-12);
+            if !(left || right) {
+                continue;
+            }
+            for y in [el.norm[0].1, el.norm[2].1] {
+                g.width = g.width.max(mapped_length(coord, (g.lo, y), (g.hi, y)));
+            }
+            g.thin = g.thin.min(thick);
+            if left {
+                g.left.push(el.color);
+            } else {
+                g.right.push(el.color);
+            }
+        }
+    }
+    // 每个空隙的新边界：(原左边, 原右边, 新左边, 新右边)。
+    let moves: Vec<(f64, f64, f64, f64)> = gaps
+        .iter()
+        .filter(|g| g.width < pixel && g.width > 0.0)
+        .map(|g| {
+            let mid = (g.lo + g.hi) / 2.0;
+            let same_color = g.left.iter().any(|c| g.right.contains(c));
+            if radial && same_color && g.thin - (pixel - g.width) >= pixel {
+                let half = (g.hi - g.lo) * pixel / g.width / 2.0;
+                (g.lo, g.hi, mid - half, mid + half)
+            } else {
+                (g.lo, g.hi, mid, mid)
+            }
+        })
+        .collect();
+    if moves.is_empty() {
+        return;
+    }
+    for el in elements.iter_mut() {
+        let (lo, hi) = band(el);
+        let (mut new_lo, mut new_hi) = (lo, hi);
+        for &(g_lo, g_hi, to_lo, to_hi) in &moves {
+            if (g_lo - hi).abs() < 1e-12 {
+                new_hi = to_lo;
+            }
+            if (g_hi - lo).abs() < 1e-12 {
+                new_lo = to_hi;
+            }
+        }
+        if new_lo == lo && new_hi == hi {
+            continue;
+        }
+        for p in el.norm.iter_mut() {
+            if (p.0 - lo).abs() < 1e-12 {
+                p.0 = new_lo;
+            } else if (p.0 - hi).abs() < 1e-12 {
+                p.0 = new_hi;
+            }
+        }
+        el.points = el.norm.iter().map(|&p| coord.map(p)).collect();
+        el.bbox = el
+            .points
+            .iter()
+            .filter(|p| p.0.is_finite() && p.1.is_finite())
+            .fold(
+                (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+            );
+    }
+}
+
+/// 很细的扇形 / 径向条补中线：按像素中心填充时，不到两个子像素宽的部分只能取到零散的像素
+/// （碎成 `▗▖▘▝`）。在细的那一段沿中线以填充颜料画一条线，保证形状连续；粗的部分不画，
+/// 免得线端探出扇形边缘。
+fn sector_spines(el: &Element, ctx: &mut DrawCtx<'_>) {
+    let n = &el.norm;
+    let (sx, sy) = ctx.canvas.sub();
+    let (sx, sy) = (f64::from(sx), f64::from(sy));
+    let coord = ctx.coord;
+    // 映射后长度（子像素）。
+    let px_len = |a: (f64, f64), b: (f64, f64)| -> f64 {
+        let mut pts = Vec::new();
+        coord.map_segment(a, b, &mut pts);
+        pts.windows(2)
+            .map(|w| ((w[1].0 - w[0].0) * sx).hypot((w[1].1 - w[0].1) * sy))
+            .sum()
+    };
+    const THIN: f64 = 2.0;
+    let lerp =
+        |a: (f64, f64), b: (f64, f64), t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    // 两个方向：沿数值方向的中线（跨带方向细），沿带方向的中线（跨数值方向细）。
+    // 每条中线只画厚度小于 THIN 的那一段（厚度沿中线线性变化：极坐标下与半径成正比）。
+    let spines = [
+        // 中线从数值起点到终点，两端的厚度是两条带方向边的长度。
+        (
+            lerp(n[0], n[1], 0.5),
+            lerp(n[3], n[2], 0.5),
+            px_len(n[0], n[1]),
+            px_len(n[3], n[2]),
+        ),
+        // 中线从带的一边到另一边，两端的厚度是两条数值方向边的长度。
+        (
+            lerp(n[0], n[3], 0.5),
+            lerp(n[1], n[2], 0.5),
+            px_len(n[0], n[3]),
+            px_len(n[1], n[2]),
+        ),
+    ];
+    let mut path = Vec::new();
+    for (a, b, wa, wb) in spines {
+        if wa >= THIN && wb >= THIN {
+            continue;
+        }
+        let (mut t0, mut t1) = if wa < THIN && wb < THIN {
+            (0.0, 1.0)
+        } else {
+            let t = (THIN - wa) / (wb - wa);
+            if wa < THIN { (0.0, t) } else { (t, 1.0) }
+        };
+        // 收成一点的一端（扇形的尖、圆心）是相邻扇形共用的像素，中线不画到那里，
+        // 否则最后画的扇形在圆心染上一个杂色像素。
+        let len = px_len(a, b);
+        if len > 0.0 {
+            let tip = 1.0 / len;
+            if wa < 0.5 {
+                t0 = t0.max(tip);
+            }
+            if wb < 0.5 {
+                t1 = t1.min(1.0 - tip);
+            }
+        }
+        if t1 <= t0 {
+            continue;
+        }
+        path.clear();
+        coord.map_segment(lerp(a, b, t0), lerp(a, b, t1), &mut path);
+        ctx.canvas.fill_polyline(&path);
     }
 }
 

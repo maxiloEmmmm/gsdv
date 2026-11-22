@@ -1589,6 +1589,7 @@ fn build_elements(
         &*m.kind,
         "line" | "lineX" | "lineY" | "link" | "connector" | "vector" | "trail"
     );
+    let first_element = out.len();
     for g in geoms {
         let r = g.index as usize;
         let color_value = st.channel("color").map_or(Value::Null, |c| c.column.get(r));
@@ -1789,6 +1790,12 @@ fn build_elements(
             point_sizes,
         });
     }
+    m.mark.fit(
+        &mut out[first_element..],
+        coord,
+        kind,
+        terminal_res.is_some(),
+    );
 }
 
 fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
