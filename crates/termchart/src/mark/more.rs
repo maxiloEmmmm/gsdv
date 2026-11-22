@@ -425,6 +425,124 @@ impl Mark for Polygon {
 /// 至少空出一排像素中心）。
 const GAP_PX: f64 = 1.2;
 
+/// 直角坐标的箱线图：箱体是实心四分块，中位线是一个子像素（半格）厚的横条（转置时竖条），
+/// 颜色取描边色（G2 默认黑色），与箱体颜色太接近时换成白色；须线、端线用制表符字形。
+/// `m` 是映射后的 14 个点（见 `Boxplot::geometry`）。
+fn draw_box_cells(el: &Element, ctx: &mut DrawCtx<'_>, m: &[(f64, f64)]) {
+    let vertical = !ctx.kind.transposed;
+    // 箱体。
+    let (bx0, bx1) = (m[2].0.min(m[4].0), m[2].0.max(m[4].0));
+    let (by0, by1) = (m[2].1.min(m[4].1), m[2].1.max(m[4].1));
+    ctx.canvas.fill_rect(bx0, by0, bx1, by1);
+    // 中位线：一个子像素厚，落在中位数所在的子像素上。
+    let stroke = ctx
+        .style("stroke")
+        .str()
+        .and_then(Rgb::parse)
+        .unwrap_or(Rgb(0, 0, 0));
+    let median_color = if stroke.contrast(ctx.fill) < 2.0 {
+        if ctx.fill.luminance() > 0.5 {
+            Rgb(0, 0, 0)
+        } else {
+            Rgb(255, 255, 255)
+        }
+    } else {
+        stroke
+    };
+    let (sx, sy) = ctx.canvas.sub();
+    ctx.canvas
+        .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
+    if vertical {
+        let s = f64::from(sy);
+        let py = (m[6].1 * s)
+            .floor()
+            .clamp(by0 * s, (by1 * s - 1.0).max(by0 * s));
+        ctx.canvas.fill_rect(bx0, py / s, bx1, (py + 1.0) / s);
+    } else {
+        let s = f64::from(sx);
+        let px = (m[6].0 * s)
+            .floor()
+            .clamp(bx0 * s, (bx1 * s - 1.0).max(bx0 * s));
+        ctx.canvas.fill_rect(px / s, by0, (px + 1.0) / s, by1);
+    }
+    // 须线与端线：只画在箱体之外整格空着的格子上。
+    let cell = |v: f64| v.floor() as i32;
+    if vertical {
+        let col = cell(m[0].0);
+        // 按屏幕坐标取上下端（y 轴反向时最大值在下面）；两条端线的横向范围相同。
+        let (top, q3, q1, bottom) = (m[0].1.min(m[9].1), by0, by1, m[0].1.max(m[9].1));
+        let caps = |ctx: &mut DrawCtx<'_>, row: i32, a: (f64, f64), b: (f64, f64), mid: char| {
+            for c in cell(a.0.min(b.0))..=cell(a.0.max(b.0) - 1e-9) {
+                ctx.glyph(c, row, if c == col { mid } else { '─' }, el);
+            }
+        };
+        // 一行里箱体有没有画到像素（按像素中心）：没有的行才放须线字形。
+        let half = 0.5 / f64::from(sy);
+        let above = |r: i32| q3 > f64::from(r + 1) - half;
+        let below = |r: i32| q1 <= f64::from(r) + half;
+        let (r_top, r_bottom) = (cell(top), cell(bottom - 1e-9));
+        let upper: Vec<i32> = ((r_top + 1)..=cell(q3)).filter(|&r| above(r)).collect();
+        let lower: Vec<i32> = (cell(q1)..r_bottom).filter(|&r| below(r)).collect();
+        for &r in upper.iter().chain(&lower) {
+            ctx.glyph(col, r, '│', el);
+        }
+        if above(r_top) {
+            caps(
+                ctx,
+                r_top,
+                m[12],
+                m[13],
+                if upper.is_empty() { '─' } else { '┬' },
+            );
+        }
+        if below(r_bottom) && r_bottom > r_top {
+            caps(
+                ctx,
+                r_bottom,
+                m[10],
+                m[11],
+                if lower.is_empty() { '─' } else { '┴' },
+            );
+        }
+    } else {
+        let row = cell(m[0].1);
+        // 转置后数值轴横向：最大值在右、最小值在左（与坐标轴方向无关，按屏幕坐标取）。
+        let (lo_x, hi_x) = (m[0].0.min(m[9].0), m[0].0.max(m[9].0));
+        let caps = |ctx: &mut DrawCtx<'_>, col: i32, a: (f64, f64), b: (f64, f64), mid: char| {
+            for r in cell(a.1.min(b.1))..=cell(a.1.max(b.1) - 1e-9) {
+                ctx.glyph(col, r, if r == row { mid } else { '│' }, el);
+            }
+        };
+        let half = 0.5 / f64::from(sx);
+        let left = |c: i32| bx0 > f64::from(c + 1) - half;
+        let right = |c: i32| bx1 <= f64::from(c) + half;
+        let (c_lo, c_hi) = (cell(lo_x), cell(hi_x - 1e-9));
+        let lower: Vec<i32> = ((c_lo + 1)..=cell(bx0)).filter(|&c| left(c)).collect();
+        let upper: Vec<i32> = (cell(bx1)..c_hi).filter(|&c| right(c)).collect();
+        for &c in lower.iter().chain(&upper) {
+            ctx.glyph(c, row, '─', el);
+        }
+        if left(c_lo) {
+            caps(
+                ctx,
+                c_lo,
+                m[10],
+                m[11],
+                if lower.is_empty() { '│' } else { '├' },
+            );
+        }
+        if right(c_hi) && c_hi > c_lo {
+            caps(
+                ctx,
+                c_hi,
+                m[12],
+                m[13],
+                if upper.is_empty() { '│' } else { '┤' },
+            );
+        }
+    }
+}
+
 /// 箱线（G2 box）：y..y4 依次为最小、下四分位、中位、上四分位、最大。
 pub struct Boxplot {
     /// 复合版（boxplot）：从原始值计算统计量。
@@ -455,6 +573,10 @@ impl Mark for Boxplot {
             return Vec::new();
         };
         let encode = mark.get("encode");
+        // G2 boxplot：`style.point: false` 不画离群点，须线到最小 / 最大值，style 原样给箱子；
+        // 否则 `box*` 给箱子、`point*` 给离群点（subObject）。
+        let style = mark.get("style");
+        let with_points = style.get("point").bool() != Some(false);
         let x_field = encode.get("x").str().map(str::to_string);
         let y_field = encode.get("y").str().unwrap_or("y").to_string();
         let color_field = encode.get("color").str().map(str::to_string);
@@ -487,7 +609,11 @@ impl Mark for Boxplot {
             };
             let (q1, q2, q3) = (q(0.25), q(0.5), q(0.75));
             let iqr = q3 - q1;
-            let (lo, hi) = (q1 - 1.5 * iqr, q3 + 1.5 * iqr);
+            let (lo, hi) = if with_points {
+                (q1 - 1.5 * iqr, q3 + 1.5 * iqr)
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            };
             let inside: Vec<f64> = values
                 .iter()
                 .copied()
@@ -548,13 +674,23 @@ impl Mark for Boxplot {
         o.set("data", Opt::Table(Arc::new(Table::from_rows(boxes))));
         o.set("encode", box_encode);
         o.set("axis", axis);
+        if !with_points {
+            let mut st = style.clone();
+            if st.as_obj().is_some() {
+                st.obj_mut().remove("point");
+            }
+            o.set("style", st);
+            return vec![box_mark];
+        }
+        o.set("style", super::hierarchy::sub_object(style, "box"));
         let mut point_mark = opt! {"type" => "point", "encode" => point_encode, "tooltip" => false};
         point_mark
             .obj_mut()
             .set("data", Opt::Table(Arc::new(Table::from_rows(outliers))));
-        point_mark
-            .obj_mut()
-            .set("style", opt! {"shape" => "hollow"});
+        point_mark.obj_mut().set(
+            "style",
+            opt! {"shape" => "hollow"}.merged(&super::hierarchy::sub_object(style, "point")),
+        );
         vec![box_mark, point_mark]
     }
 
@@ -609,8 +745,14 @@ impl Mark for Boxplot {
         }
     }
 
-    fn resolution(&self, _kind: CoordKind, _shape: &str) -> Resolution {
-        Resolution::Braille
+    fn resolution(&self, kind: CoordKind, shape: &str) -> Resolution {
+        // 直角坐标的箱子：实心四分块（半格精度），中位线是半格厚的一条；须线、端线用制表符。
+        // 盲文的箱体是一片点阵，中位线又是实心的，看起来像两种东西。
+        if kind.polar || shape == "violin" {
+            Resolution::Braille
+        } else {
+            Resolution::Quadrant
+        }
     }
 
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
@@ -641,6 +783,10 @@ impl Mark for Boxplot {
             ctx.canvas
                 .set_paint(Paint::opaque(median_color, ctx.priority + 1, el.id));
             line(ctx.canvas, med, med);
+            return;
+        }
+        if !ctx.kind.polar {
+            draw_box_cells(el, ctx, &m);
             return;
         }
         // 箱体（填充）、中位线、上下须线与端线。

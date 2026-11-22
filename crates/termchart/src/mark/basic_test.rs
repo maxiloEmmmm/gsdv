@@ -338,6 +338,51 @@ fn polar_rect_stroke_separates_same_colored_sectors() {
     );
 }
 
+const SPEEDS: &str = r#"[{"g": "a", "v": 10}, {"g": "a", "v": 11}, {"g": "a", "v": 12}, {"g": "a", "v": 13},
+    {"g": "a", "v": 14}, {"g": "a", "v": 15}, {"g": "a", "v": 40}]"#;
+
+#[test]
+fn boxplot_point_false_has_no_outliers_and_whiskers_reach_extremes() {
+    let spec = format!(
+        r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}, "style": {{"point": false}}}}"#
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(30, 20, &ChartState::default(), Instant::now());
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements.len(), 1, "只有箱子，没有离群点");
+    let with_points =
+        format!(r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}}}"#);
+    let mut c = Chart::from_json(&with_points).expect("spec");
+    c.render(30, 20, &ChartState::default(), Instant::now());
+    assert_eq!(c.plan().unwrap().elements.len(), 2, "40 是离群点");
+}
+
+#[test]
+fn boxplot_box_prefixed_style_colors_the_box() {
+    let spec = format!(
+        r##"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}},
+            "style": {{"boxFill": "#aaaaaa", "pointStroke": "#ff0000"}}}}"##
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(30, 20, &ChartState::default(), Instant::now());
+    let plan = c.plan().unwrap();
+    assert_eq!(plan.elements[0].color, crate::color::Rgb(0xaa, 0xaa, 0xaa));
+    assert_eq!(plan.elements[1].color, crate::color::Rgb(255, 0, 0));
+}
+
+#[test]
+fn box_body_is_solid_blocks_with_whisker_glyphs() {
+    let spec =
+        format!(r#"{{"type": "boxplot", "data": {SPEEDS}, "encode": {{"x": "g", "y": "v"}}}}"#);
+    let r = render(&spec, 20, 24);
+    let text = r.to_plain();
+    assert!(
+        !text.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "箱体不是盲文点阵\n{text}"
+    );
+    assert!(text.contains('█') && text.contains('│'), "{text}");
+}
+
 fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
     let spec = format!(
         r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],
