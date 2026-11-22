@@ -383,6 +383,24 @@ fn box_body_is_solid_blocks_with_whisker_glyphs() {
     assert!(text.contains('█') && text.contains('│'), "{text}");
 }
 
+#[test]
+fn text_badge_draws_a_filled_label_pointing_at_the_point() {
+    let spec = r##"{"type": "text", "data": [{"x": 0.5, "y": 0.5}],
+        "encode": {"x": "x", "y": "y", "shape": "badge"},
+        "scale": {"x": {"domain": [0, 1]}, "y": {"domain": [0, 1]}},
+        "style": {"text": "100", "markerFill": "#6395FA"}, "axis": false, "legend": false}"##;
+    let r = render(spec, 30, 11);
+    let text = r.to_plain();
+    let lines: Vec<&str> = text.lines().collect();
+    let tip = lines.iter().position(|l| l.contains('▼')).expect("指针");
+    assert!(lines[tip - 1].contains("100"), "{text}");
+    let x = lines[tip - 1].find('1').unwrap() as u16;
+    assert_eq!(
+        r.cell(x, tip as u16 - 1).bg,
+        Some(crate::color::Rgb(0x63, 0x95, 0xFA))
+    );
+}
+
 fn funnel_plan(shape: &str, style: &str) -> Vec<Vec<(f64, f64)>> {
     let spec = format!(
         r#"{{"type": "interval", "data": [{{"k": "a", "v": 50}}, {{"k": "b", "v": 30}}, {{"k": "c", "v": 10}}],

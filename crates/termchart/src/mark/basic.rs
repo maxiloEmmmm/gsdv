@@ -1424,6 +1424,10 @@ impl Mark for Text {
             return;
         };
         let (x, y) = ctx.coord.map(p);
+        if &*el.shape == "badge" {
+            draw_badge(el, ctx, text, (x, y));
+            return;
+        }
         let (sx, sy) = text_px_scale(ctx.opts, ctx.coord);
         let px = |key: &str| ctx.style(key).num().filter(|v| v.is_finite());
         let wrap = ctx.style("wordWrap").bool() == Some(true);
@@ -1624,6 +1628,46 @@ pub(crate) fn visual_geometry(ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) -> bool {
         });
     }
     true
+}
+
+/// G2 text 的 `badge` 形状：气球形标记（`marker*` 样式）尖端指着数据点，文字在气球里。
+/// 终端里画成"上两行是带底色的文字块（左右各留一格），上一行是指向数据点的 `▼`"，
+/// 不压住数据点本身。底色取 `markerFill`（`markerFillOpacity` 与背景混合），文字色取
+/// `style.fill`，没有时按底色亮度选黑 / 白。
+fn draw_badge(el: &Element, ctx: &mut DrawCtx<'_>, text: &str, (x, y): (f64, f64)) {
+    let base = ctx
+        .style("markerFill")
+        .str()
+        .and_then(Rgb::parse)
+        .unwrap_or(ctx.color);
+    let alpha = ctx.style("markerFillOpacity").num().unwrap_or(1.0) * ctx.opacity;
+    let fill = ctx.theme.apply_opacity(base, alpha).0;
+    let fg = ctx
+        .style("fill")
+        .str()
+        .and_then(Rgb::parse)
+        .filter(|c| c.contrast(fill) >= 2.0)
+        .unwrap_or(if fill.luminance() > 0.5 {
+            Rgb(0, 0, 0)
+        } else {
+            Rgb(255, 255, 255)
+        });
+    let label = format!(" {} ", text.replace('\n', " "));
+    let w = unicode_width::UnicodeWidthStr::width(label.as_str()) as i32;
+    let (col, row) = (x.floor() as i32, y.floor() as i32);
+    let left = col - (w - 1) / 2;
+    let style = Style {
+        fg: Some(fg),
+        bg: Some(fill),
+        attrs: ctx.attrs,
+    };
+    ctx.text(left, row - 2, &label, style, el);
+    let tip = Style {
+        fg: Some(fill),
+        bg: None,
+        attrs: ctx.attrs,
+    };
+    ctx.text(col, row - 1, "▼", tip, el);
 }
 
 /// text mark 的 px → 格：按 G2 画布尺寸（prepare 写进 `_chartSize`，默认 640×480）
