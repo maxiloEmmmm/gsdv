@@ -170,6 +170,108 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     Some(dt.to_millis(offset))
 }
 
+/// 解析日期：先按 ISO 8601（[`parse_iso`]），再按 JS `Date.parse` 常见的宽松写法：
+/// `Jan 1 2000`、`January 1, 2000 08:30`、`1 Jan 2000`、`2000/01/02`、`01/02/2000`（美式 月/日/年）。
+/// 没有时区按 UTC（渲染结果与运行环境无关）。
+pub fn parse_date(text: &str) -> Option<i64> {
+    parse_iso(text).or_else(|| parse_loose(text))
+}
+
+const MONTHS: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+fn parse_loose(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 64 {
+        return None;
+    }
+    let mut year: Option<i32> = None;
+    let mut month: Option<u32> = None;
+    let mut day: Option<u32> = None;
+    let (mut hour, mut minute, mut second) = (0u32, 0u32, 0u32);
+    let mut numbers: Vec<u32> = Vec::new();
+    let mut pm = None;
+    for token in text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|t| !t.is_empty())
+    {
+        let lower = token.to_ascii_lowercase();
+        if token.contains(':') {
+            let mut parts = token.split(':');
+            hour = parts.next()?.parse().ok()?;
+            minute = parts.next()?.parse().ok()?;
+            second = parts.next().map_or(Some(0), |p| {
+                p.split('.').next().and_then(|x| x.parse().ok())
+            })?;
+        } else if lower == "am" || lower == "pm" {
+            pm = Some(lower == "pm");
+        } else if lower == "utc" || lower == "gmt" || lower == "z" {
+        } else if token.contains('/') || (token.contains('-') && token.len() > 3) {
+            let parts: Vec<u32> = token
+                .split(['/', '-'])
+                .map(|p| p.parse().ok())
+                .collect::<Option<_>>()?;
+            let [a, b, c] = parts[..] else { return None };
+            if a > 31 {
+                (year, month, day) = (Some(a as i32), Some(b), Some(c));
+            } else {
+                (month, day, year) = (Some(a), Some(b), Some(c as i32));
+            }
+        } else if let Some(m) = MONTHS
+            .iter()
+            .position(|m| lower.len() >= 3 && lower.starts_with(m))
+        {
+            month = Some(m as u32 + 1);
+        } else if let Ok(n) = lower
+            .trim_end_matches(['s', 't', 'n', 'd', 'r', 'h'])
+            .parse::<u32>()
+        {
+            numbers.push(n);
+        } else if ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            .iter()
+            .any(|d| lower.starts_with(d))
+        {
+            // 星期几：忽略。
+        } else {
+            return None;
+        }
+    }
+    for n in numbers {
+        if n > 31 && year.is_none() {
+            year = Some(n as i32);
+        } else if day.is_none() {
+            day = Some(n);
+        } else if year.is_none() {
+            year = Some(n as i32);
+        } else {
+            return None;
+        }
+    }
+    let (year, month, day) = (year?, month?, day.unwrap_or(1));
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    match pm {
+        Some(true) if hour < 12 => hour += 12,
+        Some(false) if hour == 12 => hour = 0,
+        _ => {}
+    }
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let dt = DateTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        millis: 0,
+    };
+    Some(dt.to_millis(0))
+}
+
 /// 日历单位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unit {

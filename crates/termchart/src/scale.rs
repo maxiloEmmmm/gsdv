@@ -583,14 +583,14 @@ fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
     let name = &*desc.name;
     let range = opts.get("range");
     let is_color = name.starts_with("color") || name == "fill" || name == "stroke";
-    if let Some(text) = range.str() {
-        if let Some(ramp) = palette::gradient(text) {
-            return if desc.kind.is_continuous() {
-                Range::Ramp(ramp)
-            } else {
-                Range::Color(ramp.sample(scale.cats.len().max(2)))
-            };
-        }
+    if let Some(text) = range.str()
+        && let Some(ramp) = palette::gradient(text)
+    {
+        return if desc.kind.is_continuous() {
+            Range::Ramp(ramp)
+        } else {
+            Range::Color(ramp.sample(scale.cats.len().max(2)))
+        };
     }
     if !range.arr().is_empty() {
         let items = range.arr();

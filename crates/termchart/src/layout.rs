@@ -769,7 +769,7 @@ fn layout_view(
             || view
                 .opts
                 .at("legend")
-                .get(&*view.scales[l.scale].key)
+                .get(&view.scales[l.scale].key)
                 .get("position")
                 .str()
                 == Some("bottom")

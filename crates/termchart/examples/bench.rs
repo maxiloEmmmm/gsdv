@@ -4,6 +4,7 @@
 #[path = "support/iperf3.rs"]
 mod iperf3;
 #[path = "support/ps.rs"]
+#[allow(dead_code)] // bench 只用 demo 数据，不解析真实 ps 输出。
 mod ps;
 
 use std::time::{Duration, Instant};

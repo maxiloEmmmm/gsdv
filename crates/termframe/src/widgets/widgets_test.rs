@@ -5,7 +5,7 @@ use crossterm::event::{KeyEvent, KeyEventState, KeyModifiers};
 /// 验证命中查找上层优先、左右键分别查找。
 #[test]
 fn hit_regions_prefer_topmost() {
-    let regions = vec![
+    let regions = [
         HitRegion::left(Rect::new(0, 0, 10, 2), "base"),
         HitRegion {
             rect: Rect::new(2, 0, 3, 1),

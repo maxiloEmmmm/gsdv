@@ -450,14 +450,14 @@ fn bench_term_update() {
                     old_rows.push(row);
                 }
                 // 旧绘制路径每帧还会 clone 每一行。
-                let cloned = old_rows.iter().map(|row| row.clone()).collect::<Vec<_>>();
+                let cloned = old_rows.to_vec();
                 std::hint::black_box(cloned);
             }
             old_time += started.elapsed();
             let started = std::time::Instant::now();
             view.update(&mut term, step as u64 + 1, 0, &palette, &mut frame);
             // 新绘制路径：Arc clone。
-            let cloned = frame.rows.iter().cloned().collect::<Vec<_>>();
+            let cloned = frame.rows.to_vec();
             std::hint::black_box(cloned);
             new_time += started.elapsed();
         }

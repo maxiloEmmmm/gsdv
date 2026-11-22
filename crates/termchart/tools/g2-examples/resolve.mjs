@@ -51,6 +51,20 @@ function objectLiteral(inner) {
   return { __object: fields, spread };
 }
 
+// 按顶层逗号切参数：`{u, v}, i` → ['{u, v}', 'i']。
+function splitParams(src) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of src) {
+    if ('{[('.includes(ch)) depth++;
+    if ('}])'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
 // 函数源码 → 表达式。支持：箭头函数 / function 单返回值；模板字符串；Math.*；toFixed；参数改名为 d。
 function fnToExpr(src) {
   stats.fn++;
@@ -58,8 +72,8 @@ function fnToExpr(src) {
   let params = [];
   let body;
   let m = s.match(/^(?:async\s*)?\(([^)]*)\)\s*=>\s*([\s\S]*)$/) || s.match(/^(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>\s*([\s\S]*)$/);
-  if (m) { params = m[1].split(',').map((p) => p.trim()).filter(Boolean); body = m[2].trim(); }
-  else if ((m = s.match(/^function\s*[\w$]*\s*\(([^)]*)\)\s*\{([\s\S]*)\}$/))) { params = m[1].split(',').map((p) => p.trim()).filter(Boolean); body = `{${m[2]}}`; }
+  if (m) { params = splitParams(m[1]); body = m[2].trim(); }
+  else if ((m = s.match(/^function\s*[\w$]*\s*\(([^)]*)\)\s*\{([\s\S]*)\}$/))) { params = splitParams(m[1]); body = `{${m[2]}}`; }
   else return null;
   if (body.startsWith('{')) {
     const r = body.match(/^\{\s*return\s+([\s\S]*?);?\s*\}$/);
@@ -102,7 +116,7 @@ function fnToExpr(src) {
     .replace(/Math\.(abs|round|floor|ceil|sqrt|pow|log10|log|exp|min|max)\(/g, '$1(')
     .replace(/\(([^()]+)\)\.toFixed\((\d+)\)/g, "format($1, '.$2f')")
     .replace(/([\w$.]+)\.toFixed\((\d+)\)/g, "format($1, '.$2f')")
-    .replace(/new Date\(([^()]*)\)/g, '$1')
+    .replace(/\bnew Date\(/g, 'Date(')
     .replace(/\+\s*d\b/g, '+d')
     .replace(/Number\(([^()]*)\)/g, 'number($1)')
     .replace(/String\(([^()]*)\)/g, 'string($1)');
