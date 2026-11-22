@@ -76,6 +76,7 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 渐变填充（`l(…)` / `r(…)` / CSS `linear-gradient` / `radial-gradient`，含 `scale.color.range` 与文字的 `fill`） | 按像素连续插值，坐标相对图元包围盒 | 同样按包围盒取色；半块分辨率逐子像素采样，其余分辨率每格取格中心一次（一格只有前景、背景两色，逐像素取色会被两色量化丢掉一部分，边缘出锯齿）；半透明渐变在背景未知时也按格采样；文字每个字按位置取色。G 旧格式 `r(x, y, r)` 与 G 一样忽略参数（圆心居中、半径到最远角），CSS 角度与 G 一样直接当 G 的角度 | 背景未知时一格里两种半透明颜色只能分别用"弱化前景"和"半亮度背景"近似，亮度不同会出横纹 |
 | 图案填充（`style.fill: {image, repetition, transform}`；`image` 是 `@antv/g-pattern` 的 `dots` / `lines` / `squares` 配置，或 G 图形树） | 平铺图片 | 按像素（4px 的盲文子像素）取样图案单元，支持 `rotate(…)` 与 `repeat-x / -y / no-repeat`；整个 mark 改用盲文分辨率：盖满的格子用图案底色作背景、图案的点线画成前景点；比子像素还细的线、点至少一个子像素；背景未知时半透明底色直接压暗成不透明色 | 块字形一格只有一两个像素，画不出图案；同色的半透明底与不透明点在合成时会并成一种颜色 |
 | 带宽权重（flexX、`scale.x.flex`） | 按权重的像素带宽 | 相同（`@antv/scale` 的 computeFlexBandState）；每条带的两条边各自取整到格（相邻带共用的边落在同一格），`paddingInner` > 0 时每两条带之间都留一格 | G2 的细缝取整后有的 0 格、有的 1 格，像分组 |
+| rough 渲染器（G 插件）的 `fillStyle` | 手绘：抖动轮廓 + 阴影线 | `hachure` / `cross-hatch` / `zigzag` / `dots` / `dashed` / `zigzag-line` 画成 -41° 的盲文子像素纹理（线距按 rough.js 线宽 × 4，至少两个子像素）；`colorAttribute: 'fillStyle'` 时颜色通道映射出填充样式；按白色页面写的黑色线条退回主题文字色 | 更密的线距在盲文里糊成实心 |
 | 图片（`image` mark） | 浏览器加载、绘制 | `data:` URI 由库解码；远程 URL / 本地文件由宿主读取后交给 `Chart::provide_image`（`Chart::image_sources` 列出缺的，库不做 IO）。PNG 由库解码（全部颜色类型、位深、Adam7、tRNS），按半块逐像素画（每个子像素取它覆盖区域的平均色）；画布同时记录放置，适配器 `ImageLayer` 按终端能力用 kitty（只传一次，之后只发放置）/ iTerm2 / Sixel（逐行条带，哪行重画哪行跟着重画）画原图。其他格式库不解码：iTerm2 直接显示，其余终端由宿主解码后 `provide_image_rgba`，否则占位 | |
 | 3D（`cartesian3D`、point3D / line3D / interval3D / surface3D，G2 extension-3d） | WebGL + G 相机 | 相机按 spec 根节点记录的 G 相机调用（`camera.calls`：rotate / dolly / setPerspective / setOrthographic）重放，默认与 G 一样是正面正交；投影后的场景等比缩放、居中放进绘图区；画家算法（图元按到相机的距离从远到近、只画朝向相机的面），面按 Lambert 着色并描出比面暗的棱；立方体 / 圆柱 / 圆锥用面片（24 边形）画，球按屏幕上的圆做明暗；曲面按 jet 色带；三面远墙与地面画网格、外沿的棱写刻度；拖动绘图区旋转相机。interval3D 的 z 带宽用 z 比例尺（G2 源码误用 x 的带宽） | 终端没有抗锯齿和细腻的明暗：相邻的柱、同一根柱的两个面在格子里常常连成一片，描棱才分得开；光线比 G2 多一点向上分量，顶面和侧面亮度不同 |
 | 动画类型与时序 | 每个图元的 Web Animations | 全部类型：fadeIn / fadeOut、scaleInX / Y、scaleOutX / Y（屏幕上以左边 / 底边为轴压扁）、growInX / Y（裁剪式展开：折线、面积在边上截断，形状用半平面裁剪）、zoomIn / zoomOut（点缩放半径）、pathIn（按长度）、waveIn（每个扇形从自己的起始角展开，非极坐标同 scaleInX）、morphing（点数不同的形状按周长重采样后插值）；`enterType` / `enterDelay` / `enterDuration` / `enterEasing`（update、exit 同理）通道与 stackEnter 变换逐图元错开；缓动支持 d3 与 G / CSS 的名字（含 bounce、elastic、cubic-bezier、steps）。默认 enter 效果按终端选择（柱从基线长出、线沿路径画出、饼扫开，G2 默认淡入） | 终端没有透明度：淡入淡出用"从背景色过渡到目标色"表示 |
@@ -100,10 +101,8 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 
 - 坐标轴断轴（`breaks`）、`tickMethod` 回调。
 - 坐标轴 `lineStroke` / `titleFill`、图例 `itemLabelText` / `itemMarker` 的表达式形式、`scale.color.interpolate: 'hcl'`（坐标轴 `labelFill` / `tickStroke` 已支持，颜色或按刻度求值的表达式；按白色页面选的、在终端底色上看不清的颜色退回主题色）。
-- `hexgird` / hexjson 数据变换（hexjson-usa）。
-- AVA 智能扩展：`auto`（按数据推荐图表类型）与 `insight`（离群点、趋势、变点检测后标注）。
-- rough 手绘风格渲染器（`style__rough__*`：抖动的轮廓、阴影线填充）。
 - 分面子视图的 `viewStyle`（只作用于单视图）。
+- rough 渲染器的手绘抖动轮廓（`roughness`）：阴影线类填充（`fillStyle`）已支持，轮廓仍按直线画。
 
 ## 官方示例覆盖
 
@@ -112,9 +111,9 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 结果 | 数量 | 说明 |
 |---|---|---|
 | 提取成功 | 429 / 429 | |
-| 渲染出图元 | 412 | 含 15 个 3D 示例、6 个 sunburst |
+| 渲染出图元 | 423 | 含 15 个 3D 示例、6 个 sunburst、4 个 rough、AVA 的 auto / insight 10 个（转换工具用真正的扩展展开成具体的 mark）、hexjson（用户注册的数据变换在转换时执行） |
 | 只有组件、没有图元 | 6 | 例如单独的坐标轴、图例示例，属于正常结果 |
-| 不支持 | 11 | AVA 智能扩展（auto / insight）10 个；hexjson 六边形网格 1 个（见"待实现"） |
+| 不支持 | 0 | |
 | 崩溃 | 0 | |
 | 含 `__unsupported_fn` | 9 个文件 / 10 处 | 运行时 G API 命令式画图的回调（见上） |
 
