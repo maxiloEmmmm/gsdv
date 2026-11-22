@@ -1196,6 +1196,8 @@ fn layout_view(
             axis_y.as_ref().map(|a| &a.opts)
         };
         let target = match axis_o {
+            // 3D：刻度沿透视缩短的棱排列，网格画在三面墙上，刻度少一些才看得清。
+            _ if kind.three => 5,
             Some(o) if along_x => tick_target(o, horizontal_len as i32, 10),
             Some(o) => tick_target(o, vertical_len as i32, 3),
             None => 5,
