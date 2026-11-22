@@ -22,9 +22,7 @@ crate 名称：`termchart`（crates.io 可用），位置 `crates/termchart/`。
 - 依赖尽量少：核心只依赖 `unicode-width`；`serde` 是默认 feature；`termframe` 适配器、JSON Schema 导出是可选 feature。时间处理自己实现（UTC 加固定偏移，日历刻度参考 malevich `stat/calendar.rs`），不引入 chrono。
 
 **不做**
-- 追求动画片质感的动画（逐帧精细补间、缓动堆出的流畅感）。终端能表达的动画要做，见第 9.5 节。
-- 3D：`cartesian3D`、z 通道、3D 形状。
-- HTML 标签（G2 的 `render`/`innerHTML`）、渐变和图案填充（降级成按格的色阶）、G 渲染器插件。
+- 只排除终端在物理上做不到的事：HTML / CSS 排版（G2 的 `render`/`innerHTML`，转换成可见文字）、字号与文字旋转、alpha 与模糊。动画、3D（`cartesian3D`、z 通道、3D 形状）、渐变与图案填充、图片都按终端的方式实现（见 `crates/termchart/docs/g2-differences.md`）。
 - 远程数据加载（G2 的 `fetch` 数据变换）：数据由宿主加载后交给图表，符合"不做阻塞 IO"。
 
 ## 1.1 性能原则

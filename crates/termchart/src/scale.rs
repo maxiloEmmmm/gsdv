@@ -234,6 +234,10 @@ pub struct Scale {
     cells: f64,
     /// 刻度与标签策略。
     pub policy: TickPolicy,
+    /// 各类别的带宽权重（G2 `flex`，flexX 变换写入）；空表示等宽。
+    flex: Vec<f64>,
+    /// 按权重算出的每个带（起点、带宽，值域单位，已对齐整格）缓存。
+    flex_bands: std::sync::OnceLock<Vec<(f64, f64)>>,
 }
 
 /// 通道名是否是位置类（G2 `isQuantitative`：x、y、position、size）。
@@ -242,7 +246,8 @@ pub fn is_position(name: &str) -> bool {
 }
 
 fn is_quantitative_name(name: &str) -> bool {
-    is_position(name) || name.starts_with("size")
+    // z：cartesian3D 的第三个位置通道（文字类别用点比例尺，而不是颜色似的序数比例尺）。
+    is_position(name) || name.starts_with("size") || name == "z"
 }
 
 /// 收集通道值摘要用的累加器。
@@ -522,6 +527,13 @@ impl ScaleDesc {
             time_pattern: std::sync::OnceLock::new(),
             cells: 0.0,
             policy,
+            flex: opts
+                .get("flex")
+                .arr()
+                .iter()
+                .map(|v| v.num().unwrap_or(1.0))
+                .collect(),
+            flex_bands: std::sync::OnceLock::new(),
         };
         // 定义域。
         let explicit = opts.get("domain").arr();
@@ -725,6 +737,17 @@ fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
         {
             return Range::Num(items.iter().filter_map(Opt::num).collect());
         }
+        // 渐变色值（G 的 `l(0) 0:#a 1:#b`）：保留字符串，图元按纹理着色，其余地方取代表色。
+        if items
+            .iter()
+            .all(|i| i.str().is_some_and(|s| Rgb::parse_paint(s).is_some()))
+            && items.iter().any(|i| {
+                i.str()
+                    .is_some_and(|s| crate::texture::Texture::parse(s).is_some())
+            })
+        {
+            return Range::Str(items.iter().filter_map(Opt::arc_str).collect());
+        }
         if is_color
             || items
                 .iter()
@@ -783,6 +806,11 @@ fn infer_range(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
             } else {
                 let (r0, r1) = if name.starts_with('y') || name.starts_with("position") {
                     (1.0, 0.0)
+                } else if name == "enterDelay" {
+                    // G2 inferRangeQ：毫秒。
+                    (0.0, 1000.0)
+                } else if name == "enterDuration" {
+                    (300.0, 1000.0)
                 } else if name == "size" {
                     (1.0, 10.0)
                 } else {
@@ -1010,6 +1038,109 @@ impl Scale {
     pub fn snap_to_cells(&mut self, cells: f64) {
         if self.kind == Kind::Band && cells >= 1.0 {
             self.cells = cells;
+            self.flex_bands = std::sync::OnceLock::new();
+        }
+    }
+
+    /// 带宽按权重分配（G2 `flex`，马赛克图）时每个带的起点与带宽（值域单位，按定义域顺序）。
+    ///
+    /// 算法同 `@antv/scale` 的 `computeFlexBandState`；对齐整格时每条边各自取整（相邻带共用的边
+    /// 落在同一格上，不留缝也不重叠），不足一格的带至少一格。
+    pub fn flex_bands(&self) -> Option<&[(f64, f64)]> {
+        if self.kind != Kind::Band || self.flex.is_empty() || self.cats.is_empty() {
+            return None;
+        }
+        Some(self.flex_bands.get_or_init(|| {
+            let n = self.cats.len();
+            let mut flex: Vec<f64> = (0..n)
+                .map(|i| self.flex.get(i).copied().unwrap_or(1.0).max(0.0))
+                .collect();
+            let min = flex
+                .iter()
+                .copied()
+                .filter(|&v| v > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            if min.is_finite() {
+                for v in &mut flex {
+                    *v /= min;
+                }
+            } else {
+                flex.iter_mut().for_each(|v| *v = 1.0);
+            }
+            let (r0, r1) = self.num_range();
+            let (start, stop) = (r0.min(r1), r0.max(r1));
+            let width = stop - start;
+            let nf = n as f64;
+            let (pi, po) = (self.padding_inner, self.padding_outer);
+            let ratio = 2.0 / nf * po + 1.0 - pi / nf;
+            let step_sum = width / ratio.max(1e-9);
+            let inner = step_sum * pi / nf;
+            let band_sum = step_sum - nf * inner;
+            let flex_sum: f64 = flex.iter().sum();
+            let unit = band_sum / flex_sum.max(1e-9);
+            let final_steps: f64 = flex.iter().map(|f| f * unit + inner).sum();
+            let outer = width - (final_steps - final_steps / nf * pi);
+            let mut pos = start + outer * self.align;
+            let mut bands: Vec<(f64, f64)> = flex
+                .iter()
+                .map(|f| {
+                    let b = (pos, f * unit);
+                    pos += f * unit + inner;
+                    b
+                })
+                .collect();
+            if r1 < r0 {
+                for b in &mut bands {
+                    b.0 = r0 + r1 - b.0 - b.1;
+                }
+            }
+            if self.cells > 0.0 {
+                let c = self.cells;
+                let edge = |v: f64| (v * c + 0.5 + 1e-7).floor();
+                let mut cells: Vec<(f64, f64)> = bands
+                    .iter()
+                    .map(|b| {
+                        let a = edge(b.0);
+                        (a, edge(b.0 + b.1).max(a + 1.0))
+                    })
+                    .collect();
+                // 有内边距时每两个带之间都至少留一格（G2 的细缝取整后有的是 0 格、有的是 1 格，
+                // 看起来像分组）；带本身至少保留一格。
+                if pi > 1e-9 {
+                    let mut order: Vec<usize> = (0..n).collect();
+                    order.sort_by(|&a, &b| cells[a].0.total_cmp(&cells[b].0));
+                    for w in order.windows(2) {
+                        let next = cells[w[1]].0;
+                        let cur = &mut cells[w[0]];
+                        if next - cur.1 < 1.0 && next - 1.0 > cur.0 {
+                            cur.1 = next - 1.0;
+                        }
+                    }
+                }
+                for (b, (a, z)) in bands.iter_mut().zip(cells) {
+                    *b = (a / c, (z - a) / c);
+                }
+            }
+            bands
+        }))
+    }
+
+    /// 某个类别的带宽（值域单位）：按权重分配时各不相同，否则同 [`Scale::bandwidth`]。
+    pub fn bandwidth_of(&self, value: &Value) -> f64 {
+        match (self.flex_bands(), self.index_of(value)) {
+            (Some(bands), Some(i)) => bands[i].1,
+            _ => self.bandwidth(),
+        }
+    }
+
+    /// 起点在 `pos`（值域单位，`map` 的结果）的带的带宽。
+    pub fn bandwidth_at(&self, pos: f64) -> f64 {
+        match self.flex_bands() {
+            Some(bands) => bands
+                .iter()
+                .min_by(|a, b| (a.0 - pos).abs().total_cmp(&(b.0 - pos).abs()))
+                .map_or(0.0, |b| b.1),
+            None => self.bandwidth(),
         }
     }
 
@@ -1020,6 +1151,7 @@ impl Scale {
         if self.kind != Kind::Band || n == 0.0 || cells < 1.0 {
             return;
         }
+        self.flex_bands = std::sync::OnceLock::new();
         if self.padding_inner <= 1e-9 && self.padding_outer <= 1e-9 {
             let sub = (cells / n + 1e-9).floor();
             if sub >= 1.0 {
@@ -1063,6 +1195,9 @@ impl Scale {
     /// 保证标签总在柱子中间那两格里的同一侧，不会因为浮点误差在上下两格之间跳。
     pub fn band_center(&self, value: &Value) -> f64 {
         let p = self.map(value);
+        if self.flex_bands().is_some() {
+            return p + self.bandwidth_of(value) / 2.0;
+        }
         let bw = self.bandwidth();
         match self.cell_band() {
             Some(w) if self.kind == Kind::Band && w as i64 % 2 == 0 => {
@@ -1086,6 +1221,7 @@ impl Scale {
     pub fn snap_band_padding(&mut self) {
         if self.kind == Kind::Band {
             self.padding_outer = self.padding_inner / 2.0;
+            self.flex_bands = std::sync::OnceLock::new();
         }
     }
 
@@ -1122,6 +1258,9 @@ impl Scale {
                 let Some(i) = self.index_of(value) else {
                     return f64::NAN;
                 };
+                if let Some(bands) = self.flex_bands() {
+                    return bands[i].0;
+                }
                 let (offset, step, bw) = self.band();
                 let (r0, r1) = self.num_range();
                 let pos = offset + step * i as f64;
@@ -1198,6 +1337,15 @@ impl Scale {
                 let x = value.as_f64()?;
                 Some(Ramp::new(colors.clone()).at(self.normalize(x)))
             }
+            // 渐变色值：代表色（图元本身按纹理着色，见 `map_str`）。
+            (Range::Str(names), _) if !names.is_empty() => {
+                let i = self
+                    .pinned
+                    .get(&value.to_key())
+                    .copied()
+                    .or_else(|| self.index_of(value));
+                i.and_then(|i| Rgb::parse_paint(&names[i % names.len()]))
+            }
             _ => None,
         }
     }
@@ -1218,6 +1366,15 @@ impl Scale {
             Kind::Band | Kind::Point => {
                 if self.cats.is_empty() {
                     return Value::Null;
+                }
+                if let Some(bands) = self.flex_bands() {
+                    let i = (0..bands.len())
+                        .min_by(|&a, &b| {
+                            let d = |k: usize| (bands[k].0 + bands[k].1 / 2.0 - pos).abs();
+                            d(a).total_cmp(&d(b))
+                        })
+                        .unwrap_or(0);
+                    return self.cats[i].clone();
                 }
                 let (offset, step, bw) = self.band();
                 let (r0, r1) = self.num_range();

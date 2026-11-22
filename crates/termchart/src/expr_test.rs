@@ -167,6 +167,143 @@ fn new_date_parses_strings_numbers_and_parts() {
 }
 
 #[test]
+fn object_literals_support_lookup_by_key() {
+    let t = table();
+    assert_eq!(
+        eval_on("{Sports: '运动', 'Role play': 'RPG'}[d.genre]", &t),
+        Value::from("运动")
+    );
+    assert_eq!(
+        eval_on("{a: 'x'}[d.genre] || d.genre", &t),
+        Value::from("Sports")
+    );
+    assert_eq!(
+        eval_on("{a: {x: 1}, b: {x: 2}}['b'].x", &t),
+        Value::Num(2.0)
+    );
+    assert_eq!(eval_on("{1: 'one', 2: 'two'}[1]", &t), Value::from("one"));
+    assert_eq!(eval_on("[{v: 7}, {v: 9}][1].v", &t), Value::Num(9.0));
+    assert_eq!(eval_on("{k: d.sold * 2}.k", &t), Value::Num(550.0));
+    assert_eq!(eval_on("{a: 1, a: 2,}.a", &t), Value::Num(2.0));
+    assert!(eval_on("{a: 1}.b", &t).is_null());
+    assert!(eval_on("{}", &t).is_null());
+    assert!(Expr::parse("{a 1}").is_err());
+    assert!(Expr::parse("{[k]: 1}").is_err());
+    assert_eq!(
+        Expr::parse("{a: d.x, b: d.y}[d.z]").unwrap().fields().len(),
+        3
+    );
+}
+
+#[test]
+fn data_array_reads_other_rows() {
+    let t = Table::from_rows(vec![
+        vec![("pv", Value::from(200)), ("x", Value::from("a"))],
+        vec![("pv", Value::from(50)), ("x", Value::from("b"))],
+        vec![("pv", Value::from(25)), ("x", Value::from("c"))],
+    ]);
+    let at = |src: &str, index: usize| {
+        Expr::parse(src).unwrap().eval(&RowScope {
+            row: Row { table: &t, index },
+            value: None,
+        })
+    };
+    assert_eq!(at("d.pv / __data[0].pv", 1), Value::Num(0.25));
+    assert_eq!(at("__data[i - 1].x", 2), Value::from("b"));
+    assert_eq!(at("__data[__data.length - 1]['x']", 0), Value::from("c"));
+    assert_eq!(at("__data.length", 0), Value::Num(3.0));
+    assert!(at("__data[i - 1].x", 0).is_null());
+    assert!(at("__data[9].x", 0).is_null());
+}
+
+#[test]
+fn regex_methods_replace_split_and_test() {
+    let t = Table::from_rows(vec![vec![
+        (
+            "name",
+            Value::from("flare.analytics.cluster.AgglomerativeCluster"),
+        ),
+        ("station", Value::from("King's Cross St. Pancras")),
+        ("n", Value::from("1234567")),
+    ]]);
+    assert_eq!(
+        eval_on(r"d.name.replaceRegex('\\.', 'g', '/')", &t),
+        Value::from("flare/analytics/cluster/AgglomerativeCluster")
+    );
+    assert_eq!(
+        eval_on(r"d.name.replaceRegex('\\.', '', '/')", &t),
+        Value::from("flare/analytics.cluster.AgglomerativeCluster")
+    );
+    assert_eq!(
+        eval_on(
+            r"d.name.split('.')[3].splitRegex('(?=[A-Z][a-z])', 'g')[0]",
+            &t
+        ),
+        Value::from("Agglomerative")
+    );
+    assert_eq!(
+        eval_on(
+            r"'AgglomerativeCluster'.splitRegex('(?=[A-Z][a-z])')[1]",
+            &t
+        ),
+        Value::from("Cluster")
+    );
+    assert_eq!(
+        eval_on(
+            r"'AgglomerativeCluster'.splitRegex('(?=[A-Z][a-z])').length",
+            &t
+        ),
+        Value::Num(2.0)
+    );
+    assert_eq!(
+        eval_on(r"d.station.splitRegex('\\W')[0]", &t),
+        Value::from("King")
+    );
+    assert_eq!(
+        eval_on(r"d.station.splitRegex('\\s+').length", &t),
+        Value::Num(4.0)
+    );
+    assert_eq!(
+        eval_on(r"d.n.replaceRegex('\\B(?=(\\d{3})+(?!\\d))', 'g', ',')", &t),
+        Value::from("1,234,567")
+    );
+    assert_eq!(
+        eval_on(r"'<b>x</b> y'.replaceRegex('<[^>]+>', 'g', '')", &t),
+        Value::from("x y")
+    );
+    assert_eq!(
+        eval_on(r"'aaa'.replaceRegex('a*?', 'g', '-')", &t),
+        Value::from("-a-a-a-")
+    );
+    assert_eq!(
+        eval_on(r"'abc'.replaceRegex('b|c', 'g', '[$&]')", &t),
+        Value::from("a[b][c]")
+    );
+    assert_eq!(
+        eval_on(r"d.station.testRegex('^king', 'i')", &t),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        eval_on(r"d.station.testRegex('^king')", &t),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        eval_on(r"'a1b22c'.splitRegex('\\d+')[2]", &t),
+        Value::from("c")
+    );
+    assert_eq!(
+        eval_on(r"'x{2}'.replaceRegex('x{2}', '', 'y')", &t),
+        Value::from("x{2}")
+    );
+    assert_eq!(
+        eval_on(r"'xx'.replaceRegex('x{2}', '', 'y')", &t),
+        Value::from("y")
+    );
+    // 不支持的语法：解析失败给空值，不报错。
+    assert!(eval_on(r"'a'.replaceRegex('(a', '', 'b')", &t).is_null());
+}
+
+#[test]
 fn list_variables_support_length_and_index() {
     struct S;
     impl Scope for S {

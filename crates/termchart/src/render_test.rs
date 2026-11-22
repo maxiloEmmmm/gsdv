@@ -479,3 +479,193 @@ fn polar_angle_axis_uses_tick_filter_formatter_and_title() {
     assert_eq!(labels, ["B", "C"]);
     assert!(text.contains("Keys"), "{text}");
 }
+
+#[test]
+fn gradient_fill_varies_colour_along_the_bar() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 10}],
+        "encode": {"x": "k", "y": "v"}, "axis": false,
+        "style": {"fill": "l(270) 0:#000000 1:#ffffff"}}"##;
+    let (_, r) = render(spec, 20, 20);
+    let colors: Vec<_> = (0..r.height())
+        .filter_map(|y| {
+            (0..r.width())
+                .map(|x| r.cell(x, y))
+                .find(|c| c.ch == '█')
+                .and_then(|c| c.fg)
+        })
+        .collect();
+    assert!(colors.len() > 5, "{}", r.to_plain());
+    // 自上而下由亮到暗（l(270)：起点在下）。
+    assert!(
+        colors.first().unwrap().0 > 200 && colors.last().unwrap().0 < 60,
+        "{colors:?}"
+    );
+    assert!(colors.windows(2).all(|w| w[0].0 >= w[1].0), "{colors:?}");
+}
+
+#[test]
+fn gradient_colour_scale_range_shades_each_threshold() {
+    // 仪表盘的 `scale.color.range` 写渐变：每段圆弧沿自己的包围盒变色。
+    let spec = r##"{"type": "gauge", "data": {"value": {"target": 159, "total": 400, "thresholds": [200, 400]}},
+        "scale": {"color": {"range": ["l(0):0:#000000 1:#00ff00", "l(0):0:#000000 1:#ff0000"]}}, "legend": false}"##;
+    let (_, r) = render(spec, 60, 24);
+    let greens: std::collections::HashSet<u8> = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter_map(|(x, y)| r.cell(x, y).fg)
+        .filter(|c| c.0 == 0 && c.2 == 0)
+        .map(|c| c.1)
+        .collect();
+    assert!(greens.len() > 4, "渐变应有多种绿：{greens:?}");
+}
+
+#[test]
+fn pattern_fill_draws_background_cells_with_foreground_dots() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 10}],
+        "encode": {"x": "k", "y": "v"}, "axis": false,
+        "style": {"fill": {"image": {"type": "dots", "size": 6, "padding": 2,
+            "fill": "#ff0000", "backgroundColor": "#0000ff"}}}}"##;
+    let (_, r) = render(spec, 20, 20);
+    let mut textured = 0;
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            let c = r.cell(x, y);
+            if ('\u{2801}'..='\u{28fe}').contains(&c.ch)
+                && c.bg == Some(crate::color::Rgb(0, 0, 255))
+            {
+                assert_eq!(c.fg, Some(crate::color::Rgb(255, 0, 0)));
+                textured += 1;
+            }
+        }
+    }
+    assert!(textured > 10, "图案：蓝底红点\n{}", r.to_plain());
+}
+
+#[test]
+fn flex_x_bands_are_as_wide_as_their_weights() {
+    let spec = r##"{"type": "interval",
+        "data": [{"k": "a", "v": 1, "w": 1}, {"k": "b", "v": 1, "w": 3}],
+        "transform": [{"type": "flexX", "field": "w"}],
+        "encode": {"x": "k", "y": "v"}, "axis": false}"##;
+    let (c, _) = render(spec, 41, 10);
+    let els = &c.plan().unwrap().elements;
+    let width = |i: usize| els[i].bbox.2 - els[i].bbox.0;
+    let ratio = width(1) / width(0);
+    assert!((ratio - 3.0).abs() < 0.3, "宽度比 {ratio}");
+}
+
+/// 3×2 RGBA PNG（第一行红、绿、半透明蓝）。
+const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAH0lEQVR42mP4z8DwHwwZ/jcwcInI/dcwsmFwC4j6DwB97gk8WRwaJAAAAABJRU5ErkJggg==";
+
+#[test]
+fn image_mark_draws_data_url_pixels_and_records_a_placement() {
+    let spec = format!(
+        r#"{{"type": "image", "data": [{{"a": 1}}], "axis": false,
+            "style": {{"x": "50%", "y": "50%", "width": 48, "height": 64,
+                       "src": "data:image/png;base64,{TINY_PNG}"}}}}"#
+    );
+    let (_, r) = render(&spec, 30, 12);
+    let placements = r.images();
+    assert_eq!(placements.len(), 1, "{}", r.to_plain());
+    let p = &placements[0];
+    assert_eq!((p.cols, p.rows), (6, 4));
+    assert_eq!((p.image.width, p.image.height), (3, 2));
+    // 半块里画出了图片：左上角是红色。
+    let cell = r.cell(p.x as u16, p.y as u16);
+    assert_eq!(cell.fg, Some(crate::color::Rgb(255, 0, 0)), "{cell:?}");
+}
+
+#[test]
+fn image_sources_lists_remote_images_until_the_host_provides_them() {
+    let spec = r#"{"type": "image", "data": [{"a": 1}], "axis": false,
+        "style": {"x": "50%", "y": "50%", "width": 48, "height": 64, "src": "https://example.com/a.png"}}"#;
+    let mut c = Chart::from_json(spec).unwrap();
+    c.render(30, 12, &ChartState::default(), Instant::now());
+    assert_eq!(
+        c.image_sources(),
+        vec!["https://example.com/a.png".to_string()]
+    );
+    assert!(c.raster().images().is_empty());
+    let png = crate::image::base64_decode(TINY_PNG).unwrap();
+    c.provide_image("https://example.com/a.png", png).unwrap();
+    let r = c.render(30, 12, &ChartState::default(), Instant::now());
+    assert_eq!(r.images().len(), 1);
+    assert!(c.image_sources().is_empty());
+}
+
+#[test]
+fn view_style_fills_areas_strokes_frames_and_keeps_labels_readable() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 3}, {"k": "b", "v": 5}],
+        "encode": {"x": "k", "y": "v"},
+        "viewStyle": {"viewFill": "#DCEEFE", "contentFill": "l(90) 0:#ffffff 1:#ff0000", "viewStroke": "#333333", "viewRadius": 4}}"##;
+    let (c, r) = render(spec, 30, 12);
+    let view = &c.plan().unwrap().views[0];
+    assert_eq!(r.cell(29, 11).ch, '╯', "圆角边框（画在空格上）");
+    // 绘图区填充是自上而下的渐变。
+    let (px, py, _, ph) = view.plot;
+    let top = r.cell(px as u16 + 1, py as u16).bg.unwrap();
+    let bottom = r.cell(px as u16 + 1, (py + ph) as u16 - 1).bg.unwrap();
+    assert_ne!(top, bottom);
+    // 浅色底上的坐标轴标签换成了深色。
+    let text = r.to_plain();
+    let ly = text
+        .lines()
+        .position(|l| l.split_whitespace().any(|w| w == "a") && l.contains('b'))
+        .expect("x 轴标签行") as u16;
+    let lx = (0..r.width()).find(|&x| r.cell(x, ly).ch == 'a').unwrap();
+    let cell = r.cell(lx, ly);
+    let (fg, bg) = (cell.fg.expect("前景"), cell.bg.expect("底色"));
+    assert!(fg.contrast(bg) >= 3.0, "{fg:?} on {bg:?}");
+}
+
+#[test]
+fn axis_label_fill_and_tick_stroke_colour_each_tick() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 3}, {"k": "b", "v": 5}],
+        "encode": {"x": "k", "y": "v"},
+        "axis": {"x": {"labelFill": {"expr": "d.label == 'a' ? '#ff0000' : '#00ff00'"}, "tickStroke": "#00aaff"}}}"##;
+    let (_, r) = render(spec, 30, 12);
+    let text = r.to_plain();
+    let row = text
+        .lines()
+        .position(|l| l.split_whitespace().any(|w| w == "a") && l.contains('b'))
+        .expect("x 轴标签行") as u16;
+    let colour_of = |ch: char| {
+        let x = (0..r.width()).find(|&x| r.cell(x, row).ch == ch).unwrap();
+        r.cell(x, row).fg
+    };
+    assert_eq!(colour_of('a'), Some(crate::color::Rgb(255, 0, 0)));
+    assert_eq!(colour_of('b'), Some(crate::color::Rgb(0, 255, 0)));
+    let tick = (0..r.width())
+        .flat_map(|x| (0..r.height()).map(move |y| (x, y)))
+        .find(|&(x, y)| r.cell(x, y).ch == '┬')
+        .expect("刻度线");
+    assert_eq!(
+        r.cell(tick.0, tick.1).fg,
+        Some(crate::color::Rgb(0, 0xaa, 0xff))
+    );
+}
+
+#[test]
+fn rough_fill_styles_draw_hatching() {
+    let spec = r##"{"type": "interval", "data": [{"k": "a", "v": 10}],
+        "encode": {"x": "k", "y": "v"}, "axis": false,
+        "style": {"fill": "#ff8800", "fillStyle": "hachure", "lineWidth": 2}}"##;
+    let (_, r) = render(spec, 20, 12);
+    let hatched = (0..r.height())
+        .flat_map(|y| (0..r.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| ('\u{2801}'..='\u{28fe}').contains(&r.cell(x, y).ch))
+        .count();
+    assert!(hatched > 20, "斜线填充是盲文点阵\n{}", r.to_plain());
+    assert!(crate::texture::Texture::rough("solid", crate::color::Rgb(0, 0, 0), 1.0).is_none());
+}
+
+#[test]
+fn polygon_rows_with_vertex_arrays_are_one_polygon_each() {
+    let spec = r#"{"type": "polygon", "axis": false, "data": [
+        {"k": "a", "x": [0, 1, 1, 0], "y": [0, 0, 1, 1]},
+        {"k": "b", "x": [2, 3, 3, 2], "y": [0, 0, 1, 1]}],
+        "encode": {"x": "x", "y": "y", "color": "k"}}"#;
+    let (c, _) = render(spec, 30, 10);
+    let els = &c.plan().unwrap().elements;
+    assert_eq!(els.len(), 2);
+    assert!(els.iter().all(|e| e.norm.len() == 4));
+}

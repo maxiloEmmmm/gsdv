@@ -1,4 +1,5 @@
-use crate::gui::theme;
+use crate::gui::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
+use crate::gui::{chart_block, theme};
 use crate::gui::{local_image, local_image::LocalImageRef};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Stroke, TextFormat,
@@ -79,6 +80,8 @@ pub(crate) enum MarkdownBlock {
         /// 后台加载完成后的 GUI 纹理引用。
         image: Option<LocalImageRef>,
     },
+    /// ```` ```chart ```` 围栏块（见 `markdown_chart`）。
+    Chart(ChartBlock),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,6 +158,33 @@ fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a 
             | MarkdownBlock::Heading { .. }
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
+            | MarkdownBlock::Chart(_)
+            | MarkdownBlock::Rule => {}
+        }
+    }
+}
+
+/// 按文档顺序收集全部 chart 块（含 list、quote、footnote 里的）。
+///
+/// 适用场景：解析结果到达后同步 chart 状态。示例：嵌套 list 里的 chart -> 被收集。
+pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Vec<&'a ChartBlock>) {
+    for block in blocks {
+        match block {
+            MarkdownBlock::Chart(chart) => out.push(chart),
+            MarkdownBlock::List(list) => {
+                for item in &list.items {
+                    collect_chart_blocks(&item.blocks, out);
+                }
+            }
+            MarkdownBlock::Quote(children)
+            | MarkdownBlock::FootnoteDefinition {
+                blocks: children, ..
+            } => collect_chart_blocks(children, out),
+            MarkdownBlock::Paragraph(_)
+            | MarkdownBlock::Heading { .. }
+            | MarkdownBlock::CodeBlock { .. }
+            | MarkdownBlock::Table(_)
+            | MarkdownBlock::Image { .. }
             | MarkdownBlock::Rule => {}
         }
     }
@@ -194,6 +224,7 @@ pub(crate) fn decorate_images(
             | MarkdownBlock::Heading { .. }
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
+            | MarkdownBlock::Chart(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -223,6 +254,7 @@ pub(crate) fn render_with_heading_offsets(
             &mut heading_offsets,
             origin_y,
             None,
+            None,
         );
     });
     heading_offsets
@@ -235,15 +267,18 @@ pub(crate) fn render_blocks_with_heading_offsets(
     width: f32,
     mode: theme::ThemeMode,
 ) -> Vec<f32> {
-    render_blocks_with_metrics(ui, blocks, width, mode).heading_offsets
+    render_blocks_with_metrics(ui, blocks, width, mode, None).heading_offsets
 }
 
 /// Renders pre-parsed Markdown blocks and records block positions.
+///
+/// `charts` 为 `None` 时 chart 块按普通代码块显示（例如 workflow 片段预览）。
 pub(crate) fn render_blocks_with_metrics(
     ui: &mut Ui,
     blocks: &[MarkdownBlock],
     width: f32,
     mode: theme::ThemeMode,
+    charts: Option<&mut ChartRenderContext<'_>>,
 ) -> MarkdownRenderMetrics {
     let width = render_width(width);
     let mut metrics = MarkdownRenderMetrics::default();
@@ -261,6 +296,7 @@ pub(crate) fn render_blocks_with_metrics(
             0,
             &mut heading_offsets,
             origin_y,
+            charts,
             Some(&mut metrics),
         );
         metrics.heading_offsets = heading_offsets;
@@ -275,6 +311,7 @@ pub(crate) fn render_blocks_virtualized(
     blocks: &[MarkdownBlock],
     width: f32,
     mode: theme::ThemeMode,
+    charts: Option<&mut ChartRenderContext<'_>>,
     metrics: &MarkdownRenderMetrics,
     viewport_top: f32,
     viewport_height: f32,
@@ -318,6 +355,7 @@ pub(crate) fn render_blocks_virtualized(
             0,
             &mut ignored_heading_offsets,
             origin_y,
+            charts,
             None,
         );
         let consumed = (ui.cursor().top() - origin_y).max(0.0);
@@ -343,13 +381,20 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let mut stack = vec![BlockContext::Document(Vec::new())];
     let mut inline_style = InlineStyle::default();
     let mut inline_style_stack = Vec::new();
+    let mut chart_occurrences = ChartOccurrences::default();
 
     for event in Parser::new_ext(markdown, options) {
         match event {
             Event::Start(tag) => {
                 start_tag(tag, &mut stack, &mut inline_style, &mut inline_style_stack)
             }
-            Event::End(tag) => end_tag(tag, &mut stack, &mut inline_style, &mut inline_style_stack),
+            Event::End(tag) => end_tag(
+                tag,
+                &mut stack,
+                &mut inline_style,
+                &mut inline_style_stack,
+                &mut chart_occurrences,
+            ),
             Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => {
                 append_text(&mut stack, text.as_ref(), &inline_style);
             }
@@ -496,6 +541,7 @@ fn end_tag(
     stack: &mut Vec<BlockContext>,
     inline_style: &mut InlineStyle,
     inline_style_stack: &mut Vec<InlineStyle>,
+    chart_occurrences: &mut ChartOccurrences,
 ) {
     match tag {
         TagEnd::Paragraph => {
@@ -531,7 +577,13 @@ fn end_tag(
         }
         TagEnd::CodeBlock => {
             if let Some(BlockContext::CodeBlock { language, text }) = stack.pop() {
-                append_block(stack, MarkdownBlock::CodeBlock { language, text });
+                let block = match language {
+                    Some(info) if chart_block::is_chart_fence(&info) => {
+                        MarkdownBlock::Chart(chart_occurrences.block(&info, text))
+                    }
+                    language => MarkdownBlock::CodeBlock { language, text },
+                };
+                append_block(stack, block);
             }
         }
         TagEnd::FootnoteDefinition => {
@@ -640,7 +692,7 @@ fn push_inline_style(
     mutate(inline_style);
 }
 
-fn append_text(stack: &mut Vec<BlockContext>, text: &str, style: &InlineStyle) {
+fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
     if text.is_empty() {
         return;
     }
@@ -706,7 +758,8 @@ fn render_blocks(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    mut metrics: Option<&mut MarkdownRenderMetrics>,
+    charts: Option<&mut ChartRenderContext<'_>>,
+    metrics: Option<&mut MarkdownRenderMetrics>,
 ) {
     render_blocks_range(
         ui,
@@ -717,7 +770,8 @@ fn render_blocks(
         depth,
         heading_offsets,
         origin_y,
-        metrics.as_deref_mut(),
+        charts,
+        metrics,
     );
 }
 
@@ -730,6 +784,7 @@ fn render_blocks_range(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
+    mut charts: Option<&mut ChartRenderContext<'_>>,
     mut metrics: Option<&mut MarkdownRenderMetrics>,
 ) {
     if blocks.is_empty() {
@@ -758,7 +813,16 @@ fn render_blocks_range(
                 );
             }
             MarkdownBlock::List(list) => {
-                render_list(ui, list, width, mode, depth, heading_offsets, origin_y);
+                render_list(
+                    ui,
+                    list,
+                    width,
+                    mode,
+                    depth,
+                    heading_offsets,
+                    origin_y,
+                    charts.as_deref_mut(),
+                );
             }
             MarkdownBlock::CodeBlock { language, text } => {
                 render_code_block(ui, language.as_deref(), text, width, mode);
@@ -767,7 +831,16 @@ fn render_blocks_range(
                 render_table(ui, table, width, mode);
             }
             MarkdownBlock::Quote(children) => {
-                render_quote(ui, children, width, mode, depth, heading_offsets, origin_y);
+                render_quote(
+                    ui,
+                    children,
+                    width,
+                    mode,
+                    depth,
+                    heading_offsets,
+                    origin_y,
+                    charts.as_deref_mut(),
+                );
             }
             MarkdownBlock::FootnoteDefinition { label, blocks } => {
                 render_footnote_definition(
@@ -779,6 +852,7 @@ fn render_blocks_range(
                     depth,
                     heading_offsets,
                     origin_y,
+                    charts.as_deref_mut(),
                 );
             }
             MarkdownBlock::Rule => {
@@ -787,6 +861,10 @@ fn render_blocks_range(
             MarkdownBlock::Image {
                 source, alt, image, ..
             } => render_image(ui, source, alt, *image, width, mode),
+            MarkdownBlock::Chart(chart) => match charts.as_deref_mut() {
+                Some(charts) => markdown_chart::render_chart_block(ui, chart, width, mode, charts),
+                None => render_code_block(ui, Some("chart"), &chart.source, width, mode),
+            },
         }
 
         let mut block_bottom = (ui.cursor().top() - origin_y).max(block_top);
@@ -808,7 +886,7 @@ fn block_spacing(block: &MarkdownBlock) -> f32 {
         MarkdownBlock::List(_) => 6.0,
         MarkdownBlock::CodeBlock { .. } => 10.0,
         MarkdownBlock::Table(_) => 12.0,
-        MarkdownBlock::Image { .. } => 12.0,
+        MarkdownBlock::Image { .. } | MarkdownBlock::Chart(_) => 12.0,
         MarkdownBlock::Quote(_)
         | MarkdownBlock::FootnoteDefinition { .. }
         | MarkdownBlock::Rule => 8.0,
@@ -831,8 +909,7 @@ fn render_image(
         let max_height = 640.0_f32.min(ui.available_height().max(160.0));
         let scale = (width / original.x)
             .min(max_height / original.y)
-            .min(1.0)
-            .max(0.01);
+            .clamp(0.01, 1.0);
         ui.add(egui::Image::new((image.texture_id, original * scale)));
         if !alt.trim().is_empty() {
             ui.label(RichText::new(alt).small().color(theme::muted_for(mode)));
@@ -861,6 +938,7 @@ fn render_list(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
+    mut charts: Option<&mut ChartRenderContext<'_>>,
 ) {
     let marker_width = if list.items.iter().any(|item| item.checked.is_some()) {
         22.0
@@ -871,9 +949,7 @@ fn render_list(
     };
     let gap = 8.0;
     let text_width = (width - marker_width - gap).max(80.0);
-    let mut number = list.start.unwrap_or(1);
-
-    for item in &list.items {
+    for (number, item) in (list.start.unwrap_or(1)..).zip(&list.items) {
         ui.horizontal_top(|ui| {
             ui.set_width(width);
             draw_list_marker(
@@ -895,11 +971,11 @@ fn render_list(
                     depth + 1,
                     heading_offsets,
                     origin_y,
+                    charts.as_deref_mut(),
                     None,
                 );
             });
         });
-        number += 1;
     }
 }
 
@@ -1267,9 +1343,7 @@ fn inline_layout_job(
             } else {
                 FontId::new(size, font_family)
             },
-            color: if heading {
-                theme::primary_for(mode)
-            } else if span.style.link.is_some() {
+            color: if heading || span.style.link.is_some() {
                 theme::primary_for(mode)
             } else if span.style.code {
                 inline_code_text_color(mode)
@@ -1383,7 +1457,7 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
-fn render_code_block(
+pub(crate) fn render_code_block(
     ui: &mut Ui,
     language: Option<&str>,
     text: &str,
@@ -1429,6 +1503,7 @@ fn render_quote(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
+    charts: Option<&mut ChartRenderContext<'_>>,
 ) {
     ui.horizontal_top(|ui| {
         let marker_left = ui.cursor().left();
@@ -1445,6 +1520,7 @@ fn render_quote(
                 depth,
                 heading_offsets,
                 origin_y,
+                charts,
                 None,
             );
         });
@@ -1473,6 +1549,7 @@ fn render_footnote_definition(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
+    charts: Option<&mut ChartRenderContext<'_>>,
 ) {
     ui.horizontal_top(|ui| {
         ui.add_sized(
@@ -1496,6 +1573,7 @@ fn render_footnote_definition(
                 depth + 1,
                 heading_offsets,
                 origin_y,
+                charts,
                 None,
             );
         });

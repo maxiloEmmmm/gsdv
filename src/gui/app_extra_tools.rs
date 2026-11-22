@@ -799,7 +799,7 @@ fn extra_tool_layout(state: &ExtraToolsState) -> ExtraToolLayout {
         })
         .max()
         .unwrap_or(1);
-    let visible_rows = max_rows.min(EXTRA_TOOL_MAX_VISIBLE_INPUT_ROWS).max(1);
+    let visible_rows = max_rows.clamp(1, EXTRA_TOOL_MAX_VISIBLE_INPUT_ROWS);
     let input_height = visible_rows as f32 * EXTRA_TOOL_INPUT_ROW_HEIGHT;
     ExtraToolLayout {
         card_width: EXTRA_TOOL_CARD_WIDTH,

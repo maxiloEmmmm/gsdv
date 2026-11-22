@@ -2,8 +2,10 @@
 //!
 //! 移植自 AntV G2 v5（MIT）`src/mark/{image,connector,path,shape}.ts` 与 `src/shape/connector`。
 //!
-//! 终端限制：
-//! - image：不下载、不解码图片（远程 URL 与 `data:` URI 都一样），在编码位置按尺寸画占位：
+//! 终端做法：
+//! - image：`data:` URI 由库解码，远程 URL、本地文件由宿主提供（[`crate::Chart::provide_image`]）。
+//!   有像素的图片按半块逐像素画进字符格（每个子像素取它覆盖的图片区域的平均色），同时记录图片放置，
+//!   终端支持 kitty / iTerm2 / Sixel 时适配器在同一位置画原图。还没有图片时画占位：
 //!   大图是带边框的框，小图是浅色阴影块（`░`），中间显示 `▣` 和图片文件名（放不下只显示 `▣`）；
 //!   尺寸不足 3×2 格时只画一个 `▣`。
 //! - path：`d` 必须是 SVG 路径字符串。G2 的路径坐标是画布像素，终端不知道像素尺寸，所以把全部
@@ -51,7 +53,32 @@ pub fn image_label(src: &str) -> String {
     }
 }
 
-/// 图片（G2 image）：终端里画占位框。
+/// 把图片像素画进 `(left, top, w, h)`（格）：每个子像素取它覆盖的图片区域的平均色（缩小不丢细节），
+/// 透明度与下层混合。
+fn draw_pixels(
+    image: &Arc<crate::image::LoadedImage>,
+    el: &Element,
+    ctx: &mut DrawCtx<'_>,
+    (left, top, w, h): (i32, i32, i32, i32),
+) {
+    let (sx, sy) = ctx.canvas.sub();
+    let (pw, ph) = (1.0 / f64::from(sx), 1.0 / f64::from(sy));
+    let (l, t, wf, hf) = (f64::from(left), f64::from(top), f64::from(w), f64::from(h));
+    let img = image.clone();
+    let tint = ctx.tint;
+    let shade: crate::canvas::ShadeFn = Arc::new(move |fx, fy| {
+        let u0 = (fx - pw / 2.0 - l) / wf;
+        let v0 = (fy - ph / 2.0 - t) / hf;
+        let (c, a) = img.sample_area(u0, v0, u0 + pw / wf, v0 + ph / hf)?;
+        Some((tint.apply(c), a, false))
+    });
+    let base =
+        crate::canvas::Paint::opaque(ctx.fill, ctx.priority, el.id).with_opacity(ctx.opacity);
+    ctx.canvas.set_shader(base, shade, false);
+    ctx.canvas.fill_rect(l, t, l + wf, t + hf);
+}
+
+/// 图片（G2 image）：有图片数据时画像素并记录放置，否则画占位框。
 pub struct Image;
 
 impl Mark for Image {
@@ -110,12 +137,14 @@ impl Mark for Image {
                 index: i,
                 points: vec![(x, y)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
 
     fn resolution(&self, _kind: CoordKind, _shape: &str) -> Resolution {
-        Resolution::Braille
+        // 图片按半块画：上下两个像素各一种颜色，任何终端都能显示。
+        Resolution::HalfBlock
     }
 
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
@@ -140,6 +169,22 @@ impl Mark for Image {
             .clone()
             .or_else(|| style.get("src").str().map(str::to_string))
             .unwrap_or_default();
+        if let Some(image) = ctx.images.and_then(|s| s.get(&src)) {
+            if image.rgba.is_some() {
+                draw_pixels(&image, el, ctx, (left, top, w, h));
+            }
+            ctx.placements.push(crate::image::ImagePlacement {
+                x: left,
+                y: top,
+                cols: w as u16,
+                rows: h as u16,
+                image: image.clone(),
+                element: el.id,
+            });
+            if image.rgba.is_some() {
+                return;
+            }
+        }
         if w < 3 || h < 2 {
             ctx.glyph(cx.floor() as i32, cy.floor() as i32, '▣', el);
             return;
@@ -233,6 +278,7 @@ impl Mark for Connector {
                 index: i,
                 points: p.to_vec(),
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -351,6 +397,7 @@ impl Mark for PathMark {
                 index: i,
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

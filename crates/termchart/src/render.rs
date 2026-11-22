@@ -53,6 +53,23 @@ pub struct Frame<'a> {
     pub previous: Option<&'a Plan>,
     /// 动画进度 0..=1；1 表示没有动画。
     pub progress: f64,
+    /// 图片（G2 image mark 的 `src` → 图片数据）。
+    pub images: Option<&'a crate::image::ImageStore>,
+    /// 动画开始后经过的毫秒数（逐图元的延迟、时长按它算）。
+    pub elapsed: f64,
+    /// 没有单独指定时长的图元所用的基准时长（毫秒）。
+    pub base: f64,
+}
+
+impl Frame<'_> {
+    /// 动画时钟。
+    pub fn clock(&self) -> animate::Clock {
+        animate::Clock {
+            elapsed: self.elapsed,
+            progress: self.progress,
+            base: self.base,
+        }
+    }
 }
 
 impl Default for Frame<'_> {
@@ -60,6 +77,9 @@ impl Default for Frame<'_> {
         Frame {
             previous: None,
             progress: 1.0,
+            images: None,
+            elapsed: f64::INFINITY,
+            base: 0.0,
         }
     }
 }
@@ -103,7 +123,12 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             let (x, y, w, h) = view.rect;
             raster.fill_bg(x, y, w, h, theme.background);
         }
-        draw_grid(view, theme, raster, &mut canvas);
+        let areas = draw_view_areas(view, theme, raster);
+        if view.kind.three {
+            crate::three::draw_axes(view, theme, raster, &mut canvas);
+        } else {
+            draw_grid(view, theme, raster, &mut canvas);
+        }
         let mut shifts: HashMap<u32, LabelShift> = HashMap::new();
         draw_marks(
             plan,
@@ -153,6 +178,8 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         draw_title(view, theme, raster);
         draw_captions(view, theme, raster);
         draw_widgets(view, theme, raster);
+        draw_view_frames(view, raster);
+        fix_area_contrast(&areas, raster);
     }
     // 覆盖层：框选、tooltip。
     if let Some((a, b)) = state.brush {
@@ -370,8 +397,9 @@ fn element_style(
     view_index: usize,
     view: &ViewPlan,
     theme: &Theme,
-) -> (Rgb, u8, u16) {
+) -> (Rgb, u8, u16, crate::mark::Tint) {
     let mut color = el.color;
+    let mut tint = crate::mark::Tint::default();
     let mut attrs = 0u8;
     let mut priority = 0u16;
     let mut faded = false;
@@ -410,9 +438,17 @@ fn element_style(
     }
     if faded {
         color = theme.fade(color);
+        tint.push(
+            theme.background.unwrap_or(Rgb(110, 110, 110)),
+            theme.inactive_fade,
+        );
     }
+    let before = color;
     crate::pointer::emphasize(el, state, &mut color, &mut attrs, &mut priority);
-    (color, attrs, priority)
+    if color != before {
+        tint.push(Rgb(255, 255, 255), 0.2);
+    }
+    (color, attrs, priority, tint)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -431,6 +467,7 @@ fn draw_marks(
 ) {
     // 本视图里已经写下字形的格（后面的细线不覆盖它们）。
     let mut protected: Vec<(i32, i32)> = Vec::new();
+    let mut placements: Vec<crate::image::ImagePlacement> = Vec::new();
     let current_keys: std::collections::HashSet<&Arc<str>> =
         if frame.previous.is_some() && frame.progress < 1.0 {
             plan.elements.iter().map(|e| &e.key).collect()
@@ -466,8 +503,8 @@ fn draw_marks(
             let animated = animate::frame(
                 el,
                 rebased.as_ref().or(prev),
-                frame.progress,
-                view.kind,
+                frame.clock(),
+                view,
                 mark_kind,
                 mark_opts,
                 theme,
@@ -492,8 +529,8 @@ fn draw_marks(
             let rebased = prev_view.and_then(|pv| animate::rebase(el, pv, view));
             let Some(mut a) = animate::exit(
                 rebased.as_ref().unwrap_or(el),
-                frame.progress,
-                view.kind,
+                frame.clock(),
+                view,
                 mark_kind,
                 mark_opts,
                 theme,
@@ -518,7 +555,7 @@ fn draw_marks(
             glyphs.clear();
             for item in items.iter().filter(|i| i.order == order && i.res == res) {
                 let el = item.el;
-                let (fill, attrs, priority) = element_style(el, state, vi, view, theme);
+                let (fill, attrs, priority, tint) = element_style(el, state, vi, view, theme);
                 let (color, dim) = theme.apply_opacity(fill, el.opacity);
                 let animated = &item.animated;
                 if let Some(a) = animated.as_ref().filter(|a| a.id != u32::MAX) {
@@ -564,6 +601,9 @@ fn draw_marks(
                     attrs: attrs | dim,
                     priority: priority + (mi as u16) * 8,
                     opts: mark_opts,
+                    tint,
+                    images: frame.images,
+                    placements: &mut placements,
                 };
                 mark.draw(el, &mut ctx);
             }
@@ -574,7 +614,8 @@ fn draw_marks(
                 .get(vi)
                 .and_then(|m| m.get(mi))
                 .is_some_and(|(_, o, _)| o.get("clip").is_false());
-            let clip = if view.kind.polar || clip_off || order == 0 {
+            // 图片常放在绘图区外（logo、图标），与字形一样不裁剪到绘图区。
+            let clip = if view.kind.polar || clip_off || order == 0 || &**mark_kind == "image" {
                 (
                     view.rect.0,
                     view.rect.1,
@@ -623,6 +664,9 @@ fn draw_marks(
                     .is_some_and(|(_, _, kind)| {
                         !matches!(&**kind, "text" | "image" | "shape" | "connector")
                     });
+            for p in placements.drain(..) {
+                raster.push_image(p);
+            }
             for &(x, y, ch, style, id) in glyphs.iter() {
                 let inside = (clip.0..clip.2).contains(&x) && (clip.1..clip.3).contains(&y);
                 if clip_glyphs && !inside {
@@ -635,6 +679,22 @@ fn draw_marks(
                 }
             }
         }
+    }
+}
+
+/// 刻度自己的颜色（`labelFill` / `tickStroke`）覆盖主题样式。G2 示例的颜色是按白色页面选的
+/// （例如 `#000` 的标签），与终端底色（主题背景；未知时按主题的配色假定深色）对比不足时用主题色，
+/// 否则标签看不见。
+fn tick_style(base: Style, color: Option<Rgb>, theme: &Theme) -> Style {
+    let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+    let color = color.filter(|c| c.contrast(page) >= 2.0);
+    match color {
+        Some(c) => Style {
+            fg: Some(c),
+            attrs: base.attrs & !attr::DIM,
+            ..base
+        },
+        None => base,
     }
 }
 
@@ -655,13 +715,19 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 for t in &axis.ticks {
                     let row = (t.pos.floor() as i32).clamp(py, py + ph - 1);
                     if axis.line {
-                        raster.put(x, row, '┤', theme.axis);
+                        raster.put(x, row, '┤', tick_style(theme.axis, t.stroke, theme));
                     }
                     // 一行只写一个标签（动画中移动的类别名不盖住停在原位的）。
                     if t.show && !rows_taken.contains(&row) {
                         rows_taken.push(row);
                         let w = width(&t.label);
-                        raster.text(x - 1 - w, row, &t.label, theme.muted, x);
+                        raster.text(
+                            x - 1 - w,
+                            row,
+                            &t.label,
+                            tick_style(theme.muted, t.fill, theme),
+                            x,
+                        );
                     }
                 }
                 if let Some(title) = &axis.title {
@@ -693,7 +759,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                 for t in &axis.ticks {
                     let col = t.pos.floor() as i32;
                     if axis.line && col >= px && col < px + pw {
-                        raster.put(col, row, '┬', theme.axis);
+                        raster.put(col, row, '┬', tick_style(theme.axis, t.stroke, theme));
                     }
                     let w = width(&t.label);
                     let start = (col - w / 2).clamp(
@@ -708,7 +774,7 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                             start,
                             label_row,
                             &t.label,
-                            theme.muted,
+                            tick_style(theme.muted, t.fill, theme),
                             view.rect.0 + view.rect.2,
                         );
                     }
@@ -807,7 +873,13 @@ fn draw_axes(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
                         continue;
                     }
                     let (x0, row) = (x.round() as i32 + 1, y.floor() as i32);
-                    let w = raster.text(x0, row, &t.label, theme.muted, view.rect.0 + view.rect.2);
+                    let w = raster.text(
+                        x0,
+                        row,
+                        &t.label,
+                        tick_style(theme.muted, t.fill, theme),
+                        view.rect.0 + view.rect.2,
+                    );
                     if outer.is_none_or(|(_, r)| row < r) {
                         outer = Some((x0 + w, row));
                     }
@@ -849,7 +921,13 @@ fn draw_radar_axis(
         let (lx, ly) = (x.round() as i32 + 1, y.floor() as i32);
         let w = width(&t.label);
         if free(raster, lx, ly, w) {
-            raster.text(lx, ly, &t.label, theme.muted, limit);
+            raster.text(
+                lx,
+                ly,
+                &t.label,
+                tick_style(theme.muted, t.fill, theme),
+                limit,
+            );
         }
     }
     if let Some(title) = &axis.title {
@@ -1055,6 +1133,184 @@ fn draw_labels(
 }
 
 /// 写在色块 `bg` 上的文字颜色：指定颜色对比度够（≥ 3）就用它，否则取黑白里对比度高的。
+/// 视图区域（G2 `viewStyle`）的填充：`view` / `plot` 是整个视图，`main` / `content` 是绘图区
+/// （终端布局没有 G2 的 margin、inset 像素边，两两相同）。填充是颜色或渐变；描边见
+/// [`draw_view_frames`]。返回填充过的区域（之后修正压在上面的文字的对比度）。
+fn draw_view_areas(
+    view: &ViewPlan,
+    theme: &Theme,
+    raster: &mut Raster,
+) -> Vec<(i32, i32, i32, i32)> {
+    let st = &view.style;
+    let mut filled = Vec::new();
+    if st.is_null() {
+        return filled;
+    }
+    let (vx, vy, vw, vh) = view.rect;
+    let (px, py, pw, ph) = view.plot;
+    let plot = (
+        px.floor() as i32,
+        py.floor() as i32,
+        (px + pw).ceil() as i32 - px.floor() as i32,
+        (py + ph).ceil() as i32 - py.floor() as i32,
+    );
+    for (name, (x, y, w, h)) in [
+        ("view", (vx, vy, vw, vh)),
+        ("plot", (vx, vy, vw, vh)),
+        ("main", plot),
+        ("content", plot),
+    ] {
+        let key = |k: &str| st.get(&format!("{name}{k}"));
+        let opacity = key("FillOpacity").num().unwrap_or(1.0) * key("Opacity").num().unwrap_or(1.0);
+        let fill = key("Fill");
+        let texture = fill.str().and_then(crate::texture::Texture::parse);
+        let solid = fill
+            .str()
+            .filter(|s| !matches!(*s, "transparent" | "none"))
+            .and_then(Rgb::parse_paint);
+        if let Some(base) = solid {
+            let alpha = opacity * fill.str().and_then(Rgb::parse_alpha).unwrap_or(1.0);
+            let bbox_px = (
+                f64::from(x) * crate::texture::CELL_PX.0,
+                f64::from(y) * crate::texture::CELL_PX.1,
+                f64::from(x + w) * crate::texture::CELL_PX.0,
+                f64::from(y + h) * crate::texture::CELL_PX.1,
+            );
+            for yy in y.max(0)..(y + h).min(i32::from(raster.height())) {
+                for xx in x.max(0)..(x + w).min(i32::from(raster.width())) {
+                    let at = (
+                        (f64::from(xx) + 0.5) * crate::texture::CELL_PX.0,
+                        (f64::from(yy) + 0.5) * crate::texture::CELL_PX.1,
+                    );
+                    let (color, a) = match &texture {
+                        Some(t) => t
+                            .sample(at.0, at.1, bbox_px, (8.0, 16.0))
+                            .map_or((base, alpha), |s| (s.color, s.alpha * opacity)),
+                        None => (base, alpha),
+                    };
+                    let Some(cell) = raster.cell_mut(xx, yy) else {
+                        continue;
+                    };
+                    // 半透明：与已有底色混合；不知道底色时按深色终端压暗（与半透明填充的近似一致）。
+                    let under = cell.bg.or(theme.background);
+                    cell.bg = Some(match under {
+                        Some(u) => u.lerp(color, a),
+                        None => color.lerp(Rgb(0, 0, 0), (1.0 - a).clamp(0.0, 1.0)),
+                    });
+                }
+            }
+            // 与主题背景相同的填充不用修正文字对比度（主题的文字色本来就是按它选的）。
+            if Some(base) != theme.background {
+                filled.push((x, y, w, h));
+            }
+        }
+    }
+    filled
+}
+
+/// 视图区域的描边（`viewStroke`、`plotStroke`…）：在整个视图画完之后画，只画在空格上，
+/// 不盖住坐标轴标题、标签（终端里边框占据最外圈的格子，G2 的边框在组件下层）。
+fn draw_view_frames(view: &ViewPlan, raster: &mut Raster) {
+    let st = &view.style;
+    if st.is_null() {
+        return;
+    }
+    let (vx, vy, vw, vh) = view.rect;
+    let (px, py, pw, ph) = view.plot;
+    let plot = (
+        px.floor() as i32 - 1,
+        py.floor() as i32 - 1,
+        (px + pw).ceil() as i32 - px.floor() as i32 + 2,
+        (py + ph).ceil() as i32 - py.floor() as i32 + 2,
+    );
+    for (name, (x, y, w, h)) in [
+        ("view", (vx, vy, vw, vh)),
+        ("plot", (vx, vy, vw, vh)),
+        ("main", plot),
+        ("content", plot),
+    ] {
+        let key = |k: &str| st.get(&format!("{name}{k}"));
+        if let Some(stroke) = key("Stroke")
+            .str()
+            .filter(|s| !matches!(*s, "transparent" | "none"))
+            .and_then(Rgb::parse_paint)
+            && key("LineWidth").num().unwrap_or(1.0) > 0.0
+            && w >= 2
+            && h >= 2
+        {
+            let round = key("Radius").num().unwrap_or(0.0) > 0.0;
+            let style = Style::fg(stroke);
+            let (r, b) = (x + w - 1, y + h - 1);
+            let keep_bg = |raster: &mut Raster, cx: i32, cy: i32, ch: char| {
+                if cx < 0 || cy < 0 {
+                    return;
+                }
+                let cell = raster.cell(cx as u16, cy as u16);
+                if cell.ch == ' ' {
+                    raster.put(
+                        cx,
+                        cy,
+                        ch,
+                        Style {
+                            bg: cell.bg,
+                            ..style
+                        },
+                    );
+                }
+            };
+            for xx in x + 1..r {
+                keep_bg(raster, xx, y, '─');
+                keep_bg(raster, xx, b, '─');
+            }
+            for yy in y + 1..b {
+                keep_bg(raster, x, yy, '│');
+                keep_bg(raster, r, yy, '│');
+            }
+            let corners = if round {
+                ['╭', '╮', '╰', '╯']
+            } else {
+                ['┌', '┐', '└', '┘']
+            };
+            keep_bg(raster, x, y, corners[0]);
+            keep_bg(raster, r, y, corners[1]);
+            keep_bg(raster, x, b, corners[2]);
+            keep_bg(raster, r, b, corners[3]);
+        }
+    }
+}
+
+/// 填充过的视图区域里，文字和线条的前景色与底色对比不足时换成对比色（主题的文字色是按终端
+/// 背景选的，画在浅色的 `viewFill` 上会看不清）。
+fn fix_area_contrast(areas: &[(i32, i32, i32, i32)], raster: &mut Raster) {
+    for &(x, y, w, h) in areas {
+        for yy in y.max(0)..(y + h).min(i32::from(raster.height())) {
+            for xx in x.max(0)..(x + w).min(i32::from(raster.width())) {
+                let Some(cell) = raster.cell_mut(xx, yy) else {
+                    continue;
+                };
+                let Some(bg) = cell.bg else { continue };
+                // 只改文字与框线：图元的块字形、盲文点（两色合成的结果）不动。
+                let graphic = matches!(cell.ch, ' ' | '\u{2580}'..='\u{259f}' | '\u{2800}'..='\u{28ff}' | '\u{1fb00}'..='\u{1fbff}');
+                if graphic {
+                    continue;
+                }
+                // 前景是终端默认色（主题没给颜色）时不知道对比度，一律换成对比色。
+                match cell.fg {
+                    Some(fg) if bg.contrast(fg) >= 3.0 => {}
+                    Some(fg) => {
+                        cell.fg = Some(contrast_text(bg, None).lerp(fg, 0.25));
+                        cell.attrs &= !attr::DIM;
+                    }
+                    None => {
+                        cell.fg = Some(contrast_text(bg, None).lerp(bg, 0.3));
+                        cell.attrs &= !attr::DIM;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn contrast_text(bg: Rgb, preferred: Option<Rgb>) -> Rgb {
     if let Some(c) = preferred.filter(|c| bg.contrast(*c) >= 3.0) {
         return c;

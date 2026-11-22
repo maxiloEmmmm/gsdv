@@ -31,7 +31,7 @@ pub(super) enum MarkdownWorkbenchMode {
 /// 单个 Markdown 工作台的草稿状态。
 ///
 /// 适用场景：task 与 step 同时显示时各自保持独立草稿。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct MarkdownWorkbench {
     /// 业务保存目标。
     pub target: MarkdownWorkbenchTarget,
@@ -53,6 +53,8 @@ pub(super) struct MarkdownWorkbench {
     pub markdown_file: Option<PathBuf>,
     /// 已从当前文本解析出的本地图片绝对路径。
     pub image_paths: Vec<PathBuf>,
+    /// 预览里的 ```chart 块：后台构建结果、交互状态与渲染缓存。
+    pub charts: ChartBlocks,
 }
 
 impl MarkdownWorkbench {
@@ -73,6 +75,8 @@ pub(super) struct MarkdownWorkbenches {
     pub items: BTreeMap<String, MarkdownWorkbench>,
     /// 当前接收键盘输入的工作台。
     pub focused: Option<String>,
+    /// 预览图表的悬停、焦点与拖动。
+    pub chart_pointer: ChartPointer,
 }
 
 impl MarkdownWorkbenches {
@@ -108,6 +112,7 @@ impl MarkdownWorkbenches {
                     editable,
                     markdown_file: markdown_file.clone(),
                     image_paths: collect_markdown_image_paths(text, markdown_file.as_deref()),
+                    charts: ChartBlocks::default(),
                 },
             );
             return true;
@@ -316,6 +321,12 @@ pub(super) fn draw_markdown_workbench(
     if rect.width == 0 || rect.height == 0 {
         return;
     }
+    let focused_chart = workbenches
+        .chart_pointer
+        .focused
+        .as_ref()
+        .filter(|(focused_key, _)| focused_key == key)
+        .map(|(_, id)| *id);
     let Some(item) = workbenches.items.get_mut(key) else {
         return;
     };
@@ -405,15 +416,8 @@ pub(super) fn draw_markdown_workbench(
         width: rect.width,
         height: rect.height.saturating_sub(1),
     };
-    match item.mode {
-        MarkdownWorkbenchMode::Preview => {
-            draw_markdown_preview(item, frame, content, images);
-        }
-        MarkdownWorkbenchMode::Edit => {
-            draw_markdown_editor(item, frame, content);
-        }
-    }
     // Preview 也需要同一命中区承接滚轮；点击定位仅在 Edit 内生效。
+    // 先登记：预览里的图表区域后登记，鼠标命中时位于上层。
     hit_regions.push(HitRegion {
         rect: content,
         left: Some(HitAction::MarkdownPlaceCursor {
@@ -423,20 +427,50 @@ pub(super) fn draw_markdown_workbench(
         }),
         right: None,
     });
+    match item.mode {
+        MarkdownWorkbenchMode::Preview => {
+            let mut charts = TuiChartRenderer {
+                workbench: key,
+                charts: &mut item.charts,
+                viewport_rows: 0,
+                focused: focused_chart,
+                hit_regions,
+                now: Instant::now(),
+            };
+            draw_markdown_preview(
+                &item.editor.text,
+                &mut item.editor.scroll,
+                &mut item.markdown_cache,
+                &item.image_paths,
+                &mut charts,
+                frame,
+                content,
+                images,
+            );
+        }
+        MarkdownWorkbenchMode::Edit => {
+            draw_markdown_editor(item, frame, content);
+        }
+    }
 }
 
 /// 绘制带本地图片的 Markdown 预览。
 ///
 /// 适用场景：TUI 没有 Kitty/Sixel 时使用 TrueColor 半块字符。示例：PNG -> ANSI 预览。
+#[allow(clippy::too_many_arguments)]
 fn draw_markdown_preview(
-    item: &mut MarkdownWorkbench,
+    text: &str,
+    scroll: &mut usize,
+    markdown_cache: &mut termframe::markdown::MarkdownCache,
+    image_paths: &[PathBuf],
+    charts: &mut TuiChartRenderer<'_>,
     frame: &mut [RenderLine],
     rect: TuiRect,
     images: &local_image::LocalImageStore,
 ) {
     let mut y = rect.y;
     let mut remaining = rect.height;
-    for path in &item.image_paths {
+    for path in image_paths {
         let Some(image) = images.ready(path) else {
             continue;
         };
@@ -457,17 +491,20 @@ fn draw_markdown_preview(
         y = y.saturating_add(used).saturating_add(1);
         remaining = rect.y.saturating_add(rect.height).saturating_sub(y);
     }
-    workflow::draw_markdown_region(
+    charts.viewport_rows = remaining;
+    termframe::markdown::draw_with(
         frame,
-        &item.editor.text,
+        markdown_cache,
+        text,
         TuiRect {
             x: rect.x,
             y,
             width: rect.width,
             height: remaining,
         },
-        &mut item.editor.scroll,
-        &mut item.markdown_cache,
+        scroll,
+        &tui_markdown_palette().to_termframe(),
+        charts,
     );
 }
 

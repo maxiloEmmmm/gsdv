@@ -38,6 +38,10 @@ pub struct ChartState {
     pub chart_index: Option<(usize, f64)>,
     /// fisheye：（视图下标，焦点 x，焦点 y），焦点是绘图区内的归一化位置（影响布局）。
     pub fisheye: Option<(usize, f64, f64)>,
+    /// cartesian3D：每个视图拖动累计的相机旋转（方位角、仰角，度），叠加在 spec 的相机上。
+    pub rotation: HashMap<usize, (f64, f64)>,
+    /// cartesian3D：正在拖动旋转的视图与上一次指针位置。
+    pub orbit: Option<(usize, u16, u16)>,
 }
 
 /// elementPointMove 拖动中的点：宿主在收到 [`Action::PointMoved`] 后自行修改数据。
@@ -98,6 +102,10 @@ pub enum Action {
     ChartIndex(Option<(usize, f64)>),
     /// fisheye：设置焦点（`None` 取消）。
     Fisheye(Option<(usize, f64, f64)>),
+    /// cartesian3D：开始 / 继续（指针位置）/ 结束（`None`）拖动旋转。
+    Orbit(Option<(usize, u16, u16)>),
+    /// cartesian3D：相机旋转（视图、方位角增量、仰角增量，度）。
+    Rotate3D(usize, f64, f64),
 }
 
 impl ChartState {
@@ -156,6 +164,12 @@ impl ChartState {
             Action::PointMove(m) => self.point_move = m,
             Action::ChartIndex(c) => self.chart_index = c,
             Action::Fisheye(f) => self.fisheye = f,
+            Action::Orbit(o) => self.orbit = o,
+            Action::Rotate3D(view, yaw, pitch) => {
+                let r = self.rotation.entry(view).or_insert((0.0, 0.0));
+                r.0 = (r.0 + yaw).rem_euclid(360.0);
+                r.1 = (r.1 + pitch).clamp(-89.0, 89.0);
+            }
         }
         *self != before
     }
@@ -193,6 +207,14 @@ impl ChartState {
         if let Some((v, x, y)) = self.fisheye {
             (v, x.to_bits(), y.to_bits()).hash(&mut h);
         }
+        // 3D 相机旋转改变投影与图元的前后顺序。
+        let mut rot: Vec<(usize, u64, u64)> = self
+            .rotation
+            .iter()
+            .map(|(v, (a, b))| (*v, a.to_bits(), b.to_bits()))
+            .collect();
+        rot.sort_unstable();
+        rot.hash(&mut h);
         h.finish()
     }
 }

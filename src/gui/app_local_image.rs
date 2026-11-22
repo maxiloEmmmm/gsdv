@@ -179,8 +179,7 @@ impl GsdvGuiApp {
                             Vec2::new(image.decoded.width as f32, image.decoded.height as f32);
                         let scale = (available.x / original.x)
                             .min(available.y / original.y)
-                            .min(1.0)
-                            .max(0.01);
+                            .clamp(0.01, 1.0);
                         ui.centered_and_justified(|ui| {
                             ui.add(egui::Image::new((image.texture.id(), original * scale)));
                         });

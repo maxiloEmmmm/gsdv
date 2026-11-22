@@ -1,0 +1,61 @@
+---
+name: gsdv-chart
+description: "Write ```chart blocks (G2 v5 JSON specs) that render as live charts in the gsdv Markdown preview"
+---
+
+Use this when a Markdown file you write (plan, report, dashboard, notes) would be clearer with a
+chart, or the user asks for a chart in Markdown. gsdv renders a fenced block whose info string is
+`chart` as a live terminal chart; the block holds one AntV G2 v5 JSON spec.
+
+Full guide with 20+ verified patterns: `chart-authoring.md` next to this file. JSON Schema:
+`spec.schema.json` next to this file.
+
+## Rules
+
+1. One strict-JSON object per block (double quotes, no comments, no trailing commas).
+2. `type` is a G2 mark. Bars, columns, histograms, pies, donuts → `interval`. Scatter, bubble →
+   `point`. Also `line`, `area`, `cell` (heatmap), `boxplot`, `text`, `lineY`/`lineX` (reference
+   lines), `gauge`. Several layers → `"type": "view"` with `children` (they inherit data/encode).
+3. Inline data rows: `"data": [{"month": "Jan", "sales": 3}, ...]`. Never URLs or files. Numbers as
+   JSON numbers; dates as ISO strings (`"2026-11-03"`).
+4. `encode` maps channels to existing field names (exact case): `x`, `y`, `color` (series +
+   legend), `size`, `shape`, `series`, `key`.
+5. `transform` is an array: `[{"type": "stackY"}]`. `coordinate` and `scale.<channel>` are
+   objects: `{"type": "theta"}`, `{"y": {"type": "log"}}`.
+6. Set `height` in px: rows = height / 16 (default 16 rows). 160–256 for most charts.
+7. Callbacks are expressions: `{"expr": "d.done / d.total"}` (`d` = row, `i` = index; formatters
+   use `value`). Formatters: `".1%"`, `",.0f"`, `"%Y-%m"`.
+
+## Patterns
+
+Bar: `{"type": "interval", "height": 192, "data": [...], "encode": {"x": "team", "y": "tickets"}}`
+
+Stacked / grouped: add `"color": "state"` and `"transform": [{"type": "stackY"}]` or
+`[{"type": "dodgeX"}]`.
+
+Top-N horizontal bars: `"transform": [{"type": "sortX", "by": "y", "reverse": true, "slice": 10}],
+"coordinate": {"transform": [{"type": "transpose"}]}`.
+
+Lines: `{"type": "line", "encode": {"x": "day", "y": "users", "color": "region"}}`.
+
+Pie / donut: `{"type": "interval", "encode": {"y": "value", "color": "name"}, "transform":
+[{"type": "stackY"}], "coordinate": {"type": "theta", "innerRadius": 0.6}}` (no `x`).
+
+Histogram: `{"type": "rect", "encode": {"x": "ms"}, "transform": [{"type": "binX", "y": "count"}]}`.
+
+Wide rows to series: `"data": {"value": [...], "transform": [{"type": "fold", "fields": ["plan",
+"actual"], "key": "series", "value": "points"}]}`.
+
+Live updates: rewrite only `data` of the same block; set `encode.key` to the entity id and
+`"animate": {"update": {"duration": 400}}` so the preview morphs instead of redrawing.
+
+## Validate before you finish
+
+```sh
+~/.gsdv/hooks/chart-check path/to/file.md            # every ```chart block; exit 1 on errors
+~/.gsdv/hooks/chart-check path/to/file.md --render   # also print a text preview of each chart
+```
+
+Errors read `JSON path: problem; fix` (messages are Chinese: 未知的 = unknown, 是不是 = did you
+mean, 期望 = expected, 实际是 = got, 数据字段 = data fields). Fix every error, and look at the
+preview when a chart draws 0 marks (null expression, everything filtered, string numbers).

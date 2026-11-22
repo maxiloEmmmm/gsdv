@@ -46,17 +46,19 @@ spec ──prepare（与尺寸无关，可在后台线程）──▶ Prepared �
 
 - `Chart` 按 spec 版本、数据版本、尺寸、影响布局的交互状态缓存各阶段；只改悬停状态时只重跑 render。
 - 交互状态 `ChartState` 归宿主所有：`chart.handle(&state, input)` 返回动作，宿主 `state.apply(action)` 后重绘（符合 uiloop "处理函数只改状态" 的规则）。
-- 动画（enter：growIn / pathIn / waveIn / fadeIn / zoomIn；数据更新：同 key 图元 morph）由 `chart.next_frame(now)` 告诉宿主下一帧时间，交给 uiloop 的 `wake_at`。
+- 动画（G2 的全部类型：fadeIn / fadeOut、scaleIn / Out X / Y、growInX / Y、zoomIn / Out、pathIn、waveIn、morphing；`enterDelay` 等通道逐图元错开）由 `chart.next_frame(now)` 告诉宿主下一帧时间，交给 uiloop 的 `wake_at`。
+- 图片（image mark）：`data:` URI 与 PNG 由库解码，远程 / 本地图片由宿主读取后 `chart.provide_image(src, bytes)`（`chart.image_sources()` 列出缺的）；字符格里按半块画，`adapter::ImageLayer` 在支持的终端用 kitty / iTerm2 / Sixel 画原图。
 
 ## 能力
 
 | 类别 | 支持 |
 |---|---|
-| mark | interval line area point text lineX lineY rect range rangeX rangeY cell link vector polygon box boxplot（层级、关系、地理、仪表等见 `docs/g2-differences.md` 的覆盖表） |
+| mark | interval line area point text lineX lineY rect range rangeX rangeY cell link vector polygon box boxplot image sunburst，3D 的 point3D line3D interval3D surface3D（层级、关系、地理、仪表等见 `docs/g2-differences.md` 的覆盖表） |
 | 变换 | stackY normalizeY dodgeX groupX groupY group groupColor groupN binX bin sortX sortY sortColor sort filter select selectX selectY symmetryY diffY jitter jitterX jitterY sample flexX，以及 G2 的 maybe* 推断变换 |
 | 数据变换 | filter slice sort sortBy pick rename fold map ema kde join venn regression；数据连接器 inline、column（`fetch` 由宿主负责） |
 | 比例尺 | linear log pow sqrt time band point ordinal identity sequential quantize quantile threshold；Extended Wilkinson 刻度、日历时间刻度、d3-format / strftime |
-| 坐标系 | cartesian transpose polar theta radial radar helix fisheye |
+| 坐标系 | cartesian transpose polar theta radial radar helix fisheye cartesian3D（相机、拖动旋转） |
+| 填充 | 纯色、渐变（`l(…)` / `r(…)` / CSS gradient）、图案（g-pattern 的 dots / lines / squares 或 G 图形树）、`viewStyle` 区域样式 |
 | 组合 | view spaceLayer spaceFlex facetRect repeatMatrix |
 | 组件 | 坐标轴（标签自动隐藏/截断，不旋转；独立 y 比例尺的副轴画在右侧）、分类与连续图例（上 / 下 / 左右竖排）、slider 与 scrollbar（一行的轨道，控制视口）、标题、数据标签（overlapHide / overlapDodgeY / exceedAdjust / overflowHide / contrastReverse）、tooltip + 十字线 |
 | 交互 | tooltip、legendFilter、legendHighlight、elementHighlight(ByColor/ByX)、elementSelect(ByColor/ByX)、brushX/Y/XY Filter 与 Highlight、滚轮缩放、键盘导航 |
@@ -85,6 +87,13 @@ cargo run -p termchart --features termframe --example top_live -- --demo      # 
 | 100 万点折线：layout + render（自动 M4 降采样） | 19ms | 24ms |
 
 上限固化在 `tests/perf_gates.rs`（`cargo test -p termchart --release --test perf_gates`）。
+
+## 写 spec：指南、Schema 与检查
+
+- 作图指南（写给 LLM agent，20 多个验证过的模式）：仓库 `docs/chart-authoring.md`。
+- JSON Schema：[`schema/spec.schema.json`](schema/spec.schema.json)（draft 2020-12；`tests/schema.rs` 保证与注册表、`termchart::check` 的名字表一致，并校验文档与 G2 示例语料）。
+- spec 错误带 JSON 路径、期望写法和"是不是 …"建议（`termchart::check`）。
+- 检查 Markdown 里的 ```` ```chart ```` 块或 spec 文件：`cargo run -q -p termchart --example validate -- file.md --render`（JSON 语法 → prepare → Schema → 按 gsdv 预览尺寸渲染）。
 
 ## G2 官方示例验收
 

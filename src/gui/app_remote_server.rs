@@ -114,7 +114,7 @@ enum RemoteApiPayload {
     /// agent 操作成功响应。
     AgentOk,
     /// agent 输出订阅响应。
-    AgentOutputSubscription(RemoteAgentOutputSubscription),
+    AgentOutputSubscription(Box<RemoteAgentOutputSubscription>),
     /// Lightweight persisted-session stream descriptor.
     AgentSessionSubscription(SessionStreamDescriptor),
 }
@@ -652,7 +652,7 @@ impl GsdvGuiApp {
         };
         let source = host.remote_output_source();
         let (snapshot, state) = source.snapshot();
-        RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(Box::new(
             RemoteAgentOutputSubscription {
                 session_id: remote_session.session_id,
                 disconnect_rx: remote_session.disconnect_rx,
@@ -660,7 +660,7 @@ impl GsdvGuiApp {
                 snapshot,
                 state,
             },
-        ))
+        )))
     }
 
     /// Creates a lightweight session-file subscription descriptor for one Agent.
@@ -1148,7 +1148,7 @@ async fn dispatch_remote_agent_output_subscription(
         .await
         {
             RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(subscription)) => {
-                return Ok(subscription);
+                return Ok(*subscription);
             }
             RemoteApiResult::Ok(_) => {
                 return Err(remote_internal_error(
@@ -1282,6 +1282,9 @@ fn dispatch_remote_agent_key(
 }
 
 /// Extracts a JSON payload or returns the stable remote error shape.
+// The Err is the axum response the handler returns directly; boxing it would
+// only add an allocation and an unbox at every call site.
+#[allow(clippy::result_large_err)]
 fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, axum::response::Response> {
     payload.map(|Json(value)| value).map_err(|error| {
         remote_error_response(remote_bad_request("invalid_json", error.body_text()))
@@ -1289,6 +1292,9 @@ fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, axum::r
 }
 
 /// Extracts a query payload or returns the stable remote error shape.
+// The Err is the axum response the handler returns directly; boxing it would
+// only add an allocation and an unbox at every call site.
+#[allow(clippy::result_large_err)]
 fn query_payload<T>(
     payload: Result<Query<T>, QueryRejection>,
 ) -> Result<T, axum::response::Response> {

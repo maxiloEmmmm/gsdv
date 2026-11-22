@@ -4,16 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProvenanceStatus {
+    #[default]
     Ok,
     Bad,
-}
-
-impl Default for ProvenanceStatus {
-    fn default() -> Self {
-        Self::Ok
-    }
 }
 
 impl ProvenanceStatus {
@@ -143,7 +138,7 @@ pub fn load_phase_provenance(
         let plan_content = fs::read_to_string(&plan_path)
             .with_context(|| format!("failed to read {}", plan_path.display()))?;
         let parsed_plan = parse_plan(
-            &plan_path
+            plan_path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| anyhow!("invalid plan file name"))?,
@@ -319,11 +314,11 @@ fn parse_plan(file_name: &str, content: &str) -> ParsedPlan {
 }
 
 fn split_frontmatter(content: &str) -> (&str, &str) {
-    if let Some(rest) = content.strip_prefix("---\n") {
-        if let Some(idx) = rest.find("\n---\n") {
-            let (frontmatter, tail) = rest.split_at(idx);
-            return (frontmatter, &tail["\n---\n".len()..]);
-        }
+    if let Some(rest) = content.strip_prefix("---\n")
+        && let Some(idx) = rest.find("\n---\n")
+    {
+        let (frontmatter, tail) = rest.split_at(idx);
+        return (frontmatter, &tail["\n---\n".len()..]);
     }
     ("", content)
 }

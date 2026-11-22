@@ -35,6 +35,25 @@ fn main() {
         let result = catch_unwind(AssertUnwindSafe(
             || -> Result<(String, String, usize), String> {
                 let mut chart = Chart::from_json(&text).map_err(|e| e.to_string())?;
+                chart.render(w, h, &ChartState::default(), Instant::now());
+                // 图片由宿主加载（库不做 IO）：本地文件直接读，远程 URL 从
+                // `TERMCHART_IMAGE_CACHE` 目录找（文件名是把 URL 的非字母数字换成 `_`）。
+                let sources = chart.image_sources();
+                for src in &sources {
+                    let cached = std::env::var("TERMCHART_IMAGE_CACHE").ok().map(|dir| {
+                        let name: String = src
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                            .collect();
+                        format!("{dir}/{name}")
+                    });
+                    let bytes = termchart::image::read_local(src)
+                        .ok()
+                        .or_else(|| cached.and_then(|f| fs::read(f).ok()));
+                    if let Some(bytes) = bytes {
+                        let _ = chart.provide_image(src, bytes);
+                    }
+                }
                 let raster = chart.render(w, h, &ChartState::default(), Instant::now());
                 let plain = raster.to_plain();
                 let ansi = raster.to_ansi(ColorDepth::TrueColor);

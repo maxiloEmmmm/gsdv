@@ -221,6 +221,7 @@ impl Mark for WordCloud {
                 index: word.row,
                 points: vec![(u, v); tier],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -395,6 +396,7 @@ impl Mark for Beeswarm {
                 index: i,
                 points: if fine { vec![n, n] } else { vec![n] },
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

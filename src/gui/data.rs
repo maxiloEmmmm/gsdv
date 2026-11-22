@@ -646,19 +646,19 @@ impl NetworkSettings {
         }
         if proxy_is_socks5(proxy) {
             env.push(("all_proxy".to_string(), proxy.to_string()));
-            if self.mirror_proxy_protocol {
-                if let Some(http_proxy) = mirrored_http_proxy(proxy) {
-                    env.push(("http_proxy".to_string(), http_proxy.clone()));
-                    env.push(("https_proxy".to_string(), http_proxy));
-                }
+            if self.mirror_proxy_protocol
+                && let Some(http_proxy) = mirrored_http_proxy(proxy)
+            {
+                env.push(("http_proxy".to_string(), http_proxy.clone()));
+                env.push(("https_proxy".to_string(), http_proxy));
             }
         } else {
             env.push(("http_proxy".to_string(), proxy.to_string()));
             env.push(("https_proxy".to_string(), proxy.to_string()));
-            if self.mirror_proxy_protocol {
-                if let Some(socks_proxy) = mirrored_socks5_proxy(proxy) {
-                    env.push(("all_proxy".to_string(), socks_proxy));
-                }
+            if self.mirror_proxy_protocol
+                && let Some(socks_proxy) = mirrored_socks5_proxy(proxy)
+            {
+                env.push(("all_proxy".to_string(), socks_proxy));
             }
         }
         env.push(("no_proxy".to_string(), self.effective_no_proxy()));
@@ -2454,9 +2454,13 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn gsdv_store_path() -> Option<PathBuf> {
-    env::var_os("GSDV_STORE_PATH")
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|home| home.join(".gsdv").join("store")))
+    let explicit = env::var_os("GSDV_STORE_PATH").map(PathBuf::from);
+    // 单元测试不读写用户真实的 ~/.gsdv/store：否则测试结果取决于本机设置（例如关掉番茄钟），
+    // 还可能改动用户数据。需要 store 的测试显式设置 GSDV_STORE_PATH。
+    if cfg!(test) {
+        return explicit;
+    }
+    explicit.or_else(|| home_dir().map(|home| home.join(".gsdv").join("store")))
 }
 
 /// Returns the standalone Markdown file used for a workspace memo.

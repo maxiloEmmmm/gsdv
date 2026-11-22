@@ -54,8 +54,9 @@ impl Mark for Interval {
         } else {
             ctx.coord.width
         };
+        let flex = ctx.scale("x").is_some_and(|s| s.flex_bands().is_some());
         let widened = series
-            .filter(|_| !ctx.pixel)
+            .filter(|_| !flex && !ctx.pixel)
             .and_then(|_| ctx.scale("series"))
             .and_then(|s| {
                 let step_cells = (s.step() * group_width * axis_cells * 1e6).round() / 1e6;
@@ -67,6 +68,7 @@ impl Mark for Interval {
         if let Some(w) = widened {
             width = w;
         }
+
         // size 通道（G2：像素宽度 / 坐标系宽度）：横向约 8px 一格、纵向约 16px 一行，换算成归一化宽度。
         let sizes = ctx.v("size");
         let size_scale = if ctx.pixel {
@@ -99,6 +101,13 @@ impl Mark for Interval {
             if x.is_nan() || y.is_nan() || y1.is_nan() {
                 continue;
             }
+            // flexX：每个类别的带宽不同（马赛克图）。
+            let (group_width, width, old_width) = if flex {
+                let g = ctx.bandwidth_at("x", x);
+                (g, g * ratio, g * ratio)
+            } else {
+                (group_width, width, old_width)
+            };
             let offset =
                 series.map_or(0.0, |s| if s[r].is_nan() { 0.0 } else { s[r] }) * group_width;
             let mut x0 = x + offset;
@@ -118,6 +127,7 @@ impl Mark for Interval {
                 index: i,
                 points: vec![(x1, y), (x2, y), (x2, y1), (x1, y1)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -662,6 +672,7 @@ impl Mark for Line {
                 index: group[0],
                 points,
                 series: group,
+                z: Vec::new(),
             });
         }
     }
@@ -896,6 +907,7 @@ impl Mark for Area {
                 index: group[0],
                 points,
                 series: group,
+                z: Vec::new(),
             });
         }
     }
@@ -1029,6 +1041,7 @@ impl Mark for Point {
                 index: i,
                 points: vec![(x + shift(dxs, r), y_center(ctx, y0) + shift(dys, r))],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -1201,6 +1214,7 @@ impl Mark for Text {
                     index: i,
                     points: vec![c.invert(cell)],
                     series: Vec::new(),
+                    z: Vec::new(),
                 });
             }
             return;
@@ -1218,6 +1232,7 @@ impl Mark for Text {
                 index: i,
                 points: vec![(x, y)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -1325,7 +1340,21 @@ impl Mark for Text {
                 "end" | "right" => left + width - lw,
                 _ => left + ((width - lw) / 2.0).floor(),
             };
-            ctx.text(lx as i32, top as i32 + k as i32, &line, style, el);
+            match el.texture.as_ref().filter(|_| bg.is_none()) {
+                // 渐变文字（G `fill: 'l(270) …'`）：每个字按它在文字块里的位置取色。
+                Some(texture) => {
+                    let texture = texture.clone();
+                    ctx.text_textured(
+                        (lx as i32, top as i32 + k as i32),
+                        &line,
+                        style,
+                        el,
+                        &texture,
+                        (left, top, left + width, top + block),
+                    );
+                }
+                None => ctx.text(lx as i32, top as i32 + k as i32, &line, style, el),
+            }
         }
     }
 }
@@ -1499,6 +1528,7 @@ impl Mark for LineXY {
                 index: i,
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -1619,6 +1649,7 @@ impl Mark for Rect {
                 index: i,
                 points: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

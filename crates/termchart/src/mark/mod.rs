@@ -15,7 +15,7 @@ pub use component::is_component;
 mod hierarchy;
 mod relation;
 
-pub use hierarchy::{Pack, PackCircle, Partition, TreeMark, Treemap};
+pub use hierarchy::{Pack, PackCircle, Partition, Sunburst, TreeMark, Treemap};
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
 pub use relation::{Chord, ForceGraph, Sankey};
 
@@ -134,6 +134,17 @@ impl GeomCtx<'_> {
         self.scale(name).map_or(0.0, Scale::bandwidth)
     }
 
+    /// 起点在 `pos` 的带的带宽（带宽按权重分配的 flex 带比例尺各不相同）。
+    pub fn bandwidth_at(&self, name: &str, pos: f64) -> f64 {
+        self.scale(name).map_or(0.0, |s| {
+            if s.flex_bands().is_some() {
+                s.bandwidth_at(pos)
+            } else {
+                s.bandwidth()
+            }
+        })
+    }
+
     /// 按 series（没有则 color）分组，保持首次出现顺序。
     pub fn series_groups(&self) -> Vec<Vec<u32>> {
         let state = self.state;
@@ -176,6 +187,34 @@ impl GeomCtx<'_> {
     }
 }
 
+/// 交互状态对颜色的调整（非激活淡出、悬停提亮），按顺序向目标色插值。
+/// 纹理（渐变、图案）的每种颜色都按它变换。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Tint {
+    steps: [(Rgb, f64); 2],
+    len: u8,
+    /// 半透明颜色压暗成不透明（背景未知时的图案底色）。
+    pub flatten: bool,
+}
+
+impl Tint {
+    /// 追加一步：向 `target` 插值 `t`。
+    pub fn push(&mut self, target: Rgb, t: f64) {
+        if usize::from(self.len) < self.steps.len() {
+            self.steps[usize::from(self.len)] = (target, t);
+            self.len += 1;
+        }
+    }
+
+    /// 变换一种颜色。
+    pub fn apply(&self, mut color: Rgb) -> Rgb {
+        for &(target, t) in &self.steps[..usize::from(self.len)] {
+            color = color.lerp(target, t);
+        }
+        color
+    }
+}
+
 /// 光栅化上下文。
 pub struct DrawCtx<'a> {
     /// 子像素画布（覆盖整个画布）。
@@ -200,14 +239,38 @@ pub struct DrawCtx<'a> {
     pub priority: u16,
     /// mark 选项。
     pub opts: &'a Opt,
+    /// 交互状态的颜色调整（纹理用）。
+    pub tint: Tint,
+    /// 图片（image mark）。
+    pub images: Option<&'a crate::image::ImageStore>,
+    /// 本次绘制产生的图片放置（适配器用图片协议画原图）。
+    pub placements: &'a mut Vec<crate::image::ImagePlacement>,
 }
 
 impl DrawCtx<'_> {
-    /// 设置图元颜料。
+    /// 设置图元颜料；图元有纹理（渐变、图案）时按位置着色。
     pub fn paint(&mut self, element: &Element) {
-        self.canvas.set_paint(
-            Paint::opaque(self.fill, self.priority, element.id).with_opacity(self.opacity),
-        );
+        let base = Paint::opaque(self.fill, self.priority, element.id).with_opacity(self.opacity);
+        match &element.texture {
+            Some(texture) => {
+                // 半透明且背景未知时，一格里的两种颜色分别用"弱化前景"和"半亮度背景"近似，
+                // 亮度不一样，渐变会出横纹：按格采样，整格一种颜色。
+                let translucent = self.opacity < 0.999 || texture.translucent();
+                let per_cell = texture.per_cell(self.canvas.resolution())
+                    || (translucent && self.theme.background.is_none() && !texture.is_pattern());
+                let mut tint = self.tint;
+                // 背景未知时，图案的半透明底色在整格底色（半亮度近似）和整格点阵（弱化前景）两种
+                // 合成里亮度不同，整块图案明暗不一：直接按深色背景压暗成不透明色。
+                tint.flatten = texture.is_pattern() && self.theme.background.is_none();
+                let shade = texture_shader(texture, element.bbox, tint, self.canvas.sub());
+                let base = Paint {
+                    pattern: texture.is_pattern(),
+                    ..base
+                };
+                self.canvas.set_shader(base, shade, per_cell);
+            }
+            None => self.canvas.set_paint(base),
+        }
     }
 
     /// 写一个字形（合成后）。
@@ -258,10 +321,72 @@ impl DrawCtx<'_> {
         }
     }
 
+    /// 写渐变 / 图案着色的文字：每个字按它在 `bbox`（文字块，格坐标）里的位置取色。
+    pub fn text_textured(
+        &mut self,
+        (x, y): (i32, i32),
+        text: &str,
+        style: Style,
+        element: &Element,
+        texture: &Arc<crate::texture::Texture>,
+        bbox: (f64, f64, f64, f64),
+    ) {
+        let shade = texture_shader(texture, bbox, self.tint, (1, 1));
+        let mut cx = x;
+        for ch in text.chars() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
+            if w == 0 {
+                continue;
+            }
+            let fg = shade(f64::from(cx) + f64::from(w) / 2.0, f64::from(y) + 0.5)
+                .map_or(style.fg.unwrap_or(self.color), |(c, a, _)| {
+                    self.theme.apply_opacity(c, a * self.opacity).0
+                });
+            self.glyphs.push((
+                cx,
+                y,
+                ch,
+                Style {
+                    fg: Some(fg),
+                    ..style
+                },
+                element.id,
+            ));
+            cx += w;
+        }
+    }
+
     /// mark style 选项。
     pub fn style(&self, key: &str) -> &Opt {
         self.opts.at("style").get(key)
     }
+}
+
+/// 纹理着色函数：格坐标 → 颜色。`bbox` 为图元包围盒（格），`sub` 为每格子像素数。
+pub fn texture_shader(
+    texture: &Arc<crate::texture::Texture>,
+    bbox: (f64, f64, f64, f64),
+    tint: Tint,
+    sub: (u32, u32),
+) -> crate::canvas::ShadeFn {
+    use crate::texture::CELL_PX;
+    let texture = texture.clone();
+    let px = |x: f64, y: f64| (x * CELL_PX.0, y * CELL_PX.1);
+    let (a, b) = (px(bbox.0, bbox.1), px(bbox.2, bbox.3));
+    let bbox = (a.0, a.1, b.0, b.1);
+    let pixel = (
+        CELL_PX.0 / f64::from(sub.0.max(1)),
+        CELL_PX.1 / f64::from(sub.1.max(1)),
+    );
+    Arc::new(move |x, y| {
+        let (x, y) = px(x, y);
+        let s = texture.sample(x, y, bbox, pixel)?;
+        let color = tint.apply(s.color);
+        if tint.flatten && !s.foreground && s.alpha < 1.0 {
+            return Some((color.lerp(Rgb(0, 0, 0), (1.0 - s.alpha) * 0.75), 1.0, false));
+        }
+        Some((color, s.alpha, s.foreground))
+    })
 }
 
 /// Mark 接口。
@@ -345,11 +470,13 @@ impl Default for Registry {
         r.register("pack", Pack);
         r.register("packCircle", PackCircle);
         r.register("partition", Partition);
+        r.register("sunburst", Sunburst);
         r.register("tree", TreeMark);
         r.register("sankey", Sankey);
         r.register("chord", Chord);
         r.register("forceGraph", ForceGraph);
         crate::geo::register(&mut r);
+        crate::three::register(&mut r);
         r
     }
 }

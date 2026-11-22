@@ -38,6 +38,7 @@ impl Mark for Cell {
                 index: i,
                 points: vec![(x, y), (x + bwx, y), (x + bwx, y + bwy), (x, y + bwy)],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -99,6 +100,7 @@ impl Mark for Link {
                 index: i,
                 points: p.to_vec(),
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -289,6 +291,7 @@ impl Mark for Vector {
                     index: i,
                     points: vec![(x - vx / 2.0, y - vy / 2.0), (x + vx / 2.0, y + vy / 2.0)],
                     series: Vec::new(),
+                    z: Vec::new(),
                 });
                 continue;
             }
@@ -299,6 +302,7 @@ impl Mark for Vector {
                 index: i,
                 points: vec![(x, y), (x + len * a.cos(), y - len * a.sin())],
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -338,6 +342,38 @@ impl Mark for Polygon {
         let (Some(xs), Some(ys)) = (ctx.v("x"), ctx.v("y")) else {
             return;
         };
+        // 顶点是数组字段（`x: [x0, x1, …]`，载入后展开成 x、x1、x2…）：每行一个多边形（G2 同，
+        // voronoi、hexjson 等布局回调的输出）。
+        let mut vx = vec![xs];
+        let mut vy = vec![ys];
+        for i in 1.. {
+            match (ctx.v(&format!("x{i}")), ctx.v(&format!("y{i}"))) {
+                (Some(a), Some(b)) => {
+                    vx.push(a);
+                    vy.push(b);
+                }
+                _ => break,
+            }
+        }
+        if vx.len() >= 3 {
+            for &r in &ctx.state.index {
+                let points: Vec<(f64, f64)> = vx
+                    .iter()
+                    .zip(&vy)
+                    .map(|(a, b)| (a[r as usize], b[r as usize]))
+                    .filter(|p| !p.0.is_nan() && !p.1.is_nan())
+                    .collect();
+                if points.len() >= 3 {
+                    out.push(Geom {
+                        index: r,
+                        points,
+                        series: Vec::new(),
+                        z: Vec::new(),
+                    });
+                }
+            }
+            return;
+        }
         for group in ctx.series_groups() {
             let points: Vec<(f64, f64)> = group
                 .iter()
@@ -349,6 +385,7 @@ impl Mark for Polygon {
                     index: group[0],
                     points,
                     series: group,
+                    z: Vec::new(),
                 });
             }
         }
@@ -555,6 +592,7 @@ impl Mark for Boxplot {
                 index: i,
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }

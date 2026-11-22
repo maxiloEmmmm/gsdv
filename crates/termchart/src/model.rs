@@ -165,6 +165,8 @@ pub struct Geom {
     pub points: Vec<(f64, f64)>,
     /// 系列包含的行（折线、面积）。
     pub series: Vec<u32>,
+    /// 3D mark 每个点的归一化 z（cartesian3D）；2D mark 为空。
+    pub z: Vec<f64>,
 }
 
 /// tooltip 里的一项。
@@ -223,6 +225,12 @@ pub struct Element {
     pub point_colors: Vec<Rgb>,
     /// 系列图元每个点的大小（px；`trail` 形状：线宽随点变化）；通常为空。
     pub point_sizes: Vec<f64>,
+    /// 纹理填充（渐变、图案）；`color` 是它的代表色。
+    pub texture: Option<Arc<crate::texture::Texture>>,
+    /// 3D mark 每个点的归一化 z（与 `norm` 对应）；2D mark 为空。
+    pub z: Vec<f64>,
+    /// 按图元指定的动画参数（`enterType` / `enterDelay` / `enterDuration` / `enterEasing` 等通道）。
+    pub anim: Option<Arc<crate::animate::ElementAnim>>,
 }
 
 /// 坐标轴的一个刻度。
@@ -236,6 +244,10 @@ pub struct Tick {
     pub label: String,
     /// 是否显示标签（避让后）。
     pub show: bool,
+    /// 标签颜色（G2 `labelFill`，常量或按刻度求值的表达式）。
+    pub fill: Option<Rgb>,
+    /// 刻度线颜色（G2 `tickStroke`）。
+    pub stroke: Option<Rgb>,
 }
 
 /// 布局后的坐标轴。
@@ -345,6 +357,9 @@ pub struct ViewPlan {
     pub captions: Vec<(i32, i32, i32, String)>,
     /// 缩略轴 / 滚动条（G2 slider / scrollbar）。
     pub widgets: Vec<WidgetPlan>,
+    /// 视图各区域的样式（G2 `viewStyle`：`viewFill`、`plotStroke`、`mainFill`、`contentFill`…，
+    /// 以及主题的 `view`）。
+    pub style: Opt,
 }
 
 /// 视图标题（G2 `title`）：主标题一行、副标题一行。

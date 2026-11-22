@@ -100,6 +100,167 @@ fn draw_clamps_scroll_and_shows_empty() {
     assert!(empty[0].overlays[0].text.contains("(empty)"));
 }
 
+fn test_palette() -> MarkdownPalette {
+    MarkdownPalette {
+        background: Rgb(0, 0, 0),
+        body: Rgb(1, 1, 1),
+        heading: Rgb(2, 2, 2),
+        subheading: Rgb(3, 3, 3),
+        muted: Rgb(4, 4, 4),
+        code: Rgb(5, 5, 5),
+        rule: Rgb(6, 6, 6),
+    }
+}
+
+/// 测试渲染器：接管 `box` 块，高度取原文里的数字；绘制时记录可见区与裁剪偏移。
+#[derive(Default)]
+struct BoxBlocks {
+    key: u64,
+    drawn: Vec<(String, Rect, u16)>,
+}
+
+impl FencedBlockRenderer for BoxBlocks {
+    fn measure(&self, info: &str, source: &str, _id: u64, _width: u16) -> Option<u16> {
+        (info == "box").then(|| source.trim().parse().unwrap_or(1))
+    }
+
+    fn layout_key(&self) -> u64 {
+        self.key
+    }
+
+    fn draw(&mut self, lines: &mut [Line], block: &FencedBlock, area: Rect, skip: u16) {
+        self.drawn
+            .push((block.source.trim().to_string(), area, skip));
+        for row in 0..area.height {
+            styled_text(
+                lines,
+                area.y + row,
+                area.x,
+                &format!("box{}", skip + row),
+                Style::new(),
+            );
+        }
+    }
+}
+
+/// 验证接管的围栏块预留占位行，未接管的语言仍按代码行输出。
+#[test]
+fn custom_fenced_block_reserves_rows_and_other_languages_stay_code() {
+    let markdown = "intro\n\n```box\n3\n```\n\n```rust\nfn a()\n\nfn b()\n```\n";
+    let document = markdown_document(markdown, 20, &BoxBlocks::default());
+    let kinds: Vec<LineKind> = document.lines.iter().map(|line| line.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            LineKind::Body,
+            LineKind::Block { block: 0, row: 0 },
+            LineKind::Block { block: 0, row: 1 },
+            LineKind::Block { block: 0, row: 2 },
+            LineKind::Code,
+            LineKind::Code,
+        ]
+    );
+    assert_eq!(document.blocks.len(), 1);
+    assert_eq!(document.blocks[0].info, "box");
+    assert_eq!(document.blocks[0].source, "3\n");
+    assert_eq!(document.blocks[0].first_line, 1);
+    assert_eq!(document.lines[4].text, "fn a()");
+    // 不接管时与旧行为一致。
+    let plain = markdown_lines(markdown, 20);
+    assert_eq!(plain.len(), 4);
+    assert_eq!(plain[1].text, "3");
+    assert_eq!(plain[1].kind, LineKind::Code);
+}
+
+/// 验证围栏块标识与 `fenced_sources` 一致：相同块按出现次序区分，改动其他段落不变。
+#[test]
+fn fenced_block_ids_are_stable_and_match_sources() {
+    let markdown = "```box\n2\n```\n\ntext\n\n```box\n2\n```\n";
+    let document = markdown_document(markdown, 20, &BoxBlocks::default());
+    let sources = fenced_sources(markdown);
+    assert_eq!(sources.len(), 2);
+    assert_eq!(document.blocks[0].id, sources[0].id);
+    assert_eq!(document.blocks[1].id, sources[1].id);
+    assert_ne!(
+        sources[0].id, sources[1].id,
+        "duplicates differ by occurrence"
+    );
+    let edited = fenced_sources("# new heading\n\n```box\n2\n```\n\nother\n\n```box\n2\n```\n");
+    assert_eq!(edited[0].id, sources[0].id);
+    assert_eq!(edited[1].id, sources[1].id);
+}
+
+/// 验证滚动使块部分可见时，只把可见行交给渲染器并给出裁剪偏移。
+#[test]
+fn draw_with_clips_partially_scrolled_block() {
+    let palette = test_palette();
+    let markdown = "a\n\n```box\n5\n```\n\nb";
+    let mut cache = MarkdownCache::default();
+    let mut renderer = BoxBlocks::default();
+    // 滚过 a 与块前两行：块第 2 行出现在顶部。
+    let mut lines = vec![Line::default(); 4];
+    let mut scroll = 3;
+    draw_with(
+        &mut lines,
+        &mut cache,
+        markdown,
+        Rect::new(2, 1, 10, 3),
+        &mut scroll,
+        &palette,
+        &mut renderer,
+    );
+    assert_eq!(
+        renderer.drawn,
+        vec![("5".into(), Rect::new(2, 1, 10, 3), 2)]
+    );
+    assert!(lines[1].overlays[0].text.contains("box2"));
+    assert!(lines[3].overlays[0].text.contains("box4"));
+    // 块底部被视口截掉：只画前两行。
+    renderer.drawn.clear();
+    let mut lines = vec![Line::default(); 3];
+    let mut scroll = 0;
+    draw_with(
+        &mut lines,
+        &mut cache,
+        markdown,
+        Rect::new(0, 0, 10, 3),
+        &mut scroll,
+        &palette,
+        &mut renderer,
+    );
+    assert_eq!(
+        renderer.drawn,
+        vec![("5".into(), Rect::new(0, 1, 10, 2), 0)]
+    );
+    assert!(lines[0].overlays[0].text.contains('a'));
+}
+
+/// 验证渲染器布局键参与缓存键：键变化时重新测量。
+#[test]
+fn cache_remeasures_when_renderer_layout_key_changes() {
+    let mut cache = MarkdownCache::default();
+    let mut renderer = BoxBlocks::default();
+    let first = cache
+        .document("```box\n2\n```", 10, &renderer)
+        .lines
+        .as_ptr();
+    assert_eq!(
+        cache
+            .document("```box\n2\n```", 10, &renderer)
+            .lines
+            .as_ptr(),
+        first
+    );
+    renderer.key = 1;
+    assert_ne!(
+        cache
+            .document("```box\n2\n```", 10, &renderer)
+            .lines
+            .as_ptr(),
+        first
+    );
+}
+
 /// 基准：解析与缓存命中耗时对比。
 ///
 /// 运行：`cargo test -p termframe --release --features markdown bench_markdown_cache -- --ignored --nocapture`。

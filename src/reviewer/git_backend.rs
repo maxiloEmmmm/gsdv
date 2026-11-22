@@ -133,7 +133,7 @@ fn checkout_local_branch(repo_root: &Path, branch: &str) -> Result<()> {
         deref: false,
     })?;
 
-    checkout_tree(repo_root, target.into())?;
+    checkout_tree(repo_root, target)?;
     Ok(())
 }
 

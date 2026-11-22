@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use termframe::widgets::HitRegions as _;
 use unicode_width::UnicodeWidthChar;
 
+#[path = "tui/chart.rs"]
+mod chart;
 #[path = "tui/column_browser.rs"]
 mod column_browser;
 #[path = "tui/markdown.rs"]
@@ -36,6 +38,8 @@ mod settings;
 #[path = "tui/workflow.rs"]
 mod workflow;
 
+pub(super) use chart::TuiChartBuilt;
+use chart::*;
 use column_browser::*;
 use markdown::*;
 use menu::*;
@@ -1184,6 +1188,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 Ok(true) => loop_ctx.quit(),
                 Err(error) => self.fail(error, loop_ctx),
             },
+            AppEvent::TuiChartBuilt(built) => self.tui.apply_chart_built(built),
             AppEvent::TuiTerminalOutput => {
                 // 先 reset 再在出帧时读取最新输出，之后的输出会再投递一次。
                 if let Some((_, notify)) = &self.tui.terminal_output_notify {
@@ -1214,6 +1219,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);
         tui.request_markdown_images(app);
+        tui.request_markdown_charts(app);
+        tui.refresh_chart_animation();
         tui.refresh_state_fingerprint(app);
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_busy_animation(app);
@@ -1236,6 +1243,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         .flatten()
         {
             loop_ctx.wake_after(delay);
+        }
+        // 图表动画：只为可见图表安排下一帧，出帧频率仍受 --fps 上限约束。
+        if let Some(at) = tui.next_chart_frame() {
+            loop_ctx.wake_at(at);
         }
     }
 }
@@ -1572,6 +1583,22 @@ enum HitAction {
     MarkdownDiscard(String),
     /// 离开指定 Markdown 的编辑态。
     MarkdownExit(String),
+    /// 预览里的图表画布（鼠标由图表路由处理）。
+    ChartArea(ChartRegion),
+    /// 切换图表块的源码视图。
+    ChartToggleSource {
+        /// 工作台 key。
+        key: String,
+        /// 围栏块标识。
+        id: u64,
+    },
+    /// 复制图表块的 spec 原文。
+    ChartCopy {
+        /// 工作台 key。
+        key: String,
+        /// 围栏块标识。
+        id: u64,
+    },
     /// 图片画廊上一张。
     GalleryPrevious,
     /// 图片画廊下一张。
@@ -2301,6 +2328,156 @@ impl TuiState {
         }
     }
 
+    /// 同步预览中的 ```chart 块，并把新块派发到后台解析 + prepare。
+    ///
+    /// 适用场景：预览首次出现或文本变化。示例：新 chart 块 -> 后台构建 -> `TuiChartBuilt`。
+    fn request_markdown_charts(&mut self, app: &GsdvGuiApp) {
+        let mut changed = false;
+        let mut requests = Vec::new();
+        for (key, item) in &mut self.markdown_workbenches.items {
+            if item.mode != MarkdownWorkbenchMode::Preview {
+                continue;
+            }
+            changed |= item.charts.sync(&item.editor.text);
+            for (id, source) in item.charts.take_requests() {
+                requests.push((key.clone(), id, source));
+            }
+        }
+        let items = &self.markdown_workbenches.items;
+        self.markdown_workbenches.chart_pointer.retain(|key, id| {
+            items
+                .get(key)
+                .is_some_and(|item| item.charts.entries.contains_key(&id))
+        });
+        if changed {
+            self.dirty = true;
+        }
+        if requests.is_empty() {
+            return;
+        }
+        let background = {
+            let (r, g, b) = tui_markdown_palette().background;
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        for (workbench, id, source) in requests {
+            let tx = app.app_event_tx.clone();
+            let background = background.clone();
+            app.background_runtime.spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::gui::chart_block::build_chart(&source, Some(&background))
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+                let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {
+                    workbench,
+                    id,
+                    result,
+                }));
+            });
+        }
+    }
+
+    /// 装入后台构建好的图表（AppEvent drain 内调用，只改内存状态）。
+    fn apply_chart_built(&mut self, built: TuiChartBuilt) {
+        let TuiChartBuilt {
+            workbench,
+            id,
+            result,
+        } = built;
+        if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench)
+            && item.charts.apply_built(id, result, Instant::now())
+        {
+            self.dirty = true;
+        }
+    }
+
+    /// 可见图表停在动画中间帧时再出一帧。
+    fn refresh_chart_animation(&mut self) {
+        let now = Instant::now();
+        for item in self.markdown_workbenches.items.values_mut() {
+            if item.charts.start_visible_enters(now) {
+                self.dirty = true;
+            }
+        }
+        if self
+            .markdown_workbenches
+            .items
+            .values()
+            .any(|item| item.charts.animating())
+        {
+            self.dirty = true;
+        }
+    }
+
+    /// 可见图表里最早的动画帧时间。
+    fn next_chart_frame(&self) -> Option<Instant> {
+        let now = Instant::now();
+        self.markdown_workbenches
+            .items
+            .values()
+            .filter_map(|item| item.charts.next_frame(now))
+            .min()
+    }
+
+    /// 执行路由给图表的命令，返回图表是否产生了动作。
+    fn apply_chart_commands(&mut self, commands: Vec<ChartCommand>) -> bool {
+        let mut reacted = false;
+        for command in commands {
+            match command {
+                ChartCommand::Input { key, id, input } => {
+                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
+                        let (acted, changed) = item.charts.handle_input(id, input);
+                        reacted |= acted;
+                        self.dirty |= changed;
+                    }
+                }
+                ChartCommand::CancelBrush { key, id } => {
+                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
+                        self.dirty |= item.charts.apply_action(id, termchart::Action::Brush(None));
+                    }
+                }
+            }
+        }
+        reacted
+    }
+
+    /// 预览里的图表鼠标路由；返回事件是否已被图表消费。
+    ///
+    /// 适用场景：悬停 tooltip、图例点击、焦点图表的滚轮缩放。示例：普通滚轮 -> 继续滚动预览。
+    fn route_chart_mouse(&mut self, event: &MouseEvent) -> bool {
+        let hit = chart_region_at(&self.hit_regions, event.column, event.row);
+        let focused_before = self.markdown_workbenches.chart_pointer.focused.clone();
+        let route = self.markdown_workbenches.chart_pointer.route(event, hit);
+        if self.markdown_workbenches.chart_pointer.focused != focused_before {
+            self.dirty = true;
+        }
+        match route {
+            ChartRoute::PassThrough(commands) => {
+                self.apply_chart_commands(commands);
+                false
+            }
+            ChartRoute::Consumed(commands) => {
+                self.apply_chart_commands(commands);
+                true
+            }
+            ChartRoute::Wheel(command) => self.apply_chart_commands(vec![command]),
+        }
+    }
+
+    /// 焦点图表的键盘输入；返回是否已消费。
+    fn route_chart_key(&mut self, key: &KeyEvent) -> bool {
+        let focused_before = self.markdown_workbenches.chart_pointer.focused.clone();
+        let Some(command) = self.markdown_workbenches.chart_pointer.route_key(key) else {
+            return false;
+        };
+        if self.markdown_workbenches.chart_pointer.focused != focused_before {
+            self.dirty = true;
+        }
+        self.apply_chart_commands(vec![command]);
+        true
+    }
+
     /// 为当前 TUI Markdown 草稿派发去重后的本地图片加载。
     ///
     /// 适用场景：预览首次出现或编辑新增图片引用。示例：新 `a.png` -> 后台 decode。
@@ -2537,14 +2714,14 @@ impl TuiState {
                 TuiMainView::Helix => self.helix_terminal.as_mut(),
                 TuiMainView::Agents | TuiMainView::Workflow | TuiMainView::Directory => None,
             };
-            if let Some(cache) = cache {
-                if cache.source.update(
+            if let Some(cache) = cache
+                && cache.source.update(
                     &mut cache.output_state,
                     &mut cache.frame,
                     cache.scroll_offset,
-                ) {
-                    self.dirty = true;
-                }
+                )
+            {
+                self.dirty = true;
             }
             return;
         }
@@ -2778,6 +2955,12 @@ impl TuiState {
                     && self.markdown_workbenches.handle_key(key)
                 {
                     self.dirty = true;
+                } else if matches!(
+                    self.main_view,
+                    TuiMainView::Workflow | TuiMainView::Directory
+                ) && self.route_chart_key(&key)
+                {
+                    // 获得焦点的预览图表消费了方向键、缩放或 Esc。
                 } else if self.main_view == TuiMainView::Workflow && !self.visible_panes.is_empty()
                 {
                     if key.code == KeyCode::Enter {
@@ -3378,6 +3561,9 @@ impl TuiState {
     ///
     /// 适用场景：主 tree、task、step tree 和 step Markdown 分别滚动。
     fn handle_column_view_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+        if self.route_chart_mouse(&event) {
+            return;
+        }
         if let MouseEventKind::Down(button) = event.kind {
             if button == MouseButton::Left
                 && self.open_agent_output_at(event.column, event.row, app)
@@ -3648,31 +3834,21 @@ impl TuiState {
         column: u16,
         row: u16,
     ) -> Option<(AgentTarget, usize, TerminalTuiOutputMatch)> {
-        let Some(pane) = self
+        let pane = self
             .visible_panes
             .iter()
-            .find(|pane| pane_body_rect(pane).contains(column, row))
-        else {
-            return None;
-        };
+            .find(|pane| pane_body_rect(pane).contains(column, row))?;
         let body = pane_body_rect(pane);
-        let Some(line) = self.renderer.previous().get(usize::from(row)) else {
-            return None;
-        };
+        let line = self.renderer.previous().get(usize::from(row))?;
         let local_column = usize::from(column.saturating_sub(body.x));
         let local_row = usize::from(row.saturating_sub(body.y));
-        let Some(ansi_row) = line
+        let ansi_row = line
             .overlays
             .iter()
             .rev()
             .find(|overlay| overlay.x == body.x)
-            .map(|overlay| &*overlay.text)
-        else {
-            return None;
-        };
-        let Some(cache) = self.panes.get(&pane.target) else {
-            return None;
-        };
+            .map(|overlay| &*overlay.text)?;
+        let cache = self.panes.get(&pane.target)?;
         let matched = cache.source.output_match_in_row(ansi_row, local_column)?;
         Some((pane.target.clone(), local_row, matched))
     }
@@ -4080,6 +4256,25 @@ impl TuiState {
                     self.markdown_workbenches.focused = None;
                 }
                 self.dirty = true;
+            }
+            HitAction::ChartArea(_) => {}
+            HitAction::ChartToggleSource { key, id } => {
+                if let Some(item) = self.markdown_workbenches.items.get_mut(&key)
+                    && item.charts.toggle_source(id)
+                {
+                    self.dirty = true;
+                }
+            }
+            HitAction::ChartCopy { key, id } => {
+                if let Some(entry) = self
+                    .markdown_workbenches
+                    .items
+                    .get(&key)
+                    .and_then(|item| item.charts.entries.get(&id))
+                {
+                    self.pending_clipboard_text = Some(entry.source().to_string());
+                    self.dirty = true;
+                }
             }
             HitAction::GalleryPrevious => {
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::MoveImageGallery(-1)));
@@ -4927,6 +5122,9 @@ impl TuiState {
     fn draw(&mut self, stdout: &mut Stdout, app: &GsdvGuiApp) -> Result<()> {
         let started = Instant::now();
         self.hit_regions.clear();
+        for item in self.markdown_workbenches.items.values_mut() {
+            item.charts.begin_frame();
+        }
         self.splitter_regions.clear();
         self.cursor_position = None;
         // 复用上上帧的内存：Renderer 提交时与 self.frame 交换。
@@ -5626,11 +5824,14 @@ impl TuiState {
                 let active = target == pane.target;
                 let stopped = app.agent_slot_manually_stopped(target.workspace_index, &target.slot);
                 let activity = app.agent_slot_activity(target.workspace_index, &target.slot);
-                let star = app
+                let star = if app
                     .spotlight_agent_level(target.workspace_index, &target.slot)
                     .is_some()
-                    .then_some("★")
-                    .unwrap_or_default();
+                {
+                    "★"
+                } else {
+                    ""
+                };
                 let text = format!(
                     " {} {}{} ",
                     status_marker(activity, stopped, self.busy_frame),

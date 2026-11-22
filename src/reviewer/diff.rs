@@ -183,27 +183,25 @@ fn load_working_tree_diff(
     }
 
     let mut lines = Vec::new();
-    if staged {
-        if let Ok(mut diff) = load_working_tree_raw_diff(&repo_root, repo_relative_path, true)
-            && !diff.is_empty()
-        {
-            if !lines.is_empty() {
-                lines.push(separator_line());
-            }
-            lines.push(section_line("staged"));
-            lines.append(&mut diff);
+    if staged
+        && let Ok(mut diff) = load_working_tree_raw_diff(&repo_root, repo_relative_path, true)
+        && !diff.is_empty()
+    {
+        if !lines.is_empty() {
+            lines.push(separator_line());
         }
+        lines.push(section_line("staged"));
+        lines.append(&mut diff);
     }
-    if unstaged {
-        if let Ok(mut diff) = load_working_tree_raw_diff(&repo_root, repo_relative_path, false)
-            && !diff.is_empty()
-        {
-            if !lines.is_empty() {
-                lines.push(separator_line());
-            }
-            lines.push(section_line("unstaged"));
-            lines.append(&mut diff);
+    if unstaged
+        && let Ok(mut diff) = load_working_tree_raw_diff(&repo_root, repo_relative_path, false)
+        && !diff.is_empty()
+    {
+        if !lines.is_empty() {
+            lines.push(separator_line());
         }
+        lines.push(section_line("unstaged"));
+        lines.append(&mut diff);
     }
     let body = if lines.is_empty() {
         DiffBody::Placeholder("No working tree diff is available for this file.".to_string())

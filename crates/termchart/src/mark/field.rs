@@ -87,6 +87,7 @@ impl Mark for Density {
                 index: rows[0],
                 points,
                 series: Vec::new(),
+                z: Vec::new(),
             });
         }
     }
@@ -227,6 +228,7 @@ impl Mark for Heatmap {
             index: rows[0],
             points,
             series: Vec::new(),
+            z: Vec::new(),
         });
     }
 

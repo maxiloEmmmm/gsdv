@@ -272,3 +272,27 @@ fn table_column_widths_fill_available_width() {
     assert_eq!(widths.iter().sum::<f32>(), 1000.0);
     assert!(widths.iter().all(|width| *width >= 72.0));
 }
+
+#[test]
+fn parse_markdown_turns_chart_fences_into_chart_blocks() {
+    let blocks = parse_markdown(
+        "```chart json\n{\"height\": 200}\n```\n\n```json\n{}\n```\n\n> ```chart\n> {}\n> ```\n",
+    );
+
+    let [
+        MarkdownBlock::Chart(chart),
+        MarkdownBlock::CodeBlock { language, .. },
+        MarkdownBlock::Quote(quoted),
+    ] = blocks.as_slice()
+    else {
+        panic!("expected chart, code block and quote: {blocks:?}");
+    };
+    assert_eq!(chart.source.as_ref(), "{\"height\": 200}\n");
+    assert_eq!(chart.size.height_px, Some(200));
+    assert_eq!(language.as_deref(), Some("json"));
+    assert!(matches!(quoted.as_slice(), [MarkdownBlock::Chart(_)]));
+
+    let mut charts = Vec::new();
+    collect_chart_blocks(&blocks, &mut charts);
+    assert_eq!(charts.len(), 2);
+}

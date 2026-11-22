@@ -1,12 +1,15 @@
 pub(crate) mod agent;
 pub(crate) mod agent_status_hook;
 mod app;
+mod chart_block;
+pub(crate) mod chart_check;
 mod data;
 mod diff_viewer;
 mod glow_gravity_lens;
 pub(crate) mod hook;
 mod i18n;
 mod local_image;
+mod markdown_chart;
 mod markdown_preview;
 mod outline;
 mod perf_log;

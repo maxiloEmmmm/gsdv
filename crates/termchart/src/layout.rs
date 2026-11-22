@@ -5,7 +5,7 @@
 use crate::canvas::Resolution;
 use crate::color::Rgb;
 use crate::coord::{CoordKind, Coordinate};
-use crate::data::{Row, Value};
+use crate::data::{Row, Table, Value};
 use crate::expr::{Expr, RowScope};
 /// 坐标轴选项（`axis.x` 可以是数组）与主坐标轴的选取：两个后端共用。
 pub use crate::guide::{main_guides, primary_guide};
@@ -875,7 +875,8 @@ fn layout_view(
     let axis_x = x_key.and_then(|i| main_axis("x", i));
     let axis_y = y_key.and_then(|i| main_axis("y", i));
     // G2 不给 theta 与 helix 画坐标轴（helix 的刻度会叠在螺旋上）。
-    let show_axes = !kind.theta && !kind.helix;
+    // 3D 的坐标轴画在场景里（`three::draw_axes`），不占绘图区四周。
+    let show_axes = !kind.theta && !kind.helix && !kind.three;
     // 直角坐标：竖轴（左）、横轴（下）。转置时 x 在左、y 在下。
     let (left_axis, bottom_axis) = if kind.transposed {
         (axis_x.as_ref(), axis_y.as_ref())
@@ -1048,6 +1049,7 @@ fn layout_view(
             labels: Vec::new(),
             captions: Vec::new(),
             widgets: Vec::new(),
+            style: Opt::Null,
         };
     }
     // 带比例尺对齐整格（见 `Scale::snap_to_cells`）：每个带宽度取整、起点取整，步长可以是小数。
@@ -1058,7 +1060,7 @@ fn layout_view(
     let mut widget_specs = widget_specs;
     // 类别比格子多（一格一类都放不下）时不挤压：只显示放得下的连续一段类别，配一条滚动条
     // （`terminal.overflow: "squeeze"` 关闭，退回按小数位置挤在一起）。
-    let auto_viewports = if kind.polar || slot.measure {
+    let auto_viewports = if kind.polar || kind.three || slot.measure {
         Vec::new()
     } else {
         overflow_viewports(
@@ -1080,7 +1082,7 @@ fn layout_view(
     };
     let before_snap = (plot_w, plot_h);
     let mut capped = false;
-    if !kind.polar {
+    if !kind.polar && !kind.three {
         for (si, desc) in view.scales.iter().enumerate() {
             if !(desc.kind == Kind::Band && (&*desc.name == "x" || &*desc.name == "y")) {
                 continue;
@@ -1166,7 +1168,16 @@ fn layout_view(
         plan.rect = rect;
         return plan;
     }
-    let (coord, kind) = Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    let (mut coord, kind) =
+        Coordinate::new(coord_opts, plot_x, plot_y, plot_w, plot_h, options.aspect);
+    if kind.three {
+        coord.three = Some(Arc::new(crate::three::Projection::new(
+            view.opts.get("_three"),
+            state.rotation.get(&vi).copied().unwrap_or((0.0, 0.0)),
+            (plot_x, plot_y, plot_w, plot_h),
+            options.aspect,
+        )));
+    }
     // ---- 位置比例尺：按绘图区实例化 ----
     let horizontal_len = if kind.polar { coord.square().2 } else { plot_w };
     let vertical_len = if kind.polar { coord.square().3 } else { plot_h };
@@ -1193,6 +1204,8 @@ fn layout_view(
             axis_y.as_ref().map(|a| &a.opts)
         };
         let target = match axis_o {
+            // 3D：刻度沿透视缩短的棱排列，网格画在三面墙上，刻度少一些才看得清。
+            _ if kind.three => 5,
             Some(o) if along_x => tick_target(o, horizontal_len as i32, 10),
             Some(o) => tick_target(o, vertical_len as i32, 3),
             None => 5,
@@ -1307,11 +1320,16 @@ fn layout_view(
         let polar_ticks = |a: &AxisSpec| -> Vec<Tick> {
             tick_labels(&scales[a.scale], &a.opts, 10)
                 .into_iter()
-                .map(|(value, pos, label)| Tick {
-                    label,
-                    value,
-                    pos,
-                    show: true,
+                .map(|(value, pos, label)| {
+                    let (fill, stroke) = tick_colors(&a.opts, &value, &label);
+                    Tick {
+                        label,
+                        value,
+                        pos,
+                        show: true,
+                        fill,
+                        stroke,
+                    }
                 })
                 .collect()
         };
@@ -1541,6 +1559,7 @@ fn layout_view(
         labels,
         captions,
         widgets,
+        style: view_style(view),
     }
 }
 
@@ -1736,11 +1755,14 @@ fn axis_ticks(
         };
         let (cx, cy) = coord.map(norm);
         let pos = if horizontal { cx } else { cy };
+        let (fill, stroke) = tick_colors(o, &v, &label);
         ticks.push(Tick {
             label,
             value: v,
             pos,
             show: true,
+            fill,
+            stroke,
         });
     }
     // 横轴避让：相邻标签至少间隔 1 格；放不下时按步长隐藏。
@@ -1918,6 +1940,41 @@ pub fn build_elements(
         }) {
             color = c;
         }
+        // 渐变 / 图案填充（线类 mark 也看描边）：逐子像素着色，`color` 取它的代表色。
+        // 颜色比例尺的值域也可以是渐变（G2 gauge 的 `scale.color.range`）。
+        let texture = style_texture(style, "fill", row_ref)
+            .or_else(|| {
+                stroke_colored
+                    .then(|| style_texture(style, "stroke", row_ref))
+                    .flatten()
+            })
+            .or_else(|| {
+                color_scale
+                    .and_then(|s| s.map_str(&color_value))
+                    .and_then(|n| crate::texture::Texture::parse(&n))
+            })
+            .map(Arc::new);
+        if let Some(c) = texture.as_ref().and_then(|t| t.representative()) {
+            color = c;
+        }
+        // rough 渲染器（G 插件）的 `fillStyle`：阴影线、交叉线、点等手绘填充。`colorAttribute:
+        // 'fillStyle'` 时颜色通道映射出来的是填充样式名。
+        let texture = texture.or_else(|| {
+            let fill_style = if style.get("colorAttribute").str() == Some("fillStyle") {
+                color_scale.and_then(|s| s.map_str(&color_value))
+            } else {
+                style.get("fillStyle").arc_str()
+            }?;
+            let lw = style.get("lineWidth").num().unwrap_or(1.0);
+            // 示例按白色页面写的黑色线条在终端底色上看不见：退回主题文字色。
+            let page = theme.background.unwrap_or(Rgb(30, 30, 30));
+            let ink = if color.contrast(page) < 2.0 {
+                theme.text.fg.unwrap_or(Rgb(200, 200, 200))
+            } else {
+                color
+            };
+            crate::texture::Texture::rough(&fill_style, ink, lw).map(Arc::new)
+        });
         if let Some(c) = st.channel("color").filter(|c| c.visual)
             && let Some(rgb) = c
                 .column
@@ -2083,16 +2140,113 @@ pub fn build_elements(
             resolution,
             point_colors,
             point_sizes,
+            texture,
+            z: g.z,
+            anim: element_anim(st, &values, r),
         });
     }
-    if !pixel {
-        m.mark.fit(
-            &mut out[first_element..],
-            coord,
-            kind,
-            terminal_res.is_some(),
-        );
+    if pixel {
+        return;
     }
+    m.mark.fit(
+        &mut out[first_element..],
+        coord,
+        kind,
+        terminal_res.is_some(),
+    );
+    // 图案填充是子像素点阵：整个 mark 改用盲文（2×4，最细；盖满的格子背景色作图案底色、
+    // 点作图案前景）。块字形一格只有一两个像素，图案画不出来。
+    if terminal_res.is_none()
+        && out[first_element..]
+            .iter()
+            .any(|e| e.texture.as_ref().is_some_and(|t| t.is_pattern()))
+    {
+        for el in &mut out[first_element..] {
+            el.resolution = Resolution::Braille;
+        }
+    }
+}
+
+/// 刻度的标签颜色与刻度线颜色（G2 `labelFill` / `tickStroke`：颜色，或以刻度
+/// `{value, label}` 为 `d` 的表达式）。
+pub(crate) fn tick_colors(o: &Opt, value: &Value, label: &str) -> (Option<Rgb>, Option<Rgb>) {
+    if o.get("labelFill").is_null() && o.get("tickStroke").is_null() {
+        return (None, None);
+    }
+    let table = Table::from_rows(vec![vec![
+        ("value", value.clone()),
+        ("label", Value::from(label)),
+    ]]);
+    let row = Row {
+        table: &table,
+        index: 0,
+    };
+    (
+        style_key_color(o, "labelFill", row),
+        style_key_color(o, "tickStroke", row),
+    )
+}
+
+/// 视图区域样式：主题的 `view` 与 spec 的 `viewStyle` 合并（G2 `Object.assign({}, theme.view, style)`）。
+fn view_style(view: &ViewPrep) -> Opt {
+    let mut out = view.opts.at("theme.view").clone();
+    let own = view.opts.get("viewStyle");
+    if !own.is_null() {
+        out.merge(own);
+    }
+    if out.as_obj().is_some_and(|o| o.0.is_empty()) {
+        Opt::Null
+    } else {
+        out
+    }
+}
+
+/// 按图元指定的动画参数：`enterType` / `enterDelay` / `enterDuration` / `enterEasing`
+/// （update、exit 同理）通道。延迟、时长取比例尺映射后的值（毫秒；G2 默认 enterDelay 映射到
+/// [0, 1000]、enterDuration 到 [300, 1000]，常量与视觉通道原样）。
+fn element_anim(
+    st: &MarkState,
+    values: &HashMap<Arc<str>, Vec<f64>>,
+    row: usize,
+) -> Option<Arc<crate::animate::ElementAnim>> {
+    use crate::animate::{ElementAnim, Override};
+    if !st.channels.iter().any(|c| {
+        ["enter", "update", "exit"]
+            .iter()
+            .any(|p| c.name.starts_with(p))
+    }) {
+        return None;
+    }
+    let phase = |p: &str| -> Override {
+        let text = |suffix: &str| -> Option<Arc<str>> {
+            let v = st.channel(&format!("{p}{suffix}"))?.column.get(row);
+            match v {
+                Value::Str(s) => Some(s),
+                Value::Bool(false) => Some(Arc::from("false")),
+                _ => None,
+            }
+        };
+        let num = |suffix: &str| -> Option<f64> {
+            let name = format!("{p}{suffix}");
+            values
+                .get(name.as_str())
+                .map(|v| v[row])
+                .filter(|v| v.is_finite())
+                .or_else(|| st.channel(&name)?.column.get(row).as_f64())
+        };
+        Override {
+            kind: text("Type"),
+            delay: num("Delay"),
+            duration: num("Duration"),
+            easing: text("Easing"),
+        }
+    };
+    let anim = ElementAnim {
+        enter: phase("enter"),
+        update: phase("update"),
+        exit: phase("exit"),
+    };
+    (anim != ElementAnim::default()).then(|| Arc::new(anim))
 }
 
 fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
@@ -2116,6 +2270,33 @@ fn style_color(style: &Opt, row: Row<'_>, area_mark: bool) -> Option<Rgb> {
         }
     }
     None
+}
+
+/// style 里某个颜色键的纹理（渐变字符串、图案对象，或求出它们的表达式 / 回调）。
+fn style_texture(style: &Opt, key: &str, row: Row<'_>) -> Option<crate::texture::Texture> {
+    use crate::texture::Texture;
+    let value = style.get(key);
+    match value {
+        Opt::Str(s) => Texture::parse(s).or_else(|| match Expr::parse(s) {
+            Ok(e) => match e.eval(&RowScope { row, value: None }) {
+                Value::Str(v) => Texture::parse(&v),
+                _ => None,
+            },
+            Err(_) => None,
+        }),
+        Opt::Obj(_) => match value.expr_src() {
+            Some(src) => match Expr::parse(src).ok()?.eval(&RowScope { row, value: None }) {
+                Value::Str(v) => Texture::parse(&v),
+                _ => None,
+            },
+            None => Texture::from_opt(&crate::opts::eval_object(value, row)),
+        },
+        Opt::Func(f) => match f(row, None) {
+            Value::Str(v) => Texture::parse(&v),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// style 里某个颜色键（常量、表达式或回调）求出的颜色。

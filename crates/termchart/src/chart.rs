@@ -38,12 +38,17 @@ pub struct Chart {
     options: LayoutOptions,
     window: Option<usize>,
     animation: Option<(Instant, Duration)>,
+    /// 当前动画的基准时长（没有单独指定时长的图元用它）。
+    anim_base: Duration,
+    /// 动画刚开始：渲染前按图元的延迟、时长重新算整段时长。
+    extent_dirty: bool,
     animate_updates: bool,
     pending_animation: bool,
     stable_colors: bool,
     color_memory: std::collections::HashMap<(Arc<str>, Arc<str>), Vec<Value>>,
     x_window: Option<(String, f64)>,
     keyframes: Option<crate::keyframe::Clock>,
+    images: crate::image::ImageStore,
 }
 
 impl Chart {
@@ -61,12 +66,15 @@ impl Chart {
             options: LayoutOptions::default(),
             window: None,
             animation: None,
+            anim_base: Duration::ZERO,
+            extent_dirty: false,
             animate_updates: false,
             pending_animation: false,
             stable_colors: true,
             color_memory: std::collections::HashMap::new(),
             x_window: None,
             keyframes: crate::keyframe::Clock::new(&spec),
+            images: crate::image::ImageStore::default(),
             spec,
         }
     }
@@ -304,7 +312,7 @@ impl Chart {
         }
         self.prepared = Some(prepared);
         self.error = None;
-        self.plan_key = None;
+        // 不清 plan_key：版本号变化已让布局缓存失效，保留旧 key 才能判断"数据变了"并播放 update 动画。
         self.version += 1;
         if self.animate_updates {
             self.pending_animation = true;
@@ -314,6 +322,65 @@ impl Chart {
     /// 在任意线程执行 prepare（不需要 `Chart`）。
     pub fn prepare_spec(spec: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
         prepare(spec, registry)
+    }
+
+    /// 提供一张图片（G2 image mark 的 `src`）：远程 URL、本地文件由宿主读取后交给图表
+    /// （库不做 IO）。PNG 会解码出像素（字符格里按半块显示）；其他格式只有终端图片协议能显示。
+    pub fn provide_image(
+        &mut self,
+        src: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), crate::image::ImageError> {
+        let image = crate::image::LoadedImage::from_bytes(bytes)?;
+        self.images.insert(src, image);
+        Ok(())
+    }
+
+    /// 提供宿主自己解码好的图片（RGBA8，行优先）。
+    pub fn provide_image_rgba(
+        &mut self,
+        src: &str,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), crate::image::ImageError> {
+        let image = crate::image::LoadedImage::from_rgba(width, height, rgba)?;
+        self.images.insert(src, image);
+        Ok(())
+    }
+
+    /// 当前布局里还缺的图片地址（不是 `data:` URI、也还没提供）。宿主读取后调用
+    /// [`Chart::provide_image`]，再重绘。
+    pub fn image_sources(&self) -> Vec<String> {
+        let Some(plan) = &self.plan else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for el in &plan.elements {
+            let image_mark = plan
+                .marks
+                .get(el.view)
+                .and_then(|m| m.get(el.mark))
+                .is_some_and(|(_, _, kind)| &**kind == "image");
+            if !image_mark {
+                continue;
+            }
+            let src = el.text.clone().or_else(|| {
+                plan.marks[el.view][el.mark]
+                    .1
+                    .at("style.src")
+                    .str()
+                    .map(str::to_string)
+            });
+            if let Some(src) = src
+                && crate::image::needs_host(&src)
+                && !self.images.has(&src)
+                && !out.contains(&src)
+            {
+                out.push(src);
+            }
+        }
+        out
     }
 
     /// 最近一次 prepare 的错误。
@@ -342,14 +409,14 @@ impl Chart {
             // 数据变化（版本号变了）才做 morph；尺寸或状态变化不动画。
             if self.pending_animation && self.plan_key.is_some_and(|k| k.3 != self.version) {
                 // 上一段动画还没播完：从画面上此刻的样子出发，而不是从上一段的终点跳过去。
-                let progress = self.progress(now);
+                let clock = self.clock(now);
                 self.previous = match (old, self.previous.take()) {
-                    (Some(target), Some(from)) if progress < 1.0 => {
-                        Some(crate::animate::snapshot(&target, &from, progress))
+                    (Some(target), Some(from)) if clock.progress < 1.0 => {
+                        Some(crate::animate::snapshot(&target, &from, clock))
                     }
                     (old, _) => old,
                 };
-                self.animation = Some((now, self.duration()));
+                self.start_animation(now, self.duration());
             }
             // timingKeyframe 换帧：上一帧按 key / groupKey 配对后做 morph。
             if let Some(k) = &mut self.keyframes
@@ -360,7 +427,8 @@ impl Chart {
                     (Some(p), Some(pp)) => Some(crate::keyframe::bridge(&p, next, &pp, &prepared)),
                     _ => None,
                 };
-                self.animation = Some((t0, k.timeline.duration));
+                let d = k.timeline.duration;
+                self.start_animation(t0, d);
             }
             self.pending_animation = false;
             self.plan_key = Some(key);
@@ -386,15 +454,33 @@ impl Chart {
             .num()
             .unwrap_or(600.0);
         self.previous = None;
-        self.animation = Some((now, Duration::from_millis(ms.max(0.0) as u64)));
+        self.start_animation(now, Duration::from_millis(ms.max(0.0) as u64));
     }
 
-    fn progress(&self, now: Instant) -> f64 {
+    /// 开始一段动画：`base` 是没有单独指定时长的图元所用的时长；整段时长在渲染前按图元的
+    /// 延迟、时长（`enterDelay` 等通道、mark 的 `animate`）补算。
+    fn start_animation(&mut self, start: Instant, base: Duration) {
+        self.animation = Some((start, base));
+        self.anim_base = base;
+        self.extent_dirty = true;
+    }
+
+    fn clock(&self, now: Instant) -> crate::animate::Clock {
         match self.animation {
-            Some((start, d)) if !d.is_zero() => {
-                (now.saturating_duration_since(start).as_secs_f64() / d.as_secs_f64()).min(1.0)
+            Some((start, d)) => {
+                let elapsed = now.saturating_duration_since(start).as_secs_f64() * 1e3;
+                let total = d.as_secs_f64() * 1e3;
+                crate::animate::Clock {
+                    elapsed,
+                    progress: if total > 0.0 {
+                        (elapsed / total).min(1.0)
+                    } else {
+                        1.0
+                    },
+                    base: self.anim_base.as_secs_f64() * 1e3,
+                }
             }
-            _ => 1.0,
+            None => crate::animate::Clock::DONE,
         }
     }
 
@@ -417,8 +503,16 @@ impl Chart {
             }
             return &self.raster;
         }
-        let progress = self.progress(now);
-        if progress >= 1.0 {
+        if self.extent_dirty
+            && let (Some((start, base)), Some(plan)) = (self.animation, self.plan.as_ref())
+        {
+            let base_ms = base.as_secs_f64() * 1e3;
+            let total = crate::animate::extent(plan, self.previous.as_ref(), base_ms).max(base_ms);
+            self.animation = Some((start, Duration::from_secs_f64(total / 1e3)));
+            self.extent_dirty = false;
+        }
+        let clock = self.clock(now);
+        if clock.progress >= 1.0 {
             self.animation = None;
             self.previous = None;
         }
@@ -428,7 +522,10 @@ impl Chart {
             state,
             Frame {
                 previous: self.previous.as_ref(),
-                progress,
+                progress: clock.progress,
+                images: Some(&self.images),
+                elapsed: clock.elapsed,
+                base: clock.base,
             },
             &mut self.raster,
         );

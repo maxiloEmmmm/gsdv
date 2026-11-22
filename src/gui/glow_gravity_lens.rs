@@ -117,8 +117,8 @@ impl GravityLensGlResources {
         if viewport.width_px == 0 || viewport.height_px == 0 {
             return;
         }
-        let width = viewport.width_px as i32;
-        let height = viewport.height_px as i32;
+        let width = viewport.width_px;
+        let height = viewport.height_px;
         self.ensure_texture_size(gl, width, height);
 
         unsafe {

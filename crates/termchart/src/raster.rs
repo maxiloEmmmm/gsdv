@@ -91,6 +91,7 @@ pub struct Raster {
     height: u16,
     cells: Vec<Cell>,
     hits: Vec<u32>,
+    images: Vec<crate::image::ImagePlacement>,
 }
 
 impl Raster {
@@ -116,6 +117,38 @@ impl Raster {
         );
         self.hits.clear();
         self.hits.resize(n, NO_ELEMENT);
+        self.images.clear();
+    }
+
+    /// 图片放置（G2 image mark）。字符格里已经按半块画了图片（或占位）；终端支持图片协议时，
+    /// 适配器在这些位置画出原图。
+    pub fn images(&self) -> &[crate::image::ImagePlacement] {
+        &self.images
+    }
+
+    /// 记录一处图片放置（裁剪到画布内，完全在画布外的忽略）。
+    pub fn push_image(&mut self, mut placement: crate::image::ImagePlacement) {
+        let (w, h) = (i32::from(self.width), i32::from(self.height));
+        let (x0, y0) = (placement.x.max(0), placement.y.max(0));
+        let x1 = (placement.x + i32::from(placement.cols)).min(w);
+        let y1 = (placement.y + i32::from(placement.rows)).min(h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        // 被裁掉一部分的图片不能用协议原样画出来（会画出界）：只保留完整在画布里的。
+        if (x0, y0, x1, y1)
+            != (
+                placement.x,
+                placement.y,
+                placement.x + i32::from(placement.cols),
+                placement.y + i32::from(placement.rows),
+            )
+        {
+            return;
+        }
+        placement.x = x0;
+        placement.y = y0;
+        self.images.push(placement);
     }
 
     /// 宽（格）。
