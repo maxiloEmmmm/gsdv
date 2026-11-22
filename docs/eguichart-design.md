@@ -118,10 +118,18 @@ crates/eguichart/
 - 图案（`pattern`）：`dot` / `line` / `square`，裁剪到图元多边形内的几何。
 - 文字：`TextShape` 支持旋转（`angle`）；对齐（textAlign / textBaseline）按 G2 语义换算锚点。
 - 自定义图形（`gtree.rs`）：termchart `shape` 的 G 图形树（spec 里的树或注册闭包的返回值）按真实像素画：
-  `g`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`path`、`text`，`transform`、透明度、渐变、
-  虚线。接入点：shape mark 的 `style.render`、`<mark>.<shape>` 图元形状闭包、仪表盘 `pointerShape` /
-  `pinShape`、图例 `symbol.<名字>`。尚未接入：liquid `shape`、slider `handleIconShape`、框选
-  `maskHandle*Render`、图片（`image` 节点、图片图例标记）。
+  `g`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon`、`path`、`text`、`image`，`transform`、透明度、
+  渐变、虚线。接入点：shape mark 的 `style.render`、`<mark>.<shape>` 图元形状闭包、仪表盘 `pointerShape` /
+  `pinShape`（没给时画 G2 默认的线指针与白心轴心）、liquid `style.shape`（内置 circle / rect / pin / diamond /
+  triangle 或闭包 `shape(x, y, r)`）、slider `handleIconShape`、框选 `maskHandleWRender` / `maskHandleERender`、
+  图例 `symbol.<名字>` 与 `itemMarker`（名字、图形树、图片地址，或按项求值的回调 / 表达式）。
+- 水波图（`liquid.rs`）：G2 `shape/liquid`：背景、裁到 `半径 + border / 2` 形状里的水波（Greiner–Hormann
+  求交，凹形状也正确；静止帧几层水波重合，合成成一层）、背景色间隔圈、外框、中心文字。
+- 图片（`image.rs`）：image mark、图形树的 `image` 节点、图例图片标记。数据来自 termchart 的 `ImageStore`
+  （宿主 `Chart::provide_image`）或 `data:` URI；PNG / JPEG / GIF / WebP 解码、SVG 光栅化（feature `svg`，
+  resvg）都在后台线程，纹理按内容缓存在 egui 上下文里，完成后请求重绘；解码中的那一帧不进网格缓存。
+  `Chart::image_sources()` 列出还缺的地址（含图形树、图例里用到的）。离屏渲染同步解码。
+- 粗线的尖角（转角 > ~150°）按 SVG `miterlimit` 的效果断开，闭合线去掉与起点重合的终点（否则斜接出刺）。
 - 主题：`dark` / `classicDark`，或任何背景是深色（相对亮度 < 0.2，例如 gsdv 暗色模式注入的宿主背景）的主题
   用深色 token（文字 / 刻度 0.65、网格 0.15）；宿主背景时视图不铺 #141414。gsdv 浅色主题刻度文字 0.5
   （WCAG ≥ 3）。
