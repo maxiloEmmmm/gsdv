@@ -2,6 +2,23 @@ use super::*;
 use crate::data::Table;
 use crate::opt;
 
+#[test]
+fn bin_edges_follow_d3_bin_nice_and_tick_increment() {
+    // d3.bin().thresholds(10)([0.5, 1.2, 3.7, 9.9]) → x0 0, x1 10, step 1.
+    let edges = d3_bin_edges(0.5, 9.9, 10);
+    assert_eq!(edges, (0..=10).map(f64::from).collect::<Vec<_>>());
+    // Max exactly on a tick: the last bin extends one step so it holds the max.
+    let edges = d3_bin_edges(0.0, 10.0, 5);
+    assert_eq!(edges, vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]);
+    // d3 steps are 1 / 2 / 5 × 10ⁿ (no Wilkinson 2.5 / 3 / 4 steps).
+    let edges = d3_bin_edges(3.0, 47.0, 4);
+    assert_eq!(edges, vec![0.0, 10.0, 20.0, 30.0, 40.0, 50.0]);
+    // Degenerate range: one bin.
+    assert_eq!(d3_bin_edges(5.0, 5.0, 10), vec![5.0, 5.0]);
+    // Huge counts are clamped.
+    assert!(d3_bin_edges(0.0, 1.0, usize::MAX).len() <= 10_002);
+}
+
 fn state(rows: Vec<Vec<(&str, Value)>>, encode: &[(&str, &str)]) -> MarkState {
     let table = Arc::new(Table::from_rows(rows));
     let channels = encode
