@@ -261,6 +261,25 @@ fn cases() -> Vec<Case> {
         no_rebuild: true,
         stale: false,
     });
+    // 1b. 深色主题：默认描边是 G2 dark 的 colorBlack（#fff），不是看不见的黑色。
+    v.push(Case {
+        name: "bars_hover_highlight_dark",
+        limit: 0.015,
+        spec: bars_spec(
+            r#","theme":"dark","interaction":{"elementHighlight":true},"state":{"inactive":{"opacity":0.3}}"#,
+        ),
+        inputs: vec![],
+        edit: Some(|s, chart| {
+            let (x, y) = element_center(chart, |e| &*e.x_value.to_key() == "G03");
+            let actions = chart.handle(s, Input::Move(x, y));
+            for a in actions {
+                s.apply(a);
+            }
+            s.pointer = None;
+        }),
+        no_rebuild: true,
+        stale: false,
+    });
     // 2. 散点（逐个图元）：按颜色高亮，active 改描边、inactive 改透明度。
     v.push(Case {
         name: "scatter_highlight_by_color",
@@ -573,4 +592,31 @@ fn state_change_during_animation_applies_to_interpolated_instances() {
         tolerant <= 0.015 && strict <= 0.12,
         "strict {strict} tolerant {tolerant}"
     );
+}
+
+/// 默认 active / selected 描边跟主题：浅色 #000（与 G2 相同），深色 #fff（G2 dark 的 colorBlack）。
+#[test]
+fn default_state_stroke_follows_theme() {
+    let mut off = Offscreen::new();
+    for (theme, want) in [
+        ("", egui::Color32::BLACK),
+        (r#","theme":"dark""#, egui::Color32::WHITE),
+    ] {
+        let mut chart = Chart::from_json(&bars_spec(theme)).expect("spec");
+        let state = ChartState::default();
+        render_cpu(&mut off, &mut chart, &state);
+        let plan = chart.plan().expect("plan");
+        let view = &plan.views[0];
+        assert_eq!(eguichart::paint::state_stroke(view), want, "{theme}");
+        let st = eguichart::paint::apply_state(
+            &plan.styles[0],
+            eguichart::paint::ElemState::Active,
+            &termchart::opts::Opt::Null,
+            eguichart::paint::state_stroke(view),
+        );
+        assert!(
+            matches!(st.stroke, Some(eguichart::style::Paint::Solid(c)) if c == want),
+            "{theme}"
+        );
+    }
 }

@@ -80,6 +80,9 @@ pub fn create(t: &Tokens) -> Opt {
         "padding" => "auto",
         "margin" => 16.0,
         "color" => default,
+        // elementHighlight / elementSelect 的默认描边（G2 写死 `#000`；深色主题用 G2 dark 的
+        // `colorBlack` #fff，否则黑描边在深底上看不见）。
+        "stateStroke" => if t.dark { "#ffffff" } else { "#000000" },
         "viewFill" => t.background.map_or(Opt::Null, Opt::from),
         "enter" => opt!{"duration" => 300.0, "delay" => 0.0},
         "update" => opt!{"duration" => 300.0, "delay" => 0.0},

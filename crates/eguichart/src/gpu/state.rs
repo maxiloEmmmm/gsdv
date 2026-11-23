@@ -13,6 +13,7 @@
 use super::ChartGpu;
 use crate::paint::ElemState;
 use crate::plan::Plan;
+use egui::Color32;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -112,8 +113,8 @@ struct StateGlobal {
 
 /// 把一种状态的 G2 样式（`state.<key>`）换成 shader 的倍数 / 覆盖，与 [`crate::paint::apply_state`] 相同。
 /// 填充 / 描边覆盖是渐变时返回 `None`（GPU 状态表达不了，场景退回烘焙状态）。
-pub fn state_style(mark_opts: &Opt, s: ElemState) -> Option<StateStyle> {
-    let (key, default_stroke) = match s {
+pub fn state_style(mark_opts: &Opt, s: ElemState, default_stroke: Color32) -> Option<StateStyle> {
+    let (key, adds_stroke) = match s {
         ElemState::Normal => return Some(StateStyle::IDENTITY),
         ElemState::Active => ("active", true),
         ElemState::Selected => ("selected", true),
@@ -122,8 +123,9 @@ pub fn state_style(mark_opts: &Opt, s: ElemState) -> Option<StateStyle> {
     };
     let o = mark_opts.at("state").get(key);
     let mut st = StateStyle::IDENTITY;
-    if default_stroke && o.is_null() {
+    if adds_stroke && o.is_null() {
         st.flags = DEFAULT_STROKE;
+        st.stroke = super::scene::pack(default_stroke);
         return Some(st);
     }
     let opacity = o.get("opacity").num().map(|v| v as f32);
@@ -274,7 +276,7 @@ impl StateMeta {
                 .into_iter()
                 .enumerate()
                 {
-                    match state_style(opts, s) {
+                    match state_style(opts, s, crate::paint::state_stroke(view)) {
                         Some(x) => st[j] = x,
                         None => m.ok = false,
                     }

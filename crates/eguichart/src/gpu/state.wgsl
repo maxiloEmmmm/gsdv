@@ -149,7 +149,7 @@ fn st_stroke(s: St, c: u32) -> u32 {
         return s.style.stroke;
     }
     if (s.style.flags & 8u) != 0u {
-        return 0xFF000000u;
+        return s.style.stroke;  // 主题的默认状态描边（浅色 #000，深色 #fff）
     }
     if s.style.stroke_k == 1.0 {
         return c;

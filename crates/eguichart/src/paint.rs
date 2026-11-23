@@ -67,9 +67,27 @@ pub fn in_region(state: &ChartState, view: usize, c: (f32, f32)) -> bool {
         .is_some_and(|(v, r)| v == view && c.0 >= r[0] && c.0 <= r[2] && c.1 >= r[1] && c.1 <= r[3])
 }
 
-/// 叠加状态样式（mark 的 `state.active` 等；G2 默认 active / selected 加 1px 黑色描边）。
-pub fn apply_state(st: &ElemStyle, s: ElemState, mark_opts: &Opt) -> ElemStyle {
-    let (key, default_stroke) = match s {
+/// 视图的默认状态描边色（主题 `stateStroke`：浅色 #000 与 G2 相同，深色 #fff）。
+pub fn state_stroke(view: &ViewPlan) -> Color32 {
+    view.theme
+        .get("stateStroke")
+        .str()
+        .and_then(|s| match crate::style::parse_paint(s, 1.0) {
+            Some(Paint::Solid(c)) => Some(c),
+            _ => None,
+        })
+        .unwrap_or(Color32::BLACK)
+}
+
+/// 叠加状态样式（mark 的 `state.active` 等；G2 默认 active / selected 加 1px 描边，颜色
+/// `default_stroke` 见 [`state_stroke`]）。
+pub fn apply_state(
+    st: &ElemStyle,
+    s: ElemState,
+    mark_opts: &Opt,
+    default_stroke: Color32,
+) -> ElemStyle {
+    let (key, adds_stroke) = match s {
         ElemState::Normal => return st.clone(),
         ElemState::Active => ("active", true),
         ElemState::Selected => ("selected", true),
@@ -78,8 +96,8 @@ pub fn apply_state(st: &ElemStyle, s: ElemState, mark_opts: &Opt) -> ElemStyle {
     };
     let o = mark_opts.at("state").get(key);
     let mut out = st.clone();
-    if default_stroke && o.is_null() {
-        out.stroke = Some(Paint::Solid(Color32::BLACK));
+    if adds_stroke && o.is_null() {
+        out.stroke = Some(Paint::Solid(default_stroke));
         out.line_width = out.line_width.max(1.0);
         return out;
     }
@@ -147,6 +165,7 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
     let full = Rect::from_min_size(pos2(0.0, 0.0), plan.size);
     let base_clip = canvas.clip();
     for (vi, view) in plan.views.iter().enumerate() {
+        let state_stroke = state_stroke(view);
         for (r, c) in &view.fills {
             canvas.rect(*r, [0.0; 4], Some(*c), None);
         }
@@ -198,7 +217,7 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     continue;
                 };
                 let s = elem_state(el, input.state, legend_active.as_deref());
-                let st = apply_state(st, s, opts);
+                let st = apply_state(st, s, opts, state_stroke);
                 let a = input.alpha.and_then(|a| a.get(i)).copied().unwrap_or(1.0);
                 // 窄于一个像素的柱子按像素列合并（见 `BarColumn`）。
                 if let Some(col) = subpixel_bar_column(kind, view, el, &st) {
@@ -237,7 +256,7 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     && (st.stroke.is_none() || st.line_width <= 0.0)
                     && let Some(g) = [ElemState::Active, ElemState::Selected]
                         .into_iter()
-                        .map(|x| apply_state(&st, x, opts))
+                        .map(|x| apply_state(&st, x, opts, state_stroke))
                         .find(|g| g.stroke.is_some() && g.line_width > 0.0)
                 {
                     canvas.begin_ghost();
@@ -587,7 +606,7 @@ fn paint_columns(
             ElemState::Normal => &cm.styles[c],
             s => styled
                 .entry((c, s as u8))
-                .or_insert_with(|| apply_state(&cm.styles[c], s, opts)),
+                .or_insert_with(|| apply_state(&cm.styles[c], s, opts, state_stroke(view))),
         };
         let template = templates
             .entry((c, s as u8))
