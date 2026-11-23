@@ -40,6 +40,21 @@ pub const DEFAULT_SYNC_BUDGET: Duration = Duration::from_micros(800);
 const DEFAULT_NS_PER_ROW: f64 = 4_000.0;
 /// 每次构建的固定开销估计（纳秒）。
 const BASE_NS: f64 = 150_000.0;
+/// 同一输入连续构建失败（后台崩溃、任务丢失）这么多次后不再重试：GPU 后端退回 CPU 路径，CPU 路径显示错误。
+pub const MAX_BUILD_FAILURES: u32 = 3;
+/// 构建失败后的第一次退避；之后每次翻倍，最多 [`BUILD_BACKOFF_MAX`]。
+const BUILD_BACKOFF: Duration = Duration::from_millis(100);
+const BUILD_BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+/// 同一输入（场景摘要）的构建失败记录。
+struct BuildFailures {
+    key: SceneKey,
+    /// 摘要里的 prepare 结果按地址比较：留住它，地址不会被新的 prepare 结果复用。
+    _prepared: Arc<Prepared>,
+    count: u32,
+    retry_at: Instant,
+    error: String,
+}
 
 #[derive(Clone, PartialEq)]
 struct PlanKey {
@@ -103,6 +118,16 @@ struct SceneState {
     replay_enter: bool,
     /// GPU 交互状态表达不了这张图（[`Chart::state_baked`]）：之后状态烘焙进场景。
     state_baked: bool,
+    /// 在构建的任务的输入摘要（失败时按它计数）。
+    building_key: Option<(SceneKey, Arc<Prepared>)>,
+    /// 构建失败记录（[`Chart::fail_build`]）：退避、超过次数后退回 CPU / 显示错误。
+    failures: Option<BuildFailures>,
+    /// 这张图不再构建（CPU 路径也失败了 [`MAX_BUILD_FAILURES`] 次）：画错误文字，换数据 / spec 后重试。
+    build_error: Option<(SceneKey, String, Arc<Prepared>)>,
+    /// 给了 GPU 后端、这张图却走 CPU 路径的原因（buffer 超过设备上限、GPU 构建反复失败；换数据或换后端时清掉）。
+    gpu_disabled: Option<String>,
+    /// termchart 的 prepare 失败时的关键帧（失败结果按它缓存，termchart 在输入变化时清掉错误）：之前每帧重跑失败的 prepare。
+    prepare_failed: Option<Option<(usize, usize)>>,
     /// GPU 后端（[`Chart::set_gpu`]）：有它时场景编译成 GPU buffer，没有时走 CPU 路径。
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::ChartGpu>,
@@ -152,6 +177,11 @@ impl Chart {
                 anim: None,
                 replay_enter: false,
                 state_baked: false,
+                building_key: None,
+                failures: None,
+                build_error: None,
+                gpu_disabled: None,
+                prepare_failed: None,
                 #[cfg(feature = "gpu")]
                 gpu: None,
             }),
@@ -171,11 +201,32 @@ impl Chart {
     /// 替换 spec。
     pub fn set_spec(&mut self, spec: Opt) {
         self.inner.set_spec(spec);
+        self.sc.gpu_disabled = None;
     }
 
     /// 替换数据。
     pub fn set_data(&mut self, table: Table) {
         self.inner.set_data(table);
+        self.sc.gpu_disabled = None;
+    }
+
+    /// prepare（结果由 termchart 缓存；失败按关键帧缓存在这里，不每帧重跑）。
+    fn prepared_now(&mut self) -> Option<Arc<Prepared>> {
+        if self.inner.error().is_some()
+            && self.sc.prepare_failed == Some(self.inner.keyframe_step())
+        {
+            return None;
+        }
+        match self.inner.prepare() {
+            Ok(p) => {
+                self.sc.prepare_failed = None;
+                Some(p.clone())
+            }
+            Err(_) => {
+                self.sc.prepare_failed = Some(self.inner.keyframe_step());
+                None
+            }
+        }
     }
 
     /// 文字框度量（对照 G2 node 快照时用 [`TextMetrics::G2_NODE`]）。
@@ -275,7 +326,7 @@ impl Chart {
         now: Instant,
     ) -> Option<Arc<Plan>> {
         self.inner.advance_keyframes(now);
-        let prepared = self.inner.prepare().ok()?.clone();
+        let prepared = self.prepared_now()?;
         let changed = !self
             .prepared
             .as_ref()
@@ -426,9 +477,14 @@ impl Chart {
 
     fn error_output(&self, fonts: &dyn Fonts, rect: Rect) -> Output {
         let mut canvas = Canvas::new(fonts, self.options.metrics, 1.0, rect.expand(4096.0));
-        if let Some(e) = self.inner.error() {
+        let text = match (self.inner.error(), &self.sc.build_error) {
+            (Some(e), _) => Some(format!("图表配置错误 {e}")),
+            (None, Some((_, e, _))) => Some(format!("图表构建失败 {e}")),
+            _ => None,
+        };
+        if let Some(text) = text {
             canvas.text(
-                &format!("图表配置错误 {e}"),
+                &text,
                 rect.min + egui::vec2(4.0, 4.0),
                 12.0,
                 egui::Color32::from_rgb(220, 80, 80),
@@ -440,9 +496,18 @@ impl Chart {
         canvas.finish()
     }
 
-    /// 动画进行中时下一帧的时间。
+    /// 动画进行中（或构建失败后等待重试）时下一帧的时间。
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
-        let a = self.anim.next_frame(now);
+        let retry = self
+            .sc
+            .failures
+            .as_ref()
+            .filter(|f| f.count < MAX_BUILD_FAILURES)
+            .map(|f| f.retry_at.max(now));
+        let a = match (self.anim.next_frame(now), retry) {
+            (Some(a), Some(r)) => Some(a.min(r)),
+            (a, r) => a.or(r),
+        };
         let k = self
             .inner
             .next_frame(now)
@@ -691,14 +756,43 @@ impl Chart {
     /// UI 线程用 egui-wgpu paint 回调画；`None`（默认）走 CPU 路径。换后端后下一帧重建场景。
     #[cfg(feature = "gpu")]
     pub fn set_gpu(&mut self, gpu: Option<crate::gpu::ChartGpu>) {
+        let same = match (&self.sc.gpu, &gpu) {
+            (Some(a), Some(b)) => a.device == b.device,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.sc.gpu_disabled = None;
+            self.sc.failures = None;
+            self.sc.build_error = None;
+        }
         self.sc.gpu = gpu;
+    }
+
+    /// 构建用的 GPU 后端（给了后端、且这张图没有退回 CPU 路径时）。
+    #[cfg(feature = "gpu")]
+    fn active_gpu(&self) -> Option<crate::gpu::ChartGpu> {
+        self.sc
+            .gpu
+            .clone()
+            .filter(|_| self.sc.gpu_disabled.is_none())
+    }
+
+    /// 给了 GPU 后端、这张图却走 CPU 路径的原因（buffer 超过设备上限、GPU 构建反复失败）。
+    pub fn gpu_fallback(&self) -> Option<&str> {
+        self.sc.gpu_disabled.as_deref()
+    }
+
+    /// 构建反复失败、不再重试时的错误（画在图表区域里）。
+    pub fn build_error(&self) -> Option<&str> {
+        self.sc.build_error.as_ref().map(|(_, e, _)| e.as_str())
     }
 
     /// 是否用 GPU 后端。
     pub fn uses_gpu(&self) -> bool {
         #[cfg(feature = "gpu")]
         {
-            self.sc.gpu.is_some()
+            self.sc.gpu.is_some() && self.sc.gpu_disabled.is_none()
         }
         #[cfg(not(feature = "gpu"))]
         {
@@ -758,7 +852,7 @@ impl Chart {
             images: self.inner.images().clone(),
             images_version: self.sc.images_version,
             #[cfg(feature = "gpu")]
-            gpu: self.sc.gpu.clone(),
+            gpu: self.active_gpu(),
             anim_source: self.wants_anim(),
             anim: None,
             gpu_state: self.uses_gpu_state(),
@@ -798,7 +892,7 @@ impl Chart {
     ) -> Option<SceneJob> {
         let size = rect.size();
         self.inner.advance_keyframes(now);
-        let prepared = self.inner.prepare().ok()?.clone();
+        let prepared = self.prepared_now()?;
         let key = self.scene_key(&prepared, size, state, ppp);
         if let Some(scene) = &self.sc.scene
             && scene.key == key
@@ -808,6 +902,20 @@ impl Chart {
             return None;
         }
         if self.sc.building.is_some() {
+            return None;
+        }
+        if self
+            .sc
+            .build_error
+            .as_ref()
+            .is_some_and(|(k, _, _)| *k == key)
+        {
+            return None;
+        }
+        if let Some(f) = &self.sc.failures
+            && f.key == key
+            && now < f.retry_at
+        {
             return None;
         }
         let reuse_plan = match &self.sc.scene {
@@ -853,7 +961,7 @@ impl Chart {
             rows,
             estimate: Duration::from_nanos(estimate_ns as u64),
             #[cfg(feature = "gpu")]
-            gpu: self.sc.gpu.clone(),
+            gpu: self.active_gpu(),
             anim_source: self.wants_anim(),
             anim,
             gpu_state: key.gpu_state,
@@ -914,15 +1022,64 @@ impl Chart {
             return false;
         }
         self.sc.building = Some(job.generation);
+        self.sc.building_key = Some((job.key, job.prepared.clone()));
         true
     }
 
-    /// 后台构建失败（任务被取消、崩溃）：清掉进行中的标记，下一帧重新请求。
+    /// 后台构建失败（任务被取消、崩溃）：清掉进行中的标记，按失败计数退避后重新请求。
+    /// [`SceneJob::try_build_progressive`] 捕获的 panic 信息在这里取回。
     pub fn abandon_build(&mut self, generation: u64) {
-        if self.sc.building == Some(generation) {
-            self.sc.building = None;
-            self.anim.thaw();
+        let error = build::take_failure(generation)
+            .unwrap_or_else(|| "background chart build failed".to_owned());
+        self.fail_build(generation, error);
+    }
+
+    /// 后台构建失败，带原因。同一输入连续失败时退避（第一次立即重试，之后 100 ms 起翻倍，最多 5 s）；失败 [`MAX_BUILD_FAILURES`] 次后
+    /// GPU 后端的图退回 CPU 路径（重新计数），CPU 路径的图不再重试、画错误文字（换数据 / spec 后重试）。
+    /// 之前失败后下一帧立即重发同一个任务，崩溃的构建无限循环。
+    pub fn fail_build(&mut self, generation: u64, error: String) {
+        if self.sc.building != Some(generation) {
+            return;
         }
+        self.sc.building = None;
+        self.anim.thaw();
+        let Some((key, prepared)) = self.sc.building_key.take() else {
+            return;
+        };
+        let count = match &self.sc.failures {
+            Some(f) if f.key == key => f.count + 1,
+            _ => 1,
+        };
+        // 第一次失败（常见是任务被取消）立即重试，之后 100 ms 起翻倍。
+        let backoff = match count {
+            1 => Duration::ZERO,
+            n => BUILD_BACKOFF
+                .saturating_mul(1 << (n - 2).min(16))
+                .min(BUILD_BACKOFF_MAX),
+        };
+        eprintln!("eguichart: scene build failed ({count}/{MAX_BUILD_FAILURES}): {error}");
+        if count >= MAX_BUILD_FAILURES {
+            self.sc.failures = None;
+            if self.uses_gpu() {
+                self.sc.gpu_disabled =
+                    Some(format!("GPU scene build failed {count} times: {error}"));
+            } else {
+                self.sc.build_error = Some((key, error, prepared));
+            }
+            return;
+        }
+        self.sc.failures = Some(BuildFailures {
+            key,
+            _prepared: prepared,
+            count,
+            retry_at: Instant::now() + backoff,
+            error,
+        });
+    }
+
+    /// 最近一次构建失败的原因（还在退避重试时）。
+    pub fn last_build_failure(&self) -> Option<&str> {
+        self.sc.failures.as_ref().map(|f| f.error.as_str())
     }
 
     /// 换入构建好的场景（O(1)；事件处理里调用）。比当前场景旧的丢弃，返回是否换入。
@@ -951,6 +1108,14 @@ impl Chart {
         }
         if self.sc.building == Some(scene.generation) {
             self.sc.building = None;
+            self.sc.building_key = None;
+        }
+        self.sc.failures = None;
+        if let Some(reason) = &scene.gpu_fallback
+            && self.sc.gpu_disabled.is_none()
+        {
+            eprintln!("eguichart: chart uses the CPU path: {reason}");
+            self.sc.gpu_disabled = Some(reason.clone());
         }
         if self
             .sc
@@ -1047,8 +1212,14 @@ impl Chart {
         let mut build = None;
         if let Some(job) = self.scene_job(rect, state, ppp, now) {
             if job.estimate <= self.sc.sync_budget {
-                let scene = job.build(&ctx);
-                self.accept_scene(scene, now);
+                let generation = job.generation;
+                self.begin_build(&job);
+                match job.try_build(&ctx) {
+                    Ok(scene) => {
+                        self.accept_scene(scene, now);
+                    }
+                    Err(e) => self.fail_build(generation, e),
+                }
             } else {
                 build = Some(job);
             }
@@ -1098,7 +1269,7 @@ impl Chart {
                         .add(shape.clone());
                 }
             }
-            None if self.inner.error().is_some() => {
+            None if self.inner.error().is_some() || self.sc.build_error.is_some() => {
                 for (clip, shape) in self.error_output(&ctx, rect) {
                     painter.with_clip_rect(clip.intersect(rect)).add(shape);
                 }

@@ -205,3 +205,211 @@ fn release_gpu_also_releases_the_playing_animation() {
     assert!(chart.gpu_animation_scene().is_none(), "animation released");
     assert_eq!(chart.gpu_bytes(), 0);
 }
+
+fn cells_spec(n: usize) -> String {
+    let mut rows = Vec::with_capacity(n * n);
+    for x in 0..n {
+        for y in 0..n {
+            rows.push(format!(
+                r#"{{"x":{x},"y":{y},"v":{}}}"#,
+                (x * 7 + y * 13) % 23
+            ));
+        }
+    }
+    format!(
+        r#"{{"type":"cell","data":[{}],"encode":{{"x":"x","y":"y","color":"v"}},"axis":false,"legend":false,
+            "scale":{{"x":{{"type":"band"}},"y":{{"type":"band"}}}},"style":{{"fillOpacity":1}}}}"#,
+        rows.join(",")
+    )
+}
+
+/// 同屏可见的图的层缓存合计超出预算（8 × 9 MB > 64 MB）：不再每帧互相回收、重新分配（之前每帧都重画整层），
+/// 放不下的层直接画，画面与走缓存的一样。
+#[test]
+fn visible_layer_caches_over_budget_do_not_thrash() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu.clone());
+    let spec = cells_spec(160);
+    let side = 1500.0;
+    let mut charts: Vec<Chart> = (0..8)
+        .map(|_| {
+            let mut c = Chart::from_json(&spec).expect("cells");
+            c.set_gpu(Some(gpu.clone()));
+            c.set_sync_budget(std::time::Duration::MAX);
+            c
+        })
+        .collect();
+    let state = ChartState::default();
+    let mut allocs = Vec::new();
+    let mut img = None;
+    for _ in 0..4 {
+        img = Some(
+            goff.render_ui(&mut off, side * 4.0, side * 2.0, 1.0, |ui| {
+                for (i, chart) in charts.iter_mut().enumerate() {
+                    let min = egui::pos2((i % 4) as f32 * side, (i / 4) as f32 * side);
+                    let rect = egui::Rect::from_min_size(min, egui::vec2(side, side));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        chart.show_scene(ui, rect.size(), &state);
+                    });
+                }
+            })
+            .expect("render"),
+        );
+        allocs.push(gpu.layer_cache_allocs());
+    }
+    println!(
+        "allocs per frame {allocs:?}, used {}",
+        gpu.layer_cache_bytes()
+    );
+    assert_eq!(
+        allocs[1], allocs[3],
+        "layer caches re-allocated every frame: {allocs:?}"
+    );
+    assert!(gpu.layer_cache_bytes() <= eguichart::gpu::scene::LAYER_CACHE_BUDGET);
+    let img = img.unwrap();
+    let tile = |i: usize| {
+        let (x0, y0) = ((i % 4) as u32 * 1500, (i / 4) as u32 * 1500);
+        let mut out = Vec::new();
+        for y in y0..y0 + 1500 {
+            let start = ((y * img.width + x0) * 4) as usize;
+            out.extend_from_slice(&img.rgba[start..start + 1500 * 4]);
+        }
+        out
+    };
+    let first = tile(0);
+    for i in 1..8 {
+        let t = tile(i);
+        let diff = first
+            .iter()
+            .zip(&t)
+            .filter(|(a, b)| a.abs_diff(**b) > 24)
+            .count();
+        assert!(
+            diff < first.len() / 500,
+            "chart {i} differs in {diff} bytes"
+        );
+    }
+}
+
+/// 一个限制很小的 device（模拟大数据撞上设备上限：600 万格 heatmap 的矩形 buffer 288 MB > 256 MiB、
+/// 280 万实例的动画超过 128 MiB 的 storage 绑定）。
+fn small_limits_gpu() -> Option<ChartGpu> {
+    use eguichart::gpu::wgpu;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster_block(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    let limits = wgpu::Limits {
+        max_buffer_size: 1 << 20,
+        max_storage_buffer_binding_size: 64 << 10,
+        ..adapter.limits()
+    };
+    let (device, queue) = pollster_block(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("small limits"),
+        required_limits: limits,
+        ..Default::default()
+    }))
+    .ok()?;
+    Some(ChartGpu::new(
+        device,
+        queue,
+        adapter.get_info(),
+        wgpu::TextureFormat::Rgba8Unorm,
+        1,
+    ))
+}
+
+fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
+    // 不引 pollster：wgpu 的原生后端 future 立即就绪。
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let mut f = std::pin::pin!(f);
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// 实例 buffer 超过设备上限的图退回 CPU 路径（之前 `create_buffer` 校验失败、应用退出）；动画实例超过 storage 绑定
+/// 上限时不播 GPU 动画。
+#[test]
+fn oversized_instance_buffers_fall_back_instead_of_failing_validation() {
+    let Some(gpu) = small_limits_gpu() else {
+        println!("no wgpu adapter");
+        return;
+    };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    // 200 × 200 = 4 万个格子 × 48 B ≈ 1.9 MB > 1 MiB。只构建不画（CPU 路径的 egui 网格在这么小的 device 上也放不下，
+    // 真实设备上 CPU 网格另有 64 MB 上限）。
+    let mut chart = Chart::from_json(&cells_spec(200)).expect("cells");
+    chart.set_gpu(Some(goff.gpu.clone()));
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 200.0));
+    let now = std::time::Instant::now();
+    let job = chart.scene_job(rect, &state, 1.0, now).expect("job");
+    let scene = job.build(&off.ctx);
+    assert!(scene.gpu.is_none(), "fell back to the CPU path");
+    assert!(chart.accept_scene(scene, now));
+    assert!(
+        chart
+            .gpu_fallback()
+            .is_some_and(|r| r.contains("max_buffer_size")),
+        "{:?}",
+        chart.gpu_fallback()
+    );
+    // 之后不再尝试 GPU（场景摘要稳定，不重建）。
+    assert!(chart.scene_job(rect, &state, 1.0, now).is_none());
+
+    // 动画：40 × 40 = 1600 个格子 × 48 B = 77 KB > 64 KiB 的 storage 绑定（静止场景放得下）。
+    let mut chart = Chart::from_json(&cells_spec(40)).expect("cells");
+    chart.set_animate_enter(true);
+    chart.pin_animation(Some(150.0));
+    goff.render(&mut off, &mut chart, 320, 200, &state, 1.0)
+        .expect("render");
+    assert!(chart.scene().unwrap().gpu.is_some(), "static scene on GPU");
+    assert!(chart.gpu_animation_scene().is_none(), "no GPU animation");
+    // 对照：设备上限正常时同一张图有 GPU 动画。
+    if let Some(full) = self::gpu() {
+        let mut goff = GpuOffscreen::new(full);
+        let mut chart = Chart::from_json(&cells_spec(40)).expect("cells");
+        chart.set_animate_enter(true);
+        chart.pin_animation(Some(150.0));
+        goff.render(&mut off, &mut chart, 320, 200, &state, 1.0)
+            .expect("render");
+        assert!(chart.gpu_animation_scene().is_some(), "GPU animation");
+    }
+}
+
+/// GPU 场景构建反复失败：退回 CPU 路径重新计数（之前失败后下一帧立即重发同一任务，无限循环）。
+#[test]
+fn repeated_gpu_build_failures_fall_back_to_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut chart = Chart::from_json(&bars()).expect("spec");
+    chart.set_gpu(Some(gpu));
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 200.0));
+    let state = ChartState::default();
+    for _ in 0..eguichart::chart::MAX_BUILD_FAILURES {
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let job = chart.scene_job(rect, &state, 1.0, now).expect("job");
+        let generation = job.generation();
+        assert!(chart.begin_build(&job));
+        chart.fail_build(generation, "device exploded".into());
+    }
+    assert!(!chart.uses_gpu());
+    assert!(
+        chart
+            .gpu_fallback()
+            .is_some_and(|r| r.contains("device exploded"))
+    );
+    assert!(chart.build_error().is_none());
+    assert!(
+        chart
+            .scene_job(rect, &state, 1.0, std::time::Instant::now())
+            .is_some(),
+        "CPU build requested right away"
+    );
+}

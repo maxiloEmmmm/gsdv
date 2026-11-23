@@ -50,10 +50,22 @@ struct LayerCache {
     bytes: u64,
 }
 
-/// 一层的缓存槽：纹理在场景到达时（后台）分配，被预算回收后为 `None`。
+/// 一层的缓存槽：纹理在场景到达时（后台）分配，被预算回收（或预算不够没分配）时为 `None`。
 pub(crate) struct CacheSlot {
     tex: Mutex<Option<LayerCache>>,
     last: AtomicU64,
+    /// 最后一次画它的帧序号（[`CacheBudget::note_frame`]）：这一帧、上一帧画过的槽不回收。
+    epoch: AtomicU64,
+}
+
+impl CacheSlot {
+    fn new(tex: Option<LayerCache>, budget: &CacheBudget) -> CacheSlot {
+        CacheSlot {
+            tex: Mutex::new(tex),
+            last: AtomicU64::new(budget.tick()),
+            epoch: AtomicU64::new(budget.epoch()),
+        }
+    }
 }
 
 /// 全部图共用的纹理缓存预算（[`ChartGpu`] 持有）：层缓存纹理与效果图集（阴影、透明组）一起计。
@@ -63,11 +75,37 @@ pub(crate) struct CacheBudget {
     clock: AtomicU64,
     slots: Mutex<Vec<Weak<CacheSlot>>>,
     atlases: Mutex<Vec<Weak<effects::FxAtlas>>>,
+    /// 帧序号：回调带来的帧号（egui pass 号）变了就加一（[`CacheBudget::note_frame`]）。
+    epoch: AtomicU64,
+    last_frame: AtomicU64,
+    /// 分配过的层缓存纹理数（测试：可见的图超出预算时不再每帧回收、重新分配）。
+    allocs: AtomicU64,
 }
 
 impl CacheBudget {
     fn tick(&self) -> u64 {
         self.clock.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// `prepare` 里记下回调的帧号：和上一个不同就进入新的一帧。
+    fn note_frame(&self, frame: u64) {
+        if self.last_frame.swap(frame, Ordering::Relaxed) != frame {
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// 槽在这一帧或上一帧画过（不回收：可见的图互相回收会每帧重新分配、重画整层）。
+    fn recent(&self, slot: &CacheSlot) -> bool {
+        slot.epoch.load(Ordering::Relaxed) + 1 >= self.epoch()
+    }
+
+    /// 要再分配 `bytes` 字节的缓存纹理：先回收不是最近画过的槽，返回之后放不放得下。
+    fn reserve(&self, bytes: u64) -> bool {
+        self.evict(None, bytes) + bytes <= LAYER_CACHE_BUDGET
     }
 
     /// 现有效果图集的总字节数。
@@ -87,10 +125,10 @@ impl CacheBudget {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::downgrade(atlas));
-        self.evict(None);
+        self.evict(None, 0);
     }
 
-    /// 登记一个刚分配的槽；总量超出预算时回收最久没用的其他槽的纹理。
+    /// 登记一个槽（纹理可能还没分配）；总量超出预算时回收不是最近画过的其他槽的纹理。
     fn admit(&self, slot: &Arc<CacheSlot>) {
         {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -102,11 +140,12 @@ impl CacheBudget {
                 slots.push(Arc::downgrade(slot));
             }
         }
-        self.evict(Some(slot));
+        self.evict(Some(slot), 0);
     }
 
-    /// 总量（层缓存 + 图集）超出预算时，按最近使用回收层缓存（`keep` 除外）。
-    fn evict(&self, keep: Option<&Arc<CacheSlot>>) {
+    /// 总量（层缓存 + 图集 + 将要分配的 `extra`）超出预算时，按最近使用回收层缓存（`keep` 和这一帧、上一帧画过的
+    /// 除外）。返回回收后的总量（不含 `extra`）。
+    fn evict(&self, keep: Option<&Arc<CacheSlot>>, extra: u64) -> u64 {
         let atlas = self.atlas_bytes();
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let live: Vec<Arc<CacheSlot>> = slots.iter().filter_map(Weak::upgrade).collect();
@@ -119,10 +158,12 @@ impl CacheBudget {
                 .map_or(0, |c| c.bytes)
         };
         let mut used: u64 = live.iter().map(|s| bytes(s)).sum::<u64>() + atlas;
-        while used > LAYER_CACHE_BUDGET {
+        while used + extra > LAYER_CACHE_BUDGET {
             let Some(victim) = live
                 .iter()
-                .filter(|s| keep.is_none_or(|k| !Arc::ptr_eq(s, k)) && bytes(s) > 0)
+                .filter(|s| {
+                    keep.is_none_or(|k| !Arc::ptr_eq(s, k)) && bytes(s) > 0 && !self.recent(s)
+                })
                 .min_by_key(|s| s.last.load(Ordering::Relaxed))
             else {
                 break;
@@ -135,6 +176,7 @@ impl CacheBudget {
                 .map_or(0, |c| c.bytes);
             used -= freed;
         }
+        used
     }
 
     /// 现有缓存纹理（层缓存 + 效果图集）的总字节数（测试、诊断）。
@@ -166,6 +208,16 @@ impl ChartGpu {
     pub fn fx_atlas_bytes(&self) -> u64 {
         self.cache_budget.atlas_bytes()
     }
+
+    /// 分配过的层缓存纹理总数（诊断、测试）。
+    pub fn layer_cache_allocs(&self) -> u64 {
+        self.cache_budget.allocs.load(Ordering::Relaxed)
+    }
+}
+
+/// 层缓存纹理的字节数。
+fn cache_bytes(key: ([u32; 2], [u32; 2], u32)) -> u64 {
+    u64::from(key.0[0]) * u64::from(key.0[1]) * 4
 }
 
 /// 层缓存的键：（物理像素尺寸、拉伸、ppp）。
@@ -226,7 +278,7 @@ fn new_cache(
         view,
         valid: false,
         state_ver: 0,
-        bytes: u64::from(px[0]) * u64::from(px[1]) * 4,
+        bytes: cache_bytes(key),
     })
 }
 use termchart::image::ImageStore;
@@ -452,6 +504,53 @@ impl GpuSceneData {
     pub fn segment_count(&self) -> usize {
         self.segments.len()
     }
+    /// 各 GPU buffer 的字节数（名称、字节；空的不列）。
+    pub fn buffer_sizes(&self) -> Vec<(&'static str, u64)> {
+        fn b<T>(v: &[T]) -> u64 {
+            std::mem::size_of_val(v) as u64
+        }
+        [
+            ("points", b(&self.points)),
+            ("segments", b(&self.segments)),
+            ("rects", b(&self.rects)),
+            ("sectors", b(&self.sectors)),
+            ("trails", b(&self.trails)),
+            ("mesh vertices", b(&self.mesh.vertices)),
+            ("mesh indices", b(&self.mesh.indices)),
+            ("shadows", b(&self.fx.shadows)),
+            ("composites", b(&self.fx.composites)),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .collect()
+    }
+
+    /// 上传前按设备上限检查 buffer 大小（§2.20）：单个 buffer 不超过 `max_buffer_size`；动画场景的实例 buffer
+    /// 同时绑成计算的 storage buffer，还不能超过 `max_storage_buffer_binding_size`。超出时返回原因（调用方退回
+    /// CPU 路径 / 不播 GPU 动画；之前直接 `create_buffer` 校验失败，应用退出）。
+    pub fn check_limits(&self, limits: &wgpu::Limits) -> Result<(), String> {
+        for (name, bytes) in self.buffer_sizes() {
+            if bytes > limits.max_buffer_size {
+                return Err(format!(
+                    "{name} buffer {bytes} B exceeds max_buffer_size {}",
+                    limits.max_buffer_size
+                ));
+            }
+            if self.animated
+                && name != "mesh indices"
+                && name != "shadows"
+                && name != "composites"
+                && bytes > u64::from(limits.max_storage_buffer_binding_size)
+            {
+                return Err(format!(
+                    "animated {name} buffer {bytes} B exceeds max_storage_buffer_binding_size {}",
+                    limits.max_storage_buffer_binding_size
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// 圆角矩形实例数。
     pub fn rect_count(&self) -> usize {
         self.rects.len()
@@ -1892,16 +1991,27 @@ impl GpuScene {
         let mut caches = HashMap::new();
         for (layer, _) in heavy.iter().enumerate().filter(|(_, h)| **h) {
             let key = cache_key(size, Vec2::splat(1.0), ppp);
-            if let Some(cache) =
-                new_cache(device, &texture_layout, &sampler, gpu.target_format, key)
-            {
-                let slot = Arc::new(CacheSlot {
-                    tex: Mutex::new(Some(cache)),
-                    last: AtomicU64::new(budget.tick()),
-                });
-                budget.admit(&slot);
-                caches.insert(layer, slot);
+            let max = device.limits().max_texture_dimension_2d;
+            if key.0[0] > max || key.0[1] > max {
+                continue;
             }
+            // 预算不够（可见的图已占满）时先不分配：这一层直接画，`prepare` 里有空间时再分配（像素场只能经缓存画，
+            // 总是分配）。
+            let field = data.items[match &data.layers[layer] {
+                SceneLayer::Gpu(items) => items.clone(),
+                SceneLayer::Shapes(_) => 0..0,
+            }]
+            .iter()
+            .any(|i| matches!(i.draw, Draw::Field(_)));
+            let tex = if field || budget.reserve(cache_bytes(key)) {
+                budget.allocs.fetch_add(1, Ordering::Relaxed);
+                new_cache(device, &texture_layout, &sampler, gpu.target_format, key)
+            } else {
+                None
+            };
+            let slot = Arc::new(CacheSlot::new(tex, &budget));
+            budget.admit(&slot);
+            caches.insert(layer, slot);
         }
         let bytes = points.as_ref().map_or(0, |b| b.size())
             + segments.as_ref().map_or(0, |b| b.size())
@@ -2049,7 +2159,10 @@ impl GpuScene {
     /// 层缓存（`prepare` 里调用）：纹理在场景到达时已经分配（后台），这里只在内容还没画时画一次。
     /// 返回是否有可用的缓存。键（尺寸、拉伸、ppp）与分配时不同（resize 拉伸期间、ppp 变了）时不缓存、
     /// 不分配，直接画这一层，等新场景；纹理被预算回收后这张图又被画时，才在这里重新分配（例外，§5.2）。
-    /// `realloc` 为真时键不同也重新分配（离屏计时用）。
+    /// `frame` 是回调的帧号；`None`（离屏计时）时键不同也重新分配、不看预算。
+    ///
+    /// 预算（§2.20）：这一帧、上一帧画过的缓存不回收；放不下时不分配，这一层直接画（返回 `false`），像素场的层
+    /// 例外（只能经缓存画）。之前可见的图超出预算时互相回收，每帧重新分配、重画整层。
     ///
     /// 缓存用自己的 encoder 画并**立即提交**，不录进 egui 的 encoder：eframe 在 `prepare` 之后还可能跳过这一帧
     /// （surface 超时 / 窗口被遮挡时 `get_current_texture` 失败），那时 egui 的 encoder 被丢弃不提交，
@@ -2063,8 +2176,9 @@ impl GpuScene {
         size: Vec2,
         scale: Vec2,
         ppp: f32,
-        realloc: bool,
+        frame: Option<u64>,
     ) -> bool {
+        let realloc = frame.is_none();
         let Some(SceneLayer::Gpu(items)) = self.layers.get(layer) else {
             return false;
         };
@@ -2072,7 +2186,11 @@ impl GpuScene {
             return false;
         };
         let key = cache_key(size, scale, ppp);
+        if let Some(f) = frame {
+            self.budget.note_frame(f);
+        }
         slot.last.store(self.budget.tick(), Ordering::Relaxed);
+        slot.epoch.store(self.budget.epoch(), Ordering::Relaxed);
         let mut tex = slot.tex.lock().unwrap_or_else(|e| e.into_inner());
         let mut admit = false;
         let fresh = match tex.as_ref() {
@@ -2083,6 +2201,15 @@ impl GpuScene {
             if !realloc && (tex.is_some() || scale != Vec2::splat(1.0)) {
                 return false;
             }
+            if !realloc && !self.is_field_layer(layer) {
+                // 回收要锁所有槽（含这一个）：先放开（这里 `tex` 一定是 `None`，UI 线程独占 `prepare`）。
+                drop(tex);
+                if !self.budget.reserve(cache_bytes(key)) {
+                    return false;
+                }
+                tex = slot.tex.lock().unwrap_or_else(|e| e.into_inner());
+            }
+            self.budget.allocs.fetch_add(1, Ordering::Relaxed);
             {
                 let Some(cache) = new_cache(
                     device,
@@ -2481,7 +2608,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                 },
                 if field { Vec2::splat(1.0) } else { self.scale },
                 screen.pixels_per_point,
-                false,
+                Some(self.frame),
             );
         }
         Vec::new()
@@ -2561,7 +2688,7 @@ impl GpuScene {
                             size,
                             Vec2::splat(1.0),
                             ppp,
-                            true,
+                            None,
                         );
                     }
                 }
@@ -2632,7 +2759,7 @@ impl GpuScene {
         if cached {
             for layer in 0..self.layers.len() {
                 if self.is_cached_layer(layer) {
-                    self.ensure_cache(device, &gpu.queue, layer, size, Vec2::splat(1.0), ppp, true);
+                    self.ensure_cache(device, &gpu.queue, layer, size, Vec2::splat(1.0), ppp, None);
                 }
             }
         }
@@ -2761,7 +2888,7 @@ impl GpuScene {
                             size,
                             Vec2::splat(1.0),
                             ppp,
-                            true,
+                            None,
                         );
                         if hot {
                             self.write_overlay_view(&gpu.queue, uniform);

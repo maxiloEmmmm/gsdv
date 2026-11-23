@@ -117,6 +117,9 @@ pub struct ChartScene {
     pub anim_src: Option<Arc<animate::AnimSource>>,
     /// 这张场景要播放的动画（[`SceneJob`] 带了 [`animate::AnimInput`] 时）。
     pub anim: Option<AnimScene>,
+    /// 给了 GPU 后端、这张场景却走了 CPU 路径的原因（buffer 超过设备上限、构建失败退回；
+    /// [`crate::Chart::accept_scene`] 记住，之后这张图走 CPU 路径，直到换数据或换后端）。
+    pub gpu_fallback: Option<String>,
 }
 
 /// 一段编译好的动画：CPU 路径逐帧插值用的 [`animate::AnimIr`]，GPU 路径另有上传好的动画场景。
@@ -293,6 +296,23 @@ impl SceneJob {
         self.build(fonts)
     }
 
+    /// [`SceneJob::build_progressive`]，捕获构建里的 panic：失败时返回信息，并记下它，宿主随后
+    /// [`crate::Chart::abandon_build`] 时取回（计入失败次数、退避、退回 CPU；§2.20）。
+    pub fn try_build_progressive(
+        self,
+        fonts: &dyn Fonts,
+        coarse: impl FnOnce(ChartScene),
+    ) -> Result<ChartScene, String> {
+        let generation = self.generation;
+        catch_build(generation, move || self.build_progressive(fonts, coarse))
+    }
+
+    /// [`SceneJob::build`]，捕获构建里的 panic（同 [`SceneJob::try_build_progressive`]）。
+    pub fn try_build(self, fonts: &dyn Fonts) -> Result<ChartScene, String> {
+        let generation = self.generation;
+        catch_build(generation, move || self.build(fonts))
+    }
+
     /// 构建（布局 + 图元 + 细分）。可在后台线程调用；`fonts` 一般是 `egui::Context`（`Send + Sync`）。
     pub fn build(self, fonts: &dyn Fonts) -> ChartScene {
         let t = Instant::now();
@@ -319,92 +339,104 @@ impl SceneJob {
         let mut key = self.key;
         #[cfg(feature = "gpu")]
         let mut gpu_scene = None;
+        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+        let mut gpu_fallback = None;
         #[cfg(feature = "gpu")]
         let gpu_built = if let Some(gpu) = &self.gpu {
-            let t = Instant::now();
-            // GPU 交互状态（P7）：按普通状态记录、记下图元号，状态样式在 shader 里叠加。
-            let stripped;
-            let rec_state = if self.gpu_state {
-                stripped = strip_style(&self.state);
-                &stripped
-            } else {
-                &self.state
-            };
-            let (mut ir, mut pending, mut missing) = record(
-                &plan,
-                self.size,
-                rec_state,
-                &self.options,
-                Some(&self.images),
-                fonts,
-                self.ppp,
-                self.anim_source,
-                self.gpu_state,
-            );
-            timings.record = t.elapsed();
-            let t = Instant::now();
-            let meta = self.gpu_state.then(|| {
-                Arc::new(crate::gpu::state::StateMeta::build(
+            'gpu: {
+                let t = Instant::now();
+                // GPU 交互状态（P7）：按普通状态记录、记下图元号，状态样式在 shader 里叠加。
+                let stripped;
+                let rec_state = if self.gpu_state {
+                    stripped = strip_style(&self.state);
+                    &stripped
+                } else {
+                    &self.state
+                };
+                let (mut ir, mut pending, mut missing) = record(
                     &plan,
-                    view_windows(&self.prepared, &plan, &self.state),
-                    &ir.aliases,
-                ))
-            });
-            let mut data = crate::gpu::scene::compile_with(
-                &ir,
-                fonts,
-                self.options.metrics,
-                self.ppp,
-                Some(&self.images),
-                meta.as_ref().filter(|m| m.ok),
-            );
-            let state_ok = meta.as_ref().is_some_and(|m| m.ok) && !data.bakes_state();
-            if self.gpu_state && !state_ok {
-                // 像素场、效果组、渐变的状态样式：GPU 状态表达不了，这张图退回烘焙状态（宿主记住，之后按旧规则重建）。
-                key.gpu_state = false;
-                key.style = crate::chart::style_key(&self.state);
-                if has_style_state(&self.state) {
-                    let t = Instant::now();
-                    (ir, pending, missing) = record(
+                    self.size,
+                    rec_state,
+                    &self.options,
+                    Some(&self.images),
+                    fonts,
+                    self.ppp,
+                    self.anim_source,
+                    self.gpu_state,
+                );
+                timings.record = t.elapsed();
+                let t = Instant::now();
+                let meta = self.gpu_state.then(|| {
+                    Arc::new(crate::gpu::state::StateMeta::build(
                         &plan,
-                        self.size,
-                        &self.state,
-                        &self.options,
-                        Some(&self.images),
-                        fonts,
-                        self.ppp,
-                        self.anim_source,
-                        false,
-                    );
-                    timings.record += t.elapsed();
-                    data = crate::gpu::scene::compile(
-                        &ir,
-                        fonts,
-                        self.options.metrics,
-                        self.ppp,
-                        Some(&self.images),
-                    );
+                        view_windows(&self.prepared, &plan, &self.state),
+                        &ir.aliases,
+                    ))
+                });
+                let mut data = crate::gpu::scene::compile_with(
+                    &ir,
+                    fonts,
+                    self.options.metrics,
+                    self.ppp,
+                    Some(&self.images),
+                    meta.as_ref().filter(|m| m.ok),
+                );
+                let state_ok = meta.as_ref().is_some_and(|m| m.ok) && !data.bakes_state();
+                if self.gpu_state && !state_ok {
+                    // 像素场、效果组、渐变的状态样式：GPU 状态表达不了，这张图退回烘焙状态（宿主记住，之后按旧规则重建）。
+                    key.gpu_state = false;
+                    key.style = crate::chart::style_key(&self.state);
+                    if has_style_state(&self.state) {
+                        let t = Instant::now();
+                        (ir, pending, missing) = record(
+                            &plan,
+                            self.size,
+                            &self.state,
+                            &self.options,
+                            Some(&self.images),
+                            fonts,
+                            self.ppp,
+                            self.anim_source,
+                            false,
+                        );
+                        timings.record += t.elapsed();
+                        data = crate::gpu::scene::compile(
+                            &ir,
+                            fonts,
+                            self.options.metrics,
+                            self.ppp,
+                            Some(&self.images),
+                        );
+                    }
                 }
+                if gpu.merge_layers {
+                    data.merge_layers(self.ppp);
+                }
+                if let Err(e) = data.check_limits(&gpu.device.limits()) {
+                    // 超过设备上限的 buffer（例如 600 万格的 heatmap、上亿个点）：这张图退回 CPU 路径（超大网格在那里光栅化）。
+                    key.gpu = false;
+                    key.gpu_state = false;
+                    key.style = crate::chart::style_key(&self.state);
+                    gpu_fallback = Some(e);
+                    break 'gpu None;
+                }
+                timings.tessellate = t.elapsed();
+                let t = Instant::now();
+                let state = meta
+                    .filter(|_| state_ok)
+                    .map(|m| Arc::new(crate::gpu::state::GpuState::upload(gpu, m)));
+                let (scene, shapes) = crate::gpu::scene::GpuScene::upload_with_state(
+                    gpu, data, self.size, self.ppp, state,
+                );
+                timings.upload = t.elapsed();
+                gpu_scene = Some(Arc::new(scene));
+                Some((
+                    shapes,
+                    (self.record_ir || self.anim_source).then_some(ir),
+                    pending,
+                    missing,
+                ))
             }
-            if gpu.merge_layers {
-                data.merge_layers(self.ppp);
-            }
-            timings.tessellate = t.elapsed();
-            let t = Instant::now();
-            let state = meta
-                .filter(|_| state_ok)
-                .map(|m| Arc::new(crate::gpu::state::GpuState::upload(gpu, m)));
-            let (scene, shapes) = crate::gpu::scene::GpuScene::upload_with_state(
-                gpu, data, self.size, self.ppp, state,
-            );
-            timings.upload = t.elapsed();
-            gpu_scene = Some(Arc::new(scene));
-            Some((
-                shapes,
-                (self.record_ir || self.anim_source).then_some(ir),
-                pending,
-                missing,
-            ))
         } else {
             None
         };
@@ -480,8 +512,9 @@ impl SceneJob {
                     let a = Arc::new(a);
                     let ir_build = t.elapsed();
                     #[cfg(feature = "gpu")]
-                    let gpu = self.gpu.as_ref().filter(|_| gpu_built_flag).map(|g| {
-                        let (scene, shapes) = crate::gpu::anim::build(
+                    let gpu = self.gpu.as_ref().filter(|_| gpu_built_flag).and_then(|g| {
+                        // 超过 storage 绑定上限或动画字节预算：不播 GPU 动画（直接换成终点）。
+                        crate::gpu::anim::build(
                             g,
                             &a,
                             fonts,
@@ -490,8 +523,9 @@ impl SceneJob {
                             Some(&self.images),
                             self.size,
                             gpu_scene.as_ref().and_then(|s| s.state.clone()),
-                        );
-                        (scene, Arc::new(shapes))
+                        )
+                        .map(|(scene, shapes)| (scene, Arc::new(shapes)))
+                        .ok()
                     });
                     AnimScene {
                         ir: a,
@@ -522,8 +556,36 @@ impl SceneJob {
             coarse: false,
             anim_src,
             anim,
+            gpu_fallback,
         }
     }
+}
+
+/// 最近的构建失败信息（代数 → 信息；[`crate::Chart::abandon_build`] 取回）。只留最近几条。
+static FAILURES: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn catch_build(generation: u64, f: impl FnOnce() -> ChartScene) -> Result<ChartScene, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+        let msg = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".to_owned());
+        let msg = format!("chart build panicked: {msg}");
+        let mut list = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+        if list.len() >= 32 {
+            list.remove(0);
+        }
+        list.push((generation, msg.clone()));
+        msg
+    })
+}
+
+/// 取回代数 `generation` 的构建失败信息。
+pub(crate) fn take_failure(generation: u64) -> Option<String> {
+    let mut list = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    let i = list.iter().position(|(g, _)| *g == generation)?;
+    Some(list.remove(i).1)
 }
 
 /// CPU 路径一张图细分出的网格上限（顶点 + 索引字节）。egui-wgpu 把一帧的全部网格放进一个顶点 buffer 和一个

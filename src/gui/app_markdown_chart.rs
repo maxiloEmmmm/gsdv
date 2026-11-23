@@ -156,18 +156,21 @@ impl GsdvGuiApp {
             let coarse_tx = tx.clone();
             let coarse_owner = owner.clone();
             let coarse_repaint = (repaint_controller.clone(), fonts.clone());
+            // 构建里的 panic 由 eguichart 捕获并记下原因；失败时图表按次数退避，反复失败后退回 CPU / 显示错误。
             let scene = tokio::task::spawn_blocking(move || {
-                Box::new(job.build_progressive(&build_fonts, |coarse| {
+                job.try_build_progressive(&build_fonts, |coarse| {
                     let _ = coarse_tx.send(AppEvent::ChartSceneReady {
                         owner: coarse_owner,
                         generation,
                         scene: Some(Box::new(coarse)),
                     });
                     coarse_repaint.0.request_repaint(&coarse_repaint.1);
-                }))
+                })
+                .map(Box::new)
             })
             .await
-            .ok();
+            .ok()
+            .and_then(Result::ok);
             let _ = tx.send(AppEvent::ChartSceneReady {
                 owner,
                 generation,

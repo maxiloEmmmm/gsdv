@@ -926,7 +926,13 @@ impl AnimBuffers {
     }
 }
 
-/// 动画场景（GPU）：编译 + 上传，供 `SceneJob::build` 在后台调用。
+/// 一段 GPU 动画最多占用的 buffer 字节（起点 + 终点 + 记录 + 效果，约为实例字节的 3～4 倍）。超出时不播 GPU 动画
+/// （直接换成终点；§2.20）。
+pub const ANIM_BYTE_BUDGET: u64 = 256 << 20;
+
+/// 动画场景（GPU）：编译 + 上传，供 `SceneJob::build` 在后台调用。实例 buffer 超过设备的 storage 绑定上限、
+/// 或整段动画超过 [`ANIM_BYTE_BUDGET`] 时返回原因，不上传（调用方不播这段动画）。
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     gpu: &ChartGpu,
     ir: &Arc<AnimIr>,
@@ -936,10 +942,23 @@ pub fn build(
     images: Option<&ImageStore>,
     size: Vec2,
     state: Option<Arc<super::state::GpuState>>,
-) -> (Arc<GpuScene>, crate::canvas::Output) {
+) -> Result<(Arc<GpuScene>, crate::canvas::Output), String> {
     // 不合并层：合并会挪动文字形状，[`TextAnim`] 的下标要保持。
     let meta = state.as_ref().map(|s| s.meta.clone());
     let (data, anim) = compile_with(ir, fonts, metrics, ppp, images, meta.as_ref());
+    data.check_limits(&gpu.device.limits())?;
+    let instance_bytes: u64 = data.buffer_sizes().iter().map(|(_, n)| n).sum();
+    let estimate = instance_bytes * 3
+        + anim
+            .recs
+            .iter()
+            .map(|r| std::mem::size_of_val(&r[..]) as u64)
+            .sum::<u64>();
+    if estimate > ANIM_BYTE_BUDGET {
+        return Err(format!(
+            "animation needs ~{estimate} B of GPU buffers (budget {ANIM_BYTE_BUDGET})"
+        ));
+    }
     let (scene, shapes) = upload_with_state(gpu, data, anim, ir, size, ppp, state);
-    (Arc::new(scene), shapes)
+    Ok((Arc::new(scene), shapes))
 }
