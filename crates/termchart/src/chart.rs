@@ -133,6 +133,42 @@ impl Chart {
         self.trim_window();
     }
 
+    /// 当前的行窗口（[`Chart::set_window`]）。
+    pub fn window(&self) -> Option<usize> {
+        self.window
+    }
+
+    /// 后台 prepare 用的副本：spec（数据表共享，追加时写时复制）、注册表、行 / 时间窗口、
+    /// 稳定颜色的记忆、终端背景。副本可以送到其他线程 `push_rows` + `prepare`，再用
+    /// [`Chart::adopt_prepared`] 换回本图表，宿主线程只做复制与交换，不做 prepare。
+    /// 关键帧图表（timingKeyframe）的缓存属于本图表，返回 `None`。
+    pub fn fork(&self) -> Option<Chart> {
+        if self.keyframes.is_some() {
+            return None;
+        }
+        let mut fork = Chart::new(self.spec.clone());
+        fork.registry = self.registry.clone();
+        fork.window = self.window;
+        fork.x_window = self.x_window.clone();
+        fork.stable_colors = self.stable_colors;
+        fork.color_memory = self.color_memory.clone();
+        fork.terminal_background = self.terminal_background;
+        Some(fork)
+    }
+
+    /// 换入 [`Chart::fork`] 副本的数据、prepare 结果（或错误）与颜色记忆，效果等同于在本图表上
+    /// 追加同样的行再 prepare：版本号递增，开启 update 动画时播放。图片、布局缓存与动画状态保留。
+    pub fn adopt_prepared(&mut self, fork: Chart) {
+        self.spec = fork.spec;
+        self.color_memory = fork.color_memory;
+        self.prepared = fork.prepared;
+        self.error = fork.error;
+        self.version += 1;
+        if self.animate_updates {
+            self.pending_animation = true;
+        }
+    }
+
     /// spec。
     pub fn spec(&self) -> &Opt {
         &self.spec

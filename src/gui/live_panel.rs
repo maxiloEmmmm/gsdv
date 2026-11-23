@@ -2,7 +2,8 @@
 //!
 //! 模型（`panel::model`）由 app 的 `AppEvent::Panel` 合并；这里只保存 GUI 派生状态：
 //! - [`LivePanelView::sync`] 在 GUI `ui` 的事件阶段（绘制前）运行，面板版本变化时才做事：
-//!   流式图表增量 `push_rows` + prepare（窗口有界），整体替换 / 新 md 文本派发后台工作；
+//!   流式图表的追加、整体替换与新 md 文本都派发后台工作（追加：UI 线程只复制图表核心的轻量副本，
+//!   后台 `push_rows` + prepare，结果回来后 O(1) 换入，不在 UI 线程 prepare）；
 //! - 后台结果以 [`LivePanelViewEvent`] 回到唯一 `AppEvent` 队列，处理函数只合并状态；
 //! - 绘制只读已准备好的状态，交互（图表悬停、md 图表命令、面板按钮）收集成命令 / 事件，
 //!   在 pass 不会被丢弃时投递。
@@ -311,8 +312,7 @@ fn read_scroll_key(input: &egui::InputState) -> Option<PanelScroll> {
 // 派生状态
 // ---------------------------------------------------------------------------
 
-/// 需要派发到后台的工作。
-#[derive(Debug, Clone, PartialEq)]
+/// 需要派发到后台的工作（[`LivePanelRequest::run`] 在后台线程执行）。
 pub(crate) enum LivePanelRequest {
     /// 整体（重）建图表：spec + 当前窗口数据。
     BuildChart {
@@ -320,6 +320,15 @@ pub(crate) enum LivePanelRequest {
         generation: u64,
         total: u64,
         source: String,
+        window: usize,
+    },
+    /// 流式追加：在图表核心的副本（[`termchart::Chart::fork`]）上追加新行并 prepare。
+    AppendChart {
+        key: String,
+        generation: u64,
+        total: u64,
+        chart: Box<termchart::Chart>,
+        rows: Vec<serde_json::Value>,
     },
     /// 解析 md 块。
     ParseMarkdown {
@@ -336,6 +345,13 @@ pub(crate) enum LivePanelViewEvent {
         generation: u64,
         total: u64,
         result: Result<termchart::Chart, String>,
+    },
+    /// 流式追加的副本已在后台 prepare（换入时 [`termchart::Chart::adopt_prepared`]）。
+    ChartAppended {
+        key: String,
+        generation: u64,
+        total: u64,
+        chart: Box<termchart::Chart>,
     },
     MarkdownParsed {
         key: String,
@@ -392,6 +408,8 @@ struct PanelChart {
     generation: u64,
     seen_total: u64,
     requested: Option<(u64, u64)>,
+    /// 后台进行中的追加（generation, total）：同时只有一个，结果回来后再看有没有新行。
+    appending: Option<(u64, u64)>,
     chart: Option<Box<eguichart::Chart>>,
     error: Option<String>,
     window: usize,
@@ -436,6 +454,76 @@ pub(crate) fn block_key(scope: &str, panel: &str, block: &PanelBlock, path: &str
     match block.id.as_deref() {
         Some(id) => format!("{scope}\u{1f}{panel}\u{1f}{id}"),
         None => format!("{scope}\u{1f}{panel}\u{1f}#{path}"),
+    }
+}
+
+impl std::fmt::Debug for LivePanelRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, key) = match self {
+            LivePanelRequest::BuildChart { key, .. } => ("BuildChart", key),
+            LivePanelRequest::AppendChart { key, .. } => ("AppendChart", key),
+            LivePanelRequest::ParseMarkdown { key, .. } => ("ParseMarkdown", key),
+        };
+        f.debug_struct(kind)
+            .field("key", key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LivePanelRequest {
+    /// 在后台线程执行（`background` 是图表主题背景色）。
+    pub(crate) fn run(self, background: &str) -> LivePanelViewEvent {
+        match self {
+            LivePanelRequest::BuildChart {
+                key,
+                generation,
+                total,
+                source,
+                window,
+            } => {
+                // 窗口与稳定颜色在 prepare 前设好：UI 线程换入后不用再 prepare。
+                let result = crate::gui::chart_block::parse_chart_spec(&source, Some(background))
+                    .and_then(|spec| {
+                        let mut chart = termchart::Chart::new(spec);
+                        chart.set_window(Some(window));
+                        chart.set_stable_colors(true);
+                        // 数据转成列式表（`Arc` 共享）：之后每次追加复制核心副本都是 O(1)。
+                        chart.push_rows(std::iter::empty::<Vec<(&str, termchart::Value)>>());
+                        chart.prepare().map_err(|error| error.to_string())?;
+                        Ok(chart)
+                    });
+                LivePanelViewEvent::ChartBuilt {
+                    key,
+                    generation,
+                    total,
+                    result,
+                }
+            }
+            LivePanelRequest::AppendChart {
+                key,
+                generation,
+                total,
+                mut chart,
+                rows,
+            } => {
+                chart.push_rows(rows.iter().map(chart_row));
+                // 错误记在副本里，换入后由图表显示。
+                let _ = chart.prepare();
+                LivePanelViewEvent::ChartAppended {
+                    key,
+                    generation,
+                    total,
+                    chart,
+                }
+            }
+            LivePanelRequest::ParseMarkdown { key, hash, text } => {
+                LivePanelViewEvent::MarkdownParsed {
+                    key,
+                    hash,
+                    blocks: markdown_preview::parse(&text),
+                }
+            }
+        }
     }
 }
 
@@ -570,6 +658,7 @@ impl LivePanelView {
                 generation: u64::MAX,
                 seen_total: 0,
                 requested: None,
+                appending: None,
                 chart: None,
                 error: None,
                 window,
@@ -602,31 +691,39 @@ impl LivePanelView {
                 generation: rows.generation,
                 total: rows.total,
                 source: source.to_string(),
+                window,
             });
             return false;
         }
         if generation_changed {
             return false;
         }
-        // 增量：只推新行（窗口外的旧行由 Chart 的窗口裁掉），随后 prepare（窗口有界）。
+        // 增量：只送新行（窗口外的旧行由 Chart 的窗口裁掉）。后台在核心副本上追加并 prepare，
+        // UI 线程不碰数据也不 prepare；进行中时等结果回来（届时重新检查新行）。
         let Some(chart) = entry.chart.as_mut() else {
             return false;
         };
-        if rows.total <= entry.seen_total {
+        if rows.total <= entry.seen_total || entry.appending.is_some() {
             return false;
         }
         let fresh = ((rows.total - entry.seen_total) as usize).min(rows.rows.len());
-        let core = chart.core_mut();
-        core.push_rows(
-            rows.rows
-                .iter()
-                .skip(rows.rows.len() - fresh)
-                .map(chart_row),
-        );
-        let _ = core.prepare();
-        entry.seen_total = rows.total;
-        entry.pushes += 1;
-        true
+        let fresh_rows = rows.rows.iter().skip(rows.rows.len() - fresh);
+        let Some(fork) = chart.core().fork() else {
+            // timingKeyframe 图表没有副本（关键帧缓存属于宿主图表）：就地追加，prepare 留给布局。
+            chart.core_mut().push_rows(fresh_rows.map(chart_row));
+            entry.seen_total = rows.total;
+            entry.pushes += 1;
+            return true;
+        };
+        entry.appending = Some((rows.generation, rows.total));
+        requests.push(LivePanelRequest::AppendChart {
+            key,
+            generation: rows.generation,
+            total: rows.total,
+            chart: Box::new(fork),
+            rows: fresh_rows.cloned().collect(),
+        });
+        false
     }
 
     /// 合并后台结果 / 交互。返回是否有可见变化。
@@ -645,12 +742,15 @@ impl LivePanelView {
                     return false;
                 }
                 entry.requested = None;
+                entry.appending = None;
                 entry.generation = generation;
                 entry.seen_total = total;
                 match result {
                     Ok(mut core) => {
-                        core.set_window(Some(entry.window));
-                        core.set_stable_colors(true);
+                        // 窗口与稳定颜色已在后台设好并 prepare；这里只在窗口变了时裁剪。
+                        if core.window() != Some(entry.window) {
+                            core.set_window(Some(entry.window));
+                        }
                         let mut chart = eguichart::Chart::from_core(core);
                         chart.set_animate_updates(true);
                         if entry.chart.is_none() {
@@ -665,6 +765,34 @@ impl LivePanelView {
                         entry.error = Some(error);
                     }
                 }
+                true
+            }
+            LivePanelViewEvent::ChartAppended {
+                key,
+                generation,
+                total,
+                chart: fork,
+            } => {
+                let Some(entry) = self.charts.get_mut(&key) else {
+                    return false;
+                };
+                // 被整体重建取代的追加：丢弃（重建已清掉 `appending`）。
+                if entry.appending != Some((generation, total)) {
+                    return false;
+                }
+                entry.appending = None;
+                // 后台工作期间可能又有新行：下一次同步即使面板版本没变也重新检查。
+                self.seen = None;
+                if entry.generation != generation || total <= entry.seen_total {
+                    return false;
+                }
+                let Some(chart) = entry.chart.as_mut() else {
+                    return false;
+                };
+                // O(1) 换入数据与 prepare 结果；布局发现 prepare 变了，播放 update 动画。
+                chart.core_mut().adopt_prepared(*fork);
+                entry.seen_total = total;
+                entry.pushes += 1;
                 true
             }
             LivePanelViewEvent::MarkdownParsed { key, hash, blocks } => {
@@ -819,6 +947,23 @@ impl LivePanelView {
     #[cfg(test)]
     pub(crate) fn chart_pushes(&self, key: &str) -> Option<u64> {
         self.charts.get(key).map(|chart| chart.pushes)
+    }
+
+    /// 绘制用图表核心里的数据行数（测试用）。
+    #[cfg(test)]
+    pub(crate) fn chart_rows(&self, key: &str) -> Option<usize> {
+        let chart = self.charts.get(key)?.chart.as_ref()?;
+        match chart.core().spec().get("data") {
+            termchart::Opt::Table(table) => Some(table.len()),
+            termchart::Opt::Arr(rows) => Some(rows.len()),
+            _ => None,
+        }
+    }
+
+    /// 绘制用图表（测试用）。
+    #[cfg(test)]
+    pub(crate) fn chart_mut(&mut self, key: &str) -> Option<&mut eguichart::Chart> {
+        self.charts.get_mut(key)?.chart.as_deref_mut()
     }
 
     /// 图表是否已构建（测试用）。
