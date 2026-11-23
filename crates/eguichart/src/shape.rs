@@ -1011,6 +1011,25 @@ fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut dyn Sink<'_>) {
     canvas.circle(c, radius, fill, stroke);
 }
 
+/// 图元有没有自定义形状（`gtree::paint_custom` 会接管）或 funnel 画法：列式 mark 每个视觉类判断一次，
+/// 没有时逐项直接走 [`paint_point_item`]（与 [`paint`] 结果相同，省掉逐项的形状查找）。
+pub(crate) fn has_custom(el: &Element, kind: &str) -> bool {
+    kind != "point"
+        || el.shape.is_empty()
+        || matches!(&*el.shape, "funnel" | "pyramid")
+        || termchart::shape::lookup(&format!("{kind}.{}", el.shape)).is_some()
+}
+
+/// 画一个点（[`paint`] 对 point mark、无自定义形状时的分支）。
+pub(crate) fn paint_point_item(
+    el: &Element,
+    st: &ElemStyle,
+    view: &ViewPlan,
+    canvas: &mut dyn Sink<'_>,
+) {
+    paint_point(el, st, view, canvas);
+}
+
 fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let Some(&p) = el.points.first() else { return };
     let c = if view.kind.polar {

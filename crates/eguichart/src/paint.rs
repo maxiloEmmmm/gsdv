@@ -160,6 +160,17 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
             if mark_clip {
                 canvas.set_clip(view.plot.intersect(base_clip));
             }
+            if let Some(ci) = plan.column_of(vi, mi) {
+                paint_columns(
+                    &plan.columns[ci],
+                    view,
+                    kind,
+                    opts,
+                    input.state,
+                    legend_active.as_deref(),
+                    canvas,
+                );
+            }
             for id in range.clone() {
                 let i = id as usize;
                 let Some(el) = elements.get(i).or_else(|| plan.elements.get(i)) else {
@@ -199,6 +210,99 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
         }
     }
     let _ = full;
+}
+
+/// 画一个列式 mark（与逐个图元画逐项相同：每个视觉类一个代表图元，逐项只换坐标和大小）。
+fn paint_columns(
+    cm: &crate::plan::ColumnMark,
+    view: &ViewPlan,
+    kind: &str,
+    opts: &Opt,
+    state: &ChartState,
+    legend_active: Option<&str>,
+    canvas: &mut dyn Sink<'_>,
+) {
+    let cols = &cm.cols;
+    if cols.is_empty() || cols.classes.is_empty() {
+        return;
+    }
+    // 交互状态：选中 / 高亮的 key 是 `{mark key}/#{行号}`，先换成行号集合。
+    let prefix = cm.key_prefix();
+    let rows_of =
+        |keys: &std::collections::HashSet<std::sync::Arc<str>>| -> std::collections::HashSet<u32> {
+            keys.iter()
+                .filter_map(|k| k.strip_prefix(prefix.as_str())?.parse().ok())
+                .collect()
+        };
+    let selected = (!state.selected.is_empty()).then(|| rows_of(&state.selected));
+    let active = (!state.active.is_empty()).then(|| rows_of(&state.active));
+    let color_col = cm.source.1.state.channel("color").map(|c| c.column.clone());
+    let item_state = |i: usize| -> ElemState {
+        let row = cols.rows[i];
+        if let Some(sel) = &selected {
+            return if sel.contains(&row) {
+                ElemState::Selected
+            } else {
+                ElemState::Unselected
+            };
+        }
+        if let Some(v) = legend_active {
+            let cv = color_col
+                .as_ref()
+                .map_or(termchart::data::Value::Null, |c| c.get(row as usize));
+            return if &*cv.to_key() == v {
+                ElemState::Active
+            } else {
+                ElemState::Inactive
+            };
+        }
+        if let Some(act) = &active {
+            return if act.contains(&row) {
+                ElemState::Active
+            } else {
+                ElemState::Inactive
+            };
+        }
+        ElemState::Normal
+    };
+    let stateful = selected.is_some() || legend_active.is_some() || active.is_some();
+    // 每个（视觉类，状态）一个样式和一个可改写坐标的代表图元。
+    let mut scratch: Vec<Option<Element>> = vec![None; cols.classes.len()];
+    let mut styled: std::collections::HashMap<(usize, u8), ElemStyle> =
+        std::collections::HashMap::new();
+    let custom: Vec<bool> = cols
+        .classes
+        .iter()
+        .map(|el| crate::shape::has_custom(el, kind))
+        .collect();
+    canvas.set_alpha(1.0);
+    for i in 0..cols.len() {
+        let c = cols.class_of(i);
+        let el = scratch[c].get_or_insert_with(|| cols.classes[c].clone());
+        let (x, y) = cols.points[i];
+        if let Some(p) = el.points.first_mut() {
+            *p = (f64::from(x), f64::from(y));
+        }
+        el.size = f64::from(cols.sizes[i]);
+        el.index = cols.rows[i];
+        let s = if stateful {
+            item_state(i)
+        } else {
+            ElemState::Normal
+        };
+        let st = match s {
+            ElemState::Normal => &cm.styles[c],
+            s => styled
+                .entry((c, s as u8))
+                .or_insert_with(|| apply_state(&cm.styles[c], s, opts)),
+        };
+        if custom[c] {
+            crate::shape::paint(el, st, kind, opts, view, canvas, (None, None));
+        } else {
+            crate::shape::paint_point_item(el, st, view, canvas);
+        }
+    }
+    canvas.set_alpha(1.0);
 }
 
 /// 画一个组件。

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use termchart::coord::{CoordKind, Coordinate};
 use termchart::data::Value;
 use termchart::layout as tl;
-use termchart::model::{Prepared, ViewPrep};
+use termchart::model::{Element, MarkPrep, Prepared, ViewPrep};
 use termchart::opts::Opt;
 use termchart::scale::{Domain, Kind, Scale, TickPolicy, is_position};
 use termchart::state::ChartState;
@@ -27,6 +27,9 @@ pub struct LayoutOptions {
     /// 每个逻辑像素对应的物理像素数（egui 的 ppp，默认 1）。折线 / 面积的 M4 降采样按物理像素列
     /// 分桶，高分屏上不丢细节。[`crate::Chart`] 绘制和构建场景时按当次的 ppp 设置。
     pub pixel_ratio: f32,
+    /// 列式快路径的最少行数（point mark 行数达到它、且适用时不逐行建 `Element`，见
+    /// [`crate::plan::ColumnMark`]）；默认 [`termchart::layout::COLUMNS_MIN_ROWS`]，测试可以调低。
+    pub columns_min: usize,
 }
 
 impl Default for LayoutOptions {
@@ -34,6 +37,7 @@ impl Default for LayoutOptions {
         LayoutOptions {
             metrics: TextMetrics::default(),
             pixel_ratio: 1.0,
+            columns_min: tl::COLUMNS_MIN_ROWS,
         }
     }
 }
@@ -60,6 +64,7 @@ pub fn layout(
         styles: Vec::new(),
         themes: Vec::new(),
         index: None,
+        columns: Vec::new(),
     };
     // 分面格子的区域（框架视图布局后得到）。
     let mut cells: HashMap<usize, Rect> = HashMap::new();
@@ -89,7 +94,7 @@ pub fn layout(
                 state,
                 &m,
                 &mut plan,
-                ratio,
+                (ratio, options.columns_min),
             )
         } else if let Some(g) = view.opts.get("_facetFrame").num() {
             // 分面框架：加上分面坐标轴，按它的绘图区排出各格。
@@ -102,12 +107,28 @@ pub fn layout(
                 .collect();
             let refs: Vec<&ViewPrep> = members.iter().map(|(_, v)| *v).collect();
             let fv = crate::facet::frame_view(view, &refs);
-            let vp = layout_view(vi, &fv, rect, state, &m, &mut plan, ratio);
+            let vp = layout_view(
+                vi,
+                &fv,
+                rect,
+                state,
+                &m,
+                &mut plan,
+                (ratio, options.columns_min),
+            );
             cells.extend(crate::facet::cell_rects(&members, vp.plot));
             vp
         } else if let Some(cell) = cells.remove(&vi) {
             let cv = crate::facet::cell_view(view);
-            let mut vp = layout_view(vi, &cv, cell, state, &m, &mut plan, ratio);
+            let mut vp = layout_view(
+                vi,
+                &cv,
+                cell,
+                state,
+                &m,
+                &mut plan,
+                (ratio, options.columns_min),
+            );
             if view.opts.get("frame").bool() != Some(false)
                 && vp.marks.iter().any(|r| !r.is_empty())
             {
@@ -115,7 +136,15 @@ pub fn layout(
             }
             vp
         } else {
-            layout_view(vi, view, rect, state, &m, &mut plan, ratio)
+            layout_view(
+                vi,
+                view,
+                rect,
+                state,
+                &m,
+                &mut plan,
+                (ratio, options.columns_min),
+            )
         };
         plan.views.push(vp);
         plan.themes.push(view.theme.clone());
@@ -127,7 +156,7 @@ pub fn layout(
         );
     }
     // 大图：建拾取索引（与布局在同一线程，后台构建场景时就在后台）。
-    if plan.elements.len() > crate::index::MIN_ELEMENTS {
+    if plan.item_count() > crate::index::MIN_ELEMENTS {
         plan.index = Some(Arc::new(crate::index::SpatialIndex::build(&plan)));
     }
     plan
@@ -168,7 +197,7 @@ fn layout_view(
     state: &ChartState,
     m: &Measure<'_>,
     plan: &mut Plan,
-    pixel_ratio: f64,
+    (pixel_ratio, columns_min): (f64, usize),
 ) -> ViewPlan {
     let spec_theme = view.opts.get("theme");
     let theme_name = spec_theme
@@ -438,8 +467,22 @@ fn layout_view(
     // ---- 图元 ----
     let mut mark_ranges = Vec::new();
     let mut labels = Vec::new();
+    let columns_ok = !kind.polar && columns_interaction_ok(&view.opts);
     for (mi, mk) in view.marks.iter().enumerate() {
         let start = plan.elements.len() as u32;
+        let options = tl::ElementOptions {
+            pixel: true,
+            pixel_ratio,
+        };
+        if columns_ok
+            && mk.state.index.len() >= columns_min
+            && let Some(cols) =
+                tl::build_columns(vi, mi, view, mk, &scales, &coord, kind, state, options)
+        {
+            push_columns(plan, vi, mi, view, mk, cols, &theme);
+            mark_ranges.push(start..start);
+            continue;
+        }
         tl::build_elements_with(
             vi,
             mi,
@@ -457,19 +500,7 @@ fn layout_view(
             },
         );
         let end = plan.elements.len() as u32;
-        // G2 point 的 defaultShape 是 `hollow`（终端默认实心点，形状没写时这里按 G2 改回空心）。
-        if &*mk.kind == "point"
-            && mk.state.channel("shape").is_none()
-            && mk.state.opts.at("style.shape").is_null()
-            && mk.state.opts.get("shape").is_null()
-        {
-            let hollow: Arc<str> = Arc::from("hollow");
-            for el in &mut plan.elements[start as usize..end as usize] {
-                if &*el.shape == "point" {
-                    el.shape = hollow.clone();
-                }
-            }
-        }
+        g2_hollow_points(mk, &mut plan.elements[start as usize..end as usize]);
         mark_ranges.push(start..end);
         let styles = crate::style::resolve(
             mk,
@@ -552,6 +583,74 @@ fn layout_view(
         frame: (view.opts.get("frame").bool() == Some(true)).then_some(inner),
         clip,
     }
+}
+
+/// G2 point 的 defaultShape 是 `hollow`（终端默认实心点，形状没写时这里按 G2 改回空心）。
+fn g2_hollow_points(mk: &MarkPrep, elements: &mut [Element]) {
+    if &*mk.kind == "point"
+        && mk.state.channel("shape").is_none()
+        && mk.state.opts.at("style.shape").is_null()
+        && mk.state.opts.get("shape").is_null()
+    {
+        let hollow: Arc<str> = Arc::from("hollow");
+        for el in elements {
+            if &*el.shape == "point" {
+                el.shape = hollow.clone();
+            }
+        }
+    }
+}
+
+/// 视图的交互允许列式快路径：按颜色 / x 分组的高亮与选中、框选高亮要遍历全部图元的 key，
+/// 这些交互开着时大 mark 仍逐行建 `Element`。
+fn columns_interaction_ok(opts: &Opt) -> bool {
+    let inter = opts.get("interaction");
+    ![
+        "elementHighlightByColor",
+        "elementHighlightByX",
+        "elementSelectByColor",
+        "elementSelectByX",
+        "brushHighlight",
+        "brushXHighlight",
+        "brushYHighlight",
+        "brushFilter",
+        "brushXFilter",
+        "brushYFilter",
+    ]
+    .iter()
+    .any(|k| {
+        let v = inter.get(k);
+        !v.is_null() && !v.is_false()
+    })
+}
+
+/// 登记一个列式 mark：代表图元按 G2 改空心、按视觉类求样式。
+fn push_columns(
+    plan: &mut Plan,
+    vi: usize,
+    mi: usize,
+    view: &ViewPrep,
+    mk: &MarkPrep,
+    mut cols: termchart::model::Columns,
+    theme: &Opt,
+) {
+    g2_hollow_points(mk, &mut cols.classes);
+    let styles = crate::style::resolve(mk, &mk.kind, &cols.classes, theme);
+    let first = plan.columns.iter().map(|c| c.cols.len() as u32).sum();
+    let source_view = ViewPrep {
+        marks: Vec::new(),
+        ..view.clone()
+    };
+    let mut source_mark = mk.clone();
+    source_mark.state.index = Vec::new();
+    plan.columns.push(crate::plan::ColumnMark {
+        view: vi,
+        mark: mi,
+        first,
+        cols,
+        styles,
+        source: Arc::new((source_view, source_mark)),
+    });
 }
 
 /// 坐标轴选项里的 `tickCount`（G2 `createScale` 里坐标轴的 tickCount 优先于比例尺）。

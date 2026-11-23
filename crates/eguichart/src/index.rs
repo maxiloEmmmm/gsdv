@@ -14,7 +14,7 @@
 //! （mark 倒序、id 倒序）的结果完全一致；范围不满足这个条件的视图不建索引，退回线性扫描。
 
 use crate::interact;
-use crate::plan::{Plan, ViewPlan};
+use crate::plan::{Hit, Plan, ViewPlan};
 use egui::{Pos2, Rect, pos2};
 use termchart::model::Element;
 
@@ -46,7 +46,7 @@ impl SpatialIndex {
     }
 
     /// 像素处命中的图元（最上层优先），与 [`interact::pick_linear`] 结果相同。
-    pub fn pick<'a>(&self, plan: &'a Plan, p: Pos2) -> Option<&'a Element> {
+    pub fn pick(&self, plan: &Plan, p: Pos2) -> Option<Hit> {
         let vi = interact::view_at(plan, p)?;
         match self.views.get(vi) {
             Some(Some(ix)) => ix.pick(plan, vi, p),
@@ -108,6 +108,24 @@ struct ViewIndex {
     spans: Csr,
     /// 每次都测的图元（降序）。
     large: Vec<u32>,
+    /// 序号段（按 `start` 升序）：网格里存的是视图内按绘制顺序编的序号，不是图元 id。
+    segments: Vec<Segment>,
+}
+
+/// 一个 mark 的序号段：序号 `start..start + len` 对应图元 `first..` 或列式 mark 的第 `0..` 项。
+#[derive(Debug, Clone)]
+struct Segment {
+    start: u32,
+    mark: usize,
+    source: Source,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    /// 真实图元，第一个的 id。
+    Elements(u32),
+    /// 列式 mark（`plan.columns` 下标）。
+    Column(u32),
 }
 
 /// 图元可能命中的范围。
@@ -225,24 +243,65 @@ impl ViewIndex {
         }
         let mut boxes: Vec<(u32, Rect)> = Vec::new();
         let mut large = Vec::new();
+        let mut segments = Vec::new();
+        let mut order = 0u32;
+        // 指针总在视图框内：与视图框不相交的图元不可能命中。
+        let visible = |b: &Rect| {
+            b.max.x >= rect.min.x
+                && b.min.x <= rect.max.x
+                && b.max.y >= rect.min.y
+                && b.min.y <= rect.max.y
+        };
         for (mi, r) in view.marks.iter().enumerate() {
+            if let Some(ci) = plan.column_of(vi, mi) {
+                let cm = &plan.columns[ci];
+                segments.push(Segment {
+                    start: order,
+                    mark: mi,
+                    source: Source::Column(ci as u32),
+                });
+                boxes.reserve(cm.cols.len());
+                for i in 0..cm.cols.len() {
+                    let (c, r) = (cm.point(i), cm.cols.sizes[i] + 3.0);
+                    let reach = if r == f32::INFINITY {
+                        Reach::Always
+                    } else if r.is_nan() || r < 0.0 || !c.is_finite() {
+                        Reach::Never
+                    } else {
+                        Reach::Box(expand(Rect::from_center_size(c, egui::Vec2::ZERO), r))
+                    };
+                    match reach {
+                        Reach::Never => {}
+                        Reach::Always => large.push(order + i as u32),
+                        Reach::Box(b) => {
+                            if visible(&b) {
+                                boxes.push((order + i as u32, b));
+                            }
+                        }
+                    }
+                }
+                order += cm.cols.len() as u32;
+                continue;
+            }
+            segments.push(Segment {
+                start: order,
+                mark: mi,
+                source: Source::Elements(r.start),
+            });
             let kind = interact::mark_kind(plan, vi, mi);
             for id in r.clone() {
+                let o = order + (id - r.start);
                 match reach(&plan.elements[id as usize], kind, view) {
                     Reach::Never => {}
-                    Reach::Always => large.push(id),
-                    // 指针总在视图框内：与视图框不相交的图元不可能命中。
+                    Reach::Always => large.push(o),
                     Reach::Box(b) => {
-                        if b.max.x >= rect.min.x
-                            && b.min.x <= rect.max.x
-                            && b.max.y >= rect.min.y
-                            && b.min.y <= rect.max.y
-                        {
-                            boxes.push((id, b));
+                        if visible(&b) {
+                            boxes.push((o, b));
                         }
                     }
                 }
             }
+            order += r.end - r.start;
         }
         // 格边长：约 4 个图元一格，且不小于大多数图元的外框（让它们落进"小"类，只登记一次）。
         let area = rect.area().max(1.0);
@@ -274,6 +333,7 @@ impl ViewIndex {
             small: Csr::default(),
             spans: Csr::default(),
             large: Vec::new(),
+            segments,
         };
         let total = (cols * rows) as usize;
         let large_cells = (total / 4).max(64);
@@ -355,7 +415,7 @@ impl ViewIndex {
         (y * self.cols + x) as usize
     }
 
-    fn pick<'a>(&self, plan: &'a Plan, vi: usize, p: Pos2) -> Option<&'a Element> {
+    fn pick(&self, plan: &Plan, vi: usize, p: Pos2) -> Option<Hit> {
         let view = &plan.views[vi];
         let (cx, cy) = (self.cx(p.x), self.cy(p.y));
         let mut lists: [&[u32]; 6] = [&[]; 6];
@@ -369,31 +429,47 @@ impl ViewIndex {
         lists[k] = self.spans.get(self.at(cx, cy));
         lists[k + 1] = &self.large;
         let lists = &mut lists[..k + 2];
-        // 多路归并：每步取各表表头里最大的 id。
-        let mut mark: Option<(std::ops::Range<u32>, &str)> = None;
+        // 多路归并：每步取各表表头里最大的序号。
+        let mut seg: Option<(usize, &str)> = None;
         loop {
             let mut best: Option<(usize, u32)> = None;
             for (j, l) in lists.iter().enumerate() {
-                if let Some(&id) = l.first()
-                    && best.is_none_or(|(_, b)| id > b)
+                if let Some(&o) = l.first()
+                    && best.is_none_or(|(_, b)| o > b)
                 {
-                    best = Some((j, id));
+                    best = Some((j, o));
                 }
             }
-            let (j, id) = best?;
+            let (j, o) = best?;
             lists[j] = &lists[j][1..];
-            let kind = match &mark {
-                Some((r, kind)) if r.contains(&id) => *kind,
+            let (si, kind) = match seg {
+                Some((si, kind))
+                    if self.segments[si].start <= o
+                        && self.segments.get(si + 1).is_none_or(|n| o < n.start) =>
+                {
+                    (si, kind)
+                }
                 _ => {
-                    let mi = view.marks.partition_point(|r| r.end <= id);
-                    let kind = interact::mark_kind(plan, vi, mi);
-                    mark = Some((view.marks[mi].clone(), kind));
-                    kind
+                    let si = self.segments.partition_point(|g| g.start <= o) - 1;
+                    let kind = interact::mark_kind(plan, vi, self.segments[si].mark);
+                    seg = Some((si, kind));
+                    (si, kind)
                 }
             };
-            let el = &plan.elements[id as usize];
-            if interact::hit(el, kind, view, p) {
-                return Some(el);
+            let g = &self.segments[si];
+            let off = o - g.start;
+            match g.source {
+                Source::Elements(first) => {
+                    let id = first + off;
+                    if interact::hit(&plan.elements[id as usize], kind, view, p) {
+                        return Some(Hit::Element(id));
+                    }
+                }
+                Source::Column(ci) => {
+                    if plan.columns[ci as usize].hit(off as usize, p) {
+                        return Some(Hit::Column(ci, off));
+                    }
+                }
             }
         }
     }
@@ -457,8 +533,8 @@ mod tests {
                 let q = q.map_or(Pos2::ZERO, |q| pos2(q.0 as f32, q.1 as f32));
                 q + vec2(rng.f() * 16.0 - 8.0, rng.f() * 16.0 - 8.0)
             };
-            let a = interact::pick_linear(plan, p).map(|e| e.id);
-            let b = ix.pick(plan, p).map(|e| e.id);
+            let a = interact::pick_linear(plan, p);
+            let b = ix.pick(plan, p);
             assert_eq!(a, b, "{p:?}");
             hits += usize::from(a.is_some());
         }

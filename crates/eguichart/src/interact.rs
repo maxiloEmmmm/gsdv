@@ -5,7 +5,7 @@
 //! elementSelect(ByColor/ByX)、legendHighlight、brushXFilter / brushYFilter / brushFilter /
 //! brushHighlight、sliderWheel（滚轮缩放）、以及 slider / scrollbar 的拖动。
 
-use crate::plan::{CompKind, Plan, ViewPlan};
+use crate::plan::{CompKind, Hit, Plan, ViewPlan};
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -76,26 +76,38 @@ pub fn outline(el: &Element, view: &ViewPlan) -> Vec<Pos2> {
 }
 
 /// 像素处命中的图元（最上层优先）。计划带空间索引（大图）时查索引，否则逐个扫描。
-pub fn pick(plan: &Plan, p: Pos2) -> Option<&Element> {
+pub fn pick(plan: &Plan, p: Pos2) -> Option<std::borrow::Cow<'_, Element>> {
+    plan.hit_element(pick_hit(plan, p)?)
+}
+
+/// 像素处命中的图元或列式项（最上层优先）。
+pub fn pick_hit(plan: &Plan, p: Pos2) -> Option<Hit> {
     match plan.index.as_deref() {
         Some(ix) => ix.pick(plan, p),
         None => pick_linear(plan, p),
     }
 }
 
-/// 逐个扫描视图里的全部图元（mark 倒序、id 倒序）：[`pick`] 的参照实现。
-pub fn pick_linear(plan: &Plan, p: Pos2) -> Option<&Element> {
+/// 逐个扫描视图里的全部图元与列式项（mark 倒序、项倒序）：[`pick_hit`] 的参照实现。
+pub fn pick_linear(plan: &Plan, p: Pos2) -> Option<Hit> {
     pick_view_linear(plan, view_at(plan, p)?, p)
 }
 
-pub(crate) fn pick_view_linear(plan: &Plan, vi: usize, p: Pos2) -> Option<&Element> {
+pub(crate) fn pick_view_linear(plan: &Plan, vi: usize, p: Pos2) -> Option<Hit> {
     let view = &plan.views[vi];
     for (mi, range) in view.marks.iter().enumerate().rev() {
+        if let Some(ci) = plan.column_of(vi, mi) {
+            let cm = &plan.columns[ci];
+            if let Some(i) = (0..cm.cols.len()).rev().find(|&i| cm.hit(i, p)) {
+                return Some(Hit::Column(ci as u32, i as u32));
+            }
+            continue;
+        }
         let kind = mark_kind(plan, vi, mi);
         for id in range.clone().rev() {
             let el = &plan.elements[id as usize];
             if hit(el, kind, view, p) {
-                return Some(el);
+                return Some(Hit::Element(id));
             }
         }
     }
@@ -148,6 +160,10 @@ pub(crate) fn hit(el: &Element, kind: &str, view: &ViewPlan, p: Pos2) -> bool {
 }
 
 fn group_keys(plan: &Plan, el: &Element, by: &str) -> HashSet<Arc<str>> {
+    if by == "key" {
+        // 列式项不在 `plan.elements` 里；按 key 分组就是它自己。
+        return HashSet::from([el.key.clone()]);
+    }
     plan.elements
         .iter()
         .filter(|e| e.view == el.view)
@@ -271,7 +287,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
             };
             if let Some(by) = by {
                 let set = pick(plan, p)
-                    .map(|el| group_keys(plan, el, by))
+                    .map(|el| group_keys(plan, &el, by))
                     .unwrap_or_default();
                 if set != state.active {
                     out.push(Action::SetActive(set));
@@ -318,7 +334,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
             if let Some(by) = by {
                 match pick(plan, p) {
                     Some(el) => {
-                        let keys = group_keys(plan, el, by);
+                        let keys = group_keys(plan, &el, by);
                         let all_selected = keys.iter().all(|k| state.selected.contains(k));
                         if !enabled(inter.get("elementSelect"), "multiple", false) && !all_selected
                         {

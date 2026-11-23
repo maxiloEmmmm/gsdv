@@ -2234,25 +2234,15 @@ pub fn build_elements(
     );
 }
 
-/// [`build_elements`]，带完整的后端参数（[`ElementOptions`]）。
-#[allow(clippy::too_many_arguments)]
-pub fn build_elements_with(
-    vi: usize,
-    mi: usize,
-    view: &ViewPrep,
-    m: &MarkPrep,
-    scales: &[Scale],
-    coord: &Coordinate,
-    kind: CoordKind,
-    state: &ChartState,
-    out: &mut Vec<Element>,
-    series_values: &mut HashMap<(u32, u32), (String, String)>,
-    options: ElementOptions,
-) {
-    let pixel = options.pixel;
+/// 每个通道映射后的数值（长度 = 数据行数，不在 index 中的行为 NaN）与通道的比例尺
+/// （[`build_elements_with`] 与 [`build_columns`] 共用）。
+fn channel_values<'a>(
+    view: &'a ViewPrep,
+    m: &'a MarkPrep,
+    scales: &'a [Scale],
+) -> (HashMap<Arc<str>, Vec<f64>>, HashMap<Arc<str>, &'a Scale>) {
     let st = &m.state;
     let len = st.data.len();
-    let theme = &view.theme;
     let mut values: HashMap<Arc<str>, Vec<f64>> = HashMap::new();
     let mut by_name: HashMap<Arc<str>, &Scale> = HashMap::new();
     for c in &st.channels {
@@ -2283,23 +2273,54 @@ pub fn build_elements_with(
         }
         values.insert(c.name.clone(), v);
     }
-    // 图例过滤：隐藏值所在的行从 index 中去掉（比例尺定义域不变）。
-    let color_key = m
+    (values, by_name)
+}
+
+/// 图例过滤：隐藏值所在的行从 index 中去掉（比例尺定义域不变）；没有隐藏值时为 `None`。
+fn legend_filtered(
+    vi: usize,
+    view: &ViewPrep,
+    m: &MarkPrep,
+    state: &ChartState,
+) -> Option<MarkState> {
+    let st = &m.state;
+    let key = m
         .scale_of
         .iter()
         .find(|(n, _)| &**n == "color")
-        .map(|(_, i)| view.scales[*i].key.clone());
-    let mut filtered;
-    let st_ref: &MarkState = match (&color_key, st.channel("color")) {
-        (Some(key), Some(c)) if state.hidden.contains_key(&(vi, key.clone())) => {
-            filtered = st.clone();
-            filtered
-                .index
-                .retain(|&r| !state.is_hidden(vi, key, &c.column.get(r as usize).to_key()));
-            &filtered
-        }
-        _ => st,
-    };
+        .map(|(_, i)| view.scales[*i].key.clone())?;
+    let c = st.channel("color")?;
+    if !state.hidden.contains_key(&(vi, key.clone())) {
+        return None;
+    }
+    let mut filtered = st.clone();
+    filtered
+        .index
+        .retain(|&r| !state.is_hidden(vi, &key, &c.column.get(r as usize).to_key()));
+    Some(filtered)
+}
+
+/// [`build_elements`]，带完整的后端参数（[`ElementOptions`]）。
+#[allow(clippy::too_many_arguments)]
+pub fn build_elements_with(
+    vi: usize,
+    mi: usize,
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    coord: &Coordinate,
+    kind: CoordKind,
+    state: &ChartState,
+    out: &mut Vec<Element>,
+    series_values: &mut HashMap<(u32, u32), (String, String)>,
+    options: ElementOptions,
+) {
+    let pixel = options.pixel;
+    let st = &m.state;
+    let theme = &view.theme;
+    let (values, by_name) = channel_values(view, m, scales);
+    let filtered = legend_filtered(vi, view, m, state);
+    let st_ref: &MarkState = filtered.as_ref().unwrap_or(st);
     let ctx = GeomCtx {
         state: st_ref,
         values: &values,
@@ -2635,6 +2656,221 @@ pub fn build_elements_with(
             el.resolution = Resolution::Braille;
         }
     }
+}
+
+/// 列式快路径适用的最少行数（像素后端；更小的 mark 逐行建 [`Element`] 也很快）。
+pub const COLUMNS_MIN_ROWS: usize = 10_000;
+
+/// 样式值与行无关（列式快路径的前提：同一视觉类的各行样式相同）。
+fn style_row_independent(key: &str, v: &Opt) -> bool {
+    if matches!(key, "fillStyle" | "colorAttribute" | "gradient") {
+        return false;
+    }
+    match v {
+        Opt::Null | Opt::Bool(_) | Opt::Num(_) => true,
+        Opt::Arr(a) => a.iter().all(|x| matches!(x, Opt::Num(_))),
+        Opt::Str(s) => {
+            let expr_like =
+                s.contains("d.") || s.contains('?') || s.starts_with("d[") || s.contains("=>");
+            if expr_like || crate::texture::Texture::parse(s).is_some() {
+                return false;
+            }
+            match key {
+                "fill" | "stroke" | "color" => {
+                    Rgb::parse_paint(s).is_some() || matches!(&**s, "none" | "transparent" | "")
+                }
+                "opacity" | "fillOpacity" | "strokeOpacity" | "lineWidth" | "r" | "size" => false,
+                _ => true,
+            }
+        }
+        Opt::Obj(_) | Opt::Func(_) | Opt::Table(_) => false,
+    }
+}
+
+/// mark 是否可以走列式快路径（[`build_columns`]）：point，通道只有位置 / 颜色 / 大小 / 透明度 /
+/// 系列 / tooltip，形状是常量，没有修饰器、动画通道、文字，样式与行无关。
+/// 行数阈值和交互（按颜色高亮等）由调用方判断。
+pub fn columns_eligible(m: &MarkPrep) -> bool {
+    if &*m.kind != "point" {
+        return false;
+    }
+    let st = &m.state;
+    for c in &st.channels {
+        match &*c.name {
+            "x" | "y" | "x1" | "y1" | "dx" | "dy" | "series" | "size" | "opacity" | "key" => {}
+            "color" if !c.visual => {}
+            "shape" if c.constant => {}
+            n if n.starts_with("tooltip") || n.starts_with("title") => {}
+            _ => return false,
+        }
+    }
+    if !st.opts.get("_modifier").is_null() || !st.opts.get("labels").arr().is_empty() {
+        return false;
+    }
+    if st.opts.at("terminal.resolution").str().is_some() {
+        return false;
+    }
+    ["style", "_pixelStyle"]
+        .iter()
+        .all(|k| match st.opts.get(k) {
+            Opt::Null => true,
+            Opt::Obj(o) => o.0.iter().all(|(k, v)| style_row_independent(k, v)),
+            _ => false,
+        })
+}
+
+/// 列式快路径：大 point mark 不逐行建 [`Element`]，直接从比例尺映射后的通道得到每项的坐标、大小和
+/// 视觉类。每个视觉类（颜色、透明度相同的行）按代表行完整求值一个 [`Element`]（与
+/// [`build_elements_with`] 同一份代码），tooltip 按行现算（[`row_tooltip`]）。
+///
+/// 结果与 [`build_elements_with`] 逐项相同：第 `i` 项的坐标等于对应图元的 `points[0]`（转成
+/// f32），大小等于 `size`，颜色、透明度、形状、纹理等于它的视觉类。不适用（[`columns_eligible`]
+/// 为假、视觉类太多、有纹理填充）时返回 `None`，调用方改走 [`build_elements_with`]。
+#[allow(clippy::too_many_arguments)]
+pub fn build_columns(
+    vi: usize,
+    mi: usize,
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    coord: &Coordinate,
+    kind: CoordKind,
+    state: &ChartState,
+    options: ElementOptions,
+) -> Option<Columns> {
+    if !columns_eligible(m) {
+        return None;
+    }
+    let st = &m.state;
+    let (values, by_name) = channel_values(view, m, scales);
+    let filtered = legend_filtered(vi, view, m, state);
+    let st_ref: &MarkState = filtered.as_ref().unwrap_or(st);
+    let ctx = GeomCtx {
+        state: st_ref,
+        values: &values,
+        scales: &by_name,
+        coord,
+        kind,
+        pixel: options.pixel,
+        pixel_ratio: options.pixel_ratio,
+    };
+    let pos = crate::mark::PointPositions::new(&ctx)?;
+    let style = st.opts.get("style");
+    let color_scale = by_name.get("color").copied();
+    let color_col = st.channel("color").map(|c| c.column.clone());
+    let opacity_scale = by_name.get("opacity").copied();
+    let opacity_col = st.channel("opacity").map(|c| c.column.clone());
+    let size_scale = by_name.get("size").copied();
+    let size_col = st.channel("size").map(|c| c.column.clone());
+    // 与 build_elements_with 相同：size 通道 > style.r > style.size > 3。
+    let size_default = style
+        .get("r")
+        .num()
+        .or_else(|| style.get("size").num())
+        .unwrap_or(3.0);
+    let n = st_ref.index.len();
+    let mut out = Columns {
+        rows: Vec::with_capacity(n),
+        points: Vec::with_capacity(n),
+        sizes: Vec::with_capacity(n),
+        class: Vec::new(),
+        classes: Vec::new(),
+    };
+    let classed = color_scale.is_some() || opacity_scale.is_some();
+    if classed {
+        out.class.reserve(n);
+    }
+    // 视觉类：（颜色比例尺的映射结果，颜色值是否缺失，透明度）→ 下标。
+    let mut class_of: HashMap<(Option<Rgb>, bool, u64), u32> = HashMap::new();
+    let mut reps: Vec<u32> = Vec::new();
+    for &i in &st_ref.index {
+        let r = i as usize;
+        let Some(p) = pos.at(r) else {
+            continue;
+        };
+        let (x, y) = coord.map(p);
+        out.rows.push(i);
+        out.points.push((x as f32, y as f32));
+        let size = match size_scale {
+            Some(s) => {
+                let v = s.map(&size_col.as_ref().map_or(Value::Null, |c| c.get(r)));
+                if v.is_nan() { size_default } else { v }
+            }
+            None => size_default,
+        };
+        out.sizes.push(size as f32);
+        if classed {
+            let v = color_col.as_ref().map_or(Value::Null, |c| c.get(r));
+            let unknown = matches!(v, Value::Null) || matches!(v, Value::Num(n) if n.is_nan());
+            let color = color_scale.and_then(|s| s.map_color(&v));
+            let opacity = opacity_scale.map_or(0, |s| {
+                s.map(&opacity_col.as_ref().map_or(Value::Null, |c| c.get(r)))
+                    .to_bits()
+            });
+            let next = reps.len() as u32;
+            let k = *class_of
+                .entry((color, unknown, opacity))
+                .or_insert_with(|| {
+                    reps.push(i);
+                    next
+                });
+            if k == next && reps.len() > 65_536 {
+                return None;
+            }
+            out.class.push(k);
+        } else if reps.is_empty() {
+            reps.push(i);
+        }
+    }
+    if reps.is_empty() {
+        return Some(out);
+    }
+    // 代表行按 build_elements_with 完整求值（颜色、透明度、形状、纹理、tooltip 规则）。
+    let mut rep_mark = m.clone();
+    rep_mark.state.index = reps;
+    let mut series_values = HashMap::new();
+    build_elements_with(
+        vi,
+        mi,
+        view,
+        &rep_mark,
+        scales,
+        coord,
+        kind,
+        state,
+        &mut out.classes,
+        &mut series_values,
+        options,
+    );
+    let ok = out.classes.len() == rep_mark.state.index.len()
+        && out
+            .classes
+            .iter()
+            .all(|e| e.texture.is_none() && e.point_colors.is_empty() && e.anim.is_none());
+    ok.then_some(out)
+}
+
+/// 第 `row` 行的 tooltip（标题，项）：与 [`build_elements_with`] 给这一行的图元算的相同。
+pub fn row_tooltip(
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    row: u32,
+    color: Rgb,
+) -> (String, Vec<TooltipItem>) {
+    let g = Geom {
+        index: row,
+        ..Geom::default()
+    };
+    tooltip_of(
+        view,
+        m,
+        scales,
+        &g,
+        m.mark.props().tooltip,
+        m.state.opts.get("tooltip"),
+        color,
+    )
 }
 
 /// 刻度的标签颜色与刻度线颜色（G2 `labelFill` / `tickStroke`：颜色，或以刻度

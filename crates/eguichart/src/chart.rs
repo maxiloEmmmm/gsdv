@@ -165,6 +165,13 @@ impl Chart {
         self.plan_key = None;
     }
 
+    /// 列式快路径的最少行数（[`LayoutOptions::columns_min`]；测试与基准用，0 表示适用的 point mark 一律走列式，
+    /// `usize::MAX` 表示关闭）。
+    pub fn set_columns_min(&mut self, rows: usize) {
+        self.options.columns_min = rows;
+        self.plan_key = None;
+    }
+
     /// 数据更新时播放 update 动画（G2 morphing，默认开启）。
     pub fn set_animate_updates(&mut self, on: bool) {
         self.animate_updates = on;

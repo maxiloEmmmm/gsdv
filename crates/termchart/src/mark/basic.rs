@@ -13,6 +13,67 @@ fn y_center(ctx: &GeomCtx<'_>, y: f64) -> f64 {
     y + ctx.bandwidth("y") / 2.0
 }
 
+/// point mark 每行的归一化位置（[`Point`] 的几何；列式快路径逐行调用，不建 [`Geom`]）。
+pub struct PointPositions<'a> {
+    xs: &'a [f64],
+    ys: &'a [f64],
+    series: Option<&'a [f64]>,
+    x1s: Option<&'a [f64]>,
+    y1s: Option<&'a [f64]>,
+    dxs: Option<&'a [f64]>,
+    dys: Option<&'a [f64]>,
+    bw: f64,
+    series_bw: f64,
+    x_half: f64,
+    y_half: f64,
+}
+
+impl<'a> PointPositions<'a> {
+    /// 没有 x / y 通道时为 `None`。
+    pub fn new(ctx: &'a GeomCtx<'_>) -> Option<PointPositions<'a>> {
+        let (Some(xs), Some(ys)) = (ctx.v("x"), ctx.v("y")) else {
+            return None;
+        };
+        Some(PointPositions {
+            xs,
+            ys,
+            series: ctx.v("series"),
+            // G2 point：有 x1 / y1（例如 bin 的区间）时取中点；dx / dy（jitter）是归一化偏移。
+            x1s: ctx.v("x1"),
+            y1s: ctx.v("y1"),
+            dxs: ctx.v("dx"),
+            dys: ctx.v("dy"),
+            bw: ctx.bandwidth("x"),
+            series_bw: ctx.bandwidth("series"),
+            x_half: ctx.bandwidth("x") / 2.0,
+            y_half: ctx.bandwidth("y") / 2.0,
+        })
+    }
+
+    /// 第 `r` 行的归一化点；x 或 y 是 NaN 时为 `None`（跳过）。
+    #[inline]
+    pub fn at(&self, r: usize) -> Option<(f64, f64)> {
+        let (xs, ys) = (self.xs, self.ys);
+        if xs[r].is_nan() || ys[r].is_nan() {
+            return None;
+        }
+        let mid = |a: f64, b: Option<&[f64]>| match b.map(|v| v[r]) {
+            Some(b) if b.is_finite() => (a + b) / 2.0,
+            _ => a,
+        };
+        let shift = |v: Option<&[f64]>| match v.map(|v| v[r]) {
+            Some(d) if d.is_finite() => d,
+            _ => 0.0,
+        };
+        let (x0, y0) = (mid(xs[r], self.x1s), mid(ys[r], self.y1s));
+        let x = match self.series {
+            Some(s) => x0 + s[r] * self.bw + self.series_bw * self.bw / 2.0,
+            None => x0 + self.x_half,
+        };
+        Some((x + shift(self.dxs), y0 + self.y_half + shift(self.dys)))
+    }
+}
+
 /// 柱、条、扇形（G2 interval）。
 pub struct Interval;
 
@@ -1250,37 +1311,16 @@ impl Mark for Point {
     }
 
     fn geometry(&self, ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) {
-        let (Some(xs), Some(ys)) = (ctx.v("x"), ctx.v("y")) else {
+        let Some(pos) = PointPositions::new(ctx) else {
             return;
         };
-        let series = ctx.v("series");
-        let bw = ctx.bandwidth("x");
-        // G2 point：有 x1 / y1（例如 bin 的区间）时取中点；dx / dy（jitter）是归一化偏移。
-        let (x1s, y1s) = (ctx.v("x1"), ctx.v("y1"));
-        let (dxs, dys) = (ctx.v("dx"), ctx.v("dy"));
-        let mid = |a: f64, b: Option<&[f64]>, r: usize| match b.map(|v| v[r]) {
-            Some(b) if b.is_finite() => (a + b) / 2.0,
-            _ => a,
-        };
-        let shift = |v: Option<&[f64]>, r: usize| match v.map(|v| v[r]) {
-            Some(d) if d.is_finite() => d,
-            _ => 0.0,
-        };
         for &i in &ctx.state.index {
-            let r = i as usize;
-            if xs[r].is_nan() || ys[r].is_nan() {
+            let Some(p) = pos.at(i as usize) else {
                 continue;
-            }
-            let (x0, y0) = (mid(xs[r], x1s, r), mid(ys[r], y1s, r));
-            let offset = series.map_or(0.0, |s| s[r] * bw);
-            let x = if series.is_some() {
-                x0 + offset + ctx.bandwidth("series") * bw / 2.0
-            } else {
-                x_center(ctx, x0)
             };
             out.push(Geom {
                 index: i,
-                points: vec![(x + shift(dxs, r), y_center(ctx, y0) + shift(dys, r))],
+                points: vec![p],
                 series: Vec::new(),
                 z: Vec::new(),
             });

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use termchart::coord::{CoordKind, Coordinate};
 use termchart::data::Value;
 use termchart::mark::Mark;
-use termchart::model::Element;
+use termchart::model::{Columns, Element, MarkPrep, ViewPrep};
 use termchart::opts::Opt;
 use termchart::scale::Scale;
 
@@ -317,6 +317,8 @@ pub struct Plan {
     /// 拾取用的空间索引（图元超过 [`crate::index::MIN_ELEMENTS`] 时 `layout` 建好；
     /// 小图为 `None`，`interact::pick` 逐个扫描）。
     pub index: Option<Arc<crate::index::SpatialIndex>>,
+    /// 列式 mark（大 point mark 不建 [`Element`]；它们在 `views[..].marks` 里的范围为空）。
+    pub columns: Vec<ColumnMark>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -326,16 +328,135 @@ impl std::fmt::Debug for Plan {
             .field("views", &self.views.len())
             .field("elements", &self.elements.len())
             .field("index", &self.index.is_some())
+            .field("columns", &self.columns)
             .finish()
     }
 }
 
+/// 拾取结果：真实图元（id），或列式 mark 的一项（`plan.columns` 下标，项下标）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// 图元 id。
+    Element(u32),
+    /// 列式 mark 的一项。
+    Column(u32, u32),
+}
+
 impl Plan {
+    /// 视图 `vi` 的第 `mi` 个 mark 若走列式快路径，返回它在 `columns` 里的下标。
+    pub fn column_of(&self, vi: usize, mi: usize) -> Option<usize> {
+        self.columns
+            .iter()
+            .position(|c| c.view == vi && c.mark == mi)
+    }
+
+    /// 图元与列式项的总数。
+    pub fn item_count(&self) -> usize {
+        self.elements.len() + self.columns.iter().map(|c| c.cols.len()).sum::<usize>()
+    }
+
+    /// 拾取结果对应的图元（列式项现场实例化）。
+    pub fn hit_element(&self, hit: Hit) -> Option<std::borrow::Cow<'_, Element>> {
+        match hit {
+            Hit::Element(id) => self
+                .elements
+                .get(id as usize)
+                .map(std::borrow::Cow::Borrowed),
+            Hit::Column(c, i) => {
+                let cm = self.columns.get(c as usize)?;
+                let i = i as usize;
+                if i >= cm.cols.len() {
+                    return None;
+                }
+                let id = (self.elements.len() + cm.first as usize + i) as u32;
+                let scales = &self.views.get(cm.view)?.scales;
+                Some(std::borrow::Cow::Owned(cm.element(i, id, scales)))
+            }
+        }
+    }
+
     /// 图元所在 mark 的（选项，类型名）。
     pub fn mark_of(&self, el: &Element) -> Option<(&Opt, &str)> {
         self.marks
             .get(el.view)
             .and_then(|m| m.get(el.mark))
             .map(|(_, o, k)| (o, &**k))
+    }
+}
+
+/// 列式 mark（大 point mark 的列式快路径，`termchart::layout::build_columns`）：每行一项，不建
+/// [`Element`]。项的 id 是虚拟的：`plan.elements.len() + first + i`（比全部真实图元大）。
+#[derive(Clone)]
+pub struct ColumnMark {
+    /// 所在视图。
+    pub view: usize,
+    /// 所在 mark（视图内下标）。
+    pub mark: usize,
+    /// 第一项在列式 mark 里的累计序号（虚拟 id = `plan.elements.len() + first + i`）。
+    pub first: u32,
+    /// 列。
+    pub cols: Columns,
+    /// 每个视觉类的样式（与 `cols.classes` 同序）。
+    pub styles: Vec<crate::style::ElemStyle>,
+    /// 现算 tooltip / 匹配 key 用的视图与 mark（视图不含 mark 列表，mark 不含 index）。
+    pub source: Arc<(ViewPrep, MarkPrep)>,
+}
+
+impl std::fmt::Debug for ColumnMark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ColumnMark")
+            .field("view", &self.view)
+            .field("mark", &self.mark)
+            .field("items", &self.cols.len())
+            .field("classes", &self.cols.classes.len())
+            .finish()
+    }
+}
+
+impl ColumnMark {
+    /// 第 `i` 项的匹配 key 前缀（`{mark key}/#`，后接数据行号）。
+    pub fn key_prefix(&self) -> String {
+        format!("{}/#", self.source.1.key)
+    }
+
+    /// 第 `i` 项的匹配 key：`{mark key}/#{行号}`（列式项按行匹配，不按 x + 颜色）。
+    pub fn key(&self, i: usize) -> Arc<str> {
+        Arc::from(format!("{}{}", self.key_prefix(), self.cols.rows[i]))
+    }
+
+    /// 第 `i` 项的坐标（px）。
+    pub fn point(&self, i: usize) -> Pos2 {
+        let (x, y) = self.cols.points[i];
+        Pos2::new(x, y)
+    }
+
+    /// 第 `i` 项是否在 `p` 处命中（与点类图元的 `interact::hit` 相同：圆心距离 ≤ 大小 + 3）。
+    pub fn hit(&self, i: usize, p: Pos2) -> bool {
+        (self.point(i) - p).length() <= self.cols.sizes[i] + 3.0
+    }
+
+    /// 把第 `i` 项实例化成完整的 [`Element`]（悬停、tooltip；按行现算 tooltip，微秒级）。
+    pub fn element(&self, i: usize, id: u32, scales: &[Scale]) -> Element {
+        let rep = &self.cols.classes[self.cols.class_of(i)];
+        let row = self.cols.rows[i];
+        let (x, y) = self.cols.points[i];
+        let (x, y) = (f64::from(x), f64::from(y));
+        let (view, mark) = &*self.source;
+        let st = &mark.state;
+        let (title, items) = termchart::layout::row_tooltip(view, mark, scales, row, rep.color);
+        Element {
+            id,
+            key: self.key(i),
+            index: row,
+            points: vec![(x, y)],
+            norm: Vec::new(),
+            bbox: (x, y, x, y),
+            size: f64::from(self.cols.sizes[i]),
+            color_value: st.value("color", row),
+            x_value: st.value("x", row),
+            title,
+            items,
+            ..rep.clone()
+        }
     }
 }

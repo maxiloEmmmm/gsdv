@@ -238,6 +238,38 @@ pub struct Element {
     pub packed: Option<f64>,
 }
 
+/// 列式快路径的结果（`layout::build_columns`）：大 point mark 每行一项，不建 [`Element`]。
+#[derive(Debug, Clone, Default)]
+pub struct Columns {
+    /// 每项的数据行（按 index 顺序，跳过 x / y 缺失的行）。
+    pub rows: Vec<u32>,
+    /// 每项的坐标（坐标系单位，像素后端是 px）：与对应图元的 `points[0]` 相同（转成 f32）。
+    pub points: Vec<(f32, f32)>,
+    /// 每项的大小（与对应图元的 `size` 相同）。
+    pub sizes: Vec<f32>,
+    /// 每项的视觉类（`classes` 的下标）；为空时都是第 0 类。
+    pub class: Vec<u32>,
+    /// 每个视觉类的代表图元（按代表行完整求值；同类各行的颜色、透明度、形状、纹理与它相同）。
+    pub classes: Vec<Element>,
+}
+
+impl Columns {
+    /// 项数。
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// 没有项。
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// 第 `i` 项的视觉类。
+    pub fn class_of(&self, i: usize) -> usize {
+        self.class.get(i).map_or(0, |&c| c as usize)
+    }
+}
+
 /// 坐标轴的一个刻度。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tick {
