@@ -106,6 +106,14 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some(command) = unknown_subcommand(first_arg.as_deref()) {
+        eprintln!(
+            "gsdv: unknown subcommand `{command}`\n\
+             usage: gsdv [--agent <kind>] | gsdv tui [--fps N] | gsdv panel ... | gsdv watch ... | \
+             gsdv chart-check ... | gsdv hook-client ..."
+        );
+        std::process::exit(2);
+    }
     let tui_fps = if first_arg.as_deref() == Some("tui") {
         match parse_tui_fps(std::env::args().skip(2)) {
             Ok(fps) => Some(fps),
@@ -131,6 +139,21 @@ fn main() -> eframe::Result<()> {
     } else {
         gui::run()
     }
+}
+
+/// 已知子命令；GUI 自己的参数都是 `--` 开头的 flag。
+const SUBCOMMANDS: [&str; 6] = [
+    "agent-status-hook",
+    "watch",
+    "panel",
+    "chart-check",
+    "hook-client",
+    "tui",
+];
+
+/// 第一个参数既不是已知子命令、也不是 flag 时返回它（拼错的子命令不应静默启动 GUI）。
+fn unknown_subcommand(first: Option<&str>) -> Option<&str> {
+    first.filter(|arg| !arg.starts_with('-') && !SUBCOMMANDS.contains(arg))
 }
 
 /// 解析 TUI 专用帧率参数。
@@ -172,9 +195,40 @@ fn install_self() -> Result<()> {
     install_codex_hooks()?;
     install_claude_hooks()?;
     install_chart_check_hook(&current)?;
+    install_gsdv_shim(&current)?;
     install_agent_skills()?;
-    remove_retired_assets()?;
+    // 清理旧资源失败不影响启动（例如目录权限）：记下继续。
+    nonfatal("remove retired assets", remove_retired_assets());
     Ok(())
+}
+
+/// 可选的安装步骤：失败只记日志，不让 gsdv 启动失败。返回是否成功。
+fn nonfatal(step: &str, result: Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("gsdv: {step} failed (ignored): {error:#}");
+            false
+        }
+    }
+}
+
+/// 安装 `~/.gsdv/hooks/gsdv`：PATH 里没有 gsdv 时 agent 也能用这个固定路径调用（`gsdv panel` /
+/// `gsdv watch`）。gsdv 启动的终端另外注入 `GSDV_BIN` 并把私有 shim 目录放进 PATH。
+fn install_gsdv_shim(gsdv_exe: &Path) -> Result<()> {
+    let hook_dir = gsdv_home_dir()?.join("hooks");
+    fs::create_dir_all(&hook_dir)
+        .with_context(|| format!("failed to create {}", hook_dir.display()))?;
+    let hook_path = hook_dir.join("gsdv");
+    fs::write(&hook_path, gsdv_shim_script(gsdv_exe))
+        .with_context(|| format!("failed to write {}", hook_path.display()))?;
+    set_hook_executable(&hook_path)
+}
+
+/// gsdv shim 脚本：转发全部参数。
+fn gsdv_shim_script(gsdv_exe: &Path) -> String {
+    let exe = shell_quote(&agent_hook_shell_path(gsdv_exe));
+    format!("#!/bin/sh\nexec {exe} \"$@\"\n")
 }
 
 /// 已下线、但旧版本装过的 skill 目录名。

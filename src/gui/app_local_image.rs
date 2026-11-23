@@ -65,6 +65,41 @@ impl GsdvGuiApp {
         });
     }
 
+    /// 显式刷新一张图片：未缓存时加载；已缓存时后台对比 mtime + 长度，变了才重新解码。
+    ///
+    /// 适用场景：Live Panel 重新设置同一路径（被覆盖的 screenshot.png）。
+    pub(super) fn refresh_local_image(&mut self, path: PathBuf) {
+        let known = match self.local_images.begin_refresh(&path) {
+            local_image::ImageRefresh::Pending => return,
+            local_image::ImageRefresh::Load => None,
+            local_image::ImageRefresh::Revalidate(stamp) => Some(stamp),
+        };
+        let tx = self.app_event_tx.clone();
+        let repaint_ctx = self.app_repaint_ctx.clone();
+        let repaint_controller = self.repaint_controller.clone();
+        let event_path = path.clone();
+        self.background_runtime.spawn(async move {
+            let result = tokio::task::spawn_blocking(move || match known {
+                Some(stamp) => local_image::decode_if_changed(path, stamp),
+                None => Some(local_image::decode(path)),
+            })
+            .await
+            .map_err(|error| error.to_string());
+            let result = match result {
+                Ok(None) => return,
+                Ok(Some(result)) => result,
+                Err(error) => Err(error),
+            };
+            let _ = tx.send(AppEvent::LocalImageLoaded {
+                path: event_path,
+                result,
+            });
+            if let Some(ctx) = repaint_ctx {
+                repaint_controller.request_repaint(&ctx);
+            }
+        });
+    }
+
     /// 扫描指定文档的图片 block，并派发尚未缓存的图片。
     ///
     /// 适用场景：文档加载或 Markdown 重解析完成。示例：两张相对图片 -> 两个去重请求。

@@ -3174,7 +3174,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            index: 0,
+            workspace: app.workspaces[0].path.clone(),
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
@@ -3192,7 +3192,10 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
             .expect("stale scene")
     };
     let first = job(&mut app);
-    let owner = markdown_chart::ChartSceneOwner::Markdown { index: 0, id };
+    let owner = markdown_chart::ChartSceneOwner::Markdown {
+        workspace: app.workspaces[0].path.clone(),
+        id,
+    };
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
@@ -3238,7 +3241,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         &ctx,
         AppEvent::ChartSceneReady {
             owner: markdown_chart::ChartSceneOwner::Markdown {
-                index: 0,
+                workspace: app.workspaces[0].path.clone(),
                 id: id ^ 1,
             },
             generation,
@@ -3318,7 +3321,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            index: 0,
+            workspace: app.workspaces[0].path.clone(),
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
@@ -3338,7 +3341,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            index: 0,
+            workspace: app.workspaces[0].path.clone(),
             id: id ^ 1,
             background: background.clone(),
             result: Err("stale".to_string()),
@@ -3411,4 +3414,62 @@ fn document_dirty_state_is_cached_and_tracks_edits() {
     assert!(document.is_dirty());
     document.path = None;
     assert!(!document.is_dirty());
+}
+
+/// 关闭 workspace：面板、连接与 md 轮询一起清掉；按路径路由的异步结果不会落到移位后的文档上。
+#[test]
+fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
+    use crate::gui::panel::client::PanelHello;
+    use crate::gui::panel::host::{PanelAppEvent, scope_value};
+    let mut left = test_workspace();
+    left.name = "left".to_string();
+    left.path = PathBuf::from("/tmp/left");
+    let mut right = test_workspace();
+    right.name = "right".to_string();
+    right.path = PathBuf::from("/tmp/right");
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![left, right],
+        rail_collapsed: false,
+    });
+    let scope = scope_value(Path::new("/tmp/left"), "agent:1");
+    app.handle_panel_event(PanelAppEvent::Connected {
+        conn: 1,
+        hello: PanelHello {
+            scope: Some(scope),
+            panel: "plan".into(),
+            producer: "watch".into(),
+            oneshot: false,
+            cwd: Some("/tmp/left".into()),
+        },
+    });
+    app.handle_panel_event(PanelAppEvent::Batch {
+        conn: 1,
+        events: vec![crate::gui::panel::protocol::parse_event(
+            &serde_json::json!(
+                {"op": "layout", "blocks": [{"id": "m", "type": "md", "file": "plan.md"}]}
+            ),
+        )],
+    });
+    assert!(app.panels.workspace(Path::new("/tmp/left")).is_some());
+    assert_eq!(app.panel_file_watches.len(), 1);
+    let stop = app.panel_file_watches.values().next().unwrap().clone();
+
+    app.apply_workspace_close_sidecar_result(
+        &egui::Context::default(),
+        0,
+        PathBuf::from("/tmp/left"),
+        Ok(()),
+    );
+    assert!(app.panels.workspace(Path::new("/tmp/left")).is_none());
+    assert!(app.panel_file_watches.is_empty());
+    assert!(stop.load(Ordering::Relaxed), "md poll task stopped");
+    assert_eq!(app.workspace_document_index(Path::new("/tmp/left")), None);
+    assert_eq!(
+        app.workspace_document_index(Path::new("/tmp/right")),
+        Some(0)
+    );
 }

@@ -856,3 +856,69 @@ fn streaming_chart_frame_cost() {
     println!("render (layout + paint):    {:?}", stats(render));
     println!("background (push + prepare): {:?}", stats(background));
 }
+
+#[test]
+fn log_galley_is_laid_out_once_and_reused_across_frames() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "log", "type": "log", "lines": 50}]}),
+    );
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "log", "lines": ["a", "b", "c"]}),
+    );
+    let mut view = LivePanelView::default();
+    let mut requests = Vec::new();
+    view.sync(1, SCOPE, panels.visible(), &mut requests);
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    let images = LocalImageStore::default();
+    render_frame(&ctx, &mut view, &panels, &images);
+    let first = view.logs.values().next().unwrap().3.clone();
+    render_frame(&ctx, &mut view, &panels, &images);
+    let second = view.logs.values().next().unwrap().3.clone();
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "no per-frame relayout / clone"
+    );
+}
+
+#[test]
+fn large_table_renders_only_visible_rows() {
+    let mut panels = WorkspacePanels::default();
+    let rows = (0..1000)
+        .map(|index| json!({"n": format!("row-{index}")}))
+        .collect::<Vec<_>>();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+            {"id": "t", "type": "table", "columns": ["n"], "max_rows": 1000, "rows": rows}]}),
+    );
+    let mut view = LivePanelView::default();
+    let mut requests = Vec::new();
+    view.sync(1, SCOPE, panels.visible(), &mut requests);
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    let images = LocalImageStore::default();
+    let mut texts = String::new();
+    for _ in 0..2 {
+        let panel = panels.visible().unwrap();
+        let mut out = PanelRenderOutput::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let render_ctx = PanelRenderCtx {
+                scope: SCOPE,
+                kind: PlacementKind::Right,
+                images: &images,
+                now: Instant::now(),
+                mode: theme::ThemeMode::Light,
+            };
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 900.0));
+            render_panel(ui, rect, &mut view, &panels, panel, &render_ctx, &mut out);
+        });
+        output.textures_delta.clear();
+        texts = format!("{:?}", output.shapes);
+    }
+    let painted = texts.matches("row-").count();
+    assert!(painted > 0 && painted < 100, "painted {painted} rows");
+}

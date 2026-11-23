@@ -274,3 +274,31 @@ fn retired_hook_cleanup_removes_only_matching_gsdv_script() {
     assert!(theirs.exists());
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn unknown_subcommand_is_rejected_but_flags_and_known_commands_pass() {
+    assert_eq!(unknown_subcommand(Some("pannel")), Some("pannel"));
+    assert_eq!(unknown_subcommand(Some("panel")), None);
+    assert_eq!(unknown_subcommand(Some("tui")), None);
+    assert_eq!(unknown_subcommand(Some("--agent")), None);
+    assert_eq!(unknown_subcommand(None), None);
+}
+
+#[test]
+fn gsdv_shim_forwards_all_arguments() {
+    let script = gsdv_shim_script(Path::new("/opt/gsdv bin/gsdv"));
+    assert!(script.starts_with("#!/bin/sh\n"));
+    assert!(
+        script.contains("exec '/opt/gsdv bin/gsdv' \"$@\""),
+        "{script}"
+    );
+}
+
+#[test]
+fn retired_asset_cleanup_failure_is_not_fatal() {
+    assert!(!nonfatal(
+        "remove retired assets",
+        Err(anyhow::anyhow!("denied"))
+    ));
+    assert!(nonfatal("remove retired assets", Ok(())));
+}

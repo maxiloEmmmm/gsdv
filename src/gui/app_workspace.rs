@@ -528,6 +528,8 @@ impl GsdvGuiApp {
             return;
         };
         self.workspaces.remove(index);
+        // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
+        self.close_workspace_panels(&workspace_path);
         self.reviewer_adapters.remove(index);
         self.reviewer_snapshots.remove(index);
         self.pending_reviewer_adapter_tasks.clear();

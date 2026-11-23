@@ -328,3 +328,106 @@ fn elapsed_formats_seconds_minutes_hours() {
     assert_eq!(format_elapsed(Duration::from_secs(185)), "3m05s");
     assert_eq!(format_elapsed(Duration::from_secs(3720)), "1h02m");
 }
+
+#[test]
+fn duplicate_block_ids_are_recorded_invalid_and_skipped() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+            {"id": "a", "type": "log"},
+            {"type": "row", "children": [{"id": "a", "type": "md", "text": "dup"}]}]}),
+    );
+    let panel = panels.panel("p").unwrap();
+    assert_eq!(panel.invalid_updates, 1);
+    assert!(panel.last_error.as_deref().unwrap().contains("duplicate"));
+    assert_eq!(panel.blocks[1].children.len(), 0);
+    assert_eq!(panel.block("a").unwrap().kind.type_name(), "log");
+    apply(
+        &mut panels,
+        json!({"op": "insert", "block": {"id": "a", "type": "md", "text": "x"}}),
+    );
+    assert_eq!(panels.panel("p").unwrap().invalid_updates, 2);
+    assert_eq!(panels.panel("p").unwrap().blocks.len(), 2);
+}
+
+#[test]
+fn replacing_md_file_block_unwatches_the_old_file() {
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "m", "type": "md", "file": "a.md"}]}),
+    );
+    let work = apply(&mut panels, json!({"op": "set", "id": "m", "file": "b.md"}));
+    assert!(work.contains(&PanelWork::UnwatchFile {
+        panel: "p".into(),
+        path: PathBuf::from("/base/a.md"),
+    }));
+    assert!(work.contains(&PanelWork::WatchFile {
+        panel: "p".into(),
+        path: PathBuf::from("/base/b.md"),
+    }));
+    let work = apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "n", "type": "log"}]}),
+    );
+    assert_eq!(
+        work,
+        vec![PanelWork::UnwatchFile {
+            panel: "p".into(),
+            path: PathBuf::from("/base/b.md"),
+        }]
+    );
+}
+
+#[test]
+fn failed_insert_does_not_queue_file_watch() {
+    let mut panels = WorkspacePanels::default();
+    apply(&mut panels, json!({"op": "layout", "blocks": []}));
+    let work = apply(
+        &mut panels,
+        json!({"op": "insert", "after": "missing", "block": {"id": "m", "type": "md", "file": "a.md"}}),
+    );
+    assert!(work.is_empty(), "{work:?}");
+    assert_eq!(panels.panel("p").unwrap().invalid_updates, 1);
+}
+
+#[test]
+fn md_append_and_steps_drop_oldest_entries_over_capacity() {
+    let mut panels = WorkspacePanels::with_limits(PanelLimits {
+        max_md_bytes: 16,
+        max_steps: 2,
+        ..PanelLimits::default()
+    });
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [
+            {"id": "m", "type": "md", "text": ""},
+            {"id": "s", "type": "steps", "items": []}]}),
+    );
+    for line in ["one", "two", "three", "four", "five"] {
+        apply(
+            &mut panels,
+            json!({"op": "append", "id": "m", "lines": [line]}),
+        );
+    }
+    let BlockKind::Md(md) = &panels.panel("p").unwrap().block("m").unwrap().kind else {
+        panic!("md");
+    };
+    assert!(md.text.ends_with("five"), "{:?}", md.text);
+    assert!(!md.text.contains("one"));
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "s", "items": [
+            {"text": "a"}, {"text": "b"}, {"text": "c"}]}),
+    );
+    let BlockKind::Steps(steps) = &panels.panel("p").unwrap().block("s").unwrap().kind else {
+        panic!("steps");
+    };
+    let labels = steps
+        .items
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["b", "c"]);
+}

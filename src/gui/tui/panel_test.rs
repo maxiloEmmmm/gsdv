@@ -305,6 +305,28 @@ fn sanitize_ansi_keeps_sgr_drops_other_sequences_and_clips_width() {
     assert!(!out.contains("2K"));
 }
 
+fn sync_view(
+    view: &mut PanelView,
+    rev: u64,
+    panels: &WorkspacePanels,
+) -> (bool, Vec<PanelChartRequest>) {
+    let mut requests = Vec::new();
+    let mut builds = Vec::new();
+    let dirty = view.sync(
+        rev,
+        "/ws",
+        panels.visible(),
+        Instant::now(),
+        &mut requests,
+        &mut builds,
+    );
+    (dirty, builds)
+}
+
+fn apply_event(panels: &mut WorkspacePanels, event: serde_json::Value) {
+    panels.apply(parse_event(&event).unwrap(), "p", None, Instant::now());
+}
+
 #[test]
 fn streaming_chart_requests_one_build_then_pushes_rows() {
     let mut panels = panels_with(&[json!({"op": "layout", "blocks": [
@@ -312,25 +334,111 @@ fn streaming_chart_requests_one_build_then_pushes_rows() {
          "spec": {"type": "line", "encode": {"x": "t", "y": "v"}}, "data": [{"t": 0, "v": 1}]}
     ]})]);
     let mut view = PanelView::default();
-    let mut requests = Vec::new();
-    view.sync(1, "/ws", panels.visible(), Instant::now(), &mut requests);
-    assert_eq!(requests.len(), 1);
-    let (key, id, source) = requests.pop().unwrap();
-    assert!(source.contains("\"data\""));
-    let chart = crate::gui::chart_block::build_chart(&source, None);
+    let (_, mut builds) = sync_view(&mut view, 1, &panels);
+    assert_eq!(builds.len(), 1);
+    let (key, id, input) = builds.pop().unwrap();
+    assert!(input.source().contains("\"data\""));
+    let chart = crate::gui::panel::sync::build_panel_chart(&input, None);
     view.apply_built(&key, id, chart, Instant::now());
-    panels.apply(
-        parse_event(
-            &json!({"op": "append", "id": "c", "rows": [{"t": 1, "v": 2}, {"t": 2, "v": 3}]}),
-        )
-        .unwrap(),
-        "p",
-        None,
-        Instant::now(),
+    apply_event(
+        &mut panels,
+        json!({"op": "append", "id": "c", "rows": [{"t": 1, "v": 2}, {"t": 2, "v": 3}]}),
     );
-    let dirty = view.sync(2, "/ws", panels.visible(), Instant::now(), &mut requests);
+    let (dirty, builds) = sync_view(&mut view, 2, &panels);
     assert!(dirty);
-    assert!(requests.is_empty(), "appends stream without a rebuild");
+    assert!(builds.is_empty(), "appends stream without a rebuild");
     let entry = view.charts.get(&key).unwrap();
     assert_eq!(entry.seen_total, 3);
+}
+
+#[test]
+fn unchanged_rev_skips_block_sync() {
+    let panels = panels_with(&[json!({"op": "layout", "blocks": [
+        {"id": "c", "type": "chart", "spec": {"type": "line", "encode": {"x": "t", "y": "v"}}},
+        {"id": "m", "type": "md", "text": "# hi"}
+    ]})]);
+    let mut view = PanelView::default();
+    let (dirty, builds) = sync_view(&mut view, 7, &panels);
+    assert!(dirty);
+    assert_eq!(builds.len(), 1);
+    // 同一 (workspace, rev)：不重新遍历（图表条目被标记为死也不会被删）。
+    view.charts
+        .values_mut()
+        .for_each(|chart| chart.alive = false);
+    let (_, builds) = sync_view(&mut view, 7, &panels);
+    assert!(builds.is_empty());
+    assert!(!view.charts.is_empty());
+}
+
+#[test]
+fn set_data_morphs_the_existing_chart_with_stable_colors() {
+    let mut panels = panels_with(&[json!({"op": "layout", "blocks": [
+        {"id": "c", "type": "chart",
+         "spec": {"type": "interval", "encode": {"x": "k", "y": "v", "color": "k"}},
+         "data": [{"k": "a", "v": 1}, {"k": "b", "v": 2}]}
+    ]})]);
+    let mut view = PanelView::default();
+    let (_, mut builds) = sync_view(&mut view, 1, &panels);
+    let (key, id, input) = builds.pop().unwrap();
+    view.apply_built(
+        &key,
+        id,
+        crate::gui::panel::sync::build_panel_chart(&input, None),
+        Instant::now(),
+    );
+    let first = view.charts[&key]
+        .chart
+        .as_deref()
+        .map(|chart| chart as *const termchart::Chart)
+        .unwrap();
+    apply_event(
+        &mut panels,
+        json!({"op": "set", "id": "c", "data": [{"k": "b", "v": 5}, {"k": "a", "v": 1}]}),
+    );
+    let (_, mut builds) = sync_view(&mut view, 2, &panels);
+    let (key, id, input) = builds.pop().expect("set data rebuilds");
+    view.apply_built(
+        &key,
+        id,
+        crate::gui::panel::sync::build_panel_chart(&input, None),
+        Instant::now(),
+    );
+    let entry = &view.charts[&key];
+    let chart = entry.chart.as_deref().unwrap();
+    // 同一个图表对象：换入（update 动画），不是替换。
+    assert_eq!(chart as *const termchart::Chart, first);
+    assert!(entry.error.is_none());
+}
+
+#[test]
+fn idless_blocks_use_tree_path_keys() {
+    let panels = panels_with(&[json!({"op": "layout", "blocks": [
+        {"type": "row", "children": [
+            {"type": "chart", "spec": {"type": "line", "encode": {"x": "t", "y": "v"}}}]}
+    ]})]);
+    let mut view = PanelView::default();
+    let (_, builds) = sync_view(&mut view, 1, &panels);
+    let (key, _, _) = &builds[0];
+    assert!(key.ends_with("\u{1f}p\u{1f}#0.0"), "{key:?}");
+    // 与 GUI 的 key 一致。
+    let panel = panels.visible().unwrap();
+    let child = &panel.blocks[0].children[0];
+    assert_eq!(
+        *key,
+        crate::gui::live_panel::block_key(&format!("{PANEL_CHART_PREFIX}/ws"), "p", child, "0.0")
+    );
+}
+
+#[test]
+fn stat_delta_is_coloured_by_tone_not_sign() {
+    assert_eq!(stat_delta_color(Tone::Good, (1, 1, 1)), GOOD);
+    assert_eq!(stat_delta_color(Tone::Bad, (1, 1, 1)), BAD);
+    assert_eq!(stat_delta_color(Tone::Neutral, (1, 1, 1)), (1, 1, 1));
+}
+
+#[test]
+fn indeterminate_progress_clock_advances() {
+    let start = Instant::now();
+    let later = start + Duration::from_millis(500);
+    assert!(progress_clock(later) > progress_clock(start));
 }

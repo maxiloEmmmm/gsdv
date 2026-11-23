@@ -130,7 +130,9 @@ where
 /// 标记行过滤器：逐块喂入字节，输出透传字节、事件与日志行。
 ///
 /// 只有行首可能是 `::gsdv ` 前缀的少量字节会暂存等待下一块；其他字节立即透传，
-/// 所以没有换行的提示符（`Password: `）不会被延迟。
+/// 所以没有换行的提示符（`Password: `）不会被延迟。暂存的前缀在输入空闲
+/// [`PREFIX_IDLE_FLUSH`] 后由读取线程用 [`MarkerFilter::flush_pending_prefix`] 原样输出
+/// （例如以 `:` 开头、没有换行的提示符）。
 #[derive(Debug, Default)]
 pub(crate) struct MarkerFilter {
     /// 行首暂存（前缀匹配中或标记行内容）。
@@ -151,7 +153,24 @@ pub(crate) struct FilterOutput {
     pub log_lines: Vec<String>,
 }
 
+/// 行首暂存的前缀等待后续字节的最长时间：超过就当普通输出放行。
+pub(crate) const PREFIX_IDLE_FLUSH: Duration = Duration::from_millis(50);
+
 impl MarkerFilter {
+    /// 行首有正在匹配、尚未确定的前缀字节。
+    pub(crate) fn has_pending_prefix(&self) -> bool {
+        !self.marker && !self.passing && !self.held.is_empty()
+    }
+
+    /// 输入空闲：把暂存的前缀字节当普通输出放行（本行之后的字节直接透传）。
+    pub(crate) fn flush_pending_prefix(&mut self, out: &mut FilterOutput) {
+        if self.has_pending_prefix() {
+            let held = std::mem::take(&mut self.held);
+            self.emit(&held, out);
+            self.passing = true;
+        }
+    }
+
     pub(crate) fn feed(&mut self, chunk: &[u8], out: &mut FilterOutput) {
         let prefix = MARKER_PREFIX.as_bytes();
         let mut index = 0;
@@ -675,25 +694,28 @@ fn run_watch_unix(options: WatchOptions) -> i32 {
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(writer) = &side_writer {
-        let fd = writer.as_raw_fd();
+    let side_fd = side_writer.as_ref().map(|writer| writer.as_raw_fd());
+    if side_fd.is_some() {
         command.env("GSDV_PANEL_FD", "3");
         command.env("GSDV_PANEL_PIPE", "/dev/fd/3");
-        // SAFETY: pre_exec 里只调用 async-signal-safe 的 dup2 / fcntl / signal。
-        unsafe {
-            command.pre_exec(move || {
-                if fd == 3 {
-                    if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                } else if libc::dup2(fd, 3) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
-                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
-                Ok(())
-            });
-        }
+    }
+    // 子进程总要恢复默认的 SIGINT / SIGQUIT（watch 自己忽略它们，忽略状态会跨 exec 继承），
+    // 不论旁路管道是否创建成功。
+    // SAFETY: pre_exec 里只调用 async-signal-safe 的 dup2 / fcntl / signal。
+    unsafe {
+        command.pre_exec(move || {
+            let failed = match side_fd {
+                Some(3) => libc::fcntl(3, libc::F_SETFD, 0) == -1,
+                Some(fd) => libc::dup2(fd, 3) == -1,
+                None => false,
+            };
+            if failed {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            Ok(())
+        });
     }
     // Ctrl-C 由前台进程组里的子进程处理；watch 自己忽略，才能照搬它的退出码。
     // SAFETY: 设置信号处置为忽略，不涉及 handler。
@@ -764,7 +786,7 @@ fn run_watch_unix(options: WatchOptions) -> i32 {
 
 #[cfg(unix)]
 fn spawn_forwarder(
-    mut source: impl Read + Send + 'static,
+    mut source: impl Read + std::os::fd::AsRawFd + Send + 'static,
     fd: i32,
     outbox: Arc<Outbox>,
 ) -> std::thread::JoinHandle<()> {
@@ -774,7 +796,17 @@ fn spawn_forwarder(
         let mut sink = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
         let mut filter = MarkerFilter::default();
         let mut buffer = vec![0_u8; 64 * 1024];
+        let source_fd = source.as_raw_fd();
         loop {
+            // 行首前缀暂存中：等后续字节最多 PREFIX_IDLE_FLUSH，空闲就原样放行（不卡住提示符）。
+            if filter.has_pending_prefix() && !wait_readable(source_fd, PREFIX_IDLE_FLUSH) {
+                let mut output = FilterOutput::default();
+                filter.flush_pending_prefix(&mut output);
+                if sink.write_all(&output.passthrough).is_err() {
+                    return;
+                }
+                continue;
+            }
             let read = match source.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => read,
@@ -797,6 +829,20 @@ fn spawn_forwarder(
         }
         outbox.push(output);
     })
+}
+
+/// 等 `fd` 可读（或挂断）最多 `timeout`；超时返回 false。
+#[cfg(unix)]
+fn wait_readable(fd: i32, timeout: Duration) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    // SAFETY: 单个有效的 pollfd。
+    let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+    ready != 0
 }
 
 /// 旁路管道：每行一个 JSON 事件（对象或数组），空行忽略。

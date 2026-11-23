@@ -21,6 +21,8 @@ use crate::gui::panel::model::{
 use crate::gui::panel::protocol::{
     BlockKind, ChartBlock, MdBlock, PanelLayout, RunState, StepState, Tone,
 };
+pub(crate) use crate::gui::panel::sync::block_key;
+use crate::gui::panel::sync::{PanelChartInput, chart_row, hash_text, hash_value, markdown_text};
 use crate::gui::theme;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2,
@@ -319,8 +321,8 @@ pub(crate) enum LivePanelRequest {
         key: String,
         generation: u64,
         total: u64,
-        source: String,
-        window: usize,
+        /// spec 与数据窗口（共享引用）：序列化与 prepare 都在后台。
+        input: crate::gui::panel::sync::PanelChartInput,
     },
     /// 流式追加：在图表核心的副本（[`termchart::Chart::fork`]）上追加新行并 prepare。
     AppendChart {
@@ -454,21 +456,14 @@ pub(crate) struct LivePanelView {
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
     /// log 块排版缓存：(块版本, 深色主题, 排版)。
-    logs: HashMap<String, (u64, bool, LayoutJob)>,
+    /// log 块排版缓存：(块版本, 深色主题, ppp 位, 排版结果)。绘制只克隆 `Arc`，不克隆文本。
+    logs: HashMap<String, (u64, bool, u32, Arc<egui::Galley>)>,
     /// 上一帧的前台面板与实际摆放（键盘 F4 / modal 判断用）。
     pub drawn: Option<(String, PlacementKind)>,
     /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
     scroll: Option<(String, PanelScroll)>,
     /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
-}
-
-/// 块的视图 key：有 id 用 id，没有 id 用块在树里的位置。
-pub(crate) fn block_key(scope: &str, panel: &str, block: &PanelBlock, path: &str) -> String {
-    match block.id.as_deref() {
-        Some(id) => format!("{scope}\u{1f}{panel}\u{1f}{id}"),
-        None => format!("{scope}\u{1f}{panel}\u{1f}#{path}"),
-    }
 }
 
 impl std::fmt::Debug for LivePanelRequest {
@@ -502,20 +497,10 @@ impl LivePanelRequest {
                 key,
                 generation,
                 total,
-                source,
-                window,
+                input,
             } => {
-                // 窗口与稳定颜色在 prepare 前设好：UI 线程换入后不用再 prepare。
-                let result = crate::gui::chart_block::parse_chart_spec(&source, Some(background))
-                    .and_then(|spec| {
-                        let mut chart = termchart::Chart::new(spec);
-                        chart.set_window(Some(window));
-                        chart.set_stable_colors(true);
-                        // 数据转成列式表（`Arc` 共享）：之后每次追加复制核心副本都是 O(1)。
-                        chart.push_rows(std::iter::empty::<Vec<(&str, termchart::Value)>>());
-                        chart.prepare().map_err(|error| error.to_string())?;
-                        Ok(chart)
-                    });
+                // 与 TUI 共用的构建：窗口与稳定颜色在 prepare 前设好，UI 线程换入后不用再 prepare。
+                let result = crate::gui::panel::sync::build_panel_chart(&input, Some(background));
                 LivePanelViewEvent::ChartBuilt {
                     key,
                     generation,
@@ -556,37 +541,6 @@ impl LivePanelRequest {
             }
         }
     }
-}
-
-fn hash_text(text: &str) -> u64 {
-    xxhash_rust::xxh3::xxh3_64(text.as_bytes())
-}
-
-/// serde JSON 行 -> termchart 行。
-fn chart_row(row: &serde_json::Value) -> Vec<(String, termchart::Value)> {
-    let Some(object) = row.as_object() else {
-        return Vec::new();
-    };
-    object
-        .iter()
-        .map(|(key, value)| {
-            let value = match value {
-                serde_json::Value::Null => termchart::Value::Null,
-                serde_json::Value::Bool(flag) => termchart::Value::Bool(*flag),
-                serde_json::Value::Number(number) => {
-                    termchart::Value::Num(number.as_f64().unwrap_or(f64::NAN))
-                }
-                serde_json::Value::String(text) => termchart::Value::from(text.as_str()),
-                other => termchart::Value::from(other.to_string()),
-            };
-            (key.clone(), value)
-        })
-        .collect()
-}
-
-/// md 块显示文本：绑定文件优先。
-fn markdown_text<'a>(md: &'a MdBlock, block: &'a PanelBlock) -> &'a str {
-    block.file_text.as_deref().unwrap_or(&md.text)
 }
 
 impl LivePanelView {
@@ -639,7 +593,7 @@ impl LivePanelView {
                     }
                     (BlockKind::Md(md), _) => {
                         let text = markdown_text(md, block);
-                        let hash = hash_text(text);
+                        let hash = hash_text(&text);
                         let entry = self.markdown.entry(key.clone()).or_default();
                         entry.alive = true;
                         entry.base = Some(match &md.file {
@@ -679,7 +633,7 @@ impl LivePanelView {
         base: std::path::PathBuf,
         requests: &mut Vec<LivePanelRequest>,
     ) -> bool {
-        let spec_hash = hash_text(&spec.spec.to_string());
+        let spec_hash = hash_value(&spec.spec);
         let window = spec.window.unwrap_or(DEFAULT_CHART_WINDOW).max(1);
         let entry = self
             .charts
@@ -707,22 +661,14 @@ impl LivePanelView {
         let pending = !spec_changed
             && entry.requested.map(|(generation, _)| generation) == Some(rows.generation);
         if (spec_changed || generation_changed) && !pending {
-            // 整体重建：spec + 当前窗口数据，后台 prepare。
-            let mut source = spec.spec.clone();
-            if let Some(object) = source.as_object_mut() {
-                object.insert(
-                    "data".into(),
-                    serde_json::Value::Array(rows.rows.iter().cloned().collect()),
-                );
-            }
+            // 整体重建：spec + 当前窗口数据（共享引用），后台序列化 + prepare。
             entry.spec_hash = spec_hash;
             entry.requested = Some((rows.generation, rows.total));
             requests.push(LivePanelRequest::BuildChart {
                 key,
                 generation: rows.generation,
                 total: rows.total,
-                source: source.to_string(),
-                window,
+                input: PanelChartInput::new(&spec.spec, rows, Some(window)),
             });
             return false;
         }
@@ -1136,7 +1082,7 @@ pub(crate) fn state_color(panel: &Panel) -> Color32 {
     match (&panel.status, panel.lifecycle) {
         (_, Lifecycle::Interrupted) | (Some((RunState::Failed, _)), _) => theme::danger(),
         (Some((RunState::Ok, _)), _) => theme::success(),
-        (_, Lifecycle::Ended) => theme::muted(),
+        (_, Lifecycle::Ended | Lifecycle::Static) => theme::muted(),
         _ => theme::primary(),
     }
 }
@@ -1437,7 +1383,7 @@ fn render_block(
             progress.fraction(),
             progress.label.as_deref(),
             width,
-            ctx,
+            !panel.finished(),
         ),
         BlockKind::Stat(stat) => render_stat(
             ui,
@@ -1615,7 +1561,7 @@ fn render_progress(
     fraction: Option<f64>,
     label: Option<&str>,
     width: f32,
-    ctx: &PanelRenderCtx<'_>,
+    running: bool,
 ) {
     ui.horizontal(|ui| {
         ui.set_width(width);
@@ -1644,8 +1590,10 @@ fn render_progress(
             );
             painter.rect_filled(filled, radius, theme::primary());
         }
+        // 已结束的面板不再动画（也不再每 50ms 唤醒）。
+        None if !running => {}
         None => {
-            // 不定进度：按时钟滑动的一段（唤醒每 50ms，只在可见时）。
+            // 不定进度：按时钟滑动的一段（唤醒每 50ms，只在可见且面板运行中时）。
             let t = indeterminate_phase(ui.ctx().input(|input| input.time));
             let segment = rect.width() * 0.3;
             let left = rect.left() + (rect.width() + segment) * t - segment;
@@ -1725,22 +1673,27 @@ fn render_log(
     mode: theme::ThemeMode,
 ) {
     let dark = matches!(mode, theme::ThemeMode::Dark);
+    let ppp = ui.ctx().pixels_per_point().to_bits();
     let cached = view
         .logs
         .get(key)
-        .is_some_and(|(cached_rev, cached_dark, _)| *cached_rev == rev && *cached_dark == dark);
+        .is_some_and(|(cached_rev, cached_dark, cached_ppp, _)| {
+            *cached_rev == rev && *cached_dark == dark && *cached_ppp == ppp
+        });
     if !cached {
+        // 版本变了才排版一次；之后每帧只画缓存的 galley（egui 按裁剪区跳过不可见行）。
         let job = ansi_layout_job(
             lines.into_iter().flatten().map(String::as_str),
             FontId::monospace(12.0),
             dark,
         );
-        view.logs.insert(key.to_string(), (rev, dark, job));
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        view.logs.insert(key.to_string(), (rev, dark, ppp, galley));
     }
-    let Some((_, _, job)) = view.logs.get(key) else {
+    let Some((_, _, _, galley)) = view.logs.get(key) else {
         return;
     };
-    let job = job.clone();
+    let galley = galley.clone();
     let visible_rows = keep.clamp(3, 16) as f32;
     Frame::new()
         .fill(theme::surface())
@@ -1755,14 +1708,15 @@ fn render_log(
                 .stick_to_bottom(true)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    if job.text.is_empty() {
+                    if galley.is_empty() {
                         ui.label(
                             RichText::new("(no output)")
                                 .size(12.0)
                                 .color(theme::muted()),
                         );
                     } else {
-                        ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                        ui.painter().galley(rect.min, galley, theme::text());
                     }
                 });
         });
@@ -1943,36 +1897,82 @@ fn render_table(
             );
             return;
         }
+        // 列宽：按可用宽度均分（至少 80px），表头与行共用，滚动时不跳动。
+        let column_count = columns
+            .len()
+            .max(
+                rows.and_then(|rows| rows.iter().map(Vec::len).max())
+                    .unwrap_or(0),
+            )
+            .max(1);
+        let gap = 16.0;
+        let column_width =
+            ((inner - gap * (column_count - 1) as f32) / column_count as f32).max(80.0);
+        let row_height = 18.0;
+        let cell = |ui: &mut Ui, text: RichText| {
+            ui.add_sized(
+                Vec2::new(column_width, row_height),
+                egui::Label::new(text).truncate(),
+            );
+        };
         ScrollArea::horizontal()
             .id_salt("live-panel-table")
             .auto_shrink([false, true])
             .max_width(inner)
             .show(ui, |ui| {
-                egui::Grid::new("live-panel-table-grid")
-                    .striped(true)
-                    .spacing(Vec2::new(16.0, 4.0))
-                    .show(ui, |ui| {
-                        if !columns.is_empty() {
-                            for column in columns {
-                                ui.label(
-                                    RichText::new(column)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(theme::muted()),
+                ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                if !columns.is_empty() {
+                    ui.horizontal(|ui| {
+                        for column in columns {
+                            cell(
+                                ui,
+                                RichText::new(column)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme::muted()),
+                            );
+                        }
+                    });
+                }
+                let Some(rows) = rows else {
+                    return;
+                };
+                // 只布局可见行（最多 1000 行的缓冲不再每帧全部排版）。
+                ScrollArea::vertical()
+                    .id_salt("live-panel-table-rows")
+                    .max_height(row_height * TABLE_VISIBLE_ROWS)
+                    .auto_shrink([false, true])
+                    .stick_to_bottom(true)
+                    .show_rows(ui, row_height, rows.len(), |ui, range| {
+                        for index in range {
+                            let row = &rows[index];
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), row_height),
+                                Sense::hover(),
+                            );
+                            if index % 2 == 1 {
+                                ui.painter().rect_filled(rect, 0.0, theme::hover());
+                            }
+                            let mut child = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            child.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                            for text in row {
+                                cell(
+                                    &mut child,
+                                    RichText::new(text).size(12.0).color(theme::text()),
                                 );
                             }
-                            ui.end_row();
-                        }
-                        for row in rows.into_iter().flatten() {
-                            for cell in row {
-                                ui.label(RichText::new(cell).size(12.0).color(theme::text()));
-                            }
-                            ui.end_row();
                         }
                     });
             });
     });
 }
+
+/// 表格滚动区可见的行数。
+const TABLE_VISIBLE_ROWS: f32 = 16.0;
 
 fn step_icon(state: StepState) -> (&'static str, Color32) {
     match state {

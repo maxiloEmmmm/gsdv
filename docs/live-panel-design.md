@@ -147,7 +147,11 @@ watch 默认填自己的 id）。
 - 复用现有 hook socket（`GSDV_HOOK_ENDPOINT`，每个 gsdv 进程一个 unix socket）。新增 key `panel`。
 - 现有 hook 是"一次连接一帧、单帧 ≤ 64KB"。面板流量大且持续，扩展为**长连接**：
   watch / panel 连接一次，之后连续发送长度前缀帧；连接断开 = 生产者结束（watch 异常退出时面板标记为中断）。
-- 单帧仍 ≤ 64KB；更大的内容用文件引用（`md.file`、`image.path`、`chart.data_file`），gsdv 在后台读取。
+- 单帧仍 ≤ 64KB；更大的内容用文件引用（`md.file`、`image.path`），gsdv 在后台读取（`md.file` 只读前
+  `max_md_bytes`，默认 512 KB，非 UTF-8 有损解码；FIFO / 设备文件被拒绝）。`chart.data_file`：**未实现（TODO）**，
+  图表数据目前只能内联或流式 `append`。
+- **Windows：未实现。** 面板长连接只在 unix socket 上实现；Windows 的 named pipe hook 只处理单帧事件，
+  `gsdv panel` / `gsdv watch` 在 Windows 上连不上时静默降级（命令照常运行，不显示面板）。
 - **归属**：gsdv 给托管终端额外注入 `GSDV_PANEL_SCOPE`（workspace + 终端 id），watch / panel 随连接发送，
   面板挂到发起它的 workspace。没有 scope（外部终端）时挂到当前 active workspace。
 
@@ -170,13 +174,17 @@ watch 默认填自己的 id）。
 - `auto`：宽屏 `right`，窄屏 `bottom`。
 - **用户优先**：用户改过的布局 / 尺寸记在面板上，agent 后续的 `layout` 不再覆盖位置，只更新内容。
 - 多个面板：每个 workspace 同时显示一个，其余收成面板栏里的标签（显示标题 + 状态点）；新面板打开或有
-  `failed` 状态时自动切到前台（可在设置里关掉自动切换）。
+  `failed` 状态时自动切到前台（关掉自动切换的设置：**未实现（TODO）**）。
 
 ### 8.3 生命周期
 
 - 生产者结束后面板保留，标题栏显示"已结束 · 成功 / 失败 · 用时"，由用户关闭；
   `{"op": "close"}` 或 `gsdv panel close` 主动关闭。
-- gsdv 重启不恢复面板（是运行时状态）；`md.file` 绑定的面板可从"最近面板"里重新打开。
+- 只被单次命令（`gsdv panel open/set ...`）写过的面板是**静态**的：不显示"运行中"、不计时、不定时唤醒；
+  显式 `status running` 时才计时。
+- 用户关掉的面板不会被同一连接之后的事件重新打开（每连接的墓碑）；新的连接（agent 再次 `open`）可以。
+- 关闭 workspace 时丢弃它的面板与连接，停止 md 文件轮询、释放 data URL 图片。
+- gsdv 重启不恢复面板（是运行时状态）。"最近面板"（重新打开 `md.file` 绑定的面板）：**未实现（TODO）**。
 
 ### 8.4 渲染
 
@@ -189,7 +197,12 @@ watch 默认填自己的 id）。
 
 ## 9. 安全与资源
 
-- 只有本机 unix socket（权限 0600），不开网络端口。
+- 只有本机 unix socket，不开网络端口。socket 在本用户私有的运行时目录里：`$XDG_RUNTIME_DIR/gsdv`，
+  没有时 `<temp>/gsdv-<uid>`；目录以 0700 创建并校验属主（别的用户预先创建的目录 / 符号链接被拒绝），
+  socket 权限 0600，accept 时校验对端 uid（`SO_PEERCRED` / `getpeereid`）。
+- data URL 图片落在同一私有目录（`create_new` + `O_NOFOLLOW`，不跟随符号链接），面板关闭时删除。
+- gsdv 启动的终端注入 `GSDV_BIN`，并把私有目录里指向当前可执行文件的 `bin/gsdv` 放到 PATH 最前；
+  另装 `~/.gsdv/hooks/gsdv` shim（隔离运行时不装）。
 - 每个面板的缓冲有上限；每个 workspace 面板数有上限（默认 8，超出时关闭最旧的已结束面板）。
 - 事件里的路径只读不写；`md.file` 只监听用户 / agent 指定的文件。
 

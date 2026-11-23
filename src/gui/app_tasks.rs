@@ -1562,14 +1562,21 @@ async fn run_external_hook_server(
         use tokio::io::AsyncReadExt;
         use tokio::net::UnixListener;
 
+        use std::os::unix::fs::PermissionsExt;
+
         let socket_dir = hook::app_hook_socket_dir();
-        std::fs::create_dir_all(&socket_dir)?;
+        hook::ensure_private_dir(&socket_dir)?;
         let endpoint = hook::app_hook_endpoint();
         let _ = std::fs::remove_file(&endpoint);
         let listener = UnixListener::bind(&endpoint)?;
+        std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
         hook::hook_info(format_args!("server listen endpoint={endpoint}"));
         loop {
             let (mut stream, _) = listener.accept().await?;
+            if !hook::peer_is_same_user(&stream) {
+                hook::hook_info(format_args!("server rejected connection from another uid"));
+                continue;
+            }
             hook::hook_info(format_args!(
                 "server accepted connection endpoint={endpoint}"
             ));
@@ -1690,11 +1697,9 @@ const PANEL_BATCH_MAX_FRAMES: usize = 256;
 /// 事件在这里（后台）完成 JSON 与协议解析，drain 只做合并。
 #[cfg(unix)]
 async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: AppEventSender) {
-    use crate::gui::panel::client::{PANEL_KEY, PanelHello};
+    use crate::gui::panel::client::PanelHello;
     use crate::gui::panel::host::PanelAppEvent;
-    use crate::gui::panel::protocol;
     use std::sync::atomic::AtomicU64;
-    use tokio::io::{AsyncReadExt, BufReader};
 
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
     let Some(hello) = serde_json::from_str::<serde_json::Value>(hello)
@@ -1712,9 +1717,30 @@ async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: App
     {
         return;
     }
+    let send = |event| tx.send(AppEvent::Panel(event)).is_ok();
+    let Some(clean) = pump_panel_frames(stream, conn, send).await else {
+        return;
+    };
+    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Disconnected { conn, clean }));
+}
+
+/// 面板帧循环（与传输无关，便于测试）：按批投递 `Batch`。返回是否收到 bye；`send` 失败
+/// （app 已退出）时返回 `None`。读错误或超长帧结束循环，但本批已解析的事件先投递。
+#[cfg(unix)]
+pub(super) async fn pump_panel_frames<R: tokio::io::AsyncRead + Unpin>(
+    stream: R,
+    conn: u64,
+    mut send: impl FnMut(crate::gui::panel::host::PanelAppEvent) -> bool,
+) -> Option<bool> {
+    use crate::gui::panel::client::PANEL_KEY;
+    use crate::gui::panel::host::PanelAppEvent;
+    use crate::gui::panel::protocol;
+    use tokio::io::{AsyncReadExt, BufReader};
+
     let mut reader = BufReader::with_capacity(256 * 1024, stream);
     let mut clean = false;
-    'connection: loop {
+    let mut closed = false;
+    while !closed {
         let mut events = Vec::new();
         let mut frames = 0;
         loop {
@@ -1729,21 +1755,22 @@ async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: App
                     break;
                 }
             }
+            // 读错误 / 超长帧结束连接，但本批已经解析好的事件先送达。
             let mut len = [0_u8; 4];
             if reader.read_exact(&mut len).await.is_err() {
-                if !events.is_empty() {
-                    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Batch { conn, events }));
-                }
-                break 'connection;
+                closed = true;
+                break;
             }
             let len = u32::from_be_bytes(len) as usize;
             if len > hook::MAX_HOOK_PAYLOAD_LEN {
                 hook::hook_info(format_args!("panel stream rejected frame len={len}"));
-                break 'connection;
+                closed = true;
+                break;
             }
             let mut payload = vec![0_u8; len];
             if reader.read_exact(&mut payload).await.is_err() {
-                break 'connection;
+                closed = true;
+                break;
             }
             frames += 1;
             let Ok(frame) = hook::parse_hook_payload(&payload) else {
@@ -1763,13 +1790,13 @@ async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: App
                 )))),
             }
         }
-        if !events.is_empty()
-            && tx
-                .send(AppEvent::Panel(PanelAppEvent::Batch { conn, events }))
-                .is_err()
-        {
-            return;
+        if !events.is_empty() && !send(PanelAppEvent::Batch { conn, events }) {
+            return None;
         }
     }
-    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Disconnected { conn, clean }));
+    Some(clean)
 }
+
+#[cfg(all(test, unix))]
+#[path = "app_tasks_test.rs"]
+mod app_tasks_test;

@@ -1819,9 +1819,10 @@ enum AppEvent {
         outline_entries: Vec<MarkdownOutlineEntry>,
         preview_blocks: Vec<markdown_preview::MarkdownBlock>,
     },
-    /// 预览里的 ```chart 块后台 prepare 完成（`index` 为文档 / workspace 序号）。
+    /// 预览里的 ```chart 块后台 prepare 完成。按 workspace 路径路由：关闭 workspace 会让序号移位，
+    /// 后台结果回来时序号可能已指向别的文档。
     MarkdownChartPrepared {
-        index: usize,
+        workspace: PathBuf,
         /// 块标识。
         id: u64,
         /// 构建时注入的主题背景；主题又变了时结果过期。
@@ -1829,9 +1830,9 @@ enum AppEvent {
         /// 已 prepare 的图表或可读错误。
         result: Result<markdown_chart::PreparedChart, String>,
     },
-    /// 预览 chart 块引用的图片后台加载完成（`index` 为文档序号，按地址合并进文档的图片缓存）。
+    /// 预览 chart 块引用的图片后台加载完成（按 workspace 路径路由，按地址合并进文档的图片缓存）。
     MarkdownChartImageLoaded {
-        index: usize,
+        workspace: PathBuf,
         /// 图表里的原始地址。
         src: String,
         result: Result<termchart::image::LoadedImage, String>,

@@ -15,9 +15,6 @@ use std::sync::Arc;
 use termchart::{Chart, ChartState, Input as ChartInput, Key as ChartKey};
 use termframe::markdown::{FencedBlock, FencedBlockRenderer};
 
-/// 源码超过该长度时数据更新不做 morph：沿用旧图表需要在 drain 里复制新 spec。
-const MORPH_SOURCE_LIMIT: usize = 64 * 1024;
-
 /// 后台构建完成的图表，经唯一 AppEvent 队列回到 TUI 循环。
 pub(in crate::gui) struct TuiChartBuilt {
     /// 所属 Markdown 工作台 key。
@@ -196,7 +193,7 @@ impl ChartBlocks {
                 let morphed = match &mut entry.body {
                     ChartBody::Ready(old)
                         if entry.updating
-                            && entry.source.len() <= MORPH_SOURCE_LIMIT
+                            && entry.source.len() <= chart_block::MORPH_SOURCE_LIMIT
                             && old.keyframe_step().is_none()
                             && chart.keyframe_step().is_none() =>
                     {

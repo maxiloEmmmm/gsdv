@@ -557,3 +557,31 @@ fn gpu_budget_releases_least_recently_seen_far_charts_first() {
     assert_eq!(release_order(&charts, 10, 10 * mb), vec![7, 3, 4]);
     assert!(release_order(&charts, 10, 512 * mb).is_empty());
 }
+
+fn ready_ptr(charts: &MarkdownCharts, id: u64) -> *const PreparedChart {
+    match &charts.entry(id).unwrap().body {
+        ChartBody::Ready(chart) => &**chart as *const PreparedChart,
+        _ => panic!("chart not ready"),
+    }
+}
+
+#[test]
+fn edited_block_morphs_into_the_existing_chart_like_the_tui() {
+    let mut charts = MarkdownCharts::default();
+    charts.sync(&markdown_preview::parse(&chart_markdown(BAR)));
+    prepare_all(&mut charts);
+    let before = ready_ptr(&charts, charts.ids()[0]);
+    let edited = chart_markdown(&BAR.replace("\"b\":2", "\"b\":5"));
+    charts.sync(&markdown_preview::parse(&edited));
+    prepare_all(&mut charts);
+    let id = charts.ids()[0];
+    // 同一个图表对象换入了新数据（update 动画），不是替换成新图表。
+    assert_eq!(ready_ptr(&charts, id), before);
+    let entry = charts.entry(id).unwrap();
+    assert!(!entry.updating);
+    let ChartBody::Ready(chart) = &entry.body else {
+        panic!("ready");
+    };
+    let data = chart.core().spec().get("data");
+    assert!(format!("{data:?}").contains('5'), "{data:?}");
+}

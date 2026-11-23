@@ -1,7 +1,8 @@
 //! Markdown ```` ```chart ```` 围栏块：识别、尺寸推断与 spec 解析。
 //!
-//! 与前端无关（不依赖 termframe / egui）：TUI 预览用它决定预留行数并在后台构建
-//! `termchart::Chart`；egui 预览以后可以复用同一套识别与解析。
+//! 与前端无关（不依赖 termframe / egui）：TUI 与 GUI 的 Markdown 预览都用它识别围栏块、推断尺寸，
+//! 并在后台解析 spec（补宿主主题背景）、构建 `termchart::Chart`；Live Panel 的图表块经
+//! `panel::sync::build_panel_chart` 复用同一个 spec 解析。
 
 use termchart::json::map_insert;
 use termchart::opts::Obj;
@@ -9,6 +10,8 @@ use termchart::{Chart, Opt};
 
 /// spec 没写 `height` 时图表占用的行数。
 pub(crate) const DEFAULT_CHART_ROWS: u16 = 16;
+/// 源码超过该长度时 Markdown 数据更新不做 morph：沿用旧图表需要在 drain 里换入新 spec（TUI 与 GUI 共用）。
+pub(crate) const MORPH_SOURCE_LIMIT: usize = 64 * 1024;
 /// 图表最少行数（再小坐标轴与图例都放不下）。
 pub(crate) const MIN_CHART_ROWS: u16 = 4;
 /// G2 的像素尺寸换算成字符格：约 8px 一列、16px 一行（与 termchart 的 padding 换算一致）。

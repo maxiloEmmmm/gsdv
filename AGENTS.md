@@ -59,7 +59,7 @@ Use Cargo from the repository root:
 cargo check
 cargo test
 cargo fmt
-cargo run --bin gsdv-gui
+cargo run --bin gsdv
 ```
 
 When running the app to verify a change (tests, demos, worktrees), set `GSDV_STORE_PATH` to a temporary store. That isolates the run: gsdv then skips installing global hooks/skills, which otherwise point `~/.gsdv/hooks/*` at the running binary and break every agent session once that binary is deleted.
