@@ -5,6 +5,7 @@
 //! 得到"这一帧真正干活的时间"；再减去 `logic` + `ui` 本身，得到 tessellate + 渲染器的时间。
 //! 每 2 秒向文件追加一行汇总。启用时每帧请求重绘，让帧连续产生（仅测量用）。
 
+use eframe::egui;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
