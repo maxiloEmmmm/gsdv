@@ -92,6 +92,13 @@ impl GsdvGuiApp {
         let Some(render_state) = render_state else {
             return;
         };
+        if let Err(reason) = eguichart::gpu::ChartGpu::check_capabilities(
+            &render_state.adapter,
+            &render_state.device,
+        ) {
+            eprintln!("gsdv: chart GPU backend unavailable ({reason}), charts use the CPU path");
+            return;
+        }
         let gpu = eguichart::gpu::ChartGpu::from_render_state(render_state);
         if gpu.is_software() {
             eprintln!(
@@ -103,6 +110,17 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let ctx = self.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
+        {
+            // device 丢失：回调在 wgpu 的线程上，只投递事件（持有这个后端的图表已自动改走 CPU 路径）。
+            let (tx, ctx, repaint_controller) =
+                (tx.clone(), ctx.clone(), repaint_controller.clone());
+            gpu.on_device_lost(move |reason| {
+                let _ = tx.send(AppEvent::ChartGpuLost(reason));
+                if let Some(ctx) = &ctx {
+                    repaint_controller.request_repaint(ctx);
+                }
+            });
+        }
         self.background_runtime.spawn(async move {
             let gpu = tokio::task::spawn_blocking(move || {
                 let started = std::time::Instant::now();
@@ -128,6 +146,15 @@ impl GsdvGuiApp {
     pub(super) fn apply_chart_gpu_ready(&mut self, gpu: eguichart::gpu::ChartGpu) {
         self.live_panel_view.chart_gpu = Some(gpu.clone());
         self.chart_gpu = Some(gpu);
+    }
+
+    /// `ChartGpuLost` 处理：丢掉 GPU 后端。图表在下一次绘制时 `set_gpu(None)`（渲染路径按 `uses_gpu` 与后端是否存在
+    /// 同步）并按 CPU 路径重建；还没显示的图在显示时同样处理（eguichart 已把丢失 device 的后端当成不可用）。
+    pub(super) fn apply_chart_gpu_lost(&mut self, reason: &str) {
+        eprintln!("gsdv: chart GPU device lost ({reason}), charts use the CPU path");
+        self.live_panel_view.chart_gpu = None;
+        self.chart_gpu = None;
+        self.render_dirty = true;
     }
 
     /// 后台构建 eguichart 场景（布局 + 细分），完成后投递 `ChartSceneReady`。

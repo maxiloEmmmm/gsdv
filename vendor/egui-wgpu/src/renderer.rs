@@ -538,6 +538,12 @@ impl Renderer {
         self.render_range(render_pass, paint_jobs, 0..paint_jobs.len(), screen_descriptor);
     }
 
+    /// MSAA sample count of the render pipelines (gsdv patch: paint callbacks that create their own
+    /// pipelines must match the render pass).
+    pub fn msaa_samples(&self) -> u32 {
+        self.options.msaa_samples.max(1)
+    }
+
     /// gsdv patch: index of the first paint callback whose [`CallbackTrait::reads_backdrop`]
     /// is `true`.
     pub fn first_backdrop_callback(paint_jobs: &[epaint::ClippedPrimitive]) -> Option<usize> {

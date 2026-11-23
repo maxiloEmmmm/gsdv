@@ -1,9 +1,10 @@
 //! wgpu adapter 选择与报告。
 //!
 //! 规则（用户决定，见 `docs/eguichart-gpu-design.md` §9）：一律高性能，独显 → 集显 →
-//! 虚拟 / 其他 → 系统软件 adapter（lavapipe / WARP / llvmpipe）。同类里原生后端
-//! （Metal / Vulkan / DX12）优先于 GL。连软件 adapter 都没有时启动失败并给出明确报错，
-//! 不保留第二套渲染后端。
+//! 虚拟 / 其他 → 系统软件 adapter（lavapipe / WARP / llvmpipe）。原生后端
+//! （Metal / Vulkan / DX12）的硬件 adapter 优先于 GL 的（GL 上图表 GPU 后端缺顶点 storage buffer 与
+//! 计算着色器，§2.20）。排序与 eguichart 的 headless 选卡共用 [`eguichart::gpu::adapter_rank`]。
+//! 连软件 adapter 都没有时启动失败并给出明确报错，不保留第二套渲染后端。
 
 use eframe::{egui_wgpu, wgpu};
 use std::sync::{Arc, OnceLock};
@@ -37,29 +38,11 @@ impl AdapterCandidate {
     }
 }
 
-/// 设备类型优先级，越小越好。
-fn device_rank(device_type: wgpu::DeviceType) -> u8 {
-    match device_type {
-        wgpu::DeviceType::DiscreteGpu => 0,
-        wgpu::DeviceType::IntegratedGpu => 1,
-        wgpu::DeviceType::VirtualGpu => 2,
-        wgpu::DeviceType::Other => 3,
-        wgpu::DeviceType::Cpu => 4,
-    }
-}
-
-/// 后端优先级，越小越好：同类设备上原生后端优先于 GL。
-fn backend_rank(backend: wgpu::Backend) -> u8 {
-    match backend {
-        wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12 => 0,
-        wgpu::Backend::Gl => 1,
-        _ => 2,
-    }
-}
-
-/// 在候选里选一块：只看能呈现到窗口的，按设备类型、后端、枚举顺序排序。
+/// 在候选里选一块：只看能呈现到窗口的，按 [`eguichart::gpu::adapter_rank`]（硬件原生后端 → 硬件 GL → 软件）、
+/// 枚举顺序排序。
 ///
-/// 例：`[集显 Metal, 独显 Metal]` -> 独显；`[CPU Vulkan(lavapipe)]` -> lavapipe；`[]` -> `None`。
+/// 例：`[集显 Metal, 独显 Metal]` -> 独显；`[独显 GL, 集显 Vulkan]` -> 集显 Vulkan；
+/// `[CPU Vulkan(lavapipe)]` -> lavapipe；`[]` -> `None`。
 pub(crate) fn select_adapter(candidates: &[AdapterCandidate]) -> Option<usize> {
     candidates
         .iter()
@@ -67,8 +50,7 @@ pub(crate) fn select_adapter(candidates: &[AdapterCandidate]) -> Option<usize> {
         .filter(|(_, candidate)| candidate.surface_supported)
         .min_by_key(|(index, candidate)| {
             (
-                device_rank(candidate.device_type),
-                backend_rank(candidate.backend),
+                eguichart::gpu::adapter_rank(candidate.device_type, candidate.backend),
                 *index,
             )
         })
@@ -221,6 +203,36 @@ mod tests {
                 "nvidia vk",
                 wgpu::DeviceType::DiscreteGpu,
                 wgpu::Backend::Vulkan,
+            ),
+        ];
+        assert_eq!(select_adapter(&candidates), Some(1));
+    }
+
+    #[test]
+    fn integrated_native_backend_wins_over_discrete_gl() {
+        let candidates = [
+            candidate(
+                "nvidia gl",
+                wgpu::DeviceType::DiscreteGpu,
+                wgpu::Backend::Gl,
+            ),
+            candidate(
+                "intel vk",
+                wgpu::DeviceType::IntegratedGpu,
+                wgpu::Backend::Vulkan,
+            ),
+        ];
+        assert_eq!(select_adapter(&candidates), Some(1));
+    }
+
+    #[test]
+    fn hardware_gl_still_wins_over_software_adapter() {
+        let candidates = [
+            candidate("lavapipe", wgpu::DeviceType::Cpu, wgpu::Backend::Vulkan),
+            candidate(
+                "intel gl",
+                wgpu::DeviceType::IntegratedGpu,
+                wgpu::Backend::Gl,
             ),
         ];
         assert_eq!(select_adapter(&candidates), Some(1));

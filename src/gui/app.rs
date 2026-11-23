@@ -1847,6 +1847,8 @@ enum AppEvent {
     /// `scene` 为 `None` 表示构建任务失败（图表下一帧重新请求）。
     /// 图表 GPU 后端就绪（device 与 egui 共用，pipeline 已在后台编译）。之后新构建的场景走 GPU。
     ChartGpuReady(Box<eguichart::gpu::ChartGpu>),
+    /// 图表 GPU 后端的 device 丢失（驱动重置等；wgpu 回调投递）：丢掉后端，图表按 CPU 路径重建。
+    ChartGpuLost(String),
     ChartSceneReady {
         owner: markdown_chart::ChartSceneOwner,
         generation: u64,

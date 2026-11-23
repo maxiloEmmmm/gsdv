@@ -92,6 +92,8 @@ pub struct ChartGpu {
     pub merge_layers: bool,
     /// 像素场（密度、heatmap）的 pipeline（第一次用到时编译）。
     pub(crate) fields: field::FieldCache,
+    /// device 丢失了（[`ChartGpu::on_device_lost`] 的回调置位）：图表不再用它构建、绘制，退回 CPU 路径。
+    lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -170,18 +172,91 @@ impl ChartGpu {
             cache_budget: Arc::default(),
             merge_layers: true,
             fields: Arc::default(),
+            lost: Arc::default(),
         }
     }
 
+    /// 注册 device 丢失回调（驱动重置、GPU 被拔出、`device.destroy()`；§2.20）：置位 [`ChartGpu::is_lost`]（持有这个后端的
+    /// 图表随即走 CPU 路径：[`crate::Chart::uses_gpu`] 为假、旧 GPU 场景不再画），再调 `f`（宿主投递事件、丢掉后端）。
+    /// 回调在 wgpu 的线程上执行，`f` 只能投递消息。一个 device 只有一个回调，后注册的替换先注册的。
+    pub fn on_device_lost(&self, f: impl Fn(String) + Send + 'static) {
+        let lost = self.lost.clone();
+        self.device
+            .set_device_lost_callback(move |reason, message| {
+                lost.store(true, std::sync::atomic::Ordering::SeqCst);
+                f(format!("{reason:?}: {message}"));
+            });
+    }
+
+    /// device 已丢失（见 [`ChartGpu::on_device_lost`]）。
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// 与 egui-wgpu 共用 device / queue（eframe 的 `CreationContext::wgpu_render_state`）。O(1)，不编译 pipeline。
+    /// 采样数取 egui 渲染器的（paint 回调画在 egui 的渲染 pass 里，pipeline 的采样数要一致）。
     pub fn from_render_state(render_state: &egui_wgpu::RenderState) -> ChartGpu {
+        let samples = render_state.renderer.read().msaa_samples();
         ChartGpu::new(
             render_state.device.clone(),
             render_state.queue.clone(),
             render_state.adapter.get_info(),
             render_state.target_format,
-            1,
+            samples,
         )
+    }
+
+    /// 图表 GPU 后端需要的能力（§2.20）：顶点阶段读 storage buffer（实例、交互状态）、计算着色器（动画插值、像素场），
+    /// 每个阶段至少 6 个 storage buffer。GL 后端上 egui-wgpu 按 `downlevel_webgl2` 请求 device（没有这些），
+    /// 之前照样启用 GPU 后端，第一次画就校验失败。不满足时返回原因（宿主打印后走 CPU 路径）。
+    pub fn check_capabilities(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+    ) -> Result<(), String> {
+        let info = adapter.get_info();
+        let flags = adapter.get_downlevel_capabilities().flags;
+        let need = wgpu::DownlevelFlags::VERTEX_STORAGE | wgpu::DownlevelFlags::COMPUTE_SHADERS;
+        if !flags.contains(need) {
+            return Err(format!(
+                "{} ({:?}) lacks {:?}",
+                info.name,
+                info.backend,
+                need - (flags & need)
+            ));
+        }
+        let limits = device.limits();
+        let checks = [
+            (
+                "max_storage_buffers_per_shader_stage",
+                limits.max_storage_buffers_per_shader_stage,
+                REQUIRED_STORAGE_BUFFERS,
+            ),
+            (
+                "max_compute_workgroup_size_x",
+                limits.max_compute_workgroup_size_x,
+                64,
+            ),
+            (
+                "max_compute_invocations_per_workgroup",
+                limits.max_compute_invocations_per_workgroup,
+                64,
+            ),
+        ];
+        for (name, have, need) in checks {
+            if have < need {
+                return Err(format!(
+                    "{} ({:?}): device limit {name} = {have} < {need}",
+                    info.name, info.backend
+                ));
+            }
+        }
+        if limits.max_storage_buffer_binding_size < 1 << 20 {
+            return Err(format!(
+                "{} ({:?}): max_storage_buffer_binding_size = {} < 1 MiB",
+                info.name, info.backend, limits.max_storage_buffer_binding_size
+            ));
+        }
+        Ok(())
     }
 
     /// 不开窗口拿一个 adapter（测试、基准、离屏）：高性能优先，独显 → 集显 → 软件 adapter。
@@ -195,7 +270,7 @@ impl ChartGpu {
         }
         adapters.sort_by_key(|a| {
             let info = a.get_info();
-            (device_rank(info.device_type), backend_rank(info.backend))
+            adapter_rank(info.device_type, info.backend)
         });
         let adapter = adapters.swap_remove(0);
         let info = adapter.get_info();
@@ -907,6 +982,9 @@ const TRAIL_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Uint32
 ];
 
+/// 一个 shader 阶段要用到的 storage buffer 数（`anim_mix.wgsl` 6 个；交互状态在顶点阶段 4 个）。
+pub const REQUIRED_STORAGE_BUFFERS: u32 = 6;
+
 /// 设备类型排序：独显 → 集显 → 虚拟 / 其他 → 软件。
 fn device_rank(t: wgpu::DeviceType) -> u8 {
     match t {
@@ -925,4 +1003,15 @@ fn backend_rank(b: wgpu::Backend) -> u8 {
         wgpu::Backend::Gl => 1,
         _ => 2,
     }
+}
+
+/// adapter 的排序键（越小越好；headless 与 gsdv 的选卡共用）：硬件原生后端（Metal / Vulkan / DX12，按独显 → 集显 →
+/// 虚拟 / 其他）→ 硬件 GL → 软件 adapter。GL 排在所有原生硬件后端之后：GL 上 egui-wgpu 按 `downlevel_webgl2` 请求
+/// device，没有顶点 storage buffer 和计算着色器，图表 GPU 后端用不了（之前独显 GL 排在集显 Metal / Vulkan 前面）。
+pub fn adapter_rank(device_type: wgpu::DeviceType, backend: wgpu::Backend) -> (u8, u8, u8) {
+    (
+        u8::from(device_type == wgpu::DeviceType::Cpu),
+        backend_rank(backend),
+        device_rank(device_type),
+    )
 }

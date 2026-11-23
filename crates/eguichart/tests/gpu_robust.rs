@@ -413,3 +413,43 @@ fn repeated_gpu_build_failures_fall_back_to_cpu() {
         "CPU build requested right away"
     );
 }
+
+/// device 丢失（驱动重置；这里 `device.destroy()`）：回调置位后图表不再用 GPU，按 CPU 路径重建，不画旧的 GPU 场景。
+#[test]
+fn device_loss_switches_charts_to_the_cpu_path() {
+    let Some(gpu) = gpu() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    gpu.on_device_lost(move |reason| {
+        let _ = tx.send(reason);
+    });
+    let off = Offscreen::new();
+    off.ctx
+        .run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    let mut chart = Chart::from_json(&bars()).expect("spec");
+    chart.set_gpu(Some(gpu.clone()));
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 200.0));
+    let state = ChartState::default();
+    let now = std::time::Instant::now();
+    let job = chart.scene_job(rect, &state, 1.0, now).expect("job");
+    assert!(chart.accept_scene(job.build(&off.ctx), now));
+    assert!(chart.scene().unwrap().gpu.is_some());
+    gpu.device.destroy();
+    let _ = gpu
+        .device
+        .poll(eguichart::gpu::wgpu::PollType::wait_indefinitely());
+    let reason = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("device lost callback");
+    println!("device lost: {reason}");
+    assert!(gpu.is_lost());
+    assert!(!chart.uses_gpu());
+    // 下一次按 CPU 路径重建。
+    let job = chart.scene_job(rect, &state, 1.0, now).expect("rebuild");
+    assert!(chart.accept_scene(job.build(&off.ctx), now));
+    assert!(chart.scene().is_some_and(|s| s.gpu.is_none()), "CPU scene");
+    // 宿主随后 `set_gpu(None)`：什么也不用释放。
+    chart.set_gpu(None);
+    assert_eq!(chart.gpu_bytes(), 0);
+}

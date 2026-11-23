@@ -765,6 +765,8 @@ impl Chart {
             self.sc.gpu_disabled = None;
             self.sc.failures = None;
             self.sc.build_error = None;
+            // 旧后端的场景、动画（buffer 属于旧 device，丢失时已经不能画）：释放，按新后端重建（布局复用）。
+            self.release_gpu();
         }
         self.sc.gpu = gpu;
     }
@@ -775,7 +777,7 @@ impl Chart {
         self.sc
             .gpu
             .clone()
-            .filter(|_| self.sc.gpu_disabled.is_none())
+            .filter(|g| self.sc.gpu_disabled.is_none() && !g.is_lost())
     }
 
     /// 给了 GPU 后端、这张图却走 CPU 路径的原因（buffer 超过设备上限、GPU 构建反复失败）。
@@ -792,7 +794,7 @@ impl Chart {
     pub fn uses_gpu(&self) -> bool {
         #[cfg(feature = "gpu")]
         {
-            self.sc.gpu.is_some() && self.sc.gpu_disabled.is_none()
+            self.active_gpu().is_some()
         }
         #[cfg(not(feature = "gpu"))]
         {
@@ -1286,6 +1288,9 @@ impl Chart {
         let (Some(gpu), Some(scene)) = (&self.sc.gpu, &self.sc.scene) else {
             return;
         };
+        if gpu.is_lost() {
+            return;
+        }
         let Some(st) = scene.gpu.as_ref().and_then(|g| g.state.as_ref()) else {
             return;
         };
@@ -1296,6 +1301,9 @@ impl Chart {
     /// GPU 场景：按层交替提交 paint 回调（GPU 层）与 egui 形状（文字、图片）。没有 GPU 场景时返回 `false`。
     #[cfg(feature = "gpu")]
     fn paint_gpu_scene(&mut self, painter: &egui::Painter, rect: Rect) -> bool {
+        if self.sc.gpu.as_ref().is_some_and(|g| g.is_lost()) {
+            return false;
+        }
         let Some(scene) = self.sc.scene.clone() else {
             return false;
         };
@@ -1343,6 +1351,9 @@ impl Chart {
     /// UI 线程 O(层数 + 动画中的文字数)，与数据量无关。没有 GPU 动画场景时返回 `false`。
     #[cfg(feature = "gpu")]
     fn paint_gpu_anim(&mut self, painter: &egui::Painter, rect: Rect, ms: f32) -> bool {
+        if self.sc.gpu.as_ref().is_some_and(|g| g.is_lost()) {
+            return false;
+        }
         let Some(a) = &self.sc.anim else { return false };
         let Some((gpu, shapes)) = &a.gpu else {
             return false;

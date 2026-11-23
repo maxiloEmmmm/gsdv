@@ -699,6 +699,9 @@ impl GsdvGuiApp {
             AppEvent::ChartGpuReady(gpu) => {
                 self.apply_chart_gpu_ready(*gpu);
             }
+            AppEvent::ChartGpuLost(reason) => {
+                self.apply_chart_gpu_lost(&reason);
+            }
             AppEvent::ChartSceneReady {
                 owner,
                 generation,
