@@ -33,8 +33,8 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 spec 解析、termchart prepare                          Chart::show
   → AppEvent::MarkdownChartPrepared                     ├ layout（缓存未命中：G2 computeLayout、文字测量、
                                                         │   build_elements：每个 datum 一个 Element）
-（Live Panel：push_rows + prepare                       ├ paint：Canvas 用 epaint Tessellator 细分成 Mesh
-  在事件处理里、UI 线程上执行）                         │   （缓存键 plan 指针 + 样式状态 + 原点 + ppp）
+（Live Panel 追加：Chart::fork → push_rows + prepare     ├ paint：Canvas 用 epaint Tessellator 细分成 Mesh
+  在后台副本上执行，AppEvent::LivePanelView 换回）       │   （缓存键 plan 指针 + 样式状态 + 原点 + ppp）
                                                         ├ 每帧把缓存的 Shape::Mesh 克隆进 painter
                                                         └ 动画帧：Anim::frame 克隆全部 Element + HashMap，
                                                             重新 paint + 细分，不缓存
@@ -51,7 +51,7 @@ egui_glow paint_primitives → 每个 mesh 每帧 buffer_data(STREAM_DRAW) 重�
 - `crates/eguichart/src/animate.rs` `Anim::frame`：动画期间每帧都克隆全部 `Element`、建 `HashMap`，然后整图重新细分。
   `next_frame` 写死为 8 ms，和显示器刷新率无关。
 - `crates/eguichart/src/interact.rs`：命中测试是对元素逆序线性扫描。
-- `src/gui/live_panel.rs` `sync_chart`：流式追加的 `push_rows` + `core.prepare()` 在事件处理里、UI 线程上执行（窗口有界）。
+- `src/gui/live_panel.rs`：流式追加原来在 `sync_chart` 里、UI 线程上做 `push_rows` + `core.prepare()`。现在（e2b37f5）用 `termchart::Chart::fork` 取一个副本，在后台追加并 prepare，结果经 `AppEvent::LivePanelView` 回来，事件处理只做 `adopt_prepared` 换入。实测事件阶段 p50 从 462 µs 降到 23 µs，后台 prepare 约 442 µs。layout / 细分仍在 UI 线程（P1 处理）。
 
 ### 1.2 探针
 
@@ -528,7 +528,7 @@ README 里"容差分均值 0.072"这类数字按后端分两行。验收要求�
 |---|---|---|
 | spec 解析、prepare | 现有 `spawn_markdown_chart_build`：`background_runtime.spawn` + `tokio::task::spawn_blocking` | `AppEvent::MarkdownChartPrepared`（不变） |
 | 布局 + 场景构建 + GPU 上传 | 新的 `spawn_chart_scene_build`，同样跑在 `spawn_blocking` 里。输入：`Arc<Prepared>`、尺寸、ppp、影响布局的状态、主题、`Option<ChartGpu>`（device / queue 的克隆和 pipeline 句柄） | `AppEvent::ChartSceneReady { owner, id, generation, scene: Arc<ChartScene> }` |
-| Live Panel 追加 | 从 `sync_chart` 搬到后台：push → prepare → 增量场景（环形 buffer 尾部写入） | `AppEvent::LivePanel…`（现有 Live Panel 事件枚举里加一项） |
+| Live Panel 追加 | push → prepare 已经在后台（e2b37f5，`Chart::fork` / `adopt_prepared`）；P1 在同一个后台任务里接着做增量场景（环形 buffer 尾部写入） | 现有的 `AppEvent::LivePanelView` |
 | pipeline 编译 | 第一次需要图表时在后台编译（这台机器每条约 45 ms），完成后发 `AppEvent::ChartGpuReady`，事件处理把句柄放进 `Renderer::callback_resources` | 编译完成之前，图表走 CPU 路径 |
 
 这些都遵守 `docs/gui-event-architecture.md`：
@@ -636,7 +636,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 | 阶段 | 内容 | 能单独发布的理由 | 验收 |
 |---|---|---|---|
 | **P0 基础设施** | （已完成的部分见 §2.6：渲染器切到 wgpu、删除 glow、选卡、关于页、透镜；eguichart 的 `gpu` feature / `ChartGpu` / headless 骨架 / bench 分列和两个 CPU 路径修复还没做）原计划：eframe 加 `wgpu` feature，保留 `glow`；`src/gui/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
-| **P1 场景 IR + 后台布局** | `scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 的追加搬到后台 | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
+| **P1 场景 IR + 后台布局** | `scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 追加的场景构建也放进已有的后台 prepare 任务（push + prepare 已在后台，e2b37f5） | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
 | **P2 点、线** | 点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
 | **P3 矩形、面积、多边形** | 圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
 | **P4 渐变、效果** | 渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
