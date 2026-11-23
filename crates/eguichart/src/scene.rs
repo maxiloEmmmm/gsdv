@@ -63,6 +63,17 @@ pub trait Sink<'a> {
     }
     /// 结束 [`Sink::begin_effect`] 开始的一组。
     fn end_effect(&mut self) {}
+    /// 按像素着色的几何（渐变、图案；[`crate::fill`]）：`parts` 是 GPU 画的几何与颜料，`cpu` 画 CPU 路径的图元
+    /// （渐变按网格顶点色、图案按代表色）。返回 `true` 表示已记录（[`SceneSink`] 把 `cpu` 画的图元录进
+    /// [`Prim::Painted`]，GPU 后端逐像素着色，CPU 重放 `cpu` 的图元）；默认返回 `false`，调用方执行 `cpu`
+    /// （CPU 路径逐字节不变）。
+    fn painted(
+        &mut self,
+        _parts: &[crate::fill::PaintPart],
+        _cpu: &mut dyn FnMut(&mut dyn Sink<'a>),
+    ) -> bool {
+        false
+    }
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
@@ -258,6 +269,13 @@ pub enum Prim {
         /// 颜色。
         color: Color32,
     },
+    /// 按像素着色的几何（[`Sink::painted`]）：GPU 画 `parts`，CPU 重放 `cpu`。
+    Painted {
+        /// GPU 几何与颜料。
+        parts: Vec<crate::fill::PaintPart>,
+        /// CPU 路径的图元。
+        cpu: Vec<Prim>,
+    },
     /// 记录时已细分好的网格（`fill_with`：按点着色的闭包不能记录），并进当前批次。
     Mesh(Mesh),
     /// 多边形填充。
@@ -385,6 +403,11 @@ pub fn replay_prim(prim: &Prim, sink: &mut dyn Sink<'_>) {
             half_widths,
             color,
         } => crate::shape::draw_trail(sink, pts, half_widths, *color),
+        Prim::Painted { cpu, .. } => {
+            for p in cpu {
+                replay_prim(p, sink);
+            }
+        }
         Prim::Mesh(m) => sink.append_mesh(m),
         Prim::Fill { pts, color } => sink.fill(pts, *color),
         Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
@@ -528,6 +551,44 @@ impl<'a> Sink<'a> for SceneSink<'a> {
             half_widths: half_widths.to_vec(),
             color,
         });
+        true
+    }
+    fn painted(
+        &mut self,
+        parts: &[crate::fill::PaintPart],
+        cpu: &mut dyn FnMut(&mut dyn Sink<'a>),
+    ) -> bool {
+        let (clip, alpha) = (self.clip, self.alpha);
+        // `cpu` 画进一份空列表（与前后的标记批次分开），录成 `Painted` 的 CPU 图元。
+        let outer = std::mem::take(&mut self.ir.prims);
+        cpu(self);
+        let inner = std::mem::replace(&mut self.ir.prims, outer);
+        self.push(Prim::Painted {
+            parts: parts.to_vec(),
+            cpu: inner,
+        });
+        // `cpu` 改了状态时（通常不会）补上，让 GPU 编译（不重放 `cpu`）看到同样的状态。
+        if self.alpha != alpha {
+            self.push(Prim::Alpha(self.alpha));
+        }
+        if self.clip != clip {
+            self.push(Prim::Clip(self.clip));
+        }
+        // 图片图案：还没提供的图片报给宿主。
+        for part in parts {
+            if let Some(f) = &part.fill
+                && let crate::fill::FillKind::Texture(t) = &f.kind
+            {
+                for src in t.image_sources() {
+                    if termchart::image::needs_host(src)
+                        && !self.images.is_some_and(|s| s.has(src))
+                        && !self.missing_images.iter().any(|m| m == src)
+                    {
+                        self.missing_images.push(src.to_string());
+                    }
+                }
+            }
+        }
         true
     }
     fn append_mesh(&mut self, mesh: &Mesh) {

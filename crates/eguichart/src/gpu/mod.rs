@@ -10,6 +10,7 @@
 //! 线段（[`PipelineKind::Segments`]）。三条共用一个 32 B 的视图统一变量（`view.wgsl`：
 //! 屏幕位置 = translate + 局部位置 × scale）。场景见 [`scene`]。设计见 `docs/eguichart-gpu-design.md` §3、§5.2。
 
+pub mod paint;
 pub mod scene;
 
 use egui::epaint::{Mesh, Vertex};
@@ -56,6 +57,8 @@ struct PipelineKey {
 struct Pipelines {
     layout: Option<wgpu::BindGroupLayout>,
     texture_layout: Option<wgpu::BindGroupLayout>,
+    paint_layout: Option<wgpu::BindGroupLayout>,
+    empty_paint: Option<wgpu::BindGroup>,
     map: HashMap<PipelineKey, wgpu::RenderPipeline>,
 }
 
@@ -261,6 +264,66 @@ impl ChartGpu {
             .clone()
     }
 
+    /// 颜料表的 bind group 布局（group 1：记录表、图形表、渐变 LUT、图片图集，都只 `textureLoad`；`paint.wgsl`）。
+    pub fn paint_layout(&self) -> wgpu::BindGroupLayout {
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        p.paint_layout
+            .get_or_insert_with(|| {
+                let entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                };
+                self.device
+                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("eguichart paint"),
+                        entries: &[entry(0), entry(1), entry(2), entry(3)],
+                    })
+            })
+            .clone()
+    }
+
+    /// 颜料表的 bind group（四张纹理按 `paint.wgsl` 的顺序）。
+    pub fn paint_bind_group(&self, views: [&wgpu::TextureView; 4]) -> wgpu::BindGroup {
+        let layout = self.paint_layout();
+        let entries: Vec<wgpu::BindGroupEntry<'_>> = views
+            .iter()
+            .enumerate()
+            .map(|(i, v)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: wgpu::BindingResource::TextureView(v),
+            })
+            .collect();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("eguichart paint"),
+            layout: &layout,
+            entries: &entries,
+        })
+    }
+
+    /// 空颜料表（没有着色图元时；缓存）。
+    pub fn empty_paint_bind_group(&self) -> wgpu::BindGroup {
+        if let Some(b) = &self
+            .pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .empty_paint
+        {
+            return b.clone();
+        }
+        let (bind, _) = paint::PaintTable::default().upload(self);
+        self.pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .empty_paint = Some(bind.clone());
+        bind
+    }
+
     /// 取（第一次时编译）pipeline。编译较慢，应在后台线程先调用一次（[`ChartGpu::warm_up`]）。
     pub fn pipeline(&self, kind: PipelineKind) -> wgpu::RenderPipeline {
         let key = PipelineKey {
@@ -274,7 +337,15 @@ impl ChartGpu {
         }
         let layout = self.bind_group_layout(&mut p);
         drop(p);
-        let texture_layout = self.texture_layout();
+        // 层缓存贴图、效果合成与模糊的 group 1 是源纹理（不拼颜料）。
+        let texture_layout = if matches!(
+            kind,
+            PipelineKind::Blit | PipelineKind::Composite | PipelineKind::Blur
+        ) {
+            self.texture_layout()
+        } else {
+            self.paint_layout()
+        };
         let pipeline = self.build_pipeline(kind, &layout, &texture_layout);
         let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         p.map.insert(key, pipeline.clone());
@@ -397,7 +468,16 @@ impl ChartGpu {
                 },
             ),
         };
-        let source = format!("{}\n{}", include_str!("view.wgsl"), body);
+        // 层缓存贴图之外的 pipeline 都拼上颜料（group 1）。
+        let paint = if matches!(
+            kind,
+            PipelineKind::Blit | PipelineKind::Composite | PipelineKind::Blur
+        ) {
+            ""
+        } else {
+            include_str!("paint.wgsl")
+        };
+        let source = format!("{}\n{}\n{}", include_str!("view.wgsl"), paint, body);
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -409,14 +489,7 @@ impl ChartGpu {
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &groups[..if matches!(
-                    kind,
-                    PipelineKind::Blit | PipelineKind::Composite | PipelineKind::Blur
-                ) {
-                    2
-                } else {
-                    1
-                }],
+                bind_group_layouts: &groups,
                 immediate_size: 0,
             });
         let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if kind == PipelineKind::Blit {
@@ -530,6 +603,7 @@ impl ChartGpu {
         );
         let pipeline = self.pipeline(PipelineKind::Mesh);
         let (_uniform, bind_group) = self.view_bind_group(ViewUniform::identity(size_points, ppp));
+        let paint = self.empty_paint_bind_group();
         let uploaded: Vec<GpuMesh> = meshes
             .iter()
             .filter(|m| !m.indices.is_empty())
@@ -539,6 +613,7 @@ impl ChartGpu {
             let mut pass = clear_pass(encoder, view, clear);
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(1, &paint, &[]);
             for m in &uploaded {
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
                 pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -677,16 +752,17 @@ const MESH_ATTRS: [wgpu::VertexAttribute; 3] =
 const POINT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Uint32, 4 => Uint32, 5 => Uint32
 ];
-const SEGMENT_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2, 4 => Float32, 5 => Uint32, 6 => Uint32
+const SEGMENT_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2, 4 => Float32, 5 => Uint32, 6 => Uint32,
+    7 => Uint32
 ];
 
-const RECT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Uint32, 5 => Uint32
+const RECT_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Uint32, 5 => Uint32, 6 => Uint32
 ];
-const SECTOR_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+const SECTOR_ATTRS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32, 5 => Float32,
-    6 => Uint32, 7 => Uint32
+    6 => Uint32, 7 => Uint32, 8 => Uint32
 ];
 
 const SHADOW_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![

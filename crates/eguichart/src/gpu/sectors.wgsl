@@ -13,6 +13,8 @@ struct Inst {
     @location(5) stroke_width: f32,
     @location(6) fill: u32,
     @location(7) stroke: u32,
+    // 填充的颜料记录号 + 1（0 = 实色 `fill`；paint.wgsl）。
+    @location(8) paint: u32,
 };
 
 struct VertexOutput {
@@ -24,6 +26,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) stroke_width: f32,
     @location(4) @interpolate(flat) fill: vec4<f32>,
     @location(5) @interpolate(flat) stroke: vec4<f32>,
+    @location(6) @interpolate(flat) paint: u32,
 };
 
 @vertex
@@ -46,6 +49,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
     out.stroke_width = inst.stroke_width;
     out.fill = unpack_color(inst.fill);
     out.stroke = unpack_color(inst.stroke);
+    out.paint = inst.paint;
     return out;
 }
 
@@ -108,5 +112,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let thin = clamp(in.stroke_width / px, 0.0, 1.0);
     let cs = coverage(abs(d) - sw * 0.5) * thin;
     let st = in.stroke * cs;
-    return st + in.fill * cf * (1.0 - st.a);
+    return st + paint_fill(in.paint, in.position, in.fill) * cf * (1.0 - st.a);
 }

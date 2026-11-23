@@ -171,6 +171,18 @@ fn gpu_matches_cpu_when_chart_is_not_at_origin() {
         ("offset_pie", p3_spec("pie")),
         ("offset_geo_holes", p3_spec("geo_holes")),
         ("offset_sankey", p3_spec("sankey")),
+        // P4：颜料坐标由片元位置经视图统一变量反算（图表不在原点、层缓存纹理里都要对）。
+        (
+            "offset_grad_bars",
+            paint_bars(r##""fill":"l(90) 0:#ffffff 1:#1890ff","radius":6"##, ""),
+        ),
+        (
+            "offset_grad_cells_25k_cached",
+            cells_spec(160).replace(
+                r##""fillOpacity":1"##,
+                r##""fill":"l(0) 0:#ffffff 1:#722ed1""##,
+            ),
+        ),
     ] {
         let mut cpu_chart = Chart::from_json(&spec).expect(name);
         let cpu = off.render(
@@ -807,6 +819,470 @@ fn layer_cache_budget_evicts_least_recent_chart_and_reallocates() {
     println!("re-allocated cache strict {strict:.4} tolerant {tolerant:.4}");
     assert!(goff.gpu.layer_cache_bytes() <= budget);
     assert!(tolerant <= 0.01 && strict <= 0.12, "{strict} {tolerant}");
+}
+
+// ---- P4：渐变、图案 ----
+
+/// 5 根柱；`style` 是 style 对象的内容，`extra` 接在 spec 末尾。
+fn paint_bars(style: &str, extra: &str) -> String {
+    format!(
+        r##"{{"type":"interval","data":[{{"g":"a","v":3}},{{"g":"b","v":5}},{{"g":"c","v":2}},{{"g":"d","v":6}},{{"g":"e","v":4}}],
+            "encode":{{"x":"g","y":"v","color":"g"}},"legend":false,"style":{{{style}}}{extra}}}"##
+    )
+}
+
+fn paint_donut(style: &str) -> String {
+    format!(
+        r##"{{"type":"interval","data":[{{"k":"a","v":3}},{{"k":"b","v":5}},{{"k":"c","v":2}},{{"k":"d","v":4}}],
+            "encode":{{"y":"v","color":"k"}},"transform":[{{"type":"stackY"}}],"legend":false,"axis":false,
+            "coordinate":{{"type":"theta","innerRadius":0.5,"outerRadius":0.9}},"style":{{{style}}}}}"##
+    )
+}
+
+/// 渐变（CPU 路径也画：CPU 做参照）。
+fn gradient_cases() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "grad_bars_linear",
+            paint_bars(r##""fill":"l(90) 0:#ffffff 1:#1890ff","radius":6"##, ""),
+        ),
+        (
+            "grad_bars_radial",
+            paint_bars(r##""fill":"r(0.5,0.5,1) 0:#ffffff 1:#f5222d""##, ""),
+        ),
+        (
+            "grad_bars_css",
+            paint_bars(
+                r##""fill":"linear-gradient(-90deg, white 0%, darkgreen 100%)""##,
+                "",
+            ),
+        ),
+        (
+            "grad_donut",
+            paint_donut(r##""fill":"l(0) 0:#ffffff 1:#722ed1""##),
+        ),
+        (
+            "grad_area_and_line",
+            r##"{"type":"area","data":[{"x":0,"y":2},{"x":1,"y":5},{"x":2,"y":3},{"x":3,"y":7},{"x":4,"y":4},{"x":5,"y":6}],
+                "encode":{"x":"x","y":"y"},"style":{"fill":"l(270) 0:#ffffff 0.5:#7ec2f3 1:#1890ff","stroke":"l(0) 0:#ff0000 1:#0000ff","lineWidth":3}}"##
+                .to_string(),
+        ),
+        (
+            "grad_polygon",
+            r##"{"type":"polygon","data":[{"x":[10,60,90,40,20],"y":[10,5,60,80,50]}],"encode":{"x":"x","y":"y"},"axis":false,
+                "scale":{"x":{"domain":[0,100]},"y":{"domain":[0,100]}},"style":{"fill":"l(45) 0:#fadb14 1:#eb2f96"}}"##
+                .to_string(),
+        ),
+        (
+            "grad_line_stroke",
+            r##"{"type":"line","data":[{"x":0,"y":2},{"x":1,"y":5},{"x":2,"y":3},{"x":3,"y":7},{"x":4,"y":4}],"encode":{"x":"x","y":"y"},
+                "style":{"stroke":"l(0) 0:#ff0000 1:#0000ff","lineWidth":5}}"##
+                .to_string(),
+        ),
+    ]
+}
+
+type PaintStats = eguichart::gpu::paint::PaintStats;
+
+fn gpu_paint_stats(chart: &Chart) -> PaintStats {
+    chart
+        .scene()
+        .and_then(|s| s.gpu.as_ref())
+        .map(|g| g.paint_stats)
+        .unwrap_or_default()
+}
+
+/// 渐变：GPU（逐像素查 LUT）与 CPU（12 px 网格的顶点色）对照，并确认真的走了颜料记录。
+#[test]
+fn gpu_gradients_match_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let mut failures = Vec::new();
+    for (name, spec) in gradient_cases() {
+        for scale in [2.0, 1.0] {
+            let (strict, tolerant, c, layers) =
+                run_case(&mut off, &mut goff, name, &spec, scale, 1);
+            let mut chart = Chart::from_json(&spec).expect(name);
+            goff.render(
+                &mut off,
+                &mut chart,
+                480,
+                300,
+                &ChartState::default(),
+                scale,
+            )
+            .expect("gpu render");
+            let stats = gpu_paint_stats(&chart);
+            println!(
+                "{name:<30} ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  segments {} mesh vtx {} rects {} sectors {}  paint records {} luts {}  gpu layers / layers {layers}",
+                c[1], c[2], c[3], c[4], stats.records, stats.gradients
+            );
+            assert!(
+                stats.records >= 1 && stats.gradients >= 1,
+                "{name}: {stats:?}"
+            );
+            if name.starts_with("grad_bars") {
+                assert!(c[3] >= 5, "{name}: rect SDF instances {}", c[3]);
+            }
+            if name == "grad_donut" {
+                assert!(c[4] >= 3, "{name}: sector SDF instances {}", c[4]);
+            }
+            if tolerant > 0.01 || strict > 0.12 {
+                failures.push(format!(
+                    "{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+/// 16×16 的平滑图片（图片图案用）：颜色沿 x / y 渐变，中间一圈深色环。
+fn tile_image() -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(16 * 16 * 4);
+    for y in 0..16 {
+        for x in 0..16 {
+            let (fx, fy) = (x as f32 / 15.0, y as f32 / 15.0);
+            let d = ((x as f32 - 7.5).hypot(y as f32 - 7.5) - 5.0).abs();
+            let k = if d < 1.5 { 0.35 } else { 1.0 };
+            rgba.extend_from_slice(&[
+                ((230.0 - 120.0 * fx) * k) as u8,
+                ((90.0 + 100.0 * fy) * k) as u8,
+                ((60.0 + 170.0 * fx * fy) * k) as u8,
+                255,
+            ]);
+        }
+    }
+    rgba
+}
+
+const TILE_SRC: &str = "https://example.com/eguichart-tile.png";
+
+type MakeSpec = Box<dyn Fn(&str) -> String>;
+
+/// 只有 GPU 能画的颜料（图案、图片图案、conic）：（名字、由 `fill` 的 JSON 值生成 spec、`fill`）。
+fn pattern_cases() -> Vec<(&'static str, MakeSpec, String)> {
+    let bars = |extra: &'static str| -> MakeSpec {
+        Box::new(move |fill: &str| {
+            paint_bars(&format!(r##""fill":{fill}{extra}"##), r##","axis":false"##)
+        })
+    };
+    vec![
+        (
+            "pattern_dots_bars",
+            bars(""),
+            r##"{"image":{"type":"dots","size":6,"padding":2,"fill":"#ffffff","backgroundColor":"#1890ff","isStagger":true},"repetition":"repeat","transform":"rotate(30deg)"}"##.to_string(),
+        ),
+        (
+            "pattern_lines_bars",
+            bars(r##","radius":5"##),
+            r##"{"image":{"type":"lines","spacing":5,"lineWidth":2,"stroke":"#ffffff","backgroundColor":"#f5222d","backgroundOpacity":0.8},"transform":"rotate(45deg)"}"##.to_string(),
+        ),
+        (
+            "pattern_squares_bars",
+            bars(""),
+            r##"{"image":{"type":"squares","size":5,"padding":1,"fill":"#13c2c2","isStagger":false},"transform":"rotate(15deg)"}"##.to_string(),
+        ),
+        (
+            "pattern_dots_donut",
+            Box::new(|fill: &str| paint_donut(&format!(r##""fill":{fill}"##))),
+            r##"{"image":{"type":"dots","size":5,"padding":3,"fill":"#262626","backgroundColor":"#ffd666"}}"##.to_string(),
+        ),
+        (
+            "pattern_custom_tile",
+            bars(""),
+            r##"{"image":{"type":"rect","style":{"width":10,"height":10,"fill":"#fadb14"},"children":[
+                {"type":"circle","style":{"cx":5,"cy":5,"r":2.5,"fill":"#000000"}},
+                {"type":"rect","style":{"x":0,"y":0,"width":3,"height":3,"fill":"#2f54eb"}},
+                {"type":"path","style":{"d":"M 0 10 L 10 0","stroke":"#d4380d","lineWidth":1.5}}]}}"##.to_string(),
+        ),
+        ("pattern_image", bars(""), format!(r##""p(a){TILE_SRC}""##)),
+        // 矩形的渐变描边：CPU 路径按代表色（中间色）画整圈，参照逐像素取渐变色。
+        (
+            "grad_rect_stroke",
+            Box::new(|stroke: &str| {
+                paint_bars(
+                    &format!(r##""fill":"#e6f4ff","stroke":{stroke},"lineWidth":3"##),
+                    r##","axis":false"##,
+                )
+            }),
+            r##""l(0) 0:#fa8c16 1:#722ed1""##.to_string(),
+        ),
+        (
+            "conic_bars",
+            bars(""),
+            r##""conic-gradient(from 30deg at 50% 50%, #ff0000, #00cc00, #0000ff, #ff0000)""##.to_string(),
+        ),
+    ]
+}
+
+fn provide_tile(chart: &mut Chart) {
+    chart
+        .provide_image_rgba(TILE_SRC, 16, 16, tile_image())
+        .expect("tile");
+}
+
+fn render_cpu(off: &mut Offscreen, spec: &str, scale: f32) -> eguichart::offscreen::Image {
+    let mut chart = Chart::from_json(spec).expect("spec");
+    provide_tile(&mut chart);
+    off.render(
+        &mut chart,
+        480,
+        300,
+        &ChartState::default(),
+        std::time::Instant::now(),
+        scale,
+    )
+}
+
+/// 场景 IR 里的着色几何（参照用：几何、颜料、参照包围盒）。
+fn painted_parts(off: &Offscreen, spec: &str, scale: f32) -> Vec<eguichart::fill::PaintPart> {
+    let mut chart = Chart::from_json(spec).expect("spec");
+    chart.set_animate_enter(false);
+    chart.set_animate_updates(false);
+    provide_tile(&mut chart);
+    chart.core_mut().prepare().expect("prepare");
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
+    let job = chart
+        .scene_job(
+            rect,
+            &ChartState::default(),
+            scale,
+            std::time::Instant::now(),
+        )
+        .expect("job");
+    let scene = job.with_ir(true).build(&off.ctx);
+    scene
+        .ir
+        .as_ref()
+        .expect("ir")
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            eguichart::scene::Prim::Painted { parts, .. } => Some(parts.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|p| p.fill.is_some())
+        .collect()
+}
+
+/// 点在几何里（`slack` 局部像素的余量）。
+fn part_contains(part: &eguichart::fill::PaintPart, p: egui::Pos2, slack: f32) -> bool {
+    use eguichart::fill::PaintGeom;
+    match &part.geom {
+        PaintGeom::Rect { rect, .. } => rect.expand(slack).contains(p),
+        PaintGeom::Sector(s) => {
+            let d = p - s.center;
+            let r = d.length();
+            if r < s.r0 - slack || r > s.r1 + slack {
+                return false;
+            }
+            let mut a = d.y.atan2(d.x);
+            while a < s.a0 {
+                a += std::f32::consts::TAU;
+            }
+            let margin = slack / r.max(1.0);
+            a <= s.a1 + margin || a - std::f32::consts::TAU >= s.a0 - margin
+        }
+        _ => part.bbox.expand(slack).contains(p),
+    }
+}
+
+/// 颜料在局部坐标 `p` 处的预乘颜色（0..=1）：termchart `Texture::sample`（图案）/ conic 的 CPU 求值，
+/// 一个物理像素里 4 × 4 个子样本平均（抗锯齿）。
+fn paint_reference(
+    part: &eguichart::fill::PaintPart,
+    p: egui::Pos2,
+    scale: f32,
+    resolved: Option<&termchart::texture::Texture>,
+) -> [f32; 4] {
+    use eguichart::fill::FillKind;
+    let fill = part.fill.as_ref().expect("fill");
+    let b = part.bbox;
+    let bbox = (
+        f64::from(b.min.x),
+        f64::from(b.min.y),
+        f64::from(b.max.x),
+        f64::from(b.max.y),
+    );
+    let mut sum = [0.0f32; 4];
+    const N: usize = 4;
+    for j in 0..N {
+        for i in 0..N {
+            let q = p + egui::vec2(
+                ((i as f32 + 0.5) / N as f32 - 0.5) / scale,
+                ((j as f32 + 0.5) / N as f32 - 0.5) / scale,
+            );
+            let c = match &fill.kind {
+                FillKind::Texture(_) => {
+                    let t = resolved.expect("resolved texture");
+                    t.sample(f64::from(q.x), f64::from(q.y), bbox, (0.01, 0.01))
+                        .map_or([0.0; 4], |s| {
+                            let a = s.alpha as f32;
+                            [
+                                f32::from(s.color.0) / 255.0 * a,
+                                f32::from(s.color.1) / 255.0 * a,
+                                f32::from(s.color.2) / 255.0 * a,
+                                a,
+                            ]
+                        })
+                }
+                FillKind::Conic {
+                    center,
+                    start,
+                    stops,
+                } => {
+                    let c = egui::pos2(
+                        b.min.x + center.x * b.width(),
+                        b.min.y + center.y * b.height(),
+                    );
+                    let v = q - c;
+                    let t = ((v.x.atan2(-v.y) - start) / std::f32::consts::TAU).rem_euclid(1.0);
+                    eguichart::canvas::Gradient::at(stops, t)
+                        .to_array()
+                        .map(|v| f32::from(v) / 255.0)
+                }
+                FillKind::Gradient(g) => g.color(b, q).to_array().map(|v| f32::from(v) / 255.0),
+            };
+            // 颜料的整体不透明度（`fillOpacity` 等）已经在覆盖率里：覆盖率来自同样不透明度的实色填充。
+            for k in 0..4 {
+                sum[k] += c[k];
+            }
+        }
+    }
+    sum.map(|v| v / (N * N) as f32)
+}
+
+/// 图案 / conic 的 CPU 逐像素参照：CPU 路径画三遍（填充换成黑、白、透明）得到每个像素的覆盖率与底色，
+/// 再按 [`paint_reference`] 的颜色合成：`参照 = 覆盖率 × 颜料 + 底色 × (1 - 覆盖率 × 颜料 alpha)`。
+fn pattern_reference(
+    off: &mut Offscreen,
+    make: &dyn Fn(&str) -> String,
+    fill: &str,
+    scale: f32,
+) -> (eguichart::offscreen::Image, usize) {
+    let black = render_cpu(off, &make(r##""#000000""##), scale);
+    let white = render_cpu(off, &make(r##""#ffffff""##), scale);
+    let none = render_cpu(off, &make(r##""transparent""##), scale);
+    let parts = painted_parts(off, &make(fill), scale);
+    let images = termchart::image::ImageStore::default();
+    images.insert(
+        TILE_SRC,
+        termchart::image::LoadedImage::from_rgba(16, 16, tile_image()).expect("tile"),
+    );
+    // 图片图案先取到图片（每块几何一次）。
+    let resolved: Vec<Option<std::sync::Arc<termchart::texture::Texture>>> = parts
+        .iter()
+        .map(|p| match p.fill.as_ref().map(|f| &f.kind) {
+            Some(eguichart::fill::FillKind::Texture(t)) => {
+                Some(termchart::texture::Texture::with_images(t, Some(&images)).expect("image"))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut out = eguichart::offscreen::Image {
+        width: none.width,
+        height: none.height,
+        rgba: none.rgba.clone(),
+    };
+    for y in 0..black.height {
+        for x in 0..black.width {
+            let i = ((y * black.width + x) * 4) as usize;
+            let cov = (0..3)
+                .map(|k| f32::from(white.rgba[i + k]) - f32::from(black.rgba[i + k]))
+                .sum::<f32>()
+                / (3.0 * 255.0);
+            if cov <= 0.5 / 255.0 {
+                continue;
+            }
+            let p = egui::pos2((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+            let Some(k) = (0..parts.len())
+                .find(|&k| part_contains(&parts[k], p, 0.0))
+                .or_else(|| (0..parts.len()).find(|&k| part_contains(&parts[k], p, 1.5)))
+            else {
+                continue;
+            };
+            let c = paint_reference(&parts[k], p, scale, resolved[k].as_deref());
+            for k in 0..3 {
+                let bg = f32::from(none.rgba[i + k]) / 255.0;
+                let v = cov * c[k] + bg * (1.0 - cov * c[3]);
+                out.rgba[i + k] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (out, parts.len())
+}
+
+/// 图案（dots / lines / squares、自定义图形树、图片图案）与 conic：CPU 路径只画代表色，参照是在 CPU 的覆盖率上
+/// 逐像素按 termchart 的图案语义（`Texture::sample`）合成的图。
+#[test]
+fn gpu_patterns_match_per_pixel_reference() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let mut failures = Vec::new();
+    for (name, make, fill) in pattern_cases() {
+        for scale in [2.0, 1.0] {
+            let (reference, parts) = pattern_reference(&mut off, &*make, &fill, scale);
+            let spec = make(&fill);
+            let mut chart = Chart::from_json(&spec).expect(name);
+            provide_tile(&mut chart);
+            let img = goff
+                .render(
+                    &mut off,
+                    &mut chart,
+                    480,
+                    300,
+                    &ChartState::default(),
+                    scale,
+                )
+                .expect("gpu render");
+            let scene = chart.scene().expect("scene");
+            let g = scene.gpu.as_ref().expect("gpu scene");
+            let stats = g.paint_stats;
+            let (strict, tolerant) = scores(&reference, &img);
+            if let Some(dir) =
+                std::env::var_os("EGUICHART_PARITY_DIR").map(std::path::PathBuf::from)
+            {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = reference.save_png(&dir.join(format!("{name}_{scale}_ref.png")));
+                let _ = img.save_png(&dir.join(format!("{name}_{scale}_gpu.png")));
+            }
+            println!(
+                "{name:<24} ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  parts {parts}  rects {} sectors {}  paint {stats:?}",
+                g.counts[3], g.counts[4]
+            );
+            assert!(parts >= 4, "{name}: painted parts {parts}");
+            assert!(stats.records >= 4, "{name}: {stats:?}");
+            if name.starts_with("pattern") {
+                assert!(stats.patterns >= 1, "{name}: {stats:?}");
+            }
+            if name == "pattern_image" {
+                assert_eq!(stats.images, 1, "{name}: {stats:?}");
+            }
+            if name.ends_with("donut") {
+                assert!(
+                    g.counts[4] >= 4,
+                    "{name}: sector SDF instances {}",
+                    g.counts[4]
+                );
+            } else {
+                assert!(
+                    g.counts[3] >= 5,
+                    "{name}: rect SDF instances {}",
+                    g.counts[3]
+                );
+            }
+            if tolerant > 0.01 || strict > 0.12 {
+                failures.push(format!(
+                    "{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "GPU/reference parity: {failures:?}");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 //! 移植自 AntV G2 v5（MIT）。
 
 use crate::canvas::{Cap, Gradient, LineStyle};
+use crate::fill::{GpuFill, PaintGeom, PaintPart};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
 use crate::scene::{Effect, Marker, MarkerShape, Sector, Shadow, Sink};
@@ -27,6 +28,60 @@ pub fn fill_paint(canvas: &mut dyn Sink<'_>, pts: &[Pos2], paint: &Paint) {
         Paint::Solid(c) => canvas.fill(pts, *c),
         Paint::Gradient(g) => canvas.fill_gradient(pts, g),
     }
+}
+
+/// 用元素的填充颜料填充多边形：只有 GPU 能画的颜料（图案等，`st.fill_gpu`）交给 [`Sink::painted`]
+/// （GPU 路径逐像素着色；CPU 路径画实色代表色），其余同 [`fill_paint`]（渐变在 GPU 编译时逐像素画）。
+fn fill_styled(canvas: &mut dyn Sink<'_>, pts: &[Pos2], paint: &Paint, st: &ElemStyle) {
+    if let (Paint::Solid(c), Some(fx)) = (paint, &st.fill_gpu)
+        && pts.len() >= 3
+    {
+        let c = *c;
+        let part = PaintPart {
+            geom: PaintGeom::Polygon {
+                pts: pts.to_vec(),
+                color: c,
+            },
+            fill: Some(fx.clone()),
+            bbox: Rect::from_points(pts),
+        };
+        if canvas.painted(&[part], &mut |s| s.fill(pts, c)) {
+            return;
+        }
+    }
+    fill_paint(canvas, pts, paint);
+}
+
+/// 元素描边的 GPU 颜料（渐变或只有 GPU 能画的颜料）。
+fn stroke_fill(st: &ElemStyle) -> Option<std::sync::Arc<GpuFill>> {
+    GpuFill::of(st.stroke.as_ref(), st.stroke_gpu.as_ref())
+}
+
+/// 描边折线：描边是渐变 / 图案时交给 [`Sink::painted`]（GPU 逐像素着色；CPU 路径按代表色画，与之前相同）。
+fn stroke_styled(
+    canvas: &mut dyn Sink<'_>,
+    pts: &[Pos2],
+    closed: bool,
+    ls: &LineStyle,
+    st: &ElemStyle,
+) {
+    if let Some(fx) = stroke_fill(st)
+        && pts.len() >= 2
+    {
+        let part = PaintPart {
+            geom: PaintGeom::Stroke {
+                pts: pts.to_vec(),
+                closed,
+                style: ls.clone(),
+            },
+            fill: Some(fx),
+            bbox: Rect::from_points(pts),
+        };
+        if canvas.painted(&[part], &mut |s| s.stroke(pts, closed, ls)) {
+            return;
+        }
+    }
+    canvas.stroke(pts, closed, ls);
 }
 
 fn line_style(st: &ElemStyle) -> Option<LineStyle> {
@@ -321,10 +376,10 @@ fn paint_generic(
                 .filter(|p| finite(*p))
                 .collect();
         if let Some(f) = &st.fill {
-            fill_paint(canvas, &pts, f);
+            fill_styled(canvas, &pts, f, st);
         }
         if let Some(ls) = line_style(st) {
-            canvas.stroke(&pts, true, &ls);
+            stroke_styled(canvas, &pts, true, &ls, st);
         }
         return;
     }
@@ -345,10 +400,10 @@ fn paint_generic(
             };
             let pts: Vec<Pos2> = pts.into_iter().filter(|p| finite(*p)).collect();
             if let Some(f) = &st.fill {
-                fill_paint(canvas, &pts, f);
+                fill_styled(canvas, &pts, f, st);
             }
             if let Some(ls) = line_style(st) {
-                canvas.stroke(&pts, true, &ls);
+                stroke_styled(canvas, &pts, true, &ls, st);
             }
             let _ = kind;
         }
@@ -387,7 +442,29 @@ fn paint_subpaths(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dy
             .map(|(_, pts)| pts.clone())
             .collect();
         match f {
-            Paint::Solid(c) => canvas.fill_rings(&rings, *c),
+            Paint::Solid(c) => {
+                let c = *c;
+                let painted = st.fill_gpu.as_ref().is_some_and(|fx| {
+                    let mut bbox = Rect::NOTHING;
+                    for r in &rings {
+                        for p in r {
+                            bbox.extend_with(*p);
+                        }
+                    }
+                    let part = PaintPart {
+                        geom: PaintGeom::Rings {
+                            rings: rings.clone(),
+                            color: c,
+                        },
+                        fill: Some(fx.clone()),
+                        bbox,
+                    };
+                    canvas.painted(&[part], &mut |s| s.fill_rings(&rings, c))
+                });
+                if !painted {
+                    canvas.fill_rings(&rings, c);
+                }
+            }
             Paint::Gradient(_) => {
                 for r in &rings {
                     fill_paint(canvas, r, f);
@@ -429,6 +506,63 @@ fn paint_rect_like(
         let fill = if hollow { None } else { st.fill.as_ref() };
         let ((cx, cy), _) = view.coord.center();
         let center = pos2(cx as f32, cy as f32);
+        // 渐变 / 图案（填充或描边）：GPU 用扇形 SDF 逐像素着色，CPU 照旧画多边形（渐变按网格顶点色、图案按代表色）。
+        let fill_fx = fill.and_then(|f| GpuFill::of(Some(f), st.fill_gpu.as_ref()));
+        let stroke_fx = ls.as_ref().and_then(|_| stroke_fill(st));
+        if (fill_fx.is_some() || stroke_fx.is_some())
+            && let Some((r0, r1, a0, a1)) = sector_of(&pts, center)
+        {
+            let bbox = Rect::from_points(&pts);
+            let outline = ls
+                .as_ref()
+                .filter(|l| stroke_fx.is_some() || !l.dash.is_empty());
+            let sector = Sector {
+                center,
+                r0,
+                r1,
+                a0,
+                a1,
+                corner: st
+                    .radius
+                    .iter()
+                    .copied()
+                    .fold(f32::INFINITY, f32::min)
+                    .max(0.0),
+                fill: fill.map(Paint::color),
+                stroke: ls
+                    .as_ref()
+                    .filter(|_| outline.is_none())
+                    .map(|l| (l.width, l.color)),
+            };
+            let mut parts = vec![PaintPart {
+                geom: PaintGeom::Sector(sector),
+                fill: fill_fx,
+                bbox,
+            }];
+            if let Some(l) = outline {
+                parts.push(PaintPart {
+                    geom: PaintGeom::Stroke {
+                        pts: pts.clone(),
+                        closed: true,
+                        style: l.clone(),
+                    },
+                    fill: stroke_fx,
+                    bbox,
+                });
+            }
+            let mut cpu = |s: &mut dyn Sink<'_>| {
+                if let Some(f) = fill {
+                    fill_paint(s, &pts, f);
+                }
+                if let Some(ls) = &ls {
+                    s.stroke(&pts, true, ls);
+                }
+            };
+            if !canvas.painted(&parts, &mut cpu) {
+                cpu(canvas);
+            }
+            return;
+        }
         if !matches!(fill, Some(Paint::Gradient(_)))
             && ls.as_ref().is_none_or(|l| l.dash.is_empty())
             && let Some((r0, r1, a0, a1)) = sector_of(&pts, center)
@@ -453,10 +587,10 @@ fn paint_rect_like(
             }
         }
         if let Some(f) = fill {
-            fill_paint(canvas, &pts, f);
+            fill_styled(canvas, &pts, f, st);
         }
         if let Some(ls) = ls {
-            canvas.stroke(&pts, true, &ls);
+            stroke_styled(canvas, &pts, true, &ls, st);
         }
         return;
     }
@@ -520,6 +654,62 @@ fn paint_rect_like(
     }
     let fill = if hollow { None } else { st.fill.as_ref() };
     let stroke = line_style(st).map(|l| (l.width, l.color));
+    // 渐变 / 图案（填充或描边）：GPU 用圆角矩形 SDF 逐像素着色（描边是渐变时另加一条闭合折线），
+    // CPU 照旧（渐变按网格顶点色画多边形、图案画代表色）。
+    if let Some(f) = fill {
+        let fill_fx = GpuFill::of(Some(f), st.fill_gpu.as_ref());
+        let stroke_fx = line_style(st).and_then(|_| stroke_fill(st));
+        if fill_fx.is_some() || stroke_fx.is_some() {
+            let outline = line_style(st).filter(|_| {
+                stroke_fx.is_some() || !st.dash.is_empty() || matches!(f, Paint::Gradient(_))
+            });
+            let mut parts = vec![PaintPart {
+                geom: PaintGeom::Rect {
+                    rect: r,
+                    radius,
+                    fill: f.color(),
+                    stroke: stroke.filter(|_| outline.is_none()),
+                },
+                fill: fill_fx,
+                bbox: r,
+            }];
+            if let Some(ls) = outline {
+                let pts = if matches!(f, Paint::Solid(_)) && radius == [0.0; 4] {
+                    rect_pts(r)
+                } else {
+                    rounded_rect_pts(r, radius)
+                };
+                parts.push(PaintPart {
+                    geom: PaintGeom::Stroke {
+                        pts,
+                        closed: true,
+                        style: ls,
+                    },
+                    fill: stroke_fx,
+                    bbox: r,
+                });
+            }
+            let mut cpu =
+                |s: &mut dyn Sink<'_>| paint_rect_cpu(s, r, radius, fill, stroke, st, hollow);
+            if !canvas.painted(&parts, &mut cpu) {
+                cpu(canvas);
+            }
+            return;
+        }
+    }
+    paint_rect_cpu(canvas, r, radius, fill, stroke, st, hollow);
+}
+
+/// 直角坐标矩形的 CPU 画法（[`paint_rect_like`]；GPU 着色时也是 [`Sink::painted`] 的 CPU 图元）。
+fn paint_rect_cpu(
+    canvas: &mut dyn Sink<'_>,
+    r: Rect,
+    radius: [f32; 4],
+    fill: Option<&Paint>,
+    stroke: Option<(f32, Color32)>,
+    st: &ElemStyle,
+    hollow: bool,
+) {
     match fill {
         Some(Paint::Solid(c)) => {
             if st.dash.is_empty() {
@@ -778,12 +968,28 @@ fn paint_line(
             }
         } else if let Some(Paint::Gradient(g)) = &st.stroke {
             let bbox = Rect::from_points(&line);
-            for w in line.windows(2) {
-                ls.color = g.color(bbox, w[0].lerp(w[1], 0.5));
-                canvas.stroke(w, false, &ls);
+            // GPU：整条线逐像素查渐变（连接处是斜接）；CPU：每段按中点取色（与之前相同）。
+            let part = PaintPart {
+                geom: PaintGeom::Stroke {
+                    pts: line.clone(),
+                    closed: false,
+                    style: ls.clone(),
+                },
+                fill: Some(GpuFill::gradient(g)),
+                bbox,
+            };
+            let mut seg_style = ls.clone();
+            let mut cpu = |s: &mut dyn Sink<'_>| {
+                for w in line.windows(2) {
+                    seg_style.color = g.color(bbox, w[0].lerp(w[1], 0.5));
+                    s.stroke(w, false, &seg_style);
+                }
+            };
+            if !canvas.painted(&[part], &mut cpu) {
+                cpu(canvas);
             }
         } else {
-            canvas.stroke(&line, false, &ls);
+            stroke_styled(canvas, &line, false, &ls, st);
         }
     }
 }
@@ -896,10 +1102,10 @@ fn paint_area(
             let mut poly = tc.clone();
             poly.extend(bc);
             if let Some(f) = &st.fill {
-                fill_paint(canvas, &poly, f);
+                fill_styled(canvas, &poly, f, st);
             }
             if let Some(ls) = line_style(st) {
-                canvas.stroke(&tc, false, &ls);
+                stroke_styled(canvas, &tc, false, &ls, st);
             }
         }
         start = end.max(start + 1);
@@ -1525,7 +1731,7 @@ fn paint_box(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sin
     // 箱体（2,3,4,5 → q3 左右、q1 右左）。
     let body = [m[2], m[3], m[4], m[5]];
     if let Some(f) = &st.fill {
-        fill_paint(canvas, &body, f);
+        fill_styled(canvas, &body, f, st);
     }
     canvas.stroke(&body, true, &ls);
     // 中位线、须线、端线。
@@ -1598,10 +1804,10 @@ fn paint_funnel(
     }
     let poly = [p0, p1, p2, p3];
     if let Some(f) = &st.fill {
-        fill_paint(canvas, &poly, f);
+        fill_styled(canvas, &poly, f, st);
     }
     if let Some(ls) = line_style(st) {
-        canvas.stroke(&poly, true, &ls);
+        stroke_styled(canvas, &poly, true, &ls, st);
     }
 }
 
