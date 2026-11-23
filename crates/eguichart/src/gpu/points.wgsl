@@ -20,6 +20,9 @@ struct VertexOutput {
     @location(3) @interpolate(flat) fill: vec4<f32>,
     @location(4) @interpolate(flat) stroke: vec4<f32>,
     @location(5) @interpolate(flat) shape: u32,
+    // 透明组（G2 `opacity` 作用于整个形状）：描边压住填充处按 1 / opacity 还原描边的 alpha（颜色里已乘过 opacity），
+    // 结果等于"先合成填充与描边、再整体乘 opacity"；不是透明组时为 1。
+    @location(6) @interpolate(flat) group_k: f32,
 };
 
 @vertex
@@ -38,7 +41,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
     out.stroke_width = inst.stroke_width;
     out.fill = unpack_color(inst.fill);
     out.stroke = unpack_color(inst.stroke);
-    out.shape = inst.shape;
+    out.shape = inst.shape & 255u;
+    let group = f32(inst.shape >> 16u) / 65535.0;
+    out.group_k = select(1.0, 1.0 / group, group > 0.0);
     return out;
 }
 
@@ -161,5 +166,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let cs = coverage(abs(ds) - sw * 0.5);
     let s = stroke * cs;
-    return s + in.fill * cf * (1.0 - s.a);
+    return s + in.fill * cf * (1.0 - min(s.a * in.group_k, 1.0));
 }

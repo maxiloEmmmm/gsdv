@@ -55,6 +55,14 @@ pub trait Sink<'a> {
     fn trail(&mut self, _pts: &[Pos2], _half_widths: &[f32], _color: Color32) -> bool {
         false
     }
+    /// 开始一组带效果的图元（G 的阴影、G2 `opacity` 的透明组；到 [`Sink::end_effect`] 为止，不嵌套）。
+    /// 返回 `true` 表示已记录（[`SceneSink`] 记录成 [`Prim::Effect`]，GPU 后端画阴影 / 整体合成）；默认返回
+    /// `false`：CPU 路径不画阴影、`opacity` 照旧乘在每种颜料上，调用方照常画组内图元（逐字节不变）。
+    fn begin_effect(&mut self, _fx: &Effect) -> bool {
+        false
+    }
+    /// 结束 [`Sink::begin_effect`] 开始的一组。
+    fn end_effect(&mut self) {}
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
@@ -192,6 +200,30 @@ pub struct Sector {
     pub stroke: Option<(f32, Color32)>,
 }
 
+/// 阴影（G / canvas 语义：组内图元的 alpha 遮罩平移 `offset`、按 σ = `blur` / 2 高斯模糊、染成 `color`，
+/// 画在图元之下）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// 阴影颜色（预乘，未乘组内颜料的 alpha）。
+    pub color: Color32,
+    /// G `shadowBlur`（σ = blur / 2，逻辑像素）。
+    pub blur: f32,
+    /// G `shadowOffsetX` / `shadowOffsetY`（逻辑像素）。
+    pub offset: Vec2,
+    /// 遮罩只取填充（G 的 canvas 渲染器：有填充时阴影随填充画一次，没有填充时随描边画）。
+    pub fill_only: bool,
+}
+
+/// 一组图元的效果（[`Sink::begin_effect`]）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Effect {
+    /// 阴影。
+    pub shadow: Option<Shadow>,
+    /// 透明组（G2 `opacity`）：组内颜色已经乘过它（CPU 路径按颜料各乘一次）；GPU 后端先把组内图元合成，
+    /// 再整体乘它（填充与描边重叠处不叠两次）。1 表示不是透明组。
+    pub opacity: f32,
+}
+
 /// 一个图元（[`SceneSink`] 记录、[`SceneIr::replay`] 重放）。颜色是记录时的原值，
 /// 整体不透明度由前面的 [`Prim::Alpha`] 给出（文字、图片、`fill_with` 记录时已乘上）。
 #[derive(Clone, Debug)]
@@ -202,6 +234,10 @@ pub enum Prim {
     Alpha(f32),
     /// 已定位的 egui 形状（文字、图片、宿主形状）。
     Shape(Shape),
+    /// 开始一组带效果的图元（到 [`Prim::EndEffect`]）。CPU 重放时忽略。
+    Effect(Effect),
+    /// 结束一组。
+    EndEffect,
     /// 一批点标记（连续记录的标记合成一批）。
     Markers(Vec<Marker>),
     /// 扇形（CPU 重放时画 `pts` 多边形：填充、再按 `stroke` 描边闭合线）。
@@ -304,7 +340,7 @@ impl SceneIr {
         self.prims
             .iter()
             .map(|p| match p {
-                Prim::Clip(_) | Prim::Alpha(_) => 0,
+                Prim::Clip(_) | Prim::Alpha(_) | Prim::Effect(_) | Prim::EndEffect => 0,
                 Prim::Markers(list) => list.len(),
                 _ => 1,
             })
@@ -323,6 +359,10 @@ pub fn replay_prim(prim: &Prim, sink: &mut dyn Sink<'_>) {
         Prim::Clip(r) => sink.set_clip(*r),
         Prim::Alpha(a) => sink.set_alpha(*a),
         Prim::Shape(s) => sink.shape(s.clone()),
+        Prim::Effect(fx) => {
+            sink.begin_effect(fx);
+        }
+        Prim::EndEffect => sink.end_effect(),
         Prim::Markers(list) => {
             for m in list {
                 crate::shape::draw_marker(sink, m);
@@ -469,6 +509,18 @@ impl<'a> Sink<'a> for SceneSink<'a> {
             stroke: stroke.cloned(),
         });
         true
+    }
+    fn begin_effect(&mut self, fx: &Effect) -> bool {
+        self.push(Prim::Effect(*fx));
+        true
+    }
+    fn end_effect(&mut self) {
+        // 空组不记录。
+        if matches!(self.ir.prims.last(), Some(Prim::Effect(_))) {
+            self.ir.prims.pop();
+        } else {
+            self.push(Prim::EndEffect);
+        }
     }
     fn trail(&mut self, pts: &[Pos2], half_widths: &[f32], color: Color32) -> bool {
         self.push(Prim::Trail {

@@ -401,7 +401,19 @@ pub fn paint(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_
                 .num()
                 .is_none_or(|w| w >= 600.0)
                 || text_style.get("fontWeight").str() == Some("bold");
+            // 文字阴影（G2 liquid `contentShadow*`；GPU 后端画，CPU 路径忽略）。
+            let shadow = crate::shape::shadow_of(text_style, "")
+                .or_else(|| crate::shape::shadow_of(style, "content"));
+            let grouped = shadow.is_some_and(|s| {
+                canvas.begin_effect(&crate::scene::Effect {
+                    shadow: Some(s),
+                    opacity: 1.0,
+                })
+            });
             canvas.text(text, plot.center(), fs, fill, vec2(0.5, 0.5), 0.0, bold);
+            if grouped {
+                canvas.end_effect();
+            }
         }
     }
 }

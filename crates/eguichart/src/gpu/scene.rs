@@ -12,6 +12,11 @@
 //!
 //! 几何存的是图表局部坐标；滚动、resize 拉伸、缩放平移只改 32 B 的视图统一变量（[`super::ViewUniform`]）。
 
+#[path = "effects.rs"]
+mod effects;
+
+pub use effects::{BlurInstance, CompositeInstance, ShadowInstance};
+
 use super::{ChartGpu, PipelineKind, ViewUniform};
 use crate::canvas::{Cap, LineStyle, Output, TessSink, dash_path};
 use crate::scene::{Marker, MarkerShape, Prim, SceneIr, Sink};
@@ -285,6 +290,8 @@ pub struct TrailInstance {
     pub flags: u32,
 }
 
+use effects::scale_color as effects_scale;
+
 /// 预乘 sRGB 颜色打包成 u32（与 egui `Vertex::color` 相同的字节序）。
 pub fn pack(c: Color32) -> u32 {
     u32::from_le_bytes(c.to_array())
@@ -305,6 +312,10 @@ enum Draw {
     Sectors(Range<u32>),
     /// trail 段实例范围。
     Trails(Range<u32>),
+    /// 解析阴影实例范围。
+    Shadows(Range<u32>),
+    /// 效果合成实例（一次一个；效果图集不可用时按区域回退）。
+    Composite(Range<u32>),
 }
 
 impl Draw {
@@ -317,6 +328,8 @@ impl Draw {
             Draw::Rects(_) => 3,
             Draw::Sectors(_) => 4,
             Draw::Trails(_) => 5,
+            Draw::Shadows(_) => 6,
+            Draw::Composite(_) => 7,
         }
     }
 }
@@ -346,6 +359,8 @@ pub struct GpuSceneData {
     trails: Vec<TrailInstance>,
     mesh: Mesh,
     items: Vec<Item>,
+    /// 效果（阴影、透明组）。
+    fx: effects::FxData,
     /// 层（按绘制顺序）。
     pub layers: Vec<SceneLayer>,
     /// egui 形状（文字、图片；局部坐标）。
@@ -393,7 +408,9 @@ fn item_instances(item: &Item) -> usize {
         | Draw::Segments(r)
         | Draw::Rects(r)
         | Draw::Sectors(r)
-        | Draw::Trails(r) => r.len(),
+        | Draw::Trails(r)
+        | Draw::Shadows(r)
+        | Draw::Composite(r) => r.len(),
         Draw::Mesh(r) => r.len() / 30,
     }
 }
@@ -526,8 +543,67 @@ impl GpuSceneData {
                     }
                     hit(b.expand(1.0), clip)
                 }
+                Draw::Shadows(_) | Draw::Composite(_) => {
+                    hit(self.draw_bounds(&item.draw, ppp), clip)
+                }
             }
         })
+    }
+
+    /// 一次绘制的保守外框（局部坐标；与 [`GpuSceneData::items_overlap`] 同一口径，取并集）。
+    fn draw_bounds(&self, draw: &Draw, ppp: f32) -> Rect {
+        let px = 1.0 / ppp.max(1e-3);
+        let span = |r: &Range<u32>| r.start as usize..r.end as usize;
+        let mut b = Rect::NOTHING;
+        match draw {
+            Draw::Points(r) => {
+                for p in &self.points[span(r)] {
+                    let pad = p.radius + p.stroke_width.max(px) + 1.5 * px;
+                    b = b.union(around(&[p.center], pad));
+                }
+            }
+            Draw::Segments(r) => {
+                for s in &self.segments[span(r)] {
+                    let ext = s.width.max(px) * 0.5 + px;
+                    b = b.union(around(&[s.a, s.b], ext * 5.0));
+                }
+            }
+            Draw::Rects(r) => {
+                for q in &self.rects[span(r)] {
+                    b = b.union(around(&[q.min, q.max], 1.5 * px));
+                }
+            }
+            Draw::Sectors(r) => {
+                for q in &self.sectors[span(r)] {
+                    b = b.union(around(&[q.bmin, q.bmax], q.stroke_width * 0.5 + 1.5 * px));
+                }
+            }
+            Draw::Trails(r) => {
+                for t in &self.trails[span(r)] {
+                    let w = t.half_widths[0].max(t.half_widths[1]).max(0.0);
+                    b = b.union(around(&[t.a, t.b], w + px));
+                }
+            }
+            Draw::Mesh(r) => {
+                for &i in &self.mesh.indices[span(r)] {
+                    if let Some(v) = self.mesh.vertices.get(i as usize) {
+                        b.extend_with(v.pos);
+                    }
+                }
+                b = b.expand(1.0);
+            }
+            Draw::Shadows(r) => {
+                for q in &self.fx.shadows[span(r)] {
+                    b = b.union(around(&[q.min, q.max], 3.0 * q.sigma + px));
+                }
+            }
+            Draw::Composite(r) => {
+                for q in &self.fx.composites[span(r)] {
+                    b = b.union(around(&[q.min, q.max], px));
+                }
+            }
+        }
+        b
     }
 }
 
@@ -547,9 +623,73 @@ pub fn compile(
         alpha: 1.0,
         ppp,
         data: GpuSceneData::default(),
+        group_opacity: 1.0,
+        unbake: 1.0,
+        capture: None,
     };
-    for prim in &ir.prims {
+    let mut i = 0;
+    while i < ir.prims.len() {
+        if let Prim::Effect(fx) = &ir.prims[i] {
+            let rest = &ir.prims[i + 1..];
+            let n = rest
+                .iter()
+                .position(|p| matches!(p, Prim::EndEffect | Prim::Effect(_)))
+                .unwrap_or(rest.len());
+            c.effect(fx, &rest[..n]);
+            i += 1 + n + usize::from(matches!(rest.get(n), Some(Prim::EndEffect)));
+            continue;
+        }
+        c.prim(&ir.prims[i]);
+        i += 1;
+    }
+    c.drain();
+    c.finish_fx();
+    c.data
+}
+
+struct Compiler<'a> {
+    tess: TessSink<'a>,
+    clip: Rect,
+    alpha: f32,
+    ppp: f32,
+    data: GpuSceneData,
+    /// 下一个点标记是透明组（[`effects`]：点 SDF 里精确合成）；1 表示不是。
+    group_opacity: f32,
+    /// 透明组的离屏内容：颜色乘回 1 / opacity（组内颜色已经乘过 opacity）。
+    unbake: f32,
+    /// 正在编译效果图集的内容：绘制收在这里、不进层，egui 形状丢弃（[`effects`]）。
+    capture: Option<Vec<Item>>,
+}
+
+/// 矩形的去向。
+enum RectOut {
+    /// SDF 实例。
+    Instance(RectInstance),
+    /// 看不见（透明、空）。
+    Skip,
+    /// 交给 CPU 细分（egui 把细矩形画成线段，SDF 与之不同；非有限坐标）。
+    Mesh,
+}
+
+impl Compiler<'_> {
+    fn a(&self, c: Color32) -> Color32 {
+        let c = if self.alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(self.alpha.max(0.0))
+        };
+        if self.unbake == 1.0 {
+            c
+        } else {
+            effects_scale(c, self.unbake)
+        }
+    }
+
+    /// 编译一个图元（效果组之外；[`Prim::Effect`] 由 [`compile`] 分组处理）。
+    fn prim(&mut self, prim: &Prim) {
+        let c = self;
         match prim {
+            Prim::Effect(_) | Prim::EndEffect => {}
             Prim::Clip(r) => {
                 c.tess.set_clip(*r);
                 c.clip = *r;
@@ -617,36 +757,6 @@ pub fn compile(
             other => crate::scene::replay_prim(other, &mut c.tess),
         }
     }
-    c.drain();
-    c.data
-}
-
-struct Compiler<'a> {
-    tess: TessSink<'a>,
-    clip: Rect,
-    alpha: f32,
-    ppp: f32,
-    data: GpuSceneData,
-}
-
-/// 矩形的去向。
-enum RectOut {
-    /// SDF 实例。
-    Instance(RectInstance),
-    /// 看不见（透明、空）。
-    Skip,
-    /// 交给 CPU 细分（egui 把细矩形画成线段，SDF 与之不同；非有限坐标）。
-    Mesh,
-}
-
-impl Compiler<'_> {
-    fn a(&self, c: Color32) -> Color32 {
-        if self.alpha >= 1.0 {
-            c
-        } else {
-            c.gamma_multiply(self.alpha.max(0.0))
-        }
-    }
 
     /// CPU 细分器里积攒的形状：几何网格进 GPU 网格 buffer，文字 / 图片进 egui 形状层。
     fn drain(&mut self) {
@@ -654,7 +764,13 @@ impl Compiler<'_> {
             match shape {
                 Shape::Mesh(m) if m.texture_id == TextureId::default() => {
                     let start = self.data.mesh.indices.len() as u32;
+                    let first = self.data.mesh.vertices.len();
                     self.data.mesh.append_ref(&m);
+                    if self.unbake != 1.0 {
+                        for v in &mut self.data.mesh.vertices[first..] {
+                            v.color = effects_scale(v.color, self.unbake);
+                        }
+                    }
                     let end = self.data.mesh.indices.len() as u32;
                     if end > start {
                         self.push_item(clip, Draw::Mesh(start..end));
@@ -666,6 +782,9 @@ impl Compiler<'_> {
     }
 
     fn push_shape(&mut self, clip: Rect, shape: Shape) {
+        if self.capture.is_some() {
+            return;
+        }
         let i = self.data.shapes.len();
         self.data.shapes.push((clip, shape));
         match self.data.layers.last_mut() {
@@ -675,8 +794,14 @@ impl Compiler<'_> {
     }
 
     fn push_item(&mut self, clip: Rect, draw: Draw) {
-        if let (Some(SceneLayer::Gpu(_)), Some(last)) =
-            (self.data.layers.last(), self.data.items.last_mut())
+        let last = match &mut self.capture {
+            Some(list) => list.last_mut(),
+            None => match self.data.layers.last() {
+                Some(SceneLayer::Gpu(_)) => self.data.items.last_mut(),
+                _ => None,
+            },
+        };
+        if let Some(last) = last
             && last.clip == clip
         {
             match (&mut last.draw, &draw) {
@@ -686,6 +811,7 @@ impl Compiler<'_> {
                 | (Draw::Rects(a), Draw::Rects(b))
                 | (Draw::Sectors(a), Draw::Sectors(b))
                 | (Draw::Trails(a), Draw::Trails(b))
+                | (Draw::Shadows(a), Draw::Shadows(b))
                     if a.end == b.start =>
                 {
                     a.end = b.end;
@@ -693,6 +819,15 @@ impl Compiler<'_> {
                 }
                 _ => {}
             }
+        }
+        self.push_item_unmerged(clip, draw);
+    }
+
+    /// 加一次绘制（不与前一次合并）。
+    fn push_item_unmerged(&mut self, clip: Rect, draw: Draw) {
+        if let Some(list) = &mut self.capture {
+            list.push(Item { clip, draw });
+            return;
         }
         let i = self.data.items.len();
         self.data.items.push(Item { clip, draw });
@@ -725,7 +860,13 @@ impl Compiler<'_> {
             stroke_width: sw,
             fill: pack(fill),
             stroke: pack(stroke),
-            shape: m.shape as u32,
+            // 高 16 位：透明组的 opacity（0 表示不是透明组）。
+            shape: m.shape as u32
+                | if self.group_opacity < 1.0 {
+                    ((self.group_opacity.clamp(1.0 / 65535.0, 1.0) * 65535.0).round() as u32) << 16
+                } else {
+                    0
+                },
         });
         self.push_item(self.clip, Draw::Points(start..start + 1));
     }
@@ -1020,9 +1161,14 @@ pub struct GpuScene {
     sectors: Option<wgpu::Buffer>,
     trails: Option<wgpu::Buffer>,
     mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    shadows: Option<wgpu::Buffer>,
+    composites: Option<wgpu::Buffer>,
+    composite_region: Vec<u32>,
+    fx: Option<effects::FxAtlas>,
+    fx_blur: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    pipelines: [wgpu::RenderPipeline; 6],
+    pipelines: [wgpu::RenderPipeline; 8],
     last_view: Mutex<Option<ViewUniform>>,
     /// 每层是否走层缓存（实例多的层）。
     heavy: Vec<bool>,
@@ -1038,6 +1184,8 @@ pub struct GpuScene {
     pub bytes: u64,
     /// 点、线段实例数、网格顶点数、圆角矩形、扇形与 trail 段实例数。
     pub counts: [usize; 6],
+    /// 效果：解析阴影实例数、合成实例数、离屏块数、要模糊的块数。
+    pub fx_counts: [usize; 4],
 }
 
 impl std::fmt::Debug for GpuScene {
@@ -1053,7 +1201,12 @@ impl std::fmt::Debug for GpuScene {
 impl GpuScene {
     /// 上传（后台线程；pipeline 已 `warm_up` 时不编译）。返回场景与 egui 形状（局部坐标）。
     /// `size` / `ppp` 是图表的逻辑尺寸与像素比：实例多的层在这里（后台）分配层缓存纹理（§5.2）。
-    pub fn upload(gpu: &ChartGpu, data: GpuSceneData, size: Vec2, ppp: f32) -> (GpuScene, Output) {
+    pub fn upload(
+        gpu: &ChartGpu,
+        mut data: GpuSceneData,
+        size: Vec2,
+        ppp: f32,
+    ) -> (GpuScene, Output) {
         let device = &gpu.device;
         let buffer = |label: &str, contents: &[u8], usage| {
             (!contents.is_empty()).then(|| {
@@ -1117,6 +1270,23 @@ impl GpuScene {
             ..Default::default()
         });
         let texture_layout = gpu.texture_layout();
+        let fx_counts = [
+            data.fx.shadows.len(),
+            data.fx.composites.len(),
+            data.fx.regions.len(),
+            data.fx_blur_count(),
+        ];
+        let fx = effects::FxAtlas::upload(gpu, &mut data.fx, &texture_layout, &sampler, ppp);
+        let shadows = buffer(
+            "eguichart shadows",
+            bytemuck::cast_slice(&data.fx.shadows),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let composites = buffer(
+            "eguichart composites",
+            bytemuck::cast_slice(&data.fx.composites),
+            wgpu::BufferUsages::VERTEX,
+        );
         let budget = gpu.cache_budget.clone();
         let mut caches = HashMap::new();
         for (layer, _) in heavy.iter().enumerate().filter(|(_, h)| **h) {
@@ -1137,7 +1307,10 @@ impl GpuScene {
             + rects.as_ref().map_or(0, |b| b.size())
             + sectors.as_ref().map_or(0, |b| b.size())
             + trails.as_ref().map_or(0, |b| b.size())
-            + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size());
+            + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size())
+            + shadows.as_ref().map_or(0, |b| b.size())
+            + composites.as_ref().map_or(0, |b| b.size())
+            + fx.as_ref().map_or(0, |f| f.bytes());
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
@@ -1147,6 +1320,11 @@ impl GpuScene {
             sectors,
             trails,
             mesh,
+            shadows,
+            composites,
+            composite_region: std::mem::take(&mut data.fx.composite_region),
+            fx,
+            fx_blur: gpu.pipeline(PipelineKind::Blur),
             uniform,
             bind_group,
             pipelines: [
@@ -1156,6 +1334,8 @@ impl GpuScene {
                 gpu.pipeline(PipelineKind::Rects),
                 gpu.pipeline(PipelineKind::Sectors),
                 gpu.pipeline(PipelineKind::Trails),
+                gpu.pipeline(PipelineKind::Shadows),
+                gpu.pipeline(PipelineKind::Composite),
             ],
             last_view: Mutex::new(None),
             heavy,
@@ -1176,6 +1356,7 @@ impl GpuScene {
                 data.sectors.len(),
                 data.trails.len(),
             ],
+            fx_counts,
         };
         (scene, data.shapes)
     }
@@ -1363,7 +1544,22 @@ impl GpuScene {
         let t = Vec2::from(view.translate);
         let s = Vec2::from(view.scale);
         let mut current: Option<usize> = None;
+        let atlas_ok = self.fx.as_ref().is_some_and(|f| f.is_valid());
         for item in self.items.get(items).unwrap_or(&[]) {
+            if let (Draw::Composite(r), Some(fx)) = (&item.draw, &self.fx) {
+                let region = self.composite_region[r.start as usize] as usize;
+                match fx.composite_kind(region, atlas_ok) {
+                    effects::CompositeKind::Atlas => {}
+                    effects::CompositeKind::Skip => continue,
+                    effects::CompositeKind::Direct => {
+                        if let Some(range) = fx.region_items(region) {
+                            self.draw_with(pass, range, view, clip, screen_px, bind_group);
+                            current = None;
+                        }
+                        continue;
+                    }
+                }
+            }
             let local = item.clip;
             let screen = Rect::from_min_max(
                 (t + local.min.to_vec2() * s).to_pos2(),
@@ -1390,8 +1586,15 @@ impl GpuScene {
                             2 => &self.segments,
                             3 => &self.rects,
                             4 => &self.sectors,
-                            _ => &self.trails,
+                            5 => &self.trails,
+                            6 => &self.shadows,
+                            _ => &self.composites,
                         };
+                        if kind == 7
+                            && let Some(fx) = &self.fx
+                        {
+                            pass.set_bind_group(1, &fx.a_bind, &[]);
+                        }
                         if let Some(b) = b {
                             pass.set_vertex_buffer(0, b.slice(..));
                         }
@@ -1405,8 +1608,24 @@ impl GpuScene {
                 | Draw::Segments(r)
                 | Draw::Rects(r)
                 | Draw::Sectors(r)
-                | Draw::Trails(r) => pass.draw(0..6, r.clone()),
+                | Draw::Trails(r)
+                | Draw::Shadows(r)
+                | Draw::Composite(r) => pass.draw(0..6, r.clone()),
             }
+        }
+    }
+
+    /// 效果图集画过几次（没有离屏效果时为 0；静止帧不重画）。
+    pub fn fx_renders(&self) -> usize {
+        self.fx
+            .as_ref()
+            .map_or(0, |f| f.renders.load(Ordering::Relaxed))
+    }
+
+    /// 画效果图集（`prepare` 里调用；没有离屏效果、已画好、ppp / 拉伸与上传时不同时什么也不做）。
+    pub fn ensure_fx(&self, device: &wgpu::Device, queue: &wgpu::Queue, ppp: f32, scale: Vec2) {
+        if let Some(fx) = &self.fx {
+            fx.ensure(self, device, queue, ppp, scale);
         }
     }
 }
@@ -1461,6 +1680,8 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             queue,
             self.view(screen.size_in_pixels, screen.pixels_per_point),
         );
+        self.scene
+            .ensure_fx(device, queue, screen.pixels_per_point, self.scale);
         if self.scene.is_cached_layer(self.layer) {
             self.scene.ensure_cache(
                 device,
@@ -1561,6 +1782,7 @@ impl GpuScene {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::from(size_points));
         let period = f64::from(gpu.queue.get_timestamp_period());
         let size = Vec2::from(size_points);
+        self.ensure_fx(device, &gpu.queue, ppp, Vec2::splat(1.0));
         if cached {
             for layer in 0..self.layers.len() {
                 if self.is_cached_layer(layer) {

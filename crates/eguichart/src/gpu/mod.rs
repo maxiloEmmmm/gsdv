@@ -37,6 +37,12 @@ pub enum PipelineKind {
     Sectors,
     /// trail（变宽线）段：实例化四边形 + SDF（[`scene::TrailInstance`]）。
     Trails,
+    /// 解析式模糊阴影：矩形 / 圆角矩形 / 圆（[`scene::ShadowInstance`]）。
+    Shadows,
+    /// 效果图集合成：阴影染色、透明组整体乘 opacity（[`scene::CompositeInstance`]，group 1 = 图集）。
+    Composite,
+    /// 效果图集的可分离高斯模糊（[`scene::BlurInstance`]，group 1 = 源纹理，不混合）。
+    Blur,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -285,6 +291,9 @@ impl ChartGpu {
             PipelineKind::Rects,
             PipelineKind::Sectors,
             PipelineKind::Trails,
+            PipelineKind::Shadows,
+            PipelineKind::Composite,
+            PipelineKind::Blur,
         ] {
             self.pipeline(kind);
         }
@@ -351,6 +360,33 @@ impl ChartGpu {
                     attributes: &TRAIL_ATTRS,
                 },
             ),
+            PipelineKind::Shadows => (
+                "eguichart shadows",
+                include_str!("shadows.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::ShadowInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SHADOW_ATTRS,
+                },
+            ),
+            PipelineKind::Composite => (
+                "eguichart composite",
+                include_str!("composite.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::CompositeInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &COMPOSITE_ATTRS,
+                },
+            ),
+            PipelineKind::Blur => (
+                "eguichart blur",
+                include_str!("blur.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::BlurInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &BLUR_ATTRS,
+                },
+            ),
             PipelineKind::Segments => (
                 "eguichart segments",
                 include_str!("segments.wgsl"),
@@ -373,7 +409,14 @@ impl ChartGpu {
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &groups[..if kind == PipelineKind::Blit { 2 } else { 1 }],
+                bind_group_layouts: &groups[..if matches!(
+                    kind,
+                    PipelineKind::Blit | PipelineKind::Composite | PipelineKind::Blur
+                ) {
+                    2
+                } else {
+                    1
+                }],
                 immediate_size: 0,
             });
         let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if kind == PipelineKind::Blit {
@@ -403,8 +446,8 @@ impl ChartGpu {
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: self.target_format,
-                        // 与 egui-wgpu 相同的预乘 alpha 混合。
-                        blend: Some(wgpu::BlendState {
+                        // 与 egui-wgpu 相同的预乘 alpha 混合（模糊直接替换）。
+                        blend: (kind != PipelineKind::Blur).then_some(wgpu::BlendState {
                             color: wgpu::BlendComponent {
                                 src_factor: wgpu::BlendFactor::One,
                                 dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -644,6 +687,16 @@ const RECT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
 const SECTOR_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32, 5 => Float32,
     6 => Uint32, 7 => Uint32
+];
+
+const SHADOW_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Uint32
+];
+const COMPOSITE_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Uint32, 4 => Float32, 5 => Uint32
+];
+const BLUR_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Uint32
 ];
 
 const TRAIL_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![

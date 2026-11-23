@@ -1,0 +1,1012 @@
+//! GPU 效果（P4）：阴影与透明组（docs/eguichart-gpu-design.md §3.4 阴影一行）。
+//!
+//! 场景 IR 里的 [`Prim::Effect`] … [`Prim::EndEffect`] 是一组带效果的图元（一个图元的全部绘制）。CPU 路径忽略它们
+//! （不画阴影、`opacity` 乘在每种颜料上）；GPU 后端在后台编译时按组的内容选画法：
+//!
+//! | 效果 | 内容 | 画法 |
+//! |---|---|---|
+//! | 阴影 | 一个有填充的矩形 / 圆角矩形 / 圆 / 圆点 / 方点 | 解析式模糊阴影（`shadows.wgsl`，每个实例一个四边形：直角矩形是两个 erf 的积，圆角按行积分），画在图元之前 |
+//! | 阴影 | 其余（线、面积、多边形、扇形、路径、文字） | 离屏：遮罩（G：有填充时只取填充）画进效果图集的一块 → 两遍可分离高斯（`blur.wgsl`）→ 染色合成（`composite.wgsl`） |
+//! | 透明组 | 一个点标记 | 点 SDF 里精确合成（实例 `shape` 的高 16 位是 opacity） |
+//! | 透明组 | 一个矩形（填充与描边不相交） | 不需要（与逐颜料相乘相同） |
+//! | 透明组 | 其余（扇形、多边形 + 描边、路径） | 离屏：组内图元（颜色除回 opacity）画进图集的一块，合成时整体乘 opacity |
+//!
+//! 图集（两张图表格式的纹理 A / B）在 [`GpuScene::upload`]（后台）分配；`prepare` 里只在内容还没画时画一次
+//! （内容 → A，文字遮罩从 C 复制进 A，横向模糊 A → B，纵向模糊 B → A），用自己的 encoder 立即提交（跳帧安全，
+//! 与层缓存相同）。没有效果的场景不分配、不加 pass。
+
+use super::{Draw, GpuScene, GpuSceneData, Item, pack};
+use crate::gpu::{ChartGpu, ViewUniform};
+use crate::scene::{Effect, Marker, MarkerShape, Prim, Shadow};
+use egui::epaint::{Mesh, TextShape};
+use egui::{Color32, Pos2, Rect, Shape, Vec2};
+use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// 解析阴影实例（48 B；`shadows.wgsl` 的 `Inst`）：模糊前的阴影形状（已平移）、四角半径、σ、颜色。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ShadowInstance {
+    /// 左上（局部坐标，已加偏移）。
+    pub min: [f32; 2],
+    /// 右下。
+    pub max: [f32; 2],
+    /// 四角半径（左上、右上、右下、左下）。
+    pub radius: [f32; 4],
+    /// 高斯 σ（逻辑像素，= shadowBlur / 2）。
+    pub sigma: f32,
+    /// 颜色（预乘 sRGB，已乘填充的 alpha）。
+    pub color: u32,
+    /// 对齐。
+    pub _pad: [u32; 2],
+}
+
+/// 合成实例（48 B；`composite.wgsl` 的 `Inst`）：把效果图集的一块贴到局部矩形。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CompositeInstance {
+    /// 目标左上（局部坐标）。
+    pub min: [f32; 2],
+    /// 目标右下。
+    pub max: [f32; 2],
+    /// 图集里的像素范围（左上、右下）。
+    pub uv: [f32; 4],
+    /// 阴影颜色（预乘；`mode` 1）。
+    pub color: u32,
+    /// 整体不透明度（`mode` 0）。
+    pub factor: f32,
+    /// 0 透明组（取样 × factor），1 阴影（color × 取样的 alpha）。
+    pub mode: u32,
+    /// 对齐。
+    pub _pad: u32,
+}
+
+/// 模糊实例（32 B；`blur.wgsl` 的 `Inst`）：图集里的一块（像素），σ（像素），方向。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlurInstance {
+    /// 左上（像素）。
+    pub min: [f32; 2],
+    /// 右下。
+    pub max: [f32; 2],
+    /// σ（像素）。
+    pub sigma: f32,
+    /// 0 横向，1 纵向。
+    pub dir: u32,
+    /// 对齐。
+    pub _pad: [u32; 2],
+}
+
+/// 效果图集里的一块（后台编译时定尺寸，上传时定位置）。
+#[derive(Clone, Debug)]
+pub(super) struct FxRegion {
+    /// 内容的局部坐标范围（图集像素 = 位置 + (局部 - bounds.min) × ppp / down）。
+    bounds: Rect,
+    /// 下采样倍数（阴影：σ 大时降分辨率，模糊核不超过 ±9 像素；透明组为 1）。
+    down: f32,
+    /// 像素尺寸。
+    px: [u32; 2],
+    /// 内容（`FxData::items` 的范围）。
+    items: Range<usize>,
+    /// 模糊 σ（区域像素）；0 不模糊（透明组）。
+    sigma: f32,
+    /// CPU 光栅的文字遮罩（alpha，`px[0] × px[1]`；只有文字阴影）。
+    mask: Option<Vec<u8>>,
+}
+
+/// 后台编译出的效果数据（[`GpuSceneData::fx`]）。
+#[derive(Default)]
+pub(super) struct FxData {
+    pub(super) shadows: Vec<ShadowInstance>,
+    pub(super) composites: Vec<CompositeInstance>,
+    /// 每个合成实例对应的区域。
+    pub(super) composite_region: Vec<u32>,
+    pub(super) regions: Vec<FxRegion>,
+    /// 区域内容的绘制（编译结束时并到 `GpuSceneData::items` 的末尾，不属于任何层）。
+    pub(super) items: Vec<Item>,
+    /// `items` 在 `GpuSceneData::items` 里的起点（并入后）。
+    pub(super) base: usize,
+}
+
+impl GpuSceneData {
+    /// 解析阴影实例数。
+    pub fn shadow_count(&self) -> usize {
+        self.fx.shadows.len()
+    }
+    /// 离屏效果的块数（阴影、透明组；每块合成一次）。
+    pub fn fx_region_count(&self) -> usize {
+        self.fx.regions.len()
+    }
+    /// 离屏的阴影块数（要模糊的）。
+    pub fn fx_blur_count(&self) -> usize {
+        self.fx.regions.iter().filter(|r| r.sigma > 0.0).count()
+    }
+}
+
+/// 组内一个（忽略裁剪 / 不透明度切换后）唯一的图元。
+fn single(group: &[Prim]) -> Option<&Prim> {
+    let mut it = group
+        .iter()
+        .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)));
+    match (it.next(), it.next()) {
+        (Some(p), None) => Some(p),
+        _ => None,
+    }
+}
+
+/// 预乘颜色乘一个可以大于 1 的系数（透明组还原 opacity；饱和到 255）。
+pub(super) fn scale_color(c: Color32, k: f32) -> Color32 {
+    let [r, g, b, a] = c.to_array();
+    let f = |v: u8| (f32::from(v) * k + 0.5).min(255.0) as u8;
+    Color32::from_rgba_premultiplied(f(r), f(g), f(b), f(a))
+}
+
+/// 去掉描边的图元（G：有填充时阴影只随填充画）。`None` 表示整个图元只有描边。
+fn fill_part(p: &Prim) -> Option<Prim> {
+    Some(match p {
+        Prim::Stroke { .. } => return None,
+        Prim::Rect {
+            rect, radius, fill, ..
+        } => Prim::Rect {
+            rect: *rect,
+            radius: *radius,
+            fill: Some((*fill)?),
+            stroke: None,
+        },
+        Prim::Circle {
+            center,
+            radius,
+            fill,
+            ..
+        } => Prim::Circle {
+            center: *center,
+            radius: *radius,
+            fill: Some((*fill)?),
+            stroke: None,
+        },
+        Prim::Markers(list) => Prim::Markers(
+            list.iter()
+                .filter(|m| m.fill.is_some())
+                .map(|m| Marker { stroke: None, ..*m })
+                .collect(),
+        ),
+        Prim::Sector { sector, pts, .. } => {
+            let mut s = *sector;
+            s.fill?;
+            s.stroke = None;
+            Prim::Sector {
+                sector: s,
+                pts: pts.clone(),
+                stroke: None,
+            }
+        }
+        other => other.clone(),
+    })
+}
+
+impl super::Compiler<'_> {
+    /// 一组带效果的图元（`group` 是 [`Prim::Effect`] 与 [`Prim::EndEffect`] 之间的图元）。
+    pub(super) fn effect(&mut self, fx: &Effect, group: &[Prim]) {
+        self.drain();
+        let (clip, alpha) = (self.clip, self.alpha);
+        if let Some(sh) = &fx.shadow
+            && !self.analytic_shadow(sh, group)
+        {
+            self.offscreen_shadow(sh, group);
+            self.restore(clip, alpha);
+        }
+        if fx.opacity < 1.0 && fx.opacity > 0.0 {
+            match single(group) {
+                Some(Prim::Markers(list)) if list.len() == 1 => {
+                    self.group_opacity = fx.opacity;
+                    for p in group {
+                        self.prim(p);
+                    }
+                    self.group_opacity = 1.0;
+                    return;
+                }
+                Some(Prim::Circle { .. }) => {
+                    self.group_opacity = fx.opacity;
+                    for p in group {
+                        self.prim(p);
+                    }
+                    self.group_opacity = 1.0;
+                    return;
+                }
+                // 矩形的填充与描边不相交：整体乘与逐颜料乘相同。只有一种颜料的单个图元（trail、一条线、一块
+                // 填充）也一样（组内没有第二种颜料与它叠）。
+                Some(
+                    Prim::Rect { .. }
+                    | Prim::Trail { .. }
+                    | Prim::Stroke { .. }
+                    | Prim::Fill { .. }
+                    | Prim::FillRings { .. }
+                    | Prim::FillGradient { .. }
+                    | Prim::Mesh(_),
+                ) => {}
+                _ if group
+                    .iter()
+                    .all(|p| matches!(p, Prim::Clip(_) | Prim::Alpha(_))) => {}
+                _ => {
+                    if self.offscreen_group(fx.opacity, group) {
+                        return;
+                    }
+                    self.restore(clip, alpha);
+                }
+            }
+        }
+        for p in group {
+            self.prim(p);
+        }
+        self.drain();
+    }
+
+    fn restore(&mut self, clip: Rect, alpha: f32) {
+        crate::scene::Sink::set_clip(&mut self.tess, clip);
+        crate::scene::Sink::set_alpha(&mut self.tess, alpha);
+        self.clip = clip;
+        self.alpha = alpha;
+    }
+
+    /// 解析阴影（一个有填充的矩形 / 圆 / 圆点 / 方点）。
+    fn analytic_shadow(&mut self, sh: &Shadow, group: &[Prim]) -> bool {
+        if !sh.fill_only {
+            return false;
+        }
+        let (rect, radius, fill) = match single(group) {
+            Some(Prim::Rect {
+                rect,
+                radius,
+                fill: Some(f),
+                ..
+            }) => (*rect, *radius, *f),
+            Some(Prim::Circle {
+                center,
+                radius,
+                fill: Some(f),
+                ..
+            }) => (
+                Rect::from_center_size(*center, Vec2::splat(2.0 * radius)),
+                [*radius; 4],
+                *f,
+            ),
+            Some(Prim::Markers(list)) if list.len() == 1 => {
+                let m = &list[0];
+                let Some(f) = m.fill else {
+                    return false;
+                };
+                let r = match m.shape {
+                    MarkerShape::Circle => m.radius,
+                    MarkerShape::Square => 0.0,
+                    _ => return false,
+                };
+                (
+                    Rect::from_center_size(m.center, Vec2::splat(2.0 * m.radius)),
+                    [r; 4],
+                    f,
+                )
+            }
+            _ => return false,
+        };
+        if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return true;
+        }
+        // 组内的裁剪 / 不透明度在图元之前生效。
+        for p in group {
+            if matches!(p, Prim::Clip(_) | Prim::Alpha(_)) {
+                self.prim(p);
+            }
+        }
+        let fill = self.a(fill);
+        let color = sh.color.gamma_multiply(f32::from(fill.a()) / 255.0);
+        if color.a() == 0 {
+            return true;
+        }
+        let half = rect.size() * 0.5;
+        let r = radius.map(|v| v.clamp(0.0, half.x.min(half.y)));
+        let rect = rect.translate(sh.offset);
+        let start = self.data.fx.shadows.len() as u32;
+        self.data.fx.shadows.push(ShadowInstance {
+            min: [rect.min.x, rect.min.y],
+            max: [rect.max.x, rect.max.y],
+            radius: r,
+            sigma: (sh.blur * 0.5).max(1e-3),
+            color: pack(color),
+            _pad: [0; 2],
+        });
+        self.push_item(self.clip, Draw::Shadows(start..start + 1));
+        true
+    }
+
+    /// 编译 `prims` 到效果图集的内容（不进层）；返回 `FxData::items` 的范围。
+    fn capture(&mut self, prims: &[Prim], unbake: f32) -> Range<usize> {
+        self.drain();
+        let prev = self.capture.replace(Vec::new());
+        self.unbake = unbake;
+        for p in prims {
+            self.prim(p);
+        }
+        self.drain();
+        self.unbake = 1.0;
+        let items = std::mem::replace(&mut self.capture, prev).unwrap_or_default();
+        let start = self.data.fx.items.len();
+        self.data.fx.items.extend(items);
+        start..self.data.fx.items.len()
+    }
+
+    /// 内容的局部包围盒（每个绘制的保守外框 ∩ 裁剪）。
+    fn fx_bounds(&self, items: Range<usize>) -> Rect {
+        let mut b = Rect::NOTHING;
+        for item in &self.data.fx.items[items] {
+            let r = self
+                .data
+                .draw_bounds(&item.draw, self.ppp)
+                .intersect(item.clip);
+            if r.is_positive() {
+                b = b.union(r);
+            }
+        }
+        b
+    }
+
+    /// 新的一块：`bounds` 取整到区域像素，返回下标。
+    fn region(
+        &mut self,
+        bounds: Rect,
+        down: f32,
+        items: Range<usize>,
+        sigma: f32,
+    ) -> Option<usize> {
+        if !bounds.is_positive() || !bounds.is_finite() {
+            return None;
+        }
+        let s = self.ppp / down;
+        let px = [
+            (bounds.width() * s).ceil().max(1.0) as u32,
+            (bounds.height() * s).ceil().max(1.0) as u32,
+        ];
+        // 单块超过 4096 像素（极大的图元）不做效果。
+        if px[0] > 4096 || px[1] > 4096 {
+            return None;
+        }
+        let bounds = Rect::from_min_size(bounds.min, Vec2::new(px[0] as f32, px[1] as f32) / s);
+        self.data.fx.regions.push(FxRegion {
+            bounds,
+            down,
+            px,
+            items,
+            sigma,
+            mask: None,
+        });
+        Some(self.data.fx.regions.len() - 1)
+    }
+
+    fn push_composite(&mut self, region: usize, inst: CompositeInstance) {
+        let start = self.data.fx.composites.len() as u32;
+        self.data.fx.composites.push(inst);
+        self.data.fx.composite_region.push(region as u32);
+        // 合成不合批：每个合成实例一次绘制（纹理不可用时按区域回退）。
+        self.push_item_unmerged(self.clip, Draw::Composite(start..start + 1));
+    }
+
+    /// 离屏阴影：遮罩 → 模糊 → 染色合成。
+    fn offscreen_shadow(&mut self, sh: &Shadow, group: &[Prim]) {
+        let mask: Vec<Prim> = if sh.fill_only {
+            group.iter().filter_map(fill_part).collect()
+        } else {
+            group.to_vec()
+        };
+        // 文字（egui 形状）不能画进图集：在后台按字体图集光栅成遮罩。
+        let texts: Vec<(Rect, TextShape)> = {
+            let mut clip = self.clip;
+            let mut out = Vec::new();
+            for p in &mask {
+                match p {
+                    Prim::Clip(r) => clip = *r,
+                    Prim::Shape(Shape::Text(t)) => out.push((clip, t.clone())),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let sigma = (sh.blur * 0.5).max(1e-3);
+        let sigma_px = sigma * self.ppp;
+        let down = (sigma_px / 3.0).ceil().max(1.0);
+        let (start_clip, start_alpha) = (self.clip, self.alpha);
+        let items = self.capture(&mask, 1.0);
+        let mut b = self.fx_bounds(items.clone());
+        for (clip, t) in &texts {
+            b = b.union(t.visual_bounding_rect().expand(1.0).intersect(*clip));
+        }
+        let pad = 3.0 * sigma + 2.0 * down / self.ppp;
+        let limit = start_clip.expand(pad + sh.offset.length());
+        let bounds = b.expand(pad).intersect(limit);
+        let Some(region) = self.region(bounds, down, items, sigma_px / down) else {
+            return;
+        };
+        if !texts.is_empty() {
+            let r = &self.data.fx.regions[region];
+            let mask = raster_text_mask(
+                crate::scene::Sink::fonts(&self.tess),
+                &texts,
+                r.bounds,
+                self.ppp,
+                down,
+                r.px,
+            );
+            self.data.fx.regions[region].mask = mask;
+        }
+        let r = &self.data.fx.regions[region];
+        let dst = r.bounds.translate(sh.offset);
+        let px = r.px;
+        self.restore(start_clip, start_alpha);
+        self.push_composite(
+            region,
+            CompositeInstance {
+                min: [dst.min.x, dst.min.y],
+                max: [dst.max.x, dst.max.y],
+                uv: [0.0, 0.0, px[0] as f32, px[1] as f32],
+                color: pack(sh.color),
+                factor: 1.0,
+                mode: 1,
+                _pad: 0,
+            },
+        );
+    }
+
+    /// 离屏透明组：组内图元（颜色除回 opacity）画进图集，合成时整体乘 opacity。组里有 egui 形状（文字、图片）时
+    /// 不做（返回 `false`，按逐颜料画）。
+    fn offscreen_group(&mut self, opacity: f32, group: &[Prim]) -> bool {
+        if group.iter().any(|p| matches!(p, Prim::Shape(_))) {
+            return false;
+        }
+        let start_clip = self.clip;
+        let items = self.capture(group, 1.0 / opacity);
+        let bounds = self.fx_bounds(items.clone()).expand(1.0);
+        let end = (self.clip, self.alpha);
+        let Some(region) = self.region(bounds, 1.0, items, 0.0) else {
+            return false;
+        };
+        let r = &self.data.fx.regions[region];
+        let dst = r.bounds;
+        let px = r.px;
+        self.clip = start_clip;
+        self.push_composite(
+            region,
+            CompositeInstance {
+                min: [dst.min.x, dst.min.y],
+                max: [dst.max.x, dst.max.y],
+                uv: [0.0, 0.0, px[0] as f32, px[1] as f32],
+                color: 0,
+                factor: opacity,
+                mode: 0,
+                _pad: 0,
+            },
+        );
+        self.restore(end.0, end.1);
+        true
+    }
+
+    /// 编译结束：区域内容并到 `items` 末尾。
+    pub(super) fn finish_fx(&mut self) {
+        let base = self.data.items.len();
+        let items = std::mem::take(&mut self.data.fx.items);
+        self.data.items.extend(items);
+        self.data.fx.base = base;
+        for r in &mut self.data.fx.regions {
+            r.items = r.items.start + base..r.items.end + base;
+        }
+    }
+}
+
+/// 把文字形状按字体图集光栅成遮罩（alpha，区域像素；`scale` = 每逻辑像素的区域像素数）。
+fn raster_text_mask(
+    fonts: &dyn crate::text::Fonts,
+    texts: &[(Rect, TextShape)],
+    bounds: Rect,
+    ppp: f32,
+    down: f32,
+    px: [u32; 2],
+) -> Option<Vec<u8>> {
+    let scale = ppp / down;
+    let mut out = vec![0f32; px[0] as usize * px[1] as usize];
+    let mut ok = false;
+    fonts.with_font_atlas(&mut |img| {
+        ok = true;
+        let size = img.size;
+        let mut tess = egui::epaint::Tessellator::new(
+            ppp,
+            egui::epaint::TessellationOptions::default(),
+            size,
+            Vec::new(),
+        );
+        for (clip, t) in texts {
+            let mut mesh = Mesh::default();
+            tess.tessellate_text(t, &mut mesh);
+            raster_mesh(&mesh, img, *clip, bounds, scale, px, &mut out);
+        }
+    });
+    ok.then(|| out.iter().map(|a| (a * 255.0 + 0.5) as u8).collect())
+}
+
+/// 光栅一块带字体图集 UV 的网格（像素中心取样，图集双线性取样），按 over 累积 alpha。
+fn raster_mesh(
+    mesh: &Mesh,
+    img: &egui::ColorImage,
+    clip: Rect,
+    bounds: Rect,
+    scale: f32,
+    px: [u32; 2],
+    out: &mut [f32],
+) {
+    let [tw, th] = img.size;
+    let sample = |u: f32, v: f32| -> f32 {
+        let x = u * tw as f32 - 0.5;
+        let y = v * th as f32 - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let at = |xi: f32, yi: f32| -> f32 {
+            if xi < 0.0 || yi < 0.0 || xi >= tw as f32 || yi >= th as f32 {
+                return 0.0;
+            }
+            f32::from(img.pixels[yi as usize * tw + xi as usize].a()) / 255.0
+        };
+        let a = at(x0, y0) * (1.0 - fx) + at(x0 + 1.0, y0) * fx;
+        let b = at(x0, y0 + 1.0) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0) * fx;
+        a * (1.0 - fy) + b * fy
+    };
+    let to_px = |p: Pos2| ((p - bounds.min) * scale).to_pos2();
+    let clip_px = Rect::from_min_max(to_px(clip.min), to_px(clip.max));
+    for tri in mesh.indices.chunks_exact(3) {
+        let v = [
+            &mesh.vertices[tri[0] as usize],
+            &mesh.vertices[tri[1] as usize],
+            &mesh.vertices[tri[2] as usize],
+        ];
+        let p = [to_px(v[0].pos), to_px(v[1].pos), to_px(v[2].pos)];
+        let area = (p[1] - p[0]).x * (p[2] - p[0]).y - (p[1] - p[0]).y * (p[2] - p[0]).x;
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let mut bb = Rect::from_points(&p).intersect(clip_px);
+        bb = bb.intersect(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(px[0] as f32, px[1] as f32),
+        ));
+        if !bb.is_positive() {
+            continue;
+        }
+        let (x0, x1) = (bb.min.x.floor() as u32, (bb.max.x.ceil() as u32).min(px[0]));
+        let (y0, y1) = (bb.min.y.floor() as u32, (bb.max.y.ceil() as u32).min(px[1]));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let c = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let w0 = ((p[1] - c).x * (p[2] - c).y - (p[1] - c).y * (p[2] - c).x) / area;
+                let w1 = ((p[2] - c).x * (p[0] - c).y - (p[2] - c).y * (p[0] - c).x) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let u = v[0].uv.x * w0 + v[1].uv.x * w1 + v[2].uv.x * w2;
+                let t = v[0].uv.y * w0 + v[1].uv.y * w1 + v[2].uv.y * w2;
+                let ca = f32::from(v[0].color.a()) / 255.0;
+                let a = sample(u, t) * ca;
+                let o = &mut out[y as usize * px[0] as usize + x as usize];
+                *o = a + *o * (1.0 - a);
+            }
+        }
+    }
+}
+
+/// 上传后的效果图集（[`GpuScene`] 持有）。
+pub(super) struct FxAtlas {
+    ppp: f32,
+    a: wgpu::Texture,
+    a_view: wgpu::TextureView,
+    b_view: wgpu::TextureView,
+    /// 纹理 A（合成、纵向模糊的目标）与 B 的 bind group。
+    pub(super) a_bind: wgpu::BindGroup,
+    b_bind: wgpu::BindGroup,
+    _b: wgpu::Texture,
+    /// 文字遮罩（复制进 A）。
+    masks: Option<(wgpu::Texture, Vec<[u32; 4]>)>,
+    /// 每块的内容视图（统一变量 + bind group）与位置（像素）。
+    regions: Vec<(wgpu::Buffer, wgpu::BindGroup, [u32; 2])>,
+    region_data: Vec<FxRegion>,
+    blur_view: wgpu::BindGroup,
+    _blur_uniform: wgpu::Buffer,
+    blurs_h: Option<wgpu::Buffer>,
+    blurs_v: Option<wgpu::Buffer>,
+    blur_count: u32,
+    size: [u32; 2],
+    /// 图集已画好。
+    valid: AtomicBool,
+    /// 画图集时持有（`prepare` 串行；画的过程中 `draw_with` 要读 `valid`，所以不用同一把锁）。
+    busy: Mutex<()>,
+    /// 每块是否放进了图集。
+    placed: Vec<bool>,
+    /// 画过几次（测试：没有效果时为 0，静止帧不重画）。
+    pub(super) renders: AtomicUsize,
+}
+
+/// 开一个画进效果图集的 pass（`clear`：先清成透明）。
+fn fx_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    clear: bool,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: if clear {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                },
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// 架子装箱（行高取该行最高的块）；超出 `max` 的块放不下（`None`）。
+fn shelf_pack(sizes: &[[u32; 2]], max: u32) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
+    let area: u64 = sizes
+        .iter()
+        .map(|s| u64::from(s[0] + 2) * u64::from(s[1] + 2))
+        .sum();
+    let width = sizes
+        .iter()
+        .map(|s| s[0] + 2)
+        .max()
+        .unwrap_or(1)
+        .max((area as f64).sqrt().ceil() as u32)
+        .min(max);
+    let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
+    let mut used = [1u32, 1u32];
+    let mut out = Vec::with_capacity(sizes.len());
+    for s in sizes {
+        let (w, h) = (s[0] + 2, s[1] + 2);
+        if w > width {
+            out.push(None);
+            continue;
+        }
+        if x + w > width {
+            x = 0;
+            y += row;
+            row = 0;
+        }
+        if y + h > max {
+            out.push(None);
+            continue;
+        }
+        out.push(Some([x + 1, y + 1]));
+        x += w;
+        row = row.max(h);
+        used = [used[0].max(x), used[1].max(y + row)];
+    }
+    (out, used)
+}
+
+impl FxAtlas {
+    /// 上传（后台）：装箱、分配图集、建每块的视图统一变量；`composites` 的 uv 加上块的位置（放不下的块的合成
+    /// 实例标成无效：区域为 `u32::MAX`）。没有离屏块时 `None`。
+    pub(super) fn upload(
+        gpu: &ChartGpu,
+        fx: &mut FxData,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        ppp: f32,
+    ) -> Option<FxAtlas> {
+        if fx.regions.is_empty() {
+            return None;
+        }
+        let device = &gpu.device;
+        let max = device.limits().max_texture_dimension_2d.min(8192);
+        let sizes: Vec<[u32; 2]> = fx.regions.iter().map(|r| r.px).collect();
+        let (pos, size) = shelf_pack(&sizes, max);
+        for (inst, region) in fx.composites.iter_mut().zip(&fx.composite_region) {
+            if let Some(o) = pos.get(*region as usize).copied().flatten() {
+                inst.uv[0] += o[0] as f32;
+                inst.uv[1] += o[1] as f32;
+                inst.uv[2] += o[0] as f32;
+                inst.uv[3] += o[1] as f32;
+            }
+        }
+        let texture = |label: &str, usage: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gpu.target_format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST;
+        let a = texture("eguichart fx atlas A", usage);
+        let b = texture("eguichart fx atlas B", usage);
+        let a_view = a.create_view(&Default::default());
+        let b_view = b.create_view(&Default::default());
+        let bind = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("eguichart fx atlas"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        };
+        let a_bind = bind(&a_view);
+        let b_bind = bind(&b_view);
+        let mut regions = Vec::with_capacity(fx.regions.len());
+        let (mut blurs_h, mut blurs_v) = (Vec::new(), Vec::new());
+        let mut mask_rects = Vec::new();
+        let mut mask_px: Vec<(usize, [u32; 2])> = Vec::new();
+        for (i, r) in fx.regions.iter().enumerate() {
+            let o = pos[i].unwrap_or([0, 0]);
+            let rp = ppp / r.down;
+            let view = ViewUniform {
+                screen_points: [size[0] as f32 / rp, size[1] as f32 / rp],
+                ppp: rp,
+                _pad: 0.0,
+                translate: [
+                    o[0] as f32 / rp - r.bounds.min.x,
+                    o[1] as f32 / rp - r.bounds.min.y,
+                ],
+                scale: [1.0, 1.0],
+            };
+            let (buf, bg) = gpu.view_bind_group(view);
+            regions.push((buf, bg, o));
+            if pos[i].is_none() {
+                continue;
+            }
+            if r.sigma > 0.0 {
+                let min = [o[0] as f32, o[1] as f32];
+                let max = [(o[0] + r.px[0]) as f32, (o[1] + r.px[1]) as f32];
+                for (list, dir) in [(&mut blurs_h, 0), (&mut blurs_v, 1)] {
+                    list.push(BlurInstance {
+                        min,
+                        max,
+                        sigma: r.sigma,
+                        dir,
+                        _pad: [0; 2],
+                    });
+                }
+            }
+            if r.mask.is_some() {
+                mask_px.push((i, o));
+            }
+        }
+        // 文字遮罩：写进 C（与 A 同格式，RGBA 都是 alpha），prepare 里复制进 A。
+        let masks = (!mask_px.is_empty()).then(|| {
+            let c = texture(
+                "eguichart fx text masks",
+                wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            );
+            for (i, o) in &mask_px {
+                let r = &fx.regions[*i];
+                let Some(m) = &r.mask else { continue };
+                let bytes: Vec<u8> = m.iter().flat_map(|a| [*a; 4]).collect();
+                gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &c,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: o[0],
+                            y: o[1],
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(r.px[0] * 4),
+                        rows_per_image: Some(r.px[1]),
+                    },
+                    wgpu::Extent3d {
+                        width: r.px[0],
+                        height: r.px[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
+                mask_rects.push([o[0], o[1], r.px[0], r.px[1]]);
+            }
+            (c, std::mem::take(&mut mask_rects))
+        });
+        let blur_uniform_value = ViewUniform::identity([size[0] as f32, size[1] as f32], 1.0);
+        let (blur_uniform, blur_view) = gpu.view_bind_group(blur_uniform_value);
+        let buffer = |label: &str, list: &[BlurInstance]| {
+            use wgpu::util::DeviceExt;
+            (!list.is_empty()).then(|| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(list),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            })
+        };
+        Some(FxAtlas {
+            ppp,
+            a,
+            a_view,
+            b_view,
+            a_bind,
+            b_bind,
+            _b: b,
+            masks,
+            regions,
+            region_data: fx.regions.clone(),
+            placed: pos.iter().map(Option::is_some).collect(),
+            blur_view,
+            _blur_uniform: blur_uniform,
+            blurs_h: buffer("eguichart fx blur h", &blurs_h),
+            blurs_v: buffer("eguichart fx blur v", &blurs_v),
+            blur_count: blurs_h.len() as u32,
+            size,
+            valid: AtomicBool::new(false),
+            busy: Mutex::new(()),
+            renders: AtomicUsize::new(0),
+        })
+    }
+
+    /// 图集内容是否可用（`paint` 里查：不可用时阴影不画、透明组直接画内容）。
+    pub(super) fn is_valid(&self) -> bool {
+        self.valid.load(Ordering::Acquire)
+    }
+
+    /// 区域内容的绘制范围（回退时直接画）。
+    pub(super) fn region_items(&self, region: usize) -> Option<Range<usize>> {
+        self.region_data.get(region).map(|r| r.items.clone())
+    }
+
+    /// 区域是透明组（不模糊）。
+    pub(super) fn is_group(&self, region: usize) -> bool {
+        self.region_data.get(region).is_some_and(|r| r.sigma <= 0.0)
+    }
+
+    /// 画图集（`prepare` 里调用；已画好、或 ppp / 拉伸与上传时不同时什么也不做）。返回图集是否可用。
+    pub(super) fn ensure(
+        &self,
+        scene: &GpuScene,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ppp: f32,
+        scale: Vec2,
+    ) -> bool {
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if self.valid.load(Ordering::Acquire) {
+            return true;
+        }
+        if ppp != self.ppp || scale != Vec2::splat(1.0) {
+            return false;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("eguichart fx"),
+        });
+        {
+            let mut pass = fx_pass(&mut encoder, "eguichart fx content", &self.a_view, true);
+            for (i, r) in self.region_data.iter().enumerate() {
+                let (_, bind, o) = &self.regions[i];
+                let rp = ppp / r.down;
+                let clip = Rect::from_min_size(
+                    Pos2::new(o[0] as f32, o[1] as f32) / rp,
+                    Vec2::new(r.px[0] as f32, r.px[1] as f32) / rp,
+                );
+                let view = ViewUniform {
+                    screen_points: [self.size[0] as f32 / rp, self.size[1] as f32 / rp],
+                    ppp: rp,
+                    _pad: 0.0,
+                    translate: [
+                        o[0] as f32 / rp - r.bounds.min.x,
+                        o[1] as f32 / rp - r.bounds.min.y,
+                    ],
+                    scale: [1.0, 1.0],
+                };
+                scene.draw_with(&mut pass, r.items.clone(), &view, clip, self.size, bind);
+            }
+        }
+        if let Some((c, rects)) = &self.masks {
+            for [x, y, w, h] in rects {
+                let at = |t| wgpu::TexelCopyTextureInfo {
+                    texture: t,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: *x, y: *y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                };
+                encoder.copy_texture_to_texture(
+                    at(c),
+                    at(&self.a),
+                    wgpu::Extent3d {
+                        width: *w,
+                        height: *h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        if self.blur_count > 0 {
+            let blur = &scene.fx_blur;
+            {
+                let mut pass = fx_pass(&mut encoder, "eguichart fx blur h", &self.b_view, true);
+                pass.set_pipeline(blur);
+                pass.set_bind_group(0, &self.blur_view, &[]);
+                pass.set_bind_group(1, &self.a_bind, &[]);
+                if let Some(b) = &self.blurs_h {
+                    pass.set_vertex_buffer(0, b.slice(..));
+                }
+                pass.draw(0..6, 0..self.blur_count);
+            }
+            {
+                let mut pass = fx_pass(&mut encoder, "eguichart fx blur v", &self.a_view, false);
+                pass.set_pipeline(blur);
+                pass.set_bind_group(0, &self.blur_view, &[]);
+                pass.set_bind_group(1, &self.b_bind, &[]);
+                if let Some(b) = &self.blurs_v {
+                    pass.set_vertex_buffer(0, b.slice(..));
+                }
+                pass.draw(0..6, 0..self.blur_count);
+            }
+        }
+        queue.submit([encoder.finish()]);
+        self.renders.fetch_add(1, Ordering::Relaxed);
+        self.valid.store(true, Ordering::Release);
+        true
+    }
+
+    /// 图集纹理字节数。
+    pub(super) fn bytes(&self) -> u64 {
+        let one = u64::from(self.size[0]) * u64::from(self.size[1]) * 4;
+        one * if self.masks.is_some() { 3 } else { 2 }
+    }
+}
+
+/// 一次合成怎么画。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CompositeKind {
+    /// 贴图集。
+    Atlas,
+    /// 图集不可用的透明组：直接画内容（逐颜料的 opacity，与 CPU 路径相同）。
+    Direct,
+    /// 图集不可用的阴影：不画。
+    Skip,
+}
+
+impl FxAtlas {
+    /// 区域 `region` 的合成怎么画（`atlas_ok`：这一帧图集可用）。
+    pub(super) fn composite_kind(&self, region: usize, atlas_ok: bool) -> CompositeKind {
+        if atlas_ok && self.placed.get(region).copied().unwrap_or(false) {
+            CompositeKind::Atlas
+        } else if self.is_group(region) {
+            CompositeKind::Direct
+        } else {
+            CompositeKind::Skip
+        }
+    }
+}

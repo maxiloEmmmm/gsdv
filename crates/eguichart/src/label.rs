@@ -615,6 +615,13 @@ fn paint_label(l: &Label, canvas: &mut dyn Sink<'_>) {
         let r = num(&l.style, "backgroundRadius", 0.0) as f32;
         canvas.rect(l.bbox.expand2(vec2(px, py)), [r; 4], Some(bg), None);
     }
+    // 文字阴影（G2 `labelShadow*`；GPU 后端画，CPU 路径忽略）。遮罩含描边的那一圈。
+    let grouped = crate::shape::shadow_of(&l.style, "").is_some_and(|s| {
+        canvas.begin_effect(&crate::scene::Effect {
+            shadow: Some(s),
+            opacity: 1.0,
+        })
+    });
     // 描边（overflowStroke 等）：文字外描一圈。
     if let Some(sc) = l.style.get("stroke").str().and_then(Rgb::parse) {
         let lw = num(&l.style, "lineWidth", 0.0) as f32;
@@ -655,4 +662,7 @@ fn paint_label(l: &Label, canvas: &mut dyn Sink<'_>) {
         l.rotate,
         bold,
     );
+    if grouped {
+        canvas.end_effect();
+    }
 }

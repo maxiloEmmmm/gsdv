@@ -274,6 +274,9 @@ fn paint_columns(
     // 逐项只换圆心和半径（`paint_point` → `symbol_styled` 的标记只有这两项随图元变）。
     let mut templates: std::collections::HashMap<(usize, u8), Option<Marker>> =
         std::collections::HashMap::new();
+    // 每个（视觉类，状态）的效果（阴影、透明组；[`crate::shape::effect_of`]）。
+    let mut effects: std::collections::HashMap<(usize, u8), Option<crate::scene::Effect>> =
+        std::collections::HashMap::new();
     let fonts = canvas.fonts();
     let metrics = canvas.metrics();
     let probe = |el: &Element, st: &ElemStyle| -> Option<Marker> {
@@ -316,6 +319,10 @@ fn paint_columns(
         let template = templates
             .entry((c, s as u8))
             .or_insert_with(|| probe(&cols.classes[c], st));
+        let fx = *effects
+            .entry((c, s as u8))
+            .or_insert_with(|| crate::shape::effect_of(st));
+        let grouped = fx.is_some_and(|fx| canvas.begin_effect(&fx));
         if let Some(t) = template {
             let (x, y) = cols.points[i];
             let center = pos2(x, y);
@@ -327,6 +334,9 @@ fn paint_columns(
                 };
                 crate::shape::draw_marker(canvas, &marker);
             }
+            if grouped {
+                canvas.end_effect();
+            }
             continue;
         }
         let el = scratch[c].get_or_insert_with(|| cols.classes[c].clone());
@@ -336,6 +346,9 @@ fn paint_columns(
         el.size = f64::from(cols.sizes[i]);
         el.index = cols.rows[i];
         crate::shape::paint_plain(el, st, kind, opts, view, canvas, (None, None));
+        if grouped {
+            canvas.end_effect();
+        }
     }
     canvas.set_alpha(1.0);
 }

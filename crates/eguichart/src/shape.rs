@@ -5,7 +5,7 @@
 use crate::canvas::{Cap, Gradient, LineStyle};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
-use crate::scene::{Marker, MarkerShape, Sector, Sink};
+use crate::scene::{Effect, Marker, MarkerShape, Sector, Shadow, Sink};
 use crate::style::{ElemStyle, Paint};
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::PI;
@@ -52,10 +52,77 @@ pub fn paint(
     canvas: &mut dyn Sink<'_>,
     neighbors: (Option<&Element>, Option<&Element>),
 ) {
+    let grouped = effect_of(st).is_some_and(|fx| canvas.begin_effect(&fx));
     paint_element(el, st, kind, opts, view, canvas, neighbors);
+    if grouped {
+        canvas.end_effect();
+    }
     if kind == "gauge" && opts.get("_part").str() == Some("indicator") {
         paint_gauge_text(opts, view, canvas);
     }
+}
+
+/// G 阴影样式：`{prefix}shadowColor` / `shadowBlur` / `shadowOffsetX` / `shadowOffsetY`（前缀非空时首字母大写，
+/// 如 `contentShadowBlur`）。与 G 的 canvas 渲染器一样，只有颜色可见且 `shadowBlur > 0` 时才有阴影。
+/// `fill_only` 由调用方定（默认 `true`）。
+pub fn shadow_of(o: &Opt, prefix: &str) -> Option<Shadow> {
+    // 没有前缀时用字面量键（逐图元调用，不分配）。
+    let key = |k: &'static str| -> std::borrow::Cow<'static, str> {
+        if prefix.is_empty() {
+            match k {
+                "Blur" => "shadowBlur".into(),
+                "Color" => "shadowColor".into(),
+                "OffsetX" => "shadowOffsetX".into(),
+                _ => "shadowOffsetY".into(),
+            }
+        } else {
+            format!("{prefix}Shadow{k}").into()
+        }
+    };
+    let blur = o.get(&key("Blur")).num().unwrap_or(0.0) as f32;
+    if !(blur > 0.0 && blur.is_finite()) {
+        return None;
+    }
+    let color = match o.get(&key("Color")) {
+        Opt::Str(s) => match crate::style::parse_paint(s, 1.0)? {
+            Paint::Solid(c) => c,
+            Paint::Gradient(_) => return None,
+        },
+        _ => return None,
+    };
+    if color.a() == 0 {
+        return None;
+    }
+    let off = |k: &'static str| {
+        let v = o.get(&key(k)).num().unwrap_or(0.0) as f32;
+        if v.is_finite() { v } else { 0.0 }
+    };
+    Some(Shadow {
+        color,
+        blur,
+        offset: vec2(off("OffsetX"), off("OffsetY")),
+        fill_only: true,
+    })
+}
+
+/// 图元样式的效果（[`Sink::begin_effect`]）：G 的阴影，以及填充与描边都可见、`opacity` < 1 时的透明组
+/// （只有一种颜料时整体乘与逐颜料乘相同，不成组）。没有效果时 `None`（不记录任何东西）。
+pub fn effect_of(st: &ElemStyle) -> Option<Effect> {
+    let visible = |p: &Option<Paint>| p.as_ref().is_some_and(|p| p.color().a() > 0);
+    let shadow = shadow_of(&st.opts, "").map(|s| Shadow {
+        fill_only: visible(&st.fill),
+        ..s
+    });
+    let opacity = st.opts.get("opacity").num().unwrap_or(1.0) as f32;
+    let group = opacity > 0.0
+        && opacity < 1.0
+        && visible(&st.fill)
+        && visible(&st.stroke)
+        && st.line_width > 0.0;
+    (shadow.is_some() || group).then_some(Effect {
+        shadow,
+        opacity: if group { opacity } else { 1.0 },
+    })
 }
 
 /// 仪表盘中心文字（G2 gauge 的 text mark：绘图区 (50%, 60%)，20px、粗 800、#888，`text*` 样式覆盖）。
@@ -94,6 +161,14 @@ fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
         Some("bottom" | "alphabetic") => 1.0,
         _ => 0.5,
     };
+    // 文字阴影（G2 gauge `textShadow*`；GPU 后端画，CPU 路径忽略）。
+    let shadow = shadow_of(ts, "").or_else(|| shadow_of(opts.get("style"), "text"));
+    let grouped = shadow.is_some_and(|s| {
+        canvas.begin_effect(&Effect {
+            shadow: Some(s),
+            opacity: 1.0,
+        })
+    });
     canvas.text(
         text,
         plot.min + vec2(x, y),
@@ -103,6 +178,9 @@ fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
         0.0,
         bold,
     );
+    if grouped {
+        canvas.end_effect();
+    }
 }
 
 fn paint_element(

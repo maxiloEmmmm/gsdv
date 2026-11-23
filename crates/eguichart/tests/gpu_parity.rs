@@ -574,6 +574,11 @@ fn run_case(
             .count(),
         g.layers.len()
     );
+    let layers = if g.fx_counts == [0; 4] {
+        layers
+    } else {
+        format!("{layers}  fx {:?}", g.fx_counts)
+    };
     (strict, tolerant, g.counts, layers)
 }
 
@@ -802,4 +807,554 @@ fn layer_cache_budget_evicts_least_recent_chart_and_reallocates() {
     println!("re-allocated cache strict {strict:.4} tolerant {tolerant:.4}");
     assert!(goff.gpu.layer_cache_bytes() <= budget);
     assert!(tolerant <= 0.01 && strict <= 0.12, "{strict} {tolerant}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// P4 效果：阴影与透明组。CPU 路径不画这些效果，所以参照是在测试里逐像素合成的：每个图元单独用 CPU 画
+// （同一组固定的比例尺定义域）三次——原样、填充与描边都换成黑色（得到内容的 alpha）、只画黑色填充（阴影遮罩，
+// G：有填充时阴影只随填充画）——再按 canvas 的顺序逐个合成：遮罩平移、高斯模糊（σ = shadowBlur / 2）、
+// 染色画在底下，然后画图元（透明组：图元以 opacity 1 画出的预乘颜色整体乘 opacity）。全部在 gamma 空间、预乘。
+
+/// 参照渲染的变体。
+#[derive(Clone, Copy, PartialEq)]
+enum FxMode {
+    /// 原样（GPU 画的 spec）。
+    Normal,
+    /// 原样但 opacity 1（透明组的组内内容）。
+    Opaque,
+    /// 填充、描边换成黑色（内容 alpha）。
+    Black,
+    /// 只画黑色填充（阴影遮罩）。
+    BlackFill,
+}
+
+struct FxCase {
+    name: &'static str,
+    /// 图元个数（参照逐个合成）。
+    n: usize,
+    /// 阴影：颜色（预乘 0..1）、shadowBlur、偏移、遮罩只取填充。
+    shadow: Option<([f32; 4], f32, [f32; 2], bool)>,
+    /// 透明组的 opacity（1：没有）。
+    opacity: f32,
+    /// `fx_counts` 的期望：解析阴影实例数、合成实例数、离屏块数、要模糊的块数。
+    counts: [usize; 4],
+    /// 图元本身（不含效果）用 GPU 路径画（文字：软件光栅与 GPU 采样的文字差异与效果无关，大字号时会主导严格分）。
+    gpu_content: bool,
+}
+
+/// 第 `only` 个图元可见（`None`：全部）。
+fn fx_spec(name: &str, only: Option<usize>, mode: FxMode) -> String {
+    let keep = |i: usize| only.is_none_or(|k| k == i);
+    let black = matches!(mode, FxMode::Black | FxMode::BlackFill);
+    // 用户样式（mode 改写颜色、去掉描边 / opacity）。
+    let style = |fill: &str, stroke: Option<(&str, f32)>, extra: &str, opacity: f32| -> String {
+        let mut s = Vec::new();
+        let fill = if black { "#000000" } else { fill };
+        if !fill.is_empty() {
+            s.push(format!(r#""fill":"{fill}""#));
+        }
+        match (stroke, mode) {
+            (_, FxMode::BlackFill) | (None, _) => s.push(r#""lineWidth":0"#.to_string()),
+            (Some((c, w)), _) => {
+                let c = if black { "#000000" } else { c };
+                s.push(format!(r#""stroke":"{c}","lineWidth":{w}"#));
+            }
+        }
+        if opacity < 1.0 && mode == FxMode::Normal {
+            s.push(format!(r#""opacity":{opacity}"#));
+        }
+        if !extra.is_empty() {
+            s.push(extra.to_string());
+        }
+        format!("{{{}}}", s.join(","))
+    };
+    let cats: Vec<String> = (0..6).map(|i| format!(r#""c{i}""#)).collect();
+    let domain = cats.join(",");
+    let rows = |n: usize, f: &dyn Fn(usize) -> String| -> String {
+        (0..n)
+            .filter(|i| keep(*i))
+            .map(f)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    // 扇形：显式起止（不用 stackY，单独画一个扇形时位置不变）。
+    let arcs = || -> String {
+        let v = [30, 20, 25, 15, 10];
+        let mut acc = 0;
+        let mut out = Vec::new();
+        for (i, x) in v.iter().enumerate() {
+            if keep(i) {
+                out.push(format!(r#"{{"m":"c{i}","y0":{acc},"y1":{}}}"#, acc + x));
+            }
+            acc += x;
+        }
+        out.join(",")
+    };
+    let common = r#""axis":false,"legend":false,"animate":false"#;
+    match name {
+        "bars_shadow" => format!(
+            r##"{{"type":"interval","data":[{}],"encode":{{"x":"c","y":"v"}},
+               "scale":{{"x":{{"domain":[{domain}]}},"y":{{"domain":[0,50]}}}},{common},
+               "style":{}}}"##,
+            rows(6, &|i| format!(
+                r#"{{"c":"c{i}","v":{}}}"#,
+                15 + (i * 7) % 30
+            )),
+            style(
+                "#5B8FF9",
+                None,
+                r#""shadowColor":"rgba(0,0,0,0.6)","shadowBlur":10,"shadowOffsetX":6,"shadowOffsetY":6"#,
+                1.0
+            )
+        ),
+        "rounded_bars_shadow" => format!(
+            r##"{{"type":"interval","data":[{}],"encode":{{"x":"c","y":"v"}},
+               "scale":{{"x":{{"domain":[{domain}]}},"y":{{"domain":[0,50]}}}},{common},
+               "style":{}}}"##,
+            rows(5, &|i| format!(
+                r#"{{"c":"c{i}","v":{}}}"#,
+                20 + (i * 9) % 25
+            )),
+            style(
+                "#F6BD16",
+                Some(("#1e40af", 2.0)),
+                r#""radius":10,"shadowColor":"rgba(30,64,175,0.5)","shadowBlur":16,"shadowOffsetX":4,"shadowOffsetY":8"#,
+                1.0
+            )
+        ),
+        "points_shadow" => format!(
+            r##"{{"type":"point","data":[{}],"encode":{{"x":"x","y":"y","shape":"point","size":"s"}},
+               "scale":{{"x":{{"domain":[0,10]}},"y":{{"domain":[0,10]}},"size":{{"type":"identity"}}}},{common},
+               "style":{}}}"##,
+            rows(5, &|i| format!(
+                r#"{{"x":{},"y":{},"s":{}}}"#,
+                1 + i * 2,
+                2 + (i * 3) % 7,
+                10 + i * 3
+            )),
+            style(
+                "#5AD8A6",
+                None,
+                r#""fillOpacity":1,"shadowColor":"rgba(0,0,0,0.5)","shadowBlur":8,"shadowOffsetX":3,"shadowOffsetY":4"#,
+                1.0
+            )
+        ),
+        "line_shadow" => format!(
+            r##"{{"type":"line","data":[{}],"encode":{{"x":"x","y":"y"}},
+               "scale":{{"x":{{"domain":[0,9]}},"y":{{"domain":[0,40]}}}},{common},
+               "style":{{"stroke":"{}","lineWidth":4,"shadowColor":"rgba(0,0,0,0.5)","shadowBlur":10,"shadowOffsetX":10,"shadowOffsetY":10}}}}"##,
+            (0..10)
+                .map(|i| format!(r#"{{"x":{i},"y":{}}}"#, 8 + (i * 13) % 25))
+                .collect::<Vec<_>>()
+                .join(","),
+            // 线没有填充：遮罩就是描边。
+            if black { "#000000" } else { "#5B8FF9" }
+        ),
+        "area_shadow" => format!(
+            r##"{{"type":"area","data":[{}],"encode":{{"x":"x","y":"y"}},
+               "scale":{{"x":{{"domain":[0,9]}},"y":{{"domain":[0,40]}}}},{common},
+               "style":{}}}"##,
+            (0..10)
+                .map(|i| format!(r#"{{"x":{i},"y":{}}}"#, 10 + (i * 11) % 22))
+                .collect::<Vec<_>>()
+                .join(","),
+            style(
+                "#5B8FF9",
+                None,
+                r#""fillOpacity":0.85,"shadowColor":"rgba(0,0,0,0.6)","shadowBlur":12,"shadowOffsetY":8"#,
+                1.0
+            )
+        ),
+        "donut_shadow" => format!(
+            r##"{{"type":"interval","data":[{}],"encode":{{"y":"y0","y1":"y1","color":"m"}},
+               "scale":{{"y":{{"domain":[0,100]}},"color":{{"domain":[{domain}]}}}},
+               "coordinate":{{"type":"theta","innerRadius":0.55}},{common},
+               "style":{}}}"##,
+            arcs(),
+            style(
+                "",
+                None,
+                r#""shadowColor":"rgba(0,0,0,0.5)","shadowBlur":12,"shadowOffsetX":0,"shadowOffsetY":4"#,
+                1.0
+            )
+        ),
+        "text_shadow" => format!(
+            r##"{{"type":"text","data":[{}],"encode":{{"x":"x","y":"y","text":"t"}},
+               "scale":{{"x":{{"domain":[0,10]}},"y":{{"domain":[0,10]}}}},{common},
+               "style":{{"fill":"{}","fontSize":30,"textAlign":"center","textBaseline":"middle","shadowColor":"rgba(0,0,0,0.6)","shadowBlur":8,"shadowOffsetX":4,"shadowOffsetY":4}}}}"##,
+            rows(3, &|i| format!(
+                r#"{{"x":{},"y":{},"t":"Shadow {i}"}}"#,
+                2 + i * 3,
+                2 + i * 3
+            )),
+            if black { "#000000" } else { "#1f2937" }
+        ),
+        "bars_stroke_opacity" => format!(
+            r##"{{"type":"interval","data":[{}],"encode":{{"x":"c","y":"v"}},
+               "scale":{{"x":{{"domain":[{domain}]}},"y":{{"domain":[0,50]}}}},{common},
+               "style":{}}}"##,
+            rows(6, &|i| format!(
+                r#"{{"c":"c{i}","v":{}}}"#,
+                15 + (i * 7) % 30
+            )),
+            style("#5B8FF9", Some(("#111827", 3.0)), "", 0.5)
+        ),
+        "points_overlap_opacity" => format!(
+            r##"{{"type":"point","data":[{}],"encode":{{"x":"x","y":"y","shape":{{"type":"constant","value":"hollowDiamond"}},"size":"s"}},
+               "scale":{{"x":{{"domain":[0,10]}},"y":{{"domain":[0,10]}},"size":{{"type":"identity"}}}},{common},
+               "style":{}}}"##,
+            rows(4, &|i| format!(
+                r#"{{"x":{},"y":{},"s":36}}"#,
+                3 + i,
+                4 + (i % 2)
+            )),
+            style(
+                "#E8684A",
+                Some(("#111827", 5.0)),
+                r#""fillOpacity":1,"shape":"hollowDiamond""#,
+                0.5
+            )
+        ),
+        "polygons_overlap_opacity" => format!(
+            r##"{{"type":"polygon","data":[{}],"encode":{{"x":"x","y":"y","color":"k"}},
+               "scale":{{"x":{{"domain":[0,10]}},"y":{{"domain":[0,10]}},"color":{{"domain":["a","b","c"]}}}},{common},
+               "style":{}}}"##,
+            rows(3, &|i| {
+                let o = i as f64 * 2.0;
+                format!(
+                    r#"{{"k":"{}","x":[{},{},{}],"y":[{},{},{}]}}"#,
+                    ["a", "b", "c"][i],
+                    1.0 + o,
+                    6.0 + o,
+                    3.5 + o,
+                    1.0 + o * 0.5,
+                    1.5 + o * 0.5,
+                    7.0 + o * 0.5
+                )
+            }),
+            style("", Some(("#111827", 6.0)), r#""fillOpacity":1"#, 0.6)
+        ),
+        "pie_stroke_opacity" => format!(
+            r##"{{"type":"interval","data":[{}],"encode":{{"y":"y0","y1":"y1","color":"m"}},
+               "scale":{{"y":{{"domain":[0,100]}},"color":{{"domain":[{domain}]}}}},
+               "coordinate":{{"type":"theta"}},{common},
+               "style":{}}}"##,
+            arcs(),
+            style("", Some(("#ffffff", 6.0)), "", 0.6)
+        ),
+        other => panic!("unknown fx case {other}"),
+    }
+}
+
+fn fx_cases() -> Vec<FxCase> {
+    let black = |a: f32| [0.0, 0.0, 0.0, a];
+    let case = |name, n, shadow, opacity, counts| FxCase {
+        name,
+        n,
+        shadow,
+        opacity,
+        counts,
+        gpu_content: name == "text_shadow",
+    };
+    vec![
+        case(
+            "bars_shadow",
+            6,
+            Some((black(0.6), 10.0, [6.0, 6.0], true)),
+            1.0,
+            [6, 0, 0, 0],
+        ),
+        case(
+            "rounded_bars_shadow",
+            5,
+            Some((
+                [
+                    30.0 / 255.0 * 0.5,
+                    64.0 / 255.0 * 0.5,
+                    175.0 / 255.0 * 0.5,
+                    0.5,
+                ],
+                16.0,
+                [4.0, 8.0],
+                true,
+            )),
+            1.0,
+            [5, 0, 0, 0],
+        ),
+        case(
+            "points_shadow",
+            5,
+            Some((black(0.5), 8.0, [3.0, 4.0], true)),
+            1.0,
+            [5, 0, 0, 0],
+        ),
+        case(
+            "line_shadow",
+            1,
+            Some((black(0.5), 10.0, [10.0, 10.0], false)),
+            1.0,
+            [0, 1, 1, 1],
+        ),
+        case(
+            "area_shadow",
+            1,
+            Some((black(0.6), 12.0, [0.0, 8.0], true)),
+            1.0,
+            [0, 1, 1, 1],
+        ),
+        case(
+            "donut_shadow",
+            5,
+            Some((black(0.5), 12.0, [0.0, 4.0], true)),
+            1.0,
+            [0, 5, 5, 5],
+        ),
+        case(
+            "text_shadow",
+            3,
+            Some((black(0.6), 8.0, [4.0, 4.0], true)),
+            1.0,
+            [0, 3, 3, 3],
+        ),
+        case("bars_stroke_opacity", 6, None, 0.5, [0, 0, 0, 0]),
+        case("points_overlap_opacity", 4, None, 0.5, [0, 0, 0, 0]),
+        case("polygons_overlap_opacity", 3, None, 0.6, [0, 3, 3, 0]),
+        case("pie_stroke_opacity", 5, None, 0.6, [0, 5, 5, 0]),
+    ]
+}
+
+/// 预乘浮点像素（gamma 空间，0..1）。
+type Plane = Vec<[f32; 4]>;
+
+fn to_plane(img: &eguichart::offscreen::Image) -> Plane {
+    img.rgba
+        .chunks_exact(4)
+        .map(|p| {
+            let a = f32::from(p[3]) / 255.0;
+            [
+                f32::from(p[0]) / 255.0 * a,
+                f32::from(p[1]) / 255.0 * a,
+                f32::from(p[2]) / 255.0 * a,
+                a,
+            ]
+        })
+        .collect()
+}
+
+/// 可分离高斯（零填充，核半径 ⌈3σ⌉，权重归一化），单通道。
+fn blur_plane(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    let n = (3.0 * sigma).ceil() as i64;
+    let k: Vec<f32> = (-n..=n)
+        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let sum: f32 = k.iter().sum();
+    let pass = |src: &[f32], horizontal: bool| -> Vec<f32> {
+        let mut out = vec![0.0; w * h];
+        for y in 0..h as i64 {
+            for x in 0..w as i64 {
+                let mut acc = 0.0;
+                for (j, kw) in k.iter().enumerate() {
+                    let d = j as i64 - n;
+                    let (sx, sy) = if horizontal { (x + d, y) } else { (x, y + d) };
+                    if sx >= 0 && sy >= 0 && sx < w as i64 && sy < h as i64 {
+                        acc += src[sy as usize * w + sx as usize] * kw;
+                    }
+                }
+                out[y as usize * w + x as usize] = acc / sum;
+            }
+        }
+        out
+    };
+    pass(&pass(src, true), false)
+}
+
+/// 按 canvas 语义合成的参照图。
+fn fx_reference(
+    off: &mut Offscreen,
+    goff: &mut GpuOffscreen,
+    case: &FxCase,
+    scale: f32,
+) -> eguichart::offscreen::Image {
+    let state = ChartState::default();
+    let mut render = |spec: String| {
+        if case.gpu_content {
+            // 去掉效果键，用 GPU 路径画图元本身。
+            let spec = spec.replace(r#""shadow"#, r#""_noshadow"#);
+            let mut chart = Chart::from_json(&spec).expect(case.name);
+            return to_plane(
+                &goff
+                    .render(off, &mut chart, 480, 300, &state, scale)
+                    .expect("gpu render"),
+            );
+        }
+        let mut chart = Chart::from_json(&spec).expect(case.name);
+        to_plane(&off.render(
+            &mut chart,
+            480,
+            300,
+            &state,
+            std::time::Instant::now(),
+            scale,
+        ))
+    };
+    let (w, h) = (
+        (480.0 * scale).round() as usize,
+        (300.0 * scale).round() as usize,
+    );
+    let mut out: Plane = vec![[1.0, 1.0, 1.0, 1.0]; w * h];
+    let content_mode = if case.opacity < 1.0 {
+        FxMode::Opaque
+    } else {
+        FxMode::Normal
+    };
+    for i in 0..case.n {
+        let img = render(fx_spec(case.name, Some(i), content_mode));
+        let alpha: Vec<f32> = render(fx_spec(case.name, Some(i), FxMode::Black))
+            .iter()
+            .map(|p| (1.0 - p[0]).clamp(0.0, 1.0))
+            .collect();
+        if let Some((color, blur_px, offset, fill_only)) = case.shadow {
+            let mask: Vec<f32> = if fill_only {
+                render(fx_spec(case.name, Some(i), FxMode::BlackFill))
+                    .iter()
+                    .map(|p| (1.0 - p[0]).clamp(0.0, 1.0))
+                    .collect()
+            } else {
+                alpha.clone()
+            };
+            let (dx, dy) = (
+                (offset[0] * scale).round() as i64,
+                (offset[1] * scale).round() as i64,
+            );
+            let mut shifted = vec![0.0; w * h];
+            for y in 0..h as i64 {
+                for x in 0..w as i64 {
+                    let (sx, sy) = (x - dx, y - dy);
+                    if sx >= 0 && sy >= 0 && sx < w as i64 && sy < h as i64 {
+                        shifted[y as usize * w + x as usize] = mask[sy as usize * w + sx as usize];
+                    }
+                }
+            }
+            let a = blur_plane(&shifted, w, h, blur_px * 0.5 * scale);
+            for (o, a) in out.iter_mut().zip(a) {
+                let o0 = *o;
+                for c in 0..4 {
+                    o[c] = color[c] * a + o0[c] * (1.0 - color[3] * a);
+                }
+            }
+        }
+        // 图元（预乘）= 白底上的图 − 白底剩下的部分；透明组整体乘 opacity。
+        let k = case.opacity;
+        for ((o, p), a) in out.iter_mut().zip(&img).zip(&alpha) {
+            for c in 0..3 {
+                let premul = p[c] - (1.0 - a);
+                o[c] = premul * k + o[c] * (1.0 - a * k);
+            }
+        }
+    }
+    eguichart::offscreen::Image {
+        width: w as u32,
+        height: h as u32,
+        rgba: out
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
+            .collect(),
+    }
+}
+
+#[test]
+fn gpu_shadows_and_group_opacity_match_canvas_reference() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let only = std::env::var("EGUICHART_FX_CASE").ok();
+    let mut failures = Vec::new();
+    for case in fx_cases() {
+        if only.as_deref().is_some_and(|o| o != case.name) {
+            continue;
+        }
+        for scale in [2.0, 1.0] {
+            let reference = fx_reference(&mut off, &mut goff, &case, scale);
+            let spec = fx_spec(case.name, None, FxMode::Normal);
+            let mut chart = Chart::from_json(&spec).expect(case.name);
+            let img = goff
+                .render(&mut off, &mut chart, 480, 300, &state, scale)
+                .expect("gpu render");
+            // 第二帧：图集已画好，不再重画，图像相同。
+            let img2 = goff
+                .render(&mut off, &mut chart, 480, 300, &state, scale)
+                .expect("gpu render");
+            let scene = chart.scene().expect("scene");
+            let g = scene.gpu.as_ref().expect("gpu scene");
+            // CPU 路径（不画效果）与参照的差：说明效果确实可见。
+            let mut cpu_chart = Chart::from_json(&spec).expect(case.name);
+            let cpu = off.render(
+                &mut cpu_chart,
+                480,
+                300,
+                &state,
+                std::time::Instant::now(),
+                scale,
+            );
+            let (strict, tolerant) = scores(&reference, &img);
+            let (cpu_strict, cpu_tolerant) = scores(&reference, &cpu);
+            if let Some(dir) =
+                std::env::var_os("EGUICHART_PARITY_DIR").map(std::path::PathBuf::from)
+            {
+                let _ = std::fs::create_dir_all(&dir);
+                let n = case.name;
+                let _ = reference.save_png(&dir.join(format!("fx_{n}_{scale}_ref.png")));
+                let _ = img.save_png(&dir.join(format!("fx_{n}_{scale}_gpu.png")));
+                let _ = cpu.save_png(&dir.join(format!("fx_{n}_{scale}_cpu.png")));
+            }
+            println!(
+                "{:<26} ppp {scale} strict {strict:.4} tolerant {tolerant:.4} (CPU, no effect: {cpu_strict:.4} / {cpu_tolerant:.4})  fx {:?} renders {} points {}",
+                case.name,
+                g.fx_counts,
+                g.fx_renders(),
+                g.counts[0]
+            );
+            if tolerant > 0.01 || strict > 0.12 {
+                failures.push(format!(
+                    "{}@{scale}: strict {strict:.4} tolerant {tolerant:.4}",
+                    case.name
+                ));
+            }
+            if g.fx_counts != case.counts {
+                failures.push(format!(
+                    "{}@{scale}: fx counts {:?} != {:?}",
+                    case.name, g.fx_counts, case.counts
+                ));
+            }
+            if g.fx_renders() != usize::from(case.counts[2] > 0) {
+                failures.push(format!(
+                    "{}@{scale}: fx renders {}",
+                    case.name,
+                    g.fx_renders()
+                ));
+            }
+            if img.rgba != img2.rgba {
+                failures.push(format!("{}@{scale}: second frame differs", case.name));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "effects parity: {failures:?}");
+}
+
+#[test]
+fn charts_without_effects_have_no_effect_passes() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    for (name, spec) in p3_cases() {
+        let mut chart = Chart::from_json(&spec).expect(name);
+        goff.render(&mut off, &mut chart, 480, 300, &state, 2.0)
+            .expect("gpu render");
+        let scene = chart.scene().expect("scene");
+        let g = scene.gpu.as_ref().expect("gpu scene");
+        assert_eq!(g.fx_counts, [0; 4], "{name}");
+        assert_eq!(g.fx_renders(), 0, "{name}");
+    }
 }
