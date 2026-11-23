@@ -318,6 +318,7 @@ impl GsdvGuiApp {
                                                     &mut document.text,
                                                 );
                                             document_changed = text_changed || editor_ime_dirty;
+                                            document.dirty_cache.set(None);
                                             if editor_ime_dirty {
                                                 editor_ime_repaint = true;
                                             }

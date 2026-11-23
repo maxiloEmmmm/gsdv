@@ -1264,6 +1264,9 @@ struct DocumentState {
     loading_path: Option<PathBuf>,
     text: String,
     saved_text: String,
+    /// `is_dirty` 的缓存（键：两段文本的地址与长度）。底栏每帧都问一次，大文档（几十 MB）逐字节比较要
+    /// 好几毫秒；文本可能原地改动的地方（编辑器、放弃修改、加载）调用 `invalidate_dirty`。
+    dirty_cache: std::cell::Cell<Option<((usize, usize, usize, usize), bool)>>,
     load_error: Option<String>,
     save_error: Option<String>,
     markdown_scroll_y: f32,
@@ -2514,7 +2517,28 @@ struct ReviewerScriptRunRequest {
 
 impl DocumentState {
     fn is_dirty(&self) -> bool {
-        self.path.is_some() && self.text != self.saved_text
+        if self.path.is_none() {
+            return false;
+        }
+        let key = (
+            self.text.as_ptr() as usize,
+            self.text.len(),
+            self.saved_text.as_ptr() as usize,
+            self.saved_text.len(),
+        );
+        if let Some((k, dirty)) = self.dirty_cache.get()
+            && k == key
+        {
+            return dirty;
+        }
+        let dirty = self.text != self.saved_text;
+        self.dirty_cache.set(Some((key, dirty)));
+        dirty
+    }
+
+    /// 文本可能原地改动之后调用（同地址同长度的改动不会让缓存键变化）。
+    fn invalidate_dirty(&self) {
+        self.dirty_cache.set(None);
     }
 }
 

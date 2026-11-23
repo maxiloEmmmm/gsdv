@@ -3311,3 +3311,26 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
 pub(super) fn test_workspace_for_live_panel() -> WorkspaceViewData {
     test_workspace()
 }
+
+#[test]
+fn document_dirty_state_is_cached_and_tracks_edits() {
+    let mut document = DocumentState {
+        path: Some(PathBuf::from("/tmp/doc.md")),
+        text: "abc".to_string(),
+        saved_text: "abc".to_string(),
+        ..DocumentState::default()
+    };
+    assert!(!document.is_dirty());
+    // 长度变化：缓存键变化，不需要显式失效。
+    document.text.push('d');
+    assert!(document.is_dirty());
+    document.text.pop();
+    document.invalidate_dirty();
+    assert!(!document.is_dirty());
+    // 同长度原地改动：编辑器路径显式失效后才看得到。
+    document.text.replace_range(0..1, "x");
+    document.invalidate_dirty();
+    assert!(document.is_dirty());
+    document.path = None;
+    assert!(!document.is_dirty());
+}

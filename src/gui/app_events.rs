@@ -831,6 +831,7 @@ impl GsdvGuiApp {
                     document.markdown_preview_heading_offsets.clear();
                     document.markdown_preview_max_scroll_y = 0.0;
                     document.markdown_editor_max_scroll_y = 0.0;
+                    document.invalidate_dirty();
                 }
                 self.sync_document_charts(index);
                 self.request_document_local_images(index);
@@ -850,6 +851,7 @@ impl GsdvGuiApp {
                             if document.text == text {
                                 document.saved_text = text;
                             }
+                            document.invalidate_dirty();
                             document.save_error = None;
                             if let Some(error) = diff_history_error {
                                 self.push_toast(

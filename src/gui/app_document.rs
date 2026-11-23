@@ -108,6 +108,7 @@ impl GsdvGuiApp {
     pub(super) fn discard_and_open_file(&mut self, target: PathBuf) {
         if let Some(document) = self.active_document_mut() {
             document.text = document.saved_text.clone();
+            document.invalidate_dirty();
             document.markdown_preview_metrics = None;
             document.markdown_preview_metrics_width = 0.0;
             document.markdown_preview_heading_offsets.clear();

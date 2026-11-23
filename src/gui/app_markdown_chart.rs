@@ -178,7 +178,10 @@ impl GsdvGuiApp {
                     return;
                 };
                 match scene {
-                    Some(scene) => document.markdown_charts.accept_scene(id, *scene),
+                    Some(scene) => {
+                        log_chart_scene(&scene);
+                        document.markdown_charts.accept_scene(id, *scene)
+                    }
                     None => {
                         document.markdown_charts.abandon_scene(id, generation);
                         true
@@ -294,4 +297,22 @@ impl GsdvGuiApp {
 fn invalidate_preview_metrics(document: &mut DocumentState) {
     document.markdown_preview_metrics = None;
     document.markdown_preview_metrics_width = 0.0;
+}
+
+/// 场景构建耗时诊断（`GSDV_CHART_TIMINGS=1` 时打到 stderr，测"打开文档到看见图"用）。
+fn log_chart_scene(scene: &eguichart::ChartScene) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("GSDV_CHART_TIMINGS").is_some_and(|v| v != "0")) {
+        return;
+    }
+    let t = &scene.timings;
+    eprintln!(
+        "gsdv: chart scene ready: items {} gpu {} layout {:?} record {:?} compile {:?} upload {:?}",
+        scene.plan.item_count(),
+        scene.gpu.is_some(),
+        t.layout,
+        t.record,
+        t.tessellate,
+        t.upload
+    );
 }
