@@ -93,7 +93,7 @@ pub fn finish_linear(
         .iter()
         .map(|(_, t, _)| tick_point(s, coord, *t))
         .collect();
-    let stride = tick_stride(&points, horizontal);
+    let stride = tick_stride(&points);
     let mut ticks = Vec::with_capacity(labels.len() / stride + 1);
     for ((value, _, label), q) in labels.into_iter().zip(points).step_by(stride) {
         let anchor = if horizontal {
@@ -153,24 +153,28 @@ pub fn finish_linear(
     }
 }
 
-/// 相邻刻度至少相隔的像素。G2 给离散轴的每个分类都画刻度；分类多到刻度挤在一个像素里时
-/// （例如 30 万根柱子），1px 的刻度线叠成一条实心粗线。这里只在比它更密时抽稀。
-const MIN_TICK_PITCH: f32 = 4.0;
+/// 相邻刻度至少相隔的像素。G2 给离散轴的每个分类都画刻度；分类多到刻度挤在一起时
+/// （例如 30 万根柱子），1px 的刻度线叠成一条实心粗线。只在比它更密时抽稀，
+/// 平常的密轴（如 K 线图约 2.5px 一根）与 G2 一样全画。
+const MIN_TICK_PITCH: f32 = 2.0;
 
-/// 刻度抽稀步长：平均间距不到 [`MIN_TICK_PITCH`] 时取 1、2、5×10ⁿ 中够用的最小步长
-/// （留下的分类序号整齐），否则 1（与 G2 一样每个刻度都画）。
-fn tick_stride(points: &[Pos2], horizontal: bool) -> usize {
+/// 抽稀后相邻刻度至少相隔的像素（一根 1px 刻度线留 3px 空）。
+const THIN_TICK_PITCH: f32 = 4.0;
+
+/// 刻度抽稀步长：平均间距不到 [`MIN_TICK_PITCH`] 时，取 1、2、5×10ⁿ 中让间距不小于
+/// [`THIN_TICK_PITCH`] 的最小步长（留下的分类序号整齐），否则 1（与 G2 一样每个刻度都画）。
+/// 间距按首末刻度的距离算（平行坐标的轴可横可竖，不看 `Side`）。
+fn tick_stride(points: &[Pos2]) -> usize {
     let n = points.len();
     if n < 3 {
         return 1;
     }
-    let along = |p: Pos2| if horizontal { p.x } else { p.y };
-    let pitch = (along(points[n - 1]) - along(points[0])).abs() / (n - 1) as f32;
+    let pitch = points[n - 1].distance(points[0]) / (n - 1) as f32;
     if !pitch.is_finite() || pitch >= MIN_TICK_PITCH {
         return 1;
     }
     let need = if pitch > 0.0 {
-        (MIN_TICK_PITCH / pitch).ceil() as usize
+        (THIN_TICK_PITCH / pitch).ceil() as usize
     } else {
         n
     };
@@ -613,18 +617,20 @@ mod tests {
     #[test]
     fn band_ticks_denser_than_the_pixel_grid_are_thinned_to_a_nice_stride() {
         // 30 万个分类挤在 900px：抽到相隔 ≥ 4px，步长取整齐的 1/2/5×10ⁿ。
-        let k = tick_stride(&row(300_000, 900.0), true);
+        let k = tick_stride(&row(300_000, 900.0));
         assert_eq!(k, 2000);
-        assert!(900.0 / 300_000.0 * k as f32 >= MIN_TICK_PITCH);
-        // 竖轴同样按 y 方向算。
+        assert!(900.0 / 300_000.0 * k as f32 >= THIN_TICK_PITCH);
+        // 竖轴同样（按首末刻度的距离算）。
         let col: Vec<Pos2> = row(1000, 300.0).iter().map(|p| pos2(0.0, p.x)).collect();
-        assert_eq!(tick_stride(&col, false), 20);
+        assert_eq!(tick_stride(&col), 20);
     }
 
     #[test]
     fn readable_ticks_keep_every_category_like_g2() {
-        assert_eq!(tick_stride(&row(50, 600.0), true), 1);
-        assert_eq!(tick_stride(&row(2, 1.0), true), 1);
-        assert_eq!(tick_stride(&[pos2(5.0, 0.0); 4], true), 4);
+        assert_eq!(tick_stride(&row(50, 600.0)), 1);
+        // K 线图那样约 2.5px 一根：照画。
+        assert_eq!(tick_stride(&row(220, 550.0)), 1);
+        assert_eq!(tick_stride(&row(2, 1.0)), 1);
+        assert_eq!(tick_stride(&[pos2(5.0, 0.0); 4]), 4);
     }
 }
