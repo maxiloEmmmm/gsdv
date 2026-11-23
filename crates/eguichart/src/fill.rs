@@ -270,7 +270,11 @@ pub fn gpu_only(
 ) -> (Option<Arc<GpuFill>>, Option<Arc<GpuFill>>) {
     use termchart::opts::Opt;
     let conic = |k: &str, a: f32| match user.get(k) {
-        Opt::Str(s) => parse_conic(s, a).map(Arc::new),
+        // 色标不乘不透明度，放在 `opacity` 里（与纹理颜料一致）。
+        Opt::Str(s) => parse_conic(s, 1.0).map(|mut f| {
+            f.opacity = a;
+            Arc::new(f)
+        }),
         _ => None,
     };
     if let Some(f) = conic("fill", fill_alpha) {
