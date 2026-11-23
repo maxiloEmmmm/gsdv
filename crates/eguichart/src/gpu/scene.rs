@@ -13,7 +13,8 @@
 //! 几何存的是图表局部坐标；滚动、resize 拉伸、缩放平移只改 32 B 的视图统一变量（[`super::ViewUniform`]）。
 
 use super::{ChartGpu, PipelineKind, ViewUniform};
-use crate::canvas::{Cap, LineStyle, Output, TessSink, dash_path};
+use crate::canvas::{Cap, Gradient, LineStyle, Output, TessSink, dash_path};
+use crate::fill::{GpuFill, PaintGeom, PaintPart};
 use crate::scene::{Marker, MarkerShape, Prim, SceneIr, Sink};
 use crate::text::{Fonts, TextMetrics};
 use egui::epaint::{Mesh, TextureId};
@@ -221,8 +222,8 @@ pub struct SegmentInstance {
     pub color: u32,
     /// bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）。
     pub flags: u32,
-    /// 对齐。
-    pub _pad: u32,
+    /// 颜料记录号 + 1（0 = 实色 `color`；[`super::paint`]）。
+    pub paint: u32,
 }
 
 /// 圆角矩形实例（48 B；`rects.wgsl` 的 `Inst`）。外框与外半径已经按 egui `tessellate_rect` 的规则算好
@@ -242,11 +243,11 @@ pub struct RectInstance {
     pub fill: u32,
     /// 描边颜色。
     pub stroke: u32,
-    /// 对齐。
-    pub _pad: u32,
+    /// 填充的颜料记录号 + 1（0 = 实色 `fill`；[`super::paint`]）。
+    pub paint: u32,
 }
 
-/// 扇形实例（56 B；`sectors.wgsl` 的 `Inst`）。
+/// 扇形实例（60 B；`sectors.wgsl` 的 `Inst`）。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SectorInstance {
@@ -266,6 +267,8 @@ pub struct SectorInstance {
     pub fill: u32,
     /// 描边颜色。
     pub stroke: u32,
+    /// 填充的颜料记录号 + 1（0 = 实色 `fill`；[`super::paint`]）。
+    pub paint: u32,
 }
 
 /// trail 段实例（32 B；`trails.wgsl` 的 `Inst`）：梯形 a→b（两端按各自半宽沿法线展开）+ 终点的圆，
@@ -350,6 +353,8 @@ pub struct GpuSceneData {
     pub layers: Vec<SceneLayer>,
     /// egui 形状（文字、图片；局部坐标）。
     pub shapes: Output,
+    /// 颜料表（渐变、图案；[`super::paint`]）。
+    paints: super::paint::PaintTable,
 }
 
 impl GpuSceneData {
@@ -376,6 +381,10 @@ impl GpuSceneData {
     /// 网格顶点数。
     pub fn mesh_vertices(&self) -> usize {
         self.mesh.vertices.len()
+    }
+    /// 颜料统计（着色图元、渐变、图案）。
+    pub fn paint_stats(&self) -> super::paint::PaintStats {
+        self.paints.stats()
     }
     /// GPU 层数（一层一次 paint 回调）。
     pub fn gpu_layers(&self) -> usize {
@@ -547,6 +556,7 @@ pub fn compile(
         alpha: 1.0,
         ppp,
         data: GpuSceneData::default(),
+        images,
     };
     for prim in &ir.prims {
         match prim {
@@ -614,6 +624,8 @@ pub fn compile(
                     c.push_item(c.clip, Draw::Sectors(start..start + 1));
                 }
             }
+            Prim::Painted { parts, cpu } => c.painted(parts, cpu),
+            Prim::FillGradient { pts, gradient } => c.fill_gradient(pts, gradient),
             other => crate::scene::replay_prim(other, &mut c.tess),
         }
     }
@@ -627,6 +639,7 @@ struct Compiler<'a> {
     alpha: f32,
     ppp: f32,
     data: GpuSceneData,
+    images: Option<&'a ImageStore>,
 }
 
 /// 矩形的去向。
@@ -828,7 +841,7 @@ impl Compiler<'_> {
             stroke_width: sw,
             fill: pack(fill),
             stroke: pack(sc),
-            _pad: 0,
+            paint: 0,
         })
     }
 
@@ -881,6 +894,7 @@ impl Compiler<'_> {
             stroke_width: sw,
             fill: pack(fill),
             stroke: pack(sc),
+            paint: 0,
         })
     }
 
@@ -909,6 +923,145 @@ impl Compiler<'_> {
         let end = self.data.trails.len() as u32;
         if end > start {
             self.push_item(self.clip, Draw::Trails(start..end));
+        }
+    }
+
+    /// 着色的几何（[`Prim::Painted`]）：先给每块几何的颜料建记录（图片还没就绪、表满时整块改画 CPU 图元），
+    /// 再按几何发 SDF / 线段 / 覆盖率网格实例，实例带颜料记录号。
+    fn painted(&mut self, parts: &[PaintPart], cpu: &[Prim]) {
+        let mut ids = Vec::with_capacity(parts.len());
+        for part in parts {
+            let id = match &part.fill {
+                None => 0,
+                Some(f) => match self.data.paints.add(f, part.bbox, self.alpha, self.images) {
+                    Some(id) => id,
+                    None => {
+                        for p in cpu {
+                            crate::scene::replay_prim(p, &mut self.tess);
+                        }
+                        return;
+                    }
+                },
+            };
+            ids.push(id);
+        }
+        for (part, id) in parts.iter().zip(ids) {
+            self.paint_part(&part.geom, id);
+        }
+    }
+
+    /// 渐变填充（[`Prim::FillGradient`]）：CPU 路径按 12 px 网格的顶点色，这里逐像素查 LUT（同一个包围盒）。
+    fn fill_gradient(&mut self, pts: &[Pos2], gradient: &Gradient) {
+        if pts.len() < 3 {
+            return;
+        }
+        let fill = GpuFill::gradient(gradient);
+        match self
+            .data
+            .paints
+            .add(&fill, Rect::from_points(pts), self.alpha, None)
+        {
+            Some(id) => self.coverage_mesh(id, |t| t.fill(pts, Color32::WHITE)),
+            None => Sink::fill_gradient(&mut self.tess, pts, gradient),
+        }
+    }
+
+    /// 后台细分一块白色填充（覆盖率），顶点的 uv.x 标上颜料记录号（`mesh.wgsl`）。
+    fn coverage_mesh(&mut self, id: u32, draw: impl FnOnce(&mut TessSink<'_>)) {
+        self.drain();
+        let alpha = self.alpha;
+        Sink::set_alpha(&mut self.tess, 1.0);
+        draw(&mut self.tess);
+        Sink::set_alpha(&mut self.tess, alpha);
+        let v0 = self.data.mesh.vertices.len();
+        self.drain();
+        for v in &mut self.data.mesh.vertices[v0..] {
+            v.uv = Pos2::new(id as f32, 0.0);
+        }
+    }
+
+    /// 一块着色几何（`id` 为 0 时按几何里的实色画）。
+    fn paint_part(&mut self, geom: &PaintGeom, id: u32) {
+        match geom {
+            PaintGeom::Polygon { pts, color } => {
+                if id == 0 {
+                    self.tess.fill(pts, *color);
+                } else if pts.len() >= 3 {
+                    self.coverage_mesh(id, |t| t.fill(pts, Color32::WHITE));
+                }
+            }
+            PaintGeom::Rings { rings, color } => {
+                if id == 0 {
+                    self.tess.fill_rings(rings, *color);
+                } else {
+                    self.coverage_mesh(id, |t| t.fill_rings(rings, Color32::WHITE));
+                }
+            }
+            PaintGeom::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+            } => {
+                // 描边盖住填充（细矩形）时 `rect_instance` 改成描边色的填充，这时不着色。
+                let covered = stroke.is_some_and(|(w, c)| {
+                    w > 0.0
+                        && self.a(c) != Color32::TRANSPARENT
+                        && rect.expand(w * 0.5).size().min_elem() <= 2.0 * w + 0.5 / self.ppp
+                });
+                let fill_color = if id == 0 { *fill } else { Color32::WHITE };
+                match self.rect_instance(*rect, *radius, Some(fill_color), *stroke) {
+                    RectOut::Instance(mut inst) => {
+                        if !covered {
+                            inst.paint = id;
+                        }
+                        self.drain();
+                        let start = self.data.rects.len() as u32;
+                        self.data.rects.push(inst);
+                        self.push_item(self.clip, Draw::Rects(start..start + 1));
+                    }
+                    RectOut::Skip => {}
+                    RectOut::Mesh => {
+                        if id == 0 {
+                            self.tess.rect(*rect, *radius, Some(*fill), *stroke);
+                        } else {
+                            let pts = crate::shape::rounded_rect_pts(*rect, *radius);
+                            self.coverage_mesh(id, |t| t.fill(&pts, Color32::WHITE));
+                            if let Some((w, c)) = stroke {
+                                self.stroke(&pts, true, &LineStyle::solid(*w, *c));
+                            }
+                        }
+                    }
+                }
+            }
+            PaintGeom::Sector(s) => {
+                let mut s = *s;
+                if id != 0 {
+                    s.fill = Some(Color32::WHITE);
+                }
+                if let Some(mut inst) = self.sector_instance(&s) {
+                    inst.paint = id;
+                    self.drain();
+                    let start = self.data.sectors.len() as u32;
+                    self.data.sectors.push(inst);
+                    self.push_item(self.clip, Draw::Sectors(start..start + 1));
+                }
+            }
+            PaintGeom::Stroke { pts, closed, style } => {
+                if id == 0 {
+                    self.drain();
+                    self.stroke(pts, *closed, style);
+                    return;
+                }
+                let mut style = style.clone();
+                style.color = Color32::WHITE;
+                self.drain();
+                let start = self.data.segments.len();
+                self.stroke(pts, *closed, &style);
+                for seg in &mut self.data.segments[start..] {
+                    seg.paint = id;
+                }
+            }
         }
     }
 
@@ -999,7 +1152,7 @@ impl Compiler<'_> {
                 width,
                 color: pack(color),
                 flags,
-                _pad: 0,
+                paint: 0,
             });
         }
         let end = self.data.segments.len() as u32;
@@ -1022,6 +1175,10 @@ pub struct GpuScene {
     mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// 颜料表（group 1）。
+    paint_bind: wgpu::BindGroup,
+    /// 颜料统计。
+    pub paint_stats: super::paint::PaintStats,
     pipelines: [wgpu::RenderPipeline; 6],
     last_view: Mutex<Option<ViewUniform>>,
     /// 每层是否走层缓存（实例多的层）。
@@ -1100,6 +1257,12 @@ impl GpuScene {
             wgpu::BufferUsages::INDEX,
         ));
         let (uniform, bind_group) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
+        let paint_stats = data.paints.stats();
+        let (paint_bind, paint_bytes) = if data.paints.is_empty() {
+            (gpu.empty_paint_bind_group(), 0)
+        } else {
+            data.paints.upload(gpu)
+        };
         let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
         let heavy: Vec<bool> = data
             .layers
@@ -1137,7 +1300,8 @@ impl GpuScene {
             + rects.as_ref().map_or(0, |b| b.size())
             + sectors.as_ref().map_or(0, |b| b.size())
             + trails.as_ref().map_or(0, |b| b.size())
-            + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size());
+            + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size())
+            + paint_bytes;
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
@@ -1149,6 +1313,8 @@ impl GpuScene {
             mesh,
             uniform,
             bind_group,
+            paint_bind,
+            paint_stats,
             pipelines: [
                 gpu.pipeline(PipelineKind::Mesh),
                 gpu.pipeline(PipelineKind::Points),
@@ -1359,6 +1525,7 @@ impl GpuScene {
         }
         pass.set_viewport(0.0, 0.0, screen_px[0] as f32, screen_px[1] as f32, 0.0, 1.0);
         pass.set_bind_group(0, bind_group, &[]);
+        pass.set_bind_group(1, &self.paint_bind, &[]);
         let ppp = view.ppp;
         let t = Vec2::from(view.translate);
         let s = Vec2::from(view.scale);

@@ -12,6 +12,8 @@ struct Inst {
     @location(5) color: u32,
     // bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）。
     @location(6) flags: u32,
+    // 颜料记录号 + 1（0 = 实色 `color`；paint.wgsl）。
+    @location(7) paint: u32,
 };
 
 struct VertexOutput {
@@ -25,6 +27,9 @@ struct VertexOutput {
     // 尖角（> 90°）的切角方向（段坐标，指向凸侧）：xy 起点，zw 终点；零向量 = 不切。与 egui 的折线
     // 细分一致：比直角更尖的接合处在凸侧、沿角平分线距接合点 hw 处切平。
     @location(5) @interpolate(flat) cuts: vec4<f32>,
+    @location(6) @interpolate(flat) paint: u32,
+    // 细于 1 物理像素的线按宽度变淡的系数（颜料着色时也要乘）。
+    @location(7) @interpolate(flat) thin: f32,
 };
 
 fn perp(d: vec2<f32>) -> vec2<f32> {
@@ -117,6 +122,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
     let thin = clamp(inst.width * view.ppp, 0.0, 1.0);
     out.color = unpack_color(inst.color) * thin;
     out.flags = inst.flags;
+    out.paint = inst.paint;
+    out.thin = thin;
     // 两端的切角每个顶点都算（flat 插值只取三角形的引发顶点）。
     out.cuts = cuts;
     return out;
@@ -160,6 +167,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     if in.cuts.z != 0.0 || in.cuts.w != 0.0 {
         cov *= coverage(dot(vec2<f32>(along - in.len, across), in.cuts.zw) - hw);
+    }
+    if in.paint != 0u {
+        return paint_fill(in.paint, in.position, in.color) * (in.thin * cov);
     }
     return in.color * cov;
 }
