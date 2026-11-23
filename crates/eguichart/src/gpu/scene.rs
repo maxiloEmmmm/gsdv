@@ -8,7 +8,7 @@
 //! | 折线 / 线段（[`Prim::Stroke`]：mark 的线、轴线、网格线、刻度线）| 线段 pipeline（实例化，斜接连接、端头；虚线在后台切段） |
 //! | trail（[`Prim::Trail`]：变宽线） | trail pipeline（实例化，每段梯形 + 圆头，半透明时按 CPU 路径的叠加次数合成） |
 //! | 其余几何（多边形、矩形、渐变、预细分网格；P3 起换成 SDF） | 后台用 CPU 路径（[`TessSink`]）细分，网格 pipeline 画 |
-//! | 文字、图片、宿主形状 | egui 形状（[`SceneLayer::Shapes`]），和 GPU 层按原顺序交替提交 |
+//! | 文字、图片、宿主形状 | egui 形状（[`SceneLayer::Shapes`]），和 GPU 层交替提交；与后一个 GPU 层不相交的形状挪到它之后，两个 GPU 层合并（[`GpuSceneData::merge_layers`]） |
 //!
 //! 几何存的是图表局部坐标；滚动、resize 拉伸、缩放平移只改 32 B 的视图统一变量（[`super::ViewUniform`]）。
 
@@ -383,6 +383,151 @@ impl GpuSceneData {
             .iter()
             .filter(|l| matches!(l, SceneLayer::Gpu(_)))
             .count()
+    }
+}
+
+/// 一层的实例数（层缓存的判断与合并的上限用同一个口径；网格按 30 个索引算一个实例）。
+fn item_instances(item: &Item) -> usize {
+    match &item.draw {
+        Draw::Points(r)
+        | Draw::Segments(r)
+        | Draw::Rects(r)
+        | Draw::Sectors(r)
+        | Draw::Trails(r) => r.len(),
+        Draw::Mesh(r) => r.len() / 30,
+    }
+}
+
+/// 点集的包围盒外扩 `pad` + 1 逻辑像素。
+fn around(pts: &[[f32; 2]], pad: f32) -> Rect {
+    let mut r = Rect::NOTHING;
+    for p in pts {
+        r.extend_with(Pos2::new(p[0], p[1]));
+    }
+    r.expand(pad + 1.0)
+}
+
+impl GpuSceneData {
+    /// 合并 GPU 层（减少 paint 回调）：`G1, S, G2` 里 G2 的内容与 S（文字、图片）的包围盒不相交时，
+    /// 把 S 挪到 G2 之后，G1、G2 合成一层（一次回调）。像素不相交时两者谁先画结果相同，所以图像不变。
+    /// 包围盒取保守值：每个实例按 shader 展开的四边形再外扩 1 逻辑像素、与绘制的裁剪区求交；形状按
+    /// `visual_bounding_rect` 外扩 1 逻辑像素、与它的裁剪区求交。合并后的实例数不超过
+    /// [`LAYER_CACHE_INSTANCES`]（不改变哪些层走层缓存：缓存层贴图与直接画在量化上可能差 1）。
+    pub fn merge_layers(&mut self, ppp: f32) {
+        if self.gpu_layers() < 2 {
+            return;
+        }
+        let layers = std::mem::take(&mut self.layers);
+        let mut out = Vec::with_capacity(layers.len());
+        // 当前合并中的 GPU 层（绘制范围、实例数），以及挪到它之后的形状（范围、包围盒）。
+        let mut cur: Option<(Range<usize>, usize)> = None;
+        let mut pending: Option<Range<usize>> = None;
+        let mut boxes: Vec<Rect> = Vec::new();
+        let mut union = Rect::NOTHING;
+        for layer in layers {
+            match layer {
+                SceneLayer::Shapes(r) => {
+                    if cur.is_none() {
+                        out.push(SceneLayer::Shapes(r));
+                        continue;
+                    }
+                    for (clip, shape) in &self.shapes[r.clone()] {
+                        let b = shape.visual_bounding_rect().expand(1.0).intersect(*clip);
+                        if b.is_positive() {
+                            union = union.union(b);
+                            boxes.push(b);
+                        }
+                    }
+                    pending = Some(match pending {
+                        Some(p) => p.start..r.end,
+                        None => r,
+                    });
+                }
+                SceneLayer::Gpu(items) => {
+                    let n: usize = self.items[items.clone()].iter().map(item_instances).sum();
+                    let merge = cur.as_ref().is_some_and(|(c, m)| {
+                        c.end == items.start
+                            && m + n <= LAYER_CACHE_INSTANCES
+                            && !self.items_overlap(items.clone(), &boxes, union, ppp)
+                    });
+                    match &mut cur {
+                        Some((c, m)) if merge => {
+                            c.end = items.end;
+                            *m += n;
+                        }
+                        _ => {
+                            if let Some((c, _)) = cur.take() {
+                                out.push(SceneLayer::Gpu(c));
+                            }
+                            if let Some(p) = pending.take() {
+                                out.push(SceneLayer::Shapes(p));
+                            }
+                            boxes.clear();
+                            union = Rect::NOTHING;
+                            cur = Some((items, n));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((c, _)) = cur {
+            out.push(SceneLayer::Gpu(c));
+        }
+        if let Some(p) = pending {
+            out.push(SceneLayer::Shapes(p));
+        }
+        self.layers = out;
+    }
+
+    /// 绘制范围 `items` 里有没有实例的保守包围盒与 `boxes` 中的某个相交（`union` 是 `boxes` 的并）。
+    fn items_overlap(&self, items: Range<usize>, boxes: &[Rect], union: Rect, ppp: f32) -> bool {
+        if boxes.is_empty() {
+            return false;
+        }
+        let px = 1.0 / ppp.max(1e-3);
+        let hit = |b: Rect, clip: Rect| {
+            let b = b.intersect(clip);
+            // NaN 坐标的包围盒按相交处理（保守）。
+            if b.min.any_nan() || b.max.any_nan() {
+                return true;
+            }
+            b.is_positive() && b.intersects(union) && boxes.iter().any(|x| x.intersects(b))
+        };
+        let span = |r: &Range<u32>| r.start as usize..r.end as usize;
+        self.items[items].iter().any(|item| {
+            let clip = item.clip;
+            match &item.draw {
+                Draw::Points(r) => self.points[span(r)].iter().any(|p| {
+                    let pad = p.radius + p.stroke_width.max(px) + 1.5 * px;
+                    hit(around(&[p.center], pad), clip)
+                }),
+                // 斜接展开最多 4 × (半宽 + 1 px)，端头再延长半宽 + 1 px。
+                Draw::Segments(r) => self.segments[span(r)].iter().any(|s| {
+                    let ext = s.width.max(px) * 0.5 + px;
+                    hit(around(&[s.a, s.b], ext * 5.0), clip)
+                }),
+                Draw::Rects(r) => self.rects[span(r)]
+                    .iter()
+                    .any(|q| hit(around(&[q.min, q.max], 1.5 * px), clip)),
+                Draw::Sectors(r) => self.sectors[span(r)].iter().any(|q| {
+                    let pad = q.stroke_width * 0.5 + 1.5 * px;
+                    hit(around(&[q.bmin, q.bmax], pad), clip)
+                }),
+                Draw::Trails(r) => self.trails[span(r)].iter().any(|t| {
+                    let w = t.half_widths[0].max(t.half_widths[1]).max(0.0);
+                    hit(around(&[t.a, t.b], w + px), clip)
+                }),
+                Draw::Mesh(r) => {
+                    let mut b = Rect::NOTHING;
+                    for &i in &self.mesh.indices[span(r)] {
+                        if let Some(v) = self.mesh.vertices.get(i as usize) {
+                            b.extend_with(v.pos);
+                        }
+                    }
+                    hit(b.expand(1.0), clip)
+                }
+            }
+        })
     }
 }
 
@@ -961,17 +1106,7 @@ impl GpuScene {
             .iter()
             .map(|l| match l {
                 SceneLayer::Gpu(items) => {
-                    let n: usize = data.items[items.clone()]
-                        .iter()
-                        .map(|it| match &it.draw {
-                            Draw::Points(r)
-                            | Draw::Segments(r)
-                            | Draw::Rects(r)
-                            | Draw::Sectors(r)
-                            | Draw::Trails(r) => r.len(),
-                            Draw::Mesh(r) => r.len() / 30,
-                        })
-                        .sum();
+                    let n: usize = data.items[items.clone()].iter().map(item_instances).sum();
                     n > LAYER_CACHE_INSTANCES
                 }
                 SceneLayer::Shapes(_) => false,

@@ -654,6 +654,63 @@ fn gpu_trail_matches_cpu() {
     assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
 }
 
+/// 合并 GPU 层（与后一个 GPU 层不相交的文字挪到它之后）：图像与不合并时逐像素相同，GPU 层（paint 回调）变少。
+#[test]
+fn merged_gpu_layers_render_identically_with_fewer_callbacks() {
+    let Some(gpu) = gpu() else { return };
+    let mut split_gpu = gpu.clone();
+    split_gpu.merge_layers = false;
+    let mut off = Offscreen::new();
+    let mut merged = GpuOffscreen::new(gpu);
+    let mut split = GpuOffscreen::new(split_gpu);
+    let state = ChartState::default();
+    let mut cases = vec![
+        ("lines", lines_spec()),
+        ("mixed", mixed_spec()),
+        ("scatter_2000", scatter_spec(2000)),
+        ("thick_line", thick_line_spec()),
+        ("trail_3_series", trail_spec(3, r##","opacity":0.6"##)),
+        ("points_shapes", points_spec(true)),
+    ];
+    cases.extend(p3_cases());
+    let gpu_layers = |chart: &Chart| {
+        let scene = chart.scene().expect("scene");
+        let g = scene.gpu.as_ref().expect("gpu scene");
+        g.layers
+            .iter()
+            .filter(|l| matches!(l, eguichart::gpu::scene::SceneLayer::Gpu(_)))
+            .count()
+    };
+    let (mut before, mut after) = (0, 0);
+    for (name, spec) in &cases {
+        for scale in [2.0, 1.0] {
+            let mut a = Chart::from_json(spec).expect(name);
+            let mut b = Chart::from_json(spec).expect(name);
+            let img_a = merged
+                .render(&mut off, &mut a, 480, 300, &state, scale)
+                .expect("gpu render");
+            let img_b = split
+                .render(&mut off, &mut b, 480, 300, &state, scale)
+                .expect("gpu render");
+            let differ = img_a
+                .rgba
+                .chunks(4)
+                .zip(img_b.rgba.chunks(4))
+                .filter(|(p, q)| p != q)
+                .count();
+            let (la, lb) = (gpu_layers(&a), gpu_layers(&b));
+            println!("{name:<24} ppp {scale} gpu layers {lb} -> {la}  differing pixels {differ}");
+            assert_eq!((img_a.width, img_a.height), (img_b.width, img_b.height));
+            assert_eq!(differ, 0, "{name}@{scale}: merged image differs");
+            assert!(la <= lb, "{name}@{scale}: {lb} -> {la}");
+            before += lb;
+            after += la;
+        }
+    }
+    println!("gpu layers (paint callbacks) total: {before} -> {after}");
+    assert!(after * 3 <= before * 2, "{before} -> {after}");
+}
+
 /// 列式快路径（≥ 1 万行的 point / interval / cell 不逐行建 `Element`）在 GPU 上与逐行建图元的 GPU 路径
 /// 逐像素相同（IR 相同；逐行路径与 CPU 的对照见上面各用例），散点另与 CPU 对照。
 #[test]

@@ -69,6 +69,8 @@ pub struct ChartGpu {
     pipelines: Arc<Mutex<Pipelines>>,
     /// 层缓存纹理的显存预算（所有图共用，按最近使用回收）。
     pub(crate) cache_budget: Arc<scene::CacheBudget>,
+    /// 后台编译时合并不相交的 GPU 层（[`scene::GpuSceneData::merge_layers`]，默认开；关掉只用于对照测试）。
+    pub merge_layers: bool,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -145,6 +147,7 @@ impl ChartGpu {
             sample_count: sample_count.max(1),
             pipelines: Arc::default(),
             cache_budget: Arc::default(),
+            merge_layers: true,
         }
     }
 

@@ -217,13 +217,16 @@ impl SceneJob {
             );
             timings.record = t.elapsed();
             let t = Instant::now();
-            let data = crate::gpu::scene::compile(
+            let mut data = crate::gpu::scene::compile(
                 &ir,
                 fonts,
                 self.options.metrics,
                 self.ppp,
                 Some(&self.images),
             );
+            if gpu.merge_layers {
+                data.merge_layers(self.ppp);
+            }
             timings.tessellate = t.elapsed();
             let t = Instant::now();
             let (scene, shapes) =
