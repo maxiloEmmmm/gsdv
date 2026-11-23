@@ -695,8 +695,16 @@ CPU 路径 PNG 429 张逐字节相同。
   | huge.md，GPU | 1.04～1.07 s | 210 / 43 / 38 / 36 ms | 9.7～12.0 / 11.7～24 ms | 1.25～3.5 / 1.6～15 ms |
   | big.md，CPU（`GSDV_CHART_GPU=0`） | 1.07 s | 70 ms + 细分 275 ms | 410～540 ms | 405～540 ms |
 
-  修 `is_dirty` 之前 big.md 的 ui 每帧约 16 ms、看见散点 2.9 s（还在旧 JSON 路径上）。截图（浅色 / 深色）在
-  `/tmp/gpu-p3/shots/`。
+  修 `is_dirty` 之前 big.md 的 ui 每帧约 16 ms、看见散点 2.9 s（还在旧 JSON 路径上）。截图（浅色 / 深色：charts.md、
+  chart-authoring.md、big.md 四张图、huge.md、Live Panel showcase，以及 CPU 路径对照）在 `/tmp/gpu-p3/shots/`，
+  逐张看过：GPU 与 CPU 路径图像一致，没有空绘图区；`tests/e2e/third_party/tui_live_panel.sh` 通过。
+- **CPU 路径的网格上限。** 实测时 CPU 路径（`GSDV_CHART_GPU=0`）在 big.md 上会退出：30 万点散点细分出 363 MB 网格，
+  egui-wgpu 把一帧的网格放进一个索引 buffer（355 MB），超过设备上限 256 MB，wgpu 校验失败。现在 CPU 场景的网格超过
+  64 MB（`build::CPU_MESH_BUDGET_BYTES`）时只保留文字，图中央写一行"Too large for the CPU renderer … needs the GPU
+  renderer"；GPU 路径不受影响，画廊这类小图远在上限之下。
+- 截图里看到、与 GPU 无关（CPU 路径同样）的小问题，留待以后：chart-authoring 仪表盘的数值压在指针圆心上（深色主题下圆心
+  是白色）；30 万个分类的柱图 x 轴刻度叠成一条粗线、深色主题下柱色有分段；Live Panel 个别值标签溢出到轴上。另有
+  CPU `canvas::fill_polygon` 的抗锯齿法线朝内（§2.10），修它会改变 CPU PNG，需要单独决定。
 
 ## 3. 渲染架构
 
