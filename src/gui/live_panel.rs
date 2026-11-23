@@ -329,6 +329,9 @@ pub(crate) enum LivePanelRequest {
         total: u64,
         chart: Box<termchart::Chart>,
         rows: Vec<serde_json::Value>,
+        /// 场景构建参数（上一次显示的位置 / 尺寸 / ppp / 交互状态）：prepare 之后接着在同一个后台任务里
+        /// 构建场景，换入时 UI 线程不再布局。图表还没显示过时为 `None`。
+        scene: Option<Box<eguichart::SceneParams>>,
     },
     /// 解析 md 块。
     ParseMarkdown {
@@ -352,6 +355,13 @@ pub(crate) enum LivePanelViewEvent {
         generation: u64,
         total: u64,
         chart: Box<termchart::Chart>,
+        /// 追加后的数据已构建好的场景（有字体上下文与场景参数时）。
+        scene: Option<Box<eguichart::ChartScene>>,
+    },
+    /// 流式图表的场景过期且估计耗时超出同步预算：app 派发后台构建（`AppEvent::ChartSceneReady`）。
+    ChartBuildScene {
+        key: String,
+        job: Box<eguichart::SceneJob>,
     },
     MarkdownParsed {
         key: String,
@@ -471,8 +481,18 @@ impl std::fmt::Debug for LivePanelRequest {
 }
 
 impl LivePanelRequest {
-    /// 在后台线程执行（`background` 是图表主题背景色）。
+    /// 在后台线程执行（`background` 是图表主题背景色）；不构建场景。
+    #[cfg(test)]
     pub(crate) fn run(self, background: &str) -> LivePanelViewEvent {
+        self.run_with_fonts(background, None)
+    }
+
+    /// 在后台线程执行；`fonts`（egui 上下文）存在时流式追加在 prepare 之后接着构建场景。
+    pub(crate) fn run_with_fonts(
+        self,
+        background: &str,
+        fonts: Option<&egui::Context>,
+    ) -> LivePanelViewEvent {
         match self {
             LivePanelRequest::BuildChart {
                 key,
@@ -505,15 +525,22 @@ impl LivePanelRequest {
                 total,
                 mut chart,
                 rows,
+                scene,
             } => {
                 chart.push_rows(rows.iter().map(chart_row));
                 // 错误记在副本里，换入后由图表显示。
-                let _ = chart.prepare();
+                let scene = match (chart.prepare(), scene, fonts) {
+                    (Ok(prepared), Some(params), Some(fonts)) => {
+                        Some(Box::new(params.job(prepared.clone()).build(fonts)))
+                    }
+                    _ => None,
+                };
                 LivePanelViewEvent::ChartAppended {
                     key,
                     generation,
                     total,
                     chart,
+                    scene,
                 }
             }
             LivePanelRequest::ParseMarkdown { key, hash, text } => {
@@ -722,6 +749,7 @@ impl LivePanelView {
             total: rows.total,
             chart: Box::new(fork),
             rows: fresh_rows.cloned().collect(),
+            scene: chart.scene_params(&entry.state).map(Box::new),
         });
         false
     }
@@ -772,6 +800,7 @@ impl LivePanelView {
                 generation,
                 total,
                 chart: fork,
+                scene,
             } => {
                 let Some(entry) = self.charts.get_mut(&key) else {
                     return false;
@@ -789,8 +818,12 @@ impl LivePanelView {
                 let Some(chart) = entry.chart.as_mut() else {
                     return false;
                 };
-                // O(1) 换入数据与 prepare 结果；布局发现 prepare 变了，播放 update 动画。
+                // O(1) 换入数据与 prepare 结果；场景已在后台建好时一并换入（UI 线程不再布局），
+                // 否则下一帧 `show_scene` 按估计耗时同帧或后台重建。数据变了且图小时播放 update 动画。
                 chart.core_mut().adopt_prepared(*fork);
+                if let Some(scene) = scene {
+                    chart.accept_scene(*scene, Instant::now());
+                }
                 entry.seen_total = total;
                 entry.pushes += 1;
                 true
@@ -819,7 +852,8 @@ impl LivePanelView {
                 .markdown
                 .get_mut(&key)
                 .is_some_and(|entry| entry.charts.apply_prepared(id, &background, result)),
-            LivePanelViewEvent::ChartLoadImages { .. } => false,
+            LivePanelViewEvent::ChartLoadImages { .. }
+            | LivePanelViewEvent::ChartBuildScene { .. } => false,
             LivePanelViewEvent::ChartImageLoaded {
                 key,
                 markdown: true,
@@ -957,6 +991,69 @@ impl LivePanelView {
             termchart::Opt::Table(table) => Some(table.len()),
             termchart::Opt::Arr(rows) => Some(rows.len()),
             _ => None,
+        }
+    }
+
+    /// 流式图表接受一次后台场景构建（已有构建在进行、图表已消失时为 `false`）。
+    pub(crate) fn begin_chart_scene(&mut self, key: &str, job: &eguichart::SceneJob) -> bool {
+        self.charts
+            .get_mut(key)
+            .and_then(|entry| entry.chart.as_mut())
+            .is_some_and(|chart| chart.begin_build(job))
+    }
+
+    /// md 块里的 chart 接受一次后台场景构建。
+    pub(crate) fn begin_markdown_scene(
+        &mut self,
+        key: &str,
+        id: u64,
+        job: &eguichart::SceneJob,
+    ) -> bool {
+        self.markdown
+            .get_mut(key)
+            .is_some_and(|entry| entry.charts.begin_scene(id, job))
+    }
+
+    /// 流式图表的场景构建结果（`None` = 失败，下一帧重新请求）。返回是否有可见变化。
+    pub(crate) fn apply_chart_scene(
+        &mut self,
+        key: &str,
+        generation: u64,
+        scene: Option<Box<eguichart::ChartScene>>,
+    ) -> bool {
+        let Some(chart) = self
+            .charts
+            .get_mut(key)
+            .and_then(|entry| entry.chart.as_mut())
+        else {
+            return false;
+        };
+        match scene {
+            Some(scene) => chart.accept_scene(*scene, Instant::now()),
+            None => {
+                chart.abandon_build(generation);
+                true
+            }
+        }
+    }
+
+    /// md 块里 chart 的场景构建结果。返回是否有可见变化。
+    pub(crate) fn apply_markdown_scene(
+        &mut self,
+        key: &str,
+        id: u64,
+        generation: u64,
+        scene: Option<Box<eguichart::ChartScene>>,
+    ) -> bool {
+        let Some(entry) = self.markdown.get_mut(key) else {
+            return false;
+        };
+        match scene {
+            Some(scene) => entry.charts.accept_scene(id, *scene),
+            None => {
+                entry.charts.abandon_scene(id, generation);
+                true
+            }
         }
     }
 
@@ -1449,7 +1546,13 @@ fn render_chart(
         return;
     };
     if let Some(chart) = entry.chart.as_mut() {
-        let response = chart.show(ui, size, &entry.state);
+        let response = chart.show_scene(ui, size, &entry.state);
+        if let Some(job) = response.build {
+            out.events.push(LivePanelViewEvent::ChartBuildScene {
+                key: key.to_string(),
+                job: Box::new(job),
+            });
+        }
         if !response.actions.is_empty() {
             out.events.push(LivePanelViewEvent::ChartActions {
                 key: key.to_string(),

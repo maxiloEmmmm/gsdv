@@ -64,12 +64,18 @@ pub struct Chart {
     plan_key: Option<PlanKey>,
     options: LayoutOptions,
     cache: Option<(PaintKey, Arc<Output>)>,
-    /// 绘制时发现还缺的图片地址（图形树、图例标记；image mark 的由 termchart 列出）。
-    missing_images: Vec<String>,
     anim: Anim,
     animate_updates: bool,
     animate_enter: bool,
     first: bool,
+    /// 场景状态（装箱：宿主常把图表放进事件枚举，避免枚举变大）。
+    sc: Box<SceneState>,
+}
+
+/// [`Chart`] 的场景状态（[`Chart::show_scene`]）与图片缺失记录。
+struct SceneState {
+    /// 绘制时发现还缺的图片地址（图形树、图例标记；image mark 的由 termchart 列出）。
+    missing_images: Vec<String>,
     /// 当前场景（[`Chart::show_scene`] 画它）。
     scene: Option<Arc<ChartScene>>,
     /// 场景平移到当前原点后的形状（原点、代数、形状）。
@@ -110,18 +116,20 @@ impl Chart {
             plan_key: None,
             options: LayoutOptions::default(),
             cache: None,
-            missing_images: Vec::new(),
             anim: Anim::default(),
             animate_updates: true,
             animate_enter: false,
             first: true,
-            scene: None,
-            placed: None,
-            building: None,
-            images_version: 0,
-            last_build: None,
-            sync_budget: DEFAULT_SYNC_BUDGET,
-            last_view: None,
+            sc: Box::new(SceneState {
+                missing_images: Vec::new(),
+                scene: None,
+                placed: None,
+                building: None,
+                images_version: 0,
+                last_build: None,
+                sync_budget: DEFAULT_SYNC_BUDGET,
+                last_view: None,
+            }),
         }
     }
 
@@ -225,7 +233,7 @@ impl Chart {
     /// [`Chart::provide_image`]，图表下一次绘制就会画出图片。
     pub fn image_sources(&self) -> Vec<String> {
         let mut out = self.inner.image_sources();
-        for src in &self.missing_images {
+        for src in &self.sc.missing_images {
             if !out.contains(src) && !self.inner.images().has(src) {
                 out.push(src.clone());
             }
@@ -240,9 +248,9 @@ impl Chart {
         bytes: Vec<u8>,
     ) -> Result<(), termchart::image::ImageError> {
         self.inner.provide_image(src, bytes)?;
-        self.missing_images.retain(|s| s != src);
+        self.sc.missing_images.retain(|s| s != src);
         self.cache = None;
-        self.images_version += 1;
+        self.sc.images_version += 1;
         Ok(())
     }
 
@@ -250,9 +258,9 @@ impl Chart {
     /// 不解码。
     pub fn provide_loaded_image(&mut self, src: &str, image: termchart::image::LoadedImage) {
         self.inner.provide_loaded_image(src, image);
-        self.missing_images.retain(|s| s != src);
+        self.sc.missing_images.retain(|s| s != src);
         self.cache = None;
-        self.images_version += 1;
+        self.sc.images_version += 1;
     }
 
     /// 提供宿主解码好的图片（RGBA8，行优先）。
@@ -264,9 +272,9 @@ impl Chart {
         rgba: Vec<u8>,
     ) -> Result<(), termchart::image::ImageError> {
         self.inner.provide_image_rgba(src, width, height, rgba)?;
-        self.missing_images.retain(|s| s != src);
+        self.sc.missing_images.retain(|s| s != src);
         self.cache = None;
-        self.images_version += 1;
+        self.sc.images_version += 1;
         Ok(())
     }
 
@@ -484,8 +492,8 @@ impl Chart {
 impl Chart {
     fn note_missing(&mut self, missing: Vec<String>) {
         for src in missing {
-            if !self.missing_images.contains(&src) {
-                self.missing_images.push(src);
+            if !self.sc.missing_images.contains(&src) {
+                self.sc.missing_images.push(src);
             }
         }
     }
@@ -494,7 +502,7 @@ impl Chart {
     /// 默认估计；之后变快立即采信，变慢按一半平滑（后台构建可能和 UI 线程争 CPU）。
     fn learn_build_time(&mut self, took: Duration, rows: usize) {
         let measured = took.as_nanos() as f64;
-        let ns = match self.last_build {
+        let ns = match self.sc.last_build {
             None => measured.min(BASE_NS + DEFAULT_NS_PER_ROW * rows as f64),
             Some((old, old_rows)) => {
                 let old = old * rows.max(1) as f64 / old_rows.max(1) as f64;
@@ -505,23 +513,23 @@ impl Chart {
                 }
             }
         };
-        self.last_build = Some((ns, rows));
+        self.sc.last_build = Some((ns, rows));
     }
 
     /// 同步预算（默认 [`DEFAULT_SYNC_BUDGET`]）：估计耗时不超过它的构建在 UI 线程同帧完成。
     /// `Duration::ZERO` = 全部交给后台；`Duration::MAX` = 全部同步。
     pub fn set_sync_budget(&mut self, budget: Duration) {
-        self.sync_budget = budget;
+        self.sc.sync_budget = budget;
     }
 
     /// 当前场景。
     pub fn scene(&self) -> Option<&Arc<ChartScene>> {
-        self.scene.as_ref()
+        self.sc.scene.as_ref()
     }
 
     /// 是否有场景正在后台构建。
     pub fn is_building(&self) -> bool {
-        self.building.is_some()
+        self.sc.building.is_some()
     }
 
     fn scene_key(
@@ -537,21 +545,21 @@ impl Chart {
             state,
             self.options,
             ppp,
-            self.images_version,
+            self.sc.images_version,
         )
     }
 
     /// 按上一次 [`Chart::show_scene`] 的位置、尺寸与 ppp 取场景构建参数（还没显示过时为 `None`）。
     /// 数据在后台 prepare 的宿主（Live Panel 追加）用它在同一个后台任务里接着构建场景。
     pub fn scene_params(&self, state: &ChartState) -> Option<SceneParams> {
-        let (rect, ppp) = self.last_view?;
+        let (rect, ppp) = self.sc.last_view?;
         Some(SceneParams {
             rect,
             ppp,
             state: state.clone(),
             options: self.options,
             images: self.inner.images().clone(),
-            images_version: self.images_version,
+            images_version: self.sc.images_version,
         })
     }
 
@@ -568,22 +576,23 @@ impl Chart {
         self.inner.advance_keyframes(now);
         let prepared = self.inner.prepare().ok()?.clone();
         let key = self.scene_key(&prepared, size, state, ppp);
-        if let Some(scene) = &self.scene
+        if let Some(scene) = &self.sc.scene
             && scene.key == key
             && !scene.pending_images
         {
             return None;
         }
-        if self.building.is_some() {
+        if self.sc.building.is_some() {
             return None;
         }
         let reuse_plan = self
+            .sc
             .scene
             .as_ref()
             .filter(|s| s.key.same_layout(&key))
             .map(|s| s.plan.clone());
         let rows = build::rows(&prepared);
-        let estimate_ns = match self.last_build {
+        let estimate_ns = match self.sc.last_build {
             Some((ns, last_rows)) => ns * rows.max(1) as f64 / last_rows.max(1) as f64,
             None => BASE_NS + DEFAULT_NS_PER_ROW * rows as f64,
         };
@@ -612,27 +621,28 @@ impl Chart {
     /// 宿主准备在后台构建 `job`（事件处理里调用）。已有构建在进行时返回 `false`（宿主丢弃这个任务；
     /// 进行中的结果回来后 [`Chart::show_scene`] 会按最新输入再给一次）。
     pub fn begin_build(&mut self, job: &SceneJob) -> bool {
-        if self.building.is_some() {
+        if self.sc.building.is_some() {
             return false;
         }
-        self.building = Some(job.generation);
+        self.sc.building = Some(job.generation);
         true
     }
 
     /// 后台构建失败（任务被取消、崩溃）：清掉进行中的标记，下一帧重新请求。
     pub fn abandon_build(&mut self, generation: u64) {
-        if self.building == Some(generation) {
-            self.building = None;
+        if self.sc.building == Some(generation) {
+            self.sc.building = None;
         }
     }
 
     /// 换入构建好的场景（O(1)；事件处理里调用）。比当前场景旧的丢弃，返回是否换入。
     /// 数据变了且开启了 update 动画、并且这张图足够小（逐帧插值的细分在同步预算内）时播放动画。
     pub fn accept_scene(&mut self, scene: ChartScene, now: Instant) -> bool {
-        if self.building == Some(scene.generation) {
-            self.building = None;
+        if self.sc.building == Some(scene.generation) {
+            self.sc.building = None;
         }
         if self
+            .sc
             .scene
             .as_ref()
             .is_some_and(|s| s.generation > scene.generation)
@@ -643,8 +653,9 @@ impl Chart {
             self.learn_build_time(scene.timings.total(), scene.rows);
         }
         self.note_missing(scene.missing_images.clone());
-        let animate = scene.timings.record + scene.timings.tessellate <= self.sync_budget;
+        let animate = scene.timings.record + scene.timings.tessellate <= self.sc.sync_budget;
         let data_changed = self
+            .sc
             .scene
             .as_ref()
             .is_some_and(|s| s.key.prepared != scene.key.prepared);
@@ -664,8 +675,8 @@ impl Chart {
         {
             self.anim.update(old, &scene.plan, now);
         }
-        let old_scene = self.scene.replace(Arc::new(scene));
-        let old_placed = self.placed.take();
+        let old_scene = self.sc.scene.replace(Arc::new(scene));
+        let old_placed = self.sc.placed.take();
         // 大图的旧网格 / 旧布局有几十 MB：在后台释放，事件处理保持 O(1)。
         build::drop_in_background((old_scene, old_plan, old_placed, old_cache));
         true
@@ -673,11 +684,11 @@ impl Chart {
 
     /// 当前场景平移到 `origin` 的形状（原点不变时复用）。
     fn placed_output(&mut self, origin: Pos2) -> Option<Arc<Output>> {
-        let scene = self.scene.as_ref()?;
+        let scene = self.sc.scene.as_ref()?;
         if origin == scene.origin {
             return Some(scene.output.clone());
         }
-        if let Some((o, generation, out)) = &self.placed
+        if let Some((o, generation, out)) = &self.sc.placed
             && *o == origin
             && *generation == scene.generation
         {
@@ -687,7 +698,7 @@ impl Chart {
             &scene.output,
             (origin - scene.origin).to_pos2(),
         ));
-        self.placed = Some((origin, scene.generation, out.clone()));
+        self.sc.placed = Some((origin, scene.generation, out.clone()));
         Some(out)
     }
 
@@ -711,10 +722,10 @@ impl Chart {
         let now = Instant::now();
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
-        self.last_view = Some((rect, ppp));
+        self.sc.last_view = Some((rect, ppp));
         let mut build = None;
         if let Some(job) = self.scene_job(rect, state, ppp, now) {
-            if job.estimate <= self.sync_budget {
+            if job.estimate <= self.sc.sync_budget {
                 let scene = job.build(&ctx);
                 self.accept_scene(scene, now);
             } else {

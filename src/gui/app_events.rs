@@ -696,6 +696,13 @@ impl GsdvGuiApp {
             AppEvent::MarkdownChartCommand { index, id, command } => {
                 self.apply_markdown_chart_command(index, id, command);
             }
+            AppEvent::ChartSceneReady {
+                owner,
+                generation,
+                scene,
+            } => {
+                self.apply_chart_scene_ready(owner, generation, scene);
+            }
             AppEvent::RequestLocalImage { path, gallery } => {
                 self.request_local_image(path, gallery);
             }

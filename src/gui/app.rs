@@ -1826,6 +1826,13 @@ enum AppEvent {
         id: u64,
         command: markdown_chart::MarkdownChartCommand,
     },
+    /// eguichart 场景（布局 + 细分）在后台构建完成：处理函数只换入 `Arc`。
+    /// `scene` 为 `None` 表示构建任务失败（图表下一帧重新请求）。
+    ChartSceneReady {
+        owner: markdown_chart::ChartSceneOwner,
+        generation: u64,
+        scene: Option<Box<eguichart::ChartScene>>,
+    },
     /// 请求在后台加载一张本地图片。
     RequestLocalImage {
         /// 已解析的绝对图片路径。

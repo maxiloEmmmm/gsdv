@@ -239,6 +239,64 @@ fn declared_heights_accept_rows_or_pixels() {
     assert_eq!(block_height_px(None, 220.0), 220.0);
 }
 
+/// 流式追加：图表显示过一次后，后台任务在 prepare 之后接着构建场景，换入后 UI 线程不再布局。
+#[test]
+fn streaming_append_builds_the_scene_in_the_background_task() {
+    let ctx = egui::Context::default();
+    let screen = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    ctx.run_ui(screen.clone(), |_| {}).textures_delta.clear();
+    let mut panels = chart_panels();
+    let mut view = LivePanelView::default();
+    let mut requests = Vec::new();
+    view.sync(1, SCOPE, panels.visible(), &mut requests);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}tput");
+    let state = termchart::ChartState::default();
+    let show = |view: &mut LivePanelView| {
+        let mut build = None;
+        let mut out = ctx.run_ui(screen.clone(), |ui| {
+            let chart = view.chart_mut(&key).unwrap();
+            chart.set_sync_budget(std::time::Duration::MAX);
+            build = chart.show_scene(ui, egui::vec2(400.0, 240.0), &state).build;
+        });
+        out.textures_delta.clear();
+        build
+    };
+    assert!(
+        show(&mut view).is_none(),
+        "small chart builds in the same frame"
+    );
+    let before = view.chart_mut(&key).unwrap().scene().unwrap().generation;
+
+    apply(
+        &mut panels,
+        json!({"op": "append", "id": "tput", "rows": [{"t": 2, "v": 3}]}),
+    );
+    let (_, requests) = sync_requests(&mut view, 2, &panels);
+    assert!(is_append(&requests));
+    for request in requests {
+        assert!(view.apply(request.run_with_fonts("#ffffff", Some(&ctx))));
+    }
+    let after = view.chart_mut(&key).unwrap().scene().unwrap().generation;
+    assert!(after > before, "the append carried a ready scene");
+    assert!(show(&mut view).is_none());
+    assert_eq!(
+        view.chart_mut(&key).unwrap().scene().unwrap().generation,
+        after,
+        "no UI-thread relayout after the append"
+    );
+    assert_eq!(
+        view.chart_mut(&key).unwrap().plan().unwrap().elements.len(),
+        1
+    );
+}
+
 #[test]
 fn ansi_log_keeps_colors_and_drops_other_escapes() {
     let job = ansi_layout_job(

@@ -37,6 +37,15 @@ impl GsdvGuiApp {
             }
             return;
         }
+        if let markdown_chart::MarkdownChartCommand::BuildScene(job) = command {
+            if document.markdown_charts.begin_scene(id, &job) {
+                self.spawn_chart_scene_build(
+                    markdown_chart::ChartSceneOwner::Markdown { index, id },
+                    *job,
+                );
+            }
+            return;
+        }
         if let markdown_chart::MarkdownChartCommand::LoadImages(srcs) = command {
             let fresh = document.markdown_charts.request_images(id, srcs);
             let base = document.absolute_path.clone();
@@ -66,6 +75,73 @@ impl GsdvGuiApp {
             .apply_prepared(id, &background, result)
         {
             invalidate_preview_metrics(document);
+        }
+    }
+
+    /// 后台构建 eguichart 场景（布局 + 细分），完成后投递 `ChartSceneReady`。
+    ///
+    /// 文字排版用 egui 上下文（`Send + Sync`）；还没有上下文（测试、TUI）时直接报告失败，
+    /// 图表清掉进行中的标记。
+    pub(super) fn spawn_chart_scene_build(
+        &self,
+        owner: markdown_chart::ChartSceneOwner,
+        job: eguichart::SceneJob,
+    ) {
+        let tx = self.app_event_tx.clone();
+        let generation = job.generation();
+        let Some(fonts) = self.app_repaint_ctx.clone() else {
+            let _ = tx.send(AppEvent::ChartSceneReady {
+                owner,
+                generation,
+                scene: None,
+            });
+            return;
+        };
+        let repaint_controller = self.repaint_controller.clone();
+        self.background_runtime.spawn(async move {
+            let build_fonts = fonts.clone();
+            let scene = tokio::task::spawn_blocking(move || Box::new(job.build(&build_fonts)))
+                .await
+                .ok();
+            let _ = tx.send(AppEvent::ChartSceneReady {
+                owner,
+                generation,
+                scene,
+            });
+            repaint_controller.request_repaint(&fonts);
+        });
+    }
+
+    /// `ChartSceneReady` 处理：按归属换入场景（O(1)），失败时让图表重新请求。
+    pub(super) fn apply_chart_scene_ready(
+        &mut self,
+        owner: markdown_chart::ChartSceneOwner,
+        generation: u64,
+        scene: Option<Box<eguichart::ChartScene>>,
+    ) {
+        use markdown_chart::ChartSceneOwner;
+        let accepted = match owner {
+            ChartSceneOwner::Markdown { index, id } => {
+                let Some(document) = self.documents.get_mut(index) else {
+                    return;
+                };
+                match scene {
+                    Some(scene) => document.markdown_charts.accept_scene(id, *scene),
+                    None => {
+                        document.markdown_charts.abandon_scene(id, generation);
+                        true
+                    }
+                }
+            }
+            ChartSceneOwner::LivePanelMarkdown { key, id } => self
+                .live_panel_view
+                .apply_markdown_scene(&key, id, generation, scene),
+            ChartSceneOwner::LivePanelChart { key } => self
+                .live_panel_view
+                .apply_chart_scene(&key, generation, scene),
+        };
+        if accepted {
+            self.render_dirty = true;
         }
     }
 

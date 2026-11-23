@@ -16,6 +16,12 @@
 //!
 //! 像素图表由 [`paint_chart`] 用 `eguichart` 绘制（G2 像素布局、抗锯齿、交互）；滚轮缩放只在图表
 //! 有焦点或按住 Ctrl 时生效，其余滚轮照常滚动预览。
+//!
+//! 布局与细分（`eguichart` 的场景）不在 UI 线程做（`docs/eguichart-gpu-design.md` §5）：
+//! - 场景过期（数据、尺寸、交互状态变了）且估计耗时在同步预算内（小图）：绘制时同帧构建；
+//! - 否则收集 [`MarkdownChartCommand::BuildScene`]，处理函数 [`MarkdownCharts::begin_scene`] 后派发后台
+//!   构建，完成后投递 `AppEvent::ChartSceneReady`，处理函数 [`MarkdownCharts::accept_scene`] 只换入 `Arc`；
+//!   期间继续画旧场景（大图 resize 时晚 1～2 帧）。
 
 use crate::gui::chart_image::{self, ChartImages};
 use crate::gui::markdown_preview::{self, MarkdownBlock};
@@ -176,6 +182,8 @@ pub(crate) struct ChartPaintOutput {
     pub next_frame: Option<Instant>,
     /// 绘制后还缺的图片地址（宿主后台加载后提供）。
     pub images: Vec<String>,
+    /// 需要后台构建的场景（大图；小图已在本帧构建）。
+    pub build: Option<eguichart::SceneJob>,
 }
 
 /// 用 eguichart 画图表。
@@ -185,7 +193,8 @@ pub(crate) struct ChartPaintOutput {
 ///   `ui.new_child(UiBuilder::new().max_rect(rect))` 里分配自己的交互区域；
 /// - 只读 `state`；交互产生的动作放进返回值，由宿主作为 `AppEvent` 应用，
 ///   不在这里修改 app 状态（egui multipass 可能对同一帧调用多次）；
-/// - 布局 / 网格按（尺寸、状态、原点）缓存在 `chart` 里，多次调用不重建。
+/// - 场景（布局 + 细分）缓存在 `chart` 里，多次调用不重建；过期的大图场景放进返回值的 `build`，
+///   由宿主在后台构建（[`eguichart::Chart::show_scene`]）。
 pub(crate) fn paint_chart(
     ui: &mut Ui,
     rect: Rect,
@@ -195,11 +204,14 @@ pub(crate) fn paint_chart(
 ) -> ChartPaintOutput {
     let _ = mode; // 主题背景已在构建时注入 spec。
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    let response = chart.chart.show(&mut child, rect.size(), &state.chart);
+    let response = chart
+        .chart
+        .show_scene(&mut child, rect.size(), &state.chart);
     ChartPaintOutput {
         actions: response.actions,
         next_frame: response.next_frame,
         images: chart.chart.image_sources(),
+        build: response.build,
     }
 }
 
@@ -283,6 +295,19 @@ pub(crate) enum MarkdownChartCommand {
     Apply(Vec<termchart::Action>),
     /// 图表缺这些图片（app 派发后台加载，已缓存的直接提供）。
     LoadImages(Vec<String>),
+    /// 场景过期且估计耗时超出同步预算：在后台构建（同时只有一个，结果经 `AppEvent::ChartSceneReady` 回来）。
+    BuildScene(Box<eguichart::SceneJob>),
+}
+
+/// 场景构建结果的归属（`AppEvent::ChartSceneReady`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChartSceneOwner {
+    /// 文档预览（`index` 为文档序号）里的 chart 块。
+    Markdown { index: usize, id: u64 },
+    /// Live Panel md 块里的 chart 块。
+    LivePanelMarkdown { key: String, id: u64 },
+    /// Live Panel 的流式图表块。
+    LivePanelChart { key: String },
 }
 
 /// 一个文档里的全部 chart 块（`DocumentState` 拥有）。
@@ -396,7 +421,9 @@ impl MarkdownCharts {
             return false;
         };
         match command {
-            MarkdownChartCommand::Prepare { .. } | MarkdownChartCommand::LoadImages(_) => false,
+            MarkdownChartCommand::Prepare { .. }
+            | MarkdownChartCommand::LoadImages(_)
+            | MarkdownChartCommand::BuildScene(_) => false,
             MarkdownChartCommand::ToggleSource => {
                 entry.show_source = !entry.show_source;
                 true
@@ -412,6 +439,38 @@ impl MarkdownCharts {
 }
 
 impl MarkdownCharts {
+    fn ready_chart(&mut self, id: u64) -> Option<&mut eguichart::Chart> {
+        match &mut self.entries.get_mut(&id)?.body {
+            ChartBody::Ready(chart) => Some(&mut chart.chart),
+            ChartBody::Pending | ChartBody::Failed(_) => None,
+        }
+    }
+
+    /// 块 `id` 的图表（测试用）。
+    #[cfg(test)]
+    pub(crate) fn chart_mut(&mut self, id: u64) -> Option<&mut eguichart::Chart> {
+        self.ready_chart(id)
+    }
+
+    /// `BuildScene` 命令：块 `id` 的图表接受这次后台构建时返回 `true`（已有构建在进行、块已消失时为 `false`）。
+    pub(crate) fn begin_scene(&mut self, id: u64, job: &eguichart::SceneJob) -> bool {
+        self.ready_chart(id)
+            .is_some_and(|chart| chart.begin_build(job))
+    }
+
+    /// 换入后台构建好的场景（O(1)；过期代数丢弃）。返回是否换入。
+    pub(crate) fn accept_scene(&mut self, id: u64, scene: eguichart::ChartScene) -> bool {
+        self.ready_chart(id)
+            .is_some_and(|chart| chart.accept_scene(scene, Instant::now()))
+    }
+
+    /// 后台构建失败：清掉进行中的标记，下一帧重新请求。
+    pub(crate) fn abandon_scene(&mut self, id: u64, generation: u64) {
+        if let Some(chart) = self.ready_chart(id) {
+            chart.abandon_build(generation);
+        }
+    }
+
     /// `LoadImages` 命令：已缓存的图片交给块 `id` 的图表，返回需要后台加载的新地址。
     ///
     /// 适用场景：app 处理 `MarkdownChartCommand::LoadImages`。示例：同一地址第二次 -> 空。
@@ -632,6 +691,9 @@ fn render_body(
     let images = ctx.charts.images.wanted(output.images);
     if !images.is_empty() {
         ctx.push(block.id, MarkdownChartCommand::LoadImages(images));
+    }
+    if let Some(job) = output.build {
+        ctx.push(block.id, MarkdownChartCommand::BuildScene(Box::new(job)));
     }
     if let Some(at) = output.next_frame {
         ctx.next_frame = Some(ctx.next_frame.map_or(at, |current| current.min(at)));

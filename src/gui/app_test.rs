@@ -3060,6 +3060,135 @@ fn collect_app_events(events: &mut uiloop::Runtime<AppEvent>) -> Vec<AppEvent> {
     collect.0
 }
 
+/// 大图的场景（布局 + 细分）走后台：`BuildScene` 命令标记进行中，`ChartSceneReady` 只换入；
+/// 失败结果清掉进行中的标记，过期 / 别的块的结果丢弃。
+#[test]
+fn markdown_chart_scene_builds_in_background_and_is_accepted() {
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+    });
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |_| {})
+        .textures_delta
+        .clear();
+    let spec = r#"{"type":"line","data":[{"x":1,"y":2},{"x":2,"y":4}],"encode":{"x":"x","y":"y"}}"#;
+    let text = format!("```chart\n{spec}\n```\n");
+    app.documents[0].text = text.clone();
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownParsed {
+            index: 0,
+            source_hash: markdown_text_hash(&text),
+            outline_entries: Vec::new(),
+            preview_blocks: markdown_preview::parse(&text),
+        },
+    );
+    let id = app.documents[0].markdown_charts.ids()[0];
+    let background: std::sync::Arc<str> = std::sync::Arc::from("#ffffff");
+    app.documents[0]
+        .markdown_charts
+        .begin_prepare(id, &background);
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartPrepared {
+            index: 0,
+            id,
+            background: background.clone(),
+            result: markdown_chart::PreparedChart::build(spec, &background),
+        },
+    );
+    let job = |app: &mut GsdvGuiApp| {
+        let chart = app.documents[0].markdown_charts.chart_mut(id).unwrap();
+        chart
+            .scene_job(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)),
+                &termchart::ChartState::default(),
+                1.0,
+                std::time::Instant::now(),
+            )
+            .expect("stale scene")
+    };
+    let first = job(&mut app);
+    let owner = markdown_chart::ChartSceneOwner::Markdown { index: 0, id };
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartCommand {
+            index: 0,
+            id,
+            command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(first.clone())),
+        },
+    );
+    let chart = app.documents[0].markdown_charts.chart_mut(id).unwrap();
+    assert!(chart.is_building(), "BuildScene marks the build in flight");
+    assert!(chart.scene().is_none());
+
+    // 失败：清掉进行中的标记（下一帧重新请求）。
+    app.handle_app_event(
+        &ctx,
+        AppEvent::ChartSceneReady {
+            owner: owner.clone(),
+            generation: first.generation(),
+            scene: None,
+        },
+    );
+    assert!(
+        !app.documents[0]
+            .markdown_charts
+            .chart_mut(id)
+            .unwrap()
+            .is_building()
+    );
+
+    let second = job(&mut app);
+    app.handle_app_event(
+        &ctx,
+        AppEvent::MarkdownChartCommand {
+            index: 0,
+            id,
+            command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(second.clone())),
+        },
+    );
+    let generation = second.generation();
+    let built = Box::new(second.build(&ctx));
+    // 别的块的结果：丢弃。
+    app.handle_app_event(
+        &ctx,
+        AppEvent::ChartSceneReady {
+            owner: markdown_chart::ChartSceneOwner::Markdown {
+                index: 0,
+                id: id ^ 1,
+            },
+            generation,
+            scene: Some(Box::new(first.build(&ctx))),
+        },
+    );
+    assert!(
+        app.documents[0]
+            .markdown_charts
+            .chart_mut(id)
+            .unwrap()
+            .scene()
+            .is_none()
+    );
+    app.handle_app_event(
+        &ctx,
+        AppEvent::ChartSceneReady {
+            owner,
+            generation,
+            scene: Some(built),
+        },
+    );
+    let chart = app.documents[0].markdown_charts.chart_mut(id).unwrap();
+    assert!(!chart.is_building());
+    assert_eq!(chart.scene().unwrap().generation, generation);
+    assert_eq!(chart.plan().unwrap().size, egui::vec2(400.0, 300.0));
+}
+
 /// 验证 ```chart 块的事件流：解析同步 -> Prepare 派发 -> 结果合并 -> 源码视图，且都让预览重新测量。
 #[test]
 fn markdown_chart_events_sync_prepare_and_merge_results() {

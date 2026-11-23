@@ -50,7 +50,11 @@ impl GsdvGuiApp {
         let repaint_controller = self.repaint_controller.clone();
         let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
         self.background_runtime.spawn(async move {
-            let event = tokio::task::spawn_blocking(move || request.run(&background)).await;
+            let fonts = repaint_ctx.clone();
+            let event = tokio::task::spawn_blocking(move || {
+                request.run_with_fonts(&background, fonts.as_ref())
+            })
+            .await;
             if let Ok(event) = event {
                 let _ = tx.send(AppEvent::LivePanelView(event));
                 if let Some(ctx) = repaint_ctx {
@@ -99,6 +103,32 @@ impl GsdvGuiApp {
             }
             return;
         }
+        // 场景构建（大图）：图表接受后派发后台，结果经 `AppEvent::ChartSceneReady` 回来。
+        let event = match event {
+            LivePanelViewEvent::ChartBuildScene { key, job } => {
+                if self.live_panel_view.begin_chart_scene(&key, &job) {
+                    self.spawn_chart_scene_build(
+                        markdown_chart::ChartSceneOwner::LivePanelChart { key },
+                        *job,
+                    );
+                }
+                return;
+            }
+            LivePanelViewEvent::MarkdownChart {
+                key,
+                id,
+                command: markdown_chart::MarkdownChartCommand::BuildScene(job),
+            } => {
+                if self.live_panel_view.begin_markdown_scene(&key, id, &job) {
+                    self.spawn_chart_scene_build(
+                        markdown_chart::ChartSceneOwner::LivePanelMarkdown { key, id },
+                        *job,
+                    );
+                }
+                return;
+            }
+            event => event,
+        };
         let images = match &event {
             LivePanelViewEvent::ChartLoadImages { key, srcs } => Some((key, None, srcs)),
             LivePanelViewEvent::MarkdownChart {
