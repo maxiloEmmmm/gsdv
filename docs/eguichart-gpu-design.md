@@ -15,7 +15,8 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 
 | 问题 | 结论 |
 |---|---|
-| 后端 | **gsdv 改用 wgpu**（`eframe::Renderer::Wgpu`，egui-wgpu 0.37 / wgpu 30）。启动时枚举 adapter，按 `PowerPreference::HighPerformance` 选卡，顺序是独显 → 集显 → 软件 adapter / glow，最后才是 CPU 图表路径。glow 保留为编译进去的后备渲染器 |
+| 后端 | **gsdv 改用 wgpu，删除 glow**（egui-wgpu 0.37 / wgpu 30）。启动时枚举 adapter，一律按 `PowerPreference::HighPerformance` 选卡（不考虑电池）：独显 → 集显 → 系统软件 adapter（lavapipe / WARP，无需额外代码）。连软件 adapter 都没有时给出明确报错（不为这种极少见的情况保留第二套渲染后端）。图表在拿不到可用 GPU 能力时走 CPU 图表路径 |
+| 渲染循环 | **gsdv 自己接管渲染循环**（直接用 egui-wgpu，不用 `eframe::run_native` 的单 pass 集成）：整帧 UI 先画到离屏纹理，再做后处理合成到 surface。黑洞透镜因此保持现在的效果（同一帧扭曲真实 UI，无延迟），以后的全屏后处理效果也走这里 |
 | 图表渲染 | 数据、布局、几何全部在后台准备，GPU 上持有常驻 buffer。UI 线程每帧只写几百字节 uniform，再记录绘制命令。比例尺映射放进 vertex shader，所以缩放、平移、窗口滑动、resize 拉伸、动画都只改 uniform |
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
@@ -627,6 +628,20 @@ gsdv：
   src/gui/live_panel.rs       追加搬到后台
   src/gui/glow_gravity_lens.rs → gravity_lens（wgpu）
 ```
+
+## 9. 用户已做的决定（2026-11-23）
+
+1. **整个应用改用 wgpu**（用户原本就想要），glow 删除。
+2. **黑洞透镜**：保留现有效果。实现方式：gsdv 自己接管渲染循环，整帧画到离屏纹理后做后处理（§2.4 的方案 1
+   "只扭曲浮层自己的内容"作废）。
+3. **不考虑电池**：一律优先独显。
+4. **连集显都没有的机器**：以代码复杂度最低为准 —— 只用 wgpu（系统软件 adapter 自动兜底），不保留 glow；
+   连软件 adapter 都没有时明确报错。
+5. **resize 时文字晚 1～2 帧**：按耗时选择 —— 小图在 UI 线程同帧重新布局（< 1 ms，无延迟），只有大数据图表才放到
+   后台、接受 1～2 帧延迟。
+6. 其余问题（密度模式开关、测试 CI、显存预算等）按本文推荐默认值执行。
+
+以下是原来列出的问题，保留作记录。
 
 ## 9. 需要用户决定的问题
 
