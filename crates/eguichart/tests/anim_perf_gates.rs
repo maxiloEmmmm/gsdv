@@ -88,6 +88,13 @@ fn measure(name: &str, ctx: &egui::Context, c: &mut Chart, gpu: &ChartGpu) {
     );
     if let Some(g) = c.gpu_animation_scene() {
         let (wall, ts) = g.time_gpu(gpu, [perf::W, perf::H], 2.0, 14, false);
+        // GPU 帧（插值 + 画）的回归防线：120k 散点变形在 Iris Plus 上 14～22 ms（P6 记 11 ms、P7 全量回归时
+        // 20.7 ms：同一份代码不同时刻的 GPU 频率；去掉 P7 的状态查找做对照仍是 14～15 ms，不是它造成的）。
+        let wall_p50 = perf::p50(wall[2..].to_vec());
+        assert!(
+            wall_p50 <= Duration::from_millis(35),
+            "{name}: GPU animation frame p50 {wall_p50:?}"
+        );
         println!(
             "{name}: GPU frame (interpolate + draw, ppp 2) submit→done p50 {:?}, timestamp p50 {:?}, anim buffers {:.1} MB",
             perf::p50(wall[2..].to_vec()),
