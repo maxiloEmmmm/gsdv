@@ -1026,7 +1026,7 @@ impl<'a> Compiler<'a> {
                 .clip
                 .expand(64.0 + sw + outer.iter().copied().fold(0.0, f32::max));
             rect = rect.intersect(limit);
-            if !(rect.width() > 0.0 && rect.height() > 0.0) && !self.anim {
+            if !(self.anim || rect.width() > 0.0 && rect.height() > 0.0) {
                 return RectOut::Skip;
             }
         }
