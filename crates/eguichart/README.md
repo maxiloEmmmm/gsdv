@@ -30,7 +30,11 @@ for a in r.actions {
   `SceneParams::job(prepared)` 在同一个后台任务里接着构建。图元词汇是 `scene::Sink`：`TessSink`（CPU 细分，
   原 `Canvas`）与 `SceneSink`（记录成 `SceneIr`，GPU 后端从 P2 起消费）。
 - feature `gpu`：`gpu::ChartGpu`（wgpu device / queue / pipeline 缓存，`from_render_state` 与 egui-wgpu 共用，
-  或 `headless()`），`tests/gpu_headless.rs` 不开窗口画到纹理再读回（没有 adapter 时打印原因后跳过）。
+  或 `headless()`）。`Chart::set_gpu(Some(gpu))` 后场景在后台编译成 GPU buffer（`gpu::scene`：点标记 SDF、
+  实例化线段、其余几何的网格；文字仍是 egui 形状），`show_scene` 每个 GPU 层只加一个 egui-wgpu paint 回调，
+  滚动 / resize 拉伸只改 32 B 的视图统一变量；超过 2 万实例的层画进层缓存纹理，静止帧只贴图。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8。
+- 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
 - 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点（单击取得）或按住 Ctrl / ⌘ 时生效，
@@ -73,6 +77,21 @@ Intel i7-1068NG7（4 核，测量时机器负载约 5，数字偏保守）：
 | 1 万点散点 | 3.1 / 3.5 µs | 17.4 / 50.2 µs | 2.0 / 2.2 µs |
 | 10 万点面积 | 3.0 / 3.3 µs | 16.4 / 18.4 µs | 2.0 / 2.2 µs |
 | 100 万点折线 | 3.2 / 3.5 µs | 18.8 / 53.4 µs | 1.9 / 2.2 µs |
+
+GPU 路径（`cargo test -p eguichart --release --features gpu --test gpu_perf_gates -- --nocapture`；
+Intel Iris Plus / Metal，960×540，ppp 2）：
+
+| 100 万点散点 | 数字 |
+|---|---:|
+| 静止帧 UI 线程（`show_scene`）p50 / p99 | 2.0 / 2.3 µs（关卡 p50 ≤ 80 µs） |
+| 场景到达后第一帧（`accept_scene` + `show_scene`） | 77 µs |
+| 后台构建：layout / 记录 IR / 编译实例 / 上传 | 2.8 s / 0.39 s / 29 ms / 33 ms（GPU buffer 28 MB） |
+| GPU 全量重画（层缓存失效那一帧） | 约 90 ms |
+| GPU 静止帧（层缓存贴图） | 约 1.0 ms |
+
+后台的 2.8 s 是 100 万个 `Element` 的布局（列式快路径还没做）。GPU 与 CPU 的图像对照：
+`cargo test -p eguichart --features gpu,offscreen --test gpu_parity -- --nocapture`（点的 12 种 shape、散点、
+折线 / 虚线 / 粗线、混合图；容差分 ≤ 0.01）。
 
 性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
 100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
@@ -130,6 +149,14 @@ G2 策略下时间比例尺用 d3-time 间隔（两年跨度按季度，标签�
 保留 null 类别、boxplot 按 series 分组；转换脚本里只有插值的模板字符串保持为字符串。
 G2 快照里多行文字的行距是 1.8 倍字号：那是 G `measureFont` 在 node-canvas 里像素扫描退化的结果
 （行高 = 2 × ceil(width('M'))），浏览器里约 1.15～1.2 倍，这里按浏览器保持 1.2 倍，并支持显式 `lineHeight`。
+
+两个后端（`compare -- --backend cpu|gpu`，需要 `--features offscreen,gpu`；GPU 后端走和应用相同的 egui-wgpu 路径，
+headless 渲染后读回）：
+
+```text
+cpu: rendered 344 | tolerant mean 0.073 median 0.035 p90 0.204 | <0.1 256 0.1-0.2 53 0.2-0.3 23 0.3-0.5 12 >=0.5 0 | strict mean 0.341
+gpu: rendered 344 | tolerant mean 0.072 median 0.034 p90 0.200 | <0.1 259 0.1-0.2 50 0.2-0.3 24 0.3-0.5 11 >=0.5 0 | strict mean 0.338
+```
 
 最差的剩余类别：pack / circlePack 布局、chord、地图投影、facetCircle 的格子尺寸、只有图例 / 坐标轴的
 mock 组件（图例行高与位置）、`unemploymentChoropleth`（提取出的 spec 里 TSV 数据没有解析，join 全部落空）。
