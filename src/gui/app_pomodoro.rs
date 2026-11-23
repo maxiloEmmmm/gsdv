@@ -87,7 +87,7 @@ impl GsdvGuiApp {
         }
     }
 
-    /// 在哈基米前景层内插入当前 framebuffer 黑洞后处理。
+    /// 在哈基米前景层内插入黑洞后处理：扭曲它之前画好的整屏 UI（同一帧），哈基米画在它之后。
     pub(super) fn paint_pomodoro_gravity_lens(
         &self,
         ui: &mut egui::Ui,
@@ -103,9 +103,8 @@ impl GsdvGuiApp {
         let painter = ui.painter();
         let elapsed = now.duration_since(self.pomodoro.phase_started_at);
         painter.add(egui::Shape::Callback(
-            crate::gui::glow_gravity_lens::gravity_lens_callback(
-                self.pomodoro_gravity_lens_gl.clone(),
-                crate::gui::glow_gravity_lens::GravityLensPaint {
+            crate::gui::gravity_lens::gravity_lens_callback(
+                crate::gui::gravity_lens::GravityLensPaint {
                     rect,
                     center,
                     radius: POMODORO_GRAVITY_LENS_RADIUS,

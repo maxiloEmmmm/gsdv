@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart"]
+# vendor/egui-wgpu is a [patch.crates-io] override, not a workspace member (no gsdv lints/tests).
+exclude = ["vendor"]
 
 [package]
 name = "gsdv"
@@ -19,20 +21,19 @@ uiloop = { path = "crates/uiloop", features = ["crossterm", "egui"] }
 anyhow = "1.0.100"
 arboard = "3.6"
 async-stream = "0.3"
-# 0.37 默认渲染器是 wgpu；gsdv 用 glow（自定义 shader），关掉默认 feature 只开需要的。
+# 渲染器只用 wgpu（见 docs/eguichart-gpu-design.md §9）；egui-wgpu 经 [patch.crates-io] 换成
+# vendor/egui-wgpu（加了同帧后处理的 backdrop 钩子，黑洞透镜用）。关掉默认 feature 只开需要的。
 eframe = { version = "0.37", default-features = false, features = [
     "accesskit",
     "clipboard",
     "default_fonts",
-    "glow",
     "links",
     "system_fonts",
     "wayland",
+    "wgpu",
     "x11",
 ] }
-egui_glow = "0.37"
 egui_extras = "0.37"
-glow = "0.17"
 alacritty_terminal = "0.25.1"
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.22"
@@ -67,5 +68,13 @@ similar = "2.7"
 webbrowser = "1.1"
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 
+[dev-dependencies]
+# 校验黑洞透镜的 WGSL（与 wgpu 30 用同一个 naga）。
+naga = { version = "30", features = ["wgsl-in"] }
+
 [features]
 pprof-run = ["dep:pprof", "dep:pprof-alloc"]
+
+[patch.crates-io]
+# egui-wgpu 0.37.0 + gsdv 的 backdrop（同帧整屏后处理）补丁，见 vendor/egui-wgpu/README.md。
+egui-wgpu = { path = "vendor/egui-wgpu" }

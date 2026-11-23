@@ -256,7 +256,8 @@ pub fn run() -> eframe::Result<()> {
         });
     }
     let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Glow,
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: crate::gui::gpu::wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1560.0, 980.0])
             .with_min_inner_size([1280.0, 800.0])
@@ -265,7 +266,7 @@ pub fn run() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "gsdv",
         options,
         Box::new(|cc| {
@@ -291,7 +292,11 @@ pub fn run() -> eframe::Result<()> {
             app.attach_frontend_runtime(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Err(eframe::Error::Wgpu(error)) = &result {
+        crate::gui::gpu::report_startup_failure(&error.to_string());
+    }
+    result
 }
 
 #[path = "tui.rs"]
@@ -661,8 +666,6 @@ struct GsdvGuiApp {
     editor_fallback_font_filter: FontPickerFilter,
     /// Global in-memory pomodoro state for the current app session.
     pomodoro: PomodoroState,
-    /// 哈基米黑洞透镜使用的 OpenGL 后处理状态。
-    pomodoro_gravity_lens_gl: Arc<crate::gui::glow_gravity_lens::GravityLensGlState>,
     /// Cached texture for the user-provided Hajimi pixel sprite.
     hajimi_texture: Option<egui::TextureHandle>,
     suppress_default_agent_input: bool,
@@ -1131,9 +1134,6 @@ impl GsdvGuiApp {
             editor_font_filter: FontPickerFilter::default(),
             editor_fallback_font_filter: FontPickerFilter::default(),
             pomodoro: PomodoroState::new(Instant::now()),
-            pomodoro_gravity_lens_gl: Arc::new(
-                crate::gui::glow_gravity_lens::GravityLensGlState::new(),
-            ),
             hajimi_texture: None,
             suppress_default_agent_input: false,
         };

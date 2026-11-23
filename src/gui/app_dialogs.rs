@@ -4251,6 +4251,11 @@ fn about_dialog_content(ui: &mut Ui) {
                 "Runtime",
                 "Single-process eframe app with direct alacritty_terminal embedded child processes.",
             );
+            let graphics = format!(
+                "wgpu · {}",
+                crate::gui::gpu::selected_adapter().unwrap_or("adapter not selected yet")
+            );
+            about_row(ui, "Graphics", &graphics);
             about_row(
                 ui,
                 "Storage",
