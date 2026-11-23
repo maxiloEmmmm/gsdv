@@ -1,6 +1,6 @@
 # eguichart GPU 优先设计
 
-状态：设计（2026-11-23）；P0、P1、P2 已实施，见 §2.6～§2.8。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
+状态：设计（2026-11-23）；P0～P4 已实施，见 §2.6～§2.14。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
 （`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/gpu.rs`、`src/gui/gravity_lens.rs`）。
 前置文档：[`eguichart-design.md`](eguichart-design.md)、[`gui-event-architecture.md`](gui-event-architecture.md)、
 `src/gui/AGENTS.md`。
@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P3 已完成**（§2.6～§2.11；列式快路径见 §2.11） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P4 已完成**（§2.6～§2.14；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -606,7 +606,7 @@ CPU 路径与重放逐字节不变。GPU 端是单独的 trail pipeline（`trail
 不透明时边上是纯色 23，GPU 是 68 / 239 的抗锯齿；opacity 0.55 时边上 117 / 75，内部 128）。临时把符号改过来跑同一组用例：
 严格分 / 容差分全部 ≤ 0.033 / 0.002（无轴用例 0.0004 / 0）。CPU 路径要求逐字节不变，所以没有改；它也影响所有走
 `fill_polygon` 的填充（面积、多边形、漏斗……，GPU 上这些仍是同一份网格，所以 GPU 与 CPU 一致地"硬边"），值得单独修
-（会改变 CPU PNG）。
+（会改变 CPU PNG）。**P4 已修**（§2.14），这个用例的阈值收回到 0.01 / 0.12。
 
 **合并 GPU 层（减少 paint 回调）**：后台编译末尾（`GpuSceneData::merge_layers`，`build.rs` 在 `ChartGpu::merge_layers`
 为真时调用，默认开）按顺序扫描层：当前合并中的 GPU 层 G，之后的形状层（文字、图片）先挂起；下一个 GPU 层 G′ 的内容与挂起的
@@ -702,9 +702,240 @@ CPU 路径 PNG 429 张逐字节相同。
   egui-wgpu 把一帧的网格放进一个索引 buffer（355 MB），超过设备上限 256 MB，wgpu 校验失败。现在 CPU 场景的网格超过
   64 MB（`build::CPU_MESH_BUDGET_BYTES`）时只保留文字，图中央写一行"Too large for the CPU renderer … needs the GPU
   renderer"；GPU 路径不受影响，画廊这类小图远在上限之下。
-- 截图里看到、与 GPU 无关（CPU 路径同样）的小问题，留待以后：chart-authoring 仪表盘的数值压在指针圆心上（深色主题下圆心
+- 截图里看到、与 GPU 无关（CPU 路径同样）的小问题（P4 已修，见 §2.14）：chart-authoring 仪表盘的数值压在指针圆心上（深色主题下圆心
   是白色）；30 万个分类的柱图 x 轴刻度叠成一条粗线、深色主题下柱色有分段；Live Panel 个别值标签溢出到轴上。另有
   CPU `canvas::fill_polygon` 的抗锯齿法线朝内（§2.10），修它会改变 CPU PNG，需要单独决定。
+
+### 2.12 P4 实施记录（2026-11-23）：渐变、图案
+
+**图元分流（在 §2.9 的表上增加）：**
+
+| 图元 | 去向 |
+|---|---|
+| 渐变填充（G2 `l(…)` / `r(…)`、CSS `linear-gradient`；`Prim::FillGradient`：面积、多边形、自定义图形树、图例色带……） | 后台三角化一次（白色 × 覆盖率的网格，1 px 羽化环），顶点 uv.x 带颜料记录号，片元逐像素查 LUT（不再按 12 px 网格的顶点色细分） |
+| 矩形 / 扇形的渐变、图案填充（新的 `Sink::painted` / `Prim::Painted`） | 圆角矩形 SDF / 扇形 SDF 实例带颜料记录号（矩形用原来的 `_pad`，扇形实例 56 → 60 B），片元逐像素着色 |
+| 渐变描边（line / area 的线、矩形 / 扇形的轮廓、多边形描边） | 线段 pipeline，线段实例带颜料记录号（原来的 `_pad`）；整条线一个包围盒、斜接连接 |
+| 图案（G2 `dots` / `lines` / `squares`、自定义图形树、`p(a)url` 图片图案）、CSS `radial-gradient`、颜色比例尺值域里的渐变（仪表盘）、CSS `conic-gradient` | 同上三种几何，只在 GPU 路径着色；CPU 路径照旧画代表色 |
+
+**`Sink::painted`（与 P2 标记、P3 扇形、§2.10 trail 同一模式，`crates/eguichart/src/fill.rs`）**：调用方给出 GPU 几何
+（`PaintPart`：多边形 / 多环 / 圆角矩形 / 扇形 / 折线描边 + 颜料 `GpuFill` + 颜料的参照包围盒）和一个画 CPU 图元的闭包。
+`TessSink` 不认领、直接执行闭包（CPU 路径逐字节不变）；`SceneSink` 把闭包画的图元录进一份空列表，存成
+`Prim::Painted { parts, cpu }`，重放时重放 `cpu`（IR 重放逐字节不变；闭包里改了裁剪 / 不透明度时在后面补上状态切换，
+让不重放 `cpu` 的 GPU 编译看到同样的状态）。`ElemStyle` 新增 `fill_gpu` / `stroke_gpu`：只有 GPU 能画的颜料
+（termchart 的 `Element.texture` 解析出的图案 / 图片图案 / CSS 径向渐变 / 颜色比例尺里的渐变，以及 eguichart 自己解析的
+`conic-gradient`），这时 `fill` 仍是 CPU 画的实色代表色；rough 渲染器的 `fillStyle`（termchart 在终端里用图案近似）不走这里。
+状态样式（inactive 等）的透明度同样乘到 `fill_gpu` 上，换颜色时清掉。
+
+**颜料表（`gpu/paint.rs`、`gpu/paint.wgsl`）**：后台编译时生成，`GpuScene::upload` 上传成四张只 `textureLoad` 的纹理，
+作为 group 1 绑到除层缓存贴图外的全部 pipeline（没有颜料的场景共用一个空表）。没用存储 buffer：GL 后端（eframe 默认允许）
+的片元着色器不一定支持，纹理到处都能用。
+
+| 纹理 | 内容 |
+|---|---|
+| 记录表（RGBA32F，宽 1024，每条 8 texel） | 每个着色图元一条：种类（线性 / 径向 / conic / 图案 / 图片图案）、LUT 行、整体不透明度（sink 的 alpha × `fillOpacity` 等）；渐变的几何在后台按包围盒换算好（线性：`t = dot(p, d) + k`，与 `Gradient::color` 的"包围盒四角在方向上的投影"相同；径向：圆心与 1/半径；conic：圆心与起始角）；图案：原点（包围盒左上）、反向旋转、单元尺寸、重复方式、底色、单元平均色、图形范围、图集位置 |
+| 图形表（RGBA32F，每个 4 texel） | 图案单元里的圆 / 矩形 / 线段（自定义路径折线化后的每段；同一条路径的线段标记成一组）：几何、描边宽、填充色、描边色（预乘 sRGB） |
+| 渐变 LUT（RGBA8，256 × 行数） | 每种色标一行（相同色标共用）：`Gradient::at(stops, k / 255)` 的未预乘 sRGB；片元在相邻两格之间线性插值后预乘——与 CPU 路径 `lerp_color` 同一个颜色空间，输出仍是 gamma 空间的预乘色 |
+| 图片图集（RGBA8，宽 4096 按行装箱） | 图片图案的像素（相同图片共用）；片元按单元取模，双线性（预乘后插值） |
+
+片元的颜料坐标由 `@builtin(position)` 经视图统一变量反算成图表局部坐标，所以滚动、resize 拉伸、层缓存纹理都不需要改记录。
+图案在片元里逐像素算：单元坐标取模（不重复的方向在单元外透明），底色 → 各图形依次 over（同一条路径的线段先取覆盖率的并，
+不在接头处叠两次），每个图形在相邻 3 × 3 个单元的位置上各算一次（跨单元边界的图形，例如 `lines` 的上下两条线、
+交错的点）；SDF 抗锯齿宽度 1 物理像素（按视图缩放换算）；单元短边小于 2 物理像素时直接用后台算好的单元平均色
+（逐像素只剩摩尔纹，与 termchart 的做法一致）。旋转、`repetition`、`isStagger`、`padding`、`backgroundColor` /
+`backgroundOpacity`、图形的描边都按 termchart `Pattern` 的模型（它已经解析了 G2 的图案对象与 `p(a)url`）。
+图片图案的图片来自图表的图片仓库（宿主 `Chart::provide_image`），解码与装箱都在后台；还没提供时这一块改画 CPU 图元
+（代表色），`SceneSink` 把缺的地址报给宿主，提供后场景重建。内容相同的图案（各图元各自解析出的纹理）共用一份图形。
+
+**语义**：CPU 路径能画的渐变，GPU 的包围盒语义与 `Gradient::color` 相同（`r(x, y, r)` 按参数取圆心与半径，与 CPU 一致）；
+只有 GPU 画的 termchart 纹理按 G 的语义（线性渐变以包围盒中心为 0.5、长度是包围盒在方向上的投影；CSS 径向渐变半径默认到
+最远角）；图案的原点是图元包围盒的左上角（与 termchart 的 `texture_shader` 相同）；conic 从正上方顺时针（CSS）。
+
+**验收：**
+
+- `gpu_parity` 新增用例（480×300，ppp 2 / 1；阈值同前：容差分 ≤ 0.01、严格分 ≤ 0.12）。渐变用 CPU 路径做参照：
+
+  | 用例 | 严格分 ppp 2 / 1 | 容差分 ppp 2 / 1 | 线段 / 网格顶点 / 矩形 / 扇形（ppp 2） | 颜料记录 / LUT 行 |
+  |---|---:|---:|---:|---:|
+  | 柱：`l(90)`，圆角 6 | 0.014 / 0.011 | 0.0007 / 0.0003 | 418 / 0 / 5 / 0 | 5 / 1 |
+  | 柱：`r(0.5,0.5,1)` | 0.021 / 0.017 | 0.0011 / 0.0006 | 418 / 0 / 5 / 0 | 5 / 1 |
+  | 柱：CSS `linear-gradient(-90deg, …)` | 0.011 / 0.010 | 0.0006 / 0.0004 | 418 / 0 / 5 / 0 | 5 / 1 |
+  | 环：`l(0)`（扇形 SDF） | 0.003 / 0.003 | 0.0001 / 0.0001 | 0 / 0 / 0 / 4 | 4 / 1 |
+  | 面积 `l(270)` 三色标 + 渐变线 | 0.020 / 0.013 | 0.0037 / 0.0027 | 669 / 24 / 0 / 0 | 2 / 2 |
+  | 多边形 `l(45)` | 0.002 / 0.002 | 0.0001 / 0.0000 | 0 / 10 / 0 / 0 | 1 / 1 |
+  | 折线渐变描边（5 px） | 0.043 / 0.021 | 0.0081 / 0.0057 | 518 / 0 / 0 / 0 | 1 / 1 |
+  | 图表不在原点 + Bgra8Unorm + 先跳过一帧：渐变柱 | 0.014 | 0.0007 | — | — |
+  | 同上：2.56 万个渐变圆角矩形（走层缓存） | 0.049 | 0.0001 | — | — |
+
+  CPU 的 12 px 网格顶点色在这些用例里不是差异来源（都在阈值内）；剩下的差异主要是刻度文字。折线的渐变描边在 CPU 路径是每段
+  按中点取一种颜色、段与段之间没有连接，GPU 是整条线逐像素、斜接连接。
+
+  CPU 路径不画的效果（图案、图片图案、conic、矩形的渐变轮廓——CPU 按代表色画整圈）用逐像素参照：CPU 路径把这块填充
+  （或描边）换成黑、白、透明各画一遍，得到每个像素的覆盖率与底色，再在像素里 4 × 4 个子样本上用 termchart
+  `Texture::sample`（conic 用 `Gradient::at`）取色合成：`参照 = 覆盖率 × 颜料 + 底色 × (1 − 覆盖率 × 颜料 alpha)`。
+  包围盒取自同一张图的场景 IR（`Prim::Painted`）。
+
+  | 用例 | 严格分 ppp 2 / 1 | 容差分 ppp 2 / 1 | 着色图元 / 矩形 / 扇形 | 图案 / 图形 / 图集图片（ppp 2） |
+  |---|---:|---:|---:|---:|
+  | dots（交错、旋转 30°、底色）柱 | 0.004 / 0.009 | 0.0005 / 0.0009 | 5 / 5 / 0 | 1 / 2 / 0 |
+  | lines（旋转 45°、半透明底色、圆角 5）柱 | 0.012 / 0.023 | 0.0007 / 0.0009 | 5 / 5 / 0 | 1 / 2 / 0 |
+  | squares（不交错、无底色、旋转 15°）柱 | 0.010 / 0.025 | 0.0004 / 0.0006 | 5 / 5 / 0 | 1 / 1 / 0 |
+  | dots 环（扇形 SDF） | 0.005 / 0.012 | 0.0000 / 0.0000 | 4 / 0 / 4 | 1 / 2 / 0 |
+  | 自定义图形树（底色 + 圆 + 矩形 + 路径） | 0.016 / 0.031 | 0.0001 / 0.0002 | 5 / 5 / 0 | 1 / 3 / 0 |
+  | 图片图案 `p(a)url`（16×16） | 0.048 / 0.044 | 0.0001 / 0.0002 | 5 / 5 / 0 | 1 / 0 / 1 |
+  | 矩形的渐变轮廓（3 px） | 0.041 / 0.086 | 0.0000 / 0.0001 | 5 / 5 / 0 | — |
+  | `conic-gradient(from 30deg at 50% 50%, …)` 柱 | 0.002 / 0.002 | 0.0004 / 0.0008 | 5 / 5 / 0 | — |
+
+  图片图案的严格分偏高：参照按 termchart 的取样（一个子像素覆盖的图片像素取平均），GPU 是双线性。
+- `tests/scene.rs`：IR 重放逐字节相同的用例加上图案柱、conic 柱 + 渐变轮廓、渐变饼、渐变面积 + 渐变线；
+  `gradient_and_pattern_fills_are_recorded_as_painted_prims` 检查确实录成了 `Prim::Painted`。
+- CPU 路径 PNG：`/tmp/g2-resolved-v4` 429 张与 59260cd 逐字节相同（0 / 429）。
+- 官网示例 429 个用 GPU 后端：成功 424、空图 5、错误 0、崩溃 0。逐张看过的：`style__pattern__*`（dots / lines / squares /
+  两个自定义图案）、`style__graphic__pattern`（图片图案；图片本身顶上两行是白的，所以单元之间有白缝，G2 一样）、
+  `style__graphic__radial-gradient`（CPU 的网格顶点色有明显的十字形折痕，GPU 是平滑的圆）、`style__graphic__gauge`
+  （颜色比例尺值域里的 `l(0):0:#37b38e 1:#D9C652`：CPU 只能画代表色，GPU 画出绿 → 黄的渐变）、`general__sunburst__sunburst-pattern`、
+  `general__area__area-gradient`、`style__graphic__area`、`scene__scene__weather-forecast`、`layout__style__chart-view-style`。
+- G2 快照对照（GPU 后端，344 张）：容差分均值 0.071 / 中位数 0.033 / p90 0.199 / 严格分 0.336（与改动前相同；
+  只有 `stocksAreaGradient`、`labelExceedAdjustBoundsMain` 两张分数变了千分之一）。
+
+**留给后面的事：**
+
+- 点标记（point mark）、trail、文字的渐变 / 图案填充没有接（G2 示例里没有用到）；点标记仍画代表色。
+- G2 的 `style.gradient`（按数据点着色的线 / 面积）仍是 CPU 的逐段颜色 / 顶点色（沿 x 分段线性，本来就精确）。
+- 图案的 3 × 3 邻域只覆盖不超过一个单元的图形；超出单元很多的自定义图形会被截断。不重复（`no-repeat`）方向的单元边没有抗锯齿。
+- 颜料记录按图元各一条（包围盒不同），10 万个着色图元约 12.8 MB 记录表；图形与 LUT 按内容共用。
+
+### 2.13 P4 实施记录（2026-11-23）：阴影、透明组
+
+**IR**：新的 `Sink::begin_effect(&Effect)` / `Sink::end_effect()` 钩子（与 P2 标记、P3 扇形、trail 同一模式）：`Effect { shadow:
+Option<Shadow>, opacity }`，`Shadow { color, blur, offset, fill_only }`。`SceneSink` 记录成 `Prim::Effect` … `Prim::EndEffect`
+（一个图元的全部绘制；空组不记录），`TessSink` 不认领（默认实现返回 `false`、什么也不做），IR 重放到 `TessSink` 时也是空操作，
+所以 CPU 路径与 IR 重放逐字节不变（CPU 继续不画阴影、`opacity` 按颜料各乘一次）。
+
+- 谁开组：`shape::paint`（逐图元路径）与列式路径（每个视觉类 × 状态算一次）调 `shape::effect_of(st)`：G 的 `shadowColor` /
+  `shadowBlur` / `shadowOffsetX/Y`（与 G 的 canvas 渲染器一样，`shadowBlur > 0` 且颜色可见才有阴影；有填充时遮罩只取填充，
+  没有填充时取描边），以及填充、描边都可见且 `opacity < 1` 时的透明组（只有一种颜料时整体乘与逐颜料乘相同，不成组，不加任何东西）。
+  文字阴影：liquid `contentShadow*`、gauge `textShadow*`、标签 `labelShadow*`（`shape::shadow_of(opts, prefix)`），text mark 的
+  `shadow*` 走 `effect_of`。
+- 没有效果的图：IR 里没有任何新图元，编译、上传、`prepare`、`paint` 都不多一个 pass（`fx_counts == [0; 4]`、`fx_renders() == 0`，
+  `gpu_parity::charts_without_effects_have_no_effect_passes` 对 P3 的全部用例断言）。
+
+**GPU 编译（`crates/eguichart/src/gpu/effects.rs`，`gpu/scene.rs` 的子模块）**：后台按组的内容选画法。
+
+| 效果 | 组内容 | 画法 |
+|---|---|---|
+| 阴影 | 一个有填充的矩形 / 圆角矩形 / 圆 / 圆点 / 方点 | 解析式模糊阴影 pipeline（`shadows.wgsl`，48 B / 实例，画在图元之前）：直角矩形是 x、y 两个 erf 差的积（精确，A&S 7.1.26，误差 < 1.5e-7）；圆角（含圆）按 Evan Wallace 的做法，每行的 x 范围随圆角变，x 方向 erf 精确积分，y 方向 ±3σ 内 16 个中点；颜色 = shadowColor × 填充的 alpha |
+| 阴影 | 其余（线、面积、多边形、扇形、路径、文字） | 离屏：遮罩画进效果图集的一块（σ 大时按 ⌈σ·ppp / 3⌉ 降分辨率，核不超过 ±9 像素）→ 横向、纵向两遍可分离高斯（`blur.wgsl`，块外按 0）→ `composite.wgsl` 染色合成（手算双线性），画在图元之前 |
+| 透明组 | 一个点标记 / 圆 | 点 SDF 里精确合成：实例 `shape` 的高 16 位是 opacity，片元里 `s + fill·cf·(1 − s.a / opacity)`（颜色里已乘过 opacity，等于"先合成填充与描边、再整体乘"），不加 pass、实例不变大 |
+| 透明组 | 一个矩形 | 不需要：SDF 矩形的描边在外框内侧、填充在内框里，二者不相交，整体乘与逐颜料乘逐像素相同 |
+| 透明组 | 其余（扇形、多边形 + 描边、路径、地图） | 离屏：组内图元（颜色乘回 1 / opacity：实例经 `Compiler::a`，网格顶点在 drain 时）画进图集的一块，合成时整体乘 opacity |
+
+- 文字（egui 形状）进不了 GPU 图集：后台从 egui 字体图集（`Fonts::with_font_atlas`，新的默认方法）按 galley 的网格把字形光栅成遮罩
+  （每块几十 KB），上传时写进纹理 C，`prepare` 里复制进 A 再模糊。
+- **图集**：`GpuScene::upload`（后台）把全部块架子装箱进两张图表格式的纹理 A / B（宽取 max(最宽块, √总面积)，上限
+  `max_texture_dimension_2d` 与 8192；单块超过 4096 像素不做效果），每块一个视图统一变量（`translate = 块位置 / ppp − 块左上`）。
+  `prepare` 里只在还没画时画一次：内容 → A、文字遮罩 C → A、横向模糊 A → B、纵向模糊 B → A（模糊 pipeline 不混合、直接替换；
+  透明组的块不模糊、不被覆盖），自己的 encoder 立即提交（跳帧安全，与层缓存相同）；之后的静止帧只是合成实例的贴图。ppp 或拉伸与
+  上传时不同时不画（等新场景）：这几帧阴影不画、透明组直接画内容（逐颜料，与 CPU 相同）。层缓存在 `prepare` 里排在效果图集之后，
+  缓存层里的合成实例照样能贴。
+- 顺序：每个图元是"它的阴影 → 它本身"，与 canvas 相同（后一个柱子的阴影压在前一个柱子上）。合成实例不合批（每个一次绘制），
+  解析阴影与同类相邻实例照常合批；`merge_layers` 的包围盒口径加了这两类（`GpuSceneData::draw_bounds`）。
+- 新 pipeline：`PipelineKind::Shadows` / `Composite` / `Blur`（`warm_up` 一并编译）；`Composite` / `Blur` 的 group 1 用层缓存同一个
+  纹理布局（`textureLoad`，不用采样器）。
+
+**和设计 / G2 的出入：**
+
+- 用户要求的语义是"`opacity` 作用于整个形状"；G 的 canvas 渲染器实际是 `globalAlpha = opacity × fillOpacity`（填充）、
+  `opacity × strokeOpacity`（描边）分别画，即逐颜料（CPU 路径的行为）。GPU 路径按要求做真透明组，所以与 G2 浏览器快照在
+  "描边压住填充"的那一圈上会有差别（描边更实、底下的填充不透出来）。
+- G 的阴影偏移 / 模糊按逻辑像素（canvas 的 `shadowBlur` 不受变换影响；这里按 DPR 1 的观感取 σ = blur / 2 逻辑像素）。
+- 标签阴影的遮罩包含标签的描边圈（标签描边是 8 份偏移的文字）；图片（image mark、`contributor` 示例）没有阴影（egui 纹理进不了图集）。
+- 一个块里同时有文字和几何时，复制进来的文字遮罩会盖掉几何遮罩（目前的效果组里文字总是单独成组）。
+- 图集不进层缓存的 64 MB 预算（`GpuScene::bytes` 计入）。
+
+**验收：**
+
+- `gpu_parity::gpu_shadows_and_group_opacity_match_canvas_reference`（480×300，ppp 2 / 1，阈值同前：容差分 ≤ 0.01、严格分 ≤ 0.12）。
+  CPU 路径不画这些效果，参照在测试里逐像素合成：每个图元单独用 CPU 画（固定的比例尺定义域）——原样、填充与描边换成黑色（内容 alpha）、
+  只画黑色填充（G 的阴影遮罩）——再按 canvas 的顺序逐个合成（遮罩平移、σ = shadowBlur / 2 的可分离高斯、染色画在底下，再画图元；
+  透明组是图元以 opacity 1 画出的预乘颜色整体乘 opacity），全部在 gamma 空间、预乘。"CPU（无效果）"一列是 CPU 路径的图与同一参照的分数，
+  说明效果确实可见。文字用例的图元本身用 GPU 路径画（大字号时软件光栅与 GPU 采样的文字差异会主导严格分，与效果无关）。
+
+  | 用例 | 严格分 ppp 2 / 1 | 容差分 ppp 2 / 1 | CPU（无效果）严格 / 容差（ppp 2） | 解析阴影 / 合成 / 离屏块 / 模糊块 |
+  |---|---:|---:|---:|---|
+  | 6 根柱，阴影偏移 (6, 6)、blur 10 | 0.003 / 0.005 | 0.0002 / 0.0003 | 0.179 / 0.076 | 6 / 0 / 0 / 0 |
+  | 圆角柱（radius 10）+ 描边，阴影 blur 16 | 0.004 / 0.005 | 0.0000 / 0.0000 | 0.151 / 0.064 | 5 / 0 / 0 / 0 |
+  | 圆点，阴影 blur 8 | 0.005 / 0.004 | 0.0000 / 0.0000 | 0.277 / 0.107 | 5 / 0 / 0 / 0 |
+  | 折线（4 px），阴影偏移 (10, 10) | 0.011 / 0.011 | 0.0003 / 0.0002 | 0.490 / 0.219 | 0 / 1 / 1 / 1 |
+  | 面积（fillOpacity 0.85），阴影 blur 12 | 0.007 / 0.003 | 0.0001 / 0.0001 | 0.234 / 0.109 | 0 / 1 / 1 / 1 |
+  | 环（5 个扇形），阴影 blur 12 | 0.002 / 0.002 | 0.0000 / 0.0000 | 0.137 / 0.058 | 0 / 5 / 5 / 5 |
+  | 文字阴影（30 px） | 0.028 / 0.020 | 0.0019 / 0.0000 | 0.428 / 0.098 | 0 / 3 / 3 / 3 |
+  | 柱 + 3 px 描边，opacity 0.5 | 0.002 / 0.003 | 0.0006 / 0.0006 | 0.046 / 0.019 | 0 / 0 / 0 / 0（矩形不需要） |
+  | 重叠的菱形 + 5 px 描边，opacity 0.5 | 0.010 / 0.010 | 0.0042 / 0.0035 | 0.073 / 0.034 | 0 / 0 / 0 / 0（点 SDF 内合成） |
+  | 重叠的三角形 + 6 px 描边，opacity 0.6 | 0.008 / 0.015 | 0.0004 / 0.0001 | 0.026 / 0.012 | 0 / 3 / 3 / 0 |
+  | 饼 + 6 px 白描边，opacity 0.6 | 0.008 / 0.015 | 0.0012 / 0.0013 | 0.041 / 0.013 | 0 / 5 / 5 / 0 |
+
+  每个用例还断言：第二帧图像相同、效果图集只画一次（`fx_renders()` 为 1，没有离屏块时为 0）。
+  `charts_without_effects_have_no_effect_passes`：P3 的全部用例 `fx_counts == [0; 4]`、`fx_renders() == 0`。
+- trail（`opacity` 0.55 / 0.6 的半透明用例）：单个只有一种颜料的图元（trail、一条线、一块填充）不成组，P2 / P3 的 trail 对照不变。
+- CPU 路径 PNG：`/tmp/g2-resolved-v4` 429 张与 59260cd（`/tmp/gpu-p4/eg-fp`）逐字节相同（效果提交之后、与渐变 / 图案分支合并之后各比一次）；
+  IR 重放（`tests/scene.rs`）逐字节相同。没有改 termchart。
+- GPU 画廊 429 个：成功 424、空图 5、错误 0、崩溃 0。逐张看过带阴影的示例（`style__graphic__mark`、`general__interval__interval-style`、
+  `general__point__point-style`、`general__line__line-style`、`style__graphic__line`、`general__radial__apple-activity`、
+  `style__graphic__text`（liquid 文字阴影）、`general__gauge__gauge-custom-style`（文字的粉色光晕）、`style__pattern__custom-pattern-with-g-api`
+  （图案 + 阴影））。`composition__facet__rect-ring` 的 `shadowColor: "color"` 不是合法颜色，canvas 也不画。
+- G2 快照对照（GPU 后端，344 张）：容差分 0.071 / 中位数 0.033 / p90 0.199 / 严格分 0.336，与合并前相同（快照里几乎没有阴影）。
+- `gpu_perf_gates`（100 万点散点，没有效果）：静止帧 UI p50 / p99 2.8 / 3.7 µs，全量重画约 77 ms，静止帧约 0.56 ms，4 层——没有多出 pass。
+
+### 2.14 P4 顺带（2026-11-23）：CPU `fill_polygon` 抗锯齿法线、截图里的小问题
+
+**`canvas::fill_polygon` / `feather_ring` 的羽化法线（用户授权改 CPU PNG）。** 法线 `vec2(e.y, -e.x) · -sign` 在两种绕向下都朝里
+（§2.10），于是"不透明内圈"在外、"透明外圈"在内：CPU 的每个多边形填充（面积、多边形、漏斗、地图、扇形的 CPU 多边形、渐变填充、
+图例方块……）都是外扩半个物理像素的硬边，半透明时边内还有一圈叠两次的深色；带洞环的洞同样。改成 `· sign`（两处），加了
+`fill_polygon_feather_straddles_the_edge_for_both_windings`。内缩之后，尖刺面积最左端的内圈会自交成"8"字形（三角化本身正确），
+`dense_spiky_area_fill_has_no_overlapping_interior_triangles` 原来用鞋带面积作参照，在那里偏小，改成逐列检查三角形竖直截面不重叠。
+
+- CPU 画廊：429 张里 248 张变了（只有边缘像素）。逐张放大看过样本：图例方块、`area-basic` 的下沿、`rect-pie` 的扇形边——
+  原来是阶梯状硬边、半透明面积底边有一条深色带，现在是正常的抗锯齿边。
+- G2 快照对照（344 张，CPU 后端）：容差分均值 0.073 → **0.072**，中位数 0.035 → 0.035，p90 0.204 → **0.201**，<0.1 的 256 → **258**，
+  严格分均值 0.341 → **0.337**（GPU 后端 0.072 / 0.034 / 0.200 / 0.337 → 0.071 / 0.033 / 0.199 / 0.336：GPU 上的网格填充也走这段代码）。
+- trail 对照的阈值收回到通常的 0.01 / 0.12（§2.10 放宽到 0.02 / 0.15 的唯一用例）：严格分 / 容差分最大 0.033 / 0.0019。
+  其余用例本来就是通常阈值，没有因为这个放宽过的。
+
+**截图里的三个小问题（§2.11 末）。** 都在两条路径共用的 eguichart 代码里修，termchart 没有改（终端输出逐字节不变）。
+
+1. **仪表盘的数值压在指针圆心上。** G2 gauge 的文字放在绘图区 (50%, 60%)，按默认 640×480 设计（文字离圆心约 45 px）；文档里
+   208 px 高的仪表盘，60% 只比圆心低 10 px，正好压在半径 10、描边 4 的圆心上。G2 写死 `pinFill: '#fff'`，深色下白色圆心上的灰字更难读。
+   - `shape::paint_gauge_text`：没有 `textY`、默认圆心会碰到 60% 处的文字时，把文字块推到"圆心下沿 + 2 px + 半个块高"（多行文字按
+     整块：G2 示例 `得分：…\n占比：…`）；够高的仪表盘（G2 画廊、G2 快照）位置不变。
+   - `theme::view_theme` 加 `gauge.pinFill` = 纸色（主题底色 > 宿主背景 > #fff），默认圆心用它：浅色仍是白色（与 G2 相同），
+     深色是背景色（空心圆）。
+2. **30 万个分类的柱图**：
+   - **刻度**：G2 / @antv/component 对离散轴的每个分类都画刻度（`labelAutoHide` 只隐藏文字），30 万根刻度叠成一条实心粗线。
+     `axis::finish_linear` 先算刻度像素位置，相邻刻度不到 2 px（像素网格分不开）时按 1 / 2 / 5 × 10ⁿ 的步长抽到间距 ≥ 4 px
+     （30 万 → 步长 2000，约 150 根、间距约 6 px），抽掉的刻度连同标签 / 网格线都不建（也省掉 30 万次文字测量）；
+     不那么密的轴与 G2 一样全画（画廊的 K 线图约 2.5 px 一根，不变）。
+   - **深色下的色带**：每根柱约 0.003 px 宽，几百次极低覆盖率的混合既到不了柱色，8 位帧缓冲逐次取整又让 R / G / B 停在不同的值上，
+     CPU（网格）和 GPU（矩形 SDF）都一样。`paint.rs` 的 `BarColumn`：直角坐标、普通实色矩形柱（无描边 / 圆角 / 内缩 / minWidth）
+     沿带方向窄于 1 像素时，同一像素列里连续、同样式的柱合成一根（带方向取并集，值方向取外包络——与折线 / 面积的按像素列 M4 一致），
+     逐图元路径和列式快路径都接上。结果是实心的柱色，30 万个矩形降到约 900 个。代价：列内取最高的柱，数据噪声大时峰间的谷底看起来更尖。
+3. **Live Panel 的值标签"压在轴上"**：showcase 的 endpoints 横向条形图，`overflowHide` 标签贴条尾右对齐；标签宽度刚好等于条长时
+   （"141" 在 20 px 的条里）左端顶到 y 轴，读起来像 "/api/pay -141"。`label::transforms` 的 overflowHide 对直角坐标的矩形图元
+   再要求标签离"没贴着的边"至少 2 px，放不下就隐藏（G2 只做包含判断，这里比 G2 稍严）。
+
+CPU 画廊（对修完 `fill_polygon` 的 59260cd）因此变了 2 张：`component__label__overflowHide`（E 柱的 "13%" 被隐藏；G2 自己的快照
+`alphabetIntervalLabelOverflowHide` 同样隐藏这一个）、`style__graphic__gauge`（两行文字移到圆心下面）。测试：
+`shape::tests::gauge_text_moves_below_the_pin_only_when_g2_position_overlaps_it`、`theme::tests::gauge_pin_fill_follows_the_paper_colour`、
+`axis::tests::*`、`label::tests::overflow_hide_keeps_clear_of_the_bar_start_for_end_anchored_labels`、`tests/subpixel_bars.rs`。
+
+**P4 验收汇总（合并后）**：
+
+- termchart v4 画廊 100×30（`TERMCHART_IMAGE_CACHE=/tmp/g2-images`）与 master 逐字节相同（0 / 858，除 `report.md`）。
+- CPU 画廊 PNG 与 master 相比的变化只来自 `fill_polygon` 与上面的修正（见上）；渐变 / 图案 / 阴影 / 透明组不改 CPU 输出。
+- GPU 画廊 429 个：成功 424、空图 5、错误 0、崩溃 0。
+- G2 快照对照：CPU 0.072 / 0.035 / 0.201 / 严格 0.337，GPU 0.071 / 0.033 / 0.199 / 严格 0.336（GPU ≤ CPU；快照里几乎没有渐变 / 图案 / 阴影，
+  所以这一版的效果主要靠 §2.12 / §2.13 的专项对照和画廊目测）。
+- 应用截图（浅色 / 深色，GPU 路径；`style__graphic__*`、`style__pattern__*` 等 17 个 G2 示例放进一篇 Markdown、远程图片换成本地副本；
+  chart-authoring 仪表盘；big.md 的 30 万柱；Live Panel showcase）逐张看过。
 
 ## 3. 渲染架构
 
@@ -1067,7 +1298,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 | **P1 场景 IR + 后台布局** | **已完成**（§2.7；出入见 §2.7 末）。`scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 追加的场景构建也放进已有的后台 prepare 任务（push + prepare 已在后台，e2b37f5） | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
 | **P2 点、线** | **已完成**（§2.8；列式快路径在 P3 开头补上，§2.11；金字塔接入留给 P7，出入见 §2.8 末）。点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
 | **P3 矩形、面积、多边形** | **已完成**（§2.9～§2.11：SDF 与 parity 见 §2.9，trail / 合并层见 §2.10，列式快路径与打开大文档见 §2.11；出入见各节）。圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
-| **P4 渐变、效果** | 渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
+| **P4 渐变、效果** | **已完成**（§2.12 渐变 / 图案，§2.13 阴影 / 透明组，§2.14 CPU `fill_polygon` 法线与截图里的小问题；出入见各节）。渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
 | **P5 密度、超大数据** | 层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
 | **P6 动画** | from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |
 | **P7 拾取、交互** | GPU 状态字节 buffer（选中、图例过滤局部写入）、框选的区域查询、slider / 缩放走 uniform、精确形状测试 | — | 交互回归测试（现有 `interact.rs` 测试两条路径都跑） |

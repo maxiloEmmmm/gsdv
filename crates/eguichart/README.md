@@ -35,7 +35,11 @@ for a in r.actions {
   多边形 earcut + 1 px 羽化）的网格；文字仍是 egui 形状），`show_scene` 每个 GPU 层只加一个 egui-wgpu paint 回调，
   滚动 / resize 拉伸只改 32 B 的视图统一变量；超过 2 万实例的层画进层缓存纹理（场景到达时在后台分配，
   所有图合计 64 MB，超出按最近使用回收），静止帧只贴图。
-  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8、§2.9。
+  效果（P4）也在 shader 里逐像素算：渐变 LUT（G2 `l(…)` / `r(…)`、CSS linear / radial / conic，含渐变描边）、
+  程序化图案（dots / lines / squares、自定义图形树、`p(a)url` 图片图案）、阴影（矩形 / 圆的解析式模糊；其余形状与文字走
+  离屏遮罩 + 两遍可分离高斯模糊）、透明组（`opacity` 作用于填充 + 描边整体）。CPU 路径照旧（图案画代表色、不画阴影），
+  没有效果的图不多任何 pass。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.14。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
@@ -100,7 +104,8 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 GPU 与 CPU 的图像对照：
 `cargo test -p eguichart --features gpu,offscreen --test gpu_parity -- --nocapture`（点的 12 种 shape、散点、
 折线 / 虚线 / 粗线、混合图，以及柱 / 堆叠 / 分组 / 热力 / 直方、饼 / 环 / 玫瑰 / 径向柱、面积、多边形、箱线、漏斗、
-link、vector、桑基、弦图、带洞的地图；层缓存与显存预算；容差分 ≤ 0.01）。
+link、vector、桑基、弦图、带洞的地图；trail；层缓存与显存预算；P4 的渐变 / 图案 / 阴影 / 透明组——CPU 画不出的效果用测试里的
+逐像素参照；容差分 ≤ 0.01、严格分 ≤ 0.12）。
 
 性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
 100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
@@ -164,9 +169,11 @@ G2 快照里多行文字的行距是 1.8 倍字号：那是 G `measureFont` 在 
 headless 渲染后读回）：
 
 ```text
-cpu: rendered 344 | tolerant mean 0.073 median 0.035 p90 0.204 | <0.1 256 0.1-0.2 53 0.2-0.3 23 0.3-0.5 12 >=0.5 0 | strict mean 0.341
-gpu: rendered 344 | tolerant mean 0.072 median 0.034 p90 0.200 | <0.1 258 0.1-0.2 51 0.2-0.3 24 0.3-0.5 11 >=0.5 0 | strict mean 0.337
+cpu: rendered 344 | tolerant mean 0.072 median 0.035 p90 0.201 | <0.1 258 0.1-0.2 51 0.2-0.3 24 0.3-0.5 11 >=0.5 0 | strict mean 0.337
+gpu: rendered 344 | tolerant mean 0.071 median 0.033 p90 0.199 | <0.1 258 0.1-0.2 52 0.2-0.3 23 0.3-0.5 11 >=0.5 0 | strict mean 0.336
 ```
+
+（P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 / 严格 0.341，GPU 0.072 / 0.034 / 0.200 / 0.337。）
 
 最差的剩余类别：pack / circlePack 布局、chord、地图投影、facetCircle 的格子尺寸、只有图例 / 坐标轴的
 mock 组件（图例行高与位置）、`unemploymentChoropleth`（提取出的 spec 里 TSV 数据没有解析，join 全部落空）。
