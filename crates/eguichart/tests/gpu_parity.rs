@@ -574,7 +574,7 @@ fn run_case(
             .count(),
         g.layers.len()
     );
-    (strict as f64, tolerant as f64, g.counts, layers)
+    (strict, tolerant, g.counts, layers)
 }
 
 #[test]
@@ -599,4 +599,39 @@ fn gpu_rects_sectors_areas_polygons_match_cpu() {
         }
     }
     assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+/// 层缓存的显存预算：三张 25.6 MB 缓存的大图超出 64 MB 时回收最久没画的那张；它再被画时重新分配，图像不变。
+#[test]
+fn layer_cache_budget_evicts_least_recent_chart_and_reallocates() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let spec = cells_spec(160);
+    let (w, h, ppp) = (1600, 1000, 2.0);
+    let cpu = {
+        let mut chart = Chart::from_json(&spec).expect("cells");
+        off.render(&mut chart, w, h, &state, std::time::Instant::now(), ppp)
+    };
+    let mut charts: Vec<Chart> = (0..3)
+        .map(|_| Chart::from_json(&spec).expect("cells"))
+        .collect();
+    for chart in &mut charts {
+        let _ = goff
+            .render(&mut off, chart, w, h, &state, ppp)
+            .expect("gpu render");
+    }
+    let budget = eguichart::gpu::scene::LAYER_CACHE_BUDGET;
+    let used = goff.gpu.layer_cache_bytes();
+    println!("layer cache bytes after 3 charts: {used}");
+    assert!(used <= budget, "{used} > {budget}");
+    // 第一张已被回收：再画时重新分配并重画缓存。
+    let img = goff
+        .render(&mut off, &mut charts[0], w, h, &state, ppp)
+        .expect("gpu render");
+    let (strict, tolerant) = scores(&cpu, &img);
+    println!("re-allocated cache strict {strict:.4} tolerant {tolerant:.4}");
+    assert!(goff.gpu.layer_cache_bytes() <= budget);
+    assert!(tolerant <= 0.01 && strict <= 0.12, "{strict} {tolerant}");
 }

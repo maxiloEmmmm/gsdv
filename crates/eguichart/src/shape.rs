@@ -500,7 +500,7 @@ pub fn sector_of(pts: &[Pos2], c: Pos2) -> Option<(f32, f32, f32, f32)> {
         hi = hi.max(a);
     }
     let span = hi - lo;
-    if !(span > 1e-4) {
+    if span.is_nan() || span <= 1e-4 {
         return None;
     }
     let mut area = 0.0f64;

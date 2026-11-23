@@ -226,7 +226,8 @@ impl SceneJob {
             );
             timings.tessellate = t.elapsed();
             let t = Instant::now();
-            let (scene, shapes) = crate::gpu::scene::GpuScene::upload(gpu, data);
+            let (scene, shapes) =
+                crate::gpu::scene::GpuScene::upload(gpu, data, self.size, self.ppp);
             timings.upload = t.elapsed();
             gpu_scene = Some(Arc::new(scene));
             Some((shapes, self.record_ir.then_some(ir), pending, missing))

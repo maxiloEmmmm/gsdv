@@ -65,6 +65,8 @@ pub struct ChartGpu {
     /// MSAA 采样数（与 egui 的渲染 pass 一致）。
     pub sample_count: u32,
     pipelines: Arc<Mutex<Pipelines>>,
+    /// 层缓存纹理的显存预算（所有图共用，按最近使用回收）。
+    pub(crate) cache_budget: Arc<scene::CacheBudget>,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -140,6 +142,7 @@ impl ChartGpu {
             target_format,
             sample_count: sample_count.max(1),
             pipelines: Arc::default(),
+            cache_budget: Arc::default(),
         }
     }
 

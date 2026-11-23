@@ -19,10 +19,15 @@ use egui::epaint::{Mesh, TextureId};
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 /// 一层的实例数超过它就画进层缓存纹理（静止帧只贴图；docs/eguichart-gpu-design.md §3.6）。
 pub const LAYER_CACHE_INSTANCES: usize = 20_000;
+
+/// 层缓存纹理的显存预算（docs/eguichart-gpu-design.md §6.4：每个文档 64 MB）。超出时按最近使用回收
+/// 其他图（通常是滚出可见区、不再画的图）的缓存纹理；CPU 侧与实例 buffer 保留。
+pub const LAYER_CACHE_BUDGET: u64 = 64 << 20;
 
 /// 层缓存：一层画进图表大小的透明纹理（物理像素），键是（像素尺寸、拉伸、ppp）。
 struct LayerCache {
@@ -30,6 +35,151 @@ struct LayerCache {
     bind: wgpu::BindGroup,
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// 纹理里已经画好这一层。
+    valid: bool,
+    /// 纹理字节数。
+    bytes: u64,
+}
+
+/// 一层的缓存槽：纹理在场景到达时（后台）分配，被预算回收后为 `None`。
+pub(crate) struct CacheSlot {
+    tex: Mutex<Option<LayerCache>>,
+    last: AtomicU64,
+}
+
+/// 全部图共用的层缓存预算（[`ChartGpu`] 持有）。
+#[derive(Default)]
+pub(crate) struct CacheBudget {
+    clock: AtomicU64,
+    slots: Mutex<Vec<Weak<CacheSlot>>>,
+}
+
+impl CacheBudget {
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// 登记一个刚分配的槽；总量超出预算时回收最久没用的其他槽的纹理。
+    fn admit(&self, slot: &Arc<CacheSlot>) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.retain(|w| w.strong_count() > 0);
+        if !slots
+            .iter()
+            .any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(slot)))
+        {
+            slots.push(Arc::downgrade(slot));
+        }
+        let live: Vec<Arc<CacheSlot>> = slots.iter().filter_map(Weak::upgrade).collect();
+        drop(slots);
+        let bytes = |s: &CacheSlot| {
+            s.tex
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map_or(0, |c| c.bytes)
+        };
+        let mut used: u64 = live.iter().map(|s| bytes(s)).sum();
+        while used > LAYER_CACHE_BUDGET {
+            let Some(victim) = live
+                .iter()
+                .filter(|s| !Arc::ptr_eq(s, slot) && bytes(s) > 0)
+                .min_by_key(|s| s.last.load(Ordering::Relaxed))
+            else {
+                break;
+            };
+            let freed = victim
+                .tex
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .map_or(0, |c| c.bytes);
+            used -= freed;
+        }
+    }
+
+    /// 现有缓存纹理的总字节数（测试、诊断）。
+    pub(crate) fn used(&self) -> u64 {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|s| {
+                s.tex
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map_or(0, |c| c.bytes)
+            })
+            .sum()
+    }
+}
+
+impl ChartGpu {
+    /// 层缓存纹理现在占用的显存（字节；所有图合计，上限 [`LAYER_CACHE_BUDGET`]）。
+    pub fn layer_cache_bytes(&self) -> u64 {
+        self.cache_budget.used()
+    }
+}
+
+/// 层缓存的键：（物理像素尺寸、拉伸、ppp）。
+fn cache_key(size: Vec2, scale: Vec2, ppp: f32) -> ([u32; 2], [u32; 2], u32) {
+    let px = [
+        (size.x * ppp).round().max(1.0) as u32,
+        (size.y * ppp).round().max(1.0) as u32,
+    ];
+    (px, [scale.x.to_bits(), scale.y.to_bits()], ppp.to_bits())
+}
+
+/// 分配一张层缓存纹理（还没有内容）。
+fn new_cache(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    format: wgpu::TextureFormat,
+    key: ([u32; 2], [u32; 2], u32),
+) -> Option<LayerCache> {
+    let px = key.0;
+    let max = device.limits().max_texture_dimension_2d;
+    if px[0] > max || px[1] > max {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("eguichart layer cache"),
+        size: wgpu::Extent3d {
+            width: px[0],
+            height: px[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("eguichart layer cache"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    Some(LayerCache {
+        key,
+        bind,
+        _texture: texture,
+        view,
+        valid: false,
+        bytes: u64::from(px[0]) * u64::from(px[1]) * 4,
+    })
 }
 use termchart::image::ImageStore;
 use wgpu::util::DeviceExt;
@@ -520,7 +670,7 @@ impl Compiler<'_> {
         }
         let (r0, r1) = (s.r0.max(0.0), s.r1);
         let span = (s.a1 - s.a0).clamp(0.0, 2.0 * PI);
-        if !(r1 > r0 && span > 0.0) || !s.center.x.is_finite() || !s.center.y.is_finite() {
+        if !(r1 > r0 && span > 0.0 && s.center.x.is_finite() && s.center.y.is_finite()) {
             return None;
         }
         let mut corner = s.corner.max(0.0).min((r1 - r0) / 2.0);
@@ -672,7 +822,8 @@ pub struct GpuScene {
     blit: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    caches: Mutex<HashMap<usize, LayerCache>>,
+    caches: HashMap<usize, Arc<CacheSlot>>,
+    budget: Arc<CacheBudget>,
     pipelines_format: wgpu::TextureFormat,
     /// 上传的字节数。
     pub bytes: u64,
@@ -692,7 +843,8 @@ impl std::fmt::Debug for GpuScene {
 
 impl GpuScene {
     /// 上传（后台线程；pipeline 已 `warm_up` 时不编译）。返回场景与 egui 形状（局部坐标）。
-    pub fn upload(gpu: &ChartGpu, data: GpuSceneData) -> (GpuScene, Output) {
+    /// `size` / `ppp` 是图表的逻辑尺寸与像素比：实例多的层在这里（后台）分配层缓存纹理（§5.2）。
+    pub fn upload(gpu: &ChartGpu, data: GpuSceneData, size: Vec2, ppp: f32) -> (GpuScene, Output) {
         let device = &gpu.device;
         let buffer = |label: &str, contents: &[u8], usage| {
             (!contents.is_empty()).then(|| {
@@ -735,7 +887,7 @@ impl GpuScene {
         ));
         let (uniform, bind_group) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
         let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
-        let heavy = data
+        let heavy: Vec<bool> = data
             .layers
             .iter()
             .map(|l| match l {
@@ -759,6 +911,22 @@ impl GpuScene {
             label: Some("eguichart layer cache"),
             ..Default::default()
         });
+        let texture_layout = gpu.texture_layout();
+        let budget = gpu.cache_budget.clone();
+        let mut caches = HashMap::new();
+        for (layer, _) in heavy.iter().enumerate().filter(|(_, h)| **h) {
+            let key = cache_key(size, Vec2::splat(1.0), ppp);
+            if let Some(cache) =
+                new_cache(device, &texture_layout, &sampler, gpu.target_format, key)
+            {
+                let slot = Arc::new(CacheSlot {
+                    tex: Mutex::new(Some(cache)),
+                    last: AtomicU64::new(budget.tick()),
+                });
+                budget.admit(&slot);
+                caches.insert(layer, slot);
+            }
+        }
         let bytes = points.as_ref().map_or(0, |b| b.size())
             + segments.as_ref().map_or(0, |b| b.size())
             + rects.as_ref().map_or(0, |b| b.size())
@@ -786,9 +954,10 @@ impl GpuScene {
             cache_uniform,
             cache_bind,
             blit: gpu.pipeline(PipelineKind::Blit),
-            texture_layout: gpu.texture_layout(),
+            texture_layout,
             sampler,
-            caches: Mutex::new(HashMap::new()),
+            caches,
+            budget,
             pipelines_format: gpu.target_format,
             bytes,
             counts: [
@@ -816,7 +985,10 @@ impl GpuScene {
         self.heavy.get(layer).copied().unwrap_or(false)
     }
 
-    /// 层缓存（`prepare` 里调用）：键变了（尺寸、拉伸、ppp）才重画进纹理。返回是否有可用的缓存。
+    /// 层缓存（`prepare` 里调用）：纹理在场景到达时已经分配（后台），这里只在内容还没画时画一次。
+    /// 返回是否有可用的缓存。键（尺寸、拉伸、ppp）与分配时不同（resize 拉伸期间、ppp 变了）时不缓存、
+    /// 不分配，直接画这一层，等新场景；纹理被预算回收后这张图又被画时，才在这里重新分配（例外，§5.2）。
+    /// `realloc` 为真时键不同也重新分配（离屏计时用）。
     ///
     /// 缓存用自己的 encoder 画并**立即提交**，不录进 egui 的 encoder：eframe 在 `prepare` 之后还可能跳过这一帧
     /// （surface 超时 / 窗口被遮挡时 `get_current_texture` 失败），那时 egui 的 encoder 被丢弃不提交，
@@ -830,100 +1002,90 @@ impl GpuScene {
         size: Vec2,
         scale: Vec2,
         ppp: f32,
+        realloc: bool,
     ) -> bool {
         let Some(SceneLayer::Gpu(items)) = self.layers.get(layer) else {
             return false;
         };
-        let px = [
-            (size.x * ppp).round().max(1.0) as u32,
-            (size.y * ppp).round().max(1.0) as u32,
-        ];
-        let max = device.limits().max_texture_dimension_2d;
-        if px[0] > max || px[1] > max {
+        let Some(slot) = self.caches.get(&layer) else {
             return false;
-        }
-        let key = (px, [scale.x.to_bits(), scale.y.to_bits()], ppp.to_bits());
-        let mut caches = self.caches.lock().unwrap_or_else(|e| e.into_inner());
-        if caches.get(&layer).is_some_and(|c| c.key == key) {
-            return true;
-        }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eguichart layer cache"),
-            size: wgpu::Extent3d {
-                width: px[0],
-                height: px[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.blit_format(),
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eguichart layer cache"),
-            layout: &self.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        let uniform = ViewUniform {
-            screen_points: [px[0] as f32 / ppp, px[1] as f32 / ppp],
-            ppp,
-            _pad: 0.0,
-            translate: [0.0; 2],
-            scale: [scale.x, scale.y],
         };
-        queue.write_buffer(&self.cache_uniform, 0, bytemuck::bytes_of(&uniform));
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("eguichart layer cache"),
-        });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("eguichart layer cache"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let clip = Rect::from_min_size(Pos2::ZERO, size);
-            self.draw_with(
-                &mut pass,
-                items.clone(),
-                &uniform,
-                clip,
-                px,
-                &self.cache_bind,
-            );
+        let key = cache_key(size, scale, ppp);
+        slot.last.store(self.budget.tick(), Ordering::Relaxed);
+        let mut tex = slot.tex.lock().unwrap_or_else(|e| e.into_inner());
+        let mut admit = false;
+        let fresh = match tex.as_ref() {
+            Some(c) => c.key != key,
+            None => true,
+        };
+        if fresh {
+            if !realloc && (tex.is_some() || scale != Vec2::splat(1.0)) {
+                return false;
+            }
+            {
+                let Some(cache) = new_cache(
+                    device,
+                    &self.texture_layout,
+                    &self.sampler,
+                    self.blit_format(),
+                    key,
+                ) else {
+                    return false;
+                };
+                *tex = Some(cache);
+                admit = true;
+            }
         }
-        queue.submit([encoder.finish()]);
-        caches.insert(
-            layer,
-            LayerCache {
-                key,
-                bind,
-                _texture: texture,
-                view,
-            },
-        );
+        let Some(cache) = tex.as_mut() else {
+            return false;
+        };
+        if !cache.valid {
+            let px = key.0;
+            let uniform = ViewUniform {
+                screen_points: [px[0] as f32 / ppp, px[1] as f32 / ppp],
+                ppp,
+                _pad: 0.0,
+                translate: [0.0; 2],
+                scale: [scale.x, scale.y],
+            };
+            queue.write_buffer(&self.cache_uniform, 0, bytemuck::bytes_of(&uniform));
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("eguichart layer cache"),
+            });
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("eguichart layer cache"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &cache.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let clip = Rect::from_min_size(Pos2::ZERO, size);
+                self.draw_with(
+                    &mut pass,
+                    items.clone(),
+                    &uniform,
+                    clip,
+                    px,
+                    &self.cache_bind,
+                );
+            }
+            queue.submit([encoder.finish()]);
+            cache.valid = true;
+        }
+        drop(tex);
+        if admit {
+            self.budget.admit(slot);
+        }
         true
     }
 
@@ -941,8 +1103,11 @@ impl GpuScene {
         ppp: f32,
         screen_px: [u32; 2],
     ) -> bool {
-        let caches = self.caches.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(cache) = caches.get(&layer) else {
+        let Some(slot) = self.caches.get(&layer) else {
+            return false;
+        };
+        let tex = slot.tex.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(cache) = tex.as_ref().filter(|c| c.valid) else {
             return false;
         };
         let _ = &cache.view;
@@ -1092,6 +1257,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                 self.size,
                 self.scale,
                 screen.pixels_per_point,
+                false,
             );
         }
         Vec::new()
@@ -1186,7 +1352,7 @@ impl GpuScene {
         if cached {
             for layer in 0..self.layers.len() {
                 if self.is_cached_layer(layer) {
-                    self.ensure_cache(device, &gpu.queue, layer, size, Vec2::splat(1.0), ppp);
+                    self.ensure_cache(device, &gpu.queue, layer, size, Vec2::splat(1.0), ppp, true);
                 }
             }
         }
