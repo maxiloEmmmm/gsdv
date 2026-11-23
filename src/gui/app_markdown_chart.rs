@@ -86,7 +86,7 @@ impl GsdvGuiApp {
         render_state: Option<&eguichart::gpu::egui_wgpu::RenderState>,
     ) {
         if std::env::var_os("GSDV_CHART_GPU").is_some_and(|v| v == "0") {
-            log::info!("gsdv: chart GPU backend disabled by GSDV_CHART_GPU=0");
+            eprintln!("gsdv: chart GPU backend disabled by GSDV_CHART_GPU=0");
             return;
         }
         let Some(render_state) = render_state else {
@@ -94,7 +94,7 @@ impl GsdvGuiApp {
         };
         let gpu = eguichart::gpu::ChartGpu::from_render_state(render_state);
         if gpu.is_software() {
-            log::info!(
+            eprintln!(
                 "gsdv: software adapter ({}), charts use the CPU path",
                 gpu.info.name
             );
@@ -107,7 +107,7 @@ impl GsdvGuiApp {
             let gpu = tokio::task::spawn_blocking(move || {
                 let started = std::time::Instant::now();
                 gpu.warm_up();
-                log::info!(
+                eprintln!(
                     "gsdv: chart pipelines compiled on {} in {:?}",
                     gpu.info.name,
                     started.elapsed()

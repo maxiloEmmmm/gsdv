@@ -144,6 +144,64 @@ struct Case {
     scale: f32,
 }
 
+/// 同一组用例，图表不在原点（应用里的情况：预览里的图表、滚动），层缓存的贴图位置要对。
+#[test]
+fn gpu_matches_cpu_when_chart_is_not_at_origin() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::var_os("EGUICHART_PARITY_DIR").map(std::path::PathBuf::from);
+    let mut off = Offscreen::new();
+    // 应用的 surface 是 Bgra8Unorm（macOS / Metal）：用同样的目标格式。
+    let gpu = ChartGpu::new(
+        gpu.device.clone(),
+        gpu.queue.clone(),
+        gpu.info.clone(),
+        eguichart::gpu::wgpu::TextureFormat::Bgra8Unorm,
+        1,
+    );
+    let mut goff = GpuOffscreen::new(gpu);
+    goff.origin = egui::vec2(37.5, 61.0);
+    let state = ChartState::default();
+    let mut failures = Vec::new();
+    for (name, spec) in [
+        ("offset_scatter_2k", scatter_spec(2000)),
+        ("offset_scatter_30k_cached", scatter_spec(30_000)),
+        ("offset_lines", lines_spec()),
+    ] {
+        let mut cpu_chart = Chart::from_json(&spec).expect(name);
+        let cpu = off.render(
+            &mut cpu_chart,
+            480,
+            300,
+            &state,
+            std::time::Instant::now(),
+            2.0,
+        );
+        let mut gpu_chart = Chart::from_json(&spec).expect(name);
+        // 两帧：第一帧建层缓存（之前先有一帧被 eframe 跳过），第二帧只贴图。
+        goff.skip_first_frame = true;
+        let _ = goff
+            .render(&mut off, &mut gpu_chart, 480, 300, &state, 2.0)
+            .expect("gpu render");
+        let gpu_img = goff
+            .render(&mut off, &mut gpu_chart, 480, 300, &state, 2.0)
+            .expect("gpu render");
+        let (strict, tolerant) = scores(&cpu, &gpu_img);
+        println!("{name:<28} strict {strict:.4} tolerant {tolerant:.4}");
+        if let Some(dir) = &dir {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = cpu.save_png(&dir.join(format!("{name}_cpu.png")));
+            let _ = gpu_img.save_png(&dir.join(format!("{name}_gpu.png")));
+        }
+        if tolerant > 0.01 || strict > 0.12 {
+            failures.push(format!("{name}: strict {strict:.4} tolerant {tolerant:.4}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "GPU/CPU parity off origin: {failures:?}"
+    );
+}
+
 #[test]
 fn gpu_points_and_lines_match_cpu_within_tolerance() {
     let Some(gpu) = gpu() else { return };

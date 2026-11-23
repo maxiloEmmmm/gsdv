@@ -532,13 +532,16 @@ impl GpuScene {
         self.heavy.get(layer).copied().unwrap_or(false)
     }
 
-    /// 层缓存（`prepare` 里调用，用 egui 的 encoder）：键变了（尺寸、拉伸、ppp）才重画进纹理。
-    /// 返回是否有可用的缓存。
+    /// 层缓存（`prepare` 里调用）：键变了（尺寸、拉伸、ppp）才重画进纹理。返回是否有可用的缓存。
+    ///
+    /// 缓存用自己的 encoder 画并**立即提交**，不录进 egui 的 encoder：eframe 在 `prepare` 之后还可能跳过这一帧
+    /// （surface 超时 / 窗口被遮挡时 `get_current_texture` 失败），那时 egui 的 encoder 被丢弃不提交，
+    /// 缓存却已经标成有效，之后每帧都贴一张空纹理（应用里 2 万点以上的图层整层消失就是这个原因）。
+    /// 自己提交的命令排在这一帧 egui 的提交之前，顺序不变。
     fn ensure_cache(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
         layer: usize,
         size: Vec2,
         scale: Vec2,
@@ -597,6 +600,9 @@ impl GpuScene {
             scale: [scale.x, scale.y],
         };
         queue.write_buffer(&self.cache_uniform, 0, bytemuck::bytes_of(&uniform));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("eguichart layer cache"),
+        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("eguichart layer cache"),
@@ -624,6 +630,7 @@ impl GpuScene {
                 &self.cache_bind,
             );
         }
+        queue.submit([encoder.finish()]);
         caches.insert(
             layer,
             LayerCache {
@@ -787,7 +794,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        encoder: &mut wgpu::CommandEncoder,
+        _encoder: &mut wgpu::CommandEncoder,
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         self.scene.write_view(
@@ -798,7 +805,6 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             self.scene.ensure_cache(
                 device,
                 queue,
-                encoder,
                 self.layer,
                 self.size,
                 self.scale,
@@ -895,21 +901,11 @@ impl GpuScene {
         let period = f64::from(gpu.queue.get_timestamp_period());
         let size = Vec2::from(size_points);
         if cached {
-            let mut encoder = device.create_command_encoder(&Default::default());
             for layer in 0..self.layers.len() {
                 if self.is_cached_layer(layer) {
-                    self.ensure_cache(
-                        device,
-                        &gpu.queue,
-                        &mut encoder,
-                        layer,
-                        size,
-                        Vec2::splat(1.0),
-                        ppp,
-                    );
+                    self.ensure_cache(device, &gpu.queue, layer, size, Vec2::splat(1.0), ppp);
                 }
             }
-            gpu.queue.submit([encoder.finish()]);
         }
         let (mut wall, mut gpu_times) = (Vec::new(), Vec::new());
         for _ in 0..iters {

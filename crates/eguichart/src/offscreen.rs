@@ -251,6 +251,12 @@ pub struct GpuOffscreen {
     /// GPU 上下文。
     pub gpu: crate::gpu::ChartGpu,
     renderer: crate::gpu::egui_wgpu::Renderer,
+    /// 图表在屏幕上的左上角（逻辑像素；默认原点）。不为零时整屏更大，输出裁回图表区域——
+    /// 覆盖应用里"图表不在原点"的情况（平移、层缓存贴图的位置）。
+    pub origin: egui::Vec2,
+    /// 先模拟一次被跳过的帧（eframe 在 `get_current_texture` 失败时：回调的 `prepare` 已经跑过，
+    /// egui 的 encoder 却被丢弃不提交），再正常画。层缓存不能因此留下空纹理。
+    pub skip_first_frame: bool,
     uploaded: HashMap<TextureId, u64>,
 }
 
@@ -268,6 +274,8 @@ impl GpuOffscreen {
             gpu,
             renderer,
             uploaded: HashMap::new(),
+            origin: egui::Vec2::ZERO,
+            skip_first_frame: false,
         }
     }
 
@@ -285,9 +293,10 @@ impl GpuOffscreen {
     ) -> Result<Image, String> {
         chart.set_gpu(Some(self.gpu.clone()));
         chart.set_sync_budget(std::time::Duration::MAX);
-        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32));
+        let rect = Rect::from_min_size(self.origin.to_pos2(), vec2(width as f32, height as f32));
+        let screen_rect = Rect::from_min_max(Pos2::ZERO, rect.max);
         let mut raw = egui::RawInput {
-            screen_rect: Some(rect),
+            screen_rect: Some(screen_rect),
             ..Default::default()
         };
         raw.viewports
@@ -324,17 +333,34 @@ impl GpuOffscreen {
             (width as f32 * scale).round() as u32,
             (height as f32 * scale).round() as u32,
         );
+        let (ox, oy) = (
+            (self.origin.x * scale).round() as u32,
+            (self.origin.y * scale).round() as u32,
+        );
+        let (sw, sh) = (w + ox, h + oy);
         let screen = crate::gpu::egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [w, h],
+            size_in_pixels: [sw, sh],
             pixels_per_point: ppp,
         };
         let clear = off.clear.to_array();
-        let rgba = gpu.render_offscreen([w, h], clear, |encoder, view| {
+        if std::mem::take(&mut self.skip_first_frame) {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let cmds =
+                renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &prims, &screen);
+            drop((encoder, cmds));
+            gpu.queue.submit([]);
+        }
+        let full = gpu.render_offscreen([sw, sh], clear, |encoder, view| {
             let cmds = renderer.update_buffers(&gpu.device, &gpu.queue, encoder, &prims, &screen);
             let mut pass = crate::gpu::clear_pass(encoder, view, clear).forget_lifetime();
             renderer.render(&mut pass, &prims, &screen);
             cmds
         })?;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in oy..oy + h {
+            let start = ((y * sw + ox) * 4) as usize;
+            rgba.extend_from_slice(&full[start..start + (w * 4) as usize]);
+        }
         Ok(Image {
             width: w,
             height: h,
