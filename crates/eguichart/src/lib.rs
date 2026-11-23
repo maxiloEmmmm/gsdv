@@ -30,6 +30,8 @@ pub mod axis;
 pub mod canvas;
 pub mod chart;
 pub mod facet;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod gtree;
 pub mod image;
 pub mod interact;

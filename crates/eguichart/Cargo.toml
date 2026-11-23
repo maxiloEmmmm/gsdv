@@ -13,6 +13,9 @@ default = ["svg"]
 svg = ["dep:resvg"]
 # 离屏渲染：egui 细分 → 软件光栅 → PNG（画廊、快照测试）。
 offscreen = ["dep:png", "egui/default_fonts"]
+# GPU 后端（wgpu）：`ChartGpu`（device / queue / pipeline 缓存）、headless 渲染。egui-wgpu 经工作区的
+# `[patch.crates-io]` 用 vendor/egui-wgpu。设计见 docs/eguichart-gpu-design.md。
+gpu = ["dep:egui-wgpu", "dep:wgpu", "dep:bytemuck", "dep:pollster", "egui/bytemuck"]
 
 [dependencies]
 termchart = { path = "../termchart" }
@@ -23,6 +26,10 @@ earcut = "0.4"
 # 图片解码（JPEG / GIF / WebP；PNG 也可用 termchart 自带的解码器）。
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 resvg = { version = "0.45", default-features = false, optional = true }
+egui-wgpu = { version = "0.37", optional = true }
+wgpu = { version = "30", optional = true }
+bytemuck = { version = "1.25", optional = true, features = ["derive"] }
+pollster = { version = "0.4", optional = true }
 
 [dev-dependencies]
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }

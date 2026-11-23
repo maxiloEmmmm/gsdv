@@ -15,7 +15,7 @@ path = "src/bin/gsdv-gui.rs"
 
 [dependencies]
 termchart = { path = "crates/termchart" }
-eguichart = { path = "crates/eguichart" }
+eguichart = { path = "crates/eguichart", features = ["gpu"] }
 termframe = { path = "crates/termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
 uiloop = { path = "crates/uiloop", features = ["crossterm", "egui"] }
 anyhow = "1.0.100"
