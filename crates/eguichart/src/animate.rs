@@ -156,10 +156,11 @@ impl Anim {
         d
     }
 
-    /// 下一帧时间（显示器刷新率由宿主决定，这里给 ~120Hz 的上限）。
+    /// 下一帧时间：动画进行中时是"立即"（`now`）。实际节奏由宿主的帧上限决定（gsdv 是 uiloop 的
+    /// `max_frame_rate`，`EguiFrames::begin_ui` 等到帧时间才画），这里不再固定 8 ms。
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
         let r = self.running.as_ref()?;
-        (now < r.end).then(|| now + Duration::from_millis(8))
+        (now < r.end).then_some(now)
     }
 
     /// 当前帧；动画结束或没有动画时为 `None`。

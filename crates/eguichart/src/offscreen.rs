@@ -1,5 +1,5 @@
 //! 离屏渲染（feature `offscreen`）：用真正的 egui 上下文跑一帧，epaint 细分成三角形，再用软件
-//! 光栅器画出来（顶点色 × 字体纹理，预乘 alpha 混合，与 egui_glow 的着色器一致），输出 PNG。
+//! 光栅器画出来（顶点色 × 字体纹理，预乘 alpha 混合，与 egui-wgpu 的着色器在非 sRGB 帧缓冲上一致），输出 PNG。
 //! 画廊、快照测试与基准都走这条路，和应用里看到的是同一套几何。
 
 use crate::chart::Chart;
@@ -191,7 +191,7 @@ impl Offscreen {
             (width as f32 * scale).round() as usize,
             (height as f32 * scale).round() as usize,
         );
-        // 预乘 RGBA（gamma 空间，与 egui_glow 一致），底色 `clear`（默认白）。
+        // 预乘 RGBA（gamma 空间混合，与 egui-wgpu 画到非 sRGB 帧缓冲时一致），底色 `clear`（默认白）。
         let [r, g, b, _] = self.clear.to_array();
         let bg = [r, g, b].map(|c| f32::from(c) / 255.0);
         let mut buf = vec![[bg[0], bg[1], bg[2], 1.0f32]; w * h];
