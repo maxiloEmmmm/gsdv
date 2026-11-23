@@ -510,6 +510,18 @@ impl MarkdownCharts {
 }
 
 impl MarkdownCharts {
+    /// 已派发的工作都完成了：没有等待后台准备的块、没有进行中的场景构建、没有改动后待换入的新结果。
+    ///
+    /// 从没进过视口的块不算（它们不派发构建）。适用场景：调试截图等图表画好再截。
+    pub(crate) fn settled(&self) -> bool {
+        self.entries.values().all(|entry| match &entry.body {
+            _ if entry.updating => false,
+            ChartBody::Pending => entry.requested.is_none(),
+            ChartBody::Ready(chart) => !chart.chart.is_building(),
+            ChartBody::Failed(_) => true,
+        })
+    }
+
     fn ready_chart(&mut self, id: u64) -> Option<&mut eguichart::Chart> {
         match &mut self.entries.get_mut(&id)?.body {
             ChartBody::Ready(chart) => Some(&mut chart.chart),

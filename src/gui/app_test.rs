@@ -683,6 +683,66 @@ fn preview_scroll_capture_offset_parses_and_clamps() {
     assert_eq!(preview_scroll_capture_offset("preview-scroll:nope"), None);
 }
 
+/// 调试截图切到预览时等图表画好再截：切换的那一帧图表才开始准备（以前截到 "preparing…"）。
+#[test]
+fn preview_debug_capture_waits_until_markdown_charts_settle() {
+    let ctx = egui::Context::default();
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+    });
+    app.screenshot_request_poll_enabled = true;
+    let blocks = crate::gui::markdown_preview::parse("```chart\n{\"type\": \"interval\"}\n```\n");
+    let charts = &mut app.documents[0].markdown_charts;
+    charts.sync(&blocks);
+    let id = charts.ids()[0];
+    let background: Arc<str> = Arc::from("#ffffff");
+    let source = charts
+        .begin_prepare(id, &background)
+        .expect("prepare dispatched");
+
+    app.handle_app_event(
+        &ctx,
+        AppEvent::ScreenshotRequestLoaded {
+            result: Ok(Some("preview".to_string())),
+        },
+    );
+    assert_eq!(app.workspaces[0].center_mode, CenterMode::Preview);
+    assert!(
+        app.pending_debug_capture.is_some(),
+        "capture waits for charts"
+    );
+
+    // 图表还在后台准备：轮询到点也不截。
+    app.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
+    app.handle_screenshot_request_file(&ctx);
+    assert!(app.pending_debug_capture.is_some());
+
+    let prepared = crate::gui::markdown_chart::PreparedChart::build(&source, &background);
+    app.documents[0]
+        .markdown_charts
+        .apply_prepared(id, &background, prepared);
+    app.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
+    app.handle_screenshot_request_file(&ctx);
+    assert!(
+        app.pending_debug_capture.is_none(),
+        "settled charts -> capture"
+    );
+
+    // 其他截图来源照旧立即截。
+    app.handle_app_event(
+        &ctx,
+        AppEvent::ScreenshotRequestLoaded {
+            result: Ok(Some("agent".to_string())),
+        },
+    );
+    assert!(app.pending_debug_capture.is_none());
+}
+
 /// 验证工作预警哈基米复用休息模式的弹跳移动。
 #[test]
 fn pomodoro_warning_cat_uses_rest_bounce_motion() {

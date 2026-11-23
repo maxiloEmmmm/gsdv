@@ -1012,7 +1012,13 @@ impl GsdvGuiApp {
                 match result {
                     Ok(Some(command)) => {
                         let source = self.apply_debug_capture_command(ctx, command.trim());
-                        self.request_egui_screenshot(ctx, source);
+                        if debug_capture_waits_for_charts(source) {
+                            // 切到预览的那一帧图表还没派发构建：等图表画好（或超时）再截。
+                            self.pending_debug_capture =
+                                Some((source, Instant::now() + DEBUG_CAPTURE_SETTLE_TIMEOUT));
+                        } else {
+                            self.request_egui_screenshot(ctx, source);
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => self.push_toast(

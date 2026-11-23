@@ -49,6 +49,16 @@ impl GsdvGuiApp {
             return;
         }
         self.last_screenshot_request_poll = Instant::now();
+        if let Some((source, deadline)) = self.pending_debug_capture {
+            let settled = self
+                .active_document()
+                .is_none_or(|document| document.markdown_charts.settled());
+            if settled || Instant::now() >= deadline {
+                self.pending_debug_capture = None;
+                self.request_egui_screenshot(ctx, source);
+            }
+            return;
+        }
         self.spawn_screenshot_request_load_task(ctx);
     }
 

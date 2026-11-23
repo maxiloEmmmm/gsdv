@@ -584,6 +584,8 @@ struct GsdvGuiApp {
     /// 截图调试命令注入的 egui 输入（`pointer:` / `drag:` / `click:` / `zoom:`；每帧一批，
     /// 只在 `GSDV_SCREENSHOT_REQUEST_POLL` 开启时由 `capture.request` 产生）。
     debug_input: std::collections::VecDeque<Vec<egui::Event>>,
+    /// 等预览图表画好再截的调试截图（`preview` / `preview-scroll:`）：截图来源与最晚截止时间。
+    pending_debug_capture: Option<(&'static str, Instant)>,
     /// 最近一次完整 UI frame 完成绘制的时间。
     /// 当前 frame 之后是否还需要再绘制一个完整 frame。
     render_dirty: bool,
@@ -1095,6 +1097,7 @@ impl GsdvGuiApp {
             last_screenshot_request_poll: Instant::now(),
             screenshot_request_read_in_flight: false,
             debug_input: std::collections::VecDeque::new(),
+            pending_debug_capture: None,
             render_dirty: true,
             rendering_frame: false,
             app_repaint_ctx: None,

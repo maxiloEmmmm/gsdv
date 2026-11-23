@@ -1374,6 +1374,14 @@ pub(super) fn debug_input_batches(command: &str) -> Option<Vec<Vec<egui::Event>>
     })
 }
 
+/// 等图表的调试截图最多等多久（之后照常截，图表还在准备也截）。
+pub(super) const DEBUG_CAPTURE_SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// 截图来源是否要等预览里的图表画好再截（切到预览的那一帧图表才开始准备）。
+pub(super) fn debug_capture_waits_for_charts(source: &str) -> bool {
+    matches!(source, "preview-file" | "preview-scroll-file")
+}
+
 pub(super) fn preview_scroll_capture_offset(command: &str) -> Option<f32> {
     command
         .strip_prefix("preview-scroll:")
