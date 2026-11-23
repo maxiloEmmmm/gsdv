@@ -20,10 +20,22 @@ use termchart::scale::{Domain, Kind, Scale, TickPolicy, is_position};
 use termchart::state::ChartState;
 
 /// 布局参数。
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutOptions {
     /// 文字框度量。
     pub metrics: TextMetrics,
+    /// 每个逻辑像素对应的物理像素数（egui 的 ppp，默认 1）。折线 / 面积的 M4 降采样按物理像素列
+    /// 分桶，高分屏上不丢细节。[`crate::Chart`] 绘制和构建场景时按当次的 ppp 设置。
+    pub pixel_ratio: f32,
+}
+
+impl Default for LayoutOptions {
+    fn default() -> Self {
+        LayoutOptions {
+            metrics: TextMetrics::default(),
+            pixel_ratio: 1.0,
+        }
+    }
 }
 
 /// 布局全部视图。
@@ -38,6 +50,7 @@ pub fn layout(
         fonts,
         metrics: options.metrics,
     };
+    let ratio = f64::from(options.pixel_ratio);
     let mut plan = Plan {
         size,
         views: Vec::new(),
@@ -76,6 +89,7 @@ pub fn layout(
                 state,
                 &m,
                 &mut plan,
+                ratio,
             )
         } else if let Some(g) = view.opts.get("_facetFrame").num() {
             // 分面框架：加上分面坐标轴，按它的绘图区排出各格。
@@ -88,12 +102,12 @@ pub fn layout(
                 .collect();
             let refs: Vec<&ViewPrep> = members.iter().map(|(_, v)| *v).collect();
             let fv = crate::facet::frame_view(view, &refs);
-            let vp = layout_view(vi, &fv, rect, state, &m, &mut plan);
+            let vp = layout_view(vi, &fv, rect, state, &m, &mut plan, ratio);
             cells.extend(crate::facet::cell_rects(&members, vp.plot));
             vp
         } else if let Some(cell) = cells.remove(&vi) {
             let cv = crate::facet::cell_view(view);
-            let mut vp = layout_view(vi, &cv, cell, state, &m, &mut plan);
+            let mut vp = layout_view(vi, &cv, cell, state, &m, &mut plan, ratio);
             if view.opts.get("frame").bool() != Some(false)
                 && vp.marks.iter().any(|r| !r.is_empty())
             {
@@ -101,7 +115,7 @@ pub fn layout(
             }
             vp
         } else {
-            layout_view(vi, view, rect, state, &m, &mut plan)
+            layout_view(vi, view, rect, state, &m, &mut plan, ratio)
         };
         plan.views.push(vp);
         plan.themes.push(view.theme.clone());
@@ -154,6 +168,7 @@ fn layout_view(
     state: &ChartState,
     m: &Measure<'_>,
     plan: &mut Plan,
+    pixel_ratio: f64,
 ) -> ViewPlan {
     let spec_theme = view.opts.get("theme");
     let theme_name = spec_theme
@@ -425,7 +440,7 @@ fn layout_view(
     let mut labels = Vec::new();
     for (mi, mk) in view.marks.iter().enumerate() {
         let start = plan.elements.len() as u32;
-        tl::build_elements(
+        tl::build_elements_with(
             vi,
             mi,
             view,
@@ -436,7 +451,10 @@ fn layout_view(
             state,
             &mut plan.elements,
             &mut plan.series_values,
-            true,
+            tl::ElementOptions {
+                pixel: true,
+                pixel_ratio,
+            },
         );
         let end = plan.elements.len() as u32;
         // G2 point 的 defaultShape 是 `hollow`（终端默认实心点，形状没写时这里按 G2 改回空心）。

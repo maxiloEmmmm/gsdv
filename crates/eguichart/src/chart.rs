@@ -46,6 +46,7 @@ struct PlanKey {
     size: (u32, u32),
     layout: u64,
     metrics: (u32, u32),
+    pixel_ratio: u32,
 }
 
 #[derive(Clone, PartialEq)]
@@ -212,6 +213,7 @@ impl Chart {
                 self.options.metrics.line_ratio.to_bits(),
                 self.options.metrics.line_offset.to_bits(),
             ),
+            pixel_ratio: self.options.pixel_ratio.to_bits(),
         };
         if changed || self.plan_key.as_ref() != Some(&key) || self.plan.is_none() {
             let plan = Arc::new(layout(&prepared, size, state, fonts, &self.options));
@@ -292,6 +294,8 @@ impl Chart {
         now: Instant,
         pixels_per_point: f32,
     ) -> Arc<Output> {
+        // M4 按物理像素列降采样：ppp 变了要重新布局（PlanKey 含 pixel_ratio）。
+        self.options.pixel_ratio = pixels_per_point;
         let Some(plan) = self.layout(rect.size(), state, fonts, now) else {
             return Arc::new(self.error_output(fonts, rect));
         };

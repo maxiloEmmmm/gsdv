@@ -2174,10 +2174,32 @@ pub(crate) fn thin_vertical_ticks(ticks: &mut [Tick], discrete: bool) {
     }
 }
 
+/// [`build_elements_with`] 的后端参数。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElementOptions {
+    /// 像素后端（eguichart）：几何按 px 单位计算，不调用终端专用的 [`Mark::fit`]。
+    ///
+    /// [`Mark::fit`]: crate::mark::Mark::fit
+    pub pixel: bool,
+    /// 像素后端每个坐标系单位（逻辑 px）对应的物理像素数（egui 的 ppp）。折线 / 面积的 M4
+    /// 降采样按物理像素列分桶。终端后端不使用；非正数或非有限值按 1 处理。
+    pub pixel_ratio: f64,
+}
+
+impl Default for ElementOptions {
+    fn default() -> Self {
+        ElementOptions {
+            pixel: false,
+            pixel_ratio: 1.0,
+        }
+    }
+}
+
 /// 计算一个 mark 的图元：通道映射、mark 几何（归一化）、坐标变换，以及颜色 / 透明度 / 形状 /
 /// 大小 / tooltip / 匹配 key 等视觉属性（G2 `initializeMarks` + `plotView` 的视觉部分）。
 ///
 /// `pixel` 为真时是像素后端（eguichart）：几何按 px 单位计算，不调用终端专用的 [`Mark::fit`]。
+/// 等同于 `pixel_ratio` 为 1 的 [`build_elements_with`]。
 ///
 /// [`Mark::fit`]: crate::mark::Mark::fit
 #[allow(clippy::too_many_arguments)]
@@ -2194,6 +2216,40 @@ pub fn build_elements(
     series_values: &mut HashMap<(u32, u32), (String, String)>,
     pixel: bool,
 ) {
+    build_elements_with(
+        vi,
+        mi,
+        view,
+        m,
+        scales,
+        coord,
+        kind,
+        state,
+        out,
+        series_values,
+        ElementOptions {
+            pixel,
+            pixel_ratio: 1.0,
+        },
+    );
+}
+
+/// [`build_elements`]，带完整的后端参数（[`ElementOptions`]）。
+#[allow(clippy::too_many_arguments)]
+pub fn build_elements_with(
+    vi: usize,
+    mi: usize,
+    view: &ViewPrep,
+    m: &MarkPrep,
+    scales: &[Scale],
+    coord: &Coordinate,
+    kind: CoordKind,
+    state: &ChartState,
+    out: &mut Vec<Element>,
+    series_values: &mut HashMap<(u32, u32), (String, String)>,
+    options: ElementOptions,
+) {
+    let pixel = options.pixel;
     let st = &m.state;
     let len = st.data.len();
     let theme = &view.theme;
@@ -2251,6 +2307,7 @@ pub fn build_elements(
         coord,
         kind,
         pixel,
+        pixel_ratio: options.pixel_ratio,
     };
     let mut geoms = Vec::new();
     m.mark.geometry(&ctx, &mut geoms);

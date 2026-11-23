@@ -48,12 +48,14 @@ pub struct SceneKey {
 }
 
 impl SceneKey {
-    /// 布局相同（只有样式 / ppp / 图片变了时可以复用布局）。
+    /// 布局相同（只有样式 / 图片变了时可以复用布局；ppp 影响 M4 降采样的列数）。
     pub(crate) fn same_layout(&self, other: &SceneKey) -> bool {
         self.prepared == other.prepared
             && self.size == other.size
             && self.layout == other.layout
             && self.metrics == other.metrics
+            // 布局的 M4 降采样按物理像素列（pixel_ratio = ppp）。
+            && self.ppp == other.ppp
     }
 }
 
@@ -188,7 +190,10 @@ impl SceneJob {
                 self.size,
                 &self.state,
                 fonts,
-                &self.options,
+                &LayoutOptions {
+                    pixel_ratio: self.ppp,
+                    ..self.options
+                },
             )),
         };
         let layout_time = if reused { Duration::ZERO } else { t.elapsed() };
