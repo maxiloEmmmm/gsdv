@@ -521,7 +521,7 @@ fn default_remote_server_enabled() -> bool {
 
 /// [`default_remote_server_enabled`] for a given `GSDV_STORE_PATH` value.
 fn default_remote_server_enabled_for(store_path: Option<&std::ffi::OsStr>) -> bool {
-    DEFAULT_REMOTE_SERVER_ENABLED && !store_path.is_some_and(|path| !path.is_empty())
+    DEFAULT_REMOTE_SERVER_ENABLED && store_path.is_none_or(|path| path.is_empty())
 }
 
 /// Returns the first-run remote server listen host.

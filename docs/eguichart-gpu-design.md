@@ -1220,6 +1220,13 @@ GPU 时间是"缓存失效那一帧"：作废层缓存后按 `prepare` 的路径
   关卡：框选、缩放 p50 ≤ 80 µs；悬停 p50 ≤ 100 µs（其中约 40 µs 是 tooltip 的文字排版与行 tooltip 求值，关掉 tooltip 时悬停 p50 约 40 µs）；
   p99 < 300 µs。之前（P6）这些交互每次都要重建场景：高亮 / 选中 / 框选在 100 万点上是一次 0.4 s 的后台构建（画面晚 0.4 s），
   框选高亮每帧在 UI 线程上把框里的 key 放进集合（10 万项几毫秒），缩放要等重新布局。
+- G2 快照对照与 P6 相同：CPU 容差分 0.065 / 中位数 0.029 / p90 0.182 / 严格 0.321，GPU 0.064 / 0.028 / 0.181 / 0.319；P6 的动画中间帧对照
+  逐项不变。`cargo test --workspace`、`clippy --workspace --all-targets -D warnings`（另加 eguichart `--features gpu,offscreen`）、
+  `cargo fmt --check`、全部 release 关卡（termframe / termchart / eguichart `perf_gates`、`gpu_perf_gates`、`anim_perf_gates`、
+  `interact_perf_gates`、`gpu_parity` + `animate` + `interact`）、`tests/e2e/third_party/tui_live_panel.sh` 都通过。
+- 应用截图（浅色 / 深色，`/tmp/gpu-p7/shots/`，用截图请求注入真实指针输入）：柱图悬停 tooltip + 高亮（`hover-*`）、散点图例过滤
+  （`legend-*`）、10 万根柱框选高亮（`brush-*`）、20 万点 slider 窗口缩放（`zoom-*`）、隔离运行没有 "Remote server failed" 提示
+  （`isolated-run-*`）。隔离运行的 store 只写工作区、不写字体设置时预览图表停在 "preparing…"（master 同样，与本阶段无关），截图用完整的 store。
 - termchart 终端输出：v4 画廊 100×30 与 master 逐字节相同（0 / 859 个文件差异）；termchart 只加了 `ChartState::active_region` 与
   `Action::SetActiveRegion`（终端后端不用）。
 
