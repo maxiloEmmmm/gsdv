@@ -12,7 +12,7 @@
 
 use super::ChartGpu;
 use crate::field::{Field, FieldKind, Transfer};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
 /// heatmap 实例（16 B；`field.wgsl` 的 `HeatInst`）。
@@ -316,13 +316,48 @@ enum Data {
     },
 }
 
-/// 上传好的一个场（后台创建；累积用的 buffer / 纹理在缓存重画时临时分配）。
+/// 上传好的一个场（后台创建）。累积用的 buffer / 纹理、bind group 第一次重画层缓存时分配并留在 [`GpuField::scratch`]
+/// 里（尺寸不变时之后的重画只 `clear_buffer`，§2.20；之前每次交互状态变化都重新分配）；超过
+/// [`FIELD_SCRATCH_KEEP`] 的临时分配、用完释放。
 pub(crate) struct GpuField {
     data: Data,
     resolve_uniform: wgpu::Buffer,
     pipelines: Arc<FieldPipelines>,
     /// 上传的字节数。
     pub bytes: u64,
+    scratch: Mutex<Option<Scratch>>,
+}
+
+/// 常驻的累积 buffer 上限（字节）：更大的（4K 屏上的多类密度图）每次重画临时分配。
+pub(crate) const FIELD_SCRATCH_KEEP: u64 = 32 << 20;
+
+/// 累积的临时资源（按层缓存的物理尺寸）。
+struct Scratch {
+    px: [u32; 2],
+    kind: ScratchKind,
+    /// 着色用的 bind group。
+    resolve: wgpu::BindGroup,
+    bytes: u64,
+}
+
+enum ScratchKind {
+    Density {
+        counts: wgpu::Buffer,
+        sums: wgpu::Buffer,
+        max_out: wgpu::Buffer,
+        /// 每段点的分箱 bind group 与工作组数。
+        bins: Vec<(wgpu::BindGroup, u32, u32)>,
+        /// 前缀和 / 最大值 pass 的 bind group 与工作组数（前缀和按行）。
+        prefix: wgpu::BindGroup,
+        rows: u32,
+        max: wgpu::BindGroup,
+        max_groups: (u32, u32),
+        cells: u64,
+        // 统一变量 buffer 由 bind group 持有。
+    },
+    Heat {
+        target: wgpu::TextureView,
+    },
 }
 
 impl GpuField {
@@ -457,11 +492,12 @@ impl GpuField {
             resolve_uniform,
             pipelines,
             bytes,
+            scratch: Mutex::new(None),
         })
     }
 
     /// 在 `encoder` 里累积（层缓存重画前；`view` 是层缓存的视图 bind group，`px` 是层缓存的物理尺寸），
-    /// 返回着色用的 bind group（持有临时的计数 buffer / 纹理，提交后随 bind group 释放）。
+    /// 返回着色用的 bind group。
     pub(crate) fn accumulate(
         &self,
         device: &wgpu::Device,
@@ -469,6 +505,113 @@ impl GpuField {
         view: &wgpu::BindGroup,
         px: [u32; 2],
     ) -> wgpu::BindGroup {
+        let mut slot = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        let reuse = slot.as_ref().is_some_and(|s| s.px == px);
+        let scratch = if reuse {
+            let s = slot.take().expect("checked");
+            if let ScratchKind::Density { counts, sums, .. } = &s.kind {
+                encoder.clear_buffer(counts, 0, None);
+                encoder.clear_buffer(sums, 0, None);
+            }
+            s
+        } else {
+            *slot = None;
+            self.scratch_for(device, px)
+        };
+        let p = &self.pipelines;
+        match (&scratch.kind, &self.data) {
+            (
+                ScratchKind::Density {
+                    sums,
+                    max_out,
+                    bins,
+                    prefix,
+                    rows,
+                    max,
+                    max_groups,
+                    cells,
+                    ..
+                },
+                _,
+            ) => {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("eguichart density bin"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&p.bin);
+                for (bind, gx, gy) in bins {
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.dispatch_workgroups(*gx, *gy, 1);
+                }
+                // cs_prefix：每行每通道一个工作组。
+                pass.set_bind_group(0, prefix, &[]);
+                pass.set_pipeline(&p.bin_prefix);
+                pass.dispatch_workgroups((*rows).min(65_535), rows.div_ceil(65_535), 1);
+                drop(pass);
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("eguichart density max"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&p.bin_max);
+                pass.set_bind_group(0, max, &[]);
+                pass.dispatch_workgroups(max_groups.0, max_groups.1, 1);
+                drop(pass);
+                encoder.copy_buffer_to_buffer(max_out, 0, sums, cells * 4, 4);
+            }
+            (
+                ScratchKind::Heat { target },
+                Data::Heat {
+                    instances,
+                    count,
+                    acc_bind,
+                },
+            ) => {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("eguichart heatmap accumulate"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&p.heat);
+                pass.set_bind_group(0, view, &[]);
+                pass.set_bind_group(1, acc_bind, &[]);
+                pass.set_vertex_buffer(0, instances.slice(..));
+                pass.draw(0..6, 0..*count);
+            }
+            (ScratchKind::Heat { .. }, _) => {}
+        }
+        let resolve = scratch.resolve.clone();
+        if scratch.bytes <= FIELD_SCRATCH_KEEP {
+            *slot = Some(scratch);
+        } else {
+            // 太大：随命令提交后释放（bind group 持有它们，提交完成前不会真正释放）。
+            drop(scratch);
+        }
+        resolve
+    }
+
+    /// 常驻的累积资源字节数（测试、诊断）。
+    #[allow(dead_code)]
+    pub(crate) fn scratch_bytes(&self) -> u64 {
+        self.scratch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |s| s.bytes)
+    }
+
+    /// 分配累积资源（buffer 由 wgpu 清零，统一变量按尺寸写好）。
+    fn scratch_for(&self, device: &wgpu::Device, px: [u32; 2]) -> Scratch {
         let p = &self.pipelines;
         let (w, h) = (px[0].max(1), px[1].max(1));
         let resolve_bind = |texture: &wgpu::TextureView, counts: &wgpu::Buffer| {
@@ -508,7 +651,7 @@ impl GpuField {
                 let counts = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("eguichart density counts"),
                     size: cells * 4 + 4,
-                    usage: wgpu::BufferUsages::STORAGE,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
                 // 每行的前缀和（`cs_prefix`；着色与 `cs_max` 一行两次读取）；最后一个 u32 是归一化分母。
@@ -522,11 +665,7 @@ impl GpuField {
                 let limit = device.limits().max_storage_buffer_binding_size / 4;
                 let chunk = ((limit / 64) * 64).min(u64::from(u32::MAX)) as u32;
                 let mut base = 0u32;
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("eguichart density bin"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&p.bin);
+                let mut bins = Vec::new();
                 while base < *total {
                     let n = (*total - base).min(chunk);
                     let groups = n.div_ceil(BIN_GROUP);
@@ -589,8 +728,7 @@ impl GpuField {
                             },
                         ],
                     });
-                    pass.set_bind_group(0, &bind, &[]);
-                    pass.dispatch_workgroups(gx, gy, 1);
+                    bins.push((bind, gx, gy));
                     base += n;
                 }
                 // 行前缀和（`cs_prefix`）与归一化分母（`cs_max`：每个像素的圆盘和取最大，一个像素一个调用）。
@@ -656,12 +794,7 @@ impl GpuField {
                         },
                     ],
                 });
-                pass.set_bind_group(0, &bind, &[]);
-                // cs_prefix：每行每通道一个工作组。
                 let rows = h * if *multi { 4 } else { 1 };
-                pass.set_pipeline(&p.bin_prefix);
-                pass.dispatch_workgroups(rows.min(65_535), rows.div_ceil(65_535), 1);
-                drop(pass);
                 // 归一化分母：行前缀和只读绑定（普通读取），结果复制到 sums 的最后一个 u32（着色读它）。
                 let max_out = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("eguichart density max"),
@@ -687,22 +820,26 @@ impl GpuField {
                         },
                     ],
                 });
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("eguichart density max"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&p.bin_max);
-                pass.set_bind_group(0, &max_bind, &[]);
-                pass.dispatch_workgroups(gx, gy, 1);
-                drop(pass);
-                encoder.copy_buffer_to_buffer(&max_out, 0, &sums, cells * 4, 4);
-                resolve_bind(&p.dummy_view, &sums)
+                let resolve = resolve_bind(&p.dummy_view, &sums);
+                let bytes = counts.size() + sums.size();
+                Scratch {
+                    px,
+                    resolve,
+                    bytes,
+                    kind: ScratchKind::Density {
+                        counts,
+                        sums,
+                        max_out,
+                        bins,
+                        prefix: bind,
+                        rows,
+                        max: max_bind,
+                        max_groups: (gx, gy),
+                        cells,
+                    },
+                }
             }
-            Data::Heat {
-                instances,
-                count,
-                acc_bind,
-            } => {
+            Data::Heat { .. } => {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("eguichart heatmap alpha"),
                     size: wgpu::Extent3d {
@@ -719,30 +856,13 @@ impl GpuField {
                     view_formats: &[],
                 });
                 let target = texture.create_view(&Default::default());
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("eguichart heatmap accumulate"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &target,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    pass.set_pipeline(&p.heat);
-                    pass.set_bind_group(0, view, &[]);
-                    pass.set_bind_group(1, acc_bind, &[]);
-                    pass.set_vertex_buffer(0, instances.slice(..));
-                    pass.draw(0..6, 0..*count);
+                let resolve = resolve_bind(&target, &p.dummy_buffer);
+                Scratch {
+                    px,
+                    resolve,
+                    bytes: u64::from(w) * u64::from(h) * 2,
+                    kind: ScratchKind::Heat { target },
                 }
-                resolve_bind(&target, &p.dummy_buffer)
             }
         }
     }

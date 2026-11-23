@@ -104,3 +104,27 @@ fn failed_prepare_is_not_rerun_every_frame() {
     assert!(chart.error().is_some(), "error kept");
     println!("1000 frames of a failed chart: {:?}", t.elapsed());
 }
+
+/// 后台释放队列有界：释放线程卡住时多出来的就地释放（之前无界队列可以无限堆积几十 MB 的旧场景）；
+/// `flush_background_drops` 等队列里的东西都释放完。
+#[test]
+fn background_drop_queue_is_bounded_and_flushable() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    struct Slow;
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(2));
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let n = eguichart::build::DROP_QUEUE_CAPACITY * 3;
+    let t = Instant::now();
+    for _ in 0..n {
+        eguichart::build::drop_in_background(Slow);
+    }
+    // 不阻塞在满的队列上（超出容量的就地释放）。
+    assert!(t.elapsed() < Duration::from_secs(5));
+    eguichart::build::flush_background_drops();
+    assert_eq!(DROPPED.load(Ordering::SeqCst), n);
+}

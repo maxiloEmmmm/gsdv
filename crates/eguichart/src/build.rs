@@ -770,26 +770,61 @@ pub(crate) fn scene_key(
     }
 }
 
+/// 后台释放队列的容量（项数）。满了（释放线程跟不上）时就地释放，不让垃圾无限堆积（§2.20）。
+pub const DROP_QUEUE_CAPACITY: usize = 64;
+
+type Garbage = Box<dyn Send>;
+type DropSender = std::sync::Mutex<std::sync::mpsc::SyncSender<Garbage>>;
+
+fn dropper() -> Option<&'static DropSender> {
+    static DROPPER: std::sync::OnceLock<Option<DropSender>> = std::sync::OnceLock::new();
+    DROPPER
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Garbage>(DROP_QUEUE_CAPACITY);
+            std::thread::Builder::new()
+                .name("eguichart-drop".into())
+                .spawn(move || {
+                    for garbage in rx {
+                        drop(garbage)
+                    }
+                })
+                .ok()
+                .map(|_| std::sync::Mutex::new(tx))
+        })
+        .as_ref()
+}
+
 /// 在后台线程释放 `value`（旧场景、旧布局：大图的网格和图元有几十 MB，在 UI 线程释放要几毫秒）。
-/// 一个常驻线程按顺序释放；线程起不来时就地释放。
+/// 一个常驻线程按顺序释放；队列满（[`DROP_QUEUE_CAPACITY`]）或线程起不来时就地释放。
 pub fn drop_in_background<T: Send + 'static>(value: T) {
-    use std::sync::Mutex;
-    use std::sync::mpsc::{Sender, channel};
-    type Garbage = Box<dyn Send>;
-    static DROPPER: std::sync::OnceLock<Option<Mutex<Sender<Garbage>>>> =
-        std::sync::OnceLock::new();
-    let dropper = DROPPER.get_or_init(|| {
-        let (tx, rx) = channel::<Garbage>();
-        std::thread::Builder::new()
-            .name("eguichart-drop".into())
-            .spawn(move || while rx.recv().is_ok() {})
-            .ok()
-            .map(|_| Mutex::new(tx))
-    });
-    if let Some(tx) = dropper
-        && let Ok(tx) = tx.lock()
-    {
-        let _ = tx.send(Box::new(value));
+    let garbage: Garbage = Box::new(value);
+    let rejected = match dropper().map(|tx| tx.lock()) {
+        Some(Ok(tx)) => match tx.try_send(garbage) {
+            Ok(()) => None,
+            Err(std::sync::mpsc::TrySendError::Full(g))
+            | Err(std::sync::mpsc::TrySendError::Disconnected(g)) => Some(g),
+        },
+        _ => Some(garbage),
+    };
+    // 锁已放开：就地释放（可能要几毫秒，但不会无限积压）。
+    drop(rejected);
+}
+
+/// 等后台释放队列里已有的东西都释放完（基准、性能关卡在测量前调用：上一个测试的垃圾不在测量期间释放）。
+pub fn flush_background_drops() {
+    struct Signal(std::sync::mpsc::SyncSender<()>);
+    impl Drop for Signal {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let sent = match dropper().map(|d| d.lock()) {
+        Some(Ok(d)) => d.send(Box::new(Signal(tx))).is_ok(),
+        _ => false,
+    };
+    if sent {
+        let _ = rx.recv();
     }
 }
 

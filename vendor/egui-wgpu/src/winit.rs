@@ -621,6 +621,18 @@ impl Painter {
                 });
             Some(view)
         } else {
+            // gsdv patch: no backdrop callback this frame (the lens closed): free the offscreen texture
+            // and its callback resource instead of keeping a full-screen texture alive. `destroy` frees the
+            // memory even though a callback's bind group may still hold a view; that bind group is keyed
+            // by `generation` and rebuilt before it is used again.
+            if let Some((texture, _)) = self.backdrop_textures.remove(&viewport_id) {
+                texture.destroy();
+                render_state
+                    .renderer
+                    .write()
+                    .callback_resources
+                    .remove::<renderer::BackdropTexture>();
+            }
             None
         };
         let backdrop_index = backdrop_index.filter(|_| backdrop_view.is_some());
