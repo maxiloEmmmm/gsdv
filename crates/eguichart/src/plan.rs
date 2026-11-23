@@ -164,6 +164,10 @@ pub struct Comp {
     pub length: Option<f32>,
     /// 与内侧相邻组件之间的距离。
     pub cross_padding: f32,
+    /// 成组时与组内下一个成员之间的距离（G2 组件的 `padding`）。
+    pub padding: f32,
+    /// G2 groupComponents 的组名：同组的组件并排成一个单元；`None` 是独立组件。
+    pub group: Option<String>,
     /// 区域。
     pub bbox: Rect,
     /// 合并后的样式（主题 + 用户选项）。
@@ -209,6 +213,8 @@ impl Comp {
             size: 0.0,
             length: None,
             cross_padding,
+            padding: 0.0,
+            group: None,
             bbox: Rect::NOTHING,
             style,
             scales: Vec::new(),
