@@ -367,8 +367,11 @@ fn near_viewport(ui: &Ui, rect: Rect) -> bool {
 /// 场景构建结果的归属（`AppEvent::ChartSceneReady`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChartSceneOwner {
-    /// 文档预览（`index` 为文档序号）里的 chart 块。
-    Markdown { index: usize, id: u64 },
+    /// 文档预览里的 chart 块（按 workspace 路径路由：序号会因关闭 workspace 移位）。
+    Markdown {
+        workspace: std::path::PathBuf,
+        id: u64,
+    },
     /// Live Panel md 块里的 chart 块。
     LivePanelMarkdown { key: String, id: u64 },
     /// Live Panel 的流式图表块。
