@@ -1473,7 +1473,29 @@ trail 与文字的渐变 / 图案没有做（见末尾）。
 `flush_background_drops`，测试 `background_drop_queue_is_bounded_and_flushable`）；vendor egui-wgpu 在没有 backdrop 回调的
 帧 `destroy` 离屏纹理并移除 `BackdropTexture`（透镜关掉后不再常驻一张整屏纹理）。
 
-**perf_gates 串行失败（20）：** 见下面的回归记录。
+**perf_gates 用 `--test-threads=1` 失败（20，master 上也一样）。** 单独跑（`--exact`）每个关卡都稳定通过（安静时 10 万点面积
+p50 约 6 ms、悬停 p50 / p99 约 80 / 170 µs）。逐对排查：只有排在 `background_scene_…`（以及 `hybrid_relayout_…`）之后的关卡变慢
+（面积 p50 6 → 13～16 ms、悬停 p99 0.2 → 2～8 ms，约一半的轮次）；把 `drop_in_background` 临时改成就地释放后这种变慢消失（3 / 3）。
+等后台释放队列清空（`flush_background_drops`）、`malloc_zone_pressure_relief`、再等 300 ms 都没有用：是这两个关卡经
+`accept_scene` 交给后台线程的几十 MB 旧场景在别的线程上释放之后，同一进程里之后的大分配变慢（macOS 分配器的跨线程释放），
+不是关卡本身。修法：
+- 这两个关卡移到 `tests/scene_perf_gates.rs`（自己的进程）；
+- 计时关卡互斥（`perf::exclusive`：并行跑时关卡之间不再互相抢 4 核机器），每个关卡开始前 `perf::settle`（等后台释放线程清空、
+  跑两帧空的 egui pass）；
+- 帧经 `ctx.run_ui`（帧末的 galley 缓存整理会跑，之前直接调 `frame_shapes`）；测量前预热 3 次；
+- 上限按实测写实（`tests/perf_gates.rs` 开头列出每项的实测与余量；之前写的"约 3 倍"并不属实，面积只有 2 倍、并行时更少）：
+  10 万点面积 15 → 20 ms（并行时偶尔整轮 15～17 ms），其余不变。
+
+之后 `perf_gates` + `scene_perf_gates` 在 `--test-threads=1` 与默认并行下各连跑三次都通过（负载 < 2：面积 p99 5.9～7.0 ms，
+悬停 p99 152～197 µs）。
+
+**回归**（合并 master 57bbafc 之后，`/tmp/fix-eg/regress`）：`cargo fmt --check`、`cargo clippy --workspace --all-targets -D warnings`
+（另加 eguichart `--features gpu,offscreen` 与不带 feature）、`cargo test --workspace`（1309 个通过）、eguichart
+`--features gpu,offscreen` 全部测试（含 `gpu_parity`、`animate`、`interact`、`paint_effects`、新的 `gpu_robust`）、release 关卡
+（eguichart `perf_gates`、`scene_perf_gates`、`gpu_perf_gates`、`anim_perf_gates`、`interact_perf_gates`；`perf_gates` +
+`scene_perf_gates` 另跑 `--test-threads=1`；termchart / termframe `perf_gates`）都通过。CPU 画廊（官网示例 429 个，
+`/tmp/g2-resolved-v4`）与 master 57bbafc 的 eguichart 逐字节相同（0 / 429）；termchart 没有改动。G2 快照对照：
+CPU 0.064 / 0.029 / 0.182 / 严格 0.319，GPU 0.063 / 0.028 / 0.181 / 0.318（比 §2.19 略好，来自 termchart 的 d3 分箱）。
 
 ## 3. 渲染架构
 
