@@ -1399,6 +1399,82 @@ trail 与文字的渐变 / 图案没有做（见末尾）。
 - 效果图集只计入预算、不被回收；单张图的图集很大时只挤掉层缓存。
 - 第 7 项性能跟进全部留着：悬停 p99 的 `write_buffer` 尖峰（`StagingBelt`）、覆盖层只画热集合的实例区间、密度 pass 复用计数 / 前缀和 buffer。
 
+### 2.20 整体复审的修复轮（2026-11-24）：空绘制、构建失败、能力检查、上限与预算、device 丢失、UI 线程的重活
+
+对 eguichart（GPU 与 CPU 路径）做了一次整体复审，下面每一条都先写了能复现的测试（除注明的以外，改之前都失败），
+回归测试在 `tests/gpu_robust.rs`、`tests/build_failures.rs`、`tests/cpu_scroll.rs`。
+
+**真实 bug：**
+
+1. **空像素场 → 没绑 buffer 的网格绘制。** 全部点落在显式定义域外、或 y 全是 NaN 的密度图（≥ 10 万行自动开），像素场为空，
+   上传时被换成 `Draw::Mesh(0..0)`；场景没有别的网格时 mesh buffer 是 `None`，`draw_indexed` 触发 wgpu 校验错误（渲染线程
+   panic）。现在 `Draw::is_empty()` 的绘制直接跳过，只剩空绘制的层换成空的形状层（不再发 paint 回调）。
+   测试 `empty_density_field_renders_without_validation_error`。
+2. **崩溃的后台构建无限循环。** gsdv 里 `spawn_blocking(..).await.ok()` 把 panic 变成 `None` → `abandon_build` → 下一帧又给出同一个任务。
+   现在 `SceneJob::try_build` / `try_build_progressive` 用 `catch_unwind` 捕获 panic 并记下原因（`Chart::abandon_build` 取回），
+   `Chart::fail_build` 按场景摘要计数：第一次立即重试（多半是任务被取消），之后 100 ms 起翻倍退避（最多 5 s，`next_frame`
+   给出重试时间）；失败 3 次后 GPU 后端的图退回 CPU 路径（`Chart::gpu_fallback()`，重新计数），CPU 路径的图不再重试、画
+   "图表构建失败 …"（换 spec / 数据后重试）。UI 线程同步构建也经 `try_build`。摘要里的 prepare 结果按地址比较，失败记录
+   留住那个 `Arc`，地址不会被新的 prepare 结果复用。gsdv 只把 `build_progressive` 换成 `try_build_progressive`。
+   测试 `panicking_build_backs_off_and_stops_after_repeated_failures`、`repeated_gpu_build_failures_fall_back_to_cpu`。
+3. **没有 adapter 能力检查。** GL 后端上 egui-wgpu 按 `downlevel_webgl2` 请求 device（没有顶点 storage buffer、没有计算着色器），
+   图表 GPU 后端照样启用，第一次画就校验失败；而选卡时独显 GL 排在集显 Metal / Vulkan 前面。现在：
+   - `ChartGpu::check_capabilities(adapter, device)` 查 `VERTEX_STORAGE | COMPUTE_SHADERS`、每阶段 ≥ 6 个 storage buffer、
+     storage 绑定 ≥ 1 MiB、计算工作组 ≥ 64；gsdv 在 `start_chart_gpu` 里先查，不满足时打印原因、图表走 CPU 路径。
+   - `eguichart::gpu::adapter_rank` 是 headless 与 gsdv 选卡共用的排序键（原来两份 `device_rank` / `backend_rank`）：
+     硬件原生后端（按独显 → 集显 → 虚拟 / 其他）→ 硬件 GL → 软件 adapter。gsdv 测试
+     `integrated_native_backend_wins_over_discrete_gl`、`hardware_gl_still_wins_over_software_adapter`。
+   - `ChartGpu::from_render_state` 的采样数取 egui 渲染器的（vendor 加 `Renderer::msaa_samples()`），不再写死 1。
+4. **GPU buffer 没有大小上限。** 600 万格的 heatmap 要 288 MB 的矩形 buffer（> 256 MiB 的 `max_buffer_size`），280 万实例以上的
+   动画超过 128 MiB 的 storage 绑定。现在编译完先 `GpuSceneData::check_limits(device.limits())`：静止场景超限时这张图退回
+   CPU 路径（超大网格在那里光栅化，§2.15），`ChartScene::gpu_fallback` 记下原因，图表记住、之后不再试 GPU（换数据 / 后端时
+   清掉）；动画超过 storage 绑定上限或整段动画估计超过 `anim::ANIM_BYTE_BUDGET`（256 MiB）时不播 GPU 动画（直接换成终点）。
+   测试 `oversized_instance_buffers_fall_back_instead_of_failing_validation`（device 上限压到 1 MiB / 64 KiB 复现）。
+5. **层缓存超预算时互相回收。** 可见的图的层缓存合计超过 64 MB 时，每帧 A 重新分配挤掉 B、B 再挤掉 A，整层每帧重画。
+   现在预算按帧序号（回调的 egui pass 号变化时加一）保护这一帧、上一帧画过的缓存，不回收它们；放不下时不分配，这一层直接画
+   （像素场的层例外，只能经缓存画）。上传时（后台）同样先 `reserve`。测试 `visible_layer_caches_over_budget_do_not_thrash`
+   （8 × 9 MB 同屏：之前每帧 +8 次分配，现在 0）。
+6. **效果图集无上限。** 图集按需长到 8192²，两张约 512 MB，且随场景常驻。现在每张图的图集（A、B、文字遮罩合计）封顶
+   `effects::FX_ATLAS_BYTES_MAX`（96 MiB），装箱时超出面积的块放不下：透明组直接画（逐颜料 opacity，与图集不可用时相同），
+   阴影不画。测试 `shelf_pack_keeps_the_atlas_under_the_area_cap`。（相同尺寸与 σ 的区域共用一块没有做：区域内容按图元
+   各不相同，要比较内容才能共用。）
+7. **离屏的图留着动画 buffer。** `release_gpu` 只释放静止场景；正在播放的动画（起点、终点、记录 buffer）留着。现在一起释放
+   （后台），`gpu_bytes` 也计入动画。测试 `release_gpu_also_releases_the_playing_animation`。
+8. **device 丢失。** `ChartGpu::on_device_lost(f)` 注册 wgpu 的回调：置位 `is_lost()`，持有这个后端的图表随即不再用它
+   （`uses_gpu()` 为假、旧 GPU 场景不再画、状态不再写），按 CPU 路径重建；`f` 投递消息。gsdv：回调投递
+   `AppEvent::ChartGpuLost`，处理函数丢掉 `chart_gpu`，渲染路径随后对每张图 `set_gpu(None)`（换后端时释放旧场景）。
+   测试 `device_loss_switches_charts_to_the_cpu_path`（`device.destroy()` 触发）。
+9. **跳过的帧之后动画不再派发。** 插值在 `prepare` 里录进 egui 的 encoder，按毫秒数记"已派发"；eframe 在 surface
+   Timeout / Outdated 时丢弃 encoder，钉住 / 暂停的动画之后同一毫秒数永远不再派发。现在 `prepare` 只记"这一帧（帧号）已录制"，
+   `paint` 确认后才算完成。`GpuOffscreen` 的跳帧模拟改成完整的一帧（自己的 egui pass）。测试
+   `skipped_frame_redispatches_animation_at_the_same_ms`。
+10. **同一场景一帧画两处共用一个视图统一变量。** 后写的位置覆盖先写的，两处都画在第二个位置。现在场景有视图槽（最多 8 个），
+    回调在 `prepare` 里按帧号认领：同一帧里视图相同的共用一个，不同的各用一个；`paint` 用认领到的槽（`ScenePaint::new`，
+    带 `frame`）。测试 `same_scene_painted_twice_in_one_frame_draws_at_both_places`（`GpuOffscreen::render_ui`）。
+
+**UI 线程的重活：**
+
+11. **失败的 prepare 每帧重跑。** termchart 不缓存 prepare 的错误；eguichart 按关键帧缓存失败（termchart 在输入变化时清掉错误），
+    1000 帧坏 spec 约 30 µs。测试 `failed_prepare_is_not_rerun_every_frame`。（关键帧切换时的 prepare 仍在 UI 线程：要
+    termchart 的关键帧缓存接口，留给 termchart。）
+12. **CPU 路径滚动复制整份网格。** 原点变了时 `translate` 克隆并改写整份网格（最多 64 MB）。现在按构建时的原点画、
+    `transform_after_rounding_range` 在细分之后整体平移（平移量取到物理像素整数倍，像素对齐不变），形状只克隆 `Arc`。
+    测试 `scrolled_cpu_scene_is_translated_after_tessellation_without_copying_meshes`。
+13. **像素场每次重画都分配累积 buffer。** `GpuField` 现在留着计数 / 前缀和 buffer、统一变量与 bind group（≤ 32 MiB；更大的
+    仍临时分配），尺寸不变时只 `clear_buffer`。
+14. **选中集合每帧比较。** 没改：`ChartState` 的集合没有版本号（termchart 的类型），比较只在集合非空时 O(|集合|)，克隆只在变化时。
+15. **图片解码一图一线程、缓存无界、以整段 data URL 为键。** 现在 2 个常驻解码线程、按内容摘要为键、最多 256 张（LRU，解码中的
+    不回收）；场景记下构建时的解码完成次数，有图片在解码的场景只在它变了之后才重建（之前解码期间每帧重建）。
+    测试 `decoded_images_are_kept_in_a_bounded_lru`。
+
+**文档与质量：** §5.2 改成实际情况（层缓存在回调里的重新分配、像素场累积资源、视图槽）；`scene_job` 的"一帧多次调用安全"
+现在属实：`play_enter` 的请求在宿主接下任务（`begin_build`）或换入场景时才清（测试
+`discarded_scene_job_keeps_the_enter_replay_request`）；后台释放队列有界（64 项，满了就地释放；
+`flush_background_drops`，测试 `background_drop_queue_is_bounded_and_flushable`）；vendor egui-wgpu 在没有 backdrop 回调的
+帧 `destroy` 离屏纹理并移除 `BackdropTexture`（透镜关掉后不再常驻一张整屏纹理）。
+
+**perf_gates 串行失败（20）：** 见下面的回归记录。
+
 ## 3. 渲染架构
 
 ### 3.1 总体
@@ -1666,8 +1742,12 @@ README 里"容差分均值 0.072"这类数字按后端分两行。验收要求�
 ### 5.2 GPU 资源的创建与销毁
 
 - **创建**：buffer、纹理（层缓存、密度纹理）、bind group 都在后台构建时创建，随 `ChartScene` 交给 UI 线程。
-  回调（`prepare` / `paint`）里**只写 uniform**（`queue.write_buffer`，≤ 1 KB），**不分配**。
-  例外是层缓存在 ppp 变化时需要换尺寸：这时把它当作场景失效，重新派发后台构建，不在回调里分配。
+  回调（`prepare` / `paint`）平常**只写 uniform**（`queue.write_buffer`，≤ 1 KB）。会在回调里分配的例外（§2.20）：
+  - 层缓存纹理被预算回收（或上传时预算不够没分配）后这张图又被画、预算放得下时，在 `prepare` 里重新分配；
+    ppp / 尺寸变了时不分配，直接画这一层、等后台的新场景；
+  - 像素场第一次重画层缓存时分配累积 buffer / bind group，之后留在 `GpuField` 里复用（> 32 MiB 的每次临时分配）；
+  - 同一场景一帧画在第二个位置时分配一个视图槽（最多 8 个，之后复用）；
+  - 动画中的效果组、层缓存的重画各用自己的 encoder 并立即提交。
 - **销毁**：`ChartScene` 由 `Arc` 持有，可能被以下几方共同持有：
   - 被替换前的状态；
   - 已经提交给 egui、还没执行的 `PaintCallback`；

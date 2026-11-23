@@ -68,6 +68,12 @@ for a in r.actions {
   100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 55～62 / 21 / 21 µs、30 / 25 / 24 µs
   （关卡 p50 ≤ 80 µs，悬停 p99 ≤ 400 µs）；100 万点悬停移动后一帧的 GPU 时间约 15 ms（整层重画约 115 ms）；
   两条路径的交互对照 `--features gpu,offscreen --test interact`。
+- 健壮性（设计文档 §2.20）：后台构建用 `SceneJob::try_build_progressive`（捕获 panic），失败的图退避重试，3 次后
+  GPU 退回 CPU、CPU 画错误；`ChartGpu::check_capabilities` 在启用 GPU 后端前查顶点 storage / 计算着色器 / storage 上限，
+  `gpu::adapter_rank` 是共用的选卡排序（原生硬件 → 硬件 GL → 软件）；buffer 超过设备上限的场景退回 CPU（`Chart::gpu_fallback`），
+  超过 storage 绑定或 256 MiB 预算的动画不在 GPU 上播；`ChartGpu::on_device_lost` 后持有它的图表改走 CPU；
+  层缓存不回收这一帧 / 上一帧画过的（预算满时直接画），效果图集每张图 ≤ 96 MiB；图片解码 2 个线程、LRU 256 张；
+  后台释放队列有界（`build::flush_background_drops` 供基准在测量前等待）。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
 - slider 手柄文字：`labelFormatter`（d3-format 串或表达式）优先；否则数值按刻度间隔取精度（d3 `precisionFixed`，
