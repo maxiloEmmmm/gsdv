@@ -1498,3 +1498,43 @@ fn paint_funnel(
 pub fn two_stop(deg: f32, a: Color32, b: Color32) -> Gradient {
     Gradient::Linear(deg, vec![(0.0, a), (1.0, b)])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(c: Pos2, r0: f32, r1: f32, a0: f32, a1: f32) -> Vec<Pos2> {
+        let n = 64;
+        let mut pts: Vec<Pos2> = (0..=n)
+            .map(|i| c + Vec2::angled(a0 + (a1 - a0) * i as f32 / n as f32) * r1)
+            .collect();
+        pts.extend(
+            (0..=n)
+                .rev()
+                .map(|i| c + Vec2::angled(a0 + (a1 - a0) * i as f32 / n as f32) * r0),
+        );
+        pts
+    }
+
+    #[test]
+    fn sector_of_recovers_annular_sector_and_rejects_other_shapes() {
+        let c = pos2(100.0, 80.0);
+        let (r0, r1, a0, a1) = sector_of(&ring(c, 20.0, 50.0, -2.8, 2.9), c).expect("sector");
+        assert!((r0 - 20.0).abs() < 1e-3 && (r1 - 50.0).abs() < 1e-3);
+        assert!(
+            (a0 + 2.8).abs() < 1e-3 && (a1 - 2.9).abs() < 1e-3,
+            "{a0} {a1}"
+        );
+        // 跨过 ±π 的扇形（展开后连续）。
+        let (_, _, a0, a1) = sector_of(&ring(c, 0.0, 30.0, 2.5, 4.0), c).expect("pie slice");
+        assert!((a1 - a0 - 1.5).abs() < 1e-3);
+        // 正方形：面积与扇形公式不符。
+        let square = [
+            pos2(90.0, 70.0),
+            pos2(110.0, 70.0),
+            pos2(110.0, 90.0),
+            pos2(90.0, 90.0),
+        ];
+        assert!(sector_of(&square, c).is_none());
+    }
+}
