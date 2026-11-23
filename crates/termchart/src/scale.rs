@@ -639,7 +639,7 @@ impl ScaleDesc {
                 .get("exponent")
                 .num()
                 .unwrap_or(if self.kind == Kind::Sqrt { 0.5 } else { 2.0 }),
-            base: opts.get("base").num().unwrap_or(10.0),
+            base: crate::ticks::log_base(opts.get("base").num().unwrap_or(10.0)),
             clamp: opts.get("clamp").bool().unwrap_or(false),
             cats: Vec::new(),
             index: HashMap::new(),

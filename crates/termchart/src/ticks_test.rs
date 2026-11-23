@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn extreme_log_bases_finish_with_few_ticks() {
+    let started = std::time::Instant::now();
+    for base in [1e20, 1e6, 1.0000001, 1.0 + 1e-12] {
+        for (lo, hi) in [(1.0, 1e300), (1e-300, 1.0), (1.0, 2.0)] {
+            assert!(log(lo, hi, 5, base).len() <= 20, "log {base} {lo} {hi}");
+            assert!(d3_log_ticks(lo, hi, 5, base).len() <= 1000, "d3 {base}");
+        }
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn log_scale_with_hostile_base_renders() {
+    use crate::{Chart, ChartState};
+    for base in ["1e20", "1.0000001", "0", "-3", "1"] {
+        let spec = format!(
+            r#"{{"type": "point", "data": [{{"x": 1, "y": 1}}, {{"x": 1e300, "y": 2}}],
+                "encode": {{"x": "x", "y": "y"}}, "scale": {{"x": {{"type": "log", "base": {base}}}}}}}"#
+        );
+        let mut c = Chart::from_json(&spec).unwrap();
+        c.render(40, 10, &ChartState::default(), std::time::Instant::now());
+    }
+}
+
+#[test]
 fn wilkinson_picks_round_steps() {
     let t = linear(0.0, 100.0, 5, false);
     assert_eq!(t.values, vec![0.0, 25.0, 50.0, 75.0, 100.0]);
