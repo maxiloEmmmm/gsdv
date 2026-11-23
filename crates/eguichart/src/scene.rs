@@ -48,6 +48,13 @@ pub trait Sink<'a> {
     fn sector(&mut self, _sector: &Sector, _pts: &[Pos2], _stroke: Option<&LineStyle>) -> bool {
         false
     }
+    /// trail（变宽线）：`pts[i]` 处的半宽 `half_widths[i]`，每段是两端按各自半宽沿法线展开的梯形，加上段终点
+    /// （第一段还有起点）的圆（G2 trail 的圆头）。返回 `true` 表示已记录（[`SceneSink`] 记录成 [`Prim::Trail`]，
+    /// GPU 后端用变宽线段实例画）；默认返回 `false`，调用方照旧画多边形与圆（[`crate::shape::draw_trail`]，
+    /// CPU 路径逐字节不变）。
+    fn trail(&mut self, _pts: &[Pos2], _half_widths: &[f32], _color: Color32) -> bool {
+        false
+    }
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
@@ -206,6 +213,15 @@ pub enum Prim {
         /// CPU 路径的描边线型。
         stroke: Option<LineStyle>,
     },
+    /// trail（CPU 重放时按 [`crate::shape::draw_trail`] 画梯形与圆）。
+    Trail {
+        /// 顶点。
+        pts: Vec<Pos2>,
+        /// 每个顶点处的半宽（与 `pts` 等长）。
+        half_widths: Vec<f32>,
+        /// 颜色。
+        color: Color32,
+    },
     /// 记录时已细分好的网格（`fill_with`：按点着色的闭包不能记录），并进当前批次。
     Mesh(Mesh),
     /// 多边形填充。
@@ -324,6 +340,11 @@ pub fn replay_prim(prim: &Prim, sink: &mut dyn Sink<'_>) {
                 sink.stroke(pts, true, ls);
             }
         }
+        Prim::Trail {
+            pts,
+            half_widths,
+            color,
+        } => crate::shape::draw_trail(sink, pts, half_widths, *color),
         Prim::Mesh(m) => sink.append_mesh(m),
         Prim::Fill { pts, color } => sink.fill(pts, *color),
         Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
@@ -446,6 +467,14 @@ impl<'a> Sink<'a> for SceneSink<'a> {
             sector: *sector,
             pts: pts.to_vec(),
             stroke: stroke.cloned(),
+        });
+        true
+    }
+    fn trail(&mut self, pts: &[Pos2], half_widths: &[f32], color: Color32) -> bool {
+        self.push(Prim::Trail {
+            pts: pts.to_vec(),
+            half_widths: half_widths.to_vec(),
+            color,
         });
         true
     }

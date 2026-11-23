@@ -538,7 +538,7 @@ fn run_case(
     spec: &str,
     scale: f32,
     frames: usize,
-) -> (f64, f64, [usize; 5], String) {
+) -> (f64, f64, [usize; 6], String) {
     let state = ChartState::default();
     let mut cpu_chart = Chart::from_json(spec).expect(name);
     let cpu = off.render(
@@ -595,6 +595,59 @@ fn gpu_rects_sectors_areas_polygons_match_cpu() {
                 failures.push(format!(
                     "{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"
                 ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+/// trail（`shape: "trail"` + size 通道：变宽线）：每段梯形 + 圆头。`style` 给不透明度 / 描边等。
+fn trail_spec(series: usize, style: &str) -> String {
+    let mut rows = Vec::new();
+    for s in 0..series {
+        for i in 0..24 {
+            // 有缓有急的转角（含 > 90° 的尖角）与 2～14 px 的宽度变化。
+            let y =
+                ((i as f64) * 0.7 + s as f64).sin() * 12.0 + s as f64 * 9.0 + (i % 3) as f64 * 3.0;
+            let size = 2.0 + ((i * 5 + s * 3) % 13) as f64;
+            rows.push(format!(r##"{{"x":{i},"y":{y:.3},"w":{size},"s":"s{s}"}}"##));
+        }
+    }
+    format!(
+        r##"{{"type":"line","data":[{}],"encode":{{"x":"x","y":"y","color":"s","size":"w"}},
+            "scale":{{"size":{{"type":"identity"}}}},"legend":false,"style":{{"shape":"trail"{style}}}}}"##,
+        rows.join(",")
+    )
+}
+
+/// trail 走 trail pipeline（不再是后台细分的多边形）：与 CPU 对照，半透明时重叠处的叠加次数与 CPU 相同。
+///
+/// 阈值比其他用例宽（严格分 ≤ 0.15、容差分 ≤ 0.02），差异在 CPU 一侧：`canvas::fill_polygon` 的羽化法线朝里
+/// （两种绕向都是），CPU 的梯形是外扩半个物理像素的硬边，半透明时边内还有一圈叠两次的深色。把那里的符号改过来
+/// 试过：这几个用例的严格分 / 容差分降到 ≤ 0.033 / ≤ 0.002（无轴的 `trail_simple` 0.0004 / 0）。CPU 路径要求
+/// 逐字节不变，所以没有改。
+#[test]
+fn gpu_trail_matches_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let mut failures = Vec::new();
+    for (name, spec) in [
+        ("trail_simple", r##"{"type":"line","data":[{"x":0,"y":0,"w":4},{"x":1,"y":0,"w":30},{"x":2,"y":1,"w":8}],"encode":{"x":"x","y":"y","size":"w"},"axis":false,
+            "scale":{"size":{"type":"identity"}},"legend":false,"style":{"shape":"trail"}}"##.to_string()),
+        ("trail_opaque", trail_spec(1, "")),
+        ("trail_translucent", trail_spec(1, r##","opacity":0.55"##)),
+        ("trail_3_series_translucent", trail_spec(3, r##","opacity":0.6"##)),
+    ] {
+        for scale in [2.0, 1.0] {
+            let (strict, tolerant, c, layers) = run_case(&mut off, &mut goff, name, &spec, scale, 1);
+            println!(
+                "{name:<28} ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  segments {} mesh vtx {} trails {}  gpu layers / layers {layers}",
+                c[1], c[2], c[5]
+            );
+            assert!(c[5] >= 2, "{name}: trail instances {}", c[5]);
+            if tolerant > 0.02 || strict > 0.15 {
+                failures.push(format!("{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"));
             }
         }
     }
