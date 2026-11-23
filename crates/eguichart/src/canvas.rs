@@ -1409,7 +1409,8 @@ mod tests {
     #[test]
     fn dense_spiky_area_fill_has_no_overlapping_interior_triangles() {
         // 每像素好几个点的尖刺：羽化内缩会让内圈点的 x 倒退（折叠）。重叠的三角形会让半透明
-        // 填充出现深色竖纹，所以内部三角形的面积和必须等于内圈多边形的面积。
+        // 填充出现深色竖纹，所以逐列看，内部三角形的竖直截面不能互相重叠。（内圈在最左端的尖刺上
+        // 会自交成"8"字形，鞋带公式的面积在那里偏小，不能拿来比。）
         let top: Vec<Pos2> = (0..600)
             .map(|i| pos2(i as f32 * 0.3, if i % 3 == 0 { 10.0 } else { 80.0 }))
             .collect();
@@ -1417,17 +1418,50 @@ mod tests {
         let pts = band(&top, &bottom);
         let mut mesh = Mesh::default();
         let interior = fill_polygon(&mut mesh, &pts, |_| Color32::WHITE, 1.0);
-        let n = pts.len();
-        let inner: Vec<Pos2> = (0..n).map(|i| mesh.vertices[2 * i].pos).collect();
-        let tiled: f32 = mesh.indices[interior]
-            .chunks_exact(3)
-            .map(|t| {
-                let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);
-                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
-            })
-            .sum();
-        let want = signed_area(&inner).abs();
-        assert!((tiled - want).abs() < want * 1e-3, "{tiled} vs {want}");
+        let dx = 0.01;
+        let cols = (180.0 / dx) as usize + 1;
+        let mut spans: Vec<Vec<(f32, f32)>> = vec![Vec::new(); cols];
+        for t in mesh.indices[interior].chunks_exact(3) {
+            let v = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);
+            let (x0, x1) = (
+                v.iter().map(|p| p.x).fold(f32::MAX, f32::min),
+                v.iter().map(|p| p.x).fold(f32::MIN, f32::max),
+            );
+            for c in
+                ((x0 / dx).ceil().max(0.0) as usize)..=((x1 / dx).floor() as usize).min(cols - 1)
+            {
+                let x = c as f32 * dx + dx * 0.5;
+                if x > x1 {
+                    continue;
+                }
+                // 三角形在 x 处的竖直截面。
+                let mut ys = Vec::new();
+                for k in 0..3 {
+                    let (a, b) = (v[k], v[(k + 1) % 3]);
+                    if (a.x <= x && x <= b.x || b.x <= x && x <= a.x) && a.x != b.x {
+                        ys.push(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x));
+                    }
+                }
+                if let (Some(lo), Some(hi)) = (
+                    ys.iter().copied().reduce(f32::min),
+                    ys.iter().copied().reduce(f32::max),
+                ) {
+                    spans[c].push((lo, hi));
+                }
+            }
+        }
+        let (mut total, mut overlap) = (0.0f32, 0.0f32);
+        for col in &mut spans {
+            col.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut reach = f32::MIN;
+            for &(lo, hi) in col.iter() {
+                total += (hi - lo) * dx;
+                overlap += (reach.min(hi) - lo).max(0.0) * dx;
+                reach = reach.max(hi);
+            }
+        }
+        assert!(total > 3000.0, "{total}");
+        assert!(overlap < total * 1e-3, "overlap {overlap} of {total}");
     }
 
     #[test]
