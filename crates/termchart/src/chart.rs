@@ -9,7 +9,7 @@ use crate::model::{Element, Prepared};
 use crate::opts::Opt;
 use crate::prepare::{SpecError, prepare};
 use crate::raster::Raster;
-use crate::render::{Frame, TooltipContent, render, tooltip};
+use crate::render::{Frame, TooltipContent, render_with, tooltip};
 use crate::state::{Action, ChartState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,6 +50,10 @@ pub struct Chart {
     x_window: Option<(String, f64)>,
     keyframes: Option<crate::keyframe::Clock>,
     images: crate::image::ImageStore,
+    /// 上次看到的图片后台解码次数。
+    image_generation: u64,
+    /// 跨帧复用的子像素画布。
+    canvas: crate::canvas::Canvas,
     /// 宿主知道的终端背景色（见 [`Chart::set_terminal_background`]）。
     terminal_background: Option<Rgb>,
 }
@@ -78,6 +82,8 @@ impl Chart {
             x_window: None,
             keyframes: crate::keyframe::Clock::new(&spec),
             images: crate::image::ImageStore::default(),
+            image_generation: 0,
+            canvas: crate::canvas::Canvas::default(),
             terminal_background: None,
             spec,
         }
@@ -572,7 +578,7 @@ impl Chart {
             .num()
             .or_else(|| self.spec.at("animate.duration").num())
             .unwrap_or(400.0);
-        Duration::from_millis(ms.max(0.0) as u64)
+        crate::animate::duration_ms(ms.trunc())
     }
 
     /// 播放 enter 动画（首次出现时调用）。
@@ -583,7 +589,7 @@ impl Chart {
             .num()
             .unwrap_or(600.0);
         self.previous = None;
-        self.start_animation(now, Duration::from_millis(ms.max(0.0) as u64));
+        self.start_animation(now, crate::animate::duration_ms(ms.trunc()));
     }
 
     /// 开始一段动画：`base` 是没有单独指定时长的图元所用的时长；整段时长在渲染前按图元的
@@ -616,6 +622,19 @@ impl Chart {
     /// 渲染到内部画布并返回它。spec 有错时画出错误信息。
     pub fn render(&mut self, width: u16, height: u16, state: &ChartState, now: Instant) -> &Raster {
         self.advance_keyframes(now);
+        // 后台解码完的 `data:` 图片：词云遮罩在布局时取样，要重新布局。
+        let generation = self.images.generation();
+        if generation != self.image_generation {
+            self.image_generation = generation;
+            let masks = self.plan.as_ref().is_some_and(|p| {
+                p.marks.iter().flatten().any(|(_, opts, kind)| {
+                    &**kind == "wordCloud" && opts.at("layout.imageMask").str().is_some()
+                })
+            });
+            if masks {
+                self.plan_key = None;
+            }
+        }
         if self.layout_at(width, height, state, now).is_none() {
             self.raster.reset(width, height, None);
             if let Some(e) = &self.error {
@@ -637,7 +656,7 @@ impl Chart {
         {
             let base_ms = base.as_secs_f64() * 1e3;
             let total = crate::animate::extent(plan, self.previous.as_ref(), base_ms).max(base_ms);
-            self.animation = Some((start, Duration::from_secs_f64(total / 1e3)));
+            self.animation = Some((start, crate::animate::duration_ms(total)));
             self.extent_dirty = false;
         }
         let clock = self.clock(now);
@@ -646,7 +665,7 @@ impl Chart {
             self.previous = None;
         }
         let plan = self.plan.as_ref().expect("已布局");
-        render(
+        render_with(
             plan,
             state,
             Frame {
@@ -657,6 +676,7 @@ impl Chart {
                 base: clock.base,
             },
             &mut self.raster,
+            &mut self.canvas,
         );
         &self.raster
     }
@@ -697,11 +717,16 @@ impl Chart {
 
     /// 动画进行中时返回下一帧时间（交给 uiloop 的 `wake_at`）。
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
+        // `data:` 图片还在后台解码：解码完要重绘。
+        if self.images.pending() {
+            return Some(now + Duration::from_millis(16));
+        }
         if let Some(t) = self.keyframes.as_ref().and_then(|k| k.next_frame(now)) {
             return Some(t);
         }
         let (start, d) = self.animation?;
-        (now < start + d).then(|| now + Duration::from_millis(16))
+        let end = start.checked_add(d)?;
+        (now < end).then(|| now + Duration::from_millis(16))
     }
 
     /// 最近一次渲染的画布。

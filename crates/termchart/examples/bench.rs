@@ -127,4 +127,48 @@ fn main() {
     }
     report("1M 点折线: 仅 layout", layout_only);
     report("1M 点折线: 仅 render（布局已缓存）", render_only);
+
+    // 5. 表达式样式的散点：每个图元按行求 fill / opacity / stroke 表达式（布局热路径）。
+    let rows: Vec<String> = (0..5000)
+        .map(|i| format!(r#"{{"x":{},"y":{},"v":{}}}"#, i % 97, (i * 37) % 89, i % 10))
+        .collect();
+    let mut c = chart(&format!(
+        r#"{{"type":"point","data":[{}],"encode":{{"x":"x","y":"y"}},
+            "style":{{"fill":"d.v > 5 ? 'red' : 'steelblue'","fillOpacity":"d.v / 10",
+                      "stroke":"d.v % 2 === 0 ? '#333' : '#999'"}}}}"#,
+        rows.join(",")
+    ));
+    let mut samples = Vec::new();
+    for i in 0..30 {
+        let t = Instant::now();
+        c.render(w - (i % 2), h, &ChartState::default(), Instant::now());
+        samples.push(t.elapsed());
+    }
+    report("5k 点表达式样式: layout + render", samples);
+    let mut samples = Vec::new();
+    for _ in 0..200 {
+        let t = Instant::now();
+        c.render(w, h, &ChartState::default(), Instant::now());
+        samples.push(t.elapsed());
+    }
+    report("5k 点表达式样式: 仅 render（布局已缓存）", samples);
+
+    // 6. enter 动画进行中的帧：2000 根柱，每帧插值 + 渲染。
+    let rows: Vec<String> = (0..2000)
+        .map(|i| format!(r#"{{"k":"c{i}","v":{}}}"#, (i * 13) % 50 + 1))
+        .collect();
+    let mut c = chart(&format!(
+        r#"{{"type":"interval","data":[{}],"encode":{{"x":"k","y":"v"}},
+            "animate":{{"enter":{{"duration":1000000}}}}}}"#,
+        rows.join(",")
+    ));
+    let t0 = Instant::now();
+    c.animate_enter(t0);
+    let mut samples = Vec::new();
+    for i in 0..200 {
+        let t = Instant::now();
+        c.render(w, h, &ChartState::default(), t0 + Duration::from_millis(i));
+        samples.push(t.elapsed());
+    }
+    report("2000 柱 enter 动画帧", samples);
 }

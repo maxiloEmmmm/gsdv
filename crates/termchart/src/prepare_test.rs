@@ -3,6 +3,97 @@ use crate::model::ViewPlan;
 use crate::state::ChartState;
 use std::time::Instant;
 
+#[test]
+fn facet_with_many_distinct_values_is_capped_and_fast() {
+    let started = Instant::now();
+    let rows: Vec<String> = (0..20_000)
+        .map(|i| format!(r#"{{"a": {i}, "b": {}, "v": {i}}}"#, i % 300))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "facetRect", "data": [{}], "encode": {{"x": "a", "y": "b"}},
+            "children": [{{"type": "point", "encode": {{"x": "v", "y": "v"}}}}]}}"#,
+        rows.join(",")
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(80, 20, &ChartState::default(), Instant::now());
+    assert!(c.plan().is_some_and(|p| p.views.len() <= 1100));
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn distinct_matches_vec_contains_semantics() {
+    use crate::data::{Distinct, Value};
+    let mut d = Distinct::default();
+    for v in [
+        Value::from(1.0),
+        Value::from(-0.0),
+        Value::from(0.0),
+        Value::from(f64::NAN),
+        Value::from(f64::NAN),
+        Value::from("1"),
+        Value::from(1.0),
+        Value::Null,
+        Value::Null,
+    ] {
+        d.insert(v);
+    }
+    assert_eq!(d.values.len(), 6);
+}
+
+#[test]
+fn slice_data_transform_follows_js_negative_indices() {
+    use crate::data::js_slice_range;
+    assert_eq!(js_slice_range(Some(-5.0), None, 8), (3, 8));
+    assert_eq!(js_slice_range(Some(1.0), Some(-1.0), 8), (1, 7));
+    assert_eq!(js_slice_range(Some(-100.0), Some(2.0), 8), (0, 2));
+    assert_eq!(js_slice_range(Some(6.0), Some(2.0), 8), (6, 6));
+    assert_eq!(js_slice_range(None, Some(1e300), 8), (0, 8));
+    let spec = r#"{"type": "interval", "encode": {"x": "k", "y": "v"},
+        "data": {"type": "inline", "value": [{"k": "a", "v": 1}, {"k": "b", "v": 2},
+                 {"k": "c", "v": 3}, {"k": "d", "v": 4}],
+                 "transform": [{"type": "slice", "start": -2}]}}"#;
+    let (c, _) = render(spec, 30, 8);
+    assert_eq!(c.plan().map(|p| p.elements.len()), Some(2));
+}
+
+#[test]
+fn huge_counts_in_specs_are_clamped() {
+    let started = Instant::now();
+    let rows = (1..=20).map(|i| {
+        vec![
+            ("x", crate::data::Value::from(f64::from(i))),
+            ("y", crate::data::Value::from(f64::from(i * i % 7))),
+        ]
+    });
+    let table = crate::data::Table::from_rows(rows);
+    let spec = crate::opt! {"type" => "regression", "method" => "polynomial", "order" => 1e9};
+    let _ = super::regression(&table, &spec);
+    let data = r#"[{"x": 1, "y": 2}, {"x": 2, "y": 3}, {"x": 3, "y": 1}]"#;
+    let specs = [
+        format!(
+            r#"{{"type": "area", "data": {{"type": "inline", "value": {data},
+                "transform": [{{"type": "kde", "field": "y", "size": 1e9}}]}},
+                "encode": {{"x": "y", "y": "size"}}}}"#
+        ),
+        format!(
+            r#"{{"type": "cell", "data": {data}, "encode": {{"x": "x", "y": "y", "color": "y"}},
+                "scale": {{"color": {{"type": "quantize", "count": 1e9}}}}}}"#
+        ),
+        format!(
+            r#"{{"type": "point", "data": {data}, "encode": {{"x": "x", "y": "y", "size": "y"}},
+                "scale": {{"size": {{"type": "quantile", "count": 1e9}}}}}}"#
+        ),
+        r#"{"type": "sankey", "layout": {"iterations": 1e12},
+            "data": [{"source": "a", "target": "b", "value": 1},
+                     {"source": "b", "target": "c", "value": 2}]}"#
+            .to_string(),
+    ];
+    for spec in specs {
+        let _ = render(&spec, 40, 10);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
 fn render(json: &str, w: u16, h: u16) -> (Chart, String) {
     let mut c = Chart::from_json(json).expect("spec");
     let text = c

@@ -3,6 +3,31 @@ use crate::opts::table_of;
 use crate::{Chart, ChartState, Raster};
 use std::time::Instant;
 
+#[test]
+fn rows_with_distinct_keys_hit_the_cell_budget_instead_of_allocating_billions() {
+    let started = Instant::now();
+    let n = 50_000;
+    let rows: Vec<String> = (0..n).map(|i| format!(r#"{{"k{i}": 1}}"#)).collect();
+    let text = format!(
+        r#"{{"type": "point", "data": [{}], "encode": {{"x": "k0", "y": "k1"}}}}"#,
+        rows.join(",")
+    );
+    assert!(parse(&text).is_err());
+    // A long tuple followed by scalars expands to one column per tuple index.
+    let tuple: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+    let scalars = vec!["1"; n].join(",");
+    let text = format!(
+        r#"{{"type": "point", "data": [[{}], {scalars}], "encode": {{"x": "0", "y": "1"}}}}"#,
+        tuple.join(",")
+    );
+    if let Ok(mut chart) = Chart::from_json(&text) {
+        chart.render(20, 6, &ChartState::default(), Instant::now());
+    }
+    let wide = table_of(&old(&format!("[[{}], {scalars}]", tuple.join(",")))).unwrap();
+    assert!(wide.len() * wide.names().len() <= crate::data::MAX_TABLE_CELLS + n + 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
 /// 旧路径：serde_json::Value → Opt。
 fn old(text: &str) -> Opt {
     Opt::from_json(&serde_json::from_str(text).expect("合法 JSON"))

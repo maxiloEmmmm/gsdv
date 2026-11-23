@@ -622,18 +622,39 @@ fn thresholds(spec: &Opt, key: &str, min: f64, max: f64, values: &[f64]) -> Vec<
             let count = other
                 .num()
                 .map_or_else(|| threshold_auto(values, min, max), |n| n as usize);
-            let t = crate::ticks::linear(min, max, count.max(1), true);
-            let step = t.step;
-            let mut edges = Vec::new();
-            let mut v = (min / step).floor() * step;
-            while v < max + step * 1e-9 && edges.len() < 10_000 {
-                edges.push(v);
-                v += step;
-            }
-            edges.push(v);
-            edges
+            d3_bin_edges(min, max, count)
         }
     }
+}
+
+/// d3 `bin().thresholds(count)`（定义域为数据范围）：先 `nice`，再取 `ticks`（1 / 2 / 5 × 10ⁿ
+/// 步长）；最大值正好落在刻度上时把上界再延一步，让它落进最后一箱。返回各箱的边界。
+fn d3_bin_edges(min: f64, max: f64, count: usize) -> Vec<f64> {
+    use crate::ticks::{d3_nice, d3_tick_increment, d3_ticks};
+    let tn = count.clamp(1, 10_000);
+    let (x0, mut x1) = d3_nice(min, max, tn);
+    let mut tz = d3_ticks(x0, x1, tn);
+    if tz.last().is_some_and(|&t| t >= x1) {
+        if max >= x1 {
+            let step = d3_tick_increment(x0, x1, tn as f64);
+            if step.is_finite() {
+                if step > 0.0 {
+                    x1 = ((x1 / step).floor() + 1.0) * step;
+                } else if step < 0.0 {
+                    x1 = ((x1 * -step).ceil() + 1.0) / -step;
+                }
+            }
+        } else {
+            tz.pop();
+        }
+    }
+    // 去掉定义域外的阈值（d3：`tz[0] <= x0` 移出、`tz[m - 1] > x1` 移出）。
+    tz.retain(|&t| t > x0 && t <= x1);
+    let mut edges = Vec::with_capacity(tz.len() + 2);
+    edges.push(x0);
+    edges.extend(tz);
+    edges.push(x1);
+    edges
 }
 
 fn bin_x(spec: &Opt, state: &mut MarkState) {
@@ -905,22 +926,17 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
         order.reverse();
     }
     if let Some(n) = spec.get("slice").num() {
-        let n = n.max(0.0) as usize;
+        // `slice: n` 即 `slice(0, n)`（负数从末尾数）。
+        let (_, n) = crate::data::js_slice_range(None, Some(n), order.len());
         order.truncate(n);
         let keep: std::collections::HashSet<Arc<str>> = order.iter().map(Value::to_key).collect();
         state
             .index
             .retain(|&r| keep.contains(&key_col.column.get(r as usize).to_key()));
     } else if let Some(range) = spec.get("slice").arr().get(0..2) {
-        let (a, b) = (
-            range[0].num().unwrap_or(0.0) as usize,
-            range[1].num().unwrap_or(order.len() as f64) as usize,
-        );
-        order = order
-            .into_iter()
-            .skip(a)
-            .take(b.saturating_sub(a))
-            .collect();
+        // G2 `ordinalDomain.slice(start, end)`：JS 语义，负数从末尾数。
+        let (a, b) = crate::data::js_slice_range(range[0].num(), range[1].num(), order.len());
+        order = order.into_iter().skip(a).take(b - a).collect();
         let keep: std::collections::HashSet<Arc<str>> = order.iter().map(Value::to_key).collect();
         state
             .index

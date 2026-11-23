@@ -110,9 +110,20 @@ fn width(s: &str) -> i32 {
 
 /// 渲染。
 pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Raster) {
+    render_with(plan, state, frame, raster, &mut Canvas::default());
+}
+
+/// 渲染，复用调用方保存的画布（[`crate::Chart`] 每帧用同一块：子像素缓冲不重新分配，
+/// 每组图元前只清上次画过的范围）。
+pub fn render_with(
+    plan: &Plan,
+    state: &ChartState,
+    frame: Frame<'_>,
+    raster: &mut Raster,
+    canvas: &mut Canvas,
+) {
     let background = plan.themes.first().and_then(|t| t.background);
     raster.reset(plan.width, plan.height, background);
-    let mut canvas = Canvas::default();
     let mut glyphs = Vec::new();
     let previous: HashMap<&Arc<str>, &Element> = frame
         .previous
@@ -126,9 +137,9 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
         }
         let areas = draw_view_areas(view, theme, raster);
         if view.kind.three {
-            crate::three::draw_axes(view, theme, raster, &mut canvas);
+            crate::three::draw_axes(view, theme, raster, canvas);
         } else {
-            draw_grid(view, theme, raster, &mut canvas);
+            draw_grid(view, theme, raster, canvas);
         }
         let mut shifts: HashMap<u32, LabelShift> = HashMap::new();
         draw_marks(
@@ -140,7 +151,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             frame,
             &previous,
             raster,
-            &mut canvas,
+            canvas,
             &mut glyphs,
             &mut shifts,
         );
@@ -171,7 +182,7 @@ pub fn render(plan: &Plan, state: &ChartState, frame: Frame<'_>, raster: &mut Ra
             theme,
             state,
             raster,
-            &mut canvas,
+            canvas,
             &shifts,
             tween.as_ref(),
         );

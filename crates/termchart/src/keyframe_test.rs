@@ -64,6 +64,33 @@ const BARS_TO_POINTS: &str = r#"{
 }"#;
 
 #[test]
+fn single_child_infinite_keyframes_and_huge_durations_do_not_hang_or_overflow() {
+    let started = Instant::now();
+    for count in [r#""infinite""#, "1e12"] {
+        let one = timeline(&format!(
+            r#"{{"type": "timingKeyframe", "iterationCount": {count}, "children": [{{}}]}}"#
+        ));
+        assert_eq!(one.sequence, vec![0]);
+    }
+    for duration in ["1e20", "1e300", "-5"] {
+        let spec = format!(
+            r#"{{"type": "timingKeyframe", "duration": {duration}, "iterationCount": "infinite",
+                "children": [{{"type": "interval", "data": [{{"a": "x", "b": 1}}],
+                               "encode": {{"x": "a", "y": "b"}}}},
+                             {{"type": "interval", "data": [{{"a": "x", "b": 2}}],
+                               "encode": {{"x": "a", "y": "b"}}}}]}}"#
+        );
+        let mut chart = Chart::from_json(&spec).expect("spec");
+        let now = Instant::now();
+        chart.render(20, 6, &ChartState::default(), now);
+        let _ = chart.next_frame(now);
+        chart.render(20, 6, &ChartState::default(), now + Duration::from_secs(5));
+        let _ = chart.next_frame(now + Duration::from_secs(5));
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn chart_plays_keyframes_with_visible_morph_and_requests_frames_until_end() {
     let mut chart = Chart::from_json(BARS_TO_POINTS).expect("spec");
     let state = ChartState::default();

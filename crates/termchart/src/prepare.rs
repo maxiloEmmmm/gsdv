@@ -106,6 +106,9 @@ fn merge_data(child: &Opt, parent: &Opt) -> Opt {
 }
 
 /// 坐标轴通道与图例通道（G2 `addGuideToScale`）。
+/// facetRect 最多多少个格（每格一个视图）。
+const MAX_FACET_CELLS: usize = 1024;
+
 const AXIS_CHANNELS: [&str; 2] = ["x", "y"];
 const LEGEND_CHANNELS: [&str; 4] = ["color", "size", "shape", "opacity"];
 
@@ -467,13 +470,14 @@ fn facet_frame(
     let color_domain: Option<Opt> = if !color_scale.get("domain").is_null() {
         Some(color_scale.get("domain").clone())
     } else if let Some(f) = color_field.as_deref().filter(|_| !identity) {
-        let mut seen: Vec<Value> = Vec::new();
+        let mut distinct = crate::data::Distinct::default();
         for r in 0..table.len() {
             let v = table.get(r, f);
-            if !v.is_null() && !seen.contains(&v) {
-                seen.push(v);
+            if !v.is_null() {
+                distinct.insert(v);
             }
         }
+        let seen = distinct.values;
         let numeric = seen.iter().all(|v| matches!(v, Value::Num(_)));
         Some(if numeric && !seen.is_empty() {
             let (lo, hi) = seen
@@ -589,16 +593,46 @@ fn facet_rect(
         if !explicit.is_empty() {
             return explicit.iter().map(Opt::to_value).collect();
         }
-        let mut seen: Vec<Value> = Vec::new();
+        let mut seen = crate::data::Distinct::default();
         for r in 0..table.len() {
-            let v = table.get(r, f);
-            if !seen.contains(&v) {
-                seen.push(v);
-            }
+            seen.insert(table.get(r, f));
         }
-        seen
+        seen.values
     };
-    let (xs, ys) = (values(fx, "x"), values(fy, "y"));
+    let (mut xs, mut ys) = (values(fx, "x"), values(fy, "y"));
+    // 分面格数有上限：每个格是一个视图（各自布局），`encode.x` 指向几万个不同值的字段时只取前面的。
+    xs.truncate(MAX_FACET_CELLS);
+    ys.truncate((MAX_FACET_CELLS / xs.len().max(1)).max(1));
+    // 一遍扫描把行按（列值, 行值）分桶：每个格不再各扫一遍数据。
+    let key_of = |field: Option<&str>, r: usize| -> Option<Option<crate::data::ValueKey>> {
+        match field {
+            None => Some(None),
+            Some(f) => table.get(r, f).hash_key().map(Some),
+        }
+    };
+    type CellKey = (Option<crate::data::ValueKey>, Option<crate::data::ValueKey>);
+    let mut buckets: HashMap<CellKey, Vec<u32>> = HashMap::new();
+    let mut col_counts: HashMap<Option<crate::data::ValueKey>, usize> = HashMap::new();
+    let mut row_counts: HashMap<Option<crate::data::ValueKey>, usize> = HashMap::new();
+    for r in 0..table.len() {
+        let (kx, ky) = (key_of(fx, r), key_of(fy, r));
+        if let Some(kx) = &kx {
+            *col_counts.entry(kx.clone()).or_default() += 1;
+        }
+        if let Some(ky) = &ky {
+            *row_counts.entry(ky.clone()).or_default() += 1;
+        }
+        if let (Some(kx), Some(ky)) = (kx, ky) {
+            buckets.entry((kx, ky)).or_default().push(r as u32);
+        }
+    }
+    // 格里的值对应的键（没有字段时恒为 `None`；NaN 不匹配任何行）。
+    let cell_key = |field: Option<&str>, v: &Value| -> Option<Option<crate::data::ValueKey>> {
+        match field {
+            None => Some(None),
+            Some(_) => v.hash_key().map(Some),
+        }
+    };
     let children = node.get("children").arr();
     let group = out.len();
     // 分面自己的 axis：false 时不画行列标题（G2 的行列标题是分面 cell 的坐标轴）。
@@ -610,27 +644,29 @@ fn facet_rect(
     let color_domain = facet_frame(node, &table, group, area, path, registry, out)?;
     // ---- 行列（shareSize：按每行 / 列的数据量分配宽高）----
     let share_size = node.get("shareSize").bool() == Some(true);
-    let weights = |vals: &[Value], field: Option<&str>| -> Vec<Opt> {
+    let weights = |vals: &[Value],
+                   field: Option<&str>,
+                   counts: &HashMap<Option<crate::data::ValueKey>, usize>|
+     -> Vec<Opt> {
         vals.iter()
             .map(|v| {
                 let n = match field {
-                    Some(f) if share_size => {
-                        (0..table.len()).filter(|&r| table.get(r, f) == *v).count() as f64
-                    }
+                    Some(_) if share_size => cell_key(field, v)
+                        .and_then(|k| counts.get(&k))
+                        .copied()
+                        .unwrap_or(0) as f64,
                     _ => 1.0,
                 };
                 Opt::from(n.max(1.0))
             })
             .collect()
     };
-    let (col_weights, row_weights) = (weights(&xs, fx), weights(&ys, fy));
+    let (col_weights, row_weights) = (weights(&xs, fx, &col_counts), weights(&ys, fy, &row_counts));
     let cell_rows = |xv: &Value, yv: &Value| -> Vec<u32> {
-        (0..table.len() as u32)
-            .filter(|&r| {
-                fx.is_none_or(|f| table.get(r as usize, f) == *xv)
-                    && fy.is_none_or(|f| table.get(r as usize, f) == *yv)
-            })
-            .collect()
+        match (cell_key(fx, xv), cell_key(fy, yv)) {
+            (Some(kx), Some(ky)) => buckets.get(&(kx, ky)).cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        }
     };
     let max_rows = if node.get("shareData").bool() == Some(true) {
         ys.iter()
@@ -1011,12 +1047,12 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             }
         }
         "slice" => {
-            let start = spec.get("start").num().unwrap_or(0.0).max(0.0) as usize;
-            let end = spec
-                .get("end")
-                .num()
-                .map_or(table.len(), |e| e as usize)
-                .min(table.len());
+            // JS `data.slice(start, end)`：负数从末尾数（`start: -5` 取最后 5 行）。
+            let (start, end) = crate::data::js_slice_range(
+                spec.get("start").num(),
+                spec.get("end").num(),
+                table.len(),
+            );
             let rows: Vec<u32> = (start as u32..end as u32).collect();
             Arc::new(table.take(&rows))
         }
@@ -1221,7 +1257,8 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                 .iter()
                 .filter_map(|g| g.str().map(str::to_string))
                 .collect();
-            let size = spec.get("size").num().unwrap_or(30.0) as usize;
+            // 采样点数夹到 4096（每组 size 个点，每点要扫一遍数据）。
+            let size = (spec.get("size").num().unwrap_or(30.0) as usize).min(4096);
             let as_names: Vec<String> = spec
                 .get("as")
                 .arr()
@@ -1233,12 +1270,22 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                 as_names.get(1).cloned().unwrap_or("size".into()),
             );
             let mut groups: Vec<(Vec<Value>, Vec<f64>)> = Vec::new();
+            // 组键 → 组下标（含 NaN 的键与任何键都不等，每行单独成组，与 `==` 一致）。
+            let mut index: HashMap<Vec<crate::data::ValueKey>, usize> = HashMap::new();
             for r in 0..table.len() {
                 let key: Vec<Value> = group_by.iter().map(|g| table.get(r, g)).collect();
                 let v = table.get(r, &field).as_f64().unwrap_or(f64::NAN);
-                match groups.iter_mut().find(|(k, _)| *k == key) {
-                    Some((_, vs)) => vs.push(v),
-                    None => groups.push((key, vec![v])),
+                let hashed: Option<Vec<crate::data::ValueKey>> =
+                    key.iter().map(Value::hash_key).collect();
+                let found = hashed.as_ref().and_then(|h| index.get(h)).copied();
+                match found {
+                    Some(i) => groups[i].1.push(v),
+                    None => {
+                        if let Some(h) = hashed {
+                            index.insert(h, groups.len());
+                        }
+                        groups.push((key, vec![v]));
+                    }
                 }
             }
             let mut rows = Vec::new();
@@ -1373,7 +1420,8 @@ fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
             let order = if method == "quadratic" {
                 2
             } else {
-                spec.get("order").num().map_or(3, |o| o as usize)
+                // 阶数夹到 10：高阶最小二乘本来就病态，`order: 1e9` 会分配巨大的矩阵。
+                spec.get("order").num().map_or(3, |o| (o as usize).min(10))
             };
             let c = polyfit(&xs, &ys, order);
             Box::new(move |x| {

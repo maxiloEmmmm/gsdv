@@ -166,7 +166,8 @@ impl Mark for Sankey {
             align: sankey::Align::parse(layout.get("nodeAlign").str().unwrap_or("justify")),
             node_width: num("nodeWidth", 0.02),
             node_padding: num("nodePadding", 0.02),
-            iterations: num("iterations", 6.0).max(0.0) as usize,
+            // 松弛迭代夹到 1000（每次迭代扫全部节点与边）。
+            iterations: (num("iterations", 6.0).max(0.0) as usize).min(1000),
         };
         let Ok(nodes) = sankey::layout(ids.len(), &mut links, options) else {
             return Vec::new();

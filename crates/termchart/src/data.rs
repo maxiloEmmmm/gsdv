@@ -314,6 +314,72 @@ pub struct Table {
     len: usize,
 }
 
+/// 可哈希的值：与 `Value` 的 `==` 一致（`-0 == 0`；NaN 不等于任何值，所以没有键）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ValueKey {
+    /// 缺失。
+    Null,
+    /// 布尔。
+    Bool(bool),
+    /// 数值的位（`-0` 归一成 `0`）。
+    Num(u64),
+    /// 字符串。
+    Str(Arc<str>),
+    /// 时间（UTC 毫秒）。
+    Time(i64),
+}
+
+impl Value {
+    /// 去重 / 分组用的哈希键；NaN 返回 `None`（与 `==` 一样，NaN 不与任何值相等）。
+    pub fn hash_key(&self) -> Option<ValueKey> {
+        Some(match self {
+            Value::Null => ValueKey::Null,
+            Value::Bool(b) => ValueKey::Bool(*b),
+            Value::Num(n) if n.is_nan() => return None,
+            Value::Num(n) => ValueKey::Num(if *n == 0.0 { 0 } else { n.to_bits() }),
+            Value::Str(s) => ValueKey::Str(s.clone()),
+            Value::Time(t) => ValueKey::Time(*t),
+        })
+    }
+}
+
+/// 按首次出现顺序去重（与 `if !seen.contains(&v) { seen.push(v) }` 结果相同，但是 O(1) 查找）。
+#[derive(Debug, Default)]
+pub struct Distinct {
+    seen: std::collections::HashSet<ValueKey>,
+    /// 去重后的值。
+    pub values: Vec<Value>,
+}
+
+impl Distinct {
+    /// 没见过就加入。NaN 每次都加入（`contains` 找不到 NaN）。
+    pub fn insert(&mut self, v: Value) {
+        let fresh = v.hash_key().is_none_or(|k| self.seen.insert(k));
+        if fresh {
+            self.values.push(v);
+        }
+    }
+}
+
+/// JS `Array.prototype.slice(start, end)` 的下标范围：负数从末尾数，越界夹到 `[0, n]`，
+/// 小数取整；结束不大于开始时为空。
+pub fn js_slice_range(start: Option<f64>, end: Option<f64>, n: usize) -> (usize, usize) {
+    let norm = |x: f64| -> usize {
+        let x = if x.is_nan() { 0.0 } else { x.trunc() };
+        if x < 0.0 {
+            (n as f64 + x).max(0.0) as usize
+        } else {
+            x.min(n as f64) as usize
+        }
+    };
+    let a = norm(start.unwrap_or(0.0));
+    let b = end.map_or(n, norm);
+    (a, b.max(a))
+}
+
+/// 一张表最多多少个格（行数 × 列数）：列式存储是稠密的，超过时数据报错或截断。
+pub const MAX_TABLE_CELLS: usize = 20_000_000;
+
 impl Table {
     /// 空表。
     pub fn new() -> Self {
@@ -365,6 +431,9 @@ impl Table {
     }
 
     /// 由行（字段名 → 值）构造。字符串列若全是 ISO 8601 日期，转成时间列。
+    ///
+    /// 列是稠密的：行数 × 列数超过 [`MAX_TABLE_CELLS`] 时丢掉之后的行（每行键都不同的
+    /// 恶意数据不能分配几十亿个格）。
     pub fn from_rows<I, R, K>(rows: I) -> Table
     where
         I: IntoIterator<Item = R>,
@@ -404,6 +473,9 @@ impl Table {
             len += 1;
             for column in &mut values {
                 column.resize(len, Value::Null);
+            }
+            if names.len().saturating_mul(len + 1) > MAX_TABLE_CELLS {
+                break;
             }
         }
         let columns = values

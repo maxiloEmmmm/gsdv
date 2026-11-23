@@ -82,6 +82,7 @@ impl Timeline {
         let mut prev: Option<usize> = None;
         let mut iteration = 0;
         while iteration < iterations && sequence.len() < MAX_STEPS {
+            let before = sequence.len();
             let (start, end) = range(direction, iteration, n as i64);
             for i in start..end {
                 let index = i.unsigned_abs() as usize;
@@ -90,13 +91,21 @@ impl Timeline {
                 }
                 prev = Some(index);
             }
+            // 只有一个子节点时之后的迭代什么都不加（同一帧不重复）：`infinite` 也到此为止。
+            if iteration > 0 && sequence.len() == before {
+                break;
+            }
             iteration += 1;
         }
         Some(Timeline {
             frames: n,
             sequence,
-            duration: Duration::from_millis(
-                spec.get("duration").num().unwrap_or(1000.0).max(1.0) as u64
+            duration: crate::animate::duration_ms(
+                spec.get("duration")
+                    .num()
+                    .unwrap_or(1000.0)
+                    .max(1.0)
+                    .trunc(),
             ),
             easing: spec
                 .get("easing")
@@ -328,7 +337,7 @@ impl Clock {
         let changed = pos.frame != self.frame();
         self.step = pos.step;
         if changed {
-            self.transition = Some(start + pos.start);
+            self.transition = start.checked_add(pos.start);
         }
         changed
     }
@@ -351,7 +360,7 @@ impl Clock {
         }
         if pos.step == 0 {
             // 第 0 帧静止：等到第一次过渡开始。
-            return Some(start + self.timeline.duration);
+            return start.checked_add(self.timeline.duration);
         }
         Some(now + Duration::from_millis(16))
     }

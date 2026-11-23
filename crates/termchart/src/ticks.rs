@@ -180,14 +180,31 @@ pub fn decimals_of(step: f64) -> usize {
     decimals
 }
 
+/// 对数底数的合法范围 `(1, 1e6]`：不在范围里（含 NaN、≤ 1）时用 10，过大的夹到 1e6。
+/// spec 里的 `base: 1e20` 会让 d3 的逐倍数循环停不下来，`1.0000001` 会产生几亿个数量级。
+pub fn log_base(base: f64) -> f64 {
+    if base.is_finite() && base > 1.0 {
+        base.min(1e6)
+    } else {
+        10.0
+    }
+}
+
+/// 一次最多产生多少个刻度。
+const MAX_TICKS: usize = 1000;
+
 /// 对数刻度：10 的幂；太少时补 2、5 倍。
 pub fn log(min: f64, max: f64, target: usize, base: f64) -> Vec<f64> {
     if min <= 0.0 || max <= 0.0 || !min.is_finite() || !max.is_finite() {
         return Vec::new();
     }
+    let base = log_base(base);
     let (lo, hi) = (min.min(max), min.max(max));
     let (a, b) = (lo.log(base).floor() as i32, hi.log(base).ceil() as i32);
+    // 数量级太多（底数接近 1）时按步长取，不逐个生成。
+    let stride = (i64::from(b) - i64::from(a)).max(0) as usize / MAX_TICKS + 1;
     let mut values: Vec<f64> = (a..=b)
+        .step_by(stride)
         .map(|e| base.powi(e))
         .filter(|v| *v >= lo * (1.0 - 1e-9) && *v <= hi * (1.0 + 1e-9))
         .collect();
@@ -461,6 +478,7 @@ pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
     if u.is_nan() || u <= 0.0 || !v.is_finite() {
         return Vec::new();
     }
+    let base = log_base(base);
     let logs = |x: f64| x.ln() / base.ln();
     let pows = |x: f64| base.powf(x);
     let (mut i, mut j) = (logs(u), logs(v));
@@ -478,7 +496,7 @@ pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
                 if t < u {
                     continue;
                 }
-                if t > v {
+                if t > v || z.len() >= MAX_TICKS {
                     break 'outer;
                 }
                 z.push(t);

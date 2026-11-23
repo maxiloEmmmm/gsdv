@@ -161,6 +161,37 @@ impl std::fmt::Debug for Shader {
     }
 }
 
+/// 线段端点都在画布外扩这么多像素以内时直接走 Bresenham（不裁剪，结果与裁剪前逐像素一致）。
+const LINE_MARGIN: f64 = 4096.0;
+
+/// Liang–Barsky：把线段裁到矩形 `(x0, y0, x1, y1)` 里，完全在外面时返回 `None`。
+fn clip_segment(
+    (ax, ay): (f64, f64),
+    (bx, by): (f64, f64),
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+) -> Option<((f64, f64), (f64, f64))> {
+    let (dx, dy) = (bx - ax, by - ay);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return None;
+    }
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [(-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then_some(((ax + t0 * dx, ay + t0 * dy), (ax + t1 * dx, ay + t1 * dy)))
+}
+
 /// 子像素画布，覆盖一块整格矩形。
 #[derive(Debug, Clone, Default)]
 pub struct Canvas {
@@ -186,6 +217,9 @@ pub struct Canvas {
     shader: Option<Shader>,
     /// 手绘抖动（rough 渲染器的 `roughness`，子像素）：线段画成抖动的折线，填充区域补一圈抖动的轮廓。
     rough: f64,
+    /// 画过的像素范围 `(x0, y0, x1, y1)`（右、下开区间；空时 x0 > x1）：`reset` 只清这块，
+    /// 合成只扫这块覆盖的格。
+    dirty: (u32, u32, u32, u32),
 }
 
 impl Canvas {
@@ -199,13 +233,25 @@ impl Canvas {
     /// 重置，复用内存。
     pub fn reset(&mut self, resolution: Resolution, cols: u32, rows: u32) {
         let (sx, sy) = resolution.sub();
+        let len = (cols * sx * rows * sy) as usize;
+        let same = self.cols == cols && self.rows == rows && self.sx == sx && self.sy == sy;
+        if same && self.pixels.len() == len {
+            // 同样大小：只清上次画过的行（复用的画布每组图元前都要重置，整块清零太浪费）。
+            let (_, y0, _, y1) = self.dirty;
+            if y0 < y1 {
+                let w = (cols * sx) as usize;
+                self.pixels[y0 as usize * w..y1 as usize * w].fill(0);
+            }
+        } else {
+            self.pixels.clear();
+            self.pixels.resize(len, 0);
+        }
+        self.dirty = (u32::MAX, u32::MAX, 0, 0);
         self.resolution = resolution;
         self.cols = cols;
         self.rows = rows;
         self.sx = sx;
         self.sy = sy;
-        self.pixels.clear();
-        self.pixels.resize((cols * sx * rows * sy) as usize, 0);
         self.paints.clear();
         self.current = 0;
         self.current_opaque = true;
@@ -347,6 +393,9 @@ impl Canvas {
             return;
         }
         let i = y as usize * w as usize + x as usize;
+        let (ux, uy) = (x as u32, y as u32);
+        let d = &mut self.dirty;
+        (d.0, d.1, d.2, d.3) = (d.0.min(ux), d.1.min(uy), d.2.max(ux + 1), d.3.max(uy + 1));
         let (cur, opaque) = if self.shader.is_some() {
             self.shade(x, y)
         } else {
@@ -442,8 +491,24 @@ impl Canvas {
         }
     }
 
-    /// 画线段（像素坐标，Bresenham）。
+    /// 画线段（像素坐标，Bresenham）。端点远在画布外时先按 Liang–Barsky 裁到画布外扩一圈的
+    /// 矩形里：spec 里的 `1e300` 不会走上亿步，整数差也不会溢出。
     fn line_px(&mut self, ax: f64, ay: f64, bx: f64, by: f64) {
+        let (w, h) = self.pixel_size();
+        let (w, h) = (f64::from(w), f64::from(h));
+        let inside = |x: f64, y: f64| {
+            (-LINE_MARGIN..=w + LINE_MARGIN).contains(&x)
+                && (-LINE_MARGIN..=h + LINE_MARGIN).contains(&y)
+        };
+        let (ax, ay, bx, by) = if inside(ax, ay) && inside(bx, by) {
+            (ax, ay, bx, by)
+        } else {
+            let m = LINE_MARGIN / 2.0;
+            match clip_segment((ax, ay), (bx, by), (-m, -m, w + m, h + m)) {
+                Some(((ax, ay), (bx, by))) => (ax, ay, bx, by),
+                None => return,
+            }
+        };
         // 像素中心在 +0.5：取 floor。
         let (mut x, mut y) = (ax.floor() as i64, ay.floor() as i64);
         let (ex, ey) = (bx.floor() as i64, by.floor() as i64);
@@ -492,8 +557,10 @@ impl Canvas {
         // 每条边各自取整（x.5 一律进位，容差吸收浮点误差）：相邻矩形共用的边两侧取到同一个像素，
         // 既不重叠也不留缝。
         let edge = |v: f64| (v + 0.5 + 1e-7).floor() as i64;
-        let (px0, px1) = (edge(ax), edge(bx));
-        let (py0, py1) = (edge(ay), edge(by));
+        // 先裁到画布：spec 里 `y: 1e300` 的矩形不能逐像素空转。
+        let (w, h) = self.pixel_size();
+        let (px0, px1) = (edge(ax).clamp(0, w.into()), edge(bx).clamp(0, w.into()));
+        let (py0, py1) = (edge(ay).clamp(0, h.into()), edge(by).clamp(0, h.into()));
         self.filling(|c| {
             for y in py0..py1 {
                 for x in px0..px1 {
@@ -586,10 +653,17 @@ impl Canvas {
         let mut local_slots: Vec<u32> = Vec::with_capacity(n);
         let mut local: Vec<Paint> = Vec::with_capacity(n);
         let mut dim: Vec<Rgb> = Vec::with_capacity(n);
-        let (cx0, cy0) = (clip.0.max(0) as u32, clip.1.max(0) as u32);
+        // 只扫画过的范围覆盖的格。
+        let (dx0, dy0, dx1, dy1) = self.dirty;
+        let (dc0, dr0) = (dx0 / self.sx.max(1), dy0 / self.sy.max(1));
+        let (dc1, dr1) = (dx1.div_ceil(self.sx.max(1)), dy1.div_ceil(self.sy.max(1)));
+        let (cx0, cy0) = (
+            (clip.0.max(0) as u32).max(dc0),
+            (clip.1.max(0) as u32).max(dr0),
+        );
         let (cx1, cy1) = (
-            clip.2.clamp(0, self.cols as i32) as u32,
-            clip.3.clamp(0, self.rows as i32) as u32,
+            (clip.2.clamp(0, self.cols as i32) as u32).min(dc1),
+            (clip.3.clamp(0, self.rows as i32) as u32).min(dr1),
         );
         for row in cy0..cy1 {
             for col in cx0..cx1 {

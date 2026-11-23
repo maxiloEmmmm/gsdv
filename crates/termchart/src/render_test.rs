@@ -563,7 +563,12 @@ fn image_mark_draws_data_url_pixels_and_records_a_placement() {
             "style": {{"x": "50%", "y": "50%", "width": 48, "height": 64,
                        "src": "data:image/png;base64,{TINY_PNG}"}}}}"#
     );
-    let (_, r) = render(&spec, 30, 12);
+    // 第一帧排队后台解码（还没有像素），解码完成后下一帧画出来。
+    let (mut c, _) = render(&spec, 30, 12);
+    assert!(c.images().wait_idle(std::time::Duration::from_secs(5)));
+    let r = c
+        .render(30, 12, &ChartState::default(), Instant::now())
+        .clone();
     let placements = r.images();
     assert_eq!(placements.len(), 1, "{}", r.to_plain());
     let p = &placements[0];

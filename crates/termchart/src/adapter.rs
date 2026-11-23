@@ -403,12 +403,18 @@ mod tests {
     const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAH0lEQVR42mP4z8DwHwwZ/jcwcInI/dcwsmFwC4j6DwB97gk8WRwaJAAAAABJRU5ErkJggg==";
 
     fn chart_with_image() -> Chart {
-        Chart::from_json(&format!(
+        let chart = Chart::from_json(&format!(
             r#"{{"type": "image", "data": [{{"a": 1}}], "axis": false,
                 "style": {{"x": "50%", "y": "50%", "width": 48, "height": 64,
                            "src": "data:image/png;base64,{TINY_PNG}"}}}}"#
         ))
-        .unwrap()
+        .unwrap();
+        // `data:` 图片在后台解码：先排队并等它完成。
+        let _ = chart
+            .images()
+            .get(&format!("data:image/png;base64,{TINY_PNG}"));
+        assert!(chart.images().wait_idle(std::time::Duration::from_secs(5)));
+        chart
     }
 
     fn overlays(frame: &termframe::Frame) -> Vec<String> {

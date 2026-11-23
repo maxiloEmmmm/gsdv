@@ -50,6 +50,32 @@ fn at(c: &mut Chart, t: Instant) -> String {
 }
 
 #[test]
+fn huge_or_infinite_animation_durations_and_delays_do_not_panic() {
+    let cases = [
+        r#""animate": {"enter": {"duration": 1e20}}"#,
+        r#""animate": {"enter": {"duration": 1e300, "delay": 1e300}}"#,
+        r#""animate": {"update": {"duration": 1e20}, "enter": {"delay": 1e308}}"#,
+        r#""encode": {"x": "name", "y": "v", "enterDelay": "v", "enterDuration": "v"}"#,
+    ];
+    for extra in cases {
+        let spec = format!(
+            r#"{{"type": "interval", "encode": {{"x": "name", "y": "v"}}, {extra},
+                "data": [{{"name": "a", "v": 1e300}}, {{"name": "b", "v": 1e20}}]}}"#
+        );
+        let mut c = Chart::from_json(&spec).unwrap();
+        c.set_animate_updates(true);
+        let t0 = Instant::now();
+        c.animate_enter(t0);
+        at(&mut c, t0);
+        let _ = c.next_frame(t0);
+        c.set_data(table(AFTER));
+        let t1 = t0 + Duration::from_secs(1);
+        at(&mut c, t1);
+        let _ = c.next_frame(t1);
+    }
+}
+
+#[test]
 fn update_animation_runs_on_the_render_clock() {
     let (mut c, t1) = swapped();
     let mid = t1 + Duration::from_millis(200);

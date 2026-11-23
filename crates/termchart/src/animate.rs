@@ -10,6 +10,20 @@
 //! 终端做法：几何按格量化，缩放 / 展开在格坐标里做（直角坐标）或在归一化空间里做（极坐标）；
 //! 透明度变化用"从背景色过渡到目标色"表示（终端没有 alpha）。
 
+/// 动画时长上限（毫秒）：一小时。spec 里的 `duration: 1e20` / `Infinity` 夹到这里，
+/// 转 `Duration` 与 `Instant + Duration` 都不会溢出。
+pub const MAX_DURATION_MS: f64 = 3.6e6;
+
+/// 毫秒数 → `Duration`，夹到 `[0, MAX_DURATION_MS]`（NaN 当 0）。
+pub fn duration_ms(ms: f64) -> std::time::Duration {
+    let ms = if ms.is_nan() {
+        0.0
+    } else {
+        ms.clamp(0.0, MAX_DURATION_MS)
+    };
+    std::time::Duration::from_secs_f64(ms / 1e3)
+}
+
 use crate::color::Rgb;
 use crate::coord::CoordKind;
 use crate::layout::Plan;
@@ -338,13 +352,14 @@ impl Clock {
 /// 整段动画的时长（毫秒）：所有图元（新出现、更新、退场）结束时刻的最大值；没有单独指定时长的
 /// 图元按 `base`。
 pub fn extent(plan: &Plan, previous: Option<&Plan>, base: f64) -> f64 {
-    let opts_of = |p: &Plan, e: &Element| {
+    let empty = Opt::default();
+    // 借用 mark 选项（每个图元深拷贝一次整份 Opt 很慢）。
+    fn opts_of<'a>(p: &'a Plan, e: &Element, empty: &'a Opt) -> &'a Opt {
         p.marks
             .get(e.view)
             .and_then(|m| m.get(e.mark))
-            .map(|(_, o, _)| o.clone())
-            .unwrap_or_default()
-    };
+            .map_or(empty, |(_, o, _)| o)
+    }
     let mut end: f64 = 0.0;
     let keys: std::collections::HashSet<&Arc<str>> = match previous {
         Some(prev) => prev.elements.iter().map(|e| &e.key).collect(),
@@ -356,13 +371,13 @@ pub fn extent(plan: &Plan, previous: Option<&Plan>, base: f64) -> f64 {
         } else {
             Phase::Enter
         };
-        end = end.max(timing(el, &opts_of(plan, el), phase).end(base));
+        end = end.max(timing(el, opts_of(plan, el, &empty), phase).end(base));
     }
     if let Some(prev) = previous {
         let now: std::collections::HashSet<&Arc<str>> =
             plan.elements.iter().map(|e| &e.key).collect();
         for el in prev.elements.iter().filter(|e| !now.contains(&e.key)) {
-            end = end.max(timing(el, &opts_of(prev, el), Phase::Exit).end(base));
+            end = end.max(timing(el, opts_of(prev, el, &empty), Phase::Exit).end(base));
         }
     }
     end

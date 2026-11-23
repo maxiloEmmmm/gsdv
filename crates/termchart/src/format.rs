@@ -136,7 +136,8 @@ impl NumberFormat {
             i += 1;
         }
         while let Some(d) = chars.get(i).and_then(|c| c.to_digit(10)) {
-            f.width = f.width * 10 + d as usize;
+            // 宽度夹到 MAX_WIDTH：`999999999999f` 不能填充上万亿个字符，也不能溢出。
+            f.width = (f.width * 10 + d as usize).min(MAX_WIDTH);
             i += 1;
         }
         if chars.get(i) == Some(&',') {
@@ -148,7 +149,7 @@ impl NumberFormat {
             let mut p = 0;
             let start = i;
             while let Some(d) = chars.get(i).and_then(|c| c.to_digit(10)) {
-                p = p * 10 + d as usize;
+                p = (p * 10 + d as usize).min(1000);
                 i += 1;
             }
             if i == start {
@@ -167,6 +168,11 @@ impl NumberFormat {
             f.kind = Some(c);
             i += 1;
         }
+        // 与 d3 一样夹精度：g / r / s / p（以及不写类型时的默认 g）是 1..21，其余 0..20。
+        f.precision = f.precision.map(|p| match f.kind {
+            None | Some('g' | 'r' | 's' | 'p') => p.clamp(1, 21),
+            _ => p.min(20),
+        });
         (i == chars.len()).then_some(f)
     }
 
@@ -331,14 +337,82 @@ fn group_thousands(body: &str) -> String {
     out
 }
 
-/// JS `toFixed`：正好在两数中间时取较大的（Rust 的格式化是四舍六入五成双，2.5 → "2"）。
-fn to_fixed(x: f64, precision: usize) -> String {
-    let factor = 10f64.powi(precision.min(20) as i32);
-    let scaled = x * factor;
-    if scaled.abs() < 1e15 && (scaled.fract() - 0.5).abs() < 1e-9 {
-        return format!("{:.*}", precision, (scaled.trunc() + 1.0) / factor);
+/// d3-format 宽度上限（d3 本身不限；这里防止恶意 spec 分配巨大的填充串）。
+const MAX_WIDTH: usize = 1024;
+
+/// JS `Number.prototype.toFixed`：按双精度的精确十进制值取整，正好在两数中间时取绝对值较大的
+/// （Rust 的格式化是四舍六入五成双：2.5 → "2"，JS 是 "3"；-2.5 → "-3"）。`1.005` 的精确值略小于
+/// 1.005，所以是 "1.00"（与 JS 相同）。绝对值 ≥ 1e21 时与 JS 一样退回 `String(x)`。
+pub fn to_fixed(x: f64, precision: usize) -> String {
+    if !x.is_finite() {
+        return if x.is_nan() {
+            "NaN".into()
+        } else if x > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
     }
-    format!("{:.*}", precision, x)
+    if x.abs() >= 1e21 {
+        return js_exponential(x);
+    }
+    let sign = if x < 0.0 && x != 0.0 { "-" } else { "" };
+    let abs = x.abs();
+    if !exact_tie(abs, precision) {
+        let body = format!("{:.*}", precision, abs);
+        // 舍入到 0 的负数：JS 的 (-0.001).toFixed(2) 是 "-0.00"。
+        return format!("{sign}{body}");
+    }
+    // 精确的中点：多一位的展开正好以 5 结尾，去掉 5 后末位进一。
+    let mut digits: Vec<u8> = format!("{:.*}", precision + 1, abs).into_bytes();
+    digits.pop();
+    if digits.last() == Some(&b'.') {
+        digits.pop();
+    }
+    let mut i = digits.len();
+    loop {
+        if i == 0 {
+            digits.insert(0, b'1');
+            break;
+        }
+        i -= 1;
+        match digits[i] {
+            b'.' => continue,
+            b'9' => digits[i] = b'0',
+            d => {
+                digits[i] = d + 1;
+                break;
+            }
+        }
+    }
+    format!("{sign}{}", String::from_utf8(digits).unwrap_or_default())
+}
+
+/// `x` 的精确值是否正好落在保留 `precision` 位小数的两个数中间：`x·10^p` 是半整数，
+/// 即 `x = 奇数·2^e` 且 `e = -(p+1)`（`x·2·10^p = 奇数·5^p·2^(e+p+1)` 是奇数）。
+fn exact_tie(x: f64, precision: usize) -> bool {
+    if x == 0.0 || !x.is_finite() {
+        return false;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64;
+    let frac = bits & ((1 << 52) - 1);
+    let (mant, e) = if exp == 0 {
+        (frac, -1074)
+    } else {
+        (frac | (1 << 52), exp - 1075)
+    };
+    let tz = i64::from(mant.trailing_zeros());
+    e + tz == -(precision as i64 + 1)
+}
+
+/// JS `String(x)` 的指数形式（只用于 |x| ≥ 1e21）：`1e+21`、`1.5e+22`。
+fn js_exponential(x: f64) -> String {
+    let s = format!("{x:e}");
+    match s.split_once('e') {
+        Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
+        _ => s,
+    }
 }
 
 /// 按刻度步长选择小数位数的默认数值格式（类似 d3 的 `tickFormat`）。
