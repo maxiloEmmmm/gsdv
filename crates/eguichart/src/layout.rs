@@ -285,11 +285,24 @@ fn layout_view(
         top: vo.get("marginTop").num().unwrap_or(margin_all) as f32,
         bottom: vo.get("marginBottom").num().unwrap_or(margin_all) as f32,
     };
+    // G2 的 `padding` 只认数字（或 'auto'）：数组形式（termchart 的扩展，终端照用）在 G2 里按自动留白算，
+    // 只有分边的 `paddingLeft` 等生效。
+    let g2_pad = |side: usize| {
+        if matches!(vo.get("padding"), Opt::Arr(_))
+            && vo
+                .get(["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"][side])
+                .is_null()
+        {
+            None
+        } else {
+            termchart::layout::side_padding(vo, side).map(|v| v as f32)
+        }
+    };
     let padding: Sides<Option<f32>> = Sides {
-        left: termchart::layout::side_padding(vo, 3).map(|v| v as f32),
-        right: termchart::layout::side_padding(vo, 1).map(|v| v as f32),
-        top: termchart::layout::side_padding(vo, 0).map(|v| v as f32),
-        bottom: termchart::layout::side_padding(vo, 2).map(|v| v as f32),
+        left: g2_pad(3),
+        right: g2_pad(1),
+        top: g2_pad(0),
+        bottom: g2_pad(2),
     };
     let (width, height) = (rect.width(), rect.height());
     // 极坐标：按圆弧标签算 inset（G2 computeInset）。

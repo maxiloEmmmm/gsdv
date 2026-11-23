@@ -236,15 +236,22 @@ fn apply(op: Op, (x, y): (f64, f64)) -> (f64, f64) {
             (0.5 + r * theta.cos() / 2.0, 0.5 + r * theta.sin() / 2.0)
         }
         Op::Helix(a0, a1, r0, r1) => {
-            // 阿基米德螺线：半径随角度线性增长，y 在环宽内偏移。
+            // 阿基米德螺线 r = a + b·θ（@antv/coord helix）：θ 从 0 起算圈数，保证整条螺线在包围盒里；
+            // y 在一圈的环宽 d 里偏移（0.99 防止和下一圈重合）。
+            let (d, b) = helix_pitch(a1, r0, r1);
             let theta = a0 + x * (a1 - a0);
-            let turns = ((a1 - a0) / (2.0 * PI)).max(1.0);
-            let base = r0 + (r1 - r0) * x;
-            let r = (base + (y - 0.5) * (r1 - r0) / turns).clamp(0.0, 1.0);
+            let r = b * theta + r0 + y * d * 0.99;
             (0.5 + r * theta.cos() / 2.0, 0.5 + r * theta.sin() / 2.0)
         }
         Op::Fisheye(fx, fy, dx, dy) => (fisheye(x, fx, dx), fisheye(y, fy, dy)),
     }
+}
+
+/// 螺线一圈的环宽 d 与系数 b（r = a + b·θ）。
+fn helix_pitch(a1: f64, r0: f64, r1: f64) -> (f64, f64) {
+    let count = (a1 / (2.0 * PI) + 1.0).max(1e-9);
+    let d = (r1 - r0) / count;
+    (d, d / (2.0 * PI))
 }
 
 fn fisheye(v: f64, focus: f64, distortion: f64) -> f64 {
@@ -267,7 +274,29 @@ fn unapply(op: Op, (x, y): (f64, f64)) -> (f64, f64) {
         Op::Translate(dx, dy) => (x - dx, y - dy),
         Op::Reflect(rx, ry) => (if rx { -x } else { x }, if ry { -y } else { y }),
         Op::Transpose => (y, x),
-        Op::Polar(a0, a1, r0, r1) | Op::Helix(a0, a1, r0, r1) => {
+        Op::Helix(a0, a1, r0, r1) => {
+            let (dx, dy) = ((x - 0.5) * 2.0, (y - 0.5) * 2.0);
+            let (d, b) = helix_pitch(a1, r0, r1);
+            let r = (dx * dx + dy * dy).sqrt();
+            // 方向角移到 [a0, a0 + 2π)，再按半径找圈数：每圈半径增加 d。
+            let mut theta = dy.atan2(dx);
+            while theta < a0 {
+                theta += 2.0 * PI;
+            }
+            while theta >= a0 + 2.0 * PI {
+                theta -= 2.0 * PI;
+            }
+            if d.abs() > 1e-12 {
+                theta += ((r - r0 - b * theta) / d).floor().max(0.0) * 2.0 * PI;
+            }
+            let tx = if a1 == a0 {
+                0.0
+            } else {
+                (theta - a0) / (a1 - a0)
+            };
+            (tx, (r - b * theta - r0) / (d * 0.99))
+        }
+        Op::Polar(a0, a1, r0, r1) => {
             let (dx, dy) = ((x - 0.5) * 2.0, (y - 0.5) * 2.0);
             let r = (dx * dx + dy * dy).sqrt();
             let mut theta = dy.atan2(dx);

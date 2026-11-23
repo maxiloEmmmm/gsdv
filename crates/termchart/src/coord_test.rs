@@ -118,3 +118,22 @@ fn partial_arc_fits_its_bounding_box_instead_of_a_full_circle() {
         assert!(close(c.invert(c.map(p)), p));
     }
 }
+
+#[test]
+fn helix_matches_antv_coord() {
+    // @antv/coord 0.4.7：translate / reflect.y / helix(0.2π, 6.5π, 0.1, 1)，608×496。
+    let spec = opt! {"type" => "helix", "startAngle" => 0.2 * PI, "endAngle" => 6.5 * PI, "innerRadius" => 0.1};
+    let (c, _) = Coordinate::new(&spec, 0.0, 0.0, 608.0, 496.0, 1.0);
+    let ((cx, cy), _) = c.center();
+    let r = |p: (f64, f64)| {
+        let (x, y) = c.map(p);
+        ((x - cx).hypot(y - cy) / 248.0 * 1e3).round() / 1e3
+    };
+    // r = b·θ + 0.1 + 0.99·d·(1 - y)，d = 0.9 / 4.25，b = d / 2π。
+    assert_eq!(r((0.0, 1.0)), 0.121);
+    assert_eq!(r((0.0, 0.0)), 0.331);
+    assert_eq!(r((1.0, 1.0)), 0.788);
+    for p in [(0.1, 0.3), (0.6, 0.8)] {
+        assert!(close(c.invert(c.map(p)), p), "{p:?}");
+    }
+}
