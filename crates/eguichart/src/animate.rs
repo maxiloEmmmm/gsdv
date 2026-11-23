@@ -473,6 +473,20 @@ pub struct Anim {
     pub freeze: Option<Instant>,
     /// 测试 / 截图：把动画时钟钉在这个毫秒数（`None` 按真实时间）。
     pub pin: Option<f32>,
+    /// 时钟放慢的倍数（截图看中间帧用：环境变量 `EGUICHART_ANIM_SLOW`，默认 1）。
+    pub slow: f32,
+}
+
+/// `EGUICHART_ANIM_SLOW`（调试、截图：动画放慢的倍数）。
+fn slow_from_env() -> f32 {
+    static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SLOW.get_or_init(|| {
+        std::env::var("EGUICHART_ANIM_SLOW")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| *v > 0.0)
+            .unwrap_or(1.0)
+    })
 }
 
 impl Default for Anim {
@@ -482,6 +496,7 @@ impl Default for Anim {
             playing: None,
             freeze: None,
             pin: None,
+            slow: slow_from_env(),
         }
     }
 }
@@ -503,7 +518,7 @@ impl Anim {
     pub fn ms(&self, now: Instant) -> Option<f32> {
         let p = self.playing.as_ref()?;
         let at = self.frozen(now).map_or(now, |f| f.min(now));
-        let ms = self.pin.unwrap_or_else(|| p.ms(at));
+        let ms = self.pin.unwrap_or_else(|| p.ms(at) / self.slow);
         (ms < p.ir.end_ms).then_some(ms)
     }
 
@@ -2012,3 +2027,7 @@ fn stream_shift(old: &Prim, new: &Prim) -> Option<Prim> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "animate_test.rs"]
+mod tests;
