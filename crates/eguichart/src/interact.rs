@@ -75,12 +75,23 @@ pub fn outline(el: &Element, view: &ViewPlan) -> Vec<Pos2> {
     }
 }
 
-/// 像素处命中的图元（最上层优先）。
+/// 像素处命中的图元（最上层优先）。计划带空间索引（大图）时查索引，否则逐个扫描。
 pub fn pick(plan: &Plan, p: Pos2) -> Option<&Element> {
-    let vi = view_at(plan, p)?;
+    match plan.index.as_deref() {
+        Some(ix) => ix.pick(plan, p),
+        None => pick_linear(plan, p),
+    }
+}
+
+/// 逐个扫描视图里的全部图元（mark 倒序、id 倒序）：[`pick`] 的参照实现。
+pub fn pick_linear(plan: &Plan, p: Pos2) -> Option<&Element> {
+    pick_view_linear(plan, view_at(plan, p)?, p)
+}
+
+pub(crate) fn pick_view_linear(plan: &Plan, vi: usize, p: Pos2) -> Option<&Element> {
     let view = &plan.views[vi];
     for (mi, range) in view.marks.iter().enumerate().rev() {
-        let kind = plan.marks[vi].get(mi).map_or("", |m| &*m.2);
+        let kind = mark_kind(plan, vi, mi);
         for id in range.clone().rev() {
             let el = &plan.elements[id as usize];
             if hit(el, kind, view, p) {
@@ -91,13 +102,43 @@ pub fn pick(plan: &Plan, p: Pos2) -> Option<&Element> {
     None
 }
 
-fn hit(el: &Element, kind: &str, view: &ViewPlan, p: Pos2) -> bool {
+/// 视图第 `mi` 个 mark 的类型名（没有时为空）。
+pub(crate) fn mark_kind(plan: &Plan, vi: usize, mi: usize) -> &str {
+    plan.marks
+        .get(vi)
+        .and_then(|m| m.get(mi))
+        .map_or("", |m| &*m.2)
+}
+
+/// 按圆心距离命中的 mark（只看第一个点）。
+pub(crate) fn is_point_kind(kind: &str) -> bool {
+    matches!(kind, "point" | "beeswarm" | "text")
+}
+
+/// 按折线距离命中的 mark。
+pub(crate) fn is_line_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "line" | "link" | "lineX" | "lineY" | "connector" | "vector" | "trail"
+    )
+}
+
+/// 图元是否在 `p` 处命中（点类：圆心距离 ≤ `size + 3`；线类：折线距离 ≤ 4；
+/// 三点以上：点在多边形内；两点：线段距离 ≤ 4；一点：距离 ≤ 4）。
+pub(crate) fn hit(el: &Element, kind: &str, view: &ViewPlan, p: Pos2) -> bool {
+    if is_point_kind(kind) && !(view.kind.polar && el.norm.len() >= 3) {
+        // 与 `outline(..).first()` 相同，但不分配。
+        return el
+            .points
+            .first()
+            .is_some_and(|&c| (px(c) - p).length() <= el.size as f32 + 3.0);
+    }
     let pts = outline(el, view);
     match kind {
-        "point" | "beeswarm" | "text" => pts
+        k if is_point_kind(k) => pts
             .first()
             .is_some_and(|c| (*c - p).length() <= el.size as f32 + 3.0),
-        "line" | "link" | "lineX" | "lineY" | "connector" | "vector" | "trail" => pts
+        k if is_line_kind(k) => pts
             .windows(2)
             .any(|w| w[0].x.is_finite() && w[1].x.is_finite() && dist_seg(p, w[0], w[1]) <= 4.0),
         _ if pts.len() >= 3 => in_poly(p, &pts),

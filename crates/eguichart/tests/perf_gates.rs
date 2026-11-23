@@ -126,3 +126,19 @@ fn hover_scenario_actually_shows_a_tooltip() {
     let ctx = perf::context();
     assert!(perf::hover_shows_tooltip(&ctx));
 }
+
+/// 空间索引（设计文档 §3.7）：20 万点散点图上，指针在绘图区随机移动时的命中查询
+/// p99 < 200 µs（线性扫描未命中时要测完 20 万个点，约 16 ms）。
+#[cfg(not(debug_assertions))]
+#[test]
+fn hover_pick_on_200k_scatter_stays_under_200us() {
+    let ctx = perf::context();
+    let plan = perf::scatter_plan(&ctx, 200_000);
+    assert!(plan.index.is_some(), "大图布局时建索引");
+    let v = perf::pick(&plan, 2000);
+    let (p50, p99) = (perf::p50(v.clone()), perf::p99(v));
+    assert!(
+        p99 < Duration::from_micros(200),
+        "拾取 p99 {p99:?}（p50 {p50:?}）"
+    );
+}
