@@ -194,7 +194,10 @@ fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
         let pin = gauge_pin_bottom(opts, view).map(|b| b - plot.min.y);
         let middle = matches!(ts.get("textBaseline"), Opt::Null)
             || ts.get("textBaseline").str() == Some("middle");
-        gauge_text_y(plot.height(), if middle { pin } else { None }, size)
+        // 多行文字（G2 示例 `得分：…\n占比：…`）按整块居中：用半个块高避开轴心（行距约 1.2 倍字号）。
+        let lines = text.lines().count().max(1) as f32;
+        let half = size / 2.0 + (lines - 1.0) * size * 1.2 / 2.0;
+        gauge_text_y(plot.height(), if middle { pin } else { None }, half)
     });
     let color = ts
         .get("fill")
@@ -262,10 +265,10 @@ fn gauge_pin_bottom(opts: &Opt, view: &ViewPlan) -> Option<f32> {
 /// 仪表盘数值文字中心的 y（相对绘图区顶）。G2 放在绘图区 60% 高处：按默认 640×480 设计，
 /// 文字离圆心约 45px；图矮时 60% 只比圆心低十来 px，文字压在轴心上。这时把文字推到轴心
 /// 下沿之下（`pin_bottom` 同样相对绘图区顶），够高的图保持 G2 的位置。
-fn gauge_text_y(plot_height: f32, pin_bottom: Option<f32>, size: f32) -> f32 {
+fn gauge_text_y(plot_height: f32, pin_bottom: Option<f32>, half_height: f32) -> f32 {
     const GAP: f32 = 2.0;
     let g2 = plot_height * 0.6;
-    pin_bottom.map_or(g2, |b| g2.max(b + GAP + size / 2.0))
+    pin_bottom.map_or(g2, |b| g2.max(b + GAP + half_height))
 }
 
 fn paint_element(
@@ -1866,12 +1869,15 @@ mod tests {
     #[test]
     fn gauge_text_moves_below_the_pin_only_when_g2_position_overlaps_it() {
         // G2 默认 640×480：绘图区高 448、圆心 224，60% 处（268.8）离轴心很远，保持不动。
-        assert_eq!(gauge_text_y(448.0, Some(224.0 + 12.0), 20.0), 448.0 * 0.6);
+        assert_eq!(gauge_text_y(448.0, Some(224.0 + 12.0), 10.0), 448.0 * 0.6);
         // 矮仪表盘：高 100、圆心 50，60% 处（60）落在轴心（下沿 62）里，推到轴心下面。
-        let y = gauge_text_y(100.0, Some(62.0), 20.0);
+        let y = gauge_text_y(100.0, Some(62.0), 10.0);
         assert!(y - 10.0 >= 62.0, "{y}");
         // 没有默认轴心（自定义 / 关掉）：用 G2 的 60%。
-        assert_eq!(gauge_text_y(100.0, None, 20.0), 100.0 * 0.6);
+        assert_eq!(gauge_text_y(100.0, None, 10.0), 100.0 * 0.6);
+        // 两行文字按整块避开：上一行也不压在轴心上。
+        let y = gauge_text_y(290.0, Some(180.0), 10.0 + 12.0);
+        assert!(y - 22.0 >= 180.0, "{y}");
     }
 
     #[test]
