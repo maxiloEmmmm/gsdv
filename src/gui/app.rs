@@ -245,6 +245,7 @@ const WORKSPACE_WATCH_IGNORED_DIRS: &[&str] = &[
 ];
 
 pub fn run() -> eframe::Result<()> {
+    crate::gui::frame_stats::mark_process_start();
     configure_platform_about_metadata();
     let mut agent_launch = AgentLaunchConfig::from_env_args();
     if !agent_launch.kind_explicit {
@@ -562,6 +563,10 @@ struct GsdvGuiApp {
     pending_default_agent_kind_save: bool,
     /// debug 截图请求文件轮询是否启用。
     screenshot_request_poll_enabled: bool,
+    /// 帧时间诊断（`GSDV_FRAME_STATS`）。
+    frame_stats: crate::gui::frame_stats::FrameStats,
+    /// 本帧 uiloop 帧闸门的等待时间（帧时间诊断用）。
+    last_paint_gate_wait: Duration,
     /// workspace store 最近一次被业务标记为需要持久化的时间。
     workspace_store_dirty_at: Option<Instant>,
     /// 独立 workspace store writer 是否正在写磁盘。
@@ -1074,6 +1079,8 @@ impl GsdvGuiApp {
             pending_remote_server_restart: false,
             pending_default_agent_kind_save: false,
             screenshot_request_poll_enabled: screenshot_request_poll_enabled(),
+            frame_stats: crate::gui::frame_stats::FrameStats::from_env(),
+            last_paint_gate_wait: Duration::ZERO,
             workspace_store_dirty_at: None,
             workspace_store_save_in_flight: Arc::new(AtomicBool::new(false)),
             last_screenshot_request_poll: Instant::now(),
@@ -2913,13 +2920,20 @@ impl eframe::App for GsdvGuiApp {
     /// 只消费已排队事件、不等待；隐藏时状态照样推进。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::gui::perf_log::count("app.logic");
+        let logic_started_at = Instant::now();
         self.app_repaint_ctx = Some(ctx.clone());
         self.process_logic_events(ctx);
+        self.frame_stats.add_logic(logic_started_at.elapsed());
     }
 
     /// eframe 0.37：绘制。第一遍等到帧时间片（期间继续消费事件），multipass 后续遍不等待。
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ui_started_at = Instant::now();
         let ctx = ui.ctx().clone();
+        if ctx.current_pass_index() == 0 {
+            self.frame_stats.begin_frame(frame.info().cpu_usage);
+        }
+        self.last_paint_gate_wait = Duration::ZERO;
         crate::gui::perf_log::count("app.update");
         crate::gui::perf_log::count(runtime_max_fps_label(self.runtime_settings.max_frame_rate));
         log_egui_repaint_causes(&ctx);
@@ -2930,6 +2944,8 @@ impl eframe::App for GsdvGuiApp {
         self.paint_update_frame(ui);
         self.process_agent_input_translation_auto_trigger(&ctx);
         self.finish_update_frame(&ctx);
+        self.frame_stats
+            .end_frame(&ctx, ui_started_at.elapsed(), self.last_paint_gate_wait);
     }
 }
 

@@ -65,6 +65,9 @@ impl GsdvGuiApp {
         );
         self.rendering_frame = false;
         self.event_loop = Some(event_loop);
+        if let Some(frame) = &frame {
+            self.last_paint_gate_wait = frame.waited;
+        }
         if let Some(frame) = frame
             && !frame.waited.is_zero()
         {

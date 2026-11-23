@@ -6,6 +6,7 @@ pub(crate) mod chart_check;
 mod chart_image;
 mod data;
 mod diff_viewer;
+mod frame_stats;
 mod glow_gravity_lens;
 pub(crate) mod hook;
 mod i18n;
