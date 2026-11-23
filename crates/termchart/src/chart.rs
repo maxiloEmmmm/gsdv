@@ -50,6 +50,8 @@ pub struct Chart {
     x_window: Option<(String, f64)>,
     keyframes: Option<crate::keyframe::Clock>,
     images: crate::image::ImageStore,
+    /// 上次看到的图片后台解码次数。
+    image_generation: u64,
     /// 宿主知道的终端背景色（见 [`Chart::set_terminal_background`]）。
     terminal_background: Option<Rgb>,
 }
@@ -78,6 +80,7 @@ impl Chart {
             x_window: None,
             keyframes: crate::keyframe::Clock::new(&spec),
             images: crate::image::ImageStore::default(),
+            image_generation: 0,
             terminal_background: None,
             spec,
         }
@@ -616,6 +619,19 @@ impl Chart {
     /// 渲染到内部画布并返回它。spec 有错时画出错误信息。
     pub fn render(&mut self, width: u16, height: u16, state: &ChartState, now: Instant) -> &Raster {
         self.advance_keyframes(now);
+        // 后台解码完的 `data:` 图片：词云遮罩在布局时取样，要重新布局。
+        let generation = self.images.generation();
+        if generation != self.image_generation {
+            self.image_generation = generation;
+            let masks = self.plan.as_ref().is_some_and(|p| {
+                p.marks.iter().flatten().any(|(_, opts, kind)| {
+                    &**kind == "wordCloud" && opts.at("layout.imageMask").str().is_some()
+                })
+            });
+            if masks {
+                self.plan_key = None;
+            }
+        }
         if self.layout_at(width, height, state, now).is_none() {
             self.raster.reset(width, height, None);
             if let Some(e) = &self.error {
@@ -697,6 +713,10 @@ impl Chart {
 
     /// 动画进行中时返回下一帧时间（交给 uiloop 的 `wake_at`）。
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
+        // `data:` 图片还在后台解码：解码完要重绘。
+        if self.images.pending() {
+            return Some(now + Duration::from_millis(16));
+        }
         if let Some(t) = self.keyframes.as_ref().and_then(|k| k.next_frame(now)) {
             return Some(t);
         }

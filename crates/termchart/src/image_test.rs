@@ -53,12 +53,101 @@ fn data_urls_decode_base64_and_percent_encoding() {
 }
 
 #[test]
-fn store_decodes_data_urls_on_first_use() {
+fn store_decodes_data_urls_in_the_background() {
     let store = ImageStore::default();
     let url = format!("data:image/png;base64,{RGBA_PNG}");
-    let img = store.get(&url).expect("data URI 现场解码");
+    let first = store.get(&url);
+    if first.is_none() {
+        assert!(store.pending());
+    }
+    assert!(store.wait_idle(std::time::Duration::from_secs(5)));
+    assert!(!store.pending());
+    let img = store.get(&url).expect("data URI 后台解码完成");
     assert_eq!((img.width, img.height), (3, 2));
     assert!(store.get("https://example.com/missing.png").is_none());
+}
+
+/// LSB-first bit writer for hand-built DEFLATE streams.
+struct BitWriter {
+    out: Vec<u8>,
+    acc: u64,
+    n: u32,
+}
+
+impl BitWriter {
+    fn bits(&mut self, v: u32, n: u32) {
+        self.acc |= u64::from(v) << self.n;
+        self.n += n;
+        while self.n >= 8 {
+            self.out.push(self.acc as u8);
+            self.acc >>= 8;
+            self.n -= 8;
+        }
+    }
+
+    /// Huffman codes are stored MSB first.
+    fn code(&mut self, code: u32, len: u32) {
+        let rev = code.reverse_bits() >> (32 - len);
+        self.bits(rev, len);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.n > 0 {
+            self.out.push(self.acc as u8);
+        }
+        self.out
+    }
+}
+
+/// zlib stream that inflates to about `copies × 258` zero bytes (fixed Huffman).
+fn zlib_bomb(copies: usize) -> Vec<u8> {
+    let mut w = BitWriter {
+        out: vec![0x78, 0x01],
+        acc: 0,
+        n: 0,
+    };
+    w.bits(1, 1); // last block
+    w.bits(1, 2); // fixed Huffman
+    w.code(0b0011_0000, 8); // literal 0
+    for _ in 0..copies {
+        w.code(0b1100_0101, 8); // length 258 (code 285)
+        w.code(0, 5); // distance 1
+    }
+    w.code(0, 7); // end of block
+    w.finish()
+}
+
+fn png_with(width: u32, height: u32, idat: &[u8]) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], body: &[u8]| {
+        png.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        png.extend_from_slice(kind);
+        png.extend_from_slice(body);
+        png.extend_from_slice(&[0, 0, 0, 0]);
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit gray
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", idat);
+    chunk(b"IEND", &[]);
+    png
+}
+
+#[test]
+fn png_zip_bomb_and_huge_dimensions_are_rejected() {
+    let started = std::time::Instant::now();
+    // 1×1 gray needs 2 bytes of filtered data; the stream inflates to ~100 MB.
+    let bomb = png_with(1, 1, &zlib_bomb(400_000));
+    assert!(decode_png(&bomb).is_err());
+    // A sane image whose stream is exactly right still decodes.
+    let ok = png_with(258, 1, &zlib_bomb(1));
+    assert_eq!(decode_png(&ok).map(|(w, h, _)| (w, h)).ok(), Some((258, 1)));
+    // 16384² passes the per-side check but is 268M pixels.
+    let huge = png_with(16384, 16384, &zlib_bomb(1));
+    assert!(decode_png(&huge).is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[test]

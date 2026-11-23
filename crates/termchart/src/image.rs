@@ -225,16 +225,41 @@ pub struct ImagePlacement {
     pub element: u32,
 }
 
-/// 图片仓库：地址 → 图片。`data:` URI 第一次用到时解码并缓存。
+/// 图片仓库：地址 → 图片。`data:` URI 第一次用到时交给后台线程解码（解码期间
+/// [`ImageStore::pending`] 为真，[`crate::Chart::next_frame`] 会请求重绘），渲染线程不等解码，
+/// 也不在持锁时解码。
 #[derive(Debug, Default)]
 pub struct ImageStore {
-    images: Mutex<HashMap<String, Option<Arc<LoadedImage>>>>,
+    shared: Arc<Mutex<StoreState>>,
+}
+
+#[derive(Debug, Default)]
+struct StoreState {
+    /// 已解码（`None` 是解码失败）。
+    images: HashMap<String, Option<Arc<LoadedImage>>>,
+    /// 等待后台解码的 `data:` URI（按请求顺序）。
+    queue: std::collections::VecDeque<String>,
+    /// 已排队或正在解码的地址。
+    pending: std::collections::HashSet<String>,
+    /// 后台线程在跑。
+    worker: bool,
+    /// 后台解码完成的次数（布局时取样图片的宿主据此重新布局）。
+    generation: u64,
 }
 
 impl Clone for ImageStore {
+    /// 复制已解码的图片；还在解码的不复制（新仓库用到时会重新排队）。
     fn clone(&self) -> Self {
+        let images = self
+            .shared
+            .lock()
+            .map(|s| s.images.clone())
+            .unwrap_or_default();
         ImageStore {
-            images: Mutex::new(self.images.lock().map(|m| m.clone()).unwrap_or_default()),
+            shared: Arc::new(Mutex::new(StoreState {
+                images,
+                ..StoreState::default()
+            })),
         }
     }
 }
@@ -242,31 +267,97 @@ impl Clone for ImageStore {
 impl ImageStore {
     /// 放入一张图片。
     pub fn insert(&self, src: &str, image: LoadedImage) {
-        if let Ok(mut m) = self.images.lock() {
-            m.insert(src.to_string(), Some(Arc::new(image)));
+        if let Ok(mut s) = self.shared.lock() {
+            s.images.insert(src.to_string(), Some(Arc::new(image)));
         }
     }
 
-    /// 按地址取图片；`data:` URI 现场解码（失败记为没有）。
+    /// 按地址取图片。`data:` URI 第一次用到时排队后台解码并返回 `None`，解码完成后再取到。
     pub fn get(&self, src: &str) -> Option<Arc<LoadedImage>> {
-        let mut m = self.images.lock().ok()?;
-        if let Some(found) = m.get(src) {
+        let mut s = self.shared.lock().ok()?;
+        if let Some(found) = s.images.get(src) {
             return found.clone();
         }
-        if !src.trim_start().starts_with("data:") {
+        if !src.trim_start().starts_with("data:") || s.pending.contains(src) {
             return None;
         }
-        let image = decode_data_url(src)
-            .and_then(LoadedImage::from_bytes)
-            .ok()
-            .map(Arc::new);
-        m.insert(src.to_string(), image.clone());
-        image
+        s.pending.insert(src.to_string());
+        s.queue.push_back(src.to_string());
+        if !s.worker {
+            s.worker = true;
+            let shared = self.shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name("termchart-image-decode".into())
+                .spawn(move || decode_worker(&shared));
+            if spawned.is_err() {
+                // 起不了线程：退回当场解码（不持锁）。
+                s.worker = false;
+                let queued: Vec<String> = s.queue.drain(..).collect();
+                drop(s);
+                for src in queued {
+                    finish_decode(&self.shared, src);
+                }
+                return self.shared.lock().ok()?.images.get(src).cloned().flatten();
+            }
+        }
+        None
     }
 
-    /// 是否已经有（或能解码出）这张图片。
+    /// 是否已经有这张图片（`data:` URI 还在解码时为假，并开始解码）。
     pub fn has(&self, src: &str) -> bool {
         self.get(src).is_some()
+    }
+
+    /// 后台解码完成的次数。
+    pub fn generation(&self) -> u64 {
+        self.shared.lock().map_or(0, |s| s.generation)
+    }
+
+    /// 有 `data:` URI 在排队或解码。
+    pub fn pending(&self) -> bool {
+        self.shared.lock().is_ok_and(|s| !s.pending.is_empty())
+    }
+
+    /// 等后台解码全部完成（离线渲染、测试用），超时返回 `false`。
+    pub fn wait_idle(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while self.pending() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        true
+    }
+}
+
+/// 后台线程：逐个解码排队的 `data:` URI，队列空了就退出。
+fn decode_worker(shared: &Mutex<StoreState>) {
+    loop {
+        let next = match shared.lock() {
+            Ok(mut s) => match s.queue.pop_front() {
+                Some(src) => src,
+                None => {
+                    s.worker = false;
+                    return;
+                }
+            },
+            Err(_) => return,
+        };
+        finish_decode(shared, next);
+    }
+}
+
+/// 解码一个 `data:` URI（不持锁）并记下结果。
+fn finish_decode(shared: &Mutex<StoreState>, src: String) {
+    let image = decode_data_url(&src)
+        .and_then(LoadedImage::from_bytes)
+        .ok()
+        .map(Arc::new);
+    if let Ok(mut s) = shared.lock() {
+        s.pending.remove(&src);
+        s.images.insert(src, image);
+        s.generation += 1;
     }
 }
 
@@ -446,17 +537,21 @@ const DIST_EXTRA: [u8; 30] = [
     13,
 ];
 
-/// 解压 zlib 流。
-pub fn inflate_zlib(data: &[u8]) -> Result<Vec<u8>, ImageError> {
+/// 解压 zlib 流，输出超过 `limit` 字节时报错（防 zip 炸弹）。
+pub fn inflate_zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, ImageError> {
     if data.len() < 2 || (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 != 0 {
         return Err(ImageError("zlib 头无效".into()));
     }
-    inflate(&data[2..])
+    inflate(&data[2..], limit)
 }
 
-/// 解压原始 DEFLATE 流。
-pub fn inflate(data: &[u8]) -> Result<Vec<u8>, ImageError> {
-    let mut out: Vec<u8> = Vec::with_capacity(data.len() * 4);
+fn too_long(limit: usize) -> ImageError {
+    ImageError(format!("解压后超过 {limit} 字节"))
+}
+
+/// 解压原始 DEFLATE 流，输出超过 `limit` 字节时报错。
+pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, ImageError> {
+    let mut out: Vec<u8> = Vec::with_capacity(data.len().saturating_mul(4).min(limit));
     let mut bits = Bits {
         data,
         pos: 0,
@@ -476,6 +571,9 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>, ImageError> {
                 let block = data
                     .get(p + 4..p + 4 + len)
                     .ok_or_else(|| ImageError("存储块不完整".into()))?;
+                if out.len() + block.len() > limit {
+                    return Err(too_long(limit));
+                }
                 out.extend_from_slice(block);
                 bits.pos = p + 4 + len;
             }
@@ -487,7 +585,7 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>, ImageError> {
                 lengths[280..].fill(8);
                 let lit = Huffman::new(&lengths);
                 let dist = Huffman::new(&[5u8; 30]);
-                inflate_block(&mut bits, &mut out, &lit, &dist)?;
+                inflate_block(&mut bits, &mut out, &lit, &dist, limit)?;
             }
             2 => {
                 let hlit = bits.take(5)? as usize + 257;
@@ -530,7 +628,7 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>, ImageError> {
                 }
                 let lit = Huffman::new(&lengths[..hlit]);
                 let dist = Huffman::new(&lengths[hlit..]);
-                inflate_block(&mut bits, &mut out, &lit, &dist)?;
+                inflate_block(&mut bits, &mut out, &lit, &dist, limit)?;
             }
             _ => return Err(ImageError("DEFLATE 块类型无效".into())),
         }
@@ -545,10 +643,12 @@ fn inflate_block(
     out: &mut Vec<u8>,
     lit: &Huffman,
     dist: &Huffman,
+    limit: usize,
 ) -> Result<(), ImageError> {
     loop {
         let sym = lit.decode(bits)?;
         match sym {
+            0..=255 if out.len() >= limit => return Err(too_long(limit)),
             0..=255 => out.push(sym as u8),
             256 => return Ok(()),
             _ => {
@@ -567,6 +667,9 @@ fn inflate_block(
                 if distance > out.len() {
                     return Err(ImageError("距离超出已解压数据".into()));
                 }
+                if out.len() + len > limit {
+                    return Err(too_long(limit));
+                }
                 let start = out.len() - distance;
                 for k in 0..len {
                     let b = out[start + k];
@@ -578,6 +681,9 @@ fn inflate_block(
 }
 
 // ---------- PNG ----------
+
+/// PNG 最多多少像素（16M，RGBA8 即 64 MB）。
+pub const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// 解码 PNG（所有颜色类型与位深、Adam7 隔行、tRNS 透明），返回宽、高、RGBA8。
 pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageError> {
@@ -612,7 +718,12 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageError> {
         }
         pos += 12 + len;
     }
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+    if width == 0
+        || height == 0
+        || width > 16384
+        || height > 16384
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
         return Err(ImageError(format!("PNG 尺寸无效 {width}×{height}")));
     }
     let channels: usize = match color {
@@ -626,10 +737,8 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageError> {
     if !matches!(depth, 1 | 2 | 4 | 8 | 16) {
         return Err(ImageError(format!("PNG 位深 {depth} 无效")));
     }
-    let raw = inflate_zlib(&idat)?;
     let bpp_bits = channels * usize::from(depth);
     let bpp = bpp_bits.div_ceil(8).max(1);
-    let mut rgba = vec![0u8; width as usize * height as usize * 4];
     let passes: Vec<(usize, usize, usize, usize)> = if interlace == 1 {
         vec![
             (0, 0, 8, 8),
@@ -644,6 +753,18 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageError> {
         vec![(0, 0, 1, 1)]
     };
     let (w, h) = (width as usize, height as usize);
+    // 过滤后的数据正好这么长：解压输出以它为上限。
+    let expected: usize = passes
+        .iter()
+        .filter(|&&(x0, y0, _, _)| x0 < w && y0 < h)
+        .map(|&(x0, y0, dx, dy)| {
+            let (pw, ph) = ((w - x0).div_ceil(dx), (h - y0).div_ceil(dy));
+            ph * (1 + (pw * bpp_bits).div_ceil(8))
+        })
+        .sum();
+    // 留一点余量：有的编码器在像素数据后多写几个字节。
+    let raw = inflate_zlib(&idat, expected + 1024)?;
+    let mut rgba = vec![0u8; w * h * 4];
     let mut offset = 0;
     for (x0, y0, dx, dy) in passes {
         if x0 >= w || y0 >= h {
