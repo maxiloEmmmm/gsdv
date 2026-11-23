@@ -252,3 +252,59 @@ fn ineligible_marks_fall_back_to_elements() {
         assert!(!plan.elements.is_empty());
     }
 }
+
+/// CPU 路径网格超过预算（30 万格热力图细分出几百 MB）时只保留文字和一行说明，不把超出 GPU buffer 上限的网格交给
+/// egui（否则 wgpu 校验失败、应用退出）。
+#[test]
+fn oversized_cpu_mesh_is_replaced_by_a_note() {
+    let ctx = context();
+    let n = 300_000;
+    let mut t = eguichart::Table::new();
+    t.set_column(
+        "x",
+        termchart::Column::Num((0..n).map(|i| (i % 600) as f64).collect()),
+    );
+    t.set_column(
+        "y",
+        termchart::Column::Num((0..n).map(|i| (i / 600) as f64).collect()),
+    );
+    t.set_column(
+        "v",
+        termchart::Column::Num((0..n).map(|i| ((i * 31) % 97) as f64).collect()),
+    );
+    let mut c = Chart::from_json(
+        r#"{"type":"cell","encode":{"x":"x","y":"y","color":"v"},"animate":false}"#,
+    )
+    .expect("spec");
+    c.set_animate_enter(false);
+    c.set_data(t);
+    c.core_mut().prepare().expect("prepare");
+    let scene = c
+        .scene_job(rect(), &ChartState::default(), 2.0, Instant::now())
+        .expect("job")
+        .build(&ctx);
+    assert!(
+        scene
+            .output
+            .iter()
+            .all(|(_, s)| matches!(s, egui::Shape::Text(_))),
+        "only text survives"
+    );
+    let note = scene.output.iter().any(|(_, s)| match s {
+        egui::Shape::Text(t) => t.galley.text().contains("CPU renderer"),
+        _ => false,
+    });
+    assert!(note);
+    // 小图不受影响。
+    let mut small = chart(&specs()[0], usize::MAX);
+    let scene = small
+        .scene_job(rect(), &ChartState::default(), 2.0, Instant::now())
+        .expect("job")
+        .build(&ctx);
+    assert!(
+        scene
+            .output
+            .iter()
+            .any(|(_, s)| matches!(s, egui::Shape::Mesh(_)))
+    );
+}

@@ -239,6 +239,7 @@ impl SceneJob {
         };
         #[cfg(not(feature = "gpu"))]
         let gpu_built: Option<(Output, Option<SceneIr>, bool, Vec<String>)> = None;
+        let gpu_built_flag = gpu_built.is_some();
         let (mut output, ir, pending_images, missing_images) = if let Some(built) = gpu_built {
             built
         } else if self.record_ir {
@@ -275,6 +276,9 @@ impl SceneJob {
             timings.tessellate = t.elapsed();
             (output, None, pending, missing)
         };
+        if !gpu_built_flag {
+            limit_cpu_output(&mut output, self.size, fonts, &self.options, self.ppp);
+        }
         translate_in_place(&mut output, self.origin);
         ChartScene {
             key: self.key,
@@ -292,6 +296,57 @@ impl SceneJob {
             rows: self.rows,
         }
     }
+}
+
+/// CPU 路径一张图细分出的网格上限（顶点 + 索引字节）。egui-wgpu 把一帧的全部网格放进一个顶点 buffer 和一个
+/// 索引 buffer，单个 buffer 超过设备上限（默认 256 MB）时 wgpu 校验失败、应用直接退出；几张 30 万行的大图同在视口
+/// 里就会超（实测：面积 + 柱各 30 万行，索引 buffer 355 MB）。超出时 CPU 路径只保留文字，在图中央写一行说明。
+pub const CPU_MESH_BUDGET_BYTES: usize = 64 << 20;
+
+/// 网格的（顶点数，索引数）。
+fn mesh_counts(shape: &egui::Shape) -> (usize, usize) {
+    match shape {
+        egui::Shape::Mesh(m) => (m.vertices.len(), m.indices.len()),
+        egui::Shape::Vec(list) => list.iter().fold((0, 0), |a, s| {
+            let b = mesh_counts(s);
+            (a.0 + b.0, a.1 + b.1)
+        }),
+        _ => (0, 0),
+    }
+}
+
+/// CPU 路径的网格超过 [`CPU_MESH_BUDGET_BYTES`] 时只保留文字，加一行说明（GPU 路径不受影响）。
+fn limit_cpu_output(
+    output: &mut Output,
+    size: Vec2,
+    fonts: &dyn Fonts,
+    options: &LayoutOptions,
+    ppp: f32,
+) {
+    let (vertices, indices) = output
+        .iter()
+        .map(|(_, s)| mesh_counts(s))
+        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let bytes = vertices * std::mem::size_of::<egui::epaint::Vertex>() + indices * 4;
+    if bytes <= CPU_MESH_BUDGET_BYTES {
+        return;
+    }
+    output.retain(|(_, s)| matches!(s, egui::Shape::Text(_)));
+    let rect = Rect::from_min_size(Pos2::ZERO, size);
+    let mut sink = TessSink::new(fonts, options.metrics, ppp, rect);
+    sink.text(
+        &format!(
+            "Too large for the CPU renderer ({} MB of mesh); needs the GPU renderer",
+            bytes >> 20
+        ),
+        rect.center(),
+        13.0,
+        egui::Color32::from_gray(128),
+        Vec2::splat(0.5),
+        0.0,
+        false,
+    );
+    output.extend(sink.finish());
 }
 
 /// 场景构建参数（除 prepare 结果之外的全部输入）：数据还在后台 prepare 时先在 UI 线程取下
