@@ -486,9 +486,9 @@ ppp 设置，计入布局缓存键（ppp 变化会重新布局）。ppp 2 的屏
 - **termchart 列式快路径（point / line）没有做**。100 万点散点在后台的布局要 2.8 s、内存里有 100 万个 `Element`；
   UI 线程与 GPU 已经与 N 无关，但"打开文档到看见图"取决于它。做法见 §3.2 末：大 mark 不建 `Element`，tooltip 按行现算，
   拾取走空间索引的列式版本。P3 开头先做这个。
-- trail（变宽线）仍是 CPU 细分的多边形（走网格 pipeline），没有用线段 pipeline 的变宽。
+- trail（变宽线）仍是 CPU 细分的多边形（走网格 pipeline），没有用线段 pipeline 的变宽。（§2.10 已做：trail pipeline。）
 - 文字和 GPU 层严格按原顺序交替，一张折线图约 6 个 GPU 层（6 个 paint 回调）；文字下沉 / 上浮合并层没有做（每个回调的 CPU 成本是
-  微秒级，暂不需要）。
+  微秒级，暂不需要）。（§2.10 已做：不相交的文字挪到后一个 GPU 层之后，GPU 层合并。）
 - 层缓存在 paint 回调的 `prepare` 里分配纹理（只在尺寸、ppp、拉伸变化时），没有按 §5.2 放到后台；没有 LRU。
   缓存用自己的 encoder 画并立即提交，不录进 egui 的帧 encoder：eframe 在 `prepare` 之后还可能跳过这一帧
   （`get_current_texture` 失败，`SurfaceErrorAction::SkipFrame`），帧 encoder 被丢弃，缓存却已标成有效——
@@ -578,9 +578,59 @@ ppp 设置，计入布局缓存键（ppp 变化会重新布局）。ppp 2 的屏
 
 **留给后面的事：**
 
-- 文字层与 GPU 层的合并（减少 paint 回调）、trail 走线段 pipeline 的变宽：没有做。
+- 文字层与 GPU 层的合并（减少 paint 回调）、trail 走线段 pipeline 的变宽：没有做。（§2.10 已做。）
 - 箱体、漏斗等轴对齐 / 凸的小多边形仍是网格；可以再识别成矩形 / 凸多边形 SDF。
 - 极坐标 `inset`（padAngle）两条路径都没有；CPU 路径的极坐标圆角没有补。
+
+### 2.10 P2 遗留（2026-11-23）：trail 上 GPU、合并 GPU 层
+
+**trail（变宽线）**：新的 `Sink::trail` 钩子（与 P2 标记、P3 扇形同一模式）：`SceneSink` 记录成 `Prim::Trail`（点、每点半宽、
+颜色），`TessSink` 不认领、照旧画（`shape::draw_trail`：每段一个梯形 + 段终点的圆，第一段另加起点的圆），IR 重放也走它，所以
+CPU 路径与重放逐字节不变。GPU 端是单独的 trail pipeline（`trails.wgsl`，32 B / 段，没有并进线段 pipeline：线段实例按
+斜接共用接合边，trail 的形状与它不同）：每段一个沿段方向的四边形，片元里算梯形（两条端边与两条侧边的有符号距离取最大）
+与圆的覆盖率。CPU 把梯形与圆分别填充，半透明时重叠处叠两次 / 三次；同一颜色 C（alpha α）以覆盖率 c1、c2 依次画两次，等于以
+`k = c1 + c2 - α·c1·c2` 画一次，shader 照此合成，所以叠加次数与 CPU 相同（段与段之间是两次绘制，照常混合）。
+
+`gpu_parity::gpu_trail_matches_cpu`（480×300；size 2～14 px，含 > 90° 的尖角）：
+
+| 用例 | 严格分 ppp 2 / 1 | 容差分 ppp 2 / 1 |
+|---|---:|---:|
+| 无轴，3 点（宽 4 / 30 / 8） | 0.026 / 0.052 | 0.0000 / 0.0000 |
+| 单系列，不透明 | 0.070 / 0.101 | 0.0011 / 0.0001 |
+| 单系列，opacity 0.55 | 0.103 / 0.139 | 0.0116 / 0.0175 |
+| 3 系列，opacity 0.6 | 0.086 / 0.124 | 0.0085 / 0.0114 |
+
+半透明用例超过通常的阈值（容差分 0.01、严格分 0.12），这个用例的阈值放宽到 0.02 / 0.15。**差异在 CPU 一侧**：
+`canvas::fill_polygon` 的羽化法线朝里（`n0 = (e.y, -e.x) · -sign`，两种绕向都指向多边形内部），于是"不透明内圈"在外、
+"透明外圈"在内：CPU 的填充多边形是外扩半个物理像素的硬边（没有抗锯齿），半透明时边内还有一圈叠两次的深色（逐像素看过：
+不透明时边上是纯色 23，GPU 是 68 / 239 的抗锯齿；opacity 0.55 时边上 117 / 75，内部 128）。临时把符号改过来跑同一组用例：
+严格分 / 容差分全部 ≤ 0.033 / 0.002（无轴用例 0.0004 / 0）。CPU 路径要求逐字节不变，所以没有改；它也影响所有走
+`fill_polygon` 的填充（面积、多边形、漏斗……，GPU 上这些仍是同一份网格，所以 GPU 与 CPU 一致地"硬边"），值得单独修
+（会改变 CPU PNG）。
+
+**合并 GPU 层（减少 paint 回调）**：后台编译末尾（`GpuSceneData::merge_layers`，`build.rs` 在 `ChartGpu::merge_layers`
+为真时调用，默认开）按顺序扫描层：当前合并中的 GPU 层 G，之后的形状层（文字、图片）先挂起；下一个 GPU 层 G′ 的内容与挂起的
+形状都不相交时，把这些形状挪到 G′ 之后，G 与 G′ 合成一层（绘制范围本来就连续）；否则依次输出 G、挂起的形状，从 G′ 重新开始。
+像素不相交时谁先画结果相同，所以图像不变。包围盒是保守的：每个实例取 shader 展开的四边形（点 `r + max(描边, 1 px) + 1.5 px`、
+线段按最坏的斜接 5 × (半宽 + 1 px)、矩形 / 扇形外扩 1.5 px 与半个描边、trail 最大半宽 + 1 px、网格取实际顶点）再外扩 1 逻辑
+像素、与该绘制的裁剪区求交；形状取 `visual_bounding_rect` 外扩 1 逻辑像素、与它的裁剪区求交（先与形状的并集比，再逐个比）。
+合并后的实例数不超过 `LAYER_CACHE_INSTANCES`：哪些层走层缓存不变（缓存层的贴图与直接画在量化上可能差 1，不能混）。UI 线程
+不变（还是按 `layers` 逐层提交，只是层少了）。
+
+- `gpu_parity::merged_gpu_layers_render_identically_with_fewer_callbacks`：24 个用例（折线 + 虚线 + 点、柱 + 线 + 标签、
+  2000 点散点、粗线、trail、12 种点、P3 的全部用例）× ppp 2 / 1，合并与不合并（`merge_layers = false`）的图像逐像素相同
+  （RGBA 逐字节比较，0 个不同像素）；GPU 层（paint 回调）合计 140 → 52。例：4 系列折线 6 → 1，散点 5 → 1，堆叠柱 5 → 1，
+  热力图 7 → 1（ppp 1 时 2），堆叠面积 5 → 1，boxplot 5 → 1，弦图 5 → 1；径向柱 2 → 2（标签压在柱上，不能挪）。
+- 官网示例 429 个 GPU 画廊：合并前后的 PNG 逐字节相同（0 / 429）；G2 快照对照的 GPU 渲染 0 / 344 不同。
+- 100 万点散点（`gpu_perf_gates`）：4 层（1 个缓存层不参与合并）。
+- 已知限制：resize 拉伸期间（旧场景按 `scale` 拉伸、文字晚 1～2 帧）形状与 GPU 内容的相对位置变了，挪过的文字可能与拉伸后的
+  几何相交，画的先后可能与不合并时不同（只在这 1～2 帧；新场景到达后重新编译、重新判断）。
+
+**数字（这台机器，负载 10～13 / 8 核）**：CPU 画廊 429 张 PNG 与 `/tmp/gpu-p3/base-eg` 逐字节相同；GPU 画廊成功 424、空图 5、
+错误 0、崩溃 0；G2 快照对照 CPU 容差分 0.073 / 中位数 0.035 / p90 0.204 / 严格分 0.341，GPU 0.072 / 0.034 / 0.200 / 0.337
+（与 P3 相同）。`gpu_perf_gates` 静止帧 UI p50 / p99 4.4 / 9.6 µs（负载下；关卡 80 / 200 µs），GPU 全量重画约 90 ms、
+静止帧约 0.66 ms。`perf_gates` 在这个负载下 p99 偶尔超 5～15%（悬停、10 万点面积，每次不同的一个），4bca2ad 的同一个
+测试二进制在同样负载下同样超（10 万点面积 p99 16～17 ms），与本次改动无关（只动了 GPU 路径与 `paint_trail` 的调用方式）。
 
 ## 3. 渲染架构
 
@@ -655,7 +705,7 @@ vertex:  data → scale(normalized 0..1) → coord(px) → clip
 | point（circle、square、diamond、triangle、hexagon、cross、plus、hyphen、tick、bowtie 及各自的 hollow 版） | 实例化四边形 + 片元 SDF，抗锯齿 `clamp(0.5 - d·ppp, 0, 1)` | x, y（f32×2）、size（f16）、fill / stroke（u32×2，sRGB 预乘前）、shape + 状态位（u16） | 一次 draw 画一个 mark 的全部点 |
 | interval、rect、cell（直角） | 实例化圆角矩形 SDF，四角半径各自独立 | x0, x1, y0, y1、radius[4]（f16×4）、颜色 | `radius` 对应 G2 的 `radiusTopLeft` 等 |
 | interval（极坐标：饼、环、玫瑰、径向柱） | 实例化扇形 SDF（内外半径、起止角、圆角） | r0, r1, a0, a1、圆角、颜色 | 覆盖范围是包住扇形的四边形；圆角扇形按 G2 的 `radius` 语义 |
-| line、trail、link、vector、connector、lineX / lineY | 实例化线段：每个实例是 p[i]→p[i+1]，从 storage buffer 读 p[i-1]、p[i+2] 来做 miter / round / bevel 连接；端头 butt / round / square；虚线用后台算好的累计长度做 `fract(s / period)`；trail 的变宽在相邻点之间插值 | 点数组（storage）、每系列 uniform | `miterlimit` 的语义与 `canvas.rs` 现在一致（转角 > ~150° 时断开）；平滑曲线（`path.rs` 的 monotone / catmull / step）在后台展开成折线 |
+| line、trail、link、vector、connector、lineX / lineY | 实例化线段：每个实例是 p[i]→p[i+1]，从 storage buffer 读 p[i-1]、p[i+2] 来做 miter / round / bevel 连接；端头 butt / round / square；虚线用后台算好的累计长度做 `fract(s / period)`；trail 的变宽在相邻点之间插值（实际做法见 §2.10：单独的 trail pipeline，每段梯形 + 圆头） | 点数组（storage）、每系列 uniform | `miterlimit` 的语义与 `canvas.rs` 现在一致（转角 > ~150° 时断开）；平滑曲线（`path.rs` 的 monotone / catmull / step）在后台展开成折线 |
 | area、density 轮廓、polygon、geo choropleth、funnel、自定义 path | 后台三角化一次，缓存到 GPU；边缘抗锯齿用 1 px feather 环（同 epaint） | 顶点 + 索引 | **面积用带状三角化**（上下沿配对成四边形，O(n)），不走 earcut。这会修掉 §1.2 里的 O(n²) |
 | box、boxplot、gauge、liquid、sankey 节点 / 边、chord | 拆成上面几种图元 | — | liquid 的波浪裁剪（Greiner–Hormann）继续在后台 CPU 上做 |
 | 文字（刻度、标签、标题、图例、tooltip） | **继续用 egui galley**（`Shape::Text`，egui 字体纹理） | — | 数量有界：label transform 会隐藏重叠，屏幕上最多几百个。只有当 text mark 达到 10 万级时，才在 P5 之后考虑 SDF 字形图集 |

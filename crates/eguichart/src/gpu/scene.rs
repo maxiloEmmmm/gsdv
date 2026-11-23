@@ -6,8 +6,9 @@
 //! |---|---|
 //! | 点标记（[`Prim::Markers`]，全部 G2 point shape）、圆（[`Prim::Circle`]） | 点 SDF pipeline（实例化） |
 //! | 折线 / 线段（[`Prim::Stroke`]：mark 的线、轴线、网格线、刻度线）| 线段 pipeline（实例化，斜接连接、端头；虚线在后台切段） |
+//! | trail（[`Prim::Trail`]：变宽线） | trail pipeline（实例化，每段梯形 + 圆头，半透明时按 CPU 路径的叠加次数合成） |
 //! | 其余几何（多边形、矩形、渐变、预细分网格；P3 起换成 SDF） | 后台用 CPU 路径（[`TessSink`]）细分，网格 pipeline 画 |
-//! | 文字、图片、宿主形状 | egui 形状（[`SceneLayer::Shapes`]），和 GPU 层按原顺序交替提交 |
+//! | 文字、图片、宿主形状 | egui 形状（[`SceneLayer::Shapes`]），和 GPU 层交替提交；与后一个 GPU 层不相交的形状挪到它之后，两个 GPU 层合并（[`GpuSceneData::merge_layers`]） |
 //!
 //! 几何存的是图表局部坐标；滚动、resize 拉伸、缩放平移只改 32 B 的视图统一变量（[`super::ViewUniform`]）。
 
@@ -267,6 +268,23 @@ pub struct SectorInstance {
     pub stroke: u32,
 }
 
+/// trail 段实例（32 B；`trails.wgsl` 的 `Inst`）：梯形 a→b（两端按各自半宽沿法线展开）+ 终点的圆，
+/// `flags` bit0 另加起点的圆（第一段）。与 CPU 路径（`shape::draw_trail`）逐段相同的图形。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TrailInstance {
+    /// 起点。
+    pub a: [f32; 2],
+    /// 终点。
+    pub b: [f32; 2],
+    /// 起点、终点处的半宽。
+    pub half_widths: [f32; 2],
+    /// 颜色（预乘 sRGB）。
+    pub color: u32,
+    /// bit0 画起点的圆。
+    pub flags: u32,
+}
+
 /// 预乘 sRGB 颜色打包成 u32（与 egui `Vertex::color` 相同的字节序）。
 pub fn pack(c: Color32) -> u32 {
     u32::from_le_bytes(c.to_array())
@@ -285,6 +303,8 @@ enum Draw {
     Rects(Range<u32>),
     /// 扇形实例范围。
     Sectors(Range<u32>),
+    /// trail 段实例范围。
+    Trails(Range<u32>),
 }
 
 impl Draw {
@@ -296,6 +316,7 @@ impl Draw {
             Draw::Segments(_) => 2,
             Draw::Rects(_) => 3,
             Draw::Sectors(_) => 4,
+            Draw::Trails(_) => 5,
         }
     }
 }
@@ -322,6 +343,7 @@ pub struct GpuSceneData {
     segments: Vec<SegmentInstance>,
     rects: Vec<RectInstance>,
     sectors: Vec<SectorInstance>,
+    trails: Vec<TrailInstance>,
     mesh: Mesh,
     items: Vec<Item>,
     /// 层（按绘制顺序）。
@@ -347,6 +369,10 @@ impl GpuSceneData {
     pub fn sector_count(&self) -> usize {
         self.sectors.len()
     }
+    /// trail 段实例数。
+    pub fn trail_count(&self) -> usize {
+        self.trails.len()
+    }
     /// 网格顶点数。
     pub fn mesh_vertices(&self) -> usize {
         self.mesh.vertices.len()
@@ -357,6 +383,151 @@ impl GpuSceneData {
             .iter()
             .filter(|l| matches!(l, SceneLayer::Gpu(_)))
             .count()
+    }
+}
+
+/// 一层的实例数（层缓存的判断与合并的上限用同一个口径；网格按 30 个索引算一个实例）。
+fn item_instances(item: &Item) -> usize {
+    match &item.draw {
+        Draw::Points(r)
+        | Draw::Segments(r)
+        | Draw::Rects(r)
+        | Draw::Sectors(r)
+        | Draw::Trails(r) => r.len(),
+        Draw::Mesh(r) => r.len() / 30,
+    }
+}
+
+/// 点集的包围盒外扩 `pad` + 1 逻辑像素。
+fn around(pts: &[[f32; 2]], pad: f32) -> Rect {
+    let mut r = Rect::NOTHING;
+    for p in pts {
+        r.extend_with(Pos2::new(p[0], p[1]));
+    }
+    r.expand(pad + 1.0)
+}
+
+impl GpuSceneData {
+    /// 合并 GPU 层（减少 paint 回调）：`G1, S, G2` 里 G2 的内容与 S（文字、图片）的包围盒不相交时，
+    /// 把 S 挪到 G2 之后，G1、G2 合成一层（一次回调）。像素不相交时两者谁先画结果相同，所以图像不变。
+    /// 包围盒取保守值：每个实例按 shader 展开的四边形再外扩 1 逻辑像素、与绘制的裁剪区求交；形状按
+    /// `visual_bounding_rect` 外扩 1 逻辑像素、与它的裁剪区求交。合并后的实例数不超过
+    /// [`LAYER_CACHE_INSTANCES`]（不改变哪些层走层缓存：缓存层贴图与直接画在量化上可能差 1）。
+    pub fn merge_layers(&mut self, ppp: f32) {
+        if self.gpu_layers() < 2 {
+            return;
+        }
+        let layers = std::mem::take(&mut self.layers);
+        let mut out = Vec::with_capacity(layers.len());
+        // 当前合并中的 GPU 层（绘制范围、实例数），以及挪到它之后的形状（范围、包围盒）。
+        let mut cur: Option<(Range<usize>, usize)> = None;
+        let mut pending: Option<Range<usize>> = None;
+        let mut boxes: Vec<Rect> = Vec::new();
+        let mut union = Rect::NOTHING;
+        for layer in layers {
+            match layer {
+                SceneLayer::Shapes(r) => {
+                    if cur.is_none() {
+                        out.push(SceneLayer::Shapes(r));
+                        continue;
+                    }
+                    for (clip, shape) in &self.shapes[r.clone()] {
+                        let b = shape.visual_bounding_rect().expand(1.0).intersect(*clip);
+                        if b.is_positive() {
+                            union = union.union(b);
+                            boxes.push(b);
+                        }
+                    }
+                    pending = Some(match pending {
+                        Some(p) => p.start..r.end,
+                        None => r,
+                    });
+                }
+                SceneLayer::Gpu(items) => {
+                    let n: usize = self.items[items.clone()].iter().map(item_instances).sum();
+                    let merge = cur.as_ref().is_some_and(|(c, m)| {
+                        c.end == items.start
+                            && m + n <= LAYER_CACHE_INSTANCES
+                            && !self.items_overlap(items.clone(), &boxes, union, ppp)
+                    });
+                    match &mut cur {
+                        Some((c, m)) if merge => {
+                            c.end = items.end;
+                            *m += n;
+                        }
+                        _ => {
+                            if let Some((c, _)) = cur.take() {
+                                out.push(SceneLayer::Gpu(c));
+                            }
+                            if let Some(p) = pending.take() {
+                                out.push(SceneLayer::Shapes(p));
+                            }
+                            boxes.clear();
+                            union = Rect::NOTHING;
+                            cur = Some((items, n));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((c, _)) = cur {
+            out.push(SceneLayer::Gpu(c));
+        }
+        if let Some(p) = pending {
+            out.push(SceneLayer::Shapes(p));
+        }
+        self.layers = out;
+    }
+
+    /// 绘制范围 `items` 里有没有实例的保守包围盒与 `boxes` 中的某个相交（`union` 是 `boxes` 的并）。
+    fn items_overlap(&self, items: Range<usize>, boxes: &[Rect], union: Rect, ppp: f32) -> bool {
+        if boxes.is_empty() {
+            return false;
+        }
+        let px = 1.0 / ppp.max(1e-3);
+        let hit = |b: Rect, clip: Rect| {
+            let b = b.intersect(clip);
+            // NaN 坐标的包围盒按相交处理（保守）。
+            if b.min.any_nan() || b.max.any_nan() {
+                return true;
+            }
+            b.is_positive() && b.intersects(union) && boxes.iter().any(|x| x.intersects(b))
+        };
+        let span = |r: &Range<u32>| r.start as usize..r.end as usize;
+        self.items[items].iter().any(|item| {
+            let clip = item.clip;
+            match &item.draw {
+                Draw::Points(r) => self.points[span(r)].iter().any(|p| {
+                    let pad = p.radius + p.stroke_width.max(px) + 1.5 * px;
+                    hit(around(&[p.center], pad), clip)
+                }),
+                // 斜接展开最多 4 × (半宽 + 1 px)，端头再延长半宽 + 1 px。
+                Draw::Segments(r) => self.segments[span(r)].iter().any(|s| {
+                    let ext = s.width.max(px) * 0.5 + px;
+                    hit(around(&[s.a, s.b], ext * 5.0), clip)
+                }),
+                Draw::Rects(r) => self.rects[span(r)]
+                    .iter()
+                    .any(|q| hit(around(&[q.min, q.max], 1.5 * px), clip)),
+                Draw::Sectors(r) => self.sectors[span(r)].iter().any(|q| {
+                    let pad = q.stroke_width * 0.5 + 1.5 * px;
+                    hit(around(&[q.bmin, q.bmax], pad), clip)
+                }),
+                Draw::Trails(r) => self.trails[span(r)].iter().any(|t| {
+                    let w = t.half_widths[0].max(t.half_widths[1]).max(0.0);
+                    hit(around(&[t.a, t.b], w + px), clip)
+                }),
+                Draw::Mesh(r) => {
+                    let mut b = Rect::NOTHING;
+                    for &i in &self.mesh.indices[span(r)] {
+                        if let Some(v) = self.mesh.vertices.get(i as usize) {
+                            b.extend_with(v.pos);
+                        }
+                    }
+                    hit(b.expand(1.0), clip)
+                }
+            }
+        })
     }
 }
 
@@ -427,6 +598,14 @@ pub fn compile(
                 RectOut::Skip => {}
                 RectOut::Mesh => crate::scene::replay_prim(prim, &mut c.tess),
             },
+            Prim::Trail {
+                pts,
+                half_widths,
+                color,
+            } => {
+                c.drain();
+                c.trail(pts, half_widths, *color);
+            }
             Prim::Sector { sector, .. } => {
                 if let Some(inst) = c.sector_instance(sector) {
                     c.drain();
@@ -506,6 +685,7 @@ impl Compiler<'_> {
                 | (Draw::Mesh(a), Draw::Mesh(b))
                 | (Draw::Rects(a), Draw::Rects(b))
                 | (Draw::Sectors(a), Draw::Sectors(b))
+                | (Draw::Trails(a), Draw::Trails(b))
                     if a.end == b.start =>
                 {
                     a.end = b.end;
@@ -704,6 +884,34 @@ impl Compiler<'_> {
         })
     }
 
+    /// trail：与 `shape::draw_trail` 逐段相同（非有限端点的段跳过；圆在第一段的起点与每段终点）。
+    fn trail(&mut self, pts: &[Pos2], half_widths: &[f32], color: Color32) {
+        let color = self.a(color);
+        if color.a() == 0 {
+            return;
+        }
+        let n = pts.len().min(half_widths.len());
+        let start = self.data.trails.len() as u32;
+        let finite = |p: Pos2| p.x.is_finite() && p.y.is_finite();
+        for i in 0..n.saturating_sub(1) {
+            let (a, b) = (pts[i], pts[i + 1]);
+            if !finite(a) || !finite(b) {
+                continue;
+            }
+            self.data.trails.push(TrailInstance {
+                a: [a.x, a.y],
+                b: [b.x, b.y],
+                half_widths: [half_widths[i], half_widths[i + 1]],
+                color: pack(color),
+                flags: u32::from(i == 0),
+            });
+        }
+        let end = self.data.trails.len() as u32;
+        if end > start {
+            self.push_item(self.clip, Draw::Trails(start..end));
+        }
+    }
+
     /// 与 `TessSink::stroke` 相同的规则（虚线切段、去重、尖角断开、端头）。
     fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle) {
         let color = self.a(style.color);
@@ -810,10 +1018,11 @@ pub struct GpuScene {
     segments: Option<wgpu::Buffer>,
     rects: Option<wgpu::Buffer>,
     sectors: Option<wgpu::Buffer>,
+    trails: Option<wgpu::Buffer>,
     mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    pipelines: [wgpu::RenderPipeline; 5],
+    pipelines: [wgpu::RenderPipeline; 6],
     last_view: Mutex<Option<ViewUniform>>,
     /// 每层是否走层缓存（实例多的层）。
     heavy: Vec<bool>,
@@ -827,8 +1036,8 @@ pub struct GpuScene {
     pipelines_format: wgpu::TextureFormat,
     /// 上传的字节数。
     pub bytes: u64,
-    /// 点、线段实例数、网格顶点数、圆角矩形与扇形实例数。
-    pub counts: [usize; 5],
+    /// 点、线段实例数、网格顶点数、圆角矩形、扇形与 trail 段实例数。
+    pub counts: [usize; 6],
 }
 
 impl std::fmt::Debug for GpuScene {
@@ -875,6 +1084,11 @@ impl GpuScene {
             bytemuck::cast_slice(&data.sectors),
             wgpu::BufferUsages::VERTEX,
         );
+        let trails = buffer(
+            "eguichart trails",
+            bytemuck::cast_slice(&data.trails),
+            wgpu::BufferUsages::VERTEX,
+        );
         let mesh = buffer(
             "eguichart mesh vertices",
             bytemuck::cast_slice(&data.mesh.vertices),
@@ -892,16 +1106,7 @@ impl GpuScene {
             .iter()
             .map(|l| match l {
                 SceneLayer::Gpu(items) => {
-                    let n: usize = data.items[items.clone()]
-                        .iter()
-                        .map(|it| match &it.draw {
-                            Draw::Points(r)
-                            | Draw::Segments(r)
-                            | Draw::Rects(r)
-                            | Draw::Sectors(r) => r.len(),
-                            Draw::Mesh(r) => r.len() / 30,
-                        })
-                        .sum();
+                    let n: usize = data.items[items.clone()].iter().map(item_instances).sum();
                     n > LAYER_CACHE_INSTANCES
                 }
                 SceneLayer::Shapes(_) => false,
@@ -931,6 +1136,7 @@ impl GpuScene {
             + segments.as_ref().map_or(0, |b| b.size())
             + rects.as_ref().map_or(0, |b| b.size())
             + sectors.as_ref().map_or(0, |b| b.size())
+            + trails.as_ref().map_or(0, |b| b.size())
             + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size());
         let scene = GpuScene {
             items: data.items,
@@ -939,6 +1145,7 @@ impl GpuScene {
             segments,
             rects,
             sectors,
+            trails,
             mesh,
             uniform,
             bind_group,
@@ -948,6 +1155,7 @@ impl GpuScene {
                 gpu.pipeline(PipelineKind::Segments),
                 gpu.pipeline(PipelineKind::Rects),
                 gpu.pipeline(PipelineKind::Sectors),
+                gpu.pipeline(PipelineKind::Trails),
             ],
             last_view: Mutex::new(None),
             heavy,
@@ -966,6 +1174,7 @@ impl GpuScene {
                 data.mesh.vertices.len(),
                 data.rects.len(),
                 data.sectors.len(),
+                data.trails.len(),
             ],
         };
         (scene, data.shapes)
@@ -1180,7 +1389,8 @@ impl GpuScene {
                             1 => &self.points,
                             2 => &self.segments,
                             3 => &self.rects,
-                            _ => &self.sectors,
+                            4 => &self.sectors,
+                            _ => &self.trails,
                         };
                         if let Some(b) = b {
                             pass.set_vertex_buffer(0, b.slice(..));
@@ -1191,9 +1401,11 @@ impl GpuScene {
             }
             match &item.draw {
                 Draw::Mesh(r) => pass.draw_indexed(r.clone(), 0, 0..1),
-                Draw::Points(r) | Draw::Segments(r) | Draw::Rects(r) | Draw::Sectors(r) => {
-                    pass.draw(0..6, r.clone())
-                }
+                Draw::Points(r)
+                | Draw::Segments(r)
+                | Draw::Rects(r)
+                | Draw::Sectors(r)
+                | Draw::Trails(r) => pass.draw(0..6, r.clone()),
             }
         }
     }

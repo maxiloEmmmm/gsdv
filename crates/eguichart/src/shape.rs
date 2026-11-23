@@ -721,17 +721,27 @@ fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut dyn Sink
         .as_ref()
         .or(st.stroke.as_ref())
         .map_or(Color32::GRAY, Paint::color);
-    for i in 0..n - 1 {
+    let half: Vec<f32> = el.point_sizes[..n]
+        .iter()
+        .map(|s| *s as f32 / 2.0)
+        .collect();
+    if !canvas.trail(&pts[..n], &half, color) {
+        draw_trail(canvas, &pts[..n], &half, color);
+    }
+}
+
+/// trail 的 CPU 画法（[`Prim::Trail`](crate::scene::Prim::Trail) 重放时也用它）：每段一个梯形（两端按各自半宽
+/// 沿法线展开），段终点一个圆，第一段另加起点的圆。非有限的端点跳过这一段。
+pub fn draw_trail(canvas: &mut dyn Sink<'_>, pts: &[Pos2], half_widths: &[f32], color: Color32) {
+    let n = pts.len().min(half_widths.len());
+    for i in 0..n.saturating_sub(1) {
         let (a, b) = (pts[i], pts[i + 1]);
         if !finite(a) || !finite(b) {
             continue;
         }
         let d = (b - a).normalized();
         let nrm = vec2(-d.y, d.x);
-        let (wa, wb) = (
-            el.point_sizes[i] as f32 / 2.0,
-            el.point_sizes[i + 1] as f32 / 2.0,
-        );
+        let (wa, wb) = (half_widths[i], half_widths[i + 1]);
         canvas.fill(
             &[a + nrm * wa, b + nrm * wb, b - nrm * wb, a - nrm * wa],
             color,

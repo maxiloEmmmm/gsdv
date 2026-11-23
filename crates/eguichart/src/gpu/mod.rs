@@ -35,6 +35,8 @@ pub enum PipelineKind {
     Rects,
     /// 扇形 / 扇环：实例化四边形 + SDF（[`scene::SectorInstance`]）。
     Sectors,
+    /// trail（变宽线）段：实例化四边形 + SDF（[`scene::TrailInstance`]）。
+    Trails,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +69,8 @@ pub struct ChartGpu {
     pipelines: Arc<Mutex<Pipelines>>,
     /// 层缓存纹理的显存预算（所有图共用，按最近使用回收）。
     pub(crate) cache_budget: Arc<scene::CacheBudget>,
+    /// 后台编译时合并不相交的 GPU 层（[`scene::GpuSceneData::merge_layers`]，默认开；关掉只用于对照测试）。
+    pub merge_layers: bool,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -143,6 +147,7 @@ impl ChartGpu {
             sample_count: sample_count.max(1),
             pipelines: Arc::default(),
             cache_budget: Arc::default(),
+            merge_layers: true,
         }
     }
 
@@ -279,6 +284,7 @@ impl ChartGpu {
             PipelineKind::Blit,
             PipelineKind::Rects,
             PipelineKind::Sectors,
+            PipelineKind::Trails,
         ] {
             self.pipeline(kind);
         }
@@ -334,6 +340,15 @@ impl ChartGpu {
                     array_stride: std::mem::size_of::<scene::SectorInstance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &SECTOR_ATTRS,
+                },
+            ),
+            PipelineKind::Trails => (
+                "eguichart trails",
+                include_str!("trails.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::TrailInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &TRAIL_ATTRS,
                 },
             ),
             PipelineKind::Segments => (
@@ -629,6 +644,10 @@ const RECT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
 const SECTOR_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32, 5 => Float32,
     6 => Uint32, 7 => Uint32
+];
+
+const TRAIL_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Uint32
 ];
 
 /// 设备类型排序：独显 → 集显 → 虚拟 / 其他 → 软件。

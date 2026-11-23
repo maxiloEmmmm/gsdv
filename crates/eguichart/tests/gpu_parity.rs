@@ -538,7 +538,7 @@ fn run_case(
     spec: &str,
     scale: f32,
     frames: usize,
-) -> (f64, f64, [usize; 5], String) {
+) -> (f64, f64, [usize; 6], String) {
     let state = ChartState::default();
     let mut cpu_chart = Chart::from_json(spec).expect(name);
     let cpu = off.render(
@@ -599,6 +599,116 @@ fn gpu_rects_sectors_areas_polygons_match_cpu() {
         }
     }
     assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+/// trail（`shape: "trail"` + size 通道：变宽线）：每段梯形 + 圆头。`style` 给不透明度 / 描边等。
+fn trail_spec(series: usize, style: &str) -> String {
+    let mut rows = Vec::new();
+    for s in 0..series {
+        for i in 0..24 {
+            // 有缓有急的转角（含 > 90° 的尖角）与 2～14 px 的宽度变化。
+            let y =
+                ((i as f64) * 0.7 + s as f64).sin() * 12.0 + s as f64 * 9.0 + (i % 3) as f64 * 3.0;
+            let size = 2.0 + ((i * 5 + s * 3) % 13) as f64;
+            rows.push(format!(r##"{{"x":{i},"y":{y:.3},"w":{size},"s":"s{s}"}}"##));
+        }
+    }
+    format!(
+        r##"{{"type":"line","data":[{}],"encode":{{"x":"x","y":"y","color":"s","size":"w"}},
+            "scale":{{"size":{{"type":"identity"}}}},"legend":false,"style":{{"shape":"trail"{style}}}}}"##,
+        rows.join(",")
+    )
+}
+
+/// trail 走 trail pipeline（不再是后台细分的多边形）：与 CPU 对照，半透明时重叠处的叠加次数与 CPU 相同。
+///
+/// 阈值比其他用例宽（严格分 ≤ 0.15、容差分 ≤ 0.02），差异在 CPU 一侧：`canvas::fill_polygon` 的羽化法线朝里
+/// （两种绕向都是），CPU 的梯形是外扩半个物理像素的硬边，半透明时边内还有一圈叠两次的深色。把那里的符号改过来
+/// 试过：这几个用例的严格分 / 容差分降到 ≤ 0.033 / ≤ 0.002（无轴的 `trail_simple` 0.0004 / 0）。CPU 路径要求
+/// 逐字节不变，所以没有改。
+#[test]
+fn gpu_trail_matches_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let mut failures = Vec::new();
+    for (name, spec) in [
+        ("trail_simple", r##"{"type":"line","data":[{"x":0,"y":0,"w":4},{"x":1,"y":0,"w":30},{"x":2,"y":1,"w":8}],"encode":{"x":"x","y":"y","size":"w"},"axis":false,
+            "scale":{"size":{"type":"identity"}},"legend":false,"style":{"shape":"trail"}}"##.to_string()),
+        ("trail_opaque", trail_spec(1, "")),
+        ("trail_translucent", trail_spec(1, r##","opacity":0.55"##)),
+        ("trail_3_series_translucent", trail_spec(3, r##","opacity":0.6"##)),
+    ] {
+        for scale in [2.0, 1.0] {
+            let (strict, tolerant, c, layers) = run_case(&mut off, &mut goff, name, &spec, scale, 1);
+            println!(
+                "{name:<28} ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  segments {} mesh vtx {} trails {}  gpu layers / layers {layers}",
+                c[1], c[2], c[5]
+            );
+            assert!(c[5] >= 2, "{name}: trail instances {}", c[5]);
+            if tolerant > 0.02 || strict > 0.15 {
+                failures.push(format!("{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+/// 合并 GPU 层（与后一个 GPU 层不相交的文字挪到它之后）：图像与不合并时逐像素相同，GPU 层（paint 回调）变少。
+#[test]
+fn merged_gpu_layers_render_identically_with_fewer_callbacks() {
+    let Some(gpu) = gpu() else { return };
+    let mut split_gpu = gpu.clone();
+    split_gpu.merge_layers = false;
+    let mut off = Offscreen::new();
+    let mut merged = GpuOffscreen::new(gpu);
+    let mut split = GpuOffscreen::new(split_gpu);
+    let state = ChartState::default();
+    let mut cases = vec![
+        ("lines", lines_spec()),
+        ("mixed", mixed_spec()),
+        ("scatter_2000", scatter_spec(2000)),
+        ("thick_line", thick_line_spec()),
+        ("trail_3_series", trail_spec(3, r##","opacity":0.6"##)),
+        ("points_shapes", points_spec(true)),
+    ];
+    cases.extend(p3_cases());
+    let gpu_layers = |chart: &Chart| {
+        let scene = chart.scene().expect("scene");
+        let g = scene.gpu.as_ref().expect("gpu scene");
+        g.layers
+            .iter()
+            .filter(|l| matches!(l, eguichart::gpu::scene::SceneLayer::Gpu(_)))
+            .count()
+    };
+    let (mut before, mut after) = (0, 0);
+    for (name, spec) in &cases {
+        for scale in [2.0, 1.0] {
+            let mut a = Chart::from_json(spec).expect(name);
+            let mut b = Chart::from_json(spec).expect(name);
+            let img_a = merged
+                .render(&mut off, &mut a, 480, 300, &state, scale)
+                .expect("gpu render");
+            let img_b = split
+                .render(&mut off, &mut b, 480, 300, &state, scale)
+                .expect("gpu render");
+            let differ = img_a
+                .rgba
+                .chunks(4)
+                .zip(img_b.rgba.chunks(4))
+                .filter(|(p, q)| p != q)
+                .count();
+            let (la, lb) = (gpu_layers(&a), gpu_layers(&b));
+            println!("{name:<24} ppp {scale} gpu layers {lb} -> {la}  differing pixels {differ}");
+            assert_eq!((img_a.width, img_a.height), (img_b.width, img_b.height));
+            assert_eq!(differ, 0, "{name}@{scale}: merged image differs");
+            assert!(la <= lb, "{name}@{scale}: {lb} -> {la}");
+            before += lb;
+            after += la;
+        }
+    }
+    println!("gpu layers (paint callbacks) total: {before} -> {after}");
+    assert!(after * 3 <= before * 2, "{before} -> {after}");
 }
 
 /// 列式快路径（≥ 1 万行的 point / interval / cell 不逐行建 `Element`）在 GPU 上与逐行建图元的 GPU 路径
