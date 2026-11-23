@@ -1,0 +1,660 @@
+# eguichart GPU 优先设计
+
+状态：设计（2026-11-23），未实施。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
+（`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/glow_gravity_lens.rs`）。
+前置文档：[`eguichart-design.md`](eguichart-design.md)、[`gui-event-architecture.md`](gui-event-architecture.md)、
+`src/gui/AGENTS.md`。
+
+## 0. 结论
+
+用户的要求：有 GPU 就用 GPU（有独显用独显，否则用集显），只有确实没有 GPU 时才走 CPU，因为 CPU 绘制会拖慢整个应用。
+egui 可以直接用 shader 和纹理，图表应当比网页版更好。
+
+eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mesh`，没有自定义 shader，也没有图表专用纹理。
+这是当初为了对齐 G2 外观而把性能目标放在后面造成的架构问题，本文修正它。
+
+| 问题 | 结论 |
+|---|---|
+| 后端 | **gsdv 改用 wgpu**（`eframe::Renderer::Wgpu`，egui-wgpu 0.37 / wgpu 30）。启动时枚举 adapter，按 `PowerPreference::HighPerformance` 选卡，顺序是独显 → 集显 → 软件 adapter / glow，最后才是 CPU 图表路径。glow 保留为编译进去的后备渲染器 |
+| 图表渲染 | 数据、布局、几何全部在后台准备，GPU 上持有常驻 buffer。UI 线程每帧只写几百字节 uniform，再记录绘制命令。比例尺映射放进 vertex shader，所以缩放、平移、窗口滑动、resize 拉伸、动画都只改 uniform |
+| CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
+| 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
+| 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布 |
+
+## 1. 现状与"之前"的实测数字
+
+### 1.1 现在的数据流
+
+```text
+后台（gsdv background_runtime + spawn_blocking）        UI 线程（每个 ui pass）
+─────────────────────────────────────────          ───────────────────────────────────────────────
+spec 解析、termchart prepare                          Chart::show
+  → AppEvent::MarkdownChartPrepared                     ├ layout（缓存未命中：G2 computeLayout、文字测量、
+                                                        │   build_elements：每个 datum 一个 Element）
+（Live Panel：push_rows + prepare                       ├ paint：Canvas 用 epaint Tessellator 细分成 Mesh
+  在事件处理里、UI 线程上执行）                         │   （缓存键 plan 指针 + 样式状态 + 原点 + ppp）
+                                                        ├ 每帧把缓存的 Shape::Mesh 克隆进 painter
+                                                        └ 动画帧：Anim::frame 克隆全部 Element + HashMap，
+                                                            重新 paint + 细分，不缓存
+egui 结束 pass：Context::tessellate → 每个 Shape::Mesh 都要 calc_bounds，再 append_ref（逐顶点拷贝）
+egui_glow paint_primitives → 每个 mesh 每帧 buffer_data(STREAM_DRAW) 重新上传
+```
+
+关键事实（代码位置）：
+
+- `crates/eguichart/src/chart.rs` `Chart::paint`：缓存的是 `Arc<Output>`（`Vec<(Rect, Shape)>`）。命中缓存时虽然不会重新细分，
+  但 egui 每帧仍要拷贝全部顶点，egui_glow 每帧仍要重新上传（`egui_glow-0.37.0/src/painter.rs` `paint_mesh`，
+  `STREAM_DRAW`）。
+- `crates/eguichart/src/canvas.rs`：`Canvas` 内部持有 `epaint::Tessellator`，所以细分发生在 UI 线程的 layout / paint 里。
+- `crates/eguichart/src/animate.rs` `Anim::frame`：动画期间每帧都克隆全部 `Element`、建 `HashMap`，然后整图重新细分。
+  `next_frame` 写死为 8 ms，和显示器刷新率无关。
+- `crates/eguichart/src/interact.rs`：命中测试是对元素逆序线性扫描。
+- `src/gui/live_panel.rs` `sync_chart`：流式追加的 `push_rows` + `core.prepare()` 在事件处理里、UI 线程上执行（窗口有界）。
+
+### 1.2 探针
+
+一次性探针放在 `/tmp/gpu-design/probe-cpu`，不进仓库。测量条件：960×540 逻辑像素，ppp 2（Retina），i7-1068NG7，
+测量时机器 load 2～4。表中每格是 p50 / p99。各列的含义：
+
+- **prep**：termchart prepare；
+- **layout**：eguichart 像素布局；
+- **paint**：`Canvas` 细分成 `Shape`；
+- **tess**：`Context::tessellate`，也就是 egui 每帧必做的拷贝；
+- **合计**：UI 线程上的总耗时；
+- **每帧上传**：顶点 20 B，索引 4 B，按此估算的上传量。
+
+| 场景 | prep | layout | paint | tess | 合计 | 顶点数 | 每帧上传 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 300 根柱子，首帧 | 5.8 ms | 17.5 ms | 2.0 ms | 0.30 ms | **25.5 ms** | 11.6 k | 0.40 MB |
+| 300 根柱子，静止帧（命中缓存） | — | — | 1 µs | 48 / 53 µs | **49 / 68 µs** | 11.6 k | 0.40 MB |
+| iperf 5 系列折线，静止帧 | — | — | 1 µs | 36 / 107 µs | **37 / 108 µs** | 10.6 k | 0.37 MB |
+| 面积图 1 万点，首帧 | 3.3 ms | 9.0 ms | **103 ms** | 1.1 ms | **117 ms** | 46.8 k | 1.68 MB |
+| 面积图 1 万点，静止帧 | — | — | 1 µs | 217 / 820 µs | **218 / 825 µs** | 46.8 k | 1.68 MB |
+| 悬停（命中 + tooltip + 细分） | 0.5 µs（命中） | — | 24 / 131 µs | 43 / 119 µs | **68 / 194 µs** | 11.8 k | 0.42 MB |
+| 流式追加（iperf，60 s 窗口） | 0.27 ms | 0.32 ms | 0.35 ms | 0.06 ms | **1.00 / 1.35 ms** | 12.2 k | 0.43 MB |
+| 动画 enter：300 柱 scaleInY，每帧 | — | — | 0.60 ms | 0.05 ms | **0.64 / 0.68 ms** | 11.6 k | 0.40 MB |
+| 动画 enter：1 万点折线 pathIn，每帧 | — | — | 0.39 ms | 0.16 ms | **0.69 / 0.85 ms** | 25.5 k | 0.95 MB |
+| 动画 update：300 柱 morph，每帧 | — | — | 0.62 ms | 0.05 ms | **0.67 / 0.69 ms** | 11.6 k | 0.40 MB |
+| 100 万点折线（M4），重新布局 | 22 ms | 20.3 ms | 0.8 ms | 0.36 ms | **21.6 / 25.6 ms** | 30 k | 1.13 MB |
+| 100 万点折线，静止帧 | | | | | **109 µs** | | |
+| 1000 万点折线（M4），重新布局 | 185 ms | 146 ms | 1.2 ms | 0.38 ms | **149 / 155 ms** | 33 k | 1.22 MB |
+| 10 万点散点，重新布局 | 6.2 ms | 422 ms | 179 ms | 182 ms | **758 / 835 ms** | 6.8 M | **259 MB** |
+| 10 万点散点，静止帧 | | | | | **113 ms** | | 259 MB |
+| 100 万点散点，重新布局 | 21 ms | 4.06 s | 1.83 s | 1.91 s | **7.86 s** | 68 M | **2.58 GB** |
+| 100 万点散点，静止帧 | | | | | **1.65 s** | | 2.58 GB |
+
+面积图首帧的 paint 随点数增长（同一探针的 `areaN` 场景）：
+
+| 点数 | 1 千 | 3 千 | 1 万 | 3 万 |
+|---|---:|---:|---:|---:|
+| paint 耗时 | 2.8 ms | 12 ms | 101 ms | 635 ms |
+
+增长接近 O(n²)：面积图不做 M4，原始点直接交给 earcut，参差的数据会产生大量凹顶点。
+同样 3 万点的折线，paint 只要 0.93 ms。
+
+从这些数字能得出几点：
+
+1. **小图的静止帧不贵**（UI 线程 40～220 µs），**但不是零**。每帧还要重新上传 0.4～1.7 MB，而 gsdv 的 Markdown 预览
+   一屏可能同时有多张图。
+2. **首帧和任何重新布局都会超出帧预算**：300 根柱子 25 ms，1 万点面积图 117 ms，100 万点折线 22 ms，
+   1000 万点折线 149 ms。这些都发生在 UI 线程上，违反 `src/gui/AGENTS.md` 里"派生渲染必须有界"的要求。
+3. **散点图没有 LOD**。10 万点时每帧 113 ms、上传 259 MB，100 万点时每帧 1.65 s。
+   这正是用户说的"CPU 让其他东西都卡"。
+4. **动画成本和数据量成正比**，每帧要整图重新细分（0.6～0.9 ms，元素越多越贵），还按 8 ms 固定节拍唤醒。
+
+### 1.3 这台机器的 GPU 能力（探针 `/tmp/gpu-design/probe-gpu`，wgpu 30 headless）
+
+```text
+adapters:  Metal IntegratedGpu 'Intel(R) Iris(TM) Plus Graphics'（只有这一块；1536 MB 动态显存，Metal 3）
+request HighPerformance -> 同上；LowPower -> 同上；force_fallback_adapter -> 无（Metal 没有软件 adapter）
+device 创建 286 ms；3 条 render pipeline 编译 136 ms；max_buffer_size 2048 MB
+```
+
+渲染到 1920×1080 RGBA8 离屏纹理。表中时间是 submit 加上等待 GPU 完成的墙钟时间，是 GPU 时间的上界：
+
+| N | 上传（CPU 侧 / 含等待） | SDF 圆 r=2.5 | SDF 线段 w=1.5 | 密度累积（R16F 加法混合，1 px 点） | 录制命令（CPU） |
+|---:|---:|---:|---:|---:|---:|
+| 10 万 | 2 MB：0.33 / 1.27 ms | 2.9 ms | 10.8 ms | 1.4 ms | 0.2～0.3 ms |
+| 100 万 | 20 MB：2.5 / 5.2 ms | 16.1 ms | 55.8 ms | 2.9 ms | 0.3 ms |
+| 1000 万 | 200 MB：31 / 45 ms | 99.8 ms | 530 ms | 19.9 ms | 0.3 ms |
+
+线段测试是刻意构造的病态情形：每个点的 y 都带 ±100 px 噪声，每段约 200 px 高，在 1920 列上严重过绘。
+它说明**不能把 100 万段原始折线直接交给 GPU**，在像素列上做 M4 仍然是必须的，见 §3.10。
+
+结论：
+
+- 这块集显上，10 万个 SDF 圆约 3 ms，100 万个约 16 ms；100 万点的密度图约 3 ms。
+- UI 线程只需要录制命令，开销与 N 无关（< 0.4 ms，含 encoder 和 submit；单个 callback 的录制是微秒级）。
+- 和今天对比：10 万点散点今天每帧 113 ms（UI 线程）加 259 MB 上传，GPU 化后约 3 ms GPU 时间，UI 线程约 0。
+
+## 2. 后端选择：glow 还是 wgpu
+
+### 2.1 现状
+
+`Cargo.toml` 里是 `eframe = { version = "0.37", default-features = false, features = [..., "glow", ...] }`，
+`src/gui/app.rs` 的 `NativeOptions` 用的是 `renderer: eframe::Renderer::Glow`。全仓库唯一的 GL 代码是
+`src/gui/glow_gravity_lens.rs`（番茄钟哈基米的黑洞透镜后处理，在 `app_pomodoro.rs` 的
+`paint_pomodoro_gravity_lens` 里用 `egui::Shape::Callback` + `egui_glow::CallbackFn::new` 挂进去）。
+这个透镜**读取当前 framebuffer**：先用 `gl.copy_tex_sub_image_2d` 把已经画好的整屏 UI 拷进纹理，再画扭曲后的全屏四边形。
+
+### 2.2 对比
+
+| 维度 | glow（OpenGL / GLES） | wgpu（Metal / Vulkan / DX12，GL 兜底） |
+|---|---|---|
+| macOS 版本 | GL 最高 4.1 core，已弃用；Apple Silicon 上是 GL-on-Metal 转译 | Metal，原生 |
+| 计算着色器、SSBO | 没有（4.1 core 不支持） | 有：compute、storage buffer、间接绘制 |
+| 实例化、FBO、浮点纹理、加法混合 | 有（GL 3.3+） | 有 |
+| GPU 计时 | `GL_TIME_ELAPSED` query（3.3 core） | `Features::TIMESTAMP_QUERY`（看 adapter 是否支持） |
+| 在后台线程建资源和上传 | **不行**：GL context 绑在 UI 线程上，eframe 不提供共享 context；1000 万点 200 MB 的上传只能在 UI 线程分帧做 | **可以**：`wgpu::Device` / `Queue` 都是 `Send + Sync`，`queue.write_buffer`、`create_buffer`、`create_render_pipeline` 都能在后台线程调用 |
+| 选卡 | 不能显式选。macOS 上 glutin CGL 带 `NSOpenGLPFAAllowOfflineRenderers`，gsdv 没有 Info.plist / `NSSupportsAutomaticGraphicsSwitching`，所以在双显卡 Mac 上一建 GL context 系统就会切到独显（隐式、不可控、无法报告）。Linux 靠 `DRI_PRIME=1` / `__NV_PRIME_RENDER_OFFLOAD` 环境变量。Windows 要导出 `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` 符号 | 显式选：`Instance::enumerate_adapters` 能看到所有卡，`AdapterInfo.device_type` 区分 `DiscreteGpu` / `IntegratedGpu` / `Cpu`；egui-wgpu 的 `WgpuSetupCreateNew::power_preference` 默认就是 `PowerPreference::from_env().unwrap_or(HighPerformance)`，还可以用 `native_adapter_selector` 自己排序；环境变量 `WGPU_POWER_PREF` / `WGPU_BACKEND` 可以覆盖 |
+| 无 GPU | Linux 有软件 GL（Mesa llvmpipe）；Windows 没有可用的软件 GL（GDI Generic 只有 GL 1.1） | `DeviceType::Cpu` adapter（lavapipe、WARP）；egui-wgpu 默认后端是 `Backends::PRIMARY \| Backends::GL` |
+| headless 测试 | 要 pbuffer、surfaceless EGL 或 CGL 离屏，平台相关，eframe 不提供 | 不需要窗口，探针已经在这台机器上跑通 |
+| egui 0.37 的回调接口 | `egui_glow::CallbackFn::new(\|info, painter\| ...)`、`Painter::gl()`、`Painter::register_native_texture(glow::Texture)` | `egui_wgpu::Callback::new_paint_callback(rect, impl CallbackTrait)`；`CallbackTrait::{prepare, finish_prepare, paint}`；`prepare` 拿到 `&Device`、`&Queue` 和 egui 的 `CommandEncoder`（可以在主 pass 之前做离屏 pass）；`paint` 拿到 `&mut wgpu::RenderPass<'static>`；共享资源放在 `Renderer::callback_resources`（`type_map`）；`Renderer::register_native_texture(device, &TextureView, FilterMode)` |
+| 拿到设备 | `CreationContext::gl` | `CreationContext::wgpu_render_state: Option<egui_wgpu::RenderState>`，字段有 `adapter`、`available_adapters`、`instance`、`device`、`queue`、`target_format`、`renderer: Arc<RwLock<Renderer>>` |
+| 启动成本 | GL context 很快 | 这台机器上建 Metal device 要 286 ms；pipeline 每条约 45 ms，可以放到后台按需编译 |
+| 体积 | 小 | wgpu + naga + Metal 后端，探针 release 二进制 5.5 MB（作为增量的上界参考） |
+| 迁移成本 | 无 | 重写黑洞透镜（见 §2.4）；`Cargo.toml` 换 feature；渲染器选择和回退逻辑 |
+
+### 2.3 "独显 → 集显 → CPU"在各平台上怎么落实
+
+eframe 0.37 不会在渲染器之间自动回退：`run_native` 按 `NativeOptions::renderer` 分支，而 winit 的 `EventLoop`
+每个进程只能建一次。所以**必须在 `run_native` 之前决定渲染器**：
+
+```text
+启动（gsdv-gui main，run_native 之前）
+  instance = wgpu::Instance::new(InstanceDescriptor::new_without_display_handle())
+  adapters = instance.enumerate_adapters(Backends::PRIMARY)          // 只枚举，不建 device，便宜
+  选择规则（用户设置 / GSDV_GPU 环境变量可以覆盖）：
+    有 DiscreteGpu            → Renderer::Wgpu，native_adapter_selector 选它
+    否则有 IntegratedGpu      → Renderer::Wgpu，选它
+    否则有 VirtualGpu / Other → Renderer::Wgpu
+    只有 Cpu（lavapipe/WARP），或一个都没有
+                              → Linux：Renderer::Glow（llvmpipe 也能把 UI 画出来）；
+                                Windows：仍用 Renderer::Wgpu + WARP（没有可用的软件 GL）；
+                                两种情况下 eguichart 都走 CPU 路径
+  运行期：cc.wgpu_render_state 是 None，或 adapter.get_info().device_type == Cpu → eguichart 走 CPU 路径
+```
+
+- **macOS**：Metal 一定存在。双显卡 MacBook Pro 上，`HighPerformance` 会选 AMD 独显，系统自动切换显卡。
+  这台机器只有 Iris Plus，两种偏好得到的都是它，所以独显分支只能在别的机器上验证。
+- **Linux**：Vulkan 下 `HighPerformance` 在 PRIME 机器上选独显（需要驱动支持 render offload）。只有 llvmpipe / lavapipe 的
+  虚拟机上会报告 `DeviceType::Cpu`，这时走回退。
+- **Windows**：DX12 / Vulkan 按 DXGI 的 GPU 偏好选卡。没有显卡时只有 WARP，报告为 `Cpu`，走回退。
+- 选中的 adapter 名称和类型写进日志，并在设置 / 关于页显示，方便用户确认"用的是哪块卡"。
+
+### 2.4 黑洞透镜迁移（wgpu 下的成本）
+
+egui-wgpu 的 `paint` 回调执行在绘制 surface 的那个 render pass 里面。`prepare` 和 `finish_prepare` 在这个 pass 开始之前，
+那时屏幕还没画。**所以同一帧里读不到已经画好的 UI**，`copy_tex_sub_image_2d` 的做法没有直接的对应物。可选方案：
+
+1. **只扭曲浮层自己拥有的内容**（推荐）：在 `prepare` 里用 egui 的 encoder 把哈基米贴图和一层程序化背景（星空 / 网格）
+   画进离屏纹理，`paint` 里做透镜扭曲。视觉上不再扭曲底下真实的 UI 文字和线条，但没有延迟，代价也有界。
+2. 延迟一帧：用 egui 的截图路径（eframe wgpu 在有截图请求时先渲染到中间纹理）拿上一帧画面。
+   每帧都要请求截图并回读，代价大，不推荐。
+3. 透镜保留在 glow 上：等于整个应用留在 glow，与推荐方案冲突。
+
+这一项要用户拍板（§9 Q2）。
+
+### 2.5 推荐
+
+推荐 **wgpu**。决定性的理由有四个，按重要性排列：
+
+1. 资源可以在后台线程创建和上传，这直接满足"重活不进 UI 线程"。GL 做不到，1000 万点的 200 MB 上传在 glow 下只能占用 UI 线程。
+2. 可以显式枚举和选择 adapter，在三个平台上用同一套逻辑实现"独显 → 集显 → CPU"，并且能报告选了哪块卡。
+3. 有 compute 着色器（GPU M4、分箱、密度、前缀和）和 timestamp query（性能关卡可以测 GPU 时间）。
+4. headless 离屏测试不用窗口，GPU 和 CPU 的对照图可以写成 `cargo test`。
+
+代价：黑洞透镜要重新设计；启动时多约 0.3 s 建设备（可以和字体扫描并行）；二进制大约增加数 MB；
+没有图表的界面（终端、编辑器）的帧时间要回归测一次，P0 的验收里包含这一项。
+
+**用户需要决定的**：是否同意整个应用换成 wgpu（Q1），黑洞透镜的取舍（Q2），用电池时是否也坚持独显（Q3）。
+
+## 3. 渲染架构
+
+### 3.1 总体
+
+```text
+             后台（background_runtime + spawn_blocking，可并行）                                  UI 线程
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ termchart prepare（不变）                                                    │
+│   → eguichart layout（G2 computeLayout、刻度、标签、图例；用 egui::Context    │
+│     作为 Fonts 测量文字；Context 是 Send + Sync）                            │
+│   → SceneBuilder：把 Plan 编译成场景 IR                                       │
+│       · 静态组件：网格线、轴线、刻度 → 线实例                                 │
+│       · 图元：按 mark 族分组的实例数组（SoA，比例尺输入空间，见 3.3）         │
+│       · 多边形：earcut / 面积带状三角化（一次）                               │
+│       · 渐变表、图案参数、动画 from/to 配对                                    │
+│       · 文字：(锚点, 字号, 颜色, 文本, 旋转) 列表（galley 在 UI 线程从缓存取）│
+│       · 拾取用的空间索引                                                       │
+│   → 有 GPU：device.create_buffer + queue.write_buffer（后台）                  │
+└──────────────────── AppEvent::ChartSceneReady { id, generation, Arc<ChartScene> } ┘
+                                                                                      │
+UI 线程 handle_app_event：替换 Arc（O(1)），旧场景随 Arc 释放（wgpu 延迟销毁）          ▼
+UI 线程 ui pass：Chart::show_scene(ui, &scene, &state)
+   ├ 输入 → 空间索引查询 → actions（经 AppEvent 应用）
+   ├ painter.add(egui_wgpu::Callback::new_paint_callback(rect, ChartPaint { scene: Arc, uniforms }))
+   ├ 文字、tooltip：egui Shape::Text / 少量 Shape（有界）
+   └ next_frame：动画中 → 按 uiloop max_frame_rate 唤醒
+GPU（egui-wgpu 渲染阶段，仍在 UI 线程，但只录制命令）：
+   prepare：写 uniform（≤ 1 KB）；需要时在 egui encoder 上做离屏 pass（层缓存、密度、模糊）
+   paint：set_pipeline / set_bind_group / draw(0..6, 0..instances) × 每个 mark 族
+```
+
+### 3.2 场景 IR（两条路径共用）
+
+`Canvas` 现在暴露的那组方法（`fill`、`fill_rings`、`fill_gradient`、`stroke`、`line`、`circle`、`rect`、`text`、`image`）
+本身就是一套图元词汇。改动方式：
+
+- 新增 `crates/eguichart/src/scene.rs`，定义 `trait Sink`（方法签名与 `Canvas` 现有方法一致），实现有两个：
+  - `TessSink`：现在的 `Canvas`，改个名字，行为不变。它是 CPU 路径，也是离屏 PNG 的参照。
+  - `SceneSink`：把图元记录成 `ChartScene`（按族分组的实例数组 + 多边形网格 + 文字列表）。
+- `shape.rs`、`paint.rs`、`axis.rs`、`legend.rs`、`label.rs`、`gtree.rs`、`liquid.rs` 改成面向 `&mut dyn Sink` 编程。
+  每种 mark × shape 的画法只写一份，GPU 和 CPU 两条路径的语义天然一致。
+- 大数据 mark（point / line / area / interval / cell，并且只用连续或分类比例尺、没有逐元素自定义 shape）走**列式快路径**：
+  不经过 `Element`，直接从 termchart 的列和比例尺参数生成实例（§3.10）。`Element` 每个 datum 都要分配 `Vec` 和 `Arc<str>`，
+  这正是 100 万散点 layout 要 4 s 的原因。
+
+### 3.3 坐标与比例尺放进 shader
+
+实例里存的是**比例尺输入**（数据值），不是像素：
+
+- 连续值存 f32，并先减去一个 f64 基准（时间戳在后台减去 `x0`，避免 f32 精度损失）；
+- 分类值存序号。
+
+vertex shader 里按 uniform 做映射：
+
+```text
+uniform ScaleX/ScaleY { kind: linear|log|pow|sqrt|time|band|point, domain[2], range[2], base/exponent, band{step,bandwidth,offset} }
+uniform Coord        { kind: cartesian|transpose|polar|theta|radial, plot_rect, inner/outer radius, start/end angle }
+vertex:  data → scale(normalized 0..1) → coord(px) → clip
+```
+
+- **缩放、平移、slider 窗口、流式窗口滑动、resize 拉伸，都只改 uniform**，不重新上传。G2 的 nice 刻度会变，
+  这时轴和网格要重新布局：这部分在 CPU 上、量小。
+- 极坐标：直边在极坐标下会变成弧，所以柱子、扇形用专门的 sector SDF（§3.4），线条在后台按角度细分后再交给 shader 映射。
+- 比例尺参数由 termchart 共享核心导出（`ScaleDesc` → `ShaderScale`，§7.2）。shader 映射和 termchart 的 `Scale::map`
+  按同一份测试向量对拍。
+
+### 3.4 mark 族 → GPU 技术
+
+| mark / 图元 | 技术 | 每实例数据 | 说明 |
+|---|---|---|---|
+| point（circle、square、diamond、triangle、hexagon、cross、plus、hyphen、tick、bowtie 及各自的 hollow 版） | 实例化四边形 + 片元 SDF，抗锯齿 `clamp(0.5 - d·ppp, 0, 1)` | x, y（f32×2）、size（f16）、fill / stroke（u32×2，sRGB 预乘前）、shape + 状态位（u16） | 一次 draw 画一个 mark 的全部点 |
+| interval、rect、cell（直角） | 实例化圆角矩形 SDF，四角半径各自独立 | x0, x1, y0, y1、radius[4]（f16×4）、颜色 | `radius` 对应 G2 的 `radiusTopLeft` 等 |
+| interval（极坐标：饼、环、玫瑰、径向柱） | 实例化扇形 SDF（内外半径、起止角、圆角） | r0, r1, a0, a1、圆角、颜色 | 覆盖范围是包住扇形的四边形；圆角扇形按 G2 的 `radius` 语义 |
+| line、trail、link、vector、connector、lineX / lineY | 实例化线段：每个实例是 p[i]→p[i+1]，从 storage buffer 读 p[i-1]、p[i+2] 来做 miter / round / bevel 连接；端头 butt / round / square；虚线用后台算好的累计长度做 `fract(s / period)`；trail 的变宽在相邻点之间插值 | 点数组（storage）、每系列 uniform | `miterlimit` 的语义与 `canvas.rs` 现在一致（转角 > ~150° 时断开）；平滑曲线（`path.rs` 的 monotone / catmull / step）在后台展开成折线 |
+| area、density 轮廓、polygon、geo choropleth、funnel、自定义 path | 后台三角化一次，缓存到 GPU；边缘抗锯齿用 1 px feather 环（同 epaint） | 顶点 + 索引 | **面积用带状三角化**（上下沿配对成四边形，O(n)），不走 earcut。这会修掉 §1.2 里的 O(n²) |
+| box、boxplot、gauge、liquid、sankey 节点 / 边、chord | 拆成上面几种图元 | — | liquid 的波浪裁剪（Greiner–Hormann）继续在后台 CPU 上做 |
+| 文字（刻度、标签、标题、图例、tooltip） | **继续用 egui galley**（`Shape::Text`，egui 字体纹理） | — | 数量有界：label transform 会隐藏重叠，屏幕上最多几百个。只有当 text mark 达到 10 万级时，才在 P5 之后考虑 SDF 字形图集 |
+| 图片（image mark、图形树 image、图例图片） | egui 纹理（现在的 `image.rs`）；image mark 多时打成图集，实例化带纹理四边形 | uv、rect | 解码仍在后台 |
+| 渐变（G2 `l(…)` / `r(…)`，以及 conic） | 片元着色：每实例带一个渐变 id，指向一张 256×N 的 RGBA8 LUT 纹理（每行一个渐变）；线性渐变 t = dot(p - p0, dir)，径向 t = 距离，conic t = atan2 | 渐变 id（u16） | 逐像素精确，不用再像 `paint.rs` 那样按色标把多边形切成条带 |
+| 图案（dot、line、square） | 片元程序化：按间距、尺寸、角度算 SDF | 图案 id → uniform 数组 | 不再在 CPU 上把图案裁剪成几何 |
+| 阴影（`shadowBlur`、`shadowColor`、`shadowOffsetX/Y`） | 矩形 / 圆 / 圆角矩形：解析式模糊阴影（erf 近似，单 pass）；任意形状：在 `prepare` 里把遮罩画进离屏纹理 → 两遍可分离高斯模糊 → 在 `paint` 里合成 | — | 多 pass 只出现在有阴影的 mark 上 |
+| heatmap mark（G2 的点 → 模糊 → 色带） | `prepare` 里把高斯核以加法混合 splat 进 R16F 纹理，`paint` 里用色带 LUT 着色 | — | 与 G2 heatmap 的 `gradient`、`maxOpacity`、`blur` 参数对应 |
+| 过绘严重的点（§3.10） | 计数纹理（R32F / R16F 加法混合）→ 色带 / alpha 映射；有颜色通道时，每个类别一个通道（RGBA16F ×2，≤ 8 类） | — | 每个点都参与，不降采样 |
+
+所有 pipeline 的输出遵守 egui-wgpu 的颜色约定。目标格式是非 sRGB 时，egui-wgpu 用 `fs_main_gamma_framebuffer`，在 gamma 空间
+做预乘混合，我们的 shader 也必须在 gamma 空间输出预乘色，和 egui 的 Mesh（也就是 CPU 路径）保持一致的观感。
+pipeline 的 `multisample.count` 必须等于 eframe 的 `multisampling`（gsdv 没设置，等于 1）；`format` 取
+`RenderState::target_format`。
+
+### 3.5 动画放到 GPU 上
+
+```text
+后台（数据变化时）：from = 旧场景的实例，to = 新场景的实例；按 Element.key / 列式 key 配对：
+  同 key → update（morph）；只在新场景 → enter；只在旧场景 → exit（保留到动画结束）
+  形状不同的 morph（rect → path 等）：两边都重采样到同样的 N 个顶点（后台）
+GPU：两个实例 buffer 同时绑定（from / to），uniform：t_global、每 mark 的 duration / delay / easing id
+  vertex：t = ease(clamp((t_global - delay_i) / dur, 0, 1))；attr = mix(from, to, t)
+  scaleInX/Y、growInX/Y：缩放原点 / 裁剪窗口在归一化空间里随 t 变化
+  zoomIn：绕中心缩放；fadeIn / fadeOut：乘 alpha
+  pathIn：片元按累计长度 s 丢弃 s > t·total（精确，与 G2 按路径长度一致）
+  waveIn：极坐标片元按角度丢弃 a > a0 + t·sweep
+UI 线程每帧：写 t_global（16 B）+ 录制同样的 draw → O(1)，与数据量无关
+```
+
+`ease` 的曲线（CSS `cubic-bezier`、d3 的各种缓动）先在 CPU 上采样成 256 项 LUT，作为 1D 纹理；shader 里查表。
+曲线的定义仍然只在 `animate.rs` 一处。动画期间的唤醒交给 uiloop 的 `max_frame_rate`，不再固定 8 ms。
+
+### 3.6 静态层缓存
+
+```text
+图层：背景 + 网格 + 轴线 ─┐
+      图元（重）         ─┼─ 层缓存纹理（物理像素，RGBA8，每张图一张）
+      数据标签、轴文字   ─┘   （文字仍是 egui Shape，画在缓存之上）
+      交互覆盖：高亮图元的重画、十字线、框选、tooltip ← 每帧画，量小
+```
+
+- 不是所有图都缓存。按估计的 GPU 成本决定：实例数 × 平均覆盖像素 > 阈值（例如 > 5 万实例，或上一次测到的 GPU 时间 > 2 ms），
+  或者开了阴影 / 模糊，才渲染进缓存纹理，之后每帧只是一次贴图（< 0.1 ms GPU）。
+- 缓存失效条件：场景代数、尺寸、ppp、样式状态（高亮 / 选中 / 图例过滤）。
+  只有悬停变化时不失效：悬停元素在覆盖层里单独重画，其余元素的 inactive 状态通过 uniform 的不透明度做全层调制。
+  G2 的 inactive 状态样式通常是 mark 级的统一不透明度，所以可以这样做；如果 inactive 样式改的是颜色或描边，
+  就让缓存失效后重画（这种情况少见）。
+- 缓存的渲染在 `CallbackTrait::prepare` 里，用 egui 提供的 encoder 做离屏 pass。
+  缓存纹理属于这张图的 `ChartGpu` 资源，资源在场景到达时由后台创建，不在回调里分配（§5.2）。
+
+### 3.7 悬停与拾取：选 CPU 空间索引
+
+| | GPU ID buffer（离屏画元素 id → 异步回读） | CPU 空间索引（后台建好） |
+|---|---|---|
+| 延迟 | `map_async` + poll：1～3 帧之后才知道悬停的是谁，tooltip 跟不上指针 | 同一帧，µs 级 |
+| G2 语义 | 只能给出"像素下面是谁"。G2 折线的 tooltip 是按 x 找最近（`series` 模式），框选是区域查询，都不是像素拾取 | 能直接表达：按 x 二分、最近邻、矩形查询、逐元素精确测试 |
+| 回退路径 / 终端 | 只有 GPU 路径有 | CPU 路径共用；终端 hit test 也可以复用 |
+| 测试 | 依赖 GPU | 确定性的单元测试 |
+| 成本 | 每次交互一次离屏 pass + 回读 | 后台建索引（100 万点估计 10～20 ms），查询 < 10 µs |
+
+**结论：用 CPU 空间索引。** 具体做法：
+
+- 点和矩形：均匀网格，或者 x 已排序时用 x 分桶；
+- 折线：每个系列按 x 有序，二分查找；
+- 多边形：先用 bbox 筛出候选，再做精确的点在多边形内测试。
+
+索引建在后台，随 `ChartScene` 一起到达。坐标用归一化空间，所以缩放和平移之后也不用重建。
+
+### 3.8 交互状态
+
+高亮、选中、图例过滤在 GPU 上是一个每实例的状态字节数组（`u8` storage buffer）加 mark 级的状态样式 uniform：
+
+- 悬停一个元素：在覆盖层重画它，加上 `has_active` uniform，不写 buffer；
+- 选中 / 图例过滤变化：只写变化的那些字节（`queue.write_buffer` 局部更新），或者对整类别用 uniform 掩码。
+
+### 3.9 流式追加
+
+```text
+后台：push_rows → prepare（窗口有界）→ 新行转成实例 → 环形 buffer 的尾部 write_buffer（只上传新行）
+      x 窗口滑动 → 只改 ScaleX uniform 的 domain（老数据不动）
+      窗口外的行：环形 buffer 的头指针前移（draw 的实例范围分两段）
+      y 定义域变化（nice 刻度）→ 只改 uniform + 轴重新布局
+UI 线程：收到 AppEvent → 换 Arc / 更新实例范围 → 画（O(1)）
+```
+
+`src/gui/live_panel.rs` 现在 `push_rows + prepare` 发生在 UI 线程上，P1 起改成派发到后台，结果用 AppEvent 送回。
+iperf 一类的每次追加只上传 5 行 × 16 B。M4 管理的折线系列例外：新数据只影响尾部若干像素列，所以只重算并上传最后几个桶。
+
+### 3.10 超大数据（1000 万点）
+
+| 情形 | 做法 | 是否丢信息 |
+|---|---|---|
+| 折线，点数远大于像素列数 | 在**物理像素列**上做 M4（首、末、最小、最大）。Jugel 等人（VLDB 2014，*M4: A Visualization-Oriented Time Series Data Aggregation*）证明，在 1 px 宽的桶上 M4 对折线光栅化没有误差。后台建一个 min/max 多级金字塔（类似线段树，O(n) 建，O(W log n) 查），缩放和平移时直接查金字塔，不重新扫描 | 光栅化结果无损 |
+| 散点，过绘轻 | 实例化 SDF。实测：100 万点约 16 ms GPU（Iris Plus，1920×1080）。超过阈值时只渲染一次进层缓存，悬停帧就是贴图 | 无 |
+| 散点，过绘重（N × 点面积 > k × 绘图区面积，k 约 4） | 自动切到密度渲染：每个点向计数纹理加 1 → 用色带 / alpha 映射。实测 1000 万点约 20 ms，100 万点约 3 ms。悬停时仍可以查空间索引，给出点或局部计数 | 无：每个点都计入；只是视觉编码从"每点一个圆"变成"计数 → 颜色" |
+| 1000 万点首次绘制 | 渐进绘制：每帧画 100 万实例进层缓存（约 16 ms GPU / 帧），10 帧画完，期间显示已经画完的部分；或者直接用密度模式 | 无 |
+| 内存 | 每个点在 GPU 上约 10～12 B（x、y 用 f32，颜色序号 u16），1000 万点约 120 MB；探针测得 adapter 的 `max_buffer_size` 是 2048 MB，单个 buffer 装得下。CPU 侧大 mark 不建 `Element`，只保留 termchart 的列 | — |
+
+渲染模式是"自动 / 逐点 / 密度"。是否作为 eguichart 的扩展键暴露在 spec 里（G2 没有这个概念），需要用户决定（Q5）。
+
+### 3.11 继续留在 CPU 的部分及原因
+
+以下这些都留在 CPU（后台线程）：
+
+- spec 解析、数据变换、mark 变换、比例尺推断；
+- d3 风格的 ticks / nice；
+- G2 布局（`computeLayout`、`placeComponents`）、文字测量；
+- 数据标签的位置与标签变换（重叠避让）；
+- 图例、tooltip 的内容；
+- 曲线插值、三角化、M4 金字塔、动画 key 配对、空间索引。
+
+原因：
+
+1. 这些步骤分支多、数据量和元素数无关或很小，放到 GPU 上没有收益。
+2. 需要字体度量。
+3. 必须与终端后端和 CPU 回退路径**逐字节一致**，G2 语义只能有一份实现（termchart + eguichart 的布局）。
+4. 它们只在数据或尺寸变化时运行，从来不在每帧里运行。
+
+## 4. 回退与正确性
+
+### 4.1 CPU 路径
+
+以下情况走 CPU 路径：
+
+- `RenderState` 不存在（glow 渲染器）；
+- adapter 是 `DeviceType::Cpu`；
+- eguichart 编译时没开 feature `gpu`；
+- 离屏、测试、画廊。
+
+CPU 路径就是现在的 `TessSink`（今天的 `Canvas`）。CPU 路径也要从这次改造里受益：
+
+- 布局和细分移到后台：`Output` 在后台生成，随 `ChartSceneReady` 送达，UI 线程只做 `painter.add`；
+- 面积带状三角化；
+- 动画按 `max_frame_rate` 唤醒；
+- 软件 adapter 上，大数据一律按密度 / M4 降级，并且限制实例数（例如 > 20 万点就用 CPU 分箱后的密度图，画成一张 egui 纹理）。
+
+### 4.2 GPU 与 CPU 的图像对照测试
+
+```text
+crates/eguichart/tests/gpu_parity.rs   （feature "gpu"；没有 adapter 时打印原因后跳过，不算失败）
+  for spec in 固定集合（每个 mark 族 × 直角 / 极坐标 × 渐变 / 图案 / 虚线 / 圆角 / 动画中间帧 t=0.5）:
+    cpu = offscreen::render（现在的软件光栅，TessSink）
+    gpu = wgpu headless：Instance → request_adapter(HighPerformance) → 离屏 Rgba8Unorm 纹理
+          → 同一 egui 帧：egui 的 Mesh 用 egui_wgpu::Renderer 画，图表用我们的 pipeline 画
+          → copy_texture_to_buffer → map_async → RGBA
+    比较：复用 compare.rs 的两种分数（严格分 / 2 px 邻域容差分）
+    断言：容差分 < 0.01，严格分 < 0.08（SDF 抗锯齿和 feather 抗锯齿边缘不同；阈值在 P0 用实测值定）
+```
+
+能不能在测试 / CI 里跑：
+
+- **这台机器能跑**：探针已经证明 wgpu 在 macOS 上不用窗口就能拿到 Metal adapter 并完成离屏渲染。
+- 仓库现在的 CI（`.github/workflows/nightly-release.yml`、`windows-artifact.yml`）只做 `make build` 和发布，不跑测试。
+  以后加测试 CI 时：
+  - macOS runner 有 Metal（虚拟化 GPU），可以跑；
+  - Linux runner 没有 GPU，可以装 mesa 的 lavapipe（Vulkan 软件实现，wgpu 自己的 CI 就是这么做的），
+    也可以跳过，只跑 CPU 测试。
+- 跳过时测试打印 `no wgpu adapter: …`，不会默默变绿。
+
+### 4.3 G2 快照对照
+
+`examples/compare.rs` 和 `examples/gallery.rs` 新增 `--backend cpu|gpu`（gpu 需要 feature `gpu` 和 adapter），两条路径都出报告。
+README 里"容差分均值 0.072"这类数字按后端分两行。验收要求：
+
+- **GPU 路径的分数不差于 CPU 路径**；
+- P1 的 IR 重构前后，CPU 路径的 PNG **逐字节相同**。
+
+## 5. 线程与事件
+
+### 5.1 准备在哪里跑
+
+| 工作 | 位置 | 结果 |
+|---|---|---|
+| spec 解析、prepare | 现有 `spawn_markdown_chart_build`：`background_runtime.spawn` + `tokio::task::spawn_blocking` | `AppEvent::MarkdownChartPrepared`（不变） |
+| 布局 + 场景构建 + GPU 上传 | 新的 `spawn_chart_scene_build`，同样跑在 `spawn_blocking` 里。输入：`Arc<Prepared>`、尺寸、ppp、影响布局的状态、主题、`Option<ChartGpu>`（device / queue 的克隆和 pipeline 句柄） | `AppEvent::ChartSceneReady { owner, id, generation, scene: Arc<ChartScene> }` |
+| Live Panel 追加 | 从 `sync_chart` 搬到后台：push → prepare → 增量场景（环形 buffer 尾部写入） | `AppEvent::LivePanel…`（现有 Live Panel 事件枚举里加一项） |
+| pipeline 编译 | 第一次需要图表时在后台编译（这台机器每条约 45 ms），完成后发 `AppEvent::ChartGpuReady`，事件处理把句柄放进 `Renderer::callback_resources` | 编译完成之前，图表走 CPU 路径 |
+
+这些都遵守 `docs/gui-event-architecture.md`：
+
+- 后台不修改 UI 状态，结果作为 AppEvent 回来；
+- 事件处理只替换 Arc；
+- 结果事件本身就是重绘请求，不再另外请求重绘。
+
+**防抖与代数**：同一张图正在构建时，新的尺寸或数据只记下"最新请求"，当前构建完成后再派发一次；结果按 `generation` 丢弃过期的。
+
+**resize 期间**：旧场景按 uniform 把图元拉伸到新尺寸，绘制区的 uniform 立即生效；轴和文字沿用旧布局，直到新场景到达（1～2 帧）。
+是否接受这个短暂不一致，见 Q6。
+
+### 5.2 GPU 资源的创建与销毁
+
+- **创建**：buffer、纹理（层缓存、密度纹理）、bind group 都在后台构建时创建，随 `ChartScene` 交给 UI 线程。
+  回调（`prepare` / `paint`）里**只写 uniform**（`queue.write_buffer`，≤ 1 KB），**不分配**。
+  例外是层缓存在 ppp 变化时需要换尺寸：这时把它当作场景失效，重新派发后台构建，不在回调里分配。
+- **销毁**：`ChartScene` 由 `Arc` 持有，可能被以下几方共同持有：
+  - 被替换前的状态；
+  - 已经提交给 egui、还没执行的 `PaintCallback`；
+  - 动画的 from 场景。
+
+  最后一个引用释放时，wgpu 资源的 `Drop` 只是登记销毁，真正的释放由 wgpu 在 GPU 用完之后进行。这种 drop 在任何线程都安全，
+  在事件处理里也足够便宜。
+- 场景对象被移出可见区后（预览滚走、Markdown 文档关闭），按 LRU 释放 GPU 侧（§6.4 的预算），保留 CPU 侧的 Plan，滚回来时重新上传。
+
+### 5.3 egui 一帧多次 `ui`（multipass）
+
+- `show_scene` 每个 pass 只做三件事：Arc 克隆、算 uniform、`painter.add(Callback)`，都是 O(1)。
+  egui 丢弃的 pass 的形状（包括 callback）不会执行，所以多次调用安全。
+- 只有确定不会被丢弃时（`ctx.will_discard()` 为假）才收集"需要构建场景"的命令。沿用 `markdown_chart.rs` 现在的做法。
+- 文字 galley 走 egui 的 galley 缓存，多次 pass 不重复排版。
+
+## 6. 性能目标与关卡
+
+### 6.1 UI 线程每帧（960×540 pt，ppp 2；GPU 路径）
+
+| 场景 | 现在（实测 p50 / p99） | 目标 p50 / p99 | 关卡（约 2.5 倍余量） |
+|---|---:|---:|---:|
+| 静止图（任意数据量，场景已到达） | 37 µs～218 µs（小图）；10 万散点 113 ms；100 万散点 1.65 s | ≤ 30 / 80 µs | p99 < 200 µs |
+| 悬停（命中 + tooltip + 录制） | 68 / 194 µs（5×60 折线）；100 万散点无法交互 | ≤ 60 / 150 µs，与数据量无关 | p99 < 400 µs（100 万点散点） |
+| 流式 60 fps（iperf 每帧追加） | 1.00 / 1.35 ms（全在 UI 线程） | UI 线程 ≤ 50 / 120 µs；后台每次 ≤ 1 ms | UI p99 < 300 µs |
+| 动画帧 | 0.64～0.69 ms（300 柱 / 1 万点），随 N 增长 | ≤ 30 / 80 µs，与 N 无关 | p99 < 200 µs |
+| 首帧 / 重新布局（UI 线程部分） | 25 ms（300 柱）、117 ms（1 万面积）、22 ms（100 万折线）、7.9 s（100 万散点） | UI 线程 ≤ 50 µs（全在后台） | p99 < 200 µs |
+| 后台：100 万点 layout + 场景 + 上传 | — | ≤ 150 ms | < 400 ms |
+| 后台：1000 万点 | — | ≤ 1.5 s（含 M4 金字塔 / 密度），期间有进度 | < 4 s |
+
+### 6.2 GPU 时间预算（目标机器：Iris Plus 这类集显；有独显时按 1/3～1/5 估）
+
+| 场景 | 预算 | 依据 |
+|---|---:|---|
+| 静止 / 悬停帧（有层缓存） | ≤ 0.3 ms / 图 | 一次贴图 + 覆盖层 |
+| ≤ 1 万实例的图，全量重画 | ≤ 1 ms | 10 万 SDF 圆实测 2.9 ms |
+| 10 万实例全量重画（缓存失效那一帧） | ≤ 4 ms | 实测 2.9 ms |
+| 100 万点重画 | ≤ 16 ms，只在失效时做一次；超过时分帧渐进 | 实测 16.1 ms |
+| 1000 万点密度 | ≤ 25 ms，只在失效时做一次 | 实测 19.9 ms |
+
+GPU 关卡（`tests/gpu_perf_gates.rs`，没有 adapter 时跳过）：
+
+- 有 `Features::TIMESTAMP_QUERY` 时测 GPU 时间，否则测 submit + wait 的墙钟时间；
+- 上限是本机实测的 2.5 倍；
+- 同时断言 UI 线程的录制成本 < 200 µs（与 N 无关）。
+
+### 6.3 现有关卡
+
+`crates/eguichart/tests/perf_gates.rs`（CPU 路径：100 万点 < 75 ms、Top 20 < 12 ms、流式 < 12 ms、悬停 p99 < 5 ms）继续保留，
+也继续通过。新增两项：
+
+- `examples/bench.rs` 按 prep / layout / paint / tess / 上传字节数分列输出（把探针并进来）；
+- CPU 路径的面积图 3 万点 < 20 ms 关卡（防 O(n²) 回归）。
+
+### 6.4 内存
+
+| 项 | 预算 |
+|---|---|
+| 实例数据 | 每个 mark 实例 12～24 B；动画期间 from / to 两份 |
+| 层缓存 | 物理像素 × 4 B（960×540 @2x ≈ 8.3 MB / 图）；可见图才保留 |
+| 密度纹理 | 物理像素 × 4 B（R32F），只有密度模式有 |
+| 每个 Markdown 文档 | GPU ≤ 64 MB（超出按 LRU 释放不可见图的 GPU 侧） |
+| CPU 侧 | 大 mark 不建 `Element`；每点 ≤ 24 B（termchart 列 f64 ×2 + 颜色序号） |
+
+### 6.5 与网页版 G2 的比较（估计，未实测）
+
+G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `DisplayObject` 的保留式场景图，动画也是逐元素驱动的。
+浏览器的 canvas 2D 本身由 GPU 加速，但瓶颈在 JS 侧逐元素的场景图和样式计算。按这个结构估计：
+
+- 1 万个元素时，首次渲染在百毫秒量级；
+- 10 万个元素时在秒量级；
+- 100 万点不在 G2 的设计范围内（网页上的百万点通常交给 deck.gl / regl 这类 WebGL 库）。
+
+**这些是估计，没有在这台机器上测过。** 如果要硬数字，可以用 puppeteer + Chrome 加载 G2，`performance.now()` 计时
+`chart.render()`，按同样的 4 个场景测（Q9）。目标：
+
+- 中小图交互不输网页版（悬停、动画帧 ≤ 0.1 ms 的 UI 线程成本，网页版做不到）；
+- 10 万～1000 万点达到 WebGL 库的量级，比 G2 快 1～3 个数量级。
+
+## 7. 迁移计划
+
+每个阶段都要保持全绿：`cargo test`、`cargo clippy`、`crates/termframe` / `termchart` / `eguichart` 的 perf_gates。
+另外，termchart 画廊在 `/tmp/g2-harness/resolved` 上 100×30 的输出要**逐字节不变**。
+
+### 7.1 阶段
+
+| 阶段 | 内容 | 能单独发布的理由 | 验收 |
+|---|---|---|---|
+| **P0 基础设施** | eframe 加 `wgpu` feature，保留 `glow`；`src/gui/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
+| **P1 场景 IR + 后台布局** | `scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 的追加搬到后台 | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
+| **P2 点、线** | 点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
+| **P3 矩形、面积、多边形** | 圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
+| **P4 渐变、效果** | 渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
+| **P5 密度、超大数据** | 层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
+| **P6 动画** | from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |
+| **P7 拾取、交互** | GPU 状态字节 buffer（选中、图例过滤局部写入）、框选的区域查询、slider / 缩放走 uniform、精确形状测试 | — | 交互回归测试（现有 `interact.rs` 测试两条路径都跑） |
+
+顺序和题目要求一致：基础设施 → 点 / 线 → 矩形 / 面积 → 渐变 / 效果 → 密度 → 动画 → 拾取。只有一处调整：拾取的最小部分
+（空间索引）要在 P2 随点、线一起提前上线，否则 GPU 化的图没法悬停；P7 做的是其余交互。
+
+### 7.2 termchart 共享核心与 eguichart 的分工
+
+| 进入 termchart 共享核心（与后端无关；终端输出不变） | 留在 eguichart |
+|---|---|
+| `ShaderScale` 导出：`ScaleDesc` / `Scale` → (kind, domain, range, base / exponent, band 参数, f64 基准) + 对拍测试向量 | 全部 wgpu 代码（pipeline、WGSL、`ChartGpu`、层缓存、密度） |
+| 列式 mark 几何 `MarkColumns`（point / line / area / interval / cell 的 SoA 输出：比例尺输入值、颜色序号、尺寸、key 序号），终端可以选用、不强制 | `Sink`、`TessSink`、`SceneSink`、场景 IR |
+| M4 金字塔（`stat.rs` 的 `m4` 扩展：多级 min / max，O(W log n) 查询），终端的 M4 也可以用 | SDF、渐变 LUT、动画 shader |
+| 空间索引（归一化空间：网格 / x 二分），终端的命中测试可以复用 | 像素布局（G2 computeLayout 移植，现状不变） |
+| 动画配对（按 key 匹配 enter / update / exit、形状重采样） | 拾取后的像素级精确测试 |
+
+每一处 termchart 改动都要满足：`cargo test -p termchart`、`perf_gates` 通过，画廊 100×30 逐字节不变。新代码只是增加 API，
+终端现有调用路径不切换。
+
+### 7.3 风险
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 黑洞透镜在 wgpu 下无法同帧读 framebuffer | 视觉效果改变 | Q2；方案 1 有界可做 |
+| wgpu 的启动成本（device 286 ms、pipeline 每条约 45 ms） | 冷启动变慢 | device 创建和字体扫描并行；图表 pipeline 在第一次需要时在后台编译，期间走 CPU 路径 |
+| 不同 GPU 的抗锯齿 / 浮点差异 | 测试不稳定 | 用容差分数比较；阈值按实测确定；CPU 路径仍是快照参照 |
+| egui-wgpu 的颜色空间（gamma 混合）、MSAA 必须一致 | 图表和 UI 颜色、边缘不一致 | 统一 shader 输出约定（§3.4 末）；P0 用纯色、半透明叠加的测试图校验 |
+| f32 精度（时间戳、大坐标） | 抖动、错位 | 后台减 f64 基准；缩放到极深时重新设基准 |
+| Linux 驱动差异（Wayland / X11 + Vulkan、Optimus） | 选卡错误或崩溃 | 允许 `GSDV_GPU=glow` / `WGPU_BACKEND` 覆盖；adapter 信息写日志 |
+| 独显耗电 | 笔记本续航 | Q3：默认按用户要求选高性能，提供"省电"选项 |
+| `Sink` 重构牵涉面大（shape / axis / legend / label / gtree / liquid） | P1 工作量 | 用 CPU 路径 PNG 逐字节不变作为硬关卡，分模块迁移 |
+| 后台布局用 `egui::Context` 测字体，会和 UI 线程争锁 | 偶发卡顿 | galley 走缓存；P1 实测锁等待时间，必要时给后台一份字体快照 |
+| 同一张图里 GPU / CPU 混合（P2～P3 过渡期） | z 序错误 | `Sink` 按图元顺序切批，GPU 段和 egui Shape 段交替提交（egui 的 callback 和 Shape 按添加顺序绘制） |
+
+## 8. 新增和修改的主要类型（草案）
+
+```text
+crates/eguichart/src/
+  scene.rs     trait Sink；TessSink（原 Canvas）；SceneSink；ChartScene { generation, plan: Arc<Plan>, layers, text, index, gpu: Option<SceneGpu> }
+  build.rs     Chart::build_scene(&self, size, ppp, state, fonts, gpu: Option<&ChartGpu>) -> Arc<ChartScene>（后台）
+  index.rs     SpatialIndex（网格 / x 二分），query_point / query_rect
+  gpu/mod.rs   ChartGpu { device, queue, pipelines: Arc<Pipelines>, target_format, sample_count, info: AdapterInfo }
+  gpu/points.rs  gpu/segments.rs  gpu/fills.rs（矩形、扇形、网格）  gpu/gradient.rs  gpu/effects.rs（阴影、模糊）
+  gpu/density.rs  gpu/cache.rs（层缓存）  gpu/anim.rs  gpu/shaders/*.wgsl
+  chart.rs     Chart::show_scene(ui, &Arc<ChartScene>, &ChartState) -> ChartResponse；
+               ChartPaint: egui_wgpu::CallbackTrait（prepare：写 uniform / 离屏 pass；paint：draw）
+crates/termchart/src/
+  scale.rs     ShaderScale；stat.rs  M4Pyramid；columns.rs  MarkColumns；index.rs（可选共享）
+gsdv：
+  src/gui/app.rs              渲染器探测与选择（run_native 之前）
+  src/gui/app_markdown_chart.rs  spawn_chart_scene_build；AppEvent::ChartSceneReady / ChartGpuReady
+  src/gui/live_panel.rs       追加搬到后台
+  src/gui/glow_gravity_lens.rs → gravity_lens（wgpu）
+```
+
+## 9. 需要用户决定的问题
+
+1. **Q1 整体换 wgpu**：同意把 `eframe::Renderer::Glow` 换成 `Renderer::Wgpu`（glow 只作为没有硬件 GPU 时的后备）吗？
+   这是本设计的前提。如果坚持 glow，GPU 化仍然可以做（实例化 / FBO / 浮点纹理都有），但上传必须在 UI 线程分帧，
+   没有 compute，也不能显式选卡和报告。
+2. **Q2 黑洞透镜**：wgpu 下同一帧读不到已经画好的 UI。选哪一种：
+   - (a) 只扭曲浮层自己的内容（推荐）；
+   - (b) 用截图回读、延迟一帧（贵）；
+   - (c) 去掉透镜？
+3. **Q3 选卡策略**：用电池时也坚持用独显吗？建议设置项"GPU：高性能（默认）/ 省电 / 跟随电源"，再加环境变量覆盖。
+4. **Q4 无硬件 GPU 时**：渲染器用 glow + 软件 GL，还是 wgpu 的软件 adapter（lavapipe / WARP）？两种情况下图表都走 CPU 路径。
+5. **Q5 密度模式的 spec 表达**：要不要加一个 eguichart 扩展键（例如 `style.renderMode: "auto" | "marks" | "density"`，
+   终端忽略）？默认 `auto`（过绘超过阈值时自动切换）可以接受吗？
+6. **Q6 resize 时的短暂不一致**：图元立即按 uniform 拉伸，轴和文字 1～2 帧后才更新到新布局。可以接受吗？
+   不接受的话，小图仍然在 UI 线程同步布局（有界），只有大图走后台。
+7. **Q7 像素一致性的标准**：GPU 的 SDF 抗锯齿和 CPU 的 feather 边缘不会逐像素相同。快照参照继续用 CPU 路径，GPU 只要求容差分。
+   可以吗？
+8. **Q8 测试 CI**：现在没有跑测试的 CI。是否新增 macOS runner（可以跑 GPU 对照），并在 Linux 上用 lavapipe 跑？
+9. **Q9 网页版基准**：是否值得用 puppeteer + G2 实测网页版的 4 个场景，把 §6.5 的估计换成数字？
+10. **Q10 每个文档的 GPU 内存预算**：64 MB 合适吗？
+
+## 附录 A：探针
+
+都在 `/tmp/gpu-design/`，一次性使用，不进仓库：
+
+- `probe-cpu`：依赖本 worktree 的 eguichart / termchart。按场景拆分 prep / layout / paint / tess 的耗时，统计顶点数和每帧字节数。
+  运行：`CARGO_TARGET_DIR=/tmp/gpu-design/target cargo run --release -- 2 [static|hover|stream|anim|big|areaN]`。
+- `probe-gpu`：wgpu 30 headless。枚举 adapter，测量上传、实例化 SDF 圆、SDF 线段、R16F 加法密度在 10 万 / 100 万 / 1000 万点下的耗时。
+- 测量环境：MacBook（i7-1068NG7，Intel Iris Plus，32 GB），macOS 15（Darwin 24.6），机器 load 2～4。数字只代表这台机器，
+  用作"之前"和"可行性"的量级参考。

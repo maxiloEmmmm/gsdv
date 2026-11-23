@@ -138,6 +138,9 @@ crates/eguichart/
 
 ## 7. 性能
 
+> 下面是当前的 CPU 细分实现。GPU 优先的重新设计（wgpu、后台场景构建、实例化 SDF、密度渲染）见
+> [`eguichart-gpu-design.md`](eguichart-gpu-design.md)。
+
 - 大数据：折线按像素列 M4（每列首 / 末 / 最小 / 最大），1M 点只细分约 4×宽度个点。
 - 缓存：prepare（spec / 数据版本）→ layout（尺寸、`layout_key`）→ mesh（plan、样式状态、原点）。
   悬停只重画 tooltip 浮层。
