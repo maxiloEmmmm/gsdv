@@ -784,6 +784,14 @@ impl LivePanelView {
                         // 窗口与稳定颜色已在后台设好并 prepare；这里只在窗口变了时裁剪。
                         if core.window() != Some(entry.window) {
                             core.set_window(Some(entry.window));
+                        } else if let Some(old) = entry.chart.as_mut()
+                            && entry.error.is_none()
+                        {
+                            // `set` 换了数据 / spec：在原图表上换入（O(1)），场景与动画来源保留，播放 update
+                            // 动画（标签过渡文字、颜料混合、像素场交叉淡化），不是整张图重建后直接跳到新画面。
+                            old.core_mut().adopt_prepared(core);
+                            entry.images.provide_ready(old);
+                            return true;
                         }
                         let mut chart = eguichart::Chart::from_core(core);
                         chart.set_animate_updates(true);

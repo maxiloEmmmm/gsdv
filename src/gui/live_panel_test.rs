@@ -493,6 +493,39 @@ fn background_append_plays_the_streaming_update_animation() {
 }
 
 #[test]
+fn set_chart_data_morphs_the_existing_chart_instead_of_jumping() {
+    let mut panels = chart_panels();
+    let mut view = LivePanelView::default();
+    let (_, requests) = sync_requests(&mut view, 1, &panels);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}tput");
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let state = eguichart::ChartState::default();
+    let size = egui::vec2(400.0, 200.0);
+    let start = Instant::now();
+    let chart = view.chart_mut(&key).unwrap();
+    chart.layout(size, &state, &ctx, start);
+    let later = start + Duration::from_secs(10);
+    chart.layout(size, &state, &ctx, later);
+    assert!(!chart.animating(later));
+
+    apply(
+        &mut panels,
+        json!({"op": "set", "id": "tput", "data": [{"t": 0, "v": 5}, {"t": 1, "v": 1}]}),
+    );
+    let (_, rebuilt) = sync_requests(&mut view, 2, &panels);
+    assert!(build(&mut view, rebuilt));
+    let chart = view.chart_mut(&key).unwrap();
+    chart.layout(size, &state, &ctx, later);
+    assert!(
+        chart.animating(later),
+        "set data morphs (label tweens, paint blends) instead of jumping"
+    );
+}
+
+#[test]
 fn stale_chart_build_results_are_dropped() {
     let panels = chart_panels();
     let mut view = LivePanelView::default();
