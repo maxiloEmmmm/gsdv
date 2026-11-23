@@ -141,13 +141,28 @@ impl Opt {
         }
     }
 
-    /// 数值。
+    /// 有限数值。字符串只认 JS 十进制数字字面量（`"12"`、`"-1.5e3"`、`".5"`），
+    /// 不认 Rust 额外接受的 `"nan"` / `"inf"` / `"infinity"`；NaN 与无穷一律视为没有：
+    /// 调用方常拿它当 `clamp` 的边界或转成整数计数。
     pub fn num(&self) -> Option<f64> {
-        match self {
-            Opt::Num(n) => Some(*n),
-            Opt::Str(s) => s.trim().parse().ok(),
-            _ => None,
-        }
+        let n = match self {
+            Opt::Num(n) => *n,
+            Opt::Str(s) => {
+                let t = s.trim();
+                let js_decimal = t
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+                    && t.bytes()
+                        .take_while(|b| !matches!(b, b'e' | b'E'))
+                        .any(|b| b.is_ascii_digit());
+                if !js_decimal {
+                    return None;
+                }
+                t.parse().ok()?
+            }
+            _ => return None,
+        };
+        n.is_finite().then_some(n)
     }
 
     /// 布尔；数值非零为真。

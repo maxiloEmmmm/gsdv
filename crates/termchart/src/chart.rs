@@ -572,7 +572,7 @@ impl Chart {
             .num()
             .or_else(|| self.spec.at("animate.duration").num())
             .unwrap_or(400.0);
-        Duration::from_millis(ms.max(0.0) as u64)
+        crate::animate::duration_ms(ms.trunc())
     }
 
     /// 播放 enter 动画（首次出现时调用）。
@@ -583,7 +583,7 @@ impl Chart {
             .num()
             .unwrap_or(600.0);
         self.previous = None;
-        self.start_animation(now, Duration::from_millis(ms.max(0.0) as u64));
+        self.start_animation(now, crate::animate::duration_ms(ms.trunc()));
     }
 
     /// 开始一段动画：`base` 是没有单独指定时长的图元所用的时长；整段时长在渲染前按图元的
@@ -637,7 +637,7 @@ impl Chart {
         {
             let base_ms = base.as_secs_f64() * 1e3;
             let total = crate::animate::extent(plan, self.previous.as_ref(), base_ms).max(base_ms);
-            self.animation = Some((start, Duration::from_secs_f64(total / 1e3)));
+            self.animation = Some((start, crate::animate::duration_ms(total)));
             self.extent_dirty = false;
         }
         let clock = self.clock(now);
@@ -701,7 +701,8 @@ impl Chart {
             return Some(t);
         }
         let (start, d) = self.animation?;
-        (now < start + d).then(|| now + Duration::from_millis(16))
+        let end = start.checked_add(d)?;
+        (now < end).then(|| now + Duration::from_millis(16))
     }
 
     /// 最近一次渲染的画布。

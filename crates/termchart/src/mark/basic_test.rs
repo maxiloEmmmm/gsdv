@@ -16,6 +16,44 @@ fn column_has_ink(r: &Raster, x: u16) -> bool {
     (0..r.height()).any(|y| r.cell(x, y).ch != ' ')
 }
 
+#[test]
+fn nan_or_infinite_string_widths_are_ignored_not_panicking() {
+    for v in [
+        "nan",
+        "NaN",
+        "inf",
+        "-infinity",
+        "Infinity",
+        "1e400",
+        "0x10",
+    ] {
+        let spec = format!(
+            r#"{{"type": "interval", "data": [{{"a": "x", "b": 1}}, {{"a": "y", "b": 2}}],
+                "encode": {{"x": "a", "y": "b"}},
+                "style": {{"maxWidth": "{v}", "minWidth": "{v}", "minHeight": "{v}"}}}}"#
+        );
+        let r = render(&spec, 30, 8);
+        assert!(r.to_plain().contains('█'), "{v}");
+    }
+}
+
+#[test]
+fn js_number_strings_parse_like_number() {
+    use crate::opts::Opt;
+    let num = |s: &str| Opt::Str(s.into()).num();
+    assert_eq!(num(" 12.5 "), Some(12.5));
+    assert_eq!(num("-1e3"), Some(-1000.0));
+    assert_eq!(num(".5"), Some(0.5));
+    assert_eq!(num("+3"), Some(3.0));
+    for bad in [
+        "nan", "inf", "infinity", "Infinity", "1e400", "", "1x", "e5",
+    ] {
+        assert_eq!(num(bad), None, "{bad}");
+    }
+    assert_eq!(Opt::Num(f64::NAN).num(), None);
+    assert_eq!(Opt::Num(f64::INFINITY).num(), None);
+}
+
 const GAP_DATA: &str = r#"[{"x": 0, "y": 2}, {"x": 1, "y": 3}, {"x": 2, "y": null}, {"x": 3, "y": null}, {"x": 4, "y": 3}, {"x": 5, "y": 2}]"#;
 
 #[test]
