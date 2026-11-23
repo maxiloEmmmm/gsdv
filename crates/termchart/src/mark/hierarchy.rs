@@ -907,17 +907,29 @@ impl Mark for Pack {
         let layout = mark.get("layout");
         let encode = mark.get("encode");
         let style = mark.get("style");
-        let size = layout_size(layout, (640.0, 480.0));
+        // G2：`layout.size` 默认是视图的粗略绘图区尺寸（prepare 记在 `_roughSize`）。
+        let rough = mark.get("_roughSize").arr();
+        let default_size = match (
+            rough.first().and_then(Opt::num),
+            rough.get(1).and_then(Opt::num),
+        ) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (w, h),
+            _ => (640.0, 480.0),
+        };
+        let size = layout_size(layout, default_size);
         let Ok(mut tree) = build_tree(&raw_data(mark), layout.get("path")) else {
             return Vec::new();
         };
+        // G2：有 `value` 编码时按值求和并排序（默认降序），没有时 `root.count()`、不排序。
+        let value = encode.get("value").str();
         sum_and_sort(
             &mut tree,
-            encode.get("value").str(),
+            value,
             false,
-            match layout.get("sort") {
-                Opt::Null => Some(true),
-                o => sort_desc(o),
+            match (value, layout.get("sort")) {
+                (None, _) => None,
+                (Some(_), Opt::Null) => Some(true),
+                (Some(_), o) => sort_desc(o),
             },
         );
         tree.pack(size, layout.get("padding").num().unwrap_or(0.0));
@@ -944,7 +956,17 @@ impl Mark for Pack {
             o.set("color", Opt::from("depth"));
         }
         let label_style = sub_object(style, "label");
-        let mut label = opt! {"text" => "", "position" => "inside"};
+        // G2：按圆的直径截断成一行（`textOverflow: clip`）；折行宽度是每行的表达式，只给像素后端。
+        let mut label = opt! {
+            "text" => "",
+            "position" => "inside",
+            "textOverflow" => "clip",
+            "_pixel" => opt!{
+                "wordWrap" => true,
+                "maxLines" => 1,
+                "wordWrapWidth" => opt!{"expr" => "d.r * 2"},
+            },
+        };
         for (k, v) in label_style
             .as_obj()
             .map(|o| o.0.clone())
@@ -1030,7 +1052,14 @@ impl Mark for PackCircle {
         );
         let c = ctx.coord;
         let (vw, vh) = (c.width.max(1e-9), (c.height / c.aspect).max(1e-9));
-        let k = (vw / w).min(vh / h);
+        // 终端：整体等比缩放放进绘图区。像素后端按 G2：布局尺寸就是绘图区时 x / y 的定义域
+        // [0, w] / [0, h] 直接映射、半径是 px；绘图区与布局尺寸不同时 G2 会按新尺寸重新布局，
+        // 等价于绕中心按两者短边之比缩放。
+        let k = if ctx.pixel {
+            vw.min(vh) / w.min(h)
+        } else {
+            (vw / w).min(vh / h)
+        };
         let (ox, oy) = ((vw - w * k) / 2.0, (vh - h * k) / 2.0);
         for &i in &ctx.state.index {
             let r = i as usize;
@@ -1039,7 +1068,8 @@ impl Mark for PackCircle {
             if x.is_nan() || y.is_nan() || rr.is_nan() {
                 continue;
             }
-            let (u, v) = ((ox + x * k) / vw, (oy + y * k) / vh);
+            // G2 的 y 比例尺值域是 [1, 0]：布局里 y 小的在下方。
+            let (u, v) = ((ox + x * k) / vw, 1.0 - (oy + y * k) / vh);
             let (ru, rv) = (rr * k / vw, rr * k / vh);
             out.push(Geom {
                 index: i,

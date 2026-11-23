@@ -168,6 +168,7 @@ pub fn place(
                     }
                 }
                 let size = num(&style, "fontSize", 12.0) as f32;
+                let text = wrap_label(text, &style, size, m);
                 let (w, h) = m.size(&text, size, false);
                 let dx = num(&style, "dx", 0.0) as f32;
                 let dy = num(&style, "dy", 0.0) as f32;
@@ -264,6 +265,47 @@ pub fn place(
             spider(&mut out[first_label..], coord);
         }
     }
+}
+
+/// G `wordWrap`：按 `wordWrapWidth` 折行，最多 `maxLines` 行；放不下的行按 `textOverflow`
+/// 截断（`clip` 直接截掉，`ellipsis` 以 `…` 结尾）。
+fn wrap_label(text: String, style: &Opt, size: f32, m: &Measure<'_>) -> String {
+    let Some(max_w) = style
+        .get("wordWrapWidth")
+        .num()
+        .filter(|w| *w > 0.0 && style.get("wordWrap").bool() == Some(true))
+    else {
+        return text;
+    };
+    let max_w = max_w as f32;
+    let max_lines = style
+        .get("maxLines")
+        .num()
+        .map_or(usize::MAX, |n| n.max(1.0) as usize);
+    let ellipsis = matches!(style.get("textOverflow").str(), Some("ellipsis"));
+    let mut lines = m.wrap(&text, size, max_w);
+    let truncated = lines.len() > max_lines;
+    lines.truncate(max_lines);
+    let last = lines.len().saturating_sub(1);
+    for (i, line) in lines.iter_mut().enumerate() {
+        let overflow = m.width(line, size, false) > max_w + 1e-3;
+        if ellipsis && (overflow || (truncated && i == last)) {
+            let marked = if overflow {
+                line.clone()
+            } else {
+                format!("{line}…")
+            };
+            *line = m.ellipsis(&marked, size, max_w);
+        } else if overflow {
+            let chars: Vec<char> = line.chars().collect();
+            let mut n = chars.len();
+            while n > 0 && m.width(&chars[..n].iter().collect::<String>(), size, false) > max_w {
+                n -= 1;
+            }
+            *line = chars[..n].iter().collect();
+        }
+    }
+    lines.join("\n")
 }
 
 /// G2 spider：标签按左右两列对齐在圆外（半径 + connectorLength + connectorLength2 + distance），
