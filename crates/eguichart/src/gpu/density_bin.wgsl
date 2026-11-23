@@ -67,7 +67,6 @@ fn cs_bin(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // 横向方框和（半边 kernel）：sums[像素 × 通道] = Σ counts[x − k ..= x + k]（cs_bin 之后，一个像素一个调用）。
-// 着色（field.wgsl 的 fs_resolve）只再做纵向的 2k + 1 次读取。
 @compute @workgroup_size(256)
 fn cs_hsum(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * bin.groups_x * 256u;
@@ -88,7 +87,8 @@ fn cs_hsum(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// 着色的归一化分母：纵向再求和得到每个像素的方框计数，取最大 atomicMax 进 sums[max_at]（cs_hsum 之后）。
+// 着色的归一化分母：纵向再求和得到每个像素的方框计数，取最大 atomicMax 进 counts[max_at]（cs_hsum 之后）。
+// 方框和 ≥ 着色用的圆盘和，所以归一化后不超过 1。
 @compute @workgroup_size(256)
 fn cs_max(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * bin.groups_x * 256u;
@@ -105,6 +105,6 @@ fn cs_max(@builtin(global_invocation_id) gid: vec3<u32>) {
         sum += atomicLoad(&sums[(u32(y) * bin.dims.x + px) * lanes + lanes - 1u]);
     }
     if sum > 0u {
-        atomicMax(&sums[bin.max_at], sum);
+        atomicMax(&counts[bin.max_at], sum);
     }
 }

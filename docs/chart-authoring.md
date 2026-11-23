@@ -765,6 +765,11 @@ or an expression using `value`: `"value + ' ms'"`.
 - Effects: `style.shadowColor` with `shadowBlur` / `shadowOffsetX` / `shadowOffsetY` casts a
   cell shadow (grey shadows only show with a known theme background), `"filter": "blur(8px)"`
   spreads a soft halo, `"transform": "rotate(90)"` on a text mark writes it vertically.
+- Huge scatters: in the gsdv GUI a point mark with ≥ 100,000 points whose dots would cover the
+  plot about four times over is drawn as a density image (every point counted per pixel, colour =
+  class colour, opacity = log of the count). `"style": {"density": true}` forces it,
+  `"density": false` keeps one dot per point, `"densityScale": "linear"` uses a linear ramp.
+  Tooltips still hit single points. The terminal ignores these keys.
 - Custom drawings: a `shape` mark with `"style": {"x": "80%", "y": "20%", "render": {"type":
   "g", "children": [{"type": "circle", "style": {"cx": 0, "cy": 0, "r": 40, "stroke": "red"}},
   {"type": "text", "style": {"text": "DRAFT", "fill": "red", "textAlign": "center"}}]}}`

@@ -5,7 +5,8 @@
 //! [`rasterize`] 算出同样的图像，交给 egui 纹理贴上去。[`rasterize`] 也是 GPU 结果的参照（`gpu_parity`）。
 //!
 //! **密度**（[`Density`]）：每个点向它圆心所在的物理像素加 1（多类别时同时加类别颜色），着色时取
-//! 以像素为中心、半边 [`Density::kernel`] 个物理像素的方框和（点的覆盖范围，最多 [`MAX_KERNEL`]），
+//! 以像素为中心、半径 [`Density::kernel`] + 0.5 个物理像素的圆盘和（点的覆盖范围，最多 [`MAX_KERNEL`]；归一化分母是
+//! 同样半边的方框和的最大值），
 //! 按 log（默认）或线性传递函数映射到 [`MIN_ALPHA`]..1 的不透明度；颜色是类别颜色按计数加权的平均。
 //! **heatmap**（[`Heat`]）：G2 `HeatmapRenderer` 的移植——每个点画一个径向渐变圆（内半径 `r × (1 − blur)`
 //! 处不透明度 1，到 `r` 线性降到 0），乘上点的强度，按 `a + b(1 − a)` 叠加；再按 256 色色带着色，
@@ -214,7 +215,37 @@ fn box_sum(acc: &mut [[f32; 4]], w: usize, h: usize, k: i32) {
     }
 }
 
-/// 着色后的最大方框计数（GPU resolve 的归一化分母；后台算好随场景上传）。
+/// 圆盘核求和（dx² + dy² ≤ (k + 0.5)²；着色用，孤立的点是圆点）。与 `field.wgsl` 的 `fs_resolve` 相同。
+fn disc_sum(acc: &[[f32; 4]], w: usize, h: usize, k: i32) -> Vec<[f32; 4]> {
+    if k <= 0 {
+        return acc.to_vec();
+    }
+    let rr = (k as f32 + 0.5) * (k as f32 + 0.5);
+    let offsets: Vec<(i32, i32)> = (-k..=k)
+        .flat_map(|dy| (-k..=k).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| (dx * dx + dy * dy) as f32 <= rr)
+        .collect();
+    let mut out = vec![[0.0f32; 4]; w * h];
+    for (i, a) in acc.iter().enumerate() {
+        if a[3] == 0.0 {
+            continue;
+        }
+        let (x, y) = ((i % w) as i32, (i / w) as i32);
+        // 散射：把这个像素的计数加到核覆盖的像素（与收集等价，只走有计数的像素）。
+        for &(dx, dy) in &offsets {
+            let (tx, ty) = (x + dx, y + dy);
+            if tx >= 0 && ty >= 0 && (tx as usize) < w && (ty as usize) < h {
+                let o = &mut out[ty as usize * w + tx as usize];
+                for c in 0..4 {
+                    o[c] += a[c];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 归一化分母：最大方框计数（方框和 ≥ 圆盘和，着色后不超过 1；GPU 上由 `cs_max` 算）。
 pub fn density_max(d: &Density, rect: Rect, ppp: f32) -> f32 {
     let g = grid(rect, ppp);
     let mut acc = density_counts(d, rect, ppp, g);
@@ -312,9 +343,12 @@ pub fn rasterize(field: &Field, ppp: f32) -> Option<Raster> {
     let (w, h) = (g[2] as usize, g[3] as usize);
     let pixels: Vec<Color32> = match &field.kind {
         FieldKind::Density(d) => {
-            let mut acc = density_counts(d, field.rect, ppp, g);
-            box_sum(&mut acc, w, h, d.kernel(ppp));
-            let max = acc.iter().map(|a| a[3]).fold(0.0, f32::max);
+            let raw = density_counts(d, field.rect, ppp, g);
+            let mut boxed = raw.clone();
+            box_sum(&mut boxed, w, h, d.kernel(ppp));
+            let max = boxed.iter().map(|a| a[3]).fold(0.0, f32::max);
+            drop(boxed);
+            let acc = disc_sum(&raw, w, h, d.kernel(ppp));
             let single = d
                 .single()
                 .then(|| d.classes.first().map_or(Color32::GRAY, |c| c.1));
@@ -551,7 +585,10 @@ mod tests {
         // 点在 (100.5, 60.5) 物理像素 → 网格 (80, 40)；核内都不透明（单点 = 最大），核外透明。
         let at = |x: usize, y: usize| r.image.pixels[y * 200 + x];
         assert_eq!(at(80, 40).a(), 255);
-        assert_eq!(at(82, 42).a(), 255);
+        assert_eq!(at(82, 40).a(), 255);
+        assert_eq!(at(81, 41).a(), 255);
+        // 圆盘核：角上（2, 2）在半径 2.5 之外。
+        assert_eq!(at(82, 42).a(), 0);
         assert_eq!(at(83, 40).a(), 0);
         assert_eq!(at(80, 37).a(), 0);
     }

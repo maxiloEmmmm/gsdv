@@ -117,20 +117,23 @@ fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let k = res.kernel;
     let y0 = max(p.y - k, 0);
     let y1 = min(p.y + k, dims.y - 1);
-    if p.x < 0 || p.x >= dims.x {
-        discard;
-    }
-    // bins 是横向方框和（density_bin.wgsl 的 cs_hsum），这里只纵向求和。
+    // 圆盘核（dx² + dy² ≤ (k + 0.5)²）：孤立的点着色成圆点，不是方块。
+    let rr = (f32(k) + 0.5) * (f32(k) + 0.5);
     var count = 0u;
     var rgb = vec3<u32>(0u);
     for (var y = y0; y <= y1; y++) {
-        let cell = u32(y) * u32(dims.x) + u32(p.x);
-        if res.kind == 0u {
-            count += bins[cell];
-        } else {
-            let at = cell * 4u;
-            rgb += vec3<u32>(bins[at], bins[at + 1u], bins[at + 2u]);
-            count += bins[at + 3u];
+        let dy = f32(y - p.y);
+        // 这一行在圆盘里的半宽（rr − dy² 的小数部分是 0.25，开方不会落在整数边界上）。
+        let hw = i32(floor(sqrt(rr - dy * dy)));
+        for (var x = max(p.x - hw, 0); x <= min(p.x + hw, dims.x - 1); x++) {
+            let cell = u32(y) * u32(dims.x) + u32(x);
+            if res.kind == 0u {
+                count += bins[cell];
+            } else {
+                let at = cell * 4u;
+                rgb += vec3<u32>(bins[at], bins[at + 1u], bins[at + 2u]);
+                count += bins[at + 3u];
+            }
         }
     }
     if count == 0u {

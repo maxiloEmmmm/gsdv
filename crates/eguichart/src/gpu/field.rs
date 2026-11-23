@@ -488,14 +488,14 @@ impl GpuField {
                 kernel,
             } => {
                 let cells = u64::from(w) * u64::from(h) * if *multi { 4 } else { 1 };
-                // 新 buffer 由 wgpu 清零；最后一个 u32 是着色的归一化分母（`cs_max`）。
+                // 新 buffer 由 wgpu 清零；最后一个 u32 是着色的归一化分母（`cs_max`：方框和的最大值）。
                 let counts = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("eguichart density counts"),
                     size: cells * 4 + 4,
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 });
-                // 横向方框和（着色只再纵向求和）；最后一个 u32 是归一化分母。
+                // 横向方框和（只用来求归一化分母）。
                 let sums = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("eguichart density row sums"),
                     size: cells * 4 + 4,
@@ -646,7 +646,7 @@ impl GpuField {
                 pass.set_pipeline(&p.bin_max);
                 pass.dispatch_workgroups(gx, gy, 1);
                 drop(pass);
-                resolve_bind(&p.dummy_view, &sums)
+                resolve_bind(&p.dummy_view, &counts)
             }
             Data::Heat {
                 instances,
