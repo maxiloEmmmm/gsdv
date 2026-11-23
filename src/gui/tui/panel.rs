@@ -1050,7 +1050,7 @@ fn state_color(panel: &Panel) -> (u8, u8, u8) {
     match (&panel.status, panel.lifecycle) {
         (_, Lifecycle::Interrupted) => WARN,
         (Some((RunState::Failed, _)), _) => BAD,
-        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended) => GOOD,
+        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended | Lifecycle::Static) => GOOD,
         _ => ACCENT,
     }
 }

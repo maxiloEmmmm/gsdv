@@ -1136,7 +1136,7 @@ pub(crate) fn state_color(panel: &Panel) -> Color32 {
     match (&panel.status, panel.lifecycle) {
         (_, Lifecycle::Interrupted) | (Some((RunState::Failed, _)), _) => theme::danger(),
         (Some((RunState::Ok, _)), _) => theme::success(),
-        (_, Lifecycle::Ended) => theme::muted(),
+        (_, Lifecycle::Ended | Lifecycle::Static) => theme::muted(),
         _ => theme::primary(),
     }
 }

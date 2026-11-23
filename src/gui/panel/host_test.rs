@@ -98,7 +98,7 @@ fn watch_disconnect_without_bye_marks_interrupted() {
 }
 
 #[test]
-fn oneshot_disconnect_keeps_panel_live_and_resolves_relative_files() {
+fn oneshot_panel_is_static_without_timer_and_resolves_relative_files() {
     let mut host = PanelHost::default();
     run(
         &mut host,
@@ -132,7 +132,9 @@ fn oneshot_disconnect_keeps_panel_live_and_resolves_relative_files() {
         },
     );
     let panel = host.workspace(Path::new(A)).unwrap().panel("plan").unwrap();
-    assert_eq!(panel.lifecycle, Lifecycle::Live);
+    assert_eq!(panel.lifecycle, Lifecycle::Static);
+    assert!(panel.finished());
+    assert!(!host.has_running_visible(Path::new(A)));
 }
 
 #[test]
@@ -180,4 +182,96 @@ fn ui_commands_act_on_active_workspace() {
     );
     assert_eq!(work.len(), 1);
     assert!(host.workspace(Path::new(A)).is_none());
+}
+
+fn connect(host: &mut PanelHost, conn: u64, panel: &str, oneshot: bool) {
+    run(
+        host,
+        PanelAppEvent::Connected {
+            conn,
+            hello: hello(panel, None, oneshot),
+        },
+    );
+}
+
+#[test]
+fn user_closed_panel_does_not_revive_on_the_same_connection() {
+    let mut host = PanelHost::default();
+    connect(&mut host, 1, "w", false);
+    run(
+        &mut host,
+        batch(1, &[json!({"op": "layout", "title": "x"})]),
+    );
+    run(
+        &mut host,
+        PanelAppEvent::Ui(PanelUiCommand::Close("w".into())),
+    );
+    assert!(host.workspace(Path::new(A)).is_none());
+    run(
+        &mut host,
+        batch(1, &[json!({"op": "status", "state": "running"})]),
+    );
+    assert!(host.workspace(Path::new(A)).is_none());
+    // 新连接（agent 重新打开）仍然可以创建。
+    connect(&mut host, 2, "w", true);
+    run(
+        &mut host,
+        batch(2, &[json!({"op": "layout", "title": "y"})]),
+    );
+    assert!(host.workspace(Path::new(A)).unwrap().panel("w").is_some());
+}
+
+#[test]
+fn removing_workspace_drops_panels_connections_and_file_watches() {
+    let mut host = PanelHost::default();
+    connect(&mut host, 1, "w", false);
+    run(
+        &mut host,
+        batch(
+            1,
+            &[json!({"op": "layout", "blocks": [{"id": "m", "type": "md", "file": "plan.md"}]})],
+        ),
+    );
+    let work = host.remove_workspace(Path::new(A));
+    assert!(
+        work.contains(&PanelWork::UnwatchPanel { panel: "w".into() }),
+        "{work:?}"
+    );
+    assert!(host.workspace(Path::new(A)).is_none());
+    // 旧连接的后续事件不会让面板在重新打开的 workspace 里复活。
+    run(
+        &mut host,
+        batch(1, &[json!({"op": "layout", "title": "x"})]),
+    );
+    assert!(host.workspace(Path::new(A)).is_none());
+}
+
+#[test]
+fn closing_panel_releases_data_url_image_unless_another_panel_uses_it() {
+    let image = json!({"op": "layout", "blocks": [
+        {"id": "i", "type": "image", "data": "data:image/png;base64,AAAA"}]});
+    let mut host = PanelHost::default();
+    connect(&mut host, 1, "one", true);
+    connect(&mut host, 2, "two", true);
+    run(&mut host, batch(1, std::slice::from_ref(&image)));
+    run(&mut host, batch(2, std::slice::from_ref(&image)));
+    let work = run(
+        &mut host,
+        PanelAppEvent::Ui(PanelUiCommand::Close("one".into())),
+    );
+    assert!(
+        !work
+            .iter()
+            .any(|(_, item)| matches!(item, PanelWork::ReleaseImage { .. })),
+        "still referenced by `two`: {work:?}"
+    );
+    let work = run(
+        &mut host,
+        PanelAppEvent::Ui(PanelUiCommand::Close("two".into())),
+    );
+    assert!(
+        work.iter()
+            .any(|(_, item)| matches!(item, PanelWork::ReleaseImage { .. })),
+        "{work:?}"
+    );
 }

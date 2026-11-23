@@ -8,7 +8,7 @@ use super::protocol::{
     RunState, StepItem, display_text, split_block_object, table_row,
 };
 use serde_json::{Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -51,6 +51,8 @@ pub(crate) enum Lifecycle {
     Ended,
     /// 生产者异常断开（watch 被杀、崩溃）。
     Interrupted,
+    /// 只被单次命令（`gsdv panel open/set ...`）写过：静态内容，不显示运行中、不需要计时。
+    Static,
 }
 
 /// 需要派发到后台的慢工作。
@@ -58,8 +60,12 @@ pub(crate) enum Lifecycle {
 pub(crate) enum PanelWork {
     /// 监听 Markdown 文件并把内容送回 `apply_file_text`。
     WatchFile { panel: String, path: PathBuf },
-    /// 停止监听（面板关闭或块不再引用该文件）。
+    /// 停止监听面板的全部文件（面板关闭）。
     UnwatchPanel { panel: String },
+    /// 停止监听单个文件（块被替换 / 删除后不再引用）。
+    UnwatchFile { panel: String, path: PathBuf },
+    /// 释放 data URL 图片（纹理 + 私有目录里的落盘文件）。`PanelHost` 会过滤仍被引用的。
+    ReleaseImage { path: PathBuf },
     /// 解码本地图片。
     LoadImage { path: PathBuf },
     /// data URL 写入临时文件后解码。
@@ -157,8 +163,12 @@ impl Panel {
 
     /// 是否已结束（生产者断开或报告了终态）。
     pub(crate) fn finished(&self) -> bool {
-        self.lifecycle != Lifecycle::Live
-            || matches!(self.status, Some((RunState::Ok | RunState::Failed, _)))
+        match self.lifecycle {
+            Lifecycle::Live => matches!(self.status, Some((RunState::Ok | RunState::Failed, _))),
+            // 静态面板只有显式报告 running 时才计时。
+            Lifecycle::Static => !matches!(self.status, Some((RunState::Running, _))),
+            Lifecycle::Ended | Lifecycle::Interrupted => true,
+        }
     }
 
     /// 运行时长（结束后冻结）。
@@ -276,7 +286,17 @@ impl WorkspacePanels {
         let Some(index) = self.panels.iter().position(|panel| panel.id == id) else {
             return Vec::new();
         };
-        self.panels.remove(index);
+        let panel = self.panels.remove(index);
+        let mut work = vec![PanelWork::UnwatchPanel {
+            panel: id.to_string(),
+        }];
+        let mut images = BTreeSet::new();
+        collect_data_images(&panel.blocks, &mut images);
+        work.extend(
+            images
+                .into_iter()
+                .map(|path| PanelWork::ReleaseImage { path }),
+        );
         if self.active.as_deref() == Some(id) {
             self.active = self
                 .panels
@@ -284,9 +304,23 @@ impl WorkspacePanels {
                 .or_else(|| self.panels.first())
                 .map(|panel| panel.id.clone());
         }
-        vec![PanelWork::UnwatchPanel {
-            panel: id.to_string(),
-        }]
+        work
+    }
+
+    /// 全部面板 id（workspace 关闭时逐个关闭）。
+    pub(crate) fn panel_ids(&self) -> Vec<String> {
+        self.panels.iter().map(|panel| panel.id.clone()).collect()
+    }
+
+    /// 只被单次命令写过的面板变为静态（没有流式生产者时）。
+    pub(crate) fn mark_static(&mut self, id: &str) {
+        if let Some(panel) = self.panel_mut(id)
+            && panel.producers == 0
+            && panel.lifecycle == Lifecycle::Live
+        {
+            panel.lifecycle = Lifecycle::Static;
+            panel.touch();
+        }
     }
 
     /// 用户改位置：之后 agent 的 layout 不再覆盖。
@@ -407,93 +441,32 @@ impl WorkspacePanels {
         let Some(panel) = self.panel_mut(&id) else {
             return work;
         };
-        match event.op {
+        // 结构性变化前后对比引用的文件 / 图片：不再引用的停止监听、释放。
+        let structural = matches!(
+            event.op,
             PanelOp::Layout {
-                title,
-                layout,
-                blocks,
-            } => {
-                if let Some(title) = title {
-                    panel.title = title;
-                }
-                if let Some(layout) = layout {
-                    panel.agent_layout = layout;
-                }
-                if let Some(blocks) = blocks {
-                    let mut old = HashMap::new();
-                    drain_blocks_by_id(std::mem::take(&mut panel.blocks), &mut old);
-                    let mut count = 0;
-                    let mut new_blocks = Vec::with_capacity(blocks.len());
-                    for block in blocks {
-                        if let Some(block) = build_block(
-                            panel, block, &limits, base_dir, &mut old, &mut count, &mut work,
-                        ) {
-                            new_blocks.push(block);
-                        }
-                    }
-                    panel.blocks = new_blocks;
-                    if count > limits.max_blocks {
-                        panel.invalid(format!("too many blocks (limit {})", limits.max_blocks));
-                    }
-                }
-                panel.touch();
+                blocks: Some(_),
+                ..
+            } | PanelOp::Set { .. }
+                | PanelOp::Remove { .. }
+        );
+        let before = structural.then(|| panel_resources(&panel.blocks));
+        let raise = apply_op(panel, event.op, &limits, base_dir, now, &mut work);
+        if let Some((files, images)) = before {
+            let (files_after, images_after) = panel_resources(&panel.blocks);
+            for path in files.difference(&files_after) {
+                work.push(PanelWork::UnwatchFile {
+                    panel: id.clone(),
+                    path: path.clone(),
+                });
             }
-            PanelOp::Set {
-                id: block_id,
-                fields,
-                replace,
-            } => apply_set(
-                panel, &block_id, fields, replace, &limits, base_dir, &mut work,
-            ),
-            PanelOp::Append { id: block_id, data } => apply_append(panel, &block_id, data, &limits),
-            PanelOp::Insert { anchor, block } => {
-                let mut old = HashMap::new();
-                let mut count = count_blocks(&panel.blocks);
-                let Some(block) = build_block(
-                    panel, block, &limits, base_dir, &mut old, &mut count, &mut work,
-                ) else {
-                    return work;
-                };
-                if count > limits.max_blocks {
-                    panel.invalid(format!("too many blocks (limit {})", limits.max_blocks));
-                    return work;
-                }
-                if let Err(message) = insert_block(&mut panel.blocks, anchor, block) {
-                    panel.invalid(message);
-                } else {
-                    panel.touch();
-                }
+            for path in images.difference(&images_after) {
+                work.push(PanelWork::ReleaseImage { path: path.clone() });
             }
-            PanelOp::Remove { id: block_id } => {
-                if remove_block(&mut panel.blocks, &block_id) {
-                    panel.touch();
-                } else {
-                    panel.invalid(format!("remove: unknown block id `{block_id}`"));
-                }
-            }
-            PanelOp::Status { state, text } => {
-                panel.status = Some((state, text));
-                match state {
-                    RunState::Running => {
-                        panel.ended_at = None;
-                    }
-                    RunState::Ok | RunState::Failed => {
-                        if panel.ended_at.is_none() {
-                            panel.ended_at = Some(now);
-                        }
-                    }
-                }
-                panel.touch();
-                if state == RunState::Failed {
-                    // 失败自动切到前台。
-                    panel.hidden = false;
-                    self.active = Some(id.clone());
-                }
-            }
-            PanelOp::Action(_) => {
-                panel.invalid("actions are reserved and not supported in protocol v1".into());
-            }
-            PanelOp::Close => {}
+        }
+        if raise {
+            // 失败自动切到前台。
+            self.active = Some(id);
         }
         work
     }
@@ -520,6 +493,123 @@ impl WorkspacePanels {
     }
 }
 
+/// 把一个操作应用到面板上（不含关闭）。返回是否需要切到前台（失败状态）。
+fn apply_op(
+    panel: &mut Panel,
+    op: PanelOp,
+    limits: &PanelLimits,
+    base_dir: Option<&Path>,
+    now: Instant,
+    work: &mut Vec<PanelWork>,
+) -> bool {
+    let limits = *limits;
+    match op {
+        PanelOp::Layout {
+            title,
+            layout,
+            blocks,
+        } => {
+            if let Some(title) = title {
+                panel.title = title;
+            }
+            if let Some(layout) = layout {
+                panel.agent_layout = layout;
+            }
+            if let Some(blocks) = blocks {
+                let mut old = HashMap::new();
+                drain_blocks_by_id(std::mem::take(&mut panel.blocks), &mut old);
+                let mut build = BuildCtx {
+                    limits: &limits,
+                    base_dir,
+                    old: &mut old,
+                    count: 0,
+                    seen: HashSet::new(),
+                    work,
+                };
+                let mut new_blocks = Vec::with_capacity(blocks.len());
+                for block in blocks {
+                    if let Some(block) = build_block(panel, block, &mut build) {
+                        new_blocks.push(block);
+                    }
+                }
+                let count = build.count;
+                panel.blocks = new_blocks;
+                if count > limits.max_blocks {
+                    panel.invalid(format!("too many blocks (limit {})", limits.max_blocks));
+                }
+            }
+            panel.touch();
+        }
+        PanelOp::Set {
+            id: block_id,
+            fields,
+            replace,
+        } => apply_set(panel, &block_id, fields, replace, &limits, base_dir, work),
+        PanelOp::Append { id: block_id, data } => apply_append(panel, &block_id, data, &limits),
+        PanelOp::Insert { anchor, block } => {
+            let mut old = HashMap::new();
+            let mut seen = HashSet::new();
+            collect_ids(&panel.blocks, &mut seen);
+            // 插入成功才派发块的后台工作（失败不留下孤立的 WatchFile）。
+            let mut block_work = Vec::new();
+            let mut build = BuildCtx {
+                limits: &limits,
+                base_dir,
+                old: &mut old,
+                count: count_blocks(&panel.blocks),
+                seen,
+                work: &mut block_work,
+            };
+            let built = build_block(panel, block, &mut build);
+            let count = build.count;
+            let Some(block) = built else {
+                return false;
+            };
+            if count > limits.max_blocks {
+                panel.invalid(format!("too many blocks (limit {})", limits.max_blocks));
+                return false;
+            }
+            if let Err(message) = insert_block(&mut panel.blocks, anchor, block) {
+                panel.invalid(message);
+            } else {
+                work.extend(block_work);
+                panel.touch();
+            }
+        }
+        PanelOp::Remove { id: block_id } => {
+            if remove_block(&mut panel.blocks, &block_id) {
+                panel.touch();
+            } else {
+                panel.invalid(format!("remove: unknown block id `{block_id}`"));
+            }
+        }
+        PanelOp::Status { state, text } => {
+            panel.status = Some((state, text));
+            match state {
+                RunState::Running => {
+                    panel.ended_at = None;
+                }
+                RunState::Ok | RunState::Failed => {
+                    if panel.ended_at.is_none() {
+                        panel.ended_at = Some(now);
+                    }
+                }
+            }
+            panel.touch();
+            if state == RunState::Failed {
+                // 失败自动切到前台（调用方切 active）。
+                panel.hidden = false;
+                return true;
+            }
+        }
+        PanelOp::Action(_) => {
+            panel.invalid("actions are reserved and not supported in protocol v1".into());
+        }
+        PanelOp::Close => {}
+    }
+    false
+}
+
 fn truncate_bytes(mut text: String, max: usize) -> String {
     if text.len() > max {
         let mut end = max;
@@ -529,6 +619,23 @@ fn truncate_bytes(mut text: String, max: usize) -> String {
         text.truncate(end);
     }
     text
+}
+
+/// 保留末尾不超过 `max` 字节（追加型 md：丢最旧的内容），尽量从整行开始。
+fn keep_tail_bytes(text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(newline) = text[start..].find('\n')
+        && newline + 1 < text.len() - start
+    {
+        start += newline + 1;
+    }
+    text[start..].to_string()
 }
 
 fn truncate_chars(text: String, max: usize) -> String {
@@ -589,20 +696,31 @@ fn drain_blocks_by_id(blocks: Vec<PanelBlock>, out: &mut HashMap<String, PanelBl
     }
 }
 
+/// [`build_block`] 递归共享的上下文。
+struct BuildCtx<'a> {
+    limits: &'a PanelLimits,
+    base_dir: Option<&'a Path>,
+    /// 旧块（按 id）：同 id 同类型复用缓冲。
+    old: &'a mut HashMap<String, PanelBlock>,
+    count: usize,
+    /// 本面板已用的 id：重复的记为无效并跳过。
+    seen: HashSet<String>,
+    work: &'a mut Vec<PanelWork>,
+}
+
 /// 协议块 -> 模型块：同 id 同类型的旧块保留缓冲（重排不丢日志）。
-fn build_block(
-    panel: &mut Panel,
-    block: Block,
-    limits: &PanelLimits,
-    base_dir: Option<&Path>,
-    old: &mut HashMap<String, PanelBlock>,
-    count: &mut usize,
-    work: &mut Vec<PanelWork>,
-) -> Option<PanelBlock> {
-    *count += 1;
-    if *count > limits.max_blocks {
+fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Option<PanelBlock> {
+    if let Some(id) = &block.id
+        && !ctx.seen.insert(id.clone())
+    {
+        panel.invalid(format!("duplicate block id `{id}` (block skipped)"));
         return None;
     }
+    ctx.count += 1;
+    if ctx.count > ctx.limits.max_blocks {
+        return None;
+    }
+    let limits = ctx.limits;
     let Block {
         id,
         kind,
@@ -611,11 +729,11 @@ fn build_block(
     } = block;
     let previous = id
         .as_ref()
-        .and_then(|id| old.remove(id))
+        .and_then(|id| ctx.old.remove(id))
         .filter(|previous| previous.kind.type_name() == kind.type_name());
     let mut children_out = Vec::with_capacity(children.len());
     for child in children {
-        if let Some(child) = build_block(panel, child, limits, base_dir, old, count, work) {
+        if let Some(child) = build_block(panel, child, ctx) {
             children_out.push(child);
         }
     }
@@ -628,7 +746,7 @@ fn build_block(
         image_path: None,
         rev: panel.touch(),
     };
-    resolve_paths(&mut block.kind, base_dir);
+    resolve_paths(&mut block.kind, ctx.base_dir);
     block.buffer = empty_buffer(&block.kind);
     if let Some(previous) = previous {
         block.buffer = previous.buffer;
@@ -647,8 +765,49 @@ fn build_block(
     }
     replace_data(&mut block, data, limits);
     enforce_capacity(&mut block, limits);
-    queue_block_work(panel, &mut block, work);
+    queue_block_work(panel, &mut block, ctx.work);
     Some(block)
+}
+
+fn collect_ids(blocks: &[PanelBlock], out: &mut HashSet<String>) {
+    for block in blocks {
+        if let Some(id) = &block.id {
+            out.insert(id.clone());
+        }
+        collect_ids(&block.children, out);
+    }
+}
+
+/// 面板引用的 md 文件与 data URL 图片（落盘路径）。
+fn panel_resources(blocks: &[PanelBlock]) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
+    fn walk(blocks: &[PanelBlock], files: &mut BTreeSet<PathBuf>) {
+        for block in blocks {
+            if let BlockKind::Md(md) = &block.kind
+                && let Some(path) = &md.file
+            {
+                files.insert(path.clone());
+            }
+            walk(&block.children, files);
+        }
+    }
+    let mut files = BTreeSet::new();
+    walk(blocks, &mut files);
+    let mut images = BTreeSet::new();
+    collect_data_images(blocks, &mut images);
+    (files, images)
+}
+
+/// data URL 图片的落盘路径（只有这些归面板所有，关闭时释放）。
+pub(crate) fn collect_data_images(blocks: &[PanelBlock], out: &mut BTreeSet<PathBuf>) {
+    for block in blocks {
+        if let BlockKind::Image(image) = &block.kind
+            && image.data.is_some()
+            && let Some(path) = &block.image_path
+        {
+            out.insert(path.clone());
+        }
+        collect_data_images(&block.children, out);
+    }
 }
 
 fn empty_buffer(kind: &BlockKind) -> BlockBuffer {
@@ -766,12 +925,13 @@ fn enforce_capacity(block: &mut PanelBlock, limits: &PanelLimits) {
         }
         (BlockKind::Steps(steps), _) if steps.items.len() > limits.max_steps => {
             if let BlockKind::Steps(steps) = &mut block.kind {
-                steps.items.truncate(limits.max_steps);
+                let excess = steps.items.len() - limits.max_steps;
+                steps.items.drain(..excess);
             }
         }
         (BlockKind::Md(md), _) if md.text.len() > limits.max_md_bytes => {
             if let BlockKind::Md(md) = &mut block.kind {
-                md.text = truncate_bytes(std::mem::take(&mut md.text), limits.max_md_bytes);
+                md.text = keep_tail_bytes(std::mem::take(&mut md.text), limits.max_md_bytes);
             }
         }
         _ => {}
@@ -846,11 +1006,8 @@ fn apply_set(
         (BlockKind::Md(new), _) => new.file.is_some(),
         _ => false,
     };
-    let image_changed = match (&kind, &block.kind) {
-        (BlockKind::Image(new), BlockKind::Image(old)) => new != old,
-        (BlockKind::Image(_), _) => true,
-        _ => false,
-    };
+    // 同路径重新 set 也刷新（文件可能被覆盖），后台按 mtime + 长度判断。
+    let image_changed = matches!(kind, BlockKind::Image(_));
     let spec_changed = matches!(
         (&kind, &block.kind),
         (BlockKind::Chart(new), BlockKind::Chart(old)) if new.spec != old.spec
@@ -1036,6 +1193,10 @@ fn remove_block(blocks: &mut Vec<PanelBlock>, id: &str) -> bool {
 
 /// 面板标题栏状态文字：运行中 / 已结束 · 成功 / 失败 · 用时。
 pub(crate) fn status_label(panel: &Panel, now: Instant) -> String {
+    if panel.lifecycle == Lifecycle::Static && panel.status.is_none() {
+        // 单次命令打开的静态内容：没有运行状态，也不计时。
+        return String::new();
+    }
     let elapsed = format_elapsed(panel.elapsed(now));
     let state = match (&panel.status, panel.lifecycle) {
         (_, Lifecycle::Interrupted) => "interrupted".to_string(),
