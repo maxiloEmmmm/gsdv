@@ -493,3 +493,84 @@ fn interaction_round_trip_on_both_paths() {
     assert_eq!(scores(&cpu0, &cpu1), (0.0, 0.0));
     assert_eq!(scores(&gpu0, &gpu1), (0.0, 0.0));
 }
+
+fn spec_of(json: &str) -> termchart::opts::Opt {
+    Chart::from_json(json).expect("spec").core().spec().clone()
+}
+
+/// 动画中改交互状态（P6 动画 + P7 状态）：GPU 动画场景与静止场景共用状态 buffer，状态作用在插值后的实例上，
+/// 不重建、动画接着播；播完后与 CPU 路径（状态烘焙）的静止画面对照。
+/// （CPU 同步接口的动画帧按普通状态画，状态在动画结束后生效——见设计文档 §2.17 的出入。）
+#[test]
+fn state_change_during_animation_applies_to_interpolated_instances() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let extra = r#","legend":false,"state":{"inactive":{"opacity":0.3}}"#;
+    let first = bars_spec(extra);
+    let next = first
+        .replace(r#""v":20"#, r#""v":45"#)
+        .replace(r#""v":41"#, r#""v":12"#);
+    assert_ne!(first, next);
+    let ms = 150.0;
+    // 高亮第 4 根柱（key 按 x + 颜色，更新前后相同）。
+    let active = |chart: &Chart| -> ChartState {
+        let plan = chart.plan().expect("plan");
+        let el = plan
+            .elements
+            .iter()
+            .find(|e| &*e.x_value.to_key() == "G03")
+            .expect("bar");
+        let mut s = ChartState::default();
+        s.active.insert(el.key.clone());
+        s
+    };
+    // CPU：状态在动画开始前就有（烘焙进动画的起点 / 终点）。
+    let mut c = Chart::from_json(&first).expect("spec");
+    c.set_anim_fonts(std::sync::Arc::new(off.ctx.clone()));
+    c.set_animate_updates(true);
+    c.pin_animation(Some(1e9));
+    let now = Instant::now();
+    let _ = off.render(&mut c, W, H, &ChartState::default(), now, PPP);
+    let st = active(&c);
+    let _ = off.render(&mut c, W, H, &st, now, PPP);
+    c.core_mut().set_spec(spec_of(&next));
+    c.pin_animation(Some(ms));
+    let cpu = off.render(&mut c, W, H, &st, now, PPP);
+    // GPU：动画开始后才改状态（只写状态 buffer）。
+    let mut g = Chart::from_json(&first).expect("spec");
+    g.set_animate_updates(true);
+    g.pin_animation(Some(1e9));
+    let _ = render_gpu(&mut off, &mut goff, &mut g, &ChartState::default());
+    g.core_mut().set_spec(spec_of(&next));
+    g.pin_animation(Some(ms));
+    let plain = render_gpu(&mut off, &mut goff, &mut g, &ChartState::default());
+    let generation = g.scene().expect("scene").generation;
+    let anim = g.gpu_animation_scene().expect("GPU animation scene");
+    assert!(
+        anim.state.is_some(),
+        "animation scene shares the state buffer"
+    );
+    let st = active(&g);
+    let gpu_img = render_gpu(&mut off, &mut goff, &mut g, &st);
+    assert_eq!(g.scene().expect("scene").generation, generation);
+    assert_eq!(g.gpu_animation_fallbacks(), Some(0));
+    let (_, changed) = scores(&plain, &gpu_img);
+    assert!(changed > 0.001, "state change during animation not visible");
+    // 中间帧：高亮的柱子在插值后的位置（与没有状态的同一帧几何相同，只是颜色 / 描边不同）。
+    save("anim_state_mid", &plain, &gpu_img);
+    // 播完：与 CPU 静止画面（状态烘焙）对照。
+    g.pin_animation(Some(1e9));
+    let end = render_gpu(&mut off, &mut goff, &mut g, &st);
+    c.pin_animation(Some(1e9));
+    let cst = active(&c);
+    let cpu_end = off.render(&mut c, W, H, &cst, now, PPP);
+    save("anim_state_end", &cpu_end, &end);
+    let _ = cpu;
+    let (strict, tolerant) = scores(&cpu_end, &end);
+    println!("anim_state end strict {strict:.4} tolerant {tolerant:.4}");
+    assert!(
+        tolerant <= 0.015 && strict <= 0.12,
+        "strict {strict} tolerant {tolerant}"
+    );
+}
