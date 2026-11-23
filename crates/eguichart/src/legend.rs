@@ -563,8 +563,9 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut dyn Sink<'_>, m: &M
         _ => {
             if c.kind == CompKind::LegendSize {
                 // 大小图例：从细到粗的三角色带。G2：视图里有颜色比例尺时用 `ribbonFill`（#aaa），
-                // 没有时用主题色。
-                let col = if scales.iter().any(|s| s.name.starts_with("color")) {
+                // 没有时用主题色；定义域只有一个值时 G2 的颜色映射失效，同样是灰色。
+                let degenerate = s.value_at(0.0).to_key() == s.value_at(1.0).to_key();
+                let col = if degenerate || scales.iter().any(|s| s.name.starts_with("color")) {
                     style_color(st, "ribbonFill", &[], Rgb(0xaa, 0xaa, 0xaa))
                         .unwrap_or(Color32::TRANSPARENT)
                 } else {
