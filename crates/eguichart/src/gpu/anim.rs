@@ -166,8 +166,23 @@ pub fn compile(
     ppp: f32,
     images: Option<&ImageStore>,
 ) -> (GpuSceneData, AnimData) {
+    compile_with(ir, fonts, metrics, ppp, images, None)
+}
+
+/// [`compile`]，带交互状态（P7：动画中的实例按终点图元的标签记图元号，状态变化作用在插值后的实例上）。
+pub fn compile_with(
+    ir: &AnimIr,
+    fonts: &dyn Fonts,
+    metrics: TextMetrics,
+    ppp: f32,
+    images: Option<&ImageStore>,
+    state: Option<&Arc<super::state::StateMeta>>,
+) -> (GpuSceneData, AnimData) {
     let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
     c.anim = true;
+    if let Some(meta) = state {
+        c.ids = Some(super::scene::IdTrack::new(meta.clone(), &[]));
+    }
     let mut sc = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
     sc.anim = true;
     let mut ad = AnimData::default();
@@ -183,6 +198,8 @@ pub fn compile(
     while i < ir.items.len() {
         let it = &ir.items[i];
         set_state(&mut c, it.clip, it.alpha);
+        c.end_prim();
+        c.set_state_tag(it.tag);
         let before = counts(&c.data);
         let shapes_before = c.data.shapes.len();
         if let Prim::Effect(fx) = &it.to {
@@ -194,6 +211,7 @@ pub fn compile(
             let group: Vec<Prim> = ir.items[i + 1..end].iter().map(|x| x.to.clone()).collect();
             c.effect_group(fx, &group);
             c.drain();
+            c.end_prim();
             push_static(&mut ad, &c.data, before);
             i = end
                 + usize::from(matches!(
@@ -215,6 +233,7 @@ pub fn compile(
             _ => c.prim(&it.to),
         }
         c.drain();
+        c.end_prim();
         let after = counts(&c.data);
         // 起点：同样状态下单独编译起点图元，逐种实例数相同才用（否则这个图元退回静止终点）。
         let mut from_ok = false;
@@ -313,7 +332,17 @@ pub fn compile(
         }
         i += 1;
     }
+    c.set_state_tag(0);
+    c.end_prim();
+    let ids = c.ids.take().map(|t| t.kinds);
     let mut data = c.finish();
+    if let Some(mut ids) = ids {
+        // 收尾的网格不属于图元。
+        for (k, n) in super::scene::kind_counts(&data).into_iter().enumerate() {
+            ids[k].resize(n, 0);
+        }
+        data.ids = Some(ids);
+    }
     data.animated = true;
     // 收尾可能还加了网格（drain）：补静止记录与起点。
     let end = counts(&data);
@@ -512,7 +541,20 @@ pub fn upload(
     size: Vec2,
     ppp: f32,
 ) -> (GpuScene, crate::canvas::Output) {
-    let (mut scene, shapes) = GpuScene::upload(gpu, data, size, ppp);
+    upload_with_state(gpu, data, anim, ir, size, ppp, None)
+}
+
+/// [`upload`]，与静止场景共用交互状态（[`super::state::GpuState`]）。
+pub fn upload_with_state(
+    gpu: &ChartGpu,
+    data: GpuSceneData,
+    anim: AnimData,
+    ir: &AnimIr,
+    size: Vec2,
+    ppp: f32,
+    state: Option<Arc<super::state::GpuState>>,
+) -> (GpuScene, crate::canvas::Output) {
+    let (mut scene, shapes) = GpuScene::upload_with_state(gpu, data, size, ppp, state);
     let device = &gpu.device;
     let (pipeline, layout) = gpu.anim_mix();
     let mut lut: Vec<f32> = ir.easings.iter().flatten().copied().collect();
@@ -698,9 +740,11 @@ pub fn build(
     ppp: f32,
     images: Option<&ImageStore>,
     size: Vec2,
+    state: Option<Arc<super::state::GpuState>>,
 ) -> (Arc<GpuScene>, crate::canvas::Output) {
     // 不合并层：合并会挪动文字形状，[`TextAnim`] 的下标要保持。
-    let (data, anim) = compile(ir, fonts, metrics, ppp, images);
-    let (scene, shapes) = upload(gpu, data, anim, ir, size, ppp);
+    let meta = state.as_ref().map(|s| s.meta.clone());
+    let (data, anim) = compile_with(ir, fonts, metrics, ppp, images, meta.as_ref());
+    let (scene, shapes) = upload_with_state(gpu, data, anim, ir, size, ppp, state);
     (Arc::new(scene), shapes)
 }

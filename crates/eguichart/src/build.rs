@@ -45,6 +45,8 @@ pub struct SceneKey {
     pub(crate) images: u64,
     /// GPU 场景（换后端时要重建）。
     pub(crate) gpu: bool,
+    /// GPU 交互状态（P7）：高亮 / 选中 / 图例高亮不进 `style`（写 GPU 状态 buffer，不重建）。
+    pub(crate) gpu_state: bool,
 }
 
 impl SceneKey {
@@ -163,6 +165,61 @@ pub struct SceneJob {
     pub(crate) anim_source: bool,
     /// 要播放的动画（起点、打断时此刻的样子）。
     pub(crate) anim: Option<animate::AnimInput>,
+    /// GPU 交互状态（P7）：按普通状态记录、编译时记图元号（[`crate::gpu::state`]）。
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) gpu_state: bool,
+}
+
+/// 去掉只影响样式的交互状态（高亮、选中、图例高亮、区域高亮）：GPU 状态模式按普通状态记录场景。
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) fn strip_style(state: &ChartState) -> ChartState {
+    let mut s = state.clone();
+    s.active.clear();
+    s.selected.clear();
+    s.legend_active.clear();
+    s.active_region = None;
+    s
+}
+
+/// 有只影响样式的交互状态。
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) fn has_style_state(state: &ChartState) -> bool {
+    !state.active.is_empty()
+        || !state.selected.is_empty()
+        || !state.legend_active.is_empty()
+        || state.active_region.is_some()
+}
+
+/// 每个视图的定义域窗口（GPU 状态的缩放仿射；[`crate::gpu::state::ViewWindow`]）。
+#[cfg(feature = "gpu")]
+pub(crate) fn view_windows(
+    prepared: &Prepared,
+    plan: &Plan,
+    state: &ChartState,
+) -> Vec<crate::gpu::state::ViewWindow> {
+    let none = ChartState::default();
+    plan.views
+        .iter()
+        .enumerate()
+        .map(|(vi, v)| {
+            let prep = prepared
+                .views
+                .get(vi)
+                .filter(|_| prepared.views.len() == plan.views.len());
+            let w = |st: &ChartState, ch: &str| {
+                prep.and_then(|p| termchart::layout::viewport(p, st, vi, ch))
+            };
+            crate::gpu::state::ViewWindow {
+                built: [
+                    w(state, "x").unwrap_or((0.0, 1.0)),
+                    w(state, "y").unwrap_or((0.0, 1.0)),
+                ],
+                initial: [w(&none, "x"), w(&none, "y")],
+                plot: [v.plot.min.x, v.plot.min.y, v.plot.max.x, v.plot.max.y],
+                affine: prep.is_some() && !v.kind.polar && !v.kind.transposed,
+            }
+        })
+        .collect()
 }
 
 impl std::fmt::Debug for SceneJob {
@@ -258,37 +315,88 @@ impl SceneJob {
             layout: layout_time,
             ..SceneTimings::default()
         };
+        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+        let mut key = self.key;
         #[cfg(feature = "gpu")]
         let mut gpu_scene = None;
         #[cfg(feature = "gpu")]
         let gpu_built = if let Some(gpu) = &self.gpu {
             let t = Instant::now();
-            let (ir, pending, missing) = record(
+            // GPU 交互状态（P7）：按普通状态记录、记下图元号，状态样式在 shader 里叠加。
+            let stripped;
+            let rec_state = if self.gpu_state {
+                stripped = strip_style(&self.state);
+                &stripped
+            } else {
+                &self.state
+            };
+            let (mut ir, mut pending, mut missing) = record(
                 &plan,
                 self.size,
-                &self.state,
+                rec_state,
                 &self.options,
                 Some(&self.images),
                 fonts,
                 self.ppp,
                 self.anim_source,
+                self.gpu_state,
             );
             timings.record = t.elapsed();
             let t = Instant::now();
-            let mut data = crate::gpu::scene::compile(
+            let meta = self.gpu_state.then(|| {
+                Arc::new(crate::gpu::state::StateMeta::build(
+                    &plan,
+                    view_windows(&self.prepared, &plan, &self.state),
+                    &ir.aliases,
+                ))
+            });
+            let mut data = crate::gpu::scene::compile_with(
                 &ir,
                 fonts,
                 self.options.metrics,
                 self.ppp,
                 Some(&self.images),
+                meta.as_ref().filter(|m| m.ok),
             );
+            let state_ok = meta.as_ref().is_some_and(|m| m.ok) && !data.bakes_state();
+            if self.gpu_state && !state_ok {
+                // 像素场、效果组、渐变的状态样式：GPU 状态表达不了，这张图退回烘焙状态（宿主记住，之后按旧规则重建）。
+                key.gpu_state = false;
+                key.style = crate::chart::style_key(&self.state);
+                if has_style_state(&self.state) {
+                    let t = Instant::now();
+                    (ir, pending, missing) = record(
+                        &plan,
+                        self.size,
+                        &self.state,
+                        &self.options,
+                        Some(&self.images),
+                        fonts,
+                        self.ppp,
+                        self.anim_source,
+                        false,
+                    );
+                    timings.record += t.elapsed();
+                    data = crate::gpu::scene::compile(
+                        &ir,
+                        fonts,
+                        self.options.metrics,
+                        self.ppp,
+                        Some(&self.images),
+                    );
+                }
+            }
             if gpu.merge_layers {
                 data.merge_layers(self.ppp);
             }
             timings.tessellate = t.elapsed();
             let t = Instant::now();
-            let (scene, shapes) =
-                crate::gpu::scene::GpuScene::upload(gpu, data, self.size, self.ppp);
+            let state = meta
+                .filter(|_| state_ok)
+                .map(|m| Arc::new(crate::gpu::state::GpuState::upload(gpu, m)));
+            let (scene, shapes) = crate::gpu::scene::GpuScene::upload_with_state(
+                gpu, data, self.size, self.ppp, state,
+            );
             timings.upload = t.elapsed();
             gpu_scene = Some(Arc::new(scene));
             Some((
@@ -317,6 +425,7 @@ impl SceneJob {
                 fonts,
                 self.ppp,
                 self.anim_source,
+                false,
             );
             timings.record = t.elapsed();
             let t = Instant::now();
@@ -380,6 +489,7 @@ impl SceneJob {
                             self.ppp,
                             Some(&self.images),
                             self.size,
+                            gpu_scene.as_ref().and_then(|s| s.state.clone()),
                         );
                         (scene, Arc::new(shapes))
                     });
@@ -395,7 +505,7 @@ impl SceneJob {
             _ => None,
         };
         ChartScene {
-            key: self.key,
+            key,
             generation: self.generation,
             plan,
             output: Arc::new(output),
@@ -506,6 +616,8 @@ pub struct SceneParams {
     pub(crate) gpu: Option<crate::gpu::ChartGpu>,
     pub(crate) anim_source: bool,
     pub(crate) anim: Option<animate::AnimInput>,
+    /// GPU 交互状态（P7）。
+    pub(crate) gpu_state: bool,
 }
 
 impl std::fmt::Debug for SceneParams {
@@ -529,6 +641,7 @@ impl SceneParams {
             self.ppp,
             self.images_version,
             gpu_enabled(&self),
+            self.gpu_state && gpu_enabled(&self),
         );
         let rows = rows(&prepared);
         SceneJob {
@@ -549,6 +662,7 @@ impl SceneParams {
             gpu: self.gpu,
             anim_source: self.anim_source,
             anim: self.anim,
+            gpu_state: key.gpu_state,
         }
     }
 }
@@ -572,6 +686,7 @@ pub(crate) fn scene_key(
     ppp: f32,
     images_version: u64,
     gpu: bool,
+    gpu_state: bool,
 ) -> SceneKey {
     SceneKey {
         prepared: Arc::as_ptr(prepared) as usize,
@@ -581,10 +696,15 @@ pub(crate) fn scene_key(
             options.metrics.line_ratio.to_bits(),
             options.metrics.line_offset.to_bits(),
         ),
-        style: crate::chart::style_key(state),
+        style: if gpu_state {
+            crate::chart::hover_key(state)
+        } else {
+            crate::chart::style_key(state)
+        },
         ppp: ppp.to_bits(),
         images: images_version,
         gpu,
+        gpu_state,
     }
 }
 
@@ -665,10 +785,14 @@ pub(crate) fn record(
     fonts: &dyn Fonts,
     ppp: f32,
     tags: bool,
+    ids: bool,
 ) -> (SceneIr, bool, Vec<String>) {
     let mut sink = SceneSink::new(fonts, options.metrics, ppp, local_clip(size), images);
     if tags {
         sink = sink.with_tags();
+    }
+    if ids {
+        sink = sink.with_ids();
     }
     let input = PaintInput {
         plan,

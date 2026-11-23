@@ -30,6 +30,8 @@ struct VertexOutput {
     @location(6) @interpolate(flat) paint: u32,
     // 细于 1 物理像素的线按宽度变淡的系数（颜料着色时也要乘）。
     @location(7) @interpolate(flat) thin: f32,
+    // 交互状态的裁剪（缩放时裁到绘图区；state.wgsl）。
+    @location(11) @interpolate(flat) st_clip: vec4<f32>,
     // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
     @location(12) @interpolate(flat) anim: vec4<f32>,
     @location(13) anim_s: f32,
@@ -143,13 +145,18 @@ fn end_coverage(t: f32, across: f32, hw: f32, cap: u32) -> f32 {
 }
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
-    return vs_core(vi, inst);
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
+    return out;
 }
 
 @vertex
-fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
-    var out = vs_core(vi, inst);
+fn vs_anim(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
     out.anim = fx;
     out.anim_s = anim_s_along(anim_local_of_clip(out.position), inst.a, inst.b, fx);
     return out;
@@ -157,7 +164,7 @@ fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f3
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if !anim_keep(in.anim, in.anim_s, in.position) {
+    if !anim_keep(in.anim, in.anim_s, in.position) || !st_keep(in.st_clip, in.position) {
         discard;
     }
     let hw = in.half_width;
@@ -190,4 +197,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return paint_fill(in.paint, in.position, in.color) * (in.thin * cov);
     }
     return in.color * cov;
+}
+
+// 交互状态（state.wgsl）：线段是描边（mark 的线、面积 / 多边形的描边轮廓）。
+fn st_apply(s: St, inst: Inst) -> Inst {
+    var o = inst;
+    o.a = st_pos(s, inst.a);
+    o.b = st_pos(s, inst.b);
+    o.prev = st_pos(s, inst.prev);
+    o.next = st_pos(s, inst.next);
+    o.color = st_stroke(s, inst.color);
+    o.width = st_width(s, inst.width);
+    if (s.style.flags & 10u) != 0u {
+        o.paint = 0u;
+    }
+    return o;
 }

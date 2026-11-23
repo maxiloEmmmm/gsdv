@@ -258,6 +258,9 @@ pub struct GpuOffscreen {
     /// 先模拟一次被跳过的帧（eframe 在 `get_current_texture` 失败时：回调的 `prepare` 已经跑过，
     /// egui 的 encoder 却被丢弃不提交），再正常画。层缓存不能因此留下空纹理。
     pub skip_first_frame: bool,
+    /// 同步构建预算（默认不限：每帧同步构建）。设成 0 时过期的场景不重建、继续画旧场景
+    /// （测试 GPU 交互状态在重建前的画面：图例过滤、缩放）。
+    pub sync_budget: std::time::Duration,
     uploaded: HashMap<TextureId, u64>,
 }
 
@@ -277,6 +280,7 @@ impl GpuOffscreen {
             uploaded: HashMap::new(),
             origin: egui::Vec2::ZERO,
             skip_first_frame: false,
+            sync_budget: std::time::Duration::MAX,
         }
     }
 
@@ -293,7 +297,7 @@ impl GpuOffscreen {
         scale: f32,
     ) -> Result<Image, String> {
         chart.set_gpu(Some(self.gpu.clone()));
-        chart.set_sync_budget(std::time::Duration::MAX);
+        chart.set_sync_budget(self.sync_budget);
         let rect = Rect::from_min_size(self.origin.to_pos2(), vec2(width as f32, height as f32));
         let screen_rect = Rect::from_min_max(Pos2::ZERO, rect.max);
         let mut raw = egui::RawInput {

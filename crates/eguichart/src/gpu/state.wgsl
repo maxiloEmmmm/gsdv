@@ -1,0 +1,182 @@
+// 交互状态（P7，docs/eguichart-gpu-design.md §3.8、§2.17）：拼在网格、点、线段、矩形、扇形、trail 的 shader 前面。
+//
+// 每个实例（网格逐顶点）一个字：图元号 + 1（低 24 位，0 = 不属于图元：坐标轴、网格线、图例），bit 24 = 描边轮廓
+// （只在状态样式加描边时可见的"幽灵"线段：面积、多边形这类只有填充的图元的 active / selected 描边）。
+// 每个图元一条静态记录（外框中心、mark 槽、颜色类）与一个动态状态字节（bit0 active，bit1 selected），每个颜色类一个
+// 动态字（bit0 视图有图例高亮，bit1 是高亮的值，bit2 被图例过滤）。UI 线程只写变化的字节；状态样式按 mark 槽查表。
+// 解析顺序与 CPU 路径 `paint::elem_state` 相同：选中 > 图例高亮 > 高亮（集合或区域）。
+
+struct StStyle {
+    fill_k: f32,
+    stroke_k: f32,
+    fill: u32,
+    stroke: u32,
+    width: f32,
+    // bit0 填充覆盖，bit1 描边覆盖，bit2 线宽覆盖，bit3 默认描边（黑色、线宽至少 1）。
+    flags: u32,
+    _a: u32,
+    _b: u32,
+};
+
+struct StSlot {
+    // active、inactive、selected、unselected。
+    st: array<StStyle, 4>,
+    // 缩放 / 平移（定义域窗口变化在像素空间的仿射）：局部 p' = p * window.xy + window.zw。
+    window: vec4<f32>,
+    // 绘图区（局部坐标；缩放时裁剪到这里）。
+    plot: vec4<f32>,
+    view: u32,
+    zoom: u32,
+    _a: u32,
+    _b: u32,
+};
+
+struct StElem {
+    cx: f32,
+    cy: f32,
+    // 低 8 位 mark 槽，高 24 位颜色类。
+    info: u32,
+};
+
+struct StGlobal {
+    // bit0 有选中，bit1 有高亮集合，bit2 区域高亮。
+    flags: u32,
+    region_view: u32,
+    // 颜色类的字在 st_dyn 里的起点。
+    class_base: u32,
+    _a: u32,
+    region: vec4<f32>,
+};
+
+@group(2) @binding(0) var<storage, read> st_inst: array<u32>;
+@group(2) @binding(1) var<storage, read> st_elems: array<StElem>;
+@group(2) @binding(2) var<storage, read> st_dyn: array<u32>;
+@group(2) @binding(3) var<storage, read> st_slots: array<StSlot>;
+@group(2) @binding(4) var<uniform> st_g: StGlobal;
+
+// 解析结果：state 0 普通、1 active、2 inactive、3 selected、4 unselected、5 隐藏（图例过滤）。
+struct St {
+    state: u32,
+    ghost: bool,
+    thin: bool,
+    zoom: bool,
+    style: StStyle,
+    window: vec4<f32>,
+    plot: vec4<f32>,
+};
+
+fn st_identity() -> StStyle {
+    return StStyle(1.0, 1.0, 0u, 0u, 0.0, 0u, 0u, 0u);
+}
+
+fn st_of(index: u32) -> St {
+    var out = St(0u, false, false, false, st_identity(), vec4<f32>(1.0, 1.0, 0.0, 0.0), vec4<f32>(-1e9, -1e9, 1e9, 1e9));
+    if index >= arrayLength(&st_inst) {
+        return out;
+    }
+    let w = st_inst[index];
+    out.ghost = (w & 0x1000000u) != 0u;
+    out.thin = (w & 0x2000000u) != 0u;
+    let id = w & 0xFFFFFFu;
+    if id == 0u || id > arrayLength(&st_elems) {
+        return out;
+    }
+    let e = st_elems[id - 1u];
+    let slot_i = e.info & 255u;
+    if slot_i >= arrayLength(&st_slots) {
+        return out;
+    }
+    let slot = st_slots[slot_i];
+    if slot.zoom != 0u {
+        out.zoom = true;
+        out.window = slot.window;
+        out.plot = slot.plot;
+    }
+    let cw = st_dyn[st_g.class_base + (e.info >> 8u)];
+    if (cw & 4u) != 0u {
+        out.state = 5u;
+        return out;
+    }
+    let fb = (st_dyn[(id - 1u) >> 2u] >> (((id - 1u) & 3u) * 8u)) & 255u;
+    var s = 0u;
+    if (st_g.flags & 1u) != 0u {
+        s = select(4u, 3u, (fb & 2u) != 0u);
+    } else if (cw & 1u) != 0u {
+        s = select(2u, 1u, (cw & 2u) != 0u);
+    } else if (st_g.flags & 6u) != 0u {
+        var act = (fb & 1u) != 0u;
+        if (st_g.flags & 4u) != 0u && slot.view == st_g.region_view {
+            let r = st_g.region;
+            act = act || (e.cx >= r.x && e.cx <= r.z && e.cy >= r.y && e.cy <= r.w);
+        }
+        s = select(2u, 1u, act);
+    }
+    out.state = s;
+    if s != 0u {
+        out.style = slot.st[s - 1u];
+    }
+    return out;
+}
+
+fn st_pack(c: vec4<f32>) -> u32 {
+    return pack4x8unorm(clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)));
+}
+
+// 填充色（预乘）：覆盖色替换，否则乘透明度。隐藏的图元全透明。
+fn st_fill(s: St, c: u32) -> u32 {
+    if s.state == 5u {
+        return 0u;
+    }
+    if (s.style.flags & 1u) != 0u {
+        return s.style.fill;
+    }
+    if s.style.fill_k == 1.0 {
+        return c;
+    }
+    return st_pack(unpack_color(c) * s.style.fill_k);
+}
+
+// 描边色（预乘）：默认描边是不透明黑色；覆盖色替换；否则乘透明度。描边轮廓只在状态样式加描边时可见。
+fn st_stroke(s: St, c: u32) -> u32 {
+    if s.state == 5u {
+        return 0u;
+    }
+    let adds = (s.style.flags & 10u) != 0u;
+    if s.ghost && !adds {
+        return 0u;
+    }
+    if (s.style.flags & 2u) != 0u {
+        return s.style.stroke;
+    }
+    if (s.style.flags & 8u) != 0u {
+        return 0xFF000000u;
+    }
+    if s.style.stroke_k == 1.0 {
+        return c;
+    }
+    return st_pack(unpack_color(c) * s.style.stroke_k);
+}
+
+// 描边宽：线宽覆盖；默认描边 / 描边覆盖时至少 1（CPU `apply_state`）。
+fn st_width(s: St, w: f32) -> f32 {
+    if (s.style.flags & 4u) != 0u {
+        return s.style.width;
+    }
+    if (s.style.flags & 10u) != 0u {
+        return max(w, 1.0);
+    }
+    return w;
+}
+
+fn st_pos(s: St, p: vec2<f32>) -> vec2<f32> {
+    if s.zoom {
+        return p * s.window.xy + s.window.zw;
+    }
+    return p;
+}
+
+// 缩放时裁剪到绘图区（片元的局部坐标）。
+fn st_keep(clip: vec4<f32>, frag: vec4<f32>) -> bool {
+    let local = (frag.xy / view.ppp - view.translate) / view.scale;
+    return local.x >= clip.x && local.x <= clip.z && local.y >= clip.y && local.y <= clip.w;
+}

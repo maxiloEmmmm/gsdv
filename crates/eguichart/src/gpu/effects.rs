@@ -109,6 +109,13 @@ pub(super) struct FxData {
     pub(super) base: usize,
 }
 
+impl FxData {
+    /// 有阴影或透明组。
+    pub(super) fn has_any(&self) -> bool {
+        !self.shadows.is_empty() || !self.composites.is_empty() || !self.regions.is_empty()
+    }
+}
+
 impl GpuSceneData {
     /// 解析阴影实例数。
     pub fn shadow_count(&self) -> usize {

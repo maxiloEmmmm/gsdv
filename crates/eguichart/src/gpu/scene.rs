@@ -44,6 +44,8 @@ struct LayerCache {
     view: wgpu::TextureView,
     /// 纹理里已经画好这一层。
     valid: bool,
+    /// 画的时候的交互状态版本（[`super::state::GpuState::version`]；变了就重画）。
+    state_ver: u64,
     /// 纹理字节数。
     bytes: u64,
 }
@@ -185,6 +187,7 @@ fn new_cache(
         _texture: texture,
         view,
         valid: false,
+        state_ver: 0,
         bytes: u64::from(px[0]) * u64::from(px[1]) * 4,
     })
 }
@@ -377,9 +380,16 @@ pub struct GpuSceneData {
     paints: super::paint::PaintTable,
     /// 像素场（密度、heatmap）。
     fields: Vec<Arc<crate::field::Field>>,
+    /// 交互状态（P7）：每种实例（网格逐顶点）的图元号字（[`super::state`]），与实例一一对应。
+    pub(super) ids: Option<[Vec<u32>; 6]>,
 }
 
 impl GpuSceneData {
+    /// 有像素场或效果组（层缓存 / 效果图集按普通状态画好，GPU 交互状态改不到它们：这张图烘焙状态）。
+    pub fn bakes_state(&self) -> bool {
+        !self.fields.is_empty() || self.fx.has_any()
+    }
+
     /// 点实例数。
     pub fn point_count(&self) -> usize {
         self.points.len()
@@ -635,9 +645,33 @@ pub fn compile(
     ppp: f32,
     images: Option<&ImageStore>,
 ) -> GpuSceneData {
+    compile_with(ir, fonts, metrics, ppp, images, None)
+}
+
+/// [`compile`]，带交互状态（P7）：IR 带标签（[`crate::scene::SceneSink::with_ids`]）时，每个实例记下所属图元，
+/// 只有填充的图元（面积、多边形）在槽的 active / selected 样式会加描边时补一圈描边轮廓（平时不可见）。
+pub fn compile_with(
+    ir: &SceneIr,
+    fonts: &dyn Fonts,
+    metrics: TextMetrics,
+    ppp: f32,
+    images: Option<&ImageStore>,
+    state: Option<&Arc<super::state::StateMeta>>,
+) -> GpuSceneData {
     let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
+    if let Some(meta) = state {
+        c.ids = Some(IdTrack::new(meta.clone(), &ir.marker_tags));
+    }
     let mut i = 0;
+    let mut ghosts = ir.ghosts.iter().peekable();
     while i < ir.prims.len() {
+        if c.ids.is_some() {
+            while let Some((_, tag, prim)) = ghosts.next_if(|g| g.0 as usize <= i) {
+                c.ghost(*tag, prim);
+            }
+            let tag = ir.tags.get(i).copied().unwrap_or(0);
+            c.begin_element(tag, &ir.prims[i]);
+        }
         if let Prim::Effect(fx) = &ir.prims[i] {
             let rest = &ir.prims[i + 1..];
             let n = rest
@@ -645,15 +679,61 @@ pub fn compile(
                 .position(|p| matches!(p, Prim::EndEffect | Prim::Effect(_)))
                 .unwrap_or(rest.len());
             c.effect(fx, &rest[..n]);
+            c.end_prim();
             i += 1 + n + usize::from(matches!(rest.get(n), Some(Prim::EndEffect)));
             continue;
         }
         c.prim(&ir.prims[i]);
+        c.end_prim();
         i += 1;
+    }
+    if c.ids.is_some() {
+        for (_, tag, prim) in ghosts {
+            c.ghost(*tag, prim);
+        }
     }
     c.drain();
     c.finish_fx();
+    c.end_prim();
+    if let Some(t) = c.ids.take() {
+        c.data.ids = Some(t.kinds);
+    }
     c.data
+}
+
+/// 每种实例数（与 `Draw::kind` 的 0..6 相同：网格顶点、点、线段、矩形、扇形、trail）。
+pub(super) fn kind_counts(d: &GpuSceneData) -> [usize; 6] {
+    [
+        d.mesh.vertices.len(),
+        d.points.len(),
+        d.segments.len(),
+        d.rects.len(),
+        d.sectors.len(),
+        d.trails.len(),
+    ]
+}
+
+/// 编译时的图元号跟踪（[`compile_with`]）。
+pub(super) struct IdTrack<'a> {
+    meta: Arc<super::state::StateMeta>,
+    marker_tags: &'a [u32],
+    marker_cursor: usize,
+    /// 当前图元的 `inst` 字。
+    cur: u32,
+    /// 每种实例的字。
+    pub(super) kinds: [Vec<u32>; 6],
+}
+
+impl<'a> IdTrack<'a> {
+    pub(super) fn new(meta: Arc<super::state::StateMeta>, marker_tags: &'a [u32]) -> Self {
+        IdTrack {
+            meta,
+            marker_tags,
+            marker_cursor: 0,
+            cur: 0,
+            kinds: Default::default(),
+        }
+    }
 }
 
 pub(super) struct Compiler<'a> {
@@ -672,6 +752,8 @@ pub(super) struct Compiler<'a> {
     /// 正在编译效果图集的内容：绘制收在这里、不进层，egui 形状丢弃（[`effects`]）。
     capture: Option<Vec<Item>>,
     images: Option<&'a ImageStore>,
+    /// 交互状态的图元号跟踪（P7；[`compile_with`]）。
+    pub(super) ids: Option<IdTrack<'a>>,
 }
 
 /// 矩形的去向。
@@ -705,6 +787,62 @@ impl<'a> Compiler<'a> {
             unbake: 1.0,
             capture: None,
             images,
+            ids: None,
+        }
+    }
+
+    /// 开始一个图元（标签 `tag` 的 IR 图元 `prim`）。
+    pub(super) fn begin_element(&mut self, tag: u32, prim: &Prim) {
+        let Some(t) = &mut self.ids else { return };
+        if matches!(prim, Prim::Clip(_) | Prim::Alpha(_)) {
+            return;
+        }
+        t.cur = t.meta.word(tag);
+    }
+
+    /// 状态描边（[`crate::scene::SceneIr::ghosts`]）：编译成线段，图元号带 `GHOST`（平时不可见）。
+    pub(super) fn ghost(&mut self, tag: u32, prim: &Prim) {
+        let Some(t) = &mut self.ids else { return };
+        let word = t.meta.word(tag);
+        if word == 0 || !t.meta.wants_ghost(word) {
+            return;
+        }
+        self.end_prim();
+        let saved = self.ids.as_ref().map_or(0, |t| t.cur);
+        let before = self.data.segments.len();
+        self.prim(prim);
+        self.drain();
+        let counts = kind_counts(&self.data);
+        if let Some(t) = &mut self.ids {
+            let k = &mut t.kinds[2];
+            k.resize(before.max(k.len()), saved);
+            k.resize(counts[2], word | super::state::GHOST);
+            for (j, &n) in counts.iter().enumerate() {
+                if j != 2 {
+                    t.kinds[j].resize(n.max(t.kinds[j].len()), word | super::state::GHOST);
+                }
+            }
+        }
+    }
+
+    /// 动画编译（[`super::anim`]）：之后的实例属于标签 `tag` 的图元（不补描边轮廓）。
+    pub(super) fn set_state_tag(&mut self, tag: u32) {
+        if let Some(t) = &mut self.ids {
+            t.cur = t.meta.word(tag);
+        }
+    }
+
+    /// 一个 IR 图元编译完：细分器里的网格立即收进来（图元号按实例对齐），新实例记上当前图元。
+    pub(super) fn end_prim(&mut self) {
+        if self.ids.is_none() {
+            return;
+        }
+        self.drain();
+        let counts = kind_counts(&self.data);
+        let Some(t) = &mut self.ids else { return };
+        for (k, &n) in counts.iter().enumerate() {
+            let cur = t.cur;
+            t.kinds[k].resize(n.max(t.kinds[k].len()), cur);
         }
     }
 
@@ -760,6 +898,17 @@ impl<'a> Compiler<'a> {
                 c.drain();
                 for m in list {
                     c.marker(m);
+                    // 交互状态：跨图元合批的标记逐个记图元号（`SceneIr::marker_tags`）。
+                    if let Some(t) = &mut c.ids {
+                        let word = match t.marker_tags.get(t.marker_cursor) {
+                            Some(&tag) => t.meta.word(tag),
+                            None => t.cur,
+                        };
+                        t.marker_cursor += 1;
+                        let n = c.data.points.len();
+                        let k = &mut t.kinds[1];
+                        k.resize(n.max(k.len()), word);
+                    }
                 }
             }
             Prim::Circle {
@@ -794,7 +943,17 @@ impl<'a> Compiler<'a> {
                     c.push_item(c.clip, Draw::Rects(start..start + 1));
                 }
                 RectOut::Skip => {}
-                RectOut::Mesh => crate::scene::replay_prim(prim, &mut c.tess),
+                RectOut::Mesh => {
+                    crate::scene::replay_prim(prim, &mut c.tess);
+                    if c.ids.is_some() {
+                        c.drain();
+                        if let Some(t) = &mut c.ids {
+                            let n = c.data.mesh.vertices.len();
+                            let word = t.cur | super::state::THIN;
+                            t.kinds[0].resize(n.max(t.kinds[0].len()), word);
+                        }
+                    }
+                }
             },
             Prim::Trail {
                 pts,
@@ -1417,6 +1576,10 @@ pub struct GpuScene {
     pub counts: [usize; 6],
     /// 效果：解析阴影实例数、合成实例数、离屏块数、要模糊的块数。
     pub fx_counts: [usize; 4],
+    /// 交互状态（P7；[`super::state`]）：有它时状态变化只写 GPU buffer，不重建场景。
+    pub state: Option<Arc<super::state::GpuState>>,
+    /// 每种实例（网格、点、线段、矩形、扇形、trail）的状态 bind group（group 2）。
+    state_binds: [wgpu::BindGroup; 6],
 }
 
 impl std::fmt::Debug for GpuScene {
@@ -1432,13 +1595,32 @@ impl std::fmt::Debug for GpuScene {
 impl GpuScene {
     /// 上传（后台线程；pipeline 已 `warm_up` 时不编译）。返回场景与 egui 形状（局部坐标）。
     /// `size` / `ppp` 是图表的逻辑尺寸与像素比：实例多的层在这里（后台）分配层缓存纹理（§5.2）。
-    pub fn upload(
+    pub fn upload(gpu: &ChartGpu, data: GpuSceneData, size: Vec2, ppp: f32) -> (GpuScene, Output) {
+        Self::upload_with_state(gpu, data, size, ppp, None)
+    }
+
+    /// [`GpuScene::upload`]，带交互状态（编译时记了图元号：[`compile_with`]；动画场景与静止场景共用 `state`）。
+    pub fn upload_with_state(
         gpu: &ChartGpu,
         mut data: GpuSceneData,
         size: Vec2,
         ppp: f32,
+        state: Option<Arc<super::state::GpuState>>,
     ) -> (GpuScene, Output) {
         let device = &gpu.device;
+        let state = state.filter(|_| data.ids.is_some());
+        let mut state_inst_bytes = 0;
+        let state_binds: [wgpu::BindGroup; 6] = match (&state, &data.ids) {
+            (Some(st), Some(ids)) => std::array::from_fn(|k| {
+                let b = super::state::inst_buffer(gpu, &ids[k]);
+                state_inst_bytes += b.size();
+                st.bind_group(gpu, &b)
+            }),
+            _ => {
+                let b = super::state::null_bind_group(gpu);
+                std::array::from_fn(|_| b.clone())
+            }
+        };
         let buffer = |label: &str, contents: &[u8], usage| {
             (!contents.is_empty()).then(|| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1589,7 +1771,8 @@ impl GpuScene {
             + composites.as_ref().map_or(0, |b| b.size())
             + fx.as_ref().map_or(0, |f| f.bytes())
             + fields.iter().map(|f| f.bytes).sum::<u64>()
-            + paint_bytes;
+            + paint_bytes
+            + state_inst_bytes;
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
@@ -1641,6 +1824,8 @@ impl GpuScene {
                 data.trails.len(),
             ],
             fx_counts,
+            state,
+            state_binds,
         };
         (scene, data.shapes)
     }
@@ -1724,6 +1909,11 @@ impl GpuScene {
         let Some(cache) = tex.as_mut() else {
             return false;
         };
+        let state_ver = self.state.as_ref().map_or(0, |s| s.version());
+        if cache.state_ver != state_ver {
+            cache.valid = false;
+            cache.state_ver = state_ver;
+        }
         if !cache.valid {
             let px = key.0;
             let uniform = ViewUniform {
@@ -1909,6 +2099,9 @@ impl GpuScene {
                         pass.set_vertex_buffer(1, fx.slice(..));
                     }
                     None => pass.set_pipeline(&self.pipelines[kind]),
+                }
+                if let Some(b) = self.state_binds.get(kind) {
+                    pass.set_bind_group(2, b, &[]);
                 }
                 if current == Some(7) && kind != 7 {
                     pass.set_bind_group(1, &self.paint_bind, &[]);

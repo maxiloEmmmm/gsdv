@@ -205,14 +205,20 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     if let Some(c) = column.as_mut()
                         && c.accepts(col, &st, a)
                     {
-                        c.add(el);
+                        c.add(el, crate::animate::tag::element(i));
                         continue;
                     }
                     if let Some(c) = column.take() {
                         c.paint(kind, opts, view, canvas);
                     }
                     canvas.set_tag(crate::animate::tag::element(i));
-                    column = Some(BarColumn::new(col, el, st, a));
+                    column = Some(BarColumn::new(
+                        col,
+                        el,
+                        st,
+                        a,
+                        crate::animate::tag::element(i),
+                    ));
                     continue;
                 }
                 if let Some(c) = column.take() {
@@ -223,6 +229,21 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                 let prev = (id > range.start).then(|| elements.get(i - 1)).flatten();
                 let next = (id + 1 < range.end).then(|| elements.get(i + 1)).flatten();
                 crate::shape::paint(el, &st, kind, opts, view, canvas, (prev, next));
+                // GPU 交互状态：只有填充的图元（面积、多边形）在 active / selected 下的描边先记下来，
+                // shader 按状态显示（矩形、扇形、点、线在 shader 里直接改描边）。
+                if s == ElemState::Normal
+                    && canvas.ghost_strokes()
+                    && wants_ghost_kind(kind)
+                    && (st.stroke.is_none() || st.line_width <= 0.0)
+                    && let Some(g) = [ElemState::Active, ElemState::Selected]
+                        .into_iter()
+                        .map(|x| apply_state(&st, x, opts))
+                        .find(|g| g.stroke.is_some() && g.line_width > 0.0)
+                {
+                    canvas.begin_ghost();
+                    crate::shape::paint(el, &g, kind, opts, view, canvas, (prev, next));
+                    canvas.end_ghost();
+                }
                 canvas.set_tag(0);
                 canvas.set_alpha(1.0);
             }
@@ -268,6 +289,27 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
     let _ = full;
 }
 
+/// 要记状态描边的 mark（[`Sink::ghost_strokes`]）：画成填充网格的那些。矩形 / 扇形 / 点 / 线类在 shader 里改描边。
+fn wants_ghost_kind(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "point"
+            | "beeswarm"
+            | "line"
+            | "link"
+            | "lineX"
+            | "lineY"
+            | "connector"
+            | "vector"
+            | "trail"
+            | "text"
+            | "image"
+            | "cell"
+            | "rect"
+            | "interval"
+    )
+}
+
 /// 一个像素列里相邻的窄柱子（同样式、同不透明度）合成的一根柱子。
 ///
 /// 柱子窄于一个像素时（例如 900px 里 30 万根），每根只按很小的覆盖率混进像素：几百次低透明度
@@ -280,6 +322,8 @@ struct BarColumn {
     st: ElemStyle,
     alpha: f32,
     count: usize,
+    /// 第一根 / 最后一根柱子的标签（合成的柱子带第一根的标签；交互状态按区间找到它）。
+    tags: (u32, u32),
     min: (f64, f64),
     max: (f64, f64),
 }
@@ -322,7 +366,7 @@ fn extent(pts: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
 }
 
 impl BarColumn {
-    fn new(col: i64, el: &Element, st: ElemStyle, alpha: f32) -> Self {
+    fn new(col: i64, el: &Element, st: ElemStyle, alpha: f32, tag: u32) -> Self {
         let (min, max) = extent(&el.points).unwrap_or_default();
         BarColumn {
             col,
@@ -330,6 +374,7 @@ impl BarColumn {
             st,
             alpha,
             count: 1,
+            tags: (tag, tag),
             min,
             max,
         }
@@ -339,7 +384,8 @@ impl BarColumn {
         self.col == col && self.st.fill == st.fill && self.alpha == alpha
     }
 
-    fn add(&mut self, el: &Element) {
+    fn add(&mut self, el: &Element, tag: u32) {
+        self.tags.1 = tag;
         if let Some((min, max)) = extent(&el.points) {
             self.min = (self.min.0.min(min.0), self.min.1.min(min.1));
             self.max = (self.max.0.max(max.0), self.max.1.max(max.1));
@@ -362,6 +408,8 @@ impl BarColumn {
     }
 
     fn paint(self, kind: &str, opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
+        canvas.set_tag(self.tags.0);
+        canvas.alias_tags(self.tags.0, self.tags.1);
         canvas.set_alpha(self.alpha);
         let el = self.merged();
         crate::shape::paint(&el, &self.st, kind, opts, view, canvas, (None, None));
@@ -574,17 +622,24 @@ fn paint_columns(
             if let Some(c) = column.as_mut()
                 && c.accepts(col, st, 1.0)
             {
-                c.add(el);
+                c.add(el, tag_base | i as u32);
                 continue;
             }
             if let Some(c) = column.take() {
                 c.paint(kind, opts, view, canvas);
             }
-            column = Some(BarColumn::new(col, el, st.clone(), 1.0));
+            column = Some(BarColumn::new(
+                col,
+                el,
+                st.clone(),
+                1.0,
+                tag_base | i as u32,
+            ));
             continue;
         }
         if let Some(c) = column.take() {
             c.paint(kind, opts, view, canvas);
+            canvas.set_tag(tag_base | i as u32);
         }
         crate::shape::paint_plain(el, st, kind, opts, view, canvas, (None, None));
         if grouped {

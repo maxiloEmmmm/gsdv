@@ -23,6 +23,8 @@ struct VertexOutput {
     // 透明组（G2 `opacity` 作用于整个形状）：描边压住填充处按 1 / opacity 还原描边的 alpha（颜色里已乘过 opacity），
     // 结果等于"先合成填充与描边、再整体乘 opacity"；不是透明组时为 1。
     @location(6) @interpolate(flat) group_k: f32,
+    // 交互状态的裁剪（缩放时裁到绘图区；state.wgsl）。
+    @location(11) @interpolate(flat) st_clip: vec4<f32>,
     // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
     @location(12) @interpolate(flat) anim: vec4<f32>,
     @location(13) anim_s: f32,
@@ -78,13 +80,18 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
-    return vs_core(vi, inst);
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
+    return out;
 }
 
 @vertex
-fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
-    var out = vs_core(vi, inst);
+fn vs_anim(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
     out.anim = fx;
     out.anim_s = 0.0;
     return out;
@@ -92,7 +99,7 @@ fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f3
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if !anim_keep(in.anim, in.anim_s, in.position) {
+    if !anim_keep(in.anim, in.anim_s, in.position) || !st_keep(in.st_clip, in.position) {
         discard;
     }
     let p = in.local;
@@ -185,4 +192,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let cs = coverage(abs(ds) - sw * 0.5);
     let s = stroke * cs;
     return s + in.fill * cf * (1.0 - min(s.a * in.group_k, 1.0));
+}
+
+// 交互状态（state.wgsl）。
+fn st_apply(s: St, inst: Inst) -> Inst {
+    var o = inst;
+    o.center = st_pos(s, inst.center);
+    o.fill = st_fill(s, inst.fill);
+    o.stroke = st_stroke(s, inst.stroke);
+    o.stroke_width = st_width(s, inst.stroke_width);
+    if s.state == 5u {
+        o.stroke_width = 0.0;
+    }
+    return o;
 }

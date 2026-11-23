@@ -24,6 +24,8 @@ struct VertexOutput {
     @location(4) @interpolate(flat) fill: vec4<f32>,
     @location(5) @interpolate(flat) stroke: vec4<f32>,
     @location(6) @interpolate(flat) paint: u32,
+    // 交互状态的裁剪（缩放时裁到绘图区；state.wgsl）。
+    @location(11) @interpolate(flat) st_clip: vec4<f32>,
     // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
     @location(12) @interpolate(flat) anim: vec4<f32>,
     @location(13) anim_s: f32,
@@ -68,13 +70,18 @@ fn sd_round_box(p: vec2<f32>, half: vec2<f32>, radius: vec4<f32>) -> f32 {
 }
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
-    return vs_core(vi, inst);
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
+    return out;
 }
 
 @vertex
-fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
-    var out = vs_core(vi, inst);
+fn vs_anim(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
     out.anim = fx;
     out.anim_s = 0.0;
     return out;
@@ -82,7 +89,7 @@ fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f3
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if !anim_keep(in.anim, in.anim_s, in.position) {
+    if !anim_keep(in.anim, in.anim_s, in.position) || !st_keep(in.st_clip, in.position) {
         discard;
     }
     let p = in.local;
@@ -100,4 +107,34 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let s = in.stroke * max(cov_out - cov_in, 0.0);
     return s + fill * cov_in;
+}
+
+// 交互状态（state.wgsl）：加描边时外框外扩半个描边（与 CPU 的 Middle 描边一致）。
+fn st_apply(s: St, inst: Inst) -> Inst {
+    var o = inst;
+    let a = st_pos(s, inst.min);
+    let b = st_pos(s, inst.max);
+    o.min = min(a, b);
+    o.max = max(a, b);
+    o.fill = st_fill(s, inst.fill);
+    if (s.style.flags & 1u) != 0u {
+        o.paint = 0u;
+    }
+    o.stroke = st_stroke(s, inst.stroke);
+    let w = select(st_width(s, inst.stroke_width), 0.0, s.state == 5u);
+    let d = (w - inst.stroke_width) * 0.5;
+    if d != 0.0 {
+        o.min -= vec2<f32>(d);
+        o.max += vec2<f32>(d);
+        o.radius = select(o.radius, o.radius + vec4<f32>(d), o.radius > vec4<f32>(0.0));
+    }
+    o.stroke_width = w;
+    // 描边盖住整个填充（细柱子）：画成描边色的填充（与 CPU `rect_instance` / egui 相同）。
+    let size = o.max - o.min;
+    if w > 0.0 && (s.style.flags & 10u) != 0u && min(size.x, size.y) <= 2.0 * w + 0.5 / view.ppp {
+        o.fill = o.stroke;
+        o.paint = 0u;
+        o.stroke_width = 0.0;
+    }
+    return o;
 }

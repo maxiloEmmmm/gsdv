@@ -49,6 +49,18 @@ pub trait Sink<'a> {
     fn tagging(&self) -> bool {
         false
     }
+    /// 标签 `first..=last` 的图元合成一个画（亚像素柱合成一列；画出来的带 `first`）。只有记录标签的
+    /// [`SceneSink`] 记下（交互状态：其中任何一个高亮，合成的那个就高亮）。
+    fn alias_tags(&mut self, _first: u32, _last: u32) {}
+    /// 记录状态描边（P7 GPU 交互状态：只有填充的图元在 active / selected 下的描边）。只有记录图元号的
+    /// [`SceneSink`] 要。
+    fn ghost_strokes(&self) -> bool {
+        false
+    }
+    /// 之后画的只留折线、记成状态描边（[`SceneIr::ghosts`]），到 [`Sink::end_ghost`]。
+    fn begin_ghost(&mut self) {}
+    /// 结束状态描边。
+    fn end_ghost(&mut self) {}
     /// 扇形 / 扇环（极坐标 interval：饼、环、玫瑰、径向柱）。`pts` 是 CPU 路径要画的多边形（填充后描边闭合线，
     /// `stroke` 是描边线型，只有实线）。返回 `true` 表示已记录（[`SceneSink`] 记录成 [`Prim::Sector`]，GPU 后端用
     /// 扇形 SDF 实例画）；默认返回 `false`，调用方照旧画多边形（CPU 路径逐字节不变）。
@@ -353,6 +365,13 @@ pub struct SceneIr {
     pub base_clip: Rect,
     /// 每个图元的动画标签（与 `prims` 等长；没开标签时为空）。
     pub tags: Vec<u32>,
+    /// 交互状态（P7，[`SceneSink::with_ids`]）：按记录顺序每个点标记一个标签（标记跨图元合批时逐个区分）。
+    pub marker_tags: Vec<u32>,
+    /// 合成一个图元画的标签区间（亚像素柱合成一列：`(第一个, 最后一个)`，画出来的图元带第一个的标签）。
+    pub aliases: Vec<(u32, u32)>,
+    /// 状态描边（P7）：只有填充的图元在 active / selected 样式下的描边（`(插在第几个图元之前, 标签, 折线)`）。
+    /// 不在 `prims` 里（CPU 重放、动画都不画）；GPU 编译成平时不可见、状态加描边时才显示的线段。
+    pub ghosts: Vec<(u32, u32, Prim)>,
 }
 
 impl SceneIr {
@@ -459,6 +478,12 @@ pub struct SceneSink<'a> {
     pub missing_images: Vec<String>,
     /// 当前动画标签（`None` = 不记录标签）。
     tag: Option<u32>,
+    /// 记录交互状态（图元号、状态描边）。
+    ids: bool,
+    /// 只为交互状态记录标签：点标记跨标签合批。
+    batch: bool,
+    /// 正在记录状态描边（[`Sink::begin_ghost`]）：只留折线。
+    ghost: bool,
 }
 
 impl<'a> SceneSink<'a> {
@@ -482,11 +507,28 @@ impl<'a> SceneSink<'a> {
                 prims: Vec::new(),
                 base_clip: clip,
                 tags: Vec::new(),
+                marker_tags: Vec::new(),
+                aliases: Vec::new(),
+                ghosts: Vec::new(),
             },
             pending_images: false,
             missing_images: Vec::new(),
             tag: None,
+            ids: false,
+            batch: false,
+            ghost: false,
         }
+    }
+
+    /// 记录交互状态用的标签（P7：GPU 状态 buffer 按标签找图元）。与 [`SceneSink::with_tags`] 不同，点标记照样
+    /// 跨图元合批（每个标记的标签记在 [`SceneIr::marker_tags`]）；两者都开时按动画的规则（不跨标签合批）。
+    pub fn with_ids(mut self) -> Self {
+        self.ids = true;
+        if self.tag.is_none() {
+            self.tag = Some(0);
+            self.batch = true;
+        }
+        self
     }
 
     /// 打开动画标签（[`SceneIr::tags`]）。
@@ -501,6 +543,13 @@ impl<'a> SceneSink<'a> {
     }
 
     fn push(&mut self, prim: Prim) {
+        if self.ghost {
+            if matches!(prim, Prim::Stroke { .. }) {
+                let at = self.ir.prims.len() as u32;
+                self.ir.ghosts.push((at, self.tag.unwrap_or(0), prim));
+            }
+            return;
+        }
         self.ir.prims.push(prim);
         if let Some(t) = self.tag {
             self.ir.tags.push(t);
@@ -556,8 +605,28 @@ impl<'a> Sink<'a> for SceneSink<'a> {
     fn tagging(&self) -> bool {
         self.tag.is_some()
     }
+    fn alias_tags(&mut self, first: u32, last: u32) {
+        if self.tag.is_some() && last != first {
+            self.ir.aliases.push((first, last));
+        }
+    }
+    fn ghost_strokes(&self) -> bool {
+        self.ids
+    }
+    fn begin_ghost(&mut self) {
+        self.ghost = true;
+    }
+    fn end_ghost(&mut self) {
+        self.ghost = false;
+    }
     fn marker(&mut self, marker: &Marker) -> bool {
-        let same_tag = self.tag.is_none_or(|t| self.ir.tags.last() == Some(&t));
+        if self.ghost {
+            return true;
+        }
+        let same_tag = self.batch || self.tag.is_none_or(|t| self.ir.tags.last() == Some(&t));
+        if let Some(t) = self.tag {
+            self.ir.marker_tags.push(t);
+        }
         if let Some(Prim::Markers(list)) = self.ir.prims.last_mut()
             && same_tag
         {

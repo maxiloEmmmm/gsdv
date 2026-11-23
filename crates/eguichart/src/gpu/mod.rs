@@ -14,6 +14,7 @@ pub mod anim;
 pub mod field;
 pub mod paint;
 pub mod scene;
+pub mod state;
 
 use egui::epaint::{Mesh, Vertex};
 use std::collections::HashMap;
@@ -66,6 +67,9 @@ struct Pipelines {
     map: HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// 动画插值的计算 pipeline 与它的 bind group 布局（[`anim`]）。
     anim_mix: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
+    /// 交互状态的 bind group 布局（group 2；[`state`]）与没有状态的场景用的空 bind group。
+    state_layout: Option<wgpu::BindGroupLayout>,
+    null_state: Option<wgpu::BindGroup>,
 }
 
 /// 图表的 GPU 上下文：device、queue、目标格式与 pipeline 缓存。克隆是浅拷贝（共享缓存）。
@@ -238,6 +242,60 @@ impl ChartGpu {
             .clone()
     }
 
+    /// 交互状态的 bind group 布局（group 2：图元号、图元记录、动态状态、槽样式、全局；[`state`]）。
+    pub fn state_layout(&self) -> wgpu::BindGroupLayout {
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        p.state_layout
+            .get_or_insert_with(|| {
+                let storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                self.device
+                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("eguichart state"),
+                        entries: &[
+                            storage(0),
+                            storage(1),
+                            storage(2),
+                            storage(3),
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 4,
+                                visibility: wgpu::ShaderStages::VERTEX,
+                                ty: wgpu::BindingType::Buffer {
+                                    ty: wgpu::BufferBindingType::Uniform,
+                                    has_dynamic_offset: false,
+                                    min_binding_size: None,
+                                },
+                                count: None,
+                            },
+                        ],
+                    })
+            })
+            .clone()
+    }
+
+    pub(crate) fn null_state(&self) -> Option<wgpu::BindGroup> {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .null_state
+            .clone()
+    }
+
+    pub(crate) fn set_null_state(&self, b: wgpu::BindGroup) {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .null_state = Some(b);
+    }
+
     /// 视图统一变量的 bind group 布局（group 0）。
     pub(crate) fn view_layout(&self) -> wgpu::BindGroupLayout {
         let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
@@ -372,7 +430,9 @@ impl ChartGpu {
         } else {
             self.paint_layout()
         };
-        let pipeline = self.build_pipeline(kind, &layout, &texture_layout, anim);
+        let state_layout = anim::animatable(kind).then(|| self.state_layout());
+        let pipeline =
+            self.build_pipeline(kind, &layout, &texture_layout, state_layout.as_ref(), anim);
         let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         p.map.insert(key, pipeline.clone());
         pipeline
@@ -402,6 +462,7 @@ impl ChartGpu {
         kind: PipelineKind,
         layout: &wgpu::BindGroupLayout,
         texture_layout: &wgpu::BindGroupLayout,
+        state_layout: Option<&wgpu::BindGroupLayout>,
         anim: bool,
     ) -> wgpu::RenderPipeline {
         let (label, body, buffer) = match kind {
@@ -511,11 +572,18 @@ impl ChartGpu {
         } else {
             ""
         };
+        // 同一组 pipeline 按交互状态改颜色、线宽、位置（group 2；state.wgsl）。
+        let state_src = if anim::animatable(kind) {
+            include_str!("state.wgsl")
+        } else {
+            ""
+        };
         let source = format!(
-            "{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
             include_str!("view.wgsl"),
             paint,
             anim_src,
+            state_src,
             body
         );
         let module = self
@@ -524,12 +592,17 @@ impl ChartGpu {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
-        let groups = [Some(layout), Some(texture_layout)];
+        let groups_with_state = [Some(layout), Some(texture_layout), state_layout];
+        let groups: &[Option<&wgpu::BindGroupLayout>] = if state_layout.is_some() {
+            &groups_with_state
+        } else {
+            &groups_with_state[..2]
+        };
         let pipeline_layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &groups,
+                bind_group_layouts: groups,
                 immediate_size: 0,
             });
         let fx_layout = wgpu::VertexBufferLayout {
@@ -657,6 +730,7 @@ impl ChartGpu {
         let pipeline = self.pipeline(PipelineKind::Mesh);
         let (_uniform, bind_group) = self.view_bind_group(ViewUniform::identity(size_points, ppp));
         let paint = self.empty_paint_bind_group();
+        let null_state = state::null_bind_group(self);
         let uploaded: Vec<GpuMesh> = meshes
             .iter()
             .filter(|m| !m.indices.is_empty())
@@ -667,6 +741,7 @@ impl ChartGpu {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.set_bind_group(1, &paint, &[]);
+            pass.set_bind_group(2, &null_state, &[]);
             for m in &uploaded {
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
                 pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);

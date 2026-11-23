@@ -101,6 +101,8 @@ struct SceneState {
     anim: Option<build::AnimScene>,
     /// [`Chart::play_enter`]：下一次构建带 enter 动画。
     replay_enter: bool,
+    /// GPU 交互状态表达不了这张图（[`Chart::state_baked`]）：之后状态烘焙进场景。
+    state_baked: bool,
     /// GPU 后端（[`Chart::set_gpu`]）：有它时场景编译成 GPU buffer，没有时走 CPU 路径。
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::ChartGpu>,
@@ -149,6 +151,7 @@ impl Chart {
                 released: None,
                 anim: None,
                 replay_enter: false,
+                state_baked: false,
                 #[cfg(feature = "gpu")]
                 gpu: None,
             }),
@@ -226,6 +229,7 @@ impl Chart {
             fonts,
             self.options.pixel_ratio.max(0.5),
             true,
+            false,
         );
         Arc::new(AnimSource::new(plan.clone(), prepared, Arc::new(ir)))
     }
@@ -523,6 +527,16 @@ impl Chart {
     }
 }
 
+/// GPU 交互状态模式的样式摘要：只有 elementHoverScale（改几何），其余状态写 GPU 状态 buffer。
+pub(crate) fn hover_key(state: &ChartState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut hv: Vec<&str> = state.hover.iter().map(|s| &**s).collect();
+    hv.sort_unstable();
+    hv.hash(&mut h);
+    h.finish()
+}
+
 /// 只影响绘制的交互状态摘要（高亮、选中、图例高亮）：变了就重新细分。
 pub(crate) fn style_key(state: &ChartState) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -674,6 +688,17 @@ impl Chart {
         }
     }
 
+    /// 交互状态走 GPU 状态 buffer（P7）：GPU 后端，且这张图的状态样式 GPU 表达得了（像素场、效果组、
+    /// 渐变状态样式的图退回烘焙状态，见 [`Chart::state_baked`]）。
+    pub fn uses_gpu_state(&self) -> bool {
+        self.uses_gpu() && !self.sc.state_baked
+    }
+
+    /// 这张图的交互状态烘焙进场景（状态变化时重建；GPU 状态表达不了时）。
+    pub fn state_baked(&self) -> bool {
+        self.sc.state_baked
+    }
+
     /// 当前场景。
     pub fn scene(&self) -> Option<&Arc<ChartScene>> {
         self.sc.scene.as_ref()
@@ -699,6 +724,7 @@ impl Chart {
             ppp,
             self.sc.images_version,
             self.uses_gpu(),
+            self.uses_gpu_state(),
         )
     }
 
@@ -717,6 +743,7 @@ impl Chart {
             gpu: self.sc.gpu.clone(),
             anim_source: self.wants_anim(),
             anim: None,
+            gpu_state: self.uses_gpu_state(),
         })
     }
 
@@ -811,6 +838,7 @@ impl Chart {
             gpu: self.sc.gpu.clone(),
             anim_source: self.wants_anim(),
             anim,
+            gpu_state: key.gpu_state,
         })
     }
 
@@ -898,6 +926,10 @@ impl Chart {
         }
         if scene.timings.layout > Duration::ZERO {
             self.learn_build_time(scene.timings.total(), scene.rows);
+        }
+        if scene.key.gpu && !scene.key.gpu_state && self.uses_gpu_state() {
+            // 按 GPU 状态构建、但这张图表达不了（像素场、效果组）：之后烘焙状态。
+            self.sc.state_baked = true;
         }
         self.note_missing(scene.missing_images.clone());
         // GPU 场景的动画每帧只写时间（与数据量无关）；CPU 路径每帧要细分，只在小图上播放。
@@ -994,6 +1026,8 @@ impl Chart {
         }
         let anim = ms.zip(self.sc.anim.as_ref().map(|a| a.ir.clone()));
         #[cfg(feature = "gpu")]
+        self.sync_gpu_state(state);
+        #[cfg(feature = "gpu")]
         if let Some((ms, _)) = &anim
             && self.paint_gpu_anim(&painter, rect, *ms)
         {
@@ -1036,6 +1070,20 @@ impl Chart {
             None => {}
         }
         self.finish_show(ui, ctx, ppp, rect, response, state, now, build)
+    }
+
+    /// GPU 交互状态（P7）：把高亮 / 选中 / 图例 / 区域高亮 / 缩放窗口同步到当前场景的状态 buffer（动画场景共用）。
+    /// 状态没变时只做几次比较；变了只写变化的字（UI 线程 O(变化量)）。
+    #[cfg(feature = "gpu")]
+    fn sync_gpu_state(&self, state: &ChartState) {
+        let (Some(gpu), Some(scene)) = (&self.sc.gpu, &self.sc.scene) else {
+            return;
+        };
+        let Some(st) = scene.gpu.as_ref().and_then(|g| g.state.as_ref()) else {
+            return;
+        };
+        let zoom = crate::gpu::state::current_windows(&st.meta, state);
+        st.sync(&gpu.queue, state, &zoom);
     }
 
     /// GPU 场景：按层交替提交 paint 回调（GPU 层）与 egui 形状（文字、图片）。没有 GPU 场景时返回 `false`。

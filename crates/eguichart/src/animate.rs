@@ -217,6 +217,8 @@ pub struct AnimItem {
     pub slot: u32,
     /// pathIn：这个图元在所属图元路径上的起始长度。
     pub s0: f32,
+    /// 终点图元的标签（[`tag`]；交互状态按它找图元，P7）。退场的图元为 0（没有状态）。
+    pub tag: u32,
 }
 
 /// 配对用的 key。
@@ -1468,6 +1470,7 @@ impl AnimIr {
                 from: st.from[k].take(),
                 slot: st.slot_of[k],
                 s0: st.s0[k],
+                tag: to.ir.tags.get(k).copied().unwrap_or(0),
             });
         }
         let end_ms = b
@@ -1568,6 +1571,9 @@ impl AnimIr {
             prims,
             base_clip: self.base_clip,
             tags: Vec::new(),
+            marker_tags: Vec::new(),
+            aliases: Vec::new(),
+            ghosts: Vec::new(),
         }
     }
 
@@ -1840,6 +1846,7 @@ fn morph(
                 from: None,
                 slot: out_id,
                 s0: 0.0,
+                tag: 0,
             },
         ));
     }
@@ -1973,6 +1980,7 @@ fn exits(
                     from: from_p,
                     slot: id,
                     s0: 0.0,
+                    tag: 0,
                 },
             ));
         }

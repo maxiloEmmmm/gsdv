@@ -27,6 +27,8 @@ struct VertexOutput {
     @location(4) @interpolate(flat) fill: vec4<f32>,
     @location(5) @interpolate(flat) stroke: vec4<f32>,
     @location(6) @interpolate(flat) paint: u32,
+    // 交互状态的裁剪（缩放时裁到绘图区；state.wgsl）。
+    @location(11) @interpolate(flat) st_clip: vec4<f32>,
     // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
     @location(12) @interpolate(flat) anim: vec4<f32>,
     @location(13) anim_s: f32,
@@ -89,13 +91,18 @@ fn sd_sector(p: vec2<f32>, r0: f32, r1: f32, mid: f32, h: f32, erode: f32) -> f3
 }
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
-    return vs_core(vi, inst);
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
+    return out;
 }
 
 @vertex
-fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
-    var out = vs_core(vi, inst);
+fn vs_anim(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    let s = st_of(ii);
+    var out = vs_core(vi, st_apply(s, inst));
+    out.st_clip = s.plot;
     out.anim = fx;
     out.anim_s = 0.0;
     return out;
@@ -103,7 +110,7 @@ fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f3
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if !anim_keep(in.anim, in.anim_s, in.position) {
+    if !anim_keep(in.anim, in.anim_s, in.position) || !st_keep(in.st_clip, in.position) {
         discard;
     }
     let p = in.local;
@@ -131,4 +138,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let cs = coverage(abs(d) - sw * 0.5) * thin;
     let st = in.stroke * cs;
     return st + paint_fill(in.paint, in.position, in.fill) * cf * (1.0 - st.a);
+}
+
+// 交互状态（state.wgsl）。极坐标不缩放。
+fn st_apply(s: St, inst: Inst) -> Inst {
+    var o = inst;
+    o.fill = st_fill(s, inst.fill);
+    if (s.style.flags & 1u) != 0u {
+        o.paint = 0u;
+    }
+    o.stroke = st_stroke(s, inst.stroke);
+    o.stroke_width = select(st_width(s, inst.stroke_width), 0.0, s.state == 5u);
+    return o;
 }
