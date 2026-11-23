@@ -601,6 +601,66 @@ fn gpu_rects_sectors_areas_polygons_match_cpu() {
     assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
 }
 
+/// 列式快路径（≥ 1 万行的 point / interval / cell 不逐行建 `Element`）在 GPU 上与逐行建图元的 GPU 路径
+/// 逐像素相同（IR 相同；逐行路径与 CPU 的对照见上面各用例），散点另与 CPU 对照。
+#[test]
+fn gpu_columnar_marks_match_element_path() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let bars = format!(
+        r##"{{"type":"interval","data":[{}],"encode":{{"x":"m","y":"v","color":"s"}},"axis":false,
+            "transform":[{{"type":"stackY"}}]}}"##,
+        cat_rows(200, 60)
+    );
+    for (name, spec) in [
+        ("columnar_scatter_30k", scatter_spec(30_000)),
+        ("columnar_stacked_12k", bars),
+        ("columnar_cells_110x110", cells_spec(110)),
+    ] {
+        for scale in [2.0, 1.0] {
+            let mut images = Vec::new();
+            for columns_min in [0, usize::MAX] {
+                let mut chart = Chart::from_json(&spec).expect(name);
+                chart.set_columns_min(columns_min);
+                let mut img = None;
+                // 第二帧走层缓存（大图）。
+                for _ in 0..2 {
+                    img = Some(
+                        goff.render(&mut off, &mut chart, 480, 300, &state, scale)
+                            .expect("gpu render"),
+                    );
+                }
+                let scene = chart.scene().expect("scene");
+                assert_eq!(
+                    scene.plan.columns.len(),
+                    usize::from(columns_min == 0),
+                    "{name}"
+                );
+                images.push(img.expect("frame"));
+            }
+            let (strict, tolerant) = scores(&images[0], &images[1]);
+            println!(
+                "{name:<24} ppp {scale} columnar vs elements: strict {strict:.4} tolerant {tolerant:.4}"
+            );
+            assert_eq!(strict, 0.0, "{name}@{scale}");
+        }
+    }
+    let (strict, tolerant, c, _) = run_case(
+        &mut off,
+        &mut goff,
+        "columnar_scatter_30k",
+        &scatter_spec(30_000),
+        2.0,
+        2,
+    );
+    assert!(c[0] >= 30_000);
+    assert!(
+        strict <= 0.12 && tolerant <= 0.01,
+        "{strict:.4} / {tolerant:.4}"
+    );
+}
 /// 层缓存的显存预算：三张 25.6 MB 缓存的大图超出 64 MB 时回收最久没画的那张；它再被画时重新分配，图像不变。
 #[test]
 fn layer_cache_budget_evicts_least_recent_chart_and_reallocates() {
