@@ -174,8 +174,23 @@ pub fn rewrite_data(name: &str, spec: &mut Opt) {
     }
 }
 
-/// 注册了上面这些高阶 mark 的注册表。
+/// `sold-interval-custom-shape.ts` 的 `triangleShape`：柱子画成顶点在上边中点的三角形。
+fn triangle_shape(a: &termchart::shape::ShapeArgs) -> Opt {
+    let p = &a.points;
+    if p.len() < 4 {
+        return Opt::Null;
+    }
+    let pm = ((p[0].0 + p[1].0) / 2.0, p[0].1);
+    let d = format!(
+        "M {} {} L {} {} L {} {} Z",
+        pm.0, pm.1, p[2].0, p[2].1, p[3].0, p[3].1
+    );
+    opt! {"type" => "path", "style" => opt!{"d" => d, "fill" => a.color.to_string(), "stroke" => "#000"}}
+}
+
+/// 注册了上面这些高阶 mark 的注册表（图元形状闭包注册在全局）。
 pub fn registry() -> Registry {
+    termchart::shape::register("interval.triangleShape", triangle_shape);
     let mut r = Registry::default();
     r.register_composite("Pie", pie);
     r.register_composite("SpectralPie", spectral_pie);
@@ -199,6 +214,25 @@ pub fn rewrite(o: &mut Opt, registry: &Registry) {
                 .map(str::to_string);
             if let Some(n) = name {
                 o.obj_mut().set("type", Opt::from(n.as_str()));
+            }
+            // `style.shape` 是 JS 图形函数：换成同名的注册图元形状（`<mark>.<名字>`）。
+            let mark = o.get("type").str().unwrap_or("").to_string();
+            let shape = o
+                .at("style.shape")
+                .get("__unsupported_fn")
+                .str()
+                .and_then(|src| src.strip_prefix("function "))
+                .and_then(|rest| rest.split('(').next())
+                .map(str::trim)
+                .filter(|n| termchart::shape::registered(&mark, n).is_some())
+                .map(str::to_string);
+            if let Some(n) = shape {
+                let mut style = o.get("style").clone();
+                style.obj_mut().remove("shape");
+                let mut encode = o.get("encode").clone();
+                encode.obj_mut().set("shape", Opt::from(n.as_str()));
+                o.obj_mut().set("style", style);
+                o.obj_mut().set("encode", encode);
             }
             let keys: Vec<String> = o
                 .as_obj()
