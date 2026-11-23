@@ -2,8 +2,9 @@
 //!
 //! 移植自 AntV G2 v5（MIT）。
 
-use crate::canvas::{Canvas, LineStyle};
+use crate::canvas::LineStyle;
 use crate::plan::Label;
+use crate::scene::Sink;
 use crate::text::Measure;
 use crate::theme::{self, num};
 use egui::{Color32, Pos2, Rect, pos2, vec2};
@@ -588,7 +589,7 @@ pub fn transforms(
 }
 
 /// 画标签（多行标签按 `lineHeight` 排行）。
-pub fn paint(l: &Label, canvas: &mut Canvas<'_>) {
+pub fn paint(l: &Label, canvas: &mut dyn Sink<'_>) {
     if !l.show {
         return;
     }
@@ -597,7 +598,7 @@ pub fn paint(l: &Label, canvas: &mut Canvas<'_>) {
     });
 }
 
-fn paint_label(l: &Label, canvas: &mut Canvas<'_>) {
+fn paint_label(l: &Label, canvas: &mut dyn Sink<'_>) {
     if l.connector.len() >= 2 {
         let st = &l.style;
         let color = theme::style_color(st, "connectorStroke", &["connectorStrokeOpacity"], BLACK)

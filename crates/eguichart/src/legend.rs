@@ -1,7 +1,8 @@
 //! 图例（G2 `component/legendCategory.ts` / `legendContinuous.ts` + @antv/component 的默认外观）。
 
-use crate::canvas::{Canvas, Gradient, LineStyle};
+use crate::canvas::{Gradient, LineStyle};
 use crate::plan::{Comp, CompKind, LegendItem, Side};
+use crate::scene::Sink;
 use crate::shape::symbol;
 use crate::text::Measure;
 use crate::theme::{self, num, style_color};
@@ -312,7 +313,7 @@ pub fn finish_continuous(c: &mut Comp, view: &ViewPrep, scales: &[Scale], m: &Me
 }
 
 /// 画图例。
-pub fn paint(c: &Comp, view_scales: &[Scale], canvas: &mut Canvas<'_>, m: &Measure<'_>) {
+pub fn paint(c: &Comp, view_scales: &[Scale], canvas: &mut dyn Sink<'_>, m: &Measure<'_>) {
     match c.kind {
         CompKind::LegendCategory => paint_category(c, canvas),
         CompKind::LegendContinuous | CompKind::LegendBlock | CompKind::LegendSize => {
@@ -322,18 +323,18 @@ pub fn paint(c: &Comp, view_scales: &[Scale], canvas: &mut Canvas<'_>, m: &Measu
     }
 }
 
-fn paint_title(c: &Comp, canvas: &mut Canvas<'_>) -> f32 {
+fn paint_title(c: &Comp, canvas: &mut dyn Sink<'_>) -> f32 {
     let st = &c.style;
     let Some(t) = &c.title else { return 0.0 };
     let fs = num(st, "titleFontSize", 12.0) as f32;
     let color =
         style_color(st, "titleFill", &["titleFillOpacity"], BLACK).unwrap_or(Color32::TRANSPARENT);
-    let h = canvas.metrics.height(fs);
+    let h = canvas.metrics().height(fs);
     canvas.text(t, c.bbox.min, fs, color, vec2(0.0, 0.0), 0.0, false);
     h + num(st, "titleSpacing", 4.0) as f32
 }
 
-fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
+fn paint_category(c: &Comp, canvas: &mut dyn Sink<'_>) {
     let st = &c.style;
     paint_title(c, canvas);
     let marker = num(st, "itemMarkerSize", 8.0) as f32;
@@ -392,7 +393,7 @@ fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
                 termchart::shape::Affine::translate(f64::from(center.x), f64::from(center.y)),
                 color,
             );
-        } else if crate::image::is_image_src(&it.marker, canvas.images) {
+        } else if crate::image::is_image_src(&it.marker, canvas.images()) {
             // 图片标记：标记大小的方块（G2 image marker）。
             let r = Rect::from_center_size(center, vec2(marker, marker));
             let quad = [
@@ -466,7 +467,7 @@ fn paint_category(c: &Comp, canvas: &mut Canvas<'_>) {
     }
 }
 
-fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut Canvas<'_>, m: &Measure<'_>) {
+fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut dyn Sink<'_>, m: &Measure<'_>) {
     let st = &c.style;
     let Some(&si) = c.scales.first() else { return };
     let s = &scales[si];

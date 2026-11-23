@@ -44,6 +44,7 @@ pub mod offscreen;
 pub mod paint;
 pub mod path;
 pub mod plan;
+pub mod scene;
 pub mod shape;
 pub mod style;
 pub mod text;

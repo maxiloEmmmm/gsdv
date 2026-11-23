@@ -1,0 +1,415 @@
+//! 场景 IR：图元词汇 [`Sink`] 与它的两个实现。
+//!
+//! - [`TessSink`]（原 `Canvas`）：CPU 路径，把图元直接细分成 egui `Mesh` / `Shape`。它也是离屏 PNG 的参照。
+//! - [`SceneSink`]：把图元记录成 [`SceneIr`]（与后端无关的图元列表）。[`SceneIr::replay`] 可以把它重放到
+//!   任意 `Sink`；重放到 `TessSink` 的结果与直接画逐字节相同（测试保证）。GPU 后端（P2 起）消费同一份 IR。
+//!
+//! `shape.rs`、`paint.rs`、`axis.rs`、`legend.rs`、`label.rs`、`gtree.rs`、`liquid.rs`、`tooltip.rs`
+//! 都面向 `&mut dyn Sink` 编程：每种 mark × shape 的画法只写一份。设计见 `docs/eguichart-gpu-design.md` §3.2。
+
+use crate::canvas::{Gradient, LineStyle};
+use crate::text::{Fonts, TextMetrics};
+use egui::epaint::Mesh;
+use egui::{Color32, Pos2, Rect, Shape, Vec2};
+use termchart::image::ImageStore;
+
+pub use crate::canvas::TessSink;
+
+/// 图元接收者（方法与原 `Canvas` 一致）。`'a` 是字体 / 图片仓库的借用期。
+pub trait Sink<'a> {
+    /// 字体（排版、测量）。
+    fn fonts(&self) -> &'a dyn Fonts;
+    /// 文字框度量。
+    fn metrics(&self) -> TextMetrics;
+    /// 宿主提供的图片。
+    fn images(&self) -> Option<&'a ImageStore>;
+    /// 整体不透明度（动画、淡入）。
+    fn alpha(&self) -> f32;
+    /// 设整体不透明度（之后的图元生效）。
+    fn set_alpha(&mut self, alpha: f32);
+    /// 多行文字行距（G `lineHeight`）；`None` 用字体行高。
+    fn line_height(&self) -> Option<f32>;
+    /// 设多行文字行距。
+    fn set_line_height(&mut self, line_height: Option<f32>);
+    /// 当前裁剪区域。
+    fn clip(&self) -> Rect;
+    /// 换裁剪区域。
+    fn set_clip(&mut self, clip: Rect);
+    /// 直接加一个形状（保持顺序）。
+    fn shape(&mut self, shape: Shape);
+    /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
+    fn append_mesh(&mut self, mesh: &Mesh);
+    /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
+    fn image(&mut self, src: &str, quad: [Pos2; 4], opacity: f32) -> bool;
+    /// 图片的像素宽高（就绪时）。
+    fn image_size(&mut self, src: &str) -> Option<[usize; 2]>;
+    /// 填充任意简单多边形。
+    fn fill(&mut self, pts: &[Pos2], color: Color32);
+    /// 按奇偶规则填充多个环。
+    fn fill_rings(&mut self, rings: &[Vec<Pos2>], color: Color32);
+    /// 按点着色填充。
+    fn fill_with(&mut self, pts: &[Pos2], color: &dyn Fn(Pos2) -> Color32);
+    /// 渐变填充。
+    fn fill_gradient(&mut self, pts: &[Pos2], gradient: &Gradient);
+    /// 折线 / 闭合线。
+    fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle);
+    /// 线段。
+    fn line(&mut self, a: Pos2, b: Pos2, style: &LineStyle) {
+        self.stroke(&[a, b], false, style);
+    }
+    /// 圆。
+    fn circle(&mut self, c: Pos2, r: f32, fill: Option<Color32>, stroke: Option<(f32, Color32)>);
+    /// 矩形（四角半径：左上、右上、右下、左下）。
+    fn rect(
+        &mut self,
+        r: Rect,
+        radius: [f32; 4],
+        fill: Option<Color32>,
+        stroke: Option<(f32, Color32)>,
+    );
+    /// 文字：`anchor` 是文字框上的比例点（0,0 左上），旋转绕锚点。返回文字框（旋转时为包围盒）。
+    fn text(
+        &mut self,
+        text: &str,
+        pos: Pos2,
+        size: f32,
+        color: Color32,
+        anchor: Vec2,
+        rotate: f32,
+        bold: bool,
+    ) -> Rect;
+}
+
+impl<'a> dyn Sink<'a> + '_ {
+    /// 在 `line_height` 行距下执行 `f`（G 文字的 `lineHeight` 样式），之后恢复。
+    pub fn with_line_height<R>(&mut self, lh: Option<f64>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.line_height();
+        if let Some(lh) = lh.filter(|v| *v > 0.0) {
+            self.set_line_height(Some(lh as f32));
+        }
+        let out = f(self);
+        self.set_line_height(prev);
+        out
+    }
+}
+
+/// 一个图元（[`SceneSink`] 记录、[`SceneIr::replay`] 重放）。颜色是记录时的原值，
+/// 整体不透明度由前面的 [`Prim::Alpha`] 给出（文字、图片、`fill_with` 记录时已乘上）。
+#[derive(Clone, Debug)]
+pub enum Prim {
+    /// 换裁剪区域。
+    Clip(Rect),
+    /// 换整体不透明度。
+    Alpha(f32),
+    /// 已定位的 egui 形状（文字、图片、宿主形状）。
+    Shape(Shape),
+    /// 记录时已细分好的网格（`fill_with`：按点着色的闭包不能记录），并进当前批次。
+    Mesh(Mesh),
+    /// 多边形填充。
+    Fill {
+        /// 顶点。
+        pts: Vec<Pos2>,
+        /// 颜色。
+        color: Color32,
+    },
+    /// 多环填充（奇偶规则）。
+    FillRings {
+        /// 环。
+        rings: Vec<Vec<Pos2>>,
+        /// 颜色。
+        color: Color32,
+    },
+    /// 渐变填充。
+    FillGradient {
+        /// 顶点。
+        pts: Vec<Pos2>,
+        /// 渐变。
+        gradient: Gradient,
+    },
+    /// 折线。
+    Stroke {
+        /// 顶点。
+        pts: Vec<Pos2>,
+        /// 是否闭合。
+        closed: bool,
+        /// 线型。
+        style: LineStyle,
+    },
+    /// 圆。
+    Circle {
+        /// 圆心。
+        center: Pos2,
+        /// 半径。
+        radius: f32,
+        /// 填充。
+        fill: Option<Color32>,
+        /// 描边（宽度、颜色）。
+        stroke: Option<(f32, Color32)>,
+    },
+    /// 矩形。
+    Rect {
+        /// 矩形。
+        rect: Rect,
+        /// 四角半径。
+        radius: [f32; 4],
+        /// 填充。
+        fill: Option<Color32>,
+        /// 描边（宽度、颜色）。
+        stroke: Option<(f32, Color32)>,
+    },
+}
+
+/// 记录下来的一张图的图元（局部坐标，原点为图表左上角）。
+#[derive(Clone, Debug)]
+pub struct SceneIr {
+    /// 图元，按绘制顺序。
+    pub prims: Vec<Prim>,
+    /// 记录开始时的裁剪区域。
+    pub base_clip: Rect,
+}
+
+impl SceneIr {
+    /// 把图元按顺序重放到 `sink`（`sink` 的裁剪区域与不透明度会被改写，结束时恢复成记录开始时的值）。
+    pub fn replay(&self, sink: &mut dyn Sink<'_>) {
+        sink.set_clip(self.base_clip);
+        sink.set_alpha(1.0);
+        for prim in &self.prims {
+            match prim {
+                Prim::Clip(r) => sink.set_clip(*r),
+                Prim::Alpha(a) => sink.set_alpha(*a),
+                Prim::Shape(s) => sink.shape(s.clone()),
+                Prim::Mesh(m) => sink.append_mesh(m),
+                Prim::Fill { pts, color } => sink.fill(pts, *color),
+                Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
+                Prim::FillGradient { pts, gradient } => sink.fill_gradient(pts, gradient),
+                Prim::Stroke { pts, closed, style } => sink.stroke(pts, *closed, style),
+                Prim::Circle {
+                    center,
+                    radius,
+                    fill,
+                    stroke,
+                } => sink.circle(*center, *radius, *fill, *stroke),
+                Prim::Rect {
+                    rect,
+                    radius,
+                    fill,
+                    stroke,
+                } => sink.rect(*rect, *radius, *fill, *stroke),
+            }
+        }
+        sink.set_alpha(1.0);
+        sink.set_clip(self.base_clip);
+    }
+
+    /// 图元个数（不含裁剪 / 不透明度切换）。
+    pub fn len(&self) -> usize {
+        self.prims
+            .iter()
+            .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)))
+            .count()
+    }
+
+    /// 没有图元。
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// 记录图元的 `Sink`（场景构建）。
+pub struct SceneSink<'a> {
+    fonts: &'a dyn Fonts,
+    metrics: TextMetrics,
+    images: Option<&'a ImageStore>,
+    alpha: f32,
+    line_height: Option<f32>,
+    clip: Rect,
+    feather: f32,
+    ir: SceneIr,
+    /// 有图片还在后台解码。
+    pub pending_images: bool,
+    /// 还缺的图片地址。
+    pub missing_images: Vec<String>,
+}
+
+impl<'a> SceneSink<'a> {
+    /// 新记录器（参数与 [`TessSink::new`] 相同）。
+    pub fn new(
+        fonts: &'a dyn Fonts,
+        metrics: TextMetrics,
+        pixels_per_point: f32,
+        clip: Rect,
+        images: Option<&'a ImageStore>,
+    ) -> Self {
+        SceneSink {
+            fonts,
+            metrics,
+            images,
+            alpha: 1.0,
+            line_height: None,
+            clip,
+            feather: 1.0 / pixels_per_point,
+            ir: SceneIr {
+                prims: Vec::new(),
+                base_clip: clip,
+            },
+            pending_images: false,
+            missing_images: Vec::new(),
+        }
+    }
+
+    /// 结束，返回记录的图元。
+    pub fn finish(self) -> SceneIr {
+        self.ir
+    }
+
+    fn push(&mut self, prim: Prim) {
+        self.ir.prims.push(prim);
+    }
+}
+
+impl<'a> Sink<'a> for SceneSink<'a> {
+    fn fonts(&self) -> &'a dyn Fonts {
+        self.fonts
+    }
+    fn metrics(&self) -> TextMetrics {
+        self.metrics
+    }
+    fn images(&self) -> Option<&'a ImageStore> {
+        self.images
+    }
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+    fn set_alpha(&mut self, alpha: f32) {
+        if alpha != self.alpha {
+            self.alpha = alpha;
+            self.push(Prim::Alpha(alpha));
+        }
+    }
+    fn line_height(&self) -> Option<f32> {
+        self.line_height
+    }
+    fn set_line_height(&mut self, line_height: Option<f32>) {
+        self.line_height = line_height;
+    }
+    fn clip(&self) -> Rect {
+        self.clip
+    }
+    fn set_clip(&mut self, clip: Rect) {
+        if clip != self.clip {
+            self.clip = clip;
+            self.push(Prim::Clip(clip));
+        }
+    }
+    fn shape(&mut self, shape: Shape) {
+        self.push(Prim::Shape(shape));
+    }
+    fn append_mesh(&mut self, mesh: &Mesh) {
+        if !mesh.is_empty() {
+            self.push(Prim::Mesh(mesh.clone()));
+        }
+    }
+    fn image(&mut self, src: &str, quad: [Pos2; 4], opacity: f32) -> bool {
+        match crate::canvas::image_mesh(
+            self.fonts,
+            self.images,
+            self.alpha,
+            src,
+            quad,
+            opacity,
+            &mut self.pending_images,
+            &mut self.missing_images,
+        ) {
+            Some(mesh) => {
+                self.shape(mesh);
+                true
+            }
+            None => false,
+        }
+    }
+    fn image_size(&mut self, src: &str) -> Option<[usize; 2]> {
+        crate::canvas::image_size(self.fonts, self.images, src)
+    }
+    fn fill(&mut self, pts: &[Pos2], color: Color32) {
+        self.push(Prim::Fill {
+            pts: pts.to_vec(),
+            color,
+        });
+    }
+    fn fill_rings(&mut self, rings: &[Vec<Pos2>], color: Color32) {
+        self.push(Prim::FillRings {
+            rings: rings.to_vec(),
+            color,
+        });
+    }
+    fn fill_with(&mut self, pts: &[Pos2], color: &dyn Fn(Pos2) -> Color32) {
+        let mut mesh = Mesh::default();
+        crate::canvas::fill_with_into(&mut mesh, pts, color, self.alpha, self.feather);
+        if !mesh.is_empty() {
+            self.push(Prim::Mesh(mesh));
+        }
+    }
+    fn fill_gradient(&mut self, pts: &[Pos2], gradient: &Gradient) {
+        self.push(Prim::FillGradient {
+            pts: pts.to_vec(),
+            gradient: gradient.clone(),
+        });
+    }
+    fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle) {
+        self.push(Prim::Stroke {
+            pts: pts.to_vec(),
+            closed,
+            style: style.clone(),
+        });
+    }
+    fn circle(&mut self, c: Pos2, r: f32, fill: Option<Color32>, stroke: Option<(f32, Color32)>) {
+        self.push(Prim::Circle {
+            center: c,
+            radius: r,
+            fill,
+            stroke,
+        });
+    }
+    fn rect(
+        &mut self,
+        r: Rect,
+        radius: [f32; 4],
+        fill: Option<Color32>,
+        stroke: Option<(f32, Color32)>,
+    ) {
+        self.push(Prim::Rect {
+            rect: r,
+            radius,
+            fill,
+            stroke,
+        });
+    }
+    fn text(
+        &mut self,
+        text: &str,
+        pos: Pos2,
+        size: f32,
+        color: Color32,
+        anchor: Vec2,
+        rotate: f32,
+        bold: bool,
+    ) -> Rect {
+        let (shapes, rect) = crate::canvas::layout_text(
+            self.fonts,
+            self.metrics,
+            self.line_height,
+            self.alpha,
+            text,
+            pos,
+            size,
+            color,
+            anchor,
+            rotate,
+            bold,
+        );
+        for s in shapes {
+            self.push(Prim::Shape(Shape::Text(s)));
+        }
+        rect
+    }
+}

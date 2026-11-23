@@ -1,9 +1,10 @@
 //! tooltip 浮层、十字线、系列标记点与框选遮罩（G2 `interaction/tooltip.ts` 的默认外观：白底圆角
 //! 阴影框，标题 + 每项「色点 名字 …… 值」）。
 
-use crate::canvas::{Canvas, LineStyle};
+use crate::canvas::LineStyle;
 use crate::interact::{self, view_at};
 use crate::plan::Plan;
+use crate::scene::Sink;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use termchart::model::Element;
 use termchart::opts::Opt;
@@ -131,7 +132,7 @@ fn brush_options(inter: &Opt) -> Opt {
 
 /// 框选遮罩（`maskFill` 默认 #777、`maskOpacity` 默认 0.3）与两端手柄（`maskHandleWRender` /
 /// `maskHandleERender`：G 图形树相对边的中点，或注册的图形闭包按画布 px 调用）。
-fn paint_brush_mask(canvas: &mut Canvas<'_>, inter: &Opt, r: Rect) {
+fn paint_brush_mask(canvas: &mut dyn Sink<'_>, inter: &Opt, r: Rect) {
     let o = brush_options(inter);
     let opacity = o.get("maskOpacity").num().unwrap_or(0.3) as f32;
     let fill = o
@@ -183,7 +184,7 @@ fn paint_brush_mask(canvas: &mut Canvas<'_>, inter: &Opt, r: Rect) {
 }
 
 /// 画浮层（局部坐标 + `offset`）。
-pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut Canvas<'_>, offset: Vec2) {
+pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>, offset: Vec2) {
     // 框选遮罩。
     if let Some((a, b)) = state.brush {
         let (a, b) = (
@@ -216,8 +217,8 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut Canvas<'_>, o
     let p = pos2(f32::from(x), f32::from(y)) + offset;
     let fs = 12.0;
     let m = crate::text::Measure {
-        fonts: canvas.fonts,
-        metrics: canvas.metrics,
+        fonts: canvas.fonts(),
+        metrics: canvas.metrics(),
     };
     let line_h = 20.0f32;
     let pad = 12.0f32;

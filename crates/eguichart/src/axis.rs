@@ -1,8 +1,9 @@
 //! 坐标轴（G2 `component/axis.ts` + @antv/component Axis 的默认外观）：刻度、标签、网格、轴线、标题。
 //! 直角坐标的横竖轴、平行坐标轴、极坐标的圆弧轴（axisArc）与径向轴（axisLinear）、雷达轴。
 
-use crate::canvas::{Canvas, Cap, LineStyle};
+use crate::canvas::{Cap, LineStyle};
 use crate::plan::{Comp, CompKind, Side, Tick};
+use crate::scene::Sink;
 use crate::text::Measure;
 use crate::theme::{num, style_color};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -424,7 +425,7 @@ fn label_color(c: &Comp) -> egui::Color32 {
 }
 
 /// 画网格（在图元之下）。
-pub fn paint_grid(c: &Comp, canvas: &mut Canvas<'_>) {
+pub fn paint_grid(c: &Comp, canvas: &mut dyn Sink<'_>) {
     if !c.grid || !c.kind.is_axis() {
         return;
     }
@@ -481,7 +482,7 @@ pub fn paint_grid(c: &Comp, canvas: &mut Canvas<'_>) {
 }
 
 /// 画坐标轴（轴线、刻度、标签、标题）。
-pub fn paint(c: &Comp, canvas: &mut Canvas<'_>) {
+pub fn paint(c: &Comp, canvas: &mut dyn Sink<'_>) {
     let st = &c.style;
     // 轴线：主题 `line: false` 时不画（G2 画成透明）。
     if st.get("line").bool() == Some(true) && c.line.len() >= 2 {

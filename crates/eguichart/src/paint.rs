@@ -1,8 +1,9 @@
 //! 整张图的绘制顺序：背景 → 网格 → 图元 → 数据标签 → 坐标轴 → 图例 → 标题 / slider / scrollbar。
 //! 交互状态（高亮、选中、图例过滤）按 G2 的状态样式叠加。
 
-use crate::canvas::{Canvas, LineStyle};
+use crate::canvas::LineStyle;
 use crate::plan::{Comp, CompKind, Plan, ViewPlan};
+use crate::scene::Sink;
 use crate::style::{ElemStyle, Paint};
 use crate::text::Measure;
 use crate::theme::{self, num, style_color};
@@ -122,11 +123,11 @@ pub struct PaintInput<'a> {
 }
 
 /// 画整张图（不含 tooltip 等浮层）。
-pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
+pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
     let plan = input.plan;
     let m = Measure {
-        fonts: canvas.fonts,
-        metrics: canvas.metrics,
+        fonts: canvas.fonts(),
+        metrics: canvas.metrics(),
     };
     let full = Rect::from_min_size(pos2(0.0, 0.0), plan.size);
     let base_clip = canvas.clip();
@@ -170,11 +171,11 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
                 let s = elem_state(el, input.state, legend_active.as_deref());
                 let st = apply_state(st, s, opts);
                 let a = input.alpha.and_then(|a| a.get(i)).copied().unwrap_or(1.0);
-                canvas.alpha = a;
+                canvas.set_alpha(a);
                 let prev = (id > range.start).then(|| elements.get(i - 1)).flatten();
                 let next = (id + 1 < range.end).then(|| elements.get(i + 1)).flatten();
                 crate::shape::paint(el, &st, kind, opts, view, canvas, (prev, next));
-                canvas.alpha = 1.0;
+                canvas.set_alpha(1.0);
             }
             if mark_clip {
                 canvas.set_clip(base_clip);
@@ -189,9 +190,9 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
                 .and_then(|a| a.get(l.element as usize))
                 .copied()
                 .unwrap_or(1.0);
-            canvas.alpha = a;
+            canvas.set_alpha(a);
             crate::label::paint(l, canvas);
-            canvas.alpha = 1.0;
+            canvas.set_alpha(1.0);
         }
         for c in &view.comps {
             paint_component(c, view, canvas, &m);
@@ -201,7 +202,7 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut Canvas<'_>) {
 }
 
 /// 画一个组件。
-pub fn paint_component(c: &Comp, view: &ViewPlan, canvas: &mut Canvas<'_>, m: &Measure<'_>) {
+pub fn paint_component(c: &Comp, view: &ViewPlan, canvas: &mut dyn Sink<'_>, m: &Measure<'_>) {
     match c.kind {
         k if k.is_axis() => crate::axis::paint(c, canvas),
         k if k.is_legend() => crate::legend::paint(c, &view.scales, canvas, m),
@@ -212,7 +213,7 @@ pub fn paint_component(c: &Comp, view: &ViewPlan, canvas: &mut Canvas<'_>, m: &M
     }
 }
 
-fn paint_title(c: &Comp, canvas: &mut Canvas<'_>) {
+fn paint_title(c: &Comp, canvas: &mut dyn Sink<'_>) {
     let st = &c.style;
     let Some(title) = &c.title else { return };
     let b = c.bbox;
@@ -233,7 +234,7 @@ fn paint_title(c: &Comp, canvas: &mut Canvas<'_>) {
         let sfs = num(st, "subtitleFontSize", 12.0) as f32;
         let sc = style_color(st, "subtitleFill", &["subtitleFillOpacity"], BLACK)
             .unwrap_or(Color32::GRAY);
-        let y = b.min.y + canvas.metrics.height(fs) + num(st, "spacing", 8.0) as f32;
+        let y = b.min.y + canvas.metrics().height(fs) + num(st, "spacing", 8.0) as f32;
         canvas.text(sub, pos2(x, y), sfs, sc, vec2(ax, 0.0), 0.0, false);
     }
     let _ = r;
@@ -274,7 +275,7 @@ pub fn window_rect(c: &Comp, track: Rect) -> Rect {
 /// G 图形树（坐标相对手柄中心）。返回是否画了。
 fn paint_handle_icon(
     c: &Comp,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     center: egui::Pos2,
     index: usize,
     size: f32,
@@ -322,7 +323,7 @@ fn paint_handle_icon(
     true
 }
 
-fn paint_slider(c: &Comp, canvas: &mut Canvas<'_>) {
+fn paint_slider(c: &Comp, canvas: &mut dyn Sink<'_>) {
     let st = &c.style;
     let size = num(st, "trackSize", 16.0) as f32;
     let track = slider_track(c, size);
@@ -436,7 +437,7 @@ fn sel_color(st: &Opt) -> Color32 {
     .unwrap_or(Color32::TRANSPARENT)
 }
 
-fn paint_scrollbar(c: &Comp, canvas: &mut Canvas<'_>) {
+fn paint_scrollbar(c: &Comp, canvas: &mut dyn Sink<'_>) {
     let st = &c.style;
     let size = num(st, "trackSize", 6.0) as f32;
     let track = slider_track(c, size);

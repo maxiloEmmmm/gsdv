@@ -117,8 +117,11 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 /// 绘制输出：（裁剪区域，形状）。
 pub type Output = Vec<(Rect, Shape)>;
 
-/// 批量画布。
-pub struct Canvas<'a> {
+/// 旧名字（[`TessSink`]）。
+pub type Canvas<'a> = TessSink<'a>;
+
+/// 批量画布：CPU 路径的 [`Sink`](crate::scene::Sink)（细分成 egui `Mesh` / `Shape`）。
+pub struct TessSink<'a> {
     /// 字体。
     pub fonts: &'a dyn Fonts,
     /// 文字框度量。
@@ -140,7 +143,7 @@ pub struct Canvas<'a> {
     pub line_height: Option<f32>,
 }
 
-impl<'a> Canvas<'a> {
+impl<'a> TessSink<'a> {
     /// 新画布。
     pub fn new(
         fonts: &'a dyn Fonts,
@@ -149,7 +152,7 @@ impl<'a> Canvas<'a> {
         clip: Rect,
     ) -> Self {
         let options = TessellationOptions::default();
-        Canvas {
+        TessSink {
             fonts,
             metrics,
             tess: Tessellator::new(pixels_per_point, options, [1, 1], Vec::new()),
@@ -205,46 +208,33 @@ impl<'a> Canvas<'a> {
 
     /// 画一张图片到四边形（左上、右上、右下、左下）。图片还没就绪时记下（解码中 / 缺图），返回是否画了。
     pub fn image(&mut self, src: &str, quad: [Pos2; 4], opacity: f32) -> bool {
-        match self.fonts.image(src, self.images) {
-            crate::image::Tex::Ready(tex, _) => {
-                let tint = self.a(Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
-                let mut mesh = Mesh::with_texture(tex);
-                let uv = [
-                    pos2(0.0, 0.0),
-                    pos2(1.0, 0.0),
-                    pos2(1.0, 1.0),
-                    pos2(0.0, 1.0),
-                ];
-                for (p, uv) in quad.iter().zip(uv) {
-                    mesh.vertices.push(egui::epaint::Vertex {
-                        pos: *p,
-                        uv,
-                        color: tint,
-                    });
-                }
-                mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-                self.shape(Shape::Mesh(Arc::new(mesh)));
+        match image_mesh(
+            self.fonts,
+            self.images,
+            self.alpha,
+            src,
+            quad,
+            opacity,
+            &mut self.pending_images,
+            &mut self.missing_images,
+        ) {
+            Some(shape) => {
+                self.shape(shape);
                 true
             }
-            crate::image::Tex::Pending => {
-                self.pending_images = true;
-                false
-            }
-            crate::image::Tex::Missing => {
-                let s = src.trim();
-                if termchart::image::needs_host(s) && !self.missing_images.iter().any(|m| m == s) {
-                    self.missing_images.push(s.to_string());
-                }
-                false
-            }
+            None => false,
         }
     }
 
     /// 图片的像素宽高（就绪时）。
     pub fn image_size(&mut self, src: &str) -> Option<[usize; 2]> {
-        match self.fonts.image(src, self.images) {
-            crate::image::Tex::Ready(_, size) => Some(size),
-            _ => None,
+        image_size(self.fonts, self.images, src)
+    }
+
+    /// 并入一块已细分的网格（与前后的几何同一批次）。
+    pub fn append_mesh(&mut self, mesh: &Mesh) {
+        if !mesh.is_empty() {
+            self.mesh.append_ref(mesh);
         }
     }
 
@@ -283,19 +273,7 @@ impl<'a> Canvas<'a> {
 
     /// 按点着色填充（渐变）。
     pub fn fill_with(&mut self, pts: &[Pos2], color: impl Fn(Pos2) -> Color32) {
-        if pts.len() < 3 {
-            return;
-        }
-        let alpha = self.alpha;
-        let f = |p: Pos2| {
-            let c = color(p);
-            if alpha >= 1.0 {
-                c
-            } else {
-                c.gamma_multiply(alpha.max(0.0))
-            }
-        };
-        fill_polygon(&mut self.mesh, pts, f, self.feather);
+        fill_with_into(&mut self.mesh, pts, &color, self.alpha, self.feather);
     }
 
     /// 渐变填充：先把多边形沿渐变方向细分，保证颜色变化平滑。
@@ -498,53 +476,261 @@ impl<'a> Canvas<'a> {
         rotate: f32,
         bold: bool,
     ) -> Rect {
-        let color = self.a(color);
-        if text.is_empty() || color.a() == 0 {
-            return Rect::NOTHING;
-        }
-        let lines: Vec<&str> = text.split('\n').collect();
-        let line_h = self.line_height.unwrap_or(size * 1.2);
-        let box_h = self.metrics.height(size) + (lines.len() - 1) as f32 * line_h;
-        let galleys: Vec<_> = lines
-            .iter()
-            .map(|l| self.fonts.galley(l, size, bold, color))
-            .collect();
-        let w = galleys.iter().map(|g| g.rect.width()).fold(0.0, f32::max);
-        let (sin, cos) = rotate.sin_cos();
-        let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-        let faux_bold = bold && !self.fonts.has_bold();
-        self.flush();
-        for (i, g) in galleys.into_iter().enumerate() {
-            let gw = g.rect.width();
-            let gh = g.rect.height();
-            // 行内水平对齐按锚点比例（多行文字每行各自对齐）。
-            let line_top =
-                (box_h - (lines.len() - 1) as f32 * line_h - gh) / 2.0 + i as f32 * line_h;
-            // 这一行左上角相对锚点的位置（未旋转），再绕锚点旋转。
-            let d = vec2(
-                (w - gw) * anchor.x - anchor.x * w,
-                line_top - anchor.y * box_h,
-            );
-            let top_left = pos + rot(d);
-            let mut shape = TextShape::new(top_left, g.clone(), color);
-            shape.angle = rotate;
-            self.out.push((self.clip, Shape::Text(shape)));
-            if faux_bold {
-                let mut s2 = TextShape::new(top_left + rot(vec2(size * 0.05, 0.0)), g, color);
-                s2.angle = rotate;
-                self.out.push((self.clip, Shape::Text(s2)));
+        let (shapes, rect) = layout_text(
+            self.fonts,
+            self.metrics,
+            self.line_height,
+            self.alpha,
+            text,
+            pos,
+            size,
+            color,
+            anchor,
+            rotate,
+            bold,
+        );
+        if !shapes.is_empty() {
+            self.flush();
+            for shape in shapes {
+                self.out.push((self.clip, Shape::Text(shape)));
             }
         }
-        // 返回未旋转时的文字框（旋转时为包围盒）。
-        let corners = [
-            vec2(0.0, 0.0),
-            vec2(w, 0.0),
-            vec2(0.0, box_h),
-            vec2(w, box_h),
-        ];
-        let origin = vec2(anchor.x * w, anchor.y * box_h);
-        Rect::from_points(&corners.map(|c| pos + rot(c - origin)))
+        rect
     }
+}
+
+impl<'a> crate::scene::Sink<'a> for TessSink<'a> {
+    fn fonts(&self) -> &'a dyn Fonts {
+        self.fonts
+    }
+    fn metrics(&self) -> TextMetrics {
+        self.metrics
+    }
+    fn images(&self) -> Option<&'a termchart::image::ImageStore> {
+        self.images
+    }
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+    fn set_alpha(&mut self, alpha: f32) {
+        self.alpha = alpha;
+    }
+    fn line_height(&self) -> Option<f32> {
+        self.line_height
+    }
+    fn set_line_height(&mut self, line_height: Option<f32>) {
+        self.line_height = line_height;
+    }
+    fn clip(&self) -> Rect {
+        self.clip
+    }
+    fn set_clip(&mut self, clip: Rect) {
+        TessSink::set_clip(self, clip);
+    }
+    fn shape(&mut self, shape: Shape) {
+        TessSink::shape(self, shape);
+    }
+    fn append_mesh(&mut self, mesh: &Mesh) {
+        TessSink::append_mesh(self, mesh);
+    }
+    fn image(&mut self, src: &str, quad: [Pos2; 4], opacity: f32) -> bool {
+        TessSink::image(self, src, quad, opacity)
+    }
+    fn image_size(&mut self, src: &str) -> Option<[usize; 2]> {
+        TessSink::image_size(self, src)
+    }
+    fn fill(&mut self, pts: &[Pos2], color: Color32) {
+        TessSink::fill(self, pts, color);
+    }
+    fn fill_rings(&mut self, rings: &[Vec<Pos2>], color: Color32) {
+        TessSink::fill_rings(self, rings, color);
+    }
+    fn fill_with(&mut self, pts: &[Pos2], color: &dyn Fn(Pos2) -> Color32) {
+        fill_with_into(&mut self.mesh, pts, color, self.alpha, self.feather);
+    }
+    fn fill_gradient(&mut self, pts: &[Pos2], gradient: &Gradient) {
+        TessSink::fill_gradient(self, pts, gradient);
+    }
+    fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle) {
+        TessSink::stroke(self, pts, closed, style);
+    }
+    fn line(&mut self, a: Pos2, b: Pos2, style: &LineStyle) {
+        TessSink::line(self, a, b, style);
+    }
+    fn circle(&mut self, c: Pos2, r: f32, fill: Option<Color32>, stroke: Option<(f32, Color32)>) {
+        TessSink::circle(self, c, r, fill, stroke);
+    }
+    fn rect(
+        &mut self,
+        r: Rect,
+        radius: [f32; 4],
+        fill: Option<Color32>,
+        stroke: Option<(f32, Color32)>,
+    ) {
+        TessSink::rect(self, r, radius, fill, stroke);
+    }
+    fn text(
+        &mut self,
+        text: &str,
+        pos: Pos2,
+        size: f32,
+        color: Color32,
+        anchor: Vec2,
+        rotate: f32,
+        bold: bool,
+    ) -> Rect {
+        TessSink::text(self, text, pos, size, color, anchor, rotate, bold)
+    }
+}
+
+/// 整体不透明度乘到颜色上。
+fn with_alpha(c: Color32, alpha: f32) -> Color32 {
+    if alpha >= 1.0 {
+        c
+    } else {
+        c.gamma_multiply(alpha.max(0.0))
+    }
+}
+
+/// 图片四边形网格（两个 `Sink` 共用）。没就绪时记下（解码中 / 缺图），返回 `None`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn image_mesh(
+    fonts: &dyn Fonts,
+    images: Option<&termchart::image::ImageStore>,
+    alpha: f32,
+    src: &str,
+    quad: [Pos2; 4],
+    opacity: f32,
+    pending_images: &mut bool,
+    missing_images: &mut Vec<String>,
+) -> Option<Shape> {
+    match fonts.image(src, images) {
+        crate::image::Tex::Ready(tex, _) => {
+            let tint = with_alpha(
+                Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)),
+                alpha,
+            );
+            let mut mesh = Mesh::with_texture(tex);
+            let uv = [
+                pos2(0.0, 0.0),
+                pos2(1.0, 0.0),
+                pos2(1.0, 1.0),
+                pos2(0.0, 1.0),
+            ];
+            for (p, uv) in quad.iter().zip(uv) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: *p,
+                    uv,
+                    color: tint,
+                });
+            }
+            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+            Some(Shape::Mesh(Arc::new(mesh)))
+        }
+        crate::image::Tex::Pending => {
+            *pending_images = true;
+            None
+        }
+        crate::image::Tex::Missing => {
+            let s = src.trim();
+            if termchart::image::needs_host(s) && !missing_images.iter().any(|m| m == s) {
+                missing_images.push(s.to_string());
+            }
+            None
+        }
+    }
+}
+
+/// 图片的像素宽高（就绪时）。
+pub(crate) fn image_size(
+    fonts: &dyn Fonts,
+    images: Option<&termchart::image::ImageStore>,
+    src: &str,
+) -> Option<[usize; 2]> {
+    match fonts.image(src, images) {
+        crate::image::Tex::Ready(_, size) => Some(size),
+        _ => None,
+    }
+}
+
+/// 按点着色填充进网格（两个 `Sink` 共用）。
+pub(crate) fn fill_with_into(
+    mesh: &mut Mesh,
+    pts: &[Pos2],
+    color: &dyn Fn(Pos2) -> Color32,
+    alpha: f32,
+    feather: f32,
+) {
+    if pts.len() < 3 {
+        return;
+    }
+    let f = |p: Pos2| with_alpha(color(p), alpha);
+    fill_polygon(mesh, pts, f, feather);
+}
+
+/// 文字排版成已定位的形状（两个 `Sink` 共用）：返回形状（每行一个，假粗体再加一份）与文字框。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_text(
+    fonts: &dyn Fonts,
+    metrics: TextMetrics,
+    line_height: Option<f32>,
+    alpha: f32,
+    text: &str,
+    pos: Pos2,
+    size: f32,
+    color: Color32,
+    anchor: Vec2,
+    rotate: f32,
+    bold: bool,
+) -> (Vec<TextShape>, Rect) {
+    let color = with_alpha(color, alpha);
+    if text.is_empty() || color.a() == 0 {
+        return (Vec::new(), Rect::NOTHING);
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line_h = line_height.unwrap_or(size * 1.2);
+    let box_h = metrics.height(size) + (lines.len() - 1) as f32 * line_h;
+    let galleys: Vec<_> = lines
+        .iter()
+        .map(|l| fonts.galley(l, size, bold, color))
+        .collect();
+    let w = galleys.iter().map(|g| g.rect.width()).fold(0.0, f32::max);
+    let (sin, cos) = rotate.sin_cos();
+    let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+    let faux_bold = bold && !fonts.has_bold();
+    let mut out = Vec::with_capacity(galleys.len() * if faux_bold { 2 } else { 1 });
+    for (i, g) in galleys.into_iter().enumerate() {
+        let gw = g.rect.width();
+        let gh = g.rect.height();
+        // 行内水平对齐按锚点比例（多行文字每行各自对齐）。
+        let line_top = (box_h - (lines.len() - 1) as f32 * line_h - gh) / 2.0 + i as f32 * line_h;
+        // 这一行左上角相对锚点的位置（未旋转），再绕锚点旋转。
+        let d = vec2(
+            (w - gw) * anchor.x - anchor.x * w,
+            line_top - anchor.y * box_h,
+        );
+        let top_left = pos + rot(d);
+        let mut shape = TextShape::new(top_left, g.clone(), color);
+        shape.angle = rotate;
+        out.push(shape);
+        if faux_bold {
+            let mut s2 = TextShape::new(top_left + rot(vec2(size * 0.05, 0.0)), g, color);
+            s2.angle = rotate;
+            out.push(s2);
+        }
+    }
+    // 返回未旋转时的文字框（旋转时为包围盒）。
+    let corners = [
+        vec2(0.0, 0.0),
+        vec2(w, 0.0),
+        vec2(0.0, box_h),
+        vec2(w, box_h),
+    ];
+    let origin = vec2(anchor.x * w, anchor.y * box_h);
+    (
+        out,
+        Rect::from_points(&corners.map(|c| pos + rot(c - origin))),
+    )
 }
 
 /// 有向面积（正为顺时针，屏幕坐标 y 向下）。

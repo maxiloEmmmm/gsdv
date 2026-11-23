@@ -2,9 +2,10 @@
 //!
 //! 移植自 AntV G2 v5（MIT）。
 
-use crate::canvas::{Canvas, Cap, Gradient, LineStyle};
+use crate::canvas::{Cap, Gradient, LineStyle};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
+use crate::scene::Sink;
 use crate::style::{ElemStyle, Paint};
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::PI;
@@ -21,7 +22,7 @@ fn finite(p: Pos2) -> bool {
 }
 
 /// 用颜料填充多边形。
-pub fn fill_paint(canvas: &mut Canvas<'_>, pts: &[Pos2], paint: &Paint) {
+pub fn fill_paint(canvas: &mut dyn Sink<'_>, pts: &[Pos2], paint: &Paint) {
     match paint {
         Paint::Solid(c) => canvas.fill(pts, *c),
         Paint::Gradient(g) => canvas.fill_gradient(pts, g),
@@ -48,7 +49,7 @@ pub fn paint(
     kind: &str,
     opts: &Opt,
     view: &ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     neighbors: (Option<&Element>, Option<&Element>),
 ) {
     paint_element(el, st, kind, opts, view, canvas, neighbors);
@@ -58,7 +59,7 @@ pub fn paint(
 }
 
 /// 仪表盘中心文字（G2 gauge 的 text mark：绘图区 (50%, 60%)，20px、粗 800、#888，`text*` 样式覆盖）。
-fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let text = opts.get("_text").str().unwrap_or("");
     if text.is_empty() {
         return;
@@ -110,7 +111,7 @@ fn paint_element(
     kind: &str,
     opts: &Opt,
     view: &ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     neighbors: (Option<&Element>, Option<&Element>),
 ) {
     if crate::gtree::paint_custom(el, st, kind, opts, view, canvas) {
@@ -175,7 +176,7 @@ fn length(v: &Opt, full: f32) -> Option<f32> {
 
 /// G2 image：中心在位置点，宽高取 `style.width / height`（px 或绘图区百分比），缺省为 `size`（32）。
 /// 图片还没有时（宿主未提供 / 解码中）画浅色占位框。
-fn paint_image(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_image(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let Some(&p) = el.points.first() else { return };
     let c = px(p);
     if !finite(c) {
@@ -213,7 +214,7 @@ fn paint_generic(
     st: &ElemStyle,
     kind: &str,
     view: &ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
 ) {
     if let Some(t) = &el.text {
         let _ = t;
@@ -264,7 +265,7 @@ fn paint_generic(
 
 /// 多段路径（geoPath 的 MultiPolygon / MultiLineString）：`norm` 里 `(NaN, 闭合?)` 分段。
 /// 闭合段按奇偶规则一起填充（洞、飞地），每段单独描边，开放段不填充。
-fn paint_subpaths(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_subpaths(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let mut parts: Vec<(bool, Vec<Pos2>)> = Vec::new();
     for (i, &n) in el.norm.iter().enumerate() {
         if n.0.is_nan() {
@@ -317,7 +318,7 @@ fn paint_rect_like(
     st: &ElemStyle,
     kind: &str,
     view: &ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
 ) {
     if el.norm.len() < 4 {
         return paint_generic(el, st, kind, view, canvas);
@@ -533,7 +534,13 @@ fn mapped_series(el: &Element, view: &ViewPlan, close: bool) -> Vec<Pos2> {
     }
 }
 
-fn paint_line(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_line(
+    el: &Element,
+    st: &ElemStyle,
+    opts: &Opt,
+    view: &ViewPlan,
+    canvas: &mut dyn Sink<'_>,
+) {
     let shape: &str = &el.shape;
     let close = view.kind.polar
         && !view.kind.helix
@@ -601,7 +608,7 @@ fn paint_line(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas:
 }
 
 /// trail：线宽随点变化（沿法线偏移的填充多边形）。
-fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut Canvas<'_>) {
+fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut dyn Sink<'_>) {
     let n = pts.len().min(el.point_sizes.len());
     if n < 2 {
         return;
@@ -634,7 +641,13 @@ fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut Canvas<'
     }
 }
 
-fn paint_area(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_area(
+    el: &Element,
+    st: &ElemStyle,
+    opts: &Opt,
+    view: &ViewPlan,
+    canvas: &mut dyn Sink<'_>,
+) {
     let n = el.norm.len() / 2;
     if n < 1 {
         return;
@@ -680,7 +693,7 @@ fn paint_area(el: &Element, st: &ElemStyle, opts: &Opt, view: &ViewPlan, canvas:
                 let alpha = f64::from(f.color().a()) / 255.0;
                 let col = |p: Pos2| crate::theme::rgba(grad.at(p), alpha);
                 for i in 0..tc.len() - 1 {
-                    canvas.fill_with(&[tc[i], tc[i + 1], bc[i + 1], bc[i]], col);
+                    canvas.fill_with(&[tc[i], tc[i + 1], bc[i + 1], bc[i]], &col);
                 }
                 if let Some(ls) = line_style(st) {
                     canvas.stroke(&tc, false, &ls);
@@ -754,7 +767,7 @@ fn area_gradient(top: &[Pos2], colors: &[Rgb]) -> Option<AreaGradient> {
 }
 
 /// G2 点符号（`utils/marker.ts`）。`r` 是半径；`lw` 是描边类符号的线宽。
-pub fn symbol(canvas: &mut Canvas<'_>, name: &str, c: Pos2, r: f32, color: Color32, lw: f32) {
+pub fn symbol(canvas: &mut dyn Sink<'_>, name: &str, c: Pos2, r: f32, color: Color32, lw: f32) {
     // 填充类符号不描边（描边会让符号变大）；线类、hollow 只描边。
     let stroked = name.starts_with("hollow")
         || matches!(
@@ -781,7 +794,7 @@ pub fn symbol(canvas: &mut Canvas<'_>, name: &str, c: Pos2, r: f32, color: Color
 
 /// 符号：填充色与描边分开（hollow 只描边，线类只描边）。
 pub fn symbol_styled(
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     name: &str,
     c: Pos2,
     r: f32,
@@ -934,7 +947,7 @@ pub fn symbol_styled(
 }
 
 /// pack 的圆：几何是圆的左、右、上、下四个点（termchart `packCircle`）。
-fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut Canvas<'_>) {
+fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut dyn Sink<'_>) {
     let [l, r, t, b] = match el.points.as_slice() {
         [l, r, t, b, ..] => [*l, *r, *t, *b].map(px),
         _ => return,
@@ -953,7 +966,7 @@ fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut Canvas<'_>) {
     canvas.circle(c, radius, fill, stroke);
 }
 
-fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let Some(&p) = el.points.first() else { return };
     let c = if view.kind.polar {
         px(view.coord.map(el.norm[0]))
@@ -1017,7 +1030,7 @@ fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canva
     }
 }
 
-fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let (Some(text), Some(&n)) = (el.text.as_deref(), el.norm.first()) else {
         return;
     };
@@ -1061,8 +1074,8 @@ fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas
         .filter(|_| o.get("wordWrap").bool() == Some(true))
     {
         let m = crate::text::Measure {
-            fonts: canvas.fonts,
-            metrics: canvas.metrics,
+            fonts: canvas.fonts(),
+            metrics: canvas.metrics(),
         };
         m.wrap(text, size, w as f32).join("\n")
     } else {
@@ -1071,8 +1084,8 @@ fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas
     // 背景框。
     if o.get("background").bool() == Some(true) {
         let m = crate::text::Measure {
-            fonts: canvas.fonts,
-            metrics: canvas.metrics,
+            fonts: canvas.fonts(),
+            metrics: canvas.metrics(),
         };
         let (w, mut h) = m.size(&text, size, bold);
         if let Some(lh) = o.get("lineHeight").num().filter(|v| *v > 0.0) {
@@ -1127,7 +1140,13 @@ fn parse_rotate_deg(s: &str) -> Option<f64> {
     rest[..end].trim().trim_end_matches("deg").parse().ok()
 }
 
-fn paint_link(el: &Element, st: &ElemStyle, shape: &str, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_link(
+    el: &Element,
+    st: &ElemStyle,
+    shape: &str,
+    view: &ViewPlan,
+    canvas: &mut dyn Sink<'_>,
+) {
     if el.norm.len() < 2 {
         return;
     }
@@ -1191,7 +1210,7 @@ fn paint_link(el: &Element, st: &ElemStyle, shape: &str, view: &ViewPlan, canvas
 }
 
 /// 箭头（实心三角）。
-pub fn arrow_head(canvas: &mut Canvas<'_>, from: Pos2, to: Pos2, size: f32, color: Color32) {
+pub fn arrow_head(canvas: &mut dyn Sink<'_>, from: Pos2, to: Pos2, size: f32, color: Color32) {
     let d = (to - from).normalized();
     if !d.x.is_finite() {
         return;
@@ -1204,7 +1223,7 @@ pub fn arrow_head(canvas: &mut Canvas<'_>, from: Pos2, to: Pos2, size: f32, colo
     );
 }
 
-fn paint_vector(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_vector(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     if el.points.len() < 2 {
         return;
     }
@@ -1241,7 +1260,7 @@ fn paint_vector(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canv
     }
 }
 
-fn paint_box(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+fn paint_box(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     if el.norm.len() < 14 {
         return paint_generic(el, st, "box", view, canvas);
     }
@@ -1278,7 +1297,7 @@ fn paint_funnel(
     el: &Element,
     st: &ElemStyle,
     view: &ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     (prev, next): (Option<&Element>, Option<&Element>),
 ) {
     let p: Vec<Pos2> = el.points.iter().map(|&q| px(q)).collect();

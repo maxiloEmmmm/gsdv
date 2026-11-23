@@ -4,9 +4,10 @@
 //! 背景（有 `background*` 样式时）、裁到 `半径 + border / 2` 形状里的 `wave.count` 层水波（不透明度
 //! 0.2 → 0.9）、`border + 2 * distance` 宽的背景色间隔圈、`border` 宽的外框、中心文字（20px 粗体 #888）。
 
-use crate::canvas::{Canvas, LineStyle};
+use crate::canvas::LineStyle;
 use crate::path::parse_svg;
 use crate::plan::ViewPlan;
+use crate::scene::Sink;
 use crate::theme::{num, sub};
 use egui::{Color32, Pos2, pos2, vec2};
 use std::f64::consts::PI;
@@ -305,7 +306,7 @@ fn paint_color(v: &Opt, fallback: Color32) -> Color32 {
 }
 
 /// 画 liquid 的一部分（`_part` = `fill` / `outline`）。
-pub fn paint(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut Canvas<'_>) {
+pub fn paint(el: &Element, opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let style = opts.get("style");
     let plot = view.plot;
     let (cx, cy) = (f64::from(plot.center().x), f64::from(plot.center().y));

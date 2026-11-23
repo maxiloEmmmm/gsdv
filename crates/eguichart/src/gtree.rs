@@ -3,8 +3,9 @@
 //! 语义与 termchart 的 `shape::Painter` 一致（分组 `x / y` 平移、`transform` 绕 `transformOrigin`、
 //! 只给路径时用默认颜色填充、只有线宽时用默认颜色描边），但按真实像素、alpha、渐变绘制。
 
-use crate::canvas::{Canvas, LineStyle};
+use crate::canvas::LineStyle;
 use crate::path::parse_svg;
+use crate::scene::Sink;
 use crate::shape::fill_paint;
 use crate::style::{Paint, parse_paint};
 use egui::{Color32, Pos2, pos2, vec2};
@@ -12,7 +13,7 @@ use termchart::opts::Opt;
 use termchart::shape::{Affine, parse_transform, path_d};
 
 /// 画一棵树：`m` 把树的 px 坐标变换到画布 px，`color` 是默认颜色（图元 / 组件颜色）。
-pub fn paint_tree(canvas: &mut Canvas<'_>, tree: &Opt, m: Affine, color: Color32) {
+pub fn paint_tree(canvas: &mut dyn Sink<'_>, tree: &Opt, m: Affine, color: Color32) {
     // 闭包直接返回路径（SVG 字符串或 G 的命令数组）：按默认颜色填充。
     let is_commands = tree
         .arr()
@@ -52,7 +53,13 @@ fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-fn node_paint(canvas: &mut Canvas<'_>, node: &Opt, outer: Affine, color: Color32, inherited: f64) {
+fn node_paint(
+    canvas: &mut dyn Sink<'_>,
+    node: &Opt,
+    outer: Affine,
+    color: Color32,
+    inherited: f64,
+) {
     let style = node.get("style");
     let kind = node.get("type").str().unwrap_or("g");
     let num = |k: &str| style.get(k).num().unwrap_or(0.0);
@@ -174,7 +181,7 @@ fn node_paint(canvas: &mut Canvas<'_>, node: &Opt, outer: Affine, color: Color32
 }
 
 fn stroke_paint(
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     pts: &[Pos2],
     closed: bool,
     paint: &Paint,
@@ -196,7 +203,7 @@ fn stroke_paint(
     canvas.stroke(pts, closed, &ls);
 }
 
-fn paint_text(canvas: &mut Canvas<'_>, style: &Opt, m: Affine, color: Color32, opacity: f64) {
+fn paint_text(canvas: &mut dyn Sink<'_>, style: &Opt, m: Affine, color: Color32, opacity: f64) {
     let text = match style.get("text") {
         Opt::Str(s) => s.to_string(),
         Opt::Num(n) => n.to_string(),
@@ -245,7 +252,7 @@ pub fn paint_custom(
     kind: &str,
     opts: &Opt,
     view: &crate::plan::ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
 ) -> bool {
     use termchart::shape::{ShapeArgs, lookup, resolve};
     let color = st
@@ -314,7 +321,7 @@ fn paint_gauge_pointer(
     el: &termchart::model::Element,
     opts: &Opt,
     view: &crate::plan::ViewPlan,
-    canvas: &mut Canvas<'_>,
+    canvas: &mut dyn Sink<'_>,
     mut args: termchart::shape::ShapeArgs,
     color: Color32,
 ) -> bool {
