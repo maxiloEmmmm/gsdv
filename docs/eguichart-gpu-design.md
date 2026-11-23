@@ -934,6 +934,11 @@ CPU 画廊（对修完 `fill_polygon` 的 59260cd）因此变了 2 张：`compon
 - GPU 画廊 429 个：成功 424、空图 5、错误 0、崩溃 0。
 - G2 快照对照：CPU 0.072 / 0.035 / 0.201 / 严格 0.337，GPU 0.071 / 0.033 / 0.199 / 严格 0.336（GPU ≤ CPU；快照里几乎没有渐变 / 图案 / 阴影，
   所以这一版的效果主要靠 §2.12 / §2.13 的专项对照和画廊目测）。
+- 检查：`cargo test --workspace`（只有 debug 构建的计时测试 `triangulate_large_jagged_polygon_is_fast` 在机器负载 12～17 时超时，
+  earcut 代码没有改）、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt` 通过；`gpu_parity` 全部通过；
+  `termframe` / `gpu_perf_gates` 关卡通过；`termchart` / `eguichart` 的 `perf_gates` 在其他 agent 并行编译（负载 7～17）时有 1～3 个
+  p99 超标（termchart 代码没有改也同样超），负载降到 3～4 后单独跑超标的用例（悬停、10 万点面积）通过，旧的 master 测试二进制同样表现；
+  `tests/e2e/third_party/tui_live_panel.sh` 通过（负载 15 时一次超时，之后连续两次通过）。
 - 应用截图（浅色 / 深色，GPU 路径；`style__graphic__*`、`style__pattern__*` 等 17 个 G2 示例放进一篇 Markdown、远程图片换成本地副本；
   chart-authoring 仪表盘；big.md 的 30 万柱；Live Panel showcase）逐张看过。
 
