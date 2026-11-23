@@ -54,6 +54,9 @@ fn build_once(ctx: &egui::Context, c: &mut Chart, state: &ChartState) -> (Durati
     let scene = job.build(ctx);
     let total = t.elapsed();
     let anim = scene.anim.as_ref().map_or(Duration::ZERO, |a| a.build);
+    if let Some(a) = &scene.anim {
+        println!("  animation: pairing {:?}, total {:?}", a.ir_build, a.build);
+    }
     c.accept_scene(scene, Instant::now());
     (total, anim)
 }

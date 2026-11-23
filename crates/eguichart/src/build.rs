@@ -124,8 +124,10 @@ pub struct AnimScene {
     /// GPU 动画场景与它的 egui 形状（文字；局部坐标）。
     #[cfg(feature = "gpu")]
     pub gpu: Option<(Arc<crate::gpu::scene::GpuScene>, Arc<Output>)>,
-    /// 编译耗时（后台）。
+    /// 编译耗时（后台；含 GPU 编译与上传）。
     pub build: Duration,
+    /// 其中 [`animate::AnimIr::build`]（配对、起点）的耗时。
+    pub ir_build: Duration,
 }
 
 impl std::fmt::Debug for ChartScene {
@@ -367,6 +369,7 @@ impl SceneJob {
                 let t = Instant::now();
                 animate::AnimIr::build(input, src).map(|a| {
                     let a = Arc::new(a);
+                    let ir_build = t.elapsed();
                     #[cfg(feature = "gpu")]
                     let gpu = self.gpu.as_ref().filter(|_| gpu_built_flag).map(|g| {
                         let (scene, shapes) = crate::gpu::anim::build(
@@ -385,6 +388,7 @@ impl SceneJob {
                         #[cfg(feature = "gpu")]
                         gpu,
                         build: t.elapsed(),
+                        ir_build,
                     }
                 })
             }

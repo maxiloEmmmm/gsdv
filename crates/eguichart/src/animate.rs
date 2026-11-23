@@ -230,6 +230,44 @@ pub enum AnimKey {
     Axis(u32),
 }
 
+/// key 表用的快速哈希（FNV-1a 的 64 位版；key 是图元 key 字符串或几个整数，不需要抗碰撞攻击）。
+#[derive(Default, Clone, Copy)]
+pub struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0 ^ u64::from(v))
+            .wrapping_add(0x9e37_79b9_7f4a_7c15)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        self.0 ^= self.0 >> 31;
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u32(v as u32);
+        self.write_u32((v as u64 >> 32) as u32);
+    }
+}
+
+type KeyBuild = std::hash::BuildHasherDefault<KeyHasher>;
+/// AnimKey → 值。
+pub type KeyMap<V> = HashMap<AnimKey, V, KeyBuild>;
+/// AnimKey 集合。
+pub type KeySet = std::collections::HashSet<AnimKey, KeyBuild>;
+
 /// 一张静止场景的动画来源：带标签的 IR、布局与 prepare 结果（下一段动画的起点从这里取）。
 pub struct AnimSource {
     /// 布局。
@@ -293,8 +331,8 @@ impl AnimSource {
     }
 
     /// 全部 key → 标签。
-    fn keys(&self) -> HashMap<AnimKey, u32> {
-        let mut m = HashMap::new();
+    fn keys(&self) -> KeyMap<u32> {
+        let mut m = KeyMap::default();
         for (i, e) in self.plan.elements.iter().enumerate() {
             m.insert(AnimKey::El(e.key.clone()), tag::element(i));
         }
@@ -385,7 +423,7 @@ pub struct AnimIr {
     /// 整段时长（毫秒）。
     pub end_ms: f32,
     /// key → 图元下标（下一次打断时取此刻的样子）。
-    by_key: HashMap<AnimKey, Vec<u32>>,
+    by_key: KeyMap<Vec<u32>>,
 }
 
 /// 开始一段动画所需的输入（UI 线程取，克隆便宜，交给后台构建）。
@@ -1118,6 +1156,8 @@ struct Builder {
     base_ms: f32,
     easings: Vec<Arc<str>>,
     slots: Vec<Slot>,
+    /// 没有逐图元覆盖时按（mark 选项地址，阶段）缓存时间参数（列式大图每项都一样）。
+    timings: HashMap<(usize, u8), Option<(Slot, Option<Arc<str>>)>>,
 }
 
 impl Builder {
@@ -1134,6 +1174,24 @@ impl Builder {
     fn slot(&mut self, s: Slot) -> u32 {
         self.slots.push(s);
         (self.slots.len() - 1) as u32
+    }
+
+    fn timing_cached(
+        &mut self,
+        el: &Element,
+        opts: &Opt,
+        phase: Phase,
+    ) -> Option<(Slot, Option<Arc<str>>)> {
+        if el.anim.is_some() {
+            return self.timing_slot(el, opts, phase);
+        }
+        let key = (opts as *const Opt as usize, phase as u8);
+        if let Some(t) = self.timings.get(&key) {
+            return t.clone();
+        }
+        let t = self.timing_slot(el, opts, phase);
+        self.timings.insert(key, t.clone());
+        t
     }
 
     fn timing_slot(
@@ -1223,6 +1281,7 @@ impl AnimIr {
             base_ms: input.base_ms,
             easings: Vec::new(),
             slots: Vec::new(),
+            timings: HashMap::new(),
         };
         let prev_keys = input.prev.as_ref().map(|p| p.keys()).unwrap_or_default();
         let running = input.running.as_ref();
@@ -1253,7 +1312,7 @@ impl AnimIr {
             s0: vec![0.0; n],
             extra: Vec::new(),
         };
-        let mut seen: std::collections::HashSet<AnimKey> = Default::default();
+        let mut seen = KeySet::default();
         let mut first_of_view: HashMap<usize, usize> = HashMap::new();
         let mut i = 0;
         while i < to.order.len() {
@@ -1272,7 +1331,6 @@ impl AnimIr {
             let Some((el, opts, mark)) = element_of(plan, t) else {
                 continue;
             };
-            let el = item_element(plan, t, el);
             first_of_view.entry(el.view).or_insert(idx[0]);
             let mut old = if update { visual(&key) } else { None };
             if old.is_some() {
@@ -1282,7 +1340,7 @@ impl AnimIr {
                 old = (|| {
                     let (src, prep) = (input.prev.as_ref()?, to.prepared.as_ref()?);
                     let pprep = src.prepared.as_ref()?;
-                    let (k, g) = termchart::keyframe::idents(prep, &el);
+                    let (k, g) = termchart::keyframe::idents(prep, el);
                     if k.is_none() && g.is_none() {
                         return None;
                     }
@@ -1299,7 +1357,7 @@ impl AnimIr {
             } else {
                 Phase::Enter
             };
-            let Some((mut slot, kind)) = b.timing_slot(&el, opts, phase) else {
+            let Some((mut slot, kind)) = b.timing_cached(el, opts, phase) else {
                 continue;
             };
             let prims: Vec<usize> = idx
@@ -1316,6 +1374,8 @@ impl AnimIr {
                         .as_deref()
                         .map(str::to_string)
                         .unwrap_or_else(|| default_enter(mark, plan, el.view).to_string());
+                    // 列式项：类的代表图元换成这一项的几何（只在 enter 需要几何时复制）。
+                    let el = item_element(plan, t, el);
                     let Some(fx) = effect_of(&kind, &el, mark, plan) else {
                         continue;
                     };
@@ -1363,7 +1423,7 @@ impl AnimIr {
         // 组装（绘制顺序）；exit 插在所属视图第一个新图元之前。
         st.extra.sort_by_key(|e| e.0);
         let mut items = Vec::with_capacity(n + st.extra.len());
-        let mut by_key: HashMap<AnimKey, Vec<u32>> = HashMap::new();
+        let mut by_key: KeyMap<Vec<u32>> = KeyMap::default();
         let mut ex = std::mem::take(&mut st.extra).into_iter().peekable();
         for k in 0..=n {
             while ex.peek().is_some_and(|e| e.0 <= k) {
@@ -1513,16 +1573,6 @@ impl AnimIr {
     /// 动画中的图元数（不含静止图元）。
     pub fn animated(&self) -> usize {
         self.items.iter().filter(|i| i.slot != STATIC).count()
-    }
-}
-
-fn to_has(to: &AnimSource, key: &AnimKey) -> bool {
-    match key {
-        AnimKey::El(k) => to.plan.elements.iter().any(|e| &e.key == k),
-        AnimKey::Row(v, m, r) => to.plan.columns.iter().any(|c| {
-            c.view as u32 == *v && c.mark as u32 == *m && c.cols.rows.binary_search(r).is_ok()
-        }),
-        AnimKey::Axis(_) => true,
     }
 }
 
@@ -1693,6 +1743,14 @@ fn morph(
         }
     }
     let id = b.slot(slot.clone());
+    // 快路径（大图的每个点 / 柱：一个图元对一个图元）。
+    if let ([v], [k]) = (old, prims)
+        && compatible(&v.prim, &to.ir.prims[*k])
+    {
+        st.from[*k] = Some(v.prim.clone());
+        st.slot_of[*k] = id;
+        return;
+    }
     let geo_old: Vec<&Vis> = old.iter().filter(|v| is_geometry(&v.prim)).collect();
     let txt_old: Vec<&Vis> = old
         .iter()
@@ -1820,12 +1878,14 @@ fn exits(
     b: &mut Builder,
     input: &AnimInput,
     to: &AnimSource,
-    prev_keys: &HashMap<AnimKey, u32>,
-    seen: &std::collections::HashSet<AnimKey>,
+    prev_keys: &KeyMap<u32>,
+    seen: &KeySet,
     first_of_view: &HashMap<usize, usize>,
     st: &mut Pairing,
 ) {
-    let skip = |k: &AnimKey| seen.contains(k) || matches!(k, AnimKey::Axis(_)) || to_has(to, k);
+    let to_keys = to.keys();
+    let skip =
+        |k: &AnimKey| seen.contains(k) || matches!(k, AnimKey::Axis(_)) || to_keys.contains_key(k);
     let mut olds: Vec<(u32, AnimKey, Vec<Vis>)> = Vec::new();
     match &input.running {
         Some((ir, ms)) => {
