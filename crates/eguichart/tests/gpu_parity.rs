@@ -622,10 +622,8 @@ fn trail_spec(series: usize, style: &str) -> String {
 
 /// trail 走 trail pipeline（不再是后台细分的多边形）：与 CPU 对照，半透明时重叠处的叠加次数与 CPU 相同。
 ///
-/// 阈值比其他用例宽（严格分 ≤ 0.15、容差分 ≤ 0.02），差异在 CPU 一侧：`canvas::fill_polygon` 的羽化法线朝里
-/// （两种绕向都是），CPU 的梯形是外扩半个物理像素的硬边，半透明时边内还有一圈叠两次的深色。把那里的符号改过来
-/// 试过：这几个用例的严格分 / 容差分降到 ≤ 0.033 / ≤ 0.002（无轴的 `trail_simple` 0.0004 / 0）。CPU 路径要求
-/// 逐字节不变，所以没有改。
+/// 阈值与其他用例相同（严格分 ≤ 0.12、容差分 ≤ 0.01）。P2 时放宽过（0.15 / 0.02）：当时 CPU
+/// `canvas::fill_polygon` 的羽化法线朝里，梯形是外扩半个物理像素的硬边；P4 修掉了。
 #[test]
 fn gpu_trail_matches_cpu() {
     let Some(gpu) = gpu() else { return };
@@ -646,7 +644,7 @@ fn gpu_trail_matches_cpu() {
                 c[1], c[2], c[5]
             );
             assert!(c[5] >= 2, "{name}: trail instances {}", c[5]);
-            if tolerant > 0.02 || strict > 0.15 {
+            if tolerant > 0.01 || strict > 0.12 {
                 failures.push(format!("{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"));
             }
         }
