@@ -4,6 +4,43 @@ use crate::state::ChartState;
 use std::time::Instant;
 
 #[test]
+fn facet_with_many_distinct_values_is_capped_and_fast() {
+    let started = Instant::now();
+    let rows: Vec<String> = (0..20_000)
+        .map(|i| format!(r#"{{"a": {i}, "b": {}, "v": {i}}}"#, i % 300))
+        .collect();
+    let spec = format!(
+        r#"{{"type": "facetRect", "data": [{}], "encode": {{"x": "a", "y": "b"}},
+            "children": [{{"type": "point", "encode": {{"x": "v", "y": "v"}}}}]}}"#,
+        rows.join(",")
+    );
+    let mut c = Chart::from_json(&spec).expect("spec");
+    c.render(80, 20, &ChartState::default(), Instant::now());
+    assert!(c.plan().is_some_and(|p| p.views.len() <= 1100));
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn distinct_matches_vec_contains_semantics() {
+    use crate::data::{Distinct, Value};
+    let mut d = Distinct::default();
+    for v in [
+        Value::from(1.0),
+        Value::from(-0.0),
+        Value::from(0.0),
+        Value::from(f64::NAN),
+        Value::from(f64::NAN),
+        Value::from("1"),
+        Value::from(1.0),
+        Value::Null,
+        Value::Null,
+    ] {
+        d.insert(v);
+    }
+    assert_eq!(d.values.len(), 6);
+}
+
+#[test]
 fn slice_data_transform_follows_js_negative_indices() {
     use crate::data::js_slice_range;
     assert_eq!(js_slice_range(Some(-5.0), None, 8), (3, 8));

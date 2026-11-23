@@ -517,7 +517,8 @@ fn facet_grid(
     let Some(&first) = members.first() else {
         return Vec::new();
     };
-    let count = |k: &str| info(first).get(k).num().unwrap_or(1.0).max(1.0) as usize;
+    // 行列数来自 prepare（已有上限），这里再夹一次：spec 里手写的 `_facet` 也不能让它分配巨大的权重表。
+    let count = |k: &str| (info(first).get(k).num().unwrap_or(1.0).max(1.0) as usize).min(1024);
     let (cols, rows) = (count("cols"), count("rows"));
     let weights = |k: &str, n: usize| -> Vec<f64> {
         let w: Vec<f64> = info(first)

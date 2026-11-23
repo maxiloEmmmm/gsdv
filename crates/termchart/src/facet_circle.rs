@@ -22,11 +22,19 @@ pub(crate) fn rewrite(node: &Opt, data: &Opt, path: &str) -> Result<Opt, SpecErr
         path: format!("{path}.encode.position"),
         message: "facetCircle 需要 encode.position 字段".into(),
     })?;
-    let mut values: Vec<Value> = Vec::new();
+    let mut distinct = crate::data::Distinct::default();
     for r in 0..table.len() {
-        let v = table.get(r, field);
-        if !values.contains(&v) {
-            values.push(v);
+        distinct.insert(table.get(r, field));
+    }
+    // 每个扇形一个视图：与 facetRect 一样最多 1024 个。
+    let mut values = distinct.values;
+    values.truncate(1024);
+    // 一遍扫描按值分桶（每个扇形不再各扫一遍数据）。
+    let mut buckets: std::collections::HashMap<crate::data::ValueKey, Vec<u32>> =
+        std::collections::HashMap::new();
+    for r in 0..table.len() {
+        if let Some(k) = table.get(r, field).hash_key() {
+            buckets.entry(k).or_default().push(r as u32);
         }
     }
     let n = values.len();
@@ -74,9 +82,10 @@ pub(crate) fn rewrite(node: &Opt, data: &Opt, path: &str) -> Result<Opt, SpecErr
     }
     let mut layers = vec![frame];
     for (i, v) in values.iter().enumerate() {
-        let rows: Vec<u32> = (0..table.len() as u32)
-            .filter(|&r| table.get(r as usize, field) == *v)
-            .collect();
+        let rows: Vec<u32> = v
+            .hash_key()
+            .and_then(|k| buckets.get(&k).cloned())
+            .unwrap_or_default();
         let mut mark = child.clone();
         // 分面继承 facetCircle 的比例尺选项。
         let o = mark.obj_mut();
