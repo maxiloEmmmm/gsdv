@@ -1,7 +1,7 @@
 # Charts in Markdown
 
 A fenced code block with the `chart` info string holds a G2-compatible JSON spec
-and renders as a live chart in the TUI preview. Hover for tooltips, click a legend
+and renders as a live chart in both the TUI and GUI previews. Hover for tooltips, click a legend
 item to filter, click a chart to focus it (then wheel / arrow keys / +/- go to the
 chart, Esc releases). `[Source]` shows the JSON, `[Copy]` copies it.
 

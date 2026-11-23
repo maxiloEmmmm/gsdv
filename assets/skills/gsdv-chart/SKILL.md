@@ -23,6 +23,7 @@ Full guide with 20+ verified patterns: `chart-authoring.md` next to this file. J
 5. `transform` is an array: `[{"type": "stackY"}]`. `coordinate` and `scale.<channel>` are
    objects: `{"type": "theta"}`, `{"y": {"type": "log"}}`.
 6. Set `height` in px: rows = height / 16 (default 16 rows). 160–256 for most charts.
+   Without `height` the TUI uses 16 rows and the GUI 320 px — set it when the size matters.
 7. Callbacks are expressions: `{"expr": "d.done / d.total"}` (`d` = row, `i` = index; formatters
    use `value`). Formatters: `".1%"`, `",.0f"`, `"%Y-%m"`.
 

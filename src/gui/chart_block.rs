@@ -1,7 +1,8 @@
 //! Markdown ```` ```chart ```` 围栏块：识别、尺寸推断与 spec 解析。
 //!
-//! 与前端无关（不依赖 termframe / egui）：TUI 预览用它决定预留行数并在后台构建
-//! `termchart::Chart`；egui 预览以后可以复用同一套识别与解析。
+//! 与前端无关（不依赖 termframe / egui）：TUI 与 GUI 的 Markdown 预览都用它识别围栏块、推断尺寸，
+//! 并在后台解析 spec（补宿主主题背景）、构建 `termchart::Chart`；Live Panel 的图表块经
+//! `panel::sync::build_panel_chart` 复用同一个 spec 解析。
 
 use termchart::json::map_insert;
 use termchart::opts::Obj;
