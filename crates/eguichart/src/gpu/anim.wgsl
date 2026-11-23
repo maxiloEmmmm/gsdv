@@ -20,7 +20,8 @@ fn anim_s_along(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, fx: vec4<f32>) -> f32 
 }
 
 fn anim_keep(fx: vec4<f32>, s: f32, frag: vec4<f32>) -> bool {
-    let mode = u32(fx.x + 0.5);
+    // 低 3 位是模式；第 4 位是颜料混合（paint.wgsl `paint_fill_anim`）。
+    let mode = u32(fx.x + 0.5) & 7u;
     if mode == 0u {
         return true;
     }

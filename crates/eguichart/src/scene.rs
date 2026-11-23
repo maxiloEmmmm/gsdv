@@ -676,8 +676,13 @@ impl<'a> Sink<'a> for SceneSink<'a> {
         let (clip, alpha) = (self.clip, self.alpha);
         // `cpu` 画进一份空列表（与前后的标记批次分开），录成 `Painted` 的 CPU 图元。
         let outer = std::mem::take(&mut self.ir.prims);
+        let (tags, anchors) = (self.ir.tags.len(), self.ir.text_anchors.len());
         cpu(self);
         let inner = std::mem::replace(&mut self.ir.prims, outer);
+        // 内层图元的标签不进外层的标签表（标签与 `prims` 一一对应；以前这里多出的标签让之后的
+        // 图元全部错位一格，GPU 状态 / 动画配对认错图元）。
+        self.ir.tags.truncate(tags);
+        self.ir.text_anchors.truncate(anchors);
         self.push(Prim::Painted {
             parts: parts.to_vec(),
             cpu: inner,

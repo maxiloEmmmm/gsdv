@@ -377,7 +377,7 @@ pub struct GpuSceneData {
     /// egui 形状（文字、图片；局部坐标）。
     pub shapes: Output,
     /// 颜料表（渐变、图案；[`super::paint`]）。
-    paints: super::paint::PaintTable,
+    pub(super) paints: super::paint::PaintTable,
     /// 像素场（密度、heatmap）。
     fields: Vec<Arc<crate::field::Field>>,
     /// 交互状态（P7）：每种实例（网格逐顶点）的图元号字（[`super::state`]），与实例一一对应。
@@ -1291,21 +1291,15 @@ impl<'a> Compiler<'a> {
         for part in parts {
             let id = match &part.fill {
                 None => 0,
-                Some(f) => {
-                    match self
-                        .data
-                        .paints
-                        .add(f, part.bbox, self.alpha * self.unbake, self.images)
-                    {
-                        Some(id) => id,
-                        None => {
-                            for p in cpu {
-                                crate::scene::replay_prim(p, &mut self.tess);
-                            }
-                            return;
+                Some(f) => match self.data.paints.add(f, part.bbox, 1.0, self.images) {
+                    Some(id) => id,
+                    None => {
+                        for p in cpu {
+                            crate::scene::replay_prim(p, &mut self.tess);
                         }
+                        return;
                     }
-                }
+                },
             };
             ids.push(id);
         }
@@ -1320,12 +1314,12 @@ impl<'a> Compiler<'a> {
             return;
         }
         let fill = GpuFill::gradient(gradient);
-        match self.data.paints.add(
-            &fill,
-            Rect::from_points(pts),
-            self.alpha * self.unbake,
-            None,
-        ) {
+        // 整体不透明度在顶点色里（`paint_fill` 乘 `base.a`），记录只带颜料自己的不透明度。
+        match self
+            .data
+            .paints
+            .add(&fill, Rect::from_points(pts), 1.0, None)
+        {
             Some(id) => self.coverage_mesh(id, |t| t.fill(pts, Color32::WHITE)),
             None => Sink::fill_gradient(&mut self.tess, pts, gradient),
         }
@@ -1334,10 +1328,8 @@ impl<'a> Compiler<'a> {
     /// 后台细分一块白色填充（覆盖率），顶点的 uv.x 标上颜料记录号（`mesh.wgsl`）。
     fn coverage_mesh(&mut self, id: u32, draw: impl FnOnce(&mut TessSink<'_>)) {
         self.drain();
-        let alpha = self.alpha;
-        Sink::set_alpha(&mut self.tess, 1.0);
+        // 顶点色 = 白色 × 整体不透明度 × 覆盖率（`paint_fill` 乘 `base.a`）。
         draw(&mut self.tess);
-        Sink::set_alpha(&mut self.tess, alpha);
         let v0 = self.data.mesh.vertices.len();
         self.drain();
         for v in &mut self.data.mesh.vertices[v0..] {

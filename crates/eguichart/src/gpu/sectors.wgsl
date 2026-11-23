@@ -139,7 +139,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let thin = clamp(in.stroke_width / px, 0.0, 1.0);
     let cs = coverage(abs(d) - sw * 0.5) * thin;
     let st = in.stroke * cs;
-    return st + paint_fill(in.paint, in.position, in.fill) * cf * (1.0 - st.a);
+    return st + paint_fill_anim(in.paint, in.position, in.fill, in.anim) * cf * (1.0 - st.a);
 }
 
 // 交互状态（state.wgsl）。极坐标不缩放。

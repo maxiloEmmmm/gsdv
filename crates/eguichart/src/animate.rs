@@ -1023,6 +1023,39 @@ pub fn lerp_prim(from: &Prim, to: &Prim, t: f32) -> Prim {
             }
             Prim::Mesh(m)
         }
+        (Prim::FillGradient { pts: a, .. }, Prim::FillGradient { pts, gradient }) => {
+            Prim::FillGradient {
+                pts: lerp_pts(a, pts, t),
+                gradient: gradient.clone(),
+            }
+        }
+        (
+            Prim::FillRings {
+                rings: a,
+                color: ca,
+            },
+            Prim::FillRings { rings: b, color },
+        ) => Prim::FillRings {
+            rings: a.iter().zip(b).map(|(x, y)| lerp_pts(x, y, t)).collect(),
+            color: lerp_color(*ca, *color, t),
+        },
+        (Prim::Painted { parts: pa, cpu: ca }, Prim::Painted { parts, cpu })
+            if compatible(from, to) =>
+        {
+            map_painted(
+                parts,
+                cpu,
+                |g, i| Some(lerp_prim(&geom_prim(&pa[i].geom), g, t)),
+                |r, i| {
+                    Rect::from_min_max(
+                        lerp_pos(pa[i].bbox.min, r.min, t),
+                        lerp_pos(pa[i].bbox.max, r.max, t),
+                    )
+                },
+                |p, i| Some(ca.get(i).map_or_else(|| p.clone(), |c| lerp_prim(c, p, t))),
+            )
+            .unwrap_or_else(|| to.clone())
+        }
         (Prim::Shape(Shape::Text(a)), Prim::Shape(Shape::Text(b))) => {
             let mut s = b.clone();
             s.pos = lerp_pos(a.pos, b.pos, t);
@@ -1053,9 +1086,111 @@ pub fn compatible(a: &Prim, b: &Prim) -> bool {
             },
         ) => x.len() == y.len() && c0 == c1 && s0.dash.is_empty() && s1.dash.is_empty(),
         (Prim::Fill { pts: x, .. }, Prim::Fill { pts: y, .. }) => x.len() == y.len(),
+        (Prim::FillRings { rings: x, .. }, Prim::FillRings { rings: y, .. }) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.len() == b.len())
+        }
+        (Prim::Painted { parts: pa, .. }, Prim::Painted { parts: pb, .. }) => {
+            pa.len() == pb.len()
+                && pa
+                    .iter()
+                    .zip(pb)
+                    .all(|(a, b)| compatible(&geom_prim(&a.geom), &geom_prim(&b.geom)))
+        }
+        (Prim::FillGradient { pts: x, .. }, Prim::FillGradient { pts: y, .. }) => {
+            x.len() == y.len()
+        }
         (Prim::Shape(Shape::Text(_)), Prim::Shape(Shape::Text(_))) => true,
         _ => false,
     }
+}
+
+/// 着色几何当作普通图元（插值、仿射复用图元的规则）。
+fn geom_prim(g: &crate::fill::PaintGeom) -> Prim {
+    use crate::fill::PaintGeom as G;
+    match g {
+        G::Polygon { pts, color } => Prim::Fill {
+            pts: pts.clone(),
+            color: *color,
+        },
+        G::Rings { rings, color } => Prim::FillRings {
+            rings: rings.clone(),
+            color: *color,
+        },
+        G::Rect {
+            rect,
+            radius,
+            fill,
+            stroke,
+        } => Prim::Rect {
+            rect: *rect,
+            radius: *radius,
+            fill: Some(*fill),
+            stroke: *stroke,
+        },
+        G::Sector(sector) => Prim::Sector {
+            sector: *sector,
+            pts: Vec::new(),
+            stroke: None,
+        },
+        G::Stroke { pts, closed, style } => Prim::Stroke {
+            pts: pts.clone(),
+            closed: *closed,
+            style: style.clone(),
+        },
+    }
+}
+
+/// [`geom_prim`] 的逆（`like` 给出种类；种类对不上时返回 `like`）。
+fn prim_geom(p: Prim, like: &crate::fill::PaintGeom) -> crate::fill::PaintGeom {
+    use crate::fill::PaintGeom as G;
+    match (p, like) {
+        (Prim::Fill { pts, color }, G::Polygon { .. }) => G::Polygon { pts, color },
+        (Prim::FillRings { rings, color }, G::Rings { .. }) => G::Rings { rings, color },
+        (
+            Prim::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+            },
+            G::Rect { fill: f0, .. },
+        ) => G::Rect {
+            rect,
+            radius,
+            fill: fill.unwrap_or(*f0),
+            stroke,
+        },
+        (Prim::Sector { sector, .. }, G::Sector(_)) => G::Sector(sector),
+        (Prim::Stroke { pts, closed, style }, G::Stroke { .. }) => G::Stroke { pts, closed, style },
+        _ => like.clone(),
+    }
+}
+
+/// 着色图元的每块几何、参照包围盒与 CPU 图元都按 `f` 变换（颜料取终点的）。
+fn map_painted(
+    parts: &[crate::fill::PaintPart],
+    cpu: &[Prim],
+    mut geom: impl FnMut(&Prim, usize) -> Option<Prim>,
+    mut bbox: impl FnMut(Rect, usize) -> Rect,
+    mut cpu_f: impl FnMut(&Prim, usize) -> Option<Prim>,
+) -> Option<Prim> {
+    let parts = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            Some(crate::fill::PaintPart {
+                geom: prim_geom(geom(&geom_prim(&p.geom), i)?, &p.geom),
+                fill: p.fill.clone(),
+                bbox: bbox(p.bbox, i),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let cpu = cpu
+        .iter()
+        .enumerate()
+        .map(|(i, p)| cpu_f(p, i))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Prim::Painted { parts, cpu })
 }
 
 /// 图元的轮廓（像素多边形）与填充色：形状不同的 morph 两边按轮廓重采样。
@@ -1154,6 +1289,23 @@ fn xf_pos(p: Pos2, origin: Pos2, scale: Vec2) -> Pos2 {
 
 /// 按效果变换一个图元（起点 = 变换后的终点）。返回 `None` 表示这个图元不跟着变（用透明度淡入）。
 fn transform(p: &Prim, fx: &Effect) -> Option<Prim> {
+    if let Prim::Painted { parts, cpu } = p {
+        // 着色图元：每块几何与 CPU 图元各自变换，参照包围盒跟着仿射（扇形类效果不动包围盒）。
+        let affine = match fx {
+            Effect::Affine { origin, scale, .. } => Some((*origin, *scale)),
+            _ => None,
+        };
+        return map_painted(
+            parts,
+            cpu,
+            |g, _| transform(g, fx),
+            |r, _| match affine {
+                Some((o, sc)) => Rect::from_two_pos(xf_pos(r.min, o, sc), xf_pos(r.max, o, sc)),
+                None => r,
+            },
+            |q, _| transform(q, fx),
+        );
+    }
     let (origin, scale, radius) = match fx {
         Effect::Affine {
             origin,
@@ -1241,6 +1393,17 @@ fn transform(p: &Prim, fx: &Effect) -> Option<Prim> {
         },
         Prim::Fill { pts, color } => Prim::Fill {
             pts: pts.iter().map(|q| f(*q)).collect(),
+            color: *color,
+        },
+        Prim::FillGradient { pts, gradient } => Prim::FillGradient {
+            pts: pts.iter().map(|q| f(*q)).collect(),
+            gradient: gradient.clone(),
+        },
+        Prim::FillRings { rings, color } => Prim::FillRings {
+            rings: rings
+                .iter()
+                .map(|r| r.iter().map(|q| f(*q)).collect())
+                .collect(),
             color: *color,
         },
         Prim::Shape(Shape::Text(t)) => {

@@ -196,7 +196,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         cov *= coverage(dot(vec2<f32>(along - in.len, across), in.cuts.zw) - hw);
     }
     if in.paint != 0u {
-        return paint_fill(in.paint, in.position, in.color) * (in.thin * cov);
+        return paint_fill_anim(in.paint, in.position, in.color, in.anim) * (in.thin * cov);
     }
     return in.color * cov;
 }

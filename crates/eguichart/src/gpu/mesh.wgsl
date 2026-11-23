@@ -58,7 +58,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     if in.paint != 0u {
-        return paint_fill(in.paint, in.position, in.color) * in.color.a;
+        return paint_fill_anim(in.paint, in.position, in.color, in.anim);
     }
     return in.color;
 }

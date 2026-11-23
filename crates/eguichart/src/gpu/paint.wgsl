@@ -1,7 +1,7 @@
 // 颜料（P4）：渐变（线性 / 径向 / conic，查 LUT）与图案（程序化图形 / 图片）按像素着色。
 // 除层缓存贴图外的全部 pipeline 都拼上这一段（group 1）。`paint_fill(id, frag, base)`：id 为 0 时返回实例
 // 自己的颜色 `base`；否则按颜料记录 id - 1 在这个片元处取色（预乘、gamma 空间，与 egui-wgpu 的约定一致），
-// 乘记录里的整体不透明度。颜料坐标是图表局部坐标（由片元位置经视图统一变量反算），所以滚动、拉伸、层缓存
+// 乘记录里颜料自己的不透明度与 `base.a`（着色实例的颜色是白色 × 整体不透明度）。颜料坐标是图表局部坐标（由片元位置经视图统一变量反算），所以滚动、拉伸、层缓存
 // 都不需要改记录。表格式见 `paint.rs`。
 
 @group(1) @binding(0) var paint_table: texture_2d<f32>;
@@ -194,5 +194,17 @@ fn paint_fill(id: u32, frag: vec4<f32>, base: vec4<f32>) -> vec4<f32> {
     } else {
         c = paint_pattern(r, kind, p);
     }
-    return c * head.z;
+    // 实例颜色是白色 × 整体不透明度（记录时的 opacity、交互状态的透明度、动画的淡入淡出、网格的羽化覆盖率）。
+    return c * (head.z * base.a);
+}
+
+// 动画中的颜料（anim_mix.wgsl）：`fx.x` 的第 4 位表示起点颜料与终点不同，`fx.w` 是起点的颜料号、`fx.z` 是进度，
+// 两种颜料在这个片元处的颜色按进度混合（渐变 / 图案之间的颜色过渡）。静止 pipeline 的 `fx` 为 0。
+fn paint_fill_anim(id: u32, frag: vec4<f32>, base: vec4<f32>, fx: vec4<f32>) -> vec4<f32> {
+    let b = paint_fill(id, frag, base);
+    if (u32(fx.x + 0.5) & 8u) == 0u {
+        return b;
+    }
+    let a = paint_fill(bitcast<u32>(fx.w), frag, base);
+    return mix(a, b, fx.z);
 }

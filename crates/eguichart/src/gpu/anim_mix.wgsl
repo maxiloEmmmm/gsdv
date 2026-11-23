@@ -1,6 +1,7 @@
 // 动画插值（P6，计算着色器）：每帧按时间把 from / to 实例混合进绘制用的实例 buffer，并写出片元效果。
 // 一个调用一个实例（网格：一个顶点）。实例按 32 位字处理：每个字的类型由 `P.types` 给出
-// （0 = 取终点，1 = f32 线性插值，2 = 预乘颜色逐字节插值并乘透明度）。
+// （0 = 取终点，1 = f32 线性插值，2 = 预乘颜色逐字节插值并乘透明度，3 = 颜料号（u32），4 = 颜料号（f32，网格的 uv.x）：
+// 取终点；起点与终点的颜料不同时在效果里记下起点颜料号与进度，片元按进度混合两种颜料）。
 // 每个实例一条 12 个 f32 的记录：延迟、时长（< 0 = 静止）、缓动行、效果、透明度起止、裁剪进度起止、
 // 包围范围 lo / hi（pathIn 时 hi 是路径总长）、本实例路径起止长度 s0 / s1。
 
@@ -69,6 +70,8 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
     let t = ease_at(u32(rec[r + 2u] + 0.5), raw);
     let alpha = mix(rec[r + 4u], rec[r + 5u], t);
     let frac = mix(rec[r + 6u], rec[r + 7u], t);
+    var paint_from = 0u;
+    var blend = false;
     for (var w = 0u; w < P.stride; w++) {
         let ty = P.types[w / 4u][w % 4u];
         let a = from_buf[base + w];
@@ -79,6 +82,17 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
             cur[base + w] = mix_color(a, b, t, alpha);
         } else {
             cur[base + w] = b;
+            if ty == 3u && a != b && a != 0u && b != 0u {
+                paint_from = a;
+                blend = true;
+            } else if ty == 4u {
+                let fa = u32(max(bitcast<f32>(a), 0.0) + 0.5);
+                let fb = u32(max(bitcast<f32>(b), 0.0) + 0.5);
+                if fa != fb && fa != 0u && fb != 0u {
+                    paint_from = fa;
+                    blend = true;
+                }
+            }
         }
     }
     if P.kind == 4u {
@@ -100,6 +114,10 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
         fx = vec4<f32>(2.0, hi - (hi - lo) * frac, 0.0, 0.0);
     } else if mode == 3u {
         fx = vec4<f32>(3.0, frac * hi, rec[r + 10u], rec[r + 11u]);
+    }
+    // 颜料混合（pathIn 的 z / w 另有用途，不混合）。
+    if blend && mode != 3u && t < 1.0 {
+        fx = vec4<f32>(fx.x + 8.0, fx.y, t, bitcast<f32>(paint_from));
     }
     fx_out[i] = fx;
 }

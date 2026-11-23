@@ -96,7 +96,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let p = in.local;
     let cov_out = coverage(sd_round_box(p, in.half, in.radius));
-    let fill = paint_fill(in.paint, in.position, in.fill);
+    let fill = paint_fill_anim(in.paint, in.position, in.fill, in.anim);
     if in.stroke_width <= 0.0 {
         return fill * cov_out;
     }

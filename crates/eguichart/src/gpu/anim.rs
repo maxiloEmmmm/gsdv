@@ -40,15 +40,15 @@ const KINDS: usize = 6;
 /// 每种实例的字数与每个字的插值类型（0 取终点，1 f32 插值，2 颜色插值并乘透明度）。
 const LAYOUT: [(u32, &[u32]); KINDS] = [
     // egui Vertex：pos(2) uv(2) color
-    (5, &[1, 1, 0, 0, 2]),
+    (5, &[1, 1, 4, 0, 2]),
     // PointInstance：center(2) radius stroke_width fill stroke shape
     (7, &[1, 1, 1, 1, 2, 2, 0]),
     // SegmentInstance：a(2) b(2) prev(2) next(2) width color flags paint
-    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 0]),
+    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 3]),
     // RectInstance：min(2) max(2) radius(4) stroke_width fill stroke paint
-    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 0]),
+    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
     // SectorInstance：center(2) bmin(2) bmax(2) geom(4) corner stroke_width fill stroke paint
-    (15, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 0]),
+    (15, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
     // TrailInstance：a(2) b(2) half_widths(2) color flags
     (8, &[1, 1, 1, 1, 1, 1, 2, 0]),
 ];
@@ -160,6 +160,35 @@ fn pair_fill(a: &[Pos2], ca: Color32, b: &[Pos2], cb: Color32, ppp: f32) -> (Mes
     (build(a, ca), build(b, cb))
 }
 
+/// 起点 / 终点都是着色图元时：颜料是否不同（`None` = 不是着色图元对）。
+fn paint_change(from: &Prim, to: &Prim) -> Option<bool> {
+    match (from, to) {
+        (Prim::Painted { parts: a, .. }, Prim::Painted { parts: b, .. }) => {
+            Some(a.len() != b.len() || a.iter().zip(b).any(|(x, y)| x.fill != y.fill))
+        }
+        _ => None,
+    }
+}
+
+/// 起点实例的颜料号换成终点实例的（同一种颜料：不混合，按终点的参照包围盒着色）。
+fn copy_paint_words(
+    from: &mut [u32],
+    to: &GpuSceneData,
+    kind: usize,
+    range: std::ops::Range<usize>,
+) {
+    let (stride, types) = LAYOUT[kind];
+    let stride = stride as usize;
+    let src = words(to, kind, range);
+    for (w, &ty) in types.iter().enumerate() {
+        if ty == 3 || ty == 4 {
+            for (dst, s) in from.chunks_mut(stride).zip(src.chunks(stride)) {
+                dst[w] = s[w];
+            }
+        }
+    }
+}
+
 /// 编译一段动画：终点进普通的 GPU 场景数据，起点与记录进 [`AnimData`]。
 pub fn compile(
     ir: &AnimIr,
@@ -249,13 +278,31 @@ pub fn compile_with(
                 }
             } else if let Some(f) = &it.from {
                 sc.reset(it.clip, it.alpha);
+                // 着色图元：颜料不同（颜色过渡）时起点的颜料记进同一张颜料表（片元按进度混合两种颜料）；
+                // 相同时起点用终点的颜料号（不混合）。
+                let paints = paint_change(f, &it.to);
+                if paints == Some(true) {
+                    std::mem::swap(&mut sc.data.paints, &mut c.data.paints);
+                }
                 sc.prim(f);
                 sc.drain();
+                if paints == Some(true) {
+                    std::mem::swap(&mut sc.data.paints, &mut c.data.paints);
+                }
                 let got = counts(&sc.data);
                 if (0..KINDS).all(|k| got[k] == after[k] - before[k]) {
                     for (k, &n) in got.iter().enumerate() {
                         if n > 0 {
+                            let at = ad.from[k].len();
                             ad.from[k].extend_from_slice(words(&sc.data, k, 0..n));
+                            if paints == Some(false) {
+                                copy_paint_words(
+                                    &mut ad.from[k][at..],
+                                    &c.data,
+                                    k,
+                                    before[k]..after[k],
+                                );
+                            }
                         }
                     }
                     from_ok = true;
