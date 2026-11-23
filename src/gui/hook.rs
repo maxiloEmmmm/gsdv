@@ -422,12 +422,29 @@ pub(crate) fn path_with_prefix(dir: &Path, path: Option<&std::ffi::OsStr>) -> Op
         .map(|joined| joined.to_string_lossy().into_owned())
 }
 
-/// accept 时校验对端 uid：只接受同一用户的连接。
+/// accept 时校验对端 uid：拒绝已知是别的用户的连接。
+///
+/// 单次命令（`gsdv panel open`）写完就关：accept 时对端可能已经断开，macOS 的 `getpeereid` 此时
+/// 返回 `ENOTCONN`。取不到凭据时依赖文件系统权限（0700 目录 + 0600 socket 只有本用户能连）放行。
 #[cfg(unix)]
 pub(crate) fn peer_is_same_user(stream: &tokio::net::UnixStream) -> bool {
     // SAFETY: geteuid 无副作用。
     let uid = unsafe { libc::geteuid() };
-    stream.peer_cred().is_ok_and(|cred| cred.uid() == uid)
+    match stream.peer_cred() {
+        Ok(cred) => peer_uid_allowed(Some(cred.uid()), uid),
+        Err(error) => {
+            hook_info(format_args!(
+                "peer credentials unavailable ({error}); relying on socket permissions"
+            ));
+            true
+        }
+    }
+}
+
+/// 对端 uid 是否允许（与 [`peer_is_same_user`] 相同的规则，便于测试）。
+#[cfg(unix)]
+pub(crate) fn peer_uid_allowed(peer: Option<u32>, own: u32) -> bool {
+    peer.is_none_or(|peer| peer == own)
 }
 
 /// 用单引号包裹 shell 参数。

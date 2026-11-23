@@ -114,3 +114,34 @@ fn shim_dir_links_gsdv_to_the_current_executable() {
     let target = std::fs::read_link(dir.join("gsdv")).expect("link");
     assert_eq!(target, std::env::current_exe().unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn peer_check_accepts_client_that_already_closed() {
+    // unix socket 路径有长度上限：放在 /tmp 下。
+    let path = PathBuf::from(format!("/tmp/gsdv-peer-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let listener = tokio::net::UnixListener::bind(&path).expect("bind");
+        {
+            let mut client = std::os::unix::net::UnixStream::connect(&path).expect("connect");
+            client.write_all(b"frame").expect("write");
+        }
+        let (stream, _) = listener.accept().await.expect("accept");
+        eprintln!("peer_cred = {:?}", stream.peer_cred());
+        assert!(peer_is_same_user(&stream));
+    });
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_with_another_uid_is_rejected() {
+    assert!(!peer_uid_allowed(Some(4242), 501));
+    assert!(peer_uid_allowed(Some(501), 501));
+    assert!(peer_uid_allowed(None, 501));
+}
