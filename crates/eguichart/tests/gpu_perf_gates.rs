@@ -86,6 +86,11 @@ fn gpu_million_point_scatter_static_frame_stays_under_80us() {
             }
         );
     }
+    // 列式快路径：后台构建（布局 + 记录 + 编译 + 上传）≤ 0.5 s（P2 时 3.2 s，布局逐行建 Element）。
+    assert!(
+        build <= Duration::from_millis(500),
+        "1M scatter background build {build:?}"
+    );
     assert!(p50 <= Duration::from_micros(80), "static frame p50 {p50:?}");
     assert!(p99 < Duration::from_micros(200), "static frame p99 {p99:?}");
     assert!(

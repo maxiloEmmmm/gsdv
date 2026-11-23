@@ -3,7 +3,7 @@
 
 use crate::canvas::LineStyle;
 use crate::plan::{Comp, CompKind, Plan, ViewPlan};
-use crate::scene::Sink;
+use crate::scene::{Marker, Prim, SceneSink, Sink};
 use crate::style::{ElemStyle, Paint};
 use crate::text::Measure;
 use crate::theme::{self, num, style_color};
@@ -270,15 +270,38 @@ fn paint_columns(
     let mut scratch: Vec<Option<Element>> = vec![None; cols.classes.len()];
     let mut styled: std::collections::HashMap<(usize, u8), ElemStyle> =
         std::collections::HashMap::new();
+    // 点的标记模板：每个（视觉类，状态）先在原点画一个半径 1 的代表点，只产生一个标记时，
+    // 逐项只换圆心和半径（`paint_point` → `symbol_styled` 的标记只有这两项随图元变）。
+    let mut templates: std::collections::HashMap<(usize, u8), Option<Marker>> =
+        std::collections::HashMap::new();
+    let fonts = canvas.fonts();
+    let metrics = canvas.metrics();
+    let probe = |el: &Element, st: &ElemStyle| -> Option<Marker> {
+        if cols.stride != 1 || !matches!(kind, "point" | "beeswarm") {
+            return None;
+        }
+        let mut el = el.clone();
+        el.points = vec![(0.0, 0.0)];
+        el.size = 1.0;
+        let mut sink = SceneSink::new(fonts, metrics, 1.0, Rect::EVERYTHING, None);
+        crate::shape::paint_plain(&el, st, kind, opts, view, &mut sink, (None, None));
+        let ir = sink.finish();
+        let mut prims = ir
+            .prims
+            .iter()
+            .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)));
+        match (prims.next(), prims.next()) {
+            (Some(Prim::Markers(list)), None)
+                if list.len() == 1 && list[0].center == pos2(0.0, 0.0) && list[0].radius == 1.0 =>
+            {
+                Some(list[0])
+            }
+            _ => None,
+        }
+    };
     canvas.set_alpha(1.0);
     for i in 0..cols.len() {
         let c = cols.class_of(i);
-        let el = scratch[c].get_or_insert_with(|| cols.classes[c].clone());
-        for (d, &(x, y)) in el.points.iter_mut().zip(cols.item_points(i)) {
-            *d = (f64::from(x), f64::from(y));
-        }
-        el.size = f64::from(cols.sizes[i]);
-        el.index = cols.rows[i];
         let s = if stateful {
             item_state(i)
         } else {
@@ -290,6 +313,28 @@ fn paint_columns(
                 .entry((c, s as u8))
                 .or_insert_with(|| apply_state(&cm.styles[c], s, opts)),
         };
+        let template = templates
+            .entry((c, s as u8))
+            .or_insert_with(|| probe(&cols.classes[c], st));
+        if let Some(t) = template {
+            let (x, y) = cols.points[i];
+            let center = pos2(x, y);
+            if center.x.is_finite() && center.y.is_finite() {
+                let marker = Marker {
+                    center,
+                    radius: cols.sizes[i].max(0.0),
+                    ..*t
+                };
+                crate::shape::draw_marker(canvas, &marker);
+            }
+            continue;
+        }
+        let el = scratch[c].get_or_insert_with(|| cols.classes[c].clone());
+        for (d, &(x, y)) in el.points.iter_mut().zip(cols.item_points(i)) {
+            *d = (f64::from(x), f64::from(y));
+        }
+        el.size = f64::from(cols.sizes[i]);
+        el.index = cols.rows[i];
         crate::shape::paint_plain(el, st, kind, opts, view, canvas, (None, None));
     }
     canvas.set_alpha(1.0);

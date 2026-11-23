@@ -141,4 +141,28 @@ fn hover_pick_on_200k_scatter_stays_under_200us() {
         p99 < Duration::from_micros(200),
         "拾取 p99 {p99:?}（p50 {p50:?}）"
     );
+    assert_eq!(plan.columns.len(), 1, "20 万点散点走列式快路径");
+}
+
+/// 列式快路径（设计文档 §3.2 / §3.10）：100 万点散点的布局不逐行建 `Element`
+/// （以前约 2.9 s，现在约 85 ms；上限约 3 倍）。
+#[cfg(not(debug_assertions))]
+#[test]
+fn million_point_scatter_layout_stays_under_300ms() {
+    let ctx = perf::context();
+    let (dt, plan) = perf::layout_once(&ctx, perf::scatter(1_000_000));
+    assert_eq!(plan.columns.len(), 1, "列式快路径");
+    assert_eq!(plan.columns[0].cols.len(), 1_000_000);
+    assert!(plan.elements.len() < 100, "{}", plan.elements.len());
+    assert!(dt < Duration::from_millis(300), "100 万点散点布局 {dt:?}");
+}
+
+/// 30 万格热力图（cell）的布局（以前约 1.26 s，现在约 130 ms）。
+#[cfg(not(debug_assertions))]
+#[test]
+fn three_hundred_k_cell_layout_stays_under_400ms() {
+    let ctx = perf::context();
+    let (dt, plan) = perf::layout_once(&ctx, perf::cells(300_000));
+    assert_eq!(plan.columns.len(), 1, "列式快路径");
+    assert!(dt < Duration::from_millis(400), "30 万格布局 {dt:?}");
 }

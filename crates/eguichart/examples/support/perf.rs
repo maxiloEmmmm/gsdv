@@ -506,6 +506,34 @@ pub fn scatter(n: usize) -> Chart {
     c
 }
 
+/// `n` 格热力图（600 列，值 0..97 重复）。
+pub fn cells(n: usize) -> Chart {
+    let mut t = Table::new();
+    t.set_column("x", Column::Num((0..n).map(|i| (i % 600) as f64).collect()));
+    t.set_column("y", Column::Num((0..n).map(|i| (i / 600) as f64).collect()));
+    t.set_column(
+        "v",
+        Column::Num((0..n).map(|i| ((i * 31) % 97) as f64).collect()),
+    );
+    let mut c = chart(r#"{"type":"cell","encode":{"x":"x","y":"y","color":"v"},"animate":false}"#);
+    c.set_animate_enter(false);
+    c.set_data(t);
+    c
+}
+
+/// 布局一次（960×540）：耗时与计划。
+pub fn layout_once(
+    ctx: &egui::Context,
+    mut c: Chart,
+) -> (Duration, std::sync::Arc<eguichart::plan::Plan>) {
+    c.core_mut().prepare().expect("prepare");
+    let t = Instant::now();
+    let plan = c
+        .layout(vec2(W, H), &ChartState::default(), ctx, Instant::now())
+        .expect("plan");
+    (t.elapsed(), plan)
+}
+
 /// `n` 点散点图布局后的计划（960×540）。
 pub fn scatter_plan(ctx: &egui::Context, n: usize) -> std::sync::Arc<eguichart::plan::Plan> {
     scatter(n)
