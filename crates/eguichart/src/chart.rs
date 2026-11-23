@@ -937,7 +937,7 @@ impl Chart {
         let key = self.scene_key(&prepared, size, state, ppp);
         if let Some(scene) = &self.sc.scene
             && scene.key == key
-            && !scene.pending_images
+            && (!scene.pending_images || scene.image_epoch == crate::image::decode_epoch())
             && !self.sc.replay_enter
         {
             return None;

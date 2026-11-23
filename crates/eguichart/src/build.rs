@@ -105,6 +105,8 @@ pub struct ChartScene {
     pub missing_images: Vec<String>,
     /// 有图片还在后台解码（解码完成后需要重建）。
     pub pending_images: bool,
+    /// 构建开始时的解码完成次数（[`crate::image::decode_epoch`]）：有图片在解码的场景只在这个数变了之后重建。
+    pub image_epoch: u64,
     /// 各阶段耗时。
     pub timings: SceneTimings,
     /// 数据行数（耗时模型用）。
@@ -315,6 +317,7 @@ impl SceneJob {
 
     /// 构建（布局 + 图元 + 细分）。可在后台线程调用；`fonts` 一般是 `egui::Context`（`Send + Sync`）。
     pub fn build(self, fonts: &dyn Fonts) -> ChartScene {
+        let image_epoch = crate::image::decode_epoch();
         let t = Instant::now();
         let reused = self.reuse_plan.is_some();
         let plan = match self.reuse_plan {
@@ -550,6 +553,7 @@ impl SceneJob {
             ir,
             missing_images,
             pending_images,
+            image_epoch,
             timings,
             rows: self.rows,
             textures,

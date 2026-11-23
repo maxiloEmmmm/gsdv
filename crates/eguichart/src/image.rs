@@ -24,8 +24,8 @@ pub enum Tex {
 enum Key {
     /// 宿主提供的图片（按内容）。
     Content(u64),
-    /// `data:` URI。
-    Src(String),
+    /// `data:` URI（按内容摘要与长度；不把几 MB 的地址本身当键存着）。
+    Src(u64, usize),
 }
 
 enum Entry {
@@ -34,10 +34,90 @@ enum Entry {
     Failed,
 }
 
+/// 解码好的纹理最多留多少张（按最近使用回收；§2.20）。
+pub const IMAGE_CACHE_ENTRIES: usize = 256;
+/// 解码线程数（所有图共用的线程池；之前每张图起一个线程）。
+pub const DECODE_THREADS: usize = 2;
+
 #[derive(Default)]
 struct Cache {
-    entries: HashMap<Key, Entry>,
+    entries: HashMap<Key, (Entry, u64)>,
+    clock: u64,
     sync: bool,
+}
+
+impl Cache {
+    fn touch(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// 超出 [`IMAGE_CACHE_ENTRIES`] 时回收最久没用的已解码 / 失败条目（解码中的不回收）。
+    fn trim(&mut self) {
+        while self.entries.len() > IMAGE_CACHE_ENTRIES {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .filter(|(_, (e, _))| !matches!(e, Entry::Pending))
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&victim);
+        }
+    }
+}
+
+/// 解码完成的次数（全部图共用）：场景记下构建时的值，有图片还在解码的场景只在它变了之后才重建
+/// （之前解码期间每帧重建）。
+static DECODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 当前的解码完成次数（[`crate::ChartScene::image_epoch`]）。
+pub fn decode_epoch() -> u64 {
+    DECODES.load(std::sync::atomic::Ordering::Acquire)
+}
+
+type DecodeJob = Box<dyn FnOnce() + Send>;
+
+/// 解码线程池（[`DECODE_THREADS`] 个常驻线程）。起不来时返回 `None`（调用方就地解码）。
+fn decode_pool() -> Option<&'static Mutex<std::sync::mpsc::Sender<DecodeJob>>> {
+    static POOL: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<DecodeJob>>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<DecodeJob>();
+        let rx = Arc::new(Mutex::new(rx));
+        let mut started = 0;
+        for i in 0..DECODE_THREADS {
+            let rx = rx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("eguichart-image-{i}"))
+                .spawn(move || {
+                    loop {
+                        let job = match rx.lock() {
+                            Ok(rx) => rx.recv(),
+                            Err(_) => return,
+                        };
+                        match job {
+                            Ok(job) => job(),
+                            Err(_) => return,
+                        }
+                    }
+                });
+            if spawned.is_ok() {
+                started += 1;
+            }
+        }
+        (started > 0).then(|| Mutex::new(tx))
+    })
+    .as_ref()
+}
+
+fn src_key(src: &str) -> Key {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    src.hash(&mut h);
+    Key::Src(h.finish(), src.len())
 }
 
 type Shared = Arc<Mutex<Cache>>;
@@ -142,16 +222,19 @@ pub fn texture(ctx: &Context, src: &str, store: Option<&ImageStore>) -> Tex {
     };
     let key = provided
         .as_ref()
-        .map_or_else(|| Key::Src(src.to_string()), |img| Key::Content(img.id));
+        .map_or_else(|| src_key(src), |img| Key::Content(img.id));
     let shared = cache(ctx);
     let Ok(mut c) = shared.lock() else {
         return Tex::Missing;
     };
-    match c.entries.get(&key) {
-        Some(Entry::Ready(h)) => return Tex::Ready(h.id(), h.size()),
-        Some(Entry::Pending) => return Tex::Pending,
-        Some(Entry::Failed) => return Tex::Missing,
-        None => {}
+    let now = c.touch();
+    if let Some((entry, last)) = c.entries.get_mut(&key) {
+        *last = now;
+        match entry {
+            Entry::Ready(h) => return Tex::Ready(h.id(), h.size()),
+            Entry::Pending => return Tex::Pending,
+            Entry::Failed => return Tex::Missing,
+        }
     }
     let owned = src.to_string();
     let job = move || -> Option<ColorImage> {
@@ -170,19 +253,30 @@ pub fn texture(ctx: &Context, src: &str, store: Option<&ImageStore>) -> Tex {
             Entry::Ready(h) => Tex::Ready(h.id(), h.size()),
             _ => Tex::Missing,
         };
-        c.entries.insert(key, entry);
+        c.entries.insert(key, (entry, now));
+        c.trim();
         return tex;
     }
-    c.entries.insert(key.clone(), Entry::Pending);
+    c.entries.insert(key.clone(), (Entry::Pending, now));
     drop(c);
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    let work: DecodeJob = Box::new(move || {
         let entry = finish(&ctx, job());
         if let Ok(mut c) = shared.lock() {
-            c.entries.insert(key, entry);
+            let now = c.touch();
+            c.entries.insert(key, (entry, now));
+            c.trim();
         }
+        DECODES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         ctx.request_repaint();
     });
+    let rejected = match decode_pool().map(|p| p.lock()) {
+        Some(Ok(tx)) => tx.send(work).err().map(|e| e.0),
+        _ => Some(work),
+    };
+    if let Some(work) = rejected {
+        work();
+    }
     Tex::Pending
 }
 
@@ -211,6 +305,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn decoded_images_are_kept_in_a_bounded_lru() {
+        let ctx = Context::default();
+        set_sync(&ctx, true);
+        let store = ImageStore::default();
+        let n = IMAGE_CACHE_ENTRIES + 20;
+        for i in 0..n {
+            let src = format!("https://a.com/{i}.png");
+            store.insert(
+                &src,
+                LoadedImage::from_rgba(1, 1, vec![i as u8; 4]).unwrap(),
+            );
+            assert!(matches!(texture(&ctx, &src, Some(&store)), Tex::Ready(..)));
+            // 第一张一直在用：不被回收。
+            assert!(matches!(
+                texture(&ctx, "https://a.com/0.png", Some(&store)),
+                Tex::Ready(..)
+            ));
+        }
+        let c = cache(&ctx);
+        let c = c.lock().unwrap();
+        assert_eq!(c.entries.len(), IMAGE_CACHE_ENTRIES);
+        let first = Key::Content(store.get("https://a.com/0.png").unwrap().id);
+        assert!(c.entries.contains_key(&first));
     }
 
     #[test]
