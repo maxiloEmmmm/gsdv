@@ -495,7 +495,7 @@ Progress bars: a grey 100% track under the value bar (`y: 1` is a constant posit
 {
   "type": "view",
   "title": "Milestones",
-  "height": 96,
+  "height": 128,
   "data": [
     {"task": "parser", "done": 1.0}, {"task": "renderer", "done": 0.7}, {"task": "docs", "done": 0.35}
   ],
@@ -503,11 +503,11 @@ Progress bars: a grey 100% track under the value bar (`y: 1` is a constant posit
   "scale": {"y": {"domain": [0, 1]}},
   "axis": {"y": false},
   "children": [
-    {"type": "interval", "encode": {"x": "task", "y": 1}, "style": {"fill": "#E2E8F0"}, "tooltip": false},
+    {"type": "interval", "encode": {"x": "task", "y": 1}, "style": {"fill": "#94A3B8", "fillOpacity": 0.25}, "tooltip": false},
     {
       "type": "interval",
       "encode": {"x": "task", "y": "done"},
-      "labels": [{"text": {"expr": "Math.round(d.done * 100) + '%'"}, "position": "right"}]
+      "labels": [{"text": {"expr": "Math.round(d.done * 100) + '%'"}, "position": "right", "dx": -4, "fill": "#fff"}]
     }
   ]
 }

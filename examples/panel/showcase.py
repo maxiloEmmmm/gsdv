@@ -68,7 +68,7 @@ emit({
                 "encode": {"x": "endpoint", "y": "rps", "color": "endpoint"},
                 "transform": [{"type": "sortX", "by": "y", "reverse": True}],
                 "coordinate": {"transform": [{"type": "transpose"}]},
-                "labels": [{"text": "rps"}],
+                "labels": [{"text": "rps", "transform": [{"type": "overflowHide"}]}],
                 "axis": {"x": {"title": False}, "y": False}, "legend": False,
                 "animate": {"update": {"duration": 400}}}},
         ]},
