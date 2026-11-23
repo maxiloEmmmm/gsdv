@@ -469,13 +469,32 @@ impl MarkdownCharts {
         if !entry.prepared_for(background) {
             return false;
         }
-        entry.body = match result {
+        match result {
             Ok(mut chart) => {
-                self.images.provide_ready(&mut chart.chart);
-                ChartBody::Ready(Box::new(chart))
+                // 与 TUI 一致：原文被改动（数据更新）时在原图表上换入新数据，播放 update 动画（morph），
+                // 不是整张图替换后直接跳到新画面。关键帧图表与超大源码仍然替换。
+                let morph = entry.updating
+                    && entry.source.len() <= chart_block::MORPH_SOURCE_LIMIT
+                    && chart.core().keyframe_step().is_none()
+                    && matches!(&entry.body, ChartBody::Ready(old) if old.core().keyframe_step().is_none());
+                match &mut entry.body {
+                    ChartBody::Ready(old) if morph => {
+                        let core = std::mem::replace(
+                            chart.core_mut(),
+                            termchart::Chart::new(termchart::Opt::Null),
+                        );
+                        old.chart.set_animate_updates(true);
+                        old.core_mut().adopt_prepared(core);
+                        self.images.provide_ready(&mut old.chart);
+                    }
+                    _ => {
+                        self.images.provide_ready(&mut chart.chart);
+                        entry.body = ChartBody::Ready(Box::new(chart));
+                    }
+                }
             }
-            Err(message) => ChartBody::Failed(message),
-        };
+            Err(message) => entry.body = ChartBody::Failed(message),
+        }
         entry.updating = false;
         true
     }

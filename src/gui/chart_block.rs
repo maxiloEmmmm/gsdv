@@ -9,6 +9,8 @@ use termchart::{Chart, Opt};
 
 /// spec 没写 `height` 时图表占用的行数。
 pub(crate) const DEFAULT_CHART_ROWS: u16 = 16;
+/// 源码超过该长度时 Markdown 数据更新不做 morph：沿用旧图表需要在 drain 里换入新 spec（TUI 与 GUI 共用）。
+pub(crate) const MORPH_SOURCE_LIMIT: usize = 64 * 1024;
 /// 图表最少行数（再小坐标轴与图例都放不下）。
 pub(crate) const MIN_CHART_ROWS: u16 = 4;
 /// G2 的像素尺寸换算成字符格：约 8px 一列、16px 一行（与 termchart 的 padding 换算一致）。
