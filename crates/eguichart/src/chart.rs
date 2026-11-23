@@ -90,6 +90,9 @@ struct SceneState {
     sync_budget: Duration,
     /// 上一次 `show_scene` 的区域与 ppp（[`Chart::scene_params`]）。
     last_view: Option<(Rect, f32)>,
+    /// GPU 后端（[`Chart::set_gpu`]）：有它时场景编译成 GPU buffer，没有时走 CPU 路径。
+    #[cfg(feature = "gpu")]
+    gpu: Option<crate::gpu::ChartGpu>,
 }
 
 impl Chart {
@@ -129,6 +132,8 @@ impl Chart {
                 last_build: None,
                 sync_budget: DEFAULT_SYNC_BUDGET,
                 last_view: None,
+                #[cfg(feature = "gpu")]
+                gpu: None,
             }),
         }
     }
@@ -522,6 +527,25 @@ impl Chart {
         self.sc.sync_budget = budget;
     }
 
+    /// 设 GPU 后端（feature `gpu`）。`Some` 时场景在构建时编译成 GPU buffer（点 SDF、线段、网格），
+    /// UI 线程用 egui-wgpu paint 回调画；`None`（默认）走 CPU 路径。换后端后下一帧重建场景。
+    #[cfg(feature = "gpu")]
+    pub fn set_gpu(&mut self, gpu: Option<crate::gpu::ChartGpu>) {
+        self.sc.gpu = gpu;
+    }
+
+    /// 是否用 GPU 后端。
+    pub fn uses_gpu(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            self.sc.gpu.is_some()
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    }
+
     /// 当前场景。
     pub fn scene(&self) -> Option<&Arc<ChartScene>> {
         self.sc.scene.as_ref()
@@ -546,6 +570,7 @@ impl Chart {
             self.options,
             ppp,
             self.sc.images_version,
+            self.uses_gpu(),
         )
     }
 
@@ -560,6 +585,8 @@ impl Chart {
             options: self.options,
             images: self.inner.images().clone(),
             images_version: self.sc.images_version,
+            #[cfg(feature = "gpu")]
+            gpu: self.sc.gpu.clone(),
         })
     }
 
@@ -610,6 +637,8 @@ impl Chart {
             record_ir: false,
             rows,
             estimate: Duration::from_nanos(estimate_ns as u64),
+            #[cfg(feature = "gpu")]
+            gpu: self.sc.gpu.clone(),
         })
     }
 
@@ -737,6 +766,13 @@ impl Chart {
             .plan
             .as_ref()
             .and_then(|plan| self.anim.frame(plan, now));
+        #[cfg(feature = "gpu")]
+        let frame = match frame {
+            None if self.paint_gpu_scene(&painter, rect) => {
+                return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+            }
+            frame => frame,
+        };
         let out = match (frame, self.plan.clone()) {
             (Some(frame), Some(plan)) => {
                 let (mut out, _, _) = build::render(
@@ -769,6 +805,65 @@ impl Chart {
             }
             None => {}
         }
+        self.finish_show(ui, ctx, ppp, rect, response, state, now, build)
+    }
+
+    /// GPU 场景：按层交替提交 paint 回调（GPU 层）与 egui 形状（文字、图片）。没有 GPU 场景时返回 `false`。
+    #[cfg(feature = "gpu")]
+    fn paint_gpu_scene(&mut self, painter: &egui::Painter, rect: Rect) -> bool {
+        let Some(scene) = self.sc.scene.clone() else {
+            return false;
+        };
+        let Some(gpu) = scene.gpu.clone() else {
+            return false;
+        };
+        let Some(out) = self.placed_output(rect.min) else {
+            return false;
+        };
+        let scale = if scene.size.x > 0.0 && scene.size.y > 0.0 {
+            rect.size() / scene.size
+        } else {
+            Vec2::splat(1.0)
+        };
+        for layer in &gpu.layers {
+            match layer {
+                crate::gpu::scene::SceneLayer::Gpu(items) => {
+                    painter.add(crate::gpu::egui_wgpu::Callback::new_paint_callback(
+                        rect,
+                        crate::gpu::scene::ScenePaint {
+                            scene: gpu.clone(),
+                            items: items.clone(),
+                            translate: rect.min.to_vec2(),
+                            scale,
+                        },
+                    ));
+                }
+                crate::gpu::scene::SceneLayer::Shapes(range) => {
+                    for (clip, shape) in out.get(range.clone()).unwrap_or(&[]) {
+                        painter
+                            .with_clip_rect(clip.intersect(rect))
+                            .add(shape.clone());
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// `show_scene` 的收尾：输入 → 动作、tooltip 浮层、下一帧时间。
+    #[allow(clippy::too_many_arguments)]
+    fn finish_show(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: egui::Context,
+        ppp: f32,
+        rect: Rect,
+        response: egui::Response,
+        state: &ChartState,
+        now: Instant,
+        build: Option<SceneJob>,
+    ) -> ChartResponse {
+        let painter = ui.painter_at(rect);
         let actions = match &self.plan {
             Some(plan) => crate::interact::from_egui(plan, state, &response, rect, ui),
             None => Vec::new(),

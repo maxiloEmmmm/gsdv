@@ -44,6 +44,8 @@ pub struct Offscreen {
     /// egui 上下文。
     pub ctx: egui::Context,
     textures: HashMap<TextureId, ColorImage>,
+    /// 每个纹理改过几次（GPU 离屏据此重新上传）。
+    versions: HashMap<TextureId, u64>,
     /// 底色（默认白色；深色主题验收时设成宿主背景）。
     pub clear: Color32,
 }
@@ -63,6 +65,7 @@ impl Offscreen {
         Offscreen {
             ctx,
             textures: HashMap::new(),
+            versions: HashMap::new(),
             clear: Color32::WHITE,
         }
     }
@@ -143,10 +146,11 @@ impl Offscreen {
         };
         // 第一帧让字体加载；第二帧再画（字体图集已就绪）。
         let ctx = self.ctx.clone();
-        let first = ctx.run_ui(raw.clone(), |_| {});
+        let mut first = ctx.run_ui(raw.clone(), |_| {});
         self.apply(&first.textures_delta);
+        first.textures_delta.clear();
         let mut shapes = Vec::new();
-        let output = ctx.run_ui(raw, |ui| {
+        let mut output = ctx.run_ui(raw, |ui| {
             let ppp = scale;
             let out = chart.frame_shapes(ui.ctx(), rect, state, now, ppp);
             for (clip, shape) in out {
@@ -154,6 +158,7 @@ impl Offscreen {
             }
         });
         self.apply(&output.textures_delta);
+        output.textures_delta.clear();
         shapes.extend(output.shapes);
         let prims = ctx.tessellate(shapes, scale);
         self.rasterize(&prims, width, height, scale)
@@ -161,6 +166,7 @@ impl Offscreen {
 
     fn apply(&mut self, deltas: &egui::TexturesDelta) {
         for (id, list) in &deltas.set {
+            *self.versions.entry(*id).or_default() += 1;
             for delta in list.iter() {
                 let egui::ImageData::Color(img) = &delta.image;
                 let img: &ColorImage = img;
@@ -235,6 +241,105 @@ impl Offscreen {
             height: h as u32,
             rgba,
         }
+    }
+}
+
+/// GPU 离屏渲染（feature `gpu`）：和应用里同一条路径——图表 `show_scene` 走 GPU 场景
+/// （egui-wgpu paint 回调），文字等 egui 形状由 `egui_wgpu::Renderer` 画，画进离屏纹理后读回。
+#[cfg(feature = "gpu")]
+pub struct GpuOffscreen {
+    /// GPU 上下文。
+    pub gpu: crate::gpu::ChartGpu,
+    renderer: crate::gpu::egui_wgpu::Renderer,
+    uploaded: HashMap<TextureId, u64>,
+}
+
+#[cfg(feature = "gpu")]
+impl GpuOffscreen {
+    /// 用一个 `ChartGpu` 创建（headless 测试、画廊）。
+    pub fn new(gpu: crate::gpu::ChartGpu) -> GpuOffscreen {
+        gpu.warm_up();
+        let renderer = crate::gpu::egui_wgpu::Renderer::new(
+            &gpu.device,
+            gpu.target_format,
+            crate::gpu::egui_wgpu::RendererOptions::default(),
+        );
+        GpuOffscreen {
+            gpu,
+            renderer,
+            uploaded: HashMap::new(),
+        }
+    }
+
+    /// 渲染一帧（与 [`Offscreen::render`] 相同的输入；字体与纹理用 `off` 的上下文）。
+    /// 图表设成 GPU 后端、同步构建场景。
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        off: &mut Offscreen,
+        chart: &mut Chart,
+        width: u32,
+        height: u32,
+        state: &ChartState,
+        scale: f32,
+    ) -> Result<Image, String> {
+        chart.set_gpu(Some(self.gpu.clone()));
+        chart.set_sync_budget(std::time::Duration::MAX);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(scale);
+        let ctx = off.ctx.clone();
+        let mut first = ctx.run_ui(raw.clone(), |_| {});
+        off.apply(&first.textures_delta);
+        let mut output = ctx.run_ui(raw, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                chart.show_scene(ui, rect.size(), state);
+            });
+        });
+        off.apply(&output.textures_delta);
+        let ppp = output.pixels_per_point;
+        let prims = ctx.tessellate(std::mem::take(&mut output.shapes), ppp);
+        let (gpu, renderer) = (&self.gpu, &mut self.renderer);
+        // 纹理：`off` 里有完整副本（CPU 渲染也会消费增量），版本变了就整张重新上传。
+        first.textures_delta.clear();
+        output.textures_delta.clear();
+        for (id, img) in &off.textures {
+            let version = off.versions.get(id).copied().unwrap_or(0);
+            if self.uploaded.get(id) != Some(&version) {
+                self.uploaded.insert(*id, version);
+                let delta = egui::epaint::ImageDelta::full(
+                    egui::ImageData::Color(Arc::new(img.clone())),
+                    egui::TextureOptions::LINEAR,
+                );
+                renderer.update_texture(&gpu.device, &gpu.queue, *id, &delta);
+            }
+        }
+        let (w, h) = (
+            (width as f32 * scale).round() as u32,
+            (height as f32 * scale).round() as u32,
+        );
+        let screen = crate::gpu::egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [w, h],
+            pixels_per_point: ppp,
+        };
+        let clear = off.clear.to_array();
+        let rgba = gpu.render_offscreen([w, h], clear, |encoder, view| {
+            let cmds = renderer.update_buffers(&gpu.device, &gpu.queue, encoder, &prims, &screen);
+            let mut pass = crate::gpu::clear_pass(encoder, view, clear).forget_lifetime();
+            renderer.render(&mut pass, &prims, &screen);
+            cmds
+        })?;
+        Ok(Image {
+            width: w,
+            height: h,
+            rgba,
+        })
     }
 }
 
@@ -386,4 +491,67 @@ pub fn render_spec(
         Instant::now(),
         scale,
     )
+}
+
+fn ink(img: &Image, x: u32, y: u32) -> f32 {
+    let i = ((y * img.width + x) * 4) as usize;
+    let p = &img.rgba[i..i + 4];
+    let a = f32::from(p[3]) / 255.0;
+    let lum = (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0;
+    1.0 - (lum * a + (1.0 - a))
+}
+
+fn dilate(ink: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut tmp = vec![0.0f32; ink.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
+            tmp[y * w + x] = ink[y * w + a..=y * w + b]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max);
+        }
+    }
+    let mut out = vec![0.0f32; ink.len()];
+    for y in 0..h {
+        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
+        for x in 0..w {
+            out[y * w + x] = (a..=b).map(|yy| tmp[yy * w + x]).fold(0.0, f32::max);
+        }
+    }
+    out
+}
+
+/// 两张同尺寸图的（严格分，容差分），口径与 `examples/compare.rs` 相同：严格分 = 逐像素灰度差 / 墨迹量；
+/// 容差分 = 一边的墨迹在另一边 2px 邻域内找不到的比例。都是越小越好。尺寸不同时返回 (1, 1)。
+pub fn scores(a: &Image, b: &Image) -> (f64, f64) {
+    if a.width != b.width || a.height != b.height || a.width == 0 || a.height == 0 {
+        return (1.0, 1.0);
+    }
+    let (w, h) = (a.width as usize, a.height as usize);
+    let mut ia = Vec::with_capacity(w * h);
+    let mut ib = Vec::with_capacity(w * h);
+    for y in 0..a.height {
+        for x in 0..a.width {
+            ia.push(ink(a, x, y));
+            ib.push(ink(b, x, y));
+        }
+    }
+    let (mut diff, mut total) = (0.0f64, 0.0f64);
+    for i in 0..ia.len() {
+        diff += f64::from((ia[i] - ib[i]).abs());
+        total += f64::from(ia[i].max(ib[i]));
+    }
+    let strict = if total > 0.0 { diff / total } else { 0.0 };
+    let (da, db) = (dilate(&ia, w, h, 2), dilate(&ib, w, h, 2));
+    let mut tdiff = 0.0f64;
+    for i in 0..ia.len() {
+        tdiff += f64::from((ia[i] - db[i]).max(0.0) + (ib[i] - da[i]).max(0.0));
+    }
+    let tolerant = if total > 0.0 {
+        tdiff / total / 2.0
+    } else {
+        0.0
+    };
+    (strict, tolerant)
 }

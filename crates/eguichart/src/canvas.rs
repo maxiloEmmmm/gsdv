@@ -185,6 +185,12 @@ impl<'a> TessSink<'a> {
         self.out
     }
 
+    /// 取走目前的输出（先把当前批次放进去）；之后继续画。
+    pub fn take_output(&mut self) -> Output {
+        self.flush();
+        std::mem::take(&mut self.out)
+    }
+
     /// 把当前批次放进输出。
     pub fn flush(&mut self) {
         if !self.mesh.is_empty() {
@@ -340,45 +346,8 @@ impl<'a> TessSink<'a> {
         // 尖角（转角 > ~150°）：egui 的斜接没有上限，粗线会拉出长刺；按 SVG `miterlimit` 4 的效果在尖角处
         // 断开（平头相接）。
         if width > 1.0 && pts.len() >= 3 {
-            let n = pts.len();
-            let sharp = |i: usize| -> bool {
-                let (prev, next) = match (i, closed) {
-                    (0, false) => return false,
-                    (0, true) => (pts[n - 1], pts[1]),
-                    (i, false) if i == n - 1 => return false,
-                    (i, true) if i == n - 1 => (pts[i - 1], pts[0]),
-                    (i, _) => (pts[i - 1], pts[i + 1]),
-                };
-                (pts[i] - prev)
-                    .normalized()
-                    .dot((next - pts[i]).normalized())
-                    < -0.85
-            };
-            let cuts: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
-            if !cuts.is_empty() {
-                let mut segs: Vec<Vec<Pos2>> = Vec::new();
-                if closed {
-                    for (k, &c) in cuts.iter().enumerate() {
-                        let end = cuts[(k + 1) % cuts.len()];
-                        let mut seg = vec![pts[c]];
-                        let mut i = c;
-                        loop {
-                            i = (i + 1) % n;
-                            seg.push(pts[i]);
-                            if i == end {
-                                break;
-                            }
-                        }
-                        segs.push(seg);
-                    }
-                } else {
-                    let mut start = 0;
-                    for &c in &cuts {
-                        segs.push(pts[start..=c].to_vec());
-                        start = c;
-                    }
-                    segs.push(pts[start..].to_vec());
-                }
+            let segs = split_sharp(&pts, closed);
+            if segs.len() > 1 {
                 let cap = if closed { Cap::Butt } else { cap };
                 for seg in &segs {
                     self.polyline(seg, false, width, color, cap);
@@ -1227,6 +1196,53 @@ pub fn dash_path(pts: &[Pos2], closed: bool, dash: &[f32]) -> Vec<Vec<Pos2>> {
         out.push(cur);
     }
     out
+}
+
+/// 尖角（转角 > ~150°）处把折线断开（SVG `miterlimit` 4 的效果）。没有尖角时返回整条线。
+/// CPU 细分与 GPU 线段（`gpu::scene`）共用。
+pub(crate) fn split_sharp(pts: &[Pos2], closed: bool) -> Vec<Vec<Pos2>> {
+    let n = pts.len();
+    let sharp = |i: usize| -> bool {
+        let (prev, next) = match (i, closed) {
+            (0, false) => return false,
+            (0, true) => (pts[n - 1], pts[1]),
+            (i, false) if i == n - 1 => return false,
+            (i, true) if i == n - 1 => (pts[i - 1], pts[0]),
+            (i, _) => (pts[i - 1], pts[i + 1]),
+        };
+        (pts[i] - prev)
+            .normalized()
+            .dot((next - pts[i]).normalized())
+            < -0.85
+    };
+    let cuts: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
+    if !cuts.is_empty() {
+        let mut segs: Vec<Vec<Pos2>> = Vec::new();
+        if closed {
+            for (k, &c) in cuts.iter().enumerate() {
+                let end = cuts[(k + 1) % cuts.len()];
+                let mut seg = vec![pts[c]];
+                let mut i = c;
+                loop {
+                    i = (i + 1) % n;
+                    seg.push(pts[i]);
+                    if i == end {
+                        break;
+                    }
+                }
+                segs.push(seg);
+            }
+        } else {
+            let mut start = 0;
+            for &c in &cuts {
+                segs.push(pts[start..=c].to_vec());
+                start = c;
+            }
+            segs.push(pts[start..].to_vec());
+        }
+        return segs;
+    }
+    vec![pts.to_vec()]
 }
 
 #[cfg(test)]

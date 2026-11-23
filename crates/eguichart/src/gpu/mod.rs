@@ -6,9 +6,11 @@
 //! - pipeline 第一次用到时编译（这台机器每条约 45 ms），之后缓存；编译和上传都可以在后台线程做
 //!   （wgpu 的 `Device` / `Queue` 是 `Send + Sync`，克隆只是引用计数）。
 //!
-//! P0 只有一条顶点色三角形 pipeline（[`PipelineKind::Mesh`]），用于 headless 骨架、上传基准，
-//! 以及以后把 CPU 细分的网格直接放进 GPU buffer。点 / 线 / 矩形等 SDF pipeline 从 P2 起加在这里。
-//! 设计见 `docs/eguichart-gpu-design.md` §3、§5.2。
+//! pipeline：顶点色三角形（[`PipelineKind::Mesh`]，后台细分的填充）、点标记 SDF（[`PipelineKind::Points`]）、
+//! 线段（[`PipelineKind::Segments`]）。三条共用一个 32 B 的视图统一变量（`view.wgsl`：
+//! 屏幕位置 = translate + 局部位置 × scale）。场景见 [`scene`]。设计见 `docs/eguichart-gpu-design.md` §3、§5.2。
+
+pub mod scene;
 
 use egui::epaint::{Mesh, Vertex};
 use std::collections::HashMap;
@@ -23,6 +25,10 @@ pub use wgpu;
 pub enum PipelineKind {
     /// 顶点色三角形（egui 顶点格式，逻辑像素坐标）。
     Mesh,
+    /// 点标记：实例化四边形 + SDF（[`scene::PointInstance`]）。
+    Points,
+    /// 线段：实例化四边形，斜接连接与端头（[`scene::SegmentInstance`]）。
+    Segments,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,11 +88,33 @@ impl GpuMesh {
     }
 }
 
+/// 视图统一变量（`view.wgsl` 的 `View`，32 B）：屏幕位置 = `translate` + 局部位置 × `scale`。
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ScreenUniform {
-    size_points: [f32; 2],
-    _pad: [f32; 2],
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ViewUniform {
+    /// 渲染目标的逻辑尺寸。
+    pub screen_points: [f32; 2],
+    /// 每逻辑像素的物理像素数。
+    pub ppp: f32,
+    /// 对齐。
+    pub _pad: f32,
+    /// 平移（逻辑像素）。
+    pub translate: [f32; 2],
+    /// 缩放。
+    pub scale: [f32; 2],
+}
+
+impl ViewUniform {
+    /// 恒等变换（局部坐标就是屏幕坐标）。
+    pub fn identity(screen_points: [f32; 2], ppp: f32) -> ViewUniform {
+        ViewUniform {
+            screen_points,
+            ppp,
+            _pad: 0.0,
+            translate: [0.0; 2],
+            scale: [1.0; 2],
+        }
+    }
 }
 
 impl ChartGpu {
@@ -158,10 +186,10 @@ impl ChartGpu {
             .get_or_insert_with(|| {
                 self.device
                     .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("eguichart screen"),
+                        label: Some("eguichart view"),
                         entries: &[wgpu::BindGroupLayoutEntry {
                             binding: 0,
-                            visibility: wgpu::ShaderStages::VERTEX,
+                            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                             ty: wgpu::BindingType::Buffer {
                                 ty: wgpu::BufferBindingType::Uniform,
                                 has_dynamic_offset: false,
@@ -186,44 +214,78 @@ impl ChartGpu {
             return pipeline.clone();
         }
         let layout = self.bind_group_layout(&mut p);
-        let pipeline = match kind {
-            PipelineKind::Mesh => self.mesh_pipeline(&layout),
-        };
+        let pipeline = self.build_pipeline(kind, &layout);
         p.map.insert(key, pipeline.clone());
         pipeline
     }
 
     /// 编译全部 pipeline（后台调用；之后 UI 线程取缓存）。
     pub fn warm_up(&self) {
-        self.pipeline(PipelineKind::Mesh);
+        for kind in [
+            PipelineKind::Mesh,
+            PipelineKind::Points,
+            PipelineKind::Segments,
+        ] {
+            self.pipeline(kind);
+        }
     }
 
-    fn mesh_pipeline(&self, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+    fn build_pipeline(
+        &self,
+        kind: PipelineKind,
+        layout: &wgpu::BindGroupLayout,
+    ) -> wgpu::RenderPipeline {
+        let (label, body, buffer) = match kind {
+            PipelineKind::Mesh => (
+                "eguichart mesh",
+                include_str!("mesh.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &MESH_ATTRS,
+                },
+            ),
+            PipelineKind::Points => (
+                "eguichart points",
+                include_str!("points.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::PointInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &POINT_ATTRS,
+                },
+            ),
+            PipelineKind::Segments => (
+                "eguichart segments",
+                include_str!("segments.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::SegmentInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SEGMENT_ATTRS,
+                },
+            ),
+        };
+        let source = format!("{}\n{}", include_str!("view.wgsl"), body);
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("eguichart mesh"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
             });
         let pipeline_layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("eguichart mesh"),
+                label: Some(label),
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
             });
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("eguichart mesh"),
+                label: Some(label),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32],
-                    })],
+                    buffers: &[Some(buffer)],
                     compilation_options: Default::default(),
                 },
                 primitive: wgpu::PrimitiveState::default(),
@@ -260,8 +322,8 @@ impl ChartGpu {
             })
     }
 
-    /// 逻辑尺寸的统一变量与 bind group（每个绘制区一个；改尺寸只需 `queue.write_buffer`）。
-    pub fn screen_bind_group(&self, size_points: [f32; 2]) -> (wgpu::Buffer, wgpu::BindGroup) {
+    /// 视图统一变量与 bind group（每个场景一个；每帧只需 `queue.write_buffer` 32 B）。
+    pub fn view_bind_group(&self, view: ViewUniform) -> (wgpu::Buffer, wgpu::BindGroup) {
         let layout = {
             let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
             self.bind_group_layout(&mut p)
@@ -269,15 +331,12 @@ impl ChartGpu {
         let buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("eguichart screen"),
-                contents: bytemuck::bytes_of(&ScreenUniform {
-                    size_points,
-                    _pad: [0.0; 2],
-                }),
+                label: Some("eguichart view"),
+                contents: bytemuck::bytes_of(&view),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eguichart screen"),
+            label: Some("eguichart view"),
             layout: &layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -323,6 +382,35 @@ impl ChartGpu {
             (size_points[0] * ppp).round().max(1.0) as u32,
             (size_points[1] * ppp).round().max(1.0) as u32,
         );
+        let pipeline = self.pipeline(PipelineKind::Mesh);
+        let (_uniform, bind_group) = self.view_bind_group(ViewUniform::identity(size_points, ppp));
+        let uploaded: Vec<GpuMesh> = meshes
+            .iter()
+            .filter(|m| !m.indices.is_empty())
+            .map(|m| self.upload_mesh(m))
+            .collect();
+        let rgba = self.render_offscreen([w, h], clear, |encoder, view| {
+            let mut pass = clear_pass(encoder, view, clear);
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            for m in &uploaded {
+                pass.set_vertex_buffer(0, m.vertices.slice(..));
+                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.index_count, 0, 0..1);
+            }
+            Vec::new()
+        })?;
+        Ok((w, h, rgba))
+    }
+
+    /// 离屏画一帧并读回 RGBA8：`record` 往 encoder 里录制（目标纹理是 `view`，格式 [`ChartGpu::target_format`]），
+    /// 返回需要先提交的命令（egui-wgpu `update_buffers` 的结果）。
+    pub fn render_offscreen(
+        &self,
+        [w, h]: [u32; 2],
+        _clear: [u8; 4],
+        record: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Vec<wgpu::CommandBuffer>,
+    ) -> Result<Vec<u8>, String> {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("eguichart offscreen"),
             size: wgpu::Extent3d {
@@ -338,13 +426,6 @@ impl ChartGpu {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let pipeline = self.pipeline(PipelineKind::Mesh);
-        let (_uniform, bind_group) = self.screen_bind_group(size_points);
-        let uploaded: Vec<GpuMesh> = meshes
-            .iter()
-            .filter(|m| !m.indices.is_empty())
-            .map(|m| self.upload_mesh(m))
-            .collect();
         let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -358,37 +439,7 @@ impl ChartGpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("eguichart offscreen"),
             });
-        {
-            let c = clear.map(|v| f64::from(v) / 255.0);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("eguichart offscreen"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: c[0] * c[3],
-                            g: c[1] * c[3],
-                            b: c[2] * c[3],
-                            a: c[3],
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            for m in &uploaded {
-                pass.set_vertex_buffer(0, m.vertices.slice(..));
-                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..m.index_count, 0, 0..1);
-            }
-        }
+        let before = record(&mut encoder, &view);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -410,7 +461,8 @@ impl ChartGpu {
                 depth_or_array_layers: 1,
             },
         );
-        self.queue.submit([encoder.finish()]);
+        self.queue
+            .submit(before.into_iter().chain([encoder.finish()]));
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -432,9 +484,56 @@ impl ChartGpu {
         }
         drop(data);
         readback.unmap();
-        Ok((w, h, out))
+        if matches!(
+            self.target_format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for px in out.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        Ok(out)
     }
 }
+
+/// 开一个清成 `clear`（不预乘的 sRGB）的渲染 pass。
+pub fn clear_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    clear: [u8; 4],
+) -> wgpu::RenderPass<'e> {
+    let c = clear.map(|v| f64::from(v) / 255.0);
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("eguichart offscreen"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: c[0] * c[3],
+                    g: c[1] * c[3],
+                    b: c[2] * c[3],
+                    a: c[3],
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+const MESH_ATTRS: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32];
+const POINT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Uint32, 4 => Uint32, 5 => Uint32
+];
+const SEGMENT_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2, 4 => Float32, 5 => Uint32, 6 => Uint32
+];
 
 /// 设备类型排序：独显 → 集显 → 虚拟 / 其他 → 软件。
 fn device_rank(t: wgpu::DeviceType) -> u8 {

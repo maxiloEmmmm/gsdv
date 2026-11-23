@@ -1,0 +1,165 @@
+// 线段：每个实例是折线的一段 a→b，带前一点 / 后一点（斜接连接）与两端的端头。
+// 64 B / 实例。四边形在顶点着色器里沿法线展开：有相邻段的一端按斜接方向展开（相邻两段共用同一条
+// 斜接边，半透明线在接合处不会叠两次），没有相邻段的一端按端头（butt / round / square）延长。
+// 线宽是屏幕尺寸，不随视图 scale 变。虚线在后台按 CPU 路径同样的规则切成实线段（canvas.rs `dash_path`）。
+
+struct Inst {
+    @location(0) a: vec2<f32>,
+    @location(1) b: vec2<f32>,
+    @location(2) prev: vec2<f32>,
+    @location(3) next: vec2<f32>,
+    @location(4) width: f32,
+    @location(5) color: u32,
+    // bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）。
+    @location(6) flags: u32,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    // 段坐标：x 沿 a→b（a 处为 0），y 沿法线。
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) len: f32,
+    @location(2) @interpolate(flat) half_width: f32,
+    @location(3) @interpolate(flat) color: vec4<f32>,
+    @location(4) @interpolate(flat) flags: u32,
+    // 尖角（> 90°）的切角方向（段坐标，指向凸侧）：xy 起点，zw 终点；零向量 = 不切。与 egui 的折线
+    // 细分一致：比直角更尖的接合处在凸侧、沿角平分线距接合点 hw 处切平。
+    @location(5) @interpolate(flat) cuts: vec4<f32>,
+};
+
+fn perp(d: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(-d.y, d.x);
+}
+
+fn safe_dir(v: vec2<f32>, fallback: vec2<f32>) -> vec2<f32> {
+    let l = length(v);
+    if l < 1e-6 {
+        return fallback;
+    }
+    return v / l;
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+    var ends = array<u32, 6>(0u, 0u, 1u, 1u, 0u, 1u);
+    var sides = array<f32, 6>(-1.0, 1.0, -1.0, -1.0, 1.0, 1.0);
+    let end = ends[vi];
+    let side = sides[vi];
+    let a = to_screen(inst.a);
+    let b = to_screen(inst.b);
+    let dir = safe_dir(b - a, vec2<f32>(1.0, 0.0));
+    let nrm = perp(dir);
+    let len = length(b - a);
+    let px = 1.0 / view.ppp;
+    let hw = max(inst.width, px) * 0.5;
+    let ext = hw + px;
+    var pos: vec2<f32>;
+    var along: f32;
+    var cuts = vec4<f32>(0.0);
+    if (inst.flags & 1u) != 0u {
+        let d0 = safe_dir(a - to_screen(inst.prev), dir);
+        if dot(d0, dir) < 0.0 {
+            var m = safe_dir(perp(d0) + nrm, nrm);
+            m *= sign(dot(m, d0 - dir));
+            cuts = vec4<f32>(dot(m, dir), dot(m, nrm), 0.0, 0.0);
+        }
+    }
+    if (inst.flags & 2u) != 0u {
+        let d1 = safe_dir(to_screen(inst.next) - b, dir);
+        if dot(d1, dir) < 0.0 {
+            var m = safe_dir(perp(d1) + nrm, nrm);
+            m *= sign(dot(m, dir - d1));
+            cuts = vec4<f32>(cuts.xy, dot(m, dir), dot(m, nrm));
+        }
+    }
+    if end == 0u {
+        if (inst.flags & 1u) != 0u {
+            let d0 = safe_dir(a - to_screen(inst.prev), dir);
+            let miter = safe_dir(perp(d0) + nrm, nrm);
+
+            let k = 1.0 / max(dot(miter, nrm), 0.25);
+            let off = miter * side * ext * k;
+            pos = a + off;
+            along = dot(off, dir);
+        } else {
+            let cap = (inst.flags >> 2u) & 3u;
+            var back = px;
+            if cap != 0u {
+                back = hw + px;
+            }
+            pos = a + nrm * side * ext - dir * back;
+            along = -back;
+        }
+    } else {
+        if (inst.flags & 2u) != 0u {
+            let d1 = safe_dir(to_screen(inst.next) - b, dir);
+            let miter = safe_dir(perp(d1) + nrm, nrm);
+
+            let k = 1.0 / max(dot(miter, nrm), 0.25);
+            let off = miter * side * ext * k;
+            pos = b + off;
+            along = len + dot(off, dir);
+        } else {
+            let cap = (inst.flags >> 4u) & 3u;
+            var fwd = px;
+            if cap != 0u {
+                fwd = hw + px;
+            }
+            pos = b + nrm * side * ext + dir * fwd;
+            along = len + fwd;
+        }
+    }
+    var out: VertexOutput;
+    out.position = screen_to_clip(pos);
+    out.uv = vec2<f32>(along, dot(pos - a, nrm));
+    out.len = len;
+    out.half_width = hw;
+    let thin = clamp(inst.width * view.ppp, 0.0, 1.0);
+    out.color = unpack_color(inst.color) * thin;
+    out.flags = inst.flags;
+    // 两端的切角每个顶点都算（flat 插值只取三角形的引发顶点）。
+    out.cuts = cuts;
+    return out;
+}
+
+fn end_coverage(t: f32, across: f32, hw: f32, cap: u32) -> f32 {
+    // t > 0：越过端点的距离。
+    if cap == 1u {
+        return coverage(length(vec2<f32>(t, across)) - hw);
+    }
+    if cap == 2u {
+        return coverage(t - hw);
+    }
+    return coverage(t);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let hw = in.half_width;
+    let along = in.uv.x;
+    let across = in.uv.y;
+    var cov = coverage(abs(across) - hw);
+    if along < 0.0 && (in.flags & 1u) == 0u {
+        let cap = (in.flags >> 2u) & 3u;
+        if cap == 1u {
+            cov = end_coverage(-along, across, hw, cap);
+        } else {
+            cov *= end_coverage(-along, across, hw, cap);
+        }
+    }
+    if along > in.len && (in.flags & 2u) == 0u {
+        let cap = (in.flags >> 4u) & 3u;
+        if cap == 1u {
+            cov = end_coverage(along - in.len, across, hw, cap);
+        } else {
+            cov *= end_coverage(along - in.len, across, hw, cap);
+        }
+    }
+    if in.cuts.x != 0.0 || in.cuts.y != 0.0 {
+        cov *= coverage(dot(vec2<f32>(along, across), in.cuts.xy) - hw);
+    }
+    if in.cuts.z != 0.0 || in.cuts.w != 0.0 {
+        cov *= coverage(dot(vec2<f32>(along - in.len, across), in.cuts.zw) - hw);
+    }
+    return in.color * cov;
+}

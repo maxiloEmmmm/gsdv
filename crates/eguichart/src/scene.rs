@@ -240,33 +240,7 @@ impl SceneIr {
         sink.set_clip(self.base_clip);
         sink.set_alpha(1.0);
         for prim in &self.prims {
-            match prim {
-                Prim::Clip(r) => sink.set_clip(*r),
-                Prim::Alpha(a) => sink.set_alpha(*a),
-                Prim::Shape(s) => sink.shape(s.clone()),
-                Prim::Markers(list) => {
-                    for m in list {
-                        crate::shape::draw_marker(sink, m);
-                    }
-                }
-                Prim::Mesh(m) => sink.append_mesh(m),
-                Prim::Fill { pts, color } => sink.fill(pts, *color),
-                Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
-                Prim::FillGradient { pts, gradient } => sink.fill_gradient(pts, gradient),
-                Prim::Stroke { pts, closed, style } => sink.stroke(pts, *closed, style),
-                Prim::Circle {
-                    center,
-                    radius,
-                    fill,
-                    stroke,
-                } => sink.circle(*center, *radius, *fill, *stroke),
-                Prim::Rect {
-                    rect,
-                    radius,
-                    fill,
-                    stroke,
-                } => sink.rect(*rect, *radius, *fill, *stroke),
-            }
+            replay_prim(prim, sink);
         }
         sink.set_alpha(1.0);
         sink.set_clip(self.base_clip);
@@ -287,6 +261,37 @@ impl SceneIr {
     /// 没有图元。
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// 重放一个图元到 `sink`。
+pub fn replay_prim(prim: &Prim, sink: &mut dyn Sink<'_>) {
+    match prim {
+        Prim::Clip(r) => sink.set_clip(*r),
+        Prim::Alpha(a) => sink.set_alpha(*a),
+        Prim::Shape(s) => sink.shape(s.clone()),
+        Prim::Markers(list) => {
+            for m in list {
+                crate::shape::draw_marker(sink, m);
+            }
+        }
+        Prim::Mesh(m) => sink.append_mesh(m),
+        Prim::Fill { pts, color } => sink.fill(pts, *color),
+        Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
+        Prim::FillGradient { pts, gradient } => sink.fill_gradient(pts, gradient),
+        Prim::Stroke { pts, closed, style } => sink.stroke(pts, *closed, style),
+        Prim::Circle {
+            center,
+            radius,
+            fill,
+            stroke,
+        } => sink.circle(*center, *radius, *fill, *stroke),
+        Prim::Rect {
+            rect,
+            radius,
+            fill,
+            stroke,
+        } => sink.rect(*rect, *radius, *fill, *stroke),
     }
 }
 

@@ -43,6 +43,8 @@ pub struct SceneKey {
     pub(crate) style: u64,
     pub(crate) ppp: u32,
     pub(crate) images: u64,
+    /// GPU 场景（换后端时要重建）。
+    pub(crate) gpu: bool,
 }
 
 impl SceneKey {
@@ -62,14 +64,16 @@ pub struct SceneTimings {
     pub layout: Duration,
     /// 场景构建：图元记录成 [`SceneIr`]（没要求 IR 时为 0）。
     pub record: Duration,
-    /// 细分成 egui 形状（CPU 路径）。
+    /// 细分成 egui 形状（CPU 路径）；GPU 路径是把 IR 编译成实例 / 网格。
     pub tessellate: Duration,
+    /// GPU 路径：创建 buffer 并写入（不等 GPU 完成）。
+    pub upload: Duration,
 }
 
 impl SceneTimings {
     /// 总耗时。
     pub fn total(&self) -> Duration {
-        self.layout + self.record + self.tessellate
+        self.layout + self.record + self.tessellate + self.upload
     }
 }
 
@@ -81,8 +85,14 @@ pub struct ChartScene {
     pub generation: u64,
     /// 布局（交互、tooltip 用）。
     pub plan: Arc<Plan>,
-    /// 细分好的形状（已平移到 [`ChartScene::origin`]）。
+    /// 细分好的形状（已平移到 [`ChartScene::origin`]）。GPU 场景时只有文字、图片等 egui 形状，
+    /// 由 [`ChartScene::gpu`] 的层引用。
     pub output: Arc<Output>,
+    /// GPU 场景（宿主给了 `ChartGpu` 时；feature `gpu`）。
+    #[cfg(feature = "gpu")]
+    pub gpu: Option<Arc<crate::gpu::scene::GpuScene>>,
+    /// 构建时的图表尺寸（旧场景按统一变量拉伸到新尺寸用）。
+    pub size: Vec2,
     /// `output` 所在的原点（构建请求时图表的左上角；之后原点变了由 UI 线程平移一份并缓存）。
     pub origin: Pos2,
     /// 图元 IR（[`SceneJob::with_ir`] 要求时才有；GPU 后端从 P2 起消费）。
@@ -124,6 +134,8 @@ pub struct SceneJob {
     pub(crate) record_ir: bool,
     pub(crate) rows: usize,
     pub(crate) estimate: Duration,
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu: Option<crate::gpu::ChartGpu>,
 }
 
 impl std::fmt::Debug for SceneJob {
@@ -184,7 +196,43 @@ impl SceneJob {
             layout: layout_time,
             ..SceneTimings::default()
         };
-        let (mut output, ir, pending_images, missing_images) = if self.record_ir {
+        #[cfg(feature = "gpu")]
+        let mut gpu_scene = None;
+        #[cfg(feature = "gpu")]
+        let gpu_built = if let Some(gpu) = &self.gpu {
+            let t = Instant::now();
+            let (ir, pending, missing) = record(
+                &plan,
+                self.size,
+                &self.state,
+                &self.options,
+                Some(&self.images),
+                fonts,
+                self.ppp,
+            );
+            timings.record = t.elapsed();
+            let t = Instant::now();
+            let data = crate::gpu::scene::compile(
+                &ir,
+                fonts,
+                self.options.metrics,
+                self.ppp,
+                Some(&self.images),
+            );
+            timings.tessellate = t.elapsed();
+            let t = Instant::now();
+            let (scene, shapes) = crate::gpu::scene::GpuScene::upload(gpu, data);
+            timings.upload = t.elapsed();
+            gpu_scene = Some(Arc::new(scene));
+            Some((shapes, self.record_ir.then_some(ir), pending, missing))
+        } else {
+            None
+        };
+        #[cfg(not(feature = "gpu"))]
+        let gpu_built: Option<(Output, Option<SceneIr>, bool, Vec<String>)> = None;
+        let (mut output, ir, pending_images, missing_images) = if let Some(built) = gpu_built {
+            built
+        } else if self.record_ir {
             let t = Instant::now();
             let (ir, pending, missing) = record(
                 &plan,
@@ -224,6 +272,9 @@ impl SceneJob {
             generation: self.generation,
             plan,
             output: Arc::new(output),
+            #[cfg(feature = "gpu")]
+            gpu: gpu_scene,
+            size: self.size,
             origin: self.origin,
             ir,
             missing_images,
@@ -245,6 +296,8 @@ pub struct SceneParams {
     pub(crate) options: LayoutOptions,
     pub(crate) images: ImageStore,
     pub(crate) images_version: u64,
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu: Option<crate::gpu::ChartGpu>,
 }
 
 impl std::fmt::Debug for SceneParams {
@@ -267,6 +320,7 @@ impl SceneParams {
             self.options,
             self.ppp,
             self.images_version,
+            gpu_enabled(&self),
         );
         let rows = rows(&prepared);
         SceneJob {
@@ -283,8 +337,20 @@ impl SceneParams {
             record_ir: false,
             rows,
             estimate: Duration::ZERO,
+            #[cfg(feature = "gpu")]
+            gpu: self.gpu,
         }
     }
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_enabled(p: &SceneParams) -> bool {
+    p.gpu.is_some()
+}
+
+#[cfg(not(feature = "gpu"))]
+fn gpu_enabled(_: &SceneParams) -> bool {
+    false
 }
 
 /// 场景摘要。
@@ -295,6 +361,7 @@ pub(crate) fn scene_key(
     options: LayoutOptions,
     ppp: f32,
     images_version: u64,
+    gpu: bool,
 ) -> SceneKey {
     SceneKey {
         prepared: Arc::as_ptr(prepared) as usize,
@@ -307,6 +374,7 @@ pub(crate) fn scene_key(
         style: crate::chart::style_key(state),
         ppp: ppp.to_bits(),
         images: images_version,
+        gpu,
     }
 }
 
