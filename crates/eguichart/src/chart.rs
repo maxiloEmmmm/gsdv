@@ -5,7 +5,7 @@
 //! [`Action`]，宿主在 `AppEvent` 处理函数里（或拥有状态的当前 UI pass 里）`state.apply(action)`；
 //! [`ChartResponse::next_frame`] 只是唤醒时间（动画进度由时钟算出，不是业务状态）。
 
-use crate::animate::{self, Anim};
+use crate::animate::{Anim, AnimInput, AnimIr, AnimSource};
 use crate::build::{self, ChartScene, SceneJob, SceneKey, SceneParams};
 use crate::canvas::{Canvas, Output};
 use crate::layout::{LayoutOptions, layout};
@@ -69,6 +69,10 @@ pub struct Chart {
     animate_updates: bool,
     animate_enter: bool,
     first: bool,
+    /// 同步接口（`paint` / `show`）的动画：当前布局的动画来源与正在播放的动画。
+    sync_src: Option<Arc<AnimSource>>,
+    sync_anim: Option<Arc<AnimIr>>,
+    sync_fonts: Option<Arc<dyn Fonts + Send + Sync>>,
     /// 场景状态（装箱：宿主常把图表放进事件枚举，避免枚举变大）。
     sc: Box<SceneState>,
 }
@@ -93,6 +97,10 @@ struct SceneState {
     last_view: Option<(Rect, f32)>,
     /// [`Chart::release_gpu`] 释放掉的场景的摘要：重建时布局相同就复用 `Chart::plan`。
     released: Option<build::SceneKey>,
+    /// 正在播放的动画（[`Chart::accept_scene`] 换入）。
+    anim: Option<build::AnimScene>,
+    /// [`Chart::play_enter`]：下一次构建带 enter 动画。
+    replay_enter: bool,
     /// GPU 后端（[`Chart::set_gpu`]）：有它时场景编译成 GPU buffer，没有时走 CPU 路径。
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::ChartGpu>,
@@ -126,6 +134,9 @@ impl Chart {
             animate_updates: true,
             animate_enter: false,
             first: true,
+            sync_src: None,
+            sync_anim: None,
+            sync_fonts: None,
             sc: Box::new(SceneState {
                 missing_images: Vec::new(),
                 scene: None,
@@ -136,6 +147,8 @@ impl Chart {
                 sync_budget: DEFAULT_SYNC_BUDGET,
                 last_view: None,
                 released: None,
+                anim: None,
+                replay_enter: false,
                 #[cfg(feature = "gpu")]
                 gpu: None,
             }),
@@ -187,9 +200,51 @@ impl Chart {
 
     /// 立即播放 enter 动画。
     pub fn play_enter(&mut self, now: Instant) {
-        if let Some(plan) = &self.plan {
-            self.anim.enter(plan, now);
+        if self.sc.scene.is_some() {
+            // 场景接口：下一次构建带 enter 动画（后台编译）。
+            self.sc.replay_enter = true;
+            return;
         }
+        if let Some(plan) = self.plan.clone() {
+            self.start_sync(&plan, None, true, now);
+        }
+    }
+
+    /// 同步接口的动画来源（带标签的 IR；UI 线程记录，只在动画开始时）。
+    fn sync_source(&self, plan: &Arc<Plan>, fonts: &dyn Fonts) -> Arc<AnimSource> {
+        let (ir, _, _) = build::record(
+            plan,
+            plan.size,
+            &ChartState::default(),
+            &self.options,
+            Some(self.inner.images()),
+            fonts,
+            self.options.pixel_ratio.max(0.5),
+            true,
+        );
+        Arc::new(AnimSource::new(
+            plan.clone(),
+            self.prepared.clone(),
+            Arc::new(ir),
+        ))
+    }
+
+    /// 同步接口开始一段动画（`old` 是上一张布局；`enter` 时没有）。
+    fn start_sync(&mut self, plan: &Arc<Plan>, old: Option<&Arc<Plan>>, enter: bool, now: Instant) {
+        let Some(fonts) = self.sync_fonts.clone() else {
+            return;
+        };
+        let prev = match (&self.sync_src, old) {
+            (Some(s), Some(o)) if Arc::ptr_eq(&s.plan, o) => Some(s.clone()),
+            (_, Some(o)) => Some(self.sync_source(o, &*fonts)),
+            _ => None,
+        };
+        let input = self.anim.input(prev, enter, now);
+        let src = self.sync_source(plan, &*fonts);
+        let ir = AnimIr::build(&input, &src).map(Arc::new);
+        self.sync_src = Some(src);
+        self.sync_anim = ir.clone();
+        self.anim.start(ir, now);
     }
 
     /// prepare 错误。
@@ -228,20 +283,20 @@ impl Chart {
         if changed || self.plan_key.as_ref() != Some(&key) || self.plan.is_none() {
             let plan = Arc::new(layout(&prepared, size, state, fonts, &self.options));
             let old = self.plan.replace(plan.clone());
+            self.prepared = Some(prepared);
+            self.plan_key = Some(key);
+            self.cache = None;
             if self.first {
                 self.first = false;
                 if self.animate_enter {
-                    self.anim.enter(&plan, now);
+                    self.start_sync(&plan, None, true, now);
                 }
             } else if changed
                 && self.animate_updates
                 && let Some(old) = old
             {
-                self.anim.update(&old, &plan, now);
+                self.start_sync(&plan, Some(&old), false, now);
             }
-            self.prepared = Some(prepared);
-            self.plan_key = Some(key);
-            self.cache = None;
         }
         self.plan.clone()
     }
@@ -309,15 +364,34 @@ impl Chart {
         let Some(plan) = self.layout(rect.size(), state, fonts, now) else {
             return Arc::new(self.error_output(fonts, rect));
         };
-        let frame = self.anim.frame(&plan, now);
+        let frame = self
+            .sync_anim
+            .clone()
+            .and_then(|ir| Some((self.anim.ms(now)?, ir)));
+        if frame.is_none() && self.sync_anim.is_some() && self.anim.freeze.is_none() {
+            self.sync_anim = None;
+        }
+        if let Some((ms, ir)) = frame {
+            // 动画帧：逐图元插值后细分（不重新布局、不克隆图元列表）。
+            let mut out = build::replay_frame(
+                &ir,
+                ms,
+                fonts,
+                &self.options,
+                self.inner.images(),
+                pixels_per_point,
+                rect.size(),
+            );
+            build::translate_in_place(&mut out, rect.min);
+            return Arc::new(out);
+        }
         let key = PaintKey {
             plan: Arc::as_ptr(&plan) as usize,
             origin: (rect.min.x.to_bits(), rect.min.y.to_bits()),
             style: style_key(state),
             ppp: pixels_per_point.to_bits(),
         };
-        if frame.is_none()
-            && let Some((k, out, _)) = &self.cache
+        if let Some((k, out, _)) = &self.cache
             && *k == key
         {
             return out.clone();
@@ -330,13 +404,12 @@ impl Chart {
             Some(self.inner.images()),
             fonts,
             pixels_per_point,
-            frame.as_ref(),
         );
         self.note_missing(missing);
         build::translate_in_place(&mut out, rect.min);
         let out = Arc::new(out);
         // 图片还在后台解码时不缓存：解码线程完成后请求重绘，下一帧重画。
-        if frame.is_none() && !pending_images {
+        if !pending_images {
             self.cache = Some((key, out.clone(), textures));
         }
         out
@@ -381,6 +454,9 @@ impl Chart {
         let now = Instant::now();
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
+        if self.sync_fonts.is_none() && (self.animate_enter || self.animate_updates) {
+            self.sync_fonts = Some(Arc::new(ctx.clone()));
+        }
         let out = self.paint(&ctx, rect, state, now, ppp);
         let painter = ui.painter_at(rect);
         for (clip, shape) in out.iter() {
@@ -496,14 +572,23 @@ impl Chart {
         out
     }
 
-    /// 动画帧（测试用）。
+    /// 动画状态（测试用）。
     pub fn anim(&self) -> &Anim {
         &self.anim
     }
 
-    /// 内部动画模块的帧计算（不缓存）。
-    pub fn animated_elements(&self, now: Instant) -> Option<animate::Frame> {
-        self.plan.as_ref().and_then(|p| self.anim.frame(p, now))
+    /// 正在播放的动画（场景接口或同步接口；测试、诊断用）。
+    pub fn animation(&self) -> Option<&Arc<AnimIr>> {
+        self.sc
+            .anim
+            .as_ref()
+            .map(|a| &a.ir)
+            .or(self.sync_anim.as_ref())
+    }
+
+    /// 同步接口（`paint` / `frame_shapes`）的动画要用的排版上下文（离屏渲染、测试；`show` 会自动设）。
+    pub fn set_anim_fonts(&mut self, fonts: Arc<dyn Fonts + Send + Sync>) {
+        self.sync_fonts = Some(fonts);
     }
 }
 
@@ -601,7 +686,31 @@ impl Chart {
             images_version: self.sc.images_version,
             #[cfg(feature = "gpu")]
             gpu: self.sc.gpu.clone(),
+            anim_source: self.wants_anim(),
+            anim: None,
         })
+    }
+
+    /// [`Chart::scene_params`]，并带上数据更新的动画（宿主马上要在后台换数据时用：Live Panel 的追加）。
+    /// 正在播放的动画在此刻冻结，新动画从此刻的样子出发。
+    pub fn scene_params_update(&mut self, state: &ChartState, now: Instant) -> Option<SceneParams> {
+        let mut p = self.scene_params(state)?;
+        p.anim = self.update_input(now);
+        Some(p)
+    }
+
+    /// 开了动画（enter 或 update）：场景要留下动画来源。
+    fn wants_anim(&self) -> bool {
+        self.animate_updates || self.animate_enter || self.sc.replay_enter
+    }
+
+    /// 数据更新的动画输入（当前场景有动画来源时）。
+    fn update_input(&mut self, now: Instant) -> Option<AnimInput> {
+        if !self.animate_updates {
+            return None;
+        }
+        let src = self.sc.scene.as_ref()?.anim_src.clone()?;
+        Some(self.anim.input(Some(src), false, now))
     }
 
     /// 当前场景过期（数据、尺寸、交互状态、ppp、图片变了）时给出构建任务；不过期、或已有构建在后台进行
@@ -620,6 +729,7 @@ impl Chart {
         if let Some(scene) = &self.sc.scene
             && scene.key == key
             && !scene.pending_images
+            && !self.sc.replay_enter
         {
             return None;
         }
@@ -635,6 +745,21 @@ impl Chart {
                 .and(self.plan.clone()),
         };
         let rows = build::rows(&prepared);
+        let data_changed = self
+            .sc
+            .scene
+            .as_ref()
+            .is_some_and(|s| s.key.prepared != key.prepared);
+        let anim = if (self.first && self.animate_enter && self.sc.scene.is_none())
+            || self.sc.replay_enter
+        {
+            self.sc.replay_enter = false;
+            Some(self.anim.input(None, true, now))
+        } else if data_changed {
+            self.update_input(now)
+        } else {
+            None
+        };
         let estimate_ns = match self.sc.last_build {
             Some((ns, last_rows)) => ns * rows.max(1) as f64 / last_rows.max(1) as f64,
             None => BASE_NS + DEFAULT_NS_PER_ROW * rows as f64,
@@ -655,6 +780,8 @@ impl Chart {
             estimate: Duration::from_nanos(estimate_ns as u64),
             #[cfg(feature = "gpu")]
             gpu: self.sc.gpu.clone(),
+            anim_source: self.wants_anim(),
+            anim,
         })
     }
 
@@ -701,6 +828,7 @@ impl Chart {
     pub fn abandon_build(&mut self, generation: u64) {
         if self.sc.building == Some(generation) {
             self.sc.building = None;
+            self.anim.thaw();
         }
     }
 
@@ -743,33 +871,38 @@ impl Chart {
             self.learn_build_time(scene.timings.total(), scene.rows);
         }
         self.note_missing(scene.missing_images.clone());
-        let animate = scene.timings.record + scene.timings.tessellate <= self.sc.sync_budget;
+        // GPU 场景的动画每帧只写时间（与数据量无关）；CPU 路径每帧要细分，只在小图上播放。
+        let cpu_ok = scene.timings.record + scene.timings.tessellate <= self.sc.sync_budget;
         let data_changed = self
             .sc
             .scene
             .as_ref()
             .is_some_and(|s| s.key.prepared != scene.key.prepared);
+        let mut scene = scene;
+        let anim = scene.anim.take().filter(|a| {
+            #[cfg(feature = "gpu")]
+            if a.gpu.is_some() {
+                return true;
+            }
+            let _ = a;
+            cpu_ok
+        });
         let old_plan = self.plan.replace(scene.plan.clone());
         // 同步接口（`paint` / `show`）的缓存基于旧布局：作废。
         self.plan_key = None;
         let old_cache = self.cache.take();
-        if self.first {
-            self.first = false;
-            if self.animate_enter && animate {
-                self.anim.enter(&scene.plan, now);
-            }
-        } else if data_changed
-            && self.animate_updates
-            && animate
-            && let Some(old) = &old_plan
-        {
-            self.anim.update(old, &scene.plan, now);
-        }
+        self.first = false;
+        let old_anim = if anim.is_some() || data_changed {
+            self.anim.start(anim.as_ref().map(|a| a.ir.clone()), now);
+            std::mem::replace(&mut self.sc.anim, anim)
+        } else {
+            None
+        };
         let old_scene = self.sc.scene.replace(Arc::new(scene));
         self.sc.released = None;
         let old_placed = self.sc.placed.take();
         // 大图的旧网格 / 旧布局有几十 MB：在后台释放，事件处理保持 O(1)。
-        build::drop_in_background((old_scene, old_plan, old_placed, old_cache));
+        build::drop_in_background((old_scene, old_plan, old_placed, old_cache, old_anim));
         true
     }
 
@@ -824,34 +957,39 @@ impl Chart {
             }
         }
         let painter = ui.painter_at(rect);
-        let frame = self
-            .plan
-            .as_ref()
-            .and_then(|plan| self.anim.frame(plan, now));
+        // 动画：播完（且没有冻结）时丢掉动画数据（后台释放）。
+        let ms = self.anim.ms(now);
+        if ms.is_none() && self.anim.freeze.is_none() && self.sc.anim.is_some() {
+            self.anim.stop();
+            build::drop_in_background(self.sc.anim.take());
+        }
+        let anim = ms.zip(self.sc.anim.as_ref().map(|a| a.ir.clone()));
         #[cfg(feature = "gpu")]
-        let frame = match frame {
-            None if self.paint_gpu_scene(&painter, rect) => {
-                return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
-            }
-            frame => frame,
-        };
-        let out = match (frame, self.plan.clone()) {
-            (Some(frame), Some(plan)) => {
-                // 纹理句柄在这一帧画完之后才释放（egui 延迟到绘制之后删除）。
-                let (mut out, _, _, _textures) = build::render(
-                    &plan,
-                    size,
-                    state,
-                    &self.options,
-                    Some(self.inner.images()),
+        if let Some((ms, _)) = &anim
+            && self.paint_gpu_anim(&painter, rect, *ms)
+        {
+            return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+        }
+        #[cfg(feature = "gpu")]
+        if anim.is_none() && self.paint_gpu_scene(&painter, rect) {
+            return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+        }
+        let out = match anim {
+            Some((ms, ir)) => {
+                // CPU 路径的动画帧：逐图元插值后细分（不重新布局、不克隆图元列表；只在小图上播放）。
+                let mut out = build::replay_frame(
+                    &ir,
+                    ms,
                     &ctx,
+                    &self.options,
+                    self.inner.images(),
                     ppp,
-                    Some(&frame),
+                    size,
                 );
                 build::translate_in_place(&mut out, rect.min);
                 Some(Arc::new(out))
             }
-            _ => self.placed_output(rect.min),
+            None => self.placed_output(rect.min),
         };
         match out {
             Some(out) => {
@@ -900,6 +1038,7 @@ impl Chart {
                             size: rect.size(),
                             translate: rect.min.to_vec2(),
                             scale,
+                            anim_ms: None,
                         },
                     ));
                 }
@@ -908,6 +1047,61 @@ impl Chart {
                         painter
                             .with_clip_rect(clip.intersect(rect))
                             .add(shape.clone());
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// GPU 动画帧：动画场景的每个 GPU 层带上毫秒数（回调里插值实例），文字形状按时间移动 / 淡入淡出。
+    /// UI 线程 O(层数 + 动画中的文字数)，与数据量无关。没有 GPU 动画场景时返回 `false`。
+    #[cfg(feature = "gpu")]
+    fn paint_gpu_anim(&mut self, painter: &egui::Painter, rect: Rect, ms: f32) -> bool {
+        let Some(a) = &self.sc.anim else { return false };
+        let Some((gpu, shapes)) = &a.gpu else {
+            return false;
+        };
+        let Some(scene) = &self.sc.scene else {
+            return false;
+        };
+        let scale = if scene.size.x > 0.0 && scene.size.y > 0.0 {
+            rect.size() / scene.size
+        } else {
+            Vec2::splat(1.0)
+        };
+        let texts = gpu.anim.as_ref().map_or(&[][..], |b| &b.texts[..]);
+        let delta = rect.min.to_vec2();
+        for (index, layer) in gpu.layers.iter().enumerate() {
+            match layer {
+                crate::gpu::scene::SceneLayer::Gpu(items) => {
+                    painter.add(crate::gpu::egui_wgpu::Callback::new_paint_callback(
+                        rect,
+                        crate::gpu::scene::ScenePaint {
+                            scene: gpu.clone(),
+                            items: items.clone(),
+                            layer: index,
+                            size: rect.size(),
+                            translate: delta,
+                            scale,
+                            anim_ms: Some(ms),
+                        },
+                    ));
+                }
+                crate::gpu::scene::SceneLayer::Shapes(range) => {
+                    for j in range.clone() {
+                        let Some((clip, shape)) = shapes.get(j) else {
+                            continue;
+                        };
+                        let mut shape = shape.clone();
+                        if let Ok(k) = texts.binary_search_by_key(&j, |t| t.shape) {
+                            let t = &texts[k];
+                            a.ir.text_at(t.slot, t.from, t.to, ms, &mut shape);
+                        }
+                        shape.translate(delta);
+                        painter
+                            .with_clip_rect(clip.translate(delta).intersect(rect))
+                            .add(shape);
                     }
                 }
             }

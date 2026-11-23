@@ -23,10 +23,12 @@ struct VertexOutput {
     // 透明组（G2 `opacity` 作用于整个形状）：描边压住填充处按 1 / opacity 还原描边的 alpha（颜色里已乘过 opacity），
     // 结果等于"先合成填充与描边、再整体乘 opacity"；不是透明组时为 1。
     @location(6) @interpolate(flat) group_k: f32,
+    // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
+    @location(12) @interpolate(flat) anim: vec4<f32>,
+    @location(13) anim_s: f32,
 };
 
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
         vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -75,8 +77,24 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+    return vs_core(vi, inst);
+}
+
+@vertex
+fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    var out = vs_core(vi, inst);
+    out.anim = fx;
+    out.anim_s = 0.0;
+    return out;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if !anim_keep(in.anim, in.anim_s, in.position) {
+        discard;
+    }
     let p = in.local;
     let r = in.radius;
     // 细线（< 1 物理像素）：按 egui 的做法画 1 物理像素宽、颜色按宽度变淡。

@@ -42,6 +42,13 @@ pub trait Sink<'a> {
     fn marker(&mut self, _marker: &Marker) -> bool {
         false
     }
+    /// 动画标签：之后记录的图元属于哪个动画槽（[`crate::animate`]；0 = 不动画）。只有 [`SceneSink`]
+    /// 开了标签时记录，其余 sink 忽略。
+    fn set_tag(&mut self, _tag: u32) {}
+    /// 是否在记录动画标签（paint 据此关掉跨图元的合并，例如亚像素柱合成一列）。
+    fn tagging(&self) -> bool {
+        false
+    }
     /// 扇形 / 扇环（极坐标 interval：饼、环、玫瑰、径向柱）。`pts` 是 CPU 路径要画的多边形（填充后描边闭合线，
     /// `stroke` 是描边线型，只有实线）。返回 `true` 表示已记录（[`SceneSink`] 记录成 [`Prim::Sector`]，GPU 后端用
     /// 扇形 SDF 实例画）；默认返回 `false`，调用方照旧画多边形（CPU 路径逐字节不变）。
@@ -344,6 +351,8 @@ pub struct SceneIr {
     pub prims: Vec<Prim>,
     /// 记录开始时的裁剪区域。
     pub base_clip: Rect,
+    /// 每个图元的动画标签（与 `prims` 等长；没开标签时为空）。
+    pub tags: Vec<u32>,
 }
 
 impl SceneIr {
@@ -448,6 +457,8 @@ pub struct SceneSink<'a> {
     pub pending_images: bool,
     /// 还缺的图片地址。
     pub missing_images: Vec<String>,
+    /// 当前动画标签（`None` = 不记录标签）。
+    tag: Option<u32>,
 }
 
 impl<'a> SceneSink<'a> {
@@ -470,10 +481,18 @@ impl<'a> SceneSink<'a> {
             ir: SceneIr {
                 prims: Vec::new(),
                 base_clip: clip,
+                tags: Vec::new(),
             },
             pending_images: false,
             missing_images: Vec::new(),
+            tag: None,
         }
+    }
+
+    /// 打开动画标签（[`SceneIr::tags`]）。
+    pub fn with_tags(mut self) -> Self {
+        self.tag = Some(0);
+        self
     }
 
     /// 结束，返回记录的图元。
@@ -483,6 +502,9 @@ impl<'a> SceneSink<'a> {
 
     fn push(&mut self, prim: Prim) {
         self.ir.prims.push(prim);
+        if let Some(t) = self.tag {
+            self.ir.tags.push(t);
+        }
     }
 }
 
@@ -526,8 +548,19 @@ impl<'a> Sink<'a> for SceneSink<'a> {
     fn shape(&mut self, shape: Shape) {
         self.push(Prim::Shape(shape));
     }
+    fn set_tag(&mut self, tag: u32) {
+        if self.tag.is_some() {
+            self.tag = Some(tag);
+        }
+    }
+    fn tagging(&self) -> bool {
+        self.tag.is_some()
+    }
     fn marker(&mut self, marker: &Marker) -> bool {
-        if let Some(Prim::Markers(list)) = self.ir.prims.last_mut() {
+        let same_tag = self.tag.is_none_or(|t| self.ir.tags.last() == Some(&t));
+        if let Some(Prim::Markers(list)) = self.ir.prims.last_mut()
+            && same_tag
+        {
             list.push(*marker);
         } else {
             self.push(Prim::Markers(vec![*marker]));

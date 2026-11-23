@@ -7,14 +7,12 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) @interpolate(flat) paint: u32,
+    // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
+    @location(12) @interpolate(flat) anim: vec4<f32>,
+    @location(13) anim_s: f32,
 };
 
-@vertex
-fn vs_main(
-    @location(0) pos: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) color: u32,
-) -> VertexOutput {
+fn vs_core(pos: vec2<f32>, uv: vec2<f32>, color: u32) -> VertexOutput {
     var out: VertexOutput;
     out.position = screen_to_clip(to_screen(pos));
     out.color = unpack_color(color);
@@ -22,8 +20,32 @@ fn vs_main(
     return out;
 }
 
+@vertex
+fn vs_main(
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: u32,
+) -> VertexOutput {
+    return vs_core(pos, uv, color);
+}
+
+@vertex
+fn vs_anim(
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: u32,
+    @location(15) fx: vec4<f32>) -> VertexOutput {
+    var out = vs_core(pos, uv, color);
+    out.anim = fx;
+    out.anim_s = fx.z;
+    return out;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if !anim_keep(in.anim, in.anim_s, in.position) {
+        discard;
+    }
     if in.paint != 0u {
         return paint_fill(in.paint, in.position, in.color) * in.color.a;
     }

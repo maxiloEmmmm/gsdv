@@ -142,9 +142,11 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
         if let Some(r) = view.frame {
             canvas.rect(r, [0.0; 4], None, Some((1.0, egui::Color32::BLACK)));
         }
+        canvas.set_tag(crate::animate::tag::axis(vi));
         for c in &view.comps {
             crate::axis::paint_grid(c, canvas);
         }
+        canvas.set_tag(0);
         if view.clip {
             canvas.set_clip(view.plot.intersect(base_clip));
         }
@@ -173,7 +175,9 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     input.state,
                     legend_active.as_deref(),
                     canvas,
+                    crate::animate::tag::column(ci),
                 );
+                canvas.set_tag(0);
             }
             let mut column: Option<BarColumn> = None;
             for id in range.clone() {
@@ -198,6 +202,7 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     if let Some(c) = column.take() {
                         c.paint(kind, opts, view, canvas);
                     }
+                    canvas.set_tag(crate::animate::tag::element(i));
                     column = Some(BarColumn::new(col, el, st, a));
                     continue;
                 }
@@ -205,14 +210,17 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     c.paint(kind, opts, view, canvas);
                 }
                 canvas.set_alpha(a);
+                canvas.set_tag(crate::animate::tag::element(i));
                 let prev = (id > range.start).then(|| elements.get(i - 1)).flatten();
                 let next = (id + 1 < range.end).then(|| elements.get(i + 1)).flatten();
                 crate::shape::paint(el, &st, kind, opts, view, canvas, (prev, next));
+                canvas.set_tag(0);
                 canvas.set_alpha(1.0);
             }
             if let Some(c) = column.take() {
                 c.paint(kind, opts, view, canvas);
             }
+            canvas.set_tag(0);
             if mark_clip {
                 canvas.set_clip(base_clip);
             }
@@ -227,12 +235,16 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                 .copied()
                 .unwrap_or(1.0);
             canvas.set_alpha(a);
+            canvas.set_tag(crate::animate::tag::element(l.element as usize));
             crate::label::paint(l, canvas);
+            canvas.set_tag(0);
             canvas.set_alpha(1.0);
         }
+        canvas.set_tag(crate::animate::tag::axis(vi));
         for c in &view.comps {
             paint_component(c, view, canvas, &m);
         }
+        canvas.set_tag(0);
     }
     let _ = full;
 }
@@ -347,6 +359,7 @@ fn paint_columns(
     state: &ChartState,
     legend_active: Option<&str>,
     canvas: &mut dyn Sink<'_>,
+    tag_base: u32,
 ) {
     let cols = &cm.cols;
     if cols.is_empty() || cols.classes.is_empty() {
@@ -461,6 +474,7 @@ fn paint_columns(
                     crate::field::transfer_option(opts),
                     1.0,
                 );
+                canvas.set_tag(tag_base | crate::animate::tag::COLUMN_FIELD);
                 canvas.field(std::sync::Arc::new(field));
                 return;
             }
@@ -470,6 +484,7 @@ fn paint_columns(
     let mut column: Option<BarColumn> = None;
     for i in 0..cols.len() {
         let c = cols.class_of(i);
+        canvas.set_tag(tag_base | i as u32);
         let s = if stateful {
             item_state(i)
         } else {

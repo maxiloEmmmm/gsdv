@@ -358,13 +358,15 @@ pub enum SceneLayer {
 /// 后台编译好的 CPU 侧数据（还没上传）。
 #[derive(Default)]
 pub struct GpuSceneData {
-    points: Vec<PointInstance>,
-    segments: Vec<SegmentInstance>,
-    rects: Vec<RectInstance>,
-    sectors: Vec<SectorInstance>,
-    trails: Vec<TrailInstance>,
-    mesh: Mesh,
+    pub(super) points: Vec<PointInstance>,
+    pub(super) segments: Vec<SegmentInstance>,
+    pub(super) rects: Vec<RectInstance>,
+    pub(super) sectors: Vec<SectorInstance>,
+    pub(super) trails: Vec<TrailInstance>,
+    pub(super) mesh: Mesh,
     items: Vec<Item>,
+    /// 动画场景（P6）：实例 buffer 也是计算着色器的输出（STORAGE），实例多的层不走层缓存（每帧在变）。
+    pub(super) animated: bool,
     /// 效果（阴影、透明组）。
     fx: effects::FxData,
     /// 层（按绘制顺序）。
@@ -633,19 +635,7 @@ pub fn compile(
     ppp: f32,
     images: Option<&ImageStore>,
 ) -> GpuSceneData {
-    let mut tess = TessSink::new(fonts, metrics, ppp, ir.base_clip);
-    tess.images = images;
-    let mut c = Compiler {
-        tess,
-        clip: ir.base_clip,
-        alpha: 1.0,
-        ppp,
-        data: GpuSceneData::default(),
-        group_opacity: 1.0,
-        unbake: 1.0,
-        capture: None,
-        images,
-    };
+    let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
     let mut i = 0;
     while i < ir.prims.len() {
         if let Prim::Effect(fx) = &ir.prims[i] {
@@ -666,12 +656,15 @@ pub fn compile(
     c.data
 }
 
-struct Compiler<'a> {
+pub(super) struct Compiler<'a> {
     tess: TessSink<'a>,
-    clip: Rect,
-    alpha: f32,
+    pub(super) clip: Rect,
+    pub(super) alpha: f32,
     ppp: f32,
-    data: GpuSceneData,
+    pub(super) data: GpuSceneData,
+    /// 动画编译（P6）：起点 / 终点的实例必须一一对应，所以不跳过退化（零尺寸、透明）的图元，
+    /// 折线不去重、不在尖角处断开，细矩形也走 SDF。
+    pub(super) anim: bool,
     /// 下一个点标记是透明组（[`effects`]：点 SDF 里精确合成）；1 表示不是。
     group_opacity: f32,
     /// 透明组的离屏内容：颜色乘回 1 / opacity（组内颜色已经乘过 opacity）。
@@ -691,7 +684,52 @@ enum RectOut {
     Mesh,
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
+    pub(super) fn new(
+        fonts: &'a dyn Fonts,
+        metrics: TextMetrics,
+        ppp: f32,
+        base_clip: Rect,
+        images: Option<&'a ImageStore>,
+    ) -> Compiler<'a> {
+        let mut tess = TessSink::new(fonts, metrics, ppp, base_clip);
+        tess.images = images;
+        Compiler {
+            tess,
+            clip: base_clip,
+            alpha: 1.0,
+            ppp,
+            data: GpuSceneData::default(),
+            anim: false,
+            group_opacity: 1.0,
+            unbake: 1.0,
+            capture: None,
+            images,
+        }
+    }
+
+    /// 清空已编译的数据（动画编译的起点草稿复用同一个编译器），裁剪与不透明度设成给定值。
+    pub(super) fn reset(&mut self, clip: Rect, alpha: f32) {
+        let _ = self.tess.take_output();
+        self.data = GpuSceneData::default();
+        self.tess.set_clip(clip);
+        self.clip = clip;
+        Sink::set_alpha(&mut self.tess, alpha);
+        self.alpha = alpha;
+    }
+
+    /// 编译一个效果组（[`compile`] 的分组逻辑；动画编译用）。
+    pub(super) fn effect_group(&mut self, fx: &crate::scene::Effect, prims: &[Prim]) {
+        self.effect(fx, prims);
+    }
+
+    /// 收尾（效果图集）。
+    pub(super) fn finish(mut self) -> GpuSceneData {
+        self.drain();
+        self.finish_fx();
+        self.data
+    }
+
     fn a(&self, c: Color32) -> Color32 {
         let c = if self.alpha >= 1.0 {
             c
@@ -706,7 +744,7 @@ impl Compiler<'_> {
     }
 
     /// 编译一个图元（效果组之外；[`Prim::Effect`] 由 [`compile`] 分组处理）。
-    fn prim(&mut self, prim: &Prim) {
+    pub(super) fn prim(&mut self, prim: &Prim) {
         let c = self;
         match prim {
             Prim::Effect(_) | Prim::EndEffect => {}
@@ -787,7 +825,7 @@ impl Compiler<'_> {
     }
 
     /// CPU 细分器里积攒的形状：几何网格进 GPU 网格 buffer，文字 / 图片进 egui 形状层。
-    fn drain(&mut self) {
+    pub(super) fn drain(&mut self) {
         for (clip, shape) in self.tess.take_output() {
             match shape {
                 Shape::Mesh(m) if m.texture_id == TextureId::default() => {
@@ -867,7 +905,7 @@ impl Compiler<'_> {
 
     fn marker(&mut self, m: &Marker) {
         if m.radius.is_nan()
-            || m.radius <= 0.0
+            || (m.radius <= 0.0 && !self.anim)
             || !m.center.x.is_finite()
             || !m.center.y.is_finite()
         {
@@ -878,7 +916,7 @@ impl Compiler<'_> {
             .stroke
             .map(|(w, c)| (w.max(0.0), self.a(c)))
             .unwrap_or((0.0, Color32::TRANSPARENT));
-        if fill.a() == 0 && (stroke.a() == 0 || sw <= 0.0) {
+        if fill.a() == 0 && (stroke.a() == 0 || sw <= 0.0) && !self.anim {
             return;
         }
         let start = self.data.points.len() as u32;
@@ -944,7 +982,9 @@ impl Compiler<'_> {
                 sc = Color32::TRANSPARENT;
             }
         }
-        if stroke_empty(sw, sc) && (rect.width() <= 2.0 * feather || rect.height() <= 2.0 * feather)
+        if stroke_empty(sw, sc)
+            && (rect.width() <= 2.0 * feather || rect.height() <= 2.0 * feather)
+            && !self.anim
         {
             // egui 把细矩形画成线段（细于一像素时按宽度变淡）：交给 CPU 细分，保持一致。
             return if fill.a() == 0 {
@@ -953,7 +993,7 @@ impl Compiler<'_> {
                 RectOut::Mesh
             };
         }
-        if fill.a() == 0 && stroke_empty(sw, sc) {
+        if fill.a() == 0 && stroke_empty(sw, sc) && !self.anim {
             return RectOut::Skip;
         }
         // 取整（egui `Stroke::round_rect_to_pixel`；描边宽为 0 时按无描边）。
@@ -986,7 +1026,7 @@ impl Compiler<'_> {
                 .clip
                 .expand(64.0 + sw + outer.iter().copied().fold(0.0, f32::max));
             rect = rect.intersect(limit);
-            if !(rect.width() > 0.0 && rect.height() > 0.0) {
+            if !(rect.width() > 0.0 && rect.height() > 0.0) && !self.anim {
                 return RectOut::Skip;
             }
         }
@@ -1014,12 +1054,15 @@ impl Compiler<'_> {
         } else {
             (sw, sc)
         };
-        if fill.a() == 0 && sw == 0.0 {
+        if fill.a() == 0 && sw == 0.0 && !self.anim {
             return None;
         }
         let (r0, r1) = (s.r0.max(0.0), s.r1);
         let span = (s.a1 - s.a0).clamp(0.0, 2.0 * PI);
-        if !(r1 > r0 && span > 0.0 && s.center.x.is_finite() && s.center.y.is_finite()) {
+        let degenerate = !(r1 > r0 && span > 0.0);
+        if (degenerate && !(self.anim && r1 >= r0 && span >= 0.0))
+            || !(s.center.x.is_finite() && s.center.y.is_finite())
+        {
             return None;
         }
         let mut corner = s.corner.max(0.0).min((r1 - r0) / 2.0);
@@ -1057,7 +1100,7 @@ impl Compiler<'_> {
     /// trail：与 `shape::draw_trail` 逐段相同（非有限端点的段跳过；圆在第一段的起点与每段终点）。
     fn trail(&mut self, pts: &[Pos2], half_widths: &[f32], color: Color32) {
         let color = self.a(color);
-        if color.a() == 0 {
+        if color.a() == 0 && !self.anim {
             return;
         }
         let n = pts.len().min(half_widths.len());
@@ -1231,7 +1274,7 @@ impl Compiler<'_> {
     /// 与 `TessSink::stroke` 相同的规则（虚线切段、去重、尖角断开、端头）。
     fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle) {
         let color = self.a(style.color);
-        if pts.len() < 2 || style.width <= 0.0 || color.a() == 0 {
+        if pts.len() < 2 || ((style.width <= 0.0 || color.a() == 0) && !self.anim) {
             return;
         }
         if !style.dash.is_empty() && style.dash.iter().any(|d| *d > 0.0) {
@@ -1245,9 +1288,11 @@ impl Compiler<'_> {
 
     fn polyline(&mut self, pts: &[Pos2], closed: bool, width: f32, color: Color32, cap: Cap) {
         let mut pts: Vec<Pos2> = pts.to_vec();
-        pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-6);
-        while closed && pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-4 {
-            pts.pop();
+        if !self.anim {
+            pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-6);
+            while closed && pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-4 {
+                pts.pop();
+            }
         }
         if pts.len() < 2 {
             if cap == Cap::Round && width > 0.0 && !pts.is_empty() {
@@ -1266,6 +1311,7 @@ impl Compiler<'_> {
         }
         if width > 1.0
             && pts.len() >= 3
+            && !self.anim
             && let Some(segs) = crate::canvas::split_sharp(&pts, closed)
         {
             let cap = if closed { Cap::Butt } else { cap };
@@ -1330,12 +1376,14 @@ pub struct GpuScene {
     items: Vec<Item>,
     /// 层（按绘制顺序）。
     pub layers: Vec<SceneLayer>,
-    points: Option<wgpu::Buffer>,
-    segments: Option<wgpu::Buffer>,
-    rects: Option<wgpu::Buffer>,
-    sectors: Option<wgpu::Buffer>,
-    trails: Option<wgpu::Buffer>,
-    mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    pub(super) points: Option<wgpu::Buffer>,
+    pub(super) segments: Option<wgpu::Buffer>,
+    pub(super) rects: Option<wgpu::Buffer>,
+    pub(super) sectors: Option<wgpu::Buffer>,
+    pub(super) trails: Option<wgpu::Buffer>,
+    pub(super) mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// 动画（P6）：from / to / 记录 buffer、计算 pipeline 与动画 pipeline（[`super::anim`]）。
+    pub anim: Option<super::anim::AnimBuffers>,
     shadows: Option<wgpu::Buffer>,
     composites: Option<wgpu::Buffer>,
     composite_region: Vec<u32>,
@@ -1400,35 +1448,40 @@ impl GpuScene {
                 })
             })
         };
+        let inst_usage = if data.animated {
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
+        } else {
+            wgpu::BufferUsages::VERTEX
+        };
         let points = buffer(
             "eguichart points",
             bytemuck::cast_slice(&data.points),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         );
         let segments = buffer(
             "eguichart segments",
             bytemuck::cast_slice(&data.segments),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         );
         let rects = buffer(
             "eguichart rects",
             bytemuck::cast_slice(&data.rects),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         );
         let sectors = buffer(
             "eguichart sectors",
             bytemuck::cast_slice(&data.sectors),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         );
         let trails = buffer(
             "eguichart trails",
             bytemuck::cast_slice(&data.trails),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         );
         let mesh = buffer(
             "eguichart mesh vertices",
             bytemuck::cast_slice(&data.mesh.vertices),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         )
         .zip(buffer(
             "eguichart mesh indices",
@@ -1480,7 +1533,11 @@ impl GpuScene {
             .map(|l| match l {
                 SceneLayer::Gpu(items) => {
                     let n: usize = data.items[items.clone()].iter().map(item_instances).sum();
-                    n > LAYER_CACHE_INSTANCES
+                    let field = data.items[items.clone()]
+                        .iter()
+                        .any(|i| matches!(i.draw, Draw::Field(_)));
+                    // 动画场景每帧都在变：只有像素场的层走缓存（场只能经缓存画）。
+                    n > LAYER_CACHE_INSTANCES && (!data.animated || field)
                 }
                 SceneLayer::Shapes(_) => false,
             })
@@ -1536,6 +1593,7 @@ impl GpuScene {
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
+            anim: None,
             points,
             segments,
             rects,
@@ -1845,7 +1903,13 @@ impl GpuScene {
             }
             let kind = item.draw.kind();
             if current != Some(kind) {
-                pass.set_pipeline(&self.pipelines[kind]);
+                match self.anim.as_ref().and_then(|a| a.pipeline(kind)) {
+                    Some((p, fx)) => {
+                        pass.set_pipeline(p);
+                        pass.set_vertex_buffer(1, fx.slice(..));
+                    }
+                    None => pass.set_pipeline(&self.pipelines[kind]),
+                }
                 if current == Some(7) && kind != 7 {
                     pass.set_bind_group(1, &self.paint_bind, &[]);
                 }
@@ -1931,6 +1995,8 @@ pub struct ScenePaint {
     pub translate: Vec2,
     /// 缩放（旧场景拉伸到新尺寸；通常为 1）。
     pub scale: Vec2,
+    /// 动画场景：动画开始后的毫秒数（[`super::anim`]；`prepare` 里按它插值实例）。
+    pub anim_ms: Option<f32>,
 }
 
 impl ScenePaint {
@@ -1951,9 +2017,12 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms) {
+            anim.dispatch(queue, encoder, ms);
+        }
         self.scene.write_view(
             queue,
             self.view(screen.size_in_pixels, screen.pixels_per_point),

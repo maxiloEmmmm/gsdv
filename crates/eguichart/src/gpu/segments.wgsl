@@ -30,6 +30,9 @@ struct VertexOutput {
     @location(6) @interpolate(flat) paint: u32,
     // 细于 1 物理像素的线按宽度变淡的系数（颜料着色时也要乘）。
     @location(7) @interpolate(flat) thin: f32,
+    // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
+    @location(12) @interpolate(flat) anim: vec4<f32>,
+    @location(13) anim_s: f32,
 };
 
 fn perp(d: vec2<f32>) -> vec2<f32> {
@@ -44,8 +47,7 @@ fn safe_dir(v: vec2<f32>, fallback: vec2<f32>) -> vec2<f32> {
     return v / l;
 }
 
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     var ends = array<u32, 6>(0u, 0u, 1u, 1u, 0u, 1u);
     var sides = array<f32, 6>(-1.0, 1.0, -1.0, -1.0, 1.0, 1.0);
     let end = ends[vi];
@@ -140,8 +142,24 @@ fn end_coverage(t: f32, across: f32, hw: f32, cap: u32) -> f32 {
     return coverage(t);
 }
 
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+    return vs_core(vi, inst);
+}
+
+@vertex
+fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    var out = vs_core(vi, inst);
+    out.anim = fx;
+    out.anim_s = anim_s_along(anim_local_of_clip(out.position), inst.a, inst.b, fx);
+    return out;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if !anim_keep(in.anim, in.anim_s, in.position) {
+        discard;
+    }
     let hw = in.half_width;
     let along = in.uv.x;
     let across = in.uv.y;

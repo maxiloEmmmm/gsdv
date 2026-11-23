@@ -111,6 +111,21 @@ pub struct ChartScene {
     pub textures: Vec<egui::TextureHandle>,
     /// 渐进绘制的粗略版本（[`SceneJob::build_progressive`]：抽样数据；同一代数的完整场景随后到达）。
     pub coarse: bool,
+    /// 动画来源（带标签的 IR；下一段动画的起点从这里取）。开了动画的图才有。
+    pub anim_src: Option<Arc<animate::AnimSource>>,
+    /// 这张场景要播放的动画（[`SceneJob`] 带了 [`animate::AnimInput`] 时）。
+    pub anim: Option<AnimScene>,
+}
+
+/// 一段编译好的动画：CPU 路径逐帧插值用的 [`animate::AnimIr`]，GPU 路径另有上传好的动画场景。
+pub struct AnimScene {
+    /// 动画（时间参数、起点 / 终点图元）。
+    pub ir: Arc<animate::AnimIr>,
+    /// GPU 动画场景与它的 egui 形状（文字；局部坐标）。
+    #[cfg(feature = "gpu")]
+    pub gpu: Option<(Arc<crate::gpu::scene::GpuScene>, Arc<Output>)>,
+    /// 编译耗时（后台）。
+    pub build: Duration,
 }
 
 impl std::fmt::Debug for ChartScene {
@@ -142,6 +157,10 @@ pub struct SceneJob {
     pub(crate) estimate: Duration,
     #[cfg(feature = "gpu")]
     pub(crate) gpu: Option<crate::gpu::ChartGpu>,
+    /// 记录带动画标签的 IR、留下 [`ChartScene::anim_src`]（开了动画的图）。
+    pub(crate) anim_source: bool,
+    /// 要播放的动画（起点、打断时此刻的样子）。
+    pub(crate) anim: Option<animate::AnimInput>,
 }
 
 impl std::fmt::Debug for SceneJob {
@@ -250,6 +269,7 @@ impl SceneJob {
                 Some(&self.images),
                 fonts,
                 self.ppp,
+                self.anim_source,
             );
             timings.record = t.elapsed();
             let t = Instant::now();
@@ -269,7 +289,12 @@ impl SceneJob {
                 crate::gpu::scene::GpuScene::upload(gpu, data, self.size, self.ppp);
             timings.upload = t.elapsed();
             gpu_scene = Some(Arc::new(scene));
-            Some((shapes, self.record_ir.then_some(ir), pending, missing))
+            Some((
+                shapes,
+                (self.record_ir || self.anim_source).then_some(ir),
+                pending,
+                missing,
+            ))
         } else {
             None
         };
@@ -279,7 +304,7 @@ impl SceneJob {
         let mut textures = Vec::new();
         let (mut output, ir, pending_images, missing_images) = if let Some(built) = gpu_built {
             built
-        } else if self.record_ir {
+        } else if self.record_ir || self.anim_source {
             let t = Instant::now();
             let (ir, pending, missing) = record(
                 &plan,
@@ -289,6 +314,7 @@ impl SceneJob {
                 Some(&self.images),
                 fonts,
                 self.ppp,
+                self.anim_source,
             );
             timings.record = t.elapsed();
             let t = Instant::now();
@@ -311,7 +337,6 @@ impl SceneJob {
                 Some(&self.images),
                 fonts,
                 self.ppp,
-                None,
             );
             timings.tessellate = t.elapsed();
             textures = tex;
@@ -321,6 +346,50 @@ impl SceneJob {
             limit_cpu_output(&mut output, self.size, fonts, &self.options, self.ppp);
         }
         translate_in_place(&mut output, self.origin);
+        // 动画：带标签的 IR 作为下一段动画的来源；带了动画输入时编译这一段（GPU 路径再上传）。
+        let mut ir = ir;
+        let anim_src = if self.anim_source {
+            ir.take().map(|ir| {
+                Arc::new(animate::AnimSource::new(
+                    plan.clone(),
+                    Some(self.prepared.clone()),
+                    Arc::new(ir),
+                ))
+            })
+        } else {
+            None
+        };
+        if self.record_ir && ir.is_none() {
+            ir = anim_src.as_ref().map(|s| (*s.ir).clone());
+        }
+        let anim = match (&self.anim, &anim_src) {
+            (Some(input), Some(src)) => {
+                let t = Instant::now();
+                animate::AnimIr::build(input, src).map(|a| {
+                    let a = Arc::new(a);
+                    #[cfg(feature = "gpu")]
+                    let gpu = self.gpu.as_ref().filter(|_| gpu_built_flag).map(|g| {
+                        let (scene, shapes) = crate::gpu::anim::build(
+                            g,
+                            &a,
+                            fonts,
+                            self.options.metrics,
+                            self.ppp,
+                            Some(&self.images),
+                            self.size,
+                        );
+                        (scene, Arc::new(shapes))
+                    });
+                    AnimScene {
+                        ir: a,
+                        #[cfg(feature = "gpu")]
+                        gpu,
+                        build: t.elapsed(),
+                    }
+                })
+            }
+            _ => None,
+        };
         ChartScene {
             key: self.key,
             generation: self.generation,
@@ -337,6 +406,8 @@ impl SceneJob {
             rows: self.rows,
             textures,
             coarse: false,
+            anim_src,
+            anim,
         }
     }
 }
@@ -429,6 +500,8 @@ pub struct SceneParams {
     pub(crate) images_version: u64,
     #[cfg(feature = "gpu")]
     pub(crate) gpu: Option<crate::gpu::ChartGpu>,
+    pub(crate) anim_source: bool,
+    pub(crate) anim: Option<animate::AnimInput>,
 }
 
 impl std::fmt::Debug for SceneParams {
@@ -470,6 +543,8 @@ impl SceneParams {
             estimate: Duration::ZERO,
             #[cfg(feature = "gpu")]
             gpu: self.gpu,
+            anim_source: self.anim_source,
+            anim: self.anim,
         }
     }
 }
@@ -556,7 +631,6 @@ pub(crate) fn render(
     images: Option<&ImageStore>,
     fonts: &dyn Fonts,
     ppp: f32,
-    frame: Option<&animate::Frame>,
 ) -> (Output, bool, Vec<String>, Vec<egui::TextureHandle>) {
     let mut canvas = TessSink::new(fonts, options.metrics, ppp, local_clip(size));
     canvas.images = images;
@@ -565,8 +639,8 @@ pub(crate) fn render(
         plan,
         styles: &plan.styles,
         state,
-        animated: frame.map(|f| f.elements.as_slice()),
-        alpha: frame.map(|f| f.alpha.as_slice()),
+        animated: None,
+        alpha: None,
     };
     paint_plan(&input, &mut canvas);
     let pending = canvas.pending_images;
@@ -576,7 +650,8 @@ pub(crate) fn render(
     (canvas.finish(), pending, missing, textures)
 }
 
-/// 把一张布局记录成图元 IR（局部坐标）。
+/// 把一张布局记录成图元 IR（局部坐标）；`tags` 时记录动画标签（[`animate::tag`]）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
     plan: &Plan,
     size: Vec2,
@@ -585,8 +660,12 @@ pub(crate) fn record(
     images: Option<&ImageStore>,
     fonts: &dyn Fonts,
     ppp: f32,
+    tags: bool,
 ) -> (SceneIr, bool, Vec<String>) {
     let mut sink = SceneSink::new(fonts, options.metrics, ppp, local_clip(size), images);
+    if tags {
+        sink = sink.with_tags();
+    }
     let input = PaintInput {
         plan,
         styles: &plan.styles,
@@ -617,4 +696,21 @@ pub(crate) fn translate_in_place(out: &mut Output, origin: Pos2) {
         *clip = clip.translate(delta);
         shape.translate(delta);
     }
+}
+
+/// CPU 路径的一帧动画：[`animate::AnimIr::frame`] 插值后重放到细分器（局部坐标）。
+pub(crate) fn replay_frame(
+    ir: &animate::AnimIr,
+    ms: f32,
+    fonts: &dyn Fonts,
+    options: &LayoutOptions,
+    images: &ImageStore,
+    ppp: f32,
+    size: Vec2,
+) -> Output {
+    let frame = ir.frame(ms);
+    let mut sink = TessSink::new(fonts, options.metrics, ppp, local_clip(size));
+    sink.images = Some(images);
+    frame.replay(&mut sink);
+    sink.finish()
 }

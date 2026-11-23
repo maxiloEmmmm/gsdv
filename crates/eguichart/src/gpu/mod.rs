@@ -10,6 +10,7 @@
 //! 线段（[`PipelineKind::Segments`]）。三条共用一个 32 B 的视图统一变量（`view.wgsl`：
 //! 屏幕位置 = translate + 局部位置 × scale）。场景见 [`scene`]。设计见 `docs/eguichart-gpu-design.md` §3、§5.2。
 
+pub mod anim;
 pub mod field;
 pub mod paint;
 pub mod scene;
@@ -52,6 +53,8 @@ struct PipelineKey {
     kind: PipelineKind,
     format: wgpu::TextureFormat,
     samples: u32,
+    /// 动画变体（`vs_anim` 入口，多一个效果 buffer；[`anim`]）。
+    anim: bool,
 }
 
 #[derive(Default)]
@@ -61,6 +64,8 @@ struct Pipelines {
     paint_layout: Option<wgpu::BindGroupLayout>,
     empty_paint: Option<wgpu::BindGroup>,
     map: HashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// 动画插值的计算 pipeline 与它的 bind group 布局（[`anim`]）。
+    anim_mix: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
 }
 
 /// 图表的 GPU 上下文：device、queue、目标格式与 pipeline 缓存。克隆是浅拷贝（共享缓存）。
@@ -336,10 +341,21 @@ impl ChartGpu {
 
     /// 取（第一次时编译）pipeline。编译较慢，应在后台线程先调用一次（[`ChartGpu::warm_up`]）。
     pub fn pipeline(&self, kind: PipelineKind) -> wgpu::RenderPipeline {
+        self.pipeline_variant(kind, false)
+    }
+
+    /// 动画变体（P6）：顶点入口 `vs_anim`，第二个 buffer 是逐实例（网格逐顶点）的效果（[`anim`]）。
+    /// 只有网格、点、线段、矩形、扇形、trail 有；其余种类返回静止 pipeline。
+    pub fn pipeline_anim(&self, kind: PipelineKind) -> wgpu::RenderPipeline {
+        self.pipeline_variant(kind, anim::animatable(kind))
+    }
+
+    fn pipeline_variant(&self, kind: PipelineKind, anim: bool) -> wgpu::RenderPipeline {
         let key = PipelineKey {
             kind,
             format: self.target_format,
             samples: self.sample_count,
+            anim,
         };
         let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pipeline) = p.map.get(&key) {
@@ -356,7 +372,7 @@ impl ChartGpu {
         } else {
             self.paint_layout()
         };
-        let pipeline = self.build_pipeline(kind, &layout, &texture_layout);
+        let pipeline = self.build_pipeline(kind, &layout, &texture_layout, anim);
         let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         p.map.insert(key, pipeline.clone());
         pipeline
@@ -385,6 +401,7 @@ impl ChartGpu {
         kind: PipelineKind,
         layout: &wgpu::BindGroupLayout,
         texture_layout: &wgpu::BindGroupLayout,
+        anim: bool,
     ) -> wgpu::RenderPipeline {
         let (label, body, buffer) = match kind {
             PipelineKind::Blit => (
@@ -487,7 +504,19 @@ impl ChartGpu {
         } else {
             include_str!("paint.wgsl")
         };
-        let source = format!("{}\n{}\n{}", include_str!("view.wgsl"), paint, body);
+        // 网格、点、线段、矩形、扇形、trail 的片元都按动画效果丢弃（静止 pipeline 的效果是 0）。
+        let anim_src = if anim::animatable(kind) {
+            include_str!("anim.wgsl")
+        } else {
+            ""
+        };
+        let source = format!(
+            "{}\n{}\n{}\n{}",
+            include_str!("view.wgsl"),
+            paint,
+            anim_src,
+            body
+        );
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -502,10 +531,23 @@ impl ChartGpu {
                 bind_group_layouts: &groups,
                 immediate_size: 0,
             });
+        let fx_layout = wgpu::VertexBufferLayout {
+            array_stride: 16,
+            step_mode: if kind == PipelineKind::Mesh {
+                wgpu::VertexStepMode::Vertex
+            } else {
+                wgpu::VertexStepMode::Instance
+            },
+            attributes: &anim::FX_ATTRS,
+        };
+        let with_fx = [Some(buffer.clone()), Some(fx_layout)];
+        let plain = [Some(buffer)];
         let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if kind == PipelineKind::Blit {
             &[]
+        } else if anim {
+            &with_fx
         } else {
-            &[Some(buffer)]
+            &plain
         };
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -513,7 +555,7 @@ impl ChartGpu {
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &module,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(if anim { "vs_anim" } else { "vs_main" }),
                     buffers,
                     compilation_options: Default::default(),
                 },

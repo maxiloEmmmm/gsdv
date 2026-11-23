@@ -27,10 +27,12 @@ struct VertexOutput {
     @location(4) @interpolate(flat) fill: vec4<f32>,
     @location(5) @interpolate(flat) stroke: vec4<f32>,
     @location(6) @interpolate(flat) paint: u32,
+    // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
+    @location(12) @interpolate(flat) anim: vec4<f32>,
+    @location(13) anim_s: f32,
 };
 
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
@@ -86,8 +88,24 @@ fn sd_sector(p: vec2<f32>, r0: f32, r1: f32, mid: f32, h: f32, erode: f32) -> f3
     return max(a, b);
 }
 
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+    return vs_core(vi, inst);
+}
+
+@vertex
+fn vs_anim(@builtin(vertex_index) vi: u32, inst: Inst, @location(15) fx: vec4<f32>) -> VertexOutput {
+    var out = vs_core(vi, inst);
+    out.anim = fx;
+    out.anim_s = 0.0;
+    return out;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if !anim_keep(in.anim, in.anim_s, in.position) {
+        discard;
+    }
     let p = in.local;
     let r0 = in.geom.x;
     let r1 = in.geom.y;

@@ -190,9 +190,10 @@ pub fn unify_keys(prepared: &mut Prepared) {
 }
 
 /// 图元的配对标识：（key 通道值，groupKey 通道值）。
-type Idents = (Option<Arc<str>>, Option<Arc<str>>);
+pub type Idents = (Option<Arc<str>>, Option<Arc<str>>);
 
-fn idents(prep: &Prepared, el: &Element) -> Idents {
+/// 图元的（key，groupKey）通道值（eguichart 的 split / merge 配对也用它）。
+pub fn idents(prep: &Prepared, el: &Element) -> Idents {
     let Some(m) = prep.views.get(el.view).and_then(|v| v.marks.get(el.mark)) else {
         return (None, None);
     };

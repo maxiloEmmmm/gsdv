@@ -1,0 +1,706 @@
+//! 动画上 GPU（P6，`docs/eguichart-gpu-design.md` §3.5、§2.16）。
+//!
+//! 后台把 [`AnimIr`] 编译成一份普通的 GPU 场景（终点实例）+ 每种实例一份起点实例与 48 B 的动画记录
+//! （延迟、时长、缓动行、效果、透明度与裁剪进度的起止、范围、路径长度），连同缓动 LUT 一起上传。
+//! UI 线程每帧只构造 paint 回调并带上毫秒数；回调的 `prepare` 里写 16 B 时间、派发计算着色器
+//! （`anim_mix.wgsl`）把起点 / 终点混合进绘制用的实例 buffer，并写出逐实例的片元效果（露出的裁剪线、
+//! pathIn 的目标长度）。绘制用各图元 pipeline 的动画变体（`vs_anim`），片元按效果丢弃。
+//! 与数据量无关：UI 线程 O(1)，没有逐帧的重新布局或细分。
+
+use super::scene::{Compiler, GpuScene, GpuSceneData};
+use super::{ChartGpu, PipelineKind};
+use crate::animate::{AnimIr, FxKind, STATIC};
+use crate::scene::Prim;
+use crate::text::{Fonts, TextMetrics};
+use egui::epaint::{Mesh, Vertex};
+use egui::{Color32, Pos2, Vec2};
+use std::sync::{Arc, Mutex};
+use termchart::image::ImageStore;
+use wgpu::util::DeviceExt;
+
+/// 效果 buffer 的顶点属性（`vs_anim` 的 `@location(15)`）。
+pub(super) const FX_ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![15 => Float32x4];
+
+/// 有动画变体的 pipeline。
+pub(super) fn animatable(kind: PipelineKind) -> bool {
+    matches!(
+        kind,
+        PipelineKind::Mesh
+            | PipelineKind::Points
+            | PipelineKind::Segments
+            | PipelineKind::Rects
+            | PipelineKind::Sectors
+            | PipelineKind::Trails
+    )
+}
+
+/// 实例种类（与 `Draw::kind` 的 0..6 相同：网格顶点、点、线段、矩形、扇形、trail）。
+const KINDS: usize = 6;
+
+/// 每种实例的字数与每个字的插值类型（0 取终点，1 f32 插值，2 颜色插值并乘透明度）。
+const LAYOUT: [(u32, &[u32]); KINDS] = [
+    // egui Vertex：pos(2) uv(2) color
+    (5, &[1, 1, 0, 0, 2]),
+    // PointInstance：center(2) radius stroke_width fill stroke shape
+    (7, &[1, 1, 1, 1, 2, 2, 0]),
+    // SegmentInstance：a(2) b(2) prev(2) next(2) width color flags paint
+    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 0]),
+    // RectInstance：min(2) max(2) radius(4) stroke_width fill stroke paint
+    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 0]),
+    // SectorInstance：center(2) bmin(2) bmax(2) geom(4) corner stroke_width fill stroke paint
+    (15, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 0]),
+    // TrailInstance：a(2) b(2) half_widths(2) color flags
+    (8, &[1, 1, 1, 1, 1, 1, 2, 0]),
+];
+
+/// 一条动画记录（`anim_mix.wgsl` 的 `rec`）。
+type Rec = [f32; 12];
+
+/// 静止实例的记录（计算着色器直接取终点）。
+const STATIC_REC: Rec = [0.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+
+/// 动画中的文字形状（UI 线程每帧移动 / 改透明度；O(动画中的文字数)）。
+#[derive(Clone, Debug)]
+pub struct TextAnim {
+    /// `GpuScene` 的形状下标。
+    pub shape: usize,
+    /// 槽。
+    pub slot: u32,
+    /// 起点位置（离散轴刻度、标签从旧位置移来；`None` = 不动）。
+    pub from: Option<Pos2>,
+    /// 终点位置。
+    pub to: Pos2,
+}
+
+/// 编译好的 CPU 侧动画数据（还没上传）。
+#[derive(Default)]
+pub struct AnimData {
+    from: [Vec<u32>; KINDS],
+    recs: [Vec<Rec>; KINDS],
+    /// 动画中的文字。
+    pub texts: Vec<TextAnim>,
+    /// 起点没能逐实例对上、退回静止终点的图元数（测试 / 诊断）。
+    pub fallbacks: usize,
+}
+
+fn counts(d: &GpuSceneData) -> [usize; KINDS] {
+    [
+        d.mesh.vertices.len(),
+        d.points.len(),
+        d.segments.len(),
+        d.rects.len(),
+        d.sectors.len(),
+        d.trails.len(),
+    ]
+}
+
+fn words(d: &GpuSceneData, kind: usize, range: std::ops::Range<usize>) -> &[u32] {
+    let (stride, _) = LAYOUT[kind];
+    let stride = stride as usize;
+    let all: &[u32] = match kind {
+        0 => bytemuck::cast_slice(&d.mesh.vertices),
+        1 => bytemuck::cast_slice(&d.points),
+        2 => bytemuck::cast_slice(&d.segments),
+        3 => bytemuck::cast_slice(&d.rects),
+        4 => bytemuck::cast_slice(&d.sectors),
+        _ => bytemuck::cast_slice(&d.trails),
+    };
+    &all[range.start * stride..range.end * stride]
+}
+
+/// 形状不同的 morph（两边已重采样成同样点数的多边形）：两边用同一套三角形（按中间形状三角化）
+/// 与 1 px 羽化环，GPU 逐顶点插值。CPU 路径每帧按插值后的多边形重新细分（精确）。
+fn pair_fill(a: &[Pos2], ca: Color32, b: &[Pos2], cb: Color32, ppp: f32) -> (Mesh, Mesh) {
+    let n = a.len().min(b.len());
+    let mid: Vec<Pos2> = (0..n).map(|i| a[i] + (b[i] - a[i]) * 0.5).collect();
+    let tris = crate::canvas::triangulate(&mid);
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (p, q) = (mid[i], mid[(i + 1) % n]);
+            p.x * q.y - q.x * p.y
+        })
+        .sum();
+    let outward = if area >= 0.0 { -1.0 } else { 1.0 };
+    let half = 0.5 / ppp;
+    let build = |pts: &[Pos2], color: Color32| -> Mesh {
+        let mut m = Mesh::default();
+        for i in 0..n {
+            let (p, q, r) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+            let e0 = (q - p).normalized();
+            let e1 = (r - q).normalized();
+            let nrm = Vec2::new(e0.y + e1.y, -(e0.x + e1.x));
+            let nrm = if nrm.length_sq() > 1e-12 {
+                nrm.normalized() * outward
+            } else {
+                Vec2::ZERO
+            };
+            m.vertices.push(Vertex {
+                pos: q - nrm * half,
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+            m.vertices.push(Vertex {
+                pos: q + nrm * half,
+                uv: egui::epaint::WHITE_UV,
+                color: Color32::TRANSPARENT,
+            });
+        }
+        for t in &tris {
+            m.indices.extend(t.iter().map(|&k| 2 * k));
+        }
+        for i in 0..n as u32 {
+            let j = (i + 1) % n as u32;
+            m.indices
+                .extend([2 * i, 2 * j, 2 * i + 1, 2 * i + 1, 2 * j, 2 * j + 1]);
+        }
+        m
+    };
+    (build(a, ca), build(b, cb))
+}
+
+/// 编译一段动画：终点进普通的 GPU 场景数据，起点与记录进 [`AnimData`]。
+pub fn compile(
+    ir: &AnimIr,
+    fonts: &dyn Fonts,
+    metrics: TextMetrics,
+    ppp: f32,
+    images: Option<&ImageStore>,
+) -> (GpuSceneData, AnimData) {
+    let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
+    c.anim = true;
+    let mut sc = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
+    sc.anim = true;
+    let mut ad = AnimData::default();
+    let set_state = |c: &mut Compiler<'_>, clip, alpha| {
+        if c.clip != clip {
+            c.prim(&Prim::Clip(clip));
+        }
+        if c.alpha != alpha {
+            c.prim(&Prim::Alpha(alpha));
+        }
+    };
+    let mut i = 0;
+    while i < ir.items.len() {
+        let it = &ir.items[i];
+        set_state(&mut c, it.clip, it.alpha);
+        let before = counts(&c.data);
+        let shapes_before = c.data.shapes.len();
+        if let Prim::Effect(fx) = &it.to {
+            // 静止的效果组（阴影、透明组）：按原样编译。
+            let end = ir.items[i + 1..]
+                .iter()
+                .position(|x| matches!(x.to, Prim::EndEffect | Prim::Effect(_)))
+                .map_or(ir.items.len(), |p| i + 1 + p);
+            let group: Vec<Prim> = ir.items[i + 1..end].iter().map(|x| x.to.clone()).collect();
+            c.effect_group(fx, &group);
+            c.drain();
+            push_static(&mut ad, &c.data, before);
+            i = end
+                + usize::from(matches!(
+                    ir.items.get(end).map(|x| &x.to),
+                    Some(Prim::EndEffect)
+                ));
+            continue;
+        }
+        let animated = it.slot != STATIC;
+        let mut from_mesh = None;
+        match (&it.from, &it.to) {
+            (Some(Prim::Fill { pts: fa, color: ca }), Prim::Fill { pts: ta, color: tc })
+                if animated && fa.len() == ta.len() && fa.len() >= 3 =>
+            {
+                let (mf, mt) = pair_fill(fa, *ca, ta, *tc, ppp);
+                c.prim(&Prim::Mesh(mt));
+                from_mesh = Some(mf);
+            }
+            _ => c.prim(&it.to),
+        }
+        c.drain();
+        let after = counts(&c.data);
+        // 起点：同样状态下单独编译起点图元，逐种实例数相同才用（否则这个图元退回静止终点）。
+        let mut from_ok = false;
+        if animated {
+            if let Some(m) = &from_mesh {
+                if after[0] - before[0] == m.vertices.len()
+                    && (1..KINDS).all(|k| after[k] == before[k])
+                {
+                    ad.from[0].extend_from_slice(bytemuck::cast_slice(&m.vertices));
+                    from_ok = true;
+                }
+            } else if let Some(f) = &it.from {
+                sc.reset(it.clip, it.alpha);
+                sc.prim(f);
+                sc.drain();
+                let got = counts(&sc.data);
+                if (0..KINDS).all(|k| got[k] == after[k] - before[k]) {
+                    for (k, &n) in got.iter().enumerate() {
+                        if n > 0 {
+                            ad.from[k].extend_from_slice(words(&sc.data, k, 0..n));
+                        }
+                    }
+                    from_ok = true;
+                }
+            } else {
+                for k in 0..KINDS {
+                    let w = words(&c.data, k, before[k]..after[k]).to_vec();
+                    ad.from[k].extend(w);
+                }
+                from_ok = true;
+            }
+            if !from_ok {
+                ad.fallbacks += 1;
+            }
+        }
+        if !animated || !from_ok {
+            for k in 0..KINDS {
+                if !animated || it.from.is_some() {
+                    let w = words(&c.data, k, before[k]..after[k]).to_vec();
+                    ad.from[k].extend(w);
+                }
+            }
+        }
+        // 记录。
+        let slot = (animated).then(|| &ir.slots[it.slot as usize]);
+        for k in 0..KINDS {
+            let path = match slot {
+                Some(s) if s.fx == FxKind::Path => {
+                    path_s(&c.data, k, before[k]..after[k], it.s0, s)
+                }
+                _ => Vec::new(),
+            };
+            for j in before[k]..after[k] {
+                let rec = match slot {
+                    None => STATIC_REC,
+                    Some(s) => {
+                        let row = s.easing as f32;
+                        let mut r: Rec = [
+                            s.delay,
+                            s.duration.max(0.0),
+                            row,
+                            s.fx as u32 as f32,
+                            s.alpha[0],
+                            s.alpha[1],
+                            s.frac[0],
+                            s.frac[1],
+                            s.lo,
+                            s.hi,
+                            0.0,
+                            0.0,
+                        ];
+                        if let Some(p) = path.get(j - before[k]) {
+                            r[10..12].copy_from_slice(p);
+                        }
+                        r
+                    }
+                };
+                ad.recs[k].push(rec);
+            }
+        }
+        if animated {
+            for shape in shapes_before..c.data.shapes.len() {
+                if let egui::Shape::Text(ts) = &c.data.shapes[shape].1 {
+                    let from = match &it.from {
+                        Some(Prim::Shape(egui::Shape::Text(f))) if from_ok => Some(f.pos),
+                        _ => None,
+                    };
+                    ad.texts.push(TextAnim {
+                        shape,
+                        slot: it.slot,
+                        from,
+                        to: ts.pos,
+                    });
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut data = c.finish();
+    data.animated = true;
+    // 收尾可能还加了网格（drain）：补静止记录与起点。
+    let end = counts(&data);
+    for (k, &n) in end.iter().enumerate() {
+        while ad.recs[k].len() < n {
+            let j = ad.recs[k].len();
+            ad.recs[k].push(STATIC_REC);
+            let w = words(&data, k, j..j + 1).to_vec();
+            ad.from[k].extend(w);
+        }
+    }
+    (data, ad)
+}
+
+fn push_static(ad: &mut AnimData, d: &GpuSceneData, before: [usize; KINDS]) {
+    let after = counts(d);
+    for k in 0..KINDS {
+        for j in before[k]..after[k] {
+            ad.recs[k].push(STATIC_REC);
+            let w = words(d, k, j..j + 1).to_vec();
+            ad.from[k].extend(w);
+        }
+    }
+}
+
+/// pathIn：这个图元的各个实例在路径上的起止长度。线段 / trail 按实例顺序累计（段与段之间的空隙——
+/// 虚线、断点——按直线距离计入）；网格顶点按面积上边线的 x → 长度表。
+fn path_s(
+    d: &GpuSceneData,
+    kind: usize,
+    range: std::ops::Range<usize>,
+    s0: f32,
+    slot: &crate::animate::Slot,
+) -> Vec<[f32; 2]> {
+    match kind {
+        0 => range
+            .map(|j| {
+                let s = slot.s_at_x(d.mesh.vertices[j].pos.x);
+                [s, s]
+            })
+            .collect(),
+        2 | 5 => {
+            let mut acc = s0;
+            let mut last: Option<Pos2> = None;
+            range
+                .map(|i| {
+                    let (a, b) = if kind == 2 {
+                        (Pos2::from(d.segments[i].a), Pos2::from(d.segments[i].b))
+                    } else {
+                        (Pos2::from(d.trails[i].a), Pos2::from(d.trails[i].b))
+                    };
+                    if let Some(l) = last {
+                        acc += (a - l).length();
+                    }
+                    let s = [acc, acc + (b - a).length()];
+                    acc = s[1];
+                    last = Some(b);
+                    s
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    time: f32,
+    count: u32,
+    stride: u32,
+    kind: u32,
+    types: [u32; 16],
+}
+
+struct KindBuffers {
+    params: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    fx: wgpu::Buffer,
+    count: u32,
+    base: Params,
+}
+
+/// 上传好的动画 buffer（随 [`GpuScene`] 共享）。
+pub struct AnimBuffers {
+    kinds: [Option<KindBuffers>; KINDS],
+    pipeline: wgpu::ComputePipeline,
+    pipelines: [wgpu::RenderPipeline; KINDS],
+    last: Mutex<Option<f32>>,
+    /// 上传的字节数。
+    pub bytes: u64,
+    /// 动画中的文字。
+    pub texts: Vec<TextAnim>,
+    /// 退回静止终点的图元数。
+    pub fallbacks: usize,
+}
+
+impl std::fmt::Debug for AnimBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnimBuffers")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChartGpu {
+    /// 动画插值的计算 pipeline（第一次用到时编译）。
+    fn anim_mix(&self) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(x) = &p.anim_mix {
+            return x.clone();
+        }
+        let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = self
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("eguichart anim mix"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    storage(1, true),
+                    storage(2, true),
+                    storage(3, true),
+                    storage(4, true),
+                    storage(5, false),
+                    storage(6, false),
+                ],
+            });
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("eguichart anim mix"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("anim_mix.wgsl").into()),
+            });
+        let groups = [Some(&layout)];
+        let pl = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("eguichart anim mix"),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            });
+        let pipeline = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("eguichart anim mix"),
+                layout: Some(&pl),
+                module: &module,
+                entry_point: Some("cs_mix"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        p.anim_mix = Some((pipeline.clone(), layout.clone()));
+        (pipeline, layout)
+    }
+
+    /// 预编译动画用的 pipeline（后台）。
+    pub fn warm_up_anim(&self) {
+        let _ = self.anim_mix();
+        for k in [
+            PipelineKind::Mesh,
+            PipelineKind::Points,
+            PipelineKind::Segments,
+            PipelineKind::Rects,
+            PipelineKind::Sectors,
+            PipelineKind::Trails,
+        ] {
+            let _ = self.pipeline_anim(k);
+        }
+    }
+}
+
+/// 上传一个动画场景（后台）：终点是普通 GPU 场景（实例 buffer 同时是计算输出），再加起点、记录、LUT。
+pub fn upload(
+    gpu: &ChartGpu,
+    data: GpuSceneData,
+    anim: AnimData,
+    ir: &AnimIr,
+    size: Vec2,
+    ppp: f32,
+) -> (GpuScene, crate::canvas::Output) {
+    let (mut scene, shapes) = GpuScene::upload(gpu, data, size, ppp);
+    let device = &gpu.device;
+    let (pipeline, layout) = gpu.anim_mix();
+    let mut lut: Vec<f32> = ir.easings.iter().flatten().copied().collect();
+    if lut.is_empty() {
+        lut = crate::animate::lut("linear");
+    }
+    let lut_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("eguichart anim lut"),
+        contents: bytemuck::cast_slice(&lut),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let mut bytes = lut_buf.size();
+    let cur: [Option<&wgpu::Buffer>; KINDS] = [
+        scene.mesh.as_ref().map(|m| &m.0),
+        scene.points.as_ref(),
+        scene.segments.as_ref(),
+        scene.rects.as_ref(),
+        scene.sectors.as_ref(),
+        scene.trails.as_ref(),
+    ];
+    let mut kinds: [Option<KindBuffers>; KINDS] = Default::default();
+    for k in 0..KINDS {
+        let Some(cur) = cur[k] else { continue };
+        let (stride, types) = LAYOUT[k];
+        let count = anim.recs[k].len() as u32;
+        if count == 0 || anim.from[k].len() != (count * stride) as usize {
+            continue;
+        }
+        let init = |label: &str, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        let from = init(
+            "eguichart anim from",
+            bytemuck::cast_slice(&anim.from[k]),
+            wgpu::BufferUsages::STORAGE,
+        );
+        // 终点：绘制 buffer 每帧被覆盖，另存一份。
+        let to = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("eguichart anim to"),
+            size: cur.size(),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("eguichart anim to"),
+        });
+        enc.copy_buffer_to_buffer(cur, 0, &to, 0, cur.size());
+        gpu.queue.submit([enc.finish()]);
+        let rec = init(
+            "eguichart anim rec",
+            bytemuck::cast_slice(&anim.recs[k]),
+            wgpu::BufferUsages::STORAGE,
+        );
+        let fx = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("eguichart anim fx"),
+            size: u64::from(count) * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
+        let mut t = [0u32; 16];
+        t[..types.len()].copy_from_slice(types);
+        let base = Params {
+            time: 0.0,
+            count,
+            stride,
+            kind: k as u32,
+            types: t,
+        };
+        let params = init(
+            "eguichart anim params",
+            bytemuck::bytes_of(&base),
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("eguichart anim mix"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: from.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: to.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: rec.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: lut_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: cur.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: fx.as_entire_binding(),
+                },
+            ],
+        });
+        bytes += from.size() + to.size() + rec.size() + fx.size() + params.size();
+        kinds[k] = Some(KindBuffers {
+            params,
+            bind,
+            fx,
+            count,
+            base,
+        });
+    }
+    scene.bytes += bytes;
+    scene.anim = Some(AnimBuffers {
+        kinds,
+        pipeline,
+        pipelines: [
+            gpu.pipeline_anim(PipelineKind::Mesh),
+            gpu.pipeline_anim(PipelineKind::Points),
+            gpu.pipeline_anim(PipelineKind::Segments),
+            gpu.pipeline_anim(PipelineKind::Rects),
+            gpu.pipeline_anim(PipelineKind::Sectors),
+            gpu.pipeline_anim(PipelineKind::Trails),
+        ],
+        last: Mutex::new(None),
+        bytes,
+        texts: anim.texts,
+        fallbacks: anim.fallbacks,
+    });
+    (scene, shapes)
+}
+
+impl AnimBuffers {
+    /// 绘制种类 `kind` 用的动画 pipeline 与效果 buffer（这种实例没有动画数据时 `None`）。
+    pub(super) fn pipeline(&self, kind: usize) -> Option<(&wgpu::RenderPipeline, &wgpu::Buffer)> {
+        let k = self.kinds.get(kind)?.as_ref()?;
+        Some((&self.pipelines[kind], &k.fx))
+    }
+
+    /// 按时间插值（paint 回调的 `prepare` 里，录进 egui 的帧 encoder）。同一帧的多个层只派发一次。
+    pub fn dispatch(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, ms: f32) {
+        {
+            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == Some(ms) {
+                return;
+            }
+            *last = Some(ms);
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("eguichart anim mix"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        for k in self.kinds.iter().flatten() {
+            let p = Params { time: ms, ..k.base };
+            queue.write_buffer(&k.params, 0, bytemuck::bytes_of(&p));
+            pass.set_bind_group(0, &k.bind, &[]);
+            let groups = k.count.div_ceil(64);
+            pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+        }
+    }
+
+    /// 帧被跳过（encoder 丢弃）时下一帧必须重新派发：作废"已派发"的记录。
+    pub fn invalidate(&self) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// 动画场景（GPU）：编译 + 上传，供 `SceneJob::build` 在后台调用。
+pub fn build(
+    gpu: &ChartGpu,
+    ir: &Arc<AnimIr>,
+    fonts: &dyn Fonts,
+    metrics: TextMetrics,
+    ppp: f32,
+    images: Option<&ImageStore>,
+    size: Vec2,
+) -> (Arc<GpuScene>, crate::canvas::Output) {
+    // 不合并层：合并会挪动文字形状，[`TextAnim`] 的下标要保持。
+    let (data, anim) = compile(ir, fonts, metrics, ppp, images);
+    let (scene, shapes) = upload(gpu, data, anim, ir, size, ppp);
+    (Arc::new(scene), shapes)
+}
