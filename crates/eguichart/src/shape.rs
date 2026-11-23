@@ -5,7 +5,7 @@
 use crate::canvas::{Cap, Gradient, LineStyle};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
-use crate::scene::Sink;
+use crate::scene::{Marker, MarkerShape, Sink};
 use crate::style::{ElemStyle, Paint};
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::PI;
@@ -805,77 +805,25 @@ pub fn symbol_styled(
     let hollow = name.starts_with("hollow");
     let base = name.trim_start_matches("hollow");
     let base = if base.is_empty() { "point" } else { base };
-    let poly: Option<Vec<Pos2>> = match base.to_ascii_lowercase().as_str() {
-        "square" | "rect" => Some(vec![
-            pos2(x - r, y - r),
-            pos2(x + r, y - r),
-            pos2(x + r, y + r),
-            pos2(x - r, y + r),
-        ]),
-        "diamond" => {
-            let hr = r * 0.618;
-            Some(vec![
-                pos2(x - hr, y),
-                pos2(x, y - r),
-                pos2(x + hr, y),
-                pos2(x, y + r),
-            ])
-        }
-        "triangle" => {
-            let d = r * (PI / 3.0).sin();
-            Some(vec![pos2(x - r, y + d), pos2(x, y - d), pos2(x + r, y + d)])
-        }
-        "triangledown" => {
-            let d = r * (PI / 3.0).sin();
-            Some(vec![pos2(x - r, y - d), pos2(x + r, y - d), pos2(x, y + d)])
-        }
-        "hexagon" => {
-            let dx = r / 2.0 * 3f32.sqrt();
-            Some(vec![
-                pos2(x, y - r),
-                pos2(x + dx, y - r / 2.0),
-                pos2(x + dx, y + r / 2.0),
-                pos2(x, y + r),
-                pos2(x - dx, y + r / 2.0),
-                pos2(x - dx, y - r / 2.0),
-            ])
-        }
-        "bowtie" => {
-            let d = r - 1.5;
-            Some(vec![
-                pos2(x - r, y - d),
-                pos2(x + r, y + d),
-                pos2(x + r, y - d),
-                pos2(x - r, y + d),
-            ])
-        }
-        _ => None,
-    };
-    let lines: Option<Vec<[Pos2; 2]>> = match base {
-        "line" => Some(vec![[pos2(x, y + r), pos2(x, y - r)]]),
-        "cross" => Some(vec![
-            [pos2(x - r, y - r), pos2(x + r, y + r)],
-            [pos2(x + r, y - r), pos2(x - r, y + r)],
-        ]),
-        "tick" => Some(vec![
-            [pos2(x - r / 2.0, y - r), pos2(x + r / 2.0, y - r)],
-            [pos2(x, y - r), pos2(x, y + r)],
-            [pos2(x - r / 2.0, y + r), pos2(x + r / 2.0, y + r)],
-        ]),
-        "plus" => Some(vec![
-            [pos2(x - r, y), pos2(x + r, y)],
-            [pos2(x, y - r), pos2(x, y + r)],
-        ]),
-        "hyphen" | "dot" | "dash" => Some(vec![[pos2(x - r, y), pos2(x + r, y)]]),
-        _ => None,
-    };
     let stroke_color = stroke.map(|s| s.1).or(fill).unwrap_or(Color32::GRAY);
     let width = stroke.map_or(1.0, |s| s.0).max(0.0);
-    if let Some(ls) = lines {
-        let style = LineStyle::solid(width.max(1.0), stroke_color);
-        for l in ls {
-            canvas.line(l[0], l[1], &style);
-        }
+    let line_shape = match base {
+        "line" => Some(MarkerShape::Line),
+        "cross" => Some(MarkerShape::Cross),
+        "tick" => Some(MarkerShape::Tick),
+        "plus" => Some(MarkerShape::Plus),
+        "hyphen" | "dot" | "dash" => Some(MarkerShape::Hyphen),
+        _ => None,
+    };
+    if let Some(shape) = line_shape {
+        let marker = Marker {
+            shape,
+            center: c,
+            radius: r,
+            fill: None,
+            stroke: Some((width.max(1.0), stroke_color)),
+        };
+        draw_marker(canvas, &marker);
         return;
     }
     match base {
@@ -922,28 +870,125 @@ pub fn symbol_styled(
         }
         _ => {}
     }
-    match poly {
+    let shape = match base.to_ascii_lowercase().as_str() {
+        "square" | "rect" => MarkerShape::Square,
+        "diamond" => MarkerShape::Diamond,
+        "triangle" => MarkerShape::Triangle,
+        "triangledown" => MarkerShape::TriangleDown,
+        "hexagon" => MarkerShape::Hexagon,
+        "bowtie" => MarkerShape::Bowtie,
+        _ => MarkerShape::Circle,
+    };
+    // hollow 只描边（至少 1px）；实心的描边宽度为 0 时不描。
+    let (fill, stroke) = if hollow {
+        (None, Some((width.max(1.0), stroke_color)))
+    } else {
+        (fill, stroke.filter(|s| s.0 > 0.0))
+    };
+    let marker = Marker {
+        shape,
+        center: c,
+        radius: r,
+        fill,
+        stroke,
+    };
+    draw_marker(canvas, &marker);
+}
+
+/// 画一个点标记：`sink` 能直接记录（[`Sink::marker`]）就交给它，否则按多边形 / 圆 / 线段画（CPU 路径）。
+pub fn draw_marker(canvas: &mut dyn Sink<'_>, m: &Marker) {
+    if canvas.marker(m) {
+        return;
+    }
+    let (c, r) = (m.center, m.radius);
+    let (x, y) = (c.x, c.y);
+    if m.shape.is_line() {
+        let ls: Vec<[Pos2; 2]> = match m.shape {
+            MarkerShape::Line => vec![[pos2(x, y + r), pos2(x, y - r)]],
+            MarkerShape::Cross => vec![
+                [pos2(x - r, y - r), pos2(x + r, y + r)],
+                [pos2(x + r, y - r), pos2(x - r, y + r)],
+            ],
+            MarkerShape::Tick => vec![
+                [pos2(x - r / 2.0, y - r), pos2(x + r / 2.0, y - r)],
+                [pos2(x, y - r), pos2(x, y + r)],
+                [pos2(x - r / 2.0, y + r), pos2(x + r / 2.0, y + r)],
+            ],
+            MarkerShape::Plus => vec![
+                [pos2(x - r, y), pos2(x + r, y)],
+                [pos2(x, y - r), pos2(x, y + r)],
+            ],
+            _ => vec![[pos2(x - r, y), pos2(x + r, y)]],
+        };
+        let (w, color) = m.stroke.unwrap_or((1.0, Color32::GRAY));
+        let style = LineStyle::solid(w, color);
+        for l in ls {
+            canvas.line(l[0], l[1], &style);
+        }
+        return;
+    }
+    match marker_polygon(m.shape, c, r) {
         Some(pts) => {
-            if !hollow && let Some(f) = fill {
+            if let Some(f) = m.fill {
                 canvas.fill(&pts, f);
             }
-            if hollow {
-                canvas.stroke(&pts, true, &LineStyle::solid(width.max(1.0), stroke_color));
-            } else if let Some((w, c)) = stroke
-                && w > 0.0
-            {
-                canvas.stroke(&pts, true, &LineStyle::solid(w, c));
+            if let Some((w, col)) = m.stroke {
+                canvas.stroke(&pts, true, &LineStyle::solid(w, col));
             }
         }
-        None => {
-            // 圆。
-            if hollow {
-                canvas.circle(c, r, None, Some((width.max(1.0), stroke_color)));
-            } else {
-                canvas.circle(c, r, fill, stroke.filter(|s| s.0 > 0.0));
-            }
-        }
+        None => canvas.circle(c, r, m.fill, m.stroke),
     }
+}
+
+/// 多边形标记的顶点（圆、线类为 `None`）。GPU 的 SDF（`gpu/points.wgsl`）用同样的顶点。
+pub fn marker_polygon(shape: MarkerShape, c: Pos2, r: f32) -> Option<Vec<Pos2>> {
+    let (x, y) = (c.x, c.y);
+    Some(match shape {
+        MarkerShape::Square => vec![
+            pos2(x - r, y - r),
+            pos2(x + r, y - r),
+            pos2(x + r, y + r),
+            pos2(x - r, y + r),
+        ],
+        MarkerShape::Diamond => {
+            let hr = r * 0.618;
+            vec![
+                pos2(x - hr, y),
+                pos2(x, y - r),
+                pos2(x + hr, y),
+                pos2(x, y + r),
+            ]
+        }
+        MarkerShape::Triangle => {
+            let d = r * (PI / 3.0).sin();
+            vec![pos2(x - r, y + d), pos2(x, y - d), pos2(x + r, y + d)]
+        }
+        MarkerShape::TriangleDown => {
+            let d = r * (PI / 3.0).sin();
+            vec![pos2(x - r, y - d), pos2(x + r, y - d), pos2(x, y + d)]
+        }
+        MarkerShape::Hexagon => {
+            let dx = r / 2.0 * 3f32.sqrt();
+            vec![
+                pos2(x, y - r),
+                pos2(x + dx, y - r / 2.0),
+                pos2(x + dx, y + r / 2.0),
+                pos2(x, y + r),
+                pos2(x - dx, y + r / 2.0),
+                pos2(x - dx, y - r / 2.0),
+            ]
+        }
+        MarkerShape::Bowtie => {
+            let d = r - 1.5;
+            vec![
+                pos2(x - r, y - d),
+                pos2(x + r, y + d),
+                pos2(x + r, y - d),
+                pos2(x - r, y + d),
+            ]
+        }
+        _ => return None,
+    })
 }
 
 /// pack 的圆：几何是圆的左、右、上、下四个点（termchart `packCircle`）。

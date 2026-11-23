@@ -37,6 +37,11 @@ pub trait Sink<'a> {
     fn set_clip(&mut self, clip: Rect);
     /// 直接加一个形状（保持顺序）。
     fn shape(&mut self, shape: Shape);
+    /// 点标记（point mark、图例符号）。返回 `true` 表示已记录（[`SceneSink`] 记录成 [`Prim::Markers`]，
+    /// GPU 后端用 SDF 实例画）；默认返回 `false`，调用方按多边形 / 圆 / 线段画（CPU 路径）。
+    fn marker(&mut self, _marker: &Marker) -> bool {
+        false
+    }
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
@@ -93,6 +98,65 @@ impl<'a> dyn Sink<'a> + '_ {
     }
 }
 
+/// 点标记的形状（G2 point 的全部 shape；hollow 版本由 [`Marker`] 的填充 / 描边表达）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MarkerShape {
+    /// 圆（point / circle）。
+    Circle = 0,
+    /// 正方形（square / rect）。
+    Square = 1,
+    /// 菱形。
+    Diamond = 2,
+    /// 三角形（尖朝上）。
+    Triangle = 3,
+    /// 三角形（尖朝下）。
+    TriangleDown = 4,
+    /// 六边形。
+    Hexagon = 5,
+    /// 领结（两个相对的三角形）。
+    Bowtie = 6,
+    /// 竖线。
+    Line = 7,
+    /// 叉（×）。
+    Cross = 8,
+    /// 工字（tick）。
+    Tick = 9,
+    /// 加号。
+    Plus = 10,
+    /// 横线（hyphen / dot / dash）。
+    Hyphen = 11,
+}
+
+impl MarkerShape {
+    /// 线类形状（只描边）。
+    pub fn is_line(self) -> bool {
+        matches!(
+            self,
+            MarkerShape::Line
+                | MarkerShape::Cross
+                | MarkerShape::Tick
+                | MarkerShape::Plus
+                | MarkerShape::Hyphen
+        )
+    }
+}
+
+/// 一个点标记：形状、圆心、半径与已经解析好的填充 / 描边（hollow → 只有描边；线类 → 只有描边）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    /// 形状。
+    pub shape: MarkerShape,
+    /// 圆心。
+    pub center: Pos2,
+    /// 半径。
+    pub radius: f32,
+    /// 填充。
+    pub fill: Option<Color32>,
+    /// 描边（宽度、颜色）。
+    pub stroke: Option<(f32, Color32)>,
+}
+
 /// 一个图元（[`SceneSink`] 记录、[`SceneIr::replay`] 重放）。颜色是记录时的原值，
 /// 整体不透明度由前面的 [`Prim::Alpha`] 给出（文字、图片、`fill_with` 记录时已乘上）。
 #[derive(Clone, Debug)]
@@ -103,6 +167,8 @@ pub enum Prim {
     Alpha(f32),
     /// 已定位的 egui 形状（文字、图片、宿主形状）。
     Shape(Shape),
+    /// 一批点标记（连续记录的标记合成一批）。
+    Markers(Vec<Marker>),
     /// 记录时已细分好的网格（`fill_with`：按点着色的闭包不能记录），并进当前批次。
     Mesh(Mesh),
     /// 多边形填充。
@@ -178,6 +244,11 @@ impl SceneIr {
                 Prim::Clip(r) => sink.set_clip(*r),
                 Prim::Alpha(a) => sink.set_alpha(*a),
                 Prim::Shape(s) => sink.shape(s.clone()),
+                Prim::Markers(list) => {
+                    for m in list {
+                        crate::shape::draw_marker(sink, m);
+                    }
+                }
                 Prim::Mesh(m) => sink.append_mesh(m),
                 Prim::Fill { pts, color } => sink.fill(pts, *color),
                 Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
@@ -201,12 +272,16 @@ impl SceneIr {
         sink.set_clip(self.base_clip);
     }
 
-    /// 图元个数（不含裁剪 / 不透明度切换）。
+    /// 图元个数（不含裁剪 / 不透明度切换；一批标记按个数计）。
     pub fn len(&self) -> usize {
         self.prims
             .iter()
-            .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)))
-            .count()
+            .map(|p| match p {
+                Prim::Clip(_) | Prim::Alpha(_) => 0,
+                Prim::Markers(list) => list.len(),
+                _ => 1,
+            })
+            .sum()
     }
 
     /// 没有图元。
@@ -303,6 +378,14 @@ impl<'a> Sink<'a> for SceneSink<'a> {
     }
     fn shape(&mut self, shape: Shape) {
         self.push(Prim::Shape(shape));
+    }
+    fn marker(&mut self, marker: &Marker) -> bool {
+        if let Some(Prim::Markers(list)) = self.ir.prims.last_mut() {
+            list.push(*marker);
+        } else {
+            self.push(Prim::Markers(vec![*marker]));
+        }
+        true
     }
     fn append_mesh(&mut self, mesh: &Mesh) {
         if !mesh.is_empty() {
