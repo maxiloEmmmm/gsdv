@@ -240,14 +240,16 @@ fn shadows_follow_the_bars_during_enter_animation() {
     assert!(high < 8.0, "shadow does not follow the bar: {high}");
 }
 
+/// 带透明组的环（扇形 + 白描边，opacity 0.6：离屏组）。
+const PIE_GROUPS: &str = r##"{"type":"interval","data":[{"g":"a","v":3},{"g":"b","v":5},{"g":"c","v":2}],"encode":{"y":"v","color":"g"},"transform":[{"type":"stackY"}],"coordinate":{"type":"theta"},"axis":false,"legend":false,"style":{"opacity":0.6,"stroke":"#ffffff","lineWidth":6}}"##;
+
 #[test]
 fn opacity_groups_stay_during_pie_animation() {
     let Some(gpu) = gpu() else { return };
     let mut off = Offscreen::new();
     let mut goff = GpuOffscreen::new(gpu);
     let state = ChartState::default();
-    let spec = r##"{"type":"interval","data":[{"g":"a","v":3},{"g":"b","v":5},{"g":"c","v":2}],"encode":{"y":"v","color":"g"},"transform":[{"type":"stackY"}],"coordinate":{"type":"theta"},"axis":false,"legend":false,"style":{"opacity":0.6,"stroke":"#ffffff","lineWidth":6}}"##;
-    let mut c = Chart::from_json(spec).expect("spec");
+    let mut c = Chart::from_json(PIE_GROUPS).expect("spec");
     c.set_animate_enter(true);
     c.pin_animation(Some(150.0));
     let _ = goff
@@ -381,4 +383,31 @@ fn tooltip_follows_the_dark_theme() {
             assert_eq!(style.title, egui::Color32::from_rgb(0xA6, 0xA6, 0xA6));
         }
     }
+}
+
+#[test]
+fn effects_atlas_counts_in_the_texture_cache_budget() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let before = goff.gpu.layer_cache_bytes();
+    let mut c = Chart::from_json(PIE_GROUPS).expect("spec");
+    let _ = goff
+        .render(&mut off, &mut c, W, H, &state, PPP)
+        .expect("gpu");
+    let atlas = goff.gpu.fx_atlas_bytes();
+    let used = goff.gpu.layer_cache_bytes();
+    println!("atlas {atlas} B, cache total {before} -> {used} B");
+    assert!(atlas > 0, "opacity-group chart has an effects atlas");
+    assert!(
+        used >= before + atlas,
+        "atlas not counted: {used} < {before} + {atlas}"
+    );
+    drop(c);
+    assert_eq!(
+        goff.gpu.fx_atlas_bytes(),
+        0,
+        "atlas released with its scene"
+    );
 }

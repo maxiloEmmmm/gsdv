@@ -56,11 +56,13 @@ pub(crate) struct CacheSlot {
     last: AtomicU64,
 }
 
-/// 全部图共用的层缓存预算（[`ChartGpu`] 持有）。
+/// 全部图共用的纹理缓存预算（[`ChartGpu`] 持有）：层缓存纹理与效果图集（阴影、透明组）一起计。
+/// 超出时回收最久没用的层缓存（图集随场景释放，不单独回收：画阴影的那一帧必须有它）。
 #[derive(Default)]
 pub(crate) struct CacheBudget {
     clock: AtomicU64,
     slots: Mutex<Vec<Weak<CacheSlot>>>,
+    atlases: Mutex<Vec<Weak<effects::FxAtlas>>>,
 }
 
 impl CacheBudget {
@@ -68,16 +70,45 @@ impl CacheBudget {
         self.clock.fetch_add(1, Ordering::Relaxed) + 1
     }
 
+    /// 现有效果图集的总字节数。
+    fn atlas_bytes(&self) -> u64 {
+        let mut atlases = self.atlases.lock().unwrap_or_else(|e| e.into_inner());
+        atlases.retain(|w| w.strong_count() > 0);
+        atlases
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|a| a.bytes())
+            .sum()
+    }
+
+    /// 登记一个刚分配的效果图集（计入预算；超出时回收最久没用的层缓存）。
+    fn admit_atlas(&self, atlas: &Arc<effects::FxAtlas>) {
+        self.atlases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::downgrade(atlas));
+        self.evict(None);
+    }
+
     /// 登记一个刚分配的槽；总量超出预算时回收最久没用的其他槽的纹理。
     fn admit(&self, slot: &Arc<CacheSlot>) {
-        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots.retain(|w| w.strong_count() > 0);
-        if !slots
-            .iter()
-            .any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(slot)))
         {
-            slots.push(Arc::downgrade(slot));
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.retain(|w| w.strong_count() > 0);
+            if !slots
+                .iter()
+                .any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(slot)))
+            {
+                slots.push(Arc::downgrade(slot));
+            }
         }
+        self.evict(Some(slot));
+    }
+
+    /// 总量（层缓存 + 图集）超出预算时，按最近使用回收层缓存（`keep` 除外）。
+    fn evict(&self, keep: Option<&Arc<CacheSlot>>) {
+        let atlas = self.atlas_bytes();
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let live: Vec<Arc<CacheSlot>> = slots.iter().filter_map(Weak::upgrade).collect();
         drop(slots);
         let bytes = |s: &CacheSlot| {
@@ -87,11 +118,11 @@ impl CacheBudget {
                 .as_ref()
                 .map_or(0, |c| c.bytes)
         };
-        let mut used: u64 = live.iter().map(|s| bytes(s)).sum();
+        let mut used: u64 = live.iter().map(|s| bytes(s)).sum::<u64>() + atlas;
         while used > LAYER_CACHE_BUDGET {
             let Some(victim) = live
                 .iter()
-                .filter(|s| !Arc::ptr_eq(s, slot) && bytes(s) > 0)
+                .filter(|s| keep.is_none_or(|k| !Arc::ptr_eq(s, k)) && bytes(s) > 0)
                 .min_by_key(|s| s.last.load(Ordering::Relaxed))
             else {
                 break;
@@ -106,27 +137,34 @@ impl CacheBudget {
         }
     }
 
-    /// 现有缓存纹理的总字节数（测试、诊断）。
+    /// 现有缓存纹理（层缓存 + 效果图集）的总字节数（测试、诊断）。
     pub(crate) fn used(&self) -> u64 {
+        let atlas = self.atlas_bytes();
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots
-            .iter()
-            .filter_map(Weak::upgrade)
-            .map(|s| {
-                s.tex
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map_or(0, |c| c.bytes)
-            })
-            .sum()
+        atlas
+            + slots
+                .iter()
+                .filter_map(Weak::upgrade)
+                .map(|s| {
+                    s.tex
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map_or(0, |c| c.bytes)
+                })
+                .sum::<u64>()
     }
 }
 
 impl ChartGpu {
-    /// 层缓存纹理现在占用的显存（字节；所有图合计，上限 [`LAYER_CACHE_BUDGET`]）。
+    /// 层缓存纹理与效果图集现在占用的显存（字节；所有图合计，上限 [`LAYER_CACHE_BUDGET`]）。
     pub fn layer_cache_bytes(&self) -> u64 {
         self.cache_budget.used()
+    }
+
+    /// 其中效果图集的字节数。
+    pub fn fx_atlas_bytes(&self) -> u64 {
+        self.cache_budget.atlas_bytes()
     }
 }
 
@@ -1556,7 +1594,7 @@ pub struct GpuScene {
     shadows: Option<wgpu::Buffer>,
     composites: Option<wgpu::Buffer>,
     composite_region: Vec<u32>,
-    fx: Option<effects::FxAtlas>,
+    fx: Option<Arc<effects::FxAtlas>>,
     fx_blur: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -1752,7 +1790,11 @@ impl GpuScene {
             data.fx.regions.len(),
             data.fx_blur_count(),
         ];
-        let fx = effects::FxAtlas::upload(gpu, &mut data.fx, &texture_layout, &sampler, ppp);
+        let fx = effects::FxAtlas::upload(gpu, &mut data.fx, &texture_layout, &sampler, ppp)
+            .map(Arc::new);
+        if let Some(a) = &fx {
+            gpu.cache_budget.admit_atlas(a);
+        }
         let shadows = buffer(
             "eguichart shadows",
             bytemuck::cast_slice(&data.fx.shadows),
