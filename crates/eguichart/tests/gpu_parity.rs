@@ -171,6 +171,18 @@ fn gpu_matches_cpu_when_chart_is_not_at_origin() {
         ("offset_pie", p3_spec("pie")),
         ("offset_geo_holes", p3_spec("geo_holes")),
         ("offset_sankey", p3_spec("sankey")),
+        // P4：颜料坐标由片元位置经视图统一变量反算（图表不在原点、层缓存纹理里都要对）。
+        (
+            "offset_grad_bars",
+            paint_bars(r##""fill":"l(90) 0:#ffffff 1:#1890ff","radius":6"##, ""),
+        ),
+        (
+            "offset_grad_cells_25k_cached",
+            cells_spec(160).replace(
+                r##""fillOpacity":1"##,
+                r##""fill":"l(0) 0:#ffffff 1:#722ed1""##,
+            ),
+        ),
     ] {
         let mut cpu_chart = Chart::from_json(&spec).expect(name);
         let cpu = off.render(

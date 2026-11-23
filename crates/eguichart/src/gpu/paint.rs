@@ -61,7 +61,7 @@ pub struct PaintStats {
     pub records: usize,
     /// 渐变 LUT 行数。
     pub gradients: usize,
-    /// 图案数（含图片图案）。
+    /// 不同的图案数（含图片图案；内容相同的共用）。
     pub patterns: usize,
     /// 图案图形数。
     pub shapes: usize,
@@ -82,6 +82,8 @@ pub struct PaintTable {
     shelf: [u32; 3],
     /// 图片图案的纹理（`with_images` 的结果；保持 `Arc` 存活，键才稳定）。
     keep: Vec<Arc<Texture>>,
+    /// 不同的图案数。
+    distinct: usize,
 }
 
 /// 预乘 sRGB（0..=1）。
@@ -101,7 +103,7 @@ impl PaintTable {
         PaintStats {
             records: self.records.len() / RECORD_TEXELS as usize,
             gradients: self.lut.len() / LUT_WIDTH as usize,
-            patterns: self.patterns.len(),
+            patterns: self.distinct,
             shapes: self.shapes.len() / SHAPE_TEXELS as usize,
             images: self.atlas.len(),
         }
@@ -264,6 +266,19 @@ impl PaintTable {
         if let Some(e) = self.patterns.get(&key) {
             return Some(*e);
         }
+        // 每个图元的纹理是各自解析的（不同的 `Arc`）：内容相同的共用一份图形（只比最近的若干个，避免平方级）。
+        if let Some(e) = self
+            .keep
+            .iter()
+            .rev()
+            .take(64)
+            .find(|k| ***k == **t)
+            .and_then(|k| self.patterns.get(&(Arc::as_ptr(k) as usize)).copied())
+        {
+            self.patterns.insert(key, e);
+            self.keep.push(t.clone());
+            return Some(e);
+        }
         let resolved = Texture::with_images(t, images)?;
         let Texture::Pattern(p) = &*resolved else {
             return None;
@@ -303,6 +318,7 @@ impl PaintTable {
             size: [p.width as f32, p.height as f32],
         };
         self.patterns.insert(key, entry);
+        self.distinct += 1;
         // 键是指针：保持原纹理存活（编译期间 IR 持有它，这里再持有一份以防万一）。
         self.keep.push(t.clone());
         Some(entry)
