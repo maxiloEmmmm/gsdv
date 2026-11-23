@@ -577,6 +577,12 @@ impl Chart {
         &self.anim
     }
 
+    /// 正在播放的 GPU 动画场景（测试、基准）。
+    #[cfg(feature = "gpu")]
+    pub fn gpu_animation_scene(&self) -> Option<Arc<crate::gpu::scene::GpuScene>> {
+        self.sc.anim.as_ref()?.gpu.as_ref().map(|g| g.0.clone())
+    }
+
     /// GPU 动画场景里起点没能逐实例对上、退回静止终点的图元数（没有 GPU 动画场景时 `None`；测试用）。
     pub fn gpu_animation_fallbacks(&self) -> Option<usize> {
         #[cfg(feature = "gpu")]

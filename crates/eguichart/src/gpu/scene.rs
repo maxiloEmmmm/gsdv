@@ -2182,8 +2182,13 @@ impl GpuScene {
             }
         }
         let (mut wall, mut gpu_times) = (Vec::new(), Vec::new());
-        for _ in 0..iters {
+        for it in 0..iters {
             let mut encoder = device.create_command_encoder(&Default::default());
+            if let Some(a) = &self.anim {
+                // 动画场景：每次按新的时间插值（计算 pass）再画。
+                a.invalidate();
+                a.dispatch(&gpu.queue, &mut encoder, it as f32 * 16.7);
+            }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("eguichart timing"),

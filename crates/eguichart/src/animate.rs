@@ -422,6 +422,9 @@ impl Playing {
     }
 }
 
+/// 打断后等新动画的最长时间（之后旧动画照常走完）。
+pub const FREEZE_LIMIT: Duration = Duration::from_secs(1);
+
 /// 动画状态（`Chart` 持有）。
 pub struct Anim {
     /// 默认时长（G2 主题 300ms）。
@@ -448,14 +451,20 @@ impl Default for Anim {
 impl Anim {
     /// 下一帧时间：动画进行中时是"立即"（`now`）；实际节奏由宿主的帧上限决定。
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
-        let p = self.playing.as_ref()?;
-        (!p.done(now) || self.freeze.is_some()).then_some(now)
+        self.playing.as_ref()?;
+        (self.ms(now).is_some() || self.frozen(now).is_some()).then_some(now)
+    }
+
+    /// 冻结时刻（超过 [`FREEZE_LIMIT`] 还没等到新动画就当作解冻：后台任务丢了也不会一直停着、一直重画）。
+    fn frozen(&self, now: Instant) -> Option<Instant> {
+        self.freeze
+            .filter(|f| now.saturating_duration_since(*f) < FREEZE_LIMIT)
     }
 
     /// 此刻播放到的毫秒数（冻结时停在冻结时刻）；没有动画或已播完时为 `None`。
     pub fn ms(&self, now: Instant) -> Option<f32> {
         let p = self.playing.as_ref()?;
-        let at = self.freeze.map_or(now, |f| f.min(now));
+        let at = self.frozen(now).map_or(now, |f| f.min(now));
         let ms = self.pin.unwrap_or_else(|| p.ms(at));
         (ms < p.ir.end_ms).then_some(ms)
     }

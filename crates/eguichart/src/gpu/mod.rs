@@ -394,6 +394,7 @@ impl ChartGpu {
         ] {
             self.pipeline(kind);
         }
+        self.warm_up_anim();
     }
 
     fn build_pipeline(

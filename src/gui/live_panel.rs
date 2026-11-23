@@ -753,7 +753,9 @@ impl LivePanelView {
             total: rows.total,
             chart: Box::new(fork),
             rows: fresh_rows.cloned().collect(),
-            scene: chart.scene_params(&entry.state).map(Box::new),
+            scene: chart
+                .scene_params_update(&entry.state, std::time::Instant::now())
+                .map(Box::new),
         });
         false
     }
