@@ -161,6 +161,37 @@ impl std::fmt::Debug for Shader {
     }
 }
 
+/// 线段端点都在画布外扩这么多像素以内时直接走 Bresenham（不裁剪，结果与裁剪前逐像素一致）。
+const LINE_MARGIN: f64 = 4096.0;
+
+/// Liang–Barsky：把线段裁到矩形 `(x0, y0, x1, y1)` 里，完全在外面时返回 `None`。
+fn clip_segment(
+    (ax, ay): (f64, f64),
+    (bx, by): (f64, f64),
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+) -> Option<((f64, f64), (f64, f64))> {
+    let (dx, dy) = (bx - ax, by - ay);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return None;
+    }
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [(-dx, ax - x0), (dx, x1 - ax), (-dy, ay - y0), (dy, y1 - ay)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then(|| ((ax + t0 * dx, ay + t0 * dy), (ax + t1 * dx, ay + t1 * dy)))
+}
+
 /// 子像素画布，覆盖一块整格矩形。
 #[derive(Debug, Clone, Default)]
 pub struct Canvas {
@@ -442,8 +473,24 @@ impl Canvas {
         }
     }
 
-    /// 画线段（像素坐标，Bresenham）。
+    /// 画线段（像素坐标，Bresenham）。端点远在画布外时先按 Liang–Barsky 裁到画布外扩一圈的
+    /// 矩形里：spec 里的 `1e300` 不会走上亿步，整数差也不会溢出。
     fn line_px(&mut self, ax: f64, ay: f64, bx: f64, by: f64) {
+        let (w, h) = self.pixel_size();
+        let (w, h) = (f64::from(w), f64::from(h));
+        let inside = |x: f64, y: f64| {
+            (-LINE_MARGIN..=w + LINE_MARGIN).contains(&x)
+                && (-LINE_MARGIN..=h + LINE_MARGIN).contains(&y)
+        };
+        let (ax, ay, bx, by) = if inside(ax, ay) && inside(bx, by) {
+            (ax, ay, bx, by)
+        } else {
+            let m = LINE_MARGIN / 2.0;
+            match clip_segment((ax, ay), (bx, by), (-m, -m, w + m, h + m)) {
+                Some(((ax, ay), (bx, by))) => (ax, ay, bx, by),
+                None => return,
+            }
+        };
         // 像素中心在 +0.5：取 floor。
         let (mut x, mut y) = (ax.floor() as i64, ay.floor() as i64);
         let (ex, ey) = (bx.floor() as i64, by.floor() as i64);
@@ -492,8 +539,10 @@ impl Canvas {
         // 每条边各自取整（x.5 一律进位，容差吸收浮点误差）：相邻矩形共用的边两侧取到同一个像素，
         // 既不重叠也不留缝。
         let edge = |v: f64| (v + 0.5 + 1e-7).floor() as i64;
-        let (px0, px1) = (edge(ax), edge(bx));
-        let (py0, py1) = (edge(ay), edge(by));
+        // 先裁到画布：spec 里 `y: 1e300` 的矩形不能逐像素空转。
+        let (w, h) = self.pixel_size();
+        let (px0, px1) = (edge(ax).clamp(0, w.into()), edge(bx).clamp(0, w.into()));
+        let (py0, py1) = (edge(ay).clamp(0, h.into()), edge(by).clamp(0, h.into()));
         self.filling(|c| {
             for y in py0..py1 {
                 for x in px0..px1 {

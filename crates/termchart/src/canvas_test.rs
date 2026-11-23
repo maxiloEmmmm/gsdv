@@ -14,6 +14,35 @@ fn render(canvas: &Canvas, w: u16, h: u16) -> Raster {
 }
 
 #[test]
+fn huge_off_canvas_rects_and_lines_finish_quickly() {
+    let started = std::time::Instant::now();
+    let mut c = Canvas::new(Resolution::Braille, 10, 5);
+    c.set_paint(paint(RED, 0, 1));
+    c.fill_rect(0.0, 0.0, 1e300, 1e300);
+    c.fill_rect(-1e300, -1e300, 1e300, 1e300);
+    c.fill_rect(0.0, 1e300, 5.0, -1e18);
+    c.line(-1e300, 2.0, 1e300, 2.5);
+    c.line(-1e18, -1e18, 1e18, 1e18);
+    c.line(1e17, 1.0, 2e17, 1.0);
+    c.set_rough(1.0);
+    c.line(-1e18, -1e18, 1e18, 1e18);
+    let raster = render(&c, 10, 5);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(raster.to_plain().contains('⣿'));
+}
+
+#[test]
+fn clipped_line_keeps_the_visible_part() {
+    let mut a = Canvas::new(Resolution::Braille, 10, 5);
+    a.set_paint(paint(RED, 0, 1));
+    a.line(-1e9, 2.0, 1e9, 2.0);
+    let mut b = Canvas::new(Resolution::Braille, 10, 5);
+    b.set_paint(paint(RED, 0, 1));
+    b.line(0.0, 2.0, 10.0, 2.0);
+    assert_eq!(render(&a, 10, 5).to_plain(), render(&b, 10, 5).to_plain());
+}
+
+#[test]
 fn braille_line_sets_dots_and_hits() {
     let mut c = Canvas::new(Resolution::Braille, 2, 1);
     c.set_paint(paint(RED, 0, 3));
