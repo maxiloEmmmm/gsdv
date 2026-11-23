@@ -73,6 +73,7 @@ G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不
 | 第 4 轮之后 | 0.116 | 0.052 | 0.322 | 222 | 53 | 32 | 35 | 4 | 0.407 |
 | 第 5 轮之前（master 89c820d，344 张，不计错误）| 0.105 | 0.052 | 0.315 | 222 | 53 | 32 | 35 | 2 | 0.397 |
 | 第 5 轮之后（同口径） | 0.085 | 0.037 | 0.257 | 244 | 51 | 23 | 26 | 0 | 0.363 |
+| 第 6 轮之后（用 acorn 重新提取 / 转换 spec） | 0.072 | 0.035 | 0.204 | 256 | 53 | 23 | 12 | 0 | — |
 
 第 4 轮修正：深色宿主背景用 G2 深色 token；sankey 的 G2 像素默认（节点描边、边 0.5 透明、标签在节点外侧、
 字号 10）；forceGraph 的多体力改用与 d3 相同的 Barnes-Hut 四叉树（布局与 G2 逐点一致）；facetCircle
@@ -84,6 +85,14 @@ liquid；仪表盘中心文字与默认指针；slider `handleIconShape`（并�
 facetCircle 扇形（y band 0.05–0.95，与 G2 逐像素一致）与分面图例的空标题行；桑基图节点顺序（先全部源、
 再全部目标）；rangeX / rangeY 的数组数据；y 方向 slider / scrollbar 的值是屏幕比例；标量 `[x, y]` 数据覆盖
 继承的 encode；G2 刻度策略下的单值定义域；像素后端的 G2 pack；提取脚本按 TSV 解析 `.tsv`。
+
+第 6 轮修正：gsdv 宿主的图表图片加载（Markdown 预览、Live Panel：本地路径后台读取、按文档缓存；远程地址跳过）；
+连续图例刻度线横穿色带；文字 `lineHeight`；面积 `style.gradient`（沿 x 每个数据点一个色标）；trail 起点圆头；
+G2 策略下时间比例尺用 d3-time 间隔（两年跨度按季度，标签随之旋转）；termchart 共享核心：groupN 字段名
+（`sum of count`，颜色 / 大小图例因此分开）、比例尺标题只取第一个有字段的 mark、G2 sample 分帧取点、离散定义域
+保留 null 类别、boxplot 按 series 分组；转换脚本里只有插值的模板字符串保持为字符串。
+G2 快照里多行文字的行距是 1.8 倍字号：那是 G `measureFont` 在 node-canvas 里像素扫描退化的结果
+（行高 = 2 × ceil(width('M'))），浏览器里约 1.15～1.2 倍，这里按浏览器保持 1.2 倍，并支持显式 `lineHeight`。
 
 最差的剩余类别：pack / circlePack 布局、chord、地图投影、facetCircle 的格子尺寸、只有图例 / 坐标轴的
 mock 组件（图例行高与位置）、`unemploymentChoropleth`（提取出的 spec 里 TSV 数据没有解析，join 全部落空）。
