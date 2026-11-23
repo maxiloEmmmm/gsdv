@@ -704,18 +704,13 @@ fn run_watch_unix(options: WatchOptions) -> i32 {
     // SAFETY: pre_exec 里只调用 async-signal-safe 的 dup2 / fcntl / signal。
     unsafe {
         command.pre_exec(move || {
-            match side_fd {
-                Some(3) => {
-                    if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Some(fd) => {
-                    if libc::dup2(fd, 3) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                None => {}
+            let failed = match side_fd {
+                Some(3) => libc::fcntl(3, libc::F_SETFD, 0) == -1,
+                Some(fd) => libc::dup2(fd, 3) == -1,
+                None => false,
+            };
+            if failed {
+                return Err(std::io::Error::last_os_error());
             }
             libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::signal(libc::SIGQUIT, libc::SIG_DFL);

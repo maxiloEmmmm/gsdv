@@ -95,3 +95,22 @@ fn peer_check_accepts_same_user_socket() {
         assert!(peer_is_same_user(&a));
     });
 }
+
+#[test]
+fn path_prefix_puts_shim_first_without_duplicates() {
+    let joined = path_with_prefix(
+        Path::new("/shim"),
+        Some(std::ffi::OsStr::new("/usr/bin:/shim:/bin")),
+    )
+    .unwrap();
+    assert_eq!(joined, "/shim:/usr/bin:/bin");
+    assert_eq!(path_with_prefix(Path::new("/shim"), None).unwrap(), "/shim");
+}
+
+#[cfg(unix)]
+#[test]
+fn shim_dir_links_gsdv_to_the_current_executable() {
+    let dir = gsdv_shim_dir().expect("shim dir");
+    let target = std::fs::read_link(dir.join("gsdv")).expect("link");
+    assert_eq!(target, std::env::current_exe().unwrap());
+}

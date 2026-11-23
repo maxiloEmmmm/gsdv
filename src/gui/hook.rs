@@ -383,6 +383,45 @@ pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File>
     options.open(path)
 }
 
+/// gsdv 启动的终端里 `gsdv` 命令所在的目录：私有运行时目录下的 `bin/gsdv` 符号链接指向当前可执行文件。
+///
+/// 进程内只创建一次；失败（例如目录被别的用户占用）返回 `None`，终端仍有 `GSDV_BIN`。
+#[cfg(unix)]
+pub(crate) fn gsdv_shim_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let runtime = app_hook_socket_dir();
+        ensure_private_dir(&runtime).ok()?;
+        let dir = runtime.join("bin");
+        ensure_private_dir(&dir).ok()?;
+        let link = dir.join("gsdv");
+        if std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&exe, &link).ok()?;
+        }
+        Some(dir)
+    })
+    .clone()
+}
+
+/// 非 unix：不建 shim 目录（终端里用 `GSDV_BIN`）。
+#[cfg(not(unix))]
+pub(crate) fn gsdv_shim_dir() -> Option<PathBuf> {
+    None
+}
+
+/// 把 `dir` 放到 PATH 最前（已在其中时不重复）。
+pub(crate) fn path_with_prefix(dir: &Path, path: Option<&std::ffi::OsStr>) -> Option<String> {
+    let mut parts = vec![dir.to_path_buf()];
+    if let Some(path) = path {
+        parts.extend(std::env::split_paths(path).filter(|part| part != dir));
+    }
+    std::env::join_paths(parts)
+        .ok()
+        .map(|joined| joined.to_string_lossy().into_owned())
+}
+
 /// accept 时校验对端 uid：只接受同一用户的连接。
 #[cfg(unix)]
 pub(crate) fn peer_is_same_user(stream: &tokio::net::UnixStream) -> bool {

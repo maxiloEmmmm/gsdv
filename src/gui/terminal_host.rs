@@ -5485,6 +5485,15 @@ fn terminal_env(
         env.insert("GWS".to_string(), gws.display().to_string());
     }
     env.insert("GSDV_HOOK_ENDPOINT".to_string(), hook::app_hook_endpoint());
+    // agent 要能调用 `gsdv panel` / `gsdv watch`：注入可执行文件路径，并把指向它的 shim 目录放进 PATH。
+    if let Ok(exe) = std::env::current_exe() {
+        env.insert("GSDV_BIN".to_string(), exe.display().to_string());
+    }
+    if let Some(dir) = hook::gsdv_shim_dir()
+        && let Some(path) = hook::path_with_prefix(&dir, std::env::var_os("PATH").as_deref())
+    {
+        env.insert("PATH".to_string(), path);
+    }
     // Live Panel 归属：面板挂到发起它的 workspace。
     let terminal = match kind {
         TerminalSurfaceKind::Agent => format!("agent:{}", workspace.agent_id),
