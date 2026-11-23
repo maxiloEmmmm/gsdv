@@ -125,6 +125,13 @@ impl GpuSceneData {
     pub fn fx_region_count(&self) -> usize {
         self.fx.regions.len()
     }
+    /// 全部离屏块的局部范围的并（动画中的效果组：起点内容的范围）。
+    pub(crate) fn fx_region_bounds(&self) -> Rect {
+        self.fx
+            .regions
+            .iter()
+            .fold(Rect::NOTHING, |a, r| a.union(r.bounds))
+    }
     /// 离屏的阴影块数（要模糊的）。
     pub fn fx_blur_count(&self) -> usize {
         self.fx.regions.iter().filter(|r| r.sigma > 0.0).count()
@@ -258,7 +265,7 @@ impl super::Compiler<'_> {
 
     /// 解析阴影（一个有填充的矩形 / 圆 / 圆点 / 方点）。
     fn analytic_shadow(&mut self, sh: &Shadow, group: &[Prim]) -> bool {
-        if !sh.fill_only {
+        if !sh.fill_only || self.fx_anim {
             return false;
         }
         let (rect, radius, fill) = match single(group) {
@@ -365,6 +372,11 @@ impl super::Compiler<'_> {
         items: Range<usize>,
         sigma: f32,
     ) -> Option<usize> {
+        let bounds = if self.fx_extra.is_positive() {
+            bounds.union(self.fx_extra)
+        } else {
+            bounds
+        };
         if !bounds.is_positive() || !bounds.is_finite() {
             return None;
         }
@@ -917,8 +929,36 @@ impl FxAtlas {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("eguichart fx"),
         });
+        self.record(scene, &mut encoder, ppp);
+        queue.submit([encoder.finish()]);
+        self.renders.fetch_add(1, Ordering::Relaxed);
+        self.valid.store(true, Ordering::Release);
+        true
+    }
+
+    /// 动画场景：每次插值之后在帧的 encoder 里重画图集（`ScenePaint::prepare`）。ppp / 拉伸与上传时不同时不画
+    /// （图集不可用，阴影不画、透明组直接画内容）。
+    pub(super) fn encode(
+        &self,
+        scene: &GpuScene,
+        encoder: &mut wgpu::CommandEncoder,
+        ppp: f32,
+        scale: Vec2,
+    ) {
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if ppp != self.ppp || scale != Vec2::splat(1.0) {
+            self.valid.store(false, Ordering::Release);
+            return;
+        }
+        self.record(scene, encoder, ppp);
+        self.renders.fetch_add(1, Ordering::Relaxed);
+        self.valid.store(true, Ordering::Release);
+    }
+
+    /// 记录画图集的 pass（内容 → A，文字遮罩 C → A，横向模糊 A → B，纵向模糊 B → A）。
+    fn record(&self, scene: &GpuScene, encoder: &mut wgpu::CommandEncoder, ppp: f32) {
         {
-            let mut pass = fx_pass(&mut encoder, "eguichart fx content", &self.a_view, true);
+            let mut pass = fx_pass(encoder, "eguichart fx content", &self.a_view, true);
             for (i, r) in self.region_data.iter().enumerate() {
                 let (_, bind, o) = &self.regions[i];
                 let rp = ppp / r.down;
@@ -961,7 +1001,7 @@ impl FxAtlas {
         if self.blur_count > 0 {
             let blur = &scene.fx_blur;
             {
-                let mut pass = fx_pass(&mut encoder, "eguichart fx blur h", &self.b_view, true);
+                let mut pass = fx_pass(encoder, "eguichart fx blur h", &self.b_view, true);
                 pass.set_pipeline(blur);
                 pass.set_bind_group(0, &self.blur_view, &[]);
                 pass.set_bind_group(1, &self.a_bind, &[]);
@@ -971,7 +1011,7 @@ impl FxAtlas {
                 pass.draw(0..6, 0..self.blur_count);
             }
             {
-                let mut pass = fx_pass(&mut encoder, "eguichart fx blur v", &self.a_view, false);
+                let mut pass = fx_pass(encoder, "eguichart fx blur v", &self.a_view, false);
                 pass.set_pipeline(blur);
                 pass.set_bind_group(0, &self.blur_view, &[]);
                 pass.set_bind_group(1, &self.b_bind, &[]);
@@ -981,10 +1021,6 @@ impl FxAtlas {
                 pass.draw(0..6, 0..self.blur_count);
             }
         }
-        queue.submit([encoder.finish()]);
-        self.renders.fetch_add(1, Ordering::Relaxed);
-        self.valid.store(true, Ordering::Release);
-        true
     }
 
     /// 图集纹理字节数。

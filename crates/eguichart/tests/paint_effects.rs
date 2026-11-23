@@ -188,3 +188,76 @@ fn gradient_colours_blend_during_update_animation() {
     println!("first {f:?} mid {m:?} last {l:?} (want ~{want:?})");
     assert!(dist(m, want) < 20.0, "mid {m:?} vs {want:?}");
 }
+
+/// 带阴影的柱（G 的 shadowColor / shadowBlur / shadowOffset）。
+fn shadow_bars(extra: &str) -> String {
+    let rows: Vec<String> = (0..6)
+        .map(|i| format!(r#"{{"g":"G{i}","v":{}}}"#, 40 + i * 9))
+        .collect();
+    format!(
+        r##"{{"type":"interval","data":[{}],"encode":{{"x":"g","y":"v"}},"axis":false,"legend":false,"style":{{"fill":"#5b8ff9","shadowColor":"rgba(0,0,0,0.7)","shadowBlur":4,"shadowOffsetX":8,"shadowOffsetY":0}}{extra}}}"##,
+        rows.join(",")
+    )
+}
+
+#[test]
+fn shadows_follow_the_bars_during_enter_animation() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let mut c = Chart::from_json(&shadow_bars("")).expect("spec");
+    c.set_animate_enter(true);
+    // scaleInY（默认 300 ms cubicInOut）：150 ms 时柱长到一半。
+    c.pin_animation(Some(150.0));
+    let mid = goff
+        .render(&mut off, &mut c, W, H, &state, PPP)
+        .expect("gpu");
+    let (groups, renders) = c.gpu_animation_fx().expect("gpu animation");
+    assert_eq!(c.gpu_animation_fallbacks(), Some(0));
+    c.pin_animation(Some(200.0));
+    let _ = goff
+        .render(&mut off, &mut c, W, H, &state, PPP)
+        .expect("gpu");
+    let (_, renders2) = c.gpu_animation_fx().expect("gpu animation");
+    let plan = c.plan().expect("plan");
+    let el = plan
+        .elements
+        .iter()
+        .find(|e| &*e.x_value.to_key() == "G5")
+        .expect("bar");
+    let (x1, y0, y1) = (el.bbox.2 as f32, el.bbox.1 as f32, el.bbox.3 as f32);
+    let h = y1 - y0;
+    // 阴影在柱右边 8 px：下半段（柱已经长出来的部分）有阴影，上半段（柱还没到）没有。
+    let low = ink(px(&mid, (x1 + 6.0, y1 - h * 0.2)));
+    let high = ink(px(&mid, (x1 + 6.0, y0 + h * 0.15)));
+    println!(
+        "fx groups {groups}, atlas renders {renders} -> {renders2}; shadow ink low {low:.1} high {high:.1}"
+    );
+    assert!(groups >= 6, "fx groups {groups}");
+    assert!(renders2 > renders, "atlas not redrawn per frame");
+    assert!(low > 40.0, "no shadow under the growing bar: {low}");
+    assert!(high < 8.0, "shadow does not follow the bar: {high}");
+}
+
+#[test]
+fn opacity_groups_stay_during_pie_animation() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let spec = r##"{"type":"interval","data":[{"g":"a","v":3},{"g":"b","v":5},{"g":"c","v":2}],"encode":{"y":"v","color":"g"},"transform":[{"type":"stackY"}],"coordinate":{"type":"theta"},"axis":false,"legend":false,"style":{"opacity":0.6,"stroke":"#ffffff","lineWidth":6}}"##;
+    let mut c = Chart::from_json(spec).expect("spec");
+    c.set_animate_enter(true);
+    c.pin_animation(Some(150.0));
+    let _ = goff
+        .render(&mut off, &mut c, W, H, &state, PPP)
+        .expect("gpu");
+    let (groups, renders) = c.gpu_animation_fx().expect("gpu animation");
+    println!("pie opacity groups {groups}, renders {renders}");
+    assert_eq!(c.gpu_animation_fallbacks(), Some(0));
+    assert!(
+        groups >= 3 && renders >= 1,
+        "groups {groups} renders {renders}"
+    );
+}

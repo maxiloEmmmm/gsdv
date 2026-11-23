@@ -754,6 +754,11 @@ pub(super) struct Compiler<'a> {
     images: Option<&'a ImageStore>,
     /// 交互状态的图元号跟踪（P7；[`compile_with`]）。
     pub(super) ids: Option<IdTrack<'a>>,
+    /// 动画中的效果组（[`super::anim`]）：阴影一律走离屏（图集每帧按插值后的实例重画），
+    /// 离屏块的范围再并上 `fx_extra`（起点内容的范围）。
+    pub(super) fx_anim: bool,
+    /// 见 `fx_anim`。
+    pub(super) fx_extra: Rect,
 }
 
 /// 矩形的去向。
@@ -788,6 +793,8 @@ impl<'a> Compiler<'a> {
             capture: None,
             images,
             ids: None,
+            fx_anim: false,
+            fx_extra: Rect::NOTHING,
         }
     }
 
@@ -2231,8 +2238,13 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         encoder: &mut wgpu::CommandEncoder,
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms) {
-            anim.dispatch(queue, encoder, ms);
+        if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms)
+            && anim.dispatch(queue, encoder, ms)
+            && anim.fx_groups > 0
+            && let Some(fx) = &self.scene.fx
+        {
+            // 动画中的效果组：插值之后在同一个 encoder 里重画效果图集（内容、模糊），阴影 / 透明组跟着动。
+            fx.encode(&self.scene, encoder, screen.pixels_per_point, self.scale);
         }
         let view = self.view(screen.size_in_pixels, screen.pixels_per_point);
         self.scene.write_view(queue, view);

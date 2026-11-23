@@ -615,6 +615,15 @@ impl Chart {
         None
     }
 
+    /// GPU 动画场景里跟着动画的效果组数与效果图集画过的次数（测试用）。
+    pub fn gpu_animation_fx(&self) -> Option<(usize, usize)> {
+        #[cfg(feature = "gpu")]
+        if let Some((g, _)) = self.sc.anim.as_ref().and_then(|a| a.gpu.as_ref()) {
+            return g.anim.as_ref().map(|b| (b.fx_groups, g.fx_renders()));
+        }
+        None
+    }
+
     /// 把动画时钟钉在 `ms`（测试、截图；`None` 恢复真实时间）。
     pub fn pin_animation(&mut self, ms: Option<f32>) {
         self.anim.pin = ms;

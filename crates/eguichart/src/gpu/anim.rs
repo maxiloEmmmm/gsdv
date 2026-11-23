@@ -83,6 +83,8 @@ pub struct AnimData {
     pub texts: Vec<TextAnim>,
     /// 起点没能逐实例对上、退回静止终点的图元数（测试 / 诊断）。
     pub fallbacks: usize,
+    /// 动画中的效果组数（阴影、透明组跟着插值后的实例每帧重画图集）。
+    pub fx_groups: usize,
 }
 
 fn counts(d: &GpuSceneData) -> [usize; KINDS] {
@@ -239,11 +241,79 @@ pub fn compile_with(
                 .iter()
                 .position(|x| matches!(x.to, Prim::EndEffect | Prim::Effect(_)))
                 .map_or(ir.items.len(), |p| i + 1 + p);
-            let group: Vec<Prim> = ir.items[i + 1..end].iter().map(|x| x.to.clone()).collect();
-            c.effect_group(fx, &group);
-            c.drain();
-            c.end_prim();
-            push_static(&mut ad, &c.data, before);
+            let members = &ir.items[i + 1..end];
+            let group: Vec<Prim> = members.iter().map(|x| x.to.clone()).collect();
+            match members.iter().find(|m| m.slot != STATIC) {
+                None => {
+                    c.effect_group(fx, &group);
+                    c.drain();
+                    c.end_prim();
+                    push_static(&mut ad, &c.data, before);
+                }
+                Some(m) => {
+                    // 动画中的效果组（AnimIr 只留下组员同一个槽、没有文字、不是 pathIn 的组）：起点 / 终点
+                    // 各编译一遍整组（阴影都走离屏，块的范围取两边的并），图集每帧按插值后的实例重画。
+                    let from: Vec<Prim> = members
+                        .iter()
+                        .map(|x| x.from.clone().unwrap_or_else(|| x.to.clone()))
+                        .collect();
+                    sc.reset(it.clip, it.alpha);
+                    sc.fx_anim = true;
+                    let swap = members.iter().any(|x| {
+                        x.from.as_ref().and_then(|f| paint_change(f, &x.to)) == Some(true)
+                    });
+                    if swap {
+                        std::mem::swap(&mut sc.data.paints, &mut c.data.paints);
+                    }
+                    sc.effect_group(fx, &from);
+                    sc.drain();
+                    if swap {
+                        std::mem::swap(&mut sc.data.paints, &mut c.data.paints);
+                    }
+                    sc.fx_anim = false;
+                    c.fx_extra = sc.data.fx_region_bounds();
+                    c.fx_anim = true;
+                    c.effect_group(fx, &group);
+                    c.drain();
+                    c.end_prim();
+                    c.fx_anim = false;
+                    c.fx_extra = egui::Rect::NOTHING;
+                    let after = counts(&c.data);
+                    let got = counts(&sc.data);
+                    let ok = (0..KINDS).all(|k| got[k] == after[k] - before[k]);
+                    if !ok {
+                        ad.fallbacks += 1;
+                    }
+                    let s = &ir.slots[m.slot as usize];
+                    let rec: Rec = [
+                        s.delay,
+                        s.duration.max(0.0),
+                        s.easing as f32,
+                        s.fx as u32 as f32,
+                        s.alpha[0],
+                        s.alpha[1],
+                        s.frac[0],
+                        s.frac[1],
+                        s.lo,
+                        s.hi,
+                        0.0,
+                        0.0,
+                    ];
+                    for k in 0..KINDS {
+                        if ok {
+                            ad.from[k].extend_from_slice(words(&sc.data, k, 0..got[k]));
+                        } else {
+                            let w = words(&c.data, k, before[k]..after[k]).to_vec();
+                            ad.from[k].extend(w);
+                        }
+                        ad.recs[k].extend(std::iter::repeat_n(
+                            if ok { rec } else { STATIC_REC },
+                            after[k] - before[k],
+                        ));
+                    }
+                    ad.fx_groups += 1;
+                }
+            }
             i = end
                 + usize::from(matches!(
                     ir.items.get(end).map(|x| &x.to),
@@ -488,6 +558,8 @@ pub struct AnimBuffers {
     pub texts: Vec<TextAnim>,
     /// 退回静止终点的图元数。
     pub fallbacks: usize,
+    /// 动画中的效果组数（每帧插值后重画效果图集）。
+    pub fx_groups: usize,
 }
 
 impl std::fmt::Debug for AnimBuffers {
@@ -741,6 +813,7 @@ pub fn upload_with_state(
         bytes,
         texts: anim.texts,
         fallbacks: anim.fallbacks,
+        fx_groups: anim.fx_groups,
     });
     (scene, shapes)
 }
@@ -753,11 +826,17 @@ impl AnimBuffers {
     }
 
     /// 按时间插值（paint 回调的 `prepare` 里，录进 egui 的帧 encoder）。同一帧的多个层只派发一次。
-    pub fn dispatch(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, ms: f32) {
+    /// 返回这一次是否派发了（同一毫秒数只派发一次）。
+    pub fn dispatch(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        ms: f32,
+    ) -> bool {
         {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             if *last == Some(ms) {
-                return;
+                return false;
             }
             *last = Some(ms);
         }
@@ -773,6 +852,7 @@ impl AnimBuffers {
             let groups = k.count.div_ceil(64);
             pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
         }
+        true
     }
 
     /// 帧被跳过（encoder 丢弃）时下一帧必须重新派发：作废"已派发"的记录。
