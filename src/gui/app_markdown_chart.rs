@@ -81,7 +81,10 @@ impl GsdvGuiApp {
     /// 创建图表 GPU 后端（与 egui-wgpu 共用 device / queue，O(1)），在后台预编译 pipeline，完成后投递
     /// `ChartGpuReady`；在那之前图表走 CPU 路径。软件 adapter、没有 wgpu 渲染状态、或
     /// `GSDV_CHART_GPU=0` 时不启用（CPU 路径）。
-    pub(super) fn start_chart_gpu(&self, render_state: Option<&eguichart::gpu::egui_wgpu::RenderState>) {
+    pub(super) fn start_chart_gpu(
+        &self,
+        render_state: Option<&eguichart::gpu::egui_wgpu::RenderState>,
+    ) {
         if std::env::var_os("GSDV_CHART_GPU").is_some_and(|v| v == "0") {
             log::info!("gsdv: chart GPU backend disabled by GSDV_CHART_GPU=0");
             return;

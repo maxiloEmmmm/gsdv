@@ -329,15 +329,15 @@ impl Compiler<'_> {
             }
             return;
         }
-        if width > 1.0 && pts.len() >= 3 {
-            let segs = crate::canvas::split_sharp(&pts, closed);
-            if segs.len() > 1 {
-                let cap = if closed { Cap::Butt } else { cap };
-                for seg in &segs {
-                    self.polyline(seg, false, width, color, cap);
-                }
-                return;
+        if width > 1.0
+            && pts.len() >= 3
+            && let Some(segs) = crate::canvas::split_sharp(&pts, closed)
+        {
+            let cap = if closed { Cap::Butt } else { cap };
+            for seg in &segs {
+                self.polyline(seg, false, width, color, cap);
             }
+            return;
         }
         let cap_bits = match cap {
             Cap::Butt => 0,

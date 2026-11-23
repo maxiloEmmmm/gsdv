@@ -345,9 +345,11 @@ impl<'a> TessSink<'a> {
         }
         // 尖角（转角 > ~150°）：egui 的斜接没有上限，粗线会拉出长刺；按 SVG `miterlimit` 4 的效果在尖角处
         // 断开（平头相接）。
-        if width > 1.0 && pts.len() >= 3 {
-            let segs = split_sharp(&pts, closed);
-            if segs.len() > 1 {
+        if width > 1.0
+            && pts.len() >= 3
+            && let Some(segs) = split_sharp(&pts, closed)
+        {
+            {
                 let cap = if closed { Cap::Butt } else { cap };
                 for seg in &segs {
                     self.polyline(seg, false, width, color, cap);
@@ -1198,9 +1200,10 @@ pub fn dash_path(pts: &[Pos2], closed: bool, dash: &[f32]) -> Vec<Vec<Pos2>> {
     out
 }
 
-/// 尖角（转角 > ~150°）处把折线断开（SVG `miterlimit` 4 的效果）。没有尖角时返回整条线。
+/// 尖角（转角 > ~150°）处把折线断开（SVG `miterlimit` 4 的效果）。没有尖角时返回 `None`
+/// （闭合线只有一个尖角时也要断开成一段开放折线，所以不能用"段数 > 1"判断）。
 /// CPU 细分与 GPU 线段（`gpu::scene`）共用。
-pub(crate) fn split_sharp(pts: &[Pos2], closed: bool) -> Vec<Vec<Pos2>> {
+pub(crate) fn split_sharp(pts: &[Pos2], closed: bool) -> Option<Vec<Vec<Pos2>>> {
     let n = pts.len();
     let sharp = |i: usize| -> bool {
         let (prev, next) = match (i, closed) {
@@ -1240,9 +1243,9 @@ pub(crate) fn split_sharp(pts: &[Pos2], closed: bool) -> Vec<Vec<Pos2>> {
             }
             segs.push(pts[start..].to_vec());
         }
-        return segs;
+        return Some(segs);
     }
-    vec![pts.to_vec()]
+    None
 }
 
 #[cfg(test)]
