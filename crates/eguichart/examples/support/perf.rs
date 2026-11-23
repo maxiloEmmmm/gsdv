@@ -229,3 +229,256 @@ pub fn hover_shows_tooltip(ctx: &egui::Context) -> bool {
     frame(ctx, &mut c, r, &state);
     c.paint_overlay(ctx, r, &state, 1.0).len() > before
 }
+
+// ───────────────────────── P1：场景构建分列与 UI 线程成本 ─────────────────────────
+
+/// 分列基准的场景名。
+pub const SCENARIOS: &[&str] = &[
+    "bars_300",
+    "top20_300",
+    "stream_300",
+    "scatter_10k",
+    "area_10k",
+    "area_100k",
+    "line_1m",
+];
+
+/// 场景的 spec 与数据。
+pub fn scenario(name: &str) -> (Chart, Table) {
+    let num = |v: Vec<f64>| Column::Num(v);
+    let wave = |n: usize, k: f64| -> Vec<f64> {
+        (0..n)
+            .map(|i| ((i as f64) * k).sin() * 100.0 + ((i * 7919) % 41) as f64 - 20.0)
+            .collect()
+    };
+    let (spec, table) = match name {
+        "bars_300" => {
+            let rows = (0..300).map(|i| {
+                vec![
+                    ("g", Value::from(format!("c{i:03}").as_str())),
+                    ("v", Value::Num(((i * 37) % 101) as f64)),
+                    ("s", Value::from(["a", "b", "c", "d", "e"][i % 5])),
+                ]
+            });
+            (
+                r#"{"type":"interval","encode":{"x":"g","y":"v","color":"s"},"animate":false}"#,
+                Table::from_rows(rows),
+            )
+        }
+        "top20_300" => {
+            let mut rows = ps::demo(1);
+            rows.extend((0..275).map(|i| (format!("proc{i}"), (i % 13) as f64 * 0.1)));
+            (
+                r#"{"type":"interval","encode":{"x":"name","y":"cpu","color":"name"},
+                "transform":[{"type":"groupX","y":"sum"},{"type":"sortX","by":"y","reverse":true,"slice":20}],
+                "coordinate":{"transform":[{"type":"transpose"}]},"labels":[{"text":"cpu","formatter":".1f"}],
+                "legend":false,"animate":false}"#,
+                Table::from_rows(rows.iter().map(|(n, c)| {
+                    vec![("name", Value::from(n.as_str())), ("cpu", Value::Num(*c))]
+                })),
+            )
+        }
+        "stream_300" => {
+            let rows = (1..=60).flat_map(|second| {
+                iperf3::parse_line(&iperf3::demo_line(second, 4), true)
+                    .into_iter()
+                    .map(|s| {
+                        vec![
+                            ("t", Value::Num(s.t)),
+                            ("stream", Value::from(s.stream)),
+                            ("mbps", Value::Num(s.mbps)),
+                        ]
+                    })
+            });
+            (
+                r#"{"type":"line","encode":{"x":"t","y":"mbps","color":"stream"},"animate":false}"#,
+                Table::from_rows(rows),
+            )
+        }
+        "scatter_10k" => {
+            let n = 10_000;
+            let mut t = Table::new();
+            t.set_column(
+                "x",
+                num((0..n).map(|i| ((i * 7919) % 10007) as f64).collect()),
+            );
+            t.set_column("y", num(wave(n, 0.013)));
+            (
+                r#"{"type":"point","encode":{"x":"x","y":"y"},"animate":false}"#,
+                t,
+            )
+        }
+        "area_10k" | "area_100k" => {
+            let n = if name == "area_10k" { 10_000 } else { 100_000 };
+            let mut t = Table::new();
+            t.set_column("x", num((0..n).map(|i| i as f64).collect()));
+            t.set_column("y", num(wave(n, 0.0007)));
+            (
+                r#"{"type":"area","encode":{"x":"x","y":"y"},"animate":false}"#,
+                t,
+            )
+        }
+        "line_1m" => {
+            let n = 1_000_000;
+            let mut t = Table::new();
+            t.set_column("x", num((0..n).map(|i| i as f64).collect()));
+            t.set_column(
+                "y",
+                num((0..n).map(|i| ((i as f64) * 0.001).sin() * 100.0).collect()),
+            );
+            (
+                r#"{"type":"line","encode":{"x":"x","y":"y"},"animate":false}"#,
+                t,
+            )
+        }
+        other => panic!("unknown scenario {other}"),
+    };
+    let mut c = chart(spec);
+    c.set_animate_enter(false);
+    c.set_animate_updates(false);
+    (c, table)
+}
+
+/// 一次场景构建的各阶段耗时。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stages {
+    /// termchart prepare（数据变换、比例尺、mark 几何）。
+    pub prepare: Duration,
+    /// eguichart 像素布局。
+    pub layout: Duration,
+    /// 场景构建（图元记录成 IR）。
+    pub record: Duration,
+    /// IR → egui 形状（CPU 路径细分）。
+    pub tessellate: Duration,
+    /// egui 把形状细分成三角形网格（`Context::tessellate`，宿主每帧都做）。
+    pub egui: Duration,
+    /// 网格上传到 GPU buffer（feature `gpu` 且有 adapter 时）。
+    pub upload: Duration,
+    /// 上传字节数。
+    pub upload_bytes: u64,
+    /// 网格顶点数。
+    pub vertices: usize,
+    /// IR 图元数。
+    pub prims: usize,
+}
+
+/// 场景 `name` 构建 `iters` 次（每次重新 prepare、布局，宽度交替以避开缓存），ppp 2。
+pub fn stages(
+    ctx: &egui::Context,
+    name: &str,
+    iters: usize,
+    #[cfg(feature = "gpu")] gpu: Option<&eguichart::gpu::ChartGpu>,
+) -> Vec<Stages> {
+    let (mut c, table) = scenario(name);
+    let mut out = Vec::new();
+    for i in 0..iters {
+        c.set_data(table.clone());
+        let t = Instant::now();
+        c.core_mut().prepare().unwrap();
+        let prepare = t.elapsed();
+        let r = rect(W - (i % 2) as f32);
+        let job = c
+            .scene_job(r, &ChartState::default(), 2.0, Instant::now())
+            .expect("job")
+            .with_ir(true);
+        let scene = job.build(ctx);
+        let shapes: Vec<ClippedShape> = scene
+            .output
+            .iter()
+            .map(|(clip, shape)| ClippedShape::new(*clip, shape.clone()))
+            .collect();
+        let t = Instant::now();
+        let prims = ctx.tessellate(shapes, 2.0);
+        let egui = t.elapsed();
+        let vertices = prims
+            .iter()
+            .map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                _ => 0,
+            })
+            .sum();
+        #[allow(unused_mut)]
+        let (mut upload, mut upload_bytes) = (Duration::ZERO, 0);
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = gpu {
+            let t = Instant::now();
+            let meshes: Vec<_> = prims
+                .iter()
+                .filter_map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => Some(gpu.upload_mesh(m)),
+                    _ => None,
+                })
+                .collect();
+            gpu.queue.submit([]);
+            let _ = gpu
+                .device
+                .poll(eguichart::gpu::wgpu::PollType::wait_indefinitely());
+            upload = t.elapsed();
+            upload_bytes = meshes.iter().map(|m| m.bytes()).sum();
+        }
+        out.push(Stages {
+            prepare,
+            layout: scene.timings.layout,
+            record: scene.timings.record,
+            tessellate: scene.timings.tessellate,
+            egui,
+            upload,
+            upload_bytes,
+            vertices,
+            prims: scene.ir.as_ref().map_or(0, |ir| ir.len()),
+        });
+    }
+    out
+}
+
+/// UI 线程上 `show_scene` 的成本（场景在“后台”建好，同步预算为 0）。返回（重新布局那一帧，
+/// 场景到达后的第一帧（含 `accept_scene`），之后的静止帧），各 `iters` 个样本。
+pub fn ui_thread(
+    ctx: &egui::Context,
+    name: &str,
+    iters: usize,
+) -> (Vec<Duration>, Vec<Duration>, Vec<Duration>) {
+    let (mut c, table) = scenario(name);
+    c.set_data(table);
+    c.core_mut().prepare().unwrap();
+    c.set_sync_budget(Duration::ZERO);
+    let state = ChartState::default();
+    let (mut relayout, mut first, mut still) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..iters {
+        let size = vec2(W - (i % 2) as f32, H);
+        let (dt, r) = ui_frame(ctx, &mut c, size, &state);
+        let job = r.build.expect("background job");
+        relayout.push(dt);
+        assert!(c.begin_build(&job));
+        let scene = job.build(ctx);
+        let t = Instant::now();
+        c.accept_scene(scene, Instant::now());
+        let accept = t.elapsed();
+        let (dt, r) = ui_frame(ctx, &mut c, size, &state);
+        assert!(r.build.is_none());
+        first.push(accept + dt);
+        let (dt, _) = ui_frame(ctx, &mut c, size, &state);
+        still.push(dt);
+    }
+    (relayout, first, still)
+}
+
+fn ui_frame(
+    ctx: &egui::Context,
+    c: &mut Chart,
+    size: egui::Vec2,
+    state: &ChartState,
+) -> (Duration, eguichart::ChartResponse) {
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W + 16.0, H + 16.0))),
+        ..Default::default()
+    };
+    let mut result = None;
+    let mut out = ctx.run_ui(raw, |ui| {
+        let t = Instant::now();
+        let r = c.show_scene(ui, size, state);
+        result = Some((t.elapsed(), r));
+    });
+    out.textures_delta.clear();
+    result.expect("frame ran")
+}

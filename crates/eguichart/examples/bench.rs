@@ -38,4 +38,82 @@ fn main() {
         perf::streaming_append(&ctx),
     );
     row("悬停：命中 + tooltip + 整帧细分", perf::hover(&ctx, 500));
+    stages(&ctx);
+    ui_thread(&ctx);
+}
+
+fn p50(v: impl Iterator<Item = Duration>) -> Duration {
+    perf::p50(v.collect())
+}
+
+/// 场景构建分列（p50）：prepare / layout / 场景构建（记录 IR）/ 细分 / egui 细分 / 上传。
+fn stages(ctx: &egui::Context) {
+    #[cfg(feature = "gpu")]
+    let gpu = match eguichart::gpu::ChartGpu::headless() {
+        Ok(gpu) => {
+            println!();
+            println!(
+                "GPU：{} ({:?}, {:?})",
+                gpu.info.name, gpu.info.device_type, gpu.info.backend
+            );
+            Some(gpu)
+        }
+        Err(e) => {
+            println!("no wgpu adapter: {e}（不测上传）");
+            None
+        }
+    };
+    println!();
+    println!("场景构建分列（960×540，ppp 2，p50；上传需要 `--features gpu`）：");
+    println!();
+    println!(
+        "| 场景 | prepare | layout | 场景构建（IR） | 细分 | egui 细分 | 上传 | 上传字节 | 顶点 | 图元 |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for name in perf::SCENARIOS {
+        let iters = if name.ends_with("1m") || name.ends_with("100k") {
+            8
+        } else {
+            30
+        };
+        let v = perf::stages(
+            ctx,
+            name,
+            iters,
+            #[cfg(feature = "gpu")]
+            gpu.as_ref(),
+        );
+        let last = v.last().copied().unwrap_or_default();
+        println!(
+            "| {name} | {:.2?} | {:.2?} | {:.2?} | {:.2?} | {:.2?} | {:.2?} | {} | {} | {} |",
+            p50(v.iter().map(|s| s.prepare)),
+            p50(v.iter().map(|s| s.layout)),
+            p50(v.iter().map(|s| s.record)),
+            p50(v.iter().map(|s| s.tessellate)),
+            p50(v.iter().map(|s| s.egui)),
+            p50(v.iter().map(|s| s.upload)),
+            last.upload_bytes,
+            last.vertices,
+            last.prims,
+        );
+    }
+}
+
+/// UI 线程（场景在后台建好）：重新布局那一帧 / 场景到达后第一帧 / 静止帧，p50 / p99。
+fn ui_thread(ctx: &egui::Context) {
+    println!();
+    println!("UI 线程 `show_scene`（场景在后台构建，ppp 1）：");
+    println!();
+    println!("| 场景 | 重新布局帧 p50 / p99 | 场景到达后第一帧 p50 / p99 | 静止帧 p50 / p99 |");
+    println!("|---|---:|---:|---:|");
+    for name in perf::SCENARIOS {
+        let iters = if name.ends_with("1m") || name.ends_with("100k") {
+            8
+        } else {
+            40
+        };
+        let (a, b, c) = perf::ui_thread(ctx, name, iters);
+        let f = |v: Vec<Duration>| format!("{:.1?} / {:.1?}", perf::p50(v.clone()), perf::p99(v));
+        println!("| {name} | {} | {} | {} |", f(a), f(b), f(c));
+    }
 }

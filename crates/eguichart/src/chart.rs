@@ -6,9 +6,9 @@
 //! [`ChartResponse::next_frame`] 只是唤醒时间（动画进度由时钟算出，不是业务状态）。
 
 use crate::animate::{self, Anim};
+use crate::build::{self, ChartScene, SceneJob, SceneKey};
 use crate::canvas::{Canvas, Output};
 use crate::layout::{LayoutOptions, layout};
-use crate::paint::{PaintInput, paint_plan};
 use crate::plan::Plan;
 use crate::text::{Fonts, TextMetrics};
 use egui::{Pos2, Rect, Sense, Shape, Vec2, pos2};
@@ -28,7 +28,18 @@ pub struct ChartResponse {
     pub actions: Vec<Action>,
     /// 动画进行中时下一帧的时间（宿主交给 `request_repaint_after` / uiloop `wake_at`）。
     pub next_frame: Option<Instant>,
+    /// 需要在后台构建的场景（只有 [`Chart::show_scene`] 会给出）：宿主在事件处理里
+    /// [`Chart::begin_build`]，后台 [`SceneJob::build`]，结果经事件交回 [`Chart::accept_scene`]。
+    pub build: Option<SceneJob>,
 }
+
+/// 默认同步预算：估计耗时不超过它的场景在 UI 线程同帧构建（小图 resize 没有延迟）。
+pub const DEFAULT_SYNC_BUDGET: Duration = Duration::from_micros(800);
+
+/// 没有历史时每行的估计耗时（纳秒，偏保守）。
+const DEFAULT_NS_PER_ROW: f64 = 4_000.0;
+/// 每次构建的固定开销估计（纳秒）。
+const BASE_NS: f64 = 150_000.0;
 
 #[derive(Clone, PartialEq)]
 struct PlanKey {
@@ -59,6 +70,18 @@ pub struct Chart {
     animate_updates: bool,
     animate_enter: bool,
     first: bool,
+    /// 当前场景（[`Chart::show_scene`] 画它）。
+    scene: Option<Arc<ChartScene>>,
+    /// 场景平移到当前原点后的形状（原点、代数、形状）。
+    placed: Option<(Pos2, u64, Arc<Output>)>,
+    /// 后台正在构建的代数。
+    building: Option<u64>,
+    /// 图片每提供一次加一（场景摘要的一部分）。
+    images_version: u64,
+    /// 上次完整构建（含布局）的耗时（纳秒）与行数：按行数比例估计下次构建的耗时。
+    last_build: Option<(f64, usize)>,
+    /// 估计耗时不超过它的构建在 UI 线程同帧完成，超过的交给后台。
+    sync_budget: Duration,
 }
 
 impl Chart {
@@ -90,6 +113,12 @@ impl Chart {
             animate_updates: true,
             animate_enter: false,
             first: true,
+            scene: None,
+            placed: None,
+            building: None,
+            images_version: 0,
+            last_build: None,
+            sync_budget: DEFAULT_SYNC_BUDGET,
         }
     }
 
@@ -210,6 +239,7 @@ impl Chart {
         self.inner.provide_image(src, bytes)?;
         self.missing_images.retain(|s| s != src);
         self.cache = None;
+        self.images_version += 1;
         Ok(())
     }
 
@@ -219,6 +249,7 @@ impl Chart {
         self.inner.provide_loaded_image(src, image);
         self.missing_images.retain(|s| s != src);
         self.cache = None;
+        self.images_version += 1;
     }
 
     /// 提供宿主解码好的图片（RGBA8，行优先）。
@@ -232,6 +263,7 @@ impl Chart {
         self.inner.provide_image_rgba(src, width, height, rgba)?;
         self.missing_images.retain(|s| s != src);
         self.cache = None;
+        self.images_version += 1;
         Ok(())
     }
 
@@ -260,37 +292,18 @@ impl Chart {
         {
             return out.clone();
         }
-        let local = Rect::from_min_size(Pos2::ZERO, rect.size());
-        let mut canvas = Canvas::new(
-            fonts,
-            self.options.metrics,
-            pixels_per_point,
-            local.expand(4096.0),
-        );
-        canvas.images = Some(self.inner.images());
-        let input = PaintInput {
-            plan: &plan,
-            styles: &plan.styles,
+        let (mut out, pending_images, missing) = build::render(
+            &plan,
+            rect.size(),
             state,
-            animated: frame.as_ref().map(|f| f.elements.as_slice()),
-            alpha: frame.as_ref().map(|f| f.alpha.as_slice()),
-        };
-        paint_plan(&input, &mut canvas);
-        let pending_images = canvas.pending_images;
-        let missing = std::mem::take(&mut canvas.missing_images);
-        let mut out = canvas.finish();
-        for src in missing {
-            if !self.missing_images.contains(&src) {
-                self.missing_images.push(src);
-            }
-        }
-        let delta = rect.min.to_vec2();
-        if delta != Vec2::ZERO {
-            for (clip, shape) in &mut out {
-                *clip = clip.translate(delta);
-                shape.translate(delta);
-            }
-        }
+            &self.options,
+            Some(self.inner.images()),
+            fonts,
+            pixels_per_point,
+            frame.as_ref(),
+        );
+        self.note_missing(missing);
+        build::translate_in_place(&mut out, rect.min);
         let out = Arc::new(out);
         // 图片还在后台解码时不缓存：解码线程完成后请求重绘，下一帧重画。
         if frame.is_none() && !pending_images {
@@ -361,6 +374,7 @@ impl Chart {
             response,
             actions,
             next_frame,
+            build: None,
         }
     }
 
@@ -460,5 +474,293 @@ impl Chart {
     /// 内部动画模块的帧计算（不缓存）。
     pub fn animated_elements(&self, now: Instant) -> Option<animate::Frame> {
         self.plan.as_ref().and_then(|p| self.anim.frame(p, now))
+    }
+}
+
+/// 场景接口：布局与细分在后台（或小图同帧）构建，UI 线程只画已有场景。见 [`crate::build`]。
+impl Chart {
+    fn note_missing(&mut self, missing: Vec<String>) {
+        for src in missing {
+            if !self.missing_images.contains(&src) {
+                self.missing_images.push(src);
+            }
+        }
+    }
+
+    /// 记一次完整构建的耗时（估计下次构建用）。第一次构建有冷缓存（字体排版、图片），不超过按行数的
+    /// 默认估计；之后变快立即采信，变慢按一半平滑（后台构建可能和 UI 线程争 CPU）。
+    fn learn_build_time(&mut self, took: Duration, rows: usize) {
+        let measured = took.as_nanos() as f64;
+        let ns = match self.last_build {
+            None => measured.min(BASE_NS + DEFAULT_NS_PER_ROW * rows as f64),
+            Some((old, old_rows)) => {
+                let old = old * rows.max(1) as f64 / old_rows.max(1) as f64;
+                if measured < old {
+                    measured
+                } else {
+                    (old + measured) / 2.0
+                }
+            }
+        };
+        self.last_build = Some((ns, rows));
+    }
+
+    /// 同步预算（默认 [`DEFAULT_SYNC_BUDGET`]）：估计耗时不超过它的构建在 UI 线程同帧完成。
+    /// `Duration::ZERO` = 全部交给后台；`Duration::MAX` = 全部同步。
+    pub fn set_sync_budget(&mut self, budget: Duration) {
+        self.sync_budget = budget;
+    }
+
+    /// 当前场景。
+    pub fn scene(&self) -> Option<&Arc<ChartScene>> {
+        self.scene.as_ref()
+    }
+
+    /// 是否有场景正在后台构建。
+    pub fn is_building(&self) -> bool {
+        self.building.is_some()
+    }
+
+    fn scene_key(
+        &self,
+        prepared: &Arc<Prepared>,
+        size: Vec2,
+        state: &ChartState,
+        ppp: f32,
+    ) -> SceneKey {
+        SceneKey {
+            prepared: Arc::as_ptr(prepared) as usize,
+            size: (size.x.to_bits(), size.y.to_bits()),
+            layout: state.layout_key(),
+            metrics: (
+                self.options.metrics.line_ratio.to_bits(),
+                self.options.metrics.line_offset.to_bits(),
+            ),
+            style: style_key(state),
+            ppp: ppp.to_bits(),
+            images: self.images_version,
+        }
+    }
+
+    /// 当前场景过期（数据、尺寸、交互状态、ppp、图片变了）时给出构建任务；不过期、或已有构建在后台进行
+    /// （结果回来后再看，相当于只保留最新请求）时返回 `None`。只读缓存，egui 一帧多次调用安全。
+    pub fn scene_job(
+        &mut self,
+        rect: Rect,
+        state: &ChartState,
+        ppp: f32,
+        now: Instant,
+    ) -> Option<SceneJob> {
+        let size = rect.size();
+        self.inner.advance_keyframes(now);
+        let prepared = self.inner.prepare().ok()?.clone();
+        let key = self.scene_key(&prepared, size, state, ppp);
+        if let Some(scene) = &self.scene
+            && scene.key == key
+            && !scene.pending_images
+        {
+            return None;
+        }
+        if self.building.is_some() {
+            return None;
+        }
+        let reuse_plan = self
+            .scene
+            .as_ref()
+            .filter(|s| s.key.same_layout(&key))
+            .map(|s| s.plan.clone());
+        let rows = build::rows(&prepared);
+        let estimate_ns = match self.last_build {
+            Some((ns, last_rows)) => ns * rows.max(1) as f64 / last_rows.max(1) as f64,
+            None => BASE_NS + DEFAULT_NS_PER_ROW * rows as f64,
+        };
+        Some(SceneJob {
+            prepared,
+            size,
+            origin: rect.min,
+            state: state.clone(),
+            options: self.options,
+            images: self.inner.images().clone(),
+            ppp,
+            key,
+            generation: build::next_generation(),
+            reuse_plan,
+            record_ir: false,
+            rows,
+            estimate: Duration::from_nanos(estimate_ns as u64),
+        })
+    }
+
+    /// 构建场景（[`SceneJob::build`] 的别名；在后台线程调用）。
+    pub fn build_scene(job: SceneJob, fonts: &dyn Fonts) -> ChartScene {
+        job.build(fonts)
+    }
+
+    /// 宿主准备在后台构建 `job`（事件处理里调用）。已有构建在进行时返回 `false`（宿主丢弃这个任务；
+    /// 进行中的结果回来后 [`Chart::show_scene`] 会按最新输入再给一次）。
+    pub fn begin_build(&mut self, job: &SceneJob) -> bool {
+        if self.building.is_some() {
+            return false;
+        }
+        self.building = Some(job.generation);
+        true
+    }
+
+    /// 后台构建失败（任务被取消、崩溃）：清掉进行中的标记，下一帧重新请求。
+    pub fn abandon_build(&mut self, generation: u64) {
+        if self.building == Some(generation) {
+            self.building = None;
+        }
+    }
+
+    /// 换入构建好的场景（O(1)；事件处理里调用）。比当前场景旧的丢弃，返回是否换入。
+    /// 数据变了且开启了 update 动画、并且这张图足够小（逐帧插值的细分在同步预算内）时播放动画。
+    pub fn accept_scene(&mut self, scene: ChartScene, now: Instant) -> bool {
+        if self.building == Some(scene.generation) {
+            self.building = None;
+        }
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|s| s.generation > scene.generation)
+        {
+            return false;
+        }
+        if scene.timings.layout > Duration::ZERO {
+            self.learn_build_time(scene.timings.total(), scene.rows);
+        }
+        self.note_missing(scene.missing_images.clone());
+        let animate = scene.timings.record + scene.timings.tessellate <= self.sync_budget;
+        let data_changed = self
+            .scene
+            .as_ref()
+            .is_some_and(|s| s.key.prepared != scene.key.prepared);
+        let old_plan = self.plan.replace(scene.plan.clone());
+        // 同步接口（`paint` / `show`）的缓存基于旧布局：作废。
+        self.plan_key = None;
+        let old_cache = self.cache.take();
+        if self.first {
+            self.first = false;
+            if self.animate_enter && animate {
+                self.anim.enter(&scene.plan, now);
+            }
+        } else if data_changed
+            && self.animate_updates
+            && animate
+            && let Some(old) = &old_plan
+        {
+            self.anim.update(old, &scene.plan, now);
+        }
+        let old_scene = self.scene.replace(Arc::new(scene));
+        let old_placed = self.placed.take();
+        // 大图的旧网格 / 旧布局有几十 MB：在后台释放，事件处理保持 O(1)。
+        build::drop_in_background((old_scene, old_plan, old_placed, old_cache));
+        true
+    }
+
+    /// 当前场景平移到 `origin` 的形状（原点不变时复用）。
+    fn placed_output(&mut self, origin: Pos2) -> Option<Arc<Output>> {
+        let scene = self.scene.as_ref()?;
+        if origin == scene.origin {
+            return Some(scene.output.clone());
+        }
+        if let Some((o, generation, out)) = &self.placed
+            && *o == origin
+            && *generation == scene.generation
+        {
+            return Some(out.clone());
+        }
+        let out = Arc::new(build::translate(
+            &scene.output,
+            (origin - scene.origin).to_pos2(),
+        ));
+        self.placed = Some((origin, scene.generation, out.clone()));
+        Some(out)
+    }
+
+    /// 在 egui 里显示（场景版）：分配区域、处理输入、画当前场景。
+    ///
+    /// - 场景过期且估计耗时在同步预算内：同帧构建（小图 resize 没有延迟）；
+    /// - 否则 [`ChartResponse::build`] 给出任务，宿主在后台构建后 [`Chart::accept_scene`]；
+    ///   期间继续画旧场景（大图 resize 时文字、轴晚 1～2 帧）；
+    /// - UI 线程每帧只做 `Arc` 克隆和 `painter.add`（原点变了时平移一次）。动画进行中的帧仍在
+    ///   UI 线程插值细分（只对小图开启，GPU 化在 P6）。
+    pub fn show_scene(
+        &mut self,
+        ui: &mut egui::Ui,
+        size: Vec2,
+        state: &ChartState,
+    ) -> ChartResponse {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if response.clicked() {
+            response.request_focus();
+        }
+        let now = Instant::now();
+        let ctx = ui.ctx().clone();
+        let ppp = ctx.pixels_per_point();
+        let mut build = None;
+        if let Some(job) = self.scene_job(rect, state, ppp, now) {
+            if job.estimate <= self.sync_budget {
+                let scene = job.build(&ctx);
+                self.accept_scene(scene, now);
+            } else {
+                build = Some(job);
+            }
+        }
+        let painter = ui.painter_at(rect);
+        let frame = self
+            .plan
+            .as_ref()
+            .and_then(|plan| self.anim.frame(plan, now));
+        let out = match (frame, self.plan.clone()) {
+            (Some(frame), Some(plan)) => {
+                let (mut out, _, _) = build::render(
+                    &plan,
+                    size,
+                    state,
+                    &self.options,
+                    Some(self.inner.images()),
+                    &ctx,
+                    ppp,
+                    Some(&frame),
+                );
+                build::translate_in_place(&mut out, rect.min);
+                Some(Arc::new(out))
+            }
+            _ => self.placed_output(rect.min),
+        };
+        match out {
+            Some(out) => {
+                for (clip, shape) in out.iter() {
+                    painter
+                        .with_clip_rect(clip.intersect(rect))
+                        .add(shape.clone());
+                }
+            }
+            None if self.inner.error().is_some() => {
+                for (clip, shape) in self.error_output(&ctx, rect) {
+                    painter.with_clip_rect(clip.intersect(rect)).add(shape);
+                }
+            }
+            None => {}
+        }
+        let actions = match &self.plan {
+            Some(plan) => crate::interact::from_egui(plan, state, &response, rect, ui),
+            None => Vec::new(),
+        };
+        if let Some(plan) = &self.plan {
+            let mut overlay = Canvas::new(&ctx, self.options.metrics, ppp, rect);
+            crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
+            for (clip, shape) in overlay.finish() {
+                painter.with_clip_rect(clip).add(shape);
+            }
+        }
+        let next_frame = self.next_frame(now);
+        ChartResponse {
+            response,
+            actions,
+            next_frame,
+            build,
+        }
     }
 }

@@ -1,0 +1,342 @@
+//! 场景构建：布局 + 图元 + 细分，可以在后台线程跑（[`SceneJob::build`]），结果 [`ChartScene`] 交回 UI 线程。
+//!
+//! 流程（设计见 `docs/eguichart-gpu-design.md` §3.1、§5）：
+//!
+//! ```text
+//! UI 线程  Chart::show_scene ── 场景过期 ──> SceneJob（Arc<Prepared>、尺寸、状态、ppp；O(1) 克隆）
+//!            ├ 估计耗时 ≤ 同步预算：当场 build（小图同帧重新布局，没有延迟）
+//!            └ 否则：ChartResponse::build 交给宿主 → Chart::begin_build → 后台 SceneJob::build
+//!                    → 宿主事件（gsdv 的 AppEvent::ChartSceneReady）→ Chart::accept_scene（O(1)）
+//! ```
+//!
+//! UI 线程每帧只画已有场景的形状（`Arc` 克隆；原点变了才平移一次并缓存）。
+
+use crate::animate;
+use crate::canvas::{Output, TessSink};
+use crate::layout::{LayoutOptions, layout};
+use crate::paint::{PaintInput, paint_plan};
+use crate::plan::Plan;
+use crate::scene::{SceneIr, SceneSink};
+use crate::text::Fonts;
+use egui::{Pos2, Rect, Vec2};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use termchart::image::ImageStore;
+use termchart::model::Prepared;
+use termchart::state::ChartState;
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// 全局递增的构建代数（不同图表之间也不重复，过期结果按它丢弃）。
+pub(crate) fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 场景的输入摘要：相同就不必重建。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SceneKey {
+    pub(crate) prepared: usize,
+    pub(crate) size: (u32, u32),
+    pub(crate) layout: u64,
+    pub(crate) metrics: (u32, u32),
+    pub(crate) style: u64,
+    pub(crate) ppp: u32,
+    pub(crate) images: u64,
+}
+
+impl SceneKey {
+    /// 布局相同（只有样式 / ppp / 图片变了时可以复用布局）。
+    pub(crate) fn same_layout(&self, other: &SceneKey) -> bool {
+        self.prepared == other.prepared
+            && self.size == other.size
+            && self.layout == other.layout
+            && self.metrics == other.metrics
+    }
+}
+
+/// 一次构建各阶段的耗时（基准分列、同步 / 后台判断都用它）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneTimings {
+    /// 像素布局（G2 computeLayout、刻度、标签、图例）。复用布局时为 0。
+    pub layout: Duration,
+    /// 场景构建：图元记录成 [`SceneIr`]（没要求 IR 时为 0）。
+    pub record: Duration,
+    /// 细分成 egui 形状（CPU 路径）。
+    pub tessellate: Duration,
+}
+
+impl SceneTimings {
+    /// 总耗时。
+    pub fn total(&self) -> Duration {
+        self.layout + self.record + self.tessellate
+    }
+}
+
+/// 构建好的场景：布局、CPU 路径的形状、可选的图元 IR（局部坐标，原点为图表左上角）。
+pub struct ChartScene {
+    /// 输入摘要。
+    pub key: SceneKey,
+    /// 构建代数（[`SceneJob::generation`]）。
+    pub generation: u64,
+    /// 布局（交互、tooltip 用）。
+    pub plan: Arc<Plan>,
+    /// 细分好的形状（已平移到 [`ChartScene::origin`]）。
+    pub output: Arc<Output>,
+    /// `output` 所在的原点（构建请求时图表的左上角；之后原点变了由 UI 线程平移一份并缓存）。
+    pub origin: Pos2,
+    /// 图元 IR（[`SceneJob::with_ir`] 要求时才有；GPU 后端从 P2 起消费）。
+    pub ir: Option<SceneIr>,
+    /// 绘制时发现还缺的图片地址。
+    pub missing_images: Vec<String>,
+    /// 有图片还在后台解码（解码完成后需要重建）。
+    pub pending_images: bool,
+    /// 各阶段耗时。
+    pub timings: SceneTimings,
+    /// 数据行数（耗时模型用）。
+    pub rows: usize,
+}
+
+impl std::fmt::Debug for ChartScene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChartScene")
+            .field("generation", &self.generation)
+            .field("shapes", &self.output.len())
+            .field("timings", &self.timings)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 一次场景构建的全部输入（`Send`，克隆便宜）。由 [`crate::Chart::show_scene`] /
+/// [`crate::Chart::scene_job`] 产生，在任意线程 [`SceneJob::build`]。
+#[derive(Clone)]
+pub struct SceneJob {
+    pub(crate) prepared: Arc<Prepared>,
+    pub(crate) size: Vec2,
+    pub(crate) origin: Pos2,
+    pub(crate) state: ChartState,
+    pub(crate) options: LayoutOptions,
+    pub(crate) images: ImageStore,
+    pub(crate) ppp: f32,
+    pub(crate) key: SceneKey,
+    pub(crate) generation: u64,
+    pub(crate) reuse_plan: Option<Arc<Plan>>,
+    pub(crate) record_ir: bool,
+    pub(crate) rows: usize,
+    pub(crate) estimate: Duration,
+}
+
+impl std::fmt::Debug for SceneJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneJob")
+            .field("generation", &self.generation)
+            .field("size", &self.size)
+            .field("rows", &self.rows)
+            .field("estimate", &self.estimate)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for SceneJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.key == other.key
+    }
+}
+
+impl SceneJob {
+    /// 构建代数（结果 [`ChartScene::generation`] 相同）。
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 数据行数。
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// 估计耗时（按这张图上次构建的每行耗时；没有历史时用保守的默认值）。
+    pub fn estimate(&self) -> Duration {
+        self.estimate
+    }
+
+    /// 同时记录图元 IR（GPU 后端、基准用）。
+    pub fn with_ir(mut self, on: bool) -> SceneJob {
+        self.record_ir = on;
+        self
+    }
+
+    /// 构建（布局 + 图元 + 细分）。可在后台线程调用；`fonts` 一般是 `egui::Context`（`Send + Sync`）。
+    pub fn build(self, fonts: &dyn Fonts) -> ChartScene {
+        let t = Instant::now();
+        let reused = self.reuse_plan.is_some();
+        let plan = match self.reuse_plan {
+            Some(plan) => plan,
+            None => Arc::new(layout(
+                &self.prepared,
+                self.size,
+                &self.state,
+                fonts,
+                &self.options,
+            )),
+        };
+        let layout_time = if reused { Duration::ZERO } else { t.elapsed() };
+        let mut timings = SceneTimings {
+            layout: layout_time,
+            ..SceneTimings::default()
+        };
+        let (mut output, ir, pending_images, missing_images) = if self.record_ir {
+            let t = Instant::now();
+            let (ir, pending, missing) = record(
+                &plan,
+                self.size,
+                &self.state,
+                &self.options,
+                Some(&self.images),
+                fonts,
+                self.ppp,
+            );
+            timings.record = t.elapsed();
+            let t = Instant::now();
+            let mut sink = TessSink::new(fonts, self.options.metrics, self.ppp, ir.base_clip);
+            sink.images = Some(&self.images);
+            ir.replay(&mut sink);
+            let output = sink.finish();
+            timings.tessellate = t.elapsed();
+            (output, Some(ir), pending, missing)
+        } else {
+            let t = Instant::now();
+            let (output, pending, missing) = render(
+                &plan,
+                self.size,
+                &self.state,
+                &self.options,
+                Some(&self.images),
+                fonts,
+                self.ppp,
+                None,
+            );
+            timings.tessellate = t.elapsed();
+            (output, None, pending, missing)
+        };
+        translate_in_place(&mut output, self.origin);
+        ChartScene {
+            key: self.key,
+            generation: self.generation,
+            plan,
+            output: Arc::new(output),
+            origin: self.origin,
+            ir,
+            missing_images,
+            pending_images,
+            timings,
+            rows: self.rows,
+        }
+    }
+}
+
+/// 在后台线程释放 `value`（旧场景、旧布局：大图的网格和图元有几十 MB，在 UI 线程释放要几毫秒）。
+/// 一个常驻线程按顺序释放；线程起不来时就地释放。
+pub fn drop_in_background<T: Send + 'static>(value: T) {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Sender, channel};
+    type Garbage = Box<dyn Send>;
+    static DROPPER: std::sync::OnceLock<Option<Mutex<Sender<Garbage>>>> =
+        std::sync::OnceLock::new();
+    let dropper = DROPPER.get_or_init(|| {
+        let (tx, rx) = channel::<Garbage>();
+        std::thread::Builder::new()
+            .name("eguichart-drop".into())
+            .spawn(move || while rx.recv().is_ok() {})
+            .ok()
+            .map(|_| Mutex::new(tx))
+    });
+    if let Some(tx) = dropper
+        && let Ok(tx) = tx.lock()
+    {
+        let _ = tx.send(Box::new(value));
+    }
+}
+
+/// 数据行数（全部视图的全部 mark）。
+pub(crate) fn rows(prepared: &Prepared) -> usize {
+    prepared
+        .views
+        .iter()
+        .flat_map(|v| v.marks.iter())
+        .map(|m| m.state.index.len())
+        .sum()
+}
+
+/// 画布范围：图表局部坐标，四周放宽（越界的标签、tooltip 由宿主裁剪）。
+pub(crate) fn local_clip(size: Vec2) -> Rect {
+    Rect::from_min_size(Pos2::ZERO, size).expand(4096.0)
+}
+
+/// 用 CPU 路径画一张布局（局部坐标）：返回形状、是否有图片在解码、还缺的图片。
+pub(crate) fn render(
+    plan: &Plan,
+    size: Vec2,
+    state: &ChartState,
+    options: &LayoutOptions,
+    images: Option<&ImageStore>,
+    fonts: &dyn Fonts,
+    ppp: f32,
+    frame: Option<&animate::Frame>,
+) -> (Output, bool, Vec<String>) {
+    let mut canvas = TessSink::new(fonts, options.metrics, ppp, local_clip(size));
+    canvas.images = images;
+    let input = PaintInput {
+        plan,
+        styles: &plan.styles,
+        state,
+        animated: frame.map(|f| f.elements.as_slice()),
+        alpha: frame.map(|f| f.alpha.as_slice()),
+    };
+    paint_plan(&input, &mut canvas);
+    let pending = canvas.pending_images;
+    let missing = std::mem::take(&mut canvas.missing_images);
+    (canvas.finish(), pending, missing)
+}
+
+/// 把一张布局记录成图元 IR（局部坐标）。
+pub(crate) fn record(
+    plan: &Plan,
+    size: Vec2,
+    state: &ChartState,
+    options: &LayoutOptions,
+    images: Option<&ImageStore>,
+    fonts: &dyn Fonts,
+    ppp: f32,
+) -> (SceneIr, bool, Vec<String>) {
+    let mut sink = SceneSink::new(fonts, options.metrics, ppp, local_clip(size), images);
+    let input = PaintInput {
+        plan,
+        styles: &plan.styles,
+        state,
+        animated: None,
+        alpha: None,
+    };
+    paint_plan(&input, &mut sink);
+    let pending = sink.pending_images;
+    let missing = std::mem::take(&mut sink.missing_images);
+    (sink.finish(), pending, missing)
+}
+
+/// 把局部坐标的形状平移到 `origin`（复制一份）。
+pub(crate) fn translate(out: &Output, origin: Pos2) -> Output {
+    let mut out = out.clone();
+    translate_in_place(&mut out, origin);
+    out
+}
+
+/// 原地把局部坐标的形状平移到 `origin`（原点为零时不动）。
+pub(crate) fn translate_in_place(out: &mut Output, origin: Pos2) {
+    let delta = origin.to_vec2();
+    if delta == Vec2::ZERO {
+        return;
+    }
+    for (clip, shape) in out {
+        *clip = clip.translate(delta);
+        shape.translate(delta);
+    }
+}

@@ -27,6 +27,7 @@
 
 pub mod animate;
 pub mod axis;
+pub mod build;
 pub mod canvas;
 pub mod chart;
 pub mod facet;
@@ -51,7 +52,8 @@ pub mod text;
 pub mod theme;
 pub mod tooltip;
 
-pub use chart::{Chart, ChartResponse};
+pub use build::{ChartScene, SceneJob, SceneTimings};
+pub use chart::{Chart, ChartResponse, DEFAULT_SYNC_BUDGET};
 pub use termchart::{Action, ChartState, Input, Key, Opt, Table, Value, opt};
 pub use text::TextMetrics;
 
