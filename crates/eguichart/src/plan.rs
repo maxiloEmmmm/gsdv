@@ -424,23 +424,47 @@ impl ColumnMark {
         Arc::from(format!("{}{}", self.key_prefix(), self.cols.rows[i]))
     }
 
-    /// 第 `i` 项的坐标（px）。
+    /// 第 `i` 项的第一个点（px）。
     pub fn point(&self, i: usize) -> Pos2 {
-        let (x, y) = self.cols.points[i];
+        let (x, y) = self.cols.points[i * self.cols.stride];
         Pos2::new(x, y)
     }
 
-    /// 第 `i` 项是否在 `p` 处命中（与点类图元的 `interact::hit` 相同：圆心距离 ≤ 大小 + 3）。
+    /// 第 `i` 项是否在 `p` 处命中，与同一图元的 `interact::hit` 相同：点类按圆心距离 ≤ 大小 + 3，
+    /// 矩形类（4 个点）按点在多边形内。
     pub fn hit(&self, i: usize, p: Pos2) -> bool {
-        (self.point(i) - p).length() <= self.cols.sizes[i] + 3.0
+        if self.cols.stride == 1 {
+            return (self.point(i) - p).length() <= self.cols.sizes[i] + 3.0;
+        }
+        let mut poly = [Pos2::ZERO; 4];
+        for (d, &(x, y)) in poly.iter_mut().zip(self.cols.item_points(i)) {
+            *d = Pos2::new(x, y);
+        }
+        crate::interact::in_poly(p, &poly)
     }
 
     /// 把第 `i` 项实例化成完整的 [`Element`]（悬停、tooltip；按行现算 tooltip，微秒级）。
     pub fn element(&self, i: usize, id: u32, scales: &[Scale]) -> Element {
         let rep = &self.cols.classes[self.cols.class_of(i)];
         let row = self.cols.rows[i];
-        let (x, y) = self.cols.points[i];
-        let (x, y) = (f64::from(x), f64::from(y));
+        let points: Vec<(f64, f64)> = self
+            .cols
+            .item_points(i)
+            .iter()
+            .map(|&(x, y)| (f64::from(x), f64::from(y)))
+            .collect();
+        let bbox = points
+            .iter()
+            .filter(|p| !p.0.is_nan() && !p.1.is_nan())
+            .fold(
+                (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+            );
         let (view, mark) = &*self.source;
         let st = &mark.state;
         let (title, items) = termchart::layout::row_tooltip(view, mark, scales, row, rep.color);
@@ -448,9 +472,14 @@ impl ColumnMark {
             id,
             key: self.key(i),
             index: row,
-            points: vec![(x, y)],
-            norm: Vec::new(),
-            bbox: (x, y, x, y),
+            points,
+            // 列式 mark 只用于直角坐标：矩形类的绘制只看 `norm` 的点数，点类不用它。
+            norm: if self.cols.stride == 1 {
+                Vec::new()
+            } else {
+                rep.norm.clone()
+            },
+            bbox,
             size: f64::from(self.cols.sizes[i]),
             color_value: st.value("color", row),
             x_value: st.value("x", row),

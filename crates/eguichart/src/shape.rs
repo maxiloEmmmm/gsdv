@@ -117,6 +117,20 @@ fn paint_element(
     if crate::gtree::paint_custom(el, st, kind, opts, view, canvas) {
         return;
     }
+    paint_plain(el, st, kind, opts, view, canvas, neighbors);
+}
+
+/// [`paint`] 去掉自定义形状（`gtree::paint_custom`）这一步：列式 mark 每个视觉类先用 [`has_custom`]
+/// 判断一次，逐项直接走这里（结果相同，省掉逐项的形状查找）。
+pub(crate) fn paint_plain(
+    el: &Element,
+    st: &ElemStyle,
+    kind: &str,
+    opts: &Opt,
+    view: &ViewPlan,
+    canvas: &mut dyn Sink<'_>,
+    neighbors: (Option<&Element>, Option<&Element>),
+) {
     let shape: &str = &el.shape;
     if matches!(shape, "funnel" | "pyramid") && el.points.len() >= 4 {
         return paint_funnel(el, st, view, canvas, neighbors);
@@ -1011,23 +1025,13 @@ fn paint_pack_circle(el: &Element, st: &ElemStyle, canvas: &mut dyn Sink<'_>) {
     canvas.circle(c, radius, fill, stroke);
 }
 
-/// 图元有没有自定义形状（`gtree::paint_custom` 会接管）或 funnel 画法：列式 mark 每个视觉类判断一次，
-/// 没有时逐项直接走 [`paint_point_item`]（与 [`paint`] 结果相同，省掉逐项的形状查找）。
+/// 图元会不会被自定义形状（`gtree::paint_custom`）接管，或者要看相邻图元（funnel / pyramid）：
+/// 这样的视觉类不走列式快路径。
 pub(crate) fn has_custom(el: &Element, kind: &str) -> bool {
-    kind != "point"
+    matches!(kind, "gauge" | "shape")
         || el.shape.is_empty()
         || matches!(&*el.shape, "funnel" | "pyramid")
         || termchart::shape::lookup(&format!("{kind}.{}", el.shape)).is_some()
-}
-
-/// 画一个点（[`paint`] 对 point mark、无自定义形状时的分支）。
-pub(crate) fn paint_point_item(
-    el: &Element,
-    st: &ElemStyle,
-    view: &ViewPlan,
-    canvas: &mut dyn Sink<'_>,
-) {
-    paint_point(el, st, view, canvas);
 }
 
 fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {

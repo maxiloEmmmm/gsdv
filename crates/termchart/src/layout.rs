@@ -2265,6 +2265,17 @@ fn channel_values<'a>(
                     }
                 }
             },
+            // 离散比例尺（band / point / ordinal）上的数值列：同一个值映射结果相同，按值记住，
+            // 省掉逐行构造 Value 和比例尺里按字符串 key 的查找。
+            (crate::data::Column::Num(nums), false) => {
+                let mut memo: HashMap<u64, f64> = HashMap::new();
+                for &r in &st.index {
+                    let x = nums[r as usize];
+                    v[r as usize] = *memo
+                        .entry(x.to_bits())
+                        .or_insert_with(|| s.map(&Value::Num(x)));
+                }
+            }
             _ => {
                 for &r in &st.index {
                     v[r as usize] = s.map(&c.column.get(r as usize));
@@ -2687,17 +2698,19 @@ fn style_row_independent(key: &str, v: &Opt) -> bool {
     }
 }
 
-/// mark 是否可以走列式快路径（[`build_columns`]）：point，通道只有位置 / 颜色 / 大小 / 透明度 /
+/// mark 是否可以走列式快路径（[`build_columns`]）：point / interval / cell，通道只有位置 / 颜色 / 大小 / 透明度 /
 /// 系列 / tooltip，形状是常量，没有修饰器、动画通道、文字，样式与行无关。
 /// 行数阈值和交互（按颜色高亮等）由调用方判断。
 pub fn columns_eligible(m: &MarkPrep) -> bool {
-    if &*m.kind != "point" {
+    if !matches!(&*m.kind, "point" | "interval" | "cell") {
         return false;
     }
     let st = &m.state;
     for c in &st.channels {
         match &*c.name {
             "x" | "y" | "x1" | "y1" | "dx" | "dy" | "series" | "size" | "opacity" | "key" => {}
+            // 堆叠 / 分组的辅助通道（transform 已算进位置）。
+            n if n.starts_with('_') => {}
             "color" if !c.visual => {}
             "shape" if c.constant => {}
             n if n.starts_with("tooltip") || n.starts_with("title") => {}
@@ -2719,8 +2732,8 @@ pub fn columns_eligible(m: &MarkPrep) -> bool {
         })
 }
 
-/// 列式快路径：大 point mark 不逐行建 [`Element`]，直接从比例尺映射后的通道得到每项的坐标、大小和
-/// 视觉类。每个视觉类（颜色、透明度相同的行）按代表行完整求值一个 [`Element`]（与
+/// 列式快路径：大 point / interval / cell mark 不逐行建 [`Element`]，直接从比例尺映射后的通道
+/// （point）或 mark 的几何（interval / cell，每项 4 个点）得到每项的坐标、大小和视觉类。每个视觉类（颜色、透明度相同的行）按代表行完整求值一个 [`Element`]（与
 /// [`build_elements_with`] 同一份代码），tooltip 按行现算（[`row_tooltip`]）。
 ///
 /// 结果与 [`build_elements_with`] 逐项相同：第 `i` 项的坐标等于对应图元的 `points[0]`（转成
@@ -2754,7 +2767,23 @@ pub fn build_columns(
         pixel: options.pixel,
         pixel_ratio: options.pixel_ratio,
     };
-    let pos = crate::mark::PointPositions::new(&ctx)?;
+    // point 逐行算位置（不建 Geom）；interval / cell 用 mark 自己的几何（每项 4 个点）。
+    let points_only = &*m.kind == "point";
+    let pos = if points_only {
+        Some(crate::mark::PointPositions::new(&ctx)?)
+    } else {
+        None
+    };
+    let mut geoms = Vec::new();
+    if !points_only {
+        m.mark.geometry(&ctx, &mut geoms);
+        if geoms
+            .iter()
+            .any(|g| g.points.len() != 4 || !g.series.is_empty() || !g.z.is_empty())
+        {
+            return None;
+        }
+    }
     let style = st.opts.get("style");
     let color_scale = by_name.get("color").copied();
     let color_col = st.channel("color").map(|c| c.column.clone());
@@ -2768,10 +2797,16 @@ pub fn build_columns(
         .num()
         .or_else(|| style.get("size").num())
         .unwrap_or(3.0);
-    let n = st_ref.index.len();
+    let n = if points_only {
+        st_ref.index.len()
+    } else {
+        geoms.len()
+    };
+    let stride = if points_only { 1 } else { 4 };
     let mut out = Columns {
         rows: Vec::with_capacity(n),
-        points: Vec::with_capacity(n),
+        stride,
+        points: Vec::with_capacity(n * stride),
         sizes: Vec::with_capacity(n),
         class: Vec::new(),
         classes: Vec::new(),
@@ -2781,16 +2816,30 @@ pub fn build_columns(
         out.class.reserve(n);
     }
     // 视觉类：（颜色比例尺的映射结果，颜色值是否缺失，透明度）→ 下标。
+    let mut color_memo: HashMap<u64, Option<Rgb>> = HashMap::new();
     let mut class_of: HashMap<(Option<Rgb>, bool, u64), u32> = HashMap::new();
     let mut reps: Vec<u32> = Vec::new();
-    for &i in &st_ref.index {
-        let r = i as usize;
-        let Some(p) = pos.at(r) else {
-            continue;
+    let mut geoms = geoms.into_iter();
+    let mut rows = st_ref.index.iter();
+    loop {
+        let i = if let Some(pos) = &pos {
+            let Some(&i) = rows.next() else { break };
+            let Some(p) = pos.at(i as usize) else {
+                continue;
+            };
+            let (x, y) = coord.map(p);
+            out.points.push((x as f32, y as f32));
+            i
+        } else {
+            let Some(g) = geoms.next() else { break };
+            for &p in &g.points {
+                let (x, y) = coord.map(p);
+                out.points.push((x as f32, y as f32));
+            }
+            g.index
         };
-        let (x, y) = coord.map(p);
+        let r = i as usize;
         out.rows.push(i);
-        out.points.push((x as f32, y as f32));
         let size = match size_scale {
             Some(s) => {
                 let v = s.map(&size_col.as_ref().map_or(Value::Null, |c| c.get(r)));
@@ -2802,7 +2851,13 @@ pub fn build_columns(
         if classed {
             let v = color_col.as_ref().map_or(Value::Null, |c| c.get(r));
             let unknown = matches!(v, Value::Null) || matches!(v, Value::Num(n) if n.is_nan());
-            let color = color_scale.and_then(|s| s.map_color(&v));
+            // 数值颜色按值记住映射结果（连续色带逐行插值较慢，热力图的值通常重复很多）。
+            let color = match (&v, color_scale) {
+                (Value::Num(x), Some(s)) => *color_memo
+                    .entry(x.to_bits())
+                    .or_insert_with(|| s.map_color(&v)),
+                _ => color_scale.and_then(|s| s.map_color(&v)),
+            };
             let opacity = opacity_scale.map_or(0, |s| {
                 s.map(&opacity_col.as_ref().map_or(Value::Null, |c| c.get(r)))
                     .to_bits()
@@ -2826,8 +2881,19 @@ pub fn build_columns(
         return Some(out);
     }
     // 代表行按 build_elements_with 完整求值（颜色、透明度、形状、纹理、tooltip 规则）。
+    // 代表行抽成一张小表（比例尺已定，映射与原表逐行相同），不再把整列重新映射一遍。
     let mut rep_mark = m.clone();
-    rep_mark.state.index = reps;
+    let len = st.data.len();
+    let compact = st.channels.iter().all(|c| c.column.len() == len);
+    if compact {
+        rep_mark.state.data = Arc::new(st.data.take(&reps));
+        for c in &mut rep_mark.state.channels {
+            c.column = Arc::new(c.column.take(&reps));
+        }
+        rep_mark.state.index = (0..reps.len() as u32).collect();
+    } else {
+        rep_mark.state.index = reps.clone();
+    }
     let mut series_values = HashMap::new();
     build_elements_with(
         vi,
@@ -2843,11 +2909,32 @@ pub fn build_columns(
         options,
     );
     let ok = out.classes.len() == rep_mark.state.index.len()
-        && out
-            .classes
-            .iter()
-            .all(|e| e.texture.is_none() && e.point_colors.is_empty() && e.anim.is_none());
-    ok.then_some(out)
+        && out.classes.iter().all(|e| {
+            e.texture.is_none()
+                && e.point_colors.is_empty()
+                && e.anim.is_none()
+                && e.points.len() == stride
+                && !matches!(&*e.shape, "funnel" | "pyramid")
+        });
+    if !ok {
+        return None;
+    }
+    // 按代表行排回视觉类的顺序（几何不一定按 index 顺序输出），`index` 换回原表的行号。
+    let slot: HashMap<u32, usize> = if compact {
+        (0..reps.len()).map(|j| (j as u32, j)).collect()
+    } else {
+        reps.iter().enumerate().map(|(j, &r)| (r, j)).collect()
+    };
+    let mut ordered: Vec<Option<Element>> = vec![None; reps.len()];
+    for mut e in std::mem::take(&mut out.classes) {
+        let j = *slot.get(&e.index)?;
+        e.index = reps[j];
+        if ordered[j].replace(e).is_some() {
+            return None;
+        }
+    }
+    out.classes = ordered.into_iter().collect::<Option<Vec<_>>>()?;
+    Some(out)
 }
 
 /// 第 `row` 行的 tooltip（标题，项）：与 [`build_elements_with`] 给这一行的图元算的相同。

@@ -262,13 +262,29 @@ impl ViewIndex {
                 });
                 boxes.reserve(cm.cols.len());
                 for i in 0..cm.cols.len() {
-                    let (c, r) = (cm.point(i), cm.cols.sizes[i] + 3.0);
-                    let reach = if r == f32::INFINITY {
-                        Reach::Always
-                    } else if r.is_nan() || r < 0.0 || !c.is_finite() {
-                        Reach::Never
+                    let reach = if cm.cols.stride != 1 {
+                        // 多边形：外框；有非有限点时无法界定（与 `reach` 的三点以上分支相同）。
+                        let mut b = Rect::NOTHING;
+                        let mut finite = true;
+                        for &(x, y) in cm.cols.item_points(i) {
+                            let q = pos2(x, y);
+                            finite &= q.is_finite();
+                            b.extend_with(q);
+                        }
+                        if finite {
+                            Reach::Box(expand(b, 0.0))
+                        } else {
+                            Reach::Always
+                        }
                     } else {
-                        Reach::Box(expand(Rect::from_center_size(c, egui::Vec2::ZERO), r))
+                        let (c, r) = (cm.point(i), cm.cols.sizes[i] + 3.0);
+                        if r == f32::INFINITY {
+                            Reach::Always
+                        } else if r.is_nan() || r < 0.0 || !c.is_finite() {
+                            Reach::Never
+                        } else {
+                            Reach::Box(expand(Rect::from_center_size(c, egui::Vec2::ZERO), r))
+                        }
                     };
                     match reach {
                         Reach::Never => {}

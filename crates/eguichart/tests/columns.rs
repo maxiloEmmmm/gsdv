@@ -68,7 +68,36 @@ fn specs() -> Vec<String> {
         // 用户 tooltip。
         p(r#""encode":{"x":"x","y":"y","color":"c"},
             "tooltip":{"title":"k","items":[{"field":"z","name":"Z"}]}"#),
+        // 分组 + 堆叠柱（每项 4 个点）。
+        mark(
+            "interval",
+            r#""encode":{"x":"k","y":"z","color":"c"},
+            "transform":[{"type":"stackY"}],"style":{"radius":2,"inset":0.5}"#,
+        ),
+        mark(
+            "interval",
+            r#""encode":{"x":"k","y":"z","color":"c"},
+            "transform":[{"type":"dodgeX"}],"style":{"stroke":"white","lineWidth":1}"#,
+        ),
+        // 转置的柱。
+        mark(
+            "interval",
+            r#""encode":{"x":"c","y":"s","color":"o"},
+            "coordinate":{"transform":[{"type":"transpose"}]}"#,
+        ),
+        // 热力格。
+        mark(
+            "cell",
+            r#""encode":{"x":"k","y":"c","color":"z"},"style":{"inset":1}"#,
+        ),
     ]
+}
+
+fn mark(kind: &str, rest: &str) -> String {
+    format!(
+        r#"{{"type":"{kind}","data":{},"animate":false,{rest}}}"#,
+        rows(600)
+    )
 }
 
 fn chart(spec: &str, columns_min: usize) -> Chart {

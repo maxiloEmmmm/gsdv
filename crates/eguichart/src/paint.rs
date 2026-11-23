@@ -270,18 +270,12 @@ fn paint_columns(
     let mut scratch: Vec<Option<Element>> = vec![None; cols.classes.len()];
     let mut styled: std::collections::HashMap<(usize, u8), ElemStyle> =
         std::collections::HashMap::new();
-    let custom: Vec<bool> = cols
-        .classes
-        .iter()
-        .map(|el| crate::shape::has_custom(el, kind))
-        .collect();
     canvas.set_alpha(1.0);
     for i in 0..cols.len() {
         let c = cols.class_of(i);
         let el = scratch[c].get_or_insert_with(|| cols.classes[c].clone());
-        let (x, y) = cols.points[i];
-        if let Some(p) = el.points.first_mut() {
-            *p = (f64::from(x), f64::from(y));
+        for (d, &(x, y)) in el.points.iter_mut().zip(cols.item_points(i)) {
+            *d = (f64::from(x), f64::from(y));
         }
         el.size = f64::from(cols.sizes[i]);
         el.index = cols.rows[i];
@@ -296,11 +290,7 @@ fn paint_columns(
                 .entry((c, s as u8))
                 .or_insert_with(|| apply_state(&cm.styles[c], s, opts)),
         };
-        if custom[c] {
-            crate::shape::paint(el, st, kind, opts, view, canvas, (None, None));
-        } else {
-            crate::shape::paint_point_item(el, st, view, canvas);
-        }
+        crate::shape::paint_plain(el, st, kind, opts, view, canvas, (None, None));
     }
     canvas.set_alpha(1.0);
 }

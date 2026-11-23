@@ -43,7 +43,7 @@ fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (a + ab * t - p).length()
 }
 
-fn in_poly(p: Pos2, poly: &[Pos2]) -> bool {
+pub(crate) fn in_poly(p: Pos2, poly: &[Pos2]) -> bool {
     let mut inside = false;
     let n = poly.len();
     let mut j = n.wrapping_sub(1);

@@ -478,6 +478,10 @@ fn layout_view(
             && mk.state.index.len() >= columns_min
             && let Some(cols) =
                 tl::build_columns(vi, mi, view, mk, &scales, &coord, kind, state, options)
+            && !cols
+                .classes
+                .iter()
+                .any(|e| crate::shape::has_custom(e, &mk.kind))
         {
             push_columns(plan, vi, mi, view, mk, cols, &theme);
             mark_ranges.push(start..start);

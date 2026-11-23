@@ -238,12 +238,15 @@ pub struct Element {
     pub packed: Option<f64>,
 }
 
-/// 列式快路径的结果（`layout::build_columns`）：大 point mark 每行一项，不建 [`Element`]。
+/// 列式快路径的结果（`layout::build_columns`）：大 point / interval / cell mark 每行一项，不建 [`Element`]。
 #[derive(Debug, Clone, Default)]
 pub struct Columns {
-    /// 每项的数据行（按 index 顺序，跳过 x / y 缺失的行）。
+    /// 每项的数据行（按几何的顺序，跳过 x / y 缺失的行）。
     pub rows: Vec<u32>,
-    /// 每项的坐标（坐标系单位，像素后端是 px）：与对应图元的 `points[0]` 相同（转成 f32）。
+    /// 每项的点数（point 1，interval / cell 4）。
+    pub stride: usize,
+    /// 每项的坐标（坐标系单位，像素后端是 px），第 `i` 项是 `points[i * stride..(i + 1) * stride]`：
+    /// 与对应图元的 `points` 相同（转成 f32）。
     pub points: Vec<(f32, f32)>,
     /// 每项的大小（与对应图元的 `size` 相同）。
     pub sizes: Vec<f32>,
@@ -262,6 +265,11 @@ impl Columns {
     /// 没有项。
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// 第 `i` 项的点。
+    pub fn item_points(&self, i: usize) -> &[(f32, f32)] {
+        &self.points[i * self.stride..(i + 1) * self.stride]
     }
 
     /// 第 `i` 项的视觉类。
