@@ -899,3 +899,26 @@ authorization = "redacted"
         vec!["example-provider".to_string(), "never".to_string()]
     );
 }
+
+#[test]
+fn isolated_store_defaults_remote_server_off_but_keeps_explicit_setting() {
+    use std::ffi::OsStr;
+    // Real user (no GSDV_STORE_PATH): unchanged default.
+    assert_eq!(
+        default_remote_server_enabled_for(None),
+        DEFAULT_REMOTE_SERVER_ENABLED
+    );
+    assert_eq!(
+        default_remote_server_enabled_for(Some(OsStr::new(""))),
+        DEFAULT_REMOTE_SERVER_ENABLED
+    );
+    // Isolated run: off when the store says nothing.
+    assert!(!default_remote_server_enabled_for(Some(OsStr::new(
+        "/tmp/gsdv-store"
+    ))));
+    // An explicit store setting is kept either way (the serde default only fills a missing field).
+    let on: RuntimeSettings = serde_json::from_str(r#"{"remote_server_enabled": true}"#).unwrap();
+    assert!(on.remote_server_enabled);
+    let off: RuntimeSettings = serde_json::from_str(r#"{"remote_server_enabled": false}"#).unwrap();
+    assert!(!off.remote_server_enabled);
+}

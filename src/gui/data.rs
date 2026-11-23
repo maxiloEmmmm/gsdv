@@ -511,8 +511,17 @@ fn default_pomodoro_warning_remaining_percent() -> u8 {
 }
 
 /// Returns whether the remote server listens on first-run settings.
+///
+/// An isolated run (`GSDV_STORE_PATH` set: tests, demos, worktrees) defaults to off so it does not
+/// fight the user's real gsdv for the default port. An explicit store setting still wins: serde
+/// only calls this when the field is missing.
 fn default_remote_server_enabled() -> bool {
-    DEFAULT_REMOTE_SERVER_ENABLED
+    default_remote_server_enabled_for(env::var_os("GSDV_STORE_PATH").as_deref())
+}
+
+/// [`default_remote_server_enabled`] for a given `GSDV_STORE_PATH` value.
+fn default_remote_server_enabled_for(store_path: Option<&std::ffi::OsStr>) -> bool {
+    DEFAULT_REMOTE_SERVER_ENABLED && !store_path.is_some_and(|path| !path.is_empty())
 }
 
 /// Returns the first-run remote server listen host.
