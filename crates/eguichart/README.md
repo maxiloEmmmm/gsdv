@@ -34,11 +34,12 @@ for a in r.actions {
   实例化线段、圆角矩形 SDF（interval / cell / rect）、扇形 SDF（饼、环、玫瑰、径向柱）、其余几何（面积带状三角化、
   多边形 earcut + 1 px 羽化）的网格；文字仍是 egui 形状），`show_scene` 每个 GPU 层只加一个 egui-wgpu paint 回调，
   滚动 / resize 拉伸只改 32 B 的视图统一变量；超过 2 万实例的层画进层缓存纹理（场景到达时在后台分配，
-  所有图合计 64 MB，超出按最近使用回收），静止帧只贴图。
+  所有图合计 64 MB，效果图集也计在内，超出按最近使用回收层缓存），静止帧只贴图。
   效果（P4）也在 shader 里逐像素算：渐变 LUT（G2 `l(…)` / `r(…)`、CSS linear / radial / conic，含渐变描边）、
   程序化图案（dots / lines / squares、自定义图形树、`p(a)url` 图片图案）、阴影（矩形 / 圆的解析式模糊；其余形状与文字走
   离屏遮罩 + 两遍可分离高斯模糊）、透明组（`opacity` 作用于填充 + 描边整体）。CPU 路径照旧（图案画代表色、不画阴影），
-  没有效果的图不多任何 pass。
+  没有效果的图不多任何 pass。点标记（含 5 万行以内的列式点）的渐变 / 图案填充按标记轮廓逐像素着色；颜料乘实例的
+  不透明度，所以交互状态的透明度、动画的淡入淡出也作用在渐变 / 图案上。
   像素场（P5）：过绘严重的散点（≥ 10 万点且点的总面积 ≥ 绘图区 4 倍，或 `style.density: true`）画成密度图——计算着色器
   把每个点计入物理像素计数，再按圆盘核 + log（`style.densityScale: "linear"` 为线性）传递函数着色；G2 heatmap mark 按
   `HeatmapRenderer` 的径向模板 + 色带画。CPU 路径在后台算出同样的图像贴成纹理（`field::rasterize`，也是 GPU 对照的参照）；
@@ -48,7 +49,10 @@ for a in r.actions {
   fadeIn / fadeOut、scaleInX / scaleInY / scaleOutX / scaleOutY、zoomIn / zoomOut、growInX / growInY、waveIn、pathIn、
   morphing，含形状不同时按轮廓重采样的 morph、split / merge；延迟、时长、缓动按 termchart `timing`，默认 `cubicInOut`），
   GPU 路径上传成 from / to 实例 + 缓动 LUT，UI 线程每帧只带上毫秒数（计算着色器插值，与数据量无关，10 万点以上的图也动画）；
-  CPU 路径每帧只插值、细分（不重新布局）。新数据在过渡中到达时从画面上此刻的样子接着走。`EGUICHART_ANIM_SLOW=<倍数>`
+  CPU 路径每帧只插值、细分（不重新布局）。新数据在过渡中到达时从画面上此刻的样子接着走。
+  数值标签按 termchart `tween_text` 过渡（后台把要显示的每个数值预排成 galley，UI 线程每帧只换 `Arc<Galley>`）；
+  渐变 / 图案图元一起 morph，颜料不同时片元按进度混合两种颜料；阴影 / 透明组动画期间照常画（效果图集在每次插值后
+  于同一个 encoder 里重画）；密度 / heatmap 的像素场换数据时新旧两个场交叉淡化（§2.19）。`EGUICHART_ANIM_SLOW=<倍数>`
   放慢动画（截图），`Chart::pin_animation` 钉住时钟（测试）。
   交互（P7）：GPU 场景按普通状态编译一次，高亮 / 选中 / 图例高亮 / 框选高亮是 GPU 上的状态 buffer（每个实例记所属图元，
   每个图元一个状态字节，shader 按 mark 的 G2 状态样式改透明度、填充、描边、线宽），UI 线程只写变化的字、不重建场景；
@@ -56,7 +60,8 @@ for a in r.actions {
   （`ChartState::active_region`，按外框中心），大图上每帧 O(1)。像素场、效果组的图退回烘焙状态（`Chart::state_baked`）。
   悬停这类小高亮集合（≤ 8 个图元）是全局统一变量里的"热集合"（悬停移动只写 64 B）；走层缓存的层（≥ 2 万实例）底图里
   热集合不算高亮、悬停移动不重画整层，悬停的图元在贴图之后的覆盖层里画（其余实例在顶点阶段剔除；§2.18）。
-  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.17。
+  tooltip 按视图主题树的 `tooltip` 着色：深色主题用 G2 `dark.ts` 的 #1f1f1f × 0.95 底、#A6A6A6 文字、白色十字线。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.19。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同；
   区域查询 `interact::brushed`（框选）同样走索引。粗线按画出来的宽度命中。
 - 交互关卡（GPU 路径，`cargo test -p eguichart --release --features gpu --test interact_perf_gates -- --nocapture`）：
