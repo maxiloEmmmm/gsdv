@@ -148,6 +148,40 @@ pub fn rewrite_data(name: &str, spec: &mut Opt) {
             set_child_data(spec, 0, waterfall_links(&rows));
             set_child_data(spec, 2, waterfall_groups(&rows));
         }
+        "miserableForceCustom" => {
+            // `mockData`：边的字段改名成 s / t / v。
+            let Some(value) = spec
+                .get("children")
+                .arr()
+                .first()
+                .map(|c| c.at("data.value").clone())
+            else {
+                return;
+            };
+            let links: Vec<Opt> = value
+                .get("links")
+                .arr()
+                .iter()
+                .map(|l| {
+                    opt! {
+                        "t" => l.get("target").clone(),
+                        "s" => l.get("source").clone(),
+                        "v" => l.get("value").clone(),
+                    }
+                })
+                .collect();
+            let data = opt! {
+                "type" => "inline",
+                "value" => opt!{"links" => Opt::Arr(links), "nodes" => value.get("nodes").clone()},
+            };
+            let mut children = spec.get("children").clone();
+            if let Opt::Arr(c) = &mut children
+                && let Some(child) = c.get_mut(0)
+            {
+                child.obj_mut().set("data", data);
+            }
+            spec.obj_mut().set("children", children);
+        }
         _ => {}
     }
     if name == "countries50mWorldMapPoint" {
