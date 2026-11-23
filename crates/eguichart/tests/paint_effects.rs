@@ -411,3 +411,39 @@ fn effects_atlas_counts_in_the_texture_cache_budget() {
         "atlas released with its scene"
     );
 }
+
+/// 渐变填充的点（`n` 行，重复落在 x = 2 / 5 / 8 三个位置；n ≥ 1 万时走列式快路径）。
+fn gradient_points(n: usize) -> String {
+    let rows: Vec<String> = (0..n)
+        .map(|i| format!(r#"{{"x":{},"y":5}}"#, [2, 5, 8][i % 3]))
+        .collect();
+    format!(
+        r#"{{"type":"point","data":[{}],"encode":{{"x":"x","y":"y","size":20}},"scale":{{"x":{{"domain":[0,10]}},"y":{{"domain":[0,10]}},"size":{{"type":"identity"}}}},"axis":false,"legend":false,"style":{{"fill":"l(0) 0:#ff0000 1:#0000ff","fillOpacity":1,"density":false}}}}"#,
+        rows.join(",")
+    )
+}
+
+#[test]
+fn gradient_fills_on_points_and_columnar_points() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    for n in [3, 12_000] {
+        let mut c = Chart::from_json(&gradient_points(n)).expect("spec");
+        let img = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        if let Some(dir) = std::env::var_os("EGUICHART_PARITY_DIR").map(std::path::PathBuf::from) {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = img.save_png(&dir.join(format!("gradient_points_{n}.png")));
+        }
+        // x = 5 的点：中心在绘图区中间；左边偏红、右边偏蓝（以前整个点是代表色紫色）。
+        let (cx, cy) = (W as f32 * 0.5, H as f32 * 0.5);
+        let l = px(&img, (cx - 12.0, cy));
+        let r = px(&img, (cx + 12.0, cy));
+        println!("{n} points: left {l:?} right {r:?}");
+        assert!(l[0] > l[2] + 60.0, "{n}: left side not red: {l:?}");
+        assert!(r[2] > r[0] + 60.0, "{n}: right side not blue: {r:?}");
+    }
+}

@@ -15,6 +15,9 @@ use termchart::state::ChartState;
 
 const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
 
+/// 渐变 / 图案填充的列式点逐个按轮廓着色的上限（每个点一块覆盖率网格 + 一条颜料记录）；超过时画代表色。
+const PAINTED_POINTS_MAX: usize = 50_000;
+
 /// 图元的交互状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElemState {
@@ -544,7 +547,18 @@ fn paint_columns(
             .prims
             .iter()
             .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)));
-        match (prims.next(), prims.next()) {
+        let (first, second) = (prims.next(), prims.next());
+        // 渐变 / 图案填充的点逐个按轮廓着色（不走标记模板）；点太多时退回代表色的标记（列式快路径）。
+        let (first, second) = match (first, second) {
+            (Some(Prim::Painted { cpu, .. }), None) if cols.len() > PAINTED_POINTS_MAX => {
+                let mut inner = cpu
+                    .iter()
+                    .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)));
+                (inner.next(), inner.next())
+            }
+            other => other,
+        };
+        match (first, second) {
             (Some(Prim::Markers(list)), None)
                 if list.len() == 1 && list[0].center == pos2(0.0, 0.0) && list[0].radius == 1.0 =>
             {

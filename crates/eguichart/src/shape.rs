@@ -1473,6 +1473,85 @@ fn paint_point(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn S
         "hollow" | "hollowCircle" => "hollowPoint",
         s => s,
     };
+    // 渐变 / 图案填充的点：GPU 按标记轮廓逐像素着色（`Sink::painted`），CPU 路径照旧画代表色。
+    if let Some(gf) = GpuFill::of(st.fill.as_ref(), st.fill_gpu.as_ref())
+        && r > 0.0
+        && let Some(parts) = painted_point(shape, c, r, st, gf)
+        && canvas.painted(&parts, &mut |s| point_symbol(s, shape, c, r, st))
+    {
+        return;
+    }
+    point_symbol(canvas, shape, c, r, st);
+}
+
+/// 渐变 / 图案填充的点的着色几何（填充轮廓 + 实色描边）；不填充的形状（线类、hollow）为 `None`。
+fn painted_point(
+    shape: &str,
+    c: Pos2,
+    r: f32,
+    st: &ElemStyle,
+    fill: std::sync::Arc<GpuFill>,
+) -> Option<Vec<PaintPart>> {
+    let line_like = matches!(
+        shape,
+        "plus"
+            | "cross"
+            | "line"
+            | "tick"
+            | "hyphen"
+            | "dot"
+            | "dash"
+            | "smooth"
+            | "hv"
+            | "vh"
+            | "hvh"
+            | "vhv"
+    );
+    let explicit_fill = st.opts.get("fill").str().is_some();
+    if line_like || (shape.starts_with("hollow") && !explicit_fill) {
+        return None;
+    }
+    let base = shape.strip_prefix("hollow").unwrap_or(shape);
+    let ms = match base.to_ascii_lowercase().as_str() {
+        "square" | "rect" => MarkerShape::Square,
+        "diamond" => MarkerShape::Diamond,
+        "triangle" => MarkerShape::Triangle,
+        "triangledown" => MarkerShape::TriangleDown,
+        "hexagon" => MarkerShape::Hexagon,
+        "bowtie" => MarkerShape::Bowtie,
+        _ => MarkerShape::Circle,
+    };
+    let pts = marker_polygon(ms, c, r).unwrap_or_else(|| {
+        (0..48)
+            .map(|i| c + Vec2::angled(i as f32 / 48.0 * std::f32::consts::TAU) * r)
+            .collect()
+    });
+    let bbox = Rect::from_center_size(c, Vec2::splat(2.0 * r));
+    let rep = st.fill.as_ref().map_or(Color32::GRAY, Paint::color);
+    let mut parts = vec![PaintPart {
+        geom: PaintGeom::Polygon {
+            pts: pts.clone(),
+            color: rep,
+        },
+        fill: Some(fill),
+        bbox,
+    }];
+    if let Some(s) = st.stroke.as_ref().filter(|_| st.line_width > 0.0) {
+        parts.push(PaintPart {
+            geom: PaintGeom::Stroke {
+                pts,
+                closed: true,
+                style: LineStyle::solid(st.line_width, s.color()),
+            },
+            fill: None,
+            bbox,
+        });
+    }
+    Some(parts)
+}
+
+/// 点的符号（实色；渐变取代表色）。
+fn point_symbol(canvas: &mut dyn Sink<'_>, shape: &str, c: Pos2, r: f32, st: &ElemStyle) {
     let fill = st.fill.as_ref().map(Paint::color);
     let stroke = st.stroke.as_ref().map(|s| (st.line_width, s.color()));
     let line_like = matches!(
