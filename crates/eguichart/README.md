@@ -108,3 +108,9 @@ mock 组件（图例行高与位置）、`unemploymentChoropleth`（提取出的
 
 `cargo run --release -p eguichart --features offscreen --example custom_effects -- /tmp/eg-effects` 用 termchart
 `examples/custom_effects.rs` 的同一组 spec 与注册闭包画 PNG。
+
+## 待做
+
+- **远程图片（http/https）**：termchart / eguichart 不发网络请求，图片由宿主通过 `Chart::provide_image` 提供；
+  gsdv 目前只加载本地文件与 `data:`，图表里的网络图片显示占位（`src/gui/chart_image.rs`）。
+  打开文档就对外请求涉及隐私与安全，实现时应默认关闭、由用户开启（或按文档 / 域名确认），在后台下载并缓存。
