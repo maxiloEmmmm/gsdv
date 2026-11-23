@@ -678,8 +678,12 @@ fn fx_pass<'e>(
     })
 }
 
-/// 架子装箱（行高取该行最高的块）；超出 `max` 的块放不下（`None`）。
-fn shelf_pack(sizes: &[[u32; 2]], max: u32) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
+/// 一张图的效果图集（A、B、文字遮罩 C 合计）最多占用的字节（§2.20）。放不下的块：透明组直接画（逐颜料
+/// opacity，与图集不可用时相同），阴影不画。之前图集按需长到 8192²，两张约 512 MB，且随场景常驻。
+pub const FX_ATLAS_BYTES_MAX: u64 = 96 << 20;
+
+/// 架子装箱（行高取该行最高的块）；超出 `max` 边长、或让图集面积超过 `max_area` 像素的块放不下（`None`）。
+fn shelf_pack(sizes: &[[u32; 2]], max: u32, max_area: u64) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
     let area: u64 = sizes
         .iter()
         .map(|s| u64::from(s[0] + 2) * u64::from(s[1] + 2))
@@ -700,19 +704,24 @@ fn shelf_pack(sizes: &[[u32; 2]], max: u32) -> (Vec<Option<[u32; 2]>>, [u32; 2])
             out.push(None);
             continue;
         }
-        if x + w > width {
-            x = 0;
-            y += row;
-            row = 0;
+        let (mut cx, mut cy, mut crow) = (x, y, row);
+        if cx + w > width {
+            cx = 0;
+            cy += crow;
+            crow = 0;
         }
-        if y + h > max {
+        if cy + h > max {
             out.push(None);
             continue;
         }
-        out.push(Some([x + 1, y + 1]));
-        x += w;
-        row = row.max(h);
-        used = [used[0].max(x), used[1].max(y + row)];
+        let next = [used[0].max(cx + w), used[1].max(cy + crow.max(h))];
+        if u64::from(next[0]) * u64::from(next[1]) > max_area {
+            out.push(None);
+            continue;
+        }
+        out.push(Some([cx + 1, cy + 1]));
+        (x, y, row) = (cx + w, cy, crow.max(h));
+        used = next;
     }
     (out, used)
 }
@@ -733,7 +742,13 @@ impl FxAtlas {
         let device = &gpu.device;
         let max = device.limits().max_texture_dimension_2d.min(8192);
         let sizes: Vec<[u32; 2]> = fx.regions.iter().map(|r| r.px).collect();
-        let (pos, size) = shelf_pack(&sizes, max);
+        let textures = if fx.regions.iter().any(|r| r.mask.is_some()) {
+            3
+        } else {
+            2
+        };
+        let (pos, size) = shelf_pack(&sizes, max, FX_ATLAS_BYTES_MAX / (4 * textures));
+        // 一块都放不下时图集是 1×1（只为让合成按区域回退：透明组直接画、阴影不画）。
         for (inst, region) in fx.composites.iter_mut().zip(&fx.composite_region) {
             if let Some(o) = pos.get(*region as usize).copied().flatten() {
                 inst.uv[0] += o[0] as f32;
@@ -1051,5 +1066,33 @@ impl FxAtlas {
         } else {
             CompositeKind::Skip
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shelf_pack_keeps_the_atlas_under_the_area_cap() {
+        // 40 块 1000² 的区域（不封顶时约 8000 × 5000，两张图集 ~320 MB）。
+        let sizes = vec![[1000u32, 1000u32]; 40];
+        let cap = FX_ATLAS_BYTES_MAX / 8;
+        let (pos, size) = shelf_pack(&sizes, 8192, cap);
+        assert!(u64::from(size[0]) * u64::from(size[1]) <= cap, "{size:?}");
+        let placed = pos.iter().filter(|p| p.is_some()).count();
+        assert!(placed > 0 && placed < 40, "{placed}");
+        // 不重叠。
+        let rects: Vec<_> = pos.iter().flatten().collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let overlap_x = a[0] < b[0] + 1000 && b[0] < a[0] + 1000;
+                let overlap_y = a[1] < b[1] + 1000 && b[1] < a[1] + 1000;
+                assert!(!(overlap_x && overlap_y), "{a:?} {b:?}");
+            }
+        }
+        // 没有面积上限时全部放下（行为与之前相同）。
+        let (pos, _) = shelf_pack(&sizes, 8192, u64::MAX);
+        assert!(pos.iter().all(Option::is_some));
     }
 }
