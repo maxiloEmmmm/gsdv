@@ -50,27 +50,7 @@ impl GsdvGuiApp {
         let repaint_controller = self.repaint_controller.clone();
         let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
         self.background_runtime.spawn(async move {
-            let event = tokio::task::spawn_blocking(move || match request {
-                LivePanelRequest::BuildChart {
-                    key,
-                    generation,
-                    total,
-                    source,
-                } => LivePanelViewEvent::ChartBuilt {
-                    key,
-                    generation,
-                    total,
-                    result: crate::gui::chart_block::build_chart(&source, Some(&background)),
-                },
-                LivePanelRequest::ParseMarkdown { key, hash, text } => {
-                    LivePanelViewEvent::MarkdownParsed {
-                        key,
-                        hash,
-                        blocks: markdown_preview::parse(&text),
-                    }
-                }
-            })
-            .await;
+            let event = tokio::task::spawn_blocking(move || request.run(&background)).await;
             if let Ok(event) = event {
                 let _ = tx.send(AppEvent::LivePanelView(event));
                 if let Some(ctx) = repaint_ctx {

@@ -271,24 +271,36 @@ fn chart_panels() -> WorkspacePanels {
     panels
 }
 
-fn build(view: &mut LivePanelView, requests: Vec<LivePanelRequest>) {
+/// 模拟后台：执行图表请求（构建 / 追加）并把结果交回视图。返回是否有可见变化。
+fn build(view: &mut LivePanelView, requests: Vec<LivePanelRequest>) -> bool {
+    let mut changed = false;
     for request in requests {
-        if let LivePanelRequest::BuildChart {
-            key,
-            generation,
-            total,
-            source,
-        } = request
-        {
-            let result = crate::gui::chart_block::build_chart(&source, Some("#ffffff"));
-            view.apply(LivePanelViewEvent::ChartBuilt {
-                key,
-                generation,
-                total,
-                result,
-            });
+        if matches!(
+            request,
+            LivePanelRequest::BuildChart { .. } | LivePanelRequest::AppendChart { .. }
+        ) {
+            changed |= view.apply(request.run("#ffffff"));
         }
     }
+    changed
+}
+
+fn append_rows(panels: &mut WorkspacePanels, rows: Value) {
+    apply(panels, json!({"op": "append", "id": "tput", "rows": rows}));
+}
+
+fn sync_requests(
+    view: &mut LivePanelView,
+    rev: u64,
+    panels: &WorkspacePanels,
+) -> (bool, Vec<LivePanelRequest>) {
+    let mut requests = Vec::new();
+    let changed = view.sync(rev, SCOPE, panels.visible(), &mut requests);
+    (changed, requests)
+}
+
+fn is_append(requests: &[LivePanelRequest]) -> bool {
+    matches!(requests, [LivePanelRequest::AppendChart { .. }])
 }
 
 const SCOPE: &str = "/ws";
@@ -311,12 +323,23 @@ fn streaming_chart_appends_incrementally_without_rebuilding() {
         json!({"op": "append", "id": "tput", "rows": [{"t": 2, "v": 3}]}),
     );
     rev += 1;
-    let mut requests = Vec::new();
-    assert!(view.sync(rev, SCOPE, panels.visible(), &mut requests));
-    assert!(requests.is_empty(), "append must not rebuild");
+    // 追加不在 UI 线程 push / prepare：只派发后台追加，绘制用的图表保持不变。
+    let (changed, requests) = sync_requests(&mut view, rev, &panels);
+    assert!(!changed);
+    assert!(
+        is_append(&requests),
+        "append must not rebuild: {requests:?}"
+    );
+    assert_eq!(view.chart_pushes(&key), Some(0));
+    assert_eq!(view.chart_rows(&key), Some(2));
+    assert!(build(&mut view, requests), "prepared append is merged");
     assert_eq!(view.chart_pushes(&key), Some(1));
+    assert_eq!(view.chart_rows(&key), Some(3));
     // 同一版本再次同步（egui 多 pass / 多次 update）不重复追加。
-    assert!(!view.sync(rev, SCOPE, panels.visible(), &mut requests));
+    let (changed, requests) = sync_requests(&mut view, rev, &panels);
+    assert!(!changed && requests.is_empty());
+    let (changed, requests) = sync_requests(&mut view, rev, &panels);
+    assert!(!changed && requests.is_empty());
     assert_eq!(view.chart_pushes(&key), Some(1));
 
     // 整体替换（set data）走后台重建。
@@ -325,8 +348,90 @@ fn streaming_chart_appends_incrementally_without_rebuilding() {
         json!({"op": "set", "id": "tput", "data": [{"t": 9, "v": 9}]}),
     );
     rev += 1;
-    view.sync(rev, SCOPE, panels.visible(), &mut requests);
-    assert_eq!(requests.len(), 1);
+    let (_, requests) = sync_requests(&mut view, rev, &panels);
+    assert!(matches!(
+        requests.as_slice(),
+        [LivePanelRequest::BuildChart { .. }]
+    ));
+}
+
+#[test]
+fn rows_arriving_during_a_background_append_follow_after_it() {
+    let mut panels = chart_panels();
+    let mut view = LivePanelView::default();
+    let (_, requests) = sync_requests(&mut view, 1, &panels);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}tput");
+
+    append_rows(&mut panels, json!([{"t": 2, "v": 3}]));
+    let (_, first) = sync_requests(&mut view, 2, &panels);
+    assert!(is_append(&first));
+    // 第一次追加还在后台：新行先等着，不并发派发第二个。
+    append_rows(&mut panels, json!([{"t": 3, "v": 4}, {"t": 4, "v": 5}]));
+    let (_, waiting) = sync_requests(&mut view, 3, &panels);
+    assert!(waiting.is_empty());
+    assert!(build(&mut view, first));
+    assert_eq!(view.chart_rows(&key), Some(3));
+    // 结果合并后，即使面板版本没再变，下一次同步也补上期间到达的行。
+    let (_, second) = sync_requests(&mut view, 3, &panels);
+    assert!(is_append(&second));
+    assert!(build(&mut view, second));
+    assert_eq!(view.chart_rows(&key), Some(5));
+    assert_eq!(view.chart_pushes(&key), Some(2));
+    let (_, none) = sync_requests(&mut view, 3, &panels);
+    assert!(none.is_empty());
+}
+
+#[test]
+fn stale_chart_append_results_are_dropped() {
+    let mut panels = chart_panels();
+    let mut view = LivePanelView::default();
+    let (_, requests) = sync_requests(&mut view, 1, &panels);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}tput");
+
+    append_rows(&mut panels, json!([{"t": 2, "v": 3}]));
+    let (_, append) = sync_requests(&mut view, 2, &panels);
+    assert!(is_append(&append));
+    // 追加还在后台时数据被整体替换：重建先回来，旧的追加结果必须丢弃。
+    apply(
+        &mut panels,
+        json!({"op": "set", "id": "tput", "data": [{"t": 9, "v": 9}]}),
+    );
+    let (_, rebuild) = sync_requests(&mut view, 3, &panels);
+    assert!(build(&mut view, rebuild));
+    assert_eq!(view.chart_rows(&key), Some(1));
+    assert!(!build(&mut view, append), "stale append must be dropped");
+    assert_eq!(view.chart_rows(&key), Some(1));
+    assert_eq!(view.chart_pushes(&key), Some(0));
+}
+
+#[test]
+fn background_append_plays_the_streaming_update_animation() {
+    let mut panels = chart_panels();
+    let mut view = LivePanelView::default();
+    let (_, requests) = sync_requests(&mut view, 1, &panels);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}tput");
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let state = eguichart::ChartState::default();
+    let size = egui::vec2(400.0, 200.0);
+    let start = Instant::now();
+    let chart = view.chart_mut(&key).unwrap();
+    chart.layout(size, &state, &ctx, start);
+    // 首次显示的进场动画结束之后再追加。
+    let later = start + Duration::from_secs(10);
+    chart.layout(size, &state, &ctx, later);
+    assert!(!chart.animating(later));
+
+    append_rows(&mut panels, json!([{"t": 2, "v": 3}]));
+    let (_, append) = sync_requests(&mut view, 2, &panels);
+    assert!(build(&mut view, append));
+    let chart = view.chart_mut(&key).unwrap();
+    chart.layout(size, &state, &ctx, later);
+    assert!(chart.animating(later), "append morphs instead of jumping");
 }
 
 #[test]
@@ -454,7 +559,9 @@ fn every_block_type_renders_headless() {
                     blocks: markdown_preview::parse(&text),
                 });
             }
-            other => build(&mut view, vec![other]),
+            other => {
+                build(&mut view, vec![other]);
+            }
         }
     }
     let ctx = egui::Context::default();
@@ -592,4 +699,69 @@ fn streaming_chart_images_resolve_against_the_workspace_and_load_once() {
         src: "pic.png".into(),
         result: Ok(image),
     }));
+}
+
+/// 流式图表每帧的 UI 线程耗时（事件阶段 sync + 合并、绘制阶段 layout + paint）与后台耗时。
+/// `cargo test --release --bin gsdv streaming_chart_frame_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn streaming_chart_frame_cost() {
+    let row = |t: u32, s: u32| json!({"t": t, "v": (t * 7 + s * 13) % 50, "s": format!("s{s}")});
+    let prefill: Vec<Value> = (0..120)
+        .flat_map(|t| (0..5).map(move |s| (t, s)))
+        .map(|(t, s)| row(t, s))
+        .collect();
+    let mut panels = WorkspacePanels::default();
+    apply(
+        &mut panels,
+        json!({"op": "layout", "title": "bench", "layout": "right", "blocks": [
+            {"id": "tput", "type": "chart", "window": 600,
+             "spec": {"type": "line", "encode": {"x": "t", "y": "v", "color": "s"}},
+             "data": prefill},
+        ]}),
+    );
+    let mut view = LivePanelView::default();
+    let (_, requests) = sync_requests(&mut view, 1, &panels);
+    build(&mut view, requests);
+    let key = format!("{SCOPE}\u{1f}p\u{1f}tput");
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let state = eguichart::ChartState::default();
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 220.0));
+    let start = Instant::now();
+    view.chart_mut(&key)
+        .unwrap()
+        .paint(&ctx, rect, &state, start, 1.0);
+    let (mut ui, mut render, mut background) = (Vec::new(), Vec::new(), Vec::new());
+    for frame in 0..300u32 {
+        append_rows(
+            &mut panels,
+            Value::Array((0..5).map(|s| row(120 + frame, s)).collect()),
+        );
+        let now = start + Duration::from_millis(u64::from(frame) * 16);
+        let t = Instant::now();
+        let (_, requests) = sync_requests(&mut view, 2 + u64::from(frame), &panels);
+        let event_phase = t.elapsed();
+        let t = Instant::now();
+        let events: Vec<_> = requests.into_iter().map(|r| r.run("#ffffff")).collect();
+        background.push(t.elapsed());
+        let t = Instant::now();
+        for event in events {
+            view.apply(event);
+        }
+        ui.push(event_phase + t.elapsed());
+        let t = Instant::now();
+        view.chart_mut(&key)
+            .unwrap()
+            .paint(&ctx, rect, &state, now, 1.0);
+        render.push(t.elapsed());
+    }
+    let stats = |mut v: Vec<Duration>| {
+        v.sort();
+        (v[v.len() / 2], v[v.len() * 99 / 100])
+    };
+    println!("event phase (sync + merge): {:?}", stats(ui));
+    println!("render (layout + paint):    {:?}", stats(render));
+    println!("background (push + prepare): {:?}", stats(background));
 }

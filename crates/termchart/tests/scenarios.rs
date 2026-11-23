@@ -207,3 +207,48 @@ fn ps_output_parser_sums_by_command_name() {
         vec![("zsh".to_string(), 2.0), ("X".to_string(), 12.0)]
     );
 }
+
+#[test]
+fn forked_prepare_on_another_thread_matches_in_place_append() {
+    let rows = |from: u32, to: u32| -> Vec<Vec<(&'static str, Value)>> {
+        (from..to)
+            .map(|t| {
+                vec![
+                    ("t", Value::Num(f64::from(t))),
+                    ("mbps", Value::Num(f64::from(t % 7))),
+                    ("stream", Value::from(if t % 2 == 0 { "a" } else { "b" })),
+                ]
+            })
+            .collect()
+    };
+    let mut in_place = chart(IPERF_SPEC);
+    let mut forked = chart(IPERF_SPEC);
+    for c in [&mut in_place, &mut forked] {
+        c.set_window(Some(20));
+        c.push_rows(rows(0, 15));
+        c.prepare().unwrap();
+    }
+    in_place.push_rows(rows(15, 30));
+    in_place.prepare().unwrap();
+
+    let before = forked.prepare().unwrap().clone();
+    let mut fork = forked.fork().expect("没有关键帧");
+    let fork = std::thread::spawn(move || {
+        fork.push_rows(rows(15, 30));
+        fork.prepare().unwrap();
+        fork
+    })
+    .join()
+    .unwrap();
+    // 副本在后台工作时，原图表的数据与 prepare 结果都不受影响。
+    assert!(std::sync::Arc::ptr_eq(&before, forked.prepare().unwrap()));
+    forked.adopt_prepared(fork);
+    assert!(!std::sync::Arc::ptr_eq(&before, forked.prepare().unwrap()));
+
+    let state = ChartState::default();
+    let now = Instant::now();
+    assert_eq!(
+        forked.render(60, 16, &state, now).to_plain(),
+        in_place.render(60, 16, &state, now).to_plain()
+    );
+}

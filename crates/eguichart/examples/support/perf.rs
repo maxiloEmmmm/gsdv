@@ -99,6 +99,39 @@ pub fn million_point_line(ctx: &egui::Context, iters: usize) -> (Vec<Duration>, 
     (samples, points)
 }
 
+/// `n` 点面积图（锯齿数据，正负交替跨过基线）：每次换宽度（布局缓存未命中），layout + 画 + 细分。
+/// 返回（耗时，面积上边的点数）。
+pub fn area(ctx: &egui::Context, n: usize, iters: usize) -> (Vec<Duration>, usize) {
+    let mut table = Table::new();
+    table.set_column("x", Column::Num((0..n).map(|i| i as f64).collect()));
+    table.set_column(
+        "y",
+        Column::Num(
+            (0..n)
+                .map(|i| ((i as f64) * 0.0007).sin() * 100.0 + ((i * 7919) % 41) as f64 - 20.0)
+                .collect(),
+        ),
+    );
+    let mut c = chart(r#"{"type":"area","encode":{"x":"x","y":"y"},"animate":false}"#);
+    c.set_animate_enter(false);
+    c.set_data(table);
+    c.core_mut().prepare().unwrap();
+    let mut samples = Vec::new();
+    let mut points = 0;
+    for i in 0..iters {
+        let t = Instant::now();
+        frame(
+            ctx,
+            &mut c,
+            rect(W - (i % 2) as f32),
+            &ChartState::default(),
+        );
+        samples.push(t.elapsed());
+        points = c.plan().unwrap().elements[0].points.len() / 2;
+    }
+    (samples, points)
+}
+
 /// Top 20 进程（ps）：每次替换整张表（约 300 行），groupX + sortX + slice，横向条形 + 标签。
 pub fn top20_replace(ctx: &egui::Context, iters: usize) -> Vec<Duration> {
     let mut c = chart(

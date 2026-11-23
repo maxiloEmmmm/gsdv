@@ -24,6 +24,17 @@ fn million_point_line_layout_and_tessellate_stays_under_75ms() {
 
 #[cfg(not(debug_assertions))]
 #[test]
+fn hundred_k_point_area_layout_and_tessellate_stays_under_15ms() {
+    let ctx = perf::context();
+    let (v, points) = perf::area(&ctx, 100_000, 10);
+    let p = perf::p99(v);
+    // 面积用竖条 O(n) 三角化 + 上下两条边按像素列 M4（以前 earcut 在原始点上是平方级：10 万点约 15 s）。
+    assert!(p < Duration::from_millis(15), "10 万点面积 p99 {p:?}");
+    assert!(points <= perf::W as usize * 6 + 8, "{points}");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
 fn top20_replace_and_tessellate_stays_under_12ms() {
     let ctx = perf::context();
     let p = perf::p99(perf::top20_replace(&ctx, 200));

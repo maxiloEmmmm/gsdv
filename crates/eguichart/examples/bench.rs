@@ -24,6 +24,11 @@ fn main() {
         &format!("100 万点折线 layout + 画 + 细分（降采样后 {points} 点）"),
         v,
     );
+    let (v, points) = perf::area(&ctx, 100_000, 20);
+    row(
+        &format!("10 万点面积 layout + 画 + 细分（降采样后 {points} 点）"),
+        v,
+    );
     row(
         "Top 20 替换（约 300 行）+ layout + 画 + 细分",
         perf::top20_replace(&ctx, 300),

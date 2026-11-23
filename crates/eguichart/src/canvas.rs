@@ -570,6 +570,18 @@ pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
         return Vec::new();
     }
     // 凸多边形（矩形、扇形、圆）直接扇形三角化：最常见，也最便宜。
+    if is_convex(pts) {
+        return fan(n);
+    }
+    earcut(pts)
+}
+
+fn fan(n: usize) -> Vec<[u32; 3]> {
+    (1..n as u32 - 1).map(|k| [0, k, k + 1]).collect()
+}
+
+fn is_convex(pts: &[Pos2]) -> bool {
+    let n = pts.len();
     let cross = |i: usize| {
         let (a, b, c) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
         (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
@@ -580,26 +592,146 @@ pub fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
         pos |= z > 1e-6;
         neg |= z < -1e-6;
         if pos && neg {
-            break;
+            return false;
         }
     }
-    if !(pos && neg) {
-        return (1..n as u32 - 1).map(|k| [0, k, k + 1]).collect();
-    }
-    let mut flat: Vec<u32> = Vec::with_capacity((n - 2) * 3);
+    true
+}
+
+fn earcut(pts: &[Pos2]) -> Vec<[u32; 3]> {
+    let mut flat: Vec<u32> = Vec::with_capacity((pts.len() - 2) * 3);
     EARCUT.with(|e| {
         e.borrow_mut()
             .earcut(pts.iter().map(|p| [p.x, p.y]), &[] as &[u32], &mut flat)
     });
     if flat.is_empty() {
         // 完全退化（共线、零面积）：扇形兜底，交给描边与羽化处理。
-        return (1..n as u32 - 1).map(|k| [0, k, k + 1]).collect();
+        return fan(pts.len());
     }
     flat.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect()
 }
 
+/// 羽化填充的内部三角化：凸多边形扇形；x 单调多边形（面积图）按竖条 O(n) 切分；
+/// 其余交给 earcut。`topo` 是原始点，`pos` 是同序的内缩点（实际顶点，竖条切分时可能被微调）。
+fn triangulate_ring(topo: &[Pos2], pos: &mut [Pos2]) -> (Vec<Pos2>, Vec<[u32; 3]>) {
+    if is_convex(pos) {
+        return (Vec::new(), fan(pos.len()));
+    }
+    // 小多边形 earcut 已经很快，结果也与以往逐像素一致；大的 x 单调多边形（面积图的长条）
+    // earcut 接近平方级，改用竖条切分。
+    if pos.len() >= BAND_MIN_POINTS
+        && let Some(band) = triangulate_band(topo, pos)
+    {
+        return band;
+    }
+    (Vec::new(), earcut(pos))
+}
+
+/// 用竖条切分的最少点数。
+const BAND_MIN_POINTS: usize = 256;
+
+/// x 单调多边形（面积图：上下两条边都随 x 单调）按竖条切成梯形三角化，O(n)。
+///
+/// 是否单调按 `topo`（原始点）判断；三角化用同序的 `pos`（羽化内缩后的点）。内缩在陡峭、
+/// 密集的数据上会让点的 x 略微倒退，这里沿两条链把 x 夹成不减（只在折叠处改动，正常数据不变），
+/// 于是竖条互不重叠：半透明填充不会出现重叠的深色条纹。返回（额外顶点，三角形）；
+/// 三角形里 `< n` 的下标指 `pos[i]`，`>= n` 的指额外顶点 `extra[i - n]`。
+/// 上下边交叉（面积跨过基线）时在交点处拆成两个三角形。不是 x 单调时返回 `None`（`pos` 不变）。
+fn triangulate_band(topo: &[Pos2], pos: &mut [Pos2]) -> Option<(Vec<Pos2>, Vec<[u32; 3]>)> {
+    let n = topo.len();
+    let (mut lo, mut hi) = (0, 0);
+    for (i, p) in topo.iter().enumerate() {
+        if p.x < topo[lo].x {
+            lo = i;
+        }
+        if p.x > topo[hi].x {
+            hi = i;
+        }
+    }
+    if topo[hi].x - topo[lo].x < 1e-3 {
+        return None;
+    }
+    // 两条链都从最左点走到最右点：a 沿环正向，b 沿环反向。
+    let walk = |from: usize, to: usize| -> Vec<usize> {
+        (0..=(to + n - from) % n).map(|k| (from + k) % n).collect()
+    };
+    let a = walk(lo, hi);
+    let mut b = walk(hi, lo);
+    b.reverse();
+    let monotone = |c: &[usize]| c.windows(2).all(|w| topo[w[0]].x <= topo[w[1]].x);
+    if !monotone(&a) || !monotone(&b) {
+        return None;
+    }
+    // 两条链共享首尾：先夹 a 再夹 b，b 抬高终点时 a 仍然单调。
+    for chain in [&a, &b] {
+        let mut max = pos[chain[0]].x;
+        for &i in &chain[1..] {
+            pos[i].x = pos[i].x.max(max);
+            max = pos[i].x;
+        }
+    }
+    let pos: &[Pos2] = pos;
+    let mut extra: Vec<Pos2> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(n * 2);
+    let mut tri = |t: [u32; 3]| {
+        if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
+            tris.push(t);
+        }
+    };
+    // 顶点：（下标，位置）。
+    type V = (u32, Pos2);
+    // 链在 x 处的竖直段（没有点落在 x 上时在跨过 x 的边上插一个点）。
+    let run = |chain: &[usize], k: &mut usize, x: f32, extra: &mut Vec<Pos2>| -> Vec<V> {
+        let mut out = Vec::new();
+        while *k < chain.len() && pos[chain[*k]].x == x {
+            let i = chain[*k];
+            out.push((i as u32, pos[i]));
+            *k += 1;
+        }
+        if out.is_empty() {
+            // 两条链都从同一个最左点出发，这里 k ≥ 1。
+            let (p, q) = (pos[chain[*k - 1]], pos[chain[*k]]);
+            let v = p.lerp(q, (x - p.x) / (q.x - p.x));
+            extra.push(v);
+            out.push(((n + extra.len() - 1) as u32, v));
+        }
+        out
+    };
+    let (mut ka, mut kb) = (0, 0);
+    let mut left: Option<(V, V)> = None;
+    while ka < a.len() && kb < b.len() {
+        let x = pos[a[ka]].x.min(pos[b[kb]].x);
+        let ra = run(&a, &mut ka, x, &mut extra);
+        let rb = run(&b, &mut kb, x, &mut extra);
+        let (af, al) = (ra[0], ra[ra.len() - 1]);
+        let (bf, bl) = (rb[0], rb[rb.len() - 1]);
+        if let Some((la, lb)) = left {
+            // 条带：左边（la, lb）到右边（af, bf）。上下边在条带内交叉时从交点拆开。
+            let (dl, dr) = (la.1.y - lb.1.y, af.1.y - bf.1.y);
+            if (dl > 0.0 && dr < 0.0) || (dl < 0.0 && dr > 0.0) {
+                extra.push(la.1.lerp(af.1, dl / (dl - dr)));
+                let c = (n + extra.len() - 1) as u32;
+                tri([la.0, c, lb.0]);
+                tri([c, af.0, bf.0]);
+            } else {
+                tri([la.0, af.0, bf.0]);
+                tri([la.0, bf.0, lb.0]);
+            }
+        }
+        // 同一 x 上的竖直段（阶梯线、两端的封口）面积为 0：左右两个条带正好在这里相接。
+        left = Some((al, bl));
+    }
+    Some((extra, tris))
+}
+
 /// 填充多边形：三角化内部 + 沿边羽化（外侧顶点透明）。
-fn fill_polygon(mesh: &mut Mesh, pts: &[Pos2], color: impl Fn(Pos2) -> Color32, feather: f32) {
+/// 返回内部三角形在 `mesh.indices` 里的区间（羽化边带在它之后）。
+fn fill_polygon(
+    mesh: &mut Mesh,
+    pts: &[Pos2],
+    color: impl Fn(Pos2) -> Color32,
+    feather: f32,
+) -> std::ops::Range<usize> {
     let mut pts: Vec<Pos2> = pts
         .iter()
         .copied()
@@ -611,11 +743,11 @@ fn fill_polygon(mesh: &mut Mesh, pts: &[Pos2], color: impl Fn(Pos2) -> Color32, 
     }
     let n = pts.len();
     if n < 3 {
-        return;
+        return 0..0;
     }
     let area = signed_area(&pts);
     if area.abs() < 1e-6 {
-        return;
+        return 0..0;
     }
     // 外法线方向：顺时针（y 向下时面积为正）多边形的边法线朝右。
     let sign = if area > 0.0 { 1.0 } else { -1.0 };
@@ -645,10 +777,27 @@ fn fill_polygon(mesh: &mut Mesh, pts: &[Pos2], color: impl Fn(Pos2) -> Color32, 
         mesh.colored_vertex(pts[i] - normals[i] * half, c);
         mesh.colored_vertex(pts[i] + normals[i] * half, Color32::TRANSPARENT);
     }
-    let inner: Vec<Pos2> = (0..n).map(|i| pts[i] - normals[i] * half).collect();
-    for t in triangulate(&inner) {
-        mesh.add_triangle(base + 2 * t[0], base + 2 * t[1], base + 2 * t[2]);
+    let mut inner: Vec<Pos2> = (0..n).map(|i| pts[i] - normals[i] * half).collect();
+    let (extra, tris) = triangulate_ring(&pts, &mut inner);
+    for (i, p) in inner.iter().enumerate() {
+        mesh.vertices[base as usize + 2 * i].pos = *p;
     }
+    for &p in &extra {
+        mesh.colored_vertex(p, color(p));
+    }
+    let n32 = n as u32;
+    let vertex = |i: u32| {
+        if i < n32 {
+            base + 2 * i
+        } else {
+            base + 2 * n32 + (i - n32)
+        }
+    };
+    let interior_start = mesh.indices.len();
+    for t in tris {
+        mesh.add_triangle(vertex(t[0]), vertex(t[1]), vertex(t[2]));
+    }
+    let interior = interior_start..mesh.indices.len();
     for i in 0..n {
         let j = (i + 1) % n;
         let (ii, io, ji, jo) = (
@@ -660,6 +809,7 @@ fn fill_polygon(mesh: &mut Mesh, pts: &[Pos2], color: impl Fn(Pos2) -> Color32, 
         mesh.add_triangle(ii, io, jo);
         mesh.add_triangle(ii, jo, ji);
     }
+    interior
 }
 
 /// 清理一个环：去掉非有限点、重复点与首尾重复；点数不足或面积为 0 时返回 `None`。
@@ -799,17 +949,11 @@ fn fill_polygon_gridded(
     _bbox: Rect,
 ) {
     // 先画完整的填充（含羽化边），再把内部三角形换成细分后的：记下内部三角形的下标区间后删掉。
-    let start_idx = mesh.indices.len();
-    let start_vtx = mesh.vertices.len();
-    fill_polygon(mesh, pts, color, feather);
-    if mesh.vertices.len() == start_vtx {
+    let interior = fill_polygon(mesh, pts, color, feather);
+    if interior.is_empty() {
         return;
     }
-    // fill_polygon 先写内部三角形（triangulate 的结果），再写边带（每边 2 个三角形）。
-    let n_ring = (mesh.vertices.len() - start_vtx) / 2;
-    let fringe = n_ring * 6;
-    let interior_end = mesh.indices.len() - fringe;
-    let interior: Vec<u32> = mesh.indices.drain(start_idx..interior_end).collect();
+    let interior: Vec<u32> = mesh.indices.drain(interior).collect();
     for t in interior.chunks(3) {
         let (a, b, c) = (
             mesh.vertices[t[0] as usize].pos,
@@ -938,6 +1082,137 @@ mod tests {
         // debug 构建下也远低于 2 秒（旧的耳切在国界这类多边形上要数十秒）。
         assert!(
             t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    /// 面积图多边形：上边从左到右，下边从右到左。
+    fn band(top: &[Pos2], bottom: &[Pos2]) -> Vec<Pos2> {
+        top.iter().chain(bottom.iter().rev()).copied().collect()
+    }
+
+    /// 三角形（下标可指额外顶点）的面积和。
+    fn band_area(pts: &[Pos2], extra: &[Pos2], tris: &[[u32; 3]]) -> f32 {
+        let at = |i: u32| {
+            let i = i as usize;
+            if i < pts.len() {
+                pts[i]
+            } else {
+                extra[i - pts.len()]
+            }
+        };
+        tris.iter()
+            .map(|t| {
+                let [a, b, c] = t.map(at);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn band_triangulation_tiles_area_polygon_without_overlap() {
+        // 锯齿上边 + 平的下边，两端从基线起（首尾与下边重合的点）。
+        let top: Vec<Pos2> = (0..200)
+            .map(|i| pos2(i as f32 * 2.0, if i % 2 == 0 { 10.0 } else { 60.0 }))
+            .collect();
+        let bottom: Vec<Pos2> = (0..200).map(|i| pos2(i as f32 * 2.0, 100.0)).collect();
+        let pts = band(&top, &bottom);
+        let (extra, tris) = triangulate_band(&pts, &mut pts.clone()).expect("x 单调");
+        // 面积之和等于多边形面积：铺满且不重叠（重叠会让半透明填充出现深色条纹）。
+        let area = band_area(&pts, &extra, &tris);
+        assert!((area - signed_area(&pts).abs()).abs() < 0.5, "{area}");
+        assert!(tris.len() <= pts.len() * 2, "{}", tris.len());
+    }
+
+    #[test]
+    fn band_triangulation_splits_where_area_crosses_baseline() {
+        // 正负交替的面积：上边穿过基线，多边形自交成一串「8」字。
+        let top: Vec<Pos2> = (0..101)
+            .map(|i| pos2(i as f32 * 4.0, 50.0 + 40.0 * (i as f32 * 0.3).sin()))
+            .collect();
+        let bottom: Vec<Pos2> = (0..101).map(|i| pos2(i as f32 * 4.0, 50.0)).collect();
+        let pts = band(&top, &bottom);
+        let (extra, tris) = triangulate_band(&pts, &mut pts.clone()).expect("x 单调");
+        // 期望面积：|上边 - 基线| 的积分（逐段按线性插值精确计算，含过零点）。
+        let mut want = 0.0;
+        for w in top.windows(2) {
+            let (d0, d1, dx) = (w[0].y - 50.0, w[1].y - 50.0, w[1].x - w[0].x);
+            want += if d0 * d1 >= 0.0 {
+                (d0 + d1).abs() * dx / 2.0
+            } else {
+                (d0 * d0 + d1 * d1) / (d0 - d1).abs() * dx / 2.0
+            };
+        }
+        let area = band_area(&pts, &extra, &tris);
+        assert!((area - want).abs() < 0.5, "{area} vs {want}");
+    }
+
+    #[test]
+    fn band_triangulation_handles_step_edges_and_rejects_non_monotone() {
+        // 阶梯线（hv）：同一 x 上有竖直段，上下边点数不同。
+        let mut top = Vec::new();
+        for i in 0..50 {
+            let y = if i % 3 == 0 {
+                20.0
+            } else {
+                40.0 + i as f32 % 5.0
+            };
+            top.push(pos2(i as f32 * 8.0, y));
+            top.push(pos2(i as f32 * 8.0 + 8.0, y));
+        }
+        let bottom = [pos2(0.0, 90.0), pos2(400.0, 90.0)];
+        let pts = band(&top, &bottom);
+        let (extra, tris) = triangulate_band(&pts, &mut pts.clone()).expect("x 单调");
+        let area = band_area(&pts, &extra, &tris);
+        assert!((area - signed_area(&pts).abs()).abs() < 0.5, "{area}");
+        // 环形不是 x 单调：交给 earcut。
+        assert!(triangulate_band(&jagged(64), &mut jagged(64)).is_none());
+    }
+
+    #[test]
+    fn dense_spiky_area_fill_has_no_overlapping_interior_triangles() {
+        // 每像素好几个点的尖刺：羽化内缩会让内圈点的 x 倒退（折叠）。重叠的三角形会让半透明
+        // 填充出现深色竖纹，所以内部三角形的面积和必须等于内圈多边形的面积。
+        let top: Vec<Pos2> = (0..600)
+            .map(|i| pos2(i as f32 * 0.3, if i % 3 == 0 { 10.0 } else { 80.0 }))
+            .collect();
+        let bottom: Vec<Pos2> = (0..600).map(|i| pos2(i as f32 * 0.3, 100.0)).collect();
+        let pts = band(&top, &bottom);
+        let mut mesh = Mesh::default();
+        let interior = fill_polygon(&mut mesh, &pts, |_| Color32::WHITE, 1.0);
+        let n = pts.len();
+        let inner: Vec<Pos2> = (0..n).map(|i| mesh.vertices[2 * i].pos).collect();
+        let tiled: f32 = mesh.indices[interior]
+            .chunks_exact(3)
+            .map(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        let want = signed_area(&inner).abs();
+        assert!((tiled - want).abs() < want * 1e-3, "{tiled} vs {want}");
+    }
+
+    #[test]
+    fn band_triangulation_of_huge_area_is_linear() {
+        let n = 200_000;
+        let top: Vec<Pos2> = (0..n)
+            .map(|i| {
+                pos2(
+                    i as f32 * 0.01,
+                    50.0 + 40.0 * ((i * 7919 % 1000) as f32 / 1000.0),
+                )
+            })
+            .collect();
+        let bottom: Vec<Pos2> = (0..n).map(|i| pos2(i as f32 * 0.01, 95.0)).collect();
+        let pts = band(&top, &bottom);
+        let t = std::time::Instant::now();
+        let (_, tris) = triangulate_band(&pts, &mut pts.clone()).expect("x 单调");
+        assert!(tris.len() >= pts.len() - 2);
+        // debug 构建下也是毫秒级（earcut 在这类长条多边形上是平方级）。
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(500),
             "{:?}",
             t.elapsed()
         );
