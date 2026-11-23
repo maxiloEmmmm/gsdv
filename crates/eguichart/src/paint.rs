@@ -142,11 +142,9 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
         if let Some(r) = view.frame {
             canvas.rect(r, [0.0; 4], None, Some((1.0, egui::Color32::BLACK)));
         }
-        canvas.set_tag(crate::animate::tag::axis(vi));
         for c in &view.comps {
             crate::axis::paint_grid(c, canvas);
         }
-        canvas.set_tag(0);
         if view.clip {
             canvas.set_clip(view.plot.intersect(base_clip));
         }
@@ -240,8 +238,18 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
             canvas.set_tag(0);
             canvas.set_alpha(1.0);
         }
-        canvas.set_tag(crate::animate::tag::axis(vi));
-        for c in &view.comps {
+        for (ci, c) in view.comps.iter().enumerate() {
+            // 离散坐标轴的刻度标签跟着类别移动（动画标签；连续轴的刻度是数值本身，不打标签）。
+            let discrete = c.kind.is_axis()
+                && c.scales
+                    .first()
+                    .and_then(|&s| view.scales.get(s))
+                    .is_some_and(|s| s.kind.is_discrete());
+            canvas.set_tag(if discrete {
+                crate::animate::tag::axis(vi, ci)
+            } else {
+                0
+            });
             paint_component(c, view, canvas, &m);
         }
         canvas.set_tag(0);

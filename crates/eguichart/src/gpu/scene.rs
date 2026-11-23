@@ -1449,7 +1449,7 @@ impl GpuScene {
             })
         };
         let inst_usage = if data.animated {
-            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC
         } else {
             wgpu::BufferUsages::VERTEX
         };

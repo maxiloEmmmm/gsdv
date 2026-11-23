@@ -577,6 +577,20 @@ impl Chart {
         &self.anim
     }
 
+    /// GPU 动画场景里起点没能逐实例对上、退回静止终点的图元数（没有 GPU 动画场景时 `None`；测试用）。
+    pub fn gpu_animation_fallbacks(&self) -> Option<usize> {
+        #[cfg(feature = "gpu")]
+        if let Some((g, _)) = self.sc.anim.as_ref().and_then(|a| a.gpu.as_ref()) {
+            return g.anim.as_ref().map(|b| b.fallbacks);
+        }
+        None
+    }
+
+    /// 把动画时钟钉在 `ms`（测试、截图；`None` 恢复真实时间）。
+    pub fn pin_animation(&mut self, ms: Option<f32>) {
+        self.anim.pin = ms;
+    }
+
     /// 正在播放的动画（场景接口或同步接口；测试、诊断用）。
     pub fn animation(&self) -> Option<&Arc<AnimIr>> {
         self.sc

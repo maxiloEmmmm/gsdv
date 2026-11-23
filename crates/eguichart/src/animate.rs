@@ -45,9 +45,14 @@ pub mod tag {
         COLUMN | (((ci as u32).min(0x2F)) << 24)
     }
 
-    /// 第 `vi` 个视图的离散坐标轴。
-    pub fn axis(vi: usize) -> u32 {
-        AXIS | (vi as u32 & 0x0FFF_FFFF)
+    /// 第 `vi` 个视图的第 `ci` 个组件（离散坐标轴）。
+    pub fn axis(vi: usize, ci: usize) -> u32 {
+        AXIS | ((ci as u32 & 0xFFFF) << 12) | (vi as u32 & 0xFFF)
+    }
+
+    /// 坐标轴标签所在的视图。
+    pub fn axis_view(t: u32) -> usize {
+        (t & 0xFFF) as usize
     }
 }
 
@@ -304,8 +309,11 @@ impl AnimSource {
                 );
             }
         }
-        for vi in 0..self.plan.views.len() {
-            m.insert(AnimKey::Axis(vi as u32), tag::axis(vi));
+        for (vi, v) in self.plan.views.iter().enumerate() {
+            for ci in 0..v.comps.len() {
+                let t = tag::axis(vi, ci);
+                m.insert(AnimKey::Axis(t & 0x0FFF_FFFF), t);
+            }
         }
         m
     }
@@ -422,6 +430,8 @@ pub struct Anim {
     pub playing: Option<Playing>,
     /// 打断：新动画在后台构建期间，旧动画停在这一刻（新动画从这一刻的样子出发，画面连续）。
     pub freeze: Option<Instant>,
+    /// 测试 / 截图：把动画时钟钉在这个毫秒数（`None` 按真实时间）。
+    pub pin: Option<f32>,
 }
 
 impl Default for Anim {
@@ -430,6 +440,7 @@ impl Default for Anim {
             default_duration: Duration::from_millis(300),
             playing: None,
             freeze: None,
+            pin: None,
         }
     }
 }
@@ -445,7 +456,7 @@ impl Anim {
     pub fn ms(&self, now: Instant) -> Option<f32> {
         let p = self.playing.as_ref()?;
         let at = self.freeze.map_or(now, |f| f.min(now));
-        let ms = p.ms(at);
+        let ms = self.pin.unwrap_or_else(|| p.ms(at));
         (ms < p.ir.end_ms).then_some(ms)
     }
 
@@ -1763,7 +1774,7 @@ fn axis_morph(
     st: &mut Pairing,
 ) {
     let Some(old) = old else { return };
-    let vi = (t & 0x0FFF_FFFF) as usize;
+    let vi = tag::axis_view(t);
     let easing = plan
         .marks
         .get(vi)
