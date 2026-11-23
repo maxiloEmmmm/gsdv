@@ -342,6 +342,8 @@ pub(crate) enum LivePanelRequest {
 }
 
 /// 后台结果与绘制收集的交互，经 `AppEvent::LivePanelView` 回到 app。
+// `termchart::Chart` 在列式快路径之后超过 1 KB；事件一次性移交，不值得为它装箱。
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum LivePanelViewEvent {
     ChartBuilt {
         key: String,
