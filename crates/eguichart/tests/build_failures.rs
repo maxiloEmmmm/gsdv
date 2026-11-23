@@ -128,3 +128,36 @@ fn background_drop_queue_is_bounded_and_flushable() {
     eguichart::build::flush_background_drops();
     assert_eq!(DROPPED.load(Ordering::SeqCst), n);
 }
+
+/// `scene_job` 在 egui 一帧多次调用时安全：丢弃的 pass 里给出（宿主没有构建）的任务不会吃掉 `play_enter` 的请求。
+#[test]
+fn discarded_scene_job_keeps_the_enter_replay_request() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    let mut chart = Chart::from_json(&bars()).expect("spec");
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 200.0));
+    let state = ChartState::default();
+    let now = Instant::now();
+    let job = chart.scene_job(rect, &state, 1.0, now).expect("job");
+    assert!(chart.accept_scene(job.build(&ctx), now));
+    chart.play_enter(now);
+    // 第一个 pass 被丢弃：任务没有构建。
+    let discarded = chart.scene_job(rect, &state, 1.0, now);
+    assert!(discarded.is_some());
+    drop(discarded);
+    let job = chart
+        .scene_job(rect, &state, 1.0, now)
+        .expect("enter job again");
+    let scene = job.build(&ctx);
+    assert!(
+        scene.replays_enter && scene.anim.is_some(),
+        "enter animation"
+    );
+    assert!(chart.accept_scene(scene, now));
+    assert!(
+        chart.scene_job(rect, &state, 1.0, now).is_none(),
+        "request cleared"
+    );
+}

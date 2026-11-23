@@ -105,6 +105,8 @@ pub struct ChartScene {
     pub missing_images: Vec<String>,
     /// 有图片还在后台解码（解码完成后需要重建）。
     pub pending_images: bool,
+    /// 构建它的任务带着 [`crate::Chart::play_enter`] 要求的 enter 动画。
+    pub replays_enter: bool,
     /// 构建开始时的解码完成次数（[`crate::image::decode_epoch`]）：有图片在解码的场景只在这个数变了之后重建。
     pub image_epoch: u64,
     /// 各阶段耗时。
@@ -173,6 +175,8 @@ pub struct SceneJob {
     /// GPU 交互状态（P7）：按普通状态记录、编译时记图元号（[`crate::gpu::state`]）。
     #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub(crate) gpu_state: bool,
+    /// 这个任务带着 [`crate::Chart::play_enter`] 要求的 enter 动画（宿主接下任务时清掉请求）。
+    pub(crate) replays_enter: bool,
 }
 
 /// 去掉只影响样式的交互状态（高亮、选中、图例高亮、区域高亮）：GPU 状态模式按普通状态记录场景。
@@ -554,6 +558,7 @@ impl SceneJob {
             missing_images,
             pending_images,
             image_epoch,
+            replays_enter: self.replays_enter,
             timings,
             rows: self.rows,
             textures,
@@ -729,6 +734,7 @@ impl SceneParams {
             anim_source: self.anim_source,
             anim: self.anim,
             gpu_state: key.gpu_state,
+            replays_enter: false,
         }
     }
 }

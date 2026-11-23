@@ -923,7 +923,9 @@ impl Chart {
     }
 
     /// 当前场景过期（数据、尺寸、交互状态、ppp、图片变了）时给出构建任务；不过期、或已有构建在后台进行
-    /// （结果回来后再看，相当于只保留最新请求）时返回 `None`。只读缓存，egui 一帧多次调用安全。
+    /// （结果回来后再看，相当于只保留最新请求）时返回 `None`。egui 一帧多次调用（multipass）安全：只推进关键帧时钟、
+    /// 冻结动画此刻的样子（同一时刻重复调用结果相同），[`Chart::play_enter`] 的请求在宿主接下任务（[`Chart::begin_build`]）
+    /// 或换入它的场景时才清掉，丢弃的 pass 里给出的任务不会丢掉 enter 动画。
     pub fn scene_job(
         &mut self,
         rect: Rect,
@@ -976,7 +978,8 @@ impl Chart {
         let anim = if (self.first && self.animate_enter && self.sc.scene.is_none())
             || self.sc.replay_enter
         {
-            self.sc.replay_enter = false;
+            // `replay_enter` 不在这里清：egui 丢弃的 pass 里给出的任务宿主不会构建，清掉就丢了这次 enter 动画。
+            // 宿主接下任务（`begin_build`）或换入它的场景时才清。
             Some(self.anim.input(None, true, now))
         } else if data_changed {
             self.update_input(now)
@@ -1006,6 +1009,7 @@ impl Chart {
             anim_source: self.wants_anim(),
             anim,
             gpu_state: key.gpu_state,
+            replays_enter: self.sc.replay_enter,
         })
     }
 
@@ -1064,6 +1068,9 @@ impl Chart {
         }
         self.sc.building = Some(job.generation);
         self.sc.building_key = Some((job.key, job.prepared.clone()));
+        if job.replays_enter {
+            self.sc.replay_enter = false;
+        }
         true
     }
 
@@ -1152,6 +1159,9 @@ impl Chart {
             self.sc.building_key = None;
         }
         self.sc.failures = None;
+        if scene.replays_enter {
+            self.sc.replay_enter = false;
+        }
         if let Some(reason) = &scene.gpu_fallback
             && self.sc.gpu_disabled.is_none()
         {
