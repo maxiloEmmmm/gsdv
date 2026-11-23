@@ -5,7 +5,7 @@
 use crate::canvas::{Cap, Gradient, LineStyle};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
-use crate::scene::{Marker, MarkerShape, Sink};
+use crate::scene::{Marker, MarkerShape, Sector, Sink};
 use crate::style::{ElemStyle, Paint};
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::PI;
@@ -332,10 +332,38 @@ fn paint_rect_like(
             .map(px)
             .filter(|p| finite(*p))
             .collect();
-        if !hollow && let Some(f) = &st.fill {
+        let ls = line_style(st);
+        // GPU 后端：实色填充 + 实线描边的扇形用扇形 SDF 画（CPU 路径不认领，照旧画多边形）。
+        let fill = if hollow { None } else { st.fill.as_ref() };
+        let ((cx, cy), _) = view.coord.center();
+        let center = pos2(cx as f32, cy as f32);
+        if !matches!(fill, Some(Paint::Gradient(_)))
+            && ls.as_ref().is_none_or(|l| l.dash.is_empty())
+            && let Some((r0, r1, a0, a1)) = sector_of(&pts, center)
+        {
+            let sector = Sector {
+                center,
+                r0,
+                r1,
+                a0,
+                a1,
+                corner: st
+                    .radius
+                    .iter()
+                    .copied()
+                    .fold(f32::INFINITY, f32::min)
+                    .max(0.0),
+                fill: fill.map(Paint::color),
+                stroke: ls.as_ref().map(|l| (l.width, l.color)),
+            };
+            if canvas.sector(&sector, &pts, ls.as_ref()) {
+                return;
+            }
+        }
+        if let Some(f) = fill {
             fill_paint(canvas, &pts, f);
         }
-        if let Some(ls) = line_style(st) {
+        if let Some(ls) = ls {
             canvas.stroke(&pts, true, &ls);
         }
         return;
@@ -432,6 +460,67 @@ fn paint_rect_like(
             }
         }
     }
+}
+
+/// 极坐标 interval 的多边形是不是一个扇形 / 扇环：返回（内半径、外半径、起始角、终止角）。
+/// 半径取到圆心距离的最小 / 最大值，角度沿多边形展开取范围；面积与扇形公式相差超过 1% 时不是
+/// （鱼眼、螺旋等非标准极坐标），返回 `None`，照旧画多边形。
+pub fn sector_of(pts: &[Pos2], c: Pos2) -> Option<(f32, f32, f32, f32)> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let (mut r0, mut r1) = (f32::INFINITY, 0.0f32);
+    for p in pts {
+        let r = (*p - c).length();
+        r0 = r0.min(r);
+        r1 = r1.max(r);
+    }
+    if !(r1 > 0.5 && r1.is_finite()) || r1 - r0 < 1e-3 {
+        return None;
+    }
+    let eps = r1 * 1e-3 + 1e-3;
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut prev: Option<f32> = None;
+    for p in pts {
+        let d = *p - c;
+        if d.length() < eps {
+            continue;
+        }
+        let mut a = d.y.atan2(d.x);
+        if let Some(q) = prev {
+            while a - q > PI {
+                a -= 2.0 * PI;
+            }
+            while a - q < -PI {
+                a += 2.0 * PI;
+            }
+        }
+        prev = Some(a);
+        lo = lo.min(a);
+        hi = hi.max(a);
+    }
+    let span = hi - lo;
+    if !(span > 1e-4) {
+        return None;
+    }
+    let mut area = 0.0f64;
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        area += f64::from(a.x - c.x) * f64::from(b.y - c.y)
+            - f64::from(b.x - c.x) * f64::from(a.y - c.y);
+    }
+    let area = (area / 2.0).abs();
+    let span = if span > 2.0 * PI - 1e-3 {
+        2.0 * PI
+    } else {
+        span
+    };
+    let expect =
+        0.5 * f64::from(span) * (f64::from(r1) * f64::from(r1) - f64::from(r0) * f64::from(r0));
+    if (area - expect).abs() > expect * 0.01 + 0.5 {
+        return None;
+    }
+    Some((r0, r1, lo, lo + span))
 }
 
 fn rect_pts(r: Rect) -> Vec<Pos2> {

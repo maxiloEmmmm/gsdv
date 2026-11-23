@@ -74,6 +74,49 @@ pub struct SegmentInstance {
     pub _pad: u32,
 }
 
+/// 圆角矩形实例（48 B；`rects.wgsl` 的 `Inst`）。外框与外半径已经按 egui `tessellate_rect` 的规则算好
+/// （取整到物理像素、Middle 描边外扩、圆角修正），描边在外框内侧。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct RectInstance {
+    /// 左上（局部坐标）。
+    pub min: [f32; 2],
+    /// 右下。
+    pub max: [f32; 2],
+    /// 四角外半径（左上、右上、右下、左下）。
+    pub radius: [f32; 4],
+    /// 描边宽度（没有描边时 0）。
+    pub stroke_width: f32,
+    /// 填充（预乘 sRGB）。
+    pub fill: u32,
+    /// 描边颜色。
+    pub stroke: u32,
+    /// 对齐。
+    pub _pad: u32,
+}
+
+/// 扇形实例（56 B；`sectors.wgsl` 的 `Inst`）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SectorInstance {
+    /// 圆心（局部坐标）。
+    pub center: [f32; 2],
+    /// 包围盒左上。
+    pub bmin: [f32; 2],
+    /// 包围盒右下。
+    pub bmax: [f32; 2],
+    /// 内半径、外半径、起始角、终止角。
+    pub geom: [f32; 4],
+    /// 圆角半径（已按扇形尺寸限制）。
+    pub corner: f32,
+    /// 描边宽度（居中于边；没有描边时 0）。
+    pub stroke_width: f32,
+    /// 填充（预乘 sRGB）。
+    pub fill: u32,
+    /// 描边颜色。
+    pub stroke: u32,
+}
+
 /// 预乘 sRGB 颜色打包成 u32（与 egui `Vertex::color` 相同的字节序）。
 pub fn pack(c: Color32) -> u32 {
     u32::from_le_bytes(c.to_array())
@@ -88,6 +131,23 @@ enum Draw {
     Segments(Range<u32>),
     /// 网格索引范围。
     Mesh(Range<u32>),
+    /// 圆角矩形实例范围。
+    Rects(Range<u32>),
+    /// 扇形实例范围。
+    Sectors(Range<u32>),
+}
+
+impl Draw {
+    /// pipeline 下标（[`GpuScene`] 的 `pipelines`）。
+    fn kind(&self) -> usize {
+        match self {
+            Draw::Mesh(_) => 0,
+            Draw::Points(_) => 1,
+            Draw::Segments(_) => 2,
+            Draw::Rects(_) => 3,
+            Draw::Sectors(_) => 4,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +170,8 @@ pub enum SceneLayer {
 pub struct GpuSceneData {
     points: Vec<PointInstance>,
     segments: Vec<SegmentInstance>,
+    rects: Vec<RectInstance>,
+    sectors: Vec<SectorInstance>,
     mesh: Mesh,
     items: Vec<Item>,
     /// 层（按绘制顺序）。
@@ -126,6 +188,14 @@ impl GpuSceneData {
     /// 线段实例数。
     pub fn segment_count(&self) -> usize {
         self.segments.len()
+    }
+    /// 圆角矩形实例数。
+    pub fn rect_count(&self) -> usize {
+        self.rects.len()
+    }
+    /// 扇形实例数。
+    pub fn sector_count(&self) -> usize {
+        self.sectors.len()
     }
     /// 网格顶点数。
     pub fn mesh_vertices(&self) -> usize {
@@ -154,6 +224,7 @@ pub fn compile(
         tess,
         clip: ir.base_clip,
         alpha: 1.0,
+        ppp,
         data: GpuSceneData::default(),
     };
     for prim in &ir.prims {
@@ -191,6 +262,29 @@ pub fn compile(
                 c.drain();
                 c.stroke(pts, *closed, style);
             }
+            Prim::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+            } => match c.rect_instance(*rect, *radius, *fill, *stroke) {
+                RectOut::Instance(inst) => {
+                    c.drain();
+                    let start = c.data.rects.len() as u32;
+                    c.data.rects.push(inst);
+                    c.push_item(c.clip, Draw::Rects(start..start + 1));
+                }
+                RectOut::Skip => {}
+                RectOut::Mesh => crate::scene::replay_prim(prim, &mut c.tess),
+            },
+            Prim::Sector { sector, .. } => {
+                if let Some(inst) = c.sector_instance(sector) {
+                    c.drain();
+                    let start = c.data.sectors.len() as u32;
+                    c.data.sectors.push(inst);
+                    c.push_item(c.clip, Draw::Sectors(start..start + 1));
+                }
+            }
             other => crate::scene::replay_prim(other, &mut c.tess),
         }
     }
@@ -202,7 +296,18 @@ struct Compiler<'a> {
     tess: TessSink<'a>,
     clip: Rect,
     alpha: f32,
+    ppp: f32,
     data: GpuSceneData,
+}
+
+/// 矩形的去向。
+enum RectOut {
+    /// SDF 实例。
+    Instance(RectInstance),
+    /// 看不见（透明、空）。
+    Skip,
+    /// 交给 CPU 细分（egui 把细矩形画成线段，SDF 与之不同；非有限坐标）。
+    Mesh,
 }
 
 impl Compiler<'_> {
@@ -249,6 +354,8 @@ impl Compiler<'_> {
                 (Draw::Points(a), Draw::Points(b))
                 | (Draw::Segments(a), Draw::Segments(b))
                 | (Draw::Mesh(a), Draw::Mesh(b))
+                | (Draw::Rects(a), Draw::Rects(b))
+                | (Draw::Sectors(a), Draw::Sectors(b))
                     if a.end == b.start =>
                 {
                     a.end = b.end;
@@ -291,6 +398,160 @@ impl Compiler<'_> {
             shape: m.shape as u32,
         });
         self.push_item(self.clip, Draw::Points(start..start + 1));
+    }
+
+    /// 与 `TessSink::rect`（egui `tessellate_rect`，Middle 描边、按物理像素取整）相同的几何：
+    /// 描边盖住填充时改成描边色的填充；取整到物理像素；外扩半个描边、修正圆角。
+    fn rect_instance(
+        &self,
+        r: Rect,
+        radius: [f32; 4],
+        fill: Option<Color32>,
+        stroke: Option<(f32, Color32)>,
+    ) -> RectOut {
+        use egui::emath::GuiRounding;
+        if !(r.width() >= 0.0 && r.height() >= 0.0) {
+            return RectOut::Skip;
+        }
+        if ![r.min.x, r.min.y, r.max.x, r.max.y]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return RectOut::Mesh;
+        }
+        let ppp = self.ppp;
+        let feather = 1.0 / ppp;
+        let mut fill = fill.map(|f| self.a(f)).unwrap_or(Color32::TRANSPARENT);
+        let (mut sw, mut sc) = stroke
+            .map(|(w, c)| (w, self.a(c)))
+            .unwrap_or((0.0, Color32::TRANSPARENT));
+        if sw == 0.0 {
+            sc = Color32::TRANSPARENT;
+        }
+        // CPU `rect` 的半径：按原矩形短边的一半夹住，取整成 u8（egui `CornerRadius`）。
+        let max = r.width().min(r.height()) / 2.0;
+        let cr = radius.map(|v| f32::from(v.clamp(0.0, max).round().min(255.0) as u8));
+        let mut rect = Rect::from_min_max(
+            r.min.max(Pos2::new(-1e7, -1e7)),
+            r.max.min(Pos2::new(1e7, 1e7)),
+        );
+        let stroke_empty = |w: f32, c: Color32| w <= 0.0 || c == Color32::TRANSPARENT;
+        if !stroke_empty(sw, sc) {
+            let with = rect.expand(sw * 0.5);
+            if with.size().min_elem() <= 2.0 * sw + 0.5 * feather {
+                rect = with;
+                fill = sc;
+                sw = 0.0;
+                sc = Color32::TRANSPARENT;
+            }
+        }
+        if stroke_empty(sw, sc) && (rect.width() <= 2.0 * feather || rect.height() <= 2.0 * feather)
+        {
+            // egui 把细矩形画成线段（细于一像素时按宽度变淡）：交给 CPU 细分，保持一致。
+            return if fill.a() == 0 {
+                RectOut::Skip
+            } else {
+                RectOut::Mesh
+            };
+        }
+        if fill.a() == 0 && stroke_empty(sw, sc) {
+            return RectOut::Skip;
+        }
+        // 取整（egui `Stroke::round_rect_to_pixel`；描边宽为 0 时按无描边）。
+        let odd = |x: f32| (x * 0.5 + 0.25).fract() > 0.5;
+        rect = if sw <= 0.0 {
+            rect.round_to_pixels(ppp)
+        } else if sw <= feather || odd(ppp * sw) {
+            rect.round_to_pixel_center(ppp)
+        } else {
+            rect.round_to_pixels(ppp)
+        };
+        let (sw, sc) = if stroke_empty(sw, sc) {
+            (0.0, Color32::TRANSPARENT)
+        } else {
+            (sw, sc)
+        };
+        // 外框：Middle 描边外扩一半，圆角加一半；非零圆角再加 0.4、至少是描边宽 + 0.1；再按外框短边一半夹住。
+        rect = rect.expand(sw * 0.5);
+        let half = rect.size().min_elem() * 0.5;
+        let outer = cr.map(|v| {
+            if v == 0.0 {
+                0.0
+            } else {
+                (v + sw * 0.5 + 0.4).max(sw + 0.1).min(half)
+            }
+        });
+        // 超大矩形（背景）：裁到可见区附近，避免 shader 里 f32 精度不够。
+        if rect.width() > 1e5 || rect.height() > 1e5 {
+            let limit = self
+                .clip
+                .expand(64.0 + sw + outer.iter().copied().fold(0.0, f32::max));
+            rect = rect.intersect(limit);
+            if !(rect.width() > 0.0 && rect.height() > 0.0) {
+                return RectOut::Skip;
+            }
+        }
+        RectOut::Instance(RectInstance {
+            min: [rect.min.x, rect.min.y],
+            max: [rect.max.x, rect.max.y],
+            radius: outer,
+            stroke_width: sw,
+            fill: pack(fill),
+            stroke: pack(sc),
+            _pad: 0,
+        })
+    }
+
+    /// 扇形实例：圆角按 d3 `arc().cornerRadius` 的上限夹住（环宽一半；窄扇形按内切圆）。
+    fn sector_instance(&self, s: &crate::scene::Sector) -> Option<SectorInstance> {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let fill = s.fill.map(|c| self.a(c)).unwrap_or(Color32::TRANSPARENT);
+        let (sw, sc) = s
+            .stroke
+            .map(|(w, c)| (w.max(0.0), self.a(c)))
+            .unwrap_or((0.0, Color32::TRANSPARENT));
+        let (sw, sc) = if sw <= 0.0 || sc.a() == 0 {
+            (0.0, Color32::TRANSPARENT)
+        } else {
+            (sw, sc)
+        };
+        if fill.a() == 0 && sw == 0.0 {
+            return None;
+        }
+        let (r0, r1) = (s.r0.max(0.0), s.r1);
+        let span = (s.a1 - s.a0).clamp(0.0, 2.0 * PI);
+        if !(r1 > r0 && span > 0.0) || !s.center.x.is_finite() || !s.center.y.is_finite() {
+            return None;
+        }
+        let mut corner = s.corner.max(0.0).min((r1 - r0) / 2.0);
+        let h = span / 2.0;
+        if h < FRAC_PI_2 {
+            let sin = h.sin();
+            corner = corner.min(r1 * sin / (1.0 + sin));
+        }
+        // 包围盒：两条半径边的端点，加上外弧经过的坐标轴方向上的点。
+        let (a0, a1) = (s.a0, s.a0 + span);
+        let mut bb = Rect::NOTHING;
+        let at = |a: f32, r: f32| s.center + Vec2::angled(a) * r;
+        for a in [a0, a1] {
+            bb.extend_with(at(a, r0));
+            bb.extend_with(at(a, r1));
+        }
+        let mut k = (a0 / FRAC_PI_2).ceil();
+        while k * FRAC_PI_2 <= a1 {
+            bb.extend_with(at(k * FRAC_PI_2, r1));
+            k += 1.0;
+        }
+        Some(SectorInstance {
+            center: [s.center.x, s.center.y],
+            bmin: [bb.min.x, bb.min.y],
+            bmax: [bb.max.x, bb.max.y],
+            geom: [r0, r1, a0, a1],
+            corner,
+            stroke_width: sw,
+            fill: pack(fill),
+            stroke: pack(sc),
+        })
     }
 
     /// 与 `TessSink::stroke` 相同的规则（虚线切段、去重、尖角断开、端头）。
@@ -397,10 +658,12 @@ pub struct GpuScene {
     pub layers: Vec<SceneLayer>,
     points: Option<wgpu::Buffer>,
     segments: Option<wgpu::Buffer>,
+    rects: Option<wgpu::Buffer>,
+    sectors: Option<wgpu::Buffer>,
     mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    pipelines: [wgpu::RenderPipeline; 3],
+    pipelines: [wgpu::RenderPipeline; 5],
     last_view: Mutex<Option<ViewUniform>>,
     /// 每层是否走层缓存（实例多的层）。
     heavy: Vec<bool>,
@@ -413,8 +676,8 @@ pub struct GpuScene {
     pipelines_format: wgpu::TextureFormat,
     /// 上传的字节数。
     pub bytes: u64,
-    /// 点、线段实例数与网格顶点数。
-    pub counts: [usize; 3],
+    /// 点、线段实例数、网格顶点数、圆角矩形与扇形实例数。
+    pub counts: [usize; 5],
 }
 
 impl std::fmt::Debug for GpuScene {
@@ -450,6 +713,16 @@ impl GpuScene {
             bytemuck::cast_slice(&data.segments),
             wgpu::BufferUsages::VERTEX,
         );
+        let rects = buffer(
+            "eguichart rects",
+            bytemuck::cast_slice(&data.rects),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let sectors = buffer(
+            "eguichart sectors",
+            bytemuck::cast_slice(&data.sectors),
+            wgpu::BufferUsages::VERTEX,
+        );
         let mesh = buffer(
             "eguichart mesh vertices",
             bytemuck::cast_slice(&data.mesh.vertices),
@@ -470,7 +743,10 @@ impl GpuScene {
                     let n: usize = data.items[items.clone()]
                         .iter()
                         .map(|it| match &it.draw {
-                            Draw::Points(r) | Draw::Segments(r) => r.len(),
+                            Draw::Points(r)
+                            | Draw::Segments(r)
+                            | Draw::Rects(r)
+                            | Draw::Sectors(r) => r.len(),
                             Draw::Mesh(r) => r.len() / 30,
                         })
                         .sum();
@@ -485,12 +761,16 @@ impl GpuScene {
         });
         let bytes = points.as_ref().map_or(0, |b| b.size())
             + segments.as_ref().map_or(0, |b| b.size())
+            + rects.as_ref().map_or(0, |b| b.size())
+            + sectors.as_ref().map_or(0, |b| b.size())
             + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size());
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
             points,
             segments,
+            rects,
+            sectors,
             mesh,
             uniform,
             bind_group,
@@ -498,6 +778,8 @@ impl GpuScene {
                 gpu.pipeline(PipelineKind::Mesh),
                 gpu.pipeline(PipelineKind::Points),
                 gpu.pipeline(PipelineKind::Segments),
+                gpu.pipeline(PipelineKind::Rects),
+                gpu.pipeline(PipelineKind::Sectors),
             ],
             last_view: Mutex::new(None),
             heavy,
@@ -513,6 +795,8 @@ impl GpuScene {
                 data.points.len(),
                 data.segments.len(),
                 data.mesh.vertices.len(),
+                data.rects.len(),
+                data.sectors.len(),
             ],
         };
         (scene, data.shapes)
@@ -716,11 +1000,7 @@ impl GpuScene {
                 continue;
             };
             pass.set_scissor_rect(x0, y0, w, h);
-            let kind = match item.draw {
-                Draw::Mesh(_) => 0,
-                Draw::Points(_) => 1,
-                Draw::Segments(_) => 2,
-            };
+            let kind = item.draw.kind();
             if current != Some(kind) {
                 pass.set_pipeline(&self.pipelines[kind]);
                 match kind {
@@ -730,13 +1010,14 @@ impl GpuScene {
                             pass.set_index_buffer(i.slice(..), wgpu::IndexFormat::Uint32);
                         }
                     }
-                    1 => {
-                        if let Some(b) = &self.points {
-                            pass.set_vertex_buffer(0, b.slice(..));
-                        }
-                    }
                     _ => {
-                        if let Some(b) = &self.segments {
+                        let b = match kind {
+                            1 => &self.points,
+                            2 => &self.segments,
+                            3 => &self.rects,
+                            _ => &self.sectors,
+                        };
+                        if let Some(b) = b {
                             pass.set_vertex_buffer(0, b.slice(..));
                         }
                     }
@@ -745,7 +1026,9 @@ impl GpuScene {
             }
             match &item.draw {
                 Draw::Mesh(r) => pass.draw_indexed(r.clone(), 0, 0..1),
-                Draw::Points(r) | Draw::Segments(r) => pass.draw(0..6, r.clone()),
+                Draw::Points(r) | Draw::Segments(r) | Draw::Rects(r) | Draw::Sectors(r) => {
+                    pass.draw(0..6, r.clone())
+                }
             }
         }
     }
