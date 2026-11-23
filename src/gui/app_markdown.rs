@@ -116,12 +116,14 @@ impl GsdvGuiApp {
                                                 ui.set_width(preview_width);
                                                 ui.set_min_width(preview_width);
                                                 ui.set_max_width(preview_width);
+                                                let chart_gpu = app.chart_gpu.clone();
                                                 if let Some(document) = app.active_document_mut() {
                                                     let mut chart_ctx =
                                                         markdown_chart::ChartRenderContext::new(
                                                             &mut document.markdown_charts,
                                                             theme_mode,
-                                                        );
+                                                        )
+                                                        .with_gpu(chart_gpu);
                                                     let needs_metrics = document
                                                         .markdown_preview_metrics
                                                         .as_ref()

@@ -457,6 +457,8 @@ pub(crate) struct LivePanelView {
     pub drawn: Option<(String, PlacementKind)>,
     /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
     scroll: Option<(String, PanelScroll)>,
+    /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
+    pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
 }
 
 /// 块的视图 key：有 id 用 id，没有 id 用块在树里的位置。
@@ -1511,6 +1513,7 @@ fn render_markdown(
     ctx: &PanelRenderCtx<'_>,
     out: &mut PanelRenderOutput,
 ) {
+    let chart_gpu = view.chart_gpu.clone();
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1518,7 +1521,7 @@ fn render_markdown(
         ui.label(RichText::new("…").color(theme::muted()));
         return;
     };
-    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode);
+    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode).with_gpu(chart_gpu);
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, Some(&mut chart_ctx));
     let (commands, next_frame) = chart_ctx.finish();
     for (id, command) in commands {
@@ -1546,6 +1549,9 @@ fn render_chart(
         return;
     };
     if let Some(chart) = entry.chart.as_mut() {
+        if chart.uses_gpu() != view.chart_gpu.is_some() {
+            chart.set_gpu(view.chart_gpu.clone());
+        }
         let response = chart.show_scene(ui, size, &entry.state);
         if let Some(job) = response.build {
             out.events.push(LivePanelViewEvent::ChartBuildScene {

@@ -696,6 +696,9 @@ impl GsdvGuiApp {
             AppEvent::MarkdownChartCommand { index, id, command } => {
                 self.apply_markdown_chart_command(index, id, command);
             }
+            AppEvent::ChartGpuReady(gpu) => {
+                self.apply_chart_gpu_ready(*gpu);
+            }
             AppEvent::ChartSceneReady {
                 owner,
                 generation,

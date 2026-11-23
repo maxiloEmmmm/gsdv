@@ -3,6 +3,9 @@
 // arguments; bundling them into ad-hoc structs across ~50 call sites would add
 // churn without clarity.
 #![allow(clippy::too_many_arguments)]
+// `AppEvent` carries wgpu handles (`ChartGpuReady`); proving it `Send + Sync`
+// walks wgpu-core's nested types deeper than the default limit of 128.
+#![recursion_limit = "256"]
 
 #[allow(dead_code, unused_imports, unused_variables)]
 #[path = "../ai/mod.rs"]

@@ -290,6 +290,7 @@ pub fn run() -> eframe::Result<()> {
             let mut app =
                 GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
             app.attach_frontend_runtime(&cc.egui_ctx);
+            app.start_chart_gpu(cc.wgpu_render_state.as_ref());
             Ok(Box::new(app))
         }),
     );
@@ -587,6 +588,8 @@ struct GsdvGuiApp {
     rendering_frame: bool,
     /// 后台任务完成后用于唤醒 app 的最近 egui context。
     app_repaint_ctx: Option<egui::Context>,
+    /// 图表 GPU 后端（pipeline 后台预编译完成后由 `AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
+    chart_gpu: Option<eguichart::gpu::ChartGpu>,
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
     /// 正在 UI 路径之外创建的 terminal host。
@@ -1091,6 +1094,7 @@ impl GsdvGuiApp {
             render_dirty: true,
             rendering_frame: false,
             app_repaint_ctx: None,
+            chart_gpu: None,
             repaint_controller,
             pending_terminal_spawns: BTreeSet::new(),
             outline_refreshes_in_flight: BTreeSet::new(),
@@ -1828,6 +1832,8 @@ enum AppEvent {
     },
     /// eguichart 场景（布局 + 细分）在后台构建完成：处理函数只换入 `Arc`。
     /// `scene` 为 `None` 表示构建任务失败（图表下一帧重新请求）。
+    /// 图表 GPU 后端就绪（device 与 egui 共用，pipeline 已在后台编译）。之后新构建的场景走 GPU。
+    ChartGpuReady(Box<eguichart::gpu::ChartGpu>),
     ChartSceneReady {
         owner: markdown_chart::ChartSceneOwner,
         generation: u64,

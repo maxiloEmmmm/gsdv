@@ -78,6 +78,55 @@ impl GsdvGuiApp {
         }
     }
 
+    /// 创建图表 GPU 后端（与 egui-wgpu 共用 device / queue，O(1)），在后台预编译 pipeline，完成后投递
+    /// `ChartGpuReady`；在那之前图表走 CPU 路径。软件 adapter、没有 wgpu 渲染状态、或
+    /// `GSDV_CHART_GPU=0` 时不启用（CPU 路径）。
+    pub(super) fn start_chart_gpu(&self, render_state: Option<&eguichart::gpu::egui_wgpu::RenderState>) {
+        if std::env::var_os("GSDV_CHART_GPU").is_some_and(|v| v == "0") {
+            log::info!("gsdv: chart GPU backend disabled by GSDV_CHART_GPU=0");
+            return;
+        }
+        let Some(render_state) = render_state else {
+            return;
+        };
+        let gpu = eguichart::gpu::ChartGpu::from_render_state(render_state);
+        if gpu.is_software() {
+            log::info!(
+                "gsdv: software adapter ({}), charts use the CPU path",
+                gpu.info.name
+            );
+            return;
+        }
+        let tx = self.app_event_tx.clone();
+        let ctx = self.app_repaint_ctx.clone();
+        let repaint_controller = self.repaint_controller.clone();
+        self.background_runtime.spawn(async move {
+            let gpu = tokio::task::spawn_blocking(move || {
+                let started = std::time::Instant::now();
+                gpu.warm_up();
+                log::info!(
+                    "gsdv: chart pipelines compiled on {} in {:?}",
+                    gpu.info.name,
+                    started.elapsed()
+                );
+                gpu
+            })
+            .await;
+            if let Ok(gpu) = gpu {
+                let _ = tx.send(AppEvent::ChartGpuReady(Box::new(gpu)));
+                if let Some(ctx) = &ctx {
+                    repaint_controller.request_repaint(ctx);
+                }
+            }
+        });
+    }
+
+    /// `ChartGpuReady` 处理：记下 GPU 后端（渲染时交给图表；图表在下一帧按 GPU 重建场景）。
+    pub(super) fn apply_chart_gpu_ready(&mut self, gpu: eguichart::gpu::ChartGpu) {
+        self.live_panel_view.chart_gpu = Some(gpu.clone());
+        self.chart_gpu = Some(gpu);
+    }
+
     /// 后台构建 eguichart 场景（布局 + 细分），完成后投递 `ChartSceneReady`。
     ///
     /// 文字排版用 egui 上下文（`Send + Sync`）；还没有上下文（测试、TUI）时直接报告失败，

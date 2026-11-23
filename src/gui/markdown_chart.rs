@@ -201,8 +201,12 @@ pub(crate) fn paint_chart(
     chart: &mut PreparedChart,
     state: &ChartUiState,
     mode: theme::ThemeMode,
+    gpu: Option<&eguichart::gpu::ChartGpu>,
 ) -> ChartPaintOutput {
     let _ = mode; // 主题背景已在构建时注入 spec。
+    if chart.chart.uses_gpu() != gpu.is_some() {
+        chart.chart.set_gpu(gpu.cloned());
+    }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
     let response = chart
         .chart
@@ -513,6 +517,8 @@ pub(crate) struct ChartRenderContext<'a> {
     background: Arc<str>,
     commands: Vec<(u64, MarkdownChartCommand)>,
     next_frame: Option<Instant>,
+    /// 图表 GPU 后端（`None` = CPU 路径）。
+    gpu: Option<eguichart::gpu::ChartGpu>,
 }
 
 impl<'a> ChartRenderContext<'a> {
@@ -523,7 +529,14 @@ impl<'a> ChartRenderContext<'a> {
             background: Arc::from(background_hex(theme::bg_for(mode))),
             commands: Vec::new(),
             next_frame: None,
+            gpu: None,
         }
+    }
+
+    /// 图表用 GPU 后端画（`None` = CPU 路径）。
+    pub(crate) fn with_gpu(mut self, gpu: Option<eguichart::gpu::ChartGpu>) -> Self {
+        self.gpu = gpu;
+        self
     }
 
     /// 取出本 pass 收集的命令（调用方在 pass 不会被丢弃时投递成 AppEvent）与最早动画帧。
@@ -679,7 +692,7 @@ fn render_body(
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             // 只画可见的图表：测量整篇文档时不做图表布局与绘制。
             ui.is_rect_visible(rect)
-                .then(|| paint_chart(ui, rect, chart, state, mode))
+                .then(|| paint_chart(ui, rect, chart, state, mode, ctx.gpu.as_ref()))
         }
     };
     let Some(output) = output else {
