@@ -476,7 +476,7 @@ impl SceneJob {
         let anim = match (&self.anim, &anim_src) {
             (Some(input), Some(src)) => {
                 let t = Instant::now();
-                animate::AnimIr::build(input, src).map(|a| {
+                animate::AnimIr::build(input, src, Some(fonts)).map(|a| {
                     let a = Arc::new(a);
                     let ir_build = t.elapsed();
                     #[cfg(feature = "gpu")]

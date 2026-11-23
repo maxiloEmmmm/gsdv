@@ -540,7 +540,7 @@ pub fn tween_text(from: &str, to: &str, t: f64) -> Option<String> {
 }
 
 /// 拆成 前缀、数字、后缀、小数位数。数字里有千分位等其他字符时不处理。
-fn split_number(text: &str) -> Option<(&str, f64, &str, usize)> {
+pub fn split_number(text: &str) -> Option<(&str, f64, &str, usize)> {
     let bytes = text.as_bytes();
     let start = bytes.iter().position(|b| b.is_ascii_digit())?;
     let start = if start > 0 && bytes[start - 1] == b'-' {

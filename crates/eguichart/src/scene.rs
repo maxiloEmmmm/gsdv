@@ -372,6 +372,9 @@ pub struct SceneIr {
     /// 状态描边（P7）：只有填充的图元在 active / selected 样式下的描边（`(插在第几个图元之前, 标签, 折线)`）。
     /// 不在 `prims` 里（CPU 重放、动画都不画）；GPU 编译成平时不可见、状态加描边时才显示的线段。
     pub ghosts: Vec<(u32, u32, Prim)>,
+    /// 文字形状的水平锚点比例（`(图元号, anchor.x)`，按图元号递增；只在开了标签时记录）。
+    /// 数值标签的过渡文字换了宽度后按它保持锚点（[`crate::animate::Tween`]）。
+    pub text_anchors: Vec<(u32, f32)>,
 }
 
 impl SceneIr {
@@ -510,6 +513,7 @@ impl<'a> SceneSink<'a> {
                 marker_tags: Vec::new(),
                 aliases: Vec::new(),
                 ghosts: Vec::new(),
+                text_anchors: Vec::new(),
             },
             pending_images: false,
             missing_images: Vec::new(),
@@ -806,6 +810,10 @@ impl<'a> Sink<'a> for SceneSink<'a> {
             bold,
         );
         for s in shapes {
+            if self.tag.is_some() && !self.ghost {
+                let at = self.ir.prims.len() as u32;
+                self.ir.text_anchors.push((at, anchor.x));
+            }
             self.push(Prim::Shape(Shape::Text(s)));
         }
         rect

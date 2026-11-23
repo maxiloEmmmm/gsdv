@@ -199,6 +199,13 @@ fn interp_table(t: &[[f32; 2]], v: f32, a: usize, b: usize) -> f32 {
     p[b] + (q[b] - p[b]) * f
 }
 
+/// 第 `k` 个图元（文字）记录时的水平锚点比例（没有记录时按左对齐）。
+fn text_anchor(ir: &SceneIr, k: usize) -> f32 {
+    ir.text_anchors
+        .binary_search_by_key(&(k as u32), |a| a.0)
+        .map_or(0.0, |i| ir.text_anchors[i].1)
+}
+
 /// 不动画的槽号。
 pub const STATIC: u32 = u32::MAX;
 
@@ -219,6 +226,115 @@ pub struct AnimItem {
     pub s0: f32,
     /// 终点图元的标签（[`tag`]；交互状态按它找图元，P7）。退场的图元为 0（没有状态）。
     pub tag: u32,
+    /// 数值标签的过渡文字（后台预排好的各步 galley；没有时文字直接是新值）。
+    pub tween: Option<Arc<Tween>>,
+}
+
+/// 数值标签的过渡文字（termchart `tween_text`）：后台预排好全部要显示的文字的 galley，
+/// 每帧按进度取一个（UI 线程只换 `Arc<Galley>`、按锚点修正位置）。
+#[derive(Clone, Debug)]
+pub struct Tween {
+    /// 起点 / 终点的数值。
+    pub values: [f64; 2],
+    /// 按数值取：`10^小数位`（`steps[k]` 是数值 `(lo + k) / scale` 的文字）；`None` = 按进度取
+    /// （`steps[k]` 是进度 `k / steps.len()` 的文字，数值跨度太大时）。
+    pub scale: Option<f64>,
+    /// 按数值取时第一个 galley 的数值 × `scale`。
+    pub lo: i64,
+    /// 预排好的 galley。
+    pub steps: Vec<Arc<egui::Galley>>,
+    /// 水平锚点比例（文字宽度变化时保持锚点）。
+    pub anchor_x: f32,
+    /// 起点 / 终点 galley 的宽度。
+    pub widths: [f32; 2],
+}
+
+/// 按数值预排的上限（超过时按进度预排 [`TWEEN_TIME_STEPS`] 步）。
+const TWEEN_MAX_VALUES: i64 = 256;
+/// 按进度预排的步数。
+const TWEEN_TIME_STEPS: usize = 64;
+/// 一段动画预排 galley 的总数上限（后台排版时间约 1～2 µs / 个）。
+const TWEEN_BUDGET: usize = 50_000;
+
+impl Tween {
+    /// 预排：两段文字只差一个数字时返回各步的 galley（字号、字族取终点 galley 的格式）。
+    pub fn build(
+        from: &egui::epaint::TextShape,
+        to: &egui::epaint::TextShape,
+        anchor_x: f32,
+        fonts: &dyn crate::text::Fonts,
+        budget: &mut usize,
+    ) -> Option<Tween> {
+        let (ta, tb) = (from.galley.text(), to.galley.text());
+        termchart::animate::tween_text(ta, tb, 0.5)?;
+        let (prefix, a, suffix, d0) = termchart::animate::split_number(ta)?;
+        let (_, b, _, d1) = termchart::animate::split_number(tb)?;
+        let digits = d0.max(d1);
+        let fmt = &to.galley.job.sections.first()?.format;
+        let size = fmt.font_id.size;
+        let bold = fmt.font_id.family == egui::FontFamily::Name(crate::text::BOLD_FAMILY.into());
+        let lay = |v: f64| {
+            let text = format!("{prefix}{v:.digits$}{suffix}");
+            fonts.galley(&text, size, bold, Color32::PLACEHOLDER)
+        };
+        let scale = 10f64.powi(digits as i32);
+        let (lo, hi) = (
+            (a.min(b) * scale).round() as i64,
+            (a.max(b) * scale).round() as i64,
+        );
+        let need = if hi - lo < TWEEN_MAX_VALUES {
+            (hi - lo + 1) as usize
+        } else {
+            TWEEN_TIME_STEPS
+        };
+        // 整段动画预排的 galley 总数有上限（上万个标签的大图：超出的标签直接显示新值）。
+        *budget = budget.checked_sub(need)?;
+        let (scale, lo, steps) = if hi - lo < TWEEN_MAX_VALUES {
+            (
+                Some(scale),
+                lo,
+                (lo..=hi).map(|k| lay(k as f64 / scale)).collect(),
+            )
+        } else {
+            let n = TWEEN_TIME_STEPS;
+            let steps = (0..n)
+                .map(|i| lay(a + (b - a) * (i as f64 / n as f64)))
+                .collect();
+            (None, 0, steps)
+        };
+        Some(Tween {
+            values: [a, b],
+            scale,
+            lo,
+            steps,
+            anchor_x,
+            widths: [from.galley.rect.width(), to.galley.rect.width()],
+        })
+    }
+
+    /// 进度 `t`（缓动后）时的文字：换 galley，按锚点修正 `ts.pos`（`ts.pos` 已是插值后的左上角）。
+    pub fn apply(&self, t: f32, ts: &mut egui::epaint::TextShape) {
+        if t >= 1.0 {
+            return;
+        }
+        let t = t.max(0.0);
+        let i = match self.scale {
+            Some(scale) => {
+                let v = self.values[0] + (self.values[1] - self.values[0]) * f64::from(t);
+                ((v * scale).round() as i64 - self.lo).max(0) as usize
+            }
+            None => (t * self.steps.len() as f32) as usize,
+        };
+        let Some(g) = self.steps.get(i.min(self.steps.len().saturating_sub(1))) else {
+            return;
+        };
+        // 插值后的左上角对应宽度 lerp(w0, w1)；换成这一步的宽度后锚点不变。
+        let dw = g.rect.width() - lerp(self.widths[0], self.widths[1], t);
+        let (sin, cos) = ts.angle.sin_cos();
+        let d = -self.anchor_x * dw;
+        ts.pos += Vec2::new(d * cos, d * sin);
+        ts.galley = g.clone();
+    }
 }
 
 /// 配对用的 key。
@@ -1292,7 +1408,11 @@ struct Pairing {
 
 impl AnimIr {
     /// 后台构建：`to` 是新静止场景的来源；没有任何需要动画的图元时返回 `None`。
-    pub fn build(input: &AnimInput, to: &AnimSource) -> Option<AnimIr> {
+    pub fn build(
+        input: &AnimInput,
+        to: &AnimSource,
+        fonts: Option<&dyn crate::text::Fonts>,
+    ) -> Option<AnimIr> {
         let plan = &*to.plan;
         let mut b = Builder {
             base_ms: input.base_ms,
@@ -1441,6 +1561,7 @@ impl AnimIr {
         st.extra.sort_by_key(|e| e.0);
         let mut items = Vec::with_capacity(n + st.extra.len());
         let mut by_key: KeyMap<Vec<u32>> = KeyMap::default();
+        let mut tween_budget = TWEEN_BUDGET;
         let mut ex = std::mem::take(&mut st.extra).into_iter().peekable();
         for k in 0..=n {
             while ex.peek().is_some_and(|e| e.0 <= k) {
@@ -1458,6 +1579,17 @@ impl AnimIr {
                 continue;
             }
             let (clip, alpha) = to.ctx[k];
+            let from = st.from[k].take();
+            // 数值标签：起点 / 终点文字只差一个数字时后台预排过渡文字。
+            let tween = match (fonts, &from, p) {
+                (Some(fonts), Some(Prim::Shape(Shape::Text(ta))), Prim::Shape(Shape::Text(tb)))
+                    if st.slot_of[k] != STATIC =>
+                {
+                    let anchor = text_anchor(&to.ir, k);
+                    Tween::build(ta, tb, anchor, fonts, &mut tween_budget).map(Arc::new)
+                }
+                _ => None,
+            };
             if st.slot_of[k] != STATIC
                 && let Some(key) = key_of(plan, to.ir.tags.get(k).copied().unwrap_or(0))
             {
@@ -1467,10 +1599,11 @@ impl AnimIr {
                 clip,
                 alpha,
                 to: st.to[k].take().unwrap_or_else(|| p.clone()),
-                from: st.from[k].take(),
+                from,
                 slot: st.slot_of[k],
                 s0: st.s0[k],
                 tag: to.ir.tags.get(k).copied().unwrap_or(0),
+                tween,
             });
         }
         let end_ms = b
@@ -1515,10 +1648,13 @@ impl AnimIr {
         }
         let s = &self.slots[it.slot as usize];
         let t = self.t(it.slot, ms);
-        let prim = match &it.from {
+        let mut prim = match &it.from {
             Some(f) => lerp_prim(f, &it.to, t),
             None => it.to.clone(),
         };
+        if let (Some(tw), Prim::Shape(Shape::Text(ts))) = (&it.tween, &mut prim) {
+            tw.apply(t, ts);
+        }
         Vis {
             clip: it.clip,
             alpha: it.alpha * lerp(s.alpha[0], s.alpha[1], t),
@@ -1574,11 +1710,20 @@ impl AnimIr {
             marker_tags: Vec::new(),
             aliases: Vec::new(),
             ghosts: Vec::new(),
+            text_anchors: Vec::new(),
         }
     }
 
     /// GPU 路径的文字形状在 `ms` 时的位置与透明度（离散轴刻度、标签移动；跟着图元淡入淡出）。
-    pub fn text_at(&self, slot: u32, from: Option<Pos2>, to: Pos2, ms: f32, shape: &mut Shape) {
+    pub fn text_at(
+        &self,
+        slot: u32,
+        from: Option<Pos2>,
+        to: Pos2,
+        tween: Option<&Tween>,
+        ms: f32,
+        shape: &mut Shape,
+    ) {
         let Some(s) = self.slots.get(slot as usize) else {
             return;
         };
@@ -1586,6 +1731,9 @@ impl AnimIr {
         if let Shape::Text(ts) = shape {
             if let Some(f) = from {
                 ts.pos = lerp_pos(f, to, t);
+            }
+            if let Some(tw) = tween {
+                tw.apply(t, ts);
             }
             ts.opacity_factor *= lerp(s.alpha[0], s.alpha[1], t).clamp(0.0, 1.0);
         }
@@ -1847,6 +1995,7 @@ fn morph(
                 slot: out_id,
                 s0: 0.0,
                 tag: 0,
+                tween: None,
             },
         ));
     }
@@ -1981,6 +2130,7 @@ fn exits(
                     slot: id,
                     s0: 0.0,
                     tag: 0,
+                    tween: None,
                 },
             ));
         }

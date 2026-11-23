@@ -70,6 +70,8 @@ pub struct TextAnim {
     pub from: Option<Pos2>,
     /// 终点位置。
     pub to: Pos2,
+    /// 数值标签的过渡文字。
+    pub tween: Option<Arc<crate::animate::Tween>>,
 }
 
 /// 编译好的 CPU 侧动画数据（还没上传）。
@@ -326,6 +328,7 @@ pub fn compile_with(
                         slot: it.slot,
                         from,
                         to: ts.pos,
+                        tween: it.tween.clone(),
                     });
                 }
             }

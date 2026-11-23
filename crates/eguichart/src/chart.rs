@@ -250,7 +250,7 @@ impl Chart {
         };
         let input = self.anim.input(prev, enter, now);
         let src = self.sync_source(plan, self.prepared.clone(), fonts);
-        let ir = AnimIr::build(&input, &src).map(Arc::new);
+        let ir = AnimIr::build(&input, &src, Some(fonts)).map(Arc::new);
         self.sync_src = Some(src);
         self.sync_anim = ir.clone();
         self.anim.start(ir, now);
@@ -1173,7 +1173,7 @@ impl Chart {
                         let mut shape = shape.clone();
                         if let Ok(k) = texts.binary_search_by_key(&j, |t| t.shape) {
                             let t = &texts[k];
-                            a.ir.text_at(t.slot, t.from, t.to, ms, &mut shape);
+                            a.ir.text_at(t.slot, t.from, t.to, t.tween.as_deref(), ms, &mut shape);
                         }
                         shape.translate(delta);
                         painter

@@ -67,6 +67,9 @@ fn series(n: usize, phase: f64, kind: &str, extra: &str) -> String {
     )
 }
 
+/// 柱顶的数值标签（G2 `labels: [{text: "v"}]`，居中锚点）。
+const LABELS: &str = r#","labels":[{"text":"v","position":"top","fontSize":14}]"#;
+
 fn cases() -> Vec<Case> {
     let abc = [("A", 30.0), ("B", 80.0), ("C", 45.0), ("D", 60.0)];
     let abc2 = [("A", 70.0), ("B", 20.0), ("C", 90.0), ("D", 35.0)];
@@ -261,6 +264,13 @@ fn cases() -> Vec<Case> {
             then: Some(series(40, 2.0, "point", "")),
             enter: false,
             limit: (0.12, 0.01),
+        },
+        Case {
+            name: "bars_label_text_tween",
+            first: bars(&abc, LABELS),
+            then: Some(bars(&abc2, LABELS)),
+            enter: false,
+            limit: (0.12, 0.012),
         },
         Case {
             name: "sorted_bars_axis_labels_move",
@@ -492,4 +502,82 @@ fn split_by_group_key_starts_every_new_bar_from_the_old_one() {
             .iter()
             .all(|s| (s.0 - starts[0].0).abs() < 0.5 && (s.1 - starts[0].1).abs() < 0.5)
     );
+}
+
+/// 动画在 `ms` 时画出来的文字（CPU 路径的一帧；GPU 路径的文字用同一份 `AnimIr` 的过渡文字）。
+fn frame_texts(c: &Chart, ms: f32) -> Vec<String> {
+    let ir = c.animation().expect("animation");
+    let mut out: Vec<String> = ir
+        .frame(ms)
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            eguichart::scene::Prim::Shape(egui::Shape::Text(t)) => {
+                Some(t.galley.text().to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[test]
+fn number_labels_tween_during_update_animation() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let one = bars(&[("A", 33.0), ("B", 85.0)], LABELS);
+    let two = bars(&[("A", 71.0), ("B", 21.0)], LABELS);
+    let now = Instant::now();
+    // CPU 路径（同步接口）。
+    let mut c = Chart::from_json(&one).expect("one");
+    c.set_anim_fonts(Arc::new(off.ctx.clone()));
+    c.set_animate_updates(true);
+    c.pin_animation(Some(1e9));
+    let _ = off.render(&mut c, W, H, &state, now, 1.0);
+    c.core_mut().set_spec(spec_of(&two));
+    c.pin_animation(Some(150.0));
+    let _ = off.render(&mut c, W, H, &state, now, 1.0);
+    // 150 ms（cubicInOut 进度 0.5）：33 -> 71 的标签是 52，85 -> 21 的是 53（刻度都是 10 的倍数）。
+    let mid = frame_texts(&c, 150.0);
+    assert!(
+        mid.contains(&"52".to_string()) && mid.contains(&"53".to_string()),
+        "{mid:?}"
+    );
+    assert!(
+        !mid.contains(&"71".to_string()) && !mid.contains(&"21".to_string()),
+        "{mid:?}"
+    );
+    let quarter = frame_texts(&c, 90.0);
+    assert!(
+        quarter.iter().any(|t| t
+            .parse::<f64>()
+            .is_ok_and(|v| v > 33.0 && v < 52.0 && v % 10.0 != 0.0)),
+        "{quarter:?}"
+    );
+    let end = frame_texts(&c, 1e9);
+    assert!(
+        end.contains(&"71".to_string()) && end.contains(&"21".to_string()),
+        "{end:?}"
+    );
+    // GPU 路径：动画场景的文字带同样的过渡文字（每个数值标签都有）。
+    let mut g = Chart::from_json(&one).expect("one");
+    g.set_animate_updates(true);
+    g.pin_animation(Some(1e9));
+    let _ = goff.render(&mut off, &mut g, W, H, &state, 1.0);
+    g.core_mut().set_spec(spec_of(&two));
+    g.pin_animation(Some(150.0));
+    let _ = goff.render(&mut off, &mut g, W, H, &state, 1.0);
+    let tweens = g
+        .animation()
+        .expect("gpu animation")
+        .items
+        .iter()
+        .filter(|i| i.tween.is_some())
+        .count();
+    assert!(tweens >= 2, "tweens {tweens}");
+    assert_eq!(frame_texts(&g, 150.0), mid);
 }
