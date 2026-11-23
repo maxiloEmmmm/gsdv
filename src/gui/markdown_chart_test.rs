@@ -541,3 +541,19 @@ fn chart_image_load_reads_png_and_rejects_missing_files() {
     assert!(crate::gui::chart_image::load(&dir.join("missing.png")).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gpu_budget_releases_least_recently_seen_far_charts_first() {
+    let mb = 1 << 20;
+    // （最近看到的 pass，id，字节数），按 pass 升序；这个 pass 是 10。
+    let charts = [
+        (2, 7, 60 * mb),
+        (5, 3, 60 * mb),
+        (9, 4, 60 * mb),
+        (10, 1, 60 * mb),
+    ];
+    assert_eq!(release_order(&charts, 10, 128 * mb), vec![7, 3]);
+    // 视口附近的图（pass 10）不释放，即使仍超出预算。
+    assert_eq!(release_order(&charts, 10, 10 * mb), vec![7, 3, 4]);
+    assert!(release_order(&charts, 10, 512 * mb).is_empty());
+}

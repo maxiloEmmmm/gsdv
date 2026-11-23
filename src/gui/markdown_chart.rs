@@ -219,6 +219,31 @@ pub(crate) fn paint_chart(
     }
 }
 
+/// 视口附近（还不可见）的图：场景过期时只派发后台构建，不画。
+fn prefetch_chart(
+    ui: &Ui,
+    rect: Rect,
+    chart: &mut PreparedChart,
+    state: &ChartUiState,
+    gpu: Option<&eguichart::gpu::ChartGpu>,
+) -> Option<ChartPaintOutput> {
+    if chart.chart.uses_gpu() != gpu.is_some() {
+        chart.chart.set_gpu(gpu.cloned());
+    }
+    let job = chart.chart.scene_job(
+        rect,
+        &state.chart,
+        ui.ctx().pixels_per_point(),
+        Instant::now(),
+    )?;
+    Some(ChartPaintOutput {
+        actions: Vec::new(),
+        next_frame: None,
+        images: Vec::new(),
+        build: Some(job),
+    })
+}
+
 /// 图表块当前内容。
 enum ChartBody {
     /// 等待后台构建。
@@ -242,6 +267,8 @@ pub(crate) struct ChartEntry {
     show_source: bool,
     /// 交互状态。
     ui: ChartUiState,
+    /// 最近一次在视口或视口附近的 pass（`cumulative_pass_nr`；GPU 预算按它释放最久没看的图）。
+    seen: u64,
 }
 
 impl ChartEntry {
@@ -253,6 +280,7 @@ impl ChartEntry {
             updating: false,
             show_source: false,
             ui: ChartUiState::default(),
+            seen: 0,
         }
     }
 
@@ -301,6 +329,34 @@ pub(crate) enum MarkdownChartCommand {
     LoadImages(Vec<String>),
     /// 场景过期且估计耗时超出同步预算：在后台构建（同时只有一个，结果经 `AppEvent::ChartSceneReady` 回来）。
     BuildScene(Box<eguichart::SceneJob>),
+    /// 释放 GPU 侧（离视口很远、文档的图表 GPU buffer 超出 [`PREVIEW_GPU_BUDGET`]；回到附近时后台重建）。
+    ReleaseGpu,
+}
+
+/// 一篇文档的图表 GPU buffer 预算（实例、网格、像素场；层缓存纹理另有 eguichart 的全局 64 MB 预算）。
+/// 超出时按最久没到视口附近的顺序释放离视口超过一屏的图（[`MarkdownChartCommand::ReleaseGpu`]）。
+pub(crate) const PREVIEW_GPU_BUDGET: u64 = 128 << 20;
+
+/// 要释放 GPU 侧的图：`charts` 是按最近看到的 pass 升序排好的（pass，id，字节数），总量超出 `budget` 时
+/// 从最久没看的开始释放，直到不超出；这个 pass 在视口附近的图（`seen >= pass`）不释放。
+pub(crate) fn release_order(charts: &[(u64, u64, u64)], pass: u64, budget: u64) -> Vec<u64> {
+    let mut total: u64 = charts.iter().map(|c| c.2).sum();
+    let mut out = Vec::new();
+    for &(seen, id, bytes) in charts {
+        if total <= budget || seen >= pass {
+            break;
+        }
+        out.push(id);
+        total -= bytes;
+    }
+    out
+}
+
+/// 视口上下各一屏之内算"附近"：滚到这里就在后台预建场景，滚到视口时已经就绪（不闪）。
+fn near_viewport(ui: &Ui, rect: Rect) -> bool {
+    let clip = ui.clip_rect();
+    clip.expand2(egui::vec2(0.0, clip.height()))
+        .intersects(rect)
 }
 
 /// 场景构建结果的归属（`AppEvent::ChartSceneReady`）。
@@ -438,6 +494,12 @@ impl MarkdownCharts {
                 }
                 false
             }
+            MarkdownChartCommand::ReleaseGpu => {
+                if let ChartBody::Ready(chart) = &mut entry.body {
+                    chart.chart.release_gpu();
+                }
+                false
+            }
         }
     }
 }
@@ -519,6 +581,8 @@ pub(crate) struct ChartRenderContext<'a> {
     next_frame: Option<Instant>,
     /// 图表 GPU 后端（`None` = CPU 路径）。
     gpu: Option<eguichart::gpu::ChartGpu>,
+    /// 本 pass 的 `cumulative_pass_nr`（画过图表块时才有）。
+    pass: Option<u64>,
 }
 
 impl<'a> ChartRenderContext<'a> {
@@ -530,6 +594,7 @@ impl<'a> ChartRenderContext<'a> {
             commands: Vec::new(),
             next_frame: None,
             gpu: None,
+            pass: None,
         }
     }
 
@@ -540,8 +605,30 @@ impl<'a> ChartRenderContext<'a> {
     }
 
     /// 取出本 pass 收集的命令（调用方在 pass 不会被丢弃时投递成 AppEvent）与最早动画帧。
-    pub(crate) fn finish(self) -> (Vec<(u64, MarkdownChartCommand)>, Option<Instant>) {
+    pub(crate) fn finish(mut self) -> (Vec<(u64, MarkdownChartCommand)>, Option<Instant>) {
+        self.trim_gpu();
         (self.commands, self.next_frame)
+    }
+
+    /// 文档的图表 GPU buffer 超出 [`PREVIEW_GPU_BUDGET`] 时，释放这个 pass 不在视口附近、最久没看的图。
+    fn trim_gpu(&mut self) {
+        let Some(pass) = self.pass else {
+            return;
+        };
+        let mut charts: Vec<(u64, u64, u64)> = self
+            .charts
+            .entries
+            .iter()
+            .filter_map(|(id, e)| match &e.body {
+                ChartBody::Ready(c) => Some((e.seen, *id, c.chart.gpu_bytes())),
+                _ => None,
+            })
+            .filter(|c| c.2 > 0)
+            .collect();
+        charts.sort_unstable();
+        for id in release_order(&charts, pass, PREVIEW_GPU_BUDGET) {
+            self.push(id, MarkdownChartCommand::ReleaseGpu);
+        }
     }
 
     fn push(&mut self, id: u64, command: MarkdownChartCommand) {
@@ -670,6 +757,7 @@ fn render_body(
         return;
     }
     let state = &entry.ui;
+    let mut seen = false;
     let output = match &mut entry.body {
         ChartBody::Failed(message) => {
             render_error(ui, message, width, mode);
@@ -690,11 +778,24 @@ fn render_body(
         ChartBody::Ready(chart) => {
             let size = chart_body_size(block.size, width);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            // 只画可见的图表：测量整篇文档时不做图表布局与绘制。
-            ui.is_rect_visible(rect)
-                .then(|| paint_chart(ui, rect, chart, state, mode, ctx.gpu.as_ref()))
+            // 只画可见的图表：测量整篇文档时不做图表布局与绘制。视口附近的图在后台预建场景
+            // （被 GPU 预算释放过的图滚回来时不闪）。
+            if ui.is_rect_visible(rect) {
+                seen = true;
+                Some(paint_chart(ui, rect, chart, state, mode, ctx.gpu.as_ref()))
+            } else if near_viewport(ui, rect) {
+                seen = true;
+                prefetch_chart(ui, rect, chart, state, ctx.gpu.as_ref())
+            } else {
+                None
+            }
         }
     };
+    if seen {
+        let pass = ui.ctx().cumulative_pass_nr();
+        entry.seen = pass;
+        ctx.pass = Some(pass);
+    }
     let Some(output) = output else {
         return;
     };

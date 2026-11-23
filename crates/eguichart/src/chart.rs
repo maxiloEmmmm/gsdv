@@ -91,6 +91,8 @@ struct SceneState {
     sync_budget: Duration,
     /// 上一次 `show_scene` 的区域与 ppp（[`Chart::scene_params`]）。
     last_view: Option<(Rect, f32)>,
+    /// [`Chart::release_gpu`] 释放掉的场景的摘要：重建时布局相同就复用 `Chart::plan`。
+    released: Option<build::SceneKey>,
     /// GPU 后端（[`Chart::set_gpu`]）：有它时场景编译成 GPU buffer，没有时走 CPU 路径。
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::ChartGpu>,
@@ -133,6 +135,7 @@ impl Chart {
                 last_build: None,
                 sync_budget: DEFAULT_SYNC_BUDGET,
                 last_view: None,
+                released: None,
                 #[cfg(feature = "gpu")]
                 gpu: None,
             }),
@@ -623,12 +626,14 @@ impl Chart {
         if self.sc.building.is_some() {
             return None;
         }
-        let reuse_plan = self
-            .sc
-            .scene
-            .as_ref()
-            .filter(|s| s.key.same_layout(&key))
-            .map(|s| s.plan.clone());
+        let reuse_plan = match &self.sc.scene {
+            Some(s) => s.key.same_layout(&key).then(|| s.plan.clone()),
+            None => self
+                .sc
+                .released
+                .filter(|k| k.same_layout(&key))
+                .and(self.plan.clone()),
+        };
         let rows = build::rows(&prepared);
         let estimate_ns = match self.sc.last_build {
             Some((ns, last_rows)) => ns * rows.max(1) as f64 / last_rows.max(1) as f64,
@@ -656,6 +661,30 @@ impl Chart {
     /// 构建场景（[`SceneJob::build`] 的别名；在后台线程调用）。
     pub fn build_scene(job: SceneJob, fonts: &dyn Fonts) -> ChartScene {
         job.build(fonts)
+    }
+
+    /// 当前场景占用的 GPU buffer 字节数（没有 GPU 场景时 0；层缓存纹理另有全局预算）。
+    pub fn gpu_bytes(&self) -> u64 {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.sc.scene.as_ref().and_then(|s| s.gpu.as_ref()) {
+            return g.bytes;
+        }
+        0
+    }
+
+    /// 释放 GPU 侧（滚出可见区很远的图：实例 buffer、层缓存、像素场）；布局保留，再显示时
+    /// [`Chart::show_scene`] / [`Chart::scene_job`] 只重做记录、编译、上传（后台）。没有 GPU 场景时什么也不做，
+    /// 返回释放的 buffer 字节数。旧场景在后台线程释放。
+    pub fn release_gpu(&mut self) -> u64 {
+        let bytes = self.gpu_bytes();
+        if bytes == 0 {
+            return 0;
+        }
+        let old = self.sc.scene.take();
+        self.sc.released = old.as_ref().map(|s| s.key);
+        let placed = self.sc.placed.take();
+        build::drop_in_background((old, placed));
+        bytes
     }
 
     /// 宿主准备在后台构建 `job`（事件处理里调用）。已有构建在进行时返回 `false`（宿主丢弃这个任务；
@@ -716,6 +745,7 @@ impl Chart {
             self.anim.update(old, &scene.plan, now);
         }
         let old_scene = self.sc.scene.replace(Arc::new(scene));
+        self.sc.released = None;
         let old_placed = self.sc.placed.take();
         // 大图的旧网格 / 旧布局有几十 MB：在后台释放，事件处理保持 O(1)。
         build::drop_in_background((old_scene, old_plan, old_placed, old_cache));

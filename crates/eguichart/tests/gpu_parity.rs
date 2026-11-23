@@ -1973,3 +1973,34 @@ fn cpu_raster_of_huge_chart_matches_gpu() {
         );
     }
 }
+
+/// 释放 GPU 侧（滚出视口很远的图）：buffer 归零；再构建时复用布局（只重做记录、编译、上传），图像不变。
+#[test]
+fn released_chart_rebuilds_from_kept_layout() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu.clone());
+    let state = ChartState::default();
+    let spec = cluster_spec(120_000, false, "");
+    let mut chart = Chart::from_json(&spec).expect("spec");
+    let before = goff
+        .render(&mut off, &mut chart, 480, 300, &state, 2.0)
+        .expect("gpu render");
+    let bytes = chart.gpu_bytes();
+    assert!(bytes > 0);
+    assert_eq!(chart.release_gpu(), bytes);
+    assert_eq!(chart.gpu_bytes(), 0);
+    assert!(chart.scene().is_none());
+    let after = goff
+        .render(&mut off, &mut chart, 480, 300, &state, 2.0)
+        .expect("gpu render");
+    let (strict, _) = scores(&before, &after);
+    assert_eq!(strict, 0.0);
+    let scene = chart.scene().expect("rebuilt scene");
+    assert_eq!(
+        scene.timings.layout,
+        std::time::Duration::ZERO,
+        "layout reused"
+    );
+    assert!(chart.gpu_bytes() > 0);
+}
