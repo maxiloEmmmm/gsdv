@@ -456,7 +456,8 @@ pub(crate) struct LivePanelView {
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
     /// log 块排版缓存：(块版本, 深色主题, 排版)。
-    logs: HashMap<String, (u64, bool, LayoutJob)>,
+    /// log 块排版缓存：(块版本, 深色主题, ppp 位, 排版结果)。绘制只克隆 `Arc`，不克隆文本。
+    logs: HashMap<String, (u64, bool, u32, Arc<egui::Galley>)>,
     /// 上一帧的前台面板与实际摆放（键盘 F4 / modal 判断用）。
     pub drawn: Option<(String, PlacementKind)>,
     /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
@@ -1672,22 +1673,27 @@ fn render_log(
     mode: theme::ThemeMode,
 ) {
     let dark = matches!(mode, theme::ThemeMode::Dark);
+    let ppp = ui.ctx().pixels_per_point().to_bits();
     let cached = view
         .logs
         .get(key)
-        .is_some_and(|(cached_rev, cached_dark, _)| *cached_rev == rev && *cached_dark == dark);
+        .is_some_and(|(cached_rev, cached_dark, cached_ppp, _)| {
+            *cached_rev == rev && *cached_dark == dark && *cached_ppp == ppp
+        });
     if !cached {
+        // 版本变了才排版一次；之后每帧只画缓存的 galley（egui 按裁剪区跳过不可见行）。
         let job = ansi_layout_job(
             lines.into_iter().flatten().map(String::as_str),
             FontId::monospace(12.0),
             dark,
         );
-        view.logs.insert(key.to_string(), (rev, dark, job));
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        view.logs.insert(key.to_string(), (rev, dark, ppp, galley));
     }
-    let Some((_, _, job)) = view.logs.get(key) else {
+    let Some((_, _, _, galley)) = view.logs.get(key) else {
         return;
     };
-    let job = job.clone();
+    let galley = galley.clone();
     let visible_rows = keep.clamp(3, 16) as f32;
     Frame::new()
         .fill(theme::surface())
@@ -1702,14 +1708,15 @@ fn render_log(
                 .stick_to_bottom(true)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    if job.text.is_empty() {
+                    if galley.is_empty() {
                         ui.label(
                             RichText::new("(no output)")
                                 .size(12.0)
                                 .color(theme::muted()),
                         );
                     } else {
-                        ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                        ui.painter().galley(rect.min, galley, theme::text());
                     }
                 });
         });
@@ -1890,36 +1897,82 @@ fn render_table(
             );
             return;
         }
+        // 列宽：按可用宽度均分（至少 80px），表头与行共用，滚动时不跳动。
+        let column_count = columns
+            .len()
+            .max(
+                rows.and_then(|rows| rows.iter().map(Vec::len).max())
+                    .unwrap_or(0),
+            )
+            .max(1);
+        let gap = 16.0;
+        let column_width =
+            ((inner - gap * (column_count - 1) as f32) / column_count as f32).max(80.0);
+        let row_height = 18.0;
+        let cell = |ui: &mut Ui, text: RichText| {
+            ui.add_sized(
+                Vec2::new(column_width, row_height),
+                egui::Label::new(text).truncate(),
+            );
+        };
         ScrollArea::horizontal()
             .id_salt("live-panel-table")
             .auto_shrink([false, true])
             .max_width(inner)
             .show(ui, |ui| {
-                egui::Grid::new("live-panel-table-grid")
-                    .striped(true)
-                    .spacing(Vec2::new(16.0, 4.0))
-                    .show(ui, |ui| {
-                        if !columns.is_empty() {
-                            for column in columns {
-                                ui.label(
-                                    RichText::new(column)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(theme::muted()),
+                ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                if !columns.is_empty() {
+                    ui.horizontal(|ui| {
+                        for column in columns {
+                            cell(
+                                ui,
+                                RichText::new(column)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme::muted()),
+                            );
+                        }
+                    });
+                }
+                let Some(rows) = rows else {
+                    return;
+                };
+                // 只布局可见行（最多 1000 行的缓冲不再每帧全部排版）。
+                ScrollArea::vertical()
+                    .id_salt("live-panel-table-rows")
+                    .max_height(row_height * TABLE_VISIBLE_ROWS)
+                    .auto_shrink([false, true])
+                    .stick_to_bottom(true)
+                    .show_rows(ui, row_height, rows.len(), |ui, range| {
+                        for index in range {
+                            let row = &rows[index];
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), row_height),
+                                Sense::hover(),
+                            );
+                            if index % 2 == 1 {
+                                ui.painter().rect_filled(rect, 0.0, theme::hover());
+                            }
+                            let mut child = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            child.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
+                            for text in row {
+                                cell(
+                                    &mut child,
+                                    RichText::new(text).size(12.0).color(theme::text()),
                                 );
                             }
-                            ui.end_row();
-                        }
-                        for row in rows.into_iter().flatten() {
-                            for cell in row {
-                                ui.label(RichText::new(cell).size(12.0).color(theme::text()));
-                            }
-                            ui.end_row();
                         }
                     });
             });
     });
 }
+
+/// 表格滚动区可见的行数。
+const TABLE_VISIBLE_ROWS: f32 = 16.0;
 
 fn step_icon(state: StepState) -> (&'static str, Color32) {
     match state {
