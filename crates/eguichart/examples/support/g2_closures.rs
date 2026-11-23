@@ -72,6 +72,40 @@ fn hoc_mark(o: &Opt) -> Vec<Opt> {
     vec![interval, line, point]
 }
 
+/// JS 的 `a[i]`：数组越界、对数字取下标都是 `undefined`（`Opt::Null`）。
+fn at(o: &Opt, i: usize) -> Opt {
+    match o {
+        Opt::Arr(a) => a.get(i).cloned().unwrap_or(Opt::Null),
+        _ => Opt::Null,
+    }
+}
+
+/// 数据回调（`data.transform` 里的 `{type: 'custom', callback}`）的 Rust 版，按快照名改写 spec 的数据。
+pub fn rewrite_data(name: &str, spec: &mut Opt) {
+    if name == "countries50mWorldMapPoint" {
+        // `feature(data, data.objects.states).features.map((f, i) => ({...f,
+        //   x: f.geometry.coordinates[0][0][0][0], y: …[0][0][0][1], size: i}))`
+        let Some(features) = termchart::geo::topojson_features(spec.at("data.value"), "states")
+        else {
+            return;
+        };
+        let rows: Vec<Opt> = features
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut f)| {
+                let p = at(&at(&at(f.at("geometry.coordinates"), 0), 0), 0);
+                let (x, y) = (at(&p, 0), at(&p, 1));
+                let o = f.obj_mut();
+                o.set("x", x);
+                o.set("y", y);
+                o.set("size", Opt::from(i));
+                f
+            })
+            .collect();
+        spec.obj_mut().set("data", Opt::Arr(rows));
+    }
+}
+
 /// 注册了上面这些高阶 mark 的注册表。
 pub fn registry() -> Registry {
     let mut r = Registry::default();

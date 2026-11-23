@@ -562,14 +562,39 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut dyn Sink<'_>, m: &M
         }
         _ => {
             if c.kind == CompKind::LegendSize {
-                // 大小图例：从细到粗的三角色带。
-                let col = theme::rgba(Rgb(0xaa, 0xaa, 0xaa), 1.0);
+                // 大小图例：从细到粗的三角色带。G2：视图里有颜色比例尺时用 `ribbonFill`（#aaa），
+                // 没有时用主题色。
+                let col = if scales.iter().any(|s| s.name.starts_with("color")) {
+                    style_color(st, "ribbonFill", &[], Rgb(0xaa, 0xaa, 0xaa))
+                        .unwrap_or(Color32::TRANSPARENT)
+                } else {
+                    theme::rgba(Rgb(0x17, 0x83, 0xff), 1.0)
+                };
                 let pts = if vertical {
                     vec![rect.left_top(), rect.left_bottom(), rect.right_bottom()]
                 } else {
                     vec![rect.left_bottom(), rect.right_top(), rect.right_bottom()]
                 };
-                canvas.fill(&pts, col);
+                // 同一字段还映射了透明度时，色带按透明度比例尺渐变。
+                let opacity = c
+                    .scales
+                    .iter()
+                    .map(|&i| &scales[i])
+                    .find(|o| o.name.starts_with("opacity"));
+                match opacity {
+                    Some(o) => {
+                        let stops: Vec<(f32, Color32)> = (0..=16)
+                            .map(|i| {
+                                let t = i as f64 / 16.0;
+                                let a = o.map(&s.value_at(t)).clamp(0.0, 1.0) as f32;
+                                (t as f32, col.gamma_multiply(a))
+                            })
+                            .collect();
+                        let angle = if vertical { 90.0 } else { 0.0 };
+                        canvas.fill_gradient(&pts, &Gradient::Linear(angle, stops));
+                    }
+                    None => canvas.fill(&pts, col),
+                }
             } else {
                 let stops: Vec<(f32, Color32)> = (0..=16)
                     .map(|i| (i as f32 / 16.0, color_at(i as f64 / 16.0)))

@@ -22,6 +22,67 @@ mod topojson;
 pub use feature::Feature;
 pub use stream::{Geometry, Part};
 
+/// topojson-client 的 `feature(topology, topology.objects[name]).features`：把 TopoJSON 对象解码成
+/// GeoJSON 要素数组（坐标已按 `transform` 还原）。宿主或注册闭包改写数据时用（G2 示例里的
+/// `custom` 数据回调）；spec 里直接写 `{type: 'feature', name}` 数据变换即可。
+pub fn topojson_features(topology: &Opt, name: &str) -> Option<Vec<Opt>> {
+    let topo = topojson::Topology::parse(topology)?;
+    let features = topo.features(name, topology.get("transform"))?;
+    Some(features.iter().map(feature_to_geojson).collect())
+}
+
+fn feature_to_geojson(f: &Feature) -> Opt {
+    let mut props = Opt::obj();
+    for (k, v) in &f.props {
+        let key = k.strip_prefix("properties.").unwrap_or(k);
+        props.obj_mut().set(key, crate::opts::opt_of_value(v));
+    }
+    let mut out = Opt::obj();
+    out.obj_mut().set("type", Opt::from("Feature"));
+    if !matches!(f.id, Value::Null) {
+        out.obj_mut().set("id", crate::opts::opt_of_value(&f.id));
+    }
+    out.obj_mut().set("properties", props);
+    out.obj_mut().set(
+        "geometry",
+        f.geometry.as_ref().map_or(Opt::Null, geometry_to_geojson),
+    );
+    out
+}
+
+fn geometry_to_geojson(g: &Geometry) -> Opt {
+    let pt = |p: &stream::P2| Opt::Arr(vec![Opt::Num(p[0]), Opt::Num(p[1])]);
+    let line = |l: &[stream::P2]| Opt::Arr(l.iter().map(pt).collect());
+    let poly = |p: &[Vec<stream::P2>]| Opt::Arr(p.iter().map(|r| line(r)).collect());
+    let (kind, coords) = match g {
+        Geometry::Sphere => ("Sphere", Opt::Null),
+        Geometry::Point(p) => ("Point", pt(p)),
+        Geometry::MultiPoint(ps) => ("MultiPoint", line(ps)),
+        Geometry::LineString(l) => ("LineString", line(l)),
+        Geometry::MultiLineString(ls) => ("MultiLineString", poly(ls)),
+        Geometry::Polygon(p) => ("Polygon", poly(p)),
+        Geometry::MultiPolygon(ps) => (
+            "MultiPolygon",
+            Opt::Arr(ps.iter().map(|p| poly(p)).collect()),
+        ),
+        Geometry::Collection(gs) => {
+            let mut o = Opt::obj();
+            o.obj_mut().set("type", Opt::from("GeometryCollection"));
+            o.obj_mut().set(
+                "geometries",
+                Opt::Arr(gs.iter().map(geometry_to_geojson).collect()),
+            );
+            return o;
+        }
+    };
+    let mut o = Opt::obj();
+    o.obj_mut().set("type", Opt::from(kind));
+    if !coords.is_null() {
+        o.obj_mut().set("coordinates", coords);
+    }
+    o
+}
+
 use crate::data::{Column, Row, Table, Value};
 use crate::expr::{Expr, RowScope};
 use crate::mark::Registry;

@@ -230,6 +230,7 @@ fn main() {
             // JS 函数写的高阶 mark 换成 Rust 闭包（`support/g2_closures.rs`）。
             let mut spec = termchart::json::parse(&text).map_err(|e| e.to_string())?;
             g2_closures::rewrite(&mut spec, &registry);
+            g2_closures::rewrite_data(name, &mut spec);
             let mut core = termchart::Chart::new(spec).with_registry(registry.clone());
             core.prepare().map_err(|e| e.to_string())?;
             let mut chart = Chart::from_core(core);
