@@ -1562,14 +1562,21 @@ async fn run_external_hook_server(
         use tokio::io::AsyncReadExt;
         use tokio::net::UnixListener;
 
+        use std::os::unix::fs::PermissionsExt;
+
         let socket_dir = hook::app_hook_socket_dir();
-        std::fs::create_dir_all(&socket_dir)?;
+        hook::ensure_private_dir(&socket_dir)?;
         let endpoint = hook::app_hook_endpoint();
         let _ = std::fs::remove_file(&endpoint);
         let listener = UnixListener::bind(&endpoint)?;
+        std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
         hook::hook_info(format_args!("server listen endpoint={endpoint}"));
         loop {
             let (mut stream, _) = listener.accept().await?;
+            if !hook::peer_is_same_user(&stream) {
+                hook::hook_info(format_args!("server rejected connection from another uid"));
+                continue;
+            }
             hook::hook_info(format_args!(
                 "server accepted connection endpoint={endpoint}"
             ));

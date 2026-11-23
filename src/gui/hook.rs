@@ -32,9 +32,9 @@ pub(crate) fn app_hook_endpoint() -> String {
     }
 }
 
-/// 返回固定 Helix 临时配置路径。
+/// 返回 Helix 临时配置路径（私有运行时目录内）。
 pub(crate) fn helix_hook_config_path() -> PathBuf {
-    std::env::temp_dir().join("gsdv-helix-hook-config.toml")
+    app_hook_socket_dir().join("helix-hook-config.toml")
 }
 
 /// 构建 Helix hook 配置内容。
@@ -157,7 +157,14 @@ fn toml_line_assigns_key(trimmed: &str, key: &str) -> bool {
 /// 写入固定路径的 Helix hook 配置。
 pub(crate) fn write_helix_hook_config(endpoint: &str, gsdv_exe: &Path) -> Result<PathBuf> {
     let path = helix_hook_config_path();
-    std::fs::write(&path, helix_hook_config(endpoint, gsdv_exe))
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)
+            .with_context(|| format!("failed to prepare {}", parent.display()))?;
+    }
+    // 私有目录里先删后建：不跟随别人留下的符号链接。
+    let _ = std::fs::remove_file(&path);
+    create_private_file(&path)
+        .and_then(|mut file| file.write_all(helix_hook_config(endpoint, gsdv_exe).as_bytes()))
         .with_context(|| format!("failed to write {}", path.display()))?;
     hook_info(format_args!(
         "wrote helix config path={} endpoint={} exe={}",
@@ -306,15 +313,89 @@ fn app_hook_socket_path() -> PathBuf {
     app_hook_socket_dir().join(format!("{}.sock", std::process::id()))
 }
 
-/// Returns the shared temporary directory containing per-process hook sockets.
+/// 本用户私有的运行时目录（hook socket、data URL 图片、Helix 配置）。
 ///
-/// Example: Linux temporary directory `/tmp` -> `/tmp/gsdv`.
+/// `$XDG_RUNTIME_DIR/gsdv`（已是 0700 的用户目录），否则 `<temp>/gsdv-<uid>`。
+/// 只计算路径；创建与校验见 [`ensure_private_dir`]。
 #[cfg(unix)]
 pub(crate) fn app_hook_socket_dir() -> PathBuf {
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir())
+    {
+        return runtime.join("gsdv");
+    }
+    // SAFETY: geteuid 无副作用。
+    let uid = unsafe { libc::geteuid() };
+    std::env::temp_dir().join(format!("gsdv-{uid}"))
+}
+
+/// 非 unix：只有 Helix 配置等用到，放临时目录下的子目录。
+#[cfg(not(unix))]
+pub(crate) fn app_hook_socket_dir() -> PathBuf {
     std::env::temp_dir().join("gsdv")
+}
+
+/// 创建（或校验）私有目录：必须是本用户拥有的真实目录（不是符号链接），权限收紧到 0700。
+///
+/// 别的本地用户预先创建同名目录 / 符号链接时返回错误，调用方不得使用该目录。
+pub(crate) fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let meta = std::fs::symlink_metadata(path)?;
+        // SAFETY: geteuid 无副作用。
+        let uid = unsafe { libc::geteuid() };
+        if !meta.file_type().is_dir() || meta.uid() != uid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is not a directory owned by uid {uid}; refusing to use it",
+                    path.display()
+                ),
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
+/// 在私有目录里新建文件：`create_new` + `O_NOFOLLOW`，不跟随也不覆盖已有路径。
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// accept 时校验对端 uid：只接受同一用户的连接。
+#[cfg(unix)]
+pub(crate) fn peer_is_same_user(stream: &tokio::net::UnixStream) -> bool {
+    // SAFETY: geteuid 无副作用。
+    let uid = unsafe { libc::geteuid() };
+    stream.peer_cred().is_ok_and(|cred| cred.uid() == uid)
 }
 
 /// 用单引号包裹 shell 参数。
 fn shell_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+
+#[cfg(test)]
+#[path = "hook_test.rs"]
+mod hook_test;

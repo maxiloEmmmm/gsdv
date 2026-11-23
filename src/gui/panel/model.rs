@@ -701,8 +701,8 @@ fn queue_block_work(panel: &Panel, block: &mut PanelBlock, work: &mut Vec<PanelW
                 work.push(PanelWork::LoadImage { path: path.clone() });
             } else if let Some(data) = &image.data {
                 let hash = xxhash_rust::xxh3::xxh3_64(data.as_bytes());
-                let path = std::env::temp_dir()
-                    .join("gsdv")
+                // 私有运行时目录（0700、属主校验），不是共享的 /tmp/gsdv。
+                let path = crate::gui::hook::app_hook_socket_dir()
                     .join(format!("panel-image-{hash:016x}.img"));
                 block.image_path = Some(path.clone());
                 work.push(PanelWork::MaterializeImage {

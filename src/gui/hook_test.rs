@@ -1,0 +1,97 @@
+use super::*;
+
+/// 测试用临时目录（结束时删除）。
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!(
+            "gsdv-hook-test-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("mkdir");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn private_dir_is_created_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TestDir::new("created");
+    let dir = root.path().join("gsdv-test");
+    ensure_private_dir(&dir).expect("create");
+    let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn private_dir_tightens_loose_permissions_of_own_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TestDir::new("loose");
+    let dir = root.path().join("loose");
+    std::fs::create_dir(&dir).expect("mkdir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    ensure_private_dir(&dir).expect("own dir accepted");
+    let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn private_dir_rejects_symlink_planted_in_its_place() {
+    let root = TestDir::new("symlink");
+    let target = root.path().join("attacker");
+    std::fs::create_dir(&target).expect("mkdir");
+    let dir = root.path().join("gsdv-1000");
+    std::os::unix::fs::symlink(&target, &dir).expect("symlink");
+    assert!(ensure_private_dir(&dir).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn private_file_does_not_follow_planted_symlink() {
+    let root = TestDir::new("file");
+    let victim = root.path().join("victim");
+    std::fs::write(&victim, b"keep").expect("write");
+    let link = root.path().join("panel-image.img");
+    std::os::unix::fs::symlink(&victim, &link).expect("symlink");
+    assert!(create_private_file(&link).is_err());
+    assert_eq!(std::fs::read(&victim).expect("read"), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn socket_dir_is_per_user_not_shared_tmp_gsdv() {
+    let dir = app_hook_socket_dir();
+    assert_ne!(dir, std::env::temp_dir().join("gsdv"));
+    assert!(helix_hook_config_path().starts_with(&dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_check_accepts_same_user_socket() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (a, _b) = tokio::net::UnixStream::pair().expect("pair");
+        assert!(peer_is_same_user(&a));
+    });
+}

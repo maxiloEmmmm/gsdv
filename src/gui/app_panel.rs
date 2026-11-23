@@ -104,20 +104,30 @@ impl GsdvGuiApp {
     }
 }
 
-/// `data:image/png;base64,...` 解码后写入文件（已存在则跳过）。
-fn write_data_url(data: &str, path: &Path) -> anyhow::Result<()> {
+/// `data:image/png;base64,...` 解码后写入私有目录里的新文件（已存在则跳过）。
+///
+/// 目录先经 [`hook::ensure_private_dir`] 校验属主与权限；文件用 `create_new` +
+/// `O_NOFOLLOW` 打开，不跟随预先放置的符号链接。
+pub(super) fn write_data_url(data: &str, path: &Path) -> anyhow::Result<()> {
     use base64::Engine;
-    if path.exists() {
-        return Ok(());
-    }
+    use std::io::Write;
     let encoded = data
         .split_once(";base64,")
         .map(|(_, encoded)| encoded)
         .ok_or_else(|| anyhow::anyhow!("only base64 data URLs are supported"))?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.trim())?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        hook::ensure_private_dir(parent)?;
     }
-    fs::write(path, bytes)?;
+    match hook::create_private_file(path) {
+        Ok(mut file) => file.write_all(&bytes)?,
+        // 同内容（文件名是数据哈希）已写过。
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(path)?.file_type().is_file() {
+                anyhow::bail!("{} is not a regular file", path.display());
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
