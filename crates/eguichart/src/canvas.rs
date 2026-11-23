@@ -1266,7 +1266,12 @@ mod tests {
     #[test]
     fn fill_polygon_feather_straddles_the_edge_for_both_windings() {
         // 羽化带以边为中心：不透明圈在内、透明圈在外（两种绕向，以及带洞环的洞）。
-        let square = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)];
+        let square = [
+            pos2(0.0, 0.0),
+            pos2(10.0, 0.0),
+            pos2(10.0, 10.0),
+            pos2(0.0, 10.0),
+        ];
         let inside = |p: Pos2| p.x > 0.0 && p.x < 10.0 && p.y > 0.0 && p.y < 10.0;
         for pts in [square.to_vec(), square.iter().rev().copied().collect()] {
             let mut mesh = Mesh::default();
@@ -1275,7 +1280,12 @@ mod tests {
                 assert_eq!(v.color != Color32::TRANSPARENT, inside(v.pos), "{v:?}");
             }
         }
-        let hole = [pos2(3.0, 3.0), pos2(7.0, 3.0), pos2(7.0, 7.0), pos2(3.0, 7.0)];
+        let hole = [
+            pos2(3.0, 3.0),
+            pos2(7.0, 3.0),
+            pos2(7.0, 7.0),
+            pos2(3.0, 7.0),
+        ];
         let mut mesh = Mesh::default();
         let in_hole = |p: Pos2| p.x > 3.0 && p.x < 7.0 && p.y > 3.0 && p.y < 7.0;
         feather_ring(&mut mesh, &hole, Color32::RED, 0.5, true);

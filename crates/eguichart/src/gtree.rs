@@ -396,11 +396,13 @@ fn paint_gauge_pointer(
         };
         paint_tree(canvas, &tree, m, color);
     } else if !unset(pin) {
-        // 默认轴心：r 10、白色填充、指针颜色描边。
+        // 默认轴心：r 10、纸色填充（G2 `#fff`；深色主题用背景色，见 `theme::view_theme`）、
+        // 指针颜色描边。
         let pr = style.get("pinR").num().unwrap_or(10.0) as f32;
         let fill = style
             .get("pinFill")
             .str()
+            .or_else(|| view.theme.at("gauge.pinFill").str())
             .and_then(|c| parse_paint(c, 1.0))
             .map_or(Color32::WHITE, |p| p.color());
         let stroke = style

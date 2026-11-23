@@ -67,8 +67,13 @@ fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
     let ts = opts.get("_textStyle");
     let plot = view.plot;
     let x = length(ts.get("x"), plot.width()).unwrap_or(plot.width() * 0.5);
-    let y = length(ts.get("y"), plot.height()).unwrap_or(plot.height() * 0.6);
     let size = ts.get("fontSize").num().unwrap_or(20.0) as f32;
+    let y = length(ts.get("y"), plot.height()).unwrap_or_else(|| {
+        let pin = gauge_pin_bottom(opts, view).map(|b| b - plot.min.y);
+        let middle = matches!(ts.get("textBaseline"), Opt::Null)
+            || ts.get("textBaseline").str() == Some("middle");
+        gauge_text_y(plot.height(), if middle { pin } else { None }, size)
+    });
     let color = ts
         .get("fill")
         .str()
@@ -103,6 +108,31 @@ fn paint_gauge_text(opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
         0.0,
         bold,
     );
+}
+
+/// 默认轴心（圆 + 描边）的下沿（画布 px）；自定义或关掉轴心时为 `None`。
+fn gauge_pin_bottom(opts: &Opt, view: &ViewPlan) -> Option<f32> {
+    let style = opts.get("style");
+    if !matches!(style.get("pinShape"), Opt::Null) {
+        return None;
+    }
+    let r = style.get("pinR").num().unwrap_or(10.0) as f32;
+    let width = style
+        .get("pinLineWidth")
+        .num()
+        .or_else(|| style.get("lineWidth").num())
+        .unwrap_or(4.0) as f32;
+    let ((_, cy), _) = view.coord.center();
+    Some(cy as f32 + r + width / 2.0)
+}
+
+/// 仪表盘数值文字中心的 y（相对绘图区顶）。G2 放在绘图区 60% 高处：按默认 640×480 设计，
+/// 文字离圆心约 45px；图矮时 60% 只比圆心低十来 px，文字压在轴心上。这时把文字推到轴心
+/// 下沿之下（`pin_bottom` 同样相对绘图区顶），够高的图保持 G2 的位置。
+fn gauge_text_y(plot_height: f32, pin_bottom: Option<f32>, size: f32) -> f32 {
+    const GAP: f32 = 2.0;
+    let g2 = plot_height * 0.6;
+    pin_bottom.map_or(g2, |b| g2.max(b + GAP + size / 2.0))
 }
 
 fn paint_element(
@@ -1547,6 +1577,17 @@ mod tests {
                 .map(|i| c + Vec2::angled(a0 + (a1 - a0) * i as f32 / n as f32) * r0),
         );
         pts
+    }
+
+    #[test]
+    fn gauge_text_moves_below_the_pin_only_when_g2_position_overlaps_it() {
+        // G2 默认 640×480：绘图区高 448、圆心 224，60% 处（268.8）离轴心很远，保持不动。
+        assert_eq!(gauge_text_y(448.0, Some(224.0 + 12.0), 20.0), 448.0 * 0.6);
+        // 矮仪表盘：高 100、圆心 50，60% 处（60）落在轴心（下沿 62）里，推到轴心下面。
+        let y = gauge_text_y(100.0, Some(62.0), 20.0);
+        assert!(y - 10.0 >= 62.0, "{y}");
+        // 没有默认轴心（自定义 / 关掉）：用 G2 的 60%。
+        assert_eq!(gauge_text_y(100.0, None, 20.0), 100.0 * 0.6);
     }
 
     #[test]
