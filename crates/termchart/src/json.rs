@@ -467,9 +467,36 @@ fn generic_seq<'de, A: SeqAccess<'de>>(
 
 /// `raw_value` 下 `serde_json::Value` 的行为：值是 JSON 文本，解析它。
 fn raw_value<'de, A: MapAccess<'de>>(map: &mut A) -> Result<Opt, A::Error> {
-    let text: String = map.next_value()?;
+    let text: String = map.next_value_seed(RawText)?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(A::Error::custom)?;
     Ok(Opt::from_json(&value))
+}
+
+/// `raw_value` 的文本：只收字符串，出错信息与 serde_json 一致（"expected raw value"）。
+struct RawText;
+
+impl<'de> DeserializeSeed<'de> for RawText {
+    type Value = String;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<String, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RawText {
+    type Value = String;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("raw value")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<String, E> {
+        Ok(v.to_owned())
+    }
+
+    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<String, E> {
+        Ok(v)
+    }
 }
 
 /// 对象键（去重共享）。

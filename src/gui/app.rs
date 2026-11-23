@@ -1255,6 +1255,9 @@ struct AgentHostSlot {
     manually_stopped: bool,
 }
 
+/// `DocumentState::is_dirty` 缓存的键：当前文本与已保存文本的（地址，长度）。
+type DirtyKey = (usize, usize, usize, usize);
+
 #[derive(Default)]
 struct DocumentState {
     path: Option<PathBuf>,
@@ -1266,7 +1269,7 @@ struct DocumentState {
     saved_text: String,
     /// `is_dirty` 的缓存（键：两段文本的地址与长度）。底栏每帧都问一次，大文档（几十 MB）逐字节比较要
     /// 好几毫秒；文本可能原地改动的地方（编辑器、放弃修改、加载）调用 `invalidate_dirty`。
-    dirty_cache: std::cell::Cell<Option<((usize, usize, usize, usize), bool)>>,
+    dirty_cache: std::cell::Cell<Option<(DirtyKey, bool)>>,
     load_error: Option<String>,
     save_error: Option<String>,
     markdown_scroll_y: f32,
