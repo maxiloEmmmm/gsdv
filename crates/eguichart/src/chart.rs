@@ -543,6 +543,10 @@ pub(crate) fn style_key(state: &ChartState) -> u64 {
     let mut hv: Vec<&str> = state.hover.iter().map(|s| &**s).collect();
     hv.sort_unstable();
     hv.hash(&mut h);
+    state
+        .active_region
+        .map(|(v, r)| (v, r.map(f32::to_bits)))
+        .hash(&mut h);
     h.finish()
 }
 

@@ -42,6 +42,10 @@ pub struct ChartState {
     pub rotation: HashMap<usize, (f64, f64)>,
     /// cartesian3D：正在拖动旋转的视图与上一次指针位置。
     pub orbit: Option<(usize, u16, u16)>,
+    /// 区域高亮（像素后端的 brushHighlight）：（视图，局部像素矩形 `[x0, y0, x1, y1]`）。
+    /// 外框中心落在矩形里的图元是 active，其余是 inactive（与 [`ChartState::active`] 并用），
+    /// 不必把框里成千上万的 key 放进集合。终端后端不用它。
+    pub active_region: Option<(usize, [f32; 4])>,
 }
 
 /// elementPointMove 拖动中的点：宿主在收到 [`Action::PointMoved`] 后自行修改数据。
@@ -70,6 +74,8 @@ pub enum Action {
     Pointer(Option<(u16, u16)>),
     /// 设置高亮集合。
     SetActive(HashSet<Arc<str>>),
+    /// 设置区域高亮（[`ChartState::active_region`]；`None` 清除）。
+    SetActiveRegion(Option<(usize, [f32; 4])>),
     /// 切换选中。
     ToggleSelect(Arc<str>),
     /// 清空选中。
@@ -119,6 +125,7 @@ impl ChartState {
                 }
             }
             Action::SetActive(set) => self.active = set,
+            Action::SetActiveRegion(r) => self.active_region = r,
             Action::ToggleSelect(key) => {
                 if !self.selected.remove(&key) {
                     self.selected.insert(key);

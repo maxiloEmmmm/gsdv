@@ -54,6 +54,16 @@ impl SpatialIndex {
         }
     }
 
+    /// 区域查询（[`interact::brushed`]）：视图 `vi` 里外框中心落在 `r` 里的图元与列式项，
+    /// 与 [`interact::brushed_linear`] 结果相同。只看矩形覆盖的格（小图元登记在命中框左上角的格，
+    /// 命中框最多跨两格，所以向左、向上多看两格）与"大"列表。
+    pub fn query_rect(&self, plan: &Plan, vi: usize, r: Rect) -> Vec<crate::plan::Hit> {
+        match self.views.get(vi) {
+            Some(Some(ix)) => ix.query_rect(plan, r),
+            _ => interact::brushed_linear(plan, vi, r),
+        }
+    }
+
     /// 登记项总数（小 + 中 + 大，统计用）。
     pub fn entries(&self) -> usize {
         self.views
@@ -431,6 +441,49 @@ impl ViewIndex {
         (y * self.cols + x) as usize
     }
 
+    fn query_rect(&self, plan: &Plan, r: Rect) -> Vec<Hit> {
+        let mut seqs: Vec<u32> = Vec::new();
+        if r.is_finite() && r.min.x <= r.max.x && r.min.y <= r.max.y {
+            let (x0, x1, y0, y1) = self.cells(r);
+            for y in y0.saturating_sub(2)..=y1 {
+                for x in x0.saturating_sub(2)..=x1 {
+                    seqs.extend_from_slice(self.small.get(self.at(x, y)));
+                }
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    seqs.extend_from_slice(self.spans.get(self.at(x, y)));
+                }
+            }
+        }
+        seqs.extend_from_slice(&self.large);
+        seqs.sort_unstable();
+        seqs.dedup();
+        let mut out = Vec::new();
+        for o in seqs {
+            let si = self.segments.partition_point(|g| g.start <= o) - 1;
+            let g = &self.segments[si];
+            let off = o - g.start;
+            match g.source {
+                Source::Elements(first) => {
+                    let id = first + off;
+                    let el = &plan.elements[id as usize];
+                    if interact::center_in(interact::element_center(el), r) {
+                        out.push(Hit::Element(id));
+                    }
+                }
+                Source::Column(ci) => {
+                    let cols = &plan.columns[ci as usize].cols;
+                    if interact::center_in(crate::paint::item_center(cols, off as usize), r) {
+                        out.push(Hit::Column(ci, off));
+                    }
+                }
+            }
+        }
+        out.sort_unstable_by_key(interact::hit_order);
+        out
+    }
+
     fn pick(&self, plan: &Plan, vi: usize, p: Pos2) -> Option<Hit> {
         let view = &plan.views[vi];
         let (cx, cy) = (self.cx(p.x), self.cy(p.y));
@@ -648,6 +701,66 @@ mod tests {
         let ix = SpatialIndex::build(&plan);
         let hits = assert_same(&plan, &ix, 400);
         assert!(hits > 40, "{hits}");
+    }
+
+    /// 随机矩形：索引的区域查询与逐个扫描给出同样的图元 / 列式项。
+    fn assert_same_region(plan: &Plan, ix: &SpatialIndex, samples: usize) -> usize {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let mut total = 0;
+        for _ in 0..samples {
+            let (a, b) = (
+                pos2(rng.f() * plan.size.x, rng.f() * plan.size.y),
+                pos2(rng.f() * plan.size.x, rng.f() * plan.size.y),
+            );
+            let r = Rect::from_two_pos(a, b);
+            for vi in 0..plan.views.len() {
+                let want = interact::brushed_linear(plan, vi, r);
+                let got = ix.query_rect(plan, vi, r);
+                assert_eq!(want, got, "{r:?}");
+                total += got.len();
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn region_query_matches_linear_scan() {
+        // 列式散点（2 万点）、逐个图元的散点 + 折线、堆叠柱、饼。
+        let columnar = plan(
+            r#"{"type":"point","encode":{"x":"x","y":"y","size":"s"},"animate":false}"#,
+            scatter(20_000),
+        );
+        assert!(!columnar.columns.is_empty());
+        let n = assert_same_region(&columnar, columnar.index.as_deref().expect("索引"), 200);
+        assert!(n > 10_000, "{n}");
+        let rows = (0..3000).map(|i| {
+            vec![
+                ("g", Value::from(format!("c{:04}", i / 3).as_str())),
+                ("v", Value::Num(((i * 37) % 101) as f64 + 1.0)),
+                ("s", Value::from(["a", "b", "c"][i % 3])),
+            ]
+        });
+        let stacked = plan(
+            r#"{"type":"interval","encode":{"x":"g","y":"v","color":"s"},
+                "transform":[{"type":"stackY"}],"axis":false,"animate":false}"#,
+            Table::from_rows(rows),
+        );
+        let n = assert_same_region(&stacked, &SpatialIndex::build(&stacked), 200);
+        assert!(n > 1000, "{n}");
+        let rows = (0..600).map(|i| {
+            vec![
+                ("t", Value::Num((i / 6) as f64)),
+                ("s", Value::from(["a", "b", "c", "d", "e", "f"][i % 6])),
+                ("v", Value::Num(((i * 37) % 101) as f64)),
+            ]
+        });
+        let lines = plan(
+            r#"{"type":"view","encode":{"x":"t","y":"v","color":"s"},"animate":false,
+                "children":[{"type":"line"},{"type":"point"}]}"#,
+            Table::from_rows(rows),
+        );
+        let n = assert_same_region(&lines, &SpatialIndex::build(&lines), 200);
+        assert!(n > 100, "{n}");
     }
 
     #[test]

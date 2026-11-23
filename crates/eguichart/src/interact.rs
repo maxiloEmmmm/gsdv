@@ -302,6 +302,9 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
             if !state.active.is_empty() {
                 out.push(Action::SetActive(HashSet::new()));
             }
+            if state.active_region.is_some() {
+                out.push(Action::SetActiveRegion(None));
+            }
             for (v, k) in state.legend_active.keys() {
                 out.push(Action::LegendActive(*v, k.clone(), None));
             }
@@ -370,6 +373,9 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                 .any(|n| enabled(&inter, n, false))
                 {
                     out.push(Action::Brush(Some(((x, y), (x, y)))));
+                    if state.active_region.is_some() {
+                        out.push(Action::SetActiveRegion(None));
+                    }
                 }
             }
         }
@@ -384,22 +390,13 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                         || enabled(&inter, "brushXHighlight", false)
                         || enabled(&inter, "brushYHighlight", false)
                     {
+                        // 框内的图元（外框中心在框里）高亮：交给区域高亮（两条路径都在绘制时逐图元判断，
+                        // GPU 路径在 shader 里），不把框里的 key 放进集合（大图每帧几万个 key）。
                         let r = brush_rect(plan, vi, &inter, pos(start.0, start.1), p);
-                        let set: HashSet<Arc<str>> = plan
-                            .elements
-                            .iter()
-                            .filter(|e| e.view == vi)
-                            .filter(|e| {
-                                let c = Rect::from_min_max(
-                                    pos2(e.bbox.0 as f32, e.bbox.1 as f32),
-                                    pos2(e.bbox.2 as f32, e.bbox.3 as f32),
-                                )
-                                .center();
-                                r.contains(c)
-                            })
-                            .map(|e| e.key.clone())
-                            .collect();
-                        out.push(Action::SetActive(set));
+                        out.push(Action::SetActiveRegion(Some((
+                            vi,
+                            [r.min.x, r.min.y, r.max.x, r.max.y],
+                        ))));
                     }
                 }
             } else if let Some(a) = widget_window(plan, p, None) {
@@ -472,6 +469,62 @@ fn current(state: &ChartState, vi: usize) -> ((f64, f64), (f64, f64)) {
         state.viewport_x.get(&vi).copied().unwrap_or((0.0, 1.0)),
         state.viewport_y.get(&vi).copied().unwrap_or((0.0, 1.0)),
     )
+}
+
+/// 区域查询：视图 `vi` 里外框中心落在 `r`（局部 px，含边）里的图元与列式项（按 [`hit_order`] 排序）。
+/// 计划带空间索引时查索引（只看矩形覆盖的格），否则逐个扫描；两者结果相同。
+pub fn brushed(plan: &Plan, vi: usize, r: Rect) -> Vec<Hit> {
+    match plan.index.as_deref() {
+        Some(ix) => ix.query_rect(plan, vi, r),
+        None => brushed_linear(plan, vi, r),
+    }
+}
+
+/// [`brushed`] 的参照实现（逐个扫描）。
+pub fn brushed_linear(plan: &Plan, vi: usize, r: Rect) -> Vec<Hit> {
+    let mut out = Vec::new();
+    let Some(view) = plan.views.get(vi) else {
+        return out;
+    };
+    for (mi, range) in view.marks.iter().enumerate() {
+        if let Some(ci) = plan.column_of(vi, mi) {
+            let cols = &plan.columns[ci].cols;
+            out.extend(
+                (0..cols.len())
+                    .filter(|&i| center_in(crate::paint::item_center(cols, i), r))
+                    .map(|i| Hit::Column(ci as u32, i as u32)),
+            );
+            continue;
+        }
+        out.extend(
+            range
+                .clone()
+                .filter(|&id| center_in(element_center(&plan.elements[id as usize]), r))
+                .map(Hit::Element),
+        );
+    }
+    out.sort_unstable_by_key(hit_order);
+    out
+}
+
+/// 区域查询结果的顺序：图元在前（按 id），列式项按（mark，项号）。
+pub fn hit_order(h: &Hit) -> (u32, u32, u32) {
+    match *h {
+        Hit::Element(id) => (0, id, 0),
+        Hit::Column(ci, i) => (1, ci, i),
+    }
+}
+
+/// 图元外框中心（区域高亮、区域查询的判据）。
+pub(crate) fn element_center(el: &Element) -> (f32, f32) {
+    (
+        ((el.bbox.0 + el.bbox.2) / 2.0) as f32,
+        ((el.bbox.1 + el.bbox.3) / 2.0) as f32,
+    )
+}
+
+pub(crate) fn center_in(c: (f32, f32), r: Rect) -> bool {
+    c.0 >= r.min.x && c.0 <= r.max.x && c.1 >= r.min.y && c.1 <= r.max.y
 }
 
 /// 框选区域：brushX 铺满纵向、brushY 铺满横向。

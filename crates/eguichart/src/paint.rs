@@ -46,14 +46,25 @@ pub fn elem_state(el: &Element, state: &ChartState, legend_active: Option<&str>)
             ElemState::Inactive
         };
     }
-    if !state.active.is_empty() {
-        return if state.active.contains(&el.key) {
+    if !state.active.is_empty() || state.active_region.is_some() {
+        let c = (
+            ((el.bbox.0 + el.bbox.2) / 2.0) as f32,
+            ((el.bbox.1 + el.bbox.3) / 2.0) as f32,
+        );
+        return if state.active.contains(&el.key) || in_region(state, el.view, c) {
             ElemState::Active
         } else {
             ElemState::Inactive
         };
     }
     ElemState::Normal
+}
+
+/// 区域高亮（[`ChartState::active_region`]）：视图 `view` 里中心 `c` 在矩形内（含边）。
+pub fn in_region(state: &ChartState, view: usize, c: (f32, f32)) -> bool {
+    state
+        .active_region
+        .is_some_and(|(v, r)| v == view && c.0 >= r[0] && c.0 <= r[2] && c.1 >= r[1] && c.1 <= r[3])
 }
 
 /// 叠加状态样式（mark 的 `state.active` 等；G2 默认 active / selected 加 1px 黑色描边）。
@@ -358,6 +369,26 @@ impl BarColumn {
     }
 }
 
+/// 列式第 `i` 项的外框中心（与 [`crate::plan::ColumnMark::element`] 的 `bbox` 中心相同）。
+pub(crate) fn item_center(cols: &termchart::model::Columns, i: usize) -> (f32, f32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for &(x, y) in cols.item_points(i) {
+        if x.is_nan() || y.is_nan() {
+            continue;
+        }
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+}
+
 /// 画一个列式 mark（与逐个图元画逐项相同：每个视觉类一个代表图元，逐项只换坐标和大小）。
 fn paint_columns(
     cm: &crate::plan::ColumnMark,
@@ -403,8 +434,11 @@ fn paint_columns(
                 ElemState::Inactive
             };
         }
-        if let Some(act) = &active {
-            return if act.contains(&row) {
+        if active.is_some() || state.active_region.is_some() {
+            let c = item_center(cols, i);
+            return if active.as_ref().is_some_and(|a| a.contains(&row))
+                || in_region(state, cm.view, c)
+            {
                 ElemState::Active
             } else {
                 ElemState::Inactive
@@ -412,7 +446,10 @@ fn paint_columns(
         }
         ElemState::Normal
     };
-    let stateful = selected.is_some() || legend_active.is_some() || active.is_some();
+    let stateful = selected.is_some()
+        || legend_active.is_some()
+        || active.is_some()
+        || state.active_region.is_some();
     // 每个（视觉类，状态）一个样式和一个可改写坐标的代表图元。
     let mut scratch: Vec<Option<Element>> = vec![None; cols.classes.len()];
     let mut styled: std::collections::HashMap<(usize, u8), ElemStyle> =
