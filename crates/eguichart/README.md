@@ -39,7 +39,12 @@ for a in r.actions {
   程序化图案（dots / lines / squares、自定义图形树、`p(a)url` 图片图案）、阴影（矩形 / 圆的解析式模糊；其余形状与文字走
   离屏遮罩 + 两遍可分离高斯模糊）、透明组（`opacity` 作用于填充 + 描边整体）。CPU 路径照旧（图案画代表色、不画阴影），
   没有效果的图不多任何 pass。
-  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.14。
+  像素场（P5）：过绘严重的散点（≥ 10 万点且点的总面积 ≥ 绘图区 4 倍，或 `style.density: true`）画成密度图——计算着色器
+  把每个点计入物理像素计数，再按圆盘核 + log（`style.densityScale: "linear"` 为线性）传递函数着色；G2 heatmap mark 按
+  `HeatmapRenderer` 的径向模板 + 色带画。CPU 路径在后台算出同样的图像贴成纹理（`field::rasterize`，也是 GPU 对照的参照）；
+  CPU 路径网格超过 64 MB 的大图在后台光栅化成一张图片，文字仍是矢量。`Chart::release_gpu` 释放滚远的图的 GPU 侧（保留布局），
+  `SceneJob::build_progressive` 对 ≥ 200 万行的点 / 柱 / 格先交一个抽样的粗略场景。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.15。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
@@ -96,6 +101,10 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU 全量重画（层缓存失效那一帧） | 约 90 ms |
 | GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
+1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 25 ms）：
+
+TEN_M_TABLE
+
 **列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`
 （`termchart::layout::build_columns` → `Plan::columns`），每项只存坐标、大小与视觉类；tooltip 按行现算，拾取走空间索引的
 列式段，绘制与逐行路径逐字节相同（`tests/columns.rs`）。以前 100 万点散点的后台构建有 2.9 s 花在建 100 万个 `Element` 上。
@@ -105,7 +114,7 @@ GPU 与 CPU 的图像对照：
 `cargo test -p eguichart --features gpu,offscreen --test gpu_parity -- --nocapture`（点的 12 种 shape、散点、
 折线 / 虚线 / 粗线、混合图，以及柱 / 堆叠 / 分组 / 热力 / 直方、饼 / 环 / 玫瑰 / 径向柱、面积、多边形、箱线、漏斗、
 link、vector、桑基、弦图、带洞的地图；trail；层缓存与显存预算；P4 的渐变 / 图案 / 阴影 / 透明组——CPU 画不出的效果用测试里的
-逐像素参照；容差分 ≤ 0.01、严格分 ≤ 0.12）。
+逐像素参照；P5 的密度（单类别 / 多类别 / 线性）、heatmap、CPU 路径的超大图光栅、释放后重建；容差分 ≤ 0.01、严格分 ≤ 0.12）。
 
 性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
 100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；

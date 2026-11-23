@@ -253,10 +253,10 @@ fn ineligible_marks_fall_back_to_elements() {
     }
 }
 
-/// CPU 路径网格超过预算（30 万格热力图细分出几百 MB）时只保留文字和一行说明，不把超出 GPU buffer 上限的网格交给
-/// egui（否则 wgpu 校验失败、应用退出）。
+/// CPU 路径网格超过预算（30 万格热力图细分出几百 MB）时，几何在后台光栅化成一张图片（文字仍是矢量），不把超出 GPU
+/// buffer 上限的网格交给 egui（否则 wgpu 校验失败、应用退出）。
 #[test]
-fn oversized_cpu_mesh_is_replaced_by_a_note() {
+fn oversized_cpu_mesh_is_rasterised_into_one_image() {
     let ctx = context();
     let n = 300_000;
     let mut t = eguichart::Table::new();
@@ -283,18 +283,23 @@ fn oversized_cpu_mesh_is_replaced_by_a_note() {
         .scene_job(rect(), &ChartState::default(), 2.0, Instant::now())
         .expect("job")
         .build(&ctx);
+    let bytes: usize = scene
+        .output
+        .iter()
+        .map(|(_, s)| match s {
+            egui::Shape::Mesh(m) => m.vertices.len() * 20 + m.indices.len() * 4,
+            _ => 0,
+        })
+        .sum();
+    assert!(bytes < eguichart::build::CPU_MESH_BUDGET_BYTES, "{bytes}");
+    assert_eq!(scene.textures.len(), 1, "one raster image");
     assert!(
         scene
             .output
             .iter()
-            .all(|(_, s)| matches!(s, egui::Shape::Text(_))),
-        "only text survives"
+            .any(|(_, s)| matches!(s, egui::Shape::Text(_))),
+        "text stays vector"
     );
-    let note = scene.output.iter().any(|(_, s)| match s {
-        egui::Shape::Text(t) => t.galley.text().contains("CPU renderer"),
-        _ => false,
-    });
-    assert!(note);
     // 小图不受影响。
     let mut small = chart(&specs()[0], usize::MAX);
     let scene = small

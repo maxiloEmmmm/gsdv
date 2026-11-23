@@ -14,7 +14,7 @@ struct Bin {
     classes: u32,
     base: u32,
     groups_x: u32,
-    // cs_hsum / cs_max：方框核半边、最大值在 sums 里的下标。
+    // cs_max：圆盘核半径（− 0.5）、最大值在 sums 里的下标。
     kernel: i32,
     max_at: u32,
     _pad: vec2<u32>,
@@ -66,45 +66,48 @@ fn cs_bin(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&counts[at + 3u], 1u);
 }
 
-// 横向方框和（半边 kernel）：sums[像素 × 通道] = Σ counts[x − k ..= x + k]（cs_bin 之后，一个像素一个调用）。
-@compute @workgroup_size(256)
-fn cs_hsum(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * bin.groups_x * 256u;
-    if i >= bin.count {
-        return;
-    }
-    let w = i32(bin.dims.x);
-    let px = i32(i % bin.dims.x);
-    let row = i - u32(px);
-    let k = bin.kernel;
-    let lanes = select(1u, 4u, bin.multi != 0u);
-    for (var lane = 0u; lane < lanes; lane++) {
-        var sum = 0u;
-        for (var x = max(px - k, 0); x <= min(px + k, w - 1); x++) {
-            sum += atomicLoad(&counts[(row + u32(x)) * lanes + lane]);
-        }
-        atomicStore(&sums[i * lanes + lane], sum);
-    }
-}
+// 每行的前缀和（含本像素）：sums[(行 × w + x) × 通道数 + 通道] = Σ counts[行, 0..=x]（cs_bin 之后）。
+// 一个工作组一行一个通道：每个调用先求自己那一段（w / 256 个像素）的和，组内扫描得到段的起点，再写出段内的前缀和。
+// 圆盘核的一行 [x − hw, x + hw] 之和就是两次读取（cs_max 与 field.wgsl 的 fs_resolve）。
+var<workgroup> part: array<u32, 256>;
 
-// 着色的归一化分母：纵向再求和得到每个像素的方框计数，取最大 atomicMax 进 counts[max_at]（cs_hsum 之后）。
-// 方框和 ≥ 着色用的圆盘和，所以归一化后不超过 1。
 @compute @workgroup_size(256)
-fn cs_max(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * bin.groups_x * 256u;
-    if i >= bin.count {
-        return;
-    }
-    let h = i32(bin.dims.y);
-    let px = i % bin.dims.x;
-    let py = i32(i / bin.dims.x);
-    let k = bin.kernel;
+fn cs_prefix(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(num_workgroups) nw: vec3<u32>,
+    @builtin(local_invocation_index) t: u32,
+) {
     let lanes = select(1u, 4u, bin.multi != 0u);
-    var sum = 0u;
-    for (var y = max(py - k, 0); y <= min(py + k, h - 1); y++) {
-        sum += atomicLoad(&sums[(u32(y) * bin.dims.x + px) * lanes + lanes - 1u]);
+    let r = wg.x + wg.y * nw.x;
+    let valid = r < bin.dims.y * lanes;
+    let row = r / lanes;
+    let lane = r % lanes;
+    let per = (bin.dims.x + 255u) / 256u;
+    let x0 = min(t * per, bin.dims.x);
+    let x1 = min(x0 + per, bin.dims.x);
+    var local = 0u;
+    if valid {
+        for (var x = x0; x < x1; x++) {
+            local += atomicLoad(&counts[(row * bin.dims.x + x) * lanes + lane]);
+        }
     }
-    if sum > 0u {
-        atomicMax(&counts[bin.max_at], sum);
+    part[t] = local;
+    workgroupBarrier();
+    for (var off = 1u; off < 256u; off = off * 2u) {
+        var v = 0u;
+        if t >= off {
+            v = part[t - off];
+        }
+        workgroupBarrier();
+        part[t] += v;
+        workgroupBarrier();
+    }
+    if valid {
+        var run = part[t] - local;
+        for (var x = x0; x < x1; x++) {
+            let at = (row * bin.dims.x + x) * lanes + lane;
+            run += atomicLoad(&counts[at]);
+            atomicStore(&sums[at], run);
+        }
     }
 }

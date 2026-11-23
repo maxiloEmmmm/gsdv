@@ -6,7 +6,7 @@
 //!
 //! **密度**（[`Density`]）：每个点向它圆心所在的物理像素加 1（多类别时同时加类别颜色），着色时取
 //! 以像素为中心、半径 [`Density::kernel`] + 0.5 个物理像素的圆盘和（点的覆盖范围，最多 [`MAX_KERNEL`]；归一化分母是
-//! 同样半边的方框和的最大值），
+//! 圆盘和的最大值），
 //! 按 log（默认）或线性传递函数映射到 [`MIN_ALPHA`]..1 的不透明度；颜色是类别颜色按计数加权的平均。
 //! **heatmap**（[`Heat`]）：G2 `HeatmapRenderer` 的移植——每个点画一个径向渐变圆（内半径 `r × (1 − blur)`
 //! 处不透明度 1，到 `r` 线性降到 0），乘上点的强度，按 `a + b(1 − a)` 叠加；再按 256 色色带着色，
@@ -16,7 +16,7 @@ use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, ColorImage, Pos2, Rect, Shape, TextureId, pos2};
 use std::sync::Arc;
 
-/// 密度方框核的最大半边（物理像素）：点再大，着色时也只取 (2·4+1)² 个像素的和，GPU resolve 的取样数有界。
+/// 密度圆盘核的最大半径（物理像素，再加 0.5）：点再大，着色时的取样数也有界。
 pub const MAX_KERNEL: i32 = 4;
 
 /// 计数为 1 的像素的不透明度（log 传递函数下最稀疏处也看得见）。
@@ -179,42 +179,6 @@ fn density_counts(d: &Density, rect: Rect, ppp: f32, g: [i32; 4]) -> Vec<[f32; 4
     acc
 }
 
-/// 方框和（半边 `k`）：先横向、再纵向的滑动和，O(像素)。
-fn box_sum(acc: &mut [[f32; 4]], w: usize, h: usize, k: i32) {
-    if k <= 0 || w == 0 || h == 0 {
-        return;
-    }
-    let k = k as usize;
-    let mut line = vec![[0.0f32; 4]; w.max(h) + 1];
-    for y in 0..h {
-        let row = &mut acc[y * w..(y + 1) * w];
-        for x in 0..w {
-            for c in 0..4 {
-                line[x + 1][c] = line[x][c] + row[x][c];
-            }
-        }
-        for x in 0..w {
-            let (a, b) = (x.saturating_sub(k), (x + k).min(w - 1) + 1);
-            for c in 0..4 {
-                row[x][c] = line[b][c] - line[a][c];
-            }
-        }
-    }
-    for x in 0..w {
-        for y in 0..h {
-            for c in 0..4 {
-                line[y + 1][c] = line[y][c] + acc[y * w + x][c];
-            }
-        }
-        for y in 0..h {
-            let (a, b) = (y.saturating_sub(k), (y + k).min(h - 1) + 1);
-            for c in 0..4 {
-                acc[y * w + x][c] = line[b][c] - line[a][c];
-            }
-        }
-    }
-}
-
 /// 圆盘核求和（dx² + dy² ≤ (k + 0.5)²；着色用，孤立的点是圆点）。与 `field.wgsl` 的 `fs_resolve` 相同。
 fn disc_sum(acc: &[[f32; 4]], w: usize, h: usize, k: i32) -> Vec<[f32; 4]> {
     if k <= 0 {
@@ -245,12 +209,14 @@ fn disc_sum(acc: &[[f32; 4]], w: usize, h: usize, k: i32) -> Vec<[f32; 4]> {
     out
 }
 
-/// 归一化分母：最大方框计数（方框和 ≥ 圆盘和，着色后不超过 1；GPU 上由 `cs_max` 算）。
+/// 归一化分母：最大的圆盘计数（GPU 上由 `cs_max` 算；这里给测试与诊断）。
 pub fn density_max(d: &Density, rect: Rect, ppp: f32) -> f32 {
     let g = grid(rect, ppp);
-    let mut acc = density_counts(d, rect, ppp, g);
-    box_sum(&mut acc, g[2] as usize, g[3] as usize, d.kernel(ppp));
-    acc.iter().map(|a| a[3]).fold(0.0, f32::max)
+    let raw = density_counts(d, rect, ppp, g);
+    disc_sum(&raw, g[2] as usize, g[3] as usize, d.kernel(ppp))
+        .iter()
+        .map(|a| a[3])
+        .fold(0.0, f32::max)
 }
 
 /// 计数 → 不透明度（[`MIN_ALPHA`]..1，乘 `opacity`）；计数 < 0.5 时 0。与 `density.wgsl` 相同。
@@ -344,11 +310,8 @@ pub fn rasterize(field: &Field, ppp: f32) -> Option<Raster> {
     let pixels: Vec<Color32> = match &field.kind {
         FieldKind::Density(d) => {
             let raw = density_counts(d, field.rect, ppp, g);
-            let mut boxed = raw.clone();
-            box_sum(&mut boxed, w, h, d.kernel(ppp));
-            let max = boxed.iter().map(|a| a[3]).fold(0.0, f32::max);
-            drop(boxed);
             let acc = disc_sum(&raw, w, h, d.kernel(ppp));
+            let max = acc.iter().map(|a| a[3]).fold(0.0, f32::max);
             let single = d
                 .single()
                 .then(|| d.classes.first().map_or(Color32::GRAY, |c| c.1));

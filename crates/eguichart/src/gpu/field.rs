@@ -7,7 +7,7 @@
 //!   §2.15），计数精确，与 CPU 参照同一个公式；
 //! - heatmap：每个点一个径向模板四边形，`src + dst (1 − src)` 混合进 R16F 纹理（点少、面积大，光栅更合适）；
 //!
-//! 再在层缓存的 pass 里**着色**（`fs_resolve`：方框核求和 + 传递函数，或 256 色色带）。累积用的 buffer /
+//! 再在层缓存的 pass 里**着色**（`fs_resolve`：行前缀和上的圆盘核求和 + 传递函数，或 256 色色带）。累积用的 buffer /
 //! 纹理是临时的，提交后释放；静止帧只贴层缓存，滚动不重画，resize 期间拉伸贴图。
 
 use super::ChartGpu;
@@ -39,8 +39,9 @@ pub(crate) struct FieldPipelines {
     resolve_layout: wgpu::BindGroupLayout,
     bin_layout: wgpu::BindGroupLayout,
     bin: wgpu::ComputePipeline,
-    bin_hsum: wgpu::ComputePipeline,
+    bin_prefix: wgpu::ComputePipeline,
     bin_max: wgpu::ComputePipeline,
+    max_layout: wgpu::BindGroupLayout,
     heat: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
     /// heatmap 着色时占位的计数 buffer、密度着色时占位的纹理。
@@ -130,18 +131,32 @@ impl ChartGpu {
             compilation_options: Default::default(),
             cache: None,
         });
-        let bin_hsum = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("eguichart density row sums"),
+        let bin_prefix = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("eguichart density row prefix"),
             layout: Some(&bin_pipeline_layout),
             module: &bin_module,
-            entry_point: Some("cs_hsum"),
+            entry_point: Some("cs_prefix"),
             compilation_options: Default::default(),
             cache: None,
         });
+        let max_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("eguichart density max"),
+            entries: &[uniform(0, cs), storage(1, cs, true), storage(2, cs, false)],
+        });
+        let max_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("eguichart density max"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("density_max.wgsl").into()),
+        });
         let bin_max = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("eguichart density max"),
-            layout: Some(&bin_pipeline_layout),
-            module: &bin_module,
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("eguichart density max"),
+                    bind_group_layouts: &[Some(&max_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            module: &max_module,
             entry_point: Some("cs_max"),
             compilation_options: Default::default(),
             cache: None,
@@ -268,8 +283,9 @@ impl ChartGpu {
             resolve_layout,
             bin_layout,
             bin,
-            bin_hsum,
+            bin_prefix,
             bin_max,
+            max_layout,
             heat,
             resolve,
             dummy_buffer,
@@ -488,18 +504,18 @@ impl GpuField {
                 kernel,
             } => {
                 let cells = u64::from(w) * u64::from(h) * if *multi { 4 } else { 1 };
-                // 新 buffer 由 wgpu 清零；最后一个 u32 是着色的归一化分母（`cs_max`：方框和的最大值）。
+                // 新 buffer 由 wgpu 清零。
                 let counts = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("eguichart density counts"),
                     size: cells * 4 + 4,
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 });
-                // 横向方框和（只用来求归一化分母）。
+                // 每行的前缀和（`cs_prefix`；着色与 `cs_max` 一行两次读取）；最后一个 u32 是归一化分母。
                 let sums = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("eguichart density row sums"),
                     size: cells * 4 + 4,
-                    usage: wgpu::BufferUsages::STORAGE,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
                 // 点 buffer 超过单个绑定的上限时分段（每段的偏移按 256 B 对齐）。
@@ -577,7 +593,7 @@ impl GpuField {
                     pass.dispatch_workgroups(gx, gy, 1);
                     base += n;
                 }
-                // 横向方框和（`cs_hsum`）与归一化分母（`cs_max`：纵向求和后取最大），一个像素一个调用。
+                // 行前缀和（`cs_prefix`）与归一化分母（`cs_max`：每个像素的圆盘和取最大，一个像素一个调用）。
                 let pixels = w * h;
                 let groups = pixels.div_ceil(BIN_GROUP);
                 let gx = groups.min(65_535);
@@ -641,12 +657,46 @@ impl GpuField {
                     ],
                 });
                 pass.set_bind_group(0, &bind, &[]);
-                pass.set_pipeline(&p.bin_hsum);
-                pass.dispatch_workgroups(gx, gy, 1);
+                // cs_prefix：每行每通道一个工作组。
+                let rows = h * if *multi { 4 } else { 1 };
+                pass.set_pipeline(&p.bin_prefix);
+                pass.dispatch_workgroups(rows.min(65_535), rows.div_ceil(65_535), 1);
+                drop(pass);
+                // 归一化分母：行前缀和只读绑定（普通读取），结果复制到 sums 的最后一个 u32（着色读它）。
+                let max_out = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("eguichart density max"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                });
+                let max_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("eguichart density max"),
+                    layout: &p.max_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ub.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: sums.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: max_out.as_entire_binding(),
+                        },
+                    ],
+                });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("eguichart density max"),
+                    timestamp_writes: None,
+                });
                 pass.set_pipeline(&p.bin_max);
+                pass.set_bind_group(0, &max_bind, &[]);
                 pass.dispatch_workgroups(gx, gy, 1);
                 drop(pass);
-                resolve_bind(&p.dummy_view, &counts)
+                encoder.copy_buffer_to_buffer(&max_out, 0, &sums, cells * 4, 4);
+                resolve_bind(&p.dummy_view, &sums)
             }
             Data::Heat {
                 instances,

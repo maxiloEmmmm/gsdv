@@ -117,22 +117,32 @@ fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let k = res.kernel;
     let y0 = max(p.y - k, 0);
     let y1 = min(p.y + k, dims.y - 1);
-    // 圆盘核（dx² + dy² ≤ (k + 0.5)²）：孤立的点着色成圆点，不是方块。
+    // 圆盘核（dx² + dy² ≤ (k + 0.5)²）：孤立的点着色成圆点。bins 是每行的前缀和（density_bin.wgsl 的
+    // cs_prefix），一行两次读取。
     let rr = (f32(k) + 0.5) * (f32(k) + 0.5);
+    let lanes = select(1u, 4u, res.kind == 1u);
     var count = 0u;
     var rgb = vec3<u32>(0u);
     for (var y = y0; y <= y1; y++) {
         let dy = f32(y - p.y);
         // 这一行在圆盘里的半宽（rr − dy² 的小数部分是 0.25，开方不会落在整数边界上）。
         let hw = i32(floor(sqrt(rr - dy * dy)));
-        for (var x = max(p.x - hw, 0); x <= min(p.x + hw, dims.x - 1); x++) {
-            let cell = u32(y) * u32(dims.x) + u32(x);
-            if res.kind == 0u {
-                count += bins[cell];
+        let x0 = max(p.x - hw, 0);
+        let x1 = min(p.x + hw, dims.x - 1);
+        if x1 < x0 {
+            continue;
+        }
+        let hi = (u32(y) * u32(dims.x) + u32(x1)) * lanes;
+        let lo = (u32(y) * u32(dims.x) + u32(x0)) * lanes;
+        for (var l = 0u; l < lanes; l++) {
+            var s = bins[hi + l];
+            if x0 > 0 {
+                s -= bins[lo - lanes + l];
+            }
+            if l == lanes - 1u {
+                count += s;
             } else {
-                let at = cell * 4u;
-                rgb += vec3<u32>(bins[at], bins[at + 1u], bins[at + 2u]);
-                count += bins[at + 3u];
+                rgb[l] += s;
             }
         }
     }
