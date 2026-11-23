@@ -1323,3 +1323,41 @@ fn thinned_vertical_ticks_are_evenly_spaced_and_labelled_exactly() {
         "{steps:?}\n{text}"
     );
 }
+
+fn slider_spec(extra: &str) -> String {
+    let data: Vec<String> = (0..50)
+        .map(|i| format!(r#"{{"x": {}, "y": {}}}"#, i as f64 * 2039.7, i % 7))
+        .collect();
+    format!(
+        r#"{{"type": "line", "data": [{}], "encode": {{"x": "x", "y": "y"}},
+             "slider": {{"x": {{"values": [0.4813, 0.9137]{extra}}}}}}}"#,
+        data.join(",")
+    )
+}
+
+fn slider_labels(spec: &str) -> (String, String) {
+    let (c, _) = render(spec, 80, 24);
+    let plan = c.plan().unwrap();
+    plan.views[0]
+        .widgets
+        .iter()
+        .find(|w| w.slider)
+        .and_then(|w| w.labels.clone())
+        .expect("slider labels")
+}
+
+#[test]
+fn slider_labels_round_to_tick_precision() {
+    // 视口端点落在刻度之间：手柄文字按刻度间隔取精度，没有 `48539.82176108565` 这样的浮点长尾。
+    let (a, b) = slider_labels(&slider_spec(""));
+    for label in [&a, &b] {
+        assert!(!label.contains('.'), "{label}");
+        assert!(label.parse::<f64>().is_ok(), "{label}");
+    }
+    // labelFormatter 优先。
+    let (a, _) = slider_labels(&slider_spec(r#", "labelFormatter": ".1f""#));
+    assert!(
+        a.contains('.') && a.split('.').nth(1) == Some(&a[a.len() - 1..]),
+        "{a}"
+    );
+}

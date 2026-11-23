@@ -1710,8 +1710,14 @@ fn finish_component(
             if let Some(&si) = c.scales.first() {
                 let desc = &view.scales[si];
                 let full = desc.instantiate_policy(&[], None, TickPolicy::G2);
-                // G2 slider 的手柄文字：比例尺的默认格式；时间显示 `YYYY/M/D`。
+                // G2 slider 的手柄文字：`labelFormatter`（d3-format 串或表达式），否则比例尺的
+                // 默认格式；时间显示 `YYYY/M/D`，数值按刻度间隔取精度（不显示浮点长尾）。
+                let formatter = termchart::scale::parse_formatter(c.style.get("labelFormatter"));
                 let fmt = |t: f64| match full.value_at(t) {
+                    v if formatter.is_some() => formatter
+                        .as_ref()
+                        .and_then(|f| f.apply(&v, full.offset_ms))
+                        .unwrap_or_else(|| full.format_slider(&v)),
                     Value::Time(ms) => {
                         let d = termchart::time::DateTime::from_millis(ms, full.offset_ms);
                         format!("{}/{}/{}", d.year, d.month, d.day)
@@ -1723,7 +1729,7 @@ fn finish_component(
                         );
                         format!("{}/{}/{}", d.year, d.month, d.day)
                     }
-                    v => full.format(&v),
+                    v => full.format_slider(&v),
                 };
                 c.handle_labels = Some((fmt(c.window.0), fmt(c.window.1)));
                 // 缩略折线（G2 sparkline）：第一个 line / area / interval 的 y，按 x 排序。

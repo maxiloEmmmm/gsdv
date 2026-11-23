@@ -1989,6 +1989,37 @@ impl Scale {
         }
     }
 
+    /// slider 手柄上的值：落在刻度之间，按刻度间隔定精度（d3 `tickFormat` 的 `precisionFixed`，
+    /// 多保留一位、去掉末尾的 0），不显示浮点长尾（`48539.82176108565` → `48540`）。
+    ///
+    /// 有 `labelFormatter`、非数值、时间或离散比例尺时与 [`Scale::format`] 相同。
+    pub fn format_slider(&self, value: &Value) -> String {
+        let x = match value {
+            Value::Num(x)
+                if self.formatter.is_none()
+                    && !self.temporal
+                    && self.kind.is_continuous()
+                    && self.kind != Kind::Time
+                    && x.is_finite() =>
+            {
+                *x
+            }
+            _ => return self.format(value),
+        };
+        let ticks: Vec<f64> = self.ticks().iter().filter_map(Value::as_f64).collect();
+        let step = ticks
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .filter(|d| *d > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        let step = if step.is_finite() {
+            step
+        } else {
+            (self.d1 - self.d0).abs() / 10.0
+        };
+        crate::format::fixed_for_step(x, step / 10.0)
+    }
+
     /// 格式化一个值（刻度标签、图例）。
     pub fn format(&self, value: &Value) -> String {
         if let Some(s) = self

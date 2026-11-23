@@ -84,3 +84,12 @@ fn d3_multi_time_picks_coarsest_boundary() {
     assert_eq!(d3_multi_time(t("2010-04-05"), 0), "Mon 05");
     assert_eq!(d3_multi_time(t("2010-04-05T13:00:00Z"), 0), "01 PM");
 }
+
+#[test]
+fn fixed_for_step_uses_step_precision_without_float_tail() {
+    assert_eq!(fixed_for_step(48539.82176108565, 1000.0), "48540");
+    assert_eq!(fixed_for_step(0.123456, 0.01), "0.12");
+    assert_eq!(fixed_for_step(-30.0, 0.05), "-30");
+    assert_eq!(fixed_for_step(1.25, 0.05), "1.25");
+    assert_eq!(fixed_for_step(-0.0001, 0.1), "0");
+}

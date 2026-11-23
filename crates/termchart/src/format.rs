@@ -430,6 +430,26 @@ pub fn time_format(ms: i64, pattern: &str, offset_ms: i64) -> String {
     out
 }
 
+/// 按间隔 `step` 定小数位（d3 `precisionFixed`：`max(0, -exponent(step))`），去掉末尾的 0。
+///
+/// 示例：`(48539.82, 1000)` → `48540`；`(0.123456, 0.01)` → `0.12`；`(-30.0, 0.5)` → `-30`。
+pub fn fixed_for_step(x: f64, step: f64) -> String {
+    let step = step.abs();
+    let digits = if step > 0.0 && step.is_finite() {
+        (-step.log10().floor()).clamp(0.0, 15.0) as usize
+    } else {
+        0
+    };
+    let mut s = format!("{x:.digits$}");
+    if s.contains('.') {
+        s.truncate(s.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    if s == "-0" {
+        s = "0".into();
+    }
+    s
+}
+
 /// G2 刻度标签的默认数值文字：`String(prettyNumber(x))`——先按 `toFixed(15)` 去掉浮点噪声，
 /// 再按 JS `Number#toString` 输出（最短往返表示；≥ 1e21 或 < 1e-6 用指数）。
 pub fn js_number(x: f64) -> String {

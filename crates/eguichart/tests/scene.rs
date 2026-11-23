@@ -284,3 +284,44 @@ fn hover_reuses_the_layout_and_only_repaints() {
     assert!(std::sync::Arc::ptr_eq(&scene.plan, &plan));
     assert_eq!(scene.timings.layout, Duration::ZERO);
 }
+
+/// slider 手柄文字：视口端点落在刻度之间时按刻度间隔取精度（以前是 `48539.82176108565`）；
+/// `labelFormatter` 优先。
+#[test]
+fn slider_handle_labels_use_tick_precision_and_label_formatter() {
+    let ctx = context();
+    let data: Vec<String> = (0..50)
+        .map(|i| format!(r#"{{"x": {}, "y": {}}}"#, i as f64 * 2039.7, i % 7))
+        .collect();
+    let spec = |extra: &str| {
+        format!(
+            r#"{{"type": "line", "data": [{}], "encode": {{"x": "x", "y": "y"}},
+                 "slider": {{"x": {{"values": [0.4813, 0.9137]{extra}}}}}}}"#,
+            data.join(",")
+        )
+    };
+    let labels = |json: &str| {
+        let mut chart = Chart::from_json(json).expect("spec");
+        let plan = chart
+            .layout(
+                vec2(640.0, 400.0),
+                &ChartState::default(),
+                &ctx,
+                Instant::now(),
+            )
+            .expect("plan");
+        plan.views[0]
+            .comps
+            .iter()
+            .find(|c| c.kind == eguichart::plan::CompKind::Slider)
+            .and_then(|c| c.handle_labels.clone())
+            .expect("slider labels")
+    };
+    let (a, b) = labels(&spec(""));
+    for label in [&a, &b] {
+        assert!(!label.contains('.'), "{label}");
+        assert!(label.parse::<f64>().is_ok(), "{label}");
+    }
+    let (a, _) = labels(&spec(r#", "labelFormatter": ".1f""#));
+    assert_eq!(a.split('.').nth(1).map(str::len), Some(1), "{a}");
+}

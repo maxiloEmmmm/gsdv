@@ -1407,7 +1407,7 @@ fn layout_view(
                 let v = s.value_at(t);
                 crate::scale::parse_formatter(o.get("labelFormatter"))
                     .and_then(|f| f.apply(&v, s.offset_ms))
-                    .unwrap_or_else(|| s.format(&v))
+                    .unwrap_or_else(|| s.format_slider(&v))
             };
             slider_labels.push((channel, (fmt(a), fmt(b))));
         }
