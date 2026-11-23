@@ -100,7 +100,7 @@ pub struct ElemInfo {
     pub meta: u32,
 }
 
-/// 全局状态（`state.wgsl` 的 `StGlobal`，32 B）。
+/// 全局状态（`state.wgsl` 的 `StGlobal`，64 B）。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct StateGlobal {
@@ -109,7 +109,12 @@ struct StateGlobal {
     class_base: u32,
     _pad: u32,
     region: [f32; 4],
+    /// 热集合（图元号 + 1，升序，0 = 空）：不超过 [`HOT_IDS`] 个图元的高亮集合放在这里，不写状态字节。
+    hot: [u32; HOT_IDS],
 }
+
+/// 热集合容量：悬停高亮通常是一个图元（合成区间再加一个）。
+const HOT_IDS: usize = 8;
 
 /// 把一种状态的 G2 样式（`state.<key>`）换成 shader 的倍数 / 覆盖，与 [`crate::paint::apply_state`] 相同。
 /// 填充 / 描边覆盖是渐变时返回 `None`（GPU 状态表达不了，场景退回烘焙状态）。
@@ -466,6 +471,10 @@ pub struct GpuState {
     class_base: u32,
     shadow: Mutex<Shadow>,
     version: AtomicU64,
+    /// 热集合的版本（只有热集合变了时加；层缓存的底图不随它重画，见 `state.wgsl` 的绘制模式）。
+    hot_version: AtomicU64,
+    /// 热集合非空。
+    hot: std::sync::atomic::AtomicBool,
     /// 上一次同步写了多少字节（测试 / 诊断）。
     pub last_write: AtomicU64,
 }
@@ -536,6 +545,8 @@ impl GpuState {
                 ..Shadow::default()
             }),
             version: AtomicU64::new(0),
+            hot_version: AtomicU64::new(0),
+            hot: std::sync::atomic::AtomicBool::new(false),
             last_write: AtomicU64::new(0),
             meta,
         }
@@ -576,8 +587,42 @@ impl GpuState {
         let mut dirty: Vec<u32> = std::mem::take(&mut sh.scratch);
         dirty.clear();
         let mut ids = Vec::new();
+        // 热集合：小的高亮集合（悬停）放进全局统一变量，状态字节里不放（悬停移动只写 64 B 的全局，
+        // 层缓存的底图不重画）。合成区间画出来的是第一个，一起放进去。
+        let mut hot = [0u32; HOT_IDS];
+        let mut hot_n = 0;
+        let mut fits = !state.active.is_empty();
+        for k in &state.active {
+            ids.clear();
+            meta.ids_of(k, &mut ids);
+            for &d in &ids {
+                for x in [Some(d), meta.alias_of(d).map(|a| a.0)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if hot[..hot_n].contains(&(x + 1)) {
+                        continue;
+                    }
+                    if hot_n == HOT_IDS {
+                        fits = false;
+                        break;
+                    }
+                    hot[hot_n] = x + 1;
+                    hot_n += 1;
+                }
+            }
+            if !fits {
+                break;
+            }
+        }
+        if !fits {
+            hot = [0; HOT_IDS];
+        }
+        hot[..hot_n.min(HOT_IDS)].sort_unstable();
+        let no_active = HashSet::new();
+        let active_bytes = if fits { &no_active } else { &state.active };
         for (set, applied, bit) in [
-            (&state.active, &mut sh.active, 1u8),
+            (active_bytes, &mut sh.active, 1u8),
             (&state.selected, &mut sh.selected, 2u8),
         ] {
             if set == applied {
@@ -692,10 +737,25 @@ impl GpuState {
             g.region_view = v as u32;
             g.region = r;
         }
-        if g != sh.global || first {
+        g.hot = hot;
+        let hot_changed = g.hot != sh.global.hot;
+        let base_changed = StateGlobal {
+            hot: [0; HOT_IDS],
+            ..g
+        } != StateGlobal {
+            hot: [0; HOT_IDS],
+            ..sh.global
+        };
+        if hot_changed || base_changed || first {
             sh.global = g;
             queue.write_buffer(&self.global, 0, bytemuck::bytes_of(&g));
-            wrote += 32;
+            if base_changed || first {
+                wrote += std::mem::size_of::<StateGlobal>() as u64;
+            }
+        }
+        if hot_changed {
+            self.hot_version.fetch_add(1, Ordering::AcqRel);
+            self.hot.store(g.hot[0] != 0, Ordering::Release);
         }
         sh.region = state.active_region;
         // 缩放：每个槽的仿射。
@@ -718,8 +778,23 @@ impl GpuState {
         if wrote > 0 {
             self.version.fetch_add(1, Ordering::AcqRel);
         }
-        self.last_write.store(wrote, Ordering::Relaxed);
-        wrote > 0
+        let hot_bytes = if hot_changed && wrote == 0 {
+            std::mem::size_of::<StateGlobal>() as u64
+        } else {
+            0
+        };
+        self.last_write.store(wrote + hot_bytes, Ordering::Relaxed);
+        wrote > 0 || hot_changed
+    }
+
+    /// 热集合非空（走层缓存的层要画覆盖层）。
+    pub fn has_hot(&self) -> bool {
+        self.hot.load(Ordering::Acquire)
+    }
+
+    /// 热集合的版本（悬停移动时加）。
+    pub fn hot_version(&self) -> u64 {
+        self.hot_version.load(Ordering::Acquire)
     }
 }
 

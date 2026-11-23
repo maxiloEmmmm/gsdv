@@ -84,6 +84,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, ins
     let s = st_of(ii);
     var out = vs_core(vi, st_apply(s, inst));
     out.st_clip = s.plot;
+    out.position = st_cull(s, out.position);
     return out;
 }
 
@@ -92,6 +93,7 @@ fn vs_anim(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, ins
     let s = st_of(ii);
     var out = vs_core(vi, st_apply(s, inst));
     out.st_clip = s.plot;
+    out.position = st_cull(s, out.position);
     out.anim = fx;
     out.anim_s = 0.0;
     return out;

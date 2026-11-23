@@ -32,6 +32,7 @@ fn vs_main(
     let s = st_of(vi);
     var out = vs_core(st_pos(s, pos), st_uv(s, uv), st_mesh_color(s, color));
     out.st_clip = s.plot;
+    out.position = st_cull(s, out.position);
     return out;
 }
 
@@ -45,6 +46,7 @@ fn vs_anim(
     let s = st_of(vi);
     var out = vs_core(st_pos(s, pos), st_uv(s, uv), st_mesh_color(s, color));
     out.st_clip = s.plot;
+    out.position = st_cull(s, out.position);
     out.anim = fx;
     out.anim_s = fx.z;
     return out;

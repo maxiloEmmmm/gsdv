@@ -768,7 +768,9 @@ pub(crate) fn layout_text(
     let box_h = metrics.height(size) + (lines.len() - 1) as f32 * line_h;
     let galleys: Vec<_> = lines
         .iter()
-        .map(|l| fonts.galley(l, size, bold, color))
+        // 颜色不进排版（占位色，画的时候用 `TextShape` 的 fallback 色）：测量与绘制、不同颜色的同一段文字
+        // 共用 egui 的排版缓存（tooltip 每帧的新文字只排一次）。
+        .map(|l| fonts.galley(l, size, bold, Color32::PLACEHOLDER))
         .collect();
     let w = galleys.iter().map(|g| g.rect.width()).fold(0.0, f32::max);
     let (sin, cos) = rotate.sin_cos();

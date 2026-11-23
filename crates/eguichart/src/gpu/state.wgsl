@@ -46,6 +46,8 @@ struct StGlobal {
     class_base: u32,
     _a: u32,
     region: vec4<f32>,
+    // 热集合：小的高亮集合（悬停）直接放在这里（图元号 + 1，0 = 空），悬停移动只写这 64 字节。
+    hot: array<vec4<u32>, 2>,
 };
 
 @group(2) @binding(0) var<storage, read> st_inst: array<u32>;
@@ -69,8 +71,30 @@ fn st_identity() -> StStyle {
     return StStyle(1.0, 1.0, 0u, 0u, 0.0, 0u, 0u, 0u);
 }
 
+// 图元是否在热集合里。
+fn st_hot(id: u32) -> bool {
+    let h0 = st_g.hot[0];
+    let h1 = st_g.hot[1];
+    return any(h0 == vec4<u32>(id)) || any(h1 == vec4<u32>(id));
+}
+
+// 隐藏的图元（图例过滤、覆盖层里不在热集合的图元）整个实例移出裁剪体：不产生片元。
+fn st_cull(s: St, p: vec4<f32>) -> vec4<f32> {
+    if s.state == 5u {
+        return vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
+    return p;
+}
+
 fn st_of(index: u32) -> St {
     var out = St(0u, false, false, false, st_identity(), vec4<f32>(1.0, 1.0, 0.0, 0.0), vec4<f32>(-1e9, -1e9, 1e9, 1e9));
+    // 绘制模式（视图统一变量的 `_pad`）：0 普通（热集合算高亮）；1 层缓存的底图（热集合不算高亮，
+    // 只取决于其余状态，悬停移动不用重画整层）；2 覆盖层（只画热集合里的图元，按高亮；其余实例，
+    // 包括坐标轴这类不属于图元的实例，都剔除）。
+    let mode = u32(view._pad + 0.5);
+    if mode == 2u {
+        out.state = 5u;
+    }
     if index >= arrayLength(&st_inst) {
         return out;
     }
@@ -80,6 +104,13 @@ fn st_of(index: u32) -> St {
     let id = w & 0xFFFFFFu;
     if id == 0u || id > arrayLength(&st_elems) {
         return out;
+    }
+    let hot = st_hot(id);
+    if mode == 2u {
+        if !hot {
+            return out;
+        }
+        out.state = 0u;
     }
     let e = st_elems[id - 1u];
     let slot_i = e.info & 255u;
@@ -104,7 +135,7 @@ fn st_of(index: u32) -> St {
     } else if (cw & 1u) != 0u {
         s = select(2u, 1u, (cw & 2u) != 0u);
     } else if (st_g.flags & 6u) != 0u {
-        var act = (fb & 1u) != 0u;
+        var act = (fb & 1u) != 0u || (hot && mode != 1u);
         if (st_g.flags & 4u) != 0u && slot.view == st_g.region_view {
             let r = st_g.region;
             act = act || (e.cx >= r.x && e.cx <= r.z && e.cy >= r.y && e.cy <= r.w);

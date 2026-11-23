@@ -620,3 +620,55 @@ fn default_state_stroke_follows_theme() {
         );
     }
 }
+
+/// 悬停在走层缓存的层上（≥ 2 万实例）：悬停的图元进热集合、画在覆盖层，层缓存的底图不作废
+/// （状态版本不变），画面与 CPU 相同；移到另一个点也一样。
+#[test]
+fn hover_on_cached_layer_uses_overlay_without_layer_redraw() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let spec = scatter_spec(
+        30_000,
+        r#","interaction":{"elementHighlight":true},"state":{"inactive":{"opacity":0.3}}"#,
+    );
+    let mut pair = Pair::new(&spec);
+    let mut state = ChartState::default();
+    render_cpu(&mut off, &mut pair.cpu, &state);
+    render_gpu(&mut off, &mut goff, &mut pair.gpu, &state);
+    let g = pair
+        .gpu
+        .scene()
+        .and_then(|s| s.gpu.clone())
+        .expect("GPU scene");
+    assert!(
+        (0..g.layers.len()).any(|l| g.is_cached_layer(l)),
+        "30k points go through the layer cache"
+    );
+    let st = g.state.clone().expect("GPU state");
+    let mut version = None;
+    for (i, (x, y)) in [(240u16, 150u16), (244, 152)].into_iter().enumerate() {
+        let row = format!("{x},{y}");
+        drive(&pair.gpu, &mut state, &[Input::Move(x, y)]);
+        assert!(!state.active.is_empty(), "hover {row} highlighted");
+        state.pointer = None;
+        let cpu = render_cpu(&mut off, &mut pair.cpu, &state);
+        let gpu = render_gpu(&mut off, &mut goff, &mut pair.gpu, &state);
+        save(&format!("overlay_hover_{i}"), &cpu, &gpu);
+        assert!(st.has_hot(), "small hover set goes to the hot set");
+        if let Some(v) = version {
+            assert_eq!(
+                st.version(),
+                v,
+                "hover move must not invalidate the layer cache"
+            );
+        }
+        version = Some(st.version());
+        let (strict, tolerant) = eguichart::offscreen::scores(&cpu, &gpu);
+        println!("overlay hover {row}: strict {strict:.4} tolerant {tolerant:.4}");
+        assert!(
+            tolerant <= 0.01,
+            "overlay hover {row}: {strict} / {tolerant}"
+        );
+    }
+}

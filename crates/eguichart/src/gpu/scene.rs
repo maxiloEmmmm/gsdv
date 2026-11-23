@@ -1560,6 +1560,11 @@ pub struct GpuScene {
     heavy: Vec<bool>,
     cache_uniform: wgpu::Buffer,
     cache_bind: wgpu::BindGroup,
+    /// 悬停覆盖层的视图统一变量（`_pad` = 2：只画热集合）：走层缓存的层贴图之后，把悬停的图元画在上面，
+    /// 悬停移动不重画整层（§3.8）。
+    overlay_uniform: wgpu::Buffer,
+    overlay_bind: wgpu::BindGroup,
+    last_overlay: Mutex<Option<ViewUniform>>,
     blit: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -1678,6 +1683,8 @@ impl GpuScene {
             data.paints.upload(gpu)
         };
         let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
+        let (overlay_uniform, overlay_bind) =
+            gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
         let fields: Vec<super::field::GpuField> = data
             .fields
             .iter()
@@ -1806,6 +1813,9 @@ impl GpuScene {
             heavy,
             cache_uniform,
             cache_bind,
+            overlay_uniform,
+            overlay_bind,
+            last_overlay: Mutex::new(None),
             blit: gpu.pipeline(PipelineKind::Blit),
             texture_layout,
             sampler,
@@ -1835,6 +1845,21 @@ impl GpuScene {
         let mut last = self.last_view.lock().unwrap_or_else(|e| e.into_inner());
         if *last != Some(view) {
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&view));
+            *last = Some(view);
+        }
+    }
+
+    /// 有热集合（悬停的小高亮集合）：走层缓存的层要在贴图之上画覆盖层。
+    pub fn has_hot(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.has_hot())
+    }
+
+    /// 覆盖层的视图统一变量（与 `write_view` 相同，`_pad` = 2）；没变时不写。
+    fn write_overlay_view(&self, queue: &wgpu::Queue, mut view: ViewUniform) {
+        view._pad = 2.0;
+        let mut last = self.last_overlay.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != Some(view) {
+            queue.write_buffer(&self.overlay_uniform, 0, bytemuck::bytes_of(&view));
             *last = Some(view);
         }
     }
@@ -1916,10 +1941,11 @@ impl GpuScene {
         }
         if !cache.valid {
             let px = key.0;
+            // `_pad` = 1：底图里热集合不算高亮（悬停移动不作废缓存，悬停的图元由覆盖层画）。
             let uniform = ViewUniform {
                 screen_points: [px[0] as f32 / ppp, px[1] as f32 / ppp],
                 ppp,
-                _pad: 0.0,
+                _pad: 1.0,
                 translate: [0.0; 2],
                 scale: [scale.x, scale.y],
             };
@@ -2216,10 +2242,11 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms) {
             anim.dispatch(queue, encoder, ms);
         }
-        self.scene.write_view(
-            queue,
-            self.view(screen.size_in_pixels, screen.pixels_per_point),
-        );
+        let view = self.view(screen.size_in_pixels, screen.pixels_per_point);
+        self.scene.write_view(queue, view);
+        if self.scene.is_cached_layer(self.layer) && self.scene.has_hot() {
+            self.scene.write_overlay_view(queue, view);
+        }
         self.scene
             .ensure_fx(device, queue, screen.pixels_per_point, self.scale);
         if self.scene.is_cached_layer(self.layer) {
@@ -2258,6 +2285,16 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                 info.screen_size_px,
             )
         {
+            if self.scene.has_hot() {
+                self.scene.draw_with(
+                    pass,
+                    self.items.clone(),
+                    &view,
+                    info.clip_rect,
+                    info.screen_size_px,
+                    &self.scene.overlay_bind,
+                );
+            }
             return;
         }
         self.scene.draw(
@@ -2438,5 +2475,108 @@ impl GpuScene {
             }
         }
         (wall, gpu_times)
+    }
+
+    /// 交互状态变化后一帧的 GPU 墙钟（关卡：悬停移动不重画整层）：每次先调用 `change(i)`（测试在里面改状态
+    /// 并 [`super::state::GpuState::sync`]），再按 `prepare` / `paint` 的路径画一帧（层缓存失效时重画、贴图、
+    /// 热集合的覆盖层），返回从开始画到 GPU 完成的时间。
+    pub fn time_state_frames(
+        &self,
+        gpu: &ChartGpu,
+        size_points: [f32; 2],
+        ppp: f32,
+        iters: usize,
+        change: &mut dyn FnMut(usize),
+    ) -> Vec<std::time::Duration> {
+        let (w, h) = (
+            (size_points[0] * ppp).round().max(1.0) as u32,
+            (size_points[1] * ppp).round().max(1.0) as u32,
+        );
+        let device = &gpu.device;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("eguichart timing"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let uniform = ViewUniform::identity(size_points, ppp);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::from(size_points));
+        let size = Vec2::from(size_points);
+        (0..iters)
+            .map(|it| {
+                change(it);
+                let t = std::time::Instant::now();
+                self.write_view(&gpu.queue, uniform);
+                self.ensure_fx(device, &gpu.queue, ppp, Vec2::splat(1.0));
+                let hot = self.has_hot();
+                for layer in 0..self.layers.len() {
+                    if self.is_cached_layer(layer) {
+                        self.ensure_cache(
+                            device,
+                            &gpu.queue,
+                            layer,
+                            size,
+                            Vec2::splat(1.0),
+                            ppp,
+                            true,
+                        );
+                        if hot {
+                            self.write_overlay_view(&gpu.queue, uniform);
+                        }
+                    }
+                }
+                let mut encoder = device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("eguichart timing"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    for (index, layer) in self.layers.iter().enumerate() {
+                        if let SceneLayer::Gpu(items) = layer {
+                            if self.is_cached_layer(index)
+                                && self.blit_cache(&mut pass, index, screen, ppp, [w, h])
+                            {
+                                if hot {
+                                    self.draw_with(
+                                        &mut pass,
+                                        items.clone(),
+                                        &uniform,
+                                        screen,
+                                        [w, h],
+                                        &self.overlay_bind,
+                                    );
+                                }
+                                continue;
+                            }
+                            self.draw(&mut pass, items.clone(), &uniform, screen, [w, h]);
+                        }
+                    }
+                }
+                gpu.queue.submit([encoder.finish()]);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                t.elapsed()
+            })
+            .collect()
     }
 }

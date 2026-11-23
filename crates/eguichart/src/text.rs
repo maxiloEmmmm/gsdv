@@ -122,7 +122,7 @@ impl Measure<'_> {
         if text.is_empty() {
             return 0.0;
         }
-        let g = self.fonts.galley(text, size, bold, Color32::WHITE);
+        let g = self.fonts.galley(text, size, bold, Color32::PLACEHOLDER);
         let w = g.rect.width();
         if bold && !self.fonts.has_bold() {
             w + size * 0.05
