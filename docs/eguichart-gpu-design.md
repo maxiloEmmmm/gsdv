@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0、P1、P2 已完成**（§2.6～§2.8；P2 没做列式快路径，留到 P3 开头） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P3 已完成**（§2.6～§2.11；列式快路径见 §2.11） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -483,7 +483,7 @@ ppp 设置，计入布局缓存键（ppp 变化会重新布局）。ppp 2 的屏
 
 **和设计的出入 / 留给后面的事：**
 
-- **termchart 列式快路径（point / line）没有做**。100 万点散点在后台的布局要 2.8 s、内存里有 100 万个 `Element`；
+- （P3 已补上，见 §2.11）**termchart 列式快路径（point / line）没有做**。100 万点散点在后台的布局要 2.8 s、内存里有 100 万个 `Element`；
   UI 线程与 GPU 已经与 N 无关，但"打开文档到看见图"取决于它。做法见 §3.2 末：大 mark 不建 `Element`，tooltip 按行现算，
   拾取走空间索引的列式版本。P3 开头先做这个。
 - trail（变宽线）仍是 CPU 细分的多边形（走网格 pipeline），没有用线段 pipeline 的变宽。（§2.10 已做：trail pipeline。）
@@ -631,6 +631,72 @@ CPU 路径与重放逐字节不变。GPU 端是单独的 trail pipeline（`trail
 （与 P3 相同）。`gpu_perf_gates` 静止帧 UI p50 / p99 4.4 / 9.6 µs（负载下；关卡 80 / 200 µs），GPU 全量重画约 90 ms、
 静止帧约 0.66 ms。`perf_gates` 在这个负载下 p99 偶尔超 5～15%（悬停、10 万点面积，每次不同的一个），4bca2ad 的同一个
 测试二进制在同样负载下同样超（10 万点面积 p99 16～17 ms），与本次改动无关（只动了 GPU 路径与 `paint_trail` 的调用方式）。
+
+### 2.11 列式快路径与"打开大文档到看见图"（2026-11-23）
+
+**列式快路径（P2 留下的主要缺口，§3.2 / §3.10）。** 大 mark 不再逐行建 `Element`：
+
+- termchart `layout::build_columns`（与 `build_elements_with` 共用通道映射 `channel_values` 和图例过滤
+  `legend_filtered`）：point 逐行用 `mark::PointPositions`（`Point::geometry` 也改用它，算术逐位相同）算归一化位置，
+  interval / cell 用 mark 自己的几何（每项 4 个点），`coord.map` 后存成 f32 的 `Columns { rows, stride, points, sizes,
+  class, classes }`。每项只有数据行、坐标、大小和**视觉类**下标；视觉类按（颜色比例尺映射结果、颜色值是否缺失、透明度）
+  去重，每类取一个代表行，在抽出来的小表（`Table::take`，比例尺已定，映射逐行相同）上跑一次 `build_elements_with`，
+  得到完整的代表 `Element`（颜色、透明度、形状、纹理、legible 调整都是同一份代码）。
+- 适用条件（`columns_eligible` + eguichart 侧）：point / interval / cell，≥ 1 万行（`LayoutOptions::columns_min`，
+  测试可调低），通道只有位置 / 颜色（非视觉通道）/ 大小 / 透明度 / 系列 / key / tooltip、形状是常量，没有修饰器（pack）、
+  标签、动画通道、`terminal.resolution`，样式值与行无关（常量颜色 / 数值，不是表达式、闭包、纹理），直角坐标，
+  视图没开按颜色 / x 分组的高亮选中和框选交互，代表图元没有纹理 / 自定义形状 / funnel；任何一条不满足就照旧逐行建。
+  折线 / 面积本来就是每个系列一个 `Element`（M4 之后点数与像素宽度成正比），不需要列式。
+- eguichart：`Plan::columns: Vec<ColumnMark>`（mark 在 `ViewPlan::marks` 里的范围为空）；样式按视觉类各算一次
+  （`style::resolve` 作用于代表图元）。绘制逐项复用代表图元只换坐标 / 大小，走与逐行路径相同的 `shape::paint_plain`；
+  点再加一层**标记模板**：每个（视觉类，状态）在原点画一个半径 1 的探针，只产生一个标记时逐项只换圆心和半径。
+  交互状态（选中 / 高亮）按行号解析一次。
+- tooltip 按行现算（`layout::row_tooltip`，与逐行路径的 `tooltip_of` 同一份）；悬停时 `Plan::hit_element` 把命中项实例化成
+  完整 `Element`（微秒级）。列式项的匹配 key 是 `{mark key}/#{行号}`（逐行路径是 x + 颜色去重），对应行稳定；
+  动画（enter / update）不作用于列式项，键盘焦点导航也只走真实图元——大 mark 本来就不做这两件事。
+- 拾取：`SpatialIndex` 的网格里存视图内按绘制顺序编的序号，按 mark 分段（真实图元段 / 列式段），归并顺序与线性扫描相同；
+  `interact::pick` 返回 `Cow<Element>`，新增 `pick_hit` / `Hit`。
+- 顺带：离散比例尺上的数值列按值记住映射结果（band / point 映射以前逐行构造 `Value` 并按字符串 key 查），
+  列式路径的数值颜色也按值记住——两者是纯函数，终端输出不变。
+
+| 100 万点散点（960×540，ppp 2） | 之前（P2） | 之后 |
+|---|---:|---:|
+| 后台构建合计 | 3.39 s | 0.20 s（关卡 ≤ 0.5 s） |
+| layout / 记录 IR / 编译 / 上传 | 2.92 s / 0.40 s / 30 ms / 34 ms | 81 ms / 45 ms / 39 ms / 35 ms |
+| 内存里的 `Element` | 100 万个 | 3 个视觉类代表 |
+
+30 万格热力图（cell）：layout 1.26 s → 0.13 s（关卡 < 400 ms）；100 万点散点 layout 关卡 < 300 ms（约 85 ms）。
+20 万点散点的悬停拾取（列式项 + 实例化）仍 < 200 µs。
+
+验收：`tests/columns.rs`（8 种 point 写法 + 堆叠 / 分组 / 转置柱 + 热力格，各自在默认状态和图例隐藏状态下，列式与逐行
+路径的 CPU 输出逐字节相同；400 个随机点上拾取结果、tooltip 标题 / 项相同，索引与线性扫描相同；不适用的写法退回逐行）、
+`gpu_parity::gpu_columnar_marks_match_element_path`（3 万点散点、1.2 万段堆叠柱、1.21 万格热力图，ppp 2 / 1，
+列式与逐行路径的 GPU 图像逐像素相同）。termchart v4 画廊 100×30 与 master 逐字节相同（858 个文件，除 `report.md`），
+CPU 路径 PNG 429 张逐字节相同。
+
+**打开大文档。** 实测发现"看见图"的大头已不在图表：
+
+- JSON 解析（`termchart::json::parse`）：直接把 JSON 文本读成 `Opt`（不经 `serde_json::Value`），节点的 `data` /
+  `data.value` 里 ≥ 256 行的扁平行对象直接建列式 `Table`（与 `table_of` 建出的逐项相同；spec 里只要有会直接读原始行的
+  mark——层次 / 关系图、gauge、geo 等——就整份退回行对象）。30 万行 spec 文本 → prepare 完：0.74～0.85 s → 0.12～0.13 s；
+  100 万行 2.5～2.9 s → 0.36 s（关卡 < 400 ms）。`Chart::from_json` 与 gsdv 的 `parse_chart_spec` 都改用它。
+- gsdv 底栏每帧问两次 `is_dirty()`，它逐字节比较整篇文本与已保存文本：30 MB 的文档每帧多 8 ms 左右（采样里 `memcmp`
+  占主线程忙碌时间的九成）。改成按两段文本的地址与长度缓存，编辑器 / 放弃修改 / 加载 / 保存处显式失效。
+- `GSDV_CHART_TIMINGS=1` 时每个被接受的 Markdown 图表场景把构建耗时打到 stderr，用来测"打开到看见"。
+
+- 应用实测（release，隔离 HOME / store，1560×980 pt 窗口，ppp 2，`GSDV_FRAME_STATS` 2 s 窗口，机器负载 3～4）：
+  `big.md` 30 MB（30 万点散点 + 30 万点折线 + 30 万点面积 + 30 万根柱），`huge.md` 29 MB（100 万点散点）。
+  "看见"= 从切到预览（打开文档）到该图的场景被接受（下一帧就画出来），应用本身启动约 0.65～0.72 s。
+
+  | 文档 / 路径 | 看见散点 | 场景构建（layout / 记录 / 编译 / 上传） | work 均值 / p95 | render 均值 / p95 |
+  |---|---:|---|---:|---:|
+  | 无图表文档（基线） | — | — | 10.2～11.0 / 12.8～13.1 ms | 1.6 / 3.0 ms |
+  | big.md，GPU（P2 时 12 MB 文档：从启动 3.8 s） | 0.71～0.78 s | 81 / 16 / 13 / 13 ms | 9.7～12.3 / 11.7～14.6 ms | 1.3～3.7 / 1.6～8.3 ms |
+  | huge.md，GPU | 1.04～1.07 s | 210 / 43 / 38 / 36 ms | 9.7～12.0 / 11.7～24 ms | 1.25～3.5 / 1.6～15 ms |
+  | big.md，CPU（`GSDV_CHART_GPU=0`） | 1.07 s | 70 ms + 细分 275 ms | 410～540 ms | 405～540 ms |
+
+  修 `is_dirty` 之前 big.md 的 ui 每帧约 16 ms、看见散点 2.9 s（还在旧 JSON 路径上）。截图（浅色 / 深色）在
+  `/tmp/gpu-p3/shots/`。
 
 ## 3. 渲染架构
 
@@ -991,8 +1057,8 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 |---|---|---|---|
 | **P0 基础设施** | **已完成**（§2.6：渲染器切到 wgpu、删除 glow、选卡、关于页、透镜；§2.7：eguichart 的 `gpu` feature / `ChartGpu` / headless 骨架 / bench 分列 / 动画唤醒；面积带状三角化更早已完成）。原计划：eframe 加 `wgpu` feature，保留 `glow`；`src/gui/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
 | **P1 场景 IR + 后台布局** | **已完成**（§2.7；出入见 §2.7 末）。`scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 追加的场景构建也放进已有的后台 prepare 任务（push + prepare 已在后台，e2b37f5） | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
-| **P2 点、线** | **已完成**（§2.8；列式快路径与金字塔接入留给 P3 / P7，出入见 §2.8 末）。点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
-| **P3 矩形、面积、多边形** | **已完成**（§2.9；出入见 §2.9）。圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
+| **P2 点、线** | **已完成**（§2.8；列式快路径在 P3 开头补上，§2.11；金字塔接入留给 P7，出入见 §2.8 末）。点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
+| **P3 矩形、面积、多边形** | **已完成**（§2.9～§2.11：SDF 与 parity 见 §2.9，trail / 合并层见 §2.10，列式快路径与打开大文档见 §2.11；出入见各节）。圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
 | **P4 渐变、效果** | 渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
 | **P5 密度、超大数据** | 层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
 | **P6 动画** | from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |

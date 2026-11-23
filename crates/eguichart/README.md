@@ -87,17 +87,24 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 |---|---:|
 | 静止帧 UI 线程（`show_scene`）p50 / p99 | 2.0 / 2.3 µs（关卡 p50 ≤ 80 µs） |
 | 场景到达后第一帧（`accept_scene` + `show_scene`） | 77 µs |
-| 后台构建：layout / 记录 IR / 编译实例 / 上传 | 2.8 s / 0.39 s / 29 ms / 33 ms（GPU buffer 28 MB） |
+| 后台构建合计（关卡 ≤ 0.5 s） | 0.20 s（P2：3.39 s） |
+| 后台构建：layout / 记录 IR / 编译实例 / 上传 | 81 ms / 45 ms / 39 ms / 35 ms（P2：2.92 s / 0.40 s / 30 ms / 34 ms；GPU buffer 28 MB） |
 | GPU 全量重画（层缓存失效那一帧） | 约 90 ms |
-| GPU 静止帧（层缓存贴图） | 约 1.0 ms |
+| GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
-后台的 2.8 s 是 100 万个 `Element` 的布局（列式快路径还没做）。GPU 与 CPU 的图像对照：
+**列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`
+（`termchart::layout::build_columns` → `Plan::columns`），每项只存坐标、大小与视觉类；tooltip 按行现算，拾取走空间索引的
+列式段，绘制与逐行路径逐字节相同（`tests/columns.rs`）。以前 100 万点散点的后台构建有 2.9 s 花在建 100 万个 `Element` 上。
+30 万格热力图 layout 1.26 s → 0.13 s。设计与适用条件见 `docs/eguichart-gpu-design.md` §2.11。
+
+GPU 与 CPU 的图像对照：
 `cargo test -p eguichart --features gpu,offscreen --test gpu_parity -- --nocapture`（点的 12 种 shape、散点、
 折线 / 虚线 / 粗线、混合图，以及柱 / 堆叠 / 分组 / 热力 / 直方、饼 / 环 / 玫瑰 / 径向柱、面积、多边形、箱线、漏斗、
 link、vector、桑基、弦图、带洞的地图；层缓存与显存预算；容差分 ≤ 0.01）。
 
 性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
 100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
+100 万点散点 layout < 300 ms 且走列式、30 万格热力图 layout < 400 ms、20 万点散点悬停拾取 p99 < 200 µs；
 后台构建场景时 UI 线程的重新布局帧 / 场景到达后第一帧 / 静止帧 p99 < 200 µs（300 柱、iperf3 流、1 万点面积、1 万点散点、
 100 万点折线）；小图（3 行）的估计耗时在同步预算内、10 万点面积超出。
 
