@@ -1,7 +1,7 @@
 # eguichart GPU 优先设计
 
-状态：设计（2026-11-23），未实施。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
-（`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/glow_gravity_lens.rs`）。
+状态：设计（2026-11-23）；P0 的渲染器切换已实施，见 §2.6。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
+（`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/gpu.rs`、`src/gui/gravity_lens.rs`）。
 前置文档：[`eguichart-design.md`](eguichart-design.md)、[`gui-event-architecture.md`](gui-event-architecture.md)、
 `src/gui/AGENTS.md`。
 
@@ -16,7 +16,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | 问题 | 结论 |
 |---|---|
 | 后端 | **gsdv 改用 wgpu，删除 glow**（egui-wgpu 0.37 / wgpu 30）。启动时枚举 adapter，一律按 `PowerPreference::HighPerformance` 选卡（不考虑电池）：独显 → 集显 → 系统软件 adapter（lavapipe / WARP，无需额外代码）。连软件 adapter 都没有时给出明确报错（不为这种极少见的情况保留第二套渲染后端）。图表在拿不到可用 GPU 能力时走 CPU 图表路径 |
-| 渲染循环 | **gsdv 自己接管渲染循环**（直接用 egui-wgpu，不用 `eframe::run_native` 的单 pass 集成）：整帧 UI 先画到离屏纹理，再做后处理合成到 surface。黑洞透镜因此保持现在的效果（同一帧扭曲真实 UI，无延迟），以后的全屏后处理效果也走这里 |
+| 渲染循环 | **继续用 eframe，给 egui-wgpu 打一个小补丁**（`vendor/egui-wgpu`，`[patch.crates-io]`）：paint 回调可以声明 `reads_backdrop`，painter 就把它之前的 UI 先画进离屏纹理、再由回调做后处理写到 surface，之后的形状照常画在上面。黑洞透镜因此保持现在的效果（同一帧扭曲真实 UI，无延迟），以后的全屏后处理效果也走这里。比自己接管 winit 循环风险低得多，选择理由见 §2.6 |
 | 图表渲染 | 数据、布局、几何全部在后台准备，GPU 上持有常驻 buffer。UI 线程每帧只写几百字节 uniform，再记录绘制命令。比例尺映射放进 vertex shader，所以缩放、平移、窗口滑动、resize 拉伸、动画都只改 uniform |
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
@@ -195,7 +195,7 @@ egui-wgpu 的 `paint` 回调执行在绘制 surface 的那个 render pass 里面
    每帧都要请求截图并回读，代价大，不推荐。
 3. 透镜保留在 glow 上：等于整个应用留在 glow，与推荐方案冲突。
 
-这一项要用户拍板（§9 Q2）。
+这一项要用户拍板（§9 Q2）。用户选了"保留现有效果"，最终实现见 §2.6（以上三个方案都没有采用）。
 
 ### 2.5 推荐
 
@@ -210,6 +210,73 @@ egui-wgpu 的 `paint` 回调执行在绘制 surface 的那个 render pass 里面
 没有图表的界面（终端、编辑器）的帧时间要回归测一次，P0 的验收里包含这一项。
 
 **用户需要决定的**：是否同意整个应用换成 wgpu（Q1），黑洞透镜的取舍（Q2），用电池时是否也坚持独显（Q3）。
+
+### 2.6 P0 实施记录（2026-11-23）
+
+**渲染器**：`eframe::Renderer::Wgpu`，glow / egui_glow 已删除（`glow` 只剩 wgpu-hal 在 Linux / Windows 上的 GLES 后端，
+那是 llvmpipe 等软件 GL 的兜底，macOS 上不编译）。选卡在 `src/gui/gpu.rs`：`native_adapter_selector` 拿到 eframe
+枚举的全部 adapter，只保留能呈现到窗口 surface 的，按 设备类型（独显 → 集显 → 虚拟 / 其他 → CPU 软件）→ 后端（Metal /
+Vulkan / DX12 优先于 GL）→ 枚举顺序 排序，`PowerPreference::HighPerformance`，不看电池。一个都没有时 `run_native`
+返回 `WgpuError::CustomNativeAdapterSelectionError`，gsdv 写 stderr 并弹原生错误框（`rfd`）后退出。选中的 adapter
+写日志（`gsdv: GPU adapter: …`，`RUST_LOG=info` 时还列出全部候选），关于页的 "Graphics" 行显示。
+这台机器：`Intel(R) Iris(TM) Plus Graphics (IntegratedGpu, Metal)`。
+
+**同帧全屏后处理：选了 (a) 给 egui-wgpu 打小补丁，eframe 其余部分不动。** 评估过的方案：
+
+| 方案 | 结论 |
+|---|---|
+| (c) 借 eframe 0.37 自带的中间纹理 | 只有截图路径会先画进 `CaptureState` 的纹理，再用 `texture_copy.wgsl` blit 到 surface，并且每帧都会做 GPU→CPU 回读；blit 没有钩子可换成透镜 shader。不可用 |
+| 不打补丁、在回调里自己画 | `prepare` 拿不到本帧的 `ClippedPrimitive`，也拿不到 egui `Renderer`（`paint_and_update_textures` 持有它的写锁），没法把"透镜之前的 UI"重画一遍。不可行 |
+| (b) 自己写 winit + egui-winit + egui-wgpu 循环 | 要重做 eframe 的视口、IME、剪贴板、截图、持久化、`App::logic` / `App::ui` 时序（uiloop 依赖这个时序）。风险最高 |
+| **(a) vendored egui-wgpu + `[patch.crates-io]`** | 补丁约 200 行，只动 `renderer.rs`（`CallbackTrait::reads_backdrop`、`BackdropTexture`、`Renderer::render_range`）和 `winit.rs` 的 `Painter::paint_and_update_textures`。eframe、egui-winit、uiloop、IME、截图全部原样。**选这个** |
+
+补丁的语义是"backdrop 回调"，比"整帧画完再后处理"更通用，也正好等价于 glow 版 `copy_tex_sub_image_2d` 的语义：
+
+```text
+一帧里没有 reads_backdrop 的回调 → 原来的单 pass，零额外开销（只多一次对 primitives 的线性扫描找回调）
+有（取第一个，下标 k）：
+  pass 1：primitives[..k] → 离屏 backdrop 纹理（与 surface 同尺寸、同格式；按视口缓存，尺寸变了才重建）
+  pass 2：清空真正的目标（surface 或截图纹理）→ 回调 k 采样 backdrop 写满整个目标 → primitives[k+1..] 照常画在上面
+```
+
+所以透镜扭曲的是它之前画好的整屏真实 UI（同一帧、无延迟），之后画的哈基米和喵喵气泡不被扭曲，和 glow 版一样。
+截图（`ViewportCommand::Screenshot`）走同一条路径，截到的图里也有透镜。MSAA / 深度缓冲两个 pass 都按原配置处理。
+透镜本体在 `src/gui/gravity_lens.rs`：WGSL 与原 GLSL 逐行对应；坐标改成 y 向下（wgpu 纹理左上原点），
+所以不再需要 glow 版的 y 翻转，切向量相应写成 `(r.y, -r.x)`，屏幕上的旋转方向不变。pipeline 在第一次进入休息时
+懒创建（和 glow 版一样）。升级 egui 时要把补丁搬到新版本（`vendor/egui-wgpu/README.md` 写了步骤；
+`git log -p -- vendor/egui-wgpu` 里紧跟 "pristine" 导入之后的那个提交就是全部改动）。
+
+**触发透镜**：番茄钟进入休息（`PomodoroPhase::WaitingForRestQuiet` / `Resting`）时 `app_pomodoro.rs` 的
+`pomodoro_cat_overlay` 调 `paint_pomodoro_gravity_lens`。最快的办法：store 里 `runtime_settings.pomodoro_enabled = true`、
+`pomodoro_work_minutes = 1`，启动后等 60 秒；或者点右上角的 "Rest"（休息）按钮手动进入休息。
+
+**帧时间**（`GSDV_FRAME_STATS=<文件>` 诊断，`src/gui/frame_stats.rs`）：
+
+测量方法：release 构建，这台机器（i7-1068NG7 + Intel Iris Plus，Metal，macOS 15，ppp 2，窗口 1560×980 pt），
+隔离的 HOME / store，诊断模式下每帧请求重绘（帧率被 gsdv 的帧上限限制在约 25 fps）。glow 与 wgpu 交替各跑 3 次，
+每个视图 16 s，丢掉切换后的第一个 2 s 窗口（含截图），每格是 21 个窗口均值的平均。
+"工作"= eframe 报告的整帧 CPU 时间减去 uiloop 帧闸门的等待（eframe 已扣除 vsync / present 等待）；
+"渲染"= 再减去 `logic` + `ui`，即 tessellate + 渲染器自身。
+
+| 视图 | 工作 avg / p95（glow） | 工作 avg / p95（wgpu） | 渲染 avg / p50（glow） | 渲染 avg / p50（wgpu） |
+|---|---:|---:|---:|---:|
+| 编辑器 | 9.26 / 10.96 ms | 9.32 / 11.21 ms | 0.94 / 0.87 ms | 1.21 / 0.93 ms |
+| 终端（抽屉展开） | 12.25 / 14.54 ms | 12.13 / 14.26 ms | 2.21 / 2.15 ms | 2.28 / 2.25 ms |
+| Agent | 12.10 / 14.55 ms | 11.80 / 13.92 ms | 2.17 / 2.13 ms | 2.19 / 2.30 ms |
+| 预览（无图表） | 9.68 / 12.67 ms | 10.49 / 12.81 ms | 1.30 / 1.07 ms | 1.54 / 1.47 ms |
+
+整帧工作时间在噪声范围内（各视图 ±0.8 ms，同一后端 3 次之间的波动也是这个量级；`ui` 部分与后端无关，波动同样有
+0.3～0.6 ms）。渲染器本身 wgpu 多 0.05～0.3 ms（`Queue::submit` 被 eframe 算作 vsync 等待，不在数字里）。
+进程 CPU 时间（每次约 70 s 的跑法）：glow 8.45 s、wgpu 7.56 s（平均）；常驻内存 glow 约 320 MB、wgpu 约 365 MB；
+release 二进制 38.7 MB → 43.8 MB。
+
+启动（`run()` 开始到第一帧画完，3 次中位数）：glow 354 ms、wgpu 319 ms（第一次 `ui`：281 / 263 ms）。
+wgpu 的 Metal device 创建没有让启动变慢；GL context 的创建本来也不便宜。
+
+透镜生效时（休息阶段，Agent 视图，2 s 窗口均值，去掉第一个）：渲染 glow 0.98～1.58 ms、wgpu 0.76～1.31 ms；
+工作 glow 8.7～11.4 ms、wgpu 8.4～10.1 ms。backdrop 多出的一次全屏 pass 在 CPU 侧看不出来（GPU 侧是
+3120×1960 的一次全屏采样，Iris Plus 上远小于一帧）。
+
 
 ## 3. 渲染架构
 
@@ -568,7 +635,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 
 | 阶段 | 内容 | 能单独发布的理由 | 验收 |
 |---|---|---|---|
-| **P0 基础设施** | eframe 加 `wgpu` feature，保留 `glow`；`src/gui/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
+| **P0 基础设施** | （已完成的部分见 §2.6：渲染器切到 wgpu、删除 glow、选卡、关于页、透镜；eguichart 的 `gpu` feature / `ChartGpu` / headless 骨架 / bench 分列和两个 CPU 路径修复还没做）原计划：eframe 加 `wgpu` feature，保留 `glow`；`src/gui/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
 | **P1 场景 IR + 后台布局** | `scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 的追加搬到后台 | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
 | **P2 点、线** | 点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
 | **P3 矩形、面积、多边形** | 圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
@@ -632,8 +699,8 @@ gsdv：
 ## 9. 用户已做的决定（2026-11-23）
 
 1. **整个应用改用 wgpu**（用户原本就想要），glow 删除。
-2. **黑洞透镜**：保留现有效果。实现方式：gsdv 自己接管渲染循环，整帧画到离屏纹理后做后处理（§2.4 的方案 1
-   "只扭曲浮层自己的内容"作废）。
+2. **黑洞透镜**：保留现有效果。实现方式：整帧（准确说是透镜之前的全部 UI）画到离屏纹理后做后处理（§2.4 的方案 1
+   "只扭曲浮层自己的内容"作废）。P0 评估后没有自己接管 winit 循环，而是给 egui-wgpu 打补丁，理由见 §2.6。
 3. **不考虑电池**：一律优先独显。
 4. **连集显都没有的机器**：以代码复杂度最低为准 —— 只用 wgpu（系统软件 adapter 自动兜底），不保留 glow；
    连软件 adapter 都没有时明确报错。
