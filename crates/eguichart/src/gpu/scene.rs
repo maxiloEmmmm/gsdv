@@ -319,6 +319,8 @@ enum Draw {
     Shadows(Range<u32>),
     /// 效果合成实例（一次一个；效果图集不可用时按区域回退）。
     Composite(Range<u32>),
+    /// 像素场（下标；只在层缓存重画时着色，[`super::field`]）。
+    Field(u32),
 }
 
 impl Draw {
@@ -333,6 +335,7 @@ impl Draw {
             Draw::Trails(_) => 5,
             Draw::Shadows(_) => 6,
             Draw::Composite(_) => 7,
+            Draw::Field(_) => 8,
         }
     }
 }
@@ -370,6 +373,8 @@ pub struct GpuSceneData {
     pub shapes: Output,
     /// 颜料表（渐变、图案；[`super::paint`]）。
     paints: super::paint::PaintTable,
+    /// 像素场（密度、heatmap）。
+    fields: Vec<Arc<crate::field::Field>>,
 }
 
 impl GpuSceneData {
@@ -421,6 +426,8 @@ fn item_instances(item: &Item) -> usize {
         | Draw::Shadows(r)
         | Draw::Composite(r) => r.len(),
         Draw::Mesh(r) => r.len() / 30,
+        // 场所在的层总是走层缓存。
+        Draw::Field(_) => LAYER_CACHE_INSTANCES + 1,
     }
 }
 
@@ -552,6 +559,7 @@ impl GpuSceneData {
                     }
                     hit(b.expand(1.0), clip)
                 }
+                Draw::Field(i) => hit(self.fields[*i as usize].rect.expand(px), clip),
                 Draw::Shadows(_) | Draw::Composite(_) => {
                     hit(self.draw_bounds(&item.draw, ppp), clip)
                 }
@@ -611,6 +619,7 @@ impl GpuSceneData {
                     b = b.union(around(&[q.min, q.max], px));
                 }
             }
+            Draw::Field(i) => b = self.fields[*i as usize].rect.expand(px),
         }
         b
     }
@@ -766,6 +775,12 @@ impl Compiler<'_> {
                 }
             }
             Prim::Painted { parts, cpu } => c.painted(parts, cpu),
+            Prim::Field(f) => {
+                c.drain();
+                let i = c.data.fields.len() as u32;
+                c.data.fields.push(f.clone());
+                c.push_item(c.clip, Draw::Field(i));
+            }
             Prim::FillGradient { pts, gradient } => c.fill_gradient(pts, gradient),
             other => crate::scene::replay_prim(other, &mut c.tess),
         }
@@ -1344,6 +1359,10 @@ pub struct GpuScene {
     caches: HashMap<usize, Arc<CacheSlot>>,
     budget: Arc<CacheBudget>,
     pipelines_format: wgpu::TextureFormat,
+    /// 像素场（[`super::field`]）。
+    fields: Vec<super::field::GpuField>,
+    /// 层缓存重画期间每个场的着色 bind group（持有临时累积纹理；提交后清掉）。
+    field_binds: Mutex<Vec<Option<wgpu::BindGroup>>>,
     /// 上传的字节数。
     pub bytes: u64,
     /// 点、线段实例数、网格顶点数、圆角矩形、扇形与 trail 段实例数。
@@ -1424,6 +1443,30 @@ impl GpuScene {
             data.paints.upload(gpu)
         };
         let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
+        let fields: Vec<super::field::GpuField> = data
+            .fields
+            .iter()
+            .filter_map(|f| super::field::GpuField::upload(gpu, f, ppp))
+            .collect();
+        // 上传失败（空场）的场画不出来：把它们的绘制换成空的网格范围，下标与 `fields` 对齐。
+        if fields.len() != data.fields.len() {
+            let mut map = Vec::new();
+            let mut next = 0u32;
+            for f in &data.fields {
+                map.push((!f.is_empty()).then(|| {
+                    next += 1;
+                    next - 1
+                }));
+            }
+            for item in &mut data.items {
+                if let Draw::Field(i) = item.draw {
+                    item.draw = match map[i as usize] {
+                        Some(j) => Draw::Field(j),
+                        None => Draw::Mesh(0..0),
+                    };
+                }
+            }
+        }
         let heavy: Vec<bool> = data
             .layers
             .iter()
@@ -1481,6 +1524,7 @@ impl GpuScene {
             + shadows.as_ref().map_or(0, |b| b.size())
             + composites.as_ref().map_or(0, |b| b.size())
             + fx.as_ref().map_or(0, |f| f.bytes())
+            + fields.iter().map(|f| f.bytes).sum::<u64>()
             + paint_bytes;
         let scene = GpuScene {
             items: data.items,
@@ -1520,6 +1564,8 @@ impl GpuScene {
             caches,
             budget,
             pipelines_format: gpu.target_format,
+            field_binds: Mutex::new(vec![None; fields.len()]),
+            fields,
             bytes,
             counts: [
                 data.points.len(),
@@ -1546,6 +1592,17 @@ impl GpuScene {
     /// 这一层是否走层缓存。
     pub fn is_cached_layer(&self, layer: usize) -> bool {
         self.heavy.get(layer).copied().unwrap_or(false)
+    }
+
+    /// 这一层有像素场（只能经层缓存画：缓存按构建尺寸画，resize 期间拉伸贴图）。
+    pub fn is_field_layer(&self, layer: usize) -> bool {
+        matches!(self.layers.get(layer), Some(SceneLayer::Gpu(items))
+            if self.items[items.clone()].iter().any(|i| matches!(i.draw, Draw::Field(_))))
+    }
+
+    /// 像素场个数。
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
     }
 
     /// 层缓存（`prepare` 里调用）：纹理在场景到达时已经分配（后台），这里只在内容还没画时画一次。
@@ -1615,6 +1672,21 @@ impl GpuScene {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("eguichart layer cache"),
             });
+            // 像素场：先累积进临时纹理，着色 bind group 留到这一层的 pass 里用。
+            let mut has_fields = false;
+            for item in &self.items[items.clone()] {
+                if let Draw::Field(i) = item.draw {
+                    let bind = self.fields[i as usize].accumulate(
+                        device,
+                        &mut encoder,
+                        &self.cache_bind,
+                        px,
+                    );
+                    self.field_binds.lock().unwrap_or_else(|e| e.into_inner())[i as usize] =
+                        Some(bind);
+                    has_fields = true;
+                }
+            }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("eguichart layer cache"),
@@ -1643,6 +1715,16 @@ impl GpuScene {
                 );
             }
             queue.submit([encoder.finish()]);
+            if has_fields {
+                for b in self
+                    .field_binds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter_mut()
+                {
+                    *b = None;
+                }
+            }
             cache.valid = true;
         }
         drop(tex);
@@ -1744,6 +1826,16 @@ impl GpuScene {
                 continue;
             };
             pass.set_scissor_rect(x0, y0, w, h);
+            if let Draw::Field(i) = item.draw {
+                let bind =
+                    self.field_binds.lock().unwrap_or_else(|e| e.into_inner())[i as usize].clone();
+                if let Some(bind) = bind {
+                    self.fields[i as usize].resolve(pass, bind_group, &bind);
+                    pass.set_bind_group(1, &self.paint_bind, &[]);
+                    current = None;
+                }
+                continue;
+            }
             let kind = item.draw.kind();
             if current != Some(kind) {
                 pass.set_pipeline(&self.pipelines[kind]);
@@ -1789,6 +1881,7 @@ impl GpuScene {
                 | Draw::Trails(r)
                 | Draw::Shadows(r)
                 | Draw::Composite(r) => pass.draw(0..6, r.clone()),
+                Draw::Field(_) => {}
             }
         }
     }
@@ -1861,12 +1954,18 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         self.scene
             .ensure_fx(device, queue, screen.pixels_per_point, self.scale);
         if self.scene.is_cached_layer(self.layer) {
+            // 像素场的层按构建尺寸缓存（拉伸期间贴图时缩放），不在每帧拉伸时重新累积。
+            let field = self.scene.is_field_layer(self.layer);
             self.scene.ensure_cache(
                 device,
                 queue,
                 self.layer,
-                self.size,
-                self.scale,
+                if field {
+                    self.size / self.scale
+                } else {
+                    self.size
+                },
+                if field { Vec2::splat(1.0) } else { self.scale },
                 screen.pixels_per_point,
                 false,
             );

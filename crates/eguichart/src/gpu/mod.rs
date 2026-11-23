@@ -10,6 +10,7 @@
 //! 线段（[`PipelineKind::Segments`]）。三条共用一个 32 B 的视图统一变量（`view.wgsl`：
 //! 屏幕位置 = translate + 局部位置 × scale）。场景见 [`scene`]。设计见 `docs/eguichart-gpu-design.md` §3、§5.2。
 
+pub mod field;
 pub mod paint;
 pub mod scene;
 
@@ -80,6 +81,8 @@ pub struct ChartGpu {
     pub(crate) cache_budget: Arc<scene::CacheBudget>,
     /// 后台编译时合并不相交的 GPU 层（[`scene::GpuSceneData::merge_layers`]，默认开；关掉只用于对照测试）。
     pub merge_layers: bool,
+    /// 像素场（密度、heatmap）的 pipeline（第一次用到时编译）。
+    pub(crate) fields: field::FieldCache,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -157,6 +160,7 @@ impl ChartGpu {
             pipelines: Arc::default(),
             cache_budget: Arc::default(),
             merge_layers: true,
+            fields: Arc::default(),
         }
     }
 
@@ -187,7 +191,9 @@ impl ChartGpu {
         let adapter = adapters.swap_remove(0);
         let info = adapter.get_info();
         // 有时间戳查询就打开（基准、GPU 关卡测 GPU 时间）。
-        let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        // 能混合 32 位浮点时打开（密度累积纹理用 R32F / RGBA32F，计数精确）。
+        let features = adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::FLOAT32_BLENDABLE);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("eguichart headless"),
             required_features: features,
@@ -227,6 +233,12 @@ impl ChartGpu {
                     })
             })
             .clone()
+    }
+
+    /// 视图统一变量的 bind group 布局（group 0）。
+    pub(crate) fn view_layout(&self) -> wgpu::BindGroupLayout {
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        self.bind_group_layout(&mut p)
     }
 
     /// 层缓存纹理的 bind group 布局（纹理 + 采样器，group 1）。

@@ -74,6 +74,9 @@ pub trait Sink<'a> {
     ) -> bool {
         false
     }
+    /// 像素场（密度、heatmap；[`crate::field`]）：[`TessSink`] 在 CPU 上算成图像贴上去，[`SceneSink`] 记录成
+    /// [`Prim::Field`]，GPU 后端累积进浮点纹理再着色。
+    fn field(&mut self, field: std::sync::Arc<crate::field::Field>);
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
@@ -276,6 +279,8 @@ pub enum Prim {
         /// CPU 路径的图元。
         cpu: Vec<Prim>,
     },
+    /// 像素场（密度、heatmap；[`Sink::field`]）。
+    Field(std::sync::Arc<crate::field::Field>),
     /// 记录时已细分好的网格（`fill_with`：按点着色的闭包不能记录），并进当前批次。
     Mesh(Mesh),
     /// 多边形填充。
@@ -409,6 +414,7 @@ pub fn replay_prim(prim: &Prim, sink: &mut dyn Sink<'_>) {
             }
         }
         Prim::Mesh(m) => sink.append_mesh(m),
+        Prim::Field(f) => sink.field(f.clone()),
         Prim::Fill { pts, color } => sink.fill(pts, *color),
         Prim::FillRings { rings, color } => sink.fill_rings(rings, *color),
         Prim::FillGradient { pts, gradient } => sink.fill_gradient(pts, gradient),
@@ -481,6 +487,9 @@ impl<'a> SceneSink<'a> {
 }
 
 impl<'a> Sink<'a> for SceneSink<'a> {
+    fn field(&mut self, field: std::sync::Arc<crate::field::Field>) {
+        self.push(Prim::Field(field));
+    }
     fn fonts(&self) -> &'a dyn Fonts {
         self.fonts
     }

@@ -53,6 +53,12 @@ pub trait Fonts {
         let _ = (src, store);
         crate::image::Tex::Missing
     }
+    /// 把一张预乘图像交给纹理系统（CPU 路径的像素场、超大图的光栅）；没有纹理系统时 `None`。
+    /// 句柄释放时纹理随之释放（egui 在这一帧画完之后才真正删除）。
+    fn texture(&self, name: &str, image: egui::ColorImage) -> Option<egui::TextureHandle> {
+        let _ = (name, image);
+        None
+    }
     /// 读字体图集（GPU 后端给文字阴影光栅遮罩用；`f` 拿到图集图像）。没有字体图集时返回 `false`。
     fn with_font_atlas(&self, f: &mut dyn FnMut(&egui::ColorImage)) -> bool {
         let _ = f;
@@ -93,6 +99,9 @@ impl Fonts for egui::Context {
         crate::image::texture(self, src, store)
     }
 
+    fn texture(&self, name: &str, image: egui::ColorImage) -> Option<egui::TextureHandle> {
+        Some(self.load_texture(name, image, egui::TextureOptions::LINEAR))
+    }
     fn with_font_atlas(&self, f: &mut dyn FnMut(&egui::ColorImage)) -> bool {
         self.fonts(|fv| f(&fv.image()));
         true

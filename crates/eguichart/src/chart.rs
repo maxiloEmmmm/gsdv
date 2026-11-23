@@ -64,7 +64,7 @@ pub struct Chart {
     plan: Option<Arc<Plan>>,
     plan_key: Option<PlanKey>,
     options: LayoutOptions,
-    cache: Option<(PaintKey, Arc<Output>)>,
+    cache: Option<(PaintKey, Arc<Output>, Vec<egui::TextureHandle>)>,
     anim: Anim,
     animate_updates: bool,
     animate_enter: bool,
@@ -314,12 +314,12 @@ impl Chart {
             ppp: pixels_per_point.to_bits(),
         };
         if frame.is_none()
-            && let Some((k, out)) = &self.cache
+            && let Some((k, out, _)) = &self.cache
             && *k == key
         {
             return out.clone();
         }
-        let (mut out, pending_images, missing) = build::render(
+        let (mut out, pending_images, missing, textures) = build::render(
             &plan,
             rect.size(),
             state,
@@ -334,7 +334,7 @@ impl Chart {
         let out = Arc::new(out);
         // 图片还在后台解码时不缓存：解码线程完成后请求重绘，下一帧重画。
         if frame.is_none() && !pending_images {
-            self.cache = Some((key, out.clone()));
+            self.cache = Some((key, out.clone(), textures));
         }
         out
     }
@@ -786,7 +786,8 @@ impl Chart {
         };
         let out = match (frame, self.plan.clone()) {
             (Some(frame), Some(plan)) => {
-                let (mut out, _, _) = build::render(
+                // 纹理句柄在这一帧画完之后才释放（egui 延迟到绘制之后删除）。
+                let (mut out, _, _, _textures) = build::render(
                     &plan,
                     size,
                     state,

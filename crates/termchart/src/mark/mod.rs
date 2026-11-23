@@ -17,6 +17,7 @@ pub use component::is_component;
 mod hierarchy;
 mod relation;
 
+pub use field::{heatmap_gradient, heatmap_gradient_at};
 pub use hierarchy::{Pack, PackCircle, Partition, Sunburst, TreeMark, Treemap};
 pub use more::{Boxplot, Cell, Link, Polygon, Vector};
 pub use relation::{Chord, ForceGraph, Sankey, ribbon_polygon};

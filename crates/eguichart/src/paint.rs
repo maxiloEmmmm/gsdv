@@ -429,6 +429,43 @@ fn paint_columns(
         }
     };
     canvas.set_alpha(1.0);
+    // 过绘严重的散点：密度模式（每个点计入物理像素计数，再着色；[`crate::field`]）。
+    if kind == "point" && cols.stride == 1 && !stateful {
+        let option = crate::field::density_option(opts);
+        let n = cols.len();
+        let mean_r = cols.sizes.iter().filter(|r| r.is_finite()).sum::<f32>() / n.max(1) as f32;
+        if option == Some(true)
+            || (option.is_none() && crate::field::auto_density(n, mean_r, view.plot))
+        {
+            // 每个视觉类的颜色：标记模板的填充（可见时）或描边；有效果或画不成单个标记的类不走密度。
+            let colors: Option<Vec<Color32>> = (0..cols.classes.len())
+                .map(|c| {
+                    let st = &cm.styles[c];
+                    if crate::shape::effect_of(st).is_some() {
+                        return None;
+                    }
+                    let t = probe(&cols.classes[c], st)?;
+                    t.fill.filter(|f| f.a() > 0).or(t.stroke.map(|s| s.1))
+                })
+                .collect();
+            if let Some(colors) = colors {
+                let field = crate::field::density_field(
+                    view.plot.expand(mean_r + 1.0),
+                    n,
+                    |i| {
+                        let (x, y) = cols.points[i];
+                        (pos2(x, y), cols.class_of(i))
+                    },
+                    &colors,
+                    mean_r,
+                    crate::field::transfer_option(opts),
+                    1.0,
+                );
+                canvas.field(std::sync::Arc::new(field));
+                return;
+            }
+        }
+    }
     // 窄于一个像素的柱子按像素列合并（见 `BarColumn`）。
     let mut column: Option<BarColumn> = None;
     for i in 0..cols.len() {

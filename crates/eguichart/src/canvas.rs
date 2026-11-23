@@ -141,6 +141,10 @@ pub struct TessSink<'a> {
     pub missing_images: Vec<String>,
     /// 多行文字的行距（G `lineHeight`）；`None` 用字体行高。
     pub line_height: Option<f32>,
+    /// 每逻辑像素的物理像素数。
+    ppp: f32,
+    /// 输出里引用的纹理（像素场、超大图的光栅）：输出被画完之前要一直持有。
+    pub textures: Vec<egui::TextureHandle>,
 }
 
 impl<'a> TessSink<'a> {
@@ -165,6 +169,8 @@ impl<'a> TessSink<'a> {
             pending_images: false,
             missing_images: Vec::new(),
             line_height: None,
+            ppp: pixels_per_point,
+            textures: Vec::new(),
         }
     }
 
@@ -471,6 +477,20 @@ impl<'a> TessSink<'a> {
 }
 
 impl<'a> crate::scene::Sink<'a> for TessSink<'a> {
+    fn field(&mut self, field: Arc<crate::field::Field>) {
+        let Some(r) = crate::field::rasterize(&field, self.ppp) else {
+            return;
+        };
+        let Some(tex) = self.fonts.texture("eguichart-field", r.image) else {
+            return;
+        };
+        let clip = self.clip;
+        self.set_clip(clip.intersect(field.rect));
+        let tint = self.a(Color32::WHITE);
+        self.shape(crate::field::image_shape(tex.id(), r.rect, tint));
+        self.set_clip(clip);
+        self.textures.push(tex);
+    }
     fn fonts(&self) -> &'a dyn Fonts {
         self.fonts
     }

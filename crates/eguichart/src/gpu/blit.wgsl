@@ -16,7 +16,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
     );
     let c = corners[vi];
-    let size = vec2<f32>(textureDimensions(layer)) / view.ppp;
+    // resize 拉伸期间（scale ≠ 1）按新尺寸拉伸贴图，等新场景到达。
+    let size = vec2<f32>(textureDimensions(layer)) / view.ppp * view.scale;
     let origin = round(view.translate * view.ppp) / view.ppp;
     var out: VertexOutput;
     out.position = screen_to_clip(origin + c * size);

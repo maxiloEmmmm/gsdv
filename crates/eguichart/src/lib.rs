@@ -31,6 +31,7 @@ pub mod build;
 pub mod canvas;
 pub mod chart;
 pub mod facet;
+pub mod field;
 pub mod fill;
 #[cfg(feature = "gpu")]
 pub mod gpu;

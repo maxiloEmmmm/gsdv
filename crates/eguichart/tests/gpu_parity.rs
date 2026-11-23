@@ -1834,3 +1834,120 @@ fn charts_without_effects_have_no_effect_passes() {
         assert_eq!(g.fx_renders(), 0, "{name}");
     }
 }
+
+// ---- P5：像素场（密度、heatmap）----
+
+/// `n` 个点：三团高斯（Box–Muller，确定性）+ 均匀背景。`color` 时按团着色；`style` 接进 style。
+fn cluster_spec(n: usize, color: bool, style: &str) -> String {
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let centers = [(30.0, 40.0, 8.0), (65.0, 70.0, 12.0), (75.0, 25.0, 5.0)];
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let k = i % 4;
+            let (x, y) = if k == 3 {
+                (next() * 100.0, next() * 100.0)
+            } else {
+                let (cx, cy, sd) = centers[k];
+                let r = (-2.0 * next().max(1e-12).ln()).sqrt() * sd;
+                let a = std::f64::consts::TAU * next();
+                (cx + r * a.cos(), cy + r * a.sin())
+            };
+            format!(
+                r##"{{"x":{x:.3},"y":{y:.3},"c":"{}"}}"##,
+                ["a", "b", "c", "d"][k]
+            )
+        })
+        .collect();
+    let enc = if color {
+        r#""x":"x","y":"y","color":"c""#
+    } else {
+        r#""x":"x","y":"y""#
+    };
+    format!(
+        r##"{{"type":"point","data":[{}],"encode":{{{enc}}},"legend":false,"style":{{{style}}}}}"##,
+        rows.join(",")
+    )
+}
+
+fn heat_spec(n: usize, style: &str) -> String {
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let t = i as f64 * 0.61;
+            format!(
+                r##"{{"x":{:.2},"y":{:.2},"v":{}}}"##,
+                50.0 + t.sin() * (20.0 + (i % 9) as f64 * 3.0),
+                50.0 + (t * 1.3).cos() * (15.0 + (i % 5) as f64 * 4.0),
+                (i * 37) % 100
+            )
+        })
+        .collect();
+    format!(
+        r##"{{"type":"heatmap","data":[{}],"encode":{{"x":"x","y":"y","color":"v"}},"axis":false,"animate":false,"style":{{{style}}}}}"##,
+        rows.join(",")
+    )
+}
+
+/// 密度模式与 heatmap：GPU（累积纹理 + resolve 进层缓存）对 CPU 参照（`field::rasterize`，CPU 路径的绘制）。
+#[test]
+fn gpu_density_and_heatmap_match_cpu_raster() {
+    let Some(gpu) = gpu() else { return };
+    println!("density accumulation in f32: {}", gpu.field_f32());
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let cases = [
+        ("density_auto_120k", cluster_spec(120_000, false, "")),
+        (
+            "density_classes_30k",
+            cluster_spec(30_000, true, r#""density":true"#),
+        ),
+        (
+            "density_linear_120k",
+            cluster_spec(120_000, false, r#""densityScale":"linear""#),
+        ),
+        ("heatmap_default", heat_spec(400, "")),
+        (
+            "heatmap_opacity0",
+            heat_spec(
+                400,
+                r#""opacity":0,"blur":0.5,"gradient":[[0,"white"],[0.5,"blue"],[1,"red"]]"#,
+            ),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, spec) in &cases {
+        for scale in [2.0, 1.0] {
+            let (strict, tolerant, _, layers) = run_case(&mut off, &mut goff, name, spec, scale, 2);
+            let fields = goff_fields(&mut off, &mut goff, spec, scale);
+            println!(
+                "{name:<22} ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  fields {fields}  gpu layers / layers {layers}"
+            );
+            if fields != 1 {
+                failures.push(format!("{name}@{scale}: {fields} fields"));
+            }
+            if tolerant > 0.01 || strict > 0.12 {
+                failures.push(format!(
+                    "{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    // 关掉密度模式：同样的 12 万点逐点画（没有场）。
+    let off_spec = cluster_spec(120_000, false, r#""density":false"#);
+    assert_eq!(goff_fields(&mut off, &mut goff, &off_spec, 1.0), 0);
+}
+
+fn goff_fields(off: &mut Offscreen, goff: &mut GpuOffscreen, spec: &str, scale: f32) -> usize {
+    let mut chart = Chart::from_json(spec).expect("spec");
+    let _ = goff
+        .render(off, &mut chart, 480, 300, &ChartState::default(), scale)
+        .expect("gpu render");
+    let scene = chart.scene().expect("scene");
+    scene.gpu.as_ref().expect("gpu scene").field_count()
+}

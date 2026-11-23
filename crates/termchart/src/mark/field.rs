@@ -121,8 +121,8 @@ const DEFAULT_GRADIENT: [(f64, &str); 4] = [
     (1.0, "rgb(255,0,0)"),
 ];
 
-/// 解析渐变：`[[0.2, "blue"], …]` 或 `"0.25:blue 0.55:green"`。
-fn gradient_stops(o: &Opt) -> Vec<(f64, Rgb)> {
+/// 解析渐变：`[[0.2, "blue"], …]` 或 `"0.25:blue 0.55:green"`（空时 G2 默认色带）。
+pub fn heatmap_gradient(o: &Opt) -> Vec<(f64, Rgb)> {
     let mut stops: Vec<(f64, Rgb)> = match o {
         Opt::Arr(items) => items
             .iter()
@@ -151,7 +151,7 @@ fn gradient_stops(o: &Opt) -> Vec<(f64, Rgb)> {
 }
 
 /// 渐变取色（首个色标之前取首色，与 canvas 线性渐变一致）。
-fn gradient_at(stops: &[(f64, Rgb)], t: f64) -> Rgb {
+pub fn heatmap_gradient_at(stops: &[(f64, Rgb)], t: f64) -> Rgb {
     let Some(&(t0, c0)) = stops.first() else {
         return Rgb(0, 0, 0);
     };
@@ -294,7 +294,7 @@ impl Mark for Heatmap {
             }
         }
         let style = ctx.opts.get("style");
-        let stops = gradient_stops(style.get("gradient"));
+        let stops = heatmap_gradient(style.get("gradient"));
         let opacity = style.get("opacity").num().filter(|o| *o > 0.0);
         let bg = ctx.theme.background;
         let mut current: Option<(Rgb, u64)> = None;
@@ -304,7 +304,7 @@ impl Mark for Heatmap {
                 if a < 0.02 {
                     continue;
                 }
-                let color = gradient_at(&stops, a);
+                let color = heatmap_gradient_at(&stops, a);
                 // 按透明度与下层合成（G2 的 opacity 在终端里下限 0.6，否则看不清）：背景已知时直接混合
                 // 成不透明色；未知时交给画布（与下层图元混合，最后按弱化 + 褪色近似），而不是不透明。
                 let f = opacity.map_or(a.max(0.35), |o| o.max(0.6));
@@ -332,12 +332,12 @@ mod tests {
 
     #[test]
     fn gradient_parses_pairs_and_strings() {
-        let s = gradient_stops(&Opt::from("0.5:#000000 1:#ffffff"));
+        let s = heatmap_gradient(&Opt::from("0.5:#000000 1:#ffffff"));
         assert_eq!(s.len(), 2);
-        assert_eq!(gradient_at(&s, 0.1), Rgb(0, 0, 0));
-        assert_eq!(gradient_at(&s, 1.0), Rgb(255, 255, 255));
-        let d = gradient_stops(&Opt::Null);
-        assert_eq!(gradient_at(&d, 1.0), Rgb(255, 0, 0));
+        assert_eq!(heatmap_gradient_at(&s, 0.1), Rgb(0, 0, 0));
+        assert_eq!(heatmap_gradient_at(&s, 1.0), Rgb(255, 255, 255));
+        let d = heatmap_gradient(&Opt::Null);
+        assert_eq!(heatmap_gradient_at(&d, 1.0), Rgb(255, 0, 0));
     }
 
     #[test]

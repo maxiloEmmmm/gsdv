@@ -308,6 +308,11 @@ pub(crate) fn paint_plain(
         "line" | "trail" => paint_line(el, st, opts, view, canvas),
         "area" => paint_area(el, st, opts, view, canvas),
         "point" | "beeswarm" => paint_point(el, st, view, canvas),
+        "heatmap" => {
+            if let Some(f) = crate::field::heatmap_field(el, opts, view.plot) {
+                canvas.field(std::sync::Arc::new(f));
+            }
+        }
         "text" => paint_text(el, st, view, canvas),
         "lineX" | "lineY" => {
             if let Some(ls) = line_style(st).or_else(|| {
@@ -334,7 +339,7 @@ pub(crate) fn paint_plain(
         "box" | "boxplot" => paint_box(el, st, view, canvas),
         "image" => paint_image(el, opts, view, canvas),
         "liquid" => crate::liquid::paint(el, opts, view, canvas),
-        "polygon" | "density" | "heatmap" | "geoPath" | "geoView" | "path" | "shape" | "gauge"
+        "polygon" | "density" | "geoPath" | "geoView" | "path" | "shape" | "gauge"
         | "wordCloud" | "treemap" | "partition" | "pack" | "sankey" | "chord" => {
             paint_generic(el, st, kind, view, canvas)
         }

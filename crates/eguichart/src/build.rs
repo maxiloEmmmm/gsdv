@@ -107,6 +107,8 @@ pub struct ChartScene {
     pub timings: SceneTimings,
     /// 数据行数（耗时模型用）。
     pub rows: usize,
+    /// `output` 引用的纹理（CPU 路径的像素场、超大图的光栅；随场景释放）。
+    pub textures: Vec<egui::TextureHandle>,
 }
 
 impl std::fmt::Debug for ChartScene {
@@ -240,6 +242,7 @@ impl SceneJob {
         #[cfg(not(feature = "gpu"))]
         let gpu_built: Option<(Output, Option<SceneIr>, bool, Vec<String>)> = None;
         let gpu_built_flag = gpu_built.is_some();
+        let mut textures = Vec::new();
         let (mut output, ir, pending_images, missing_images) = if let Some(built) = gpu_built {
             built
         } else if self.record_ir {
@@ -258,12 +261,13 @@ impl SceneJob {
             let mut sink = TessSink::new(fonts, self.options.metrics, self.ppp, ir.base_clip);
             sink.images = Some(&self.images);
             ir.replay(&mut sink);
+            textures = std::mem::take(&mut sink.textures);
             let output = sink.finish();
             timings.tessellate = t.elapsed();
             (output, Some(ir), pending, missing)
         } else {
             let t = Instant::now();
-            let (output, pending, missing) = render(
+            let (output, pending, missing, tex) = render(
                 &plan,
                 self.size,
                 &self.state,
@@ -274,6 +278,7 @@ impl SceneJob {
                 None,
             );
             timings.tessellate = t.elapsed();
+            textures = tex;
             (output, None, pending, missing)
         };
         if !gpu_built_flag {
@@ -294,6 +299,7 @@ impl SceneJob {
             pending_images,
             timings,
             rows: self.rows,
+            textures,
         }
     }
 }
@@ -490,7 +496,7 @@ pub(crate) fn render(
     fonts: &dyn Fonts,
     ppp: f32,
     frame: Option<&animate::Frame>,
-) -> (Output, bool, Vec<String>) {
+) -> (Output, bool, Vec<String>, Vec<egui::TextureHandle>) {
     let mut canvas = TessSink::new(fonts, options.metrics, ppp, local_clip(size));
     canvas.images = images;
     let input = PaintInput {
@@ -503,7 +509,8 @@ pub(crate) fn render(
     paint_plan(&input, &mut canvas);
     let pending = canvas.pending_images;
     let missing = std::mem::take(&mut canvas.missing_images);
-    (canvas.finish(), pending, missing)
+    let textures = std::mem::take(&mut canvas.textures);
+    (canvas.finish(), pending, missing, textures)
 }
 
 /// 把一张布局记录成图元 IR（局部坐标）。
