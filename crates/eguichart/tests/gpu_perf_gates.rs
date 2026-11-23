@@ -1,0 +1,96 @@
+//! GPU 关卡（feature `gpu`，仅 release 检查耗时；没有 adapter 时打印原因后跳过）。
+//! docs/eguichart-gpu-design.md §6.1 / §6.2：场景已到达后，100 万点散点的静止帧 UI 线程成本与数据量无关
+//! （`Arc` 克隆 + 每个 GPU 层一个 paint 回调），GPU 时间用时间戳查询测（不支持时用提交到完成的墙钟时间）。
+//!
+//! `cargo test -p eguichart --release --features gpu --test gpu_perf_gates -- --nocapture`
+
+#![cfg(feature = "gpu")]
+#![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
+
+#[path = "../examples/support/perf.rs"]
+mod perf;
+
+use egui::vec2;
+use eguichart::ChartState;
+use eguichart::gpu::ChartGpu;
+use std::time::{Duration, Instant};
+
+#[test]
+fn gpu_million_point_scatter_static_frame_stays_under_80us() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let gpu = match ChartGpu::headless() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            println!("no wgpu adapter: {e}");
+            return;
+        }
+    };
+    gpu.warm_up();
+    let ctx = perf::context();
+    let n = 1_000_000;
+    let mut c = perf::scatter(n);
+    c.set_gpu(Some(gpu.clone()));
+    c.set_sync_budget(Duration::ZERO);
+    let t = Instant::now();
+    c.core_mut().prepare().unwrap();
+    let prepare = t.elapsed();
+    let state = ChartState::default();
+    let size = vec2(perf::W, perf::H);
+    let (relayout, r) = perf::ui_frame(&ctx, &mut c, size, &state);
+    let job = r.build.expect("large scatter builds in the background");
+    assert!(c.begin_build(&job));
+    let t = Instant::now();
+    let scene = job.build(&ctx);
+    let build = t.elapsed();
+    let g = scene.gpu.clone().expect("gpu scene");
+    println!(
+        "1M scatter: prepare {prepare:?}, background build {build:?} (layout {:?}, record {:?}, compile {:?}, upload {:?}), {} points, {} segments, {} mesh vtx, {:.1} MB, {} layers",
+        scene.timings.layout,
+        scene.timings.record,
+        scene.timings.tessellate,
+        scene.timings.upload,
+        g.counts[0],
+        g.counts[1],
+        g.counts[2],
+        g.bytes as f64 / 1e6,
+        g.layers.len(),
+    );
+    let t = Instant::now();
+    c.accept_scene(scene, Instant::now());
+    let accept = t.elapsed();
+    let (first, r) = perf::ui_frame(&ctx, &mut c, size, &state);
+    assert!(r.build.is_none());
+    let mut still = Vec::new();
+    for _ in 0..300 {
+        let (dt, r) = perf::ui_frame(&ctx, &mut c, size, &state);
+        assert!(r.build.is_none());
+        still.push(dt);
+    }
+    let (p50, p99) = (perf::p50(still.clone()), perf::p99(still));
+    println!(
+        "UI thread: relayout frame {relayout:?}, accept {accept:?} + first frame {first:?}, static p50 {p50:?} p99 {p99:?}"
+    );
+    for cached in [false, true] {
+        let (wall, gpu_times) = g.time_gpu(&gpu, [perf::W, perf::H], 2.0, 12, cached);
+        let wall_p50 = perf::p50(wall[2..].to_vec());
+        let gpu_p50 = (!gpu_times.is_empty()).then(|| perf::p50(gpu_times[2..].to_vec()));
+        println!(
+            "GPU ({}): 1M points at ppp 2, {}: submit→done p50 {wall_p50:?}, timestamp p50 {gpu_p50:?}",
+            gpu.info.name,
+            if cached {
+                "static frame (layer cache blit)"
+            } else {
+                "full redraw (cache miss)"
+            }
+        );
+    }
+    assert!(p50 <= Duration::from_micros(80), "static frame p50 {p50:?}");
+    assert!(p99 < Duration::from_micros(200), "static frame p99 {p99:?}");
+    assert!(
+        accept + first < Duration::from_micros(400),
+        "first frame {:?}",
+        accept + first
+    );
+}

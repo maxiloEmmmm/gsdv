@@ -463,7 +463,7 @@ pub fn ui_thread(
     (relayout, first, still)
 }
 
-fn ui_frame(
+pub fn ui_frame(
     ctx: &egui::Context,
     c: &mut Chart,
     size: egui::Vec2,
@@ -486,7 +486,7 @@ fn ui_frame(
 // ───────────────────────── 拾取：空间索引 ─────────────────────────
 
 /// `n` 点散点图（x 打散、y 正弦加噪）的 spec 与数据。
-fn scatter(n: usize) -> Chart {
+pub fn scatter(n: usize) -> Chart {
     let mut t = Table::new();
     t.set_column(
         "x",

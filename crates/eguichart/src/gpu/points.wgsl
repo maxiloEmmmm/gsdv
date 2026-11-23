@@ -79,6 +79,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let sw = max(in.stroke_width, px);
     let thin = clamp(in.stroke_width / px, 0.0, 1.0);
     let stroke = in.stroke * thin;
+    // 圆（大数据散点的常见情况）走快路径：不用多边形数组（动态下标的数组会逼编译器放进内存）。
+    if in.shape == 0u {
+        let dc = length(p) - r;
+        let sc = stroke * coverage(abs(dc - sw * 0.5) - sw * 0.5);
+        return sc + in.fill * coverage(dc) * (1.0 - sc.a);
+    }
     var v = array<vec2<f32>, 6>();
     var n = 0u;
     var d = 0.0;

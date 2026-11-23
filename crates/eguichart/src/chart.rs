@@ -825,7 +825,7 @@ impl Chart {
         } else {
             Vec2::splat(1.0)
         };
-        for layer in &gpu.layers {
+        for (index, layer) in gpu.layers.iter().enumerate() {
             match layer {
                 crate::gpu::scene::SceneLayer::Gpu(items) => {
                     painter.add(crate::gpu::egui_wgpu::Callback::new_paint_callback(
@@ -833,6 +833,8 @@ impl Chart {
                         crate::gpu::scene::ScenePaint {
                             scene: gpu.clone(),
                             items: items.clone(),
+                            layer: index,
+                            size: rect.size(),
                             translate: rect.min.to_vec2(),
                             scale,
                         },

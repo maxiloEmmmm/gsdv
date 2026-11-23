@@ -17,8 +17,20 @@ use crate::scene::{Marker, MarkerShape, Prim, SceneIr, Sink};
 use crate::text::{Fonts, TextMetrics};
 use egui::epaint::{Mesh, TextureId};
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Mutex;
+
+/// 一层的实例数超过它就画进层缓存纹理（静止帧只贴图；docs/eguichart-gpu-design.md §3.6）。
+pub const LAYER_CACHE_INSTANCES: usize = 20_000;
+
+/// 层缓存：一层画进图表大小的透明纹理（物理像素），键是（像素尺寸、拉伸、ppp）。
+struct LayerCache {
+    key: ([u32; 2], [u32; 2], u32),
+    bind: wgpu::BindGroup,
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
 use termchart::image::ImageStore;
 use wgpu::util::DeviceExt;
 
@@ -390,6 +402,15 @@ pub struct GpuScene {
     bind_group: wgpu::BindGroup,
     pipelines: [wgpu::RenderPipeline; 3],
     last_view: Mutex<Option<ViewUniform>>,
+    /// 每层是否走层缓存（实例多的层）。
+    heavy: Vec<bool>,
+    cache_uniform: wgpu::Buffer,
+    cache_bind: wgpu::BindGroup,
+    blit: wgpu::RenderPipeline,
+    texture_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    caches: Mutex<HashMap<usize, LayerCache>>,
+    pipelines_format: wgpu::TextureFormat,
     /// 上传的字节数。
     pub bytes: u64,
     /// 点、线段实例数与网格顶点数。
@@ -440,6 +461,28 @@ impl GpuScene {
             wgpu::BufferUsages::INDEX,
         ));
         let (uniform, bind_group) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
+        let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
+        let heavy = data
+            .layers
+            .iter()
+            .map(|l| match l {
+                SceneLayer::Gpu(items) => {
+                    let n: usize = data.items[items.clone()]
+                        .iter()
+                        .map(|it| match &it.draw {
+                            Draw::Points(r) | Draw::Segments(r) => r.len(),
+                            Draw::Mesh(r) => r.len() / 30,
+                        })
+                        .sum();
+                    n > LAYER_CACHE_INSTANCES
+                }
+                SceneLayer::Shapes(_) => false,
+            })
+            .collect();
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("eguichart layer cache"),
+            ..Default::default()
+        });
         let bytes = points.as_ref().map_or(0, |b| b.size())
             + segments.as_ref().map_or(0, |b| b.size())
             + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size());
@@ -457,6 +500,14 @@ impl GpuScene {
                 gpu.pipeline(PipelineKind::Segments),
             ],
             last_view: Mutex::new(None),
+            heavy,
+            cache_uniform,
+            cache_bind,
+            blit: gpu.pipeline(PipelineKind::Blit),
+            texture_layout: gpu.texture_layout(),
+            sampler,
+            caches: Mutex::new(HashMap::new()),
+            pipelines_format: gpu.target_format,
             bytes,
             counts: [
                 data.points.len(),
@@ -476,6 +527,146 @@ impl GpuScene {
         }
     }
 
+    /// 这一层是否走层缓存。
+    pub fn is_cached_layer(&self, layer: usize) -> bool {
+        self.heavy.get(layer).copied().unwrap_or(false)
+    }
+
+    /// 层缓存（`prepare` 里调用，用 egui 的 encoder）：键变了（尺寸、拉伸、ppp）才重画进纹理。
+    /// 返回是否有可用的缓存。
+    fn ensure_cache(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        layer: usize,
+        size: Vec2,
+        scale: Vec2,
+        ppp: f32,
+    ) -> bool {
+        let Some(SceneLayer::Gpu(items)) = self.layers.get(layer) else {
+            return false;
+        };
+        let px = [
+            (size.x * ppp).round().max(1.0) as u32,
+            (size.y * ppp).round().max(1.0) as u32,
+        ];
+        let max = device.limits().max_texture_dimension_2d;
+        if px[0] > max || px[1] > max {
+            return false;
+        }
+        let key = (px, [scale.x.to_bits(), scale.y.to_bits()], ppp.to_bits());
+        let mut caches = self.caches.lock().unwrap_or_else(|e| e.into_inner());
+        if caches.get(&layer).is_some_and(|c| c.key == key) {
+            return true;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("eguichart layer cache"),
+            size: wgpu::Extent3d {
+                width: px[0],
+                height: px[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.blit_format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("eguichart layer cache"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        let uniform = ViewUniform {
+            screen_points: [px[0] as f32 / ppp, px[1] as f32 / ppp],
+            ppp,
+            _pad: 0.0,
+            translate: [0.0; 2],
+            scale: [scale.x, scale.y],
+        };
+        queue.write_buffer(&self.cache_uniform, 0, bytemuck::bytes_of(&uniform));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("eguichart layer cache"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let clip = Rect::from_min_size(Pos2::ZERO, size);
+            self.draw_with(
+                &mut pass,
+                items.clone(),
+                &uniform,
+                clip,
+                px,
+                &self.cache_bind,
+            );
+        }
+        caches.insert(
+            layer,
+            LayerCache {
+                key,
+                bind,
+                _texture: texture,
+                view,
+            },
+        );
+        true
+    }
+
+    fn blit_format(&self) -> wgpu::TextureFormat {
+        // 与渲染目标同格式（pipeline 按目标格式编译；层缓存由同一组 pipeline 画）。
+        self.pipelines_format
+    }
+
+    /// 贴回一层缓存（`paint` 里调用）。没有缓存时返回 `false`。
+    fn blit_cache(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        layer: usize,
+        clip: Rect,
+        ppp: f32,
+        screen_px: [u32; 2],
+    ) -> bool {
+        let caches = self.caches.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(cache) = caches.get(&layer) else {
+            return false;
+        };
+        let _ = &cache.view;
+        let Some([x0, y0, w, h]) = scissor(clip, ppp, screen_px) else {
+            return true;
+        };
+        pass.set_viewport(0.0, 0.0, screen_px[0] as f32, screen_px[1] as f32, 0.0, 1.0);
+        pass.set_scissor_rect(x0, y0, w, h);
+        pass.set_pipeline(&self.blit);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, &cache.bind, &[]);
+        pass.draw(0..6, 0..1);
+        true
+    }
+
     /// 录制一层（`items` 是 [`SceneLayer::Gpu`] 的范围）。`clip` 是外层裁剪（逻辑像素，屏幕坐标），
     /// `screen_px` 是渲染目标的物理尺寸。视口设为整个目标（统一变量里的坐标是屏幕坐标）。
     pub fn draw(
@@ -486,11 +677,23 @@ impl GpuScene {
         clip: Rect,
         screen_px: [u32; 2],
     ) {
+        self.draw_with(pass, items, view, clip, screen_px, &self.bind_group);
+    }
+
+    fn draw_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        items: Range<usize>,
+        view: &ViewUniform,
+        clip: Rect,
+        screen_px: [u32; 2],
+        bind_group: &wgpu::BindGroup,
+    ) {
         if screen_px[0] == 0 || screen_px[1] == 0 {
             return;
         }
         pass.set_viewport(0.0, 0.0, screen_px[0] as f32, screen_px[1] as f32, 0.0, 1.0);
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         let ppp = view.ppp;
         let t = Vec2::from(view.translate);
         let s = Vec2::from(view.scale);
@@ -502,14 +705,10 @@ impl GpuScene {
                 (t + local.max.to_vec2() * s).to_pos2(),
             )
             .intersect(clip);
-            let x0 = (screen.min.x * ppp).round().clamp(0.0, screen_px[0] as f32) as u32;
-            let y0 = (screen.min.y * ppp).round().clamp(0.0, screen_px[1] as f32) as u32;
-            let x1 = (screen.max.x * ppp).round().clamp(0.0, screen_px[0] as f32) as u32;
-            let y1 = (screen.max.y * ppp).round().clamp(0.0, screen_px[1] as f32) as u32;
-            if x1 <= x0 || y1 <= y0 {
+            let Some([x0, y0, w, h]) = scissor(screen, ppp, screen_px) else {
                 continue;
-            }
-            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            };
+            pass.set_scissor_rect(x0, y0, w, h);
             let kind = match item.draw {
                 Draw::Mesh(_) => 0,
                 Draw::Points(_) => 1,
@@ -545,12 +744,25 @@ impl GpuScene {
     }
 }
 
+/// 屏幕矩形（逻辑像素）→ 裁剪矩形（物理像素，限制在目标内）；空时 `None`。
+fn scissor(r: Rect, ppp: f32, screen_px: [u32; 2]) -> Option<[u32; 4]> {
+    let x0 = (r.min.x * ppp).round().clamp(0.0, screen_px[0] as f32) as u32;
+    let y0 = (r.min.y * ppp).round().clamp(0.0, screen_px[1] as f32) as u32;
+    let x1 = (r.max.x * ppp).round().clamp(0.0, screen_px[0] as f32) as u32;
+    let y1 = (r.max.y * ppp).round().clamp(0.0, screen_px[1] as f32) as u32;
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+
 /// egui paint 回调：画场景的一层。UI 线程每帧只构造它（`Arc` 克隆 + 32 B 统一变量）。
 pub struct ScenePaint {
     /// 场景。
     pub scene: std::sync::Arc<GpuScene>,
     /// 这一层的绘制范围。
     pub items: Range<usize>,
+    /// 层下标（[`GpuScene::layers`]；层缓存的键）。
+    pub layer: usize,
+    /// 图表尺寸（逻辑像素；层缓存纹理的大小）。
+    pub size: Vec2,
     /// 平移（图表左上角的屏幕位置）。
     pub translate: Vec2,
     /// 缩放（旧场景拉伸到新尺寸；通常为 1）。
@@ -572,16 +784,27 @@ impl ScenePaint {
 impl egui_wgpu::CallbackTrait for ScenePaint {
     fn prepare(
         &self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         self.scene.write_view(
             queue,
             self.view(screen.size_in_pixels, screen.pixels_per_point),
         );
+        if self.scene.is_cached_layer(self.layer) {
+            self.scene.ensure_cache(
+                device,
+                queue,
+                encoder,
+                self.layer,
+                self.size,
+                self.scale,
+                screen.pixels_per_point,
+            );
+        }
         Vec::new()
     }
 
@@ -592,6 +815,17 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         _resources: &egui_wgpu::CallbackResources,
     ) {
         let view = self.view(info.screen_size_px, info.pixels_per_point);
+        if self.scene.is_cached_layer(self.layer)
+            && self.scene.blit_cache(
+                pass,
+                self.layer,
+                info.clip_rect,
+                info.pixels_per_point,
+                info.screen_size_px,
+            )
+        {
+            return;
+        }
         self.scene.draw(
             pass,
             self.items.clone(),
@@ -599,5 +833,142 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             info.clip_rect,
             info.screen_size_px,
         );
+    }
+}
+
+impl GpuScene {
+    /// 把整个场景（全部 GPU 层）离屏画 `iters` 次并计时（基准、GPU 关卡）：返回每次提交到完成的墙钟时间，
+    /// 以及 adapter 支持 `TIMESTAMP_QUERY` 时 pass 的 GPU 时间。`cached` 为真时先建好层缓存，
+    /// 计的是静止帧（缓存层只贴图）；否则是缓存失效那一帧的全量重画。
+    pub fn time_gpu(
+        &self,
+        gpu: &ChartGpu,
+        size_points: [f32; 2],
+        ppp: f32,
+        iters: usize,
+        cached: bool,
+    ) -> (Vec<std::time::Duration>, Vec<std::time::Duration>) {
+        let (w, h) = (
+            (size_points[0] * ppp).round().max(1.0) as u32,
+            (size_points[1] * ppp).round().max(1.0) as u32,
+        );
+        let device = &gpu.device;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("eguichart timing"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let queries = timestamps.then(|| {
+            let set = device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("eguichart timing"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            });
+            let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("eguichart timing resolve"),
+                size: 16,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("eguichart timing read"),
+                size: 16,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            (set, resolve, read)
+        });
+        let uniform = ViewUniform::identity(size_points, ppp);
+        self.write_view(&gpu.queue, uniform);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::from(size_points));
+        let period = f64::from(gpu.queue.get_timestamp_period());
+        let size = Vec2::from(size_points);
+        if cached {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for layer in 0..self.layers.len() {
+                if self.is_cached_layer(layer) {
+                    self.ensure_cache(
+                        device,
+                        &gpu.queue,
+                        &mut encoder,
+                        layer,
+                        size,
+                        Vec2::splat(1.0),
+                        ppp,
+                    );
+                }
+            }
+            gpu.queue.submit([encoder.finish()]);
+        }
+        let (mut wall, mut gpu_times) = (Vec::new(), Vec::new());
+        for _ in 0..iters {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("eguichart timing"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: queries.as_ref().map(|(set, _, _)| {
+                        wgpu::RenderPassTimestampWrites {
+                            query_set: set,
+                            beginning_of_pass_write_index: Some(0),
+                            end_of_pass_write_index: Some(1),
+                        }
+                    }),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                for (index, layer) in self.layers.iter().enumerate() {
+                    if let SceneLayer::Gpu(items) = layer {
+                        if cached
+                            && self.is_cached_layer(index)
+                            && self.blit_cache(&mut pass, index, screen, ppp, [w, h])
+                        {
+                            continue;
+                        }
+                        self.draw(&mut pass, items.clone(), &uniform, screen, [w, h]);
+                    }
+                }
+            }
+            if let Some((set, resolve, read)) = &queries {
+                encoder.resolve_query_set(set, 0..2, resolve, 0);
+                encoder.copy_buffer_to_buffer(resolve, 0, read, 0, 16);
+            }
+            let t = std::time::Instant::now();
+            gpu.queue.submit([encoder.finish()]);
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            wall.push(t.elapsed());
+            if let Some((_, _, read)) = &queries {
+                let slice = read.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |_| {});
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                if let Ok(data) = slice.get_mapped_range() {
+                    let ts: &[u64] = bytemuck::cast_slice(&data);
+                    let ns = ts[1].saturating_sub(ts[0]) as f64 * period;
+                    gpu_times.push(std::time::Duration::from_nanos(ns as u64));
+                }
+                read.unmap();
+            }
+        }
+        (wall, gpu_times)
     }
 }

@@ -174,6 +174,12 @@ fn gpu_points_and_lines_match_cpu_within_tolerance() {
             scale: 2.0,
         },
         Case {
+            // 超过层缓存阈值：点画进缓存纹理再贴回。
+            name: "scatter_30k_cached",
+            spec: scatter_spec(30_000),
+            scale: 2.0,
+        },
+        Case {
             name: "lines",
             spec: lines_spec(),
             scale: 2.0,

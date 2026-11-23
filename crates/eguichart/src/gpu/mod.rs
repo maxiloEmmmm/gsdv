@@ -29,6 +29,8 @@ pub enum PipelineKind {
     Points,
     /// 线段：实例化四边形，斜接连接与端头（[`scene::SegmentInstance`]）。
     Segments,
+    /// 层缓存纹理贴回屏幕（预乘 alpha）。
+    Blit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +43,7 @@ struct PipelineKey {
 #[derive(Default)]
 struct Pipelines {
     layout: Option<wgpu::BindGroupLayout>,
+    texture_layout: Option<wgpu::BindGroupLayout>,
     map: HashMap<PipelineKey, wgpu::RenderPipeline>,
 }
 
@@ -162,8 +165,11 @@ impl ChartGpu {
         });
         let adapter = adapters.swap_remove(0);
         let info = adapter.get_info();
+        // 有时间戳查询就打开（基准、GPU 关卡测 GPU 时间）。
+        let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("eguichart headless"),
+            required_features: features,
             ..Default::default()
         }))
         .map_err(|e| format!("request_device on {}: {e}", info.name))?;
@@ -202,6 +208,41 @@ impl ChartGpu {
             .clone()
     }
 
+    /// 层缓存纹理的 bind group 布局（纹理 + 采样器，group 1）。
+    pub fn texture_layout(&self) -> wgpu::BindGroupLayout {
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        p.texture_layout
+            .get_or_insert_with(|| {
+                self.device
+                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("eguichart layer cache"),
+                        entries: &[
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 0,
+                                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                                ty: wgpu::BindingType::Texture {
+                                    sample_type: wgpu::TextureSampleType::Float {
+                                        filterable: false,
+                                    },
+                                    view_dimension: wgpu::TextureViewDimension::D2,
+                                    multisampled: false,
+                                },
+                                count: None,
+                            },
+                            wgpu::BindGroupLayoutEntry {
+                                binding: 1,
+                                visibility: wgpu::ShaderStages::FRAGMENT,
+                                ty: wgpu::BindingType::Sampler(
+                                    wgpu::SamplerBindingType::NonFiltering,
+                                ),
+                                count: None,
+                            },
+                        ],
+                    })
+            })
+            .clone()
+    }
+
     /// 取（第一次时编译）pipeline。编译较慢，应在后台线程先调用一次（[`ChartGpu::warm_up`]）。
     pub fn pipeline(&self, kind: PipelineKind) -> wgpu::RenderPipeline {
         let key = PipelineKey {
@@ -214,7 +255,10 @@ impl ChartGpu {
             return pipeline.clone();
         }
         let layout = self.bind_group_layout(&mut p);
-        let pipeline = self.build_pipeline(kind, &layout);
+        drop(p);
+        let texture_layout = self.texture_layout();
+        let pipeline = self.build_pipeline(kind, &layout, &texture_layout);
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         p.map.insert(key, pipeline.clone());
         pipeline
     }
@@ -225,6 +269,7 @@ impl ChartGpu {
             PipelineKind::Mesh,
             PipelineKind::Points,
             PipelineKind::Segments,
+            PipelineKind::Blit,
         ] {
             self.pipeline(kind);
         }
@@ -234,8 +279,18 @@ impl ChartGpu {
         &self,
         kind: PipelineKind,
         layout: &wgpu::BindGroupLayout,
+        texture_layout: &wgpu::BindGroupLayout,
     ) -> wgpu::RenderPipeline {
         let (label, body, buffer) = match kind {
+            PipelineKind::Blit => (
+                "eguichart blit",
+                include_str!("blit.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: 0,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[],
+                },
+            ),
             PipelineKind::Mesh => (
                 "eguichart mesh",
                 include_str!("mesh.wgsl"),
@@ -271,13 +326,19 @@ impl ChartGpu {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
+        let groups = [Some(layout), Some(texture_layout)];
         let pipeline_layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[Some(layout)],
+                bind_group_layouts: &groups[..if kind == PipelineKind::Blit { 2 } else { 1 }],
                 immediate_size: 0,
             });
+        let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if kind == PipelineKind::Blit {
+            &[]
+        } else {
+            &[Some(buffer)]
+        };
         self.device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -285,7 +346,7 @@ impl ChartGpu {
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(buffer)],
+                    buffers,
                     compilation_options: Default::default(),
                 },
                 primitive: wgpu::PrimitiveState::default(),

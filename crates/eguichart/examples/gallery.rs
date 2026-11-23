@@ -5,13 +5,71 @@
 //! 错误 / 崩溃与耗时）和 `index.html`（缩略图墙）。
 
 use eguichart::Chart;
-use eguichart::offscreen::Offscreen;
+use eguichart::offscreen::{Image, Offscreen};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
+/// `--backend cpu|gpu`（gpu 需要 feature `gpu` 与 adapter）：从参数里取出，返回是否用 GPU。
+fn take_backend(args: &mut Vec<String>) -> bool {
+    let Some(i) = args.iter().position(|a| a == "--backend") else {
+        return false;
+    };
+    let value = args.get(i + 1).cloned().unwrap_or_default();
+    args.drain(i..(i + 2).min(args.len()));
+    match value.as_str() {
+        "gpu" => true,
+        "cpu" => false,
+        other => panic!("--backend {other}: expected cpu or gpu"),
+    }
+}
+
+/// 渲染器：CPU（软件光栅）或 GPU（headless wgpu，和应用同一条路径）。
+struct Renderer {
+    #[cfg(feature = "gpu")]
+    gpu: Option<eguichart::offscreen::GpuOffscreen>,
+}
+
+impl Renderer {
+    fn new(gpu: bool) -> Renderer {
+        #[cfg(feature = "gpu")]
+        {
+            Renderer {
+                gpu: gpu.then(|| {
+                    let g = eguichart::gpu::ChartGpu::headless().expect("wgpu adapter");
+                    eprintln!("GPU backend: {}", g.info.name);
+                    eguichart::offscreen::GpuOffscreen::new(g)
+                }),
+            }
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            assert!(!gpu, "--backend gpu needs --features gpu");
+            Renderer {}
+        }
+    }
+
+    fn render(&mut self, off: &mut Offscreen, chart: &mut Chart, w: u32, h: u32) -> Image {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            return g
+                .render(
+                    off,
+                    chart,
+                    w,
+                    h,
+                    &termchart::state::ChartState::default(),
+                    1.0,
+                )
+                .expect("gpu render");
+        }
+        eguichart::offscreen::render_spec(off, chart, w, h, 1.0)
+    }
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut renderer = Renderer::new(take_backend(&mut args));
     let dir = args.first().expect("spec 目录");
     let out = args.get(1).expect("输出目录");
     let fixed_w: Option<u32> = args.get(2).and_then(|s| s.parse().ok());
@@ -63,7 +121,7 @@ fn main() {
             if node_metrics {
                 chart.set_text_metrics(eguichart::TextMetrics::G2_NODE);
             }
-            let mut img = eguichart::offscreen::render_spec(&mut off, &mut chart, w, h, 1.0);
+            let mut img = renderer.render(&mut off, &mut chart, w, h);
             // 图片由宿主加载（库不做 IO）：本地文件直接读，远程 URL 从 `TERMCHART_IMAGE_CACHE`
             // 目录找（文件名是把 URL 的非字母数字换成 `_`）。
             let sources = chart.image_sources();
@@ -84,7 +142,7 @@ fn main() {
                 }
             }
             if provided {
-                img = eguichart::offscreen::render_spec(&mut off, &mut chart, w, h, 1.0);
+                img = renderer.render(&mut off, &mut chart, w, h);
             }
             img.save_png(&std::path::Path::new(out).join(format!("{name}.png")))
                 .map_err(|e| e.to_string())?;

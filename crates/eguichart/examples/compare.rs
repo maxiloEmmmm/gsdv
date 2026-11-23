@@ -127,8 +127,66 @@ fn compose(g2: &Image, ours: &Image) -> (Image, f64, f64) {
     )
 }
 
+/// `--backend cpu|gpu`（gpu 需要 feature `gpu` 与 adapter）：从参数里取出，返回是否用 GPU。
+fn take_backend(args: &mut Vec<String>) -> bool {
+    let Some(i) = args.iter().position(|a| a == "--backend") else {
+        return false;
+    };
+    let value = args.get(i + 1).cloned().unwrap_or_default();
+    args.drain(i..(i + 2).min(args.len()));
+    match value.as_str() {
+        "gpu" => true,
+        "cpu" => false,
+        other => panic!("--backend {other}: expected cpu or gpu"),
+    }
+}
+
+/// 渲染器：CPU（软件光栅）或 GPU（headless wgpu，和应用同一条路径）。
+struct Renderer {
+    #[cfg(feature = "gpu")]
+    gpu: Option<eguichart::offscreen::GpuOffscreen>,
+}
+
+impl Renderer {
+    fn new(gpu: bool) -> Renderer {
+        #[cfg(feature = "gpu")]
+        {
+            Renderer {
+                gpu: gpu.then(|| {
+                    let g = eguichart::gpu::ChartGpu::headless().expect("wgpu adapter");
+                    eprintln!("GPU backend: {}", g.info.name);
+                    eguichart::offscreen::GpuOffscreen::new(g)
+                }),
+            }
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            assert!(!gpu, "--backend gpu needs --features gpu");
+            Renderer {}
+        }
+    }
+
+    fn render(&mut self, off: &mut Offscreen, chart: &mut Chart, w: u32, h: u32) -> Image {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            return g
+                .render(
+                    off,
+                    chart,
+                    w,
+                    h,
+                    &termchart::state::ChartState::default(),
+                    1.0,
+                )
+                .expect("gpu render");
+        }
+        eguichart::offscreen::render_spec(off, chart, w, h, 1.0)
+    }
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut renderer = Renderer::new(take_backend(&mut args));
     let specs = args.first().expect("spec 目录");
     let svgs = args.get(1).expect("快照 svg 目录");
     let out = args.get(2).expect("输出目录");
@@ -167,9 +225,7 @@ fn main() {
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Image, String> {
             let mut chart = Chart::from_json(&text).map_err(|e| e.to_string())?;
             chart.set_text_metrics(eguichart::TextMetrics::G2_NODE);
-            Ok(eguichart::offscreen::render_spec(
-                &mut off, &mut chart, g2.width, g2.height, 1.0,
-            ))
+            Ok(renderer.render(&mut off, &mut chart, g2.width, g2.height))
         }));
         match result {
             Ok(Ok(ours)) => {
@@ -206,4 +262,25 @@ fn main() {
     fs::write(Path::new(out).join("report.md"), md).ok();
     fs::write(Path::new(out).join("index.html"), html).ok();
     println!("{} 个快照", rows.len());
+    // 汇总（README 的口径：能渲染的快照，空图按 0.5 计入；错误 / 崩溃不计）。
+    let ok: Vec<&(f64, f64, String, String)> = rows.iter().filter(|r| r.1 <= 1.0).collect();
+    if !ok.is_empty() {
+        let n = ok.len() as f64;
+        let mut tol: Vec<f64> = ok.iter().map(|r| r.1).collect();
+        tol.sort_by(f64::total_cmp);
+        let mean_tol = tol.iter().sum::<f64>() / n;
+        let mean_strict = ok.iter().map(|r| r.0).sum::<f64>() / n;
+        let bucket = |lo: f64, hi: f64| tol.iter().filter(|t| **t >= lo && **t < hi).count();
+        println!(
+            "rendered {} | tolerant mean {mean_tol:.3} median {:.3} p90 {:.3} | <0.1 {} 0.1-0.2 {} 0.2-0.3 {} 0.3-0.5 {} >=0.5 {} | strict mean {mean_strict:.3}",
+            ok.len(),
+            tol[tol.len() / 2],
+            tol[(tol.len() * 9 / 10).min(tol.len() - 1)],
+            bucket(0.0, 0.1),
+            bucket(0.1, 0.2),
+            bucket(0.2, 0.3),
+            bucket(0.3, 0.5),
+            bucket(0.5, f64::INFINITY),
+        );
+    }
 }
