@@ -572,7 +572,8 @@ pub struct AnimBuffers {
     kinds: [Option<KindBuffers>; KINDS],
     pipeline: wgpu::ComputePipeline,
     pipelines: [wgpu::RenderPipeline; KINDS],
-    last: Mutex<Option<f32>>,
+    /// 派发记录：（已确认画出的毫秒数，这一帧已录制的（毫秒数，帧号））。
+    last: Mutex<(Option<f32>, Option<(f32, u64)>)>,
     /// 上传的字节数。
     pub bytes: u64,
     /// 动画中的文字。
@@ -854,7 +855,7 @@ pub fn upload_with_state(
             gpu.pipeline_anim(PipelineKind::Sectors),
             gpu.pipeline_anim(PipelineKind::Trails),
         ],
-        last: Mutex::new(None),
+        last: Mutex::new((None, None)),
         bytes,
         texts: anim.texts,
         fallbacks: anim.fallbacks,
@@ -871,20 +872,25 @@ impl AnimBuffers {
         Some((&self.pipelines[kind], &k.fx))
     }
 
-    /// 按时间插值（paint 回调的 `prepare` 里，录进 egui 的帧 encoder）。同一帧的多个层只派发一次。
-    /// 返回这一次是否派发了（同一毫秒数只派发一次）。
+    /// 按时间插值（paint 回调的 `prepare` 里，录进 egui 的帧 encoder）。同一帧（`frame`）的多个层只派发一次；
+    /// 返回这一次是否派发了。
+    ///
+    /// 只有 `paint` 确认画出（[`AnimBuffers::confirm`]）的毫秒数才算完成：eframe 在 `prepare` 之后还可能跳过这一帧
+    /// （surface Timeout / Outdated 时丢弃 encoder 不提交），之前按毫秒数记"已派发"，跳过的帧之后同一毫秒数
+    /// （暂停、钉住的动画）永远不再派发，实例 buffer 停在上一个时刻（§2.20）。
     pub fn dispatch(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         ms: f32,
+        frame: u64,
     ) -> bool {
         {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-            if *last == Some(ms) {
+            if last.0 == Some(ms) || last.1 == Some((ms, frame)) {
                 return false;
             }
-            *last = Some(ms);
+            last.1 = Some((ms, frame));
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("eguichart anim mix"),
@@ -901,9 +907,22 @@ impl AnimBuffers {
         true
     }
 
-    /// 帧被跳过（encoder 丢弃）时下一帧必须重新派发：作废"已派发"的记录。
+    /// `paint` 里调用：这一帧录制的派发随 egui 的 encoder 提交了，毫秒数 `ms` 的插值结果有效。
+    pub fn confirm(&self, ms: f32) {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.1.is_some_and(|(m, _)| m == ms) {
+            last.0 = Some(ms);
+        }
+    }
+
+    /// 作废派发记录（下一次 `dispatch` 一定派发；计时用）。
     pub fn invalidate(&self) {
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = (None, None);
+    }
+
+    /// 已确认画出的毫秒数（测试）。
+    pub fn confirmed_ms(&self) -> Option<f32> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).0
     }
 }
 

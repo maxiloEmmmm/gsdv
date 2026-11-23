@@ -379,6 +379,22 @@ impl Draw {
             Draw::Field(_) => 8,
         }
     }
+
+    /// 空绘制（实例 / 索引范围为空）：跳过，不设 pipeline、不发 draw（空网格范围在场景没有网格 buffer 时
+    /// 会因为没绑顶点 buffer 校验失败）。
+    fn is_empty(&self) -> bool {
+        match self {
+            Draw::Points(r)
+            | Draw::Segments(r)
+            | Draw::Mesh(r)
+            | Draw::Rects(r)
+            | Draw::Sectors(r)
+            | Draw::Trails(r)
+            | Draw::Shadows(r)
+            | Draw::Composite(r) => r.is_empty(),
+            Draw::Field(_) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1596,23 +1612,19 @@ pub struct GpuScene {
     composite_region: Vec<u32>,
     fx: Option<Arc<effects::FxAtlas>>,
     fx_blur: wgpu::RenderPipeline,
-    uniform: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    /// 视图统一变量槽（group 0）：同一场景一帧里画在几个位置（两个视口、同一张图出现两次）时每个位置一个槽，
+    /// 回调在 `prepare` 里按帧号认领（[`ScenePaint::frame`]），`paint` 用认领到的槽（§2.20）。槽 0 也给计时用。
+    views: Mutex<Vec<ViewSlot>>,
+    view_layout: wgpu::BindGroupLayout,
     /// 颜料表（group 1）。
     paint_bind: wgpu::BindGroup,
     /// 颜料统计。
     pub paint_stats: super::paint::PaintStats,
     pipelines: [wgpu::RenderPipeline; 8],
-    last_view: Mutex<Option<ViewUniform>>,
     /// 每层是否走层缓存（实例多的层）。
     heavy: Vec<bool>,
     cache_uniform: wgpu::Buffer,
     cache_bind: wgpu::BindGroup,
-    /// 悬停覆盖层的视图统一变量（`_pad` = 2：只画热集合）：走层缓存的层贴图之后，把悬停的图元画在上面，
-    /// 悬停移动不重画整层（§3.8）。
-    overlay_uniform: wgpu::Buffer,
-    overlay_bind: wgpu::BindGroup,
-    last_overlay: Mutex<Option<ViewUniform>>,
     blit: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -1634,6 +1646,70 @@ pub struct GpuScene {
     /// 每种实例（网格、点、线段、矩形、扇形、trail）的状态 bind group（group 2）。
     state_binds: [wgpu::BindGroup; 6],
 }
+
+/// 一个视图统一变量槽：普通视图与悬停覆盖层的视图（`_pad` = 2：只画热集合；走层缓存的层贴图之后，把悬停的
+/// 图元画在上面，悬停移动不重画整层，§3.8）。
+struct ViewSlot {
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    overlay_uniform: wgpu::Buffer,
+    overlay_bind: wgpu::BindGroup,
+    last: Option<ViewUniform>,
+    last_overlay: Option<ViewUniform>,
+    /// 最后认领它的帧号（[`ScenePaint::frame`]）。
+    frame: u64,
+}
+
+impl ViewSlot {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> ViewSlot {
+        let make = || {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("eguichart view"),
+                size: std::mem::size_of::<ViewUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("eguichart view"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            (buffer, bind)
+        };
+        let (uniform, bind) = make();
+        let (overlay_uniform, overlay_bind) = make();
+        ViewSlot {
+            uniform,
+            bind,
+            overlay_uniform,
+            overlay_bind,
+            last: None,
+            last_overlay: None,
+            frame: u64::MAX,
+        }
+    }
+
+    fn write(&mut self, queue: &wgpu::Queue, view: ViewUniform) {
+        if self.last != Some(view) {
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&view));
+            self.last = Some(view);
+        }
+    }
+
+    fn write_overlay(&mut self, queue: &wgpu::Queue, mut view: ViewUniform) {
+        view._pad = 2.0;
+        if self.last_overlay != Some(view) {
+            queue.write_buffer(&self.overlay_uniform, 0, bytemuck::bytes_of(&view));
+            self.last_overlay = Some(view);
+        }
+    }
+}
+
+/// 一个场景最多的视图槽（超过时复用最后一个：同一场景一帧画在 8 个以上不同位置的极端情况，最后几个位置共用视图）。
+const MAX_VIEW_SLOTS: usize = 8;
 
 impl std::fmt::Debug for GpuScene {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1723,7 +1799,8 @@ impl GpuScene {
             bytemuck::cast_slice(&data.mesh.indices),
             wgpu::BufferUsages::INDEX,
         ));
-        let (uniform, bind_group) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
+        let view_layout = gpu.view_layout();
+        let views = Mutex::new(vec![ViewSlot::new(device, &view_layout)]);
         let paint_stats = data.paints.stats();
         let (paint_bind, paint_bytes) = if data.paints.is_empty() {
             (gpu.empty_paint_bind_group(), 0)
@@ -1731,8 +1808,6 @@ impl GpuScene {
             data.paints.upload(gpu)
         };
         let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
-        let (overlay_uniform, overlay_bind) =
-            gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
         let fields: Vec<super::field::GpuField> = data
             .fields
             .iter()
@@ -1762,6 +1837,14 @@ impl GpuScene {
                         None => Draw::Mesh(0..0),
                     };
                 }
+            }
+        }
+        // 只剩空绘制的层（例如只有一个空像素场）：换成空的形状层，不再发 paint 回调。
+        for layer in &mut data.layers {
+            if let SceneLayer::Gpu(items) = layer
+                && data.items[items.clone()].iter().all(|i| i.draw.is_empty())
+            {
+                *layer = SceneLayer::Shapes(0..0);
             }
         }
         let heavy: Vec<bool> = data
@@ -1847,8 +1930,8 @@ impl GpuScene {
             composite_region: std::mem::take(&mut data.fx.composite_region),
             fx,
             fx_blur: gpu.pipeline(PipelineKind::Blur),
-            uniform,
-            bind_group,
+            views,
+            view_layout,
             paint_bind,
             paint_stats,
             pipelines: [
@@ -1861,13 +1944,9 @@ impl GpuScene {
                 gpu.pipeline(PipelineKind::Shadows),
                 gpu.pipeline(PipelineKind::Composite),
             ],
-            last_view: Mutex::new(None),
             heavy,
             cache_uniform,
             cache_bind,
-            overlay_uniform,
-            overlay_bind,
-            last_overlay: Mutex::new(None),
             blit: gpu.pipeline(PipelineKind::Blit),
             texture_layout,
             sampler,
@@ -1892,13 +1971,53 @@ impl GpuScene {
         (scene, data.shapes)
     }
 
-    /// 写视图统一变量（值没变时跳过）。
+    /// 写槽 0 的视图统一变量（值没变时跳过；计时、[`GpuScene::draw`] 用）。
     pub fn write_view(&self, queue: &wgpu::Queue, view: ViewUniform) {
-        let mut last = self.last_view.lock().unwrap_or_else(|e| e.into_inner());
-        if *last != Some(view) {
-            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&view));
-            *last = Some(view);
+        self.views.lock().unwrap_or_else(|e| e.into_inner())[0].write(queue, view);
+    }
+
+    /// 视图槽的（视图，覆盖层）bind group。
+    fn view_binds(&self, slot: usize) -> (wgpu::BindGroup, wgpu::BindGroup) {
+        let views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+        let v = &views[slot.min(views.len() - 1)];
+        (v.bind.clone(), v.overlay_bind.clone())
+    }
+
+    /// 视图槽个数（测试：同一场景一帧画两处时为 2）。
+    pub fn view_slots(&self) -> usize {
+        self.views.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// 为 `frame` 帧里的一个回调认领视图槽并写入视图（`prepare` 里调用）：同一帧里视图相同的回调共用一个槽，
+    /// 不同的各用一个（之前所有回调写同一个统一变量，同一场景一帧画两处时后写的覆盖先写的）。
+    fn claim_view(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: u64,
+        view: ViewUniform,
+        overlay: bool,
+    ) -> usize {
+        let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+        let found = views
+            .iter()
+            .position(|v| v.frame == frame && v.last == Some(view))
+            .or_else(|| views.iter().position(|v| v.frame != frame));
+        let i = match found {
+            Some(i) => i,
+            None if views.len() < MAX_VIEW_SLOTS => {
+                views.push(ViewSlot::new(device, &self.view_layout));
+                views.len() - 1
+            }
+            None => views.len() - 1,
+        };
+        let v = &mut views[i];
+        v.frame = frame;
+        v.write(queue, view);
+        if overlay {
+            v.write_overlay(queue, view);
         }
+        i
     }
 
     /// 有热集合（悬停的小高亮集合）：走层缓存的层要在贴图之上画覆盖层。
@@ -1906,14 +2025,9 @@ impl GpuScene {
         self.state.as_ref().is_some_and(|s| s.has_hot())
     }
 
-    /// 覆盖层的视图统一变量（与 `write_view` 相同，`_pad` = 2）；没变时不写。
-    fn write_overlay_view(&self, queue: &wgpu::Queue, mut view: ViewUniform) {
-        view._pad = 2.0;
-        let mut last = self.last_overlay.lock().unwrap_or_else(|e| e.into_inner());
-        if *last != Some(view) {
-            queue.write_buffer(&self.overlay_uniform, 0, bytemuck::bytes_of(&view));
-            *last = Some(view);
-        }
+    /// 槽 0 的覆盖层视图统一变量（与 `write_view` 相同，`_pad` = 2）；没变时不写。
+    fn write_overlay_view(&self, queue: &wgpu::Queue, view: ViewUniform) {
+        self.views.lock().unwrap_or_else(|e| e.into_inner())[0].write_overlay(queue, view);
     }
 
     /// 这一层是否走层缓存。
@@ -2073,9 +2187,11 @@ impl GpuScene {
     }
 
     /// 贴回一层缓存（`paint` 里调用）。没有缓存时返回 `false`。
+    #[allow(clippy::too_many_arguments)]
     fn blit_cache(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
+        view_bind: &wgpu::BindGroup,
         layer: usize,
         clip: Rect,
         ppp: f32,
@@ -2101,7 +2217,7 @@ impl GpuScene {
         pass.set_viewport(0.0, 0.0, screen_px[0] as f32, screen_px[1] as f32, 0.0, 1.0);
         pass.set_scissor_rect(x0, y0, w, h);
         pass.set_pipeline(&self.blit);
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(0, view_bind, &[]);
         pass.set_bind_group(1, &cache.bind, &[]);
         if alpha <= 0.0 {
             return true;
@@ -2122,7 +2238,8 @@ impl GpuScene {
         clip: Rect,
         screen_px: [u32; 2],
     ) {
-        self.draw_with(pass, items, view, clip, screen_px, &self.bind_group);
+        let (bind, _) = self.view_binds(0);
+        self.draw_with(pass, items, view, clip, screen_px, &bind);
     }
 
     fn draw_with(
@@ -2146,6 +2263,9 @@ impl GpuScene {
         let mut current: Option<usize> = None;
         let atlas_ok = self.fx.as_ref().is_some_and(|f| f.is_valid());
         for item in self.items.get(items).unwrap_or(&[]) {
+            if item.draw.is_empty() {
+                continue;
+            }
             if let (Draw::Composite(r), Some(fx)) = (&item.draw, &self.fx) {
                 let region = self.composite_region[r.start as usize] as usize;
                 match fx.composite_kind(region, atlas_ok) {
@@ -2279,9 +2399,38 @@ pub struct ScenePaint {
     pub scale: Vec2,
     /// 动画场景：动画开始后的毫秒数（[`super::anim`]；`prepare` 里按它插值实例）。
     pub anim_ms: Option<f32>,
+    /// 帧号（egui 的 `cumulative_pass_nr`）：同一帧里的回调按它认领视图槽。
+    pub frame: u64,
+    /// `prepare` 认领到的视图槽（`paint` 用）。
+    slot: std::sync::atomic::AtomicUsize,
 }
 
 impl ScenePaint {
+    /// 构造一个回调（UI 线程每帧每层一个）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        scene: std::sync::Arc<GpuScene>,
+        items: Range<usize>,
+        layer: usize,
+        size: Vec2,
+        translate: Vec2,
+        scale: Vec2,
+        anim_ms: Option<f32>,
+        frame: u64,
+    ) -> ScenePaint {
+        ScenePaint {
+            scene,
+            items,
+            layer,
+            size,
+            translate,
+            scale,
+            anim_ms,
+            frame,
+            slot: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
     fn view(&self, screen_px: [u32; 2], ppp: f32) -> ViewUniform {
         ViewUniform {
             screen_points: [screen_px[0] as f32 / ppp, screen_px[1] as f32 / ppp],
@@ -2303,7 +2452,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms)
-            && anim.dispatch(queue, encoder, ms)
+            && anim.dispatch(queue, encoder, ms, self.frame)
             && anim.fx_groups > 0
             && let Some(fx) = &self.scene.fx
         {
@@ -2311,10 +2460,11 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             fx.encode(&self.scene, encoder, screen.pixels_per_point, self.scale);
         }
         let view = self.view(screen.size_in_pixels, screen.pixels_per_point);
-        self.scene.write_view(queue, view);
-        if self.scene.is_cached_layer(self.layer) && self.scene.has_hot() {
-            self.scene.write_overlay_view(queue, view);
-        }
+        let overlay = self.scene.is_cached_layer(self.layer) && self.scene.has_hot();
+        let slot = self
+            .scene
+            .claim_view(device, queue, self.frame, view, overlay);
+        self.slot.store(slot, Ordering::Relaxed);
         self.scene
             .ensure_fx(device, queue, screen.pixels_per_point, self.scale);
         if self.scene.is_cached_layer(self.layer) {
@@ -2343,10 +2493,15 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         pass: &mut wgpu::RenderPass<'static>,
         _resources: &egui_wgpu::CallbackResources,
     ) {
+        if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms) {
+            anim.confirm(ms);
+        }
         let view = self.view(info.screen_size_px, info.pixels_per_point);
+        let (view_bind, overlay_bind) = self.scene.view_binds(self.slot.load(Ordering::Relaxed));
         if self.scene.is_cached_layer(self.layer)
             && self.scene.blit_cache(
                 pass,
+                &view_bind,
                 self.layer,
                 info.clip_rect,
                 info.pixels_per_point,
@@ -2361,17 +2516,18 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                     &view,
                     info.clip_rect,
                     info.screen_size_px,
-                    &self.scene.overlay_bind,
+                    &overlay_bind,
                 );
             }
             return;
         }
-        self.scene.draw(
+        self.scene.draw_with(
             pass,
             self.items.clone(),
             &view,
             info.clip_rect,
             info.screen_size_px,
+            &view_bind,
         );
     }
 }
@@ -2486,7 +2642,7 @@ impl GpuScene {
             if let Some(a) = &self.anim {
                 // 动画场景：每次按新的时间插值（计算 pass）再画。
                 a.invalidate();
-                a.dispatch(&gpu.queue, &mut encoder, it as f32 * 16.7);
+                a.dispatch(&gpu.queue, &mut encoder, it as f32 * 16.7, it as u64);
             }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2511,11 +2667,20 @@ impl GpuScene {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let (view_bind, _) = self.view_binds(0);
                 for (index, layer) in self.layers.iter().enumerate() {
                     if let SceneLayer::Gpu(items) = layer {
                         if cached
                             && self.is_cached_layer(index)
-                            && self.blit_cache(&mut pass, index, screen, ppp, [w, h], None)
+                            && self.blit_cache(
+                                &mut pass,
+                                &view_bind,
+                                index,
+                                screen,
+                                ppp,
+                                [w, h],
+                                None,
+                            )
                         {
                             continue;
                         }
@@ -2621,10 +2786,19 @@ impl GpuScene {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
+                    let (view_bind, overlay_bind) = self.view_binds(0);
                     for (index, layer) in self.layers.iter().enumerate() {
                         if let SceneLayer::Gpu(items) = layer {
                             if self.is_cached_layer(index)
-                                && self.blit_cache(&mut pass, index, screen, ppp, [w, h], None)
+                                && self.blit_cache(
+                                    &mut pass,
+                                    &view_bind,
+                                    index,
+                                    screen,
+                                    ppp,
+                                    [w, h],
+                                    None,
+                                )
                             {
                                 if hot {
                                     self.draw_with(
@@ -2633,7 +2807,7 @@ impl GpuScene {
                                         &uniform,
                                         screen,
                                         [w, h],
-                                        &self.overlay_bind,
+                                        &overlay_bind,
                                     );
                                 }
                                 continue;

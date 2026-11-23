@@ -865,12 +865,25 @@ impl Chart {
         job.build(fonts)
     }
 
-    /// 当前场景占用的 GPU buffer 字节数（没有 GPU 场景时 0；层缓存纹理另有全局预算）。
+    /// 当前场景与正在播放的动画占用的 GPU buffer 字节数（没有 GPU 场景时 0；层缓存纹理另有全局预算）。
     pub fn gpu_bytes(&self) -> u64 {
         #[cfg(feature = "gpu")]
-        if let Some(g) = self.sc.scene.as_ref().and_then(|s| s.gpu.as_ref()) {
-            return g.bytes;
+        {
+            let scene = self
+                .sc
+                .scene
+                .as_ref()
+                .and_then(|s| s.gpu.as_ref())
+                .map_or(0, |g| g.bytes);
+            let anim = self
+                .sc
+                .anim
+                .as_ref()
+                .and_then(|a| a.gpu.as_ref())
+                .map_or(0, |(g, _)| g.bytes);
+            scene + anim
         }
+        #[cfg(not(feature = "gpu"))]
         0
     }
 
@@ -885,7 +898,12 @@ impl Chart {
         let old = self.sc.scene.take();
         self.sc.released = old.as_ref().map(|s| s.key);
         let placed = self.sc.placed.take();
-        build::drop_in_background((old, placed));
+        // 正在播放的动画也有一整套 GPU buffer（起点、终点、记录）：一起释放，再显示时直接画终点。
+        let anim = self.sc.anim.take();
+        if anim.is_some() {
+            self.anim.stop();
+        }
+        build::drop_in_background((old, placed, anim));
         bytes
     }
 
@@ -1126,15 +1144,16 @@ impl Chart {
                 crate::gpu::scene::SceneLayer::Gpu(items) => {
                     painter.add(crate::gpu::egui_wgpu::Callback::new_paint_callback(
                         rect,
-                        crate::gpu::scene::ScenePaint {
-                            scene: gpu.clone(),
-                            items: items.clone(),
-                            layer: index,
-                            size: rect.size(),
-                            translate: rect.min.to_vec2(),
+                        crate::gpu::scene::ScenePaint::new(
+                            gpu.clone(),
+                            items.clone(),
+                            index,
+                            rect.size(),
+                            rect.min.to_vec2(),
                             scale,
-                            anim_ms: None,
-                        },
+                            None,
+                            painter.ctx().cumulative_pass_nr(),
+                        ),
                     ));
                 }
                 crate::gpu::scene::SceneLayer::Shapes(range) => {
@@ -1172,15 +1191,16 @@ impl Chart {
                 crate::gpu::scene::SceneLayer::Gpu(items) => {
                     painter.add(crate::gpu::egui_wgpu::Callback::new_paint_callback(
                         rect,
-                        crate::gpu::scene::ScenePaint {
-                            scene: gpu.clone(),
-                            items: items.clone(),
-                            layer: index,
-                            size: rect.size(),
-                            translate: delta,
+                        crate::gpu::scene::ScenePaint::new(
+                            gpu.clone(),
+                            items.clone(),
+                            index,
+                            rect.size(),
+                            delta,
                             scale,
-                            anim_ms: Some(ms),
-                        },
+                            Some(ms),
+                            painter.ctx().cumulative_pass_nr(),
+                        ),
                     ));
                 }
                 crate::gpu::scene::SceneLayer::Shapes(range) => {

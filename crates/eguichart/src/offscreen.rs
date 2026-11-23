@@ -299,7 +299,44 @@ impl GpuOffscreen {
         chart.set_gpu(Some(self.gpu.clone()));
         chart.set_sync_budget(self.sync_budget);
         let rect = Rect::from_min_size(self.origin.to_pos2(), vec2(width as f32, height as f32));
-        let screen_rect = Rect::from_min_max(Pos2::ZERO, rect.max);
+        let (w, h) = (
+            (width as f32 * scale).round() as u32,
+            (height as f32 * scale).round() as u32,
+        );
+        let (ox, oy) = (
+            (self.origin.x * scale).round() as u32,
+            (self.origin.y * scale).round() as u32,
+        );
+        // 整屏的物理尺寸正好是 `原点 + 图表`（逻辑尺寸由物理尺寸反推，`render_ui` 里取整回同一个数）。
+        let (sw, sh) = ((ox + w) as f32 / scale, (oy + h) as f32 / scale);
+        let full = self.render_ui(off, sw, sh, scale, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                chart.show_scene(ui, rect.size(), state);
+            });
+        })?;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in oy..oy + h {
+            let start = ((y * full.width + ox) * 4) as usize;
+            rgba.extend_from_slice(&full.rgba[start..start + (w * 4) as usize]);
+        }
+        Ok(Image {
+            width: w,
+            height: h,
+            rgba,
+        })
+    }
+
+    /// 渲染一帧任意界面（整屏 `width × height` 逻辑像素，从原点起；图表要自己 `set_gpu`）。同一图表一帧
+    /// 画在几处、几张图同屏的测试用。
+    pub fn render_ui(
+        &mut self,
+        off: &mut Offscreen,
+        width: f32,
+        height: f32,
+        scale: f32,
+        mut add_contents: impl FnMut(&mut egui::Ui),
+    ) -> Result<Image, String> {
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
         let mut raw = egui::RawInput {
             screen_rect: Some(screen_rect),
             ..Default::default()
@@ -311,18 +348,59 @@ impl GpuOffscreen {
         let ctx = off.ctx.clone();
         let mut first = ctx.run_ui(raw.clone(), |_| {});
         off.apply(&first.textures_delta);
-        let mut output = ctx.run_ui(raw, |ui| {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                chart.show_scene(ui, rect.size(), state);
-            });
-        });
-        off.apply(&output.textures_delta);
-        let ppp = output.pixels_per_point;
-        let prims = ctx.tessellate(std::mem::take(&mut output.shapes), ppp);
-        let (gpu, renderer) = (&self.gpu, &mut self.renderer);
-        // 纹理：`off` 里有完整副本（CPU 渲染也会消费增量），版本变了就整张重新上传。
         first.textures_delta.clear();
-        output.textures_delta.clear();
+        let (sw, sh) = (
+            (width * scale).round() as u32,
+            (height * scale).round() as u32,
+        );
+        let clear = off.clear.to_array();
+        let skip = std::mem::take(&mut self.skip_first_frame);
+        let mut prims = Vec::new();
+        let mut screen = None;
+        // 被跳过的帧是完整的一帧（自己的 egui pass、回调的 `prepare` 跑过，encoder 丢弃不提交）；之后的帧重新跑界面。
+        for frame in 0..1 + usize::from(skip) {
+            let mut output = ctx.run_ui(raw.clone(), |ui| add_contents(ui));
+            off.apply(&output.textures_delta);
+            output.textures_delta.clear();
+            let ppp = output.pixels_per_point;
+            prims = ctx.tessellate(std::mem::take(&mut output.shapes), ppp);
+            self.upload_textures(off);
+            let desc = crate::gpu::egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [sw, sh],
+                pixels_per_point: ppp,
+            };
+            if skip && frame == 0 {
+                let gpu = &self.gpu;
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let cmds = self.renderer.update_buffers(
+                    &gpu.device,
+                    &gpu.queue,
+                    &mut encoder,
+                    &prims,
+                    &desc,
+                );
+                drop((encoder, cmds));
+                gpu.queue.submit([]);
+            }
+            screen = Some(desc);
+        }
+        let screen = screen.expect("one frame");
+        let (gpu, renderer) = (&self.gpu, &mut self.renderer);
+        let full = gpu.render_offscreen([sw, sh], clear, |encoder, view| {
+            let cmds = renderer.update_buffers(&gpu.device, &gpu.queue, encoder, &prims, &screen);
+            let mut pass = crate::gpu::clear_pass(encoder, view, clear).forget_lifetime();
+            renderer.render(&mut pass, &prims, &screen);
+            cmds
+        })?;
+        Ok(Image {
+            width: sw,
+            height: sh,
+            rgba: full,
+        })
+    }
+
+    /// 纹理：`off` 里有完整副本（CPU 渲染也会消费增量），版本变了就整张重新上传。
+    fn upload_textures(&mut self, off: &Offscreen) {
         for (id, img) in &off.textures {
             let version = off.versions.get(id).copied().unwrap_or(0);
             if self.uploaded.get(id) != Some(&version) {
@@ -331,46 +409,10 @@ impl GpuOffscreen {
                     egui::ImageData::Color(Arc::new(img.clone())),
                     egui::TextureOptions::LINEAR,
                 );
-                renderer.update_texture(&gpu.device, &gpu.queue, *id, &delta);
+                self.renderer
+                    .update_texture(&self.gpu.device, &self.gpu.queue, *id, &delta);
             }
         }
-        let (w, h) = (
-            (width as f32 * scale).round() as u32,
-            (height as f32 * scale).round() as u32,
-        );
-        let (ox, oy) = (
-            (self.origin.x * scale).round() as u32,
-            (self.origin.y * scale).round() as u32,
-        );
-        let (sw, sh) = (w + ox, h + oy);
-        let screen = crate::gpu::egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [sw, sh],
-            pixels_per_point: ppp,
-        };
-        let clear = off.clear.to_array();
-        if std::mem::take(&mut self.skip_first_frame) {
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let cmds =
-                renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &prims, &screen);
-            drop((encoder, cmds));
-            gpu.queue.submit([]);
-        }
-        let full = gpu.render_offscreen([sw, sh], clear, |encoder, view| {
-            let cmds = renderer.update_buffers(&gpu.device, &gpu.queue, encoder, &prims, &screen);
-            let mut pass = crate::gpu::clear_pass(encoder, view, clear).forget_lifetime();
-            renderer.render(&mut pass, &prims, &screen);
-            cmds
-        })?;
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for y in oy..oy + h {
-            let start = ((y * sw + ox) * 4) as usize;
-            rgba.extend_from_slice(&full[start..start + (w * 4) as usize]);
-        }
-        Ok(Image {
-            width: w,
-            height: h,
-            rgba,
-        })
     }
 }
 
