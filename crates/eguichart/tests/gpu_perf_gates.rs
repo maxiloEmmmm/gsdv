@@ -136,10 +136,14 @@ fn gpu_ten_million_points_density_and_line() {
         let job = r.build.expect("10M builds in the background");
         assert!(c.begin_build(&job));
         let t = Instant::now();
-        let scene = job.build(&ctx);
+        let mut coarse = None;
+        let scene = job.build_progressive(&ctx, |_| coarse = Some(t.elapsed()));
         let build = t.elapsed();
         let g = scene.gpu.clone().expect("gpu scene");
         let timings = scene.timings;
+        if let Some(coarse) = coarse {
+            println!("  progressive: coarse scene after {coarse:?}");
+        }
         let t = Instant::now();
         c.accept_scene(scene, Instant::now());
         let accept = t.elapsed();
@@ -169,6 +173,15 @@ fn gpu_ten_million_points_density_and_line() {
             "  UI thread: relayout frame {relayout:?}, accept {accept:?} + first {first:?}, static p50 {p50:?} p99 {p99:?}; GPU ({}): cache fill p50 {fill_p50:?}, static frame p50 {blit_p50:?}",
             gpu.info.name
         );
+        // 渐进绘制：1000 万点的散点先在 0.5 s 内给出抽样的粗略场景（折线 / 面积按像素列 M4，完整构建就够快）。
+        if kind == "point" {
+            assert!(
+                coarse.is_some_and(|c| c <= Duration::from_millis(500)),
+                "{kind} coarse {coarse:?}"
+            );
+        } else {
+            assert!(coarse.is_none(), "{kind} is not progressive");
+        }
         report.push((kind, build, p99, accept + first, fill_p50, g.field_count()));
     }
     for (kind, build, p99, first, fill, fields) in report {

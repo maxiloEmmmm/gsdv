@@ -152,9 +152,22 @@ impl GsdvGuiApp {
         let repaint_controller = self.repaint_controller.clone();
         self.background_runtime.spawn(async move {
             let build_fonts = fonts.clone();
-            let scene = tokio::task::spawn_blocking(move || Box::new(job.build(&build_fonts)))
-                .await
-                .ok();
+            // 超大图先交一个抽样的粗略场景（同一代数），完整场景随后到达（渐进绘制）。
+            let coarse_tx = tx.clone();
+            let coarse_owner = owner.clone();
+            let coarse_repaint = (repaint_controller.clone(), fonts.clone());
+            let scene = tokio::task::spawn_blocking(move || {
+                Box::new(job.build_progressive(&build_fonts, |coarse| {
+                    let _ = coarse_tx.send(AppEvent::ChartSceneReady {
+                        owner: coarse_owner,
+                        generation,
+                        scene: Some(Box::new(coarse)),
+                    });
+                    coarse_repaint.0.request_repaint(&coarse_repaint.1);
+                }))
+            })
+            .await
+            .ok();
             let _ = tx.send(AppEvent::ChartSceneReady {
                 owner,
                 generation,

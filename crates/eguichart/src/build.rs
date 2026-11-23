@@ -109,6 +109,8 @@ pub struct ChartScene {
     pub rows: usize,
     /// `output` 引用的纹理（CPU 路径的像素场、超大图的光栅；随场景释放）。
     pub textures: Vec<egui::TextureHandle>,
+    /// 渐进绘制的粗略版本（[`SceneJob::build_progressive`]：抽样数据；同一代数的完整场景随后到达）。
+    pub coarse: bool,
 }
 
 impl std::fmt::Debug for ChartScene {
@@ -179,6 +181,38 @@ impl SceneJob {
     pub fn with_ir(mut self, on: bool) -> SceneJob {
         self.record_ir = on;
         self
+    }
+
+    /// 渐进构建：数据行数 ≥ [`PROGRESSIVE_ROWS`] 且布局不能复用时，先用等距抽样的约 [`PROGRESSIVE_SAMPLE`] 行
+    /// 建一个粗略场景交给 `coarse`（1000 万点约 0.1 s；[`ChartScene::coarse`]，同一代数，[`crate::Chart::accept_scene`]
+    /// 接受它但仍等完整场景），再建完整场景返回。其余情况等于 [`SceneJob::build`]。后台线程调用。
+    pub fn build_progressive(
+        self,
+        fonts: &dyn Fonts,
+        coarse: impl FnOnce(ChartScene),
+    ) -> ChartScene {
+        self.build_progressive_with(fonts, PROGRESSIVE_ROWS, PROGRESSIVE_SAMPLE, coarse)
+    }
+
+    /// [`SceneJob::build_progressive`]，门槛与抽样行数由调用方给（测试）。
+    pub fn build_progressive_with(
+        self,
+        fonts: &dyn Fonts,
+        min_rows: usize,
+        sample: usize,
+        coarse: impl FnOnce(ChartScene),
+    ) -> ChartScene {
+        if self.rows >= min_rows
+            && self.reuse_plan.is_none()
+            && let Some(sampled) = sample_prepared(&self.prepared, sample)
+        {
+            let mut job = self.clone();
+            job.prepared = Arc::new(sampled);
+            let mut scene = job.build(fonts);
+            scene.coarse = true;
+            coarse(scene);
+        }
+        self.build(fonts)
     }
 
     /// 构建（布局 + 图元 + 细分）。可在后台线程调用；`fonts` 一般是 `egui::Context`（`Send + Sync`）。
@@ -302,6 +336,7 @@ impl SceneJob {
             timings,
             rows: self.rows,
             textures,
+            coarse: false,
         }
     }
 }
@@ -356,6 +391,29 @@ fn limit_cpu_output(
         false,
     );
     output.extend(sink.finish());
+}
+
+/// 渐进构建的门槛（全部 mark 的数据行数）。
+pub const PROGRESSIVE_ROWS: usize = 2_000_000;
+
+/// 渐进构建的粗略场景大约取这么多行（每个大 mark 等距抽样）。
+pub const PROGRESSIVE_SAMPLE: usize = 500_000;
+
+/// 等距抽样的 prepare 结果：每个行数超过 `target` 的点 / 柱 / 格 mark 只保留每 k 行中的一行（比例尺沿用完整数据的）。
+/// 没有要抽样的 mark 时 `None`。
+fn sample_prepared(prepared: &Prepared, target: usize) -> Option<Prepared> {
+    let mut sampled = prepared.clone();
+    let mut any = false;
+    for mark in sampled.views.iter_mut().flat_map(|v| v.marks.iter_mut()) {
+        let n = mark.state.index.len();
+        // 折线、面积等按像素列 M4 降采样，完整构建本来就快；只抽样逐项绘制的 mark。
+        if n > target && matches!(&*mark.kind, "point" | "interval" | "cell" | "rect") {
+            let k = n.div_ceil(target);
+            mark.state.index = mark.state.index.iter().step_by(k).copied().collect();
+            any = true;
+        }
+    }
+    any.then_some(sampled)
 }
 
 /// 场景构建参数（除 prepare 结果之外的全部输入）：数据还在后台 prepare 时先在 UI 线程取下

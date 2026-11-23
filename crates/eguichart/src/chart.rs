@@ -707,6 +707,27 @@ impl Chart {
     /// 换入构建好的场景（O(1)；事件处理里调用）。比当前场景旧的丢弃，返回是否换入。
     /// 数据变了且开启了 update 动画、并且这张图足够小（逐帧插值的细分在同步预算内）时播放动画。
     pub fn accept_scene(&mut self, scene: ChartScene, now: Instant) -> bool {
+        // 渐进绘制的粗略场景：只在它的完整场景还在构建、且没有更新的场景时先画上（不改构建状态、不学耗时、
+        // 不触发动画）。
+        if scene.coarse {
+            if self.sc.building != Some(scene.generation)
+                || self
+                    .sc
+                    .scene
+                    .as_ref()
+                    .is_some_and(|s| s.generation >= scene.generation)
+            {
+                return false;
+            }
+            self.first = false;
+            let old_plan = self.plan.replace(scene.plan.clone());
+            self.plan_key = None;
+            let old_cache = self.cache.take();
+            let old_scene = self.sc.scene.replace(Arc::new(scene));
+            let old_placed = self.sc.placed.take();
+            build::drop_in_background((old_scene, old_plan, old_placed, old_cache));
+            return true;
+        }
         if self.sc.building == Some(scene.generation) {
             self.sc.building = None;
         }

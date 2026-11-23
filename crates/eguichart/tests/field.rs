@@ -125,3 +125,33 @@ fn cpu_path_rasterises_huge_meshes_instead_of_dropping_them() {
     assert_eq!(textures, 1);
     assert!(bytes < eguichart::build::CPU_MESH_BUDGET_BYTES, "{bytes}");
 }
+
+#[test]
+fn progressive_build_shows_a_sampled_scene_first() {
+    let ctx = context();
+    let mut c = Chart::from_json(&scatter(40_000, "")).unwrap();
+    c.set_sync_budget(std::time::Duration::ZERO);
+    c.core_mut().prepare().unwrap();
+    let state = ChartState::default();
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0));
+    let job = c
+        .scene_job(rect, &state, 1.0, std::time::Instant::now())
+        .expect("job");
+    assert!(c.begin_build(&job));
+    let mut coarse = None;
+    let full = job.build_progressive_with(&ctx, 10_000, 4_000, |s| coarse = Some(s));
+    let coarse = coarse.expect("coarse scene first");
+    assert!(coarse.coarse && !full.coarse);
+    assert_eq!(coarse.generation, full.generation);
+    let rows = |s: &eguichart::ChartScene| {
+        s.plan.columns.iter().map(|m| m.cols.len()).sum::<usize>() + s.plan.elements.len()
+    };
+    assert_eq!(rows(&coarse), 4_000);
+    assert_eq!(rows(&full), 40_000);
+    let now = std::time::Instant::now();
+    assert!(c.accept_scene(coarse, now));
+    assert!(c.is_building(), "the full scene is still on its way");
+    assert!(c.accept_scene(full, now));
+    assert!(!c.is_building());
+    assert_eq!(rows(c.scene().unwrap()), 40_000);
+}
