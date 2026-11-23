@@ -138,8 +138,13 @@ impl PreparedChart {
     ///
     /// 适用场景：`MarkdownChartCommand::Prepare` 派发的后台任务。示例：非法 JSON -> `Err("invalid JSON: …")`。
     pub(crate) fn build(source: &str, background: &str) -> Result<Self, String> {
-        chart_block::build_chart(source, Some(background)).map(|chart| Self {
-            chart: eguichart::Chart::from_core(chart),
+        chart_block::build_chart(source, Some(background)).map(|chart| {
+            let mut chart = eguichart::Chart::from_core(chart);
+            // 调试 / 截图：`GSDV_CHART_ENTER=1` 时 Markdown 预览的图表第一次显示也播放 enter 动画（默认关）。
+            if std::env::var_os("GSDV_CHART_ENTER").is_some_and(|v| v == "1") {
+                chart.set_animate_enter(true);
+            }
+            Self { chart }
         })
     }
 
