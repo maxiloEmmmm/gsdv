@@ -21,6 +21,8 @@ use crate::gui::panel::model::{
 use crate::gui::panel::protocol::{
     BlockKind, ChartBlock, MdBlock, PanelLayout, RunState, StepState, Tone,
 };
+pub(crate) use crate::gui::panel::sync::block_key;
+use crate::gui::panel::sync::{PanelChartInput, chart_row, hash_text, hash_value, markdown_text};
 use crate::gui::theme;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2,
@@ -319,8 +321,8 @@ pub(crate) enum LivePanelRequest {
         key: String,
         generation: u64,
         total: u64,
-        source: String,
-        window: usize,
+        /// spec 与数据窗口（共享引用）：序列化与 prepare 都在后台。
+        input: crate::gui::panel::sync::PanelChartInput,
     },
     /// 流式追加：在图表核心的副本（[`termchart::Chart::fork`]）上追加新行并 prepare。
     AppendChart {
@@ -463,14 +465,6 @@ pub(crate) struct LivePanelView {
     pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
 }
 
-/// 块的视图 key：有 id 用 id，没有 id 用块在树里的位置。
-pub(crate) fn block_key(scope: &str, panel: &str, block: &PanelBlock, path: &str) -> String {
-    match block.id.as_deref() {
-        Some(id) => format!("{scope}\u{1f}{panel}\u{1f}{id}"),
-        None => format!("{scope}\u{1f}{panel}\u{1f}#{path}"),
-    }
-}
-
 impl std::fmt::Debug for LivePanelRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (kind, key) = match self {
@@ -502,20 +496,10 @@ impl LivePanelRequest {
                 key,
                 generation,
                 total,
-                source,
-                window,
+                input,
             } => {
-                // 窗口与稳定颜色在 prepare 前设好：UI 线程换入后不用再 prepare。
-                let result = crate::gui::chart_block::parse_chart_spec(&source, Some(background))
-                    .and_then(|spec| {
-                        let mut chart = termchart::Chart::new(spec);
-                        chart.set_window(Some(window));
-                        chart.set_stable_colors(true);
-                        // 数据转成列式表（`Arc` 共享）：之后每次追加复制核心副本都是 O(1)。
-                        chart.push_rows(std::iter::empty::<Vec<(&str, termchart::Value)>>());
-                        chart.prepare().map_err(|error| error.to_string())?;
-                        Ok(chart)
-                    });
+                // 与 TUI 共用的构建：窗口与稳定颜色在 prepare 前设好，UI 线程换入后不用再 prepare。
+                let result = crate::gui::panel::sync::build_panel_chart(&input, Some(background));
                 LivePanelViewEvent::ChartBuilt {
                     key,
                     generation,
@@ -556,37 +540,6 @@ impl LivePanelRequest {
             }
         }
     }
-}
-
-fn hash_text(text: &str) -> u64 {
-    xxhash_rust::xxh3::xxh3_64(text.as_bytes())
-}
-
-/// serde JSON 行 -> termchart 行。
-fn chart_row(row: &serde_json::Value) -> Vec<(String, termchart::Value)> {
-    let Some(object) = row.as_object() else {
-        return Vec::new();
-    };
-    object
-        .iter()
-        .map(|(key, value)| {
-            let value = match value {
-                serde_json::Value::Null => termchart::Value::Null,
-                serde_json::Value::Bool(flag) => termchart::Value::Bool(*flag),
-                serde_json::Value::Number(number) => {
-                    termchart::Value::Num(number.as_f64().unwrap_or(f64::NAN))
-                }
-                serde_json::Value::String(text) => termchart::Value::from(text.as_str()),
-                other => termchart::Value::from(other.to_string()),
-            };
-            (key.clone(), value)
-        })
-        .collect()
-}
-
-/// md 块显示文本：绑定文件优先。
-fn markdown_text<'a>(md: &'a MdBlock, block: &'a PanelBlock) -> &'a str {
-    block.file_text.as_deref().unwrap_or(&md.text)
 }
 
 impl LivePanelView {
@@ -639,7 +592,7 @@ impl LivePanelView {
                     }
                     (BlockKind::Md(md), _) => {
                         let text = markdown_text(md, block);
-                        let hash = hash_text(text);
+                        let hash = hash_text(&text);
                         let entry = self.markdown.entry(key.clone()).or_default();
                         entry.alive = true;
                         entry.base = Some(match &md.file {
@@ -679,7 +632,7 @@ impl LivePanelView {
         base: std::path::PathBuf,
         requests: &mut Vec<LivePanelRequest>,
     ) -> bool {
-        let spec_hash = hash_text(&spec.spec.to_string());
+        let spec_hash = hash_value(&spec.spec);
         let window = spec.window.unwrap_or(DEFAULT_CHART_WINDOW).max(1);
         let entry = self
             .charts
@@ -707,22 +660,14 @@ impl LivePanelView {
         let pending = !spec_changed
             && entry.requested.map(|(generation, _)| generation) == Some(rows.generation);
         if (spec_changed || generation_changed) && !pending {
-            // 整体重建：spec + 当前窗口数据，后台 prepare。
-            let mut source = spec.spec.clone();
-            if let Some(object) = source.as_object_mut() {
-                object.insert(
-                    "data".into(),
-                    serde_json::Value::Array(rows.rows.iter().cloned().collect()),
-                );
-            }
+            // 整体重建：spec + 当前窗口数据（共享引用），后台序列化 + prepare。
             entry.spec_hash = spec_hash;
             entry.requested = Some((rows.generation, rows.total));
             requests.push(LivePanelRequest::BuildChart {
                 key,
                 generation: rows.generation,
                 total: rows.total,
-                source: source.to_string(),
-                window,
+                input: PanelChartInput::new(&spec.spec, rows, Some(window)),
             });
             return false;
         }
@@ -1437,7 +1382,7 @@ fn render_block(
             progress.fraction(),
             progress.label.as_deref(),
             width,
-            ctx,
+            !panel.finished(),
         ),
         BlockKind::Stat(stat) => render_stat(
             ui,
@@ -1615,7 +1560,7 @@ fn render_progress(
     fraction: Option<f64>,
     label: Option<&str>,
     width: f32,
-    ctx: &PanelRenderCtx<'_>,
+    running: bool,
 ) {
     ui.horizontal(|ui| {
         ui.set_width(width);
@@ -1644,8 +1589,10 @@ fn render_progress(
             );
             painter.rect_filled(filled, radius, theme::primary());
         }
+        // 已结束的面板不再动画（也不再每 50ms 唤醒）。
+        None if !running => {}
         None => {
-            // 不定进度：按时钟滑动的一段（唤醒每 50ms，只在可见时）。
+            // 不定进度：按时钟滑动的一段（唤醒每 50ms，只在可见且面板运行中时）。
             let t = indeterminate_phase(ui.ctx().input(|input| input.time));
             let segment = rect.width() * 0.3;
             let left = rect.left() + (rect.width() + segment) * t - segment;

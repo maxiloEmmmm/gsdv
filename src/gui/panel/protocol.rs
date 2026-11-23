@@ -685,11 +685,24 @@ pub(crate) fn split_block_object(
                 None | Some(Value::Null) => Vec::new(),
                 Some(_) => return err(format!("{at}: chart `data` must be an array of rows")),
             };
-            if let Some(Value::Object(spec)) = props.get_mut("spec")
-                && let Some(Value::Array(spec_rows)) = spec.remove("data")
-                && rows.is_empty()
-            {
-                rows = spec_rows;
+            // spec 内的行搬进缓冲（之后流式追加）：数组形式整体搬走；对象形式
+            // （`{"type":"inline","value":[…],"transform":[…]}`）只搬 `value`，其余字段留在 spec，
+            // 构建时再把窗口里的行写回 `value`。其他对象（无 `value`）原样保留。
+            if let Some(Value::Object(spec)) = props.get_mut("spec") {
+                let spec_rows = match spec.get_mut("data") {
+                    Some(Value::Array(_)) => match spec.remove("data") {
+                        Some(Value::Array(spec_rows)) => spec_rows,
+                        _ => Vec::new(),
+                    },
+                    Some(Value::Object(data)) => match data.get_mut("value") {
+                        Some(Value::Array(value)) => std::mem::take(value),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                if rows.is_empty() {
+                    rows = spec_rows;
+                }
             }
             if rows.is_empty() {
                 BlockData::None

@@ -85,7 +85,8 @@ pub(crate) enum BlockBuffer {
 /// 图表滑动窗口：渲染端用 `generation` + `total` 判断是增量追加还是整体替换。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ChartRows {
-    pub rows: VecDeque<Value>,
+    /// 共享给后台构建（`Arc`，UI 线程不复制）；修改时写时复制。
+    pub rows: std::sync::Arc<VecDeque<Value>>,
     /// 整体替换（set data / 换 spec）时递增。
     pub generation: u64,
     /// 本 generation 内累计追加的行数。
@@ -887,7 +888,7 @@ fn replace_data(block: &mut PanelBlock, data: BlockData, limits: &PanelLimits) {
             );
         }
         (BlockData::ChartRows(rows), BlockBuffer::Chart(buffer)) => {
-            buffer.rows = rows.into_iter().filter(Value::is_object).collect();
+            buffer.rows = std::sync::Arc::new(rows.into_iter().filter(Value::is_object).collect());
             buffer.generation += 1;
             buffer.total = buffer.rows.len() as u64;
         }
@@ -913,8 +914,10 @@ fn enforce_capacity(block: &mut PanelBlock, limits: &PanelLimits) {
                 .window
                 .unwrap_or(limits.default_chart_window)
                 .clamp(1, limits.max_chart_rows);
-            while buffer.rows.len() > cap {
-                buffer.rows.pop_front();
+            if buffer.rows.len() > cap {
+                let rows = std::sync::Arc::make_mut(&mut buffer.rows);
+                let excess = rows.len() - cap;
+                rows.drain(..excess);
             }
         }
         (BlockKind::Table(table), BlockBuffer::Table(buffer)) => {
@@ -1094,11 +1097,10 @@ fn apply_append(panel: &mut Panel, block_id: &str, data: AppendData, limits: &Pa
             true
         }
         (BlockKind::Chart(_), BlockBuffer::Chart(buffer)) if !data.rows.is_empty() => {
-            let before = buffer.rows.len();
-            buffer
-                .rows
-                .extend(data.rows.into_iter().filter(Value::is_object));
-            buffer.total += (buffer.rows.len() - before) as u64;
+            let rows = std::sync::Arc::make_mut(&mut buffer.rows);
+            let before = rows.len();
+            rows.extend(data.rows.into_iter().filter(Value::is_object));
+            buffer.total += (rows.len() - before) as u64;
             true
         }
         (BlockKind::Table(table), BlockBuffer::Table(buffer)) if !data.rows.is_empty() => {

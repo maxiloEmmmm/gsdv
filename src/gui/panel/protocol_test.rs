@@ -197,3 +197,39 @@ fn table_rows_map_objects_by_columns() {
         ])
     );
 }
+
+#[test]
+fn chart_object_form_data_keeps_transform_and_moves_value_rows() {
+    let event = one(json!({"op": "layout", "blocks": [
+        {"id": "c", "type": "chart", "spec": {"type": "line",
+            "data": {"type": "inline", "value": [{"a": 1}],
+                     "transform": [{"type": "fold", "fields": ["a"]}]}}}]}));
+    let PanelOp::Layout {
+        blocks: Some(blocks),
+        ..
+    } = event.op
+    else {
+        panic!("layout op");
+    };
+    let BlockKind::Chart(chart) = &blocks[0].kind else {
+        panic!("chart block");
+    };
+    assert_eq!(chart.spec["data"]["transform"][0]["type"], "fold");
+    assert_eq!(chart.spec["data"]["value"], json!([]));
+    assert_eq!(blocks[0].data, BlockData::ChartRows(vec![json!({"a": 1})]));
+    // 非 inline 的对象（没有 value）原样保留。
+    let event = one(json!({"op": "layout", "blocks": [
+        {"id": "c", "type": "chart", "spec": {"type": "line",
+            "data": {"type": "fetch", "value": "rows.json"}}}]}));
+    let PanelOp::Layout {
+        blocks: Some(blocks),
+        ..
+    } = event.op
+    else {
+        panic!("layout op");
+    };
+    let BlockKind::Chart(chart) = &blocks[0].kind else {
+        panic!("chart block");
+    };
+    assert_eq!(chart.spec["data"]["value"], "rows.json");
+}
