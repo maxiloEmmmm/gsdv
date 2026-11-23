@@ -80,8 +80,76 @@ fn at(o: &Opt, i: usize) -> Opt {
     }
 }
 
+/// 视图的行数据（数组或 `{value}`）。
+fn rows_of(spec: &Opt) -> Vec<Opt> {
+    match spec.get("data") {
+        Opt::Arr(a) => a.clone(),
+        d => d.get("value").arr().to_vec(),
+    }
+}
+
+/// 瀑布图的连接线：相邻两项之间一条水平线（`linkData`）。
+fn waterfall_links(rows: &[Opt]) -> Vec<Opt> {
+    rows.windows(2)
+        .map(|w| {
+            let d = &w[1];
+            let total = matches!(d.get("isTotal"), Opt::Bool(true));
+            opt! {
+                "x1" => w[0].get("x").clone(),
+                "x2" => d.get("x").clone(),
+                "value" => d.get(if total { "end" } else { "start" }).clone(),
+            }
+        })
+        .collect()
+}
+
+/// 按 x 分组，每组最后一项的 `end` 是 y，标签值是与上一组的差（`groupData`）。
+fn waterfall_groups(rows: &[Opt]) -> Vec<Opt> {
+    let mut groups: Vec<(String, Vec<&Opt>)> = Vec::new();
+    for r in rows {
+        let k = r.get("x").str().unwrap_or("").to_string();
+        match groups.iter_mut().find(|g| g.0 == k) {
+            Some(g) => g.1.push(r),
+            None => groups.push((k, vec![r])),
+        }
+    }
+    let mut out: Vec<Opt> = Vec::new();
+    for (k, v) in groups {
+        let y = v.last().and_then(|d| d.get("end").num()).unwrap_or(0.0);
+        let prev = out.last().and_then(|p| p.get("y").num()).unwrap_or(0.0);
+        let value = if v.len() <= 1 { y } else { y - prev };
+        out.push(opt! {"x" => k.as_str(), "y" => y, "value" => value});
+    }
+    out
+}
+
+/// 子 mark `i` 的数据换成内联数组。
+fn set_child_data(spec: &mut Opt, i: usize, rows: Vec<Opt>) {
+    if let Opt::Obj(_) = spec {
+        let mut children = spec.get("children").clone();
+        if let Opt::Arr(c) = &mut children
+            && let Some(child) = c.get_mut(i)
+        {
+            child.obj_mut().set("data", Opt::Arr(rows));
+        }
+        spec.obj_mut().set("children", children);
+    }
+}
+
 /// 数据回调（`data.transform` 里的 `{type: 'custom', callback}`）的 Rust 版，按快照名改写 spec 的数据。
 pub fn rewrite_data(name: &str, spec: &mut Opt) {
+    match name {
+        "acmeCropIncomeIntervalConnector" => {
+            let links = waterfall_links(&rows_of(spec));
+            set_child_data(spec, 0, links);
+        }
+        "incomeStatementByRegionIntervalCustom" => {
+            let rows = rows_of(spec);
+            set_child_data(spec, 0, waterfall_links(&rows));
+            set_child_data(spec, 2, waterfall_groups(&rows));
+        }
+        _ => {}
+    }
     if name == "countries50mWorldMapPoint" {
         // `feature(data, data.objects.states).features.map((f, i) => ({...f,
         //   x: f.geometry.coordinates[0][0][0][0], y: …[0][0][0][1], size: i}))`
