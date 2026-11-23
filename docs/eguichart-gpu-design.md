@@ -1388,7 +1388,7 @@ trail 与文字的渐变 / 图案没有做（见末尾）。
   柱顶标签 77 → 76 → 73 → 68 → 61 → 53 逐帧过渡、渐变柱带阴影 morph、heatmap 旧团淡出新团淡入。
 - `tip-{light,dark}-a`：悬停柱的 tooltip，深色是 #1f1f1f 底 + #A6A6A6 文字。
 
-**回归**（`/tmp/fix-r2/regress`）：REGRESS_PLACEHOLDER
+**回归**（`/tmp/fix-r2/regress`）：`cargo test --workspace`（1228 个通过）、`cargo clippy --workspace --all-targets -D warnings`（另加 eguichart `--features gpu,offscreen`）、`cargo fmt --check`、release 关卡（termframe / termchart `perf_gates`、eguichart `gpu_perf_gates`、`anim_perf_gates`、`interact_perf_gates`、`gpu_parity` + `animate` + `interact` + `paint_effects`）、`tests/e2e/third_party/tui_live_panel.sh` 都通过。eguichart CPU `perf_gates` 在这台机器负载约 3.3 时偶尔有一项擦边（10 万点面积 15.3 ms / 15 ms、bars_300 首帧 p99 228 µs / 200 µs），重跑通过；同样条件下 master（d51a70f）串行跑三次三次都超（面积、悬停 p99），是环境噪声。GPU 数字：12 万点 morph 动画帧 UI p50 5.3 µs、GPU 一帧 20.9 ms；100 万点悬停 UI p50 / p99 65 / 168 µs、悬停后 GPU 14.4 ms；1000 万点密度 pass 最小 19.9 ms。termchart v4 画廊 100×30（`TERMCHART_IMAGE_CACHE=/tmp/g2-images`）与 master 逐字节相同（0 / 859）。G2 快照对照与之前相同：CPU 0.065 / 0.029 / 0.182 / 严格 0.321，GPU 0.064 / 0.028 / 0.181 / 0.319。
 
 **留给后面的事：**
 
