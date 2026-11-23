@@ -7,6 +7,27 @@ fn f(spec: &str, v: f64) -> String {
 }
 
 #[test]
+fn huge_width_and_precision_are_clamped_like_d3() {
+    let started = std::time::Instant::now();
+    // Overflowing digit runs must not panic.
+    let _ = NumberFormat::parse(&format!("{}f", "9".repeat(40)));
+    let _ = NumberFormat::parse(&format!(".{}f", "9".repeat(40)));
+    // d3: precision 0..20 for f/e/%, 1..21 for g/r/s/p.
+    assert_eq!(
+        f(".1000000000f", 1.5),
+        format!("1.{}", "5".to_string() + &"0".repeat(19))
+    );
+    assert_eq!(f(".0g", 1234.0), "1e+3");
+    assert_eq!(
+        f(".1000000000e", 1.0).len(),
+        "1.00000000000000000000e+0".len()
+    );
+    // Width padding is bounded.
+    assert!(f("999999999999f", 1.0).len() <= 10_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
 fn shortest_drops_float_noise_and_trailing_zeros() {
     assert_eq!(shortest(0.1 + 0.2), "0.3");
     assert_eq!(shortest(42.0), "42");

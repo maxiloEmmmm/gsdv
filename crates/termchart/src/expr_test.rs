@@ -286,6 +286,47 @@ fn common_string_methods_follow_javascript() {
 }
 
 #[test]
+fn string_methods_bound_huge_arguments() {
+    let t = table();
+    let started = std::time::Instant::now();
+    let padded = eval_on("'a'.padStart(1e18, 'x')", &t).to_string();
+    assert!(padded.chars().count() <= 10_001);
+    assert_eq!(eval_on("'abc'.substr(1, 1e300)", &t), Value::from("bc"));
+    assert_eq!(eval_on("'abc'.substr(-2, Infinity)", &t), Value::from("bc"));
+    let fixed = eval_on("(1.5).toFixed(1e9)", &t).to_string();
+    assert!(fixed.len() <= 110, "{}", fixed.len());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn to_fixed_matches_js_rounding() {
+    let t = table();
+    let fx = |src: &str| eval_on(src, &t).to_string();
+    assert_eq!(fx("(2.5).toFixed(0)"), "3");
+    assert_eq!(fx("(-2.5).toFixed(0)"), "-3");
+    assert_eq!(fx("(0.125).toFixed(2)"), "0.13");
+    assert_eq!(fx("(-0.125).toFixed(2)"), "-0.13");
+    // Not an exact tie in binary: JS gives "1.00".
+    assert_eq!(fx("(1.005).toFixed(2)"), "1.00");
+    assert_eq!(fx("(2.345).toFixed(1)"), "2.3");
+    assert_eq!(fx("(9.5).toFixed(0)"), "10");
+    assert_eq!(fx("(99.95).toFixed(1)"), "100.0");
+    assert_eq!(fx("(0).toFixed(2)"), "0.00");
+    assert_eq!(fx("(1e21).toFixed(2)"), "1e+21");
+}
+
+#[test]
+fn negative_indices_follow_js() {
+    let t = table();
+    assert_eq!(eval_on("[1, 2, 3][-1]", &t), Value::Null);
+    assert_eq!(eval_on("'abc'[-1]", &t), Value::Null);
+    assert_eq!(eval_on("[1, 2, 3][1]", &t), Value::Num(2.0));
+    assert_eq!(eval_on("'abcdef'.slice(-2)", &t), Value::from("ef"));
+    assert_eq!(eval_on("'abcdef'.substring(-2, 3)", &t), Value::from("abc"));
+    assert_eq!(eval_on("'abcdef'.substring(4, 1)", &t), Value::from("bcd"));
+}
+
+#[test]
 fn hostile_regexes_finish_quickly_without_overflow() {
     let started = std::time::Instant::now();
     let t = Table::from_rows(vec![vec![

@@ -4,6 +4,22 @@ use crate::state::ChartState;
 use std::time::Instant;
 
 #[test]
+fn slice_data_transform_follows_js_negative_indices() {
+    use crate::data::js_slice_range;
+    assert_eq!(js_slice_range(Some(-5.0), None, 8), (3, 8));
+    assert_eq!(js_slice_range(Some(1.0), Some(-1.0), 8), (1, 7));
+    assert_eq!(js_slice_range(Some(-100.0), Some(2.0), 8), (0, 2));
+    assert_eq!(js_slice_range(Some(6.0), Some(2.0), 8), (6, 6));
+    assert_eq!(js_slice_range(None, Some(1e300), 8), (0, 8));
+    let spec = r#"{"type": "interval", "encode": {"x": "k", "y": "v"},
+        "data": {"type": "inline", "value": [{"k": "a", "v": 1}, {"k": "b", "v": 2},
+                 {"k": "c", "v": 3}, {"k": "d", "v": 4}],
+                 "transform": [{"type": "slice", "start": -2}]}}"#;
+    let (c, _) = render(spec, 30, 8);
+    assert_eq!(c.plan().map(|p| p.elements.len()), Some(2));
+}
+
+#[test]
 fn huge_counts_in_specs_are_clamped() {
     let started = Instant::now();
     let rows = (1..=20).map(|i| {

@@ -905,22 +905,17 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
         order.reverse();
     }
     if let Some(n) = spec.get("slice").num() {
-        let n = n.max(0.0) as usize;
+        // `slice: n` 即 `slice(0, n)`（负数从末尾数）。
+        let (_, n) = crate::data::js_slice_range(None, Some(n), order.len());
         order.truncate(n);
         let keep: std::collections::HashSet<Arc<str>> = order.iter().map(Value::to_key).collect();
         state
             .index
             .retain(|&r| keep.contains(&key_col.column.get(r as usize).to_key()));
     } else if let Some(range) = spec.get("slice").arr().get(0..2) {
-        let (a, b) = (
-            range[0].num().unwrap_or(0.0) as usize,
-            range[1].num().unwrap_or(order.len() as f64) as usize,
-        );
-        order = order
-            .into_iter()
-            .skip(a)
-            .take(b.saturating_sub(a))
-            .collect();
+        // G2 `ordinalDomain.slice(start, end)`：JS 语义，负数从末尾数。
+        let (a, b) = crate::data::js_slice_range(range[0].num(), range[1].num(), order.len());
+        order = order.into_iter().skip(a).take(b - a).collect();
         let keep: std::collections::HashSet<Arc<str>> = order.iter().map(Value::to_key).collect();
         state
             .index

@@ -1011,12 +1011,12 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
             }
         }
         "slice" => {
-            let start = spec.get("start").num().unwrap_or(0.0).max(0.0) as usize;
-            let end = spec
-                .get("end")
-                .num()
-                .map_or(table.len(), |e| e as usize)
-                .min(table.len());
+            // JS `data.slice(start, end)`：负数从末尾数（`start: -5` 取最后 5 行）。
+            let (start, end) = crate::data::js_slice_range(
+                spec.get("start").num(),
+                spec.get("end").num(),
+                table.len(),
+            );
             let rows: Vec<u32> = (start as u32..end as u32).collect();
             Arc::new(table.take(&rows))
         }

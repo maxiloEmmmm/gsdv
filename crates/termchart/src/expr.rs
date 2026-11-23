@@ -651,6 +651,17 @@ fn visit(node: &Node, f: &mut dyn FnMut(&Node)) {
     }
 }
 
+/// 数组 / 字符串下标：非负整数才算（JS 里 `arr[-1]`、`arr[1.5]` 是 undefined）。
+fn js_index(k: f64) -> Option<usize> {
+    (k >= 0.0 && k.fract() == 0.0).then_some(k as usize)
+}
+
+/// `charAt` / `charCodeAt` 的位置：取整（NaN 当 0），负数越界。
+fn js_char_index(k: f64) -> usize {
+    let k = if k.is_nan() { 0.0 } else { k.trunc() };
+    if k < 0.0 { usize::MAX } else { k as usize }
+}
+
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or(f64::NAN)
 }
@@ -744,7 +755,8 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
             match list(base, scope) {
                 Some(items) => i
                     .as_f64()
-                    .and_then(|k| items.get(k as usize).cloned())
+                    .and_then(js_index)
+                    .and_then(|k| items.get(k).cloned())
                     .unwrap_or(Value::Null),
                 None => match (&**base, &i) {
                     // 动态字段：d.x[i]。
@@ -752,7 +764,8 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
                     _ => match eval(base, scope) {
                         Value::Str(s) => i
                             .as_f64()
-                            .and_then(|k| s.chars().nth(k as usize))
+                            .and_then(js_index)
+                            .and_then(|k| s.chars().nth(k))
                             .map_or(Value::Null, |c| Value::from(c.to_string())),
                         _ => Value::Null,
                     },
@@ -912,7 +925,15 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
         }
     }
     match name {
-        "toFixed" => Value::from(format!("{:.*}", arg_n(0).max(0.0) as usize, num(&v))),
+        // JS 允许 0..=100 位（超出抛 RangeError；这里夹到范围里）。
+        "toFixed" => Value::from(crate::format::to_fixed(
+            num(&v),
+            if arg_n(0).is_nan() {
+                0
+            } else {
+                arg_n(0).clamp(0.0, 100.0) as usize
+            },
+        )),
         "toPrecision" => Value::from(crate::format::shortest(
             crate::format::round_to_significant(num(&v), arg_n(0) as i32),
         )),
@@ -928,7 +949,8 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
         "trim" => Value::from(v.to_string().trim().to_string()),
         "padStart" | "padEnd" => {
             let s = v.to_string();
-            let width = arg_n(0).max(0.0) as usize;
+            // 与 `repeat` 一样把长度夹到 1e4。
+            let width = arg_n(0).clamp(0.0, 1e4) as usize;
             let fill = if args.len() > 1 { arg_s(1) } else { " ".into() };
             let len = s.chars().count();
             if len >= width || fill.is_empty() {
@@ -944,24 +966,33 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
         "slice" | "substring" | "substr" => {
             let chars: Vec<char> = v.to_string().chars().collect();
             let n = chars.len() as i64;
+            // slice / substr：负数从末尾数；substring：负数当 0。
             let norm = |x: f64| -> usize {
-                (if x < 0.0 {
+                (if x < 0.0 && name != "substring" {
                     (n + x as i64).max(0)
                 } else {
-                    (x as i64).min(n)
+                    (x as i64).clamp(0, n)
                 }) as usize
             };
             let start = norm(if args.is_empty() { 0.0 } else { arg_n(0) });
             let end = if args.len() > 1 {
                 if name == "substr" {
-                    (start + arg_n(1).max(0.0) as usize).min(chars.len())
+                    start
+                        .saturating_add(arg_n(1).max(0.0) as usize)
+                        .min(chars.len())
                 } else {
                     norm(arg_n(1))
                 }
             } else {
                 chars.len()
             };
-            Value::from(chars[start.min(end)..end].iter().collect::<String>())
+            // substring 的两端颠倒时交换；slice 得到空串。
+            let (start, end) = if name == "substring" && start > end {
+                (end, start)
+            } else {
+                (start.min(end), end)
+            };
+            Value::from(chars[start..end].iter().collect::<String>())
         }
         "includes" => Value::Bool(v.to_string().contains(&arg_s(0))),
         "startsWith" => Value::Bool(v.to_string().starts_with(&arg_s(0))),
@@ -996,7 +1027,7 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
         "charCodeAt" | "codePointAt" => v
             .to_string()
             .chars()
-            .nth(args.first().map_or(0.0, num) as usize)
+            .nth(js_char_index(args.first().map_or(0.0, num)))
             .map_or(Value::Num(f64::NAN), |c| {
                 Value::Num(f64::from(u32::from(c)))
             }),
@@ -1017,7 +1048,7 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
         "charAt" => Value::from(
             v.to_string()
                 .chars()
-                .nth(arg_n(0) as usize)
+                .nth(js_char_index(arg_n(0)))
                 .map(String::from)
                 .unwrap_or_default(),
         ),

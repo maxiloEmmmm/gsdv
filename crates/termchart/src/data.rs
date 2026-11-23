@@ -314,6 +314,22 @@ pub struct Table {
     len: usize,
 }
 
+/// JS `Array.prototype.slice(start, end)` 的下标范围：负数从末尾数，越界夹到 `[0, n]`，
+/// 小数取整；结束不大于开始时为空。
+pub fn js_slice_range(start: Option<f64>, end: Option<f64>, n: usize) -> (usize, usize) {
+    let norm = |x: f64| -> usize {
+        let x = if x.is_nan() { 0.0 } else { x.trunc() };
+        if x < 0.0 {
+            (n as f64 + x).max(0.0) as usize
+        } else {
+            x.min(n as f64) as usize
+        }
+    };
+    let a = norm(start.unwrap_or(0.0));
+    let b = end.map_or(n, norm);
+    (a, b.max(a))
+}
+
 /// 一张表最多多少个格（行数 × 列数）：列式存储是稠密的，超过时数据报错或截断。
 pub const MAX_TABLE_CELLS: usize = 20_000_000;
 
