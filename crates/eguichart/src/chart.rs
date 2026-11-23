@@ -624,6 +624,15 @@ impl Chart {
         None
     }
 
+    /// GPU 动画场景里交叉淡化的像素场层数（测试用）。
+    pub fn gpu_animation_field_layers(&self) -> Option<usize> {
+        #[cfg(feature = "gpu")]
+        if let Some((g, _)) = self.sc.anim.as_ref().and_then(|a| a.gpu.as_ref()) {
+            return g.anim.as_ref().map(|b| b.field_layers.len());
+        }
+        None
+    }
+
     /// 把动画时钟钉在 `ms`（测试、截图；`None` 恢复真实时间）。
     pub fn pin_animation(&mut self, ms: Option<f32>) {
         self.anim.pin = ms;

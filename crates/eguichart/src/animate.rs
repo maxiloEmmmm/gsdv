@@ -458,6 +458,11 @@ impl AnimSource {
             if ci > 0x2F {
                 break;
             }
+            // 像素场（密度）：整个 mark 一个 key（见 `key_of`）。
+            m.insert(
+                AnimKey::Row(cm.view as u32, cm.mark as u32, u32::MAX),
+                tag::column(ci) | tag::COLUMN_FIELD,
+            );
             for (i, &row) in cm.cols.rows.iter().enumerate() {
                 m.insert(
                     AnimKey::Row(cm.view as u32, cm.mark as u32, row),
@@ -508,6 +513,10 @@ fn key_of(plan: &Plan, t: u32) -> Option<AnimKey> {
         let ci = ((t >> 24) & 0x3F) as usize;
         let i = (t & 0x00FF_FFFF) as usize;
         let cm = plan.columns.get(ci)?;
+        if t & tag::COLUMN_FIELD == tag::COLUMN_FIELD {
+            // 列式 mark 的像素场（密度）：换数据时新旧两个场交叉淡化。
+            return Some(AnimKey::Row(cm.view as u32, cm.mark as u32, u32::MAX));
+        }
         let row = *cm.cols.rows.get(i)?;
         return Some(AnimKey::Row(cm.view as u32, cm.mark as u32, row));
     }
@@ -1515,10 +1524,14 @@ fn element_of(plan: &Plan, t: u32) -> Option<(&Element, &Opt, &str)> {
         let ci = ((t >> 24) & 0x3F) as usize;
         let cm = plan.columns.get(ci)?;
         let i = (t & 0x00FF_FFFF) as usize;
-        if i >= cm.cols.len() {
+        if t & tag::COLUMN_FIELD == tag::COLUMN_FIELD {
+            // 像素场（密度）：时间参数取第一类的代表图元。
+            cm.cols.classes.first()?
+        } else if i >= cm.cols.len() {
             return None;
+        } else {
+            &cm.cols.classes[cm.cols.class_of(i)]
         }
-        &cm.cols.classes[cm.cols.class_of(i)]
     } else {
         plan.elements.get(t as usize - 1)?
     };

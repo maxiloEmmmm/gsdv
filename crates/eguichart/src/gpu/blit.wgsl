@@ -7,10 +7,12 @@
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    // 贴图的不透明度（动画中的像素场交叉淡化）：实例号 k → 1 - k / 1024。
+    @location(1) @interpolate(flat) alpha: f32,
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VertexOutput {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
@@ -22,10 +24,11 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
     var out: VertexOutput;
     out.position = screen_to_clip(origin + c * size);
     out.uv = c;
+    out.alpha = 1.0 - f32(ii) / 1024.0;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(layer, layer_sampler, in.uv);
+    return textureSample(layer, layer_sampler, in.uv) * in.alpha;
 }

@@ -261,3 +261,79 @@ fn opacity_groups_stay_during_pie_animation() {
         "groups {groups} renders {renders}"
     );
 }
+
+/// 像素场（heatmap，或密度模式的散点）：一团点在 `cx` 附近；定义域固定。
+fn field_spec(kind: &str, cx: f64) -> String {
+    let n = if kind == "heatmap" { 40 } else { 20_000 };
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let (dx, dy) = ((i % 7) as f64 * 0.15, (i / 7 % 7) as f64 * 0.15);
+            format!(
+                r#"{{"x":{:.2},"y":{:.2},"v":{}}}"#,
+                cx + dx,
+                5.0 + dy,
+                10 + i % 5
+            )
+        })
+        .collect();
+    let (encode, style) = if kind == "heatmap" {
+        (r#""x":"x","y":"y","color":"v""#, r#""opacity":1"#)
+    } else {
+        (r#""x":"x","y":"y""#, r#""density":true"#)
+    };
+    format!(
+        r#"{{"type":"{kind}","data":[{}],"encode":{{{encode}}},"scale":{{"x":{{"domain":[0,10]}},"y":{{"domain":[0,10]}}}},"axis":false,"legend":false,"style":{{{style}}}}}"#,
+        rows.join(",")
+    )
+}
+
+#[test]
+fn density_and_heatmap_fields_crossfade_on_data_update() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    for kind in ["heatmap", "point"] {
+        let mut c = Chart::from_json(&field_spec(kind, 2.0)).expect("spec");
+        c.set_animate_updates(true);
+        c.pin_animation(Some(1e9));
+        let first = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        c.core_mut().set_spec(spec_of(&field_spec(kind, 7.0)));
+        c.pin_animation(Some(150.0));
+        let mid = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        let fields = c.gpu_animation_field_layers().expect("gpu animation");
+        c.pin_animation(Some(1e9));
+        let last = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        if let Some(dir) = std::env::var_os("EGUICHART_PARITY_DIR").map(std::path::PathBuf::from) {
+            let _ = std::fs::create_dir_all(&dir);
+            for (name, img) in [("first", &first), ("mid", &mid), ("last", &last)] {
+                let _ = img.save_png(&dir.join(format!("field_{kind}_{name}.png")));
+            }
+        }
+        // 两团点的中心（逻辑像素；x 定义域 0..10 铺满宽度，没有坐标轴）。
+        let at = |cx: f32| (W as f32 * (cx + 0.45) / 10.0, H as f32 * 0.46);
+        let ink3 = |img: &Image, cx: f32| ink(px(img, at(cx)));
+        let (old_f, old_m) = (ink3(&first, 2.0), ink3(&mid, 2.0));
+        let (new_m, new_l) = (ink3(&mid, 7.0), ink3(&last, 7.0));
+        println!(
+            "{kind}: field layers {fields}; old blob {old_f:.0} -> {old_m:.0}, new blob {new_m:.0} -> {new_l:.0}"
+        );
+        assert!(fields >= 2, "{kind}: field layers {fields}");
+        // 交叉淡化：中间帧两团都在、大约一半（以前直接换成新的场：旧的那团没了、新的是全强度）。
+        assert!(old_f > 60.0 && new_l > 60.0, "{kind}: blobs not found");
+        assert!(
+            old_m > 0.2 * old_f && old_m < 0.8 * old_f,
+            "{kind}: old blob mid {old_m} of {old_f}"
+        );
+        assert!(
+            new_m > 0.2 * new_l && new_m < 0.8 * new_l,
+            "{kind}: new blob mid {new_m} of {new_l}"
+        );
+    }
+}

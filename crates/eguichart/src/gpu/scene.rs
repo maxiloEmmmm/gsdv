@@ -759,6 +759,8 @@ pub(super) struct Compiler<'a> {
     pub(super) fx_anim: bool,
     /// 见 `fx_anim`。
     pub(super) fx_extra: Rect,
+    /// 动画编译：下一次绘制开新的一层（像素场各占一层，换数据时按各自的透明度交叉淡化）。
+    layer_break: bool,
 }
 
 /// 矩形的去向。
@@ -795,6 +797,7 @@ impl<'a> Compiler<'a> {
             ids: None,
             fx_anim: false,
             fx_extra: Rect::NOTHING,
+            layer_break: false,
         }
     }
 
@@ -983,7 +986,14 @@ impl<'a> Compiler<'a> {
                 c.drain();
                 let i = c.data.fields.len() as u32;
                 c.data.fields.push(f.clone());
-                c.push_item(c.clip, Draw::Field(i));
+                if c.anim {
+                    // 动画场景：像素场单独成层（层缓存按层贴图，贴图时乘这个场的淡入淡出）。
+                    c.layer_break = true;
+                    c.push_item_unmerged(c.clip, Draw::Field(i));
+                    c.layer_break = true;
+                } else {
+                    c.push_item(c.clip, Draw::Field(i));
+                }
             }
             Prim::FillGradient { pts, gradient } => c.fill_gradient(pts, gradient),
             other => crate::scene::replay_prim(other, &mut c.tess),
@@ -1029,7 +1039,7 @@ impl<'a> Compiler<'a> {
         let last = match &mut self.capture {
             Some(list) => list.last_mut(),
             None => match self.data.layers.last() {
-                Some(SceneLayer::Gpu(_)) => self.data.items.last_mut(),
+                Some(SceneLayer::Gpu(_)) if !self.layer_break => self.data.items.last_mut(),
                 _ => None,
             },
         };
@@ -1064,9 +1074,10 @@ impl<'a> Compiler<'a> {
         let i = self.data.items.len();
         self.data.items.push(Item { clip, draw });
         match self.data.layers.last_mut() {
-            Some(SceneLayer::Gpu(r)) => r.end = i + 1,
+            Some(SceneLayer::Gpu(r)) if !self.layer_break => r.end = i + 1,
             _ => self.data.layers.push(SceneLayer::Gpu(i..i + 1)),
         }
+        self.layer_break = false;
     }
 
     fn marker(&mut self, m: &Marker) {
@@ -2027,9 +2038,15 @@ impl GpuScene {
         clip: Rect,
         ppp: f32,
         screen_px: [u32; 2],
+        anim_ms: Option<f32>,
     ) -> bool {
         let Some(slot) = self.caches.get(&layer) else {
             return false;
+        };
+        // 动画中的像素场层：按它的槽淡入淡出（交叉淡化新旧两个场）。
+        let alpha = match (&self.anim, anim_ms) {
+            (Some(a), Some(ms)) => a.layer_alpha(layer, ms),
+            _ => 1.0,
         };
         let tex = slot.tex.lock().unwrap_or_else(|e| e.into_inner());
         let Some(cache) = tex.as_ref().filter(|c| c.valid) else {
@@ -2044,7 +2061,12 @@ impl GpuScene {
         pass.set_pipeline(&self.blit);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_bind_group(1, &cache.bind, &[]);
-        pass.draw(0..6, 0..1);
+        if alpha <= 0.0 {
+            return true;
+        }
+        // 贴图的不透明度经实例号传给 `blit.wgsl`（实例 k → 1 - k / 1024；平常是 0 → 1）。
+        let k = ((1.0 - alpha.clamp(0.0, 1.0)) * 1024.0).round() as u32;
+        pass.draw(0..6, k..k + 1);
         true
     }
 
@@ -2287,6 +2309,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                 info.clip_rect,
                 info.pixels_per_point,
                 info.screen_size_px,
+                self.anim_ms,
             )
         {
             if self.scene.has_hot() {
@@ -2450,7 +2473,7 @@ impl GpuScene {
                     if let SceneLayer::Gpu(items) = layer {
                         if cached
                             && self.is_cached_layer(index)
-                            && self.blit_cache(&mut pass, index, screen, ppp, [w, h])
+                            && self.blit_cache(&mut pass, index, screen, ppp, [w, h], None)
                         {
                             continue;
                         }
@@ -2559,7 +2582,7 @@ impl GpuScene {
                     for (index, layer) in self.layers.iter().enumerate() {
                         if let SceneLayer::Gpu(items) = layer {
                             if self.is_cached_layer(index)
-                                && self.blit_cache(&mut pass, index, screen, ppp, [w, h])
+                                && self.blit_cache(&mut pass, index, screen, ppp, [w, h], None)
                             {
                                 if hot {
                                     self.draw_with(

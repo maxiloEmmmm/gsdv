@@ -85,6 +85,8 @@ pub struct AnimData {
     pub fallbacks: usize,
     /// 动画中的效果组数（阴影、透明组跟着插值后的实例每帧重画图集）。
     pub fx_groups: usize,
+    /// 动画中的像素场层（见 [`AnimBuffers::field_layers`]）。
+    pub field_layers: Vec<(usize, [f32; 4], Arc<Vec<f32>>)>,
 }
 
 fn counts(d: &GpuSceneData) -> [usize; KINDS] {
@@ -322,6 +324,25 @@ pub fn compile_with(
             continue;
         }
         let animated = it.slot != STATIC;
+        if animated && let Prim::Field(_) = &it.to {
+            // 像素场：单独成层，贴图时按槽的透明度淡入淡出（新旧两个场交叉淡化）。
+            c.prim(&it.to);
+            c.end_prim();
+            let s = &ir.slots[it.slot as usize];
+            let lut = Arc::new(
+                ir.easings
+                    .get(s.easing as usize)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            ad.field_layers.push((
+                c.data.layers.len().saturating_sub(1),
+                [s.delay, s.duration.max(0.0), s.alpha[0], s.alpha[1]],
+                lut,
+            ));
+            i += 1;
+            continue;
+        }
         let mut from_mesh = None;
         match (&it.from, &it.to) {
             (Some(Prim::Fill { pts: fa, color: ca }), Prim::Fill { pts: ta, color: tc })
@@ -560,6 +581,30 @@ pub struct AnimBuffers {
     pub fallbacks: usize,
     /// 动画中的效果组数（每帧插值后重画效果图集）。
     pub fx_groups: usize,
+    /// 动画中的像素场层：层号、（延迟、时长、透明度起止）、缓动 LUT（贴图时按它淡入淡出）。
+    pub field_layers: Vec<(usize, [f32; 4], Arc<Vec<f32>>)>,
+}
+
+impl AnimBuffers {
+    /// 像素场层 `layer` 在 `ms` 时的不透明度（不是动画中的像素场层时为 1）。
+    pub fn layer_alpha(&self, layer: usize, ms: f32) -> f32 {
+        let Some((_, [delay, duration, a0, a1], lut)) =
+            self.field_layers.iter().find(|f| f.0 == layer)
+        else {
+            return 1.0;
+        };
+        let raw = if *duration <= 0.0 {
+            if ms >= *delay { 1.0 } else { 0.0 }
+        } else {
+            ((ms - delay) / duration).clamp(0.0, 1.0)
+        };
+        let t = if lut.len() >= 2 {
+            crate::animate::lut_at(lut, raw)
+        } else {
+            raw
+        };
+        (a0 + (a1 - a0) * t).clamp(0.0, 1.0)
+    }
 }
 
 impl std::fmt::Debug for AnimBuffers {
@@ -814,6 +859,7 @@ pub fn upload_with_state(
         texts: anim.texts,
         fallbacks: anim.fallbacks,
         fx_groups: anim.fx_groups,
+        field_layers: anim.field_layers,
     });
     (scene, shapes)
 }
