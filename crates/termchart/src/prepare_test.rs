@@ -3,6 +3,44 @@ use crate::model::ViewPlan;
 use crate::state::ChartState;
 use std::time::Instant;
 
+#[test]
+fn huge_counts_in_specs_are_clamped() {
+    let started = Instant::now();
+    let rows = (1..=20).map(|i| {
+        vec![
+            ("x", crate::data::Value::from(f64::from(i))),
+            ("y", crate::data::Value::from(f64::from(i * i % 7))),
+        ]
+    });
+    let table = crate::data::Table::from_rows(rows);
+    let spec = crate::opt! {"type" => "regression", "method" => "polynomial", "order" => 1e9};
+    let _ = super::regression(&table, &spec);
+    let data = r#"[{"x": 1, "y": 2}, {"x": 2, "y": 3}, {"x": 3, "y": 1}]"#;
+    let specs = [
+        format!(
+            r#"{{"type": "area", "data": {{"type": "inline", "value": {data},
+                "transform": [{{"type": "kde", "field": "y", "size": 1e9}}]}},
+                "encode": {{"x": "y", "y": "size"}}}}"#
+        ),
+        format!(
+            r#"{{"type": "cell", "data": {data}, "encode": {{"x": "x", "y": "y", "color": "y"}},
+                "scale": {{"color": {{"type": "quantize", "count": 1e9}}}}}}"#
+        ),
+        format!(
+            r#"{{"type": "point", "data": {data}, "encode": {{"x": "x", "y": "y", "size": "y"}},
+                "scale": {{"size": {{"type": "quantile", "count": 1e9}}}}}}"#
+        ),
+        r#"{"type": "sankey", "layout": {"iterations": 1e12},
+            "data": [{"source": "a", "target": "b", "value": 1},
+                     {"source": "b", "target": "c", "value": 2}]}"#
+            .to_string(),
+    ];
+    for spec in specs {
+        let _ = render(&spec, 40, 10);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
 fn render(json: &str, w: u16, h: u16) -> (Chart, String) {
     let mut c = Chart::from_json(json).expect("spec");
     let text = c

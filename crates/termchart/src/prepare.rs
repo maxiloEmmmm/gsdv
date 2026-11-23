@@ -1221,7 +1221,8 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                 .iter()
                 .filter_map(|g| g.str().map(str::to_string))
                 .collect();
-            let size = spec.get("size").num().unwrap_or(30.0) as usize;
+            // 采样点数夹到 4096（每组 size 个点，每点要扫一遍数据）。
+            let size = (spec.get("size").num().unwrap_or(30.0) as usize).min(4096);
             let as_names: Vec<String> = spec
                 .get("as")
                 .arr()
@@ -1373,7 +1374,8 @@ fn regression(table: &Table, spec: &Opt) -> Arc<Table> {
             let order = if method == "quadratic" {
                 2
             } else {
-                spec.get("order").num().map_or(3, |o| o as usize)
+                // 阶数夹到 10：高阶最小二乘本来就病态，`order: 1e9` 会分配巨大的矩阵。
+                spec.get("order").num().map_or(3, |o| (o as usize).min(10))
             };
             let c = polyfit(&xs, &ys, order);
             Box::new(move |x| {

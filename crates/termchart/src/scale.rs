@@ -1133,7 +1133,8 @@ fn infer_range_rgb(desc: &ScaleDesc, scale: &Scale, category: &[Rgb]) -> Range {
         Kind::Quantize | Kind::Quantile | Kind::Threshold => {
             let n = match desc.kind {
                 Kind::Threshold => scale.thresholds.len() + 1,
-                _ => opts.get("count").num().map_or(5, |n| n as usize),
+                // 分档数夹到 256：spec 里的 `count: 1e9` 不能生成十亿个颜色。
+                _ => opts.get("count").num().map_or(5, |n| (n as usize).min(256)),
             };
             if is_color {
                 let ramp = palette::ramp(palette_name.str().unwrap_or("ylGnBu")).expect("内置色带");
