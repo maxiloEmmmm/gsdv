@@ -189,7 +189,7 @@ fn clip_segment(
             }
         }
     }
-    (t0 <= t1).then(|| ((ax + t0 * dx, ay + t0 * dy), (ax + t1 * dx, ay + t1 * dy)))
+    (t0 <= t1).then_some(((ax + t0 * dx, ay + t0 * dy), (ax + t1 * dx, ay + t1 * dy)))
 }
 
 /// 子像素画布，覆盖一块整格矩形。
@@ -217,6 +217,9 @@ pub struct Canvas {
     shader: Option<Shader>,
     /// 手绘抖动（rough 渲染器的 `roughness`，子像素）：线段画成抖动的折线，填充区域补一圈抖动的轮廓。
     rough: f64,
+    /// 画过的像素范围 `(x0, y0, x1, y1)`（右、下开区间；空时 x0 > x1）：`reset` 只清这块，
+    /// 合成只扫这块覆盖的格。
+    dirty: (u32, u32, u32, u32),
 }
 
 impl Canvas {
@@ -230,13 +233,25 @@ impl Canvas {
     /// 重置，复用内存。
     pub fn reset(&mut self, resolution: Resolution, cols: u32, rows: u32) {
         let (sx, sy) = resolution.sub();
+        let len = (cols * sx * rows * sy) as usize;
+        let same = self.cols == cols && self.rows == rows && self.sx == sx && self.sy == sy;
+        if same && self.pixels.len() == len {
+            // 同样大小：只清上次画过的行（复用的画布每组图元前都要重置，整块清零太浪费）。
+            let (_, y0, _, y1) = self.dirty;
+            if y0 < y1 {
+                let w = (cols * sx) as usize;
+                self.pixels[y0 as usize * w..y1 as usize * w].fill(0);
+            }
+        } else {
+            self.pixels.clear();
+            self.pixels.resize(len, 0);
+        }
+        self.dirty = (u32::MAX, u32::MAX, 0, 0);
         self.resolution = resolution;
         self.cols = cols;
         self.rows = rows;
         self.sx = sx;
         self.sy = sy;
-        self.pixels.clear();
-        self.pixels.resize((cols * sx * rows * sy) as usize, 0);
         self.paints.clear();
         self.current = 0;
         self.current_opaque = true;
@@ -378,6 +393,9 @@ impl Canvas {
             return;
         }
         let i = y as usize * w as usize + x as usize;
+        let (ux, uy) = (x as u32, y as u32);
+        let d = &mut self.dirty;
+        (d.0, d.1, d.2, d.3) = (d.0.min(ux), d.1.min(uy), d.2.max(ux + 1), d.3.max(uy + 1));
         let (cur, opaque) = if self.shader.is_some() {
             self.shade(x, y)
         } else {
@@ -635,10 +653,17 @@ impl Canvas {
         let mut local_slots: Vec<u32> = Vec::with_capacity(n);
         let mut local: Vec<Paint> = Vec::with_capacity(n);
         let mut dim: Vec<Rgb> = Vec::with_capacity(n);
-        let (cx0, cy0) = (clip.0.max(0) as u32, clip.1.max(0) as u32);
+        // 只扫画过的范围覆盖的格。
+        let (dx0, dy0, dx1, dy1) = self.dirty;
+        let (dc0, dr0) = (dx0 / self.sx.max(1), dy0 / self.sy.max(1));
+        let (dc1, dr1) = (dx1.div_ceil(self.sx.max(1)), dy1.div_ceil(self.sy.max(1)));
+        let (cx0, cy0) = (
+            (clip.0.max(0) as u32).max(dc0),
+            (clip.1.max(0) as u32).max(dr0),
+        );
         let (cx1, cy1) = (
-            clip.2.clamp(0, self.cols as i32) as u32,
-            clip.3.clamp(0, self.rows as i32) as u32,
+            (clip.2.clamp(0, self.cols as i32) as u32).min(dc1),
+            (clip.3.clamp(0, self.rows as i32) as u32).min(dr1),
         );
         for row in cy0..cy1 {
             for col in cx0..cx1 {

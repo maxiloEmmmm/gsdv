@@ -9,7 +9,7 @@ use crate::model::{Element, Prepared};
 use crate::opts::Opt;
 use crate::prepare::{SpecError, prepare};
 use crate::raster::Raster;
-use crate::render::{Frame, TooltipContent, render, tooltip};
+use crate::render::{Frame, TooltipContent, render_with, tooltip};
 use crate::state::{Action, ChartState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +52,8 @@ pub struct Chart {
     images: crate::image::ImageStore,
     /// 上次看到的图片后台解码次数。
     image_generation: u64,
+    /// 跨帧复用的子像素画布。
+    canvas: crate::canvas::Canvas,
     /// 宿主知道的终端背景色（见 [`Chart::set_terminal_background`]）。
     terminal_background: Option<Rgb>,
 }
@@ -81,6 +83,7 @@ impl Chart {
             keyframes: crate::keyframe::Clock::new(&spec),
             images: crate::image::ImageStore::default(),
             image_generation: 0,
+            canvas: crate::canvas::Canvas::default(),
             terminal_background: None,
             spec,
         }
@@ -662,7 +665,7 @@ impl Chart {
             self.previous = None;
         }
         let plan = self.plan.as_ref().expect("已布局");
-        render(
+        render_with(
             plan,
             state,
             Frame {
@@ -673,6 +676,7 @@ impl Chart {
                 base: clock.base,
             },
             &mut self.raster,
+            &mut self.canvas,
         );
         &self.raster
     }

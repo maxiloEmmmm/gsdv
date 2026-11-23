@@ -65,6 +65,29 @@ impl Rgb {
     /// 解析填充 / 描边值：普通颜色，或渐变（G2 `l(90) 0:#fff 1:#1890ff`、`r(...)`、
     /// CSS `linear-gradient(...)`）。终端画不了渐变，取最后一个色标（通常是主色）。
     pub fn parse_paint(text: &str) -> Option<Rgb> {
+        // 样式里的表达式源码每行都会先当颜色试一次：按文本缓存结果。
+        thread_local! {
+            static PAINTS: std::cell::RefCell<std::collections::HashMap<Box<str>, Option<Rgb>>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        if text.len() > 512 {
+            return Rgb::parse_paint_uncached(text);
+        }
+        if let Some(hit) = PAINTS.with(|c| c.borrow().get(text).copied()) {
+            return hit;
+        }
+        let out = Rgb::parse_paint_uncached(text);
+        PAINTS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= 4096 {
+                c.clear();
+            }
+            c.insert(Box::from(text), out);
+        });
+        out
+    }
+
+    fn parse_paint_uncached(text: &str) -> Option<Rgb> {
         if let Some(c) = Rgb::parse(text) {
             return Some(c);
         }
@@ -216,6 +239,27 @@ impl Rgb {
     /// 与 `bg` 的对比度至少 `min`：保持色相、饱和度，只沿远离背景的方向调整 HSL 亮度，取改动最小的
     /// 亮度（二分）；够了原样返回，调到头也不够时返回端点（白 / 黑方向上该色相最亮 / 最暗的颜色）。
     pub fn legible_on(self, bg: Rgb, min: f64) -> Rgb {
+        // 渲染时每个格都要调一次（几十次 powf 的二分）：按（前景, 背景, 阈值）缓存。
+        thread_local! {
+            static LEGIBLE: std::cell::RefCell<std::collections::HashMap<(Rgb, Rgb, u64), Rgb>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        let key = (self, bg, min.to_bits());
+        if let Some(hit) = LEGIBLE.with(|c| c.borrow().get(&key).copied()) {
+            return hit;
+        }
+        let out = self.legible_on_uncached(bg, min);
+        LEGIBLE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= 4096 {
+                c.clear();
+            }
+            c.insert(key, out);
+        });
+        out
+    }
+
+    fn legible_on_uncached(self, bg: Rgb, min: f64) -> Rgb {
         if self.contrast(bg) >= min {
             return self;
         }

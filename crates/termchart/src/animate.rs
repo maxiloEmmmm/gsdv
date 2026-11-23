@@ -352,13 +352,14 @@ impl Clock {
 /// 整段动画的时长（毫秒）：所有图元（新出现、更新、退场）结束时刻的最大值；没有单独指定时长的
 /// 图元按 `base`。
 pub fn extent(plan: &Plan, previous: Option<&Plan>, base: f64) -> f64 {
-    let opts_of = |p: &Plan, e: &Element| {
+    let empty = Opt::default();
+    // 借用 mark 选项（每个图元深拷贝一次整份 Opt 很慢）。
+    fn opts_of<'a>(p: &'a Plan, e: &Element, empty: &'a Opt) -> &'a Opt {
         p.marks
             .get(e.view)
             .and_then(|m| m.get(e.mark))
-            .map(|(_, o, _)| o.clone())
-            .unwrap_or_default()
-    };
+            .map_or(empty, |(_, o, _)| o)
+    }
     let mut end: f64 = 0.0;
     let keys: std::collections::HashSet<&Arc<str>> = match previous {
         Some(prev) => prev.elements.iter().map(|e| &e.key).collect(),
@@ -370,13 +371,13 @@ pub fn extent(plan: &Plan, previous: Option<&Plan>, base: f64) -> f64 {
         } else {
             Phase::Enter
         };
-        end = end.max(timing(el, &opts_of(plan, el), phase).end(base));
+        end = end.max(timing(el, opts_of(plan, el, &empty), phase).end(base));
     }
     if let Some(prev) = previous {
         let now: std::collections::HashSet<&Arc<str>> =
             plan.elements.iter().map(|e| &e.key).collect();
         for el in prev.elements.iter().filter(|e| !now.contains(&e.key)) {
-            end = end.max(timing(el, &opts_of(prev, el), Phase::Exit).end(base));
+            end = end.max(timing(el, opts_of(prev, el, &empty), Phase::Exit).end(base));
         }
     }
     end

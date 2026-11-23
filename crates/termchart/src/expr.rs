@@ -62,7 +62,20 @@ impl std::error::Error for ExprError {}
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
     source: Arc<str>,
-    root: Node,
+    /// 共享的语法树：克隆（缓存命中）只加引用计数。
+    root: Arc<Node>,
+}
+
+/// 每个线程最多缓存多少条表达式源码（满了整体清空）。
+const CACHE_LIMIT: usize = 4096;
+/// 只缓存不超过这么长的源码（缓存占用有界）。
+const CACHE_MAX_SOURCE: usize = 2048;
+
+thread_local! {
+    /// 源码 → 解析结果。样式、标签、回调里的表达式按行求值时同一段源码会被解析成千上万次
+    /// （每行、每个样式键），缓存后每次只剩一次哈希查找。
+    static PARSED: std::cell::RefCell<std::collections::HashMap<Box<str>, Result<Expr, ExprError>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -572,8 +585,26 @@ fn binary_op(sym: &str) -> Option<(Op, u8, bool)> {
 }
 
 impl Expr {
-    /// 解析。
+    /// 解析（按源码缓存：同一段源码第二次起直接返回共享的语法树）。
     pub fn parse(source: &str) -> Result<Expr, ExprError> {
+        if let Some(hit) = PARSED.with(|c| c.borrow().get(source).cloned()) {
+            return hit;
+        }
+        let parsed = Expr::parse_uncached(source);
+        if source.len() > CACHE_MAX_SOURCE {
+            return parsed;
+        }
+        PARSED.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= CACHE_LIMIT {
+                c.clear();
+            }
+            c.insert(Box::from(source), parsed.clone());
+        });
+        parsed
+    }
+
+    fn parse_uncached(source: &str) -> Result<Expr, ExprError> {
         let mut parser = Parser {
             toks: lex(source)?,
             pos: 0,
@@ -588,7 +619,7 @@ impl Expr {
         }
         Ok(Expr {
             source: Arc::from(source),
-            root,
+            root: Arc::new(root),
         })
     }
 
@@ -859,7 +890,7 @@ fn list(node: &Node, scope: &dyn Scope) -> Option<Vec<Value>> {
                     .unwrap_or_default()
             };
             Some(
-                regex::Regex::parse(&arg(0), &arg(1))
+                regex::Regex::cached(&arg(0), &arg(1))
                     .map(|re| re.split(&s).into_iter().map(Value::from).collect())
                     .unwrap_or_default(),
             )
@@ -1037,11 +1068,11 @@ fn method(v: Value, name: &str, args: &[Value]) -> Value {
             std::cmp::Ordering::Greater => 1.0,
         }),
         "replace" | "replaceAll" => Value::from(v.to_string().replace(&arg_s(0), &arg_s(1))),
-        "replaceRegex" => match regex::Regex::parse(&arg_s(0), &arg_s(1)) {
+        "replaceRegex" => match regex::Regex::cached(&arg_s(0), &arg_s(1)) {
             Some(re) => Value::from(re.replace(&v.to_string(), &arg_s(2))),
             None => Value::Null,
         },
-        "testRegex" => match regex::Regex::parse(&arg_s(0), &arg_s(1)) {
+        "testRegex" => match regex::Regex::cached(&arg_s(0), &arg_s(1)) {
             Some(re) => Value::Bool(re.is_match(&v.to_string())),
             None => Value::Null,
         },
@@ -1745,6 +1776,30 @@ mod regex {
     }
 
     impl Regex {
+        /// 解析并缓存（按行求值的 `replaceRegex` 等不必每行重新编译）。
+        pub fn cached(pattern: &str, flags: &str) -> Option<std::sync::Arc<Regex>> {
+            thread_local! {
+                static COMPILED: std::cell::RefCell<
+                    std::collections::HashMap<(Box<str>, Box<str>), Option<std::sync::Arc<Regex>>>,
+                > = std::cell::RefCell::new(std::collections::HashMap::new());
+            }
+            let key = (Box::<str>::from(pattern), Box::<str>::from(flags));
+            if let Some(hit) = COMPILED.with(|c| c.borrow().get(&key).cloned()) {
+                return hit;
+            }
+            let re = Regex::parse(pattern, flags).map(std::sync::Arc::new);
+            if pattern.len() <= 2048 {
+                COMPILED.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if c.len() >= 1024 {
+                        c.clear();
+                    }
+                    c.insert(key, re.clone());
+                });
+            }
+            re
+        }
+
         /// 解析 JS 正则源码与标志（`g` 全局、`i` 忽略大小写）。
         pub fn parse(pattern: &str, flags: &str) -> Option<Regex> {
             let chars: Vec<char> = pattern.chars().collect();
