@@ -77,9 +77,11 @@ pub fn apply_state(st: &ElemStyle, s: ElemState, mark_opts: &Opt) -> ElemStyle {
     let stroke_opacity = o.get("strokeOpacity").num().map(|v| v as f32).or(opacity);
     if let Some(a) = fill_opacity {
         out.fill = out.fill.map(|f| f.alpha(a));
+        out.fill_gpu = out.fill_gpu.map(|f| f.alpha(a));
     }
     if let Some(a) = stroke_opacity {
         out.stroke = out.stroke.map(|f| f.alpha(a));
+        out.stroke_gpu = out.stroke_gpu.map(|f| f.alpha(a));
     }
     if let Some(c) = o
         .get("fill")
@@ -87,6 +89,7 @@ pub fn apply_state(st: &ElemStyle, s: ElemState, mark_opts: &Opt) -> ElemStyle {
         .and_then(|s| crate::style::parse_paint(s, 1.0))
     {
         out.fill = Some(c);
+        out.fill_gpu = None;
     }
     if let Some(c) = o
         .get("stroke")
@@ -94,6 +97,7 @@ pub fn apply_state(st: &ElemStyle, s: ElemState, mark_opts: &Opt) -> ElemStyle {
         .and_then(|s| crate::style::parse_paint(s, 1.0))
     {
         out.stroke = Some(c);
+        out.stroke_gpu = None;
         if out.line_width <= 0.0 {
             out.line_width = 1.0;
         }

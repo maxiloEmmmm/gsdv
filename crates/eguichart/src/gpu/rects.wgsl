@@ -10,6 +10,8 @@ struct Inst {
     @location(3) stroke_width: f32,
     @location(4) fill: u32,
     @location(5) stroke: u32,
+    // 填充的颜料记录号 + 1（0 = 实色 `fill`；paint.wgsl）。
+    @location(6) paint: u32,
 };
 
 struct VertexOutput {
@@ -21,6 +23,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) stroke_width: f32,
     @location(4) @interpolate(flat) fill: vec4<f32>,
     @location(5) @interpolate(flat) stroke: vec4<f32>,
+    @location(6) @interpolate(flat) paint: u32,
 };
 
 @vertex
@@ -43,6 +46,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
     out.stroke_width = inst.stroke_width;
     out.fill = unpack_color(inst.fill);
     out.stroke = unpack_color(inst.stroke);
+    out.paint = inst.paint;
     return out;
 }
 
@@ -65,8 +69,9 @@ fn sd_round_box(p: vec2<f32>, half: vec2<f32>, radius: vec4<f32>) -> f32 {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.local;
     let cov_out = coverage(sd_round_box(p, in.half, in.radius));
+    let fill = paint_fill(in.paint, in.position, in.fill);
     if in.stroke_width <= 0.0 {
-        return in.fill * cov_out;
+        return fill * cov_out;
     }
     let sw = in.stroke_width;
     let inner_half = in.half - vec2<f32>(sw);
@@ -76,5 +81,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         cov_in = coverage(sd_round_box(p, inner_half, inner_r));
     }
     let s = in.stroke * max(cov_out - cov_in, 0.0);
-    return s + in.fill * cov_in;
+    return s + fill * cov_in;
 }

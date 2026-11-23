@@ -68,6 +68,11 @@ pub struct ElemStyle {
     pub inset: [f32; 4],
     /// 求值后的用户样式（文字、标记等其余键）。
     pub opts: Opt,
+    /// 只有 GPU 路径能画的填充颜料（图案、conic / CSS 径向渐变等，[`crate::fill::gpu_only`]）；
+    /// 这时 `fill` 是 CPU 路径画的代表色。
+    pub fill_gpu: Option<std::sync::Arc<crate::fill::GpuFill>>,
+    /// 只有 GPU 路径能画的描边颜料（同上）。
+    pub stroke_gpu: Option<std::sync::Arc<crate::fill::GpuFill>>,
 }
 
 impl Default for ElemStyle {
@@ -81,6 +86,8 @@ impl Default for ElemStyle {
             radius: [0.0; 4],
             inset: [0.0; 4],
             opts: Opt::obj(),
+            fill_gpu: None,
+            stroke_gpu: None,
         }
     }
 }
@@ -467,7 +474,16 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
                 all = Opt::obj();
             }
             all.merge(&st);
+            let (fill_gpu, stroke_gpu) = crate::fill::gpu_only(
+                el.texture.as_ref(),
+                &st,
+                attr == "stroke",
+                fill_opacity * channel_opacity,
+                stroke_opacity,
+            );
             ElemStyle {
+                fill_gpu: fill_gpu.filter(|_| matches!(fill, Some(Paint::Solid(_)))),
+                stroke_gpu: stroke_gpu.filter(|_| matches!(stroke, Some(Paint::Solid(_)))),
                 fill,
                 stroke,
                 line_width,

@@ -48,6 +48,17 @@ const SPECS: &[&str] = &[
     // 散点（多种 shape）+ 连续图例。
     r#"{"type":"point","data":[{"x":1,"y":2,"z":1},{"x":2,"y":5,"z":4},{"x":3,"y":3,"z":9}],
         "encode":{"x":"x","y":"y","size":"z","color":"z","shape":"x"}}"#,
+    // 渐变 / 图案（P4：`Prim::Painted` 的 CPU 图元重放）：图案柱、渐变描边柱、conic 柱。
+    r##"{"type":"interval","data":[{"g":"a","v":3},{"g":"b","v":5},{"g":"c","v":2}],
+        "encode":{"x":"g","y":"v","color":"g"},"style":{"radius":4,
+        "fill":{"image":{"type":"dots","size":6,"padding":2,"fill":"#ffffff","backgroundColor":"#5B8FF9"},"transform":"rotate(30deg)"}}}"##,
+    r##"{"type":"interval","data":[{"g":"a","v":3},{"g":"b","v":5}],"encode":{"x":"g","y":"v"},
+        "style":{"fill":"conic-gradient(from 45deg, red, blue)","stroke":"l(0) 0:#ff0000 1:#0000ff","lineWidth":3}}"##,
+    // 渐变饼（扇形 SDF + 渐变）与渐变面积 + 渐变线。
+    r##"{"type":"interval","data":[{"k":"a","v":3},{"k":"b","v":5}],"encode":{"y":"v","color":"k"},
+        "transform":[{"type":"stackY"}],"coordinate":{"type":"theta"},"style":{"fill":"r(0.5,0.5,1) 0:#ffffff 1:#1890ff"}}"##,
+    r##"{"type":"area","data":[{"x":1,"y":2},{"x":2,"y":5},{"x":3,"y":3}],"encode":{"x":"x","y":"y"},
+        "style":{"fill":"l(270) 0:#ffffff 1:#1890ff","stroke":"l(0) 0:#ff0000 1:#00aa00","lineWidth":2}}"##,
     // 文字 mark（多行、旋转）。
     r#"{"type":"text","data":[{"x":1,"y":2,"t":"one\ntwo"}],"encode":{"x":"x","y":"y","text":"t"},
         "style":{"rotate":30,"fontSize":16}}"#,
@@ -80,6 +91,33 @@ fn scene_ir_replays_byte_identical_to_direct_tessellation() {
         assert!(direct.ir.is_none());
         assert_eq!(*recorded.output, *direct.output, "{spec}");
         assert!(recorded.timings.record > Duration::ZERO);
+    }
+}
+
+#[test]
+fn gradient_and_pattern_fills_are_recorded_as_painted_prims() {
+    let ctx = context();
+    // 图案柱 3 个、conic 柱 2 个（渐变描边另一块）、渐变饼至少 1 个扇形（反推不出扇形的多边形照旧是渐变填充）。
+    for (spec, want) in [(SPECS[5], 3), (SPECS[6], 2), (SPECS[7], 1)] {
+        let mut c = chart(spec);
+        let job = c
+            .scene_job(rect(), &ChartState::default(), 2.0, Instant::now())
+            .expect("job");
+        let scene = job.with_ir(true).build(&ctx);
+        let ir = scene.ir.as_ref().expect("ir");
+        let painted: Vec<_> = ir
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                eguichart::scene::Prim::Painted { parts, cpu } => Some((parts, cpu)),
+                _ => None,
+            })
+            .collect();
+        assert!(painted.len() >= want, "{spec}: {}", painted.len());
+        for (parts, cpu) in painted {
+            assert!(!cpu.is_empty(), "CPU prims recorded");
+            assert!(parts.iter().any(|p| p.fill.is_some()), "{spec}");
+        }
     }
 }
 
