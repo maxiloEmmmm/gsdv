@@ -932,6 +932,14 @@ impl<'de> Visitor<'de> for RowSeed<'_> {
                 }
             }
         }
+        if rows.names.len().saturating_mul(rows.len + 1) > crate::data::MAX_TABLE_CELLS {
+            return Err(serde::de::Error::custom(format!(
+                "数据太大：{} 行 × {} 列超过 {} 个格",
+                rows.len + 1,
+                rows.names.len(),
+                crate::data::MAX_TABLE_CELLS
+            )));
+        }
         rows.push_row();
         Ok(None)
     }

@@ -314,6 +314,9 @@ pub struct Table {
     len: usize,
 }
 
+/// 一张表最多多少个格（行数 × 列数）：列式存储是稠密的，超过时数据报错或截断。
+pub const MAX_TABLE_CELLS: usize = 20_000_000;
+
 impl Table {
     /// 空表。
     pub fn new() -> Self {
@@ -365,6 +368,9 @@ impl Table {
     }
 
     /// 由行（字段名 → 值）构造。字符串列若全是 ISO 8601 日期，转成时间列。
+    ///
+    /// 列是稠密的：行数 × 列数超过 [`MAX_TABLE_CELLS`] 时丢掉之后的行（每行键都不同的
+    /// 恶意数据不能分配几十亿个格）。
     pub fn from_rows<I, R, K>(rows: I) -> Table
     where
         I: IntoIterator<Item = R>,
@@ -404,6 +410,9 @@ impl Table {
             len += 1;
             for column in &mut values {
                 column.resize(len, Value::Null);
+            }
+            if names.len().saturating_mul(len + 1) > MAX_TABLE_CELLS {
+                break;
             }
         }
         let columns = values
