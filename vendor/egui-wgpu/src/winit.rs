@@ -38,6 +38,10 @@ pub struct Painter {
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
     surfaces: ViewportIdMap<SurfaceState>,
+
+    // gsdv patch: offscreen backdrop textures for `CallbackTrait::reads_backdrop`.
+    backdrop_textures: ViewportIdMap<(wgpu::Texture, u64)>,
+    backdrop_generation: u64,
 }
 
 impl Painter {
@@ -74,6 +78,9 @@ impl Painter {
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
+
+            backdrop_textures: Default::default(),
+            backdrop_generation: 0,
         }
     }
 
@@ -563,6 +570,61 @@ impl Painter {
             pixels_per_point,
         };
 
+        // gsdv patch: a backdrop callback splits the frame into two render passes.
+        let backdrop_index = renderer::Renderer::first_backdrop_callback(clipped_primitives);
+        let backdrop_view = if backdrop_index.is_some()
+            && surface_state.width > 0
+            && surface_state.height > 0
+        {
+            let size = [surface_state.width, surface_state.height];
+            let format = render_state.target_format;
+            let slot = self.backdrop_textures.get(&viewport_id).filter(|(texture, _)| {
+                texture.width() == size[0]
+                    && texture.height() == size[1]
+                    && texture.format() == format
+            });
+            let (texture, generation) = if let Some(slot) = slot {
+                slot.clone()
+            } else {
+                self.backdrop_generation += 1;
+                let texture = render_state
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("egui_backdrop"),
+                        size: wgpu::Extent3d {
+                            width: size[0],
+                            height: size[1],
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                let slot = (texture, self.backdrop_generation);
+                self.backdrop_textures.insert(viewport_id, slot.clone());
+                slot
+            };
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            render_state
+                .renderer
+                .write()
+                .callback_resources
+                .insert(renderer::BackdropTexture {
+                    view: view.clone(),
+                    size,
+                    format,
+                    generation,
+                });
+            Some(view)
+        } else {
+            None
+        };
+        let backdrop_index = backdrop_index.filter(|_| backdrop_view.is_some());
+
         let user_cmd_bufs = {
             let mut renderer = render_state.renderer.write();
             #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
@@ -674,69 +736,81 @@ impl Painter {
             };
             let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-            let (view, resolve_target) = (self.options.msaa_samples > 1)
+            let clear = wgpu::Color {
+                r: clear_color[0] as f64,
+                g: clear_color[1] as f64,
+                b: clear_color[2] as f64,
+                a: clear_color[3] as f64,
+            };
+            let msaa_view = (self.options.msaa_samples > 1)
                 .then_some(self.msaa_texture_view.get(&viewport_id))
-                .flatten()
-                .map_or((&target_view, None), |texture_view| {
-                    (texture_view, Some(&target_view))
-                });
-
-            let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("egui_render"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0] as f64,
-                            g: clear_color[1] as f64,
-                            b: clear_color[2] as f64,
-                            a: clear_color[3] as f64,
+                .flatten();
+            let depth_view = self.depth_texture_view.get(&viewport_id);
+            let depth_stencil_format = self.options.depth_stencil_format;
+            let begin_pass = |encoder: &mut wgpu::CommandEncoder,
+                              label: &'static str,
+                              target: &wgpu::TextureView|
+             -> wgpu::RenderPass<'static> {
+                let (view, resolve_target) =
+                    msaa_view.map_or((target, None), |msaa| (msaa, Some(target)));
+                encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            resolve_target,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(clear),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: depth_view.map(|view| {
+                            wgpu::RenderPassDepthStencilAttachment {
+                                view,
+                                depth_ops: depth_stencil_format
+                                    .is_some_and(|format| format.has_depth_aspect())
+                                    .then_some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(1.0),
+                                        // It is very unlikely that the depth buffer is needed after egui finished rendering
+                                        // so no need to store it. (this can improve performance on tiling GPUs like mobile chips or Apple Silicon)
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                                stencil_ops: depth_stencil_format
+                                    .is_some_and(|format| format.has_stencil_aspect())
+                                    .then_some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(0),
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                            }
                         }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: self.depth_texture_view.get(&viewport_id).map(|view| {
-                    wgpu::RenderPassDepthStencilAttachment {
-                        view,
-                        depth_ops: self
-                            .options
-                            .depth_stencil_format
-                            .is_some_and(|depth_stencil_format| {
-                                depth_stencil_format.has_depth_aspect()
-                            })
-                            .then_some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
-                                // It is very unlikely that the depth buffer is needed after egui finished rendering
-                                // so no need to store it. (this can improve performance on tiling GPUs like mobile chips or Apple Silicon)
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                        stencil_ops: self
-                            .options
-                            .depth_stencil_format
-                            .is_some_and(|depth_stencil_format| {
-                                depth_stencil_format.has_stencil_aspect()
-                            })
-                            .then_some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(0),
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                    }
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    })
+                    // Forgetting the pass' lifetime means that we are no longer compile-time protected from
+                    // runtime errors caused by accessing the parent encoder before the render pass is dropped.
+                    // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
+                    .forget_lifetime()
+            };
 
-            // Forgetting the pass' lifetime means that we are no longer compile-time protected from
-            // runtime errors caused by accessing the parent encoder before the render pass is dropped.
-            // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
-            renderer.render(
-                &mut render_pass.forget_lifetime(),
+            let mut first = 0;
+            if let (Some(split), Some(backdrop_view)) = (backdrop_index, &backdrop_view) {
+                // gsdv patch: everything before the backdrop callback goes into the backdrop
+                // texture; the callback then post-processes it into the real target.
+                let mut pass = begin_pass(&mut encoder, "egui_render_backdrop", backdrop_view);
+                renderer.render_range(&mut pass, clipped_primitives, 0..split, &screen_descriptor);
+                drop(pass);
+                first = split;
+            }
+            let mut pass = begin_pass(&mut encoder, "egui_render", &target_view);
+            renderer.render_range(
+                &mut pass,
                 clipped_primitives,
+                first..clipped_primitives.len(),
                 &screen_descriptor,
             );
+            drop(pass);
 
             if capture && let Some(capture_state) = &mut self.screen_capture_state {
                 capture_buffer = Some(capture_state.copy_textures(
@@ -798,6 +872,8 @@ impl Painter {
 
     pub fn gc_viewports(&mut self, active_viewports: &ViewportIdSet) {
         self.surfaces.retain(|id, _| active_viewports.contains(id));
+        self.backdrop_textures
+            .retain(|id, _| active_viewports.contains(id));
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
         self.msaa_texture_view

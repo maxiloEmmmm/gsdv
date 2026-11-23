@@ -118,6 +118,32 @@ pub trait CallbackTrait: Send + Sync {
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &CallbackResources,
     );
+
+    /// gsdv patch: whether this callback post-processes everything drawn before it.
+    ///
+    /// When `true`, the winit [`crate::winit::Painter`] renders every primitive *before* this
+    /// callback into an offscreen [`BackdropTexture`] (inserted into the callback resources
+    /// before [`CallbackTrait::prepare`] runs), then starts a fresh render pass on the real
+    /// target, *clears* it and continues with this callback. The callback must therefore write
+    /// every pixel of the target (typically a full-screen pass sampling the backdrop).
+    /// Primitives after it are drawn on top as usual. Only the first such callback in a frame
+    /// gets this treatment.
+    fn reads_backdrop(&self) -> bool {
+        false
+    }
+}
+
+/// gsdv patch: the offscreen texture holding everything painted before a backdrop callback
+/// (see [`CallbackTrait::reads_backdrop`]). Same size and format as the frame target.
+pub struct BackdropTexture {
+    /// View of the backdrop texture (`TEXTURE_BINDING` usage).
+    pub view: wgpu::TextureView,
+    /// Size in physical pixels.
+    pub size: [u32; 2],
+    /// Texture format (the surface's target format).
+    pub format: wgpu::TextureFormat,
+    /// Changes whenever the texture is recreated, so callbacks can cache bind groups.
+    pub generation: u64,
 }
 
 /// Information about the screen used for rendering.
@@ -509,6 +535,32 @@ impl Renderer {
         paint_jobs: &[epaint::ClippedPrimitive],
         screen_descriptor: &ScreenDescriptor,
     ) {
+        self.render_range(render_pass, paint_jobs, 0..paint_jobs.len(), screen_descriptor);
+    }
+
+    /// gsdv patch: index of the first paint callback whose [`CallbackTrait::reads_backdrop`]
+    /// is `true`.
+    pub fn first_backdrop_callback(paint_jobs: &[epaint::ClippedPrimitive]) -> Option<usize> {
+        paint_jobs.iter().position(|job| match &job.primitive {
+            Primitive::Callback(callback) => callback
+                .callback
+                .downcast_ref::<Callback>()
+                .is_some_and(|cb| cb.0.reads_backdrop()),
+            Primitive::Mesh(_) => false,
+        })
+    }
+
+    /// gsdv patch: like [`Self::render`], but only draws `paint_jobs[range]`.
+    ///
+    /// `paint_jobs` must be the full list given to [`Self::update_buffers`]; the jobs outside
+    /// `range` are skipped (their buffer slices are still accounted for).
+    pub fn render_range(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        paint_jobs: &[epaint::ClippedPrimitive],
+        range: Range<usize>,
+        screen_descriptor: &ScreenDescriptor,
+    ) {
         profiling::function_scope!();
 
         let pixels_per_point = screen_descriptor.pixels_per_point;
@@ -521,11 +573,25 @@ impl Renderer {
         let mut index_buffer_slices = self.index_buffer.slices.iter();
         let mut vertex_buffer_slices = self.vertex_buffer.slices.iter();
 
-        for epaint::ClippedPrimitive {
-            clip_rect,
-            primitive,
-        } in paint_jobs
+        for (
+            index,
+            epaint::ClippedPrimitive {
+                clip_rect,
+                primitive,
+            },
+        ) in paint_jobs.iter().enumerate()
         {
+            if !range.contains(&index) {
+                if let Primitive::Mesh(_) = primitive {
+                    index_buffer_slices
+                        .next()
+                        .expect("You must call .update_buffers() before .render()");
+                    vertex_buffer_slices
+                        .next()
+                        .expect("You must call .update_buffers() before .render()");
+                }
+                continue;
+            }
             if needs_reset {
                 render_pass.set_viewport(
                     0.0,
