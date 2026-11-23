@@ -1,6 +1,6 @@
 # eguichart GPU 优先设计
 
-状态：设计（2026-11-23）；P0～P4 已实施，见 §2.6～§2.14。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
+状态：设计（2026-11-23）；P0～P6 已实施，见 §2.6～§2.16。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
 （`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/gpu.rs`、`src/gui/gravity_lens.rs`）。
 前置文档：[`eguichart-design.md`](eguichart-design.md)、[`gui-event-architecture.md`](gui-event-architecture.md)、
 `src/gui/AGENTS.md`。
@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P5 已完成**（§2.6～§2.15；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P6 已完成**（§2.6～§2.16；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -321,7 +321,7 @@ wgpu 的 Metal device 创建没有让启动变慢；GL context 的创建本来�
   `eguichart-drop` 线程上释放：1 万点散点的旧网格有几十 MB，原来在事件处理里释放要 6.8 ms。
 - `SceneParams`（`Chart::scene_params`：上一次 `show_scene` 的位置、尺寸、ppp + 交互状态）：数据在后台 prepare 的宿主在同一个
   后台任务里接着构建场景。
-- 动画：数据变化的 update 动画、enter 动画只在"逐帧插值细分在同步预算内"的小图上播放；动画帧仍在 UI 线程插值细分（P6 搬到 GPU）。
+- 动画：数据变化的 update 动画、enter 动画只在"逐帧插值细分在同步预算内"的小图上播放；动画帧仍在 UI 线程插值细分（P6 已搬到 GPU，§2.16）。
 - gsdv：`MarkdownChartCommand::BuildScene` → 处理函数 `MarkdownCharts::begin_scene` 后 `spawn_chart_scene_build`
   （`background_runtime` + `spawn_blocking`，文字排版用 egui `Context`）→ `AppEvent::ChartSceneReady { owner, generation, scene }`
   → `accept_scene`。`owner` 是 `ChartSceneOwner::{Markdown, LivePanelMarkdown, LivePanelChart}`。Live Panel 的流式图表同样
@@ -376,7 +376,7 @@ UI 线程成本（release，960×540，`show_scene` 本身；这台机器 load �
   后台用 egui `Context` 排版会和 UI 线程争 fonts 锁（§7.3），这次没有测锁等待。
 - 旧场景在 UI 线程上的平移：场景按请求时的原点构建，原点不变（不滚动）时零拷贝；滚动时每个新原点平移一份（O(顶点)），
   比原来每次滚动都重新细分便宜，但大图滚动时仍随顶点数增长，GPU 路径（uniform 平移）才能真正 O(1)。
-- 动画帧仍在 UI 线程插值 + 细分，只在小图上开（P6）。
+- 动画帧仍在 UI 线程插值 + 细分，只在小图上开（P6 已做，§2.16）。
 - 每张图同时只有一个后台构建；没有 LRU 释放不可见图的场景（§5.2 / §6.4，P5 随层缓存一起做）。
 
 
@@ -1048,6 +1048,112 @@ GPU 时间是"缓存失效那一帧"：作废层缓存后按 `prepare` 的路径
 - 渐进绘制的粗略场景按抽样数据布局：比例尺沿用完整数据，tooltip 只命中抽样到的点（约 0.2 s 后换成完整场景）。
 - 1000 万行 Markdown 文档的"打开到看见"仍以 JSON 解析为主（约 200 MB 文本解析 3～4 s），不在图表。
 
+### 2.16 P6 实施记录（2026-11-24）：动画上 GPU
+
+**做法：动画编译成"起点 / 终点"图元对（`crates/eguichart/src/animate.rs`），两条路径都只插值。**
+
+- **动画标签**：`Sink::set_tag`（`SceneSink::with_tags`，`SceneIr::tags` 与图元一一对应）。`paint_plan` 给每个图元、它的标签、
+  每个列式项（`tag::column(ci) | 项号`）、每个**离散**坐标轴组件（`tag::axis(vi, ci)`；连续轴不打标签，与 termchart
+  `interpolate_axes` 一致）打标签；连续的点标记只在同一标签内合批。开了动画的图，静止场景的 IR 留作 `AnimSource`
+  （`ChartScene::anim_src`：IR、每个图元记录时的裁剪 / 不透明度、按标签排序的下标），下一段动画的起点从这里取。
+- **`AnimIr::build`（后台）**：按 key（`Element::key`；列式项是（视图，mark，数据行）；离散轴是组件）配对上一张场景与新场景，
+  每个图元得到一个槽（延迟、时长、缓动、透明度起止、裁剪效果与进度起止）和逐图元的起点：
+  - enter：按 G2 默认（柱 scaleInY / 转置 scaleInX、饼 waveIn、线 / 面积 pathIn、其余 fadeIn）或 `animate.enter.type` /
+    `enterType` 通道。几何类效果是屏幕空间的仿射压缩（scaleIn* 的柱从基线、其余以左边 / 底边为轴；zoomIn 绕中心，标记半径
+    一起缩）或扇形参数（waveIn 扫角度、极坐标柱长半径、zoomIn 在归一化空间缩到中心）——起点 = 变换后的终点图元，同类同点数；
+    growInX / growInY 是裁剪线（露出），pathIn 是路径长度（线段按实例累计、面积按上边线的 x → 长度表），fadeIn 是透明度。
+  - update（默认 morphing）：起点是画面上此刻的样子——没有动画在放时是上一张静止场景同 key 的图元，**打断时是被打断的动画在冻结时刻
+    插值后的图元**（含此刻的透明度、裁剪进度，接着走）。同类同点数直接插值；系列点数变化（流式追加）按 termchart `frame` 的
+    规则（重叠部分插值、新增点直接出现）；**形状不同**（柱 ↔ 扇形、点数不同的多边形、点 ↔ 柱）两边轮廓按周长重采样成同样点数
+    （≥ 48）、对齐朝向与起点后作为多边形插值（动画期间画多边形，结束后的静止场景画原图元）；还对不上的旧图元淡出、新图元淡入。
+    key 没对上时按 key / groupKey（termchart `keyframe::idents`，现在公开）找旧图元：一对多（split）时每个新图元都从同一个
+    旧图元的样子出发，多对一（merge）时新图元从第一个匹配的旧图元出发，其余旧图元按 exit 退场。
+  - exit：上一张有、新布局没有的 key，默认 G2 fadeOut；`animate.exit.type`（scaleOutX / scaleOutY / zoomOut / 任何 enter
+    类型）倒放。exit 插在所属视图第一个新图元之前（termchart：先画退场的）。
+  - 时间参数用 termchart `timing`（图元通道 > `animate.<阶段>` > `animate`；exit 默认跟 update 一样长；默认缓动 `cubicInOut`），
+    没写时长的用 300 ms（G2 主题）。离散轴刻度标签按文字配对、从旧位置移到新位置（缓动取视图第一个 mark 的 update easing）。
+  - 动画中的图元不画阴影 / 透明组（动画结束后的静止场景里画）。
+- **缓动 LUT**：每条缓动 256 项（`animate::lut`），GPU 与 CPU 都查同一张表（线性插值），两边进度逐位相同。
+- **CPU 路径**（后备 / 对照）：`AnimIr::frame(ms)` 逐图元插值（扇形按插值后的参数重新生成多边形）、套上透明度 / 裁剪 / 路径截断，
+  得到一份 IR 重放到细分器——不重新布局、不克隆图元列表（`Anim::frame` 与它的逐帧克隆删掉了）。只在估计每帧细分在同步预算内的小图上播放
+  （和以前一样）。同步接口（`paint` / `show`）同样走 `AnimIr`。
+- **GPU 路径**（`gpu/anim.rs`、`anim_mix.wgsl`、`anim.wgsl`）：后台把 `AnimIr` 编译成一份普通 GPU 场景（终点实例）+ 每种实例
+  一份起点实例（同一个编译器逐图元编译起点，逐种实例数必须相同；动画编译不跳过退化 / 透明的图元、折线不去重不断尖角、细矩形也走 SDF，
+  保证一一对应；对不上时这个图元退回静止终点并计数 `fallbacks`）+ 每实例 48 B 记录（延迟、时长、缓动行、效果、透明度与裁剪进度起止、
+  范围、本实例的路径起止长度），连同 LUT 上传。形状不同的 morph 两边用同一套三角形（按中间形状 earcut）+ 1 px 羽化环，逐顶点插值。
+  UI 线程每帧只构造 paint 回调（带毫秒数）；回调的 `prepare` 在 egui 的帧 encoder 里派发计算着色器 `cs_mix`：按字类型（取终点 /
+  f32 插值 / 预乘颜色插值并乘透明度）把起点 / 终点混合进绘制用的实例 buffer，并写出逐实例的片元效果（露出的裁剪线、pathIn 的目标长度）。
+  网格、点、线段、矩形、扇形、trail 六条 pipeline 都有动画变体（`vs_anim`：多一个 16 B 的效果 buffer；片元按它丢弃——静止 pipeline
+  的效果恒为 0，`anim_keep` 直接通过）。同一帧多层只派发一次。动画场景不走层缓存（每帧在变；像素场的层照旧）。
+  动画中的文字（离散轴标签移动、跟着图元淡入淡出）在 UI 线程按槽的进度移动 / 改 `opacity_factor`，O(动画中的文字数)。
+- **打断**：宿主要换数据时（`scene_job` 发现数据变了，或 Live Panel 追加用的 `scene_params_update`）旧动画在此刻冻结，后台从冻结时刻的
+  样子构建新动画，换入后从 0 开始播——画面不跳（冻结的那几帧停住，超过 1 s 没等到新动画就解冻）。
+- 调试：`EGUICHART_ANIM_SLOW=<倍数>` 放慢动画（截图看中间帧），`Chart::pin_animation` 钉住时钟（测试）。
+
+**验收：**
+
+- **t = 0.5 中间帧 GPU 对 CPU 路径**（`tests/animate.rs::mid_frame_gpu_matches_cpu_for_every_animation_type`，480×300，ppp 2，
+  默认 300 ms cubicInOut 的 150 ms；fadeIn 用例 delay 50 + 200 ms linear）。阈值：不超过同一张图静止画面的 CPU / GPU 差异
+  （文字、虚线在两种光栅下的差别）+ 严格分 0.1 / 容差分 0.006，且 GPU 起点逐实例对上（fallbacks = 0）、中间帧确实与终点不同。
+
+  | 用例 | 严格分 | 容差分 | 静止画面的 CPU / GPU 差异（严格 / 容差） |
+  |---|---:|---:|---:|
+  | bars_scaleInY | 0.0120 | 0.0015 | 0.006/0.0009 |
+  | bars_scaleInX_transposed | 0.0120 | 0.0014 | 0.006/0.0010 |
+  | bars_growInX | 0.0120 | 0.0015 | 0.006/0.0009 |
+  | bars_growInY | 0.0120 | 0.0015 | 0.006/0.0009 |
+  | bars_zoomIn | 0.0310 | 0.0026 | 0.006/0.0009 |
+  | bars_fadeIn_delay_linear | 0.0248 | 0.0080 | 0.006/0.0009 |
+  | bars_morph_update | 0.0064 | 0.0009 | 0.006/0.0009 |
+  | bars_exit_fadeOut | 0.0080 | 0.0021 | 0.004/0.0006 |
+  | bars_exit_scaleOutY | 0.0052 | 0.0007 | 0.004/0.0006 |
+  | bars_exit_zoomOut | 0.0060 | 0.0008 | 0.004/0.0006 |
+  | bars_exit_scaleOutX | 0.0052 | 0.0007 | 0.004/0.0006 |
+  | pie_waveIn | 0.0017 | 0.0007 | 0.000/0.0001 |
+  | pie_morph_update | 0.0011 | 0.0001 | 0.000/0.0001 |
+  | bar_to_pie_resample | 0.0098 | 0.0010 | 0.000/0.0001 |
+  | line_pathIn | 0.2391 | 0.0159 | 0.166/0.0111 |
+  | area_pathIn | 0.0186 | 0.0039 | 0.004/0.0005 |
+  | line_morph_update | 0.1907 | 0.0127 | 0.163/0.0109 |
+  | area_morph_update | 0.0072 | 0.0008 | 0.005/0.0005 |
+  | line_stream_append | 0.2178 | 0.0140 | 0.156/0.0100 |
+  | points_fadeIn | 0.2766 | 0.0163 | 0.219/0.0113 |
+  | points_zoomIn | 0.3182 | 0.0151 | 0.219/0.0113 |
+  | points_scaleInY | 0.3182 | 0.0151 | 0.219/0.0113 |
+  | points_morph | 0.2171 | 0.0109 | 0.217/0.0109 |
+  | sorted_bars_axis_labels_move | 0.0123 | 0.0011 | 0.006/0.0009 |
+
+  全部 24 个用例 GPU 起点逐实例对上（fallbacks 0）。折线 / 点的严格分高是静止画面本来就有的文字、虚线、空心小圆抗锯齿差异（静止时已经 0.16～0.22）；柱、扇形、面积、形状重采样 morph 的中间帧与 CPU 的差别和静止画面同一量级。另有 split 测试（groupKey 一对多：三根新柱的起点都是旧的那一根柱）。
+
+- **打断**（`interrupted_animation_continues_from_the_current_visual_state`、GPU 版）：A→B 播到 120 ms 时换成 C，新动画第 0 ms 与被打断
+  时的画面相比：CPU 容差分 0.0046（严格 0.011），GPU（折线）0.0060（严格 0.10，文字）（< 0.01；只差连续轴的刻度，它们是新数据的，按 termchart 语义直接跳）；之后停在
+  C 上（与不开动画、同样数据序列的画面相同）。
+- **UI 线程关卡**（`tests/anim_perf_gates.rs`，release，960×540，ppp 2，Iris Plus）：
+
+  | 场景 | 动画帧 UI 线程 p50 / p99（关卡 ≤ 80 µs） | 后台：配对 / 编译 + 上传 | GPU 一帧（插值 + 绘制，提交→完成） | 动画 buffer |
+  |---|---:|---:|---:|---:|
+  | 12 万点散点（逐点画），数据更新 → 每点按行号 morph | 5.4 / 7.4 µs | 183 / 256 ms | 11.0 ms | 17.9 MB |
+  | 10 万根柱（列式，亚像素柱合成 872 列），enter scaleInY | 2.5 / 2.6 µs | 0.8 / 2.6 ms | 0.93 ms | 0.3 MB |
+
+  之前（P5）：动画只在"逐帧插值细分在同步预算内"的小图上播放，300 柱 scaleInY 每帧 UI 线程 0.64 ms、1 万点折线 pathIn
+  0.69 ms（§1.2），大图根本不播。
+
+- termchart 终端输出：v4 画廊 100×30（`TERMCHART_IMAGE_CACHE=/tmp/g2-images`）与 master 逐字节相同（0 / 858，除 `report.md`）；termchart 只把 `keyframe::idents` 改成公开。
+- CPU 画廊 PNG：429 张与 master 逐字节相同（0 / 429；静止路径不受影响）。GPU 画廊 429 个：成功 424、空图 5、错误 0、崩溃 0。
+- G2 快照对照：与 master 相同——CPU 容差分 0.065 / 中位数 0.029 / p90 0.182 / 严格 0.321，GPU 0.064 / 0.028 / 0.181 / 0.319。
+- 应用截图（浅色 / 深色，`EGUICHART_ANIM_SLOW` 放慢后连拍）在 `/tmp/gpu-p6/shots/`，逐张看过：Live Panel showcase（`showcase-{light,dark}-*`，放慢 4 倍：排名柱换位、标签跟着移动，环图、流式折线在 0.5 s 一次的更新里不断被打断，画面连续）、柱 scaleInY / 环 waveIn / 折线 pathIn（`anim-{light,dark}-*`，放慢 10 倍、`GSDV_CHART_ENTER=1`）、12 万点散点 zoomIn（`big-{light,dark}-*`）。Live Panel 的图表行数上限是 5000，10 万点以上的应用内截图用 Markdown 预览 + `GSDV_CHART_ENTER=1`（调试开关：预览图表第一次显示也播放 enter，默认关）。`cargo test --workspace`、`clippy --workspace --all-targets -D warnings`、`cargo fmt --check`、全部 release 关卡（termframe / termchart / eguichart `perf_gates`、`gpu_perf_gates`、`anim_perf_gates`、`gpu_parity` + `animate`）、`tests/e2e/third_party/tui_live_panel.sh` 都通过。
+
+**和设计的出入 / 留给后面的事：**
+
+- 设计写的是"vertex shader 里 mix(from, to)"；实际用一个计算 pass 把插值写回绘制用的实例 buffer，六条图元 pipeline 只多一个效果
+  buffer 和片元里的一次比较——静止路径不受影响，插值规则（哪些字插值、颜色怎么混）只写一处。
+- 列式点（≥ 1 万行）现在也动画（按数据行配对）；像素场（密度、heatmap）的层没有交叉淡化（换数据时直接换成新的场）。
+- 渐变 / 图案填充的图元动画时颜色不插值（颜料表按终点）；动画中的图元不画阴影 / 透明组。
+- 12 万点的配对在后台约 0.2 s（逐图元的分配为主），动画开始比数据到达晚这么多；GPU 一帧（插值 + 逐点重画）约 10 ms。
+- 形状不同的 morph 在 GPU 上用中间形状的三角化，起点 / 终点与中间差别很大的凹多边形在过渡中可能有重叠或缝（CPU 路径每帧重新三角化，精确）。
+- 数值标签的过渡文字（termchart `tween_text`）没有做：标签跟着图元移动 / 淡入，文字直接是新值（逐帧排版新文字在 UI 线程上太贵，
+  后台预排若干步留给 P7）。
+
 ## 3. 渲染架构
 
 ### 3.1 总体
@@ -1411,7 +1517,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 | **P3 矩形、面积、多边形** | **已完成**（§2.9～§2.11：SDF 与 parity 见 §2.9，trail / 合并层见 §2.10，列式快路径与打开大文档见 §2.11；出入见各节）。圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
 | **P4 渐变、效果** | **已完成**（§2.12 渐变 / 图案，§2.13 阴影 / 透明组，§2.14 CPU `fill_polygon` 法线与截图里的小问题；出入见各节）。渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
 | **P5 密度、超大数据** | **已完成**（§2.15；出入见该节末）。层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
-| **P6 动画** | from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |
+| **P6 动画** | **已完成**（§2.16；出入见该节末）。from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |
 | **P7 拾取、交互** | GPU 状态字节 buffer（选中、图例过滤局部写入）、框选的区域查询、slider / 缩放走 uniform、精确形状测试 | — | 交互回归测试（现有 `interact.rs` 测试两条路径都跑） |
 
 顺序和题目要求一致：基础设施 → 点 / 线 → 矩形 / 面积 → 渐变 / 效果 → 密度 → 动画 → 拾取。只有一处调整：拾取的最小部分
