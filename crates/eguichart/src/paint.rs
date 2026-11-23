@@ -171,6 +171,7 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                     canvas,
                 );
             }
+            let mut column: Option<BarColumn> = None;
             for id in range.clone() {
                 let i = id as usize;
                 let Some(el) = elements.get(i).or_else(|| plan.elements.get(i)) else {
@@ -182,11 +183,31 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
                 let s = elem_state(el, input.state, legend_active.as_deref());
                 let st = apply_state(st, s, opts);
                 let a = input.alpha.and_then(|a| a.get(i)).copied().unwrap_or(1.0);
+                // 窄于一个像素的柱子按像素列合并（见 `BarColumn`）。
+                if let Some(col) = subpixel_bar_column(kind, view, el, &st) {
+                    if let Some(c) = column.as_mut()
+                        && c.accepts(col, &st, a)
+                    {
+                        c.add(el);
+                        continue;
+                    }
+                    if let Some(c) = column.take() {
+                        c.paint(kind, opts, view, canvas);
+                    }
+                    column = Some(BarColumn::new(col, el, st, a));
+                    continue;
+                }
+                if let Some(c) = column.take() {
+                    c.paint(kind, opts, view, canvas);
+                }
                 canvas.set_alpha(a);
                 let prev = (id > range.start).then(|| elements.get(i - 1)).flatten();
                 let next = (id + 1 < range.end).then(|| elements.get(i + 1)).flatten();
                 crate::shape::paint(el, &st, kind, opts, view, canvas, (prev, next));
                 canvas.set_alpha(1.0);
+            }
+            if let Some(c) = column.take() {
+                c.paint(kind, opts, view, canvas);
             }
             if mark_clip {
                 canvas.set_clip(base_clip);
@@ -210,6 +231,107 @@ pub fn paint_plan(input: &PaintInput<'_>, canvas: &mut dyn Sink<'_>) {
         }
     }
     let _ = full;
+}
+
+/// 一个像素列里相邻的窄柱子（同样式、同不透明度）合成的一根柱子。
+///
+/// 柱子窄于一个像素时（例如 900px 里 30 万根），每根只按很小的覆盖率混进像素：几百次低透明度
+/// 叠加既到不了柱色（浅色下发白），8 位缓冲的逐次取整还让各通道停在不同的值上，深色下出现
+/// 一段段色带。G2 在 canvas 上期望看到的是一片近乎实心的柱色，所以把同一像素列里连续的窄柱子
+/// 合成一根：沿带方向取并集，沿值方向取外包络。
+struct BarColumn {
+    col: i64,
+    first: Element,
+    st: ElemStyle,
+    alpha: f32,
+    count: usize,
+    min: (f64, f64),
+    max: (f64, f64),
+}
+
+/// 可以按像素列合并的柱子：直角坐标的普通矩形柱（实色、无描边 / 圆角 / 内缩 / 最小宽高），
+/// 沿带方向窄于 1px。返回它中心所在的像素列。
+fn subpixel_bar_column(kind: &str, view: &ViewPlan, el: &Element, st: &ElemStyle) -> Option<i64> {
+    if kind != "interval"
+        || view.kind.polar
+        || el.norm.len() < 4
+        || &*el.shape != "rect"
+        || !matches!(st.fill, Some(Paint::Solid(_)))
+        || (st.stroke.is_some() && st.line_width > 0.0)
+        || st.radius.iter().chain(&st.inset).any(|v| *v != 0.0)
+        || ["minWidth", "minHeight", "maxWidth"]
+            .iter()
+            .any(|k| !st.opts.get(k).is_null())
+    {
+        return None;
+    }
+    let (min, max) = extent(&el.points)?;
+    let (lo, hi) = if view.kind.transposed {
+        (min.1, max.1)
+    } else {
+        (min.0, max.0)
+    };
+    (hi - lo < 1.0).then(|| ((lo + hi) / 2.0).floor() as i64)
+}
+
+fn extent(pts: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
+    if pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    pts.iter().fold(None, |acc, &p| {
+        Some(match acc {
+            None => (p, p),
+            Some((a, b)) => ((p.0.min(a.0), p.1.min(a.1)), (p.0.max(b.0), p.1.max(b.1))),
+        })
+    })
+}
+
+impl BarColumn {
+    fn new(col: i64, el: &Element, st: ElemStyle, alpha: f32) -> Self {
+        let (min, max) = extent(&el.points).unwrap_or_default();
+        BarColumn {
+            col,
+            first: el.clone(),
+            st,
+            alpha,
+            count: 1,
+            min,
+            max,
+        }
+    }
+
+    fn accepts(&self, col: i64, st: &ElemStyle, alpha: f32) -> bool {
+        self.col == col && self.st.fill == st.fill && self.alpha == alpha
+    }
+
+    fn add(&mut self, el: &Element) {
+        if let Some((min, max)) = extent(&el.points) {
+            self.min = (self.min.0.min(min.0), self.min.1.min(min.1));
+            self.max = (self.max.0.max(max.0), self.max.1.max(max.1));
+        }
+        self.count += 1;
+    }
+
+    /// 合成的柱子：第一根柱子的顶点按左右 / 上下归到并集的边上（保持顶点顺序与朝向）。
+    fn merged(&self) -> Element {
+        let mut el = self.first.clone();
+        if self.count > 1 {
+            let (c0, c1) = extent(&el.points).unwrap_or_default();
+            let (cx, cy) = ((c0.0 + c1.0) / 2.0, (c0.1 + c1.1) / 2.0);
+            for p in &mut el.points {
+                p.0 = if p.0 <= cx { self.min.0 } else { self.max.0 };
+                p.1 = if p.1 <= cy { self.min.1 } else { self.max.1 };
+            }
+        }
+        el
+    }
+
+    fn paint(self, kind: &str, opts: &Opt, view: &ViewPlan, canvas: &mut dyn Sink<'_>) {
+        canvas.set_alpha(self.alpha);
+        let el = self.merged();
+        crate::shape::paint(&el, &self.st, kind, opts, view, canvas, (None, None));
+        canvas.set_alpha(1.0);
+    }
 }
 
 /// 画一个列式 mark（与逐个图元画逐项相同：每个视觉类一个代表图元，逐项只换坐标和大小）。
@@ -300,6 +422,8 @@ fn paint_columns(
         }
     };
     canvas.set_alpha(1.0);
+    // 窄于一个像素的柱子按像素列合并（见 `BarColumn`）。
+    let mut column: Option<BarColumn> = None;
     for i in 0..cols.len() {
         let c = cols.class_of(i);
         let s = if stateful {
@@ -335,7 +459,26 @@ fn paint_columns(
         }
         el.size = f64::from(cols.sizes[i]);
         el.index = cols.rows[i];
+        if let Some(col) = subpixel_bar_column(kind, view, el, st) {
+            if let Some(c) = column.as_mut()
+                && c.accepts(col, st, 1.0)
+            {
+                c.add(el);
+                continue;
+            }
+            if let Some(c) = column.take() {
+                c.paint(kind, opts, view, canvas);
+            }
+            column = Some(BarColumn::new(col, el, st.clone(), 1.0));
+            continue;
+        }
+        if let Some(c) = column.take() {
+            c.paint(kind, opts, view, canvas);
+        }
         crate::shape::paint_plain(el, st, kind, opts, view, canvas, (None, None));
+    }
+    if let Some(c) = column.take() {
+        c.paint(kind, opts, view, canvas);
     }
     canvas.set_alpha(1.0);
 }
