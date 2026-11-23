@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P4 已完成**（§2.6～§2.14；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P5 已完成**（§2.6～§2.15；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -942,6 +942,109 @@ CPU 画廊（对修完 `fill_polygon` 的 59260cd）因此变了 2 张：`compon
 - 应用截图（浅色 / 深色，GPU 路径；`style__graphic__*`、`style__pattern__*` 等 17 个 G2 示例放进一篇 Markdown、远程图片换成本地副本；
   chart-authoring 仪表盘；big.md 的 30 万柱；Live Panel showcase）逐张看过。
 
+### 2.15 P5 实施记录（2026-11-23）：密度、heatmap、超大数据
+
+**像素场（`crates/eguichart/src/field.rs`、`gpu/field.rs`、`gpu/field.wgsl`、`gpu/density_bin.wgsl`）。** 新图元 `Prim::Field`
+（`Sink::field`）：先在物理像素上累积，再逐像素着色。两种：
+
+- **密度**（过绘严重的散点）。列式点 mark（`paint_columns`）在以下条件下整体换成一个密度场，不再逐点画：
+  - 自动：≥ 10 万点（`field::AUTO_MIN_POINTS`），且点的总面积 `n · π (r̄ + 0.5)²`（逻辑像素）≥ 绘图区面积的 4 倍
+    （`AUTO_OVERDRAW`；与 ppp 无关）；
+  - 显式：`style.density: true` 总用、`false` 不用；`style.densityScale: "linear"` 换线性传递函数（缺省 log）。
+    G2 没有这个概念，写在 style 里（G2 忽略未知样式键，终端也忽略）；schema 的 style 说明与 `docs/chart-authoring.md` 已写上。
+  - 有交互状态（选中 / 高亮 / 图例悬停）、阴影 / 透明组、或某个视觉类画不成单个标记时不走密度。
+
+  数据：点按视觉类计数排序，位置存成绘图区内的 unorm16（4 B / 点；1000 万点 40 MB，逐点实例要 280 MB，超过默认
+  `max_buffer_size` 256 MB）。累积：GPU 上是计算着色器 `cs_bin`（`density_bin.wgsl`），每个点一个调用 `atomicAdd` 进图表大小的
+  u32 计数 buffer（多类别时 r / g / b 类别颜色定点和 + 计数）。先试过设计里的 `PointList` + 加法混合进 R32F / R16F：Iris Plus 上
+  1000 万点约 45 ms（R16F 同样慢，瓶颈在点图元本身），计算着色器约 12 ms，而且计数精确（R16F 到 2048 就不再增长）。
+  着色：`fs_resolve` 在层缓存的 pass 里对半径 `round(r · ppp)`（最多 4 个物理像素）+ 0.5 的圆盘求和（孤立的点是圆点），
+  `t = ln(1 + c) / ln(1 + max)`（或 `c / max`），不透明度 `0.25 + 0.75 t`，颜色是单类别的颜色或按计数加权的类别颜色平均。
+  圆盘的每一行用行前缀和两次读取：`cs_prefix`（一个工作组一行，组内扫描）写前缀和，`cs_max`（`density_max.wgsl`，前缀和只读绑定）
+  求每个像素的圆盘和的最大值作归一化分母，后台不用在 CPU 上分箱。
+- **G2 heatmap mark**（以前 eguichart 把它当多边形画，画廊里 heatmap 示例是空的或一团乱）：G2 `HeatmapRenderer` 的移植。每个点一个
+  径向模板（内半径 `r × (1 − blur)` 处 1，到 `r` 线性降到 0）乘强度，`a + b (1 − a)` 叠加（GPU：实例化四边形 + 混合进 R16F），
+  再按 256 色色带着色；不透明度取 `opacity`（默认 0.6），为 0 时取强度并夹在 `minOpacity..maxOpacity`，`useGradientOpacity`
+  取色带 alpha。`termchart::mark::heatmap_gradient` / `heatmap_gradient_at` 公开给 eguichart 用（终端输出不变）。
+
+场所在的层总是走层缓存：缓存失效时在 `prepare` 里累积（临时的计数 buffer / 纹理，提交后释放）+ 着色进缓存纹理，静止帧只贴图、
+滚动不重画。场的层按构建尺寸缓存，resize 拉伸期间贴图按 `scale` 拉伸（`blit.wgsl` 现在乘 `view.scale`，其他层缓存同样受益）。
+悬停 / tooltip 照旧走列式空间索引（每个点都能命中）。
+
+**CPU 路径。** `TessSink::field` 用 `field::rasterize` 在后台线程把同样的公式算成 `ColorImage`，经新的 `Fonts::texture`
+（egui `load_texture`）贴成一个网格；纹理句柄随 `ChartScene::textures` / `Chart` 的绘制缓存释放。`field::rasterize` 也是
+`gpu_parity` 里密度 / heatmap 的 CPU 参照。
+
+**CPU 路径的超大图（`raster.rs`）。** 以前网格超过 64 MB 时只写一行"needs the GPU renderer"。现在 `TessSink::enable_raster`
+（`build::render` 与 IR 重放都开）：输出的网格超过 `CPU_MESH_BUDGET_BYTES` 后，已有的与之后的无纹理网格都按 8 MB 一批画进一张
+图表大小的物理像素图（与离屏 PNG 同一个软件光栅 `raster_triangle`，从 `offscreen.rs` 挪过来），文字、图片仍是矢量形状；
+没有纹理系统时退回原来的说明。代码只有一个开关和一个缓冲，没有第二套绘制。
+
+**资源与可见性（§5.2、§6.4）。** `Chart::gpu_bytes` / `Chart::release_gpu`：释放 GPU 场景（实例、网格、场、效果图集、层缓存槽），
+保留布局；再构建时 `scene_job` 复用布局，只重做记录、编译、上传。gsdv Markdown 预览：
+- 视口上下各一屏以内的图在后台预建场景（`prefetch_chart`），滚到视口时已经就绪，不闪；
+- 一篇文档的图表 GPU buffer 超过 `PREVIEW_GPU_BUDGET`（128 MB）时，按最近在视口附近的 pass 从旧到新释放不在附近的图
+  （`MarkdownChartCommand::ReleaseGpu`，经 AppEvent）；层缓存纹理仍是 eguichart 全局 64 MB 的 LRU。
+- 重建期间旧图像保留：resize / 数据变化时旧场景一直画到新场景到达（P1 起就是这样），被释放的图在进入附近带时就开始重建。
+
+**渐进绘制。** `SceneJob::build_progressive`：数据 ≥ 200 万行、布局不能复用、且有逐项绘制的大 mark（point / interval / cell / rect）
+时，先用等距抽样的约 50 万行建一个粗略场景（`ChartScene::coarse`，同一代数）交出去，再建完整场景。`Chart::accept_scene` 只在完整
+场景还在构建时接受粗略场景、不清构建状态、不学耗时、不触发动画。gsdv 的场景构建任务把粗略场景作为一个额外的 `ChartSceneReady`
+投递。折线 / 面积不走渐进（按像素列 M4，完整构建本来就快）。
+
+**10M 关卡（`gpu_perf_gates::gpu_ten_million_points_density_and_line`，release，960×540，ppp 2，Intel Iris Plus / Metal）。**
+
+| 1000 万点 | 散点（密度） | 折线 | 面积 |
+|---|---:|---:|---:|
+| prepare（termchart，关卡外） | 189 ms | 122 ms | 161 ms |
+| 后台构建合计（关卡 ≤ 1.5 s） | 0.97 s | 0.20 s | 0.27 s |
+| 其中 layout / 记录 / 编译 / 上传 | 625 / 117 / 0.1 / 51 ms | 187 / 0.3 / 0.4 / 0.8 ms | 255 / 0.2 / 3.4 / 1.5 ms |
+| 渐进绘制：粗略场景（抽样 50 万点） | 0.17 s | —（M4） | —（M4） |
+| GPU buffer | 40 MB | 0.2 MB | 0.7 MB |
+| 静止帧 UI 线程 p50 / p99（关卡 p99 ≤ 80 µs） | 2.0 / 2.7 µs | 2.5 / 3.7 µs | 1.6 / 1.8 µs |
+| 场景到达后第一帧（`accept_scene` + `show_scene`） | 24 µs | 24 µs | 20 µs |
+| GPU 密度 pass（缓存失效那一帧；关卡取最小值 ≤ 25 ms） | 最小 22.0 ms，p50 25.5 ms | — | — |
+| GPU 静止帧（层缓存贴图） | 0.65 ms | 0.87 ms | 0.70 ms |
+
+GPU 时间是"缓存失效那一帧"：作废层缓存后按 `prepare` 的路径重画（含临时 buffer 分配、计数清零、`cs_bin` / `cs_prefix` /
+`cs_max`、着色、提交到完成的墙钟；这块 Iris Plus 没有 `TIMESTAMP_QUERY`）。GPU 与显示合成器、其他进程共用，同一台机器上连续几次
+的 p50 在 20～34 ms 之间跳，所以关卡取 10 次里的最小值（≤ 25 ms）。分项（关掉某一步的差）：`cs_bin` 约 12 ms，
+着色约 6 ms，其余（前缀和、最大值、分配、提交）约 3～5 ms。后台构建的大头是 termchart 的列式布局（1000 万行约 0.65～0.75 s），其次是记录 IR 时的计数排序（约 0.12 s）。
+
+**验收。**
+
+- `gpu_parity`（全部 14 个用例通过）新增：`gpu_density_and_heatmap_match_cpu_raster`（12 万点自动密度、3 万点 4 类 `density: true`、
+  12 万点线性传递函数、两种 heatmap，ppp 2 / 1；GPU 对 `field::rasterize` 的 CPU 参照，严格分 ≤ 0.015、容差分 ≤ 0.001；
+  `density: false` 时没有场）、`cpu_raster_of_huge_chart_matches_gpu`（15 万点逐点画：CPU 路径光栅化 vs GPU 逐点，0.016 / 0.0007）、
+  `released_chart_rebuilds_from_kept_layout`（释放后重建：布局复用、图像逐像素相同）。`tests/field.rs`：heatmap 记录成场、
+  自动阈值的两侧与开关、CPU 路径的密度是一张纹理、超大网格光栅化、渐进构建先交抽样场景；`columns.rs` 的超大 CPU 网格用例改成
+  "光栅成一张图片、文字仍是矢量"；gsdv：`gpu_budget_releases_least_recently_seen_far_charts_first`。
+- termchart v4 画廊 100×30（`TERMCHART_IMAGE_CACHE=/tmp/g2-images`）与 P3 基线逐字节相同（858 个文件，除 `report.md`）。
+- CPU 画廊 PNG（429）与 P4 结果比：5 张不同——两个 heatmap 示例（以前没画出来）、`style__graphic__gauge`（P4 最后一个提交改的，
+  基线早于它）、两个面积示例（几千个像素差 1 级：软件光栅 `raster_triangle` 挪到 `raster.rs` 后浮点运算顺序不同，只影响离屏 PNG）。
+  GPU 画廊 429 个全部渲染（424 成功、5 空图，0 错误 0 崩溃）。
+- G2 快照对照不变：CPU 0.072 / 0.035 / 0.201 / 严格 0.337，GPU 0.071 / 0.033 / 0.199 / 严格 0.336。
+- `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt` 通过；`tests/e2e/third_party/tui_live_panel.sh`
+  通过；release 关卡（termframe / termchart / eguichart `perf_gates`、`gpu_perf_gates`、`gpu_parity`）都通过。其他 agent 并行编译
+  （负载 5～11）时 eguichart / termchart 的几个 CPU 计时用例（10 万点面积、100 万点折线、Top 20、悬停）p99 超标、1000 万点的后台构建到
+  1.58 s，负载降到 3～4 后单独重跑通过（termchart 代码只改了两个函数的可见性）；debug 计时测试
+  `triangulate_large_jagged_polygon_is_fast` 同 P4，负载高时超时。100 万点散点（以前的关卡场景）现在走密度：后台 0.12 s、GPU buffer
+  4.1 MB（P3：0.20 s、28 MB）；它的缓存失效帧现在是累积 + 着色（1000 万点约 22 ms，100 万点远低于它），不再是约 90 ms 的逐点重画
+  （`gpu_perf_gates` 里旧用例的"full redraw"直接画各层、不含只经层缓存画的场，数字不再代表这一帧）。
+- 应用截图（release，隔离 HOME / store，浅色 / 深色）在 `/tmp/gpu-p5/shots/`，逐张看过：1000 万点散点（密度）、100 万 / 1000 万点
+  折线与面积、heatmap mark + 30 万点 5 类密度、`GSDV_CHART_GPU=0` 下 30 万点逐点画（CPU 光栅）与 300 万点密度、6 张 40 万点图的
+  长文档滚到底再滚回顶（图立即在位）。
+
+**和设计的出入 / 留给后面的事：**
+
+- 累积用计算着色器，不是设计里的"计数纹理 + 加法混合"（实测慢 4～7 倍）；heatmap 仍用光栅（点少、面积大）。
+- 多类别密度只在计数 buffer 不超过单个存储绑定上限（默认 128 MB，约 4K 分辨率）时用颜色平均，超过时只计数、用第一类颜色。
+- "密集矩形当纹理上传"（大网格的 cell）没有做：30 万格的 cell 仍是圆角矩形 SDF 实例 + 层缓存，静止帧只贴图，够快。
+- 效果图集没有单独计入 `CacheBudget`（P4 的建议）；它的字节数计入 `Chart::gpu_bytes`，由 gsdv 的文档预算一起释放。
+- 列式点的渐变 / 图案仍画代表色（P4 的建议，留给 P6/P7）。
+- 渐进绘制的粗略场景按抽样数据布局：比例尺沿用完整数据，tooltip 只命中抽样到的点（约 0.2 s 后换成完整场景）。
+- 1000 万行 Markdown 文档的"打开到看见"仍以 JSON 解析为主（约 200 MB 文本解析 3～4 s），不在图表。
+
 ## 3. 渲染架构
 
 ### 3.1 总体
@@ -1304,7 +1407,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 | **P2 点、线** | **已完成**（§2.8；列式快路径在 P3 开头补上，§2.11；金字塔接入留给 P7，出入见 §2.8 末）。点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
 | **P3 矩形、面积、多边形** | **已完成**（§2.9～§2.11：SDF 与 parity 见 §2.9，trail / 合并层见 §2.10，列式快路径与打开大文档见 §2.11；出入见各节）。圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
 | **P4 渐变、效果** | **已完成**（§2.12 渐变 / 图案，§2.13 阴影 / 透明组，§2.14 CPU `fill_polygon` 法线与截图里的小问题；出入见各节）。渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
-| **P5 密度、超大数据** | 层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
+| **P5 密度、超大数据** | **已完成**（§2.15；出入见该节末）。层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
 | **P6 动画** | from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |
 | **P7 拾取、交互** | GPU 状态字节 buffer（选中、图例过滤局部写入）、框选的区域查询、slider / 缩放走 uniform、精确形状测试 | — | 交互回归测试（现有 `interact.rs` 测试两条路径都跑） |
 

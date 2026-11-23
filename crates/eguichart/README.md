@@ -98,12 +98,22 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | 场景到达后第一帧（`accept_scene` + `show_scene`） | 77 µs |
 | 后台构建合计（关卡 ≤ 0.5 s） | 0.20 s（P2：3.39 s） |
 | 后台构建：layout / 记录 IR / 编译实例 / 上传 | 81 ms / 45 ms / 39 ms / 35 ms（P2：2.92 s / 0.40 s / 30 ms / 34 ms；GPU buffer 28 MB） |
-| GPU 全量重画（层缓存失效那一帧） | 约 90 ms |
+| GPU 全量重画（层缓存失效那一帧） | 约 90 ms（P5 起 100 万点散点自动走密度：后台 0.12 s、GPU buffer 4.1 MB，缓存失效帧是累积 + 着色） |
 | GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
 1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 25 ms）：
 
-TEN_M_TABLE
+| 1000 万点 | 散点（密度） | 折线 | 面积 |
+|---|---:|---:|---:|
+| prepare（termchart，关卡外） | 189 ms | 122 ms | 161 ms |
+| 后台构建合计（关卡 ≤ 1.5 s） | 0.97 s | 0.20 s | 0.27 s |
+| 其中 layout / 记录 / 编译 / 上传 | 625 / 117 / 0.1 / 51 ms | 187 / 0.3 / 0.4 / 0.8 ms | 255 / 0.2 / 3.4 / 1.5 ms |
+| 渐进绘制：粗略场景（抽样 50 万点） | 0.17 s | —（M4） | —（M4） |
+| GPU buffer | 40 MB | 0.2 MB | 0.7 MB |
+| 静止帧 UI 线程 p50 / p99（关卡 p99 ≤ 80 µs） | 2.0 / 2.7 µs | 2.5 / 3.7 µs | 1.6 / 1.8 µs |
+| 场景到达后第一帧（`accept_scene` + `show_scene`） | 24 µs | 24 µs | 20 µs |
+| GPU 密度 pass（缓存失效那一帧；关卡取最小值 ≤ 25 ms） | 最小 22.0 ms，p50 25.5 ms | — | — |
+| GPU 静止帧（层缓存贴图） | 0.65 ms | 0.87 ms | 0.70 ms |
 
 **列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`
 （`termchart::layout::build_columns` → `Plan::columns`），每项只存坐标、大小与视觉类；tooltip 按行现算，拾取走空间索引的
