@@ -580,6 +580,39 @@ pub trait Mark: Send + Sync {
     fn draw(&self, element: &Element, ctx: &mut DrawCtx<'_>);
 }
 
+/// 闭包定义的复合 mark（[`Registry::register_composite`]）。
+struct CompositeFn(Box<dyn Fn(&Opt) -> Vec<Opt> + Send + Sync>);
+
+impl Mark for CompositeFn {
+    fn props(&self) -> MarkProps {
+        MarkProps {
+            channels: Vec::new(),
+            pre: Vec::new(),
+            post: Vec::new(),
+            default_shape: "rect",
+            tooltip: TooltipMode::None,
+            label_position: "inside",
+        }
+    }
+
+    fn expand(&self, mark: &Opt) -> Vec<Opt> {
+        // G2 `useLibrary`：函数收到的选项不含 `type`。
+        let mut options = mark.clone();
+        if options.as_obj().is_some() {
+            options.obj_mut().remove("type");
+        }
+        (self.0)(&options)
+    }
+
+    fn geometry(&self, _ctx: &GeomCtx<'_>, _out: &mut Vec<Geom>) {}
+
+    fn resolution(&self, _kind: CoordKind, _shape: &str) -> Resolution {
+        Resolution::Quadrant
+    }
+
+    fn draw(&self, _element: &Element, _ctx: &mut DrawCtx<'_>) {}
+}
+
 /// 注册表：按名字查找 mark。
 #[derive(Clone)]
 pub struct Registry {
@@ -661,6 +694,16 @@ impl Registry {
     /// 是否是 mark。
     pub fn has(&self, name: &str) -> bool {
         self.marks.contains_key(name)
+    }
+
+    /// 注册高阶 mark（G2 HOM：`type` 写成返回 spec 的函数）：`f` 收到这个 mark 的选项（不含 `type`），返回展开后的
+    /// 一个或多个 mark（它们的 `type` 可以又是高阶 mark）。子 mark 没写 `data` 时继承它的数据。
+    pub fn register_composite(
+        &mut self,
+        name: &str,
+        f: impl Fn(&Opt) -> Vec<Opt> + Send + Sync + 'static,
+    ) {
+        self.register(name, CompositeFn(Box::new(f)));
     }
 
     /// 全部名字。

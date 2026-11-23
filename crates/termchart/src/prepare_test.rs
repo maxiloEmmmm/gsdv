@@ -644,3 +644,31 @@ fn boxplot_groups_by_series_within_x() {
         series.domain
     );
 }
+
+#[test]
+fn registered_composite_expands_without_type_and_first_mark_coordinate_wins() {
+    use crate::opts::Opt;
+    // G2 HOM：函数收到不含 type 的选项；视图坐标系里靠前的 mark 覆盖靠后的（bubbleOptions）。
+    let mut reg = crate::mark::Registry::default();
+    reg.register_composite("Pie", |o: &Opt| {
+        assert!(o.get("type").is_null());
+        let mut out = o.clone();
+        out.merge(&crate::opt! {
+            "type" => "interval",
+            "coordinate" => crate::opt!{"type" => "theta", "innerRadius" => 0.6},
+        });
+        vec![out]
+    });
+    let spec = crate::json::parse(
+        r#"{"type": "view", "data": [{"v": 1}, {"v": 2}], "children": [
+            {"type": "Pie", "encode": {"y": "v"}},
+            {"type": "text", "style": {"text": "t"}, "coordinate": {"innerRadius": 0.8}}]}"#,
+    )
+    .expect("json");
+    let mut c = Chart::new(spec).with_registry(reg);
+    let prep = c.prepare().expect("prepared");
+    let coord = prep.views[0].opts.get("coordinate");
+    assert_eq!(coord.get("type").str(), Some("theta"));
+    assert_eq!(coord.get("innerRadius").num(), Some(0.6));
+    assert_eq!(&*prep.views[0].marks[0].kind, "interval");
+}

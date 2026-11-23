@@ -1969,9 +1969,22 @@ fn prepare_view(
         let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
         keys[mi].get(prefix)
     };
+    // 坐标系：G2 `[...markCoordinates, viewCoordinate].reduceRight(deepMix)`——mark 覆盖视图，
+    // 靠前的 mark 覆盖靠后的。
+    for m in marks.iter().rev() {
+        let mv = m.state.opts.get("coordinate");
+        if mv.is_null() {
+            continue;
+        }
+        let merged = if mv.is_false() || opts.get("coordinate").is_false() {
+            Opt::Bool(false)
+        } else {
+            opts.get("coordinate").merged(mv)
+        };
+        opts.obj_mut().set("coordinate", merged);
+    }
     for (mi, m) in marks.iter().enumerate() {
         for k in [
-            "coordinate",
             "interaction",
             "labelTransform",
             "title",
