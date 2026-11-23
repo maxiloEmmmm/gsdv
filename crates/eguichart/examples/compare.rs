@@ -4,6 +4,9 @@
 //! 每个快照：resvg 渲染 G2 的 SVG（左）、eguichart 渲染同一 spec（中，文字度量按 G2 测试环境）、
 //! 两者叠加（右：G2 品红、egui 绿，重合处变灰黑）。`report.md` 按差异从大到小列出，`index.html` 是拼图墙。
 
+#[path = "support/g2_closures.rs"]
+mod g2_closures;
+
 use eguichart::Chart;
 use eguichart::offscreen::{Image, Offscreen};
 use resvg::{tiny_skia, usvg};
@@ -197,6 +200,7 @@ fn main() {
     opt.fontdb_mut().load_system_fonts();
     opt.fontdb_mut().set_sans_serif_family("Arial");
     let mut off = Offscreen::with_system_fonts();
+    let registry = g2_closures::registry();
     let mut names: Vec<String> = fs::read_dir(svgs)
         .expect("svg 目录")
         .flatten()
@@ -223,7 +227,13 @@ fn main() {
             continue;
         };
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Image, String> {
-            let mut chart = Chart::from_json(&text).map_err(|e| e.to_string())?;
+            // JS 函数写的高阶 mark 换成 Rust 闭包（`support/g2_closures.rs`）。
+            let mut spec = termchart::json::parse(&text).map_err(|e| e.to_string())?;
+            g2_closures::rewrite(&mut spec, &registry);
+            g2_closures::rewrite_data(name, &mut spec);
+            let mut core = termchart::Chart::new(spec).with_registry(registry.clone());
+            core.prepare().map_err(|e| e.to_string())?;
+            let mut chart = Chart::from_core(core);
             chart.set_text_metrics(eguichart::TextMetrics::G2_NODE);
             Ok(renderer.render(&mut off, &mut chart, g2.width, g2.height))
         }));

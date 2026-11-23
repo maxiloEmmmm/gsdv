@@ -9,6 +9,8 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 回调函数 | JS 函数 | 表达式字符串或 `{"expr": "..."}`：`d.a.b`、`d.x[0]`、`d.date.getUTCMonth()`、`x.toFixed(2)`、`Math.*`、三元、`['a','b'][i]`；变量 `d`（数据行，标量数据时为值）、`i`（行号）、`value`（格式化时的值）。Rust 侧可以直接放闭包（`Opt::Func`） |
 | spec 模式模板 `'{a.value > 10 ? 1 : 0}'` | `style` / `encode` / `labels`（及 `children`）下以 `{` 开头、`}` 结尾的字符串按 `@antv/expr` 求值，参数按位置叫 a、b、c… | 相同位置的字符串换成表达式：`a` → `d`（数据行）、`b` → `i`（行号）、`c.length` → 数据行数；其余语法按 termchart 表达式 |
 | 返回对象的回调 | `(d) => ({...d, k: …})` | `{"__object": {"k": {"expr": "…"}}, "spread": true}`（转换工具自动生成），用于 `data.transform` 的 `map`、tooltip 的 `title` / `items` |
+| 高阶 mark（HOM，`type` 是返回 spec 的函数） | JS 函数（收到不含 `type` 的选项，返回一个或多个 mark） | Rust 侧 `Registry::register_composite(name, 闭包)` 注册同名复合 mark，spec 里写名字；闭包同样收到不含 `type` 的选项，返回的 mark 可以又是高阶 mark，没写 `data` 时继承 |
+| `custom` 数据回调里的 TopoJSON（`feature(topology, objects[name]).features`） | topojson-client | spec 里写 `{type: 'feature', name}` 数据变换；宿主 / 闭包里改写数据时用 `termchart::geo::topojson_features` 得到同样的 GeoJSON 要素数组 |
 | 日期 | `Date` 对象 | JSON 没有 Date：ISO 8601 字符串列自动识别为时间 |
 | 嵌套数据 | 对象任意嵌套 | 载入时展开成点路径列：`{properties: {name}}` → `properties.name`，标量数组 → `x.0`、`x.1` |
 | 远程数据 `data: {type: 'fetch'}` | 库内请求 | 不做：数据由宿主加载（终端程序的 IO 应在后台线程） |
@@ -21,6 +23,8 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 |---|---|---|---|
 | 位置比例尺 `nice` | `false` | 只对 y（数值轴）默认 `true`（y 轴不画时不取整）；x 连续轴（序号、时间）、对数轴、theta / radial 的角度、显式 `domain` 不取整；只给 `domainMin` 或 `domainMax` 时那一端保持原值、只取整另一端 | 终端分辨率粗，最高的柱子贴边时没有刻度可读；x 取整会在右侧留出大片空白，对数轴取整到 10 的幂会让数据只占一半高度，角度取整会让饼图合不拢 |
 | 常量定义域（所有值相同） | 归一化到 0.5 | 相同：定义域两侧各扩一半（带 `zero` 的全零取 [0, 1]） | |
+| `padding` 写成数组 `[上, 右, 下, 左]` | 不支持（只认数字或 `'auto'`，数组按自动留白算） | 终端按数组的四边留白（扩展）；像素后端（eguichart）与 G2 相同，按自动留白，只有分边的 `paddingTop` 等生效 | |
+| pack / chord 的布局尺寸 | 视图的粗略绘图区（`computeRoughPlotSize`：宽高减 margin、数字 padding、`'auto'` 按 20、inset）；pack 没有 `value` 编码时 `count()` 且不排序，y 比例尺值域 [1, 0]（布局里 y 小的在下）；chord 外半径 (短边 − 20) / 短边 | 相同（prepare 时按 spec 的 `width` / `height`，默认 640×480）；终端把 pack 整体等比缩放放进绘图区，像素后端按 G2 直接映射，绘图区尺寸变了时按短边比例缩放 | |
 | 独立 y 比例尺（`scale.y.independent` / `scale.y.key`） | 各自一条坐标轴，默认都在左侧 | 各自一条坐标轴；没写 `position` 时第一条在左、其余在右，多条右侧轴并排；全部独立时第一个当主比例尺 | 左侧叠两条轴在终端里读不出属于谁 |
 | mark 级 `axis` / `legend` | 写进该 mark 各通道比例尺的 guide，同 key 比例尺按 mark 顺序 deepMix | 相同（按通道合并，`false` / `null` 关闭、后面的对象重新打开）；只影响该 mark 自己有的通道 | |
 | 分面（facetRect / repeatMatrix） | 每格一个视图，像素布局 | 整组先量出每格四边留白（坐标轴、行列标题），每列取左右最大、每行取上下最大，剩下的宽高按权重（`shareSize`）分给各格（取整余下的行列平分到网格两侧，整组居中），绘图区上下左右对齐；内部格子的坐标轴只留网格线；行标题横排在右侧（G2 竖排）；没有数据的格子不画坐标轴 | 竖排的字一行只有一个，长标题占满整列也读不完；逐格各留各的边会错位 |

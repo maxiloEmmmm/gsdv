@@ -385,7 +385,7 @@ impl Mark for Chord {
         if let Some(o) = label_style.as_obj_mut() {
             o.remove("text");
         }
-        let mut label = opt! {"text" => text, "position" => "outside"};
+        let mut label = opt! {"text" => text, "position" => "outside", "fontSize" => 10};
         label.merge(&label_style);
         let mut labels = vec![label];
         labels.extend(mark.get("nodeLabels").arr().iter().map(fix_expr));
@@ -409,6 +409,17 @@ impl Mark for Chord {
             "axis" => false,
             "legend" => false,
         };
+        // G2：给标签留 20px，外半径 = (短边 - 20) / 短边（短边取视图的粗略绘图区，prepare 记在 `_roughSize`）。
+        let rough = mark.get("_roughSize").arr();
+        let min_len = rough
+            .iter()
+            .filter_map(Opt::num)
+            .fold(f64::INFINITY, f64::min);
+        let outer_radius = if min_len.is_finite() && min_len > 40.0 {
+            (min_len - 20.0) / min_len
+        } else {
+            0.9
+        };
         let mut ne = opt! {"x" => "x", "y" => "y", "series" => "_series", "key" => key.as_str()};
         ne.merge(&node_encode);
         ne.obj_mut().set("color", color_or(&node_encode, &key));
@@ -420,7 +431,7 @@ impl Mark for Chord {
             "style" => sub_object(style, "node"),
             "coordinate" => opt!{
                 "type" => "polar",
-                "outerRadius" => 0.9,
+                "outerRadius" => outer_radius,
                 "startAngle" => -std::f64::consts::PI * 2.0,
                 "endAngle" => 0.0,
             },

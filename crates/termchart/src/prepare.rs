@@ -1876,13 +1876,47 @@ fn build_mark(
     })
 }
 
+/// G2 `computeRoughPlotSize`：视图尺寸减去 margin（默认 16）、padding（`'auto'` 按 20，没写按 0）
+/// 与 inset。复合 mark 在推断组件之前按它布局（G2 把它作为 `context.width / height` 传给复合 mark）。
+fn rough_plot_size(opts: &Opt, width: f64, height: f64) -> (f64, f64) {
+    let side = |prefix: &str, s: &str, default: f64| -> f64 {
+        let v = opts.get(&format!("{prefix}{s}"));
+        let v = if v.is_null() { opts.get(prefix) } else { v };
+        match v {
+            Opt::Str(t) if &**t == "auto" => 20.0,
+            o => o.num().unwrap_or(default),
+        }
+    };
+    let total = |s1: &str, s2: &str| {
+        ["margin", "padding", "inset"]
+            .iter()
+            .map(|p| {
+                let d = if *p == "margin" { 16.0 } else { 0.0 };
+                side(p, s1, d) + side(p, s2, d)
+            })
+            .sum::<f64>()
+    };
+    (
+        (width - total("Left", "Right")).max(1.0),
+        (height - total("Top", "Bottom")).max(1.0),
+    )
+}
+
+fn uses_rough_size(m: &Opt, registry: &Registry) -> bool {
+    m.get("type")
+        .str()
+        .is_some_and(|t| matches!(t, "pack" | "chord") && registry.has(t))
+}
+
 /// 把一个标准视图准备好：mark 变换 + 比例尺推断。
 fn prepare_view(
     view: StdView,
     index: usize,
     registry: &Registry,
     root_theme: &Theme,
+    canvas: (f64, f64),
 ) -> Result<ViewPrep, SpecError> {
+    let rough = rough_plot_size(&view.opts, view.area.w * canvas.0, view.area.h * canvas.1);
     let key: Arc<str> = view
         .opts
         .get("key")
@@ -1901,6 +1935,12 @@ fn prepare_view(
         let impl_ = registry
             .get(ty)
             .ok_or_else(|| crate::check::unknown_type(&format!("{p}.type"), ty, registry))?;
+        // 复合 mark 按 G2 的粗略绘图区尺寸布局（pack 的 `layout.size`、chord 的外半径）。
+        let mut m = m;
+        if uses_rough_size(&m, registry) && m.get("_roughSize").is_null() {
+            m.obj_mut()
+                .set("_roughSize", Opt::from(vec![rough.0, rough.1]));
+        }
         let children = impl_.expand(&m);
         if children.is_empty() {
             flat.push((m, p));
@@ -1929,9 +1969,22 @@ fn prepare_view(
         let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
         keys[mi].get(prefix)
     };
+    // 坐标系：G2 `[...markCoordinates, viewCoordinate].reduceRight(deepMix)`——mark 覆盖视图，
+    // 靠前的 mark 覆盖靠后的。
+    for m in marks.iter().rev() {
+        let mv = m.state.opts.get("coordinate");
+        if mv.is_null() {
+            continue;
+        }
+        let merged = if mv.is_false() || opts.get("coordinate").is_false() {
+            Opt::Bool(false)
+        } else {
+            opts.get("coordinate").merged(mv)
+        };
+        opts.obj_mut().set("coordinate", merged);
+    }
     for (mi, m) in marks.iter().enumerate() {
         for k in [
-            "coordinate",
             "interaction",
             "labelTransform",
             "title",
@@ -2263,17 +2316,17 @@ pub fn prepare(root: &Opt, registry: &Registry) -> Result<Prepared, SpecError> {
     };
     check_tree(spec, "$")?;
     expand(spec, Area::FULL, &Opt::Null, "$", registry, &mut views)?;
-    let mut prepared = Vec::with_capacity(views.len());
-    for (i, v) in views.into_iter().enumerate() {
-        prepared.push(prepare_view(v, i, registry, &theme)?);
-    }
-    sync_facet_scales(&mut prepared);
     // text 的 px 位置、偏移、换行宽度按 G2 画布尺寸（`width` / `height`，默认 640×480，
     // 与 spaceLayer 的换算一致）折算成绘图区的比例：视图在画布里占多大，就按多大的像素算。
     let (cw, ch) = (
         spec.get("width").num().unwrap_or(640.0).max(1.0),
         spec.get("height").num().unwrap_or(480.0).max(1.0),
     );
+    let mut prepared = Vec::with_capacity(views.len());
+    for (i, v) in views.into_iter().enumerate() {
+        prepared.push(prepare_view(v, i, registry, &theme, (cw, ch))?);
+    }
+    sync_facet_scales(&mut prepared);
     for v in &mut prepared {
         // cartesian3D：相机、光源、深度与画布宽（深度按画布宽折算）在根节点上（G2 的 Chart 选项与
         // G 相机调用，转换工具记录成 `camera` / `light` / `depth`）。

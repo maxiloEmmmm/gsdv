@@ -285,11 +285,24 @@ fn layout_view(
         top: vo.get("marginTop").num().unwrap_or(margin_all) as f32,
         bottom: vo.get("marginBottom").num().unwrap_or(margin_all) as f32,
     };
+    // G2 的 `padding` 只认数字（或 'auto'）：数组形式（termchart 的扩展，终端照用）在 G2 里按自动留白算，
+    // 只有分边的 `paddingLeft` 等生效。
+    let g2_pad = |side: usize| {
+        if matches!(vo.get("padding"), Opt::Arr(_))
+            && vo
+                .get(["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"][side])
+                .is_null()
+        {
+            None
+        } else {
+            termchart::layout::side_padding(vo, side).map(|v| v as f32)
+        }
+    };
     let padding: Sides<Option<f32>> = Sides {
-        left: termchart::layout::side_padding(vo, 3).map(|v| v as f32),
-        right: termchart::layout::side_padding(vo, 1).map(|v| v as f32),
-        top: termchart::layout::side_padding(vo, 0).map(|v| v as f32),
-        bottom: termchart::layout::side_padding(vo, 2).map(|v| v as f32),
+        left: g2_pad(3),
+        right: g2_pad(1),
+        top: g2_pad(0),
+        bottom: g2_pad(2),
     };
     let (width, height) = (rect.width(), rect.height());
     // 极坐标：按圆弧标签算 inset（G2 computeInset）。
@@ -845,6 +858,20 @@ fn infer_components(
         }
         let mut c = Comp::new(ck, side, 1.0, 12.0, style);
         c.scales = members.clone();
+        // G2 图例的 defaultPadding：分类 12，连续 [横 20, 竖 10]；组名默认按位置（`legend-top` 等），
+        // `group: 'independent'` 不成组。
+        let horizontal_side = matches!(side, Side::Top | Side::Bottom);
+        c.padding = lo.get("padding").num().unwrap_or(match ck {
+            CompKind::LegendCategory => 12.0,
+            _ if horizontal_side => 20.0,
+            _ => 10.0,
+        }) as f32;
+        c.group = match lo.get("group") {
+            Opt::Str(g) if &**g == "independent" => None,
+            Opt::Str(g) => Some(g.to_string()),
+            _ if side.padding_area() => Some(format!("legend-{side:?}")),
+            _ => None,
+        };
         if ck != CompKind::LegendCategory {
             c.length = Some(lo.get("length").num().unwrap_or(200.0) as f32);
         } else if let Some(l) = lo.get("length").num() {
@@ -1140,50 +1167,59 @@ fn default_size(c: &Comp) -> f32 {
     }
 }
 
-/// G2 groupComponents：同一侧的图例在放得下时合成一组（成员共用厚度，沿长度方向并排）。
+/// G2 groupComponents（computePadding 里带交叉长度的那次）：同组成员的长度合计放得下时合成一组，
+/// 没有长度的成员均分剩余长度；放不下时整组改为独立组件。
 fn group_components(comps: &mut [Comp], members: &[usize], cross: f32) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
-    let legends: Vec<usize> = members
-        .iter()
-        .copied()
-        .filter(|&i| comps[i].kind.is_legend())
-        .collect();
-    let mut grouped = false;
-    if legends.len() > 1 {
-        let total: f32 = legends.iter().filter_map(|&i| comps[i].length).sum();
-        if total <= cross {
-            let empty = legends
-                .iter()
-                .filter(|&&i| comps[i].length.is_none())
-                .count();
-            if empty > 0 {
-                let each = (cross - total) / empty as f32;
-                for &i in &legends {
-                    if comps[i].length.is_none() {
-                        comps[i].length = Some(each);
-                    }
-                }
+    for &i in members {
+        let key = comps[i].group.clone();
+        match groups
+            .iter_mut()
+            .find(|g| key.is_some() && comps[g.members[0]].group == key)
+        {
+            Some(g) => {
+                g.members.push(i);
+                g.order = g.order.max(comps[i].order);
             }
-            grouped = true;
+            None => groups.push(Group {
+                members: vec![i],
+                order: comps[i].order,
+            }),
         }
     }
-    for &i in members {
-        if grouped
-            && comps[i].kind.is_legend()
-            && let Some(g) = groups
-                .iter_mut()
-                .find(|g| comps[g.members[0]].kind.is_legend())
-        {
-            g.members.push(i);
-            g.order = g.order.max(comps[i].order);
+    let mut out = Vec::new();
+    for g in groups {
+        if g.members.len() < 2 {
+            out.push(g);
             continue;
         }
-        groups.push(Group {
-            members: vec![i],
-            order: comps[i].order,
-        });
+        let total: f32 = g.members.iter().filter_map(|&i| comps[i].length).sum();
+        if total > cross {
+            for &i in &g.members {
+                comps[i].group = None;
+                out.push(Group {
+                    members: vec![i],
+                    order: comps[i].order,
+                });
+            }
+            continue;
+        }
+        let empty = g
+            .members
+            .iter()
+            .filter(|&&i| comps[i].length.is_none())
+            .count();
+        if empty > 0 {
+            let each = (cross - total) / empty as f32;
+            for &i in &g.members {
+                if comps[i].length.is_none() {
+                    comps[i].length = Some(each);
+                }
+            }
+        }
+        out.push(g);
     }
-    groups
+    out
 }
 
 fn tick_texts_for(c: &Comp, scales: &[Scale]) -> Vec<(Value, f64, String)> {
@@ -1547,42 +1583,42 @@ fn place_components(
             ),
         };
         let large_start = x0 + margin.left;
-        // 图例成组：同一侧的图例共用一行（主方向同一位置），沿交叉方向并排。
-        let legend_members: Vec<usize> = members
-            .iter()
-            .copied()
-            .filter(|&i| comps[i].kind.is_legend())
-            .collect();
-        let group_legends = legend_members.len() > 1
-            && legend_members
-                .iter()
-                .all(|&i| comps[i].size == comps[legend_members[0]].size);
+        // G2 groupComponents：同一组（默认同一侧的图例）合成一个单元，厚度取最大、order 取最大，
+        // 再和其他组件一起按 order 由内向外排。
+        let mut units: Vec<(f64, Vec<usize>)> = Vec::new();
+        for &i in &members {
+            let key = comps[i].group.clone();
+            match units
+                .iter_mut()
+                .find(|u| key.is_some() && comps[u.1[0]].group == key)
+            {
+                Some(u) => {
+                    u.0 = u.0.max(comps[i].order);
+                    u.1.push(i);
+                }
+                None => units.push((comps[i].order, vec![i])),
+            }
+        }
+        units.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut start = if reverse {
             main_start + main_size
         } else {
             main_start
         };
-        let mut placed_group = false;
-        for &i in &members {
-            let is_legend = comps[i].kind.is_legend();
-            if group_legends && is_legend && placed_group {
-                continue;
-            }
-            let size = comps[i].size;
-            let cp = if group_legends && is_legend {
-                legend_members
-                    .iter()
-                    .map(|&j| comps[j].cross_padding)
-                    .fold(0.0, f32::max)
-            } else {
-                comps[i].cross_padding
-            };
+        for (_, unit) in &units {
+            let first = unit[0];
+            let size = unit.iter().map(|&i| comps[i].size).fold(0.0, f32::max);
+            let cp = unit
+                .iter()
+                .map(|&i| comps[i].cross_padding)
+                .fold(0.0, f32::max);
             let main = if reverse {
                 start - size - cp
             } else {
                 start + cp
             };
-            let (cs, csize) = if vertical && comps[i].kind.is_large() {
+            let large = unit.len() > 1 || comps[first].kind.is_large();
+            let (cs, csize) = if vertical && large {
                 (large_start, plot_width)
             } else {
                 (cross_start, cross_size)
@@ -1592,22 +1628,51 @@ fn place_components(
             } else {
                 Rect::from_min_size(pos2(main, cs), vec2(size, csize))
             };
-            if group_legends && is_legend {
-                placed_group = true;
-                // 成组：交叉方向按各自长度依次排开（flex-start）。
-                let mut at = if vertical { bbox.min.x } else { bbox.min.y };
-                let n = legend_members.len() as f32;
-                for &j in &legend_members {
-                    let len = comps[j].length.unwrap_or(csize / n);
+            if unit.len() > 1 {
+                // 组内沿交叉方向依次排开：每个成员占自己的长度（没有长度时均分），成员之间隔各自的 padding；
+                // 整组按成员的 `layout.justifyContent` 对齐（默认 flex-start）。
+                let step = csize / unit.len() as f32;
+                let justify = unit
+                    .iter()
+                    .rev()
+                    .find_map(|&i| comps[i].style.at("layout.justifyContent").str())
+                    .unwrap_or("flex-start")
+                    .to_string();
+                let lens: Vec<f32> = unit
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &i)| {
+                        comps[i].length.unwrap_or(step)
+                            + if k + 1 == unit.len() {
+                                0.0
+                            } else {
+                                comps[i].padding
+                            }
+                    })
+                    .collect();
+                let diff = csize - lens.iter().sum::<f32>();
+                let offset = match justify.as_str() {
+                    "center" => diff / 2.0,
+                    "flex-start" | "start" | "left" | "top" => 0.0,
+                    _ => diff,
+                };
+                let mut at = if vertical { bbox.min.x } else { bbox.min.y } + offset;
+                for (k, &j) in unit.iter().enumerate() {
+                    let gap = if k + 1 == unit.len() {
+                        0.0
+                    } else {
+                        comps[j].padding
+                    };
+                    let len = lens[k] - gap;
                     comps[j].bbox = if vertical {
                         Rect::from_min_size(pos2(at, bbox.min.y), vec2(len, size))
                     } else {
                         Rect::from_min_size(pos2(bbox.min.x, at), vec2(size, len))
                     };
-                    at += len;
+                    at += lens[k];
                 }
             } else {
-                comps[i].bbox = bbox;
+                comps[first].bbox = bbox;
             }
             start += (size + cp) * if reverse { -1.0 } else { 1.0 };
         }
