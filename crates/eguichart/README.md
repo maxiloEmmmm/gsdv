@@ -101,7 +101,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU 全量重画（层缓存失效那一帧） | 约 90 ms（P5 起 100 万点散点自动走密度：后台 0.12 s、GPU buffer 4.1 MB，缓存失效帧是累积 + 着色） |
 | GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
-1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 25 ms）：
+1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 35 ms，目标 25 ms）：
 
 | 1000 万点 | 散点（密度） | 折线 | 面积 |
 |---|---:|---:|---:|
@@ -112,7 +112,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU buffer | 40 MB | 0.2 MB | 0.7 MB |
 | 静止帧 UI 线程 p50 / p99（关卡 p99 ≤ 80 µs） | 2.0 / 2.7 µs | 2.5 / 3.7 µs | 1.6 / 1.8 µs |
 | 场景到达后第一帧（`accept_scene` + `show_scene`） | 24 µs | 24 µs | 20 µs |
-| GPU 密度 pass（缓存失效那一帧；关卡取最小值 ≤ 25 ms） | 最小 22.0 ms，p50 25.5 ms | — | — |
+| GPU 密度 pass（缓存失效那一帧，10 次的最小值；目标 25 ms，关卡 35 ms） | 22.0 ms（各次运行 19.6～30 ms），p50 25～34 ms | — | — |
 | GPU 静止帧（层缓存贴图） | 0.65 ms | 0.87 ms | 0.70 ms |
 
 **列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`
