@@ -31,6 +31,10 @@ pub enum PipelineKind {
     Segments,
     /// 层缓存纹理贴回屏幕（预乘 alpha）。
     Blit,
+    /// 圆角矩形：实例化四边形 + SDF（[`scene::RectInstance`]）。
+    Rects,
+    /// 扇形 / 扇环：实例化四边形 + SDF（[`scene::SectorInstance`]）。
+    Sectors,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +65,8 @@ pub struct ChartGpu {
     /// MSAA 采样数（与 egui 的渲染 pass 一致）。
     pub sample_count: u32,
     pipelines: Arc<Mutex<Pipelines>>,
+    /// 层缓存纹理的显存预算（所有图共用，按最近使用回收）。
+    pub(crate) cache_budget: Arc<scene::CacheBudget>,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -136,6 +142,7 @@ impl ChartGpu {
             target_format,
             sample_count: sample_count.max(1),
             pipelines: Arc::default(),
+            cache_budget: Arc::default(),
         }
     }
 
@@ -270,6 +277,8 @@ impl ChartGpu {
             PipelineKind::Points,
             PipelineKind::Segments,
             PipelineKind::Blit,
+            PipelineKind::Rects,
+            PipelineKind::Sectors,
         ] {
             self.pipeline(kind);
         }
@@ -307,6 +316,24 @@ impl ChartGpu {
                     array_stride: std::mem::size_of::<scene::PointInstance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &POINT_ATTRS,
+                },
+            ),
+            PipelineKind::Rects => (
+                "eguichart rects",
+                include_str!("rects.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::RectInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &RECT_ATTRS,
+                },
+            ),
+            PipelineKind::Sectors => (
+                "eguichart sectors",
+                include_str!("sectors.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::SectorInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SECTOR_ATTRS,
                 },
             ),
             PipelineKind::Segments => (
@@ -594,6 +621,14 @@ const POINT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
 ];
 const SEGMENT_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2, 4 => Float32, 5 => Uint32, 6 => Uint32
+];
+
+const RECT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Uint32, 5 => Uint32
+];
+const SECTOR_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32, 5 => Float32,
+    6 => Uint32, 7 => Uint32
 ];
 
 /// 设备类型排序：独显 → 集显 → 虚拟 / 其他 → 软件。

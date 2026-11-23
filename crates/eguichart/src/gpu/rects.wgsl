@@ -1,0 +1,80 @@
+// 圆角矩形：实例化四边形 + 片元 SDF（interval / cell / rect、图例与标签背景，即 Prim::Rect）。
+// 每个实例 48 B：外框（局部坐标，已按 egui `tessellate_rect` 的规则取整到物理像素、按描边外扩）、四角外半径
+// （左上、右上、右下、左下）、描边宽、填充色、描边色。描边在外框内侧（egui 把 Middle 描边外扩后按 Inside 画）；
+// 填充是内缩 `stroke_width` 后的圆角矩形。
+
+struct Inst {
+    @location(0) min: vec2<f32>,
+    @location(1) max: vec2<f32>,
+    @location(2) radius: vec4<f32>,
+    @location(3) stroke_width: f32,
+    @location(4) fill: u32,
+    @location(5) stroke: u32,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    // 相对矩形中心的偏移（屏幕逻辑像素）。
+    @location(0) local: vec2<f32>,
+    @location(1) @interpolate(flat) half: vec2<f32>,
+    @location(2) @interpolate(flat) radius: vec4<f32>,
+    @location(3) @interpolate(flat) stroke_width: f32,
+    @location(4) @interpolate(flat) fill: vec4<f32>,
+    @location(5) @interpolate(flat) stroke: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VertexOutput {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
+        vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    );
+    let a = to_screen(inst.min);
+    let b = to_screen(inst.max);
+    let center = (a + b) * 0.5;
+    let half = abs(b - a) * 0.5;
+    let pad = 1.5 / view.ppp;
+    let local = corners[vi] * (half + vec2<f32>(pad));
+    var out: VertexOutput;
+    out.position = screen_to_clip(center + local);
+    out.local = local;
+    out.half = half;
+    out.radius = inst.radius;
+    out.stroke_width = inst.stroke_width;
+    out.fill = unpack_color(inst.fill);
+    out.stroke = unpack_color(inst.stroke);
+    return out;
+}
+
+// 圆角矩形的有符号距离（内负外正）；半径按象限取（屏幕 y 向下：左上、右上、右下、左下）。
+fn sd_round_box(p: vec2<f32>, half: vec2<f32>, radius: vec4<f32>) -> f32 {
+    var r = radius.x;
+    if p.x > 0.0 && p.y <= 0.0 {
+        r = radius.y;
+    } else if p.x > 0.0 && p.y > 0.0 {
+        r = radius.z;
+    } else if p.x <= 0.0 && p.y > 0.0 {
+        r = radius.w;
+    }
+    r = min(r, min(half.x, half.y));
+    let q = abs(p) - half + vec2<f32>(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let p = in.local;
+    let cov_out = coverage(sd_round_box(p, in.half, in.radius));
+    if in.stroke_width <= 0.0 {
+        return in.fill * cov_out;
+    }
+    let sw = in.stroke_width;
+    let inner_half = in.half - vec2<f32>(sw);
+    var cov_in = 0.0;
+    if inner_half.x > 0.0 && inner_half.y > 0.0 {
+        let inner_r = max(in.radius - vec4<f32>(sw), vec4<f32>(0.0));
+        cov_in = coverage(sd_round_box(p, inner_half, inner_r));
+    }
+    let s = in.stroke * max(cov_out - cov_in, 0.0);
+    return s + in.fill * cov_in;
+}

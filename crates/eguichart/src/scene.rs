@@ -42,6 +42,12 @@ pub trait Sink<'a> {
     fn marker(&mut self, _marker: &Marker) -> bool {
         false
     }
+    /// 扇形 / 扇环（极坐标 interval：饼、环、玫瑰、径向柱）。`pts` 是 CPU 路径要画的多边形（填充后描边闭合线，
+    /// `stroke` 是描边线型，只有实线）。返回 `true` 表示已记录（[`SceneSink`] 记录成 [`Prim::Sector`]，GPU 后端用
+    /// 扇形 SDF 实例画）；默认返回 `false`，调用方照旧画多边形（CPU 路径逐字节不变）。
+    fn sector(&mut self, _sector: &Sector, _pts: &[Pos2], _stroke: Option<&LineStyle>) -> bool {
+        false
+    }
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
@@ -157,6 +163,28 @@ pub struct Marker {
     pub stroke: Option<(f32, Color32)>,
 }
 
+/// 扇形 / 扇环：圆心、内外半径、起止角（屏幕坐标下 `atan2(y, x)`，y 向下；`a1 > a0`，
+/// `a1 - a0 ≥ 2π` 为整环）、圆角（G2 `radius`，d3 `arc().cornerRadius` 的语义）与已解析的填充 / 描边。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sector {
+    /// 圆心。
+    pub center: Pos2,
+    /// 内半径。
+    pub r0: f32,
+    /// 外半径。
+    pub r1: f32,
+    /// 起始角（弧度）。
+    pub a0: f32,
+    /// 终止角（弧度）。
+    pub a1: f32,
+    /// 圆角半径。
+    pub corner: f32,
+    /// 填充。
+    pub fill: Option<Color32>,
+    /// 描边（宽度、颜色；居中于边）。
+    pub stroke: Option<(f32, Color32)>,
+}
+
 /// 一个图元（[`SceneSink`] 记录、[`SceneIr::replay`] 重放）。颜色是记录时的原值，
 /// 整体不透明度由前面的 [`Prim::Alpha`] 给出（文字、图片、`fill_with` 记录时已乘上）。
 #[derive(Clone, Debug)]
@@ -169,6 +197,15 @@ pub enum Prim {
     Shape(Shape),
     /// 一批点标记（连续记录的标记合成一批）。
     Markers(Vec<Marker>),
+    /// 扇形（CPU 重放时画 `pts` 多边形：填充、再按 `stroke` 描边闭合线）。
+    Sector {
+        /// 扇形参数（GPU）。
+        sector: Sector,
+        /// CPU 路径的多边形。
+        pts: Vec<Pos2>,
+        /// CPU 路径的描边线型。
+        stroke: Option<LineStyle>,
+    },
     /// 记录时已细分好的网格（`fill_with`：按点着色的闭包不能记录），并进当前批次。
     Mesh(Mesh),
     /// 多边形填充。
@@ -273,6 +310,18 @@ pub fn replay_prim(prim: &Prim, sink: &mut dyn Sink<'_>) {
         Prim::Markers(list) => {
             for m in list {
                 crate::shape::draw_marker(sink, m);
+            }
+        }
+        Prim::Sector {
+            sector,
+            pts,
+            stroke,
+        } => {
+            if let Some(c) = sector.fill {
+                sink.fill(pts, c);
+            }
+            if let Some(ls) = stroke {
+                sink.stroke(pts, true, ls);
             }
         }
         Prim::Mesh(m) => sink.append_mesh(m),
@@ -390,6 +439,14 @@ impl<'a> Sink<'a> for SceneSink<'a> {
         } else {
             self.push(Prim::Markers(vec![*marker]));
         }
+        true
+    }
+    fn sector(&mut self, sector: &Sector, pts: &[Pos2], stroke: Option<&LineStyle>) -> bool {
+        self.push(Prim::Sector {
+            sector: *sector,
+            pts: pts.to_vec(),
+            stroke: stroke.cloned(),
+        });
         true
     }
     fn append_mesh(&mut self, mesh: &Mesh) {

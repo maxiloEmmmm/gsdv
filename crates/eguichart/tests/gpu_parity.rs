@@ -166,6 +166,11 @@ fn gpu_matches_cpu_when_chart_is_not_at_origin() {
         ("offset_scatter_2k", scatter_spec(2000)),
         ("offset_scatter_30k_cached", scatter_spec(30_000)),
         ("offset_lines", lines_spec()),
+        // 2.5 万个圆角矩形（超过层缓存阈值）：矩形 SDF 进缓存纹理。
+        ("offset_cells_25k_cached", cells_spec(160)),
+        ("offset_pie", p3_spec("pie")),
+        ("offset_geo_holes", p3_spec("geo_holes")),
+        ("offset_sankey", p3_spec("sankey")),
     ] {
         let mut cpu_chart = Chart::from_json(&spec).expect(name);
         let cpu = off.render(
@@ -304,4 +309,329 @@ fn gpu_points_and_lines_match_cpu_within_tolerance() {
         }
     }
     assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+// ---- P3：矩形、扇形、面积、多边形与组合 mark ----
+
+fn cat_rows(n: usize, series: usize) -> String {
+    let mut rows = Vec::new();
+    for i in 0..n {
+        for s in 0..series {
+            rows.push(format!(
+                r##"{{"m":"M{i}","v":{},"s":"s{s}"}}"##,
+                12 + (i * 7 + s * 11) % 30
+            ));
+        }
+    }
+    rows.join(",")
+}
+
+fn p3_cases() -> Vec<(&'static str, String)> {
+    let one = cat_rows(10, 1);
+    let three = cat_rows(8, 3);
+    let pie = cat_rows(7, 1);
+    let cells: Vec<String> = (0..12)
+        .flat_map(|x| {
+            (0..8).map(move |y| {
+                format!(
+                    r##"{{"x":"x{x}","y":"y{y}","v":{}}}"##,
+                    (x * 5 + y * 3) % 17
+                )
+            })
+        })
+        .collect();
+    let cells = cells.join(",");
+    let hist: Vec<String> = (0..400)
+        .map(|i| {
+            format!(
+                r##"{{"v":{:.3}}}"##,
+                ((i as f64) * 0.7).sin() * 20.0 + (i % 13) as f64
+            )
+        })
+        .collect();
+    let hist = hist.join(",");
+    let area: Vec<String> = (0..3)
+        .flat_map(|s| {
+            (0..60).map(move |i| {
+                let y = ((i as f64) * 0.2 + s as f64).sin() * 8.0 + 12.0 + (i % 4) as f64;
+                format!(r##"{{"x":{i},"y":{y:.3},"s":"s{s}"}}"##)
+            })
+        })
+        .collect();
+    let area = area.join(",");
+    let speeds: Vec<String> = (0..90)
+        .map(|i| {
+            let outlier = if i % 17 == 0 { 25.0 } else { 0.0 };
+            format!(
+                r##"{{"g":"g{}","v":{:.2}}}"##,
+                i % 3,
+                ((i as f64) * 1.3).sin() * 10.0 + (i % 3) as f64 * 6.0 + outlier
+            )
+        })
+        .collect();
+    let speeds = speeds.join(",");
+    let links = r#"[{"source":"Coal","target":"Power","value":10},{"source":"Gas","target":"Power","value":6},
+        {"source":"Power","target":"Homes","value":9},{"source":"Power","target":"Industry","value":7}]"#;
+    vec![
+        (
+            "bars_rounded_stroke",
+            format!(
+                r##"{{"type":"interval","data":[{one}],"encode":{{"x":"m","y":"v"}},
+                   "style":{{"radiusTopLeft":8,"radiusTopRight":8,"stroke":"#1f2937","lineWidth":1.5,"fillOpacity":0.85}}}}"##
+            ),
+        ),
+        (
+            "bars_stacked",
+            format!(
+                r##"{{"type":"interval","data":[{three}],"encode":{{"x":"m","y":"v","color":"s"}},
+                   "transform":[{{"type":"stackY"}}],"style":{{"radius":3}}}}"##
+            ),
+        ),
+        (
+            "bars_grouped_transposed",
+            format!(
+                r##"{{"type":"interval","data":[{three}],"encode":{{"x":"m","y":"v","color":"s"}},
+                   "coordinate":{{"transform":[{{"type":"transpose"}}]}},
+                   "transform":[{{"type":"dodgeX"}}],"style":{{"stroke":"#ffffff","lineWidth":1}}}}"##
+            ),
+        ),
+        (
+            "cell_heatmap",
+            format!(
+                r##"{{"type":"cell","data":[{cells}],"encode":{{"x":"x","y":"y","color":"v"}},"style":{{"inset":1}}}}"##
+            ),
+        ),
+        (
+            "rect_histogram",
+            format!(
+                r##"{{"type":"rect","data":[{hist}],"encode":{{"x":"v","y":"count"}},
+                   "transform":[{{"type":"binX","y":"count","thresholds":30}}],"style":{{"inset":0.5}}}}"##
+            ),
+        ),
+        (
+            "pie",
+            format!(
+                r##"{{"type":"interval","data":[{pie}],"encode":{{"y":"v","color":"m"}},
+                   "transform":[{{"type":"stackY"}}],"coordinate":{{"type":"theta"}},
+                   "style":{{"stroke":"#ffffff","lineWidth":1}},"legend":false}}"##
+            ),
+        ),
+        (
+            "donut",
+            format!(
+                r##"{{"type":"interval","data":[{pie}],"encode":{{"y":"v","color":"m"}},
+                   "transform":[{{"type":"stackY"}}],"coordinate":{{"type":"theta","innerRadius":0.55}},
+                   "style":{{"fillOpacity":0.8}},"legend":false}}"##
+            ),
+        ),
+        (
+            "rose",
+            format!(
+                r##"{{"type":"interval","data":[{one}],"encode":{{"x":"m","y":"v","color":"m"}},
+                   "coordinate":{{"type":"polar"}},"style":{{"stroke":"#1f2937","lineWidth":1}},"legend":false}}"##
+            ),
+        ),
+        (
+            "radial_bar",
+            format!(
+                r##"{{"type":"interval","data":[{one}],"encode":{{"x":"m","y":"v"}},
+                   "coordinate":{{"type":"radial","innerRadius":0.2,"endAngle":3.14159}}}}"##
+            ),
+        ),
+        (
+            "area_stacked",
+            format!(
+                r##"{{"type":"area","data":[{area}],"encode":{{"x":"x","y":"y","color":"s"}},
+                   "transform":[{{"type":"stackY"}}],"style":{{"fillOpacity":0.7}}}}"##
+            ),
+        ),
+        (
+            "polygon_concave",
+            r##"{"type":"polygon","data":[
+                {"k":"a","x":[0,4,4,2,0],"y":[0,0,4,1,4]},
+                {"k":"b","x":[5,9,9,7,7,5],"y":[0,0,2,2,4,4]}],
+                "encode":{"x":"x","y":"y","color":"k"},"style":{"fillOpacity":0.8,"stroke":"#111827","lineWidth":1}}"##
+                .to_string(),
+        ),
+        (
+            "boxplot",
+            format!(
+                r##"{{"type":"boxplot","data":[{speeds}],"encode":{{"x":"g","y":"v","color":"g"}}}}"##
+            ),
+        ),
+        (
+            "funnel",
+            format!(
+                r##"{{"type":"interval","data":[{pie}],"encode":{{"x":"m","y":"v","color":"m","shape":"funnel"}},
+                   "coordinate":{{"transform":[{{"type":"transpose"}}]}},
+                   "transform":[{{"type":"symmetryY"}}],"axis":false,"legend":false}}"##
+            ),
+        ),
+        (
+            "link",
+            r##"{"type":"link","data":[{"x":1,"a":0,"b":10},{"x":2,"a":2,"b":8},{"x":3,"a":4,"b":6}],
+                "encode":{"x":["x","x"],"y":["a","b"]},"style":{"lineWidth":2,"stroke":"#2563eb"},
+                "axis":false}"##
+                .to_string(),
+        ),
+        (
+            "vector",
+            r##"{"type":"vector","data":[{"x":1,"y":1,"r":0,"s":20},{"x":2,"y":2,"r":45,"s":30},
+                {"x":3,"y":1,"r":120,"s":25},{"x":4,"y":3,"r":250,"s":35}],
+                "encode":{"x":"x","y":"y","rotate":"r","size":"s"},"style":{"lineWidth":1.5},
+                "axis":false}"##
+                .to_string(),
+        ),
+        (
+            "sankey",
+            format!(r##"{{"type":"sankey","data":{{"value":{{"links":{links}}}}}}}"##),
+        ),
+        (
+            "chord",
+            format!(r##"{{"type":"chord","data":{{"value":{{"links":{links}}}}}}}"##),
+        ),
+        (
+            "geo_holes",
+            r##"{"type":"geoPath","coordinate":{"type":"equirectangular"},"legend":false,
+                "data":[{"type":"Feature","id":1,"properties":{"name":"ring"},
+                  "geometry":{"type":"Polygon","coordinates":[[[0,0],[0,20],[30,20],[30,0],[0,0]],[[5,5],[12,5],[12,15],[5,15],[5,5]]]}},
+                  {"type":"Feature","id":2,"properties":{"name":"multi"},
+                  "geometry":{"type":"MultiPolygon","coordinates":[[[[35,0],[50,10],[35,20],[42,10],[35,0]]],[[[52,0],[60,0],[60,8],[52,8],[52,0]]]]}}],
+                "encode":{"color":"properties.name"},"style":{"stroke":"#111827","lineWidth":0.5}}"##
+                .to_string(),
+        ),
+    ]
+}
+
+/// 渲染一个用例（GPU 画 `frames` 帧，取最后一帧）：返回严格分、容差分、实例数、"GPU 层 / 层"。
+fn p3_spec(name: &str) -> String {
+    p3_cases()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| s)
+        .expect("case")
+}
+
+/// `n × n` 的热力图（每格一个圆角矩形实例，细白描边）。不透明填充：几个物理像素大小的半透明矩形，epaint
+/// 的填充羽化与内侧描边相互重叠（叠两次、偏深），SDF 没有重叠，差异与层缓存无关。
+fn cells_spec(n: usize) -> String {
+    let mut rows = Vec::with_capacity(n * n);
+    for x in 0..n {
+        for y in 0..n {
+            rows.push(format!(
+                r##"{{"x":{x},"y":{y},"v":{}}}"##,
+                (x * 7 + y * 13) % 23
+            ));
+        }
+    }
+    format!(
+        r##"{{"type":"cell","data":[{}],"encode":{{"x":"x","y":"y","color":"v"}},"axis":false,"legend":false,
+            "scale":{{"x":{{"type":"band"}},"y":{{"type":"band"}}}},"style":{{"fillOpacity":1,"radius":1,"stroke":"#ffffff","lineWidth":0.5}}}}"##,
+        rows.join(",")
+    )
+}
+
+fn run_case(
+    off: &mut Offscreen,
+    goff: &mut GpuOffscreen,
+    name: &str,
+    spec: &str,
+    scale: f32,
+    frames: usize,
+) -> (f64, f64, [usize; 5], String) {
+    let state = ChartState::default();
+    let mut cpu_chart = Chart::from_json(spec).expect(name);
+    let cpu = off.render(
+        &mut cpu_chart,
+        480,
+        300,
+        &state,
+        std::time::Instant::now(),
+        scale,
+    );
+    let mut gpu_chart = Chart::from_json(spec).expect(name);
+    let mut gpu_img = None;
+    for _ in 0..frames {
+        gpu_img = Some(
+            goff.render(off, &mut gpu_chart, 480, 300, &state, scale)
+                .expect("gpu render"),
+        );
+    }
+    let gpu_img = gpu_img.expect("frame");
+    let scene = gpu_chart.scene().expect("scene");
+    let g = scene.gpu.as_ref().expect("gpu scene");
+    let (strict, tolerant) = scores(&cpu, &gpu_img);
+    if let Some(dir) = std::env::var_os("EGUICHART_PARITY_DIR").map(std::path::PathBuf::from) {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = cpu.save_png(&dir.join(format!("{name}_{scale}_cpu.png")));
+        let _ = gpu_img.save_png(&dir.join(format!("{name}_{scale}_gpu.png")));
+    }
+    let layers = format!(
+        "{} / {}",
+        g.layers
+            .iter()
+            .filter(|l| matches!(l, eguichart::gpu::scene::SceneLayer::Gpu(_)))
+            .count(),
+        g.layers.len()
+    );
+    (strict, tolerant, g.counts, layers)
+}
+
+#[test]
+fn gpu_rects_sectors_areas_polygons_match_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let mut failures = Vec::new();
+    for (name, spec) in p3_cases() {
+        for scale in [2.0, 1.0] {
+            let (strict, tolerant, c, layers) =
+                run_case(&mut off, &mut goff, name, &spec, scale, 1);
+            println!(
+                "{name:<24} ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  points {} segments {} mesh vtx {} rects {} sectors {}  gpu layers / layers {layers}",
+                c[0], c[1], c[2], c[3], c[4]
+            );
+            if tolerant > 0.01 || strict > 0.12 {
+                failures.push(format!(
+                    "{name}@{scale}: strict {strict:.4} tolerant {tolerant:.4}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "GPU/CPU parity: {failures:?}");
+}
+
+/// 层缓存的显存预算：三张 25.6 MB 缓存的大图超出 64 MB 时回收最久没画的那张；它再被画时重新分配，图像不变。
+#[test]
+fn layer_cache_budget_evicts_least_recent_chart_and_reallocates() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let state = ChartState::default();
+    let spec = cells_spec(160);
+    let (w, h, ppp) = (1600, 1000, 2.0);
+    let cpu = {
+        let mut chart = Chart::from_json(&spec).expect("cells");
+        off.render(&mut chart, w, h, &state, std::time::Instant::now(), ppp)
+    };
+    let mut charts: Vec<Chart> = (0..3)
+        .map(|_| Chart::from_json(&spec).expect("cells"))
+        .collect();
+    for chart in &mut charts {
+        let _ = goff
+            .render(&mut off, chart, w, h, &state, ppp)
+            .expect("gpu render");
+    }
+    let budget = eguichart::gpu::scene::LAYER_CACHE_BUDGET;
+    let used = goff.gpu.layer_cache_bytes();
+    println!("layer cache bytes after 3 charts: {used}");
+    assert!(used <= budget, "{used} > {budget}");
+    // 第一张已被回收：再画时重新分配并重画缓存。
+    let img = goff
+        .render(&mut off, &mut charts[0], w, h, &state, ppp)
+        .expect("gpu render");
+    let (strict, tolerant) = scores(&cpu, &img);
+    println!("re-allocated cache strict {strict:.4} tolerant {tolerant:.4}");
+    assert!(goff.gpu.layer_cache_bytes() <= budget);
+    assert!(tolerant <= 0.01 && strict <= 0.12, "{strict} {tolerant}");
 }
