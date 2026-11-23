@@ -260,7 +260,9 @@ impl SceneJob {
             let t = Instant::now();
             let mut sink = TessSink::new(fonts, self.options.metrics, self.ppp, ir.base_clip);
             sink.images = Some(&self.images);
+            sink.enable_raster(Rect::from_min_size(Pos2::ZERO, self.size));
             ir.replay(&mut sink);
+            sink.end_raster();
             textures = std::mem::take(&mut sink.textures);
             let output = sink.finish();
             timings.tessellate = t.elapsed();
@@ -306,7 +308,8 @@ impl SceneJob {
 
 /// CPU 路径一张图细分出的网格上限（顶点 + 索引字节）。egui-wgpu 把一帧的全部网格放进一个顶点 buffer 和一个
 /// 索引 buffer，单个 buffer 超过设备上限（默认 256 MB）时 wgpu 校验失败、应用直接退出；几张 30 万行的大图同在视口
-/// 里就会超（实测：面积 + 柱各 30 万行，索引 buffer 355 MB）。超出时 CPU 路径只保留文字，在图中央写一行说明。
+/// 里就会超（实测：面积 + 柱各 30 万行，索引 buffer 355 MB）。超出时 CPU 路径把几何光栅化成一张图片
+/// （[`TessSink::enable_raster`]，后台线程），文字仍是矢量；没有纹理系统时只保留文字，在图中央写一行说明。
 pub const CPU_MESH_BUDGET_BYTES: usize = 64 << 20;
 
 /// 网格的（顶点数，索引数）。
@@ -499,6 +502,7 @@ pub(crate) fn render(
 ) -> (Output, bool, Vec<String>, Vec<egui::TextureHandle>) {
     let mut canvas = TessSink::new(fonts, options.metrics, ppp, local_clip(size));
     canvas.images = images;
+    canvas.enable_raster(Rect::from_min_size(Pos2::ZERO, size));
     let input = PaintInput {
         plan,
         styles: &plan.styles,
@@ -509,6 +513,7 @@ pub(crate) fn render(
     paint_plan(&input, &mut canvas);
     let pending = canvas.pending_images;
     let missing = std::mem::take(&mut canvas.missing_images);
+    canvas.end_raster();
     let textures = std::mem::take(&mut canvas.textures);
     (canvas.finish(), pending, missing, textures)
 }

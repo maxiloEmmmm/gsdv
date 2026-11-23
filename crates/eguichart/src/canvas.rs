@@ -145,7 +145,21 @@ pub struct TessSink<'a> {
     ppp: f32,
     /// 输出里引用的纹理（像素场、超大图的光栅）：输出被画完之前要一直持有。
     pub textures: Vec<egui::TextureHandle>,
+    /// 超大图光栅的范围（[`TessSink::enable_raster`]；`None` 时不限）。
+    raster_area: Option<Rect>,
+    /// 网格超过预算后，之后的几何都画进这里（文字、图片仍是形状）。
+    raster: Option<crate::raster::CpuRaster>,
+    /// `out` 里网格的字节数。
+    out_bytes: usize,
 }
+
+/// 网格的字节数（顶点 + 索引）。
+fn mesh_bytes(m: &Mesh) -> usize {
+    m.vertices.len() * std::mem::size_of::<egui::epaint::Vertex>() + m.indices.len() * 4
+}
+
+/// 光栅模式下当前批次的上限：超过就先画进光栅（内存有界）。
+const RASTER_CHUNK_BYTES: usize = 8 << 20;
 
 impl<'a> TessSink<'a> {
     /// 新画布。
@@ -171,7 +185,64 @@ impl<'a> TessSink<'a> {
             line_height: None,
             ppp: pixels_per_point,
             textures: Vec::new(),
+            raster_area: None,
+            raster: None,
+            out_bytes: 0,
         }
+    }
+
+    /// CPU 路径的超大图：输出的网格超过 [`crate::build::CPU_MESH_BUDGET_BYTES`] 时，已有的和之后的几何都在
+    /// 这里（后台线程）光栅化成一张 `area`（图表局部逻辑像素）大小的图片，文字、图片仍是矢量形状。
+    /// 没有这一步时 egui-wgpu 一帧的网格 buffer 会超过设备上限。
+    pub fn enable_raster(&mut self, area: Rect) {
+        self.raster_area = Some(area);
+    }
+
+    /// 结束光栅（[`TessSink::enable_raster`] 之后、取 [`TessSink::textures`] 之前调用）：把光栅图片放进输出。
+    pub fn end_raster(&mut self) {
+        self.flush();
+        let Some(r) = self.raster.take() else {
+            return;
+        };
+        let (slot, area) = (r.slot, r.area);
+        if let Some(tex) = self.fonts.texture("eguichart-raster", r.finish()) {
+            let shape = crate::field::image_shape(tex.id(), area, Color32::WHITE);
+            self.out.insert(slot.min(self.out.len()), (area, shape));
+            self.textures.push(tex);
+        }
+    }
+
+    /// 光栅模式下当前批次太大时先画掉（几何操作开始前调用）。
+    fn grow(&mut self) {
+        if self.raster_area.is_some() && mesh_bytes(&self.mesh) > RASTER_CHUNK_BYTES {
+            self.flush();
+        }
+    }
+
+    /// 输出的网格超出预算：开始光栅，把已有的无纹理网格画进去。
+    fn start_raster(&mut self) {
+        let Some(area) = self.raster_area else {
+            return;
+        };
+        if self.raster.is_some() || self.out_bytes <= crate::build::CPU_MESH_BUDGET_BYTES {
+            return;
+        }
+        let mut r = crate::raster::CpuRaster::new(area, self.ppp, 0);
+        let mut slot = None;
+        let mut kept = Vec::with_capacity(self.out.len());
+        for (clip, shape) in std::mem::take(&mut self.out) {
+            match shape {
+                Shape::Mesh(m) if crate::raster::plain_mesh(&m) => {
+                    slot.get_or_insert(kept.len());
+                    r.draw(&m, clip);
+                }
+                shape => kept.push((clip, shape)),
+            }
+        }
+        r.slot = slot.unwrap_or(kept.len());
+        self.out = kept;
+        self.out_bytes = 0;
+        self.raster = Some(r);
     }
 
     /// 在 `line_height` 行距下执行 `f`（G 文字的 `lineHeight` 样式），之后恢复。
@@ -187,7 +258,7 @@ impl<'a> TessSink<'a> {
 
     /// 结束，返回输出。
     pub fn finish(mut self) -> Output {
-        self.flush();
+        self.end_raster();
         self.out
     }
 
@@ -201,7 +272,13 @@ impl<'a> TessSink<'a> {
     pub fn flush(&mut self) {
         if !self.mesh.is_empty() {
             let mesh = std::mem::take(&mut self.mesh);
+            if let Some(r) = &mut self.raster {
+                r.draw(&mesh, self.clip);
+                return;
+            }
+            self.out_bytes += mesh_bytes(&mesh);
             self.out.push((self.clip, Shape::Mesh(Arc::new(mesh))));
+            self.start_raster();
         }
     }
 
@@ -245,6 +322,7 @@ impl<'a> TessSink<'a> {
 
     /// 并入一块已细分的网格（与前后的几何同一批次）。
     pub fn append_mesh(&mut self, mesh: &Mesh) {
+        self.grow();
         if !mesh.is_empty() {
             self.mesh.append_ref(mesh);
         }
@@ -266,6 +344,7 @@ impl<'a> TessSink<'a> {
 
     /// 填充任意简单多边形（凹多边形用耳切法），带抗锯齿边。
     pub fn fill(&mut self, pts: &[Pos2], color: Color32) {
+        self.grow();
         let color = self.a(color);
         if pts.len() < 3 || color.a() == 0 {
             return;
@@ -276,6 +355,7 @@ impl<'a> TessSink<'a> {
     /// 填充多个环组成的路径（地图的 MultiPolygon、带洞多边形）：按奇偶规则，
     /// 被奇数个环包住的环是洞。每个外环与它的洞一起三角化，边都带抗锯齿。
     pub fn fill_rings(&mut self, rings: &[Vec<Pos2>], color: Color32) {
+        self.grow();
         let color = self.a(color);
         if color.a() == 0 {
             return;
@@ -285,11 +365,13 @@ impl<'a> TessSink<'a> {
 
     /// 按点着色填充（渐变）。
     pub fn fill_with(&mut self, pts: &[Pos2], color: impl Fn(Pos2) -> Color32) {
+        self.grow();
         fill_with_into(&mut self.mesh, pts, &color, self.alpha, self.feather);
     }
 
     /// 渐变填充：先把多边形沿渐变方向细分，保证颜色变化平滑。
     pub fn fill_gradient(&mut self, pts: &[Pos2], gradient: &Gradient) {
+        self.grow();
         if pts.len() < 3 {
             return;
         }
@@ -319,6 +401,7 @@ impl<'a> TessSink<'a> {
 
     /// 画折线 / 闭合线。
     pub fn stroke(&mut self, pts: &[Pos2], closed: bool, style: &LineStyle) {
+        self.grow();
         let color = self.a(style.color);
         if pts.len() < 2 || style.width <= 0.0 || color.a() == 0 {
             return;
@@ -398,6 +481,7 @@ impl<'a> TessSink<'a> {
         fill: Option<Color32>,
         stroke: Option<(f32, Color32)>,
     ) {
+        self.grow();
         if r <= 0.0 {
             return;
         }
@@ -422,6 +506,7 @@ impl<'a> TessSink<'a> {
         fill: Option<Color32>,
         stroke: Option<(f32, Color32)>,
     ) {
+        self.grow();
         if !(r.width() >= 0.0 && r.height() >= 0.0) {
             return;
         }

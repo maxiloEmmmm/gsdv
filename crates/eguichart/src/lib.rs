@@ -48,6 +48,7 @@ pub mod offscreen;
 pub mod paint;
 pub mod path;
 pub mod plan;
+pub(crate) mod raster;
 pub mod scene;
 pub mod shape;
 pub mod style;

@@ -54,3 +54,74 @@ fn heatmap_mark_records_a_heat_field() {
     assert_eq!(f.len(), 1, "one heat field");
     assert_eq!(f[0].len(), 50);
 }
+
+fn scatter(n: usize, style: &str) -> String {
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let t = i as f64 * 0.37;
+            format!(
+                r#"{{"x":{:.3},"y":{:.3}}}"#,
+                t.sin() * 50.0 + (i % 1000) as f64 * 0.1,
+                (t * 1.7).cos() * 30.0 + (i % 7) as f64
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"type":"point","data":[{}],"encode":{{"x":"x","y":"y"}},"style":{{{style}}}}}"#,
+        rows.join(",")
+    )
+}
+
+/// CPU 路径（没有 GPU）的场景：网格字节数与纹理数。
+fn cpu_scene(spec: &str) -> (usize, usize) {
+    let ctx = context();
+    let mut c = Chart::from_json(spec).unwrap();
+    c.set_sync_budget(std::time::Duration::ZERO);
+    c.core_mut().prepare().unwrap();
+    let job = c
+        .scene_job(
+            Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0)),
+            &ChartState::default(),
+            2.0,
+            std::time::Instant::now(),
+        )
+        .expect("job");
+    let scene = job.build(&ctx);
+    let bytes = scene
+        .output
+        .iter()
+        .map(|(_, s)| match s {
+            egui::Shape::Mesh(m) => m.vertices.len() * 20 + m.indices.len() * 4,
+            _ => 0,
+        })
+        .sum();
+    (bytes, scene.textures.len())
+}
+
+#[test]
+fn auto_density_switches_on_heavy_overdraw_only() {
+    // 12 万点（远超 4 倍过绘）：密度场；关掉时逐点画。
+    assert_eq!(fields(&scatter(120_000, ""), 1.0).len(), 1);
+    assert_eq!(
+        fields(&scatter(120_000, r#""density":false"#), 1.0).len(),
+        0
+    );
+    // 2 万点：低于自动阈值的点数，逐点画；显式打开时是场。
+    assert_eq!(fields(&scatter(20_000, ""), 1.0).len(), 0);
+    assert_eq!(fields(&scatter(20_000, r#""density":true"#), 1.0).len(), 1);
+}
+
+#[test]
+fn cpu_path_draws_density_as_one_texture() {
+    let (bytes, textures) = cpu_scene(&scatter(120_000, ""));
+    assert_eq!(textures, 1);
+    assert!(bytes < 4 << 20, "{bytes}");
+}
+
+#[test]
+fn cpu_path_rasterises_huge_meshes_instead_of_dropping_them() {
+    // 15 万个逐点圆细分出来远超 64 MB：几何画进一张图片，输出里的网格很小。
+    let (bytes, textures) = cpu_scene(&scatter(150_000, r#""density":false"#));
+    assert_eq!(textures, 1);
+    assert!(bytes < eguichart::build::CPU_MESH_BUDGET_BYTES, "{bytes}");
+}

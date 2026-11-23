@@ -1951,3 +1951,25 @@ fn goff_fields(off: &mut Offscreen, goff: &mut GpuOffscreen, spec: &str, scale: 
     let scene = chart.scene().expect("scene");
     scene.gpu.as_ref().expect("gpu scene").field_count()
 }
+
+/// CPU 路径的超大图（网格超过 64 MB）：几何在后台光栅化成图片，文字仍是矢量；与 GPU 逐点画的图像一致。
+#[test]
+fn cpu_raster_of_huge_chart_matches_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let spec = cluster_spec(150_000, true, r#""density":false"#);
+    for scale in [2.0, 1.0] {
+        let (strict, tolerant, c, layers) =
+            run_case(&mut off, &mut goff, "cpu_raster_150k", &spec, scale, 2);
+        println!(
+            "cpu_raster_150k ppp {scale} strict {strict:.4} tolerant {tolerant:.4}  points {}  gpu layers / layers {layers}",
+            c[0]
+        );
+        assert!(c[0] >= 150_000);
+        assert!(
+            strict <= 0.12 && tolerant <= 0.01,
+            "{strict:.4} / {tolerant:.4}"
+        );
+    }
+}
