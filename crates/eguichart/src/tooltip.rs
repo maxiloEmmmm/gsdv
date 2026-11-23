@@ -183,6 +183,59 @@ fn paint_brush_mask(canvas: &mut dyn Sink<'_>, inter: &Opt, r: Rect) {
     }
 }
 
+/// tooltip 的颜色（视图主题树的 `tooltip`；G2 light / dark 的 tooltip CSS）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TipStyle {
+    /// 底色（已乘 opacity）。
+    pub background: Color32,
+    /// 标题。
+    pub title: Color32,
+    /// 项名。
+    pub name: Color32,
+    /// 值。
+    pub value: Color32,
+    /// 十字线。
+    pub crosshair: Color32,
+    /// 系列点的描边。
+    pub marker_stroke: Color32,
+}
+
+/// 视图 `vi`（没有时第一个视图）的 tooltip 颜色。
+pub fn tip_style(plan: &Plan, vi: Option<usize>) -> TipStyle {
+    let t = vi
+        .and_then(|i| plan.views.get(i))
+        .or(plan.views.first())
+        .map(|v| v.theme.get("tooltip").clone())
+        .unwrap_or_default();
+    let color = |key: &str, alpha: f32, fallback: Color32| {
+        t.get(key)
+            .str()
+            .and_then(|s| match crate::style::parse_paint(s, alpha) {
+                Some(crate::style::Paint::Solid(c)) => Some(c),
+                _ => None,
+            })
+            .unwrap_or(fallback)
+    };
+    let num = |key: &str, d: f64| t.get(key).num().unwrap_or(d) as f32;
+    let ink = Color32::from_rgba_unmultiplied(0x1D, 0x21, 0x29, 166);
+    TipStyle {
+        background: color("background", num("opacity", 1.0), Color32::WHITE),
+        title: color("titleColor", 1.0, ink),
+        name: color("nameColor", 1.0, ink),
+        value: color(
+            "valueColor",
+            1.0,
+            Color32::from_rgba_unmultiplied(0x1D, 0x21, 0x29, 230),
+        ),
+        crosshair: color(
+            "crosshairsStroke",
+            num("crosshairsStrokeOpacity", 0.25),
+            Color32::from_rgba_unmultiplied(0x1b, 0x1e, 0x23, 64),
+        ),
+        marker_stroke: color("markerStroke", 1.0, Color32::WHITE),
+    }
+}
+
 /// 画浮层（局部坐标 + `offset`）。
 pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>, offset: Vec2) {
     // 框选遮罩。
@@ -203,15 +256,24 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
     let Some(c) = content(plan, state) else {
         return;
     };
+    let vi = state
+        .pointer
+        .and_then(|(x, y)| view_at(plan, pos2(f32::from(x), f32::from(y))));
+    let style = tip_style(plan, vi);
     if let Some((a, b)) = c.crosshair {
         canvas.line(
             a + offset,
             b + offset,
-            &LineStyle::solid(1.0, Color32::from_rgba_unmultiplied(0x1b, 0x1e, 0x23, 64)),
+            &LineStyle::solid(1.0, style.crosshair),
         );
     }
     for (p, col) in &c.markers {
-        canvas.circle(*p + offset, 4.0, Some(*col), Some((1.5, Color32::WHITE)));
+        canvas.circle(
+            *p + offset,
+            4.0,
+            Some(*col),
+            Some((1.5, style.marker_stroke)),
+        );
     }
     let Some((x, y)) = state.pointer else { return };
     let p = pos2(f32::from(x), f32::from(y)) + offset;
@@ -261,16 +323,15 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
             None,
         );
     }
-    canvas.rect(r, [4.0; 4], Some(Color32::WHITE), None);
+    canvas.rect(r, [4.0; 4], Some(style.background), None);
     let mut y0 = r.min.y + pad;
-    let text = Color32::from_rgba_unmultiplied(0x1D, 0x21, 0x29, 230);
-    let muted = Color32::from_rgba_unmultiplied(0x1D, 0x21, 0x29, 166);
+    let (text, muted, title) = (style.value, style.name, style.title);
     if !c.title.is_empty() {
         canvas.text(
             &c.title,
             pos2(r.min.x + pad, y0 + line_h / 2.0),
             fs,
-            muted,
+            title,
             vec2(0.0, 0.5),
             0.0,
             false,

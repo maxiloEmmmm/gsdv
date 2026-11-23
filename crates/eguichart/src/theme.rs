@@ -247,9 +247,25 @@ pub fn create(t: &Tokens) -> Opt {
             "subtitleFillOpacity" => a65,
             "subtitleFontSize" => 12.0
         },
-        "tooltip" => opt!{
-            "background" => if t.dark { "#1f1f1f" } else { "#ffffff" },
-            "color" => black
+        // tooltip（G2 的 HTML tooltip：浅色白底、深色 `dark.ts` 的 #1f1f1f × 0.95、文字 #A6A6A6；
+        // 十字线 light #1b1e23 / dark #fff，透明度 0.25）。
+        "tooltip" => if t.dark {
+            opt!{
+                "color" => black,
+                "background" => "#1f1f1f", "opacity" => 0.95,
+                "titleColor" => "#A6A6A6", "nameColor" => "#A6A6A6", "valueColor" => "#A6A6A6",
+                "crosshairsStroke" => "#ffffff", "crosshairsStrokeOpacity" => 0.25,
+                "markerStroke" => "#1f1f1f",
+            }
+        } else {
+            opt!{
+                "color" => black,
+                "background" => "#ffffff", "opacity" => 1.0,
+                "titleColor" => "rgba(29,33,41,0.65)", "nameColor" => "rgba(29,33,41,0.65)",
+                "valueColor" => "rgba(29,33,41,0.9)",
+                "crosshairsStroke" => "#1b1e23", "crosshairsStrokeOpacity" => 0.25,
+                "markerStroke" => "#ffffff",
+            }
         }
     }
 }

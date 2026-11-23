@@ -337,3 +337,48 @@ fn density_and_heatmap_fields_crossfade_on_data_update() {
         );
     }
 }
+
+#[test]
+fn tooltip_follows_the_dark_theme() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    for (theme, dark) in [("light", false), ("dark", true)] {
+        let spec = bars(
+            r##""#5b8ff9""##,
+            &format!(r#","theme":"{theme}","interaction":{{"tooltip":true}}"#),
+        );
+        let mut c = Chart::from_json(&spec).expect("spec");
+        let mut state = ChartState::default();
+        let _ = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        let (x, y) = center(&c, "G1");
+        for a in c.handle(&state, Input::Move(x as u16, y as u16)) {
+            state.apply(a);
+        }
+        assert!(state.pointer.is_some(), "{theme}: pointer");
+        let style = eguichart::tooltip::tip_style(c.plan().expect("plan"), None);
+        // 两条路径都画 tooltip（浮层是 egui 形状）：取 tooltip 框里靠左上的一块。
+        let img = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        let cpu = off.render(&mut c, W, H, &state, std::time::Instant::now(), PPP);
+        for (path, img) in [("gpu", &img), ("cpu", &cpu)] {
+            let bg = px(img, (x + 10.0 + 12.0, y + 10.0 + 6.0));
+            let lum = (bg[0] + bg[1] + bg[2]) / 3.0;
+            println!(
+                "{theme} {path}: tooltip background {bg:?} (style {:?})",
+                style.background
+            );
+            if dark {
+                assert!(lum < 50.0, "{theme} {path}: tooltip is not dark: {bg:?}");
+            } else {
+                assert!(lum > 240.0, "{theme} {path}: tooltip is not white: {bg:?}");
+            }
+        }
+        if dark {
+            assert_eq!(style.title, egui::Color32::from_rgb(0xA6, 0xA6, 0xA6));
+        }
+    }
+}
