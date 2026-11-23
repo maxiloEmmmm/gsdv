@@ -629,6 +629,45 @@ pub(crate) fn style_key(state: &ChartState) -> u64 {
     h.finish()
 }
 
+/// 画一份在 `origin` 构建的形状到 `rect`（左上角）：平移在细分之后做（`transform_after_tessellation`），形状本身
+/// 只克隆 `Arc`。平移量取到物理像素整数倍，细分时的像素对齐不变（与在新原点构建的结果相同，位置差不到半个像素）。
+pub(crate) fn paint_placed(
+    painter: &egui::Painter,
+    rect: Rect,
+    out: &Output,
+    origin: Pos2,
+    ppp: f32,
+) {
+    let delta = rect.min - origin;
+    let d = if delta == Vec2::ZERO {
+        Vec2::ZERO
+    } else {
+        (delta * ppp).round() / ppp
+    };
+    let mut range = None;
+    for (clip, shape) in out.iter() {
+        // 裁剪在屏幕坐标里求，再换回构建时的坐标（平移时 egui 把裁剪一起平移回来）。
+        let screen_clip = clip
+            .translate(d)
+            .intersect(rect)
+            .intersect(painter.clip_rect());
+        let mut p = painter.clone();
+        p.set_clip_rect(screen_clip.translate(-d));
+        let idx = p.add(shape.clone());
+        range = Some(range.map_or((idx, idx), |(a, _)| (a, idx)));
+    }
+    if d != Vec2::ZERO
+        && let Some((a, b)) = range
+    {
+        let t = egui::emath::TSTransform::from_translation(d);
+        let layer = painter.layer_id();
+        painter.ctx().graphics_mut(|g| {
+            g.entry(layer)
+                .transform_after_rounding_range(a, egui::layers::ShapeIdx(b.0 + 1), t);
+        });
+    }
+}
+
 /// 把形状列表画到 painter（宿主自己布局时用）。
 pub fn paint_into(painter: &egui::Painter, out: &Output) {
     for (clip, shape) in out.iter() {
@@ -1261,7 +1300,15 @@ impl Chart {
                 build::translate_in_place(&mut out, rect.min);
                 Some(Arc::new(out))
             }
-            None => self.placed_output(rect.min),
+            None => {
+                // CPU 路径的静止场景：原点变了（滚动）时不平移整份网格（大图每帧要克隆、改写几十 MB），
+                // 按构建时的原点画，再在细分之后整体平移（§2.20）。
+                if let Some(scene) = self.sc.scene.clone() {
+                    paint_placed(&painter, rect, &scene.output, scene.origin, ppp);
+                    return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+                }
+                None
+            }
         };
         match out {
             Some(out) => {
