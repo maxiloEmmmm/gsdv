@@ -1634,8 +1634,8 @@ fn place_components(
                 let step = csize / unit.len() as f32;
                 let justify = unit
                     .iter()
-                    .filter_map(|&i| comps[i].style.at("layout.justifyContent").str())
-                    .last()
+                    .rev()
+                    .find_map(|&i| comps[i].style.at("layout.justifyContent").str())
                     .unwrap_or("flex-start")
                     .to_string();
                 let lens: Vec<f32> = unit

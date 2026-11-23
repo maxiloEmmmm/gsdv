@@ -136,7 +136,7 @@ cargo run --release -p eguichart --features offscreen --example compare -- \
 （不计 1～2px 位移与抗锯齿差异，只反映结构差异，报告按它排序）。两者都是越小越好，0.5 / 1.0 = 完全不同。
 G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不同，所以严格分对细线图（折线、散点）偏高。
 
-346 张能渲染的快照（另有 6 张 spec 不支持；空图按 0.5 计）：
+350 张能渲染的快照（另有 2 张没有 spec；空图按 0.5 计）：
 
 | | 容差分均值 | 中位数 | p90 | <0.1 | 0.1–0.2 | 0.2–0.3 | 0.3–0.5 | ≥0.5 | 严格分均值 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -145,6 +145,9 @@ G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不
 | 第 5 轮之前（master 89c820d，344 张，不计错误）| 0.105 | 0.052 | 0.315 | 222 | 53 | 32 | 35 | 2 | 0.397 |
 | 第 5 轮之后（同口径） | 0.085 | 0.037 | 0.257 | 244 | 51 | 23 | 26 | 0 | 0.363 |
 | 第 6 轮之后（用 acorn 重新提取 / 转换 spec） | 0.072 | 0.035 | 0.204 | 256 | 53 | 23 | 12 | 0 | — |
+| 第 7 轮之前（P4 之后，344 张） | 0.072 | 0.035 | 0.199 | 258 | 51 | 24 | 11 | 0 | 0.337 |
+| 第 7 轮之后（同 344 张） | 0.066 | 0.030 | 0.180 | — | — | — | — | 0 | 0.325 |
+| 第 7 轮之后（350 张，含 6 张原来报错的 HOM / 闭包示例） | 0.065 | 0.029 | 0.182 | 273 | 48 | 21 | 8 | 0 | 0.321 |
 
 第 4 轮修正：深色宿主背景用 G2 深色 token；sankey 的 G2 像素默认（节点描边、边 0.5 透明、标签在节点外侧、
 字号 10）；forceGraph 的多体力改用与 d3 相同的 Barnes-Hut 四叉树（布局与 G2 逐点一致）；facetCircle
@@ -165,18 +168,33 @@ G2 策略下时间比例尺用 d3-time 间隔（两年跨度按季度，标签�
 G2 快照里多行文字的行距是 1.8 倍字号：那是 G `measureFont` 在 node-canvas 里像素扫描退化的结果
 （行高 = 2 × ceil(width('M'))），浏览器里约 1.15～1.2 倍，这里按浏览器保持 1.2 倍，并支持显式 `lineHeight`。
 
+第 7 轮修正：pack / chord 按 G2 的粗略绘图区尺寸布局（`computeRoughPlotSize`，prepare 记在复合 mark 的
+`_roughSize`；pack 没有 `value` 时 `count()` 不排序、y 翻转，像素后端直接映射定义域；圆内标签按直径截断——标签的
+G `wordWrap` / `maxLines` / `textOverflow`；chord 外半径 (短边 − 20) / 短边、标签 10px）；helix 坐标系按 @antv/coord
+（r = a + b·θ，含反变换）；G2 不认数组 `padding`（按自动留白）；图例成组按 G2 groupComponents（组名、最大厚度、
+成员 padding：分类 12 / 连续 20、`justifyContent`，放不下时拆成独立组件）；视图坐标系合并时靠前的 mark 优先
+（bubbleOptions）；大小图例色带在没有颜色比例尺时用主题色、同字段有透明度时按透明度渐变；termchart
+`Registry::register_composite`（高阶 mark 的 Rust 闭包）与 `geo::topojson_features`。`compare` 用
+`examples/support/g2_closures.rs` 把快照 spec 里的 JS 函数换成 Rust 闭包：5 个 HOM、`style.shape` 三角形、
+4 个 `custom` 数据回调（TopoJSON 点图、两个瀑布图、miserable 力导向图）。
+
 两个后端（`compare -- --backend cpu|gpu`，需要 `--features offscreen,gpu`；GPU 后端走和应用相同的 egui-wgpu 路径，
 headless 渲染后读回）：
 
 ```text
-cpu: rendered 344 | tolerant mean 0.072 median 0.035 p90 0.201 | <0.1 258 0.1-0.2 51 0.2-0.3 24 0.3-0.5 11 >=0.5 0 | strict mean 0.337
-gpu: rendered 344 | tolerant mean 0.071 median 0.033 p90 0.199 | <0.1 258 0.1-0.2 52 0.2-0.3 23 0.3-0.5 11 >=0.5 0 | strict mean 0.336
+cpu: rendered 350 | tolerant mean 0.065 median 0.029 p90 0.182 | <0.1 273 0.1-0.2 48 0.2-0.3 21 0.3-0.5 8 >=0.5 0 | strict mean 0.321
+gpu: rendered 350 | tolerant mean 0.064 median 0.028 p90 0.181 | <0.1 273 0.1-0.2 49 0.2-0.3 20 0.3-0.5 8 >=0.5 0 | strict mean 0.319
 ```
 
-（P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 / 严格 0.341，GPU 0.072 / 0.034 / 0.200 / 0.337。）
+（第 7 轮之前，344 张：CPU 0.072 / 0.035 / 0.201 / 严格 0.337，GPU 0.071 / 0.033 / 0.199 / 0.336。
+P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 / 严格 0.341，GPU 0.072 / 0.034 / 0.200 / 0.337。）
 
-最差的剩余类别：pack / circlePack 布局、chord、地图投影、facetCircle 的格子尺寸、只有图例 / 坐标轴的
-mock 组件（图例行高与位置）、`unemploymentChoropleth`（提取出的 spec 里 TSV 数据没有解析，join 全部落空）。
+最差的剩余类别：折线 / 坐标轴的 mock 组件（`mockLineSmallInterval`、`mockPointLogTicks` 的对数刻度）、
+`indicesLinePointScaleKey`、`githubStarIntervalDarkThemeTransparent`、trail、文字段落；图例长度里 G2 测试环境量文字
+比画出来宽约 0.5px / 字（`countriesBubbleLegendSize` 的大小图例因此偏左 16px，按浏览器的量法不改）；
+`acmeCropIncomeIntervalConnector` 的 connector 数据回调（转换成表达式的数组字面量）没画出来、旋转 -90° 的 x 轴标签位置；
+`labelExceedAdjustBoundsMain` / `alphabetIntervalAxisTickLengthCallback` 的轴回调（`tickFilter` 引用外部数据、`tickLength`
+函数）还没有 Rust 版。
 
 ## 深色主题
 
