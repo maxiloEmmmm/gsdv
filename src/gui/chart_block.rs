@@ -3,6 +3,8 @@
 //! 与前端无关（不依赖 termframe / egui）：TUI 预览用它决定预留行数并在后台构建
 //! `termchart::Chart`；egui 预览以后可以复用同一套识别与解析。
 
+use termchart::json::map_insert;
+use termchart::opts::Obj;
 use termchart::{Chart, Opt};
 
 /// spec 没写 `height` 时图表占用的行数。
@@ -123,48 +125,56 @@ pub(crate) fn chart_columns(hint: SpecSizeHint, available: u16) -> u16 {
 
 /// 解析图表 spec；没有指定主题背景时补上宿主背景，让半透明混色与空白格和正文一致。
 ///
+/// 直接解析成 `Opt`（`termchart::json::parse`：大块内联行数据直接建成列式表），主题补在 `Opt` 上，
+/// 结果与先解析成 `serde_json::Value`、改完再转换相同。
+///
 /// 适用场景：后台构建图表。示例：缺 `theme` -> `{"type":"gsdv","background":bg}`。
 pub(crate) fn parse_chart_spec(source: &str, background: Option<&str>) -> Result<Opt, String> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(source).map_err(|error| format!("invalid JSON: {error}"))?;
-    let Some(object) = value.as_object_mut() else {
+    let mut spec =
+        termchart::json::parse(source).map_err(|error| format!("invalid JSON: {error}"))?;
+    let Opt::Obj(object) = &mut spec else {
         return Err("chart spec must be a JSON object".to_string());
     };
     if let Some(background) = background {
         apply_default_theme(object, background);
     }
-    Ok(Opt::from_json(&value))
+    Ok(spec)
 }
 
 /// 没有背景的主题补上宿主背景；显式写了背景（或自带背景的 light/dark 等主题）时不动。
-fn apply_default_theme(object: &mut serde_json::Map<String, serde_json::Value>, background: &str) {
-    use serde_json::{Value, json};
+/// 键按 `serde_json::Map::insert` 的规则插入（[`termchart::json::map_insert`]）。
+fn apply_default_theme(object: &mut Obj, background: &str) {
     let without_background = |name: &str| matches!(name, "terminal" | "default" | "gsdv");
-    match object.get_mut("theme") {
-        None | Some(Value::Null) => {
-            object.insert(
-                "theme".to_string(),
-                json!({"type": "gsdv", "background": background}),
-            );
-        }
-        Some(theme @ Value::String(_)) => {
-            let name = theme.as_str().unwrap_or_default().to_string();
+    let themed = |name: &str| {
+        let mut theme = Obj::default();
+        map_insert(&mut theme, "type", Opt::from(name));
+        map_insert(&mut theme, "background", Opt::from(background));
+        Opt::Obj(theme)
+    };
+    let slot = object
+        .0
+        .iter_mut()
+        .find(|(key, _)| &**key == "theme")
+        .map(|(_, value)| value);
+    match slot {
+        None => map_insert(object, "theme", themed("gsdv")),
+        Some(theme @ Opt::Null) => *theme = themed("gsdv"),
+        Some(theme @ Opt::Str(_)) => {
+            let name = theme.str().unwrap_or_default().to_string();
             if without_background(&name) {
-                *theme = json!({"type": name, "background": background});
+                *theme = themed(&name);
             }
         }
-        Some(Value::Object(theme)) => {
-            let has_background = theme.contains_key("background")
+        Some(Opt::Obj(theme)) => {
+            let has_background = theme.get("background").is_some()
                 || theme
                     .get("view")
+                    .and_then(Opt::as_obj)
                     .and_then(|view| view.get("viewFill"))
                     .is_some();
-            let base = theme
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("default");
+            let base = theme.get("type").and_then(Opt::str).unwrap_or("default");
             if !has_background && without_background(base) {
-                theme.insert("background".to_string(), Value::from(background));
+                map_insert(theme, "background", Opt::from(background));
             }
         }
         Some(_) => {}

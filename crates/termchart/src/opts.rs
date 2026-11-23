@@ -203,16 +203,7 @@ impl Opt {
             Opt::Null => Value::Null,
             Opt::Bool(b) => Value::Bool(*b),
             Opt::Num(n) => Value::Num(*n),
-            Opt::Str(s) => match crate::time::parse_iso(s) {
-                Some(t)
-                    if s.len() >= 10
-                        && s.as_bytes()[4] == b'-'
-                        && !crate::data::sub_millisecond(s) =>
-                {
-                    Value::Time(t)
-                }
-                _ => Value::Str(s.clone()),
-            },
+            Opt::Str(s) => str_value(s),
             _ => Value::Null,
         }
     }
@@ -305,6 +296,27 @@ fn value_to_json(v: &Value) -> serde_json::Value {
             .map_or(serde_json::Value::Null, serde_json::Value::Number),
         Value::Str(s) => serde_json::Value::String(s.to_string()),
         Value::Time(t) => serde_json::Value::String(crate::format::iso(*t)),
+    }
+}
+
+/// 字符串单元格的数据值：形如 `2024-01-02…` 的 ISO 日期转成时间，其他保持字符串。
+pub(crate) fn str_value(s: &Arc<str>) -> Value {
+    match str_time(s) {
+        Some(t) => Value::Time(t),
+        None => Value::Str(s.clone()),
+    }
+}
+
+/// [`str_value`] 转成时间时的时间值。
+pub(crate) fn str_time(s: &str) -> Option<i64> {
+    if s.len() < 10 {
+        return None;
+    }
+    match crate::time::parse_iso(s) {
+        Some(t) if s.len() >= 10 && s.as_bytes()[4] == b'-' && !crate::data::sub_millisecond(s) => {
+            Some(t)
+        }
+        _ => None,
     }
 }
 

@@ -194,3 +194,43 @@ fn m4_pyramid_query_on_million_points_stays_under_5ms() {
         assert!(query < Duration::from_millis(5), "金字塔查询 p99 {query:?}");
     }
 }
+
+/// 内联行数据的 spec 文本（`{"x":…,"y":…,"c":"a"}` 行；30 万行约 11 MB）。
+fn row_spec(rows: usize) -> String {
+    let mut s = String::from(r#"{"type":"point","encode":{"x":"x","y":"y","color":"c"},"data":["#);
+    for i in 0..rows {
+        if i > 0 {
+            s.push(',');
+        }
+        let x = (i as f64 * 0.618_033_988_7).fract() * 100.0;
+        let y = (i * 7919 % 100_000) as f64 / 1000.0 - 50.0;
+        s.push_str(&format!(
+            r#"{{"x":{x:.3},"y":{y},"c":"{}"}}"#,
+            ["a", "b", "c", "d"][i % 4]
+        ));
+    }
+    s.push_str("]}");
+    s
+}
+
+/// 打开带 30 万点图表的文档：spec 文本 → prepare 完成（gsdv 后台构建图表的主要耗时）。
+/// 实测约 130 ms（`termchart::json` 解析并直接建列式表 ~100 ms，prepare ~25 ms；旧路径经
+/// `serde_json::Value` 与行对象约 900 ms），取 3 次的最小值。
+#[cfg(not(debug_assertions))]
+#[test]
+fn json_spec_with_300k_rows_parses_and_prepares_under_400ms() {
+    let text = row_spec(300_000);
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let chart = Chart::from_json(&text).expect("合法 spec");
+        best = best.min(t.elapsed());
+        assert!(matches!(chart.spec().get("data"), Opt::Table(t) if t.len() == 300_000));
+        drop(chart);
+    }
+    eprintln!("30 万行 JSON spec → prepare：{best:?}");
+    assert!(
+        best < Duration::from_millis(400),
+        "30 万行 JSON spec → prepare {best:?}"
+    );
+}
