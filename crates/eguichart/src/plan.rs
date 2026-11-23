@@ -325,6 +325,8 @@ pub struct Plan {
     pub index: Option<Arc<crate::index::SpatialIndex>>,
     /// 列式 mark（大 point mark 不建 [`Element`]；它们在 `views[..].marks` 里的范围为空）。
     pub columns: Vec<ColumnMark>,
+    /// 上一次拾取（像素、结果）：同一帧里交互与 tooltip 各拾取一次，第二次直接用（大图上一次拾取几十微秒）。
+    pub(crate) last_pick: Arc<std::sync::Mutex<Option<(egui::Pos2, Option<Hit>)>>>,
 }
 
 impl std::fmt::Debug for Plan {

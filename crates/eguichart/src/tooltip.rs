@@ -33,7 +33,7 @@ pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
     let p = pos2(f32::from(x), f32::from(y));
     let vi = view_at(plan, p)?;
     let view = &plan.views[vi];
-    let opts = plan.marks.get(vi)?.first()?.1.clone();
+    let opts = &plan.marks.get(vi)?.first()?.1;
     if opts.get("tooltip").is_false() || opts.at("interaction.tooltip").is_false() {
         return None;
     }

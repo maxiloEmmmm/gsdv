@@ -182,7 +182,7 @@ fn expand(b: Rect, tol: f32) -> Rect {
 }
 
 /// 图元的命中范围（与 `interact::hit` 的各分支一一对应）。
-fn reach(el: &Element, kind: &str, view: &ViewPlan) -> Reach {
+fn reach(el: &Element, kind: &str, view: &ViewPlan, tol: f32) -> Reach {
     let pts = if view.kind.polar && el.norm.len() >= 3 {
         Pts::Px(interact::outline(el, view))
     } else {
@@ -216,7 +216,7 @@ fn reach(el: &Element, kind: &str, view: &ViewPlan) -> Reach {
             }
         }
         return if b.min.x <= b.max.x {
-            Reach::Box(expand(b, LINE_TOL))
+            Reach::Box(expand(b, tol.max(LINE_TOL)))
         } else {
             Reach::Never
         };
@@ -317,7 +317,12 @@ impl ViewIndex {
             let kind = interact::mark_kind(plan, vi, mi);
             for id in r.clone() {
                 let o = order + (id - r.start);
-                match reach(&plan.elements[id as usize], kind, view) {
+                match reach(
+                    &plan.elements[id as usize],
+                    kind,
+                    view,
+                    interact::line_tol(plan, id),
+                ) {
                     Reach::Never => {}
                     Reach::Always => large.push(o),
                     Reach::Box(b) => {
@@ -530,7 +535,13 @@ impl ViewIndex {
             match g.source {
                 Source::Elements(first) => {
                     let id = first + off;
-                    if interact::hit(&plan.elements[id as usize], kind, view, p) {
+                    if interact::hit(
+                        &plan.elements[id as usize],
+                        kind,
+                        view,
+                        p,
+                        interact::line_tol(plan, id),
+                    ) {
                         return Some(Hit::Element(id));
                     }
                 }
@@ -761,6 +772,35 @@ mod tests {
         );
         let n = assert_same_region(&lines, &SpatialIndex::build(&lines), 200);
         assert!(n > 100, "{n}");
+    }
+
+    #[test]
+    fn thick_lines_hit_across_their_drawn_width() {
+        let rows = (0..400).map(|i| {
+            vec![
+                ("t", Value::Num((i / 4) as f64)),
+                ("s", Value::from(["a", "b", "c", "d"][i % 4])),
+                (
+                    "v",
+                    Value::Num((i % 4) as f64 * 30.0 + ((i * 7) % 5) as f64),
+                ),
+            ]
+        });
+        let plan = plan(
+            r#"{"type":"line","encode":{"x":"t","y":"v","color":"s"},"style":{"lineWidth":14},
+                "animate":false}"#,
+            Table::from_rows(rows),
+        );
+        // 线宽 14：离折线 6 px 仍在画出来的线上（以前的 4 px 半径会漏掉）。
+        let el = &plan.elements[0];
+        let (a, b) = (el.points[10], el.points[11]);
+        let mid = pos2(((a.0 + b.0) / 2.0) as f32, ((a.1 + b.1) / 2.0) as f32);
+        let d = egui::vec2((b.1 - a.1) as f32, (a.0 - b.0) as f32).normalized() * 6.0;
+        assert_eq!(interact::pick_linear(&plan, mid + d), Some(Hit::Element(0)));
+        let ix = SpatialIndex::build(&plan);
+        assert_eq!(ix.pick(&plan, mid + d), Some(Hit::Element(0)));
+        let hits = assert_same(&plan, &ix, 3000);
+        assert!(hits > 300, "{hits}");
     }
 
     #[test]

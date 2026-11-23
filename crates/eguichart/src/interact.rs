@@ -82,10 +82,18 @@ pub fn pick(plan: &Plan, p: Pos2) -> Option<std::borrow::Cow<'_, Element>> {
 
 /// 像素处命中的图元或列式项（最上层优先）。
 pub fn pick_hit(plan: &Plan, p: Pos2) -> Option<Hit> {
-    match plan.index.as_deref() {
+    let mut last = plan.last_pick.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((q, h)) = *last
+        && q == p
+    {
+        return h;
+    }
+    let h = match plan.index.as_deref() {
         Some(ix) => ix.pick(plan, p),
         None => pick_linear(plan, p),
-    }
+    };
+    *last = Some((p, h));
+    h
 }
 
 /// 逐个扫描视图里的全部图元与列式项（mark 倒序、项倒序）：[`pick_hit`] 的参照实现。
@@ -106,7 +114,7 @@ pub(crate) fn pick_view_linear(plan: &Plan, vi: usize, p: Pos2) -> Option<Hit> {
         let kind = mark_kind(plan, vi, mi);
         for id in range.clone().rev() {
             let el = &plan.elements[id as usize];
-            if hit(el, kind, view, p) {
+            if hit(el, kind, view, p, line_tol(plan, id)) {
                 return Some(Hit::Element(id));
             }
         }
@@ -135,9 +143,16 @@ pub(crate) fn is_line_kind(kind: &str) -> bool {
     )
 }
 
-/// 图元是否在 `p` 处命中（点类：圆心距离 ≤ `size + 3`；线类：折线距离 ≤ 4；
-/// 三点以上：点在多边形内；两点：线段距离 ≤ 4；一点：距离 ≤ 4）。
-pub(crate) fn hit(el: &Element, kind: &str, view: &ViewPlan, p: Pos2) -> bool {
+/// 线类的命中半径：至少 4 px，粗线按线宽的一半 + 1 px（精确到画出来的线）。
+pub(crate) fn line_tol(plan: &Plan, id: u32) -> f32 {
+    plan.styles
+        .get(id as usize)
+        .map_or(4.0, |s| (s.line_width / 2.0 + 1.0).max(4.0))
+}
+
+/// 图元是否在 `p` 处命中（点类：圆心距离 ≤ `size + 3`；线类：折线距离 ≤ `tol`（[`line_tol`]：
+/// 至少 4，粗线按线宽）；三点以上：点在多边形内（面积、多边形、扇形的外轮廓）；两点：线段距离 ≤ 4；一点：距离 ≤ 4）。
+pub(crate) fn hit(el: &Element, kind: &str, view: &ViewPlan, p: Pos2, tol: f32) -> bool {
     if is_point_kind(kind) && !(view.kind.polar && el.norm.len() >= 3) {
         // 与 `outline(..).first()` 相同，但不分配。
         return el
@@ -152,10 +167,18 @@ pub(crate) fn hit(el: &Element, kind: &str, view: &ViewPlan, p: Pos2) -> bool {
             .is_some_and(|c| (*c - p).length() <= el.size as f32 + 3.0),
         k if is_line_kind(k) => pts
             .windows(2)
-            .any(|w| w[0].x.is_finite() && w[1].x.is_finite() && dist_seg(p, w[0], w[1]) <= 4.0),
+            .any(|w| w[0].x.is_finite() && w[1].x.is_finite() && dist_seg(p, w[0], w[1]) <= tol),
         _ if pts.len() >= 3 => in_poly(p, &pts),
         _ if pts.len() == 2 => dist_seg(p, pts[0], pts[1]) <= 4.0,
         _ => pts.first().is_some_and(|c| (*c - p).length() <= 4.0),
+    }
+}
+
+/// 命中项的 key（图元的 key；列式项是 `{mark key}/#{行号}`）。
+pub fn hit_key(plan: &Plan, h: Hit) -> Arc<str> {
+    match h {
+        Hit::Element(id) => plan.elements[id as usize].key.clone(),
+        Hit::Column(ci, i) => plan.columns[ci as usize].key(i as usize),
     }
 }
 
@@ -286,9 +309,16 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                 None
             };
             if let Some(by) = by {
-                let set = pick(plan, p)
-                    .map(|el| group_keys(plan, &el, by))
-                    .unwrap_or_default();
+                // 按 key 高亮只要命中项的 key：不把列式项实例化成完整图元（tooltip 文字等）。
+                let set = if by == "key" {
+                    pick_hit(plan, p)
+                        .map(|h| HashSet::from([hit_key(plan, h)]))
+                        .unwrap_or_default()
+                } else {
+                    pick(plan, p)
+                        .map(|el| group_keys(plan, &el, by))
+                        .unwrap_or_default()
+                };
                 if set != state.active {
                     out.push(Action::SetActive(set));
                 }

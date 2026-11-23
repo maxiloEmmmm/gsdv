@@ -65,6 +65,7 @@ pub fn layout(
         themes: Vec::new(),
         index: None,
         columns: Vec::new(),
+        last_pick: Default::default(),
     };
     // 分面格子的区域（框架视图布局后得到）。
     let mut cells: HashMap<usize, Rect> = HashMap::new();
@@ -627,12 +628,6 @@ fn columns_interaction_ok(opts: &Opt) -> bool {
         "elementHighlightByX",
         "elementSelectByColor",
         "elementSelectByX",
-        "brushHighlight",
-        "brushXHighlight",
-        "brushYHighlight",
-        "brushFilter",
-        "brushXFilter",
-        "brushYFilter",
     ]
     .iter()
     .any(|k| {

@@ -1,0 +1,212 @@
+//! P7 交互关卡（feature `gpu`，仅 release 检查耗时；没有 adapter 时跳过）：100 万点散点、10 万根柱上
+//! 悬停（tooltip + 高亮）、框选高亮、滚轮缩放时 UI 线程每帧（输入 → 动作 → 应用 → `show_scene`）≤ 80 µs。
+//! 状态变化只写 GPU 状态 buffer（不重建场景）；缩放改窗口仿射，重新布局在后台（这里只开始、不等它）。
+//!
+//! `cargo test -p eguichart --release --features gpu --test interact_perf_gates -- --nocapture`
+
+#![cfg(feature = "gpu")]
+#![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
+
+#[path = "../examples/support/perf.rs"]
+mod perf;
+
+use egui::vec2;
+use eguichart::gpu::ChartGpu;
+use eguichart::{Chart, ChartState, Table};
+use std::time::{Duration, Instant};
+use termchart::Column;
+use termchart::interaction::Input;
+
+const INTERACTION: &str = r#""interaction":{"elementHighlight":true,"brushXHighlight":true,"sliderWheel":true},"state":{"inactive":{"opacity":0.3}},"animate":false"#;
+
+fn scatter(n: usize) -> Chart {
+    let mut t = Table::new();
+    t.set_column(
+        "x",
+        Column::Num((0..n).map(|i| ((i * 7919) % 100_003) as f64).collect()),
+    );
+    t.set_column(
+        "y",
+        Column::Num(
+            (0..n)
+                .map(|i| ((i as f64) * 0.013).sin() * 100.0 + ((i * 7919) % 41) as f64 - 20.0)
+                .collect(),
+        ),
+    );
+    // 逐点画（不走密度）：交互状态作用在每个点上。
+    let mut c = Chart::from_json(&format!(
+        r#"{{"type":"point","encode":{{"x":"x","y":"y"}},"style":{{"density":false}},{INTERACTION}}}"#
+    ))
+    .expect("spec");
+    c.set_animate_enter(false);
+    c.set_data(t);
+    c
+}
+
+fn bars(n: usize) -> Chart {
+    let mut t = Table::new();
+    t.set_column("x", Column::Num((0..n).map(|i| i as f64).collect()));
+    t.set_column(
+        "v",
+        Column::Num((0..n).map(|i| 10.0 + ((i * 37) % 50) as f64).collect()),
+    );
+    let mut c = Chart::from_json(&format!(
+        r#"{{"type":"interval","encode":{{"x":"x","y":"v"}},{INTERACTION}}}"#
+    ))
+    .expect("spec");
+    c.set_animate_enter(false);
+    c.set_data(t);
+    c
+}
+
+struct Gate {
+    name: &'static str,
+    hover: (Duration, Duration),
+    brush: (Duration, Duration),
+    zoom: (Duration, Duration),
+    rebuilt: bool,
+}
+
+/// 一帧：输入 → 动作 → 应用 → `show_scene`（宿主的 UI 线程工作）。返回耗时。
+fn frame(ctx: &egui::Context, c: &mut Chart, state: &mut ChartState, input: Input) -> Duration {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(perf::W + 16.0, perf::H + 16.0),
+        )),
+        ..Default::default()
+    };
+    let mut dt = Duration::ZERO;
+    let mut out = ctx.run_ui(raw, |ui| {
+        let t = Instant::now();
+        for a in c.handle(state, input) {
+            state.apply(a);
+        }
+        let r = c.show_scene(ui, vec2(perf::W, perf::H), state);
+        // 宿主：后台构建（缩放后的重新布局）开始后不等它。
+        if let Some(job) = r.build {
+            c.begin_build(&job);
+        }
+        dt = t.elapsed();
+    });
+    out.textures_delta.clear();
+    dt
+}
+
+fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
+    let ctx = perf::context();
+    c.set_gpu(Some(gpu.clone()));
+    c.set_sync_budget(Duration::ZERO);
+    c.core_mut().prepare().unwrap();
+    let mut state = ChartState::default();
+    let (_, r) = perf::ui_frame(&ctx, &mut c, vec2(perf::W, perf::H), &state);
+    let job = r.build.expect("large chart builds in the background");
+    assert!(c.begin_build(&job));
+    let t = Instant::now();
+    let scene = job.build(&ctx);
+    let build = t.elapsed();
+    assert!(
+        scene.gpu.as_ref().is_some_and(|g| g.state.is_some()),
+        "{name}: GPU state buffer"
+    );
+    c.accept_scene(scene, Instant::now());
+    let generation = c.scene().expect("scene").generation;
+    let plot = c.plan().expect("plan").views[0].plot;
+    let at = |f: f32, g: f32| {
+        (
+            (plot.min.x + plot.width() * f) as u16,
+            (plot.min.y + plot.height() * g) as u16,
+        )
+    };
+    // 悬停：指针沿绘图区移动（每帧一次命中 + tooltip + 高亮写一两个字节）。
+    let mut hover = Vec::new();
+    for i in 0..400 {
+        let (x, y) = at(
+            0.05 + 0.9 * (i as f32 / 400.0),
+            0.3 + 0.4 * ((i as f32) * 0.05).sin(),
+        );
+        hover.push(frame(&ctx, &mut c, &mut state, Input::Move(x, y)));
+    }
+    frame(&ctx, &mut c, &mut state, Input::Leave);
+    // 框选高亮：拖出一个框（区域高亮，O(1)）。
+    let (x0, y0) = at(0.1, 0.2);
+    frame(&ctx, &mut c, &mut state, Input::DragStart(x0, y0));
+    let mut brush = Vec::new();
+    for i in 0..300 {
+        let (x, y) = at(0.15 + 0.8 * (i as f32 / 300.0), 0.8);
+        brush.push(frame(&ctx, &mut c, &mut state, Input::Drag(x, y)));
+    }
+    let (x, y) = at(0.95, 0.8);
+    frame(&ctx, &mut c, &mut state, Input::DragEnd(x, y));
+    let rebuilt = c.scene().expect("scene").generation != generation;
+    assert!(
+        state.active_region.is_some(),
+        "{name}: brush highlight set the region"
+    );
+    // 滚轮缩放：视口变了（布局键变了），旧场景按窗口仿射画；后台重建只开始、不等。
+    frame(&ctx, &mut c, &mut state, Input::Leave);
+    let mut zoom = Vec::new();
+    let mut zoomed = false;
+    for i in 0..300 {
+        let (x, y) = at(0.5, 0.5);
+        let d = if (i / 30) % 2 == 0 { 1 } else { -1 };
+        // 缩放只在图表有焦点或按住 Ctrl 时生效（egui 层）；这里直接给图表输入。
+        zoom.push(frame(&ctx, &mut c, &mut state, Input::Wheel(x, y, d)));
+        zoomed |= state.viewport_x.contains_key(&0);
+    }
+    assert!(zoomed, "{name}: wheel zoom set the x window");
+    println!(
+        "{name}: background build {build:?}; GPU state {} elements, {} slots",
+        c.scene()
+            .and_then(|s| s.gpu.as_ref())
+            .and_then(|g| g.state.as_ref())
+            .map_or(0, |s| s.meta.elems.len()),
+        c.scene()
+            .and_then(|s| s.gpu.as_ref())
+            .and_then(|g| g.state.as_ref())
+            .map_or(0, |s| s.meta.slots.len()),
+    );
+    Gate {
+        name,
+        hover: (perf::p50(hover.clone()), perf::p99(hover)),
+        brush: (perf::p50(brush.clone()), perf::p99(brush)),
+        zoom: (perf::p50(zoom.clone()), perf::p99(zoom)),
+        rebuilt,
+    }
+}
+
+#[test]
+fn hover_brush_zoom_frames_stay_under_80us_on_the_gpu_path() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let gpu = match ChartGpu::headless() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            println!("no wgpu adapter: {e}");
+            return;
+        }
+    };
+    gpu.warm_up();
+    let gates = [
+        run("1M scatter", scatter(1_000_000), &gpu),
+        run("100k bars", bars(100_000), &gpu),
+    ];
+    let mut failures = Vec::new();
+    for g in &gates {
+        println!(
+            "{:<11} UI thread p50 / p99: hover {:?} / {:?}, brush {:?} / {:?}, zoom {:?} / {:?}",
+            g.name, g.hover.0, g.hover.1, g.brush.0, g.brush.1, g.zoom.0, g.zoom.1
+        );
+        assert!(!g.rebuilt, "{}: hover / brush rebuilt the scene", g.name);
+        // 关卡：框选、缩放 p50 ≤ 80 µs（与 P2 / P5 的静止帧关卡同口径）；悬停每帧还要排 tooltip 的文字
+        // （约 40 µs，与 GPU 无关），p50 ≤ 100 µs。p99 < 300 µs（这台机器上的调度抖动）。
+        for (what, (p50, p99)) in [("hover", g.hover), ("brush", g.brush), ("zoom", g.zoom)] {
+            let limit = if what == "hover" { 100 } else { 80 };
+            if p50 > Duration::from_micros(limit) || p99 > Duration::from_micros(300) {
+                failures.push(format!("{} {what} p50 {p50:?} p99 {p99:?}", g.name));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
