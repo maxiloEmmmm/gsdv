@@ -27,6 +27,7 @@ fn million_point_line_layout_and_tessellate_stays_under_75ms() {
 fn hundred_k_point_area_layout_and_tessellate_stays_under_15ms() {
     let ctx = perf::context();
     let (v, points) = perf::area(&ctx, 100_000, 10);
+    println!("area p50 {:?} p99 {:?}", perf::p50(v.clone()), perf::p99(v.clone()));
     let p = perf::p99(v);
     // 面积用竖条 O(n) 三角化 + 上下两条边按像素列 M4（以前 earcut 在原始点上是平方级：10 万点约 15 s）。
     assert!(p < Duration::from_millis(15), "10 万点面积 p99 {p:?}");
@@ -55,6 +56,7 @@ fn hover_frame_stays_under_5ms() {
     let ctx = perf::context();
     let v = perf::hover(&ctx, 300);
     let (p50, p99) = (perf::p50(v.clone()), perf::p99(v));
+    println!("hover p50 {p50:?} p99 {p99:?}");
     assert!(p99 < Duration::from_millis(5), "悬停 p99 {p99:?}");
     // 悬停不重新细分图元网格：中位数远低于整帧布局。
     assert!(p50 < Duration::from_micros(500), "悬停 p50 {p50:?}");

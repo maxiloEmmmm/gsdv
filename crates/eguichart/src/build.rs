@@ -915,6 +915,7 @@ pub(crate) fn record(
 }
 
 /// 把局部坐标的形状平移到 `origin`（复制一份）。
+#[cfg(feature = "gpu")]
 pub(crate) fn translate(out: &Output, origin: Pos2) -> Output {
     let mut out = out.clone();
     translate_in_place(&mut out, origin);

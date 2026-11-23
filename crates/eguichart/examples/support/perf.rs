@@ -21,17 +21,30 @@ pub const W: f32 = 960.0;
 /// 画布高度。
 pub const H: f32 = 540.0;
 
-/// 带字体的 egui 上下文（跑一帧让字体就绪）。
+/// 带字体的 egui 上下文（跑一帧让字体就绪），并 [`settle`]：每个关卡开始前上一个测试留下的垃圾已经释放完。
 pub fn context() -> egui::Context {
     let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W, H))),
-        ..Default::default()
-    };
-    let mut out = ctx.run_ui(raw, |_| {});
-    // 没有 GPU：丢弃纹理增量（debug 下未处理的增量会断言）。
-    out.textures_delta.clear();
+    settle(&ctx);
     ctx
+}
+
+/// 测量前让环境安静下来：等后台释放线程把之前的旧场景（几十 MB）释放完（否则它与测量争内存分配器，
+/// `--test-threads=1` 时排在大图测试之后的关卡 p99 翻倍，§2.20），再跑两帧空的 egui pass（字体就绪、
+/// 帧末的 galley 缓存 / 图集整理跑过）。
+pub fn settle(ctx: &egui::Context) {
+    eguichart::build::flush_background_drops();
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(raw_input(), |_| {});
+        // 没有 GPU：丢弃纹理增量（debug 下未处理的增量会断言）。
+        out.textures_delta.clear();
+    }
+}
+
+fn raw_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W + 16.0, H + 16.0))),
+        ..Default::default()
+    }
 }
 
 fn chart(spec: &str) -> Chart {
@@ -42,13 +55,17 @@ fn rect(w: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, vec2(w, H))
 }
 
-/// 画一帧（图表 + 浮层）并细分，返回网格顶点数。
+/// 画一帧（图表 + 浮层）并细分，返回网格顶点数。走完整的 egui pass（`run_ui`）：宿主的一帧就是这样，
+/// 帧末的 galley 缓存整理也要跑（之前直接调 `frame_shapes`，缓存只增不减，悬停越久越慢）。
 pub fn frame(ctx: &egui::Context, c: &mut Chart, r: Rect, state: &ChartState) -> usize {
-    let shapes: Vec<ClippedShape> = c
-        .frame_shapes(ctx, r, state, Instant::now(), 1.0)
-        .into_iter()
-        .map(|(clip_rect, shape)| ClippedShape::new(clip_rect, shape))
-        .collect();
+    let mut out = ctx.run_ui(raw_input(), |ui| {
+        let painter = ui.painter();
+        for (clip, shape) in c.frame_shapes(ui.ctx(), r, state, Instant::now(), 1.0) {
+            painter.with_clip_rect(clip).add(shape);
+        }
+    });
+    out.textures_delta.clear();
+    let shapes: Vec<ClippedShape> = out.shapes;
     ctx.tessellate(shapes, 1.0)
         .iter()
         .map(|p| match &p.primitive {
@@ -57,6 +74,9 @@ pub fn frame(ctx: &egui::Context, c: &mut Chart, r: Rect, state: &ChartState) ->
         })
         .sum()
 }
+
+/// 测量前不计时的预热迭代数。
+pub const WARM_UP: usize = 3;
 
 /// 99 分位。
 pub fn p99(mut v: Vec<Duration>) -> Duration {
@@ -83,6 +103,10 @@ pub fn million_point_line(ctx: &egui::Context, iters: usize) -> (Vec<Duration>, 
     c.set_animate_enter(false);
     c.set_data(table);
     c.core_mut().prepare().unwrap();
+    for i in 0..WARM_UP {
+        frame(ctx, &mut c, rect(W - 2.0 - i as f32), &ChartState::default());
+    }
+    settle(ctx);
     let mut samples = Vec::new();
     let mut points = 0;
     for i in 0..iters {
@@ -116,6 +140,10 @@ pub fn area(ctx: &egui::Context, n: usize, iters: usize) -> (Vec<Duration>, usiz
     c.set_animate_enter(false);
     c.set_data(table);
     c.core_mut().prepare().unwrap();
+    for i in 0..WARM_UP {
+        frame(ctx, &mut c, rect(W - 2.0 - i as f32), &ChartState::default());
+    }
+    settle(ctx);
     let mut samples = Vec::new();
     let mut points = 0;
     for i in 0..iters {
@@ -198,6 +226,15 @@ pub fn hover(ctx: &egui::Context, iters: usize) -> Vec<Duration> {
     }
     let mut state = ChartState::default();
     frame(ctx, &mut c, rect(W), &state);
+    // 预热：tooltip 文字的字形第一次用到时要光栅进字体图集（只发生一次，不是悬停的稳态成本）。
+    for i in 0..WARM_UP {
+        let x = 60 + (i * 7 % 840) as u16;
+        for a in c.handle(&state, Input::Move(x, 240)) {
+            state.apply(a);
+        }
+        frame(ctx, &mut c, rect(W), &state);
+    }
+    settle(ctx);
     let mut samples = Vec::new();
     for i in 0..iters {
         let t = Instant::now();
@@ -444,7 +481,13 @@ pub fn ui_thread(
     c.set_sync_budget(Duration::ZERO);
     let state = ChartState::default();
     let (mut relayout, mut first, mut still) = (Vec::new(), Vec::new(), Vec::new());
-    for i in 0..iters {
+    for i in 0..iters + WARM_UP {
+        if i == WARM_UP {
+            relayout.clear();
+            first.clear();
+            still.clear();
+            settle(ctx);
+        }
         let size = vec2(W - (i % 2) as f32, H);
         let (dt, r) = ui_frame(ctx, &mut c, size, &state);
         let job = r.build.expect("background job");

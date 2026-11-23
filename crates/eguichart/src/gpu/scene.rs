@@ -540,7 +540,7 @@ impl GpuSceneData {
                 && name != "mesh indices"
                 && name != "shadows"
                 && name != "composites"
-                && bytes > u64::from(limits.max_storage_buffer_binding_size)
+                && bytes > limits.max_storage_buffer_binding_size
             {
                 return Err(format!(
                     "animated {name} buffer {bytes} B exceeds max_storage_buffer_binding_size {}",

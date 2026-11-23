@@ -1219,7 +1219,8 @@ impl Chart {
         true
     }
 
-    /// 当前场景平移到 `origin` 的形状（原点不变时复用）。
+    /// 当前场景平移到 `origin` 的形状（原点不变时复用；GPU 场景的文字形状，量小）。
+    #[cfg(feature = "gpu")]
     fn placed_output(&mut self, origin: Pos2) -> Option<Arc<Output>> {
         let scene = self.sc.scene.as_ref()?;
         if origin == scene.origin {
