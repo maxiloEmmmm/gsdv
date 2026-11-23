@@ -456,3 +456,40 @@ fn interrupted_gpu_animation_continues_from_the_current_visual_state() {
     assert!(tolerant < 0.01, "jump at interrupt: {strict} / {tolerant}");
     assert_eq!(ch.gpu_animation_fallbacks(), Some(0));
 }
+
+#[test]
+fn split_by_group_key_starts_every_new_bar_from_the_old_one() {
+    let mut off = Offscreen::new();
+    let state = ChartState::default();
+    let enc =
+        r#""encode":{"x":"k","y":"v","key":"k","groupKey":"grp"},"axis":false,"legend":false"#;
+    let one = format!(r#"{{"type":"interval","data":[{{"k":"all","grp":"all","v":60}}],{enc}}}"#);
+    let three = format!(
+        r#"{{"type":"interval","data":[{{"k":"a","grp":"all","v":20}},{{"k":"b","grp":"all","v":30}},{{"k":"c","grp":"all","v":40}}],{enc}}}"#
+    );
+    let now = Instant::now();
+    let mut c = Chart::from_json(&one).expect("one");
+    c.set_anim_fonts(Arc::new(off.ctx.clone()));
+    c.pin_animation(Some(1e9));
+    let _ = off.render(&mut c, W, H, &state, now, 1.0);
+    c.core_mut().set_spec(spec_of(&three));
+    c.pin_animation(Some(150.0));
+    let _ = off.render(&mut c, W, H, &state, now, 1.0);
+    let ir = c.animation().expect("split animation").clone();
+    // 一对多：三根新柱的起点都是旧的那一根柱（同一个 x 范围），不是各自从基线长出。
+    let starts: Vec<(f32, f32)> = ir
+        .items
+        .iter()
+        .filter(|i| i.slot != eguichart::animate::STATIC)
+        .filter_map(|i| match &i.from {
+            Some(eguichart::scene::Prim::Rect { rect, .. }) => Some((rect.min.x, rect.max.x)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert!(
+        starts
+            .iter()
+            .all(|s| (s.0 - starts[0].0).abs() < 0.5 && (s.1 - starts[0].1).abs() < 0.5)
+    );
+}

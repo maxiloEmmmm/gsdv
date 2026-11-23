@@ -205,13 +205,18 @@ impl Chart {
             self.sc.replay_enter = true;
             return;
         }
-        if let Some(plan) = self.plan.clone() {
-            self.start_sync(&plan, None, true, now);
+        if let (Some(plan), Some(fonts)) = (self.plan.clone(), self.sync_fonts.clone()) {
+            self.start_sync(&plan, None, true, now, &*fonts);
         }
     }
 
     /// 同步接口的动画来源（带标签的 IR；UI 线程记录，只在动画开始时）。
-    fn sync_source(&self, plan: &Arc<Plan>, fonts: &dyn Fonts) -> Arc<AnimSource> {
+    fn sync_source(
+        &self,
+        plan: &Arc<Plan>,
+        prepared: Option<Arc<Prepared>>,
+        fonts: &dyn Fonts,
+    ) -> Arc<AnimSource> {
         let (ir, _, _) = build::record(
             plan,
             plan.size,
@@ -222,25 +227,25 @@ impl Chart {
             self.options.pixel_ratio.max(0.5),
             true,
         );
-        Arc::new(AnimSource::new(
-            plan.clone(),
-            self.prepared.clone(),
-            Arc::new(ir),
-        ))
+        Arc::new(AnimSource::new(plan.clone(), prepared, Arc::new(ir)))
     }
 
-    /// 同步接口开始一段动画（`old` 是上一张布局；`enter` 时没有）。
-    fn start_sync(&mut self, plan: &Arc<Plan>, old: Option<&Arc<Plan>>, enter: bool, now: Instant) {
-        let Some(fonts) = self.sync_fonts.clone() else {
-            return;
-        };
+    /// 同步接口开始一段动画（`old` 是上一张布局与它的 prepare 结果；`enter` 时没有）。
+    fn start_sync(
+        &mut self,
+        plan: &Arc<Plan>,
+        old: Option<(&Arc<Plan>, Option<Arc<Prepared>>)>,
+        enter: bool,
+        now: Instant,
+        fonts: &dyn Fonts,
+    ) {
         let prev = match (&self.sync_src, old) {
-            (Some(s), Some(o)) if Arc::ptr_eq(&s.plan, o) => Some(s.clone()),
-            (_, Some(o)) => Some(self.sync_source(o, &*fonts)),
+            (Some(s), Some((o, _))) if Arc::ptr_eq(&s.plan, o) => Some(s.clone()),
+            (_, Some((o, p))) => Some(self.sync_source(o, p, fonts)),
             _ => None,
         };
         let input = self.anim.input(prev, enter, now);
-        let src = self.sync_source(plan, &*fonts);
+        let src = self.sync_source(plan, self.prepared.clone(), fonts);
         let ir = AnimIr::build(&input, &src).map(Arc::new);
         self.sync_src = Some(src);
         self.sync_anim = ir.clone();
@@ -283,19 +288,19 @@ impl Chart {
         if changed || self.plan_key.as_ref() != Some(&key) || self.plan.is_none() {
             let plan = Arc::new(layout(&prepared, size, state, fonts, &self.options));
             let old = self.plan.replace(plan.clone());
-            self.prepared = Some(prepared);
+            let old_prepared = self.prepared.replace(prepared);
             self.plan_key = Some(key);
             self.cache = None;
             if self.first {
                 self.first = false;
                 if self.animate_enter {
-                    self.start_sync(&plan, None, true, now);
+                    self.start_sync(&plan, None, true, now, fonts);
                 }
             } else if changed
                 && self.animate_updates
                 && let Some(old) = old
             {
-                self.start_sync(&plan, Some(&old), false, now);
+                self.start_sync(&plan, Some((&old, old_prepared)), false, now, fonts);
             }
         }
         self.plan.clone()

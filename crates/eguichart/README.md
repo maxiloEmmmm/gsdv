@@ -44,7 +44,13 @@ for a in r.actions {
   `HeatmapRenderer` 的径向模板 + 色带画。CPU 路径在后台算出同样的图像贴成纹理（`field::rasterize`，也是 GPU 对照的参照）；
   CPU 路径网格超过 64 MB 的大图在后台光栅化成一张图片，文字仍是矢量。`Chart::release_gpu` 释放滚远的图的 GPU 侧（保留布局），
   `SceneJob::build_progressive` 对 ≥ 200 万行的点 / 柱 / 格先交一个抽样的粗略场景。
-  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.15。
+  动画（P6）：数据更新 / 第一次显示 / 退场时，后台把这一段动画编译成"起点 / 终点"图元对（`animate::AnimIr`：G2 的
+  fadeIn / fadeOut、scaleInX / scaleInY / scaleOutX / scaleOutY、zoomIn / zoomOut、growInX / growInY、waveIn、pathIn、
+  morphing，含形状不同时按轮廓重采样的 morph、split / merge；延迟、时长、缓动按 termchart `timing`，默认 `cubicInOut`），
+  GPU 路径上传成 from / to 实例 + 缓动 LUT，UI 线程每帧只带上毫秒数（计算着色器插值，与数据量无关，10 万点以上的图也动画）；
+  CPU 路径每帧只插值、细分（不重新布局）。新数据在过渡中到达时从画面上此刻的样子接着走。`EGUICHART_ANIM_SLOW=<倍数>`
+  放慢动画（截图），`Chart::pin_animation` 钉住时钟（测试）。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.16。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
