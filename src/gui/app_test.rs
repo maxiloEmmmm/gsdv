@@ -648,6 +648,24 @@ fn agent_markdown_toggle_preserves_last_markdown_mode() {
 }
 
 #[test]
+fn debug_input_commands_build_pointer_event_batches() {
+    let drag = debug_input_batches("drag:10,20,110,20").expect("drag");
+    assert_eq!(drag.len(), 15);
+    assert!(matches!(
+        drag[1][0],
+        egui::Event::PointerButton { pressed: true, .. }
+    ));
+    assert!(matches!(
+        drag[14][0],
+        egui::Event::PointerButton { pressed: false, .. }
+    ));
+    assert_eq!(debug_input_batches("pointer:5,6").expect("move").len(), 1);
+    assert_eq!(debug_input_batches("zoom:5,6,1.5").expect("zoom").len(), 2);
+    assert!(debug_input_batches("preview").is_none());
+    assert!(debug_input_batches("preview-scroll:10").is_none());
+}
+
+#[test]
 fn preview_scroll_capture_offset_parses_and_clamps() {
     assert_eq!(
         preview_scroll_capture_offset("preview-scroll:1200"),

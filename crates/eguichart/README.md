@@ -50,8 +50,16 @@ for a in r.actions {
   GPU 路径上传成 from / to 实例 + 缓动 LUT，UI 线程每帧只带上毫秒数（计算着色器插值，与数据量无关，10 万点以上的图也动画）；
   CPU 路径每帧只插值、细分（不重新布局）。新数据在过渡中到达时从画面上此刻的样子接着走。`EGUICHART_ANIM_SLOW=<倍数>`
   放慢动画（截图），`Chart::pin_animation` 钉住时钟（测试）。
-  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.16。
-- 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同。
+  交互（P7）：GPU 场景按普通状态编译一次，高亮 / 选中 / 图例高亮 / 框选高亮是 GPU 上的状态 buffer（每个实例记所属图元，
+  每个图元一个状态字节，shader 按 mark 的 G2 状态样式改透明度、填充、描边、线宽），UI 线程只写变化的字、不重建场景；
+  图例过滤先按颜色类隐藏、后台再重新布局；缩放 / slider / scrollbar 先改定义域窗口仿射、后台再重新布局。框选高亮是区域
+  （`ChartState::active_region`，按外框中心），大图上每帧 O(1)。像素场、效果组的图退回烘焙状态（`Chart::state_baked`）。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.17。
+- 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同；
+  区域查询 `interact::brushed`（框选）同样走索引。粗线按画出来的宽度命中。
+- 交互关卡（GPU 路径，`cargo test -p eguichart --release --features gpu --test interact_perf_gates -- --nocapture`）：
+  100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 85 / 21 / 21 µs、48 / 24 / 24 µs；
+  两条路径的交互对照 `--features gpu,offscreen --test interact`。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
 - 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点（单击取得）或按住 Ctrl / ⌘ 时生效，

@@ -1,6 +1,6 @@
 # eguichart GPU 优先设计
 
-状态：设计（2026-11-23）；P0～P6 已实施，见 §2.6～§2.16。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
+状态：设计（2026-11-23）；P0～P7 已实施，见 §2.6～§2.17。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
 （`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/gpu.rs`、`src/gui/gravity_lens.rs`）。
 前置文档：[`eguichart-design.md`](eguichart-design.md)、[`gui-event-architecture.md`](gui-event-architecture.md)、
 `src/gui/AGENTS.md`。
@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P6 已完成**（§2.6～§2.16；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P7 已完成**（§2.6～§2.17；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16，交互 §2.17） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -1154,6 +1154,84 @@ GPU 时间是"缓存失效那一帧"：作废层缓存后按 `prepare` 的路径
 - 数值标签的过渡文字（termchart `tween_text`）没有做：标签跟着图元移动 / 淡入，文字直接是新值（逐帧排版新文字在 UI 线程上太贵，
   后台预排若干步留给 P7）。
 
+### 2.17 P7 实施记录（2026-11-24）：交互状态、框选、缩放、拾取上 GPU
+
+**做法：GPU 场景按"普通"状态编译一次，交互状态是 GPU 上的一组小 buffer，shader 在顶点阶段解析（`crates/eguichart/src/gpu/state.rs`、`state.wgsl`）。**
+
+- **图元号**：GPU 状态模式下场景按普通状态记录（`build::strip_style`：去掉高亮、选中、图例高亮、区域高亮），`SceneSink::with_ids`
+  给每个图元记标签（点标记照样跨图元合批，每个标记的标签记在 `SceneIr::marker_tags`）；编译时每个实例（网格逐顶点）记下所属
+  图元的稠密号（`compile_with`；`plan.elements` 在前，列式项按 mark 接着排），亚像素柱合成一列时记下合成区间（`SceneIr::aliases`，
+  状态取区间内的并）。动画场景（P6）按 `AnimItem::tag` 同样记，与静止场景**共用**状态 buffer。
+- **buffer**（group 2，六条图元 pipeline 的静止与动画变体都绑）：每种实例一个图元号 buffer（`inst`，bit 24 = 状态描边，bit 25 = 细矩形）、
+  每个图元 12 B 静态记录（外框中心、mark 槽、颜色类）、动态 `dyn`（每个图元一个状态字节：bit0 高亮集合、bit1 选中；每个颜色类一个字：
+  视图有图例高亮 / 是高亮的值 / 被图例过滤）、每个 mark 槽 176 B（四种状态样式 + 缩放仿射）、32 B 全局（有选中 / 有高亮 / 区域高亮与矩形）。
+  解析顺序与 CPU `paint::elem_state` 相同：选中 > 图例高亮 > 高亮（集合或区域）。没有状态的场景绑一个全 0 的共享 bind group。
+- **状态样式**（`state::state_style`，与 `paint::apply_state` 一一对应）：填充 / 描边透明度倍数、填充 / 描边覆盖色、线宽覆盖、G2 默认的
+  active / selected 1 px 黑色描边。点、矩形、扇形在 SDF 里直接改描边（矩形按 Middle 描边外扩；细到描边盖住填充时画成描边色，与 egui
+  相同）；线段改颜色与线宽；网格改填充；只有填充的图元（面积、多边形）在记录时多画一遍 active / selected 样式、只留折线
+  （`SceneIr::ghosts`，CPU 重放与动画都不画），编译成平时透明、状态加描边时才显示的线段；CPU 细分的细矩形状态加描边时整块画成描边色。
+- **同步**（`GpuState::sync`，UI 线程每帧）：比较交互状态与上次写进 GPU 的副本，只写变化的字（高亮 / 选中按 key 找稠密号：图元 key 查表，
+  列式 key 按行号二分；连续的字一次 `write_buffer`）；颜色类、全局、槽只在变了时写。写了就加状态版本，层缓存按版本失效重画。
+  `SceneKey::style` 在 GPU 状态模式下只含 elementHoverScale（改几何），**高亮、选中、图例高亮、框选不再重建场景**。
+- **框选**：brushHighlight / brushXHighlight / brushYHighlight 改成区域高亮（`ChartState::active_region`、`Action::SetActiveRegion`），
+  两条路径都在绘制时按外框中心判断（GPU 在 shader 里，UI 线程 O(1)；以前每帧把框里的 key 放进集合）；列式 mark 因此不再因为框选退回
+  逐行 `Element`。区域查询 `interact::brushed` / `SpatialIndex::query_rect` 只看矩形覆盖的格，与逐个扫描结果相同（测试）。
+  brushFilter 仍是视口（后台重新布局）。
+- **图例过滤**：颜色类的隐藏位立即生效（旧场景里该类的实例全透明），宿主照旧在后台重新布局（比例尺、图例跟着变）。
+- **缩放 / 平移 / slider / scrollbar**：每个槽一个定义域窗口仿射（`state::window_affine`：构建时窗口 → 当前窗口，直角非转置坐标系的
+  x / y），视口一变 UI 线程只写 176 B，旧场景马上跟手；后台重新布局（新刻度、新的 M4 降采样）到达后换入。与 CPU 按新窗口重新布局的
+  画面相同（测试里容差分 0.0000）。
+- **拾取**：粗线按画出来的宽度命中（max(4, 线宽 / 2 + 1)，索引与线性扫描同步改）；按 key 高亮只取命中项的 key（不把列式项实例化成
+  完整图元）；同一帧交互与 tooltip 的两次拾取共用一次结果。面积、多边形、扇形（极坐标外轮廓）、点、矩形照旧（多边形内 / 距离），
+  tooltip、十字线、元素选择两条路径共用同一份布局与拾取，结果相同。
+- **退回烘焙**：像素场（密度、heatmap）、效果组（阴影、透明组）、渐变的状态覆盖色，GPU 状态表达不了：这张图记住
+  （`Chart::state_baked`），之后按旧规则把状态烘焙进场景、状态变化时重建（后台）。
+- 调试：gsdv 的截图请求文件支持 `pointer:x,y` / `click:x,y` / `drag:x0,y0,x1,y1` / `zoom:x,y,f`（`GSDV_SCREENSHOT_REQUEST_POLL`，
+  经 `raw_input_hook` 注入真实的 egui 输入）。
+
+**验收：**
+
+- **状态样式 CPU / GPU 对照**（`tests/interact.rs`，480×300，ppp 2；GPU 路径断言没有重建场景）：
+
+  | 用例 | 严格分 | 容差分 | 说明 |
+  |---|---:|---:|---|
+  | bars_hover_highlight | 0.049 | 0.0104 | 悬停（默认黑色描边）+ inactive 0.3；半透明描边矩形的边缘叠加差异（静止画面同样存在），阈值 0.015 |
+  | scatter_highlight_by_color | 0.072 | 0.0023 | 按颜色高亮，active 描边覆盖 + inactive 透明度 |
+  | lines_select | 0.104 | 0.0072 | 选中折线（默认描边 → 黑线）+ unselected |
+  | area_select_outline | 0.015 | 0.0020 | 面积选中：状态描边 |
+  | pie_legend_highlight | 0.017 | 0.0029 | 图例高亮（颜色类） |
+  | pie_hover | 0.012 | 0.0014 | 扇形 SDF 加描边 |
+  | columnar_scatter_hover | 0.027 | 0.0009 | 2 万点列式散点悬停 |
+  | bars_brush_highlight | 0.027 | 0.0044 | 框选高亮（区域） |
+  | columnar_bars_brush | 0.092 | 0.0233 | 2 万根亚像素柱框选：GPU 按普通状态合成像素列、CPU 按状态分开合成，阈值 0.03 |
+  | scatter_legend_filtered | 0.024 | 0.0000 | 图例过滤：GPU 旧场景 + 隐藏位 vs CPU 重新布局 |
+  | scatter_zoom_uniform | 0.025 | 0.0000 | 缩放：GPU 旧场景 + 窗口仿射 vs CPU 按新窗口重新布局 |
+
+  另有：两条路径同样输入给出同样动作、状态清掉后画面逐像素回到原样（`interaction_round_trip_on_both_paths`）；动画中改状态
+  （`state_change_during_animation_applies_to_interpolated_instances`：动画场景共用状态 buffer、插值后的柱子带上高亮，不重建，fallbacks 0，
+  播完与 CPU 静止画面容差分 0.013）。
+- **UI 线程关卡**（`tests/interact_perf_gates.rs`，release，960×540，Iris Plus；每帧 = 输入 → 动作 → 应用 → `show_scene`，GPU 路径）：
+
+  | 图 | 悬停（tooltip + 高亮）p50 / p99 | 框选高亮 p50 / p99 | 滚轮缩放 p50 / p99 |
+  |---|---:|---:|---:|
+  | 100 万点散点（逐点、列式，后台构建 0.40 s） | 82～86 / 200～260 µs | 21 / 56～105 µs | 21 / 50～63 µs |
+  | 10 万根柱 | 48～52 / 160～230 µs | 24～27 / 64～73 µs | 24～26 / 53～63 µs |
+
+  关卡：框选、缩放 p50 ≤ 80 µs；悬停 p50 ≤ 100 µs（其中约 40 µs 是 tooltip 的文字排版与行 tooltip 求值，关掉 tooltip 时悬停 p50 约 40 µs）；
+  p99 < 300 µs。之前（P6）这些交互每次都要重建场景：高亮 / 选中 / 框选在 100 万点上是一次 0.4 s 的后台构建（画面晚 0.4 s），
+  框选高亮每帧在 UI 线程上把框里的 key 放进集合（10 万项几毫秒），缩放要等重新布局。
+- termchart 终端输出：v4 画廊 100×30 与 master 逐字节相同（0 / 859 个文件差异）；termchart 只加了 `ChartState::active_region` 与
+  `Action::SetActiveRegion`（终端后端不用）。
+
+**和设计的出入 / 留给后面的事：**
+
+- §3.8 设计的"悬停元素在覆盖层重画、其余元素按 uniform 整层调制"没有做：状态写进 buffer 后，走层缓存的层（≥ 2 万实例）每次状态变化
+  整层重画一次（100 万点约 90 ms GPU），悬停在大图上移动时 GPU 时间偏高（UI 线程不受影响）。
+- 渐变 / 图案填充的透明度状态样式不作用在颜料上（覆盖色可以）；网格的半透明填充用覆盖色时按顶点 alpha 近似。
+- CPU 同步接口（`paint` / `show`）的动画帧按普通状态画，状态在动画结束后生效（GPU 路径的动画帧带状态）。
+- 缩放仿射只用于直角、非转置坐标系；转置、极坐标的视口变化等后台重新布局。band 比例尺的窗口按类别取整，仿射是近似（重新布局后精确）。
+- 悬停 1 万行以上的按颜色 / x 分组高亮（ByColor / ByX）仍走逐行 `Element`（分组要遍历全部 key）。
+
 ## 3. 渲染架构
 
 ### 3.1 总体
@@ -1518,7 +1596,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 | **P4 渐变、效果** | **已完成**（§2.12 渐变 / 图案，§2.13 阴影 / 透明组，§2.14 CPU `fill_polygon` 法线与截图里的小问题；出入见各节）。渐变 LUT（线性 / 径向 / conic）、图案、解析阴影、离屏模糊、透明组 | — | 渐变 / 图案 / 阴影专项对照 |
 | **P5 密度、超大数据** | **已完成**（§2.15；出入见该节末）。层缓存纹理、渐进绘制、密度模式（自动阈值）、heatmap mark；1000 万点关卡 | — | 1000 万点：UI ≤ 80 µs / 帧，后台 ≤ 1.5 s，GPU 密度 ≤ 25 ms |
 | **P6 动画** | **已完成**（§2.16；出入见该节末）。from / to 实例 buffer、缓动 LUT、enter / update / exit 全部类型、形状重采样 morph；删除 `Anim::frame` 的逐帧克隆（CPU 路径也改成每帧只插值、不重新布局） | — | 动画帧 UI ≤ 80 µs；t=0.5 中间帧和 CPU 路径对照 |
-| **P7 拾取、交互** | GPU 状态字节 buffer（选中、图例过滤局部写入）、框选的区域查询、slider / 缩放走 uniform、精确形状测试 | — | 交互回归测试（现有 `interact.rs` 测试两条路径都跑） |
+| **P7 拾取、交互** | **已完成**（§2.17；出入见该节末）。GPU 状态字节 buffer（选中、图例过滤局部写入）、框选的区域查询、slider / 缩放走 uniform、精确形状测试 | — | 交互回归测试（现有 `interact.rs` 测试两条路径都跑） |
 
 顺序和题目要求一致：基础设施 → 点 / 线 → 矩形 / 面积 → 渐变 / 效果 → 密度 → 动画 → 拾取。只有一处调整：拾取的最小部分
 （空间索引）要在 P2 随点、线一起提前上线，否则 GPU 化的图没法悬停；P7 做的是其余交互。

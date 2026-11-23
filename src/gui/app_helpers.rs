@@ -1333,6 +1333,47 @@ pub(super) fn text_edit_undo_modifiers(modifiers: egui::Modifiers) -> bool {
     (modifiers.command || modifiers.mac_cmd || modifiers.ctrl) && !modifiers.alt
 }
 
+/// 截图调试命令里的输入（逻辑像素）：`pointer:x,y` 移动指针；`click:x,y` 单击；
+/// `drag:x0,y0,x1,y1` 按下、分 12 步拖动、松开；`zoom:x,y,factor` 在 (x, y) 处缩放（Ctrl / ⌘ + 滚轮）。
+/// 每个元素是一帧的事件。不是这些命令时返回 `None`。
+pub(super) fn debug_input_batches(command: &str) -> Option<Vec<Vec<egui::Event>>> {
+    let (verb, rest) = command.trim().split_once(':')?;
+    let v: Vec<f32> = rest
+        .split(',')
+        .map(|x| x.trim().parse::<f32>())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let at = |x: f32, y: f32| egui::pos2(x, y);
+    let button = |p: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    Some(match (verb, v.as_slice()) {
+        ("pointer", [x, y]) => vec![vec![egui::Event::PointerMoved(at(*x, *y))]],
+        ("click", [x, y]) => vec![
+            vec![egui::Event::PointerMoved(at(*x, *y))],
+            vec![button(at(*x, *y), true)],
+            vec![button(at(*x, *y), false)],
+        ],
+        ("drag", [x0, y0, x1, y1]) => {
+            let (a, b) = (at(*x0, *y0), at(*x1, *y1));
+            let mut out = vec![vec![egui::Event::PointerMoved(a)], vec![button(a, true)]];
+            for i in 1..=12 {
+                out.push(vec![egui::Event::PointerMoved(a.lerp(b, i as f32 / 12.0))]);
+            }
+            out.push(vec![button(b, false)]);
+            out
+        }
+        ("zoom", [x, y, f]) => vec![
+            vec![egui::Event::PointerMoved(at(*x, *y))],
+            vec![egui::Event::Zoom(*f)],
+        ],
+        _ => return None,
+    })
+}
+
 pub(super) fn preview_scroll_capture_offset(command: &str) -> Option<f32> {
     command
         .strip_prefix("preview-scroll:")

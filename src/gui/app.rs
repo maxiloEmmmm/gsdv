@@ -581,6 +581,9 @@ struct GsdvGuiApp {
     last_screenshot_request_poll: Instant,
     /// 可选截图请求文件是否正在后台读取。
     screenshot_request_read_in_flight: bool,
+    /// 截图调试命令注入的 egui 输入（`pointer:` / `drag:` / `click:` / `zoom:`；每帧一批，
+    /// 只在 `GSDV_SCREENSHOT_REQUEST_POLL` 开启时由 `capture.request` 产生）。
+    debug_input: std::collections::VecDeque<Vec<egui::Event>>,
     /// 最近一次完整 UI frame 完成绘制的时间。
     /// 当前 frame 之后是否还需要再绘制一个完整 frame。
     render_dirty: bool,
@@ -1091,6 +1094,7 @@ impl GsdvGuiApp {
             workspace_store_save_in_flight: Arc::new(AtomicBool::new(false)),
             last_screenshot_request_poll: Instant::now(),
             screenshot_request_read_in_flight: false,
+            debug_input: std::collections::VecDeque::new(),
             render_dirty: true,
             rendering_frame: false,
             app_repaint_ctx: None,
@@ -2953,6 +2957,14 @@ enum ReviewerCommand {
 impl eframe::App for GsdvGuiApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::bg().to_normalized_gamma_f32()
+    }
+
+    /// 截图调试命令注入的输入：每帧并入一批（与真实指针事件走同一条 egui 输入路径）。
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(batch) = self.debug_input.pop_front() {
+            raw_input.events.extend(batch);
+            ctx.request_repaint();
+        }
     }
 
     /// eframe 0.37：每遍 `ui` 之前调用；窗口隐藏时只调这个（不绘制）。

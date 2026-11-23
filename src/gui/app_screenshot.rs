@@ -57,6 +57,10 @@ impl GsdvGuiApp {
         ctx: &egui::Context,
         command: &str,
     ) -> &'static str {
+        if let Some(batches) = debug_input_batches(command) {
+            self.debug_input.extend(batches);
+            return "input-file";
+        }
         if let Some(scroll_y) = preview_scroll_capture_offset(command) {
             self.exit_reviewer_route();
             self.set_center_mode(CenterMode::Preview);

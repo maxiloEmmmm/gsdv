@@ -501,7 +501,7 @@ impl GpuState {
             class_base,
             ..StateGlobal::default()
         };
-        let state = GpuState {
+        GpuState {
             elems: storage(
                 device,
                 "eguichart state elems",
@@ -536,8 +536,7 @@ impl GpuState {
             version: AtomicU64::new(0),
             last_write: AtomicU64::new(0),
             meta,
-        };
-        state
+        }
     }
 
     /// 占用的 buffer 字节数。
