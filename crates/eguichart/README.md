@@ -156,10 +156,10 @@ GPU 与 CPU 的图像对照：
 link、vector、桑基、弦图、带洞的地图；trail；层缓存与显存预算；P4 的渐变 / 图案 / 阴影 / 透明组——CPU 画不出的效果用测试里的
 逐像素参照；P5 的密度（单类别 / 多类别 / 线性）、heatmap、CPU 路径的超大图光栅、释放后重建；容差分 ≤ 0.01、严格分 ≤ 0.12）。
 
-性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
-100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
+性能关卡 `cargo test -p eguichart --release --test perf_gates --test scene_perf_gates`（上限与实测的余量见 `tests/perf_gates.rs` 开头：约 3 倍以上；关卡互斥、测量前 `perf::settle`，并行与 `--test-threads=1` 都稳定）：
+100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 20 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
 100 万点散点 layout < 300 ms 且走列式、30 万格热力图 layout < 400 ms、20 万点散点悬停拾取 p99 < 200 µs；
-后台构建场景时 UI 线程的重新布局帧 / 场景到达后第一帧 / 静止帧 p99 < 200 µs（300 柱、iperf3 流、1 万点面积、1 万点散点、
+（`scene_perf_gates`，单独的进程）后台构建场景时 UI 线程的重新布局帧 / 场景到达后第一帧 / 静止帧 p99 < 200 µs（300 柱、iperf3 流、1 万点面积、1 万点散点、
 100 万点折线）；小图（3 行）的估计耗时在同步预算内、10 万点面积超出。
 
 多边形用 earcut 三角化（凸多边形直接扇形）：世界地图 choropleth 从 36 s 降到 1 s 以内（含软件光栅）。

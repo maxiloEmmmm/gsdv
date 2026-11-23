@@ -21,6 +21,13 @@ pub const W: f32 = 960.0;
 /// 画布高度。
 pub const H: f32 = 540.0;
 
+/// 性能关卡互斥：`cargo test` 默认并行跑测试，计时的关卡和别的关卡（百万点布局、几十 MB 的分配）同时跑时，
+/// 4 核机器上 µs 级的关卡 p99 翻倍（§2.20）。每个计时关卡开头拿这把锁，关卡之间串行，与 `--test-threads=1` 一样。
+pub fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 带字体的 egui 上下文（跑一帧让字体就绪），并 [`settle`]：每个关卡开始前上一个测试留下的垃圾已经释放完。
 pub fn context() -> egui::Context {
     let ctx = egui::Context::default();
@@ -104,7 +111,12 @@ pub fn million_point_line(ctx: &egui::Context, iters: usize) -> (Vec<Duration>, 
     c.set_data(table);
     c.core_mut().prepare().unwrap();
     for i in 0..WARM_UP {
-        frame(ctx, &mut c, rect(W - 2.0 - i as f32), &ChartState::default());
+        frame(
+            ctx,
+            &mut c,
+            rect(W - 2.0 - i as f32),
+            &ChartState::default(),
+        );
     }
     settle(ctx);
     let mut samples = Vec::new();
@@ -141,7 +153,12 @@ pub fn area(ctx: &egui::Context, n: usize, iters: usize) -> (Vec<Duration>, usiz
     c.set_data(table);
     c.core_mut().prepare().unwrap();
     for i in 0..WARM_UP {
-        frame(ctx, &mut c, rect(W - 2.0 - i as f32), &ChartState::default());
+        frame(
+            ctx,
+            &mut c,
+            rect(W - 2.0 - i as f32),
+            &ChartState::default(),
+        );
     }
     settle(ctx);
     let mut samples = Vec::new();
