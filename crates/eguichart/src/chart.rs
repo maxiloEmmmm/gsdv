@@ -6,7 +6,7 @@
 //! [`ChartResponse::next_frame`] 只是唤醒时间（动画进度由时钟算出，不是业务状态）。
 
 use crate::animate::{self, Anim};
-use crate::build::{self, ChartScene, SceneJob, SceneKey};
+use crate::build::{self, ChartScene, SceneJob, SceneKey, SceneParams};
 use crate::canvas::{Canvas, Output};
 use crate::layout::{LayoutOptions, layout};
 use crate::plan::Plan;
@@ -82,6 +82,8 @@ pub struct Chart {
     last_build: Option<(f64, usize)>,
     /// 估计耗时不超过它的构建在 UI 线程同帧完成，超过的交给后台。
     sync_budget: Duration,
+    /// 上一次 `show_scene` 的区域与 ppp（[`Chart::scene_params`]）。
+    last_view: Option<(Rect, f32)>,
 }
 
 impl Chart {
@@ -119,6 +121,7 @@ impl Chart {
             images_version: 0,
             last_build: None,
             sync_budget: DEFAULT_SYNC_BUDGET,
+            last_view: None,
         }
     }
 
@@ -413,7 +416,7 @@ impl Chart {
 }
 
 /// 只影响绘制的交互状态摘要（高亮、选中、图例高亮）：变了就重新细分。
-fn style_key(state: &ChartState) -> u64 {
+pub(crate) fn style_key(state: &ChartState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut a: Vec<&str> = state.active.iter().map(|s| &**s).collect();
@@ -528,18 +531,28 @@ impl Chart {
         state: &ChartState,
         ppp: f32,
     ) -> SceneKey {
-        SceneKey {
-            prepared: Arc::as_ptr(prepared) as usize,
-            size: (size.x.to_bits(), size.y.to_bits()),
-            layout: state.layout_key(),
-            metrics: (
-                self.options.metrics.line_ratio.to_bits(),
-                self.options.metrics.line_offset.to_bits(),
-            ),
-            style: style_key(state),
-            ppp: ppp.to_bits(),
-            images: self.images_version,
-        }
+        build::scene_key(
+            prepared,
+            size,
+            state,
+            self.options,
+            ppp,
+            self.images_version,
+        )
+    }
+
+    /// 按上一次 [`Chart::show_scene`] 的位置、尺寸与 ppp 取场景构建参数（还没显示过时为 `None`）。
+    /// 数据在后台 prepare 的宿主（Live Panel 追加）用它在同一个后台任务里接着构建场景。
+    pub fn scene_params(&self, state: &ChartState) -> Option<SceneParams> {
+        let (rect, ppp) = self.last_view?;
+        Some(SceneParams {
+            rect,
+            ppp,
+            state: state.clone(),
+            options: self.options,
+            images: self.inner.images().clone(),
+            images_version: self.images_version,
+        })
     }
 
     /// 当前场景过期（数据、尺寸、交互状态、ppp、图片变了）时给出构建任务；不过期、或已有构建在后台进行
@@ -698,6 +711,7 @@ impl Chart {
         let now = Instant::now();
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
+        self.last_view = Some((rect, ppp));
         let mut build = None;
         if let Some(job) = self.scene_job(rect, state, ppp, now) {
             if job.estimate <= self.sync_budget {

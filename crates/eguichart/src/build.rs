@@ -234,6 +234,82 @@ impl SceneJob {
     }
 }
 
+/// 场景构建参数（除 prepare 结果之外的全部输入）：数据还在后台 prepare 时先在 UI 线程取下
+/// （[`crate::Chart::scene_params`]，按上一次显示的位置、尺寸与 ppp），prepare 完成后在同一个后台任务里
+/// [`SceneParams::job`] + [`SceneJob::build`]（Live Panel 的流式追加）。
+#[derive(Clone)]
+pub struct SceneParams {
+    pub(crate) rect: Rect,
+    pub(crate) ppp: f32,
+    pub(crate) state: ChartState,
+    pub(crate) options: LayoutOptions,
+    pub(crate) images: ImageStore,
+    pub(crate) images_version: u64,
+}
+
+impl std::fmt::Debug for SceneParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneParams")
+            .field("rect", &self.rect)
+            .field("ppp", &self.ppp)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SceneParams {
+    /// 配上 prepare 结果得到构建任务（新的代数；布局不复用）。
+    pub fn job(self, prepared: Arc<Prepared>) -> SceneJob {
+        let size = self.rect.size();
+        let key = scene_key(
+            &prepared,
+            size,
+            &self.state,
+            self.options,
+            self.ppp,
+            self.images_version,
+        );
+        let rows = rows(&prepared);
+        SceneJob {
+            prepared,
+            size,
+            origin: self.rect.min,
+            state: self.state,
+            options: self.options,
+            images: self.images,
+            ppp: self.ppp,
+            key,
+            generation: next_generation(),
+            reuse_plan: None,
+            record_ir: false,
+            rows,
+            estimate: Duration::ZERO,
+        }
+    }
+}
+
+/// 场景摘要。
+pub(crate) fn scene_key(
+    prepared: &Arc<Prepared>,
+    size: Vec2,
+    state: &ChartState,
+    options: LayoutOptions,
+    ppp: f32,
+    images_version: u64,
+) -> SceneKey {
+    SceneKey {
+        prepared: Arc::as_ptr(prepared) as usize,
+        size: (size.x.to_bits(), size.y.to_bits()),
+        layout: state.layout_key(),
+        metrics: (
+            options.metrics.line_ratio.to_bits(),
+            options.metrics.line_offset.to_bits(),
+        ),
+        style: crate::chart::style_key(state),
+        ppp: ppp.to_bits(),
+        images: images_version,
+    }
+}
+
 /// 在后台线程释放 `value`（旧场景、旧布局：大图的网格和图元有几十 MB，在 UI 线程释放要几毫秒）。
 /// 一个常驻线程按顺序释放；线程起不来时就地释放。
 pub fn drop_in_background<T: Send + 'static>(value: T) {

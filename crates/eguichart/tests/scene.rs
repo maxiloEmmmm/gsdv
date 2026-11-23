@@ -195,6 +195,37 @@ fn abandoned_build_is_requested_again() {
 }
 
 #[test]
+fn appended_data_scene_built_from_params_needs_no_ui_rebuild() {
+    // Live Panel 流式追加：UI 线程取参数，后台 prepare + 构建，换入后 UI 线程不再布局。
+    let ctx = context();
+    let mut c = chart(SPECS[1]);
+    c.set_sync_budget(Duration::from_secs(5));
+    let state = ChartState::default();
+    let size = vec2(420.0, 280.0);
+    frame(&ctx, &mut c, size, &state);
+    let params = c.scene_params(&state).expect("shown once");
+    let mut fork = c.core().fork().expect("fork");
+    let fonts = ctx.clone();
+    let (fork, scene) = std::thread::spawn(move || {
+        fork.push_rows([vec![
+            ("x", eguichart::Value::Num(4.0)),
+            ("y", eguichart::Value::Num(2.0)),
+            ("s", eguichart::Value::from("a")),
+        ]]);
+        let prepared = fork.prepare().expect("prepare").clone();
+        let scene = params.job(prepared).build(&fonts);
+        (fork, scene)
+    })
+    .join()
+    .unwrap();
+    c.core_mut().adopt_prepared(fork);
+    assert!(c.accept_scene(scene, Instant::now()));
+    let generation = c.scene().unwrap().generation;
+    assert!(frame(&ctx, &mut c, size, &state).build.is_none());
+    assert_eq!(c.scene().unwrap().generation, generation);
+}
+
+#[test]
 fn hover_reuses_the_layout_and_only_repaints() {
     let ctx = context();
     let mut c = chart(SPECS[0]);

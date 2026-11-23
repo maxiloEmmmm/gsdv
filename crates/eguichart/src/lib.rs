@@ -52,7 +52,7 @@ pub mod text;
 pub mod theme;
 pub mod tooltip;
 
-pub use build::{ChartScene, SceneJob, SceneTimings};
+pub use build::{ChartScene, SceneJob, SceneParams, SceneTimings};
 pub use chart::{Chart, ChartResponse, DEFAULT_SYNC_BUDGET};
 pub use termchart::{Action, ChartState, Input, Key, Opt, Table, Value, opt};
 pub use text::TextMetrics;
