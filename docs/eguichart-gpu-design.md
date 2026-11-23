@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P7 已完成**（§2.6～§2.17；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16，交互 §2.17） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P7 已完成**（§2.6～§2.17，之后的修复轮 §2.18；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16，交互 §2.17） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -1232,12 +1232,84 @@ GPU 时间是"缓存失效那一帧"：作废层缓存后按 `prepare` 的路径
 
 **和设计的出入 / 留给后面的事：**
 
-- §3.8 设计的"悬停元素在覆盖层重画、其余元素按 uniform 整层调制"没有做：状态写进 buffer 后，走层缓存的层（≥ 2 万实例）每次状态变化
+- （§2.18 已做：热集合 + 层缓存底图 + 覆盖层）§3.8 设计的"悬停元素在覆盖层重画、其余元素按 uniform 整层调制"没有做：状态写进 buffer 后，走层缓存的层（≥ 2 万实例）每次状态变化
   整层重画一次（100 万点约 90 ms GPU），悬停在大图上移动时 GPU 时间偏高（UI 线程不受影响）。
 - 渐变 / 图案填充的透明度状态样式不作用在颜料上（覆盖色可以）；网格的半透明填充用覆盖色时按顶点 alpha 近似。
 - CPU 同步接口（`paint` / `show`）的动画帧按普通状态画，状态在动画结束后生效（GPU 路径的动画帧带状态）。
 - 缩放仿射只用于直角、非转置坐标系；转置、极坐标的视口变化等后台重新布局。band 比例尺的窗口按类别取整，仿射是近似（重新布局后精确）。
 - 悬停 1 万行以上的按颜色 / x 分组高亮（ByColor / ByX）仍走逐行 `Element`（分组要遍历全部 key）。
+
+### 2.18 P0～P7 之后的修复轮（2026-11-24）：真实 bug、slider 文字、深色高亮、悬停与动画、密度
+
+**1. "store 没有字体设置时预览图表一直 preparing…"（P7 记录）：不是图表管线的 bug，是截图调试的时序。**
+全新 store 第一次启动时 `save_font_settings` 把字体默认值写回 store，写回的 `StoredWorkspace` 不序列化只读的旧键
+`center_mode` / `selected_file`（`skip_serializing`），于是手写 store 里的 `center_mode: "preview"` 丢了，应用从 Agent 视图开始；
+截图命令 `preview` 切到预览并**在同一帧截图**，这一帧图表块第一次出现、刚派发准备，所以截到 "preparing…"。真实使用时
+（用户停在预览）图表正常出现（同样的空 store 第二次截图就有图）。修复：`preview` / `preview-scroll:` 截图等预览里的图表
+都安定后再截（`MarkdownCharts::settled`：没有等待后台准备的块、没有进行中的场景构建、没有待换入的新结果；最多等 8 s）。
+测试 `preview_debug_capture_waits_until_markdown_charts_settle`。截图（空 store、只写工作区）：
+`/tmp/fix-r1/shots/item1-fresh-store-{light,dark}-a.png`。
+
+**2. slider 手柄文字的浮点长尾。** G2 的手柄文字是 `labelFormatter ?? scale.getFormatter?.() ?? String`，线性比例尺没有
+formatter，于是网页版同样显示 `48539.82176108565`。现在两条路径（终端 `termchart::layout`、egui `eguichart::layout`）的数值
+（连续、非时间）按刻度间隔取精度：d3 `precisionFixed(step / 10)`（比刻度多一位），去掉末尾的 0（`Scale::format_slider`、
+`format::fixed_for_step`）；`labelFormatter` 照旧优先（egui 以前忽略它，现在与终端一致）；时间仍是 `YYYY/M/D`。scrollbar
+在两条路径上都没有文字。测试 `slider_labels_round_to_tick_precision`（termchart）、`slider_handle_labels_use_tick_precision_and_label_formatter`
+（eguichart）。截图 `/tmp/fix-r1/shots/item2-slider-{light,dark}-a.png`（`48104` / `91320`）。
+
+**3. 深色主题里的默认高亮描边。** G2 的 elementHighlight / elementSelect 写死 `{lineWidth: 1, stroke: '#000'}`。视图主题树加
+`stateStroke`：浅色 `#000000`（与 G2 相同），深色 / 深色宿主 `#ffffff`（G2 dark 的 `colorBlack`）。CPU `paint::apply_state`
+与 GPU 状态样式（`state_style` 把颜色写进槽，`state.wgsl` 读它，不再是常量黑）共用。终端后端不画状态描边。测试：
+`interact` 新用例 `bars_hover_highlight_dark`（严格 0.0046 / 容差 0.0000）、`default_state_stroke_follows_theme`。
+截图 `/tmp/fix-r1/shots/item3-hover-{light,dark}-a.png`。
+
+**4. 悬停。** 剖析（`sample`，100 万点散点悬停循环）：UI 线程约 44% 在 `GpuState::sync` 的 `write_buffer`——wgpu 的每次
+`write_buffer` 都新建一个暂存 buffer，Metal 上是一次 `IOAccelResourceCreate` 内核调用（约 15 µs，有抖动），悬停移动一次
+要 2～3 次（旧元素、新元素的状态字节、全局）；约 28% 是 tooltip 文字排版（测量与绘制颜色不同，egui 排版缓存命中不了，
+每段新文字排两次）。改动：
+
+- **热集合**：不超过 8 个图元（含合成区间画出来的那个）的高亮集合放在全局统一变量里（`StGlobal::hot`，64 B），不写状态
+  字节；悬停移动只写一次全局。大集合（按颜色 / x 分组）照旧写状态字节。
+- **覆盖层**（§3.8 设计、P7 没做）：视图统一变量的 `_pad` 作绘制模式——0 普通（热集合算高亮）、1 层缓存的底图（热集合
+  不算高亮）、2 覆盖层（只画热集合，其余实例在顶点阶段移出裁剪体）。层缓存按 `GpuState::version` 失效，热集合变化只加
+  `hot_version`，所以悬停移动不再重画整层；`paint` 贴完缓存后，有热集合时用覆盖层的 bind group 再画这一层。图例过滤
+  隐藏的实例也改成顶点剔除（以前画透明片元）。叠放顺序：悬停的图元画在最上面（底图里它按 inactive 画，被覆盖层盖住）。
+- **文字**：排版一律用占位色、颜色走 `TextShape` 的 fallback 色（结果逐像素相同），测量与绘制、不同颜色共用一次排版。
+
+| 960×540，Iris Plus，GPU 路径 | 之前（P7） | 之后 |
+|---|---:|---:|
+| 100 万点散点 悬停 UI 线程 p50 / p99 | 82～92 / 200～370 µs | 54～62 / 110～330 µs |
+| 10 万根柱 悬停 UI 线程 p50 / p99 | 48～52 / 160～230 µs | 29～33 / 105～185 µs |
+| 100 万点 悬停移动后一帧 GPU（`time_state_frames`） | 116 ms（整层重画） | 14～17 ms（贴图 + 覆盖层） |
+| 框选 / 缩放 p50 | 21～27 µs | 14～38 µs（不变，噪声） |
+
+关卡（`interact_perf_gates`）：悬停、框选、缩放 p50 ≤ 80 µs（悬停原来 100）；p99 框选 / 缩放 < 300 µs，悬停 ≤ 400 µs；
+100 万点悬停移动后一帧 GPU ≤ 40 ms 且小于整层重画的 1/3。测试 `hover_on_cached_layer_uses_overlay_without_layer_redraw`
+（3 万点走层缓存：悬停两个位置，状态版本不变、与 CPU 容差分 0.0006）。剩下的：悬停 p99 的尖峰主要是那一次
+`write_buffer` 的内核调用——把状态写入挪到 `prepare` 用 `StagingBelt`（复用映射好的暂存块 + `copy_buffer_to_buffer`）能去掉；
+覆盖层仍对全部 100 万个实例跑顶点着色（约 14 ms），记下每个图元的实例区间后只画那几个实例能到 1 ms 以下。
+
+**5. 动画 GPU 帧。** 安静的机器上（负载 1.8）重测 12 万点散点变形：p50 14.6～21.8 ms（各次运行）；把 P7 的状态查找从
+`st_of` 里去掉做对照仍是 14.1～14.7 ms——不是 P7 造成的，P6 的 11 ms 与 P7 回归时的 20.7 ms 是共用集显的频率 / 温度差异。
+`anim_perf_gates` 加 GPU 帧回归防线 p50 ≤ 35 ms。
+
+**6. 1000 万点密度 pass（没有合入）。** 基线：最小值 18.6～19.6 ms、p50 26～28 ms（同一份代码，§2.15 记 19.6～30）。试了两种预聚合：
+
+- 按归一化坐标 64 × 64 块排序（后台），每个工作组一个块、共享内存直方图（4000 格）后把非零格加到全局：**更慢**，
+  最小值 32～39 ms、p50 40～49 ms（Gen11 的共享内存原子操作在聚集的数据上冲突严重，16 KB 共享内存也压低了占用率）。
+- 按 4096 × 4096 细网格行优先基数排序（后台约 +60 ms），每个调用处理连续 16 个点、像素不变时在寄存器里累加：图像与
+  逐点原子操作逐像素相同，但交替 A/B 三轮的最小值 24.7 / 23.2 / 17.9 ms 对 26.8 / 22.3 / 19.3 ms，在噪声之内。
+- 去掉累积本身做对照：最小值 19.6 → 14.4 ms——累积现在只占约 5 ms，其余约 14 ms 是行前缀和、`cs_max`、着色、临时
+  buffer 分配与提交。所以预聚合没有合入；关卡保持 35 ms（25 ms 的目标最小值偶尔达到，不稳定）。下一步应针对着色
+  （圆盘核每个像素读 2 × 直径次前缀和）与 `cs_max`，以及按尺寸复用计数 / 前缀和 buffer。
+
+**回归**（`/tmp/fix-r1/regress`）：`cargo test --workspace`、`cargo clippy --workspace --all-targets -D warnings`（另加 eguichart
+`--features gpu,offscreen`）、`cargo fmt --check`、全部 release 关卡（termframe / termchart / eguichart `perf_gates`、`gpu_perf_gates`、
+`anim_perf_gates`、`interact_perf_gates`、`gpu_parity` + `animate` + `interact`）、`tests/e2e/third_party/tui_live_panel.sh` 都通过。
+termchart v4 画廊 100×30（`TERMCHART_IMAGE_CACHE=/tmp/g2-images`）与 master 逐字节相同（0 / 859 个文件差异；画廊里没有落在刻度之间的
+数值 slider 手柄，终端的 slider 文字改动没有在画廊里出现）。G2 快照对照：CPU 0.065 / 0.029 / 0.182 / 严格 0.321、GPU 0.064 / 0.028 /
+0.181 / 0.319，与 P7 相同。应用截图（release，隔离 HOME / store，浅色 / 深色）在 `/tmp/fix-r1/shots/`，逐张看过：空 store 的预览图表
+（`item1-*`）、slider 手柄文字（`item2-*`）、柱图悬停的主题描边（`item3-*`）、6 万点散点悬停（层缓存 + 覆盖层，两个位置，`item4-*`）。
 
 ## 3. 渲染架构
 

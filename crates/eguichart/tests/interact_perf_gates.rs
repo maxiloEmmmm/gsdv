@@ -136,7 +136,7 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
     let size = [perf::W, perf::H];
     let mut hover_gpu = g.time_state_frames(gpu, size, 2.0, 12, &mut |i| {
         let (x, y) = at(0.1 + 0.07 * i as f32, 0.9);
-        for a in c.handle(&mut state, Input::Move(x, y)) {
+        for a in c.handle(&state, Input::Move(x, y)) {
             state.apply(a);
         }
         st.sync(&gpu.queue, &state, &[]);

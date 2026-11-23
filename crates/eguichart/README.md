@@ -54,14 +54,19 @@ for a in r.actions {
   每个图元一个状态字节，shader 按 mark 的 G2 状态样式改透明度、填充、描边、线宽），UI 线程只写变化的字、不重建场景；
   图例过滤先按颜色类隐藏、后台再重新布局；缩放 / slider / scrollbar 先改定义域窗口仿射、后台再重新布局。框选高亮是区域
   （`ChartState::active_region`，按外框中心），大图上每帧 O(1)。像素场、效果组的图退回烘焙状态（`Chart::state_baked`）。
+  悬停这类小高亮集合（≤ 8 个图元）是全局统一变量里的"热集合"（悬停移动只写 64 B）；走层缓存的层（≥ 2 万实例）底图里
+  热集合不算高亮、悬停移动不重画整层，悬停的图元在贴图之后的覆盖层里画（其余实例在顶点阶段剔除；§2.18）。
   没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.17。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同；
   区域查询 `interact::brushed`（框选）同样走索引。粗线按画出来的宽度命中。
 - 交互关卡（GPU 路径，`cargo test -p eguichart --release --features gpu --test interact_perf_gates -- --nocapture`）：
-  100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 85 / 21 / 21 µs、48 / 24 / 24 µs；
+  100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 55～62 / 21 / 21 µs、30 / 25 / 24 µs
+  （关卡 p50 ≤ 80 µs，悬停 p99 ≤ 400 µs）；100 万点悬停移动后一帧的 GPU 时间约 15 ms（整层重画约 115 ms）；
   两条路径的交互对照 `--features gpu,offscreen --test interact`。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
+- slider 手柄文字：`labelFormatter`（d3-format 串或表达式）优先；否则数值按刻度间隔取精度（d3 `precisionFixed`，
+  多一位、去掉末尾的 0：`48539.82176108565` → `48540`），时间显示 `YYYY/M/D`。G2 本身显示 `String(value)`。
 - 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点（单击取得）或按住 Ctrl / ⌘ 时生效，
   其余滚轮留给外层滚动区。
 
@@ -234,7 +239,8 @@ P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 /
 宿主背景是深色时（gsdv 暗色模式注入 `theme: {type: "gsdv", background}`），自动换成 G2 深色 token；
 `cargo run --release -p eguichart --features offscreen --example theme_modes -- /tmp/eg-theme` 把折线、面积、
 带标签的柱、带图例的环图画在浅色与深色底上。坐标轴 / 图例文字与背景的 WCAG 对比度在两种模式下都 ≥ 3
-（`theme::tests`）。
+（`theme::tests`）。元素高亮 / 选中的默认描边（G2 写死 `#000`）跟主题：浅色 `#000`（与 G2 相同），深色 `#fff`
+（G2 dark 的 `colorBlack`；主题树的 `stateStroke`）。
 
 ## 自定义图形
 
