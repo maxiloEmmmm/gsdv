@@ -269,7 +269,16 @@ pub fn is_dark(background: Rgb) -> bool {
 
 /// 视图的主题树：内置 token 生成的树，再合并 spec 里的 `theme`（对象部分，G2 `deepMix`）。
 pub fn view_theme(name: &str, background: Option<Rgb>, spec_theme: &Opt) -> Opt {
-    let mut t = create(tokens_for(name, background));
+    let tokens = tokens_for(name, background);
+    let mut t = create(tokens);
+    // 仪表盘轴心：G2 写死 `pinFill: '#fff'`，意思是"纸色"；深色主题里白色圆心上的灰字读不清，
+    // 改用实际背景色（主题铺的底色 > 宿主背景 > 白）。浅色下仍是白色，与 G2 一致。
+    let paper = tokens
+        .background
+        .map(str::to_string)
+        .or_else(|| background.map(|c| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)))
+        .unwrap_or_else(|| "#ffffff".to_string());
+    t.obj_mut().set("gauge", opt! {"pinFill" => paper});
     if spec_theme.as_obj().is_some() {
         t.merge(spec_theme);
     }
@@ -385,6 +394,21 @@ mod tests {
             // 深色背景不铺 G2 的 #141414，透出宿主背景。
             assert!(t.get("viewFill").str().is_none());
         }
+    }
+
+    /// 仪表盘轴心是"纸色"：浅色白（同 G2），深色主题 / 深色宿主用背景色，灰字不再压在白圆上。
+    #[test]
+    fn gauge_pin_fill_follows_the_paper_colour() {
+        let pin = |name: &str, bg: Option<&str>| {
+            view_theme(name, bg.and_then(Rgb::parse), &Opt::Null)
+                .at("gauge.pinFill")
+                .str()
+                .map(str::to_string)
+        };
+        assert_eq!(pin("light", None).as_deref(), Some("#ffffff"));
+        assert_eq!(pin("gsdv", Some("#ffffff")).as_deref(), Some("#ffffff"));
+        assert_eq!(pin("dark", None).as_deref(), Some("#141414"));
+        assert_eq!(pin("gsdv", Some("#0B1016")).as_deref(), Some("#0b1016"));
     }
 
     #[test]

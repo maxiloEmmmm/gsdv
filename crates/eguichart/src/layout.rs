@@ -525,7 +525,7 @@ fn layout_view(
             &mut labels,
         );
     }
-    crate::label::transforms(view, &mut labels, &plan.elements, rect, m);
+    crate::label::transforms(view, &mut labels, &plan.elements, rect, kind.polar, m);
     // 比例尺 map 结果用到的通道名。
     let _ = &mut scales;
     // G2 视图的四层区域背景：view（整个）、plot（去掉 margin）、main（去掉 padding）、content（去掉 inset）。

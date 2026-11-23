@@ -489,6 +489,7 @@ pub fn transforms(
     labels: &mut [Label],
     elements: &[Element],
     area: Rect,
+    polar: bool,
     m: &Measure<'_>,
 ) {
     let _ = m;
@@ -578,7 +579,9 @@ pub fn transforms(
                     let (x0, y0, x1, y1) = el.bbox;
                     let r =
                         Rect::from_min_max(pos2(x0 as f32, y0 as f32), pos2(x1 as f32, y1 as f32));
-                    if !r.expand(0.5).contains_rect(l.bbox) {
+                    if !r.expand(0.5).contains_rect(l.bbox)
+                        || (!polar && el.norm.len() == 4 && !clear_of_free_edges(l, r))
+                    {
                         l.show = false;
                     }
                 }
@@ -586,6 +589,21 @@ pub fn transforms(
             _ => {}
         }
     }
+}
+
+/// overflowHide 在直角坐标矩形图元里要求的留白（px）。
+const OVERFLOW_PAD: f32 = 2.0;
+
+/// 标签离矩形图元"没贴着"的边至少留 [`OVERFLOW_PAD`]：贴边定位（G2 `right` 等，`textAlign: end`）
+/// 的那一侧本来就贴着，另一侧刚好塞满时，文字会顶到条的起点——也就是坐标轴——看起来像压在轴上
+/// （"/api/pay -141"）。居中的标签两侧都要留白。
+fn clear_of_free_edges(l: &Label, r: Rect) -> bool {
+    let b = l.bbox;
+    let free = |anchor: f32, lo: f32, hi: f32, min: f32, max: f32| {
+        (anchor > 0.75 || hi - max >= OVERFLOW_PAD) && (anchor < 0.25 || min - lo >= OVERFLOW_PAD)
+    };
+    free(l.align, r.min.x, r.max.x, b.min.x, b.max.x)
+        && free(l.baseline, r.min.y, r.max.y, b.min.y, b.max.y)
 }
 
 /// 画标签（多行标签按 `lineHeight` 排行）。
@@ -664,5 +682,43 @@ fn paint_label(l: &Label, canvas: &mut dyn Sink<'_>) {
     );
     if grouped {
         canvas.end_effect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(bbox: Rect, align: f32, baseline: f32) -> Label {
+        Label {
+            element: 0,
+            text: String::new(),
+            pos: bbox.min,
+            align,
+            baseline,
+            rotate: 0.0,
+            style: Opt::obj(),
+            color: Color32::WHITE,
+            size: 12.0,
+            bbox,
+            show: true,
+            connector: Vec::new(),
+            background: None,
+        }
+    }
+
+    #[test]
+    fn overflow_hide_keeps_clear_of_the_bar_start_for_end_anchored_labels() {
+        // 横向条（从轴 x=100 起）里贴右边的标签：刚好塞满时会顶到轴，要隐藏；留够空就显示。
+        let bar = Rect::from_min_max(pos2(100.0, 0.0), pos2(120.0, 24.0));
+        let tight = Rect::from_min_max(pos2(100.2, 5.0), pos2(120.0, 19.0));
+        assert!(!clear_of_free_edges(&label(tight, 1.0, 0.5), bar));
+        let roomy = Rect::from_min_max(pos2(104.0, 5.0), pos2(120.0, 19.0));
+        assert!(clear_of_free_edges(&label(roomy, 1.0, 0.5), bar));
+        // 居中的标签两侧都要留白；贴顶（baseline 0）的标签只看底边。
+        let centered = Rect::from_min_max(pos2(101.0, 5.0), pos2(119.0, 19.0));
+        assert!(!clear_of_free_edges(&label(centered, 0.5, 0.5), bar));
+        let top = Rect::from_min_max(pos2(103.0, 0.0), pos2(117.0, 14.0));
+        assert!(clear_of_free_edges(&label(top, 0.5, 0.0), bar));
     }
 }
