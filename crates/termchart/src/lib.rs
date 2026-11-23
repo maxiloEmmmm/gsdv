@@ -31,6 +31,8 @@ pub mod graph;
 mod guide;
 pub mod image;
 pub mod interaction;
+#[cfg(feature = "json")]
+pub mod json;
 pub mod keyframe;
 pub mod layout;
 pub mod mark;

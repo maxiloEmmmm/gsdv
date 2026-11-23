@@ -86,11 +86,11 @@ impl Chart {
     /// 由 JSON 创建（G2 兼容写法）。JSON 不合法时返回错误。
     #[cfg(feature = "json")]
     pub fn from_json(text: &str) -> Result<Chart, SpecError> {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| SpecError {
+        let spec = crate::json::parse(text).map_err(|e| SpecError {
             path: "$".into(),
             message: format!("JSON 解析失败：{e}"),
         })?;
-        let mut chart = Chart::new(Opt::from_json(&value));
+        let mut chart = Chart::new(spec);
         chart.prepare()?;
         Ok(chart)
     }

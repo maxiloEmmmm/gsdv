@@ -10,13 +10,14 @@ categories = ["visualization", "command-line-interface"]
 [features]
 default = ["json"]
 # 从 JSON 解析 spec（G2 兼容写法）。
-json = ["dep:serde_json"]
+json = ["dep:serde_json", "dep:serde"]
 # 把字符格画布画进 termframe 的帧，并把 crossterm 输入转成图表输入。
 termframe = ["dep:termframe", "termframe/image", "dep:crossterm"]
 
 [dependencies]
 unicode-width = "0.2"
 serde_json = { version = "1", optional = true }
+serde = { version = "1", optional = true }
 termframe = { path = "../termframe", optional = true, default-features = false }
 crossterm = { version = "0.29", optional = true }
 
@@ -35,3 +36,7 @@ required-features = ["termframe"]
 [[example]]
 name = "top_live"
 required-features = ["termframe"]
+
+[[example]]
+name = "json_bench"
+required-features = ["json"]

@@ -375,19 +375,28 @@ impl Table {
         let mut index: HashMap<Arc<str>, usize> = HashMap::new();
         let mut values: Vec<Vec<Value>> = Vec::new();
         let mut len = 0;
+        // 上一行第 i 个字段所在的列：各行字段通常相同，先比较字符串，免去哈希查找。
+        let mut last: Vec<usize> = Vec::new();
         for row in rows {
-            for (key, value) in row {
+            for (i, (key, value)) in row.into_iter().enumerate() {
                 let key = key.as_ref();
-                let col = match index.get(key) {
-                    Some(&i) => i,
-                    None => {
-                        let name: Arc<str> = Arc::from(key);
-                        index.insert(name.clone(), names.len());
-                        names.push(name);
-                        values.push(vec![Value::Null; len]);
-                        names.len() - 1
-                    }
+                let col = match last.get(i) {
+                    Some(&c) if &*names[c] == key => c,
+                    _ => match index.get(key) {
+                        Some(&c) => c,
+                        None => {
+                            let name: Arc<str> = Arc::from(key);
+                            index.insert(name.clone(), names.len());
+                            names.push(name);
+                            values.push(vec![Value::Null; len]);
+                            names.len() - 1
+                        }
+                    },
                 };
+                match last.get_mut(i) {
+                    Some(slot) => *slot = col,
+                    None => last.push(col),
+                }
                 let column = &mut values[col];
                 column.resize(len, Value::Null);
                 column.push(value);
@@ -401,6 +410,17 @@ impl Table {
             .into_iter()
             .map(|v| infer_time(Column::from_values(v)))
             .collect();
+        Table {
+            names,
+            columns,
+            len,
+        }
+    }
+
+    /// 由已经建好的列构造（列数与名字数一致、每列长度都是 `len`）。
+    pub(crate) fn from_parts(names: Vec<Arc<str>>, columns: Vec<Column>, len: usize) -> Table {
+        debug_assert_eq!(names.len(), columns.len());
+        debug_assert!(columns.iter().all(|c| c.len() == len));
         Table {
             names,
             columns,
@@ -476,7 +496,7 @@ impl Table {
 }
 
 /// 字符串列若所有非空值都是 ISO 8601 日期时间，转成时间列（与 G2 不同：JSON 里没有 Date 对象）。
-fn infer_time(column: Column) -> Column {
+pub(crate) fn infer_time(column: Column) -> Column {
     let Column::Str(values) = &column else {
         return column;
     };
