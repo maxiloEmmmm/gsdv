@@ -23,6 +23,14 @@ for a in r.actions {
 
 - 库不修改状态：`show` 返回动作，宿主应用。后台线程可以先 `core_mut().prepare()`，再用
   `Chart::from_core` 包进 UI 线程（gsdv 的 Markdown 预览就是这样）。
+- 布局与细分也可以放到后台（场景，`docs/eguichart-gpu-design.md` §2.7）：`Chart::show_scene` 只画已有场景
+  （`Arc` 克隆 + `painter.add`）；场景过期时，估计耗时在同步预算内（默认 800 µs）的小图同帧构建，大图给出
+  `ChartResponse::build`（`SceneJob`），宿主 `begin_build` 后在后台 `SceneJob::build(&ctx)`，结果经事件交回
+  `accept_scene`（O(1)，过期代数丢弃）。数据在后台 prepare 的宿主用 `Chart::scene_params` +
+  `SceneParams::job(prepared)` 在同一个后台任务里接着构建。图元词汇是 `scene::Sink`：`TessSink`（CPU 细分，
+  原 `Canvas`）与 `SceneSink`（记录成 `SceneIr`，GPU 后端从 P2 起消费）。
+- feature `gpu`：`gpu::ChartGpu`（wgpu device / queue / pipeline 缓存，`from_render_state` 与 egui-wgpu 共用，
+  或 `headless()`），`tests/gpu_headless.rs` 不开窗口画到纹理再读回（没有 adapter 时打印原因后跳过）。
 - 布局按（prepare 结果、尺寸、影响布局的状态）缓存，网格按（布局、样式状态、原点）缓存；
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
 - 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点（单击取得）或按住 Ctrl / ⌘ 时生效，
@@ -42,8 +50,34 @@ Intel i7-1068NG7（4 核，测量时机器负载约 5，数字偏保守）：
 | 流式追加（iperf3 5 系列，60 s 窗口）+ 整帧 | 1.0–2.6 ms | 3.7–5.9 ms |
 | 悬停：命中 + tooltip + 整帧细分 | 65–280 µs | 1.6–3.6 ms |
 
+同一个基准接着按阶段分列（场景构建，960×540，ppp 2，p50，2026-11-23，load 约 2.7；上传需要 `--features gpu`，
+这台机器是 Intel Iris Plus / Metal）：
+
+| 场景 | prepare | layout | 场景构建（IR） | 细分 | egui 细分 | 上传 | 上传字节 | 顶点 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 300 柱 | 0.25 ms | 1.00 ms | 0.17 ms | 0.28 ms | 0.07 ms | 1.20 ms | 403 KB | 11.7 k |
+| Top 20（300 行） | 0.57 ms | 0.18 ms | 0.04 ms | 0.09 ms | 0.02 ms | 0.74 ms | 130 KB | 4.0 k |
+| iperf3 流（300 行） | 0.38 ms | 0.43 ms | 0.04 ms | 0.28 ms | 0.07 ms | 1.10 ms | 372 KB | 10.6 k |
+| 1 万点散点 | 3.6 ms | 21.8 ms | 4.0 ms | 17.7 ms | 18.0 ms | 29.5 ms | 26.1 MB | 688 k |
+| 1 万点面积 | 3.6 ms | 4.0 ms | 0.06 ms | 1.21 ms | 0.21 ms | 1.83 ms | 961 KB | 27.1 k |
+| 10 万点面积 | 4.6 ms | 6.5 ms | 0.09 ms | 1.42 ms | 0.20 ms | 1.35 ms | 987 KB | 27.9 k |
+| 100 万点折线 | 12.5 ms | 18.5 ms | 0.04 ms | 0.96 ms | 0.13 ms | 1.23 ms | 565 KB | 15.3 k |
+
+场景在后台构建时 UI 线程上 `show_scene` 的成本（ppp 1，p50 / p99）。之前同样的重新布局（layout + 细分）
+全部在 UI 线程上：300 柱约 1.3 ms、1 万点散点约 40 ms、10 万点面积约 8 ms、100 万点折线约 20 ms。
+
+| 场景 | 重新布局帧 | 场景到达后第一帧（含 `accept_scene`） | 静止帧 |
+|---|---:|---:|---:|
+| 300 柱 | 6.6 / 16.9 µs | 10.8 / 18.2 µs | 6.6 / 8.4 µs |
+| iperf3 流 | 3.2 / 5.1 µs | 7.6 / 47.5 µs | 2.9 / 3.7 µs |
+| 1 万点散点 | 3.1 / 3.5 µs | 17.4 / 50.2 µs | 2.0 / 2.2 µs |
+| 10 万点面积 | 3.0 / 3.3 µs | 16.4 / 18.4 µs | 2.0 / 2.2 µs |
+| 100 万点折线 | 3.2 / 3.5 µs | 18.8 / 53.4 µs | 1.9 / 2.2 µs |
+
 性能关卡 `cargo test -p eguichart --release --test perf_gates`（上限约为实测 p99 的 2～3 倍）：
-100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms。
+100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 15 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
+后台构建场景时 UI 线程的重新布局帧 / 场景到达后第一帧 / 静止帧 p99 < 200 µs（300 柱、iperf3 流、1 万点面积、1 万点散点、
+100 万点折线）；小图（3 行）的估计耗时在同步预算内、10 万点面积超出。
 
 多边形用 earcut 三角化（凸多边形直接扇形）：世界地图 choropleth 从 36 s 降到 1 s 以内（含软件光栅）。
 面积图的多边形是 x 单调的长条，earcut 在上面接近平方级（10 万点约 15 s），所以 256 点以上的 x 单调多边形
