@@ -720,7 +720,10 @@ or an expression using `value`: `"value + ' ms'"`.
   `{"image": {"type": "lines", "stroke": "#2563EB", "spacing": 6}, "transform": "rotate(45deg)"}`
   (`dots`, `lines`, `squares`). Gradients also work in `scale.color.range` and text `fill`.
 - `image` mark: `"src"` can be a `data:` URI (PNG decoded and drawn); remote / local images are
-  loaded by the host and shown with the terminal's image protocol when available.
+  loaded by the host and shown with the terminal's image protocol when available. In the gsdv GUI
+  (Markdown preview and Live Panel) local paths are read in the background — relative to the
+  Markdown file, or to the workspace root for panel charts — and drawn as textures; remote URLs
+  are not fetched.
 - `viewStyle`: `{"viewFill": "...", "contentFill": "...", "plotStroke": "...", "viewRadius": 4}`;
   on a facet child it styles every cell.
 - Continuous color ranges interpolate in RGB; `"interpolate": "hcl"` (also `lab`, `hsl`,
