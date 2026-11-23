@@ -1897,7 +1897,6 @@ fn heat_spec(n: usize, style: &str) -> String {
 #[test]
 fn gpu_density_and_heatmap_match_cpu_raster() {
     let Some(gpu) = gpu() else { return };
-    println!("density accumulation in f32: {}", gpu.field_f32());
     let mut off = Offscreen::new();
     let mut goff = GpuOffscreen::new(gpu);
     let cases = [

@@ -506,6 +506,26 @@ pub fn scatter(n: usize) -> Chart {
     c
 }
 
+/// `n` 点折线 / 面积（`kind`：`line` | `area`；x 递增，y 正弦 + 锯齿噪声）。
+pub fn series(kind: &str, n: usize) -> Chart {
+    let mut t = Table::new();
+    t.set_column("x", Column::Num((0..n).map(|i| i as f64).collect()));
+    t.set_column(
+        "y",
+        Column::Num(
+            (0..n)
+                .map(|i| ((i as f64) * 1e-5).sin() * 100.0 + ((i * 7919) % 41) as f64)
+                .collect(),
+        ),
+    );
+    let mut c = chart(&format!(
+        r#"{{"type":"{kind}","encode":{{"x":"x","y":"y"}},"animate":false}}"#
+    ));
+    c.set_animate_enter(false);
+    c.set_data(t);
+    c
+}
+
 /// `n` 格热力图（600 列，值 0..97 重复）。
 pub fn cells(n: usize) -> Chart {
     let mut t = Table::new();

@@ -191,9 +191,7 @@ impl ChartGpu {
         let adapter = adapters.swap_remove(0);
         let info = adapter.get_info();
         // 有时间戳查询就打开（基准、GPU 关卡测 GPU 时间）。
-        // 能混合 32 位浮点时打开（密度累积纹理用 R32F / RGBA32F，计数精确）。
-        let features = adapter.features()
-            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::FLOAT32_BLENDABLE);
+        let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("eguichart headless"),
             required_features: features,

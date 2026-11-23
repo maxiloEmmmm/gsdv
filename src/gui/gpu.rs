@@ -127,13 +127,6 @@ pub(crate) fn report_startup_failure(error: &str) {
 pub(crate) fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
     let mut create_new = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     create_new.power_preference = wgpu::PowerPreference::HighPerformance;
-    // 图表的密度累积（eguichart 像素场）在设备能混合 32 位浮点时用 R32F / RGBA32F，计数精确。
-    let base = create_new.device_descriptor.clone();
-    create_new.device_descriptor = Arc::new(move |adapter| {
-        let mut desc = base(adapter);
-        desc.required_features |= adapter.features() & wgpu::Features::FLOAT32_BLENDABLE;
-        desc
-    });
     create_new.native_adapter_selector = Some(Arc::new(
         |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
             let candidates: Vec<AdapterCandidate> = adapters

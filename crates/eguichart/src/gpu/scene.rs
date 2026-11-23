@@ -1446,7 +1446,14 @@ impl GpuScene {
         let fields: Vec<super::field::GpuField> = data
             .fields
             .iter()
-            .filter_map(|f| super::field::GpuField::upload(gpu, f, ppp))
+            .filter_map(|f| {
+                super::field::GpuField::upload(
+                    gpu,
+                    f,
+                    ppp,
+                    cache_key(size, Vec2::splat(1.0), ppp).0,
+                )
+            })
             .collect();
         // 上传失败（空场）的场画不出来：把它们的绘制换成空的网格范围，下标与 `fields` 对齐。
         if fields.len() != data.fields.len() {
@@ -2002,6 +2009,44 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
 }
 
 impl GpuScene {
+    /// 层缓存重画的耗时（GPU 关卡：缓存失效那一帧；像素场 = 累积 + 着色）：每次先作废全部层缓存，
+    /// 再按 `prepare` 的路径重画（含临时累积纹理的分配），返回从录制到 GPU 完成的墙钟时间。
+    pub fn time_cache_fill(
+        &self,
+        gpu: &ChartGpu,
+        size_points: [f32; 2],
+        ppp: f32,
+        iters: usize,
+    ) -> Vec<std::time::Duration> {
+        let size = Vec2::from(size_points);
+        (0..iters)
+            .map(|_| {
+                for slot in self.caches.values() {
+                    if let Some(c) = slot.tex.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        c.valid = false;
+                    }
+                }
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                let t = std::time::Instant::now();
+                for layer in 0..self.layers.len() {
+                    if self.is_cached_layer(layer) {
+                        self.ensure_cache(
+                            &gpu.device,
+                            &gpu.queue,
+                            layer,
+                            size,
+                            Vec2::splat(1.0),
+                            ppp,
+                            true,
+                        );
+                    }
+                }
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                t.elapsed()
+            })
+            .collect()
+    }
+
     /// 把整个场景（全部 GPU 层）离屏画 `iters` 次并计时（基准、GPU 关卡）：返回每次提交到完成的墙钟时间，
     /// 以及 adapter 支持 `TIMESTAMP_QUERY` 时 pass 的 GPU 时间。`cached` 为真时先建好层缓存，
     /// 计的是静止帧（缓存层只贴图）；否则是缓存失效那一帧的全量重画。

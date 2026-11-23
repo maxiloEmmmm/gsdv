@@ -503,7 +503,7 @@ pub fn heatmap_field(
         let (t, r) = el.norm[n + k];
         // termchart 的 heatmap 几何把半径 / 1000 存进归一化点（`RADIUS_SCALE`）。
         let r = (r * 1000.0) as f32;
-        if !x.is_finite() || !y.is_finite() || !(r > 0.0) {
+        if !x.is_finite() || !y.is_finite() || r.is_nan() || r <= 0.0 {
             continue;
         }
         heat.pts.push([x as f32, y as f32]);

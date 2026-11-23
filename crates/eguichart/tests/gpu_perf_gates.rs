@@ -99,3 +99,92 @@ fn gpu_million_point_scatter_static_frame_stays_under_80us() {
         accept + first
     );
 }
+
+/// 1000 万点（docs/eguichart-gpu-design.md §6.1 / §6.2、§2.15）：散点走密度模式（每个点都计入物理像素计数），
+/// 折线 / 面积走物理像素列 M4。UI 线程每帧与 N 无关；后台构建（prepare 之后：布局 + 记录 + 编译 + 上传）；
+/// GPU 的密度 pass = 缓存失效那一帧的累积 + 着色。
+#[test]
+fn gpu_ten_million_points_density_and_line() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let gpu = match ChartGpu::headless() {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            println!("no wgpu adapter: {e}");
+            return;
+        }
+    };
+    gpu.warm_up();
+    let ctx = perf::context();
+    let n = 10_000_000;
+    let size = vec2(perf::W, perf::H);
+    let state = ChartState::default();
+    let mut report = Vec::new();
+    for kind in ["point", "line", "area"] {
+        let mut c = if kind == "point" {
+            perf::scatter(n)
+        } else {
+            perf::series(kind, n)
+        };
+        c.set_gpu(Some(gpu.clone()));
+        c.set_sync_budget(Duration::ZERO);
+        let t = Instant::now();
+        c.core_mut().prepare().unwrap();
+        let prepare = t.elapsed();
+        let (relayout, r) = perf::ui_frame(&ctx, &mut c, size, &state);
+        let job = r.build.expect("10M builds in the background");
+        assert!(c.begin_build(&job));
+        let t = Instant::now();
+        let scene = job.build(&ctx);
+        let build = t.elapsed();
+        let g = scene.gpu.clone().expect("gpu scene");
+        let timings = scene.timings;
+        let t = Instant::now();
+        c.accept_scene(scene, Instant::now());
+        let accept = t.elapsed();
+        let (first, _) = perf::ui_frame(&ctx, &mut c, size, &state);
+        let mut still = Vec::new();
+        for _ in 0..300 {
+            let (dt, r) = perf::ui_frame(&ctx, &mut c, size, &state);
+            assert!(r.build.is_none());
+            still.push(dt);
+        }
+        let (p50, p99) = (perf::p50(still.clone()), perf::p99(still));
+        let fill = g.time_cache_fill(&gpu, [perf::W, perf::H], 2.0, 8);
+        let fill_p50 = perf::p50(fill[2..].to_vec());
+        let (wall, _) = g.time_gpu(&gpu, [perf::W, perf::H], 2.0, 8, true);
+        let blit_p50 = perf::p50(wall[2..].to_vec());
+        println!(
+            "10M {kind}: prepare {prepare:?}, background build {build:?} (layout {:?}, record {:?}, compile {:?}, upload {:?}), fields {}, points {}, {:.1} MB",
+            timings.layout,
+            timings.record,
+            timings.tessellate,
+            timings.upload,
+            g.field_count(),
+            g.counts[0],
+            g.bytes as f64 / 1e6,
+        );
+        println!(
+            "  UI thread: relayout frame {relayout:?}, accept {accept:?} + first {first:?}, static p50 {p50:?} p99 {p99:?}; GPU ({}): cache fill p50 {fill_p50:?}, static frame p50 {blit_p50:?}",
+            gpu.info.name
+        );
+        report.push((kind, build, p99, accept + first, fill_p50, g.field_count()));
+    }
+    for (kind, build, p99, first, fill, fields) in report {
+        if kind == "point" {
+            assert_eq!(fields, 1, "10M scatter is a density field");
+            // 密度 pass（累积 1000 万个点 + 着色）≤ 25 ms（Iris Plus；墙钟，含临时纹理分配与提交）。
+            assert!(fill <= Duration::from_millis(25), "density pass {fill:?}");
+        }
+        assert!(
+            build <= Duration::from_millis(1500),
+            "{kind} build {build:?}"
+        );
+        assert!(
+            p99 <= Duration::from_micros(80),
+            "{kind} static p99 {p99:?}"
+        );
+        assert!(first < Duration::from_micros(400), "{kind} first {first:?}");
+    }
+}

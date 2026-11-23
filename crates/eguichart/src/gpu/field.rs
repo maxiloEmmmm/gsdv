@@ -1,12 +1,14 @@
 //! GPU 像素场（[`crate::field`]：密度、G2 heatmap）。
 //!
-//! 场所在的层总是走层缓存（[`super::scene`]）：缓存失效、要重画这一层时，先在一张临时浮点纹理（图表大小，
-//! 物理像素）里**累积**——密度：每个点一个 `PointList` 顶点，加法混合；heatmap：每个点一个径向模板四边形，
-//! `src + dst (1 − src)` 混合——再在层缓存的 pass 里**着色**（`fs_resolve`：方框核求和 + 传递函数，
-//! 或 256 色色带）。临时纹理在提交后释放；静止帧只贴层缓存，滚动不重画，resize 期间拉伸贴图。
+//! 场所在的层总是走层缓存（[`super::scene`]）：缓存失效、要重画这一层时先**累积**——
 //!
-//! 累积纹理：设备有 `FLOAT32_BLENDABLE` 时用 `R32Float` / `Rgba32Float`（计数精确到 2²⁴），否则 `R16Float` /
-//! `Rgba16Float`（每个像素计数到 2048 后不再增长，log 传递函数下差别很小）。
+//! - 密度：计算着色器（`density_bin.wgsl`）每个点一个调用，`atomicAdd` 进图表大小（物理像素）的 u32 计数
+//!   buffer；多类别时同时加类别颜色（0..255 定点）。比 `PointList` + 加法混合快得多（docs/eguichart-gpu-design.md
+//!   §2.15），计数精确，与 CPU 参照同一个公式；
+//! - heatmap：每个点一个径向模板四边形，`src + dst (1 − src)` 混合进 R16F 纹理（点少、面积大，光栅更合适）；
+//!
+//! 再在层缓存的 pass 里**着色**（`fs_resolve`：方框核求和 + 传递函数，或 256 色色带）。累积用的 buffer /
+//! 纹理是临时的，提交后释放；静止帧只贴层缓存，滚动不重画，resize 期间拉伸贴图。
 
 use super::ChartGpu;
 use crate::field::{Field, FieldKind, Transfer};
@@ -25,29 +27,31 @@ pub struct HeatInstance {
     pub alpha: f32,
 }
 
+/// `Resolve` 统一变量的 u32 个数（`field.wgsl`）。
+const RESOLVE_WORDS: usize = 20 + 1024;
+
+/// 每个计算工作组的调用数（`density_bin.wgsl`）。
+const BIN_GROUP: u32 = 256;
+
 /// 像素场的 pipeline（每个 [`ChartGpu`] 一份，第一次用到时编译）。
 pub(crate) struct FieldPipelines {
     accum_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    density_multi: wgpu::RenderPipeline,
-    density_single: wgpu::RenderPipeline,
+    bin_layout: wgpu::BindGroupLayout,
+    bin: wgpu::ComputePipeline,
+    bin_hsum: wgpu::ComputePipeline,
+    bin_max: wgpu::ComputePipeline,
     heat: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
-    multi_format: wgpu::TextureFormat,
-    single_format: wgpu::TextureFormat,
+    /// heatmap 着色时占位的计数 buffer、密度着色时占位的纹理。
+    dummy_buffer: wgpu::Buffer,
+    dummy_view: wgpu::TextureView,
 }
 
 /// 场的 pipeline 缓存（[`ChartGpu`] 持有）。
 pub(crate) type FieldCache = Arc<OnceLock<Arc<FieldPipelines>>>;
 
 impl ChartGpu {
-    /// 累积纹理用 32 位浮点（设备能混合 32 位浮点时）。
-    pub fn field_f32(&self) -> bool {
-        self.device
-            .features()
-            .contains(wgpu::Features::FLOAT32_BLENDABLE)
-    }
-
     pub(crate) fn field_pipelines(&self) -> Arc<FieldPipelines> {
         self.fields
             .get_or_init(|| Arc::new(self.build_field_pipelines()))
@@ -56,18 +60,6 @@ impl ChartGpu {
 
     fn build_field_pipelines(&self) -> FieldPipelines {
         let device = &self.device;
-        let f32_ok = self.field_f32();
-        let (multi_format, single_format) = if f32_ok {
-            (
-                wgpu::TextureFormat::Rgba32Float,
-                wgpu::TextureFormat::R32Float,
-            )
-        } else {
-            (
-                wgpu::TextureFormat::Rgba16Float,
-                wgpu::TextureFormat::R16Float,
-            )
-        };
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -78,21 +70,19 @@ impl ChartGpu {
             },
             count: None,
         };
+        let storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let accum_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("eguichart field accumulate"),
-            entries: &[
-                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
+            label: Some("eguichart heatmap accumulate"),
+            entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("eguichart field resolve"),
@@ -108,7 +98,53 @@ impl ChartGpu {
                     count: None,
                 },
                 uniform(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage(2, wgpu::ShaderStages::FRAGMENT, true),
             ],
+        });
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let bin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("eguichart density bin"),
+            entries: &[
+                uniform(0, cs),
+                storage(1, cs, true),
+                storage(2, cs, true),
+                storage(3, cs, true),
+                storage(4, cs, false),
+                storage(5, cs, false),
+            ],
+        });
+        let bin_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("eguichart density bin"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("density_bin.wgsl").into()),
+        });
+        let bin_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("eguichart density bin"),
+            bind_group_layouts: &[Some(&bin_layout)],
+            immediate_size: 0,
+        });
+        let bin = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("eguichart density bin"),
+            layout: Some(&bin_pipeline_layout),
+            module: &bin_module,
+            entry_point: Some("cs_bin"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bin_hsum = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("eguichart density row sums"),
+            layout: Some(&bin_pipeline_layout),
+            module: &bin_module,
+            entry_point: Some("cs_hsum"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let bin_max = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("eguichart density max"),
+            layout: Some(&bin_pipeline_layout),
+            module: &bin_module,
+            entry_point: Some("cs_max"),
+            compilation_options: Default::default(),
+            cache: None,
         });
         let view_layout = self.view_layout();
         let source = format!(
@@ -128,27 +164,13 @@ impl ChartGpu {
                 immediate_size: 0,
             })
         };
-        let accum = layout(&accum_layout);
-        let add = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        // a + b(1 − a)：G2 heatmap 的 source-over 只看 alpha。
-        let over = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrc,
-            operation: wgpu::BlendOperation::Add,
-        };
         let pipeline = |label: &str,
                         layout: &wgpu::PipelineLayout,
                         vs: &str,
                         fs: &str,
                         buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        topology: wgpu::PrimitiveTopology,
                         format: wgpu::TextureFormat,
-                        blend: wgpu::BlendState,
-                        samples: u32| {
+                        blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -158,16 +180,9 @@ impl ChartGpu {
                     buffers,
                     compilation_options: Default::default(),
                 },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    ..Default::default()
-                },
+                primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
+                multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(fs),
@@ -182,59 +197,28 @@ impl ChartGpu {
                 cache: None,
             })
         };
-        let point_buffer = [Some(wgpu::VertexBufferLayout {
-            array_stride: 4,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Unorm16x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        })];
         let heat_buffer = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<HeatInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32, 2 => Float32],
         })];
-        let additive = wgpu::BlendState {
-            color: add,
-            alpha: add,
+        // a + b(1 − a)：G2 heatmap 的 source-over 只看 alpha。
+        let over = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+            operation: wgpu::BlendOperation::Add,
         };
-        let density_multi = pipeline(
-            "eguichart density",
-            &accum,
-            "vs_density",
-            "fs_count",
-            &point_buffer,
-            wgpu::PrimitiveTopology::PointList,
-            multi_format,
-            additive,
-            1,
-        );
-        let density_single = pipeline(
-            "eguichart density (count)",
-            &accum,
-            "vs_density",
-            "fs_count",
-            &point_buffer,
-            wgpu::PrimitiveTopology::PointList,
-            single_format,
-            additive,
-            1,
-        );
         let heat = pipeline(
             "eguichart heatmap",
-            &accum,
+            &layout(&accum_layout),
             "vs_heat",
             "fs_heat",
             &heat_buffer,
-            wgpu::PrimitiveTopology::TriangleList,
             wgpu::TextureFormat::R16Float,
             wgpu::BlendState {
                 color: over,
                 alpha: over,
             },
-            1,
         );
         // 着色画进层缓存（与 egui 相同的预乘 alpha 混合）。
         let resolve = pipeline(
@@ -243,7 +227,6 @@ impl ChartGpu {
             "vs_resolve",
             "fs_resolve",
             &[],
-            wgpu::PrimitiveTopology::TriangleList,
             self.target_format,
             wgpu::BlendState {
                 color: wgpu::BlendComponent {
@@ -257,29 +240,69 @@ impl ChartGpu {
                     operation: wgpu::BlendOperation::Add,
                 },
             },
-            1,
         );
+        let dummy_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("eguichart field dummy"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let dummy_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("eguichart field dummy"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         FieldPipelines {
             accum_layout,
             resolve_layout,
-            density_multi,
-            density_single,
+            bin_layout,
+            bin,
+            bin_hsum,
+            bin_max,
             heat,
             resolve,
-            multi_format,
-            single_format,
+            dummy_buffer,
+            dummy_view,
         }
     }
 }
 
-/// 上传好的一个场（后台创建；累积纹理在缓存重画时临时分配）。
+/// 场的数据（GPU 侧）。
+enum Data {
+    /// 密度：点（unorm16x2 打包成 u32）、类别的结束下标、类别颜色。
+    Density {
+        pos: wgpu::Buffer,
+        ends: wgpu::Buffer,
+        colors: wgpu::Buffer,
+        total: u32,
+        classes: u32,
+        multi: bool,
+        rect: [f32; 4],
+        ppp: f32,
+        kernel: i32,
+    },
+    /// heatmap：实例与累积 pass 的统一变量。
+    Heat {
+        instances: wgpu::Buffer,
+        count: u32,
+        acc_bind: wgpu::BindGroup,
+    },
+}
+
+/// 上传好的一个场（后台创建；累积用的 buffer / 纹理在缓存重画时临时分配）。
 pub(crate) struct GpuField {
-    /// 0 密度单类别、1 密度多类别、2 heatmap。
-    kind: u32,
-    vertices: wgpu::Buffer,
-    /// 密度：每个类别的顶点范围（实例号 = 类别）；heatmap：一段，实例范围。
-    ranges: Vec<std::ops::Range<u32>>,
-    acc_bind: wgpu::BindGroup,
+    data: Data,
     resolve_uniform: wgpu::Buffer,
     pipelines: Arc<FieldPipelines>,
     /// 上传的字节数。
@@ -287,60 +310,85 @@ pub(crate) struct GpuField {
 }
 
 impl GpuField {
-    /// 上传（任意线程）。`ppp` 是构建时的像素比（密度的归一化分母在这里按它算）。
-    pub(crate) fn upload(gpu: &ChartGpu, field: &Field, ppp: f32) -> Option<GpuField> {
+    /// 上传（任意线程）。`ppp` 是构建时的像素比，`px` 是层缓存的物理尺寸（累积的范围；密度的归一化分母
+    /// 也在这里按它们算）。
+    pub(crate) fn upload(
+        gpu: &ChartGpu,
+        field: &Field,
+        ppp: f32,
+        px: [u32; 2],
+    ) -> Option<GpuField> {
         if field.is_empty() {
             return None;
         }
         let device = &gpu.device;
         let pipelines = gpu.field_pipelines();
         let g = crate::field::grid(field.rect, ppp);
-        let grid_rect = [
-            g[0] as f32 / ppp,
-            g[1] as f32 / ppp,
-            g[2] as f32 / ppp,
-            g[3] as f32 / ppp,
-        ];
-        let mut resolve: Vec<u32> = Vec::with_capacity(1040);
         let f = |v: f32| v.to_bits();
-        resolve.extend(grid_rect.map(f));
-        let (kind, vertices, ranges, colors, inner) = match &field.kind {
+        let mut resolve: Vec<u32> = Vec::with_capacity(RESOLVE_WORDS);
+        resolve.extend(
+            [
+                g[0] as f32 / ppp,
+                g[1] as f32 / ppp,
+                g[2] as f32 / ppp,
+                g[3] as f32 / ppp,
+            ]
+            .map(f),
+        );
+        let max_binding = device.limits().max_storage_buffer_binding_size;
+        let (data, extra) = match &field.kind {
             FieldKind::Density(d) => {
-                let kind = if d.single() { 0 } else { 1 };
-                let max = crate::field::density_max(d, field.rect, ppp);
+                // 多类别的计数 buffer 每像素 16 B：超出单个绑定的上限（4K 以上）时只计数、用第一类的颜色。
+                let multi = !d.single() && u64::from(px[0]) * u64::from(px[1]) * 16 <= max_binding;
                 let transfer = match d.transfer {
                     Transfer::Log => 0u32,
                     Transfer::Linear => 1,
                 };
-                resolve.extend([kind, d.kernel(ppp) as u32, f(max), transfer]);
+                // 归一化分母在 GPU 上算（`cs_max`），这里占位。
+                resolve.extend([u32::from(multi), d.kernel(ppp) as u32, 0, transfer]);
                 let c = d.classes.first().map_or(egui::Color32::GRAY, |c| c.1);
                 resolve.extend(rgba(c).map(f));
                 resolve.extend([d.opacity, crate::field::MIN_ALPHA, 0.0, 0.0].map(f));
-                resolve.extend(std::iter::repeat_n(0u32, 1024));
-                let mut ranges = Vec::new();
-                let mut start = 0u32;
-                let mut colors: Vec<[f32; 4]> = Vec::new();
-                for &(end, color) in &d.classes {
-                    ranges.push(start..end);
-                    colors.push(rgba(color));
-                    start = end;
-                }
-                let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("eguichart density points"),
-                    contents: bytemuck::cast_slice(&d.pos),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                (kind, vertices, ranges, colors, 0.0)
+                let cells = u64::from(px[0]) * u64::from(px[1]) * if multi { 4 } else { 1 };
+                resolve.extend([px[0], px[1], cells as u32, 0]);
+                resolve.resize(RESOLVE_WORDS, 0);
+                let storage = |label, contents: &[u8]| {
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents,
+                        usage: wgpu::BufferUsages::STORAGE,
+                    })
+                };
+                let ends: Vec<u32> = d.classes.iter().map(|c| c.0).collect();
+                let colors: Vec<[f32; 4]> = d.classes.iter().map(|c| rgba(c.1)).collect();
+                let data = Data::Density {
+                    pos: storage("eguichart density points", bytemuck::cast_slice(&d.pos)),
+                    ends: storage("eguichart density classes", bytemuck::cast_slice(&ends)),
+                    colors: storage("eguichart density colors", bytemuck::cast_slice(&colors)),
+                    total: d.pos.len() as u32,
+                    classes: ends.len() as u32,
+                    multi,
+                    rect: [
+                        field.rect.min.x,
+                        field.rect.min.y,
+                        field.rect.width(),
+                        field.rect.height(),
+                    ],
+                    ppp,
+                    kernel: d.kernel(ppp),
+                };
+                (data, (ends.len() * 20) as u64)
             }
             FieldKind::Heat(h) => {
                 resolve.extend([2u32, 0, 0, 0]);
                 resolve.extend([0u32; 4]);
                 let gopa = if h.gradient_opacity { 1.0 } else { 0.0 };
                 resolve.extend([h.opacity, h.min_opacity, h.max_opacity, gopa].map(f));
+                resolve.extend([px[0], px[1], 0, 0]);
                 for c in &h.palette {
                     resolve.extend(c.map(|v| f(f32::from(v) / 255.0)));
                 }
-                resolve.resize(1040, 0);
+                resolve.resize(RESOLVE_WORDS, 0);
                 let inst: Vec<HeatInstance> = h
                     .pts
                     .iter()
@@ -352,73 +400,52 @@ impl GpuField {
                         alpha,
                     })
                     .collect();
-                let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("eguichart heatmap points"),
                     contents: bytemuck::cast_slice(&inst),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                (
-                    2,
-                    vertices,
-                    vec![0..inst.len() as u32],
-                    vec![[0.0; 4]],
-                    h.inner,
-                )
+                let acc = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("eguichart heatmap accumulate"),
+                    contents: bytemuck::cast_slice(&[h.inner, 0.0, 0.0, 0.0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let acc_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("eguichart heatmap accumulate"),
+                    layout: &pipelines.accum_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: acc.as_entire_binding(),
+                    }],
+                });
+                let data = Data::Heat {
+                    instances,
+                    count: inst.len() as u32,
+                    acc_bind,
+                };
+                (data, 16)
             }
         };
-        let acc: [f32; 8] = [
-            field.rect.min.x,
-            field.rect.min.y,
-            field.rect.width(),
-            field.rect.height(),
-            if kind == 0 { 1.0 } else { 0.0 },
-            inner,
-            0.0,
-            0.0,
-        ];
-        let acc_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("eguichart field accumulate"),
-            contents: bytemuck::cast_slice(&acc),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let colors_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("eguichart field classes"),
-            contents: bytemuck::cast_slice(&colors),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let acc_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eguichart field accumulate"),
-            layout: &pipelines.accum_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: acc_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: colors_buf.as_entire_binding(),
-                },
-            ],
-        });
         let resolve_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("eguichart field resolve"),
             contents: bytemuck::cast_slice(&resolve),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let bytes = vertices.size() + colors_buf.size() + resolve_uniform.size() + 32;
+        let bytes = match &data {
+            Data::Density { pos, .. } => pos.size(),
+            Data::Heat { instances, .. } => instances.size(),
+        } + resolve_uniform.size()
+            + extra;
         Some(GpuField {
-            kind,
-            vertices,
-            ranges,
-            acc_bind,
+            data,
             resolve_uniform,
             pipelines,
             bytes,
         })
     }
 
-    /// 在 `encoder` 里累积（层缓存重画前；`view` 是层缓存的视图 bind group），返回着色用的 bind group
-    /// （持有临时累积纹理，提交后随 bind group 释放）。
+    /// 在 `encoder` 里累积（层缓存重画前；`view` 是层缓存的视图 bind group，`px` 是层缓存的物理尺寸），
+    /// 返回着色用的 bind group（持有临时的计数 buffer / 纹理，提交后随 bind group 释放）。
     pub(crate) fn accumulate(
         &self,
         device: &wgpu::Device,
@@ -427,77 +454,247 @@ impl GpuField {
         px: [u32; 2],
     ) -> wgpu::BindGroup {
         let p = &self.pipelines;
-        let format = match self.kind {
-            0 => p.single_format,
-            1 => p.multi_format,
-            _ => wgpu::TextureFormat::R16Float,
-        };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("eguichart field counts"),
-            size: wgpu::Extent3d {
-                width: px[0].max(1),
-                height: px[1].max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let target = texture.create_view(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("eguichart field accumulate"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+        let (w, h) = (px[0].max(1), px[1].max(1));
+        let resolve_bind = |texture: &wgpu::TextureView, counts: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("eguichart field resolve"),
+                layout: &p.resolve_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(texture),
                     },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(match self.kind {
-                0 => &p.density_single,
-                1 => &p.density_multi,
-                _ => &p.heat,
-            });
-            pass.set_bind_group(0, view, &[]);
-            pass.set_bind_group(1, &self.acc_bind, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            if self.kind == 2 {
-                for r in &self.ranges {
-                    pass.draw(0..6, r.clone());
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.resolve_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: counts.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        match &self.data {
+            Data::Density {
+                pos,
+                ends,
+                colors,
+                total,
+                classes,
+                multi,
+                rect,
+                ppp,
+                kernel,
+            } => {
+                let cells = u64::from(w) * u64::from(h) * if *multi { 4 } else { 1 };
+                // 新 buffer 由 wgpu 清零；最后一个 u32 是着色的归一化分母（`cs_max`）。
+                let counts = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("eguichart density counts"),
+                    size: cells * 4 + 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                // 横向方框和（着色只再纵向求和）；最后一个 u32 是归一化分母。
+                let sums = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("eguichart density row sums"),
+                    size: cells * 4 + 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                // 点 buffer 超过单个绑定的上限时分段（每段的偏移按 256 B 对齐）。
+                let limit = device.limits().max_storage_buffer_binding_size / 4;
+                let chunk = ((limit / 64) * 64).min(u64::from(u32::MAX)) as u32;
+                let mut base = 0u32;
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("eguichart density bin"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&p.bin);
+                while base < *total {
+                    let n = (*total - base).min(chunk);
+                    let groups = n.div_ceil(BIN_GROUP);
+                    let gx = groups.min(65_535);
+                    let gy = groups.div_ceil(gx);
+                    let words: [u32; 16] = [
+                        rect[0].to_bits(),
+                        rect[1].to_bits(),
+                        rect[2].to_bits(),
+                        rect[3].to_bits(),
+                        w,
+                        h,
+                        ppp.to_bits(),
+                        u32::from(*multi),
+                        n,
+                        *classes,
+                        base,
+                        gx,
+                        *kernel as u32,
+                        cells as u32,
+                        0,
+                        0,
+                    ];
+                    let ub = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("eguichart density bin"),
+                        contents: bytemuck::cast_slice(&words),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("eguichart density bin"),
+                        layout: &p.bin_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: ub.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: pos,
+                                    offset: u64::from(base) * 4,
+                                    size: std::num::NonZeroU64::new(u64::from(n) * 4),
+                                }),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: ends.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: colors.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: counts.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: sums.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.dispatch_workgroups(gx, gy, 1);
+                    base += n;
                 }
-            } else {
-                for (class, r) in self.ranges.iter().enumerate() {
-                    if !r.is_empty() {
-                        pass.draw(r.clone(), class as u32..class as u32 + 1);
-                    }
+                // 横向方框和（`cs_hsum`）与归一化分母（`cs_max`：纵向求和后取最大），一个像素一个调用。
+                let pixels = w * h;
+                let groups = pixels.div_ceil(BIN_GROUP);
+                let gx = groups.min(65_535);
+                let gy = groups.div_ceil(gx);
+                let words: [u32; 16] = [
+                    0,
+                    0,
+                    0,
+                    0,
+                    w,
+                    h,
+                    ppp.to_bits(),
+                    u32::from(*multi),
+                    pixels,
+                    *classes,
+                    0,
+                    gx,
+                    *kernel as u32,
+                    cells as u32,
+                    0,
+                    0,
+                ];
+                let ub = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("eguichart density max"),
+                    contents: bytemuck::cast_slice(&words),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let first = u64::from((*total).min(chunk).max(1)) * 4;
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("eguichart density max"),
+                    layout: &p.bin_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ub.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: pos,
+                                offset: 0,
+                                size: std::num::NonZeroU64::new(first.min(pos.size())),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: ends.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: colors.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: counts.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: sums.as_entire_binding(),
+                        },
+                    ],
+                });
+                pass.set_bind_group(0, &bind, &[]);
+                pass.set_pipeline(&p.bin_hsum);
+                pass.dispatch_workgroups(gx, gy, 1);
+                pass.set_pipeline(&p.bin_max);
+                pass.dispatch_workgroups(gx, gy, 1);
+                drop(pass);
+                resolve_bind(&p.dummy_view, &sums)
+            }
+            Data::Heat {
+                instances,
+                count,
+                acc_bind,
+            } => {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("eguichart heatmap alpha"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R16Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let target = texture.create_view(&Default::default());
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("eguichart heatmap accumulate"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &target,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&p.heat);
+                    pass.set_bind_group(0, view, &[]);
+                    pass.set_bind_group(1, acc_bind, &[]);
+                    pass.set_vertex_buffer(0, instances.slice(..));
+                    pass.draw(0..6, 0..*count);
                 }
+                resolve_bind(&target, &p.dummy_buffer)
             }
         }
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eguichart field resolve"),
-            layout: &p.resolve_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&target),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.resolve_uniform.as_entire_binding(),
-                },
-            ],
-        })
     }
 
     /// 着色（层缓存的 pass 里；`resolve` 是 [`GpuField::accumulate`] 的结果）。
