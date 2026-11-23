@@ -460,6 +460,18 @@ ppp 设置，计入布局缓存键（ppp 变化会重新布局）。ppp 2 的屏
 - CPU 路径 PNG：`/tmp/g2-resolved-v4` 429 张与 master 逐字节相同（标记 IR 之后、合并空间索引与 M4 之后各比一次；
   画廊按 ppp 1 渲染，M4 桶数不变）。
 - termchart v4 画廊 100×30：与 master 逐字节相同（除 `report.md` 的耗时列）。
+- 应用实测（release，隔离 HOME / store，1560×980 pt 窗口，ppp 2，`GSDV_FRAME_STATS`，2 s 窗口，加载完以后）：
+  文档含 30 万点散点 + 15 万点折线（12 MB Markdown）。
+
+  | 路径 | 散点出现（从启动） | work 均值 / p95 | render 均值 / p95 |
+  |---|---:|---:|---:|
+  | 无图表文档（基线） | — | 7～11 / 10～13 ms | 0.7～1.6 / 1.0～2.8 ms |
+  | GPU | 3.8 s | 13.5～15.7 / 16.5～17.7 ms | 0.96～1.1 / 1.1～1.9 ms |
+  | CPU（`GSDV_CHART_GPU=0`） | 8.7 s | 390～530 / 410～600 ms | 386～520 / 404～590 ms |
+
+  CPU 路径散点出现后约 2.5 fps（egui 每帧细分、上传几千万顶点）；GPU 路径 render 与无图表时相当。work 里多出的
+  4～5 ms 是 `ui`（这篇 12 MB 文档的预览排版），不在图表。截图（浅色 / 深色，docs/charts.md、30 万点文档、
+  1.5 万 / 3 万点对照、Live Panel showcase）在 `/tmp/gpu-p2/shots/`，逐张看过；`tests/e2e/third_party/tui_live_panel.sh` 通过。
 - 画廊两个后端（G2 集成测试快照 344 张，`compare --backend cpu|gpu`）：GPU 不差于 CPU。
 
   | 后端 | 容差分均值 | 中位数 | p90 | <0.1 | 0.1–0.2 | 0.2–0.3 | 0.3–0.5 | ≥0.5 | 严格分均值 |
@@ -478,6 +490,10 @@ ppp 设置，计入布局缓存键（ppp 变化会重新布局）。ppp 2 的屏
 - 文字和 GPU 层严格按原顺序交替，一张折线图约 6 个 GPU 层（6 个 paint 回调）；文字下沉 / 上浮合并层没有做（每个回调的 CPU 成本是
   微秒级，暂不需要）。
 - 层缓存在 paint 回调的 `prepare` 里分配纹理（只在尺寸、ppp、拉伸变化时），没有按 §5.2 放到后台；没有 LRU。
+  缓存用自己的 encoder 画并立即提交，不录进 egui 的帧 encoder：eframe 在 `prepare` 之后还可能跳过这一帧
+  （`get_current_texture` 失败，`SurfaceErrorAction::SkipFrame`），帧 encoder 被丢弃，缓存却已标成有效——
+  应用里第一版就是这样整层消失的（headless 测试从不跳帧，所以没发现）。`gpu_parity` 现在有"图表不在原点 + Bgra8Unorm +
+  先跳过一帧"的用例。
 - 点 SDF 的四边形按 `r + 描边 + 1.5 px` 外扩，100 万点全量重画是填充率受限（约 90 ms）；过绘严重时应切密度模式（P5）。
 - 软件 adapter 一律走 CPU 路径（没有做"软件 adapter 上限制实例数"的降级）。
 
