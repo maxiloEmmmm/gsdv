@@ -35,6 +35,7 @@ pub mod facet;
 pub mod gpu;
 pub mod gtree;
 pub mod image;
+pub mod index;
 pub mod interact;
 pub mod label;
 pub mod layout;

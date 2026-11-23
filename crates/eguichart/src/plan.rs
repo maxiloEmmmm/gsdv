@@ -314,6 +314,9 @@ pub struct Plan {
     pub styles: Vec<crate::style::ElemStyle>,
     /// termchart 主题（每个视图）。
     pub themes: Vec<termchart::Theme>,
+    /// 拾取用的空间索引（图元超过 [`crate::index::MIN_ELEMENTS`] 时 `layout` 建好；
+    /// 小图为 `None`，`interact::pick` 逐个扫描）。
+    pub index: Option<Arc<crate::index::SpatialIndex>>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -322,6 +325,7 @@ impl std::fmt::Debug for Plan {
             .field("size", &self.size)
             .field("views", &self.views.len())
             .field("elements", &self.elements.len())
+            .field("index", &self.index.is_some())
             .finish()
     }
 }

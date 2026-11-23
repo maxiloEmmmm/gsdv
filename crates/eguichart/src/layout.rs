@@ -46,6 +46,7 @@ pub fn layout(
         series_values: HashMap::new(),
         styles: Vec::new(),
         themes: Vec::new(),
+        index: None,
     };
     // 分面格子的区域（框架视图布局后得到）。
     let mut cells: HashMap<usize, Rect> = HashMap::new();
@@ -110,6 +111,10 @@ pub fn layout(
                 .map(|mk| (mk.mark.clone(), mk.state.opts.clone(), mk.kind.clone()))
                 .collect(),
         );
+    }
+    // 大图：建拾取索引（与布局在同一线程，后台构建场景时就在后台）。
+    if plan.elements.len() > crate::index::MIN_ELEMENTS {
+        plan.index = Some(Arc::new(crate::index::SpatialIndex::build(&plan)));
     }
     plan
 }
