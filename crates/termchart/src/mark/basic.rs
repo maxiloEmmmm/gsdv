@@ -1115,17 +1115,33 @@ impl Mark for Area {
             return;
         };
         let y1s = ctx.v("y1");
+        let y1 = |r: u32| y1s.map_or(1.0, |v| v[r as usize]);
+        // 像素后端：点数远超像素列时按列 M4 降采样，上下两条边各保留每列的首 / 末 / 最小 / 最大，
+        // 外观不变，三角化与绘制的开销与宽度成正比（与折线一致）。字符后端不降采样。
+        let columns = ctx.coord.width.max(1.0) as usize;
         for group in ctx.series_groups() {
+            let group = if ctx.pixel
+                && group.len() > columns * 8
+                && ctx.state.opts.at("terminal.sample").bool() != Some(false)
+            {
+                crate::stat::m4_by(
+                    &group,
+                    |r| xs[r as usize],
+                    |r| [ys[r as usize], y1(r)],
+                    columns,
+                )
+            } else {
+                group
+            };
             let mut points: Vec<(f64, f64)> = group
                 .iter()
                 .map(|&r| (x_center(ctx, xs[r as usize]), ys[r as usize]))
                 .collect();
-            points.extend(group.iter().map(|&r| {
-                (
-                    x_center(ctx, xs[r as usize]),
-                    y1s.map_or(1.0, |v| v[r as usize]),
-                )
-            }));
+            points.extend(
+                group
+                    .iter()
+                    .map(|&r| (x_center(ctx, xs[r as usize]), y1(r))),
+            );
             out.push(Geom {
                 index: group[0],
                 points,
