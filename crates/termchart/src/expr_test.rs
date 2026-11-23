@@ -1,6 +1,33 @@
 use super::*;
 use crate::data::{Row, Table};
 
+#[test]
+fn deeply_nested_or_chained_expressions_are_rejected_without_overflow() {
+    let long_chain = vec!["1"; 100_000].join("+");
+    assert!(Expr::parse(&long_chain).is_err());
+    let parens = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+    assert!(Expr::parse(&parens).is_err());
+    let unary = format!("{}1", "-".repeat(100_000));
+    assert!(Expr::parse(&unary).is_err());
+    let pow = vec!["2"; 100_000].join("**");
+    assert!(Expr::parse(&pow).is_err());
+    let members = format!("x{}", ".a".repeat(100_000));
+    assert!(Expr::parse(&members).is_err());
+    let arrays = format!("{}1{}", "[".repeat(100_000), "]".repeat(100_000));
+    assert!(Expr::parse(&arrays).is_err());
+    let index = format!("x{}", "[0]".repeat(100_000));
+    assert!(Expr::parse(&index).is_err());
+    let cond = vec!["a ? 1 : "; 100_000].join("") + "2";
+    assert!(Expr::parse(&cond).is_err());
+    let voids = format!("{}1", "void ".repeat(100_000));
+    assert!(Expr::parse(&voids).is_err());
+    // Within the limit: still parses and evaluates.
+    let ok = vec!["1"; 200].join("+");
+    assert_eq!(eval_on(&ok, &table()), Value::from(200.0));
+    let nested = format!("{}1{}", "(".repeat(60), ")".repeat(60));
+    assert_eq!(eval_on(&nested, &table()), Value::from(1.0));
+}
+
 fn table() -> Table {
     Table::from_rows(vec![vec![
         ("sold", Value::from(275)),
@@ -256,6 +283,47 @@ fn common_string_methods_follow_javascript() {
     assert_eq!(eval_on("'ab'.concat('c', 1)", &t), Value::from("abc1"));
     assert_eq!(eval_on("'A'.charCodeAt(0)", &t), Value::Num(65.0));
     assert_eq!(eval_on("'a'.localeCompare('b')", &t), Value::Num(-1.0));
+}
+
+#[test]
+fn hostile_regexes_finish_quickly_without_overflow() {
+    let started = std::time::Instant::now();
+    let t = Table::from_rows(vec![vec![
+        ("long", Value::from("a".repeat(100_000))),
+        ("evil", Value::from(format!("{}c", "a".repeat(40)))),
+    ]]);
+    // Greedy star over a long input: iterative, matches everything.
+    assert_eq!(
+        eval_on(r"d.long.replaceRegex('a*', '', 'x')", &t),
+        Value::from("x")
+    );
+    // Exponential backtracking: step budget gives up (no match).
+    assert_eq!(
+        eval_on(r"d.evil.testRegex('^(a+)+b$', '')", &t),
+        Value::Bool(false)
+    );
+    // Huge counted repeat of an empty group: rejected at compile time (invalid regex → null).
+    assert_eq!(
+        eval_on(r"'abc'.replaceRegex('(?:){1000000000}', 'g', '-')", &t),
+        Value::Null
+    );
+    assert_eq!(
+        eval_on(r"'abc'.replaceRegex('a{0,1000000000}', 'g', '-')", &t),
+        Value::Null
+    );
+    // Deeply nested groups: invalid regex instead of a stack overflow.
+    let deep = format!("{}a{}", "(".repeat(50_000), ")".repeat(50_000));
+    assert!(regex::Regex::parse(&deep, "").is_none());
+    // Lazy and bounded repeats still behave.
+    assert_eq!(
+        eval_on(r"'aaa'.replaceRegex('a{1,2}?', '', 'x')", &t),
+        Value::from("xaa")
+    );
+    assert_eq!(
+        eval_on(r"'aaaa'.replaceRegex('a{1,3}', 'g', 'x')", &t),
+        Value::from("xx")
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[test]

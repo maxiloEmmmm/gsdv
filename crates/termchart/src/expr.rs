@@ -249,9 +249,17 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
     Ok(out)
 }
 
+/// 表达式树的最大深度（解析递归也按它限制）：markdown 里的 spec 不可信，过深的嵌套直接报错。
+const MAX_DEPTH: usize = 256;
+/// 解析的最大递归层数：一层括号约 3 层（expr → binary → unary），即最多约 64 层括号。
+/// debug 构建里每层括号约 12 KB 栈，2 MB 的线程栈也放得下。
+const MAX_RECURSION: usize = 192;
+
 struct Parser {
     toks: Vec<(Tok, usize)>,
     pos: usize,
+    /// 当前递归层数。
+    rec: usize,
 }
 
 impl Parser {
@@ -291,19 +299,61 @@ impl Parser {
         }
     }
 
-    fn expr(&mut self) -> Result<Node, ExprError> {
-        let cond = self.binary(0)?;
-        if self.eat("?") {
-            let yes = self.expr()?;
-            self.expect(":")?;
-            let no = self.expr()?;
-            return Ok(Node::Cond(Box::new(cond), Box::new(yes), Box::new(no)));
+    /// 进入一层递归：超过 [`MAX_DEPTH`] 报错（恶意的深嵌套不能撑爆栈）。
+    fn enter(&mut self) -> Result<(), ExprError> {
+        self.rec += 1;
+        if self.rec > MAX_RECURSION {
+            return Err(self.too_deep());
         }
-        Ok(cond)
+        Ok(())
     }
 
-    fn binary(&mut self, min_prec: u8) -> Result<Node, ExprError> {
-        let mut left = self.unary()?;
+    fn too_deep(&self) -> ExprError {
+        ExprError {
+            at: self.at(),
+            message: format!("表达式嵌套太深（最多 {MAX_DEPTH} 层）"),
+        }
+    }
+
+    /// 由子节点深度得到新节点的深度，超过 [`MAX_DEPTH`] 报错：树的深度有界，求值 / 析构的递归也有界。
+    fn deeper(&self, child: usize) -> Result<usize, ExprError> {
+        if child >= MAX_DEPTH {
+            return Err(self.too_deep());
+        }
+        Ok(child + 1)
+    }
+
+    fn expr(&mut self) -> Result<(Node, usize), ExprError> {
+        self.enter()?;
+        let out = self.expr_inner();
+        self.rec -= 1;
+        out
+    }
+
+    fn expr_inner(&mut self) -> Result<(Node, usize), ExprError> {
+        let (cond, dc) = self.binary(0)?;
+        if self.eat("?") {
+            let (yes, dy) = self.expr()?;
+            self.expect(":")?;
+            let (no, dn) = self.expr()?;
+            let depth = self.deeper(dc.max(dy).max(dn))?;
+            return Ok((
+                Node::Cond(Box::new(cond), Box::new(yes), Box::new(no)),
+                depth,
+            ));
+        }
+        Ok((cond, dc))
+    }
+
+    fn binary(&mut self, min_prec: u8) -> Result<(Node, usize), ExprError> {
+        self.enter()?;
+        let out = self.binary_inner(min_prec);
+        self.rec -= 1;
+        out
+    }
+
+    fn binary_inner(&mut self, min_prec: u8) -> Result<(Node, usize), ExprError> {
+        let (mut left, mut depth) = self.unary()?;
         loop {
             let Tok::Sym(sym) = self.peek().clone() else {
                 break;
@@ -315,64 +365,71 @@ impl Parser {
                 break;
             }
             self.next();
-            let right = self.binary(if right_assoc { prec } else { prec + 1 })?;
+            let (right, dr) = self.binary(if right_assoc { prec } else { prec + 1 })?;
+            depth = self.deeper(depth.max(dr))?;
             left = Node::Binary(op, Box::new(left), Box::new(right));
         }
-        Ok(left)
+        Ok((left, depth))
     }
 
-    fn unary(&mut self) -> Result<Node, ExprError> {
-        if self.eat("!") {
-            return Ok(Node::Unary('!', Box::new(self.unary()?)));
-        }
-        if self.eat("-") {
-            return Ok(Node::Unary('-', Box::new(self.unary()?)));
-        }
-        if self.eat("+") {
-            return Ok(Node::Unary('+', Box::new(self.unary()?)));
+    fn unary(&mut self) -> Result<(Node, usize), ExprError> {
+        self.enter()?;
+        let out = self.unary_inner();
+        self.rec -= 1;
+        out
+    }
+
+    fn unary_inner(&mut self) -> Result<(Node, usize), ExprError> {
+        for op in ['!', '-', '+'] {
+            let sym = match op {
+                '!' => "!",
+                '-' => "-",
+                _ => "+",
+            };
+            if self.eat(sym) {
+                let (inner, d) = self.unary()?;
+                let depth = self.deeper(d)?;
+                return Ok((Node::Unary(op, Box::new(inner)), depth));
+            }
         }
         self.postfix()
     }
 
-    fn args(&mut self) -> Result<Vec<Node>, ExprError> {
-        let mut args = Vec::new();
-        if !self.eat(")") {
+    /// 逗号分隔的表达式，直到 `close`（已吃掉开括号）；返回各项与最大深度。
+    fn list_until(&mut self, close: &str) -> Result<(Vec<Node>, usize), ExprError> {
+        let mut items = Vec::new();
+        let mut depth = 0;
+        if !self.eat(close) {
             loop {
-                args.push(self.expr()?);
-                if self.eat(")") {
+                let (item, d) = self.expr()?;
+                items.push(item);
+                depth = depth.max(d);
+                if self.eat(close) {
                     break;
                 }
                 self.expect(",")?;
             }
         }
-        Ok(args)
+        Ok((items, depth))
     }
 
-    fn postfix(&mut self) -> Result<Node, ExprError> {
+    fn postfix(&mut self) -> Result<(Node, usize), ExprError> {
         let at = self.at();
-        let mut node = match self.next() {
-            Tok::Num(n) => Node::Lit(Value::Num(n)),
-            Tok::Str(s) => Node::Lit(Value::Str(Arc::from(s))),
+        let (mut node, mut depth) = match self.next() {
+            Tok::Num(n) => (Node::Lit(Value::Num(n)), 1),
+            Tok::Str(s) => (Node::Lit(Value::Str(Arc::from(s))), 1),
             Tok::Sym("(") => {
                 let inner = self.expr()?;
                 self.expect(")")?;
                 inner
             }
             Tok::Sym("[") => {
-                let mut items = Vec::new();
-                if !self.eat("]") {
-                    loop {
-                        items.push(self.expr()?);
-                        if self.eat("]") {
-                            break;
-                        }
-                        self.expect(",")?;
-                    }
-                }
-                Node::Arr(items)
+                let (items, d) = self.list_until("]")?;
+                (Node::Arr(items), self.deeper(d)?)
             }
             Tok::Sym("{") => {
                 let mut fields = Vec::new();
+                let mut depth = 0;
                 while !self.eat("}") {
                     let at = self.at();
                     let key: Arc<str> = match self.next() {
@@ -386,32 +443,37 @@ impl Parser {
                         }
                     };
                     self.expect(":")?;
-                    fields.push((key, self.expr()?));
+                    let (value, d) = self.expr()?;
+                    depth = depth.max(d);
+                    fields.push((key, value));
                     if !self.eat(",") {
                         self.expect("}")?;
                         break;
                     }
                 }
-                Node::Obj(fields)
+                (Node::Obj(fields), self.deeper(depth)?)
             }
             Tok::Ident(name) => match name.as_str() {
-                "true" => Node::Lit(Value::Bool(true)),
-                "false" => Node::Lit(Value::Bool(false)),
-                "null" | "undefined" => Node::Lit(Value::Null),
-                "NaN" => Node::Lit(Value::Num(f64::NAN)),
-                "Infinity" => Node::Lit(Value::Num(f64::INFINITY)),
+                "true" => (Node::Lit(Value::Bool(true)), 1),
+                "false" => (Node::Lit(Value::Bool(false)), 1),
+                "null" | "undefined" => (Node::Lit(Value::Null), 1),
+                "NaN" => (Node::Lit(Value::Num(f64::NAN)), 1),
+                "Infinity" => (Node::Lit(Value::Num(f64::INFINITY)), 1),
                 "void" => {
                     let _ = self.unary()?;
-                    Node::Lit(Value::Null)
+                    (Node::Lit(Value::Null), 1)
                 }
                 // `new Date(x)` 与 `Date(x)` 相同：构造函数只支持 Date。
                 "new" if matches!(self.peek(), Tok::Ident(n) if n == "Date") => {
                     return self.postfix();
                 }
-                _ if self.eat("(") => Node::Call(Arc::from(name), self.args()?),
+                _ if self.eat("(") => {
+                    let (args, d) = self.list_until(")")?;
+                    (Node::Call(Arc::from(name), args), self.deeper(d)?)
+                }
                 // G2 回调的第三个参数常写作 `data`：与 `__data` 相同（数据数组）。
-                "data" => Node::Var(Arc::from("__data")),
-                _ => Node::Var(Arc::from(name)),
+                "data" => (Node::Var(Arc::from("__data")), 1),
+                _ => (Node::Var(Arc::from(name)), 1),
             },
             other => {
                 return Err(ExprError {
@@ -434,7 +496,8 @@ impl Parser {
                     });
                 };
                 if self.eat("(") {
-                    let args = self.args()?;
+                    let (args, d) = self.list_until(")")?;
+                    depth = self.deeper(depth.max(d))?;
                     node = match node {
                         Node::Var(v) if &*v == "Math" || &*v == "Number" || &*v == "String" => {
                             Node::Call(Arc::from(field), args)
@@ -445,11 +508,13 @@ impl Parser {
                         other => Node::Method(Box::new(other), Arc::from(field), args),
                     };
                 } else {
+                    depth = self.deeper(depth)?;
                     node = member(node, Arc::from(field));
                 }
             } else if self.eat("[") {
-                let index = self.expr()?;
+                let (index, d) = self.expr()?;
                 self.expect("]")?;
+                depth = self.deeper(depth.max(d))?;
                 node = match (node, index) {
                     (Node::Var(v), Node::Lit(k)) if &*v == "d" || &*v == "datum" => {
                         Node::Field(k.to_key())
@@ -463,7 +528,7 @@ impl Parser {
                 break;
             }
         }
-        Ok(node)
+        Ok((node, depth))
     }
 }
 
@@ -512,8 +577,9 @@ impl Expr {
         let mut parser = Parser {
             toks: lex(source)?,
             pos: 0,
+            rec: 0,
         };
-        let root = parser.expr()?;
+        let (root, _) = parser.expr()?;
         if *parser.peek() != Tok::End {
             return Err(ExprError {
                 at: parser.at(),
@@ -1199,7 +1265,9 @@ mod regex {
 
     /// 已解析的正则。
     pub struct Regex {
-        alt: Vec<Vec<Re>>,
+        prog: Vec<Inst>,
+        /// 寄存器个数（每个循环一个）。
+        regs: usize,
         global: bool,
         icase: bool,
     }
@@ -1235,6 +1303,8 @@ mod regex {
     struct Parser<'a> {
         c: &'a [char],
         i: usize,
+        /// 当前括号嵌套层数（超过 [`MAX_NESTING`] 当作无效正则）。
+        depth: usize,
     }
 
     impl Parser<'_> {
@@ -1322,7 +1392,12 @@ mod regex {
                     } else {
                         None
                     };
+                    self.depth += 1;
+                    if self.depth > MAX_NESTING {
+                        return None;
+                    }
                     let alt = self.alt()?;
+                    self.depth -= 1;
                     if self.peek(0) != Some(')') {
                         return None;
                     }
@@ -1387,12 +1462,167 @@ mod regex {
         }
     }
 
+    /// 程序最多多少条指令（`x{1000000}` 之类展开过大的正则当作无效）。
+    const MAX_PROGRAM: usize = 20_000;
+    /// 一次 `test` / `replace` / `split` 最多走多少步回溯；超出当作不匹配（`(a+)+b` 这类指数回溯）。
+    const STEP_BUDGET: usize = 2_000_000;
+    /// 解析的最大括号嵌套层数。
+    const MAX_NESTING: usize = 64;
+
+    /// 回溯虚拟机的指令（显式栈执行，不递归：长输入上的 `a*` 不会撑爆栈）。
+    #[derive(Debug, Clone)]
+    enum Inst {
+        Char(char),
+        Any,
+        Class(Vec<Item>, bool),
+        Start,
+        End,
+        Boundary(bool),
+        /// 先行断言：子程序，true 表示 `(?!…)`。
+        Look(Vec<Inst>, bool),
+        /// 先试 `.0`，失败回溯到 `.1`。
+        Split(usize, usize),
+        Jmp(usize),
+        /// 记下当前位置到寄存器。
+        Mark(usize),
+        /// 位置与寄存器相同（这次迭代没有前进）就失败。
+        Progress(usize),
+        Match,
+    }
+
+    /// 把语法树编译成指令；计数量词展开，总指令数有上限。
+    struct Compiler {
+        regs: usize,
+        size: usize,
+    }
+
+    impl Compiler {
+        fn emit(&mut self, out: &mut Vec<Inst>, inst: Inst) -> Option<usize> {
+            self.size += 1;
+            if self.size > MAX_PROGRAM {
+                return None;
+            }
+            out.push(inst);
+            Some(out.len() - 1)
+        }
+
+        fn alt(&mut self, alt: &[Vec<Re>], out: &mut Vec<Inst>) -> Option<()> {
+            let mut jumps = Vec::new();
+            for (k, seq) in alt.iter().enumerate() {
+                let split = if k + 1 < alt.len() {
+                    Some(self.emit(out, Inst::Split(0, 0))?)
+                } else {
+                    None
+                };
+                for re in seq {
+                    self.node(re, out)?;
+                }
+                if let Some(split) = split {
+                    jumps.push(self.emit(out, Inst::Jmp(0))?);
+                    out[split] = Inst::Split(split + 1, out.len());
+                }
+            }
+            let end = out.len();
+            for j in jumps {
+                out[j] = Inst::Jmp(end);
+            }
+            Some(())
+        }
+
+        fn node(&mut self, re: &Re, out: &mut Vec<Inst>) -> Option<()> {
+            let inst = match re {
+                Re::Char(c) => Inst::Char(*c),
+                Re::Any => Inst::Any,
+                Re::Class(items, neg) => Inst::Class(items.clone(), *neg),
+                Re::Start => Inst::Start,
+                Re::End => Inst::End,
+                Re::Boundary(neg) => Inst::Boundary(*neg),
+                Re::Group(alt) => return self.alt(alt, out),
+                Re::Look(alt, neg) => {
+                    let mut sub = Vec::new();
+                    self.alt(alt, &mut sub)?;
+                    self.emit(&mut sub, Inst::Match)?;
+                    Inst::Look(sub, *neg)
+                }
+                Re::Repeat(inner, min, max, greedy) => {
+                    return self.repeat(inner, *min, *max, *greedy, out);
+                }
+            };
+            self.emit(out, inst)?;
+            Some(())
+        }
+
+        /// 一次可选迭代：分支（出口之后回填）+ 记位置 + 内容 + 必须前进。返回分支指令位置。
+        fn optional(&mut self, inner: &Re, out: &mut Vec<Inst>) -> Option<usize> {
+            let split = self.emit(out, Inst::Split(0, 0))?;
+            let reg = self.regs;
+            self.regs += 1;
+            self.emit(out, Inst::Mark(reg))?;
+            self.node(inner, out)?;
+            self.emit(out, Inst::Progress(reg))?;
+            Some(split)
+        }
+
+        fn repeat(
+            &mut self,
+            inner: &Re,
+            min: usize,
+            max: usize,
+            greedy: bool,
+            out: &mut Vec<Inst>,
+        ) -> Option<()> {
+            // 每次展开至少记一条指令：空内容的 `(?:){1000000000}` 也会撞到上限。
+            for _ in 0..min {
+                self.size += 1;
+                if self.size > MAX_PROGRAM {
+                    return None;
+                }
+                self.node(inner, out)?;
+            }
+            if max != usize::MAX && max.saturating_sub(min) > MAX_PROGRAM {
+                return None;
+            }
+            // 贪婪先进入迭代，非贪婪先走出口。
+            let branch = |body: usize, exit: usize| {
+                if greedy {
+                    Inst::Split(body, exit)
+                } else {
+                    Inst::Split(exit, body)
+                }
+            };
+            if max == usize::MAX {
+                let split = self.optional(inner, out)?;
+                self.emit(out, Inst::Jmp(split))?;
+                out[split] = branch(split + 1, out.len());
+            } else {
+                // `x{0,3}` = `(x(x(x)?)?)?`：任何一次可选迭代失败都走同一个出口。
+                let mut splits = Vec::new();
+                for _ in min..max {
+                    splits.push(self.optional(inner, out)?);
+                }
+                let exit = out.len();
+                for split in splits {
+                    out[split] = branch(split + 1, exit);
+                }
+            }
+            Some(())
+        }
+    }
+
+    enum Backtrack {
+        /// 回到 (指令, 位置)。
+        At(usize, usize),
+        /// 恢复寄存器旧值。
+        Reg(usize, usize),
+    }
+
     struct Matcher<'a> {
         s: &'a [char],
         icase: bool,
+        /// 剩余步数；用完后一切匹配都失败。
+        budget: usize,
+        regs: Vec<usize>,
     }
-
-    type Cont<'k> = &'k mut dyn FnMut(usize) -> bool;
 
     impl Matcher<'_> {
         fn same(&self, a: char, b: char) -> bool {
@@ -1414,64 +1644,71 @@ mod regex {
             }
         }
 
-        fn alt(&self, alt: &[Vec<Re>], i: usize, k: Cont<'_>) -> bool {
-            alt.iter().any(|seq| self.seq(seq, i, k))
-        }
-
-        fn seq(&self, seq: &[Re], i: usize, k: Cont<'_>) -> bool {
-            match seq.split_first() {
-                None => k(i),
-                Some((first, rest)) => self.node(first, i, &mut |j| self.seq(rest, j, k)),
-            }
-        }
-
-        fn node(&self, n: &Re, i: usize, k: Cont<'_>) -> bool {
+        /// 从 `start` 锚定执行程序，返回结束位置。先行断言递归一层（层数受解析嵌套限制）。
+        fn run(&mut self, prog: &[Inst], start: usize) -> Option<usize> {
             let s = self.s;
-            match n {
-                Re::Char(c) => i < s.len() && self.same(*c, s[i]) && k(i + 1),
-                Re::Any => i < s.len() && s[i] != '\n' && k(i + 1),
-                Re::Class(items, neg) => {
-                    i < s.len() && items.iter().any(|it| self.item(it, s[i])) != *neg && k(i + 1)
+            let mut stack: Vec<Backtrack> = Vec::new();
+            let (mut pc, mut i) = (0, start);
+            loop {
+                if self.budget == 0 {
+                    return None;
                 }
-                Re::Start => i == 0 && k(i),
-                Re::End => i == s.len() && k(i),
-                Re::Boundary(neg) => {
-                    let before = i > 0 && word(s[i - 1]);
-                    let after = i < s.len() && word(s[i]);
-                    (before != after) != *neg && k(i)
+                self.budget -= 1;
+                let ok = match &prog[pc] {
+                    Inst::Char(c) => {
+                        let ok = i < s.len() && self.same(*c, s[i]);
+                        i += usize::from(ok);
+                        ok
+                    }
+                    Inst::Any => {
+                        let ok = i < s.len() && s[i] != '\n';
+                        i += usize::from(ok);
+                        ok
+                    }
+                    Inst::Class(items, neg) => {
+                        let ok = i < s.len() && items.iter().any(|it| self.item(it, s[i])) != *neg;
+                        i += usize::from(ok);
+                        ok
+                    }
+                    Inst::Start => i == 0,
+                    Inst::End => i == s.len(),
+                    Inst::Boundary(neg) => {
+                        let before = i > 0 && word(s[i - 1]);
+                        let after = i < s.len() && word(s[i]);
+                        (before != after) != *neg
+                    }
+                    Inst::Look(sub, neg) => self.run(sub, i).is_some() != *neg,
+                    Inst::Split(a, b) => {
+                        stack.push(Backtrack::At(*b, i));
+                        pc = *a;
+                        continue;
+                    }
+                    Inst::Jmp(a) => {
+                        pc = *a;
+                        continue;
+                    }
+                    Inst::Mark(r) => {
+                        stack.push(Backtrack::Reg(*r, self.regs[*r]));
+                        self.regs[*r] = i;
+                        true
+                    }
+                    Inst::Progress(r) => self.regs[*r] != i,
+                    Inst::Match => return Some(i),
+                };
+                if ok {
+                    pc += 1;
+                    continue;
                 }
-                Re::Group(alt) => self.alt(alt, i, k),
-                Re::Look(alt, neg) => self.alt(alt, i, &mut |_| true) != *neg && k(i),
-                Re::Repeat(inner, min, max, greedy) => {
-                    self.repeat(inner, (*min, *max, *greedy), i, 0, k)
+                loop {
+                    match stack.pop() {
+                        None => return None,
+                        Some(Backtrack::At(p, j)) => {
+                            (pc, i) = (p, j);
+                            break;
+                        }
+                        Some(Backtrack::Reg(r, v)) => self.regs[r] = v,
+                    }
                 }
-            }
-        }
-
-        fn repeat(
-            &self,
-            inner: &Re,
-            (min, max, greedy): (usize, usize, bool),
-            i: usize,
-            count: usize,
-            k: Cont<'_>,
-        ) -> bool {
-            let spec = (min, max, greedy);
-            if count < min {
-                return self.node(inner, i, &mut |j| self.repeat(inner, spec, j, count + 1, k));
-            }
-            let more = |k: Cont<'_>| {
-                count < max
-                    && self.node(inner, i, &mut |j| {
-                        j != i && self.repeat(inner, spec, j, count + 1, k)
-                    })
-            };
-            // 顺序决定先试哪种匹配（贪婪先多后少），`||` 在这里不能交换。
-            #[allow(clippy::if_same_then_else)]
-            if greedy {
-                more(k) || k(i)
-            } else {
-                k(i) || more(k)
             }
         }
     }
@@ -1480,47 +1717,64 @@ mod regex {
         /// 解析 JS 正则源码与标志（`g` 全局、`i` 忽略大小写）。
         pub fn parse(pattern: &str, flags: &str) -> Option<Regex> {
             let chars: Vec<char> = pattern.chars().collect();
-            let mut p = Parser { c: &chars, i: 0 };
+            let mut p = Parser {
+                c: &chars,
+                i: 0,
+                depth: 0,
+            };
             let alt = p.alt()?;
-            (p.i == chars.len()).then_some(Regex {
-                alt,
+            if p.i != chars.len() {
+                return None;
+            }
+            let mut compiler = Compiler { regs: 0, size: 0 };
+            let mut prog = Vec::new();
+            compiler.alt(&alt, &mut prog)?;
+            compiler.emit(&mut prog, Inst::Match)?;
+            Some(Regex {
+                prog,
+                regs: compiler.regs,
                 global: flags.contains('g'),
                 icase: flags.contains('i'),
             })
         }
 
-        /// 从 `at` 开始锚定匹配，返回结束位置。
-        fn match_at(&self, s: &[char], at: usize) -> Option<usize> {
-            let m = Matcher {
+        fn matcher<'a>(&self, s: &'a [char]) -> Matcher<'a> {
+            Matcher {
                 s,
                 icase: self.icase,
-            };
-            let mut end = None;
-            m.alt(&self.alt, at, &mut |e| {
-                end = Some(e);
-                true
-            });
-            end
+                budget: STEP_BUDGET,
+                regs: vec![0; self.regs],
+            }
         }
 
-        /// 从 `from` 起第一个匹配：(开始, 结束)。
-        fn find(&self, s: &[char], from: usize) -> Option<(usize, usize)> {
-            (from..=s.len()).find_map(|q| self.match_at(s, q).map(|e| (q, e)))
+        /// 从 `from` 起第一个匹配：(开始, 结束)。步数用完时当作没有匹配。
+        fn find(&self, m: &mut Matcher<'_>, from: usize) -> Option<(usize, usize)> {
+            for q in from..=m.s.len() {
+                if m.budget == 0 {
+                    break;
+                }
+                if let Some(e) = m.run(&self.prog, q) {
+                    return Some((q, e));
+                }
+            }
+            None
         }
 
         /// `test`。
         pub fn is_match(&self, s: &str) -> bool {
             let chars: Vec<char> = s.chars().collect();
-            self.find(&chars, 0).is_some()
+            let mut m = self.matcher(&chars);
+            self.find(&mut m, 0).is_some()
         }
 
         /// `replace`：`g` 时替换全部；替换串里的 `$&` 是匹配到的文本。
         pub fn replace(&self, s: &str, with: &str) -> String {
             let chars: Vec<char> = s.chars().collect();
+            let mut m = self.matcher(&chars);
             let mut out = String::new();
             let mut pos = 0;
             while pos <= chars.len() {
-                let Some((a, b)) = self.find(&chars, pos) else {
+                let Some((a, b)) = self.find(&mut m, pos) else {
                     break;
                 };
                 out.extend(&chars[pos..a]);
@@ -1547,8 +1801,9 @@ mod regex {
         /// `split`（JS 语义：空匹配不切出空串）。
         pub fn split(&self, s: &str) -> Vec<String> {
             let chars: Vec<char> = s.chars().collect();
+            let mut m = self.matcher(&chars);
             if chars.is_empty() {
-                return if self.match_at(&chars, 0).is_some() {
+                return if m.run(&self.prog, 0).is_some() {
                     Vec::new()
                 } else {
                     vec![String::new()]
@@ -1556,8 +1811,8 @@ mod regex {
             }
             let mut parts = Vec::new();
             let (mut p, mut q) = (0, 0);
-            while q < chars.len() {
-                match self.match_at(&chars, q) {
+            while q < chars.len() && m.budget > 0 {
+                match m.run(&self.prog, q) {
                     Some(e) if e != p => {
                         parts.push(chars[p..q].iter().collect());
                         p = e;
