@@ -118,9 +118,22 @@ pub struct GeomCtx<'a> {
     pub kind: CoordKind,
     /// 像素后端（eguichart）：坐标系单位是 px、不做整格对齐；终端后端为 `false`。
     pub pixel: bool,
+    /// 像素后端：每个坐标系单位对应的物理像素数（egui 的 ppp；终端与默认为 1）。
+    /// 折线 / 面积的 M4 降采样按物理像素列分桶（1 物理像素宽的桶上 M4 光栅化无误差）。
+    pub pixel_ratio: f64,
 }
 
 impl GeomCtx<'_> {
+    /// 像素后端 M4 降采样的列数：物理像素列 = 坐标宽 × [`GeomCtx::pixel_ratio`]。
+    pub fn pixel_columns(&self) -> usize {
+        let ratio = if self.pixel_ratio.is_finite() && self.pixel_ratio > 0.0 {
+            self.pixel_ratio
+        } else {
+            1.0
+        };
+        ((self.coord.width.max(1.0) * ratio) as usize).max(1)
+    }
+
     /// 通道映射值。
     pub fn v(&self, name: &str) -> Option<&[f64]> {
         self.values.get(name).map(Vec::as_slice)

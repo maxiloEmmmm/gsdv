@@ -345,6 +345,7 @@ impl Mark for GeoWrap {
             coord: ctx.coord,
             kind: ctx.kind,
             pixel: ctx.pixel,
+            pixel_ratio: ctx.pixel_ratio,
         };
         self.inner.geometry(&inner_ctx, out);
     }

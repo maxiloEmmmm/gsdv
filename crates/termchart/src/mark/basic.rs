@@ -836,9 +836,9 @@ impl Mark for Line {
             return;
         };
         // 点数远超像素列时自动 M4 降采样（盲文每格 2 列），外观不变、开销与宽度成正比。
-        // 像素后端按像素列（每列首 / 末 / 最小 / 最大）。
+        // 像素后端按物理像素列（每列首 / 末 / 最小 / 最大；坐标宽 × pixel_ratio）。
         let columns = if ctx.pixel {
-            ctx.coord.width.max(1.0) as usize
+            ctx.pixel_columns()
         } else {
             (ctx.coord.width.max(1.0) * 2.0) as usize
         };
@@ -1118,7 +1118,8 @@ impl Mark for Area {
         let y1 = |r: u32| y1s.map_or(1.0, |v| v[r as usize]);
         // 像素后端：点数远超像素列时按列 M4 降采样，上下两条边各保留每列的首 / 末 / 最小 / 最大，
         // 外观不变，三角化与绘制的开销与宽度成正比（与折线一致）。字符后端不降采样。
-        let columns = ctx.coord.width.max(1.0) as usize;
+        // 列数是物理像素列（坐标宽 × pixel_ratio）。
+        let columns = ctx.pixel_columns();
         for group in ctx.series_groups() {
             let group = if ctx.pixel
                 && group.len() > columns * 8

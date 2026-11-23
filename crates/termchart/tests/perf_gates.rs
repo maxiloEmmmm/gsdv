@@ -146,3 +146,51 @@ fn line_point_count_is_bounded_by_width_in_any_profile() {
     let points = c.plan().unwrap().elements[0].points.len();
     assert!(points <= 80 * 2 * 4 + 8, "{points}");
 }
+
+/// M4 金字塔：100 万点建一次（O(n)），之后每次缩放 / 平移只查询 O(桶数 · log n)，
+/// 结果与重新扫描的 `m4` 逐行相同。实测（Intel 笔记本，release，1920 桶）：全范围 m4 扫描 p99 约 7 ms，
+/// 金字塔查询 p99 约 1.7 ms（单独测中位数约 0.75 ms，内存延迟为主）；10% 窗口 0.74 ms 对 0.37 ms。
+/// 建立约 21 ms。
+#[cfg(not(debug_assertions))]
+#[test]
+fn m4_pyramid_query_on_million_points_stays_under_5ms() {
+    use termchart::stat::{M4Pyramid, m4};
+    let n = 1_000_000u32;
+    let rows: Vec<u32> = (0..n).collect();
+    let xs: Vec<f64> = (0..n).map(|i| f64::from(i) * 0.5).collect();
+    let ys: Vec<f64> = (0..n)
+        .map(|i| (f64::from(i) * 0.001).sin() * 100.0 + f64::from((i * 7919) % 41))
+        .collect();
+    let (x, y) = (|r: u32| xs[r as usize], |r: u32| ys[r as usize]);
+    let t = Instant::now();
+    let pyramid = M4Pyramid::new(&rows, x, y).expect("有序");
+    let build = t.elapsed();
+    let buckets = 1920;
+    // 全范围与 10% 的缩放窗口。
+    for (x0, x1) in [(f64::NEG_INFINITY, f64::INFINITY), (200_000.0, 250_000.0)] {
+        let sub: Vec<u32> = rows
+            .iter()
+            .copied()
+            .filter(|&r| x(r) >= x0 && x(r) <= x1)
+            .collect();
+        let mut scan = Vec::new();
+        let mut query = Vec::new();
+        let mut expected = Vec::new();
+        let mut got = Vec::new();
+        for _ in 0..20 {
+            let t = Instant::now();
+            expected = m4(&sub, x, y, buckets);
+            scan.push(t.elapsed());
+            let t = Instant::now();
+            got = pyramid.query(x0, x1, buckets);
+            query.push(t.elapsed());
+        }
+        assert_eq!(got, expected);
+        let (scan, query) = (p99(scan), p99(query));
+        eprintln!(
+            "M4 [{x0}, {x1}] {} 行：m4 扫描 p99 {scan:?}，金字塔查询 p99 {query:?}（建立 {build:?}）",
+            sub.len()
+        );
+        assert!(query < Duration::from_millis(5), "金字塔查询 p99 {query:?}");
+    }
+}
