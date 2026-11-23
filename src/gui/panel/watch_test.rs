@@ -201,3 +201,36 @@ fn script_layout_without_default_blocks_stops_log_routing() {
     let pending = state.take_pending();
     assert!(pending.iter().all(|event| event["op"] != "append"));
 }
+
+#[test]
+fn held_prefix_without_more_output_is_released_on_idle_flush() {
+    let mut filter = MarkerFilter::default();
+    let mut out = FilterOutput::default();
+    filter.feed(b"::g", &mut out);
+    assert!(
+        out.passthrough.is_empty(),
+        "prefix held while it may be a marker"
+    );
+    assert!(filter.has_pending_prefix());
+    filter.flush_pending_prefix(&mut out);
+    assert_eq!(out.passthrough, b"::g");
+    // 同一行之后的字节直接透传，不会再被当成标记。
+    filter.feed(b"sdv {\"op\":\"close\"}\n", &mut out);
+    assert_eq!(out.passthrough, b"::gsdv {\"op\":\"close\"}\n");
+    assert!(out.events.is_empty());
+    assert!(!filter.has_pending_prefix());
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_readable_times_out_on_an_idle_pipe() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let (reader, mut writer) = std::io::pipe().expect("pipe");
+    assert!(!wait_readable(
+        reader.as_raw_fd(),
+        Duration::from_millis(10)
+    ));
+    writer.write_all(b"x").expect("write");
+    assert!(wait_readable(reader.as_raw_fd(), Duration::from_millis(10)));
+}

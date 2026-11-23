@@ -8,6 +8,10 @@ use super::*;
 use crate::gui::panel::host::{PanelAppEvent, PanelUiCommand};
 use crate::gui::panel::model::{BlockBuffer, Lifecycle, Panel, PanelBlock, status_label};
 use crate::gui::panel::protocol::{BlockKind, PanelLayout, RunState, StepState, Tone};
+use crate::gui::panel::sync::{
+    DEFAULT_CHART_WINDOW, PanelChartInput, adopt_or_new, block_key, chart_row, hash_value,
+    markdown_text, walk_blocks,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -21,6 +25,22 @@ const AUTO_RIGHT_MIN_WIDTH: u16 = 110;
 const BLOCK_GAP: u16 = 1;
 /// 未声明高度的图表行数。
 const DEFAULT_CHART_ROWS: u16 = 12;
+/// 不定进度条每步的毫秒数（运行中且可见时按它唤醒）。
+const INDETERMINATE_STEP_MS: usize = 120;
+
+/// 不定进度条的时钟：相对进程内固定起点（`now.elapsed()` 恒为 0，进度条不会动）。
+fn progress_clock(now: Instant) -> Duration {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    now.saturating_duration_since(*EPOCH.get_or_init(Instant::now))
+}
+
+/// 面板里有不定进度条（需要按步唤醒）。
+fn has_indeterminate_progress(blocks: &[PanelBlock]) -> bool {
+    blocks.iter().any(|block| {
+        matches!(&block.kind, BlockKind::Progress(progress) if progress.fraction().is_none())
+            || has_indeterminate_progress(&block.children)
+    })
+}
 
 const ACCENT: (u8, u8, u8) = (37, 99, 235);
 const GOOD: (u8, u8, u8) = (34, 197, 94);
@@ -180,7 +200,8 @@ struct PanelDrag {
 /// TUI 面板视图状态（滚动、图表、命中区）。
 #[derive(Default)]
 pub(super) struct PanelView {
-    seen_rev: u64,
+    /// 上次同步的 (workspace, rev)：没变时 `sync` 只处理计时（不遍历块、不克隆文本）。
+    seen: Option<(String, u64)>,
     scroll: HashMap<String, usize>,
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
@@ -194,42 +215,30 @@ pub(super) struct PanelView {
     last_tick: Option<Instant>,
 }
 
-/// 后台构建请求：(workbench key, id, source)。
+/// md 块里 ```chart 的后台构建请求：(workbench key, id, source)。
 pub(super) type ChartRequest = (String, u64, Arc<str>);
+/// 面板图表块的后台构建请求：(workbench key, generation, 输入)。
+pub(super) type PanelChartRequest = (String, u64, PanelChartInput);
 
-/// 块的视图状态 key：有 id 用 id；没有 id 用块地址（块树不变时稳定，重排后重建）。
-fn block_key(workspace: &str, panel: &str, block: &PanelBlock) -> String {
-    match block.id.as_deref() {
-        Some(id) => format!("{PANEL_CHART_PREFIX}{workspace}\u{1f}{panel}\u{1f}{id}"),
-        None => format!(
-            "{PANEL_CHART_PREFIX}{workspace}\u{1f}{panel}\u{1f}@{:p}",
-            block as *const PanelBlock
-        ),
-    }
+/// 块的视图状态 key：与 GUI 相同的树路径 key（有 id 用 id，没有 id 用位置）。
+fn panel_block_key(workspace: &str, panel: &str, block: &PanelBlock, path: &str) -> String {
+    block_key(
+        &format!("{PANEL_CHART_PREFIX}{workspace}"),
+        panel,
+        block,
+        path,
+    )
 }
 
-fn hash_text(text: &str) -> u64 {
-    xxhash_rust::xxh3::xxh3_64(text.as_bytes())
-}
-
-/// serde JSON 行 -> termchart 行。
-fn chart_row(row: &serde_json::Value) -> Vec<(String, termchart::Value)> {
-    let Some(object) = row.as_object() else {
-        return Vec::new();
-    };
-    object
-        .iter()
-        .map(|(key, value)| {
-            let value = match value {
-                serde_json::Value::Null => termchart::Value::Null,
-                serde_json::Value::Bool(flag) => termchart::Value::Bool(*flag),
-                serde_json::Value::Number(number) => {
-                    termchart::Value::Num(number.as_f64().unwrap_or(f64::NAN))
-                }
-                serde_json::Value::String(text) => termchart::Value::from(text.as_str()),
-                other => termchart::Value::from(other.to_string()),
-            };
-            (key.clone(), value)
+/// 本帧块地址 -> 树路径 key（绘制递归不带路径；地址只在同一帧内用来查表）。
+fn panel_block_keys(workspace: &str, panel: &Panel) -> HashMap<*const PanelBlock, String> {
+    walk_blocks(&panel.blocks)
+        .into_iter()
+        .map(|(path, block)| {
+            (
+                block as *const PanelBlock,
+                panel_block_key(workspace, &panel.id, block, &path),
+            )
         })
         .collect()
 }
@@ -243,9 +252,30 @@ impl PanelView {
         panel: Option<&Panel>,
         now: Instant,
         requests: &mut Vec<ChartRequest>,
+        builds: &mut Vec<PanelChartRequest>,
     ) -> bool {
-        let mut dirty = rev != self.seen_rev;
-        self.seen_rev = rev;
+        // 运行中的面板每秒刷新时长（与内容同步分开：版本没变也要走表）。
+        let mut dirty = false;
+        if let Some(panel) = panel
+            && !panel.finished()
+            && self
+                .last_tick
+                .is_none_or(|tick| now.duration_since(tick) >= Duration::from_secs(1))
+        {
+            self.last_tick = Some(now);
+            dirty = true;
+        }
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|(seen_workspace, seen_rev)| {
+                seen_workspace == workspace && *seen_rev == rev
+            })
+        {
+            return dirty;
+        }
+        self.seen = Some((workspace.to_string(), rev));
+        dirty = true;
         for chart in self.charts.values_mut() {
             chart.alive = false;
         }
@@ -253,13 +283,11 @@ impl PanelView {
             markdown.alive = false;
         }
         if let Some(panel) = panel {
-            let mut stack = panel.blocks.iter().collect::<Vec<_>>();
-            while let Some(block) = stack.pop() {
-                stack.extend(block.children.iter());
-                let key = block_key(workspace, &panel.id, block);
+            for (path, block) in walk_blocks(&panel.blocks) {
+                let key = panel_block_key(workspace, &panel.id, block, &path);
                 match (&block.kind, &block.buffer) {
                     (BlockKind::Chart(spec), BlockBuffer::Chart(rows)) => {
-                        dirty |= self.sync_chart(key, spec, rows, requests);
+                        dirty |= self.sync_chart(key, spec, rows, builds);
                     }
                     (BlockKind::Md(md), _) => {
                         let text = markdown_text(md, block);
@@ -273,15 +301,6 @@ impl PanelView {
                     _ => {}
                 }
             }
-            // 运行中的面板每秒刷新时长。
-            if !panel.finished()
-                && self
-                    .last_tick
-                    .is_none_or(|tick| now.duration_since(tick) >= Duration::from_secs(1))
-            {
-                self.last_tick = Some(now);
-                dirty = true;
-            }
         }
         self.charts.retain(|_, chart| chart.alive);
         self.markdown.retain(|_, markdown| markdown.alive);
@@ -293,10 +312,10 @@ impl PanelView {
         key: String,
         spec: &crate::gui::panel::protocol::ChartBlock,
         rows: &crate::gui::panel::model::ChartRows,
-        requests: &mut Vec<ChartRequest>,
+        builds: &mut Vec<PanelChartRequest>,
     ) -> bool {
-        let spec_hash = hash_text(&spec.spec.to_string());
-        let window = spec.window.unwrap_or(600).max(1);
+        let spec_hash = hash_value(&spec.spec);
+        let window = spec.window.unwrap_or(DEFAULT_CHART_WINDOW).max(1);
         let entry = self
             .charts
             .entry(key.clone())
@@ -320,17 +339,14 @@ impl PanelView {
         let pending = !spec_changed
             && entry.requested.map(|(generation, _)| generation) == Some(rows.generation);
         if (spec_changed || generation_changed) && !pending {
-            // 整体重建：spec + 当前窗口数据，后台 prepare。
-            let mut source = spec.spec.clone();
-            if let Some(object) = source.as_object_mut() {
-                object.insert(
-                    "data".into(),
-                    serde_json::Value::Array(rows.rows.iter().cloned().collect()),
-                );
-            }
+            // 整体重建：spec + 当前窗口数据（共享引用），后台序列化 + prepare。
             entry.spec_hash = spec_hash;
             entry.requested = Some((rows.generation, rows.total));
-            requests.push((key, rows.generation, Arc::from(source.to_string())));
+            builds.push((
+                key,
+                rows.generation,
+                PanelChartInput::new(&spec.spec, rows, Some(window)),
+            ));
             return false;
         }
         if generation_changed {
@@ -375,14 +391,17 @@ impl PanelView {
             entry.seen_total = total;
             entry.version += 1;
             entry.cache = None;
+            // 构建期间可能追加了行：下一次 sync 重新比较（版本号没变也要走一遍）。
+            self.seen = None;
             match result {
-                Ok(mut chart) => {
-                    chart.set_window(Some(entry.window));
-                    chart.set_animate_updates(true);
-                    if entry.chart.is_none() {
+                Ok(chart) => {
+                    // 与 GUI 一致：已有图表时在原图表上换入（update 动画 / morph，稳定颜色延续）。
+                    let current = entry.chart.as_deref_mut().filter(|_| entry.error.is_none());
+                    if let Some(mut chart) = adopt_or_new(current, chart, entry.window) {
+                        chart.set_animate_updates(true);
                         chart.animate_enter(now);
+                        entry.chart = Some(Box::new(chart));
                     }
-                    entry.chart = Some(Box::new(chart));
                     entry.error = None;
                 }
                 Err(error) => {
@@ -444,15 +463,6 @@ impl PanelView {
             .rev()
             .find(|(rect, _)| rect.contains(x, y))
             .map(|(_, hit)| hit)
-    }
-}
-
-/// md 块显示文本：绑定文件优先。
-fn markdown_text(md: &crate::gui::panel::protocol::MdBlock, block: &PanelBlock) -> String {
-    match (&md.file, &block.file_text) {
-        (Some(_), Some(text)) => text.clone(),
-        (Some(path), None) => format!("_loading {}…_", path.display()),
-        (None, _) => md.text.clone(),
     }
 }
 
@@ -590,6 +600,14 @@ fn tone_color(tone: Tone) -> (u8, u8, u8) {
         Tone::Good => GOOD,
         Tone::Bad => BAD,
         Tone::Neutral => tui_markdown_palette().heading,
+    }
+}
+
+/// stat delta 颜色：按 tone（neutral 用弱化色），不按正负号。
+fn stat_delta_color(tone: Tone, muted: (u8, u8, u8)) -> (u8, u8, u8) {
+    match tone {
+        Tone::Neutral => muted,
+        tone => tone_color(tone),
     }
 }
 
@@ -747,7 +765,8 @@ fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<P
                     // 不定进度：按时间移动的一段。
                     let span = usize::from((width / 5).max(3));
                     let period = usize::from(width) + span;
-                    let tick = (now.elapsed().as_millis() as usize / 120) % period.max(1);
+                    let tick = (progress_clock(now).as_millis() as usize / INDETERMINATE_STEP_MS)
+                        % period.max(1);
                     let start = tick.saturating_sub(span);
                     let end = tick.min(usize::from(width));
                     vec![
@@ -773,8 +792,11 @@ fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<P
             }
             let mut value = vec![(stat.value.clone(), style(tone_color(stat.tone), true))];
             if let Some(delta) = &stat.delta {
-                let color = if delta.starts_with('-') { BAD } else { GOOD };
-                value.push((format!("  {delta}"), style(color, false)));
+                // 与 GUI 一致按 tone 着色（下降也可能是好事，例如延迟变低）。
+                value.push((
+                    format!("  {delta}"),
+                    style(stat_delta_color(stat.tone, palette.muted), false),
+                ));
             }
             rows.push(PanelRow::Styled(value));
             rows
@@ -1050,7 +1072,7 @@ fn state_color(panel: &Panel) -> (u8, u8, u8) {
     match (&panel.status, panel.lifecycle) {
         (_, Lifecycle::Interrupted) => WARN,
         (Some((RunState::Failed, _)), _) => BAD,
-        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended) => GOOD,
+        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended | Lifecycle::Static) => GOOD,
         _ => ACCENT,
     }
 }
@@ -1223,7 +1245,12 @@ pub(super) fn draw_panel(
     let body_top = inner.y + 2;
     let view_rows = usize::from(inner.y + inner.height - body_top);
     let scroll = view.scroll.get(&panel.id).copied().unwrap_or(0);
-    let key_of = |block: &PanelBlock| -> String { block_key(workspace, &panel.id, block) };
+    let keys = panel_block_keys(workspace, panel);
+    let key_of = |block: &PanelBlock| -> String {
+        keys.get(&(block as *const PanelBlock))
+            .cloned()
+            .unwrap_or_default()
+    };
     let heights = panel
         .blocks
         .iter()
@@ -1461,22 +1488,42 @@ impl TuiState {
             .active_workspace_panels()
             .and_then(|panels| panels.visible());
         let mut requests = Vec::new();
+        let mut builds = Vec::new();
         if self.panel_view.sync(
             app.panels.rev(),
             &workspace,
             panel,
             Instant::now(),
             &mut requests,
+            &mut builds,
         ) {
             self.dirty = true;
         }
-        if requests.is_empty() {
+        if requests.is_empty() && builds.is_empty() {
             return;
         }
         let background = {
             let (r, g, b) = tui_markdown_palette().background;
             format!("#{r:02x}{g:02x}{b:02x}")
         };
+        // 图表块：与 GUI 共用的构建（稳定颜色、窗口），换入时 morph。
+        for (workbench, id, input) in builds {
+            let tx = app.app_event_tx.clone();
+            let background = background.clone();
+            app.background_runtime.spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::gui::panel::sync::build_panel_chart(&input, Some(&background))
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+                let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {
+                    workbench,
+                    id,
+                    result,
+                }));
+            });
+        }
         for (workbench, id, source) in requests {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
@@ -1504,7 +1551,12 @@ impl TuiState {
             .and_then(|panels| panels.visible())?;
         let mut next = self.panel_view.next_frame(now);
         if !panel.finished() {
-            let tick = now + Duration::from_secs(1);
+            let step = if has_indeterminate_progress(&panel.blocks) {
+                Duration::from_millis(INDETERMINATE_STEP_MS as u64)
+            } else {
+                Duration::from_secs(1)
+            };
+            let tick = now + step;
             next = Some(next.map_or(tick, |at| at.min(tick)));
         }
         next

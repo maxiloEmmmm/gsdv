@@ -8,6 +8,14 @@ use crate::gui::chart_image;
 use std::sync::Arc;
 
 impl GsdvGuiApp {
+    /// workspace 路径 -> 当前的文档序号（异步结果按路径路由，不按投递时的序号）。
+    pub(super) fn workspace_document_index(&self, workspace: &std::path::Path) -> Option<usize> {
+        self.workspaces
+            .iter()
+            .position(|candidate| candidate.path == workspace)
+            .filter(|index| *index < self.documents.len())
+    }
+
     /// 按文档最新解析结果同步 chart 块（`MarkdownParsed` / `DocumentLoaded` 之后调用）。
     ///
     /// 只遍历已解析的 blocks；构建由预览绘制按需请求（Editor 模式与 TUI 不构建）。
@@ -31,16 +39,21 @@ impl GsdvGuiApp {
         let Some(document) = self.documents.get_mut(index) else {
             return;
         };
+        let workspace = self
+            .workspaces
+            .get(index)
+            .map(|workspace| workspace.path.clone())
+            .unwrap_or_default();
         if let markdown_chart::MarkdownChartCommand::Prepare { background } = command {
             if let Some(source) = document.markdown_charts.begin_prepare(id, &background) {
-                self.spawn_markdown_chart_build(index, id, source, background);
+                self.spawn_markdown_chart_build(workspace, id, source, background);
             }
             return;
         }
         if let markdown_chart::MarkdownChartCommand::BuildScene(job) = command {
             if document.markdown_charts.begin_scene(id, &job) {
                 self.spawn_chart_scene_build(
-                    markdown_chart::ChartSceneOwner::Markdown { index, id },
+                    markdown_chart::ChartSceneOwner::Markdown { workspace, id },
                     *job,
                 );
             }
@@ -50,7 +63,7 @@ impl GsdvGuiApp {
             let fresh = document.markdown_charts.request_images(id, srcs);
             let base = document.absolute_path.clone();
             for src in fresh {
-                self.spawn_markdown_chart_image(index, base.as_deref(), src);
+                self.spawn_markdown_chart_image(workspace.clone(), base.as_deref(), src);
             }
             return;
         }
@@ -186,8 +199,11 @@ impl GsdvGuiApp {
     ) {
         use markdown_chart::ChartSceneOwner;
         let accepted = match owner {
-            ChartSceneOwner::Markdown { index, id } => {
-                let Some(document) = self.documents.get_mut(index) else {
+            ChartSceneOwner::Markdown { workspace, id } => {
+                let Some(document) = self
+                    .workspace_document_index(&workspace)
+                    .and_then(|index| self.documents.get_mut(index))
+                else {
                     return;
                 };
                 match scene {
@@ -229,7 +245,7 @@ impl GsdvGuiApp {
     /// 远程地址没有后台获取，直接投递失败结果（不再重复请求）。
     fn spawn_markdown_chart_image(
         &self,
-        index: usize,
+        workspace: PathBuf,
         base: Option<&std::path::Path>,
         src: String,
     ) {
@@ -245,7 +261,11 @@ impl GsdvGuiApp {
                     .and_then(|result| result),
                 None => Err(format!("unsupported image source: {src}")),
             };
-            let _ = tx.send(AppEvent::MarkdownChartImageLoaded { index, src, result });
+            let _ = tx.send(AppEvent::MarkdownChartImageLoaded {
+                workspace,
+                src,
+                result,
+            });
             if let Some(ctx) = repaint_ctx {
                 repaint_controller.request_repaint(&ctx);
             }
@@ -255,7 +275,7 @@ impl GsdvGuiApp {
     /// 后台解析 spec、注入主题背景并 prepare，完成后投递 `MarkdownChartPrepared`。
     fn spawn_markdown_chart_build(
         &self,
-        index: usize,
+        workspace: PathBuf,
         id: u64,
         source: Arc<str>,
         background: Arc<str>,
@@ -272,7 +292,7 @@ impl GsdvGuiApp {
             .map_err(|error| error.to_string())
             .and_then(|result| result);
             let _ = tx.send(AppEvent::MarkdownChartPrepared {
-                index,
+                workspace,
                 id,
                 background,
                 result,

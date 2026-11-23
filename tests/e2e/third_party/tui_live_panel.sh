@@ -75,9 +75,9 @@ jq -n --arg path "$workspace" '{
   }' >"$store"
 
 tmux -L "$socket_name" new-session -d -x 160 -y 48 -s "$session_name" \
-  "cd '$workspace' && exec env HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
+  "cd '$workspace' && exec env -u XDG_RUNTIME_DIR HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
 pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | head -n 1)"
-endpoint="$tmp_dir/t/gsdv/$pane_pid.sock"
+endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
 for _ in $(seq 1 200); do [[ -S "$endpoint" ]] && break; sleep 0.025; done
 [[ -S "$endpoint" ]] || fail "hook socket $endpoint missing"
 sleep 0.5

@@ -35,6 +35,22 @@ impl GsdvGuiApp {
         self.panels.workspace(&workspace.path)
     }
 
+    /// workspace 关闭：丢弃它的面板与连接，停止 md 轮询、释放 data URL 图片。
+    pub(super) fn close_workspace_panels(&mut self, workspace: &Path) {
+        for item in self.panels.remove_workspace(workspace) {
+            self.dispatch_panel_work(workspace.to_path_buf(), item);
+        }
+        // 兜底：任何残留的该 workspace 轮询任务。
+        self.panel_file_watches.retain(|(ws, _, _), stop| {
+            let matches = ws == workspace;
+            if matches {
+                stop.store(true, Ordering::Relaxed);
+            }
+            !matches
+        });
+        self.render_dirty = true;
+    }
+
     fn dispatch_panel_work(&mut self, workspace: PathBuf, work: PanelWork) {
         match work {
             PanelWork::WatchFile { panel, path } => {
@@ -45,24 +61,38 @@ impl GsdvGuiApp {
                 let stop = Arc::new(AtomicBool::new(false));
                 self.panel_file_watches.insert(key, stop.clone());
                 let tx = self.app_event_tx.clone();
+                let max = crate::gui::panel::model::PanelLimits::default().max_md_bytes;
                 self.background_runtime.spawn(async move {
                     let mut last = None;
                     while !stop.load(Ordering::Relaxed) {
-                        if let Ok(meta) = tokio::fs::metadata(&path).await {
-                            let stamp = (meta.modified().ok(), meta.len());
-                            if last != Some(stamp)
-                                && let Ok(text) = tokio::fs::read_to_string(&path).await
-                            {
-                                last = Some(stamp);
-                                let event = PanelAppEvent::FileLoaded {
-                                    workspace: workspace.clone(),
-                                    panel: panel.clone(),
-                                    path: path.clone(),
-                                    text,
-                                };
-                                if tx.send(AppEvent::Panel(event)).is_err() {
-                                    return;
+                        let stamp = tokio::fs::metadata(&path)
+                            .await
+                            .map(|meta| (meta.modified().ok(), meta.len()))
+                            .map_err(|error| error.to_string());
+                        if last.as_ref() != Some(&stamp) {
+                            let read = {
+                                let path = path.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    read_md_file_bounded(&path, max)
+                                })
+                                .await
+                            };
+                            // 读不到（不存在、不是普通文件）时显示原因，而不是一直 loading。
+                            let text = match read.map_err(|error| error.to_string()) {
+                                Ok(Ok(text)) => text,
+                                Ok(Err(error)) | Err(error) => {
+                                    format!("_cannot read `{}`: {error}_", path.display())
                                 }
+                            };
+                            last = Some(stamp);
+                            let event = PanelAppEvent::FileLoaded {
+                                workspace: workspace.clone(),
+                                panel: panel.clone(),
+                                path: path.clone(),
+                                text,
+                            };
+                            if tx.send(AppEvent::Panel(event)).is_err() {
+                                return;
                             }
                         }
                         tokio::time::sleep(PANEL_FILE_POLL).await;
@@ -78,10 +108,22 @@ impl GsdvGuiApp {
                     !matches
                 });
             }
+            PanelWork::UnwatchFile { panel, path } => {
+                if let Some(stop) =
+                    self.panel_file_watches
+                        .remove(&(workspace.clone(), panel, path))
+                {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
             PanelWork::LoadImage { path } => {
-                self.queue_app_event(AppEvent::RequestLocalImage {
-                    path,
-                    gallery: false,
+                // 面板重新设置同一路径：后台按 mtime + 长度判断是否需要重新解码。
+                self.refresh_local_image(path);
+            }
+            PanelWork::ReleaseImage { path } => {
+                self.local_images.release(&path);
+                self.background_runtime.spawn(async move {
+                    let _ = tokio::fs::remove_file(&path).await;
                 });
             }
             PanelWork::MaterializeImage { data, path } => {
@@ -104,20 +146,49 @@ impl GsdvGuiApp {
     }
 }
 
-/// `data:image/png;base64,...` 解码后写入文件（已存在则跳过）。
-fn write_data_url(data: &str, path: &Path) -> anyhow::Result<()> {
-    use base64::Engine;
-    if path.exists() {
-        return Ok(());
+/// 读 md 文件的前 `max` 字节（增长中的日志文件不整读），非 UTF-8 有损解码。
+///
+/// 只读普通文件：FIFO / 设备文件返回错误而不是阻塞。
+pub(super) fn read_md_file_bounded(path: &Path, max: usize) -> Result<String, String> {
+    let (bytes, _) = local_image::read_regular_file_bounded_head(path, max as u64)?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if bytes.len() == max {
+        // 截断可能切在多字节字符中间：去掉末尾的替换符。
+        while text.ends_with('\u{FFFD}') {
+            text.pop();
+        }
     }
+    Ok(text)
+}
+
+/// `data:image/png;base64,...` 解码后写入私有目录里的新文件（已存在则跳过）。
+///
+/// 目录先经 [`hook::ensure_private_dir`] 校验属主与权限；文件用 `create_new` +
+/// `O_NOFOLLOW` 打开，不跟随预先放置的符号链接。
+pub(super) fn write_data_url(data: &str, path: &Path) -> anyhow::Result<()> {
+    use base64::Engine;
+    use std::io::Write;
     let encoded = data
         .split_once(";base64,")
         .map(|(_, encoded)| encoded)
         .ok_or_else(|| anyhow::anyhow!("only base64 data URLs are supported"))?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.trim())?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        hook::ensure_private_dir(parent)?;
     }
-    fs::write(path, bytes)?;
+    match hook::create_private_file(path) {
+        Ok(mut file) => file.write_all(&bytes)?,
+        // 同内容（文件名是数据哈希）已写过。
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(path)?.file_type().is_file() {
+                anyhow::bail!("{} is not a regular file", path.display());
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "app_panel_test.rs"]
+mod app_panel_test;

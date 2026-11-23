@@ -59,6 +59,8 @@ struct ConnectionInfo {
     hello: PanelHello,
     /// 本连接写过的面板（断开时更新生命周期）。
     touched: BTreeSet<String>,
+    /// 用户关掉的面板：本连接之后发给它们的事件全部丢弃（不让面板复活）。
+    closed: BTreeSet<String>,
 }
 
 /// 所有 workspace 的面板。
@@ -122,6 +124,7 @@ impl PanelHost {
                             workspace,
                             hello,
                             touched: BTreeSet::new(),
+                            closed: BTreeSet::new(),
                         },
                     );
                 }
@@ -139,13 +142,19 @@ impl PanelHost {
                                 .panel
                                 .clone()
                                 .unwrap_or_else(|| info.hello.panel.clone());
+                            if info.closed.contains(&target) {
+                                continue;
+                            }
                             let closing = matches!(event.op, super::protocol::PanelOp::Close);
                             for item in panels.apply(event, &info.hello.panel, base, now) {
                                 work.push((info.workspace.clone(), item));
                             }
                             if closing {
                                 info.touched.remove(&target);
-                            } else if !info.hello.oneshot && info.touched.insert(target.clone()) {
+                            } else if info.hello.oneshot {
+                                // 单次命令写的面板没有流式生产者：静态、不计时。
+                                panels.mark_static(&target);
+                            } else if info.touched.insert(target.clone()) {
                                 panels.producer_attached(&target);
                             }
                         }
@@ -196,6 +205,14 @@ impl PanelHost {
                         for item in panels.close(&id) {
                             work.push((active.to_path_buf(), item));
                         }
+                        // 墓碑：仍连着的生产者之后的事件不再让它复活。
+                        for info in self.connections.values_mut() {
+                            if info.workspace == active
+                                && (info.touched.remove(&id) || info.hello.panel == id)
+                            {
+                                info.closed.insert(id.clone());
+                            }
+                        }
                         true
                     }
                     PanelUiCommand::SetLayout { id, layout } => panels.set_user_layout(&id, layout),
@@ -213,7 +230,49 @@ impl PanelHost {
                 }
             }
         }
+        self.retain_unreferenced_releases(&mut work);
         work
+    }
+
+    /// workspace 关闭：丢弃它的全部面板与连接（之后这些连接的事件被忽略）。
+    /// 返回需要停止 / 释放的后台工作（md 轮询、data URL 图片）。
+    pub(crate) fn remove_workspace(&mut self, workspace: &Path) -> Vec<PanelWork> {
+        self.connections
+            .retain(|_, info| info.workspace.as_path() != workspace);
+        let Some(mut panels) = self.workspaces.remove(workspace) else {
+            return Vec::new();
+        };
+        let mut work = Vec::new();
+        for id in panels.panel_ids() {
+            work.extend(panels.close(&id));
+        }
+        self.bump();
+        let mut tagged = work
+            .into_iter()
+            .map(|item| (workspace.to_path_buf(), item))
+            .collect::<Vec<_>>();
+        self.retain_unreferenced_releases(&mut tagged);
+        tagged.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// 同一 data URL 图片可能被别的面板引用：仍被引用的不释放。
+    fn retain_unreferenced_releases(&self, work: &mut Vec<(PathBuf, PanelWork)>) {
+        if !work
+            .iter()
+            .any(|(_, item)| matches!(item, PanelWork::ReleaseImage { .. }))
+        {
+            return;
+        }
+        let mut referenced = BTreeSet::new();
+        for panels in self.workspaces.values() {
+            for panel in panels.panels() {
+                super::model::collect_data_images(&panel.blocks, &mut referenced);
+            }
+        }
+        work.retain(|(_, item)| match item {
+            PanelWork::ReleaseImage { path } => !referenced.contains(path),
+            _ => true,
+        });
     }
 
     /// 有正在运行的面板（需要每秒刷新时长）。

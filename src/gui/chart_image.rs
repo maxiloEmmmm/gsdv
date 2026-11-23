@@ -132,12 +132,10 @@ pub(crate) fn resolve(base_file: Option<&Path>, src: &str) -> Option<PathBuf> {
 ///
 /// 适用场景：`spawn_blocking`。示例：超过 20 MiB -> `Err`。
 pub(crate) fn load(path: &Path) -> Result<LoadedImage, String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("Failed to inspect {}: {error}", path.display()))?;
-    if metadata.len() > crate::gui::local_image::MAX_IMAGE_BYTES {
-        return Err(format!("Image exceeds 20 MiB: {}", path.display()));
-    }
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("Failed to read {}: {error}", path.display()))?;
+    // 只读普通文件、最多 MAX+1 字节：`/dev/zero`、FIFO 不会卡住 blocking 线程。
+    let (bytes, _) = crate::gui::local_image::read_regular_file_bounded(
+        path,
+        crate::gui::local_image::MAX_IMAGE_BYTES,
+    )?;
     LoadedImage::from_bytes(bytes).map_err(|error| error.to_string())
 }

@@ -10,6 +10,10 @@ helps and what goes in it; nothing opens unless you ask for it.
 Both commands are safe outside gsdv: without `GSDV_HOOK_ENDPOINT` (or if gsdv is unreachable)
 they do nothing extra — `gsdv watch` still runs the command transparently, `gsdv panel` exits 0.
 
+Terminals started by gsdv have `gsdv` on `PATH` and its absolute path in `$GSDV_BIN`; elsewhere use
+`~/.gsdv/hooks/gsdv`. Live panels need a unix socket: on Windows they are not supported yet (the
+commands run but no panel opens).
+
 ## `gsdv watch [options] -- cmd args…`
 
 Runs `cmd` transparently: stdin is inherited, stdout/stderr are passed through byte-for-byte, the
@@ -75,7 +79,7 @@ Blocks (`id` needed for anything you update later):
 | type | fields |
 |---|---|
 | `md` | `text` or `file` — any Markdown, including ```` ```chart ```` blocks |
-| `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` |
+| `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` (default: 12 rows in the TUI, 220 px in the GUI) |
 | `progress` | `value` (0–1, or with `max`; `null` = indeterminate), `label` |
 | `stat` | `value`, `label`, `delta`, `tone`: good / bad / neutral |
 | `log` | `lines` (rows kept), `text` (initial) |
@@ -85,7 +89,9 @@ Blocks (`id` needed for anything you update later):
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
 
 Unknown ids are ignored and counted ("N invalid updates" in the panel header with the last error).
-Frames are limited to 64 KB: put large content in files (`md.file`, `image.path`).
+Frames are limited to 64 KB: put large content in files (`md.file`, `image.path`; `md.file` is read
+up to 512 KB). `spec.data` may be an array or the object form `{"value": [...], "transform": [...]}`:
+streamed rows replace `value`, the transforms stay.
 
 Chart specs follow the gsdv-chart skill (`../gsdv-chart/SKILL.md` and its `chart-authoring.md`).
 Streaming works best with a `line`/`area`/`interval` spec whose `encode` names fields you append.

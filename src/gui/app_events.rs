@@ -683,15 +683,23 @@ impl GsdvGuiApp {
                 self.request_document_local_images(index);
             }
             AppEvent::MarkdownChartPrepared {
-                index,
+                workspace,
                 id,
                 background,
                 result,
             } => {
-                self.apply_markdown_chart_prepared(index, id, background, result);
+                if let Some(index) = self.workspace_document_index(&workspace) {
+                    self.apply_markdown_chart_prepared(index, id, background, result);
+                }
             }
-            AppEvent::MarkdownChartImageLoaded { index, src, result } => {
-                self.apply_markdown_chart_image(index, &src, result);
+            AppEvent::MarkdownChartImageLoaded {
+                workspace,
+                src,
+                result,
+            } => {
+                if let Some(index) = self.workspace_document_index(&workspace) {
+                    self.apply_markdown_chart_image(index, &src, result);
+                }
             }
             AppEvent::MarkdownChartCommand { index, id, command } => {
                 self.apply_markdown_chart_command(index, id, command);
