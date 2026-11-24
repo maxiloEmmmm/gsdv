@@ -1,7 +1,7 @@
 # Mermaid 图（termdiagram）设计
 
-状态：phase 1 完成（2026-11-24）——解析、布局、终端渲染、校验工具。phase 2：egui 渲染器与 Markdown
-预览 / Live Panel 集成。crate：`crates/termdiagram/`。
+状态：phase 1 完成（2026-11-24）——解析、布局、终端渲染、校验工具。phase 2 完成（2026-11-24）——egui 渲染器、
+Markdown 预览（TUI + GUI）与 Live Panel 集成，见 §11。crate：`crates/termdiagram/`。
 
 ## 1. 目标与边界
 
@@ -50,7 +50,8 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 尺寸与端口位置，再完成父图的排序与坐标。结果：
 
 - 子图总是把成员框在一起、互不相交（递归结构保证）；
-- 子图可以有自己的 `direction`；有边进出时沿用父图方向（mermaid 也是这样）；
+- 子图与外面没有任何边相连时单独布局，用自己的 `direction`，没写时与父图交替（父图 `TB` → `LR`，
+  其余 → `TB`，与 mermaid dagre 的 extractor 相同）；有边进出时沿用父图方向（mermaid 也是这样）；
 - 代价：子图是原子的，跨子图的环（`three → two → c2 ∈ three`）只能反向一条边，不能像 dagre 那样让
   子图框横跨多层。
 
@@ -145,6 +146,52 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 ## 10. 已知限制
 
 - 子图是原子的（见 4.1），跨子图的环会多出向上的边；mermaid 用 dagre 的复合图可以让子图横跨多层。
+  同理，两个兄弟子图之间的边（`c1 ∈ three → a2 ∈ one`）把目标子图整体压到下一层，而 mermaid 让两个子图
+  并排、边从侧面进去（语料 flowchart/098）。要做到需要多层的超级节点加侧面端口，或者复合图分层，留给以后。
 - 边总是正交折线；mermaid 默认是 basis 曲线。GUI 可以在拐角处画圆角。
 - 交叉最小化是启发式的，复杂图可能比 dagre 多几个交叉。
 - 终端里非矩形形状是近似的（菱形是带尖角的框，圆是圆角框加括号）。
+
+## 11. phase 2：GUI 渲染与集成
+
+### 11.1 GUI 渲染（`src/gui/diagram.rs`）
+
+- `EguiMetrics`：`text_width` 用 egui 字形测量（与预览正文同一字族，按字符串缓存），行高、间距与形状内边距
+  沿用 `PixelMetrics`（`grid = false`，1 单位 = 1pt）。flowchart 标签按 200pt 自动折行（mermaid 的
+  `wrappingWidth`）。
+- 轮廓：`termdiagram::outline::node_outline` 给每种形状一个多边形（加叠层与装饰线），绘制与裁剪共用；
+  `clip_edges` 沿首 / 尾段把端点推进到真实轮廓上，并去掉端点旁几个单位的小台阶（子图边框端口与节点
+  连接点错开）。只给矢量后端用，字符格后端仍要求端点在外接矩形上。
+- 绘制：凸多边形交给 egui，凹多边形耳切三角化（边由描边盖住）；正交边拐角画小圆角，箭头 / 开放箭头 /
+  叉 / 圆按末段方向画，线收短到箭头底边；虚线用 `Shape::dashed_line`；子图标题盖住穿过它的边；
+  序列图的小人 / boundary / control / entity、激活条、便签、片段标签页、自动编号圆点。颜色由主题派生
+  （白 / 深色表面、`#2563EB`、浅边框），`style` / `classDef` / `linkStyle` 的颜色照用。只画与裁剪区
+  相交的图元。没有做悬停提示。
+
+### 11.2 Markdown 与 Live Panel 集成
+
+- GUI：`markdown_preview::parse` 把 ```` ```mermaid ```` 围栏变成 `MarkdownBlock::Diagram`；同一个后台
+  解析任务（`MarkdownParsed`、`DocumentLoaded`、Live Panel 的 `ParseMarkdown`）随后调用
+  `markdown_diagram::layout_blocks` 完成解析 + 布局，结果随 blocks 回到 UI 线程。UI 线程从不解析或布局；
+  编辑后随重新解析刷新。布局与宽度、主题无关（按宽度整体缩放，主题只影响绘制），所以按（源码、字体）
+  缓存（64 项 LRU），只改其他段落时直接复用。宽度不够时整体缩小，字号不小于 10pt，再窄就横向滚动。
+- TUI：`src/gui/tui/diagram.rs`，挂在 `ChartBlocks` 上，与 chart 块共用同步、围栏块钩子与指针路由。
+  后台算好全部几档终端排版（`AppEvent::TuiDiagramBuilt`），测量按块宽度挑第一档放得下的；都放不下时用最窄
+  的一档、下面一行滚动提示，点击获得焦点后 `←` / `→` 或拖动横向滚动（滚轮仍滚动预览）。栅格按档位缓存，
+  绘制只拷贝可见行。TUI 只有深色配色。
+- 错误：解析错误画内联错误框（"mermaid error"，块内 `line:col` 与 hint）；警告只由 `chart-check` /
+  `validate` 报告（`gsdv chart-check` 现在同时检查 ```` ```mermaid ```` 块，行号是文件里的行）。
+- 没有做 `file=x.mmd`：GUI 的布局在 Markdown 后台解析里完成，那里没有文档路径与文件观察；需要时再接
+  chart 的文件引用解析器。
+- Live Panel：图就是 Markdown 围栏块，放在 `md` 块里即可（TUI 与 GUI 都有测试）。没有加单独的
+  `diagram` 块类型，理由见 `docs/live-panel-design.md` §12。
+
+### 11.3 性能（release）
+
+| 场景 | 耗时 |
+|---|---|
+| 200 节点 flowchart，GUI 后台解析 + 布局（egui 字形测量） | ≈ 22 ms（后台线程） |
+| 同上，每帧生成形状：视口 1200×900 / 整张图 | ≈ 0.13 ms / 0.7 ms |
+
+`src/gui/diagram_test.rs` 的 `flowchart_200_lays_out_in_the_background_and_paints_cheaply` 打印这些数字并设
+宽松上限。

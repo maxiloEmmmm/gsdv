@@ -25,7 +25,8 @@ print!("{}", r.grid.to_ansi());             // 或 to_plain()；r.fits / r.neede
 └───────┘       ╲───╱        ╰────────╯
 ```
 
-GUI 用像素度量排版：
+GUI 用像素度量排版（gsdv 的 egui 渲染器见 `src/gui/diagram.rs`；`outline` 模块给出每种形状的真实轮廓，
+`outline::clip_edges` 把边端点裁到轮廓上）：
 
 ```rust
 let parsed = termdiagram::parse(src)?;
@@ -52,7 +53,7 @@ for prim in &geom.prims { /* Shape / Path / Text */ }
 
 | 类别 | 支持 |
 |---|---|
-| 方向 | `TB` `TD` `BT` `LR` `RL`；子图里的 `direction`（子图有边连到外面时沿用父图方向，与 mermaid 一致） |
+| 方向 | `TB` `TD` `BT` `LR` `RL`；子图里的 `direction`（子图有边连到外面时沿用父图方向；与外面没有边时用自己的 `direction`，没写时与父图交替：`TB` → `LR`，其余 → `TB`，与 mermaid 一致） |
 | 节点形状 | `[ ]` `( )` `([ ])` `[[ ]]` `[( )]` `(( ))` `((( )))` `> ]` `{ }` `{{ }}` `[/ /]` `[\ \]` `[/ \]` `[\ /]`；`A@{ shape: …, label: "…" }`（v11 形状表的名字与别名，约 50 种；没有专门画法的如 `folder`、`bang` 画成相近形状并警告） |
 | 边 | `-->` `---` `-.->` `-.-` `==>` `===` `--o` `--x` `<-->` `o--o` `x--x` `~~~`（不可见）；长度变体 `--->` `-..->` `====>`（多跨层）；边 id `A e1@--> B` |
 | 边标签 | `-- 文字 -->`、`-->|文字|`、`-. 文字 .->`、`== 文字 ==>`、引号与 Markdown 字符串 |
