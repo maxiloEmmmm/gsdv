@@ -531,3 +531,23 @@ fn layout_is_deterministic() {
     let b = lay(&src).1;
     assert_eq!(a, b);
 }
+
+#[test]
+fn isolated_subgraphs_alternate_direction_like_mermaid() {
+    // mermaid 语料 flowchart/098：`two` 与外面没有边，方向与父图交替（TB → LR）；
+    // `one` / `three` 有边进出，沿用父图方向。
+    let src = "flowchart TB\n c1-->a2\n subgraph one\n a1-->a2\n end\n subgraph two\n b1-->b2\n end\n subgraph three\n c1-->c2\n end";
+    let (f, g) = lay(src);
+    let r = node_rects(&g);
+    let n = |id: &str| r[&f.nodes.iter().position(|n| n.id == id).unwrap()];
+    assert!(n("b1").right() <= n("b2").x, "two 横排");
+    assert!(n("a1").bottom() <= n("a2").y, "one 竖排");
+    assert!(n("c1").bottom() <= n("c2").y, "three 竖排");
+    // 显式 direction 优先；父图是 LR 时交替成 TB。
+    let (f, g) =
+        lay("flowchart LR\n subgraph s\n x-->y\n end\n subgraph t\n direction LR\n p-->q\n end");
+    let r = node_rects(&g);
+    let n = |id: &str| r[&f.nodes.iter().position(|n| n.id == id).unwrap()];
+    assert!(n("x").bottom() <= n("y").y, "s 交替成 TB");
+    assert!(n("p").right() <= n("q").x, "t 用自己的 LR");
+}

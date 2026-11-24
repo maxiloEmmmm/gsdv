@@ -584,10 +584,19 @@ impl Ctx<'_> {
                     inbound: tail != ei,
                 });
             }
-            let cdir = if reqs.is_empty() {
-                self.chart.clusters[c].direction.unwrap_or(dir)
-            } else {
+            // 与 mermaid 一致：子图与外面没有任何边相连时单独布局，方向用自己的 `direction`，
+            // 没写时与父图交替（父图 TB → LR，其余 → TB）；有边进出时沿用父图方向。
+            let connected = ledges.iter().any(|le| le.from == ei || le.to == ei);
+            let cdir = if connected {
                 dir
+            } else {
+                self.chart.clusters[c]
+                    .direction
+                    .unwrap_or(if dir == Direction::TB {
+                        Direction::LR
+                    } else {
+                        Direction::TB
+                    })
             };
             let block = self.lay(c + 1, cdir, &reqs)?;
             child_blocks.insert(ei, (block, cdir));
