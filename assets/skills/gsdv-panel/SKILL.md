@@ -42,7 +42,10 @@ Minimal example:
 JSON
 ```
 
-Outside gsdv both commands are safe: `panel` exits 0, `watch` just runs the command.
+`gsdv panel` reports what gsdv rejected: exit 1 with `error:` / `hint:` lines on stderr (e.g. an
+unknown `--id` or `--block`; `set` / `append` never create a panel, `open` / `layout` do), exit 2
+for usage errors. Outside gsdv both commands are safe: `panel` exits 0, `watch` just runs the
+command.
 
 ## References (read what you need)
 

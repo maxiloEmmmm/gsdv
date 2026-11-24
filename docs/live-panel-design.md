@@ -82,6 +82,35 @@ gsdv panel send '{"op": "...", ...}'          # 直接发原始事件
 codex 的 `exec_command` 跑 login shell，会重建 PATH，gsdv 前置的 shim 目录丢失，裸 `gsdv` 可能找不到或
 解析到旧安装（旧版本不认识 `panel`，会直接启动整个 app 挂住）；`GSDV_BIN` 环境变量不受影响。
 
+### 5.1 确认回执（单次命令）
+
+`gsdv panel` 等 gsdv 应用完事件再退出，让 agent 知道写错了，而不是静默成功：
+
+- 客户端在 hello 里带 `"ack": true`，发完事件和 bye 后关闭写端，再读回执行（每行一个 JSON）。
+- gsdv 的连接任务收到 hello 立即写回 `{"ack":"hello","v":1}`（不经过 UI 线程）；读到 EOF 后随
+  `AppEvent::Panel(Disconnected { ack })` 附上一个 oneshot 回执通道。drain 里 `PanelHost` 应用事件时
+  按顺序记下每个事件的结果（`WorkspacePanels::apply_checked`，只做内存合并），处理 `Disconnected`
+  时把结果交回通道；连接任务（后台）等通道最多 3 s，写回每个事件一行
+  `{"i":N,"ok":true}` / `{"i":N,"ok":false,"error":"…","hint":"…"}`，最后 `{"done":true}`。UI 线程
+  不做 IO、不等待。
+- 什么算错误（只对请求回执的连接）：
+  - `set` / `append` / `insert` / `remove` / `status` / `close` 的面板 id 在本 workspace 不存在：
+    **不自动创建**，提示列出现有面板 id（或最接近的一个）和“用 `open` / `layout` 创建”。
+    `layout`（`gsdv panel open`）照常创建。
+  - 块 id 不存在：提示列出面板的块 id（或最接近的一个，编辑距离 ≤ max(1, len/3)，相邻换位算 1）。
+  - 字段 / 类型不对、未知 op、无效 JSON：沿用协议与模型现有的校验消息（同面板头的“无效更新”）。
+  - 同一连接里用户刚关掉的面板：拒绝（墓碑）。
+- 退出码：1 = 至少一个事件被拒绝（stderr 每个一行 `gsdv panel: error: …`，有提示时下一行
+  `  hint: …`；多事件时前缀 `event N (op): `）；2 = 用法错误或没通过本地校验（不发送）；
+  其余 0。
+- 兼容：
+  - 不在 gsdv 里（没有 `GSDV_HOOK_ENDPOINT`）或连不上：同以前，exit 0、无输出。
+  - 旧版 gsdv 不认识 `ack`：不回 hello 行（EOF 或 1 s 超时）→ 视为不支持，exit 0、无输出。
+  - 新版 gsdv 收到不带 `ack` 的旧客户端 / `gsdv watch`：不回写、照旧自动创建面板。
+- 超时：回了 hello 但 2 s（从发完算起）内没有 `done`（app 忙）→ exit 0，stderr 提示
+  “no acknowledgement from gsdv”。不会挂住。
+- `gsdv watch` 不请求回执（热路径无延迟），结束时的无效事件行汇总不变。
+
 `--md-file` 让面板绑定一个 Markdown 文件：gsdv 监听文件变化自动刷新。LLM 用它本来就会的"写文件"工具
 更新内容，不受单帧大小限制——这是"工作计划同步"场景最自然的写法。
 
@@ -138,7 +167,8 @@ watch 默认填自己的 id）。
 ```
 
 - `set` 只改给出的字段（浅合并）；`replace: true` 整块替换。
-- 未知 id 的更新忽略并计数（面板角落显示"N 条无效更新"，方便 agent 调试）。
+- 未知 id 的更新忽略并计数（面板角落显示"N 条无效更新"，方便 agent 调试）；单次命令另外通过回执
+  报告给调用方（§5.1）。
 - 版本：首个事件可带 `"v": 1`；未来不兼容变更升版本号。
 
 ### 6.4 回传（待做：协议与连接方向已预留，暂不实现）

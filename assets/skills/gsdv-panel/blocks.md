@@ -21,7 +21,10 @@ shell-quoting trouble with long JSON.
 
 `--md-file` binds a Markdown file: gsdv watches it and refreshes the panel whenever the file
 changes, so you can keep editing the file with your normal file tools (no size limit per update).
-Events are validated locally; errors exit 2 with a message.
+Events are validated locally; errors exit 2 with a message. Inside gsdv the command then waits
+(≤ 2 s) for gsdv to apply them: rejected events (unknown panel or block id, wrong field types) exit
+1 with `error:` / `hint:` lines on stderr. Only `open` / `layout` create a panel; see
+`troubleshooting.md`.
 
 ## Events (protocol v1)
 
