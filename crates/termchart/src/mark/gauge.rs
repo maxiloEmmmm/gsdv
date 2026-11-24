@@ -336,6 +336,12 @@ impl Mark for Gauge {
             a.part = "pin";
             crate::shape::resolve(style.get("pinShape"), "", &a)
         };
+        // 指针线段（格坐标）：中心文字避开它。
+        let needle = (len > 1e-9 && (custom_pointer.is_some() || pointer_on)).then(|| {
+            let length = style.get("radius").num().unwrap_or(0.6).clamp(0.05, 1.2) * r;
+            let (ux, uy) = (dx / len, dy / len);
+            ((cx, cy), (cx + ux * length, cy + uy * length * aspect))
+        });
         if let Some((tree, from_fn)) = &custom_pointer {
             let m = if *from_fn {
                 crate::shape::Affine::default()
@@ -407,19 +413,28 @@ impl Mark for Gauge {
             .map(|l| unicode_width::UnicodeWidthStr::width(*l))
             .max()
             .unwrap_or(0) as f64;
-        let bbox = (tx - block_w / 2.0, top, tx + block_w / 2.0, top + n);
+        let area = (coord.x, coord.x + coord.width, coord.y + coord.height + 1.0);
         // 中心的数值是仪表盘的主角：一行、放得下（两行高、两倍宽）时放大（G2 默认 20px，比正文大得多）。
+        // 指针指向两端（低于水平线）时会穿过文字所在行：文字挪到指针下方或旁边，放不下就不放大。
         if let [line] = lines.as_slice()
             && texture.is_none()
             && center_text_big(&ts, block_w, coord.width)
-            && top + 2.0 <= coord.y + coord.height + 1.0
+            && let Some((x0, top)) = place_text(needle, (tx, top), (block_w * 2.0, 2.0), area)
         {
-            let x0 = (tx - block_w).round() as i32;
             ctx.effects
                 .scaled
-                .push((x0, top as i32, line.to_string(), st, el.id));
+                .push((x0 as i32, top as i32, line.to_string(), st, el.id));
             return;
         }
+        let (left, top) = place_text(
+            needle,
+            (tx, top),
+            (block_w, n),
+            (f64::MIN, f64::MAX, f64::MAX),
+        )
+        .unwrap_or(((tx - block_w / 2.0).round(), top));
+        let tx = left + block_w / 2.0;
+        let bbox = (left, top, left + block_w, top + n);
         for (i, line) in lines.iter().enumerate() {
             let w = unicode_width::UnicodeWidthStr::width(*line) as f64;
             let at = ((tx - w / 2.0).round() as i32, top as i32 + i as i32);
@@ -429,6 +444,60 @@ impl Mark for Gauge {
             }
         }
     }
+}
+
+/// 指针线段是否经过格矩形 `[x0, x1) × [y0, y1)`（沿线段取样）。
+fn needle_hits(
+    needle: Option<((f64, f64), (f64, f64))>,
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+) -> bool {
+    let Some(((ax, ay), (bx, by))) = needle else {
+        return false;
+    };
+    let steps = (((bx - ax).abs() + (by - ay).abs()) * 4.0).ceil().max(1.0) as usize;
+    (0..=steps).any(|i| {
+        let t = i as f64 / steps as f64;
+        let (x, y) = (ax + (bx - ax) * t, ay + (by - ay) * t);
+        x >= x0 && x < x1 && y >= y0 && y < y1
+    })
+}
+
+/// 中心文字块的位置（左上角，格）：默认居中于 `center`，与指针相交时依次试指针下方、指针另一侧；
+/// 都放不下（超出 `area` = (左, 右, 底)）返回 `None`。
+///
+/// 示例：值 3%（指针指向左下）-> 文字挪到指针末端下面一行，或挪到指针右边。
+fn place_text(
+    needle: Option<((f64, f64), (f64, f64))>,
+    (cx, top): (f64, f64),
+    (w, h): (f64, f64),
+    (left, right, bottom): (f64, f64, f64),
+) -> Option<(f64, f64)> {
+    let ok = |x0: f64, y0: f64| {
+        x0 >= left.floor()
+            && x0 + w <= right.ceil()
+            && y0 + h <= bottom
+            // 左右各留一格，指针不贴着文字。
+            && !needle_hits(needle, x0 - 1.0, x0 + w + 1.0, y0, y0 + h)
+    };
+    let x0 = (cx - w / 2.0).round();
+    if ok(x0, top) {
+        return Some((x0, top));
+    }
+    let ((ax, ay), (bx, by)) = needle?;
+    let below = ay.max(by).floor() + 1.0;
+    if below > top && ok(x0, below) {
+        return Some((x0, below));
+    }
+    // 指针在左下（右下）：文字放到它右边（左边）。
+    let beside = if bx < ax {
+        (ax.min(bx) + (ax - bx).abs()).ceil() + 1.0
+    } else {
+        ax.min(bx).floor() - w - 1.0
+    };
+    ok(beside, top).then_some((beside, top))
 }
 
 /// 仪表盘 / 水波图中心文字是否放大两倍：字号（默认 20px，G2 默认值）≥ 18px，且两倍宽放得下。
@@ -880,6 +949,28 @@ mod tests {
         };
         let style = opt! {"content" => opt!{"expr" => "('占比：' + (d / i * 100) + '%')"}};
         assert_eq!(gauge_text(&style, &g), "占比：30%");
+    }
+
+    #[test]
+    fn center_text_moves_off_a_needle_pointing_below_the_pivot() {
+        // 值 3%：指针从圆心 (29.5, 8.9) 指向左下 (18, 9.8)，经过文字默认所在的第 9 行。
+        let needle = Some(((29.5, 8.9), (18.0, 9.8)));
+        let (x0, top) = place_text(needle, (29.5, 9.0), (4.0, 2.0), (0.0, 60.0, 13.0)).unwrap();
+        assert!(
+            !needle_hits(needle, x0 - 1.0, x0 + 5.0, top, top + 2.0),
+            "{x0} {top}"
+        );
+        assert_eq!(top, 10.0, "moved below the needle");
+        // 下面放不下：挪到指针右边。
+        let (x0, top) = place_text(needle, (29.5, 9.0), (4.0, 2.0), (0.0, 60.0, 11.0)).unwrap();
+        assert_eq!(top, 9.0);
+        assert!(x0 > 29.5, "beside the needle: {x0}");
+        // 指针朝上：位置不变。
+        let up = Some(((29.5, 8.9), (35.0, 3.0)));
+        assert_eq!(
+            place_text(up, (29.5, 9.0), (4.0, 2.0), (0.0, 60.0, 13.0)),
+            Some((28.0, 9.0))
+        );
     }
 
     #[test]
