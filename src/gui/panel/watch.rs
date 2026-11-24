@@ -626,6 +626,11 @@ where
 {
     let options = match parse_watch_args(args) {
         Ok(options) => options,
+        // `--help`：用法写到 stdout，正常退出。
+        Err(message) if message == USAGE => {
+            println!("{USAGE}");
+            return 0;
+        }
         Err(message) => {
             eprintln!("gsdv watch: {message}");
             return 2;
