@@ -922,3 +922,65 @@ fn isolated_store_defaults_remote_server_off_but_keeps_explicit_setting() {
     let off: RuntimeSettings = serde_json::from_str(r#"{"remote_server_enabled": false}"#).unwrap();
     assert!(!off.remote_server_enabled);
 }
+
+#[test]
+fn atomic_store_write_replaces_content_and_leaves_no_temp_files() {
+    let root = test_root("atomic_write");
+    let store = root.join("store");
+    fs::write(&store, "old").unwrap();
+    write_file_atomic(&store, "{\"active\":0}").unwrap();
+    assert_eq!(fs::read_to_string(&store).unwrap(), "{\"active\":0}");
+    let names: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("store")]);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn atomic_store_write_respects_read_only_store() {
+    let root = test_root("atomic_write_readonly");
+    let store = root.join("store");
+    fs::write(&store, "keep").unwrap();
+    let mut permissions = fs::metadata(&store).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&store, permissions).unwrap();
+    let error = write_file_atomic(&store, "new").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(fs::read_to_string(&store).unwrap(), "keep");
+    let mut permissions = fs::metadata(&store).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&store, permissions).unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 坏 store 以前被静默当成空 store，下一次保存就清空所有 workspace；现在先留副本。
+#[test]
+fn unparsable_store_is_backed_up_before_it_can_be_overwritten() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = test_root("corrupt_store");
+    let store = root.join("store");
+    fs::write(&store, "{\"active\":0,\"workspaces\":[{\"path\":").unwrap();
+    unsafe {
+        env::set_var("GSDV_STORE_PATH", &store);
+    }
+    let data = load_initial_gui_data(AgentKind::Codex);
+    unsafe {
+        env::remove_var("GSDV_STORE_PATH");
+    }
+    assert!(data.workspaces.is_empty());
+    let backups: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("store.corrupt-"))
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert!(
+        fs::read_to_string(root.join(&backups[0]))
+            .unwrap()
+            .contains("workspaces")
+    );
+    let _ = fs::remove_dir_all(root);
+}

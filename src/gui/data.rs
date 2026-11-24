@@ -1114,7 +1114,7 @@ pub fn save_default_agent_kind(agent_kind: AgentKind) {
     let mut store = load_store();
     store.default_agent_kind = Some(agent_kind);
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1129,7 +1129,7 @@ pub fn save_theme_mode(theme_mode: ThemeMode) {
     let mut store = load_store();
     store.theme_mode = Some(theme_mode);
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1145,7 +1145,7 @@ pub fn save_app_language(language: AppLanguage) {
     let mut store = load_store();
     store.language = language;
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1161,7 +1161,7 @@ pub fn save_global_outline_favorites(favorites: &BTreeSet<PathBuf>) {
     let mut store = load_store();
     store.outline_global_favorites = favorites.clone();
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1176,7 +1176,7 @@ pub fn save_network_settings(network_settings: &NetworkSettings) {
     let mut store = load_store();
     store.network_settings = network_settings.clone();
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1192,7 +1192,7 @@ pub fn save_runtime_settings(runtime_settings: &RuntimeSettings) {
     let mut store = load_store();
     store.runtime_settings = sanitize_runtime_settings(runtime_settings.clone());
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1207,7 +1207,7 @@ pub fn save_font_settings(font_settings: &FontSettings) {
     let mut store = load_store();
     store.font_settings = font_settings.clone();
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1378,7 +1378,7 @@ pub fn save_workspace_store(
             .collect(),
     };
     if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
     for workspace in workspaces {
         save_workspace_subagents(workspace);
@@ -1407,7 +1407,7 @@ pub fn save_workspace_subagents(workspace: &WorkspaceViewData) {
         focus: workspace.agent_focus,
     };
     if let Ok(content) = serde_json::to_string_pretty(&file) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -1499,7 +1499,7 @@ pub fn save_workspace_outline_favorites(workspace_path: &Path, favorites: &BTree
         favorites: favorites.clone(),
     };
     if let Ok(content) = serde_json::to_string_pretty(&file) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
@@ -2393,10 +2393,74 @@ fn load_store() -> StoreFile {
     let Some(path) = gsdv_store_path() else {
         return StoreFile::default();
     };
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(content) = fs::read_to_string(&path) else {
         return StoreFile::default();
     };
-    serde_json::from_str(&content).unwrap_or_default()
+    match serde_json::from_str(&content) {
+        Ok(store) => store,
+        Err(_) => {
+            // 读到坏 store（手改出错、旧版本非原子写到一半）时下一次保存会用默认值覆盖它：
+            // 先留一份副本，workspace 列表与设置还能手工找回。
+            if !content.trim().is_empty() {
+                backup_corrupt_store(&path, &content);
+            }
+            StoreFile::default()
+        }
+    }
+}
+
+/// 把无法解析的 store 复制到 `store.corrupt-<unix 秒>`（每个进程每个路径只备份一次）。
+fn backup_corrupt_store(path: &Path, content: &str) -> Option<PathBuf> {
+    static BACKED_UP: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+    {
+        let mut backed_up = BACKED_UP.lock().ok()?;
+        if !backed_up
+            .get_or_insert_with(HashSet::new)
+            .insert(path.to_path_buf())
+        {
+            return None;
+        }
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let backup = path.with_file_name(format!("{name}.corrupt-{secs}"));
+    fs::write(&backup, content).ok()?;
+    Some(backup)
+}
+
+/// 原子写文件：写同目录临时文件、fsync 后 rename 覆盖。
+///
+/// 直接 `fs::write` 会先截断再写：进程被杀、磁盘满或另一个 gsdv 进程同时读时会得到半截
+/// JSON，而 [`load_store`] 解析失败就回退默认值，下一次保存便把所有 workspace 与设置清空。
+/// 目标文件被设成只读时尊重它，返回 `PermissionDenied` 而不是用 rename 绕过。
+pub(crate) fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} is read-only", path.display()),
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// 删除旧版 SSH Remote Workspace，并把清理结果立即写回主 store。
@@ -2438,7 +2502,7 @@ fn remove_legacy_remote_workspaces(store: &mut StoreFile) {
         return;
     };
     if let Ok(content) = serde_json::to_string_pretty(store) {
-        let _ = fs::write(path, content);
+        let _ = write_file_atomic(&path, &content);
     }
 }
 
