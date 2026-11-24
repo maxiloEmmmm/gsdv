@@ -18,7 +18,7 @@ Full guide with 20+ verified patterns: `chart-authoring.md` next to this file. J
 2. `type` is a G2 mark. Bars, columns, histograms, pies, donuts → `interval`. Scatter, bubble →
    `point`. Also `line`, `area`, `cell` (heatmap), `boxplot`, `text`, `lineY`/`lineX` (reference
    lines), `gauge`. Several layers → `"type": "view"` with `children` (they inherit data/encode).
-3. Inline data rows: `"data": [{"month": "Jan", "sales": 3}, ...]`. Never URLs or files. Numbers as
+3. Inline data rows: `"data": [{"month": "Jan", "sales": 3}, ...]` (or a local file, see below; never URLs). Numbers as
    JSON numbers; dates as ISO strings (`"2026-11-03"`).
 4. `encode` maps channels to existing field names (exact case): `x`, `y`, `color` (series +
    legend), `size`, `shape`, `series`, `key`.
@@ -51,6 +51,29 @@ Wide rows to series: `"data": {"value": [...], "transform": [{"type": "fold", "f
 
 Live updates: rewrite only `data` of the same block; set `encode.key` to the entity id and
 `"animate": {"update": {"duration": 400}}` so the preview morphs instead of redrawing.
+
+## Spec and data files
+
+Specs and rows can also live in files next to the Markdown (paths relative to the file that names
+them, inside the workspace; local files only, no URLs):
+
+````markdown
+```chart file=charts/latency.json
+```
+````
+
+- The block body may be empty or hold a JSON object merged over the file's spec (objects merge,
+  arrays replace), e.g. `{"title": "p95 only", "height": 192}` to reuse one spec.
+- `.json`, or `.json5` / `.js` with one plain object literal (`export default {…}`; comments,
+  unquoted keys, trailing commas; no functions: callbacks stay expression strings).
+- Rows from a file: `"data": {"type": "fetch", "value": "data/latency.csv"}` (`format` csv / json
+  from the extension; csv `delimiter`, `autoType`; `transform` runs on the loaded rows).
+- The preview reloads the chart when a referenced file changes; errors (missing file, bad JSON,
+  path outside the workspace) show in the block. Live Panel charts stay inline.
+
+This tends to pay off with many charts in one document, large or script-generated data, or one
+spec reused with small changes; short specs read fine inline. Details: "Spec and data files" in
+`chart-authoring.md`.
 
 ## Validate before you finish
 
