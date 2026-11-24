@@ -709,9 +709,12 @@ pub fn is_field_line(line: &str) -> bool {
     let Some(colon) = line.find([':', '：']) else {
         return false;
     };
-    let key = line[..colon].trim();
+    // 键可能带强调标记（`**Status:** done` 的原文形式），比较前去掉。
+    let key = line[..colon]
+        .trim()
+        .trim_matches(|c| matches!(c, '*' | '_' | '`'));
     let rest = &line[colon..];
-    let after = rest.chars().nth(1);
+    let after = rest.chars().skip(1).find(|c| !matches!(c, '*' | '_' | '`'));
     !key.is_empty()
         && key.chars().count() <= 24
         && key.split_whitespace().count() <= 3
