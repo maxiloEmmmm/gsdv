@@ -837,3 +837,70 @@ warnings fail too:
 
 A chart that validates but draws nothing (validator warning "0 个图元" = 0 marks) usually means
 an expression evaluated to null, a `filter` removed every row, or y values are strings.
+
+
+## Report layout (rows, columns, cards)
+
+A Markdown file can place content side by side with Pandoc/MyST-style fenced divs. gsdv's
+Markdown preview (TUI and GUI) and `md` blocks in Live Panels render them; every other renderer
+(GitHub, editors) shows the `:::` lines as plain text and keeps all the content, so a report
+stays readable everywhere.
+
+A multi-column layout helps when two charts are meant to be compared, when a chart needs a short
+explanation next to it, or when a report summarises several areas at a glance. A single chart or
+a long narrative reads better in the normal top-to-bottom flow.
+
+````text
+Intro paragraph…
+
+:::: row
+::: col
+(a chart block)
+:::
+::: col
+(another chart block)
+:::
+::::
+
+:::: row align=center
+::: col 2
+### What changed
+Headings, lists, tables and code all work inside a column.
+:::
+::: col 1
+(a chart block)
+:::
+::::
+````
+
+| Syntax | Meaning |
+|---|---|
+| `:::: row` … `::::` | Horizontal container. Its children are `col`s; other content directly inside a row becomes a column of weight 1. Also accepts `{.columns}`. |
+| `gap=N` | Space between columns in cells (default 2; the GUI uses 8 px per cell). |
+| `align=top\|center\|bottom` | Vertical alignment of shorter columns (default `top`). |
+| `::: col`, `::: col 2` | A column; the bare number is its width weight (default 1). Also `{width=2}`, `{.col width=2}`, `{.column width="40%"}`. |
+| `min=N` | Minimum column width in cells (GUI: N × 8 px). |
+| `::: box Title`, `::: card Title` | A card with a subtle border and an optional title (`title="…"` also works). |
+| `::: anything-else` | A plain container: the content is shown and nothing is reported as an error. |
+
+Rules:
+
+- A fence opens with 3 or more colons followed by a name. It closes with a line of only colons,
+  at least as long as the opener. When you nest, give the outer fence more colons
+  (`:::::` row > `::::` col > `:::` inner row) so every closer is unambiguous. Rows can be nested
+  inside columns up to 8 levels deep; deeper fences are shown as plain containers.
+- `:::` lines inside code fences are never layout.
+- An unclosed fence is closed at the end of the document, and a small warning is shown there. A
+  closer with no matching opener is shown as text. Content is never hidden.
+- Responsive: when a row's columns would get narrower than 32 cells (TUI) or 260 px (GUI), the
+  columns stack vertically in document order. Narrow columns first grow to that minimum and take
+  width from wider ones, and the row only stacks if that still doesn't fit.
+- A chart inside a column uses the column width. The height rules are unchanged (`height` / 16
+  rows), and the chart re-lays out when the pane is resized. To make two charts in a row line up,
+  give them the same `height`.
+- Headings inside columns still appear in the outline, in document order.
+- Each column is parsed as its own Markdown fragment, so reference-style links and footnote
+  definitions must be in the same column as the text that uses them.
+
+A complete example with side-by-side charts, a description next to a chart, a nested row inside a
+card, and a table is in `examples/report-layout.md` in the gsdv repository.

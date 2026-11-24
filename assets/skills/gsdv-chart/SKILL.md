@@ -62,3 +62,13 @@ Live updates: rewrite only `data` of the same block; set `encode.key` to the ent
 Errors read `JSON path: problem; fix` (messages are Chinese: 未知的 = unknown, 是不是 = did you
 mean, 期望 = expected, 实际是 = got, 数据字段 = data fields). Fix every error, and look at the
 preview when a chart draws 0 marks (null expression, everything filtered, string numbers).
+
+
+## Report layout
+
+gsdv's Markdown preview can place blocks side by side with fenced divs. A row is `:::: row` …
+`::::`, and each column inside it is `::: col` … `:::`, or `::: col 2` for a column twice as wide.
+`::: box Title` draws a titled card. Use more colons on the outer fence. This helps when two charts
+should be compared, or when a chart needs a short explanation beside it. A single chart or a long
+narrative reads better as normal flow. Narrow panes stack the columns automatically, and other
+renderers show the `:::` lines as text. Details: "Report layout" in `chart-authoring.md`.
