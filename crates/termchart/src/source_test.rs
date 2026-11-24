@@ -281,6 +281,8 @@ fn paths_outside_the_root_are_rejected() {
         "chart file=../../secret.json".to_string(),
         format!("chart file={}", dir.join("secret.json").display()),
         "chart file=../shared.json".to_string(),
+        // 根目录外不存在的文件：同样报越界，不泄露存在与否。
+        "chart file=../../nope.json".to_string(),
     ] {
         let e = resolve_err("", &info, &doc);
         assert!(e.contains("outside the allowed directory"), "{info}: {e}");

@@ -585,3 +585,67 @@ fn edited_block_morphs_into_the_existing_chart_like_the_tui() {
     let data = chart.core().spec().get("data");
     assert!(format!("{data:?}").contains('5'), "{data:?}");
 }
+
+#[test]
+fn file_reference_blocks_build_from_files_and_rebuild_on_change() {
+    let dir = std::env::temp_dir().join(format!("gsdv-gui-chartref-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("charts")).unwrap();
+    std::fs::write(
+        dir.join("charts/bar.json5"),
+        "export default {type: 'interval', height: 200, data: {type: 'fetch', value: 'v.csv'}, encode: {x: 'g', y: 'v'}}",
+    )
+    .unwrap();
+    std::fs::write(dir.join("charts/v.csv"), "g,v\na,3\nb,5\n").unwrap();
+    let markdown = "# T\n\n```chart file=charts/bar.json5\n{\"title\": \"Merged\"}\n```\n\n```chart file=../outside.json\n```\n";
+    let blocks = markdown_preview::parse(markdown);
+    let mut charts = MarkdownCharts::default();
+    charts.sync(&blocks);
+    let mut collected = Vec::new();
+    markdown_preview::collect_chart_blocks(&blocks, &mut collected);
+    assert_eq!(collected[0].file.as_deref(), Some("charts/bar.json5"));
+    let origin = termchart::source::Origin {
+        file: dir.join("doc.md"),
+        workspace: None,
+    };
+    let build = |charts: &mut MarkdownCharts| {
+        let mut deps = Vec::new();
+        for id in charts.ids().to_vec() {
+            if let Some(source) = charts.begin_prepare(id, &background()) {
+                let info = charts.info(id).unwrap();
+                let (result, found) =
+                    PreparedChart::build_resolved(&source, &info, Some(&origin), BACKGROUND);
+                charts.apply_prepared(id, BACKGROUND, result);
+                deps.push(found);
+            }
+        }
+        deps
+    };
+    let deps = build(&mut charts);
+    let ids = charts.ids().to_vec();
+    let entry = charts.entry(ids[0]).unwrap();
+    assert!(entry.is_ready(), "{:?}", entry.error());
+    assert_eq!(
+        entry.size.and_then(|size| size.height_px),
+        Some(200),
+        "size from the file"
+    );
+    let error = charts.entry(ids[1]).unwrap().error().unwrap();
+    assert!(error.contains("outside the allowed directory"), "{error}");
+    assert_eq!(deps[0].len(), 2);
+
+    std::fs::write(dir.join("charts/v.csv"), "g,v\na,8\nb,1\n").unwrap();
+    assert!(termchart::source::deps_changed(&deps[0]));
+    assert!(charts.files_changed(ids[0]));
+    let entry = charts.entry(ids[0]).unwrap();
+    assert!(
+        entry.updating && entry.is_ready(),
+        "keeps the old chart while rebuilding"
+    );
+    assert_eq!(
+        build(&mut charts).len(),
+        1,
+        "only the changed block rebuilds"
+    );
+    assert!(!charts.entry(ids[0]).unwrap().updating);
+}

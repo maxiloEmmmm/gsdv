@@ -205,7 +205,7 @@
       ]
     },
     "data": {
-      "description": "Inline rows. Fields of nested objects become dotted columns (d.a.b); ISO-8601 date strings become time values. termchart never fetches remote data.",
+      "description": "Inline rows, or a local data file: {\"type\": \"fetch\", \"value\": \"data/a.csv\"} (path relative to the Markdown file, or to the spec file when loaded with ```chart file=...; resolved by the host: gsdv, chart-check). Fields of nested objects become dotted columns (d.a.b); ISO-8601 date strings become time values. Remote URLs are not fetched.",
       "anyOf": [
         {
           "type": "array",
@@ -214,13 +214,15 @@
         { "type": "number" },
         {
           "type": "object",
-          "description": "{\"type\": \"inline\", \"value\": [...], \"transform\": [...]}, {\"transform\": [...]} (extends the parent's data), or column-major {\"a\": [..], \"b\": [..]}.",
+          "description": "{\"type\": \"inline\", \"value\": [...], \"transform\": [...]}, {\"type\": \"fetch\", \"value\": \"data/a.csv\", \"format\": \"csv\", \"transform\": [...]} (local file; format inferred from .csv / .tsv / .json), {\"transform\": [...]} (extends the parent's data), or column-major {\"a\": [..], \"b\": [..]}.",
           "properties": {
-            "type": { "type": "string", "examples": ["inline", "graticule10", "sphere"] },
+            "type": { "type": "string", "examples": ["inline", "fetch", "graticule10", "sphere"] },
             "value": {},
             "values": false,
             "transform": { "type": "array", "items": { "$ref": "#/$defs/dataTransform" } },
             "format": {},
+            "delimiter": { "type": "string", "description": "fetch csv: field delimiter (one character, default \",\"; \"\\t\" for .tsv)." },
+            "autoType": { "type": "boolean", "description": "fetch csv: convert numbers / booleans / empty cells (default true, like G2 / d3 autoType)." },
             "source": {}
           },
           "additionalProperties": true

@@ -20,6 +20,8 @@ const MAX_ROWS: u16 = 200;
 pub(crate) struct ChartSource {
     /// 块内容第一行在文件里的行号（从 1 开始）。
     pub line: usize,
+    /// 围栏 info（`chart file=charts/a.json`）。
+    pub info: String,
     /// 块内容。
     pub source: String,
 }
@@ -40,6 +42,7 @@ pub(crate) fn chart_sources(markdown: &str) -> Vec<ChartSource> {
                 let fence_line = markdown[..range.start].matches('\n').count() + 1;
                 current = Some(ChartSource {
                     line: fence_line + 1,
+                    info: info.trim().to_string(),
                     source: String::new(),
                 });
             }
@@ -81,6 +84,28 @@ pub(crate) enum Verdict {
     },
     /// 错误说明（JSON 语法错误的行号已换算成文件行号）。
     Error(String),
+}
+
+/// 检查一个块：先解析它引用的外部文件（`file=`、fetch 数据，与预览相同的规则），再按预览规则检查
+/// 合成后的 spec。块内容自己的 JSON 语法错误按文件行号报告。
+///
+/// 适用场景：`chart-check`。示例：`chart file=missing.json` -> `Error("missing.json: file not found")`。
+pub(crate) fn check_block(
+    block: &ChartSource,
+    origin: Option<&termchart::source::Origin>,
+    columns: u16,
+) -> Verdict {
+    let attrs = termchart::source::fence_attrs(&block.info);
+    let body = block.source.trim();
+    if !termchart::source::references_files(&block.source, &attrs)
+        || (!body.is_empty() && serde_json::from_str::<serde_json::Value>(body).is_err())
+    {
+        return check_source(&block.source, block.line, columns);
+    }
+    match termchart::source::resolve(&block.source, &attrs, origin).result {
+        Ok(spec) => check_source(&spec, block.line, columns),
+        Err(message) => Verdict::Error(message),
+    }
 }
 
 /// 按预览规则检查一个 spec。`first_line` 是内容第一行的文件行号，`columns` 是预览宽度。
@@ -201,11 +226,28 @@ fn report(
         let markdown = file.ends_with(".md")
             || file.ends_with(".markdown")
             || (file == "-" && !text.trim_start().starts_with('{'));
+        let origin =
+            (file != "-").then(|| termchart::source::Origin::for_cli(std::path::Path::new(file)));
         let blocks = if markdown {
             chart_sources(&text)
+        } else if [".json5", ".js", ".mjs", ".cjs"]
+            .iter()
+            .any(|ext| file.ends_with(ext))
+        {
+            // 对象字面量 spec 文件：当作引用它自己的 `file=` 块（fetch 相对它）。
+            let name = std::path::Path::new(file)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            vec![ChartSource {
+                line: 1,
+                info: format!("chart file=\"{name}\""),
+                source: String::new(),
+            }]
         } else {
             vec![ChartSource {
                 line: 1,
+                info: "chart".to_string(),
                 source: text,
             }]
         };
@@ -219,7 +261,7 @@ fn report(
             } else {
                 file.clone()
             };
-            match check_source(&block.source, block.line, columns) {
+            match check_block(block, origin.as_ref(), columns) {
                 Verdict::Ok {
                     kind,
                     elements,

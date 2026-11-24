@@ -96,6 +96,23 @@ pub struct Origin {
     pub workspace: Option<PathBuf>,
 }
 
+impl Origin {
+    /// 命令行检查（`chart-check`、`validate` 示例）用的起点：工作区根取 `file` 最近的含 `.git` 的上级目录
+    /// （与在 gsdv 里打开该仓库时一致），没有时只允许 `file` 所在目录树。
+    pub fn for_cli(file: &Path) -> Self {
+        let absolute = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+        let workspace = absolute
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf);
+        Self {
+            file: absolute,
+            workspace,
+        }
+    }
+}
+
 /// 读过（或尝试读）的文件：宿主轮询版本戳，变了就重新 [`resolve`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dep {
@@ -274,14 +291,12 @@ impl Resolver<'_> {
                 "file references need a Markdown file on disk (Live Panel charts stay inline)"
                     .to_string()
             })?;
-            let file = origin
+            // 规范化目录（文件本身可能还没保存）；越界检查比较的是规范化路径。
+            let dir = origin
                 .file
-                .canonicalize()
-                .unwrap_or_else(|_| origin.file.clone());
-            let base = file
                 .parent()
-                .map(Path::to_path_buf)
                 .ok_or_else(|| "Markdown file has no directory".to_string())?;
+            let base = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
             let root = origin
                 .workspace
                 .as_ref()
@@ -304,16 +319,23 @@ impl Resolver<'_> {
         let path = trimmed.strip_prefix("file://").unwrap_or(trimmed);
         let joined = base.join(path);
         let root = self.sandbox()?.root.clone();
+        let outside = || {
+            format!(
+                "{trimmed}: path is outside the allowed directory {} (references must stay inside the workspace, or the Markdown file's folder)",
+                root.display()
+            )
+        };
+        let inside = lexically_inside(&joined, &root);
         let canonical = match joined.canonicalize() {
             Ok(path) => path,
+            // 根目录外的路径不报告存在与否。
+            Err(_) if !inside => return Err(outside()),
             Err(error) => {
-                // 词法上在根目录内的缺失文件也观察：创建后自动刷新。
-                if lexically_inside(&joined, &root) {
-                    self.deps.push(Dep {
-                        path: joined,
-                        stamp: None,
-                    });
-                }
+                // 根目录内缺失的文件也观察：创建后自动刷新。
+                self.deps.push(Dep {
+                    path: joined,
+                    stamp: None,
+                });
                 return Err(match error.kind() {
                     std::io::ErrorKind::NotFound => format!("{trimmed}: file not found"),
                     _ => format!("{trimmed}: cannot open: {error}"),
@@ -321,10 +343,7 @@ impl Resolver<'_> {
             }
         };
         if !canonical.starts_with(&root) {
-            return Err(format!(
-                "{trimmed}: path is outside the allowed directory {} (references must stay inside the workspace, or the Markdown file's folder)",
-                root.display()
-            ));
+            return Err(outside());
         }
         self.deps.push(Dep {
             stamp: stamp_of(&canonical),

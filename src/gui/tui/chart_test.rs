@@ -562,3 +562,127 @@ fn legend_click_filters_series() {
     assert!(reacted && changed);
     assert!(!blocks.entries[&ids[0]].state.hidden.is_empty());
 }
+
+/// 临时目录里的文档：一个 `file=` 块（spec 读 CSV，相对 spec 文件）和一个内联 spec + fetch CSV 的块。
+fn file_reference_fixture(name: &str) -> (std::path::PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("gsdv-tui-chartref-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("charts")).unwrap();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(
+        dir.join("charts/bar.json"),
+        r#"{"type": "interval", "title": "From file", "height": 128,
+            "data": {"type": "fetch", "value": "../data/v.csv"}, "encode": {"x": "g", "y": "v"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("data/v.csv"), "g,v\na,3\nb,5\n").unwrap();
+    let markdown = format!(
+        "# Doc\n\n```chart file=charts/bar.json\n```\n\n```chart\n{{\"type\": \"line\", \"title\": \"Inline fetch\", \"data\": {{\"type\": \"fetch\", \"value\": \"data/v.csv\"}}, \"encode\": {{\"x\": \"g\", \"y\": \"v\"}}}}\n```\n\n```chart file=charts/missing.json\n```\n"
+    );
+    (dir, markdown)
+}
+
+/// 同 [`ready`]，但按 Markdown 文件解析外部引用，返回登记的依赖。
+fn ready_with_origin(
+    blocks: &mut ChartBlocks,
+    markdown: &str,
+    origin: &termchart::source::Origin,
+) -> Vec<(u64, Vec<termchart::source::Dep>)> {
+    blocks.sync(markdown);
+    let mut deps = Vec::new();
+    for request in blocks.take_build_requests() {
+        let (result, meta) = request.build(Some(origin), "#0b1016");
+        blocks.apply_built_meta(request.id, result, &meta, Instant::now());
+        deps.push((request.id, meta.deps));
+    }
+    for entry in blocks.entries.values_mut() {
+        entry.enter_pending = false;
+    }
+    deps
+}
+
+#[test]
+fn file_and_fetch_references_render_with_spec_size_and_inline_errors() {
+    let (dir, markdown) = file_reference_fixture("render");
+    let origin = termchart::source::Origin {
+        file: dir.join("doc.md"),
+        workspace: None,
+    };
+    let mut blocks = ChartBlocks::default();
+    ready_with_origin(&mut blocks, &markdown, &origin);
+    let ids = blocks.order.clone();
+    assert_eq!(ids.len(), 3);
+    assert!(blocks.entries[&ids[0]].chart().is_some());
+    assert!(blocks.entries[&ids[1]].chart().is_some());
+    // 文件里的 height（128px = 8 行）决定块高度，块内容是空的。
+    let renderer = TuiChartRenderer {
+        workbench: "directory",
+        charts: &mut blocks,
+        viewport_rows: 40,
+        focused: None,
+        hit_regions: &mut Vec::new(),
+        now: Instant::now(),
+    };
+    assert_eq!(renderer.content_rows(ids[0], "", 60), 8);
+    let mut cache = termframe::markdown::MarkdownCache::default();
+    let mut scroll = 0;
+    let (lines, _) = draw_preview(
+        &mut blocks,
+        &mut cache,
+        &markdown,
+        TuiRect {
+            x: 0,
+            y: 0,
+            width: 60,
+            height: 80,
+        },
+        &mut scroll,
+    );
+    let text: Vec<String> = lines.iter().map(plain).collect();
+    let joined = text.join("\n");
+    assert!(joined.contains("chart  charts/bar.json"), "{joined}");
+    assert!(joined.contains("From file"), "{joined}");
+    assert!(joined.contains("Inline fetch"), "{joined}");
+    assert!(
+        joined.contains("charts/missing.json: file not found"),
+        "{joined}"
+    );
+}
+
+#[test]
+fn changed_data_file_rebuilds_block_with_update_animation() {
+    let (dir, markdown) = file_reference_fixture("reload");
+    let origin = termchart::source::Origin {
+        file: dir.join("doc.md"),
+        workspace: None,
+    };
+    let mut blocks = ChartBlocks::default();
+    let deps = ready_with_origin(&mut blocks, &markdown, &origin);
+    let (id, file_deps) = deps[0].clone();
+    assert_eq!(file_deps.len(), 2, "spec file + data file");
+    assert!(!termchart::source::deps_changed(&file_deps));
+    let now = Instant::now() + Duration::from_secs(5);
+    if let ChartBody::Ready(chart) = &mut blocks.entries.get_mut(&id).unwrap().body {
+        chart.render(40, 10, &ChartState::default(), now);
+    }
+    std::fs::write(dir.join("data/v.csv"), "g,v\na,9\nb,1\n").unwrap();
+    assert!(termchart::source::deps_changed(&file_deps));
+    assert!(blocks.files_changed(id));
+    assert!(
+        blocks.entries[&id].updating,
+        "old chart stays until rebuilt"
+    );
+    let requests = blocks.take_build_requests();
+    assert_eq!(requests.len(), 1);
+    let (result, meta) = requests[0].build(Some(&origin), "#0b1016");
+    blocks.apply_built_meta(id, result, &meta, now);
+    let ChartBody::Ready(chart) = &mut blocks.entries.get_mut(&id).unwrap().body else {
+        panic!("chart ready");
+    };
+    chart.render(40, 10, &ChartState::default(), now);
+    assert!(
+        chart.next_frame(now).is_some(),
+        "file change morphs like an edit"
+    );
+    assert!(!blocks.files_changed(12345), "unknown block");
+}

@@ -1,0 +1,16 @@
+{
+  "type": "line",
+  "title": "API latency (ms)",
+  "height": 256,
+  "data": {
+    "type": "fetch",
+    "value": "../data/latency.csv",
+    "transform": [
+      {"type": "fold", "fields": ["p50", "p95", "p99"], "key": "percentile", "value": "ms"}
+    ]
+  },
+  "encode": {"x": "day", "y": "ms", "color": "percentile"},
+  "scale": {"y": {"nice": true}},
+  "axis": {"x": {"title": false}, "y": {"title": "ms"}},
+  "legend": {"color": {"position": "top"}}
+}

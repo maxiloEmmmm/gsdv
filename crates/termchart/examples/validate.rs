@@ -12,6 +12,10 @@
 //! 有错误时退出码为 1。
 //!
 //! 选项：`--render` 打印纯文本预览，`--ansi` 打印彩色预览，`--width N` 预览宽度，`--quiet` 只打印问题。
+//!
+//! 外部文件：```` ```chart file=charts/a.json ```` 与 `"data": {"type": "fetch", "value": "data/a.csv"}`
+//! 与 gsdv 预览相同地解析（相对 Markdown / spec 文件，限制在最近的 git 仓库或 Markdown 所在目录内），
+//! 检查的是合成后的 spec。单独给出的 `.json5` / `.js` spec 文件按对象字面量读取。
 
 #[path = "support/specs.rs"]
 mod specs;
@@ -74,6 +78,10 @@ struct Item {
     label: String,
     line: usize,
     source: String,
+    /// 围栏 info（`file=`）。
+    info: String,
+    /// 解析外部文件的起点（标准输入没有）。
+    origin: Option<termchart::source::Origin>,
 }
 
 fn items_of(file: &str) -> Result<Vec<Item>, String> {
@@ -90,11 +98,28 @@ fn items_of(file: &str) -> Result<Vec<Item>, String> {
         // 标准输入：不是以 { 开头就按 Markdown 处理。
         file == "-" && !text.trim_start().starts_with('{')
     };
+    let origin =
+        (file != "-").then(|| termchart::source::Origin::for_cli(std::path::Path::new(file)));
     if !markdown {
+        // `.json5` / `.js` spec 文件：当作引用它自己的 `file=` 块读取（对象字面量，fetch 相对它）。
+        let literal = [".json5", ".js", ".mjs", ".cjs"]
+            .iter()
+            .any(|ext| file.ends_with(ext));
+        let name = std::path::Path::new(file)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (info, source) = if literal {
+            (format!("chart file=\"{name}\""), String::new())
+        } else {
+            ("chart".to_string(), text)
+        };
         return Ok(vec![Item {
             label: file.to_string(),
             line: 1,
-            source: text,
+            source,
+            info,
+            origin,
         }]);
     }
     Ok(specs::chart_blocks(&text)
@@ -104,6 +129,8 @@ fn items_of(file: &str) -> Result<Vec<Item>, String> {
             label: format!("{file}:{} (chart #{})", b.line, i + 1),
             line: b.line,
             source: b.source,
+            info: b.info,
+            origin: origin.clone(),
         })
         .collect())
 }
@@ -173,7 +200,20 @@ enum Outcome {
 }
 
 fn check(item: &Item, validator: &jsonschema::Validator, options: &Options) -> Outcome {
-    let value: serde_json::Value = match serde_json::from_str(&item.source) {
+    let attrs = termchart::source::fence_attrs(&item.info);
+    let body_ok = item.source.trim().is_empty()
+        || serde_json::from_str::<serde_json::Value>(&item.source).is_ok();
+    // 先报块内容自己的 JSON 语法错误（行号换算成文件行号），再解析外部文件。
+    let resolved = if body_ok && termchart::source::references_files(&item.source, &attrs) {
+        match termchart::source::resolve(&item.source, &attrs, item.origin.as_ref()).result {
+            Ok(spec) => spec,
+            Err(e) => return Outcome::Fail(vec![e]),
+        }
+    } else {
+        item.source.clone()
+    };
+    let source = &resolved;
+    let value: serde_json::Value = match serde_json::from_str(source) {
         Ok(v) => v,
         Err(e) => {
             return Outcome::Fail(vec![format!(
@@ -186,7 +226,7 @@ fn check(item: &Item, validator: &jsonschema::Validator, options: &Options) -> O
     let mut problems: Vec<String> = Vec::new();
     // termchart 自己的检查信息更具体（改法、可用字段），放在前面。
     let (width, height) = specs::gsdv_size(&value, options.width);
-    let rendered = match specs::render(&item.source, width, height) {
+    let rendered = match specs::render(source, width, height) {
         Ok(r) => Some(r),
         Err(e) => {
             problems.push(format!("termchart: {e}"));
