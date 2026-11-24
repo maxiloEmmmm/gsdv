@@ -20,6 +20,7 @@ pub mod geom;
 pub mod grid;
 pub mod markdown;
 pub mod metrics;
+pub mod outline;
 pub mod render;
 pub mod sequence;
 pub mod source;

@@ -5,6 +5,7 @@ mod chart_block;
 pub(crate) mod chart_check;
 mod chart_image;
 mod data;
+mod diagram;
 mod diff_viewer;
 mod frame_stats;
 mod gpu;

@@ -3042,6 +3042,7 @@ dependencies = [
  "sha2",
  "similar",
  "termchart",
+ "termdiagram",
  "termframe",
  "thiserror 2.0.18",
  "tokio",
