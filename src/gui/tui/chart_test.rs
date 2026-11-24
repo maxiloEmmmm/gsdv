@@ -576,9 +576,8 @@ fn file_reference_fixture(name: &str) -> (std::path::PathBuf, String) {
     )
     .unwrap();
     std::fs::write(dir.join("data/v.csv"), "g,v\na,3\nb,5\n").unwrap();
-    let markdown = format!(
-        "# Doc\n\n```chart file=charts/bar.json\n```\n\n```chart\n{{\"type\": \"line\", \"title\": \"Inline fetch\", \"data\": {{\"type\": \"fetch\", \"value\": \"data/v.csv\"}}, \"encode\": {{\"x\": \"g\", \"y\": \"v\"}}}}\n```\n\n```chart file=charts/missing.json\n```\n"
-    );
+    let markdown = "# Doc\n\n```chart file=charts/bar.json\n```\n\n```chart\n{\"type\": \"line\", \"title\": \"Inline fetch\", \"data\": {\"type\": \"fetch\", \"value\": \"data/v.csv\"}, \"encode\": {\"x\": \"g\", \"y\": \"v\"}}\n```\n\n```chart file=charts/missing.json\n```\n"
+        .to_string();
     (dir, markdown)
 }
 

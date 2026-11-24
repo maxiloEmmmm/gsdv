@@ -166,7 +166,7 @@ impl PreparedChart {
         background: &str,
     ) -> (Result<Self, String>, Vec<termchart::source::Dep>) {
         let resolved = chart_block::build_chart_resolved(source, info, origin, Some(background));
-        let size = resolved.size.map(|hint| ChartSizeHint::from_hint(hint));
+        let size = resolved.size.map(ChartSizeHint::from_hint);
         let spec_len = resolved.spec_len;
         let result = resolved.result.map(|chart| {
             let mut chart = eguichart::Chart::from_core(chart);
