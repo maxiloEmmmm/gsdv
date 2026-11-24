@@ -83,6 +83,7 @@ function injectScopes(js) {
     for (const x of st.specifiers || []) exported.add(x.local.name);
   }
   const inserts = [];
+  const wraps = [];
   for (const st of ast.body) {
     const fn = st.type === 'ExportNamedDeclaration' ? st.declaration : st;
     if (!fn || fn.type !== 'FunctionDeclaration' || !fn.id || !exported.has(fn.id.name) || fn.body.type !== 'BlockStatement') continue;
@@ -102,17 +103,90 @@ function injectScopes(js) {
     };
     fn.body.body.forEach(walk);
     for (const x of fn.body.body) if (x.type === 'ReturnStatement') inserts.push([x.start, names]);
+    wrapInner(fn, js, wraps);
   }
-  if (!inserts.length) return null;
-  let out = js;
+  if (!inserts.length && !wraps.length) return null;
+  // 文字插入：位置从后往前；同一位置先插外层的结尾（内层的结尾因此排在前面）。
+  const edits = [];
   const seen = new Set();
-  for (const [at, list] of inserts.sort((x, y) => y[0] - x[0])) {
+  for (const [at, list] of inserts) {
     if (seen.has(at)) continue;
     seen.add(at);
     const names = [...new Set(list)].filter((n) => n !== 'arguments');
-    out = `${out.slice(0, at)}globalThis.__g2scope = (n) => { switch (n) { ${names.map((n) => `case ${JSON.stringify(n)}: return ${n};`).join(' ')} } };\n${out.slice(at)}`;
+    edits.push([at, 0, `globalThis.__g2scope = (n) => { switch (n) { ${caseList(names)} } };\n`]);
   }
+  for (const [start, end, names] of wraps) {
+    edits.push([start, 1, 'globalThis.__g2fn(']);
+    edits.push([end, -(end - start), `, (n) => { switch (n) { ${caseList(names)} } })`]);
+  }
+  edits.sort((x, y) => y[0] - x[0] || x[1] - y[1]);
+  let out = js;
+  for (const [at, , text] of edits) out = `${out.slice(0, at)}${text}${out.slice(at)}`;
   return out;
+}
+const caseList = (names) => names.map((n) => `case ${JSON.stringify(n)}: return ${n};`).join(' ');
+
+// 测试函数里辅助函数的参数 / 局部变量（`const line = (symbol) => ({ callback: (d) => d.Symbol === symbol })`）
+// 每次调用都不同，`__g2scope` 取不到：引用了它们的函数字面量包成 `globalThis.__g2fn(f, 取值函数)`，
+// 序列化时用 f 自己的作用域，源码里的包装再去掉（unwrap）。
+function wrapInner(testFn, js, wraps) {
+  const visit = (node, scopes, depth) => {
+    if (!node || typeof node.type !== 'string') return;
+    let here = scopes;
+    const isFn = /Function/.test(node.type);
+    if (isFn && depth > 0 && node.type !== 'FunctionDeclaration' && scopes.length) {
+      const inner = new Set(scopes.flat());
+      const f = jsfree.parseFn(js.slice(node.start, node.end));
+      const need = f ? jsfree.freeVars(f).filter((n) => inner.has(n)) : [];
+      if (need.length) wraps.push([node.start, node.end, need]);
+    }
+    if (isFn) {
+      const names = [];
+      for (const p of node.params) jsfree.patternNames(p, names);
+      if (node.id) names.push(node.id.name);
+      // 测试函数自己的作用域由 `__g2scope` 处理。
+      if (depth > 0) here = [...here, names];
+      depth++;
+    }
+    if (node.type === 'BlockStatement' && depth > 1) {
+      const names = [];
+      blockNames(node.body, names);
+      here = [...here, names];
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'type' || k === 'start' || k === 'end') continue;
+      if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && visit(x, here, depth));
+      else if (v && typeof v === 'object') visit(v, here, depth);
+    }
+  };
+  visit(testFn, [], 0);
+}
+
+// 去掉函数源码里的 `globalThis.__g2fn(f, …)` 包装，只留 f。
+function unwrap(src) {
+  if (!src.includes('__g2fn') || !acorn) return src;
+  let ast;
+  try { ast = acorn.parse(`(${src})`, { ecmaVersion: 'latest' }); } catch { return src; }
+  const calls = [];
+  const walk = (node) => {
+    if (!node || typeof node.type !== 'string') return;
+    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && node.callee.property.name === '__g2fn') {
+      calls.push(node);
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'type' || k === 'start' || k === 'end') continue;
+      if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && walk(x));
+      else if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(ast);
+  let out = `(${src})`;
+  for (const c of calls.sort((a, b) => b.start - a.start)) {
+    const inner = unwrap(out.slice(c.arguments[0].start, c.arguments[0].end));
+    out = out.slice(0, c.start) + inner + out.slice(c.end);
+  }
+  return out.slice(1, -1);
 }
 
 const plugin = {
@@ -149,15 +223,20 @@ function require_resolve(name) {
 
 // 当前测试函数的作用域（`__g2scope`，导出函数返回后取下）。
 let scope = null;
-function envOf(src, depth) {
-  if (!scope || !jsfree || depth > 3) return undefined;
+globalThis.__g2fn = (f, s) => {
+  try { Object.defineProperty(f, '__g2s', { value: s }); } catch {}
+  return f;
+};
+function envOf(src, depth, own) {
+  if ((!scope && !own) || !jsfree || depth > 3) return undefined;
   const node = jsfree.parseFn(src);
   if (!node) return undefined;
   const env = {};
   for (const name of jsfree.freeVars(node)) {
     if (name in globalThis || name === 'arguments') continue;
     let value;
-    try { value = scope(name); } catch { continue; }
+    try { value = own ? own(name) : undefined; } catch { value = undefined; }
+    if (value === undefined && scope) try { value = scope(name); } catch { continue; }
     if (value === undefined) continue;
     const s = ser(value, new WeakSet(), depth + 1);
     // 太大的值（整份数据等）不内联。
@@ -185,9 +264,9 @@ function stripScope(src) {
 
 function ser(v, seen = new WeakSet(), depth = 0) {
   if (typeof v === 'function') {
-    const src = stripScope(v.toString());
+    const src = unwrap(stripScope(v.toString()));
     if (src.includes('[native code]')) return depth > 0 ? undefined : { __fn: src };
-    const env = envOf(src, depth);
+    const env = envOf(src, depth, v.__g2s);
     return env ? { __fn: src, __env: env } : { __fn: src };
   }
   if (v instanceof Map) return { __map: [...v.entries()].map((e) => ser(e, seen, depth)) };
