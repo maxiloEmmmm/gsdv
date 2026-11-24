@@ -19,6 +19,7 @@ pub mod image;
 pub mod input;
 #[cfg(feature = "markdown")]
 pub mod markdown;
+pub mod md_layout;
 pub mod pacing;
 pub mod session;
 pub mod style;
