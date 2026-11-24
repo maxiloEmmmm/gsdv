@@ -54,6 +54,20 @@ fn split_statements(text: &str, start: usize) -> Vec<Stmt> {
             }
             continue;
         }
+        // `#` 注释（mermaid 的写法）：`# …`、`#;`、行尾的 `#`，或语句以 `#` 开头；
+        // `#59;` 这类实体与 `#fff` 颜色不算。
+        if depth == 0
+            && ch == '#'
+            && (cur_off.is_none()
+                || iter
+                    .peek()
+                    .is_none_or(|&(_, c)| c.is_whitespace() || c == ';'))
+        {
+            while iter.peek().is_some_and(|&(_, c)| c != '\n') {
+                iter.next();
+            }
+            continue;
+        }
         match ch {
             '\n' if depth == 0 => flush(&mut cur, &mut cur_off, &mut out),
             '\n' => {
@@ -118,7 +132,13 @@ struct Arrow {
     degraded: bool,
 }
 
-const fn arrow(token: &'static str, dotted: bool, start: Marker, end: Marker, degraded: bool) -> Arrow {
+const fn arrow(
+    token: &'static str,
+    dotted: bool,
+    start: Marker,
+    end: Marker,
+    degraded: bool,
+) -> Arrow {
     Arrow {
         token,
         line: if dotted {
@@ -189,7 +209,11 @@ fn find_arrow(head: &str) -> Option<(usize, &'static Arrow)> {
     }
     let first = *found.first()?;
     let is_x = first.1.end == Marker::Cross;
-    if is_x && found.len() > 1 {
+    let name_goes_on = head[first.0 + first.1.token.len()..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_');
+    if is_x && name_goes_on && found.len() > 1 {
         return Some(found[1]);
     }
     Some(first)
@@ -356,7 +380,9 @@ impl Parser<'_> {
         let rest = after.trim();
         let rest_off = off + (s.len() - after.trim_start().len());
         let is_decl = matches!(lw.as_str(), "participant" | "actor" | "create" | "destroy");
-        if self.in_group().is_some() && !(boundary && (is_decl || lw == "end")) && !self.group_warned
+        if self.in_group().is_some()
+            && !(boundary && (is_decl || lw == "end"))
+            && !self.group_warned
         {
             self.group_warned = true;
             self.warn(
@@ -457,7 +483,10 @@ impl Parser<'_> {
                     return Err(Error::at(
                         line,
                         col,
-                        format!("blocks are nested more than {} levels deep", self.limits.max_depth),
+                        format!(
+                            "blocks are nested more than {} levels deep",
+                            self.limits.max_depth
+                        ),
                     )
                     .hint("flatten the nesting or split the diagram"));
                 }
@@ -473,7 +502,7 @@ impl Parser<'_> {
                 };
                 let (label, color) = if kind == BlockKind::Rect {
                     let color = parse_color(rest);
-                    if color.is_none() && !is_transparent(rest) {
+                    if color.is_none() && !rest.is_empty() && !is_transparent(rest) {
                         self.warn(
                             WarningKind::Degraded,
                             rest_off,
@@ -522,7 +551,9 @@ impl Parser<'_> {
                         let block = &mut self.seq.blocks[b];
                         block.sections.push(label);
                         let section = block.sections.len() - 1;
-                        self.seq.events.push(Event::BlockSection { block: b, section });
+                        self.seq
+                            .events
+                            .push(Event::BlockSection { block: b, section });
                     }
                     _ => {
                         let owner = match lw.as_str() {
@@ -563,7 +594,9 @@ impl Parser<'_> {
                     self.stack.push(Open::IgnoredGroup);
                 } else {
                     let (fill, title) = parse_box(rest);
-                    let title = title.map(|t| self.label(t, rest_off)).filter(|l| !l.is_empty());
+                    let title = title
+                        .map(|t| self.label(t, rest_off))
+                        .filter(|l| !l.is_empty());
                     let g = self.seq.groups.len();
                     self.seq.groups.push(Group {
                         title,
@@ -610,8 +643,7 @@ impl Parser<'_> {
                     self.seq.title = Some(t.to_string());
                 }
             }
-            "acctitle" | "accdescr"
-                if boundary || matches!(next, Some(':') | Some('{')) => {}
+            "acctitle" | "accdescr" if boundary || matches!(next, Some(':') | Some('{')) => {}
             "links" | "link" | "properties" | "details"
                 if boundary && find_arrow(rest.split(':').next().unwrap_or("")).is_none() =>
             {
@@ -628,12 +660,7 @@ impl Parser<'_> {
     }
 
     /// `participant` / `actor` 声明；返回参与者下标（声明无效时 `None`）。
-    fn declare(
-        &mut self,
-        kw: &str,
-        rest: &str,
-        rest_off: usize,
-    ) -> Result<Option<usize>, Error> {
+    fn declare(&mut self, kw: &str, rest: &str, rest_off: usize) -> Result<Option<usize>, Error> {
         let mut kind = if kw == "actor" {
             ParticipantKind::Actor
         } else {
@@ -683,12 +710,12 @@ impl Parser<'_> {
             );
             return Ok(None);
         }
-        if id.contains(['<', '>', ':', ',']) {
+        if id.contains([':', ',']) {
             self.warn(
                 WarningKind::Unknown,
                 rest_off,
                 format!("invalid participant name `{id}`"),
-                "names cannot contain `<`, `>`, `:` or `,`; use `participant Id as Any text`",
+                "names cannot contain `:` or `,`; use `participant Id as Any text`",
             );
             return Ok(None);
         }
@@ -837,7 +864,10 @@ impl Parser<'_> {
             self.warn(
                 WarningKind::Degraded,
                 off + p,
-                format!("half arrowhead `{}` is drawn as a full arrowhead", arrow.token),
+                format!(
+                    "half arrowhead `{}` is drawn as a full arrowhead",
+                    arrow.token
+                ),
                 "use `->>` or `-->>`",
             );
         }

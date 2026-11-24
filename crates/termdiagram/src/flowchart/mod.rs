@@ -16,7 +16,11 @@ pub fn parse(
     _limits: &Limits,
     _warnings: &mut Vec<Diagnostic>,
 ) -> Result<Flowchart, Error> {
-    Err(Error::at(prepared.header_line, 1, "flowchart is not implemented yet"))
+    Err(Error::at(
+        prepared.header_line,
+        1,
+        "flowchart is not implemented yet",
+    ))
 }
 
 /// 布局。

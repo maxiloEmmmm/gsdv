@@ -133,7 +133,15 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
                     for y in r.y..r.y + r.h {
                         for x in r.x..r.x + r.w {
                             let c = g.cell(x.max(0) as usize, y.max(0) as usize);
-                            g.put(x, y, ' ', Pen { bg: c.bg, ..Pen::default() });
+                            g.put(
+                                x,
+                                y,
+                                ' ',
+                                Pen {
+                                    bg: c.bg,
+                                    ..Pen::default()
+                                },
+                            );
                         }
                     }
                 }
@@ -210,10 +218,9 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
         ShapeKind::Note => theme.note,
         ShapeKind::Activation => theme.activation,
         ShapeKind::Fragment | ShapeKind::Group => theme.fragment,
-        ShapeKind::Actor
-        | ShapeKind::Boundary
-        | ShapeKind::Control
-        | ShapeKind::Entity => theme.actor,
+        ShapeKind::Actor | ShapeKind::Boundary | ShapeKind::Control | ShapeKind::Entity => {
+            theme.actor
+        }
         _ => theme.node,
     };
     let fg = Some(paint.stroke.unwrap_or(default_stroke));
@@ -497,7 +504,11 @@ fn draw_pointy(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, lin
         let (l, rr) = (r.x + ind, r.x + r.w - 1 - ind);
         if row == 0 || row == r.h - 1 {
             g.hline(l, rr, yy, line, fg);
-            let (a, b) = if row == 0 { ('╱', '╲') } else { ('╲', '╱') };
+            let (a, b) = if row == 0 {
+                ('╱', '╲')
+            } else {
+                ('╲', '╱')
+            };
             g.put(l, yy, a, p);
             g.put(rr, yy, b, p);
             continue;
@@ -571,7 +582,11 @@ fn draw_label(g: &mut Grid, r: CellRect, label: &Label, align: Align, fg: Option
                 a |= attr::ITALIC;
             }
             let pen = Pen {
-                fg: if span.code { fg.or(Some(Rgb(0xd9, 0x77, 0x06))) } else { fg },
+                fg: if span.code {
+                    fg.or(Some(Rgb(0xd9, 0x77, 0x06)))
+                } else {
+                    fg
+                },
                 bg: None,
                 attrs: a,
             };
@@ -720,7 +735,9 @@ fn draw_path(
         };
         if i == 0 {
             let out = outward(points[0], cells[0], first_dir);
-            bits |= connect_out(g, cells[0], out, style, fg);
+            // 端点在格子边界上：接上框线；没有框线可接时线也画满到边界（不画成半截 `╶`）。
+            let joined = connect_out(g, cells[0], out, style, fg);
+            bits |= if joined != 0 { joined } else { out };
             if bits == 0 {
                 bits = first_dir | opposite(first_dir);
             }
@@ -732,7 +749,8 @@ fn draw_path(
                 axis_of(points)
             };
             let out = outward(points[points.len() - 1], cells[n - 1], last_dir);
-            bits |= connect_out(g, cells[n - 1], out, style, fg);
+            let joined = connect_out(g, cells[n - 1], out, style, fg);
+            bits |= if joined != 0 { joined } else { out };
             if bits == 0 {
                 bits = last_dir | opposite(last_dir);
             }

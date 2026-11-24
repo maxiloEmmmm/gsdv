@@ -25,7 +25,10 @@ pub fn check_layout(seq: &Sequence, geom: &Geometry) -> Vec<String> {
         match p {
             Prim::Shape { rect, .. } | Prim::Text { rect, .. } => {
                 if !inside(rect) {
-                    errs.push(format!("prim {i} ({:?}) at {rect:?} is outside {bounds:?}", p.role()));
+                    errs.push(format!(
+                        "prim {i} ({:?}) at {rect:?} is outside {bounds:?}",
+                        p.role()
+                    ));
                 }
             }
             Prim::Path { points, .. } => {
@@ -110,7 +113,9 @@ pub fn check_layout(seq: &Sequence, geom: &Geometry) -> Vec<String> {
         .prims
         .iter()
         .filter_map(|p| match p {
-            Prim::Text { rect, role, label, .. } if !label.is_empty() => Some((*rect, *role)),
+            Prim::Text {
+                rect, role, label, ..
+            } if !label.is_empty() => Some((*rect, *role)),
             _ => None,
         })
         .collect();

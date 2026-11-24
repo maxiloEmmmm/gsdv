@@ -32,7 +32,10 @@ pub fn mermaid_blocks(markdown: &str) -> Vec<Block> {
         if is_mermaid {
             let mut source = body.join("\n");
             source.push('\n');
-            out.push(Block { line: i + 1, source });
+            out.push(Block {
+                line: i + 1,
+                source,
+            });
         }
     }
     out

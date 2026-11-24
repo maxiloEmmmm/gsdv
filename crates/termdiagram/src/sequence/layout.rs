@@ -66,7 +66,16 @@ impl Ctx<'_> {
     }
 
     fn label(&self, l: &Label, font: Font) -> (Label, Size) {
-        let l = match self.wrap {
+        self.label_wrapped(l, font, self.wrap)
+    }
+
+    /// 片段条件可以把框撑宽，折行宽度放宽一倍。
+    fn cond_label(&self, l: &Label, font: Font) -> (Label, Size) {
+        self.label_wrapped(l, font, self.wrap.map(|w| w * 2.0))
+    }
+
+    fn label_wrapped(&self, l: &Label, font: Font, wrap: Option<f64>) -> (Label, Size) {
+        let l = match wrap {
             Some(w) if !l.is_empty() => l.wrapped(w, &|s| self.m.text_width(s, font)),
             _ => l.clone(),
         };
@@ -126,6 +135,8 @@ struct PBox {
     h: f64,
     /// 小人类：图形高度（文字在图形下面）；节点形状为 0。
     fig_h: f64,
+    /// 箭头连到框侧面时的宽度（小人类是图形宽度）。
+    edge_w: f64,
     /// 节点形状的文字区域内边距：左、上、右、下。
     inset: (f64, f64, f64, f64),
     ts: Size,
@@ -166,6 +177,7 @@ fn participant_box(cx: &Ctx, label: &Label, kind: ParticipantKind) -> PBox {
                 w,
                 h,
                 fig_h: 0.0,
+                edge_w: w,
                 inset: (nb.text_dx, nb.text_dy, right, bottom),
                 ts,
             }
@@ -183,6 +195,7 @@ fn participant_box(cx: &Ctx, label: &Label, kind: ParticipantKind) -> PBox {
                 w,
                 h: fig_h + ts.h,
                 fig_h,
+                edge_w: fig_w,
                 inset: (0.0, 0.0, 0.0, 0.0),
                 ts,
             }
@@ -213,7 +226,10 @@ fn anchors(seq: &Sequence) -> Anchors {
         for ev in &seq.events[from..] {
             match ev {
                 Event::Message(k) => return Some(*k),
-                Event::Activate(_) | Event::Deactivate(_) | Event::Create(_) | Event::Destroy(_) => {}
+                Event::Activate(_)
+                | Event::Deactivate(_)
+                | Event::Create(_)
+                | Event::Destroy(_) => {}
                 _ => return None,
             }
         }
@@ -265,7 +281,8 @@ impl OpenBlock {
 
 #[derive(Default)]
 struct Layers {
-    bg: Vec<Prim>,
+    /// `rect` 背景块（按片段下标排序后输出：外层先画）。
+    bg: Vec<(usize, Prim)>,
     parts: Vec<Prim>,
     life: Vec<Prim>,
     frames: Vec<Prim>,
@@ -377,12 +394,12 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                             (to, dto, from, depth[from])
                         };
                         let off_l = if created.contains(&l) {
-                            boxes[l].w / 2.0
+                            boxes[l].edge_w / 2.0
                         } else {
                             cx.bar_right(0.0, dl)
                         };
                         let off_r = if created.contains(&r) {
-                            boxes[r].w / 2.0
+                            boxes[r].edge_w / 2.0
                         } else {
                             -cx.bar_left(0.0, dr)
                         };
@@ -562,16 +579,22 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
         }
     };
 
-    let push_bar = |out: &mut Layers, open: &mut Vec<OpenBlock>, i: usize, k: usize, y0: f64, y1: f64| {
-        let min_h = if grid { 1.0 } else { lh / 2.0 };
-        let y1 = if y1 - y0 < min_h { y0 + min_h } else { y1 };
-        let x = c[i] - cx.aw / 2.0 + k as f64 * cx.astep;
-        let r = Rect::new(x, y0, cx.aw, y1 - y0);
-        if let Some(ob) = open.last_mut() {
-            ob.include(r.x, r.right());
-        }
-        out.acts.push(shape(r, ShapeKind::Activation, Paint::default(), Role::Activation(i)));
-    };
+    let push_bar =
+        |out: &mut Layers, open: &mut Vec<OpenBlock>, i: usize, k: usize, y0: f64, y1: f64| {
+            let min_h = if grid { 1.0 } else { lh / 2.0 };
+            let y1 = if y1 - y0 < min_h { y0 + min_h } else { y1 };
+            let x = c[i] - cx.aw / 2.0 + k as f64 * cx.astep;
+            let r = Rect::new(x, y0, cx.aw, y1 - y0);
+            if let Some(ob) = open.last_mut() {
+                ob.include(r.x, r.right());
+            }
+            out.acts.push(shape(
+                r,
+                ShapeKind::Activation,
+                Paint::default(),
+                Role::Activation(i),
+            ));
+        };
 
     for (ei, ev) in seq.events.iter().enumerate() {
         match *ev {
@@ -617,24 +640,33 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     let dir = if c[to] > c[from] { 1.0 } else { -1.0 };
                     let d_to = stacks[to].len() + usize::from(msg.activate);
                     let xs = if created.contains(&from) {
-                        c[from] + dir * boxes[from].w / 2.0
+                        c[from] + dir * boxes[from].edge_w / 2.0
                     } else if dir > 0.0 {
                         cx.bar_right(c[from], d_from)
                     } else {
                         cx.bar_left(c[from], d_from)
                     };
                     let xe = if created.contains(&to) {
-                        c[to] - dir * boxes[to].w / 2.0
+                        c[to] - dir * boxes[to].edge_w / 2.0
                     } else if dir > 0.0 {
                         cx.bar_left(c[to], d_to)
                     } else {
                         cx.bar_right(c[to], d_to)
                     };
-                    // 字符格里箭头尖画在生命线旁边那一格，不与生命线连成 `├`。
+                    // 字符格里箭头尖画在生命线旁边那一格（不与生命线连成 `├◀`）。
                     let inward = if grid { 0.5 * dir } else { 0.0 };
-                    let xs_draw = if msg.start == Marker::None { xs } else { xs + inward };
+                    let xs_draw = if msg.start != Marker::None {
+                        xs + inward
+                    } else {
+                        xs
+                    };
+                    let xe_draw = if msg.end != Marker::None {
+                        xe - inward
+                    } else {
+                        xe
+                    };
                     out.arrows.push(Prim::Path {
-                        points: vec![Point::new(xs_draw, ya), Point::new(xe - inward, ya)],
+                        points: vec![Point::new(xs_draw, ya), Point::new(xe_draw, ya)],
                         stroke,
                         start: msg.start,
                         end: msg.end,
@@ -665,7 +697,8 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                         let rect = Rect::new(x, label_y, ls.w, ls.h);
                         ext_l = ext_l.min(rect.x);
                         ext_r = ext_r.max(rect.right());
-                        out.texts.push(text(rect, label, Align::Center, normal(), role));
+                        out.texts
+                            .push(text(rect, label, Align::Center, normal(), role));
                     }
                     act_y = ya;
                 } else {
@@ -684,7 +717,14 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                             Point::new(x0, ya),
                             Point::new(lx, ya),
                             Point::new(lx, y2),
-                            Point::new(if grid { x1 + 0.5 } else { x1 }, y2),
+                            Point::new(
+                                if grid && msg.end != Marker::None {
+                                    x1 + 0.5
+                                } else {
+                                    x1
+                                },
+                                y2,
+                            ),
                         ],
                         stroke,
                         start: msg.start,
@@ -707,19 +747,22 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     if !label.is_empty() {
                         let rect = Rect::new(cx.ceil(lx0), label_y, ls.w, ls.h);
                         ext_r = ext_r.max(rect.right());
-                        out.texts.push(text(rect, label, Align::Left, normal(), role));
+                        out.texts
+                            .push(text(rect, label, Align::Left, normal(), role));
                     }
                     act_y = y2;
                 }
                 if let (Some(br), Some(num)) = (badge, num) {
                     ext_l = ext_l.min(br.x);
                     ext_r = ext_r.max(br.right());
-                    out.boxes.push(shape(br, ShapeKind::NumberBadge, Paint::default(), role));
+                    out.boxes
+                        .push(shape(br, ShapeKind::NumberBadge, Paint::default(), role));
                     let font = Font {
                         size: FontSize::Small,
                         bold: true,
                     };
-                    out.texts.push(text(br, Label::plain(num), Align::Center, font, role));
+                    out.texts
+                        .push(text(br, Label::plain(num), Align::Center, font, role));
                 }
                 for &(p, top) in &new_boxes {
                     let r = draw_box(&mut out, p, top, true);
@@ -777,10 +820,20 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     }
                 };
                 let rect = Rect::new(x, y, nw, nh);
-                out.boxes.push(shape(rect, ShapeKind::Note, Paint::default(), Role::Note(k)));
+                out.boxes.push(shape(
+                    rect,
+                    ShapeKind::Note,
+                    Paint::default(),
+                    Role::Note(k),
+                ));
                 if !label.is_empty() {
                     out.texts.push(text(
-                        Rect::new(x + s.note_pad_x, y + s.note_pad_y, nw - 2.0 * s.note_pad_x, ls.h),
+                        Rect::new(
+                            x + s.note_pad_x,
+                            y + s.note_pad_y,
+                            nw - 2.0 * s.note_pad_x,
+                            ls.h,
+                        ),
                         label,
                         Align::Center,
                         normal(),
@@ -921,7 +974,12 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
             .map(|&i| c[i] + boxes[i].w / 2.0)
             .fold(f64::NEG_INFINITY, f64::max)
             + gpad;
-        let mut rect = Rect::new(l, 0.0, r - l, y_bot + head_h + if grid { 1.0 } else { gpad });
+        let mut rect = Rect::new(
+            l,
+            0.0,
+            r - l,
+            y_bot + head_h + if grid { 1.0 } else { gpad },
+        );
         if let Some((tl, tsz)) = &group_titles[g] {
             let need = tsz.w + 2.0 * title_inset;
             if need > rect.w {
@@ -948,7 +1006,8 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
             Role::Group(g),
         ));
     }
-    group_prims.append(&mut out.bg);
+    out.bg.sort_by_key(|(b, _)| *b);
+    group_prims.extend(out.bg.drain(..).map(|(_, p)| p));
 
     let mut prims = group_prims;
     prims.append(&mut out.parts);
@@ -1011,7 +1070,7 @@ fn pad_label(l: &Label) -> Label {
 
 /// 片段左上角的 `loop [条件]`。
 fn header_label(cx: &Ctx, kind: BlockKind, cond: &Label, font: Font) -> (Label, Size) {
-    let (cond, _) = cx.label(cond, font);
+    let (cond, _) = cx.cond_label(cond, font);
     let mut lines: Vec<Vec<Span>> = Vec::new();
     let kw = Span {
         text: kind.keyword().to_string(),
@@ -1046,7 +1105,7 @@ fn header_label(cx: &Ctx, kind: BlockKind, cond: &Label, font: Font) -> (Label, 
 
 /// `else` 等分段的 `[条件]`。
 fn section_label(cx: &Ctx, cond: &Label, font: Font) -> (Label, Size) {
-    let (cond, _) = cx.label(cond, font);
+    let (cond, _) = cx.cond_label(cond, font);
     if cond.is_empty() {
         return (Label::default(), Size::new(0.0, 0.0));
     }
@@ -1135,17 +1194,21 @@ fn close_block(
     };
     let rect = Rect::new(x, ob.y_top, right - x, bottom - ob.y_top);
     if block.kind == BlockKind::Rect {
-        out.bg.push(shape(
-            rect,
-            ShapeKind::Block,
-            Paint {
-                fill: block.color,
-                ..Paint::default()
-            },
-            role,
+        out.bg.push((
+            ob.b,
+            shape(
+                rect,
+                ShapeKind::Block,
+                Paint {
+                    fill: block.color,
+                    ..Paint::default()
+                },
+                role,
+            ),
         ));
     } else {
-        out.frames.push(shape(rect, ShapeKind::Fragment, Paint::default(), role));
+        out.frames
+            .push(shape(rect, ShapeKind::Fragment, Paint::default(), role));
         if let Some((hl, hsz)) = header {
             let hy = if cx.grid {
                 ob.y_top
@@ -1178,11 +1241,7 @@ fn close_block(
                 role,
             });
             if !dl.is_empty() {
-                let ty = if cx.grid {
-                    dy
-                } else {
-                    dy + (dh - dsz.h) / 2.0
-                };
+                let ty = if cx.grid { dy } else { dy + (dh - dsz.h) / 2.0 };
                 out.texts.push(text(
                     Rect::new(x + inset, ty, dsz.w, dsz.h),
                     dl,
