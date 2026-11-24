@@ -118,3 +118,31 @@ fn headings_inside_columns_keep_document_order_for_outline() {
         "{narrow:?}"
     );
 }
+
+/// 居中对齐用上一帧的列高：第二帧起不再请求 discard（不会每帧重跑）。
+#[test]
+fn centered_row_settles_without_repeated_discards() {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 2000.0))),
+        ..Default::default()
+    };
+    ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
+    let blocks = markdown_preview::parse(
+        ":::: row align=center\n::: col\na\n\nb\n\nc\n\nd\n:::\n::: col\nshort\n:::\n::::\n",
+    );
+    let mut discards = Vec::new();
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            markdown_preview::render_blocks_with_heading_offsets(
+                ui,
+                &blocks,
+                900.0,
+                theme::ThemeMode::Light,
+            );
+            discards.push(ui.ctx().will_discard());
+        });
+        output.textures_delta.clear();
+    }
+    assert!(!discards.last().copied().unwrap_or(true), "{discards:?}");
+}
