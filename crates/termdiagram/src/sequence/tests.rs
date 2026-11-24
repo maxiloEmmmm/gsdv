@@ -125,6 +125,33 @@ fn smoke_renders() {
 }
 
 #[test]
+fn pixel_layout_uses_pixel_spacing() {
+    use crate::geom::{Prim, Role};
+    let (s, _) = parse_ok("sequenceDiagram\nA->>+B: hello\nB-->>-A: hi\nNote over A,B: n");
+    let m = crate::metrics::PixelMetrics::new(14.0);
+    let g = layout(&s, &m, &Default::default()).unwrap();
+    assert!(check_layout(&s, &g).is_empty());
+    let lifeline_x = |i| {
+        g.prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Path {
+                    points,
+                    role: Role::Lifeline(j),
+                    ..
+                } if *j == i => Some(points[0].x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let gap = lifeline_x(1) - lifeline_x(0);
+    assert!(gap > 60.0 && gap < 400.0, "{gap}");
+    // 箭头尖正好在激活条左边（像素后端不挪半格）。
+    let bar_x = lifeline_x(1) - m.spacing().activation_w / 2.0;
+    assert_eq!(message_points(&g, 0)[1].x, bar_x);
+}
+
+#[test]
 fn participants_keep_declaration_order_and_aliases() {
     let (s, w) = seq("participant B as Bob\nactor A as Alice\nparticipant Carol Smith\nA->>D: hi");
     assert!(w.is_empty(), "{w:?}");
