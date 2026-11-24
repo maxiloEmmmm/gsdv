@@ -25,6 +25,8 @@ use unicode_width::UnicodeWidthChar;
 mod chart;
 #[path = "tui/column_browser.rs"]
 mod column_browser;
+#[path = "tui/headless_egui.rs"]
+mod headless_egui;
 #[path = "tui/panel.rs"]
 mod live_panel;
 #[path = "tui/markdown.rs"]
@@ -1264,6 +1266,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         if let Some(at) = tui.next_live_panel_frame(app) {
             loop_ctx.wake_at(at);
         }
+        tui.headless_egui.maybe_recycle(ctx, Instant::now());
     }
 }
 
@@ -1906,6 +1909,8 @@ struct TuiState {
     pending_clipboard_text: Option<String>,
     /// Shift 原生选择的按住或锁存状态。
     native_selection: NativeSelectionState,
+    /// 定期回收无头 egui Context 的 repaint 记账（否则随事件量无限增长）。
+    headless_egui: headless_egui::HeadlessEguiRecycler,
 }
 
 impl TuiState {
@@ -1957,6 +1962,7 @@ impl TuiState {
             cursor_position: None,
             pending_clipboard_text: None,
             native_selection: NativeSelectionState::Inactive,
+            headless_egui: headless_egui::HeadlessEguiRecycler::new(),
         }
     }
 
