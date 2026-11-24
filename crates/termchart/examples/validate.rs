@@ -154,8 +154,48 @@ fn main() {
                 continue;
             }
         };
-        if items.is_empty() && !options.quiet {
+        // ```mermaid 块交给 termdiagram 检查（解析 → 布局 → 按宽度渲染）。
+        let mermaid = if file.ends_with(".md") {
+            std::fs::read_to_string(file)
+                .map(|t| {
+                    let preview = if options.ansi {
+                        2
+                    } else {
+                        options.render as u8
+                    };
+                    termdiagram::validate::check_markdown(&t, options.width as usize, preview)
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if items.is_empty() && mermaid.is_empty() && !options.quiet {
             println!("- {file}: 没有 ```chart 块");
+        }
+        for r in &mermaid {
+            checked += 1;
+            let label = format!("{file}:{} (mermaid {})", r.line, r.kind);
+            if let Some(e) = &r.error {
+                failed += 1;
+                println!("✗ {label}\n    {e}");
+            } else if !r.issues.is_empty() {
+                failed += 1;
+                println!("✗ {label}: 布局自检失败（termdiagram 的 bug）");
+                for i in r.issues.iter().take(5) {
+                    println!("    {i}");
+                }
+            } else if !r.warnings.is_empty() {
+                warned += 1;
+                println!("! {label}");
+                for w in &r.warnings {
+                    println!("    {w}");
+                }
+            } else if !options.quiet {
+                println!("✓ {label}");
+            }
+            if let Some(p) = &r.preview {
+                print!("{p}");
+            }
         }
         for item in items {
             checked += 1;

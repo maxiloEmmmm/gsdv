@@ -1,0 +1,20 @@
+[package]
+name = "termdiagram"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Mermaid 子集（flowchart / sequenceDiagram）：手写解析、自研分层布局、与后端无关的几何 IR、终端字符格渲染。"
+keywords = ["mermaid", "diagram", "flowchart", "terminal", "tui"]
+categories = ["visualization", "command-line-interface"]
+
+[dependencies]
+unicode-width = "0.2"
+
+[[example]]
+name = "render"
+
+[[example]]
+name = "gallery"
+
+[[example]]
+name = "validate"

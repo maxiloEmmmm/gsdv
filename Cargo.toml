@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart"]
+members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/termdiagram"]
 # vendor/egui-wgpu is a [patch.crates-io] override, not a workspace member (no gsdv lints/tests).
 exclude = ["vendor"]
 
