@@ -59,7 +59,11 @@ impl ChartSizeHint {
     ///
     /// 适用场景：后台解析 Markdown。示例：`{"height": 240}` -> `height_px = Some(240)`。
     pub(crate) fn from_source(source: &str) -> Self {
-        let hint = chart_block::spec_size_hint(source);
+        Self::from_hint(chart_block::spec_size_hint(source))
+    }
+
+    /// 由 spec 尺寸（px）换算；非正数或非法值视为未指定。
+    pub(crate) fn from_hint(hint: chart_block::SpecSizeHint) -> Self {
         let px = |value: Option<f64>| {
             value
                 .filter(|value| *value >= 1.0)
@@ -79,6 +83,10 @@ pub(crate) struct ChartBlock {
     pub id: u64,
     /// spec 原文。
     pub source: Arc<str>,
+    /// 围栏 info（`chart file=charts/a.json`）。
+    pub info: Arc<str>,
+    /// `file=` 引用的 spec 文件（标题栏显示）。
+    pub file: Option<Arc<str>>,
     /// 尺寸提示。
     pub size: ChartSizeHint,
 }
@@ -117,6 +125,8 @@ impl ChartOccurrences {
             id,
             size: ChartSizeHint::from_source(&source),
             source: Arc::from(source),
+            file: chart_block::fence_file(info).map(Arc::from),
+            info: Arc::from(info),
         }
     }
 }
@@ -125,6 +135,10 @@ impl ChartOccurrences {
 /// （像素布局 / 网格缓存随它保存，绘制时按尺寸与状态复用）。
 pub(crate) struct PreparedChart {
     chart: eguichart::Chart,
+    /// 用了 `file=` 时合成 spec 的尺寸（块内容里不一定有 `height`）。
+    size: Option<ChartSizeHint>,
+    /// 合成 spec 文本长度（morph 上限）。
+    spec_len: usize,
 }
 
 impl std::fmt::Debug for PreparedChart {
@@ -138,14 +152,35 @@ impl PreparedChart {
     ///
     /// 适用场景：`MarkdownChartCommand::Prepare` 派发的后台任务。示例：非法 JSON -> `Err("invalid JSON: …")`。
     pub(crate) fn build(source: &str, background: &str) -> Result<Self, String> {
-        chart_block::build_chart(source, Some(background)).map(|chart| {
+        Self::build_resolved(source, "chart", None, background).0
+    }
+
+    /// 先解析块引用的外部文件（`file=`、fetch 数据，相对 `origin`），再构建；同时返回读过的文件
+    /// （出错时也有），宿主观察它们以便改动后刷新。只在后台线程调用。
+    ///
+    /// 示例：`chart file=charts/a.json` + 空内容 -> 读 `charts/a.json` 构建；文件不存在 -> `Err("charts/a.json: file not found")`。
+    pub(crate) fn build_resolved(
+        source: &str,
+        info: &str,
+        origin: Option<&termchart::source::Origin>,
+        background: &str,
+    ) -> (Result<Self, String>, Vec<termchart::source::Dep>) {
+        let resolved = chart_block::build_chart_resolved(source, info, origin, Some(background));
+        let size = resolved.size.map(ChartSizeHint::from_hint);
+        let spec_len = resolved.spec_len;
+        let result = resolved.result.map(|chart| {
             let mut chart = eguichart::Chart::from_core(chart);
             // 调试 / 截图：`GSDV_CHART_ENTER=1` 时 Markdown 预览的图表第一次显示也播放 enter 动画（默认关）。
             if std::env::var_os("GSDV_CHART_ENTER").is_some_and(|v| v == "1") {
                 chart.set_animate_enter(true);
             }
-            Self { chart }
-        })
+            Self {
+                chart,
+                size,
+                spec_len,
+            }
+        });
+        (result, resolved.deps)
     }
 
     /// 共享核心（spec、prepare 结果）。
@@ -263,6 +298,12 @@ enum ChartBody {
 pub(crate) struct ChartEntry {
     /// 当前 spec 原文。
     source: Arc<str>,
+    /// 围栏 info（解析 `file=`）。
+    info: Arc<str>,
+    /// 合成 spec 的尺寸（`file=` 块，构建后才知道）；`None` 时用块内容里的尺寸。
+    size: Option<ChartSizeHint>,
+    /// 合成 spec 文本长度（morph 上限）。
+    spec_len: usize,
     body: ChartBody,
     /// 已派发构建所用的主题背景；`None` 表示还没派发（或源码 / 主题变了需要重新派发）。
     requested: Option<Arc<str>>,
@@ -277,9 +318,12 @@ pub(crate) struct ChartEntry {
 }
 
 impl ChartEntry {
-    fn new(source: Arc<str>) -> Self {
+    fn new(source: Arc<str>, info: Arc<str>) -> Self {
         Self {
+            spec_len: source.len(),
             source,
+            info,
+            size: None,
             body: ChartBody::Pending,
             requested: None,
             updating: false,
@@ -425,15 +469,37 @@ impl MarkdownCharts {
                         entry.body = ChartBody::Pending;
                     }
                     entry.source = block.source.clone();
+                    entry.info = block.info.clone();
                     entry.requested = None;
                     entry
                 }
-                None => ChartEntry::new(block.source.clone()),
+                None => ChartEntry::new(block.source.clone(), block.info.clone()),
             };
             self.entries.insert(block.id, entry);
         }
         self.entries.retain(|id, _| order.contains(id));
         self.order = order;
+        true
+    }
+
+    /// 块的围栏 info（构建时解析 `file=`）。
+    pub(crate) fn info(&self, id: u64) -> Option<Arc<str>> {
+        self.entries.get(&id).map(|entry| entry.info.clone())
+    }
+
+    /// 块是否还在文档里。
+    pub(crate) fn contains(&self, id: u64) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    /// 块引用的外部文件变了：沿用旧图表（标成更新中），下次绘制重新派发构建，结果到达时播放
+    /// update 动画——与原文被编辑相同。块已消失时返回 `false`。
+    pub(crate) fn files_changed(&mut self, id: u64) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        entry.updating = entry.is_ready();
+        entry.requested = None;
         true
     }
 
@@ -474,10 +540,12 @@ impl MarkdownCharts {
         }
         match result {
             Ok(mut chart) => {
+                entry.size = chart.size;
+                entry.spec_len = chart.spec_len;
                 // 与 TUI 一致：原文被改动（数据更新）时在原图表上换入新数据，播放 update 动画（morph），
                 // 不是整张图替换后直接跳到新画面。关键帧图表与超大源码仍然替换。
                 let morph = entry.updating
-                    && entry.source.len() <= chart_block::MORPH_SOURCE_LIMIT
+                    && entry.spec_len <= chart_block::MORPH_SOURCE_LIMIT
                     && chart.core().keyframe_step().is_none()
                     && matches!(&entry.body, ChartBody::Ready(old) if old.core().keyframe_step().is_none());
                 match &mut entry.body {
@@ -745,6 +813,17 @@ fn render_header(
             .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
             .color(theme::primary_for(mode)),
     );
+    if let Some(file) = &block.file {
+        header.add_space(6.0);
+        header.add(
+            Label::new(
+                RichText::new(file.as_ref())
+                    .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
+                    .color(theme::muted_for(mode)),
+            )
+            .truncate(),
+        );
+    }
     if !status.is_empty() {
         header.add_space(8.0);
         header.add(Label::new(RichText::new(status).size(12.0).color(status_color)).truncate());
@@ -792,9 +871,18 @@ fn render_body(
         return;
     };
     if entry.show_source {
-        markdown_preview::render_code_block(ui, Some("json"), &block.source, width, mode);
+        match &block.file {
+            Some(file) => {
+                let text = format!("// spec file: {file}\n{}", block.source);
+                markdown_preview::render_code_block(ui, Some("json"), &text, width, mode);
+            }
+            None => {
+                markdown_preview::render_code_block(ui, Some("json"), &block.source, width, mode)
+            }
+        }
         return;
     }
+    let block_size = entry.size.unwrap_or(block.size);
     let state = &entry.ui;
     let mut seen = false;
     let output = match &mut entry.body {
@@ -803,7 +891,7 @@ fn render_body(
             None
         }
         ChartBody::Pending => {
-            let size = chart_body_size(block.size, width);
+            let size = chart_body_size(block_size, width);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             if ui.is_rect_visible(rect) {
                 ui.painter().rect_filled(
@@ -815,7 +903,7 @@ fn render_body(
             None
         }
         ChartBody::Ready(chart) => {
-            let size = chart_body_size(block.size, width);
+            let size = chart_body_size(block_size, width);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             // 只画可见的图表：测量整篇文档时不做图表布局与绘制。视口附近的图在后台预建场景
             // （被 GPU 预算释放过的图滚回来时不闪）。

@@ -217,8 +217,8 @@ pub(super) struct PanelView {
     last_tick: Option<Instant>,
 }
 
-/// md 块里 ```chart 的后台构建请求：(workbench key, id, source)。
-pub(super) type ChartRequest = (String, u64, Arc<str>);
+/// md 块里 ```chart 的后台构建请求：(workbench key, 请求)。
+pub(super) type ChartRequest = (String, super::chart::ChartRequest);
 /// 面板图表块的后台构建请求：(workbench key, generation, 输入)。
 pub(super) type PanelChartRequest = (String, u64, PanelChartInput);
 
@@ -296,8 +296,8 @@ impl PanelView {
                         let entry = self.markdown.entry(key.clone()).or_default();
                         entry.alive = true;
                         dirty |= entry.charts.sync(&text);
-                        for (id, source) in entry.charts.take_requests() {
-                            requests.push((key.clone(), id, source));
+                        for request in entry.charts.take_build_requests() {
+                            requests.push((key.clone(), request));
                         }
                     }
                     _ => {}
@@ -1542,20 +1542,22 @@ impl TuiState {
                     workbench,
                     id,
                     result,
+                    meta: Default::default(),
                 }));
             });
         }
-        for (workbench, id, source) in requests {
+        for (workbench, request) in requests {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
+            let id = request.id;
             app.background_runtime.spawn(async move {
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::gui::chart_block::build_chart(&source, Some(&background))
-                })
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
+                // 面板的块没有 Markdown 文件：`file=` / fetch 引用报出可读错误（面板图表保持内联）。
+                let (result, meta) =
+                    tokio::task::spawn_blocking(move || request.build(None, &background))
+                        .await
+                        .unwrap_or_else(|error| (Err(error.to_string()), Default::default()));
                 let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {
+                    meta,
                     workbench,
                     id,
                     result,

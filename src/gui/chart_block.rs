@@ -4,8 +4,10 @@
 //! 并在后台解析 spec（补宿主主题背景）、构建 `termchart::Chart`；Live Panel 的图表块经
 //! `panel::sync::build_panel_chart` 复用同一个 spec 解析。
 
+use std::path::{Path, PathBuf};
 use termchart::json::map_insert;
 use termchart::opts::Obj;
+use termchart::source::{Dep, FenceAttrs, Origin};
 use termchart::{Chart, Opt};
 
 /// spec 没写 `height` 时图表占用的行数。
@@ -193,6 +195,72 @@ pub(crate) fn build_chart(source: &str, background: Option<&str>) -> Result<Char
     chart.set_stable_colors(false);
     chart.prepare().map_err(|error| error.to_string())?;
     Ok(chart)
+}
+
+/// 块引用的 spec 文件（围栏 info 的 `file=`），没有时为 `None`。
+///
+/// 适用场景：标题栏显示文件名、决定是否需要解析外部文件。示例：`chart file=a.json` -> `Some("a.json")`。
+pub(crate) fn fence_file(info: &str) -> Option<String> {
+    termchart::source::fence_attrs(info).file
+}
+
+/// Markdown 文件的引用根：在某个 workspace 里时为最深的那个 workspace 根，否则只有 Markdown 所在目录。
+///
+/// 只做路径比较（不访问文件系统），可在事件处理里调用；规范化与越界检查在后台解析时做。
+pub(crate) fn chart_origin<'a>(
+    markdown_file: Option<&Path>,
+    workspaces: impl IntoIterator<Item = &'a Path>,
+) -> Option<Origin> {
+    let file = markdown_file?;
+    let workspace = workspaces
+        .into_iter()
+        .filter(|root| !root.as_os_str().is_empty() && file.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .map(PathBuf::from);
+    Some(Origin {
+        file: file.to_path_buf(),
+        workspace,
+    })
+}
+
+/// 解析引用（`file=`、fetch 数据）后构建的结果。
+pub(crate) struct ResolvedChart {
+    /// 已 prepare 的图表或可读错误（带文件名与原因）。
+    pub result: Result<Chart, String>,
+    /// 读过的外部文件（出错时也有）：宿主观察它们，改动后重新构建。
+    pub deps: Vec<Dep>,
+    /// 用了 `file=` 时，合成后 spec 的顶层尺寸（块内容里不一定写了 `height`）。
+    pub size: Option<SpecSizeHint>,
+    /// 合成后 spec 文本的长度（morph 上限按它算）。
+    pub spec_len: usize,
+}
+
+/// 解析块引用的外部文件并构建图表（同步 IO + prepare，只在后台线程调用）。
+///
+/// 没有引用时与 [`build_chart`] 完全相同。示例：`chart file=charts/a.json` + 空内容 -> 读文件构建。
+pub(crate) fn build_chart_resolved(
+    source: &str,
+    info: &str,
+    origin: Option<&Origin>,
+    background: Option<&str>,
+) -> ResolvedChart {
+    let attrs: FenceAttrs = termchart::source::fence_attrs(info);
+    let resolution = termchart::source::resolve(source, &attrs, origin);
+    let deps = resolution.deps;
+    match resolution.result {
+        Ok(spec) => ResolvedChart {
+            size: attrs.file.is_some().then(|| spec_size_hint(&spec)),
+            spec_len: spec.len(),
+            result: build_chart(&spec, background),
+            deps,
+        },
+        Err(message) => ResolvedChart {
+            result: Err(message),
+            deps,
+            size: None,
+            spec_len: source.len(),
+        },
+    }
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@ pub const SCHEMA: &str = include_str!("../../schema/spec.schema.json");
 pub struct Block {
     /// 内容第一行在文件里的行号（从 1 开始）。
     pub line: usize,
+    /// 围栏 info（`chart file=charts/a.json`）。
+    pub info: String,
     /// 块内容。
     pub source: String,
 }
@@ -21,7 +23,7 @@ pub struct Block {
 /// 长度不短于开始围栏（CommonMark）。`lang` 为 `chart` 时与 gsdv 预览的识别规则一致。
 pub fn fenced_blocks(markdown: &str, lang: &str) -> Vec<Block> {
     let mut out = Vec::new();
-    let mut open: Option<(char, usize, bool, usize, String)> = None;
+    let mut open: Option<(char, usize, bool, usize, String, String)> = None;
     for (i, line) in markdown.lines().enumerate() {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
@@ -36,10 +38,10 @@ pub fn fenced_blocks(markdown: &str, lang: &str) -> Vec<Block> {
                         .split_whitespace()
                         .next()
                         .is_some_and(|w| w.eq_ignore_ascii_case(lang));
-                    open = Some((c, fence_len, wanted, i + 2, String::new()));
+                    open = Some((c, fence_len, wanted, i + 2, String::new(), info.to_string()));
                 }
             }
-            Some((c, len, wanted, start, body)) => {
+            Some((c, len, wanted, start, body, info)) => {
                 let closes = indent <= 3
                     && fence_char == Some(*c)
                     && fence_len >= *len
@@ -48,6 +50,7 @@ pub fn fenced_blocks(markdown: &str, lang: &str) -> Vec<Block> {
                     if *wanted {
                         out.push(Block {
                             line: *start,
+                            info: std::mem::take(info),
                             source: std::mem::take(body),
                         });
                     }

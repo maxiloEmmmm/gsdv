@@ -3178,6 +3178,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
+            deps: Vec::new(),
         },
     );
     let job = |app: &mut GsdvGuiApp| {
@@ -3325,6 +3326,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
+            deps: Vec::new(),
         },
     );
     assert!(
@@ -3345,6 +3347,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
             id: id ^ 1,
             background: background.clone(),
             result: Err("stale".to_string()),
+            deps: Vec::new(),
         },
     );
     assert!(app.documents[0].markdown_preview_metrics.is_some());

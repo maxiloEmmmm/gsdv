@@ -153,3 +153,34 @@ fn report_exits_with_error_code_when_any_block_fails() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn check_block_resolves_file_references_relative_to_the_markdown() {
+    let dir = std::env::temp_dir().join(format!("gsdv-chart-check-ref-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bar.json"), BAR).unwrap();
+    let origin = termchart::source::Origin::for_cli(&dir.join("doc.md"));
+    let block = |info: &str, source: &str| ChartSource {
+        line: 3,
+        info: info.to_string(),
+        source: source.to_string(),
+    };
+    assert!(matches!(
+        check_block(&block("chart file=bar.json", ""), Some(&origin), 60),
+        Verdict::Ok { elements: 2, .. }
+    ));
+    match check_block(&block("chart file=nope.json", ""), Some(&origin), 60) {
+        Verdict::Error(message) => assert_eq!(message, "nope.json: file not found"),
+        other => panic!("{other:?}"),
+    }
+    // 块内容的语法错误仍按文件行号报告。
+    match check_block(
+        &block("chart file=bar.json", "{\n  \"title\": }"),
+        Some(&origin),
+        60,
+    ) {
+        Verdict::Error(message) => assert!(message.contains("第 4 行"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}

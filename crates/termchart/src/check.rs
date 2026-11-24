@@ -740,7 +740,7 @@ fn check_data(data: &Opt, path: &str) -> Result<(), SpecError> {
             if fetch && o.get("value").is_some_and(|v| v.str().is_some()) {
                 return Err(err(
                     &format!("{path}.type"),
-                    "termchart 不执行 fetch（远程数据由宿主加载）：把数据内联成 \"data\": [{...}, ...]",
+                    "fetch 数据由宿主读取（gsdv 预览与 chart-check 读 Markdown / spec 文件旁的本地文件）；这里没有经过宿主解析：在 gsdv 的 Markdown 里使用，或把数据内联成 \"data\": [{...}, ...]",
                 ));
             }
             if o.get("values").is_some() && o.get("value").is_none() {
