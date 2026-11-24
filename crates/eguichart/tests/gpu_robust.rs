@@ -516,3 +516,46 @@ fn state_change_in_a_skipped_frame_is_rerecorded_next_frame() {
         "hover after a skipped frame differs in {diff} bytes"
     );
 }
+
+/// 宿主（egui-wgpu）请求的 device 决定图表能不能走 GPU（§2.20 第 3 条）：GL 后端按 webgl2 下限请求 device，
+/// 能力检查必须拒绝并给出原因（gsdv 打印后走 CPU 路径）；原生后端（Metal / Vulkan / DX12）上必须通过。
+/// 用 egui-wgpu 自己的 `device_descriptor`，不开窗口也能复现应用的选择（`WGPU_BACKEND=gl` 时走 GL 分支）。
+#[test]
+fn host_device_capability_check_matches_backend() {
+    use eguichart::gpu::{egui_wgpu, wgpu};
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    if adapters.is_empty() {
+        println!("no wgpu adapter");
+        return;
+    }
+    adapters.sort_by_key(|a| {
+        let info = a.get_info();
+        eguichart::gpu::adapter_rank(info.device_type, info.backend)
+    });
+    let adapter = &adapters[0];
+    let info = adapter.get_info();
+    let setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    let descriptor = (setup.device_descriptor)(adapter);
+    let (device, _queue) =
+        pollster::block_on(adapter.request_device(&descriptor)).expect("egui-wgpu host device");
+    let host = ChartGpu::check_capabilities(adapter, &device);
+    println!("{} ({:?}): host device {host:?}", info.name, info.backend);
+    if info.backend == wgpu::Backend::Gl {
+        let reason = host.expect_err("GL host device must fall back to the CPU path");
+        assert!(
+            reason.contains(&info.name),
+            "reason names the adapter: {reason}"
+        );
+    } else {
+        host.expect("native backend host device supports the chart GPU backend");
+    }
+    // webgl2 下限的 device 在任何后端上都被拒绝。
+    let (limited, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+        ..Default::default()
+    }))
+    .expect("webgl2-limited device");
+    assert!(ChartGpu::check_capabilities(adapter, &limited).is_err());
+}

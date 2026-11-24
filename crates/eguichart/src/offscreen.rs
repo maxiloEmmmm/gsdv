@@ -71,19 +71,24 @@ impl Offscreen {
         }
     }
 
-    /// 用系统字体（macOS：Arial + 粗体 + 冰蓝 CJK 回退），与网页 sans-serif 更接近。找不到时保持默认。
+    /// 用系统字体（macOS：Arial + 粗体 + 冰蓝 CJK 回退；Linux：与 Arial 度量相同的 Liberation Sans），与网页
+    /// sans-serif 更接近。找不到时保持默认。
     pub fn with_system_fonts() -> Offscreen {
         let off = Offscreen::new();
         let mut defs = FontDefinitions::default();
         let try_load = |path: &str| std::fs::read(path).ok();
         let regular = [
             "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         ]
         .iter()
         .find_map(|p| try_load(p));
         let bold = [
             "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ]
         .iter()
@@ -92,6 +97,8 @@ impl Offscreen {
             "/System/Library/Fonts/Hiragino Sans GB.ttc",
             "/System/Library/Fonts/PingFang.ttc",
             "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
         ]
         .iter()
         .find_map(|p| try_load(p));
