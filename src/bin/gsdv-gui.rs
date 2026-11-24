@@ -237,13 +237,22 @@ fn install_self() -> Result<()> {
         return Ok(());
     }
     let current = std::env::current_exe().context("failed to resolve current executable")?;
-    install_agent_status_hook(&current)?;
-    install_codex_hooks()?;
-    install_claude_hooks()?;
-    install_chart_check_hook(&current)?;
-    install_gsdv_shim(&current)?;
-    install_agent_skills()?;
-    // 清理旧资源失败不影响启动（例如目录权限）：记下继续。
+    // 每一步失败都只记日志：只读的 ~/.claude/settings.json、~/.codex/hooks.json 或受管目录
+    // 不能让 gsdv 整个起不来（以前直接 exit 1）。没有 hook 时 agent 状态点不更新，其余照常。
+    // hook 脚本没写成功就不在 agent 配置里登记它：否则每次 hook 都会报 command not found。
+    if nonfatal(
+        "install agent status hook",
+        install_agent_status_hook(&current),
+    ) {
+        nonfatal("install codex hooks", install_codex_hooks());
+        nonfatal("install claude hooks", install_claude_hooks());
+    }
+    nonfatal(
+        "install chart-check hook",
+        install_chart_check_hook(&current),
+    );
+    nonfatal("install gsdv shim", install_gsdv_shim(&current));
+    nonfatal("install agent skills", install_agent_skills());
     nonfatal("remove retired assets", remove_retired_assets());
     Ok(())
 }

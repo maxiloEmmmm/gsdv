@@ -1553,7 +1553,7 @@ impl GuiTerminalHost {
                 command: launch_command.clone(),
                 launched_session_id: launched_session_id.clone(),
                 events: pty_events,
-                term: backend.term.clone(),
+                term: Arc::downgrade(&backend.term),
                 notifier: backend.notifier.0.clone(),
                 runtime_size: backend.runtime_size.clone(),
                 runtime_state: runtime_state.clone(),
@@ -1629,7 +1629,7 @@ impl GuiTerminalHost {
                 command: launch_command.clone(),
                 launched_session_id: None,
                 events: pty_events,
-                term: backend.term.clone(),
+                term: Arc::downgrade(&backend.term),
                 notifier: backend.notifier.0.clone(),
                 runtime_size: backend.runtime_size.clone(),
                 runtime_state: runtime_state.clone(),
@@ -2306,7 +2306,11 @@ struct TerminalRuntimeDrainer {
     /// alacritty event proxy 写入的原始 PTY event 队列。
     events: UnboundedReceiver<(u64, PtyEvent)>,
     /// alacritty emulator 状态，用于 OSC color query。
-    term: Arc<FairMutex<Term<TerminalEventProxy>>>,
+    ///
+    /// 必须是 `Weak`：`Term` 持有 event proxy，proxy 持有 `events` 的发送端。drainer 若持有
+    /// `Arc<Term>`，host 关闭后 channel 永远不会关闭，drainer 协程连同整个 `Term`（含
+    /// scrollback）和 event loop 的 kqueue/epoll fd 一起泄漏——每关一个 workspace/agent 漏一份。
+    term: std::sync::Weak<FairMutex<Term<TerminalEventProxy>>>,
     /// 写入 alacritty event loop 的消息发送端。
     notifier: alacritty_terminal::event_loop::EventLoopSender,
     /// 最新 terminal 尺寸。
@@ -2359,7 +2363,8 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
                 .lock()
                 .map(|mode| *mode)
                 .unwrap_or(gui_theme::ThemeMode::Dark);
-            if let Some(response) = terminal_color_response(&drainer.term, index, &*formatter, mode)
+            if let Some(term) = drainer.term.upgrade()
+                && let Some(response) = terminal_color_response(&term, index, &*formatter, mode)
             {
                 Notifier(drainer.notifier.clone()).notify(response.into_bytes());
             } else {

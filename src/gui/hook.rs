@@ -371,6 +371,59 @@ pub(crate) fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// 删除目录里已退出进程留下的 `<pid>.sock`（gsdv 退出时不会清理 socket 文件）。
+///
+/// 只删文件名是 `<pid>.sock`、且该 pid 已不存在的 socket；仍在运行的 gsdv（包括旧版本）
+/// 不受影响。返回删除的数量。
+#[cfg(unix)]
+pub(crate) fn sweep_stale_sockets(dir: &Path) -> usize {
+    sweep_stale_sockets_with(dir, pid_is_alive)
+}
+
+#[cfg(unix)]
+pub(crate) fn sweep_stale_sockets_with(dir: &Path, alive: impl Fn(u32) -> bool) -> usize {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let own = std::process::id();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".sock"))
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let is_socket = entry
+            .file_type()
+            .is_ok_and(|file_type| file_type.is_socket());
+        if !is_socket || pid == own || alive(pid) {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// pid 是否仍存在（`kill(pid, 0)`；EPERM 也算存在）。
+#[cfg(unix)]
+fn pid_is_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: 信号 0 只做存在性 / 权限检查，不发送信号。
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// 在私有目录里新建文件：`create_new` + `O_NOFOLLOW`，不跟随也不覆盖已有路径。
 pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();

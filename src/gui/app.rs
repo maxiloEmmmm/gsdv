@@ -1692,11 +1692,11 @@ impl FsWatcherService {
 ///
 /// Example: `target` under a workspace -> excluded before notify sees it.
 fn normalize_workspace_watch_spec(spec: &WorkspaceWatchSpec) -> WorkspaceWatchSpec {
-    let root = comparable_watch_path(&spec.root);
+    let root = canonical_watch_path(&spec.root);
     let opened_dirs = spec
         .opened_dirs
         .iter()
-        .map(|path| comparable_watch_path(path))
+        .map(|path| canonical_watch_path(path))
         .filter(|path| path.is_dir())
         .filter(|path| {
             // 触发条件：workspace root 很大且含 target/node_modules。
@@ -1706,6 +1706,14 @@ fn normalize_workspace_watch_spec(spec: &WorkspaceWatchSpec) -> WorkspaceWatchSp
         })
         .collect::<BTreeSet<_>>();
     WorkspaceWatchSpec { root, opened_dirs }
+}
+
+/// 注册与匹配用的真实路径：macOS FSEvents 总是上报解析过符号链接的路径（`/tmp` ->
+/// `/private/tmp`、`/var` -> `/private/var`、软链接进来的项目目录），workspace 路径不解析就
+/// 永远匹配不上，外部改动不会刷新 outline / 预览。解析失败（目录已不存在）时退回原路径。
+fn canonical_watch_path(path: &Path) -> PathBuf {
+    let path = comparable_watch_path(path);
+    std::fs::canonicalize(&path).unwrap_or(path)
 }
 
 /// Returns whether a filesystem event belongs to one workspace watch scope.

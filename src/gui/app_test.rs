@@ -3460,6 +3460,51 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
     );
 }
 
+/// TUI 只在 render_dirty 时出帧：外部增删文件刷新 outline 后必须标脏，不能等下一次按键。
+#[test]
+fn outline_refresh_result_marks_render_dirty() {
+    let ctx = egui::Context::default();
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+    });
+    app.render_dirty = false;
+    let workspace_path = app.workspaces[0].path.clone();
+    app.handle_app_event(
+        &ctx,
+        AppEvent::WorkspaceOutlineRefreshed {
+            index: 0,
+            workspace_path,
+            outline: Vec::new(),
+            selected_file: None,
+        },
+    );
+    assert!(app.render_dirty);
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_spec_resolves_symlinked_workspace_root_so_events_match() {
+    let base = std::env::temp_dir().join(format!("gsdv-watch-symlink-{}", std::process::id()));
+    let real = base.join("real");
+    let link = base.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let spec = normalize_workspace_watch_spec(&WorkspaceWatchSpec {
+        root: link.clone(),
+        opened_dirs: BTreeSet::from([link.clone()]),
+    });
+    // FSEvents / inotify report the resolved path of the watched directory.
+    let event_path = std::fs::canonicalize(&real).unwrap().join("notes.md");
+    assert!(workspace_watch_spec_matches(&spec, &event_path));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Verifies headings inside report-layout columns stay in the outline, in document order,
 /// and that each outline entry gets a rendered jump offset.
 #[test]

@@ -756,6 +756,8 @@ impl GsdvGuiApp {
                 {
                     current.outline = outline;
                     current.selected_file = selected_file;
+                    // TUI 只在标脏后出帧：外部增删文件后列表不能等到下一次按键才更新。
+                    self.mark_render_dirty();
                 }
                 self.sync_fs_watches();
                 if self.pending_outline_refreshes.remove(&index) {
@@ -775,6 +777,7 @@ impl GsdvGuiApp {
                     scanned_sub_workflows,
                     result,
                 );
+                self.mark_render_dirty();
             }
             AppEvent::WorkspaceAddPrepared { result } => {
                 self.apply_workspace_add_result(ctx, result);
