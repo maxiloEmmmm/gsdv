@@ -10,6 +10,15 @@ panel's strength is mixing block types, each carrying the part it shows best:
 | options or components side by side | `table` |
 | a few key numbers (limits, sizes, counts, before / after) | `stat` cards in a `row` |
 | any series of numbers: latencies, sizes, counts, shares, timelines | `chart` (bar, line, pie…; see gsdv-chart) |
+| a hierarchy: module / package tree, what a size or time is made of | `chart` with `tree`, `partition` or `treemap` |
+| a volume moving between stages: request routing, funnel, budget split | `chart` with `sankey` |
+| who talks to / depends on whom, without a direction or order | `chart` with `forceGraph` |
+| how strongly each pair is linked: co-changes, traffic between teams | `chart` with `chord` |
+
+The relation specs (verified in a ~55-column TUI panel and the GUI) are in gsdv-chart's
+`relations.md`; keep them to about 4–12 nodes. A directed flowchart or sequence diagram is not
+available as a chart yet (`forceGraph` has no arrows or ranks): show the order as `steps`, and the
+parties as a `table`.
 
 A typical explanation layout, verified in the TUI and GUI panel (numbers here are illustrative):
 

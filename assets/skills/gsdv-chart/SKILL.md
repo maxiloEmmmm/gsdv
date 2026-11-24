@@ -21,7 +21,8 @@ whose info string is `chart` as a live chart; the block holds one AntV G2 v5 JSO
 1. One strict-JSON object per block (double quotes, no comments, no trailing commas).
 2. `type` is a G2 mark. Bars, columns, histograms, pies, donuts → `interval`. Scatter, bubble →
    `point`. Also `line`, `area`, `cell` (heatmap), `boxplot`, `text`, `lineY`/`lineX` (reference
-   lines), `gauge`. Several layers → `"type": "view"` with `children` (they inherit data/encode).
+   lines), `gauge`; relations: `tree`, `partition`, `treemap`, `sankey`, `forceGraph`, `chord` (see
+   `relations.md`). Several layers → `"type": "view"` with `children` (they inherit data/encode).
 3. Inline data rows: `"data": [{"month": "Jan", "sales": 3}, ...]` (or a local file, see `files.md`; never URLs). Numbers as
    JSON numbers; dates as ISO strings (`"2026-11-03"`).
 4. `encode` maps channels to existing field names (exact case): `x`, `y`, `color` (series +
@@ -52,6 +53,9 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 - `patterns.md` — bar, stacked / grouped, top-N, line, pie / donut, histogram, wide rows, live updates.
 - `files.md` — specs and rows in files next to the Markdown (`file=`, `fetch` of csv / json).
 - `layout.md` — charts side by side in Markdown (`:::: row` / `::: col`).
+- `relations.md` — structure instead of amounts: hierarchy (`tree`, `partition`, `treemap`), flows
+  with volumes (`sankey`), who connects to whom (`forceGraph`), pairwise strength (`chord`), and
+  what is not available yet (directed flowcharts, sequence diagrams).
 - `chart-authoring.md` — the full guide: 20+ verified patterns, expression language, sizes, common
   mistakes.
 - `spec.schema.json` — JSON Schema of the spec.
