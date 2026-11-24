@@ -9,3 +9,6 @@ categories = ["visualization", "command-line-interface"]
 
 [dependencies]
 unicode-width = "0.2"
+
+[[example]]
+name = "render"

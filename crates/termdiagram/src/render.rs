@@ -1,0 +1,868 @@
+//! 终端渲染：把 [`Geometry`]（字符格单位）画进 [`Grid`]。
+//!
+//! 框线类形状（矩形、圆角、子图、片段）画进可合并的框线层，所以边接到节点边框处变成 `┬`、
+//! 穿过子图边框处变成 `┼`；斜边形状（菱形、平行四边形、梯形）用 `╱╲` 近似；文字最后画，
+//! 盖住线。
+
+use crate::geom::{Align, Geometry, LineKind, Marker, NodeShape, Paint, Point, Prim, ShapeKind};
+use crate::grid::{Grid, LineStyle, Pen, attr, dir};
+use crate::style::Rgb;
+use crate::text::Label;
+use unicode_width::UnicodeWidthStr;
+
+/// 终端配色。文字默认用终端前景色，线条用中间调，深浅背景都看得清。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    /// 节点边框。
+    pub node: Rgb,
+    /// 边。
+    pub edge: Rgb,
+    /// 子图边框。
+    pub cluster: Rgb,
+    /// 子图标题。
+    pub cluster_title: Rgb,
+    /// 边标签文字。
+    pub edge_label: Option<Rgb>,
+    /// 正文文字（`None` 为终端默认前景色）。
+    pub text: Option<Rgb>,
+    /// 序列图：参与者边框。
+    pub actor: Rgb,
+    /// 序列图：生命线。
+    pub lifeline: Rgb,
+    /// 序列图：消息线。
+    pub message: Rgb,
+    /// 序列图：便签边框。
+    pub note: Rgb,
+    /// 序列图：激活条。
+    pub activation: Rgb,
+    /// 序列图：片段框与标签。
+    pub fragment: Rgb,
+    /// 序列图：自动编号底色。
+    pub badge: Rgb,
+    /// 终端背景色（已知时用来混合 `rect` 背景块，使其变淡）。
+    pub background: Option<Rgb>,
+}
+
+impl Default for Theme {
+    fn default() -> Theme {
+        Theme {
+            node: Rgb(0x4f, 0x7f, 0xe6),
+            edge: Rgb(0x8a, 0x94, 0xa6),
+            cluster: Rgb(0x9a, 0xa4, 0xb2),
+            cluster_title: Rgb(0x6b, 0x8c, 0xeb),
+            edge_label: None,
+            text: None,
+            actor: Rgb(0x4f, 0x7f, 0xe6),
+            lifeline: Rgb(0x7a, 0x84, 0x94),
+            message: Rgb(0x8a, 0x94, 0xa6),
+            note: Rgb(0xc9, 0xa2, 0x27),
+            activation: Rgb(0x6b, 0x8c, 0xeb),
+            fragment: Rgb(0x8b, 0x7f, 0xd6),
+            badge: Rgb(0x25, 0x63, 0xeb),
+            background: None,
+        }
+    }
+}
+
+/// 画布尺寸（字符格）。
+pub fn grid_size(geom: &Geometry) -> (usize, usize) {
+    (
+        geom.width.ceil().max(0.0) as usize,
+        geom.height.ceil().max(0.0) as usize,
+    )
+}
+
+/// 把字符格单位的几何画进新画布。
+pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
+    let (w, h) = grid_size(geom);
+    let mut g = Grid::new(w, h);
+    for prim in &geom.prims {
+        match prim {
+            Prim::Shape {
+                rect, kind, paint, ..
+            } => {
+                let r = CellRect::from(rect);
+                draw_shape(&mut g, r, *kind, paint, theme);
+            }
+            Prim::Path {
+                points,
+                stroke,
+                start,
+                end,
+                role,
+            } => {
+                if stroke.kind == LineKind::Invisible || points.len() < 2 {
+                    continue;
+                }
+                let is_msg = matches!(role, crate::geom::Role::Message(_));
+                let default = if is_msg {
+                    theme.message
+                } else if matches!(role, crate::geom::Role::Lifeline(_)) {
+                    theme.lifeline
+                } else if matches!(role, crate::geom::Role::Fragment(_)) {
+                    theme.fragment
+                } else {
+                    theme.edge
+                };
+                let color = Some(stroke.color.unwrap_or(default));
+                let style = match stroke.kind {
+                    LineKind::Thick => LineStyle::Heavy,
+                    LineKind::Dotted => LineStyle::Dashed,
+                    _ if is_msg => LineStyle::Light,
+                    _ => LineStyle::Round,
+                };
+                draw_path(&mut g, points, style, color, *start, *end);
+            }
+            Prim::Text {
+                rect,
+                label,
+                align,
+                font,
+                color,
+                background,
+                role,
+            } => {
+                let r = CellRect::from(rect);
+                let fg = color.or(match role {
+                    crate::geom::Role::Cluster(_) => Some(theme.cluster_title),
+                    crate::geom::Role::EdgeLabel(_) => theme.edge_label,
+                    crate::geom::Role::Fragment(_) => Some(theme.fragment),
+                    _ => theme.text,
+                });
+                if *background {
+                    for y in r.y..r.y + r.h {
+                        for x in r.x..r.x + r.w {
+                            let c = g.cell(x.max(0) as usize, y.max(0) as usize);
+                            g.put(x, y, ' ', Pen { bg: c.bg, ..Pen::default() });
+                        }
+                    }
+                }
+                // 文字落在填色背景上而又没指定颜色时，挑一个对比色。
+                let center = g.cell(
+                    (r.x + r.w / 2).max(0) as usize,
+                    (r.y + r.h / 2).max(0) as usize,
+                );
+                let fg = match (fg, center.bg) {
+                    (None, Some(bg)) => Some(contrast(bg)),
+                    (fg, _) => fg,
+                };
+                let base = if font.bold { attr::BOLD } else { 0 };
+                draw_label(&mut g, r, label, *align, fg, base);
+            }
+        }
+    }
+    g
+}
+
+/// 取整后的格子矩形。
+#[derive(Debug, Clone, Copy)]
+struct CellRect {
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+}
+
+impl From<&crate::geom::Rect> for CellRect {
+    fn from(r: &crate::geom::Rect) -> CellRect {
+        let x = r.x.round() as i64;
+        let y = r.y.round() as i64;
+        CellRect {
+            x,
+            y,
+            w: (r.right().round() as i64 - x).max(0),
+            h: (r.bottom().round() as i64 - y).max(0),
+        }
+    }
+}
+
+impl CellRect {
+    fn r(&self) -> i64 {
+        self.x + self.w - 1
+    }
+    fn b(&self) -> i64 {
+        self.y + self.h - 1
+    }
+}
+
+fn pen(fg: Option<Rgb>) -> Pen {
+    Pen {
+        fg,
+        ..Pen::default()
+    }
+}
+
+/// 在填色背景上挑一个看得清的文字色。
+fn contrast(bg: Rgb) -> Rgb {
+    if bg.luma() > 0.55 {
+        Rgb(0x1f, 0x29, 0x37)
+    } else {
+        Rgb(0xf3, 0xf4, 0xf6)
+    }
+}
+
+fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: &Theme) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    let default_stroke = match kind {
+        ShapeKind::Cluster => theme.cluster,
+        ShapeKind::Note => theme.note,
+        ShapeKind::Activation => theme.activation,
+        ShapeKind::Fragment | ShapeKind::Group => theme.fragment,
+        ShapeKind::Actor
+        | ShapeKind::Boundary
+        | ShapeKind::Control
+        | ShapeKind::Entity => theme.actor,
+        _ => theme.node,
+    };
+    let fg = Some(paint.stroke.unwrap_or(default_stroke));
+    let line = if paint.dashed {
+        LineStyle::Dashed
+    } else if paint.stroke_width.is_some_and(|w| w >= 3.0) {
+        LineStyle::Heavy
+    } else {
+        LineStyle::Light
+    };
+    // 显式填色：先铺背景。
+    if let Some(fill) = paint.fill
+        && !paint.no_fill
+        && !matches!(kind, ShapeKind::Activation | ShapeKind::NumberBadge)
+    {
+        let fill = match (kind, theme.background) {
+            (ShapeKind::Block | ShapeKind::Group, Some(bg)) => fill.mix(bg, 0.55),
+            _ => fill,
+        };
+        fill_shape(g, r, kind, fill);
+    }
+    match kind {
+        ShapeKind::Node(shape) => draw_node(g, r, shape, fg, line),
+        ShapeKind::Cluster | ShapeKind::Fragment => g.frame(r.x, r.y, r.w, r.h, line, fg),
+        ShapeKind::Group => {
+            if paint.fill.is_none() {
+                g.frame(r.x, r.y, r.w, r.h, LineStyle::Dashed, fg);
+            }
+        }
+        ShapeKind::Block => {
+            if paint.fill.is_none() {
+                g.frame(r.x, r.y, r.w, r.h, LineStyle::Dashed, fg);
+            }
+        }
+        ShapeKind::Note => {
+            g.frame(r.x, r.y, r.w, r.h, LineStyle::Light, fg);
+            if r.w >= 3 && r.h >= 2 {
+                g.put(r.r(), r.y, '╮', pen(fg));
+            }
+        }
+        ShapeKind::Activation => {
+            let color = paint.fill.unwrap_or(theme.activation);
+            if r.w <= 2 {
+                for y in r.y..r.y + r.h {
+                    for x in r.x..r.x + r.w {
+                        g.put(x, y, '█', pen(Some(color)));
+                    }
+                }
+            } else {
+                g.frame(r.x, r.y, r.w, r.h, LineStyle::Light, Some(color));
+            }
+        }
+        ShapeKind::NumberBadge => {
+            g.tint(r.x, r.y, r.w, r.h, paint.fill.unwrap_or(theme.badge));
+        }
+        ShapeKind::Actor => draw_actor(g, r, fg),
+        ShapeKind::Boundary | ShapeKind::Control | ShapeKind::Entity => {
+            let glyphs = match kind {
+                ShapeKind::Boundary => "├○",
+                ShapeKind::Control => "↻",
+                _ => "○",
+            };
+            let w = UnicodeWidthStr::width(glyphs) as i64;
+            let cx = r.x + (r.w - w) / 2;
+            let cy = r.y + (r.h - 1) / 2;
+            g.text(cx, cy, glyphs, pen(fg), r.x + r.w);
+            if kind == ShapeKind::Entity && cy < r.b() {
+                g.hline(cx - 1, cx + 1, cy + 1, LineStyle::Light, fg);
+            }
+        }
+    }
+}
+
+fn fill_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, fill: Rgb) {
+    match kind {
+        ShapeKind::Node(NodeShape::Diamond | NodeShape::Hexagon) => {
+            let half = (r.h - 1) / 2;
+            for y in r.y..r.y + r.h {
+                let ind = ((y - r.y) - half).abs().min(half);
+                g.tint(r.x + ind, y, r.w - 2 * ind, 1, fill);
+            }
+        }
+        _ => g.tint(r.x, r.y, r.w, r.h, fill),
+    }
+}
+
+fn draw_actor(g: &mut Grid, r: CellRect, fg: Option<Rgb>) {
+    let cx = r.x + (r.w - 1) / 2;
+    let p = pen(fg);
+    if r.h >= 3 {
+        let top = r.y + (r.h - 3) / 2;
+        g.put(cx, top, '○', p);
+        g.put(cx - 1, top + 1, '╶', p);
+        g.put(cx, top + 1, '┼', p);
+        g.put(cx + 1, top + 1, '╴', p);
+        g.put(cx - 1, top + 2, '╱', p);
+        g.put(cx + 1, top + 2, '╲', p);
+    } else {
+        g.put(cx, r.y, '☺', p);
+    }
+}
+
+fn draw_node(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line: LineStyle) {
+    use NodeShape::*;
+    let p = pen(fg);
+    let (x, y, w, h, rr, b) = (r.x, r.y, r.w, r.h, r.r(), r.b());
+    let round = if line == LineStyle::Light {
+        LineStyle::Round
+    } else {
+        line
+    };
+    let small = w < 2 || h < 2;
+    match shape {
+        Text => {}
+        SmallCircle | FilledCircle | FramedCircle | CrossCircle if small => {
+            let ch = match shape {
+                SmallCircle | FilledCircle => '●',
+                FramedCircle => '◉',
+                _ => '⊗',
+            };
+            g.put(x + (w - 1) / 2, y + (h - 1) / 2, ch, p);
+        }
+        Fork => {
+            for xx in x..x + w {
+                g.put(xx, y + (h - 1) / 2, '━', p);
+            }
+        }
+        _ if small => g.put(x, y, '□', p),
+        Rect | DividedRect | WindowPane | BowRect | Flag | Bolt | CurvedTrapezoid
+        | NotchedPentagon | Hourglass | SlopedRect => {
+            g.frame(x, y, w, h, line, fg);
+            match shape {
+                DividedRect | WindowPane if h >= 4 => g.hline(x, rr, y + 1, line, fg),
+                _ => {}
+            }
+            if shape == WindowPane && w >= 4 {
+                g.vline(x + 1, y, b, line, fg);
+            }
+            if shape == SlopedRect {
+                g.put(x, y, '╱', p);
+            }
+        }
+        Round | Cloud => g.frame(x, y, w, h, round, fg),
+        Delay => {
+            g.frame(x, y, w, h, line, fg);
+            g.put(rr, y, '╮', p);
+            g.put(rr, b, '╯', p);
+        }
+        NotchedRect => {
+            g.frame(x, y, w, h, line, fg);
+            g.put(x, y, '╱', p);
+        }
+        TaggedRect => {
+            g.frame(x, y, w, h, line, fg);
+            g.put(rr, b, '◢', p);
+        }
+        Stadium => {
+            g.frame(x, y, w, h, round, fg);
+            for yy in y + 1..b {
+                g.put(x, yy, '(', p);
+                g.put(rr, yy, ')', p);
+            }
+        }
+        Circle | SmallCircle | FilledCircle | FramedCircle | CrossCircle | DoubleCircle => {
+            let inset = if shape == DoubleCircle { 2 } else { 1 };
+            g.hline(x + inset, rr - inset, y, round, fg);
+            g.hline(x + inset, rr - inset, b, round, fg);
+            g.put(x + inset, y, '╭', p);
+            g.put(rr - inset, y, '╮', p);
+            g.put(x + inset, b, '╰', p);
+            g.put(rr - inset, b, '╯', p);
+            for yy in y + 1..b {
+                g.put(x, yy, '(', p);
+                g.put(rr, yy, ')', p);
+                if shape == DoubleCircle {
+                    g.put(x + 1, yy, '(', p);
+                    g.put(rr - 1, yy, ')', p);
+                }
+            }
+        }
+        Subroutine => {
+            g.frame(x, y, w, h, line, fg);
+            if w >= 4 {
+                g.vline(x + 1, y, b, line, fg);
+                g.vline(rr - 1, y, b, line, fg);
+            }
+        }
+        LinedRect => {
+            g.frame(x, y, w, h, line, fg);
+            if w >= 3 {
+                g.vline(x + 1, y, b, line, fg);
+            }
+        }
+        Cylinder | LinedCylinder => {
+            g.frame(x, y, w, h, round, fg);
+            if h >= 3 {
+                g.hline(x, rr, y + 1, LineStyle::Dashed, fg);
+                g.put(x, y + 1, '├', p);
+                g.put(rr, y + 1, '┤', p);
+            }
+            if shape == LinedCylinder && h >= 5 {
+                g.hline(x + 1, rr - 1, y + 2, LineStyle::Dashed, fg);
+            }
+        }
+        HorizontalCylinder => {
+            g.frame(x, y, w, h, round, fg);
+            if w >= 3 {
+                g.vline(rr - 1, y, b, LineStyle::Dashed, fg);
+                g.put(rr - 1, y, '┬', p);
+                g.put(rr - 1, b, '┴', p);
+            }
+        }
+        Document | LinedDocument | TaggedDocument => {
+            g.frame(x, y, w, h, line, fg);
+            for xx in x + 1..rr {
+                g.put(xx, b, '~', p);
+            }
+            if shape == LinedDocument && w >= 3 {
+                g.vline(x + 1, y, b - 1, line, fg);
+            }
+        }
+        Documents | StackedRect => {
+            // 后面一层向右上错开一格。
+            g.frame(x + 1, y, w - 1, h - 1, line, fg);
+            g.fill(x + 1, y + 1, w - 2, h - 2, None);
+            g.frame(x, y + 1, w - 1, h - 1, line, fg);
+        }
+        Asymmetric => {
+            g.hline(x, rr, y, line, fg);
+            g.hline(x, rr, b, line, fg);
+            g.vline(rr, y, b, line, fg);
+            g.put(x, y, '╲', p);
+            g.put(x, b, '╱', p);
+            let mid = y + (h - 1) / 2;
+            for yy in y + 1..b {
+                g.put(x + 1, yy, if yy == mid { '>' } else { ' ' }, p);
+            }
+        }
+        Diamond | Hexagon | Braces => draw_pointy(g, r, shape, fg, line),
+        BraceLeft => {
+            g.put(x, y, '╭', p);
+            g.put(x, b, '╰', p);
+            for yy in y + 1..b {
+                g.put(x, yy, if yy == y + (h - 1) / 2 { '┤' } else { '│' }, p);
+            }
+        }
+        BraceRight => {
+            g.put(rr, y, '╮', p);
+            g.put(rr, b, '╯', p);
+            for yy in y + 1..b {
+                g.put(rr, yy, if yy == y + (h - 1) / 2 { '├' } else { '│' }, p);
+            }
+        }
+        LeanRight | LeanLeft | Trapezoid | TrapezoidTop | Triangle | FlippedTriangle => {
+            draw_slanted(g, r, shape, fg, line)
+        }
+    }
+}
+
+/// 菱形（`<` `>` 尖角）与六边形（`{` `}`）：上下边向内缩，越靠近中间越宽。
+fn draw_pointy(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line: LineStyle) {
+    let p = pen(fg);
+    let half = (r.h - 1) / 2;
+    let mid_odd = r.h % 2 == 1;
+    for row in 0..r.h {
+        let yy = r.y + row;
+        let ind = if shape == NodeShape::Diamond {
+            (row - half).abs().min(half)
+        } else if row == 0 || row == r.h - 1 {
+            1
+        } else {
+            0
+        };
+        let (l, rr) = (r.x + ind, r.x + r.w - 1 - ind);
+        if row == 0 || row == r.h - 1 {
+            g.hline(l, rr, yy, line, fg);
+            let (a, b) = if row == 0 { ('╱', '╲') } else { ('╲', '╱') };
+            g.put(l, yy, a, p);
+            g.put(rr, yy, b, p);
+            continue;
+        }
+        let (a, b) = if shape == NodeShape::Diamond {
+            if mid_odd && row == half {
+                ('<', '>')
+            } else if row < half || (!mid_odd && row == half) {
+                ('╱', '╲')
+            } else {
+                ('╲', '╱')
+            }
+        } else if r.h <= 3 || row == half {
+            ('{', '}')
+        } else {
+            ('│', '│')
+        };
+        g.put(l, yy, a, p);
+        g.put(rr, yy, b, p);
+    }
+}
+
+/// 平行四边形与梯形：左右边用斜线，每行错开一格。
+fn draw_slanted(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line: LineStyle) {
+    use NodeShape::*;
+    let p = pen(fg);
+    let n = r.h - 1;
+    for row in 0..r.h {
+        let yy = r.y + row;
+        let (l, lc, rr, rc) = match shape {
+            LeanRight => (r.x + n - row, '╱', r.x + r.w - 1 - row, '╱'),
+            LeanLeft => (r.x + row, '╲', r.x + r.w - 1 - n + row, '╲'),
+            Trapezoid | Triangle => (r.x + n - row, '╱', r.x + r.w - 1 - n + row, '╲'),
+            _ => (r.x + row, '╲', r.x + r.w - 1 - row, '╱'),
+        };
+        if row == 0 || row == r.h - 1 {
+            g.hline(l, rr, yy, line, fg);
+        }
+        g.put(l, yy, lc, p);
+        g.put(rr, yy, rc, p);
+    }
+}
+
+fn draw_label(g: &mut Grid, r: CellRect, label: &Label, align: Align, fg: Option<Rgb>, base: u8) {
+    let n = label.lines.len() as i64;
+    if n == 0 || r.w <= 0 {
+        return;
+    }
+    let top = r.y + ((r.h - n) / 2).max(0);
+    for (i, line) in label.lines.iter().enumerate() {
+        let yy = top + i as i64;
+        if yy >= r.y + r.h.max(n) {
+            break;
+        }
+        let lw: i64 = line
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.text.as_str()) as i64)
+            .sum();
+        let mut x = match align {
+            Align::Left => r.x,
+            Align::Center => r.x + ((r.w - lw) / 2).max(0),
+            Align::Right => r.x + (r.w - lw).max(0),
+        };
+        let max_x = (r.x + r.w).max(x + lw.min(r.w));
+        for span in line {
+            let mut a = base;
+            if span.bold {
+                a |= attr::BOLD;
+            }
+            if span.italic {
+                a |= attr::ITALIC;
+            }
+            let pen = Pen {
+                fg: if span.code { fg.or(Some(Rgb(0xd9, 0x77, 0x06))) } else { fg },
+                bg: None,
+                attrs: a,
+            };
+            x = g.text(x, yy, &span.text, pen, max_x);
+        }
+    }
+}
+
+/// 一条折线经过的格子（按顺序），以及起点 / 终点是否落在格子边界上（接节点边框）。
+fn path_cells(points: &[Point]) -> Vec<(i64, i64)> {
+    let mut cells: Vec<(i64, i64)> = Vec::new();
+    let push = |c: (i64, i64), cells: &mut Vec<(i64, i64)>| {
+        if cells.last() != Some(&c) {
+            // 斜线段：补成先横后竖，保证相邻格四连通。
+            if let Some(&(px, py)) = cells.last()
+                && px != c.0
+                && py != c.1
+            {
+                cells.push((c.0, py));
+            }
+            cells.push(c);
+        }
+    };
+    for seg in points.windows(2) {
+        let (a, b) = (seg[0], seg[1]);
+        let horizontal = (a.y - b.y).abs() < 1e-6;
+        if horizontal {
+            let y = (a.y - 0.5).round() as i64;
+            let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+            let (c0, c1) = ((lo - 0.5).ceil() as i64, (hi - 0.5).floor() as i64);
+            if c1 < c0 {
+                continue;
+            }
+            let range: Vec<i64> = if a.x <= b.x {
+                (c0..=c1).collect()
+            } else {
+                (c0..=c1).rev().collect()
+            };
+            for x in range {
+                push((x, y), &mut cells);
+            }
+        } else {
+            let x = (a.x - 0.5).round() as i64;
+            let (lo, hi) = (a.y.min(b.y), a.y.max(b.y));
+            let (c0, c1) = ((lo - 0.5).ceil() as i64, (hi - 0.5).floor() as i64);
+            if c1 < c0 {
+                continue;
+            }
+            let range: Vec<i64> = if a.y <= b.y {
+                (c0..=c1).collect()
+            } else {
+                (c0..=c1).rev().collect()
+            };
+            for yy in range {
+                push((x, yy), &mut cells);
+            }
+        }
+    }
+    cells
+}
+
+fn dir_between(a: (i64, i64), b: (i64, i64)) -> u8 {
+    match (b.0 - a.0, b.1 - a.1) {
+        (0, -1) => dir::N,
+        (1, 0) => dir::E,
+        (0, 1) => dir::S,
+        (-1, 0) => dir::W,
+        _ => 0,
+    }
+}
+
+fn opposite(d: u8) -> u8 {
+    match d {
+        dir::N => dir::S,
+        dir::S => dir::N,
+        dir::E => dir::W,
+        dir::W => dir::E,
+        _ => 0,
+    }
+}
+
+fn step(c: (i64, i64), d: u8) -> (i64, i64) {
+    match d {
+        dir::N => (c.0, c.1 - 1),
+        dir::S => (c.0, c.1 + 1),
+        dir::E => (c.0 + 1, c.1),
+        dir::W => (c.0 - 1, c.1),
+        _ => c,
+    }
+}
+
+/// 端点外侧的方向：端点在格子边界上时，朝边界那一侧。
+fn outward(point: Point, cell: (i64, i64), along: u8) -> u8 {
+    let (cx, cy) = (cell.0 as f64 + 0.5, cell.1 as f64 + 0.5);
+    let d = match along {
+        dir::N | dir::S => point.y - cy,
+        _ => point.x - cx,
+    };
+    if d.abs() < 0.25 {
+        return 0;
+    }
+    match along {
+        dir::N | dir::S => {
+            if d < 0.0 {
+                dir::N
+            } else {
+                dir::S
+            }
+        }
+        _ => {
+            if d < 0.0 {
+                dir::W
+            } else {
+                dir::E
+            }
+        }
+    }
+}
+
+fn draw_path(
+    g: &mut Grid,
+    points: &[Point],
+    style: LineStyle,
+    fg: Option<Rgb>,
+    start: Marker,
+    end: Marker,
+) {
+    let cells = path_cells(points);
+    if cells.is_empty() {
+        return;
+    }
+    let n = cells.len();
+    // 每格的方向位。
+    for i in 0..n {
+        let mut bits = 0;
+        if i > 0 {
+            bits |= dir_between(cells[i], cells[i - 1]);
+        }
+        if i + 1 < n {
+            bits |= dir_between(cells[i], cells[i + 1]);
+        }
+        let first_dir = if n > 1 {
+            dir_between(cells[0], cells[1])
+        } else {
+            axis_of(points)
+        };
+        if i == 0 {
+            let out = outward(points[0], cells[0], first_dir);
+            bits |= connect_out(g, cells[0], out, style, fg);
+            if bits == 0 {
+                bits = first_dir | opposite(first_dir);
+            }
+        }
+        if i == n - 1 {
+            let last_dir = if n > 1 {
+                dir_between(cells[n - 1], cells[n - 2])
+            } else {
+                axis_of(points)
+            };
+            let out = outward(points[points.len() - 1], cells[n - 1], last_dir);
+            bits |= connect_out(g, cells[n - 1], out, style, fg);
+            if bits == 0 {
+                bits = last_dir | opposite(last_dir);
+            }
+        }
+        g.line_bits(cells[i].0, cells[i].1, bits, style, fg);
+    }
+    let p = pen(fg);
+    let travel_end = travel(points, true);
+    let travel_start = travel(points, false);
+    if let Some(ch) = marker_glyph(end, travel_end) {
+        g.put(cells[n - 1].0, cells[n - 1].1, ch, p);
+    }
+    if let Some(ch) = marker_glyph(start, travel_start) {
+        g.put(cells[0].0, cells[0].1, ch, p);
+    }
+}
+
+/// 单格折线的走向（取第一段）。
+fn axis_of(points: &[Point]) -> u8 {
+    let (a, b) = (points[0], points[points.len() - 1]);
+    if (a.y - b.y).abs() > (a.x - b.x).abs() {
+        dir::S
+    } else {
+        dir::E
+    }
+}
+
+/// 端点贴着框线时，把框线那一格也接上（`┬` / `├`），返回本格朝外的方向位。
+fn connect_out(g: &mut Grid, cell: (i64, i64), out: u8, style: LineStyle, fg: Option<Rgb>) -> u8 {
+    if out == 0 {
+        return 0;
+    }
+    let nb = step(cell, out);
+    let bits = g.bits_at(nb.0, nb.1);
+    // 只接到与走向垂直的框线上（横框线接竖线）。
+    let perpendicular = match out {
+        dir::N | dir::S => bits & (dir::E | dir::W) != 0,
+        _ => bits & (dir::N | dir::S) != 0,
+    };
+    if perpendicular {
+        let st = if style == LineStyle::Round {
+            LineStyle::Light
+        } else {
+            style
+        };
+        let _ = fg;
+        g.line_bits(nb.0, nb.1, opposite(out), st, None);
+        return out;
+    }
+    0
+}
+
+/// 端点处的行进方向：`at_end` 为真时是最后一段朝终点的方向，否则是第一段朝起点的反方向。
+fn travel(points: &[Point], at_end: bool) -> u8 {
+    let n = points.len();
+    let (a, b) = if at_end {
+        (points[n - 2], points[n - 1])
+    } else {
+        (points[1], points[0])
+    };
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    if dx.abs() >= dy.abs() {
+        if dx >= 0.0 { dir::E } else { dir::W }
+    } else if dy >= 0.0 {
+        dir::S
+    } else {
+        dir::N
+    }
+}
+
+fn marker_glyph(marker: Marker, travel: u8) -> Option<char> {
+    Some(match marker {
+        Marker::None => return None,
+        Marker::Arrow => match travel {
+            dir::N => '▲',
+            dir::S => '▼',
+            dir::W => '◀',
+            _ => '▶',
+        },
+        Marker::OpenArrow => match travel {
+            dir::N => '^',
+            dir::S => 'v',
+            dir::W => '<',
+            _ => '>',
+        },
+        Marker::Cross => '×',
+        Marker::Circle => '●',
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{Rect, Role, Stroke};
+
+    #[test]
+    fn edge_from_box_bottom_joins_border_and_ends_in_arrow() {
+        let geom = Geometry {
+            width: 7.0,
+            height: 7.0,
+            prims: vec![
+                Prim::Shape {
+                    rect: Rect::new(0.0, 0.0, 7.0, 3.0),
+                    kind: ShapeKind::Node(NodeShape::Rect),
+                    paint: Paint::default(),
+                    role: Role::Node(0),
+                },
+                Prim::Path {
+                    points: vec![Point::new(3.5, 3.0), Point::new(3.5, 6.0)],
+                    stroke: Stroke::default(),
+                    start: Marker::None,
+                    end: Marker::Arrow,
+                    role: Role::Edge(0),
+                },
+            ],
+        };
+        let g = draw(&geom, &Theme::default());
+        assert_eq!(g.row_text(2), "└──┬──┘");
+        assert_eq!(g.row_text(3), "   │");
+        assert_eq!(g.row_text(5), "   ▼");
+    }
+
+    #[test]
+    fn diamond_has_pointy_sides() {
+        let geom = Geometry {
+            width: 8.0,
+            height: 3.0,
+            prims: vec![Prim::Shape {
+                rect: Rect::new(0.0, 0.0, 8.0, 3.0),
+                kind: ShapeKind::Node(NodeShape::Diamond),
+                paint: Paint::default(),
+                role: Role::Node(0),
+            }],
+        };
+        let g = draw(&geom, &Theme::default());
+        assert_eq!(g.row_text(0), " ╱────╲");
+        assert_eq!(g.row_text(1), "<      >");
+        assert_eq!(g.row_text(2), " ╲────╱");
+    }
+}
