@@ -419,7 +419,7 @@ fn chart_update_animation_keeps_requesting_frames_while_drawn() {
         {"id": "m", "type": "md", "text": "```chart\n{\"type\":\"interval\",\"data\":[{\"k\":\"a\",\"v\":1}],\"encode\":{\"x\":\"k\",\"y\":\"v\"}}\n```\n"}
     ]})]);
     let mut view = PanelView::default();
-    let mut build_all = |view: &mut PanelView, rev: u64, panels: &WorkspacePanels| {
+    let build_all = |view: &mut PanelView, rev: u64, panels: &WorkspacePanels| {
         let mut requests = Vec::new();
         let mut builds = Vec::new();
         view.sync(
