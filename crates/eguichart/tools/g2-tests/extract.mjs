@@ -15,6 +15,12 @@ const category = process.argv[2] || 'static';
 const esbuild = await import(pathToFileURL(`${HARNESS}/node_modules/esbuild/lib/main.js`).href);
 const { csvParse, tsvParse, autoType } = await import(pathToFileURL(`${HARNESS}/node_modules/d3-dsv/dist/d3-dsv.mjs`).href);
 const TOOLS = path.dirname(new URL(import.meta.url).pathname);
+// 回调引用的闭包变量（测试函数里的局部辅助函数、常量）：termchart 转换工具的 jsfree.mjs 找自由变量，
+// 测试函数的每个 `return` 前插入作用域取值函数，值写进 `{__fn, __env}`（resolve.mjs / convert.mjs 内联）。
+// 工具目录可以是仓库里的（termchart/tools/g2-examples 在 ../../../termchart/…），也可以是拷到 HARNESS 下的一份。
+const jsfreePath = [`${TOOLS}/jsfree.mjs`, `${TOOLS}/../../../termchart/tools/g2-examples/jsfree.mjs`].find((p) => fs.existsSync(p));
+const jsfree = jsfreePath ? await import(pathToFileURL(jsfreePath).href) : null;
+const acorn = await import(pathToFileURL(`${HARNESS}/node_modules/acorn/dist/acorn.mjs`).href).catch(() => null);
 for (const d of ['build', 'specs', 'resolved']) fs.mkdirSync(`${WORK}/${d}`, { recursive: true });
 
 const plots = `${G2}/__tests__/plots/${category}`;
@@ -53,9 +59,75 @@ export async function tsv(u, row) { return tsvParse(fs.readFileSync(local(u), 'u
 `);
 fs.writeFileSync(`${WORK}/stub-fecha.mjs`, `export const format = (d, f) => String(d); export default { format };`);
 
+// 测试函数（顶层的 `function x() { … return {…}; }`）里每个 `return` 前插入
+// `globalThis.__g2scope = (n) => { switch (n) { case 'a': return a; … } }`：名字是模块顶层与函数体顶层
+// 声明的变量、函数与参数（不含导入）。只插在块语句里的 return 前（`if (x) return y;` 这种不插）。
+function blockNames(body, out) {
+  for (const st of body) {
+    const d = st.type === 'ExportNamedDeclaration' ? st.declaration : st;
+    if (!d) continue;
+    if (d.type === 'VariableDeclaration') for (const x of d.declarations) jsfree.patternNames(x.id, out);
+    else if ((d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') && d.id) out.push(d.id.name);
+  }
+}
+function injectScopes(js) {
+  const ast = acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'module', allowAwaitOutsideFunction: true });
+  // 导入的名字（G2 / 工具库的函数，打包时换成了替身）不列：只内联测试文件自己定义的辅助函数与常量。
+  const top = [];
+  blockNames(ast.body, top);
+  // esbuild 转换后 `export function x` 变成顶层函数加末尾的 `export { x }`：只在导出的测试函数里插入。
+  const exported = new Set();
+  for (const st of ast.body) {
+    if (st.type !== 'ExportNamedDeclaration') continue;
+    if (st.declaration && st.declaration.id) exported.add(st.declaration.id.name);
+    for (const x of st.specifiers || []) exported.add(x.local.name);
+  }
+  const inserts = [];
+  for (const st of ast.body) {
+    const fn = st.type === 'ExportNamedDeclaration' ? st.declaration : st;
+    if (!fn || fn.type !== 'FunctionDeclaration' || !fn.id || !exported.has(fn.id.name) || fn.body.type !== 'BlockStatement') continue;
+    const names = [...top];
+    for (const p of fn.params) jsfree.patternNames(p, names);
+    blockNames(fn.body.body, names);
+    const walk = (node) => {
+      if (!node || typeof node.type !== 'string' || /Function/.test(node.type)) return;
+      if (node.type === 'BlockStatement' || node.type === 'SwitchCase') {
+        for (const x of node.body || node.consequent) if (x.type === 'ReturnStatement') inserts.push([x.start, names]);
+      }
+      for (const [k, v] of Object.entries(node)) {
+        if (k === 'type' || k === 'start' || k === 'end') continue;
+        if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && walk(x));
+        else if (v && typeof v === 'object') walk(v);
+      }
+    };
+    fn.body.body.forEach(walk);
+    for (const x of fn.body.body) if (x.type === 'ReturnStatement') inserts.push([x.start, names]);
+  }
+  if (!inserts.length) return null;
+  let out = js;
+  const seen = new Set();
+  for (const [at, list] of inserts.sort((x, y) => y[0] - x[0])) {
+    if (seen.has(at)) continue;
+    seen.add(at);
+    const names = [...new Set(list)].filter((n) => n !== 'arguments');
+    out = `${out.slice(0, at)}globalThis.__g2scope = (n) => { switch (n) { ${names.map((n) => `case ${JSON.stringify(n)}: return ${n};`).join(' ')} } };\n${out.slice(at)}`;
+  }
+  return out;
+}
+
 const plugin = {
   name: 'stubs',
   setup(b) {
+    if (jsfree && acorn) {
+      b.onLoad({ filter: /\.ts$/ }, async (a) => {
+        if (path.dirname(fs.realpathSync(a.path)) !== fs.realpathSync(plots)) return undefined;
+        const src = fs.readFileSync(a.path, 'utf8');
+        const { code } = await esbuild.transform(src, { loader: 'ts', format: 'esm', target: 'esnext' });
+        let js = null;
+        try { js = injectScopes(code); } catch { js = null; }
+        return js ? { contents: js, loader: 'js', resolveDir: path.dirname(a.path) } : undefined;
+      });
+    }
     b.onResolve({ filter: /\.\.\/\.\.\/\.\.\/src(\/.*)?$/ }, () => ({ path: `${WORK}/stub-src.mjs` }));
     b.onResolve({ filter: /^@antv\/g($|-)/ }, () => ({ path: `${WORK}/stub-src.mjs` }));
     b.onResolve({ filter: /^@antv\/g2-extension/ }, () => ({ path: `${WORK}/stub-src.mjs` }));
@@ -75,18 +147,61 @@ function require_resolve(name) {
   return path.join(`${HARNESS}/node_modules/${name}`, typeof entry === 'string' ? entry : 'index.js');
 }
 
-function ser(v, seen = new WeakSet()) {
-  if (typeof v === 'function') return { __fn: v.toString() };
+// 当前测试函数的作用域（`__g2scope`，导出函数返回后取下）。
+let scope = null;
+function envOf(src, depth) {
+  if (!scope || !jsfree || depth > 3) return undefined;
+  const node = jsfree.parseFn(src);
+  if (!node) return undefined;
+  const env = {};
+  for (const name of jsfree.freeVars(node)) {
+    if (name in globalThis || name === 'arguments') continue;
+    let value;
+    try { value = scope(name); } catch { continue; }
+    if (value === undefined) continue;
+    const s = ser(value, new WeakSet(), depth + 1);
+    // 太大的值（整份数据等）不内联。
+    if (s !== undefined && JSON.stringify(s ?? null).length <= 200000) env[name] = s;
+  }
+  return Object.keys(env).length ? env : undefined;
+}
+
+// 去掉插入的作用域取值语句（导出的测试函数本身也会被序列化，例如 HOM 的 mark 函数）。
+function stripScope(src) {
+  const tag = 'globalThis.__g2scope = ';
+  for (let at = src.indexOf(tag); at >= 0; at = src.indexOf(tag)) {
+    let i = src.indexOf('{', at);
+    for (let depth = 0; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}' && --depth === 0) break;
+    }
+    let end = i + 1;
+    if (src[end] === ';') end++;
+    while (src[end] === '\n' || src[end] === ' ') end++;
+    src = src.slice(0, at) + src.slice(end);
+  }
+  return src;
+}
+
+function ser(v, seen = new WeakSet(), depth = 0) {
+  if (typeof v === 'function') {
+    const src = stripScope(v.toString());
+    if (src.includes('[native code]')) return depth > 0 ? undefined : { __fn: src };
+    const env = envOf(src, depth);
+    return env ? { __fn: src, __env: env } : { __fn: src };
+  }
+  if (v instanceof Map) return { __map: [...v.entries()].map((e) => ser(e, seen, depth)) };
+  if (v instanceof Set) return { __set: [...v].map((x) => ser(x, seen, depth)) };
   if (v === null || typeof v !== 'object') return typeof v === 'number' && !Number.isFinite(v) ? null : v;
   if (v instanceof Date) return v.toISOString();
   if (ArrayBuffer.isView(v)) return Array.from(v);
   if (seen.has(v)) return { __cycle: true };
   seen.add(v);
   let out;
-  if (Array.isArray(v)) out = v.map((x) => ser(x, seen));
+  if (Array.isArray(v)) out = v.map((x) => ser(x, seen, depth));
   else {
     out = {};
-    for (const k of Object.keys(v)) out[k] = ser(v[k], seen);
+    for (const k of Object.keys(v)) out[k] = ser(v[k], seen, depth);
   }
   seen.delete(v);
   return out;
@@ -130,9 +245,12 @@ for (const f of files) {
     for (const [name, fn] of Object.entries(mod)) {
       if (typeof fn !== 'function') continue;
       try {
+        globalThis.__g2scope = undefined;
         let spec = await Promise.race([fn({}), new Promise((_, r) => setTimeout(() => r(new Error('timeout')), 5000))]);
+        scope = globalThis.__g2scope || null;
         if (!spec || typeof spec !== 'object') continue;
         spec = ser(spec);
+        scope = null;
         const { width = 640, height = 480 } = spec;
         spec = inlineData({ ...spec, width, height });
         fs.writeFileSync(`${WORK}/specs/${name}.json`, JSON.stringify({ options: spec, init: { width, height } }));
