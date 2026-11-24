@@ -193,43 +193,73 @@ pub fn build(
     })
 }
 
-/// DFS 去环：返回每条边是否反向。
+/// 去环（Eades–Lin–Smyth 贪心反馈弧集）：反复摘掉汇点（放到序列末尾）与源点（放到开头），
+/// 都没有时摘出度减入度最大的节点；按得到的序列，指向前面的边反向。平手按输入顺序，结果确定。
 fn break_cycles(n: usize, edges: &[LEdge]) -> Vec<bool> {
-    let mut out: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut out_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut in_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
     for (i, e) in edges.iter().enumerate() {
         if e.from != e.to {
-            out[e.from].push((e.to, i));
+            out_e[e.from].push((e.to, i));
+            in_e[e.to].push((e.from, i));
         }
     }
-    let mut reversed = vec![false; edges.len()];
-    // 0 未访问，1 在栈上，2 完成。
-    let mut state = vec![0u8; n];
-    for root in 0..n {
-        if state[root] != 0 {
-            continue;
-        }
-        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
-        state[root] = 1;
-        while let Some(top) = stack.last_mut() {
-            let v = top.0;
-            if top.1 < out[v].len() {
-                let (w, ei) = out[v][top.1];
-                top.1 += 1;
-                match state[w] {
-                    0 => {
-                        state[w] = 1;
-                        stack.push((w, 0));
-                    }
-                    1 => reversed[ei] = true,
-                    _ => {}
+    let mut outdeg: Vec<i64> = out_e.iter().map(|v| v.len() as i64).collect();
+    let mut indeg: Vec<i64> = in_e.iter().map(|v| v.len() as i64).collect();
+    let mut removed = vec![false; n];
+    let mut head: Vec<usize> = Vec::with_capacity(n);
+    let mut tail: Vec<usize> = Vec::with_capacity(n);
+    let mut left = n;
+    let remove =
+        |v: usize, removed: &mut Vec<bool>, outdeg: &mut Vec<i64>, indeg: &mut Vec<i64>| {
+            removed[v] = true;
+            for &(w, _) in &out_e[v] {
+                indeg[w] -= 1;
+            }
+            for &(u, _) in &in_e[v] {
+                outdeg[u] -= 1;
+            }
+        };
+    while left > 0 {
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for v in 0..n {
+                if !removed[v] && outdeg[v] == 0 {
+                    remove(v, &mut removed, &mut outdeg, &mut indeg);
+                    tail.push(v);
+                    left -= 1;
+                    progress = true;
                 }
-            } else {
-                state[v] = 2;
-                stack.pop();
+            }
+            for v in 0..n {
+                if !removed[v] && indeg[v] == 0 {
+                    remove(v, &mut removed, &mut outdeg, &mut indeg);
+                    head.push(v);
+                    left -= 1;
+                    progress = true;
+                }
             }
         }
+        if left == 0 {
+            break;
+        }
+        let v = (0..n)
+            .filter(|&v| !removed[v])
+            .max_by_key(|&v| (outdeg[v] - indeg[v], std::cmp::Reverse(v)))
+            .expect("还有节点");
+        remove(v, &mut removed, &mut outdeg, &mut indeg);
+        head.push(v);
+        left -= 1;
     }
-    reversed
+    let mut order = vec![0usize; n];
+    for (i, &v) in head.iter().chain(tail.iter().rev()).enumerate() {
+        order[v] = i;
+    }
+    edges
+        .iter()
+        .map(|e| e.from != e.to && order[e.from] > order[e.to])
+        .collect()
 }
 
 /// 分层：最长路径 + 向下拉；端口固定在两端。
