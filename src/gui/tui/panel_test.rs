@@ -488,3 +488,25 @@ fn indeterminate_progress_clock_advances() {
     let later = start + Duration::from_millis(500);
     assert!(progress_clock(later) > progress_clock(start));
 }
+
+#[test]
+fn md_blocks_render_mermaid_diagrams_through_the_shared_renderer() {
+    let md = "```mermaid\nsequenceDiagram\n  participant C as Client\n  participant S as Server\n  C->>S: hello\n  S-->>C: welcome\n```\n\n| step | ms |\n|---|---|\n| hello | 3 |\n";
+    let panels = panels_with(&[json!({"op": "layout", "blocks": [
+        {"id": "m", "type": "md", "text": md}
+    ]})]);
+    let mut view = PanelView::default();
+    sync_view(&mut view, 1, &panels);
+    let requests = std::mem::take(&mut view.diagram_requests);
+    assert_eq!(requests.len(), 1, "one background build for the diagram");
+    let (key, id, source) = &requests[0];
+    assert!(view.apply_diagram_built(key, *id, super::super::diagram::build_diagram(source)));
+    let screen = render(&panels, &mut view, (120, 40)).join("\n");
+    for needle in ["Client", "Server", "hello", "welcome", "step"] {
+        assert!(screen.contains(needle), "{needle} missing:\n{screen}");
+    }
+    assert!(
+        !screen.contains("sequenceDiagram"),
+        "rendered, not shown as code"
+    );
+}

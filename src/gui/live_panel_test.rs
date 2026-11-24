@@ -926,3 +926,35 @@ fn large_table_renders_only_visible_rows() {
     let painted = texts.matches("row-").count();
     assert!(painted > 0 && painted < 100, "painted {painted} rows");
 }
+
+#[test]
+fn panel_md_parse_lays_out_mermaid_blocks_in_the_background() {
+    let mut panels = WorkspacePanels::default();
+    let text = "```mermaid\nsequenceDiagram\n  C->>S: hello\n  S-->>C: ok\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+    apply(
+        &mut panels,
+        json!({"op": "layout", "blocks": [{"id": "explain", "type": "md", "text": text}]}),
+    );
+    let mut view = LivePanelView::default();
+    let mut requests = Vec::new();
+    view.sync(1, SCOPE, panels.visible(), &mut requests);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let request = requests.pop().unwrap();
+    // 后台任务：解析 + mermaid 布局（没有 egui 上下文时按估算字宽）。
+    let LivePanelViewEvent::MarkdownParsed { blocks, .. } = request.run("#ffffff") else {
+        panic!("expected parsed markdown");
+    };
+    let diagram = blocks
+        .iter()
+        .find_map(|block| match block {
+            markdown_preview::MarkdownBlock::Diagram(d) => Some(d),
+            _ => None,
+        })
+        .expect("mermaid block");
+    assert!(matches!(diagram.layout, Some(Ok(_))));
+    assert!(
+        blocks
+            .iter()
+            .any(|block| matches!(block, markdown_preview::MarkdownBlock::Table(_)))
+    );
+}
