@@ -914,3 +914,7 @@ fn error_lines(message: &str, width: u16) -> Vec<String> {
 #[cfg(test)]
 #[path = "chart_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "layout_test.rs"]
+mod layout_tests;

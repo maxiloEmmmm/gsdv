@@ -1,0 +1,103 @@
+Weekly service report
+This report uses gsdv's report layout: `:::: row` holds side
+-by-side `::: col` regions,
+`::: col 2` gives a column twice the width, and `::: box Tit
+le` draws a titled card. On a
+narrow pane the columns stack in order. Other Markdown rende
+rers show the `:::` lines as
+plain text and keep every word of the content.
+
+ chart                                       [Copy] [Source]
+ Tickets closed by team
+tickets
+ 50 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+    │ ▇▇▇▇▇▇▇▇▇▇▇▇
+    │ ████████████ ▃▃▃▃▃▃▃▃▃▃▃▃
+    │ ████████████ ████████████
+    │ ████████████ ████████████ ▄▄▄▄▄▄▄▄▄▄▄▄
+    │ ████████████ ████████████ ████████████ ▂▂▂▂▂▂▂▂▂▂▂▂
+  0 ┤ ████████████ ████████████ ████████████ ████████████
+    └──────┬────────────┬────────────┬────────────┬──────
+         Core          UI          Infra        Docs
+                                                     team
+
+ chart                                       [Copy] [Source]
+Daily active users
+users
+1600 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄⢀⣀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+     │                         ⢀⣀⡠⠤⠔⠒⠊⠉⠁ ⠑⢄
+     │                    ⢀⡠⠤⠒⠊⠁           ⠑⢄
+     │   ⣀⡠⠤⠒⠒⠉⠉⠉⠒⠒⠒⠒⠤⠤⠤⠒⠉⠁                  ⠑⢄
+     │⠒⠉⠉                                      ⠑⢄
+     │                                           ⠉⠑⠒⠢⠤⢄⣀⡀
+1000 ┤                                                  ⠈⠉
+     └┬───────┬────────┬────────┬───────┬────────┬────────
+    11-16   11-17    11-18    11-19   11-20    11-21   11-22
+                                                       day
+
+Latency
+
+What changed
+The edge cache rollout finished on Wednesday. Tail latency d
+ropped in every
+region, with Asia-Pacific seeing the largest improvement.
+• us: p95 down 6 ms after warm-up
+• eu: steady; the remaining spikes come from batch exports
+• ap: p95 down from 120 ms to under 90 ms
+Next week we move the export jobs off-peak and re-measure.
+
+ chart                                       [Copy] [Source]
+p95 latency (ms)
+                      ━ us  ━ eu  ━ ap
+ ms
+120 ┤⠉⠉⠑⠒⠒⠒⠢⠤⠤⠤⠤⣀⣀⣀⣀⡀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+    │               ⠈⠉⠉⠉⠉⠒⠒⠒⠒⠢⠤⠤⠤⠤⠤⣀⣀⣀⣀⣀⣀⡀
+    │                                    ⠈⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒⠒⠒⠢⠤⠤⠤
+    │
+    │                    ⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀
+    │⠉⠉⠉⠉⠉⠉⢑⣒⣒⣒⣒⣒⣒⣒⣒⣊⣉⣉⣉⣉                       ⠉⠉⠉⠉⠉⠉⠑⠒⠒⠒
+ 40 ┤⠉⠉⠉⠉⠉⠉⠁             ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠤⠤
+    └┬────────────┬────────────┬────────────┬─────────────
+     0            1            2            3             4
+                                                       day
+
+Capacity
+
+╭─ Storage by tier ────────────────────────────────────────╮
+│  chart                                   [Copy] [Source] │
+│ Used (TB)                                                │
+│  tb                                                      │
+│ 100 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄▂▂▂▂▂▂▂▂▂▂▂▂▂▂┄    │
+│     │                                 ██████████████     │
+│     │                                 ██████████████     │
+│     │                 ▄▄▄▄▄▄▄▄▄▄▄▄▄▄  ██████████████     │
+│   0 ┤ ▅▅▅▅▅▅▅▅▅▅▅▅▅▅  ██████████████  ██████████████     │
+│     └───────┬───────────────┬───────────────┬────────    │
+│            hot            warm            cold           │
+│                                                  tier    │
+│                                                          │
+│  chart                                   [Copy] [Source] │
+│ Share of spend                                           │
+│                  ■ hot  ■ warm  ■ cold                   │
+│                        ▗▄██████▄▖                        │
+│                      ▗████████████▖                      │
+│                     ▗██▀▜▀    ▀████▖                     │
+│                     ████▘      ▝████                     │
+│                     ████▖      ▗████                     │
+│                     ▝████▄    ▄████▘                     │
+│                      ▝████▟███████▘                      │
+│                        ▝▀▛█████▀▘                        │
+╰──────────────────────────────────────────────────────────╯
+
+╭─ Summary ────────────────────────────────────────────────╮
+│ Tier │ Used  │ Growth                                    │
+│ ─────┼───────┼───────                                    │
+│ hot  │ 12 TB │ +4%                                       │
+│ warm │ 30 TB │ +9%                                       │
+│ cold │ 85 TB │ +2%                                       │
+│ Warm storage grows fastest; plan a 20 TB expansion befor │
+│ e January.                                               │
+╰──────────────────────────────────────────────────────────╯
+
+Notes
+Plain Markdown continues below the layout as usual.

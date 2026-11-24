@@ -103,7 +103,8 @@ fn heading_offsets(markdown: &str, width: f32) -> Vec<f32> {
 
 #[test]
 fn headings_inside_columns_keep_document_order_for_outline() {
-    let markdown = "# Top\n\n:::: row\n::: col\n## Left\n:::\n::: col\n## Right\n:::\n::::\n\n## After\n";
+    let markdown =
+        "# Top\n\n:::: row\n::: col\n## Left\n:::\n::: col\n## Right\n:::\n::::\n\n## After\n";
     let wide = heading_offsets(markdown, 900.0);
     assert_eq!(wide.len(), 4, "one offset per outline entry");
     // 并排：左右两列标题同高，之后的标题在下面。
@@ -112,5 +113,8 @@ fn headings_inside_columns_keep_document_order_for_outline() {
     // 堆叠：按文档顺序递增。
     let narrow = heading_offsets(markdown, 400.0);
     assert_eq!(narrow.len(), 4);
-    assert!(narrow.windows(2).all(|pair| pair[0] < pair[1]), "{narrow:?}");
+    assert!(
+        narrow.windows(2).all(|pair| pair[0] < pair[1]),
+        "{narrow:?}"
+    );
 }

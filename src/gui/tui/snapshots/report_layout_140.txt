@@ -1,0 +1,55 @@
+Weekly service report
+This report uses gsdv's report layout: `:::: row` holds side-by-side `::: col` regions,
+`::: col 2` gives a column twice the width, and `::: box Title` draws a titled card. On a
+narrow pane the columns stack in order. Other Markdown renderers show the `:::` lines as
+plain text and keep every word of the content.
+
+ chart                                                [Copy] [Source]   chart                                                [Copy] [Source]
+ Tickets closed by team                                                Daily active users
+tickets                                                                users
+ 50 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      1600 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄⢀⣀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+    │ ▇▇▇▇▇▇▇▇▇▇▇▇▇▇                                                        │                              ⣀⣀⠤⠤⠔⠒⠒⠉⠉⠁ ⠑⠤⡀
+    │ ██████████████ ▃▃▃▃▃▃▃▃▃▃▃▃▃▃                                         │                        ⣀⡠⠤⠒⠊⠉             ⠈⠢⡀
+    │ ██████████████ ██████████████                                         │   ⣀⣀⠤⠤⠒⠒⠉⠉⠉⠑⠒⠒⠒⠒⠢⠤⠤⠤⠒⠊⠉                     ⠈⠑⢄
+    │ ██████████████ ██████████████ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄                          │⠒⠉⠉                                             ⠑⠢⡀
+    │ ██████████████ ██████████████ ██████████████ ▂▂▂▂▂▂▂▂▂▂▂▂▂▂           │                                                  ⠈⠉⠒⠒⠢⠤⠤⣀⣀⡀
+  0 ┤ ██████████████ ██████████████ ██████████████ ██████████████      1000 ┤                                                           ⠈⠉
+    └───────┬──────────────┬──────────────┬──────────────┬───────           └┬─────────┬─────────┬─────────┬─────────┬─────────┬──────────
+          Core            UI            Infra          Docs                11-16     11-17     11-18     11-19     11-20     11-21     11-22
+                                                             team                                                                      day
+
+Latency
+
+                                                                                               chart                         [Copy] [Source]
+                                                                                              p95 latency (ms)
+                                                                                                             ━ us  ━ eu  ━ ap
+What changed                                                                                   ms
+The edge cache rollout finished on Wednesday. Tail latency dropped in every                   120 ┤⠉⠉⠒⠒⠒⠤⠤⠤⣀⣀⣀⡀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+region, with Asia-Pacific seeing the largest improvement.                                         │           ⠈⠉⠉⠑⠒⠒⠒⠤⠤⠤⠤⣀⣀⣀⣀⣀
+• us: p95 down 6 ms after warm-up                                                                 │                           ⠉⠉⠉⠉⠑⠒⠒⠒⠒⠢⠤⠤
+• eu: steady; the remaining spikes come from batch exports                                        │
+• ap: p95 down from 120 ms to under 90 ms                                                         │              ⢀⣀⣀⣀⠤⠤⠤⠤⠤⠤⢄⣀⣀⣀⣀⣀⣀⡀
+Next week we move the export jobs off-peak and re-measure.                                        │⠉⠉⠉⠉⠉⣒⣒⣒⣒⣒⣒⣊⣉⣉⡁                ⠈⠉⠉⠉⠉⠑⠒⠒
+                                                                                               40 ┤⠉⠉⠉⠉⠉         ⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠑⠒⠒⠒⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤
+                                                                                                  └┬──────────────────┬───────────────────
+                                                                                                   0                  2                   4
+                                                                                                                                       day
+
+Capacity
+
+╭─ Storage by tier ───────────────────────────────────────────────────────────────╮  ╭─ Summary ───────────────────────────────────────────╮
+│  chart                  [Copy] [Source]   chart                 [Copy] [Source] │  │ Tier │ Used  │ Growth                               │
+│  Used (TB)                               Share of spend                         │  │ ─────┼───────┼───────                               │
+│   tb                                             ■ hot  ■ warm  ■ cold          │  │ hot  │ 12 TB │ +4%                                  │
+│  100 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄▂▂▂▂▂▂▂▂▂                   ▗▄██████▄▖               │  │ warm │ 30 TB │ +9%                                  │
+│      │                     █████████                 ▗████████████▖             │  │ cold │ 85 TB │ +2%                                  │
+│      │                     █████████                ▗██▀▜▀    ▀████▖            │  │ Warm storage grows fastest; plan a 20 TB expansion  │
+│      │           ▄▄▄▄▄▄▄▄▄ █████████                ████▘      ▝████            │  │ before January.                                     │
+│    0 ┤ ▅▅▅▅▅▅▅▅▅ █████████ █████████                ████▖      ▗████            │  ╰─────────────────────────────────────────────────────╯
+│      └─────┬─────────┬─────────┬────                ▝████▄    ▄████▘            │
+│           hot      warm      cold                    ▝████▟███████▘             │
+│                                 tier                   ▝▀▛█████▀▘               │
+╰─────────────────────────────────────────────────────────────────────────────────╯
+
+Notes
+Plain Markdown continues below the layout as usual.
