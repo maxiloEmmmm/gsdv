@@ -857,6 +857,17 @@ fn render_error(
     width: f32,
     mode: theme::ThemeMode,
 ) {
+    render_error_box(ui, &error_title(file), message, width, mode);
+}
+
+/// 内联错误框（chart 与 mermaid 块共用）：`title` 写明是哪个块，下面是折行的原因。
+pub(crate) fn render_error_box(
+    ui: &mut Ui,
+    title: &str,
+    message: &str,
+    width: f32,
+    mode: theme::ThemeMode,
+) {
     Frame::new()
         .fill(theme::danger_for(mode).gamma_multiply(0.08))
         .stroke(Stroke::new(
@@ -869,7 +880,7 @@ fn render_error(
             ui.set_width((width - 22.0).max(60.0));
             ui.add(
                 Label::new(
-                    RichText::new(error_title(file))
+                    RichText::new(title)
                         .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
                         .color(theme::danger_for(mode).gamma_multiply(0.8)),
                 )

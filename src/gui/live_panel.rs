@@ -533,11 +533,10 @@ impl LivePanelRequest {
                 }
             }
             LivePanelRequest::ParseMarkdown { key, hash, text } => {
-                LivePanelViewEvent::MarkdownParsed {
-                    key,
-                    hash,
-                    blocks: markdown_preview::parse(&text),
-                }
+                let mut blocks = markdown_preview::parse(&text);
+                // mermaid 块在后台布局（与文档预览同一个渲染器）。
+                crate::gui::markdown_diagram::layout_blocks(&mut blocks, fonts);
+                LivePanelViewEvent::MarkdownParsed { key, hash, blocks }
             }
         }
     }

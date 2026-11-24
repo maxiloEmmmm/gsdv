@@ -26,13 +26,13 @@ pub(crate) struct InlineSpan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MarkdownList {
     start: Option<u64>,
-    items: Vec<MarkdownListItem>,
+    pub(crate) items: Vec<MarkdownListItem>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MarkdownListItem {
     checked: Option<bool>,
-    blocks: Vec<MarkdownBlock>,
+    pub(crate) blocks: Vec<MarkdownBlock>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +82,8 @@ pub(crate) enum MarkdownBlock {
     },
     /// ```` ```chart ```` 围栏块（见 `markdown_chart`）。
     Chart(ChartBlock),
+    /// ```` ```mermaid ```` 围栏块（见 `markdown_diagram`）。
+    Diagram(crate::gui::markdown_diagram::DiagramBlock),
     /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `termframe::md_layout`）。
     Layout(layout::LayoutBlock),
 }
@@ -166,6 +168,7 @@ fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a 
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Chart(_)
+            | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -197,6 +200,7 @@ pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Ve
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Image { .. }
+            | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -242,6 +246,7 @@ pub(crate) fn decorate_images(
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Chart(_)
+            | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -611,6 +616,9 @@ fn end_tag(
                     Some(info) if chart_block::is_chart_fence(&info) => {
                         MarkdownBlock::Chart(chart_occurrences.block(&info, text))
                     }
+                    Some(info) if crate::gui::markdown_diagram::is_mermaid_fence(&info) => {
+                        MarkdownBlock::Diagram(crate::gui::markdown_diagram::DiagramBlock::new(text))
+                    }
                     language => MarkdownBlock::CodeBlock { language, text },
                 };
                 append_block(stack, block);
@@ -895,6 +903,11 @@ fn render_blocks_range(
                 Some(charts) => markdown_chart::render_chart_block(ui, chart, width, mode, charts),
                 None => render_code_block(ui, Some("chart"), &chart.source, width, mode),
             },
+            MarkdownBlock::Diagram(diagram) => {
+                ui.push_id(("markdown-diagram", diagram.id), |ui| {
+                    crate::gui::markdown_diagram::render_diagram_block(ui, diagram, width, mode);
+                });
+            }
             MarkdownBlock::Layout(block) => layout::render_layout(
                 ui,
                 block,
@@ -926,7 +939,10 @@ fn block_spacing(block: &MarkdownBlock) -> f32 {
         MarkdownBlock::List(_) => 6.0,
         MarkdownBlock::CodeBlock { .. } => 10.0,
         MarkdownBlock::Table(_) => 12.0,
-        MarkdownBlock::Image { .. } | MarkdownBlock::Chart(_) | MarkdownBlock::Layout(_) => 12.0,
+        MarkdownBlock::Image { .. }
+        | MarkdownBlock::Chart(_)
+        | MarkdownBlock::Diagram(_)
+        | MarkdownBlock::Layout(_) => 12.0,
         MarkdownBlock::Quote(_)
         | MarkdownBlock::FootnoteDefinition { .. }
         | MarkdownBlock::Rule => 8.0,

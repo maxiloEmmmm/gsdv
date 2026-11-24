@@ -344,11 +344,14 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
+        let fonts = ctx.clone();
         self.background_runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
                 let source_hash = markdown_text_hash(&text);
                 let outline_entries = markdown_outline_entries(&text);
-                let preview_blocks = markdown_preview::parse(&text);
+                let mut preview_blocks = markdown_preview::parse(&text);
+                // mermaid 块在后台布局（egui 字形测量），UI 线程只画。
+                markdown_diagram::layout_blocks(&mut preview_blocks, Some(&fonts));
                 (source_hash, outline_entries, preview_blocks)
             })
             .await;
@@ -405,12 +408,17 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
+        let fonts = self.app_repaint_ctx.clone();
         self.background_runtime.spawn(async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
-                Ok(text) => tokio::task::spawn_blocking(move || LoadedDocument {
-                    outline_entries: markdown_outline_entries(&text),
-                    preview_blocks: markdown_preview::parse(&text),
-                    text,
+                Ok(text) => tokio::task::spawn_blocking(move || {
+                    let mut preview_blocks = markdown_preview::parse(&text);
+                    markdown_diagram::layout_blocks(&mut preview_blocks, fonts.as_ref());
+                    LoadedDocument {
+                        outline_entries: markdown_outline_entries(&text),
+                        preview_blocks,
+                        text,
+                    }
                 })
                 .await
                 .map_err(|error| error.to_string()),

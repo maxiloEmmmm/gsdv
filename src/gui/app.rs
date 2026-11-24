@@ -9,6 +9,7 @@ use crate::gui::hook;
 use crate::gui::i18n;
 use crate::gui::local_image;
 use crate::gui::markdown_chart;
+use crate::gui::markdown_diagram;
 use crate::gui::markdown_preview;
 #[cfg(test)]
 use crate::gui::outline::tree_row_content_width_from_label_width;

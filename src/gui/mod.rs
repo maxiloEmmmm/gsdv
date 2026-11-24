@@ -15,6 +15,7 @@ mod i18n;
 mod live_panel;
 mod local_image;
 mod markdown_chart;
+mod markdown_diagram;
 mod markdown_preview;
 mod outline;
 pub(crate) mod panel;
