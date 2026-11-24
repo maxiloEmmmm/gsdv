@@ -25,6 +25,7 @@ pub mod sequence;
 pub mod source;
 pub mod style;
 pub mod text;
+pub mod validate;
 
 use diag::{Diagnostic, Error, Limits};
 use geom::Geometry;

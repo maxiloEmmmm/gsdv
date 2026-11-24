@@ -6191,6 +6191,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "termdiagram",
  "termframe",
  "uiloop",
  "unicode-width",

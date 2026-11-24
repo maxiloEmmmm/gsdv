@@ -1,0 +1,127 @@
+//! 检查 Markdown 里的 ```` ```mermaid ```` 块：解析 → 布局 → 按宽度渲染 → 自检。
+//! 给 `validate` 工具（本 crate 与 termchart 的 `validate` 示例）共用。
+
+use crate::diag::Diagnostic;
+use crate::markdown::mermaid_blocks;
+use crate::{Diagram, TermDiagram, check};
+
+/// 一个块的检查结果。
+#[derive(Debug, Clone)]
+pub struct BlockReport {
+    /// 围栏所在行（从 1 开始）。
+    pub line: usize,
+    /// 图类型（`flowchart` / `sequenceDiagram`），解析失败时为空。
+    pub kind: &'static str,
+    /// 解析 / 布局错误（行号已换算成 Markdown 文件里的行号）。
+    pub error: Option<String>,
+    /// 警告（同上）。
+    pub warnings: Vec<String>,
+    /// 布局自检发现的问题（框重叠等，属于本库的 bug）。
+    pub issues: Vec<String>,
+    /// 渲染需要的宽度（列）。
+    pub needed_width: usize,
+    /// 是否放进了 `width`。
+    pub fits: bool,
+    /// 预览（纯文字或 ANSI）。
+    pub preview: Option<String>,
+}
+
+impl BlockReport {
+    /// 没有错误；`strict` 时警告与自检问题也算失败。
+    pub fn ok(&self, strict: bool) -> bool {
+        self.error.is_none() && self.issues.is_empty() && (!strict || self.warnings.is_empty())
+    }
+}
+
+/// 把块内的行号换算成文件里的行号（块内第 1 行在围栏下一行）。
+fn shift(d: &Diagnostic, fence_line: usize) -> String {
+    let mut d = d.clone();
+    if d.line > 0 {
+        d.line += fence_line;
+    }
+    d.to_string()
+}
+
+/// 检查 Markdown 文本里所有 mermaid 块。`preview`: 0 不出预览，1 纯文字，2 ANSI。
+pub fn check_markdown(markdown: &str, width: usize, preview: u8) -> Vec<BlockReport> {
+    mermaid_blocks(markdown)
+        .into_iter()
+        .map(|b| check_source(&b.source, b.line, width, preview))
+        .collect()
+}
+
+/// 检查一段 mermaid 源码；`fence_line` 是它在文件里的起始行减 1（单独的 .mmd 文件传 0）。
+pub fn check_source(src: &str, fence_line: usize, width: usize, preview: u8) -> BlockReport {
+    let mut report = BlockReport {
+        line: fence_line,
+        kind: "",
+        error: None,
+        warnings: Vec::new(),
+        issues: Vec::new(),
+        needed_width: 0,
+        fits: true,
+        preview: None,
+    };
+    let mut d = match TermDiagram::new(src) {
+        Ok(d) => d,
+        Err(e) => {
+            report.error = Some(shift(e.diagnostic(), fence_line));
+            return report;
+        }
+    };
+    report.kind = match d.parsed().diagram {
+        Diagram::Flowchart(_) => "flowchart",
+        Diagram::Sequence(_) => "sequenceDiagram",
+    };
+    report.warnings = d.warnings().iter().map(|w| shift(w, fence_line)).collect();
+    let (attempt, text) = match d.render(width) {
+        Ok(r) => {
+            report.needed_width = r.needed_width;
+            report.fits = r.fits;
+            let text = match preview {
+                1 => Some(r.grid.to_plain()),
+                2 => Some(r.grid.to_ansi()),
+                _ => None,
+            };
+            (r.attempt, text)
+        }
+        Err(e) => {
+            report.error = Some(shift(e.diagnostic(), fence_line));
+            return report;
+        }
+    };
+    report.preview = text;
+    if let Ok(geom) = d.geometry(attempt) {
+        let geom = geom.clone();
+        let mut issues = match &d.parsed().diagram {
+            Diagram::Flowchart(f) => check::flowchart_issues(f, &geom),
+            Diagram::Sequence(_) => check::geometry_issues(&geom),
+        };
+        issues.extend(check::grid_issues(&geom));
+        report.issues = issues;
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_errors_with_file_line_numbers() {
+        let md = "# doc\n\n```mermaid\nflowchart LR\n  A[oops --> B\n```\n\n```mermaid\nsequenceDiagram\n```\n";
+        let r = check_markdown(md, 80, 0);
+        assert_eq!(r.len(), 2);
+        let e = r[0].error.as_deref().unwrap();
+        assert!(e.contains("line 5"), "{e}");
+        assert!(!r[0].ok(false));
+    }
+
+    #[test]
+    fn valid_blocks_pass_strict() {
+        let md = "```mermaid\nflowchart TD\n  A --> B\n```\n";
+        let r = check_markdown(md, 80, 1);
+        assert!(r[0].ok(true), "{:?}", r[0]);
+        assert!(r[0].preview.as_deref().unwrap().contains("│ A │"));
+    }
+}
