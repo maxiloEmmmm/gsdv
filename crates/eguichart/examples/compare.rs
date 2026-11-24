@@ -198,7 +198,16 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let mut opt = usvg::Options::default();
     opt.fontdb_mut().load_system_fonts();
-    opt.fontdb_mut().set_sans_serif_family("Arial");
+    // G2 快照按 Arial 量字；Linux 上没有 Arial 时用度量相同的 Liberation Sans（否则 resvg 找不到字体，参考图没有文字）。
+    let sans = ["Arial", "Liberation Sans"]
+        .into_iter()
+        .find(|name| {
+            opt.fontdb
+                .faces()
+                .any(|face| face.families.iter().any(|(n, _)| n == name))
+        })
+        .unwrap_or("Arial");
+    opt.fontdb_mut().set_sans_serif_family(sans);
     let mut off = Offscreen::with_system_fonts();
     let registry = g2_closures::registry();
     let mut names: Vec<String> = fs::read_dir(svgs)
