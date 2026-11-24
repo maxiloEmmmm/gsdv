@@ -617,7 +617,9 @@ fn end_tag(
                         MarkdownBlock::Chart(chart_occurrences.block(&info, text))
                     }
                     Some(info) if crate::gui::markdown_diagram::is_mermaid_fence(&info) => {
-                        MarkdownBlock::Diagram(crate::gui::markdown_diagram::DiagramBlock::new(text))
+                        MarkdownBlock::Diagram(crate::gui::markdown_diagram::DiagramBlock::new(
+                            text,
+                        ))
                     }
                     language => MarkdownBlock::CodeBlock { language, text },
                 };

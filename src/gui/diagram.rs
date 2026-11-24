@@ -384,6 +384,20 @@ pub(crate) fn shapes(
     let pal = palette(mode);
     let clip = painter.clip_rect().expand(4.0);
     let mut out = Vec::new();
+    let cluster_fills: HashMap<usize, Color32> = layout
+        .geom
+        .prims
+        .iter()
+        .filter_map(|prim| match prim {
+            Prim::Shape {
+                kind: ShapeKind::Cluster,
+                role: Role::Cluster(c),
+                paint,
+                ..
+            } if !paint.no_fill => Some((*c, paint.fill.map(rgb).unwrap_or(pal.cluster_fill))),
+            _ => None,
+        })
+        .collect();
     let badges: Vec<g::Rect> = layout
         .geom
         .prims
@@ -458,6 +472,9 @@ pub(crate) fn shapes(
                     Some(pal.label_bg)
                 } else if tab {
                     Some(pal.fragment_tab)
+                } else if let Role::Cluster(c) = role {
+                    // 子图标题盖住穿过它的边（边从标题下面过）。
+                    Some(cluster_fills.get(c).copied().unwrap_or(pal.cluster_fill))
                 } else {
                     None
                 };
