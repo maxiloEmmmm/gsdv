@@ -237,6 +237,10 @@ fn declared_heights_accept_rows_or_pixels() {
     assert_eq!(block_height_px(Some(1), 220.0), 60.0);
     assert_eq!(block_height_px(Some(160), 220.0), 160.0);
     assert_eq!(block_height_px(None, 220.0), 220.0);
+    // chart 块与 TUI 面板同一比例：16px 一行，一行 24pt。
+    assert_eq!(chart_block_height(Some(192)), 288.0);
+    assert_eq!(chart_block_height(Some(10)), 240.0);
+    assert_eq!(chart_block_height(None), 288.0);
 }
 
 /// 流式追加：图表显示过一次后，后台任务在 prepare 之后接着构建场景，换入后 UI 线程不再布局。

@@ -51,8 +51,8 @@ const MIN_REST_WIDTH: f32 = 240.0;
 const MIN_REST_HEIGHT: f32 = 120.0;
 /// 用户拖动比例范围（与 model 一致）。
 const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
-/// chart 块默认高度（points）。
-const DEFAULT_CHART_HEIGHT: f32 = 220.0;
+/// chart 块默认高度（points）：TUI 面板默认 12 行，一行 24pt（与 Markdown 预览同一比例）。
+const DEFAULT_CHART_HEIGHT: f32 = 12.0 * 24.0;
 /// 块间距（8px 节奏）。
 const BLOCK_GAP: f32 = 8.0;
 /// 头部高度。
@@ -1431,6 +1431,20 @@ pub(crate) fn block_height_px(height: Option<u32>, default: f32) -> f32 {
     }
 }
 
+/// chart 块高度（points）：与 TUI 面板同一比例——大于 40 视为 spec 像素（× 1.5，即 16px 一行、一行 24pt），
+/// 否则按行（一行 24pt）。
+///
+/// 示例：`Some(192)` -> 288；`Some(10)` -> 240；`None` -> 288。
+pub(crate) fn chart_block_height(height: Option<u32>) -> f32 {
+    match height {
+        Some(height) if height > 40 => {
+            height as f32 * crate::gui::markdown_chart::GUI_POINTS_PER_SPEC_PX
+        }
+        Some(rows) => rows.max(3) as f32 * 24.0,
+        None => DEFAULT_CHART_HEIGHT,
+    }
+}
+
 /// row 子块宽度：按权重分配（缺省权重 1），扣掉间距。
 pub(crate) fn child_widths(weights: &[f32], count: usize, width: f32) -> Vec<f32> {
     if count == 0 {
@@ -1504,7 +1518,7 @@ fn render_chart(
     width: f32,
     out: &mut PanelRenderOutput,
 ) {
-    let height = block_height_px(spec.height, DEFAULT_CHART_HEIGHT).clamp(120.0, 1200.0);
+    let height = chart_block_height(spec.height).clamp(120.0, 1800.0);
     let size = Vec2::new(width, height);
     let Some(entry) = view.charts.get_mut(key) else {
         placeholder(ui, size, "Preparing chart…", theme::muted());

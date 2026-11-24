@@ -35,8 +35,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// spec 没写 `height` 时的图表高度（px = points）。
-pub(crate) const DEFAULT_CHART_HEIGHT: f32 = 320.0;
+/// GUI 每个 spec px 的高度（points）。终端里 16px = 1 行（`chart_block::chart_rows`），
+/// GUI 里一行正文约 24pt：同一个 spec 在两边占差不多的行数，比例一致（`height: 192` 在 TUI 是
+/// 12 行、在 GUI 是 288pt）。G2 像素布局的标题、坐标轴与留白比终端里的单行占得多，1:1 显得局促。
+pub(crate) const GUI_POINTS_PER_SPEC_PX: f32 = 1.5;
+/// spec 没写 `height` 时的图表高度：与 TUI 默认的 16 行相同比例（16 × 16px × 1.5 = 384pt）。
+pub(crate) const DEFAULT_CHART_HEIGHT: f32 =
+    chart_block::DEFAULT_CHART_ROWS as f32 * 16.0 * GUI_POINTS_PER_SPEC_PX;
 /// 图表最小高度。
 pub(crate) const MIN_CHART_HEIGHT: f32 = 120.0;
 /// 图表最大高度（避免写错的 spec 撑出超长空白）。
@@ -88,10 +93,10 @@ pub(crate) struct ChartBlock {
     pub size: ChartSizeHint,
 }
 
-/// 图表内容区尺寸（points）：宽度为可用宽度（spec 写了更窄的 `width` 时取它），
-/// 高度为 spec `height`（1px = 1pt）或默认 320，夹在 `[120, 1600]`。
+/// 图表内容区尺寸（points）：宽度为可用宽度（spec 写了更窄的 `width` 时取它，1px = 1pt），
+/// 高度为 spec `height` × [`GUI_POINTS_PER_SPEC_PX`] 或默认 384，夹在 `[120, 1600]`。
 ///
-/// 适用场景：测量与绘制 chart 块。示例：可用 600、`{"width": 400}` -> 400 x 320。
+/// 适用场景：测量与绘制 chart 块。示例：可用 600、`{"width": 400, "height": 192}` -> 400 x 288。
 pub(crate) fn chart_body_size(size: ChartSizeHint, available_width: f32) -> Vec2 {
     let available_width = available_width.max(1.0);
     let width = size
@@ -99,7 +104,9 @@ pub(crate) fn chart_body_size(size: ChartSizeHint, available_width: f32) -> Vec2
         .map_or(available_width, |width| (width as f32).min(available_width));
     let height = size
         .height_px
-        .map_or(DEFAULT_CHART_HEIGHT, |height| height as f32)
+        .map_or(DEFAULT_CHART_HEIGHT, |height| {
+            height as f32 * GUI_POINTS_PER_SPEC_PX
+        })
         .clamp(MIN_CHART_HEIGHT, MAX_CHART_HEIGHT);
     Vec2::new(width.max(1.0), height)
 }

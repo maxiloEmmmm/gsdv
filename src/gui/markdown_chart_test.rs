@@ -40,16 +40,18 @@ fn chart_size_hint_reads_top_level_pixels_only() {
 }
 
 #[test]
-fn chart_body_size_defaults_to_preview_width_and_320_points() {
+fn chart_body_size_scales_spec_height_like_tui_rows() {
     assert_eq!(
         chart_body_size(ChartSizeHint::default(), 600.0),
         Vec2::new(600.0, DEFAULT_CHART_HEIGHT)
     );
+    assert_eq!(DEFAULT_CHART_HEIGHT, 384.0, "TUI default 16 rows x 24pt");
+    // 192px：TUI 12 行，GUI 288pt（一行约 24pt）；宽度 1px = 1pt。
     let narrow = ChartSizeHint {
         width_px: Some(400),
-        height_px: Some(200),
+        height_px: Some(192),
     };
-    assert_eq!(chart_body_size(narrow, 600.0), Vec2::new(400.0, 200.0));
+    assert_eq!(chart_body_size(narrow, 600.0), Vec2::new(400.0, 288.0));
     let wide = ChartSizeHint {
         width_px: Some(4000),
         height_px: Some(10),
@@ -223,15 +225,16 @@ fn preview_reserves_chart_height_and_requests_prepare() {
 
     let (metrics, commands, text) = render_once(&blocks, &mut charts);
     let height = metrics.block_bottoms[0] - metrics.block_tops[0];
-    assert!(height >= 200.0, "chart block height {height}");
-    assert!(height < 200.0 + 24.0, "no header / border chrome: {height}");
+    // spec 200px -> 300pt（× GUI_POINTS_PER_SPEC_PX），没有标题栏 / 边框。
+    assert!(height >= 300.0, "chart block height {height}");
+    assert!(height < 300.0 + 24.0, "no header / border chrome: {height}");
     // 块高度严格跟随 spec `height`：其余部分（块间距）是固定的。
     let taller = markdown_preview::parse(&markdown.replace("200", "450"));
     let mut taller_charts = MarkdownCharts::default();
     taller_charts.sync(&taller);
     let (taller_metrics, _, _) = render_once(&taller, &mut taller_charts);
     let taller_height = taller_metrics.block_bottoms[0] - taller_metrics.block_tops[0];
-    assert_eq!(taller_height - height, 250.0);
+    assert_eq!(taller_height - height, 375.0);
     assert_eq!(
         commands,
         vec![(

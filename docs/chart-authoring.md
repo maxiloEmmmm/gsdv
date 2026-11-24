@@ -89,8 +89,8 @@ Everything except `type`, `data` and `encode` is optional; omit what you do not 
 
 | Key | Meaning in gsdv |
 |---|---|
-| `height` | px; the block is `round(height / 16)` rows tall, at least 4. Default 16 rows. |
-| `width` | px; `width / 8` columns, never wider than the preview. Default: full preview width. |
+| `height` | px; the block is `round(height / 16)` rows tall in the TUI, at least 4. Default 16 rows (256px). The GUI draws the same proportion: one row = 24pt, so `height × 1.5` points (192 → 288pt; default 384pt). |
+| `width` | px; `width / 8` columns in the TUI, `width` points in the GUI; never wider than the preview. Default: full preview width. |
 | `padding*`, `inset`, `dx`/`dy`, `size` | px: about 8px per column, 16px per row. `padding` may also be `"auto"` or a CSS-order array `[top, right, bottom, left]`; `paddingLeft` etc. may be `"auto"`. |
 | `terminal.padding` | cells, `n` or `[top, right, bottom, left]`. |
 

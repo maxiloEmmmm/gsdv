@@ -92,7 +92,7 @@ Blocks (`id` needed for anything you update later):
 | type | fields |
 |---|---|
 | `md` | `text` or `file` — any Markdown, including ```` ```chart ```` blocks |
-| `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` (default: 12 rows in the TUI, 220 px in the GUI) |
+| `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` (rows, or px when > 40 = px / 16 rows; default 12 rows; the GUI draws a row as 24 pt) |
 | `progress` | `value` (0–1, or with `max`; `null` = indeterminate), `label` |
 | `stat` | `value`, `label`, `delta`, `tone`: good / bad / neutral |
 | `log` | `lines` (rows kept), `text` (initial) |
