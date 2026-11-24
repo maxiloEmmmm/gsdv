@@ -6206,6 +6206,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "termdiagram"
+version = "0.1.0"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "termframe"
 version = "0.1.0"
 dependencies = [
