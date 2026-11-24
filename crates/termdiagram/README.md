@@ -69,6 +69,11 @@ for prim in &geom.prims { /* Shape / Path / Text */ }
 `activate` / `deactivate` 与 `+` / `-`、`Note left of / right of / over A,B`、
 `loop` `alt`/`else` `opt` `par`/`and` `critical`/`option` `break` `rect`（可嵌套）、`autonumber`、`box`、`title`。
 
+## 语料验收
+
+mermaid 仓库文档与测试里抽出的 785 个 flowchart、381 个 sequenceDiagram（`gallery`，100 与 60 列）：
+没有 panic；布局自检零问题；3 个解析错误都来自 mermaid 自己"应当报错"的测试（不闭合的括号、引号）。
+
 ## 不支持（解析时给警告并降级，不会失败）
 
 - `click` / `callback` / `href` 交互（终端没有链接目标）。
@@ -110,6 +115,7 @@ cargo test -p termdiagram --release --test perf_gates -- --nocapture
 |---|---|
 | 200 节点 flowchart（子图、标签、长边、回边），字符格 | ≈ 13 ms |
 | 同上，像素度量 | ≈ 12 ms |
+| 300 条消息 sequenceDiagram（片段、便签、自动编号），字符格 / 像素 | ≈ 0.7 ms / 0.8 ms |
 
 上限（50 ms）固化在 `tests/perf_gates.rs`。
 
