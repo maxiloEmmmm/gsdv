@@ -5,7 +5,8 @@
 //! 每个颜色类一个动态字，每个 mark 槽一份状态样式（G2 `state.active` / `inactive` / `selected` / `unselected`
 //! 的透明度、填充 / 描边覆盖、线宽，默认的 1 px 黑色描边）。shader 在顶点阶段解析状态、改颜色与线宽。
 //!
-//! 状态变化时 UI 线程只比较交互状态、写变化的那几个字（[`GpuState::sync`]：`queue.write_buffer` 局部更新），
+//! 状态变化时 UI 线程只比较交互状态、记下变化的那几个字（[`GpuState::sync`]），
+//! paint 回调在 `prepare` 里经共用的暂存带录进命令（[`GpuState::flush`]），
 //! 不重建场景；层缓存按状态版本失效。框选高亮是区域（shader 里按外框中心判断，O(1)），图例过滤是颜色类的
 //! 隐藏位（宿主随后在后台重新布局）。缩放 / 平移 / slider 改每个槽的定义域窗口仿射（[`GpuState::sync`] 的
 //! `windows`），后台重建之前画面已经跟手。
@@ -458,7 +459,51 @@ struct Shadow {
     dyn_words: Vec<u32>,
     global: StateGlobal,
     scratch: Vec<u32>,
+    /// 还没录进 GPU 命令的改动（`sync` 记下，`prepare` 里 [`GpuState::flush`] 录制）。
+    pending: Pending,
 }
+
+/// 待写的状态（字区间、全局、槽），内容在录制时从副本里取。
+#[derive(Default)]
+struct Pending {
+    /// `dyn` 的字区间（闭区间）。
+    dyn_ranges: Vec<(u32, u32)>,
+    global: bool,
+    slots: Vec<u32>,
+    /// 每次 `sync` 加了改动就加一。
+    generation: u64,
+    /// 已录进 `frame` 帧的 egui encoder、等 `paint` 确认的（代数，帧号）。
+    recorded: Option<(u64, u64)>,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.dyn_ranges.is_empty() && !self.global && self.slots.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.dyn_ranges.clear();
+        self.global = false;
+        self.slots.clear();
+        self.recorded = None;
+    }
+
+    fn push_dyn(&mut self, w0: u32, w1: u32) {
+        self.dyn_ranges.push((w0, w1));
+        // 一直没有 `prepare`（图表不在屏幕上）时不无限增长：合成一个区间。
+        if self.dyn_ranges.len() > MAX_PENDING_RANGES {
+            let lo = self.dyn_ranges.iter().map(|r| r.0).min().unwrap_or(w0);
+            let hi = self.dyn_ranges.iter().map(|r| r.1).max().unwrap_or(w1);
+            self.dyn_ranges.clear();
+            self.dyn_ranges.push((lo, hi));
+        }
+    }
+}
+
+/// 待写区间超过这么多时合成一个。
+const MAX_PENDING_RANGES: usize = 64;
+/// 暂存带的块大小：更大的单次写入（大集合的状态字节）直接 `queue.write_buffer`。
+pub(crate) const BELT_CHUNK: u64 = 64 * 1024;
 
 /// 一张 GPU 场景的交互状态资源（静止场景与它的动画场景共用）。
 pub struct GpuState {
@@ -470,6 +515,8 @@ pub struct GpuState {
     global: wgpu::Buffer,
     class_base: u32,
     shadow: Mutex<Shadow>,
+    /// 共用的暂存带（[`ChartGpu`] 的；`flush` 用）。
+    belt: Arc<Mutex<wgpu::util::StagingBelt>>,
     version: AtomicU64,
     /// 热集合的版本（只有热集合变了时加；层缓存的底图不随它重画，见 `state.wgsl` 的绘制模式）。
     hot_version: AtomicU64,
@@ -544,6 +591,7 @@ impl GpuState {
                 windows: vec![[1.0, 1.0, 0.0, 0.0]; meta.slots.len()],
                 ..Shadow::default()
             }),
+            belt: gpu.belt.clone(),
             version: AtomicU64::new(0),
             hot_version: AtomicU64::new(0),
             hot: std::sync::atomic::AtomicBool::new(false),
@@ -574,9 +622,11 @@ impl GpuState {
         )
     }
 
-    /// 把交互状态同步到 GPU（UI 线程，每帧调用）：状态没变时只做几次比较；变了只写变化的字。
-    /// `zoom` 是每个视图当前的 x / y 窗口（[`current_windows`]）。返回是否写了。
-    pub fn sync(&self, queue: &wgpu::Queue, state: &ChartState, zoom: &[[(f64, f64); 2]]) -> bool {
+    /// 把交互状态同步到 GPU 副本（UI 线程，每帧调用）：状态没变时只做几次比较；变了只记下变化的字，
+    /// 由这张图的 paint 回调在 `prepare` 里录进命令（[`GpuState::flush`]），UI 线程不调 `queue.write_buffer`
+    /// （Metal 上每次都新建一个暂存 buffer，是悬停 p99 尖峰的来源，§2.21）。
+    /// `zoom` 是每个视图当前的 x / y 窗口（[`current_windows`]）。返回是否有改动。
+    pub fn sync(&self, state: &ChartState, zoom: &[[(f64, f64); 2]]) -> bool {
         let mut sh = self.shadow.lock().unwrap_or_else(|e| e.into_inner());
         let sh = &mut *sh;
         let meta = &*self.meta;
@@ -682,13 +732,8 @@ impl GpuState {
                     w1 = dirty[i] >> 2;
                     i += 1;
                 }
-                let words = &sh.dyn_words[w0 as usize..=w1 as usize];
-                queue.write_buffer(
-                    &self.dyn_buf,
-                    u64::from(w0) * 4,
-                    bytemuck::cast_slice(words),
-                );
-                wrote += words.len() as u64 * 4;
+                sh.pending.push_dyn(w0, w1);
+                wrote += u64::from(w1 - w0 + 1) * 4;
             }
         }
         sh.scratch = dirty;
@@ -721,9 +766,8 @@ impl GpuState {
                 }
             }
             if lo <= hi {
-                let words = &sh.dyn_words[lo..=hi];
-                queue.write_buffer(&self.dyn_buf, lo as u64 * 4, bytemuck::cast_slice(words));
-                wrote += words.len() as u64 * 4;
+                sh.pending.push_dyn(lo as u32, hi as u32);
+                wrote += (hi - lo + 1) as u64 * 4;
             }
             sh.legend_active.clone_from(&state.legend_active);
             sh.hidden.clone_from(&state.hidden);
@@ -748,7 +792,7 @@ impl GpuState {
         };
         if hot_changed || base_changed || first {
             sh.global = g;
-            queue.write_buffer(&self.global, 0, bytemuck::bytes_of(&g));
+            sh.pending.global = true;
             if base_changed || first {
                 wrote += std::mem::size_of::<StateGlobal>() as u64;
             }
@@ -767,11 +811,9 @@ impl GpuState {
                 .map_or([1.0, 1.0, 0.0, 0.0], |(v, cur)| window_affine(v, cur));
             if sh.windows[si] != w {
                 sh.windows[si] = w;
-                let mut s = *slot;
-                s.window = w;
-                s.zoom = u32::from(w != [1.0, 1.0, 0.0, 0.0]);
-                let off = (si * std::mem::size_of::<SlotStyle>()) as u64;
-                queue.write_buffer(&self.slots, off, bytemuck::bytes_of(&s));
+                if !sh.pending.slots.contains(&(si as u32)) {
+                    sh.pending.slots.push(si as u32);
+                }
                 wrote += std::mem::size_of::<SlotStyle>() as u64;
             }
         }
@@ -784,7 +826,100 @@ impl GpuState {
             0
         };
         self.last_write.store(wrote + hot_bytes, Ordering::Relaxed);
+        if wrote > 0 || hot_changed || first {
+            sh.pending.generation += 1;
+        }
         wrote > 0 || hot_changed
+    }
+
+    /// 有还没提交给 GPU 的状态改动。
+    pub fn has_pending(&self) -> bool {
+        !self
+            .shadow
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .is_empty()
+    }
+
+    /// 把 `sync` 记下的改动录进 `encoder`（paint 回调的 `prepare`、层缓存、离屏计时里调用）：从共用的暂存带
+    /// （`StagingBelt`，映射好的块复用，提交后自动重新映射）取空间、`copy_buffer_to_buffer`，不新建暂存 buffer。
+    /// 超过一块的单次写入走 `queue.write_buffer`（大集合的状态字节，不在悬停路径上）。
+    ///
+    /// `frame` 是 egui 帧号：录进 egui 的 encoder 时改动留到 [`GpuState::confirm`]（`paint` 里）才算写完——eframe
+    /// 跳过的帧丢弃 encoder，下一帧重新录；同一帧里这张图的其他回调不重复录。`None`：调用方随即自己提交 `encoder`，
+    /// 录完就算写完。返回是否录了。
+    pub fn flush(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: Option<u64>,
+    ) -> bool {
+        let mut guard = self.shadow.lock().unwrap_or_else(|e| e.into_inner());
+        let Shadow {
+            pending,
+            dyn_words,
+            global,
+            windows,
+            ..
+        } = &mut *guard;
+        if pending.is_empty() {
+            return false;
+        }
+        if let Some(f) = frame
+            && pending.recorded == Some((pending.generation, f))
+        {
+            return false;
+        }
+        let mut belt = self.belt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut put = |target: &wgpu::Buffer, offset: u64, bytes: &[u8]| {
+            let Some(size) = std::num::NonZeroU64::new(bytes.len() as u64) else {
+                return;
+            };
+            if size.get() > BELT_CHUNK {
+                queue.write_buffer(target, offset, bytes);
+            } else {
+                belt.write_buffer(encoder, target, offset, size)
+                    .copy_from_slice(bytes);
+            }
+        };
+        for &(w0, w1) in &pending.dyn_ranges {
+            let words = &dyn_words[w0 as usize..=(w1 as usize).min(dyn_words.len() - 1)];
+            put(
+                &self.dyn_buf,
+                u64::from(w0) * 4,
+                bytemuck::cast_slice(words),
+            );
+        }
+        if pending.global {
+            put(&self.global, 0, bytemuck::bytes_of(global));
+        }
+        for &si in &pending.slots {
+            let si = si as usize;
+            let (Some(slot), Some(&w)) = (self.meta.slots.get(si), windows.get(si)) else {
+                continue;
+            };
+            let mut s = *slot;
+            s.window = w;
+            s.zoom = u32::from(w != [1.0, 1.0, 0.0, 0.0]);
+            let off = (si * std::mem::size_of::<SlotStyle>()) as u64;
+            put(&self.slots, off, bytemuck::bytes_of(&s));
+        }
+        belt.finish_and_recall_on_submit(encoder);
+        match frame {
+            Some(f) => pending.recorded = Some((pending.generation, f)),
+            None => pending.clear(),
+        }
+        true
+    }
+
+    /// `paint` 里调用：`frame` 帧录进 egui encoder 的改动随这一帧提交了（之后没有新的改动时清掉待写）。
+    pub fn confirm(&self, frame: u64) {
+        let mut sh = self.shadow.lock().unwrap_or_else(|e| e.into_inner());
+        let p = &mut sh.pending;
+        if p.recorded == Some((p.generation, frame)) {
+            p.clear();
+        }
     }
 
     /// 热集合非空（走层缓存的层要画覆盖层）。

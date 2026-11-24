@@ -453,3 +453,66 @@ fn device_loss_switches_charts_to_the_cpu_path() {
     chart.set_gpu(None);
     assert_eq!(chart.gpu_bytes(), 0);
 }
+
+/// 交互状态的改动在 `prepare` 里经暂存带录进 egui 的 encoder，`paint` 确认后才算写完（§2.21）：改状态的那一帧被跳过
+/// （encoder 丢弃）时，下一帧重新录，悬停高亮照样出现（之前 UI 线程 `queue.write_buffer`，与 encoder 无关）。
+#[test]
+fn state_change_in_a_skipped_frame_is_rerecorded_next_frame() {
+    let Some(gpu) = gpu() else { return };
+    let spec = bars().replace(
+        r#""legend":false"#,
+        r#""legend":false,"animate":false,"interaction":{"elementHighlight":true},"state":{"inactive":{"opacity":0.3}}"#,
+    );
+    let mut off = Offscreen::new();
+    let mut goff = GpuOffscreen::new(gpu);
+    let hover = |goff: &mut GpuOffscreen, off: &mut Offscreen, skip: bool| {
+        let mut chart = Chart::from_json(&spec).expect("spec");
+        let plain = ChartState::default();
+        let before = goff
+            .render(off, &mut chart, 320, 200, &plain, 1.0)
+            .expect("render")
+            .rgba;
+        let plot = chart.plan().expect("plan").views[0].plot;
+        let (x, y) = (
+            (plot.min.x + plot.width() * 0.3) as u16,
+            (plot.max.y - 4.0) as u16,
+        );
+        let mut state = ChartState::default();
+        for a in chart.handle(&state, termchart::interaction::Input::Move(x, y)) {
+            state.apply(a);
+        }
+        assert!(!state.active.is_empty(), "pointer is over a bar");
+        goff.skip_first_frame = skip;
+        let after = goff
+            .render(off, &mut chart, 320, 200, &state, 1.0)
+            .expect("render")
+            .rgba;
+        let st = chart
+            .scene()
+            .and_then(|s| s.gpu.as_ref())
+            .and_then(|g| g.state.clone())
+            .expect("GPU state");
+        assert!(!st.has_pending(), "state confirmed after the painted frame");
+        (before, after)
+    };
+    let (plain, reference) = hover(&mut goff, &mut off, false);
+    let changed = plain
+        .iter()
+        .zip(&reference)
+        .filter(|(a, b)| a.abs_diff(**b) > 8)
+        .count();
+    assert!(
+        changed > 1000,
+        "hover highlight changes the frame ({changed})"
+    );
+    let (_, skipped) = hover(&mut goff, &mut off, true);
+    let diff = reference
+        .iter()
+        .zip(&skipped)
+        .filter(|(a, b)| a.abs_diff(**b) > 8)
+        .count();
+    assert!(
+        diff < 64,
+        "hover after a skipped frame differs in {diff} bytes"
+    );
+}

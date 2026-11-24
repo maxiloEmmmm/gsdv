@@ -1353,7 +1353,7 @@ impl Chart {
             return;
         };
         let zoom = crate::gpu::state::current_windows(&st.meta, state);
-        st.sync(&gpu.queue, state, &zoom);
+        st.sync(state, &zoom);
     }
 
     /// GPU 场景：按层交替提交 paint 回调（GPU 层）与 egui 形状（文字、图片）。没有 GPU 场景时返回 `false`。

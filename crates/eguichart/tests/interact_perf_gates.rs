@@ -12,6 +12,7 @@ mod perf;
 
 use egui::vec2;
 use eguichart::gpu::ChartGpu;
+use eguichart::gpu::wgpu;
 use eguichart::{Chart, ChartState, Table};
 use std::time::{Duration, Instant};
 use termchart::Column;
@@ -62,6 +63,8 @@ fn bars(n: usize) -> Chart {
 struct Gate {
     name: &'static str,
     hover: (Duration, Duration),
+    /// 渲染端 `prepare` 录制状态改动（暂存带）的 p50 / p99。
+    flush: (Duration, Duration),
     /// 悬停移动后一帧的 GPU 墙钟 p50（层缓存的底图不重画，悬停的图元画在覆盖层）与对照：
     /// 改选中（作废底图、整层重画）后一帧的 p50。
     hover_gpu: (Duration, Duration),
@@ -122,14 +125,24 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
         )
     };
     // 悬停：指针沿绘图区移动（每帧一次命中 + tooltip + 高亮写一两个字节）。
+    // 渲染端：paint 回调的 `prepare` 把状态改动经暂存带录进 encoder（这里每帧录进一个 encoder 再提交）。
+    let g0 = c.scene().and_then(|s| s.gpu.clone()).expect("gpu scene");
     let mut hover = Vec::new();
+    let mut flush: Vec<Duration> = Vec::new();
     for i in 0..400 {
         let (x, y) = at(
             0.05 + 0.9 * (i as f32 / 400.0),
             0.3 + 0.4 * ((i as f32) * 0.05).sin(),
         );
         hover.push(frame(&ctx, &mut c, &mut state, Input::Move(x, y)));
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        let t = Instant::now();
+        g0.flush_state(&gpu.queue, &mut enc, None);
+        flush.push(t.elapsed());
+        gpu.queue.submit([enc.finish()]);
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
     }
+    assert!(!g0.state.as_ref().is_some_and(|s| s.has_pending()));
     // GPU：悬停移动（热集合变了）后一帧 vs 选中变了（作废层缓存）后一帧。
     let g = c.scene().and_then(|s| s.gpu.clone()).expect("gpu scene");
     let st = g.state.clone().expect("gpu state");
@@ -139,7 +152,7 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
         for a in c.handle(&state, Input::Move(x, y)) {
             state.apply(a);
         }
-        st.sync(&gpu.queue, &state, &[]);
+        st.sync(&state, &[]);
     });
     assert!(st.has_hot(), "{name}: hover uses the hot set");
     let keys: Vec<_> = state.active.iter().cloned().collect();
@@ -148,9 +161,9 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
         if i % 2 == 0 {
             s.selected.extend(keys.iter().cloned());
         }
-        st.sync(&gpu.queue, &s, &[]);
+        st.sync(&s, &[]);
     });
-    st.sync(&gpu.queue, &state, &[]);
+    st.sync(&state, &[]);
     hover_gpu.drain(..2);
     redraw.drain(..1);
     frame(&ctx, &mut c, &mut state, Input::Leave);
@@ -195,6 +208,11 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
     Gate {
         name,
         hover: (perf::p50(hover.clone()), perf::p99(hover)),
+        flush: {
+            // 前几次是暂存带第一次分配映射块（每个 `ChartGpu` 一次，之后循环复用）。
+            flush.drain(..8);
+            (perf::p50(flush.clone()), perf::p99(flush))
+        },
         hover_gpu: (perf::p50(hover_gpu), perf::p50(redraw)),
         brush: (perf::p50(brush.clone()), perf::p99(brush)),
         zoom: (perf::p50(zoom.clone()), perf::p99(zoom)),
@@ -226,18 +244,30 @@ fn hover_brush_zoom_frames_stay_under_80us_on_the_gpu_path() {
             g.name, g.hover.0, g.hover.1, g.brush.0, g.brush.1, g.zoom.0, g.zoom.1
         );
         println!(
+            "{:<11} render-side state flush p50 / p99: {:?} / {:?}",
+            g.name, g.flush.0, g.flush.1
+        );
+        println!(
             "{:<11} GPU frame after hover move p50 {:?} (overlay); after selection change p50 {:?} (layer redraw)",
             g.name, g.hover_gpu.0, g.hover_gpu.1
         );
         assert!(!g.rebuilt, "{}: hover / brush rebuilt the scene", g.name);
         // 关卡：悬停、框选、缩放 p50 ≤ 80 µs（与 P2 / P5 的静止帧关卡同口径；悬停的热集合只写 64 B 的全局、
-        // tooltip 文字测量与绘制共用一次排版，fix-r1 实测 p50 55～62 µs）。p99：框选、缩放 < 300 µs；悬停
-        // ≤ 400 µs（实测 110～330 µs：每帧一次 `write_buffer` 在 Metal 上新建暂存 buffer，内核调用时间有抖动）。
+        // tooltip 文字测量与绘制共用一次排版，fix-r1 实测 p50 55～62 µs）。UI 线程不再 `write_buffer`（状态改动
+        // 在 `prepare` 里经暂存带录制，§2.21）：框选、缩放 p99 实测 5～25 µs，关卡 100 µs；悬停 p99 剩下的是
+        // tooltip（egui 0.37 的 harfrust 给新数字排版、阴影细分），实测 130～260 µs（关掉 tooltip 时 50～80 µs），关卡 300 µs。
         for (what, (p50, p99)) in [("hover", g.hover), ("brush", g.brush), ("zoom", g.zoom)] {
-            let p99_limit = if what == "hover" { 400 } else { 300 };
+            let p99_limit = if what == "hover" { 300 } else { 100 };
             if p50 > Duration::from_micros(80) || p99 > Duration::from_micros(p99_limit) {
                 failures.push(format!("{} {what} p50 {p50:?} p99 {p99:?}", g.name));
             }
+        }
+        // 渲染端：状态改动录进 encoder（复用映射好的块，不新建 buffer）p50 ≤ 10 µs、p99 ≤ 100 µs（实测 1 / 4～40 µs）。
+        if g.flush.0 > Duration::from_micros(10) || g.flush.1 > Duration::from_micros(100) {
+            failures.push(format!(
+                "{} state flush p50 {:?} p99 {:?}",
+                g.name, g.flush.0, g.flush.1
+            ));
         }
         // GPU：悬停移动后一帧不重画走层缓存的层（100 万点：覆盖层只剔除顶点，约 17 ms；整层重画约 90～120 ms）。
         if g.name == "1M scatter"

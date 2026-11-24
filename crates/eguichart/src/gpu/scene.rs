@@ -2130,6 +2130,18 @@ impl GpuScene {
         i
     }
 
+    /// 把交互状态的待写改动录进 `encoder`（[`super::state::GpuState::flush`]）。
+    pub fn flush_state(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: Option<u64>,
+    ) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|s| s.flush(queue, encoder, frame))
+    }
+
     /// 有热集合（悬停的小高亮集合）：走层缓存的层要在贴图之上画覆盖层。
     pub fn has_hot(&self) -> bool {
         self.state.as_ref().is_some_and(|s| s.has_hot())
@@ -2246,6 +2258,8 @@ impl GpuScene {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("eguichart layer cache"),
             });
+            // 状态的待写改动先录进这个 encoder（它马上提交，排在 egui 的 encoder 之前）。
+            self.flush_state(queue, &mut encoder, None);
             // 像素场：先累积进临时纹理，着色 bind group 留到这一层的 pass 里用。
             let mut has_fields = false;
             for item in &self.items[items.clone()] {
@@ -2578,6 +2592,8 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         encoder: &mut wgpu::CommandEncoder,
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        // 交互状态（UI 线程 `sync` 记下的改动）：经暂存带录进 egui 的 encoder，`paint` 确认。
+        self.scene.flush_state(queue, encoder, Some(self.frame));
         if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms)
             && anim.dispatch(queue, encoder, ms, self.frame)
             && anim.fx_groups > 0
@@ -2622,6 +2638,9 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
     ) {
         if let (Some(anim), Some(ms)) = (&self.scene.anim, self.anim_ms) {
             anim.confirm(ms);
+        }
+        if let Some(st) = &self.scene.state {
+            st.confirm(self.frame);
         }
         let view = self.view(info.screen_size_px, info.pixels_per_point);
         let (view_bind, overlay_bind) = self.scene.view_binds(self.slot.load(Ordering::Relaxed));
@@ -2766,6 +2785,7 @@ impl GpuScene {
         let (mut wall, mut gpu_times) = (Vec::new(), Vec::new());
         for it in 0..iters {
             let mut encoder = device.create_command_encoder(&Default::default());
+            self.flush_state(&gpu.queue, &mut encoder, None);
             if let Some(a) = &self.anim {
                 // 动画场景：每次按新的时间插值（计算 pass）再画。
                 a.invalidate();
@@ -2896,6 +2916,7 @@ impl GpuScene {
                     }
                 }
                 let mut encoder = device.create_command_encoder(&Default::default());
+                self.flush_state(&gpu.queue, &mut encoder, None);
                 {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("eguichart timing"),

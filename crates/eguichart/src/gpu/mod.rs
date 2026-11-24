@@ -94,6 +94,8 @@ pub struct ChartGpu {
     pub(crate) fields: field::FieldCache,
     /// device 丢失了（[`ChartGpu::on_device_lost`] 的回调置位）：图表不再用它构建、绘制，退回 CPU 路径。
     lost: Arc<std::sync::atomic::AtomicBool>,
+    /// 交互状态写入用的暂存带（`prepare` 里录制，映射好的块复用；§2.21）。
+    pub(crate) belt: Arc<Mutex<wgpu::util::StagingBelt>>,
 }
 
 impl std::fmt::Debug for ChartGpu {
@@ -163,7 +165,6 @@ impl ChartGpu {
         sample_count: u32,
     ) -> ChartGpu {
         ChartGpu {
-            device,
             queue,
             info,
             target_format,
@@ -173,6 +174,11 @@ impl ChartGpu {
             merge_layers: true,
             fields: Arc::default(),
             lost: Arc::default(),
+            belt: Arc::new(Mutex::new(wgpu::util::StagingBelt::new(
+                device.clone(),
+                state::BELT_CHUNK,
+            ))),
+            device,
         }
     }
 
