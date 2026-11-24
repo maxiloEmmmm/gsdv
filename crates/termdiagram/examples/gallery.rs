@@ -187,10 +187,11 @@ fn run(src: &str, widths: &[usize], out: &Path, file: &Path) -> Result<RunResult
             too_wide.push((w, needed));
         }
         let geom = d.geometry(attempt).map_err(|e| e.to_string())?.clone();
-        let found = match &d.parsed().diagram {
+        let mut found = match &d.parsed().diagram {
             Diagram::Flowchart(f) => check::flowchart_issues(f, &geom),
             Diagram::Sequence(_) => check::geometry_issues(&geom),
         };
+        found.extend(check::grid_issues(&geom));
         for i in found.into_iter().take(5) {
             issues.push(format!("w{w}: {i}"));
         }

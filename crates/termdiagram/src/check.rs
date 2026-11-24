@@ -89,6 +89,38 @@ pub fn geometry_issues(geom: &Geometry) -> Vec<String> {
     out
 }
 
+/// 字符格几何的对齐检查：形状矩形是整数，折线的横线 / 竖线落在格子中心（`k + 0.5`），
+/// 只有端点可以落在格子边界上（接边框）。
+pub fn grid_issues(geom: &Geometry) -> Vec<String> {
+    let mut out = Vec::new();
+    let int = |v: f64| (v - v.round()).abs() < EPS;
+    let mid = |v: f64| ((v - 0.5) - (v - 0.5).round()).abs() < EPS;
+    for p in &geom.prims {
+        match p {
+            Prim::Shape { rect, role, .. } => {
+                if ![rect.x, rect.y, rect.w, rect.h].into_iter().all(int) {
+                    out.push(format!("{role:?} {rect:?} is not on whole cells"));
+                }
+            }
+            Prim::Path { points, role, .. } => {
+                for w in points.windows(2) {
+                    let horizontal = (w[0].y - w[1].y).abs() < EPS;
+                    let v = if horizontal { w[0].y } else { w[0].x };
+                    if !mid(v) {
+                        out.push(format!(
+                            "{role:?} segment {:?}-{:?} is between cells",
+                            w[0], w[1]
+                        ));
+                        break;
+                    }
+                }
+            }
+            Prim::Text { .. } => {}
+        }
+    }
+    out
+}
+
 fn on_border(r: &Rect, p: Point) -> bool {
     let inside_x = p.x >= r.x - EPS && p.x <= r.right() + EPS;
     let inside_y = p.y >= r.y - EPS && p.y <= r.bottom() + EPS;

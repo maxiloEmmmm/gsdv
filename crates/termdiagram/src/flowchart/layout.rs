@@ -307,6 +307,25 @@ fn simplify(points: Vec<Point>) -> Vec<Point> {
     out
 }
 
+/// 左右两侧是尖角的形状（字符格里连接点只能接在中间一行）。
+fn pointy(shape: NodeShape) -> bool {
+    matches!(
+        shape,
+        NodeShape::Diamond
+            | NodeShape::Hexagon
+            | NodeShape::Circle
+            | NodeShape::DoubleCircle
+            | NodeShape::Stadium
+            | NodeShape::Asymmetric
+            | NodeShape::LeanRight
+            | NodeShape::LeanLeft
+            | NodeShape::Trapezoid
+            | NodeShape::TrapezoidTop
+            | NodeShape::Triangle
+            | NodeShape::FlippedTriangle
+    )
+}
+
 /// 层坐标 ↔ 屏幕坐标。`r_total` 是 rank 方向总长（BT / RL 翻转用）。
 fn to_screen(dir: Direction, r_total: f64, c: f64, r: f64) -> Point {
     match dir {
@@ -487,7 +506,7 @@ impl Ctx<'_> {
                 minlen: 2 * e.length.max(1),
                 label: self.edge_labels[i]
                     .as_ref()
-                    .map(|(_, s)| frame_size(dir, s.w, s.h)),
+                    .map(|(_, s)| odd_cross(grid, frame_size(dir, s.w, s.h))),
             });
             owners.push((i, false));
             owner_ends.push((Some(e.from), Some(e.to)));
@@ -602,7 +621,7 @@ impl Ctx<'_> {
                         let s = self.boxes[*n].size;
                         let (mut c, r) = frame_size(dir, s.w, s.h);
                         // 字符格：cross 尺寸取奇数，中心落在格子中央，竖线不用错位。
-                        if grid && dir.horizontal() {
+                        if grid && dir.horizontal() && !pointy(self.chart.nodes[*n].shape) {
                             let deg = side_deg[i][0].max(side_deg[i][1]) as f64;
                             c = c.max(2.0 * deg + 1.0);
                         }
@@ -668,6 +687,12 @@ impl Ctx<'_> {
                 list.sort_by(|a, b| a.2.total_cmp(&b.2));
                 let xs: Vec<f64> = if v < elems.len() {
                     match elems[v] {
+                        // 字符格左右方向：尖角形状的左右两侧只有中间一行是尖，连接点都汇到那里。
+                        Elem::Node(n)
+                            if grid && dir.horizontal() && pointy(self.chart.nodes[n].shape) =>
+                        {
+                            vec![self.m.snap_mid(left_of(v) + body_cross(v) / 2.0); list.len()]
+                        }
                         Elem::Node(n) => self.spread(
                             left_of(v),
                             body_cross(v),
@@ -1427,5 +1452,14 @@ impl Channel {
             track += 1;
         }
         self.tracks = track;
+    }
+}
+
+/// 字符格：cross 尺寸取奇数，穿过中心的线落在格子中央。
+fn odd_cross(grid: bool, (c, r): (f64, f64)) -> (f64, f64) {
+    if grid && (c as i64) % 2 == 0 {
+        (c + 1.0, r)
+    } else {
+        (c, r)
     }
 }
