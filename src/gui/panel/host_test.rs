@@ -278,3 +278,116 @@ fn closing_panel_releases_data_url_image_unless_another_panel_uses_it() {
         "{work:?}"
     );
 }
+
+fn acked_hello(panel: &str) -> PanelHello {
+    PanelHello {
+        ack: true,
+        ..hello(panel, None, true)
+    }
+}
+
+fn disconnect_with_ack(host: &mut PanelHost, conn: u64) -> Vec<EventAck> {
+    let (sender, mut receiver) = AckSender::channel();
+    run(
+        host,
+        PanelAppEvent::Disconnected {
+            conn,
+            clean: true,
+            ack: Some(sender),
+        },
+    );
+    receiver
+        .try_recv()
+        .expect("acks are sent while handling Disconnected")
+}
+
+#[test]
+fn acked_oneshot_reports_each_event_and_does_not_create_typo_panels() {
+    let mut host = PanelHost::default();
+    run(
+        &mut host,
+        PanelAppEvent::Connected {
+            conn: 1,
+            hello: acked_hello("plan"),
+        },
+    );
+    run(
+        &mut host,
+        batch(
+            1,
+            &[
+                json!({"op": "layout", "blocks": [{"id": "step", "type": "md", "text": "a"}]}),
+                json!({"op": "set", "id": "step", "text": "b"}),
+                json!({"op": "set", "id": "stpe", "text": "c"}),
+                json!({"op": "append", "panel": "plna", "id": "step", "lines": ["x"]}),
+                json!({"op": "bogus"}),
+            ],
+        ),
+    );
+    let acks = disconnect_with_ack(&mut host, 1);
+    assert_eq!(acks.len(), 5);
+    assert!(acks[0].is_ok() && acks[1].is_ok());
+    assert_eq!(
+        acks[2].error.as_deref(),
+        Some("set: unknown block id `stpe`")
+    );
+    assert!(
+        acks[2]
+            .hint
+            .as_deref()
+            .unwrap()
+            .contains("did you mean `step`?")
+    );
+    assert_eq!(
+        acks[3].error.as_deref(),
+        Some("append: unknown panel id `plna`")
+    );
+    assert!(
+        acks[3]
+            .hint
+            .as_deref()
+            .unwrap()
+            .contains("did you mean `plan`?")
+    );
+    assert!(
+        acks[4]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("unknown op `bogus`")
+    );
+    let panels = host.workspace(Path::new(A)).unwrap();
+    assert_eq!(panels.panel_ids(), vec!["plan".to_string()]);
+}
+
+#[test]
+fn legacy_oneshot_without_ack_keeps_auto_create() {
+    let mut host = PanelHost::default();
+    run(
+        &mut host,
+        PanelAppEvent::Connected {
+            conn: 1,
+            hello: hello("plan", None, true),
+        },
+    );
+    run(
+        &mut host,
+        batch(
+            1,
+            &[json!({"op": "set", "panel": "typo", "id": "x", "value": 1})],
+        ),
+    );
+    assert_eq!(disconnect_with_ack(&mut host, 1), Vec::new());
+    assert!(
+        host.workspace(Path::new(A))
+            .unwrap()
+            .panel("typo")
+            .is_some()
+    );
+}
+
+#[test]
+fn unknown_connection_still_answers_ack_with_no_results() {
+    let mut host = PanelHost::default();
+    assert_eq!(disconnect_with_ack(&mut host, 99), Vec::new());
+}

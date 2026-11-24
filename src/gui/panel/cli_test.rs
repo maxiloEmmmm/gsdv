@@ -168,3 +168,147 @@ fn skill_heredoc_send_examples_are_valid_events() {
     assert!(examples >= 3, "found {examples} heredoc examples");
     assert!(explain_seen);
 }
+
+use super::client::AckOutcome;
+use crate::gui::panel::ack::EventAck;
+
+fn report(outcome: &AckOutcome, events: &[Value]) -> (i32, String) {
+    let mut stderr = Vec::new();
+    let code = report_outcome(outcome, events, &mut stderr);
+    (code, String::from_utf8(stderr).unwrap())
+}
+
+#[test]
+fn rejected_event_exits_1_with_error_and_hint() {
+    let outcome = AckOutcome::Acked(vec![EventAck::rejected(
+        "set: unknown panel id `plna`",
+        Some("did you mean `plan`? open panels: `plan`; use `gsdv panel open --id plna` (or a `layout` event) to create it".into()),
+    )]);
+    let (code, stderr) = report(&outcome, &[json!({"op": "set"})]);
+    assert_eq!(code, EXIT_REJECTED);
+    assert_eq!(
+        stderr,
+        "gsdv panel: error: set: unknown panel id `plna`\n  hint: did you mean `plan`? open panels: `plan`; use `gsdv panel open --id plna` (or a `layout` event) to create it\n"
+    );
+}
+
+#[test]
+fn multi_event_errors_name_the_event_index_and_op() {
+    let outcome = AckOutcome::Acked(vec![
+        EventAck::ok(),
+        EventAck::rejected("append: unknown block id `x`", None),
+    ]);
+    let events = [json!({"op": "layout"}), json!({"op": "append"})];
+    let (code, stderr) = report(&outcome, &events);
+    assert_eq!(code, EXIT_REJECTED);
+    assert_eq!(
+        stderr,
+        "gsdv panel: error: event 1 (append): append: unknown block id `x`\n"
+    );
+}
+
+#[test]
+fn accepted_unsupported_and_timeout_exit_0() {
+    assert_eq!(
+        report(&AckOutcome::Acked(vec![EventAck::ok()]), &[]),
+        (0, String::new())
+    );
+    assert_eq!(report(&AckOutcome::Unsupported, &[]), (0, String::new()));
+    let (code, stderr) = report(&AckOutcome::TimedOut, &[]);
+    assert_eq!(code, 0);
+    assert!(stderr.contains("no acknowledgement from gsdv"), "{stderr}");
+}
+
+#[test]
+fn read_acks_parses_hello_results_and_done() {
+    let text = "{\"ack\":\"hello\",\"v\":1}\n{\"i\":0,\"ok\":false,\"error\":\"e\",\"hint\":\"h\"}\n{\"done\":true}\n";
+    let outcome = client::read_acks(
+        &mut std::io::Cursor::new(text),
+        |_| {},
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    );
+    assert_eq!(
+        outcome,
+        AckOutcome::Acked(vec![EventAck::rejected("e", Some("h".into()))])
+    );
+    let eof_after_hello = client::read_acks(
+        &mut std::io::Cursor::new("{\"ack\":\"hello\"}\n"),
+        |_| {},
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    );
+    assert_eq!(eof_after_hello, AckOutcome::TimedOut);
+    let old_server = client::read_acks(
+        &mut std::io::Cursor::new(""),
+        |_| {},
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    );
+    assert_eq!(old_server, AckOutcome::Unsupported);
+}
+
+/// 假 gsdv：读完客户端的帧（直到 EOF）后按 `reply` 回写，再保持连接 `hold` 不关。
+#[cfg(unix)]
+fn fake_server(
+    reply: &'static str,
+    hold: Duration,
+) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!(
+        "gsdv-ack-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut sink = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stream, &mut sink);
+        let _ = stream.write_all(reply.as_bytes());
+        std::thread::sleep(hold);
+    });
+    (path, handle)
+}
+
+#[cfg(unix)]
+#[test]
+fn old_gsdv_that_never_acks_times_out_quietly() {
+    let (path, server) = fake_server("", Duration::from_millis(800));
+    let started = std::time::Instant::now();
+    let outcome = client::send_oneshot_with(
+        path.to_str().unwrap(),
+        "p",
+        &[json!({"op": "layout"})],
+        Duration::from_millis(300),
+        Duration::from_millis(600),
+    )
+    .unwrap();
+    assert_eq!(outcome, AckOutcome::Unsupported);
+    assert!(started.elapsed() < Duration::from_millis(700));
+    assert_eq!(report(&outcome, &[]).0, 0);
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn busy_gsdv_that_acks_hello_only_reports_no_acknowledgement() {
+    let (path, server) = fake_server("{\"ack\":\"hello\",\"v\":1}\n", Duration::from_millis(900));
+    let outcome = client::send_oneshot_with(
+        path.to_str().unwrap(),
+        "p",
+        &[json!({"op": "layout"})],
+        Duration::from_millis(300),
+        Duration::from_millis(600),
+    )
+    .unwrap();
+    assert_eq!(outcome, AckOutcome::TimedOut);
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
