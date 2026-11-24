@@ -303,6 +303,14 @@ pub(crate) struct Clock {
     pub step: usize,
     /// 每个关键帧的 prepare 结果缓存。
     pub cache: Vec<Option<Arc<Prepared>>>,
+    /// 每个关键帧 prepare 失败的错误（不每帧重跑；输入变化时与 `cache` 一起清掉）。
+    pub errors: Vec<Option<crate::prepare::SpecError>>,
+    /// 缓存的代数：清空缓存时加一，旧代数的后台结果作废（[`KeyframeDone`]）。
+    pub generation: u64,
+    /// 正在后台 prepare 的关键帧（[`crate::Chart::set_keyframe_prefetch`]）。
+    pub prefetch: Option<Prefetch>,
+    /// 换帧在等后台 prepare（目标帧还没好，暂时停在当前帧）。
+    pub waiting: bool,
     /// 上一帧的 prepare 结果（配对用）。
     pub previous: Option<Arc<Prepared>>,
     /// 等待布局时接上的过渡：开始时刻。
@@ -314,6 +322,10 @@ impl Clock {
         let timeline = Timeline::from_spec(spec)?;
         Some(Clock {
             cache: vec![None; timeline.frames],
+            errors: vec![None; timeline.frames],
+            generation: 0,
+            prefetch: None,
+            waiting: false,
             timeline,
             start: None,
             step: 0,
@@ -325,6 +337,57 @@ impl Clock {
     /// 当前关键帧下标。
     pub fn frame(&self) -> usize {
         self.timeline.sequence.get(self.step).copied().unwrap_or(0)
+    }
+
+    /// 清空 prepare 缓存（输入变了）：代数加一，后台结果作废。
+    pub fn clear(&mut self) {
+        self.cache.iter_mut().for_each(|c| *c = None);
+        self.errors.iter_mut().for_each(|e| *e = None);
+        self.generation += 1;
+        if let Some(p) = self.prefetch.take() {
+            p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.waiting = false;
+    }
+
+    /// 关键帧 `f` 的 prepare 已经有结果（成功或失败）。
+    pub fn has(&self, f: usize) -> bool {
+        self.cache.get(f).is_some_and(Option::is_some)
+            || self.errors.get(f).is_some_and(Option::is_some)
+    }
+
+    /// `now` 时应显示的关键帧（不推进）。
+    pub fn peek(&self, now: Instant) -> usize {
+        match self.start {
+            Some(start) => {
+                self.timeline
+                    .locate(now.saturating_duration_since(start))
+                    .frame
+            }
+            None => self.frame(),
+        }
+    }
+
+    /// 从当前步起按播放顺序还没有结果的关键帧（去重）。
+    pub fn missing(&self) -> Vec<usize> {
+        let seq = &self.timeline.sequence;
+        let mut seen = vec![false; self.timeline.frames];
+        let mut left = seen.len();
+        let mut out = Vec::new();
+        for i in 0..seq.len() {
+            let f = seq[(self.step + i) % seq.len()];
+            if f < seen.len() && !seen[f] {
+                seen[f] = true;
+                left -= 1;
+                if !self.has(f) {
+                    out.push(f);
+                }
+            }
+            if left == 0 {
+                break;
+            }
+        }
+        out
     }
 
     /// 推进到 `now`；换帧时返回 `true`（调用方要换 prepare 结果并准备过渡）。
@@ -363,6 +426,146 @@ impl Clock {
             return start.checked_add(self.timeline.duration);
         }
         Some(now + Duration::from_millis(16))
+    }
+}
+
+/// 后台 prepare 的进度（[`crate::Chart`] 内部）：线程把每个关键帧的结果放进 `done`。
+#[derive(Debug, Clone)]
+pub(crate) struct Prefetch {
+    pub done: Arc<std::sync::Mutex<Vec<KeyframeDone>>>,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub finished: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// prepare 结果的宿主侧调整所需的输入（稳定颜色的记忆、终端背景），随任务送到其他线程。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Adjust {
+    pub stable_colors: bool,
+    pub color_memory: ColorMemory,
+    pub terminal_background: Option<crate::color::Rgb>,
+}
+
+pub(crate) type ColorMemory = HashMap<(Arc<str>, Arc<str>), Vec<crate::data::Value>>;
+
+/// 在其他线程 prepare 关键帧的任务（[`crate::Chart::keyframe_job`]）：`Send`，不借用图表。
+/// 按播放顺序 prepare 还没有结果的关键帧，每帧给出一个 [`KeyframeDone`]，交回
+/// [`crate::Chart::adopt_keyframe`]。
+pub struct KeyframeJob {
+    pub(crate) spec: Opt,
+    pub(crate) registry: Arc<crate::mark::Registry>,
+    pub(crate) frames: Vec<usize>,
+    pub(crate) generation: u64,
+    pub(crate) adjust: Adjust,
+}
+
+/// 一个关键帧的后台 prepare 结果（`Send`）。
+#[derive(Debug, Clone)]
+pub struct KeyframeDone {
+    pub(crate) frame: usize,
+    pub(crate) generation: u64,
+    pub(crate) result: Result<Arc<Prepared>, crate::prepare::SpecError>,
+    /// prepare 之后的颜色记忆（稳定颜色按播放顺序记住类别）。
+    pub(crate) color_memory: ColorMemory,
+}
+
+impl KeyframeDone {
+    /// 关键帧下标。
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// prepare 是否成功。
+    pub fn is_ok(&self) -> bool {
+        self.result.is_ok()
+    }
+}
+
+impl KeyframeJob {
+    /// 要 prepare 的关键帧（按播放顺序）。
+    pub fn frames(&self) -> &[usize] {
+        &self.frames
+    }
+
+    /// 依次 prepare，每好一帧调用一次 `each`；`each` 返回 `false` 时停下（例如任务已作废）。
+    pub fn run_each(mut self, mut each: impl FnMut(KeyframeDone) -> bool) {
+        for f in std::mem::take(&mut self.frames) {
+            let done = self.prepare_frame(f);
+            if !each(done) {
+                return;
+            }
+        }
+    }
+
+    /// 全部 prepare 完再返回。
+    pub fn run(self) -> Vec<KeyframeDone> {
+        let mut out = Vec::new();
+        self.run_each(|d| {
+            out.push(d);
+            true
+        });
+        out
+    }
+
+    fn prepare_frame(&mut self, f: usize) -> KeyframeDone {
+        let spec = Timeline::frame_spec(&self.spec, f);
+        let result = crate::prepare::prepare(spec.as_ref().unwrap_or(&self.spec), &self.registry)
+            .map(|mut p| {
+                unify_keys(&mut p);
+                adjust(&mut self.adjust, &mut p);
+                Arc::new(p)
+            });
+        KeyframeDone {
+            frame: f,
+            generation: self.generation,
+            result,
+            color_memory: self.adjust.color_memory.clone(),
+        }
+    }
+}
+
+/// prepare 结果的宿主侧调整：终端背景、稳定的分类颜色（记住类别顺序，写进颜色比例尺）。
+pub(crate) fn adjust(a: &mut Adjust, prepared: &mut Prepared) {
+    if let Some(bg) = a.terminal_background {
+        prepared.theme.background.get_or_insert(bg);
+        for view in &mut prepared.views {
+            view.theme.background.get_or_insert(bg);
+        }
+    }
+    if !a.stable_colors {
+        return;
+    }
+    for view in &mut prepared.views {
+        for desc in &mut view.scales {
+            if !(desc.name.starts_with("color") && desc.kind == crate::scale::Kind::Ordinal)
+                || !desc.opts.get("domain").is_null()
+            {
+                continue;
+            }
+            let memory = a
+                .color_memory
+                .entry((view.key.clone(), desc.key.clone()))
+                .or_default();
+            if let crate::scale::Domain::Cat(cats) = &desc.domain {
+                for c in cats {
+                    if !memory.contains(c) {
+                        memory.push(c.clone());
+                    }
+                }
+            }
+            desc.pinned = memory.clone();
+        }
+    }
+}
+
+/// 把后台带回的颜色记忆并进宿主的（按顺序补上没有的类别）。
+pub(crate) fn merge_colors(into: &mut ColorMemory, from: &ColorMemory) {
+    for (k, cats) in from {
+        let mem = into.entry(k.clone()).or_default();
+        for c in cats {
+            if !mem.contains(c) {
+                mem.push(c.clone());
+            }
+        }
     }
 }
 

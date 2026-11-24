@@ -543,7 +543,7 @@ fn layout_view(
     // 比例尺 map 结果用到的通道名。
     let _ = &mut scales;
     // G2 视图的四层区域背景：view（整个）、plot（去掉 margin）、main（去掉 padding）、content（去掉 inset）。
-    // 选项在 `viewStyle` 里或视图顶层（`viewFill` 等），view 默认取主题。
+    // 选项在 `viewStyle` 里或视图顶层（`viewFill` 等），再看主题的 `view`，view 默认取主题。
     let fill_of = |k: &str| -> Option<egui::Color32> {
         let s = view
             .opts
@@ -552,6 +552,8 @@ fn layout_view(
             .str()
             .or_else(|| view.opts.get(k).str())
             .or_else(|| view.opts.at("style").get(k).str())
+            // 主题树的 `view`（G2 `theme.view.viewFill` 等，例如示例 style/theme/dark）。
+            .or_else(|| theme.at("view").get(k).str())
             .or_else(|| {
                 (k == "viewFill")
                     .then(|| theme.get("viewFill").str())

@@ -42,13 +42,14 @@ impl Tokens {
         dark: false,
     };
 
-    /// G2 dark。
+    /// G2 dark（`colorBackground: 'transparent'`：视图不铺底色，深色底由页面 / 宿主给，
+    /// 例如 G2 示例 `style/theme/dark` 显式写 `view.viewFill: '#141414'`）。
     pub const DARK: Tokens = Tokens {
         black: "#ffffff",
         white: "#000000",
         stroke: "#416180",
         default: "#1783FF",
-        background: Some("#141414"),
+        background: None,
         alpha10: 0.15,
         alpha45: 0.65,
         dark: true,
@@ -426,14 +427,20 @@ mod tests {
         };
         assert_eq!(pin("light", None).as_deref(), Some("#ffffff"));
         assert_eq!(pin("gsdv", Some("#ffffff")).as_deref(), Some("#ffffff"));
-        assert_eq!(pin("dark", None).as_deref(), Some("#141414"));
+        assert_eq!(pin("dark", Some("#141414")).as_deref(), Some("#141414"));
         assert_eq!(pin("gsdv", Some("#0B1016")).as_deref(), Some("#0b1016"));
     }
 
     #[test]
-    fn named_dark_theme_keeps_g2_view_fill() {
+    fn named_dark_theme_is_transparent_like_g2() {
+        // G2 5.x 的 dark / classicDark：`colorBackground: 'transparent'`，视图不铺底色。
         let t = view_theme("dark", None, &Opt::Null);
-        assert_eq!(t.get("viewFill").str(), Some("#141414"));
+        assert!(t.get("viewFill").str().is_none());
+        assert!(
+            view_theme("classicDark", None, &Opt::Null)
+                .get("viewFill")
+                .is_null()
+        );
         let light = view_theme("light", Rgb::parse("#ffffff"), &Opt::Null);
         assert_eq!(light.at("axis.labelFill").str(), Some("#1D2129"));
     }

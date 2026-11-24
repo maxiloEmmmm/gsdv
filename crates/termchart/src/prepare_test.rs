@@ -763,3 +763,41 @@ fn registered_composite_expands_without_type_and_first_mark_coordinate_wins() {
     assert_eq!(coord.get("innerRadius").num(), Some(0.6));
     assert_eq!(&*prep.views[0].marks[0].kind, "interval");
 }
+
+#[test]
+fn facet_rect_expression_color_shares_one_domain_and_one_legend() {
+    // G2 inferColor：颜色编码是回调时在整份数据上求值，有数就取范围，各格共用、图例只画一次。
+    let spec = r#"{"type": "facetRect", "data": [
+            {"g": "a", "x": 1, "y": 1, "v": -20}, {"g": "a", "x": 2, "y": 2, "v": -10},
+            {"g": "b", "x": 1, "y": 1, "v": 5}, {"g": "b", "x": 2, "y": 2, "v": 20}],
+        "encode": {"x": "g"},
+        "children": [{"type": "point", "encode": {"x": "x", "y": "y", "color": {"expr": "d.v * 1"}},
+            "legend": {"color": {"title": "delta"}}}]}"#;
+    let mut c = Chart::from_json(spec).expect("spec");
+    let prepared = c.prepare().expect("prepare").clone();
+    let domains: Vec<Vec<f64>> = prepared
+        .views
+        .iter()
+        .flat_map(|v| &v.scales)
+        .filter(|s| &*s.name == "color")
+        .map(|s| {
+            s.opts
+                .get("domain")
+                .arr()
+                .iter()
+                .filter_map(|d| d.num())
+                .collect()
+        })
+        .collect();
+    assert!(domains.len() >= 3, "框架 + 两格：{domains:?}");
+    assert!(domains.iter().all(|d| d == &[-20.0, 20.0]), "{domains:?}");
+    c.render(70, 20, &ChartState::default(), Instant::now());
+    let legends: Vec<_> = c
+        .plan()
+        .unwrap()
+        .views
+        .iter()
+        .flat_map(|v| &v.legends)
+        .collect();
+    assert_eq!(legends.len(), 1);
+}

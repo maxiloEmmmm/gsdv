@@ -149,7 +149,10 @@ impl Chart {
         Chart::wrap(inner)
     }
 
-    fn wrap(inner: termchart::Chart) -> Chart {
+    fn wrap(mut inner: termchart::Chart) -> Chart {
+        // timingKeyframe 的其余关键帧在后台 prepare：换帧只换缓存，不在 UI 线程 prepare
+        // （目标帧还没好时停在当前帧，见 `termchart::Chart::set_keyframe_prefetch`）。
+        inner.set_keyframe_prefetch(true);
         Chart {
             inner,
             prepared: None,

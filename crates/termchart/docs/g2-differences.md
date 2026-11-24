@@ -101,6 +101,7 @@ termchart 的 spec 字段、组合方式、变换、比例尺推断、坐标系�
 | 3D（`cartesian3D`、point3D / line3D / interval3D / surface3D，G2 extension-3d） | WebGL + G 相机 | 相机按 spec 根节点记录的 G 相机调用（`camera.calls`：rotate / dolly / setPerspective / setOrthographic）重放，默认与 G 一样是正面正交；投影后的场景等比缩放、居中放进绘图区（左右各留约 9 列、上下各约两行给刻度和轴标题，标签整块收进画布）；line3D 的 size 是线宽（≥ 2px 多画一遍、≥ 6px 两遍）；球按格取明暗；平面符号（billboard）写了 lineWidth 而填充半透明时画不透明的同色轮廓；画家算法（图元按到相机的距离从远到近、只画朝向相机的面），面按 Lambert 着色并描出比面暗的棱；立方体 / 圆柱 / 圆锥用面片（24 边形）画，球按屏幕上的圆做明暗；曲面按 jet 色带；三面远墙与地面画网格、外沿的棱写刻度；拖动绘图区旋转相机。interval3D 的 z 带宽用 z 比例尺（G2 源码误用 x 的带宽） | 终端没有抗锯齿和细腻的明暗：相邻的柱、同一根柱的两个面在格子里常常连成一片，描棱才分得开；光线比 G2 多一点向上分量，顶面和侧面亮度不同 |
 | 动画类型与时序 | 每个图元的 Web Animations | 全部类型：fadeIn / fadeOut、scaleInX / Y、scaleOutX / Y（屏幕上以左边 / 底边为轴压扁）、growInX / Y（裁剪式展开：折线、面积在边上截断，形状用半平面裁剪）、zoomIn / zoomOut（点缩放半径）、pathIn（按长度）、waveIn（每个扇形从自己的起始角展开，非极坐标同 scaleInX）、morphing（点数不同的形状按周长重采样后插值）；`enterType` / `enterDelay` / `enterDuration` / `enterEasing`（update、exit 同理）通道与 stackEnter 变换逐图元错开；缓动支持 d3 与 G / CSS 的名字（含 bounce、elastic、cubic-bezier、steps）。默认 enter 效果按终端选择（柱从基线长出、线沿路径画出、饼扫开，G2 默认淡入） | 终端没有透明度：淡入淡出用"从背景色过渡到目标色"表示 |
 | 视图区域样式（`viewStyle`、主题的 `view`） | view / plot / main / content 四层矩形 | 填充（颜色、渐变、透明度）画在视图最底层，描边（`*Radius` > 0 时圆角框线）最后画、只画在空格上；终端布局没有 G2 的 margin 像素边，view 与 plot 重合；`inset` / `insetLeft`…（横向 8px、纵向 16px 一格）让 content（图形映射区）比 main（绘图区，坐标轴、网格所在）往里缩，带比例尺的方向不缩（带的内外边距已经隔开）；视图有 `viewStroke` / `plotStroke` 时内容往里收一格（框线占最外圈，坐标轴标签不压在框上）；有 inset 的一边 main 的框画在留边里，不占绘图区外那一行（坐标轴标题）；按白色页面写的深色框线对格子底色调亮度；浅色填充上主题文字色对比不足的文字换成对比色 | 框线占整格，盖住标题就读不出来 |
+| `dark` / `classicDark` 主题的底色 | `colorBackground: 'transparent'`，视图不铺底色（页面是什么颜色就是什么颜色） | 终端里铺 #141414（eguichart 与 G2 相同、不铺）：主题的文字、网格颜色按深底取，终端背景色未知（浅色终端）时不铺底色就读不出来；宿主通过 `set_terminal_background` 告知深色背景时仍按 G2 透出终端背景还没做 | 终端背景色不一定是深色 |
 | 不满一圈的极坐标（仪表盘、半圆） | 按整圆居中 | 弧与圆心的包围盒放大到填满绘图区并居中（整圆时与 G2 相同） | 270° 的仪表盘按整圆放会空出下面三分之一的行 |
 | radial 的角度轴（y） | 圆弧轴，网格只覆盖轨道 | 刻度标签沿外圈（仪表盘的 0…total），不画网格（辐射线），不压住已有文字；极坐标的刻度与直角坐标同样经过 `tickFilter`（参数 `d, i, ticks`）、`labelFormatter`；坐标轴标题只画显式写出的（圆弧轴在圆下方居中，半径轴跟在最外圈刻度后面） | 穿过整个圆的辐射线会压住图形；字段名作标题在圆周旁没有对应的轴线 |
 | 雷达坐标轴 | 每个维度一条轴，刻度标签全显示 | 每个维度一条轴；刻度标签与已有文字重叠时不画 | 格子少 |
@@ -153,7 +154,8 @@ JS 回调不是终端的限制：库不内嵌 JS 引擎，G2 示例里命令式�
 |---|---|---|
 | 提取成功 | 429 / 429 | |
 | 渲染出图元 | 424 | 含 15 个 3D 示例、6 个 sunburst、4 个 rough、AVA 的 auto / insight 10 个（转换工具用真正的扩展展开成具体的 mark）、hexjson（用户注册的数据变换在转换时执行） |
-| 只有组件、没有图元 | 5 | 例如单独的坐标轴、图例示例，属于正常结果 |
+| 只有组件、没有图元 | 5 | 画廊报告记为 `components`（不是空图）：G2 里同样没有图元。`component/axis/axis-x`、`axis-xy`、`axis-polar` 是单独的 `axisX` / `axisY` 组件（刻度、网格、标题都画出来），`component/legend/title` 是单独的 `legends` 组件（连续图例与标题），`general/heatmap/mouse-heatmap` 的 `data: []` 在浏览器里由 `mousemove` 事件逐点填入，静态时只有 `viewFill` 底色（终端同样铺满这个颜色）。eguichart 画廊是同样的 5 个 |
+| 真正的空图（什么都没画） | 0 | |
 | spec 检查拒绝 | 0 | |
 | 崩溃 | 0 | |
 | 含 `__unsupported_fn` | 9 个文件 / 10 处 | 运行时 G API 命令式画图的回调：spec 里按默认样子画，同样的效果由 `examples/custom_effects.rs` 用注册闭包 / 图形树重现（见上） |

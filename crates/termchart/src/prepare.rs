@@ -467,18 +467,43 @@ fn facet_frame(
         .filter(|f| table.column(f).is_some())
         .map(str::to_string);
     let identity = color_scale.get("type").str() == Some("identity");
+    // 回调 / 表达式的颜色编码（G2 `typeof encodeColor === 'function'`）：在整份数据上求值。
+    let color_values: Option<Arc<Column>> =
+        if color_field.is_none() && !identity && !matches!(color_encode, Opt::Null | Opt::Str(_)) {
+            resolve_encode(
+                "color",
+                &color_encode,
+                table,
+                &format!("{path}.encode.color"),
+            )
+            .ok()
+            .flatten()
+            .filter(|c| !c.constant && !c.visual && c.field.is_none())
+            .map(|c| c.column)
+        } else {
+            None
+        };
     let color_domain: Option<Opt> = if !color_scale.get("domain").is_null() {
         Some(color_scale.get("domain").clone())
-    } else if let Some(f) = color_field.as_deref().filter(|_| !identity) {
+    } else if color_values.is_some() || color_field.is_some() && !identity {
         let mut distinct = crate::data::Distinct::default();
         for r in 0..table.len() {
-            let v = table.get(r, f);
+            let v = match (&color_values, color_field.as_deref()) {
+                (Some(c), _) => c.get(r),
+                (None, Some(f)) => table.get(r, f),
+                (None, None) => Value::Null,
+            };
             if !v.is_null() {
                 distinct.insert(v);
             }
         }
         let seen = distinct.values;
-        let numeric = seen.iter().all(|v| matches!(v, Value::Num(_)));
+        // G2：字段时全是数才算连续；回调时有一个数就取范围（`values.some(d => typeof d === 'number')`）。
+        let numeric = if color_values.is_some() {
+            seen.iter().any(|v| matches!(v, Value::Num(_)))
+        } else {
+            seen.iter().all(|v| matches!(v, Value::Num(_)))
+        };
         Some(if numeric && !seen.is_empty() {
             let (lo, hi) = seen
                 .iter()
@@ -499,7 +524,11 @@ fn facet_frame(
         Some(Opt::Null | Opt::Bool(false))
     );
     let mut frame_children = Vec::new();
-    if let Some(f) = color_field.as_deref().filter(|_| !legend_off && !identity) {
+    let legend_encode = match color_field.as_deref() {
+        Some(f) => Some(Opt::from(f)),
+        None => color_values.as_ref().map(|_| color_encode.clone()),
+    };
+    if let Some(enc) = legend_encode.filter(|_| !legend_off && !identity) {
         let mut scale = color_scale.clone();
         if let Some(d) = &color_domain {
             scale.obj_mut().set("domain", d.clone());
@@ -507,7 +536,7 @@ fn facet_frame(
         let mut legends = Opt::obj()
             .with("type", "legends")
             .with("data", Opt::Table(table.clone()))
-            .with("encode", Opt::obj().with("color", f));
+            .with("encode", Opt::obj().with("color", enc));
         if scale.as_obj().is_some() {
             legends = legends.with("scale", Opt::obj().with("color", scale));
         }

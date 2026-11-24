@@ -27,7 +27,7 @@ fn main() {
     entries.sort();
     let mut rows = Vec::new();
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut ok, mut empty, mut error, mut panic) = (0, 0, 0, 0);
+    let (mut ok, mut components, mut empty, mut error, mut panic) = (0, 0, 0, 0, 0);
     for path in &entries {
         let name = path.file_stem().unwrap().to_string_lossy().to_string();
         let text = fs::read_to_string(path).unwrap_or_default();
@@ -66,7 +66,14 @@ fn main() {
             Ok(Ok((plain, ansi, n))) => {
                 fs::write(format!("{out}/{name}.txt"), &plain).ok();
                 fs::write(format!("{out}/{name}.ansi"), &ansi).ok();
-                if n == 0 {
+                // 没有图元时看画面上有没有东西：单独的坐标轴 / 图例组件、只有视图底色的空数据图
+                // 算"只有组件"，什么都没画才是空图。
+                let ink =
+                    !plain.trim().is_empty() || ansi.contains(";48;") || ansi.contains("[48;");
+                if n == 0 && ink {
+                    components += 1;
+                    "components".to_string()
+                } else if n == 0 {
                     empty += 1;
                     "empty".to_string()
                 } else {
@@ -106,7 +113,7 @@ fn main() {
         rows.push(format!("| {name} | {status} | {ms:.1} |"));
     }
     let mut report = format!(
-        "# G2 示例渲染报告\n\n共 {} 个：成功 {ok}，空图 {empty}，spec 错误 {error}，崩溃 {panic}。画布 {w}×{h}。\n\n## 错误原因\n\n| 原因 | 数量 |\n|---|---|\n",
+        "# G2 示例渲染报告\n\n共 {} 个：成功 {ok}，只有组件 {components}，空图 {empty}，spec 错误 {error}，崩溃 {panic}。画布 {w}×{h}。\n\n## 错误原因\n\n| 原因 | 数量 |\n|---|---|\n",
         entries.len()
     );
     let mut sorted: Vec<_> = reasons.into_iter().collect();
@@ -119,7 +126,7 @@ fn main() {
     report.push('\n');
     fs::write(format!("{out}/report.md"), &report).expect("写报告");
     println!(
-        "共 {}：成功 {ok}，空图 {empty}，错误 {error}，崩溃 {panic}",
+        "共 {}：成功 {ok}，只有组件 {components}，空图 {empty}，错误 {error}，崩溃 {panic}",
         entries.len()
     );
 }

@@ -211,6 +211,8 @@ impl ChartBlocks {
                 };
                 if !morphed {
                     entry.enter_pending = !chart.spec().get("animate").is_false();
+                    // timingKeyframe：其余关键帧在后台 prepare，换帧时渲染线程只取缓存。
+                    chart.set_keyframe_prefetch(true);
                     entry.body = ChartBody::Ready(Box::new(chart));
                 }
             }
