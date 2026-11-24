@@ -202,6 +202,28 @@ fn log_and_time_ticks_and_formatters() {
 }
 
 #[test]
+fn hourly_ticks_across_days_label_midnight_with_the_date() {
+    // A week of daily points in a wide chart gets 12-hour ticks: `00:00 12:00 00:00…` alone
+    // would not say which day, so midnight ticks show the date.
+    let t0 = crate::time::parse_iso("2026-11-16").unwrap() as f64;
+    let t1 = crate::time::parse_iso("2026-11-22").unwrap() as f64;
+    let t = desc("x", Kind::Time, Domain::Num(t0, t1), Opt::Null).instantiate(&[], Some(12));
+    let labels: Vec<String> = t.ticks().iter().map(|v| t.format(v)).collect();
+    assert!(labels.contains(&"11-17".to_string()), "{labels:?}");
+    assert!(labels.contains(&"12:00".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"00:00".to_string()), "{labels:?}");
+    // Within one day, hours stay hours.
+    let t1 = t0 + 6.0 * 3_600_000.0;
+    let t = desc("x", Kind::Time, Domain::Num(t0, t1), Opt::Null).instantiate(&[], Some(6));
+    let labels: Vec<String> = t.ticks().iter().map(|v| t.format(v)).collect();
+    assert_eq!(
+        labels.first().map(String::as_str),
+        Some("00:00"),
+        "{labels:?}"
+    );
+}
+
+#[test]
 fn band_scale_of_dates_formats_by_category_spacing() {
     let day = 86_400_000i64;
     let cats: Vec<Value> = (0..5)
