@@ -604,7 +604,7 @@ impl Ctx<'_> {
                         // 字符格：cross 尺寸取奇数，中心落在格子中央，竖线不用错位。
                         if grid && dir.horizontal() {
                             let deg = side_deg[i][0].max(side_deg[i][1]) as f64;
-                            c = c.max(2.0 * deg - 1.0);
+                            c = c.max(2.0 * deg + 1.0);
                         }
                         if grid && (c as i64) % 2 == 0 {
                             c += 1.0;
@@ -708,6 +708,15 @@ impl Ctx<'_> {
                 }
             }
         }
+        // ---- 拉直长边：虚拟节点链能对齐到起点或终点的连接点就对齐 ----
+        let new_pos = straighten(&lay, &mut pin_top, &mut pin_bot, ds.dummy_sep);
+        let lay = layered::Layered {
+            pos: new_pos,
+            ..lay
+        };
+        let left_of = |v: usize| lay.pos[v] - lay.nodes[v].cross / 2.0;
+        let body_cross =
+            |v: usize| lay.nodes[v].cross - if v < elems.len() { loop_extra[v] } else { 0.0 };
         // ---- 通道（层 i 与 i+1 之间，外加最后一层之后给自环用）----
         let mut layer_h = vec![0.0f64; nl];
         for v in 0..n_all {
@@ -990,7 +999,7 @@ impl Ctx<'_> {
             }
         }
         // ---- 外框 ----
-        let bbox = content_bbox(&block, &port_pts);
+        let bbox = content_bbox(&block, &port_pts, grid);
         let (pad, pad_top, pad_bottom) = self.cluster_box_frame();
         if g == 0 {
             let (x0, y0) = (bbox.x, bbox.y);
@@ -1150,8 +1159,66 @@ impl Ctx<'_> {
     }
 }
 
+/// 长边的虚拟节点（含标签节点）整条链对齐到起点出口或终点入口的 cross 坐标——只要不挤到同层
+/// 邻居。返回新的 cross 坐标，并同步改链上的连接点。
+fn straighten(
+    lay: &layered::Layered,
+    pin_top: &mut [Vec<f64>],
+    pin_bot: &mut [Vec<f64>],
+    gap: f64,
+) -> Vec<f64> {
+    let mut pos = lay.pos.clone();
+    let mut slot = vec![0usize; pos.len()];
+    for l in &lay.layers {
+        for (i, &v) in l.iter().enumerate() {
+            slot[v] = i;
+        }
+    }
+    let movable = |v: usize| matches!(lay.nodes[v].kind, Kind::Dummy | Kind::Label);
+    for (ci, ch) in lay.chains.iter().enumerate() {
+        let k = ch.nodes.len();
+        if k < 3 || !ch.nodes[1..k - 1].iter().all(|&v| movable(v)) {
+            continue;
+        }
+        let candidates = [pin_top[ci][0], pin_bot[ci][k - 2]];
+        for x in candidates {
+            let fits = ch.nodes[1..k - 1].iter().all(|&v| {
+                let layer = &lay.layers[lay.rank[v]];
+                let i = slot[v];
+                let half = lay.nodes[v].cross / 2.0;
+                let left_ok = i == 0 || {
+                    let u = layer[i - 1];
+                    pos[u] + lay.nodes[u].cross / 2.0 + gap <= x - half + 1e-9
+                };
+                let right_ok = i + 1 >= layer.len() || {
+                    let u = layer[i + 1];
+                    pos[u] - lay.nodes[u].cross / 2.0 - gap >= x + half - 1e-9
+                };
+                left_ok && right_ok
+            });
+            if fits {
+                for (j, &v) in ch.nodes.iter().enumerate().take(k - 1).skip(1) {
+                    pos[v] = x;
+                    pin_bot[ci][j - 1] = x;
+                    pin_top[ci][j] = x;
+                }
+                break;
+            }
+        }
+    }
+    pos
+}
+
 /// 内容外接矩形（节点、子图框、标签、边段；端口点也算进去）。
-fn content_bbox(b: &Block, ports: &[(usize, Point, bool)]) -> Rect {
+fn content_bbox(b: &Block, ports: &[(usize, Point, bool)], grid: bool) -> Rect {
+    // 字符格：折线点画在它所在的格子里，外接矩形按整格算。
+    let pt_rect = |p: &Point| {
+        if grid {
+            Rect::new(p.x.floor(), p.y.floor(), 1.0, 1.0)
+        } else {
+            Rect::new(p.x, p.y, 0.0, 0.0)
+        }
+    };
     let mut r: Option<Rect> = None;
     let mut add = |x: Rect| {
         r = Some(match r {
@@ -1167,7 +1234,13 @@ fn content_bbox(b: &Block, ports: &[(usize, Point, bool)]) -> Rect {
     }
     for s in &b.segs {
         for pt in &s.points {
-            add(Rect::new(pt.x, pt.y, 0.0, 0.0));
+            // 端点在边框上（整数坐标）时不额外占格子。
+            let on_grid_line = grid && (pt.x.fract() == 0.0 || pt.y.fract() == 0.0);
+            add(if on_grid_line {
+                Rect::new(pt.x, pt.y, 0.0, 0.0)
+            } else {
+                pt_rect(pt)
+            });
         }
     }
     for (_, pt, _) in ports {

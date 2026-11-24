@@ -215,7 +215,6 @@ impl CellMetrics {
         s.frag_pad = 1.0;
         s.self_msg_w = 3.0;
         s.msg_gap = 0.0;
-        m.pad_x = 0.0;
         m
     }
 

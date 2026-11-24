@@ -586,6 +586,24 @@ impl<'a> Parser<'a> {
 
     fn chain(&mut self) -> Result<(), Error> {
         let start = self.pos;
+        // `e1@{ animate: true }`：边的属性（动画、曲线），终端里用不上，整条跳过。
+        if let Some(id) = self.read_id() {
+            if self.edge_ids.contains_key(&id) && self.at_props() {
+                let rest = self.rest();
+                match rest.find('}') {
+                    Some(i) => self.pos += i + 1,
+                    None => self.pos = self.text.len(),
+                }
+                self.warn(
+                    WarningKind::Ignored,
+                    start,
+                    format!("edge properties of `{id}` (animation, curve) are ignored"),
+                    None,
+                );
+                return Ok(());
+            }
+            self.pos = start;
+        }
         let Some(mut prev) = self.node_group()? else {
             let bad: String = self
                 .rest()

@@ -15,6 +15,7 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(100);
     let mut plain = false;
+    let mut dump = false;
     let mut warnings = true;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -27,6 +28,7 @@ fn main() {
                     .expect("--width 需要数字")
             }
             "--plain" => plain = true,
+            "--dump" => dump = true,
             "--quiet" | "-q" => warnings = false,
             _ => files.push(a),
         }
@@ -67,6 +69,19 @@ fn main() {
                                     "{label}: needs {} columns (asked for {width})",
                                     r.needed_width
                                 );
+                            }
+                            let attempt = r.attempt;
+                            if dump {
+                                // 打印几何 IR（调试用）。
+                                let r = r.clone();
+                                if let Ok(g) = d.geometry(attempt) {
+                                    println!("size {}x{}", g.width, g.height);
+                                    for p in &g.prims {
+                                        println!("{p:?}");
+                                    }
+                                }
+                                print!("{}", r.grid.to_plain());
+                                continue;
                             }
                             if plain {
                                 print!("{}", r.grid.to_plain());
