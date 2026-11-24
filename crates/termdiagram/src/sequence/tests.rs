@@ -677,3 +677,18 @@ fn corpus() {
         files.len()
     );
 }
+
+#[test]
+fn largest_allowed_input_finishes_quickly() {
+    use std::fmt::Write;
+    let mut src = String::from("sequenceDiagram\nautonumber\n");
+    for i in 0..2_400 {
+        let (a, b) = (i % 199, (i * 7 + 3) % 199);
+        let _ = writeln!(src, "P{a}->>+P{b}: m{i}");
+        let _ = writeln!(src, "deactivate P{b}");
+    }
+    let t = std::time::Instant::now();
+    let mut d = TermDiagram::new(&src).unwrap();
+    let _ = d.render(100);
+    assert!(t.elapsed().as_secs_f64() < 5.0, "{:?}", t.elapsed());
+}

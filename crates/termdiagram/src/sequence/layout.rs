@@ -76,7 +76,20 @@ impl Ctx<'_> {
 
     fn label_wrapped(&self, l: &Label, font: Font, wrap: Option<f64>) -> (Label, Size) {
         let l = match wrap {
-            Some(w) if !l.is_empty() => l.wrapped(w, &|s| self.m.text_width(s, font)),
+            Some(w) if !l.is_empty() => {
+                // 不把单词拆开：折行宽度至少是最长单词的宽度（但不超过两倍，长 URL 照样断）。
+                let longest = l
+                    .line_texts()
+                    .iter()
+                    .flat_map(|t| {
+                        t.split_whitespace()
+                            .map(|word| self.m.text_width(word, font))
+                            .collect::<Vec<_>>()
+                    })
+                    .fold(0.0, f64::max);
+                let w = w.max(longest.min(2.0 * w));
+                l.wrapped(w, &|s| self.m.text_width(s, font))
+            }
             _ => l.clone(),
         };
         if l.is_empty() {
@@ -678,7 +691,11 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     let inward = if grid { 0.5 * dir } else { 0.0 };
                     let xs_draw = if msg.start != Marker::None {
                         // 编号盖住起点那几格时，起点箭头挪到编号外面。
-                        let skip = if grid && num_present { (bw0 - 1.0).max(0.0) } else { 0.0 };
+                        let skip = if grid && num_present {
+                            (bw0 - 1.0).max(0.0)
+                        } else {
+                            0.0
+                        };
                         xs + inward + dir * skip
                     } else {
                         xs
@@ -840,7 +857,8 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                         (label, ls) = cx.label_wrapped(&note.label, normal(), Some(cx.floor(span)));
                     }
                 }
-                let mut nw = (ls.w + 2.0 * s.note_pad_x).max(note_w(k).min(ls.w + 2.0 * s.note_pad_x));
+                let mut nw =
+                    (ls.w + 2.0 * s.note_pad_x).max(note_w(k).min(ls.w + 2.0 * s.note_pad_x));
                 let nh = ls.h.max(if grid { 1.0 } else { lh }) + 2.0 * s.note_pad_y;
                 let a = note.a;
                 let x = match note.placement {
