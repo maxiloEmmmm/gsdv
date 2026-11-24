@@ -82,6 +82,8 @@ pub(crate) enum MarkdownBlock {
     },
     /// ```` ```chart ```` 围栏块（见 `markdown_chart`）。
     Chart(ChartBlock),
+    /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `termframe::md_layout`）。
+    Layout(layout::LayoutBlock),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -154,6 +156,11 @@ fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a 
             | MarkdownBlock::FootnoteDefinition {
                 blocks: children, ..
             } => collect_image_sources(children, sources),
+            MarkdownBlock::Layout(layout) => {
+                for children in layout.children() {
+                    collect_image_sources(children, sources);
+                }
+            }
             MarkdownBlock::Paragraph(_)
             | MarkdownBlock::Heading { .. }
             | MarkdownBlock::CodeBlock { .. }
@@ -180,6 +187,11 @@ pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Ve
             | MarkdownBlock::FootnoteDefinition {
                 blocks: children, ..
             } => collect_chart_blocks(children, out),
+            MarkdownBlock::Layout(layout) => {
+                for children in layout.children() {
+                    collect_chart_blocks(children, out);
+                }
+            }
             MarkdownBlock::Paragraph(_)
             | MarkdownBlock::Heading { .. }
             | MarkdownBlock::CodeBlock { .. }
@@ -220,6 +232,11 @@ pub(crate) fn decorate_images(
             | MarkdownBlock::FootnoteDefinition {
                 blocks: children, ..
             } => decorate_images(children, markdown_file, store),
+            MarkdownBlock::Layout(layout) => {
+                for children in layout.children_mut() {
+                    decorate_images(children, markdown_file, store);
+                }
+            }
             MarkdownBlock::Paragraph(_)
             | MarkdownBlock::Heading { .. }
             | MarkdownBlock::CodeBlock { .. }
@@ -369,6 +386,27 @@ fn render_width(width: f32) -> f32 {
 
 fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let (front_matter, markdown) = split_yaml_front_matter(markdown).unwrap_or((None, markdown));
+    let mut chart_occurrences = ChartOccurrences::default();
+    let parsed_blocks = if termframe::md_layout::has_layout(markdown) {
+        layout::parse_layout(markdown, &mut chart_occurrences)
+    } else {
+        parse_flow(markdown, &mut chart_occurrences)
+    };
+
+    if let Some(front_matter) = front_matter {
+        let mut blocks = vec![MarkdownBlock::CodeBlock {
+            language: Some("yaml".to_string()),
+            text: front_matter,
+        }];
+        blocks.extend(parsed_blocks);
+        blocks
+    } else {
+        parsed_blocks
+    }
+}
+
+/// 解析不含布局标记的 Markdown 片段；`chart_occurrences` 在整篇文档内共享。
+fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<MarkdownBlock> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_FOOTNOTES);
@@ -381,7 +419,6 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let mut stack = vec![BlockContext::Document(Vec::new())];
     let mut inline_style = InlineStyle::default();
     let mut inline_style_stack = Vec::new();
-    let mut chart_occurrences = ChartOccurrences::default();
 
     for event in Parser::new_ext(markdown, options) {
         match event {
@@ -393,7 +430,7 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
                 &mut stack,
                 &mut inline_style,
                 &mut inline_style_stack,
-                &mut chart_occurrences,
+                chart_occurrences,
             ),
             Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => {
                 append_text(&mut stack, text.as_ref(), &inline_style);
@@ -421,20 +458,9 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
         }
     }
 
-    let parsed_blocks = match stack.pop() {
+    match stack.pop() {
         Some(BlockContext::Document(blocks)) => blocks,
         _ => Vec::new(),
-    };
-
-    if let Some(front_matter) = front_matter {
-        let mut blocks = vec![MarkdownBlock::CodeBlock {
-            language: Some("yaml".to_string()),
-            text: front_matter,
-        }];
-        blocks.extend(parsed_blocks);
-        blocks
-    } else {
-        parsed_blocks
     }
 }
 
@@ -865,6 +891,16 @@ fn render_blocks_range(
                 Some(charts) => markdown_chart::render_chart_block(ui, chart, width, mode, charts),
                 None => render_code_block(ui, Some("chart"), &chart.source, width, mode),
             },
+            MarkdownBlock::Layout(block) => layout::render_layout(
+                ui,
+                block,
+                width,
+                mode,
+                depth,
+                heading_offsets,
+                origin_y,
+                charts.as_deref_mut(),
+            ),
         }
 
         let mut block_bottom = (ui.cursor().top() - origin_y).max(block_top);
@@ -886,7 +922,7 @@ fn block_spacing(block: &MarkdownBlock) -> f32 {
         MarkdownBlock::List(_) => 6.0,
         MarkdownBlock::CodeBlock { .. } => 10.0,
         MarkdownBlock::Table(_) => 12.0,
-        MarkdownBlock::Image { .. } | MarkdownBlock::Chart(_) => 12.0,
+        MarkdownBlock::Image { .. } | MarkdownBlock::Chart(_) | MarkdownBlock::Layout(_) => 12.0,
         MarkdownBlock::Quote(_)
         | MarkdownBlock::FootnoteDefinition { .. }
         | MarkdownBlock::Rule => 8.0,
@@ -1610,6 +1646,9 @@ fn code_block_language(kind: CodeBlockKind<'_>) -> Option<String> {
         }
     }
 }
+
+#[path = "markdown_preview_layout.rs"]
+mod layout;
 
 #[cfg(test)]
 #[path = "markdown_preview_test.rs"]
