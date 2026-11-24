@@ -2,7 +2,7 @@ use super::*;
 
 fn parse(args: &[&str]) -> Result<PanelCommand, String> {
     parse_panel_args(args.iter().map(|arg| arg.to_string()), || {
-        "{\"op\":\"close\",\"panel\":\"s\"}".to_string()
+        Ok("{\"op\":\"close\",\"panel\":\"s\"}".to_string())
     })
 }
 
@@ -83,4 +83,41 @@ fn missing_required_flags_report_usage() {
             .unwrap_err()
             .contains("unknown panel action")
     );
+}
+
+/// `panel send` 的 stdin 读到 EOF 就返回全部内容。
+#[test]
+fn send_stdin_reads_until_eof() {
+    let text = read_with_idle_timeout(
+        std::io::Cursor::new(b"{\"op\":\"close\"}".to_vec()),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(text, "{\"op\":\"close\"}");
+}
+
+/// stdin 一直不关（没有数据也没有 EOF）时报错，而不是永远挂着。
+#[test]
+fn send_stdin_without_eof_times_out() {
+    struct NeverReady;
+    impl Read for NeverReady {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_secs(3600));
+            Ok(0)
+        }
+    }
+    let started = std::time::Instant::now();
+    let error = read_with_idle_timeout(NeverReady, Duration::from_millis(50)).unwrap_err();
+    assert!(error.contains("no end of input"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// stdin 读取错误（例如终端检测后的读取失败）原样作为 send 错误返回。
+#[test]
+fn send_stdin_error_is_reported() {
+    let error = parse_panel_args(["send".to_string(), "--id".into(), "x".into()], || {
+        Err("send: stdin is a terminal".to_string())
+    })
+    .unwrap_err();
+    assert!(error.contains("stdin is a terminal"));
 }

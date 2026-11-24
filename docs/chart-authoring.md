@@ -14,9 +14,9 @@ end of a task) — in a Markdown file or a `gsdv panel` next to the conversation
 
   ```sh
   # Any repository (installed by gsdv; same rules and size as the preview):
-  ~/.gsdv/hooks/chart-check --strict path/to/file.md   # report; exit 1 on errors or warnings
-  ~/.gsdv/hooks/chart-check --strict path/to/file.md --render   # + text preview of each chart
-  ~/.gsdv/hooks/chart-check --render --width 120 path/to/file.md   # preview at a wider pane
+  "${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}" chart-check --strict path/to/file.md   # report; exit 1 on errors or warnings
+  "${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}" chart-check --strict path/to/file.md --render   # + text preview of each chart
+  "${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}" chart-check --render --width 120 path/to/file.md   # preview at a wider pane
   # In the gsdv repository (also checks the JSON Schema):
   cargo run -q -p termchart --example validate -- --strict path/to/file.md --render
   ```

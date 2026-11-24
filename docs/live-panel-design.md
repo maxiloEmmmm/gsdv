@@ -77,6 +77,11 @@ gsdv panel close --id plan
 gsdv panel send '{"op": "...", ...}'          # 直接发原始事件
 ```
 
+`send` 不带 JSON 参数（或给 `-`）时读 stdin：stdin 是终端时直接 exit 2（agent 的 PTY 里没人输入，
+否则会永远等），管道 10 s 没有新数据也没 EOF 时 exit 2。skill 里的命令都写成 `"${GSDV_BIN:-gsdv}"`：
+codex 的 `exec_command` 跑 login shell，会重建 PATH，gsdv 前置的 shim 目录丢失，裸 `gsdv` 可能找不到或
+解析到旧安装（旧版本不认识 `panel`，会直接启动整个 app 挂住）；`GSDV_BIN` 环境变量不受影响。
+
 `--md-file` 让面板绑定一个 Markdown 文件：gsdv 监听文件变化自动刷新。LLM 用它本来就会的"写文件"工具
 更新内容，不受单帧大小限制——这是"工作计划同步"场景最自然的写法。
 

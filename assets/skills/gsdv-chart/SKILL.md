@@ -78,9 +78,12 @@ spec reused with small changes; short specs read fine inline. Details: "Spec and
 ## Validate before you finish
 
 ```sh
-~/.gsdv/hooks/chart-check --strict path/to/file.md   # every ```chart block; exit 1 on errors or warnings (e.g. field typos)
-~/.gsdv/hooks/chart-check --strict path/to/file.md --render   # also print a text preview of each chart
+"${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}" chart-check --strict path/to/file.md   # every ```chart block; exit 1 on errors or warnings (e.g. field typos)
+"${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}" chart-check --strict path/to/file.md --render   # also print a text preview of each chart
 ```
+
+`$GSDV_BIN` (set in terminals gsdv starts) points at the running gsdv even when a login shell rebuilds
+`PATH`; elsewhere the installed `~/.gsdv/hooks/gsdv` is used.
 
 Errors read `JSON path: problem; fix` (messages are Chinese: 未知的 = unknown, 是不是 = did you
 mean, 期望 = expected, 实际是 = got, 数据字段 = data fields). Fix every error, and look at the

@@ -23,9 +23,11 @@ Two kinds of use; whether either fits the moment is your call:
 Both commands are safe outside gsdv: without `GSDV_HOOK_ENDPOINT` (or if gsdv is unreachable)
 they do nothing extra — `gsdv watch` still runs the command transparently, `gsdv panel` exits 0.
 
-Terminals started by gsdv have `gsdv` on `PATH` and its absolute path in `$GSDV_BIN`; elsewhere use
-`~/.gsdv/hooks/gsdv`. Live panels need a unix socket: on Windows they are not supported yet (the
-commands run but no panel opens).
+Call gsdv as `"${GSDV_BIN:-gsdv}"` (as in every example below): terminals started by gsdv set
+`$GSDV_BIN` to the running gsdv, while a login shell (e.g. Codex's command runner) rebuilds `PATH`, so a
+bare `gsdv` may be missing or an old install that does not know `panel` / `watch`. Outside gsdv,
+`~/.gsdv/hooks/gsdv` is the installed shim. Live panels need a unix socket: on Windows they are not
+supported yet (the commands run but no panel opens).
 
 ## `gsdv watch [options] -- cmd args…`
 
@@ -57,15 +59,22 @@ with ids `_log` / `_status` to keep the automatic log tail / exit status.
 ## `gsdv panel …` (one-shot updates, no long-running process)
 
 ```sh
-gsdv panel open   --id plan --title "Refactor plan" --layout right --md-file plan.md
-gsdv panel set    --id plan --block step3 --md "⏳ migrating storage"
-gsdv panel set    --id bench --block p --value 0.42 --label "42 / 100"
-gsdv panel append --id bench --block latency --rows '[{"t": 12, "ms": 3.1}]'
-gsdv panel append --id bench --block log --line "case 7 ok"
-gsdv panel status --id bench --state ok --text "all green"
-gsdv panel close  --id plan
-gsdv panel send   --id bench '{"op":"remove","id":"eta"}'   # raw event(s); `-` reads stdin
+"${GSDV_BIN:-gsdv}" panel open   --id plan --title "Refactor plan" --layout right --md-file plan.md
+"${GSDV_BIN:-gsdv}" panel set    --id plan --block step3 --md "⏳ migrating storage"
+"${GSDV_BIN:-gsdv}" panel set    --id bench --block p --value 0.42 --label "42 / 100"
+"${GSDV_BIN:-gsdv}" panel append --id bench --block latency --rows '[{"t": 12, "ms": 3.1}]'
+"${GSDV_BIN:-gsdv}" panel append --id bench --block log --line "case 7 ok"
+"${GSDV_BIN:-gsdv}" panel status --id bench --state ok --text "all green"
+"${GSDV_BIN:-gsdv}" panel close  --id plan
+"${GSDV_BIN:-gsdv}" panel send   --id bench '{"op":"remove","id":"eta"}'   # raw event(s) as an argument
+"${GSDV_BIN:-gsdv}" panel send   --id bench - <<'JSON'                      # or from stdin (`-`)
+{"op":"remove","id":"eta"}
+JSON
 ```
+
+`send` reads stdin only when it is a pipe or a file (heredoc, `< events.json`, `cmd |`); with a
+terminal on stdin it exits 2 instead of waiting, and it gives up after 10 s without end of input. A
+heredoc avoids shell-quoting trouble with long JSON.
 
 `--md-file` binds a Markdown file: gsdv watches it and refreshes the panel whenever the file
 changes, so you can keep editing the file with your normal file tools (no size limit per update).
@@ -144,7 +153,7 @@ for i in $(seq 1 20); do
 done
 ```
 
-Run it with `gsdv watch -- ./bench.sh`.
+Run it with `"${GSDV_BIN:-gsdv}" watch -- ./bench.sh`.
 
 Python — side channel, stdout untouched:
 
@@ -167,32 +176,32 @@ for i, step in enumerate(["dump", "transform", "load"]):
 print("migration finished")
 ```
 
-Run it with `gsdv watch -- python3 migrate.py`.
+Run it with `"${GSDV_BIN:-gsdv}" watch -- python3 migrate.py`.
 
 Plan kept in a file, updated with normal file edits:
 
 ```sh
-gsdv panel open --id plan --title "Plan" --layout right --md-file PLAN.md
+"${GSDV_BIN:-gsdv}" panel open --id plan --title "Plan" --layout right --md-file PLAN.md
 ```
 
 Explaining a design while chatting — a table, a chart and the request path, updated as the
 discussion moves on:
 
 ```sh
-gsdv panel send --id explain '{"op":"layout","title":"Cache design","layout":"right","blocks":[
+"${GSDV_BIN:-gsdv}" panel send --id explain '{"op":"layout","title":"Cache design","layout":"right","blocks":[
   {"id":"intro","type":"md","text":"## Read path\n| layer | hit rate | p95 |\n|---|---|---|\n| L1 memory | 82% | 0.2 ms |\n| L2 redis | 15% | 2 ms |\n| origin | 3% | 140 ms |"},
   {"id":"share","type":"chart","height":128,"spec":{"type":"interval","title":"Reads served (%)",
    "encode":{"x":"layer","y":"share","color":"layer"},"labels":[{"text":"share","position":"right"}],
    "coordinate":{"transform":[{"type":"transpose"}]},"legend":false},
    "data":[{"layer":"L1","share":82},{"layer":"L2","share":15},{"layer":"origin","share":3}]},
   {"id":"flow","type":"steps","items":[{"text":"check L1","state":"done"},{"text":"fall back to L2","state":"done"},{"text":"fetch origin, fill both","state":"todo"}]}]}'
-gsdv panel set --id explain --block flow --json '{"patch":{"2":{"state":"doing"}}}'   # next point in the chat
+"${GSDV_BIN:-gsdv}" panel set --id explain --block flow --json '{"patch":{"2":{"state":"doing"}}}'   # next point in the chat
 ```
 
 Result report in a modal:
 
 ```sh
-gsdv panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[
+"${GSDV_BIN:-gsdv}" panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[
   {"type":"row","children":[
     {"id":"a","type":"stat","label":"before","value":"812 ms"},
     {"id":"b","type":"stat","label":"after","value":"148 ms","delta":"-82%","tone":"good"}]},
@@ -202,5 +211,5 @@ gsdv panel send --id report '{"op":"layout","title":"Results","layout":"modal","
 Default panel for an ordinary command (only if it runs longer than 1 s):
 
 ```sh
-gsdv watch --panel --delay 1000 -- cargo test
+"${GSDV_BIN:-gsdv}" watch --panel --delay 1000 -- cargo test
 ```

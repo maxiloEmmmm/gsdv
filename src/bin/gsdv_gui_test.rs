@@ -195,7 +195,7 @@ fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
 
     let skill = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(skill.contains("name: gsdv-chart"));
-    assert!(skill.contains("~/.gsdv/hooks/chart-check"));
+    assert!(skill.contains("\"${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}\" chart-check"));
     let guide = fs::read_to_string(skill_dir.join("chart-authoring.md")).unwrap();
     assert!(guide.contains("```chart"));
     let schema: Value =

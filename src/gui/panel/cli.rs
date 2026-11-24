@@ -3,7 +3,10 @@
 use super::client;
 use super::protocol::{PanelLayout, parse_events};
 use serde_json::{Map, Value, json};
+use std::io::{IsTerminal, Read};
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
 const USAGE: &str = "usage:
   gsdv panel open   --id ID [--title T] [--layout right|bottom|modal|auto] [--md TEXT | --md-file FILE]
@@ -23,7 +26,7 @@ pub(crate) struct PanelCommand {
 /// 解析 `gsdv panel …` 参数（不含 `panel`）。
 pub(crate) fn parse_panel_args<I>(
     args: I,
-    stdin: impl FnOnce() -> String,
+    stdin: impl FnOnce() -> Result<String, String>,
 ) -> Result<PanelCommand, String>
 where
     I: IntoIterator<Item = String>,
@@ -167,7 +170,7 @@ where
         "close" => vec![json!({"op": "close"})],
         "send" => {
             let raw = match raw.as_deref() {
-                None | Some("-") => stdin(),
+                None | Some("-") => stdin()?,
                 Some(raw) => raw.to_string(),
             };
             let value = serde_json::from_str::<Value>(&raw)
@@ -206,11 +209,7 @@ where
         println!("{USAGE}");
         return 0;
     }
-    let command = match parse_panel_args(args, || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
-        text
-    }) {
+    let command = match parse_panel_args(args, read_send_stdin) {
         Ok(command) => command,
         Err(message) => {
             eprintln!("gsdv panel: {message}");
@@ -231,6 +230,63 @@ where
             0
         }
     }
+}
+
+/// `send` 等待 stdin 新数据的最长空闲时间：管道一直不关时报错退出，而不是永远挂着。
+const STDIN_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 读 `panel send` 的 stdin。stdin 是终端时直接报错（agent 的 PTY 里没人输入，会永远等）。
+fn read_send_stdin() -> Result<String, String> {
+    if std::io::stdin().is_terminal() {
+        return Err(
+            "send: stdin is a terminal; pass the JSON as an argument, or pipe it \
+             (`gsdv panel send --id ID - <<'JSON'`)"
+                .to_string(),
+        );
+    }
+    read_with_idle_timeout(std::io::stdin(), STDIN_IDLE_TIMEOUT)
+}
+
+/// 在后台线程里读到 EOF；连续 `idle` 没有新数据就放弃（读线程随进程退出）。
+fn read_with_idle_timeout<R: Read + Send + 'static>(
+    mut reader: R,
+    idle: Duration,
+) -> Result<String, String> {
+    let (tx, rx) = mpsc::channel::<std::io::Result<Vec<u8>>>();
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(n) => {
+                    if tx.send(Ok(buffer[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                    return;
+                }
+            }
+        }
+    });
+    let mut bytes = Vec::new();
+    loop {
+        match rx.recv_timeout(idle) {
+            Ok(Ok(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(Err(error)) => return Err(format!("send: reading stdin failed: {error}")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(format!(
+                    "send: no end of input on stdin after {} s; pass the JSON as an argument \
+                     or close stdin",
+                    idle.as_secs_f32()
+                ));
+            }
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| "send: stdin is not valid UTF-8".to_string())
 }
 
 #[cfg(test)]
