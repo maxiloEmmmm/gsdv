@@ -151,7 +151,7 @@ wait_for 'Charts in Markdown'
 # Click focuses the line chart; then the wheel zooms its x axis instead of scrolling.
 capture | grep -F '22.5' >/dev/null || { printf 'FAIL: line chart x axis missing\n' >&2; capture >&2; exit 1; }
 click "$line_col" "$line_row"
-wait_for 'wheel zoom'
+wait_for 'wheel zoom · ←→ · Esc'
 for _ in 1 2 3; do
   wheel 64 "$line_col" "$line_row"
 done
@@ -165,7 +165,7 @@ if capture | grep -F '22.5' >/dev/null; then
 fi
 tmux -L "$socket_name" send-keys -t "$target" Escape
 sleep 0.3
-if capture | grep -F 'wheel zoom' >/dev/null; then
+if capture | grep -F 'wheel zoom · ←→ · Esc' >/dev/null; then
   printf 'FAIL: Esc did not release chart focus\n' >&2
   exit 1
 fi
