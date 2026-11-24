@@ -168,16 +168,6 @@ fn spec_errors_are_kept_readable() {
     assert!(error.starts_with("invalid JSON"), "{error}");
 }
 
-#[test]
-fn toggle_source_flips_view_and_reports_layout_change() {
-    let mut charts = MarkdownCharts::default();
-    charts.sync(&markdown_preview::parse(&chart_markdown(BAR)));
-    let id = charts.ids()[0];
-    assert!(charts.apply_command(id, MarkdownChartCommand::ToggleSource));
-    assert!(charts.entry(id).unwrap().show_source());
-    assert!(!charts.apply_command(id + 1, MarkdownChartCommand::ToggleSource));
-}
-
 /// 在无头 egui 里绘制 blocks，返回 metrics、收集的命令与全部文字。
 fn render_once(
     blocks: &[MarkdownBlock],
@@ -233,9 +223,9 @@ fn preview_reserves_chart_height_and_requests_prepare() {
 
     let (metrics, commands, text) = render_once(&blocks, &mut charts);
     let height = metrics.block_bottoms[0] - metrics.block_tops[0];
-    let chrome = CHART_HEADER_HEIGHT + 8.0 + f32::from(CHART_BLOCK_PADDING) * 2.0;
-    assert!(height >= 200.0 + chrome, "chart block height {height}");
-    // 内容区高度严格跟随 spec `height`：其余部分（标题栏、边距、块间距）是固定的。
+    assert!(height >= 200.0, "chart block height {height}");
+    assert!(height < 200.0 + 24.0, "no header / border chrome: {height}");
+    // 块高度严格跟随 spec `height`：其余部分（块间距）是固定的。
     let taller = markdown_preview::parse(&markdown.replace("200", "450"));
     let mut taller_charts = MarkdownCharts::default();
     taller_charts.sync(&taller);
@@ -251,8 +241,10 @@ fn preview_reserves_chart_height_and_requests_prepare() {
             }
         )]
     );
-    assert!(text.contains("preparing…"), "{text}");
-    assert!(text.contains("Source") && text.contains("Copy"), "{text}");
+    // 一幅干净的图：没有 `chart` 标签、状态文字与 Copy / Source 按钮。
+    for chrome in ["chart", "preparing…", "Source", "Copy"] {
+        assert!(!text.contains(chrome), "{chrome}: {text}");
+    }
 }
 
 #[test]
@@ -267,7 +259,7 @@ fn preview_shows_spec_errors_inline() {
 
     let (_, commands, text) = render_once(&blocks, &mut charts);
     assert!(commands.is_empty(), "{commands:?}");
-    assert!(text.contains("spec error"), "{text}");
+    assert!(text.contains("chart spec error"), "{text}");
     assert!(
         text.contains("✗ chart spec must be a JSON object"),
         "{text}"
@@ -316,15 +308,12 @@ fn preview_without_chart_context_falls_back_to_code_block() {
 }
 
 #[test]
-fn source_view_renders_spec_text() {
-    let blocks = markdown_preview::parse(&chart_markdown(BAR));
-    let mut charts = MarkdownCharts::default();
-    charts.sync(&blocks);
-    let id = charts.ids()[0];
-    charts.apply_command(id, MarkdownChartCommand::ToggleSource);
-    let (_, _, text) = render_once(&blocks, &mut charts);
-    assert!(text.contains("\"type\":\"interval\""), "{text}");
-    assert!(text.contains("Chart"), "{text}");
+fn error_title_names_the_spec_file_or_inline_spec() {
+    assert_eq!(
+        error_title(Some("charts/a.json")),
+        "chart error · charts/a.json"
+    );
+    assert_eq!(error_title(None), "chart spec error");
 }
 
 /// 指针停在图表内容区中间滚一次滚轮，返回（预览滚动距离，图表发出的命令）。

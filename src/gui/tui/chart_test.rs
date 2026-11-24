@@ -201,19 +201,19 @@ fn chart_height_comes_from_spec_and_clamps_to_viewport() {
             renderer.measure("rust", "{}", 3, 60),
         )
     };
-    // 160px -> 10 行 + 标题栏；没写 height -> 默认 16 行 + 标题栏。
+    // 160px -> 10 行；没写 height -> 默认 16 行（块没有标题栏）。
     assert_eq!(
         renderer(&mut blocks, &mut hits, 40),
-        (Some(11), Some(17), None)
+        (Some(10), Some(16), None)
     );
     assert_eq!(renderer(&mut blocks, &mut hits, 8).1, Some(8), "clamped");
 }
 
 #[test]
-fn spec_errors_render_inline_and_source_toggle_shows_text() {
+fn spec_errors_render_as_inline_error_box_without_chrome() {
     let mut blocks = ChartBlocks::default();
     let markdown = doc(&[r#"{"type": "interval", "data": [1,"#]);
-    let ids = ready(&mut blocks, &markdown);
+    let _ids = ready(&mut blocks, &markdown);
     let mut cache = termframe::markdown::MarkdownCache::default();
     let (lines, hits) = draw_preview(
         &mut blocks,
@@ -224,26 +224,43 @@ fn spec_errors_render_inline_and_source_toggle_shows_text() {
     );
     let text: Vec<String> = lines.iter().map(plain).collect();
     assert!(
-        text[2].contains("chart") && text[2].contains("spec error"),
+        text[2].starts_with("╭ chart spec error ") && text[2].ends_with('╮'),
         "{text:?}"
     );
-    assert!(text[3].contains("✗ invalid JSON"), "{text:?}");
-    assert_eq!(text[4], "text", "error block shrinks to its message");
-    assert!(hits.iter().any(|hit| matches!(
-        hit.left,
-        Some(HitAction::ChartToggleSource { id, .. }) if id == ids[0]
-    )));
-    assert!(blocks.toggle_source(ids[0]));
-    let (lines, _) = draw_preview(
-        &mut blocks,
-        &mut cache,
-        &markdown,
-        TuiRect::new(0, 0, 60, 30),
-        &mut 0,
+    assert!(text[3].starts_with("│ ✗ invalid JSON"), "{text:?}");
+    let bottom = text.iter().position(|line| line.starts_with('╰')).unwrap();
+    assert_eq!(text[bottom + 1], "text", "error box shrinks to its message");
+    assert!(
+        !text
+            .iter()
+            .any(|line| line.contains("[Copy]") || line.contains("[Source]")),
+        "{text:?}"
     );
-    let text: Vec<String> = lines.iter().map(plain).collect();
-    assert!(text[2].contains("[Chart]"), "{text:?}");
-    assert_eq!(text[3], r#"{"type": "interval", "data": [1,"#);
+    assert!(
+        hits.iter()
+            .all(|hit| !matches!(hit.left, Some(HitAction::ChartArea(_))))
+    );
+}
+
+#[test]
+fn file_ref_errors_name_the_spec_file_in_the_error_box() {
+    let rows = super::error_box(
+        "chart file=charts/a.json",
+        "charts/a.json: file not found",
+        50,
+    );
+    assert!(
+        rows[0].0.starts_with("╭ chart error · charts/a.json "),
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].0.starts_with("│ ✗ charts/a.json: file not found"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().all(|(row, _)| display_width(row) == 50),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -293,19 +310,19 @@ fn partially_scrolled_chart_draws_only_visible_raster_rows() {
     let markdown = format!("{}{}", doc(&[BAR]), "tail\n\n".repeat(20));
     let ids = ready(&mut blocks, &markdown);
     let mut cache = termframe::markdown::MarkdownCache::default();
-    // 视口 8 行：图表 160px 夹到 7 行画布。行：0 标题、1 intro、2 chart 标题栏、3..10 画布、10 text。
+    // 视口 8 行：图表 160px 夹到 8 行画布。行：0 标题、1 intro、2..10 画布、10 text。
     let rect = TuiRect::new(4, 2, 50, 8);
     let mut scroll = 5;
     let (lines, hits) = draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut scroll);
     assert_eq!(scroll, 5);
     let rows = &blocks.entries[&ids[0]].rendered.as_ref().unwrap().rows;
-    assert_eq!(rows.len(), 7);
-    // 滚动 5：画布第 2 行出现在 rect 顶部，画布剩下 5 行可见，之后是正文。
+    assert_eq!(rows.len(), 8);
+    // 滚动 5：画布第 3 行出现在 rect 顶部，画布剩下 5 行可见，之后是正文。
     for screen in 0..5 {
         let line = &lines[2 + screen];
         assert_eq!(
             line.overlays.last().unwrap().text.as_ref() as &str,
-            &*rows[2 + screen]
+            &*rows[3 + screen]
         );
     }
     assert_eq!(plain(&lines[7]).trim(), "text");
@@ -316,8 +333,8 @@ fn partially_scrolled_chart_draws_only_visible_raster_rows() {
             _ => None,
         })
         .unwrap();
-    assert_eq!((chart.y, chart.height, chart.skip), (2, 5, 2));
-    assert_eq!(chart.local(10, 2), (6, 2));
+    assert_eq!((chart.y, chart.height, chart.skip), (2, 5, 3));
+    assert_eq!(chart.local(10, 2), (6, 3));
     assert!(lines[0].overlays.is_empty() && lines[1].overlays.is_empty());
 }
 
@@ -639,7 +656,11 @@ fn file_and_fetch_references_render_with_spec_size_and_inline_errors() {
     );
     let text: Vec<String> = lines.iter().map(plain).collect();
     let joined = text.join("\n");
-    assert!(joined.contains("chart  charts/bar.json"), "{joined}");
+    assert!(!joined.contains("charts/bar.json"), "no header: {joined}");
+    assert!(
+        joined.contains("chart error · charts/missing.json"),
+        "{joined}"
+    );
     assert!(joined.contains("From file"), "{joined}");
     assert!(joined.contains("Inline fetch"), "{joined}");
     assert!(

@@ -1601,20 +1601,6 @@ enum HitAction {
     MarkdownExit(String),
     /// 预览里的图表画布（鼠标由图表路由处理）。
     ChartArea(ChartRegion),
-    /// 切换图表块的源码视图。
-    ChartToggleSource {
-        /// 工作台 key。
-        key: String,
-        /// 围栏块标识。
-        id: u64,
-    },
-    /// 复制图表块的 spec 原文。
-    ChartCopy {
-        /// 工作台 key。
-        key: String,
-        /// 围栏块标识。
-        id: u64,
-    },
     /// 图片画廊上一张。
     GalleryPrevious,
     /// 图片画廊下一张。
@@ -4347,24 +4333,6 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::ChartArea(_) => {}
-            HitAction::ChartToggleSource { key, id } => {
-                if let Some(item) = self.markdown_workbenches.items.get_mut(&key)
-                    && item.charts.toggle_source(id)
-                {
-                    self.dirty = true;
-                }
-            }
-            HitAction::ChartCopy { key, id } => {
-                if let Some(entry) = self
-                    .markdown_workbenches
-                    .items
-                    .get(&key)
-                    .and_then(|item| item.charts.entries.get(&id))
-                {
-                    self.pending_clipboard_text = Some(entry.source().to_string());
-                    self.dirty = true;
-                }
-            }
             HitAction::GalleryPrevious => {
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::MoveImageGallery(-1)));
                 self.dirty = true;

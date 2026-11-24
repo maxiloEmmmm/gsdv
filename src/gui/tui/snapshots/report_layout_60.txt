@@ -7,7 +7,6 @@ narrow pane the columns stack in order. Other Markdown rende
 rers show the `:::` lines as
 plain text and keep every word of the content.
 
- chart                                       [Copy] [Source]
  Tickets closed by team
 tickets
  50 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
@@ -21,7 +20,6 @@ tickets
          Core          UI          Infra        Docs
                                                      team
 
- chart                                       [Copy] [Source]
 Daily active users
 users
 1600 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄⢀⣀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
@@ -46,7 +44,6 @@ region, with Asia-Pacific seeing the largest improvement.
 • ap: p95 down from 120 ms to under 90 ms
 Next week we move the export jobs off-peak and re-measure.
 
- chart                                       [Copy] [Source]
 p95 latency (ms)
                       ━ us  ━ eu  ━ ap
  ms
@@ -64,7 +61,6 @@ p95 latency (ms)
 Capacity
 
 ╭─ Storage by tier ────────────────────────────────────────╮
-│  chart                                   [Copy] [Source] │
 │ Used (TB)                                                │
 │  tb                                                      │
 │ 100 ┤┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄▂▂▂▂▂▂▂▂▂▂▂▂▂▂┄    │
@@ -76,7 +72,6 @@ Capacity
 │            hot            warm            cold           │
 │                                                  tier    │
 │                                                          │
-│  chart                                   [Copy] [Source] │
 │ Share of spend                                           │
 │                  ■ hot  ■ warm  ■ cold                   │
 │                        ▗▄██████▄▖                        │

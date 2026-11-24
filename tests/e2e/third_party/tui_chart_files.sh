@@ -110,7 +110,11 @@ wait_for 'API latency (ms)'
 sleep 1
 snapshot 01-report
 screen="$(capture)"
-for needle in 'chart  charts/latency.json' '━ p99' 'p95 only'; do
+if grep -E '\[(Copy|Source)\]|chart  charts/' <<<"$screen" >/dev/null; then
+  printf 'FAIL: chart block still has header chrome\n%s\n' "$screen" >&2
+  exit 1
+fi
+for needle in '━ p99' 'p95 only'; do
   grep -F -- "$needle" <<<"$screen" >/dev/null || { printf 'FAIL: missing %s\n%s\n' "$needle" "$screen" >&2; exit 1; }
 done
 
@@ -145,6 +149,7 @@ read -r exit_col exit_row < <(capture | locate '[Exit Markdown]' 1)
 click "$exit_col" "$exit_row"
 wait_for 'errors.md'
 open_file 'errors.md'
+wait_for 'chart error · charts/missing.json'
 wait_for 'charts/missing.json: file not found'
 wait_for 'outside the allowed directory'
 snapshot 04-errors

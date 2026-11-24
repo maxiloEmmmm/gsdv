@@ -3,7 +3,8 @@
 A fenced code block with the `chart` info string holds a G2-compatible JSON spec
 and renders as a live chart in both the TUI and GUI previews. Hover for tooltips, click a legend
 item to filter, click a chart to focus it (then wheel / arrow keys / +/- go to the
-chart, Esc releases). `[Source]` shows the JSON, `[Copy]` copies it.
+chart, Esc releases). A chart is a plain figure in the text flow (no header, buttons or border);
+only a spec error shows an inline error box naming the file or spec and the reason.
 
 Writing charts (patterns, expressions, sizes, common mistakes): see
 [`chart-authoring.md`](chart-authoring.md). Check a file with

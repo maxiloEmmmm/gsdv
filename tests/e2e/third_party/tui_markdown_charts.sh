@@ -105,7 +105,10 @@ wait_for 'Game sales'
 sleep 1
 snapshot 01-open
 screen="$(capture)"
-grep -F ' chart ' <<<"$screen" >/dev/null || { printf 'FAIL: chart header missing\n%s\n' "$screen" >&2; exit 1; }
+if grep -E '\[(Copy|Source)\]' <<<"$screen" >/dev/null; then
+  printf 'FAIL: chart block still has header chrome\n%s\n' "$screen" >&2
+  exit 1
+fi
 grep -F 'Shooter' <<<"$screen" >/dev/null || { printf 'FAIL: bar axis labels missing\n%s\n' "$screen" >&2; exit 1; }
 if grep -F '"genre"' <<<"$screen" >/dev/null; then
   printf 'FAIL: chart source leaked into the preview\n%s\n' "$screen" >&2
@@ -148,7 +151,7 @@ wait_for 'Charts in Markdown'
 # Click focuses the line chart; then the wheel zooms its x axis instead of scrolling.
 capture | grep -F '22.5' >/dev/null || { printf 'FAIL: line chart x axis missing\n' >&2; capture >&2; exit 1; }
 click "$line_col" "$line_row"
-wait_for 'focused'
+wait_for 'wheel zoom'
 for _ in 1 2 3; do
   wheel 64 "$line_col" "$line_row"
 done
@@ -162,7 +165,7 @@ if capture | grep -F '22.5' >/dev/null; then
 fi
 tmux -L "$socket_name" send-keys -t "$target" Escape
 sleep 0.3
-if capture | grep -F 'focused' >/dev/null; then
+if capture | grep -F 'wheel zoom' >/dev/null; then
   printf 'FAIL: Esc did not release chart focus\n' >&2
   exit 1
 fi
@@ -183,7 +186,7 @@ fi
 for _ in $(seq 1 40); do
   wheel 65 80 20
 done
-wait_for 'spec error'
+wait_for 'chart spec error'
 sleep 0.4
 snapshot 06-animating
 early="$(capture)"

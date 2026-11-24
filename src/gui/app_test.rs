@@ -3352,23 +3352,6 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert!(app.documents[0].markdown_preview_metrics.is_some());
 
-    app.handle_app_event(
-        &ctx,
-        AppEvent::MarkdownChartCommand {
-            index: 0,
-            id,
-            command: markdown_chart::MarkdownChartCommand::ToggleSource,
-        },
-    );
-    assert!(
-        app.documents[0]
-            .markdown_charts
-            .entry(id)
-            .unwrap()
-            .show_source()
-    );
-    assert!(app.documents[0].markdown_preview_metrics.is_none());
-
     // 只改其他段落：块标识不变，已 prepare 的结果保留。
     let edited = text.replace("# Chart", "# Edited chart");
     app.documents[0].text = edited.clone();

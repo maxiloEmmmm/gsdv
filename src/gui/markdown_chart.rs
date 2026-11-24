@@ -2,17 +2,18 @@
 //!
 //! 预览是自研的 pulldown-cmark 渲染器（`markdown_preview`，没有用 egui_commonmark），所以 chart 块
 //! 直接成为一种 [`MarkdownBlock`](crate::gui::markdown_preview::MarkdownBlock)：
-//! 解析（后台）时识别围栏、算稳定标识与尺寸提示；绘制时按块状态画标题栏与内容区。
+//! 解析（后台）时识别围栏、算稳定标识与尺寸提示；绘制时按块状态画图表（正文里的一幅图，没有标题栏、
+//! 按钮与边框）；只有出错时画一个写明文件 / spec 与原因的内联错误框。
 //!
 //! 事件流（全部经唯一 `AppEvent` 队列）：
 //! - `MarkdownParsed` / `DocumentLoaded` 处理函数调用 [`MarkdownCharts::sync`]：按块标识保留已有结果，
 //!   新块进入 `Pending`，同一位置被改动的块沿用旧图表与交互状态直到新结果到达；
 //! - 预览绘制遇到尚未构建（或主题背景变了）的块，收集 [`MarkdownChartCommand::Prepare`]；
-//!   标题栏 [Source] 收集 `ToggleSource`；图表绘制返回的交互动作收集成 `Apply`。
+//!   图表绘制返回的交互动作收集成 `Apply`。
 //!   绘制结束且本 pass 不会被 egui 丢弃时，命令作为 `AppEvent::MarkdownChartCommand` 投递；
 //! - `Prepare` 处理函数只派发后台任务（[`PreparedChart::build`]：解析 spec、注入主题背景、
 //!   `termchart` prepare），完成后投递 `AppEvent::MarkdownChartPrepared`，处理函数只合并状态；
-//! - 影响块高度的变化（源码视图、错误、首次结果）让文档的预览 metrics 失效，下一帧重新测量。
+//! - 影响块高度的变化（错误、首次结果）让文档的预览 metrics 失效，下一帧重新测量。
 //!
 //! 像素图表由 [`paint_chart`] 用 `eguichart` 绘制（G2 像素布局、抗锯齿、交互）；滚轮缩放只在图表
 //! 有焦点或按住 Ctrl 时生效，其余滚轮照常滚动预览。
@@ -34,16 +35,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// 标题栏高度（points）。
-pub(crate) const CHART_HEADER_HEIGHT: f32 = 24.0;
 /// spec 没写 `height` 时的图表高度（px = points）。
 pub(crate) const DEFAULT_CHART_HEIGHT: f32 = 320.0;
 /// 图表最小高度。
 pub(crate) const MIN_CHART_HEIGHT: f32 = 120.0;
 /// 图表最大高度（避免写错的 spec 撑出超长空白）。
 pub(crate) const MAX_CHART_HEIGHT: f32 = 1600.0;
-/// 块边框内边距。
-const CHART_BLOCK_PADDING: i8 = 8;
 
 /// spec 顶层声明的像素尺寸（解析时算好，绘制时不再扫描源码）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,7 +82,7 @@ pub(crate) struct ChartBlock {
     pub source: Arc<str>,
     /// 围栏 info（`chart file=charts/a.json`）。
     pub info: Arc<str>,
-    /// `file=` 引用的 spec 文件（标题栏显示）。
+    /// `file=` 引用的 spec 文件（错误框里写明）。
     pub file: Option<Arc<str>>,
     /// 尺寸提示。
     pub size: ChartSizeHint,
@@ -309,8 +306,6 @@ pub(crate) struct ChartEntry {
     requested: Option<Arc<str>>,
     /// 原文被改动、旧图表仍在显示，新结果还没到。
     updating: bool,
-    /// 显示源码而不是图表。
-    show_source: bool,
     /// 交互状态。
     ui: ChartUiState,
     /// 最近一次在视口或视口附近的 pass（`cumulative_pass_nr`；GPU 预算按它释放最久没看的图）。
@@ -327,7 +322,6 @@ impl ChartEntry {
             body: ChartBody::Pending,
             requested: None,
             updating: false,
-            show_source: false,
             ui: ChartUiState::default(),
             seen: 0,
         }
@@ -336,11 +330,6 @@ impl ChartEntry {
     /// 交互状态。
     pub(crate) fn ui_state(&self) -> &ChartUiState {
         &self.ui
-    }
-
-    /// 是否显示源码。
-    pub(crate) fn show_source(&self) -> bool {
-        self.show_source
     }
 
     /// spec 错误。
@@ -370,8 +359,6 @@ pub(crate) enum MarkdownChartCommand {
         /// 注入 spec 的宿主背景（`#rrggbb`）。
         background: Arc<str>,
     },
-    /// 切换源码视图。
-    ToggleSource,
     /// 应用图表交互动作。
     Apply(Vec<termchart::Action>),
     /// 图表缺这些图片（app 派发后台加载，已缓存的直接提供）。
@@ -579,10 +566,6 @@ impl MarkdownCharts {
             MarkdownChartCommand::Prepare { .. }
             | MarkdownChartCommand::LoadImages(_)
             | MarkdownChartCommand::BuildScene(_) => false,
-            MarkdownChartCommand::ToggleSource => {
-                entry.show_source = !entry.show_source;
-                true
-            }
             MarkdownChartCommand::Apply(actions) => {
                 for action in actions {
                     entry.ui.chart.apply(action);
@@ -754,7 +737,7 @@ pub(crate) fn background_hex(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
 
-/// 绘制一个 chart 块：边框 + 标题栏（[Copy] / [Source]）+ 内容（图表、源码或错误）。
+/// 绘制一个 chart 块：正文里的一幅图（没有标题栏、按钮与边框）；spec 出错时是内联错误框。
 ///
 /// 适用场景：`markdown_preview` 遇到 [`MarkdownBlock::Chart`]。高度只由块状态与宽度决定，
 /// 测量（metrics）与虚拟化绘制得到相同结果。
@@ -771,92 +754,12 @@ pub(crate) fn render_chart_block(
     {
         ctx.push(block.id, MarkdownChartCommand::Prepare { background });
     }
-    let padding = f32::from(CHART_BLOCK_PADDING);
-    let inner_width = (width - padding * 2.0 - 2.0).max(80.0);
     ui.push_id(("markdown-chart", block.id), |ui| {
-        Frame::new()
-            .fill(theme::bg_for(mode))
-            .stroke(Stroke::new(
-                1.0,
-                theme::muted_for(mode).gamma_multiply(0.45),
-            ))
-            .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
-            .inner_margin(Margin::same(CHART_BLOCK_PADDING))
-            .show(ui, |ui| {
-                ui.set_width(inner_width);
-                render_header(ui, block, inner_width, mode, ctx);
-                ui.add_space(8.0);
-                render_body(ui, block, inner_width, mode, ctx);
-            });
+        render_body(ui, block, width.max(80.0), mode, ctx);
     });
 }
 
-/// 标题栏：`chart` 标签、状态、右侧 [Copy] [Source]/[Chart]。
-fn render_header(
-    ui: &mut Ui,
-    block: &ChartBlock,
-    width: f32,
-    mode: theme::ThemeMode,
-    ctx: &mut ChartRenderContext<'_>,
-) {
-    let entry = ctx.charts.entries.get(&block.id);
-    let (status, status_color) = header_status(entry, mode);
-    let show_source = entry.is_some_and(ChartEntry::show_source);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, CHART_HEADER_HEIGHT), Sense::hover());
-    let mut header = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    header.label(
-        RichText::new("chart")
-            .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
-            .color(theme::primary_for(mode)),
-    );
-    if let Some(file) = &block.file {
-        header.add_space(6.0);
-        header.add(
-            Label::new(
-                RichText::new(file.as_ref())
-                    .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
-                    .color(theme::muted_for(mode)),
-            )
-            .truncate(),
-        );
-    }
-    if !status.is_empty() {
-        header.add_space(8.0);
-        header.add(Label::new(RichText::new(status).size(12.0).color(status_color)).truncate());
-    }
-    header.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let toggle = if show_source { "Chart" } else { "Source" };
-        if ui
-            .add(egui::Button::new(RichText::new(toggle).size(12.0)).small())
-            .clicked()
-        {
-            ctx.push(block.id, MarkdownChartCommand::ToggleSource);
-        }
-        if ui
-            .add(egui::Button::new(RichText::new("Copy").size(12.0)).small())
-            .clicked()
-        {
-            // 剪贴板是 egui 平台输出，不是 app 状态；multipass 重复写入同一内容无副作用。
-            ui.ctx().copy_text(block.source.to_string());
-        }
-    });
-}
-
-/// 标题栏状态文字与颜色。
-fn header_status(entry: Option<&ChartEntry>, mode: theme::ThemeMode) -> (&'static str, Color32) {
-    match entry {
-        Some(entry) if entry.error().is_some() => ("spec error", theme::danger_for(mode)),
-        Some(entry) if entry.updating => ("updating…", theme::muted_for(mode)),
-        Some(entry) if entry.is_ready() => ("", theme::muted_for(mode)),
-        _ => ("preparing…", theme::muted_for(mode)),
-    }
-}
-
-/// 内容区：源码、错误或图表（等待构建时为同尺寸的空白占位）。
+/// 内容：错误框或图表（等待构建时为同尺寸的空白占位）。
 fn render_body(
     ui: &mut Ui,
     block: &ChartBlock,
@@ -870,24 +773,12 @@ fn render_body(
         ui.allocate_exact_size(size, Sense::hover());
         return;
     };
-    if entry.show_source {
-        match &block.file {
-            Some(file) => {
-                let text = format!("// spec file: {file}\n{}", block.source);
-                markdown_preview::render_code_block(ui, Some("json"), &text, width, mode);
-            }
-            None => {
-                markdown_preview::render_code_block(ui, Some("json"), &block.source, width, mode)
-            }
-        }
-        return;
-    }
     let block_size = entry.size.unwrap_or(block.size);
     let state = &entry.ui;
     let mut seen = false;
     let output = match &mut entry.body {
         ChartBody::Failed(message) => {
-            render_error(ui, message, width, mode);
+            render_error(ui, block.file.as_deref(), message, width, mode);
             None
         }
         ChartBody::Pending => {
@@ -941,8 +832,24 @@ fn render_body(
     }
 }
 
-/// 可读的 spec 错误（折行）。
-fn render_error(ui: &mut Ui, message: &str, width: f32, mode: theme::ThemeMode) {
+/// 错误框标题：写明是哪个块（`file=` 的文件名或内联 spec）。
+///
+/// 示例：`Some("charts/a.json")` -> `chart error · charts/a.json`；`None` -> `chart spec error`。
+pub(crate) fn error_title(file: Option<&str>) -> String {
+    match file {
+        Some(file) => format!("chart error · {file}"),
+        None => "chart spec error".to_string(),
+    }
+}
+
+/// 内联错误框：标题写明文件 / spec，下面是折行的错误原因。
+fn render_error(
+    ui: &mut Ui,
+    file: Option<&str>,
+    message: &str,
+    width: f32,
+    mode: theme::ThemeMode,
+) {
     Frame::new()
         .fill(theme::danger_for(mode).gamma_multiply(0.08))
         .stroke(Stroke::new(
@@ -952,7 +859,16 @@ fn render_error(ui: &mut Ui, message: &str, width: f32, mode: theme::ThemeMode) 
         .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(60.0));
+            ui.set_width((width - 22.0).max(60.0));
+            ui.add(
+                Label::new(
+                    RichText::new(error_title(file))
+                        .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
+                        .color(theme::danger_for(mode).gamma_multiply(0.8)),
+                )
+                .truncate(),
+            );
+            ui.add_space(4.0);
             ui.add(
                 Label::new(
                     RichText::new(format!("✗ {message}"))

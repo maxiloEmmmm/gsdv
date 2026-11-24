@@ -103,8 +103,6 @@ pub(super) struct ChartEntry {
     updating: bool,
     /// 交互状态（悬停、图例过滤、缩放……），归宿主所有。
     pub state: ChartState,
-    /// 显示源码而不是图表。
-    pub show_source: bool,
     rendered: Option<RenderedChart>,
     /// 上一帧是否画出（只为可见图表安排动画唤醒）。
     visible: bool,
@@ -123,7 +121,6 @@ impl ChartEntry {
             requested: false,
             updating: false,
             state: ChartState::default(),
-            show_source: false,
             rendered: None,
             visible: false,
             enter_pending: false,
@@ -322,16 +319,6 @@ impl ChartBlocks {
         true
     }
 
-    /// 切换源码视图。
-    pub(super) fn toggle_source(&mut self, id: u64) -> bool {
-        let Some(entry) = self.entries.get_mut(&id) else {
-            return false;
-        };
-        entry.show_source = !entry.show_source;
-        self.layout_generation = self.layout_generation.wrapping_add(1);
-        true
-    }
-
     /// 把输入交给图表并应用产生的动作。返回 (是否产生了动作, 状态是否变化)。
     pub(super) fn handle_input(&mut self, id: u64, input: ChartInput) -> (bool, bool) {
         let Some(entry) = self.entries.get_mut(&id) else {
@@ -340,9 +327,6 @@ impl ChartBlocks {
         let ChartBody::Ready(chart) = &entry.body else {
             return (false, false);
         };
-        if entry.show_source {
-            return (false, false);
-        }
         let actions = chart.handle(&entry.state, input);
         let reacted = !actions.is_empty();
         let mut changed = false;
@@ -363,7 +347,7 @@ impl ChartBlocks {
     pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
         self.entries
             .values()
-            .filter(|entry| entry.visible && !entry.show_source)
+            .filter(|entry| entry.visible)
             .filter_map(|entry| entry.chart()?.next_frame(now))
             .min()
     }
@@ -374,7 +358,6 @@ impl ChartBlocks {
     pub(super) fn animating(&self) -> bool {
         self.entries.values().any(|entry| {
             entry.visible
-                && !entry.show_source
                 && entry
                     .rendered
                     .as_ref()
@@ -671,24 +654,20 @@ pub(super) struct TuiChartRenderer<'a> {
     pub now: Instant,
 }
 
-/// 块的第一行是标题栏（按钮），其余是内容。
-const HEADER_ROWS: u16 = 1;
+/// 聚焦提示（只在图表获得焦点时画在第一行右侧；块本身没有标题栏）。
+const FOCUS_HINT: &str = " wheel zoom · ←→ · Esc ";
 
 impl TuiChartRenderer<'_> {
     fn content_rows(&self, id: u64, source: &str, width: u16) -> u16 {
-        let max_rows = self.viewport_rows.saturating_sub(HEADER_ROWS);
+        let max_rows = self.viewport_rows;
         match self.charts.entries.get(&id) {
-            Some(entry) if entry.show_source => {
-                u16::try_from(source.trim_end_matches('\n').lines().count())
-                    .unwrap_or(u16::MAX)
-                    .max(1)
-            }
             Some(ChartEntry {
                 body: ChartBody::Failed(message),
+                info,
                 ..
-            }) => u16::try_from(error_lines(message, width).len())
+            }) => u16::try_from(error_box(info, message, width).len())
                 .unwrap_or(u16::MAX)
-                .clamp(1, max_rows.max(1)),
+                .clamp(1, max_rows.max(3)),
             Some(ChartEntry {
                 size: Some(size), ..
             }) => chart_block::chart_rows(*size, max_rows),
@@ -696,120 +675,7 @@ impl TuiChartRenderer<'_> {
         }
     }
 
-    fn draw_header(&mut self, lines: &mut [RenderLine], block: &FencedBlock, area: TuiRect) {
-        let palette = tui_markdown_palette();
-        let entry = self.charts.entries.get(&block.id);
-        let focused = self.focused == Some(block.id);
-        let (status, status_color) = match entry.map(|entry| &entry.body) {
-            Some(ChartBody::Failed(_)) => ("spec error", (248, 113, 113)),
-            Some(ChartBody::Ready(_)) if focused => {
-                ("focused · wheel zoom · ←→ · Esc", palette.muted)
-            }
-            Some(ChartBody::Ready(_)) => ("", palette.muted),
-            Some(ChartBody::Pending) | None => ("preparing…", palette.muted),
-        };
-        let show_source = entry.is_some_and(|entry| entry.show_source);
-        styled_overlay_text(
-            lines,
-            area.y,
-            area.x,
-            &" ".repeat(usize::from(area.width)),
-            palette.body,
-            palette.background,
-            false,
-        );
-        let label = " chart ";
-        let (label_fg, label_bg) = if focused {
-            ((255, 255, 255), (37, 99, 235))
-        } else {
-            (palette.body, (30, 41, 59))
-        };
-        styled_overlay_text(lines, area.y, area.x, label, label_fg, label_bg, focused);
-        // `file=` 块：标签后显示 spec 文件名。
-        let file = chart_block::fence_file(&block.info).map(|file| format!(" {file}"));
-        let label = match &file {
-            Some(file) => {
-                let room = area.width.saturating_sub(display_width(label) as u16 + 18);
-                let file = clip_text(file, room);
-                styled_overlay_text(
-                    lines,
-                    area.y,
-                    area.x + display_width(label) as u16,
-                    &file,
-                    palette.muted,
-                    palette.background,
-                    false,
-                );
-                format!("{label}{file}")
-            }
-            None => label.to_string(),
-        };
-        let label = label.as_str();
-        let buttons = [
-            (
-                "[Copy]",
-                HitAction::ChartCopy {
-                    key: self.workbench.to_string(),
-                    id: block.id,
-                },
-            ),
-            (
-                if show_source { "[Chart]" } else { "[Source]" },
-                HitAction::ChartToggleSource {
-                    key: self.workbench.to_string(),
-                    id: block.id,
-                },
-            ),
-        ];
-        let buttons_width: u16 = buttons
-            .iter()
-            .map(|(label, _)| display_width(label) as u16 + 1)
-            .sum();
-        let status_x = area.x + display_width(label) as u16 + 1;
-        let status_width = area
-            .width
-            .saturating_sub(buttons_width + display_width(label) as u16 + 1);
-        if !status.is_empty() && status_width > 0 {
-            styled_overlay_text(
-                lines,
-                area.y,
-                status_x,
-                &clip_text(status, status_width),
-                status_color,
-                palette.background,
-                false,
-            );
-        }
-        if area.width <= buttons_width + display_width(label) as u16 {
-            return;
-        }
-        let mut x = area.x + area.width - buttons_width + 1;
-        for (label, action) in buttons {
-            let width = display_width(label) as u16;
-            styled_overlay_text(
-                lines,
-                area.y,
-                x,
-                label,
-                (148, 163, 184),
-                palette.background,
-                false,
-            );
-            self.hit_regions.push(HitRegion {
-                rect: TuiRect {
-                    x,
-                    y: area.y,
-                    width,
-                    height: 1,
-                },
-                left: Some(action),
-                right: None,
-            });
-            x += width + 1;
-        }
-    }
-
-    /// 画内容区第 `skip` 行起的 `area.height` 行。
+    /// 画内容区第 `skip` 行起的 `area.height` 行：图表、错误框，或等待构建时的空白。
     fn draw_body(
         &mut self,
         lines: &mut [RenderLine],
@@ -830,35 +696,16 @@ impl TuiChartRenderer<'_> {
                 false,
             );
         }
-        let content_height = block.height.saturating_sub(HEADER_ROWS);
+        let content_height = block.height;
+        let focused = self.focused == Some(block.id);
         let Some(entry) = self.charts.entries.get_mut(&block.id) else {
             return;
         };
-        if entry.show_source {
-            for (row, text) in entry
-                .source
-                .lines()
-                .skip(usize::from(skip))
-                .take(usize::from(area.height))
-                .enumerate()
-            {
-                styled_overlay_text(
-                    lines,
-                    area.y + row as u16,
-                    area.x,
-                    &clip_text(text, area.width),
-                    palette.code,
-                    palette.background,
-                    false,
-                );
-            }
-            return;
-        }
         match &mut entry.body {
             ChartBody::Pending => {}
             ChartBody::Failed(message) => {
-                for (row, text) in error_lines(message, area.width)
-                    .iter()
+                for (row, (text, color)) in error_box(&entry.info, message, area.width)
+                    .into_iter()
                     .skip(usize::from(skip))
                     .take(usize::from(area.height))
                     .enumerate()
@@ -867,8 +714,8 @@ impl TuiChartRenderer<'_> {
                         lines,
                         area.y + row as u16,
                         area.x,
-                        text,
-                        (252, 165, 165),
+                        &text,
+                        color,
                         palette.background,
                         false,
                     );
@@ -897,6 +744,18 @@ impl TuiChartRenderer<'_> {
                         line.push_raw_with_width(area.x, width, text.clone());
                     }
                 }
+                let hint_width = display_width(FOCUS_HINT) as u16;
+                if focused && skip == 0 && area.height > 0 && width > hint_width + 8 {
+                    styled_overlay_text(
+                        lines,
+                        area.y,
+                        area.x + width - hint_width,
+                        FOCUS_HINT,
+                        (255, 255, 255),
+                        (37, 99, 235),
+                        false,
+                    );
+                }
                 self.hit_regions.push(HitRegion {
                     rect: TuiRect {
                         x: area.x,
@@ -922,8 +781,7 @@ impl TuiChartRenderer<'_> {
 
 impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16> {
-        chart_block::is_chart_fence(info)
-            .then(|| HEADER_ROWS + self.content_rows(id, source, width))
+        chart_block::is_chart_fence(info).then(|| self.content_rows(id, source, width))
     }
 
     fn layout_key(&self) -> u64 {
@@ -933,16 +791,6 @@ impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn draw(&mut self, lines: &mut [RenderLine], block: &FencedBlock, area: TuiRect, skip: u16) {
         if let Some(entry) = self.charts.entries.get_mut(&block.id) {
             entry.visible = true;
-        }
-        let mut area = area;
-        let mut skip = skip;
-        if skip < HEADER_ROWS {
-            self.draw_header(lines, block, TuiRect { height: 1, ..area });
-            area.y += 1;
-            area.height = area.height.saturating_sub(1);
-            skip = 0;
-        } else {
-            skip -= HEADER_ROWS;
         }
         if area.height > 0 {
             self.draw_body(lines, block, area, skip);
@@ -1023,10 +871,30 @@ pub(super) fn raster_rows(raster: &termchart::Raster, background: (u8, u8, u8)) 
     rows
 }
 
-/// 错误信息按宽度折行。
-fn error_lines(message: &str, width: u16) -> Vec<String> {
-    let text = format!("✗ {message}");
-    termframe::markdown::wrap_display_text(&text, width.max(1))
+/// 错误框边框色与文字色。
+const ERROR_BORDER: (u8, u8, u8) = (185, 80, 80);
+const ERROR_TEXT: (u8, u8, u8) = (252, 165, 165);
+
+/// spec 错误画成内联错误框：上边框写明是哪个块（`file=` 的文件名或内联 spec），框内是折行的错误原因。
+///
+/// 示例：`chart file=charts/a.json`、`charts/a.json: file not found`、宽 40 ->
+/// `╭ chart error · charts/a.json ──…╮`、`│ ✗ charts/a.json: file not found │`、`╰──…╯`。
+fn error_box(info: &str, message: &str, width: u16) -> Vec<(String, (u8, u8, u8))> {
+    let width = usize::from(width.max(8));
+    let inner = width - 4;
+    let title = match chart_block::fence_file(info) {
+        Some(file) => format!(" chart error · {file} "),
+        None => " chart spec error ".to_string(),
+    };
+    let title = clip_text(&title, (width - 3) as u16);
+    let fill = width.saturating_sub(2 + display_width(&title));
+    let mut rows = vec![(format!("╭{title}{}╮", "─".repeat(fill)), ERROR_BORDER)];
+    for line in termframe::markdown::wrap_display_text(&format!("✗ {message}"), inner as u16) {
+        let pad = inner.saturating_sub(display_width(&line));
+        rows.push((format!("│ {line}{} │", " ".repeat(pad)), ERROR_TEXT));
+    }
+    rows.push((format!("╰{}╯", "─".repeat(width - 2)), ERROR_BORDER));
+    rows
 }
 
 #[cfg(test)]
