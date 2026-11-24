@@ -1832,6 +1832,8 @@ enum AppEvent {
     TuiTerminalOutput,
     /// TUI Markdown 预览的 chart 块在后台构建完成。由 TUI 循环消费；GUI 不会产生。
     TuiChartBuilt(tui_runtime::TuiChartBuilt),
+    /// TUI 预览 / 面板 md 块里的 mermaid 图在后台排好。
+    TuiDiagramBuilt(tui_runtime::TuiDiagramBuilt),
     /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（[`chart_watch`] 轮询）：重建这些块。
     /// `Tui` 归属由 TUI 循环消费。
     ChartFilesChanged {

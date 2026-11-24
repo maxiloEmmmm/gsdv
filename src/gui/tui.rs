@@ -25,6 +25,8 @@ use unicode_width::UnicodeWidthChar;
 mod chart;
 #[path = "tui/column_browser.rs"]
 mod column_browser;
+#[path = "tui/diagram.rs"]
+mod diagram;
 #[path = "tui/headless_egui.rs"]
 mod headless_egui;
 #[path = "tui/panel.rs"]
@@ -45,6 +47,7 @@ mod workflow;
 pub(super) use chart::TuiChartBuilt;
 use chart::*;
 use column_browser::*;
+pub(super) use diagram::TuiDiagramBuilt;
 use live_panel::*;
 use markdown::*;
 use menu::*;
@@ -1196,6 +1199,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             AppEvent::TuiChartBuilt(built) => self
                 .tui
                 .apply_chart_built(built, &self.app.chart_file_watch),
+            AppEvent::TuiDiagramBuilt(built) => self.tui.apply_diagram_built(built),
             AppEvent::ChartFilesChanged {
                 owner: chart_watch::ChartWatchOwner::Tui { workbench },
                 ids,
@@ -2345,6 +2349,7 @@ impl TuiState {
     fn request_markdown_charts(&mut self, app: &GsdvGuiApp) {
         let mut changed = false;
         let mut requests = Vec::new();
+        let mut diagram_requests = Vec::new();
         for (key, item) in &mut self.markdown_workbenches.items {
             if item.mode != MarkdownWorkbenchMode::Preview {
                 continue;
@@ -2356,8 +2361,11 @@ impl TuiState {
                     &chart_watch::ChartWatchOwner::Tui {
                         workbench: key.clone(),
                     },
-                    |id| charts.entries.contains_key(&id),
+                    |id| charts.contains(id),
                 );
+            }
+            for (id, source) in item.charts.diagrams.take_requests() {
+                diagram_requests.push((key.clone(), id, source));
             }
             let requested = item.charts.take_build_requests();
             if requested.is_empty() {
@@ -2375,14 +2383,13 @@ impl TuiState {
             }
         }
         let items = &self.markdown_workbenches.items;
-        self.markdown_workbenches.chart_pointer.retain(|key, id| {
-            items
-                .get(key)
-                .is_some_and(|item| item.charts.entries.contains_key(&id))
-        });
+        self.markdown_workbenches
+            .chart_pointer
+            .retain(|key, id| items.get(key).is_some_and(|item| item.charts.contains(id)));
         if changed {
             self.dirty = true;
         }
+        diagram::spawn_diagram_builds(app, diagram_requests);
         if requests.is_empty() {
             return;
         }
@@ -2435,6 +2442,22 @@ impl TuiState {
                 id,
                 meta.deps,
             );
+        }
+    }
+
+    /// 装入后台排好的 mermaid 图（AppEvent drain 内调用，只改内存状态）。
+    fn apply_diagram_built(&mut self, built: TuiDiagramBuilt) {
+        let TuiDiagramBuilt {
+            workbench,
+            id,
+            result,
+        } = built;
+        if workbench.starts_with(PANEL_CHART_PREFIX) {
+            self.dirty |= self.panel_view.apply_diagram_built(&workbench, id, result);
+            return;
+        }
+        if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench) {
+            self.dirty |= item.charts.apply_diagram_built(id, result);
         }
     }
 

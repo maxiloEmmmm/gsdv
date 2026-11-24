@@ -151,6 +151,8 @@ pub(super) struct ChartBlocks {
     pub entries: HashMap<u64, ChartEntry>,
     /// 影响块高度的状态（源码视图、错误）变化计数，参与 Markdown 解析缓存键。
     layout_generation: u64,
+    /// 同一文档里的 ```` ```mermaid ```` 块（共用同步、绘制钩子与指针路由）。
+    pub diagrams: super::diagram::DiagramBlocks,
 }
 
 impl std::fmt::Debug for ChartBlocks {
@@ -173,13 +175,18 @@ impl ChartBlocks {
             return false;
         }
         self.text_hash = Some(hash);
-        let sources: Vec<_> = termframe::markdown::fenced_sources(markdown)
+        let all = termframe::markdown::fenced_sources(markdown);
+        let diagrams_changed = self.diagrams.sync(&all);
+        if diagrams_changed {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
+        let sources: Vec<_> = all
             .into_iter()
             .filter(|block| chart_block::is_chart_fence(&block.info))
             .collect();
         let order: Vec<u64> = sources.iter().map(|block| block.id).collect();
         if order == self.order {
-            return false;
+            return diagrams_changed;
         }
         for (index, block) in sources.into_iter().enumerate() {
             if self.entries.contains_key(&block.id) {
@@ -319,10 +326,28 @@ impl ChartBlocks {
         true
     }
 
-    /// 把输入交给图表并应用产生的动作。返回 (是否产生了动作, 状态是否变化)。
+    /// 装入后台排好的 mermaid 图；块已消失时丢弃。返回是否需要重绘。
+    pub(super) fn apply_diagram_built(
+        &mut self,
+        id: u64,
+        result: Result<Box<termdiagram::TermDiagram>, String>,
+    ) -> bool {
+        let applied = self.diagrams.apply_built(id, result);
+        if applied {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
+        applied
+    }
+
+    /// chart 或 mermaid 块是否还在。
+    pub(super) fn contains(&self, id: u64) -> bool {
+        self.entries.contains_key(&id) || self.diagrams.contains(id)
+    }
+
+    /// 把输入交给图表并应用产生的动作（mermaid 块：横向滚动）。返回 (是否产生了动作, 状态是否变化)。
     pub(super) fn handle_input(&mut self, id: u64, input: ChartInput) -> (bool, bool) {
         let Some(entry) = self.entries.get_mut(&id) else {
-            return (false, false);
+            return self.diagrams.handle_input(id, input);
         };
         let ChartBody::Ready(chart) = &entry.body else {
             return (false, false);
@@ -779,8 +804,56 @@ impl TuiChartRenderer<'_> {
     }
 }
 
+impl TuiChartRenderer<'_> {
+    /// mermaid 块：先铺背景，再画可见行；图比视口宽时登记可交互区域（点击获得焦点、拖动滚动）。
+    fn draw_diagram(
+        &mut self,
+        lines: &mut [RenderLine],
+        block: &FencedBlock,
+        area: TuiRect,
+        skip: u16,
+    ) {
+        let palette = tui_markdown_palette();
+        let blank = " ".repeat(usize::from(area.width));
+        for row in 0..area.height {
+            styled_overlay_text(
+                lines,
+                area.y + row,
+                area.x,
+                &blank,
+                palette.body,
+                palette.background,
+                false,
+            );
+        }
+        let focused = self.focused == Some(block.id);
+        if let Some(rect) =
+            self.charts
+                .diagrams
+                .draw(lines, block.id, area, skip, block.width, focused)
+        {
+            self.hit_regions.push(HitRegion {
+                rect,
+                left: Some(HitAction::ChartArea(ChartRegion {
+                    key: self.workbench.to_string(),
+                    id: block.id,
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    skip,
+                })),
+                right: None,
+            });
+        }
+    }
+}
+
 impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16> {
+        if crate::gui::markdown_diagram::is_mermaid_fence(info) {
+            return Some(self.charts.diagrams.rows(id, width));
+        }
         chart_block::is_chart_fence(info).then(|| self.content_rows(id, source, width))
     }
 
@@ -789,6 +862,10 @@ impl FencedBlockRenderer for TuiChartRenderer<'_> {
     }
 
     fn draw(&mut self, lines: &mut [RenderLine], block: &FencedBlock, area: TuiRect, skip: u16) {
+        if self.charts.diagrams.contains(block.id) {
+            self.draw_diagram(lines, block, area, skip);
+            return;
+        }
         if let Some(entry) = self.charts.entries.get_mut(&block.id) {
             entry.visible = true;
         }
@@ -880,16 +957,29 @@ const ERROR_TEXT: (u8, u8, u8) = (252, 165, 165);
 /// 示例：`chart file=charts/a.json`、`charts/a.json: file not found`、宽 40 ->
 /// `╭ chart error · charts/a.json ──…╮`、`│ ✗ charts/a.json: file not found │`、`╰──…╯`。
 fn error_box(info: &str, message: &str, width: u16) -> Vec<(String, (u8, u8, u8))> {
-    let width = usize::from(width.max(8));
-    let inner = width - 4;
     let title = match chart_block::fence_file(info) {
         Some(file) => format!(" chart error · {file} "),
         None => " chart spec error ".to_string(),
     };
-    let title = clip_text(&title, (width - 3) as u16);
+    titled_error_box(&title, message, width)
+}
+
+/// 内联错误框（chart 与 mermaid 块共用）：标题写明是哪个块，正文按宽度折行（保留换行）。
+pub(super) fn titled_error_box(
+    title: &str,
+    message: &str,
+    width: u16,
+) -> Vec<(String, (u8, u8, u8))> {
+    let width = usize::from(width.max(8));
+    let inner = width - 4;
+    let title = clip_text(title, (width - 3) as u16);
     let fill = width.saturating_sub(2 + display_width(&title));
     let mut rows = vec![(format!("╭{title}{}╮", "─".repeat(fill)), ERROR_BORDER)];
-    for line in termframe::markdown::wrap_display_text(&format!("✗ {message}"), inner as u16) {
+    let message = format!("✗ {message}");
+    for line in message
+        .split('\n')
+        .flat_map(|part| termframe::markdown::wrap_display_text(part, inner as u16))
+    {
         let pad = inner.saturating_sub(display_width(&line));
         rows.push((format!("│ {line}{} │", " ".repeat(pad)), ERROR_TEXT));
     }

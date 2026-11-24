@@ -215,6 +215,8 @@ pub(super) struct PanelView {
     content_rows: usize,
     view_rows: usize,
     last_tick: Option<Instant>,
+    /// md 块里 mermaid 图待派发的后台构建：(workbench key, 块标识, 源码)。
+    diagram_requests: Vec<(String, u64, std::sync::Arc<str>)>,
 }
 
 /// md 块里 ```chart 的后台构建请求：(workbench key, 请求)。
@@ -298,6 +300,9 @@ impl PanelView {
                         dirty |= entry.charts.sync(&text);
                         for request in entry.charts.take_build_requests() {
                             requests.push((key.clone(), request));
+                        }
+                        for (id, source) in entry.charts.diagrams.take_requests() {
+                            self.diagram_requests.push((key.clone(), id, source));
                         }
                     }
                     _ => {}
@@ -418,6 +423,18 @@ impl PanelView {
             markdown.charts.apply_built(id, result, now);
         }
         true
+    }
+
+    /// 面板 md 块里的 mermaid 图排好了。返回是否需要重绘。
+    pub(super) fn apply_diagram_built(
+        &mut self,
+        workbench: &str,
+        id: u64,
+        result: Result<Box<termdiagram::TermDiagram>, String>,
+    ) -> bool {
+        self.markdown
+            .get_mut(workbench)
+            .is_some_and(|markdown| markdown.charts.apply_diagram_built(id, result))
     }
 
     /// 面板 md 块里的 ```chart：上一帧出现在屏幕上、还没播 enter 动画的从现在开始（`batch_end` 调用）。
@@ -1520,6 +1537,10 @@ impl TuiState {
         ) {
             self.dirty = true;
         }
+        super::diagram::spawn_diagram_builds(
+            app,
+            std::mem::take(&mut self.panel_view.diagram_requests),
+        );
         if requests.is_empty() && builds.is_empty() {
             return;
         }

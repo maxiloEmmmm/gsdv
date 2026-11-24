@@ -46,7 +46,7 @@ pub(crate) struct DiagramError {
 }
 
 impl DiagramError {
-    fn from_termdiagram(error: &termdiagram::diag::Error) -> Self {
+    pub(crate) fn from_termdiagram(error: &termdiagram::diag::Error) -> Self {
         let d = error.diagnostic();
         Self {
             line: d.line,
