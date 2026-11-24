@@ -55,18 +55,25 @@ for a in r.actions {
   于同一个 encoder 里重画）；密度 / heatmap 的像素场换数据时新旧两个场交叉淡化（§2.19）。`EGUICHART_ANIM_SLOW=<倍数>`
   放慢动画（截图），`Chart::pin_animation` 钉住时钟（测试）。
   交互（P7）：GPU 场景按普通状态编译一次，高亮 / 选中 / 图例高亮 / 框选高亮是 GPU 上的状态 buffer（每个实例记所属图元，
-  每个图元一个状态字节，shader 按 mark 的 G2 状态样式改透明度、填充、描边、线宽），UI 线程只写变化的字、不重建场景；
+  每个图元一个状态字节，shader 按 mark 的 G2 状态样式改透明度、填充、描边、线宽），UI 线程只在副本里记下变化的字、
+  不调 `write_buffer`、不重建场景，paint 回调的 `prepare` 经共用的 `StagingBelt`（映射好的块复用）录进 egui 的 encoder，
+  `paint` 确认（跳过的帧下一帧重录；§2.21）；
   图例过滤先按颜色类隐藏、后台再重新布局；缩放 / slider / scrollbar 先改定义域窗口仿射、后台再重新布局。框选高亮是区域
   （`ChartState::active_region`，按外框中心），大图上每帧 O(1)。像素场、效果组的图退回烘焙状态（`Chart::state_baked`）。
   悬停这类小高亮集合（≤ 8 个图元）是全局统一变量里的"热集合"（悬停移动只写 64 B）；走层缓存的层（≥ 2 万实例）底图里
-  热集合不算高亮、悬停移动不重画整层，悬停的图元在贴图之后的覆盖层里画（其余实例在顶点阶段剔除；§2.18）。
+  热集合不算高亮、悬停移动不重画整层，悬停的图元在贴图之后的覆盖层里画：上传时记下每种实例按图元号的连续段，覆盖层
+  只画热集合那几个图元的实例区间（§2.21；之前对全部实例跑顶点着色再剔除，100 万点约 14 ms）。
+  内容相同（只差平移）的离屏阴影块共用图集的一块（实例、裁剪、渐变 / 图案记录按块原点换算后作键），重复的带阴影的
+  渐变柱只占一块（12 根：1.19 MB → 158 KB）。trail、文字、5 万行以上列式点的渐变 / 图案仍画代表色。
   tooltip 按视图主题树的 `tooltip` 着色：深色主题用 G2 `dark.ts` 的 #1f1f1f × 0.95 底、#A6A6A6 文字、白色十字线。
-  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.19。
+  没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.21。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同；
   区域查询 `interact::brushed`（框选）同样走索引。粗线按画出来的宽度命中。
 - 交互关卡（GPU 路径，`cargo test -p eguichart --release --features gpu --test interact_perf_gates -- --nocapture`）：
-  100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 55～62 / 21 / 21 µs、30 / 25 / 24 µs
-  （关卡 p50 ≤ 80 µs，悬停 p99 ≤ 400 µs）；100 万点悬停移动后一帧的 GPU 时间约 15 ms（整层重画约 115 ms）；
+  100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 47～50 / 5～13 / 4～9 µs、
+  14～20 / 13～23 / 11～15 µs；p99 悬停 156～260 / 97～146 µs（剩下的是 tooltip：egui 0.37 给新数字排版与阴影细分；关掉
+  tooltip 约 50～80 µs），框选、缩放 5～45 µs（关卡 p50 ≤ 80 µs，p99 悬停 ≤ 300 µs、框选 / 缩放 ≤ 100 µs；`prepare` 里录状态
+  p50 ≈ 1.4 µs）；100 万点悬停移动后一帧的 GPU 墙钟约 0.9～1.3 ms（覆盖层 < 1 ms，之前约 15 ms；整层重画约 105 ms）；
   两条路径的交互对照 `--features gpu,offscreen --test interact`。
 - 健壮性（设计文档 §2.20）：后台构建用 `SceneJob::try_build_progressive`（捕获 panic），失败的图退避重试，3 次后
   GPU 退回 CPU、CPU 画错误；`ChartGpu::check_capabilities` 在启用 GPU 后端前查顶点 storage / 计算着色器 / storage 上限，

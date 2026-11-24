@@ -21,7 +21,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
 | 超大数据 | 折线：在物理像素列上做 M4（光栅化无损）+ 多级金字塔。点：GPU 实例化 SDF；过绘严重时切到 GPU 密度累积（每个点都参与，不丢点）。重层渲染进缓存纹理，或分帧渐进绘制 |
-| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P7 已完成**（§2.6～§2.17，之后的修复轮 §2.18、效果补全轮 §2.19；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16，交互 §2.17） |
+| 阶段 | P0 基础设施 → P1 场景 IR + 后台布局 → P2 点 / 线 → P3 矩形 / 面积 / 多边形 → P4 渐变 / 效果 → P5 密度 / 超大数据 → P6 动画 → P7 拾取 / 交互。每个阶段都可以单独发布。**P0～P7 已完成**（§2.6～§2.17，之后的修复轮 §2.18、效果补全轮 §2.19、复审修复 §2.20、遗留 A 轮 §2.21；列式快路径见 §2.11，渐变 / 图案 §2.12，阴影 / 透明组 §2.13，密度 / heatmap / 超大数据 §2.15，动画 §2.16，交互 §2.17） |
 
 ## 1. 现状与"之前"的实测数字
 
@@ -1501,6 +1501,80 @@ p50 约 6 ms、悬停 p50 / p99 约 80 / 170 µs）。逐对排查：只有排�
 `scene_perf_gates` 另跑 `--test-threads=1`；termchart / termframe `perf_gates`）都通过。CPU 画廊（官网示例 429 个，
 `/tmp/g2-resolved-v4`）与 master 57bbafc 的 eguichart 逐字节相同（0 / 429）；termchart 没有改动。G2 快照对照：
 CPU 0.064 / 0.029 / 0.182 / 严格 0.319，GPU 0.063 / 0.028 / 0.181 / 0.318（比 §2.19 略好，来自 termchart 的 d3 分箱）。
+
+### 2.21 遗留 A 轮（2026-11-24）：悬停的状态写入与覆盖层、效果图集按内容共用
+
+§2.18 / §2.19 记下的性能遗留（悬停 p99 的 `write_buffer` 尖峰、覆盖层对全部实例剔除）与 §2.20 的图集共用。
+
+**1. 状态写入挪到 `prepare`，经复用的暂存带（`gpu/state.rs`）。** `GpuState::sync`（UI 线程）不再调 `queue.write_buffer`
+（wgpu 每次都新建一个暂存 buffer，Metal 上是一次 `IOAccelResourceCreate` 内核调用），只在副本里改字、记下待写的区间
+（`dyn` 的字区间、全局、槽；一直不画时最多 64 个区间、多了合成一个）。paint 回调的 `prepare` 调 `GpuState::flush`：从
+`ChartGpu` 共用的 `wgpu::util::StagingBelt`（64 KiB 一块，`finish_and_recall_on_submit`，提交完成后自动重新映射、循环复用）
+取空间，`copy_buffer_to_buffer` 录进 egui 的 encoder；超过一块的单次写入（大集合的状态字节）照旧 `write_buffer`。
+跳帧安全：录进 egui encoder 的改动等 `paint` 里 `confirm(帧号)` 才清掉（eframe 跳过的帧丢弃 encoder，下一帧按新帧号重录；
+同一帧这张图的其他层不重录）；层缓存重画用自己的 encoder 并立即提交，先把待写的改动录进那个 encoder（排在 egui 的
+encoder 之前）。离屏计时（`time_state_frames` / `time_gpu`）同样先录。测试 `state_change_in_a_skipped_frame_is_rerecorded_next_frame`
+（`gpu_robust`：改状态的那一帧被跳过，下一帧悬停高亮照样出现；把"录了就算写完"放回去时失败，32910 字节不同）。
+
+| 960×540，Iris Plus，GPU 路径 | 之前（负载约 4） | 之后（负载约 4） | 之后（负载 2.7～3.5） |
+|---|---:|---:|---:|
+| 100 万点散点 悬停 UI p50 / p99 | 56～65 / 190～330 µs | 47～50 / 160～260 µs | 47～48 / 156～174 µs |
+| 10 万根柱 悬停 UI p50 / p99 | 25～34 / 140～265 µs | 14～20 / 97～146 µs | 14～15 / 101～114 µs |
+| 框选 / 缩放 UI p99 | 60～80 µs | 5～25 µs |
+| `prepare` 里录状态 p50 / p99（暂存带预热后） | — | 1.1～1.6 / 2.4～2.8 µs |
+
+悬停 p99 剩下的尖峰不是状态写入：分段计时与 `sample` 剖析都指向 tooltip——egui 0.37 给每段新文字排版（harfrust 每次
+现编 shape plan，约占排版的 1/3），这个进程里一次新数字排版 10～240 µs（同一进程单独测是 p50 7 µs / p99 80 µs），
+另有 tooltip 阴影的 6 个圆角矩形 CPU 细分（约为排版的一半）。关掉 tooltip 时 100 万点悬停 p50 / p99 是 10～11 / 48～80 µs。
+所以 100 万点散点的 p99 ≤ 150 µs 目标没有稳定达到（较安静时 156～174 µs），10 万根柱达到了；要继续压得改 egui 的排版
+（缓存 shape plan）或者 tooltip 的阴影（按尺寸缓存细分结果）。关卡（`interact_perf_gates`）：p50 ≤ 80 µs 不变；p99 框选 / 缩放
+300 → 100 µs，悬停 400 → 300 µs；新增 `prepare` 录状态 p50 ≤ 10 µs、p99 ≤ 100 µs（关卡里每帧提交后等完成，与应用里
+垂直同步的帧间隔相同；不等时紧循环里暂存块来不及回收、偶尔新分配一块）。暂存带每个 `ChartGpu` 第一次用时分配几块
+（关卡丢掉前 8 次）。
+
+**2. 覆盖层只画热集合的实例区间（`gpu/scene.rs` `InstRuns` / `HotRanges`）。** 上传时（后台）对每种实例（点、线段、矩形、
+扇形、trail）的图元号字建连续段（段起点 + 图元号；图元号不是非降时另存按图元号排序的段号），`hot_ranges()` 按热集合
+（≤ 8 个图元）二分出实例区间，覆盖层的 `draw_with(.., Some(&hot))` 对每个绘制只发与这些区间的交（`pass.draw(0..6, 子区间)`），
+没有交的绘制不设 pipeline；阴影、合成、像素场没有交互状态，覆盖层不画；网格（逐顶点）照旧整块画、顶点阶段剔除。
+叠放顺序与之前相同（绘制顺序、绘制内按实例号）。100 万点散点 CPU 侧多 8 B / 实例（段起点 + 图元号）。
+
+| 100 万点散点，悬停移动后一帧（`time_state_frames`，墙钟，含贴 1920×1080 的层缓存与提交） | |
+|---|---:|
+| 之前（覆盖层对 100 万个实例跑顶点着色再剔除） | 13.7～16.7 ms |
+| 之后 | 0.86～1.3 ms |
+| 对照：没有悬停（只贴层缓存） | 0.49～1.05 ms |
+
+关卡改成"悬停后一帧 ≤ 没有悬停的一帧 + 1 ms"（之前是 ≤ 40 ms），且仍小于整层重画的 1/3。
+
+实施中的一个 bug（合并前已修，应用截图发现）：`inst` 字与热集合的图元号都是"稠密号 + 1"（0 = 不属于图元），第一版
+`hot_ids` 减了 1，覆盖层画的是相邻的那个（在顶点阶段又被剔除）图元，悬停的点在走层缓存的层上不见了。整图的容差分
+（0.0006）看不出一个点的差异，所以 `hover_on_cached_layer_uses_overlay_without_layer_redraw` 现在另外数指针附近的深色
+（描边）像素：CPU 67 / GPU 75，错一位时 GPU 是 0（测试失败）。这个测试也断言覆盖层只画 1～4 个实例（3 万点）；
+单元测试 `instance_runs_find_every_range_of_an_element`、`hot_ranges_clip_to_the_drawn_instance_range`。
+
+**3. 效果图集按内容共用离屏阴影块（`gpu/effects.rs`）。** 离屏阴影（不能用解析式的：渐变 / 图案填充、描边参与的阴影、
+非矩形内容）的块在编译时算一个平移不变的内容键：每个绘制的种类、实例数据（位置减块原点、按 1/256 逻辑像素取整，其余
+按位）、裁剪落在块内的部分（相对）、块的像素尺寸、下采样、σ；颜料号换成颜料记录在包围盒平移到块原点之后重新算出的内容
+（`PaintTable::relative_key`，浮点去掉末 8 位尾数，接近 0 的取 0；颜料表为此记下每条记录的来源）。键相同就用已有的块
+（这次捕获的内容丢掉），合成实例照旧按自己的范围放（阴影只取块的 alpha，颜色在合成实例里，所以不同颜色的阴影也共用）。
+含文字的阴影（CPU 光栅的文字遮罩）、透明组（不在图集时要直接画自己的内容）、动画中的效果组（图集每帧按插值重画）不共用。
+测试 `identical_shadowed_bars_share_one_atlas_region`（`paint_effects`）：12 根一样高的渐变柱带阴影 12 块 / 图集 1.19 MB →
+2 块 / 158 KB（最右一根的阴影被绘图区裁掉一截，内容不同），与关掉共用（`gpu::scene::set_fx_region_sharing(false)`，只作用于
+当前线程）逐像素相同；高度不同的 12 根仍是 12 块；每根柱的阴影都在自己右边。
+
+**4. trail、文字、5 万行以上列式点的渐变 / 图案：没有做。** 三者都要改 shader 与实例布局（trail 实例加颜料号、
+`anim_mix` 的字类型表跟着改；文字要自己的文字 pipeline 才能逐像素着色；列式点要"相对点中心"的颜料记录，否则每个点一条
+记录会撑满颜料表），各自还要 CPU / GPU 对照用例，这一轮的时间不够，留到下一轮。
+
+**回归**（合并 master 825e73d 之后，`/tmp/left-a/regress`）：`cargo fmt --check`、`cargo clippy --workspace --all-targets -D warnings`
+（另加 eguichart `--features gpu,offscreen`）、`cargo test --workspace`（1317 个通过）、eguichart `--features gpu,offscreen` 全部测试
+（release，含 `gpu_parity`、`animate`、`interact`、`paint_effects`、`gpu_robust`）、release 关卡（termframe / termchart `perf_gates`，
+eguichart `perf_gates`、`scene_perf_gates`、`gpu_perf_gates`、`anim_perf_gates`、`interact_perf_gates`）默认并行与
+`--test-threads=1` 各一轮都通过（负载 2.7～3.6；负载 10 时 `gpu_ten_million_points_density_and_line` 的后台构建 2.0 s 超过 1.5 s，
+与本轮无关）。CPU 画廊（官网示例 429 个，`/tmp/g2-resolved-v4`）与 master 825e73d 的 eguichart 逐字节相同（0 / 429）；termchart
+没有改动。G2 快照对照（`/tmp/left-b/g2-tests2/resolved`）：CPU 0.059 / 0.028 / 0.173 / 严格 0.311，GPU 0.058 / 0.028 / 0.172 / 0.310，
+与 master 第 8 轮相同。应用截图（release，隔离 HOME / store，`/tmp/left-a/shots/`，看过）：100 万点散点悬停（tooltip、悬停点的黑色
+描边画在覆盖层，`hover-1m-*`），12 根带阴影的渐变柱（共用图集块，每根的阴影在自己右下，`shadow-shared-bars-light`）。
 
 ## 3. 渲染架构
 
