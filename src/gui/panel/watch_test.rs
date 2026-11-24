@@ -234,3 +234,37 @@ fn wait_readable_times_out_on_an_idle_pipe() {
     writer.write_all(b"x").expect("write");
     assert!(wait_readable(reader.as_raw_fd(), Duration::from_millis(10)));
 }
+
+#[test]
+fn invalid_marker_json_passes_through_and_is_recorded() {
+    let out = feed_all(&[b"::gsdv {\"op\":\"set\",\"id\":\"p\",\"value\":.5}\nok\n"]);
+    assert_eq!(
+        out.passthrough,
+        b"::gsdv {\"op\":\"set\",\"id\":\"p\",\"value\":.5}\nok\n"
+    );
+    assert!(out.events.is_empty());
+    assert_eq!(out.invalid.len(), 1);
+    assert!(
+        out.invalid[0].contains("invalid panel event JSON"),
+        "{:?}",
+        out.invalid
+    );
+    assert!(out.invalid[0].contains("\"value\":.5"), "{:?}", out.invalid);
+}
+
+#[test]
+fn invalid_events_are_summarised_once_with_the_first_error() {
+    let outbox = outbox(false, None);
+    assert!(outbox.invalid_summary().is_none());
+    outbox.push(FilterOutput {
+        events: vec![json!({"op": "progress", "id": "p"})],
+        ..FilterOutput::default()
+    });
+    outbox.push(FilterOutput {
+        invalid: vec!["bad json".into()],
+        ..FilterOutput::default()
+    });
+    let summary = outbox.invalid_summary().unwrap();
+    assert!(summary.contains("2 panel event line(s)"), "{summary}");
+    assert!(summary.contains("unknown op `progress`"), "{summary}");
+}
