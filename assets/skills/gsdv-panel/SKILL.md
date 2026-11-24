@@ -1,11 +1,24 @@
 ---
 name: gsdv-panel
-description: "Open a live panel in gsdv (progress, charts, logs, tables, step lists, Markdown, images) from a shell command or script via `gsdv watch` / `gsdv panel`"
+description: "Show a live panel next to the agent terminal in gsdv: progress, streaming charts, logs, step lists for long-running work (`gsdv watch`), and Markdown, tables, charts and stats for explaining or presenting things to the user while chatting — designs, option comparisons, analysis results, plans, end-of-task reports (`gsdv panel`)"
 ---
 
 gsdv can show a **live panel** next to (or over) the agent terminal: Markdown, streaming charts,
 progress bars, big-number stats, logs, tables, step lists and images. You decide whether a panel
 helps and what goes in it; nothing opens unless you ask for it.
+
+## When a panel helps
+
+Two kinds of use; whether either fits the moment is your call:
+
+- **Progress of long or streaming work** — builds, test suites, migrations, benchmarks, data
+  loads: `gsdv watch` with a progress bar, step list, live chart and log tail.
+- **Explanation and presentation** — walking through a design or architecture, comparing options
+  in a table, showing analysis results with charts, presenting a plan for review, an end-of-task
+  summary report, a step-by-step tutorial. A one-shot `gsdv panel open` with Markdown, charts,
+  tables and stat blocks, updated with `gsdv panel set` (or by editing an `--md-file`) as the
+  conversation goes on. The visual sits next to the chat, so the reply itself can stay short and
+  the user reads both side by side.
 
 Both commands are safe outside gsdv: without `GSDV_HOOK_ENDPOINT` (or if gsdv is unreachable)
 they do nothing extra — `gsdv watch` still runs the command transparently, `gsdv panel` exits 0.
@@ -88,7 +101,13 @@ Blocks (`id` needed for anything you update later):
 | `image` | `path` or `data` (base64 data URL), `height` |
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
 
-Unknown ids are ignored and counted ("N invalid updates" in the panel header with the last error).
+Unknown block ids are ignored and counted ("N invalid updates" in the panel header with the last
+error); a new panel id opens a new (empty) panel, so reuse the exact `--id`. `gsdv panel` only
+checks events locally (exit 2 on malformed ones); it does not hear back from the panel.
+`gsdv watch` passes lines that start with `::gsdv ` but are not valid JSON through unchanged, and
+when the command ends (inside gsdv) prints one stderr summary of invalid event lines with the
+first error. Numbers must be JSON numbers: `0.5`, not `.5` (what `bc` prints) or `"50%"`; for
+progress prefer `"value": i, "max": n` over float maths in shell.
 Frames are limited to 64 KB: put large content in files (`md.file`, `image.path`; `md.file` is read
 up to 512 KB). `spec.data` may be an array or the object form `{"value": [...], "transform": [...]}`:
 streamed rows replace `value`, the transforms stay.
@@ -98,7 +117,8 @@ Streaming works best with a `line`/`area`/`interval` spec whose `encode` names f
 
 ## Viewer controls (TUI)
 
-Click tabs to switch panels, `[⇥ right]` to change layout, `[×]` to close, drag the splitter to
+Panels show beside the Agent view (or as a modal over any view); the fullscreen Terminal view
+hides split panels until the user returns to the Agent view. Click tabs to switch panels, `[⇥ right]` to change layout, `[×]` to close, drag the splitter to
 resize. Keys: F3 hide/show, F4 cycle layout, F6 next panel; in a modal: Esc hides, Tab switches,
 `x` closes, arrows / PgUp / PgDn scroll. Layout and size chosen by the user win over later `layout`
 events.
@@ -117,7 +137,7 @@ emit '{"op":"layout","title":"Benchmark","layout":"right","blocks":[
 for i in $(seq 1 20); do
   ms=$((RANDOM % 50 + 10))
   emit "{\"op\":\"append\",\"id\":\"lat\",\"rows\":[{\"i\":$i,\"ms\":$ms}]}"
-  emit "{\"op\":\"set\",\"id\":\"p\",\"value\":$(echo "$i/20" | bc -l),\"label\":\"$i / 20\"}"
+  emit "{\"op\":\"set\",\"id\":\"p\",\"value\":$i,\"max\":20,\"label\":\"$i / 20\"}"
   echo "case $i: ${ms}ms"            # normal output: still printed
   emit "{\"op\":\"append\",\"id\":\"log\",\"lines\":[\"case $i: ${ms}ms\"]}"
   sleep 0.2
@@ -153,6 +173,18 @@ Plan kept in a file, updated with normal file edits:
 
 ```sh
 gsdv panel open --id plan --title "Plan" --layout right --md-file PLAN.md
+```
+
+Explaining a design while chatting — a table, a chart and the request path, updated as the
+discussion moves on:
+
+```sh
+gsdv panel send --id explain '{"op":"layout","title":"Cache design","layout":"right","blocks":[
+  {"id":"intro","type":"md","text":"## Read path\n| layer | hit rate | p95 |\n|---|---|---|\n| L1 memory | 82% | 0.2 ms |\n| L2 redis | 15% | 2 ms |\n| origin | 3% | 140 ms |"},
+  {"id":"share","type":"chart","height":160,"spec":{"type":"interval","encode":{"x":"layer","y":"ms","color":"layer"},"legend":false},
+   "data":[{"layer":"L1","ms":0.2},{"layer":"L2","ms":2},{"layer":"origin","ms":140}]},
+  {"id":"flow","type":"steps","items":[{"text":"check L1","state":"done"},{"text":"fall back to L2","state":"done"},{"text":"fetch origin, fill both","state":"todo"}]}]}'
+gsdv panel set --id explain --block flow --json '{"patch":{"2":{"state":"doing"}}}'   # next point in the chat
 ```
 
 Result report in a modal:
