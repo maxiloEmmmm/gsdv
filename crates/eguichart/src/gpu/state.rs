@@ -922,14 +922,15 @@ impl GpuState {
         }
     }
 
-    /// 热集合的图元号（悬停的图元，含合成区间画出来的那个；空集合时为空）。
+    /// 热集合（悬停的图元，含合成区间画出来的那个；空集合时为空），与 `inst` 字的图元号同一编码
+    /// （稠密号 + 1，0 = 不属于图元）。
     pub fn hot_ids(&self) -> Vec<u32> {
         let sh = self.shadow.lock().unwrap_or_else(|e| e.into_inner());
         sh.global
             .hot
             .iter()
-            .take_while(|&&h| h != 0)
-            .map(|h| h - 1)
+            .copied()
+            .take_while(|&h| h != 0)
             .collect()
     }
 

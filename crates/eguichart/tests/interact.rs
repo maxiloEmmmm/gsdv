@@ -672,7 +672,28 @@ fn hover_on_cached_layer_uses_overlay_without_layer_redraw() {
         }
         version = Some(st.version());
         let (strict, tolerant) = eguichart::offscreen::scores(&cpu, &gpu);
-        println!("overlay hover {row}: strict {strict:.4} tolerant {tolerant:.4}");
+        // 悬停的点（默认黑色描边、不透明）在覆盖层里画出来了：指针附近的深色像素与 CPU 相当（整图分数里一个点
+        // 的差异看不出来，覆盖层画错图元时整图容差分不变）。
+        let dark = |img: &eguichart::offscreen::Image| {
+            let (cx, cy) = ((f32::from(x) * PPP) as u32, (f32::from(y) * PPP) as u32);
+            let mut n = 0;
+            for py in cy.saturating_sub(24)..(cy + 24).min(img.height) {
+                for px in cx.saturating_sub(24)..(cx + 24).min(img.width) {
+                    let i = ((py * img.width + px) * 4) as usize;
+                    let sum: u32 = img.rgba[i..i + 3].iter().map(|&v| u32::from(v)).sum();
+                    n += u32::from(sum < 160);
+                }
+            }
+            n
+        };
+        let (dc, dg) = (dark(&cpu), dark(&gpu));
+        println!(
+            "overlay hover {row}: strict {strict:.4} tolerant {tolerant:.4}; dark px cpu {dc} gpu {dg}"
+        );
+        assert!(
+            dc > 0 && dg * 10 >= dc * 7 && dg * 10 <= dc * 13,
+            "hovered point not drawn by the overlay: dark px cpu {dc} gpu {dg}"
+        );
         assert!(
             tolerant <= 0.01,
             "overlay hover {row}: {strict} / {tolerant}"
