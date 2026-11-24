@@ -315,3 +315,39 @@ fn retired_asset_cleanup_failure_is_not_fatal() {
     ));
     assert!(nonfatal("remove retired assets", Ok(())));
 }
+
+#[test]
+fn help_and_version_flags_never_start_the_app() {
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        info_request(Some("--help"), args(&["--help"])),
+        Some(InfoRequest::Help)
+    );
+    assert_eq!(
+        info_request(Some("help"), args(&["help"])),
+        Some(InfoRequest::Help)
+    );
+    assert_eq!(
+        info_request(Some("--agent"), args(&["--agent", "claude", "-h"])),
+        Some(InfoRequest::Help)
+    );
+    assert_eq!(
+        info_request(Some("tui"), args(&["tui", "-h"])),
+        Some(InfoRequest::Help)
+    );
+    assert_eq!(
+        info_request(Some("--version"), args(&["--version"])),
+        Some(InfoRequest::Version)
+    );
+    assert_eq!(info_request(None, args(&[])), None);
+    assert_eq!(
+        info_request(Some("--agent"), args(&["--agent", "codex"])),
+        None
+    );
+    // Other subcommands print their own usage.
+    assert_eq!(
+        info_request(Some("watch"), args(&["watch", "--help"])),
+        None
+    );
+    assert_eq!(info_request(Some("panel"), args(&["panel", "-h"])), None);
+}

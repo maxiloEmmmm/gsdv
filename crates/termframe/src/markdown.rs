@@ -27,6 +27,8 @@ pub enum LineKind {
     Code,
     /// 分隔线。
     Rule,
+    /// 表格的表头行（表体行是 [`LineKind::Body`]，表头下的分隔线是 [`LineKind::Rule`]）。
+    TableHeader,
     /// 自定义围栏块的占位行：`block` 是 [`MarkdownDocument::blocks`] 下标，`row` 是块内行号。
     Block {
         /// 块下标。
@@ -73,6 +75,7 @@ impl MarkdownPalette {
             LineKind::Quote => (self.muted, false),
             LineKind::Code => (self.code, false),
             LineKind::Rule => (self.rule, false),
+            LineKind::TableHeader => (self.body, true),
             LineKind::Body | LineKind::Block { .. } => (self.body, false),
         };
         Style::new()
@@ -235,6 +238,9 @@ pub fn markdown_document(
     let mut links: Vec<String> = Vec::new();
     let mut quote_depth = 0_usize;
     let mut in_code = false;
+    // 表格：单元格文本先收进 `out.current`，单元格结束时移入当前行，表格结束时按列宽排版。
+    let mut table: Option<Vec<Vec<String>>> = None;
+    let mut header_rows = 0_usize;
     for event in Parser::new_ext(markdown, options) {
         if let Some((_, source)) = &mut fenced {
             match event {
@@ -320,6 +326,30 @@ pub fn markdown_document(
                 out.flush(kind);
                 in_code = false;
                 kind = LineKind::Body;
+            }
+            Event::Start(Tag::Table(_)) => {
+                out.flush(kind);
+                table = Some(Vec::new());
+                header_rows = 0;
+            }
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                if let Some(rows) = &mut table {
+                    rows.push(Vec::new());
+                }
+            }
+            Event::End(TagEnd::TableHead) => header_rows = table.as_ref().map_or(0, Vec::len),
+            Event::Start(Tag::TableCell) => out.current.clear(),
+            Event::End(TagEnd::TableCell) => {
+                let cell = std::mem::take(&mut out.current);
+                if let Some(row) = table.as_mut().and_then(|rows| rows.last_mut()) {
+                    row.push(cell.trim().to_string());
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(rows) = table.take() {
+                    out.lines
+                        .extend(table_lines(&rows, header_rows, usize::from(width.max(1))));
+                }
             }
             Event::Start(Tag::List(start)) => lists.push(start),
             Event::End(TagEnd::List(_)) => {
@@ -422,6 +452,93 @@ impl Builder {
         }
         self.current.clear();
     }
+}
+
+/// 表格排版：列宽取单元格最大显示宽度，放不下时依次收窄最宽的列（单元格截断加 `…`）。
+fn table_lines(rows: &[Vec<String>], header_rows: usize, width: usize) -> Vec<MarkdownLine> {
+    const SEPARATOR: &str = " │ ";
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return Vec::new();
+    }
+    let mut widths = vec![1_usize; columns];
+    for row in rows {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(crate::text::display_width(cell));
+        }
+    }
+    // 分隔符 ` │ ` 占 3 列。
+    let budget = width.saturating_sub(3 * (columns - 1));
+    while widths.iter().sum::<usize>() > budget {
+        let (index, widest) = widths
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by_key(|(_, width)| *width)
+            .expect("至少一列");
+        if widest <= 3 {
+            break;
+        }
+        widths[index] = widest - 1;
+    }
+    let render_row = |row: &[String]| {
+        let cells: Vec<String> = widths
+            .iter()
+            .enumerate()
+            .map(|(index, &cell_width)| {
+                fit_cell(row.get(index).map_or("", String::as_str), cell_width)
+            })
+            .collect();
+        cells.join(SEPARATOR).trim_end().to_string()
+    };
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    for (index, row) in rows.iter().enumerate() {
+        let kind = if index < header_rows {
+            LineKind::TableHeader
+        } else {
+            LineKind::Body
+        };
+        for text in wrap_display_text(&render_row(row), width as u16) {
+            lines.push(MarkdownLine { text, kind });
+        }
+        if index + 1 == header_rows {
+            let rule = widths
+                .iter()
+                .map(|&cell_width| "─".repeat(cell_width))
+                .collect::<Vec<_>>()
+                .join("─┼─");
+            lines.push(MarkdownLine {
+                text: wrap_display_text(&rule, width as u16)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default(),
+                kind: LineKind::Rule,
+            });
+        }
+    }
+    lines
+}
+
+/// 单元格补齐到 `width` 列；过长时截断并以 `…` 结尾。
+fn fit_cell(text: &str, width: usize) -> String {
+    let used = crate::text::display_width(text);
+    if used <= width {
+        return format!("{text}{}", " ".repeat(width - used));
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + char_width + 1 > width {
+            break;
+        }
+        out.push(ch);
+        used += char_width;
+    }
+    out.push('…');
+    used += 1;
+    out.push_str(&" ".repeat(width.saturating_sub(used)));
+    out
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {

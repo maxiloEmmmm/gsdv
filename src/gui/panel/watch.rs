@@ -9,7 +9,7 @@
 //!   绝不阻塞子进程输出。不在 gsdv 里时静默降级。
 
 use super::client::{self, PanelConnection, PanelHello};
-use super::protocol::{MARKER_PREFIX, PanelLayout, parse_marker_line};
+use super::protocol::{MARKER_PREFIX, PanelLayout, parse_events, parse_marker_line};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -151,6 +151,8 @@ pub(crate) struct FilterOutput {
     pub passthrough: Vec<u8>,
     pub events: Vec<Value>,
     pub log_lines: Vec<String>,
+    /// 看起来是面板事件、但不是合法 JSON 的行（错误说明）。原样透传，结束时汇总到 stderr。
+    pub invalid: Vec<String>,
 }
 
 /// 行首暂存的前缀等待后续字节的最长时间：超过就当普通输出放行。
@@ -244,8 +246,13 @@ impl MarkerFilter {
                 Value::Array(items) => out.events.extend(items),
                 value => out.events.push(value),
             },
-            _ => {
+            parsed => {
                 // 不是合法事件：原样透传，方便调用方看到自己的错误。
+                let reason = match parsed {
+                    Some(Err(error)) => error.to_string(),
+                    _ => "expected a JSON object or array of objects".to_string(),
+                };
+                out.invalid.push(invalid_line(&reason, &text));
                 self.emit(&held, out);
                 if newline {
                     self.emit(b"\n", out);
@@ -268,6 +275,18 @@ impl MarkerFilter {
             }
         }
     }
+}
+
+/// 无效事件说明：原因 + 行首片段。
+fn invalid_line(reason: &str, line: &str) -> String {
+    let line = line.trim_end();
+    let snippet: String = line.chars().take(80).collect();
+    let more = if snippet.len() < line.len() {
+        "…"
+    } else {
+        ""
+    };
+    format!("{reason}\n    in: {snippet}{more}")
 }
 
 /// 日志行：去掉 `\r`，进度条式回车覆盖只取最后一段。
@@ -312,6 +331,9 @@ struct OutboxState {
     finished: Option<(i32, Duration)>,
     /// 发送线程已退出或 socket 不可用。
     disabled: bool,
+    /// 无效事件数与第一条说明（结束时汇总到 stderr）。
+    invalid: usize,
+    first_invalid: Option<String>,
 }
 
 impl Outbox {
@@ -336,6 +358,8 @@ impl Outbox {
                 dropped: 0,
                 finished: None,
                 disabled: false,
+                invalid: 0,
+                first_invalid: None,
             }),
             wake: Condvar::new(),
         }
@@ -348,11 +372,24 @@ impl Outbox {
     }
 
     /// 一次过滤结果入队：脚本事件立即打开面板。
-    fn push(&self, output: FilterOutput) {
-        if output.events.is_empty() && output.log_lines.is_empty() {
+    fn push(&self, mut output: FilterOutput) {
+        // 本地校验：结构错误（未知 op、缺字段）照常发送（面板头部计数），同时记下来汇总。
+        for event in &output.events {
+            if let Err(error) = parse_events(event) {
+                output.invalid.push(invalid_line(
+                    &error.to_string(),
+                    &serde_json::to_string(event).unwrap_or_default(),
+                ));
+            }
+        }
+        if output.events.is_empty() && output.log_lines.is_empty() && output.invalid.is_empty() {
             return;
         }
         let mut state = self.lock();
+        state.invalid += output.invalid.len();
+        if state.first_invalid.is_none() {
+            state.first_invalid = output.invalid.into_iter().next();
+        }
         if state.disabled {
             return;
         }
@@ -371,6 +408,16 @@ impl Outbox {
         if has_events {
             self.wake.notify_one();
         }
+    }
+
+    /// 结束时的无效事件汇总（没有就是 None）。
+    fn invalid_summary(&self) -> Option<String> {
+        let state = self.lock();
+        let first = state.first_invalid.as_deref()?;
+        Some(format!(
+            "gsdv watch: {count} panel event line(s) were invalid and did not reach the panel; first: {first}",
+            count = state.invalid
+        ))
     }
 
     fn finish(&self, code: i32, elapsed: Duration) {
@@ -626,6 +673,11 @@ where
 {
     let options = match parse_watch_args(args) {
         Ok(options) => options,
+        // `--help`：用法写到 stdout，正常退出。
+        Err(message) if message == USAGE => {
+            println!("{USAGE}");
+            return 0;
+        }
         Err(message) => {
             eprintln!("gsdv watch: {message}");
             return 2;
@@ -678,6 +730,7 @@ fn run_watch_unix(options: WatchOptions) -> i32 {
         oneshot: false,
         cwd: client::current_dir_string(),
     };
+    let endpoint_set = client::env_endpoint().is_some();
     let sender = {
         let outbox = outbox.clone();
         let endpoint = client::env_endpoint();
@@ -777,6 +830,10 @@ fn run_watch_unix(options: WatchOptions) -> i32 {
         Err(_) => 1,
     };
     outbox.finish(code, started.elapsed());
+    // 只在 gsdv 里汇总：不在 gsdv 时 watch 完全透明。
+    if endpoint_set && let Some(summary) = outbox.invalid_summary() {
+        eprintln!("{summary}");
+    }
     let deadline = Instant::now() + FINISH_TIMEOUT;
     while !sender.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -866,7 +923,14 @@ fn read_side_channel(reader: impl Read, outbox: &Outbox) {
         match serde_json::from_str::<Value>(text.trim()) {
             Ok(Value::Array(items)) => output.events.extend(items),
             Ok(value @ Value::Object(_)) => output.events.push(value),
-            _ => continue,
+            Ok(_) => output.invalid.push(invalid_line(
+                "side channel: expected a JSON object or array of objects",
+                text,
+            )),
+            Err(error) => output.invalid.push(invalid_line(
+                &format!("side channel: invalid panel event JSON: {error}"),
+                text,
+            )),
         }
         outbox.push(output);
     }

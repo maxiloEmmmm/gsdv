@@ -1,25 +1,28 @@
 # Authoring charts for gsdv (guide for LLM agents)
 
 gsdv renders a fenced code block whose info string is `chart` as a live chart in the Markdown
-preview. The block holds **one JSON object**: an [AntV G2 v5](https://g2.antv.antgroup.com/)
-spec, rendered in the terminal by `crates/termchart`. Use it in plans, reports and dashboards
-whenever numbers are easier to read as a picture.
+preview and in Live Panels. The block holds **one JSON object**: an
+[AntV G2 v5](https://g2.antv.antgroup.com/) spec, rendered in the terminal by termchart. Use it
+whenever numbers are easier to read as a picture: plans, reports and dashboards, and also when
+explaining something to the user (comparing options, showing analysis results, a summary at the
+end of a task) — in a Markdown file or a `gsdv panel` next to the conversation.
 
-- JSON Schema: [`crates/termchart/schema/spec.schema.json`](../crates/termchart/schema/spec.schema.json)
-- Validate before committing (checks every ```` ```chart ```` block, exit code 1 on errors):
+- JSON Schema: `spec.schema.json` — next to this guide in the installed `gsdv-chart` skill
+  (`~/.claude/skills/gsdv-chart/`, `~/.codex/skills/gsdv-chart/`); in the gsdv repository it is
+  `crates/termchart/schema/spec.schema.json`.
+- Validate before you finish (checks every ```` ```chart ```` block, exit code 1 on errors):
 
   ```sh
   # Any repository (installed by gsdv; same rules and size as the preview):
   ~/.gsdv/hooks/chart-check --strict path/to/file.md   # report; exit 1 on errors or warnings
   ~/.gsdv/hooks/chart-check --strict path/to/file.md --render   # + text preview of each chart
+  ~/.gsdv/hooks/chart-check --render --width 120 path/to/file.md   # preview at a wider pane
   # In the gsdv repository (also checks the JSON Schema):
   cargo run -q -p termchart --example validate -- --strict path/to/file.md --render
   ```
 
-- gsdv installs this guide as the `gsdv-chart` skill for Claude Code and Codex
-  (`~/.claude/skills/gsdv-chart/`, `~/.codex/skills/gsdv-chart/`).
-
-- Every example below is rendered by `cargo test -p termchart --test authoring_guide`.
+  `--render` draws at 80 columns by default; the preview uses the pane width, so check a wide
+  layout with `--width`.
 
 ## Checklist
 

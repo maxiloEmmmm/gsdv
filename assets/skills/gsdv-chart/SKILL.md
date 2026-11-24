@@ -1,11 +1,13 @@
 ---
 name: gsdv-chart
-description: "Write ```chart blocks (G2 v5 JSON specs) that render as live charts in the gsdv Markdown preview"
+description: "Write ```chart blocks (G2 v5 JSON specs) that render as live charts in the gsdv Markdown preview and Live Panels — for reports, plans and dashboards, and for explaining or presenting results to the user (comparisons, analysis, summaries)"
 ---
 
 Use this when a Markdown file you write (plan, report, dashboard, notes) would be clearer with a
-chart, or the user asks for a chart in Markdown. gsdv renders a fenced block whose info string is
-`chart` as a live terminal chart; the block holds one AntV G2 v5 JSON spec.
+chart, when you explain something to the user and numbers read better as a picture (put the chart
+in a `gsdv panel` next to the chat, see the gsdv-panel skill), or the user asks for a chart. gsdv
+renders a fenced block whose info string is `chart` as a live terminal chart; the block holds one
+AntV G2 v5 JSON spec.
 
 Full guide with 20+ verified patterns: `chart-authoring.md` next to this file. JSON Schema:
 `spec.schema.json` next to this file.
