@@ -148,7 +148,7 @@ fn draw_hands_each_column_block_its_own_area() {
 
 #[test]
 fn row_alignment_pads_shorter_columns() {
-    let markdown = ":::: row align=bottom\n::: col\na\nb\nc\n:::\n::: col\nz\n:::\n::::\n";
+    let markdown = ":::: row align=bottom\n::: col\na\n\nb\n\nc\n:::\n::: col\nz\n:::\n::::\n";
     let document = markdown_document(markdown, 80, &NoFencedBlocks);
     let rows = grid(&document, 80);
     assert_eq!(rows[0], "a");

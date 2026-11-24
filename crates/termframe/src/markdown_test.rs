@@ -312,3 +312,33 @@ fn bench_markdown_cache() {
         cached.as_secs_f64() * 1e6 / f64::from(iterations)
     );
 }
+
+fn plain(lines: &[MarkdownLine]) -> Vec<&str> {
+    lines.iter().map(|line| line.text.as_str()).collect()
+}
+
+/// 软换行是空格：段落按宽度重新按词折行，不在源码换行处断开；硬换行仍然换行。
+#[test]
+fn soft_breaks_join_paragraph_and_wrap_by_words() {
+    let lines = markdown_lines("Tail latency dropped in every\nregion today.\n", 80);
+    assert_eq!(
+        plain(&lines),
+        vec!["Tail latency dropped in every region today."]
+    );
+    let lines = markdown_lines("Tail latency dropped in every\nregion today.\n", 16);
+    assert_eq!(
+        plain(&lines),
+        vec!["Tail latency", "dropped in every", "region today."]
+    );
+    let lines = markdown_lines("first  \nsecond\n", 80);
+    assert_eq!(plain(&lines), vec!["first", "second"]);
+}
+
+/// 列表项折行时续行与标记后的文字对齐；超长单词按宽度硬断。
+#[test]
+fn list_items_wrap_with_hanging_indent() {
+    let lines = markdown_lines("- alpha beta gamma delta\n", 14);
+    assert_eq!(plain(&lines), vec!["• alpha beta", "  gamma delta"]);
+    assert_eq!(wrap_words("abcdefghij", 4, 0), vec!["abcd", "efgh", "ij"]);
+    assert_eq!(wrap_words("中文中文", 4, 0), vec!["中文", "中文"]);
+}

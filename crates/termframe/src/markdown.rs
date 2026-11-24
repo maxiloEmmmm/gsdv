@@ -291,6 +291,7 @@ fn flow_lines(
         lines: Vec::new(),
         current: String::new(),
         width,
+        hang: 0,
     };
     // 带 info 的围栏块：先收集原文，结束时决定交给渲染器还是按代码行输出。
     let mut fenced: Option<(String, String)> = None;
@@ -432,8 +433,13 @@ fn flow_lines(
                     })
                     .unwrap_or_else(|| "• ".to_string());
                 out.current.push_str(&marker);
+                // 折行的续行与标记后的文字对齐（悬挂缩进）。
+                out.hang = display_width(&out.current);
             }
-            Event::End(TagEnd::Item) => out.flush(kind),
+            Event::End(TagEnd::Item) => {
+                out.flush(kind);
+                out.hang = 0;
+            }
             Event::Start(Tag::Link { dest_url, .. }) => links.push(dest_url.into_string()),
             Event::End(TagEnd::Link) => {
                 if let Some(url) = links.pop()
@@ -472,7 +478,12 @@ fn flow_lines(
                 out.current.push_str(&text);
                 out.flush(LineKind::Code);
             }
-            Event::SoftBreak | Event::HardBreak => out.flush(kind),
+            // CommonMark：软换行是一个空格（段落按宽度重新折行），硬换行才换行。
+            Event::SoftBreak => out.current.push(' '),
+            Event::HardBreak => {
+                out.flush(kind);
+                out.current.push_str(&" ".repeat(out.hang));
+            }
             Event::Rule => {
                 out.flush(kind);
                 out.lines.push(MarkdownLine {
@@ -501,14 +512,22 @@ struct Builder {
     lines: Vec<MarkdownLine>,
     current: String,
     width: u16,
+    /// 列表项续行的悬挂缩进（显示宽度）。
+    hang: usize,
 }
 
 impl Builder {
     fn flush(&mut self, kind: LineKind) {
-        if self.current.is_empty() {
+        if self.current.is_empty() || self.current.chars().all(|ch| ch == ' ') {
+            self.current.clear();
             return;
         }
-        for text in wrap_display_text(&self.current, self.width.max(1)) {
+        let wrapped = if kind == LineKind::Code {
+            wrap_display_text(&self.current, self.width.max(1))
+        } else {
+            wrap_words(&self.current, self.width.max(1), self.hang)
+        };
+        for text in wrapped {
             self.lines.push(MarkdownLine {
                 text,
                 kind,
@@ -639,6 +658,78 @@ pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
     }
     if !current.is_empty() {
         lines.push(current);
+    }
+    lines
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|ch| UnicodeWidthChar::width(ch).unwrap_or(0))
+        .sum()
+}
+
+/// 按词折行：在空格处（以及 CJK 等宽字符前后）断行，单词比一行还长时按显示宽度硬断；
+/// 续行前面加 `hang` 个空格（列表项悬挂缩进，`hang` 不小于宽度时不缩进）。行首缩进保留，行尾空格去掉。
+///
+/// 示例：`wrap_words("• alpha beta gamma", 12, 2)` -> `["• alpha beta", "  gamma"]`。
+pub fn wrap_words(text: &str, width: u16, hang: usize) -> Vec<String> {
+    let limit = usize::from(width.max(1));
+    let hang = if hang + 4 <= limit { hang } else { 0 };
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut used = 0_usize;
+    // 行首（第一行为 0，续行为悬挂缩进）：至少放下一个字符才断行。
+    let mut line_start = 0_usize;
+    // 当前行最近的断点：(尾部起始字节, 断点前的显示宽度)。
+    let mut brk: Option<(usize, usize)> = None;
+    let mut seen_text = false;
+    for ch in text.chars() {
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if ch == ' ' {
+            if used >= limit {
+                // 行满后的空格就是断行处。
+                lines.push(current.trim_end_matches(' ').to_string());
+                current = " ".repeat(hang);
+                used = hang;
+                line_start = hang;
+                brk = None;
+                seen_text = false;
+                continue;
+            }
+            current.push(' ');
+            used += 1;
+            if seen_text {
+                brk = Some((current.len(), used - 1));
+            }
+            continue;
+        }
+        if char_width == 2 && seen_text {
+            brk = Some((current.len(), used));
+        }
+        while used + char_width > limit && used > line_start {
+            let tail = match brk {
+                // 断点要在悬挂缩进（列表标记）之后，否则硬断。
+                Some((at, before)) if before > hang => current.split_off(at),
+                _ => String::new(),
+            };
+            lines.push(current.trim_end_matches(' ').to_string());
+            let tail = tail.trim_start_matches(' ');
+            current = " ".repeat(hang);
+            current.push_str(tail);
+            used = hang + display_width(tail);
+            line_start = hang;
+            brk = None;
+        }
+        current.push(ch);
+        used += char_width;
+        seen_text = true;
+        if char_width == 2 {
+            brk = Some((current.len(), used));
+        }
+    }
+    let current = current.trim_end_matches(' ');
+    if !current.trim_start_matches(' ').is_empty() {
+        lines.push(current.to_string());
     }
     lines
 }

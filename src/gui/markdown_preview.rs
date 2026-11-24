@@ -448,7 +448,8 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
                     text: text.to_string(),
                 },
             ),
-            Event::SoftBreak => append_text(&mut stack, "\n", &inline_style),
+            // CommonMark：软换行是一个空格（由预览按宽度折行），硬换行才换行。
+            Event::SoftBreak => append_text(&mut stack, " ", &inline_style),
             Event::HardBreak => append_text(&mut stack, "\n", &inline_style),
             Event::Rule => append_block(&mut stack, MarkdownBlock::Rule),
             Event::FootnoteReference(note) => {

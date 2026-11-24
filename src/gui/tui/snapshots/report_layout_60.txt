@@ -1,11 +1,10 @@
 Weekly service report
-This report uses gsdv's report layout: `:::: row` holds side
--by-side `::: col` regions,
-`::: col 2` gives a column twice the width, and `::: box Tit
-le` draws a titled card. On a
-narrow pane the columns stack in order. Other Markdown rende
-rers show the `:::` lines as
-plain text and keep every word of the content.
+This report uses gsdv's report layout: `:::: row` holds
+side-by-side `::: col` regions, `::: col 2` gives a column
+twice the width, and `::: box Title` draws a titled card. On
+a narrow pane the columns stack in order. Other Markdown
+renderers show the `:::` lines as plain text and keep every
+word of the content.
 
  Tickets closed by team
 tickets
@@ -36,9 +35,9 @@ users
 Latency
 
 What changed
-The edge cache rollout finished on Wednesday. Tail latency d
-ropped in every
-region, with Asia-Pacific seeing the largest improvement.
+The edge cache rollout finished on Wednesday. Tail latency
+dropped in every region, with Asia-Pacific seeing the
+largest improvement.
 • us: p95 down 6 ms after warm-up
 • eu: steady; the remaining spikes come from batch exports
 • ap: p95 down from 120 ms to under 90 ms
@@ -90,8 +89,8 @@ Capacity
 │ hot  │ 12 TB │ +4%                                       │
 │ warm │ 30 TB │ +9%                                       │
 │ cold │ 85 TB │ +2%                                       │
-│ Warm storage grows fastest; plan a 20 TB expansion befor │
-│ e January.                                               │
+│ Warm storage grows fastest; plan a 20 TB expansion       │
+│ before January.                                          │
 ╰──────────────────────────────────────────────────────────╯
 
 Notes
