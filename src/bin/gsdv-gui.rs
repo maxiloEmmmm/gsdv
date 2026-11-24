@@ -42,20 +42,82 @@ static GLOBAL_ALLOCATOR: pprof_alloc::PprofAlloc = pprof_alloc::PprofAlloc::new(
     .with_pprof_sample_rate_from_env(pprof_alloc::DEFAULT_PPROF_SAMPLE_RATE)
     .with_stats();
 
+/// 一个内置 skill：目录名 + 目录里的全部文件（相对路径、内容；含 SKILL.md）。
+///
+/// SKILL.md 保持简短，细节放在同目录的参考文件里，agent 按需读取（progressive disclosure）。
+struct BundledSkill {
+    name: &'static str,
+    files: &'static [(&'static str, &'static str)],
+}
+
 const GSDV_WF_SKILL: &str = include_str!("../../assets/skills/gsdv-wf/SKILL.md");
-const GSDV_CHART_SKILL: &str = include_str!("../../assets/skills/gsdv-chart/SKILL.md");
-const GSDV_PANEL_SKILL: &str = include_str!("../../assets/skills/gsdv-panel/SKILL.md");
-/// gsdv-chart skill 的参考文件：完整作图指南与 spec 的 JSON Schema。
-const GSDV_CHART_SKILL_FILES: [(&str, &str); 2] = [
-    (
-        "chart-authoring.md",
-        include_str!("../../docs/chart-authoring.md"),
-    ),
-    (
-        "spec.schema.json",
-        include_str!("../../crates/termchart/schema/spec.schema.json"),
-    ),
+
+/// 安装到 `~/.codex/skills/<name>` 与 `~/.claude/skills/<name>` 的内置 skill。
+/// 新增 `assets/skills/<name>/` 下的文件时要加到这里（`bundled_skills_cover_every_asset_file` 会检查）。
+const BUNDLED_SKILLS: [BundledSkill; 3] = [
+    BundledSkill {
+        name: "gsdv-wf",
+        files: &[("SKILL.md", GSDV_WF_SKILL)],
+    },
+    BundledSkill {
+        name: "gsdv-chart",
+        files: &[
+            (
+                "SKILL.md",
+                include_str!("../../assets/skills/gsdv-chart/SKILL.md"),
+            ),
+            (
+                "patterns.md",
+                include_str!("../../assets/skills/gsdv-chart/patterns.md"),
+            ),
+            (
+                "files.md",
+                include_str!("../../assets/skills/gsdv-chart/files.md"),
+            ),
+            (
+                "layout.md",
+                include_str!("../../assets/skills/gsdv-chart/layout.md"),
+            ),
+            // 完整作图指南与 spec 的 JSON Schema：仓库里的唯一来源，安装时放到 skill 旁边。
+            (
+                "chart-authoring.md",
+                include_str!("../../docs/chart-authoring.md"),
+            ),
+            (
+                "spec.schema.json",
+                include_str!("../../crates/termchart/schema/spec.schema.json"),
+            ),
+        ],
+    },
+    BundledSkill {
+        name: "gsdv-panel",
+        files: &[
+            (
+                "SKILL.md",
+                include_str!("../../assets/skills/gsdv-panel/SKILL.md"),
+            ),
+            (
+                "explain.md",
+                include_str!("../../assets/skills/gsdv-panel/explain.md"),
+            ),
+            (
+                "blocks.md",
+                include_str!("../../assets/skills/gsdv-panel/blocks.md"),
+            ),
+            (
+                "watch.md",
+                include_str!("../../assets/skills/gsdv-panel/watch.md"),
+            ),
+            (
+                "troubleshooting.md",
+                include_str!("../../assets/skills/gsdv-panel/troubleshooting.md"),
+            ),
+        ],
+    },
 ];
+
+/// skill 目录里记录 gsdv 上次写入了哪些文件；下次安装时删掉其中已下线的文件。
+const SKILL_MANIFEST_FILE: &str = ".gsdv-files";
 const CODEX_AGENT_STATUS_HOOK_EVENTS: [&str; 5] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -759,48 +821,53 @@ fn install_claude_hooks() -> Result<()> {
 /// 安装 gsdv 内置 skill 到支持的 agent 目录。
 fn install_agent_skills() -> Result<()> {
     let home = home_dir().context("HOME is not set")?;
-    install_skill(
-        &home.join(".codex").join("skills").join("gsdv-wf"),
-        GSDV_WF_SKILL,
-    )?;
-    install_skill(
-        &home.join(".claude").join("skills").join("gsdv-wf"),
-        GSDV_WF_SKILL,
-    )?;
     for agent in [".codex", ".claude"] {
-        let dir = home.join(agent).join("skills").join("gsdv-chart");
-        install_skill(&dir, GSDV_CHART_SKILL)?;
-        install_skill_files(&dir, &GSDV_CHART_SKILL_FILES)?;
-        install_skill(
-            &home.join(agent).join("skills").join("gsdv-panel"),
-            GSDV_PANEL_SKILL,
-        )?;
+        for skill in &BUNDLED_SKILLS {
+            install_bundled_skill(&home.join(agent).join("skills").join(skill.name), skill)?;
+        }
     }
     Ok(())
 }
 
-/// 写入 skill 目录里的参考文件（与 SKILL.md 一样每次启动覆盖）。
-fn install_skill_files(skill_dir: &Path, files: &[(&str, &str)]) -> Result<()> {
-    for (name, content) in files {
+/// 写入一个内置 skill 的全部文件，并删除上次安装过、现已下线的文件。
+///
+/// 每次启动都覆盖，不能按内容相同跳过：用户可能手改了目标文件或权限状态，
+/// 防止 agent 继续读到旧版 / 魔改版内置 skill。只删 manifest 里记录的 gsdv 自己写过的文件。
+fn install_bundled_skill(skill_dir: &Path, skill: &BundledSkill) -> Result<()> {
+    fs::create_dir_all(skill_dir)
+        .with_context(|| format!("failed to create {}", skill_dir.display()))?;
+    for (name, content) in skill.files {
         let path = skill_dir.join(name);
         fs::write(&path, ensure_trailing_newline(content))
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
-    Ok(())
+    let manifest_path = skill_dir.join(SKILL_MANIFEST_FILE);
+    if let Ok(previous) = fs::read_to_string(&manifest_path) {
+        for retired in previous.lines().map(str::trim).filter(|name| {
+            is_plain_skill_file_name(name) && !skill.files.iter().any(|(file, _)| file == name)
+        }) {
+            let path = skill_dir.join(retired);
+            if path.is_file() {
+                fs::remove_file(&path)
+                    .with_context(|| format!("failed to remove {}", path.display()))?;
+            }
+        }
+    }
+    let manifest = skill
+        .files
+        .iter()
+        .map(|(name, _)| format!("{name}\n"))
+        .collect::<String>();
+    fs::write(&manifest_path, manifest)
+        .with_context(|| format!("failed to write {}", manifest_path.display()))
 }
 
-/// 写入单个 agent skill 目录。
-fn install_skill(skill_dir: &Path, skill_content: &str) -> Result<()> {
-    fs::create_dir_all(skill_dir)
-        .with_context(|| format!("failed to create {}", skill_dir.display()))?;
-    let skill_path = skill_dir.join("SKILL.md");
-    let content = ensure_trailing_newline(skill_content);
-    // 触发条件：应用启动时安装内置 skill。
-    // 不能按内容相同跳过：用户可能手改了目标文件或权限状态。
-    // 防止启动后 agent 继续读到旧版/魔改版内置 skill。
-    fs::write(&skill_path, content)
-        .with_context(|| format!("failed to write {}", skill_path.display()))?;
-    Ok(())
+/// manifest 里只接受同目录的普通文件名（不跟随路径，防止误删 skill 目录外的文件）。
+fn is_plain_skill_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != SKILL_MANIFEST_FILE
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
 }
 
 /// 确保嵌入文本写入后以换行结尾。

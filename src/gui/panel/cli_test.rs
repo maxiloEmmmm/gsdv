@@ -121,3 +121,50 @@ fn send_stdin_error_is_reported() {
     .unwrap_err();
     assert!(error.contains("stdin is a terminal"));
 }
+
+/// gsdv-panel skill 文档里每个 `panel …` heredoc 示例都必须是合法事件；讲解示例要用多种块。
+#[test]
+fn skill_heredoc_send_examples_are_valid_events() {
+    let docs = [
+        include_str!("../../../assets/skills/gsdv-panel/SKILL.md"),
+        include_str!("../../../assets/skills/gsdv-panel/explain.md"),
+        include_str!("../../../assets/skills/gsdv-panel/blocks.md"),
+        include_str!("../../../assets/skills/gsdv-panel/watch.md"),
+        include_str!("../../../assets/skills/gsdv-panel/troubleshooting.md"),
+    ];
+    let mut examples = 0;
+    let mut explain_seen = false;
+    for doc in docs {
+        for (index, _) in doc.match_indices("<<'JSON'") {
+            let line_start = doc[..index].rfind('\n').map_or(0, |at| at + 1);
+            let args = doc[line_start..index]
+                .split_whitespace()
+                .skip(1)
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            if args.first().map(String::as_str) != Some("panel") {
+                continue;
+            }
+            let rest = &doc[index..];
+            let rest = &rest[rest.find('\n').expect("heredoc body") + 1..];
+            let body = &rest[..rest.find("\nJSON\n").expect("heredoc end")];
+            if body.contains('…') {
+                continue; // 语法示意（`…blocks…`），不是可运行示例
+            }
+            let command = parse_panel_args(args.into_iter().skip(1), || Ok(body.to_string()))
+                .unwrap_or_else(|error| panic!("invalid skill example: {error}\n{body}"));
+            examples += 1;
+            if command.panel == "explain" {
+                explain_seen = true;
+                for block in ["row", "md", "chart", "stat", "steps", "table"] {
+                    assert!(
+                        body.contains(&format!("\"type\":\"{block}\"")),
+                        "explain example lacks {block}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(examples >= 3, "found {examples} heredoc examples");
+    assert!(explain_seen);
+}

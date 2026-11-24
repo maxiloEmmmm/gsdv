@@ -152,13 +152,21 @@ fn codex_hook_trust_state_is_written_after_install() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// 测试用：按名字取内置 skill。
+fn bundled_skill(name: &str) -> &'static BundledSkill {
+    BUNDLED_SKILLS
+        .iter()
+        .find(|skill| skill.name == name)
+        .unwrap()
+}
+
 /// 验证内置 skill 会写入目标目录。
 #[test]
 fn install_skill_writes_gsdv_wf_skill() {
     let root = unique_temp_dir("install-skill");
     let skill_dir = root.join("skills/gsdv-wf");
 
-    install_skill(&skill_dir, GSDV_WF_SKILL).unwrap();
+    install_bundled_skill(&skill_dir, bundled_skill("gsdv-wf")).unwrap();
 
     let content = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(content.contains("name: gsdv-wf"));
@@ -175,7 +183,7 @@ fn install_skill_overwrites_existing_skill_file() {
     fs::create_dir_all(&skill_dir).unwrap();
     fs::write(skill_dir.join("SKILL.md"), "old skill\n").unwrap();
 
-    install_skill(&skill_dir, GSDV_WF_SKILL).unwrap();
+    install_bundled_skill(&skill_dir, bundled_skill("gsdv-wf")).unwrap();
 
     let content = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(content.contains("name: gsdv-wf"));
@@ -184,14 +192,13 @@ fn install_skill_overwrites_existing_skill_file() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// 验证 gsdv-chart skill 带上完整作图指南与 JSON Schema 两个参考文件。
+/// 验证 gsdv-chart skill 带上参考文件、完整作图指南与 JSON Schema。
 #[test]
 fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
     let root = unique_temp_dir("install-chart-skill");
     let skill_dir = root.join("skills/gsdv-chart");
 
-    install_skill(&skill_dir, GSDV_CHART_SKILL).unwrap();
-    install_skill_files(&skill_dir, &GSDV_CHART_SKILL_FILES).unwrap();
+    install_bundled_skill(&skill_dir, bundled_skill("gsdv-chart")).unwrap();
 
     let skill = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(skill.contains("name: gsdv-chart"));
@@ -202,6 +209,77 @@ fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
         serde_json::from_str(&fs::read_to_string(skill_dir.join("spec.schema.json")).unwrap())
             .unwrap();
     assert!(schema["$defs"]["nodeType"]["enum"].is_array());
+    for reference in ["patterns.md", "files.md", "layout.md"] {
+        assert!(skill_dir.join(reference).is_file(), "{reference}");
+    }
+
+    let _ = fs::remove_dir_all(root);
+}
+
+/// 每个 `assets/skills/<name>/` 下的文件都要被打包安装，SKILL.md 引用的参考文件都要存在。
+#[test]
+fn bundled_skills_cover_every_asset_file() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/skills");
+    let mut asset_dirs = fs::read_dir(&assets)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect::<Vec<_>>();
+    asset_dirs.sort();
+    let mut bundled = BUNDLED_SKILLS
+        .iter()
+        .map(|skill| skill.name.to_string())
+        .collect::<Vec<_>>();
+    bundled.sort();
+    assert_eq!(asset_dirs, bundled);
+    for skill in &BUNDLED_SKILLS {
+        for entry in fs::read_dir(assets.join(skill.name)).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            assert!(
+                skill.files.iter().any(|(file, _)| *file == name),
+                "{}/{name} is not installed",
+                skill.name
+            );
+        }
+        let main = skill
+            .files
+            .iter()
+            .find(|(file, _)| *file == "SKILL.md")
+            .unwrap()
+            .1;
+        for (file, _) in skill.files.iter().filter(|(file, _)| *file != "SKILL.md") {
+            assert!(
+                main.contains(&format!("`{file}`")),
+                "{}/SKILL.md does not reference {file}",
+                skill.name
+            );
+        }
+    }
+}
+
+/// 上次安装过、现已下线的参考文件会被删除；用户自己放的文件和目录外的路径不动。
+#[test]
+fn install_skill_removes_retired_files_from_previous_install() {
+    let root = unique_temp_dir("install-skill-retired");
+    let skill_dir = root.join("skills/gsdv-panel");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(skill_dir.join("old-guide.md"), "retired\n").unwrap();
+    fs::write(skill_dir.join("notes.md"), "user file\n").unwrap();
+    fs::write(root.join("outside.md"), "outside\n").unwrap();
+    fs::write(
+        skill_dir.join(SKILL_MANIFEST_FILE),
+        "SKILL.md\nold-guide.md\n../../outside.md\n",
+    )
+    .unwrap();
+
+    install_bundled_skill(&skill_dir, bundled_skill("gsdv-panel")).unwrap();
+
+    assert!(!skill_dir.join("old-guide.md").exists());
+    assert!(skill_dir.join("notes.md").exists());
+    assert!(root.join("outside.md").exists());
+    assert!(skill_dir.join("explain.md").is_file());
+    let manifest = fs::read_to_string(skill_dir.join(SKILL_MANIFEST_FILE)).unwrap();
+    assert!(manifest.lines().any(|line| line == "explain.md"));
+    assert!(!manifest.contains("old-guide.md"));
 
     let _ = fs::remove_dir_all(root);
 }

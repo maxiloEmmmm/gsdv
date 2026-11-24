@@ -220,6 +220,26 @@ watch 默认填自己的 id）。
   （链接 gsdv-chart 指南）。
 - 事实说明：不在 gsdv 里时 watch 照常运行、事件行被剥掉。
 
+### 10.1 让 agent 自己想到用面板：靠 skill description
+
+实测（codex 0.170，讲解 k8s API server / etcd 架构）：codex 选了另一个 visualize skill，用户追问后才用
+gsdv-panel，且面板只有一个 md 块（标题、```text ASCII 流程、表格、列表）。能看到 gsdv skill 的 agent
+基本就在 gsdv 里，所以抓手是 skill 的 frontmatter `description`，不在启动命令里注入额外提示：
+
+- description 开头就是触发场景（讲解 / 教学某个东西怎么工作、比较方案、评审计划、汇报结果、任务收尾
+  总结），再说在 gsdv 里它显示在回复旁边、讲解时通常比 ASCII 图或别的 visualize / diagram skill 清楚；
+  长任务进度放在最后。只描述，不写 “must”。
+- 长度：Codex 0.170 每条 description 上限 1024 字符，所有 skill 的列表共享约 2% 上下文窗口的预算
+  （`ext/skills/src/render.rs`），超了按比例截断描述尾部；Claude Code 列表里每条（description +
+  `when_to_use`）上限 1536 字符，也有总预算。所以关键词放最前，整条控制在 ~500 字符内。
+- Progressive disclosure：SKILL.md 只放何时用、2–3 个核心命令（`"${GSDV_BIN:-gsdv}"`）、一个最小示例和
+  参考文件列表；细节在同目录：gsdv-panel 的 `explain.md`（多块讲解布局，含 TUI / GUI 验证过的示例）、
+  `blocks.md`、`watch.md`、`troubleshooting.md`；gsdv-chart 的 `patterns.md`、`files.md`、`layout.md`、
+  `chart-authoring.md`、`spec.schema.json`。
+- 安装（`src/bin/gsdv-gui.rs` 的 `BUNDLED_SKILLS`）每次启动写入目录里的全部文件，并在 skill 目录记一个
+  `.gsdv-files` manifest；下次安装时删除 manifest 里有、新版本不再带的文件（只删同目录的普通文件名）。
+  测试保证 `assets/skills/<name>/` 下每个文件都被打包、SKILL.md 引用了每个参考文件、示例事件都能解析。
+
 ## 11. 实现顺序
 
 1. 协议类型 + 解析（独立模块，TUI / GUI / CLI 共用）+ 测试。
@@ -238,3 +258,6 @@ watch 默认填自己的 id）。
 - 标记行前缀：`::gsdv `（纯文本；OSC 转义在终端里不可见，但 LLM 读输出时是乱码）。
 - 面板持久化（重启后恢复最近的已结束面板）：待定，第一版不做。
 - 开不开面板、用不用 watch 由 LLM 决定：默认不自动开面板，默认面板与延迟都是可选参数；skill 不规定用法。
+- ```` ```mermaid ```` 块（**待做，不急**，用户已同意进 backlog）：在 Markdown 预览和面板 `md` 块里渲染
+  mermaid 的子集 `flowchart` + `sequenceDiagram`，TUI 与 GUI 都要支持。讲解架构 / 协议时，流程图和时序图
+  比 `steps` 更贴切，也能替代 agent 现在常写的 ```text ASCII 图。
