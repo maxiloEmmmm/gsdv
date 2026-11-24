@@ -262,6 +262,13 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
             }
         }
         ShapeKind::Note => {
+            // 便签盖住下面的生命线与片段线（保留背景色）。
+            for yy in r.y.max(0)..r.y + r.h {
+                for xx in r.x.max(0)..r.x + r.w {
+                    let bg = g.cell(xx as usize, yy as usize).bg;
+                    g.fill(xx, yy, 1, 1, bg);
+                }
+            }
             g.frame(r.x, r.y, r.w, r.h, LineStyle::Light, fg);
             if r.w >= 3 && r.h >= 2 {
                 g.put(r.r(), r.y, '╮', pen(fg));

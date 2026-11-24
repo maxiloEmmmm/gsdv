@@ -95,7 +95,11 @@ pub fn check_source(src: &str, fence_line: usize, width: usize, preview: u8) -> 
         let geom = geom.clone();
         let mut issues = match &d.parsed().diagram {
             Diagram::Flowchart(f) => check::flowchart_issues(f, &geom),
-            Diagram::Sequence(_) => check::geometry_issues(&geom),
+            Diagram::Sequence(s) => {
+                let mut v = check::geometry_issues(&geom);
+                v.extend(crate::sequence::check_layout(s, &geom));
+                v
+            }
         };
         issues.extend(check::grid_issues(&geom));
         report.issues = issues;
