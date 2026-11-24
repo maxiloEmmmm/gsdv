@@ -487,7 +487,7 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
         .iter()
         .map(|g| {
             g.title.as_ref().map(|t| {
-                let (l, sz) = cx.label(t, normal());
+                let (l, sz) = cx.cond_label(t, normal());
                 if grid {
                     let w = sz.w + 2.0;
                     (pad_label(&l), Size::new(w, sz.h))
@@ -523,13 +523,17 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
     // ---- 第二遍：纵向 ----
     let mut out = Layers::default();
     let any_group = seq.groups.iter().any(|g| !g.members.is_empty());
-    let any_title = group_titles.iter().any(Option::is_some);
+    let title_h = group_titles
+        .iter()
+        .flatten()
+        .map(|(_, sz)| sz.h)
+        .fold(0.0, f64::max);
     let top_extra = if !any_group {
         0.0
     } else if grid {
-        1.0
-    } else if any_title {
-        lh + gpad
+        title_h.max(1.0)
+    } else if title_h > 0.0 {
+        title_h + gpad
     } else {
         gpad
     };
@@ -777,7 +781,12 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     ob.include(ext_l, ext_r);
                 }
                 if msg.activate {
-                    stacks[to].push(act_y - half);
+                    // 刚创建的参与者：激活条从框下面开始。
+                    let start = new_boxes
+                        .iter()
+                        .find(|(p, _)| *p == to)
+                        .map_or(act_y - half, |&(_, top)| top + head_h);
+                    stacks[to].push(start);
                 }
                 if msg.deactivate
                     && let Some(start) = stacks[from].pop()
@@ -922,9 +931,9 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
         y = bottom + s.msg_gap;
     }
     let y_end = (y - s.msg_gap).max(head_bottom);
-    for i in 0..n {
-        while let Some(start) = stacks[i].pop() {
-            let k = stacks[i].len();
+    for (i, stack) in stacks.iter_mut().enumerate() {
+        while let Some(start) = stack.pop() {
+            let k = stack.len();
             let end = anchor.map_or(y_end, |a| a + half);
             push_bar(&mut out, &mut open, i, k, start, end.max(start));
         }
