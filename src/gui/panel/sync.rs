@@ -131,13 +131,17 @@ impl PanelChartInput {
 
 /// 把行写进 spec 的 `data`：对象形式（`{"type":"inline","value":[…],"transform":[…]}`）
 /// 只替换 `value`，保留 `transform` 等其余字段；数组 / 缺省时整体设为行数组。
+/// `value` 不是行数组（层级 / 图数据：`{"value": {"name":…,"children":[…]}}`、
+/// `{"value": {"nodes":[…],"links":[…]}}`）时原样保留：这类数据不进行缓冲。
 pub(crate) fn spec_with_rows(spec: &Value, rows: impl Iterator<Item = Value>) -> Value {
     let mut source = spec.clone();
     let rows = Value::Array(rows.collect());
     if let Some(object) = source.as_object_mut() {
         match object.get_mut("data") {
             Some(Value::Object(data)) => {
-                data.insert("value".into(), rows);
+                if !data.get("value").is_some_and(Value::is_object) {
+                    data.insert("value".into(), rows);
+                }
             }
             _ => {
                 object.insert("data".into(), rows);
@@ -145,6 +149,13 @@ pub(crate) fn spec_with_rows(spec: &Value, rows: impl Iterator<Item = Value>) ->
         }
     }
     source
+}
+
+/// spec 的 `data.value` 是对象（层级 `{"name","children"}` / 图 `{"nodes","links"}`），不是行数组。
+fn has_structured_value(spec: &Value) -> bool {
+    spec.get("data")
+        .and_then(|data| data.get("value"))
+        .is_some_and(Value::is_object)
 }
 
 /// 后台构建面板图表：稳定颜色、行窗口、prepare（两个前端共用，结果可直接 `adopt_prepared`）。
@@ -156,8 +167,11 @@ pub(crate) fn build_panel_chart(
     let mut chart = termchart::Chart::new(spec);
     chart.set_window(Some(input.window));
     chart.set_stable_colors(true);
-    // 数据转成列式表（`Arc` 共享）：之后每次追加复制核心副本都是 O(1)。
-    chart.push_rows(std::iter::empty::<Vec<(&str, termchart::Value)>>());
+    // 数据转成列式表（`Arc` 共享）：之后每次追加复制核心副本都是 O(1)。层级 / 图数据不是行，
+    // 转表会把它清空（tree / forceGraph / chord 画成空图），保持原样。
+    if !has_structured_value(&input.spec) {
+        chart.push_rows(std::iter::empty::<Vec<(&str, termchart::Value)>>());
+    }
     chart.prepare().map_err(|error| error.to_string())?;
     Ok(chart)
 }

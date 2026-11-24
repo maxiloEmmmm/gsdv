@@ -78,6 +78,10 @@ const BUNDLED_SKILLS: [BundledSkill; 3] = [
                 "layout.md",
                 include_str!("../../assets/skills/gsdv-chart/layout.md"),
             ),
+            (
+                "relations.md",
+                include_str!("../../assets/skills/gsdv-chart/relations.md"),
+            ),
             // 完整作图指南与 spec 的 JSON Schema：仓库里的唯一来源，安装时放到 skill 旁边。
             (
                 "chart-authoring.md",

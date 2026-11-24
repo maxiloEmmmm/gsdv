@@ -19,6 +19,20 @@ fn array_or_missing_data_becomes_the_row_array() {
     assert_eq!(out["data"], json!([]));
 }
 
+/// 层级 / 图数据（`value` 是对象）不是行：面板图表 tree / treemap / forceGraph / chord
+/// 原样保留它，而不是被空行数组覆盖成空图。
+#[test]
+fn hierarchy_and_graph_values_are_kept_as_is() {
+    for value in [
+        json!({"name": "app", "children": [{"name": "ui", "value": 1}]}),
+        json!({"nodes": [{"id": "a"}], "links": [{"source": "a", "target": "a"}]}),
+    ] {
+        let spec = json!({"type": "forceGraph", "data": {"value": value.clone()}});
+        let out = spec_with_rows(&spec, std::iter::empty());
+        assert_eq!(out["data"]["value"], value);
+    }
+}
+
 #[test]
 fn walk_blocks_yields_tree_paths_in_document_order() {
     let mut panels = super::super::model::WorkspacePanels::default();
@@ -50,6 +64,35 @@ fn panel_chart_build_enables_stable_colors_and_adopts_in_place() {
     assert!(adopt_or_new(Some(&mut first), second, 10).is_none());
     let third = build_panel_chart(&input, None).expect("build");
     assert!(adopt_or_new(None, third, 10).is_some());
+}
+
+/// 面板里的 tree / forceGraph / chord：构建后的图表真的画出图元（以前数据被转成空表）。
+#[test]
+fn panel_chart_build_keeps_hierarchy_and_graph_data() {
+    let rows = super::super::model::ChartRows {
+        rows: Arc::new(VecDeque::new()),
+        generation: 1,
+        total: 0,
+    };
+    for spec in [
+        json!({"type": "tree", "data": {"value": {"name": "app", "children": [
+            {"name": "ui"}, {"name": "core"}]}}}),
+        json!({"type": "forceGraph", "data": {"value": {
+            "nodes": [{"id": "a"}, {"id": "b"}], "links": [{"source": "a", "target": "b"}]}}}),
+        json!({"type": "chord", "data": {"value": {"links": [
+            {"source": "a", "target": "b", "value": 2}, {"source": "b", "target": "c", "value": 1}]}}}),
+    ] {
+        let input = PanelChartInput::new(&spec, &rows, None);
+        let mut chart = build_panel_chart(&input, None).expect("build");
+        chart.render(
+            50,
+            12,
+            &termchart::ChartState::default(),
+            std::time::Instant::now(),
+        );
+        let marks = chart.plan().map_or(0, |plan| plan.elements.len());
+        assert!(marks > 0, "{}: no marks", spec["type"]);
+    }
 }
 
 #[test]
