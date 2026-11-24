@@ -14,6 +14,12 @@ use crate::state::{Action, ChartState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用：本线程上 `Chart::prepare` 实际 prepare 的次数（不含缓存命中）。
+    pub(crate) static SYNC_PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 图表。
 ///
 /// ```
@@ -46,7 +52,9 @@ pub struct Chart {
     animate_updates: bool,
     pending_animation: bool,
     stable_colors: bool,
-    color_memory: std::collections::HashMap<(Arc<str>, Arc<str>), Vec<Value>>,
+    color_memory: crate::keyframe::ColorMemory,
+    /// 关键帧在后台 prepare（[`Chart::set_keyframe_prefetch`]）。
+    keyframe_prefetch: bool,
     x_window: Option<(String, f64)>,
     keyframes: Option<crate::keyframe::Clock>,
     images: crate::image::ImageStore,
@@ -78,7 +86,8 @@ impl Chart {
             animate_updates: false,
             pending_animation: false,
             stable_colors: true,
-            color_memory: std::collections::HashMap::new(),
+            color_memory: crate::keyframe::ColorMemory::new(),
+            keyframe_prefetch: false,
             x_window: None,
             keyframes: crate::keyframe::Clock::new(&spec),
             images: crate::image::ImageStore::default(),
@@ -198,7 +207,7 @@ impl Chart {
         self.error = None;
         self.version += 1;
         if let Some(k) = &mut self.keyframes {
-            k.cache.iter_mut().for_each(|c| *c = None);
+            k.clear();
         }
         if self.animate_updates {
             self.pending_animation = true;
@@ -295,58 +304,40 @@ impl Chart {
         self.terminal_background = background;
         self.prepared = None;
         if let Some(k) = &mut self.keyframes {
-            k.cache.iter_mut().for_each(|c| *c = None);
+            k.clear();
         }
         self.plan_key = None;
     }
 
     /// prepare 结果的宿主侧调整：终端背景、稳定的分类颜色。
     fn adjust(&mut self, prepared: &mut Prepared) {
-        if let Some(bg) = self.terminal_background {
-            prepared.theme.background.get_or_insert(bg);
-            for view in &mut prepared.views {
-                view.theme.background.get_or_insert(bg);
-            }
-        }
-        self.pin_colors(prepared);
-    }
-
-    fn pin_colors(&mut self, prepared: &mut Prepared) {
-        if !self.stable_colors {
-            return;
-        }
-        for view in &mut prepared.views {
-            for desc in &mut view.scales {
-                if !(desc.name.starts_with("color") && desc.kind == crate::scale::Kind::Ordinal)
-                    || !desc.opts.get("domain").is_null()
-                {
-                    continue;
-                }
-                let memory = self
-                    .color_memory
-                    .entry((view.key.clone(), desc.key.clone()))
-                    .or_default();
-                if let crate::scale::Domain::Cat(cats) = &desc.domain {
-                    for c in cats {
-                        if !memory.contains(c) {
-                            memory.push(c.clone());
-                        }
-                    }
-                }
-                desc.pinned = memory.clone();
-            }
-        }
+        let mut a = crate::keyframe::Adjust {
+            stable_colors: self.stable_colors,
+            color_memory: std::mem::take(&mut self.color_memory),
+            terminal_background: self.terminal_background,
+        };
+        crate::keyframe::adjust(&mut a, prepared);
+        self.color_memory = a.color_memory;
     }
 
     /// 执行 prepare（如已缓存则直接返回）。
     pub fn prepare(&mut self) -> Result<&Arc<Prepared>, SpecError> {
         if self.prepared.is_none() {
-            // timingKeyframe：prepare 当前关键帧（每帧结果缓存）。
+            // timingKeyframe：prepare 当前关键帧（每帧结果与错误缓存）。
             let frame = self.keyframes.as_ref().map(|k| k.frame());
-            if let Some(cached) = frame.and_then(|f| self.keyframes.as_ref()?.cache[f].clone()) {
-                self.prepared = Some(cached);
-                return Ok(self.prepared.as_ref().expect("刚刚设置"));
+            if let (Some(f), Some(k)) = (frame, self.keyframes.as_ref()) {
+                if let Some(cached) = k.cache[f].clone() {
+                    self.prepared = Some(cached);
+                    self.error = None;
+                    return Ok(self.prepared.as_ref().expect("刚刚设置"));
+                }
+                if let Some(e) = k.errors[f].clone() {
+                    self.error = Some(e.clone());
+                    return Err(e);
+                }
             }
+            #[cfg(test)]
+            SYNC_PREPARES.with(|c| c.set(c.get() + 1));
             let frame_spec =
                 frame.and_then(|f| crate::keyframe::Timeline::frame_spec(&self.spec, f));
             match prepare(frame_spec.as_ref().unwrap_or(&self.spec), &self.registry) {
@@ -359,6 +350,7 @@ impl Chart {
                             k.cache[f] = Some(p.clone());
                         }
                         self.prepared = Some(p);
+                        self.error = None;
                         return Ok(self.prepared.as_ref().expect("刚刚设置"));
                     }
                     self.adjust(&mut p);
@@ -366,12 +358,147 @@ impl Chart {
                     self.error = None;
                 }
                 Err(e) => {
+                    if let (Some(f), Some(k)) = (frame, &mut self.keyframes) {
+                        k.errors[f] = Some(e.clone());
+                    }
                     self.error = Some(e.clone());
                     return Err(e);
                 }
             }
         }
         Ok(self.prepared.as_ref().expect("刚刚设置"))
+    }
+
+    /// 在后台 prepare timingKeyframe 的关键帧（默认关）。打开后，当前帧好了之后其余关键帧按播放顺序
+    /// 在后台线程 prepare（[`Chart::keyframe_job`]），换帧时直接取缓存；到了换帧时间目标帧还没好时
+    /// 停在当前帧（[`Chart::next_frame`] 每 16 ms 再看），好了再换（过渡从那时开始）。宿主线程只做交换。
+    /// 第一帧（还没有可显示的结果）照常在调用线程 prepare。
+    pub fn set_keyframe_prefetch(&mut self, on: bool) {
+        self.keyframe_prefetch = on;
+        if !on && let Some(k) = &mut self.keyframes {
+            if let Some(p) = k.prefetch.take() {
+                p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            k.waiting = false;
+        }
+    }
+
+    /// 当前关键帧的 prepare 已有结果（`prepare` 不会做事）；不是关键帧图表时看 prepare 是否已缓存。
+    pub fn keyframe_ready(&self) -> bool {
+        match &self.keyframes {
+            Some(k) => self.prepared.is_some() || k.has(k.frame()),
+            None => self.prepared.is_some(),
+        }
+    }
+
+    /// 换帧在等后台 prepare（[`Chart::set_keyframe_prefetch`]）。
+    pub fn keyframe_waiting(&self) -> bool {
+        self.keyframes.as_ref().is_some_and(|k| k.waiting)
+    }
+
+    /// 还没有 prepare 结果的关键帧的任务（按播放顺序，从当前步起）；都有结果时为 `None`。
+    /// 任务可以送到任何线程运行，每帧的结果交回 [`Chart::adopt_keyframe`]（输入在这期间变了的结果会被丢弃）。
+    pub fn keyframe_job(&self) -> Option<crate::keyframe::KeyframeJob> {
+        let k = self.keyframes.as_ref()?;
+        let frames = k.missing();
+        if frames.is_empty() {
+            return None;
+        }
+        Some(crate::keyframe::KeyframeJob {
+            spec: self.spec.clone(),
+            registry: self.registry.clone(),
+            frames,
+            generation: k.generation,
+            adjust: crate::keyframe::Adjust {
+                stable_colors: self.stable_colors,
+                color_memory: self.color_memory.clone(),
+                terminal_background: self.terminal_background,
+            },
+        })
+    }
+
+    /// 换入后台 prepare 好的关键帧；输入在这期间变了（代数不同）或已有结果时丢弃并返回 `false`。
+    pub fn adopt_keyframe(&mut self, done: crate::keyframe::KeyframeDone) -> bool {
+        let Some(k) = &mut self.keyframes else {
+            return false;
+        };
+        if done.generation != k.generation || done.frame >= k.cache.len() || k.has(done.frame) {
+            return false;
+        }
+        crate::keyframe::merge_colors(&mut self.color_memory, &done.color_memory);
+        match done.result {
+            Ok(p) => k.cache[done.frame] = Some(p),
+            Err(e) => k.errors[done.frame] = Some(e),
+        }
+        true
+    }
+
+    /// 在调用线程 prepare 全部关键帧（例如宿主在后台线程构建图表时，之后换帧都只取缓存）。
+    pub fn prepare_keyframes(&mut self) {
+        if let Some(job) = self.keyframe_job() {
+            for done in job.run() {
+                self.adopt_keyframe(done);
+            }
+        }
+    }
+
+    /// 后台 prepare：取回已好的关键帧；需要时（打开了预取、当前帧已有结果、还有没 prepare 的帧、
+    /// 没有任务在跑）起一个线程。
+    fn pump_keyframes(&mut self) {
+        let Some(k) = &mut self.keyframes else {
+            return;
+        };
+        let mut done = Vec::new();
+        if let Some(p) = &k.prefetch {
+            // 先看 finished 再取结果：线程放完最后一帧才置位，置位后不会再有新结果漏掉。
+            let finished = p.finished.load(std::sync::atomic::Ordering::Acquire);
+            if let Ok(mut d) = p.done.lock() {
+                done = std::mem::take(&mut *d);
+            }
+            if finished {
+                k.prefetch = None;
+            }
+        }
+        for d in done {
+            self.adopt_keyframe(d);
+        }
+        if !self.keyframe_prefetch {
+            return;
+        }
+        let Some(k) = &self.keyframes else {
+            return;
+        };
+        if k.prefetch.is_some() || !(self.prepared.is_some() || k.has(k.frame())) {
+            return;
+        }
+        let Some(job) = self.keyframe_job() else {
+            return;
+        };
+        let prefetch = crate::keyframe::Prefetch {
+            done: Arc::default(),
+            cancel: Arc::default(),
+            finished: Arc::default(),
+        };
+        let p = prefetch.clone();
+        let spawned = std::thread::Builder::new()
+            .name("termchart-keyframes".into())
+            .spawn(move || {
+                job.run_each(|d| {
+                    if p.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return false;
+                    }
+                    if let Ok(mut q) = p.done.lock() {
+                        q.push(d);
+                    }
+                    true
+                });
+                p.finished.store(true, std::sync::atomic::Ordering::Release);
+            });
+        if spawned.is_ok()
+            && let Some(k) = &mut self.keyframes
+        {
+            k.prefetch = Some(prefetch);
+        }
     }
 
     /// 交给后台线程算好的 prepare 结果（见 [`Chart::prepare_spec`]）。
@@ -684,14 +811,33 @@ impl Chart {
     /// 推进 timingKeyframe 时间线（`render` 会自动调用）。换帧时切换到新关键帧的 prepare 结果，
     /// 下一次布局接上过渡动画。
     pub fn advance_keyframes(&mut self, now: Instant) {
+        if self.keyframes.is_none() {
+            return;
+        }
+        self.pump_keyframes();
+        let shown = self.prepared.is_some();
         let Some(k) = &mut self.keyframes else {
             return;
         };
+        // 后台 prepare：目标帧还没好时停在当前帧，不在这个线程 prepare。
+        if self.keyframe_prefetch && shown {
+            let target = k.peek(now);
+            if target != k.frame() && !k.has(target) && k.prefetch.is_some() {
+                k.waiting = true;
+                return;
+            }
+        }
+        let waited = std::mem::take(&mut k.waiting);
         if k.advance(now) {
+            if waited {
+                // 等过后台结果：过渡从现在开始（不从错过的时间点开始，免得一下跳到中途）。
+                k.transition = Some(now);
+            }
             k.previous = self.prepared.take();
             self.version += 1;
             self.pending_animation = true;
         }
+        self.pump_keyframes();
     }
 
     /// 从头播放 timingKeyframe 序列。
@@ -719,6 +865,9 @@ impl Chart {
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
         // `data:` 图片还在后台解码：解码完要重绘。
         if self.images.pending() {
+            return Some(now + Duration::from_millis(16));
+        }
+        if self.keyframe_waiting() {
             return Some(now + Duration::from_millis(16));
         }
         if let Some(t) = self.keyframes.as_ref().and_then(|k| k.next_frame(now)) {

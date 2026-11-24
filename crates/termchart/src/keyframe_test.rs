@@ -145,3 +145,125 @@ fn static_prepare_of_keyframe_spec_uses_first_frame() {
         .expect("prepare");
     assert_eq!(&*prepared.views[0].marks[0].kind, "interval");
 }
+
+fn sync_prepares() -> usize {
+    crate::chart::SYNC_PREPARES.with(|c| c.get())
+}
+
+#[test]
+fn keyframe_job_prepares_on_another_thread_and_switch_reads_the_cache() {
+    let state = ChartState::default();
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let mut reference = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    reference.render(40, 12, &state, at(0));
+    let mid_ref = reference.render(40, 12, &state, at(600)).to_plain();
+
+    let mut chart = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    chart.render(40, 12, &state, at(0));
+    let job = chart.keyframe_job().expect("第 1 帧还没 prepare");
+    assert_eq!(job.frames(), &[1]);
+    let done = std::thread::spawn(move || job.run())
+        .join()
+        .expect("thread");
+    assert!(done.iter().all(|d| d.is_ok()));
+    let before = sync_prepares();
+    for d in done {
+        assert!(chart.adopt_keyframe(d));
+    }
+    assert!(chart.keyframe_job().is_none());
+    let mid = chart.render(40, 12, &state, at(600)).to_plain();
+    assert_eq!(sync_prepares(), before, "换帧只取缓存，不在本线程 prepare");
+    assert_eq!(mid, mid_ref, "与同步 prepare 的画面相同");
+
+    // 输入变了：旧任务的结果作废。
+    let stale = chart_job_results(&state, at(0));
+    let mut c = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    c.render(40, 12, &state, at(0));
+    c.set_spec(c.spec().clone());
+    assert!(!c.adopt_keyframe(stale[0].clone()), "代数不同的结果丢弃");
+}
+
+fn chart_job_results(state: &ChartState, now: Instant) -> Vec<KeyframeDone> {
+    let mut c = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    c.render(40, 12, state, now);
+    c.keyframe_job().expect("job").run()
+}
+
+#[test]
+fn keyframe_prefetch_switches_frames_without_preparing_on_the_host_thread() {
+    let state = ChartState::default();
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let mut reference = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    reference.render(40, 12, &state, at(0));
+    let mid_ref = reference.render(40, 12, &state, at(600)).to_plain();
+
+    let mut chart = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    chart.set_keyframe_prefetch(true);
+    chart.render(40, 12, &state, at(0));
+    let before = sync_prepares();
+    // 等后台把第 1 帧 prepare 好（静止的第 0 帧期间）。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while chart.keyframe_job().is_some() {
+        assert!(Instant::now() < deadline, "后台 prepare 超时");
+        chart.advance_keyframes(at(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mid = chart.render(40, 12, &state, at(600)).to_plain();
+    assert_eq!(chart.keyframe_step(), Some((1, 2)));
+    assert_eq!(sync_prepares(), before, "换帧不在宿主线程 prepare");
+    assert_eq!(mid, mid_ref);
+}
+
+#[test]
+fn keyframe_prefetch_holds_the_current_frame_until_the_target_is_ready() {
+    let state = ChartState::default();
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let mut chart = Chart::from_json(BARS_TO_POINTS).expect("spec");
+    chart.set_keyframe_prefetch(true);
+    let first = chart.render(40, 12, &state, at(0)).to_plain();
+    let before = sync_prepares();
+    // 到了换帧时间：后台还没好时停在第 0 帧、每 16 ms 再看；好了就换，过渡从那时开始。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ms = 600;
+    loop {
+        let out = chart.render(40, 12, &state, at(ms)).to_plain();
+        if chart.keyframe_step() == Some((1, 2)) {
+            assert_ne!(out, first);
+            break;
+        }
+        assert!(chart.keyframe_waiting());
+        assert_eq!(out, first, "等待时显示当前帧");
+        assert_eq!(chart.next_frame(at(ms)), Some(at(ms + 16)));
+        assert!(Instant::now() < deadline, "后台 prepare 超时");
+        std::thread::sleep(Duration::from_millis(1));
+        ms += 1;
+    }
+    assert_eq!(sync_prepares(), before);
+    assert!(!chart.keyframe_waiting());
+}
+
+#[test]
+fn keyframe_prepare_errors_are_cached_per_frame() {
+    let spec = r#"{"type": "timingKeyframe", "duration": 100, "children": [
+        {"type": "interval", "data": [{"a": "x", "b": 1}], "encode": {"x": "a", "y": "b"}},
+        {"type": "interval", "data": [{"a": "x", "b": 1}], "encode": {"x": "a", "y": "b"}, "scale": {"x": {"type": "nope"}}}
+    ]}"#;
+    let state = ChartState::default();
+    let t0 = Instant::now();
+    let mut chart = Chart::from_json(spec).expect("spec");
+    chart.render(40, 12, &state, t0);
+    let job = chart.keyframe_job().expect("job");
+    for d in job.run() {
+        assert!(!d.is_ok(), "第 1 帧的 spec 有错");
+        chart.adopt_keyframe(d);
+    }
+    let before = sync_prepares();
+    for ms in [150, 160, 170] {
+        chart.render(40, 12, &state, t0 + Duration::from_millis(ms));
+    }
+    assert!(chart.error().is_some());
+    assert_eq!(sync_prepares(), before, "失败的关键帧不重跑");
+}
