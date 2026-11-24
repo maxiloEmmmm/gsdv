@@ -634,6 +634,13 @@ fn corpus() {
             let mut d = TermDiagram::new(&src)?;
             d.render(100)?;
             d.render(60)?;
+            if let crate::Diagram::Sequence(seq) = &parsed.diagram {
+                for i in 0..crate::ATTEMPT_COUNT {
+                    if let Ok(g) = d.geometry(i) {
+                        issues.extend(check_layout(seq, g));
+                    }
+                }
+            }
             Ok::<_, Error>((parsed.warnings, issues))
         });
         match res {

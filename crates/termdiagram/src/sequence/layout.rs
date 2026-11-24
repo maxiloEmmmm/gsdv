@@ -605,8 +605,25 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
             Event::Message(k) => {
                 let msg = &seq.messages[k];
                 let (from, to) = (msg.from, msg.to);
-                let (label, ls) = msg_labels[k].clone();
                 let created = &anchors.creates_at[k];
+                let num_present = msg.number.is_some();
+                let bw0 = msg.number.as_deref().map_or(0.0, |v| cx.badge_w(v));
+                // 列定下来之后，跨多列的消息可以按实际空间重新折行（行数只会更少）。
+                let (label, ls) = match cx.wrap {
+                    Some(w) if from != to && !msg.label.is_empty() => {
+                        let depths = (stacks[from].len() + stacks[to].len()) as f64;
+                        let avail = (c[to] - c[from]).abs()
+                            - 2.0 * (cx.hw + cx.pad)
+                            - bw0
+                            - depths * cx.astep.max(cx.aw);
+                        if avail > w + EPS && !created.contains(&from) && !created.contains(&to) {
+                            cx.label_wrapped(&msg.label, normal(), Some(cx.floor(avail)))
+                        } else {
+                            msg_labels[k].clone()
+                        }
+                    }
+                    _ => msg_labels[k].clone(),
+                };
                 let mut ya = y + ls.h + half;
                 let mut bottom = ya + half;
                 // 在这一行创建的参与者：框的竖直中心对着箭头。
@@ -660,7 +677,9 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     // 字符格里箭头尖画在生命线旁边那一格（不与生命线连成 `├◀`）。
                     let inward = if grid { 0.5 * dir } else { 0.0 };
                     let xs_draw = if msg.start != Marker::None {
-                        xs + inward
+                        // 编号盖住起点那几格时，起点箭头挪到编号外面。
+                        let skip = if grid && num_present { (bw0 - 1.0).max(0.0) } else { 0.0 };
+                        xs + inward + dir * skip
                     } else {
                         xs
                     };
@@ -810,8 +829,18 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
             }
             Event::Note(k) => {
                 let note = &seq.notes[k];
-                let (label, ls) = note_labels[k].clone();
-                let mut nw = note_w(k);
+                let (mut label, mut ls) = note_labels[k].clone();
+                if let Some(w) = cx.wrap
+                    && note.placement == NotePlacement::Over
+                    && note.a != note.b
+                {
+                    // 跨多列的便签按实际跨度重新折行。
+                    let span = (c[note.a] - c[note.b]).abs() + 2.0 * ov - 2.0 * s.note_pad_x;
+                    if span > w + EPS {
+                        (label, ls) = cx.label_wrapped(&note.label, normal(), Some(cx.floor(span)));
+                    }
+                }
+                let mut nw = (ls.w + 2.0 * s.note_pad_x).max(note_w(k).min(ls.w + 2.0 * s.note_pad_x));
                 let nh = ls.h.max(if grid { 1.0 } else { lh }) + 2.0 * s.note_pad_y;
                 let a = note.a;
                 let x = match note.placement {
