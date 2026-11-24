@@ -44,7 +44,7 @@ fn renders_blocks_lists_links_and_code() {
             ("│ quote", LineKind::Quote),
             ("1. one", LineKind::Body),
             ("2. two", LineKind::Body),
-            ("• [x] done", LineKind::Body),
+            ("• ☑ done", LineKind::Body),
             ("  • nested", LineKind::Body),
             ("fn a()", LineKind::Code),
             (&*"─".repeat(40), LineKind::Rule),
@@ -341,4 +341,24 @@ fn list_items_wrap_with_hanging_indent() {
     assert_eq!(plain(&lines), vec!["• alpha beta", "  gamma delta"]);
     assert_eq!(wrap_words("abcdefghij", 4, 0), vec!["abcd", "efgh", "ij"]);
     assert_eq!(wrap_words("中文中文", 4, 0), vec!["中文", "中文"]);
+}
+
+/// GFM 任务列表：单格宽的 ☑ / ☐ 代替 `[x]` / `[ ]`。
+#[test]
+fn task_list_items_use_single_cell_check_glyphs() {
+    use unicode_width::UnicodeWidthStr;
+    let lines = markdown_lines("- [x] done\n- [ ] todo\n", 40);
+    assert_eq!(plain(&lines), vec!["• ☑ done", "• ☐ todo"]);
+    assert_eq!(UnicodeWidthStr::width(task_marker(true)), 2);
+    assert_eq!(UnicodeWidthStr::width(task_marker(false)), 2);
+}
+
+/// `- [x] 1. step` 是外层任务项、文字 `1. step`（GFM），不是空的 `•` 加嵌套的 `1. [x] step`。
+#[test]
+fn task_item_with_numbered_text_renders_on_one_line() {
+    let lines = markdown_lines("- [x] 1. step\n- [ ] 2. two\n\n1. [x] done\n", 40);
+    assert_eq!(
+        plain(&lines),
+        vec!["• ☑ 1. step", "• ☐ 2. two", "1. ☑ done"]
+    );
 }

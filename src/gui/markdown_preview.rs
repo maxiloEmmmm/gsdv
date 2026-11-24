@@ -420,7 +420,8 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
     let mut inline_style = InlineStyle::default();
     let mut inline_style_stack = Vec::new();
 
-    for event in Parser::new_ext(markdown, options) {
+    let events = termframe::markdown::fix_task_items(Parser::new_ext(markdown, options).collect());
+    for event in events {
         match event {
             Event::Start(tag) => {
                 start_tag(tag, &mut stack, &mut inline_style, &mut inline_style_stack)
@@ -967,6 +968,11 @@ fn render_image(
         });
 }
 
+/// 有序列表序号列宽。
+const ORDERED_MARKER_WIDTH: f32 = 34.0;
+/// 任务复选框列宽。
+const TASK_MARKER_WIDTH: f32 = 22.0;
+
 fn render_list(
     ui: &mut Ui,
     list: &MarkdownList,
@@ -977,10 +983,14 @@ fn render_list(
     origin_y: f32,
     mut charts: Option<&mut ChartRenderContext<'_>>,
 ) {
-    let marker_width = if list.items.iter().any(|item| item.checked.is_some()) {
-        22.0
+    let has_tasks = list.items.iter().any(|item| item.checked.is_some());
+    let marker_width = if has_tasks && list.start.is_some() {
+        // 有序任务列表：序号 + 复选框（`1. [x] done` -> `1. ☑ done`）。
+        ORDERED_MARKER_WIDTH + TASK_MARKER_WIDTH
+    } else if has_tasks {
+        TASK_MARKER_WIDTH
     } else if list.start.is_some() {
-        34.0
+        ORDERED_MARKER_WIDTH
     } else {
         18.0
     };
@@ -1026,6 +1036,18 @@ fn draw_list_marker(
 ) {
     let height = ui.text_style_height(&egui::TextStyle::Body).max(18.0);
     if let Some(checked) = checked {
+        let mut width = width;
+        if let Some(number) = number {
+            ui.add_sized(
+                [ORDERED_MARKER_WIDTH, height],
+                Label::new(
+                    RichText::new(format!("{number}."))
+                        .color(theme::primary_for(mode))
+                        .size(14.0),
+                ),
+            );
+            width = (width - ORDERED_MARKER_WIDTH).max(TASK_MARKER_WIDTH);
+        }
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
         let side = 13.0;
         let box_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(side));

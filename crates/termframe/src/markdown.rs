@@ -303,7 +303,7 @@ fn flow_lines(
     // 表格：单元格文本先收进 `out.current`，单元格结束时移入当前行，表格结束时按列宽排版。
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut header_rows = 0_usize;
-    for event in Parser::new_ext(markdown, options) {
+    for event in fix_task_items(Parser::new_ext(markdown, options).collect()) {
         if let Some((_, source)) = &mut fenced {
             match event {
                 Event::Text(text) => {
@@ -493,7 +493,8 @@ fn flow_lines(
                 });
             }
             Event::TaskListMarker(checked) => {
-                out.current.push_str(if checked { "[x] " } else { "[ ] " });
+                out.current.push_str(task_marker(checked));
+                out.hang = display_width(&out.current);
             }
             Event::FootnoteReference(label) => {
                 out.current.push_str("[^");
@@ -660,6 +661,90 @@ pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
         lines.push(current);
     }
     lines
+}
+
+/// 修正 pulldown-cmark 0.12 对 `- [x] 1. step` 的解析：它把 `1. step` 当成嵌套的有序列表，任务标记落在
+/// 内层项里（外层只剩一个空的 `•`）。GFM（GitHub）把它渲染成外层任务项、文字为 `1. step`。
+///
+/// 匹配 `Start(Item) Start(List) Start(Item) [Start(Paragraph)] TaskListMarker … End(Item) End(List) End(Item)`
+/// （内层列表只有这一项）时，去掉内层列表与内层项，把序号（`1. `，无序为 `- `）作为文字放回任务标记之后。
+///
+/// 示例：`- [x] 1. step` -> `Start(Item) TaskListMarker(true) Text("1. ") Text("step") End(Item)`。
+pub fn fix_task_items(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    let mut drop = vec![false; events.len()];
+    let mut insert: Vec<(usize, String)> = Vec::new();
+    for start in 0..events.len() {
+        let (
+            Some(Event::Start(Tag::Item)),
+            Some(Event::Start(Tag::List(first))),
+            Some(Event::Start(Tag::Item)),
+        ) = (
+            events.get(start),
+            events.get(start + 1),
+            events.get(start + 2),
+        )
+        else {
+            continue;
+        };
+        let marker = match (events.get(start + 3), events.get(start + 4)) {
+            (Some(Event::TaskListMarker(_)), _) => start + 3,
+            (Some(Event::Start(Tag::Paragraph)), Some(Event::TaskListMarker(_))) => start + 4,
+            _ => continue,
+        };
+        // 内层项的结束位置（按嵌套深度）。
+        let mut depth = 0_usize;
+        let mut inner_end = None;
+        for (index, event) in events.iter().enumerate().skip(start + 2) {
+            match event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        inner_end = Some(index);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(inner_end) = inner_end else {
+            continue;
+        };
+        if !matches!(events.get(inner_end + 1), Some(Event::End(TagEnd::List(_))))
+            || !matches!(events.get(inner_end + 2), Some(Event::End(TagEnd::Item)))
+        {
+            continue;
+        }
+        for index in [start + 1, start + 2, inner_end, inner_end + 1] {
+            drop[index] = true;
+        }
+        let prefix = match first {
+            Some(number) => format!("{number}. "),
+            None => "- ".to_string(),
+        };
+        insert.push((marker, prefix));
+    }
+    if insert.is_empty() {
+        return events;
+    }
+    let mut out = Vec::with_capacity(events.len() + insert.len());
+    for (index, event) in events.into_iter().enumerate() {
+        if drop[index] {
+            continue;
+        }
+        out.push(event);
+        if let Some((_, prefix)) = insert.iter().find(|(at, _)| *at == index) {
+            out.push(Event::Text(prefix.clone().into()));
+        }
+    }
+    out
+}
+
+/// GFM 任务列表标记：单格宽的 ☑ / ☐（East Asian Width 为 Neutral，终端里占 1 列）后跟一个空格。
+///
+/// 示例：`- [x] done` -> `• ☑ done`。
+pub fn task_marker(checked: bool) -> &'static str {
+    if checked { "☑ " } else { "☐ " }
 }
 
 fn display_width(text: &str) -> usize {

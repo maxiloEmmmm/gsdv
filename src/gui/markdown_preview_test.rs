@@ -306,3 +306,28 @@ fn parse_markdown_turns_chart_fences_into_chart_blocks() {
     collect_chart_blocks(&blocks, &mut charts);
     assert_eq!(charts.len(), 2);
 }
+
+#[test]
+fn task_item_with_numbered_text_stays_one_task_item() {
+    // pulldown-cmark 0.12 把 `1. step` 解析成嵌套有序列表、任务标记落在内层；GFM 是外层任务项 + 文字 `1. step`。
+    let blocks = parse_markdown("- [x] 1. Build the binary\n- [ ] 2. Soak test\n");
+
+    let [MarkdownBlock::List(list)] = blocks.as_slice() else {
+        panic!("expected one task list: {blocks:?}");
+    };
+    assert_eq!(list.start, None);
+    let checked = list
+        .items
+        .iter()
+        .map(|item| item.checked)
+        .collect::<Vec<_>>();
+    assert_eq!(checked, vec![Some(true), Some(false)]);
+    let [MarkdownBlock::Paragraph(spans)] = list.items[0].blocks.as_slice() else {
+        panic!("expected a paragraph, not a nested list");
+    };
+    let text = spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    assert_eq!(text, "1. Build the binary");
+}
