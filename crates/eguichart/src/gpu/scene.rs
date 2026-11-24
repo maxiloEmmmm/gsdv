@@ -1744,6 +1744,91 @@ pub struct GpuScene {
     pub state: Option<Arc<super::state::GpuState>>,
     /// 每种实例（网格、点、线段、矩形、扇形、trail）的状态 bind group（group 2）。
     state_binds: [wgpu::BindGroup; 6],
+    /// 每种实例按图元号的连续段（覆盖层只画热集合的实例；网格逐顶点，不用）。
+    runs: [InstRuns; 6],
+}
+
+/// 一种实例按图元号的连续段（编译时记下，后台建好）：悬停的覆盖层只画热集合那几个图元的实例区间，
+/// 不再对全部实例跑顶点着色再剔除（100 万点约 14 ms → 亚毫秒，§2.21）。
+#[derive(Default)]
+pub(crate) struct InstRuns {
+    /// 段的起点（实例号，升序），末尾多一项总数。
+    starts: Vec<u32>,
+    /// 每段的图元号（`ID_MASK` 之后）。
+    ids: Vec<u32>,
+    /// 按图元号排序的段号（段的图元号本来就不降时为空）。
+    order: Vec<u32>,
+}
+
+impl InstRuns {
+    /// 由逐实例的图元号字建段。
+    pub(crate) fn build(words: &[u32]) -> InstRuns {
+        let mut runs = InstRuns::default();
+        let mut prev = None;
+        for (i, w) in words.iter().enumerate() {
+            let id = w & super::state::ID_MASK;
+            if prev != Some(id) {
+                runs.starts.push(i as u32);
+                runs.ids.push(id);
+                prev = Some(id);
+            }
+        }
+        if runs.ids.is_empty() {
+            return runs;
+        }
+        runs.starts.push(words.len() as u32);
+        if runs.ids.windows(2).any(|w| w[0] > w[1]) {
+            runs.order = (0..runs.ids.len() as u32).collect();
+            let ids = &runs.ids;
+            runs.order.sort_by_key(|&r| (ids[r as usize], r));
+        }
+        runs.ids.shrink_to_fit();
+        runs.starts.shrink_to_fit();
+        runs
+    }
+
+    /// 图元 `id` 的实例区间（按起点升序）追加到 `out`。
+    pub(crate) fn ranges_of(&self, id: u32, out: &mut Vec<Range<u32>>) {
+        let run = |r: usize| self.starts[r]..self.starts[r + 1];
+        if self.order.is_empty() {
+            let lo = self.ids.partition_point(|&x| x < id);
+            let hi = self.ids.partition_point(|&x| x <= id);
+            out.extend((lo..hi).map(run));
+        } else {
+            let key = |r: &u32| self.ids[*r as usize];
+            let lo = self.order.partition_point(|r| key(r) < id);
+            let hi = self.order.partition_point(|r| key(r) <= id);
+            out.extend(self.order[lo..hi].iter().map(|&r| run(r as usize)));
+        }
+    }
+}
+
+/// 热集合的实例区间（每种实例一组，按起点升序、不重叠）：覆盖层按它只画这几个区间。
+pub struct HotRanges {
+    kinds: [Vec<Range<u32>>; 6],
+}
+
+impl HotRanges {
+    /// `kind` 的区间与 `r` 的交，按顺序。
+    fn clip(&self, kind: usize, r: &Range<u32>) -> impl Iterator<Item = Range<u32>> + '_ {
+        let v = self.kinds.get(kind).map_or(&[][..], |v| &v[..]);
+        let lo = v.partition_point(|x| x.end <= r.start);
+        let (a, b) = (r.start, r.end);
+        v[lo..]
+            .iter()
+            .take_while(move |x| x.start < b)
+            .map(move |x| x.start.max(a)..x.end.min(b))
+            .filter(|x| x.start < x.end)
+    }
+
+    /// 实例总数（测试、诊断）。
+    pub fn instances(&self) -> u64 {
+        self.kinds
+            .iter()
+            .flatten()
+            .map(|r| u64::from(r.end - r.start))
+            .sum()
+    }
 }
 
 /// 一个视图统一变量槽：普通视图与悬停覆盖层的视图（`_pad` = 2：只画热集合；走层缓存的层贴图之后，把悬停的
@@ -1837,6 +1922,16 @@ impl GpuScene {
     ) -> (GpuScene, Output) {
         let device = &gpu.device;
         let state = state.filter(|_| data.ids.is_some());
+        let runs: [InstRuns; 6] = match (&state, &data.ids) {
+            (Some(_), Some(ids)) => std::array::from_fn(|k| {
+                if k == 0 {
+                    InstRuns::default()
+                } else {
+                    InstRuns::build(&ids[k])
+                }
+            }),
+            _ => Default::default(),
+        };
         let mut state_inst_bytes = 0;
         let state_binds: [wgpu::BindGroup; 6] = match (&state, &data.ids) {
             (Some(st), Some(ids)) => std::array::from_fn(|k| {
@@ -2077,6 +2172,7 @@ impl GpuScene {
             fx_counts,
             state,
             state_binds,
+            runs,
         };
         (scene, data.shapes)
     }
@@ -2140,6 +2236,22 @@ impl GpuScene {
         self.state
             .as_ref()
             .is_some_and(|s| s.flush(queue, encoder, frame))
+    }
+
+    /// 热集合（悬停的图元）的实例区间；没有热集合时 `None`。
+    pub fn hot_ranges(&self) -> Option<HotRanges> {
+        let ids = self.state.as_ref()?.hot_ids();
+        if ids.is_empty() {
+            return None;
+        }
+        let mut kinds: [Vec<Range<u32>>; 6] = Default::default();
+        for (k, out) in kinds.iter_mut().enumerate().skip(1) {
+            for &id in &ids {
+                self.runs[k].ranges_of(id, out);
+            }
+            out.sort_unstable_by_key(|r| r.start);
+        }
+        Some(HotRanges { kinds })
     }
 
     /// 有热集合（悬停的小高亮集合）：走层缓存的层要在贴图之上画覆盖层。
@@ -2300,6 +2412,7 @@ impl GpuScene {
                     clip,
                     px,
                     &self.cache_bind,
+                    None,
                 );
             }
             queue.submit([encoder.finish()]);
@@ -2380,9 +2493,12 @@ impl GpuScene {
         screen_px: [u32; 2],
     ) {
         let (bind, _) = self.view_binds(0);
-        self.draw_with(pass, items, view, clip, screen_px, &bind);
+        self.draw_with(pass, items, view, clip, screen_px, &bind, None);
     }
 
+    /// 画 `items`；`hot` 是覆盖层（走层缓存的层贴图之后只画热集合）：实例绘制只画热集合的实例区间，
+    /// 网格整块画（顶点阶段剔除），没有交互状态的阴影、合成、像素场不画。
+    #[allow(clippy::too_many_arguments)]
     fn draw_with(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -2391,6 +2507,7 @@ impl GpuScene {
         clip: Rect,
         screen_px: [u32; 2],
         bind_group: &wgpu::BindGroup,
+        hot: Option<&HotRanges>,
     ) {
         if screen_px[0] == 0 || screen_px[1] == 0 {
             return;
@@ -2407,6 +2524,20 @@ impl GpuScene {
             if item.draw.is_empty() {
                 continue;
             }
+            if let Some(h) = hot {
+                let skip = match &item.draw {
+                    Draw::Mesh(_) => false,
+                    Draw::Points(r)
+                    | Draw::Segments(r)
+                    | Draw::Rects(r)
+                    | Draw::Sectors(r)
+                    | Draw::Trails(r) => h.clip(item.draw.kind(), r).next().is_none(),
+                    Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) => true,
+                };
+                if skip {
+                    continue;
+                }
+            }
             if let (Draw::Composite(r), Some(fx)) = (&item.draw, &self.fx) {
                 let region = self.composite_region[r.start as usize] as usize;
                 match fx.composite_kind(region, atlas_ok) {
@@ -2414,7 +2545,7 @@ impl GpuScene {
                     effects::CompositeKind::Skip => continue,
                     effects::CompositeKind::Direct => {
                         if let Some(range) = fx.region_items(region) {
-                            self.draw_with(pass, range, view, clip, screen_px, bind_group);
+                            self.draw_with(pass, range, view, clip, screen_px, bind_group, hot);
                             current = None;
                         }
                         continue;
@@ -2494,7 +2625,14 @@ impl GpuScene {
                 | Draw::Sectors(r)
                 | Draw::Trails(r)
                 | Draw::Shadows(r)
-                | Draw::Composite(r) => pass.draw(0..6, r.clone()),
+                | Draw::Composite(r) => match hot {
+                    Some(h) => {
+                        for sub in h.clip(kind, r) {
+                            pass.draw(0..6, sub);
+                        }
+                    }
+                    None => pass.draw(0..6, r.clone()),
+                },
                 Draw::Field(_) => {}
             }
         }
@@ -2655,7 +2793,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                 self.anim_ms,
             )
         {
-            if self.scene.has_hot() {
+            if let Some(hot) = self.scene.hot_ranges() {
                 self.scene.draw_with(
                     pass,
                     self.items.clone(),
@@ -2663,6 +2801,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
                     info.clip_rect,
                     info.screen_size_px,
                     &overlay_bind,
+                    Some(&hot),
                 );
             }
             return;
@@ -2674,6 +2813,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             info.clip_rect,
             info.screen_size_px,
             &view_bind,
+            None,
         );
     }
 }
@@ -2899,6 +3039,7 @@ impl GpuScene {
                 self.write_view(&gpu.queue, uniform);
                 self.ensure_fx(device, &gpu.queue, ppp, Vec2::splat(1.0));
                 let hot = self.has_hot();
+                let hot_ranges = if hot { self.hot_ranges() } else { None };
                 for layer in 0..self.layers.len() {
                     if self.is_cached_layer(layer) {
                         self.ensure_cache(
@@ -2948,7 +3089,7 @@ impl GpuScene {
                                     None,
                                 )
                             {
-                                if hot {
+                                if let Some(hot) = &hot_ranges {
                                     self.draw_with(
                                         &mut pass,
                                         items.clone(),
@@ -2956,6 +3097,7 @@ impl GpuScene {
                                         screen,
                                         [w, h],
                                         &overlay_bind,
+                                        Some(hot),
                                     );
                                 }
                                 continue;
@@ -2969,5 +3111,44 @@ impl GpuScene {
                 t.elapsed()
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod inst_runs_test {
+    use super::{HotRanges, InstRuns};
+    use crate::gpu::state::GHOST;
+
+    #[test]
+    fn instance_runs_find_every_range_of_an_element() {
+        // 有序：0 0 1 2 2 2 5
+        let r = InstRuns::build(&[0, 0, 1, 2, 2 | GHOST, 2, 5]);
+        assert!(r.order.is_empty());
+        let mut out = Vec::new();
+        r.ranges_of(2, &mut out);
+        assert_eq!(out, vec![3..6]);
+        out.clear();
+        r.ranges_of(3, &mut out);
+        assert!(out.is_empty());
+        // 无序（描边轮廓、多个 mark 交错）：7 3 7 3 3
+        let r = InstRuns::build(&[7, 3, 7 | GHOST, 3, 3]);
+        assert!(!r.order.is_empty());
+        out.clear();
+        r.ranges_of(7, &mut out);
+        assert_eq!(out, vec![0..1, 2..3]);
+        out.clear();
+        r.ranges_of(3, &mut out);
+        assert_eq!(out, vec![1..2, 3..5]);
+    }
+
+    #[test]
+    fn hot_ranges_clip_to_the_drawn_instance_range() {
+        let mut kinds: [Vec<std::ops::Range<u32>>; 6] = Default::default();
+        kinds[1] = vec![2..4, 10..12, 30..31];
+        let h = HotRanges { kinds };
+        assert_eq!(h.clip(1, &(3..11)).collect::<Vec<_>>(), vec![3..4, 10..11]);
+        assert_eq!(h.clip(1, &(12..30)).count(), 0);
+        assert_eq!(h.clip(2, &(0..100)).count(), 0);
+        assert_eq!(h.instances(), 5);
     }
 }

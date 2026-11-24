@@ -991,7 +991,15 @@ impl FxAtlas {
                     ],
                     scale: [1.0, 1.0],
                 };
-                scene.draw_with(&mut pass, r.items.clone(), &view, clip, self.size, bind);
+                scene.draw_with(
+                    &mut pass,
+                    r.items.clone(),
+                    &view,
+                    clip,
+                    self.size,
+                    bind,
+                    None,
+                );
             }
         }
         if let Some((c, rects)) = &self.masks {

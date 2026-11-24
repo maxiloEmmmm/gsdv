@@ -922,6 +922,17 @@ impl GpuState {
         }
     }
 
+    /// 热集合的图元号（悬停的图元，含合成区间画出来的那个；空集合时为空）。
+    pub fn hot_ids(&self) -> Vec<u32> {
+        let sh = self.shadow.lock().unwrap_or_else(|e| e.into_inner());
+        sh.global
+            .hot
+            .iter()
+            .take_while(|&&h| h != 0)
+            .map(|h| h - 1)
+            .collect()
+    }
+
     /// 热集合非空（走层缓存的层要画覆盖层）。
     pub fn has_hot(&self) -> bool {
         self.hot.load(Ordering::Acquire)

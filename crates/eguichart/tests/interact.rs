@@ -656,6 +656,13 @@ fn hover_on_cached_layer_uses_overlay_without_layer_redraw() {
         let gpu = render_gpu(&mut off, &mut goff, &mut pair.gpu, &state);
         save(&format!("overlay_hover_{i}"), &cpu, &gpu);
         assert!(st.has_hot(), "small hover set goes to the hot set");
+        // 覆盖层只画悬停图元的实例区间（不是 3 万个实例逐个剔除）。
+        let hot = g.hot_ranges().expect("hot instance ranges");
+        assert!(
+            (1..=4).contains(&hot.instances()),
+            "overlay draws {} instances",
+            hot.instances()
+        );
         if let Some(v) = version {
             assert_eq!(
                 st.version(),

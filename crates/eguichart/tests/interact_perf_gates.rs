@@ -68,6 +68,8 @@ struct Gate {
     /// 悬停移动后一帧的 GPU 墙钟 p50（层缓存的底图不重画，悬停的图元画在覆盖层）与对照：
     /// 改选中（作废底图、整层重画）后一帧的 p50。
     hover_gpu: (Duration, Duration),
+    /// 没有悬停时一帧的 GPU 墙钟 p50（只贴层缓存）。
+    idle_gpu: Duration,
     brush: (Duration, Duration),
     zoom: (Duration, Duration),
     rebuilt: bool,
@@ -140,7 +142,8 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
         g0.flush_state(&gpu.queue, &mut enc, None);
         flush.push(t.elapsed());
         gpu.queue.submit([enc.finish()]);
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        // 应用里下一帧的 `prepare` 在这一帧的提交完成之后（垂直同步），暂存块已经回到暂存带。
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     }
     assert!(!g0.state.as_ref().is_some_and(|s| s.has_pending()));
     // GPU：悬停移动（热集合变了）后一帧 vs 选中变了（作废层缓存）后一帧。
@@ -163,9 +166,14 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
         }
         st.sync(&s, &[]);
     });
+    // 对照：没有悬停（只贴层缓存、不画覆盖层）。
+    let mut idle = g.time_state_frames(gpu, size, 2.0, 12, &mut |_| {
+        st.sync(&ChartState::default(), &[]);
+    });
     st.sync(&state, &[]);
     hover_gpu.drain(..2);
     redraw.drain(..1);
+    idle.drain(..2);
     frame(&ctx, &mut c, &mut state, Input::Leave);
     // 框选高亮：拖出一个框（区域高亮，O(1)）。
     let (x0, y0) = at(0.1, 0.2);
@@ -214,6 +222,7 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
             (perf::p50(flush.clone()), perf::p99(flush))
         },
         hover_gpu: (perf::p50(hover_gpu), perf::p50(redraw)),
+        idle_gpu: perf::p50(idle),
         brush: (perf::p50(brush.clone()), perf::p99(brush)),
         zoom: (perf::p50(zoom.clone()), perf::p99(zoom)),
         rebuilt,
@@ -248,8 +257,8 @@ fn hover_brush_zoom_frames_stay_under_80us_on_the_gpu_path() {
             g.name, g.flush.0, g.flush.1
         );
         println!(
-            "{:<11} GPU frame after hover move p50 {:?} (overlay); after selection change p50 {:?} (layer redraw)",
-            g.name, g.hover_gpu.0, g.hover_gpu.1
+            "{:<11} GPU frame after hover move p50 {:?} (overlay); after selection change p50 {:?} (layer redraw); no hover p50 {:?}",
+            g.name, g.hover_gpu.0, g.hover_gpu.1, g.idle_gpu
         );
         assert!(!g.rebuilt, "{}: hover / brush rebuilt the scene", g.name);
         // 关卡：悬停、框选、缩放 p50 ≤ 80 µs（与 P2 / P5 的静止帧关卡同口径；悬停的热集合只写 64 B 的全局、
@@ -269,13 +278,15 @@ fn hover_brush_zoom_frames_stay_under_80us_on_the_gpu_path() {
                 g.name, g.flush.0, g.flush.1
             ));
         }
-        // GPU：悬停移动后一帧不重画走层缓存的层（100 万点：覆盖层只剔除顶点，约 17 ms；整层重画约 90～120 ms）。
+        // GPU：悬停移动后一帧不重画走层缓存的层（整层重画约 90～120 ms），覆盖层只画悬停图元的实例区间
+        // （§2.21：之前对 100 万个实例逐个剔除，约 14～17 ms）：覆盖层本身（与没有悬停的一帧之差）< 1 ms。
         if g.name == "1M scatter"
-            && (g.hover_gpu.0 > Duration::from_millis(40) || g.hover_gpu.0 * 3 > g.hover_gpu.1)
+            && (g.hover_gpu.0 > g.idle_gpu + Duration::from_millis(1)
+                || g.hover_gpu.0 * 3 > g.hover_gpu.1)
         {
             failures.push(format!(
-                "{} GPU frame after hover {:?} (layer redraw {:?})",
-                g.name, g.hover_gpu.0, g.hover_gpu.1
+                "{} GPU frame after hover {:?} (no hover {:?}, layer redraw {:?})",
+                g.name, g.hover_gpu.0, g.idle_gpu, g.hover_gpu.1
             ));
         }
     }
