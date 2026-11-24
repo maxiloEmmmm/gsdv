@@ -2418,7 +2418,7 @@ impl TuiState {
             }
         }
         // 面板 md 块里的 ```chart 同样等到第一次出现在屏幕上再播 enter 动画。
-        if self.panel_view.start_visible_enters(now) {
+        if self.panel_view.start_visible_enters(now) || self.panel_view.animating() {
             self.dirty = true;
         }
         if self

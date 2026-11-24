@@ -198,6 +198,14 @@ pub(crate) fn run_panel<I>(args: I) -> i32
 where
     I: IntoIterator<Item = String>,
 {
+    let args: Vec<String> = args.into_iter().collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("-h" | "--help" | "help")
+    ) {
+        println!("{USAGE}");
+        return 0;
+    }
     let command = match parse_panel_args(args, || {
         let mut text = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);

@@ -106,12 +106,20 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // 只打印用法 / 版本：不安装全局 hook / skill、不启动 GUI（agent 常用 `--help` 探索命令）。
+    match info_request(first_arg.as_deref(), std::env::args().skip(1)) {
+        Some(InfoRequest::Help) => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        Some(InfoRequest::Version) => {
+            println!("gsdv {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        None => {}
+    }
     if let Some(command) = unknown_subcommand(first_arg.as_deref()) {
-        eprintln!(
-            "gsdv: unknown subcommand `{command}`\n\
-             usage: gsdv [--agent <kind>] | gsdv tui [--fps N] | gsdv panel ... | gsdv watch ... | \
-             gsdv chart-check ... | gsdv hook-client ..."
-        );
+        eprintln!("gsdv: unknown subcommand `{command}`\n{USAGE}");
         std::process::exit(2);
     }
     let tui_fps = if first_arg.as_deref() == Some("tui") {
@@ -139,6 +147,44 @@ fn main() -> eframe::Result<()> {
     } else {
         gui::run()
     }
+}
+
+/// 顶层用法（`gsdv --help`）。
+const USAGE: &str = "\
+usage:
+  gsdv [--agent codex|claude]      start the desktop app (installs ~/.gsdv/hooks and agent skills)
+  gsdv tui [--fps N]               start the terminal UI
+  gsdv watch [options] -- cmd ...  run a command, forwarding `::gsdv {json}` lines to a Live Panel
+  gsdv panel open|set|append|status|close|send ...   one-shot Live Panel updates
+  gsdv chart-check [--strict] [--render] [--width N] <file.md|spec.json|->...   check ```chart blocks
+  gsdv hook-client ...             internal: agent hook forwarding
+
+`gsdv watch --help`, `gsdv panel --help` and `gsdv chart-check --help` describe each command.
+";
+
+#[derive(Debug, PartialEq, Eq)]
+enum InfoRequest {
+    Help,
+    Version,
+}
+
+/// `gsdv --help` / `-h` / `help` / `--version`（GUI / `tui` 的 flag 之后出现也算）。
+/// 其他子命令自己处理 `--help`。
+fn info_request(
+    first: Option<&str>,
+    args: impl IntoIterator<Item = String>,
+) -> Option<InfoRequest> {
+    if first == Some("help") {
+        return Some(InfoRequest::Help);
+    }
+    if first.is_some_and(|arg| arg != "tui" && SUBCOMMANDS.contains(&arg)) {
+        return None;
+    }
+    args.into_iter().find_map(|arg| match arg.as_str() {
+        "--help" | "-h" => Some(InfoRequest::Help),
+        "--version" | "-V" => Some(InfoRequest::Version),
+        _ => None,
+    })
 }
 
 /// 已知子命令；GUI 自己的参数都是 `--` 开头的 flag。

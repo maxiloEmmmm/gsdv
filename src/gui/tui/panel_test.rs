@@ -411,6 +411,52 @@ fn set_data_morphs_the_existing_chart_with_stable_colors() {
 }
 
 #[test]
+fn chart_update_animation_keeps_requesting_frames_while_drawn() {
+    let mut panels = panels_with(&[json!({"op": "layout", "blocks": [
+        {"id": "c", "type": "chart",
+         "spec": {"type": "interval", "encode": {"x": "k", "y": "v"}},
+         "data": [{"k": "a", "v": 1}, {"k": "b", "v": 0}]},
+        {"id": "m", "type": "md", "text": "```chart\n{\"type\":\"interval\",\"data\":[{\"k\":\"a\",\"v\":1}],\"encode\":{\"x\":\"k\",\"y\":\"v\"}}\n```\n"}
+    ]})]);
+    let mut view = PanelView::default();
+    let build_all = |view: &mut PanelView, rev: u64, panels: &WorkspacePanels| {
+        let mut requests = Vec::new();
+        let mut builds = Vec::new();
+        view.sync(
+            rev,
+            "/ws",
+            panels.visible(),
+            Instant::now(),
+            &mut requests,
+            &mut builds,
+        );
+        for (key, id, input) in builds {
+            let chart = crate::gui::panel::sync::build_panel_chart(&input, None);
+            view.apply_built(&key, id, chart, Instant::now());
+        }
+        for (key, id, source) in requests {
+            let chart = crate::gui::chart_block::build_chart(&source, None);
+            view.apply_built(&key, id, chart, Instant::now());
+        }
+    };
+    build_all(&mut view, 1, &panels);
+    apply_event(
+        &mut panels,
+        json!({"op": "set", "id": "c", "data": [{"k": "a", "v": 1}, {"k": "b", "v": 5}]}),
+    );
+    build_all(&mut view, 2, &panels);
+    view.begin_frame();
+    assert!(!view.animating(), "nothing drawn yet");
+    render(&panels, &mut view, (80, 40));
+    assert!(
+        view.animating(),
+        "a drawn chart in the middle of its update animation needs the next frame"
+    );
+    view.begin_frame();
+    assert!(!view.animating(), "hidden charts do not keep the loop busy");
+}
+
+#[test]
 fn idless_blocks_use_tree_path_keys() {
     let panels = panels_with(&[json!({"op": "layout", "blocks": [
         {"type": "row", "children": [

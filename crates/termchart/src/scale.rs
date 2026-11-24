@@ -2065,6 +2065,16 @@ impl Scale {
                 } else {
                     Unit::Day
                 };
+                // 按小时 / 分钟的刻度跨过午夜（几天的数据在宽图里）：午夜刻度写日期，
+                // 否则一排 `00:00 12:00 00:00…` 看不出是哪天（同 d3 的多尺度时间格式）。
+                const DAY: i64 = 86_400_000;
+                let day_of = |ms: f64| (ms as i64 + self.offset_ms).div_euclid(DAY);
+                if matches!(unit, Unit::Minute | Unit::Hour)
+                    && day_of(self.d0) != day_of(self.d1)
+                    && (*t + self.offset_ms).rem_euclid(DAY) == 0
+                {
+                    return time_format(*t, "%m-%d", self.offset_ms);
+                }
                 time_format(*t, time_tick_pattern(unit), self.offset_ms)
             }
             // 对数刻度跨数量级（0.1、1、10…），没有统一步长：取最短表示。
