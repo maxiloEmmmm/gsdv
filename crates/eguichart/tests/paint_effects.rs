@@ -447,3 +447,80 @@ fn gradient_fills_on_points_and_columnar_points() {
         assert!(r[2] > r[0] + 60.0, "{n}: right side not blue: {r:?}");
     }
 }
+
+/// 内容相同（只差平移）的离屏阴影共用图集的一块（§2.21）：12 根一样高的渐变柱带阴影只占 1 块（之前 12 块），
+/// 每根柱的阴影仍画在自己右边；高度不同的柱各占一块。
+#[test]
+fn identical_shadowed_bars_share_one_atlas_region() {
+    let Some(gpu) = gpu() else { return };
+    let mut off = Offscreen::new();
+    let state = ChartState::default();
+    let spec = |same: bool| {
+        let rows: Vec<String> = (0..12)
+            .map(|i| {
+                format!(
+                    r#"{{"g":"G{i}","v":{}}}"#,
+                    if same { 50 } else { 30 + i * 5 }
+                )
+            })
+            .collect();
+        format!(
+            r##"{{"type":"interval","data":[{}],"encode":{{"x":"g","y":"v"}},"axis":false,"legend":false,"animate":false,"scale":{{"y":{{"domain":[0,100]}}}},"style":{{"fill":"l(90) 0:#ff0000 1:#0000ff","shadowColor":"rgba(0,0,0,0.7)","shadowBlur":6,"shadowOffsetX":6,"shadowOffsetY":0}}}}"##,
+            rows.join(",")
+        )
+    };
+    let mut results = Vec::new();
+    let mut images = Vec::new();
+    for (same, share) in [(true, true), (false, true), (true, false)] {
+        eguichart::gpu::scene::set_fx_region_sharing(share);
+        let mut goff = GpuOffscreen::new(gpu.clone());
+        let mut c = Chart::from_json(&spec(same)).expect("spec");
+        let img = goff
+            .render(&mut off, &mut c, W, H, &state, PPP)
+            .expect("gpu");
+        let counts = c
+            .scene()
+            .and_then(|s| s.gpu.as_ref())
+            .map(|g| g.fx_counts)
+            .expect("GPU scene");
+        let atlas = gpu.fx_atlas_bytes();
+        // 每根柱右侧 4 px、半高处有阴影。
+        let plan = c.plan().expect("plan");
+        let inks: Vec<f32> = plan
+            .elements
+            .iter()
+            .map(|e| {
+                let (x1, y0, y1) = (e.bbox.2 as f32, e.bbox.1 as f32, e.bbox.3 as f32);
+                ink(px(&img, (x1 + 4.0, (y0 + y1) / 2.0)))
+            })
+            .collect();
+        println!(
+            "same {same} share {share}: fx counts {counts:?}, atlas {atlas} B, shadow ink {inks:.0?}"
+        );
+        assert_eq!(counts[1], 12, "one composite per bar");
+        assert!(
+            inks.iter().all(|&v| v > 30.0),
+            "every bar has its shadow: {inks:?}"
+        );
+        results.push((counts[2], atlas));
+        images.push(img.rgba);
+        drop(c);
+    }
+    eguichart::gpu::scene::set_fx_region_sharing(true);
+    let (shared, shared_bytes) = results[0];
+    let (distinct, distinct_bytes) = results[1];
+    // 最右一根柱的阴影被绘图区裁掉一截（内容不同），自己一块。
+    assert!(shared <= 2, "identical bars share one region ({shared})");
+    assert_eq!(results[2].0, 12, "sharing off: one region per bar");
+    let diff = images[0]
+        .iter()
+        .zip(&images[2])
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert!(diff < 16, "shared regions change the image ({diff} bytes)");
+    assert_eq!(distinct, 12, "different bars keep their own regions");
+    assert!(
+        shared_bytes * 4 < distinct_bytes,
+        "atlas {shared_bytes} B vs {distinct_bytes} B"
+    );
+}

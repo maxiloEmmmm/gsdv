@@ -24,6 +24,16 @@ use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+thread_local! {
+    static SHARE_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// 对照测试用：这个线程上编译的场景是否按内容共用离屏阴影块（默认开）。
+#[doc(hidden)]
+pub fn set_region_sharing(on: bool) {
+    SHARE_REGIONS.with(|c| c.set(on));
+}
+
 /// 解析阴影实例（48 B；`shadows.wgsl` 的 `Inst`）：模糊前的阴影形状（已平移）、四角半径、σ、颜色。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -364,6 +374,137 @@ impl super::Compiler<'_> {
         b
     }
 
+    /// 区域内容的键（平移不变）：每个绘制的种类、实例数据（位置相对 `origin`、按 1/256 逻辑像素取整，其余按位），
+    /// 裁剪（相对），再加尺寸、下采样、σ；颜料（渐变、图案按各自的包围盒）换成平移到 `origin` 之后的记录内容
+    /// （[`super::paint::PaintTable::relative_key`]）。`None`：不共用。
+    fn content_key(
+        &mut self,
+        items: Range<usize>,
+        origin: Pos2,
+        px: [u32; 2],
+        down: f32,
+        sigma: f32,
+    ) -> Option<Vec<u32>> {
+        let mut paints = Vec::new();
+        let mut k = self.instance_key(items, origin, px, down, sigma, &mut paints);
+        for p in paints {
+            k.push(u32::MAX - 1);
+            k.extend(self.data.paints.relative_key(p, origin, self.images)?);
+        }
+        Some(k)
+    }
+
+    fn instance_key(
+        &self,
+        items: Range<usize>,
+        origin: Pos2,
+        px: [u32; 2],
+        down: f32,
+        sigma: f32,
+        paints: &mut Vec<u32>,
+    ) -> Vec<u32> {
+        let q = |v: f32, o: f32| ((v - o) * 256.0).round() as i32 as u32;
+        let qp = |k: &mut Vec<u32>, p: [f32; 2]| {
+            k.push(q(p[0], origin.x));
+            k.push(q(p[1], origin.y));
+        };
+        let d = &self.data;
+        let mut k = vec![px[0], px[1], down.to_bits(), sigma.to_bits()];
+        // 裁剪只看落在这一块里的部分（视图的裁剪框对每根柱是同一个绝对矩形）。
+        let area = Rect::from_min_size(
+            origin,
+            Vec2::new(px[0] as f32, px[1] as f32) * down / self.ppp,
+        );
+        for item in &self.data.fx.items[items] {
+            k.push(item.draw.kind() as u32);
+            let c = item.clip.intersect(area);
+            qp(&mut k, [c.min.x, c.min.y]);
+            qp(&mut k, [c.max.x, c.max.y]);
+            let span = |r: &Range<u32>| r.start as usize..r.end as usize;
+            match &item.draw {
+                Draw::Points(r) => {
+                    for p in &d.points[span(r)] {
+                        qp(&mut k, p.center);
+                        k.extend([
+                            p.radius.to_bits(),
+                            p.stroke_width.to_bits(),
+                            p.fill,
+                            p.stroke,
+                            p.shape,
+                        ]);
+                    }
+                }
+                Draw::Segments(r) => {
+                    for s in &d.segments[span(r)] {
+                        for p in [s.a, s.b, s.prev, s.next] {
+                            qp(&mut k, p);
+                        }
+                        k.extend([s.width.to_bits(), s.color, s.flags, u32::from(s.paint != 0)]);
+                        if s.paint != 0 {
+                            paints.push(s.paint);
+                        }
+                    }
+                }
+                Draw::Rects(r) => {
+                    for s in &d.rects[span(r)] {
+                        qp(&mut k, s.min);
+                        qp(&mut k, s.max);
+                        k.extend(s.radius.map(f32::to_bits));
+                        k.extend([
+                            s.stroke_width.to_bits(),
+                            s.fill,
+                            s.stroke,
+                            u32::from(s.paint != 0),
+                        ]);
+                        if s.paint != 0 {
+                            paints.push(s.paint);
+                        }
+                    }
+                }
+                Draw::Sectors(r) => {
+                    for s in &d.sectors[span(r)] {
+                        for p in [s.center, s.bmin, s.bmax] {
+                            qp(&mut k, p);
+                        }
+                        k.extend(s.geom.map(f32::to_bits));
+                        k.extend([
+                            s.corner.to_bits(),
+                            s.stroke_width.to_bits(),
+                            s.fill,
+                            s.stroke,
+                            u32::from(s.paint != 0),
+                        ]);
+                        if s.paint != 0 {
+                            paints.push(s.paint);
+                        }
+                    }
+                }
+                Draw::Trails(r) => {
+                    for s in &d.trails[span(r)] {
+                        qp(&mut k, s.a);
+                        qp(&mut k, s.b);
+                        k.extend(s.half_widths.map(f32::to_bits));
+                        k.extend([s.color, s.flags]);
+                    }
+                }
+                Draw::Mesh(r) => {
+                    let idx = &d.mesh.indices[span(r)];
+                    let base = idx.iter().copied().min().unwrap_or(0);
+                    for &i in idx {
+                        k.push(i - base);
+                        let v = &d.mesh.vertices[i as usize];
+                        qp(&mut k, [v.pos.x, v.pos.y]);
+                        k.extend([v.uv.x.to_bits(), v.uv.y.to_bits()]);
+                        k.push(u32::from_le_bytes(v.color.to_array()));
+                    }
+                }
+                // 区域内容里没有这些（阴影、合成、像素场）；有就不共用。
+                Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) => k.push(u32::MAX),
+            }
+        }
+        k
+    }
+
     /// 新的一块：`bounds` 取整到区域像素，返回下标。
     fn region(
         &mut self,
@@ -372,6 +513,20 @@ impl super::Compiler<'_> {
         items: Range<usize>,
         sigma: f32,
     ) -> Option<usize> {
+        self.region_shared(bounds, down, items, sigma, false)
+            .map(|(i, _)| i)
+    }
+
+    /// [`Self::region`]；`share` 时内容与之前的某块相同（只差平移）就用那一块（丢掉这次的内容），返回
+    /// （区域号，这一块自己的取整范围：合成的目标位置）。重复的柱子阴影等因此只占一块图集。
+    fn region_shared(
+        &mut self,
+        bounds: Rect,
+        down: f32,
+        items: Range<usize>,
+        sigma: f32,
+        share: bool,
+    ) -> Option<(usize, Rect)> {
         let bounds = if self.fx_extra.is_positive() {
             bounds.union(self.fx_extra)
         } else {
@@ -390,6 +545,18 @@ impl super::Compiler<'_> {
             return None;
         }
         let bounds = Rect::from_min_size(bounds.min, Vec2::new(px[0] as f32, px[1] as f32) / s);
+        let key = if share && !self.fx_anim && SHARE_REGIONS.with(|c| c.get()) {
+            self.content_key(items.clone(), bounds.min, px, down, sigma)
+        } else {
+            None
+        };
+        if let Some(&i) = key.as_ref().and_then(|k| self.fx_shared.get(k)) {
+            // 这次的内容不画（内容在 `fx.items` 的末尾，丢掉）。
+            if items.end == self.data.fx.items.len() {
+                self.data.fx.items.truncate(items.start);
+            }
+            return Some((i, bounds));
+        }
         self.data.fx.regions.push(FxRegion {
             bounds,
             down,
@@ -398,7 +565,11 @@ impl super::Compiler<'_> {
             sigma,
             mask: None,
         });
-        Some(self.data.fx.regions.len() - 1)
+        let i = self.data.fx.regions.len() - 1;
+        if let Some(k) = key {
+            self.fx_shared.insert(k, i);
+        }
+        Some((i, bounds))
     }
 
     fn push_composite(&mut self, region: usize, inst: CompositeInstance) {
@@ -441,7 +612,10 @@ impl super::Compiler<'_> {
         let pad = 3.0 * sigma + 2.0 * down / self.ppp;
         let limit = start_clip.expand(pad + sh.offset.length());
         let bounds = b.expand(pad).intersect(limit);
-        let Some(region) = self.region(bounds, down, items, sigma_px / down) else {
+        // 没有文字（文字遮罩是 CPU 光栅、不在内容键里）的阴影块按内容共用。
+        let Some((region, own)) =
+            self.region_shared(bounds, down, items, sigma_px / down, texts.is_empty())
+        else {
             return;
         };
         if !texts.is_empty() {
@@ -456,9 +630,8 @@ impl super::Compiler<'_> {
             );
             self.data.fx.regions[region].mask = mask;
         }
-        let r = &self.data.fx.regions[region];
-        let dst = r.bounds.translate(sh.offset);
-        let px = r.px;
+        let dst = own.translate(sh.offset);
+        let px = self.data.fx.regions[region].px;
         self.restore(start_clip, start_alpha);
         self.push_composite(
             region,

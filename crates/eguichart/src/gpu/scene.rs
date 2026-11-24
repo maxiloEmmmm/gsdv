@@ -14,6 +14,8 @@
 
 #[path = "effects.rs"]
 mod effects;
+#[doc(hidden)]
+pub use effects::set_region_sharing as set_fx_region_sharing;
 
 pub use effects::{BlurInstance, CompositeInstance, ShadowInstance};
 
@@ -914,6 +916,8 @@ pub(super) struct Compiler<'a> {
     pub(super) fx_extra: Rect,
     /// 动画编译：下一次绘制开新的一层（像素场各占一层，换数据时按各自的透明度交叉淡化）。
     layer_break: bool,
+    /// 离屏阴影块按内容去重（[`effects`]：内容键 → 区域号）。
+    pub(super) fx_shared: std::collections::HashMap<Vec<u32>, usize>,
 }
 
 /// 矩形的去向。
@@ -951,6 +955,7 @@ impl<'a> Compiler<'a> {
             fx_anim: false,
             fx_extra: Rect::NOTHING,
             layer_break: false,
+            fx_shared: std::collections::HashMap::new(),
         }
     }
 

@@ -84,6 +84,8 @@ pub struct PaintTable {
     keep: Vec<Arc<Texture>>,
     /// 不同的图案数。
     distinct: usize,
+    /// 每条记录的来源（颜料、包围盒、不透明度）：[`PaintTable::relative_key`] 用。
+    sources: Vec<(GpuFill, Rect, f32)>,
 }
 
 /// 预乘 sRGB（0..=1）。
@@ -132,6 +134,44 @@ impl PaintTable {
         {
             return None;
         }
+        let rec = self.record(fill, bbox, alpha, images)?;
+        let id = self.records.len() as u32 / RECORD_TEXELS;
+        self.records.extend_from_slice(&rec);
+        self.sources.push((fill.clone(), bbox, alpha));
+        Some(id + 1)
+    }
+
+    /// 记录 `paint`（记录号 + 1）平移到以 `origin` 为原点时的内容（效果图集按内容共用区域的键；§2.21）：
+    /// 位置相关的项按平移后的包围盒重新算，浮点去掉末 8 位尾数（平移的舍入误差），接近 0 的取 0。
+    pub fn relative_key(
+        &mut self,
+        paint: u32,
+        origin: egui::Pos2,
+        images: Option<&ImageStore>,
+    ) -> Option<Vec<u32>> {
+        let (fill, bbox, alpha) = self.sources.get(paint.checked_sub(1)? as usize)?.clone();
+        let rec = self.record(&fill, bbox.translate(-origin.to_vec2()), alpha, images)?;
+        Some(
+            rec.iter()
+                .flatten()
+                .map(|&v| {
+                    if v.abs() < 1e-4 {
+                        0
+                    } else {
+                        v.to_bits().wrapping_add(0x80) & !0xFF
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    fn record(
+        &mut self,
+        fill: &GpuFill,
+        bbox: Rect,
+        alpha: f32,
+        images: Option<&ImageStore>,
+    ) -> Option<[[f32; 4]; RECORD_TEXELS as usize]> {
         let alpha = (alpha * fill.opacity).clamp(0.0, 1.0);
         let (w, h) = (bbox.width().max(0.0), bbox.height().max(0.0));
         let mut rec = [[0.0f32; 4]; RECORD_TEXELS as usize];
@@ -231,9 +271,7 @@ impl PaintTable {
                 }
             },
         }
-        let id = self.records.len() as u32 / RECORD_TEXELS;
-        self.records.extend_from_slice(&rec);
-        Some(id + 1)
+        Some(rec)
     }
 
     /// 渐变 LUT 的行（相同色标共用一行）。
