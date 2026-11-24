@@ -8,6 +8,7 @@
 
 use crate::frame::{Line, styled_text};
 use crate::geom::Rect;
+use crate::md_layout;
 use crate::style::{Rgb, Style};
 use crate::text::clip_text_to;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -41,6 +42,19 @@ pub enum LineKind {
 /// 一行渲染结果（显示宽度不超过折行宽度）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MarkdownLine {
+    /// 文本。
+    pub text: String,
+    /// 类型。
+    pub kind: LineKind,
+    /// 报告布局（[`crate::md_layout`]）中同一屏幕行上其他位置的片段；普通文档为空。
+    pub parts: Vec<LinePart>,
+}
+
+/// 布局行里的一个定位片段。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinePart {
+    /// 相对文档左边的列偏移。
+    pub x: u16,
     /// 文本。
     pub text: String,
     /// 类型。
@@ -98,6 +112,10 @@ pub struct FencedBlock {
     pub height: u16,
     /// 第一行在 [`MarkdownDocument::lines`] 中的下标。
     pub first_line: usize,
+    /// 相对文档左边的列偏移（分栏布局中的列位置；普通文档为 0）。
+    pub x: u16,
+    /// 块可用宽度（分栏布局中为列宽）。
+    pub width: u16,
 }
 
 /// 文档中的一个围栏代码块（未经渲染器筛选），用于宿主在后台预处理。
@@ -178,6 +196,22 @@ fn parse_options() -> Options {
 pub fn fenced_sources(markdown: &str) -> Vec<FencedSource> {
     let mut out = Vec::new();
     let mut occurrences = Occurrences::default();
+    if md_layout::has_layout(markdown) {
+        let nodes = md_layout::parse(markdown);
+        for leaf in md_layout::markdown_leaves(&nodes) {
+            collect_fenced_sources(leaf, &mut occurrences, &mut out);
+        }
+    } else {
+        collect_fenced_sources(markdown, &mut occurrences, &mut out);
+    }
+    out
+}
+
+fn collect_fenced_sources(
+    markdown: &str,
+    occurrences: &mut Occurrences,
+    out: &mut Vec<FencedSource>,
+) {
     let mut current: Option<(String, String)> = None;
     for event in Parser::new_ext(markdown, parse_options()) {
         match event {
@@ -200,7 +234,6 @@ pub fn fenced_sources(markdown: &str) -> Vec<FencedSource> {
             _ => {}
         }
     }
-    out
 }
 
 /// 解析结果：渲染行与自定义块。
@@ -218,19 +251,47 @@ pub fn markdown_lines(markdown: &str, width: u16) -> Vec<MarkdownLine> {
 }
 
 /// 解析 Markdown 并按 `width` 折行；`renderer` 接管的围栏块预留占位行。
+///
+/// 含报告布局（`:::: row` / `::: col` / `::: box`，见 [`crate::md_layout`]）时按列宽分别排版，
+/// 再并排合成到同一组行里（列片段见 [`MarkdownLine::parts`]）。
 pub fn markdown_document(
     markdown: &str,
     width: u16,
     renderer: &dyn FencedBlockRenderer,
 ) -> MarkdownDocument {
+    let mut blocks = Vec::new();
+    let mut occurrences = Occurrences::default();
+    let lines = if md_layout::has_layout(markdown) {
+        let nodes = md_layout::parse(markdown);
+        columns::nodes_lines(
+            &nodes,
+            width,
+            &mut columns::Context {
+                renderer,
+                occurrences: &mut occurrences,
+                blocks: &mut blocks,
+            },
+        )
+    } else {
+        flow_lines(markdown, width, renderer, &mut occurrences, &mut blocks)
+    };
+    MarkdownDocument { lines, blocks }
+}
+
+/// 普通（无布局）Markdown 排版；块的 `first_line` 相对本次输出。
+fn flow_lines(
+    markdown: &str,
+    width: u16,
+    renderer: &dyn FencedBlockRenderer,
+    occurrences: &mut Occurrences,
+    blocks: &mut Vec<FencedBlock>,
+) -> Vec<MarkdownLine> {
     let options = parse_options();
     let mut out = Builder {
         lines: Vec::new(),
         current: String::new(),
         width,
     };
-    let mut blocks = Vec::new();
-    let mut occurrences = Occurrences::default();
     // 带 info 的围栏块：先收集原文，结束时决定交给渲染器还是按代码行输出。
     let mut fenced: Option<(String, String)> = None;
     let mut kind = LineKind::Body;
@@ -262,11 +323,13 @@ pub fn markdown_document(
                                 id,
                                 height,
                                 first_line: out.lines.len(),
+                                x: 0,
+                                width,
                             });
                             for row in 0..height {
                                 out.lines.push(MarkdownLine {
-                                    text: String::new(),
                                     kind: LineKind::Block { block, row },
+                                    ..MarkdownLine::default()
                                 });
                             }
                         }
@@ -415,6 +478,7 @@ pub fn markdown_document(
                 out.lines.push(MarkdownLine {
                     text: "─".repeat(usize::from(width)),
                     kind: LineKind::Rule,
+                    ..MarkdownLine::default()
                 });
             }
             Event::TaskListMarker(checked) => {
@@ -430,10 +494,7 @@ pub fn markdown_document(
         }
     }
     out.flush(kind);
-    MarkdownDocument {
-        lines: out.lines,
-        blocks,
-    }
+    out.lines
 }
 
 struct Builder {
@@ -448,7 +509,11 @@ impl Builder {
             return;
         }
         for text in wrap_display_text(&self.current, self.width.max(1)) {
-            self.lines.push(MarkdownLine { text, kind });
+            self.lines.push(MarkdownLine {
+                text,
+                kind,
+                ..MarkdownLine::default()
+            });
         }
         self.current.clear();
     }
@@ -499,7 +564,11 @@ fn table_lines(rows: &[Vec<String>], header_rows: usize, width: usize) -> Vec<Ma
             LineKind::Body
         };
         for text in wrap_display_text(&render_row(row), width as u16) {
-            lines.push(MarkdownLine { text, kind });
+            lines.push(MarkdownLine {
+                text,
+                kind,
+                ..MarkdownLine::default()
+            });
         }
         if index + 1 == header_rows {
             let rule = widths
@@ -513,6 +582,7 @@ fn table_lines(rows: &[Vec<String>], header_rows: usize, width: usize) -> Vec<Ma
                     .next()
                     .unwrap_or_default(),
                 kind: LineKind::Rule,
+                ..MarkdownLine::default()
             });
         }
     }
@@ -668,35 +738,57 @@ pub fn draw_with(
         return;
     }
     let visible = &rendered[*scroll..rendered.len().min(*scroll + usize::from(rect.height))];
-    let mut screen = 0_usize;
-    while screen < visible.len() {
-        let line = &visible[screen];
+    // 每个可见块的（块下标, 首个可见屏幕行, 块内起始行, 可见行数）：文本画完后每块绘制一次。
+    let mut runs: Vec<(u32, u16, u16, u16)> = Vec::new();
+    let mut note_block = |block: u32, y: u16, row: u16| match runs
+        .iter_mut()
+        .find(|(b, start, _, count)| *b == block && *start + *count == y)
+    {
+        Some(run) => run.3 += 1,
+        None => runs.push((block, y, row, 1)),
+    };
+    for (screen, line) in visible.iter().enumerate() {
         let y = rect.y + screen as u16;
-        if let LineKind::Block { block, row } = line.kind {
-            // 同一块连续的可见行一次交给渲染器。
-            let run = visible[screen..]
-                .iter()
-                .take_while(
-                    |next| matches!(next.kind, LineKind::Block { block: b, .. } if b == block),
-                )
-                .count();
-            if let Some(fenced) = document.blocks.get(block as usize) {
-                let area = Rect::new(rect.x, y, rect.width, run as u16);
-                renderer.draw(lines, fenced, area, row);
-            }
-            screen += run;
-            continue;
+        match line.kind {
+            LineKind::Block { block, row } => note_block(block, y, row),
+            kind => styled_text(
+                lines,
+                y,
+                rect.x,
+                clip_text_to(&line.text, usize::from(rect.width)),
+                palette.style(kind),
+            ),
         }
-        styled_text(
-            lines,
-            y,
-            rect.x,
-            clip_text_to(&line.text, usize::from(rect.width)),
-            palette.style(line.kind),
-        );
-        screen += 1;
+        for part in &line.parts {
+            if part.x >= rect.width {
+                continue;
+            }
+            match part.kind {
+                LineKind::Block { block, row } => note_block(block, y, row),
+                kind => styled_text(
+                    lines,
+                    y,
+                    rect.x + part.x,
+                    clip_text_to(&part.text, usize::from(rect.width - part.x)),
+                    palette.style(kind),
+                ),
+            }
+        }
+    }
+    for (block, y, row, count) in runs {
+        if let Some(fenced) = document.blocks.get(block as usize) {
+            if fenced.x >= rect.width {
+                continue;
+            }
+            let width = fenced.width.max(1).min(rect.width - fenced.x);
+            let area = Rect::new(rect.x + fenced.x, y, width, count);
+            renderer.draw(lines, fenced, area, row);
+        }
     }
 }
+
+#[path = "markdown_columns.rs"]
+mod columns;
 
 #[cfg(test)]
 #[path = "markdown_test.rs"]

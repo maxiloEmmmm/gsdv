@@ -124,7 +124,8 @@ fn unclosed_div_closes_at_end_with_warning() {
     let col = container(&row.children[0]);
     assert_eq!(text(&col.children[0]), "A\n");
     assert!(matches!(&col.children[1], LayoutNode::Warning(w) if w.contains("line 3")));
-    assert!(matches!(row.children.last(), Some(LayoutNode::Warning(w)) if w.contains("line 2")));
+    assert_eq!(row_columns(row).len(), 1);
+    assert!(matches!(&nodes[2], LayoutNode::Warning(w) if w.contains("line 2")));
 }
 
 #[test]

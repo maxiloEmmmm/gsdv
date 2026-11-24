@@ -178,6 +178,22 @@ pub fn row_columns(row: &Container) -> Vec<(ColumnSpec, &[LayoutNode])> {
         .collect()
 }
 
+/// 按文档顺序列出全部 Markdown 片段（深度优先）。
+pub fn markdown_leaves(nodes: &[LayoutNode]) -> Vec<&str> {
+    fn walk<'a>(nodes: &'a [LayoutNode], out: &mut Vec<&'a str>) {
+        for node in nodes {
+            match node {
+                LayoutNode::Markdown { text, .. } => out.push(text),
+                LayoutNode::Container(container) => walk(&container.children, out),
+                LayoutNode::Warning(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(nodes, &mut out);
+    out
+}
+
 /// 节点是否是空白片段。
 pub fn is_blank(node: &LayoutNode) -> bool {
     matches!(node, LayoutNode::Markdown { text, .. } if text.trim().is_empty())
@@ -419,8 +435,14 @@ impl TreeParser {
                 open.container.name,
                 open.container.line + 1
             );
-            open.container.children.push(LayoutNode::Warning(message));
-            self.pop();
+            // 行的直接子节点都会成为列：行的提示放在行后面，其他栏放在栏内末尾。
+            if matches!(open.container.kind, ContainerKind::Row { .. }) {
+                self.pop();
+                self.children().push(LayoutNode::Warning(message));
+            } else {
+                open.container.children.push(LayoutNode::Warning(message));
+                self.pop();
+            }
         }
         self.root
     }
