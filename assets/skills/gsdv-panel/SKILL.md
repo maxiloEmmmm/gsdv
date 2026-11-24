@@ -1,6 +1,6 @@
 ---
 name: gsdv-panel
-description: "Explain, teach or present things visually next to the chat in gsdv: how something works (architecture, protocol, design), option comparisons, plan reviews, analysis results, end-of-task summaries. Opens a Live Panel beside the reply with Markdown, charts, tables, step flows and stat cards (`gsdv panel`); in gsdv this is usually clearer than ASCII diagrams or a separate visualize/diagram skill. Also live progress, charts and logs for long-running commands (`gsdv watch`)."
+description: "Explain, teach or present things visually next to the chat in gsdv: how something works (architecture, protocol, design), option comparisons, plan reviews, analysis results, end-of-task summaries. Opens a Live Panel beside the reply with Markdown, charts, flowcharts and sequence diagrams, tables, step flows and stat cards (`gsdv panel`); in gsdv this is usually clearer than ASCII diagrams or a separate visualize/diagram skill. Also live progress, charts and logs for long-running commands (`gsdv watch`)."
 ---
 
 gsdv can show a **Live Panel** next to (or over) the agent chat: Markdown, charts, tables, step
@@ -13,7 +13,8 @@ Typical uses:
 - **Explaining and presenting** — how a system or protocol works, a design or architecture,
   options compared, analysis results, a plan for review, an end-of-task report. Mixing block types
   (`md` intro, `steps` for flows, `table` for comparisons, `stat` for key numbers, `chart` for any
-  numbers) reads better than one Markdown block with ASCII art: see `explain.md`.
+  numbers, a ```` ```mermaid ```` diagram in `md` for arrows and sequences) reads better than one
+  Markdown block with ASCII art: see `explain.md`.
 - **Progress of long or streaming work** — builds, test suites, migrations, benchmarks:
   `gsdv watch` with progress, step list, live chart and log tail: see `watch.md`.
 

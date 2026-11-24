@@ -209,7 +209,13 @@ fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
         serde_json::from_str(&fs::read_to_string(skill_dir.join("spec.schema.json")).unwrap())
             .unwrap();
     assert!(schema["$defs"]["nodeType"]["enum"].is_array());
-    for reference in ["patterns.md", "files.md", "layout.md", "relations.md"] {
+    for reference in [
+        "patterns.md",
+        "files.md",
+        "layout.md",
+        "relations.md",
+        "diagrams.md",
+    ] {
         assert!(skill_dir.join(reference).is_file(), "{reference}");
     }
 

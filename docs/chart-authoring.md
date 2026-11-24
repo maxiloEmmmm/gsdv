@@ -882,6 +882,43 @@ A chart that validates but draws nothing (validator warning "0 个图元" = 0 ma
 an expression evaluated to null, a `filter` removed every row, or y values are strings.
 
 
+## Diagrams (Mermaid)
+
+Charts show amounts. For structure with arrows or an order — architecture, request paths, state /
+decision flows, protocol handshakes — write a `mermaid` fenced block instead. gsdv renders two
+Mermaid types with its own layout (TUI and GUI previews, Live Panel `md` blocks): `flowchart` /
+`graph` and `sequenceDiagram`.
+
+````text
+```mermaid
+flowchart TD
+  gw[API gateway] --> ok{Signed in?}
+  ok -->|yes| q[[Queue]] --> w[Worker] --> db[(Postgres)]
+  ok -->|no| deny[/401/]
+```
+
+```mermaid
+sequenceDiagram
+  autonumber
+  Browser->>+Server: POST /session
+  alt password ok
+    Server-->>Browser: 200 + cookie
+  else wrong password
+    Server--xBrowser: 401
+  end
+  Server-->>-Browser: done
+```
+````
+
+- Like charts, a diagram is a plain figure; a parse error shows an inline box with `line:col`
+  (counted from the first line inside the block) and a hint. Warnings (syntax gsdv ignores: `click`, `%%{init}%%`, icons) only appear in `chart-check`,
+  which checks `mermaid` blocks next to `chart` blocks.
+- Wide diagrams: the GUI scales down to fit (text ≥ 10pt), then scrolls sideways; the TUI tries
+  tighter spacing and wrapped labels, then scrolls sideways (click, then ←/→ or drag).
+- Keep labels short and diagrams to about 3–12 nodes; prefer `LR` for chains, `TD` for trees.
+- Syntax summary and examples: the gsdv-chart skill's `diagrams.md`; supported syntax and limits:
+  `crates/termdiagram/README.md`.
+
 ## Report layout (rows, columns, cards)
 
 A Markdown file can place content side by side with Pandoc/MyST-style fenced divs. gsdv's

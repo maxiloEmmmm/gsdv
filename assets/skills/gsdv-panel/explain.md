@@ -13,12 +13,14 @@ panel's strength is mixing block types, each carrying the part it shows best:
 | a hierarchy: module / package tree, what a size or time is made of | `chart` with `tree`, `partition` or `treemap` |
 | a volume moving between stages: request routing, funnel, budget split | `chart` with `sankey` |
 | who talks to / depends on whom, without a direction or order | `chart` with `forceGraph` |
+| architecture, request path, state / decision flow with arrows | `md` with a ```` ```mermaid ```` flowchart |
+| a protocol handshake or call sequence between parties | `md` with a ```` ```mermaid ```` sequence diagram |
 | how strongly each pair is linked: co-changes, traffic between teams | `chart` with `chord` |
 
 The relation specs (verified in a ~55-column TUI panel and the GUI) are in gsdv-chart's
-`relations.md`; keep them to about 4–12 nodes. A directed flowchart or sequence diagram is not
-available as a chart yet (`forceGraph` has no arrows or ranks): show the order as `steps`, and the
-parties as a `table`.
+`relations.md`; keep them to about 4–12 nodes. Directed flowcharts and sequence diagrams are
+```` ```mermaid ```` blocks inside an `md` block (gsdv-chart's `diagrams.md`); they sit well next to a
+`table` of the parties or the numbers, e.g. a `row` with the sequence diagram and a table.
 
 A typical explanation layout, verified in the TUI and GUI panel (numbers here are illustrative):
 

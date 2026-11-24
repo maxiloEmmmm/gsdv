@@ -228,6 +228,12 @@ fn report(
             || (file == "-" && !text.trim_start().starts_with('{'));
         let origin =
             (file != "-").then(|| termchart::source::Origin::for_cli(std::path::Path::new(file)));
+        // ```mermaid 块交给 termdiagram 检查（解析 → 布局 → 按宽度渲染）；警告只在这里报告，预览不显示。
+        let diagrams = if markdown {
+            termdiagram::validate::check_markdown(&text, usize::from(columns), u8::from(render))
+        } else {
+            Vec::new()
+        };
         let blocks = if markdown {
             chart_sources(&text)
         } else if [".json5", ".js", ".mjs", ".cjs"]
@@ -251,8 +257,43 @@ fn report(
                 source: text,
             }]
         };
-        if blocks.is_empty() && !quiet {
-            let _ = writeln!(out, "- {file}: no ```chart blocks");
+        if blocks.is_empty() && diagrams.is_empty() && !quiet {
+            let _ = writeln!(out, "- {file}: no ```chart or ```mermaid blocks");
+        }
+        for report in &diagrams {
+            checked += 1;
+            let kind = if report.kind.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", report.kind)
+            };
+            let label = format!("{file}:{} (mermaid{kind})", report.line);
+            if let Some(error) = &report.error {
+                failed += 1;
+                let _ = writeln!(out, "✗ {label}\n    {error}");
+            } else if !report.issues.is_empty() {
+                failed += 1;
+                let _ = writeln!(out, "✗ {label}: layout self-check failed (termdiagram bug)");
+                for issue in report.issues.iter().take(5) {
+                    let _ = writeln!(out, "    {issue}");
+                }
+            } else if !report.warnings.is_empty() {
+                warned += 1;
+                let _ = writeln!(out, "! {label}");
+                for warning in &report.warnings {
+                    let _ = writeln!(out, "    {warning}");
+                }
+            } else if !quiet {
+                let fit = if report.fits {
+                    String::new()
+                } else {
+                    format!(" (needs {} columns: scrolls sideways)", report.needed_width)
+                };
+                let _ = writeln!(out, "✓ {label}{fit}");
+            }
+            if render && let Some(preview) = &report.preview {
+                indent(preview, out);
+            }
         }
         for (index, block) in blocks.iter().enumerate() {
             checked += 1;
@@ -310,7 +351,7 @@ fn report(
     if !quiet || failed > 0 || warned > 0 {
         let _ = writeln!(
             out,
-            "{checked} chart(s): {failed} error(s), {warned} warning(s)"
+            "{checked} block(s): {failed} error(s), {warned} warning(s)"
         );
     }
     // `--strict`：警告（多半是拼错的字段名、画不出图元）也算失败，agent 提交前自检用。

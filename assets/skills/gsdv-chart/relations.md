@@ -82,6 +82,6 @@ Pairwise strength: weighted `links` only; node names come from the links.
 - Keep it small: about 4–12 nodes and short names (≤ 10 characters). In the TUI, sankey bands and
   chord ribbons are told apart by color, and labels of crowded nodes overlap.
 - `forceGraph` places nodes by simulation: no arrows, no ranks, no left-to-right order. Flowcharts,
-  state machines, sequence diagrams and dependency DAGs with a direction are not available as charts
-  yet; for those use a `steps` list or a short table (Mermaid diagrams are planned).
+  state machines, sequence diagrams and dependency DAGs with a direction are ```mermaid diagrams
+  instead (see `diagrams.md`).
 - A `sankey` must not contain cycles (A → B → A).

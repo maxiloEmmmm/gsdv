@@ -1,6 +1,6 @@
 ---
 name: gsdv-chart
-description: "Charts for explaining or presenting numbers in gsdv: latencies, sizes, counts, shares, timelines, comparisons, analysis results, reports, plans and dashboards. ```chart blocks (G2 v5 JSON specs) render as live charts in gsdv Live Panels beside the chat and in the Markdown preview; in gsdv this is usually clearer than ASCII charts, images or a separate visualize skill."
+description: "Charts and diagrams for explaining or presenting in gsdv: latencies, sizes, counts, shares, timelines, comparisons, analysis results, reports, plans and dashboards; flowcharts and sequence diagrams for architecture, request paths, state / decision flows and protocol handshakes. ```chart blocks (G2 v5 JSON specs) render as live charts and ```mermaid blocks as diagrams in gsdv Live Panels beside the chat and in the Markdown preview; in gsdv this is usually clearer than ASCII charts or diagrams, images or a separate visualize skill."
 ---
 
 Use this when numbers would read better as a picture: while explaining something to the user (put
@@ -54,8 +54,9 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 - `files.md` — specs and rows in files next to the Markdown (`file=`, `fetch` of csv / json).
 - `layout.md` — charts side by side in Markdown (`:::: row` / `::: col`).
 - `relations.md` — structure instead of amounts: hierarchy (`tree`, `partition`, `treemap`), flows
-  with volumes (`sankey`), who connects to whom (`forceGraph`), pairwise strength (`chord`), and
-  what is not available yet (directed flowcharts, sequence diagrams).
+  with volumes (`sankey`), who connects to whom (`forceGraph`), pairwise strength (`chord`).
+- `diagrams.md` — ```mermaid flowcharts and sequence diagrams (architecture, request paths, state /
+  decision flows, protocol handshakes): when they help, syntax, sizes, checking.
 - `chart-authoring.md` — the full guide: 20+ verified patterns, expression language, sizes, common
   mistakes.
 - `spec.schema.json` — JSON Schema of the spec.

@@ -184,3 +184,74 @@ fn check_block_resolves_file_references_relative_to_the_markdown() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn report_checks_mermaid_blocks_errors_and_warnings() {
+    let dir = std::env::temp_dir().join(format!(
+        "gsdv-chart-check-mermaid-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.md");
+    std::fs::write(
+        &doc,
+        "# t\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nflowchart LR\n  A --> B\n  click A callback\n```\n",
+    )
+    .unwrap();
+    let path = doc.display().to_string();
+    let mut out = String::new();
+    assert_eq!(
+        report(
+            std::slice::from_ref(&path),
+            false,
+            false,
+            false,
+            60,
+            &mut out
+        ),
+        0
+    );
+    assert!(
+        out.contains(&format!("✓ {path}:3 (mermaid flowchart)")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("! {path}:8 (mermaid flowchart)")),
+        "{out}"
+    );
+    // `--strict`：警告（不支持的写法）也算失败。
+    let mut out = String::new();
+    assert_eq!(
+        report(
+            std::slice::from_ref(&path),
+            false,
+            false,
+            true,
+            60,
+            &mut out
+        ),
+        1
+    );
+    let bad = dir.join("bad.md");
+    std::fs::write(&bad, "```mermaid\nflowchart LR\n  A[x --> B\n```\n").unwrap();
+    let path = bad.display().to_string();
+    let mut out = String::new();
+    assert_eq!(
+        report(
+            std::slice::from_ref(&path),
+            false,
+            false,
+            false,
+            60,
+            &mut out
+        ),
+        1
+    );
+    // 行号是文件里的行（围栏下一行起算）。
+    assert!(out.contains("line 3, column 4"), "{out}");
+    assert!(out.contains(&format!("{path}:1 (mermaid)")), "{out}");
+    let _ = std::fs::remove_dir_all(dir);
+}

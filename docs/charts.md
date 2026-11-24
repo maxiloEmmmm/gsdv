@@ -152,6 +152,19 @@ Writing charts (patterns, expressions, sizes, common mistakes): see
 }
 ```
 
+## Diagram (Mermaid)
+
+A `mermaid` block (flowchart or sequence diagram) renders as a figure too, with the same rules: no
+chrome, an inline error box only when it fails to parse. See
+[`chart-authoring.md`](chart-authoring.md#diagrams-mermaid).
+
+```mermaid
+flowchart LR
+  req([Request]) --> auth{Signed in?}
+  auth -->|yes| api[API] --> db[(DB)]
+  auth -->|no| deny[/401/]
+```
+
 ## Spec error
 
 ```chart
