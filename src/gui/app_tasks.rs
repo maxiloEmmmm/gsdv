@@ -1697,13 +1697,39 @@ async fn run_external_hook_server(
 #[cfg(unix)]
 const PANEL_BATCH_MAX_FRAMES: usize = 256;
 
+/// app 应用完事件后交回回执的最长等待：客户端只等 ~2 s，超过后没人读了。
+#[cfg(unix)]
+const PANEL_ACK_WAIT: Duration = Duration::from_secs(3);
+
 /// 面板长连接：hello 之后连续读取长度前缀帧，同一批已到达的帧合并成一个 `AppEvent::Panel`。
 /// 事件在这里（后台）完成 JSON 与协议解析，drain 只做合并。
+///
+/// hello 请求回执（`ack: true`，单次命令）时：立即写回 hello 回执行；读到 EOF 后随
+/// `Disconnected` 附上回执通道，等 app 在 drain 里应用完事件交回结果（不阻塞 UI 线程），
+/// 再把每个事件一行写回连接。
 #[cfg(unix)]
 async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: AppEventSender) {
+    let (read, write) = stream.into_split();
+    serve_panel_connection(read, write, hello, tx, PANEL_ACK_WAIT).await;
+}
+
+/// [`serve_panel_stream`] 的传输无关部分（便于测试）。
+#[cfg(unix)]
+pub(super) async fn serve_panel_connection<R, W>(
+    read: R,
+    mut write: W,
+    hello: &str,
+    tx: AppEventSender,
+    ack_wait: Duration,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use crate::gui::panel::ack::{self, AckSender};
     use crate::gui::panel::client::PanelHello;
     use crate::gui::panel::host::PanelAppEvent;
     use std::sync::atomic::AtomicU64;
+    use tokio::io::AsyncWriteExt;
 
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
     let Some(hello) = serde_json::from_str::<serde_json::Value>(hello)
@@ -1715,17 +1741,46 @@ async fn serve_panel_stream(stream: tokio::net::UnixStream, hello: &str, tx: App
         return;
     };
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    let wants_ack = hello.ack;
     if tx
         .send(AppEvent::Panel(PanelAppEvent::Connected { conn, hello }))
         .is_err()
     {
         return;
     }
+    if wants_ack {
+        let line = format!("{}\n", ack::HELLO_ACK_LINE);
+        if write.write_all(line.as_bytes()).await.is_err() {
+            hook::hook_info(format_args!("panel stream hello ack write failed"));
+        }
+    }
     let send = |event| tx.send(AppEvent::Panel(event)).is_ok();
-    let Some(clean) = pump_panel_frames(stream, conn, send).await else {
+    let Some(clean) = pump_panel_frames(read, conn, send).await else {
         return;
     };
-    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Disconnected { conn, clean }));
+    let (ack, reply) = if wants_ack {
+        let (sender, receiver) = AckSender::channel();
+        (Some(sender), Some(receiver))
+    } else {
+        (None, None)
+    };
+    let _ = tx.send(AppEvent::Panel(PanelAppEvent::Disconnected {
+        conn,
+        clean,
+        ack,
+    }));
+    let Some(reply) = reply else {
+        return;
+    };
+    match tokio::time::timeout(ack_wait, reply).await {
+        Ok(Ok(acks)) => {
+            let _ = write.write_all(ack::encode_acks(&acks).as_bytes()).await;
+            let _ = write.flush().await;
+        }
+        Ok(Err(_)) => hook::hook_info(format_args!("panel stream ack dropped conn={conn}")),
+        Err(_) => hook::hook_info(format_args!("panel stream ack timed out conn={conn}")),
+    }
+    let _ = write.shutdown().await;
 }
 
 /// 面板帧循环（与传输无关，便于测试）：按批投递 `Batch`。返回是否收到 bye；`send` 失败

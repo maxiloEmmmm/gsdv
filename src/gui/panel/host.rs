@@ -2,6 +2,7 @@
 //!
 //! 只做内存合并；返回的 [`PanelWork`] 由 app 派发到后台。TUI 与 GUI 都只读这里的状态。
 
+use super::ack::{AckSender, EventAck};
 use super::client::PanelHello;
 use super::model::{PanelWork, WorkspacePanels};
 use super::protocol::{PanelEvent, PanelLayout, ProtocolError};
@@ -20,8 +21,12 @@ pub(crate) enum PanelAppEvent {
         conn: u64,
         events: Vec<Result<PanelEvent, ProtocolError>>,
     },
-    /// 连接断开：`clean` 表示收到过 bye。
-    Disconnected { conn: u64, clean: bool },
+    /// 连接断开：`clean` 表示收到过 bye。`ack`：请求回执的连接在这里取回每个事件的结果。
+    Disconnected {
+        conn: u64,
+        clean: bool,
+        ack: Option<AckSender>,
+    },
     /// 后台读到 md 文件。
     FileLoaded {
         workspace: PathBuf,
@@ -61,6 +66,8 @@ struct ConnectionInfo {
     touched: BTreeSet<String>,
     /// 用户关掉的面板：本连接之后发给它们的事件全部丢弃（不让面板复活）。
     closed: BTreeSet<String>,
+    /// 请求回执的连接：每个事件的结果（按到达顺序）。
+    acks: Vec<EventAck>,
 }
 
 /// 所有 workspace 的面板。
@@ -125,6 +132,7 @@ impl PanelHost {
                             hello,
                             touched: BTreeSet::new(),
                             closed: BTreeSet::new(),
+                            acks: Vec::new(),
                         },
                     );
                 }
@@ -135,6 +143,7 @@ impl PanelHost {
                 };
                 let panels = self.workspaces.entry(info.workspace.clone()).or_default();
                 let base = info.hello.cwd.as_deref().map(Path::new);
+                let strict = info.hello.ack;
                 for event in events {
                     match event {
                         Ok(event) => {
@@ -143,11 +152,29 @@ impl PanelHost {
                                 .clone()
                                 .unwrap_or_else(|| info.hello.panel.clone());
                             if info.closed.contains(&target) {
+                                if strict {
+                                    info.acks.push(EventAck::rejected(
+                                        format!("panel `{target}` was closed by the user"),
+                                        Some("open it again with `gsdv panel open`".into()),
+                                    ));
+                                }
                                 continue;
                             }
                             let closing = matches!(event.op, super::protocol::PanelOp::Close);
-                            for item in panels.apply(event, &info.hello.panel, base, now) {
+                            let (items, result) =
+                                panels.apply_checked(event, &info.hello.panel, base, now, strict);
+                            for item in items {
                                 work.push((info.workspace.clone(), item));
+                            }
+                            if strict {
+                                info.acks.push(match result {
+                                    Ok(()) => EventAck::ok(),
+                                    Err(error) => EventAck::rejected(error.message, error.hint),
+                                });
+                                if !closing && panels.panel(&target).is_none() {
+                                    // 被拒绝（面板不存在）或已关闭：不改生命周期。
+                                    continue;
+                                }
                             }
                             if closing {
                                 info.touched.remove(&target);
@@ -159,14 +186,26 @@ impl PanelHost {
                             }
                         }
                         Err(error) => {
+                            if strict {
+                                info.acks.push(EventAck::rejected(error.0.clone(), None));
+                            }
                             panels.record_invalid(&info.hello.panel, error.0);
                         }
                     }
                 }
                 self.bump();
             }
-            PanelAppEvent::Disconnected { conn, clean } => {
-                let Some(info) = self.connections.remove(&conn) else {
+            PanelAppEvent::Disconnected { conn, clean, ack } => {
+                let info = self.connections.remove(&conn);
+                if let Some(ack) = ack {
+                    // 不在任何 workspace 上的连接（没有 active workspace）没有结果：回空列表。
+                    ack.send(
+                        info.as_ref()
+                            .map(|info| info.acks.clone())
+                            .unwrap_or_default(),
+                    );
+                }
+                let Some(info) = info else {
                     return work;
                 };
                 if info.hello.oneshot {

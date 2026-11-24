@@ -12,6 +12,13 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// 事件被拒绝：错误消息 + 可选提示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApplyError {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
 /// 资源上限：每块缓冲、每 workspace 面板数等。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PanelLimits {
@@ -420,6 +427,61 @@ impl WorkspacePanels {
         changed
     }
 
+    /// 应用一个事件并报告结果（单次命令的回执用）。
+    ///
+    /// `require_existing` 时除 `layout` 外的操作不自动创建面板：目标面板不存在直接拒绝，
+    /// 提示列出本 workspace 现有的面板。其他错误沿用面板“无效更新”的消息；目标块不存在时
+    /// 提示列出面板的块 id（或最接近的一个）。
+    pub(crate) fn apply_checked(
+        &mut self,
+        event: PanelEvent,
+        default_panel: &str,
+        base_dir: Option<&Path>,
+        now: Instant,
+        require_existing: bool,
+    ) -> (Vec<PanelWork>, Result<(), ApplyError>) {
+        let id = event
+            .panel
+            .clone()
+            .unwrap_or_else(|| default_panel.to_string());
+        if require_existing
+            && !matches!(event.op, PanelOp::Layout { .. })
+            && self.panel(&id).is_none()
+        {
+            let existing = self
+                .panels
+                .iter()
+                .map(|panel| panel.id.as_str())
+                .collect::<Vec<_>>();
+            let error = ApplyError {
+                message: format!("{}: unknown panel id `{id}`", event.op.name()),
+                hint: Some(super::ack::unknown_panel_hint(&id, &existing)),
+            };
+            return (Vec::new(), Err(error));
+        }
+        let target_block = event.op.target_block().map(str::to_string);
+        let before = self.panel(&id).map_or(0, |panel| panel.invalid_updates);
+        let work = self.apply(event, default_panel, base_dir, now);
+        let Some(panel) = self.panel(&id) else {
+            return (work, Ok(()));
+        };
+        if panel.invalid_updates == before {
+            return (work, Ok(()));
+        }
+        let hint = target_block
+            .filter(|block| panel.block(block).is_none())
+            .map(|block| {
+                let mut ids = Vec::new();
+                collect_ids_ordered(&panel.blocks, &mut ids);
+                super::ack::unknown_block_hint(&id, &block, &ids)
+            });
+        let message = panel
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "invalid update".into());
+        (work, Err(ApplyError { message, hint }))
+    }
+
     /// 应用一个协议事件。`default_panel` 是连接的默认面板 id，`base_dir` 解析相对路径。
     pub(crate) fn apply(
         &mut self,
@@ -768,6 +830,16 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
     enforce_capacity(&mut block, limits);
     queue_block_work(panel, &mut block, ctx.work);
     Some(block)
+}
+
+/// 块 id（文档顺序）。
+fn collect_ids_ordered<'a>(blocks: &'a [PanelBlock], out: &mut Vec<&'a str>) {
+    for block in blocks {
+        if let Some(id) = &block.id {
+            out.push(id);
+        }
+        collect_ids_ordered(&block.children, out);
+    }
 }
 
 fn collect_ids(blocks: &[PanelBlock], out: &mut HashSet<String>) {

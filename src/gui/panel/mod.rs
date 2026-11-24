@@ -2,6 +2,7 @@
 //!
 //! - [`protocol`]：事件协议类型与解析（CLI / TUI / GUI 共用）。
 
+pub(crate) mod ack;
 pub(crate) mod cli;
 pub(crate) mod client;
 pub(crate) mod host;

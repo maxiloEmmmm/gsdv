@@ -196,7 +196,59 @@ where
     Ok(PanelCommand { panel, events })
 }
 
+/// 退出码：gsdv 拒绝了事件（未知面板 / 块、字段类型不对……）。
+pub(crate) const EXIT_REJECTED: i32 = 1;
+/// 退出码：命令用法错误或事件没通过本地校验。
+pub(crate) const EXIT_USAGE: i32 = 2;
+
+/// 把回执变成 stderr 文本与退出码。`events` 用于在多事件时标出是哪一个。
+pub(crate) fn report_outcome(
+    outcome: &client::AckOutcome,
+    events: &[Value],
+    stderr: &mut impl std::io::Write,
+) -> i32 {
+    match outcome {
+        client::AckOutcome::Unsupported => 0,
+        client::AckOutcome::TimedOut => {
+            let _ = writeln!(
+                stderr,
+                "gsdv panel: no acknowledgement from gsdv within {} s (it may be busy); \
+                 the update was sent but not confirmed",
+                client::RESULT_ACK_TIMEOUT.as_secs()
+            );
+            0
+        }
+        client::AckOutcome::Acked(acks) => {
+            let mut code = 0;
+            for (index, ack) in acks.iter().enumerate() {
+                let Some(error) = &ack.error else {
+                    continue;
+                };
+                code = EXIT_REJECTED;
+                let at = if events.len() > 1 {
+                    let op = events
+                        .get(index)
+                        .and_then(|event| event.get("op"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    format!("event {index} ({op}): ")
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(stderr, "gsdv panel: error: {at}{error}");
+                if let Some(hint) = &ack.hint {
+                    let _ = writeln!(stderr, "  hint: {hint}");
+                }
+            }
+            code
+        }
+    }
+}
+
 /// `gsdv panel` 入口：返回进程退出码。不在 gsdv 里时静默成功。
+///
+/// 0：已应用，或不在 gsdv 里 / 连不上 / 旧版 gsdv 不回执 / 回执超时（都不让命令失败）；
+/// 1：gsdv 拒绝了至少一个事件（stderr 给出错误与提示）；2：用法错误。
 pub(crate) fn run_panel<I>(args: I) -> i32
 where
     I: IntoIterator<Item = String>,
@@ -213,17 +265,17 @@ where
         Ok(command) => command,
         Err(message) => {
             eprintln!("gsdv panel: {message}");
-            return 2;
+            return EXIT_USAGE;
         }
     };
     let Some(endpoint) = client::env_endpoint() else {
         return 0;
     };
     match client::send_oneshot(&endpoint, &command.panel, &command.events) {
-        Ok(()) => 0,
+        Ok(outcome) => report_outcome(&outcome, &command.events, &mut std::io::stderr()),
         Err(error) if error.to_string().contains("too large") => {
             eprintln!("gsdv panel: {error:#}");
-            2
+            EXIT_USAGE
         }
         Err(error) => {
             eprintln!("gsdv panel: gsdv is not reachable ({error:#}); update skipped");

@@ -3430,6 +3430,7 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
             producer: "watch".into(),
             oneshot: false,
             cwd: Some("/tmp/left".into()),
+            ack: false,
         },
     });
     app.handle_panel_event(PanelAppEvent::Batch {

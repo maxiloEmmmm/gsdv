@@ -26,6 +26,7 @@ fn app_with_panel(layout: &str) -> (GsdvGuiApp, egui::Context) {
         producer: "panel".into(),
         oneshot: true,
         cwd: None,
+        ack: false,
     };
     app.handle_app_event(
         &ctx,

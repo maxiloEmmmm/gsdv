@@ -431,3 +431,119 @@ fn md_append_and_steps_drop_oldest_entries_over_capacity() {
         .collect::<Vec<_>>();
     assert_eq!(labels, ["b", "c"]);
 }
+
+fn checked(panels: &mut WorkspacePanels, value: Value) -> Result<(), ApplyError> {
+    let event = parse_event(&value).expect("valid event");
+    panels
+        .apply_checked(event, "p", Some(Path::new("/base")), Instant::now(), true)
+        .1
+}
+
+fn open_with_blocks(panels: &mut WorkspacePanels) {
+    checked(
+        panels,
+        json!({"op": "layout", "blocks": [
+            {"id": "progress", "type": "progress", "value": 0},
+            {"type": "row", "children": [{"id": "log", "type": "log"}]}
+        ]}),
+    )
+    .expect("layout creates the panel");
+}
+
+#[test]
+fn checked_set_and_append_to_unknown_panel_are_rejected_without_creating_it() {
+    let mut panels = WorkspacePanels::default();
+    for event in [
+        json!({"op": "set", "panel": "plna", "id": "a", "value": 1}),
+        json!({"op": "append", "panel": "plna", "id": "a", "lines": ["x"]}),
+        json!({"op": "status", "panel": "plna", "state": "ok"}),
+        json!({"op": "close", "panel": "plna"}),
+    ] {
+        let error = checked(&mut panels, event).unwrap_err();
+        assert!(
+            error.message.contains("unknown panel id `plna`"),
+            "{error:?}"
+        );
+        assert!(error.hint.unwrap().contains("no panels are open"));
+    }
+    assert!(panels.is_empty(), "no panel was auto-created");
+    open_with_blocks(&mut panels);
+    let error = checked(
+        &mut panels,
+        json!({"op": "set", "panel": "q", "id": "a", "value": 1}),
+    )
+    .unwrap_err();
+    assert_eq!(error.message, "set: unknown panel id `q`");
+    let hint = error.hint.unwrap();
+    assert!(hint.contains("open panels: `p`"), "{hint}");
+    assert!(hint.contains("gsdv panel open --id q"), "{hint}");
+    assert_eq!(panels.panel_ids(), vec!["p".to_string()]);
+}
+
+#[test]
+fn checked_unknown_block_lists_blocks_and_closest_match() {
+    let mut panels = WorkspacePanels::default();
+    open_with_blocks(&mut panels);
+    let error = checked(
+        &mut panels,
+        json!({"op": "set", "id": "progres", "value": 0.5}),
+    )
+    .unwrap_err();
+    assert_eq!(error.message, "set: unknown block id `progres`");
+    let hint = error.hint.unwrap();
+    assert!(hint.starts_with("did you mean `progress`?"), "{hint}");
+    assert!(hint.contains("`progress`, `log`"), "{hint}");
+    let error = checked(
+        &mut panels,
+        json!({"op": "append", "id": "zzz", "lines": ["x"]}),
+    )
+    .unwrap_err();
+    assert!(!error.hint.unwrap().contains("did you mean"));
+    assert!(
+        checked(
+            &mut panels,
+            json!({"op": "append", "id": "log", "lines": ["x"]})
+        )
+        .is_ok()
+    );
+    assert!(
+        checked(
+            &mut panels,
+            json!({"op": "set", "id": "progress", "value": 0.5})
+        )
+        .is_ok()
+    );
+    assert!(checked(&mut panels, json!({"op": "close"})).is_ok());
+}
+
+#[test]
+fn checked_bad_field_types_reuse_validation_messages() {
+    let mut panels = WorkspacePanels::default();
+    open_with_blocks(&mut panels);
+    let error = checked(
+        &mut panels,
+        json!({"op": "set", "id": "progress", "type": "stat", "value": 1}),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("cannot change type"), "{error:?}");
+    assert_eq!(error.hint, None, "block exists: no block hint");
+    let error = checked(
+        &mut panels,
+        json!({"op": "append", "id": "progress", "rows": [{"a": 1}]}),
+    )
+    .unwrap_err();
+    assert!(error.message.starts_with("append"), "{error:?}");
+    assert_eq!(panels.panel("p").unwrap().invalid_updates, 2);
+}
+
+#[test]
+fn unchecked_apply_still_auto_creates_for_streaming_producers() {
+    let mut panels = WorkspacePanels::default();
+    let event = parse_event(&json!({"op": "set", "panel": "w", "id": "a", "value": 1})).unwrap();
+    let (_, result) = panels.apply_checked(event, "p", None, Instant::now(), false);
+    assert!(result.is_err(), "unknown block is still reported");
+    assert!(
+        panels.panel("w").is_some(),
+        "non-strict keeps today's auto-create"
+    );
+}

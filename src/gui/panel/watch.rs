@@ -729,6 +729,7 @@ fn run_watch_unix(options: WatchOptions) -> i32 {
         producer: "watch".into(),
         oneshot: false,
         cwd: client::current_dir_string(),
+        ack: false,
     };
     let endpoint_set = client::env_endpoint().is_some();
     let sender = {

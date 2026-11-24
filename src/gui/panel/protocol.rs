@@ -377,6 +377,36 @@ pub(crate) enum PanelOp {
     Action(Value),
 }
 
+impl PanelOp {
+    /// 协议里的 op 名（错误消息用）。
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Layout { .. } => "layout",
+            Self::Set { .. } => "set",
+            Self::Append { .. } => "append",
+            Self::Insert { .. } => "insert",
+            Self::Remove { .. } => "remove",
+            Self::Status { .. } => "status",
+            Self::Close => "close",
+            Self::Action(_) => "action",
+        }
+    }
+
+    /// 操作引用的已有块 id（`insert` 是锚点）。
+    pub(crate) fn target_block(&self) -> Option<&str> {
+        match self {
+            Self::Set { id, .. } | Self::Append { id, .. } | Self::Remove { id } => Some(id),
+            Self::Insert { anchor, .. } => match anchor {
+                InsertAnchor::After(id) | InsertAnchor::Before(id) | InsertAnchor::Parent(id) => {
+                    Some(id)
+                }
+                InsertAnchor::End => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 /// 插入位置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InsertAnchor {

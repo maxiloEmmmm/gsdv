@@ -10,6 +10,7 @@ fn hello(panel: &str, scope: Option<&str>, oneshot: bool) -> PanelHello {
         producer: if oneshot { "panel" } else { "watch" }.to_string(),
         oneshot,
         cwd: Some("/cwd".into()),
+        ack: false,
     }
 }
 
@@ -91,6 +92,7 @@ fn watch_disconnect_without_bye_marks_interrupted() {
         PanelAppEvent::Disconnected {
             conn: 1,
             clean: false,
+            ack: None,
         },
     );
     let panel = host.workspace(Path::new(A)).unwrap().panel("w").unwrap();
@@ -129,6 +131,7 @@ fn oneshot_panel_is_static_without_timer_and_resolves_relative_files() {
         PanelAppEvent::Disconnected {
             conn: 2,
             clean: true,
+            ack: None,
         },
     );
     let panel = host.workspace(Path::new(A)).unwrap().panel("plan").unwrap();

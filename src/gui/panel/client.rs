@@ -5,6 +5,7 @@
 //! - `panel:[event, ...]`：一批事件；
 //! - `panel:{"bye":{}}`：生产者正常结束（没有 bye 就断开 = 中断）。
 
+use super::ack::EventAck;
 use crate::gui::hook::{self, MAX_HOOK_PAYLOAD_LEN};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -34,6 +35,8 @@ pub(crate) struct PanelHello {
     pub oneshot: bool,
     /// 相对路径的解析目录。
     pub cwd: Option<String>,
+    /// 请求确认回执（§5.1）：gsdv 应用完事件后逐个回报结果，且不自动创建面板。
+    pub ack: bool,
 }
 
 impl PanelHello {
@@ -45,6 +48,7 @@ impl PanelHello {
             "producer": self.producer,
             "oneshot": self.oneshot,
             "cwd": self.cwd,
+            "ack": self.ack,
         }})
     }
 
@@ -61,6 +65,7 @@ impl PanelHello {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             cwd: text("cwd"),
+            ack: hello.get("ack").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -186,6 +191,35 @@ impl PanelConnection {
         Ok(dropped)
     }
 
+    /// 发 bye、关闭写端，再读回执（hello 请求了 `ack`）。
+    fn finish_with_acks(
+        mut self,
+        hello_timeout: Duration,
+        result_timeout: Duration,
+    ) -> Result<AckOutcome> {
+        self.send_payload(&json!({"bye": {}}).to_string())?;
+        #[cfg(unix)]
+        {
+            let _ = self.stream.flush();
+            let _ = self.stream.shutdown(std::net::Shutdown::Write);
+            let stream = self.stream;
+            let mut reader = std::io::BufReader::new(&stream);
+            Ok(read_acks(
+                &mut reader,
+                |timeout| {
+                    let _ = stream.set_read_timeout(Some(timeout));
+                },
+                hello_timeout,
+                result_timeout,
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (hello_timeout, result_timeout);
+            Ok(AckOutcome::Unsupported)
+        }
+    }
+
     /// 正常结束：发 bye 再关闭。
     pub(crate) fn finish(mut self) -> Result<()> {
         self.send_payload(&json!({"bye": {}}).to_string())?;
@@ -198,8 +232,82 @@ impl PanelConnection {
     }
 }
 
-/// 单次发送：连接、hello、事件、bye。`gsdv panel` 用。
-pub(crate) fn send_oneshot(endpoint: &str, panel: &str, events: &[Value]) -> Result<()> {
+/// 等 hello 回执的最长时间：旧版 gsdv 不回执，超时即视为旧版、静默成功。
+pub(crate) const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+/// 等事件结果的最长时间（从发完事件算起）：app 忙时超时，提示后静默成功。
+pub(crate) const RESULT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 单次命令的回执结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AckOutcome {
+    /// gsdv 应用完事件：每个事件的结果（可能少于事件数：缺的视为成功）。
+    Acked(Vec<EventAck>),
+    /// 对端不回执（旧版 gsdv）：与以前一样静默成功。
+    Unsupported,
+    /// 回执了 hello，但结果没在时限内到达。
+    TimedOut,
+}
+
+/// 读回执：先等 hello 行（`hello_timeout`），再等到 `done` 行（`result_timeout`，从调用时算起）。
+pub(crate) fn read_acks<R: std::io::BufRead>(
+    reader: &mut R,
+    mut set_timeout: impl FnMut(Duration),
+    hello_timeout: Duration,
+    result_timeout: Duration,
+) -> AckOutcome {
+    let start = std::time::Instant::now();
+    let mut hello = false;
+    let mut acks = Vec::new();
+    loop {
+        let limit = if hello { result_timeout } else { hello_timeout };
+        let Some(remaining) = limit
+            .checked_sub(start.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
+            break;
+        };
+        set_timeout(remaining);
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if value.get("ack").and_then(Value::as_str) == Some("hello") {
+            hello = true;
+        } else if value.get("done").is_some() {
+            return AckOutcome::Acked(acks);
+        } else if let Some(ack) = EventAck::from_value(&value) {
+            acks.push(ack);
+        }
+    }
+    if hello {
+        AckOutcome::TimedOut
+    } else {
+        AckOutcome::Unsupported
+    }
+}
+
+/// 单次发送：连接、hello（请求回执）、事件、bye，再读回执。`gsdv panel` 用。
+pub(crate) fn send_oneshot(endpoint: &str, panel: &str, events: &[Value]) -> Result<AckOutcome> {
+    send_oneshot_with(
+        endpoint,
+        panel,
+        events,
+        HELLO_ACK_TIMEOUT,
+        RESULT_ACK_TIMEOUT,
+    )
+}
+
+pub(crate) fn send_oneshot_with(
+    endpoint: &str,
+    panel: &str,
+    events: &[Value],
+    hello_timeout: Duration,
+    result_timeout: Duration,
+) -> Result<AckOutcome> {
     for (index, event) in events.iter().enumerate() {
         let len = event.to_string().len();
         if len + 2 > FRAME_BUDGET {
@@ -215,10 +323,11 @@ pub(crate) fn send_oneshot(endpoint: &str, panel: &str, events: &[Value]) -> Res
         producer: "panel".into(),
         oneshot: true,
         cwd: current_dir_string(),
+        ack: true,
     };
     let mut connection = PanelConnection::connect(endpoint, &hello, Duration::from_secs(5))?;
     connection.send_events(events)?;
-    connection.finish()
+    connection.finish_with_acks(hello_timeout, result_timeout)
 }
 
 /// 相对路径转绝对路径（`--md-file` 等 CLI 参数）。
