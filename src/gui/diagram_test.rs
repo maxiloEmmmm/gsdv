@@ -229,3 +229,91 @@ fn sequence_diagram_paints_lifelines_badges_and_fragments() {
     });
     assert!(n > 20, "{n}");
 }
+
+/// 与 `crates/termdiagram/tests/perf_gates.rs` 相同的 200 节点 flowchart（子图、标签、长边、回边）。
+fn flowchart_200() -> String {
+    let mut state = 7_u64;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % n
+    };
+    let mut s = String::from("flowchart TD\n");
+    for i in 1..200u64 {
+        let parent = next(i);
+        if i % 7 == 0 {
+            s.push_str(&format!("  n{parent} -->|step {i}| n{i}[Node {i}]\n"));
+        } else if i % 11 == 0 {
+            s.push_str(&format!("  n{parent} -.-> n{i}{{Check {i}}}\n"));
+        } else {
+            s.push_str(&format!("  n{parent} --> n{i}(Task {i})\n"));
+        }
+    }
+    for _ in 0..60 {
+        let (a, b) = (next(200), next(200));
+        s.push_str(&format!("  n{a} --> n{b}\n"));
+    }
+    for g in 0..4u64 {
+        s.push_str(&format!("  subgraph g{g} [Group {g}]\n"));
+        for k in 0..8u64 {
+            s.push_str(&format!("    n{}\n", 20 + g * 40 + k));
+        }
+        s.push_str("  end\n");
+    }
+    s
+}
+
+#[test]
+fn flowchart_200_lays_out_in_the_background_and_paints_cheaply() {
+    use std::time::{Duration, Instant};
+    let ctx = ctx_with_fonts();
+    let src = flowchart_200();
+    // 后台任务做的部分：解析 + 布局（egui 字形测量）。UI 线程只拿结果。
+    let t = Instant::now();
+    let layout = layout_source(&src, Some(&ctx)).expect("lays out");
+    let background = t.elapsed();
+    let nodes = node_shapes(&layout.geom).len();
+    assert_eq!(nodes, 200);
+    // 每帧的绘制：视口大小的裁剪区（只画可见图元）与整张图都可见（缩小适配）两种。
+    let mut viewport = Duration::MAX;
+    let mut full = Duration::MAX;
+    let size = layout.size();
+    for _ in 0..3 {
+        run(&ctx, |ui| {
+            let painter = ui.painter_at(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0)));
+            let t = Instant::now();
+            let n = shapes(
+                &painter,
+                &layout,
+                Transform {
+                    origin: Pos2::ZERO,
+                    scale: 1.0,
+                },
+                ThemeMode::Light,
+            )
+            .len();
+            viewport = viewport.min(t.elapsed());
+            assert!(n > 0);
+            let scale = (1200.0 / size.x).max(MIN_SCALE);
+            let painter = ui.painter_at(Rect::from_min_size(Pos2::ZERO, size * scale));
+            let t = Instant::now();
+            let _ = shapes(
+                &painter,
+                &layout,
+                Transform {
+                    origin: Pos2::ZERO,
+                    scale,
+                },
+                ThemeMode::Light,
+            );
+            full = full.min(t.elapsed());
+        });
+    }
+    eprintln!(
+        "flowchart 200 (GUI): background layout {background:?}, paint viewport {viewport:?}, paint whole {full:?}, size {size:?}"
+    );
+    // 宽松上限（debug 构建也成立）：只防退化。release 数字见 docs/mermaid-design.md。
+    assert!(full < Duration::from_millis(150), "{full:?}");
+    assert!(viewport <= full + Duration::from_millis(5));
+}
