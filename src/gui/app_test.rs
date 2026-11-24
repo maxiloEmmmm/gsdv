@@ -3473,3 +3473,48 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
         Some(0)
     );
 }
+
+/// Verifies headings inside report-layout columns stay in the outline, in document order,
+/// and that each outline entry gets a rendered jump offset.
+#[test]
+fn markdown_outline_includes_headings_inside_layout_columns() {
+    let markdown = include_str!("../../examples/report-layout.md");
+    let entries = markdown_outline_entries(markdown);
+    let titles: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Weekly service report",
+            "Latency",
+            "What changed",
+            "Capacity",
+            "Notes"
+        ]
+    );
+
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 4000.0),
+        )),
+        ..Default::default()
+    };
+    ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
+    let blocks = crate::gui::markdown_preview::parse(markdown);
+    let mut offsets = Vec::new();
+    let mut output = ctx.run_ui(input, |ui| {
+        offsets = crate::gui::markdown_preview::render_blocks_with_heading_offsets(
+            ui,
+            &blocks,
+            1200.0,
+            theme::ThemeMode::Light,
+        );
+    });
+    output.textures_delta.clear();
+    assert_eq!(offsets.len(), entries.len(), "{offsets:?}");
+    assert!(
+        offsets.windows(2).all(|pair| pair[0] < pair[1]),
+        "{offsets:?}"
+    );
+}
