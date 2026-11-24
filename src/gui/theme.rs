@@ -134,6 +134,7 @@ const MARKDOWN_STRONG_MONO_FAMILY: &str = "gsdv_markdown_strong_mono";
 const AGENT_SYSTEM_FAMILY: &str = "gsdv_agent_system";
 const TERMINAL_SYSTEM_FAMILY: &str = "gsdv_terminal_system";
 const EDITOR_SYSTEM_FAMILY: &str = "gsdv_editor_system";
+const MARKDOWN_BODY_FAMILY: &str = "gsdv_markdown_body";
 
 pub const RADIUS_SM: u8 = 6;
 pub const RADIUS_MD: u8 = 8;
@@ -295,9 +296,10 @@ fn build_font_definitions(
         editor_fallback_font_path,
         &mut registered_system_fonts,
     );
+    register_markdown_body_family(&mut fonts);
     register_markdown_strong_family(
         &mut fonts,
-        editor_system_font_family(),
+        markdown_body_font_family(),
         markdown_strong_font_family(),
         None,
     );
@@ -448,6 +450,20 @@ fn insert_after_primary(family_fonts: &mut Vec<String>, fallback_name: String) {
     }
 }
 
+/// Markdown 正文字体族：比例 UI 字体打头（与界面文字一致），editor 字体链（含 CJK
+/// fallback）垫在后面补字形。代码 span / 代码块仍走等宽族。
+fn register_markdown_body_family(fonts: &mut FontDefinitions) {
+    let mut family_fonts = base_family_fonts(fonts, FontFamily::Proportional);
+    for name in base_family_fonts(fonts, editor_system_font_family()) {
+        if !family_fonts.contains(&name) {
+            family_fonts.push(name);
+        }
+    }
+    fonts
+        .families
+        .insert(markdown_body_font_family(), family_fonts);
+}
+
 fn register_markdown_strong_family(
     fonts: &mut FontDefinitions,
     fallback_family: FontFamily,
@@ -468,6 +484,11 @@ fn register_markdown_strong_family(
     }
 
     fonts.families.insert(strong_family, family_fonts);
+}
+
+/// Markdown 正文（预览、Live Panel md 块）用的比例字体族。
+pub fn markdown_body_font_family() -> FontFamily {
+    FontFamily::Name(MARKDOWN_BODY_FAMILY.into())
 }
 
 pub fn markdown_strong_font_family() -> FontFamily {
@@ -687,12 +708,12 @@ pub fn markdown_style(mode: ThemeMode) -> Style {
     style
 }
 
-/// 返回 Markdown 预览专用字号，并挂到 editor/terminal 字体链。
+/// 返回 Markdown 预览专用字号：正文挂比例字体链，代码挂 terminal 等宽链。
 fn markdown_text_styles() -> BTreeMap<TextStyle, FontId> {
     [
         (
             TextStyle::Heading,
-            FontId::new(20.0, editor_system_font_family()),
+            FontId::new(20.0, markdown_body_font_family()),
         ),
         (
             TextStyle::Name("Title".into()),

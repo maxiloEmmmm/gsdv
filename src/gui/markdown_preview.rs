@@ -1387,7 +1387,7 @@ fn inline_layout_job(
             (true, true) => theme::markdown_strong_monospace_font_family(),
             (true, false) => theme::markdown_monospace_font_family(),
             (false, true) => theme::markdown_strong_font_family(),
-            (false, false) => theme::editor_system_font_family(),
+            (false, false) => theme::markdown_body_font_family(),
         };
         let font_family = available_font_family(
             ui,
