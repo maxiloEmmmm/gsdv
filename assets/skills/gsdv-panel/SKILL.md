@@ -181,8 +181,10 @@ discussion moves on:
 ```sh
 gsdv panel send --id explain '{"op":"layout","title":"Cache design","layout":"right","blocks":[
   {"id":"intro","type":"md","text":"## Read path\n| layer | hit rate | p95 |\n|---|---|---|\n| L1 memory | 82% | 0.2 ms |\n| L2 redis | 15% | 2 ms |\n| origin | 3% | 140 ms |"},
-  {"id":"share","type":"chart","height":160,"spec":{"type":"interval","encode":{"x":"layer","y":"ms","color":"layer"},"legend":false},
-   "data":[{"layer":"L1","ms":0.2},{"layer":"L2","ms":2},{"layer":"origin","ms":140}]},
+  {"id":"share","type":"chart","height":128,"spec":{"type":"interval","title":"Reads served (%)",
+   "encode":{"x":"layer","y":"share","color":"layer"},"labels":[{"text":"share","position":"right"}],
+   "coordinate":{"transform":[{"type":"transpose"}]},"legend":false},
+   "data":[{"layer":"L1","share":82},{"layer":"L2","share":15},{"layer":"origin","share":3}]},
   {"id":"flow","type":"steps","items":[{"text":"check L1","state":"done"},{"text":"fall back to L2","state":"done"},{"text":"fetch origin, fill both","state":"todo"}]}]}'
 gsdv panel set --id explain --block flow --json '{"patch":{"2":{"state":"doing"}}}'   # next point in the chat
 ```
