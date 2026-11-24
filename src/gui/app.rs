@@ -112,6 +112,9 @@ mod app_local_image;
 
 #[path = "app_markdown_chart.rs"]
 mod app_markdown_chart;
+
+#[path = "chart_watch.rs"]
+mod chart_watch;
 use app_markdown::*;
 
 #[path = "app_notifications.rs"]
@@ -632,6 +635,8 @@ struct GsdvGuiApp {
     app_event_tx: AppEventSender,
     /// 执行不能跑在 egui update 中的后台工作。
     background_runtime: Arc<tokio::runtime::Runtime>,
+    /// ```chart 块引用的外部文件（`file=`、fetch 数据）：改动后经 `ChartFilesChanged` 刷新。
+    chart_file_watch: chart_watch::ChartFileWatch,
     /// 唯一 AppEvent 队列的消费端与定时器（uiloop）。
     ///
     /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
@@ -945,6 +950,8 @@ impl GsdvGuiApp {
     fn attach_frontend_runtime(&mut self, ctx: &egui::Context) {
         self.app_repaint_ctx = Some(ctx.clone());
         self.event_frames.attach(ctx);
+        self.chart_file_watch
+            .set_wake(ctx.clone(), self.repaint_controller.clone());
         self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
         self.restart_remote_server(ctx, false);
@@ -1120,6 +1127,10 @@ impl GsdvGuiApp {
             reviewer_scripts: ReviewerScriptState::default(),
             extra_tools: ExtraToolsState::new(Instant::now()),
             notifications: NotificationCenter::default(),
+            chart_file_watch: chart_watch::ChartFileWatch::new(
+                background_runtime.clone(),
+                app_event_tx.clone(),
+            ),
             app_event_tx,
             background_runtime,
             event_loop: Some(event_loop),
@@ -1812,6 +1823,12 @@ enum AppEvent {
     TuiTerminalOutput,
     /// TUI Markdown 预览的 chart 块在后台构建完成。由 TUI 循环消费；GUI 不会产生。
     TuiChartBuilt(tui_runtime::TuiChartBuilt),
+    /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（[`chart_watch`] 轮询）：重建这些块。
+    /// `Tui` 归属由 TUI 循环消费。
+    ChartFilesChanged {
+        owner: chart_watch::ChartWatchOwner,
+        ids: Vec<u64>,
+    },
     /// 单个 workspace 文档的 Markdown 解析完成。
     MarkdownParsed {
         index: usize,
@@ -1829,6 +1846,8 @@ enum AppEvent {
         background: std::sync::Arc<str>,
         /// 已 prepare 的图表或可读错误。
         result: Result<markdown_chart::PreparedChart, String>,
+        /// 读过的外部文件（`file=`、fetch 数据）：登记到 [`chart_watch`]，改动后刷新。
+        deps: Vec<termchart::source::Dep>,
     },
     /// 预览 chart 块引用的图片后台加载完成（按 workspace 路径路由，按地址合并进文档的图片缓存）。
     MarkdownChartImageLoaded {

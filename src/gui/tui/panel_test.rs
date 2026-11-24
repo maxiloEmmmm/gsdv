@@ -434,9 +434,9 @@ fn chart_update_animation_keeps_requesting_frames_while_drawn() {
             let chart = crate::gui::panel::sync::build_panel_chart(&input, None);
             view.apply_built(&key, id, chart, Instant::now());
         }
-        for (key, id, source) in requests {
-            let chart = crate::gui::chart_block::build_chart(&source, None);
-            view.apply_built(&key, id, chart, Instant::now());
+        for (key, request) in requests {
+            let chart = crate::gui::chart_block::build_chart(&request.source, None);
+            view.apply_built(&key, request.id, chart, Instant::now());
         }
     };
     build_all(&mut view, 1, &panels);

@@ -7,6 +7,14 @@ use super::*;
 use crate::gui::chart_image;
 use std::sync::Arc;
 
+/// 后台构建一个预览 chart 块的输入。
+struct ChartBuildInput {
+    source: Arc<str>,
+    info: Arc<str>,
+    /// 解析 `file=` / fetch 相对路径的起点（文档没有磁盘路径时为 `None`）。
+    origin: Option<termchart::source::Origin>,
+}
+
 impl GsdvGuiApp {
     /// workspace 路径 -> 当前的文档序号（异步结果按路径路由，不按投递时的序号）。
     pub(super) fn workspace_document_index(&self, workspace: &std::path::Path) -> Option<usize> {
@@ -26,6 +34,37 @@ impl GsdvGuiApp {
                 .sync(&document.markdown_preview_blocks)
         {
             invalidate_preview_metrics(document);
+            if let Some(workspace) = self.workspaces.get(index) {
+                let charts = &document.markdown_charts;
+                self.chart_file_watch.retain(
+                    &chart_watch::ChartWatchOwner::Markdown {
+                        workspace: workspace.path.clone(),
+                    },
+                    |id| charts.contains(id),
+                );
+            }
+        }
+    }
+
+    /// 块引用的外部文件变了：标成待重建（下次绘制派发构建，结果到达时播放 update 动画）。
+    /// 文档或块已经不在时取消观察。
+    pub(super) fn apply_markdown_chart_files_changed(&mut self, workspace: PathBuf, ids: Vec<u64>) {
+        let owner = chart_watch::ChartWatchOwner::Markdown {
+            workspace: workspace.clone(),
+        };
+        let Some(index) = self.workspace_document_index(&workspace) else {
+            for id in ids {
+                self.chart_file_watch.forget(&owner, id);
+            }
+            return;
+        };
+        let Some(document) = self.documents.get_mut(index) else {
+            return;
+        };
+        for id in ids {
+            if !document.markdown_charts.files_changed(id) {
+                self.chart_file_watch.forget(&owner, id);
+            }
         }
     }
 
@@ -46,7 +85,27 @@ impl GsdvGuiApp {
             .unwrap_or_default();
         if let markdown_chart::MarkdownChartCommand::Prepare { background } = command {
             if let Some(source) = document.markdown_charts.begin_prepare(id, &background) {
-                self.spawn_markdown_chart_build(workspace, id, source, background);
+                let info = document
+                    .markdown_charts
+                    .info(id)
+                    .unwrap_or_else(|| Arc::from("chart"));
+                // 只比较路径（不做 IO）；规范化与越界检查在后台解析时做。
+                let origin = crate::gui::chart_block::chart_origin(
+                    document.absolute_path.as_deref(),
+                    self.workspaces
+                        .iter()
+                        .map(|workspace| workspace.path.as_path()),
+                );
+                self.spawn_markdown_chart_build(
+                    workspace,
+                    id,
+                    ChartBuildInput {
+                        source,
+                        info,
+                        origin,
+                    },
+                    background,
+                );
             }
             return;
         }
@@ -72,23 +131,25 @@ impl GsdvGuiApp {
         }
     }
 
-    /// 合并后台构建结果；块已消失或主题背景过期时丢弃。
+    /// 合并后台构建结果；块已消失或主题背景过期时丢弃。返回是否装入（装入时调用方登记外部文件）。
     pub(super) fn apply_markdown_chart_prepared(
         &mut self,
         index: usize,
         id: u64,
         background: Arc<str>,
         result: Result<markdown_chart::PreparedChart, String>,
-    ) {
+    ) -> bool {
         let Some(document) = self.documents.get_mut(index) else {
-            return;
+            return false;
         };
         if document
             .markdown_charts
             .apply_prepared(id, &background, result)
         {
             invalidate_preview_metrics(document);
+            return true;
         }
+        false
     }
 
     /// 创建图表 GPU 后端（与 egui-wgpu 共用 device / queue，O(1)），在后台预编译 pipeline，完成后投递
@@ -307,7 +368,7 @@ impl GsdvGuiApp {
         &self,
         workspace: PathBuf,
         id: u64,
-        source: Arc<str>,
+        input: ChartBuildInput,
         background: Arc<str>,
     ) {
         let tx = self.app_event_tx.clone();
@@ -315,17 +376,22 @@ impl GsdvGuiApp {
         let repaint_controller = self.repaint_controller.clone();
         self.background_runtime.spawn(async move {
             let build_background = background.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                markdown_chart::PreparedChart::build(&source, &build_background)
+            let (result, deps) = tokio::task::spawn_blocking(move || {
+                markdown_chart::PreparedChart::build_resolved(
+                    &input.source,
+                    &input.info,
+                    input.origin.as_ref(),
+                    &build_background,
+                )
             })
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result);
+            .unwrap_or_else(|error| (Err(error.to_string()), Vec::new()));
             let _ = tx.send(AppEvent::MarkdownChartPrepared {
                 workspace,
                 id,
                 background,
                 result,
+                deps,
             });
             if let Some(ctx) = repaint_ctx {
                 repaint_controller.request_repaint(&ctx);
