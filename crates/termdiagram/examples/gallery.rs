@@ -137,7 +137,7 @@ fn main() {
     }
     report.push_str("\n## warnings by class\n");
     let mut wc: Vec<_> = warning_classes.into_iter().collect();
-    wc.sort_by(|a, b| b.1.cmp(&a.1));
+    wc.sort_by_key(|w| std::cmp::Reverse(w.1));
     for (k, v) in &wc {
         report.push_str(&format!("- [{v}] {k}\n"));
     }

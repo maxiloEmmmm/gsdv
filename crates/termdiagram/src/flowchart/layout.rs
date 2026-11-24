@@ -679,8 +679,7 @@ impl Ctx<'_> {
             }
         }
         for v in 0..n_all {
-            for side in 0..2 {
-                let list = &mut sides[v][side];
+            for (side, list) in sides[v].iter_mut().enumerate() {
                 if list.is_empty() {
                     continue;
                 }

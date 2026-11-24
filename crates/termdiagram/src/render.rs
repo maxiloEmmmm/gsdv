@@ -720,7 +720,8 @@ fn draw_path(
         if i == 0 {
             let out = outward(points[0], cells[0]);
             if start == Marker::None {
-                bits |= connect_out(g, cells[0], out, style, fg);
+                connect_out(g, cells[0], out, style, fg);
+                bits |= out;
             }
             if bits == 0 {
                 bits = first_dir | opposite(first_dir);
@@ -734,7 +735,8 @@ fn draw_path(
             };
             let out = outward(points[points.len() - 1], cells[n - 1]);
             if end == Marker::None {
-                bits |= connect_out(g, cells[n - 1], out, style, fg);
+                connect_out(g, cells[n - 1], out, style, fg);
+                bits |= out;
             }
             if bits == 0 {
                 bits = last_dir | opposite(last_dir);

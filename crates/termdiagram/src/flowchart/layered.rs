@@ -531,16 +531,16 @@ fn transpose(
     };
     for _ in 0..4 {
         let mut improved = false;
-        for li in 0..layers.len() {
-            if layers[li].len() > 200 {
+        for layer in layers.iter_mut() {
+            if layer.len() > 200 {
                 continue;
             }
-            for i in 0..layers[li].len().saturating_sub(1) {
-                let (a, b) = (layers[li][i], layers[li][i + 1]);
+            for i in 0..layer.len().saturating_sub(1) {
+                let (a, b) = (layer[i], layer[i + 1]);
                 let before = pair_cross(a, b, up, pos_of) + pair_cross(a, b, down, pos_of);
                 let after = pair_cross(b, a, up, pos_of) + pair_cross(b, a, down, pos_of);
                 if after < before {
-                    layers[li].swap(i, i + 1);
+                    layer.swap(i, i + 1);
                     pos_of[a] = i + 1;
                     pos_of[b] = i;
                     improved = true;

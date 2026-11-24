@@ -241,15 +241,12 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let mut out = String::new();
         while let Some(c) = self.peek() {
-            if is_id_char(c) {
-                out.push(c);
-                self.bump();
-            } else if (c == '-' || c == '.')
+            let joiner = (c == '-' || c == '.')
                 && !out.is_empty()
                 && self
                     .peek2()
-                    .is_some_and(|n| n.is_alphanumeric() || n == '_')
-            {
+                    .is_some_and(|n| n.is_alphanumeric() || n == '_');
+            if is_id_char(c) || joiner {
                 out.push(c);
                 self.bump();
             } else {
@@ -843,9 +840,8 @@ impl<'a> Parser<'a> {
         let rest = self.rest();
         // 引号文字：`["…"]`，可以跨行；``"`…`"`` 是 Markdown 字符串。
         let trimmed = rest.trim_start_matches([' ', '\t']);
-        let (text, markdown, shape) = if trimmed.starts_with('"') {
+        let (text, markdown, shape) = if let Some(body) = trimmed.strip_prefix('"') {
             let lead = rest.len() - trimmed.len();
-            let body = &trimmed[1..];
             let Some(close_q) = body.find('"') else {
                 return Err(self
                     .err(
