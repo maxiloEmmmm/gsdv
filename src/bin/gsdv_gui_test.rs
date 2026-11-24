@@ -132,9 +132,22 @@ fn codex_hook_trust_state_is_written_after_install() {
     assert!(content.contains("session_start:0:0"));
     assert!(content.contains("user_prompt_submit:0:0"));
     assert!(content.contains("stop:0:0"));
-    assert!(
-        content.contains("sha256:334d2a87410e9fe76f92092b3500f9da8d8debfa0b1866738c2e0c0a267e46a6")
+    // hook 命令里是当前 HOME 下的绝对路径，hash 随机器变化；hash 规则本身由
+    // `codex_hook_trusted_hash_matches_normalized_identity` 钉住。
+    let command = agent_status_hook_command(
+        &gsdv_home_dir()
+            .unwrap()
+            .join("hooks")
+            .join("agent-status-hook"),
     );
+    let expected = codex_command_hook_hash(
+        "session_start",
+        None,
+        &command,
+        CODEX_AGENT_STATUS_HOOK_TIMEOUT,
+        Some(CODEX_AGENT_STATUS_MESSAGE),
+    );
+    assert!(content.contains(&expected), "{expected} not in {content}");
 
     let _ = fs::remove_dir_all(root);
 }
