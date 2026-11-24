@@ -218,7 +218,8 @@ pub fn node_outline(shape: NodeShape, r: Rect) -> Outline {
             }
         }
         Asymmetric => {
-            let n = (h / 2.0).min(w / 4.0);
+            // 缺口浅一些：文字区域左边只留了常规内边距。
+            let n = (h * 0.3).min(w / 5.0);
             o = main(vec![p(x, y), p(rr, y), p(rr, b), p(x, b), p(x + n, c.y)]);
         }
         Diamond => o = main(vec![p(c.x, y), p(rr, c.y), p(c.x, b), p(x, c.y)]),
@@ -491,16 +492,71 @@ pub fn clip_edges(geom: &mut Geometry) {
         else {
             continue;
         };
-        let n = points.len();
-        if n < 2 {
+        if points.len() < 2 {
             continue;
         }
+        // 端点旁的小台阶（子图边框上的端口与节点连接点错开几个单位）：把首 / 尾段平移对齐，
+        // 端点仍在同一个节点边上时才改。
+        if let Some((r, _)) = find(points[0], points[1]) {
+            straighten_end(points, &r, false);
+        }
+        let n = points.len();
+        if let Some((r, _)) = find(points[n - 1], points[n - 2]) {
+            straighten_end(points, &r, true);
+        }
+        let n = points.len();
         if let Some((r, shape)) = find(points[n - 1], points[n - 2]) {
             points[n - 1] = clip_point(shape, r, points[n - 2], points[n - 1]);
         }
         if let Some((r, shape)) = find(points[0], points[1]) {
             points[0] = clip_point(shape, r, points[1], points[0]);
         }
+    }
+}
+
+/// 小台阶的上限（单位同几何；矢量后端是 pt）。
+const JOG: f64 = 4.0;
+
+/// 首段（`at_end` 时为尾段）后面紧跟一个短于 [`JOG`] 的垂直小段、再接与首段平行的段时，把首段整体
+/// 平移到第三段的位置，去掉台阶（端点沿节点边移动几个单位，仍在 `r` 的边上）。
+fn straighten_end(points: &mut Vec<Point>, r: &Rect, at_end: bool) {
+    if at_end {
+        points.reverse();
+    }
+    if points.len() >= 4 {
+        let (p0, p1, p2) = (points[0], points[1], points[2]);
+        let horizontal = (p0.y - p1.y).abs() < 1e-9;
+        let jog = if horizontal {
+            (p1.x - p2.x).abs() < 1e-9 && (p2.y - p1.y).abs() < JOG
+        } else {
+            (p0.x - p1.x).abs() < 1e-9 && (p2.x - p1.x).abs() < JOG && (p1.y - p2.y).abs() < 1e-9
+        };
+        if jog {
+            let mut q0 = p0;
+            if horizontal {
+                q0.y = p2.y;
+            } else {
+                q0.x = p2.x;
+            }
+            if on_border(r, q0) {
+                points[0] = q0;
+                points.remove(1);
+                points.remove(1);
+                points.insert(1, p2);
+                // p2 现在与新的首段共线：去掉中间点。
+                if points.len() >= 3 {
+                    let (a, b, c) = (points[0], points[1], points[2]);
+                    let collinear = ((a.x - b.x).abs() < 1e-9 && (b.x - c.x).abs() < 1e-9)
+                        || ((a.y - b.y).abs() < 1e-9 && (b.y - c.y).abs() < 1e-9);
+                    if collinear {
+                        points.remove(1);
+                    }
+                }
+            }
+        }
+    }
+    if at_end {
+        points.reverse();
     }
 }
 
@@ -609,6 +665,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn small_jogs_next_to_an_endpoint_are_straightened() {
+        let r = Rect::new(0.0, 0.0, 40.0, 40.0);
+        let mut pts = vec![
+            p(40.0, 18.0),
+            p(60.0, 18.0),
+            p(60.0, 21.0),
+            p(90.0, 21.0),
+            p(90.0, 80.0),
+        ];
+        straighten_end(&mut pts, &r, false);
+        assert_eq!(pts, vec![p(40.0, 21.0), p(90.0, 21.0), p(90.0, 80.0)]);
+        // 平移后会离开节点边：不动。
+        let mut pts = vec![
+            p(40.0, 39.0),
+            p(60.0, 39.0),
+            p(60.0, 42.0),
+            p(90.0, 42.0),
+            p(90.0, 80.0),
+        ];
+        let before = pts.clone();
+        straighten_end(&mut pts, &r, false);
+        assert_eq!(pts, before);
     }
 
     #[test]
