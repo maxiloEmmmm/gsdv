@@ -1455,8 +1455,13 @@ trail 与文字的渐变 / 图案没有做（见末尾）。
 **UI 线程的重活：**
 
 11. **失败的 prepare 每帧重跑。** termchart 不缓存 prepare 的错误；eguichart 按关键帧缓存失败（termchart 在输入变化时清掉错误），
-    1000 帧坏 spec 约 30 µs。测试 `failed_prepare_is_not_rerun_every_frame`。（关键帧切换时的 prepare 仍在 UI 线程：要
-    termchart 的关键帧缓存接口，留给 termchart。）
+    1000 帧坏 spec 约 30 µs。测试 `failed_prepare_is_not_rerun_every_frame`。关键帧切换时的 prepare 也不在 UI 线程了
+    （之后的修复轮）：termchart `Chart::keyframe_job` 给出 `Send` 的任务（按播放顺序 prepare 还没有结果的关键帧，
+    带稳定颜色的记忆与终端背景，每帧一个 `KeyframeDone`），`adopt_keyframe` 换回（输入变了的代数作废）；
+    `set_keyframe_prefetch(true)` 在当前帧好了之后起一个后台线程跑它，到了换帧时间目标帧还没好时停在当前帧
+    （`next_frame` 每 16 ms 再看），好了再换、过渡从那时开始。每个关键帧的 prepare 错误也缓存。eguichart 的
+    `Chart` 与 gsdv TUI 的图表默认打开。测试 `keyframe_switch_does_not_prepare_on_the_ui_thread`（第 1 帧 15 万点：
+    prepare 约 36 ms，换帧期间最慢一次 `scene_job` 约 75 µs）与 termchart `keyframe_prefetch_*`。
 12. **CPU 路径滚动复制整份网格。** 原点变了时 `translate` 克隆并改写整份网格（最多 64 MB）。现在按构建时的原点画、
     `transform_after_rounding_range` 在细分之后整体平移（平移量取到物理像素整数倍，像素对齐不变），形状只克隆 `Arc`。
     测试 `scrolled_cpu_scene_is_translated_after_tessellation_without_copying_meshes`。

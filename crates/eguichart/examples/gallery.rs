@@ -91,14 +91,14 @@ fn main() {
         .collect();
     entries.sort();
     let mut off = Offscreen::with_system_fonts();
-    let (mut ok, mut empty, mut error, mut panic) = (0, 0, 0, 0);
+    let (mut ok, mut components, mut empty, mut error, mut panic) = (0, 0, 0, 0, 0);
     let mut rows = Vec::new();
     let mut cards = Vec::new();
     for path in &entries {
         let name = path.file_stem().unwrap().to_string_lossy().to_string();
         let text = fs::read_to_string(path).unwrap_or_default();
         let started = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| -> Result<usize, String> {
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<(usize, bool), String> {
             let value: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let w = fixed_w
@@ -146,13 +146,22 @@ fn main() {
             }
             img.save_png(&std::path::Path::new(out).join(format!("{name}.png")))
                 .map_err(|e| e.to_string())?;
-            Ok(chart.plan().map_or(0, |p| p.elements.len()))
+            // 没有图元时看画面上有没有东西（单独的坐标轴 / 图例组件、只有视图底色的空数据图）。
+            let ink = img
+                .rgba
+                .chunks_exact(4)
+                .any(|p| p[3] > 0 && p[..3] != [255, 255, 255]);
+            Ok((chart.plan().map_or(0, |p| p.elements.len()), ink))
         }));
         let ms = started.elapsed().as_secs_f64() * 1e3;
         let status = match result {
-            Ok(Ok(n)) if n > 0 => {
+            Ok(Ok((n, _))) if n > 0 => {
                 ok += 1;
                 format!("ok ({n})")
+            }
+            Ok(Ok((_, true))) => {
+                components += 1;
+                "components".to_string()
             }
             Ok(Ok(_)) => {
                 empty += 1;
@@ -178,7 +187,7 @@ fn main() {
         ));
     }
     let summary = format!(
-        "共 {}：成功 {ok}，空图 {empty}，错误 {error}，崩溃 {panic}",
+        "共 {}：成功 {ok}，只有组件 {components}，空图 {empty}，错误 {error}，崩溃 {panic}",
         entries.len()
     );
     println!("{summary}");

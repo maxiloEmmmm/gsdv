@@ -179,7 +179,9 @@ cargo run --release -p eguichart --features offscreen --example compare -- \
   /tmp/g2-tests/resolved /tmp/g2/__tests__/integration/snapshots/static /tmp/eg-cmp
 ```
 
-官网示例：429 个全部渲染，0 错误 0 崩溃；6 个“空图”是只有坐标轴 / 图例的组件示例。
+官网示例：429 个全部渲染，0 错误 0 崩溃；报告里 5 个 `components`（没有图元、画面上有东西）是单独的坐标轴 / 图例组件示例与
+`mouse-heatmap`（`data: []` 由浏览器鼠标事件填入，静态时只有视图底色），与 G2 相同，见 termchart `docs/g2-differences.md`；
+真正的空图 0 个。
 
 快照对照有两个分数：**严格分** = 逐像素灰度差 / 墨迹量；**容差分** = 2px 邻域内找不到对应墨迹的比例
 （不计 1～2px 位移与抗锯齿差异，只反映结构差异，报告按它排序）。两者都是越小越好，0.5 / 1.0 = 完全不同。
@@ -197,6 +199,9 @@ G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不
 | 第 7 轮之前（P4 之后，344 张） | 0.072 | 0.035 | 0.199 | 258 | 51 | 24 | 11 | 0 | 0.337 |
 | 第 7 轮之后（同 344 张） | 0.066 | 0.030 | 0.180 | — | — | — | — | 0 | 0.325 |
 | 第 7 轮之后（350 张，含 6 张原来报错的 HOM / 闭包示例） | 0.065 | 0.029 | 0.182 | 273 | 48 | 21 | 8 | 0 | 0.321 |
+| 第 8 轮之前（master 94e3da3，旧 spec） | 0.064 | 0.029 | 0.182 | 277 | 43 | 22 | 8 | 0 | 0.319 |
+| 第 8 轮之后（旧 spec） | 0.063 | 0.029 | 0.180 | 278 | 43 | 22 | 7 | 0 | 0.317 |
+| 第 8 轮之后（`extract.mjs` 带闭包变量重新提取） | 0.059 | 0.028 | 0.173 | 283 | 42 | 20 | 5 | 0 | 0.311 |
 
 第 4 轮修正：深色宿主背景用 G2 深色 token；sankey 的 G2 像素默认（节点描边、边 0.5 透明、标签在节点外侧、
 字号 10）；forceGraph 的多体力改用与 d3 相同的 Barnes-Hut 四叉树（布局与 G2 逐点一致）；facetCircle
@@ -231,19 +236,38 @@ G `wordWrap` / `maxLines` / `textOverflow`；chord 外半径 (短边 − 20) / �
 headless 渲染后读回）：
 
 ```text
-cpu: rendered 350 | tolerant mean 0.065 median 0.029 p90 0.182 | <0.1 273 0.1-0.2 48 0.2-0.3 21 0.3-0.5 8 >=0.5 0 | strict mean 0.321
-gpu: rendered 350 | tolerant mean 0.064 median 0.028 p90 0.181 | <0.1 273 0.1-0.2 49 0.2-0.3 20 0.3-0.5 8 >=0.5 0 | strict mean 0.319
+cpu: rendered 350 | tolerant mean 0.059 median 0.028 p90 0.173 | <0.1 283 0.1-0.2 42 0.2-0.3 20 0.3-0.5 5 >=0.5 0 | strict mean 0.311
+gpu: rendered 350 | tolerant mean 0.058 median 0.028 p90 0.172 | <0.1 283 0.1-0.2 44 0.2-0.3 18 0.3-0.5 5 >=0.5 0 | strict mean 0.310
 ```
+
+（第 8 轮之前同一份新 spec：CPU 0.061 / 0.028 / 0.179 / 严格 0.316，GPU 0.060 / 0.028 / 0.180 / 0.314；旧 spec 上
+master CPU 0.064 / 0.029 / 0.182，GPU 0.063 / 0.028 / 0.181。）
+
+第 8 轮修正：`tools/g2-tests/extract.mjs` 像官网示例的转换一样捕获回调的闭包变量（`{__fn, __env}`）：测试函数里的
+局部辅助函数 / 常量（`floatTimestamp`、`keyDelta`、`distanceName`、`colors`）在 `return` 前取值，辅助函数每次调用的
+参数（`line(symbol)` 里的 `d.Symbol === symbol`）由包在函数字面量外的 `__g2fn` 取值、序列化时去掉包装；14 个快照的 spec
+因此变化（`indicesLinePointScaleKey` 0.479 → 0.027、`intervalPointBulletDatas` 0.293 → 0.019、`tranLineMultiAxes`
+0.274 → 0.152）。termchart 分面的 G2 `inferColor` 支持回调 / 表达式的颜色编码（整份数据求值，有数取范围），各格共用
+定义域、框架视图画一个图例（`barleyLineTrail` 0.382 → 0.029，官网 `line-var-size-facet` 同样有了图例）。G2 5.x 的
+`dark` / `classicDark` 主题 `colorBackground: 'transparent'`，视图不铺底色（之前铺 #141414），视图区域底色也读主题树的
+`view.viewFill` 等（官网 `scene/*` 四个示例的深色底、`style/theme/dark` 的 #141414）：
+`githubStarIntervalDarkThemeTransparent` 0.440 → 0.016。
 
 （第 7 轮之前，344 张：CPU 0.072 / 0.035 / 0.201 / 严格 0.337，GPU 0.071 / 0.033 / 0.199 / 0.336。
 P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 / 严格 0.341，GPU 0.072 / 0.034 / 0.200 / 0.337。）
 
-最差的剩余类别：折线 / 坐标轴的 mock 组件（`mockLineSmallInterval`、`mockPointLogTicks` 的对数刻度）、
-`indicesLinePointScaleKey`、`githubStarIntervalDarkThemeTransparent`、trail、文字段落；图例长度里 G2 测试环境量文字
-比画出来宽约 0.5px / 字（`countriesBubbleLegendSize` 的大小图例因此偏左 16px，按浏览器的量法不改）；
-`acmeCropIncomeIntervalConnector` 的 connector 数据回调（转换成表达式的数组字面量）没画出来、旋转 -90° 的 x 轴标签位置；
-`labelExceedAdjustBoundsMain` / `alphabetIntervalAxisTickLengthCallback` 的轴回调（`tickFilter` 引用外部数据、`tickLength`
-函数）还没有 Rust 版。
+最差的剩余类别（第 8 轮之后，新 spec）：
+- `mockLineSmallInterval`（0.497）：G2 测试在 `TZ=Asia/Shanghai` 下跑，`new Date('2023-06-28 03:30:33.900123')` 按本地时间解析，
+  比 termchart 的"本地 = UTC"（渲染可重复）早 8 小时，3 ms 宽的定义域里一根柱都不在。把定义域平移 8 小时后 0.006，
+  亚毫秒时间比例尺本身没问题。不改：结果不应依赖运行机器的时区。
+- `paragraphTextVis`（0.377）与其他文字段落：G2 快照里 node-canvas 没有所写字体时退回衬线字体、行距 1.8 倍字号（见上），
+  按浏览器的量法不改。
+- `incomeLinkAnnotation`（0.364）、`browserImageTrending`（0.306）、`bodyPointScatterPlotOpacity`（0.306）、`ordersLineMissingField`
+  （0.293）、`labelExceedAdjustBoundsMain`（0.288）、`flareTreeCustom` / `flareTreeDefault`、`vennHollow`、`housePricePointShapes`、
+  `mockPointLogTicks`（0.243，对数刻度）：这一轮没有查。
+- 图例长度里 G2 测试环境量文字比画出来宽约 0.5px / 字（`countriesBubbleLegendSize` 的大小图例因此偏左 16px，按浏览器的量法不改）；
+  `acmeCropIncomeIntervalConnector` 的 connector 数据回调（转换成表达式的数组字面量）没画出来、旋转 -90° 的 x 轴标签位置；
+  `alphabetIntervalAxisTickLengthCallback` 的 `tickLength` 函数还没有 Rust 版。
 
 ## 深色主题
 
