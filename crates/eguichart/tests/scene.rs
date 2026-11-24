@@ -325,3 +325,71 @@ fn slider_handle_labels_use_tick_precision_and_label_formatter() {
     let (a, _) = labels(&spec(r#", "labelFormatter": ".1f""#));
     assert_eq!(a.split('.').nth(1).map(str::len), Some(1), "{a}");
 }
+
+/// 横轴最后一个标签伸出绘图区（`Nov 22` 落在右端）：G2 整轴转 90°；gsdv 宿主主题只在标签相撞时转，
+/// 这里加宽右留白、标签保持水平。
+#[test]
+fn gsdv_theme_rotates_x_labels_only_when_they_collide() {
+    let ctx = context();
+    let days: Vec<String> = (16..=22)
+        .map(|d| format!(r#"{{"day": "2026-11-{d}", "ms": {}}}"#, 40 + d))
+        .collect();
+    let spec = |theme: &str| {
+        format!(
+            r#"{{"type": "line", "data": [{}], "encode": {{"x": "day", "y": "ms"}}{theme}}}"#,
+            days.join(",")
+        )
+    };
+    let axis_x = |json: &str| {
+        let mut chart = Chart::from_json(json).expect("spec");
+        let plan = chart
+            .layout(
+                vec2(800.0, 288.0),
+                &ChartState::default(),
+                &ctx,
+                Instant::now(),
+            )
+            .expect("plan");
+        let axis = plan.views[0]
+            .comps
+            .iter()
+            .find(|c| {
+                c.kind == eguichart::plan::CompKind::Axis && c.side == eguichart::plan::Side::Bottom
+            })
+            .expect("x axis")
+            .clone();
+        (axis.label_rotate, plan.views[0].inner.right())
+    };
+    let (g2_rotate, _) = axis_x(&spec(""));
+    assert!(g2_rotate > 1.0, "G2 rotates when the last label sticks out");
+    let (rotate, right) = axis_x(&spec(
+        r##", "theme": {"type": "gsdv", "background": "#ffffff"}"##,
+    ));
+    assert_eq!(
+        rotate, 0.0,
+        "gsdv keeps labels horizontal when they do not collide"
+    );
+    assert!(
+        right < 800.0 - 16.0,
+        "right padding grew to fit the last label: {right}"
+    );
+    // 窄到标签相撞：gsdv 主题也转。
+    let mut chart = Chart::from_json(&spec(r##", "theme": {"type": "gsdv"}"##)).unwrap();
+    let plan = chart
+        .layout(
+            vec2(160.0, 288.0),
+            &ChartState::default(),
+            &ctx,
+            Instant::now(),
+        )
+        .unwrap();
+    let rotate = plan.views[0]
+        .comps
+        .iter()
+        .find(|c| {
+            c.kind == eguichart::plan::CompKind::Axis && c.side == eguichart::plan::Side::Bottom
+        })
+        .unwrap()
+        .label_rotate;
+    assert!(rotate > 1.0, "colliding labels still rotate");
+}

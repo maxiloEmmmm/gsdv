@@ -273,6 +273,11 @@ fn layout_view(
 
     // ---- 组件推断（G2 inferComponent）----
     let mut comps = infer_components(view, &scales, kind, &theme, state, vi);
+    if theme.get("axisLabelEdgeFit").bool() == Some(true) {
+        for c in comps.iter_mut().filter(|c| c.kind == CompKind::Axis) {
+            c.label_edge_fit = true;
+        }
+    }
 
     // ---- computeLayout ----
     let vo = &view.opts;
@@ -437,6 +442,16 @@ fn layout_view(
                 }
             }
         }
+    }
+    if !kind.transposed && !facet_cell {
+        fit_edge_labels(
+            &comps,
+            [padding.left.is_none(), padding.right.is_none()],
+            (margin.left, margin.right),
+            &mut pl,
+            &mut pr,
+            &mut iw,
+        );
     }
     let main = Rect::from_min_size(
         rect.min + vec2(margin.left, margin.top),
@@ -1292,7 +1307,13 @@ fn compute_component_size(
                 } else {
                     let auto_rotate = c.style.get("labelAutoRotate");
                     let explicit = c.style.get("labelTransform").str().is_some();
-                    let overflow = overflow_x(c, scales, cross_size, cross_padding);
+                    // G2：标签放不下、相撞或首尾伸出绘图区都转 90°。`label_edge_fit`（gsdv 宿主主题）时
+                    // 只在放不下 / 相撞时转，首尾伸出由 `fit_edge_labels` 加宽自动留白。
+                    let overflow = if c.label_edge_fit {
+                        labels_collide(c, cross_size)
+                    } else {
+                        overflow_x(c, cross_size, cross_padding)
+                    };
                     if overflow && !explicit && !auto_rotate.is_false() {
                         c.label_rotate = std::f32::consts::FRAC_PI_2;
                         c.size = max_w + padding_tick;
@@ -1385,15 +1406,24 @@ fn rotated_extent(size: Vec2, rot: f32) -> (f32, f32) {
 }
 
 /// G2 overflowX：横轴标签横排放不下（总宽超出、超出边界或相邻重叠）。
-fn overflow_x(c: &Comp, scales: &[Scale], cross: f32, cp: (f32, f32)) -> bool {
+/// 标签放不下：总宽超出、相邻标签相撞（G2 overflowX 去掉首尾伸出绘图区那一条）。
+fn labels_collide(c: &Comp, cross: f32) -> bool {
+    overflow_check(c, cross, None)
+}
+
+/// G2 overflowX：放不下、相撞，或首尾标签伸出 `[-cp.0, cross + cp.1]`。
+fn overflow_x(c: &Comp, cross: f32, cp: (f32, f32)) -> bool {
+    overflow_check(c, cross, Some(cp))
+}
+
+fn overflow_check(c: &Comp, cross: f32, edges: Option<(f32, f32)>) -> bool {
     let total: f32 = c.ticks.iter().map(|t| t.bbox.width()).sum();
     if total > cross {
         return true;
     }
-    let Some(&si) = c.scales.first() else {
+    if c.scales.is_empty() {
         return false;
-    };
-    let _ = &scales[si];
+    }
     // G2 把比例尺的 range 换成 [0, crossSize] 再量：反向的比例尺（转置后的 y）也按从左到右排。
     let reversed = c.ticks.len() > 1 && c.ticks[0].anchor.x > c.ticks[c.ticks.len() - 1].anchor.x;
     let mut xs: Vec<(f32, f32)> = c
@@ -1412,7 +1442,9 @@ fn overflow_x(c: &Comp, scales: &[Scale], cross: f32, cp: (f32, f32)) -> bool {
     for i in 0..xs.len() {
         let (x, w) = xs[i];
         let (x0, x1) = (x - w / 2.0, x + w / 2.0);
-        if x0 < -cp.0 || x1 > cross + cp.1 {
+        if let Some(cp) = edges
+            && (x0 < -cp.0 || x1 > cross + cp.1)
+        {
             return true;
         }
         if let Some(&(y, wy)) = xs.get(i + 1)
@@ -1422,6 +1454,57 @@ fn overflow_x(c: &Comp, scales: &[Scale], cross: f32, cp: (f32, f32)) -> bool {
         }
     }
     false
+}
+
+/// 不转的横轴首尾标签伸出绘图区时，加宽自动留白（左右各自，只在该边 padding 是 auto 时）让标签完整显示。
+///
+/// 示例：宽 600 的绘图区、最后一个刻度在右端、标签宽 40、右边距 16 + 留白 0 -> 右留白加 4，绘图区窄 4。
+fn fit_edge_labels(
+    comps: &[Comp],
+    auto: [bool; 2],
+    margin: (f32, f32),
+    pl: &mut f32,
+    pr: &mut f32,
+    iw: &mut f32,
+) {
+    let Some(ax) = comps.iter().find(|c| {
+        c.kind == CompKind::Axis
+            && c.side == Side::Bottom
+            && c.label_rotate == 0.0
+            && c.label_edge_fit
+    }) else {
+        return;
+    };
+    if ax.ticks.is_empty() || *iw <= 0.0 {
+        return;
+    }
+    let reversed =
+        ax.ticks.len() > 1 && ax.ticks[0].anchor.x > ax.ticks[ax.ticks.len() - 1].anchor.x;
+    let (mut left, mut right) = (0.0f32, 0.0f32);
+    for t in &ax.ticks {
+        let a = if reversed {
+            1.0 - t.anchor.x
+        } else {
+            t.anchor.x
+        };
+        let half = t.bbox.width() / 2.0;
+        left = left.max(half - a * *iw);
+        right = right.max(a * *iw + half - *iw);
+    }
+    if auto[0] {
+        let diff = left - margin.0 - *pl;
+        if diff > 0.0 {
+            *pl += diff;
+            *iw -= diff;
+        }
+    }
+    if auto[1] {
+        let diff = right - margin.1 - *pr;
+        if diff > 0.0 {
+            *pr += diff;
+            *iw -= diff;
+        }
+    }
 }
 
 /// G2 computeCategoryLegendSize。

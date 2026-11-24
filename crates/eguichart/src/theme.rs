@@ -299,6 +299,12 @@ pub fn view_theme(name: &str, background: Option<Rgb>, spec_theme: &Opt) -> Opt 
         .or_else(|| background.map(|c| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)))
         .unwrap_or_else(|| "#ffffff".to_string());
     t.obj_mut().set("gauge", opt! {"pinFill" => paper});
+    // gsdv 宿主主题：横轴只在标签相撞（或总宽放不下）时转 90°；首尾标签伸出绘图区时加宽自动留白。
+    // G2 的 overflowX 连伸出边缘也转（G2 快照 temperatures3AreaBandGradient），宽预览里一个
+    // `Nov 22` 就让整条轴竖排、绘图区只剩一半高。其余主题保持 G2 行为。
+    if name == "gsdv" {
+        t.obj_mut().set("axisLabelEdgeFit", Opt::from(true));
+    }
     if spec_theme.as_obj().is_some() {
         t.merge(spec_theme);
     }

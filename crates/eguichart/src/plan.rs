@@ -180,6 +180,8 @@ pub struct Comp {
     pub ticks: Vec<Tick>,
     /// 坐标轴标签旋转（弧度，G2 `labelTransform: rotate(90)`）。
     pub label_rotate: f32,
+    /// 横轴首尾标签伸出绘图区时加宽留白而不是整轴转 90°（主题 `axisLabelEdgeFit`，gsdv 宿主主题开启）。
+    pub label_edge_fit: bool,
     /// 是否画网格。
     pub grid: bool,
     /// 图例项。
@@ -221,6 +223,7 @@ impl Comp {
             title: None,
             ticks: Vec::new(),
             label_rotate: 0.0,
+            label_edge_fit: false,
             grid: false,
             items: Vec::new(),
             pages: (0, 1),
