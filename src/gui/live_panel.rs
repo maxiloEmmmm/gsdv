@@ -924,17 +924,21 @@ impl LivePanelView {
         }
     }
 
-    /// md 块的 chart Prepare 命令：返回需要后台构建的 spec 原文。
+    /// md 块的 chart Prepare 命令：返回需要后台构建的 spec 原文与围栏 info。
+    ///
+    /// 面板的块没有 Markdown 文件：`file=` / fetch 引用在构建时报出可读错误（面板图表保持内联）。
     pub(crate) fn begin_markdown_chart_prepare(
         &mut self,
         key: &str,
         id: u64,
         background: &Arc<str>,
-    ) -> Option<Arc<str>> {
-        self.markdown
-            .get_mut(key)?
-            .charts
-            .begin_prepare(id, background)
+    ) -> Option<(Arc<str>, Arc<str>)> {
+        let charts = &mut self.markdown.get_mut(key)?.charts;
+        let source = charts.begin_prepare(id, background)?;
+        Some((
+            source,
+            charts.info(id).unwrap_or_else(|| Arc::from("chart")),
+        ))
     }
 
     /// 图表增量追加次数（测试用）。

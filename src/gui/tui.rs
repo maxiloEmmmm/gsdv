@@ -1191,7 +1191,15 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 Ok(true) => loop_ctx.quit(),
                 Err(error) => self.fail(error, loop_ctx),
             },
-            AppEvent::TuiChartBuilt(built) => self.tui.apply_chart_built(built),
+            AppEvent::TuiChartBuilt(built) => self
+                .tui
+                .apply_chart_built(built, &self.app.chart_file_watch),
+            AppEvent::ChartFilesChanged {
+                owner: chart_watch::ChartWatchOwner::Tui { workbench },
+                ids,
+            } => self
+                .tui
+                .apply_chart_files_changed(workbench, ids, &self.app.chart_file_watch),
             AppEvent::TuiTerminalOutput => {
                 // 先 reset 再在出帧时读取最新输出，之后的输出会再投递一次。
                 if let Some((_, notify)) = &self.tui.terminal_output_notify {
@@ -2349,9 +2357,29 @@ impl TuiState {
             if item.mode != MarkdownWorkbenchMode::Preview {
                 continue;
             }
-            changed |= item.charts.sync(&item.editor.text);
-            for (id, source) in item.charts.take_requests() {
-                requests.push((key.clone(), id, source));
+            if item.charts.sync(&item.editor.text) {
+                changed = true;
+                let charts = &item.charts;
+                app.chart_file_watch.retain(
+                    &chart_watch::ChartWatchOwner::Tui {
+                        workbench: key.clone(),
+                    },
+                    |id| charts.entries.contains_key(&id),
+                );
+            }
+            let requested = item.charts.take_build_requests();
+            if requested.is_empty() {
+                continue;
+            }
+            // 只比较路径（不做 IO）；规范化与越界检查在后台解析时做。
+            let origin = crate::gui::chart_block::chart_origin(
+                item.markdown_file.as_deref(),
+                app.workspaces
+                    .iter()
+                    .map(|workspace| workspace.path.as_path()),
+            );
+            for request in requested {
+                requests.push((key.clone(), request, origin.clone()));
             }
         }
         let items = &self.markdown_workbenches.items;
@@ -2370,31 +2398,33 @@ impl TuiState {
             let (r, g, b) = tui_markdown_palette().background;
             format!("#{r:02x}{g:02x}{b:02x}")
         };
-        for (workbench, id, source) in requests {
+        for (workbench, request, origin) in requests {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
+            let id = request.id;
             app.background_runtime.spawn(async move {
-                let result = tokio::task::spawn_blocking(move || {
-                    crate::gui::chart_block::build_chart(&source, Some(&background))
+                let (result, meta) = tokio::task::spawn_blocking(move || {
+                    request.build(origin.as_ref(), &background)
                 })
                 .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
+                .unwrap_or_else(|error| (Err(error.to_string()), Default::default()));
                 let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {
                     workbench,
                     id,
                     result,
+                    meta,
                 }));
             });
         }
     }
 
     /// 装入后台构建好的图表（AppEvent drain 内调用，只改内存状态）。
-    fn apply_chart_built(&mut self, built: TuiChartBuilt) {
+    fn apply_chart_built(&mut self, built: TuiChartBuilt, watch: &chart_watch::ChartFileWatch) {
         let TuiChartBuilt {
             workbench,
             id,
             result,
+            meta,
         } = built;
         if workbench.starts_with(PANEL_CHART_PREFIX) {
             self.panel_view
@@ -2403,9 +2433,40 @@ impl TuiState {
             return;
         }
         if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench)
-            && item.charts.apply_built(id, result, Instant::now())
+            && item
+                .charts
+                .apply_built_meta(id, result, &meta, Instant::now())
         {
             self.dirty = true;
+            watch.watch(
+                chart_watch::ChartWatchOwner::Tui { workbench },
+                id,
+                meta.deps,
+            );
+        }
+    }
+
+    /// 块引用的外部文件变了：重新派发构建（`batch_end` 取请求），已不存在的块取消观察。
+    fn apply_chart_files_changed(
+        &mut self,
+        workbench: String,
+        ids: Vec<u64>,
+        watch: &chart_watch::ChartFileWatch,
+    ) {
+        let owner = chart_watch::ChartWatchOwner::Tui {
+            workbench: workbench.clone(),
+        };
+        let item = self.markdown_workbenches.items.get_mut(&workbench);
+        let mut item = item;
+        for id in ids {
+            let alive = item
+                .as_mut()
+                .is_some_and(|item| item.charts.files_changed(id));
+            if alive {
+                self.dirty = true;
+            } else {
+                watch.forget(&owner, id);
+            }
         }
     }
 

@@ -3178,6 +3178,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
+            deps: Vec::new(),
         },
     );
     let job = |app: &mut GsdvGuiApp| {
@@ -3325,6 +3326,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
+            deps: Vec::new(),
         },
     );
     assert!(
@@ -3345,6 +3347,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
             id: id ^ 1,
             background: background.clone(),
             result: Err("stale".to_string()),
+            deps: Vec::new(),
         },
     );
     assert!(app.documents[0].markdown_preview_metrics.is_some());
@@ -3517,4 +3520,49 @@ fn watch_spec_resolves_symlinked_workspace_root_so_events_match() {
     let event_path = std::fs::canonicalize(&real).unwrap().join("notes.md");
     assert!(workspace_watch_spec_matches(&spec, &event_path));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Verifies headings inside report-layout columns stay in the outline, in document order,
+/// and that each outline entry gets a rendered jump offset.
+#[test]
+fn markdown_outline_includes_headings_inside_layout_columns() {
+    let markdown = include_str!("../../examples/report-layout.md");
+    let entries = markdown_outline_entries(markdown);
+    let titles: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Weekly service report",
+            "Latency",
+            "What changed",
+            "Capacity",
+            "Notes"
+        ]
+    );
+
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 4000.0),
+        )),
+        ..Default::default()
+    };
+    ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
+    let blocks = crate::gui::markdown_preview::parse(markdown);
+    let mut offsets = Vec::new();
+    let mut output = ctx.run_ui(input, |ui| {
+        offsets = crate::gui::markdown_preview::render_blocks_with_heading_offsets(
+            ui,
+            &blocks,
+            1200.0,
+            theme::ThemeMode::Light,
+        );
+    });
+    output.textures_delta.clear();
+    assert_eq!(offsets.len(), entries.len(), "{offsets:?}");
+    assert!(
+        offsets.windows(2).all(|pair| pair[0] < pair[1]),
+        "{offsets:?}"
+    );
 }

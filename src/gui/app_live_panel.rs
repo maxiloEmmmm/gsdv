@@ -72,7 +72,7 @@ impl GsdvGuiApp {
             command: markdown_chart::MarkdownChartCommand::Prepare { background },
         } = &event
         {
-            if let Some(source) = self
+            if let Some((source, info)) = self
                 .live_panel_view
                 .begin_markdown_chart_prepare(key, *id, background)
             {
@@ -81,12 +81,17 @@ impl GsdvGuiApp {
                 self.background_runtime.spawn(async move {
                     let build_background = background.clone();
                     let result = tokio::task::spawn_blocking(move || {
-                        markdown_chart::PreparedChart::build(&source, &build_background).map(
-                            |mut chart| {
-                                chart.set_animate_enter(true);
-                                chart
-                            },
+                        markdown_chart::PreparedChart::build_resolved(
+                            &source,
+                            &info,
+                            None,
+                            &build_background,
                         )
+                        .0
+                        .map(|mut chart| {
+                            chart.set_animate_enter(true);
+                            chart
+                        })
                     })
                     .await
                     .map_err(|error| error.to_string())

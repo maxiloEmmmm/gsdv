@@ -45,6 +45,8 @@ pub mod raster;
 pub mod render;
 pub mod scale;
 pub mod shape;
+#[cfg(feature = "json")]
+pub mod source;
 pub mod stat;
 pub mod state;
 pub mod texture;

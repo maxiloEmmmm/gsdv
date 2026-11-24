@@ -23,6 +23,48 @@ pub(in crate::gui) struct TuiChartBuilt {
     pub id: u64,
     /// 已 prepare 的图表或可读错误。
     pub result: Result<Chart, String>,
+    /// 解析外部文件得到的信息（没有引用时为默认值）。
+    pub meta: ChartBuildMeta,
+}
+
+/// 解析块引用的外部文件（`file=`、fetch 数据）得到的信息。
+#[derive(Debug, Default)]
+pub(in crate::gui) struct ChartBuildMeta {
+    /// 读过的文件：登记到 `chart_watch`，改动后重建。
+    pub deps: Vec<termchart::source::Dep>,
+    /// 用了 `file=` 时合成 spec 的尺寸。
+    pub size: Option<chart_block::SpecSizeHint>,
+    /// 合成 spec 文本长度（morph 上限）；`None` 时按块内容长度。
+    pub spec_len: Option<usize>,
+}
+
+/// 一个待派发的后台构建。
+#[derive(Debug, Clone)]
+pub(in crate::gui) struct ChartRequest {
+    /// 围栏块标识。
+    pub id: u64,
+    /// 块内容。
+    pub source: Arc<str>,
+    /// 围栏 info（`chart file=charts/a.json`）。
+    pub info: Arc<str>,
+}
+
+impl ChartRequest {
+    /// 后台构建（解析外部文件 + prepare；只在后台线程调用）。`origin` 为 `None`（面板）时引用报错。
+    pub(in crate::gui) fn build(
+        &self,
+        origin: Option<&termchart::source::Origin>,
+        background: &str,
+    ) -> (Result<Chart, String>, ChartBuildMeta) {
+        let resolved =
+            chart_block::build_chart_resolved(&self.source, &self.info, origin, Some(background));
+        let meta = ChartBuildMeta {
+            deps: resolved.deps,
+            size: resolved.size,
+            spec_len: Some(resolved.spec_len),
+        };
+        (resolved.result, meta)
+    }
 }
 
 /// 图表块当前内容。
@@ -48,6 +90,12 @@ struct RenderedChart {
 pub(super) struct ChartEntry {
     /// spec 原文。
     source: Arc<str>,
+    /// 围栏 info（解析 `file=`）。
+    info: Arc<str>,
+    /// 合成 spec 的尺寸（`file=` 块，构建后才知道）；`None` 时用块内容里的尺寸。
+    size: Option<chart_block::SpecSizeHint>,
+    /// 合成 spec 文本长度（morph 上限）。
+    spec_len: usize,
     body: ChartBody,
     /// 已派发后台构建。
     requested: bool,
@@ -65,9 +113,12 @@ pub(super) struct ChartEntry {
 }
 
 impl ChartEntry {
-    fn new(source: Arc<str>) -> Self {
+    fn new(source: Arc<str>, info: Arc<str>) -> Self {
         Self {
+            spec_len: source.len(),
             source,
+            info,
+            size: None,
             body: ChartBody::Pending,
             requested: false,
             updating: false,
@@ -138,6 +189,7 @@ impl ChartBlocks {
                 continue;
             }
             let source: Arc<str> = Arc::from(block.source);
+            let info: Arc<str> = Arc::from(block.info.trim());
             let replaced = self
                 .order
                 .get(index)
@@ -150,10 +202,11 @@ impl ChartBlocks {
                         entry.body = ChartBody::Pending;
                     }
                     entry.source = source;
+                    entry.info = info;
                     entry.requested = false;
                     entry
                 }
-                None => ChartEntry::new(source),
+                None => ChartEntry::new(source, info),
             };
             self.entries.insert(block.id, entry);
         }
@@ -163,18 +216,42 @@ impl ChartBlocks {
         true
     }
 
-    /// 取出尚未派发的后台构建请求。
+    /// 取出尚未派发的后台构建请求（块标识与内容；测试用）。
+    #[cfg(test)]
     pub(super) fn take_requests(&mut self) -> Vec<(u64, Arc<str>)> {
+        self.take_build_requests()
+            .into_iter()
+            .map(|request| (request.id, request.source))
+            .collect()
+    }
+
+    /// 取出尚未派发的后台构建请求。
+    pub(super) fn take_build_requests(&mut self) -> Vec<ChartRequest> {
         let mut requests = Vec::new();
         for id in &self.order {
             if let Some(entry) = self.entries.get_mut(id)
                 && !entry.requested
             {
                 entry.requested = true;
-                requests.push((*id, entry.source.clone()));
+                requests.push(ChartRequest {
+                    id: *id,
+                    source: entry.source.clone(),
+                    info: entry.info.clone(),
+                });
             }
         }
         requests
+    }
+
+    /// 块引用的外部文件变了：沿用旧图表，重新派发构建，结果到达时播放 update 动画（与编辑原文相同）。
+    /// 块已消失时返回 `false`。
+    pub(super) fn files_changed(&mut self, id: u64) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        entry.updating = matches!(entry.body, ChartBody::Ready(_));
+        entry.requested = false;
+        true
     }
 
     /// 装入后台构建结果；块已消失时丢弃。返回是否需要重绘。
@@ -184,16 +261,34 @@ impl ChartBlocks {
         result: Result<Chart, String>,
         now: Instant,
     ) -> bool {
+        self.apply_built_meta(id, result, &ChartBuildMeta::default(), now)
+    }
+
+    /// 同 [`apply_built`](Self::apply_built)，并装入解析外部文件得到的尺寸与 spec 长度。
+    pub(super) fn apply_built_meta(
+        &mut self,
+        id: u64,
+        result: Result<Chart, String>,
+        meta: &ChartBuildMeta,
+        now: Instant,
+    ) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
         let was_failed = matches!(entry.body, ChartBody::Failed(_));
+        if result.is_ok() {
+            if entry.size != meta.size {
+                entry.size = meta.size;
+                self.layout_generation = self.layout_generation.wrapping_add(1);
+            }
+            entry.spec_len = meta.spec_len.unwrap_or(entry.source.len());
+        }
         match result {
             Ok(mut chart) => {
                 let morphed = match &mut entry.body {
                     ChartBody::Ready(old)
                         if entry.updating
-                            && entry.source.len() <= chart_block::MORPH_SOURCE_LIMIT
+                            && entry.spec_len <= chart_block::MORPH_SOURCE_LIMIT
                             && old.keyframe_step().is_none()
                             && chart.keyframe_step().is_none() =>
                     {
@@ -594,6 +689,9 @@ impl TuiChartRenderer<'_> {
             }) => u16::try_from(error_lines(message, width).len())
                 .unwrap_or(u16::MAX)
                 .clamp(1, max_rows.max(1)),
+            Some(ChartEntry {
+                size: Some(size), ..
+            }) => chart_block::chart_rows(*size, max_rows),
             _ => chart_block::chart_rows(chart_block::spec_size_hint(source), max_rows),
         }
     }
@@ -627,6 +725,26 @@ impl TuiChartRenderer<'_> {
             (palette.body, (30, 41, 59))
         };
         styled_overlay_text(lines, area.y, area.x, label, label_fg, label_bg, focused);
+        // `file=` 块：标签后显示 spec 文件名。
+        let file = chart_block::fence_file(&block.info).map(|file| format!(" {file}"));
+        let label = match &file {
+            Some(file) => {
+                let room = area.width.saturating_sub(display_width(label) as u16 + 18);
+                let file = clip_text(file, room);
+                styled_overlay_text(
+                    lines,
+                    area.y,
+                    area.x + display_width(label) as u16,
+                    &file,
+                    palette.muted,
+                    palette.background,
+                    false,
+                );
+                format!("{label}{file}")
+            }
+            None => label.to_string(),
+        };
+        let label = label.as_str();
         let buttons = [
             (
                 "[Copy]",
@@ -914,3 +1032,7 @@ fn error_lines(message: &str, width: u16) -> Vec<String> {
 #[cfg(test)]
 #[path = "chart_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "layout_test.rs"]
+mod layout_tests;

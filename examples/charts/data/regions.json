@@ -1,0 +1,10 @@
+[
+  {"region": "us-east", "quarter": "Q3", "rps": 4210},
+  {"region": "us-east", "quarter": "Q4", "rps": 5120},
+  {"region": "eu-west", "quarter": "Q3", "rps": 3180},
+  {"region": "eu-west", "quarter": "Q4", "rps": 3660},
+  {"region": "ap-south", "quarter": "Q3", "rps": 1490},
+  {"region": "ap-south", "quarter": "Q4", "rps": 2240},
+  {"region": "sa-east", "quarter": "Q3", "rps": 820},
+  {"region": "sa-east", "quarter": "Q4", "rps": 1110}
+]

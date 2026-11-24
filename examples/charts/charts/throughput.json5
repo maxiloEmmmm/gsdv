@@ -1,0 +1,16 @@
+// Requests per second by region, Q3 vs Q4.
+// A .json5 / .js spec is a plain object literal: comments, unquoted keys and trailing
+// commas are fine; functions are not (use termchart expression strings instead).
+export default {
+  type: 'interval',
+  title: 'Throughput by region (req/s)',
+  height: 224,
+  data: {type: 'fetch', value: '../data/regions.json'},
+  encode: {x: 'region', y: 'rps', color: 'quarter'},
+  transform: [{type: 'dodgeX'}],
+  axis: {
+    x: {title: false},
+    y: {title: 'req/s', labelFormatter: ',.0f'},
+  },
+  legend: {color: {position: 'top'}},
+};

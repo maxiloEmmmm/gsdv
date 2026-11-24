@@ -687,11 +687,27 @@ impl GsdvGuiApp {
                 id,
                 background,
                 result,
+                deps,
             } => {
-                if let Some(index) = self.workspace_document_index(&workspace) {
-                    self.apply_markdown_chart_prepared(index, id, background, result);
+                if let Some(index) = self.workspace_document_index(&workspace)
+                    && self.apply_markdown_chart_prepared(index, id, background, result)
+                {
+                    self.chart_file_watch.watch(
+                        chart_watch::ChartWatchOwner::Markdown { workspace },
+                        id,
+                        deps,
+                    );
                 }
             }
+            AppEvent::ChartFilesChanged {
+                owner: chart_watch::ChartWatchOwner::Markdown { workspace },
+                ids,
+            } => self.apply_markdown_chart_files_changed(workspace, ids),
+            // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。
+            AppEvent::ChartFilesChanged {
+                owner: chart_watch::ChartWatchOwner::Tui { .. },
+                ..
+            } => {}
             AppEvent::MarkdownChartImageLoaded {
                 workspace,
                 src,
