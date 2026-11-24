@@ -13,6 +13,7 @@
 //! - [`TermDiagram`] 解析一次、按宽度缓存布局与渲染结果，放不下时依次收紧间距、折行，
 //!   仍放不下就返回需要的宽度（宿主可以横向滚动）。
 
+pub mod check;
 pub mod diag;
 pub mod flowchart;
 pub mod geom;
@@ -151,6 +152,8 @@ pub struct Rendered {
     pub needed_width: usize,
     /// 是否放进了请求的宽度；为 false 时 `grid` 比请求的宽，宿主可以横向滚动。
     pub fits: bool,
+    /// 用的是第几档排版（见 [`TermDiagram::geometry`]）。
+    pub attempt: usize,
 }
 
 /// 依次尝试的终端排版：先舒展，再紧凑，再逐步收窄标签折行宽度。
@@ -275,6 +278,7 @@ impl TermDiagram {
                 grid,
                 needed_width: w,
                 fits: w <= width,
+                attempt: i,
             },
         ));
         Ok(&self.last.as_ref().expect("刚写入").1)

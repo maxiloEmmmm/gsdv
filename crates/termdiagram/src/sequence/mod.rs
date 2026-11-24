@@ -20,7 +20,11 @@ pub fn parse(
     _warnings: &mut Vec<Diagnostic>,
 ) -> Result<Sequence, Error> {
     let _ = prepared;
-    Err(Error::at(prepared.header_line, 1, "sequenceDiagram is not implemented yet"))
+    Err(Error::at(
+        prepared.header_line,
+        1,
+        "sequenceDiagram is not implemented yet",
+    ))
 }
 
 /// 布局。

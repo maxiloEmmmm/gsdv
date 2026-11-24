@@ -76,7 +76,13 @@ pub fn grid_size(geom: &Geometry) -> (usize, usize) {
 pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
     let (w, h) = grid_size(geom);
     let mut g = Grid::new(w, h);
-    for prim in &geom.prims {
+    // 三遍：先所有形状（背景框在前），再线（这样线接到边框上能合并成 `┬`），最后文字。
+    let pass = |p: &Prim| match p {
+        Prim::Shape { .. } => 0,
+        Prim::Path { .. } => 1,
+        Prim::Text { .. } => 2,
+    };
+    for prim in (0..3).flat_map(|k| geom.prims.iter().filter(move |p| pass(p) == k)) {
         match prim {
             Prim::Shape {
                 rect, kind, paint, ..
@@ -133,7 +139,15 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
                     for y in r.y..r.y + r.h {
                         for x in r.x..r.x + r.w {
                             let c = g.cell(x.max(0) as usize, y.max(0) as usize);
-                            g.put(x, y, ' ', Pen { bg: c.bg, ..Pen::default() });
+                            g.put(
+                                x,
+                                y,
+                                ' ',
+                                Pen {
+                                    bg: c.bg,
+                                    ..Pen::default()
+                                },
+                            );
                         }
                     }
                 }
@@ -210,10 +224,9 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
         ShapeKind::Note => theme.note,
         ShapeKind::Activation => theme.activation,
         ShapeKind::Fragment | ShapeKind::Group => theme.fragment,
-        ShapeKind::Actor
-        | ShapeKind::Boundary
-        | ShapeKind::Control
-        | ShapeKind::Entity => theme.actor,
+        ShapeKind::Actor | ShapeKind::Boundary | ShapeKind::Control | ShapeKind::Entity => {
+            theme.actor
+        }
         _ => theme.node,
     };
     let fg = Some(paint.stroke.unwrap_or(default_stroke));
@@ -490,7 +503,11 @@ fn draw_pointy(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, lin
         let (l, rr) = (r.x + ind, r.x + r.w - 1 - ind);
         if row == 0 || row == r.h - 1 {
             g.hline(l, rr, yy, line, fg);
-            let (a, b) = if row == 0 { ('╱', '╲') } else { ('╲', '╱') };
+            let (a, b) = if row == 0 {
+                ('╱', '╲')
+            } else {
+                ('╲', '╱')
+            };
             g.put(l, yy, a, p);
             g.put(rr, yy, b, p);
             continue;
@@ -564,7 +581,11 @@ fn draw_label(g: &mut Grid, r: CellRect, label: &Label, align: Align, fg: Option
                 a |= attr::ITALIC;
             }
             let pen = Pen {
-                fg: if span.code { fg.or(Some(Rgb(0xd9, 0x77, 0x06))) } else { fg },
+                fg: if span.code {
+                    fg.or(Some(Rgb(0xd9, 0x77, 0x06)))
+                } else {
+                    fg
+                },
                 bg: None,
                 attrs: a,
             };
@@ -656,31 +677,16 @@ fn step(c: (i64, i64), d: u8) -> (i64, i64) {
     }
 }
 
-/// 端点外侧的方向：端点在格子边界上时，朝边界那一侧。
-fn outward(point: Point, cell: (i64, i64), along: u8) -> u8 {
-    let (cx, cy) = (cell.0 as f64 + 0.5, cell.1 as f64 + 0.5);
-    let d = match along {
-        dir::N | dir::S => point.y - cy,
-        _ => point.x - cx,
-    };
-    if d.abs() < 0.25 {
-        return 0;
-    }
-    match along {
-        dir::N | dir::S => {
-            if d < 0.0 {
-                dir::N
-            } else {
-                dir::S
-            }
-        }
-        _ => {
-            if d < 0.0 {
-                dir::W
-            } else {
-                dir::E
-            }
-        }
+/// 端点外侧的方向：端点落在格子边界上（接节点边框）时，朝边界那一侧。
+fn outward(point: Point, cell: (i64, i64)) -> u8 {
+    let dx = point.x - (cell.0 as f64 + 0.5);
+    let dy = point.y - (cell.1 as f64 + 0.5);
+    if dx.abs() < 0.25 && dy.abs() > 0.25 {
+        if dy < 0.0 { dir::N } else { dir::S }
+    } else if dy.abs() < 0.25 && dx.abs() > 0.25 {
+        if dx < 0.0 { dir::W } else { dir::E }
+    } else {
+        0
     }
 }
 
@@ -712,8 +718,10 @@ fn draw_path(
             axis_of(points)
         };
         if i == 0 {
-            let out = outward(points[0], cells[0], first_dir);
-            bits |= connect_out(g, cells[0], out, style, fg);
+            let out = outward(points[0], cells[0]);
+            if start == Marker::None {
+                bits |= connect_out(g, cells[0], out, style, fg);
+            }
             if bits == 0 {
                 bits = first_dir | opposite(first_dir);
             }
@@ -724,8 +732,10 @@ fn draw_path(
             } else {
                 axis_of(points)
             };
-            let out = outward(points[points.len() - 1], cells[n - 1], last_dir);
-            bits |= connect_out(g, cells[n - 1], out, style, fg);
+            let out = outward(points[points.len() - 1], cells[n - 1]);
+            if end == Marker::None {
+                bits |= connect_out(g, cells[n - 1], out, style, fg);
+            }
             if bits == 0 {
                 bits = last_dir | opposite(last_dir);
             }

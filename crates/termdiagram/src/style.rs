@@ -262,9 +262,9 @@ impl StyleProps {
                 "" => {}
                 // 字号、字体、透明度、圆角等终端与布局都用不上，静默忽略。
                 "font-size" | "font-family" | "opacity" | "fill-opacity" | "stroke-opacity"
-                | "rx" | "ry" | "stroke-linecap" | "stroke-linejoin" | "padding"
-                | "text-align" | "line-height" | "letter-spacing" | "text-decoration"
-                | "stroke-dashoffset" | "animation" | "transition" => {}
+                | "rx" | "ry" | "stroke-linecap" | "stroke-linejoin" | "padding" | "text-align"
+                | "line-height" | "letter-spacing" | "text-decoration" | "stroke-dashoffset"
+                | "animation" | "transition" => {}
                 other => unknown.push(other.to_string()),
             }
         }

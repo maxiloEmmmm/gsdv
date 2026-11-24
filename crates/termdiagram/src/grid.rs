@@ -292,21 +292,20 @@ impl Grid {
         let cur = self.cells[i];
         let (old, old_style) = decode(cur.ch).unwrap_or((0, style));
         let merged = old | bits;
-        let style = if merged != bits && old != 0 {
-            // 合并成路口时：粗 / 双线优先保留；虚线和圆角拐角退回细线。
-            match (old_style, style) {
-                (LineStyle::Heavy, _) | (_, LineStyle::Heavy) => LineStyle::Heavy,
-                (LineStyle::Double, _) | (_, LineStyle::Double) => LineStyle::Double,
-                (LineStyle::Dashed, LineStyle::Dashed) if merged == dir::N | dir::S => {
-                    LineStyle::Dashed
-                }
-                (LineStyle::Dashed, LineStyle::Dashed) if merged == dir::E | dir::W => {
-                    LineStyle::Dashed
-                }
-                _ => LineStyle::Light,
-            }
-        } else {
+        let style = if old == 0 {
             style
+        } else {
+            use LineStyle::*;
+            let straight = merged == dir::N | dir::S || merged == dir::E | dir::W;
+            match (old_style, style) {
+                (a, b) if a == b => a,
+                (Light | Round, Light | Round) => style,
+                (Heavy, _) | (_, Heavy) => Heavy,
+                (Double, _) | (_, Double) => Double,
+                // 虚线与细线相接：直通时用新线型，拐角 / 路口退回细线。
+                _ if straight => style,
+                _ => Light,
+            }
         };
         if cur.ch != ' ' && old == 0 {
             // 格子里是文字或别的字形：线不覆盖它。

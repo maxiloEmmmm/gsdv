@@ -321,10 +321,7 @@ fn html_tag(chars: &[char]) -> Option<(String, usize)> {
     if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
         return None;
     }
-    Some((
-        if closing { format!("/{name}") } else { name },
-        end + 1,
-    ))
+    Some((if closing { format!("/{name}") } else { name }, end + 1))
 }
 
 /// mermaid 实体：`#quot;`、`#35;`、`#x23;`，以及 HTML 的 `&amp;`、`&#35;`。

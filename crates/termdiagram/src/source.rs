@@ -185,8 +185,9 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
         i += 1;
     }
     let Some((header_line, body_offset, kind)) = header else {
-        return Err(Error::at(1, 1, "empty diagram")
-            .hint("start with `flowchart TD` or `sequenceDiagram`"));
+        return Err(
+            Error::at(1, 1, "empty diagram").hint("start with `flowchart TD` or `sequenceDiagram`")
+        );
     };
     Ok(Prepared {
         kind,
@@ -219,7 +220,8 @@ mod tests {
 
     #[test]
     fn frontmatter_title_and_directives_keep_line_numbers() {
-        let src = "---\ntitle: Hello\nconfig:\n  theme: dark\n---\n%%{init: {}}%%\nflowchart LR\n  A-->B";
+        let src =
+            "---\ntitle: Hello\nconfig:\n  theme: dark\n---\n%%{init: {}}%%\nflowchart LR\n  A-->B";
         let p = prepare(src, &Limits::default()).unwrap();
         assert_eq!(p.kind, DiagramKind::Flowchart);
         assert_eq!(p.title.as_deref(), Some("Hello"));
