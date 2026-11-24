@@ -59,7 +59,7 @@ fn quote_marker_rect_spans_full_content_height() {
 }
 
 #[test]
-fn parse_paragraph_treats_soft_line_breaks_as_spaces() {
+fn parse_paragraph_treats_soft_line_breaks_as_spaces_except_field_lines() {
     let blocks = parse_markdown(
         "Phase: 03 (overview-to-reviewer-integration) -- VERIFYING\nPlan: 1 of 1\n**Status:** Phase complete\n",
     );
@@ -71,8 +71,18 @@ fn parse_paragraph_treats_soft_line_breaks_as_spaces() {
         .iter()
         .map(|span| span.text.as_str())
         .collect::<String>();
-    // CommonMark：软换行是空格，预览按宽度折行（"every⏎region" 不在句中断开）。
-    assert!(text.contains("VERIFYING Plan: 1 of 1 Status:"), "{text}");
+    // 连续的「键: 值」短行（状态文件）保持分行。
+    assert!(text.contains("VERIFYING\nPlan: 1 of 1\nStatus:"), "{text}");
+    // 普通段落：CommonMark 软换行是空格，预览按宽度折行（"every⏎region" 不在句中断开）。
+    let blocks = parse_markdown("Tail latency dropped in\nevery region.\n");
+    let [MarkdownBlock::Paragraph(spans)] = blocks.as_slice() else {
+        panic!("expected one paragraph");
+    };
+    let text = spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    assert_eq!(text, "Tail latency dropped in every region.");
     let blocks = parse_markdown("first  \nsecond\n");
     let [MarkdownBlock::Paragraph(spans)] = blocks.as_slice() else {
         panic!("expected one paragraph");

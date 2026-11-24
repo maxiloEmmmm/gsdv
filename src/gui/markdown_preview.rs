@@ -420,7 +420,9 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
     let mut inline_style = InlineStyle::default();
     let mut inline_style_stack = Vec::new();
 
-    let events = termframe::markdown::fix_task_items(Parser::new_ext(markdown, options).collect());
+    let events = termframe::markdown::keep_field_line_breaks(termframe::markdown::fix_task_items(
+        Parser::new_ext(markdown, options).collect(),
+    ));
     for event in events {
         match event {
             Event::Start(tag) => {

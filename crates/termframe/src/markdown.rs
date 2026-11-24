@@ -303,7 +303,9 @@ fn flow_lines(
     // 表格：单元格文本先收进 `out.current`，单元格结束时移入当前行，表格结束时按列宽排版。
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut header_rows = 0_usize;
-    for event in fix_task_items(Parser::new_ext(markdown, options).collect()) {
+    for event in
+        keep_field_line_breaks(fix_task_items(Parser::new_ext(markdown, options).collect()))
+    {
         if let Some((_, source)) = &mut fenced {
             match event {
                 Event::Text(text) => {
@@ -661,6 +663,62 @@ pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
         lines.push(current);
     }
     lines
+}
+
+/// 段落里连续的「键: 值」短行（如状态文件的 `Phase: …` / `Plan: …`）保持分行：把这两行之间的软换行
+/// 改成硬换行。其余软换行按 CommonMark 当作空格。前后两行都得像字段行才算，单独一行的冒号不受影响。
+pub fn keep_field_line_breaks(mut events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    // 每个软换行的位置，以及它前后两行的纯文本（同一段落内）。
+    let mut line = String::new();
+    let mut breaks: Vec<(usize, String)> = Vec::new();
+    let mut flips: Vec<usize> = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            Event::Text(text) | Event::Code(text) => line.push_str(text),
+            Event::SoftBreak => breaks.push((index, std::mem::take(&mut line))),
+            Event::HardBreak | Event::Start(Tag::Paragraph) => {
+                breaks.clear();
+                line.clear();
+            }
+            Event::End(TagEnd::Paragraph) => {
+                let lines: Vec<&str> = breaks
+                    .iter()
+                    .map(|(_, text)| text.as_str())
+                    .chain(std::iter::once(line.as_str()))
+                    .collect();
+                for (k, (at, _)) in breaks.iter().enumerate() {
+                    if is_field_line(lines[k]) && is_field_line(lines[k + 1]) {
+                        flips.push(*at);
+                    }
+                }
+                breaks.clear();
+                line.clear();
+            }
+            _ => {}
+        }
+    }
+    for at in flips {
+        events[at] = Event::HardBreak;
+    }
+    events
+}
+
+/// 「键: 值」形式的短行：键是 1～3 个词（≤ 24 个字符，不含 URL），后跟半角或全角冒号。
+pub fn is_field_line(line: &str) -> bool {
+    let line = line.trim();
+    let Some(colon) = line.find([':', '：']) else {
+        return false;
+    };
+    let key = line[..colon].trim();
+    let rest = &line[colon..];
+    let after = rest.chars().nth(1);
+    !key.is_empty()
+        && key.chars().count() <= 24
+        && key.split_whitespace().count() <= 3
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '/' | '.' | '(' | ')'))
+        && after.is_none_or(|c| c.is_whitespace() || rest.starts_with('：'))
 }
 
 /// 修正 pulldown-cmark 0.12 对 `- [x] 1. step` 的解析：它把 `1. step` 当成嵌套的有序列表，任务标记落在

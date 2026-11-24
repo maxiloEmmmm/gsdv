@@ -362,3 +362,40 @@ fn task_item_with_numbered_text_renders_on_one_line() {
         vec!["• ☑ 1. step", "• ☐ 2. two", "1. ☑ done"]
     );
 }
+
+/// 连续的「键: 值」短行（状态文件常见）保持分行；普通段落的软换行仍合并成空格。
+#[test]
+fn consecutive_field_lines_keep_their_breaks() {
+    let state = "Phase: 3 of 5 (rendering)\nPlan: 1 of 2\nStatus: in progress\n";
+    let lines = markdown_lines(state, 60);
+    let body: Vec<&str> = lines.iter().map(|line| line.text.trim_end()).collect();
+    assert_eq!(
+        body,
+        vec![
+            "Phase: 3 of 5 (rendering)",
+            "Plan: 1 of 2",
+            "Status: in progress"
+        ]
+    );
+
+    let prose = "Tail latency dropped in\nevery region: Asia-Pacific most.\n";
+    let lines = markdown_lines(prose, 80);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0]
+            .text
+            .starts_with("Tail latency dropped in every region")
+    );
+}
+
+#[test]
+fn field_line_detection() {
+    assert!(is_field_line("Phase: 3 of 5"));
+    assert!(is_field_line("**Last activity:** today"));
+    assert!(is_field_line("状态：进行中"));
+    assert!(is_field_line("Status:"));
+    assert!(!is_field_line("see https://example.com for details"));
+    assert!(!is_field_line("Tail latency dropped in every region: big"));
+    assert!(!is_field_line("10:30 meeting"));
+    assert!(!is_field_line("plain sentence"));
+}
