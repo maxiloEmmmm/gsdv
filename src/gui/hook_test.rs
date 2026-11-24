@@ -145,3 +145,31 @@ fn peer_with_another_uid_is_rejected() {
     assert!(peer_uid_allowed(Some(501), 501));
     assert!(peer_uid_allowed(None, 501));
 }
+
+#[cfg(unix)]
+#[test]
+fn stale_socket_sweep_removes_only_dead_pid_sockets() {
+    // Unix socket 路径有长度上限（macOS 104 字节），用短的 /tmp 路径。
+    let dir = TestDir(PathBuf::from(format!(
+        "/tmp/gsdv-sweep-{}",
+        std::process::id()
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let bind = |name: &str| std::os::unix::net::UnixListener::bind(dir.0.join(name)).unwrap();
+    let _dead = bind("111.sock");
+    let _alive = bind("222.sock");
+    let _other = bind("helix.sock");
+    std::fs::write(dir.0.join("333.sock"), "not a socket").unwrap();
+    let removed = sweep_stale_sockets_with(&dir.0, |pid| pid == 222);
+    assert_eq!(removed, 1);
+    assert!(!dir.0.join("111.sock").exists());
+    assert!(dir.0.join("222.sock").exists());
+    assert!(dir.0.join("helix.sock").exists());
+    assert!(dir.0.join("333.sock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn own_process_counts_as_alive() {
+    assert!(pid_is_alive(std::process::id()));
+}

@@ -1568,6 +1568,10 @@ async fn run_external_hook_server(
         hook::ensure_private_dir(&socket_dir)?;
         let endpoint = hook::app_hook_endpoint();
         let _ = std::fs::remove_file(&endpoint);
+        let swept = hook::sweep_stale_sockets(&socket_dir);
+        if swept > 0 {
+            hook::hook_info(format_args!("server removed {swept} stale sockets"));
+        }
         let listener = UnixListener::bind(&endpoint)?;
         std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
         hook::hook_info(format_args!("server listen endpoint={endpoint}"));
