@@ -179,6 +179,8 @@ struct PanelChart {
     cache: Option<RenderedPanelChart>,
     state: termchart::ChartState,
     alive: bool,
+    /// 上一帧画过（只为画出的图表块安排动画出帧）。
+    visible: bool,
 }
 
 /// md 块的 TUI 状态。
@@ -331,6 +333,7 @@ impl PanelView {
                 cache: None,
                 state: termchart::ChartState::default(),
                 alive: true,
+                visible: false,
             });
         entry.alive = true;
         entry.window = window;
@@ -428,9 +431,26 @@ impl PanelView {
 
     /// 新一帧开始前清 md 块里图表的可见标记（绘制时重新标记）。
     pub(super) fn begin_frame(&mut self) {
+        for chart in self.charts.values_mut() {
+            chart.visible = false;
+        }
         for markdown in self.markdown.values_mut() {
             markdown.charts.begin_frame();
         }
+    }
+
+    /// 面板里的图表停在动画中间帧（图表块或 md 块里的 ```chart）：需要再画一帧。
+    ///
+    /// 只安排唤醒（[`next_frame`](Self::next_frame)）不够：唤醒后没有标脏会跳过出帧，
+    /// update 动画就停在第一帧，直到下一次数据变化才显示上一次的结果。
+    pub(super) fn animating(&self) -> bool {
+        self.charts
+            .values()
+            .any(|entry| entry.visible && entry.cache.as_ref().is_some_and(|cache| cache.3))
+            || self
+                .markdown
+                .values()
+                .any(|markdown| markdown.charts.animating())
     }
 
     /// 可见图表最早的动画帧。
@@ -999,6 +1019,7 @@ fn draw_block(
                 );
                 return;
             };
+            entry.visible = true;
             let rows: Vec<PanelRow> = if let Some(chart) = entry.chart.as_mut() {
                 let fresh = entry
                     .cache
