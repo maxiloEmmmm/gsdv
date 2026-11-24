@@ -66,7 +66,8 @@ wait_gone() {
 
 mkdir -p "$test_home/bin" "$workspace" "$tmp_dir/t"
 printf '%s\n' '#!/bin/sh' 'while :; do sleep 1; done' >"$test_home/bin/codex"
-chmod +x "$test_home/bin/codex"
+printf '%s\n' '#!/bin/sh' 'while :; do sleep 1; done' >"$test_home/bin/claude"
+chmod +x "$test_home/bin/codex" "$test_home/bin/claude"
 jq -n --arg path "$workspace" '{
     active: 0,
     default_agent_kind: "codex",
@@ -154,6 +155,32 @@ wait_for 'replaced by panel set'
 gsdv_client panel append --id plan --block md --line 'appended line'
 wait_for 'appended line'
 snapshot 06-md-file
+
+# 4b. Acknowledgements: a typo'd panel / block id is rejected (exit 1 + hint) and opens nothing;
+# the correct id exits 0 and updates the panel; outside gsdv the command is a silent no-op.
+set +e
+err="$(gsdv_client panel set --id plna --block md --md 'typo panel' 2>&1 >/dev/null)"
+code=$?
+set -e
+[[ "$code" == 1 ]] || fail "typo'd panel id exit code $code ($err)"
+grep -F 'unknown panel id `plna`' <<<"$err" >/dev/null || fail "typo'd panel error: $err"
+grep -F 'did you mean `plan`?' <<<"$err" >/dev/null || fail "typo'd panel hint: $err"
+set +e
+err="$(gsdv_client panel append --id plan --block mdd --line 'typo block' 2>&1 >/dev/null)"
+code=$?
+set -e
+[[ "$code" == 1 ]] || fail "typo'd block id exit code $code ($err)"
+grep -F 'blocks in panel `plan`: `md`' <<<"$err" >/dev/null || fail "typo'd block hint: $err"
+err="$(gsdv_client panel set --id plan --block md --md 'acked **update**' 2>&1 >/dev/null)"
+[[ -z "$err" ]] || fail "accepted update printed: $err"
+wait_for 'acked update'
+sleep 0.2
+if capture | grep -F -e 'plna' -e 'typo panel' -e 'typo block' >/dev/null; then
+  fail "rejected update reached the screen"
+fi
+out="$(env -u GSDV_HOOK_ENDPOINT HOME="$test_home" GSDV_STORE_PATH="$store" "$binary" panel set --id nope --block x --md y 2>&1)"
+[[ -z "$out" ]] || fail "panel outside gsdv printed: $out"
+snapshot 06b-acks
 
 # 5. Modal report: Esc hides it, F3 shows it again, x closes it.
 gsdv_client panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[{"id":"after","type":"stat","label":"after","value":"148 ms","delta":"-82%","tone":"good"}]}'
