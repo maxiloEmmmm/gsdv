@@ -1,9 +1,9 @@
-//! flowchart 布局：子图递归布局成"超级节点"，层内用 [`super::layered`]，边走正交折线。
+//! flowchart 布局：分层用 [`super::layered`]，边走正交折线。
 //!
-//! - 每个图（根或子图）单独做一次分层布局。子图在父图里是一个节点；跨子图边界的边在子图里
-//!   接到边框上的端口（入口在 rank 起始一侧，出口在末尾一侧），父图里再从端口接出去。所以子图
-//!   总是把成员框在一起、互不重叠。子图有边连到外面时沿用父图方向（与 mermaid 一致），
-//!   否则可以有自己的 `direction`。
+//! - 子图分两类（与 mermaid 一致）：没有边跨过边框的**原子子图**单独递归布局（自己的或交替的
+//!   `direction`），在所在的图里是一个超级节点；有边跨过边框的**复合子图**把成员留在所在的图里
+//!   一起分层，框横跨成员所在的层（见 `layered/compound.rs`）。接在复合子图本身的边接到它里面的
+//!   锚点成员上，画的时候在框上截断。
 //! - 所有图在"层坐标系"（rank 向下、cross 向右）里排，最后按方向变换到屏幕坐标。
 //! - 相邻两层之间是一条通道：每条边在通道里先竖直离开上层节点，在分配到的横向轨道上拐弯，
 //!   再竖直进入下层节点。轨道分配是带竖向约束的左边算法（channel routing），所以平行的横线
@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use super::layered::{self, Kind, LEdge, LNode, Params};
+use super::layered::{self, Group, Kind, LEdge, LNode, Params};
 use super::{Direction, EndRef, Flowchart};
 use crate::LayoutOptions;
 use crate::diag::Error;
@@ -27,19 +27,10 @@ use crate::text::Label;
 enum Elem {
     Node(usize),
     Cluster(usize),
-    Port(usize),
 }
 
 /// 图 id：0 是根，`c + 1` 是子图 c。
 type GraphId = usize;
-
-/// 子图对外的端口需求。
-#[derive(Debug, Clone, Copy)]
-struct PortReq {
-    edge: usize,
-    /// 入口（在 rank 起始一侧）还是出口。
-    inbound: bool,
-}
 
 /// 一段边：在某个图里的折线（屏幕坐标，按原边方向）。
 #[derive(Debug, Clone)]
@@ -58,8 +49,6 @@ struct Block {
     nodes: Vec<Prim>,
     texts: Vec<Prim>,
     segs: Vec<Seg>,
-    /// 本图端口（边 id → 边框上的点）。
-    ports: Vec<(usize, Point)>,
 }
 
 impl Block {
@@ -85,10 +74,6 @@ impl Block {
                 pt.x += dx;
                 pt.y += dy;
             }
-        }
-        for (_, pt) in &mut self.ports {
-            pt.x += dx;
-            pt.y += dy;
         }
     }
 }
@@ -126,6 +111,9 @@ struct Ctx<'a> {
     /// 节点 / 子图所在的图。
     node_graph: Vec<GraphId>,
     cluster_graph: Vec<GraphId>,
+    /// 子图是否有边跨过它的边框（端点在里面、另一端在外面）：有就是复合子图，成员留在父图的
+    /// 分层图里；没有就是原子子图，单独布局成父图里的一个超级节点（mermaid 的 extractor 同样）。
+    open: Vec<bool>,
     /// 布局时还能用的分层节点数。
     budget: usize,
     /// 标签折行宽度。
@@ -203,11 +191,24 @@ pub fn layout(chart: &Flowchart, m: &dyn Metrics, opts: &LayoutOptions) -> Resul
         children,
         node_graph,
         cluster_graph,
+        open: vec![false; nc],
         budget: opts.limits.max_layout_nodes,
         wrap: opts.max_label_width,
     };
     ctx.info = (0..chart.edges.len()).map(|i| ctx.classify(i)).collect();
-    let mut root = ctx.lay(0, chart.direction, &[])?;
+    for i in 0..chart.edges.len() {
+        if ctx.info[i].skip || ctx.info[i].self_loop {
+            continue;
+        }
+        let e = &chart.edges[i];
+        let (pa, pb) = (ctx.path(e.from), ctx.path(e.to));
+        for (p, q) in [(&pa, &pb), (&pb, &pa)] {
+            for &h in p.iter().filter(|h| **h != 0 && !q.contains(h)) {
+                ctx.open[h - 1] = true;
+            }
+        }
+    }
+    let mut root = ctx.lay(0, chart.direction)?;
     // 组装。
     let mut geom = Geometry {
         width: root.w,
@@ -432,18 +433,54 @@ impl Ctx<'_> {
         }
     }
 
-    /// 端点在图 g 里的代表元素（g 的直接子元素）。
-    fn rep(&self, g: GraphId, e: EndRef) -> Option<Elem> {
+    fn cluster_box_frame(&self) -> (f64, f64, f64) {
+        let s = self.m.spacing();
+        (s.cluster_pad, s.cluster_pad_top, s.cluster_pad)
+    }
+
+    /// 把图 h 的子元素展开到 `elems`：原子子图与节点是元素，复合子图（`open`）展开成它的成员并记成
+    /// 一个分组。
+    fn expand(
+        &self,
+        h: GraphId,
+        parent: Option<usize>,
+        elems: &mut Vec<(Elem, Option<usize>)>,
+        groups: &mut Vec<(usize, Option<usize>)>,
+    ) {
+        for &el in &self.children[h] {
+            match el {
+                Elem::Cluster(c) if self.open[c] => {
+                    let gi = groups.len();
+                    groups.push((c, parent));
+                    self.expand(c + 1, Some(gi), elems, groups);
+                }
+                _ => elems.push((el, parent)),
+            }
+        }
+    }
+
+    /// 端点在本次布局（图 g 加上展开的复合子图，`flat` 是这些图）里的代表元素。复合子图本身作端点时
+    /// 用它的锚点元素（与 mermaid 一样接到子图里的一个节点上，画的时候在子图边框处截断）。
+    fn rep_flat(
+        &self,
+        flat: &HashMap<GraphId, Option<usize>>,
+        index: &HashMap<Elem, usize>,
+        anchor: &[Option<usize>],
+        e: EndRef,
+    ) -> Option<usize> {
         let mut cur = match e {
             EndRef::Node(n) => {
-                if self.node_graph[n] == g {
-                    return Some(Elem::Node(n));
+                if flat.contains_key(&self.node_graph[n]) {
+                    return index.get(&Elem::Node(n)).copied();
                 }
                 self.node_graph[n]
             }
             EndRef::Cluster(c) => {
-                if self.cluster_graph[c] == g {
-                    return Some(Elem::Cluster(c));
+                if let Some(Some(gi)) = flat.get(&(c + 1)) {
+                    return anchor[*gi];
+                }
+                if flat.contains_key(&self.cluster_graph[c]) {
+                    return index.get(&Elem::Cluster(c)).copied();
                 }
                 self.cluster_graph[c]
             }
@@ -451,8 +488,8 @@ impl Ctx<'_> {
         let mut guard = 0;
         while cur != 0 && guard <= self.chart.clusters.len() {
             let parent = self.cluster_graph[cur - 1];
-            if parent == g {
-                return Some(Elem::Cluster(cur - 1));
+            if flat.contains_key(&parent) {
+                return index.get(&Elem::Cluster(cur - 1)).copied();
             }
             cur = parent;
             guard += 1;
@@ -460,44 +497,156 @@ impl Ctx<'_> {
         None
     }
 
-    fn cluster_box_frame(&self) -> (f64, f64, f64) {
-        let s = self.m.spacing();
-        (s.cluster_pad, s.cluster_pad_top, s.cluster_pad)
+    /// 子图标题（折行后）与尺寸。
+    fn cluster_title(&self, c: usize) -> (Label, Size) {
+        let m = self.m;
+        let font = Font::default();
+        let cluster = &self.chart.clusters[c];
+        let title = match self.max_wrap() {
+            Some(w) => cluster.title.wrapped(w, &|s| m.text_width(s, font)),
+            None => cluster.title.clone(),
+        };
+        let ts = m.label_size(&title, font);
+        (title, ts)
     }
 
-    /// 布局图 g。
-    fn lay(&mut self, g: GraphId, dir: Direction, ports: &[PortReq]) -> Result<Block, Error> {
+    /// 子图框至少要多宽（屏幕 x 方向）才放得下标题。
+    fn title_need(&self, ts: Size) -> f64 {
+        let s = self.m.spacing();
+        if s.cluster_title_on_border {
+            (ts.w + 4.0).ceil()
+        } else {
+            ts.w + 2.0 * s.cluster_pad
+        }
+    }
+
+    /// 子图框与标题图元。
+    fn frame_prims(&self, c: usize, frame: Rect) -> (Prim, Option<Prim>) {
+        let m = self.m;
+        let cluster = &self.chart.clusters[c];
+        let (title, ts) = self.cluster_title(c);
+        let s = m.spacing();
+        let on_border = s.cluster_title_on_border;
+        let shape = Prim::Shape {
+            rect: frame,
+            kind: ShapeKind::Cluster,
+            paint: paint(&cluster.style),
+            role: Role::Cluster(c),
+        };
+        if title.is_empty() {
+            return (shape, None);
+        }
+        let rect = if on_border {
+            let w = ts.w + 2.0;
+            Rect::new(m.snap(frame.x + (frame.w - w) / 2.0), frame.y, w, 1.0)
+        } else {
+            Rect::new(
+                frame.x,
+                frame.y + (s.cluster_pad_top - ts.h) / 2.0,
+                frame.w,
+                ts.h,
+            )
+        };
+        let text = Prim::Text {
+            rect,
+            label: title,
+            align: Align::Center,
+            font: Font::default(),
+            color: cluster.style.color,
+            background: on_border,
+            role: Role::Cluster(c),
+        };
+        (shape, Some(text))
+    }
+
+    /// 布局图 g（根或原子子图），连同展开到它里面的复合子图。
+    fn lay(&mut self, g: GraphId, dir: Direction) -> Result<Block, Error> {
         let ds = self.spacing(dir);
         let grid = self.grid;
         let m = self.m;
         let line_w = if grid { 1.0 } else { 0.0 };
-        // ---- 元素与边 ----
-        let mut elems: Vec<Elem> = self.children[g].clone();
-        for (k, _) in ports.iter().enumerate() {
-            elems.push(Elem::Port(k));
+        // ---- 元素、复合子图与边 ----
+        let mut flat_elems: Vec<(Elem, Option<usize>)> = Vec::new();
+        let mut groups_c: Vec<(usize, Option<usize>)> = Vec::new();
+        self.expand(g, None, &mut flat_elems, &mut groups_c);
+        if !groups_c.is_empty() {
+            // 与 mermaid 一样按节点第一次出现的顺序排（初始排序与平手时靠左的先出现）；原子子图
+            // 按它里面最早出现的节点。
+            let mut first = vec![usize::MAX; self.chart.clusters.len()];
+            for (n, &c) in self.chart.node_cluster.iter().enumerate() {
+                let mut cur = c;
+                let mut guard = 0;
+                while let Some(x) = cur
+                    && guard <= first.len()
+                {
+                    first[x] = first[x].min(n);
+                    cur = self.chart.clusters[x].parent;
+                    guard += 1;
+                }
+            }
+            flat_elems.sort_by_key(|&(e, _)| match e {
+                Elem::Node(n) => n,
+                Elem::Cluster(c) => first[c],
+            });
+        }
+        let elems: Vec<Elem> = flat_elems.iter().map(|&(e, _)| e).collect();
+        let elem_group: Vec<Option<usize>> = flat_elems.iter().map(|&(_, gr)| gr).collect();
+        let mut flat: HashMap<GraphId, Option<usize>> = HashMap::new();
+        flat.insert(g, None);
+        for (gi, &(c, _)) in groups_c.iter().enumerate() {
+            flat.insert(c + 1, Some(gi));
         }
         let index: HashMap<Elem, usize> = elems.iter().enumerate().map(|(i, &e)| (e, i)).collect();
-        // (输入边, 原边 id, 原边方向是否与 LEdge 相反)
+        // 每个复合子图的锚点：优先是它直接包含的第一个节点，否则是最先出现的后代元素。
+        let mut anchor: Vec<Option<usize>> = vec![None; groups_c.len()];
+        for pass in 0..2 {
+            for (i, &(el, gr)) in flat_elems.iter().enumerate() {
+                if pass == 0 {
+                    if let (Elem::Node(_), Some(x)) = (el, gr)
+                        && anchor[x].is_none()
+                    {
+                        anchor[x] = Some(i);
+                    }
+                    continue;
+                }
+                let mut cur = gr;
+                while let Some(x) = cur {
+                    if anchor[x].is_none() {
+                        anchor[x] = Some(i);
+                    }
+                    cur = groups_c[x].1;
+                }
+            }
+        }
         let mut ledges: Vec<LEdge> = Vec::new();
-        // (原边 id, 原边方向是否与 LEdge 相反, LEdge 起点 / 终点对应的原端点)
+        // (原边 id, 原边方向是否与 LEdge 相反)
         let mut owners: Vec<(usize, bool)> = Vec::new();
-        let mut owner_ends: Vec<(Option<EndRef>, Option<EndRef>)> = Vec::new();
+        // 两端若是复合子图：画的时候在它的边框处截断。
+        let mut clips: Vec<(Option<usize>, Option<usize>)> = Vec::new();
         let mut loops: Vec<(usize, usize)> = Vec::new(); // (元素, 边)
+        let open_group = |e: EndRef| match e {
+            EndRef::Cluster(c) => flat.get(&(c + 1)).copied().flatten(),
+            EndRef::Node(_) => None,
+        };
         for (i, info) in self.info.iter().enumerate() {
-            if info.skip || info.lca != g {
+            if info.skip || !flat.contains_key(&info.lca) {
                 continue;
             }
             let e = &self.chart.edges[i];
             if info.self_loop {
-                if let EndRef::Node(n) = e.from {
-                    loops.push((index[&Elem::Node(n)], i));
+                if let EndRef::Node(n) = e.from
+                    && let Some(&v) = index.get(&Elem::Node(n))
+                {
+                    loops.push((v, i));
                 }
                 continue;
             }
-            let (Some(a), Some(b)) = (self.rep(g, e.from), self.rep(g, e.to)) else {
+            let (Some(a), Some(b)) = (
+                self.rep_flat(&flat, &index, &anchor, e.from),
+                self.rep_flat(&flat, &index, &anchor, e.to),
+            ) else {
                 continue;
             };
-            let (a, b) = (index[&a], index[&b]);
             if a == b {
                 continue;
             }
@@ -510,96 +659,60 @@ impl Ctx<'_> {
                     .map(|(_, s)| odd_cross(grid, frame_size(dir, s.w, s.h))),
             });
             owners.push((i, false));
-            owner_ends.push((Some(e.from), Some(e.to)));
+            clips.push((open_group(e.from), open_group(e.to)));
         }
-        for (k, p) in ports.iter().enumerate() {
-            let e = &self.chart.edges[p.edge];
-            // 内侧端点：本图在起点一侧时是起点。
-            let info = &self.info[p.edge];
-            let pos = info.chain.iter().position(|&x| x == g).unwrap_or(0);
-            let lca_pos = info.chain.iter().position(|&x| x == info.lca).unwrap_or(0);
-            let source_side = pos < lca_pos;
-            let inner = if source_side { e.from } else { e.to };
-            let Some(r) = self.rep(g, inner) else {
-                continue;
-            };
-            let (pi, ri) = (index[&Elem::Port(k)], index[&r]);
-            if p.inbound {
-                ledges.push(LEdge {
-                    from: pi,
-                    to: ri,
-                    minlen: 1,
-                    label: None,
-                });
-                owner_ends.push((None, Some(inner)));
-            } else {
-                ledges.push(LEdge {
-                    from: ri,
-                    to: pi,
-                    minlen: 1,
-                    label: None,
-                });
-                owner_ends.push((Some(inner), None));
-            }
-            // LEdge 方向（层序）与原边方向是否相反。
-            owners.push((
-                p.edge,
-                (source_side && p.inbound) || (!source_side && !p.inbound),
-            ));
-        }
-        let kinds: Vec<LNode> = elems
+        // 复合子图：cross 方向内边距（标题在屏幕上方：TB / BT 是 rank 方向，LR / RL 是 cross 起始一侧）。
+        let sp = m.spacing();
+        let (pad, pad_top) = (sp.cluster_pad, sp.cluster_pad_top);
+        let groups: Vec<Group> = groups_c
             .iter()
-            .map(|e| LNode {
-                cross: 0.0,
-                rank: 0.0,
-                kind: match e {
-                    Elem::Port(k) if ports[*k].inbound => Kind::InPort,
-                    Elem::Port(_) => Kind::OutPort,
-                    _ => Kind::Real,
-                },
+            .map(|&(c, parent)| {
+                let (_, ts) = self.cluster_title(c);
+                if dir.horizontal() {
+                    Group {
+                        parent,
+                        pad: (pad_top, pad),
+                        min_cross: pad_top + pad,
+                    }
+                } else {
+                    Group {
+                        parent,
+                        pad: (pad, pad),
+                        min_cross: self.title_need(ts),
+                    }
+                }
             })
             .collect();
-        let ranking = layered::rank(&kinds, &ledges);
-        // ---- 子图递归 ----
+        // rank 方向的内边距：(起始, 末尾)。
+        let rank_pad = match dir {
+            Direction::TB => (pad_top, pad),
+            Direction::BT => (pad, pad_top),
+            Direction::LR | Direction::RL => (pad, pad),
+        };
+        let kinds: Vec<LNode> = elem_group
+            .iter()
+            .map(|&gr| LNode {
+                cross: 0.0,
+                rank: 0.0,
+                kind: Kind::Real,
+                group: gr,
+            })
+            .collect();
+        let ranking = layered::rank(&kinds, &ledges, &groups);
+        // ---- 原子子图递归 ----
+        // 与 mermaid 一致：原子子图单独布局，方向用自己的 `direction`，没写时与所在的图交替
+        // （TB → LR，其余 → TB）。
         let mut child_blocks: HashMap<usize, (Block, Direction)> = HashMap::new();
         for (ei, &el) in elems.iter().enumerate() {
             let Elem::Cluster(c) = el else { continue };
-            let mut reqs = Vec::new();
-            for (li, le) in ledges.iter().enumerate() {
-                let (edge, _) = owners[li];
-                if le.from != ei && le.to != ei {
-                    continue;
-                }
-                // 端点就是这个子图本身：接在边框上，不进子图。
-                let end = if le.from == ei {
-                    owner_ends[li].0
+            let cdir = self.chart.clusters[c]
+                .direction
+                .unwrap_or(if dir == Direction::TB {
+                    Direction::LR
                 } else {
-                    owner_ends[li].1
-                };
-                if end == Some(EndRef::Cluster(c)) {
-                    continue;
-                }
-                let tail = if ranking.reversed[li] { le.to } else { le.from };
-                reqs.push(PortReq {
-                    edge,
-                    inbound: tail != ei,
+                    Direction::TB
                 });
-            }
-            // 与 mermaid 一致：子图与外面没有任何边相连时单独布局，方向用自己的 `direction`，
-            // 没写时与父图交替（父图 TB → LR，其余 → TB）；有边进出时沿用父图方向。
-            let connected = ledges.iter().any(|le| le.from == ei || le.to == ei);
-            let cdir = if connected {
-                dir
-            } else {
-                self.chart.clusters[c]
-                    .direction
-                    .unwrap_or(if dir == Direction::TB {
-                        Direction::LR
-                    } else {
-                        Direction::TB
-                    })
-            };
-            let block = self.lay(c + 1, cdir, &reqs)?;
+            let block = self.lay(c + 1, cdir)?;
             child_blocks.insert(ei, (block, cdir));
         }
         // ---- 尺寸 ----
@@ -644,12 +757,12 @@ impl Ctx<'_> {
                         let (b, _) = &child_blocks[&i];
                         frame_size(dir, b.w, b.h)
                     }
-                    Elem::Port(_) => (line_w, 0.0),
                 };
                 LNode {
                     cross: c + loop_extra[i],
                     rank: r,
-                    kind: kinds[i].kind,
+                    kind: Kind::Real,
+                    group: elem_group[i],
                 }
             })
             .collect();
@@ -660,7 +773,7 @@ impl Ctx<'_> {
             order_iters: if elems.len() > 400 { 8 } else { 24 },
         };
         let budget = self.budget;
-        let Some(lay) = layered::build(lnodes, &ledges, ranking, &params, budget) else {
+        let Some(lay) = layered::build(lnodes, &ledges, ranking, &groups, &params, budget) else {
             return Err(Error::at(0, 0, "diagram is too large to lay out")
                 .hint("split it into smaller diagrams, or shorten long edges"));
         };
@@ -708,27 +821,10 @@ impl Ctx<'_> {
                             list.len(),
                             Some(self.chart.nodes[n].shape),
                         ),
+                        // 原子子图：接在它边框上的边均匀分布。
                         Elem::Cluster(_) => {
-                            // 进出子图内部的边用子图的端口；接在子图本身的边均匀分布。
-                            let (b, _) = &child_blocks[&v];
-                            let fixed: HashMap<usize, f64> = b
-                                .ports
-                                .iter()
-                                .map(|(e, p)| (*e, if dir.horizontal() { p.y } else { p.x }))
-                                .collect();
-                            let spread = self.spread(left_of(v), body_cross(v), list.len(), None);
-                            list.iter()
-                                .enumerate()
-                                .map(|(j, &(ci, _, _))| {
-                                    let edge = self.chain_edge(ci, &owners);
-                                    fixed
-                                        .get(&edge)
-                                        .map(|off| left_of(v) + off)
-                                        .unwrap_or(spread[j])
-                                })
-                                .collect()
+                            self.spread(left_of(v), body_cross(v), list.len(), None)
                         }
-                        Elem::Port(_) => vec![lay.pos[v]; list.len()],
                     }
                 } else {
                     vec![lay.pos[v]; list.len()]
@@ -743,7 +839,14 @@ impl Ctx<'_> {
             }
         }
         // ---- 拉直长边：虚拟节点链能对齐到起点或终点的连接点就对齐 ----
-        let new_pos = straighten(&lay, &mut pin_top, &mut pin_bot, ds.dummy_sep);
+        let new_pos = straighten(
+            &lay,
+            &mut pin_top,
+            &mut pin_bot,
+            ds.dummy_sep,
+            &groups,
+            &params,
+        );
         let lay = layered::Layered {
             pos: new_pos,
             ..lay
@@ -788,8 +891,10 @@ impl Ctx<'_> {
             loop_count[el] += 1;
             let right = left_of(el) + body_cross(el);
             let outer = m.snap_mid(right + m.spacing().self_loop * 0.6 + k as f64 * ds.track_sep);
+            // 回来的点留在节点里（自环很多、节点很窄时挤在一起）。
             let back = m.snap_mid(
-                right - if grid { 1.5 } else { body_cross(el) / 4.0 } - k as f64 * ds.track_sep,
+                (right - if grid { 1.5 } else { body_cross(el) / 4.0 } - k as f64 * ds.track_sep)
+                    .max(left_of(el) + if grid { 0.5 } else { body_cross(el) / 8.0 }),
             );
             let r = lay.rank[el];
             channels[r].add_loop(el, back, outer, (usize::MAX - i, 0));
@@ -821,12 +926,24 @@ impl Ctx<'_> {
             }
             gaps[r] = need;
         }
+        // ---- 复合子图的上下边框层 ----
+        // 框的上沿是上边框层的顶，下沿是下边框层的底：边框层的高度加上里侧的通道不小于内边距；
+        // 框外侧的通道至少留 margin，外面的节点不贴着边框。
+        let margin = m.snap(ds.rank_gap / 2.0).max(line_w);
+        for &(t, b) in &lay.span {
+            if t > 0 {
+                gaps[t - 1] = gaps[t - 1].max(margin);
+            }
+            if b + 1 < nl {
+                gaps[b] = gaps[b].max(margin);
+            }
+        }
+        for &(t, b) in &lay.span {
+            layer_h[t] = layer_h[t].max(line_w).max(rank_pad.0 - gaps[t]);
+            layer_h[b] = layer_h[b].max(line_w).max(rank_pad.1 - gaps[b - 1]);
+        }
         // 相邻两个"真实节点层"之间至少 rank_gap。
-        let is_real_layer = |r: usize| {
-            lay.layers[r]
-                .iter()
-                .any(|&v| v < elems.len() && !matches!(elems[v], Elem::Port(_)))
-        };
+        let is_real_layer = |r: usize| lay.layers[r].iter().any(|&v| v < elems.len());
         let mut last_real: Option<usize> = None;
         for r in 0..nl {
             if is_real_layer(r) {
@@ -846,26 +963,49 @@ impl Ctx<'_> {
             }
         }
         // ---- rank 坐标 ----
-        let mut top = vec![0.0f64; nl];
-        let mut y = 0.0;
-        for r in 0..nl {
-            top[r] = y;
-            y += layer_h[r] + gaps[r];
+        let tops = |layer_h: &[f64]| {
+            let mut top = vec![0.0f64; nl];
+            let mut y = 0.0;
+            for r in 0..nl {
+                top[r] = y;
+                y += layer_h[r] + gaps[r];
+            }
+            (top, y)
+        };
+        let (mut top, mut r_total) = tops(&layer_h);
+        // 左右方向：标题沿 rank 方向写，框不够长时加长下边框层。
+        if dir.horizontal() {
+            let mut order: Vec<usize> = (0..groups_c.len()).collect();
+            order.sort_by_key(|&gi| lay.span[gi].1);
+            for gi in order {
+                let (t, b) = lay.span[gi];
+                let (_, ts) = self.cluster_title(groups_c[gi].0);
+                let extent = top[b] + layer_h[b] - top[t];
+                let need = self.title_need(ts);
+                if extent < need {
+                    layer_h[b] += if grid {
+                        (need - extent).ceil()
+                    } else {
+                        need - extent
+                    };
+                    (top, r_total) = tops(&layer_h);
+                }
+            }
         }
-        let r_total = y;
+        let (top, r_total) = (top, r_total);
         let node_top =
             |v: usize| top[lay.rank[v]] + m.snap((layer_h[lay.rank[v]] - lay.nodes[v].rank) / 2.0);
         let node_bot = |v: usize| node_top(v) + lay.nodes[v].rank;
-        // 竖直穿过的节点（虚拟、标签、端口）上下端取整层。
+        // 竖直穿过的节点（虚拟、标签）上下端取整层。
         let exit_r = |v: usize| {
-            if v < elems.len() && !matches!(elems[v], Elem::Port(_)) {
+            if v < elems.len() {
                 node_bot(v)
             } else {
                 top[lay.rank[v]] + layer_h[lay.rank[v]]
             }
         };
         let entry_r = |v: usize| {
-            if v < elems.len() && !matches!(elems[v], Elem::Port(_)) {
+            if v < elems.len() {
                 node_top(v)
             } else {
                 top[lay.rank[v]]
@@ -882,6 +1022,18 @@ impl Ctx<'_> {
         // ---- 生成图元（层坐标 → 屏幕坐标）----
         let mut block = Block::default();
         let sc = |c: f64, r: f64| to_screen(dir, r_total, c, r);
+        // 复合子图框（外层在前）。
+        let mut group_frames: Vec<Rect> = Vec::with_capacity(groups_c.len());
+        for (gi, &(c, _)) in groups_c.iter().enumerate() {
+            let (t, b) = lay.span[gi];
+            let (lo, hi) = lay.group_cross[gi];
+            let (r0, r1) = (top[t], top[b] + layer_h[b]);
+            let frame = rect_to_screen(dir, r_total, lo, r0, hi - lo, r1 - r0);
+            let (shape, text) = self.frame_prims(c, frame);
+            block.bg.push(shape);
+            block.texts.extend(text);
+            group_frames.push(frame);
+        }
         for (v, &el) in elems.iter().enumerate() {
             let (fc, fr) = (body_cross(v), lay.nodes[v].rank);
             let rect = rect_to_screen(dir, r_total, left_of(v), node_top(v), fc, fr);
@@ -925,7 +1077,6 @@ impl Ctx<'_> {
                     block.texts.append(&mut b.texts);
                     block.segs.append(&mut b.segs);
                 }
-                Elem::Port(_) => {}
             }
         }
         // 边标签。
@@ -979,6 +1130,16 @@ impl Ctx<'_> {
             if reversed {
                 pts.reverse();
             }
+            // 端点是复合子图：画到它的边框为止。
+            let (clip_from, clip_to) = clips[ci];
+            if let Some(x) = clip_from {
+                pts = clip_start(pts, group_frames[x]);
+            }
+            if let Some(x) = clip_to {
+                pts.reverse();
+                pts = clip_start(pts, group_frames[x]);
+                pts.reverse();
+            }
             block.segs.push(Seg {
                 edge,
                 graph: g,
@@ -1024,16 +1185,8 @@ impl Ctx<'_> {
                 });
             }
         }
-        // 本图端口（屏幕坐标，稍后贴到边框上）。
-        let mut port_pts: Vec<(usize, Point, bool)> = Vec::new();
-        for (v, el) in elems.iter().enumerate() {
-            if let Elem::Port(k) = el {
-                let p = sc(lay.pos[v], top[lay.rank[v]]);
-                port_pts.push((ports[*k].edge, p, ports[*k].inbound));
-            }
-        }
         // ---- 外框 ----
-        let bbox = content_bbox(&block, &port_pts, grid);
+        let bbox = content_bbox(&block, grid);
         let (pad, pad_top, pad_bottom) = self.cluster_box_frame();
         if g == 0 {
             let (x0, y0) = (bbox.x, bbox.y);
@@ -1043,13 +1196,7 @@ impl Ctx<'_> {
             return Ok(block);
         }
         let c = g - 1;
-        let cluster = &self.chart.clusters[c];
-        let font = Font::default();
-        let title = match self.max_wrap() {
-            Some(w) => cluster.title.wrapped(w, &|s| m.text_width(s, font)),
-            None => cluster.title.clone(),
-        };
-        let ts = m.label_size(&title, font);
+        let (_, ts) = self.cluster_title(c);
         let on_border = m.spacing().cluster_title_on_border;
         let content_empty = bbox.w <= 0.0 && bbox.h <= 0.0;
         let bbox = if content_empty {
@@ -1061,27 +1208,24 @@ impl Ctx<'_> {
         let mut y0 = bbox.y - pad_top;
         let mut x1 = bbox.right() + pad;
         let mut y1 = bbox.bottom() + pad_bottom;
-        if on_border {
-            // 标题写在上边框上：框至少能放下 ` 标题 ` 加两个角。
-            let need = (ts.w + 4.0).ceil();
-            if x1 - x0 < need {
-                let extra = need - (x1 - x0);
+        // 框至少能放下标题。
+        let need = self.title_need(ts);
+        if x1 - x0 < need {
+            let extra = need - (x1 - x0);
+            if on_border {
                 x0 -= (extra / 2.0).floor();
                 x1 = x0 + need;
-            }
-            if content_empty {
-                y1 = y0 + pad_top + pad_bottom + 1.0;
-            }
-        } else {
-            let need = ts.w + 2.0 * pad;
-            if x1 - x0 < need {
-                let extra = need - (x1 - x0);
+            } else {
                 x0 -= extra / 2.0;
                 x1 += extra / 2.0;
             }
-            if content_empty {
-                y1 = y0 + ts.h + pad_top + pad_bottom;
-            }
+        }
+        if content_empty {
+            y1 = if on_border {
+                y0 + pad_top + pad_bottom + 1.0
+            } else {
+                y0 + ts.h + pad_top + pad_bottom
+            };
         }
         if grid {
             x0 = x0.floor();
@@ -1090,54 +1234,9 @@ impl Ctx<'_> {
             y1 = y1.ceil();
         }
         let frame = Rect::new(x0, y0, x1 - x0, y1 - y0);
-        // 端口贴到边框上。
-        for (edge, p, inbound) in &port_pts {
-            let border = match (dir, inbound) {
-                (Direction::TB, true) | (Direction::BT, false) => Point::new(p.x, frame.y),
-                (Direction::TB, false) | (Direction::BT, true) => Point::new(p.x, frame.bottom()),
-                (Direction::LR, true) | (Direction::RL, false) => Point::new(frame.x, p.y),
-                (Direction::LR, false) | (Direction::RL, true) => Point::new(frame.right(), p.y),
-            };
-            for s in block
-                .segs
-                .iter_mut()
-                .filter(|s| s.edge == *edge && s.graph == g)
-            {
-                for q in [0, s.points.len() - 1] {
-                    let pt = s.points[q];
-                    if (pt.x - p.x).abs() < 1e-6 && (pt.y - p.y).abs() < 1e-6 {
-                        s.points[q] = border;
-                    }
-                }
-            }
-            block.ports.push((*edge, border));
-        }
-        block.bg.insert(
-            0,
-            Prim::Shape {
-                rect: frame,
-                kind: ShapeKind::Cluster,
-                paint: paint(&cluster.style),
-                role: Role::Cluster(c),
-            },
-        );
-        if !title.is_empty() {
-            let rect = if on_border {
-                let w = ts.w + 2.0;
-                Rect::new(m.snap(frame.x + (frame.w - w) / 2.0), frame.y, w, 1.0)
-            } else {
-                Rect::new(frame.x, frame.y + (pad_top - ts.h) / 2.0, frame.w, ts.h)
-            };
-            block.texts.push(Prim::Text {
-                rect,
-                label: title,
-                align: Align::Center,
-                font,
-                color: cluster.style.color,
-                background: on_border,
-                role: Role::Cluster(c),
-            });
-        }
+        let (shape, text) = self.frame_prims(c, frame);
+        block.bg.insert(0, shape);
+        block.texts.extend(text);
         block.translate(-frame.x, -frame.y);
         block.w = frame.w;
         block.h = frame.h;
@@ -1146,11 +1245,6 @@ impl Ctx<'_> {
 
     fn max_wrap(&self) -> Option<f64> {
         self.wrap
-    }
-
-    /// 链对应的原边。
-    fn chain_edge(&self, ci: usize, owners: &[(usize, bool)]) -> usize {
-        owners[ci].0
     }
 
     /// 一侧 n 个连接点的位置（cross 坐标）。
@@ -1200,6 +1294,8 @@ fn straighten(
     pin_top: &mut [Vec<f64>],
     pin_bot: &mut [Vec<f64>],
     gap: f64,
+    groups: &[Group],
+    params: &Params,
 ) -> Vec<f64> {
     let mut pos = lay.pos.clone();
     let mut slot = vec![0usize; pos.len()];
@@ -1220,13 +1316,22 @@ fn straighten(
                 let layer = &lay.layers[lay.rank[v]];
                 let i = slot[v];
                 let half = lay.nodes[v].cross / 2.0;
+                // 邻居是子图边框时按子图的内边距算。
                 let left_ok = i == 0 || {
                     let u = layer[i - 1];
-                    pos[u] + lay.nodes[u].cross / 2.0 + gap <= x - half + 1e-9
+                    if lay.side[u].is_some() {
+                        pos[u] + lay.min_dist(groups, params, u, v) <= x + 1e-9
+                    } else {
+                        pos[u] + lay.nodes[u].cross / 2.0 + gap <= x - half + 1e-9
+                    }
                 };
                 let right_ok = i + 1 >= layer.len() || {
                     let u = layer[i + 1];
-                    pos[u] - lay.nodes[u].cross / 2.0 - gap >= x + half - 1e-9
+                    if lay.side[u].is_some() {
+                        pos[u] - lay.min_dist(groups, params, v, u) >= x - 1e-9
+                    } else {
+                        pos[u] - lay.nodes[u].cross / 2.0 - gap >= x + half - 1e-9
+                    }
                 };
                 left_ok && right_ok
             });
@@ -1243,8 +1348,34 @@ fn straighten(
     pos
 }
 
-/// 内容外接矩形（节点、子图框、标签、边段；端口点也算进去）。
-fn content_bbox(b: &Block, ports: &[(usize, Point, bool)], grid: bool) -> Rect {
+/// 从折线起点（在矩形里）走到第一次离开矩形的地方，截掉前面那段：新起点落在矩形边框上。
+/// 折线只有横竖线段；一直没离开就原样返回。
+fn clip_start(points: Vec<Point>, r: Rect) -> Vec<Point> {
+    let inside = |p: Point| {
+        p.x >= r.x - 1e-6
+            && p.x <= r.right() + 1e-6
+            && p.y >= r.y - 1e-6
+            && p.y <= r.bottom() + 1e-6
+    };
+    for i in 0..points.len().saturating_sub(1) {
+        let (p, q) = (points[i], points[i + 1]);
+        if !inside(p) || inside(q) {
+            continue;
+        }
+        let hit = if (p.y - q.y).abs() < 1e-9 {
+            Point::new(if q.x < r.x { r.x } else { r.right() }, p.y)
+        } else {
+            Point::new(p.x, if q.y < r.y { r.y } else { r.bottom() })
+        };
+        let mut out = vec![hit];
+        out.extend_from_slice(&points[i + 1..]);
+        return out;
+    }
+    points
+}
+
+/// 内容外接矩形（节点、子图框、标签、边段）。
+fn content_bbox(b: &Block, grid: bool) -> Rect {
     // 字符格：折线点画在它所在的格子里，外接矩形按整格算。
     let pt_rect = |p: &Point| {
         if grid {
@@ -1276,9 +1407,6 @@ fn content_bbox(b: &Block, ports: &[(usize, Point, bool)], grid: bool) -> Rect {
                 pt_rect(pt)
             });
         }
-    }
-    for (_, pt, _) in ports {
-        add(Rect::new(pt.x, pt.y, 0.0, 0.0));
     }
     let mut r = r.unwrap_or_default();
     // 线画在格子中心：折线点所在的格子也要包进去。
