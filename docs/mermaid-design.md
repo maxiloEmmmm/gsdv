@@ -340,3 +340,39 @@ GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv �
 3. 边端点不朝节点中心汇聚、曲线控制点来自正交通道而不是 dagre 的点。
 4. 图标 / 图片形状（`icon:` / `img:`）只画文字；mermaid 12 的新语法在参考版本里被拒绝。
 5. 序列图消息的 `wrap:` 前缀；小人类参与者图形尺寸与 mermaid 略有差别。
+
+## 13. Architecture direction (agreed 2026-11-25)
+
+只是方向，这一轮不动代码；之后单独的重构轮按这个分层搬代码，用 §12.2 的 `compare` 对照证明输出不变。
+
+**分层：**
+
+1. **前端**（语言 → 图模型）：
+   - `mermaid`（flowchart、sequence）
+   - 以后加 `g6`（G6 的 JSON spec：nodes / edges / combos）
+2. **`diagram`**：共享的图模型（节点、边、clusters / combos、序列图模型）、几何 IR、文字度量 `Metrics` trait。
+   序列图布局放在这里，因为它不是图布局。
+3. **`graphlayout`**：纯布局算法，不渲染、只依赖 std：现在是分层（dagre 式）+ 复合子图；以后加 force、
+   radial、circular、concentric、grid 与树布局（compactBox、dendrogram、indented、mindmap），对应 @antv/layout。
+4. **后端**：只画几何 IR，不认识 mermaid 或 G6：
+   - `termdiagram`：TUI 字符格
+   - `eguidiagram`：egui 矢量与离屏 PNG
+
+**关系：**
+
+- G2（termchart / eguichart）是兄弟，与 AntV 一样。
+- mermaid 的 pie / xychart / quadrant / sankey 如果以后支持，应当映射成 G2 spec，而不是在 `diagram` 里重写。
+- G6 的交互（拖拽、缩放、折叠、小地图）属于后端，复用 eguichart P7 的交互思路。
+
+**重叠：**
+
+| mermaid | G6 | 关系 |
+|---|---|---|
+| flowchart | graph + dagre 布局 | 共享模型 + 分层布局 |
+| subgraph | combo | 共享 |
+| state / class / ER | node-link | 部分重叠 |
+| mindmap | mindmap / 树布局 | 共享 |
+| sequence、gantt、timeline、gitgraph | — | 只有 mermaid |
+| — | force / radial / circular / concentric / grid、数据映射、大图、交互 | 只有 G6 |
+
+**什么时候用哪个：** mermaid 用来快速用文字写一张图（文档、解释）；G6 用于数据驱动、大规模或需要交互的图。
