@@ -1,27 +1,30 @@
 //! 分层图（Sugiyama）的核心步骤，在"层坐标系"里工作：层沿 rank 轴（向下）排，
 //! 同层节点沿 cross 轴（向右）排。方向变换由调用方做。
 //!
-//! 1. 去环：DFS 找回边并反向。
-//! 2. 分层：最长路径，再把只有出边多的节点往下拉（缩短边长，近似网络单纯形的效果）；
-//!    入口 / 出口端口固定在第一层之前 / 最后一层之后。
+//! 1. 去环：贪心反馈弧集，指向前面的边反向。
+//! 2. 分层：最长路径，再把只有出边多的节点往下拉（缩短边长，近似网络单纯形的效果）。
 //! 3. 长边拆成虚拟节点链；带标签的边在中间那层放一个"标签节点"。
 //! 4. 交叉最小化：重心法上下扫描若干轮 + 相邻交换，保留交叉最少的排列。
 //! 5. cross 坐标：每层按顺序与最小间距约束做加权保序回归（PAV），上下扫描若干轮，长边链权重大
 //!    以拉直。
+//!
+//! 有复合子图（[`Group`]，成员留在本图里、框横跨多层的子图）时，2、4、5 步换成
+//! [`compound`] 里的复合图版本：分层带上下边框层，排序让每个子图在每层连续，坐标让子图的
+//! 左右边框跨层对齐。
+
+mod compound;
 
 /// 节点种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// 真实节点或子图（超级节点）。
+    /// 真实节点或原子子图（超级节点）。
     Real,
-    /// 子图入口端口（固定在最前一层）。
-    InPort,
-    /// 子图出口端口（固定在最后一层）。
-    OutPort,
     /// 长边的虚拟节点。
     Dummy,
     /// 边标签节点。
     Label,
+    /// 复合子图在某一层的左 / 右边框。
+    Border,
 }
 
 /// 节点。
@@ -33,6 +36,8 @@ pub struct LNode {
     pub rank: f64,
     /// 种类。
     pub kind: Kind,
+    /// 所在的复合子图（`None` 是本图）。
+    pub group: Option<usize>,
 }
 
 /// 边（输入）。
@@ -48,12 +53,23 @@ pub struct LEdge {
     pub label: Option<(f64, f64)>,
 }
 
+/// 复合子图：成员留在本图的分层图里，子图框横跨成员所在的层。
+#[derive(Debug, Clone)]
+pub struct Group {
+    /// 父子图（`None` 是本图）。
+    pub parent: Option<usize>,
+    /// cross 方向起始 / 末尾一侧从框外沿到内容的距离（含边框线）。
+    pub pad: (f64, f64),
+    /// 框在 cross 方向的最小宽度（放标题）。
+    pub min_cross: f64,
+}
+
 /// 间距参数。
 #[derive(Debug, Clone, Copy)]
 pub struct Params {
     /// 真实节点之间的间距。
     pub node_sep: f64,
-    /// 涉及虚拟节点 / 端口的间距。
+    /// 涉及虚拟节点的间距。
     pub dummy_sep: f64,
     /// 坐标取整。
     pub grid: bool,
@@ -75,7 +91,7 @@ pub struct Chain {
 /// 结果。
 #[derive(Debug, Clone)]
 pub struct Layered {
-    /// 所有节点（输入节点在前，虚拟节点在后）。
+    /// 所有节点（输入节点在前，然后是虚拟节点，最后是子图边框）。
     pub nodes: Vec<LNode>,
     /// 每个节点的层。
     pub rank: Vec<usize>,
@@ -85,6 +101,19 @@ pub struct Layered {
     pub pos: Vec<f64>,
     /// 每条输入边的链（自环为空链）。
     pub chains: Vec<Chain>,
+    /// 子图边框节点：(子图, 是左边框)。
+    pub side: Vec<Option<(usize, bool)>>,
+    /// 每个复合子图的上 / 下边框层。
+    pub span: Vec<(usize, usize)>,
+    /// 每个复合子图框在 cross 方向的 (左, 右) 外沿。
+    pub group_cross: Vec<(f64, f64)>,
+}
+
+impl Layered {
+    /// 同层相邻的 a（左）、b（右）中心之间的最小距离。
+    pub fn min_dist(&self, groups: &[Group], p: &Params, a: usize, b: usize) -> f64 {
+        compound::dist(&self.nodes, &self.side, groups, p, a, b)
+    }
 }
 
 /// 分层结果：每条边是否反向、每个节点的层。
@@ -94,13 +123,25 @@ pub struct Ranking {
     pub reversed: Vec<bool>,
     /// 每个节点的层。
     pub rank: Vec<usize>,
+    /// 每条边标签节点所在的层（`None` 时取两端中间）。
+    pub label_rank: Vec<Option<usize>>,
+    /// 每个复合子图的上 / 下边框层。
+    pub span: Vec<(usize, usize)>,
 }
 
-/// 去环 + 分层（只看节点种类，不看尺寸）。
-pub fn rank(nodes: &[LNode], edges: &[LEdge]) -> Ranking {
+/// 去环 + 分层（只看节点种类与所在子图，不看尺寸）。
+pub fn rank(nodes: &[LNode], edges: &[LEdge], groups: &[Group]) -> Ranking {
     let reversed = break_cycles(nodes.len(), edges);
+    if !groups.is_empty() {
+        return compound::rank(nodes, edges, groups, reversed);
+    }
     let rank = assign_ranks(nodes, edges, &reversed);
-    Ranking { reversed, rank }
+    Ranking {
+        reversed,
+        rank,
+        label_rank: vec![None; edges.len()],
+        span: Vec::new(),
+    }
 }
 
 /// 一步完成（测试用）。
@@ -108,25 +149,32 @@ pub fn rank(nodes: &[LNode], edges: &[LEdge]) -> Ranking {
 pub fn layout(
     nodes: Vec<LNode>,
     edges: &[LEdge],
+    groups: &[Group],
     params: &Params,
     max_nodes: usize,
 ) -> Option<Layered> {
-    let r = rank(&nodes, edges);
-    build(nodes, edges, r, params, max_nodes)
+    let r = rank(&nodes, edges, groups);
+    build(nodes, edges, r, groups, params, max_nodes)
 }
 
-/// 拆长边、排序、定 cross 坐标；`max_nodes` 限制节点总数（含虚拟节点，超过返回 `None`）。
+/// 拆长边、排序、定 cross 坐标；`max_nodes` 限制节点总数（含虚拟节点与子图边框，超过返回 `None`）。
 pub fn build(
     nodes: Vec<LNode>,
     edges: &[LEdge],
     ranking: Ranking,
+    groups: &[Group],
     params: &Params,
     max_nodes: usize,
 ) -> Option<Layered> {
-    let reversed = ranking.reversed;
+    let Ranking {
+        reversed,
+        rank,
+        label_rank,
+        span,
+    } = ranking;
     // 拆长边。
     let mut all = nodes;
-    let mut rank = ranking.rank;
+    let mut rank = rank;
     let mut chains = Vec::with_capacity(edges.len());
     for (i, e) in edges.iter().enumerate() {
         if e.from == e.to {
@@ -145,7 +193,14 @@ pub fn build(
         let (ra, rb) = (rank[a], rank[b]);
         let mut path = vec![a];
         let mut label = None;
-        let mid = ra + (rb - ra) / 2;
+        let mid = label_rank[i]
+            .filter(|&r| r > ra && r < rb)
+            .unwrap_or(ra + (rb - ra) / 2);
+        let on_path = if groups.is_empty() || rb <= ra + 1 {
+            Vec::new()
+        } else {
+            compound::chain_groups(groups, &span, all[a].group, all[b].group, ra + 1..rb)
+        };
         for r in ra + 1..rb {
             if all.len() >= max_nodes {
                 return None;
@@ -160,6 +215,7 @@ pub fn build(
                 cross: c,
                 rank: h,
                 kind: if is_label { Kind::Label } else { Kind::Dummy },
+                group: on_path.get(r - ra - 1).copied().flatten(),
             });
             rank.push(r);
             if is_label {
@@ -174,26 +230,64 @@ pub fn build(
             label,
         });
     }
+    // 复合子图每层的左右边框。
+    let mut side: Vec<Option<(usize, bool)>> = vec![None; all.len()];
+    for (x, &(t, b)) in span.iter().enumerate() {
+        for r in t..=b {
+            for left in [true, false] {
+                if all.len() >= max_nodes {
+                    return None;
+                }
+                all.push(LNode {
+                    cross: if params.grid { 1.0 } else { 0.0 },
+                    rank: 0.0,
+                    kind: Kind::Border,
+                    group: Some(x),
+                });
+                rank.push(r);
+                side.push(Some((x, left)));
+            }
+        }
+    }
     let layer_count = rank.iter().copied().max().map(|m| m + 1).unwrap_or(0);
     let mut layers = vec![Vec::new(); layer_count];
     // 初始顺序：按输入顺序做 DFS，使相连的节点相邻。
     let order0 = initial_order(&all, &chains, &rank);
-    for v in order0 {
+    for &v in &order0 {
         layers[rank[v]].push(v);
     }
     let (up, down) = adjacency(all.len(), &chains);
-    order_layers(&mut layers, &up, &down, params.order_iters);
-    let pos = coordinates(&all, &layers, &up, &down, params);
+    let pos = if groups.is_empty() {
+        order_layers(&mut layers, &up, &down, params.order_iters, None);
+        coordinates(&all, &layers, &up, &down, params)
+    } else {
+        let mut cx = compound::Compound::new(groups, &span, &all, &side, params, &rank, &order0);
+        order_layers(&mut layers, &up, &down, params.order_iters, Some(&mut cx));
+        cx.coordinates(&layers, &up, &down)
+            .unwrap_or_else(|| coordinates(&all, &layers, &up, &down, params))
+    };
+    let mut group_cross = vec![(f64::INFINITY, f64::NEG_INFINITY); span.len()];
+    for (v, s) in side.iter().enumerate() {
+        let Some((x, left)) = *s else { continue };
+        let gc = &mut group_cross[x];
+        if left {
+            gc.0 = gc.0.min(pos[v] - all[v].cross / 2.0);
+        } else {
+            gc.1 = gc.1.max(pos[v] + all[v].cross / 2.0);
+        }
+    }
     Some(Layered {
         nodes: all,
         rank,
         layers,
         pos,
         chains,
+        side,
+        span,
+        group_cross,
     })
 }
 
-/// 去环（Eades–Lin–Smyth 贪心反馈弧集）：反复摘掉汇点（放到序列末尾）与源点（放到开头），
 /// 都没有时摘出度减入度最大的节点；按得到的序列，指向前面的边反向。平手按输入顺序，结果确定。
 fn break_cycles(n: usize, edges: &[LEdge]) -> Vec<bool> {
     let mut out_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
@@ -262,7 +356,7 @@ fn break_cycles(n: usize, edges: &[LEdge]) -> Vec<bool> {
         .collect()
 }
 
-/// 分层：最长路径 + 向下拉；端口固定在两端。
+/// 分层：最长路径 + 向下拉。
 fn assign_ranks(nodes: &[LNode], edges: &[LEdge], reversed: &[bool]) -> Vec<usize> {
     let n = nodes.len();
     let mut succ: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
@@ -322,22 +416,6 @@ fn assign_ranks(nodes: &[LNode], edges: &[LEdge], reversed: &[bool]) -> Vec<usiz
                     rank[v] = lowest;
                 }
             }
-        }
-    }
-    // 端口固定：入口在最前，出口在最后。
-    let real: Vec<i64> = (0..n)
-        .filter(|&v| matches!(nodes[v].kind, Kind::Real))
-        .map(|v| rank[v])
-        .collect();
-    let (lo, hi) = (
-        real.iter().copied().min().unwrap_or(0),
-        real.iter().copied().max().unwrap_or(0),
-    );
-    for v in 0..n {
-        match nodes[v].kind {
-            Kind::InPort => rank[v] = lo - 1,
-            Kind::OutPort => rank[v] = hi + 1,
-            _ => {}
         }
     }
     let min = rank.iter().copied().min().unwrap_or(0);
@@ -444,10 +522,21 @@ fn refresh_pos(layers: &[Vec<usize>], pos_of: &mut [usize]) {
     }
 }
 
-fn order_layers(layers: &mut [Vec<usize>], up: &[Vec<usize>], down: &[Vec<usize>], iters: usize) {
+fn order_layers(
+    layers: &mut [Vec<usize>],
+    up: &[Vec<usize>],
+    down: &[Vec<usize>],
+    iters: usize,
+    mut cx: Option<&mut compound::Compound>,
+) {
     let n = up.len();
     let mut pos_of = vec![0usize; n];
     refresh_pos(layers, &mut pos_of);
+    // 复合图：先把初始顺序整理成"每个子图在每层连续"。
+    if let Some(cx) = cx.as_deref_mut() {
+        cx.end_sweep(false);
+        rearrange(layers, cx, &mut pos_of);
+    }
     let mut best = layers.to_vec();
     let mut best_cross = total_crossings(layers, down, &pos_of);
     if best_cross == 0 {
@@ -464,7 +553,7 @@ fn order_layers(layers: &mut [Vec<usize>], up: &[Vec<usize>], down: &[Vec<usize>
         for li in idx {
             let nbrs = if downward { up } else { down };
             let layer = &mut layers[li];
-            let mut keyed: Vec<(f64, usize, usize)> = layer
+            let mut keyed: Vec<(f64, f64, usize)> = layer
                 .iter()
                 .enumerate()
                 .map(|(i, &v)| {
@@ -482,16 +571,29 @@ fn order_layers(layers: &mut [Vec<usize>], up: &[Vec<usize>], down: &[Vec<usize>
                             (ps[m / 2 - 1] + ps[m / 2]) as f64 / 2.0
                         }
                     };
-                    (b, i, v)
+                    (b, if ns.is_empty() { 0.0 } else { 1.0 }, v)
                 })
                 .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            for (i, &(_, _, v)) in keyed.iter().enumerate() {
-                layer[i] = v;
+            if let Some(cx) = cx.as_deref_mut() {
+                cx.arrange(li, layer, &keyed, &pos_of);
+            } else {
+                keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(pos_of[a.2].cmp(&pos_of[b.2])));
+                for (i, &(_, _, v)) in keyed.iter().enumerate() {
+                    layer[i] = v;
+                }
+            }
+            for (i, &v) in layer.iter().enumerate() {
                 pos_of[v] = i;
             }
         }
-        transpose(layers, up, down, &mut pos_of);
+        // 兄弟子图的全局顺序变了：所有层按新顺序重排（层内其余顺序不变）。
+        if let Some(cx) = cx.as_deref_mut()
+            && cx.end_sweep(true)
+        {
+            rearrange(layers, cx, &mut pos_of);
+        }
+        let can_swap = |a: usize, b: usize| cx.as_deref().is_none_or(|cx| cx.can_swap(a, b));
+        transpose(layers, up, down, &mut pos_of, &can_swap);
         let c = total_crossings(layers, down, &pos_of);
         if c < best_cross {
             best_cross = c;
@@ -510,12 +612,29 @@ fn order_layers(layers: &mut [Vec<usize>], up: &[Vec<usize>], down: &[Vec<usize>
     layers.clone_from_slice(&best);
 }
 
+/// 复合图：按当前顺序重新分级排列每一层（只调整子图的连续性与兄弟子图的顺序）。
+fn rearrange(layers: &mut [Vec<usize>], cx: &mut compound::Compound, pos_of: &mut [usize]) {
+    for (li, layer) in layers.iter_mut().enumerate() {
+        let keyed: Vec<(f64, f64, usize)> = layer
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (i as f64, 0.0, v))
+            .collect();
+        cx.arrange(li, layer, &keyed, pos_of);
+        for (i, &v) in layer.iter().enumerate() {
+            pos_of[v] = i;
+        }
+    }
+    cx.end_sweep(false);
+}
+
 /// 相邻交换：交换后与上下两层的交叉都不增加且总数减少就换。
 fn transpose(
     layers: &mut [Vec<usize>],
     up: &[Vec<usize>],
     down: &[Vec<usize>],
     pos_of: &mut [usize],
+    can_swap: &dyn Fn(usize, usize) -> bool,
 ) {
     let pair_cross = |a: usize, b: usize, nbrs: &[Vec<usize>], pos_of: &[usize]| -> usize {
         // a 在 b 左边时，a、b 的邻边之间的交叉数。
@@ -537,6 +656,9 @@ fn transpose(
             }
             for i in 0..layer.len().saturating_sub(1) {
                 let (a, b) = (layer[i], layer[i + 1]);
+                if !can_swap(a, b) {
+                    continue;
+                }
                 let before = pair_cross(a, b, up, pos_of) + pair_cross(a, b, down, pos_of);
                 let after = pair_cross(b, a, up, pos_of) + pair_cross(b, a, down, pos_of);
                 if after < before {
@@ -584,7 +706,9 @@ fn pav(t: &[f64], w: &[f64]) -> Vec<f64> {
 
 fn sep(nodes: &[LNode], a: usize, b: usize, p: &Params) -> f64 {
     let gap = match (nodes[a].kind, nodes[b].kind) {
-        (Kind::Real | Kind::Label, Kind::Real | Kind::Label) => p.node_sep,
+        (Kind::Real | Kind::Label | Kind::Border, Kind::Real | Kind::Label | Kind::Border) => {
+            p.node_sep
+        }
         _ => p.dummy_sep,
     };
     (nodes[a].cross + nodes[b].cross) / 2.0 + gap
@@ -592,17 +716,16 @@ fn sep(nodes: &[LNode], a: usize, b: usize, p: &Params) -> f64 {
 
 /// 按顺序与间距放置一层，使每个节点尽量靠近 `desired`。
 fn place_layer(
-    nodes: &[LNode],
     layer: &[usize],
     desired: &[f64],
     weight: &[f64],
-    p: &Params,
+    dist: &dyn Fn(usize, usize) -> f64,
 ) -> Vec<f64> {
     let mut offs = Vec::with_capacity(layer.len());
     let mut s = 0.0;
     for i in 0..layer.len() {
         if i > 0 {
-            s += sep(nodes, layer[i - 1], layer[i], p);
+            s += dist(layer[i - 1], layer[i]);
         }
         offs.push(s);
     }
@@ -676,7 +799,7 @@ fn coordinates(
                 weight.push(0.05);
             }
         }
-        let placed = place_layer(nodes, l, &desired, &weight, p);
+        let placed = place_layer(l, &desired, &weight, &|a, b| sep(nodes, a, b, p));
         for (&v, x) in l.iter().zip(placed) {
             pos[v] = x;
         }
@@ -736,6 +859,7 @@ mod tests {
             cross: c,
             rank: 3.0,
             kind: Kind::Real,
+            group: None,
         }
     }
 
@@ -761,7 +885,7 @@ mod tests {
     fn cycles_are_broken_and_ranks_follow_edges() {
         let nodes = vec![real(5.0), real(5.0), real(5.0)];
         let edges = vec![edge(0, 1), edge(1, 2), edge(2, 0)];
-        let l = layout(nodes, &edges, &params(), 1000).unwrap();
+        let l = layout(nodes, &edges, &[], &params(), 1000).unwrap();
         assert!(l.rank[0] < l.rank[1] && l.rank[1] < l.rank[2]);
         assert!(l.chains[2].reversed);
     }
@@ -771,7 +895,7 @@ mod tests {
         let nodes = vec![real(5.0), real(5.0), real(5.0)];
         let mut e = vec![edge(0, 1), edge(1, 2), edge(0, 2)];
         e[2].label = Some((4.0, 1.0));
-        let l = layout(nodes, &e, &params(), 1000).unwrap();
+        let l = layout(nodes, &e, &[], &params(), 1000).unwrap();
         let chain = &l.chains[2];
         assert_eq!(chain.nodes.len(), 5);
         let label = chain.label.unwrap();
@@ -782,7 +906,7 @@ mod tests {
     fn nodes_in_a_layer_do_not_overlap() {
         let nodes: Vec<LNode> = (0..6).map(|_| real(7.0)).collect();
         let edges = vec![edge(0, 1), edge(0, 2), edge(0, 3), edge(0, 4), edge(0, 5)];
-        let l = layout(nodes, &edges, &params(), 1000).unwrap();
+        let l = layout(nodes, &edges, &[], &params(), 1000).unwrap();
         for layer in &l.layers {
             for w in layer.windows(2) {
                 let (a, b) = (w[0], w[1]);
@@ -797,7 +921,7 @@ mod tests {
         // 0→3, 1→2 画成两层时交叉；排序后应为 0 交叉。
         let nodes: Vec<LNode> = (0..4).map(|_| real(3.0)).collect();
         let edges = vec![edge(0, 3), edge(1, 2), edge(0, 2)];
-        let l = layout(nodes, &edges, &params(), 1000).unwrap();
+        let l = layout(nodes, &edges, &[], &params(), 1000).unwrap();
         let mut pos_of = vec![0; l.nodes.len()];
         refresh_pos(&l.layers, &mut pos_of);
         let (_, down) = adjacency(l.nodes.len(), &l.chains);
