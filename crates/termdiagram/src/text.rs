@@ -342,7 +342,11 @@ pub fn decode_entities(s: &str) -> String {
             body
         };
         let skip = tail.len() - body.len();
-        if let Some(semi) = body[..body.len().min(12)].find(';') {
+        let mut window = body.len().min(12);
+        while !body.is_char_boundary(window) {
+            window -= 1;
+        }
+        if let Some(semi) = body[..window].find(';') {
             let name = &body[..semi];
             let numeric_html = lead == b'&' && tail[1..].starts_with('#');
             if let Some(ch) = entity(name, lead == b'&' && !numeric_html) {
@@ -400,6 +404,16 @@ mod tests {
 
     fn texts(l: &Label) -> Vec<String> {
         l.line_texts()
+    }
+
+    #[test]
+    fn entity_scan_stops_on_char_boundaries() {
+        // 找 `;` 的窗口（12 字节）不能切在多字节字符中间（随机输入测试找到的 panic）。
+        assert_eq!(
+            decode_entities("&amp;\t<--> \u{200b} }"),
+            "&\t<--> \u{200b} }"
+        );
+        assert_eq!(decode_entities("#图图图图;"), "#图图图图;");
     }
 
     #[test]
