@@ -891,8 +891,10 @@ impl Ctx<'_> {
             loop_count[el] += 1;
             let right = left_of(el) + body_cross(el);
             let outer = m.snap_mid(right + m.spacing().self_loop * 0.6 + k as f64 * ds.track_sep);
+            // 回来的点留在节点里（自环很多、节点很窄时挤在一起）。
             let back = m.snap_mid(
-                right - if grid { 1.5 } else { body_cross(el) / 4.0 } - k as f64 * ds.track_sep,
+                (right - if grid { 1.5 } else { body_cross(el) / 4.0 } - k as f64 * ds.track_sep)
+                    .max(left_of(el) + if grid { 0.5 } else { body_cross(el) / 8.0 }),
             );
             let r = lay.rank[el];
             channels[r].add_loop(el, back, outer, (usize::MAX - i, 0));

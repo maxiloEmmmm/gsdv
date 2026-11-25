@@ -551,3 +551,277 @@ fn isolated_subgraphs_alternate_direction_like_mermaid() {
     assert!(n("x").bottom() <= n("y").y, "s 交替成 TB");
     assert!(n("p").right() <= n("q").x, "t 用自己的 LR");
 }
+
+/// 比 `check` 更严的子图不变量：不属于子图的节点不碰子图框；没有祖先关系的两个子图框不相交。
+fn cluster_membership_issues(f: &Flowchart, g: &Geometry) -> Vec<String> {
+    let mut node_rect = vec![None; f.nodes.len()];
+    let mut cluster_rect = vec![None; f.clusters.len()];
+    for p in &g.prims {
+        if let Prim::Shape { rect, role, .. } = p {
+            match role {
+                Role::Node(n) => node_rect[*n] = Some(*rect),
+                Role::Cluster(c) => cluster_rect[*c] = Some(*rect),
+                _ => {}
+            }
+        }
+    }
+    let ancestors = |mut cur: Option<usize>| {
+        let mut out = Vec::new();
+        while let Some(c) = cur {
+            out.push(c);
+            cur = f.clusters[c].parent;
+        }
+        out
+    };
+    let mut out = Vec::new();
+    for (c, cr) in cluster_rect.iter().enumerate() {
+        let Some(cr) = cr else { continue };
+        for (n, nr) in node_rect.iter().enumerate() {
+            let Some(nr) = nr else { continue };
+            if !ancestors(f.node_cluster[n]).contains(&c) && cr.overlaps(nr) {
+                out.push(format!(
+                    "node `{}` is inside subgraph `{}`",
+                    f.nodes[n].id, f.clusters[c].id
+                ));
+            }
+        }
+        for (d, dr) in cluster_rect.iter().enumerate().skip(c + 1) {
+            let Some(dr) = dr else { continue };
+            let related = ancestors(Some(d)).contains(&c) || ancestors(Some(c)).contains(&d);
+            if !related && cr.overlaps(dr) {
+                out.push(format!(
+                    "subgraphs `{}` and `{}` overlap",
+                    f.clusters[c].id, f.clusters[d].id
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// 语料全量检查（需要 /tmp/mermaid-corpus，手动跑）。
+#[test]
+#[ignore]
+fn corpus_cluster_membership() {
+    let mut bad = 0;
+    let mut files: Vec<_> = std::fs::read_dir("/tmp/mermaid-corpus/flowchart")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    for p in files {
+        let src = std::fs::read_to_string(&p).unwrap();
+        let Ok(parsed) = crate::parse(&src) else {
+            continue;
+        };
+        let Diagram::Flowchart(f) = &parsed.diagram else {
+            continue;
+        };
+        let cells = CellMetrics::comfortable();
+        let pixels = PixelMetrics::new(14.0);
+        for (name, m) in [
+            ("cells", &cells as &dyn crate::metrics::Metrics),
+            ("pixels", &pixels),
+        ] {
+            let Ok(g) = crate::layout(&parsed, m, &LayoutOptions::default()) else {
+                continue;
+            };
+            let mut issues = cluster_membership_issues(f, &g);
+            issues.extend(check::flowchart_issues(f, &g));
+            if !issues.is_empty() {
+                bad += 1;
+                println!(
+                    "{} {name}: {:?}",
+                    p.display(),
+                    &issues[..issues.len().min(3)]
+                );
+            }
+        }
+    }
+    assert_eq!(bad, 0);
+}
+
+// ---- 复合子图（有边跨过边框的子图）----
+
+/// 三种度量下布局，检查所有不变量，返回字符格（comfortable）的结果。
+fn lay_all_metrics(src: &str) -> (Flowchart, Geometry) {
+    let parsed = crate::parse(src).unwrap();
+    let Diagram::Flowchart(f) = &parsed.diagram else {
+        unreachable!()
+    };
+    let cells = CellMetrics::comfortable();
+    let compact = CellMetrics::compact();
+    let pixels = PixelMetrics::new(14.0);
+    let mut first = None;
+    for (name, m) in [
+        ("cells", &cells as &dyn crate::metrics::Metrics),
+        ("compact", &compact),
+        ("pixels", &pixels),
+    ] {
+        let g = crate::layout(&parsed, m, &LayoutOptions::default()).unwrap();
+        let mut issues = check::flowchart_issues(f, &g);
+        issues.extend(cluster_membership_issues(f, &g));
+        if m.spacing().grid {
+            issues.extend(check::grid_issues(&g));
+        }
+        assert!(issues.is_empty(), "{name}: {issues:?}\n{src}");
+        first.get_or_insert(g);
+    }
+    (f.clone(), first.unwrap())
+}
+
+fn cluster_rects(f: &Flowchart, g: &Geometry) -> std::collections::HashMap<String, Rect> {
+    g.prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Shape {
+                rect,
+                role: Role::Cluster(c),
+                ..
+            } => Some((f.clusters[*c].id.clone(), *rect)),
+            _ => None,
+        })
+        .collect()
+}
+
+const CORPUS_098: &str = "flowchart DIR\n c1-->a2\n subgraph one\n a1-->a2\n end\n subgraph two\n b1-->b2\n end\n subgraph three\n c1-->c2\n end";
+
+#[test]
+fn sibling_subgraphs_with_a_cross_edge_sit_side_by_side() {
+    // mermaid 语料 flowchart/098：c1 ∈ three → a2 ∈ one。两个子图并排，c1 与 a1 在同一层，
+    // 边从侧面进 one，而不是把 one 整个压到 three 下面。
+    let (f, g) = lay_all_metrics(&CORPUS_098.replace("DIR", "TB"));
+    let r = node_rects(&g);
+    let n = |id: &str| r[&f.nodes.iter().position(|n| n.id == id).unwrap()];
+    let c = cluster_rects(&f, &g);
+    let (one, three) = (c["one"], c["three"]);
+    assert!(one.right() <= three.x || three.right() <= one.x, "并排");
+    assert!(
+        one.y < three.bottom() && three.y < one.bottom(),
+        "上下有重叠"
+    );
+    assert_eq!(n("c1").y + n("c1").h / 2.0, n("a1").y + n("a1").h / 2.0);
+    assert!(n("a1").bottom() <= n("a2").y && n("c1").bottom() <= n("c2").y);
+    // 先出现的 c1 所在的 three 在左边（mermaid 同样）。
+    assert!(three.right() <= one.x);
+}
+
+#[test]
+fn compound_subgraphs_follow_left_right_direction() {
+    for dir in ["LR", "RL"] {
+        let (f, g) = lay_all_metrics(&CORPUS_098.replace("DIR", dir));
+        let r = node_rects(&g);
+        let n = |id: &str| r[&f.nodes.iter().position(|n| n.id == id).unwrap()];
+        let c = cluster_rects(&f, &g);
+        let (one, three) = (c["one"], c["three"]);
+        assert!(
+            one.bottom() <= three.y || three.bottom() <= one.y,
+            "{dir}: 上下并排"
+        );
+        assert_eq!(
+            n("c1").x + n("c1").w / 2.0,
+            n("a1").x + n("a1").w / 2.0,
+            "{dir}"
+        );
+        if dir == "LR" {
+            assert!(n("a1").right() <= n("a2").x, "{dir}");
+        } else {
+            assert!(n("a2").right() <= n("a1").x, "{dir}");
+        }
+    }
+}
+
+#[test]
+fn cross_subgraph_cycles_keep_clusters_apart() {
+    // a1 → a2 → b1 → b2 → a1：环跨两个子图，只反向一条边，子图互不相交。
+    for dir in ["TB", "BT", "LR", "RL"] {
+        let src = format!(
+            "flowchart {dir}\n subgraph A\n a1-->a2\n end\n subgraph B\n b1-->b2\n end\n a2-->b1\n b2-->a1\n three-->b2\n subgraph C\n c1\n end\n c1-->a1\n b1-->c1"
+        );
+        lay_all_metrics(&src);
+    }
+}
+
+#[test]
+fn nested_compound_subgraphs_contain_their_members() {
+    let src = "flowchart TB
+      subgraph outer [Outer title that is fairly long]
+        subgraph left
+          a1 --> a2
+        end
+        subgraph right
+          b1 -->|label| b2
+        end
+        a2 --> b1
+        m
+      end
+      x --> a1
+      b2 --> y
+      x --> outer
+      outer --> y
+      right --> z
+      y -.-> x
+      a1 & a2 --> z((z))";
+    for dir in ["TB", "BT", "LR", "RL"] {
+        let (f, g) = lay_all_metrics(&src.replace("TB", dir));
+        let c = cluster_rects(&f, &g);
+        for inner in ["left", "right"] {
+            assert!(c["outer"].contains_rect(&c[inner]), "{dir} {inner}");
+        }
+    }
+}
+
+#[test]
+fn edges_to_compound_subgraphs_end_on_their_border() {
+    // `three` 有边跨过边框，是复合子图；接在 three 本身的边画到它的边框为止（flowchart/100）。
+    let src = format!(
+        "{}\n one --> two\n three --> two\n two --> c2",
+        CORPUS_098.replace("DIR", "TB")
+    );
+    let (f, g) = lay_all_metrics(&src);
+    // `two` 只有接在它本身的边，是原子子图，方向与父图交替（mermaid 同样）。
+    let r = node_rects(&g);
+    let n = |id: &str| r[&f.nodes.iter().position(|n| n.id == id).unwrap()];
+    assert!(n("b1").right() <= n("b2").x);
+}
+
+#[test]
+fn random_compound_graphs_keep_all_invariants() {
+    // 确定性的随机图：嵌套子图、跨子图的边、环、标签。
+    let mut seed = 12345u64;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for case in 0..40 {
+        let dir = ["TB", "LR", "BT", "RL"][case % 4];
+        let nodes = 6 + next(10);
+        let mut src = format!("flowchart {dir}\n");
+        let mut open = 0;
+        for i in 0..nodes {
+            if next(3) == 0 && open < 3 {
+                src.push_str(&format!(" subgraph g{case}_{i}\n"));
+                open += 1;
+            }
+            src.push_str(&format!("  n{i}\n"));
+            if open > 0 && next(3) == 0 {
+                src.push_str(" end\n");
+                open -= 1;
+            }
+        }
+        for _ in 0..open {
+            src.push_str(" end\n");
+        }
+        for _ in 0..nodes + next(nodes) {
+            let (a, b) = (next(nodes), next(nodes));
+            if next(5) == 0 {
+                src.push_str(&format!(" n{a} -->|e{b}| n{b}\n"));
+            } else {
+                src.push_str(&format!(" n{a} --> n{b}\n"));
+            }
+        }
+        lay_all_metrics(&src);
+    }
+}

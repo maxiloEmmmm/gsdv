@@ -5,6 +5,7 @@
 //! ```
 //!
 //! - 200 个节点（含子图、带标签的边、长边、回边）的 flowchart 布局 < 50ms。
+//! - 200 个节点分在 20 个（部分嵌套的）子图里、大量跨子图边的复合图 flowchart 布局 < 50ms。
 //! - 300 条消息（含片段、激活、便签）的 sequenceDiagram 布局 < 50ms。
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
@@ -51,6 +52,48 @@ pub fn flowchart_200() -> String {
             s.push_str(&format!("    n{}\n", 20 + g * 40 + k));
         }
         s.push_str("  end\n");
+    }
+    s
+}
+
+/// 复合图：200 个节点分在 20 个子图里（每 5 个里有一个嵌在前一个里），子图内是链，另有
+/// 150 条跨子图的边（含标签与回边），所以子图都是复合子图（成员留在父图里分层）。
+pub fn flowchart_compound_200() -> String {
+    let mut rng = Lcg(23);
+    let mut s = String::from("flowchart TD\n");
+    for g in 0..20u64 {
+        let nested = g % 5 == 4;
+        s.push_str(&format!("  subgraph c{g} [Cluster {g}]\n"));
+        for k in 0..10u64 {
+            let i = g * 10 + k;
+            if k == 0 {
+                s.push_str(&format!("    n{i}[Node {i}]\n"));
+            } else {
+                s.push_str(&format!(
+                    "    n{} --> n{i}[Node {i}]\n",
+                    i - 1 - rng.next(k.min(3))
+                ));
+            }
+        }
+        if !nested {
+            s.push_str("  end\n");
+        }
+        if g % 5 == 3 {
+            // 下一个子图嵌在这个里面。
+            continue;
+        }
+        if nested {
+            s.push_str("  end\n  end\n");
+        }
+    }
+    for e in 0..150u64 {
+        let a = rng.next(200);
+        let b = rng.next(200);
+        if e % 9 == 0 {
+            s.push_str(&format!("  n{a} -->|cross {e}| n{b}\n"));
+        } else {
+            s.push_str(&format!("  n{a} --> n{b}\n"));
+        }
     }
     s
 }
@@ -121,6 +164,23 @@ fn flowchart_200_nodes_lays_out_under_50ms() {
     let full = t.elapsed();
     eprintln!(
         "flowchart 200: layout cells {cells:?}, pixels {pixels:?}; parse + render(100) {full:?}"
+    );
+    assert!(cells < Duration::from_millis(50), "{cells:?}");
+    assert!(pixels < Duration::from_millis(50), "{pixels:?}");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn compound_flowchart_200_nodes_lays_out_under_50ms() {
+    let src = flowchart_compound_200();
+    let cells = median_layout(&src, false);
+    let pixels = median_layout(&src, true);
+    let t = Instant::now();
+    let mut d = TermDiagram::new(&src).unwrap();
+    d.render(100).unwrap();
+    let full = t.elapsed();
+    eprintln!(
+        "compound flowchart 200: layout cells {cells:?}, pixels {pixels:?}; parse + render(100) {full:?}"
     );
     assert!(cells < Duration::from_millis(50), "{cells:?}");
     assert!(pixels < Duration::from_millis(50), "{pixels:?}");
