@@ -58,7 +58,8 @@ pub fn paint(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) {
 
 /// 生成全部 egui 形状（测试直接检查结果）。
 pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) -> Vec<Shape> {
-    let pal = &style.palette;
+    let palette = style.palette_for(geom);
+    let pal = &palette;
     let clip = painter.clip_rect().expand(4.0);
     let mut out = Vec::new();
     let cluster_fills: HashMap<usize, Color32> = geom
@@ -86,7 +87,6 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
             _ => None,
         })
         .collect();
-    let curve = geom.curve;
     for prim in &geom.prims {
         match prim {
             Prim::Shape {
@@ -116,6 +116,7 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
                 if !clip.intersects(bbox) {
                     continue;
                 }
+                let curve = edge_curve(geom, *role);
                 path_prim(
                     &mut out,
                     pts,
@@ -178,6 +179,18 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
         }
     }
     out
+}
+
+/// 一条边画成什么曲线：单条边的设置优先，否则用整张图的。
+pub fn edge_curve(geom: &Geometry, role: Role) -> Curve {
+    match role {
+        Role::Edge(i) => geom
+            .edge_curves
+            .iter()
+            .find(|(e, _)| *e == i)
+            .map_or(geom.curve, |c| c.1),
+        _ => geom.curve,
+    }
 }
 
 fn stroke_width(paint: &g::Paint, base: f32, scale: f32) -> f32 {
@@ -288,6 +301,10 @@ fn shape_prim(
                 .map(|c| mix(pal.bg, rgb(c), 0.45))
                 .unwrap_or(pal.block_fill);
             out.push(Shape::rect_filled(r, radius(2.0), fill));
+        }
+        ShapeKind::Junction => {
+            let d = r.width().min(r.height()).max(6.0 * scale);
+            out.push(Shape::circle_filled(r.center(), d / 2.0, pal.message));
         }
         ShapeKind::NumberBadge => {
             let d = r.width().max(r.height()).max(14.0 * scale);
@@ -590,9 +607,9 @@ fn path_prim(
             continue;
         }
         let back = match marker {
-            Marker::Arrow => arrow * 0.85,
+            Marker::Arrow | Marker::HalfArrow { .. } => arrow * 0.85,
             Marker::Circle => arrow * 0.7,
-            Marker::Cross | Marker::OpenArrow | Marker::None => 0.0,
+            Marker::Cross | Marker::OpenArrow | Marker::HalfStick { .. } | Marker::None => 0.0,
         };
         let seg = (tip - prev).length();
         let cut = back.min(seg * 0.9);
@@ -671,6 +688,26 @@ fn marker_shape(
         Marker::Circle => {
             let r = size * 0.35;
             out.push(Shape::circle_filled(tip - dir * r, r, line.color));
+        }
+        Marker::HalfArrow { top } | Marker::HalfStick { top } => {
+            // 上侧 = 屏幕上方（竖线时左侧）。
+            let up = if normal.y.abs() > 1e-3 {
+                normal * -normal.y.signum()
+            } else {
+                normal * -normal.x.signum()
+            };
+            let side = if top { up } else { -up };
+            let base = tip - dir * size;
+            let barb = base + side * size * 0.42;
+            if matches!(marker, Marker::HalfArrow { .. }) {
+                out.push(Shape::convex_polygon(
+                    vec![tip, barb, base],
+                    line.color,
+                    Stroke::NONE,
+                ));
+            } else {
+                out.push(Shape::line_segment([tip, barb], line));
+            }
         }
         Marker::None => {}
     }

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::{Cluster, Direction, Edge, EndRef, Flowchart, Node, shapes};
 use crate::diag::{Diagnostic, Error, Limits, WarningKind};
-use crate::geom::{LineKind, Marker, NodeShape};
+use crate::geom::{Curve, LineKind, Marker, NodeShape};
 use crate::source::Prepared;
 use crate::style::StyleProps;
 use crate::text::{Label, parse_label};
@@ -95,6 +95,8 @@ struct Parser<'a> {
     /// `class a,b name`。
     class_assign: Vec<(String, Vec<String>)>,
     link_styles: Vec<(Option<Vec<usize>>, StyleProps, usize)>,
+    /// `linkStyle … interpolate X` 与 `e1@{ curve: X }` 给的曲线（`None` = 全部边）。
+    edge_curves: Vec<(Option<usize>, Curve)>,
     /// 节点标签或形状是否显式写过（与子图同名时用来判断）。
     explicit: Vec<bool>,
 }
@@ -130,6 +132,7 @@ impl<'a> Parser<'a> {
             styles: Vec::new(),
             class_assign: Vec::new(),
             link_styles: Vec::new(),
+            edge_curves: Vec::new(),
             explicit: Vec::new(),
         }
     }
@@ -548,13 +551,13 @@ impl<'a> Parser<'a> {
         let rest = self.read_to_stmt_end().trim();
         let (which, mut decl) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         decl = decl.trim();
+        let mut interpolate = None;
         if let Some(after) = decl.strip_prefix("interpolate") {
-            // `interpolate basis` 曲线插值：终端与 GUI 都画正交折线，忽略。
+            // `interpolate basis`：矢量后端按它画曲线，字符格仍是正交折线。
             let after = after.trim_start();
-            decl = after
-                .split_once(char::is_whitespace)
-                .map(|(_, d)| d)
-                .unwrap_or("");
+            let (name, d) = after.split_once(char::is_whitespace).unwrap_or((after, ""));
+            interpolate = Curve::from_mermaid(name.trim_end_matches(';'));
+            decl = d;
         }
         let props = self.style_props(decl, pos);
         let indices = if which == "default" {
@@ -576,6 +579,14 @@ impl<'a> Parser<'a> {
             }
             Some(v)
         };
+        if let Some(curve) = interpolate {
+            match &indices {
+                None => self.edge_curves.push((None, curve)),
+                Some(list) => self
+                    .edge_curves
+                    .extend(list.iter().map(|i| (Some(*i), curve))),
+            }
+        }
         self.link_styles.push((indices, props, pos));
     }
 
@@ -585,18 +596,40 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         // `e1@{ animate: true }`：边的属性（动画、曲线），终端里用不上，整条跳过。
         if let Some(id) = self.read_id() {
-            if self.edge_ids.contains_key(&id) && self.at_props() {
+            if let Some(&edge) = self.edge_ids.get(&id)
+                && self.at_props()
+            {
                 let rest = self.rest();
-                match rest.find('}') {
-                    Some(i) => self.pos += i + 1,
-                    None => self.pos = self.text.len(),
+                let body = match rest.find('}') {
+                    Some(i) => {
+                        self.pos += i + 1;
+                        &rest[2.min(i)..i]
+                    }
+                    None => {
+                        self.pos = self.text.len();
+                        rest.get(2..).unwrap_or("")
+                    }
+                };
+                // `curve: linear` 给矢量后端；`animate` / `animation` 是动画，静态图里没有。
+                let mut ignored = Vec::new();
+                for part in body.split(',') {
+                    let Some((k, v)) = part.split_once(':') else {
+                        continue;
+                    };
+                    let (k, v) = (k.trim(), v.trim().trim_matches(|c| c == '"' || c == '\''));
+                    match (k, Curve::from_mermaid(v)) {
+                        ("curve", Some(c)) => self.edge_curves.push((Some(edge), c)),
+                        _ => ignored.push(k.to_string()),
+                    }
                 }
-                self.warn(
-                    WarningKind::Ignored,
-                    start,
-                    format!("edge properties of `{id}` (animation, curve) are ignored"),
-                    None,
-                );
+                if !ignored.is_empty() {
+                    self.warn(
+                        WarningKind::Ignored,
+                        start,
+                        format!("edge properties of `{id}` ignored: {}", ignored.join(", ")),
+                        None,
+                    );
+                }
                 return Ok(());
             }
             self.pos = start;
@@ -1421,12 +1454,27 @@ impl<'a> Parser<'a> {
                 line: c.line,
             })
             .collect();
+        let mut edge_curves = Vec::new();
+        for (which, curve) in std::mem::take(&mut self.edge_curves) {
+            match which {
+                None => {
+                    edge_curves.clear();
+                    edge_curves.extend((0..edges.len()).map(|i| (i, curve)));
+                }
+                Some(i) if i < edges.len() => {
+                    edge_curves.retain(|(e, _)| *e != i);
+                    edge_curves.push((i, curve));
+                }
+                Some(_) => {}
+            }
+        }
         Ok(Flowchart {
             direction: self.direction,
             nodes,
             node_cluster,
             edges,
             clusters,
+            edge_curves,
         })
     }
 }

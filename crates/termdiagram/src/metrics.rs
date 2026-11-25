@@ -100,6 +100,10 @@ pub struct Spacing {
     pub lifeline_tail: f64,
     /// 标题与图之间的间隔。
     pub title_gap: f64,
+    /// 序列图参与者框的最小宽度（mermaid `sequence.width`，0 表示按文字）。
+    pub actor_min_w: f64,
+    /// 序列图参与者框的最小高度（mermaid `sequence.height`）。
+    pub actor_min_h: f64,
 }
 
 /// 后端度量。
@@ -195,6 +199,8 @@ impl CellMetrics {
                 frag_header: 1.0,
                 lifeline_tail: 1.0,
                 title_gap: 1.0,
+                actor_min_w: 0.0,
+                actor_min_h: 0.0,
             },
             pad_x: 1.0,
         }
@@ -307,6 +313,36 @@ impl Metrics for CellMetrics {
     }
 }
 
+/// 换掉间距的度量（配置里的 `nodeSpacing` / `rankSpacing` 等），其余转发给 `inner`。
+pub struct WithSpacing<'a> {
+    /// 原度量。
+    pub inner: &'a dyn Metrics,
+    /// 新间距。
+    pub spacing: Spacing,
+}
+
+impl Metrics for WithSpacing<'_> {
+    fn text_width(&self, text: &str, font: Font) -> f64 {
+        self.inner.text_width(text, font)
+    }
+
+    fn line_height(&self, font: Font) -> f64 {
+        self.inner.line_height(font)
+    }
+
+    fn spacing(&self) -> &Spacing {
+        &self.spacing
+    }
+
+    fn node_box(&self, shape: NodeShape, text: Size) -> NodeBox {
+        self.inner.node_box(shape, text)
+    }
+
+    fn label_size(&self, label: &Label, font: Font) -> Size {
+        self.inner.label_size(label, font)
+    }
+}
+
 /// 近似的像素度量：字宽按字号估算（拉丁字母 0.6 em，CJK 1 em）。GUI 后端应换成真实的字形测量，
 /// 这里用于测试与没有字体时的预览。
 #[derive(Debug, Clone)]
@@ -317,17 +353,18 @@ pub struct PixelMetrics {
 }
 
 impl PixelMetrics {
-    /// 按正文字号构造（间距随字号缩放，14px 时与 mermaid 默认接近）。
+    /// 按正文字号构造。间距与形状内边距是 mermaid 的默认配置（`flowchart.nodeSpacing` / `rankSpacing` 50、
+    /// `padding` 15、`sequence.width` 150 × `height` 65、`actorMargin` 50 ……），按 16px 字号随字号缩放。
     pub fn new(font_px: f64) -> PixelMetrics {
-        let k = font_px / 14.0;
+        let k = font_px / 16.0;
         PixelMetrics {
             font_px,
             spacing: Spacing {
                 grid: false,
                 node_sep_tb: 50.0 * k,
-                node_sep_lr: 30.0 * k,
+                node_sep_lr: 50.0 * k,
                 dummy_sep_tb: 20.0 * k,
-                dummy_sep_lr: 15.0 * k,
+                dummy_sep_lr: 20.0 * k,
                 rank_gap_tb: 50.0 * k,
                 rank_gap_lr: 50.0 * k,
                 track_sep_tb: 10.0 * k,
@@ -335,26 +372,28 @@ impl PixelMetrics {
                 arrow_tb: 10.0 * k,
                 arrow_lr: 10.0 * k,
                 port_sep: 12.0 * k,
-                edge_label_pad_x: 6.0 * k,
-                edge_label_pad_y: 4.0 * k,
-                cluster_pad: 16.0 * k,
-                cluster_pad_top: 32.0 * k,
+                edge_label_pad_x: 4.0 * k,
+                edge_label_pad_y: 2.0 * k,
+                cluster_pad: 30.0 * k,
+                cluster_pad_top: 48.0 * k,
                 cluster_title_on_border: false,
                 self_loop: 24.0 * k,
                 actor_gap: 50.0 * k,
                 actor_pad_x: 16.0 * k,
                 actor_pad_y: 12.0 * k,
-                msg_gap: 14.0 * k,
+                msg_gap: 20.0 * k,
                 msg_line: 10.0 * k,
                 self_msg_w: 30.0 * k,
                 self_msg_h: 24.0 * k,
                 activation_w: 10.0 * k,
                 note_pad_x: 10.0 * k,
-                note_pad_y: 8.0 * k,
-                frag_pad: 12.0 * k,
+                note_pad_y: 10.0 * k,
+                frag_pad: 10.0 * k,
                 frag_header: 24.0 * k,
-                lifeline_tail: 10.0 * k,
+                lifeline_tail: 20.0 * k,
                 title_gap: 16.0 * k,
+                actor_min_w: 150.0 * k,
+                actor_min_h: 65.0 * k,
             },
         }
     }
@@ -390,8 +429,9 @@ impl Metrics for PixelMetrics {
 
     fn node_box(&self, shape: NodeShape, text: Size) -> NodeBox {
         use NodeShape::*;
-        let k = self.font_px / 14.0;
-        let (px, py) = (15.0 * k, 10.0 * k);
+        // mermaid（classic look）各形状的尺寸：p 是 `flowchart.padding`（15px）。
+        let k = self.font_px / 16.0;
+        let p = 15.0 * k;
         let (tw, th) = (text.w, text.h.max(self.line_height(Font::default())));
         let plain = |w: f64, h: f64| NodeBox {
             size: Size::new(w, h),
@@ -399,34 +439,43 @@ impl Metrics for PixelMetrics {
             text_dy: (h - th) / 2.0,
             text: Size::new(tw, th),
         };
+        // 矮形状（体育场、六边形、平行四边形……）只加一份 p 的高度。
+        let short = th + p;
         match shape {
             Text => plain(tw, th),
             SmallCircle | FilledCircle | FramedCircle | CrossCircle if text.w <= 0.0 => {
                 plain(14.0 * k, 14.0 * k)
             }
-            Fork => plain((tw + 2.0 * px).max(70.0 * k), 10.0 * k),
-            Circle | DoubleCircle | SmallCircle | FilledCircle | FramedCircle | CrossCircle => {
-                let d = (tw.max(th) + 2.0 * py) * if shape == DoubleCircle { 1.15 } else { 1.0 };
+            Fork => plain((tw + 2.0 * p).max(70.0 * k), 10.0 * k),
+            Circle | SmallCircle | FilledCircle | FramedCircle | CrossCircle => {
+                let d = tw.max(th) + p;
+                plain(d, d)
+            }
+            DoubleCircle => {
+                let d = tw.max(th) + 2.0 * p;
                 plain(d, d)
             }
             Diamond => {
-                let s = tw + th + 2.0 * py;
+                let s = tw + th + 2.0 * p;
                 plain(s, s)
             }
-            Hexagon => plain(tw + 2.0 * px + th, th + 2.0 * py),
-            LeanRight | LeanLeft | Trapezoid | TrapezoidTop => {
-                plain(tw + 2.0 * px + th, th + 2.0 * py)
+            Hexagon => plain(tw + short / 2.0 + p, short),
+            LeanRight | LeanLeft | Trapezoid | TrapezoidTop => plain(tw + short + p, short),
+            Asymmetric | Stadium => plain(tw + short / 4.0 + p, short),
+            Subroutine => plain(tw + p + 16.0 * k, short),
+            Triangle | FlippedTriangle => plain((tw + 2.0 * p) * 1.6, (th + 2.0 * p) * 1.4),
+            Cylinder | LinedCylinder => {
+                let w = tw + p;
+                let ry = (w / 2.0) / (2.5 + w / 50.0);
+                plain(w, th + p + 2.0 * ry)
             }
-            Triangle | FlippedTriangle => plain((tw + 2.0 * px) * 1.6, (th + 2.0 * py) * 1.4),
-            Cylinder | LinedCylinder => plain(tw + 2.0 * px, th + 2.0 * py + 12.0 * k),
-            HorizontalCylinder => plain(tw + 2.0 * px + 12.0 * k, th + 2.0 * py),
-            Subroutine => plain(tw + 2.0 * px + 16.0 * k, th + 2.0 * py),
-            Stadium => plain(tw + 2.0 * px + th, th + 2.0 * py),
-            Documents | StackedRect => plain(tw + 2.0 * px + 8.0 * k, th + 2.0 * py + 8.0 * k),
+            HorizontalCylinder => plain(tw + 2.0 * p + 12.0 * k, th + 2.0 * p),
+            Round => plain(tw + 2.0 * p, th + 2.0 * p),
+            Documents | StackedRect => plain(tw + 4.0 * p + 8.0 * k, th + 2.0 * p + 8.0 * k),
             Document | LinedDocument | TaggedDocument => {
-                plain(tw + 2.0 * px, th + 2.0 * py + 8.0 * k)
+                plain(tw + 4.0 * p, th + 2.0 * p + 8.0 * k)
             }
-            _ => plain(tw + 2.0 * px, th + 2.0 * py),
+            _ => plain(tw + 4.0 * p, th + 2.0 * p),
         }
     }
 }

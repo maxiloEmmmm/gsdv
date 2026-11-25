@@ -47,7 +47,7 @@ fn assert_layout_ok(src: &str) {
                 max_label_width: wrap,
                 ..Default::default()
             };
-            let g = layout(&s, m, &opts).unwrap();
+            let g = layout(&s, m, &opts, &Default::default()).unwrap();
             let errs = check_layout(&s, &g);
             assert!(errs.is_empty(), "{errs:#?}\n{src}");
         }
@@ -62,6 +62,7 @@ fn cell_geom(src: &str) -> (Sequence, Geometry) {
     let g = layout(
         &s,
         &crate::metrics::CellMetrics::comfortable(),
+        &Default::default(),
         &Default::default(),
     )
     .unwrap();
@@ -129,7 +130,7 @@ fn pixel_layout_uses_pixel_spacing() {
     use crate::geom::{Prim, Role};
     let (s, _) = parse_ok("sequenceDiagram\nA->>+B: hello\nB-->>-A: hi\nNote over A,B: n");
     let m = crate::metrics::PixelMetrics::new(14.0);
-    let g = layout(&s, &m, &Default::default()).unwrap();
+    let g = layout(&s, &m, &Default::default(), &Default::default()).unwrap();
     assert!(check_layout(&s, &g).is_empty());
     let lifeline_x = |i| {
         g.prims
@@ -205,14 +206,13 @@ fn every_arrow_maps_to_line_and_markers() {
         assert_eq!((m.line, m.start, m.end), (line, start, end), "{arrow}");
         assert_eq!(ids(&s), ["A", "B"], "{arrow}");
     }
-    let (s, w) = seq("A-|\\B: half\nB/|-A: reverse");
-    assert_eq!(s.messages.len(), 2);
-    assert_eq!(s.messages[1].start, Arrow);
-    assert!(has_warning(
-        &w,
-        crate::diag::WarningKind::Degraded,
-        "half arrowhead"
-    ));
+    let (s, w) = seq("A-|\\B: half\nB/|-A: reverse\nA()->>()B: central\nB--//A: stick");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(s.messages[0].end, HalfArrow { top: true });
+    assert_eq!(s.messages[1].start, HalfArrow { top: true });
+    assert_eq!(s.messages[2].central, (true, true));
+    assert_eq!(s.messages[3].end, HalfStick { top: false });
+    assert_eq!(s.messages[3].line, Dotted);
 }
 
 #[test]
@@ -544,13 +544,12 @@ fn created_box_sits_on_its_message_row_and_destroy_ends_lifeline() {
             }
         )
     });
-    assert_eq!(
-        c_boxes.len(),
-        1,
-        "no bottom box for a destroyed participant"
-    );
+    // 创建处一个框；销毁处（mermaid 一样）再画一个框，底部没有框。
+    assert_eq!(c_boxes.len(), 2, "{c_boxes:?}");
     let y = message_points(&g, 1)[0].y;
     assert!(c_boxes[0].y < y && c_boxes[0].bottom() > y);
+    let y3 = message_points(&g, 2)[0].y;
+    assert!(c_boxes[1].y < y3 && c_boxes[1].bottom() > y3);
     let life = g
         .prims
         .iter()
@@ -564,8 +563,9 @@ fn created_box_sits_on_its_message_row_and_destroy_ends_lifeline() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(life.1, Marker::Cross);
-    assert_eq!(life.0[1].y, message_points(&g, 2)[0].y);
+    // 生命线停在销毁框的上沿。
+    assert_eq!(life.1, Marker::None);
+    assert_eq!(life.0[1].y, c_boxes[1].y);
 }
 
 #[test]
@@ -617,7 +617,7 @@ fn three_hundred_messages_lay_out_quickly() {
     let (s, _) = parse_ok(&src);
     let m = crate::metrics::CellMetrics::comfortable();
     let t = std::time::Instant::now();
-    let g = layout(&s, &m, &Default::default()).unwrap();
+    let g = layout(&s, &m, &Default::default(), &Default::default()).unwrap();
     let dt = t.elapsed();
     println!("300-message layout: {dt:?}");
     assert!(check_layout(&s, &g).is_empty());
@@ -654,7 +654,7 @@ fn corpus() {
                     &CellMetrics::compact(),
                     &PixelMetrics::new(14.0),
                 ] {
-                    let g = layout(seq, m, &opts)?;
+                    let g = layout(seq, m, &opts, &Default::default())?;
                     issues.extend(check_layout(seq, &g));
                 }
             }

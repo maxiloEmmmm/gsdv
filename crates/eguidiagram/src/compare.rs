@@ -92,6 +92,10 @@ impl Structure {
     /// 从我们的几何抽结构（`pad` 是渲染时的边距，坐标与离屏 PNG 一致）。边按几何的 `curve` 采样。
     pub fn from_geometry(geom: &Geometry, pad: f64) -> Structure {
         let mut s = Structure::default();
+        let sequence = geom
+            .prims
+            .iter()
+            .any(|p| matches!(p.role(), Role::Participant { .. } | Role::Lifeline(_)));
         let badges: Vec<termdiagram::geom::Rect> = geom
             .prims
             .iter()
@@ -128,7 +132,7 @@ impl Structure {
                         .map(|q| egui::pos2((q.x + pad) as f32, (q.y + pad) as f32))
                         .collect();
                     let curve = if kind == "edge" {
-                        geom.curve
+                        crate::paint::edge_curve(geom, *role)
                     } else {
                         Curve::Linear
                     };
@@ -148,13 +152,27 @@ impl Structure {
                     if badges.contains(rect) {
                         continue;
                     }
-                    let text = label
+                    let lines: Vec<String> = label
                         .lines
                         .iter()
                         .map(|l| l.iter().map(|sp| sp.text.as_str()).collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        .collect();
+                    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    // mermaid 的序列图每行是一个 `<text>`；flowchart 的 HTML 标签是一整块。
+                    if sequence && lines.len() > 1 {
+                        let h = rect.h / lines.len() as f64;
+                        for (i, l) in lines.iter().enumerate() {
+                            let text = norm(l);
+                            if !text.is_empty() {
+                                s.texts.push(SText {
+                                    text,
+                                    rect: [rect.x + pad, rect.y + pad + h * i as f64, rect.w, h],
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    let text = norm(&lines.join(" "));
                     if text.is_empty() {
                         continue;
                     }
@@ -347,6 +365,10 @@ fn fit(pairs: &[(f64, f64)]) -> Option<(f64, f64)> {
 
 /// 结构分：`ours` 对齐到 `refs` 后逐类配对。
 pub fn structure_score(ours: &Structure, refs: &Structure) -> StructScore {
+    if ours.bounds().is_none() && refs.bounds().is_none() {
+        // 两边都是空图（`graph` 后面什么都没有）。
+        return StructScore::default();
+    }
     let (Some(bo), Some(br)) = (ours.bounds(), refs.bounds()) else {
         return StructScore {
             total: 1.0,

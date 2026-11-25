@@ -99,6 +99,7 @@ pub(crate) fn style(mode: ThemeMode) -> Style {
         body,
         strong,
         font_size: FONT_PX as f32,
+        follow_diagram_theme: false,
     }
 }
 

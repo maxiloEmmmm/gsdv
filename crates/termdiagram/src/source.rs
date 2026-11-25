@@ -2,6 +2,7 @@
 //!
 //! 预处理不改变行结构：被去掉的 frontmatter / 指令换成空行，后面的解析器报的行号与原文一致。
 
+use crate::config::{self, Config};
 use crate::diag::{Diagnostic, Error, Limits, WarningKind};
 
 /// 图类型。
@@ -28,6 +29,8 @@ pub struct Prepared {
     pub body_offset: usize,
     /// 预处理阶段的警告。
     pub warnings: Vec<Diagnostic>,
+    /// frontmatter `config:` 与 `%%{init}%%` 里解释过的配置。
+    pub config: Config,
 }
 
 /// 字节偏移 → (行, 列)，都从 1 开始，列按字符计。
@@ -56,6 +59,8 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut warnings = Vec::new();
     let mut title = None;
+    let mut flat = config::Flat::new();
+    let mut config_line: Option<usize> = None;
     let mut out = String::with_capacity(src.len());
     let lines: Vec<&str> = src.split('\n').collect();
     let mut i = 0;
@@ -68,30 +73,30 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
         match close {
             Some(c) => {
                 let end = f + 1 + c;
-                let mut in_config = false;
-                for (k, l) in lines[f + 1..end].iter().enumerate() {
-                    let t = l.trim_end();
+                let mut k = f + 1;
+                while k < end {
+                    let t = lines[k].trim_end();
                     if let Some(rest) = t.strip_prefix("title:") {
                         let v = rest.trim().trim_matches(|c| c == '"' || c == '\'');
                         if !v.is_empty() {
                             title = Some(v.to_string());
                         }
-                        in_config = false;
                     } else if t.starts_with("config:") {
-                        in_config = true;
-                        warnings.push(
-                            Diagnostic::warning(
-                                WarningKind::Ignored,
-                                f + 2 + k,
-                                1,
-                                "frontmatter `config` is ignored (themes, layout engines and \
-                                 renderer options do not apply here)",
-                            )
-                            .hint("remove it, or keep it for mermaid's own renderer"),
-                        );
-                    } else if !t.starts_with(' ') && !t.trim().is_empty() && !in_config {
-                        // 其他顶层键（displayMode 等）静默忽略。
+                        config_line.get_or_insert(k + 1);
+                        let mut j = k + 1;
+                        while j < end
+                            && (lines[j].trim().is_empty()
+                                || lines[j].starts_with(' ')
+                                || lines[j].starts_with('\t'))
+                        {
+                            j += 1;
+                        }
+                        flat.extend(config::flatten_yaml(&lines[k + 1..j]));
+                        k = j;
+                        continue;
                     }
+                    // 其他顶层键（displayMode 等）静默忽略。
+                    k += 1;
                 }
                 for _ in f..=end {
                     out.push('\n');
@@ -115,15 +120,13 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
                 j += 1;
             }
             let j = j.min(lines.len() - 1);
-            warnings.push(
-                Diagnostic::warning(
-                    WarningKind::Ignored,
-                    i + 1,
-                    line.find("%%{").unwrap_or(0) + 1,
-                    "`%%{…}%%` directive is ignored (themes and config do not apply here)",
-                )
-                .hint("remove it, or keep it for mermaid's own renderer"),
-            );
+            config_line.get_or_insert(i + 1);
+            let joined = lines[i..=j].join("\n");
+            if let Some(open) = joined.find("%%{") {
+                let inner = &joined[open + 3..];
+                let inner = &inner[..inner.find("}%%").unwrap_or(inner.len())];
+                flat.extend(config::flatten_directive(inner));
+            }
             // 指令后面同一行可能还有内容（`%%{init: …}%%graph LR`）。
             let tail = lines[j]
                 .find("}%%")
@@ -189,9 +192,31 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
             Error::at(1, 1, "empty diagram").hint("start with `flowchart TD` or `sequenceDiagram`")
         );
     };
+    let config = Config::from_flat(&flat);
+    if let (Some(line), false) = (config_line, config.ignored.is_empty()) {
+        let shown: Vec<&str> = config.ignored.iter().take(6).map(String::as_str).collect();
+        let more = config.ignored.len().saturating_sub(shown.len());
+        warnings.push(
+            Diagnostic::warning(
+                WarningKind::Ignored,
+                line,
+                1,
+                format!(
+                    "config keys ignored here: {}{}",
+                    shown.join(", "),
+                    if more > 0 { format!(" (+{more} more)") } else { String::new() }
+                ),
+            )
+            .hint(
+                "applied: theme, themeVariables, flowchart curve / nodeSpacing / rankSpacing / \
+                 wrappingWidth, sequence mirrorActors / actorMargin / messageMargin / width / height",
+            ),
+        );
+    }
     Ok(Prepared {
         kind,
         title,
+        config,
         text: out,
         header_line,
         body_offset,
@@ -220,15 +245,18 @@ mod tests {
 
     #[test]
     fn frontmatter_title_and_directives_keep_line_numbers() {
-        let src =
-            "---\ntitle: Hello\nconfig:\n  theme: dark\n---\n%%{init: {}}%%\nflowchart LR\n  A-->B";
+        let src = "---\ntitle: Hello\nconfig:\n  theme: dark\n  look: handDrawn\n---\n%%{init: {\"flowchart\": {\"curve\": \"linear\"}}}%%\nflowchart LR\n  A-->B";
         let p = prepare(src, &Limits::default()).unwrap();
         assert_eq!(p.kind, DiagramKind::Flowchart);
         assert_eq!(p.title.as_deref(), Some("Hello"));
-        assert_eq!(p.header_line, 7);
+        assert_eq!(p.header_line, 8);
         assert_eq!(&p.text[p.body_offset..p.body_offset + 3], " LR");
         assert_eq!(p.text.lines().count(), src.lines().count());
-        assert_eq!(p.warnings.len(), 2);
+        assert_eq!(p.config.theme.as_deref(), Some("dark"));
+        assert_eq!(p.config.curve, Some(crate::geom::Curve::Linear));
+        // 不解释的键汇成一条警告。
+        assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+        assert!(p.warnings[0].message.contains("look"));
     }
 
     #[test]

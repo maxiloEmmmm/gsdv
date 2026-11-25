@@ -129,16 +129,9 @@ struct Arrow {
     line: LineKind,
     start: Marker,
     end: Marker,
-    degraded: bool,
 }
 
-const fn arrow(
-    token: &'static str,
-    dotted: bool,
-    start: Marker,
-    end: Marker,
-    degraded: bool,
-) -> Arrow {
+const fn arrow(token: &'static str, dotted: bool, start: Marker, end: Marker) -> Arrow {
     Arrow {
         token,
         line: if dotted {
@@ -148,38 +141,67 @@ const fn arrow(
         },
         start,
         end,
-        degraded,
     }
 }
 
 /// 所有箭头，同一位置先试长的。
 const ARROWS: &[Arrow] = &[
-    arrow("<<-->>", true, Marker::Arrow, Marker::Arrow, false),
-    arrow("<<->>", false, Marker::Arrow, Marker::Arrow, false),
-    arrow("-->>", true, Marker::None, Marker::Arrow, false),
-    arrow("--|\\", true, Marker::None, Marker::Arrow, true),
-    arrow("--|/", true, Marker::None, Marker::Arrow, true),
-    arrow("--\\\\", true, Marker::None, Marker::Arrow, true),
-    arrow("--//", true, Marker::None, Marker::Arrow, true),
-    arrow("/|--", true, Marker::Arrow, Marker::None, true),
-    arrow("\\|--", true, Marker::Arrow, Marker::None, true),
-    arrow("//--", true, Marker::Arrow, Marker::None, true),
-    arrow("\\\\--", true, Marker::Arrow, Marker::None, true),
-    arrow("->>", false, Marker::None, Marker::Arrow, false),
-    arrow("-->", true, Marker::None, Marker::None, false),
-    arrow("--x", true, Marker::None, Marker::Cross, false),
-    arrow("--)", true, Marker::None, Marker::OpenArrow, false),
-    arrow("-|\\", false, Marker::None, Marker::Arrow, true),
-    arrow("-|/", false, Marker::None, Marker::Arrow, true),
-    arrow("-\\\\", false, Marker::None, Marker::Arrow, true),
-    arrow("-//", false, Marker::None, Marker::Arrow, true),
-    arrow("/|-", false, Marker::Arrow, Marker::None, true),
-    arrow("\\|-", false, Marker::Arrow, Marker::None, true),
-    arrow("//-", false, Marker::Arrow, Marker::None, true),
-    arrow("\\\\-", false, Marker::Arrow, Marker::None, true),
-    arrow("->", false, Marker::None, Marker::None, false),
-    arrow("-x", false, Marker::None, Marker::Cross, false),
-    arrow("-)", false, Marker::None, Marker::OpenArrow, false),
+    arrow("<<-->>", true, Marker::Arrow, Marker::Arrow),
+    arrow("<<->>", false, Marker::Arrow, Marker::Arrow),
+    arrow("-->>", true, Marker::None, Marker::Arrow),
+    arrow("--|\\", true, Marker::None, Marker::HalfArrow { top: true }),
+    arrow("--|/", true, Marker::None, Marker::HalfArrow { top: false }),
+    arrow(
+        "--\\\\",
+        true,
+        Marker::None,
+        Marker::HalfStick { top: true },
+    ),
+    arrow("--//", true, Marker::None, Marker::HalfStick { top: false }),
+    arrow("/|--", true, Marker::HalfArrow { top: true }, Marker::None),
+    arrow(
+        "\\|--",
+        true,
+        Marker::HalfArrow { top: false },
+        Marker::None,
+    ),
+    arrow("//--", true, Marker::HalfStick { top: true }, Marker::None),
+    arrow(
+        "\\\\--",
+        true,
+        Marker::HalfStick { top: false },
+        Marker::None,
+    ),
+    arrow("->>", false, Marker::None, Marker::Arrow),
+    arrow("-->", true, Marker::None, Marker::None),
+    arrow("--x", true, Marker::None, Marker::Cross),
+    arrow("--)", true, Marker::None, Marker::OpenArrow),
+    arrow("-|\\", false, Marker::None, Marker::HalfArrow { top: true }),
+    arrow("-|/", false, Marker::None, Marker::HalfArrow { top: false }),
+    arrow(
+        "-\\\\",
+        false,
+        Marker::None,
+        Marker::HalfStick { top: true },
+    ),
+    arrow("-//", false, Marker::None, Marker::HalfStick { top: false }),
+    arrow("/|-", false, Marker::HalfArrow { top: true }, Marker::None),
+    arrow(
+        "\\|-",
+        false,
+        Marker::HalfArrow { top: false },
+        Marker::None,
+    ),
+    arrow("//-", false, Marker::HalfStick { top: true }, Marker::None),
+    arrow(
+        "\\\\-",
+        false,
+        Marker::HalfStick { top: false },
+        Marker::None,
+    ),
+    arrow("->", false, Marker::None, Marker::None),
+    arrow("-x", false, Marker::None, Marker::Cross),
+    arrow("-)", false, Marker::None, Marker::OpenArrow),
 ];
 
 fn arrow_at(s: &str) -> Option<&'static Arrow> {
@@ -853,13 +875,13 @@ impl Parser<'_> {
             deactivate = true;
             after = r.trim_start();
         }
-        let mut central = false;
+        let mut central = (false, false);
         if let Some(r) = after.strip_prefix("()") {
-            central = true;
+            central.1 = true;
             after = r.trim_start();
         }
         if let Some(r) = from.strip_suffix("()") {
-            central = true;
+            central.0 = true;
             from = r.trim_end();
         }
         let to = after.trim();
@@ -875,25 +897,6 @@ impl Parser<'_> {
                 "messages look like `A->>B: text`",
             );
             return Ok(());
-        }
-        if arrow.degraded {
-            self.warn(
-                WarningKind::Degraded,
-                off + p,
-                format!(
-                    "half arrowhead `{}` is drawn as a full arrowhead",
-                    arrow.token
-                ),
-                "use `->>` or `-->>`",
-            );
-        }
-        if central {
-            self.warn(
-                WarningKind::Degraded,
-                off,
-                "central connections `()` are drawn as plain messages",
-                "",
-            );
         }
         self.count(off)?;
         let from_i = self.participant(from, off)?;
@@ -938,6 +941,7 @@ impl Parser<'_> {
             deactivate,
             number,
             line_no,
+            central,
         });
         self.seq.events.push(Event::Message(m));
         Ok(())

@@ -176,6 +176,85 @@ impl Palette {
         }
     }
 
+    /// mermaid 的具名主题（`default` / `neutral` / `forest` / `dark` / `base`，近似 `themes/theme-*.js`）；
+    /// 不认识的名字返回 `None`。
+    pub fn mermaid_named(name: &str) -> Option<Palette> {
+        let d = Palette::mermaid_default();
+        Some(match name {
+            "default" => d,
+            "neutral" => Palette {
+                text: hex(0x333333),
+                node_fill: hex(0xEEEEEE),
+                node_stroke: hex(0x999999),
+                edge: hex(0x666666),
+                cluster_fill: hex(0xF4F4F4),
+                cluster_stroke: hex(0x999999),
+                label_bg: Color32::WHITE,
+                lifeline: hex(0x999999),
+                message: hex(0x333333),
+                note_fill: hex(0x666666),
+                note_stroke: hex(0x999999),
+                fragment: hex(0x999999),
+                fragment_tab: hex(0xEEEEEE),
+                actor_fill: hex(0xEEEEEE),
+                actor_stroke: hex(0x999999),
+                ..d
+            },
+            "forest" => Palette {
+                node_fill: hex(0xCDE498),
+                node_stroke: hex(0x13540C),
+                edge: hex(0x008000),
+                cluster_fill: hex(0xCDFFB2),
+                cluster_stroke: hex(0x6EAA49),
+                label_bg: hex(0xE8E8E8),
+                lifeline: hex(0x13540C),
+                fragment: hex(0x13540C),
+                fragment_tab: hex(0xCDE498),
+                actor_fill: hex(0xCDE498),
+                actor_stroke: hex(0x13540C),
+                note_stroke: hex(0x6EAA49),
+                ..d
+            },
+            "dark" => Palette {
+                bg: hex(0x333333),
+                text: hex(0xCCCCCC),
+                node_fill: hex(0x1F2020),
+                node_stroke: hex(0xCCCCCC),
+                edge: hex(0xD3D3D3),
+                cluster_fill: hex(0x474949),
+                cluster_stroke: hex(0x777777),
+                label_bg: hex(0x181818),
+                lifeline: hex(0xCCCCCC),
+                message: hex(0xD3D3D3),
+                note_fill: hex(0x474949),
+                note_stroke: hex(0x777777),
+                activation_fill: hex(0x474949),
+                activation_stroke: hex(0xCCCCCC),
+                fragment: hex(0xCCCCCC),
+                fragment_tab: hex(0x1F2020),
+                group_fill: hex(0x474949),
+                block_fill: hex(0x474949),
+                badge: hex(0xD3D3D3),
+                badge_text: hex(0x333333),
+                actor_fill: hex(0x1F2020),
+                actor_stroke: hex(0xCCCCCC),
+            },
+            "base" => Palette {
+                node_fill: hex(0xFFF4DD),
+                node_stroke: hex(0x9B8D6F),
+                cluster_fill: hex(0xFFFFFF),
+                cluster_stroke: hex(0x9B9B9B),
+                fragment_tab: hex(0xFFF4DD),
+                actor_fill: hex(0xFFF4DD),
+                actor_stroke: hex(0x9B8D6F),
+                lifeline: hex(0x9B8D6F),
+                fragment: hex(0x9B8D6F),
+                ..d
+            },
+            _ => return None,
+        })
+    }
+
     /// 按 mermaid `themeVariables` 覆盖（`primaryColor`、`lineColor` 等；见 `termdiagram::Parsed::theme`）。
     pub fn with_overrides(mut self, vars: &[(String, Rgb)]) -> Palette {
         for (name, c) in vars {
@@ -228,6 +307,9 @@ pub struct Style {
     pub strong: FontFamily,
     /// 正文字号（px / pt）。mermaid 默认 16px。
     pub font_size: f32,
+    /// 跟随图里指定的 mermaid 主题名（`theme: forest`）。宿主有自己的主题时通常关掉；
+    /// `themeVariables` 的颜色总是生效（与 `classDef` 一样是作者明确写的颜色）。
+    pub follow_diagram_theme: bool,
 }
 
 impl Default for Style {
@@ -237,17 +319,30 @@ impl Default for Style {
             body: FontFamily::Proportional,
             strong: FontFamily::Proportional,
             font_size: 16.0,
+            follow_diagram_theme: false,
         }
     }
 }
 
 impl Style {
-    /// mermaid 默认主题与字号（对照用）。
+    /// mermaid 默认主题与字号（对照用），跟随图里的主题名。
     pub fn mermaid() -> Style {
         Style {
             palette: Palette::mermaid_default(),
+            follow_diagram_theme: true,
             ..Style::default()
         }
+    }
+
+    /// 画这张图实际用的配色：图里的主题名（[`Style::follow_diagram_theme`] 时）与 `themeVariables`。
+    pub fn palette_for(&self, geom: &termdiagram::geom::Geometry) -> Palette {
+        let base = geom
+            .theme
+            .as_deref()
+            .filter(|_| self.follow_diagram_theme)
+            .and_then(Palette::mermaid_named)
+            .unwrap_or(self.palette);
+        base.with_overrides(&geom.theme_variables)
     }
 
     /// 字号档位 → px。绘制与测量共用（与 `termdiagram::metrics::PixelMetrics` 的档位一致）。

@@ -214,6 +214,8 @@ pub enum ShapeKind {
     Block,
     /// 自动编号的圆圈。
     NumberBadge,
+    /// 中心连接点（序列图 `A->>()B`：消息接在生命线中心的小圆点）。
+    Junction,
 }
 
 /// 填充与描边。`None` 表示用主题默认值。
@@ -272,6 +274,16 @@ pub enum Marker {
     Cross,
     /// 圆（`--o`）。
     Circle,
+    /// 半个实心箭头（序列图 `-|\` / `-|/`）：`top` 为真时在线的上侧（竖线时在左侧）。
+    HalfArrow {
+        /// 在上侧。
+        top: bool,
+    },
+    /// 半个线状箭头（序列图 `-\\` / `-//`）。
+    HalfStick {
+        /// 在上侧。
+        top: bool,
+    },
 }
 
 /// 文字对齐。
@@ -444,6 +456,12 @@ pub struct Geometry {
     pub prims: Vec<Prim>,
     /// flowchart 边的曲线（矢量后端用；默认 `Basis`，与 mermaid 一致）。
     pub curve: Curve,
+    /// 单条边的曲线（`e1@{ curve: linear }`、`linkStyle 0 interpolate step`），按边下标；覆盖 `curve`。
+    pub edge_curves: Vec<(usize, Curve)>,
+    /// 图里指定的 mermaid 主题名（`theme: forest`）；后端自行决定是否跟随。
+    pub theme: Option<String>,
+    /// 图里指定的 `themeVariables` 颜色（`primaryColor` 等），后端按 mermaid 的含义覆盖配色。
+    pub theme_variables: Vec<(String, crate::style::Rgb)>,
 }
 
 impl Geometry {

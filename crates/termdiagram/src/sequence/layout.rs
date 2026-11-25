@@ -175,13 +175,20 @@ fn participant_box(cx: &Ctx, label: &Label, kind: ParticipantKind) -> PBox {
         ShapeKind::Node(ns) => {
             let tsz = Size::new(ts.w, ts.h.max(cx.lh));
             let nb = cx.m.node_box(ns, tsz);
+            // mermaid 的普通参与者框至少 `sequence.width` × `height`；数据库等图形按自己的形状。
+            let rect = ns == NodeShape::Rect;
+            let (min_w, min_h) = if rect {
+                (cx.s.actor_min_w, cx.s.actor_min_h)
+            } else {
+                (0.0, 0.0)
+            };
             let w = cx.odd(
                 nb.size
                     .w
                     .max(tsz.w + 2.0 * cx.s.actor_pad_x)
-                    .max(if cx.grid { 3.0 } else { 0.0 }),
+                    .max(if cx.grid { 3.0 } else { min_w }),
             );
-            let h = nb.size.h.max(tsz.h + 2.0 * cx.s.actor_pad_y);
+            let h = nb.size.h.max(tsz.h + 2.0 * cx.s.actor_pad_y).max(min_h);
             let right = (nb.size.w - nb.text_dx - nb.text.w).max(0.0);
             let bottom = (nb.size.h - nb.text_dy - nb.text.h).max(0.0);
             PBox {
@@ -327,7 +334,12 @@ fn shape(rect: Rect, kind: ShapeKind, paint: Paint, role: Role) -> Prim {
 }
 
 /// 布局。
-pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -> Geometry {
+pub(super) fn layout(
+    seq: &Sequence,
+    m: &dyn Metrics,
+    options: &LayoutOptions,
+    config: &crate::config::Config,
+) -> Geometry {
     let s = *m.spacing();
     let grid = s.grid;
     let lh = m.line_height(normal());
@@ -648,7 +660,9 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                         ya - head_h / 2.0
                     }
                 };
-                if !created.is_empty() && box_top(ya) < y {
+                // 这条消息销毁的参与者：与 mermaid 一样，在箭头处画它的底部框，生命线到框为止。
+                let destroyed = &anchors.destroys_at[k];
+                if (!created.is_empty() || !destroyed.is_empty()) && box_top(ya) < y {
                     ya += y - box_top(ya);
                 }
                 for &p in created {
@@ -680,13 +694,30 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     } else {
                         cx.bar_left(c[from], d_from)
                     };
-                    let xe = if created.contains(&to) {
+                    let xe = if created.contains(&to) || destroyed.contains(&to) {
                         c[to] - dir * boxes[to].edge_w / 2.0
                     } else if dir > 0.0 {
                         cx.bar_left(c[to], d_to)
                     } else {
                         cx.bar_right(c[to], d_to)
                     };
+                    // 中心连接：端点接到生命线中心，画一个小圆点（字符格里圆点就在生命线那一格，端点不动）。
+                    let (xs, xe) = (
+                        if msg.central.0 && !grid { c[from] } else { xs },
+                        if msg.central.1 && !grid { c[to] } else { xe },
+                    );
+                    for (on, x) in [(msg.central.0, c[from]), (msg.central.1, c[to])] {
+                        if on {
+                            let d = if grid { 1.0 } else { 8.0 };
+                            let r = if grid {
+                                Rect::new((x - 0.5).floor(), (ya - 0.5).floor(), 1.0, 1.0)
+                            } else {
+                                Rect::new(x - d / 2.0, ya - d / 2.0, d, d)
+                            };
+                            out.boxes
+                                .push(shape(r, ShapeKind::Junction, Paint::default(), role));
+                        }
+                    }
                     // 字符格里箭头尖画在生命线旁边那一格（不与生命线连成 `├◀`）。
                     let inward = if grid { 0.5 * dir } else { 0.0 };
                     let xs_draw = if msg.start != Marker::None {
@@ -811,7 +842,27 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                     life_start[p] = top + head_h;
                 }
                 for &p in &anchors.destroys_at[k] {
-                    life_end[p] = Some((ya, true));
+                    // 被它发出的消息销毁时框在消息下面，被接收时框正对箭头；标签伸进框的横向范围时
+                    // 也放到下面，免得框压住标签。
+                    let (bl, br) = (c[p] - boxes[p].w / 2.0, c[p] + boxes[p].w / 2.0);
+                    let clash = out.texts.last().is_some_and(|t| match t {
+                        Prim::Text { rect, role: r, .. } => {
+                            *r == role && rect.x < br && rect.right() > bl
+                        }
+                        _ => false,
+                    });
+                    let top = if p == to && !clash {
+                        box_top(ya)
+                    } else if grid {
+                        (ya + half).ceil()
+                    } else {
+                        ya + half
+                    };
+                    let r = draw_box(&mut out, p, top, false);
+                    ext_l = ext_l.min(r.x);
+                    ext_r = ext_r.max(r.right());
+                    bottom = bottom.max(top + head_h);
+                    life_end[p] = Some((top, false));
                 }
                 if let Some(ob) = open.last_mut() {
                     ob.include(ext_l, ext_r);
@@ -996,7 +1047,8 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
     }
     let y_bot = y_end + s.lifeline_tail;
 
-    // 顶部框、生命线、底部框。
+    // 顶部框、生命线、底部框（`mirrorActors: false` 时没有底部框）。
+    let mirror = config.mirror_actors.unwrap_or(true);
     for (i, p) in seq.participants.iter().enumerate() {
         if !p.created {
             draw_box(&mut out, i, top_extra, true);
@@ -1015,11 +1067,11 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
                 role: Role::Lifeline(i),
             });
         }
-        if !p.destroyed {
+        if !p.destroyed && mirror {
             draw_box(&mut out, i, y_bot, false);
         }
     }
-    let mut height = y_bot + head_h;
+    let mut height = if mirror { y_bot + head_h } else { y_bot };
 
     // box 分组（最底层）。
     let mut group_prims = Vec::new();
@@ -1086,7 +1138,7 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
         width: 0.0,
         height,
         prims,
-        curve: Default::default(),
+        ..Default::default()
     };
     // 平移到原点并定宽高。
     let (mut x0, mut x1, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, height);

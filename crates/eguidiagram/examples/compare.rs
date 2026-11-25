@@ -3,7 +3,7 @@
 //! ```sh
 //! cargo run --release -p eguidiagram --features offscreen --example compare -- \
 //!   --corpus /tmp/mermaid-corpus --refs /tmp/mermaid-ref --out /tmp/tdlib/compare \
-//!   [--kind flowchart|sequence] [--filter 098,101] [--baseline old/scores.tsv] [--shots 098,s:001] [--worst 25]
+//!   [--kind flowchart|sequence] [--filter 098,101] [--baseline old/scores.tsv] [--shots 098,s:001] [--worst 25] [--curve rounded]
 //! ```
 //!
 //! 每个语料文件：用 mermaid 默认字体与主题离屏渲染（1 单位 = 1px，与参考图同一比例），打结构容差分与
@@ -46,6 +46,7 @@ struct Args {
     baseline: Option<PathBuf>,
     shots: Vec<String>,
     worst: usize,
+    curve: Option<termdiagram::geom::Curve>,
 }
 
 fn args() -> Args {
@@ -58,6 +59,7 @@ fn args() -> Args {
         baseline: None,
         shots: Vec::new(),
         worst: 25,
+        curve: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -72,6 +74,7 @@ fn args() -> Args {
             "--baseline" => a.baseline = Some(v.into()),
             "--shots" => a.shots = list(&v),
             "--worst" => a.worst = v.parse().unwrap_or(25),
+            "--curve" => a.curve = termdiagram::geom::Curve::from_mermaid(&v),
             _ => {
                 eprintln!("unknown argument {k}");
                 std::process::exit(2);
@@ -223,7 +226,7 @@ fn score_one(
     kind: &str,
     file: &Path,
     refs: &Path,
-    shot_dir: Option<&Path>,
+    (shot_dir, curve): (Option<&Path>, Option<termdiagram::geom::Curve>),
 ) -> Row {
     let name = file
         .file_stem()
@@ -241,7 +244,7 @@ fn score_one(
         row.status = "no-ref".into();
         return row;
     };
-    let geom = match off.layout(&src, style) {
+    let mut geom = match off.layout(&src, style) {
         Ok(g) => g,
         Err(_) if !ref_ok => {
             row.status = "both-reject".into();
@@ -256,7 +259,19 @@ fn score_one(
         row.status = "ref-reject".into();
         return row;
     }
+    if let Some(c) = curve {
+        geom.curve = c;
+    }
     let ours = Structure::from_geometry(&geom, f64::from(PAD));
+    if std::env::var_os("COMPARE_DUMP").is_some() {
+        // 调试：两边的框（种类、x、y、w、h）。
+        for (side, s) in [("ours", &ours), ("ref", &rs)] {
+            for b in &s.boxes {
+                let r = b.rect.map(|v| v.round());
+                eprintln!("{name} {side} {} {r:?}", b.kind);
+            }
+        }
+    }
     let s = structure_score(&ours, &rs);
     row.tolerant = s.total;
     row.text = s.text;
@@ -390,7 +405,7 @@ fn main() {
                             &kind,
                             &file,
                             &a.refs,
-                            want_shot.then_some(shots_dir.as_path()),
+                            (want_shot.then_some(shots_dir.as_path()), a.curve),
                         )
                     }))
                     .unwrap_or_else(|_| {

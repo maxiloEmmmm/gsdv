@@ -130,6 +130,8 @@ pub struct Flowchart {
     pub edges: Vec<Edge>,
     /// 子图。
     pub clusters: Vec<Cluster>,
+    /// 单条边的曲线（`linkStyle … interpolate`、`e1@{ curve: … }`），按边下标。
+    pub edge_curves: Vec<(usize, crate::geom::Curve)>,
 }
 
 impl Flowchart {

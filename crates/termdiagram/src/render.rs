@@ -286,6 +286,9 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
                 g.frame(r.x, r.y, r.w, r.h, LineStyle::Light, Some(color));
             }
         }
+        ShapeKind::Junction => {
+            g.put(r.x + r.w / 2, r.y + r.h / 2, '●', pen(fg));
+        }
         ShapeKind::NumberBadge => {
             g.tint(r.x, r.y, r.w, r.h, paint.fill.unwrap_or(theme.badge));
         }
@@ -832,6 +835,20 @@ fn marker_glyph(marker: Marker, travel: u8) -> Option<char> {
         },
         Marker::Cross => '×',
         Marker::Circle => '●',
+        Marker::HalfArrow { top } => match (travel, top) {
+            (dir::N, _) => '▲',
+            (dir::S, _) => '▼',
+            (dir::W, true) => '◤',
+            (dir::W, false) => '◣',
+            (_, true) => '◥',
+            (_, false) => '◢',
+        },
+        Marker::HalfStick { top } => match (travel, top) {
+            (dir::N, _) => '^',
+            (dir::S, _) => 'v',
+            (dir::W, true) | (_, false) => '╱',
+            _ => '╲',
+        },
     })
 }
 
@@ -845,7 +862,6 @@ mod tests {
         let geom = Geometry {
             width: 7.0,
             height: 7.0,
-            curve: Default::default(),
             prims: vec![
                 Prim::Shape {
                     rect: Rect::new(0.0, 0.0, 7.0, 3.0),
@@ -861,6 +877,7 @@ mod tests {
                     role: Role::Edge(0),
                 },
             ],
+            ..Default::default()
         };
         let g = draw(&geom, &Theme::default());
         assert_eq!(g.row_text(2), "└──┬──┘");
@@ -873,13 +890,13 @@ mod tests {
         let geom = Geometry {
             width: 8.0,
             height: 3.0,
-            curve: Default::default(),
             prims: vec![Prim::Shape {
                 rect: Rect::new(0.0, 0.0, 8.0, 3.0),
                 kind: ShapeKind::Node(NodeShape::Diamond),
                 paint: Paint::default(),
                 role: Role::Node(0),
             }],
+            ..Default::default()
         };
         let g = draw(&geom, &Theme::default());
         assert_eq!(g.row_text(0), " ╱────╲");

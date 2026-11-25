@@ -14,6 +14,7 @@
 //!   仍放不下就返回需要的宽度（宿主可以横向滚动）。
 
 pub mod check;
+pub mod config;
 pub mod diag;
 pub mod flowchart;
 pub mod geom;
@@ -52,6 +53,8 @@ pub struct Parsed {
     pub title: Option<String>,
     /// 警告（不支持的写法已忽略或降级）。
     pub warnings: Vec<Diagnostic>,
+    /// frontmatter `config:` 与 `%%{init}%%` 里解释过的配置（曲线、间距、主题……）。
+    pub config: config::Config,
 }
 
 impl Parsed {
@@ -97,6 +100,7 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         diagram,
         title,
         warnings,
+        config: prepared.config.clone(),
     })
 }
 
@@ -106,10 +110,65 @@ pub fn layout(
     metrics: &dyn Metrics,
     options: &LayoutOptions,
 ) -> Result<Geometry, Error> {
-    let mut geom = match &parsed.diagram {
-        Diagram::Flowchart(f) => flowchart::layout(f, metrics, options)?,
-        Diagram::Sequence(s) => sequence::layout(s, metrics, options)?,
+    let cfg = &parsed.config;
+    // 配置里的间距（px）只用于像素度量；字符格有自己的紧凑间距。
+    let adapted;
+    let metrics: &dyn Metrics = if metrics.spacing().grid {
+        metrics
+    } else {
+        let mut spacing = *metrics.spacing();
+        if let Some(v) = cfg.node_spacing {
+            spacing.node_sep_tb = v;
+            spacing.node_sep_lr = v;
+        }
+        if let Some(v) = cfg.rank_spacing {
+            spacing.rank_gap_tb = v;
+            spacing.rank_gap_lr = v;
+        }
+        if let Some(v) = cfg.actor_margin {
+            spacing.actor_gap = v;
+        }
+        if let Some(v) = cfg.actor_width {
+            spacing.actor_min_w = v;
+        }
+        if let Some(v) = cfg.actor_height {
+            spacing.actor_min_h = v;
+        }
+        if let Some(v) = cfg.message_margin {
+            spacing.msg_gap = v;
+        }
+        adapted = metrics::WithSpacing {
+            inner: metrics,
+            spacing,
+        };
+        &adapted
     };
+    let options = &LayoutOptions {
+        max_label_width: match (options.max_label_width, cfg.wrapping_width) {
+            (Some(_), Some(w)) if !metrics.spacing().grid => Some(w.max(20.0)),
+            // `sequence.wrap`：消息按参与者框宽度折行（字符格有自己的折行档位）。
+            (None, _)
+                if cfg.wrap == Some(true)
+                    && !metrics.spacing().grid
+                    && matches!(parsed.diagram, Diagram::Sequence(_)) =>
+            {
+                Some(metrics.spacing().actor_min_w.max(80.0))
+            }
+            (w, _) => w,
+        },
+        ..options.clone()
+    };
+    let mut geom = match &parsed.diagram {
+        Diagram::Flowchart(f) => {
+            let mut g = flowchart::layout(f, metrics, options)?;
+            g.curve = cfg.curve.unwrap_or_default();
+            g.edge_curves = f.edge_curves.clone();
+            g
+        }
+        Diagram::Sequence(s) => sequence::layout(s, metrics, options, cfg)?,
+    };
+    geom.theme = cfg.theme.clone();
+    geom.theme_variables = cfg.theme_variables.clone();
     if let Some(title) = &parsed.title {
         add_title(&mut geom, title, metrics, options);
     }

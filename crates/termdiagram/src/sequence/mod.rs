@@ -97,6 +97,8 @@ pub struct Message {
     pub number: Option<String>,
     /// 行号。
     pub line_no: usize,
+    /// 中心连接（`A()->>()B`）：起点 / 终点接在生命线中心并画小圆点。
+    pub central: (bool, bool),
 }
 
 /// 便签位置。
@@ -239,6 +241,7 @@ pub fn layout(
     seq: &Sequence,
     metrics: &dyn Metrics,
     options: &LayoutOptions,
+    config: &crate::config::Config,
 ) -> Result<Geometry, Error> {
-    Ok(layout::layout(seq, metrics, options))
+    Ok(layout::layout(seq, metrics, options, config))
 }

@@ -213,7 +213,7 @@ pub fn layout(chart: &Flowchart, m: &dyn Metrics, opts: &LayoutOptions) -> Resul
         width: root.w,
         height: root.h,
         prims: Vec::new(),
-        curve: Default::default(),
+        ..Default::default()
     };
     geom.prims.append(&mut root.bg);
     let mut by_edge: HashMap<usize, Vec<Seg>> = HashMap::new();
