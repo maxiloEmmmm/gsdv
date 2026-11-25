@@ -398,6 +398,41 @@ impl Prim {
     }
 }
 
+/// 边的曲线插值（flowchart 的 `curve` 配置 / `linkStyle … interpolate`）。只影响矢量后端怎么画
+/// [`Role::Edge`] 折线：顶点是控制点。字符格后端总是画正交折线。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Curve {
+    /// 均匀三次 B 样条（mermaid 默认 `basis`）：起止于首尾点，中间点是控制点。
+    #[default]
+    Basis,
+    /// 直线段（`linear`）。
+    Linear,
+    /// 阶梯（`step` / `stepBefore` / `stepAfter`）。
+    Step,
+    /// 过所有顶点的平滑曲线（`cardinal` / `catmullRom` / `natural` / `monotoneX|Y` / `bumpX|Y`，
+    /// 统一画成 Catmull-Rom）。
+    Smooth,
+    /// 正交折线，拐角画小圆角（phase 2 的画法）。
+    Rounded,
+}
+
+impl Curve {
+    /// mermaid 的曲线名 → 曲线；不认识时返回 `None`。
+    ///
+    /// 示例：`"basis"` -> `Basis`；`"stepAfter"` -> `Step`；`"spline"` -> `None`。
+    pub fn from_mermaid(name: &str) -> Option<Curve> {
+        Some(match name.trim() {
+            "basis" => Curve::Basis,
+            "linear" => Curve::Linear,
+            "step" | "stepBefore" | "stepAfter" => Curve::Step,
+            "cardinal" | "catmullRom" | "natural" | "monotoneX" | "monotoneY" | "bumpX"
+            | "bumpY" | "bump" => Curve::Smooth,
+            "rounded" => Curve::Rounded,
+            _ => return None,
+        })
+    }
+}
+
 /// 布局结果。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Geometry {
@@ -407,6 +442,8 @@ pub struct Geometry {
     pub height: f64,
     /// 图元，按绘制顺序。
     pub prims: Vec<Prim>,
+    /// flowchart 边的曲线（矢量后端用；默认 `Basis`，与 mermaid 一致）。
+    pub curve: Curve,
 }
 
 impl Geometry {

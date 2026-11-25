@@ -1086,6 +1086,7 @@ pub(super) fn layout(seq: &Sequence, m: &dyn Metrics, options: &LayoutOptions) -
         width: 0.0,
         height,
         prims,
+        curve: Default::default(),
     };
     // 平移到原点并定宽高。
     let (mut x0, mut x1, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, height);

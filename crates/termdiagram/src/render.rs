@@ -845,6 +845,7 @@ mod tests {
         let geom = Geometry {
             width: 7.0,
             height: 7.0,
+            curve: Default::default(),
             prims: vec![
                 Prim::Shape {
                     rect: Rect::new(0.0, 0.0, 7.0, 3.0),
@@ -872,6 +873,7 @@ mod tests {
         let geom = Geometry {
             width: 8.0,
             height: 3.0,
+            curve: Default::default(),
             prims: vec![Prim::Shape {
                 rect: Rect::new(0.0, 0.0, 8.0, 3.0),
                 kind: ShapeKind::Node(NodeShape::Diamond),

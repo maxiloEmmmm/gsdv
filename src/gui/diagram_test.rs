@@ -1,4 +1,7 @@
 use super::*;
+use eframe::egui::{Color32, Pos2, Rect, Shape, pos2};
+use termdiagram::geom::{self as g, Prim, Role, ShapeKind};
+use termdiagram::metrics::Metrics;
 use termdiagram::outline::{distance_to_outline, node_outline};
 
 /// 跑一帧（丢掉纹理增量）。
@@ -74,7 +77,7 @@ fn gui_layout_clips_edge_endpoints_to_true_outlines() {
 #[test]
 fn gui_metrics_measure_real_glyphs() {
     let ctx = ctx_with_fonts();
-    let m = EguiMetrics::new(Some(&ctx));
+    let m = EguiMetrics::new(Some(&ctx), &style(ThemeMode::Light));
     let narrow = m.text_width("iiii", g::Font::default());
     let wide = m.text_width("WWWW", g::Font::default());
     assert!(wide > narrow * 1.5, "{narrow} vs {wide}");
@@ -158,36 +161,6 @@ fn painting_culls_prims_outside_the_clip() {
         .len();
     });
     assert_eq!(count, 0);
-}
-
-#[test]
-fn concave_polygons_triangulate_without_escaping() {
-    // `>text]` 不对称形状是凹多边形。
-    let pts = vec![
-        pos2(0.0, 0.0),
-        pos2(100.0, 0.0),
-        pos2(100.0, 40.0),
-        pos2(0.0, 40.0),
-        pos2(20.0, 20.0),
-    ];
-    assert!(!is_convex(&pts));
-    let tris = triangulate(&pts);
-    assert_eq!(tris.len(), 3);
-    let area: f32 = tris
-        .iter()
-        .map(|[a, b, c]| cross(pts[*a], pts[*b], pts[*c]).abs() / 2.0)
-        .sum();
-    // 100×40 减去缺口三角形 20×40/2。
-    assert!((area - 3600.0).abs() < 1.0, "{area}");
-}
-
-#[test]
-fn rounded_corners_keep_endpoints() {
-    let pts = [pos2(0.0, 0.0), pos2(0.0, 50.0), pos2(80.0, 50.0)];
-    let r = round_corners(&pts, 6.0);
-    assert_eq!(r.first(), Some(&pts[0]));
-    assert_eq!(r.last(), Some(&pts[2]));
-    assert!(r.len() > 3);
 }
 
 #[test]

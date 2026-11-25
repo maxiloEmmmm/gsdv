@@ -1,0 +1,29 @@
+[package]
+name = "eguidiagram"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "egui 渲染 mermaid 图：termdiagram 几何 IR 的矢量后端（真实形状轮廓、曲线边、箭头、主题配色），可离屏出 PNG 并与 mermaid 参考图对照。"
+keywords = ["mermaid", "diagram", "egui", "flowchart", "sequence"]
+categories = ["visualization", "gui"]
+
+[features]
+default = []
+# 离屏渲染：egui 细分 → 软件光栅 → PNG（对照工具、快照测试）。
+offscreen = ["dep:png", "egui/default_fonts"]
+
+[dependencies]
+termdiagram = { path = "../termdiagram" }
+egui = { version = "0.37", default-features = false }
+png = { version = "0.18", optional = true }
+
+[dev-dependencies]
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+
+[[example]]
+name = "compare"
+required-features = ["offscreen"]
+
+[[example]]
+name = "shot"
+required-features = ["offscreen"]
