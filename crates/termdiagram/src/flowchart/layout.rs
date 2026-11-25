@@ -569,6 +569,26 @@ impl Ctx<'_> {
         let mut flat_elems: Vec<(Elem, Option<usize>)> = Vec::new();
         let mut groups_c: Vec<(usize, Option<usize>)> = Vec::new();
         self.expand(g, None, &mut flat_elems, &mut groups_c);
+        if !groups_c.is_empty() {
+            // 与 mermaid 一样按节点第一次出现的顺序排（初始排序与平手时靠左的先出现）；原子子图
+            // 按它里面最早出现的节点。
+            let mut first = vec![usize::MAX; self.chart.clusters.len()];
+            for (n, &c) in self.chart.node_cluster.iter().enumerate() {
+                let mut cur = c;
+                let mut guard = 0;
+                while let Some(x) = cur
+                    && guard <= first.len()
+                {
+                    first[x] = first[x].min(n);
+                    cur = self.chart.clusters[x].parent;
+                    guard += 1;
+                }
+            }
+            flat_elems.sort_by_key(|&(e, _)| match e {
+                Elem::Node(n) => n,
+                Elem::Cluster(c) => first[c],
+            });
+        }
         let elems: Vec<Elem> = flat_elems.iter().map(|&(e, _)| e).collect();
         let elem_group: Vec<Option<usize>> = flat_elems.iter().map(|&(_, gr)| gr).collect();
         let mut flat: HashMap<GraphId, Option<usize>> = HashMap::new();
