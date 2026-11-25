@@ -825,3 +825,15 @@ fn random_compound_graphs_keep_all_invariants() {
         lay_all_metrics(&src);
     }
 }
+
+#[test]
+fn subgraph_referenced_inside_another_subgraph_becomes_its_child() {
+    // mermaid：顶层子图的 id 出现在另一个子图里时，成为那个子图的子图。
+    let f =
+        chart("flowchart TB\nsubgraph beta\nc-->d\nend\nsubgraph alpha\na-->b\nb-->|x|beta\nend");
+    let id = |c: usize| f.clusters[c].id.as_str();
+    let beta = (0..f.clusters.len()).find(|&c| id(c) == "beta").unwrap();
+    let alpha = (0..f.clusters.len()).find(|&c| id(c) == "alpha").unwrap();
+    assert_eq!(f.clusters[beta].parent, Some(alpha));
+    assert_eq!(f.clusters[alpha].parent, None);
+}

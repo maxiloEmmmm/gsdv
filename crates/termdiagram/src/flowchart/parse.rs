@@ -1309,6 +1309,35 @@ impl<'a> Parser<'a> {
             .enumerate()
             .map(|(i, c)| (c.id.clone(), i))
             .collect();
+        // 一个顶层子图的 id 在另一个子图里被提到（`subgraph A … B --> X … end`）时，与 mermaid 一样成为
+        // 那个子图的子图（取最内层；不形成环）。
+        for (i, n) in self.nodes.iter().enumerate() {
+            let Some(&c) = cluster_ids.get(&n.id) else {
+                continue;
+            };
+            // 认领了这个"节点"的子图（最内层，见 `close_cluster`）。
+            let Some(x) = self.node_cluster[i] else {
+                continue;
+            };
+            if self.clusters[c].parent.is_some() || x == c {
+                continue;
+            }
+            // x 不能在 c 里面（否则成环）。
+            let mut y = Some(x);
+            let mut inside = false;
+            let mut guard = 0;
+            while let Some(z) = y {
+                if z == c || guard > self.clusters.len() {
+                    inside = true;
+                    break;
+                }
+                y = self.clusters[z].parent;
+                guard += 1;
+            }
+            if !inside {
+                self.clusters[c].parent = Some(x);
+            }
+        }
         let mut remap: Vec<Option<EndRef>> = Vec::with_capacity(self.nodes.len());
         let mut kept: Vec<usize> = Vec::new();
         for (i, n) in self.nodes.iter().enumerate() {
