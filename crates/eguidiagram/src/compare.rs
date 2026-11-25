@@ -114,9 +114,28 @@ impl Structure {
                     rect, kind, role, ..
                 } => {
                     if let Some(k) = box_kind(*kind, *role) {
+                        // mermaid 的小人类参与者是一个 `<g>`，外接框包括下面的名字：并上同一角色的文字。
+                        let mut r = *rect;
+                        if matches!(
+                            kind,
+                            ShapeKind::Actor
+                                | ShapeKind::Boundary
+                                | ShapeKind::Control
+                                | ShapeKind::Entity
+                        ) {
+                            for q in &geom.prims {
+                                if let Prim::Text {
+                                    rect: t, role: tr, ..
+                                } = q
+                                    && tr == role
+                                {
+                                    r = r.union(t);
+                                }
+                            }
+                        }
                         s.boxes.push(SBox {
                             kind: k.into(),
-                            rect: [rect.x + pad, rect.y + pad, rect.w, rect.h],
+                            rect: [r.x + pad, r.y + pad, r.w, r.h],
                         });
                     }
                 }

@@ -283,10 +283,7 @@ fn shape_prim(
             ));
         }
         ShapeKind::Group => {
-            let fill = paint
-                .fill
-                .map(|c| rgb(c).gamma_multiply(0.35))
-                .unwrap_or(pal.group_fill);
+            let fill = paint.fill.map(rgb).unwrap_or(pal.group_fill);
             out.push(Shape::rect_filled(r, radius(4.0), fill));
             out.push(Shape::rect_stroke(
                 r,

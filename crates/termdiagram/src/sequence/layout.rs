@@ -150,6 +150,8 @@ struct PBox {
     fig_h: f64,
     /// 箭头连到框侧面时的宽度（小人类是图形宽度）。
     edge_w: f64,
+    /// 列宽（相邻列的间距按它算；小人类参与者的列比图形宽）。
+    col_w: f64,
     /// 节点形状的文字区域内边距：左、上、右、下。
     inset: (f64, f64, f64, f64),
     ts: Size,
@@ -198,6 +200,7 @@ fn participant_box(cx: &Ctx, label: &Label, kind: ParticipantKind) -> PBox {
                 h,
                 fig_h: 0.0,
                 edge_w: w,
+                col_w: w,
                 inset: (nb.text_dx, nb.text_dy, right, bottom),
                 ts,
             }
@@ -216,6 +219,8 @@ fn participant_box(cx: &Ctx, label: &Label, kind: ParticipantKind) -> PBox {
                 h: fig_h + ts.h,
                 fig_h,
                 edge_w: fig_w,
+                // mermaid 的小人类参与者也占一个 `sequence.width` 宽的列。
+                col_w: if cx.grid { w } else { w.max(cx.s.actor_min_w) },
                 inset: (0.0, 0.0, 0.0, 0.0),
                 ts,
             }
@@ -428,7 +433,9 @@ pub(super) fn layout(
                         } else {
                             -cx.bar_left(0.0, dr)
                         };
-                        let d = off_l + off_r + (ls.w + 2.0 * cx.pad).max(min_arrow) + bw;
+                        // mermaid 在消息宽度之外还留一个 `actorMargin`（像素度量下）。
+                        let margin = if grid { 0.0 } else { s.actor_gap };
+                        let d = off_l + off_r + (ls.w + 2.0 * cx.pad + margin).max(min_arrow) + bw;
                         add(l, r, d);
                     } else if from + 1 < n {
                         let d0 = depth[from].max(depth[from] + usize::from(msg.activate));
@@ -489,9 +496,9 @@ pub(super) fn layout(
     // 列中心：最长路径。
     let group_of = |i: usize| seq.participants[i].group;
     let mut c = vec![0.0f64; n];
-    c[0] = boxes[0].w / 2.0 + if group_of(0).is_some() { gpad } else { 0.0 };
+    c[0] = boxes[0].col_w / 2.0 + if group_of(0).is_some() { gpad } else { 0.0 };
     for j in 1..n {
-        let mut adj = boxes[j - 1].w / 2.0 + s.actor_gap + boxes[j].w / 2.0;
+        let mut adj = boxes[j - 1].col_w / 2.0 + s.actor_gap + boxes[j].col_w / 2.0;
         if group_of(j - 1) != group_of(j) {
             adj += [group_of(j - 1), group_of(j)]
                 .iter()
@@ -1082,13 +1089,13 @@ pub(super) fn layout(
         let l = group
             .members
             .iter()
-            .map(|&i| c[i] - boxes[i].w / 2.0)
+            .map(|&i| c[i] - boxes[i].col_w / 2.0)
             .fold(f64::INFINITY, f64::min)
             - gpad;
         let r = group
             .members
             .iter()
-            .map(|&i| c[i] + boxes[i].w / 2.0)
+            .map(|&i| c[i] + boxes[i].col_w / 2.0)
             .fold(f64::NEG_INFINITY, f64::max)
             + gpad;
         let mut rect = Rect::new(
@@ -1105,7 +1112,17 @@ pub(super) fn layout(
             }
             let ty = if grid { 0.0 } else { gpad / 2.0 };
             out.texts.push(text(
-                Rect::new(rect.x + title_inset, ty, tsz.w, tsz.h),
+                // mermaid 把 box 标题居中；字符格里靠左写在上边框上。
+                Rect::new(
+                    if grid {
+                        rect.x + title_inset
+                    } else {
+                        rect.x + (rect.w - tsz.w) / 2.0
+                    },
+                    ty,
+                    tsz.w,
+                    tsz.h,
+                ),
                 tl.clone(),
                 Align::Left,
                 normal(),
