@@ -1,7 +1,9 @@
 # Mermaid 图（termdiagram）设计
 
 状态：phase 1 完成（2026-11-24）——解析、布局、终端渲染、校验工具。phase 2 完成（2026-11-24）——egui 渲染器、
-Markdown 预览（TUI + GUI）与 Live Panel 集成，见 §11。crate：`crates/termdiagram/`。
+Markdown 预览（TUI + GUI）与 Live Panel 集成，见 §11。库优先轮（2026-11-25）——GUI 渲染器搬进
+`crates/eguidiagram`（带离屏 PNG）、mermaid 参考图对照工具、复合子图布局、曲线边、mermaid 默认度量与配置、
+随机输入稳健性测试，见 §12。crate：`crates/termdiagram/`、`crates/eguidiagram/`。
 
 ## 1. 目标与边界
 
@@ -129,13 +131,16 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
   `Cluster` / `Actor` / `Note` / `Activation` / `Fragment` / `Group` / `Block` / `NumberBadge` 等。
   GUI 按 `rect` 画对应的矢量形状（菱形、圆柱、平行四边形……）。
 - `Path { points, stroke, start, end, role }`：正交折线（只有横竖段）；`stroke.kind` 是实线 / 点线 /
-  粗线 / 不可见；`start` / `end` 是箭头 / 开放箭头 / 叉 / 圆。**端点落在节点外接矩形的边上**：
+  粗线 / 不可见；`start` / `end` 是箭头 / 开放箭头 / 叉 / 圆 / 半箭头（序列图 `-|\` `-\\`）。
+  矢量后端按 `Geometry::curve`（与单条边的 `edge_curves`）把 flowchart 边的顶点当控制点画曲线，见 §12.3。**端点落在节点外接矩形的边上**：
   非矩形形状（菱形、圆）需要 GUI 把首尾段裁到真实轮廓上（首尾段都是横或竖，裁剪很简单）。
   GUI 可以把拐角画成小圆角。
 - `Text { rect, label, align, font, color, background, role }`：`label` 是多行、带粗体 / 斜体 / 代码段的
   文字；`background` 为真时（边标签、终端里的子图标题）先铺背景再写字。
 - `role` 指回解析结果（`Node(i)` / `Edge(i)` / `Cluster(i)` / `Message(i)` …），用于悬停、选中、测试。
 - `paint` / `stroke.color` 里是 `style` / `classDef` / `linkStyle` 的颜色，`None` 表示用主题默认色。
+- 图级字段：`curve`、`edge_curves`、`theme`（图里写的主题名）、`theme_variables`（`themeVariables` 颜色），
+  来自 frontmatter `config:` 与 `%%{init}%%`（§12.4）。
 
 **单位**由 `Metrics` 决定。GUI 应实现自己的 `Metrics`：`text_width` 用 egui 的字形测量，`line_height`
 用字体行高，`node_box` 决定各形状的内边距（可以参考 `PixelMetrics`），`spacing` 里 `grid = false`。
@@ -166,7 +171,10 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
   字符格对齐）零问题。解析错误都来自 mermaid 自己"应当报错"的测试用例。
 - 单元测试：每个语法特性、布局不变量（四个方向的层序、无重叠、边接边框、子图包含成员、轨道不重叠、
   确定性）、上限。
-- 性能关卡：`tests/perf_gates.rs`（release）：200 节点 flowchart、300 条消息 sequenceDiagram 布局 < 50ms。
+- 性能关卡：`tests/perf_gates.rs`（release）：200 节点 flowchart、200 节点 / 20 子图的复合图、300 条消息
+  sequenceDiagram 布局 < 50ms。
+- 稳健性：`tests/robustness.rs`（release）：种子变异 + 随机记号串，不 panic、单例 < 250ms、输出有界（§12.6）。
+- 与 mermaid 的保真度：`eguidiagram` 的 `compare` 对照（§12.2）。
 
 ## 10. 已知限制
 
@@ -176,13 +184,15 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
   mermaid 一样取决于锚点。复合子图的标签节点可能落在截断点之内（接在子图本身且带标签的边）。
 - 原子子图的方向规则按 mermaid 源码（与所在的图交替）；mermaid 实际渲染里没有内部边的子图有时仍
   按父图方向横排（语料 192、517），没有跟。
-- 边总是正交折线；mermaid 默认是 basis 曲线。GUI 可以在拐角处画圆角。
+- 边的走线是正交通道（字符格需要）；GUI 把同一组顶点按 `basis` 画成曲线（§12.3），所以曲线形状与
+  mermaid（dagre 的点 + d3 basis）相近但不相同；边端点按侧边均匀分布，mermaid 是朝节点中心汇聚。
+- 序列图的消息前缀 `wrap:` 只去掉前缀、不单独折行（`sequence.wrap` / `%%{wrap}%%` 整图折行是支持的）。
 - 交叉最小化是启发式的，复杂图可能比 dagre 多几个交叉。
 - 终端里非矩形形状是近似的（菱形是带尖角的框，圆是圆角框加括号）。
 
 ## 11. phase 2：GUI 渲染与集成
 
-### 11.1 GUI 渲染（`src/gui/diagram.rs`）
+### 11.1 GUI 渲染（现在在 `crates/eguidiagram`，见 §12.1；gsdv 的 `src/gui/diagram.rs` 只接主题与缓存）
 
 - `EguiMetrics`：`text_width` 用 egui 字形测量（与预览正文同一字族，按字符串缓存），行高、间距与形状内边距
   沿用 `PixelMetrics`（`grid = false`，1 单位 = 1pt）。flowchart 标签按 200pt 自动折行（mermaid 的
@@ -190,7 +200,7 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 - 轮廓：`termdiagram::outline::node_outline` 给每种形状一个多边形（加叠层与装饰线），绘制与裁剪共用；
   `clip_edges` 沿首 / 尾段把端点推进到真实轮廓上，并去掉端点旁几个单位的小台阶（子图边框端口与节点
   连接点错开）。只给矢量后端用，字符格后端仍要求端点在外接矩形上。
-- 绘制：凸多边形交给 egui，凹多边形耳切三角化（边由描边盖住）；正交边拐角画小圆角，箭头 / 开放箭头 /
+- 绘制：凸多边形交给 egui，凹多边形耳切三角化（边由描边盖住）；边按 `curve` 画曲线（§12.3），箭头 / 开放箭头 /
   叉 / 圆按末段方向画，线收短到箭头底边；虚线用 `Shape::dashed_line`；子图标题盖住穿过它的边；
   序列图的小人 / boundary / control / entity、激活条、便签、片段标签页、自动编号圆点。颜色由主题派生
   （白 / 深色表面、`#2563EB`、浅边框），`style` / `classDef` / `linkStyle` 的颜色照用。只画与裁剪区
@@ -223,3 +233,110 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 
 `src/gui/diagram_test.rs` 的 `flowchart_200_lays_out_in_the_background_and_paints_cheaply` 打印这些数字并设
 宽松上限。
+
+## 12. 库优先轮：独立的 GUI 渲染、对照与保真度
+
+### 12.1 `crates/eguidiagram`
+
+GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv 的 `src/gui/diagram.rs` 搬进兄弟 crate
+`crates/eguidiagram`，与 termchart / eguichart 的分法一样。理由：termdiagram 的核心保持只依赖
+`unicode-width`（TUI、校验工具、chart-check 都用它，不该被 egui 拖着编译）；egui 的版本只在一个 crate 里
+约束；可选 feature 在工作区里会被特性合并悄悄打开，兄弟 crate 没有这个问题。
+
+- `Style`（配色 `Palette` + 字族 + 字号）、`EguiMetrics`（egui 字形测量）、`layout()`（解析 + 布局 +
+  `clip_edges`）、`paint()` / `shapes()`、`curve::sample()`。
+- `Palette::mermaid_default()` 与 mermaid 默认主题一致，`mermaid_named()` 近似 neutral / forest / dark / base；
+  `Palette::from_base()` 由宿主主题派生（gsdv 用它）。`themeVariables` 总是覆盖；图里的主题名只在
+  `Style::follow_diagram_theme` 时生效（gsdv 关掉，跟随应用主题）。
+- feature `offscreen`：真 egui 上下文跑一帧 → epaint 细分 → 软件光栅（移植自 eguichart）→ PNG；
+  `Offscreen::with_mermaid_fonts()` 加载 Trebuchet MS（mermaid 默认字体）与 CJK 回退。
+- gsdv 只保留：主题 → `Style`、后台布局缓存、错误框文字。
+
+### 12.2 对照方法（`crates/eguidiagram/examples/compare.rs`）
+
+- 参考图：`crates/termdiagram/tools/mermaid-ref/render-refs.sh` 用固定版本的 mermaid CLI
+  （`@mermaid-js/mermaid-cli` 11.12.0 + mermaid 11.17.2，默认主题，deviceScaleFactor 1，`useMaxWidth`
+  关掉所以 1 个 SVG 单位 = 1px）调用 CLI 自己的 `renderMermaid()` 出 PNG 与 SVG，再在同一个 Chromium 里
+  从 SVG 抽结构：节点 / 子图 / 参与者 / 便签 / 激活条 / 片段框、边 / 消息 / 生命线的路径采样点、每个文字块
+  的内容与字形外接框。缓存在 `/tmp/mermaid-ref/{flowchart,sequence}/`，可续跑。
+- 我们这边：同一份源码用 mermaid 默认字体与配色离屏渲染（同样 1 单位 = 1px），几何里抽同样的结构
+  （边按实际画的曲线采样）。
+- **容差分（结构级）**：先按两边全部元素的外接框对齐（每轴缩放 + 平移），再用按内容配对的文字中心做
+  每轴最小二乘精调；然后逐类贪心配对：文字按内容（只比字母数字）+ 距离，框按 IoU，线按对称倒角距离。
+  元素误差：框 `1 − IoU`，文字 / 线 `min(1, 距离 / τ)`（τ = 0.1·√(宽·高)，限制在 20～120px），缺失或多余
+  算 1；分数是全部元素的平均误差。对整体缩放与字体细节不敏感，对布局结构（层、顺序、子图位置、
+  边的走向）敏感。
+- **严格分（像素级）**：两张图各自裁到墨迹外接框、左上对齐，逐像素灰度差 / 墨迹量（eguichart 的严格分）；
+  另给 2px 邻域的像素容差分作参考。
+- 分桶：按源码特性（方向、子图 / 多子图 / 嵌套 / 跨子图边、形状、边样式、边标签、样式、配置；序列图的
+  片段、便签、激活、自动编号、box、create/destroy、小人类参与者、特殊箭头、rect）。报告给每桶的
+  mean / median / p90、最差 N 个、我们报错 / panic 的文件；`--baseline` 给前后对比；`--shots` 出
+  参考 | 我们 | 叠加 的拼图。
+- "之前"的分数用同一个对照程序配上改动前的库（7b64cce，`--curve rounded` 即 phase 2 的画法）算出。
+
+### 12.3 曲线
+
+`Geometry::curve` 默认 `Basis`（mermaid 默认），由 `flowchart.curve` 配置、`linkStyle … interpolate` 与
+`e1@{ curve: … }` 改写；矢量后端（`eguidiagram::curve`）把边的顶点当控制点采样：`basis`（d3 的均匀
+三次 B 样条，起止于首尾点）、`linear`、`step*`、平滑族（cardinal / catmullRom / natural / monotone / bump
+统一画成 Catmull-Rom）、`rounded`（phase 2 的正交圆角）。箭头方向仍由末段决定（B 样条在端点与末段相切）。
+走线本身仍是正交通道，字符格后端不受影响。
+
+### 12.4 mermaid 默认度量与配置
+
+- `PixelMetrics` 用 mermaid 的默认值（按 16px 字号缩放）：节点间距 / 层间距 50；`padding` 15 决定各形状尺寸
+  （矩形 文字+60 × 文字+30，圆角矩形 +30 × +30，菱形 边长 = 宽 + 高 + 30，圆 直径 = 宽 + 15，圆柱、六边形、
+  体育场、平行四边形按 mermaid 的公式）；序列图参与者框至少 150 × 65（小人类参与者占同宽的列），
+  `actorMargin` 50，消息间距与 mermaid 的 54px 节奏一致，消息撑开的列距再加一个 `actorMargin`。
+- 配置：frontmatter `config:`（YAML 子集）与 `%%{init: …}%%`（宽松 JSON：单引号、裸键、尾逗号）摊平成
+  `a.b.c`，指令覆盖 frontmatter。解释的键：`flowchart.curve` / `nodeSpacing` / `rankSpacing` /
+  `wrappingWidth`，`sequence.mirrorActors` / `actorMargin` / `messageMargin` / `width` / `height` / `wrap`，
+  `theme`，`themeVariables.*`（颜色与 `fontSize`）。与渲染无关的键（`securityLevel`、`htmlLabels`、外边距……）
+  静默接受；其余（`look`、`layout`、`fontFamily` 等）汇成一条警告。间距类配置只用于像素度量。
+- 序列图：半箭头 `-|\` `-|/` `-\\` `-//`（及反向、点线）画成半个实心 / 线状箭头（终端用 `◥◢◤◣╱╲`）；
+  中心连接 `A()->>()B` 接到生命线中心并画圆点；`destroy` 的参与者在销毁处画框（mermaid 一样），生命线到框为止；
+  box 标题居中、填充用原色。
+- flowchart：一个顶层子图的 id 在另一个子图里被提到时，成为那个子图的子图（mermaid 的语义）。
+
+### 12.5 分数（mean error %，越小越好；1117 个 mermaid 接受的语料文件）
+
+| 桶 | n | 容差 前 → 后 | 严格 前 → 后 |
+|---|---|---|---|
+| flowchart:all | 755 | 36.4 → 29.8 | 76.9 → 60.8 |
+| flowchart:subgraph | 184 | 63.0 → 48.8 | 86.4 → 77.9 |
+| flowchart:subgraph-cross-edges | 121 | 70.7 → 50.1 | 87.2 → 78.7 |
+| flowchart:subgraph-multi | 118 | 72.3 → 54.3 | 88.1 → 80.3 |
+| flowchart:subgraph-nested | 30 | 61.1 → 42.2 | 85.3 → 80.3 |
+| flowchart:dir-LR | 188 | 38.6 → 26.8 | 78.5 → 57.1 |
+| flowchart:shapes | 348 | 37.3 → 33.5 | 76.4 → 65.6 |
+| flowchart:edge-styles | 66 | 27.0 → 14.9 | 78.7 → 53.3 |
+| flowchart:edge-labels | 178 | 36.8 → 32.0 | 81.9 → 71.6 |
+| flowchart:config | 336 | 53.2 → 45.2 | 82.7 → 71.9 |
+| sequence:all | 362 | 35.4 → 28.1 | 91.7 → 71.0 |
+| sequence:actors | 106 | 39.0 → 35.1 | 92.0 → 83.6 |
+| sequence:fragments | 66 | 38.5 → 33.6 | 92.9 → 73.2 |
+| sequence:notes | 97 | 38.5 → 33.6 | 91.0 → 78.7 |
+| sequence:box | 14 | 48.3 → 31.8 | 79.9 → 34.4 |
+| sequence:create-destroy | 12 | 54.3 → 29.6 | 94.8 → 85.5 |
+
+所有桶都在两档分数上改进（完整表见 `compare` 的 `report.md`）。严格分整体偏高是预期的：像素级任何
+几个像素的错位都算差，它主要用来看趋势。语料 1166 个文件：0 panic；我们只在 3 个 mermaid 自己也拒绝的
+输入上报错；mermaid 拒绝而我们接受的有 46 个（多是 mermaid 12 的新语法或故意写错的测试）。
+
+### 12.6 稳健性与性能
+
+- `tests/robustness.rs`（release，同 perf_gates 的模式）：内置种子（加 `TERMDIAGRAM_FUZZ_CORPUS` 目录下的
+  全部 `.mmd`），确定性的变异（删 / 复制 / 交换片段、插入语法记号、随机字符、深嵌套、超长行与长链）与
+  纯随机记号串；每例解析、字符格与像素布局、终端 100 / 60 列渲染；断言不 panic、单例 < 250ms、几何有限
+  且有界、字符格数不超上限。默认 4000 例 ≈ 2.6s；以语料为种子 20 000 例 ≈ 4.5s，最慢一例 ≈ 44ms。
+  它找到并修掉了一个 panic（实体解码在多字节字符中间切片）。
+- perf gates（release）：200 节点 flowchart ≈ 14ms，200 节点 / 20 子图复合图 ≈ 32ms，300 条消息序列图
+  ≈ 0.4ms，都 < 50ms。
+
+### 12.7 剩下的差距（按分数影响排序）
+
+1. 复合子图的兄弟顺序与节点 / 子图交错位置（subgraph 桶仍是最差的一组，flowchart/098 里 `two` 在左边）。
+2. 配置里的 `layout: elk`、`look: handDrawn` 等不支持的渲染选项（config 桶）。
+3. 边端点不朝节点中心汇聚、曲线控制点来自正交通道而不是 dagre 的点。
+4. 图标 / 图片形状（`icon:` / `img:`）只画文字；mermaid 12 的新语法在参考版本里被拒绝。
+5. 序列图消息的 `wrap:` 前缀；小人类参与者图形尺寸与 mermaid 略有差别。

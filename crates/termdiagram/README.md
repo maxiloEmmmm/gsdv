@@ -25,8 +25,9 @@ print!("{}", r.grid.to_ansi());             // 或 to_plain()；r.fits / r.neede
 └───────┘       ╲───╱        ╰────────╯
 ```
 
-GUI 用像素度量排版（gsdv 的 egui 渲染器见 `src/gui/diagram.rs`；`outline` 模块给出每种形状的真实轮廓，
-`outline::clip_edges` 把边端点裁到轮廓上）：
+GUI 后端是兄弟 crate `crates/eguidiagram`（egui 矢量绘制、曲线边、mermaid 默认配色，feature `offscreen`
+出 PNG）。直接用像素度量排版也可以（`outline` 模块给出每种形状的真实轮廓，`outline::clip_edges`
+把边端点裁到轮廓上）：
 
 ```rust
 let parsed = termdiagram::parse(src)?;
@@ -58,15 +59,19 @@ for prim in &geom.prims { /* Shape / Path / Text */ }
 | 边 | `-->` `---` `-.->` `-.-` `==>` `===` `--o` `--x` `<-->` `o--o` `x--x` `~~~`（不可见）；长度变体 `--->` `-..->` `====>`（多跨层）；边 id `A e1@--> B` |
 | 边标签 | `-- 文字 -->`、`-->|文字|`、`-. 文字 .->`、`== 文字 ==>`、引号与 Markdown 字符串 |
 | 链式 | `A --> B --> C`、`A & B --> C & D`、下一行以连线开头时接续 |
-| 子图 | `subgraph id [标题]` / `subgraph "标题"` / `subgraph 标题文字` … `end`，可嵌套；边可以连到子图 id |
+| 子图 | `subgraph id [标题]` / `subgraph "标题"` / `subgraph 标题文字` … `end`，可嵌套；边可以连到子图 id；在别的子图里提到的子图 id 嵌进那个子图；有边跨边界的子图做复合布局（跨多层、兄弟子图并排、边从边框进出），没有的单独布局 |
 | 样式 | `classDef`（含 `default`）、`class a,b c`、`A:::c`、`style`（fill / stroke / color / stroke-width / stroke-dasharray / font-weight）、`linkStyle 0,1` / `linkStyle default` |
 | 文字 | `"引号"`、`` "`Markdown`" ``（粗体 / 斜体 / 代码 / 换行）、`<br>`、`<b>` `<i>` 等标签、`#quot;` `#9829;` `&amp;` 实体、CJK（按显示宽度） |
+| 曲线 | 默认 `basis`；`flowchart.curve`、`linkStyle … interpolate`、`e1@{ curve: … }`（矢量后端画曲线，终端是正交折线） |
+| 配置 | frontmatter `config:` 与 `%%{init: …}%%`：`curve`、`nodeSpacing`、`rankSpacing`、`wrappingWidth`、`theme`、`themeVariables` |
 | 其他 | `%%` 注释、`;` 分隔、YAML frontmatter 的 `title`、`accTitle` / `accDescr`（忽略） |
 
 ### sequenceDiagram
 
 见 `src/sequence/` 的模块文档：参与者（participant / actor / 别名 / `@{ "type": … }`）、
-`create` / `destroy`、全部消息箭头（`->>` `-->>` `->` `-->` `-x` `--x` `-)` `--)` `<<->>` `<<-->>`）、
+`create` / `destroy`（销毁处画框）、全部消息箭头（`->>` `-->>` `->` `-->` `-x` `--x` `-)` `--)` `<<->>` `<<-->>`、
+半箭头 `-|\` `-|/` `-\\` `-//` 及反向、中心连接 `A()->>()B`）、配置 `mirrorActors` / `actorMargin` /
+`messageMargin` / `width` / `height` / `wrap`、
 `activate` / `deactivate` 与 `+` / `-`、`Note left of / right of / over A,B`、
 `loop` `alt`/`else` `opt` `par`/`and` `critical`/`option` `break` `rect`（可嵌套）、`autonumber`、`box`、`title`。
 
@@ -78,9 +83,9 @@ mermaid 仓库文档与测试里抽出的 785 个 flowchart、381 个 sequenceDi
 ## 不支持（解析时给警告并降级，不会失败）
 
 - `click` / `callback` / `href` 交互（终端没有链接目标）。
-- `%%{init: …}%%` 指令与 frontmatter `config`（主题、布局引擎、渲染选项）。
-- 节点图标 / 图片（`icon:`、`img:`、`fa:fa-car` 只显示文字）、边动画（`e1@{ animate: true }`）、曲线插值
-  （`linkStyle … interpolate`；边总是正交折线）。
+- 配置里与布局 / 外观有关但没实现的键（`look: handDrawn`、`layout: elk`、`fontFamily` 等）：汇成一条警告。
+- 节点图标 / 图片（`icon:`、`img:`、`fa:fa-car` 只显示文字）、边动画（`e1@{ animate: true }`）。
+- 序列图消息的 `wrap:` 前缀（只去掉前缀；整图的 `sequence.wrap` 支持）。
 - 字号、字体、透明度、圆角等样式属性。
 - flowchart 的步骤动画扩展（`flowchart step …`）、`flowchart-elk` 的 ELK 专有选项（按普通 flowchart 画）。
 - 其他图类型（`classDiagram`、`stateDiagram` 等）：解析报错，提示支持的类型。
@@ -105,16 +110,36 @@ cargo run --release -p termdiagram --example gallery -- <dir-of-mmd>... --out /t
 布局跑 `check::flowchart_issues` / `geometry_issues` / `grid_issues`（框重叠、子图包住成员、边端点在边框上、
 折线只有横竖段、字符格对齐），报告写到 `<out>/report.txt`。
 
+## 与 mermaid 对照（保真度）
+
+```sh
+crates/termdiagram/tools/mermaid-ref/render-refs.sh                      # 固定版本 mermaid CLI 渲染参考图（缓存）
+cargo run --release -p eguidiagram --features offscreen --example compare -- \
+  --out /tmp/compare [--baseline old/scores.tsv] [--shots 098,s:001]
+```
+
+结构级容差分（框 IoU、文字与线的位置，对齐后）与像素严格分，按特性分桶。当前（mean error %，越小越好）：
+
+| | 容差 前 → 后 | 严格 前 → 后 |
+|---|---|---|
+| flowchart（755） | 36.4 → 29.8 | 76.9 → 60.8 |
+| 其中带子图（184） | 63.0 → 48.8 | 86.4 → 77.9 |
+| sequenceDiagram（362） | 35.4 → 28.1 | 91.7 → 71.0 |
+
+方法与分桶表见 `docs/mermaid-design.md` §12。
+
 ## 测试与性能
 
 ```sh
 cargo test -p termdiagram                                     # 单元测试（解析各语法、布局不变量、上限）
 cargo test -p termdiagram --release --test perf_gates -- --nocapture
+cargo test -p termdiagram --release --test robustness -- --nocapture   # 随机 / 变异输入：不 panic、限时、有界
 ```
 
 | 场景（release） | 布局耗时 |
 |---|---|
 | 200 节点 flowchart（子图、标签、长边、回边），字符格 | ≈ 13 ms |
+| 200 节点 / 20 个子图、大量跨子图边的复合图 | ≈ 32 ms |
 | 同上，像素度量 | ≈ 12 ms |
 | 300 条消息 sequenceDiagram（片段、便签、自动编号），字符格 / 像素 | ≈ 0.7 ms / 0.8 ms |
 
