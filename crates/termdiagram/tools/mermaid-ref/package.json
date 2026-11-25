@@ -1,0 +1,10 @@
+{
+  "name": "termdiagram-mermaid-ref",
+  "private": true,
+  "description": "Reference renders for the termdiagram/eguidiagram compare harness (see render-refs.sh).",
+  "type": "module",
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "11.12.0",
+    "mermaid": "11.17.2"
+  }
+}

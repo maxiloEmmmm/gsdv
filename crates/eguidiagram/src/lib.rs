@@ -22,6 +22,8 @@
 
 #![warn(missing_docs)]
 
+#[cfg(feature = "offscreen")]
+pub mod compare;
 pub mod curve;
 pub mod metrics;
 #[cfg(feature = "offscreen")]
