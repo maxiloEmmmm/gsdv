@@ -35,6 +35,10 @@ loop
 gsdv 的 GUI 和 TUI 都跑在这个循环上：唯一 `AppEvent` 队列就是 `Runtime` 的队列，
 TUI 用 `run`，egui 用 `begin_frame` / `end_frame`（见下）。
 
+这里的 drain 指在循环线程上消费一批事件，逐个调用 `Handler::handle(&mut self, …)` 更新已有的状态字段。事件超过本批预算时，余下的留到后续批次处理。
+
+接入 egui 时，当前路由、弹窗开关等应用状态保存在应用结构体的字段上。按钮点击后投递事件，handler 在 drain 时通过 `&mut self` 原地更新字段，视图绘制时直接读取。禁止用 egui 的临时存储（`get_temp` / `insert_temp`）保存这类状态。
+
 ## 处理函数规则
 
 `Handler::handle`、`batch_start`、`batch_end` 和 `App::render` 都在循环线程上同步执行。任何一个阻塞，输入、定时器、渲染就一起停住；事件预算只在两个事件之间检查，打断不了正在执行的回调。
