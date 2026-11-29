@@ -31,7 +31,7 @@ struct Scrollbar {
 }
 
 /// Drive the hidden scroll area from the visible scrollbar. Example: End scrolls to the last column.
-pub(super) fn scrollbar_input(ui: &Ui, id: Id, axis: ScrollAxis) -> Option<f32> {
+pub(super) fn scrollbar_input(ui: &Ui, id: Id, axis: ScrollAxis, label: &str) -> Option<f32> {
     let bar = ui.data(|data| data.get_temp::<Scrollbar>(id))?;
     let enabled = ui.is_enabled();
     let response = ui.interact(
@@ -54,14 +54,7 @@ pub(super) fn scrollbar_input(ui: &Ui, id: Id, axis: ScrollAxis) -> Option<f32> 
     let value = offset.unwrap_or(bar.offset);
     response.widget_info(|| WidgetInfo {
         value: Some(f64::from(value)),
-        ..WidgetInfo::labeled(
-            Role::ScrollBar,
-            enabled,
-            match axis {
-                ScrollAxis::Horizontal => "Scroll table horizontally",
-                ScrollAxis::Vertical => "Scroll table vertically",
-            },
-        )
+        ..WidgetInfo::labeled(Role::ScrollBar, enabled, label)
     });
     if enabled {
         ui.memory_mut(|memory| {
@@ -170,17 +163,21 @@ fn scrollbar_offset(
 
 /// Paint an 8-point overlay for a virtual body's vertical overflow.
 /// Example: a 245-point viewport over 440 points of content has a 136-point thumb.
-pub(super) fn vertical_scrollbar_paint(
+pub(super) fn overlay_scrollbar_paint(
     ui: &Ui,
     id: Id,
     viewport: Rect,
-    content_height: f32,
+    content_length: f32,
     offset: f32,
+    axis: ScrollAxis,
 ) {
-    let height = viewport.height();
-    let max_offset = content_height - height;
+    let (length, thickness) = match axis {
+        ScrollAxis::Vertical => (viewport.height(), viewport.width()),
+        ScrollAxis::Horizontal => (viewport.width(), viewport.height()),
+    };
+    let max_offset = content_length - length;
     let activity_id = id.with("activity");
-    if max_offset < 0.5 || height <= 2.0 || viewport.width() < HEIGHT {
+    if max_offset < 0.5 || length <= 2.0 || thickness < HEIGHT {
         ui.data_mut(|data| {
             data.remove::<(f32, bool, f64)>(activity_id);
             data.remove::<Scrollbar>(id);
@@ -188,16 +185,27 @@ pub(super) fn vertical_scrollbar_paint(
         });
         return;
     }
-    let track = Rect::from_min_max(
-        pos2(viewport.right() - HEIGHT, viewport.top()),
-        viewport.right_bottom(),
-    );
-    let handle = (height * height / content_height)
+    let handle = (length * length / content_length)
         .max(20.0)
         .floor()
-        .min(height - 0.5);
-    let y = track.top() + (height - handle) * (offset / max_offset).clamp(0.0, 1.0);
-    let thumb = Rect::from_min_size(pos2(track.left(), y), vec2(HEIGHT, handle));
+        .min(length - 0.5);
+    let start = (length - handle) * (offset / max_offset).clamp(0.0, 1.0);
+    let (track, thumb) = match axis {
+        ScrollAxis::Vertical => {
+            let origin = pos2(viewport.right() - HEIGHT, viewport.top());
+            (
+                Rect::from_min_size(origin, vec2(HEIGHT, length)),
+                Rect::from_min_size(origin + vec2(0.0, start), vec2(HEIGHT, handle)),
+            )
+        }
+        ScrollAxis::Horizontal => {
+            let origin = pos2(viewport.left(), viewport.bottom() - HEIGHT);
+            (
+                Rect::from_min_size(origin, vec2(length, HEIGHT)),
+                Rect::from_min_size(origin + vec2(start, 0.0), vec2(handle, HEIGHT)),
+            )
+        }
+    };
     let now = ui.input(|input| input.time);
     let over_body = ui.rect_contains_pointer(viewport);
     let over_track = ui.rect_contains_pointer(track);

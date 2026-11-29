@@ -201,7 +201,7 @@ impl GsdvGuiApp {
     pub(super) fn input_runtime_request(
         &self,
         ctx: &egui::Context,
-        input: egui::InputState,
+        mut input: egui::InputState,
     ) -> Option<InputRuntimeRequest> {
         let workspace = self.current_workspace();
         let input_layer = self.top_input_layer();
@@ -209,6 +209,24 @@ impl GsdvGuiApp {
             return None;
         }
         let layer_kind = input_layer.map(|(_, kind)| kind);
+        if matches!(
+            layer_kind,
+            Some(LayerKind::App | LayerKind::Quick | LayerKind::Reviewer)
+        ) && input.key_pressed(egui::Key::Escape)
+            && egui::Popup::is_any_open(ctx)
+        {
+            // The open picker receives the original egui event when painted. Keep this Escape
+            // out of the app snapshot so the drain cannot unmount its parent form first.
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        ..
+                    }
+                )
+            });
+        }
         let app_dialog = match layer_kind.and_then(|kind| self.layer(kind)) {
             Some(AppLayer::App(dialog)) => Some(dialog),
             _ => None,
@@ -1388,6 +1406,16 @@ impl GsdvGuiApp {
             AppEvent::SetSpotlight(true) => self.enter_spotlight_mode(ctx),
             AppEvent::SetSpotlight(false) => self.exit_spotlight_mode(ctx),
             AppEvent::CloseOverlay(id) => self.close_overlay(id),
+            AppEvent::ResizeImageGallery(id, size) => {
+                if self.top_input_layer() == Some((id, LayerKind::ImageGallery))
+                    && let Some(ScopedLayer {
+                        layer: AppLayer::ImageGallery(gallery),
+                        ..
+                    }) = self.overlays.get_mut(id)
+                {
+                    gallery.window_size = Some(size);
+                }
+            }
             AppEvent::MoveImageGallery(id, delta) => {
                 if self.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
                     self.move_image_gallery(id, delta);

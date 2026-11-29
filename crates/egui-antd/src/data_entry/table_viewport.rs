@@ -1150,9 +1150,12 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             .max_height(body_height)
             .min_scrolled_height(body_height)
             .auto_shrink([false, false]);
-        if let Some(offset) =
-            scrollbar::scrollbar_input(ui, scroll_id, scrollbar::ScrollAxis::Horizontal)
-        {
+        if let Some(offset) = scrollbar::scrollbar_input(
+            ui,
+            scroll_id,
+            scrollbar::ScrollAxis::Horizontal,
+            "Scroll table horizontally",
+        ) {
             area = area.horizontal_scroll_offset(offset);
         }
         let height = body_height.min(ui.available_height().max(0.0));
@@ -1189,8 +1192,12 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
                 }),
             _ => None,
         };
-        let dragged_offset =
-            scrollbar::scrollbar_input(ui, vertical_scroll_id, scrollbar::ScrollAxis::Vertical);
+        let dragged_offset = scrollbar::scrollbar_input(
+            ui,
+            vertical_scroll_id,
+            scrollbar::ScrollAxis::Vertical,
+            "Scroll table vertically",
+        );
         // Do not override the scroll physics on an idle frame. Only an actual anchor displacement
         // (e.g. a row inserted above the viewport) should set a new egui scroll offset.
         let anchor_correction = positions.anchored_offset().filter(|offset| {
@@ -1257,12 +1264,13 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             }
         }
         ui.spacing_mut().scroll.fade.strength = fade;
-        scrollbar::vertical_scrollbar_paint(
+        scrollbar::overlay_scrollbar_paint(
             ui,
             vertical_scroll_id,
             outcome.inner_rect,
             outcome.content_size.y,
             outcome.state.clamped_offset().y,
+            scrollbar::ScrollAxis::Vertical,
         );
         if let Some(header) = header {
             let header_clip = header.intersect(ui.clip_rect());

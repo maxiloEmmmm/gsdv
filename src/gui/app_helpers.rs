@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::gui::repaint_gate;
+use egui_antd as ant;
 use std::thread;
 
 /// 判断 workspace watcher 是否应该忽略这个路径。
@@ -190,21 +191,13 @@ pub(super) fn min_optional_duration(
     }
 }
 
+/// 在右下角提示栈绘制 Message，例如保存成功显示勾选图标。
 pub(super) fn toast_card(ui: &mut Ui, toast: &Toast) {
-    Frame::new()
-        .fill(theme::surface_elevated())
-        .stroke(Stroke::new(1.0, theme::accent_border(toast.color)))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(280.0);
-            ui.horizontal(|ui| {
-                status_dot(ui, toast.color);
-                ui.label(RichText::new(&toast.message).strong().color(theme::text()));
-            });
-        });
+    ui.set_max_width(304.0_f32.min(ui.available_width()));
+    ant::message_card(ui, theme::toast_status(toast.color), &toast.message);
 }
 
+/// 显示终端后端错误，点击 Retry 时返回 true。
 pub(super) fn terminal_error_panel(
     ui: &mut Ui,
     title: &'static str,
@@ -212,78 +205,24 @@ pub(super) fn terminal_error_panel(
     hint: &'static str,
     language: AppLanguage,
 ) -> bool {
-    let mut retry = false;
     let message = if message == "No backend error was reported." {
         i18n::text(language, "No backend error was reported.")
     } else {
         message
     };
-    Frame::new()
-        .fill(theme::surface_elevated())
-        .stroke(Stroke::new(1.0, theme::danger_border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(Margin::same(20))
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.label(RichText::new("!").size(28.0).color(theme::danger()));
-                ui.vertical(|ui| {
-                    ui.colored_label(theme::danger(), i18n::text(language, title));
-                    ui.label(muted(message));
-                    ui.label(muted(i18n::text(language, hint)));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    retry = secondary_action(ui, i18n::text(language, "Retry")).clicked();
-                });
-            });
-        });
-    retry
-}
-
-pub(super) fn terminal_page_header(
-    ui: &mut Ui,
-    icon: &str,
-    title: &str,
-    description: &str,
-    workspace_name: &str,
-    workspace_path: &str,
-    detail: &str,
-    status: (&str, Color32),
-) {
-    Frame::new()
-        .fill(theme::surface_elevated())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                pill_icon(ui, icon, theme::primary());
-                header_info_block(ui, title, description, 210.0);
-                header_info_block(ui, "Workspace", &truncate_middle(workspace_name, 28), 160.0);
-                header_info_block(ui, "Root", &truncate_middle(workspace_path, 56), 280.0);
-                header_info_block(ui, "Session", &truncate_middle(detail, 34), 190.0);
-                badge(ui, status.0, status.1);
-            });
-        });
-}
-
-pub(super) fn header_info_block(ui: &mut Ui, label: &str, value: &str, width: f32) {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width.min(ui.available_width()), 46.0),
-        Layout::top_down(Align::Min),
-        |ui| {
-            ui.label(RichText::new(label).size(11.0).color(theme::muted()));
-            ui.add_sized(
-                [ui.available_width(), 22.0],
-                egui::Label::new(
-                    RichText::new(value)
-                        .strong()
-                        .size(13.0)
-                        .color(theme::text()),
-                )
-                .truncate(),
-            );
+    let detail = format!("{message}\n{}", i18n::text(language, hint));
+    ant::alert_with(
+        ui,
+        i18n::text(language, title),
+        Some(&detail),
+        ant::AlertOptions {
+            status: ant::Status::Error,
+            show_icon: true,
+            ..Default::default()
         },
-    );
+        |ui| secondary_action(ui, i18n::text(language, "Retry")).clicked(),
+    )
+    .inner
 }
 
 /// Rebuilds branch dialog visibility when the user edits the filter.
@@ -653,103 +592,77 @@ pub(super) fn muted(text: &str) -> RichText {
     RichText::new(text).color(theme::muted())
 }
 
+/// 绘制对话框主操作，例如 Save。
 pub(super) fn primary_action(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add_sized(
-        [action_button_width(text, 76.0, 156.0), 32.0],
-        Button::new(RichText::new(text).color(theme::on_primary()))
-            .fill(theme::primary())
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-    )
+    ui.add(ant::Button::primary(text))
 }
 
+/// 绘制通用次要操作，例如 Cancel。
 pub(super) fn secondary_action(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add_sized(
-        [action_button_width(text, 86.0, 168.0), 32.0],
-        Button::new(RichText::new(text).color(theme::text()))
-            .fill(theme::surface_elevated())
-            .stroke(Stroke::new(1.0, theme::border()))
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-    )
+    ui.add(ant::Button::new(text))
 }
 
+/// 在文件名输入框旁显示建议，例如 README.md。
 pub(super) fn markdown_name_suggestion_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(
-        Button::new(RichText::new(text).size(12.0).color(theme::text()))
-            .small()
-            .fill(theme::surface_elevated())
-            .stroke(Stroke::new(1.0, theme::border()))
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-    )
+    ui.add(ant::Button::new(text).size(ant::Size::Small))
 }
 
+/// 查找内置图标，例如 coffee 对应休息按钮。
+fn outlined_icon(name: &str) -> ant::OfficialIcon {
+    ant::OfficialIcon::find(name, ant::IconStyle::Outlined).expect("bundled Ant Design action icon")
+}
+
+/// 绘制帮助入口，悬停时显示打开快捷键帮助的说明。
 pub(super) fn help_entry_button(ui: &mut Ui, language: AppLanguage) -> egui::Response {
-    let text = i18n::text(language, "Help");
-    ui.add_sized(
-        [action_button_width(text, 86.0, 132.0), 26.0],
-        Button::new(RichText::new(text).strong().color(theme::primary()))
-            .fill(theme::primary_soft())
-            .stroke(Stroke::new(1.0, theme::primary_border()))
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-    )
-    .on_hover_text(i18n::text(language, "Open keyboard help"))
+    let button = ant::Button::new(i18n::text(language, "Help"))
+        .variant(ant::ButtonVariant::Text)
+        .size(ant::Size::Small)
+        .icon(outlined_icon("question-circle"), ant::IconPlacement::Start);
+    ant::tooltip(ui.add(button), i18n::text(language, "Open keyboard help"))
 }
 
-/// 构造右上角手动休息按钮。
+/// 绘制手动休息入口，例如设置禁用时展示对应原因。
 pub(super) fn rest_entry_button(
     ui: &mut Ui,
     enabled: bool,
     language: AppLanguage,
 ) -> egui::Response {
-    let text = i18n::text(language, "Rest");
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.add_sized(
-            [action_button_width(text, 86.0, 132.0), 26.0],
-            Button::new(RichText::new(text).strong().color(theme::warning()))
-                .fill(theme::surface_elevated())
-                .stroke(Stroke::new(1.0, theme::border()))
-                .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-        )
-    })
-    .inner
-    .on_hover_text(if enabled {
-        i18n::text(language, "Start rest now")
+    let button = ant::Button::new(i18n::text(language, "Rest"))
+        .variant(ant::ButtonVariant::Text)
+        .enabled(enabled)
+        .size(ant::Size::Small)
+        .icon(outlined_icon("coffee"), ant::IconPlacement::Start);
+    let hint = if enabled {
+        "Start rest now"
     } else {
-        i18n::text(language, "Pomodoro is disabled in settings")
-    })
+        "Pomodoro is disabled in settings"
+    };
+    ant::tooltip(ui.add(button), i18n::text(language, hint))
 }
 
-/// 构造右上角手动工作按钮。
+/// 绘制手动工作入口，例如计时中显示 Reset。
 pub(super) fn work_entry_button(
     ui: &mut Ui,
     enabled: bool,
     reset: bool,
     language: AppLanguage,
 ) -> egui::Response {
-    let text = if reset {
-        i18n::text(language, "Reset")
+    let (label, icon, hint) = if reset {
+        ("Reset", "reload", "Reset work timer")
     } else {
-        i18n::text(language, "Work")
+        ("Work", "play-circle", "Start work now")
     };
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.add_sized(
-            [action_button_width(text, 86.0, 132.0), 26.0],
-            Button::new(RichText::new(text).strong().color(theme::primary()))
-                .fill(theme::surface_elevated())
-                .stroke(Stroke::new(1.0, theme::border()))
-                .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-        )
-    })
-    .inner
-    .on_hover_text(if enabled {
-        if reset {
-            i18n::text(language, "Reset work timer")
-        } else {
-            i18n::text(language, "Start work now")
-        }
+    let button = ant::Button::new(i18n::text(language, label))
+        .variant(ant::ButtonVariant::Text)
+        .size(ant::Size::Small)
+        .enabled(enabled)
+        .icon(outlined_icon(icon), ant::IconPlacement::Start);
+    let hint = if enabled {
+        hint
     } else {
-        i18n::text(language, "Pomodoro is disabled in settings")
-    })
+        "Pomodoro is disabled in settings"
+    };
+    ant::tooltip(ui.add(button), i18n::text(language, hint))
 }
 
 /// 返回配置里的工作时长。
@@ -1038,56 +951,39 @@ pub(super) fn pomodoro_peek_orbit_text_positions(
         .collect()
 }
 
-pub(super) fn action_button_width(text: &str, min: f32, max: f32) -> f32 {
-    (text.chars().count() as f32 * 7.0 + 28.0).clamp(min, max)
-}
-
+/// 在工作区侧栏显示添加按钮，例如中文使用加号图标和“添加”提示。
 pub(super) fn subtle_icon_button(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add_sized(
-        [32.0, 32.0],
-        Button::new(RichText::new(icon_label(text)).color(theme::muted()))
-            .fill(theme::transparent())
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-    )
-    .on_hover_text(text)
+    let button =
+        ant::Button::icon_only(text, outlined_icon("plus")).variant(ant::ButtonVariant::Text);
+    ant::tooltip(ui.add(button), text)
 }
 
-pub(super) fn icon_label(name: &str) -> &'static str {
-    match name {
-        "Copy" => "C",
-        "Add" => "+",
-        "Panels" => "P",
-        "Screenshot" => "S",
-        "Filter" => "F",
-        "More" => "...",
-        "History" => "R",
-        "Expand" => "v",
-        _ => "?",
-    }
-}
-
+/// 使用 Tag 显示状态，例如绿色的运行中标签。
 pub(super) fn badge(ui: &mut Ui, text: &str, color: Color32) {
-    Frame::new()
-        .fill(theme::accent_soft(color))
-        .stroke(Stroke::new(1.0, theme::accent_border(color)))
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).size(12.0).strong());
-        });
+    ant::tag_presented(
+        ui,
+        text,
+        ant::TagOptions::default(),
+        ant::TagPresentation {
+            color: Some(color),
+            ..Default::default()
+        },
+    );
 }
 
+/// 显示单字符方形头像，例如工作区侧栏的 g 图标。
 pub(super) fn pill_icon(ui: &mut Ui, text: &str, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), color);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(13.0),
-        theme::bg(),
+    ant::avatar_with(
+        ui,
+        ant::AvatarItem {
+            label: text,
+            background: Some(color),
+            ..Default::default()
+        },
+        ant::AvatarOptions {
+            shape: ant::AvatarShape::Square,
+            ..Default::default()
+        },
     );
 }
 
@@ -1459,11 +1355,20 @@ pub(super) fn reviewer_helix_shortcut_pressed(input: &egui::InputState) -> bool 
             && command_or_alt_shortcut_modifier(input.modifiers))
 }
 
+/// 绘制紧凑的状态提示点，例如绿色表示已连接。
 pub(super) fn status_dot(ui: &mut Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 4.0, color);
+    ant::badge_with(
+        ui,
+        "",
+        ant::BadgeContent::Dot,
+        ant::BadgeOptions {
+            color: Some(color),
+            ..Default::default()
+        },
+    );
 }
 
+/// 在状态栏文本之间绘制次要分隔符，例如 “main • agent”。
 pub(super) fn separator_dot(ui: &mut Ui) {
-    ui.label(muted("•"));
+    ant::typography(ui, ant::TextKind::Secondary, "•");
 }

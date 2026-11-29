@@ -55,7 +55,7 @@ impl GsdvGuiApp {
             Vec2::new(ui.available_width(), ui.available_height()),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.label(muted(mode));
+                egui_antd::typography(ui, egui_antd::TextKind::Secondary, mode);
                 if let Some((remaining_fraction, warning)) = work_remaining {
                     separator_dot(ui);
                     pomodoro_work_remaining_footer_bar(ui, remaining_fraction, warning);
@@ -63,23 +63,31 @@ impl GsdvGuiApp {
                 if matches!(center_mode, CenterMode::Editor | CenterMode::Preview) {
                     separator_dot(ui);
                     if dirty {
-                        ui.colored_label(theme::warning(), md_state);
+                        egui_antd::typography(ui, egui_antd::TextKind::Warning, md_state);
                     } else {
-                        ui.label(muted(md_state));
+                        egui_antd::typography(ui, egui_antd::TextKind::Secondary, md_state);
                     }
                 }
                 if self.layer(LayerKind::Notifications).is_some() {
                     separator_dot(ui);
                     if memo_save_failed {
-                        ui.colored_label(theme::danger(), memo_state);
+                        egui_antd::typography(ui, egui_antd::TextKind::Danger, memo_state);
                     } else {
-                        ui.label(muted(memo_state));
+                        egui_antd::typography(ui, egui_antd::TextKind::Secondary, memo_state);
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(muted(&truncate_middle(&workspace_name, 28)));
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        &truncate_middle(&workspace_name, 28),
+                    );
                     separator_dot(ui);
-                    ui.label(muted(&truncate_middle(&file_label, 48)));
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        &truncate_middle(&file_label, 48),
+                    );
                 });
             },
         );
@@ -135,12 +143,13 @@ impl GsdvGuiApp {
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
                 ui.set_clip_rect(ui.max_rect());
+                ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
                 let in_reviewer_route = self.router.current().route == Route::Reviewer;
                 let mut toggle_theme = false;
                 let mut collapse_rail = false;
                 let mut primary_header_action = false;
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 28.0),
+                    Vec2::new(ui.available_width(), 24.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         if theme_mode_switch(ui, self.theme_mode, self.app_language).clicked() {
@@ -155,7 +164,7 @@ impl GsdvGuiApp {
                             } else if rail_header_add_button(ui).clicked() {
                                 primary_header_action = true;
                             }
-                            ui.add_space(6.0);
+                            ui.add_space(2.0);
                             if rail_header_collapse_button(ui, true).clicked() {
                                 collapse_rail = true;
                             }
@@ -180,74 +189,17 @@ impl GsdvGuiApp {
                         self.add_workspace_from_dialog(ui.ctx());
                     }
                 }
-                ui.add_space(18.0);
-                ui.label(section_label(i18n::text(self.app_language, "WORKSPACES")));
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Secondary,
+                    i18n::text(self.app_language, "WORKSPACES"),
+                );
+                ui.add_space(2.0);
 
-                let visible_workspace_indices = self
-                    .workspaces
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, workspace)| {
-                        (!self.focus_filter_enabled || workspace.focused).then_some(index)
-                    })
-                    .collect::<Vec<_>>();
-                for index in visible_workspace_indices {
-                    let workspace = &self.workspaces[index];
-                    let response = workspace_rail_row(
-                        ui,
-                        workspace,
-                        index == self.active_workspace(),
-                        &self.repaint_controller,
-                    );
-                    response.context_menu(|ui| {
-                        if ui
-                            .button(if workspace.focused {
-                                i18n::text(self.app_language, "Unfocus workspace")
-                            } else {
-                                i18n::text(self.app_language, "Focus workspace")
-                            })
-                            .clicked()
-                        {
-                            self.queue_app_event(AppEvent::WorkspaceAction(
-                                workspace.path.clone(),
-                                WorkspaceAction::ToggleFocus,
-                            ));
-                            ui.close();
-                        }
-                        if ui
-                            .button(i18n::text(self.app_language, "Change workspace directory"))
-                            .clicked()
-                        {
-                            self.queue_app_event(AppEvent::WorkspaceAction(
-                                workspace.path.clone(),
-                                WorkspaceAction::ChangeDirectory,
-                            ));
-                            ui.close();
-                        }
-                        if ui
-                            .button(i18n::text(self.app_language, "Close workspace"))
-                            .clicked()
-                        {
-                            self.queue_app_event(AppEvent::WorkspaceAction(
-                                workspace.path.clone(),
-                                WorkspaceAction::Close,
-                            ));
-                            ui.close();
-                        }
-                    });
-                    if response.clicked() {
-                        self.queue_app_event(AppEvent::WorkspaceAction(
-                            workspace.path.clone(),
-                            WorkspaceAction::Switch,
-                        ));
-                    }
-                    ui.add_space(4.0);
-                }
-                let bottom_height = 30.0 + 10.0 + 30.0 + 10.0 + 30.0 + 10.0 + 28.0;
-                ui.add_space((ui.available_height() - bottom_height).max(24.0));
+                self.workspace_rail_list(ui, false);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 28.0),
+                    Vec2::new(ui.available_width(), 24.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
                         ui.add_space(RAIL_EDGE_INSET);
@@ -262,18 +214,21 @@ impl GsdvGuiApp {
                         }
                     },
                 );
-                ui.add_space(10.0);
+                ui.add_space(2.0);
                 if rail_nav_row(ui, "star", i18n::text(self.app_language, "Spotlight mode"))
                     .clicked()
                 {
                     self.queue_app_event(AppEvent::SetSpotlight(true));
                 }
-                ui.add_space(10.0);
-                if rail_nav_row(ui, "+", i18n::text(self.app_language, "New Workspace")).clicked() {
+                ui.add_space(2.0);
+                if rail_nav_row(ui, "plus", i18n::text(self.app_language, "New Workspace"))
+                    .clicked()
+                {
                     self.add_workspace_from_dialog(ui.ctx());
                 }
-                ui.add_space(10.0);
-                if rail_nav_row(ui, "gear", i18n::text(self.app_language, "Settings")).clicked() {
+                ui.add_space(2.0);
+                if rail_nav_row(ui, "setting", i18n::text(self.app_language, "Settings")).clicked()
+                {
                     self.set_active_app_dialog(Some(AppDialog::Settings));
                 }
             },
@@ -287,43 +242,94 @@ impl GsdvGuiApp {
                 .layout(Layout::top_down(Align::Center)),
             |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 28.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.add_space((ui.available_width() - 22.0) * 0.5);
-                        if rail_header_collapse_button(ui, false).clicked() {
-                            self.rail_collapsed = false;
-                            self.persist_workspaces();
-                        }
-                    },
-                );
-                ui.add_space(18.0);
+                ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+                if theme_mode_switch(ui, self.theme_mode, self.app_language).clicked() {
+                    self.request_theme_switch(ui.ctx());
+                }
+                if rail_header_collapse_button(ui, false).clicked() {
+                    self.rail_collapsed = false;
+                    self.persist_workspaces();
+                }
+                ui.add_space(4.0);
 
-                let visible_workspace_indices = self
-                    .workspaces
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, workspace)| {
-                        (!self.focus_filter_enabled || workspace.focused).then_some(index)
-                    })
-                    .collect::<Vec<_>>();
-                for index in visible_workspace_indices {
-                    let workspace = &self.workspaces[index];
-                    let response = compact_workspace_rail_row(
-                        ui,
-                        workspace,
-                        index == self.active_workspace(),
-                        &self.repaint_controller,
-                    );
-                    response.context_menu(|ui| {
-                        if ui
-                            .button(if workspace.focused {
+                if self.router.current().route == Route::Reviewer
+                    && rail_header_back_button(ui).clicked()
+                    && let Some(workspace) = self.current_workspace()
+                {
+                    self.queue_app_event(AppEvent::WorkspaceAction(
+                        workspace.path.clone(),
+                        WorkspaceAction::ExitReviewer,
+                    ));
+                }
+                egui_antd::divider(ui, None);
+                self.workspace_rail_list(ui, true);
+                if workspace_focus_filter_switch(ui, self.focus_filter_enabled, self.app_language)
+                    .clicked()
+                {
+                    self.queue_app_event(AppEvent::ToggleWorkspaceFocusFilter);
+                }
+                ui.add_space(2.0);
+                if rail_header_icon_button(
+                    ui,
+                    i18n::text(self.app_language, "Spotlight mode"),
+                    "star",
+                )
+                .clicked()
+                {
+                    self.queue_app_event(AppEvent::SetSpotlight(true));
+                }
+                ui.add_space(2.0);
+                if rail_header_icon_button(
+                    ui,
+                    i18n::text(self.app_language, "New workspace"),
+                    "plus",
+                )
+                .clicked()
+                {
+                    self.add_workspace_from_dialog(ui.ctx());
+                }
+                ui.add_space(2.0);
+                if rail_header_icon_button(ui, i18n::text(self.app_language, "Settings"), "setting")
+                    .clicked()
+                {
+                    self.set_active_app_dialog(Some(AppDialog::Settings));
+                }
+            },
+        );
+    }
+
+    /// Leave the rail commands visible and scroll surplus workspaces. Example: a short window keeps Settings reachable.
+    fn workspace_rail_list(&self, ui: &mut Ui, compact: bool) {
+        let toggle_height = if compact { 16.0 } else { 24.0 };
+        let button_height = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small);
+        let spacing = ui.spacing().item_spacing.y;
+        let footer_height = toggle_height + 3.0 * (button_height + 2.0 + spacing);
+        let list_height = (ui.available_height() - footer_height - spacing).max(1.0);
+        egui_antd::AntScrollArea::vertical()
+            .id_salt(("workspace-rail-list", compact))
+            .auto_shrink([false, compact])
+            .max_height(list_height)
+            .show(ui, |ui| {
+                for (index, workspace) in self.workspaces.iter().enumerate() {
+                    if self.focus_filter_enabled && !workspace.focused {
+                        continue;
+                    }
+                    let active = index == self.active_workspace();
+                    let response = if compact {
+                        compact_workspace_rail_row(ui, workspace, active, &self.repaint_controller)
+                    } else {
+                        workspace_rail_row(ui, workspace, active, &self.repaint_controller)
+                    };
+                    egui_antd::context_menu(ui, &response, |ui| {
+                        if egui_antd::menu_action(
+                            ui,
+                            if workspace.focused {
                                 i18n::text(self.app_language, "Unfocus workspace")
                             } else {
                                 i18n::text(self.app_language, "Focus workspace")
-                            })
-                            .clicked()
+                            },
+                        )
+                        .clicked()
                         {
                             self.queue_app_event(AppEvent::WorkspaceAction(
                                 workspace.path.clone(),
@@ -331,9 +337,11 @@ impl GsdvGuiApp {
                             ));
                             ui.close();
                         }
-                        if ui
-                            .button(i18n::text(self.app_language, "Change workspace directory"))
-                            .clicked()
+                        if egui_antd::menu_action(
+                            ui,
+                            i18n::text(self.app_language, "Change workspace directory"),
+                        )
+                        .clicked()
                         {
                             self.queue_app_event(AppEvent::WorkspaceAction(
                                 workspace.path.clone(),
@@ -341,9 +349,11 @@ impl GsdvGuiApp {
                             ));
                             ui.close();
                         }
-                        if ui
-                            .button(i18n::text(self.app_language, "Close workspace"))
-                            .clicked()
+                        if egui_antd::menu_danger(
+                            ui,
+                            i18n::text(self.app_language, "Close workspace"),
+                        )
+                        .clicked()
                         {
                             self.queue_app_event(AppEvent::WorkspaceAction(
                                 workspace.path.clone(),
@@ -358,59 +368,8 @@ impl GsdvGuiApp {
                             WorkspaceAction::Switch,
                         ));
                     }
-                    ui.add_space(8.0);
                 }
-                let bottom_height = 28.0 + 10.0 + 28.0 + 10.0 + 28.0 + 10.0 + 22.0;
-                ui.add_space((ui.available_height() - bottom_height).max(24.0));
-                if workspace_focus_filter_switch(ui, self.focus_filter_enabled, self.app_language)
-                    .clicked()
-                {
-                    self.queue_app_event(AppEvent::ToggleWorkspaceFocusFilter);
-                }
-                ui.add_space(10.0);
-                if compact_rail_nav_button(
-                    ui,
-                    i18n::text(self.app_language, "Spotlight mode"),
-                    |ui, center, _color| {
-                        ui.painter().text(
-                            center,
-                            Align2::CENTER_CENTER,
-                            "★",
-                            egui::FontId::proportional(16.0),
-                            theme::warning(),
-                        );
-                    },
-                )
-                .clicked()
-                {
-                    self.queue_app_event(AppEvent::SetSpotlight(true));
-                }
-                ui.add_space(10.0);
-                if compact_rail_nav_button(
-                    ui,
-                    i18n::text(self.app_language, "New workspace"),
-                    |ui, center, color| {
-                        paint_plus_icon(ui, center, 6.0, color, 1.4);
-                    },
-                )
-                .clicked()
-                {
-                    self.add_workspace_from_dialog(ui.ctx());
-                }
-                ui.add_space(10.0);
-                if compact_rail_nav_button(
-                    ui,
-                    i18n::text(self.app_language, "Settings"),
-                    |ui, center, color| {
-                        paint_gear_icon(ui, center, color);
-                    },
-                )
-                .clicked()
-                {
-                    self.set_active_app_dialog(Some(AppDialog::Settings));
-                }
-            },
-        );
+            });
     }
 
     pub(super) fn outline_panel(&mut self, ui: &mut Ui) {
@@ -428,6 +387,7 @@ impl GsdvGuiApp {
             return;
         }
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
             let mut workflow_header_dialog = None;
             let mut init_workflow_root = false;
             let mut scan_sub_workflows = false;
@@ -437,12 +397,38 @@ impl GsdvGuiApp {
                     .get(self.active_workspace())
                     .copied()
                     .unwrap_or_default();
-                if ui
-                    .selectable_label(
-                        active_tab == OutlinePanelTab::Outline,
-                        i18n::text(self.app_language, "Outline"),
-                    )
-                    .clicked()
+                let outline_label = i18n::text(self.app_language, "Outline");
+                let workflow_label = i18n::text(self.app_language, "Work-flow");
+                let metrics = egui_antd::ThemeMetrics::current(ui);
+                let font = metrics.font(egui_antd::Size::Small);
+                let tabs_width = [outline_label, workflow_label]
+                    .into_iter()
+                    .map(|label| {
+                        ui.painter()
+                            .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                            .size()
+                            .x
+                            + 8.0
+                    })
+                    .sum::<f32>();
+                // Reserve the command targets before drawing localized tab names.
+                let actions = if active_tab == OutlinePanelTab::Outline {
+                    2.0
+                } else {
+                    1.0
+                };
+                let icons_only = tabs_width
+                    + actions * metrics.height(egui_antd::Size::Small)
+                    + (actions + 2.0) * ui.spacing().item_spacing.x
+                    > ui.available_width();
+                if outline_header_tab(
+                    ui,
+                    active_tab == OutlinePanelTab::Outline,
+                    outline_label,
+                    "unordered-list",
+                    icons_only,
+                )
+                .clicked()
                 {
                     self.set_outline_panel_tab(ui.ctx(), OutlinePanelTab::Outline);
                 }
@@ -459,22 +445,26 @@ impl GsdvGuiApp {
                     .workflow_states
                     .get(self.active_workspace())
                     .is_some_and(|state| state.tree.is_some());
-                let workflow_response = ui.selectable_label(
+                let workflow_response = outline_header_tab(
+                    ui,
                     active_tab == OutlinePanelTab::Workflow,
-                    i18n::text(self.app_language, "Work-flow"),
+                    workflow_label,
+                    "apartment",
+                    icons_only,
                 );
-                workflow_response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &workflow_response, |ui| {
                     if workflow_root_missing
-                        && ui
-                            .button(i18n::text(self.app_language, "Create root.md"))
-                            .clicked()
+                        && egui_antd::menu_action(
+                            ui,
+                            i18n::text(self.app_language, "Create root.md"),
+                        )
+                        .clicked()
                     {
                         init_workflow_root = true;
                         ui.close();
                     }
                     if workflow_can_add_project
-                        && ui
-                            .button(i18n::text(self.app_language, "Add project"))
+                        && egui_antd::menu_action(ui, i18n::text(self.app_language, "Add project"))
                             .clicked()
                     {
                         workflow_header_dialog = Some(AppDialog::WorkflowAddProject {
@@ -483,9 +473,11 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Scan sub-workflows"))
-                        .clicked()
+                    if egui_antd::menu_action(
+                        ui,
+                        i18n::text(self.app_language, "Scan sub-workflows"),
+                    )
+                    .clicked()
                     {
                         scan_sub_workflows = true;
                         ui.close();
@@ -500,9 +492,9 @@ impl GsdvGuiApp {
                             UiCommand::SetOutlinePanelCollapsed(true),
                         ));
                     }
-                    ui.add_space(4.0);
                     if active_tab == OutlinePanelTab::Outline
-                        && subtle_icon_button(ui, i18n::text(self.app_language, "Add")).clicked()
+                        && rail_header_icon_button(ui, i18n::text(self.app_language, "Add"), "plus")
+                            .clicked()
                         && let Some(workspace) = self.current_workspace()
                     {
                         self.set_active_app_dialog(Some(AppDialog::CreateMarkdown {
@@ -519,7 +511,7 @@ impl GsdvGuiApp {
             } else if scan_sub_workflows {
                 self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
             }
-            ui.add_space(8.0);
+            ui.add_space(2.0);
             match self
                 .outline_panel_tabs
                 .get(self.active_workspace())
@@ -548,7 +540,7 @@ impl GsdvGuiApp {
                 .hover_pos()
                 .is_some_and(|pos| tree_rect.contains(pos))
         });
-        ScrollArea::both()
+        egui_antd::AntScrollArea::both()
             .max_height(tree_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -604,7 +596,11 @@ impl GsdvGuiApp {
                         };
                     }
                     if favorites_only && !rendered_any {
-                        ui.label(muted(i18n::text(language, "No favorites")));
+                        egui_antd::typography(
+                            ui,
+                            egui_antd::TextKind::Secondary,
+                            i18n::text(language, "No favorites"),
+                        );
                     }
                     if tree_hovered && collapse_tree {
                         collapse_outline_to_first_level(&mut workspace.outline);
@@ -670,13 +666,17 @@ impl GsdvGuiApp {
         let mut init_workflow_root = false;
         let mut scan_sub_workflows = false;
         let mut agent_action = None;
-        ScrollArea::both()
+        egui_antd::AntScrollArea::both()
             .max_height(tree_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if loading && tree.is_none() {
-                    ui.label(muted(i18n::text(self.app_language, "Loading workflow...")));
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        i18n::text(self.app_language, "Loading workflow..."),
+                    );
                 }
                 if workflow_not_initialized {
                     if primary_action(ui, i18n::text(self.app_language, "Create root.md")).clicked()
@@ -684,7 +684,7 @@ impl GsdvGuiApp {
                         init_workflow_root = true;
                     }
                 } else if let Some(error) = load_error {
-                    ui.colored_label(theme::warning(), error);
+                    egui_antd::typography(ui, egui_antd::TextKind::Warning, error);
                 }
                 let Some(tree) = tree.as_ref() else {
                     return;
@@ -717,12 +717,12 @@ impl GsdvGuiApp {
                 }
                 for sub_workflow in &tree.sub_workflows {
                     ui.add_space(8.0);
-                    ui.separator();
+                    egui_antd::divider(ui, None);
                     ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(display_path(&sub_workflow.repo_path))
-                            .strong()
-                            .color(theme::muted()),
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        display_path(&sub_workflow.repo_path),
                     );
                     self.render_workflow_root_node(
                         ui,
@@ -752,11 +752,13 @@ impl GsdvGuiApp {
                     }
                 }
                 if workflow_projects(tree).next().is_none() {
-                    let response =
-                        ui.label(muted(i18n::text(self.app_language, "No workflow projects")));
-                    response.context_menu(|ui| {
-                        if ui
-                            .button(i18n::text(self.app_language, "Add project"))
+                    let response = egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        i18n::text(self.app_language, "No workflow projects"),
+                    );
+                    egui_antd::context_menu(ui, &response, |ui| {
+                        if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add project"))
                             .clicked()
                         {
                             context_dialog = Some(AppDialog::WorkflowAddProject {
@@ -811,10 +813,9 @@ impl GsdvGuiApp {
         let root_target = WorkflowSelectionTarget::WorkspaceRoot {
             root_path: tree.root_path.clone(),
         };
-        let (response, _, _) = workflow_tree_row(
+        let (response, _) = workflow_tree_row(
             ui,
             0,
-            None,
             None,
             None,
             false,
@@ -826,34 +827,24 @@ impl GsdvGuiApp {
                 "ROOT"
             }),
         );
-        response.context_menu(|ui| {
+        egui_antd::context_menu(ui, &response, |ui| {
             self.workflow_agent_context_items(ui, tree, &root_target, agent_action);
-            if ui
-                .button(i18n::text(self.app_language, "Copy path"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Copy path")).clicked() {
                 *copy_path = Some(workflow_root_copy_path(tree));
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Open root.md"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Open root.md")).clicked() {
                 *target = Some(root_target.clone());
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Add project"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add project")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowAddProject {
                     spec_path: tree.spec_path.clone(),
                     key: String::new(),
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Scan sub-workflows"))
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Scan sub-workflows"))
                 .clicked()
             {
                 *scan_sub_workflows = true;
@@ -883,16 +874,14 @@ impl GsdvGuiApp {
             root_path: project.root_path.clone(),
         };
         let project_state_key = workflow_project_state_key(tree, &project.key);
-        let marker = if collapsed { "▸" } else { "▾" };
-        let (response, marker_clicked, _) = workflow_tree_row(
+        let (response, marker_clicked) = workflow_tree_row(
             ui,
             0,
-            Some(marker),
+            Some(!collapsed),
             Some(
                 ui.scope_id()
                     .with(("workflow-project-marker", &project_state_key)),
             ),
-            None,
             false,
             &project.label,
             selected == Some(&project_target),
@@ -902,25 +891,17 @@ impl GsdvGuiApp {
                 "PROJECT"
             }),
         );
-        response.context_menu(|ui| {
+        egui_antd::context_menu(ui, &response, |ui| {
             self.workflow_agent_context_items(ui, tree, &project_target, agent_action);
-            if ui
-                .button(i18n::text(self.app_language, "Copy path"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Copy path")).clicked() {
                 *copy_path = Some(workflow_project_copy_path(tree, project));
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Open project"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Open project")).clicked() {
                 *target = Some(project_target.clone());
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Rename project"))
-                .clicked()
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Rename project")).clicked()
             {
                 *context_dialog = Some(AppDialog::WorkflowRenameProject {
                     project_path: workflow_project_path(tree, project),
@@ -928,10 +909,7 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Add task"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add task")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowAddTask {
                     spec_path: tree.spec_path.clone(),
                     project_key: project.key.clone(),
@@ -939,9 +917,7 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Delete project"))
-                .clicked()
+            if egui_antd::menu_danger(ui, i18n::text(self.app_language, "Delete project")).clicked()
             {
                 *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
                     target: WorkflowDeleteTarget::Project {
@@ -990,10 +966,9 @@ impl GsdvGuiApp {
         };
         let selected = workflow_task_is_selected(task, selected);
         let done = workflow_task_done(task);
-        let (response, _, _) = workflow_tree_row(
+        let (response, _) = workflow_tree_row(
             ui,
             1,
-            None,
             None,
             None,
             done,
@@ -1002,29 +977,20 @@ impl GsdvGuiApp {
             self.workflow_selection_is_busy(tree, &task_target)
                 .then_some("BUSY"),
         );
-        response.context_menu(|ui| {
+        egui_antd::context_menu(ui, &response, |ui| {
             self.workflow_agent_context_items(ui, tree, &task_target, agent_action);
-            if ui
-                .button(i18n::text(self.app_language, "Copy path"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Copy path")).clicked() {
                 *copy_path = Some(workflow_task_copy_path(tree, project, task));
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Rename task"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Rename task")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowRenameTask {
                     task_path: task.path.clone(),
                     key: workflow_task_dialog_key(task),
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Add step"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowAddStep {
                     task_path: task.path.clone(),
                     key: String::new(),
@@ -1032,10 +998,7 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Delete task"))
-                .clicked()
-            {
+            if egui_antd::menu_danger(ui, i18n::text(self.app_language, "Delete task")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
                     target: WorkflowDeleteTarget::Task {
                         task_path: task.path.clone(),
@@ -1058,7 +1021,6 @@ impl GsdvGuiApp {
         task: &WorkflowTaskNode,
         step: &WorkflowStepNode,
         depth: usize,
-        parent_child_base_left: Option<f32>,
         selected_target: Option<&WorkflowSelectionTarget>,
         selected_step_paths: &BTreeSet<Vec<usize>>,
         target: &mut Option<WorkflowSelectionTarget>,
@@ -1078,34 +1040,31 @@ impl GsdvGuiApp {
         step_path_parts.push(step.title.clone());
         let step_selected = selected_step_paths.contains(&step.path);
         let selected = step_selected || selected_target == Some(&step_target);
-        let label_left_override =
-            parent_child_base_left.map(|left| left + workflow_step_child_indent(ui));
-        let (response, _, _) = workflow_tree_row(
+        let (response, _) = workflow_tree_row(
             ui,
             depth,
             None,
             None,
-            label_left_override,
             step.checked,
             &step.title,
             selected,
             self.workflow_selection_is_busy(tree, &step_target)
                 .then_some("BUSY"),
         );
-        response.context_menu(|ui| {
+        egui_antd::context_menu(ui, &response, |ui| {
             self.workflow_agent_context_items(ui, tree, &step_target, agent_action);
             if step_selected
                 && selected_step_paths.len() >= 2
-                && ui.button(i18n::text(language, "Merge steps")).clicked()
+                && egui_antd::menu_action(ui, i18n::text(language, "Merge steps")).clicked()
             {
                 *merge_step_paths = Some(selected_step_paths.iter().cloned().collect());
                 ui.close();
             }
-            if ui.button(i18n::text(language, "Copy path")).clicked() {
+            if egui_antd::menu_action(ui, i18n::text(language, "Copy path")).clicked() {
                 *copy_path = Some(workflow_path_from_parts(&step_path_parts));
                 ui.close();
             }
-            if ui.button(i18n::text(language, "Rename step")).clicked() {
+            if egui_antd::menu_action(ui, i18n::text(language, "Rename step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowRenameStep {
                     task_path: task.path.clone(),
                     step_path: step.path.clone(),
@@ -1113,7 +1072,7 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            if ui.button(i18n::text(language, "Delete step")).clicked() {
+            if egui_antd::menu_danger(ui, i18n::text(language, "Delete step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
                     target: WorkflowDeleteTarget::Step {
                         task_path: task.path.clone(),
@@ -1171,13 +1130,13 @@ impl GsdvGuiApp {
             } else {
                 StripBuilder::new(ui)
                     .clip(true)
-                    .size(Size::exact(36.0))
+                    .size(Size::exact(26.0))
                     .size(Size::remainder())
                     .vertical(|mut strip| {
                         strip.strip(|builder| {
                             builder
                                 .size(Size::remainder())
-                                .size(Size::exact(334.0))
+                                .size(Size::exact(248.0))
                                 .horizontal(|mut strip| {
                                     strip.cell(|ui| {
                                         agent_tab_action = workspace_mode_tabs(
@@ -1211,8 +1170,8 @@ impl GsdvGuiApp {
 
     /// 绘制全屏 Alt 临时操作浮层。
     pub(super) fn fullscreen_workspace_action_overlay(&mut self, ctx: &egui::Context) {
-        const WIDTH: f32 = 334.0;
-        const HEIGHT: f32 = 36.0;
+        const WIDTH: f32 = 248.0;
+        const HEIGHT: f32 = 26.0;
         const MARGIN: f32 = 12.0;
 
         let screen = ctx.content_rect();
@@ -1232,15 +1191,10 @@ impl GsdvGuiApp {
 
     /// 绘制 workspace header 右侧的 Rest/Reset/Help 操作。
     fn workspace_header_actions(&mut self, ui: &mut Ui) {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            if rest_entry_button(
-                ui,
-                self.runtime_settings.pomodoro_enabled,
-                self.app_language,
-            )
-            .clicked()
-            {
-                self.queue_app_event(AppEvent::StartPomodoroRest);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            if help_entry_button(ui, self.app_language).clicked() {
+                self.queue_app_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
             }
 
             let reset_work = self.pomodoro.phase == PomodoroPhase::Working;
@@ -1255,8 +1209,14 @@ impl GsdvGuiApp {
                 self.queue_app_event(AppEvent::StartPomodoroWork);
             }
 
-            if help_entry_button(ui, self.app_language).clicked() {
-                self.queue_app_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
+            if rest_entry_button(
+                ui,
+                self.runtime_settings.pomodoro_enabled,
+                self.app_language,
+            )
+            .clicked()
+            {
+                self.queue_app_event(AppEvent::StartPomodoroRest);
             }
         });
     }
@@ -1394,9 +1354,9 @@ impl GsdvGuiApp {
         let response = ui
             .add_sized(
                 [ui.available_width(), 24.0],
-                Button::new(RichText::new("v").size(13.0).color(theme::muted()))
-                    .fill(theme::bg())
-                    .stroke(Stroke::new(1.0, theme::border())),
+                egui_antd::Button::icon_only("Expand row", shell_icon("down"))
+                    .size(egui_antd::Size::Small)
+                    .block(true),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
@@ -1500,9 +1460,9 @@ impl GsdvGuiApp {
         let response = ui
             .add_sized(
                 [24.0, ui.available_height().max(24.0)],
-                Button::new(RichText::new(">").size(13.0).color(theme::muted()))
-                    .fill(theme::bg())
-                    .stroke(Stroke::new(1.0, theme::border())),
+                egui_antd::Button::icon_only("Expand column", shell_icon("right"))
+                    .size(egui_antd::Size::Small)
+                    .block(true),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
@@ -1594,9 +1554,9 @@ impl GsdvGuiApp {
         let add_response = tab_ui
             .add_sized(
                 [30.0, 30.0],
-                Button::new(RichText::new("+").size(15.0).color(theme::text()))
-                    .fill(theme::bg())
-                    .stroke(Stroke::new(1.0, theme::border())),
+                egui_antd::Button::icon_only("Add subagent", shell_icon("plus"))
+                    .size(egui_antd::Size::Small)
+                    .block(true),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if add_response.clicked() {
@@ -1686,7 +1646,7 @@ impl GsdvGuiApp {
                     self.spotlight_agents.get(&workspace.agent_id).copied(),
                     &self.repaint_controller,
                 );
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     agent_slot_context_menu(
                         ui,
                         slot.clone(),
@@ -1733,7 +1693,7 @@ impl GsdvGuiApp {
                     self.spotlight_agents.get(&subagent.agent_id).copied(),
                     &self.repaint_controller,
                 );
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     agent_slot_context_menu(
                         ui,
                         slot.clone(),
@@ -1752,7 +1712,7 @@ impl GsdvGuiApp {
                         agent_tab_action,
                         self.app_language,
                     );
-                    ui.separator();
+                    egui_antd::divider(ui, None);
                     self.agent_grid_menu_items(
                         ui,
                         row_index,
@@ -1786,32 +1746,22 @@ impl GsdvGuiApp {
         workspace_targets: &[(usize, String)],
     ) {
         if include_structure {
-            if ui
-                .button(i18n::text(self.app_language, "Add row"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add row")).clicked() {
                 *agent_tab_action = Some(AgentTabAction::AddRow { row_index });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Add col"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add col")).clicked() {
                 *agent_tab_action = Some(AgentTabAction::AddColumn { row_index });
                 ui.close();
             }
             if row_index > 0
-                && ui
-                    .button(i18n::text(self.app_language, "Close row"))
-                    .clicked()
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Close row")).clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CloseRow { row_index });
                 ui.close();
             }
             if (row_index != 0 || column_index != 0)
-                && ui
-                    .button(i18n::text(self.app_language, "Close col"))
-                    .clicked()
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Close col")).clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CloseColumn {
                     row_index,
@@ -1819,19 +1769,15 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            ui.separator();
-            if ui
-                .button(i18n::text(self.app_language, "Collapse col"))
-                .clicked()
-            {
+            egui_antd::divider(ui, None);
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Collapse col")).clicked() {
                 *agent_tab_action = Some(AgentTabAction::CollapseColumn {
                     row_index,
                     column_index,
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Collapse other cols"))
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Collapse other cols"))
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CollapseOtherColumns {
@@ -1840,15 +1786,11 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Collapse row"))
-                .clicked()
-            {
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Collapse row")).clicked() {
                 *agent_tab_action = Some(AgentTabAction::CollapseRow { row_index });
                 ui.close();
             }
-            if ui
-                .button(i18n::text(self.app_language, "Collapse other rows"))
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Collapse other rows"))
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CollapseOtherRows { row_index });
@@ -1860,16 +1802,14 @@ impl GsdvGuiApp {
                 .map(|row| row.columns.len())
                 .unwrap_or_default();
             if row_col_count > 1
-                && ui
-                    .button(i18n::text(self.app_language, "Equalize cols"))
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Equalize cols"))
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::EqualizeColumns { row_index });
                 ui.close();
             }
             if workspace.agent_rows.len() > 1
-                && ui
-                    .button(i18n::text(self.app_language, "Equalize rows"))
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Equalize rows"))
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::EqualizeRows);
@@ -1878,16 +1818,14 @@ impl GsdvGuiApp {
         }
         if let Some((id, tab_index)) = subagent {
             if include_structure {
-                ui.separator();
+                egui_antd::divider(ui, None);
             }
-            if ui
-                .button(i18n::text(self.app_language, "Close subagent"))
-                .clicked()
+            if egui_antd::menu_action(ui, i18n::text(self.app_language, "Close subagent")).clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::CloseSubagent { id: id.clone() });
                 ui.close();
             }
-            ui.separator();
+            egui_antd::divider(ui, None);
             let row_count = workspace.agent_rows.len();
             let column_count = workspace
                 .agent_rows
@@ -1895,8 +1833,7 @@ impl GsdvGuiApp {
                 .map(|row| row.columns.len())
                 .unwrap_or_default();
             if column_index > 0
-                && ui
-                    .button(i18n::text(self.app_language, "Move to left col"))
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Move to left col"))
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentToLeftColumn {
@@ -1907,8 +1844,7 @@ impl GsdvGuiApp {
                 ui.close();
             }
             if column_index + 1 < column_count
-                && ui
-                    .button(i18n::text(self.app_language, "Move to right col"))
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Move to right col"))
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentToRightColumn {
@@ -1923,8 +1859,7 @@ impl GsdvGuiApp {
                     .agent_rows
                     .get(row_index - 1)
                     .is_some_and(|row| !row.columns.is_empty())
-                && ui
-                    .button(i18n::text(self.app_language, "Move to upper row"))
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Move to upper row"))
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentToUpperRow {
@@ -1939,8 +1874,7 @@ impl GsdvGuiApp {
                     .agent_rows
                     .get(row_index + 1)
                     .is_some_and(|row| !row.columns.is_empty())
-                && ui
-                    .button(i18n::text(self.app_language, "Move to lower row"))
+                && egui_antd::menu_action(ui, i18n::text(self.app_language, "Move to lower row"))
                     .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentToLowerRow {
@@ -1950,24 +1884,31 @@ impl GsdvGuiApp {
                 });
                 ui.close();
             }
-            ui.separator();
-            ui.menu_button(i18n::text(self.app_language, "Move to workspace"), |ui| {
-                if workspace_targets.is_empty() {
-                    ui.add_enabled(
-                        false,
-                        Button::new(i18n::text(self.app_language, "No other workspace")),
-                    );
-                }
-                for (target_index, target_name) in workspace_targets {
-                    if ui.button(target_name).clicked() {
-                        *agent_tab_action = Some(AgentTabAction::MoveSubagentToWorkspace {
-                            id: id.clone(),
-                            target_index: *target_index,
-                        });
-                        ui.close();
+            egui_antd::divider(ui, None);
+            egui_antd::submenu(
+                ui,
+                i18n::text(self.app_language, "Move to workspace"),
+                |ui| {
+                    if workspace_targets.is_empty() {
+                        ui.add_enabled_ui(false, |ui| {
+                            egui_antd::menu_action(
+                                ui,
+                                i18n::text(self.app_language, "No other workspace"),
+                            )
+                        })
+                        .inner;
                     }
-                }
-            });
+                    for (target_index, target_name) in workspace_targets {
+                        if egui_antd::menu_action(ui, target_name).clicked() {
+                            *agent_tab_action = Some(AgentTabAction::MoveSubagentToWorkspace {
+                                id: id.clone(),
+                                target_index: *target_index,
+                            });
+                            ui.close();
+                        }
+                    }
+                },
+            );
             let first_movable = usize::from(row_index == 0 && column_index == 0);
             let tab_count = workspace
                 .agent_rows
@@ -1976,10 +1917,10 @@ impl GsdvGuiApp {
                 .map(|column| column.tabs.len())
                 .unwrap_or_default();
             if ui
-                .add_enabled(
-                    tab_index > first_movable,
-                    Button::new(i18n::text(self.app_language, "Move left")),
-                )
+                .add_enabled_ui(tab_index > first_movable, |ui| {
+                    egui_antd::menu_action(ui, i18n::text(self.app_language, "Move left"))
+                })
+                .inner
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentLeft {
@@ -1990,10 +1931,10 @@ impl GsdvGuiApp {
                 ui.close();
             }
             if ui
-                .add_enabled(
-                    tab_index + 1 < tab_count,
-                    Button::new(i18n::text(self.app_language, "Move right")),
-                )
+                .add_enabled_ui(tab_index + 1 < tab_count, |ui| {
+                    egui_antd::menu_action(ui, i18n::text(self.app_language, "Move right"))
+                })
+                .inner
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentRight {
@@ -2004,10 +1945,10 @@ impl GsdvGuiApp {
                 ui.close();
             }
             if ui
-                .add_enabled(
-                    tab_index > first_movable,
-                    Button::new(i18n::text(self.app_language, "Move to head")),
-                )
+                .add_enabled_ui(tab_index > first_movable, |ui| {
+                    egui_antd::menu_action(ui, i18n::text(self.app_language, "Move to head"))
+                })
+                .inner
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentToHead {
@@ -2018,10 +1959,10 @@ impl GsdvGuiApp {
                 ui.close();
             }
             if ui
-                .add_enabled(
-                    tab_index + 1 < tab_count,
-                    Button::new(i18n::text(self.app_language, "Move to tail")),
-                )
+                .add_enabled_ui(tab_index + 1 < tab_count, |ui| {
+                    egui_antd::menu_action(ui, i18n::text(self.app_language, "Move to tail"))
+                })
+                .inner
                 .clicked()
             {
                 *agent_tab_action = Some(AgentTabAction::MoveSubagentToTail {
@@ -2262,7 +2203,7 @@ impl GsdvGuiApp {
                 .current_workspace()
                 .is_some_and(|workspace| workflow_root_missing_error(&workspace.path, &error));
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(&error).color(theme::danger()));
+                egui_antd::typography(ui, egui_antd::TextKind::Danger, &error);
                 if root_missing {
                     ui.add_space(10.0);
                     if primary_action(ui, i18n::text(self.app_language, "Create root.md")).clicked()
@@ -2424,7 +2365,7 @@ impl GsdvGuiApp {
             .get(self.active_workspace())
             .map(|state| state.collapsed_project_keys.clone())
             .unwrap_or_default();
-        ScrollArea::vertical()
+        egui_antd::AntScrollArea::vertical()
             .id_salt(("workflow-quick-tree", self.active_workspace()))
             .max_height(ui.available_height().max(1.0))
             .auto_shrink([false, false])
@@ -2457,12 +2398,12 @@ impl GsdvGuiApp {
                 }
                 for sub_workflow in &tree.sub_workflows {
                     ui.add_space(8.0);
-                    ui.separator();
+                    egui_antd::divider(ui, None);
                     ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(display_path(&sub_workflow.repo_path))
-                            .strong()
-                            .color(theme::muted()),
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        display_path(&sub_workflow.repo_path),
                     );
                     self.render_workflow_root_node(
                         ui,
@@ -2491,7 +2432,11 @@ impl GsdvGuiApp {
                     }
                 }
                 if workflow_projects(tree).next().is_none() {
-                    ui.label(muted(i18n::text(self.app_language, "No workflow projects")));
+                    egui_antd::typography(
+                        ui,
+                        egui_antd::TextKind::Secondary,
+                        i18n::text(self.app_language, "No workflow projects"),
+                    );
                 }
             });
     }
@@ -2723,118 +2668,19 @@ impl GsdvGuiApp {
         }
     }
 
+    /// Present the Terminal drawer inside the workspace. Example: open -> bounded Ant Drawer.
     pub(super) fn workspace_terminal_overlay(&mut self, ctx: &egui::Context) {
-        if !self.workspace_terminal_drawer_is_open() {
-            return;
-        }
-
-        let screen = ctx.content_rect();
-        let rail_width = if self.app_fullscreen {
-            0.0
-        } else if self.rail_collapsed {
-            COMPACT_WORKSPACE_RAIL_WIDTH
-        } else {
-            WORKSPACE_RAIL_WIDTH
-        }
-        .min(screen.width());
-        let width = (screen.width() - rail_width).max(1.0);
-        let height = (screen.height() - BOTTOM_BAR_HEIGHT).max(1.0);
-        let pos = egui::pos2(screen.right() - width, screen.top());
-        let size = Vec2::new(width, height);
-
-        self.drawer_area(ctx, "workspace_terminal_overlay", LayerKind::Terminal)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                Frame::new()
-                    .fill(theme::bg())
-                    .stroke(Stroke::new(1.0, theme::border()))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(
-                            (size.x - 20.0).max(1.0),
-                            (size.y - 20.0).max(1.0),
-                        ));
-                        self.workspace_terminal_drawer(ui);
-                    });
-            });
+        self.workspace_drawer(ctx, LayerKind::Terminal, Self::workspace_terminal_drawer);
     }
 
+    /// Present the Helix drawer inside the workspace. Example: open -> bounded Ant Drawer.
     pub(super) fn reviewer_helix_overlay(&mut self, ctx: &egui::Context) {
-        if !self.reviewer_helix_drawer_is_open() {
-            return;
-        }
-
-        let screen = ctx.content_rect();
-        let rail_width = if self.app_fullscreen {
-            0.0
-        } else if self.rail_collapsed {
-            COMPACT_WORKSPACE_RAIL_WIDTH
-        } else {
-            WORKSPACE_RAIL_WIDTH
-        }
-        .min(screen.width());
-        let width = (screen.width() - rail_width).max(1.0);
-        let height = (screen.height() - BOTTOM_BAR_HEIGHT).max(1.0);
-        let pos = egui::pos2(screen.right() - width, screen.top());
-        let size = Vec2::new(width, height);
-
-        self.drawer_area(ctx, "reviewer_helix_overlay", LayerKind::Helix)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                Frame::new()
-                    .fill(theme::bg())
-                    .stroke(Stroke::new(1.0, theme::border()))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(
-                            (size.x - 20.0).max(1.0),
-                            (size.y - 20.0).max(1.0),
-                        ));
-                        self.reviewer_helix_drawer(ui);
-                    });
-            });
+        self.workspace_drawer(ctx, LayerKind::Helix, Self::reviewer_helix_drawer);
     }
 
+    /// Present the Notifications drawer inside the workspace. Example: open -> bounded Ant Drawer.
     pub(super) fn notification_overlay(&mut self, ctx: &egui::Context) {
-        if self.layer(LayerKind::Notifications).is_none() {
-            return;
-        }
-
-        let screen = ctx.content_rect();
-        let rail_width = if self.app_fullscreen {
-            0.0
-        } else if self.rail_collapsed {
-            COMPACT_WORKSPACE_RAIL_WIDTH
-        } else {
-            WORKSPACE_RAIL_WIDTH
-        }
-        .min(screen.width());
-        let width = (screen.width() - rail_width).max(1.0);
-        let height = (screen.height() - BOTTOM_BAR_HEIGHT).max(1.0);
-        let pos = egui::pos2(screen.right() - width, screen.top());
-        let size = Vec2::new(width, height);
-
-        self.drawer_area(ctx, "notification_overlay", LayerKind::Notifications)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                Frame::new()
-                    .fill(theme::bg())
-                    .stroke(Stroke::new(1.0, theme::border()))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(
-                            (size.x - 20.0).max(1.0),
-                            (size.y - 20.0).max(1.0),
-                        ));
-                        self.notification_drawer(ui);
-                    });
-            });
+        self.workspace_drawer(ctx, LayerKind::Notifications, Self::notification_drawer);
     }
 
     pub(super) fn workspace_terminal_drawer(&mut self, ui: &mut Ui) {
@@ -2849,43 +2695,65 @@ impl GsdvGuiApp {
 
     pub(super) fn notification_drawer(&mut self, ui: &mut Ui) {
         ui.set_min_width(ui.available_width());
-        ui.columns(2, |columns| {
-            self.notification_lines_panel(&mut columns[0]);
-            self.workspace_memo_panel(&mut columns[1]);
-        });
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+        let mut split_x = ui.cursor().left();
+        StripBuilder::new(ui)
+            .size(Size::relative(0.42))
+            .size(Size::remainder())
+            .clip(true)
+            .horizontal(|mut strip| {
+                strip.cell(|ui| {
+                    split_x = ui.max_rect().right() + ui.spacing().item_spacing.x * 0.5;
+                    self.notification_lines_panel(ui);
+                });
+                strip.cell(|ui| self.workspace_memo_panel(ui));
+            });
+        ui.painter().vline(
+            split_x,
+            ui.max_rect().y_range(),
+            Stroke::new(1.0, theme::border()),
+        );
     }
 
     /// Renders the existing notification stream in the left drawer column.
     pub(super) fn notification_lines_panel(&mut self, ui: &mut Ui) {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n::text(self.app_language, "Notifications"))
-                        .strong()
-                        .color(theme::text()),
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Strong,
+                    i18n::text(self.app_language, "Notifications"),
                 );
-                ui.label(
-                    RichText::new(i18n::text_with_arg(
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Secondary,
+                    i18n::text_with_arg(
                         self.app_language,
                         "{count} lines",
                         "{count}",
                         self.notifications.lines.len().to_string(),
-                    ))
-                    .size(12.0)
-                    .color(theme::muted()),
+                    ),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_action(ui, i18n::text(self.app_language, "Clear")).clicked() {
+                    if ui
+                        .add(
+                            egui_antd::Button::new(i18n::text(self.app_language, "Clear"))
+                                .color(egui_antd::ButtonColor::Primary)
+                                .variant(egui_antd::ButtonVariant::Text)
+                                .size(egui_antd::Size::Small),
+                        )
+                        .clicked()
+                    {
                         self.notifications.clear();
                     }
                 });
             });
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(2.0);
+            egui_antd::divider(ui, None);
+            ui.add_space(2.0);
 
             let scroll_to_bottom = self.notifications.scroll_to_bottom;
-            ScrollArea::vertical()
+            egui_antd::AntScrollArea::vertical()
                 .id_salt("notification-lines")
                 .max_height(ui.available_height().max(1.0))
                 .auto_shrink([false, false])
@@ -2893,16 +2761,21 @@ impl GsdvGuiApp {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     if self.notifications.lines.is_empty() {
-                        ui.label(muted(i18n::text(self.app_language, "No notifications")));
+                        egui_antd::typography(
+                            ui,
+                            egui_antd::TextKind::Secondary,
+                            i18n::text(self.app_language, "No notifications"),
+                        );
                     } else {
                         for line in &self.notifications.lines {
-                            ui.label(
-                                RichText::new(line)
-                                    .font(notification_font_id(&effective_font_surface_settings(
-                                        &self.font_settings,
-                                        &self.font_settings.terminal,
-                                    )))
-                                    .color(theme::notification_text()),
+                            egui_antd::paint_text(
+                                ui,
+                                line,
+                                notification_font_id(&effective_font_surface_settings(
+                                    &self.font_settings,
+                                    &self.font_settings.terminal,
+                                )),
+                                theme::notification_text(),
                             );
                         }
                     }
@@ -2918,15 +2791,15 @@ impl GsdvGuiApp {
     pub(super) fn workspace_memo_panel(&mut self, ui: &mut Ui) {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n::text(self.app_language, "Memo"))
-                        .strong()
-                        .color(theme::text()),
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Strong,
+                    i18n::text(self.app_language, "Memo"),
                 );
             });
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(2.0);
+            egui_antd::divider(ui, None);
+            ui.add_space(2.0);
 
             let editor_font = effective_editor_font_id(&self.font_settings);
             let workspace_index = self.active_workspace();
@@ -2948,7 +2821,7 @@ impl GsdvGuiApp {
             let mut memo_changed = false;
             let mut memo_ime_repaint = false;
 
-            ScrollArea::vertical()
+            egui_antd::AntScrollArea::vertical()
                 .id_salt(("workspace-memo-scroll", workspace_index))
                 .max_width(editor_width)
                 .max_height(editor_height)
@@ -3049,7 +2922,14 @@ impl GsdvGuiApp {
             Stroke::new(1.0, theme::primary_border()),
             egui::StrokeKind::Inside,
         );
-        paint_plus_icon(ui, icon_rect.center(), 8.0, theme::primary(), 2.0);
+        shell_icon("plus").paint(
+            ui,
+            Rect::from_center_size(icon_rect.center(), Vec2::splat(18.0)),
+            egui_antd::IconColors {
+                primary: theme::primary(),
+                secondary: theme::surface(),
+            },
+        );
 
         let content_rect = Rect::from_min_max(
             egui::pos2(icon_rect.right() + 18.0, panel_rect.top() + 28.0),
@@ -3061,17 +2941,20 @@ impl GsdvGuiApp {
                 .layout(Layout::top_down(Align::Min)),
         );
         content_ui.set_clip_rect(content_rect);
-        content_ui.label(
-            RichText::new(i18n::text(self.app_language, "Open a workspace"))
-                .strong()
-                .size(22.0)
-                .color(theme::text()),
+        egui_antd::typography(
+            &mut content_ui,
+            egui_antd::TextKind::Title,
+            i18n::text(self.app_language, "Open a workspace"),
         );
         content_ui.add_space(8.0);
-        content_ui.label(muted(i18n::text(
-            self.app_language,
-            "Add a project directory to start an agent session, browse Markdown, or inspect reviewer data.",
-        )));
+        egui_antd::typography(
+            &mut content_ui,
+            egui_antd::TextKind::Secondary,
+            i18n::text(
+                self.app_language,
+                "Add a project directory to start an agent session, browse Markdown, or inspect reviewer data.",
+            ),
+        );
         content_ui.add_space(20.0);
         content_ui.horizontal(|ui| {
             if primary_action(ui, i18n::text(self.app_language, "Add workspace")).clicked() {
@@ -3086,26 +2969,20 @@ impl GsdvGuiApp {
 
 /// 绘制 footer 上的工作剩余进度条。
 fn pomodoro_work_remaining_footer_bar(ui: &mut Ui, remaining_fraction: f32, warning: bool) {
-    let size = Vec2::new(132.0, 8.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let radius = CornerRadius::same(3);
-    let fill_width = rect.width() * remaining_fraction.clamp(0.0, 1.0);
-    let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_width, rect.height()));
-    let color = if warning {
-        theme::warning()
-    } else {
-        theme::success()
-    };
-    ui.painter()
-        .rect_filled(rect, radius, theme::surface_elevated());
-    if fill_width > 0.5 {
-        ui.painter().rect_filled(fill_rect, radius, color);
-    }
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, theme::border()),
-        egui::StrokeKind::Inside,
+    egui_antd::progress_with(
+        ui,
+        remaining_fraction,
+        egui_antd::ProgressOptions {
+            width: 132.0,
+            stroke_width: 8.0,
+            show_info: false,
+            stroke_color: Some(if warning {
+                theme::warning()
+            } else {
+                theme::success()
+            }),
+            ..Default::default()
+        },
     );
 }
 
@@ -3240,7 +3117,7 @@ fn workflow_fragment_preview(
 /// 绘制 workflow editor 的轻量空态，不复用 Markdown 主视图卡片。
 fn workflow_empty_editor_message(ui: &mut Ui, message: &str) {
     ui.centered_and_justified(|ui| {
-        ui.label(muted(message));
+        egui_antd::typography(ui, egui_antd::TextKind::Secondary, message);
     });
 }
 
@@ -3265,14 +3142,18 @@ fn workflow_task_step_tree_panel(
     let mut path_parts = workflow_repo_copy_parts(repo_path);
     path_parts.push(project_label.to_string());
     path_parts.push(task.label.clone());
-    ScrollArea::vertical()
+    egui_antd::AntScrollArea::vertical()
         .id_salt(("workflow-task-step-tree", task.path.clone()))
         .max_height(ui.available_height().max(1.0))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if task.steps.is_empty() {
-                ui.label(muted(i18n::text(language, "No steps")));
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Secondary,
+                    i18n::text(language, "No steps"),
+                );
                 return;
             }
             for step in workflow_steps_for_display(&task.steps) {
@@ -3282,7 +3163,6 @@ fn workflow_task_step_tree_panel(
                     task,
                     step,
                     0,
-                    None,
                     selected,
                     selected_step_paths,
                     target,
@@ -3349,114 +3229,36 @@ fn workflow_merge_default_title(task: &WorkflowTaskNode, step_paths: &[Vec<usize
         .unwrap_or_else(|| "merged-step".to_string())
 }
 
-/// 绘制 workflow tree 行。
+/// Render a workflow node with an independent expansion target. Example: clicking the caret only collapses the project.
 fn workflow_tree_row(
     ui: &mut Ui,
     depth: usize,
-    marker: Option<&str>,
+    expanded: Option<bool>,
     marker_id: Option<egui::Id>,
-    label_left_override: Option<f32>,
     done: bool,
     label: &str,
     selected: bool,
     badge: Option<&str>,
-) -> (egui::Response, bool, f32) {
-    let row_height = 22.0;
-    let width = ui.available_width().max(80.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::click());
-    let fill = if selected {
-        theme::primary_soft()
-    } else if response.hovered() {
-        theme::hover()
-    } else {
-        theme::transparent()
-    };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    }
-    let center_y = rect.center().y;
-    let indent = depth as f32 * 12.0;
-    let marker_left = rect.left() + 6.0 + indent;
-    let marker_clicked = if let Some(marker) = marker {
-        let marker_rect = egui::Rect::from_min_size(
-            egui::pos2(marker_left - 4.0, rect.top()),
-            Vec2::new(16.0, row_height),
-        );
-        let marker_response = marker_id.map(|id| ui.interact(marker_rect, id, Sense::click()));
-        ui.painter().text(
-            egui::pos2(marker_left, center_y),
-            Align2::LEFT_CENTER,
-            marker,
-            egui::TextStyle::Small.resolve(ui.style()),
-            theme::muted(),
-        );
-        marker_response.is_some_and(|response| response.clicked())
-    } else {
-        false
-    };
-    let mut label_left = label_left_override.unwrap_or_else(|| {
-        if marker.is_some() {
-            marker_left + 16.0
-        } else {
-            marker_left
-        }
-    });
-    let child_base_left = label_left;
-    if let Some(badge) = badge {
-        let badge_font = egui::TextStyle::Small.resolve(ui.style());
-        let badge_color = if done {
-            theme::success()
-        } else {
-            theme::muted()
-        };
-        let badge_width = ui
-            .painter()
-            .layout_no_wrap(badge.to_string(), badge_font.clone(), badge_color)
-            .rect
-            .width();
-        let space_width = ui
-            .painter()
-            .layout_no_wrap(" ".to_string(), badge_font.clone(), badge_color)
-            .rect
-            .width();
-        ui.painter().text(
-            egui::pos2(label_left, center_y),
-            Align2::LEFT_CENTER,
-            badge,
-            badge_font,
-            badge_color,
-        );
-        label_left += badge_width + space_width;
-    }
-    ui.painter().text(
-        egui::pos2(label_left, center_y),
-        Align2::LEFT_CENTER,
+) -> (egui::Response, bool) {
+    let response = egui_antd::tree_item(
+        ui,
         label,
-        egui::TextStyle::Body.resolve(ui.style()),
-        if done {
-            theme::success()
-        } else {
-            theme::list_text()
+        egui_antd::TreeItemOptions {
+            depth,
+            selected,
+            expanded,
+            trailing: badge,
+            color: done.then(theme::success),
+            ..Default::default()
         },
     );
-    if selected {
-        ui.painter().circle_filled(
-            egui::pos2(rect.right() - 14.0, center_y),
-            3.5,
-            theme::primary(),
-        );
-    }
-    (response, marker_clicked, child_base_left)
-}
-
-/// 计算子 step 相对父级基准的两个空格缩进。
-fn workflow_step_child_indent(ui: &Ui) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.painter()
-        .layout_no_wrap("  ".to_string(), font, theme::list_text())
-        .rect
-        .width()
+    let marker_clicked = marker_id.is_some_and(|id| {
+        let height = response.rect.height();
+        let left = response.rect.left_top() + Vec2::new(4.0 + depth as f32 * height, 0.0);
+        let marker = Rect::from_min_size(left, Vec2::splat(height));
+        ui.interact(marker, id, Sense::click()).clicked()
+    });
+    (response, marker_clicked)
 }
 
 /// 返回 task 重命名弹窗里显示和编辑的 key。

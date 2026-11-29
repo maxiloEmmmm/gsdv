@@ -278,7 +278,7 @@ impl GsdvGuiApp {
                     workflow_column_target_in_tree(repo, selected),
                     workflow_target_is_busy(repo, &repo_target, busy_workflow_agent_targets),
                 );
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
                         repo,
@@ -287,22 +287,19 @@ impl GsdvGuiApp {
                         open_agent_target,
                         destroy_agent_target,
                     );
-                    if ui
-                        .button(i18n::text(self.app_language, "Copy path"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Copy path"))
                         .clicked()
                     {
                         *copy_path = Some(workflow_root_copy_path(repo));
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Open root.md"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Open root.md"))
                         .clicked()
                     {
                         *target = Some(repo_target.clone());
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Add project"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add project"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowAddProject {
@@ -311,9 +308,11 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Scan sub-workflows"))
-                        .clicked()
+                    if egui_antd::menu_action(
+                        ui,
+                        i18n::text(self.app_language, "Scan sub-workflows"),
+                    )
+                    .clicked()
                     {
                         *scan_sub_workflows = true;
                         ui.close();
@@ -354,7 +353,7 @@ impl GsdvGuiApp {
                     workflow_column_target_in_project(project, selected),
                     workflow_target_is_busy(tree, &project_target, busy_workflow_agent_targets),
                 );
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
                         tree,
@@ -363,22 +362,19 @@ impl GsdvGuiApp {
                         open_agent_target,
                         destroy_agent_target,
                     );
-                    if ui
-                        .button(i18n::text(self.app_language, "Copy path"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Copy path"))
                         .clicked()
                     {
                         *copy_path = Some(workflow_project_copy_path(tree, project));
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Open project"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Open project"))
                         .clicked()
                     {
                         *target = Some(project_target.clone());
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Rename project"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Rename project"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowRenameProject {
@@ -387,8 +383,7 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Add task"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add task"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowAddTask {
@@ -398,8 +393,7 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Delete project"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Delete project"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
@@ -451,7 +445,7 @@ impl GsdvGuiApp {
                     workflow_column_target_in_task(task, selected),
                     workflow_target_is_busy(tree, &task_target, busy_workflow_agent_targets),
                 );
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
                         tree,
@@ -460,15 +454,13 @@ impl GsdvGuiApp {
                         open_agent_target,
                         destroy_agent_target,
                     );
-                    if ui
-                        .button(i18n::text(self.app_language, "Copy path"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Copy path"))
                         .clicked()
                     {
                         *copy_path = Some(workflow_task_copy_path(tree, project, task));
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Rename task"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Rename task"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowRenameTask {
@@ -477,8 +469,7 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Add step"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Add step"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowAddStep {
@@ -488,8 +479,7 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if ui
-                        .button(i18n::text(self.app_language, "Delete task"))
+                    if egui_antd::menu_action(ui, i18n::text(self.app_language, "Delete task"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
@@ -607,9 +597,15 @@ fn workflow_column_frame(ui: &mut Ui, title: &str, add_rows: impl FnOnce(&mut Ui
         .stroke(Stroke::new(1.0, theme::border()))
         .inner_margin(Margin::same(4))
         .show(ui, |ui| {
-            ui.label(RichText::new(title).small().strong().color(theme::muted()));
-            ui.separator();
-            ScrollArea::vertical()
+            egui_antd::typography(ui, egui_antd::TextKind::Strong, title);
+            egui_antd::divider_with(
+                ui,
+                egui_antd::DividerOptions {
+                    size: egui_antd::Size::Small,
+                    ..Default::default()
+                },
+            );
+            egui_antd::AntScrollArea::vertical()
                 .max_height(ui.available_height().max(1.0))
                 .auto_shrink([false, false])
                 .show(ui, add_rows);
@@ -634,59 +630,43 @@ fn workflow_column_progress_row(
     selected: bool,
     busy: bool,
 ) -> egui::Response {
-    let width = ui.available_width().max(60.0);
-    let height = 26.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), theme::hover());
-    }
-    let ratio = if progress.complete() {
-        1.0
-    } else {
-        progress.ratio()
-    };
-    if ratio > 0.0 {
-        let progress_rect = Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.left() + rect.width() * ratio, rect.bottom()),
-        );
-        ui.painter().rect_filled(
-            progress_rect,
-            CornerRadius::same(4),
-            theme::accent_soft(theme::success()),
-        );
-    }
-    if selected {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0, theme::primary()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + 7.0, rect.center().y),
-        Align2::LEFT_CENTER,
+    let count = (progress.total > 0).then(|| format!("{}/{}", progress.done, progress.total));
+    let response = egui_antd::tree_item(
+        ui,
         label,
-        egui::TextStyle::Body.resolve(ui.style()),
-        theme::text(),
+        egui_antd::TreeItemOptions {
+            selected,
+            trailing: if busy { Some("Busy") } else { count.as_deref() },
+            ..Default::default()
+        },
     );
-    if busy {
-        ui.painter().text(
-            egui::pos2(rect.right() - 7.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            "Busy",
-            egui::TextStyle::Small.resolve(ui.style()),
-            theme::primary(),
+    if progress.total > 0 {
+        // Keep the whole row clickable while the progress indicator occupies its lower edge.
+        let width = (response.rect.width() - 8.0).max(1.0);
+        let rect = Rect::from_min_size(
+            egui::pos2(response.rect.left() + 4.0, response.rect.bottom() - 3.0),
+            egui::vec2(width, 3.0),
         );
-    } else if progress.total > 0 && !progress.complete() {
-        ui.painter().text(
-            egui::pos2(rect.right() - 7.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{}/{}", progress.done, progress.total),
-            egui::TextStyle::Small.resolve(ui.style()),
-            theme::muted(),
+        let mut rail = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        rail.set_clip_rect(rect.intersect(ui.clip_rect()));
+        egui_antd::progress_with(
+            &mut rail,
+            progress.ratio(),
+            egui_antd::ProgressOptions {
+                width,
+                stroke_width: 3.0,
+                show_info: false,
+                status: if progress.complete() {
+                    egui_antd::ProgressStatus::Success
+                } else {
+                    egui_antd::ProgressStatus::Normal
+                },
+                ..Default::default()
+            },
         );
     }
     response
@@ -723,47 +703,34 @@ fn workflow_column_step_rows(
         };
         let step_selected = selected_step_paths.contains(&step.path);
         let row_selected = step_selected || selected == Some(&step_target);
-        let width = ui.available_width().max(60.0);
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
-        if row_selected || response.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(4),
-                if row_selected {
-                    theme::primary_soft()
+        let icon = if step.checkable {
+            egui_antd::OfficialIcon::find(
+                if step.checked {
+                    "check-circle"
                 } else {
-                    theme::hover()
+                    "border"
                 },
-            );
-        }
-        let marker = if step.checkable {
-            if step.checked { "✓" } else { "○" }
+                egui_antd::IconStyle::Outlined,
+            )
         } else {
-            "·"
+            None
         };
-        ui.painter().text(
-            egui::pos2(rect.left() + 6.0 + depth as f32 * 12.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            format!("{marker} {}", step.title),
-            egui::TextStyle::Body.resolve(ui.style()),
-            if step.checked {
-                theme::success()
-            } else {
-                theme::text()
+        let response = egui_antd::tree_item(
+            ui,
+            &step.title,
+            egui_antd::TreeItemOptions {
+                depth,
+                selected: row_selected,
+                icon,
+                color: step.checked.then(theme::success),
+                trailing: workflow_target_is_busy(tree, &step_target, busy_workflow_agent_targets)
+                    .then_some("Busy"),
+                ..Default::default()
             },
         );
-        if workflow_target_is_busy(tree, &step_target, busy_workflow_agent_targets) {
-            ui.painter().text(
-                egui::pos2(rect.right() - 6.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                "Busy",
-                egui::TextStyle::Small.resolve(ui.style()),
-                theme::primary(),
-            );
-        }
         let mut step_parts = path_parts.to_vec();
         step_parts.push(step.title.clone());
-        response.context_menu(|ui| {
+        egui_antd::context_menu(ui, &response, |ui| {
             workflow_agent_menu_items(
                 ui,
                 tree,
@@ -774,16 +741,16 @@ fn workflow_column_step_rows(
             );
             if step_selected
                 && selected_step_paths.len() >= 2
-                && ui.button(i18n::text(language, "Merge steps")).clicked()
+                && egui_antd::menu_action(ui, i18n::text(language, "Merge steps")).clicked()
             {
                 *merge_step_paths = Some(selected_step_paths.iter().cloned().collect());
                 ui.close();
             }
-            if ui.button(i18n::text(language, "Copy path")).clicked() {
+            if egui_antd::menu_action(ui, i18n::text(language, "Copy path")).clicked() {
                 *copy_path = Some(step_parts.join(" > "));
                 ui.close();
             }
-            if ui.button(i18n::text(language, "Rename step")).clicked() {
+            if egui_antd::menu_action(ui, i18n::text(language, "Rename step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowRenameStep {
                     task_path: task.path.clone(),
                     step_path: step.path.clone(),
@@ -791,7 +758,7 @@ fn workflow_column_step_rows(
                 });
                 ui.close();
             }
-            if ui.button(i18n::text(language, "Delete step")).clicked() {
+            if egui_antd::menu_action(ui, i18n::text(language, "Delete step")).clicked() {
                 *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
                     target: WorkflowDeleteTarget::Step {
                         task_path: task.path.clone(),
@@ -879,15 +846,21 @@ fn workflow_agent_menu_items(
     let Some(binding) = crate::gui::workflow::workflow_agent_binding(tree, selection) else {
         return;
     };
-    if ui.button("Agent").clicked() {
+    if egui_antd::menu_action(ui, "Agent").clicked() {
         *open_target = Some(selection.clone());
         ui.close();
     }
-    if existing.contains(&binding.target) && ui.button("Destroy Agent").clicked() {
+    if existing.contains(&binding.target) && egui_antd::menu_action(ui, "Destroy Agent").clicked() {
         *destroy_target = Some(selection.clone());
         ui.close();
     }
-    ui.separator();
+    egui_antd::divider_with(
+        ui,
+        egui_antd::DividerOptions {
+            size: egui_antd::Size::Small,
+            ..Default::default()
+        },
+    );
 }
 
 /// 绘制 root/project 只读 Markdown 工作台。
@@ -916,7 +889,7 @@ fn workflow_column_markdown_preview(
 ///
 /// 适用场景：尚未选择上级节点。示例：未选 Project -> Task 列显示 `-`。
 fn workflow_column_empty(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(theme::muted()));
+    egui_antd::typography(ui, egui_antd::TextKind::Secondary, text);
 }
 
 /// 汇总 repo checkbox 进度。

@@ -1,6 +1,7 @@
 //! 本地图片 AppEvent 派发、Markdown 装饰与 GUI 画廊。
 
 use super::*;
+use egui_antd as ant;
 
 impl GsdvGuiApp {
     /// 为 Workflow 片段准备带本地图片引用的 Markdown blocks。
@@ -213,40 +214,70 @@ impl GsdvGuiApp {
         let Some((id, gallery)) = self.image_gallery() else {
             return;
         };
-        let mut open = true;
         let mut move_by = 0_isize;
         let mut close = false;
+        let mut resize = None;
         let current = gallery.paths.get(gallery.current);
-        self.dialog_window(ctx, id, "Image Gallery")
-            .collapsible(false)
-            .resizable(true)
-            .default_size(Vec2::new(920.0, 680.0))
-            .open(&mut open)
-            .show(ctx, |ui| {
+        let viewport = (ctx.content_rect().size() - Vec2::splat(16.0)).max(Vec2::splat(1.0));
+        let size = gallery
+            .window_size
+            .unwrap_or(Vec2::new(920.0, 680.0))
+            .min(viewport);
+        let options = ant::DialogOptions {
+            mask_closable: false,
+            draggable_title: true,
+            ..Default::default()
+        };
+        let open = self
+            .ant_modal(id)
+            .show(ctx, "Image Gallery", size, options, |ui| {
+                let bounds = ui.available_rect_before_wrap();
                 ui.horizontal(|ui| {
-                    if ui.button("<").clicked() {
+                    if ui
+                        .add(ant::Button::icon_only(
+                            "Previous image",
+                            ant::OfficialIcon::find("left", ant::IconStyle::Outlined)
+                                .expect("official left icon"),
+                        ))
+                        .clicked()
+                    {
                         move_by = -1;
                     }
-                    ui.label(format!(
-                        "{}/{}",
-                        gallery.current.saturating_add(1),
-                        gallery.paths.len()
-                    ));
-                    if ui.button(">").clicked() {
+                    ant::typography(
+                        ui,
+                        ant::TextKind::Body,
+                        format!(
+                            "{}/{}",
+                            gallery.current.saturating_add(1),
+                            gallery.paths.len()
+                        ),
+                    );
+                    if ui
+                        .add(ant::Button::icon_only(
+                            "Next image",
+                            ant::OfficialIcon::find("right", ant::IconStyle::Outlined)
+                                .expect("official right icon"),
+                        ))
+                        .clicked()
+                    {
                         move_by = 1;
                     }
                     if gallery.unseen > 0 {
-                        ui.colored_label(theme::warning(), format!("{} new", gallery.unseen));
+                        ant::typography(
+                            ui,
+                            ant::TextKind::Warning,
+                            format!("{} new", gallery.unseen),
+                        );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.add(ant::Button::new("Close")).clicked() {
                             close = true;
                         }
                     });
                 });
-                ui.separator();
+                ant::divider(ui, None);
                 if let Some(path) = current {
-                    ui.label(path.display().to_string());
+                    ant::typography(ui, ant::TextKind::Secondary, path.display().to_string());
                     if let Some(image) = self.local_images.ready(path) {
                         let available = ui.available_size();
                         let original =
@@ -258,12 +289,42 @@ impl GsdvGuiApp {
                             ui.add(egui::Image::new((image.texture.id(), original * scale)));
                         });
                     } else if let Some(error) = self.local_images.error(path) {
-                        ui.colored_label(theme::danger(), error);
+                        ant::typography(ui, ant::TextKind::Danger, error);
                     } else {
-                        ui.spinner();
+                        ant::spin(ui, "");
                     }
                 }
+                // A centered panel moves both edges when resized. Double the pointer delta
+                // to keep its bottom-right grip under the pointer.
+                let grip = Rect::from_min_max(bounds.max - Vec2::splat(16.0), bounds.max);
+                let response = ui
+                    .interact(
+                        grip,
+                        egui::Id::unique(("gallery resize", id)),
+                        Sense::drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                let icon = ant::OfficialIcon::find("column-height", ant::IconStyle::Outlined)
+                    .expect("Ant column-height icon");
+                icon.paint_with(
+                    ui,
+                    grip,
+                    ant::IconOptions {
+                        rotate: -45.0,
+                        ..Default::default()
+                    },
+                    response.id,
+                );
+                if response.dragged() {
+                    resize = Some(
+                        (size + response.drag_delta() * 2.0)
+                            .clamp(Vec2::new(320.0, 240.0).min(viewport), viewport),
+                    );
+                }
             });
+        if let Some(size) = resize {
+            self.queue_app_event(AppEvent::ResizeImageGallery(id, size));
+        }
         if move_by != 0 {
             self.queue_app_event(AppEvent::MoveImageGallery(id, move_by));
         }

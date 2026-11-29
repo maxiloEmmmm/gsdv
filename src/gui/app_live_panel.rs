@@ -11,6 +11,7 @@ use crate::gui::live_panel::{
     PanelRenderOutput, PlacementKind,
 };
 use crate::gui::panel::host::{PanelAppEvent, PanelUiCommand};
+use egui_antd as ant;
 use std::sync::Arc;
 
 /// 运行中面板的时长刷新间隔。
@@ -361,32 +362,8 @@ impl GsdvGuiApp {
         )
         .rect;
         let scope = workspace.path.display().to_string();
-        let backdrop = egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::unique(("live-panel-backdrop", id)),
-        );
-        let surface = egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::unique(("live-panel-modal", id)),
-        );
-        if top {
-            ctx.move_to_top(backdrop);
-            ctx.move_to_top(surface);
-            ctx.memory_mut(|m| m.set_modal_layer(backdrop));
-        }
+        let modal = self.ant_modal(id);
         let mut out = PanelRenderOutput::default();
-        egui::Area::new(backdrop.id)
-            .order(backdrop.order)
-            .fixed_pos(screen.min)
-            .interactable(top)
-            .show(ctx, |ui| {
-                let response = ui.allocate_rect(screen, Sense::click());
-                ui.painter()
-                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(48));
-                if top && response.clicked() {
-                    out.commands.push(PanelUiCommand::Hide(panel.id.clone()));
-                }
-            });
         let render_ctx = PanelRenderCtx {
             scope: &scope,
             kind: PlacementKind::Modal,
@@ -394,30 +371,30 @@ impl GsdvGuiApp {
             now: Instant::now(),
             mode: theme::current_mode(),
         };
-        egui::Area::new(surface.id)
-            .order(surface.order)
-            .fixed_pos(rect.min)
-            .interactable(top)
-            .enabled(top)
-            .show(ctx, |ui| {
-                ui.painter().rect(
-                    rect.expand(1.0),
-                    CornerRadius::same(theme::RADIUS_LG),
-                    theme::bg(),
-                    Stroke::new(1.0, theme::border()),
-                    egui::StrokeKind::Outside,
-                );
-                ui.allocate_rect(rect, Sense::hover());
+        let open = modal.show(
+            ctx,
+            "",
+            rect.size(),
+            ant::DialogOptions {
+                close_label: None,
+                ..Default::default()
+            },
+            |ui| {
+                let bounds = ui.available_rect_before_wrap();
                 live_panel::render_panel(
                     ui,
-                    rect.shrink(4.0),
+                    bounds,
                     &mut self.live_panel_view,
                     panels,
                     panel,
                     &render_ctx,
                     &mut out,
                 );
-            });
+            },
+        );
+        if !open && top {
+            out.commands.push(PanelUiCommand::Hide(panel.id.clone()));
+        }
         self.queue_live_panel_output(ctx, Some(id), out);
     }
 
@@ -484,45 +461,37 @@ impl GsdvGuiApp {
             return;
         };
         let text = if panels.panels().len() > 1 {
-            format!("{}  +{}  ·  F3", panel.title, panels.panels().len() - 1)
+            format!("{}  +{}", panel.title, panels.panels().len() - 1)
         } else {
-            format!("{}  ·  F3", panel.title)
+            panel.title.clone()
         };
-        let font = egui::FontId::proportional(12.0);
-        let galley = ui.painter().layout_no_wrap(text, font, theme::text());
-        let size = Vec2::new(galley.size().x + 32.0, 26.0);
-        let pos = egui::pos2(area.right() - size.x - 12.0, area.bottom() - size.y - 12.0);
-        let color = live_panel::state_color(panel);
-        let mut clicked = false;
-        egui::Area::new(egui::Id::unique("live-panel-hidden-chip"))
+        let clicked = egui::Area::new(egui::Id::unique("live-panel-hidden-chip"))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(area.right_bottom() - Vec2::splat(12.0))
             .show(ui.ctx(), |ui| {
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                let painter = ui.painter();
-                let fill = if response.hovered() {
-                    theme::hover()
-                } else {
-                    theme::surface_elevated()
-                };
-                painter.rect(
-                    rect,
-                    CornerRadius::same(13),
-                    fill,
-                    Stroke::new(1.0, theme::border()),
-                    egui::StrokeKind::Inside,
+                let response = ui.add(
+                    ant::Button::new(text)
+                        .icon(
+                            ant::OfficialIcon::find("layout", ant::IconStyle::Outlined)
+                                .expect("official layout icon"),
+                            ant::IconPlacement::Start,
+                        )
+                        .size(ant::Size::Small),
                 );
-                painter.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, color);
-                painter.galley(
-                    egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
-                    galley,
-                    theme::text(),
+                ant::badge_on(
+                    ui,
+                    &response,
+                    ant::BadgeContent::Dot,
+                    ant::BadgeOptions {
+                        color: Some(live_panel::state_color(panel)),
+                        offset: egui::vec2(-3.0, 4.0),
+                        ..Default::default()
+                    },
                 );
-                clicked = response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Show live panel (F3)")
-                    .clicked();
-            });
+                ant::tooltip(response, "Show live panel (F3)").clicked()
+            })
+            .inner;
         if clicked && !ui.ctx().will_discard() {
             self.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(PanelUiCommand::Show)));
         }

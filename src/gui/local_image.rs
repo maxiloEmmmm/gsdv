@@ -256,6 +256,8 @@ impl LocalImageStore {
 /// 顶层图片画廊的纯内存状态。
 #[derive(Default)]
 pub(crate) struct ImageGalleryState {
+    /// Dialog dimensions after a desktop resize, in logical points.
+    pub window_size: Option<egui::Vec2>,
     /// 本次打开期间收到的图片路径。
     pub paths: Vec<PathBuf>,
     /// 当前显示索引。

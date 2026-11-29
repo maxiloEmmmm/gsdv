@@ -20,7 +20,7 @@ impl GsdvGuiApp {
         let Some(binding) = crate::gui::workflow::workflow_agent_binding(tree, selection) else {
             return;
         };
-        if ui.button("Agent").clicked() {
+        if egui_antd::menu_action(ui, "Agent").clicked() {
             *action = Some(WorkflowAgentUiAction::Open(selection.clone()));
             ui.close();
         }
@@ -33,11 +33,17 @@ impl GsdvGuiApp {
                     .iter()
                     .any(|agent| agent.workflow_target.as_ref() == Some(&binding.target))
             });
-        if exists && ui.button("Destroy Agent").clicked() {
+        if exists && egui_antd::menu_action(ui, "Destroy Agent").clicked() {
             *action = Some(WorkflowAgentUiAction::Destroy(selection.clone()));
             ui.close();
         }
-        ui.separator();
+        egui_antd::divider_with(
+            ui,
+            egui_antd::DividerOptions {
+                size: egui_antd::Size::Small,
+                ..Default::default()
+            },
+        );
     }
 
     /// 执行 Workflow 右键菜单产生的 Agent 动作。
@@ -138,14 +144,17 @@ impl GsdvGuiApp {
         let mut destroy = false;
         let mut agent_action = None;
         let header = ui.horizontal(|ui| {
-            ui.label(RichText::new(&agent.name).strong());
+            egui_antd::typography(ui, egui_antd::TextKind::Strong, &agent.name);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Markdown").clicked() {
+                if ui
+                    .add(egui_antd::Button::new("Markdown").size(egui_antd::Size::Small))
+                    .clicked()
+                {
                     show_markdown = true;
                 }
             });
         });
-        header.response.context_menu(|ui| {
+        egui_antd::context_menu(ui, &header.response, |ui| {
             agent_slot_context_menu(
                 ui,
                 slot.clone(),
@@ -164,8 +173,14 @@ impl GsdvGuiApp {
                 &mut agent_action,
                 self.app_language,
             );
-            ui.separator();
-            if ui.button("Destroy Agent").clicked() {
+            egui_antd::divider_with(
+                ui,
+                egui_antd::DividerOptions {
+                    size: egui_antd::Size::Small,
+                    ..Default::default()
+                },
+            );
+            if egui_antd::menu_action(ui, "Destroy Agent").clicked() {
                 destroy = true;
                 ui.close();
             }
@@ -177,7 +192,13 @@ impl GsdvGuiApp {
             self.destroy_workflow_agent(ui.ctx(), self.active_workspace(), &target);
             return false;
         }
-        ui.separator();
+        egui_antd::divider_with(
+            ui,
+            egui_antd::DividerOptions {
+                size: egui_antd::Size::Small,
+                ..Default::default()
+            },
+        );
         if show_markdown {
             if let Some(state) = self
                 .workflow_states

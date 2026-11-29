@@ -29,8 +29,7 @@ mod header;
 mod heights;
 #[path = "table_reorder.rs"]
 mod reorder;
-#[path = "table_scrollbar.rs"]
-mod scrollbar;
+use crate::scrollbar;
 #[path = "table_summary.rs"]
 mod summary;
 #[path = "table_tree.rs"]
@@ -697,9 +696,12 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
                 let mut area = ScrollArea::horizontal()
                     .id_salt(layout_id.with("horizontal"))
                     .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-                if let Some(offset) =
-                    scrollbar::scrollbar_input(ui, scroll_id, scrollbar::ScrollAxis::Horizontal)
-                {
+                if let Some(offset) = scrollbar::scrollbar_input(
+                    ui,
+                    scroll_id,
+                    scrollbar::ScrollAxis::Horizontal,
+                    "Scroll table horizontally",
+                ) {
                     area = area.horizontal_scroll_offset(offset);
                 }
                 let output = area.show(ui, |ui| draw(ui, state, page));

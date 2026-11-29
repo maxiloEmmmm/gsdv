@@ -173,8 +173,8 @@ mod app_workflow_columns;
 use app_input::{agent_tab_own_shortcut_pressed, read_reviewer_command, read_ui_command};
 
 const SCREENSHOT_REQUEST_FILE: &str = "capture.request";
-const WORKSPACE_RAIL_WIDTH: f32 = 184.0;
-const COMPACT_WORKSPACE_RAIL_WIDTH: f32 = 58.0;
+const WORKSPACE_RAIL_WIDTH: f32 = 152.0;
+const COMPACT_WORKSPACE_RAIL_WIDTH: f32 = 36.0;
 /// Outline 折叠后与 Agent col 相同的恢复条宽度。
 const COLLAPSED_OUTLINE_WIDTH: f32 = 28.0;
 const RAIL_EDGE_INSET: f32 = 2.0;
@@ -301,6 +301,7 @@ pub fn run() -> eframe::Result<()> {
             apply_runtime_fonts(&cc.egui_ctx, &font_settings);
             let mut app =
                 GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
+            i18n::apply_component_locale(&cc.egui_ctx, app.app_language);
             app.attach_frontend_runtime(&cc.egui_ctx);
             app.start_chart_gpu(cc.wgpu_render_state.as_ref());
             Ok(Box::new(app))
@@ -1813,6 +1814,8 @@ enum AppEvent {
     CloseOverlay(uiloop::OverlayId),
     /// Move within the image viewer that received the original keyboard or pointer action.
     MoveImageGallery(uiloop::OverlayId, isize),
+    /// Resize the originating image gallery from its bottom corner.
+    ResizeImageGallery(uiloop::OverlayId, Vec2),
     /// Apply an edit or action to its originating dialog.
     DialogAction(uiloop::OverlayId, app_dialogs::DialogAction),
     /// TUI 前端的终端输入（键盘、鼠标、粘贴、尺寸变化）。
@@ -3121,7 +3124,7 @@ impl GsdvGuiApp {
                     let outline_width = if outline_collapsed {
                         COLLAPSED_OUTLINE_WIDTH
                     } else {
-                        272.0
+                        184.0
                     };
                     let frame = if outline_collapsed {
                         collapsed_outline_panel_frame()

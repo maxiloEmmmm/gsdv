@@ -168,6 +168,48 @@ fn modal_updates_default_locale_and_prefers_explicit_footer() {
     assert_eq!(harness.state().3, Some(DialogAction::Confirm));
 }
 
+/// Switch an open app-localized modal from Japanese to Chinese and activate Cancel.
+#[test]
+fn open_modal_follows_application_locale_after_scoped_components() {
+    let mut harness = Harness::builder()
+        .with_size([720.0, 420.0])
+        .with_context_setup(|ctx| {
+            configure_fonts(ctx);
+            AntLocale::JaJp.apply(ctx);
+        })
+        .build_ui_state(
+            |ui, open| {
+                canvas(ui);
+                language(ui, AntLocale::EnUs, |ui| {
+                    assert_eq!(AntLocale::current(ui), AntLocale::EnUs);
+                });
+                modal_with(
+                    ui.ctx(),
+                    Id::unique("application language"),
+                    open,
+                    "Settings",
+                    DialogOptions {
+                        footer: Some(DialogFooter::default()),
+                        modal_motion: false,
+                        ..Default::default()
+                    },
+                    |_| {},
+                );
+            },
+            true,
+        );
+    harness.run_steps(4);
+    harness.get_by_label("閉じる");
+    harness.get_by_label("キャンセル");
+    capture(&mut harness, "modal", "regional-ja-jp");
+    AntLocale::ZhCn.apply(&harness.ctx);
+    harness.run_steps(4);
+    harness.get_by_label("关闭");
+    harness.get_by_label("取消").click();
+    harness.run_steps(4);
+    assert!(!harness.state());
+}
+
 /// Compare the painted modal with Ant's fixed top inset and centered placement.
 #[test]
 fn modal_top_inset_ignores_viewport_height() {

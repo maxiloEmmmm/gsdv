@@ -3,6 +3,7 @@
 //! 该模块负责 terminal host 的绘制、点击输出处理和 Helix 抽屉启动 glue。
 
 use super::*;
+use egui_antd as ant;
 
 /// 返回终端启动中提示，适用于 host 异步创建但还没返回结果的窗口。
 pub(super) fn terminal_pending_message_for_kind(kind: TerminalSurfaceKind) -> &'static str {
@@ -27,7 +28,7 @@ pub(super) fn terminal_error_hint_for_kind(kind: TerminalSurfaceKind) -> &'stati
 /// 绘制终端启动中的占位视图，适用于后台 spawn 还未完成的短暂状态。
 fn terminal_pending_panel(ui: &mut Ui, message: &str) {
     ui.centered_and_justified(|ui| {
-        ui.label(muted(message));
+        ant::typography(ui, ant::TextKind::Secondary, message);
     });
 }
 
@@ -38,17 +39,14 @@ fn agent_stopped_panel(ui: &mut Ui, language: AppLanguage) -> bool {
     let mut start_requested = false;
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
-            ui.label(muted(i18n::text(language, "Agent is stopped.")));
+            ant::typography(
+                ui,
+                ant::TextKind::Secondary,
+                i18n::text(language, "Agent is stopped."),
+            );
             ui.add_space(10.0);
             start_requested = ui
-                .add_sized(
-                    [132.0, 34.0],
-                    Button::new(
-                        RichText::new(i18n::text(language, "Start agent")).color(Color32::WHITE),
-                    )
-                    .fill(theme::primary())
-                    .stroke(Stroke::NONE),
-                )
+                .add(ant::Button::primary(i18n::text(language, "Start agent")))
                 .clicked();
         });
     });
@@ -60,16 +58,51 @@ fn terminal_remote_connected_panel(ui: &mut Ui) -> bool {
     let mut reclaim = false;
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
-            ui.label(muted("web连线中..."));
-            let response = ui
-                .add(Button::new(RichText::new("↩").size(18.0)))
-                .on_hover_text("抢占");
+            ant::typography(ui, ant::TextKind::Secondary, "web连线中...");
+            let icon = ant::OfficialIcon::find("rollback", ant::IconStyle::Outlined)
+                .expect("official rollback icon");
+            let response = ant::tooltip(ui.add(ant::Button::icon_only("抢占", icon)), "抢占");
             if response.clicked() {
                 reclaim = true;
             }
         });
     });
     reclaim
+}
+
+/// 在终端右键菜单绘制快捷回复。示例：点击自定义回复 -> 返回原始文本。
+fn agent_quick_reply_menu<'a>(ui: &mut Ui, custom: &'a str) -> Option<&'a str> {
+    let mut selected = None;
+    let mut response_button = |ui: &mut Ui, reply: &'a str| {
+        if ui
+            .add(ant::Button::new(reply).size(ant::Size::Small))
+            .clicked()
+        {
+            selected = Some(reply);
+            ui.close();
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        for reply in AGENT_QUICK_REPLIES {
+            response_button(ui, reply);
+        }
+    });
+    let custom_replies = agent_custom_quick_reply_lines(custom);
+    if !custom_replies.is_empty() {
+        ant::divider_with(
+            ui,
+            ant::DividerOptions {
+                size: ant::Size::Small,
+                ..Default::default()
+            },
+        );
+        ui.horizontal_wrapped(|ui| {
+            for reply in custom_replies {
+                response_button(ui, reply);
+            }
+        });
+    }
+    selected
 }
 
 /// 判断 Helix 打开请求是否需要启动新进程。
@@ -220,27 +253,8 @@ impl GsdvGuiApp {
         if kind == TerminalSurfaceKind::Agent
             && let Some(host_output) = host_output.as_ref()
         {
-            host_output.response.context_menu(|ui| {
-                ui.horizontal(|ui| {
-                    for reply in AGENT_QUICK_REPLIES {
-                        if ui.button(reply).clicked() {
-                            quick_reply = Some(reply);
-                            ui.close();
-                        }
-                    }
-                });
-                let custom_replies = agent_custom_quick_reply_lines(&custom_quick_replies);
-                if !custom_replies.is_empty() {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        for reply in custom_replies {
-                            if ui.button(reply).clicked() {
-                                quick_reply = Some(reply);
-                                ui.close();
-                            }
-                        }
-                    });
-                }
+            ant::context_menu(ui, &host_output.response, |ui| {
+                quick_reply = agent_quick_reply_menu(ui, &custom_quick_replies);
             });
         }
         if let Some(reply) = quick_reply {
@@ -390,29 +404,10 @@ impl GsdvGuiApp {
         let mut quick_reply = None;
         let mut agent_tab_action = None;
         if slot_accepts_input && let Some(host_output) = host_output.as_ref() {
-            host_output.response.context_menu(|ui| {
-                ui.horizontal(|ui| {
-                    for reply in AGENT_QUICK_REPLIES {
-                        if ui.button(reply).clicked() {
-                            quick_reply = Some(reply);
-                            ui.close();
-                        }
-                    }
-                });
-                let custom_replies = agent_custom_quick_reply_lines(&custom_quick_replies);
-                if !custom_replies.is_empty() {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        for reply in custom_replies {
-                            if ui.button(reply).clicked() {
-                                quick_reply = Some(reply);
-                                ui.close();
-                            }
-                        }
-                    });
-                }
+            ant::context_menu(ui, &host_output.response, |ui| {
+                quick_reply = agent_quick_reply_menu(ui, &custom_quick_replies);
                 if let Some(grid_menu) = grid_menu {
-                    ui.separator();
+                    ant::divider(ui, None);
                     self.agent_grid_menu_items(
                         ui,
                         grid_menu.row_index,

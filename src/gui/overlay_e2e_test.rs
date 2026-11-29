@@ -18,12 +18,30 @@ fn overlay_frame_with_modifiers(
     events: Vec<egui::Event>,
     modifiers: egui::Modifiers,
 ) -> Vec<String> {
+    overlay_output(app, ctx, events, modifiers, egui::vec2(1024.0, 768.0))
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            if let egui::Shape::Text(text) = &shape.shape {
+                Some(text.galley.text().to_owned())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Drive the native overlay stack at a chosen viewport. Example: a short form clips its last field.
+fn overlay_output(
+    app: &mut GsdvGuiApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
+    size: egui::Vec2,
+) -> egui::FullOutput {
     let mut output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1024.0, 768.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
                 .chain(events)
                 .collect(),
@@ -45,16 +63,6 @@ fn overlay_frame_with_modifiers(
     );
     output.textures_delta.clear();
     output
-        .shapes
-        .iter()
-        .filter_map(|shape| {
-            if let egui::Shape::Text(text) = &shape.shape {
-                Some(text.galley.text().to_owned())
-            } else {
-                None
-            }
-        })
-        .collect()
 }
 
 /// Checks drawing order and input ownership. Example: drawer + dialog + toast -> Esc removes the dialog.
@@ -86,6 +94,30 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
     // egui measures newly opened windows on their first pass before showing them.
     overlay_frame(&mut app, &ctx, vec![]);
     let labels = overlay_frame(&mut app, &ctx, vec![]);
+    // Check actual glyph bounds so a body starting under its title cannot pass on paint order alone.
+    let output = overlay_output(
+        &mut app,
+        &ctx,
+        vec![],
+        egui::Modifiers::NONE,
+        egui::vec2(1024.0, 768.0),
+    );
+    let glyphs = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|item| {
+                if let egui::Shape::Text(text) = &item.shape
+                    && text.galley.text() == label
+                {
+                    Some(text.visual_bounding_rect())
+                } else {
+                    None
+                }
+            })
+            .expect("visible modal text")
+    };
+    assert!(glyphs("Local message").bottom() < glyphs("Overlay test dialog").top());
     let positions = [
         "No notifications",
         "Overlay test dialog",
@@ -183,6 +215,29 @@ fn image_gallery_stack_owns_navigation_and_late_decodes() {
         }
     }
     let old = app.layer_id(LayerKind::ImageGallery).unwrap();
+    let grip = ctx
+        .read_response(egui::Id::unique(("gallery resize", old)))
+        .expect("gallery exposes a resize grip")
+        .rect
+        .center();
+    let pointer = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    overlay_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(grip)]);
+    overlay_frame(&mut app, &ctx, vec![pointer(grip, true)]);
+    let end = grip - egui::vec2(42.0, 32.0);
+    overlay_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
+    overlay_frame(&mut app, &ctx, vec![pointer(end, false)]);
+    let size = app
+        .image_gallery()
+        .unwrap()
+        .1
+        .window_size
+        .expect("drag resizes the gallery");
+    assert!(size.x < 920.0 && size.y < 680.0, "{size:?}");
     let labels = overlay_frame(
         &mut app,
         &ctx,
@@ -398,4 +453,126 @@ fn held_alt_actions_render_only_in_fullscreen_or_spotlight() {
             .iter()
             .any(|label| label == "Rest")
     );
+}
+
+/// Exercise a long dialog with its nested Select. Example: Esc dismisses the list, then the modal.
+#[test]
+fn add_subagent_select_and_scroll_in_a_short_window() {
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+    });
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    app.app_language = AppLanguage::English;
+    app.set_active_app_dialog(Some(AppDialog::AddSubagent {
+        index: 0,
+        column_id: "main".into(),
+        name: "draft".into(),
+        agent_kind: AgentKind::Codex,
+        agent_model: String::new(),
+        agent_model_provider: String::new(),
+        model_providers: Vec::new(),
+        agent_effort: String::new(),
+        agent_fast_mode: None,
+        agent_work_dir: String::new(),
+        helix_work_dir: String::new(),
+        session_id: String::new(),
+    }));
+    let frame = |app: &mut GsdvGuiApp, events| {
+        let output = overlay_output(
+            app,
+            &ctx,
+            events,
+            egui::Modifiers::NONE,
+            egui::vec2(520.0, 460.0),
+        );
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let rect = text.visual_bounding_rect();
+                shape
+                    .clip_rect
+                    .contains(rect.center())
+                    .then(|| (text.galley.text().to_owned(), rect.center()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let center = |labels: &[(String, egui::Pos2)], label: &str| {
+        labels
+            .iter()
+            .find(|(name, _)| name == label)
+            .unwrap_or_else(|| panic!("missing {label} in {labels:?}"))
+            .1
+    };
+    let click = |app: &mut GsdvGuiApp, pos| {
+        frame(app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        frame(app, vec![])
+    };
+    frame(&mut app, vec![]);
+    let labels = frame(&mut app, vec![]);
+    assert!(!labels.iter().any(|(name, _)| name == "Create"));
+    let select = center(&labels, AgentKind::Codex.title());
+    let choices = click(&mut app, select);
+    center(&choices, AgentKind::Claude.title());
+    let escape = || key_input(egui::Key::Escape, egui::Modifiers::NONE).events;
+    frame(&mut app, escape());
+    let labels = frame(&mut app, vec![]);
+    assert!(matches!(
+        app.active_app_dialog(),
+        Some(AppDialog::AddSubagent { .. })
+    ));
+    assert!(
+        !labels
+            .iter()
+            .any(|(name, _)| name == AgentKind::Claude.title())
+    );
+    let choices = click(&mut app, select);
+    click(&mut app, center(&choices, AgentKind::Claude.title()));
+    frame(&mut app, vec![]);
+    assert!(
+        matches!(app.active_app_dialog(), Some(AppDialog::AddSubagent { agent_kind: AgentKind::Claude, name, .. }) if name == "draft")
+    );
+    let pointer = egui::pos2(250.0, 320.0);
+    let mut visible = Vec::new();
+    for _ in 0..16 {
+        visible = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if visible.iter().any(|(name, _)| name == "Create") {
+            break;
+        }
+    }
+    center(&visible, "Create");
+    frame(&mut app, escape());
+    assert!(app.active_app_dialog().is_none());
 }

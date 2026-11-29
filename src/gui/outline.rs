@@ -1,9 +1,6 @@
 use crate::gui::data::{self, AppLanguage, OutlineNode, OutlineRootKind};
 use crate::gui::i18n;
-use crate::gui::theme;
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
-};
+use eframe::egui::{self, Ui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -58,14 +55,15 @@ pub(crate) fn recent_markdown_outline_dialog_content(
     if nodes.is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(36.0);
-            ui.label(
-                RichText::new(i18n::text(language, "No recently viewed Markdown"))
-                    .color(theme::muted()),
+            egui_antd::typography(
+                ui,
+                egui_antd::TextKind::Secondary,
+                i18n::text(language, "No recently viewed Markdown"),
             );
         });
         return;
     }
-    ScrollArea::both()
+    egui_antd::AntScrollArea::both()
         .id_salt("recent-markdown-outline")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -229,7 +227,7 @@ pub(crate) fn render_outline_node(
                 if response.hovered() {
                     *tree_hovered = true;
                 }
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     outline_dir_menu(ui, key, Some(root_kind), action, language)
                 });
                 if *expanded {
@@ -264,7 +262,9 @@ pub(crate) fn render_outline_node(
                 if response.hovered() {
                     *tree_hovered = true;
                 }
-                response.context_menu(|ui| outline_dir_menu(ui, key, None, action, language));
+                egui_antd::context_menu(ui, &response, |ui| {
+                    outline_dir_menu(ui, key, None, action, language)
+                });
                 if *expanded {
                     for child in children {
                         render_outline_node(
@@ -285,14 +285,20 @@ pub(crate) fn render_outline_node(
         OutlineNode::File { path, label } => {
             let selected = selected_file.is_some_and(|selected| selected == path);
             let favorited = outline_path_is_favorite(path, workspace_favorites, global_favorites);
-            let response = tree_row(ui, depth, false, false, label, selected);
+            let response = ui
+                .push_id(path.as_path(), |ui| {
+                    tree_row(ui, depth, false, false, label, selected)
+                })
+                .inner;
             if response.clicked() {
                 *action = Some(OutlineAction::OpenEditor(path.clone()));
             }
             if response.hovered() {
                 *tree_hovered = true;
             }
-            response.context_menu(|ui| outline_file_menu(ui, path, favorited, action, language));
+            egui_antd::context_menu(ui, &response, |ui| {
+                outline_file_menu(ui, path, favorited, action, language)
+            });
         }
     }
 }
@@ -329,7 +335,7 @@ pub(crate) fn render_favorite_outline_node(
                 if response.hovered() {
                     *tree_hovered = true;
                 }
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     outline_dir_menu(ui, key, Some(root_kind), action, language)
                 });
                 if *expanded {
@@ -364,7 +370,9 @@ pub(crate) fn render_favorite_outline_node(
                 if response.hovered() {
                     *tree_hovered = true;
                 }
-                response.context_menu(|ui| outline_dir_menu(ui, key, None, action, language));
+                egui_antd::context_menu(ui, &response, |ui| {
+                    outline_dir_menu(ui, key, None, action, language)
+                });
                 if *expanded {
                     for child in children {
                         render_favorite_outline_node(
@@ -384,14 +392,20 @@ pub(crate) fn render_favorite_outline_node(
         }
         OutlineNode::File { path, label } => {
             let selected = selected_file.is_some_and(|selected| selected == path);
-            let response = tree_row(ui, depth, false, false, label, selected);
+            let response = ui
+                .push_id(path.as_path(), |ui| {
+                    tree_row(ui, depth, false, false, label, selected)
+                })
+                .inner;
             if response.clicked() {
                 *action = Some(OutlineAction::OpenEditor(path.clone()));
             }
             if response.hovered() {
                 *tree_hovered = true;
             }
-            response.context_menu(|ui| outline_file_menu(ui, path, true, action, language));
+            egui_antd::context_menu(ui, &response, |ui| {
+                outline_file_menu(ui, path, true, action, language)
+            });
         }
     }
     true
@@ -494,68 +508,24 @@ pub(crate) fn compact_tree_row(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    let row_height = 22.0;
-    let width = ui.available_width().max(80.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::click());
-    let fill = if selected {
-        theme::primary_soft()
-    } else if response.hovered() {
-        theme::hover()
-    } else {
-        theme::transparent()
+    let mut options = egui_antd::TreeItemOptions {
+        selected,
+        depth,
+        indent: Some(12.0),
+        ..Default::default()
     };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    }
-
-    let center_y = rect.center().y;
-    let indent = depth as f32 * 12.0;
-    let marker_left = rect.left() + 6.0 + indent;
-    let label_left = match marker {
-        TreeRowMarker::Dir { expanded } => {
-            paint_tree_chevron(
-                ui,
-                egui::pos2(marker_left + 5.5, center_y),
-                expanded,
-                theme::muted(),
-            );
-            marker_left + 18.0
-        }
+    match marker {
+        TreeRowMarker::Dir { expanded } => options.expanded = Some(expanded),
         TreeRowMarker::File { badge } => {
-            if let Some(badge) = badge {
-                let font = egui::TextStyle::Small.resolve(ui.style());
-                ui.painter().text(
-                    egui::pos2(marker_left, center_y),
-                    Align2::LEFT_CENTER,
-                    badge,
-                    font,
-                    theme::muted(),
-                );
-                marker_left + 24.0
+            let name = if badge == Some("MD") {
+                "file-markdown"
             } else {
-                marker_left + 14.0
-            }
+                "file"
+            };
+            options.icon = egui_antd::OfficialIcon::find(name, egui_antd::IconStyle::Outlined);
         }
-    };
-
-    ui.painter().text(
-        egui::pos2(label_left, center_y),
-        Align2::LEFT_CENTER,
-        label,
-        egui::TextStyle::Body.resolve(ui.style()),
-        theme::list_text(),
-    );
-
-    if selected {
-        ui.painter().circle_filled(
-            egui::pos2(rect.right() - 14.0, center_y),
-            3.5,
-            theme::primary(),
-        );
     }
-
-    response
+    egui_antd::tree_item(ui, label, options)
 }
 
 /// 计算 tree row 内容宽度，供布局回归测试使用。
@@ -570,42 +540,6 @@ pub(crate) fn tree_row_content_width_from_label_width(
     6.0 + depth as f32 * 12.0 + marker_width + label_width + selection_width + 8.0
 }
 
-/// 绘制 tree 展开箭头。
-fn paint_tree_chevron(ui: &Ui, center: egui::Pos2, expanded: bool, color: Color32) {
-    let stroke = Stroke::new(1.5, color);
-    if expanded {
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x - 4.0, center.y - 2.0),
-                egui::pos2(center.x, center.y + 3.0),
-            ],
-            stroke,
-        );
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x, center.y + 3.0),
-                egui::pos2(center.x + 4.0, center.y - 2.0),
-            ],
-            stroke,
-        );
-    } else {
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x - 2.0, center.y - 4.0),
-                egui::pos2(center.x + 3.0, center.y),
-            ],
-            stroke,
-        );
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x + 3.0, center.y),
-                egui::pos2(center.x - 2.0, center.y + 4.0),
-            ],
-            stroke,
-        );
-    }
-}
-
 /// 绘制目录右键菜单。
 fn outline_dir_menu(
     ui: &mut Ui,
@@ -614,34 +548,33 @@ fn outline_dir_menu(
     action: &mut Option<OutlineAction>,
     language: AppLanguage,
 ) {
-    if ui
-        .button(i18n::text(language, "Attach directory"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Attach directory")).clicked() {
         *action = Some(OutlineAction::AttachDirectory);
         ui.close();
     }
     if matches!(root_kind, Some(OutlineRootKind::Attached))
-        && ui
-            .button(i18n::text(language, "Remove attached directory"))
-            .clicked()
+        && egui_antd::menu_action(ui, i18n::text(language, "Remove attached directory")).clicked()
     {
         *action = Some(OutlineAction::RemoveAttachedDirectory(dir.to_path_buf()));
         ui.close();
     }
-    ui.separator();
-    if ui.button(i18n::text(language, "New markdown")).clicked() {
+    egui_antd::divider_with(
+        ui,
+        egui_antd::DividerOptions {
+            size: egui_antd::Size::Small,
+            ..Default::default()
+        },
+    );
+    if egui_antd::menu_action(ui, i18n::text(language, "New markdown")).clicked() {
         *action = Some(OutlineAction::CreateMarkdown(dir.to_path_buf()));
         ui.close();
     }
-    if ui.button(i18n::text(language, "New folder")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "New folder")).clicked() {
         *action = Some(OutlineAction::CreateFolder(dir.to_path_buf()));
         ui.close();
     }
     if root_kind.is_none()
-        && ui
-            .button(RichText::new(i18n::text(language, "Delete folder")).color(theme::danger()))
-            .clicked()
+        && egui_antd::menu_danger(ui, i18n::text(language, "Delete folder")).clicked()
     {
         *action = Some(OutlineAction::Delete {
             path: dir.to_path_buf(),
@@ -649,28 +582,19 @@ fn outline_dir_menu(
         });
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Reveal in Finder"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Reveal in Finder")).clicked() {
         *action = Some(OutlineAction::Reveal(dir.to_path_buf()));
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Copy absolute path"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Copy absolute path")).clicked() {
         *action = Some(OutlineAction::CopyAbsolute(dir.to_path_buf()));
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Copy relative path"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Copy relative path")).clicked() {
         *action = Some(OutlineAction::CopyRelative(dir.to_path_buf()));
         ui.close();
     }
-    if ui.button(i18n::text(language, "Refresh")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Refresh")).clicked() {
         *action = Some(OutlineAction::Refresh);
         ui.close();
     }
@@ -684,54 +608,47 @@ fn outline_file_menu(
     action: &mut Option<OutlineAction>,
     language: AppLanguage,
 ) {
-    if ui
-        .button(i18n::text(
-            language,
-            if favorited { "Unfavorite" } else { "Favorite" },
-        ))
-        .clicked()
+    if egui_antd::menu_action(
+        ui,
+        i18n::text(language, if favorited { "Unfavorite" } else { "Favorite" }),
+    )
+    .clicked()
     {
         *action = Some(OutlineAction::ToggleFavorite(path.to_path_buf()));
         ui.close();
     }
-    ui.separator();
-    if ui.button(i18n::text(language, "Open in Editor")).clicked() {
+    egui_antd::divider_with(
+        ui,
+        egui_antd::DividerOptions {
+            size: egui_antd::Size::Small,
+            ..Default::default()
+        },
+    );
+    if egui_antd::menu_action(ui, i18n::text(language, "Open in Editor")).clicked() {
         *action = Some(OutlineAction::OpenEditor(path.to_path_buf()));
         ui.close();
     }
-    if ui.button(i18n::text(language, "Open in Preview")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Open in Preview")).clicked() {
         *action = Some(OutlineAction::OpenPreview(path.to_path_buf()));
         ui.close();
     }
-    if ui.button(i18n::text(language, "Rename")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Rename")).clicked() {
         *action = Some(OutlineAction::Rename(path.to_path_buf()));
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Reveal in Finder"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Reveal in Finder")).clicked() {
         *action = Some(OutlineAction::Reveal(path.to_path_buf()));
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Copy absolute path"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Copy absolute path")).clicked() {
         *action = Some(OutlineAction::CopyAbsolute(path.to_path_buf()));
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Copy relative path"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Copy relative path")).clicked() {
         *action = Some(OutlineAction::CopyRelative(path.to_path_buf()));
         ui.close();
     }
-    if ui
-        .button(RichText::new(i18n::text(language, "Delete markdown")).color(theme::danger()))
-        .clicked()
-    {
+    if egui_antd::menu_danger(ui, i18n::text(language, "Delete markdown")).clicked() {
         *action = Some(OutlineAction::Delete {
             path: path.to_path_buf(),
             is_dir: false,
@@ -739,3 +656,7 @@ fn outline_file_menu(
         ui.close();
     }
 }
+
+#[cfg(test)]
+#[path = "outline_component_e2e_test.rs"]
+mod component_e2e;

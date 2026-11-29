@@ -168,6 +168,25 @@ impl CalendarLocale<'_> {
         clear: "清除",
     };
 
+    /// Japanese calendars use Sunday-first weeks. Example: October is 10月.
+    pub const JA_JP: Self = Self {
+        weekdays: ["日", "月", "火", "水", "木", "金", "土"],
+        months: Self::ZH_CN.months,
+        short_months: Self::ZH_CN.short_months,
+        year_suffix: "年",
+        year_first: true,
+        month_view: "月",
+        year_view: "年",
+        week_column: "週",
+        week_label: "第",
+        week_suffix: "週",
+        today: "今日",
+        now: "現在時刻",
+        confirm: "決定",
+        clear: "クリア",
+        ..Self::EN_US
+    };
+
     /// Resolve inherited labels while retaining custom labels and year numbering.
     /// Example: explicit EN_US uses English inside a Chinese provider.
     pub(super) fn resolve(self, ui: &Ui) -> Self {
@@ -177,6 +196,7 @@ impl CalendarLocale<'_> {
         let locale = match AntLocale::current(ui) {
             AntLocale::EnUs => Self::EN_US,
             AntLocale::ZhCn => Self::ZH_CN,
+            AntLocale::JaJp => Self::JA_JP,
         };
         locale.with_era(self.era)
     }

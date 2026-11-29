@@ -14,6 +14,7 @@ name = "gsdv"
 path = "src/bin/gsdv-gui.rs"
 
 [dependencies]
+egui-antd = { path = "crates/egui-antd" }
 egui-kit = { path = "crates/egui-kit", features = ["markdown-editor"] }
 termchart = { path = "crates/termchart" }
 termdiagram = { path = "crates/termdiagram" }

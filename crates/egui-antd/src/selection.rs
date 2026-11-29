@@ -16,6 +16,7 @@ mod directory_tree;
 mod lazy_branch;
 mod select_groups;
 mod select_render;
+mod tree_item;
 pub use checkable_tree::{
     TreeCheckConfig, TreeCheckPresentation, TreeCheckedStrategy, TreeNodeCheckState,
     TreeSelectCheckOptions, tree_checkable, tree_checkable_presented, tree_select_checkable,
@@ -33,6 +34,7 @@ pub use select_render::{
     SelectAffix, SelectLabelPainter, SelectLabelRender, SelectOptionPainter, SelectOptionRender,
     SelectPopupRenderer, SelectStyles,
 };
+pub use tree_item::{TreeItemOptions, tree_item};
 
 /// Make an Ant Design surface for popups. Example: a Select dropdown uses an 8-point radius.
 pub(crate) fn picker_popup_frame(ui: &Ui) -> Frame {

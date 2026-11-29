@@ -3105,6 +3105,7 @@ dependencies = [
  "base64",
  "crossterm",
  "eframe",
+ "egui-antd",
  "egui-kit",
  "egui_extras",
  "eguichart",

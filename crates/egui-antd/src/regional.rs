@@ -11,6 +11,8 @@ pub enum AntLocale {
     EnUs,
     /// Simplified Chinese.
     ZhCn,
+    /// Japanese.
+    JaJp,
 }
 
 impl AntLocale {
@@ -21,7 +23,32 @@ impl AntLocale {
 
     /// Read the active language for a context-owned overlay. Example: Modal inherits its opener's scope.
     pub fn current_context(ctx: &Context) -> Self {
-        RegionalSettings::current(ctx).locale.unwrap_or_default()
+        ctx.data(|data| {
+            data.get_temp::<RegionalSettings>(Id::unique("ant regional settings"))
+                .and_then(|settings| settings.locale)
+                .or_else(|| data.get_temp(Id::unique("ant application locale")))
+                .unwrap_or_default()
+        })
+    }
+
+    /// Apply the app language to every unscoped component. Example: an open Modal switches to Japanese with the settings page.
+    pub fn apply(self, ctx: &Context) {
+        ctx.data_mut(|data| data.insert_temp(Id::unique("ant application locale"), self));
+        ctx.request_repaint();
+    }
+
+    /// Select the component's built-in wording. Example: Close → 閉じる in Japanese.
+    pub(crate) fn text(
+        self,
+        english: &'static str,
+        chinese: &'static str,
+        japanese: &'static str,
+    ) -> &'static str {
+        match self {
+            Self::EnUs => english,
+            Self::ZhCn => chinese,
+            Self::JaJp => japanese,
+        }
     }
 }
 

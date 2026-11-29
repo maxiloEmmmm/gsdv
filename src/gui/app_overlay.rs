@@ -101,6 +101,68 @@ pub(super) struct ScopedLayer {
     pub(super) layer: AppLayer,
 }
 
+/// Identity and input ownership copied before a modal draws mutable business content.
+pub(super) struct AppModal {
+    /// Stable area identity for this one stack entry.
+    id: egui::Id,
+    /// Host stack order, also inherited by popups opened inside this modal.
+    z: i32,
+    /// Only the top interactive instance accepts input.
+    active: bool,
+}
+
+impl AppModal {
+    /// Use action-only dismissal for business dialogs. Example: Cancel -> DialogAction.
+    pub(super) fn actions_only() -> egui_antd::DialogOptions<'static> {
+        egui_antd::DialogOptions {
+            close_label: None,
+            mask_closable: false,
+            ..Default::default()
+        }
+    }
+
+    /// Show the modal and report whether it remains open. Example: gallery close -> false.
+    pub(super) fn show(
+        self,
+        ctx: &egui::Context,
+        title: &str,
+        size: Vec2,
+        options: egui_antd::DialogOptions<'_>,
+        content: impl FnOnce(&mut Ui),
+    ) -> bool {
+        let mut open = true;
+        let options = egui_antd::DialogOptions {
+            size: size.x,
+            centered: true,
+            keyboard: false,
+            mask_closable: options.mask_closable && self.active,
+            close_label: options.close_label,
+            close_disabled: !self.active,
+            // Routes unmount in the drain. Skip retained exit snapshots when the host removes a layer.
+            modal_motion: false,
+            restore_focus: false,
+            ..options
+        };
+        egui_antd::with_popup_z_index(ctx, egui_antd::PopupType::Modal, self.z, || {
+            egui_antd::modal_with(ctx, self.id, &mut open, title, options, |ui| {
+                // The Ant header and body share their parent Ui. Resizing that parent
+                // rewinds its cursor into the header; allocate a separate bounded body.
+                let chrome = if title.is_empty() { 42.0 } else { 80.0 };
+                let height = (size.y.min(ctx.content_rect().height() - 16.0) - chrome).max(1.0);
+                let body_size = Vec2::new(ui.available_width(), height);
+                ui.allocate_ui_with_layout(body_size, Layout::top_down(Align::Min), |body| {
+                    body.set_min_size(body_size);
+                    if !self.active {
+                        body.disable();
+                    }
+                    content(body);
+                });
+            });
+        });
+        open
+    }
+}
+
 impl GsdvGuiApp {
     /// Find the presented instance of a kind, e.g. Quick in the active workspace.
     pub(super) fn visible_layer(
@@ -197,21 +259,91 @@ impl GsdvGuiApp {
         }
     }
 
-    /// Raise the currently interactive drawer above older areas. Example: notification over Help.
-    pub(super) fn drawer_area(
-        &self,
-        ctx: &egui::Context,
-        name: &'static str,
-        kind: LayerKind,
-    ) -> egui::Area {
-        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name));
-        let interactive = self.top_input_layer().is_some_and(|(_, top)| top == kind);
-        if interactive {
-            ctx.move_to_top(layer);
+    /// Project opening order into Ant popup slots, e.g. a confirm above a drawer and its dropdown.
+    fn overlay_z_index(&self, id: uiloop::OverlayId) -> i32 {
+        let rank = self
+            .overlays
+            .iter()
+            .position(|(entry, _)| entry == id)
+            .unwrap_or_default();
+        1000 + rank as i32 * 200
+    }
+
+    /// Bind a modal to the host stack before drawing it. Example: Quick above Workflow.
+    pub(super) fn ant_modal(&self, id: uiloop::OverlayId) -> AppModal {
+        AppModal {
+            id: egui::Id::unique(("gsdv-dialog", id)),
+            z: self.overlay_z_index(id),
+            active: self.top_input_layer().is_some_and(|(top, _)| top == id),
         }
-        egui::Area::new(layer.id)
-            .order(layer.order)
-            .interactable(interactive)
+    }
+
+    /// Dock a drawer between the workspace rail and footer. Example: terminal -> finite PTY viewport.
+    pub(super) fn workspace_drawer(
+        &mut self,
+        ctx: &egui::Context,
+        kind: LayerKind,
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        let Some(id) = self.layer_id(kind) else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let rail_width = if self.app_fullscreen && kind != LayerKind::ExtraTools {
+            0.0
+        } else if self.rail_collapsed {
+            COMPACT_WORKSPACE_RAIL_WIDTH
+        } else {
+            WORKSPACE_RAIL_WIDTH
+        };
+        let size = Vec2::new(
+            (screen.width() - rail_width).max(1.0),
+            (screen.height() - BOTTOM_BAR_HEIGHT).max(1.0),
+        );
+        let bounds = Rect::from_min_size(egui::pos2(screen.right() - size.x, screen.top()), size);
+        let active = self.top_input_layer() == Some((id, kind));
+        let mut open = true;
+        let options = egui_antd::DialogOptions {
+            size: size.x,
+            mask: false,
+            mask_closable: false,
+            keyboard: false,
+            close_label: None,
+            restore_focus: false,
+            // Terminal cells are live and may fill the entire viewport; avoid copying their shapes.
+            drawer_motion: false,
+            ..Default::default()
+        };
+        let presentation = egui_antd::DrawerPresentation {
+            container: Some(bounds),
+            style: egui_antd::DrawerStyle {
+                body_padding: Some(Margin::same(10)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        egui_antd::with_popup_z_index(
+            ctx,
+            egui_antd::PopupType::Drawer,
+            self.overlay_z_index(id),
+            || {
+                egui_antd::drawer_presented(
+                    ctx,
+                    egui::Id::unique(("gsdv-drawer", id)),
+                    &mut open,
+                    "",
+                    egui_antd::DrawerPlacement::Right,
+                    options,
+                    presentation,
+                    |ui| {
+                        if !active {
+                            ui.disable();
+                        }
+                        content(self, ui);
+                    },
+                );
+            },
+        );
     }
 
     /// Paint visible interactive layers in their opening order, e.g. drawer then confirmation.

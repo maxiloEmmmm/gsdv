@@ -1761,21 +1761,15 @@ impl Notice {
         style: NoticeTheme,
         available_width: f32,
     ) -> egui::InnerResponse<NoticeInteraction> {
-        let theme = style.theme;
-        let fill = self.background(style);
-        let card_style = self.card_style();
-        let mut frame = crate::overlays::overlay_frame(&theme).fill(fill);
-        if let Some(border) = card_style.border {
-            frame = frame.stroke(border);
-        }
-        if let Some(radius) = card_style.radius {
-            frame = frame.corner_radius(radius);
-        }
-        let icon_color = card_style
-            .icon_color
-            .or(self.presentation.icon_color)
-            .unwrap_or_else(|| self.status.colors(theme).0);
         if let Some(detail) = &self.detail {
+            let theme = style.theme;
+            let fill = self.background(style);
+            let card_style = self.card_style();
+            let frame = feedback_frame(&theme, fill, card_style);
+            let icon_color = card_style
+                .icon_color
+                .or(self.presentation.icon_color)
+                .unwrap_or_else(|| self.status.colors(theme).0);
             let preferred_width = style
                 .notification
                 .width
@@ -1863,67 +1857,15 @@ impl Notice {
             });
             return drawn;
         }
-        let padding = style
-            .message
-            .content_padding
-            .unwrap_or(egui::Margin::symmetric(12, 9));
-        let padding = egui::Margin {
-            left: padding.left.max(0),
-            right: padding.right.max(0),
-            top: padding.top.max(0),
-            bottom: padding.bottom.max(0),
-        };
-        let mut drawn =
-            feedback_surface(ui, frame.inner_margin(padding), card_style.shadow, |ui| {
-                ui.set_max_width((available_width - padding.sum().x).max(1.0));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if let Some(icon) = self.message.icon {
-                        icon.show_colored(
-                            ui,
-                            16.0,
-                            IconColors {
-                                primary: icon_color,
-                                secondary: fill,
-                            },
-                        );
-                    } else if self.message.loading {
-                        paint_message_loading_icon(
-                            ui,
-                            card_style.icon_color.unwrap_or(theme.primary.normal),
-                            theme.surface,
-                        );
-                    } else {
-                        self.status.draw_icon(ui, 16.0, icon_color);
-                    }
-                    ui.vertical(|ui| {
-                        crate::paint_text_format(
-                            ui,
-                            self.title.as_str(),
-                            feedback_title_format(ui, card_style),
-                        );
-                    });
-                });
-                NoticeInteraction::default()
-            });
-        if self.message.clickable {
-            let response = ui.interact(
-                drawn.response.rect,
-                ui.scope_id().with("message activate"),
-                egui::Sense::click(),
-            );
-            response.widget_info(|| egui::WidgetInfo::new(egui::Role::Button));
-            drawn.inner.activated = response.clicked();
-            if response.has_focus() && crate::ThemeMetrics::current(ui).focus_outline {
-                ui.painter().rect_stroke(
-                    response.rect.expand(1.0),
-                    8,
-                    Stroke::new(3.0, theme.primary.background_active),
-                    egui::StrokeKind::Outside,
-                );
-            }
-        }
-        drawn
+        paint_message_card(
+            ui,
+            self.status,
+            &self.title,
+            style.theme,
+            style.message,
+            self.message,
+            available_width,
+        )
     }
 
     /// Paint the normal dismiss glyph or a caller-supplied replacement.
@@ -1982,6 +1924,110 @@ struct NoticeInteraction {
     action: Option<usize>,
     /// The body of a clickable message was activated.
     activated: bool,
+}
+
+/// Render a Message inside a caller-owned overlay. Example: a router keeps a save message until its own timer expires.
+pub fn message_card(ui: &mut Ui, status: Status, text: &str) -> Response {
+    let theme = Theme::current(ui);
+    let tokens = ComponentTokens::current(ui).message.unwrap_or_default();
+    paint_message_card(
+        ui,
+        status,
+        text,
+        theme,
+        tokens,
+        MessageOptions::default(),
+        ui.available_width(),
+    )
+    .response
+}
+
+/// Paint the same message for both external and Feedback-owned stacks. Example: Success displays a check icon.
+fn paint_message_card(
+    ui: &mut Ui,
+    status: Status,
+    text: &str,
+    theme: Theme,
+    tokens: MessageTokens,
+    options: MessageOptions,
+    available_width: f32,
+) -> egui::InnerResponse<NoticeInteraction> {
+    let card_style = options.style;
+    let fill = card_style
+        .background
+        .or(tokens.content_bg)
+        .unwrap_or(theme.surface);
+    let frame = feedback_frame(&theme, fill, card_style);
+    let icon_color = card_style
+        .icon_color
+        .unwrap_or_else(|| status.colors(theme).0);
+    let padding = tokens
+        .content_padding
+        .unwrap_or(egui::Margin::symmetric(12, 9));
+    let padding = egui::Margin {
+        left: padding.left.max(0),
+        right: padding.right.max(0),
+        top: padding.top.max(0),
+        bottom: padding.bottom.max(0),
+    };
+    let mut drawn = feedback_surface(ui, frame.inner_margin(padding), card_style.shadow, |ui| {
+        ui.set_max_width((available_width - padding.sum().x).max(1.0));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(icon) = options.icon {
+                icon.show_colored(
+                    ui,
+                    16.0,
+                    IconColors {
+                        primary: icon_color,
+                        secondary: fill,
+                    },
+                );
+            } else if options.loading {
+                paint_message_loading_icon(
+                    ui,
+                    card_style.icon_color.unwrap_or(theme.primary.normal),
+                    theme.surface,
+                );
+            } else {
+                status.draw_icon(ui, 16.0, icon_color);
+            }
+            ui.vertical(|ui| {
+                crate::paint_text_format(ui, text, feedback_title_format(ui, card_style));
+            });
+        });
+        NoticeInteraction::default()
+    });
+    if options.clickable {
+        let response = ui.interact(
+            drawn.response.rect,
+            ui.scope_id().with("message activate"),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| egui::WidgetInfo::new(egui::Role::Button));
+        drawn.inner.activated = response.clicked();
+        if response.has_focus() && crate::ThemeMetrics::current(ui).focus_outline {
+            ui.painter().rect_stroke(
+                response.rect.expand(1.0),
+                8,
+                Stroke::new(3.0, theme.primary.background_active),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
+    drawn
+}
+
+/// Apply shared feedback frame overrides. Example: custom radius affects Message and Notification alike.
+fn feedback_frame(theme: &Theme, fill: Color32, card_style: FeedbackStyle) -> Frame {
+    let mut frame = crate::overlays::overlay_frame(theme).fill(fill);
+    if let Some(border) = card_style.border {
+        frame = frame.stroke(border);
+    }
+    if let Some(radius) = card_style.radius {
+        frame = frame.corner_radius(radius);
+    }
+    frame
 }
 
 /// Paint an individual shadow or use the common Ant popup shadow.

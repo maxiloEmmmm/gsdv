@@ -671,3 +671,47 @@ fn capture<State>(harness: &mut Harness<'_, State>, name: &str) {
         fs::rename(temporary, destination).expect("publish screenshot");
     }
 }
+
+/// Right-click a row and choose a nested command. Example: Effort -> High closes both menus.
+#[test]
+fn context_action_submenu_dispatches_once_and_closes() {
+    let mut harness = Harness::builder().with_size([460.0, 300.0]).build_ui_state(
+        |ui, invoked: &mut usize| {
+            let row = ui.add(Button::new("Agent"));
+            egui_antd::context_menu(ui, &row, |ui| {
+                egui_antd::menu_action(ui, "Restart");
+                egui_antd::submenu(ui, "Effort", |ui| {
+                    if egui_antd::menu_option(ui, false, "High").clicked() {
+                        *invoked += 1;
+                        ui.close();
+                    }
+                });
+            });
+        },
+        0,
+    );
+    harness.run_steps(3);
+    let pointer = harness.get_by_label("Agent").rect().center();
+    harness.hover_at(pointer);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(Role::MenuItem, "Effort")
+        .hover();
+    harness.run_steps(5);
+    capture(&mut harness, "86-context-submenu");
+    harness
+        .get_by_role_and_label(Role::MenuItem, "High")
+        .click();
+    harness.run_steps(4);
+    assert_eq!(*harness.state(), 1);
+    assert!(harness.query_by_label("Effort").is_none());
+}

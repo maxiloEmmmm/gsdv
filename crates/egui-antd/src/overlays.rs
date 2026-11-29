@@ -246,6 +246,7 @@ pub fn popconfirm(ui: &mut Ui, label: &str, message: &str) -> bool {
             confirm_label: match crate::AntLocale::current(ui) {
                 crate::AntLocale::EnUs => "Confirm",
                 crate::AntLocale::ZhCn => "确定",
+                crate::AntLocale::JaJp => "OK",
             },
             ..Default::default()
         },
@@ -453,6 +454,7 @@ fn dialog_action_labels(ui: &Ui) -> (&'static str, &'static str) {
     match crate::AntLocale::current(ui) {
         crate::AntLocale::EnUs => ("OK", "Cancel"),
         crate::AntLocale::ZhCn => ("确定", "取消"),
+        crate::AntLocale::JaJp => ("OK", "キャンセル"),
     }
 }
 
@@ -832,22 +834,31 @@ fn modal_panel<R>(
                             None,
                         )
                     } else {
-                        let action = ModalStyle::section(
-                            ui,
-                            style.header_padding,
-                            None,
-                            Default::default(),
-                            |ui| {
-                                dialog_header(
+                        let header = !title.is_empty()
+                            || options.close_label.is_some()
+                            || options.extra.is_some();
+                        let action = header
+                            .then(|| {
+                                ModalStyle::section(
                                     ui,
-                                    title,
-                                    options,
-                                    DialogClosePlacement::End,
-                                    options.draggable_title.then_some(offset_id),
+                                    style.header_padding,
+                                    None,
+                                    Default::default(),
+                                    |ui| {
+                                        dialog_header(
+                                            ui,
+                                            title,
+                                            options,
+                                            DialogClosePlacement::End,
+                                            options.draggable_title.then_some(offset_id),
+                                        )
+                                    },
                                 )
-                            },
-                        );
-                        ui.add_space(6.0);
+                            })
+                            .flatten();
+                        if header {
+                            ui.add_space(6.0);
+                        }
                         (
                             ModalStyle::section(
                                 ui,
@@ -2152,6 +2163,7 @@ fn dialog_close_button(ui: &mut Ui, options: DialogOptions<'_>) -> bool {
             match crate::AntLocale::current(ui) {
                 crate::AntLocale::EnUs => "Close",
                 crate::AntLocale::ZhCn => "关闭",
+                crate::AntLocale::JaJp => "閉じる",
             },
         );
         if options.close_disabled {

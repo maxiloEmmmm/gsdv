@@ -14,6 +14,7 @@ use egui::{
 
 mod anchor;
 mod breadcrumb;
+mod context_menu;
 mod dropdown_state;
 mod menu_presentation;
 mod steps;
@@ -23,6 +24,7 @@ mod tabs_reorder;
 
 pub use anchor::*;
 pub use breadcrumb::*;
+pub use context_menu::*;
 pub use dropdown_state::{DropdownPopupState, dropdown_with_popup_state};
 pub use menu_presentation::*;
 pub use steps::*;
@@ -4139,7 +4141,6 @@ pub fn pagination_with(
             || total > options.total_boundary_show_size_changer.unwrap_or(50),
     );
     let locale = crate::AntLocale::current(ui);
-    let chinese = locale == crate::AntLocale::ZhCn;
     let total_text = (options.show_total || options.format_total.is_some()).then(|| {
         let start = if total == 0 {
             0
@@ -4148,12 +4149,10 @@ pub fn pagination_with(
         };
         let end = page.saturating_mul(page_size).min(total);
         options.format_total.map_or_else(
-            || {
-                if chinese {
-                    format!("第 {start}–{end} 条，共 {total} 条")
-                } else {
-                    format!("{start}–{end} of {total} items")
-                }
+            || match locale {
+                crate::AntLocale::EnUs => format!("{start}–{end} of {total} items"),
+                crate::AntLocale::ZhCn => format!("第 {start}–{end} 条，共 {total} 条"),
+                crate::AntLocale::JaJp => format!("{total} 件中 {start}–{end} 件"),
             },
             |format| format(total, [start, end]),
         )
@@ -4210,7 +4209,7 @@ pub fn pagination_with(
                     crate::typography(
                         ui,
                         crate::TextKind::Body,
-                        if chinese { "跳至" } else { "Go to" },
+                        locale.text("Go to", "跳至", "移動"),
                     );
                     let (jump, _) = pagination_editor(
                         ui,
@@ -4333,7 +4332,7 @@ fn pagination_buttons(
     id: Option<Id>,
     size: Size,
 ) -> Option<usize> {
-    let chinese = crate::AntLocale::current(ui) == crate::AntLocale::ZhCn;
+    let locale = crate::AntLocale::current(ui);
     let rtl = crate::AntDirection::current(ui) == crate::AntDirection::Rtl;
     let (previous_icon, next_icon, jump_previous, jump_next) = if rtl {
         ("right", "left", "double-right", "double-left")
@@ -4348,11 +4347,7 @@ fn pagination_buttons(
         PaginationItem {
             page: page - 1,
             kind: PaginationItemKind::Previous,
-            label: if chinese {
-                "上一页"
-            } else {
-                "Previous page"
-            },
+            label: locale.text("Previous page", "上一页", "前のページ"),
             selected: false,
             enabled: enabled && page > 1,
         },
@@ -4382,21 +4377,19 @@ fn pagination_buttons(
                 PageItem::Jump { target, forward } => {
                     let (label, icon) = if forward {
                         (
-                            match (chinese, options.show_less_items) {
-                                (true, true) => "向后 3 页",
-                                (true, false) => "向后 5 页",
-                                (false, true) => "Next 3 pages",
-                                (false, false) => "Next 5 pages",
+                            if options.show_less_items {
+                                locale.text("Next 3 pages", "向后 3 页", "次 3ページ")
+                            } else {
+                                locale.text("Next 5 pages", "向后 5 页", "次 5ページ")
                             },
                             jump_next,
                         )
                     } else {
                         (
-                            match (chinese, options.show_less_items) {
-                                (true, true) => "向前 3 页",
-                                (true, false) => "向前 5 页",
-                                (false, true) => "Previous 3 pages",
-                                (false, false) => "Previous 5 pages",
+                            if options.show_less_items {
+                                locale.text("Previous 3 pages", "向前 3 页", "前 3ページ")
+                            } else {
+                                locale.text("Previous 5 pages", "向前 5 页", "前 5ページ")
                             },
                             jump_previous,
                         )
@@ -4459,7 +4452,7 @@ fn pagination_buttons(
         PaginationItem {
             page: following,
             kind: PaginationItemKind::Next,
-            label: if chinese { "下一页" } else { "Next page" },
+            label: locale.text("Next page", "下一页", "次のページ"),
             selected: false,
             enabled: enabled && page < count,
         },
@@ -4480,8 +4473,8 @@ fn pagination_size_changer(
     size: Size,
     config: PaginationSizeChanger<'_>,
 ) -> Option<usize> {
-    let chinese = crate::AntLocale::current(ui) == crate::AntLocale::ZhCn;
-    let size_suffix = if chinese { "条/页" } else { "/ page" };
+    let locale = crate::AntLocale::current(ui);
+    let size_suffix = locale.text("/ page", "条/页", "件 / ページ");
     let mut page_sizes = Vec::new();
     for value in sizes.iter().copied().filter(|size| *size > 0) {
         if !page_sizes.contains(&value) {
@@ -4532,7 +4525,7 @@ fn pagination_size_changer(
         ui,
         id.with("page-size"),
         if config.label.is_empty() {
-            if chinese { "页码" } else { "Page size" }
+            locale.text("Page size", "页码", "ページサイズ")
         } else {
             config.label
         },
@@ -4571,7 +4564,7 @@ fn pagination_editor(
     confirmation: Option<&str>,
     render_confirmation: Option<&dyn Fn(&mut Ui, Size, bool) -> bool>,
 ) -> (Option<usize>, Response) {
-    let chinese = crate::AntLocale::current(ui) == crate::AntLocale::ZhCn;
+    let locale = crate::AntLocale::current(ui);
     let mut draft = ui
         .data(|data| data.get_temp::<PageDraft>(id))
         .unwrap_or_default();
@@ -4594,11 +4587,10 @@ fn pagination_editor(
         })
         .enabled(enabled);
     let input = if simple { input.centered(0.0) } else { input };
-    let editor = ui.add(input).accessible_name(match (chinese, simple) {
-        (true, true) => "当前页",
-        (true, false) => "页",
-        (false, true) => "Current page",
-        (false, false) => "Jump to page",
+    let editor = ui.add(input).accessible_name(if simple {
+        locale.text("Current page", "当前页", "現在のページ")
+    } else {
+        locale.text("Jump to page", "页", "移動先のページ")
     });
     if editor.changed() {
         draft.text.retain(|character| character.is_ascii_digit());
@@ -4607,7 +4599,7 @@ fn pagination_editor(
         crate::typography(
             ui,
             crate::TextKind::Body,
-            if chinese { "页" } else { "Page" },
+            locale.text("Page", "页", "ページ"),
         );
         if confirmation.is_some() || render_confirmation.is_some() {
             // Ant places the confirmation directly after the Page text node.
@@ -4620,7 +4612,7 @@ fn pagination_editor(
     } else {
         confirmation.is_some_and(|label| {
             let label = if label.is_empty() {
-                if chinese { "确定" } else { "confirm" }
+                locale.text("confirm", "确定", "確認する")
             } else {
                 label
             };

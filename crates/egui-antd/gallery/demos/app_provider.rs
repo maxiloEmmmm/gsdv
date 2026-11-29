@@ -242,13 +242,13 @@ impl LocaleMatrix {
                 ui,
                 id,
                 "Component language",
-                &["English", "中文"].map(RadioButtonItem::new),
+                &["English", "中文", "日本語"].map(RadioButtonItem::new),
                 &mut self.language,
                 RadioButtonOptions::default(),
             );
         });
         ui.add_space(8.0);
-        let locale = [AntLocale::EnUs, AntLocale::ZhCn][self.language];
+        let locale = [AntLocale::EnUs, AntLocale::ZhCn, AntLocale::JaJp][self.language];
         ConfigProvider::new(Theme::current(ui)).show_regional(
             ui,
             RegionalSettings {
@@ -269,6 +269,7 @@ impl LocaleMatrix {
                 let labels = match locale {
                     AntLocale::EnUs => ["Select date", "Select time", "Start date", "End date"],
                     AntLocale::ZhCn => ["请选择日期", "请选择时间", "开始日期", "结束日期"],
+                    AntLocale::JaJp => ["日付を選択", "時間を選択", "開始日付", "終了日付"],
                 };
                 let month = Date::from_ymd_opt(2026, 11, 1).expect("valid demo month");
                 ui.horizontal_wrapped(|ui| {

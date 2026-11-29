@@ -28,6 +28,8 @@ mod overlays;
 mod palette;
 mod provider;
 mod regional;
+mod scroll_area;
+mod scrollbar;
 mod selection;
 mod slider;
 mod stacking;
@@ -73,6 +75,7 @@ pub use official_icons::{
 pub use overlays::*;
 pub use provider::{AntApp, ComponentDefaults, ConfigProvider, EmptyComponent};
 pub use regional::{AntDirection, AntLocale, RegionalSettings};
+pub use scroll_area::AntScrollArea;
 pub use selection::*;
 pub use slider::{
     SliderMark, SliderOptions, SliderPointsOptions, SliderStyle, slider, slider_points,

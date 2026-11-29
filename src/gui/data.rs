@@ -704,8 +704,9 @@ fn replace_proxy_scheme(proxy: &str, schemes: &[&str], replacement: &str) -> Opt
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct StoreFile {
     active: Option<usize>,
-    #[serde(default)]
-    rail_collapsed: bool,
+    /// A new workspace starts with the compact rail. A saved false keeps the expanded rail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rail_collapsed: Option<bool>,
     #[serde(default)]
     focus_filter_enabled: bool,
     /// Legacy spotlight membership migrated to priority level 2 on load.
@@ -877,7 +878,7 @@ pub fn load_initial_gui_data(default_agent_kind: AgentKind) -> InitialGuiData {
     InitialGuiData {
         active_workspace,
         workspaces,
-        rail_collapsed: stored.rail_collapsed,
+        rail_collapsed: stored.rail_collapsed.unwrap_or(true),
         focus_filter_enabled: stored.focus_filter_enabled,
         spotlight_agents,
         spotlight_rank_mode: stored.spotlight_rank_mode,
@@ -1332,7 +1333,7 @@ pub fn save_workspace_store(
     let existing_store = load_store();
     let store = StoreFile {
         active: (!workspaces.is_empty()).then_some(active.min(workspaces.len().saturating_sub(1))),
-        rail_collapsed,
+        rail_collapsed: Some(rail_collapsed),
         focus_filter_enabled,
         spotlight_agent_ids: BTreeSet::new(),
         spotlight_agents: spotlight_agents.clone(),

@@ -33,6 +33,12 @@ impl ConfigProvider {
         Self { theme }
     }
 
+    /// Install the window's component tokens, e.g. switching a desktop app to dark mode.
+    /// Scoped providers can still override these defaults. Existing host layout and fonts are preserved.
+    pub fn install(self, ctx: &Context, metrics: ThemeMetrics, components: ComponentTokens) {
+        ctx.data_mut(|data| data.insert_temp(palette_id(), (self.theme, metrics, components)));
+    }
+
     /// Render locally themed content. Example: `provider.show(ui, |ui| typography(ui, TextKind::Body, "Title"))`.
     pub fn show<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         self.show_with_metrics(ui, ThemeMetrics::current(ui), content)
