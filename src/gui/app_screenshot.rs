@@ -88,12 +88,7 @@ impl GsdvGuiApp {
             }
             "terminal" => {
                 self.exit_reviewer_route();
-                if let Some(open) = self
-                    .workspace_terminal_drawers
-                    .get_mut(self.active_workspace)
-                {
-                    *open = true;
-                }
+                self.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                 "terminal-file"
             }
@@ -125,7 +120,10 @@ impl GsdvGuiApp {
 
     pub(super) fn toggle_markdown_editor_preview(&mut self) {
         if self.workflow_task_surface_visible() {
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace) {
+            if let Some(state) = self
+                .workflow_states
+                .get_mut(self.router.current().workspace_index)
+            {
                 state.preview_fragments = !state.preview_fragments;
             }
             return;
@@ -136,12 +134,13 @@ impl GsdvGuiApp {
         if workspace.route != Route::Workspace {
             return;
         }
-        workspace.center_mode = match workspace.center_mode {
+        let mode = match workspace.center_mode {
             CenterMode::Editor => CenterMode::Preview,
             CenterMode::Preview => CenterMode::Editor,
             CenterMode::Agent | CenterMode::Terminal => return,
         };
-        workspace.previous_center_mode = workspace.center_mode;
+        workspace.previous_center_mode = mode;
+        self.set_workspace_mode(self.active_workspace(), mode);
     }
 
     /// 请求 egui 截图；截图完成时回调投递 `AppEvent::ScreenshotCaptured`。

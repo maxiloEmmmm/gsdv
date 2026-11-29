@@ -900,7 +900,7 @@ fn extra_tools_shortcut_only_opens_from_agent_workspace() {
         })
     );
 
-    app.workspaces[0].center_mode = CenterMode::Editor;
+    app.set_workspace_mode(0, CenterMode::Editor);
     let mut request = app
         .input_runtime_request(&ctx, ctx.input(Clone::clone))
         .unwrap();
@@ -912,8 +912,8 @@ fn extra_tools_shortcut_only_opens_from_agent_workspace() {
         })
     );
 
-    app.workspaces[0].center_mode = CenterMode::Agent;
-    app.workspace_terminal_drawers[0] = true;
+    app.set_workspace_mode(0, CenterMode::Agent);
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     let mut request = app
         .input_runtime_request(&ctx, ctx.input(Clone::clone))
         .unwrap();
@@ -937,7 +937,7 @@ fn extra_tools_drawer_keeps_terminal_and_agent_shortcuts() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.extra_tools.open = true;
+    app.set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
     let ctx = egui::Context::default();
 
     ctx.input_mut(|input| {
@@ -1176,14 +1176,19 @@ fn notification_center_keeps_latest_two_thousand_lines() {
 
 #[test]
 fn notification_toggle_opens_at_bottom() {
-    let mut notifications = NotificationCenter::default();
-
-    notifications.toggle();
-
-    assert!(notifications.open);
-    assert!(notifications.scroll_to_bottom);
-    notifications.close();
-    assert!(!notifications.open);
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+    });
+    app.toggle_notifications();
+    assert!(app.layer(LayerKind::Notifications).is_some());
+    assert!(app.notifications.scroll_to_bottom);
+    app.toggle_notifications();
+    assert!(app.layer(LayerKind::Notifications).is_none());
 }
 
 #[test]
@@ -1576,7 +1581,7 @@ fn f1_recent_markdown_shortcut_requires_visible_outline() {
         )
     }));
 
-    app.workspaces[0].route = Route::Reviewer;
+    app.open_reviewer_route();
     let request = app
         .input_runtime_request(&ctx, ctx.input(Clone::clone))
         .unwrap();
@@ -1885,8 +1890,8 @@ fn close_active_workspace_selects_left_neighbor() {
     );
 
     assert_eq!(app.workspaces.len(), 2);
-    assert_eq!(app.active_workspace, 0);
-    assert_eq!(app.workspaces[app.active_workspace].name, "left");
+    assert_eq!(app.active_workspace(), 0);
+    assert_eq!(app.workspaces[app.active_workspace()].name, "left");
     assert_eq!(app.documents.len(), app.workspaces.len());
     assert_eq!(app.terminal_hosts.len(), app.workspaces.len());
 }
@@ -1917,9 +1922,9 @@ fn close_left_workspace_shifts_active_index() {
     );
 
     assert_eq!(app.workspaces.len(), 1);
-    assert_eq!(app.active_workspace, 0);
+    assert_eq!(app.active_workspace(), 0);
     assert_eq!(app.workspaces[0].name, "right");
-    assert_eq!(app.app_dialogs.len(), app.workspaces.len());
+    assert!(app.active_app_dialog().is_none());
     assert_eq!(app.reviewer_adapters.len(), app.workspaces.len());
 }
 
@@ -2053,7 +2058,7 @@ fn workspace_terminal_shortcut_closes_notifications_before_opening_drawer() {
 
     app.route_to_workspace_terminal_drawer();
 
-    assert!(!app.notifications.open);
+    assert!(app.layer(LayerKind::Notifications).is_none());
     assert!(app.workspace_terminal_drawer_is_open());
     assert!(app.notification_return_context.is_none());
 }
@@ -2082,7 +2087,7 @@ fn editor_preview_toggle_only_changes_markdown_modes() {
         CenterMode::Editor
     );
 
-    app.current_workspace_mut().unwrap().center_mode = CenterMode::Agent;
+    app.set_workspace_mode(0, CenterMode::Agent);
     app.toggle_markdown_editor_preview();
     assert_eq!(
         app.current_workspace().unwrap().center_mode,
@@ -2105,15 +2110,15 @@ fn agent_markdown_shortcut_routes_to_agent_from_overlays_and_reviewer() {
         rail_collapsed: false,
     });
     app.open_notifications();
-    app.workspace_terminal_drawers[0] = true;
-    app.reviewer_helix_drawers[0] = true;
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
     app.route_agent_markdown_shortcut();
 
     let workspace = app.current_workspace().unwrap();
     assert_eq!(workspace.route, Route::Workspace);
     assert_eq!(workspace.center_mode, CenterMode::Agent);
-    assert!(!app.notifications.open);
+    assert!(app.layer(LayerKind::Notifications).is_none());
     assert!(!app.workspace_terminal_drawer_is_open());
     assert!(!app.reviewer_helix_drawer_is_open());
 }
@@ -2129,11 +2134,7 @@ fn closing_notifications_restores_context_from_when_it_opened() {
         rail_collapsed: false,
     });
     app.open_notifications();
-    {
-        let workspace = app.current_workspace_mut().unwrap();
-        workspace.route = Route::Reviewer;
-        workspace.center_mode = CenterMode::Preview;
-    }
+    app.replace_workspace_page(0, Route::Reviewer, CenterMode::Preview);
 
     app.close_notifications_restoring_route();
 
@@ -2157,14 +2158,10 @@ fn closing_notifications_restores_reviewer_when_opened_from_reviewer() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.workspace_terminal_drawers[0] = true;
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     app.open_notifications();
-    {
-        let workspace = app.current_workspace_mut().unwrap();
-        workspace.route = Route::Workspace;
-        workspace.center_mode = CenterMode::Agent;
-    }
-    app.workspace_terminal_drawers[0] = false;
+    app.replace_workspace_page(0, Route::Workspace, CenterMode::Agent);
+    app.set_layer(LayerKind::Terminal, None);
 
     app.close_notifications_restoring_route();
 
@@ -2353,7 +2350,7 @@ fn workspace_terminal_drawer_can_open_over_reviewer_route() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.workspace_terminal_drawers[0] = true;
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
 
     assert!(app.workspace_terminal_drawer_is_open());
 }
@@ -2611,21 +2608,21 @@ fn center_surface_input_is_blocked_by_top_keyboard_routes() {
 
     assert!(app.center_surface_accepts_keyboard_input());
 
-    app.workspace_terminal_drawers[0] = true;
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     assert!(!app.center_surface_accepts_keyboard_input());
 
-    app.workspace_terminal_drawers[0] = false;
-    app.notifications.open();
+    app.set_layer(LayerKind::Terminal, None);
+    app.open_notifications();
     assert!(!app.center_surface_accepts_keyboard_input());
 
-    app.notifications.close();
+    app.close_notifications_without_restore();
     app.set_active_app_dialog(Some(AppDialog::Help));
     assert!(!app.center_surface_accepts_keyboard_input());
 }
 
 /// 验证 modal dialog 不会被 terminal/Helix 抽屉盖住。
 #[test]
-fn modal_dialog_order_stays_above_terminal_overlays() {
+fn modal_and_drawer_share_foreground_for_stack_order() {
     assert_eq!(modal_dialog_order(), egui::Order::Foreground);
 }
 
@@ -2663,7 +2660,7 @@ fn workspace_terminal_drawer_forwards_non_terminal_shortcuts() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.workspace_terminal_drawers[0] = true;
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(
@@ -2710,7 +2707,7 @@ fn workspace_terminal_drawer_keeps_recent_helix_modal_shortcut() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.workspace_terminal_drawers[0] = true;
+    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(egui::Key::D, egui::Modifiers::ALT);
@@ -2740,7 +2737,7 @@ fn helix_drawer_leaves_alt_d_to_helix() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.reviewer_helix_drawers[0] = true;
+    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(egui::Key::D, egui::Modifiers::ALT);
@@ -2918,7 +2915,7 @@ fn reviewer_helix_drawer_is_workspace_scoped_outside_reviewer_route() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.reviewer_helix_drawers[0] = true;
+    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
     assert!(app.reviewer_helix_drawer_is_open());
 }
@@ -2966,7 +2963,7 @@ fn reviewer_helix_toggle_closes_outside_reviewer_route() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.reviewer_helix_drawers[0] = true;
+    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
     app.toggle_reviewer_helix_drawer(&egui::Context::default());
 
@@ -3550,3 +3547,12 @@ fn markdown_outline_includes_headings_inside_layout_columns() {
         "{offsets:?}"
     );
 }
+
+#[path = "markdown_editor_e2e_test.rs"]
+mod markdown_editor_e2e;
+
+#[path = "router_e2e_test.rs"]
+mod router_e2e;
+
+#[path = "overlay_e2e_test.rs"]
+mod overlay_e2e;

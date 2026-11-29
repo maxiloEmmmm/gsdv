@@ -39,6 +39,20 @@ TUI 用 `run`，egui 用 `begin_frame` / `end_frame`（见下）。
 
 接入 egui 时，当前路由、弹窗开关等应用状态保存在应用结构体的字段上。按钮点击后投递事件，handler 在 drain 时通过 `&mut self` 原地更新字段，视图绘制时直接读取。禁止用 egui 的临时存储（`get_temp` / `insert_temp`）保存这类状态。
 
+### 根路由
+
+App 可以持有一个 `uiloop::Router<Page>`。应用定义的 `Page` 枚举表达完整目的地，例如 `Page::Document { id, section }`。输入端投递导航事件，drain 里调用 `router.push(page)`。返回和前进分别调用 `router.back()` 和 `router.forward()`。这些方法在目的地变化时返回 `true`，处理器据此调用 `ctx.mark_render_dirty()`。
+
+渲染时由 App 将 `router.current()` 交给根视图。根视图根据 `id` 取文档，再将 `section` 交给文档子视图。草稿和滚动位置由所属文档持有。GUI 和 TUI 可以共享这套路由，分别绘制自己的视图。
+
+使用 `push` 打开可返回的新位置，使用 `replace` 切换当前历史位置上的页面。后退后打开新位置会截断前进分支。业务删除页签时，可用 `retain_mut(fallback, keep)` 遍历并修正历史中的目的地，已删除的当前页将由调用方指定的 `fallback` 接替。
+
+### 浮层栈
+
+App 可同时持有 `Router<Page>` 和 `OverlayStack<Layer>`。根视图先画当前页面，再用 `overlays.iter()` 从底到顶画出当前可见的浮层。GUI 和 TUI 各自决定浮层的外观，层级顺序由同一个栈提供。
+
+例如用户在抽屉上打开确认框，又收到“已保存”提示。drain 依次调用 `overlays.push(layer)`，为每次打开取得独立的 `OverlayId`。Esc 用 `overlays.top_matching(|layer| layer.accepts_escape())` 找到最上面接收 Esc 的层，示例中会越过提示，命中确认框。应用可以在处理器里用 `ctx.schedule_after(delay, Event::Expire(toast_id))` 安排提示到期，再按 ID 调用 `overlays.remove(toast_id)`。手动关闭后迟到的到期事件会得到 `None`，后来打开的提示仍然可见。
+
 ## 处理函数规则
 
 `Handler::handle`、`batch_start`、`batch_end` 和 `App::render` 都在循环线程上同步执行。任何一个阻塞，输入、定时器、渲染就一起停住；事件预算只在两个事件之间检查，打断不了正在执行的回调。

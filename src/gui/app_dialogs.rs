@@ -5,18 +5,125 @@
 
 use super::*;
 
+/// 根据用户操作提交给 drain 的弹窗变化，例如 Reviewer 草稿更新或工作流确认。
+pub(super) enum DialogAction {
+    /// 下一份主弹窗草稿与可选按钮动作。
+    App {
+        target: Option<usize>,
+        next: Option<AppDialog>,
+        command: Option<DialogCommand>,
+    },
+    /// 关闭工作流确认层时执行的保存或丢弃动作。
+    Quick(Option<DialogCommand>),
+    /// 审查草稿、可选分支切换、可选脚本请求。
+    Reviewer(
+        Option<ReviewerDialog>,
+        Option<(ReviewerBranchTarget, BranchInfo)>,
+        Option<ReviewerScriptRunRequest>,
+    ),
+}
+
+/// 主弹窗内的业务操作，例如确认重命名后由 drain 更新文档。
+pub(super) enum DialogCommand {
+    Outline(OutlineAction),
+    OpenRecentHelixTarget(RecentHelixTarget),
+    SaveThenOpen(PathBuf),
+    DiscardThenOpen(PathBuf),
+    SaveWorkflowThenSelect(WorkflowSelectionTarget, WorkflowTargetOpenMode),
+    DiscardWorkflowThenSelect(WorkflowSelectionTarget, WorkflowTargetOpenMode),
+    MutateWorkflow(WorkflowMutationRequest),
+    CreateMarkdown(PathBuf, String),
+    CreateFolder(PathBuf, String),
+    RenamePath(PathBuf, String),
+    DeletePath(PathBuf, bool),
+    CloseWorkspace(usize),
+    CloseAgentColumn(usize, String),
+    CloseAgent(usize, String),
+    RenameAgent(usize, String, String),
+    CloseAgentRow(usize, usize),
+    AddAgent(
+        usize,
+        String,
+        String,
+        AgentKind,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Option<PathBuf>,
+        Option<PathBuf>,
+        Option<String>,
+    ),
+    RestartAgent(usize, AgentSlotId, bool),
+    SwitchAgent(usize, AgentSlotId, AgentKind),
+    SetAgentModel(usize, AgentSlotId, String),
+    SetAgentModelProvider(usize, AgentSlotId, String),
+    SetAgentWorkDir(usize, AgentSlotId, String),
+    SetAgentHelixWorkDir(usize, AgentSlotId, String),
+    ConfirmThemeSwitch(theme::ThemeMode),
+    RestartWithoutResume,
+    StartCodexAuth,
+}
+
+impl AppDialog {
+    /// 返回此操作引用的工作区索引，例如从 A 的侧栏确认关闭 B -> B 的索引。
+    fn workspace_target_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::CloseWorkspace { index }
+            | Self::CloseAgentColumn { index, .. }
+            | Self::CloseAgentSubagent { index, .. }
+            | Self::RenameSubagent { index, .. }
+            | Self::CloseAgentRow { index, .. }
+            | Self::AddSubagent { index, .. }
+            | Self::RestartAgent { index, .. }
+            | Self::SwitchAgent { index, .. }
+            | Self::SetAgentModel { index, .. }
+            | Self::SetAgentModelProvider { index, .. }
+            | Self::SetAgentWorkDir { index, .. }
+            | Self::SetAgentHelixWorkDir { index, .. } => Some(index),
+            _ => None,
+        }
+    }
+}
+
 impl GsdvGuiApp {
+    /// 清理和重映射关闭工作区关联的浮层，例如关闭索引 0 时原索引 2 的目标变为 1。
+    pub(super) fn forget_workspace_overlays(&mut self, removed: usize, path: &Path) {
+        self.overlays.retain_mut(|_, entry| {
+            if entry.owner.as_deref() == Some(path) {
+                return false;
+            }
+            if let AppLayer::Tui(layer) = &mut entry.layer {
+                return layer.forget_workspace(removed);
+            }
+            if let AppLayer::App(dialog) = &mut entry.layer
+                && let Some(target) = dialog.workspace_target_mut()
+            {
+                if *target == removed {
+                    return false;
+                }
+                if *target > removed {
+                    *target -= 1;
+                }
+            }
+            true
+        });
+    }
+
     /// Draws the non-modal Agent input translation popup above the composer.
-    pub(super) fn agent_input_translation_popup(&mut self, ctx: &egui::Context) {
-        let Some(popup) = self.agent_input_translation_popup.clone() else {
+    pub(super) fn agent_input_translation_popup(&self, ctx: &egui::Context) {
+        let Some(AppLayer::AgentTranslation { message, .. }) =
+            self.layer(LayerKind::AgentTranslation)
+        else {
             return;
         };
         let Some(anchor_rect) = self.active_agent_terminal_rect else {
             return;
         };
-        let popup_lines = agent_translation_popup_lines(&popup.message, anchor_rect.width());
+        let popup_lines = agent_translation_popup_lines(message, anchor_rect.width());
         let pos = egui::pos2(anchor_rect.left(), anchor_rect.top() - 8.0);
         egui::Area::new(egui::Id::unique("agent_input_translation_popup"))
+            .interactable(false)
             .order(egui::Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(pos)
@@ -44,93 +151,58 @@ impl GsdvGuiApp {
             });
     }
 
+    /// 读取当前工作区的主弹窗，例如 Help -> Some(Help)。
     pub(super) fn active_app_dialog(&self) -> Option<AppDialog> {
-        if self.workspaces.is_empty() {
-            return self.global_app_dialog.clone();
+        match self.layer(LayerKind::App)? {
+            AppLayer::App(dialog) => Some(dialog.clone()),
+            _ => None,
         }
-        self.app_dialogs
-            .get(self.active_workspace)
-            .and_then(Clone::clone)
     }
 
-    /// 返回 quick workflow modal 上方当前打开的二级确认框。
+    /// 读取工作流二级弹窗，例如未保存切换 -> 确认框。
     pub(super) fn active_workflow_quick_overlay_dialog(&self) -> Option<AppDialog> {
-        self.workflow_quick_overlay_dialogs
-            .get(self.active_workspace)
-            .and_then(Clone::clone)
+        match self.layer(LayerKind::Quick)? {
+            AppLayer::Quick(dialog) => Some(dialog.clone()),
+            _ => None,
+        }
     }
 
+    /// 在 drain 中更换主弹窗，例如关闭工作流面板会一并关闭其二级确认。
     pub(super) fn set_active_app_dialog(&mut self, dialog: Option<AppDialog>) {
-        let previous_dialog = self.active_app_dialog();
-        if matches!(dialog, Some(AppDialog::Settings))
-            && !matches!(previous_dialog, Some(AppDialog::Settings))
-        {
+        let was_settings = matches!(
+            self.layer(LayerKind::App),
+            Some(AppLayer::App(AppDialog::Settings))
+        );
+        let is_settings = matches!(dialog, Some(AppDialog::Settings));
+        if is_settings && !was_settings {
             self.network_settings_dialog_baseline = Some(self.network_settings.clone());
-        } else if matches!(previous_dialog, Some(AppDialog::Settings))
-            && !matches!(dialog, Some(AppDialog::Settings))
-        {
+        } else if was_settings && !is_settings {
             self.network_settings_dialog_baseline = None;
         }
         if !matches!(dialog, Some(AppDialog::WorkflowQuickModal)) {
             self.set_workflow_quick_overlay_dialog(None);
         }
-        if self.workspaces.is_empty() {
-            self.global_app_dialog = dialog;
-        } else if let Some(slot) = self.app_dialogs.get_mut(self.active_workspace) {
-            *slot = dialog;
-        }
+        self.set_layer(LayerKind::App, dialog.map(AppLayer::App));
     }
 
-    /// 设置 quick workflow modal 上方的二级确认框。
+    /// 在工作流面板之上开启或关闭确认层，例如取消 -> 面板草稿保留。
     pub(super) fn set_workflow_quick_overlay_dialog(&mut self, dialog: Option<AppDialog>) {
-        if let Some(slot) = self
-            .workflow_quick_overlay_dialogs
-            .get_mut(self.active_workspace)
-        {
-            *slot = dialog;
-        }
+        self.set_layer(LayerKind::Quick, dialog.map(AppLayer::Quick));
     }
 
+    /// 绘制已打开的主弹窗，例如 Help -> 快捷键列表。
     pub(super) fn app_dialog(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = self.active_app_dialog() else {
+        let Some(mut dialog) = self.active_app_dialog() else {
             return;
         };
-        let quick_overlay_dialog = matches!(dialog, AppDialog::WorkflowQuickModal)
-            .then(|| self.active_workflow_quick_overlay_dialog())
-            .flatten();
-        let mut next_quick_overlay_dialog = quick_overlay_dialog.clone();
-        let mut quick_overlay_dialog_changed = false;
+        let Some(id) = self.layer_id(LayerKind::App) else {
+            return;
+        };
         let mut next_dialog = Some(dialog.clone());
-        let mut save_then_open = None;
-        let mut discard_then_open = None;
-        let mut workflow_save_then_select = None;
-        let mut workflow_discard_then_select = None;
-        let mut workflow_mutation = None;
-        let mut create_markdown = None;
-        let mut create_folder = None;
-        let mut rename_path = None;
-        let mut delete_path = None;
-        let mut close_workspace = None;
-        let mut close_agent_column = None;
-        let mut close_agent_subagent = None;
-        let mut rename_subagent = None;
-        let mut close_agent_row = None;
-        let mut add_subagent = None;
-        let mut restart_agent = None;
-        let mut switch_agent = None;
-        let mut set_agent_model = None;
-        let mut set_agent_model_provider = None;
-        let mut set_agent_work_dir = None;
-        let mut set_agent_helix_work_dir = None;
-        let mut confirm_theme_switch = None;
-        let mut restart_agent_without_resume = false;
-        let mut start_codex_auth = false;
-        let mut outline_action = None;
-        let mut open_recent_helix_target = None;
+        let mut command = None;
         let screen = ctx.content_rect();
 
-        egui::Window::new(app_dialog_title(&dialog, self.app_language))
-            .order(modal_dialog_order())
+        self.dialog_window(ctx, id, app_dialog_title(&dialog, self.app_language))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -182,13 +254,7 @@ impl GsdvGuiApp {
             )
             .show(ctx, |ui| match dialog.clone() {
                 AppDialog::WorkflowQuickModal => {
-                    if quick_overlay_dialog.is_some() {
-                        ui.add_enabled_ui(false, |ui| {
-                            self.workflow_column_modal_surface(ui);
-                        });
-                    } else {
-                        self.workflow_column_modal_surface(ui);
-                    }
+                    self.workflow_column_modal_surface(ui);
                 }
                 AppDialog::RecentMarkdownOutline { mut nodes } => {
                     let mut action = None;
@@ -213,7 +279,7 @@ impl GsdvGuiApp {
                             &action,
                             OutlineAction::ToggleFavorite(_) | OutlineAction::Refresh
                         );
-                        outline_action = Some(action);
+                        command = Some(DialogCommand::Outline(action));
                         next_dialog =
                             keep_open.then_some(AppDialog::RecentMarkdownOutline { nodes });
                     } else {
@@ -227,7 +293,7 @@ impl GsdvGuiApp {
                         .unwrap_or_default();
                     let targets = self
                         .recent_agent_helix_targets
-                        .get(self.active_workspace)
+                        .get(self.active_workspace())
                         .cloned()
                         .unwrap_or_default();
                     if targets.is_empty() {
@@ -262,7 +328,7 @@ impl GsdvGuiApp {
                                         })
                                         .inner;
                                     if response.clicked() {
-                                        open_recent_helix_target = Some(target);
+                                        command = Some(DialogCommand::OpenRecentHelixTarget(target));
                                         next_dialog = None;
                                     }
                                 }
@@ -293,11 +359,11 @@ impl GsdvGuiApp {
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Discard")).clicked()
                         {
-                            discard_then_open = Some(target.clone());
+                            command = Some(DialogCommand::DiscardThenOpen(target.clone()));
                             next_dialog = None;
                         }
                         if primary_action(ui, i18n::text(self.app_language, "Save")).clicked() {
-                            save_then_open = Some(target.clone());
+                            command = Some(DialogCommand::SaveThenOpen(target.clone()));
                             next_dialog = None;
                         }
                     });
@@ -326,11 +392,11 @@ impl GsdvGuiApp {
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Discard")).clicked()
                         {
-                            workflow_discard_then_select = Some((target.clone(), open_mode));
+                            command = Some(DialogCommand::DiscardWorkflowThenSelect(target.clone(), open_mode));
                             next_dialog = None;
                         }
                         if primary_action(ui, i18n::text(self.app_language, "Save")).clicked() {
-                            workflow_save_then_select = Some((target.clone(), open_mode));
+                            command = Some(DialogCommand::SaveWorkflowThenSelect(target.clone(), open_mode));
                             next_dialog = None;
                         }
                     });
@@ -378,7 +444,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_create
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -433,7 +499,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_create
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -498,7 +564,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_create
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -556,7 +622,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_save
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -610,7 +676,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_save
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -666,7 +732,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_save
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -726,7 +792,7 @@ impl GsdvGuiApp {
                             .clicked()
                             || enter_merge
                         {
-                            workflow_mutation = Some(request.clone());
+                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
                             next_dialog = None;
                         }
                     });
@@ -755,7 +821,7 @@ impl GsdvGuiApp {
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_action(ui, i18n::text(self.app_language, "Delete")).clicked() {
-                            workflow_mutation = Some(workflow_delete_target_request(&target));
+                            command = Some(DialogCommand::MutateWorkflow(workflow_delete_target_request(&target)));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -790,7 +856,7 @@ impl GsdvGuiApp {
                     ui.label(RichText::new(display_path(&dir)).color(theme::text()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_action(ui, i18n::text(self.app_language, "Create")).clicked() {
-                            create_markdown = Some((dir.clone(), name.clone()));
+                            command = Some(DialogCommand::CreateMarkdown(dir.clone(), name.clone()));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -827,7 +893,7 @@ impl GsdvGuiApp {
                         }
                     });
                     if create_requested {
-                        create_folder = Some((dir.clone(), name.clone()));
+                        command = Some(DialogCommand::CreateFolder(dir.clone(), name.clone()));
                         next_dialog = None;
                     }
                     if next_dialog.is_some() {
@@ -847,7 +913,7 @@ impl GsdvGuiApp {
                     ui.label(RichText::new(display_path(&path)).color(theme::text()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_action(ui, i18n::text(self.app_language, "Rename")).clicked() {
-                            rename_path = Some((path.clone(), name.clone()));
+                            command = Some(DialogCommand::RenamePath(path.clone(), name.clone()));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -879,7 +945,7 @@ impl GsdvGuiApp {
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_action(ui, i18n::text(self.app_language, "Delete")).clicked() {
-                            delete_path = Some((path.clone(), is_dir));
+                            command = Some(DialogCommand::DeletePath(path.clone(), is_dir));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -927,7 +993,7 @@ impl GsdvGuiApp {
                             )
                             .clicked()
                         {
-                            close_workspace = Some(index);
+                            command = Some(DialogCommand::CloseWorkspace(index));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -990,7 +1056,7 @@ impl GsdvGuiApp {
                             && primary_action(ui, i18n::text(self.app_language, "Close Column"))
                                 .clicked()
                         {
-                            close_agent_column = Some((index, column_id.clone()));
+                            command = Some(DialogCommand::CloseAgentColumn(index, column_id.clone()));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -1045,7 +1111,7 @@ impl GsdvGuiApp {
                             && primary_action(ui, i18n::text(self.app_language, "Close Subagent"))
                                 .clicked()
                         {
-                            close_agent_subagent = Some((index, id.clone()));
+                            command = Some(DialogCommand::CloseAgent(index, id.clone()));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -1096,7 +1162,7 @@ impl GsdvGuiApp {
                         }
                     });
                     if save_requested && subagent_exists && !name.trim().is_empty() {
-                        rename_subagent = Some((index, id, name));
+                        command = Some(DialogCommand::RenameAgent(index, id, name));
                         next_dialog = None;
                     }
                 }
@@ -1146,7 +1212,7 @@ impl GsdvGuiApp {
                             && primary_action(ui, i18n::text(self.app_language, "Close Row"))
                                 .clicked()
                         {
-                            close_agent_row = Some((index, row_index));
+                            command = Some(DialogCommand::CloseAgentRow(index, row_index));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -1512,7 +1578,7 @@ impl GsdvGuiApp {
                                 trimmed_helix_work_dir,
                             )))
                         };
-                        add_subagent = Some((
+                        command = Some(DialogCommand::AddAgent(
                             index,
                             column_id.clone(),
                             name.trim().to_string(),
@@ -1566,7 +1632,7 @@ impl GsdvGuiApp {
                             )
                             .clicked()
                         {
-                            restart_agent = Some((index, slot.clone(), false));
+                            command = Some(DialogCommand::RestartAgent(index, slot.clone(), false));
                             next_dialog = None;
                         }
                         if workspace.is_some()
@@ -1576,7 +1642,7 @@ impl GsdvGuiApp {
                             )
                             .clicked()
                         {
-                            restart_agent = Some((index, slot.clone(), true));
+                            command = Some(DialogCommand::RestartAgent(index, slot.clone(), true));
                             next_dialog = None;
                         }
                     });
@@ -1620,7 +1686,7 @@ impl GsdvGuiApp {
                         if workspace.is_some()
                             && primary_action(ui, i18n::text(self.app_language, "Switch")).clicked()
                         {
-                            switch_agent = Some((index, slot.clone(), next_kind));
+                            command = Some(DialogCommand::SwitchAgent(index, slot.clone(), next_kind));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -1675,7 +1741,7 @@ impl GsdvGuiApp {
                         }
                     });
                     if save_requested {
-                        set_agent_model = Some((index, slot, model));
+                        command = Some(DialogCommand::SetAgentModel(index, slot, model));
                         next_dialog = None;
                     }
                 }
@@ -1731,7 +1797,7 @@ impl GsdvGuiApp {
                         }
                     });
                     if save_requested {
-                        set_agent_model_provider = Some((index, slot, model_provider));
+                        command = Some(DialogCommand::SetAgentModelProvider(index, slot, model_provider));
                         next_dialog = None;
                     }
                 }
@@ -1814,7 +1880,7 @@ impl GsdvGuiApp {
                         }
                     });
                     if save_requested {
-                        set_agent_work_dir = Some((index, slot, work_dir));
+                        command = Some(DialogCommand::SetAgentWorkDir(index, slot, work_dir));
                         next_dialog = None;
                     }
                 }
@@ -1899,7 +1965,7 @@ impl GsdvGuiApp {
                         }
                     });
                     if save_requested {
-                        set_agent_helix_work_dir = Some((index, slot, work_dir));
+                        command = Some(DialogCommand::SetAgentHelixWorkDir(index, slot, work_dir));
                         next_dialog = None;
                     }
                 }
@@ -1922,7 +1988,7 @@ impl GsdvGuiApp {
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_action(ui, i18n::text(self.app_language, "Switch")).clicked() {
-                            confirm_theme_switch = Some(next_mode);
+                            command = Some(DialogCommand::ConfirmThemeSwitch(next_mode));
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -1976,7 +2042,7 @@ impl GsdvGuiApp {
                         )
                         .clicked()
                         {
-                            restart_agent_without_resume = true;
+                            command = Some(DialogCommand::RestartWithoutResume);
                             next_dialog = None;
                         }
                         if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
@@ -1991,7 +2057,7 @@ impl GsdvGuiApp {
                             self.current_workspace(),
                             self.workspace_terminal_drawer_is_open(),
                             self.reviewer_helix_drawer_is_open(),
-                            self.notifications.open,
+                            self.layer(LayerKind::Notifications).is_some(),
                         ),
                         self.app_language,
                     );
@@ -2050,7 +2116,7 @@ impl GsdvGuiApp {
                             }
                             ui.add_space(12.0);
                             if codex_auth_settings_editor(ui, &self.codex_auth, language) {
-                                start_codex_auth = true;
+                                command = Some(DialogCommand::StartCodexAuth);
                                 next_dialog = Some(AppDialog::CodexAuth);
                             }
                             ui.add_space(12.0);
@@ -2062,9 +2128,6 @@ impl GsdvGuiApp {
                                     != self.runtime_settings.remote_server_settings()
                                 {
                                     self.pending_remote_server_restart = true;
-                                }
-                                if !self.runtime_settings.pomodoro_enabled {
-                                    self.pomodoro.start_working(Instant::now());
                                 }
                             }
                             ui.add_space(12.0);
@@ -2175,229 +2238,341 @@ impl GsdvGuiApp {
                 }
             });
 
+        if next_dialog.as_ref() != Some(&dialog) || command.is_some() {
+            self.queue_app_event(AppEvent::DialogAction(
+                id,
+                DialogAction::App {
+                    target: dialog.workspace_target_mut().map(|index| *index),
+                    next: next_dialog,
+                    command,
+                },
+            ));
+        }
+    }
+
+    /// 绘制独立的工作流二级确认层，例如 Cancel -> 保留底下的工作流面板。
+    pub(super) fn quick_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.layer_id(LayerKind::Quick) else {
+            return;
+        };
+        let mut close = false;
+        let mut command = None;
         if let Some(AppDialog::WorkflowUnsavedSwitch { target, open_mode }) =
-            quick_overlay_dialog.clone()
+            self.active_workflow_quick_overlay_dialog()
         {
             let overlay_dialog = AppDialog::WorkflowUnsavedSwitch {
                 target: target.clone(),
                 open_mode,
             };
-            egui::Window::new(app_dialog_title(&overlay_dialog, self.app_language))
-                .id(egui::Id::unique("workflow-quick-overlay-dialog"))
-                .order(modal_dialog_order())
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size(Vec2::new(500.0, 260.0))
-                .frame(
-                    Frame::new()
-                        .fill(theme::bg())
-                        .stroke(Stroke::new(1.0, theme::border()))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                        .inner_margin(Margin::same(18)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("!").size(30.0).color(theme::warning()));
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(i18n::text(
-                                    self.app_language,
-                                    "You have unsaved workflow changes",
-                                ))
-                                .strong(),
-                            );
-                            ui.label(muted(i18n::text(
+            self.dialog_window(
+                ctx,
+                id,
+                app_dialog_title(&overlay_dialog, self.app_language),
+            )
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(500.0, 260.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::bg())
+                    .stroke(Stroke::new(1.0, theme::border()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("!").size(30.0).color(theme::warning()));
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(i18n::text(
                                 self.app_language,
-                                "Save both panes before switching, discard edits, or stay here.",
-                            )));
-                        });
-                    });
-                    ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
-                            next_quick_overlay_dialog = None;
-                            quick_overlay_dialog_changed = true;
-                        }
-                        if secondary_action(ui, i18n::text(self.app_language, "Discard")).clicked()
-                        {
-                            workflow_discard_then_select = Some((target.clone(), open_mode));
-                            next_quick_overlay_dialog = None;
-                            quick_overlay_dialog_changed = true;
-                        }
-                        if primary_action(ui, i18n::text(self.app_language, "Save")).clicked() {
-                            workflow_save_then_select = Some((target.clone(), open_mode));
-                            next_quick_overlay_dialog = None;
-                            quick_overlay_dialog_changed = true;
-                        }
+                                "You have unsaved workflow changes",
+                            ))
+                            .strong(),
+                        );
+                        ui.label(muted(i18n::text(
+                            self.app_language,
+                            "Save both panes before switching, discard edits, or stay here.",
+                        )));
                     });
                 });
+                ui.add_space(18.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_action(ui, i18n::text(self.app_language, "Cancel")).clicked() {
+                        close = true;
+                    }
+                    if secondary_action(ui, i18n::text(self.app_language, "Discard")).clicked() {
+                        command = Some(DialogCommand::DiscardWorkflowThenSelect(
+                            target.clone(),
+                            open_mode,
+                        ));
+                        close = true;
+                    }
+                    if primary_action(ui, i18n::text(self.app_language, "Save")).clicked() {
+                        command = Some(DialogCommand::SaveWorkflowThenSelect(
+                            target.clone(),
+                            open_mode,
+                        ));
+                        close = true;
+                    }
+                });
+            });
         }
 
-        if start_codex_auth {
-            self.spawn_codex_auth_task(ctx);
-        }
-        let restart_terminals_for_network_settings = matches!(dialog, AppDialog::Settings)
-            && !matches!(next_dialog, Some(AppDialog::Settings))
-            && network_settings_changed_since(
-                self.network_settings_dialog_baseline.as_ref(),
-                &self.network_settings,
-            );
-        self.set_active_app_dialog(next_dialog);
-        if quick_overlay_dialog_changed {
-            self.set_workflow_quick_overlay_dialog(next_quick_overlay_dialog);
-        }
-        if restart_terminals_for_network_settings {
-            self.restart_open_terminal_hosts_for_network_settings(ctx);
-        }
-        if let Some(action) = outline_action {
-            self.handle_outline_action(ctx, action);
-        }
-        if let Some(target) = open_recent_helix_target {
-            self.open_recent_agent_helix_target(ctx, target);
-        }
-        if let Some(target) = save_then_open {
-            self.save_active_document();
-            if self
-                .active_document()
-                .is_none_or(|document| document.save_error.is_none())
-            {
-                self.open_file_now(target);
-            }
-        }
-        if let Some(target) = discard_then_open {
-            self.discard_and_open_file(target);
-        }
-        if let Some((target, open_mode)) = workflow_save_then_select {
-            self.save_active_workflow_step_with_mode(ctx, Some(target), open_mode);
-        }
-        if let Some((target, open_mode)) = workflow_discard_then_select {
-            self.open_workflow_target_now_with_mode(ctx, target, open_mode);
-        }
-        if let Some(request) = workflow_mutation {
-            self.request_workflow_mutation(ctx, request);
-        }
-        if let Some((dir, name)) = create_markdown {
-            self.create_markdown_file(dir, name);
-        }
-        if let Some((dir, name)) = create_folder {
-            self.create_folder(dir, name);
-        }
-        if let Some((path, name)) = rename_path {
-            self.rename_path(path, name);
-        }
-        if let Some((path, is_dir)) = delete_path {
-            self.delete_outline_path(path, is_dir);
-        }
-        if let Some(index) = close_workspace {
-            self.close_workspace(ctx, index);
-        }
-        if let Some((index, column_id)) = close_agent_column {
-            self.remove_agent_column(ctx, index, &column_id);
-        }
-        if let Some((index, id)) = close_agent_subagent {
-            self.remove_subagent(ctx, index, &id);
-        }
-        if let Some((index, id, name)) = rename_subagent {
-            self.rename_subagent(index, &id, name);
-        }
-        if let Some((index, row_index)) = close_agent_row {
-            self.remove_agent_row(ctx, index, row_index);
-        }
-        if let Some((
-            index,
-            column_id,
-            name,
-            agent_kind,
-            agent_model,
-            agent_model_provider,
-            agent_effort,
-            agent_fast_mode,
-            agent_work_dir,
-            helix_work_dir,
-            session_id,
-        )) = add_subagent
-        {
-            let workflow_binding = self
-                .pending_workflow_agent_binding
-                .take()
-                .filter(|(binding_index, _)| *binding_index == index)
-                .map(|(_, binding)| binding);
-            if let Some(binding) = workflow_binding {
-                self.add_workflow_agent(
-                    ctx,
-                    index,
-                    binding,
-                    name,
-                    agent_kind,
-                    agent_model,
-                    agent_model_provider,
-                    agent_effort,
-                    agent_fast_mode,
-                    agent_work_dir,
-                    helix_work_dir,
-                    session_id,
-                );
-            } else {
-                self.add_subagent(
-                    ctx,
-                    index,
-                    column_id,
-                    name,
-                    agent_kind,
-                    agent_model,
-                    agent_model_provider,
-                    agent_effort,
-                    agent_fast_mode,
-                    agent_work_dir,
-                    helix_work_dir,
-                    session_id,
-                );
-            }
-        }
-        if let Some((index, slot, resume)) = restart_agent {
-            self.restart_agent_slot(ctx, index, slot, resume);
-        }
-        if let Some((index, slot, next_kind)) = switch_agent {
-            self.switch_agent_slot_kind(ctx, index, slot, next_kind);
-        }
-        if let Some((index, slot, model)) = set_agent_model {
-            self.set_agent_slot_model(ctx, index, slot, model);
-        }
-        if let Some((index, slot, model_provider)) = set_agent_model_provider {
-            self.set_agent_slot_model_provider(ctx, index, slot, model_provider);
-        }
-        if let Some((index, slot, work_dir)) = set_agent_work_dir {
-            self.set_agent_slot_work_dir(ctx, index, slot, work_dir);
-        }
-        if let Some((index, slot, work_dir)) = set_agent_helix_work_dir {
-            self.set_agent_slot_helix_work_dir(index, slot, work_dir);
-        }
-        if let Some(mode) = confirm_theme_switch {
-            self.apply_theme_switch(ctx, mode);
-            self.restart_active_agent_after_theme_switch(ctx);
-        }
-        if restart_agent_without_resume {
-            self.restart_active_agent_without_resume(ctx);
-        }
-        if !matches!(
-            self.active_app_dialog(),
-            Some(AppDialog::AddSubagent { .. })
-        ) {
-            self.pending_workflow_agent_binding = None;
+        if close {
+            self.queue_app_event(AppEvent::DialogAction(id, DialogAction::Quick(command)));
         }
     }
 
+    /// 将顶层输入与窗口实例绑定，例如两次打开 Help -> 两个独立的 egui 窗口 ID。
+    pub(super) fn dialog_window(
+        &self,
+        ctx: &egui::Context,
+        id: uiloop::OverlayId,
+        title: &str,
+    ) -> egui::Window<'static> {
+        let layer = egui::LayerId::new(modal_dialog_order(), egui::Id::unique(("gsdv-dialog", id)));
+        let interactive = self.top_input_layer().is_some_and(|(top, _)| top == id);
+        if interactive {
+            ctx.move_to_top(layer);
+            ctx.memory_mut(|memory| memory.set_modal_layer(layer));
+        }
+        egui::Window::new(title.to_owned())
+            .id(layer.id)
+            .order(layer.order)
+            .enabled(interactive)
+    }
+
+    /// 消费窗口草稿和按钮动作。例：Confirm -> 关闭相同实例并派发操作。
+    pub(super) fn apply_dialog_action(
+        &mut self,
+        ctx: &egui::Context,
+        id: uiloop::OverlayId,
+        action: DialogAction,
+    ) {
+        // 排队期间工作区可能切换，或者原来的窗口已被替换。
+        // 按实例核对，避免把旧输入应用到刚打开的新窗口。
+        if self.top_input_layer().is_none_or(|(top, _)| top != id) {
+            return;
+        }
+        match action {
+            DialogAction::App {
+                target,
+                next,
+                command,
+            } => {
+                // 关闭其它工作区可能在绘制和 drain 之间压紧索引；此时下一帧将给出新目标。
+                let Some(ScopedLayer {
+                    layer: AppLayer::App(dialog),
+                    ..
+                }) = self.overlays.get_mut(id)
+                else {
+                    return;
+                };
+                if dialog.workspace_target_mut().map(|index| *index) != target {
+                    return;
+                }
+
+                let same_form = matches!((self.layer(LayerKind::App), &next),
+                    (Some(AppLayer::App(old)), Some(new)) if std::mem::discriminant(old) == std::mem::discriminant(new));
+                let restart_network = matches!(
+                    self.layer(LayerKind::App),
+                    Some(AppLayer::App(AppDialog::Settings))
+                ) && !matches!(next, Some(AppDialog::Settings))
+                    && network_settings_changed_since(
+                        self.network_settings_dialog_baseline.as_ref(),
+                        &self.network_settings,
+                    );
+                if same_form && let Some(next) = next {
+                    self.overlays.get_mut(id).unwrap().layer = AppLayer::App(next);
+                } else {
+                    self.set_active_app_dialog(next);
+                }
+                if restart_network {
+                    self.restart_open_terminal_hosts_for_network_settings(ctx);
+                }
+                if let Some(command) = command {
+                    self.apply_dialog_command(ctx, command);
+                }
+                if !matches!(
+                    self.layer(LayerKind::App),
+                    Some(AppLayer::App(AppDialog::AddSubagent { .. }))
+                ) {
+                    self.pending_workflow_agent_binding = None;
+                }
+            }
+            DialogAction::Quick(command) => {
+                self.set_workflow_quick_overlay_dialog(None);
+                if let Some(command) = command {
+                    self.apply_dialog_command(ctx, command);
+                }
+            }
+            DialogAction::Reviewer(next, branch, script) => {
+                let same_form = matches!((self.layer(LayerKind::Reviewer), &next),
+                    (Some(AppLayer::Reviewer(old)), Some(new)) if std::mem::discriminant(old) == std::mem::discriminant(new));
+                if same_form && let Some(next) = next {
+                    self.overlays.get_mut(id).unwrap().layer = AppLayer::Reviewer(next);
+                } else {
+                    self.set_active_reviewer_dialog(next);
+                }
+                if let Some((repo, branch)) = branch {
+                    self.confirm_reviewer_branch_switch(ctx, repo, branch);
+                }
+                if let Some(request) = script {
+                    self.run_reviewer_script(request);
+                }
+            }
+        }
+    }
+
+    /// 执行通过实例校验的按钮动作，例如 Save -> 保存文档并切换。
+    fn apply_dialog_command(&mut self, ctx: &egui::Context, command: DialogCommand) {
+        match command {
+            DialogCommand::Outline(action) => {
+                self.handle_outline_action(ctx, action);
+            }
+            DialogCommand::OpenRecentHelixTarget(target) => {
+                self.open_recent_agent_helix_target(ctx, target);
+            }
+            DialogCommand::SaveThenOpen(target) => {
+                self.save_active_document();
+                if self
+                    .active_document()
+                    .is_none_or(|document| document.save_error.is_none())
+                {
+                    self.open_file_now(target);
+                }
+            }
+            DialogCommand::DiscardThenOpen(target) => {
+                self.discard_and_open_file(target);
+            }
+            DialogCommand::SaveWorkflowThenSelect(target, open_mode) => {
+                self.save_active_workflow_step_with_mode(ctx, Some(target), open_mode);
+            }
+            DialogCommand::DiscardWorkflowThenSelect(target, open_mode) => {
+                self.open_workflow_target_now_with_mode(ctx, target, open_mode);
+            }
+            DialogCommand::MutateWorkflow(request) => {
+                self.request_workflow_mutation(ctx, request);
+            }
+            DialogCommand::CreateMarkdown(dir, name) => {
+                self.create_markdown_file(dir, name);
+            }
+            DialogCommand::CreateFolder(dir, name) => {
+                self.create_folder(dir, name);
+            }
+            DialogCommand::RenamePath(path, name) => {
+                self.rename_path(path, name);
+            }
+            DialogCommand::DeletePath(path, is_dir) => {
+                self.delete_outline_path(path, is_dir);
+            }
+            DialogCommand::CloseWorkspace(index) => {
+                self.close_workspace(ctx, index);
+            }
+            DialogCommand::CloseAgentColumn(index, column_id) => {
+                self.remove_agent_column(ctx, index, &column_id);
+            }
+            DialogCommand::CloseAgent(index, id) => {
+                self.remove_subagent(ctx, index, &id);
+            }
+            DialogCommand::RenameAgent(index, id, name) => {
+                self.rename_subagent(index, &id, name);
+            }
+            DialogCommand::CloseAgentRow(index, row_index) => {
+                self.remove_agent_row(ctx, index, row_index);
+            }
+            DialogCommand::AddAgent(
+                index,
+                column_id,
+                name,
+                agent_kind,
+                agent_model,
+                agent_model_provider,
+                agent_effort,
+                agent_fast_mode,
+                agent_work_dir,
+                helix_work_dir,
+                session_id,
+            ) => {
+                let workflow_binding = self
+                    .pending_workflow_agent_binding
+                    .take()
+                    .filter(|(binding_index, _)| *binding_index == index)
+                    .map(|(_, binding)| binding);
+                if let Some(binding) = workflow_binding {
+                    self.add_workflow_agent(
+                        ctx,
+                        index,
+                        binding,
+                        name,
+                        agent_kind,
+                        agent_model,
+                        agent_model_provider,
+                        agent_effort,
+                        agent_fast_mode,
+                        agent_work_dir,
+                        helix_work_dir,
+                        session_id,
+                    );
+                } else {
+                    self.add_subagent(
+                        ctx,
+                        index,
+                        column_id,
+                        name,
+                        agent_kind,
+                        agent_model,
+                        agent_model_provider,
+                        agent_effort,
+                        agent_fast_mode,
+                        agent_work_dir,
+                        helix_work_dir,
+                        session_id,
+                    );
+                }
+            }
+            DialogCommand::RestartAgent(index, slot, resume) => {
+                self.restart_agent_slot(ctx, index, slot, resume);
+            }
+            DialogCommand::SwitchAgent(index, slot, next_kind) => {
+                self.switch_agent_slot_kind(ctx, index, slot, next_kind);
+            }
+            DialogCommand::SetAgentModel(index, slot, model) => {
+                self.set_agent_slot_model(ctx, index, slot, model);
+            }
+            DialogCommand::SetAgentModelProvider(index, slot, model_provider) => {
+                self.set_agent_slot_model_provider(ctx, index, slot, model_provider);
+            }
+            DialogCommand::SetAgentWorkDir(index, slot, work_dir) => {
+                self.set_agent_slot_work_dir(ctx, index, slot, work_dir);
+            }
+            DialogCommand::SetAgentHelixWorkDir(index, slot, work_dir) => {
+                self.set_agent_slot_helix_work_dir(index, slot, work_dir);
+            }
+            DialogCommand::ConfirmThemeSwitch(mode) => {
+                self.apply_theme_switch(ctx, mode);
+                self.restart_active_agent_after_theme_switch(ctx);
+            }
+            DialogCommand::RestartWithoutResume => {
+                self.restart_active_agent_without_resume(ctx);
+            }
+            DialogCommand::StartCodexAuth => self.spawn_codex_auth_task(ctx),
+        }
+    }
+
+    /// 返回当前工作区的审查弹窗，例如分支选择器。
     pub(super) fn active_reviewer_dialog(&self) -> Option<ReviewerDialog> {
-        self.reviewer_dialogs
-            .get(self.active_workspace)
-            .and_then(Clone::clone)
+        match self.layer(LayerKind::Reviewer)? {
+            AppLayer::Reviewer(dialog) => Some(dialog.clone()),
+            _ => None,
+        }
     }
 
+    /// 在 drain 中迁移审查弹窗，例如分支列表 -> 分支确认框。
     pub(super) fn set_active_reviewer_dialog(&mut self, dialog: Option<ReviewerDialog>) {
-        if let Some(slot) = self.reviewer_dialogs.get_mut(self.active_workspace) {
-            *slot = dialog;
-        }
+        self.set_layer(LayerKind::Reviewer, dialog.map(AppLayer::Reviewer));
     }
 
     pub(super) fn open_reviewer_branch_dialog(&mut self, ctx: &egui::Context) {
@@ -2452,11 +2627,13 @@ impl GsdvGuiApp {
         };
 
         let mut next_dialog = Some(dialog.clone());
+        let Some(id) = self.layer_id(LayerKind::Reviewer) else {
+            return;
+        };
         let mut branch_switch: Option<(ReviewerBranchTarget, BranchInfo)> = None;
         let mut script_run_request: Option<ReviewerScriptRunRequest> = None;
 
-        egui::Window::new(reviewer_dialog_title(&dialog, self.app_language))
-            .order(modal_dialog_order())
+        self.dialog_window(ctx, id, reviewer_dialog_title(&dialog, self.app_language))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -2678,12 +2855,14 @@ impl GsdvGuiApp {
                 }
             });
 
-        self.set_active_reviewer_dialog(next_dialog);
-        if let Some((repo, branch)) = branch_switch {
-            self.confirm_reviewer_branch_switch(ctx, repo, branch);
-        }
-        if let Some(request) = script_run_request {
-            self.run_reviewer_script(request);
+        if next_dialog.as_ref() != Some(&dialog)
+            || branch_switch.is_some()
+            || script_run_request.is_some()
+        {
+            self.queue_app_event(AppEvent::DialogAction(
+                id,
+                DialogAction::Reviewer(next_dialog, branch_switch, script_run_request),
+            ));
         }
     }
 }

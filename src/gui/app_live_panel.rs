@@ -25,6 +25,7 @@ impl GsdvGuiApp {
 
     /// 绘制前同步派生状态：面板版本不变时立即返回；慢工作派发到后台。
     pub(super) fn sync_live_panel_view(&mut self) {
+        self.sync_live_panel_overlay();
         let Some(scope) = self.live_panel_scope() else {
             return;
         };
@@ -32,7 +33,7 @@ impl GsdvGuiApp {
         let mut requests = Vec::new();
         let panel = self
             .workspaces
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|workspace| self.panels.workspace(&workspace.path))
             .and_then(|panels| panels.visible());
         let changed = self.live_panel_view.sync(rev, &scope, panel, &mut requests);
@@ -210,31 +211,25 @@ impl GsdvGuiApp {
     /// 键盘路由用的面板快照（没有面板时为 `None`）。
     pub(super) fn live_panel_key_context(&self) -> Option<LivePanelKeyContext> {
         let panel = self.active_workspace_panels()?.active()?;
-        let kind = self
-            .live_panel_view
-            .drawn
-            .as_ref()
-            .filter(|(id, _)| *id == panel.id)
-            .map(|(_, kind)| *kind)
-            .unwrap_or_else(|| match panel.layout() {
-                crate::gui::panel::protocol::PanelLayout::Modal => PlacementKind::Modal,
-                crate::gui::panel::protocol::PanelLayout::Bottom => PlacementKind::Bottom,
-                _ => PlacementKind::Right,
-            });
+        let kind = if self.layer(LayerKind::LivePanel).is_some() {
+            PlacementKind::Modal
+        } else {
+            self.live_panel_view
+                .drawn
+                .as_ref()
+                .filter(|(id, _)| *id == panel.id)
+                .map(|(_, kind)| *kind)
+                .unwrap_or_else(|| match panel.layout() {
+                    crate::gui::panel::protocol::PanelLayout::Modal => PlacementKind::Modal,
+                    crate::gui::panel::protocol::PanelLayout::Bottom => PlacementKind::Bottom,
+                    _ => PlacementKind::Right,
+                })
+        };
         Some(LivePanelKeyContext {
             id: panel.id.clone(),
             hidden: panel.hidden,
             kind,
         })
-    }
-
-    /// modal 面板正在显示（终端不接收键盘）。
-    pub(super) fn live_panel_modal_visible(&self) -> bool {
-        self.current_workspace()
-            .is_some_and(|workspace| workspace.route == Route::Workspace)
-            && self
-                .live_panel_key_context()
-                .is_some_and(|context| context.modal_visible())
     }
 
     /// 当前 workspace 有面板（Agent 终端让出 F3 / F4 / F6）。
@@ -267,6 +262,16 @@ impl GsdvGuiApp {
         };
         let area = ui.available_rect_before_wrap();
         let screen = ui.ctx().content_rect();
+        use crate::gui::panel::protocol::PanelLayout;
+        let modal = |layout| live_panel::placement_kind(layout, area) == PlacementKind::Modal;
+        let fit = app_panel::PanelModalFit {
+            auto: modal(PanelLayout::Auto),
+            right: modal(PanelLayout::Right),
+            bottom: modal(PanelLayout::Bottom),
+        };
+        if self.panel_modal_fit != fit && !ui.ctx().will_discard() {
+            self.queue_app_event(AppEvent::LivePanelFit(fit));
+        }
         let visible = self
             .active_workspace_panels()
             .and_then(|panels| panels.visible())
@@ -293,6 +298,9 @@ impl GsdvGuiApp {
         self.workspace_center_surface(&mut rest_ui, mode);
         ui.allocate_rect(area, Sense::hover());
 
+        if placement.kind == PlacementKind::Modal || self.layer(LayerKind::LivePanel).is_some() {
+            return;
+        }
         let mut out = PanelRenderOutput::default();
         if let Some(splitter) = placement.splitter {
             self.live_panel_splitter(ui, &panel_id, &placement, splitter, &mut out);
@@ -307,7 +315,7 @@ impl GsdvGuiApp {
         };
         let Some(panels) = self
             .workspaces
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|workspace| self.panels.workspace(&workspace.path))
         else {
             return;
@@ -316,61 +324,101 @@ impl GsdvGuiApp {
             return;
         };
         let view = &mut self.live_panel_view;
-        match placement.kind {
-            PlacementKind::Right | PlacementKind::Bottom => {
+
+        live_panel::render_panel(
+            ui,
+            placement.rect,
+            view,
+            panels,
+            panel,
+            &render_ctx,
+            &mut out,
+        );
+        self.queue_live_panel_output(&ctx, None, out);
+    }
+
+    /// Paint the modal stack instance. A newer confirmation receives keyboard and pointer input.
+    pub(super) fn paint_live_panel_modal(&mut self, ctx: &egui::Context) {
+        let Some((id, _)) = self.visible_layer(LayerKind::LivePanel) else {
+            return;
+        };
+        let top = self.top_input_layer() == Some((id, LayerKind::LivePanel));
+        let Some(workspace) = self.workspaces.get(self.active_workspace()) else {
+            return;
+        };
+        let Some(panels) = self.panels.workspace(&workspace.path) else {
+            return;
+        };
+        let Some(panel) = panels.visible() else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let rect = live_panel::placement(
+            crate::gui::panel::protocol::PanelLayout::Modal,
+            None,
+            screen,
+            screen,
+        )
+        .rect;
+        let scope = workspace.path.display().to_string();
+        let backdrop = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique(("live-panel-backdrop", id)),
+        );
+        let surface = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique(("live-panel-modal", id)),
+        );
+        if top {
+            ctx.move_to_top(backdrop);
+            ctx.move_to_top(surface);
+            ctx.memory_mut(|m| m.set_modal_layer(backdrop));
+        }
+        let mut out = PanelRenderOutput::default();
+        egui::Area::new(backdrop.id)
+            .order(backdrop.order)
+            .fixed_pos(screen.min)
+            .interactable(top)
+            .show(ctx, |ui| {
+                let response = ui.allocate_rect(screen, Sense::click());
+                ui.painter()
+                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(48));
+                if top && response.clicked() {
+                    out.commands.push(PanelUiCommand::Hide(panel.id.clone()));
+                }
+            });
+        let render_ctx = PanelRenderCtx {
+            scope: &scope,
+            kind: PlacementKind::Modal,
+            images: &self.local_images,
+            now: Instant::now(),
+            mode: theme::current_mode(),
+        };
+        egui::Area::new(surface.id)
+            .order(surface.order)
+            .fixed_pos(rect.min)
+            .interactable(top)
+            .enabled(top)
+            .show(ctx, |ui| {
+                ui.painter().rect(
+                    rect.expand(1.0),
+                    CornerRadius::same(theme::RADIUS_LG),
+                    theme::bg(),
+                    Stroke::new(1.0, theme::border()),
+                    egui::StrokeKind::Outside,
+                );
+                ui.allocate_rect(rect, Sense::hover());
                 live_panel::render_panel(
                     ui,
-                    placement.rect,
-                    view,
+                    rect.shrink(4.0),
+                    &mut self.live_panel_view,
                     panels,
                     panel,
                     &render_ctx,
                     &mut out,
                 );
-            }
-            PlacementKind::Modal => {
-                // 背板：点击收起（不关闭）。
-                egui::Area::new(egui::Id::unique("live-panel-backdrop"))
-                    .order(egui::Order::Middle)
-                    .fixed_pos(screen.min)
-                    .show(&ctx, |ui| {
-                        let response = ui.allocate_rect(screen, Sense::click());
-                        ui.painter().rect_filled(
-                            screen,
-                            CornerRadius::ZERO,
-                            Color32::from_black_alpha(48),
-                        );
-                        if response.clicked() {
-                            out.commands.push(PanelUiCommand::Hide(panel.id.clone()));
-                        }
-                    });
-                egui::Area::new(egui::Id::unique("live-panel-modal"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(placement.rect.min)
-                    .show(&ctx, |ui| {
-                        let rect = placement.rect;
-                        ui.painter().rect(
-                            rect.expand(1.0),
-                            CornerRadius::same(theme::RADIUS_LG),
-                            theme::bg(),
-                            Stroke::new(1.0, theme::border()),
-                            egui::StrokeKind::Outside,
-                        );
-                        let inner = rect.shrink(4.0);
-                        ui.allocate_rect(rect, Sense::hover());
-                        live_panel::render_panel(
-                            ui,
-                            inner,
-                            view,
-                            panels,
-                            panel,
-                            &render_ctx,
-                            &mut out,
-                        );
-                    });
-            }
-        }
-        self.queue_live_panel_output(&ctx, out);
+            });
+        self.queue_live_panel_output(ctx, Some(id), out);
     }
 
     /// 分隔条：拖动产生 `SetSplit`。
@@ -481,7 +529,12 @@ impl GsdvGuiApp {
     }
 
     /// 投递一次面板绘制收集的命令 / 交互（egui 会丢弃的 pass 不投递）。
-    fn queue_live_panel_output(&self, ctx: &egui::Context, out: PanelRenderOutput) {
+    fn queue_live_panel_output(
+        &self,
+        ctx: &egui::Context,
+        id: Option<uiloop::OverlayId>,
+        out: PanelRenderOutput,
+    ) {
         if let Some(at) = out.next_frame {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
         }
@@ -489,7 +542,7 @@ impl GsdvGuiApp {
             return;
         }
         for command in out.commands {
-            self.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(command)));
+            self.queue_app_event(Self::live_panel_command_event(id, command));
         }
         for event in out.events {
             self.queue_app_event(AppEvent::LivePanelView(event));

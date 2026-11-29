@@ -141,6 +141,11 @@ impl GsdvGuiApp {
     pub(super) fn process_pending_settings_side_effects(&mut self, ctx: &egui::Context) {
         if self.pending_runtime_settings_save {
             self.pending_runtime_settings_save = false;
+            // 设置编辑已入队；禁用时在同一 drain 内复位时钟并移除旧的休息浮层。
+            if !self.runtime_settings.pomodoro_enabled {
+                self.pomodoro.start_working(Instant::now());
+            }
+            self.sync_pomodoro_overlay();
             self.spawn_runtime_settings_save(self.runtime_settings.clone());
         }
         if self.pending_language_settings_save {
@@ -527,6 +532,7 @@ impl GsdvGuiApp {
     /// Dispatches current Agent input translation through the configured AI backend.
     pub(super) fn spawn_agent_input_translation_task(
         &mut self,
+        popup_id: uiloop::OverlayId,
         ctx: &egui::Context,
         workspace_index: usize,
         agent_slot: AgentSlotId,
@@ -538,6 +544,7 @@ impl GsdvGuiApp {
             Ok(client) => client,
             Err(error) => {
                 self.queue_app_event(AppEvent::AgentInputTranslationFinished {
+                    popup_id,
                     workspace_index,
                     agent_slot,
                     source_text,
@@ -553,6 +560,7 @@ impl GsdvGuiApp {
         self.background_runtime.spawn(async move {
             let result = translate_agent_input_with_ai(client, content).await;
             let _ = tx.send(AppEvent::AgentInputTranslationFinished {
+                popup_id,
                 workspace_index,
                 agent_slot,
                 source_text,
@@ -1144,7 +1152,7 @@ impl GsdvGuiApp {
         task: ReviewerAdapterTask,
         effect: ReviewerAdapterTaskEffect,
     ) {
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         self.spawn_indexed_reviewer_adapter_task(ctx, index, task, effect);
     }
 
@@ -1155,7 +1163,7 @@ impl GsdvGuiApp {
         row_budget: usize,
         load_more: bool,
     ) {
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         self.spawn_indexed_reviewer_git_data_task(ctx, index, row_budget, load_more);
     }
 

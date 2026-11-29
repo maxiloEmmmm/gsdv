@@ -95,6 +95,18 @@ pub(crate) fn resolve_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
     }
 }
 
+/// Resolve responsive placement, e.g. a short bottom split becomes a modal.
+pub(crate) fn placement_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
+    let mut kind = resolve_kind(layout, area);
+    if kind == PlacementKind::Right && area.width() < RIGHT_MIN_AREA_WIDTH {
+        kind = PlacementKind::Bottom;
+    }
+    if kind == PlacementKind::Bottom && area.height() < BOTTOM_MIN_AREA_HEIGHT {
+        kind = PlacementKind::Modal;
+    }
+    kind
+}
+
 /// 计算摆放。`area` 是工作区中心视图，`screen` 是整个窗口（modal 居中用）。
 pub(crate) fn placement(
     layout: PanelLayout,
@@ -102,16 +114,10 @@ pub(crate) fn placement(
     area: Rect,
     screen: Rect,
 ) -> PanelPlacement {
-    let mut kind = resolve_kind(layout, area);
+    let kind = placement_kind(layout, area);
     let fraction = user_split
         .unwrap_or(DEFAULT_SPLIT)
         .clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
-    if kind == PlacementKind::Right && area.width() < RIGHT_MIN_AREA_WIDTH {
-        kind = PlacementKind::Bottom;
-    }
-    if kind == PlacementKind::Bottom && area.height() < BOTTOM_MIN_AREA_HEIGHT {
-        kind = PlacementKind::Modal;
-    }
     match kind {
         PlacementKind::Right => {
             let max = (area.width() - MIN_REST_WIDTH - SPLITTER).max(MIN_PANEL_WIDTH);

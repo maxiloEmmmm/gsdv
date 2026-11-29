@@ -50,7 +50,7 @@ impl GsdvGuiApp {
         }
         let (loading, load_error, selected, tree) = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|state| {
                 (
                     state.loading,
@@ -78,7 +78,7 @@ impl GsdvGuiApp {
         let selected_task = workflow_column_selected_task(selected_tree, selected.as_ref());
         let selected_step_paths = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .filter(|state| {
                 selected_task.is_some_and(|task| {
                     state.step_selection_task_path.as_deref() == Some(task.path.as_path())
@@ -96,7 +96,7 @@ impl GsdvGuiApp {
         let mut destroy_agent_target = None;
         let workflow_agent_targets = self
             .workspaces
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|workspace| {
                 workspace
                     .subagents
@@ -107,7 +107,7 @@ impl GsdvGuiApp {
             .unwrap_or_default();
         let busy_workflow_agent_targets = self
             .workspaces
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|workspace| {
                 workspace
                     .subagents
@@ -212,7 +212,7 @@ impl GsdvGuiApp {
 
         if let Some(target) = destroy_agent_target {
             if let Some(binding) = crate::gui::workflow::workflow_agent_binding(&tree, &target) {
-                self.destroy_workflow_agent(ui.ctx(), self.active_workspace, &binding.target);
+                self.destroy_workflow_agent(ui.ctx(), self.active_workspace(), &binding.target);
             }
         } else if let Some(target) = open_agent_target {
             self.request_workflow_agent(ui.ctx(), target);
@@ -234,7 +234,7 @@ impl GsdvGuiApp {
                 theme::success(),
             );
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace);
+            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
         } else if let Some(target) = target {
             self.request_workflow_quick_target(ui.ctx(), target);
         } else if let Some(step_select) = step_select

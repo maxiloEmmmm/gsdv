@@ -899,6 +899,10 @@ impl<E> Ord for Timer<E> {
 pub mod crossterm;
 #[cfg(feature = "egui")]
 pub mod egui;
+pub mod overlay;
+pub use overlay::{OverlayId, OverlayStack};
+pub mod router;
+pub use router::Router;
 
 #[cfg(test)]
 mod tests;

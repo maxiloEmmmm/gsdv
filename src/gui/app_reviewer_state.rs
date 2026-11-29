@@ -7,23 +7,23 @@ use super::*;
 
 impl GsdvGuiApp {
     pub(super) fn ensure_active_reviewer(&mut self) {
-        if self.active_workspace >= self.reviewer_adapters.len() {
+        if self.active_workspace() >= self.reviewer_adapters.len() {
             return;
         }
-        if self.reviewer_adapters[self.active_workspace].is_none() {
-            self.pending_reviewer_loads.insert(self.active_workspace);
+        if self.reviewer_adapters[self.active_workspace()].is_none() {
+            self.pending_reviewer_loads.insert(self.active_workspace());
         }
     }
 
     pub(super) fn active_reviewer_adapter_mut(&mut self) -> Option<&mut ReviewerAdapter> {
         self.reviewer_adapters
-            .get_mut(self.active_workspace)
+            .get_mut(self.router.current().workspace_index)
             .and_then(Option::as_mut)
     }
 
     pub(super) fn active_reviewer_adapter(&self) -> Option<&ReviewerAdapter> {
         self.reviewer_adapters
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(Option::as_ref)
     }
 
@@ -33,7 +33,7 @@ impl GsdvGuiApp {
     ) -> Option<crate::reviewer::app::GuiReviewerSnapshot> {
         let selected_row = self
             .reviewer_diff_selected_rows
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .copied()
             .flatten();
         if let Some(mut snapshot) = self
@@ -41,14 +41,17 @@ impl GsdvGuiApp {
             .map(|adapter| adapter.snapshot().clone())
         {
             apply_reviewer_diff_selection_override(&mut snapshot, selected_row);
-            if let Some(slot) = self.reviewer_snapshots.get_mut(self.active_workspace) {
+            if let Some(slot) = self
+                .reviewer_snapshots
+                .get_mut(self.router.current().workspace_index)
+            {
                 *slot = Some(snapshot.clone());
             }
             return Some(snapshot);
         }
         let mut snapshot = self
             .reviewer_snapshots
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(Clone::clone)?;
         apply_reviewer_diff_selection_override(&mut snapshot, selected_row);
         Some(snapshot)

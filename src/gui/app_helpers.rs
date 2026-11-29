@@ -91,11 +91,8 @@ pub(super) fn codex_auth_client(settings: &NetworkSettings) -> Result<reqwest::C
         .map_err(|error| format!("failed to build Codex auth HTTP client: {error}"))
 }
 
-/// 返回 modal dialog 的绘制层级，适用于覆盖 terminal 抽屉的窗口。
+/// 与各类抽屉共用 Foreground，实例在同一层内按栈排序。例如确认框打开后位于工作流之上。
 pub(super) fn modal_dialog_order() -> egui::Order {
-    // 触发条件：workspace terminal/Helix 抽屉使用 Foreground overlay。
-    // 不能走默认 Middle：Settings 会被抽屉盖住但仍拦截键盘输入。
-    // 防止回归：隐藏 dialog 让终端和导航同时看起来无响应。
     egui::Order::Foreground
 }
 

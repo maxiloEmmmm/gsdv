@@ -274,7 +274,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutlineRootKind {
     /// Current workspace root.
     Workspace,
@@ -284,7 +284,7 @@ pub enum OutlineRootKind {
     Attached,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutlineNode {
     Root {
         root_kind: OutlineRootKind,

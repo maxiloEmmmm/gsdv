@@ -69,7 +69,23 @@ input runtime 负责独立消费原生输入，并只把需要修改 UI 状态�
 
 业务截止时间（store debounce、fs watch、watchdog、toast 过期、番茄钟等）由
 `next_update_delay` 汇总成唤醒点；到点后 `enqueue_update_events` 把到期项转成事件。
-到期项只能由事件处理，不能在绘制路径里修改状态（例如 toast 过期走 `ExpireToasts`）。
+到期项只能由事件处理，不能在绘制路径里修改状态（例如 toast 过期走 `ExpireToast(id)`）。
+
+## 工作区导航
+
+App 持有一个 `uiloop::Router<AppRoute>`。每个目的地都标明工作区和页面。侧栏与页签点击投递绑定工作区路径的事件，drain 根据路径找到目标后更新 Router。中心视图读取当前路由，文档和 Reviewer 各自保留自己的状态。
+
+切换工作区或打开 Reviewer 会新增历史，切换同一工作区的编辑和预览会替换当前项。鼠标侧键沿历史后退和前进。Reviewer 自身的返回键回到所在工作区。关闭工作区会移除所有指向它的历史，并修正其它工作区的索引。
+
+终端前端从同一个根路由读取 Agents、Directory、Workflow、Terminal 和 Helix 页面。GUI 和 TUI 的 Spotlight 布局也记录在路由上。终端文件识别完成后，结果事件在 drain 中选择目录或 Helix，绘制和输入随即读取新的目的地。
+
+## 浮层
+
+App 的 `OverlayStack` 记录当前打开的实例，按打开顺序绘制当前工作区和全局浮层。每次打开分配独立的 `OverlayId`。确认、取消和窗口编辑事件携带这个 ID，drain 校验目标后再更新业务状态。窗口上方显示 Toast 时，键盘输入仍交给顶层可交互浮层。Toast 到期也按实例删除。
+
+工作区弹窗与终端抽屉绑定工作区路径。切换标签会保留它们，关闭工作区会移除其浮层。窗口级通知和 Toast 跨工作区可见。Tooltip 跟随控件的悬停响应绘制。
+
+GUI 的 Live Panel 弹窗、图片查看器、翻译提示、番茄钟和按住 Alt 时的操作栏也通过浮层栈呈现。TUI 从同一栈绘制菜单、表单、确认框、图片查看器、Live Panel 和休息界面。键盘交给当前前端可交互的最上层，例如关闭画廊后，下方表单继续持有原草稿。
 
 ## Handler 边界
 

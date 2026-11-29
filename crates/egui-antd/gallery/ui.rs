@@ -13,6 +13,9 @@ use egui_antd::{
 /// Values edited by the interactive component gallery.
 #[derive(Default)]
 pub struct Gallery {
+    /// Keeps the optional loopback inspector alive for this window.
+    #[cfg(feature = "devtools")]
+    inspector: Option<egui_kit::devtools::Server>,
     /// Component displayed in the main pane, or the overview.
     selected: Option<&'static catalog::Component>,
     /// Whether the native category navigation is shown.
@@ -29,6 +32,8 @@ pub struct Gallery {
     collapsed_groups: std::collections::BTreeSet<&'static str>,
     /// State for the supplemental Button and Input examples.
     basic: demos::basic::Basic,
+    /// Keyed row heights and sample records for the Table gallery.
+    wrapping_table: demos::data_entry::WrappingTable,
     /// Count of successful button activations.
     pub activations: usize,
     /// Name entered in the editable field.
@@ -62,6 +67,19 @@ impl Gallery {
     pub fn with_navigation(mut self) -> Self {
         self.navigation = true;
         self
+    }
+
+    /// Attach an inspector for this gallery's lifetime. Example: use port zero for a free local port.
+    #[cfg(feature = "devtools")]
+    pub fn with_inspector(
+        mut self,
+        ctx: &egui::Context,
+        addr: std::net::SocketAddr,
+    ) -> std::io::Result<Self> {
+        let server = egui_kit::devtools::attach(ctx, addr)?;
+        eprintln!("EGUI_KIT_DEVTOOLS_ADDR={}", server.local_addr());
+        self.inspector = Some(server);
+        Ok(self)
     }
 
     /// Render component categories and switch the active demo when selected.
@@ -131,6 +149,7 @@ impl Gallery {
                 self.show_theme_example(ui);
                 self.provider.show(ui);
             }
+            "table" => demos::data_entry::table_demo(ui, &mut self.wrapping_table),
             "icon" => demos::official_icons::show(ui),
             "input-number" => {
                 if !demos::pickers::show_official_controls(ui, "input-number") {

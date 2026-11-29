@@ -202,17 +202,15 @@ impl GsdvGuiApp {
     ///
     /// Example: workspace rail spotlight button -> dark global Agent list.
     pub(super) fn enter_spotlight_mode(&mut self, ctx: &egui::Context) {
-        if self.spotlight_mode {
+        if self.router.current().spotlight {
             return;
         }
-        self.spotlight_return_theme = Some(self.theme_mode);
-        self.spotlight_mode = true;
-        self.workspace_terminal_drawers.fill(false);
-        self.reviewer_helix_drawers.fill(false);
-        self.notifications.open = false;
-        self.extra_tools.open = false;
-        self.theme_mode = theme::ThemeMode::Dark;
-        theme::set_mode(ctx, theme::ThemeMode::Dark);
+        self.set_spotlight_route(true);
+        self.clear_layer_kind(LayerKind::Terminal);
+        self.clear_layer_kind(LayerKind::Helix);
+        self.close_notifications_without_restore();
+        self.close_extra_tools();
+        self.sync_spotlight_theme(ctx);
         self.spotlight_leader_agent_id = None;
         if self.spotlight_rank_mode {
             self.reconcile_spotlight_leader();
@@ -226,15 +224,26 @@ impl GsdvGuiApp {
     ///
     /// Example: selected reader Agent -> exit -> reader workspace Agent tab.
     pub(super) fn exit_spotlight_mode(&mut self, ctx: &egui::Context) {
-        if !self.spotlight_mode {
+        if !self.router.current().spotlight {
             return;
         }
-        self.spotlight_mode = false;
-        if let Some(mode) = self.spotlight_return_theme.take() {
-            self.theme_mode = mode;
-            theme::set_mode(ctx, mode);
-        }
+        self.set_spotlight_route(false);
+        self.sync_spotlight_theme(ctx);
         self.request_app_repaint();
+    }
+
+    /// Apply the theme of the selected layout, including on history traversal. Example: Back -> light workspace.
+    pub(super) fn sync_spotlight_theme(&mut self, ctx: &egui::Context) {
+        let mode = if self.router.current().spotlight {
+            self.spotlight_return_theme.get_or_insert(self.theme_mode);
+            theme::ThemeMode::Dark
+        } else if let Some(mode) = self.spotlight_return_theme.take() {
+            mode
+        } else {
+            return;
+        };
+        self.theme_mode = mode;
+        theme::set_mode(ctx, mode);
     }
 
     /// Collects spotlight Agents and orders stopped/error entries before active entries.
@@ -301,7 +310,7 @@ impl GsdvGuiApp {
         let next_id = leader.as_ref().map(|entry| entry.agent_id.clone());
         if leader.is_none() {
             self.spotlight_leader_agent_id = None;
-            if self.spotlight_mode {
+            if self.router.current().spotlight {
                 self.normalize_spotlight_selection();
             }
             return;
@@ -310,7 +319,7 @@ impl GsdvGuiApp {
             return;
         }
         self.spotlight_leader_agent_id = next_id;
-        if self.spotlight_mode
+        if self.router.current().spotlight
             && let Some(entry) = leader
         {
             self.prepare_spotlight_workspace(entry.workspace_index, entry.slot);
@@ -324,9 +333,9 @@ impl GsdvGuiApp {
         let entries = self.spotlight_agents();
         let current_slot = self.active_agent_slot();
         if entries.iter().any(|entry| {
-            entry.workspace_index == self.active_workspace && entry.slot == current_slot
+            entry.workspace_index == self.active_workspace() && entry.slot == current_slot
         }) {
-            self.prepare_spotlight_workspace(self.active_workspace, current_slot);
+            self.prepare_spotlight_workspace(self.active_workspace(), current_slot);
             return;
         }
         if let Some(entry) = entries.first() {
@@ -342,10 +351,9 @@ impl GsdvGuiApp {
         workspace_index: usize,
         slot: AgentSlotId,
     ) {
-        self.active_workspace = workspace_index;
+        self.activate_workspace_route(workspace_index);
+        self.replace_workspace_page(workspace_index, Route::Workspace, CenterMode::Agent);
         if let Some(workspace) = self.workspaces.get_mut(workspace_index) {
-            workspace.route = Route::Workspace;
-            workspace.center_mode = CenterMode::Agent;
             let column_slot = slot.to_column_slot();
             let location = workspace
                 .agent_rows
@@ -405,7 +413,7 @@ impl GsdvGuiApp {
                     if spotlight_rank_checkbox(ui, self.spotlight_rank_mode, self.app_language)
                         .clicked()
                     {
-                        self.set_spotlight_rank_mode(!self.spotlight_rank_mode);
+                        self.queue_app_event(AppEvent::SetSpotlightRank(!self.spotlight_rank_mode));
                     }
                 });
             });
@@ -418,7 +426,7 @@ impl GsdvGuiApp {
         ScrollArea::vertical().show(ui, |ui| {
             for entry in entries {
                 let selected =
-                    entry.workspace_index == self.active_workspace && entry.slot == active_slot;
+                    entry.workspace_index == self.active_workspace() && entry.slot == active_slot;
                 let response = if collapsed {
                     spotlight_compact_agent_row(ui, &entry, selected, &self.repaint_controller)
                 } else {
@@ -459,12 +467,12 @@ impl GsdvGuiApp {
                         );
                     }
                 });
-                if response.clicked() || response.secondary_clicked() {
-                    self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone());
-                }
-                if let Some(action) = action {
-                    self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone());
-                    self.handle_agent_tab_action(ui.ctx(), action);
+                if response.clicked() || response.secondary_clicked() || action.is_some() {
+                    self.queue_app_event(AppEvent::SelectSpotlightAgent {
+                        workspace: self.workspaces[entry.workspace_index].path.clone(),
+                        slot: entry.slot,
+                        action,
+                    });
                 }
             }
         });
@@ -478,7 +486,7 @@ impl GsdvGuiApp {
         let entries = self.spotlight_agents();
         let active_slot = self.active_agent_slot();
         let selected = entries.into_iter().find(|entry| {
-            entry.workspace_index == self.active_workspace && entry.slot == active_slot
+            entry.workspace_index == self.active_workspace() && entry.slot == active_slot
         });
         let Some(entry) = selected else {
             ui.centered_and_justified(|ui| {

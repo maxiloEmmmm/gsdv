@@ -204,8 +204,6 @@ impl ExtraToolActionResult {
 
 /// 外置工具 modal 和后台任务的总体状态。
 pub(super) struct ExtraToolsState {
-    /// modal 是否打开。
-    pub(super) open: bool,
     /// 全局脚本 cards。
     pub(super) global: Vec<ExtraToolCard>,
     /// 当前 workspace 根目录脚本 cards。
@@ -222,7 +220,6 @@ impl ExtraToolsState {
     /// 创建新 app 会话中的外置工具状态。
     pub(super) fn new(now: Instant) -> Self {
         Self {
-            open: false,
             global: Vec::new(),
             workspace: Vec::new(),
             scan_in_flight: false,
@@ -235,21 +232,21 @@ impl ExtraToolsState {
 impl GsdvGuiApp {
     /// 切换外置工具 modal，只允许在 Agent 主界面打开。
     pub(super) fn toggle_extra_tools(&mut self, ctx: &egui::Context) {
-        if self.extra_tools.open {
+        if self.layer(LayerKind::ExtraTools).is_some() {
             self.close_extra_tools();
             return;
         }
         if !self.extra_tools_shortcut_context_allowed() {
             return;
         }
-        self.extra_tools.open = true;
+        self.set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
         self.mark_extra_tools_scan_due();
         self.request_app_repaint();
     }
 
     /// 关闭外置工具 modal。
     pub(super) fn close_extra_tools(&mut self) {
-        self.extra_tools.open = false;
+        self.set_layer(LayerKind::ExtraTools, None);
     }
 
     /// 标记下一帧需要重新扫描外置工具。
@@ -259,7 +256,7 @@ impl GsdvGuiApp {
 
     /// 返回外置工具是否有到期事件需要进入 AppEvent。
     pub(super) fn extra_tools_event_due(&self) -> bool {
-        if !self.extra_tools.open {
+        if self.layer(LayerKind::ExtraTools).is_none() {
             return false;
         }
         self.extra_tools_scan_due() || self.extra_tools_value_refresh_due()
@@ -267,7 +264,7 @@ impl GsdvGuiApp {
 
     /// 返回下一次外置工具后台工作需要唤醒 UI 的延迟。
     pub(super) fn next_extra_tools_delay(&self) -> Option<Duration> {
-        if !self.extra_tools.open {
+        if self.layer(LayerKind::ExtraTools).is_none() {
             return None;
         }
         let mut next = Some(
@@ -395,9 +392,9 @@ impl GsdvGuiApp {
 
     /// 绘制外置工具右侧抽屉。
     pub(super) fn extra_tools_dialog(&mut self, ctx: &egui::Context) {
-        if !self.extra_tools.open {
+        let Some(id) = self.layer_id(LayerKind::ExtraTools) else {
             return;
-        }
+        };
         let mut action_request = None;
         let mut interrupt_request = None;
         let mut close_requested = false;
@@ -413,8 +410,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new(egui::Id::unique("extra_tools_overlay"))
-            .order(egui::Order::Foreground)
+        self.drawer_area(ctx, "extra_tools_overlay", LayerKind::ExtraTools)
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -442,7 +438,7 @@ impl GsdvGuiApp {
                 });
             });
         if close_requested {
-            self.queue_app_event(AppEvent::InputUiCommand(UiCommand::ToggleExtraTools));
+            self.queue_app_event(AppEvent::CloseOverlay(id));
         }
         if let Some(key) = interrupt_request {
             self.queue_app_event(AppEvent::ExtraToolInterruptRequested { key });
@@ -456,7 +452,7 @@ impl GsdvGuiApp {
     fn extra_tools_shortcut_context_allowed(&self) -> bool {
         self.active_app_dialog().is_none()
             && self.active_reviewer_dialog().is_none()
-            && !self.notifications.open
+            && self.layer(LayerKind::Notifications).is_none()
             && !self.workspace_terminal_drawer_is_open()
             && !self.reviewer_helix_drawer_is_open()
             && self.current_workspace().is_some_and(|workspace| {

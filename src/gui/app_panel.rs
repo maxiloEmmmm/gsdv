@@ -7,7 +7,70 @@ use crate::gui::panel::model::{PanelWork, WorkspacePanels};
 /// md 文件轮询间隔。
 const PANEL_FILE_POLL: Duration = Duration::from_millis(300);
 
+/// Responsive split placements, computed by each frontend from available content space.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct PanelModalFit {
+    /// Whether an automatic placement falls back to a modal.
+    pub(super) auto: bool,
+    /// Whether a right split falls back to a modal.
+    pub(super) right: bool,
+    /// Whether a bottom split falls back to a modal.
+    pub(super) bottom: bool,
+}
+
+impl PanelModalFit {
+    /// Match the producer's layout to the available area. Example: short bottom split -> modal.
+    fn is_modal(&self, layout: crate::gui::panel::protocol::PanelLayout) -> bool {
+        use crate::gui::panel::protocol::PanelLayout;
+        match layout {
+            PanelLayout::Modal => true,
+            PanelLayout::Auto => self.auto,
+            PanelLayout::Right => self.right,
+            PanelLayout::Bottom => self.bottom,
+        }
+    }
+}
+
 impl GsdvGuiApp {
+    /// Reconcile the current panel with its workspace's stack entry. Stream updates preserve its ID.
+    pub(super) fn sync_live_panel_overlay(&mut self) {
+        let route = self.router.current();
+        let available =
+            route.tui_page.is_some() || (route.route == Route::Workspace && !route.spotlight);
+        let next = self
+            .active_workspace_panels()
+            .and_then(WorkspacePanels::visible)
+            .filter(|panel| available && self.panel_modal_fit.is_modal(panel.layout()))
+            .map(|panel| panel.id.as_str());
+        let old = match self.layer(LayerKind::LivePanel) {
+            Some(AppLayer::LivePanel(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        if old != next {
+            let layer = next.map(|id| AppLayer::LivePanel(id.to_owned()));
+            self.set_layer(LayerKind::LivePanel, layer);
+            self.render_dirty = true;
+        }
+    }
+
+    /// Hide a modal panel while retaining its data for F3. Example: Escape in panel p -> Hide(p).
+    pub(super) fn hide_live_panel_modal(&mut self) {
+        if let Some(AppLayer::LivePanel(id)) = self.layer(LayerKind::LivePanel) {
+            let cmd = crate::gui::panel::host::PanelUiCommand::Hide(id.clone());
+            self.handle_panel_event(PanelAppEvent::Ui(cmd));
+        }
+    }
+
+    /// Bind a user command to its modal instance when applicable. Example: delayed close -> old ID.
+    pub(super) fn live_panel_command_event(
+        id: Option<uiloop::OverlayId>,
+        command: crate::gui::panel::host::PanelUiCommand,
+    ) -> AppEvent {
+        match id {
+            Some(id) => AppEvent::LivePanelCommand(id, command),
+            None => AppEvent::Panel(PanelAppEvent::Ui(command)),
+        }
+    }
     /// 合并面板事件（drain 内：只改内存状态，慢工作派发到后台）。
     pub(super) fn handle_panel_event(&mut self, event: PanelAppEvent) {
         let known = self
@@ -17,11 +80,12 @@ impl GsdvGuiApp {
             .collect::<Vec<_>>();
         let active = self
             .workspaces
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|workspace| workspace.path.as_path());
         let before = self.panels.rev();
         let work = self.panels.handle(event, &known, active, Instant::now());
         if self.panels.rev() != before {
+            self.sync_live_panel_overlay();
             self.render_dirty = true;
         }
         for (workspace, item) in work {
@@ -31,7 +95,7 @@ impl GsdvGuiApp {
 
     /// 当前 workspace 的面板。
     pub(super) fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
-        let workspace = self.workspaces.get(self.active_workspace)?;
+        let workspace = self.workspaces.get(self.active_workspace())?;
         self.panels.workspace(&workspace.path)
     }
 

@@ -16,6 +16,45 @@ mod layouts;
 mod options;
 #[path = "../gallery/demos/table_virtual_examples.rs"]
 mod virtual_examples;
+#[path = "../gallery/demos/table_wrapping.rs"]
+mod wrapping;
+
+/// Render 100,000 variable-height rows, resize the notes column, and retain the top key on prepend.
+#[test]
+fn variable_rows_wrap_and_preserve_the_scrolled_record() {
+    let demo = std::cell::RefCell::new(wrapping::WrappingTable::default());
+    let mut gui = harness_with_size([740.0, 540.0], move |ui| demo.borrow_mut().show(ui));
+    gui.get_by_label("Jump to #50000").click();
+    gui.run_steps(4);
+    let note = "Confirm the translated labels with the design team.";
+    let first = |gui: &Harness<'_>| {
+        gui.get_all_by_value(note)
+            .next()
+            .expect("top row note")
+            .rect()
+    };
+    let wide = first(&gui);
+    let following = gui.get_by_value("#50001").rect().center().y;
+    capture(&mut gui, "variable-wide");
+    gui.get_by_label("Narrow notes").click();
+    gui.run_steps(4);
+    let narrow = first(&gui);
+    assert!(
+        narrow.height() > wide.height(),
+        "actual glyph bounds must wrap"
+    );
+    assert!(gui.get_by_value("#50001").rect().center().y > following);
+    assert!(
+        (narrow.top() - wide.top()).abs() < 1.0,
+        "top row drift after width change"
+    );
+    capture(&mut gui, "variable-narrow");
+    gui.get_by_label("Prepend row").click();
+    gui.run_steps(4);
+    assert!((first(&gui).top() - narrow.top()).abs() < 1.0);
+    assert!(gui.query_by_value("#49999").is_none());
+    gui.get_by_value("#50000");
+}
 
 /// Toggle title, heading, selection and pager placement together while keeping record data.
 #[test]

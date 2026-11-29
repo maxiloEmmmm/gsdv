@@ -29,6 +29,8 @@ mod column_browser;
 mod diagram;
 #[path = "tui/headless_egui.rs"]
 mod headless_egui;
+#[path = "tui/layers.rs"]
+mod layers;
 #[path = "tui/panel.rs"]
 mod live_panel;
 #[path = "tui/markdown.rs"]
@@ -184,10 +186,6 @@ pub(super) enum TuiAppAction {
         /// 稳定目标。
         target: data::WorkflowAgentTarget,
     },
-    /// 切换 socket 图片画廊当前项。
-    MoveImageGallery(isize),
-    /// 关闭并清空 socket 图片画廊。
-    CloseImageGallery,
     /// 修改本地 workspace 根目录。
     ChangeWorkspaceDirectory { index: usize, path: PathBuf },
     /// 确认关闭 workspace。
@@ -483,10 +481,6 @@ pub(super) enum TuiAppAction {
     SetPomodoroEnabled(bool),
     /// 开关专注等级模式。
     SetSpotlightRankMode(bool),
-    /// 立即开始休息。
-    StartPomodoroRest,
-    /// 开始或重置工作计时。
-    StartPomodoroWork,
     /// 更新持久化的番茄工作、休息和告警阈值。
     UpdatePomodoroSettings {
         /// 工作分钟数。
@@ -506,25 +500,6 @@ pub(super) enum TuiAppAction {
         no_proxy: String,
         /// 是否同时生成 HTTP(S) 与 SOCKS 代理环境变量。
         mirror_proxy_protocol: bool,
-    },
-}
-
-/// AppEvent 完成后台分类后交给 TUI 的一次视图导航。
-///
-/// 适用场景：点击 Agent 输出。示例：Rust 文件 -> Helix，Markdown -> Dir。
-#[derive(Debug, Clone)]
-pub(super) enum TuiNavigationRequest {
-    /// 在目录工作台打开 Markdown。
-    Markdown {
-        /// 目标 workspace。
-        workspace_index: usize,
-        /// workspace 相对或绝对文档路径。
-        path: PathBuf,
-    },
-    /// 切换到 workspace 的 Helix host。
-    Helix {
-        /// 目标 workspace。
-        workspace_index: usize,
     },
 }
 
@@ -582,7 +557,7 @@ impl GsdvGuiApp {
                 self.open_file_now(path);
             }
             TuiAppAction::OpenTerminalOutput { index, slot, click } => {
-                if index != self.active_workspace {
+                if index != self.active_workspace() {
                     // 触发条件：Spotlight pane 指向非当前 workspace 的 Agent。
                     // 不能丢弃点击：pane 已可见且用户明确点击了它的输出。
                     // 先复用跨 workspace 定位，防止分类结果因 active 不同被忽略。
@@ -603,7 +578,12 @@ impl GsdvGuiApp {
                         );
                     }
                     click => {
-                        self.apply_classified_tui_terminal_output_click(ctx, click, None);
+                        self.queue_app_event(AppEvent::TerminalOutputPathClassified {
+                            workspace_index: index,
+                            click,
+                            helix_work_dir: None,
+                            origin: TerminalOutputClickOrigin::Tui,
+                        });
                     }
                 }
             }
@@ -672,14 +652,6 @@ impl GsdvGuiApp {
             }
             TuiAppAction::DestroyWorkflowAgent { index, target } => {
                 self.destroy_workflow_agent(ctx, index, &target);
-            }
-            TuiAppAction::MoveImageGallery(delta) => {
-                self.image_gallery.move_by(delta);
-                self.request_app_repaint();
-            }
-            TuiAppAction::CloseImageGallery => {
-                self.image_gallery.close();
-                self.request_app_repaint();
             }
             TuiAppAction::ChangeWorkspaceDirectory { index, path } => {
                 let Some(workspace) = self.workspaces.get(index) else {
@@ -939,21 +911,10 @@ impl GsdvGuiApp {
                 self.runtime_settings.pomodoro_enabled = enabled;
                 self.pending_runtime_settings_save = true;
                 self.pomodoro.start_working(Instant::now());
+                self.sync_pomodoro_overlay();
                 self.request_app_repaint();
             }
             TuiAppAction::SetSpotlightRankMode(enabled) => self.set_spotlight_rank_mode(enabled),
-            TuiAppAction::StartPomodoroRest => {
-                if self.runtime_settings.pomodoro_enabled {
-                    self.pomodoro.start_resting(Instant::now());
-                    self.request_app_repaint();
-                }
-            }
-            TuiAppAction::StartPomodoroWork => {
-                if self.runtime_settings.pomodoro_enabled {
-                    self.pomodoro.start_working(Instant::now());
-                    self.request_app_repaint();
-                }
-            }
             TuiAppAction::UpdatePomodoroSettings {
                 work_minutes,
                 rest_minutes,
@@ -969,6 +930,7 @@ impl GsdvGuiApp {
                         data::MAX_POMODORO_WARNING_REMAINING_PERCENT,
                     );
                 self.pending_runtime_settings_save = true;
+                self.sync_pomodoro_overlay();
                 self.request_app_repaint();
             }
             TuiAppAction::UpdateNetworkSettings {
@@ -1159,6 +1121,9 @@ pub fn run_tui(fps: u16) -> Result<()> {
         Vec::new(),
     );
     let ctx = egui::Context::default();
+    // The terminal samples CPU pixels and accepts all dimensions allowed by the decoder.
+    ctx.input_mut(|input| input.max_texture_side = local_image::MAX_IMAGE_DIMENSION as usize);
+    app.set_tui_page(TuiMainView::Agents);
     app.attach_frontend_runtime(&ctx);
 
     let mut session = termframe::Session::builder()
@@ -1191,11 +1156,46 @@ impl TuiLoop<'_> {
 impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
     fn handle(&mut self, event: AppEvent, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         match event {
+            AppEvent::MoveImageGallery(id, delta) => {
+                if self.app.tui_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                    self.app.move_image_gallery(id, delta);
+                }
+            }
+            AppEvent::CloseOverlay(id)
+                if self.app.layer_id(LayerKind::ImageGallery) == Some(id) =>
+            {
+                if self.app.tui_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                    self.app.close_image_gallery(id);
+                }
+            }
             AppEvent::TuiInput(input) => match self.tui.handle_event(input, self.app, self.ctx) {
                 Ok(false) => {}
                 Ok(true) => loop_ctx.quit(),
                 Err(error) => self.fail(error, loop_ctx),
             },
+            AppEvent::TerminalOutputPathClassified {
+                workspace_index,
+                click,
+                helix_work_dir,
+                origin: TerminalOutputClickOrigin::Tui,
+            } => {
+                if workspace_index == self.app.active_workspace() {
+                    if let Some(path) = self.app.apply_classified_tui_terminal_output_click(
+                        self.ctx,
+                        click,
+                        helix_work_dir,
+                    ) {
+                        let browser = &mut self.tui.directory_browser;
+                        if browser.workspace_index != Some(workspace_index) {
+                            *browser = DirectoryBrowser::default();
+                            browser.workspace_index = Some(workspace_index);
+                        }
+                        browser.selected_file = Some(path);
+                        browser.content_scroll = 0;
+                    }
+                    self.tui.dirty = true;
+                }
+            }
             AppEvent::TuiChartBuilt(built) => self
                 .tui
                 .apply_chart_built(built, &self.app.chart_file_watch),
@@ -1227,9 +1227,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
     /// 本批事件处理完：同步 TUI 派生状态，决定是否出帧，安排下一个截止时间。
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         let (tui, app, ctx) = (&mut *self.tui, &mut *self.app, self.ctx);
-        tui.apply_pending_tui_navigation(app);
         tui.sync_spotlight_rank_target(app);
-        tui.sync_pomodoro_layer(app);
         tui.sync_image_gallery_layer(app);
         app.process_workspace_store_writer(ctx);
         tui.sync_layout_and_terminals(app, ctx);
@@ -1255,7 +1253,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             app.next_update_delay()
                 .map(|delay| delay.max(frame_interval)),
             tui.next_busy_animation_delay(app),
-            tui.next_pomodoro_countdown_delay(),
+            tui.next_pomodoro_countdown_delay(app),
         ]
         .into_iter()
         .flatten()
@@ -1278,7 +1276,7 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
     fn render(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         // PTY damage 会在 emulator 内累积；只在真正出帧时编码。
         self.tui.terminal_output_pending = false;
-        self.tui.refresh_terminal_updates();
+        self.tui.refresh_terminal_updates(self.app);
         if !self.tui.dirty {
             // 输出通知后 damage 为空：没有画面，不占用帧时间片。
             loop_ctx.skip_frame();
@@ -1475,7 +1473,7 @@ struct AgentOutputHover {
 ///
 /// 适用场景：底栏在 Agent、Workflow 与 workspace terminal 间切换。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum TuiMainView {
+pub(super) enum TuiMainView {
     /// 多 Agent 主视图。
     #[default]
     Agents,
@@ -1608,12 +1606,10 @@ enum HitAction {
     MarkdownExit(String),
     /// 预览里的图表画布（鼠标由图表路由处理）。
     ChartArea(ChartRegion),
-    /// 图片画廊上一张。
-    GalleryPrevious,
-    /// 图片画廊下一张。
-    GalleryNext,
-    /// 关闭图片画廊。
-    GalleryClose,
+    /// Move in the gallery visible when the terminal hit region was painted.
+    GalleryMove(uiloop::OverlayId, isize),
+    /// Close the painted gallery instance.
+    GalleryClose(uiloop::OverlayId),
 }
 
 /// Workflow 节点右键菜单上下文。
@@ -1800,7 +1796,10 @@ enum AgentTextField {
 /// 表单对话框。
 type FormDialog = termframe::widgets::Form<FormSubmit>;
 
-/// 当前 TUI 唯一覆盖层。
+/// Opaque stack payload for TUI-only widgets. Example: a terminal form retained behind the gallery.
+pub(super) struct TuiOverlay(TuiLayer);
+
+/// TUI-native controls and their instance data.
 ///
 /// 适用场景：菜单、表单、番茄控制和休息屏统一独占输入与绘制。
 #[derive(Debug, Clone)]
@@ -1813,10 +1812,6 @@ enum TuiLayer {
     Confirm(termframe::widgets::Confirm<TuiAppAction>),
     /// Alt 打开的番茄状态和操作层。
     Pomodoro,
-    /// 工作到点后持续显示到 Esc 的全屏休息层。
-    Rest,
-    /// socket 图片画廊。
-    Gallery,
     /// 切换 Markdown target 前的未保存确认。
     MarkdownUnsaved {
         /// 用户确认后继续执行的原点击动作。
@@ -1841,10 +1836,6 @@ struct TuiState {
     terminal_output_notify: Option<(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
     /// 当前终端尺寸。
     size: (u16, u16),
-    /// 是否正在专注模式。
-    spotlight_mode: bool,
-    /// 当前一级主视图。
-    main_view: TuiMainView,
     /// TUI 已观察到的等级模式 leader。
     spotlight_rank_leader_agent_id: Option<String>,
     /// workspace rail 是否折叠为最小宽度。
@@ -1876,7 +1867,7 @@ struct TuiState {
     /// 保存成功后才允许执行的 Markdown 导航。
     pending_markdown_navigation: Option<PendingMarkdownNavigation>,
     /// 上一帧图片画廊摘要，用于已打开时的新图增量重绘。
-    image_gallery_fingerprint: Option<(bool, usize, usize, usize)>,
+    image_gallery_fingerprint: Option<(uiloop::OverlayId, usize, usize, usize)>,
     /// 最近一次 Workflow 数据摘要。
     workflow_fingerprint: String,
     /// 当前布局中的可见 panes。
@@ -1903,8 +1894,6 @@ struct TuiState {
     splitter_hover: Option<SplitterTarget>,
     /// 鼠标悬停 splitter 时的 cell 坐标，用箭头标出可拖动方向。
     splitter_hover_position: Option<(u16, u16)>,
-    /// 当前唯一菜单、表单或番茄覆盖层。
-    layer: Option<TuiLayer>,
     /// 左侧列表滚动偏移。
     sidebar_scroll: usize,
     /// 当前聚焦 Agent 的宿主终端光标位置。
@@ -1927,8 +1916,6 @@ impl TuiState {
             terminal_output_pending: false,
             terminal_output_notify: None,
             size,
-            spotlight_mode: false,
-            main_view: TuiMainView::Agents,
             spotlight_rank_leader_agent_id: None,
             sidebar_collapsed: false,
             busy_frame: 0,
@@ -1961,7 +1948,6 @@ impl TuiState {
             splitter_drag: None,
             splitter_hover: None,
             splitter_hover_position: None,
-            layer: None,
             sidebar_scroll: 0,
             cursor_position: None,
             pending_clipboard_text: None,
@@ -2042,47 +2028,20 @@ impl TuiState {
     }
 
     /// 番茄倒计时可见时，按秒检查剩余分钟是否变化。
-    fn next_pomodoro_countdown_delay(&self) -> Option<Duration> {
-        let visible = self.main_view == TuiMainView::Agents
-            || matches!(self.layer, Some(TuiLayer::Pomodoro | TuiLayer::Rest));
+    fn next_pomodoro_countdown_delay(&self, app: &GsdvGuiApp) -> Option<Duration> {
+        let visible = app.tui_page() == TuiMainView::Agents
+            || matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
+            || matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro)));
         (visible && self.last_pomodoro_minute.is_some()).then_some(Duration::from_secs(1))
-    }
-
-    /// 消费后台输出分类产生的 TUI 视图导航。
-    ///
-    /// 适用场景：点击 Agent 文件引用。示例：Markdown -> Dir，Rust -> Helix。
-    fn apply_pending_tui_navigation(&mut self, app: &mut GsdvGuiApp) {
-        let Some(request) = app.pending_tui_navigation.take() else {
-            return;
-        };
-        match request {
-            TuiNavigationRequest::Markdown {
-                workspace_index,
-                path,
-            } => {
-                if workspace_index != app.active_workspace {
-                    app.switch_workspace(workspace_index);
-                }
-                self.main_view = TuiMainView::Directory;
-                self.directory_browser.workspace_index = Some(workspace_index);
-                self.directory_browser.selected_file = Some(path);
-                self.directory_browser.content_scroll = 0;
-            }
-            TuiNavigationRequest::Helix { workspace_index } => {
-                if workspace_index != app.active_workspace {
-                    app.switch_workspace(workspace_index);
-                }
-                self.main_view = TuiMainView::Helix;
-            }
-        }
-        self.dirty = true;
     }
 
     /// 等级模式只在最高优先级停止 Agent 变化时切换 TUI 目标。
     ///
     /// 适用场景：专注模式后台状态变化。示例：全部活跃 -> 保持当前 Agent。
     fn sync_spotlight_rank_target(&mut self, app: &GsdvGuiApp) {
-        if self.main_view != TuiMainView::Agents || !self.spotlight_mode || !app.spotlight_rank_mode
+        if app.tui_page() != TuiMainView::Agents
+            || !app.router.current().spotlight
+            || !app.spotlight_rank_mode
         {
             self.spotlight_rank_leader_agent_id = None;
             return;
@@ -2114,13 +2073,13 @@ impl TuiState {
     ///
     /// 适用场景：每轮轻量同步。示例：切 tab -> 新 target 建 source。
     fn sync_layout_and_terminals(&mut self, app: &mut GsdvGuiApp, ctx: &egui::Context) {
-        if self.main_view != TuiMainView::Agents && !self.layout_restore_regions.is_empty() {
+        if app.tui_page() != TuiMainView::Agents && !self.layout_restore_regions.is_empty() {
             self.layout_restore_regions.clear();
             self.dirty = true;
         }
-        match self.main_view {
+        match app.tui_page() {
             TuiMainView::Workflow => {
-                let index = app.active_workspace;
+                let index = app.active_workspace();
                 let should_load = app.workflow_states.get(index).is_some_and(|state| {
                     state.tree.is_none() && !state.loading && state.load_error.is_none()
                 });
@@ -2286,7 +2245,7 @@ impl TuiState {
     ///
     /// 适用场景：同一 Agent 可出现在多个 pane，不能用 AgentTarget 猜焦点。示例：重复 target -> 仅 row/column 匹配项为 true。
     fn pane_is_focused(&self, app: &GsdvGuiApp, pane: &PaneLayout) -> bool {
-        if self.spotlight_mode || self.main_view == TuiMainView::Workflow {
+        if app.router.current().spotlight || app.tui_page() == TuiMainView::Workflow {
             return self.focused_target.as_ref() == Some(&pane.target);
         }
         app.workspaces
@@ -2320,20 +2279,20 @@ impl TuiState {
     ///
     /// 适用场景：异步加载、保存或 watcher 刷新到达。示例：保存成功 -> dirty 清除。
     fn sync_markdown_workbenches(&mut self, app: &GsdvGuiApp) {
-        let changed = match self.main_view {
+        let changed = match app.tui_page() {
             TuiMainView::Workflow => column_browser::sync_workflow_workbenches(
                 &self.workflow_browser,
-                app.workflow_states.get(app.active_workspace),
+                app.workflow_states.get(app.active_workspace()),
                 &mut self.markdown_workbenches,
                 true,
                 app.workspaces
-                    .get(app.active_workspace)
+                    .get(app.active_workspace())
                     .map(|workspace| workspace.path.as_path())
                     .unwrap_or_else(|| Path::new(".")),
             ),
             TuiMainView::Directory => column_browser::sync_directory_workbench(
                 &self.directory_browser,
-                app.documents.get(app.active_workspace),
+                app.documents.get(app.active_workspace()),
                 &mut self.markdown_workbenches,
             ),
             TuiMainView::Agents | TuiMainView::Terminal | TuiMainView::Helix => false,
@@ -2594,7 +2553,7 @@ impl TuiState {
     ///
     /// 适用场景：进入 Terminal、resize 或切换 workspace。示例：120x40 -> PTY 120x39。
     fn sync_workspace_terminal(&mut self, app: &mut GsdvGuiApp, ctx: &egui::Context) {
-        let index = app.active_workspace;
+        let index = app.active_workspace();
         app.spawn_terminal_host_for_workspace(ctx, index, TerminalSurfaceKind::Workspace);
         let terminal_cols = self.size.0.max(1);
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
@@ -2642,7 +2601,7 @@ impl TuiState {
     ///
     /// 适用场景：底栏打开 Helix 或文件点击完成。示例：120x40 -> Helix 120x39。
     fn sync_helix_terminal(&mut self, app: &mut GsdvGuiApp) {
-        let index = app.active_workspace;
+        let index = app.active_workspace();
         let terminal_cols = self.size.0.max(1);
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
         let Some(host) = app
@@ -2703,7 +2662,7 @@ impl TuiState {
         };
         // Live Panel 右 / 下分屏时让出面板区域。
         let body = self.panel_split_body(app, body);
-        if self.spotlight_mode {
+        if app.router.current().spotlight {
             let spotlight_agents = app.spotlight_agents();
             let target = self
                 .focused_target
@@ -2734,7 +2693,7 @@ impl TuiState {
                 restore_regions: Vec::new(),
             };
         }
-        let Some(workspace) = app.workspaces.get(app.active_workspace) else {
+        let Some(workspace) = app.workspaces.get(app.active_workspace()) else {
             return AgentPaneLayout::default();
         };
         let mut grid = termframe::widgets::GridLayout::default();
@@ -2748,7 +2707,7 @@ impl TuiState {
             },
             &mut grid,
         );
-        let workspace_index = app.active_workspace;
+        let workspace_index = app.active_workspace();
         let panes = grid
             .panes
             .iter()
@@ -2806,9 +2765,9 @@ impl TuiState {
     /// 消费所有可见 terminal source 的最小更新。
     ///
     /// 适用场景：PTY 输出变化。示例：Rows 只替换 cache 对应行。
-    fn refresh_terminal_updates(&mut self) {
-        if matches!(self.main_view, TuiMainView::Terminal | TuiMainView::Helix) {
-            let cache = match self.main_view {
+    fn refresh_terminal_updates(&mut self, app: &GsdvGuiApp) {
+        if matches!(app.tui_page(), TuiMainView::Terminal | TuiMainView::Helix) {
+            let cache = match app.tui_page() {
                 TuiMainView::Terminal => self.workspace_terminal.as_mut(),
                 TuiMainView::Helix => self.helix_terminal.as_mut(),
                 TuiMainView::Agents | TuiMainView::Workflow | TuiMainView::Directory => None,
@@ -2878,10 +2837,10 @@ impl TuiState {
                     == WorkspaceActivity::Busy
             })
         });
-        if pane_busy || self.main_view != TuiMainView::Agents || self.sidebar_collapsed {
+        if pane_busy || app.tui_page() != TuiMainView::Agents || self.sidebar_collapsed {
             return pane_busy;
         }
-        if self.spotlight_mode {
+        if app.router.current().spotlight {
             return app
                 .spotlight_agents()
                 .iter()
@@ -2897,11 +2856,16 @@ impl TuiState {
     ///
     /// 适用场景：Hook 只改 metadata、没有 PTY 输出。示例：Busy -> Idle。
     fn refresh_state_fingerprint(&mut self, app: &GsdvGuiApp) {
-        let mut next = format!("{}:{:?}", app.active_workspace, self.main_view);
-        if self.main_view == TuiMainView::Agents {
+        let mut next = format!(
+            "{}:{:?}:{:?}",
+            app.active_workspace(),
+            app.tui_page(),
+            app.tui_input_layer()
+        );
+        if app.tui_page() == TuiMainView::Agents {
             next.push_str(&format!(
                 ":{}:{}:{:?}:{:?}:{}:{}:{}",
-                self.spotlight_mode,
+                app.router.current().spotlight,
                 app.spotlight_rank_mode,
                 app.pomodoro.phase,
                 app.runtime_settings.pomodoro_enabled,
@@ -2929,9 +2893,9 @@ impl TuiState {
                     next.push_str(&format!(":{}:{:?}", subagent.name, subagent.activity));
                 }
             }
-        } else if let Some(workspace) = app.workspaces.get(app.active_workspace) {
+        } else if let Some(workspace) = app.workspaces.get(app.active_workspace()) {
             next.push_str(&format!(":{}", workspace.name));
-            if self.main_view == TuiMainView::Workflow {
+            if app.tui_page() == TuiMainView::Workflow {
                 for agent in workspace
                     .subagents
                     .iter()
@@ -2950,45 +2914,13 @@ impl TuiState {
         }
     }
 
-    /// 工作到点后用唯一覆盖层抢占当前菜单或表单。
-    ///
-    /// 适用场景：Working 自动进入 Resting。示例：任意当前层 -> 全屏 R。
-    fn sync_pomodoro_layer(&mut self, app: &GsdvGuiApp) {
-        let rest_due = app.runtime_settings.pomodoro_enabled
-            && matches!(
-                app.pomodoro.phase,
-                PomodoroPhase::WaitingForRestQuiet
-                    | PomodoroPhase::Resting
-                    | PomodoroPhase::ReadyToWork
-            );
-        if rest_due && !matches!(self.layer, Some(TuiLayer::Rest)) {
-            self.layer = Some(TuiLayer::Rest);
-            self.dirty = true;
-        } else if !rest_due && matches!(self.layer, Some(TuiLayer::Rest)) {
-            self.layer = None;
-            self.dirty = true;
-        }
-    }
-
-    /// 让 socket 图片请求自动打开 TUI 顶层画廊。
-    ///
-    /// 适用场景：`image.show` 在 TUI 运行期间到达。示例：首张图 -> Gallery layer。
+    /// Mark a terminal repaint when the shared gallery changes. Example: a new image updates the count.
     fn sync_image_gallery_layer(&mut self, app: &GsdvGuiApp) {
-        let fingerprint = (
-            app.image_gallery.open,
-            app.image_gallery.paths.len(),
-            app.image_gallery.current,
-            app.image_gallery.unseen,
-        );
-        if self.image_gallery_fingerprint != Some(fingerprint) {
-            self.image_gallery_fingerprint = Some(fingerprint);
-            self.dirty = true;
-        }
-        if app.image_gallery.open && self.layer.is_none() {
-            self.layer = Some(TuiLayer::Gallery);
-            self.dirty = true;
-        } else if !app.image_gallery.open && matches!(self.layer, Some(TuiLayer::Gallery)) {
-            self.layer = None;
+        let fingerprint = app
+            .image_gallery()
+            .map(|(id, gallery)| (id, gallery.paths.len(), gallery.current, gallery.unseen));
+        if self.image_gallery_fingerprint != fingerprint {
+            self.image_gallery_fingerprint = fingerprint;
             self.dirty = true;
         }
     }
@@ -2997,8 +2929,9 @@ impl TuiState {
     ///
     /// 适用场景：底栏、Alt 控制层和全屏 R。示例：25m -> 24m 重绘一次。
     fn refresh_pomodoro_countdown(&mut self, app: &GsdvGuiApp) {
-        if self.main_view != TuiMainView::Agents
-            && !matches!(self.layer, Some(TuiLayer::Pomodoro | TuiLayer::Rest))
+        if app.tui_page() != TuiMainView::Agents
+            && !matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
+            && !matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro)))
         {
             return;
         }
@@ -3033,21 +2966,23 @@ impl TuiState {
             // Shift 本身只驱动原生选区状态机。
             TerminalEvent::Key(key) if is_shift_modifier_key(key.code) => {}
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                if matches!(self.layer, Some(TuiLayer::Gallery)) {
+                if matches!(app.tui_input_layer(), Some((_, LayerKind::ImageGallery))) {
                     self.handle_gallery_key(key, app);
-                } else if matches!(self.layer, Some(TuiLayer::Rest)) {
+                } else if matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro))) {
                     self.handle_rest_key(key, app);
-                } else if matches!(self.layer, Some(TuiLayer::Pomodoro)) {
+                } else if matches!(app.tui_layer(), Some(TuiLayer::Pomodoro)) {
                     self.handle_pomodoro_key(key, app);
                 } else if matches!(
-                    self.layer,
+                    app.tui_layer(),
                     Some(
                         TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. }
                     )
                 ) {
                     self.handle_overlay_key(key, app);
-                } else if matches!(self.layer, Some(TuiLayer::Menu(_))) {
+                } else if matches!(app.tui_layer(), Some(TuiLayer::Menu(_))) {
                     self.handle_menu_key(key, app);
+                } else if matches!(app.tui_input_layer(), Some((_, LayerKind::LivePanel))) {
+                    self.handle_live_panel_key(&key, app);
                 } else if self.handle_live_panel_key(&key, app) {
                     // Live Panel：F3 / F4 / F6，modal 可见时接管键盘。
                 } else if self.handle_global_key(key, app) {
@@ -3057,12 +2992,12 @@ impl TuiState {
                 {
                     self.dirty = true;
                 } else if matches!(
-                    self.main_view,
+                    app.tui_page(),
                     TuiMainView::Workflow | TuiMainView::Directory
                 ) && self.route_chart_key(&key)
                 {
                     // 获得焦点的预览图表消费了方向键、缩放或 Esc。
-                } else if self.main_view == TuiMainView::Workflow && !self.visible_panes.is_empty()
+                } else if app.tui_page() == TuiMainView::Workflow && !self.visible_panes.is_empty()
                 {
                     if key.code == KeyCode::Enter {
                         self.queue_terminal_key(app, TerminalRemoteKey::Enter);
@@ -3070,20 +3005,20 @@ impl TuiState {
                         self.queue_terminal_bytes(app, bytes);
                     }
                     app.queue_app_event(AppEvent::PomodoroInputDetected);
-                } else if self.main_view == TuiMainView::Workflow {
+                } else if app.tui_page() == TuiMainView::Workflow {
                     self.handle_workflow_key(key, app);
-                } else if self.main_view == TuiMainView::Directory {
+                } else if app.tui_page() == TuiMainView::Directory {
                     if key.code == KeyCode::Esc {
-                        self.main_view = TuiMainView::Agents;
+                        app.set_tui_page(TuiMainView::Agents);
                         self.dirty = true;
                     }
-                } else if self.main_view == TuiMainView::Terminal {
+                } else if app.tui_page() == TuiMainView::Terminal {
                     if key.code == KeyCode::Enter {
                         self.queue_workspace_terminal_bytes(app, vec![b'\r']);
                     } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Workspace) {
                         self.queue_workspace_terminal_bytes(app, bytes);
                     }
-                } else if self.main_view == TuiMainView::Helix {
+                } else if app.tui_page() == TuiMainView::Helix {
                     if key.code == KeyCode::Enter {
                         self.queue_helix_terminal_bytes(app, vec![b'\r']);
                     } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Helix) {
@@ -3106,11 +3041,11 @@ impl TuiState {
     /// 处理无浮层时的 TUI 全局按键。
     ///
     /// 适用场景：退出、专注切换、pane 导航。示例：F2 -> spotlight。
-    fn handle_global_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) -> bool {
+    fn handle_global_key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
             return true;
         }
-        if self.main_view != TuiMainView::Agents {
+        if app.tui_page() != TuiMainView::Agents {
             return false;
         }
         let bare_alt = matches!(
@@ -3120,14 +3055,14 @@ impl TuiState {
         let alt_fallback = key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('p' | 'P'));
         if bare_alt || alt_fallback {
-            self.layer = Some(TuiLayer::Pomodoro);
+            app.open_tui_layer(TuiLayer::Pomodoro);
             self.dirty = true;
             return false;
         }
         if key.code == KeyCode::F(2) {
-            self.spotlight_mode = !self.spotlight_mode;
+            app.set_spotlight_route(!app.router.current().spotlight);
             self.spotlight_rank_leader_agent_id = None;
-            self.focused_target = if self.spotlight_mode {
+            self.focused_target = if app.router.current().spotlight {
                 app.spotlight_agents().first().map(|entry| AgentTarget {
                     workspace_index: entry.workspace_index,
                     slot: entry.slot.clone(),
@@ -3150,16 +3085,16 @@ impl TuiState {
     /// 处理只读 Workflow 浏览器键盘导航。
     ///
     /// 适用场景：Esc 返回、方向键选节点、PageUp/PageDown 滚正文。
-    fn handle_workflow_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
+    fn handle_workflow_key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) {
         match key.code {
             KeyCode::Esc => {
-                self.main_view = TuiMainView::Agents;
+                app.set_tui_page(TuiMainView::Agents);
                 self.focused_target = None;
             }
             KeyCode::Up | KeyCode::Down => {
                 let Some(tree) = app
                     .workflow_states
-                    .get(app.active_workspace)
+                    .get(app.active_workspace())
                     .and_then(|state| state.tree.as_ref())
                 else {
                     return;
@@ -3220,20 +3155,16 @@ impl TuiState {
     /// 处理 Alt 番茄控制层的直接操作。
     ///
     /// 适用场景：控制层打开。示例：`r` -> 立即休息并进入全屏 R。
-    fn handle_pomodoro_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
+    fn handle_pomodoro_key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) {
         match key.code {
-            KeyCode::Esc => self.layer = None,
+            KeyCode::Esc => app.close_tui_layer(),
             KeyCode::Char(' ') => app.queue_app_event(AppEvent::TuiAction(
                 TuiAppAction::SetPomodoroEnabled(!app.runtime_settings.pomodoro_enabled),
             )),
-            KeyCode::Char('w' | 'W') => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::StartPomodoroWork))
-            }
-            KeyCode::Char('r' | 'R') => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::StartPomodoroRest))
-            }
+            KeyCode::Char('w' | 'W') => app.queue_app_event(AppEvent::StartPomodoroWork),
+            KeyCode::Char('r' | 'R') => app.queue_app_event(AppEvent::StartPomodoroRest),
             KeyCode::Char('s' | 'S') => {
-                self.layer = Some(TuiLayer::Form(pomodoro_settings_form(app)));
+                app.open_tui_layer(TuiLayer::Form(pomodoro_settings_form(app)));
             }
             _ => {}
         }
@@ -3244,18 +3175,16 @@ impl TuiState {
     ///
     /// 适用场景：Gallery 独占输入。示例：Right -> 下一张，Esc -> 清空队列。
     fn handle_gallery_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
-        match key.code {
-            KeyCode::Left => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::MoveImageGallery(-1)))
-            }
-            KeyCode::Right => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::MoveImageGallery(1)))
-            }
-            KeyCode::Esc | KeyCode::Char('q') => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::CloseImageGallery))
-            }
-            _ => {}
-        }
+        let Some((id, LayerKind::ImageGallery)) = app.tui_input_layer() else {
+            return;
+        };
+        let event = match key.code {
+            KeyCode::Left => AppEvent::MoveImageGallery(id, -1),
+            KeyCode::Right => AppEvent::MoveImageGallery(id, 1),
+            KeyCode::Esc | KeyCode::Char('q') => AppEvent::CloseOverlay(id),
+            _ => return,
+        };
+        app.queue_app_event(event);
         self.dirty = true;
     }
 
@@ -3264,8 +3193,8 @@ impl TuiState {
     /// 适用场景：Resting 或 ReadyToWork。示例：Esc -> StartPomodoroWork。
     fn handle_rest_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
         if key.code == KeyCode::Esc {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::StartPomodoroWork));
-            self.layer = None;
+            app.queue_app_event(AppEvent::StartPomodoroWork);
+
             self.dirty = true;
         }
     }
@@ -3273,7 +3202,7 @@ impl TuiState {
     /// 处理番茄控制层按钮点击。
     ///
     /// 适用场景：鼠标点击 Alt 面板。示例：Settings -> 参数表单。
-    fn handle_pomodoro_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+    fn handle_pomodoro_mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) {
         if event.kind != MouseEventKind::Down(MouseButton::Left) {
             return;
         }
@@ -3288,11 +3217,11 @@ impl TuiState {
                 !app.runtime_settings.pomodoro_enabled,
             )));
         } else if relative < 27 {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::StartPomodoroWork));
+            app.queue_app_event(AppEvent::StartPomodoroWork);
         } else if relative < 41 {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::StartPomodoroRest));
+            app.queue_app_event(AppEvent::StartPomodoroRest);
         } else {
-            self.layer = Some(TuiLayer::Form(pomodoro_settings_form(app)));
+            app.open_tui_layer(TuiLayer::Form(pomodoro_settings_form(app)));
         }
         self.dirty = true;
     }
@@ -3301,7 +3230,7 @@ impl TuiState {
     ///
     /// 适用场景：Alt+Up/Down。示例：当前第二项 + Down -> 第三项。
     fn cycle_agent(&mut self, app: &GsdvGuiApp, forward: bool) {
-        if !self.spotlight_mode {
+        if !app.router.current().spotlight {
             if self.visible_panes.is_empty() {
                 return;
             }
@@ -3326,7 +3255,7 @@ impl TuiState {
             self.dirty = true;
             return;
         }
-        let targets = if self.spotlight_mode {
+        let targets = if app.router.current().spotlight {
             app.spotlight_agents()
                 .into_iter()
                 .map(|entry| AgentTarget {
@@ -3400,7 +3329,7 @@ impl TuiState {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::InputTerminalBytes {
-            workspace_index: app.active_workspace,
+            workspace_index: app.active_workspace(),
             target: TerminalSurfaceKind::Workspace,
             agent_slot: AgentSlotId::Main,
             bytes,
@@ -3415,7 +3344,7 @@ impl TuiState {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::InputTerminalBytes {
-            workspace_index: app.active_workspace,
+            workspace_index: app.active_workspace(),
             target: TerminalSurfaceKind::Helix,
             agent_slot: AgentSlotId::Main,
             bytes,
@@ -3443,15 +3372,16 @@ impl TuiState {
     /// 把 bracketed paste 写入表单或当前 Agent。
     ///
     /// 适用场景：终端粘贴。示例：表单打开时粘贴路径不会误发给 Agent。
-    fn handle_paste(&mut self, text: String, app: &GsdvGuiApp) {
-        if let Some(TuiLayer::Form(form)) = self.layer.as_mut()
+    fn handle_paste(&mut self, text: String, app: &mut GsdvGuiApp) {
+        if let Some((id, LayerKind::Tui)) = app.tui_input_layer()
+            && let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id)
             && let Some(FormField::Text { value, .. }) = form.fields.get_mut(form.active)
         {
             value.push_str(&text.replace(['\r', '\n'], ""));
             self.dirty = true;
             return;
         }
-        if self.layer.is_some() {
+        if app.tui_input_layer().is_some() {
             return;
         }
         if self.markdown_workbenches.paste(&text) {
@@ -3459,16 +3389,16 @@ impl TuiState {
             return;
         }
         if matches!(
-            self.main_view,
+            app.tui_page(),
             TuiMainView::Workflow | TuiMainView::Directory
         ) {
             return;
         }
-        if self.main_view == TuiMainView::Terminal {
+        if app.tui_page() == TuiMainView::Terminal {
             self.queue_workspace_terminal_bytes(app, text.into_bytes());
             return;
         }
-        if self.main_view == TuiMainView::Helix {
+        if app.tui_page() == TuiMainView::Helix {
             self.queue_helix_terminal_bytes(app, text.into_bytes());
             return;
         }
@@ -3479,10 +3409,10 @@ impl TuiState {
     /// 处理鼠标选择、右键菜单和滚轮。
     ///
     /// 适用场景：EnableMouseCapture 后。示例：右键 tab -> Agent menu。
-    fn handle_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+    fn handle_mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) {
         if event.kind == MouseEventKind::Moved {
-            if self.layer.is_none()
-                && matches!(self.main_view, TuiMainView::Agents | TuiMainView::Workflow)
+            if app.tui_input_layer().is_none()
+                && matches!(app.tui_page(), TuiMainView::Agents | TuiMainView::Workflow)
             {
                 self.update_agent_output_hover(event.column, event.row);
             } else if self.output_hover.take().is_some() {
@@ -3490,56 +3420,67 @@ impl TuiState {
             }
         }
         if matches!(
-            self.layer,
+            app.tui_layer(),
             Some(TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. })
         ) {
             self.handle_overlay_mouse(event, app);
             return;
         }
-        if matches!(self.layer, Some(TuiLayer::Gallery)) {
+        if matches!(app.tui_input_layer(), Some((_, LayerKind::ImageGallery))) {
             if let MouseEventKind::Down(MouseButton::Left) = event.kind
                 && let Some(action) = self.hit_regions.left_at(event.column, event.row).cloned()
+                && matches!(
+                    action,
+                    HitAction::GalleryMove(..) | HitAction::GalleryClose(_)
+                )
             {
                 self.apply_hit_action(action, event.column, event.row, app);
             }
             return;
         }
-        if matches!(self.layer, Some(TuiLayer::Pomodoro)) {
+        if matches!(app.tui_layer(), Some(TuiLayer::Pomodoro)) {
             self.handle_pomodoro_mouse(event, app);
             return;
         }
-        if matches!(self.layer, Some(TuiLayer::Rest)) {
+        if matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro))) {
             return;
         }
-        if matches!(self.layer, Some(TuiLayer::Menu(_))) {
+        if matches!(app.tui_layer(), Some(TuiLayer::Menu(_))) {
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some(TuiLayer::Menu(menu)) = self.layer.take() {
+                    if let Some((id, LayerKind::Tui)) = app.tui_input_layer()
+                        && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
+                    {
+                        let menu = std::mem::replace(menu, ContextMenu::new(0, 0, Vec::new()));
                         let result = menu.handle_click(event.column, event.row, self.size);
-                        self.apply_menu_result(result, app);
+                        self.apply_menu_result(id, result, app);
                     }
                 }
-                MouseEventKind::ScrollUp => self.move_menu_selection(false),
-                MouseEventKind::ScrollDown => self.move_menu_selection(true),
+                MouseEventKind::ScrollUp => self.move_menu_selection(false, app),
+                MouseEventKind::ScrollDown => self.move_menu_selection(true, app),
                 _ => {}
             }
+            return;
+        }
+        if matches!(app.tui_input_layer(), Some((_, LayerKind::LivePanel))) {
+            self.handle_live_panel_mouse(&event, app);
             return;
         }
         if self.handle_live_panel_mouse(&event, app) {
             return;
         }
         if matches!(
-            self.main_view,
+            app.tui_page(),
             TuiMainView::Workflow | TuiMainView::Directory
         ) {
             self.handle_column_view_mouse(event, app);
             return;
         }
-        if self.main_view == TuiMainView::Terminal {
+        if app.tui_page() == TuiMainView::Terminal {
             self.handle_workspace_terminal_mouse(event, app);
             return;
         }
-        if self.main_view == TuiMainView::Helix {
+        if app.tui_page() == TuiMainView::Helix {
             self.handle_helix_terminal_mouse(event, app);
             return;
         }
@@ -3664,7 +3605,7 @@ impl TuiState {
     /// 处理 Workflow tree 选择、菜单与分区滚轮。
     ///
     /// 适用场景：主 tree、task、step tree 和 step Markdown 分别滚动。
-    fn handle_column_view_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+    fn handle_column_view_mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) {
         if self.route_chart_mouse(&event) {
             return;
         }
@@ -3755,7 +3696,7 @@ impl TuiState {
                 scroll.saturating_add(direction as usize)
             };
         };
-        if self.main_view == TuiMainView::Directory {
+        if app.tui_page() == TuiMainView::Directory {
             apply_scroll(&mut self.directory_browser.content_scroll);
         } else if event.row < self.size.1.saturating_sub(1) {
             apply_scroll(&mut self.workflow_browser.content_scroll);
@@ -3768,7 +3709,7 @@ impl TuiState {
     /// 处理 workspace terminal 的退出按钮和滚轮。
     ///
     /// 适用场景：shell scrollback 或鼠标模式程序。示例：滚轮向上 -> ScrollWorkspace(+3)。
-    fn handle_workspace_terminal_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+    fn handle_workspace_terminal_mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) {
         if let MouseEventKind::Down(button) = event.kind {
             let action = self.hit_regions.iter().rev().find_map(|region| {
                 region
@@ -3796,7 +3737,7 @@ impl TuiState {
             .is_some_and(|cache| cache.frame.terminal_scroll);
         if terminal_owns_scroll {
             app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ScrollWorkspace {
-                index: app.active_workspace,
+                index: app.active_workspace(),
                 delta,
                 pointer_cell: Some((event.column, event.row)),
             }));
@@ -3817,7 +3758,7 @@ impl TuiState {
     /// 处理 Helix 的底栏按钮、鼠标动作和滚轮。
     ///
     /// 适用场景：Helix 鼠标模式。示例：左键点击第 8 行 -> 光标定位到第 8 行。
-    fn handle_helix_terminal_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+    fn handle_helix_terminal_mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) {
         if let MouseEventKind::Down(button) = event.kind {
             let action = self.hit_regions.iter().rev().find_map(|region| {
                 region
@@ -3837,7 +3778,7 @@ impl TuiState {
             if button == MouseButton::Left && event.row < self.size.1.saturating_sub(1) {
                 self.helix_primary_mouse_down = true;
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
-                    index: app.active_workspace,
+                    index: app.active_workspace(),
                     kind: TerminalTuiMouseKind::Press,
                     column: event.column,
                     row: event.row,
@@ -3861,7 +3802,7 @@ impl TuiState {
             // 防止回归：底栏仍由外层处理，同时 PTY 鼠标状态不会卡住。
             let row = event.row.min(self.size.1.saturating_sub(2));
             app.queue_app_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
-                index: app.active_workspace,
+                index: app.active_workspace(),
                 kind,
                 column: event.column,
                 row,
@@ -3879,7 +3820,7 @@ impl TuiState {
             .is_some_and(|cache| cache.frame.terminal_scroll);
         if terminal_owns_scroll {
             app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ScrollHelix {
-                index: app.active_workspace,
+                index: app.active_workspace(),
                 delta,
                 pointer_cell: Some((event.column, event.row)),
             }));
@@ -4013,37 +3954,30 @@ impl TuiState {
     /// 处理表单字段、提交/取消与确认框鼠标点击。
     ///
     /// 适用场景：modal 已打开。示例：点击 Choice 字段 -> 选中并切到下一项。
-    fn handle_overlay_mouse(&mut self, event: MouseEvent, app: &GsdvGuiApp) {
+    fn handle_overlay_mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) {
         if event.kind != MouseEventKind::Down(MouseButton::Left) {
             return;
         }
-        let Some(mut layer) = self.layer.take() else {
+        let Some((id, LayerKind::Tui)) = app.tui_input_layer() else {
+            return;
+        };
+        let Some(layer) = app.tui_layer_mut(id) else {
             return;
         };
         let mut keep = true;
         let mut markdown_decision = None;
-        match &mut layer {
+        let form_event = match layer {
             TuiLayer::Confirm(confirm) => {
-                match confirm.handle_click(event.column, event.row, self.size) {
-                    termframe::widgets::DialogEvent::Submit => {
-                        app.queue_app_event(AppEvent::TuiAction(confirm.action.clone()));
-                        keep = false;
-                    }
-                    termframe::widgets::DialogEvent::Cancel => keep = false,
-                    termframe::widgets::DialogEvent::None => {}
-                }
+                Some(confirm.handle_click(event.column, event.row, self.size))
             }
-            TuiLayer::Form(form) => match form.handle_click(event.column, event.row, self.size) {
-                termframe::widgets::DialogEvent::Submit => match submit_form(form, app) {
-                    Ok(action) => {
-                        app.queue_app_event(AppEvent::TuiAction(action));
-                        keep = false;
-                    }
-                    Err(error) => form.error = Some(error),
-                },
-                termframe::widgets::DialogEvent::Cancel => keep = false,
-                termframe::widgets::DialogEvent::None => {}
-            },
+            TuiLayer::Form(form) => Some(form.handle_click(event.column, event.row, self.size)),
+            _ => None,
+        };
+        if let Some(event) = form_event {
+            self.finish_form_event(id, event, app);
+            return;
+        }
+        match layer {
             TuiLayer::MarkdownUnsaved { pending, x, y } => {
                 let width = 52_u16.min(self.size.0.saturating_sub(4));
                 let dialog_x = self.size.0.saturating_sub(width) / 2;
@@ -4062,8 +3996,8 @@ impl TuiState {
             }
             _ => keep = false,
         }
-        if keep {
-            self.layer = Some(layer);
+        if !keep {
+            app.overlays.remove(id);
         }
         if let Some((save, pending, x, y)) = markdown_decision {
             if save {
@@ -4090,7 +4024,7 @@ impl TuiState {
         self.workflow_browser.task_scroll = 0;
         self.workflow_browser.step_content_scroll = 0;
         app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenWorkflowTarget {
-            index: app.active_workspace,
+            index: app.active_workspace(),
             target,
         }));
         self.dirty = true;
@@ -4099,7 +4033,7 @@ impl TuiState {
     /// 执行点击区域动作或打开对应菜单。
     ///
     /// 适用场景：鼠标 Down。示例：左键 pane -> 聚焦输入目标。
-    fn apply_hit_action(&mut self, action: HitAction, x: u16, y: u16, app: &GsdvGuiApp) {
+    fn apply_hit_action(&mut self, action: HitAction, x: u16, y: u16, app: &mut GsdvGuiApp) {
         if matches!(
             action,
             HitAction::SelectWorkflow(_)
@@ -4116,7 +4050,7 @@ impl TuiState {
             .values()
             .any(MarkdownWorkbench::dirty)
         {
-            self.layer = Some(TuiLayer::MarkdownUnsaved {
+            app.open_tui_layer(TuiLayer::MarkdownUnsaved {
                 pending: Box::new(action),
                 x,
                 y,
@@ -4135,7 +4069,7 @@ impl TuiState {
                 column_index,
             } => {
                 self.focused_target = Some(target.clone());
-                let action = if self.spotlight_mode {
+                let action = if app.router.current().spotlight {
                     TuiAppAction::SelectSpotlightAgent {
                         workspace_index: target.workspace_index,
                         slot: target.slot,
@@ -4179,7 +4113,7 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::ToggleSpotlight => {
-                self.spotlight_mode = !self.spotlight_mode;
+                app.set_spotlight_route(!app.router.current().spotlight);
                 self.spotlight_rank_leader_agent_id = None;
                 self.focused_target = None;
                 self.dirty = true;
@@ -4197,37 +4131,37 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::NewWorkspace => {
-                self.layer = Some(TuiLayer::Form(workspace_path_form(false, None)));
+                app.open_tui_layer(TuiLayer::Form(workspace_path_form(false, None)));
                 self.dirty = true;
             }
             HitAction::PomodoroMenu => self.open_pomodoro_menu(x, y, app),
             HitAction::OpenSettings => {
-                self.layer = Some(TuiLayer::Form(network_settings_form(app)));
+                app.open_tui_layer(TuiLayer::Form(network_settings_form(app)));
                 self.dirty = true;
             }
             HitAction::OpenWorkflow => {
-                self.main_view = TuiMainView::Workflow;
+                app.set_tui_page(TuiMainView::Workflow);
                 self.workflow_browser.workspace_index = None;
                 self.dirty = true;
             }
             HitAction::OpenDirectory => {
-                self.main_view = TuiMainView::Directory;
+                app.set_tui_page(TuiMainView::Directory);
                 self.directory_browser.workspace_index = None;
                 self.dirty = true;
             }
             HitAction::OpenWorkspaceTerminal => {
-                self.main_view = TuiMainView::Terminal;
+                app.set_tui_page(TuiMainView::Terminal);
                 self.dirty = true;
             }
             HitAction::OpenWorkspaceHelix => {
-                self.main_view = TuiMainView::Helix;
+                app.set_tui_page(TuiMainView::Helix);
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenWorkspaceHelix {
-                    index: app.active_workspace,
+                    index: app.active_workspace(),
                 }));
                 self.dirty = true;
             }
             HitAction::ExitAuxiliaryView => {
-                self.main_view = TuiMainView::Agents;
+                app.set_tui_page(TuiMainView::Agents);
                 self.focused_target = None;
                 self.dirty = true;
             }
@@ -4247,7 +4181,7 @@ impl TuiState {
                 self.directory_browser.selected_file = None;
                 self.directory_browser.content_scroll = 0;
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ExpandOutlineDirectory {
-                    index: app.active_workspace,
+                    index: app.active_workspace(),
                     key,
                 }));
                 self.dirty = true;
@@ -4256,7 +4190,7 @@ impl TuiState {
                 self.directory_browser.selected_file = Some(path.clone());
                 self.directory_browser.content_scroll = 0;
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
-                    index: app.active_workspace,
+                    index: app.active_workspace(),
                     path,
                 }));
                 self.dirty = true;
@@ -4287,14 +4221,14 @@ impl TuiState {
                 match target {
                     Some(MarkdownWorkbenchTarget::Document(path)) => {
                         app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
-                            index: app.active_workspace,
+                            index: app.active_workspace(),
                             path,
                         }));
                     }
                     Some(MarkdownWorkbenchTarget::Workflow(target)) => {
                         app.queue_app_event(AppEvent::TuiAction(
                             TuiAppAction::OpenWorkflowTarget {
-                                index: app.active_workspace,
+                                index: app.active_workspace(),
                                 target,
                             },
                         ));
@@ -4324,13 +4258,13 @@ impl TuiState {
                 if let Some((target, text)) = request {
                     let action = match target {
                         MarkdownWorkbenchTarget::Document(path) => TuiAppAction::SaveMarkdown {
-                            index: app.active_workspace,
+                            index: app.active_workspace(),
                             path,
                             text,
                         },
                         MarkdownWorkbenchTarget::Workflow(target) => {
                             TuiAppAction::SaveWorkflowMarkdown {
-                                index: app.active_workspace,
+                                index: app.active_workspace(),
                                 target,
                                 text,
                             }
@@ -4362,16 +4296,12 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::ChartArea(_) => {}
-            HitAction::GalleryPrevious => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::MoveImageGallery(-1)));
+            HitAction::GalleryMove(id, delta) => {
+                app.queue_app_event(AppEvent::MoveImageGallery(id, delta));
                 self.dirty = true;
             }
-            HitAction::GalleryNext => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::MoveImageGallery(1)));
-                self.dirty = true;
-            }
-            HitAction::GalleryClose => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::CloseImageGallery));
+            HitAction::GalleryClose(id) => {
+                app.queue_app_event(AppEvent::CloseOverlay(id));
                 self.dirty = true;
             }
         }
@@ -4385,7 +4315,7 @@ impl TuiState {
         x: u16,
         y: u16,
         context: WorkflowMenuContext,
-        app: &GsdvGuiApp,
+        app: &mut GsdvGuiApp,
     ) {
         let mut items = vec![
             MenuItem {
@@ -4397,7 +4327,7 @@ impl TuiState {
                 action: Some(MenuAction::CopyText(context.copy_path)),
             },
         ];
-        let index = app.active_workspace;
+        let index = app.active_workspace();
         let tree = app
             .workflow_states
             .get(index)
@@ -4525,13 +4455,13 @@ impl TuiState {
                 }
             }
         }
-        self.open_menu(x, y, items);
+        self.open_menu(x, y, items, app);
     }
 
     /// 打开 workspace 右键菜单。
     ///
     /// 适用场景：rail 行右键。示例：本地 workspace -> Change directory。
-    fn open_workspace_menu(&mut self, x: u16, y: u16, app: &GsdvGuiApp, index: usize) {
+    fn open_workspace_menu(&mut self, x: u16, y: u16, app: &mut GsdvGuiApp, index: usize) {
         let Some(workspace) = app.workspaces.get(index) else {
             return;
         };
@@ -4561,13 +4491,13 @@ impl TuiState {
                 action: TuiAppAction::CloseWorkspace(index),
             }),
         });
-        self.open_menu(x, y, items);
+        self.open_menu(x, y, items, app);
     }
 
     /// 打开 Agent tab 的完整常用动作菜单。
     ///
     /// 适用场景：pane tab 或专注列表右键。示例：Stop、等级、模型、目录。
-    fn open_agent_menu(&mut self, x: u16, y: u16, app: &GsdvGuiApp, context: AgentMenuContext) {
+    fn open_agent_menu(&mut self, x: u16, y: u16, app: &mut GsdvGuiApp, context: AgentMenuContext) {
         let target = &context.target;
         let workflow_target = match &target.slot {
             AgentSlotId::Subagent(id) => app
@@ -4795,7 +4725,7 @@ impl TuiState {
             }
             items.push(menu_submenu("Layout", layout_items));
         }
-        self.open_menu(x, y, items);
+        self.open_menu(x, y, items, app);
     }
 
     /// 构造与 GUI 对齐的 Agent row/column 结构菜单。
@@ -5064,7 +4994,7 @@ impl TuiState {
     /// 打开 row/column 结构菜单。
     ///
     /// 适用场景：pane header 空白处右键。示例：新增 row/col、等分和关闭。
-    fn open_pane_menu(&mut self, x: u16, y: u16, app: &GsdvGuiApp, context: PaneMenuContext) {
+    fn open_pane_menu(&mut self, x: u16, y: u16, app: &mut GsdvGuiApp, context: PaneMenuContext) {
         let items = Self::agent_layout_structure_items(
             app,
             context.workspace_index,
@@ -5072,120 +5002,155 @@ impl TuiState {
             context.column_index,
             &context.column_id,
         );
-        self.open_menu(x, y, items);
+        self.open_menu(x, y, items, app);
     }
 
     /// 打开与 Alt 相同的番茄控制层。
     ///
     /// 适用场景：点击底栏番茄状态。示例：Work 24:00 -> 状态与操作面板。
-    fn open_pomodoro_menu(&mut self, _x: u16, _y: u16, _app: &GsdvGuiApp) {
-        self.layer = Some(TuiLayer::Pomodoro);
+    fn open_pomodoro_menu(&mut self, _x: u16, _y: u16, app: &mut GsdvGuiApp) {
+        app.open_tui_layer(TuiLayer::Pomodoro);
         self.dirty = true;
     }
 
     /// 安装一个右键菜单并选中首个可执行项。
     ///
     /// 适用场景：所有 context menu。示例：超出右边界 -> 左移。
-    fn open_menu(&mut self, x: u16, y: u16, items: Vec<MenuItem>) {
-        self.layer = Some(TuiLayer::Menu(ContextMenu::new(x, y, items)));
+    fn open_menu(&mut self, x: u16, y: u16, items: Vec<MenuItem>, app: &mut GsdvGuiApp) {
+        app.open_tui_layer(TuiLayer::Menu(ContextMenu::new(x, y, items)));
         self.dirty = true;
     }
 
     /// 处理右键菜单键盘输入。
     ///
     /// 适用场景：Up/Down/Left/Right/Enter/Esc。示例：Right -> 打开二级菜单。
-    fn handle_menu_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
-        if let Some(TuiLayer::Menu(menu)) = self.layer.take() {
+    fn handle_menu_key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) {
+        if let Some((id, LayerKind::Tui)) = app.tui_input_layer()
+            && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
+        {
+            let menu = std::mem::replace(menu, ContextMenu::new(0, 0, Vec::new()));
             let result = menu.handle_key(&key, self.size);
-            self.apply_menu_result(result, app);
+            self.apply_menu_result(id, result, app);
         }
     }
 
     /// 应用菜单交互结果：保持打开、关闭一层或执行叶子项动作。
     fn apply_menu_result(
         &mut self,
+        id: uiloop::OverlayId,
         result: termframe::widgets::MenuKey<MenuItem>,
-        app: &GsdvGuiApp,
+        app: &mut GsdvGuiApp,
     ) {
         use termframe::widgets::MenuKey;
         match result {
-            MenuKey::Open(menu) => self.layer = Some(TuiLayer::Menu(menu)),
-            MenuKey::Closed(parent) => self.layer = parent.map(TuiLayer::Menu),
-            MenuKey::Activated(item) => match item.action {
-                Some(MenuAction::Queue(action)) => {
-                    app.queue_app_event(AppEvent::TuiAction(action));
+            MenuKey::Open(menu) | MenuKey::Closed(Some(menu)) => {
+                if let Some(TuiLayer::Menu(current)) = app.tui_layer_mut(id) {
+                    *current = menu;
                 }
-                Some(MenuAction::Form(form)) => self.layer = Some(TuiLayer::Form(form)),
-                Some(MenuAction::Confirm { message, action }) => {
-                    self.layer = Some(TuiLayer::Confirm(termframe::widgets::Confirm::new(
-                        message, action,
-                    )));
+            }
+            MenuKey::Closed(None) => {
+                app.overlays.remove(id);
+            }
+            MenuKey::Activated(item) => {
+                app.overlays.remove(id);
+                match item.action {
+                    Some(MenuAction::Queue(action)) => {
+                        app.queue_app_event(AppEvent::TuiAction(action));
+                    }
+                    Some(MenuAction::Form(form)) => app.open_tui_layer(TuiLayer::Form(form)),
+                    Some(MenuAction::Confirm { message, action }) => {
+                        app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
+                            message, action,
+                        )));
+                    }
+                    Some(MenuAction::SelectWorkflow(target)) => {
+                        self.select_workflow_target(app, target);
+                    }
+                    Some(MenuAction::CopyText(text)) => {
+                        self.pending_clipboard_text = Some(text);
+                    }
+                    // 二级菜单由 Menu 自己展开，不会作为叶子项返回。
+                    Some(MenuAction::Submenu(_)) | None => {}
                 }
-                Some(MenuAction::SelectWorkflow(target)) => {
-                    self.select_workflow_target(app, target);
-                }
-                Some(MenuAction::CopyText(text)) => {
-                    self.pending_clipboard_text = Some(text);
-                }
-                // 二级菜单由 Menu 自己展开，不会作为叶子项返回。
-                Some(MenuAction::Submenu(_)) | None => {}
-            },
+            }
         }
         self.dirty = true;
     }
 
     /// 滚轮移动菜单选择。
-    fn move_menu_selection(&mut self, forward: bool) {
-        if let Some(TuiLayer::Menu(menu)) = self.layer.as_mut() {
+    fn move_menu_selection(&mut self, forward: bool, app: &mut GsdvGuiApp) {
+        if let Some((id, LayerKind::Tui)) = app.tui_input_layer()
+            && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
+        {
             menu.move_selection(forward, self.size.1);
             self.dirty = true;
         }
     }
 
-    fn handle_overlay_key(&mut self, key: KeyEvent, app: &GsdvGuiApp) {
-        let Some(mut layer) = self.layer.take() else {
-            return;
-        };
-        let mut markdown_decision = None;
-        match &mut layer {
-            TuiLayer::Confirm(confirm) => match confirm.handle_key(&key) {
-                termframe::widgets::DialogEvent::Cancel => {}
-                termframe::widgets::DialogEvent::Submit => {
-                    app.queue_app_event(AppEvent::TuiAction(confirm.action.clone()));
-                }
-                termframe::widgets::DialogEvent::None => self.layer = Some(layer),
-            },
-            TuiLayer::Form(form) => {
-                let keep = match form.handle_key(&key) {
-                    termframe::widgets::DialogEvent::Cancel => false,
-                    termframe::widgets::DialogEvent::Submit => match submit_form(form, app) {
-                        Ok(action) => {
-                            app.queue_app_event(AppEvent::TuiAction(action));
-                            false
-                        }
-                        Err(error) => {
-                            form.error = Some(error);
-                            true
-                        }
-                    },
-                    termframe::widgets::DialogEvent::None => true,
+    /// Apply the front form's submission without replacing its instance on validation failure.
+    /// Example: empty agent name -> keep the draft and display the error.
+    fn finish_form_event(
+        &mut self,
+        id: uiloop::OverlayId,
+        event: termframe::widgets::DialogEvent,
+        app: &mut GsdvGuiApp,
+    ) {
+        use termframe::widgets::DialogEvent;
+        match event {
+            DialogEvent::Submit => {
+                let action = match app.tui_layer() {
+                    Some(TuiLayer::Form(form)) => submit_form(form, app),
+                    Some(TuiLayer::Confirm(confirm)) => Ok(confirm.action.clone()),
+                    _ => return,
                 };
-                if keep {
-                    self.layer = Some(layer);
+                match action {
+                    Ok(action) => {
+                        app.overlays.remove(id);
+                        app.queue_app_event(AppEvent::TuiAction(action));
+                    }
+                    Err(error) => {
+                        if let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id) {
+                            form.error = Some(error);
+                        }
+                    }
                 }
             }
-            TuiLayer::MarkdownUnsaved { pending, x, y } => match key.code {
-                KeyCode::Char('s' | 'S') => {
-                    markdown_decision = Some((true, (**pending).clone(), *x, *y));
-                }
-                KeyCode::Char('d' | 'D') => {
-                    markdown_decision = Some((false, (**pending).clone(), *x, *y));
-                }
-                KeyCode::Esc | KeyCode::Char('c' | 'C') => {}
-                _ => self.layer = Some(layer),
-            },
-            _ => self.layer = Some(layer),
+            DialogEvent::Cancel => {
+                app.overlays.remove(id);
+            }
+            DialogEvent::None => {}
         }
+        self.dirty = true;
+    }
+
+    /// Route a key into the top native terminal dialog, e.g. Escape dismisses just its instance.
+    fn handle_overlay_key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) {
+        let Some((id, LayerKind::Tui)) = app.tui_input_layer() else {
+            return;
+        };
+        let Some(layer) = app.tui_layer_mut(id) else {
+            return;
+        };
+        let markdown_decision = match layer {
+            TuiLayer::Form(form) => {
+                let event = form.handle_key(&key);
+                self.finish_form_event(id, event, app);
+                return;
+            }
+            TuiLayer::Confirm(confirm) => {
+                let event = confirm.handle_key(&key);
+                self.finish_form_event(id, event, app);
+                return;
+            }
+            TuiLayer::MarkdownUnsaved { pending, x, y } => match key.code {
+                KeyCode::Char('s' | 'S') => Some((true, (**pending).clone(), *x, *y)),
+                KeyCode::Char('d' | 'D') => Some((false, (**pending).clone(), *x, *y)),
+                KeyCode::Esc | KeyCode::Char('c' | 'C') => None,
+                _ => return,
+            },
+            _ => return,
+        };
+        app.overlays.remove(id);
         if let Some((save, pending, x, y)) = markdown_decision {
             if save {
                 self.save_dirty_workbenches(app);
@@ -5205,7 +5170,7 @@ impl TuiState {
     /// 构建并差量写出完整字符界面。
     ///
     /// 适用场景：dirty 且到达 FPS 时间片。示例：只写变化行。
-    fn draw(&mut self, stdout: &mut Stdout, app: &GsdvGuiApp) -> Result<()> {
+    fn draw(&mut self, stdout: &mut Stdout, app: &mut GsdvGuiApp) -> Result<()> {
         let started = Instant::now();
         self.hit_regions.clear();
         for item in self.markdown_workbenches.items.values_mut() {
@@ -5229,7 +5194,7 @@ impl TuiState {
                 self.size.0,
             );
         } else {
-            match self.main_view {
+            match app.tui_page() {
                 TuiMainView::Agents => {
                     self.draw_chrome(&mut frame, app);
                     self.draw_panes(&mut frame, app);
@@ -5240,8 +5205,8 @@ impl TuiState {
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
-                        app.workflow_states.get(app.active_workspace),
-                        app.workspaces.get(app.active_workspace),
+                        app.workflow_states.get(app.active_workspace()),
+                        app.workspaces.get(app.active_workspace()),
                         &mut self.hit_regions,
                         &app.local_images,
                     );
@@ -5256,9 +5221,9 @@ impl TuiState {
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
-                        app.active_workspace,
-                        app.workspaces.get(app.active_workspace),
-                        app.documents.get(app.active_workspace),
+                        app.active_workspace(),
+                        app.workspaces.get(app.active_workspace()),
+                        app.documents.get(app.active_workspace()),
                         &mut self.hit_regions,
                         &app.local_images,
                     );
@@ -5276,8 +5241,8 @@ impl TuiState {
             self.draw_live_panel(&mut frame, app);
             self.draw_layer(&mut frame, app);
         }
-        let cursor = self
-            .layer
+        let cursor = app
+            .tui_input_layer()
             .is_none()
             .then_some(self.cursor_position)
             .flatten();
@@ -5302,7 +5267,7 @@ impl TuiState {
     fn draw_chrome(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
         let (width, height) = self.size;
         let sidebar = sidebar_width(width, self.sidebar_collapsed);
-        if !self.sidebar_collapsed && self.spotlight_mode {
+        if !self.sidebar_collapsed && app.router.current().spotlight {
             let exit_label = "[Exit]";
             let rank_label = if app.spotlight_rank_mode {
                 "[x] Rank"
@@ -5354,11 +5319,11 @@ impl TuiState {
             }
         }
 
-        let list_start = u16::from(self.spotlight_mode && !self.sidebar_collapsed);
+        let list_start = u16::from(app.router.current().spotlight && !self.sidebar_collapsed);
         let available = usize::from(height.saturating_sub(1).saturating_sub(list_start));
         if self.sidebar_collapsed {
             self.sidebar_scroll = 0;
-        } else if self.spotlight_mode {
+        } else if app.router.current().spotlight {
             let entries = app.spotlight_agents();
             self.sidebar_scroll = self
                 .sidebar_scroll
@@ -5431,7 +5396,7 @@ impl TuiState {
             {
                 let workspace = &app.workspaces[*index];
                 let y = list_start + screen_index as u16;
-                let selected = *index == app.active_workspace;
+                let selected = *index == app.active_workspace();
                 let prefix = if selected { "›" } else { " " };
                 let activity = super::app_chrome::workspace_effective_activity(workspace);
                 draw_navigation_row(
@@ -5486,7 +5451,7 @@ impl TuiState {
             right: None,
         });
         new_x = 4;
-        if !self.spotlight_mode {
+        if !app.router.current().spotlight {
             let focus_label = if compact_bottom { "[F2]" } else { "[F2 Focus]" };
             let focus_width = u16::try_from(focus_label.len()).unwrap_or(10);
             styled_overlay_text(
@@ -5708,25 +5673,25 @@ impl TuiState {
                 if compact_bottom { "[D]" } else { "[Dir]" },
                 HitAction::OpenDirectory,
                 (244, 114, 182),
-                self.main_view == TuiMainView::Directory,
+                app.tui_page() == TuiMainView::Directory,
             ),
             (
                 if compact_bottom { "[WF]" } else { "[Workflow]" },
                 HitAction::OpenWorkflow,
                 (96, 165, 250),
-                self.main_view == TuiMainView::Workflow,
+                app.tui_page() == TuiMainView::Workflow,
             ),
             (
                 if compact_bottom { "[T]" } else { "[Terminal]" },
                 HitAction::OpenWorkspaceTerminal,
                 (45, 212, 191),
-                self.main_view == TuiMainView::Terminal,
+                app.tui_page() == TuiMainView::Terminal,
             ),
             (
                 if compact_bottom { "[H]" } else { "[Helix]" },
                 HitAction::OpenWorkspaceHelix,
                 (192, 132, 252),
-                self.main_view == TuiMainView::Helix,
+                app.tui_page() == TuiMainView::Helix,
             ),
             (
                 if compact_bottom { "[S]" } else { "[Settings]" },
@@ -5761,7 +5726,7 @@ impl TuiState {
         }
         let workspace_name = app
             .workspaces
-            .get(app.active_workspace)
+            .get(app.active_workspace())
             .map(|workspace| workspace.name.as_str())
             .unwrap_or("workspace");
         let available = self.size.0.saturating_sub(x).saturating_sub(10);
@@ -6064,10 +6029,10 @@ impl TuiState {
     ///
     /// 适用场景：普通多 pane 布局。示例：两列之间显示青色竖线并可左右拖动。
     fn draw_splitters(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
-        if self.spotlight_mode || self.visible_panes.len() < 2 {
+        if app.router.current().spotlight || self.visible_panes.len() < 2 {
             return;
         }
-        let workspace_index = app.active_workspace;
+        let workspace_index = app.active_workspace();
         let focused_color = self.focused_pane_border_color(app);
         let mut rows = BTreeMap::<usize, Vec<PaneLayout>>::new();
         for pane in self.visible_panes.clone() {
@@ -6246,33 +6211,48 @@ impl TuiState {
         }
     }
 
-    /// 绘制唯一覆盖层，避免菜单、表单和番茄状态互相叠加。
-    ///
-    /// 适用场景：每次 frame 的最后一步。示例：Rest 覆盖所有普通内容。
-    fn draw_layer(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
-        let Some(layer) = self.layer.as_mut() else {
-            return;
-        };
-        match layer {
-            TuiLayer::Menu(menu) => {
-                menu.draw(frame, self.size, &termframe::widgets::MenuTheme::default());
+    /// Paint terminal-visible instances bottom to top, e.g. leave the current form behind the gallery.
+    fn draw_layer(&mut self, frame: &mut [RenderLine], app: &mut GsdvGuiApp) {
+        let layers: Vec<_> = app.tui_layers().collect();
+        for (id, kind) in layers {
+            self.hit_regions.clear();
+            match kind {
+                LayerKind::ImageGallery => {
+                    self.draw_image_gallery(frame, app);
+                    continue;
+                }
+                LayerKind::Pomodoro => {
+                    draw_pomodoro_rest_screen(frame, self.size, app);
+                    continue;
+                }
+                LayerKind::LivePanel => {
+                    self.draw_live_panel_modal(frame, app);
+                    continue;
+                }
+                _ => {}
             }
-            TuiLayer::Confirm(confirm) => {
-                confirm.draw(frame, self.size, termframe::widgets::dialog::DIALOG_STYLE);
-            }
-            TuiLayer::Form(form) => {
-                form.draw(frame, self.size, termframe::widgets::dialog::DIALOG_STYLE);
-            }
-            TuiLayer::Pomodoro => draw_pomodoro_panel(frame, self.size, app),
-            TuiLayer::Rest => draw_pomodoro_rest_screen(frame, self.size, app),
-            TuiLayer::Gallery => self.draw_image_gallery(frame, app),
-            TuiLayer::MarkdownUnsaved { .. } => {
-                let width = 52_u16.min(self.size.0.saturating_sub(4));
-                let x = self.size.0.saturating_sub(width) / 2;
-                let y = self.size.1.saturating_sub(6) / 2;
-                draw_box(frame, x, y, width, 6, "Unsaved Markdown");
-                overlay_text(frame, y + 2, x + 2, "Save changes before switching?");
-                overlay_text(frame, y + 4, x + 2, "[Save]  [Discard]  [Cancel]");
+            let Some(layer) = app.tui_layer_mut(id) else {
+                continue;
+            };
+            match layer {
+                TuiLayer::Menu(menu) => {
+                    menu.draw(frame, self.size, &termframe::widgets::MenuTheme::default());
+                }
+                TuiLayer::Confirm(confirm) => {
+                    confirm.draw(frame, self.size, termframe::widgets::dialog::DIALOG_STYLE);
+                }
+                TuiLayer::Form(form) => {
+                    form.draw(frame, self.size, termframe::widgets::dialog::DIALOG_STYLE);
+                }
+                TuiLayer::Pomodoro => draw_pomodoro_panel(frame, self.size, app),
+                TuiLayer::MarkdownUnsaved { .. } => {
+                    let width = 52_u16.min(self.size.0.saturating_sub(4));
+                    let x = self.size.0.saturating_sub(width) / 2;
+                    let y = self.size.1.saturating_sub(6) / 2;
+                    draw_box(frame, x, y, width, 6, "Unsaved Markdown");
+                    overlay_text(frame, y + 2, x + 2, "Save changes before switching?");
+                    overlay_text(frame, y + 4, x + 2, "[Save]  [Discard]  [Cancel]");
+                }
             }
         }
     }
@@ -6281,6 +6261,9 @@ impl TuiState {
     ///
     /// 适用场景：socket 连续推图。示例：保持当前图并显示新图计数。
     fn draw_image_gallery(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
+        let Some((id, gallery)) = app.image_gallery() else {
+            return;
+        };
         let width = self.size.0.saturating_sub(4).max(24);
         let height = self.size.1.saturating_sub(4).max(10);
         let x = self.size.0.saturating_sub(width) / 2;
@@ -6288,10 +6271,10 @@ impl TuiState {
         draw_box(frame, x, y, width, height, "Image Gallery");
         let controls = format!(
             "[<]  {}/{}  [>]  [Close]{}",
-            app.image_gallery.current.saturating_add(1),
-            app.image_gallery.paths.len(),
-            if app.image_gallery.unseen > 0 {
-                format!("  +{} new", app.image_gallery.unseen)
+            gallery.current.saturating_add(1),
+            gallery.paths.len(),
+            if gallery.unseen > 0 {
+                format!("  +{} new", gallery.unseen)
             } else {
                 String::new()
             }
@@ -6304,7 +6287,7 @@ impl TuiState {
                 width: 3,
                 height: 1,
             },
-            left: Some(HitAction::GalleryPrevious),
+            left: Some(HitAction::GalleryMove(id, -1)),
             right: None,
         });
         self.hit_regions.push(HitRegion {
@@ -6314,7 +6297,7 @@ impl TuiState {
                 width: 3,
                 height: 1,
             },
-            left: Some(HitAction::GalleryNext),
+            left: Some(HitAction::GalleryMove(id, 1)),
             right: None,
         });
         self.hit_regions.push(HitRegion {
@@ -6324,10 +6307,10 @@ impl TuiState {
                 width: 7,
                 height: 1,
             },
-            left: Some(HitAction::GalleryClose),
+            left: Some(HitAction::GalleryClose(id)),
             right: None,
         });
-        let Some(path) = app.image_gallery.paths.get(app.image_gallery.current) else {
+        let Some(path) = gallery.paths.get(gallery.current) else {
             return;
         };
         overlay_text(
@@ -6366,12 +6349,12 @@ impl TuiState {
         for (target, text) in requests {
             let action = match target {
                 MarkdownWorkbenchTarget::Document(path) => TuiAppAction::SaveMarkdown {
-                    index: app.active_workspace,
+                    index: app.active_workspace(),
                     path,
                     text,
                 },
                 MarkdownWorkbenchTarget::Workflow(target) => TuiAppAction::SaveWorkflowMarkdown {
-                    index: app.active_workspace,
+                    index: app.active_workspace(),
                     target,
                     text,
                 },
@@ -6389,7 +6372,7 @@ impl TuiState {
     /// 保存回显全部成功后执行被延迟的导航。
     ///
     /// 适用场景：未保存确认选择 Save。示例：保存失败 -> 保留原视图和草稿。
-    fn finish_pending_markdown_navigation(&mut self, app: &GsdvGuiApp) {
+    fn finish_pending_markdown_navigation(&mut self, app: &mut GsdvGuiApp) {
         let Some(pending) = self.pending_markdown_navigation.as_ref() else {
             return;
         };

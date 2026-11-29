@@ -8,23 +8,19 @@ use super::*;
 /// 解析一帧 egui 原生输入，产出可进入 AppEvent drain 的具体事件。
 pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec<AppEvent> {
     let mut events = Vec::new();
-    let mut terminal_input_suppressed = request.active_app_dialog_open
-        || request.active_reviewer_dialog_open
-        || request.extra_tools_open;
+    let layer_kind = request.input_layer.map(|(_, kind)| kind);
+    let mut terminal_input_suppressed = !matches!(layer_kind, None | Some(LayerKind::Terminal));
     let agent_escape_pressed = request.active_agent_busy
         && request.terminal_input_target == Some(TerminalSurfaceKind::Agent)
         && request.input.key_pressed(egui::Key::Escape);
     let agent_escape_debug = std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some();
     if agent_escape_debug && agent_escape_pressed {
         eprintln!(
-            "[gsdv][agent-esc][input-snapshot] workspace={} slot={:?} wants_keyboard_input={} app_dialog={} reviewer_dialog={} extra_tools={} notifications={} target={:?} kitty={}",
+            "[gsdv][agent-esc][input-snapshot] workspace={} slot={:?} wants_keyboard_input={} input_layer={:?} target={:?} kitty={}",
             request.active_workspace,
             request.active_agent_slot,
             request.wants_keyboard_input,
-            request.active_app_dialog_open,
-            request.active_reviewer_dialog_open,
-            request.extra_tools_open,
-            request.notifications_open,
+            request.input_layer,
             request.terminal_input_target,
             request.terminal_kitty_keyboard_protocol,
         );
@@ -42,6 +38,28 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         events.push(AppEvent::PomodoroInputDetected);
     }
 
+    if request.input_layer.is_none() {
+        // 同一帧可能包含多次侧键和文字输入。逐个读取按下事件，保留侧键顺序和本帧键盘输入。
+        for event in &request.input.events {
+            if let egui::Event::PointerButton {
+                button,
+                pressed: true,
+                ..
+            } = event
+            {
+                match button {
+                    egui::PointerButton::Extra1 => {
+                        events.push(AppEvent::NavigateHistory { forward: false })
+                    }
+                    egui::PointerButton::Extra2 => {
+                        events.push(AppEvent::NavigateHistory { forward: true })
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     match input_runtime_keyboard_action(&request) {
         InputRuntimeKeyboardAction::Command(command) => {
             terminal_input_suppressed = true;
@@ -51,7 +69,18 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
                     command
                 );
             }
-            events.push(AppEvent::InputUiCommand(command));
+            if matches!(command, UiCommand::CloseTopLayer)
+                && let Some((id, _)) = request.input_layer
+            {
+                // 下个 drain 可能已打开新弹层，迟到的 Escape 只能关闭输入时命中的实例。
+                events.push(AppEvent::CloseOverlay(id));
+            } else {
+                events.push(AppEvent::InputUiCommand(command));
+            }
+        }
+        InputRuntimeKeyboardAction::MoveImageGallery(id, delta) => {
+            terminal_input_suppressed = true;
+            events.push(AppEvent::MoveImageGallery(id, delta));
         }
         InputRuntimeKeyboardAction::ReviewerDiff(action) => {
             terminal_input_suppressed = true;
@@ -59,9 +88,10 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         }
         InputRuntimeKeyboardAction::LivePanel(command) => {
             terminal_input_suppressed = true;
-            events.push(AppEvent::Panel(crate::gui::panel::host::PanelAppEvent::Ui(
+            events.push(GsdvGuiApp::live_panel_command_event(
+                request.input_layer.map(|(id, _)| id),
                 command,
-            )));
+            ));
         }
         InputRuntimeKeyboardAction::LivePanelScroll(panel, scroll) => {
             terminal_input_suppressed = true;
@@ -80,8 +110,6 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
 
     if !terminal_input_suppressed
         && !request.terminal_surface_owns_input
-        && !request.notifications_open
-        && !request.reviewer_helix_open
         && !request.wants_keyboard_input
         && let Some(target) = request.terminal_input_target
     {
@@ -127,6 +155,8 @@ enum InputRuntimeKeyboardAction {
     Command(UiCommand),
     /// 解析出 reviewer diff 动作。
     ReviewerDiff(crate::gui::diff_viewer::DiffViewerAction),
+    /// Move the gallery that received the key. Example: Right -> next image.
+    MoveImageGallery(uiloop::OverlayId, isize),
     /// 解析出 Live Panel 操作。
     LivePanel(crate::gui::panel::host::PanelUiCommand),
     /// Live Panel 键盘滚动（面板 id、动作；视图层，不经过面板模型）。
@@ -139,8 +169,22 @@ enum InputRuntimeKeyboardAction {
 
 /// 按当前 UI route 快照解析键盘输入。
 fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeKeyboardAction {
+    let layer_kind = request.input_layer.map(|(_, kind)| kind);
     let input = &request.input;
+    if let Some((id, LayerKind::ImageGallery)) = request.input_layer {
+        if input.key_pressed(egui::Key::Escape) {
+            return InputRuntimeKeyboardAction::Command(UiCommand::CloseTopLayer);
+        }
+        if input.key_pressed(egui::Key::ArrowLeft) {
+            return InputRuntimeKeyboardAction::MoveImageGallery(id, -1);
+        }
+        if input.key_pressed(egui::Key::ArrowRight) {
+            return InputRuntimeKeyboardAction::MoveImageGallery(id, 1);
+        }
+        return InputRuntimeKeyboardAction::SuppressTerminalInput;
+    }
     let recent_markdown_shortcut = input.key_pressed(egui::Key::F1);
+
     let recent_agent_helix_targets_shortcut =
         command_or_alt_shortcut_modifier(input.modifiers) && input.key_pressed(egui::Key::D);
     if request.recent_markdown_dialog_open && recent_markdown_shortcut {
@@ -149,7 +193,10 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
     if request.recent_agent_helix_targets_dialog_open && recent_agent_helix_targets_shortcut {
         return InputRuntimeKeyboardAction::Command(UiCommand::ToggleRecentAgentHelixTargets);
     }
-    if request.active_app_dialog_open || request.active_reviewer_dialog_open {
+    if matches!(
+        layer_kind,
+        Some(LayerKind::App | LayerKind::Quick | LayerKind::Reviewer)
+    ) {
         if request.workflow_quick_dialog_open
             && input.modifiers.command
             && input.key_pressed(egui::Key::S)
@@ -184,7 +231,7 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         }
         return InputRuntimeKeyboardAction::SuppressTerminalInput;
     }
-    if request.extra_tools_open {
+    if layer_kind == Some(LayerKind::ExtraTools) {
         if input.key_pressed(egui::Key::Escape) {
             return InputRuntimeKeyboardAction::Command(UiCommand::CloseTopLayer);
         }
@@ -195,10 +242,10 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
         }
         return InputRuntimeKeyboardAction::SuppressTerminalInput;
     }
-    if request.outline_visible && recent_markdown_shortcut {
+    if layer_kind.is_none() && request.outline_visible && recent_markdown_shortcut {
         return InputRuntimeKeyboardAction::Command(UiCommand::ToggleRecentMarkdownOutline);
     }
-    if request.notifications_open {
+    if layer_kind == Some(LayerKind::Notifications) {
         if text_edit_pre_global_shortcut_consumed(input, request.wants_keyboard_input) {
             return InputRuntimeKeyboardAction::SuppressTerminalInput;
         }
@@ -209,25 +256,26 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
             .map(InputRuntimeKeyboardAction::Command)
             .unwrap_or(InputRuntimeKeyboardAction::SuppressTerminalInput);
     }
-    if request.reviewer_helix_open {
+    if layer_kind == Some(LayerKind::Helix) {
         return read_terminal_drawer_command(input, TerminalDrawerCommandScope::Helix)
             .map(InputRuntimeKeyboardAction::Command)
             .unwrap_or(InputRuntimeKeyboardAction::SuppressTerminalInput);
     }
-    if request.workspace_terminal_open
+    if layer_kind == Some(LayerKind::Terminal)
         && let Some(command) =
             read_terminal_drawer_command(input, TerminalDrawerCommandScope::Workspace)
     {
         return InputRuntimeKeyboardAction::Command(command);
     }
-    if request.workspace_terminal_open {
+    if layer_kind == Some(LayerKind::Terminal) {
         // 触发条件：workspace terminal 抽屉打开时，egui 仍能看到快捷键。
         // 不能继续走全局快捷键：终端界面只归 app 处理 T/W。
         // 防止回归：M/N/X/数字切换等快捷键抢走终端输入。
         return InputRuntimeKeyboardAction::None;
     }
     // Live Panel 是 workspace route 上的一层：modal 可见时接管键盘，否则只取 F3 / F4 / F6。
-    if let Some(panel) = request.live_panel.as_ref()
+    if matches!(layer_kind, None | Some(LayerKind::LivePanel))
+        && let Some(panel) = request.live_panel.as_ref()
         && let Some(key) = crate::gui::live_panel::read_live_panel_key(input, panel)
     {
         return match key {
@@ -273,11 +321,7 @@ fn input_runtime_workspace_route_action(
             }
             if request.center_mode == CenterMode::Agent
                 && extra_tools_shortcut_pressed(input)
-                && !request.workspace_terminal_open
-                && !request.reviewer_helix_open
-                && !request.notifications_open
-                && !request.active_app_dialog_open
-                && !request.active_reviewer_dialog_open
+                && request.input_layer.is_none()
             {
                 return InputRuntimeKeyboardAction::Command(UiCommand::ToggleExtraTools);
             }
@@ -787,4 +831,20 @@ fn ctrl_workspace_shortcut_modifier(modifiers: egui::Modifiers) -> bool {
         && !modifiers.shift
         && !modifiers.alt
         && !modifiers.mac_cmd
+}
+
+impl GsdvGuiApp {
+    /// Publish modifier-only input even when the backend emits no key event.
+    /// Example: release Alt in fullscreen -> remove the actions on the next drain.
+    pub(super) fn enqueue_workspace_action_visibility(&self, ctx: &egui::Context) {
+        let route = self.router.current();
+        let has_actions = route.spotlight
+            || (self.app_fullscreen
+                && !self.workspaces.is_empty()
+                && route.route == Route::Workspace);
+        let visible = has_actions && ctx.input(|input| input.focused && input.modifiers.alt);
+        if visible != self.layer_id(LayerKind::WorkspaceActions).is_some() {
+            self.queue_app_event(AppEvent::SetWorkspaceActionsVisible(visible));
+        }
+    }
 }

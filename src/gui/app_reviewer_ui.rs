@@ -12,7 +12,7 @@ impl GsdvGuiApp {
             let available = ui.available_size();
             let scroll_to_row = self
                 .reviewer_diff_scroll_targets
-                .get_mut(self.active_workspace)
+                .get_mut(self.router.current().workspace_index)
                 .and_then(Option::take);
             let snapshot = self.reviewer_snapshot_for_paint();
             let reviewer_scripts = &self.reviewer_scripts.scripts;
@@ -139,7 +139,7 @@ impl GsdvGuiApp {
                                 adapter.click_row_light(column, row, commit_row_budget);
                             let snapshot = adapter.snapshot().clone();
                             if let Some(snapshot_slot) =
-                                self.reviewer_snapshots.get_mut(self.active_workspace)
+                                self.reviewer_snapshots.get_mut(self.router.current().workspace_index)
                             {
                                 *snapshot_slot = Some(snapshot);
                             }

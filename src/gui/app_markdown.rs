@@ -101,7 +101,7 @@ impl GsdvGuiApp {
                                     let preview_width = (ui.available_width() - 4.0).max(80.0);
                                     let preview_height = ui.available_height().max(120.0);
                                     let theme_mode = app.theme_mode;
-                                    let document_index = app.active_workspace;
+                                    let document_index = app.active_workspace();
                                     let mut chart_commands = Vec::new();
                                     let mut chart_next_frame = None;
                                     let next_scroll_y = ui.scope(|ui| {
@@ -242,9 +242,8 @@ impl GsdvGuiApp {
                                 let editor_font = effective_editor_font_id(&app.font_settings);
                                 let editor_interactive = !app.suppress_editor_input
                                     && app.center_surface_accepts_keyboard_input();
-                                let workspace_index = app.active_workspace;
+                                let workspace_index = app.active_workspace();
                                 let mut document_changed = false;
-                                let mut editor_ime_repaint = false;
                                 let mut edited_path = None;
                                 let offset_y = if let Some(document) = app.active_document_mut() {
                                     let editor_width = ui.available_width().max(80.0);
@@ -263,65 +262,45 @@ impl GsdvGuiApp {
                                         .show(ui, |ui| {
                                             ui.set_width(editor_width);
                                             ui.set_max_width(editor_width);
-                                            // 触发条件：中文 IME commit 让 TextEdit 状态变化但文本没变。
-                                            // 不能只看 response.changed：它不等价于已插入文本。
-                                            // 防止 Markdown editor 中文提交被 fallback 误判为已处理。
-                                            let text_before_ime =
-                                                Self::markdown_editor_has_ime_commit(ui)
-                                                    .then(|| document.text.clone());
                                             let gutter_width =
                                                 editor_line_number_gutter_width(&document.text);
                                             let text_width =
                                                 (editor_width - gutter_width - 8.0).max(80.0);
-                                            let mut editor_output = ui
+                                            document_changed = ui
                                                 .horizontal_top(|ui| {
                                                     let gutter_rect =
                                                         reserve_editor_line_number_gutter(
                                                             ui,
                                                             gutter_width,
                                                         );
-                                                    let editor_output = egui::TextEdit::multiline(
+                                                    let id = ui.make_persistent_id(editor_id);
+                                                    let output = document.editor.show(
+                                                        ui,
+                                                        id,
                                                         &mut document.text,
-                                                    )
-                                                    .id_salt(editor_id)
-                                                    .font(editor_font.clone())
-                                                    .text_color(theme::markdown_text())
-                                                    .desired_width(text_width)
-                                                    .desired_rows(24)
-                                                    .lock_focus(true)
-                                                    .interactive(editor_interactive)
-                                                    .show(ui);
+                                                        |edit| {
+                                                            edit.font(editor_font.clone())
+                                                                .text_color(theme::markdown_text())
+                                                                .desired_width(text_width)
+                                                                .desired_rows(24)
+                                                                .lock_focus(true)
+                                                                .interactive(editor_interactive)
+                                                        },
+                                                    );
                                                     stabilize_text_edit_ime_output(
                                                         ui,
-                                                        &editor_output,
+                                                        &output.edit,
                                                         &editor_font,
                                                     );
                                                     paint_editor_line_number_gutter(
                                                         ui,
                                                         gutter_rect,
-                                                        &editor_output,
+                                                        &output.edit,
                                                         editor_font.clone(),
                                                     );
-                                                    editor_output
+                                                    output.text_changed
                                                 })
                                                 .inner;
-                                            let text_changed = editor_output.response.changed();
-                                            let text_unchanged_after_edit = text_before_ime
-                                                .as_deref()
-                                                .is_some_and(|before| before == document.text);
-                                            let editor_ime_dirty =
-                                                Self::apply_markdown_editor_ime_commit_fallback(
-                                                    ui,
-                                                    &mut editor_output.state,
-                                                    &editor_output.response,
-                                                    text_unchanged_after_edit,
-                                                    &mut document.text,
-                                                );
-                                            document_changed = text_changed || editor_ime_dirty;
-                                            document.dirty_cache.set(None);
-                                            if editor_ime_dirty {
-                                                editor_ime_repaint = true;
-                                            }
                                         });
                                     let max_scroll_y = markdown_scroll_max_y(
                                         output.content_size.y,
@@ -331,10 +310,8 @@ impl GsdvGuiApp {
                                     let offset_y =
                                         output.state.clamped_offset().y.min(max_scroll_y);
                                     if document_changed {
+                                        document.invalidate_dirty();
                                         edited_path = document.path.clone();
-                                    }
-                                    if editor_ime_repaint {
-                                        app.pending_input_repaint = true;
                                     }
                                     offset_y
                                 } else {
@@ -387,7 +364,7 @@ impl GsdvGuiApp {
         let mut next_scroll_y = scroll_y;
         let mut target_scroll_y = None;
         let mut collapse_outline = false;
-        let active_workspace = self.active_workspace;
+        let active_workspace = self.active_workspace();
         StripBuilder::new(ui)
             .size(Size::exact(outline_width))
             .size(Size::exact(8.0))

@@ -1,4 +1,5 @@
 //! Native egui components based on the Ant Design desktop system.
+#![doc = include_str!("../docs/overlay-stack.md")]
 
 #[cfg(feature = "gallery")]
 extern crate self as egui_antd;

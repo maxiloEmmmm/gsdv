@@ -6,24 +6,6 @@
 use super::*;
 
 impl GsdvGuiApp {
-    pub(super) fn open_reviewer_route(&mut self) {
-        let Some(workspace) = self.current_workspace_mut() else {
-            return;
-        };
-        workspace.previous_center_mode = workspace.center_mode;
-        workspace.route = Route::Reviewer;
-        self.persist_workspaces();
-        self.ensure_active_reviewer();
-    }
-
-    pub(super) fn exit_reviewer_route(&mut self) {
-        if let Some(workspace) = self.current_workspace_mut() {
-            workspace.route = Route::Workspace;
-            workspace.center_mode = workspace.previous_center_mode;
-        }
-        self.persist_workspaces();
-    }
-
     /// Switches to the next Busy workspace and skips idle or unknown tabs.
     pub(super) fn switch_active_workspace_forward(&mut self) {
         self.switch_workspace_by_activity(true);
@@ -53,13 +35,13 @@ impl GsdvGuiApp {
         }
         let position = candidates
             .iter()
-            .position(|index| *index == self.active_workspace);
+            .position(|index| *index == self.active_workspace());
         let next = match position {
             Some(position) => candidates.get((position + 1) % candidates.len()).copied(),
             None => candidates
                 .iter()
                 .copied()
-                .find(|index| *index > self.active_workspace)
+                .find(|index| *index > self.active_workspace())
                 .or_else(|| candidates.first().copied()),
         };
         if let Some(next) = next {
@@ -67,18 +49,40 @@ impl GsdvGuiApp {
         }
     }
 
-    pub(super) fn handle_workspace_rail_action(
+    /// 消费按路径绑定的工作区操作。例：前一项已关闭，点击的工作区仍能正确切换。
+    pub(super) fn handle_workspace_action(
         &mut self,
         ctx: &egui::Context,
-        action: WorkspaceRailAction,
+        path: &Path,
+        action: WorkspaceAction,
     ) {
+        let Some(index) = self
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.path == path)
+        else {
+            return;
+        };
         match action {
-            WorkspaceRailAction::Switch(index) => self.switch_workspace(index),
-            WorkspaceRailAction::ToggleFocus(index) => self.toggle_workspace_focus(index),
-            WorkspaceRailAction::ToggleFocusFilter => self.toggle_workspace_focus_filter(),
-            WorkspaceRailAction::Close(index) => self.request_close_workspace(index),
-            WorkspaceRailAction::ChangeDirectory(index) => {
+            WorkspaceAction::Switch => self.switch_workspace(index),
+            WorkspaceAction::ToggleFocus => self.toggle_workspace_focus(index),
+            WorkspaceAction::Close => self.request_close_workspace(index),
+            WorkspaceAction::ChangeDirectory => {
                 self.change_workspace_directory_from_dialog(ctx, index)
+            }
+            WorkspaceAction::SetMode(mode) => {
+                self.set_workspace_mode(index, mode);
+                self.persist_workspaces();
+            }
+            WorkspaceAction::ExitReviewer => {
+                if self.router.current().workspace_index == index {
+                    self.exit_reviewer_route();
+                } else if self.workspaces[index].route == Route::Reviewer {
+                    // 点击后活动工作区已切换，只更新原工作区的恢复页。
+                    let mode = self.workspaces[index].center_mode;
+                    self.replace_workspace_page(index, Route::Workspace, mode);
+                    self.persist_workspaces();
+                }
             }
         }
     }
@@ -115,7 +119,7 @@ impl GsdvGuiApp {
         }
         if self
             .workspaces
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .is_some_and(|workspace| workspace.focused)
         {
             return;
@@ -240,7 +244,6 @@ impl GsdvGuiApp {
         self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
         self.reviewer_adapters.push(None);
         self.reviewer_snapshots.push(None);
-        self.reviewer_dialogs.push(None);
         self.reviewer_diff_scroll_targets.push(None);
         self.reviewer_diff_selected_rows.push(None);
         self.terminal_hosts.push(WorkspaceTerminalHosts::default());
@@ -250,19 +253,23 @@ impl GsdvGuiApp {
             AgentSlotId::Main,
             AgentBusyWatchdogState::default(),
         )]));
-        self.workspace_terminal_drawers.push(false);
-        self.reviewer_helix_drawers.push(false);
         self.pending_agent_theme_restarts.push(None);
         self.documents.push(DocumentState::default());
-        self.app_dialogs.push(None);
-        self.workflow_quick_overlay_dialogs.push(None);
-        self.global_app_dialog = None;
+        self.overlays
+            .retain(|_, entry| entry.owner.is_some() || entry.layer.kind() != LayerKind::App);
         self.outline_tree_rects.push(None);
         self.outline_favorites_only.push(false);
         self.outline_panel_tabs.push(OutlinePanelTab::Outline);
         self.workflow_states.push(WorkflowUiState::default());
         self.memo_save_errors.push(None);
-        self.active_workspace = self.workspaces.len().saturating_sub(1);
+        let index = self.workspaces.len() - 1;
+        if index == 0 {
+            // 从空窗口打开首个工作区时，用它替换启动占位页。
+            self.router
+                .replace(self.remembered_workspace_route(index));
+        } else {
+            self.activate_workspace_route(index);
+        }
         self.ensure_active_workspace_visible();
         self.mark_extra_tools_scan_due();
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
@@ -345,9 +352,11 @@ impl GsdvGuiApp {
                     self.switch_workspace(existing_index);
                     return;
                 }
+                self.overlays
+                    .retain(|_, entry| entry.owner.as_ref() != Some(&old_path));
                 self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
-                self.active_workspace = index;
+                self.activate_workspace_route(index);
                 self.mark_extra_tools_scan_due();
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                 self.sync_fs_watches();
@@ -398,9 +407,6 @@ impl GsdvGuiApp {
         if let Some(snapshot) = self.reviewer_snapshots.get_mut(index) {
             *snapshot = None;
         }
-        if let Some(dialog) = self.reviewer_dialogs.get_mut(index) {
-            *dialog = None;
-        }
         if let Some(target) = self.reviewer_diff_scroll_targets.get_mut(index) {
             *target = None;
         }
@@ -425,23 +431,11 @@ impl GsdvGuiApp {
             }
             *watchdogs = next;
         }
-        if let Some(open) = self.workspace_terminal_drawers.get_mut(index) {
-            *open = false;
-        }
-        if let Some(open) = self.reviewer_helix_drawers.get_mut(index) {
-            *open = false;
-        }
         if let Some(restart) = self.pending_agent_theme_restarts.get_mut(index) {
             *restart = None;
         }
         if let Some(document) = self.documents.get_mut(index) {
             *document = DocumentState::default();
-        }
-        if let Some(dialog) = self.app_dialogs.get_mut(index) {
-            *dialog = None;
-        }
-        if let Some(dialog) = self.workflow_quick_overlay_dialogs.get_mut(index) {
-            *dialog = None;
         }
         if let Some(rect) = self.outline_tree_rects.get_mut(index) {
             *rect = None;
@@ -524,9 +518,9 @@ impl GsdvGuiApp {
                     .position(|workspace| workspace.path == workspace_path)
             })
         else {
-            self.set_active_app_dialog(None);
             return;
         };
+        self.forget_workspace_overlays(index, &workspace_path);
         self.workspaces.remove(index);
         // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
         self.close_workspace_panels(&workspace_path);
@@ -535,43 +529,31 @@ impl GsdvGuiApp {
         self.pending_reviewer_adapter_tasks.clear();
         self.reviewer_git_data_in_flight.clear();
         self.pending_reviewer_git_data_budget.clear();
-        self.reviewer_dialogs.remove(index);
         self.reviewer_diff_scroll_targets.remove(index);
         self.reviewer_diff_selected_rows.remove(index);
         self.terminal_hosts.remove(index);
         self.recent_agent_helix_targets.remove(index);
         self.active_agent_slots.remove(index);
         self.agent_busy_watchdogs.remove(index);
-        self.workspace_terminal_drawers.remove(index);
-        self.reviewer_helix_drawers.remove(index);
         self.pending_agent_theme_restarts.remove(index);
         self.documents.remove(index);
-        self.app_dialogs.remove(index);
-        self.workflow_quick_overlay_dialogs.remove(index);
         self.outline_tree_rects.remove(index);
         self.outline_favorites_only.remove(index);
         self.outline_panel_tabs.remove(index);
         self.workflow_states.remove(index);
         self.memo_save_errors.remove(index);
-        if self.workspaces.is_empty() {
-            self.active_workspace = 0;
-        } else if self.active_workspace == index {
-            self.active_workspace = index.saturating_sub(1).min(self.workspaces.len() - 1);
-        } else if self.active_workspace > index {
-            self.active_workspace = self.active_workspace.saturating_sub(1);
-        }
+        self.forget_closed_workspace(index);
         self.ensure_active_workspace_visible();
         self.mark_extra_tools_scan_due();
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
         self.sync_fs_watches();
         self.persist_workspaces();
-        self.set_active_app_dialog(None);
     }
 
     pub(super) fn switch_workspace(&mut self, index: usize) {
-        if index < self.workspaces.len() && index != self.active_workspace {
+        if index < self.workspaces.len() && index != self.active_workspace() {
             self.clear_agent_input_translation_state();
-            self.active_workspace = index;
+            self.activate_workspace_route(index);
             self.mark_extra_tools_scan_due();
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
             self.persist_workspaces();
@@ -594,7 +576,7 @@ impl GsdvGuiApp {
     ///
     /// Example: focused column tabs `[a, b]` and `slot_index = 1` selects `b`.
     fn select_focused_agent_column_slot_by_index(&mut self, slot_index: usize) -> bool {
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         let Some(workspace) = self.workspaces.get_mut(index) else {
             return false;
         };
@@ -641,7 +623,7 @@ impl GsdvGuiApp {
     /// Example: no focused column and `slot_index = 1` selects the first
     /// workspace subagent when it exists.
     fn select_workspace_agent_slot_by_index(&mut self, slot_index: usize) {
-        let Some(workspace) = self.workspaces.get(self.active_workspace) else {
+        let Some(workspace) = self.workspaces.get(self.active_workspace()) else {
             return;
         };
         let slot = match slot_index {
@@ -664,11 +646,16 @@ impl GsdvGuiApp {
         if slot_index > 0 && slot == AgentSlotId::Main {
             return;
         }
-        if let Some(active) = self.active_agent_slots.get_mut(self.active_workspace) {
+        if let Some(active) = self
+            .active_agent_slots
+            .get_mut(self.router.current().workspace_index)
+        {
             *active = slot.clone();
         }
         let column_slot = slot.to_column_slot();
-        if let Some(workspace) = self.workspaces.get_mut(self.active_workspace)
+        if let Some(workspace) = self
+            .workspaces
+            .get_mut(self.router.current().workspace_index)
             && let Some(column) = workspace
                 .agent_rows
                 .iter_mut()

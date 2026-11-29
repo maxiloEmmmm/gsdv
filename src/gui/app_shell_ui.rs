@@ -8,10 +8,11 @@ use super::*;
 impl GsdvGuiApp {
     pub(super) fn bottom_bar(&mut self, ui: &mut Ui) {
         let language = self.app_language;
-        let (workspace_name, mode, file_label, center_mode) = self
+        let center_mode = self.router.current().center_mode();
+        let (workspace_name, mode, file_label) = self
             .current_workspace()
             .map(|workspace| {
-                let mode = match workspace.center_mode {
+                let mode = match center_mode {
                     CenterMode::Agent => "Agent",
                     CenterMode::Terminal => "Agent",
                     CenterMode::Editor => "Editor",
@@ -26,7 +27,6 @@ impl GsdvGuiApp {
                     workspace.name.clone(),
                     i18n::text(language, mode),
                     file_label,
-                    workspace.center_mode,
                 )
             })
             .unwrap_or_else(|| {
@@ -34,7 +34,6 @@ impl GsdvGuiApp {
                     i18n::text(language, "no workspace").to_string(),
                     i18n::text(language, "Agent"),
                     i18n::text(language, "No file").to_string(),
-                    CenterMode::Agent,
                 )
             });
         let dirty = self
@@ -43,7 +42,7 @@ impl GsdvGuiApp {
         let md_state = i18n::text(language, if dirty { "[md]-Unsaved" } else { "[md]-Saved" });
         let memo_save_failed = self
             .memo_save_errors
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(Option::as_ref)
             .is_some();
         let memo_state = if memo_save_failed {
@@ -69,7 +68,7 @@ impl GsdvGuiApp {
                         ui.label(muted(md_state));
                     }
                 }
-                if self.notifications.open {
+                if self.layer(LayerKind::Notifications).is_some() {
                     separator_dot(ui);
                     if memo_save_failed {
                         ui.colored_label(theme::danger(), memo_state);
@@ -136,9 +135,7 @@ impl GsdvGuiApp {
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                let in_reviewer_route = self
-                    .current_workspace()
-                    .is_some_and(|workspace| workspace.route == Route::Reviewer);
+                let in_reviewer_route = self.router.current().route == Route::Reviewer;
                 let mut toggle_theme = false;
                 let mut collapse_rail = false;
                 let mut primary_header_action = false;
@@ -173,7 +170,12 @@ impl GsdvGuiApp {
                     self.persist_workspaces();
                 } else if primary_header_action {
                     if in_reviewer_route {
-                        self.exit_reviewer_route();
+                        if let Some(workspace) = self.current_workspace() {
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::ExitReviewer,
+                            ));
+                        }
                     } else {
                         self.add_workspace_from_dialog(ui.ctx());
                     }
@@ -182,7 +184,6 @@ impl GsdvGuiApp {
                 ui.label(section_label(i18n::text(self.app_language, "WORKSPACES")));
                 ui.add_space(8.0);
 
-                let mut rail_action = None;
                 let visible_workspace_indices = self
                     .workspaces
                     .iter()
@@ -196,7 +197,7 @@ impl GsdvGuiApp {
                     let response = workspace_rail_row(
                         ui,
                         workspace,
-                        index == self.active_workspace,
+                        index == self.active_workspace(),
                         &self.repaint_controller,
                     );
                     response.context_menu(|ui| {
@@ -208,26 +209,38 @@ impl GsdvGuiApp {
                             })
                             .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::ToggleFocus(index));
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::ToggleFocus,
+                            ));
                             ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Change workspace directory"))
                             .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::ChangeDirectory(index));
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::ChangeDirectory,
+                            ));
                             ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Close workspace"))
                             .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::Close(index));
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::Close,
+                            ));
                             ui.close();
                         }
                     });
                     if response.clicked() {
-                        rail_action = Some(WorkspaceRailAction::Switch(index));
+                        self.queue_app_event(AppEvent::WorkspaceAction(
+                            workspace.path.clone(),
+                            WorkspaceAction::Switch,
+                        ));
                     }
                     ui.add_space(4.0);
                 }
@@ -245,7 +258,7 @@ impl GsdvGuiApp {
                         )
                         .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::ToggleFocusFilter);
+                            self.queue_app_event(AppEvent::ToggleWorkspaceFocusFilter);
                         }
                     },
                 );
@@ -253,7 +266,7 @@ impl GsdvGuiApp {
                 if rail_nav_row(ui, "star", i18n::text(self.app_language, "Spotlight mode"))
                     .clicked()
                 {
-                    self.enter_spotlight_mode(ui.ctx());
+                    self.queue_app_event(AppEvent::SetSpotlight(true));
                 }
                 ui.add_space(10.0);
                 if rail_nav_row(ui, "+", i18n::text(self.app_language, "New Workspace")).clicked() {
@@ -262,9 +275,6 @@ impl GsdvGuiApp {
                 ui.add_space(10.0);
                 if rail_nav_row(ui, "gear", i18n::text(self.app_language, "Settings")).clicked() {
                     self.set_active_app_dialog(Some(AppDialog::Settings));
-                }
-                if let Some(action) = rail_action {
-                    self.handle_workspace_rail_action(ui.ctx(), action);
                 }
             },
         );
@@ -290,7 +300,6 @@ impl GsdvGuiApp {
                 );
                 ui.add_space(18.0);
 
-                let mut rail_action = None;
                 let visible_workspace_indices = self
                     .workspaces
                     .iter()
@@ -304,7 +313,7 @@ impl GsdvGuiApp {
                     let response = compact_workspace_rail_row(
                         ui,
                         workspace,
-                        index == self.active_workspace,
+                        index == self.active_workspace(),
                         &self.repaint_controller,
                     );
                     response.context_menu(|ui| {
@@ -316,26 +325,38 @@ impl GsdvGuiApp {
                             })
                             .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::ToggleFocus(index));
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::ToggleFocus,
+                            ));
                             ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Change workspace directory"))
                             .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::ChangeDirectory(index));
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::ChangeDirectory,
+                            ));
                             ui.close();
                         }
                         if ui
                             .button(i18n::text(self.app_language, "Close workspace"))
                             .clicked()
                         {
-                            rail_action = Some(WorkspaceRailAction::Close(index));
+                            self.queue_app_event(AppEvent::WorkspaceAction(
+                                workspace.path.clone(),
+                                WorkspaceAction::Close,
+                            ));
                             ui.close();
                         }
                     });
                     if response.clicked() {
-                        rail_action = Some(WorkspaceRailAction::Switch(index));
+                        self.queue_app_event(AppEvent::WorkspaceAction(
+                            workspace.path.clone(),
+                            WorkspaceAction::Switch,
+                        ));
                     }
                     ui.add_space(8.0);
                 }
@@ -344,7 +365,7 @@ impl GsdvGuiApp {
                 if workspace_focus_filter_switch(ui, self.focus_filter_enabled, self.app_language)
                     .clicked()
                 {
-                    rail_action = Some(WorkspaceRailAction::ToggleFocusFilter);
+                    self.queue_app_event(AppEvent::ToggleWorkspaceFocusFilter);
                 }
                 ui.add_space(10.0);
                 if compact_rail_nav_button(
@@ -362,7 +383,7 @@ impl GsdvGuiApp {
                 )
                 .clicked()
                 {
-                    self.enter_spotlight_mode(ui.ctx());
+                    self.queue_app_event(AppEvent::SetSpotlight(true));
                 }
                 ui.add_space(10.0);
                 if compact_rail_nav_button(
@@ -388,15 +409,12 @@ impl GsdvGuiApp {
                 {
                     self.set_active_app_dialog(Some(AppDialog::Settings));
                 }
-                if let Some(action) = rail_action {
-                    self.handle_workspace_rail_action(ui.ctx(), action);
-                }
             },
         );
     }
 
     pub(super) fn outline_panel(&mut self, ui: &mut Ui) {
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         if self
             .workspaces
             .get(index)
@@ -416,7 +434,7 @@ impl GsdvGuiApp {
             ui.horizontal(|ui| {
                 let active_tab = self
                     .outline_panel_tabs
-                    .get(self.active_workspace)
+                    .get(self.active_workspace())
                     .copied()
                     .unwrap_or_default();
                 if ui
@@ -432,14 +450,14 @@ impl GsdvGuiApp {
                     .current_workspace()
                     .and_then(|workspace| {
                         self.workflow_states
-                            .get(self.active_workspace)
+                            .get(self.active_workspace())
                             .and_then(|state| state.load_error.as_deref())
                             .map(|error| workflow_root_missing_error(&workspace.path, error))
                     })
                     .unwrap_or(false);
                 let workflow_can_add_project = self
                     .workflow_states
-                    .get(self.active_workspace)
+                    .get(self.active_workspace())
                     .is_some_and(|state| state.tree.is_some());
                 let workflow_response = ui.selectable_label(
                     active_tab == OutlinePanelTab::Workflow,
@@ -499,12 +517,12 @@ impl GsdvGuiApp {
             } else if init_workflow_root {
                 self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
             } else if scan_sub_workflows {
-                self.request_sub_workflow_scan(ui.ctx(), self.active_workspace);
+                self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
             }
             ui.add_space(8.0);
             match self
                 .outline_panel_tabs
-                .get(self.active_workspace)
+                .get(self.active_workspace())
                 .copied()
                 .unwrap_or_default()
             {
@@ -518,7 +536,10 @@ impl GsdvGuiApp {
     fn outline_tree_panel(&mut self, ui: &mut Ui) {
         let tree_height = ui.available_height().max(120.0);
         let tree_rect = ui.available_rect_before_wrap();
-        if let Some(rect) = self.outline_tree_rects.get_mut(self.active_workspace) {
+        if let Some(rect) = self
+            .outline_tree_rects
+            .get_mut(self.router.current().workspace_index)
+        {
             *rect = Some(tree_rect);
         }
         let tree_panel_hovered = ui.ctx().input(|input| {
@@ -540,7 +561,7 @@ impl GsdvGuiApp {
                     .and_then(|workspace| workspace.selected_file.clone());
                 let favorites_only = self
                     .outline_favorites_only
-                    .get(self.active_workspace)
+                    .get(self.active_workspace())
                     .copied()
                     .unwrap_or(false);
                 let workspace_favorites = self
@@ -612,12 +633,15 @@ impl GsdvGuiApp {
     fn workflow_tree_panel(&mut self, ui: &mut Ui) {
         let tree_height = ui.available_height().max(120.0);
         let tree_rect = ui.available_rect_before_wrap();
-        if let Some(rect) = self.outline_tree_rects.get_mut(self.active_workspace) {
+        if let Some(rect) = self
+            .outline_tree_rects
+            .get_mut(self.router.current().workspace_index)
+        {
             *rect = Some(tree_rect);
         }
         let (loading, load_error, tree, selected, collapsed_project_keys) = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|state| {
                 (
                     state.loading,
@@ -637,7 +661,7 @@ impl GsdvGuiApp {
             })
             .unwrap_or(false);
         if tree.is_none() && !loading && load_error.is_none() {
-            self.request_workflow_tree_refresh(ui.ctx(), self.active_workspace);
+            self.request_workflow_tree_refresh(ui.ctx(), self.active_workspace());
         }
         let mut target = None;
         let mut toggled_project_key = None;
@@ -751,7 +775,7 @@ impl GsdvGuiApp {
         } else if init_workflow_root {
             self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace);
+            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
         } else if let Some(path) = copy_path {
             ui.ctx().copy_text(path);
             self.push_toast(
@@ -759,7 +783,9 @@ impl GsdvGuiApp {
                 theme::success(),
             );
         } else if let Some(key) = toggled_project_key {
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace)
+            if let Some(state) = self
+                .workflow_states
+                .get_mut(self.router.current().workspace_index)
                 && !state.collapsed_project_keys.remove(&key)
             {
                 state.collapsed_project_keys.insert(key);
@@ -1131,30 +1157,17 @@ impl GsdvGuiApp {
         content_ui.set_clip_rect(content_rect);
         let ui = &mut content_ui;
 
-        let (current_mode, route, reviewer_mode) = self
-            .current_workspace()
-            .map(|workspace| {
-                (
-                    workspace.center_mode,
-                    workspace.route,
-                    workspace.reviewer_mode,
-                )
-            })
-            .unwrap_or((CenterMode::Agent, Route::Workspace, ReviewerMode::Git));
-        let markdown_outline_collapsed = self
-            .current_workspace()
-            .is_some_and(|workspace| workspace.markdown_outline_collapsed);
+        let location = self.router.current();
+        let index = location.workspace_index;
+        let current_mode = location.center_mode();
+        let route = location.route;
+        let reviewer_mode = self.workspaces[index].reviewer_mode;
+        let markdown_outline_collapsed = self.workspaces[index].markdown_outline_collapsed;
 
         if route == Route::Workspace {
             let mut agent_tab_action = None;
             if self.app_fullscreen {
                 self.workspace_center_with_live_panel(ui, current_mode);
-                // 触发条件：F11 全屏下用户按住 Alt。
-                // 不能复用普通 header：它会挤压全屏内容布局。
-                // 防止回归：全屏需要临时访问 Rest/Reset/Help。
-                if ui.ctx().input(|input| input.modifiers.alt) {
-                    self.fullscreen_workspace_action_overlay(ui.ctx());
-                }
             } else {
                 StripBuilder::new(ui)
                     .clip(true)
@@ -1173,12 +1186,10 @@ impl GsdvGuiApp {
                                             markdown_outline_collapsed,
                                             self.app_language,
                                             |mode| {
-                                                if let Some(workspace) =
-                                                    self.current_workspace_mut()
-                                                {
-                                                    workspace.center_mode = mode;
-                                                    self.persist_workspaces();
-                                                }
+                                                self.queue_app_event(AppEvent::WorkspaceAction(
+                                                    self.workspaces[index].path.clone(),
+                                                    WorkspaceAction::SetMode(mode),
+                                                ));
                                             },
                                         );
                                     });
@@ -1206,7 +1217,10 @@ impl GsdvGuiApp {
 
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - WIDTH - MARGIN, screen.top() + MARGIN);
+        let interactive = self.top_input_layer().is_none();
         egui::Area::new(egui::Id::unique("fullscreen-workspace-action-overlay"))
+            .enabled(interactive)
+            .interactable(interactive)
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
@@ -1226,14 +1240,7 @@ impl GsdvGuiApp {
             )
             .clicked()
             {
-                self.pomodoro.start_resting(Instant::now());
-                self.push_pomodoro_notification(i18n::text_with_arg(
-                    self.app_language,
-                    "Manual rest started for {minutes} minutes",
-                    "{minutes}",
-                    self.runtime_settings.pomodoro_rest_minutes.to_string(),
-                ));
-                self.request_app_repaint();
+                self.queue_app_event(AppEvent::StartPomodoroRest);
             }
 
             let reset_work = self.pomodoro.phase == PomodoroPhase::Working;
@@ -1245,33 +1252,22 @@ impl GsdvGuiApp {
             )
             .clicked()
             {
-                self.pomodoro.start_working(Instant::now());
-                self.push_pomodoro_notification(i18n::text_with_arg(
-                    self.app_language,
-                    if reset_work {
-                        "Work timer reset for {minutes} minutes"
-                    } else {
-                        "Starting work for {minutes} minutes"
-                    },
-                    "{minutes}",
-                    self.runtime_settings.pomodoro_work_minutes.to_string(),
-                ));
-                self.request_app_repaint();
+                self.queue_app_event(AppEvent::StartPomodoroWork);
             }
 
             if help_entry_button(ui, self.app_language).clicked() {
-                self.set_active_app_dialog(Some(AppDialog::Help));
+                self.queue_app_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
             }
         });
     }
 
     /// Renders the route content that remains visible in F11 app fullscreen.
     pub(super) fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
-        let workflow_context = (self.outline_panel_tabs.get(self.active_workspace)
+        let workflow_context = (self.outline_panel_tabs.get(self.active_workspace())
             == Some(&OutlinePanelTab::Workflow))
         .then(|| {
             self.workflow_states
-                .get(self.active_workspace)
+                .get(self.active_workspace())
                 .and_then(|state| Some((state.tree.clone()?, state.selected.clone())))
         })
         .flatten();
@@ -1330,7 +1326,7 @@ impl GsdvGuiApp {
             .workspaces
             .iter()
             .enumerate()
-            .filter(|(index, _)| *index != self.active_workspace)
+            .filter(|(index, _)| *index != self.active_workspace())
             .map(|(index, workspace)| (index, workspace.name.clone()))
             .collect::<Vec<_>>();
         ui.vertical(|ui| {
@@ -1404,7 +1400,7 @@ impl GsdvGuiApp {
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            self.set_agent_row_collapsed(self.active_workspace, row_index, false);
+            self.set_agent_row_collapsed(self.active_workspace(), row_index, false);
         }
     }
 
@@ -1510,7 +1506,12 @@ impl GsdvGuiApp {
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            self.set_agent_column_collapsed(self.active_workspace, row_index, column_index, false);
+            self.set_agent_column_collapsed(
+                self.active_workspace(),
+                row_index,
+                column_index,
+                false,
+            );
         }
     }
 
@@ -1545,7 +1546,7 @@ impl GsdvGuiApp {
                 .is_some_and(|pos| input.pointer.any_pressed() && column_rect.contains(pos))
         });
         if clicked_inside {
-            self.set_agent_focus(self.active_workspace, row_index, column_index);
+            self.set_agent_focus(self.active_workspace(), row_index, column_index);
         }
         let tab_top_gap = 0.0;
         let tab_height = 34.0;
@@ -1672,7 +1673,7 @@ impl GsdvGuiApp {
             data::AgentColumnSlot::Main => {
                 let slot = AgentSlotId::Main;
                 let manually_stopped =
-                    self.agent_slot_manually_stopped(self.active_workspace, &slot);
+                    self.agent_slot_manually_stopped(self.active_workspace(), &slot);
                 let response = agent_slot_tab_button(
                     ui,
                     "main",
@@ -1719,7 +1720,7 @@ impl GsdvGuiApp {
                 };
                 let slot = AgentSlotId::Subagent(id.clone());
                 let manually_stopped =
-                    self.agent_slot_manually_stopped(self.active_workspace, &slot);
+                    self.agent_slot_manually_stopped(self.active_workspace(), &slot);
                 let response = agent_slot_tab_button(
                     ui,
                     &subagent.name,
@@ -2040,7 +2041,10 @@ impl GsdvGuiApp {
         column_index: usize,
         slot: AgentSlotId,
     ) {
-        let Some(workspace) = self.workspaces.get_mut(self.active_workspace) else {
+        let Some(workspace) = self
+            .workspaces
+            .get_mut(self.router.current().workspace_index)
+        else {
             return;
         };
         if let Some(column) = workspace
@@ -2050,7 +2054,7 @@ impl GsdvGuiApp {
         {
             column.active_slot = slot.to_column_slot();
         }
-        self.set_agent_focus(self.active_workspace, row_index, column_index);
+        self.set_agent_focus(self.active_workspace(), row_index, column_index);
         self.persist_workspaces();
         self.request_app_repaint();
     }
@@ -2063,7 +2067,10 @@ impl GsdvGuiApp {
         delta_x: f32,
         content_width: f32,
     ) {
-        let Some(workspace) = self.workspaces.get_mut(self.active_workspace) else {
+        let Some(workspace) = self
+            .workspaces
+            .get_mut(self.router.current().workspace_index)
+        else {
             return;
         };
         let Some(row) = workspace.agent_rows.get_mut(row_index) else {
@@ -2089,7 +2096,10 @@ impl GsdvGuiApp {
 
     /// Adjusts adjacent Agent row height weights from a splitter drag.
     fn resize_agent_rows(&mut self, top_index: usize, delta_y: f32, content_height: f32) {
-        let Some(workspace) = self.workspaces.get_mut(self.active_workspace) else {
+        let Some(workspace) = self
+            .workspaces
+            .get_mut(self.router.current().workspace_index)
+        else {
             return;
         };
         if top_index + 1 >= workspace.agent_rows.len() || content_height <= 1.0 {
@@ -2114,7 +2124,7 @@ impl GsdvGuiApp {
     pub(super) fn workflow_task_surface(&mut self, ui: &mut Ui) {
         let Some(tree) = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|state| state.tree.clone())
         else {
             return;
@@ -2129,11 +2139,11 @@ impl GsdvGuiApp {
         };
         let selected = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|state| state.selected.clone());
         let selected_step_paths = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .filter(|state| state.step_selection_task_path.as_deref() == Some(task.path.as_path()))
             .map(|state| state.selected_step_paths.clone())
             .unwrap_or_default();
@@ -2222,16 +2232,16 @@ impl GsdvGuiApp {
     pub(super) fn workflow_quick_modal_surface(&mut self, ui: &mut Ui) {
         let (loading, load_error) = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|state| (state.loading, state.load_error.clone()))
             .unwrap_or((false, None));
         let selected = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|state| state.selected.clone());
         let tree = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|state| state.tree.clone());
         let Some(tree) = tree else {
             if loading {
@@ -2277,7 +2287,7 @@ impl GsdvGuiApp {
             .as_ref()
             .and_then(|(_, _, task)| {
                 self.workflow_states
-                    .get(self.active_workspace)
+                    .get(self.active_workspace())
                     .filter(|state| {
                         state.step_selection_task_path.as_deref() == Some(task.path.as_path())
                     })
@@ -2375,9 +2385,11 @@ impl GsdvGuiApp {
                 theme::success(),
             );
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace);
+            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
         } else if let Some(key) = toggled_project_key {
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace)
+            if let Some(state) = self
+                .workflow_states
+                .get_mut(self.router.current().workspace_index)
                 && !state.collapsed_project_keys.remove(&key)
             {
                 state.collapsed_project_keys.insert(key);
@@ -2409,11 +2421,11 @@ impl GsdvGuiApp {
     ) {
         let collapsed_project_keys = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .map(|state| state.collapsed_project_keys.clone())
             .unwrap_or_default();
         ScrollArea::vertical()
-            .id_salt(("workflow-quick-tree", self.active_workspace))
+            .id_salt(("workflow-quick-tree", self.active_workspace()))
             .max_height(ui.available_height().max(1.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -2491,7 +2503,10 @@ impl GsdvGuiApp {
         task: &WorkflowTaskNode,
         select: WorkflowStepSelect,
     ) {
-        let Some(state) = self.workflow_states.get_mut(self.active_workspace) else {
+        let Some(state) = self
+            .workflow_states
+            .get_mut(self.router.current().workspace_index)
+        else {
             return;
         };
         match select {
@@ -2528,7 +2543,7 @@ impl GsdvGuiApp {
 
     /// 返回当前 workflow task 工作台对应的项目名和 task 节点。
     fn current_workflow_task_context(&self) -> Option<(PathBuf, String, WorkflowTaskNode)> {
-        let state = self.workflow_states.get(self.active_workspace)?;
+        let state = self.workflow_states.get(self.active_workspace())?;
         let selected = state.selected.as_ref()?;
         let task_path = match selected {
             WorkflowSelectionTarget::Task { task_path }
@@ -2566,7 +2581,7 @@ impl GsdvGuiApp {
     ) {
         let Some(editor) = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|state| state.task_editor.as_ref())
             .cloned()
         else {
@@ -2581,7 +2596,7 @@ impl GsdvGuiApp {
         let save_error = editor.save_error.clone();
         let preview = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .is_some_and(|state| state.preview_fragments);
         let available = ui.available_size();
         if available.x <= 1.0 || available.y <= 1.0 {
@@ -2597,7 +2612,7 @@ impl GsdvGuiApp {
                 ui,
                 (
                     "workflow-task-desc-preview",
-                    self.active_workspace,
+                    self.active_workspace(),
                     editor.task_path.clone(),
                 ),
                 &preview_blocks,
@@ -2609,7 +2624,7 @@ impl GsdvGuiApp {
                 ui,
                 (
                     "workflow-task-desc-editor",
-                    self.active_workspace,
+                    self.active_workspace(),
                     editor.task_path.clone(),
                 ),
                 &mut next_task_text,
@@ -2620,7 +2635,9 @@ impl GsdvGuiApp {
             if ime_dirty {
                 self.pending_input_repaint = true;
             }
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace)
+            if let Some(state) = self
+                .workflow_states
+                .get_mut(self.router.current().workspace_index)
                 && let Some(current) = state.task_editor.as_mut()
             {
                 current.task_text = next_task_text;
@@ -2640,7 +2657,7 @@ impl GsdvGuiApp {
     pub(super) fn workflow_step_editor_surface_inner(&mut self, ui: &mut Ui, interactive: bool) {
         let Some(editor) = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|state| state.editor.as_ref())
             .cloned()
         else {
@@ -2655,7 +2672,7 @@ impl GsdvGuiApp {
         let save_error = editor.save_error.clone();
         let preview = self
             .workflow_states
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .is_some_and(|state| state.preview_fragments);
         let available = ui.available_size();
         if available.x <= 1.0 || available.y <= 1.0 {
@@ -2671,7 +2688,7 @@ impl GsdvGuiApp {
                 ui,
                 (
                     "workflow-step-preview",
-                    self.active_workspace,
+                    self.active_workspace(),
                     editor.task_path.clone(),
                     editor.step_path.clone(),
                 ),
@@ -2684,7 +2701,7 @@ impl GsdvGuiApp {
                 ui,
                 (
                     "workflow-step-editor",
-                    self.active_workspace,
+                    self.active_workspace(),
                     editor.task_path.clone(),
                     editor.step_path.clone(),
                 ),
@@ -2696,7 +2713,9 @@ impl GsdvGuiApp {
             if ime_dirty {
                 self.pending_input_repaint = true;
             }
-            if let Some(state) = self.workflow_states.get_mut(self.active_workspace)
+            if let Some(state) = self
+                .workflow_states
+                .get_mut(self.router.current().workspace_index)
                 && let Some(current) = state.editor.as_mut()
             {
                 current.step_text = next_step_text;
@@ -2723,8 +2742,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new(egui::Id::unique("workspace_terminal_overlay"))
-            .order(egui::Order::Foreground)
+        self.drawer_area(ctx, "workspace_terminal_overlay", LayerKind::Terminal)
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 ui.set_min_size(size);
@@ -2762,8 +2780,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new(egui::Id::unique("reviewer_helix_overlay"))
-            .order(egui::Order::Foreground)
+        self.drawer_area(ctx, "reviewer_helix_overlay", LayerKind::Helix)
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 ui.set_min_size(size);
@@ -2783,7 +2800,7 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn notification_overlay(&mut self, ctx: &egui::Context) {
-        if !self.notifications.open {
+        if self.layer(LayerKind::Notifications).is_none() {
             return;
         }
 
@@ -2801,8 +2818,7 @@ impl GsdvGuiApp {
         let pos = egui::pos2(screen.right() - width, screen.top());
         let size = Vec2::new(width, height);
 
-        egui::Area::new(egui::Id::unique("notification_overlay"))
-            .order(egui::Order::Foreground)
+        self.drawer_area(ctx, "notification_overlay", LayerKind::Notifications)
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 ui.set_min_size(size);
@@ -2913,7 +2929,7 @@ impl GsdvGuiApp {
             ui.add_space(8.0);
 
             let editor_font = effective_editor_font_id(&self.font_settings);
-            let workspace_index = self.active_workspace;
+            let workspace_index = self.active_workspace();
             let Some(workspace) = self.current_workspace_mut() else {
                 empty_document_panel(
                     ui,

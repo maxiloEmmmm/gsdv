@@ -25,6 +25,8 @@ mod edit;
 mod expand;
 #[path = "table_header.rs"]
 mod header;
+#[path = "table_heights.rs"]
+mod heights;
 #[path = "table_reorder.rs"]
 mod reorder;
 #[path = "table_scrollbar.rs"]
@@ -40,6 +42,7 @@ pub use columns::{TableColumnDisplay, table_cell_ellipsis, table_header_ellipsis
 pub use edit::table_editable_text;
 pub use expand::{TableExpansion, TableExpansionBehavior};
 pub use header::TableHeaderGroup;
+pub use heights::{TableRowHeights, TableVariableRows, table_text_height};
 pub use reorder::TableRowMove;
 pub use summary::{TableSummary, TableSummaryCell, TableSummaryPlacement, TableSummaryRows};
 pub use tree::TableTree;

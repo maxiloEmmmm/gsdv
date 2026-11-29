@@ -28,22 +28,22 @@ impl GsdvGuiApp {
     pub(super) fn active_agent_host_is_running(&self) -> bool {
         let slot = self.active_agent_slot();
         self.terminal_hosts
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|hosts| hosts.agents.get(&slot))
             .is_some_and(|slot| slot.host.is_some())
     }
 
     /// Returns the selected agent slot for the active workspace.
     pub(super) fn active_agent_slot(&self) -> AgentSlotId {
-        if let Some(slot) = self.focused_agent_slot(self.active_workspace) {
+        if let Some(slot) = self.focused_agent_slot(self.active_workspace()) {
             return slot;
         }
         let slot = self
             .active_agent_slots
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .cloned()
             .unwrap_or(AgentSlotId::Main);
-        if self.ordinary_agent_slot_exists(self.active_workspace, &slot) {
+        if self.ordinary_agent_slot_exists(self.active_workspace(), &slot) {
             slot
         } else {
             AgentSlotId::Main
@@ -142,7 +142,8 @@ impl GsdvGuiApp {
         }
         self.agent_input_translation_in_flight
             .remove(&(index, slot.clone()));
-        if index == self.active_workspace && self.focused_agent_slot(index).as_ref() == Some(&slot)
+        if index == self.active_workspace()
+            && self.focused_agent_slot(index).as_ref() == Some(&slot)
         {
             self.clear_agent_input_translation_state();
             self.active_agent_terminal_rect = None;
@@ -653,7 +654,7 @@ impl GsdvGuiApp {
 
     /// Restarts the selected agent after a theme change requires a terminal reload.
     pub(super) fn restart_active_agent_after_theme_switch(&mut self, _ctx: &egui::Context) {
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         let Some(hosts) = self.terminal_hosts.get_mut(index) else {
             return;
         };
@@ -683,7 +684,7 @@ impl GsdvGuiApp {
 
     /// Restarts the active agent slot and forces it to create a new session.
     pub(super) fn restart_active_agent_without_resume(&mut self, ctx: &egui::Context) {
-        self.restart_agent(ctx, self.active_workspace, false);
+        self.restart_agent(ctx, self.active_workspace(), false);
     }
 
     /// 重启所有已经打开的 PTY，让新的网络代理配置进入子进程环境。

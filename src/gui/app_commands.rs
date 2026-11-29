@@ -9,13 +9,7 @@ use crate::gui::hook;
 impl GsdvGuiApp {
     /// Returns whether the center workspace surface may consume keyboard text.
     pub(super) fn center_surface_accepts_keyboard_input(&self) -> bool {
-        self.active_app_dialog().is_none()
-            && self.active_reviewer_dialog().is_none()
-            && !self.extra_tools.open
-            && !self.notifications.open
-            && !self.workspace_terminal_drawer_is_open()
-            && !self.reviewer_helix_drawer_is_open()
-            && !self.suppress_default_agent_input
+        self.top_input_layer().is_none() && !self.suppress_default_agent_input
     }
 
     /// 测试兼容入口，只解析传入的输入快照。
@@ -33,16 +27,10 @@ impl GsdvGuiApp {
         in_reviewer_route: bool,
         text_input_focused: bool,
     ) -> bool {
-        if self.active_app_dialog().is_some()
-            || self.active_reviewer_dialog().is_some()
-            || self.notifications.open
-        {
-            return false;
+        if let Some((_, layer)) = self.top_input_layer() {
+            return matches!(layer, LayerKind::Terminal | LayerKind::Helix);
         }
-        if in_reviewer_route
-            || self.reviewer_helix_drawer_is_open()
-            || self.workspace_terminal_drawer_is_open()
-        {
+        if in_reviewer_route {
             return true;
         }
         self.current_workspace().is_some_and(|workspace| {
@@ -61,7 +49,7 @@ impl GsdvGuiApp {
             UiCommand::CloseTopLayer => self.close_top_keyboard_layer(),
             UiCommand::ToggleAppFullscreen => self.toggle_app_fullscreen(ctx),
             UiCommand::MoveAgentFocus(direction) => {
-                self.move_agent_focus(self.active_workspace, direction)
+                self.move_agent_focus(self.active_workspace(), direction)
             }
             UiCommand::OpenHelp => self.set_active_app_dialog(Some(AppDialog::Help)),
             UiCommand::SaveDocument => {
@@ -381,7 +369,7 @@ impl GsdvGuiApp {
     /// 返回 Reviewer diff 当前可复制选中行。
     pub(super) fn selected_reviewer_diff_row_for_keyboard(&self) -> Option<usize> {
         self.reviewer_diff_selected_rows
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .copied()
             .flatten()
             .or_else(|| {
@@ -399,7 +387,7 @@ impl GsdvGuiApp {
     pub(super) fn select_reviewer_diff_row_for_gui(&mut self, ctx: &egui::Context, row: usize) {
         if let Some(slot) = self
             .reviewer_diff_selected_rows
-            .get_mut(self.active_workspace)
+            .get_mut(self.router.current().workspace_index)
         {
             *slot = Some(row);
         }
@@ -439,7 +427,7 @@ impl GsdvGuiApp {
         row: usize,
     ) -> Option<&crate::reviewer::app::GuiDiffLine> {
         self.reviewer_snapshots
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(Option::as_ref)
             .or_else(|| {
                 self.active_reviewer_adapter()
@@ -448,18 +436,14 @@ impl GsdvGuiApp {
             .and_then(|snapshot| snapshot.diff_lines.get(row))
     }
 
-    pub(super) fn keyboard_overlay_is_open(&self) -> bool {
-        self.active_app_dialog().is_some()
-            || self.active_reviewer_dialog().is_some()
-            || self.extra_tools.open
-            || self.notifications.open
-    }
-
+    /// Esc belongs to the top interactive layer. Terminal drawers forward it to their child.
+    /// Example: a toast above Help leaves Help as the Escape target.
     pub(super) fn keyboard_layer_can_close_with_escape(&self) -> bool {
-        self.keyboard_overlay_is_open()
-            || self
-                .current_workspace()
-                .is_some_and(|workspace| workspace.route == Route::Reviewer)
+        match self.top_input_layer() {
+            Some((_, LayerKind::Terminal | LayerKind::Helix)) => false,
+            Some(_) => true,
+            None => self.router.current().route == Route::Reviewer,
+        }
     }
 
     pub(super) fn jump_reviewer_full_block(&mut self, ctx: &egui::Context, reverse: bool) {
@@ -473,7 +457,7 @@ impl GsdvGuiApp {
     pub(super) fn queue_reviewer_diff_scroll_sync(&mut self) {
         let Some(row) = self
             .reviewer_adapters
-            .get(self.active_workspace)
+            .get(self.active_workspace())
             .and_then(|adapter| adapter.as_ref())
             .map(ReviewerAdapter::diff_scroll_row)
         else {
@@ -481,7 +465,7 @@ impl GsdvGuiApp {
         };
         if let Some(target) = self
             .reviewer_diff_scroll_targets
-            .get_mut(self.active_workspace)
+            .get_mut(self.router.current().workspace_index)
         {
             *target = Some(row);
         }
@@ -494,10 +478,11 @@ impl GsdvGuiApp {
         if workspace.route != Route::Workspace {
             return;
         }
-        workspace.center_mode = match mode {
+        let mode = match mode {
             CenterMode::Terminal => CenterMode::Agent,
             mode => mode,
         };
+        self.set_workspace_mode(self.active_workspace(), mode);
         self.persist_workspaces();
     }
 
@@ -510,30 +495,14 @@ impl GsdvGuiApp {
         }
         let (center_mode, previous_center_mode) =
             agent_markdown_toggle_modes(workspace.center_mode, workspace.previous_center_mode);
-        workspace.center_mode = center_mode;
         workspace.previous_center_mode = previous_center_mode;
+        self.set_workspace_mode(self.active_workspace(), center_mode);
         self.persist_workspaces();
     }
 
     pub(super) fn close_top_keyboard_layer(&mut self) {
-        if self.notifications.open {
-            self.close_notifications_restoring_route();
-            return;
-        }
-        if self.active_workflow_quick_overlay_dialog().is_some() {
-            self.set_workflow_quick_overlay_dialog(None);
-            return;
-        }
-        if self.active_app_dialog().is_some() {
-            self.set_active_app_dialog(None);
-            return;
-        }
-        if self.active_reviewer_dialog().is_some() {
-            self.set_active_reviewer_dialog(None);
-            return;
-        }
-        if self.extra_tools.open {
-            self.close_extra_tools();
+        if let Some((id, _)) = self.top_input_layer() {
+            self.close_overlay(id);
             return;
         }
         if self
@@ -547,15 +516,8 @@ impl GsdvGuiApp {
     pub(super) fn close_input_overlays_for_navigation(&mut self) {
         self.close_notifications_without_restore();
         self.close_extra_tools();
-        if let Some(open) = self
-            .workspace_terminal_drawers
-            .get_mut(self.active_workspace)
-        {
-            *open = false;
-        }
-        if let Some(open) = self.reviewer_helix_drawers.get_mut(self.active_workspace) {
-            *open = false;
-        }
+        self.set_layer(LayerKind::Terminal, None);
+        self.set_layer(LayerKind::Helix, None);
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
     }
 
@@ -564,15 +526,14 @@ impl GsdvGuiApp {
         let Some(workspace) = self.current_workspace_mut() else {
             return;
         };
-        workspace.route = Route::Workspace;
-        workspace.center_mode = CenterMode::Agent;
         workspace.previous_center_mode = CenterMode::Agent;
+        self.replace_workspace_page(self.active_workspace(), Route::Workspace, CenterMode::Agent);
         self.persist_workspaces();
     }
 
     pub(super) fn route_agent_markdown_shortcut(&mut self) {
-        let should_route_to_agent = self.notifications.open
-            || self.extra_tools.open
+        let should_route_to_agent = self.layer(LayerKind::Notifications).is_some()
+            || self.layer(LayerKind::ExtraTools).is_some()
             || self.workspace_terminal_drawer_is_open()
             || self.reviewer_helix_drawer_is_open()
             || self
@@ -600,7 +561,7 @@ impl GsdvGuiApp {
                     .map(|workspace| workspace.agent_kind)
                     .unwrap_or(self.default_agent_kind);
                 self.set_active_app_dialog(Some(AppDialog::AddSubagent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     column_id,
                     name: String::new(),
                     agent_kind,
@@ -615,7 +576,7 @@ impl GsdvGuiApp {
                 }));
             }
             AgentTabAction::AddRow { row_index } => {
-                let Some(column_id) = self.add_agent_row(self.active_workspace, row_index) else {
+                let Some(column_id) = self.add_agent_row(self.active_workspace(), row_index) else {
                     return;
                 };
                 let agent_kind = self
@@ -623,7 +584,7 @@ impl GsdvGuiApp {
                     .map(|workspace| workspace.agent_kind)
                     .unwrap_or(self.default_agent_kind);
                 self.set_active_app_dialog(Some(AppDialog::AddSubagent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     column_id,
                     name: String::new(),
                     agent_kind,
@@ -638,7 +599,7 @@ impl GsdvGuiApp {
                 }));
             }
             AgentTabAction::AddColumn { row_index } => {
-                let Some(column_id) = self.add_agent_column(self.active_workspace, row_index)
+                let Some(column_id) = self.add_agent_column(self.active_workspace(), row_index)
                 else {
                     return;
                 };
@@ -647,7 +608,7 @@ impl GsdvGuiApp {
                     .map(|workspace| workspace.agent_kind)
                     .unwrap_or(self.default_agent_kind);
                 self.set_active_app_dialog(Some(AppDialog::AddSubagent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     column_id,
                     name: String::new(),
                     agent_kind,
@@ -663,7 +624,7 @@ impl GsdvGuiApp {
             }
             AgentTabAction::CloseRow { row_index } => {
                 self.set_active_app_dialog(Some(AppDialog::CloseAgentRow {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     row_index,
                 }));
             }
@@ -680,28 +641,28 @@ impl GsdvGuiApp {
                     return;
                 };
                 self.set_active_app_dialog(Some(AppDialog::CloseAgentColumn {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     column_id,
                 }));
             }
             AgentTabAction::CloseSubagent { id } => {
                 self.set_active_app_dialog(Some(AppDialog::CloseAgentSubagent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     id,
                 }));
             }
             AgentTabAction::CollapseRow { row_index } => {
-                self.set_agent_row_collapsed(self.active_workspace, row_index, true);
+                self.set_agent_row_collapsed(self.active_workspace(), row_index, true);
             }
             AgentTabAction::CollapseOtherRows { row_index } => {
-                self.collapse_other_agent_rows(self.active_workspace, row_index);
+                self.collapse_other_agent_rows(self.active_workspace(), row_index);
             }
             AgentTabAction::CollapseColumn {
                 row_index,
                 column_index,
             } => {
                 self.set_agent_column_collapsed(
-                    self.active_workspace,
+                    self.active_workspace(),
                     row_index,
                     column_index,
                     true,
@@ -711,49 +672,49 @@ impl GsdvGuiApp {
                 row_index,
                 column_index,
             } => {
-                self.collapse_other_agent_columns(self.active_workspace, row_index, column_index);
+                self.collapse_other_agent_columns(self.active_workspace(), row_index, column_index);
             }
             AgentTabAction::EqualizeColumns { row_index } => {
-                self.equalize_agent_columns(self.active_workspace, row_index);
+                self.equalize_agent_columns(self.active_workspace(), row_index);
             }
             AgentTabAction::EqualizeRows => {
-                self.equalize_agent_rows(self.active_workspace);
+                self.equalize_agent_rows(self.active_workspace());
             }
             AgentTabAction::Start(slot) => {
                 self.queue_app_event(AppEvent::AgentStartRequested {
-                    workspace_index: self.active_workspace,
+                    workspace_index: self.active_workspace(),
                     agent_slot: slot,
                 });
             }
             AgentTabAction::Stop(slot) => {
                 self.queue_app_event(AppEvent::AgentStopRequested {
-                    workspace_index: self.active_workspace,
+                    workspace_index: self.active_workspace(),
                     agent_slot: slot,
                 });
             }
             AgentTabAction::SetSpotlightLevel(slot, level) => {
-                self.set_agent_spotlight_level(self.active_workspace, slot, level);
+                self.set_agent_spotlight_level(self.active_workspace(), slot, level);
             }
             AgentTabAction::RemoveSpotlight(slot) => {
-                self.remove_agent_spotlight(self.active_workspace, slot);
+                self.remove_agent_spotlight(self.active_workspace(), slot);
             }
             AgentTabAction::Restart(slot) => {
                 self.set_active_app_dialog(Some(AppDialog::RestartAgent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     slot,
                 }));
             }
             AgentTabAction::Switch { slot, next_kind } => {
                 self.set_active_app_dialog(Some(AppDialog::SwitchAgent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     slot,
                     next_kind,
                 }));
             }
             AgentTabAction::SetModel { slot, model } => {
-                self.set_active_agent_slot(self.active_workspace, slot.clone());
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
                 self.set_active_app_dialog(Some(AppDialog::SetAgentModel {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     slot,
                     model,
                 }));
@@ -762,41 +723,41 @@ impl GsdvGuiApp {
                 slot,
                 model_provider,
             } => {
-                self.set_active_agent_slot(self.active_workspace, slot.clone());
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
                 self.set_active_app_dialog(Some(AppDialog::SetAgentModelProvider {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     slot,
                     model_provider,
                     model_providers: data::load_codex_model_provider_names(),
                 }));
             }
             AgentTabAction::SetEffort { slot, effort } => {
-                self.set_active_agent_slot(self.active_workspace, slot.clone());
-                self.set_agent_slot_effort(ctx, self.active_workspace, slot, effort);
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_agent_slot_effort(ctx, self.active_workspace(), slot, effort);
             }
             AgentTabAction::SetFastMode { slot, fast_mode } => {
-                self.set_active_agent_slot(self.active_workspace, slot.clone());
-                self.set_agent_slot_fast_mode(ctx, self.active_workspace, slot, fast_mode);
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_agent_slot_fast_mode(ctx, self.active_workspace(), slot, fast_mode);
             }
             AgentTabAction::SetWorkDir { slot, work_dir } => {
-                self.set_active_agent_slot(self.active_workspace, slot.clone());
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
                 self.set_active_app_dialog(Some(AppDialog::SetAgentWorkDir {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     slot,
                     work_dir,
                 }));
             }
             AgentTabAction::SetHelixWorkDir { slot, work_dir } => {
-                self.set_active_agent_slot(self.active_workspace, slot.clone());
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
                 self.set_active_app_dialog(Some(AppDialog::SetAgentHelixWorkDir {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     slot,
                     work_dir,
                 }));
             }
             AgentTabAction::RenameSubagent { id, name } => {
                 self.set_active_app_dialog(Some(AppDialog::RenameSubagent {
-                    index: self.active_workspace,
+                    index: self.active_workspace(),
                     id,
                     name,
                 }));
@@ -818,16 +779,16 @@ impl GsdvGuiApp {
                 }
             }
             AgentTabAction::MoveSubagentLeft { column_id, id, .. } => {
-                self.move_subagent_left(ctx, self.active_workspace, &column_id, &id);
+                self.move_subagent_left(ctx, self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentRight { column_id, id, .. } => {
-                self.move_subagent_right(ctx, self.active_workspace, &column_id, &id);
+                self.move_subagent_right(ctx, self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentToHead { column_id, id, .. } => {
-                self.move_subagent_to_head(ctx, self.active_workspace, &column_id, &id);
+                self.move_subagent_to_head(ctx, self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentToTail { column_id, id, .. } => {
-                self.move_subagent_to_tail(ctx, self.active_workspace, &column_id, &id);
+                self.move_subagent_to_tail(ctx, self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentToLeftColumn {
                 row_index,
@@ -836,7 +797,7 @@ impl GsdvGuiApp {
             } => {
                 self.move_subagent_to_adjacent_column(
                     ctx,
-                    self.active_workspace,
+                    self.active_workspace(),
                     row_index,
                     column_index,
                     &id,
@@ -850,7 +811,7 @@ impl GsdvGuiApp {
             } => {
                 self.move_subagent_to_adjacent_column(
                     ctx,
-                    self.active_workspace,
+                    self.active_workspace(),
                     row_index,
                     column_index,
                     &id,
@@ -864,7 +825,7 @@ impl GsdvGuiApp {
             } => {
                 self.move_subagent_to_adjacent_row(
                     ctx,
-                    self.active_workspace,
+                    self.active_workspace(),
                     row_index,
                     column_index,
                     &id,
@@ -878,7 +839,7 @@ impl GsdvGuiApp {
             } => {
                 self.move_subagent_to_adjacent_row(
                     ctx,
-                    self.active_workspace,
+                    self.active_workspace(),
                     row_index,
                     column_index,
                     &id,
@@ -886,7 +847,7 @@ impl GsdvGuiApp {
                 );
             }
             AgentTabAction::MoveSubagentToWorkspace { id, target_index } => {
-                self.move_subagent_to_workspace(ctx, self.active_workspace, &id, target_index);
+                self.move_subagent_to_workspace(ctx, self.active_workspace(), &id, target_index);
             }
         }
     }
@@ -895,19 +856,9 @@ impl GsdvGuiApp {
         if self.workspaces.is_empty() {
             return;
         }
-        if self.active_workspace >= self.workspace_terminal_drawers.len() {
-            self.workspace_terminal_drawers
-                .resize(self.workspaces.len(), false);
-        }
-        if let Some(open) = self.reviewer_helix_drawers.get_mut(self.active_workspace) {
-            *open = false;
-        }
-        if let Some(open) = self
-            .workspace_terminal_drawers
-            .get_mut(self.active_workspace)
-        {
-            *open = !*open;
-        }
+        self.set_layer(LayerKind::Helix, None);
+        let drawer = (!self.workspace_terminal_drawer_is_open()).then_some(AppLayer::Terminal);
+        self.set_layer(LayerKind::Terminal, drawer);
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
     }
 
@@ -940,20 +891,7 @@ impl GsdvGuiApp {
             line: target.line,
         };
         self.ensure_helix_host(ctx, spec, HelixReusePolicy::ExactTarget);
-        if self.active_workspace >= self.reviewer_helix_drawers.len() {
-            self.reviewer_helix_drawers
-                .resize(self.workspaces.len(), false);
-        }
-        if let Some(open) = self
-            .workspace_terminal_drawers
-            .get_mut(self.active_workspace)
-        {
-            *open = false;
-        }
-        if let Some(open) = self.reviewer_helix_drawers.get_mut(self.active_workspace) {
-            *open = true;
-        }
-        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+        self.open_helix_drawer_for_active_workspace();
     }
 
     pub(super) fn open_workspace_helix_drawer(&mut self, ctx: &egui::Context) {
@@ -1011,44 +949,24 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn open_helix_drawer_for_active_workspace(&mut self) {
-        if self.active_workspace >= self.reviewer_helix_drawers.len() {
-            self.reviewer_helix_drawers
-                .resize(self.workspaces.len(), false);
+        // 终端已在自己的 Helix 主路由绘制 PTY；后台启动完成不应再打开桌面抽屉。
+        if self.router.current().tui_page.is_some() || self.workspaces.is_empty() {
+            return;
         }
-        if let Some(open) = self
-            .workspace_terminal_drawers
-            .get_mut(self.active_workspace)
-        {
-            *open = false;
-        }
-        if let Some(open) = self.reviewer_helix_drawers.get_mut(self.active_workspace) {
-            *open = true;
-        }
+        self.set_layer(LayerKind::Terminal, None);
+        self.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
     }
 
+    /// 关闭当前 Helix；打开时按所在页面选择目标。例如 Reviewer -> 选中的 diff 文件。
     pub(super) fn toggle_reviewer_helix_drawer(&mut self, ctx: &egui::Context) {
-        if self
-            .current_workspace()
-            .is_some_and(|workspace| workspace.route != Route::Reviewer)
-        {
-            if self.reviewer_helix_drawer_is_open() {
-                if let Some(open) = self.reviewer_helix_drawers.get_mut(self.active_workspace) {
-                    *open = false;
-                }
-                self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
-            } else {
-                self.open_workspace_helix_drawer(ctx);
-            }
-            return;
-        }
         if self.reviewer_helix_drawer_is_open() {
-            if let Some(open) = self.reviewer_helix_drawers.get_mut(self.active_workspace) {
-                *open = false;
-            }
+            self.set_layer(LayerKind::Helix, None);
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
-        } else {
+        } else if self.router.current().route == Route::Reviewer {
             self.open_reviewer_helix_drawer(ctx);
+        } else if self.current_workspace().is_some() {
+            self.open_workspace_helix_drawer(ctx);
         }
     }
 
@@ -1068,7 +986,7 @@ impl GsdvGuiApp {
     pub(super) fn record_recent_agent_helix_target(&mut self, spec: HelixLaunchSpec) {
         let Some(targets) = self
             .recent_agent_helix_targets
-            .get_mut(self.active_workspace)
+            .get_mut(self.router.current().workspace_index)
         else {
             return;
         };
@@ -1104,7 +1022,7 @@ impl GsdvGuiApp {
             .current_workspace()
             .map(|workspace| workspace.path.clone())?;
         let slot = self.active_agent_slot();
-        self.agent_slot_work_dir(self.active_workspace, &slot)
+        self.agent_slot_work_dir(self.active_workspace(), &slot)
             .filter(|path| path.is_dir())
             .or(Some(workspace_path))
     }

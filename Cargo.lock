@@ -1311,13 +1311,27 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "egui-kit",
  "egui_kittest",
  "egui_system_font_provider",
  "image",
  "qrcode",
  "read-fonts",
  "resvg",
+ "uiloop",
  "unicode-linebreak",
+]
+
+[[package]]
+name = "egui-kit"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+ "image",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -3091,6 +3105,7 @@ dependencies = [
  "base64",
  "crossterm",
  "eframe",
+ "egui-kit",
  "egui_extras",
  "eguichart",
  "eguidiagram",

@@ -5,13 +5,57 @@
 
 use super::*;
 
+/// 番茄钟的两种窗口表现，例如 TUI 工作末段提醒到期后弹出全屏休息层。
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PomodoroOverlay {
+    /// 工作末段在桌面上显示不抢焦点的预警。
+    Warning,
+    /// 进入休息后显示动画，TUI 对应同一实例的全屏休息提示。
+    Rest,
+}
+
 impl GsdvGuiApp {
-    /// 绘制工作末段的哈基米预警动画。
-    pub(super) fn pomodoro_work_peek_overlay(&mut self, ctx: &egui::Context) {
-        if !self.runtime_settings.pomodoro_enabled || self.pomodoro.phase != PomodoroPhase::Working
-        {
-            return;
+    /// 计算阶段所需的窗口表现。例如越过工作预警点 -> Warning，关闭功能 -> None。
+    pub(super) fn desired_pomodoro_overlay(&self) -> Option<PomodoroOverlay> {
+        if !self.runtime_settings.pomodoro_enabled {
+            return None;
         }
+        if self.pomodoro.phase != PomodoroPhase::Working {
+            return Some(PomodoroOverlay::Rest);
+        }
+        (pomodoro_work_progress(&self.runtime_settings, &self.pomodoro)
+            >= pomodoro_warning_progress(&self.runtime_settings))
+        .then_some(PomodoroOverlay::Warning)
+    }
+
+    /// 从栈中读取当前显示的表现。例如工作区切换后仍返回同一个 Rest 实例。
+    pub(super) fn current_pomodoro_overlay(&self) -> Option<PomodoroOverlay> {
+        match self.layer(LayerKind::Pomodoro) {
+            Some(AppLayer::Pomodoro(overlay)) => Some(*overlay),
+            _ => None,
+        }
+    }
+
+    /// 在 drain 中根据阶段调整全局实例。例如预警到期 -> 新休息层覆盖期间打开的 TUI 菜单。
+    pub(super) fn sync_pomodoro_overlay(&mut self) {
+        let desired = self.desired_pomodoro_overlay();
+        if desired != self.current_pomodoro_overlay() {
+            self.set_layer(LayerKind::Pomodoro, desired.map(AppLayer::Pomodoro));
+            self.request_app_repaint();
+        }
+    }
+
+    /// 绘制栈中登记的表现。例如休息计时 -> 黑洞、哈基米和浮字。
+    pub(super) fn paint_pomodoro_overlay(&mut self, ctx: &egui::Context) {
+        match self.current_pomodoro_overlay() {
+            Some(PomodoroOverlay::Warning) => self.pomodoro_work_peek_overlay(ctx),
+            Some(PomodoroOverlay::Rest) => self.pomodoro_cat_overlay(ctx),
+            None => {}
+        }
+    }
+
+    /// 绘制工作末段的哈基米预警动画。例如 80% -> 开始探头。
+    pub(super) fn pomodoro_work_peek_overlay(&mut self, ctx: &egui::Context) {
         let Some(texture) = self.hajimi_texture(ctx) else {
             return;
         };
@@ -21,28 +65,22 @@ impl GsdvGuiApp {
             return;
         }
         let reveal = ((progress - warning_progress) / (1.0 - warning_progress)).clamp(0.0, 1.0);
-        let screen = ctx.content_rect();
         let now = Instant::now();
         let elapsed = now.duration_since(self.pomodoro.phase_started_at);
         let pos = self.pomodoro.cat_pos;
-        self.animate_pomodoro_cat(screen, now);
 
         egui::Area::new(egui::Id::unique("pomodoro-work-peek-overlay"))
+            .interactable(false)
             .order(egui::Order::Tooltip)
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(POMODORO_CAT_SIZE, Sense::hover());
                 draw_hajimi_work_warning_cat(ui, rect, &texture, reveal, elapsed);
             });
-        self.request_app_repaint();
     }
 
     /// 绘制休息相关阶段的哈基米。
     pub(super) fn pomodoro_cat_overlay(&mut self, ctx: &egui::Context) {
-        if !self.runtime_settings.pomodoro_enabled || self.pomodoro.phase == PomodoroPhase::Working
-        {
-            return;
-        }
         let now = Instant::now();
         let screen = ctx.content_rect();
         let phase = self.pomodoro.phase;
@@ -62,6 +100,7 @@ impl GsdvGuiApp {
         let area_pos = self.pomodoro.cat_pos;
 
         egui::Area::new(egui::Id::unique("pomodoro-foreground-overlay"))
+            .interactable(false)
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
@@ -72,19 +111,27 @@ impl GsdvGuiApp {
                 draw_hajimi_cat(ui, cat_rect, &texture, phase, phase_elapsed);
             });
 
-        if matches!(
-            phase,
-            PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
-        ) {
-            self.animate_pomodoro_cat(screen, now);
-        } else {
-            self.pomodoro.last_animation_at = now;
-        }
-
-        self.update_pomodoro_meows(now);
         if self.pomodoro.phase == PomodoroPhase::Resting {
             self.pomodoro_meow_overlay(ctx, now);
         }
+    }
+
+    /// 在 GUI 事件 drain 中推进装饰动画，例如 33ms 后移动休息猫并更新浮字。
+    pub(super) fn advance_pomodoro_animation(&mut self, ctx: &egui::Context) {
+        if self.layer_id(LayerKind::Pomodoro).is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if matches!(
+            self.pomodoro.phase,
+            PomodoroPhase::Working | PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
+        ) {
+            self.animate_pomodoro_cat(ctx.content_rect(), now);
+        } else {
+            self.pomodoro.last_animation_at = now;
+        }
+        self.update_pomodoro_meows(now);
+        self.request_app_repaint();
     }
 
     /// 在哈基米前景层内插入黑洞后处理：扭曲它之前画好的整屏 UI（同一帧），哈基米画在它之后。
@@ -168,6 +215,7 @@ impl GsdvGuiApp {
             return;
         }
         egui::Area::new(egui::Id::unique("pomodoro-meow-overlay"))
+            .interactable(false)
             .order(egui::Order::Tooltip)
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {

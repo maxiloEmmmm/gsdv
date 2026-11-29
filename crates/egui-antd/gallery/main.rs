@@ -18,6 +18,12 @@ fn main() -> eframe::Result {
         Box::new(move |context| {
             context.egui_ctx.set_theme(egui::Theme::Light);
             ui::configure_gallery_fonts(&context.egui_ctx);
+            #[cfg(feature = "devtools")]
+            let app = match std::env::var("EGUI_KIT_DEVTOOLS_ADDR") {
+                Ok(addr) => app.with_inspector(&context.egui_ctx, addr.parse()?)?,
+                Err(std::env::VarError::NotPresent) => app,
+                Err(e) => return Err(e.into()),
+            };
             Ok(Box::new(app.with_navigation()))
         }),
     )

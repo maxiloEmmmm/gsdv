@@ -13,8 +13,9 @@ use crate::{PaginationOptions, PaginationState, Theme, pagination_with};
 
 use super::{
     Table, TableColumnDisplay, TableExpansion, TableExpansionBehavior, TableHeaderGroup,
-    TablePaginationPlacement, TableSelection, TableSelectionAction, TableSelectionMode, TableState,
-    TableSummary, TableSummaryPlacement, TableSummaryRows, TableTree,
+    TablePaginationPlacement, TableRowHeights, TableSelection, TableSelectionAction,
+    TableSelectionMode, TableState, TableSummary, TableSummaryPlacement, TableSummaryRows,
+    TableTree, TableVariableRows,
     columns::{column_visible, visible_columns},
     data_text,
     expand::expansion_ui,
@@ -137,6 +138,8 @@ pub struct TableViewportFeatures<'a, Row, Key> {
     pub expansion_behavior: TableExpansionBehavior,
     /// Borrowed index for direct key lookup and sparse detail geometry.
     pub index: Option<&'a TableRowIndex<'a, Row, Key>>,
+    /// Measure visible records using caller-owned keyed geometry. Example: a wrapping address column.
+    pub variable_rows: Option<TableVariableRows<'a, Row, Key>>,
     /// One-shot request consumed by the caller. It takes precedence over `scroll_to_row`.
     pub scroll_to: Option<TableScrollTo<Key>>,
 }
@@ -163,6 +166,7 @@ impl<Row, Key> Default for TableViewportFeatures<'_, Row, Key> {
             expansion: None,
             expansion_behavior: TableExpansionBehavior::default(),
             index: None,
+            variable_rows: None,
             scroll_to: None,
         }
     }
@@ -367,7 +371,9 @@ impl TablePage<'_> {
 }
 
 /// Table row positions with a sparse index of open detail rows.
-struct RowPositions {
+struct RowPositions<'a, Key> {
+    /// Optional measured base positions, excluding sparse expanded details.
+    variable: Option<&'a mut TableRowHeights<Key>>,
     /// Number of records on this page.
     len: usize,
     /// Height of a record, including its divider.
@@ -378,17 +384,36 @@ struct RowPositions {
     open: Vec<usize>,
 }
 
-impl RowPositions {
+impl<Key: Eq + Hash + Clone> RowPositions<'_, Key> {
+    /// Resolve base row height without including a detail. Example: wrapping reserves two text lines.
+    fn row_height(&self, index: usize) -> f32 {
+        self.variable
+            .as_ref()
+            .map_or(self.height, |cache| cache.list.row_height(index))
+    }
+
+    /// Restore the previous top record even after its sorted position or earlier heights changed.
+    /// Example: prepending a row leaves the same record at the same viewport pixel.
+    fn anchored_offset(&self) -> Option<f32> {
+        let cache = self.variable.as_ref()?;
+        let (key, inset) = cache.anchor.as_ref()?;
+        let index = cache.list.index_of(key)?;
+        let group = self.top(index + 1) - self.top(index);
+        Some(self.top(index) + inset.min((group - 0.5).max(0.0)))
+    }
     /// Map an index to its vertical content position. Example: one earlier open row adds one detail height.
     fn top(&self, index: usize) -> f32 {
         let details = self.open.partition_point(|open| *open < index);
-        index as f32 * self.height + details as f32 * self.detail_height
+        self.variable.as_ref().map_or_else(
+            || index as f32 * self.height,
+            |cache| cache.list.row_top(index),
+        ) + details as f32 * self.detail_height
     }
 
     /// Resolve an aligned row to a vertical viewport offset. Example: a fully visible row leaves Nearest unchanged.
     fn aligned(&self, index: usize, height: f32, current: f32, align: TableScrollAlignment) -> f32 {
         let top = self.top(index);
-        let bottom = top + self.height;
+        let bottom = top + self.row_height(index);
         match align {
             TableScrollAlignment::Start => top,
             TableScrollAlignment::End => bottom - height,
@@ -402,6 +427,9 @@ impl RowPositions {
     /// Return the first row with a group bottom below the pointer. Example: a point in a detail maps to its record.
     fn row_at(&self, position: f32) -> usize {
         if self.open.is_empty() {
+            if let Some(cache) = &self.variable {
+                return cache.list.visible_range(position, 0.0).start;
+            }
             return ((position / self.height).floor() as usize).min(self.len);
         }
         let mut start = 0;
@@ -420,6 +448,9 @@ impl RowPositions {
     /// Find mounted record groups. Example: a viewport ending on the next row's top excludes that row.
     fn visible(&self, start: f32, end: f32) -> Range<usize> {
         if self.open.is_empty() {
+            if let Some(cache) = &self.variable {
+                return cache.list.visible_range(start, end - start);
+            }
             let first = ((start / self.height).floor() as usize).min(self.len);
             let last = ((end / self.height).ceil() as usize).min(self.len);
             return first..last.max(first);
@@ -437,7 +468,7 @@ impl RowPositions {
             .open
             .get(self.open.partition_point(|open| *open < index));
         let last = next_open.copied().map_or(end, |open| open.min(end));
-        self.top(last) + self.height
+        self.top(last) + self.row_height(last)
     }
 }
 
@@ -850,6 +881,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             summary,
             mut expansion,
             expansion_behavior: behavior,
+            variable_rows,
             index,
             scroll_to,
         } = features;
@@ -884,10 +916,20 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
                 .scroll_to_row
                 .map(|index| TableScrollTo::Index(index, TableScrollAlignment::Start))
         });
+        let full_flat_projection =
+            tree.is_none() && !reorder && self.page_size.is_none() && pagination_state.is_none();
         let target = match scroll_to {
             Some(TableScrollTo::Index(position, _)) => (position < row_count).then_some(position),
             Some(TableScrollTo::Key(key, _) | TableScrollTo::KeyOffset(key, _)) => {
-                self.display_index(key, order_slice, index)
+                if let Some(variable) = variable_rows.as_ref().filter(|variable| {
+                    full_flat_projection
+                        && variable.heights.source_revision == Some(variable.revision)
+                        && variable.heights.list.len() == row_count
+                }) {
+                    variable.heights.list.index_of(&key)
+                } else {
+                    self.display_index(key, order_slice, index)
+                }
             }
             _ => None,
         };
@@ -917,7 +959,11 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         let view_id = layout_id.with("last row set");
         let row_set = row_id((
             state.page,
-            page_size,
+            if variable_rows.is_some() && self.page_size.is_none() && pagination_state.is_none() {
+                0
+            } else {
+                page_size
+            },
             state.sort,
             &state.multiple_sorts,
             &state.filters,
@@ -1026,8 +1072,45 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         tracks.bordered = bordered;
         let row_height = positive(options.row_height, 55.0);
         let header_height = header_height.map_or(row_height, |height| positive(height, row_height));
+        let len = tree.as_ref().map_or_else(|| page.len(), ViewportTree::len);
+        let mut widths = Vec::new();
+        let mut measure = None;
+        let variable = variable_rows.map(|variable| {
+            let cache = variable.heights;
+            let projection = row_id((
+                row_set,
+                variable.revision,
+                len,
+                tree.as_ref().map(|tree| &tree.options.expanded),
+            ));
+            if cache.projection != Some(projection) {
+                cache.list.replace_keys((0..len).map(|i| {
+                    let row = tree
+                        .as_ref()
+                        .map_or_else(|| &self.rows[page.get(i)], |tree| tree.row(i).0);
+                    (self.row_key)(row)
+                }));
+                cache.projection = Some(projection);
+            }
+            cache.source_revision = full_flat_projection.then_some(variable.revision);
+            widths.resize(self.columns.len(), 0.0);
+            for track in &tracks.items {
+                if let TrackKind::Data(column) = track.kind {
+                    widths[column] = track.width - 2.0 * cell_inset(track.width, cell_padding);
+                }
+            }
+            if cache.widths != widths {
+                if !cache.widths.is_empty() {
+                    cache.list.invalidate_measurements();
+                }
+                cache.widths.clone_from(&widths);
+            }
+            measure = Some(variable.measure);
+            cache
+        });
         let mut positions = RowPositions {
-            len: tree.as_ref().map_or_else(|| page.len(), ViewportTree::len),
+            variable,
+            len,
             height: row_height,
             detail_height: expansion
                 .as_ref()
@@ -1073,6 +1156,18 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             area = area.horizontal_scroll_offset(offset);
         }
         let height = body_height.min(ui.available_height().max(0.0));
+        let measure_row = |ui: &Ui, i: usize, tree: Option<&ViewportTree<'_, '_, Row, Key>>| {
+            let row = tree.map_or_else(|| &self.rows[page.get(i)], |tree| tree.row(i).0);
+            positive(
+                measure.expect("variable row measurement")(ui, row, &widths),
+                row_height,
+            )
+        };
+        if let (Some(target), Some(cache)) = (display_target, positions.variable.as_mut()) {
+            cache
+                .list
+                .measure(target, measure_row(ui, target, tree.as_ref()));
+        }
         let last_offset = (positions.top(positions.len) - height).max(0.0);
         let offset = match scroll_to {
             Some(TableScrollTo::Top(offset)) if offset.is_finite() => Some(offset),
@@ -1082,8 +1177,11 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             Some(TableScrollTo::Key(_, align) | TableScrollTo::Index(_, align)) => display_target
                 .map(|target| {
                     let current = if align == TableScrollAlignment::Nearest && !replaced {
-                        egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(area_id))
-                            .map_or(0.0, |state| state.clamped_offset().y)
+                        egui::scroll_area::State::load(
+                            ui.ctx(),
+                            ui.make_persistent_id(area_id.clone()),
+                        )
+                        .map_or(0.0, |state| state.clamped_offset().y)
                     } else {
                         0.0
                     };
@@ -1093,7 +1191,19 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         };
         let dragged_offset =
             scrollbar::scrollbar_input(ui, vertical_scroll_id, scrollbar::ScrollAxis::Vertical);
-        if let Some(offset) = offset.or(replaced.then_some(0.0)).or(dragged_offset) {
+        // Do not override the scroll physics on an idle frame. Only an actual anchor displacement
+        // (e.g. a row inserted above the viewport) should set a new egui scroll offset.
+        let anchor_correction = positions.anchored_offset().filter(|offset| {
+            let current =
+                egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(area_id.clone()))
+                    .map_or(0.0, |s| s.clamped_offset().y);
+            (*offset - current).abs() > 0.25
+        });
+        if let Some(offset) = offset
+            .or(replaced.then_some(0.0))
+            .or(dragged_offset)
+            .or(anchor_correction)
+        {
             area = area.vertical_scroll_offset(offset.clamp(0.0, last_offset));
         }
         let fade = std::mem::replace(&mut ui.spacing_mut().scroll.fade.strength, 0.0);
@@ -1101,6 +1211,18 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             let origin = ui.max_rect().min;
             let clip = Rect::from_min_size(origin + viewport.min.to_vec2(), viewport.size())
                 .intersect(ui.clip_rect());
+            if measure.is_some() {
+                // A short measured row can expose another record in this frame. Measure forward
+                // until the actual heights cover the viewport, without invoking any cell renderer.
+                let mut i = positions.row_at(viewport.min.y);
+                while i < len && positions.top(i) < viewport.max.y {
+                    let actual = measure_row(ui, i, tree.as_ref());
+                    if let Some(cache) = positions.variable.as_mut() {
+                        cache.list.measure(i, actual);
+                    }
+                    i += 1;
+                }
+            }
             ui.set_min_size(vec2(tracks.width, positions.top(positions.len).max(1.0)));
             let range = positions.visible(viewport.min.y, viewport.max.y);
             self.viewport_body(
@@ -1126,6 +1248,14 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
                 viewport.min.x,
             )
         });
+        if positions.variable.is_some() {
+            let offset = outcome.state.clamped_offset().y;
+            let i = positions.row_at(offset);
+            let inset = offset - positions.top(i);
+            if let Some(cache) = positions.variable.as_mut() {
+                cache.anchor = cache.list.key_at(i).map(|key| (*key, inset));
+            }
+        }
         ui.spacing_mut().scroll.fade.strength = fade;
         scrollbar::vertical_scrollbar_paint(
             ui,
@@ -1834,7 +1964,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         tracks: &Tracks,
         page: &TablePage<'_>,
         from: usize,
-        positions: &RowPositions,
+        positions: &RowPositions<'_, Key>,
         origin: Pos2,
         clip: Rect,
         visible: Range<usize>,
@@ -1855,7 +1985,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             .and_then(|point| {
                 let y = point.y - origin.y;
                 let index = positions.row_at(y);
-                (visible.contains(&index) && y < positions.top(index) + positions.height)
+                (visible.contains(&index) && y < positions.top(index) + positions.row_height(index))
                     .then_some(index)
             });
         let row_fill = |selected, index| match (selected, hovered == Some(index)) {
@@ -1867,7 +1997,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         };
         let rule = Stroke::new(1.0, theme.hover_fill);
         for index in visible.clone() {
-            let y = origin.y + positions.top(index) + positions.height - 0.5;
+            let y = origin.y + positions.top(index) + positions.row_height(index) - 0.5;
             let row = tree
                 .as_ref()
                 .map_or_else(|| &self.rows[page.get(index)], |tree| tree.row(index).0);
@@ -1877,7 +2007,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             if fill != theme.surface {
                 painter.rect_filled(
                     Rect::from_min_max(
-                        pos2(clip.left(), y - positions.height + 0.5),
+                        pos2(clip.left(), y - positions.row_height(index) + 0.5),
                         pos2(clip.right(), y),
                     ),
                     0,
@@ -1913,7 +2043,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
             {
                 let rect = Rect::from_min_size(
                     pos2(clip.left(), origin.y + top),
-                    vec2(clip.width(), positions.height),
+                    vec2(clip.width(), positions.row_height(index)),
                 );
                 if rect.intersects(clip)
                     && self.expand_row_target(ui, rect, row, key, expansion.expanded, behavior)
@@ -2085,7 +2215,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
                 && positions.open.binary_search(&index).is_ok()
             {
                 let rect = Rect::from_min_max(
-                    pos2(clip.left(), origin.y + top + positions.height),
+                    pos2(clip.left(), origin.y + top + positions.row_height(index)),
                     pos2(clip.right(), origin.y + positions.top(index + 1)),
                 );
                 viewport_detail(
@@ -2195,10 +2325,7 @@ fn viewport_cell(
     if !clip.is_positive() {
         return None;
     }
-    let inset = rect.shrink2(vec2(
-        padding.unwrap_or(16.0).clamp(0.0, rect.width() * 0.3),
-        0.0,
-    ));
+    let inset = rect.shrink2(vec2(cell_inset(rect.width(), padding), 0.0));
     let mut child = ui.new_child(
         UiBuilder::new()
             .id_salt(id)
@@ -2207,6 +2334,11 @@ fn viewport_cell(
     );
     child.set_clip_rect(clip);
     Some(child)
+}
+
+/// Compute one horizontal inset for painting and text measurement. Example: a 100pt cell uses 16pt.
+fn cell_inset(width: f32, padding: Option<f32>) -> f32 {
+    padding.unwrap_or(16.0).clamp(0.0, width * 0.3)
 }
 
 /// Choose a valid positive layout metric. Example: NaN uses the control's fallback height.

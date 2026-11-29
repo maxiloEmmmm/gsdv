@@ -42,7 +42,7 @@ impl GsdvGuiApp {
         }
         self.workspace_store_dirty_at = None;
         let workspaces = self.workspaces.clone();
-        let active_workspace = self.active_workspace;
+        let active_workspace = self.active_workspace();
         let rail_collapsed = self.rail_collapsed;
         let focus_filter_enabled = self.focus_filter_enabled;
         let spotlight_agents = self.spotlight_agents.clone();

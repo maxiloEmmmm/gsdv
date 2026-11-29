@@ -28,11 +28,12 @@ pub use form_controlled::{
 pub use form_list::{FormList, FormListAction, FormListRow};
 pub use table::{
     Table, TableColumn, TableColumnDisplay, TableColumnPin, TableExpansion, TableExpansionBehavior,
-    TableHeaderGroup, TablePaginationPlacement, TablePresentation, TableRowIndex, TableRowMove,
-    TableScrollAlignment, TableScrollTo, TableSelectionAction, TableSpan, TableState, TableSummary,
-    TableSummaryCell, TableSummaryPlacement, TableSummaryRows, TableTree, TableUtilityColumns,
-    TableViewport, TableViewportExpansion, TableViewportFeatures, TableViewportOutput,
-    table_cell_ellipsis, table_editable_text, table_header_ellipsis,
+    TableHeaderGroup, TablePaginationPlacement, TablePresentation, TableRowHeights, TableRowIndex,
+    TableRowMove, TableScrollAlignment, TableScrollTo, TableSelectionAction, TableSpan, TableState,
+    TableSummary, TableSummaryCell, TableSummaryPlacement, TableSummaryRows, TableTree,
+    TableUtilityColumns, TableVariableRows, TableViewport, TableViewportExpansion,
+    TableViewportFeatures, TableViewportOutput, table_cell_ellipsis, table_editable_text,
+    table_header_ellipsis, table_text_height,
 };
 pub use table_filter::{
     TableFilter, TableFilterAction, TableFilterNode, TableFilterOption, TableFilterPanel,

@@ -20,6 +20,9 @@ mod table_layouts;
 mod table_options;
 #[path = "table_virtual_examples.rs"]
 mod table_virtual_examples;
+#[path = "table_wrapping.rs"]
+mod table_wrapping;
+pub use table_wrapping::WrappingTable;
 #[path = "transfer_table.rs"]
 mod transfer_table;
 #[path = "transfer_tree.rs"]
@@ -42,7 +45,6 @@ use egui_antd::{
 pub fn show(ui: &mut Ui, slug: &str) -> bool {
     match slug {
         "form" => form_demo(ui),
-        "table" => table_demo(ui),
         "transfer" => transfer_demo(ui),
         "upload" => upload_demo(ui),
         _ => return false,
@@ -345,7 +347,7 @@ struct Person {
 }
 
 /// Demonstrate controlled filtering and sorting with stable selection. Example: "Clear filters" keeps the Reviews sort.
-fn table_demo(ui: &mut Ui) {
+pub fn table_demo(ui: &mut Ui, wrapping: &mut WrappingTable) {
     let case_id = ui.make_persistent_id("table examples");
     let mut case = ui
         .data(|data| data.get_temp::<usize>(case_id))
@@ -382,6 +384,7 @@ fn table_demo(ui: &mut Ui) {
         "Merged contact cells",
         "Nested production tables",
         "Dynamic settings",
+        "Variable row heights",
     ];
     if let Some(selected) =
         egui_antd::dropdown(ui, examples.get(case).unwrap_or(&examples[0]), &examples)
@@ -431,6 +434,7 @@ fn table_demo(ui: &mut Ui) {
             );
         }
         30 => return table_dynamic::dynamic(ui, case_id.with("dynamic settings")),
+        31 => return wrapping.show(ui),
         _ => {}
     }
     let mode_id = ui.make_persistent_id("virtual table mode");
