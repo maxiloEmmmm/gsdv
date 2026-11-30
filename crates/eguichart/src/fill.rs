@@ -109,6 +109,15 @@ pub enum PaintGeom {
         /// 线型。
         style: LineStyle,
     },
+    /// trail（变宽线，与 [`crate::scene::Sink::trail`] 相同的参数；整条按颜料逐像素着色）。
+    Trail {
+        /// 顶点。
+        pts: Vec<Pos2>,
+        /// 每个顶点处的半宽。
+        half_widths: Vec<f32>,
+        /// 代表色。
+        color: Color32,
+    },
 }
 
 /// 一块着色的几何：几何、颜料（`None` 时按几何里的实色画）与颜料的参照包围盒（渐变、图案坐标相对它）。

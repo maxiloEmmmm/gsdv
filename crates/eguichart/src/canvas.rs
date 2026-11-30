@@ -57,7 +57,7 @@ pub enum Gradient {
 }
 
 impl Gradient {
-    /// 色标处插值。
+    /// 色标处插值。例：`[(0, 透明), (1, 蓝 α 0.6)]` 在 0.5 → 蓝 α 0.3（不发灰）。
     pub fn at(stops: &[(f32, Color32)], t: f32) -> Color32 {
         if stops.is_empty() {
             return Color32::TRANSPARENT;
@@ -68,7 +68,7 @@ impl Gradient {
         for w in stops.windows(2) {
             if t <= w[1].0 {
                 let span = (w[1].0 - w[0].0).max(1e-6);
-                return lerp_color(w[0].1, w[1].1, (t - w[0].0) / span);
+                return lerp_stop(w[0].1, w[1].1, (t - w[0].0) / span);
             }
         }
         stops[stops.len() - 1].1
@@ -104,6 +104,59 @@ impl Gradient {
             }
         }
     }
+}
+
+/// 每段 alpha 不同的色标之间补的细分数（[`unmultiplied_stops`]）。
+const STOP_SUBDIV: usize = 16;
+
+/// 未预乘的色标（位置、sRGB、不透明度 0..=1）→ [`Gradient`] 的预乘 `Color32` 色标，保留 canvas / SVG 的语义：
+/// 颜色与不透明度在**未预乘**分量上线性插值（HTML canvas 规范 "without premultiplying the alpha"）。
+///
+/// 为什么要细分：`Color32` 是预乘的，`rgba(255,255,255,0)` 存下来只剩 (0, 0, 0, 0)，白色丢了；以前在未预乘分量上
+/// 往不透明的蓝插值时这一端被当成透明的**黑**，中间是半透明的暗蓝，画出来发灰（G2 示例 `labelExceedAdjustBoundsMain`
+/// 的"透明白 → 蓝"面积）。未预乘插值换成预乘后是 t 的二次曲线，所以两端 alpha 不同的一段在这里按精确公式补
+/// [`STOP_SUBDIV`] - 1 个中间色标（之间按预乘线性插值，误差 < 0.2 / 255）；alpha 相同的段两种插值相同，不补
+/// （以前的渐变逐字节不变）。
+///
+/// 例：`[(0, 白, 0), (1, (105,168,255), 0.61)]` → 17 个色标，0.5 处 (180,211,255) α 0.305（不再是暗蓝）。
+pub fn unmultiplied_stops(raw: &[(f32, [u8; 3], f64)]) -> Vec<(f32, Color32)> {
+    let color = |rgb: [u8; 3], a: f64| {
+        // 与 `theme::rgba` 相同的取整（f64），alpha 相同的色标与以前逐字节相同。
+        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a)
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    for (i, &(t, rgb, a)) in raw.iter().enumerate() {
+        if i > 0 {
+            let (t0, rgb0, a0) = raw[i - 1];
+            if color(rgb0, a0).a() != color(rgb, a).a() && t > t0 {
+                for k in 1..STOP_SUBDIV {
+                    let f = k as f32 / STOP_SUBDIV as f32;
+                    let l = |x: u8, y: u8| {
+                        (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round() as u8
+                    };
+                    let c = [l(rgb0[0], rgb[0]), l(rgb0[1], rgb[1]), l(rgb0[2], rgb[2])];
+                    out.push((t0 + (t - t0) * f, color(c, a0 + (a - a0) * f64::from(f))));
+                }
+            }
+        }
+        out.push((t, color(rgb, a)));
+    }
+    out
+}
+
+/// 两个色标之间插值。两端 alpha 不同时在预乘空间插值：[`unmultiplied_stops`] 已把这种段细分成按精确公式取的
+/// 色标，细分点之间预乘插值误差最小；而透明色标（预乘后 RGB 全 0）按未预乘插值会被当成黑色。两端 alpha 相同
+/// 时两种插值在实数上相同，仍走 [`lerp_color`]（取整与以前逐字节相同）。
+/// 例：`lerp_stop(透明, 蓝 α 0.6, 0.5)` → 蓝 α 0.3；alpha 相同 → 与 `lerp_color` 相同。
+fn lerp_stop(a: Color32, b: Color32, t: f32) -> Color32 {
+    if a.a() == b.a() {
+        return lerp_color(a, b, t);
+    }
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    let (a, b) = (a.to_array(), b.to_array());
+    Color32::from_rgba_premultiplied(l(a[0], b[0]), l(a[1], b[1]), l(a[2], b[2]), l(a[3], b[3]))
 }
 
 /// 两色插值（未预乘的分量上插值）。

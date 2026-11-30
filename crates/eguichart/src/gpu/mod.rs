@@ -986,8 +986,8 @@ const BLUR_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Uint32
 ];
 
-const TRAIL_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Uint32
+const TRAIL_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Uint32, 4 => Uint32, 5 => Uint32
 ];
 
 /// 一个 shader 阶段要用到的 storage buffer 数（`anim_mix.wgsl` 6 个；交互状态在顶点阶段 4 个）。

@@ -49,8 +49,8 @@ const LAYOUT: [(u32, &[u32]); KINDS] = [
     (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
     // SectorInstance：center(2) bmin(2) bmax(2) geom(4) corner stroke_width fill stroke paint
     (15, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
-    // TrailInstance：a(2) b(2) half_widths(2) color flags
-    (8, &[1, 1, 1, 1, 1, 1, 2, 0]),
+    // TrailInstance：a(2) b(2) half_widths(2) color flags paint
+    (9, &[1, 1, 1, 1, 1, 1, 2, 0, 3]),
 ];
 
 /// 一条动画记录（`anim_mix.wgsl` 的 `rec`）。

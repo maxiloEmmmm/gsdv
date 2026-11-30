@@ -38,7 +38,7 @@ for a in r.actions {
   效果（P4）也在 shader 里逐像素算：渐变 LUT（G2 `l(…)` / `r(…)`、CSS linear / radial / conic，含渐变描边）、
   程序化图案（dots / lines / squares、自定义图形树、`p(a)url` 图片图案）、阴影（矩形 / 圆的解析式模糊；其余形状与文字走
   离屏遮罩 + 两遍可分离高斯模糊）、透明组（`opacity` 作用于填充 + 描边整体）。CPU 路径照旧（图案画代表色、不画阴影），
-  没有效果的图不多任何 pass。点标记（含 5 万行以内的列式点）的渐变 / 图案填充按标记轮廓逐像素着色；颜料乘实例的
+  没有效果的图不多任何 pass。点标记（含 5 万行以内的列式点）的渐变 / 图案填充按标记轮廓逐像素着色；trail 的整条按颜料逐像素着色；渐变色标按 canvas 的未预乘插值（透明色标不发灰）；颜料乘实例的
   不透明度，所以交互状态的透明度、动画的淡入淡出也作用在渐变 / 图案上。
   像素场（P5）：过绘严重的散点（≥ 10 万点且点的总面积 ≥ 绘图区 4 倍，或 `style.density: true`）画成密度图——计算着色器
   把每个点计入物理像素计数，再按圆盘核 + log（`style.densityScale: "linear"` 为线性）传递函数着色；G2 heatmap mark 按
@@ -64,7 +64,7 @@ for a in r.actions {
   热集合不算高亮、悬停移动不重画整层，悬停的图元在贴图之后的覆盖层里画：上传时记下每种实例按图元号的连续段，覆盖层
   只画热集合那几个图元的实例区间（§2.21；之前对全部实例跑顶点着色再剔除，100 万点约 14 ms）。
   内容相同（只差平移）的离屏阴影块共用图集的一块（实例、裁剪、渐变 / 图案记录按块原点换算后作键），重复的带阴影的
-  渐变柱只占一块（12 根：1.19 MB → 158 KB）。trail、文字、5 万行以上列式点的渐变 / 图案仍画代表色。
+  渐变柱只占一块（12 根：1.19 MB → 158 KB）。文字、5 万行以上列式点的渐变 / 图案仍画代表色（§2.23）。
   tooltip 按视图主题树的 `tooltip` 着色：深色主题用 G2 `dark.ts` 的 #1f1f1f × 0.95 底、#A6A6A6 文字、白色十字线。
   没有 `ChartGpu` 时走 CPU 路径（和以前逐字节相同）。设计与数字见 `docs/eguichart-gpu-design.md` §2.8～§2.21。
 - 悬停 / 点击拾取：图元超过 2000 时布局结束顺带建空间索引（`index::SpatialIndex`，后台），拾取与线性扫描结果相同；
@@ -138,7 +138,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU 全量重画（层缓存失效那一帧） | 约 90 ms（P5 起 100 万点散点自动走密度：后台 0.12 s、GPU buffer 4.1 MB，缓存失效帧是累积 + 着色） |
 | GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
-1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 30 ms，目标 25 ms）：
+1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 25 ms、换入 + 第一帧 5 张新图的中位数 < 400 µs）：
 
 | 1000 万点 | 散点（密度） | 折线 | 面积 |
 |---|---:|---:|---:|
@@ -149,7 +149,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU buffer | 40 MB | 0.2 MB | 0.7 MB |
 | 静止帧 UI 线程 p50 / p99（关卡 p99 ≤ 80 µs） | 2.0 / 2.7 µs | 2.5 / 3.7 µs | 1.6 / 1.8 µs |
 | 场景到达后第一帧（`accept_scene` + `show_scene`） | 24 µs | 24 µs | 20 µs |
-| GPU 密度 pass（缓存失效那一帧，10 次的最小值；目标 25 ms，关卡 30 ms） | 16.7～18.8 ms（§2.22，之前 19.6～30），p50 17.5～21 ms | — | — |
+| GPU 密度 pass（缓存失效那一帧，10 次的最小值；关卡 25 ms） | 16.7～18.8 ms（§2.22，之前 19.6～30），p50 17.5～21 ms | — | — |
 | GPU 静止帧（层缓存贴图） | 0.65 ms | 0.87 ms | 0.70 ms |
 
 **列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`
@@ -164,8 +164,8 @@ link、vector、桑基、弦图、带洞的地图；trail；层缓存与显存�
 逐像素参照；P5 的密度（单类别 / 多类别 / 线性）、heatmap、CPU 路径的超大图光栅、释放后重建；容差分 ≤ 0.01、严格分 ≤ 0.12）。
 
 性能关卡 `cargo test -p eguichart --release --test perf_gates --test scene_perf_gates`（上限与实测的余量见 `tests/perf_gates.rs` 开头：约 3 倍以上；关卡互斥、测量前 `perf::settle`，并行与 `--test-threads=1` 都稳定）：
-100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 20 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
-100 万点散点 layout < 300 ms 且走列式、30 万格热力图 layout < 400 ms、20 万点散点悬停拾取 p99 < 200 µs；
+100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 20 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 1.5 ms 且 p50 < 0.5 ms；
+100 万点散点 layout < 300 ms 且走列式、30 万格热力图 layout < 400 ms、20 万点散点悬停拾取 p99 < 25 µs；
 （`scene_perf_gates`，单独的进程）后台构建场景时 UI 线程的重新布局帧 / 场景到达后第一帧 / 静止帧 p99 < 200 µs（300 柱、iperf3 流、1 万点面积、1 万点散点、
 100 万点折线）；小图（3 行）的估计耗时在同步预算内、10 万点面积超出。
 
@@ -289,8 +289,8 @@ P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 /
   按浏览器的量法不改。
 - `incomeLinkAnnotation`（0.364）、`browserImageTrending`（0.306）：坐标轴标题取第一个有字段的 mark（G2 只看第一个 mark，
   常量参考线在前时没有标题），后者的快照环境还不加载图片；读起来有标题更清楚，不改（termchart `docs/g2-differences.md`）。
-- `flareTreeCustom`（0.284）：带标签的树按标签留白、G2 靠用户的 margin；`labelExceedAdjustBoundsMain`（0.272）：日期字符串
-  在这里是时间轴（G2 是分类轴，`tickFilter` 按序号取首尾），面积的 CSS 渐变（透明白色到蓝）画成灰色（渐变着色，效果代码）。
+- `flareTreeCustom`（0.284）：带标签的树按标签留白、G2 靠用户的 margin；`labelExceedAdjustBoundsMain`（0.109，以前 0.272）：日期字符串
+  在这里是时间轴（G2 是分类轴，`tickFilter` 按序号取首尾），面积的 CSS 渐变（透明白色到蓝）以前画成灰色，GPU 设计文档 §2.23 起按 canvas 的未预乘插值（0.661 → 0.411）。
 - `nbaLineRadar` / `cars3LineRadar`（0.258 / 0.168）：雷达轴已按维度角度画（第 9 轮之前全挤在顶上），半径仍比 G2 小约 20%。
 - `weatherLineMultiSlider`（0.253）：G2 每个独立 y 比例尺一个 slider（三个），这里一个视图一个；`titanicPointPackNested`
   （0.237）：嵌套分面的 `shareSize`（按数量分宽高）只在最外层生效；`aaplLineScrollbar*` / `aaplLineSlider*`：窗口内定义域按
