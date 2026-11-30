@@ -431,7 +431,7 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
 | `%%{init: {'config': {…}}}%%` 被整体忽略 | `config.X` 归到当前图类型（mermaid `detectInit`） | sequence/077、142 |
 | `click A "/u" "AAA⏎6000"` 的跨行 tooltip 第二行变成孤立节点 | 跳过 `click` 时引号里的换行不算 | flowchart/011、012 |
 | `fa:fa-check` 图标被删掉 | 有公认等价单宽符号的映射（✓ 字体里没有，用 √；×、●、■、★、箭头、+ −），其余仍去掉 | 终端与 egui 默认字体都能画 |
-| 有环的图起点被排到底部，边绕回去缠成一团 | 去环改成 DFS（dagre `dfsFAS`，按源码顺序），替代 Eades 贪心 | flowchart/245、362：A / Start 回到顶部；交叉 110 → 89，子图桶 30 → 6 |
+| 有环的图起点被排到底部，边绕回去缠成一团 | 去环优先用 DFS（dagre `dfsFAS`，按源码顺序）；DFS 反向的边比 Eades 贪心多出 max(2, 25%) 以上时（大图、大量随手回边）退回贪心，免得长边成倍增加 | flowchart/245、362：A / Start 回到顶部；交叉 110 → 89，子图桶 30 → 6 |
 | 一个节点扇出到很宽的一排子节点时，分散的连接点各走一条轨道，横段错开、互相穿过 | 矢量后端：一侧 ≥ 3 条边且对端跨度超过节点宽两倍时连接点汇到中点、在两层中线拐弯（字符格仍分散）；对端在正下方时仍分散 | flowchart/257；交叉 89 → 47（mermaid 67） |
 | `flowchart-elk` 没有任何提示 | 警告"ELK 不支持，按分层布局画"（`layout: elk`、`look: handDrawn` 原本就有警告） | |
 
