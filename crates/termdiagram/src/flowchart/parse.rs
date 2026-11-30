@@ -13,6 +13,17 @@ use crate::source::Prepared;
 use crate::style::StyleProps;
 use crate::text::{Label, parse_label};
 
+/// 解析 `TB` / `TD` / `BT` / `LR` / `RL`（以及 mermaid 的 `v` `^` `>` `<` 简写）。
+pub fn parse_direction(s: &str) -> Option<Direction> {
+    Some(match s.trim().to_ascii_uppercase().as_str() {
+        "TB" | "TD" | "V" => Direction::TB,
+        "BT" | "^" => Direction::BT,
+        "LR" | ">" => Direction::LR,
+        "RL" | "<" => Direction::RL,
+        _ => return None,
+    })
+}
+
 /// 边长度变体的上限（`-------->` 再长也只按这么多层算）。
 const MAX_EDGE_LENGTH: usize = 10;
 
@@ -286,7 +297,7 @@ impl<'a> Parser<'a> {
             .find(|c: char| c.is_whitespace() || c == ';')
             .unwrap_or(rest.len());
         let token = &rest[..end];
-        if let Some(d) = Direction::parse(token) {
+        if let Some(d) = parse_direction(token) {
             self.direction = d;
             self.pos += end;
         } else if token.chars().all(|c| c.is_ascii_alphabetic()) && token.len() <= 3 {
@@ -463,7 +474,7 @@ impl<'a> Parser<'a> {
         self.pos += "direction".len();
         self.skip_inline_ws();
         let tok = self.read_to_stmt_end().trim();
-        match Direction::parse(tok) {
+        match parse_direction(tok) {
             Some(d) => match self.stack.last() {
                 Some(&c) => self.clusters[c].direction = Some(d),
                 None => self.direction = d,

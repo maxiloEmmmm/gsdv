@@ -7,12 +7,17 @@
 //! 4. 交叉最小化：重心法上下扫描若干轮 + 相邻交换，保留交叉最少的排列。
 //! 5. cross 坐标：每层按顺序与最小间距约束做加权保序回归（PAV），上下扫描若干轮，长边链权重大
 //!    以拉直。
+//! 6. 通道走线（[`channel`]）：相邻两层之间的边分配横向轨道。
 //!
 //! 有复合子图（[`Group`]，成员留在本图里、框横跨多层的子图）时，2、4、5 步换成
-//! [`compound`] 里的复合图版本：分层带上下边框层，排序让每个子图在每层连续，坐标让子图的
+//! `compound` 里的复合图版本：分层带上下边框层，排序让每个子图在每层连续，坐标让子图的
 //! 左右边框跨层对齐。
 
+pub mod channel;
 mod compound;
+mod simple;
+
+pub use simple::LayeredLayout;
 
 /// 节点种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,8 +149,7 @@ pub fn rank(nodes: &[LNode], edges: &[LEdge], groups: &[Group]) -> Ranking {
     }
 }
 
-/// 一步完成（测试用）。
-#[cfg(test)]
+/// 一步完成：[`rank`] + [`build`]。
 pub fn layout(
     nodes: Vec<LNode>,
     edges: &[LEdge],

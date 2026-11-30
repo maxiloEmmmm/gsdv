@@ -1,8 +1,8 @@
-//! flowchart 布局：分层用 [`super::layered`]，边走正交折线。
+//! flowchart 布局：分层与通道走线用 [`graphlayout::layered`]，边走正交折线。
 //!
 //! - 子图分两类（与 mermaid 一致）：没有边跨过边框的**原子子图**单独递归布局（自己的或交替的
 //!   `direction`），在所在的图里是一个超级节点；有边跨过边框的**复合子图**把成员留在所在的图里
-//!   一起分层，框横跨成员所在的层（见 `layered/compound.rs`）。接在复合子图本身的边接到它里面的
+//!   一起分层，框横跨成员所在的层（见 `graphlayout::layered`）。接在复合子图本身的边接到它里面的
 //!   锚点成员上，画的时候在框上截断。
 //! - 所有图在"层坐标系"（rank 向下、cross 向右）里排，最后按方向变换到屏幕坐标。
 //! - 相邻两层之间是一条通道：每条边在通道里先竖直离开上层节点，在分配到的横向轨道上拐弯，
@@ -11,7 +11,10 @@
 
 use std::collections::HashMap;
 
-use super::layered::{self, Group, Kind, LEdge, LNode, Params};
+use graphlayout::direction::{frame_size, rect_to_screen, to_screen};
+use graphlayout::layered::channel::Channel;
+use graphlayout::layered::{self, Group, Kind, LEdge, LNode, Params};
+
 use super::{Direction, EndRef, Flowchart};
 use crate::LayoutOptions;
 use crate::diag::Error;
@@ -326,30 +329,6 @@ fn pointy(shape: NodeShape) -> bool {
             | NodeShape::Triangle
             | NodeShape::FlippedTriangle
     )
-}
-
-/// 层坐标 ↔ 屏幕坐标。`r_total` 是 rank 方向总长（BT / RL 翻转用）。
-fn to_screen(dir: Direction, r_total: f64, c: f64, r: f64) -> Point {
-    match dir {
-        Direction::TB => Point::new(c, r),
-        Direction::BT => Point::new(c, r_total - r),
-        Direction::LR => Point::new(r, c),
-        Direction::RL => Point::new(r_total - r, c),
-    }
-}
-
-fn rect_to_screen(dir: Direction, r_total: f64, c0: f64, r0: f64, cw: f64, rh: f64) -> Rect {
-    match dir {
-        Direction::TB => Rect::new(c0, r0, cw, rh),
-        Direction::BT => Rect::new(c0, r_total - r0 - rh, cw, rh),
-        Direction::LR => Rect::new(r0, c0, rh, cw),
-        Direction::RL => Rect::new(r_total - r0 - rh, c0, rh, cw),
-    }
-}
-
-/// 屏幕尺寸 → (cross, rank)。
-fn frame_size(dir: Direction, w: f64, h: f64) -> (f64, f64) {
-    if dir.horizontal() { (h, w) } else { (w, h) }
 }
 
 impl Ctx<'_> {
@@ -903,7 +882,7 @@ impl Ctx<'_> {
         let mut gaps = vec![0.0f64; nl];
         for (r, ch) in channels.iter_mut().enumerate() {
             let exists_next = r + 1 < nl;
-            if !exists_next && ch.nets.is_empty() {
+            if !exists_next && ch.is_empty() {
                 continue;
             }
             ch.assign();
@@ -1415,181 +1394,6 @@ fn content_bbox(b: &Block, grid: bool) -> Rect {
         r.h = r.h.max(0.0);
     }
     r
-}
-
-/// 一条通道里的线网。
-#[derive(Debug, Clone, Default)]
-struct Net {
-    tops: Vec<f64>,
-    bots: Vec<f64>,
-    lo: f64,
-    hi: f64,
-    track: Option<usize>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct Channel {
-    nets: Vec<Net>,
-    /// (链, 段) → 线网。
-    seg_net: HashMap<(usize, usize), usize>,
-    /// 引脚（节点, cross 取整键, 是上端）→ 线网。
-    pin_net: HashMap<(usize, i64, bool), usize>,
-    tracks: usize,
-    arrows: bool,
-    touches: bool,
-}
-
-fn key(x: f64) -> i64 {
-    (x * 64.0).round() as i64
-}
-
-impl Channel {
-    fn union(&mut self, a: usize, b: usize) -> usize {
-        if a == b {
-            return a;
-        }
-        let (keep, drop) = (a.min(b), a.max(b));
-        let moved = std::mem::take(&mut self.nets[drop]);
-        let k = &mut self.nets[keep];
-        k.tops.extend(moved.tops);
-        k.bots.extend(moved.bots);
-        k.lo = k.lo.min(moved.lo);
-        k.hi = k.hi.max(moved.hi);
-        for v in self.seg_net.values_mut() {
-            if *v == drop {
-                *v = keep;
-            }
-        }
-        for v in self.pin_net.values_mut() {
-            if *v == drop {
-                *v = keep;
-            }
-        }
-        keep
-    }
-
-    fn add(&mut self, a: usize, xa: f64, b: usize, xb: f64, seg: (usize, usize), into_real: bool) {
-        if into_real {
-            self.arrows = true;
-        }
-        let id = self.nets.len();
-        self.nets.push(Net {
-            tops: vec![xa],
-            bots: vec![xb],
-            lo: xa.min(xb),
-            hi: xa.max(xb),
-            track: None,
-        });
-        let mut net = id;
-        if let Some(&other) = self.pin_net.get(&(a, key(xa), true)) {
-            net = self.union(net, other);
-        }
-        if let Some(&other) = self.pin_net.get(&(b, key(xb), false)) {
-            net = self.union(net, other);
-        }
-        self.pin_net.insert((a, key(xa), true), net);
-        self.pin_net.insert((b, key(xb), false), net);
-        self.seg_net.insert(seg, net);
-    }
-
-    /// 自环：两个引脚都在上端。
-    fn add_loop(&mut self, a: usize, back: f64, outer: f64, seg: (usize, usize)) {
-        let id = self.nets.len();
-        self.nets.push(Net {
-            tops: vec![back, outer],
-            bots: Vec::new(),
-            lo: back.min(outer),
-            hi: back.max(outer),
-            track: None,
-        });
-        let _ = a;
-        self.seg_net.insert(seg, id);
-    }
-
-    fn track_of(&self, seg: (usize, usize)) -> usize {
-        self.seg_net
-            .get(&seg)
-            .and_then(|&n| self.nets[n].track)
-            .unwrap_or(0)
-    }
-
-    /// 带竖向约束的左边算法。
-    fn assign(&mut self) {
-        let live: Vec<usize> = (0..self.nets.len())
-            .filter(|&i| {
-                let n = &self.nets[i];
-                !(n.tops.is_empty() && n.bots.is_empty()) && n.hi - n.lo > 1e-6
-            })
-            .collect();
-        if live.is_empty() {
-            self.tracks = 0;
-            return;
-        }
-        // 竖向约束：A 的上引脚与 B 的下引脚同列 → A 在 B 上面。
-        let mut above: HashMap<usize, Vec<usize>> = HashMap::new(); // b → 必须在它上面的 a
-        for &a in &live {
-            for &b in &live {
-                if a == b {
-                    continue;
-                }
-                let na = &self.nets[a];
-                let nb = &self.nets[b];
-                if na
-                    .tops
-                    .iter()
-                    .any(|t| nb.bots.iter().any(|x| (x - t).abs() < 0.5))
-                {
-                    above.entry(b).or_default().push(a);
-                }
-            }
-        }
-        let mut done: Vec<bool> = vec![false; self.nets.len()];
-        let mut remaining: Vec<usize> = live.clone();
-        remaining.sort_by(|&a, &b| self.nets[a].lo.total_cmp(&self.nets[b].lo));
-        let mut track = 0;
-        let mut guard = 0;
-        while !remaining.is_empty() && guard < live.len() * 2 + 4 {
-            guard += 1;
-            let mut placed: Vec<(f64, f64)> = Vec::new();
-            let mut any = false;
-            let mut next_remaining = Vec::new();
-            for &n in &remaining {
-                let ready = above.get(&n).is_none_or(|ps| {
-                    ps.iter()
-                        .all(|&p| done[p] && self.nets[p].track.is_some_and(|t| t < track))
-                });
-                let (lo, hi) = (self.nets[n].lo, self.nets[n].hi);
-                let free = placed.iter().all(|&(a, b)| hi + 0.6 < a || lo > b + 0.6);
-                if ready && free {
-                    self.nets[n].track = Some(track);
-                    placed.push((lo, hi));
-                    any = true;
-                } else {
-                    next_remaining.push(n);
-                }
-            }
-            if !any {
-                // 约束成环：放第一个，忽略它的约束。
-                let n = next_remaining.remove(0);
-                self.nets[n].track = Some(track);
-            }
-            for &n in &remaining {
-                if self.nets[n].track == Some(track) {
-                    done[n] = true;
-                }
-            }
-            remaining = next_remaining
-                .into_iter()
-                .filter(|&n| self.nets[n].track.is_none())
-                .collect();
-            track += 1;
-        }
-        for &n in &remaining {
-            self.nets[n].track = Some(track);
-            track += 1;
-        }
-        self.tracks = track;
-    }
 }
 
 /// 字符格：cross 尺寸取奇数，穿过中心的线落在格子中央。

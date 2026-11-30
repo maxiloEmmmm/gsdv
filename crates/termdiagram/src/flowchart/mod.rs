@@ -1,6 +1,5 @@
 //! flowchart / graph：AST、解析（[`parse`]）与分层布局（[`layout`]）。
 
-mod layered;
 mod layout;
 mod parse;
 mod shapes;
@@ -15,37 +14,8 @@ use crate::text::Label;
 pub use layout::layout;
 pub use parse::parse;
 
-/// 方向。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Direction {
-    /// 从上到下（`TB` / `TD`）。
-    #[default]
-    TB,
-    /// 从下到上。
-    BT,
-    /// 从左到右。
-    LR,
-    /// 从右到左。
-    RL,
-}
-
-impl Direction {
-    /// 解析 `TB` / `TD` / `BT` / `LR` / `RL`（以及 mermaid 的 `v` `^` `>` `<` 简写）。
-    pub fn parse(s: &str) -> Option<Direction> {
-        Some(match s.trim().to_ascii_uppercase().as_str() {
-            "TB" | "TD" | "V" => Direction::TB,
-            "BT" | "^" => Direction::BT,
-            "LR" | ">" => Direction::LR,
-            "RL" | "<" => Direction::RL,
-            _ => return None,
-        })
-    }
-
-    /// 层沿横向排（LR / RL）。
-    pub fn horizontal(self) -> bool {
-        matches!(self, Direction::LR | Direction::RL)
-    }
-}
+/// 方向（与 [`graphlayout::Direction`] 是同一个类型）。
+pub use graphlayout::Direction;
 
 /// 节点。
 #[derive(Debug, Clone, PartialEq)]

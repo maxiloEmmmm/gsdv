@@ -3021,6 +3021,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlayout"
+version = "0.1.0"
+
+[[package]]
 name = "gsdv"
 version = "0.1.0"
 dependencies = [
@@ -6222,6 +6226,7 @@ dependencies = [
 name = "termdiagram"
 version = "0.1.0"
 dependencies = [
+ "graphlayout",
  "unicode-width",
 ]
 
