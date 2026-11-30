@@ -525,27 +525,30 @@ fn parse_transform(t: &str) -> (f32, f32, Option<f32>) {
 }
 
 /// 标签变换（G2 label-transform）：overlapHide、overlapDodgeY、contrastReverse、exceedAdjust、
-/// overflowHide；默认 spider 标签按列避让。
+/// overflowHide；默认 spider 标签按列避让。`area` 是视图区域，`main` 是去掉 margin 与 padding 的
+/// G2 main 区域（exceedAdjust `bounds: 'main'`）。
+/// 例：exceedAdjust `{bounds: 'main', offsetX: 25}`，标签左边越过 main 左边 → 右移到 main 左边 + 25。
 pub fn transforms(
     view: &ViewPrep,
     labels: &mut [Label],
     elements: &[Element],
     area: Rect,
+    main: Rect,
     polar: bool,
     m: &Measure<'_>,
 ) {
     let _ = m;
-    let mut kinds: Vec<String> = Vec::new();
+    let mut kinds: Vec<(String, &Opt)> = Vec::new();
     for mk in &view.marks {
         for spec in mk.state.opts.get("labels").arr() {
             for t in spec.get("transform").arr() {
                 if let Some(k) = t.get("type").str() {
-                    kinds.push(k.to_string());
+                    kinds.push((k.to_string(), t));
                 }
             }
         }
     }
-    for k in &kinds {
+    for (k, t) in &kinds {
         match k.as_str() {
             "overlapHide" => {
                 let mut kept: Vec<Rect> = Vec::new();
@@ -597,6 +600,18 @@ pub fn transforms(
                 }
             }
             "exceedAdjust" => {
+                // G2 exceedAdjust：边界默认是整个视图，`bounds: 'main'` 是去掉 margin / padding 的区域；
+                // offsetX / offsetY 从两侧向内收（不收的话贴边标签会压住坐标轴标签）。
+                let bounds = if t.get("bounds").str() == Some("main") {
+                    main
+                } else {
+                    area
+                };
+                let off = vec2(
+                    t.get("offsetX").num().unwrap_or(0.0) as f32,
+                    t.get("offsetY").num().unwrap_or(0.0) as f32,
+                );
+                let area = Rect::from_min_max(bounds.min + off, bounds.max - off);
                 for l in labels.iter_mut() {
                     let mut d = vec2(0.0, 0.0);
                     if l.bbox.min.x < area.min.x {
