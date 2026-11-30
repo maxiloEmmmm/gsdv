@@ -334,11 +334,13 @@ pub struct PointInstance {
     pub radius: f32,
     /// 描边宽度（没有描边时 0）。
     pub stroke_width: f32,
-    /// 填充（预乘 sRGB，`r | g << 8 | b << 16 | a << 24`；没有填充时 0）。
+    /// 填充（预乘 sRGB，`r | g << 8 | b << 16 | a << 24`；没有填充时 0；着色时是白色 × 整体不透明度）。
     pub fill: u32,
     /// 描边颜色。
     pub stroke: u32,
-    /// 形状（[`MarkerShape`] 的值）。
+    /// 低 8 位形状（[`MarkerShape`] 的值）；8～15 位相对颜料的记录号 + 1（只在 [`Draw::PaintedPoints`]
+    /// 里非 0，片元按点的 `center ± radius` 换算，`paint.wgsl` 的 `paint_fill_rel`）；高 16 位透明组的
+    /// opacity（0 = 不是透明组）。
     pub shape: u32,
 }
 
@@ -456,10 +458,17 @@ enum Draw {
     Composite(Range<u32>),
     /// 像素场（下标；只在层缓存重画时着色，[`super::field`]）。
     Field(u32),
+    /// 带相对颜料的点实例范围（与 `Points` 同一个实例 buffer，换成 [`PipelineKind::PaintedPoints`]；
+    /// 5 万行以上的列式点的渐变 / 图案填充，§2.24）。单独一种绘制，没有颜料的点不付颜料求值的代价。
+    PaintedPoints(Range<u32>),
 }
 
+/// [`Draw::PaintedPoints`] 的 [`Draw::kind`]（pipeline 下标；实例 buffer 是点的，见 [`Draw::buf`]）。
+pub(super) const PAINTED_POINTS: usize = 9;
+
 impl Draw {
-    /// pipeline 下标（[`GpuScene`] 的 `pipelines`）。
+    /// pipeline 下标（[`GpuScene`] 的 `pipelines`；`PaintedPoints` 是 [`PAINTED_POINTS`]）。
+    /// 例：`Draw::Rects(0..1).kind()` → 3。
     fn kind(&self) -> usize {
         match self {
             Draw::Mesh(_) => 0,
@@ -471,7 +480,14 @@ impl Draw {
             Draw::Shadows(_) => 6,
             Draw::Composite(_) => 7,
             Draw::Field(_) => 8,
+            Draw::PaintedPoints(_) => PAINTED_POINTS,
         }
+    }
+
+    /// 实例 buffer 的种类（交互状态的 bind group、覆盖层的热实例、动画的字表都按它分）：着色点用点的。
+    /// 例：`Draw::PaintedPoints(0..4).buf()` → 1，`Draw::Rects(0..1).buf()` → 3。
+    fn buf(&self) -> usize {
+        buf_of(self.kind())
     }
 
     /// 空绘制（实例 / 索引范围为空）：跳过，不设 pipeline、不发 draw（空网格范围在场景没有网格 buffer 时
@@ -485,10 +501,16 @@ impl Draw {
             | Draw::Sectors(r)
             | Draw::Trails(r)
             | Draw::Shadows(r)
-            | Draw::Composite(r) => r.is_empty(),
+            | Draw::Composite(r)
+            | Draw::PaintedPoints(r) => r.is_empty(),
             Draw::Field(_) => false,
         }
     }
+}
+
+/// [`Draw::kind`] → 实例 buffer 的种类（[`Draw::buf`]）。例：`buf_of(9)` → 1，`buf_of(2)` → 2。
+pub(super) fn buf_of(kind: usize) -> usize {
+    if kind == PAINTED_POINTS { 1 } else { kind }
 }
 
 #[derive(Clone, Debug)]
@@ -628,6 +650,7 @@ impl GpuSceneData {
 fn item_instances(item: &Item) -> usize {
     match &item.draw {
         Draw::Points(r)
+        | Draw::PaintedPoints(r)
         | Draw::Segments(r)
         | Draw::Rects(r)
         | Draw::Sectors(r)
@@ -739,7 +762,7 @@ impl GpuSceneData {
         self.items[items].iter().any(|item| {
             let clip = item.clip;
             match &item.draw {
-                Draw::Points(r) => self.points[span(r)].iter().any(|p| {
+                Draw::Points(r) | Draw::PaintedPoints(r) => self.points[span(r)].iter().any(|p| {
                     let pad = p.radius + p.stroke_width.max(px) + 1.5 * px;
                     hit(around(&[p.center], pad), clip)
                 }),
@@ -782,7 +805,7 @@ impl GpuSceneData {
         let span = |r: &Range<u32>| r.start as usize..r.end as usize;
         let mut b = Rect::NOTHING;
         match draw {
-            Draw::Points(r) => {
+            Draw::Points(r) | Draw::PaintedPoints(r) => {
                 for p in &self.points[span(r)] {
                     let pad = p.radius + p.stroke_width.max(px) + 1.5 * px;
                     b = b.union(around(&[p.center], pad));
@@ -856,6 +879,7 @@ pub fn compile_with(
     state: Option<&Arc<super::state::StateMeta>>,
 ) -> GpuSceneData {
     let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
+    c.set_marker_paints(&ir.marker_paints);
     if let Some(meta) = state {
         c.ids = Some(IdTrack::new(meta.clone(), &ir.marker_tags));
     }
@@ -960,6 +984,10 @@ pub(super) struct Compiler<'a> {
     layer_break: bool,
     /// 离屏阴影块按内容去重（[`effects`]：内容键 → 区域号）。
     pub(super) fx_shared: std::collections::HashMap<Vec<u32>, usize>,
+    /// 点标记的相对颜料（[`SceneIr::marker_paints`]；动画编译用终点的）。
+    pub(super) marker_paints: Vec<Arc<GpuFill>>,
+    /// `marker_paints` 的下标 → 颜料记录号 + 1（每种颜料只建一条单位包围盒的记录；0 = 建不成）。
+    marker_records: std::collections::HashMap<u32, u32>,
 }
 
 /// 矩形的去向。
@@ -998,6 +1026,8 @@ impl<'a> Compiler<'a> {
             fx_extra: Rect::NOTHING,
             layer_break: false,
             fx_shared: std::collections::HashMap::new(),
+            marker_paints: Vec::new(),
+            marker_records: std::collections::HashMap::new(),
         }
     }
 
@@ -1134,6 +1164,7 @@ impl<'a> Compiler<'a> {
                     radius: *radius,
                     fill: *fill,
                     stroke: *stroke,
+                    paint: 0,
                 });
             }
             Prim::Stroke { pts, closed, style } => {
@@ -1248,6 +1279,7 @@ impl<'a> Compiler<'a> {
         {
             match (&mut last.draw, &draw) {
                 (Draw::Points(a), Draw::Points(b))
+                | (Draw::PaintedPoints(a), Draw::PaintedPoints(b))
                 | (Draw::Segments(a), Draw::Segments(b))
                 | (Draw::Mesh(a), Draw::Mesh(b))
                 | (Draw::Rects(a), Draw::Rects(b))
@@ -1288,7 +1320,17 @@ impl<'a> Compiler<'a> {
         {
             return;
         }
-        let fill = m.fill.map(|c| self.a(c)).unwrap_or(Color32::TRANSPARENT);
+        // 相对颜料（列式点 > 5 万行）：颜色是白色 × 整体不透明度（颜料自己的不透明度在记录 / 色标里）。
+        let paint = if m.fill.is_some() {
+            self.marker_record(m.paint)
+        } else {
+            0
+        };
+        let fill = match m.fill {
+            Some(_) if paint != 0 => self.a(Color32::WHITE),
+            Some(c) => self.a(c),
+            None => Color32::TRANSPARENT,
+        };
         let (sw, stroke) = m
             .stroke
             .map(|(w, c)| (w.max(0.0), self.a(c)))
@@ -1303,15 +1345,58 @@ impl<'a> Compiler<'a> {
             stroke_width: sw,
             fill: pack(fill),
             stroke: pack(stroke),
+            // 8～15 位：相对颜料的记录号 + 1（≤ 255，见 `set_marker_paints`）；
             // 高 16 位：透明组的 opacity（0 表示不是透明组）。
             shape: m.shape as u32
+                | (paint << 8)
                 | if self.group_opacity < 1.0 {
                     ((self.group_opacity.clamp(1.0 / 65535.0, 1.0) * 65535.0).round() as u32) << 16
                 } else {
                     0
                 },
         });
-        self.push_item(self.clip, Draw::Points(start..start + 1));
+        // 着色的点单独一种绘制（自己的 pipeline），没有颜料的点的片元不变（§2.24）。
+        let range = start..start + 1;
+        self.push_item(
+            self.clip,
+            if paint != 0 {
+                Draw::PaintedPoints(range)
+            } else {
+                Draw::Points(range)
+            },
+        );
+    }
+
+    /// 设置点标记的相对颜料（[`SceneIr::marker_paints`]），并按顺序先建好前 255 种的记录：记录号要放进
+    /// 实例 `shape` 的 8～15 位（实例保持 28 B，没有颜料的点不多带一个字），所以要在别的着色图元之前
+    /// 占住 1..=255 号。例：两种颜料、空表 → 记录号 1、2。
+    pub(super) fn set_marker_paints(&mut self, paints: &[Arc<GpuFill>]) {
+        self.marker_paints = paints.to_vec();
+        for index in 1..=paints.len().min(255) as u32 {
+            self.marker_record(index);
+        }
+    }
+
+    /// 点标记相对颜料 `index`（[`Marker::paint`]）的记录号 + 1：每种颜料第一次用到时按单位包围盒
+    /// [-1, 1]² 建一条记录，所有点共用（片元按各自的 `center ± radius` 换算，见 `paint_fill_rel`）。
+    /// 没有这个颜料、图片未就绪、表满或记录号超过 255（放不进实例的 8 位）时返回 0（画实色代表色）。
+    /// 例：`marker_record(1)` → 1，再调 → 1。
+    fn marker_record(&mut self, index: u32) -> u32 {
+        if index == 0 {
+            return 0;
+        }
+        if let Some(&id) = self.marker_records.get(&index) {
+            return id;
+        }
+        let unit = Rect::from_min_max(Pos2::new(-1.0, -1.0), Pos2::new(1.0, 1.0));
+        let id = self
+            .marker_paints
+            .get(index as usize - 1)
+            .and_then(|f| self.data.paints.add(f, unit, 1.0, self.images))
+            .filter(|&id| id <= 255)
+            .unwrap_or(0);
+        self.marker_records.insert(index, id);
+        id
     }
 
     /// 与 `TessSink::rect`（egui `tessellate_rect`，Middle 描边、按物理像素取整）相同的几何：
@@ -1687,6 +1772,7 @@ impl<'a> Compiler<'a> {
                     radius: width / 2.0,
                     fill: Some(color),
                     stroke: None,
+                    paint: 0,
                 });
                 self.alpha = alpha;
             }
@@ -1783,6 +1869,8 @@ pub struct GpuScene {
     /// 颜料统计。
     pub paint_stats: super::paint::PaintStats,
     pipelines: [wgpu::RenderPipeline; 8],
+    /// 带相对颜料的点的 pipeline（[`Draw::PaintedPoints`]；场景里没有时不取）。
+    pub(super) painted_points: Option<wgpu::RenderPipeline>,
     /// 每层是否走层缓存（实例多的层）。
     heavy: Vec<bool>,
     cache_uniform: wgpu::Buffer,
@@ -2183,6 +2271,11 @@ impl GpuScene {
             + fields.iter().map(|f| f.bytes).sum::<u64>()
             + paint_bytes
             + state_inst_bytes;
+        let painted_points = data
+            .items
+            .iter()
+            .any(|i| matches!(i.draw, Draw::PaintedPoints(_)))
+            .then(|| gpu.pipeline(PipelineKind::PaintedPoints));
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
@@ -2213,6 +2306,7 @@ impl GpuScene {
                 gpu.pipeline(PipelineKind::Shadows),
                 gpu.pipeline(PipelineKind::Composite),
             ],
+            painted_points,
             heavy,
             cache_uniform,
             cache_bind,
@@ -2592,10 +2686,11 @@ impl GpuScene {
                 let skip = match &item.draw {
                     Draw::Mesh(_) => false,
                     Draw::Points(r)
+                    | Draw::PaintedPoints(r)
                     | Draw::Segments(r)
                     | Draw::Rects(r)
                     | Draw::Sectors(r)
-                    | Draw::Trails(r) => h.clip(item.draw.kind(), r).next().is_none(),
+                    | Draw::Trails(r) => h.clip(item.draw.buf(), r).next().is_none(),
                     Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) => true,
                 };
                 if skip {
@@ -2637,21 +2732,27 @@ impl GpuScene {
                 continue;
             }
             let kind = item.draw.kind();
+            // 实例 buffer 的种类（着色点与点共用实例 buffer、状态与热实例区间）。
+            let buf = item.draw.buf();
             if current != Some(kind) {
                 match self.anim.as_ref().and_then(|a| a.pipeline(kind)) {
                     Some((p, fx)) => {
                         pass.set_pipeline(p);
                         pass.set_vertex_buffer(1, fx.slice(..));
                     }
-                    None => pass.set_pipeline(&self.pipelines[kind]),
+                    None => match (kind, &self.painted_points) {
+                        (PAINTED_POINTS, Some(p)) => pass.set_pipeline(p),
+                        (PAINTED_POINTS, None) => continue,
+                        _ => pass.set_pipeline(&self.pipelines[kind]),
+                    },
                 }
-                if let Some(b) = self.state_binds.get(kind) {
+                if let Some(b) = self.state_binds.get(buf) {
                     pass.set_bind_group(2, b, &[]);
                 }
                 if current == Some(7) && kind != 7 {
                     pass.set_bind_group(1, &self.paint_bind, &[]);
                 }
-                match kind {
+                match buf {
                     0 => {
                         if let Some((v, i)) = &self.mesh {
                             pass.set_vertex_buffer(0, v.slice(..));
@@ -2659,7 +2760,7 @@ impl GpuScene {
                         }
                     }
                     _ => {
-                        let b = match kind {
+                        let b = match buf {
                             1 => &self.points,
                             2 => &self.segments,
                             3 => &self.rects,
@@ -2684,6 +2785,7 @@ impl GpuScene {
             match &item.draw {
                 Draw::Mesh(r) => pass.draw_indexed(r.clone(), 0, 0..1),
                 Draw::Points(r)
+                | Draw::PaintedPoints(r)
                 | Draw::Segments(r)
                 | Draw::Rects(r)
                 | Draw::Sectors(r)
@@ -2691,7 +2793,7 @@ impl GpuScene {
                 | Draw::Shadows(r)
                 | Draw::Composite(r) => match hot {
                     Some(h) => {
-                        for sub in h.clip(kind, r) {
+                        for sub in h.clip(buf, r) {
                             pass.draw(0..6, sub);
                         }
                     }

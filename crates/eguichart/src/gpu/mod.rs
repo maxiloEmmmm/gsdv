@@ -47,6 +47,9 @@ pub enum PipelineKind {
     Composite,
     /// 效果图集的可分离高斯模糊（[`scene::BlurInstance`]，group 1 = 源纹理，不混合）。
     Blur,
+    /// 带相对颜料的点标记（与 `Points` 同一种实例；片元按点中心查渐变 / 图案，§2.24）。单独的
+    /// pipeline，`Points` 的片元一个字都不变。
+    PaintedPoints,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -567,8 +570,12 @@ impl ChartGpu {
                     attributes: &MESH_ATTRS,
                 },
             ),
-            PipelineKind::Points => (
-                "eguichart points",
+            PipelineKind::Points | PipelineKind::PaintedPoints => (
+                if kind == PipelineKind::Points {
+                    "eguichart points"
+                } else {
+                    "eguichart painted points"
+                },
                 include_str!("points.wgsl"),
                 wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<scene::PointInstance>() as u64,
@@ -660,6 +667,13 @@ impl ChartGpu {
             include_str!("state.wgsl")
         } else {
             ""
+        };
+        // 着色点是点着色器的变体：只在这个 pipeline 里打开 `// @painted:` 行（点的 pipeline 编译的源文与以前
+        // 只差注释，片元代价不变；§2.24）。
+        let body = if kind == PipelineKind::PaintedPoints {
+            std::borrow::Cow::Owned(painted_variant(body))
+        } else {
+            std::borrow::Cow::Borrowed(body)
         };
         let source = format!(
             "{}\n{}\n{}\n{}\n{}",
@@ -956,6 +970,28 @@ pub fn clear_pass<'e>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+/// 着色器源文的着色变体（[`PipelineKind::PaintedPoints`]）：以 `// @unpainted` 结尾的行删掉，
+/// `// @painted: ` 开头（缩进之后）的行去掉这个前缀。原文本身就是不着色的版本（变体行只是注释）。
+/// 例：`"  a; // @unpainted\n  // @painted: b;\n"` → `"  b;\n"`。
+fn painted_variant(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        if line.trim_end().ends_with("// @unpainted") {
+            continue;
+        }
+        let body = line.trim_start();
+        match body.strip_prefix("// @painted: ") {
+            Some(code) => {
+                out.push_str(&line[..line.len() - body.len()]);
+                out.push_str(code);
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
 }
 
 const MESH_ATTRS: [wgpu::VertexAttribute; 3] =

@@ -422,7 +422,7 @@ impl super::Compiler<'_> {
             qp(&mut k, [c.max.x, c.max.y]);
             let span = |r: &Range<u32>| r.start as usize..r.end as usize;
             match &item.draw {
-                Draw::Points(r) => {
+                Draw::Points(r) | Draw::PaintedPoints(r) => {
                     for p in &d.points[span(r)] {
                         qp(&mut k, p.center);
                         k.extend([

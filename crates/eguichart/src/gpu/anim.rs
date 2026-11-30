@@ -27,6 +27,7 @@ pub(super) fn animatable(kind: PipelineKind) -> bool {
         kind,
         PipelineKind::Mesh
             | PipelineKind::Points
+            | PipelineKind::PaintedPoints
             | PipelineKind::Segments
             | PipelineKind::Rects
             | PipelineKind::Sectors
@@ -41,7 +42,7 @@ const KINDS: usize = 6;
 const LAYOUT: [(u32, &[u32]); KINDS] = [
     // egui Vertex：pos(2) uv(2) color
     (5, &[1, 1, 4, 0, 2]),
-    // PointInstance：center(2) radius stroke_width fill stroke shape
+    // PointInstance：center(2) radius stroke_width fill stroke shape（含相对颜料号，取终点的）
     (7, &[1, 1, 1, 1, 2, 2, 0]),
     // SegmentInstance：a(2) b(2) prev(2) next(2) width color flags paint
     (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 3]),
@@ -300,6 +301,9 @@ pub fn compile_with(
 ) -> (GpuSceneData, AnimData) {
     let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
     c.anim = true;
+    // 终点的点标记相对颜料（插值后的标记取终点编号）；起点编译 `sc` 不着色：点实例的形状字（含颜料号）
+    // 按 LAYOUT 取终点的，不混合。
+    c.set_marker_paints(&ir.marker_paints);
     if let Some(meta) = state {
         c.ids = Some(super::scene::IdTrack::new(meta.clone(), &[]));
     }
@@ -674,6 +678,8 @@ pub struct AnimBuffers {
     paint: Option<PaintBuffers>,
     pipeline: wgpu::ComputePipeline,
     pipelines: [wgpu::RenderPipeline; KINDS],
+    /// 带相对颜料的点的动画 pipeline（`Draw::PaintedPoints`；场景里没有时不取）。
+    painted_points: Option<wgpu::RenderPipeline>,
     /// 派发记录：（已确认画出的毫秒数，这一帧已录制的（毫秒数，帧号））。
     last: Mutex<(Option<f32>, Option<(f32, u64)>)>,
     /// 上传的字节数。
@@ -1072,6 +1078,10 @@ pub fn upload_with_state(
             gpu.pipeline_anim(PipelineKind::Sectors),
             gpu.pipeline_anim(PipelineKind::Trails),
         ],
+        painted_points: scene
+            .painted_points
+            .is_some()
+            .then(|| gpu.pipeline_anim(PipelineKind::PaintedPoints)),
         last: Mutex::new((None, None)),
         bytes,
         texts: anim.texts,
@@ -1083,10 +1093,17 @@ pub fn upload_with_state(
 }
 
 impl AnimBuffers {
-    /// 绘制种类 `kind` 用的动画 pipeline 与效果 buffer（这种实例没有动画数据时 `None`）。
+    /// 绘制种类 `kind`（`Draw::kind`）用的动画 pipeline 与效果 buffer（这种实例没有动画数据时 `None`）。
+    /// 着色点用点的实例与效果 buffer、自己的 pipeline。例：`pipeline(9)` → (着色点 pipeline, 点的效果 buffer)。
     pub(super) fn pipeline(&self, kind: usize) -> Option<(&wgpu::RenderPipeline, &wgpu::Buffer)> {
-        let k = self.kinds.get(kind)?.as_ref()?;
-        Some((&self.pipelines[kind], &k.fx))
+        let buf = super::scene::buf_of(kind);
+        let k = self.kinds.get(buf)?.as_ref()?;
+        let p = if buf != kind {
+            self.painted_points.as_ref()?
+        } else {
+            &self.pipelines[kind]
+        };
+        Some((p, &k.fx))
     }
 
     /// 按时间插值（paint 回调的 `prepare` 里，录进 egui 的帧 encoder）。同一帧（`frame`）的多个层只派发一次；

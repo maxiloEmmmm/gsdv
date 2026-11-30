@@ -170,13 +170,32 @@ fn paint_pattern(base: u32, kind: u32, p: vec2<f32>) -> vec4<f32> {
 }
 
 fn paint_fill(id: u32, frag: vec4<f32>, base: vec4<f32>) -> vec4<f32> {
+    return paint_fill_at(id, paint_local(frag), base);
+}
+
+// 相对点中心的颜料（5 万行以上的列式点，§2.24；只有着色点的 pipeline 调用）：记录按单位包围盒 [-1, 1]² 建、
+// 同一种颜料的点共用一条。`local` 是片元相对点中心的偏移（逻辑像素），`r` 是点的半径。渐变按 local / r 取：
+// 按包围盒归一化的渐变对 center ± r 与单位框给出同样的 t；图案按 local + r − 1 取：原点是点包围盒的左上角、
+// 单元不随点缩放。动画中颜料号取终点的（点实例的形状字不插值），不混合。
+fn paint_fill_rel(id: u32, local: vec2<f32>, r: f32, base: vec4<f32>) -> vec4<f32> {
+    if id == 0u {
+        return base;
+    }
+    var p = local + vec2<f32>(r - 1.0);
+    if u32(paint_rec((id - 1u) * 8u).x) <= 3u {
+        p = local / max(r, 1e-6);
+    }
+    return paint_fill_at(id, p, base);
+}
+
+// 记录 `id`（记录号 + 1；0 = 实色 `base`）在局部坐标 `p` 处的颜色（预乘），乘 `base` 的 alpha。
+fn paint_fill_at(id: u32, p: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
     if id == 0u {
         return base;
     }
     let r = (id - 1u) * 8u;
     let head = paint_rec(r);
     let kind = u32(head.x);
-    let p = paint_local(frag);
     var c: vec4<f32>;
     if kind <= 3u {
         let g = paint_rec(r + 1u);
