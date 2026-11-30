@@ -329,8 +329,9 @@ fn layout_view(
         bottom: g2_pad(2),
     };
     let (width, height) = (rect.width(), rect.height());
-    // 极坐标：按圆弧标签算 inset（G2 computeInset）。
-    let inset_auto = if kind.polar {
+    // 极坐标：按圆弧标签算 inset（G2 computeInset）。雷达图不留：G2 只对 `polar` / `radial` 坐标系
+    // 算（它的 `isRadarOptions` 其实是 `isRadial`），雷达图的半径占满绘图区，轴标题伸进留白。
+    let inset_auto = if kind.polar && !kind.radar {
         polar_inset(&comps, &scales, m)
     } else {
         None
