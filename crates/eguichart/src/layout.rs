@@ -1296,7 +1296,26 @@ fn compute_component_size(
                     } else {
                         overflow_x(c, cross_size, cross_padding)
                     };
-                    if overflow && !explicit && !auto_rotate.is_false() {
+                    let angles: Vec<f32> = auto_rotate
+                        .get("optionalAngles")
+                        .arr()
+                        .iter()
+                        .filter_map(Opt::num)
+                        .map(|a| a as f32)
+                        .collect();
+                    if overflow && !explicit && !auto_rotate.is_false() && !angles.is_empty() {
+                        // G2 `labelAutoRotate.optionalAngles`：依次试这些角度，取第一个不相撞的；
+                        // 都相撞时 `recoverWhenFailed`（默认 true）转回 0，否则停在最后一个。
+                        let recover = auto_rotate.get("recoverWhenFailed").bool() != Some(false);
+                        c.label_rotate = pick_rotation(c, &angles, recover);
+                        let rot = c.label_rotate;
+                        let ext = c
+                            .ticks
+                            .iter()
+                            .map(|t| rotated_extent(t.bbox.size(), rot).1)
+                            .fold(0.0, f32::max);
+                        c.size = ext + padding_tick;
+                    } else if overflow && !explicit && !auto_rotate.is_false() {
                         c.label_rotate = std::f32::consts::FRAC_PI_2;
                         c.size = max_w + padding_tick;
                     } else {
@@ -1381,6 +1400,34 @@ fn parse_rotate(s: &str) -> Option<f32> {
 /// 旋转后的包围盒（宽、高）。
 fn rotated_extent(size: Vec2, rot: f32) -> (f32, f32) {
     vizcomp::axis::rotated_extent((size.x, size.y), rot)
+}
+
+/// 横轴标签按 `angles`（度，顺时针）依次试转，返回第一个相邻标签不相撞的角度（弧度）。
+/// 转 a 度后相邻两个标签在轴向上至少要隔开 `高 / sin a`（文字行的法向厚度投影到轴上）；
+/// 0 度按横排的宽度判断。都相撞时 `recover` 为真返回 0，否则返回最后一个角度。
+/// 例：标签高 14、间距 20，`[30, 60]` → 30° 需要 28 不够，60° 需要 16.2 够 → 60° 的弧度。
+fn pick_rotation(c: &Comp, angles: &[f32], recover: bool) -> f32 {
+    let mut anchors: Vec<f32> = c.ticks.iter().map(|t| t.anchor.x).collect();
+    anchors.sort_by(f32::total_cmp);
+    let gap = anchors
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .fold(f32::INFINITY, f32::min);
+    let height = c.ticks.iter().map(|t| t.bbox.height()).fold(0.0, f32::max);
+    let width = c.ticks.iter().map(|t| t.bbox.width()).fold(0.0, f32::max);
+    let fits = |deg: f32| -> bool {
+        let s = deg.to_radians().sin().abs();
+        if s < 1e-3 {
+            width <= gap
+        } else {
+            height / s <= gap
+        }
+    };
+    match angles.iter().find(|a| fits(**a)) {
+        Some(a) => a.to_radians(),
+        None if recover => 0.0,
+        None => angles.last().map_or(0.0, |a| a.to_radians()),
+    }
 }
 
 /// G2 overflowX：横轴标签横排放不下（总宽超出、超出边界或相邻重叠）。
