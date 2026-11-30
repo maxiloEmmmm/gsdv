@@ -39,6 +39,7 @@ pub struct View {
 }
 
 impl Default for View {
+    /// 默认：缩放 1、左上角、适应宽度模式。示例：`View::default().scale` -> `1.0`。
     fn default() -> Self {
         View {
             scale: 1.0,

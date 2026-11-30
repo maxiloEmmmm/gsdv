@@ -42,6 +42,8 @@ pub struct Options {
 }
 
 impl Default for Options {
+    /// 默认：方向键 4 列 / 2 行、滚轮 3 行 / 8 列、24×8 格小地图（关闭）、冻结表头打开。
+    /// 示例：`Options::default().minimap` -> `false`。
     fn default() -> Self {
         let mut m = minimap::Options {
             max_w: 24.0,

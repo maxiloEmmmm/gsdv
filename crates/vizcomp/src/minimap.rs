@@ -58,6 +58,7 @@ pub struct Colors {
 }
 
 impl Default for Options {
+    /// 默认：160×120、右下角、边距 8、浅色底与 `#2563EB` 可见区域框。示例：`Options::default().max_w` -> `160.0`。
     fn default() -> Self {
         Options {
             max_w: 160.0,

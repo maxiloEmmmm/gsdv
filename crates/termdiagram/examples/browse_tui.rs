@@ -227,6 +227,7 @@ fn interactive(src: &str) -> std::io::Result<()> {
     terminal::disable_raw_mode()
 }
 
+/// 入口：有 `--script` 时出文字快照，否则进交互模式。示例：`browse_tui a.mmd --script j,l` -> 三帧。
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut file, mut size, mut steps, mut out) = (None, (60u16, 16u16), None, None);

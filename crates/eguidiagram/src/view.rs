@@ -55,6 +55,8 @@ pub struct Options {
 }
 
 impl Default for Options {
+    /// 默认：10pt 可读下限、最高 480px、留白 8、缩放 0.1..4、方向键 40px、小地图与冻结表头打开。
+    /// 示例：`Options::default().readable_pt` -> `10.0`。
     fn default() -> Self {
         Options {
             readable_pt: 10.0,

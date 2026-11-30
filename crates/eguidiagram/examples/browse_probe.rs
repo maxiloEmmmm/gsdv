@@ -127,6 +127,7 @@ impl Probe {
     }
 }
 
+/// 入口：解析参数、排版、跑脚本步骤并保存每步 PNG。示例：`browse_probe a.mmd --out d` -> `d/00-initial.png` …
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut file = None;

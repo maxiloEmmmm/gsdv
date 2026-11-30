@@ -20,6 +20,7 @@ struct Demo {
 }
 
 impl eframe::App for Demo {
+    /// 每帧：第一次按 egui 字体排版各文件，之后每张图一个浏览控件。示例：两个文件 -> 两个标题 + 两张图。
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.items.is_empty() {
             for (name, src) in &self.sources {
@@ -49,6 +50,7 @@ impl eframe::App for Demo {
     }
 }
 
+/// 入口：命令行参数是 mermaid 文件。示例：`browse a.mmd b.mmd` -> 一个窗口两张图。
 fn main() -> eframe::Result {
     let sources: Vec<(String, String)> = std::env::args()
         .skip(1)
