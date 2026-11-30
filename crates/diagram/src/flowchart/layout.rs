@@ -261,7 +261,136 @@ pub fn layout(
     }
     geom.prims.append(&mut root.nodes);
     geom.prims.append(&mut root.texts);
+    dodge_titles(&mut geom, m);
     Ok(geom)
+}
+
+/// 子图标题被边穿过时，沿框的上沿横向挪到最近的空处（居中能放就不动）。
+///
+/// 为什么需要：边从上方进子图时竖直穿过框顶的标题带（终端里标题直接写在上边框线上），落在
+/// 标题的横向范围里就把字切开（语料 flowchart/188 的 "BAPA"、198 的 "B"）。连接点由节点位置
+/// 决定，绕开标题要在框内多拐弯；挪标题只改文字位置、不影响布局，所以放在最后。找不到空处
+/// （框不够宽）时保持居中。
+///
+/// 示例：框 x 0..300，标题宽 60 居中在 120..180，一条边竖直经过 x = 150
+/// -> 标题挪到 x = 150 + 间隙 的右侧（或左侧对称位置，取离中心近的）。
+fn dodge_titles(geom: &mut Geometry, m: &dyn LayoutMetrics) {
+    let s = m.spacing();
+    let grid = s.grid;
+    // 标题与边之间至少留的横向距离；矢量后端还要盖住曲线圆角偏离折线的部分。
+    let (gap, inset) = if grid {
+        (1.0, 2.0)
+    } else {
+        (6.0, s.cluster_pad / 2.0)
+    };
+    let frames: HashMap<usize, Rect> = geom
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Shape {
+                rect,
+                role: Role::Cluster(c),
+                ..
+            } => Some((*c, *rect)),
+            _ => None,
+        })
+        .collect();
+    let paths: Vec<Vec<Point>> = geom
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Path {
+                points,
+                role: Role::Edge(_),
+                ..
+            } => Some(points.clone()),
+            _ => None,
+        })
+        .collect();
+    for p in &mut geom.prims {
+        let Prim::Text {
+            rect,
+            label,
+            font,
+            role: Role::Cluster(c),
+            ..
+        } = p
+        else {
+            continue;
+        };
+        let Some(frame) = frames.get(c) else { continue };
+        // 文字实际占的宽度：字符格的标题框本来就是文字宽；矢量后端的文字区域是整个框宽、居中。
+        let tw = if s.cluster_title_on_border {
+            rect.w
+        } else {
+            m.label_size(label, *font).w.min(rect.w)
+        };
+        // 字符格只看标题所在的那一行（边框线）；上下一行的横线不碰字。
+        let (y0, y1) = if grid {
+            (rect.y, rect.y)
+        } else {
+            (rect.y - gap, rect.bottom() + gap)
+        };
+        // 每条边在标题那几行里占的横向区间（放宽 gap）。
+        let mut blocked: Vec<(f64, f64)> = Vec::new();
+        for pts in &paths {
+            for w in pts.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let (lo, hi) = (a.y.min(b.y), a.y.max(b.y));
+                if hi < y0 || lo > y1 {
+                    continue;
+                }
+                let x_at = |y: f64| {
+                    if (b.y - a.y).abs() < 1e-9 {
+                        a.x
+                    } else {
+                        a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)
+                    }
+                };
+                let (xa, xb) = if (b.y - a.y).abs() < 1e-9 {
+                    (a.x, b.x)
+                } else {
+                    (x_at(lo.max(y0)), x_at(hi.min(y1)))
+                };
+                blocked.push((xa.min(xb) - gap, xa.max(xb) + gap));
+            }
+        }
+        let free = |x: f64| {
+            blocked
+                .iter()
+                .all(|&(a, b)| x + tw <= a + 1e-9 || x >= b - 1e-9)
+        };
+        let center = rect.x + (rect.w - tw) / 2.0;
+        if free(center) {
+            continue;
+        }
+        let (lo, hi) = (frame.x + inset, frame.right() - inset - tw);
+        if hi < lo {
+            continue;
+        }
+        let mut best: Option<f64> = None;
+        let candidates = blocked
+            .iter()
+            .flat_map(|&(a, b)| [b, a - tw])
+            .chain([lo, hi]);
+        for x in candidates {
+            // 字符格：左边界取整后只往外让（左侧候选向下取整、右侧候选向上取整都不会碰到边）。
+            let x = if grid {
+                if x < center { x.floor() } else { x.ceil() }
+            } else {
+                x
+            };
+            if x < lo - 1e-9 || x > hi + 1e-9 || !free(x) {
+                continue;
+            }
+            if best.is_none_or(|b| (x - center).abs() < (b - center).abs()) {
+                best = Some(x);
+            }
+        }
+        if let Some(x) = best {
+            *rect = Rect::new(x, rect.y, tw, rect.h);
+        }
+    }
 }
 
 fn edge_stroke(kind: LineKind, style: &StyleProps) -> Stroke {
@@ -867,13 +996,28 @@ impl Ctx<'_> {
             }
         }
         // ---- 拉直长边：虚拟节点链能对齐到起点或终点的连接点就对齐 ----
+        // 矢量后端的子图标题写在框内顶部的标题带里，标题带正好是一条通道：TB 是上边框层下面那条，
+        // BT（层坐标里的下边框在屏幕上方）是下边框层上面那条。字符格的标题在边框线上，不占通道。
+        let mut bands = vec![false; lay.layers.len()];
+        if !m.spacing().cluster_title_on_border {
+            for (gi, &(top, bot)) in lay.span.iter().enumerate() {
+                if self.chart.clusters[groups_c[gi].0].title.is_empty() {
+                    continue;
+                }
+                match dir {
+                    Direction::TB => bands[top] = true,
+                    Direction::BT if bot > 0 => bands[bot - 1] = true,
+                    _ => {}
+                }
+            }
+        }
         let new_pos = straighten(
             &lay,
-            &mut pin_top,
-            &mut pin_bot,
+            (&mut pin_top, &mut pin_bot),
             ds.dummy_sep,
             &groups,
             &params,
+            &bands,
         );
         let lay = layered::Layered {
             pos: new_pos,
@@ -1322,14 +1466,21 @@ impl Ctx<'_> {
 }
 
 /// 长边的虚拟节点（含标签节点）整条链对齐到起点出口或终点入口的 cross 坐标——只要不挤到同层
-/// 邻居。返回新的 cross 坐标，并同步改链上的连接点。
+/// 邻居。返回新的 cross 坐标，并同步改链上的连接点（`pins` = (pin_top, pin_bot)）。
+///
+/// 对齐到起点时拐弯在最后一条通道，对齐到终点时在第一条。`bands[i]` 标出层 i 与 i+1 之间的
+/// 通道是子图的标题带：拐弯落在标题带里时横段正好穿过标题（语料 flowchart/065 的 "section"），
+/// 所以最后一条通道是标题带、第一条不是时先试对齐到终点，拐弯移到框外。
+///
+/// 示例：链 `A(层 0) → 虚拟(层 1，子图上边框层) → B(层 2，子图里)`，层 1 下面是标题带
+/// -> 虚拟节点对齐到 B 的入口，边在框外拐弯、竖直穿过标题带进 B。
 fn straighten(
     lay: &layered::Layered,
-    pin_top: &mut [Vec<f64>],
-    pin_bot: &mut [Vec<f64>],
+    (pin_top, pin_bot): (&mut [Vec<f64>], &mut [Vec<f64>]),
     gap: f64,
     groups: &[Group],
     params: &Params,
+    bands: &[bool],
 ) -> Vec<f64> {
     let mut pos = lay.pos.clone();
     let mut slot = vec![0usize; pos.len()];
@@ -1344,7 +1495,13 @@ fn straighten(
         if k < 3 || !ch.nodes[1..k - 1].iter().all(|&v| movable(v)) {
             continue;
         }
-        let candidates = [pin_top[ci][0], pin_bot[ci][k - 2]];
+        let band = |v: usize| bands.get(lay.rank[v]).copied().unwrap_or(false);
+        let (first_band, last_band) = (band(ch.nodes[0]), band(ch.nodes[k - 2]));
+        let candidates = if last_band && !first_band {
+            [pin_bot[ci][k - 2], pin_top[ci][0]]
+        } else {
+            [pin_top[ci][0], pin_bot[ci][k - 2]]
+        };
         for x in candidates {
             let fits = ch.nodes[1..k - 1].iter().all(|&v| {
                 let layer = &lay.layers[lay.rank[v]];
