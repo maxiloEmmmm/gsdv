@@ -1,6 +1,6 @@
 # vizcomp 设计：图表 / 图示的共享组件层
 
-状态：第二阶段进行中。第一轮组件已经移入 `crates/vizcomp`（建立在 vizshape 之上），termchart 与 eguichart 都依赖它。
+状态：第二轮完成。title、tooltip、viewport（第一轮）与 text、axis 标签、legend 布局、track、crosshair、brush、交互输入（第二轮）都在 `crates/vizcomp`（建立在 vizshape 之上），termchart 与 eguichart 都依赖它。
 
 
 ## 分层
@@ -52,7 +52,7 @@ vizshape 定义唯一的 `Metrics` trait，由 termchart（格）、eguichart（
 | `line_height(font) -> f64` | 文字框高度 | 终端：1 格；egui：`ceil(size × line_ratio + line_offset)`（G2 `TextMetrics`，快照用 `G2_NODE`） |
 | 数值字号 | 图表字号来自 spec（`labelFontSize: 11` 等） | 已统一：`FontSize` 只有一种表示——像素（`f64` 位模式，见下） |
 | `bold` | 标题、tooltip 标题 | 已有 `Font::bold` |
-| 默认方法 `ellipsis` / `wrap` | 轴标签 `labelAutoEllipsis`、图形树 `wordWrap` | 终端：`termchart::layout::truncate`；egui：`text::Measure::{ellipsis, wrap}` |
+| 默认方法 `ellipsis` / `wrap` | 轴标签 `labelAutoEllipsis`、图形树 `wordWrap` | 默认实现（二分省略、G2 折行）在 vizshape；终端覆盖 `ellipsis`（逐字累加，`max <= 0` 返回空串） |
 
 ### 字号：唯一的表示是像素
 
@@ -70,11 +70,11 @@ vizshape 定义唯一的 `Metrics` trait，由 termchart（格）、eguichart（
 - 布局通过 `diagram::metrics::LayoutMetrics::fonts()` 拿角色；`Measured` 的角色取自量文字的一方（egui 外观），
   不取 `base`。
 
-后端接入：
+后端接入（已实现）：
 
 ```rust
-// termchart（格）
-impl vizshape::Metrics for CellMetrics { fn text_width(&self, t: &str, _: Font) -> f64 { width(t) as f64 } … }
+// termchart（格）：termchart::metrics::CellText
+impl vizshape::Metrics for CellText { fn text_width(&self, t: &str, _: Font) -> f64 { f64::from(width(t)) } … }
 // eguichart：包装 text::Measure（egui 字体 + TextMetrics），宽度是 f32，转换成 f64 无损
 impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) -> f64 { self.width(t, px(f), f.bold) as f64 } … }
 ```
@@ -119,35 +119,46 @@ impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) 
 `vizcomp::minimap` 作为新组件，在 viewport + slider 轨道之上实现：输入是轨道矩形、窗口和降采样后的序列，
 输出是轨道、迷你图折线、窗口遮罩。它没有迁移前的版本，所以不受逐字节一致的约束。
 
-### 第二轮（待做）
+### 第二轮（已移入 `crates/vizcomp`）
 
-| 组件 | 从哪里搬 | vizcomp 接口草案 |
+组件只拿量好的数（或经 `vizcomp::text::width` / `line_height` 用 `Metrics` 量），按后端的原生类型算。
+每个函数都对应迁移前某个后端里的一段手写代码，参数里保留了两个后端的差异（容差、取整、手感）。
+
+| 模块 | 函数 | 调用方（迁移前的位置） |
 |---|---|---|
-| axis 标签 | egui `layout.rs` `rotated_extent` / `labels_collide` / `overflow_*` / `fit_edge_labels`、`axis.rs` `tick_stride` / `label_box` / `hide_overlap`；终端 `tick_target` / `thin_vertical_ticks` / `guide::reserve` | `axis::labels(ticks: &[(pos, text)], &Metrics, AxisLabelOpts { auto_rotate, auto_hide, auto_ellipsis, rotate, max_len }) -> AxisLabels<S> { visible, rotate, boxes, size }` |
-| legend | egui `legend_category_size` / `group_components` / `justify` / `item_at` / pages；终端 `legend_entries` / `fit_center_legends` | `legend::category(items, &Metrics, LegendOpts { max_rows, max_cols, item_spacing, … }) -> LegendLayout<S> { items: [rect], pages, page }`；`legend::continuous(...)` |
-| slider / scrollbar | egui `slider_track` / `window_rect`、终端 WidgetPlan 的轨道 | `track::layout(bbox, window, horizontal, reversed) -> TrackLayout<S> { track, window, handles }`，拖动 / 滚轮走 `viewport` |
-| crosshair | tooltip 内容里的 `crosshair` | `crosshair::lines(anchor, plot, mode) -> [Segment]` |
-| 交互状态机 | egui `interact.rs`、终端 `interaction.rs` | 见下 |
+| `text` | `width::<S>(&dyn Metrics, text, font)`、`line_height` | tooltip 标题 / 行宽、标题行宽、图例项宽、终端横轴标签宽 |
+| `axis` | `min_stride` + `show`（按步长隐藏）、`spaced`（终端横轴相邻空一格）、`distinct_rows` / `first_per_row`（终端竖轴同一行只留一个） | 终端 `layout::axis_ticks` / `thin_vertical_ticks` |
+| `axis` | `thin_stride`（1-2-5 抽稀）、`label_box`、`hide_stride`（overlap hide）、`rotated_extent`、`overflow`（G2 overflowX）、`overhang`（首尾伸出） | egui `axis.rs` `tick_stride` / `label_box` / `hide_overlap`，`layout.rs` `rotated_extent` / `overflow_check` / `fit_edge_labels` |
+| `legend` | `flow(widths, Flow { avail, eps, gap, line, max_rows }) -> [Slot { x, y, row, page }]` | 终端横排图例（`eps 0`、`gap 2`、不分页），egui 横排（`eps 1e-3`、`maxRows` 分页） |
+| `legend` | `columns(n, Columns { .. })`、`Justify::{parse, shift}` | egui 竖排分列与分页、egui `justify`、终端行内对齐 |
+| `track` | `window_span`、`cell_span`（窗口在轨道上的区间）；`grab_cell` / `grab_px`（按在手柄还是窗口）；`on(window, TrackInput, &TrackFeel) -> Option<Window>` | egui `paint::window_rect`、终端 `draw_widgets`；两个后端的控件状态迁移（终端 `widget_action`，egui `widget_window`） |
+| `crosshair` | `segment`（像素线段）、`column` / `rows`（字符格） | egui `tooltip::content`、终端 `render::tooltip` / `draw_tooltip` |
+| `brush` | `on(state, Step::{Start, Move, End})`、`span(cur, u, v)` | 两个后端框选的开始 / 拖动 / 松开与过滤窗口 |
+| `interact` | `Input`、`Key`（从 termchart 移入，termchart 重新导出）、`toggle(set, value)` | 全部交互；`ChartState::apply` 的图例过滤与选中 |
+
+还留在图表库里的（依赖 `Plan` / 图元 / spec 选项，或两个后端的规则本来就不同）：tooltip 内容（命中与项）、
+图例项的命中（终端按行、egui 按矩形外扩 2px）、图元的高亮 / 选中分组、键盘焦点顺序（终端按位置、egui 按序号）、
+egui 的组件尺寸与分组（`compute_component_size` / `group_components` / `place_components`）、终端的
+`tick_target` / `guide::reserve`。
 
 ## 交互状态机接口
 
-现状（两个后端相同）：宿主持有状态 `ChartState`，控制器是纯函数 `handle(plan, &state, Input) -> Vec<Action>`，
-`state.apply(action) -> bool`（是否改变）。这里沿用同一个模型，并把与图表无关的部分下沉：
+宿主持有状态 `ChartState`，控制器是纯函数 `handle(plan, &state, Input) -> Vec<Action>`，
+`state.apply(action) -> bool`（是否改变）。与图表无关的迁移在 vizcomp：
 
 ```text
-事件 (Input: Move / Click / DragStart / Drag / DragEnd / Wheel / Key / Leave，后端单位)
-   │  命中：按组件布局结果（轨道、图例项、绘图区）从上往下找目标
+事件 (vizcomp::interact::Input，后端单位)
+   │  命中：图表的分派器按布局结果（轨道、图例项、绘图区）找目标
    ▼
-组件迁移：fn on(target, input, &state) -> Option<Action>      ← vizcomp，纯函数（例：viewport::drag_track）
+组件迁移（vizcomp，纯函数）：track::on（slider / scrollbar）、brush::on / span（框选）、
+                              viewport::zoom_*（滚轮 / 键盘）、interact::toggle（图例过滤、选中）
    │
-宿主：state.apply(action) → 变了就重新布局 → 组件 to_shapes() → 画家绘制
+宿主：state.apply(action) → 变了就重新布局 → 画
 ```
 
-- `Input` / `Key` 移进 vizcomp（目前在 `termchart::interaction`，本来就与后端无关）。
-- 每个组件提供 `hit(&layout, p) -> Option<Target>` 与 `on(Target, Input, &State) -> Option<Action>`。
-  图表层的分派器（先控件、再图例、再绘图区的图元）留在 termchart / eguichart，因为它要访问 `Plan` 和图元。
-- 状态是纯数据（窗口、悬停、锁定、图例分页、拖动起点），归宿主所有；vizcomp 不保存状态，迁移函数可以单独测试，
-  两个后端也能逐字节对比。
+- 分派器（先控件、再图例、再绘图区的图元）留在 termchart / eguichart，因为它要访问 `Plan` 和图元。
+- 状态是纯数据（窗口、悬停、锁定、框选起点），归宿主所有；vizcomp 不保存状态。两个后端用同一个迁移函数，
+  差异只在参数（`TrackFeel { min_span, min_half, reversed }`、抓手柄的判定 `grab_cell` / `grab_px`）。
 
 ## 迁移与验证
 
