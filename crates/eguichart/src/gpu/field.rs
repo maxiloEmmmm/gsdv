@@ -511,7 +511,8 @@ impl GpuField {
             let s = slot.take().expect("checked");
             if let ScratchKind::Density { counts, sums, .. } = &s.kind {
                 encoder.clear_buffer(counts, 0, None);
-                encoder.clear_buffer(sums, 0, None);
+                // `sums` 不用清：`cs_prefix` 每格都重写，最后一格（归一化分母）从 `max_out` 复制过来。
+                let _ = sums;
             }
             s
         } else {
@@ -735,7 +736,6 @@ impl GpuField {
                 let pixels = w * h;
                 let groups = pixels.div_ceil(BIN_GROUP);
                 let gx = groups.min(65_535);
-                let gy = groups.div_ceil(gx);
                 let words: [u32; 16] = [
                     0,
                     0,
@@ -834,7 +834,9 @@ impl GpuField {
                         prefix: bind,
                         rows,
                         max: max_bind,
-                        max_groups: (gx, gy),
+                        // cs_max 按 16 × 16 的像素块分组：块内相邻像素读同几行前缀和，共用缓存
+                        // （一维按行 256 个一组时每个调用的 2k + 1 行几乎不与组内别的调用共用）。
+                        max_groups: (w.div_ceil(16), h.div_ceil(16)),
                         cells,
                     },
                 }
