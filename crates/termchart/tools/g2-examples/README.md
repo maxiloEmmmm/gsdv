@@ -2,14 +2,35 @@
 
 把 G2 仓库 `site/examples/*/*/demo/*.ts` 的示例转换成 termchart 能直接渲染的 JSON，用于验收。
 
+语料不进 git，由 `regen.sh` 按需生成到持久目录 `~/.cache/gsdv-work/g2`（`GSDV_G2_WORK` 可改；macOS 会清理
+`/tmp`，不要放那里）。G2 固定在 `v5` 分支的 commit `3c36eefd2a15dd8b8603e8b545f1eb001c9ac0b5`（2026-11-25，
+`@antv/g2` 5.4.8，MIT 许可证），AVA 扩展 `@antv/g2-extension-ava@0.2.0`。已有输出的步骤跳过，`--force` 重做，
+`--help` 列出步骤：
+
 ```sh
-git clone --depth 1 https://github.com/antvis/G2 /tmp/g2          # G2 源码（示例）
-cd crates/termchart/tools/g2-examples && npm install
-G2_AVA=/tmp/g2-ava WORK=/tmp/g2-harness node run.mjs   # esbuild 打包每个示例，用只记录不渲染的 Chart 捕获 chart.options(...)
-WORK=/tmp/g2-harness node run.mjs threed   # 第三个参数：只跑 id 含该子串的示例
-WORK=/tmp/g2-harness node resolve.mjs      # 内联远程数据（data: {type: 'fetch'}），把 JS 回调转成表达式
-WORK=/tmp/g2-harness node inventory.mjs    # 统计用到的 mark / 变换 / 坐标系等，与已支持的集合对比
-cargo run --release -p termchart --example gallery -- /tmp/g2-harness/resolved /tmp/g2-out 100 30
+crates/termchart/tools/g2-examples/regen.sh            # 补齐缺的步骤
+crates/termchart/tools/g2-examples/regen.sh --force resolve   # 改了转换工具后：重做 resolve 及其后续
+cd crates/termchart && TERMCHART_IMAGE_CACHE=~/.cache/gsdv-work/g2/images \
+  cargo run --release --example gallery -- ~/.cache/gsdv-work/g2/harness/resolved ~/.cache/gsdv-work/g2/out/tc 100 30
+```
+
+| 输出 | 路径（`~/.cache/gsdv-work/g2/` 下） |
+|---|---|
+| 官网示例 spec（429 个）、`unsupported.json` | `harness/resolved/`、`harness/unsupported.json` |
+| 能力统计（`inventory.mjs`） | `inventory.txt` |
+| G2 集成测试 spec（376 个，eguichart `compare` 用） | `g2-tests/resolved/` |
+| G2 集成测试快照 | `g2/__tests__/integration/snapshots/static/` |
+| spec 引用的远程图片（`TERMCHART_IMAGE_CACHE`） | `images/` |
+| 工具副本与 npm 依赖、fetch 缓存 | `harness/`、`harness/data/`、`g2-ava/` |
+
+脚本按下面的方式调用各个 node 脚本（工具副本放在 `harness/`，与 `node_modules` 在一起）：
+
+```sh
+G2W=~/.cache/gsdv-work/g2; cd $G2W/harness
+G2_REPO=$G2W/g2 G2_AVA=$G2W/g2-ava WORK=$G2W/harness node run.mjs   # esbuild 打包每个示例，用只记录不渲染的 Chart 捕获 chart.options(...)
+WORK=$G2W/harness node run.mjs threed   # 第三个参数：只跑 id 含该子串的示例
+WORK=$G2W/harness node resolve.mjs      # 内联远程数据（data: {type: 'fetch'}，缓存在 WORK/data），把 JS 回调转成表达式
+WORK=$G2W/harness node inventory.mjs    # 统计用到的 mark / 变换 / 坐标系等，与已支持的集合对比
 ```
 
 - `mocks/g2.js`：替代 `@antv/g2` 的记录器；`render()` 时把 options 写成 JSON，函数保存为源码。
@@ -34,7 +55,7 @@ cargo run --release -p termchart --example gallery -- /tmp/g2-harness/resolved /
   `@antv/g2-extension-ava` 的复合 mark（Auto / Insight / Trend …）：设置 `G2_AVA=<装了该扩展的目录>`
   时，捕获阶段按 G2 的方式（继承外层 data / encode，数据解包成数组）调用真正的扩展，展开出的 mark
   替换原节点，原选项留在每个 mark 的 `__composite: {mark, part, options}`。扩展在单独目录安装：
-  `mkdir /tmp/g2-ava && cd /tmp/g2-ava && npm init -y && npm install --ignore-scripts @antv/g2-extension-ava`。
+  `regen.sh` 的 `deps` 步骤装在 `~/.cache/gsdv-work/g2/g2-ava`。
 - `mocks/stub.cjs`：渲染器、G 插件、3D、字体等与 spec 无关的依赖；run.mjs 为每个包生成虚拟模块，
   命名导出由 `make(pkg)` 给出（esbuild 只拷贝自有属性，未列出的名字仍是 undefined）。
   `@antv/g-pattern` 的 `dots(cfg)` 返回 `{type: 'dots', ...cfg}`。

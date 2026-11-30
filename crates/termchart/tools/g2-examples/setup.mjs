@@ -1,7 +1,7 @@
 // 运行环境：最小 DOM、带磁盘缓存的 fetch、定时退出。
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-const WORK = process.env.WORK || '/tmp/g2-harness';
+const WORK = process.env.WORK || `${process.env.HOME}/.cache/gsdv-work/g2/harness`;
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
 const el = () => new Proxy({ style: {}, dataset: {}, classList: { add() {}, remove() {} }, children: [], getContext: () => null, getBoundingClientRect: () => ({ width: 640, height: 480, left: 0, top: 0 }), appendChild(c) { return c; }, append() {}, prepend() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => el(), querySelectorAll: () => [], insertBefore(c) { return c; } }, { get: (t, k) => (k in t ? t[k] : k === 'clientWidth' ? 640 : k === 'clientHeight' ? 480 : k === 'childNodes' ? [] : undefined), set: (t, k, v) => { t[k] = v; return true; } });
 // <canvas>：getContext('2d') 记录 fillRect / fill / stroke（自定义 pattern 示例在 options 之前作画），

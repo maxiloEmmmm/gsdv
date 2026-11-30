@@ -5,9 +5,9 @@ import { spawnSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
 import * as acorn from 'acorn';
 import { patternNames } from './jsfree.mjs';
-const WORK = process.env.WORK || '/tmp/g2-harness';
+const WORK = process.env.WORK || `${process.env.HOME}/.cache/gsdv-work/g2/harness`;
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
-const root = (process.env.G2_REPO || '/tmp/g2') + '/site/examples';
+const root = (process.env.G2_REPO || `${process.env.HOME}/.cache/gsdv-work/g2/g2`) + '/site/examples';
 for (const d of ['build', 'specs', 'data', 'resolved']) fs.mkdirSync(`${WORK}/${d}`, { recursive: true });
 const only = process.argv[2];
 // 示例在 UTC 时区里运行：`new Date('2023-06-28 03:30')` 这类本地时间字面量序列化（toISOString）后
