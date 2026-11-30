@@ -3,7 +3,7 @@
 //!
 //! 移植自 AntV G2 v5（MIT）`runtime/plot.ts`、`shape/*`。
 
-use crate::canvas::{Cap, Gradient, lerp_color};
+use crate::canvas::{Cap, Gradient, lerp_color, unmultiplied_stops};
 use crate::theme;
 use egui::{Color32, pos2};
 use termchart::color::Rgb;
@@ -103,16 +103,16 @@ pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
         return Some(Paint::Solid(theme::rgba(c, f64::from(a))));
     }
     let stops_of = |body: &str| -> Vec<(f32, Color32)> {
-        let mut out = Vec::new();
+        let mut raw = Vec::new();
         for tok in body.split_whitespace() {
             if let Some((t, c)) = tok.split_once(':')
                 && let (Ok(t), Some(rgb)) = (t.parse::<f32>(), Rgb::parse(c))
             {
                 let a = Rgb::parse_alpha(c).unwrap_or(1.0) as f32 * alpha;
-                out.push((t, theme::rgba(rgb, f64::from(a))));
+                raw.push((t, [rgb.0, rgb.1, rgb.2], f64::from(a)));
             }
         }
-        out
+        unmultiplied_stops(&raw)
     };
     if let Some(rest) = t.strip_prefix("l(")
         && let Some((angle, body)) = rest.split_once(')')
@@ -173,11 +173,14 @@ pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
             if let Some(rgb) = Rgb::parse(c) {
                 let a = Rgb::parse_alpha(c).unwrap_or(1.0) as f32 * alpha;
                 let t = pos.unwrap_or(i as f32 / (n.max(2) - 1) as f32);
-                stops.push((t, theme::rgba(rgb, f64::from(a))));
+                stops.push((t, [rgb.0, rgb.1, rgb.2], f64::from(a)));
             }
         }
         // @antv/g 的约定：角度就是屏幕方向角（0 向右、90 向下，起点色 → 终点色），与 CSS 不同。
-        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Linear(deg, stops)));
+        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Linear(
+            deg,
+            unmultiplied_stops(&stops),
+        )));
     }
     None
 }

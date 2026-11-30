@@ -289,8 +289,8 @@ P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 /
   按浏览器的量法不改。
 - `incomeLinkAnnotation`（0.364）、`browserImageTrending`（0.306）：坐标轴标题取第一个有字段的 mark（G2 只看第一个 mark，
   常量参考线在前时没有标题），后者的快照环境还不加载图片；读起来有标题更清楚，不改（termchart `docs/g2-differences.md`）。
-- `flareTreeCustom`（0.284）：带标签的树按标签留白、G2 靠用户的 margin；`labelExceedAdjustBoundsMain`（0.272）：日期字符串
-  在这里是时间轴（G2 是分类轴，`tickFilter` 按序号取首尾），面积的 CSS 渐变（透明白色到蓝）画成灰色（渐变着色，效果代码）。
+- `flareTreeCustom`（0.284）：带标签的树按标签留白、G2 靠用户的 margin；`labelExceedAdjustBoundsMain`（0.109，以前 0.272）：日期字符串
+  在这里是时间轴（G2 是分类轴，`tickFilter` 按序号取首尾），面积的 CSS 渐变（透明白色到蓝）以前画成灰色，GPU 设计文档 §2.23 起按 canvas 的未预乘插值（0.661 → 0.411）。
 - `nbaLineRadar` / `cars3LineRadar`（0.258 / 0.168）：雷达轴已按维度角度画（第 9 轮之前全挤在顶上），半径仍比 G2 小约 20%。
 - `weatherLineMultiSlider`（0.253）：G2 每个独立 y 比例尺一个 slider（三个），这里一个视图一个；`titanicPointPackNested`
   （0.237）：嵌套分面的 `shareSize`（按数量分宽高）只在最外层生效；`aaplLineScrollbar*` / `aaplLineSlider*`：窗口内定义域按
