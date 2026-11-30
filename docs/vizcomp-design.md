@@ -1,0 +1,140 @@
+# vizcomp 设计：图表 / 图示的共享组件层
+
+状态：第一阶段（组件逻辑已在 `termchart::component` 里与绘制分离，两个后端共用；`crates/vizcomp`
+等 `vizshape` 合入 master 后从这里搬出）。
+
+## 分层
+
+对照 AntV：G2 与 G6 都建立在 `@antv/component`（坐标轴、图例、tooltip、slider、scrollbar……）与
+`@antv/g`（图形树 + 渲染器）之上。这里一一对应：
+
+```text
+termchart / eguichart (G2 语法：spec → prepare → layout → 图元)     termdiagram / eguidiagram (流程图、时序图)
+        │  数据图元：termchart Canvas / eguichart GPU 场景（性能专用，不动）       │
+        └──────────────┬──────────────────────────────────────────────────────┘
+                 vizcomp（组件逻辑，只用 std）：title、tooltip、viewport、slider、scrollbar、
+                          axis 标签布局、legend、crosshair、它们的交互状态机
+                       │ 输出 vizshape 图形
+                 vizshape（与后端无关的图形 IR、文字 Metrics trait、通用主题 token）
+                       │
+     画家：termdiagram（字符格）、eguidiagram（egui）……把 IR 画出来
+```
+
+- **vizshape**（另一位 agent 负责）：图形 / 几何 IR（由 termdiagram 的 `geom.rs` 演变）、唯一的文字
+  `Metrics` trait（`metrics.rs`）、通用主题 token（`style.rs` 的通用部分）。
+- **vizcomp**：组件的布局与状态迁移。输入：数据 + 选项 + `vizshape::Metrics`；输出：布局结果与
+  vizshape 图形。不依赖 termchart 的 `Opt` / `Plan`、不依赖 egui。
+- **不动的部分**：termchart 的 mark Canvas / 字符光栅、eguichart 的 GPU 数据图元场景。只有组件搬家。
+
+## 数值模型：每个后端用原生类型
+
+组件几何对数值类型泛型（`Scalar`，实现：`i32`、`f32`、`f64`）。
+
+为什么不统一成 `f64`：终端按整数格计算（`bh / 2` 是整数除法、居中是 `x + (w - tw) / 2`），egui 按
+`f32` 逐步舍入（`8 + 8 + name + 24 + value` 每一步都舍入到 f32）。统一用 `f64` 计算再转回，会多出
+精度或把整数除法变成浮点除法，迁移就做不到字节一致。同一套算法按各后端的原生类型实例化后，结果与
+迁移前的手写代码逐位相同。
+
+`Scalar` 只有组件真正需要的运算：`zero`、`from_count`、`half`（整数向零取整）、`max_of`、`min_of`、
+`clamp_to`，以及 `+ - *`。
+
+输出到 vizshape 时（矢量 IR 是 `f64`）：`i32` / `f32` 到 `f64` 都是无损转换。之后不再在 `f64` 里做运算
+再转回，所以 IR 与布局结果一致。
+
+## Metrics：唯一的文字度量接口
+
+vizshape 定义唯一的 `Metrics` trait，由 termchart（格）、eguichart（egui 像素）和图示后端实现。图表组件
+对它的要求：
+
+| 需要 | 原因 | 现有实现 |
+|---|---|---|
+| `text_width(text, font) -> f64` | 标签省略 / 旋转、图例项宽、tooltip 盒子宽 | 终端：`unicode-width`；egui：galley 宽度（无粗体字族时加 `0.05·size`） |
+| `line_height(font) -> f64` | 文字框高度 | 终端：1 格；egui：`ceil(size × line_ratio + line_offset)`（G2 `TextMetrics`，快照用 `G2_NODE`） |
+| 数值字号 | 图表字号来自 spec（`labelFontSize: 11` 等） | termdiagram 的 `FontSize` 只有档位（Normal / Small / Title），需要增加像素字号，比如 `FontSize::Px(f32)` |
+| `bold` | 标题、tooltip 标题 | 已有 `Font::bold` |
+| 默认方法 `ellipsis` / `wrap` | 轴标签 `labelAutoEllipsis`、图形树 `wordWrap` | 终端：`termchart::layout::truncate`；egui：`text::Measure::{ellipsis, wrap}` |
+
+后端接入：
+
+```rust
+// termchart（格）
+impl vizshape::Metrics for CellMetrics { fn text_width(&self, t: &str, _: Font) -> f64 { width(t) as f64 } … }
+// eguichart：包装 text::Measure（egui 字体 + TextMetrics），宽度是 f32，转换成 f64 无损
+impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) -> f64 { self.width(t, px(f), f.bold) as f64 } … }
+```
+
+组件拿到 `f64` 宽度后，转回后端的 `Scalar`（`as f32` / `as i32`，原值本就是 f32 / 整数，转换是精确的）
+再计算。
+
+## 组件 API
+
+每个组件是一个文件，形状相同：选项（纯数据）+ 度量后的输入 → 布局结果（`S` 单位）→ 用
+`to_shapes()` 转成 vizshape 图形。交互组件还有一个纯函数状态迁移。
+
+### 第一轮（已与绘制分离，位于 `termchart::component`）
+
+**viewport**（`viewport.rs`，`Window = (f64, f64)` 归一化窗口，`None` = 整个定义域）
+
+| 函数 | 作用 | 调用方 |
+|---|---|---|
+| `zoom_factor(zoom_in)` | 0.8 / 1.25 | 全部缩放 |
+| `zoom_about(w, focus, factor)` | 以指针为不动点缩放 | 终端 sliderWheel / wheelZoom，egui wheel zoom |
+| `zoom_center(w, factor, min_half, max_half)` | 以中心缩放，半宽夹住 | 控件上的滚轮（min 0.01）、键盘（终端不限，egui 0.01..0.5） |
+| `drag_track(w, t, Grab, min_span)` | 拖手柄（Start / End）或平移窗口 | slider / scrollbar（终端 min 0.02、手柄 ±1 格；egui min 0.01、8px） |
+| `flip(w)` | 竖向控件 ↔ 定义域方向 | 竖向控件、非转置 y |
+| `visible(w, eps)` | 覆盖全部 → `None` | 全部（终端滚轮 / 键盘 eps 0，其余 1e-9） |
+| `compose(cur, lo, hi)` | 在当前窗口里取一段 | 框选过滤 |
+| `slider_initial(a, b, flip)`、`scrollbar_initial(ratio, value, flip)` | 初始窗口 | `termchart::layout::viewport`（两个后端共用） |
+
+**tooltip**（`tooltip.rs`）：`layout(title_w, row_ws, anchor, Bounds, &BoxStyle, Placement) -> TooltipLayout { x, y, w, h, title_top, row_tops }`。
+
+- `BoxStyle { pad_x, pad_y, line_h, title_gap, max_inner }`：终端 `2 / 1 / 1 / 0 / 画布宽 − 4`，egui `12 / 12 / 20 / 4 / 无`。
+- `Placement::Side { right, left }`：放在锚点右侧，放不下就放左侧，竖直方向居中，最后夹在边界内（终端）。
+  `Placement::Corner { offset }`：G2 DOM tooltip 的放法，左上角在锚点右下方，右边放不下翻到左侧，底部放不下就上移（egui）。
+- 内容（命中哪些图元、项名 / 值 / 颜色、十字线）仍由各后端的命中逻辑给出（`termchart::render::tooltip`、
+  `eguichart::tooltip::content`）。它们依赖 Plan，第二轮把内容结构 `TooltipContent { title, items, crosshair }`
+  移进 vizcomp，命中逻辑留在图表库。
+
+**title**（`title.rs`）：`Align::{parse, name, fraction}`、`line_start(align, x, w, text_w)`（终端按格算行起点）、
+`subtitle_top(top, title_h, spacing)`。egui 按锚点排版（`fraction`），终端按起点排版（`line_start`）。两者对同一
+`Align` 给出同样的视觉对齐，各自保持原来的舍入方式。
+
+**minimap**：两个后端目前都没有 minimap。eguichart 的 slider 迷你图（`Comp.spark`）是最接近的已有逻辑。
+`vizcomp::minimap` 作为新组件，在 viewport + slider 轨道之上实现：输入是轨道矩形、窗口和降采样后的序列，
+输出是轨道、迷你图折线、窗口遮罩。它没有迁移前的版本，所以不受逐字节一致的约束。
+
+### 第二轮（待做）
+
+| 组件 | 从哪里搬 | vizcomp 接口草案 |
+|---|---|---|
+| axis 标签 | egui `layout.rs` `rotated_extent` / `labels_collide` / `overflow_*` / `fit_edge_labels`、`axis.rs` `tick_stride` / `label_box` / `hide_overlap`；终端 `tick_target` / `thin_vertical_ticks` / `guide::reserve` | `axis::labels(ticks: &[(pos, text)], &Metrics, AxisLabelOpts { auto_rotate, auto_hide, auto_ellipsis, rotate, max_len }) -> AxisLabels<S> { visible, rotate, boxes, size }` |
+| legend | egui `legend_category_size` / `group_components` / `justify` / `item_at` / pages；终端 `legend_entries` / `fit_center_legends` | `legend::category(items, &Metrics, LegendOpts { max_rows, max_cols, item_spacing, … }) -> LegendLayout<S> { items: [rect], pages, page }`；`legend::continuous(...)` |
+| slider / scrollbar | egui `slider_track` / `window_rect`、终端 WidgetPlan 的轨道 | `track::layout(bbox, window, horizontal, reversed) -> TrackLayout<S> { track, window, handles }`，拖动 / 滚轮走 `viewport` |
+| crosshair | tooltip 内容里的 `crosshair` | `crosshair::lines(anchor, plot, mode) -> [Segment]` |
+| 交互状态机 | egui `interact.rs`、终端 `interaction.rs` | 见下 |
+
+## 交互状态机接口
+
+现状（两个后端相同）：宿主持有状态 `ChartState`，控制器是纯函数 `handle(plan, &state, Input) -> Vec<Action>`，
+`state.apply(action) -> bool`（是否改变）。这里沿用同一个模型，并把与图表无关的部分下沉：
+
+```text
+事件 (Input: Move / Click / DragStart / Drag / DragEnd / Wheel / Key / Leave，后端单位)
+   │  命中：按组件布局结果（轨道、图例项、绘图区）从上往下找目标
+   ▼
+组件迁移：fn on(target, input, &state) -> Option<Action>      ← vizcomp，纯函数（例：viewport::drag_track）
+   │
+宿主：state.apply(action) → 变了就重新布局 → 组件 to_shapes() → 画家绘制
+```
+
+- `Input` / `Key` 移进 vizcomp（目前在 `termchart::interaction`，本来就与后端无关）。
+- 每个组件提供 `hit(&layout, p) -> Option<Target>` 与 `on(Target, Input, &State) -> Option<Action>`。
+  图表层的分派器（先控件、再图例、再绘图区的图元）留在 termchart / eguichart，因为它要访问 `Plan` 和图元。
+- 状态是纯数据（窗口、悬停、锁定、图例分页、拖动起点），归宿主所有；vizcomp 不保存状态，迁移函数可以单独测试，
+  两个后端也能逐字节对比。
+
+## 迁移与验证
+
+每一步都是纯重构，必须验证输出完全一致：termchart 画廊文本（100×30）逐字节一致；eguichart CPU / GPU 画廊 PNG
+逐字节一致；交互探针（固定交互脚本逐帧输出文本 / 像素哈希、tooltip 内容、actions）一致；G2 对照分数（CPU、GPU）
+不变；`gpu_parity` / `animate` / `interact` 测试与 termchart、termframe、eguichart 的 release 性能关卡全部通过。
