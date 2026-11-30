@@ -646,6 +646,59 @@ impl Expr {
         out
     }
 
+    /// 把变量 `from` 改名成 `to`（字段 `d.x` 不动）。数据回调 `(data) => …` 的参数是整份数据，
+    /// 改名成 `__data` 后 `data[k].x` 走数据行的取值（[`Scope::row_field`]）。
+    /// 例：`d[0].x` 改 `d` → `__data` 得到 `__data[0].x`。
+    pub fn rename_var(&self, from: &str, to: &str) -> Expr {
+        fn walk(n: &Node, from: &str, to: &Arc<str>) -> Node {
+            let b = |a: &Node| Box::new(walk(a, from, to));
+            let all = |v: &[Node]| v.iter().map(|a| walk(a, from, to)).collect();
+            match n {
+                Node::Var(v) if &**v == from => Node::Var(to.clone()),
+                Node::Unary(op, a) => Node::Unary(*op, b(a)),
+                Node::Member(a, name) => Node::Member(b(a), name.clone()),
+                Node::Binary(op, a, c) => Node::Binary(*op, b(a), b(c)),
+                Node::Index(a, c) => Node::Index(b(a), b(c)),
+                Node::Cond(a, c, e) => Node::Cond(b(a), b(c), b(e)),
+                Node::Call(name, args) => Node::Call(name.clone(), all(args)),
+                Node::Arr(items) => Node::Arr(all(items)),
+                Node::Obj(fields) => Node::Obj(
+                    fields
+                        .iter()
+                        .map(|(k, a)| (k.clone(), walk(a, from, to)))
+                        .collect(),
+                ),
+                Node::Method(a, name, args) => Node::Method(b(a), name.clone(), all(args)),
+                other => other.clone(),
+            }
+        }
+        Expr {
+            source: self.source.clone(),
+            root: Arc::new(walk(&self.root, from, &Arc::from(to))),
+        }
+    }
+
+    /// 表达式是对象字面量的数组（`[{x1: …, y1: …}, …]`，数据回调返回新数据）时逐个对象求值，
+    /// 返回每个对象的（键，值）；不是这种形状时返回 `None`。
+    /// 例：`[{a: 1 + 1, b: 'x'}]` → `Some([[("a", 2), ("b", "x")]])`。
+    pub fn eval_records(&self, scope: &dyn Scope) -> Option<Vec<Vec<(Arc<str>, Value)>>> {
+        let Node::Arr(items) = &*self.root else {
+            return None;
+        };
+        items
+            .iter()
+            .map(|item| match item {
+                Node::Obj(fields) => Some(
+                    fields
+                        .iter()
+                        .map(|(k, v)| (k.clone(), eval(v, scope)))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// 是否引用了变量 `name`（`i`、`a`、`b` 等；`d.x` 是字段，不算）。
     pub fn uses_var(&self, name: &str) -> bool {
         let mut found = false;

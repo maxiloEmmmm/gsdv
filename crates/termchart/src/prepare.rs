@@ -1031,6 +1031,43 @@ fn repeat_matrix(
     Ok(())
 }
 
+/// `custom` 数据回调是表达式、返回对象字面量数组时求出新数据：回调参数 `d` 是整份数据
+/// （`d[k].x` 第 k 行的字段，`d.length` 行数）。不是这种形状时返回 `None`（数据原样传递）。
+/// 例：`[{x1: d[0].x, x2: d[d.length - 1].x}]`、数据 `[{x: 'a'}, {x: 'b'}]` → 一行 `{x1: 'a', x2: 'b'}`。
+fn custom_records(table: &Arc<Table>, callback: &Opt) -> Option<Arc<Table>> {
+    /// 整份数据作为回调参数的作用域。
+    struct Data<'a>(&'a Table);
+    impl crate::expr::Scope for Data<'_> {
+        fn field(&self, name: &str) -> Value {
+            // `d.length`：参数是数组，`.length` 解析成字段；`d[0].x` 的下标是字面量时
+            // 解析器把它折成字段 `0.x`（下标是表达式时走 `__data[k].x` → `row_field`）。
+            if name == "length" {
+                return Value::Num(self.0.len() as f64);
+            }
+            match name.split_once('.') {
+                Some((k, rest)) => match k.parse::<usize>() {
+                    Ok(k) => self.row_field(k, rest),
+                    Err(_) => Value::Null,
+                },
+                None => Value::Null,
+            }
+        }
+        fn row_field(&self, index: usize, name: &str) -> Value {
+            if index < self.0.len() {
+                self.0.get(index, name)
+            } else {
+                Value::Null
+            }
+        }
+        fn row_count(&self) -> Option<usize> {
+            Some(self.0.len())
+        }
+    }
+    let expr = Expr::parse(callback.expr_src()?).ok()?;
+    let records = expr.rename_var("d", "__data").eval_records(&Data(table))?;
+    Some(Arc::new(Table::from_rows(records)))
+}
+
 /// 数据变换（G2 `src/data`）。
 fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table>, SpecError> {
     let ty = spec.get("type").str().unwrap_or("");
@@ -1336,7 +1373,10 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
         "regression" => regression(&table, spec),
         "venn" => crate::venn::layout(&table, spec),
         "join" => crate::geo::join(table, spec, path)?,
-        "log" | "custom" | "inline" | "" => table,
+        // `custom` 回调是表达式、结果是对象字面量数组（`(data) => [{x1: data[0].x, …}]`）时按整份数据
+        // 求值；其他回调（任意 JS）不执行，数据原样传递。
+        "custom" => custom_records(&table, spec.get("callback")).unwrap_or(table),
+        "log" | "inline" | "" => table,
         other => {
             return Err(crate::check::unknown_data_transform(
                 &format!("{path}.type"),
