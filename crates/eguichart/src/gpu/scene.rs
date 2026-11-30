@@ -71,7 +71,8 @@ impl CacheSlot {
 }
 
 /// 全部图共用的纹理缓存预算（[`ChartGpu`] 持有）：层缓存纹理与效果图集（阴影、透明组）一起计。
-/// 超出时回收最久没用的层缓存（图集随场景释放，不单独回收：画阴影的那一帧必须有它）。
+/// 超出时回收最久没用的层缓存或效果图集的 A、B 纹理（这一帧、上一帧用过的不回收；图集回收后下次要画时
+/// 在 `prepare` 里重新分配、重画）。
 #[derive(Default)]
 pub(crate) struct CacheBudget {
     clock: AtomicU64,
@@ -121,13 +122,30 @@ impl CacheBudget {
             .sum()
     }
 
-    /// 登记一个刚分配的效果图集（计入预算；超出时回收最久没用的层缓存）。
+    /// 登记一个刚分配的效果图集（计入预算；超出时回收最久没用的层缓存或别的图集）。新图集算作这一帧
+    /// 用过（它马上就要画），不会被自己的登记挤掉。
     fn admit_atlas(&self, atlas: &Arc<effects::FxAtlas>) {
+        self.touch_atlas(atlas);
         self.atlases
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::downgrade(atlas));
         self.evict(None, 0);
+    }
+
+    /// 记下效果图集这一帧用到了（最近使用的时钟与帧序号）。
+    ///
+    /// 例：`prepare` 里 `ensure_fx` → `touch_atlas` → 这一帧、下一帧都不回收它。
+    fn touch_atlas(&self, atlas: &effects::FxAtlas) {
+        atlas.last.store(self.tick(), Ordering::Relaxed);
+        atlas.epoch.store(self.epoch(), Ordering::Relaxed);
+    }
+
+    /// 帧序号 `epoch` 是这一帧或上一帧（这时用过的层缓存 / 图集不回收）。
+    ///
+    /// 例：现在是第 10 帧 → `recent_epoch(9)`、`recent_epoch(10)` 为真，`recent_epoch(8)` 为假。
+    fn recent_epoch(&self, epoch: u64) -> bool {
+        epoch + 1 >= self.epoch()
     }
 
     /// 登记一个槽（纹理可能还没分配）；总量超出预算时回收不是最近画过的其他槽的纹理。
@@ -159,24 +177,44 @@ impl CacheBudget {
                 .as_ref()
                 .map_or(0, |c| c.bytes)
         };
+        let atlases: Vec<Arc<effects::FxAtlas>> = self
+            .atlases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
         let mut used: u64 = live.iter().map(|s| bytes(s)).sum::<u64>() + atlas;
         while used + extra > LAYER_CACHE_BUDGET {
-            let Some(victim) = live
+            // 最久没用的层缓存与最久没用的效果图集里取更久的那个（这一帧、上一帧用过的都不动）。
+            let slot = live
                 .iter()
                 .filter(|s| {
                     keep.is_none_or(|k| !Arc::ptr_eq(s, k)) && bytes(s) > 0 && !self.recent(s)
                 })
-                .min_by_key(|s| s.last.load(Ordering::Relaxed))
-            else {
-                break;
+                .min_by_key(|s| s.last.load(Ordering::Relaxed));
+            let fx = atlases
+                .iter()
+                .filter(|a| a.resident() && !self.recent_epoch(a.epoch.load(Ordering::Relaxed)))
+                .min_by_key(|a| a.last.load(Ordering::Relaxed));
+            let freed = match (slot, fx) {
+                (Some(s), Some(a))
+                    if a.last.load(Ordering::Relaxed) < s.last.load(Ordering::Relaxed) =>
+                {
+                    a.evict(|e| self.recent_epoch(e))
+                }
+                (Some(s), _) => s
+                    .tex
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .map_or(0, |c| c.bytes),
+                (None, Some(a)) => a.evict(|e| self.recent_epoch(e)),
+                (None, None) => break,
             };
-            let freed = victim
-                .tex
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .map_or(0, |c| c.bytes);
-            used -= freed;
+            // 图集在挑中之后被用到（另一线程的 `prepare`）时 `evict` 什么也不放；下一轮它已是"最近用过"，
+            // 不会再被挑中，循环照样往前走。
+            used = used.saturating_sub(freed);
         }
         used
     }
@@ -2611,9 +2649,9 @@ impl GpuScene {
                         };
                         // 合成的 group 1 是效果图集，其余 pipeline 是颜料表。
                         if kind == 7
-                            && let Some(fx) = &self.fx
+                            && let Some(bind) = self.fx.as_ref().and_then(|fx| fx.atlas_bind())
                         {
-                            pass.set_bind_group(1, &fx.a_bind, &[]);
+                            pass.set_bind_group(1, &bind, &[]);
                         }
                         if let Some(b) = b {
                             pass.set_vertex_buffer(0, b.slice(..));
@@ -2653,6 +2691,8 @@ impl GpuScene {
     /// 画效果图集（`prepare` 里调用；没有离屏效果、已画好、ppp / 拉伸与上传时不同时什么也不做）。
     pub fn ensure_fx(&self, device: &wgpu::Device, queue: &wgpu::Queue, ppp: f32, scale: Vec2) {
         if let Some(fx) = &self.fx {
+            // 先记下这一帧用到它（预算回收看这个），再画：回收与 `ensure` 互斥，记下之后它就不会被回收。
+            self.budget.touch_atlas(fx);
             fx.ensure(self, device, queue, ppp, scale);
         }
     }
@@ -2743,7 +2783,15 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             && let Some(fx) = &self.scene.fx
         {
             // 动画中的效果组：插值之后在同一个 encoder 里重画效果图集（内容、模糊），阴影 / 透明组跟着动。
-            fx.encode(&self.scene, encoder, screen.pixels_per_point, self.scale);
+            self.scene.budget.note_frame(self.frame);
+            self.scene.budget.touch_atlas(fx);
+            fx.encode(
+                &self.scene,
+                device,
+                encoder,
+                screen.pixels_per_point,
+                self.scale,
+            );
         }
         let view = self.view(screen.size_in_pixels, screen.pixels_per_point);
         let overlay = self.scene.is_cached_layer(self.layer) && self.scene.has_hot();
@@ -2751,6 +2799,8 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
             .scene
             .claim_view(device, queue, self.frame, view, overlay);
         self.slot.store(slot, Ordering::Relaxed);
+        // 帧序号先进到这一帧（效果图集的"最近用过"按它算；层缓存的 `ensure_cache` 也会记）。
+        self.scene.budget.note_frame(self.frame);
         self.scene
             .ensure_fx(device, queue, screen.pixels_per_point, self.scale);
         if self.scene.is_cached_layer(self.layer) {

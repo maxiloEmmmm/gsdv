@@ -791,16 +791,100 @@ fn raster_mesh(
     }
 }
 
+/// 效果图集的纹理 A、B（[`FxAtlas::tex`]）：预算回收时整个丢掉，下次要画之前按同样的尺寸重新分配、重画。
+#[derive(Clone)]
+struct AtlasTex {
+    /// 纹理 A（内容、纵向模糊的目标；合成从它取样）。
+    a: wgpu::Texture,
+    /// A 的视图。
+    a_view: wgpu::TextureView,
+    /// B 的视图（横向模糊的目标）。
+    b_view: wgpu::TextureView,
+    /// 纹理 A 的 bind group（合成、纵向模糊取样）。
+    a_bind: wgpu::BindGroup,
+    /// 纹理 B 的 bind group（纵向模糊取样）。
+    b_bind: wgpu::BindGroup,
+    /// 纹理 B（只为持有）。
+    _b: wgpu::Texture,
+}
+
+impl AtlasTex {
+    /// 分配 `size` 大小的 A、B 两张纹理与它们的 bind group。
+    ///
+    /// 例：`AtlasTex::new(device, [512, 256], Bgra8Unorm, layout, sampler)` → 两张 512×256 的纹理（共 1 MiB）。
+    fn new(
+        device: &wgpu::Device,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+    ) -> AtlasTex {
+        let texture = |label: &str| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let a = texture("eguichart fx atlas A");
+        let b = texture("eguichart fx atlas B");
+        let a_view = a.create_view(&Default::default());
+        let b_view = b.create_view(&Default::default());
+        let bind = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("eguichart fx atlas"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        };
+        AtlasTex {
+            a_bind: bind(&a_view),
+            b_bind: bind(&b_view),
+            a,
+            a_view,
+            b_view,
+            _b: b,
+        }
+    }
+}
+
 /// 上传后的效果图集（[`GpuScene`] 持有）。
 pub(super) struct FxAtlas {
     ppp: f32,
-    a: wgpu::Texture,
-    a_view: wgpu::TextureView,
-    b_view: wgpu::TextureView,
-    /// 纹理 A（合成、纵向模糊的目标）与 B 的 bind group。
-    pub(super) a_bind: wgpu::BindGroup,
-    b_bind: wgpu::BindGroup,
-    _b: wgpu::Texture,
+    /// 纹理 A、B；被预算回收（[`FxAtlas::evict`]）时为 `None`，`ensure` / `encode` 前重新分配。
+    tex: Mutex<Option<AtlasTex>>,
+    /// 重新分配 A、B 用：纹理格式、bind group 布局与取样器。
+    format: wgpu::TextureFormat,
+    /// 同上：bind group 布局。
+    layout: wgpu::BindGroupLayout,
+    /// 同上：取样器。
+    sampler: wgpu::Sampler,
+    /// 最近一次用到它的预算时钟（[`super::scene::CacheBudget`] 按它挑最久没用的回收）。
+    pub(super) last: std::sync::atomic::AtomicU64,
+    /// 最近一次用到它的帧序号（这一帧、上一帧用过的不回收）。
+    pub(super) epoch: std::sync::atomic::AtomicU64,
+    /// 被回收过几次（诊断、探针）。
+    pub(super) evictions: AtomicUsize,
     /// 文字遮罩（复制进 A）。
     masks: Option<(wgpu::Texture, Vec<[u32; 4]>)>,
     /// 每块的内容视图（统一变量 + bind group）与位置（像素）。
@@ -946,31 +1030,7 @@ impl FxAtlas {
                 view_formats: &[],
             })
         };
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST;
-        let a = texture("eguichart fx atlas A", usage);
-        let b = texture("eguichart fx atlas B", usage);
-        let a_view = a.create_view(&Default::default());
-        let b_view = b.create_view(&Default::default());
-        let bind = |view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("eguichart fx atlas"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                ],
-            })
-        };
-        let a_bind = bind(&a_view);
-        let b_bind = bind(&b_view);
+        let tex = AtlasTex::new(device, size, gpu.target_format, layout, sampler);
         let mut regions = Vec::with_capacity(fx.regions.len());
         let (mut blurs_h, mut blurs_v) = (Vec::new(), Vec::new());
         let mut mask_rects = Vec::new();
@@ -1061,12 +1121,13 @@ impl FxAtlas {
         };
         Some(FxAtlas {
             ppp,
-            a,
-            a_view,
-            b_view,
-            a_bind,
-            b_bind,
-            _b: b,
+            tex: Mutex::new(Some(tex)),
+            format: gpu.target_format,
+            layout: layout.clone(),
+            sampler: sampler.clone(),
+            last: Default::default(),
+            epoch: Default::default(),
+            evictions: AtomicUsize::new(0),
             masks,
             regions,
             region_data: fx.regions.clone(),
@@ -1117,7 +1178,8 @@ impl FxAtlas {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("eguichart fx"),
         });
-        self.record(scene, &mut encoder, ppp);
+        let t = self.resident_tex(device);
+        self.record(scene, &mut encoder, ppp, &t);
         queue.submit([encoder.finish()]);
         self.renders.fetch_add(1, Ordering::Relaxed);
         self.valid.store(true, Ordering::Release);
@@ -1129,6 +1191,7 @@ impl FxAtlas {
     pub(super) fn encode(
         &self,
         scene: &GpuScene,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         ppp: f32,
         scale: Vec2,
@@ -1138,15 +1201,74 @@ impl FxAtlas {
             self.valid.store(false, Ordering::Release);
             return;
         }
-        self.record(scene, encoder, ppp);
+        let t = self.resident_tex(device);
+        self.record(scene, encoder, ppp, &t);
         self.renders.fetch_add(1, Ordering::Relaxed);
         self.valid.store(true, Ordering::Release);
     }
 
+    /// 被回收之后重新分配 A、B（同样的尺寸、格式；内容由调用方接着重画）。
+    ///
+    /// 例：回收后又滚回来的图 → `prepare` 里 `ensure` → `realloc` + 重画一次图集。
+    fn realloc(&self, device: &wgpu::Device) -> AtlasTex {
+        AtlasTex::new(device, self.size, self.format, &self.layout, &self.sampler)
+    }
+
+    /// 在显存里的 A、B（被回收过就先重新分配）；返回句柄的副本，画的时候不持有锁（内容里的绘制可能要读
+    /// [`FxAtlas::atlas_bind`]）。
+    ///
+    /// 例：没被回收 → 现有纹理的句柄；回收过 → 新分配的两张纹理（内容待画）。
+    fn resident_tex(&self, device: &wgpu::Device) -> AtlasTex {
+        self.tex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| self.realloc(device))
+            .clone()
+    }
+
+    /// 预算回收：`recent(帧序号)` 为假（这一帧、上一帧都没用过）时丢掉 A、B，返回释放的字节数。
+    /// 文字遮罩 C 留着（重画要从它复制，内容只在上传时有）。
+    ///
+    /// 例：滚出视口两帧以上的带阴影的图 → 释放 2 × 宽 × 高 × 4 字节；正在显示的图 → 0。
+    pub(super) fn evict(&self, recent: impl Fn(u64) -> bool) -> u64 {
+        // 与 `ensure` / `encode` 互斥：持有 `busy` 再看是否最近用过，`prepare` 先记下使用再拿 `busy`，
+        // 所以一张这一帧要画的图集不会在 `prepare` 与 `paint` 之间被回收。
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if recent(self.epoch.load(Ordering::Relaxed)) {
+            return 0;
+        }
+        let mut tex = self.tex.lock().unwrap_or_else(|e| e.into_inner());
+        if tex.take().is_none() {
+            return 0;
+        }
+        self.valid.store(false, Ordering::Release);
+        self.evictions.fetch_add(1, Ordering::Relaxed);
+        self.tex_bytes()
+    }
+
+    /// A、B 是否在显存里（没被回收）。
+    pub(super) fn resident(&self) -> bool {
+        self.tex.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// 合成取样用的纹理 A 的 bind group（被回收时 `None`；那时 `is_valid` 也是假，合成不走图集）。
+    pub(super) fn atlas_bind(&self) -> Option<wgpu::BindGroup> {
+        self.tex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.a_bind.clone())
+    }
+
+    /// A、B 两张纹理的字节数。
+    fn tex_bytes(&self) -> u64 {
+        u64::from(self.size[0]) * u64::from(self.size[1]) * 4 * 2
+    }
+
     /// 记录画图集的 pass（内容 → A，文字遮罩 C → A，横向模糊 A → B，纵向模糊 B → A）。
-    fn record(&self, scene: &GpuScene, encoder: &mut wgpu::CommandEncoder, ppp: f32) {
+    fn record(&self, scene: &GpuScene, encoder: &mut wgpu::CommandEncoder, ppp: f32, t: &AtlasTex) {
         {
-            let mut pass = fx_pass(encoder, "eguichart fx content", &self.a_view, true);
+            let mut pass = fx_pass(encoder, "eguichart fx content", &t.a_view, true);
             for (i, r) in self.region_data.iter().enumerate() {
                 let (_, bind, o) = &self.regions[i];
                 let rp = ppp / r.down;
@@ -1185,7 +1307,7 @@ impl FxAtlas {
                 };
                 encoder.copy_texture_to_texture(
                     at(c),
-                    at(&self.a),
+                    at(&t.a),
                     wgpu::Extent3d {
                         width: *w,
                         height: *h,
@@ -1197,20 +1319,20 @@ impl FxAtlas {
         if self.blur_count > 0 {
             let blur = &scene.fx_blur;
             {
-                let mut pass = fx_pass(encoder, "eguichart fx blur h", &self.b_view, true);
+                let mut pass = fx_pass(encoder, "eguichart fx blur h", &t.b_view, true);
                 pass.set_pipeline(blur);
                 pass.set_bind_group(0, &self.blur_view, &[]);
-                pass.set_bind_group(1, &self.a_bind, &[]);
+                pass.set_bind_group(1, &t.a_bind, &[]);
                 if let Some(b) = &self.blurs_h {
                     pass.set_vertex_buffer(0, b.slice(..));
                 }
                 pass.draw(0..6, 0..self.blur_count);
             }
             {
-                let mut pass = fx_pass(encoder, "eguichart fx blur v", &self.a_view, false);
+                let mut pass = fx_pass(encoder, "eguichart fx blur v", &t.a_view, false);
                 pass.set_pipeline(blur);
                 pass.set_bind_group(0, &self.blur_view, &[]);
-                pass.set_bind_group(1, &self.b_bind, &[]);
+                pass.set_bind_group(1, &t.b_bind, &[]);
                 if let Some(b) = &self.blurs_v {
                     pass.set_vertex_buffer(0, b.slice(..));
                 }
@@ -1219,10 +1341,11 @@ impl FxAtlas {
         }
     }
 
-    /// 图集纹理字节数。
+    /// 图集现在占用的纹理字节数（A、B 被回收后只剩文字遮罩 C）。
     pub(super) fn bytes(&self) -> u64 {
         let one = u64::from(self.size[0]) * u64::from(self.size[1]) * 4;
-        one * if self.masks.is_some() { 3 } else { 2 }
+        let masks = if self.masks.is_some() { one } else { 0 };
+        masks + if self.resident() { self.tex_bytes() } else { 0 }
     }
 }
 
