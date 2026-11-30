@@ -324,7 +324,7 @@ fn new_cache(
 use termchart::image::ImageStore;
 use wgpu::util::DeviceExt;
 
-/// 点标记实例（32 B；`points.wgsl` 的 `Inst`）。
+/// 点标记实例（28 B；`points.wgsl` 的 `Inst`）。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PointInstance {
@@ -334,15 +334,12 @@ pub struct PointInstance {
     pub radius: f32,
     /// 描边宽度（没有描边时 0）。
     pub stroke_width: f32,
-    /// 填充（预乘 sRGB，`r | g << 8 | b << 16 | a << 24`；没有填充时 0；着色时是白色 × 整体不透明度）。
+    /// 填充（预乘 sRGB，`r | g << 8 | b << 16 | a << 24`；没有填充时 0）。
     pub fill: u32,
     /// 描边颜色。
     pub stroke: u32,
     /// 形状（[`MarkerShape`] 的值）。
     pub shape: u32,
-    /// 填充的相对颜料记录号 + 1（0 = 实色 `fill`；记录按单位包围盒 [-1, 1]² 建，片元按点的
-    /// `center ± radius` 换算，`paint.wgsl` 的 `paint_fill_rel`）。
-    pub paint: u32,
 }
 
 /// 线段实例（48 B；`segments.wgsl` 的 `Inst`）。
@@ -859,7 +856,6 @@ pub fn compile_with(
     state: Option<&Arc<super::state::StateMeta>>,
 ) -> GpuSceneData {
     let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
-    c.marker_paints = ir.marker_paints.clone();
     if let Some(meta) = state {
         c.ids = Some(IdTrack::new(meta.clone(), &ir.marker_tags));
     }
@@ -964,10 +960,6 @@ pub(super) struct Compiler<'a> {
     layer_break: bool,
     /// 离屏阴影块按内容去重（[`effects`]：内容键 → 区域号）。
     pub(super) fx_shared: std::collections::HashMap<Vec<u32>, usize>,
-    /// 点标记的相对颜料（[`SceneIr::marker_paints`]；动画编译用终点的）。
-    pub(super) marker_paints: Vec<Arc<GpuFill>>,
-    /// `marker_paints` 的下标 → 颜料记录号 + 1（每种颜料只建一条单位包围盒的记录；0 = 建不成）。
-    marker_records: std::collections::HashMap<u32, u32>,
 }
 
 /// 矩形的去向。
@@ -1006,8 +998,6 @@ impl<'a> Compiler<'a> {
             fx_extra: Rect::NOTHING,
             layer_break: false,
             fx_shared: std::collections::HashMap::new(),
-            marker_paints: Vec::new(),
-            marker_records: std::collections::HashMap::new(),
         }
     }
 
@@ -1144,7 +1134,6 @@ impl<'a> Compiler<'a> {
                     radius: *radius,
                     fill: *fill,
                     stroke: *stroke,
-                    paint: 0,
                 });
             }
             Prim::Stroke { pts, closed, style } => {
@@ -1299,17 +1288,7 @@ impl<'a> Compiler<'a> {
         {
             return;
         }
-        // 相对颜料（列式点 > 5 万行）：颜色是白色 × 整体不透明度（颜料自己的不透明度在记录 / 色标里）。
-        let paint = if m.fill.is_some() {
-            self.marker_record(m.paint)
-        } else {
-            0
-        };
-        let fill = match m.fill {
-            Some(_) if paint != 0 => self.a(Color32::WHITE),
-            Some(c) => self.a(c),
-            None => Color32::TRANSPARENT,
-        };
+        let fill = m.fill.map(|c| self.a(c)).unwrap_or(Color32::TRANSPARENT);
         let (sw, stroke) = m
             .stroke
             .map(|(w, c)| (w.max(0.0), self.a(c)))
@@ -1331,29 +1310,8 @@ impl<'a> Compiler<'a> {
                 } else {
                     0
                 },
-            paint,
         });
         self.push_item(self.clip, Draw::Points(start..start + 1));
-    }
-
-    /// 点标记相对颜料 `index`（[`Marker::paint`]）的记录号 + 1：每种颜料第一次用到时按单位包围盒
-    /// [-1, 1]² 建一条记录，所有点共用（片元按各自的 `center ± radius` 换算，见 `paint_fill_rel`）。
-    /// 没有这个颜料、图片未就绪或表满时返回 0（画实色代表色）。例：`marker_record(1)` → 3，再调 → 3。
-    fn marker_record(&mut self, index: u32) -> u32 {
-        if index == 0 {
-            return 0;
-        }
-        if let Some(&id) = self.marker_records.get(&index) {
-            return id;
-        }
-        let unit = Rect::from_min_max(Pos2::new(-1.0, -1.0), Pos2::new(1.0, 1.0));
-        let id = self
-            .marker_paints
-            .get(index as usize - 1)
-            .and_then(|f| self.data.paints.add(f, unit, 1.0, self.images))
-            .unwrap_or(0);
-        self.marker_records.insert(index, id);
-        id
     }
 
     /// 与 `TessSink::rect`（egui `tessellate_rect`，Middle 描边、按物理像素取整）相同的几何：
@@ -1729,7 +1687,6 @@ impl<'a> Compiler<'a> {
                     radius: width / 2.0,
                     fill: Some(color),
                     stroke: None,
-                    paint: 0,
                 });
                 self.alpha = alpha;
             }

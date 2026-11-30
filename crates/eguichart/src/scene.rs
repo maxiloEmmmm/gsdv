@@ -42,12 +42,6 @@ pub trait Sink<'a> {
     fn marker(&mut self, _marker: &Marker) -> bool {
         false
     }
-    /// 登记一个相对点中心的颜料（列式点超过逐点着色上限时，§2.23），返回 [`Marker::paint`] 用的编号
-    /// （从 1 起；0 = 不着色）。只有 [`SceneSink`] 记录（GPU 路径按它给点实例着色），其余 sink 返回 0、
-    /// 照旧画代表色。例：`marker_paint(&渐变)` → 1，再登记同一个 `Arc` → 1。
-    fn marker_paint(&mut self, _fill: &std::sync::Arc<crate::fill::GpuFill>) -> u32 {
-        0
-    }
     /// 动画标签：之后记录的图元属于哪个动画槽（[`crate::animate`]；0 = 不动画）。只有 [`SceneSink`]
     /// 开了标签时记录，其余 sink 忽略。
     fn set_tag(&mut self, _tag: u32) {}
@@ -221,9 +215,6 @@ pub struct Marker {
     pub fill: Option<Color32>,
     /// 描边（宽度、颜色）。
     pub stroke: Option<(f32, Color32)>,
-    /// 相对点中心的填充颜料：[`SceneIr::marker_paints`] 的编号 + 1（0 = 实色 `fill`）。只有 GPU 路径用
-    /// （渐变按点的包围盒 `center ± radius` 逐像素着色）；CPU 路径画 `fill`（代表色）。
-    pub paint: u32,
 }
 
 /// 扇形 / 扇环：圆心、内外半径、起止角（屏幕坐标下 `atan2(y, x)`，y 向下；`a1 > a0`，
@@ -390,8 +381,6 @@ pub struct SceneIr {
     /// 文字形状的水平锚点比例（`(图元号, anchor.x)`，按图元号递增；只在开了标签时记录）。
     /// 数值标签的过渡文字换了宽度后按它保持锚点（[`crate::animate::Tween`]）。
     pub text_anchors: Vec<(u32, f32)>,
-    /// 点标记的相对颜料（[`Marker::paint`] 指向这里；[`Sink::marker_paint`] 登记，按 `Arc` 去重）。
-    pub marker_paints: Vec<std::sync::Arc<crate::fill::GpuFill>>,
 }
 
 impl SceneIr {
@@ -531,7 +520,6 @@ impl<'a> SceneSink<'a> {
                 aliases: Vec::new(),
                 ghosts: Vec::new(),
                 text_anchors: Vec::new(),
-                marker_paints: Vec::new(),
             },
             pending_images: false,
             missing_images: Vec::new(),
@@ -657,17 +645,6 @@ impl<'a> Sink<'a> for SceneSink<'a> {
             self.push(Prim::Markers(vec![*marker]));
         }
         true
-    }
-    fn marker_paint(&mut self, fill: &std::sync::Arc<crate::fill::GpuFill>) -> u32 {
-        let list = &mut self.ir.marker_paints;
-        let i = match list.iter().position(|f| std::sync::Arc::ptr_eq(f, fill)) {
-            Some(i) => i,
-            None => {
-                list.push(fill.clone());
-                list.len() - 1
-            }
-        };
-        i as u32 + 1
     }
     fn sector(&mut self, sector: &Sector, pts: &[Pos2], stroke: Option<&LineStyle>) -> bool {
         self.push(Prim::Sector {

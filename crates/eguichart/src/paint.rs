@@ -534,9 +534,7 @@ fn paint_columns(
         std::collections::HashMap::new();
     let fonts = canvas.fonts();
     let metrics = canvas.metrics();
-    let probe = |el: &Element,
-                 st: &ElemStyle|
-     -> Option<(Marker, Option<std::sync::Arc<crate::fill::GpuFill>>)> {
+    let probe = |el: &Element, st: &ElemStyle| -> Option<Marker> {
         if cols.stride != 1 || !matches!(kind, "point" | "beeswarm") {
             return None;
         }
@@ -551,23 +549,21 @@ fn paint_columns(
             .iter()
             .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)));
         let (first, second) = (prims.next(), prims.next());
-        // 渐变 / 图案填充的点：不多时逐个按轮廓着色（不走标记模板）；超过上限时走标记模板（列式快路径），
-        // 模板带上填充的颜料，GPU 路径按点的包围盒相对着色（`Sink::marker_paint`，§2.23），CPU 画代表色。
-        let (first, second, paint) = match (first, second) {
-            (Some(Prim::Painted { cpu, parts }), None) if cols.len() > PAINTED_POINTS_MAX => {
+        // 渐变 / 图案填充的点逐个按轮廓着色（不走标记模板）；点太多时退回代表色的标记（列式快路径）。
+        let (first, second) = match (first, second) {
+            (Some(Prim::Painted { cpu, .. }), None) if cols.len() > PAINTED_POINTS_MAX => {
                 let mut inner = cpu
                     .iter()
                     .filter(|p| !matches!(p, Prim::Clip(_) | Prim::Alpha(_)));
-                let paint = parts.iter().find_map(|p| p.fill.clone());
-                (inner.next(), inner.next(), paint)
+                (inner.next(), inner.next())
             }
-            (a, b) => (a, b, None),
+            other => other,
         };
         match (first, second) {
             (Some(Prim::Markers(list)), None)
                 if list.len() == 1 && list[0].center == pos2(0.0, 0.0) && list[0].radius == 1.0 =>
             {
-                Some((list[0], paint))
+                Some(list[0])
             }
             _ => None,
         }
@@ -588,7 +584,7 @@ fn paint_columns(
                     if crate::shape::effect_of(st).is_some() {
                         return None;
                     }
-                    let (t, _) = probe(&cols.classes[c], st)?;
+                    let t = probe(&cols.classes[c], st)?;
                     t.fill.filter(|f| f.a() > 0).or(t.stroke.map(|s| s.1))
                 })
                 .collect();
@@ -627,17 +623,9 @@ fn paint_columns(
                 .entry((c, s as u8))
                 .or_insert_with(|| apply_state(&cm.styles[c], s, opts, state_stroke(view))),
         };
-        let template = templates.entry((c, s as u8)).or_insert_with(|| {
-            probe(&cols.classes[c], st).map(|(mut m, paint)| {
-                // 相对颜料登记一次，模板的每个点带同一个编号（CPU sink 返回 0，照旧画代表色）。
-                if let Some(f) = paint
-                    && m.fill.is_some()
-                {
-                    m.paint = canvas.marker_paint(&f);
-                }
-                m
-            })
-        });
+        let template = templates
+            .entry((c, s as u8))
+            .or_insert_with(|| probe(&cols.classes[c], st));
         let fx = *effects
             .entry((c, s as u8))
             .or_insert_with(|| crate::shape::effect_of(st));
