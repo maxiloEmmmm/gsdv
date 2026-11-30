@@ -1288,6 +1288,7 @@ pub fn symbol_styled(
             radius: r,
             fill: None,
             stroke: Some((width.max(1.0), stroke_color)),
+            paint: 0,
         };
         draw_marker(canvas, &marker);
         return;
@@ -1357,6 +1358,7 @@ pub fn symbol_styled(
         radius: r,
         fill,
         stroke,
+        paint: 0,
     };
     draw_marker(canvas, &marker);
 }

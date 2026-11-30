@@ -75,6 +75,7 @@ fn lerp_prim_interpolates_rect_sector_and_markers() {
         radius: r,
         fill: Some(Color32::RED),
         stroke: None,
+        paint: 0,
     };
     let Prim::Markers(list) = lerp_prim(
         &Prim::Markers(vec![m(0.0, 0.0)]),

@@ -549,6 +549,8 @@ pub struct AnimIr {
     pub easings: Vec<Vec<f32>>,
     /// 整段时长（毫秒）。
     pub end_ms: f32,
+    /// 终点场景的点标记相对颜料（[`SceneIr::marker_paints`]；插值后的标记取终点的编号）。
+    pub marker_paints: Vec<Arc<crate::fill::GpuFill>>,
     /// key → 图元下标（下一次打断时取此刻的样子）。
     by_key: KeyMap<Vec<u32>>,
 }
@@ -924,6 +926,8 @@ fn lerp_marker(a: &Marker, b: &Marker, t: f32) -> Marker {
         radius: lerp(a.radius, b.radius, t),
         fill: lerp_opt_color(a.fill, b.fill, t),
         stroke: lerp_stroke(a.stroke, b.stroke, t),
+        // 颜料取终点的（与其他图元的颜料一致）。
+        paint: b.paint,
     }
 }
 
@@ -1832,6 +1836,7 @@ impl AnimIr {
             slots: b.slots,
             easings,
             end_ms,
+            marker_paints: to.ir.marker_paints.clone(),
             by_key,
         })
     }
@@ -1925,6 +1930,7 @@ impl AnimIr {
             aliases: Vec::new(),
             ghosts: Vec::new(),
             text_anchors: Vec::new(),
+            marker_paints: self.marker_paints.clone(),
         }
     }
 

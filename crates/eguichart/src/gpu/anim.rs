@@ -41,8 +41,8 @@ const KINDS: usize = 6;
 const LAYOUT: [(u32, &[u32]); KINDS] = [
     // egui Vertex：pos(2) uv(2) color
     (5, &[1, 1, 4, 0, 2]),
-    // PointInstance：center(2) radius stroke_width fill stroke shape
-    (7, &[1, 1, 1, 1, 2, 2, 0]),
+    // PointInstance：center(2) radius stroke_width fill stroke shape paint
+    (8, &[1, 1, 1, 1, 2, 2, 0, 3]),
     // SegmentInstance：a(2) b(2) prev(2) next(2) width color flags paint
     (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 3]),
     // RectInstance：min(2) max(2) radius(4) stroke_width fill stroke paint
@@ -300,6 +300,8 @@ pub fn compile_with(
 ) -> (GpuSceneData, AnimData) {
     let mut c = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
     c.anim = true;
+    // 终点的点标记相对颜料（插值后的标记取终点编号）；起点编译 `sc` 不着色（起点颜料号 0，不混合，取终点的）。
+    c.marker_paints = ir.marker_paints.clone();
     if let Some(meta) = state {
         c.ids = Some(super::scene::IdTrack::new(meta.clone(), &[]));
     }

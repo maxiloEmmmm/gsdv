@@ -1,6 +1,7 @@
 // 点标记：实例化四边形 + 片元 SDF（G2 point 的全部 shape，见 scene::MarkerShape）。
-// 每个实例 28 B：圆心（局部坐标）、半径、描边宽、填充色、描边色、形状。形状顶点与
+// 每个实例 32 B：圆心（局部坐标）、半径、描边宽、填充色、描边色、形状、相对颜料。形状顶点与
 // shape.rs `marker_polygon` 相同；圆 / 多边形先填充再描边（圆的描边在外侧，多边形居中于边），线类只描边。
+// 相对颜料（paint ≠ 0，列式点 > 5 万行的渐变 / 图案）：填充色按片元相对圆心的偏移查颜料（paint.wgsl `paint_fill_rel`）。
 
 struct Inst {
     @location(0) center: vec2<f32>,
@@ -9,6 +10,7 @@ struct Inst {
     @location(3) fill: u32,
     @location(4) stroke: u32,
     @location(5) shape: u32,
+    @location(6) paint: u32,
 };
 
 struct VertexOutput {
@@ -23,6 +25,7 @@ struct VertexOutput {
     // 透明组（G2 `opacity` 作用于整个形状）：描边压住填充处按 1 / opacity 还原描边的 alpha（颜色里已乘过 opacity），
     // 结果等于"先合成填充与描边、再整体乘 opacity"；不是透明组时为 1。
     @location(6) @interpolate(flat) group_k: f32,
+    @location(7) @interpolate(flat) paint: u32,
     // 交互状态的裁剪（缩放时裁到绘图区；state.wgsl）。
     @location(11) @interpolate(flat) st_clip: vec4<f32>,
     // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
@@ -48,6 +51,7 @@ fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     out.shape = inst.shape & 255u;
     let group = f32(inst.shape >> 16u) / 65535.0;
     out.group_k = select(1.0, 1.0 / group, group > 0.0);
+    out.paint = inst.paint;
     return out;
 }
 
@@ -111,11 +115,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let sw = max(in.stroke_width, px);
     let thin = clamp(in.stroke_width / px, 0.0, 1.0);
     let stroke = in.stroke * thin;
+    var fill = in.fill;
+    if in.paint != 0u {
+        fill = paint_fill_rel(in.paint, p, r, in.fill, in.anim);
+    }
     // 圆（大数据散点的常见情况）走快路径：不用多边形数组（动态下标的数组会逼编译器放进内存）。
     if in.shape == 0u {
         let dc = length(p) - r;
         let sc = stroke * coverage(abs(dc - sw * 0.5) - sw * 0.5);
-        return sc + in.fill * coverage(dc) * (1.0 - sc.a);
+        return sc + fill * coverage(dc) * (1.0 - sc.a);
     }
     var v = array<vec2<f32>, 6>();
     var n = 0u;
@@ -193,7 +201,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let cs = coverage(abs(ds) - sw * 0.5);
     let s = stroke * cs;
-    return s + in.fill * cf * (1.0 - min(s.a * in.group_k, 1.0));
+    return s + fill * cf * (1.0 - min(s.a * in.group_k, 1.0));
 }
 
 // 交互状态（state.wgsl）。
@@ -201,6 +209,10 @@ fn st_apply(s: St, inst: Inst) -> Inst {
     var o = inst;
     o.center = st_pos(s, inst.center);
     o.fill = st_fill(s, inst.fill);
+    // 状态覆盖了颜色时画实色（与矩形、扇形相同）。
+    if (s.style.flags & 1u) != 0u {
+        o.paint = 0u;
+    }
     o.stroke = st_stroke(s, inst.stroke);
     o.stroke_width = st_width(s, inst.stroke_width);
     if s.state == 5u {
