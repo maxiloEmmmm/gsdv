@@ -64,6 +64,8 @@ struct Cache {
     lru: HashMap<u64, LruEntry>,
     /// LRU 键的哈希器。
     hasher: std::collections::hash_map::RandomState,
+    /// 空闲帧预热做完了（[`warm_step`]）。
+    warm_done: bool,
     /// 使用序号（LRU 用）。
     tick: u64,
     /// 统计。
@@ -90,6 +92,7 @@ impl Cache {
         self.glyphs.clear();
         self.kern.clear();
         self.lru.clear();
+        self.warm_done = false;
         self.stats.flushes += 1;
     }
 }
@@ -159,11 +162,11 @@ impl<'a> TipFonts<'a> {
         TipFonts { inner, active }
     }
 
-    /// 空闲帧（指针不在图上）调用：预热 tooltip 字体的一小步（[`warm_step`]，每帧最多约 15 µs，做完后不做事）。
+    /// 空闲帧（指针不在图上）调用：预热 tooltip 字体的一小步（[`warm_step`]，每帧最多约 10 µs，做完后不做事）。
     /// 只在应用里的 `show` / `show_scene` 调用：离屏的 CPU 画面不预热（预热往字体图集里放字形，图集排布变了
     /// CPU 光栅的采样就变，没有 tooltip 的画面必须与以前逐字节相同）。
     ///
-    /// 例：图表显示约 40 帧之后第一次悬停 → 这一帧不再现排单字符。
+    /// 例：图表显示约 90 帧之后第一次悬停 → 这一帧不再现排单字符。
     pub fn warm(&self) {
         if self.active {
             CACHE.with(|c| warm_step(&mut c.borrow_mut(), self.inner));
@@ -317,8 +320,8 @@ fn glyph(
     Some(g)
 }
 
-/// 字距核对每段的字符数（de Bruijn 序列切成相邻两段重叠一个字符的段，每段一次排版，约 20 µs）。
-const KERN_SEGMENT: usize = 48;
+/// 字距核对每段的字符数（de Bruijn 序列切成相邻两段重叠一个字符的段，每段一次排版，约 10 µs）。
+const KERN_SEGMENT: usize = 16;
 /// 字距核对的进度里"已核对完"的标记。
 const KERN_DONE: usize = usize::MAX;
 
@@ -386,32 +389,31 @@ fn check_kerning(
 }
 
 /// tooltip 的字体（`tooltip::paint_overlay` 的 12 px、不加粗、占位色）在空闲帧里预热的一步：每帧最多排
-/// 2 个单字符（某个亚像素档）或 1 段字距核对，全部做完后什么也不做。
+/// 1 个单字符（某个亚像素档）或 1 段字距核对（各约 7～10 µs），全部做完后只看一个标记。
 ///
 /// 为什么需要：第一次悬停时现排 68 个单字符 + 字距核对约 0.3～1 ms，正落在悬停的那一帧。图表每帧都构造
-/// [`TipFonts`]，没悬停的帧顺带做掉，第一次悬停时多半已经预热好（没做完的部分照旧在用到时现排）。
+/// [`TipFonts`]，没悬停的帧顺带做掉，第一次悬停时多半已经预热好（没做完的部分照旧在用到时现排）。每帧只做一小步：
+/// 静止帧、动画帧的 UI 线程关卡是 p99 ≤ 80 µs。
 ///
-/// 例：图表显示后约 40 帧 → 68 个单字符与 7 段字距核对都做完；之后每帧只查一次表。
+/// 例：图表显示后约 90 帧 → 68 个单字符与 19 段字距核对都做完；之后每帧只看 `warm_done`。
 fn warm_step(c: &mut Cache, f: &dyn Fonts) {
+    if c.warm_done {
+        return;
+    }
     let (size, bold, color) = (12.0f32, false, Color32::PLACEHOLDER);
     let fk = (size.to_bits(), bold, color.to_array());
-    let mut budget = 2;
     for bin in 0..4u8 {
         for ch in ALPHABET.chars() {
-            if budget == 0 {
-                return;
-            }
             if !c.glyphs.contains_key(&(ch, bin, fk)) {
                 if glyph(c, f, ch, bin, size, bold, color).is_none() {
-                    return;
+                    // 这个字体排不成单字形（不能拼）：不再预热。
+                    c.warm_done = true;
                 }
-                budget -= 1;
+                return;
             }
         }
     }
-    if budget == 2 {
-        let _ = check_kerning(c, f, size, bold, color, 1);
-    }
+    c.warm_done = check_kerning(c, f, size, bold, color, 1).is_some();
 }
 
 /// 字母表上的 2 阶 de Bruijn 序列（线性展开：长度 n² + 1，每个有序对恰好相邻出现一次）。

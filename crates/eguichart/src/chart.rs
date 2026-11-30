@@ -548,7 +548,8 @@ impl Chart {
         if let Some(plan) = &self.plan {
             // tooltip 的文字走跨帧的排版缓存（数字串按字符拼，见 `tip_text`）。
             let tip_fonts = crate::tip_text::TipFonts::new(&ctx);
-            if state.pointer.is_none() {
+            // 只在静止、指针不在图上的帧预热（动画帧本身就忙）。
+            if state.pointer.is_none() && self.anim.next_frame(now).is_none() {
                 tip_fonts.warm();
             }
             let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
@@ -1494,7 +1495,8 @@ impl Chart {
         if let Some(plan) = &self.plan {
             // tooltip 的文字走跨帧的排版缓存（数字串按字符拼，见 `tip_text`）。
             let tip_fonts = crate::tip_text::TipFonts::new(&ctx);
-            if state.pointer.is_none() {
+            // 只在静止、指针不在图上的帧预热（动画帧本身就忙）。
+            if state.pointer.is_none() && self.anim.next_frame(now).is_none() {
                 tip_fonts.warm();
             }
             let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
