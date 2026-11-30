@@ -579,6 +579,9 @@ impl<'a> crate::scene::Sink<'a> for TessSink<'a> {
     fn fonts(&self) -> &'a dyn Fonts {
         self.fonts
     }
+    fn pixels_per_point(&self) -> Option<f32> {
+        Some(self.ppp)
+    }
     fn metrics(&self) -> TextMetrics {
         self.metrics
     }

@@ -131,6 +131,11 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
     let g0 = c.scene().and_then(|s| s.gpu.clone()).expect("gpu scene");
     let mut hover = Vec::new();
     let mut flush: Vec<Duration> = Vec::new();
+    // 图表先显示一会儿再悬停（应用里总是这样）：空闲帧里预热 tooltip 字体（`tip_text`，每帧一小步），
+    // 量的是稳定悬停的每帧开销。第一次悬停现排的开销见 §2.22。
+    for _ in 0..60 {
+        frame(&ctx, &mut c, &mut state, Input::Leave);
+    }
     for i in 0..400 {
         let (x, y) = at(
             0.05 + 0.9 * (i as f32 / 400.0),

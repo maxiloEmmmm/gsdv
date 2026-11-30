@@ -546,7 +546,12 @@ impl Chart {
             None => Vec::new(),
         };
         if let Some(plan) = &self.plan {
-            let mut overlay = Canvas::new(&ctx, self.options.metrics, ppp, rect);
+            // tooltip 的文字走跨帧的排版缓存（数字串按字符拼，见 `tip_text`）。
+            let tip_fonts = crate::tip_text::TipFonts::new(&ctx);
+            if state.pointer.is_none() {
+                tip_fonts.warm();
+            }
+            let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
             crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
             for (clip, shape) in overlay.finish() {
                 painter.with_clip_rect(clip).add(shape);
@@ -569,7 +574,8 @@ impl Chart {
         state: &ChartState,
         ppp: f32,
     ) -> Output {
-        let mut overlay = Canvas::new(fonts, self.options.metrics, ppp, rect);
+        let tip_fonts = crate::tip_text::TipFonts::new(fonts);
+        let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
         if let Some(plan) = &self.plan {
             crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
         }
@@ -1486,7 +1492,12 @@ impl Chart {
             None => Vec::new(),
         };
         if let Some(plan) = &self.plan {
-            let mut overlay = Canvas::new(&ctx, self.options.metrics, ppp, rect);
+            // tooltip 的文字走跨帧的排版缓存（数字串按字符拼，见 `tip_text`）。
+            let tip_fonts = crate::tip_text::TipFonts::new(&ctx);
+            if state.pointer.is_none() {
+                tip_fonts.warm();
+            }
+            let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
             crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
             for (clip, shape) in overlay.finish() {
                 painter.with_clip_rect(clip).add(shape);

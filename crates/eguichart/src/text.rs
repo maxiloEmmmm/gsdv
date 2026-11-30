@@ -48,6 +48,21 @@ impl TextMetrics {
 pub trait Fonts {
     /// 单行排版。
     fn galley(&self, text: &str, size: f32, bold: bool, color: Color32) -> Arc<Galley>;
+    /// 带前导空白的单行排版（[`crate::tip_text`] 拼数字用：前导空白定下第一个字形的亚像素档）。
+    /// `leading_px` 是物理像素。不支持的实现返回 `None`（调用方退回整段排版）。
+    ///
+    /// 例：`galley_lead("7", 12.0, false, PLACEHOLDER, 0.5)` → 字形在第 2 个亚像素档的 galley。
+    fn galley_lead(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        color: Color32,
+        leading_px: f32,
+    ) -> Option<Arc<Galley>> {
+        let _ = (text, size, bold, color, leading_px);
+        None
+    }
     /// 是否有真正的粗体字族。
     fn has_bold(&self) -> bool;
     /// 图片纹理（[`crate::image::texture`]）；没有纹理系统时没有图片。
@@ -87,6 +102,34 @@ impl Fonts for egui::Context {
         );
         job.wrap.max_width = f32::INFINITY;
         self.fonts_mut(|f| f.layout_job(job))
+    }
+
+    fn galley_lead(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        color: Color32,
+        leading_px: f32,
+    ) -> Option<Arc<Galley>> {
+        let family = if bold && self.has_bold() {
+            FontFamily::Name(BOLD_FAMILY.into())
+        } else {
+            FontFamily::Proportional
+        };
+        let mut job = LayoutJob::default();
+        // 前导空白按逻辑点给，egui 排版时乘 ppp 加到光标上（物理像素），决定第一个字形的亚像素档。
+        job.append(
+            text,
+            leading_px / self.pixels_per_point(),
+            TextFormat {
+                font_id: FontId::new(size.max(1.0), family),
+                color,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = f32::INFINITY;
+        Some(self.fonts_mut(|f| f.layout_job(job)))
     }
 
     fn has_bold(&self) -> bool {
