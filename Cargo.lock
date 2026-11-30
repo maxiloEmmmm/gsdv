@@ -1476,11 +1476,13 @@ name = "eguidiagram"
 version = "0.1.0"
 dependencies = [
  "diagram",
+ "eframe",
  "egui",
  "mermaid",
  "png 0.18.1",
  "serde_json",
  "unicode-width",
+ "vizcomp",
  "vizshape",
 ]
 
@@ -6381,7 +6383,11 @@ dependencies = [
 name = "termdiagram"
 version = "0.1.0"
 dependencies = [
+ "crossterm",
+ "diagram",
+ "mermaid",
  "unicode-width",
+ "vizcomp",
  "vizshape",
 ]
 

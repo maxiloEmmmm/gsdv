@@ -31,6 +31,7 @@ pub mod paint;
 #[cfg(feature = "offscreen")]
 mod raster;
 pub mod style;
+pub mod view;
 
 pub use metrics::EguiMetrics;
 pub use paint::{Transform, fill_polygon, paint, shapes, triangulate};

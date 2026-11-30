@@ -13,6 +13,8 @@
 //! - [`brush`]：框选拖动的状态迁移与松开后的过滤窗口。
 //! - [`track`]：slider / scrollbar 轨道上窗口的区间与按下 / 拖动 / 滚轮的状态迁移。
 //! - [`crosshair`]：tooltip 十字线的线段（像素）与列 / 行（字符格）。
+//! - [`pan_zoom`]：图示浏览的视图状态（缩放、平移、适应宽度 / 原尺寸）与状态迁移、冻结表头的偏移。
+//! - [`minimap`]：图比视口大时角上的缩略图与可见区域框（vizshape 图形）、点小地图跳转。
 //! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
 //!
 //! 组件只算位置、尺寸和状态迁移，不绘制：终端后端（termchart，格）与 eguichart（像素）各自量文字、
@@ -28,6 +30,8 @@ pub mod brush;
 pub mod crosshair;
 pub mod interact;
 pub mod legend;
+pub mod minimap;
+pub mod pan_zoom;
 pub mod place;
 pub mod scalar;
 pub mod select;

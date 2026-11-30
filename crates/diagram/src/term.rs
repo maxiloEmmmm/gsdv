@@ -16,9 +16,9 @@ use termdiagram::{CellMetrics, grid};
 pub struct Rendered {
     /// 字符格。
     pub grid: grid::Grid,
-    /// 这张图至少需要的宽度（列）。
+    /// 这张图至少需要的宽度（列，最窄一档）。
     pub needed_width: usize,
-    /// 是否放进了请求的宽度；为 false 时 `grid` 比请求的宽，宿主可以横向滚动。
+    /// 是否放进了请求的宽度；为 false 时 `grid` 是正常间距的排版（比请求的宽），宿主横向浏览（`termdiagram::view`）。
     pub fits: bool,
     /// 用的是第几档排版（见 [`TermDiagram::geometry`]）。
     pub attempt: usize,
@@ -117,7 +117,8 @@ impl TermDiagram {
         self.attempt(i).as_ref().map_err(Clone::clone)
     }
 
-    /// 按宽度渲染：返回第一个放得下的排版；都放不下时返回最窄的那个（`fits = false`）。
+    /// 按宽度渲染：返回第一个放得下的排版；都放不下时返回正常间距的第一档（`fits = false`，宿主横向浏览；
+    /// `needed_width` 仍是最窄一档的宽度，终端放宽到它就能放下）。
     pub fn render(&mut self, width: usize) -> Result<&Rendered, Error> {
         if self.last.as_ref().is_some_and(|(w, _)| *w == width) {
             return Ok(&self.last.as_ref().expect("刚检查过").1);
@@ -137,7 +138,10 @@ impl TermDiagram {
                 best = Some((i, w));
             }
         }
-        let (i, w) = best.expect("第一档成功");
+        let (narrowest, w) = best.expect("第一档成功");
+        // 哪一档都放不下：用正常间距、不折行的第一档，交给宿主横向浏览（termdiagram::view），
+        // 而不是最挤的那档——最挤的档把标签折到 10 列、间距压到最小，照样放不下，还更难读。
+        let i = if w <= width { narrowest } else { 0 };
         let geom = self.layouts[i]
             .as_ref()
             .and_then(|r| r.as_ref().ok())
