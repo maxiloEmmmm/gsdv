@@ -4,8 +4,6 @@
 
 use crate::canvas::Resolution;
 use crate::color::Rgb;
-use crate::component::title::Align as TitleAlign;
-use crate::component::viewport;
 use crate::coord::{CoordKind, Coordinate};
 use crate::data::{Row, Table, Value};
 use crate::expr::{Expr, RowScope};
@@ -20,6 +18,8 @@ use crate::theme::Theme;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
+use vizcomp::title::Align as TitleAlign;
+use vizcomp::viewport;
 
 /// 布局结果。
 #[derive(Clone)]

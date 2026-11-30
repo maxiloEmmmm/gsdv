@@ -16,6 +16,7 @@ termframe = ["dep:termframe", "termframe/image", "dep:crossterm"]
 
 [dependencies]
 unicode-width = "0.2"
+vizcomp = { path = "../vizcomp" }
 serde_json = { version = "1", optional = true }
 serde = { version = "1", optional = true }
 termframe = { path = "../termframe", optional = true, default-features = false }

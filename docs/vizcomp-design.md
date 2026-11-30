@@ -1,7 +1,7 @@
 # vizcomp 设计：图表 / 图示的共享组件层
 
-状态：第一阶段（组件逻辑已在 `termchart::component` 里与绘制分离，两个后端共用；`crates/vizcomp`
-等 `vizshape` 合入 master 后从这里搬出）。
+状态：第二阶段进行中。第一轮组件已经移入 `crates/vizcomp`（建立在 vizshape 之上），termchart 与 eguichart 都依赖它。
+
 
 ## 分层
 
@@ -71,7 +71,7 @@ impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) 
 每个组件是一个文件，形状相同：选项（纯数据）+ 度量后的输入 → 布局结果（`S` 单位）→ 用
 `to_shapes()` 转成 vizshape 图形。交互组件还有一个纯函数状态迁移。
 
-### 第一轮（已与绘制分离，位于 `termchart::component`）
+### 第一轮（已移入 `crates/vizcomp`）
 
 **viewport**（`viewport.rs`，`Window = (f64, f64)` 归一化窗口，`None` = 整个定义域）
 

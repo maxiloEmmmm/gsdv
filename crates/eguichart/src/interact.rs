@@ -9,11 +9,11 @@ use crate::plan::{CompKind, Hit, Plan, ViewPlan};
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::collections::HashSet;
 use std::sync::Arc;
-use termchart::component::viewport::{self, Grab};
 use termchart::interaction::{Input, Key};
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::{Action, ChartState};
+use vizcomp::viewport::{self, Grab};
 
 fn enabled(interaction: &Opt, name: &str, default: bool) -> bool {
     match interaction.get(name) {

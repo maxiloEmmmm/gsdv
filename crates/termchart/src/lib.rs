@@ -21,7 +21,6 @@ pub mod canvas;
 pub mod chart;
 pub mod check;
 pub mod color;
-pub mod component;
 pub mod coord;
 pub mod data;
 pub mod expr;

@@ -3,8 +3,6 @@
 use crate::animate;
 use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
-use crate::component::title;
-use crate::component::tooltip;
 use crate::layout::{Plan, truncate};
 use crate::mark::DrawCtx;
 use crate::model::{Element, LabelPlan, TooltipItem, ViewPlan};
@@ -15,6 +13,8 @@ use crate::theme::Theme;
 use std::collections::HashMap;
 use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
+use vizcomp::title;
+use vizcomp::tooltip;
 
 /// 动画中图元相对终点的位移（格），用于移动它的标签。
 #[derive(Debug, Clone, Copy)]

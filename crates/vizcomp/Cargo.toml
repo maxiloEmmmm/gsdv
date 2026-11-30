@@ -1,0 +1,11 @@
+[package]
+name = "vizcomp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "与后端无关的图表 / 图示组件逻辑（只依赖 std 与 vizshape）：标题、tooltip、视口（平移 / 缩放 / slider 窗口），以及它们的状态迁移。"
+keywords = ["visualization", "chart", "component", "tooltip", "viewport"]
+categories = ["visualization"]
+
+[dependencies]
+vizshape = { path = "../vizshape" }

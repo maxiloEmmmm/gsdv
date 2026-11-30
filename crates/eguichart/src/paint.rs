@@ -9,10 +9,10 @@ use crate::text::Measure;
 use crate::theme::{self, num, style_color};
 use egui::{Color32, Rect, pos2, vec2};
 use termchart::color::Rgb;
-use termchart::component::title::{self, Align};
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::ChartState;
+use vizcomp::title::{self, Align};
 
 const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
 

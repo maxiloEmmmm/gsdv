@@ -68,6 +68,19 @@ pub struct TooltipLayout<S> {
     pub row_tops: Vec<S>,
 }
 
+impl<S: Scalar> TooltipLayout<S> {
+    /// 盒子的 vizshape 矩形（无损转成 `f64`）。
+    /// 例：`{ x: 52, y: 8, w: 12, h: 5, .. }.rect() -> Rect { x: 52.0, y: 8.0, w: 12.0, h: 5.0 }`
+    pub fn rect(&self) -> vizshape::geom::Rect {
+        vizshape::geom::Rect {
+            x: self.x.to_f64(),
+            y: self.y.to_f64(),
+            w: self.w.to_f64(),
+            h: self.h.to_f64(),
+        }
+    }
+}
+
 /// 布局 tooltip 盒子。`title` 是标题宽度（没有标题时 `None`），`rows` 是每一项内容的宽度
 /// （含色块等前缀），`anchor` 是锚点。
 /// 例（终端）：`layout(Some(5), &[8, 6], (50, 10), 100×30, pad 2/1, line 1, Side{2,1})

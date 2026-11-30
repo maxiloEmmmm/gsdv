@@ -9,7 +9,6 @@
 //! sliderWheel（滚轮缩放 x）、以及终端扩展的 keyboard（方向键在图元间移动焦点）。
 //! elementPointMove、elementHoverScale、chartIndex、fisheye 在 [`crate::pointer`]。
 
-use crate::component::viewport::{self, Grab};
 use crate::layout::Plan;
 use crate::model::Element;
 use crate::opts::Opt;
@@ -17,6 +16,7 @@ use crate::raster::Raster;
 use crate::state::{Action, ChartState};
 use std::collections::HashSet;
 use std::sync::Arc;
+use vizcomp::viewport::{self, Grab};
 
 /// 抽象输入（与终端库无关）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

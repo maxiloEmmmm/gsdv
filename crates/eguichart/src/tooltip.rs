@@ -6,10 +6,10 @@ use crate::interact::{self, view_at};
 use crate::plan::Plan;
 use crate::scene::Sink;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
-use termchart::component::tooltip as tooltip_layout;
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::ChartState;
+use vizcomp::tooltip as tooltip_layout;
 
 /// tooltip 内容。
 #[derive(Debug, Clone, PartialEq)]

@@ -1,0 +1,20 @@
+//! vizcomp：图表 / 图示的共享组件层（对应 AntV `@antv/component`），只依赖 std 与 vizshape。
+//!
+//! - [`title`]：标题对齐、行起点、副标题位置。
+//! - [`tooltip`]：tooltip 盒子尺寸、避开边界的放置（终端 `Side`、G2 DOM `Corner`）、行位置。
+//! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
+//!
+//! 组件只算位置、尺寸和状态迁移，不绘制：终端后端（termchart，格）与 eguichart（像素）各自量文字、
+//! 各自绘制。几何按后端的原生数值类型计算（[`Scalar`]：终端 `i32`、egui `f32`、矢量 `f64`），
+//! 所以从各后端手写代码迁过来后输出逐字节一致；结果用 [`Scalar::to_f64`] 无损转成 vizshape 几何。
+//! 设计见仓库 `docs/vizcomp-design.md`。
+//!
+//! 示例：`tooltip::layout(Some(5), &[8, 6], (50, 10), 100×30 格, …) -> TooltipLayout { x: 52, y: 8, w: 12, h: 5, .. }`
+//! -> `layout.rect() == vizshape::geom::Rect { x: 52.0, y: 8.0, w: 12.0, h: 5.0 }`。
+
+pub mod scalar;
+pub mod title;
+pub mod tooltip;
+pub mod viewport;
+
+pub use scalar::Scalar;

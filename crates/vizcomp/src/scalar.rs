@@ -22,6 +22,8 @@ pub trait Scalar:
     fn min_of(self, other: Self) -> Self;
     /// 夹到 `[lo, hi]`（要求 `lo <= hi`）。例：`5.clamp_to(0, 3) -> 3`
     fn clamp_to(self, lo: Self, hi: Self) -> Self;
+    /// 无损转成 `f64`（输出 vizshape 几何用；i32 / f32 到 f64 都是精确的）。例：`3i32.to_f64() -> 3.0`
+    fn to_f64(self) -> f64;
 }
 
 impl Scalar for i32 {
@@ -42,6 +44,9 @@ impl Scalar for i32 {
     }
     fn clamp_to(self, lo: Self, hi: Self) -> Self {
         self.clamp(lo, hi)
+    }
+    fn to_f64(self) -> f64 {
+        f64::from(self)
     }
 }
 
@@ -64,6 +69,9 @@ impl Scalar for f32 {
     fn clamp_to(self, lo: Self, hi: Self) -> Self {
         self.clamp(lo, hi)
     }
+    fn to_f64(self) -> f64 {
+        f64::from(self)
+    }
 }
 
 impl Scalar for f64 {
@@ -84,5 +92,8 @@ impl Scalar for f64 {
     }
     fn clamp_to(self, lo: Self, hi: Self) -> Self {
         self.clamp(lo, hi)
+    }
+    fn to_f64(self) -> f64 {
+        self
     }
 }
