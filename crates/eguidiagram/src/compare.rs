@@ -279,6 +279,84 @@ pub fn resample(pts: &[[f64; 2]], step: f64) -> Vec<[f64; 2]> {
     out
 }
 
+/// 两条线段是否真正相交（端点相接、共线重叠不算）。
+///
+/// 示例：`((0,0),(2,2))` 与 `((0,2),(2,0))` -> `true`；`((0,0),(1,0))` 与 `((1,0),(2,0))` -> `false`。
+fn segments_cross(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
+    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
+    o1 * o2 < 0.0 && o3 * o4 < 0.0
+}
+
+/// 边与边的交叉数：有交点的边对数（flowchart 可读性的主要指标；只看 `edge` 线）。
+///
+/// 为什么跳过端点附近：同一节点进出的边在节点边框上会合（mermaid 收拢到一点，我们分散），
+/// 那不是交叉；所以每条边去掉离首尾 `END_SKIP` 以内的部分再求交。点按约 12 单位抽稀，
+/// 平滑曲线的形状不变，大图也在毫秒级。
+///
+/// 示例：一个 X 形（A→D、B→C 交叉）-> 1；一条链 A→B→C -> 0。
+pub fn crossings(s: &Structure) -> usize {
+    const END_SKIP: f64 = 10.0;
+    let lines: Vec<(Vec<[f64; 2]>, [f64; 4])> = s
+        .lines
+        .iter()
+        .filter(|l| l.kind == "edge" && l.points.len() >= 2)
+        .filter_map(|l| {
+            let pts = &l.points;
+            let (first, last) = (pts[0], pts[pts.len() - 1]);
+            let far = |p: &[f64; 2]| {
+                let d = |q: [f64; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                d(first) > END_SKIP && d(last) > END_SKIP
+            };
+            let mut kept: Vec<[f64; 2]> = Vec::new();
+            for p in pts.iter().filter(|p| far(p)) {
+                let thin = kept
+                    .last()
+                    .is_some_and(|q| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt() < 12.0);
+                if !thin {
+                    kept.push(*p);
+                }
+            }
+            if let (Some(l), Some(p)) = (kept.last().copied(), pts.iter().rev().find(|p| far(p)))
+                && l != *p
+            {
+                kept.push(*p);
+            }
+            if kept.len() < 2 {
+                return None;
+            }
+            let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for p in &kept {
+                bb = [
+                    bb[0].min(p[0]),
+                    bb[1].min(p[1]),
+                    bb[2].max(p[0]),
+                    bb[3].max(p[1]),
+                ];
+            }
+            Some((kept, bb))
+        })
+        .collect();
+    let mut n = 0;
+    for i in 0..lines.len() {
+        for j in i + 1..lines.len() {
+            let (a, ba) = &lines[i];
+            let (b, bb) = &lines[j];
+            if ba[2] < bb[0] || bb[2] < ba[0] || ba[3] < bb[1] || bb[3] < ba[1] {
+                continue;
+            }
+            let hit = a
+                .windows(2)
+                .any(|s| b.windows(2).any(|t| segments_cross(s[0], s[1], t[0], t[1])));
+            n += usize::from(hit);
+        }
+    }
+    n
+}
+
 /// 每轴缩放 + 平移。
 #[derive(Debug, Clone, Copy)]
 struct Affine {

@@ -275,6 +275,47 @@ impl Grid {
         }
     }
 
+    /// 从 `src` 的 `(sx, sy)` 起复制 `w × h` 格到本画布的 `(dx, dy)`（两边越界的部分跳过）。
+    ///
+    /// 为什么要处理宽字符：视口的左右边可能切在宽字符中间；切下来的半个（只有后半格
+    /// [`CONTINUATION`]，或前半格的后半在区域外）写成空格，否则终端会错位。
+    ///
+    /// 示例：`src` 一行 `"a你b"`（4 格）、`sx = 2, w = 2` -> 写入 `" b"`（切掉了"你"的前半）。
+    pub fn blit(
+        &mut self,
+        src: &Grid,
+        (sx, sy): (i64, i64),
+        (w, h): (i64, i64),
+        (dx, dy): (i64, i64),
+    ) {
+        for yy in 0..h {
+            for xx in 0..w {
+                let (x, y) = (sx + xx, sy + yy);
+                if x < 0 || y < 0 {
+                    continue;
+                }
+                let mut c = src.cell(x as usize, y as usize);
+                let cut_tail = xx == 0 && c.ch == CONTINUATION;
+                let cut_head = xx == w - 1 && c.ch.width() == Some(2);
+                if cut_tail || cut_head {
+                    c.ch = ' ';
+                }
+                if let Some(i) = self.idx(dx + xx, dy + yy) {
+                    self.cells[i] = c;
+                }
+            }
+        }
+    }
+
+    /// 写一格（原样，不处理宽字符；调用方保证不切开宽字符）。越界忽略。
+    ///
+    /// 示例：`set(0, 0, Cell { ch: '▪', .. })` -> 左上角是 `▪`。
+    pub fn set(&mut self, x: i64, y: i64, cell: Cell) {
+        if let Some(i) = self.idx(x, y) {
+            self.cells[i] = cell;
+        }
+    }
+
     /// 只改背景色，保留字形。
     pub fn tint(&mut self, x: i64, y: i64, w: i64, h: i64, bg: Rgb) {
         for yy in y..y + h {

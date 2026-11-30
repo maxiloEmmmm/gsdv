@@ -242,6 +242,35 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// 跳过一条 `click` / `href` / `callback` 语句：到行尾，但引号里的换行不算（mermaid 的 tooltip
+    /// 字符串可以跨行）。
+    ///
+    /// 为什么需要：以前按行跳过，`click A "/url" "AAA⏎6000"` 的第二行 `6000"` 被当成节点，图里多出
+    /// 几个孤立的框（语料 flowchart/011、012）。引号不闭合时退回到行尾，不吞掉后面的语句。
+    ///
+    /// 示例：`click A "/u" "AA\n6000"\nB-->C` -> 停在 `B-->C` 前的换行；`click A "x\nB-->C` -> 停在第一行行尾。
+    fn skip_click(&mut self) {
+        let rest = self.rest();
+        let eol = rest.find('\n').unwrap_or(rest.len());
+        let mut quoted = false;
+        let mut end = None;
+        for (i, c) in rest.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                '\n' if !quoted => {
+                    end = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        self.pos += match end {
+            Some(i) => i,
+            None if !quoted => rest.len(),
+            None => eol,
+        };
+    }
+
     /// 读到语句结束（换行或 `;`），不含结束符。
     fn read_to_stmt_end(&mut self) -> &'a str {
         let rest = self.rest();
@@ -354,7 +383,7 @@ impl<'a> Parser<'a> {
                         format!("`{word}` interactions are ignored"),
                         None,
                     );
-                    self.skip_to_eol();
+                    self.skip_click();
                 }
                 "accTitle" | "accDescr" => self.acc(),
                 _ => self.chain()?,

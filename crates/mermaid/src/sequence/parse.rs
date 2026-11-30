@@ -339,6 +339,26 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// 标签的折行前缀：`wrap:` -> `Some(true)`，`nowrap:` -> `Some(false)`，没有 -> `None`（mermaid 的
+    /// `parseMessage`：前缀优先于整图的 `sequence.wrap`）。
+    ///
+    /// 示例：`" wrap: long text"` -> `Some(true)`；`"NOWRAP:x"` -> `Some(false)`；`"hi"` -> `None`。
+    fn wrap_prefix(src: &str) -> Option<bool> {
+        let s = src.trim();
+        let has = |p: &str| {
+            s.len() >= p.len()
+                && s.is_char_boundary(p.len())
+                && s[..p.len()].eq_ignore_ascii_case(p)
+        };
+        if has("wrap:") {
+            Some(true)
+        } else if has("nowrap:") {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     /// 解析标签：去掉 `wrap:` / `nowrap:` 前缀，`` "`…`" `` 按 Markdown 处理。
     fn label(&mut self, src: &str, offset: usize) -> Label {
         let mut s = src.trim();
@@ -838,6 +858,7 @@ impl Parser<'_> {
         } else {
             a
         };
+        let wrap = Self::wrap_prefix(text);
         let label = self.label(text, text_off);
         let (line_no, _) = self.pos(off);
         let n = self.seq.notes.len();
@@ -847,6 +868,7 @@ impl Parser<'_> {
             b,
             label,
             line_no,
+            wrap,
         });
         self.seq.events.push(Event::Note(n));
         Ok(())
@@ -922,6 +944,7 @@ impl Parser<'_> {
                 self.active[from_i] -= 1;
             }
         }
+        let wrap = colon.and_then(|c| Self::wrap_prefix(&s[c + 1..]));
         let label = match colon {
             Some(c) => self.label(&s[c + 1..], off + c + 1),
             None => Label::default(),
@@ -942,6 +965,7 @@ impl Parser<'_> {
             number,
             line_no,
             central,
+            wrap,
         });
         self.seq.events.push(Event::Message(m));
         Ok(())

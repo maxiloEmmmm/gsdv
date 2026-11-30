@@ -292,72 +292,52 @@ pub fn build(
     })
 }
 
-/// 都没有时摘出度减入度最大的节点；按得到的序列，指向前面的边反向。平手按输入顺序，结果确定。
-fn break_cycles(n: usize, edges: &[LEdge]) -> Vec<bool> {
+/// 去环（深度优先，dagre `dfsFAS`）：按节点输入顺序做 DFS，出边按输入顺序走，指向栈上节点的边反向。
+///
+/// 为什么优先于 Eades 贪心（[`break_cycles_greedy`]，由 [`break_cycles`] 选）：贪心让反向边最少，但不管作者写的顺序，环里的"起点"
+/// 可能被排到底部（语料 flowchart/245：`A-->B … E-->A`，A 被排在最下面，边绕回去缠成一团）。
+/// DFS 跟着源码顺序走，环从先写的节点开始，与 mermaid 一致，读起来是作者想的方向。
+/// 迭代实现（显式栈），6 万节点也不会爆栈。
+///
+/// 示例：节点 0..3，边 `0→1, 1→2, 2→0` -> 反向 `[false, false, true]`（`2→0` 指回栈上的 0）。
+fn break_cycles_dfs(n: usize, edges: &[LEdge]) -> Vec<bool> {
     let mut out_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
-    let mut in_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
     for (i, e) in edges.iter().enumerate() {
         if e.from != e.to {
             out_e[e.from].push((e.to, i));
-            in_e[e.to].push((e.from, i));
         }
     }
-    let mut outdeg: Vec<i64> = out_e.iter().map(|v| v.len() as i64).collect();
-    let mut indeg: Vec<i64> = in_e.iter().map(|v| v.len() as i64).collect();
-    let mut removed = vec![false; n];
-    let mut head: Vec<usize> = Vec::with_capacity(n);
-    let mut tail: Vec<usize> = Vec::with_capacity(n);
-    let mut left = n;
-    let remove =
-        |v: usize, removed: &mut Vec<bool>, outdeg: &mut Vec<i64>, indeg: &mut Vec<i64>| {
-            removed[v] = true;
-            for &(w, _) in &out_e[v] {
-                indeg[w] -= 1;
+    let mut reversed = vec![false; edges.len()];
+    let mut visited = vec![false; n];
+    let mut on_stack = vec![false; n];
+    // (节点, 下一条要看的出边下标)
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for root in 0..n {
+        if visited[root] {
+            continue;
+        }
+        visited[root] = true;
+        on_stack[root] = true;
+        stack.push((root, 0));
+        while let Some(top) = stack.last_mut() {
+            let (v, k) = *top;
+            if k == out_e[v].len() {
+                on_stack[v] = false;
+                stack.pop();
+                continue;
             }
-            for &(u, _) in &in_e[v] {
-                outdeg[u] -= 1;
-            }
-        };
-    while left > 0 {
-        let mut progress = true;
-        while progress {
-            progress = false;
-            for v in 0..n {
-                if !removed[v] && outdeg[v] == 0 {
-                    remove(v, &mut removed, &mut outdeg, &mut indeg);
-                    tail.push(v);
-                    left -= 1;
-                    progress = true;
-                }
-            }
-            for v in 0..n {
-                if !removed[v] && indeg[v] == 0 {
-                    remove(v, &mut removed, &mut outdeg, &mut indeg);
-                    head.push(v);
-                    left -= 1;
-                    progress = true;
-                }
+            top.1 += 1;
+            let (w, ei) = out_e[v][k];
+            if on_stack[w] {
+                reversed[ei] = true;
+            } else if !visited[w] {
+                visited[w] = true;
+                on_stack[w] = true;
+                stack.push((w, 0));
             }
         }
-        if left == 0 {
-            break;
-        }
-        let v = (0..n)
-            .filter(|&v| !removed[v])
-            .max_by_key(|&v| (outdeg[v] - indeg[v], std::cmp::Reverse(v)))
-            .expect("还有节点");
-        remove(v, &mut removed, &mut outdeg, &mut indeg);
-        head.push(v);
-        left -= 1;
     }
-    let mut order = vec![0usize; n];
-    for (i, &v) in head.iter().chain(tail.iter().rev()).enumerate() {
-        order[v] = i;
-    }
-    edges
-        .iter()
-        .map(|e| e.from != e.to && order[e.from] > order[e.to])
-        .collect()
+    reversed
 }
 
 /// 分层：最长路径 + 向下拉。
@@ -852,6 +832,98 @@ fn snap(nodes: &[LNode], layers: &[Vec<usize>], pos: &mut [f64], p: &Params) {
             prev_right = Some((v, left + w));
         }
     }
+}
+
+/// 去环：优先用 DFS（[`break_cycles_dfs`]，环从先写的节点开始，读起来顺）；它反向的边明显比
+/// 贪心（[`break_cycles_greedy`]）多时改用贪心。
+///
+/// 为什么要回退：DFS 不管反向边的数量。大图里随手连的回边多时，DFS 反向的边远多于必要，分层后
+/// 长边与虚拟节点成倍增加，图更高更乱，复合布局也慢一个数量级（200 节点复合图的性能关卡）。
+/// 作者写的小图（文档里的环）两者只差一两条，仍用 DFS。
+///
+/// 示例：`A→B→C→A` -> DFS（各反向 1 条）；200 个节点、60 条随机回边 -> 贪心。
+fn break_cycles(n: usize, edges: &[LEdge]) -> Vec<bool> {
+    let dfs = break_cycles_dfs(n, edges);
+    let count = |v: &[bool]| v.iter().filter(|&&r| r).count();
+    let d = count(&dfs);
+    if d <= 2 {
+        return dfs;
+    }
+    let greedy = break_cycles_greedy(n, edges);
+    let g = count(&greedy);
+    // 允许多反向 2 条或 25%（取大的）。
+    if d <= g + (g / 4).max(2) { dfs } else { greedy }
+}
+
+/// 去环（Eades 贪心）：反复摘掉汇点（放末尾）与源点（放开头），都没有时摘出度减入度最大的节点；
+/// 按得到的序列，指向前面的边反向。平手按输入顺序，结果确定。反向边数接近最少。
+///
+/// 示例：节点 0..3，边 `0→1, 1→2, 2→0` -> 反向其中一条。
+fn break_cycles_greedy(n: usize, edges: &[LEdge]) -> Vec<bool> {
+    let mut out_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut in_e: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (i, e) in edges.iter().enumerate() {
+        if e.from != e.to {
+            out_e[e.from].push((e.to, i));
+            in_e[e.to].push((e.from, i));
+        }
+    }
+    let mut outdeg: Vec<i64> = out_e.iter().map(|v| v.len() as i64).collect();
+    let mut indeg: Vec<i64> = in_e.iter().map(|v| v.len() as i64).collect();
+    let mut removed = vec![false; n];
+    let mut head: Vec<usize> = Vec::with_capacity(n);
+    let mut tail: Vec<usize> = Vec::with_capacity(n);
+    let mut left = n;
+    let remove =
+        |v: usize, removed: &mut Vec<bool>, outdeg: &mut Vec<i64>, indeg: &mut Vec<i64>| {
+            removed[v] = true;
+            for &(w, _) in &out_e[v] {
+                indeg[w] -= 1;
+            }
+            for &(u, _) in &in_e[v] {
+                outdeg[u] -= 1;
+            }
+        };
+    while left > 0 {
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for v in 0..n {
+                if !removed[v] && outdeg[v] == 0 {
+                    remove(v, &mut removed, &mut outdeg, &mut indeg);
+                    tail.push(v);
+                    left -= 1;
+                    progress = true;
+                }
+            }
+            for v in 0..n {
+                if !removed[v] && indeg[v] == 0 {
+                    remove(v, &mut removed, &mut outdeg, &mut indeg);
+                    head.push(v);
+                    left -= 1;
+                    progress = true;
+                }
+            }
+        }
+        if left == 0 {
+            break;
+        }
+        let v = (0..n)
+            .filter(|&v| !removed[v])
+            .max_by_key(|&v| (outdeg[v] - indeg[v], std::cmp::Reverse(v)))
+            .expect("还有节点");
+        remove(v, &mut removed, &mut outdeg, &mut indeg);
+        head.push(v);
+        left -= 1;
+    }
+    let mut order = vec![0usize; n];
+    for (i, &v) in head.iter().chain(tail.iter().rev()).enumerate() {
+        order[v] = i;
+    }
+    edges
+        .iter()
+        .map(|e| e.from != e.to && order[e.from] > order[e.to])
+        .collect()
 }
 
 #[cfg(test)]

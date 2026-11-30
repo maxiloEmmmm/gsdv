@@ -408,3 +408,85 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
 1166 个文件被 `/tmp` 清理删掉了）。重构前用 master 构建、重构后用新 crate，各跑一次：`gallery` 100 / 60 列的
 文字与 ANSI 快照及报告、每个文件的警告 / 错误、egui 布局几何（`{:#?}`）与离屏 PNG、`compare` 分数（同一份
 参考图），全部逐字节相同。
+
+## 14. 第三轮：按可读性取舍的保真度 + 浏览（2026-12-01，只动库）
+
+参考图是向导不是目标：用 compare 分数找差异，逐个按可读性判断——mermaid 更好就采纳；我们更好就保留，
+记成**有意偏离**（`crates/mermaid/tools/mermaid-ref/deviations.tsv` + compare 报告的 `dev` 列、
+`tolerant excl. dev` 列和 "deliberate deviations" 表）；只是不同就不动。
+
+### 14.1 compare 的新列
+
+- `cross ours / ref`：边与边的交叉数（`eguidiagram::compare::crossings`：有交点的边对数，去掉离端点
+  10 单位以内的部分，汇聚到同一节点的边不算交叉）。子图顺序、去环方式这类改动用它判断是否更乱，
+  不追 mermaid 的左右顺序。
+- `--before-shots <master 的 shots>`：截图拼成 `参考 | 改前 | 改后`。
+
+### 14.2 修复（按可读性问题从重到轻）
+
+| 问题 | 改法 | 依据 |
+|---|---|---|
+| 序列图 `wrap:` / `nowrap:` 前缀只被去掉，一条长消息把参与者推开到几倍宽 | 消息、便签各自带折行开关（`Message::wrap` / `Note::wrap`），`wrap:` 按 150px（字符格 24 列）折，跨多列时按实际跨度重折 | 语料 sequence/178：1270px → 450px，与 mermaid 一致 |
+| 没写任何折行设置的超长标签 | 超过三倍参与者宽度（450px）的标签折行（**有意偏离**，mermaid 不折） | 图宽有上限，GUI 适应宽度时字不会缩到不可读 |
+| `%%{init: {'config': {…}}}%%` 被整体忽略 | `config.X` 归到当前图类型（mermaid `detectInit`） | sequence/077、142 |
+| `click A "/u" "AAA⏎6000"` 的跨行 tooltip 第二行变成孤立节点 | 跳过 `click` 时引号里的换行不算 | flowchart/011、012 |
+| `fa:fa-check` 图标被删掉 | 有公认等价单宽符号的映射（✓ 字体里没有，用 √；×、●、■、★、箭头、+ −），其余仍去掉 | 终端与 egui 默认字体都能画 |
+| 有环的图起点被排到底部，边绕回去缠成一团 | 去环优先用 DFS（dagre `dfsFAS`，按源码顺序）；DFS 反向的边比 Eades 贪心多出 max(2, 25%) 以上时（大图、大量随手回边）退回贪心，免得长边成倍增加 | flowchart/245、362：A / Start 回到顶部；交叉 110 → 89，子图桶 30 → 6 |
+| 一个节点扇出到很宽的一排子节点时，分散的连接点各走一条轨道，横段错开、互相穿过 | 矢量后端：一侧 ≥ 3 条边且对端跨度超过节点宽两倍时连接点汇到中点、在两层中线拐弯（字符格仍分散）；对端在正下方时仍分散 | flowchart/257；交叉 89 → 47（mermaid 67） |
+| `flowchart-elk` 没有任何提示 | 警告"ELK 不支持，按分层布局画"（`layout: elk`、`look: handDrawn` 原本就有警告） | |
+
+### 14.3 有意偏离（保留我们的画法）
+
+| 类别 | 文件 | 理由 |
+|---|---|---|
+| `long-label-wrap` | sequence 012 020 022 024 027 029 152 169 171 173 177 179 205 | 见上：超长标签折行，图宽有上限 |
+| `cycle-order` | flowchart/061 | 参考图（`flowchart-elk` 降级）从 Flow 1 开始；我们从 Start 开始，顺着读 |
+| `icon-text-only` | flowchart/390、391 | 图标 / 图片节点只画文字：没有图标字体，mermaid 对没注册的图标包画 "?" 方块；不从不可信 Markdown 拉网络图片 |
+| 数据库 / 小人参与者的名字（不逐文件列出） | sequence `actors` 桶 | mermaid 把名字放在圆柱 / 小人下面；我们放在圆柱里面、小人下面，更紧凑，读起来一样清楚——只是不同，不改 |
+| 子图左右顺序（不逐文件列出） | flowchart `subgraph-*` 桶 | 交叉数已比 mermaid 少（6 对 13），左右顺序不同不影响可读性 |
+
+### 14.4 分数（容差分 mean error %，越小越好；同一份参考图）
+
+| 桶 | 前 | 后 | 后（不含偏离） | 交叉 前 / 后 / mermaid |
+|---|---|---|---|---|
+| flowchart（429） | 28.0 | 26.8 | 26.5 | 110 / 47 / 67 |
+| 其中带子图（102） | 50.7 | 48.1 | 48.1 | 30 / 6 / 13 |
+| 其中有样式（75） | 26.1 | 20.3 | 20.3 | 24 / 1 / 12 |
+| sequenceDiagram（231） | 28.0 | 26.7 | 25.3 | — |
+| 其中带配置（20） | 35.4 | 25.4 | 25.4 | — |
+| 其中带便签（85） | 35.3 | 33.1 | 31.5 | — |
+
+剩下的差距：sequence/142（`wrap: true` 现在生效，带 `<br>` 的便签按 150px 再折，比 mermaid 多两行）；
+自环与回边的绕行侧、序列图片段框的内边距等，见 compare 报告的 worst 表。
+
+### 14.5 浏览（库层，宿主驱动）
+
+状态机在 `vizcomp`（宿主持有状态，纯函数迁移），输入映射与绘制在画家里：
+
+```text
+宿主事件 ──画家 input 映射──▶ vizcomp::pan_zoom::Nav ──handle(&View, &Frame, Nav)──▶ Action
+   ──View::apply──▶ 新 View ──画家 paint(view)：内容 + 冻结表头 + 小地图（vizcomp::minimap 出 vizshape 图形）
+```
+
+- `vizcomp::pan_zoom`：`View { scale, x, y, mode: Fit | Actual | Free }`、`Frame { content, viewport,
+  min_scale, max_scale, readable }`；`Nav::{Drag, Scroll, Zoom{factor, at}, ZoomStep, FitWidth, Actual,
+  Toggle{at}, Center, Resize}`；图放得下时滚动 / 拖动返回 `Ignore`（交给外层页面）。`View::initial_at`
+  + `start_point`：起点（第一个节点 / 参与者）不在视口里时横向对准它（很宽的树不会显示一片空白）。
+  `frozen_offset`：表头滚出顶部时下移的距离。
+- `vizcomp::minimap`：角上的缩略图（`Options { max_w, max_h, margin, corner, min_ratio, min_side, colors }`），
+  极端长宽比时短边至少 `min_side`；`to_content` 把小地图上的点换回内容坐标；`shapes(items)` 出 vizshape 图形。
+- `eguidiagram::view`：`show(ui, geom, style, &mut Browse, &Options) -> Response`，或拆开用 `input` /
+  `paint_view`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
+  拖动平移；有焦点时滚轮 / 触控板平移（未聚焦交给外层滚动）；Ctrl/Cmd + 滚轮、捏合以指针为中心缩放；
+  有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转；单击取得
+  焦点（只在点击那帧请求，不每帧请求）。示例：`examples/browse.rs`（开窗口，feature `demo`）、
+  `examples/browse_probe.rs`（离屏脚本：事件序列 → 每步 PNG + `steps.txt`，`--bench` 量帧耗时）。
+- `termdiagram::view`：`Browse::{new, apply, resize}`、`input`、`paint(grid, view, viewport, header_rows, opts)`；
+  方向键 / `hjkl` 平移，PageUp / PageDown 翻页，Home / End，滚轮纵向、Shift + 滚轮横向，拖动平移；
+  可选小地图（`m`）；时序图冻结表头（复制参与者行到视口顶部，下面一条 `▔` 分隔）。示例：
+  `examples/browse_tui.rs`（crossterm 交互，或 `--script` 每步一帧文字快照）。
+- `TermDiagram::render`：先试间距与折行档位；都放不下时用正常间距的第一档（`fits = false`），交给宿主
+  浏览，而不是最挤的一档。
+- 性能（release，720×560 视口，输入 + 迁移 + 生成形状 + 细分）：200 节点 flowchart 每帧中位数 0.70ms、
+  p95 1.3ms；300 条消息的时序图 0.45ms / 1.1ms（关卡：`crates/eguidiagram/tests/perf_gates.rs`，
+  中位数 < 4ms、p95 < 12ms）。

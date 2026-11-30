@@ -11,6 +11,7 @@
 
 pub mod grid;
 pub mod render;
+pub mod view;
 
 use unicode_width::UnicodeWidthStr;
 use vizshape::geom::Font;

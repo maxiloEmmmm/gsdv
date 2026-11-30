@@ -92,6 +92,8 @@ pub struct Message {
     pub line_no: usize,
     /// 中心连接（`A()->>()B`）：起点 / 终点接在生命线中心并画小圆点。
     pub central: (bool, bool),
+    /// 单条消息的折行开关：`wrap:` 前缀 -> `Some(true)`，`nowrap:` -> `Some(false)`，没写 -> `None`（跟随整图的 `sequence.wrap`）。
+    pub wrap: Option<bool>,
 }
 
 /// 便签位置。
@@ -118,6 +120,8 @@ pub struct Note {
     pub label: Label,
     /// 行号。
     pub line_no: usize,
+    /// 单个便签的折行开关（同 [`Message::wrap`]）。
+    pub wrap: Option<bool>,
 }
 
 /// 片段种类。

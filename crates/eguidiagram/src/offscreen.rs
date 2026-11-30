@@ -236,6 +236,30 @@ impl Offscreen {
         raw
     }
 
+    /// 跑一帧任意界面：给定窗口尺寸（逻辑像素）、这一帧的输入事件（修饰键用 `Event::ModifiersChanged`）与时间（秒，双击判定要用），`ui` 里画什么都光栅化出来。
+    /// 交互探针用：脚本化的事件序列逐帧喂给浏览组件，每帧出一张 PNG。
+    ///
+    /// 示例：`off.run((640.0, 480.0), vec![Event::PointerMoved(pos2(10.0, 10.0))], 0.0, |ui| { … })`
+    /// -> 640×480 的图。
+    pub fn run(
+        &mut self,
+        size: (f32, f32),
+        events: Vec<egui::Event>,
+        time: f64,
+        ui_fn: impl FnMut(&mut egui::Ui),
+    ) -> Image {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(size.0, size.1));
+        let mut raw = self.raw(rect);
+        raw.events = events;
+        raw.time = Some(time);
+        let ctx = self.ctx.clone();
+        let mut out = ctx.run_ui(raw, ui_fn);
+        self.apply(&out.textures_delta);
+        out.textures_delta.clear();
+        let prims = ctx.tessellate(std::mem::take(&mut out.shapes), self.scale);
+        self.rasterize(&prims, size.0, size.1)
+    }
+
     /// 渲染：图画在 `(geom.width + 2·pad) × (geom.height + 2·pad)`（逻辑像素）的底色上，输出物理像素
     /// （× [`Offscreen::scale`]）。
     pub fn render(&mut self, geom: &Geometry, style: &Style, pad: f32) -> Image {
