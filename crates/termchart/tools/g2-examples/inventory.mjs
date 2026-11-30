@@ -1,6 +1,6 @@
 // 统计 resolved/ 中用到的 G2 能力，与 termchart 已支持的集合对比。
 import fs from 'node:fs';
-const WORK = process.env.WORK || '/tmp/g2-harness';
+const WORK = process.env.WORK || `${process.env.HOME}/.cache/gsdv-work/g2/harness`;
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');
 const supported = {
   mark: 'interval line area point text lineX lineY rect range rangeX rangeY cell link vector polygon box boxplot'.split(' '),

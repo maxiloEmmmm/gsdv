@@ -12,7 +12,7 @@
 
 use crate::offscreen::Image;
 use egui::Color32;
-use termdiagram::geom::{Curve, Geometry, Prim, Role, ShapeKind};
+use vizshape::geom::{Curve, Geometry, Prim, Role, ShapeKind};
 
 /// 结构里的框。
 #[derive(Debug, Clone, PartialEq)]
@@ -96,7 +96,7 @@ impl Structure {
             .prims
             .iter()
             .any(|p| matches!(p.role(), Role::Participant { .. } | Role::Lifeline(_)));
-        let badges: Vec<termdiagram::geom::Rect> = geom
+        let badges: Vec<vizshape::geom::Rect> = geom
             .prims
             .iter()
             .filter_map(|p| match p {

@@ -1,9 +1,9 @@
-# Mermaid 图（termdiagram）设计
+# Mermaid 图（mermaid → diagram → termdiagram / eguidiagram）设计
 
 状态：phase 1 完成（2026-11-24）——解析、布局、终端渲染、校验工具。phase 2 完成（2026-11-24）——egui 渲染器、
 Markdown 预览（TUI + GUI）与 Live Panel 集成，见 §11。库优先轮（2026-11-25）——GUI 渲染器搬进
 `crates/eguidiagram`（带离屏 PNG）、mermaid 参考图对照工具、复合子图布局、曲线边、mermaid 默认度量与配置、
-随机输入稳健性测试，见 §12。crate：`crates/termdiagram/`、`crates/eguidiagram/`。
+随机输入稳健性测试，见 §12。crate 分层见 §13。
 
 ## 1. 目标与边界
 
@@ -197,7 +197,7 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 - `EguiMetrics`：`text_width` 用 egui 字形测量（与预览正文同一字族，按字符串缓存），行高、间距与形状内边距
   沿用 `PixelMetrics`（`grid = false`，1 单位 = 1pt）。flowchart 标签按 200pt 自动折行（mermaid 的
   `wrappingWidth`）。
-- 轮廓：`termdiagram::outline::node_outline` 给每种形状一个多边形（加叠层与装饰线），绘制与裁剪共用；
+- 轮廓：`eguidiagram::outline::node_outline` 给每种形状一个多边形（加叠层与装饰线），绘制与裁剪共用；
   `clip_edges` 沿首 / 尾段把端点推进到真实轮廓上，并去掉端点旁几个单位的小台阶（子图边框端口与节点
   连接点错开）。只给矢量后端用，字符格后端仍要求端点在外接矩形上。
 - 绘制：凸多边形交给 egui，凹多边形耳切三角化（边由描边盖住）；边按 `curve` 画曲线（§12.3），箭头 / 开放箭头 /
@@ -254,11 +254,11 @@ GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv �
 
 ### 12.2 对照方法（`crates/eguidiagram/examples/compare.rs`）
 
-- 参考图：`crates/termdiagram/tools/mermaid-ref/render-refs.sh` 用固定版本的 mermaid CLI
+- 参考图：`crates/mermaid/tools/mermaid-ref/render-refs.sh` 用固定版本的 mermaid CLI
   （`@mermaid-js/mermaid-cli` 11.12.0 + mermaid 11.17.2，默认主题，deviceScaleFactor 1，`useMaxWidth`
   关掉所以 1 个 SVG 单位 = 1px）调用 CLI 自己的 `renderMermaid()` 出 PNG 与 SVG，再在同一个 Chromium 里
   从 SVG 抽结构：节点 / 子图 / 参与者 / 便签 / 激活条 / 片段框、边 / 消息 / 生命线的路径采样点、每个文字块
-  的内容与字形外接框。缓存在 `/tmp/mermaid-ref/{flowchart,sequence}/`，可续跑。
+  的内容与字形外接框。缓存在 `~/.cache/gsdv-work/mermaid/ref/{flowchart,sequence}/`，可续跑；语料由 `crates/mermaid/tools/corpus.sh` 生成（固定 mermaid 提交，幂等）。
 - 我们这边：同一份源码用 mermaid 默认字体与配色离屏渲染（同样 1 单位 = 1px），几何里抽同样的结构
   （边按实际画的曲线采样）。
 - **容差分（结构级）**：先按两边全部元素的外接框对齐（每轴缩放 + 平移），再用按内容配对的文字中心做
@@ -343,7 +343,7 @@ GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv �
 
 ## 13. Architecture direction (agreed 2026-11-25)
 
-只是方向，这一轮不动代码；之后单独的重构轮按这个分层搬代码，用 §12.2 的 `compare` 对照证明输出不变。
+**已完成（2026-11-30）。** 纯重构，输出逐字节不变（见下面"重构验证"）。下面先是原来商定的方向，最后是落地的 crate 图。
 
 **分层：**
 
@@ -376,3 +376,35 @@ GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv �
 | — | force / radial / circular / concentric / grid、数据映射、大图、交互 | 只有 G6 |
 
 **什么时候用哪个：** mermaid 用来快速用文字写一张图（文档、解释）；G6 用于数据驱动、大规模或需要交互的图。
+
+### 13.1 落地的 crate 图（2026-11-30）
+
+```text
+graphlayout   std      分层（Sugiyama）+ 复合子图 + 通道走线；Graph → Layout trait → Positions（LayeredLayout）
+vizshape      std      几何 IR（Geometry / Prim / Symbol / Curve）、文字度量 Metrics trait、颜色与样式、Label
+diagram       ← graphlayout, vizshape, unicode-width
+                       图模型（flowchart / sequence）、flowchart 布局胶水、序列图布局、LayoutMetrics
+                       （CellLayout / PixelMetrics / Measured）、标签标记与折行、配置、诊断与上限、布局自检
+              feature term → termdiagram：TermDiagram（按宽度收紧排版）
+              feature egui → eguidiagram, egui：egui::layout（egui 字形测量 + 裁边）
+mermaid       ← diagram（feature validate → diagram/term）
+                       源码预处理、frontmatter / %%{init}%% 映射、flowchart 与序列图解析、Markdown 块、validate
+termdiagram   ← vizshape, unicode-width       字符格绘制、CellMetrics（vizshape Metrics）
+eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形状轮廓与裁边、离屏 PNG、compare
+```
+
+- 后端不依赖 `diagram` 或 `mermaid`（只在 dev-dependencies / 示例里用）；`diagram` 可选地依赖后端，提供
+  `term` / `egui` 两个便利入口，gsdv 的调用是 `mermaid::parse(src)` + `diagram::term::TermDiagram::new` /
+  `diagram::egui::layout` + `eguidiagram::paint`。
+- mermaid 是独立 crate 而不是 `diagram` 的模块：`validate` 要用终端排版（`diagram/term`），放在 `diagram` 里会让
+  模型层依赖前端；以后的 G6 前端与它并列，只做 JSON → 模型。
+- 布局的度量分两层：后端实现 vizshape 的 `Metrics`（字宽、行高、是否取整）；`diagram::metrics::LayoutMetrics`
+  再加上这一种单位下的间距与形状尺寸（`CellLayout::comfortable(&termdiagram::CellMetrics)`、
+  `PixelMetrics::new(16.0)`、`Measured { text: &egui_metrics, base: &pixel }`）。
+- 折行（`diagram::text::Wrap`）与标签标记解析留在 `diagram`：断词要 Unicode 宽度表，vizshape 只依赖 std。
+- `graphlayout` 有自己的 `Point` / `Rect` / `Direction` 变换，不依赖 vizshape；flowchart 布局只用它的层坐标结果。
+
+**重构验证：** 语料按 mermaid@11.12.0 的文档、spec 与 demo 重新抽取（498 flowchart + 238 sequence；原来的
+1166 个文件被 `/tmp` 清理删掉了）。重构前用 master 构建、重构后用新 crate，各跑一次：`gallery` 100 / 60 列的
+文字与 ANSI 快照及报告、每个文件的警告 / 错误、egui 布局几何（`{:#?}`）与离屏 PNG、`compare` 分数（同一份
+参考图），全部逐字节相同。

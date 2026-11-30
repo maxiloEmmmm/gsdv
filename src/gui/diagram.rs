@@ -10,7 +10,7 @@ use crate::gui::theme::{self, ThemeMode};
 use eframe::egui::{self, FontFamily, Painter, vec2};
 use eguidiagram::{BaseColors, Palette, Style};
 use std::sync::{Arc, Mutex, OnceLock};
-use termdiagram::geom::{FontSize, Geometry};
+use vizshape::geom::{FontSize, Geometry};
 
 pub(crate) use eguidiagram::{EguiMetrics, Transform};
 
@@ -33,7 +33,7 @@ pub(crate) struct DiagramError {
 }
 
 impl DiagramError {
-    pub(crate) fn from_termdiagram(error: &termdiagram::diag::Error) -> Self {
+    pub(crate) fn from_termdiagram(error: &::diagram::diag::Error) -> Self {
         let d = error.diagnostic();
         Self {
             line: d.line,
@@ -132,7 +132,8 @@ pub(crate) fn layout_source(source: &str, ctx: Option<&egui::Context>) -> Diagra
 
 fn layout_uncached(source: &str, ctx: Option<&egui::Context>) -> DiagramResult {
     // 布局只用字族与字号；配色不影响布局。
-    let geom = eguidiagram::layout(source, ctx, &style(ThemeMode::Light))
+    let geom = mermaid::parse(source)
+        .and_then(|parsed| ::diagram::egui::layout(&parsed, ctx, &style(ThemeMode::Light)))
         .map_err(|error| DiagramError::from_termdiagram(&error))?;
     Ok(Arc::new(DiagramLayout { geom }))
 }

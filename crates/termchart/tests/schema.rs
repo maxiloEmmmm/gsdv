@@ -261,12 +261,24 @@ const G2_EXPECTED_FAILURES: &[(&str, &str)] = &[
 
 #[test]
 fn schema_accepts_converted_g2_examples() {
-    // 由 tools/g2-examples 生成；没有时跳过（CI 不带这个 38MB 的目录）。
+    // 语料不进 git，由 tools/g2-examples/regen.sh 生成到 $GSDV_G2_WORK（默认 ~/.cache/gsdv-work/g2）；
+    // TERMCHART_G2_RESOLVED 可直接指定目录。没有时跳过（CI 不带这个约 40MB 的目录）。
     let dir = std::env::var("TERMCHART_G2_RESOLVED")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp/g2-harness/resolved"));
+        .unwrap_or_else(|_| {
+            let work = std::env::var("GSDV_G2_WORK")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| {
+                    PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                        .join(".cache/gsdv-work/g2")
+                });
+            work.join("harness/resolved")
+        });
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        eprintln!("跳过：没有 {}", dir.display());
+        eprintln!(
+            "跳过：没有 {}（运行 crates/termchart/tools/g2-examples/regen.sh 生成）",
+            dir.display()
+        );
         return;
     };
     let validator = specs::validator();

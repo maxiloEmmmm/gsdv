@@ -1147,6 +1147,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "diagram"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "eguidiagram",
+ "graphlayout",
+ "mermaid",
+ "termdiagram",
+ "unicode-width",
+ "vizshape",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1460,10 +1473,13 @@ dependencies = [
 name = "eguidiagram"
 version = "0.1.0"
 dependencies = [
+ "diagram",
  "egui",
+ "mermaid",
  "png 0.18.1",
  "serde_json",
- "termdiagram",
+ "unicode-width",
+ "vizshape",
 ]
 
 [[package]]
@@ -3094,6 +3110,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphlayout"
+version = "0.1.0"
+
+[[package]]
 name = "gsdv"
 version = "0.1.0"
 dependencies = [
@@ -3104,6 +3124,7 @@ dependencies = [
  "axum",
  "base64",
  "crossterm",
+ "diagram",
  "eframe",
  "egui-antd",
  "egui-kit",
@@ -3115,6 +3136,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "mermaid",
  "naga",
  "notify",
  "pprof",
@@ -3136,6 +3158,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "uiloop",
  "unicode-width",
+ "vizshape",
  "webbrowser",
  "xxhash-rust",
 ]
@@ -4000,6 +4023,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mermaid"
+version = "0.1.0"
+dependencies = [
+ "diagram",
+ "termdiagram",
 ]
 
 [[package]]
@@ -6325,9 +6356,9 @@ dependencies = [
  "crossterm",
  "jsonschema",
  "libc",
+ "mermaid",
  "serde",
  "serde_json",
- "termdiagram",
  "termframe",
  "uiloop",
  "unicode-width",
@@ -6347,6 +6378,7 @@ name = "termdiagram"
 version = "0.1.0"
 dependencies = [
  "unicode-width",
+ "vizshape",
 ]
 
 [[package]]
@@ -6996,6 +7028,10 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vizshape"
+version = "0.1.0"
 
 [[package]]
 name = "vsimd"

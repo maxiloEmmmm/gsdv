@@ -11,8 +11,7 @@ use egui::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use termdiagram::diag::Error;
-use termdiagram::geom::Geometry;
+use vizshape::geom::Geometry;
 
 /// RGBA8 图像（未预乘，sRGB）。
 #[derive(Debug, Clone, PartialEq)]
@@ -237,11 +236,6 @@ impl Offscreen {
         raw
     }
 
-    /// 解析 + 布局（用这个上下文的字体测量）。
-    pub fn layout(&self, source: &str, style: &Style) -> Result<Geometry, Error> {
-        crate::layout(source, Some(&self.ctx), style)
-    }
-
     /// 渲染：图画在 `(geom.width + 2·pad) × (geom.height + 2·pad)`（逻辑像素）的底色上，输出物理像素
     /// （× [`Offscreen::scale`]）。
     pub fn render(&mut self, geom: &Geometry, style: &Style, pad: f32) -> Image {
@@ -344,29 +338,5 @@ impl Offscreen {
             height: h as u32,
             rgba,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn renders_a_flowchart_to_a_non_blank_png() {
-        let (mut off, style) = Offscreen::with_mermaid_fonts();
-        let geom = off
-            .layout("flowchart LR\n  A[Start] --> B{OK?}", &style)
-            .unwrap();
-        let img = off.render(&geom, &style, 8.0);
-        assert_eq!(img.width, (geom.width + 16.0).ceil() as u32);
-        let ink = img
-            .rgba
-            .chunks_exact(4)
-            .filter(|p| p[0] < 200 || p[1] < 200)
-            .count();
-        assert!(ink > 200, "ink {ink}");
-        let path = std::env::temp_dir().join("eguidiagram-offscreen-test.png");
-        img.save_png(&path).unwrap();
-        assert_eq!(Image::load_png(&path).unwrap(), img);
     }
 }

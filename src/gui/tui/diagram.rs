@@ -2,7 +2,7 @@
 //!
 //! 事件流（与 ```` ```chart ```` 共用 `ChartBlocks` 的同步与绘制钩子）：
 //! - `batch_end` 同步预览文本里的 mermaid 块（[`DiagramBlocks::sync`]），新块派发到后台：解析并算好
-//!   全部几档终端排版（舒展 → 紧凑 → 标签折行，`termdiagram::TermDiagram`），完成后投递
+//!   全部几档终端排版（舒展 → 紧凑 → 标签折行，`diagram::term::TermDiagram`），完成后投递
 //!   `AppEvent::TuiDiagramBuilt`，drain 里只换入结果。UI 线程从不解析或布局。
 //! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版，行数就是它的高度；都放不下时用最窄的
 //!   一档，下面多一行横向滚动提示。
@@ -13,10 +13,10 @@
 use super::*;
 use crate::gui::diagram::DiagramError;
 use crate::gui::markdown_diagram::is_mermaid_fence;
+use ::diagram::term::TermDiagram;
 use std::collections::HashMap;
 use std::sync::Arc;
 use termchart::{Input as ChartInput, Key as ChartKey};
-use termdiagram::TermDiagram;
 use termdiagram::grid::{CONTINUATION, Grid};
 
 /// 后台构建完成的图，经唯一 AppEvent 队列回到 TUI 循环。
@@ -33,10 +33,10 @@ pub(in crate::gui) struct TuiDiagramBuilt {
 ///
 /// 示例：`flowchart LR\nA-->B` -> Ok；`flowchart LR\nA[x` -> `Err("line 2:2 · …\nhint: …")`。
 pub(in crate::gui) fn build_diagram(source: &str) -> Result<Box<TermDiagram>, String> {
-    let text = |error: termdiagram::diag::Error| DiagramError::from_termdiagram(&error).text();
-    let mut diagram = TermDiagram::new(source).map_err(text)?;
+    let text = |error: ::diagram::diag::Error| DiagramError::from_termdiagram(&error).text();
+    let mut diagram = mermaid::parse(source).map(TermDiagram::new).map_err(text)?;
     diagram.geometry(0).map_err(text)?;
-    for attempt in 1..termdiagram::ATTEMPT_COUNT {
+    for attempt in 1..::diagram::term::ATTEMPT_COUNT {
         let _ = diagram.geometry(attempt);
     }
     Ok(Box::new(diagram))
@@ -65,7 +65,7 @@ pub(in crate::gui) fn spawn_diagram_builds(
 /// 终端配色：TUI 预览的深色表面。
 fn diagram_theme() -> termdiagram::render::Theme {
     let palette = tui_markdown_palette();
-    let rgb = |(r, g, b): (u8, u8, u8)| termdiagram::style::Rgb(r, g, b);
+    let rgb = |(r, g, b): (u8, u8, u8)| vizshape::style::Rgb(r, g, b);
     termdiagram::render::Theme {
         text: Some(rgb(palette.body)),
         background: Some(rgb(palette.background)),
@@ -206,7 +206,7 @@ impl DiagramBlocks {
         entry.body = match result {
             Ok(mut diagram) => {
                 diagram.set_theme(diagram_theme());
-                let sizes = (0..termdiagram::ATTEMPT_COUNT)
+                let sizes = (0..::diagram::term::ATTEMPT_COUNT)
                     .map(|i| {
                         diagram.geometry(i).ok().map(|g| {
                             let (w, h) = termdiagram::render::grid_size(g);

@@ -175,15 +175,19 @@ link、vector、桑基、弦图、带洞的地图；trail；层缓存与显存�
 
 ## 验收
 
-两套画廊，都通过本库自己的 API 渲染（不执行 JS）：
+两套画廊，都通过本库自己的 API 渲染（不执行 JS）。语料不进 git：spec、G2 快照与图片缓存由
+`crates/termchart/tools/g2-examples/regen.sh` 生成到 `~/.cache/gsdv-work/g2`（固定的 G2 commit 与输出路径见那里的 README）：
 
 ```sh
+crates/termchart/tools/g2-examples/regen.sh   # 已有缓存时什么都不做
+cd crates/eguichart
 # G2 官网示例（429 个，termchart/tools/g2-examples 转换）→ PNG + report.md + index.html
-TERMCHART_IMAGE_CACHE=/tmp/g2-images cargo run --release -p eguichart --features offscreen \
-  --example gallery -- /tmp/g2-resolved-v3 /tmp/eg-site
+TERMCHART_IMAGE_CACHE=~/.cache/gsdv-work/g2/images cargo run --release --features offscreen \
+  --example gallery -- ~/.cache/gsdv-work/g2/harness/resolved ~/.cache/gsdv-work/g2/out/eg-site
 # G2 集成测试快照（tools/g2-tests/extract.mjs 提取 spec）：左 G2（resvg 渲染 SVG）、中 egui、右叠加
-cargo run --release -p eguichart --features offscreen --example compare -- \
-  /tmp/g2-tests/resolved /tmp/g2/__tests__/integration/snapshots/static /tmp/eg-cmp
+cargo run --release --features offscreen --example compare -- --backend cpu \
+  ~/.cache/gsdv-work/g2/g2-tests/resolved ~/.cache/gsdv-work/g2/g2/__tests__/integration/snapshots/static \
+  ~/.cache/gsdv-work/g2/out/eg-cmp
 ```
 
 官网示例：429 个全部渲染，0 错误 0 崩溃；报告里 5 个 `components`（没有图元、画面上有东西）是单独的坐标轴 / 图例组件示例与

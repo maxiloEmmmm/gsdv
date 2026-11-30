@@ -1,0 +1,31 @@
+[package]
+name = "mermaid"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Mermaid 前端（flowchart / sequenceDiagram）：手写解析、frontmatter 与 %%{init}%% 配置，产出 diagram 的图模型；可选的 Markdown 块检查（validate）。"
+keywords = ["mermaid", "diagram", "flowchart", "parser"]
+categories = ["visualization", "parser-implementations"]
+
+[features]
+default = ["validate"]
+# `validate`：检查 Markdown 里的 mermaid 块（解析 + 终端排版 + 布局自检），chart-check 用。
+validate = ["diagram/term"]
+
+[dependencies]
+diagram = { path = "../diagram" }
+
+[dev-dependencies]
+# 端到端测试与工具：终端排版（diagram::term）与字符格度量（termdiagram::CellMetrics）。
+diagram = { path = "../diagram", features = ["term"] }
+termdiagram = { path = "../termdiagram" }
+
+[[example]]
+name = "render"
+
+[[example]]
+name = "gallery"
+
+[[example]]
+name = "validate"
+required-features = ["validate"]

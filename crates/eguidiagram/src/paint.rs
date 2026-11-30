@@ -9,10 +9,8 @@ use egui::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use termdiagram::geom::{
-    self as g, Align, Curve, Geometry, LineKind, Marker, Prim, Role, ShapeKind,
-};
-use termdiagram::text::Label;
+use vizshape::geom::{self as g, Align, Curve, Geometry, LineKind, Marker, Prim, Role, ShapeKind};
+use vizshape::text::Label;
 
 /// 屏幕变换：图坐标 → 屏幕坐标。
 #[derive(Debug, Clone, Copy)]
@@ -229,7 +227,7 @@ fn shape_prim(
                 paint.stroke.map(rgb).unwrap_or(base_stroke),
             );
             let rect = to_grect(r);
-            let outline = termdiagram::outline::node_outline(shape, rect);
+            let outline = crate::outline::node_outline(shape, rect);
             draw_outline(out, &outline, fill, stroke, paint.dashed);
         }
         ShapeKind::Cluster => {
@@ -338,7 +336,7 @@ fn gp(p: g::Point) -> Pos2 {
 /// 画形状轮廓：后面的叠层 → 主轮廓 → 前面的多边形 → 装饰线。
 fn draw_outline(
     out: &mut Vec<Shape>,
-    o: &termdiagram::outline::Outline,
+    o: &crate::outline::Outline,
     fill: Color32,
     stroke: Stroke,
     dashed: bool,
@@ -812,50 +810,5 @@ mod tests {
             .sum();
         // 100×40 减去缺口三角形 20×40/2。
         assert!((area - 3600.0).abs() < 1.0, "{area}");
-    }
-
-    #[test]
-    fn participants_use_actor_colours_and_edges_follow_the_curve() {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |_| {});
-        out.textures_delta.clear();
-        let style = Style {
-            palette: Palette {
-                actor_fill: Color32::from_rgb(1, 2, 3),
-                ..Palette::mermaid_default()
-            },
-            ..Style::mermaid()
-        };
-        let seq = crate::layout("sequenceDiagram\nA->>B: hi", Some(&ctx), &style).unwrap();
-        let flow =
-            crate::layout("flowchart TD\nA-->B & C\nB-->D\nC-->D", Some(&ctx), &style).unwrap();
-        let mut found = (false, 0, 0);
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            let painter = ui.painter().clone();
-            let seq_shapes = shapes(&painter, &seq, Transform::default(), &style);
-            found.0 = seq_shapes.iter().any(|s| match s {
-                Shape::Path(p) => p.fill == Color32::from_rgb(1, 2, 3),
-                _ => false,
-            });
-            let count = |geom: &Geometry| {
-                shapes(&painter, geom, Transform::default(), &style)
-                    .iter()
-                    .map(|s| match s {
-                        Shape::Path(p) if !p.closed => p.points.len(),
-                        _ => 0,
-                    })
-                    .sum::<usize>()
-            };
-            found.1 = count(&flow);
-            let mut linear = flow.clone();
-            linear.curve = Curve::Linear;
-            found.2 = count(&linear);
-        });
-        out.textures_delta.clear();
-        assert!(found.0, "participant box uses actor_fill");
-        assert!(
-            found.1 > found.2,
-            "basis curves sample more points than linear"
-        );
     }
 }

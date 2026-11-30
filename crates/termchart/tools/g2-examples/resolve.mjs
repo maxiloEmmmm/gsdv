@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { csvParse, autoType } from 'd3-dsv';
 import { convert, IR } from './convert.mjs';
-const WORK = process.env.WORK || '/tmp/g2-harness';
+const WORK = process.env.WORK || `${process.env.HOME}/.cache/gsdv-work/g2/harness`;
 // 与 run.mjs 一样按 UTC 解析时间（d3-dsv autoType 把没有时区的日期时间当本地时间）。
 process.env.TZ = 'UTC';
 const TOOLS = new URL('.', import.meta.url).pathname.replace(/\/mocks\/$/, '').replace(/\/$/, '');

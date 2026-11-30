@@ -1,16 +1,19 @@
-// 从 G2 集成测试（__tests__/plots/<分类>/*.ts）提取 spec：
-//   HARNESS=/tmp/g2-harness G2_REPO=/tmp/g2 WORK=/tmp/g2-tests node extract.mjs [分类=static]
+// 从 G2 集成测试（__tests__/plots/<分类>/*.ts）提取 spec。通常由 termchart/tools/g2-examples/regen.sh
+// 的 extract / tresolve 步骤调用；它把本文件拷到 $G2W/harness/（与 jsfree.mjs、node_modules 放在一起）后运行：
+//   G2W=~/.cache/gsdv-work/g2
+//   cd $G2W/harness && HARNESS=$G2W/harness G2_REPO=$G2W/g2 WORK=$G2W/g2-tests node extract.mjs [分类=static]
 // 每个导出函数调用一次，返回值（函数序列化成 {__fn}，本地数据 data/*.csv|json 内联）写到
 // $WORK/specs/<函数名>.json（{options, init}，与 termchart/tools/g2-examples 的中间格式相同），
 // 之后用同目录的 resolve.mjs（termchart 转换工具）把回调转成表达式：
-//   WORK=/tmp/g2-tests node ../../../termchart/tools/g2-examples/resolve.mjs
+//   cd $G2W/harness && WORK=$G2W/g2-tests node resolve.mjs
+// 结果在 $G2W/g2-tests/resolved（eguichart `compare` 的输入），快照在 $G2W/g2/__tests__/integration/snapshots/static。
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const HARNESS = process.env.HARNESS || '/tmp/g2-harness';
-const G2 = process.env.G2_REPO || '/tmp/g2';
-const WORK = process.env.WORK || '/tmp/g2-tests';
+const HARNESS = process.env.HARNESS || `${process.env.HOME}/.cache/gsdv-work/g2/harness`;
+const G2 = process.env.G2_REPO || `${process.env.HOME}/.cache/gsdv-work/g2/g2`;
+const WORK = process.env.WORK || `${process.env.HOME}/.cache/gsdv-work/g2/g2-tests`;
 const category = process.argv[2] || 'static';
 const esbuild = await import(pathToFileURL(`${HARNESS}/node_modules/esbuild/lib/main.js`).href);
 const { csvParse, tsvParse, autoType } = await import(pathToFileURL(`${HARNESS}/node_modules/d3-dsv/dist/d3-dsv.mjs`).href);
