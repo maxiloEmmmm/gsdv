@@ -456,7 +456,7 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
 | 其中带配置（20） | 35.4 | 25.4 | 25.4 | — |
 | 其中带便签（85） | 35.3 | 33.1 | 31.5 | — |
 
-剩下的差距：sequence/142（`wrap: true` 现在生效，带 `<br>` 的便签按 150px 再折，比 mermaid 多两行）；
+剩下的差距（sequence/142 已在 §15 修掉）：
 自环与回边的绕行侧、序列图片段框的内边距等，见 compare 报告的 worst 表。
 
 ### 14.5 浏览（库层，宿主驱动）
@@ -494,3 +494,10 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
 - 性能（release，720×560 视口，输入 + 迁移 + 生成形状 + 细分）：200 节点 flowchart 每帧中位数 0.70ms、
   p95 1.3ms；300 条消息的时序图 0.45ms / 1.1ms（关卡：`crates/eguidiagram/tests/perf_gates.rs`，
   中位数 < 4ms、p95 < 12ms）。
+
+## 15. 第四轮：小地图不挡内容、`<br>` 便签、平行边、离屏字形（2026-12-01，只动库）
+
+| 问题 | 改法 | 依据 |
+|---|---|---|
+| 放大浏览长时序图时，小地图（极端长宽比被拉成 32px 宽的长条）盖住右侧消息箭头 | 见 §14.5：等比缩略图短边不足 `min_side` 时改成贴边细滚动条；egui 半透明 + 自动隐藏；终端内容字形优先 | 探针 `browse_probe` / `browse_tui --script` |
+| `wrap: true` 时带 `<br>` 的便签每段再按 150px 折，2 行变 4 行 | 标签有显式换行时换行处算行尾，只有超过超长兜底宽度（450px）的段才再折（`Ctx::wrap_for_label`）；mermaid 遇到 `<br>` 完全不折，我们保留超长段兜底 | sequence/142：容差分 51.4 → 23.0 |
