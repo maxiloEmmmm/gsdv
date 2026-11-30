@@ -218,6 +218,18 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
             ),
         );
     }
+    // `flowchart-elk`：ELK 布局不支持，按普通分层布局画，告诉作者（与配置里的 `layout: elk` 一致）。
+    if out[..body_offset].ends_with("flowchart-elk") {
+        warnings.push(
+            Diagnostic::warning(
+                WarningKind::Ignored,
+                header_line,
+                1,
+                "`flowchart-elk` (ELK layout) is not supported; drawn with the layered layout",
+            )
+            .hint("use `flowchart`"),
+        );
+    }
     Ok(Prepared {
         kind,
         title,

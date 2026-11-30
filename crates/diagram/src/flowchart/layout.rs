@@ -1145,20 +1145,16 @@ impl Ctx<'_> {
                 let r = lay.rank[a];
                 pts.push(sc(xa, exit_r(a)));
                 if (xa - xb).abs() > 1e-6 {
-                    // 从汇聚点出发（或汇入）的边：只留对端一侧的拐点（通道中线），曲线从汇聚点斜着
-                    // 呈扇形散开、竖直进入对端（mermaid 的样子）。走各自的轨道时横段贴在节点下方，
-                    // 几条边像一束横线，分不清谁连谁。
-                    if converged[a][1] && !converged[b][0] {
-                        pts.push(sc(xb, (exit_r(a) + entry_r(b)) / 2.0));
-                    } else if converged[b][0] && !converged[a][1] {
-                        pts.push(sc(xa, (exit_r(a) + entry_r(b)) / 2.0));
-                    } else if converged[a][1] {
-                        // 两端都汇聚：直接连。
+                    // 从汇聚点出发（或汇入）的边都在两层之间的中线拐弯：曲线从汇聚点呈扇形散开。
+                    // 走各自的轨道时横段贴在节点下方、高低错开，几条边像一束互相穿过的横线。
+                    // 仍是横竖折线（布局自检要求），矢量后端按 `curve` 画成平滑曲线。
+                    let tr = if converged[a][1] || converged[b][0] {
+                        (exit_r(a) + entry_r(b)) / 2.0
                     } else {
-                        let tr = track_r(r, channels[r].track_of((ci, k)));
-                        pts.push(sc(xa, tr));
-                        pts.push(sc(xb, tr));
-                    }
+                        track_r(r, channels[r].track_of((ci, k)))
+                    };
+                    pts.push(sc(xa, tr));
+                    pts.push(sc(xb, tr));
                 }
                 pts.push(sc(xb, entry_r(b)));
             }
