@@ -226,7 +226,7 @@ fn polar_tooltip_follows_the_angle_under_the_pointer() {
         let raster = c2.render(80, 40, &state, Instant::now()).clone();
         let tip =
             crate::render::tooltip(c2.plan().unwrap(), &state, &raster).expect("应有 tooltip");
-        assert_eq!(tip.title, *k, "指针在第 {i} 个点上");
+        assert_eq!(tip.body.title, *k, "指针在第 {i} 个点上");
     }
 }
 

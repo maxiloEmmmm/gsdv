@@ -171,16 +171,9 @@ pub struct Geom {
     pub z: Vec<f64>,
 }
 
-/// tooltip 里的一项。
-#[derive(Debug, Clone, PartialEq)]
-pub struct TooltipItem {
-    /// 名字。
-    pub name: String,
-    /// 值（已格式化）。
-    pub value: String,
-    /// 颜色标记。
-    pub color: Option<Rgb>,
-}
+/// tooltip 里的一项（结构在 vizcomp，两个后端共用）：名字、已格式化的值、颜色标记
+/// （`None` 不画色块）。
+pub type TooltipItem = vizcomp::tooltip::Row<Option<Rgb>>;
 
 /// 布局后的图元。
 #[derive(Debug, Clone)]
