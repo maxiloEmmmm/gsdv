@@ -8,7 +8,7 @@
 //!
 //! 页面：标题 + 一段文字 + 图（在外层 ScrollArea 里，验证未聚焦时滚轮滚页面）+ 一段文字。
 //! 步骤：初始 → 未聚焦滚轮 → 点击聚焦 → 方向键 → 滚轮 → Ctrl+滚轮缩放 → 拖动 → `0` / `1` / `+` / `-`
-//! → 小地图点击 → 双击。`--bench`：再跑 200 帧平移 / 缩放，打印每帧耗时的中位数与 p95。
+//! → 小地图点击 → 双击 → 向下滚过表头 → 空闲 2 秒（小地图淡出）→ 指针靠近右下角（小地图重现）。`--bench`：再跑 200 帧平移 / 缩放，打印每帧耗时的中位数与 p95。
 
 use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, vec2,
@@ -213,17 +213,21 @@ fn main() {
     save(&p, "09-plus", img, &mut log);
     let img = p.step(key(Key::Minus));
     save(&p, "10-minus", img, &mut log);
-    // 小地图：按当前视图算出它的位置，点它右下四分之一处（跳到图的右下部分）。
+    // 小地图：按当前视图算出它的位置，点缩略图右下四分之一处（跳到图的右下部分）；滚动条点竖条
+    //（没有就横条）的四分之三处。
     let opts = Options::default();
     let fr = eguidiagram::view::frame(&p.geom, &p.style, &opts, (p.rect.width(), p.rect.height()));
     let view = p.state.view.unwrap_or_default();
     let m = match vizcomp::minimap::layout(&view, &fr, &opts.minimap_options) {
         Some(mm) => {
-            p.rect.min
-                + vec2(
-                    (mm.rect.x + mm.rect.w * 0.75) as f32,
-                    (mm.rect.y + mm.rect.h * 0.75) as f32,
-                )
+            let b = match mm {
+                vizcomp::minimap::Minimap::Bars(bars) => bars
+                    .vertical
+                    .or(bars.horizontal)
+                    .map_or(mm.bounds(), |bar| bar.track),
+                vizcomp::minimap::Minimap::Thumbnail(t) => t.rect,
+            };
+            p.rect.min + vec2((b.x + b.w * 0.75) as f32, (b.y + b.h * 0.75) as f32)
         }
         None => p.rect.right_bottom() - vec2(48.0, 28.0),
     };
@@ -243,6 +247,17 @@ fn main() {
     }
     let img = p.step(ev);
     save(&p, "13-scrolled-down-frozen-header", img, &mut log);
+    // 小地图自动隐藏：指针留在图中间、2 秒不操作 -> 淡出；指针移到右下角附近 -> 重新出现。
+    p.frame(vec![Event::PointerMoved(c)]);
+    let mut img = p.step(Vec::new());
+    for _ in 0..40 {
+        img = p.frame(Vec::new());
+    }
+    save(&p, "14-idle-minimap-hidden", img, &mut log);
+    let img = p.step(vec![Event::PointerMoved(
+        p.rect.right_bottom() - vec2(20.0, 20.0),
+    )]);
+    save(&p, "15-pointer-near-minimap", img, &mut log);
     std::fs::write(out.join("steps.txt"), &log).expect("steps");
     print!("{log}");
     if bench {

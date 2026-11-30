@@ -473,17 +473,21 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
   Toggle{at}, Center, Resize}`；图放得下时滚动 / 拖动返回 `Ignore`（交给外层页面）。`View::initial_at`
   + `start_point`：起点（第一个节点 / 参与者）不在视口里时横向对准它（很宽的树不会显示一片空白）。
   `frozen_offset`：表头滚出顶部时下移的距离。
-- `vizcomp::minimap`：角上的缩略图（`Options { max_w, max_h, margin, corner, min_ratio, min_side, colors }`），
-  极端长宽比时短边至少 `min_side`；`to_content` 把小地图上的点换回内容坐标；`shapes(items)` 出 vizshape 图形。
+- `vizcomp::minimap`：`Minimap::Thumbnail`（角上的等比缩略图）或 `Minimap::Bars`（等比缩略图短边不足
+  `min_side` 时——很长的时序图、很宽的树——改成贴右边 / 下边的细滚动条，只画溢出的方向，粗 `bar_width`）；
+  `to_content` 把小地图上的点换回内容坐标（滚动条只换算它的方向）；`shapes(items)` 出 vizshape 图形。
+  （r4：原来极端长宽比时把缩略图拉成 32px 宽、整个视口高的长条，放大浏览时盖住右侧的消息箭头。）
 - `eguidiagram::view`：`show(ui, geom, style, &mut Browse, &Options) -> Response`，或拆开用 `input` /
   `paint_view`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
   拖动平移；有焦点时滚轮 / 触控板平移（未聚焦交给外层滚动）；Ctrl/Cmd + 滚轮、捏合以指针为中心缩放；
-  有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转；单击取得
+  有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转（小地图半透明 0.7、指针在上面时不透明；自动隐藏：指针 32px 内或浏览后
+  1.2s 内显示，再 0.3s 淡出；滚动条离边 12px，避开外层 ScrollArea 的浮动滚动条）；单击取得
   焦点（只在点击那帧请求，不每帧请求）。示例：`examples/browse.rs`（开窗口，feature `demo`）、
   `examples/browse_probe.rs`（离屏脚本：事件序列 → 每步 PNG + `steps.txt`，`--bench` 量帧耗时）。
 - `termdiagram::view`：`Browse::{new, apply, resize}`、`input`、`paint(grid, view, viewport, header_rows, opts)`；
   方向键 / `hjkl` 平移，PageUp / PageDown 翻页，Home / End，滚轮纵向、Shift + 滚轮横向，拖动平移；
-  可选小地图（`m`）；时序图冻结表头（复制参与者行到视口顶部，下面一条 `▔` 分隔）。示例：
+  可选小地图（`m`；终端没有半透明，内容字形优先，小地图只画在空格上、有字的格只染底色；极端长宽比时是
+  最右一列 `▕▐` / 最下一行 `▁▄` 的滚动条）；时序图冻结表头（复制参与者行到视口顶部，下面一条 `▔` 分隔）。示例：
   `examples/browse_tui.rs`（crossterm 交互，或 `--script` 每步一帧文字快照）。
 - `TermDiagram::render`：先试间距与折行档位；都放不下时用正常间距的第一档（`fits = false`），交给宿主
   浏览，而不是最挤的一档。

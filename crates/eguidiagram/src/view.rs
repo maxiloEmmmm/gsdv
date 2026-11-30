@@ -1,4 +1,7 @@
-//! 浏览组件：把一张图放进视口，拖动 / 滚轮 / 缩放 / 按键浏览，可选小地图与时序图的冻结表头。
+//! | 单击 | — | 取得焦点；在小地图上 = 跳到那里 |
+//!
+//! 小地图（`vizcomp::minimap`）半透明，且自动隐藏：只在指针靠近它、或刚浏览过（`minimap_hide_after`
+//! 秒内）时显示，随后淡出；极端长宽比时是贴边的细滚动条。这样放大浏览时它不会一直盖住内容。浏览组件：把一张图放进视口，拖动 / 滚轮 / 缩放 / 按键浏览，可选小地图与时序图的冻结表头。
 //!
 //! 分工（见 `docs/vizcomp-design.md`）：状态机在 `vizcomp::pan_zoom`（[`View`] 归宿主所有，`handle` 纯函数），
 //! 小地图布局在 `vizcomp::minimap`；这里只做 egui 输入映射（[`input`]）与绘制（[`paint_view`]），
@@ -50,12 +53,19 @@ pub struct Options {
     pub minimap: bool,
     /// 小地图选项。
     pub minimap_options: minimap::Options,
+    /// 最后一次浏览 / 指针靠近后小地图还显示多久（秒），之后淡出；`0` = 一直显示。
+    pub minimap_hide_after: f32,
+    /// 指针离小地图多近（px）时显示它。
+    pub minimap_near: f32,
+    /// 小地图的不透明度（指针在它上面时不透明，便于点准）。
+    pub minimap_opacity: f32,
     /// 时序图：参与者行滚出顶部时钉在视口顶部。
     pub frozen_header: bool,
 }
 
 impl Default for Options {
-    /// 默认：10pt 可读下限、最高 480px、留白 8、缩放 0.1..4、方向键 40px、小地图与冻结表头打开。
+    /// 默认：10pt 可读下限、最高 480px、留白 8、缩放 0.1..4、方向键 40px、小地图（浏览后 1.2s 淡出、
+    /// 指针 32px 内显示、不透明度 0.7）与冻结表头打开。
     /// 示例：`Options::default().readable_pt` -> `10.0`。
     fn default() -> Self {
         Options {
@@ -66,7 +76,15 @@ impl Default for Options {
             max_scale: 4.0,
             key_step: 40.0,
             minimap: true,
-            minimap_options: minimap::Options::default(),
+            // 滚动条离边 12px：图常放在外层 ScrollArea 里，外层的浮动滚动条占着最右约 10px 的点击区，
+            // 贴边的竖条会点不到，也会和页面滚动条挤成并排两根。
+            minimap_options: minimap::Options {
+                bar_margin: 12.0,
+                ..minimap::Options::default()
+            },
+            minimap_hide_after: 1.2,
+            minimap_near: 32.0,
+            minimap_opacity: 0.7,
             frozen_header: true,
         }
     }
@@ -81,6 +99,8 @@ pub struct Browse {
     last: Option<((f64, f64), (f64, f64))>,
     /// 这次拖动是从小地图开始的（拖动 = 在小地图上移动可见区域）。
     minimap_drag: bool,
+    /// 小地图最后一次被唤醒的时间（`egui::InputState::time`，秒）：视图变了、指针靠近、在小地图上拖动。
+    minimap_active_at: Option<f64>,
 }
 
 /// 这张图在这些选项下的帧几何（内容含留白）。
@@ -247,6 +267,8 @@ pub fn minimap_items(geom: &Geometry, pad: f64) -> Vec<g::Rect> {
 /// 为什么冻结表头要单独画一遍：参与者框是普通图元，跟着内容滚走；滚过表头后在视口顶部铺一条底色，
 /// 把同一批参与者图元下移 `frozen_offset` 再画一次（横向仍跟着平移），生命线就有名字了。
 ///
+/// 小地图按 `minimap_alpha`（0..1，由 [`show`] 按自动隐藏算出）整体半透明地画；`0` 不画。
+///
 /// 示例：`view.y = 200`、表头 `0..65` -> 视口顶部出现参与者行（内容下移 200 画）。
 pub fn paint_view(
     painter: &Painter,
@@ -254,7 +276,7 @@ pub fn paint_view(
     geom: &Geometry,
     style: &Style,
     view: &View,
-    (opts, focused): (&Options, bool),
+    (opts, focused, minimap_alpha): (&Options, bool, f32),
 ) {
     let painter = painter.with_clip_rect(rect);
     let pal = style.palette_for(geom);
@@ -297,6 +319,7 @@ pub fn paint_view(
     }
     let frame = frame(geom, style, opts, (rect.width(), rect.height()));
     if opts.minimap
+        && minimap_alpha > 0.0
         && let Some(m) = minimap::layout(view, &frame, &opts.minimap_options)
     {
         let mut mini = Geometry {
@@ -304,7 +327,14 @@ pub fn paint_view(
             height: geom.height,
             ..Geometry::default()
         };
-        mini.prims = m.shapes(&minimap_items(geom, pad));
+        // 滚动条不画内容块，省掉遍历图元。
+        let items = match m {
+            Minimap::Thumbnail(_) => minimap_items(geom, pad),
+            Minimap::Bars(_) => Vec::new(),
+        };
+        mini.prims = m.shapes(&items);
+        let mut painter = painter.clone();
+        painter.multiply_opacity(minimap_alpha);
         let mtf = Transform {
             origin: rect.min,
             scale: 1.0,
@@ -378,11 +408,25 @@ pub fn show(
             );
         });
     }
-    let map = if opts.minimap {
+    let now = ui.input(|i| i.time);
+    let local = |p: Pos2| (f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y));
+    let laid = if opts.minimap {
         minimap::layout(&view, &fr, &opts.minimap_options)
     } else {
         None
     };
+    // 指针靠近小地图（或正在小地图上拖动）就唤醒它；隐藏着的小地图不接收点击。
+    let near = laid.zip(response.hover_pos()).is_some_and(|(m, p)| {
+        let b = m.bounds();
+        let (x, y) = local(p);
+        let dx = (b.x - x).max(x - b.right()).max(0.0);
+        let dy = (b.y - y).max(y - b.bottom()).max(0.0);
+        dx.hypot(dy) <= f64::from(opts.minimap_near)
+    });
+    if near || state.minimap_drag {
+        state.minimap_active_at = Some(now);
+    }
+    let map = laid.filter(|_| minimap_reveal(state.minimap_active_at, now, opts) > 0.0);
     if response.drag_started() {
         state.minimap_drag = response
             .interact_pointer_pos()
@@ -402,6 +446,9 @@ pub fn show(
     }
     if response.drag_stopped() {
         state.minimap_drag = false;
+    }
+    if changed {
+        state.minimap_active_at = Some(now);
     }
     if consumed_scroll {
         // 视图用掉了这次滚动：别让外层 ScrollArea 再滚一次。
@@ -428,8 +475,44 @@ pub fn show(
     if changed {
         response.mark_changed();
     }
-    paint_view(ui.painter(), rect, geom, style, &view, (opts, focused));
+    let reveal = minimap_reveal(state.minimap_active_at, now, opts);
+    let on_map = response.hover_pos().is_some_and(|p| {
+        minimap::layout(&view, &fr, &opts.minimap_options).is_some_and(|m| m.contains(local(p)))
+    });
+    // 指针在小地图上时不透明（点得准），否则半透明，下面的内容透得出来。
+    let alpha = reveal * if on_map { 1.0 } else { opts.minimap_opacity };
+    if opts.minimap && opts.minimap_hide_after > 0.0 && reveal > 0.0 {
+        // 自动隐藏要靠时间推进：还没淡完就约下一帧（淡出时约 30fps，保持期约到淡出开始）。
+        let since = (now - state.minimap_active_at.unwrap_or(now)) as f32;
+        let wait = (opts.minimap_hide_after - since).max(1.0 / 30.0);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f32(wait));
+    }
+    paint_view(
+        ui.painter(),
+        rect,
+        geom,
+        style,
+        &view,
+        (opts, focused, alpha),
+    );
     response
+}
+
+/// 小地图自动隐藏的可见度 0..1：唤醒后 `minimap_hide_after` 秒内为 1，再用 0.3 秒线性淡出到 0；
+/// 从没唤醒过为 0；`minimap_hide_after <= 0` 时恒为 1（不自动隐藏）。
+///
+/// 示例：`hide_after 1.2`、唤醒于 10.0：`now 10.5` -> `1.0`；`now 1.35 秒后` -> `0.5`；`now 12.0` -> `0.0`。
+fn minimap_reveal(active_at: Option<f64>, now: f64, opts: &Options) -> f32 {
+    const FADE: f64 = 0.3;
+    if opts.minimap_hide_after <= 0.0 {
+        return 1.0;
+    }
+    let Some(t) = active_at else {
+        return 0.0;
+    };
+    let over = now - t - f64::from(opts.minimap_hide_after);
+    (1.0 - over.max(0.0) / FADE).clamp(0.0, 1.0) as f32
 }
 
 /// 视口内的一点（相对 `rect.min`）-> 屏幕坐标。
