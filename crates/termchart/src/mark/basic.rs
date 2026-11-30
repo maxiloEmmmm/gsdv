@@ -1163,7 +1163,8 @@ impl Mark for Area {
                 ChannelDesc::new("series").scale(Kind::Identity),
                 ChannelDesc::new("size"),
             ],
-            pre: vec!["maybeSeries", "maybeZeroY1"],
+            // G2 area：preInference 里有 maybeZeroPadding，离散 x 的面积从左边铺到右边。
+            pre: vec!["maybeSeries", "maybeZeroY1", "maybeZeroPadding"],
             post: vec![],
             default_shape: "area",
             tooltip: TooltipMode::OneD,
