@@ -153,6 +153,15 @@ impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) 
 （`compute_component_size` 里按 `CompKind` 读 `tickLength` / `labelSpacing` 等选项再求和、G2 `defaultSize` 表）、
 `guide::reserve` 里实例化比例尺量标签宽与连续大小图例的行。
 
+### 图示浏览（新组件，没有迁移前的版本）
+
+给流程图 / 时序图这类比视口大的图用（termdiagram、eguidiagram），设计与验证见 `docs/mermaid-design.md` §14.5。
+
+| 模块 | 函数 / 类型 | 两个后端的差异（参数） |
+|---|---|---|
+| `pan_zoom` | `View { scale, x, y, mode }`、`Frame { content, viewport, min_scale, max_scale, readable }`、`Nav`、`Action`、`handle(&View, &Frame, Nav) -> Action`、`View::{initial, initial_at, apply, visible, to_screen, to_content}`、`clamp`、`start_point`、`frozen_offset` | egui：`readable = 10pt / 正文字号`、缩放 0.1..4；终端：缩放固定 1（缩放类操作失效），坐标按格取整 |
+| `minimap` | `layout(&View, &Frame, &Options) -> Option<Minimap>`、`Minimap::{to_content, contains, shapes}`（底、内容块、可见区域框的 vizshape 图形） | egui 160×120px、按节点 / 参与者矩形画块；终端 24×8 格、按画布非空格采样、可见区域用实心字形 + 底色 |
+
 ## 交互状态机接口
 
 宿主持有状态 `ChartState`，控制器是纯函数 `handle(plan, &state, Input) -> Vec<Action>`，
