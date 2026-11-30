@@ -634,7 +634,7 @@ fn three_hundred_messages_lay_out_quickly() {
     assert!(dt.as_millis() < budget, "{dt:?}");
 }
 
-/// 语料驱动：`SEQ_CORPUS=/tmp/mermaid-corpus/sequence cargo test -p termdiagram corpus -- --ignored --nocapture`。
+/// 语料驱动：`SEQ_CORPUS=~/.cache/gsdv-work/mermaid/corpus/sequence cargo test corpus -- --ignored --nocapture`。
 #[test]
 #[ignore]
 fn corpus() {

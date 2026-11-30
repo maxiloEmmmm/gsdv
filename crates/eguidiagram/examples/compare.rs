@@ -1,8 +1,8 @@
 //! 与 mermaid 参考渲染对照（参考图由 `crates/mermaid/tools/mermaid-ref/render-refs.sh` 生成）：
 //!
 //! ```sh
-//! cargo run --release -p eguidiagram --features offscreen --example compare -- \
-//!   --corpus /tmp/mermaid-corpus --refs /tmp/mermaid-ref --out /tmp/tdlib/compare \
+//! cd crates/eguidiagram && cargo run --release --features offscreen --example compare -- \
+//!   [--corpus ~/.cache/gsdv-work/mermaid/corpus] [--refs ~/.cache/gsdv-work/mermaid/ref] [--out ~/.cache/gsdv-work/mermaid/compare] \
 //!   [--kind flowchart|sequence] [--filter 098,101] [--baseline old/scores.tsv] [--shots 098,s:001] [--worst 25] [--curve rounded]
 //! ```
 //!
@@ -49,11 +49,21 @@ struct Args {
     curve: Option<diagram::geom::Curve>,
 }
 
+/// 语料与参考图的缓存目录（`crates/mermaid/tools/corpus.sh` 与 `render-refs.sh` 的默认输出）。
+///
+/// 示例：`cache_dir("ref")` -> `$HOME/.cache/gsdv-work/mermaid/ref`。
+fn cache_dir(sub: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    PathBuf::from(home)
+        .join(".cache/gsdv-work/mermaid")
+        .join(sub)
+}
+
 fn args() -> Args {
     let mut a = Args {
-        corpus: "/tmp/mermaid-corpus".into(),
-        refs: "/tmp/mermaid-ref".into(),
-        out: "/tmp/tdlib/compare".into(),
+        corpus: cache_dir("corpus"),
+        refs: cache_dir("ref"),
+        out: cache_dir("compare"),
         kinds: vec!["flowchart".into(), "sequence".into()],
         filter: Vec::new(),
         baseline: None,

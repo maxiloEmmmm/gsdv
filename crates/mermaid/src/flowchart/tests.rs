@@ -609,15 +609,17 @@ fn cluster_membership_issues(f: &Flowchart, g: &Geometry) -> Vec<String> {
     out
 }
 
-/// 语料全量检查（需要 /tmp/mermaid-corpus，手动跑）。
+/// 语料全量检查（需要 `crates/mermaid/tools/corpus.sh` 生成的语料，手动跑）。
 #[test]
 #[ignore]
 fn corpus_cluster_membership() {
     let mut bad = 0;
-    let mut files: Vec<_> = std::fs::read_dir("/tmp/mermaid-corpus/flowchart")
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut files: Vec<_> =
+        std::fs::read_dir(format!("{home}/.cache/gsdv-work/mermaid/corpus/flowchart"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
     files.sort();
     for p in files {
         let src = std::fs::read_to_string(&p).unwrap();

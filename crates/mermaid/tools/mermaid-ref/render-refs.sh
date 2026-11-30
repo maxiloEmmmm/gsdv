@@ -3,7 +3,7 @@
 #
 #   crates/mermaid/tools/mermaid-ref/render-refs.sh [corpus-dir] [out-dir] [jobs]
 #
-# Defaults: corpus /tmp/mermaid-corpus/{flowchart,sequence} (*.mmd), output /tmp/mermaid-ref/{flowchart,sequence},
+# Defaults: corpus ~/.cache/gsdv-work/mermaid/corpus/{flowchart,sequence} (*.mmd, from ../corpus.sh), output ~/.cache/gsdv-work/mermaid/ref/{flowchart,sequence},
 # 4 parallel browsers. Needs Node >= 20 and network access for the first `npm install`.
 #
 # What it does:
@@ -17,12 +17,12 @@
 #   - skips files that are already rendered, so it can be resumed.
 #
 # Then score our renderer against it:
-#   cargo run --release -p eguidiagram --features offscreen --example compare -- \
-#     --corpus /tmp/mermaid-corpus --refs /tmp/mermaid-ref --out /tmp/tdlib/compare
+#   cd crates/eguidiagram && cargo run --release --features offscreen --example compare
+#     (defaults: --corpus ~/.cache/gsdv-work/mermaid/corpus --refs ~/.cache/gsdv-work/mermaid/ref --out ~/.cache/gsdv-work/mermaid/compare)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-corpus="${1:-/tmp/mermaid-corpus}"
-out="${2:-/tmp/mermaid-ref}"
+corpus="${1:-$HOME/.cache/gsdv-work/mermaid/corpus}"
+out="${2:-$HOME/.cache/gsdv-work/mermaid/ref}"
 jobs="${3:-4}"
 work="$out/.tool"
 mkdir -p "$work"

@@ -2,8 +2,8 @@
 //! 统计解析成功 / 警告 / 错误 / panic，并对布局结果跑自检（框重叠、子图包含、边接边框）。
 //!
 //! ```sh
-//! cargo run --release -p termdiagram --example gallery -- /tmp/mermaid-corpus/flowchart \
-//!     --out /tmp/mermaid-p1/gallery --widths 100,60
+//! cd crates/mermaid && cargo run --release --example gallery -- ~/.cache/gsdv-work/mermaid/corpus/flowchart ~/.cache/gsdv-work/mermaid/corpus/sequence \
+//!     --out ~/.cache/gsdv-work/mermaid/gallery --widths 100,60
 //! ```
 //!
 //! 报告写到 `<out>/report.txt`；快照写到 `<out>/<目录名>/<文件名>.w<宽度>.{txt,ansi}`。
@@ -48,7 +48,8 @@ fn message(d: &diagram::diag::Diagnostic) -> String {
 
 fn main() {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut out = PathBuf::from("/tmp/termdiagram-gallery");
+    let mut out = PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join(".cache/gsdv-work/mermaid/gallery");
     let mut widths = vec![100usize, 60];
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {

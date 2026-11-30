@@ -258,7 +258,7 @@ GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv �
   （`@mermaid-js/mermaid-cli` 11.12.0 + mermaid 11.17.2，默认主题，deviceScaleFactor 1，`useMaxWidth`
   关掉所以 1 个 SVG 单位 = 1px）调用 CLI 自己的 `renderMermaid()` 出 PNG 与 SVG，再在同一个 Chromium 里
   从 SVG 抽结构：节点 / 子图 / 参与者 / 便签 / 激活条 / 片段框、边 / 消息 / 生命线的路径采样点、每个文字块
-  的内容与字形外接框。缓存在 `/tmp/mermaid-ref/{flowchart,sequence}/`，可续跑。
+  的内容与字形外接框。缓存在 `~/.cache/gsdv-work/mermaid/ref/{flowchart,sequence}/`，可续跑；语料由 `crates/mermaid/tools/corpus.sh` 生成（固定 mermaid 提交，幂等）。
 - 我们这边：同一份源码用 mermaid 默认字体与配色离屏渲染（同样 1 单位 = 1px），几何里抽同样的结构
   （边按实际画的曲线采样）。
 - **容差分（结构级）**：先按两边全部元素的外接框对齐（每轴缩放 + 平移），再用按内容配对的文字中心做

@@ -103,7 +103,8 @@ cd ../termchart && cargo run -q --example validate -- --strict doc.md   # 同时
 ## 与 mermaid 对照（保真度）
 
 ```sh
-crates/mermaid/tools/mermaid-ref/render-refs.sh                         # 固定版本 mermaid CLI 渲染参考图（缓存）
+crates/mermaid/tools/corpus.sh                    # 语料：固定提交的 mermaid 浅克隆 + 抽取，写到 ~/.cache/gsdv-work/mermaid/corpus
+crates/mermaid/tools/mermaid-ref/render-refs.sh   # 可选：固定版本 mermaid CLI 渲染参考图（缓存到 …/mermaid/ref）
 cd crates/eguidiagram && cargo run --release --features offscreen --example compare -- \
   --out /tmp/compare [--baseline old/scores.tsv] [--shots 098,s:001]
 ```

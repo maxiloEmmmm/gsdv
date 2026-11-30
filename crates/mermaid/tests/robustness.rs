@@ -1,9 +1,9 @@
 //! 随机输入的稳健性（只在 release 下跑，与 `perf_gates` 同样的模式）：
 //!
 //! ```sh
-//! cargo test -p termdiagram --release --test robustness -- --nocapture
-//! TERMDIAGRAM_FUZZ_CORPUS=/tmp/mermaid-corpus TERMDIAGRAM_FUZZ_CASES=20000 \
-//!   cargo test -p termdiagram --release --test robustness -- --nocapture
+//! cd crates/mermaid && cargo test --release --test robustness -- --nocapture
+//! TERMDIAGRAM_FUZZ_CORPUS=~/.cache/gsdv-work/mermaid/corpus TERMDIAGRAM_FUZZ_CASES=20000 \
+//!   cargo test --release --test robustness -- --nocapture
 //! ```
 //!
 //! 种子是内置的样例（可以用 `TERMDIAGRAM_FUZZ_CORPUS` 再加一个目录下的全部 `.mmd`），每个用例对种子做
