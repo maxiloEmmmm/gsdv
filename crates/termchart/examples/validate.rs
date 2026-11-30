@@ -163,7 +163,7 @@ fn main() {
                     } else {
                         options.render as u8
                     };
-                    termdiagram::validate::check_markdown(&t, options.width as usize, preview)
+                    mermaid::validate::check_markdown(&t, options.width as usize, preview)
                 })
                 .unwrap_or_default()
         } else {

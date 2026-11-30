@@ -917,7 +917,7 @@ sequenceDiagram
   tighter spacing and wrapped labels, then scrolls sideways (click, then ←/→ or drag).
 - Keep labels short and diagrams to about 3–12 nodes; prefer `LR` for chains, `TD` for trees.
 - Syntax summary and examples: the gsdv-chart skill's `diagrams.md`; supported syntax and limits:
-  `crates/termdiagram/README.md`.
+  `crates/mermaid/README.md`.
 
 ## Report layout (rows, columns, cards)
 

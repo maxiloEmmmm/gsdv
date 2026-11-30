@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/graphlayout", "crates/termdiagram", "crates/eguidiagram"]
+members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/graphlayout", "crates/vizshape", "crates/diagram", "crates/mermaid", "crates/termdiagram", "crates/eguidiagram"]
 # vendor/egui-wgpu is a [patch.crates-io] override, not a workspace member (no gsdv lints/tests).
 exclude = ["vendor"]
 
@@ -16,6 +16,9 @@ path = "src/bin/gsdv-gui.rs"
 [dependencies]
 termchart = { path = "crates/termchart" }
 termdiagram = { path = "crates/termdiagram" }
+vizshape = { path = "crates/vizshape" }
+diagram = { path = "crates/diagram", features = ["term", "egui"] }
+mermaid = { path = "crates/mermaid" }
 eguidiagram = { path = "crates/eguidiagram" }
 eguichart = { path = "crates/eguichart", features = ["gpu"] }
 termframe = { path = "crates/termframe", features = ["widgets", "term", "markdown", "image", "serde"] }

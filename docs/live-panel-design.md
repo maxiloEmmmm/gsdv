@@ -288,7 +288,7 @@ gsdv-panel，且面板只有一个 md 块（标题、```text ASCII 流程、表�
 - 标记行前缀：`::gsdv `（纯文本；OSC 转义在终端里不可见，但 LLM 读输出时是乱码）。
 - 面板持久化（重启后恢复最近的已结束面板）：待定，第一版不做。
 - 开不开面板、用不用 watch 由 LLM 决定：默认不自动开面板，默认面板与延迟都是可选参数；skill 不规定用法。
-- ```` ```mermaid ```` 块（**已完成**，`crates/termdiagram`，见 `docs/mermaid-design.md`）：Markdown 预览与面板 `md`
+- ```` ```mermaid ```` 块（**已完成**，`crates/mermaid` → `crates/diagram` → `crates/termdiagram` / `crates/eguidiagram`，见 `docs/mermaid-design.md`）：Markdown 预览与面板 `md`
   块里渲染 `flowchart` + `sequenceDiagram`，TUI 与 GUI 共用同一个渲染器。**不加**单独的 `diagram` / `mermaid`
   块类型：图本身就是 Markdown 围栏块，放进 `md` 块里不需要任何协议改动，还能和表格、说明文字排在一起；
   单独的块类型只会多一份解析、模型与两端渲染，而没有新能力（图没有流式追加的需求）。

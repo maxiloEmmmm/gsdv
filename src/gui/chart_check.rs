@@ -228,9 +228,9 @@ fn report(
             || (file == "-" && !text.trim_start().starts_with('{'));
         let origin =
             (file != "-").then(|| termchart::source::Origin::for_cli(std::path::Path::new(file)));
-        // ```mermaid 块交给 termdiagram 检查（解析 → 布局 → 按宽度渲染）；警告只在这里报告，预览不显示。
+        // ```mermaid 块交给 `mermaid::validate` 检查（解析 → 布局 → 按宽度渲染）；警告只在这里报告，预览不显示。
         let diagrams = if markdown {
-            termdiagram::validate::check_markdown(&text, usize::from(columns), u8::from(render))
+            mermaid::validate::check_markdown(&text, usize::from(columns), u8::from(render))
         } else {
             Vec::new()
         };

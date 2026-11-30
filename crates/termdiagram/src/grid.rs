@@ -4,8 +4,8 @@
 //! 与新线的方向位合并后再选字形，所以边与节点边框相接处自动变成 `┬`、两条线交叉变成 `┼`，
 //! 与绘制顺序无关。
 
-use crate::style::Rgb;
 use unicode_width::UnicodeWidthChar;
+use vizshape::style::Rgb;
 
 /// 宽字符的续格占位。
 pub const CONTINUATION: char = '\0';

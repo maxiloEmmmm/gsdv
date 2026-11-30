@@ -1,4 +1,4 @@
-//! 与 mermaid 参考渲染对照（参考图由 `crates/termdiagram/tools/mermaid-ref/render-refs.sh` 生成）：
+//! 与 mermaid 参考渲染对照（参考图由 `crates/mermaid/tools/mermaid-ref/render-refs.sh` 生成）：
 //!
 //! ```sh
 //! cargo run --release -p eguidiagram --features offscreen --example compare -- \
@@ -46,7 +46,7 @@ struct Args {
     baseline: Option<PathBuf>,
     shots: Vec<String>,
     worst: usize,
-    curve: Option<termdiagram::geom::Curve>,
+    curve: Option<diagram::geom::Curve>,
 }
 
 fn args() -> Args {
@@ -74,7 +74,7 @@ fn args() -> Args {
             "--baseline" => a.baseline = Some(v.into()),
             "--shots" => a.shots = list(&v),
             "--worst" => a.worst = v.parse().unwrap_or(25),
-            "--curve" => a.curve = termdiagram::geom::Curve::from_mermaid(&v),
+            "--curve" => a.curve = diagram::geom::Curve::from_name(&v),
             _ => {
                 eprintln!("unknown argument {k}");
                 std::process::exit(2);
@@ -104,12 +104,12 @@ fn tags(kind: &str, src: &str) -> Vec<String> {
     };
     add(config, "config");
     if kind == "flowchart" {
-        use termdiagram::flowchart::{Direction, EndRef};
-        use termdiagram::geom::{LineKind, Marker, NodeShape};
-        let Ok(parsed) = termdiagram::parse(src) else {
+        use diagram::flowchart::{Direction, EndRef};
+        use diagram::geom::{LineKind, Marker, Symbol};
+        let Ok(parsed) = mermaid::parse(src) else {
             return t;
         };
-        let termdiagram::Diagram::Flowchart(fc) = &parsed.diagram else {
+        let diagram::Diagram::Flowchart(fc) = &parsed.diagram else {
             return t;
         };
         let dir = match fc.direction {
@@ -138,10 +138,7 @@ fn tags(kind: &str, src: &str) -> Vec<String> {
             }) && sub,
             "subgraph-cross-edges",
         );
-        add(
-            fc.nodes.iter().any(|n| n.shape != NodeShape::Rect),
-            "shapes",
-        );
+        add(fc.nodes.iter().any(|n| n.shape != Symbol::Rect), "shapes");
         add(
             fc.edges.iter().any(|e| {
                 e.kind != LineKind::Solid
@@ -226,7 +223,7 @@ fn score_one(
     kind: &str,
     file: &Path,
     refs: &Path,
-    (shot_dir, curve): (Option<&Path>, Option<termdiagram::geom::Curve>),
+    (shot_dir, curve): (Option<&Path>, Option<diagram::geom::Curve>),
 ) -> Row {
     let name = file
         .file_stem()
@@ -244,17 +241,18 @@ fn score_one(
         row.status = "no-ref".into();
         return row;
     };
-    let mut geom = match off.layout(&src, style) {
-        Ok(g) => g,
-        Err(_) if !ref_ok => {
-            row.status = "both-reject".into();
-            return row;
-        }
-        Err(_) => {
-            row.status = "our-error".into();
-            return row;
-        }
-    };
+    let mut geom =
+        match mermaid::parse(&src).and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), style)) {
+            Ok(g) => g,
+            Err(_) if !ref_ok => {
+                row.status = "both-reject".into();
+                return row;
+            }
+            Err(_) => {
+                row.status = "our-error".into();
+                return row;
+            }
+        };
     if !ref_ok {
         row.status = "ref-reject".into();
         return row;

@@ -3,19 +3,10 @@ name = "termdiagram"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Mermaid 子集（flowchart / sequenceDiagram）：手写解析、自研分层布局、与后端无关的几何 IR、终端字符格渲染。"
-keywords = ["mermaid", "diagram", "flowchart", "terminal", "tui"]
+description = "vizshape 几何 IR 的终端后端：画成字符格（框线字符、箭头、配色），字符格文字度量。"
+keywords = ["diagram", "flowchart", "terminal", "tui"]
 categories = ["visualization", "command-line-interface"]
 
 [dependencies]
+vizshape = { path = "../vizshape" }
 unicode-width = "0.2"
-graphlayout = { path = "../graphlayout" }
-
-[[example]]
-name = "render"
-
-[[example]]
-name = "gallery"
-
-[[example]]
-name = "validate"

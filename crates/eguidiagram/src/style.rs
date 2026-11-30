@@ -1,8 +1,8 @@
 //! 配色与字体。
 
 use egui::{Color32, FontFamily};
-use termdiagram::geom::{Font, FontSize};
-use termdiagram::style::Rgb;
+use vizshape::geom::{Font, FontSize};
+use vizshape::style::Rgb;
 
 /// 图的配色。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -335,7 +335,7 @@ impl Style {
     }
 
     /// 画这张图实际用的配色：图里的主题名（[`Style::follow_diagram_theme`] 时）与 `themeVariables`。
-    pub fn palette_for(&self, geom: &termdiagram::geom::Geometry) -> Palette {
+    pub fn palette_for(&self, geom: &vizshape::geom::Geometry) -> Palette {
         let base = geom
             .theme
             .as_deref()
