@@ -1714,7 +1714,20 @@ fn parse_rotate_deg(s: &str) -> Option<f64> {
 /// 例：a = (10, 100)、b = (90, 150)、offsetY 16、connectLength1 12 →
 /// [(10, 84), (10, 72), (90, 72), (90, 134)]。
 fn connector_path(a: Pos2, b: Pos2, st: &ElemStyle, transposed: bool) -> Vec<Pos2> {
-    let n = |k: &str, d: f32| st.opts.get(k).num().map_or(d, |v| v as f32);
+    connector_points(a, b, &|k| st.opts.get(k).num(), transposed)
+}
+
+/// [`connector_path`] 的折线，样式数值由 `num` 取（标签按同一条括号线定位，见
+/// `label::place`）：`num("offsetY")` -> `Some(16.0)`，没写的键 `None`（按 0）。
+/// 例：a = (10, 100)、b = (90, 150)、offsetY 16、connectLength1 12 →
+/// [(10, 84), (10, 72), (90, 72), (90, 134)]。
+pub(crate) fn connector_points(
+    a: Pos2,
+    b: Pos2,
+    num: &dyn Fn(&str) -> Option<f64>,
+    transposed: bool,
+) -> Vec<Pos2> {
+    let n = |k: &str, d: f32| num(k).map_or(d, |v| v as f32);
     let (ox, oy) = (n("offsetX", 0.0), n("offsetY", 0.0));
     let (sox, tox) = (n("sourceOffsetX", ox), n("targetOffsetX", ox));
     let (soy, toy) = (n("sourceOffsetY", oy), n("targetOffsetY", oy));

@@ -188,7 +188,19 @@ pub fn place(
                     (at, align, baseline, rotate) = (p, a, b, rot);
                     connector = conn;
                 } else {
-                    let b = Rect::from_points(&pts);
+                    // connector：G2 的标签按画出来的括号线的包围盒定位（默认 top = 括号顶边、
+                    // 两端中间），不是两个数据点的包围盒——否则标签落在两柱之间的半空。
+                    let bracket = (&*mk.kind == "connector" && pts.len() >= 2).then(|| {
+                        let style = mk.state.opts.get("style");
+                        let defaults = theme.get("connector").get("connector");
+                        crate::shape::connector_points(
+                            pts[0],
+                            pts[pts.len() - 1],
+                            &|k| style.get(k).num().or_else(|| defaults.get(k).num()),
+                            kind.transposed,
+                        )
+                    });
+                    let b = Rect::from_points(bracket.as_deref().unwrap_or(&pts));
                     if position == "area" && el.norm.len() >= 4 {
                         let n = pts.len() / 2;
                         // 面积标签：最厚处的中点。
