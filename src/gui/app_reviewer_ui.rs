@@ -12,7 +12,7 @@ impl GsdvGuiApp {
             let available = ui.available_size();
             let scroll_to_row = self
                 .reviewer_diff_scroll_targets
-                .get_mut(self.active_workspace)
+                .get_mut(self.router.current().workspace_index)
                 .and_then(Option::take);
             let snapshot = self.reviewer_snapshot_for_paint();
             let reviewer_scripts = &self.reviewer_scripts.scripts;
@@ -26,14 +26,14 @@ impl GsdvGuiApp {
                         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                         .inner_margin(Margin::same(24))
                         .show(ui, |ui| {
-                            ui.label(muted(&format!(
+                            egui_antd::typography(ui, egui_antd::TextKind::Secondary, format!(
                                 "{} {}",
                                 i18n::text(
                                     self.app_language,
                                     "Need at least this many columns for the dense reviewer layout:",
                                 ),
                                 crate::reviewer::MIN_REVIEWER_WIDTH
-                            )));
+                            ));
                         });
                 } else {
                     let mut diff_action = crate::gui::diff_viewer::DiffViewerAction::None;
@@ -44,12 +44,19 @@ impl GsdvGuiApp {
                     let mut refresh_dirty_row = None;
                     let mut collapse_file_tree = false;
                     let mut load_more_commits = None;
-                    StripBuilder::new(ui)
+                    // Keep the four related columns in one frame; the one-point gaps draw their dividers.
+                    Frame::new()
+                        .fill(theme::border())
+                        .stroke(Stroke::new(1.0, theme::border()))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(1.0, 0.0);
+                            StripBuilder::new(ui)
                         .clip(true)
                         .cell_layout(Layout::top_down(Align::Min))
-                        .size(Size::relative(0.15).at_least(164.0).at_most(238.0))
-                        .size(Size::relative(0.125).at_least(148.0).at_most(218.0))
-                        .size(Size::relative(0.125).at_least(148.0).at_most(226.0))
+                        .size(Size::relative(0.10).at_least(106.0).at_most(166.0))
+                        .size(Size::relative(0.135).at_least(144.0).at_most(218.0))
+                        .size(Size::relative(0.125).at_least(136.0).at_most(212.0))
                         .size(Size::remainder().at_least(480.0))
                         .horizontal(|mut strip| {
                             strip.cell(|ui| {
@@ -133,13 +140,14 @@ impl GsdvGuiApp {
                                 selected_diff_row = result.selected_row;
                             });
                         });
+                    });
                     if let Some((column, row, commit_row_budget)) = clicked_reviewer_row {
                         if let Some(adapter) = self.active_reviewer_adapter_mut() {
                             let needs_load =
                                 adapter.click_row_light(column, row, commit_row_budget);
                             let snapshot = adapter.snapshot().clone();
                             if let Some(snapshot_slot) =
-                                self.reviewer_snapshots.get_mut(self.active_workspace)
+                                self.reviewer_snapshots.get_mut(self.router.current().workspace_index)
                             {
                                 *snapshot_slot = Some(snapshot);
                             }
@@ -198,6 +206,7 @@ impl GsdvGuiApp {
 }
 
 /// Events collected while painting a reviewer column.
+
 struct ReviewerStructuredColumnResult {
     /// Row clicked by the user, identified by column and row.
     clicked_row: Option<(usize, usize, usize)>,
@@ -231,34 +240,46 @@ fn reviewer_structured_column(
         collapse_file_tree: false,
         script_run_request: None,
     };
-    let row_height = 24.0;
+    let row_height = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small);
     let frame_height = ui.available_height();
     Frame::new()
         .fill(theme::bg())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::symmetric(8, 8))
+        .inner_margin(Margin::symmetric(6, 0))
         .show(ui, |ui| {
-            ui.set_min_height((frame_height - 18.0).max(80.0));
+            ui.set_min_height(frame_height.max(80.0));
             ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
             let collapse_tree = ui.ctx().input(tree_collapse_shortcut_pressed);
-            ui.horizontal(|ui| {
-                ui.label(section_label(title));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(rows.len().to_string())
-                            .size(11.0)
-                            .color(theme::muted()),
-                    );
-                });
-            });
-            ui.add_space(6.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(
+                    ui.available_width(),
+                    crate::gui::diff_viewer::reviewer_header_height(ui),
+                ),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let heading = match title {
+                        "REPOS" => "Repos",
+                        "COMMITS" => "Commits",
+                        "FILES" => "Files",
+                        "CHANGE GROUPS" => "Change groups",
+                        other => other,
+                    };
+                    egui_antd::typography(ui, egui_antd::TextKind::Strong, heading);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui_antd::typography(
+                            ui,
+                            egui_antd::TextKind::Secondary,
+                            rows.len().to_string(),
+                        );
+                    });
+                },
+            );
+            ui.add_space(2.0);
             let scroll_height = (ui.available_height() - 2.0).max(80.0);
             result.commit_row_budget = commit_row_budget(scroll_height, row_height);
             let scroll_area = if rows.iter().any(|row| row.tree.is_some()) {
-                ScrollArea::both()
+                egui_antd::AntScrollArea::both()
             } else {
-                ScrollArea::vertical()
+                egui_antd::AntScrollArea::vertical()
             };
             scroll_area
                 .id_salt(format!("reviewer-col-{column_index}-{title}"))
@@ -311,7 +332,7 @@ fn reviewer_structured_column(
                         }
                         if let Some(target) = row.script_target.as_ref() {
                             let target = ReviewerAdapter::reviewer_branch_target(target);
-                            response.context_menu(|ui| {
+                            egui_antd::context_menu(ui, &response, |ui| {
                                 reviewer_script_menu(
                                     ui,
                                     scripts,
@@ -336,32 +357,34 @@ fn reviewer_script_menu(
     action: &mut Option<ReviewerScriptRunRequest>,
     language: AppLanguage,
 ) {
-    ui.label(muted(&target.label));
-    ui.separator();
+    egui_antd::typography(ui, egui_antd::TextKind::Secondary, &target.label);
+    egui_antd::divider_with(
+        ui,
+        egui_antd::DividerOptions {
+            size: egui_antd::Size::Small,
+            ..Default::default()
+        },
+    );
 
     if let Some(error) = script_error {
-        ui.add_enabled(
-            false,
-            Button::new(i18n::text_with_arg(
-                language,
-                "Script scan failed: {error}",
-                "{error}",
-                error,
-            )),
-        );
+        ui.add_enabled_ui(false, |ui| {
+            egui_antd::menu_action(
+                ui,
+                i18n::text_with_arg(language, "Script scan failed: {error}", "{error}", error),
+            )
+        });
         return;
     }
 
     if scripts.is_empty() {
-        ui.add_enabled(
-            false,
-            Button::new(i18n::text(language, "No scripts in ~/.gsdv/reviewer")),
-        );
+        ui.add_enabled_ui(false, |ui| {
+            egui_antd::menu_action(ui, i18n::text(language, "No scripts in ~/.gsdv/reviewer"))
+        });
         return;
     }
 
     for script in scripts {
-        if ui.button(&script.label).clicked() {
+        if egui_antd::menu_action(ui, &script.label).clicked() {
             *action = Some(ReviewerScriptRunRequest {
                 script: script.clone(),
                 target: target.clone(),
@@ -384,43 +407,15 @@ fn reviewer_list_row(
     selected: bool,
     tone: GuiReviewerRowTone,
 ) -> egui::Response {
-    let row_height = 24.0;
-    let width = ui.available_width().max(80.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::click());
-    let fill = if selected {
-        theme::primary_soft()
-    } else if response.hovered() {
-        theme::hover()
-    } else {
-        theme::transparent()
-    };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    }
-
-    let label_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 8.0, rect.top()),
-        egui::pos2(
-            rect.right() - if selected { 22.0 } else { 6.0 },
-            rect.bottom(),
-        ),
-    );
-    ui.painter().with_clip_rect(label_rect).text(
-        egui::pos2(label_rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
+    egui_antd::tree_item(
+        ui,
         label,
-        egui::TextStyle::Body.resolve(ui.style()),
-        reviewer_row_text_color(tone),
-    );
-    if selected {
-        ui.painter().circle_filled(
-            egui::pos2(rect.right() - 13.0, rect.center().y),
-            3.0,
-            theme::primary(),
-        );
-    }
-    response
+        egui_antd::TreeItemOptions {
+            selected,
+            color: Some(reviewer_row_text_color(tone)),
+            ..Default::default()
+        },
+    )
 }
 
 fn reviewer_row_text_color(tone: GuiReviewerRowTone) -> Color32 {

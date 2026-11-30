@@ -62,6 +62,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
+#[path = "app_overlay.rs"]
+mod app_overlay;
+use app_overlay::{AppLayer, LayerKind, ScopedLayer};
+
 #[path = "app_dialogs.rs"]
 mod app_dialogs;
 
@@ -146,6 +150,10 @@ mod app_screenshot;
 #[path = "app_terminal_ui.rs"]
 mod app_terminal_ui;
 
+#[path = "app_router.rs"]
+mod app_router;
+use app_router::AppRoute;
+
 #[path = "app_workspace.rs"]
 mod app_workspace;
 
@@ -165,8 +173,8 @@ mod app_workflow_columns;
 use app_input::{agent_tab_own_shortcut_pressed, read_reviewer_command, read_ui_command};
 
 const SCREENSHOT_REQUEST_FILE: &str = "capture.request";
-const WORKSPACE_RAIL_WIDTH: f32 = 184.0;
-const COMPACT_WORKSPACE_RAIL_WIDTH: f32 = 58.0;
+const WORKSPACE_RAIL_WIDTH: f32 = 152.0;
+const COMPACT_WORKSPACE_RAIL_WIDTH: f32 = 36.0;
 /// Outline 折叠后与 Agent col 相同的恢复条宽度。
 const COLLAPSED_OUTLINE_WIDTH: f32 = 28.0;
 const RAIL_EDGE_INSET: f32 = 2.0;
@@ -293,6 +301,7 @@ pub fn run() -> eframe::Result<()> {
             apply_runtime_fonts(&cc.egui_ctx, &font_settings);
             let mut app =
                 GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
+            i18n::apply_component_locale(&cc.egui_ctx, app.app_language);
             app.attach_frontend_runtime(&cc.egui_ctx);
             app.start_chart_gpu(cc.wgpu_render_state.as_ref());
             Ok(Box::new(app))
@@ -459,12 +468,14 @@ struct WorkflowAgentSidecarSaveState {
 }
 
 struct GsdvGuiApp {
-    active_workspace: usize,
+    /// 当前完整页面与前进、后退历史。
+    router: uiloop::Router<AppRoute>,
+    /// Active overlay instances in opening order.
+    overlays: uiloop::OverlayStack<ScopedLayer>,
     workspaces: Vec<WorkspaceViewData>,
     reviewer_adapters: Vec<Option<ReviewerAdapter>>,
     /// Reviewer adapter 暂时离开 UI 线程时保留的最后可绘制快照。
     reviewer_snapshots: Vec<Option<crate::reviewer::app::GuiReviewerSnapshot>>,
-    reviewer_dialogs: Vec<Option<ReviewerDialog>>,
     reviewer_diff_scroll_targets: Vec<Option<usize>>,
     /// Reviewer diff 行的本地视觉选中覆盖。
     reviewer_diff_selected_rows: Vec<Option<usize>>,
@@ -475,28 +486,22 @@ struct GsdvGuiApp {
     active_agent_slots: Vec<AgentSlotId>,
     /// 每个 workspace 的 Agent Busy 无输出守护状态。
     agent_busy_watchdogs: Vec<BTreeMap<AgentSlotId, AgentBusyWatchdogState>>,
-    workspace_terminal_drawers: Vec<bool>,
-    reviewer_helix_drawers: Vec<bool>,
     pending_agent_theme_restarts: Vec<Option<Instant>>,
     documents: Vec<DocumentState>,
     /// GUI/TUI 共用的本地图片解码与纹理缓存。
     local_images: local_image::LocalImageStore,
     /// Live Panel：每个 workspace 的面板与生产者连接（运行时状态，不持久化）。
     panels: crate::gui::panel::host::PanelHost,
+    /// Modal fallback for each requested split layout at the current window size.
+    panel_modal_fit: app_panel::PanelModalFit,
     /// GUI 面板派生状态（图表、md 解析、log 排版缓存）。
     live_panel_view: crate::gui::live_panel::LivePanelView,
     /// md 文件监听任务的停止标记：(workspace, panel, file) -> stop。
     panel_file_watches: BTreeMap<(PathBuf, String, PathBuf), Arc<AtomicBool>>,
-    /// socket 图片展示请求形成的顶层内存画廊。
-    image_gallery: local_image::ImageGalleryState,
-    app_dialogs: Vec<Option<AppDialog>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
     pending_workflow_agent_binding: Option<(usize, WorkflowAgentBinding)>,
     /// 按 workspace 与 sidecar 合并的 Workflow Agent 后台写队列。
     workflow_agent_sidecar_saves: BTreeMap<(usize, PathBuf), WorkflowAgentSidecarSaveState>,
-    /// quick workflow modal 上方的二级确认框，按 workspace 隔离。
-    workflow_quick_overlay_dialogs: Vec<Option<AppDialog>>,
-    global_app_dialog: Option<AppDialog>,
     /// 每个 workspace 最近一次绘制出的 outline tree 区域。
     outline_tree_rects: Vec<Option<Rect>>,
     /// 每个 workspace 的 outline 是否只显示收藏项。
@@ -511,17 +516,14 @@ struct GsdvGuiApp {
     markdown_diff_paste_since_ms: u128,
     /// Last successful translation eligible for Cmd/Alt+N replacement.
     last_agent_input_translation: Option<AgentInputTranslation>,
-    /// Non-modal translation popup shown above the Agent input.
-    agent_input_translation_popup: Option<AgentInputTranslationPopup>,
     /// Last painted active Agent terminal rectangle.
     active_agent_terminal_rect: Option<Rect>,
     /// Active auto-translation debounce state for the Agent input.
     agent_input_translation_watch: Option<AgentInputTranslationWatch>,
     /// Agent translation requests currently running in the background.
-    agent_input_translation_in_flight: BTreeSet<(usize, AgentSlotId)>,
+    agent_input_translation_in_flight: BTreeMap<(usize, AgentSlotId), uiloop::OverlayId>,
     /// Cached Codex client for quick Agent input translation.
     agent_input_translation_client: Option<AgentInputTranslationClientCache>,
-    toasts: Vec<Toast>,
     screenshot_sequence: u64,
     last_screenshot_path: Option<PathBuf>,
     theme_mode: theme::ThemeMode,
@@ -538,8 +540,6 @@ struct GsdvGuiApp {
     spotlight_next_stopped_order: u64,
     /// First sorted Agent observed by rank mode before the latest ordering change.
     spotlight_leader_agent_id: Option<String>,
-    /// Whether the app is rendering the cross-workspace spotlight browser.
-    spotlight_mode: bool,
     /// Whether spotlight keeps only its compact Agent selector strip visible.
     spotlight_sidebar_collapsed: bool,
     /// Theme restored when spotlight mode exits after forcing its dark surface.
@@ -611,8 +611,6 @@ struct GsdvGuiApp {
     helix_binary_check_in_flight: bool,
     /// 等待 Helix binary 可用性结果的打开请求。
     pending_helix_open_request: Option<HelixOpenRequest>,
-    /// 后台输出分类完成后等待 TUI 消费的视图导航。
-    pending_tui_navigation: Option<tui_runtime::TuiNavigationRequest>,
     /// render 或 input route 请求加载的 reviewer adapter。
     pending_reviewer_loads: BTreeSet<usize>,
     /// 当前正在后台构建的 reviewer adapter。
@@ -984,7 +982,6 @@ impl GsdvGuiApp {
         }
         let reviewer_adapters = (0..value.workspaces.len()).map(|_| None).collect();
         let reviewer_snapshots = (0..value.workspaces.len()).map(|_| None).collect();
-        let reviewer_dialogs = (0..value.workspaces.len()).map(|_| None).collect();
         let reviewer_diff_scroll_targets = (0..value.workspaces.len()).map(|_| None).collect();
         let reviewer_diff_selected_rows = (0..value.workspaces.len()).map(|_| None).collect();
         let terminal_hosts = (0..value.workspaces.len())
@@ -997,8 +994,6 @@ impl GsdvGuiApp {
         let agent_busy_watchdogs = (0..value.workspaces.len())
             .map(|_| BTreeMap::from([(AgentSlotId::Main, AgentBusyWatchdogState::default())]))
             .collect();
-        let workspace_terminal_drawers = (0..value.workspaces.len()).map(|_| false).collect();
-        let reviewer_helix_drawers = (0..value.workspaces.len()).map(|_| false).collect();
         let pending_agent_theme_restarts = (0..value.workspaces.len()).map(|_| None).collect();
         let documents = value
             .workspaces
@@ -1008,8 +1003,6 @@ impl GsdvGuiApp {
                 ..DocumentState::default()
             })
             .collect();
-        let app_dialogs = (0..value.workspaces.len()).map(|_| None).collect();
-        let workflow_quick_overlay_dialogs = (0..value.workspaces.len()).map(|_| None).collect();
         let outline_tree_rects = (0..value.workspaces.len()).map(|_| None).collect();
         let outline_favorites_only = (0..value.workspaces.len()).map(|_| false).collect();
         let outline_panel_tabs = (0..value.workspaces.len())
@@ -1028,31 +1021,29 @@ impl GsdvGuiApp {
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
         let mut app = Self {
-            active_workspace: value.active_workspace,
+            overlays: uiloop::OverlayStack::new(),
+            router: uiloop::Router::new(AppRoute::remembered(
+                value.active_workspace,
+                &value.workspaces,
+            )),
             workspaces: value.workspaces,
             reviewer_adapters,
             reviewer_snapshots,
-            reviewer_dialogs,
             reviewer_diff_scroll_targets,
             reviewer_diff_selected_rows,
             terminal_hosts,
             recent_agent_helix_targets,
             active_agent_slots,
             agent_busy_watchdogs,
-            workspace_terminal_drawers,
-            reviewer_helix_drawers,
             pending_agent_theme_restarts,
             documents,
             local_images: local_image::LocalImageStore::default(),
             panels: crate::gui::panel::host::PanelHost::default(),
+            panel_modal_fit: Default::default(),
             live_panel_view: crate::gui::live_panel::LivePanelView::default(),
             panel_file_watches: BTreeMap::new(),
-            image_gallery: local_image::ImageGalleryState::default(),
-            app_dialogs,
             pending_workflow_agent_binding: None,
             workflow_agent_sidecar_saves: BTreeMap::new(),
-            workflow_quick_overlay_dialogs,
-            global_app_dialog: None,
             outline_tree_rects,
             outline_favorites_only,
             outline_panel_tabs,
@@ -1060,12 +1051,10 @@ impl GsdvGuiApp {
             memo_save_errors,
             markdown_diff_paste_since_ms: u128::from(current_unix_millis()),
             last_agent_input_translation: None,
-            agent_input_translation_popup: None,
             active_agent_terminal_rect: None,
             agent_input_translation_watch: None,
-            agent_input_translation_in_flight: BTreeSet::new(),
+            agent_input_translation_in_flight: BTreeMap::new(),
             agent_input_translation_client: None,
-            toasts: Vec::new(),
             screenshot_sequence: 0,
             last_screenshot_path: None,
             theme_mode: theme::current_mode(),
@@ -1076,7 +1065,6 @@ impl GsdvGuiApp {
             spotlight_stopped_order: BTreeMap::new(),
             spotlight_next_stopped_order: 0,
             spotlight_leader_agent_id: None,
-            spotlight_mode: false,
             spotlight_sidebar_collapsed: false,
             spotlight_return_theme: None,
             app_fullscreen: false,
@@ -1116,7 +1104,6 @@ impl GsdvGuiApp {
             pending_outline_refreshes: BTreeSet::new(),
             helix_binary_check_in_flight: false,
             pending_helix_open_request: None,
-            pending_tui_navigation: None,
             pending_reviewer_loads: BTreeSet::new(),
             reviewer_loads_in_flight: BTreeSet::new(),
             reviewer_adapter_tasks_in_flight: BTreeSet::new(),
@@ -1166,9 +1153,13 @@ impl GsdvGuiApp {
     }
 }
 
+/// 全局浮层栈持有的一条短提示，例如保存成功后显示四秒。
 struct Toast {
+    /// 展示给用户的提示文字。
     message: String,
+    /// 状态圆点与边框使用的语义色。
     color: Color32,
+    /// 消费显示事件的时刻，用于计算这个实例的到期时间。
     created_at: Instant,
 }
 
@@ -1185,13 +1176,6 @@ struct AgentInputTranslation {
     source_has_images: bool,
     /// Natural English translation returned by the AI backend.
     text: String,
-}
-
-/// Floating Agent input translation helper shown above the Agent composer.
-#[derive(Clone)]
-struct AgentInputTranslationPopup {
-    /// Popup body text.
-    message: String,
 }
 
 /// Lightweight watch state for auto-triggering Agent input translation.
@@ -1285,6 +1269,8 @@ struct DocumentState {
     /// 正在后台加载的目标 Markdown，用于避免点击时出现半切换状态。
     loading_path: Option<PathBuf>,
     text: String,
+    /// 当前文档的选区、撤销历史和输入法组合，随 workspace 保留。
+    editor: egui_kit::components::markdown_editor::MarkdownEditorState,
     saved_text: String,
     /// `is_dirty` 的缓存（键：两段文本的地址与长度）。底栏每帧都问一次，大文档（几十 MB）逐字节比较要
     /// 好几毫秒；文本可能原地改动的地方（编辑器、放弃修改、加载）调用 `invalidate_dirty`。
@@ -1772,30 +1758,16 @@ enum FsWatchAppEvent {
     WatcherError(String),
 }
 
+/// 通知内容与滚动状态。例如收到脚本输出后将日志滚到末尾。
 #[derive(Default)]
 struct NotificationCenter {
-    open: bool,
+    /// 只保存最近的通知行。
     lines: VecDeque<String>,
+    /// 下次绘制时将最新通知滚入视野。
     scroll_to_bottom: bool,
 }
 
 impl NotificationCenter {
-    fn open(&mut self) {
-        self.open = true;
-        self.scroll_to_bottom = true;
-    }
-
-    fn toggle(&mut self) {
-        self.open = !self.open;
-        if self.open {
-            self.scroll_to_bottom = true;
-        }
-    }
-
-    fn close(&mut self) {
-        self.open = false;
-    }
-
     fn clear(&mut self) {
         self.lines.clear();
         self.scroll_to_bottom = true;
@@ -1823,6 +1795,29 @@ struct ReviewerScript {
 /// 非渲染业务副作用不要塞进这里；例如 store 持久化只标 dirty，
 /// 由独立 writer 合并处理。
 enum AppEvent {
+    /// Change the desktop layout in drain, e.g. choose Spotlight from the rail.
+    SetSpotlight(bool),
+    /// Reorder the Spotlight list in drain, as a leader change can navigate to another workspace.
+    SetSpotlightRank(bool),
+    /// Select the Spotlight entry that generated the click, even after rail indices shift.
+    SelectSpotlightAgent {
+        /// Workspace root at the time of the click.
+        workspace: PathBuf,
+        /// Agent row or subagent in that workspace.
+        slot: AgentSlotId,
+        /// Optional action selected from the same row's menu.
+        action: Option<AgentTabAction>,
+    },
+    /// Show or release the held-Alt actions in fullscreen or Spotlight.
+    SetWorkspaceActionsVisible(bool),
+    /// Close the instance identified at the time of input.
+    CloseOverlay(uiloop::OverlayId),
+    /// Move within the image viewer that received the original keyboard or pointer action.
+    MoveImageGallery(uiloop::OverlayId, isize),
+    /// Resize the originating image gallery from its bottom corner.
+    ResizeImageGallery(uiloop::OverlayId, Vec2),
+    /// Apply an edit or action to its originating dialog.
+    DialogAction(uiloop::OverlayId, app_dialogs::DialogAction),
     /// TUI 前端的终端输入（键盘、鼠标、粘贴、尺寸变化）。
     ///
     /// 由 TUI 输入监听线程投递，TUI 事件循环在交给 `handle_app_event` 之前自己消费；
@@ -1997,8 +1992,18 @@ enum AppEvent {
     },
     /// Recent Markdown diff context prepared for the active Agent input.
     MarkdownDiffPromptBuilt { result: Result<String, String> },
+    /// Translate the captured draft after idle detection, e.g. an unchanged Agent draft.
+    TranslateIdleAgentDraft {
+        workspace_index: usize,
+        agent_slot: AgentSlotId,
+        text: String,
+    },
+    /// Clear the presentation which belonged to an edited or submitted Agent draft.
+    DismissAgentTranslation(uiloop::OverlayId),
     /// Current Agent input translated by the configured AI backend.
     AgentInputTranslationFinished {
+        /// Identifies the original preview across workspace and draft switches.
+        popup_id: uiloop::OverlayId,
         workspace_index: usize,
         agent_slot: AgentSlotId,
         source_text: String,
@@ -2121,6 +2126,15 @@ enum AppEvent {
     Notification(String),
     /// input runtime 解析出的 UI 命令。
     InputUiCommand(UiCommand),
+    /// 鼠标侧键请求全局历史导航，例如前侧键前进一页。
+    NavigateHistory {
+        /// true 前进，false 后退。
+        forward: bool,
+    },
+    /// 点击工作区控件产生的动作；路径标识绘制该控件时的工作区。
+    WorkspaceAction(PathBuf, WorkspaceAction),
+    /// 切换全局工作区过滤器，必要时导航到首个可见工作区。
+    ToggleWorkspaceFocusFilter,
     /// input runtime 解析出的 reviewer diff 动作。
     InputReviewerDiffAction(crate::gui::diff_viewer::DiffViewerAction),
     /// input runtime 解析出的 terminal 输入字节。
@@ -2156,16 +2170,28 @@ enum AppEvent {
     SyncTerminalEventRepaintFlags,
     /// 处理 busy agent watchdog 截止时间。
     ProcessAgentBusyWatchdogs,
+    /// 用户手动重启工作计时，例如点击工作台 Reset。
+    StartPomodoroWork,
+    /// 用户手动开始休息，例如点击工作台 Rest。
+    StartPomodoroRest,
+    /// 更新 GUI 猫的位置和提示文字，例如 33ms 到期 -> 生成下一帧。
+    AdvancePomodoroAnimation,
     /// 推进番茄钟状态。
     ProcessPomodoroState,
     /// 派发外置工具扫描、刷新和 action 后续工作。
     ProcessExtraTools,
-    /// 移除已过期的 toast（到期由 `enqueue_update_events` 检查）。
-    ExpireToasts,
+    /// 提示在 drain 时创建，例如保存操作完成后显示消息。
+    ShowToast(String, Color32),
+    /// 到期后按实例移除提示，例如先打开的保存提示先消失。
+    ExpireToast(uiloop::OverlayId),
     /// 外部 hook 通过 socket/pipe 投递的数据。
     ExternalHook(hook::ExternalHookEvent),
     /// Live Panel：连接、事件批、断开、后台结果与用户操作。
     Panel(crate::gui::panel::host::PanelAppEvent),
+    /// Geometry thresholds changed after laying out the GUI workspace.
+    LivePanelFit(app_panel::PanelModalFit),
+    /// A command addressed to a particular open panel modal.
+    LivePanelCommand(uiloop::OverlayId, crate::gui::panel::host::PanelUiCommand),
     /// GUI Live Panel 派生状态：后台结果与绘制收集的交互。
     LivePanelView(crate::gui::live_panel::LivePanelViewEvent),
 }
@@ -2188,22 +2214,12 @@ struct InputRuntimeRequest {
     center_mode: CenterMode,
     /// app 是否处于 F11 全屏模式。
     app_fullscreen: bool,
-    /// app modal dialog 是否打开。
-    active_app_dialog_open: bool,
-    /// 外置工具 modal 是否打开。
-    extra_tools_open: bool,
+    /// 输入发生时接收键盘的浮层实例。例如确认框上方有 Toast 时仍指向确认框。
+    input_layer: Option<(uiloop::OverlayId, LayerKind)>,
     /// workflow quick modal 是否打开。
     workflow_quick_dialog_open: bool,
     /// 当前 app modal 是否为 Agent 输入翻译弹窗。
     agent_translation_dialog_open: bool,
-    /// reviewer modal dialog 是否打开。
-    active_reviewer_dialog_open: bool,
-    /// notification drawer 是否打开。
-    notifications_open: bool,
-    /// workspace terminal drawer 是否打开。
-    workspace_terminal_open: bool,
-    /// reviewer helix drawer 是否打开。
-    reviewer_helix_open: bool,
     /// 基础 outline 面板是否在当前 route 可见。
     outline_visible: bool,
     /// 最近访问 Markdown modal 当前是否打开。
@@ -2585,7 +2601,7 @@ impl DocumentState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum AppDialog {
     RecentMarkdownOutline {
         nodes: Vec<OutlineNode>,
@@ -2731,7 +2747,7 @@ enum AppDialog {
 }
 
 /// workflow 删除确认弹窗中的删除目标。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum WorkflowDeleteTarget {
     /// 删除整个 project 目录。
     Project {
@@ -2764,12 +2780,14 @@ enum OutlineFavoriteScope {
     Workspace,
 }
 
-enum WorkspaceRailAction {
-    Switch(usize),
-    ToggleFocus(usize),
-    Close(usize),
-    ToggleFocusFilter,
-    ChangeDirectory(usize),
+/// 工作区控件提交给 drain 的操作，例如点击 Md 页签进入编辑器。
+enum WorkspaceAction {
+    Switch,
+    ToggleFocus,
+    Close,
+    ChangeDirectory,
+    SetMode(CenterMode),
+    ExitReviewer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2900,7 +2918,7 @@ enum AgentTabAction {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum ReviewerDialog {
     Message {
         title: String,
@@ -3030,7 +3048,7 @@ impl eframe::App for GsdvGuiApp {
         self.process_workspace_store_writer(&ctx);
         self.sync_live_panel_view();
         self.paint_update_frame(ui);
-        self.process_agent_input_translation_auto_trigger(&ctx);
+        self.process_agent_input_translation_auto_trigger();
         self.finish_update_frame(&ctx);
         self.frame_stats
             .end_frame(&ctx, ui_started_at.elapsed(), self.last_paint_gate_wait);
@@ -3052,8 +3070,10 @@ impl GsdvGuiApp {
         let paint_started_at = Instant::now();
         self.render_dirty = false;
         self.rendering_frame = true;
+        // Only a composer painted during this pass can anchor its translation.
+        self.active_agent_terminal_rect = None;
 
-        if self.spotlight_mode {
+        if self.router.current().spotlight {
             let mut exit_requested = false;
             Panel::bottom("window_bottombar")
                 .exact_size(BOTTOM_BAR_HEIGHT)
@@ -3078,15 +3098,8 @@ impl GsdvGuiApp {
                 .frame(Frame::new().fill(Color32::from_rgb(0x0B, 0x10, 0x16)))
                 .show(root, |ui| self.spotlight_agent_surface(ui));
             if exit_requested {
-                self.exit_spotlight_mode(ctx);
+                self.queue_app_event(AppEvent::SetSpotlight(false));
             }
-            if ctx.input(|input| input.modifiers.alt) {
-                self.fullscreen_workspace_action_overlay(ctx);
-            }
-            self.app_dialog(ctx);
-            self.agent_input_translation_popup(ctx);
-            self.toast_overlay(ctx);
-            self.bottom_bar_overlay(ctx);
         } else {
             Panel::bottom("window_bottombar")
                 .exact_size(BOTTOM_BAR_HEIGHT)
@@ -3104,14 +3117,14 @@ impl GsdvGuiApp {
                     .frame(panel_frame())
                     .show(root, |ui| self.workspace_rail(ui));
 
-                if should_show_outline_panel(self.current_workspace()) {
+                if !self.workspaces.is_empty() && self.router.current().route == Route::Workspace {
                     let outline_collapsed = self
                         .current_workspace()
                         .is_some_and(|workspace| workspace.outline_panel_collapsed);
                     let outline_width = if outline_collapsed {
                         COLLAPSED_OUTLINE_WIDTH
                     } else {
-                        272.0
+                        184.0
                     };
                     let frame = if outline_collapsed {
                         collapsed_outline_panel_frame()
@@ -3128,22 +3141,11 @@ impl GsdvGuiApp {
             CentralPanel::default()
                 .frame(panel_frame())
                 .show(root, |ui| self.center_panel(ui));
-
-            self.workspace_terminal_overlay(ctx);
-            self.reviewer_helix_overlay(ctx);
-            self.notification_overlay(ctx);
-            self.extra_tools_dialog(ctx);
-            self.app_dialog(ctx);
-            self.reviewer_dialog(ctx);
-            self.agent_input_translation_popup(ctx);
-            self.pomodoro_work_peek_overlay(ctx);
-            self.pomodoro_cat_overlay(ctx);
-            self.toast_overlay(ctx);
-            self.bottom_bar_overlay(ctx);
         }
 
-        self.image_gallery_overlay(ctx);
-
+        self.paint_layers(ctx);
+        self.toast_overlay(ctx);
+        self.bottom_bar_overlay(ctx);
         self.rendering_frame = false;
         crate::gui::perf_log::duration_us("app.paint_frame_us", paint_started_at.elapsed());
     }
@@ -3166,11 +3168,12 @@ impl GsdvGuiApp {
     }
 
     fn current_workspace(&self) -> Option<&WorkspaceViewData> {
-        self.workspaces.get(self.active_workspace)
+        self.workspaces.get(self.active_workspace())
     }
 
     fn current_workspace_mut(&mut self) -> Option<&mut WorkspaceViewData> {
-        self.workspaces.get_mut(self.active_workspace)
+        self.workspaces
+            .get_mut(self.router.current().workspace_index)
     }
 
     /// Returns the configured lower bound between application-driven frames.
@@ -3273,11 +3276,10 @@ impl GsdvGuiApp {
 
     /// 判断番茄钟状态机是否需要进入事件队列。
     fn pomodoro_state_event_due(&self) -> bool {
-        if !self.runtime_settings.pomodoro_enabled {
-            return false;
-        }
-        self.next_pomodoro_state_delay()
-            .is_some_and(|delay| delay.is_zero())
+        self.desired_pomodoro_overlay() != self.current_pomodoro_overlay()
+            || self
+                .next_pomodoro_state_delay()
+                .is_some_and(|delay| delay.is_zero())
     }
 
     /// 返回番茄钟状态机的最近截止时间，不包含纯动画帧。
@@ -3379,38 +3381,25 @@ impl GsdvGuiApp {
         }
         let key = (watch.workspace_index, watch.agent_slot.clone());
         self.agent_input_translation_in_flight
-            .contains(&key)
+            .contains_key(&key)
             .then_some(AGENT_INPUT_TRANSLATION_IDLE_DEBOUNCE)
     }
 
-    /// 返回 toast 过期的最近时间，避免过期 UI 残留。
+    /// 安排最早提示的过期唤醒，例如两条提示剩余 1 秒、3 秒时返回 1 秒。
     fn next_toast_expiration_delay(&self) -> Option<Duration> {
-        let now = Instant::now();
-        self.toasts
-            .iter()
-            .map(|toast| {
-                app_notifications::TOAST_LIFETIME
-                    .saturating_sub(now.duration_since(toast.created_at))
-            })
-            .min()
+        // 每个 Toast 的寿命相同，按打开顺序遍历时首项即最早到期。
+        let (_, first) = self.toasts().next()?;
+        Some(app_notifications::TOAST_LIFETIME.saturating_sub(first.created_at.elapsed()))
     }
 
+    /// 查找活动工作区的终端抽屉，例如切换到无抽屉的工作区 -> false。
     fn workspace_terminal_drawer_is_open(&self) -> bool {
-        self.current_workspace().is_some()
-            && self
-                .workspace_terminal_drawers
-                .get(self.active_workspace)
-                .copied()
-                .unwrap_or(false)
+        self.layer(LayerKind::Terminal).is_some()
     }
 
+    /// 查找活动工作区的 Helix 抽屉，例如打开 diff 的文件 -> true。
     fn reviewer_helix_drawer_is_open(&self) -> bool {
-        self.current_workspace().is_some()
-            && self
-                .reviewer_helix_drawers
-                .get(self.active_workspace)
-                .copied()
-                .unwrap_or(false)
+        self.layer(LayerKind::Helix).is_some()
     }
 }
 

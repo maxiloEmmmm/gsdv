@@ -5,7 +5,7 @@
 //! batch_end 里 `push_rows`，渲染按尺寸 + 数据版本缓存。
 
 use super::*;
-use crate::gui::panel::host::{PanelAppEvent, PanelUiCommand};
+use crate::gui::panel::host::PanelUiCommand;
 use crate::gui::panel::model::{BlockBuffer, Lifecycle, Panel, PanelBlock, status_label};
 use crate::gui::panel::protocol::{BlockKind, PanelLayout, RunState, StepState, Tone};
 use crate::gui::panel::sync::{
@@ -79,16 +79,25 @@ pub(super) fn resolve_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind 
     }
 }
 
+/// Resolve a split request against the terminal size. Example: a short split opens as a modal.
+fn placement_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind {
+    let kind = resolve_kind(layout, area);
+    let kind = if kind == PlacementKind::Right && area.width < 60 {
+        PlacementKind::Bottom
+    } else {
+        kind
+    };
+    if kind == PlacementKind::Bottom && area.height < 14 {
+        PlacementKind::Modal
+    } else {
+        kind
+    }
+}
+
 /// 计算面板摆放。`area` 是 Agent 视图主体，`screen` 是整个终端（modal 居中用）。
 pub(super) fn placement(panel: &Panel, area: TuiRect, screen: (u16, u16)) -> PanelPlacement {
-    let mut kind = resolve_kind(panel.layout(), area);
+    let kind = placement_kind(panel.layout(), area);
     let fraction = panel.user_split.unwrap_or(DEFAULT_SPLIT);
-    if kind == PlacementKind::Right && area.width < 60 {
-        kind = PlacementKind::Bottom;
-    }
-    if kind == PlacementKind::Bottom && area.height < 14 {
-        kind = PlacementKind::Modal;
-    }
     match kind {
         PlacementKind::Right => {
             let width = ((f32::from(area.width) * fraction).round() as u16)
@@ -1489,7 +1498,10 @@ impl PanelView {
 /// 把面板 UI 命令投递到唯一事件队列。
 pub(super) fn queue_panel_commands(app: &GsdvGuiApp, commands: Vec<PanelUiCommand>) {
     for command in commands {
-        app.queue_app_event(AppEvent::Panel(PanelAppEvent::Ui(command)));
+        app.queue_app_event(GsdvGuiApp::live_panel_command_event(
+            app.layer_id(LayerKind::LivePanel),
+            command,
+        ));
     }
 }
 
@@ -1514,13 +1526,21 @@ impl TuiState {
 
     fn active_workspace_key(app: &GsdvGuiApp) -> String {
         app.workspaces
-            .get(app.active_workspace)
+            .get(app.active_workspace())
             .map(|workspace| workspace.path.display().to_string())
             .unwrap_or_default()
     }
 
     /// batch_end：模型变化、流式图表、时长时钟。
-    pub(super) fn sync_live_panel(&mut self, app: &GsdvGuiApp) {
+    pub(super) fn sync_live_panel(&mut self, app: &mut GsdvGuiApp) {
+        let area = self.live_panel_area();
+        let modal = |layout| placement_kind(layout, area) == PlacementKind::Modal;
+        app.panel_modal_fit = app_panel::PanelModalFit {
+            auto: modal(PanelLayout::Auto),
+            right: modal(PanelLayout::Right),
+            bottom: modal(PanelLayout::Bottom),
+        };
+        app.sync_live_panel_overlay();
         let workspace = Self::active_workspace_key(app);
         let panel = app
             .active_workspace_panels()
@@ -1606,8 +1626,21 @@ impl TuiState {
         next
     }
 
-    /// 绘制前台面板（Agent 视图分屏；modal 覆盖任意视图）。
+    /// Paint the docked panel below the overlay stack. Example: a right-hand chart beside Agent.
     pub(super) fn draw_live_panel(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
+        self.draw_panel_placement(frame, app, false);
+    }
+
+    /// Paint a live panel at its position in the overlay stack, e.g. below a confirmation.
+    pub(super) fn draw_live_panel_modal(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp) {
+        self.draw_panel_placement(frame, app, true);
+    }
+
+    /// Render the matching placement pass, using the stack as modal owner.
+    fn draw_panel_placement(&mut self, frame: &mut [RenderLine], app: &GsdvGuiApp, modal: bool) {
+        if modal != app.layer(LayerKind::LivePanel).is_some() {
+            return;
+        }
         let visible = app
             .active_workspace_panels()
             .and_then(|panels| panels.visible().map(|panel| (panels, panel)));
@@ -1617,7 +1650,7 @@ impl TuiState {
             return;
         };
         let place = placement(panel, self.live_panel_area(), self.size);
-        if place.kind != PlacementKind::Modal && self.main_view != TuiMainView::Agents {
+        if place.kind != PlacementKind::Modal && app.tui_page() != TuiMainView::Agents {
             self.panel_view.drawn = None;
             self.panel_view.hits.clear();
             return;
@@ -1641,7 +1674,7 @@ impl TuiState {
         let active = app
             .active_workspace_panels()
             .and_then(|panels| panels.active());
-        let kind = active.map(|panel| resolve_kind(panel.layout(), self.live_panel_area()));
+        let kind = active.map(|panel| placement_kind(panel.layout(), self.live_panel_area()));
         let Some(action) = panel_key(key, active, kind, self.panel_view.view_rows) else {
             return false;
         };

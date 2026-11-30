@@ -10,33 +10,31 @@ use std::thread;
 pub(super) const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 
 impl GsdvGuiApp {
-    /// 移除已过期的 toast；只在 `AppEvent::ExpireToasts` 中调用，绘制路径不修改列表。
-    pub(super) fn expire_toasts(&mut self, now: Instant) {
-        let before = self.toasts.len();
-        self.toasts
-            .retain(|toast| now.duration_since(toast.created_at) < TOAST_LIFETIME);
-        if self.toasts.len() != before {
-            self.request_app_repaint();
-        }
+    /// 遍历所有全局提示，例如按打开顺序取得「已保存」及其超时关闭标识。
+    pub(super) fn toasts(&self) -> impl DoubleEndedIterator<Item = (uiloop::OverlayId, &Toast)> {
+        self.overlays
+            .iter()
+            .filter_map(|(id, entry)| match &entry.layer {
+                AppLayer::Toast(toast) => Some((id, toast)),
+                _ => None,
+            })
     }
 
-    pub(super) fn push_toast(&mut self, message: impl Into<String>, color: Color32) {
-        self.toasts.push(Toast {
-            message: message.into(),
-            color,
-            created_at: Instant::now(),
-        });
+    /// 提交提示给 drain，例如保存按钮点击后显示「已保存」。
+    pub(super) fn push_toast(&self, message: impl Into<String>, color: Color32) {
+        self.queue_app_event(AppEvent::ShowToast(message.into(), color));
     }
 
     pub(super) fn open_notifications(&mut self) {
-        if !self.notifications.open {
+        if self.layer(LayerKind::Notifications).is_none() {
             self.notification_return_context = self.capture_notification_return_context();
+            self.set_layer(LayerKind::Notifications, Some(AppLayer::Notifications));
         }
-        self.notifications.open();
+        self.notifications.scroll_to_bottom = true;
     }
 
     pub(super) fn toggle_notifications(&mut self) {
-        if self.notifications.open {
+        if self.layer(LayerKind::Notifications).is_some() {
             self.close_notifications_restoring_route();
         } else {
             self.open_notifications();
@@ -44,12 +42,12 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn close_notifications_without_restore(&mut self) {
-        self.notifications.close();
+        self.set_layer(LayerKind::Notifications, None);
         self.notification_return_context = None;
     }
 
     pub(super) fn close_notifications_restoring_route(&mut self) {
-        self.notifications.close();
+        self.set_layer(LayerKind::Notifications, None);
         let Some(context) = self.notification_return_context.take() else {
             return;
         };
@@ -59,7 +57,7 @@ impl GsdvGuiApp {
     pub(super) fn capture_notification_return_context(&self) -> Option<NotificationReturnContext> {
         let workspace = self.current_workspace()?;
         Some(NotificationReturnContext {
-            workspace_index: self.active_workspace,
+            workspace_index: self.active_workspace(),
             route: workspace.route,
             center_mode: workspace.center_mode,
             previous_center_mode: workspace.previous_center_mode,
@@ -75,28 +73,18 @@ impl GsdvGuiApp {
         if context.workspace_index >= self.workspaces.len() {
             return;
         }
-        self.active_workspace = context.workspace_index;
+        self.activate_workspace_route(context.workspace_index);
+        self.replace_workspace_page(context.workspace_index, context.route, context.center_mode);
         if let Some(workspace) = self.workspaces.get_mut(context.workspace_index) {
-            workspace.route = context.route;
-            workspace.center_mode = context.center_mode;
             workspace.previous_center_mode = context.previous_center_mode;
         }
-        if context.workspace_index >= self.workspace_terminal_drawers.len() {
-            self.workspace_terminal_drawers
-                .resize(self.workspaces.len(), false);
-        }
-        if context.workspace_index >= self.reviewer_helix_drawers.len() {
-            self.reviewer_helix_drawers
-                .resize(self.workspaces.len(), false);
-        }
-        if let Some(open) = self
-            .workspace_terminal_drawers
-            .get_mut(context.workspace_index)
-        {
-            *open = context.workspace_terminal_open;
-        }
-        if let Some(open) = self.reviewer_helix_drawers.get_mut(context.workspace_index) {
-            *open = context.reviewer_helix_open;
+        // 有新抽屉时保留它的实例和栈位置；仅在旧抽屉被临时收起时恢复。
+        if !self.workspace_terminal_drawer_is_open() && !self.reviewer_helix_drawer_is_open() {
+            if context.workspace_terminal_open {
+                self.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+            } else if context.reviewer_helix_open {
+                self.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+            }
         }
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
         self.persist_workspaces();
@@ -170,18 +158,25 @@ impl GsdvGuiApp {
         }
     }
 
-    /// 绘制未过期的 toast；过期移除由 `AppEvent::ExpireToasts` 负责，这里只读。
-    pub(super) fn toast_overlay(&mut self, ctx: &egui::Context) {
+    /// 从右下角展示最近四条有效提示，例如保存成功后在确认框之上展示消息。
+    pub(super) fn toast_overlay(&self, ctx: &egui::Context) {
         let now = Instant::now();
-        let live = |toast: &&Toast| now.duration_since(toast.created_at) < TOAST_LIFETIME;
-        if !self.toasts.iter().any(|toast| live(&toast)) {
+        let mut visible = self
+            .toasts()
+            .rev()
+            .take_while(|(_, toast)| now.duration_since(toast.created_at) < TOAST_LIFETIME)
+            .take(4)
+            .peekable();
+        if visible.peek().is_none() {
             return;
         }
         egui::Area::new(egui::Id::unique("toast-overlay"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -56.0))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
-                    for toast in self.toasts.iter().rev().filter(live).take(4) {
+                    for (_, toast) in visible {
                         toast_card(ui, toast);
                         ui.add_space(8.0);
                     }

@@ -1,5 +1,15 @@
 use crate::gui::data::AppLanguage;
 
+/// 让组件继承当前应用语言，例如日文设置对应弹层的「閉じる」。
+pub(crate) fn apply_component_locale(ctx: &eframe::egui::Context, language: AppLanguage) {
+    let locale = match language {
+        AppLanguage::English => egui_antd::AntLocale::EnUs,
+        AppLanguage::Chinese => egui_antd::AntLocale::ZhCn,
+        AppLanguage::Japanese => egui_antd::AntLocale::JaJp,
+    };
+    locale.apply(ctx);
+}
+
 /// 返回所有可选界面语言，适用于设置页下拉框。
 pub(crate) fn app_languages() -> &'static [AppLanguage] {
     &[
@@ -200,7 +210,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Start Without Resume" => "不续接启动",
         "Theme" => "主题",
-        "Design-spec light theme" => "设计规范浅色主题",
+        "Light" => "浅色",
+        "Dark" => "深色",
         "Terminal backend" => "终端后端",
         "Workspace persistence" => "工作区持久化",
         "Agent status" => "Agent 状态",
@@ -794,7 +805,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Start Without Resume" => "resume なしで開始",
         "Theme" => "テーマ",
-        "Design-spec light theme" => "デザイン仕様のライトテーマ",
+        "Light" => "ライト",
+        "Dark" => "ダーク",
         "Terminal backend" => "ターミナルバックエンド",
         "Workspace persistence" => "ワークスペース保存",
         "Agent status" => "Agent 状態",

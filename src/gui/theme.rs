@@ -518,6 +518,17 @@ pub fn editor_system_font_family() -> FontFamily {
 pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
     DARK_MODE.store(mode == ThemeMode::Dark, Ordering::Relaxed);
     ctx.set_global_style(style(mode));
+    // Context-owned popups and child panels share tokens without altering specialist renderers.
+    let tokens = match mode {
+        ThemeMode::Light => egui_antd::Theme::LIGHT,
+        ThemeMode::Dark => egui_antd::Theme::DARK,
+    }
+    .with_primary_color(palette_for(mode).primary);
+    egui_antd::ConfigProvider::new(tokens).install(
+        ctx,
+        egui_antd::ThemeMetrics::COMPACT,
+        egui_antd::ComponentTokens::default(),
+    );
 }
 
 pub fn current_mode() -> ThemeMode {
@@ -575,6 +586,20 @@ pub fn warning() -> Color32 {
 pub fn danger() -> Color32 {
     palette().danger
 }
+
+/// 从事件携带的颜色恢复提示类型，例如亮色主题发出的错误在切换暗色后仍显示错误图标。
+pub fn toast_status(color: Color32) -> egui_antd::Status {
+    if color == LIGHT.danger || color == DARK.danger {
+        egui_antd::Status::Error
+    } else if color == LIGHT.warning || color == DARK.warning {
+        egui_antd::Status::Warning
+    } else if color == LIGHT.success || color == DARK.success {
+        egui_antd::Status::Success
+    } else {
+        egui_antd::Status::Info
+    }
+}
+
 pub fn hover() -> Color32 {
     palette().hover
 }

@@ -1,0 +1,38 @@
+[package]
+name = "egui-antd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Ant Design components for native egui applications"
+
+[features]
+gallery = ["dep:eframe"]
+devtools = ["gallery", "egui-kit/devtools"]
+
+[dependencies]
+egui-kit = { path = "../egui-kit", features = ["virtual-list"] }
+bigdecimal = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+qrcode = { version = "0.14", default-features = false }
+read-fonts = { version = "0.41", default-features = false, features = ["std"] }
+resvg = { version = "0.45.1", default-features = false }
+egui = { version = "0.37", default-features = false }
+unicode-linebreak = "0.1.5"
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "wgpu", "wayland", "x11"], optional = true }
+
+[dev-dependencies]
+uiloop = { path = "../uiloop" }
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "x11"] }
+egui_system_font_provider = "0.37"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "antd-gallery"
+path = "gallery/main.rs"
+required-features = ["gallery"]
+
+[[test]]
+name = "gallery_e2e"
+path = "tests/gallery_e2e.rs"
+required-features = ["gallery"]

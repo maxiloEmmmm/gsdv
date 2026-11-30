@@ -141,6 +141,11 @@ impl LocalImageStore {
         }
     }
 
+    /// Forget requests to display decoded images when their gallery closes. Example: close -> late decode only fills the cache.
+    pub(crate) fn cancel_gallery_waiters(&mut self) {
+        self.gallery_waiters.clear();
+    }
+
     /// 释放一张图片（纹理随条目一起 drop）。
     pub(crate) fn release(&mut self, path: &Path) -> bool {
         self.gallery_waiters.remove(path);
@@ -158,6 +163,18 @@ impl LocalImageStore {
     ) -> bool {
         let gallery = self.gallery_waiters.remove(&path);
         let entry = match result {
+            Ok(decoded)
+                if decoded.width.max(decoded.height) > ctx.input(|i| i.max_texture_side) =>
+            {
+                // A valid decoded file can still exceed the active backend's texture limit.
+                // Keep a normal load error here so limited backends do not panic during the drain.
+                LocalImageEntry::Failed(format!(
+                    "Image {}x{} exceeds this renderer's texture limit: {}",
+                    decoded.width,
+                    decoded.height,
+                    path.display()
+                ))
+            }
             Ok(decoded) => {
                 let color = egui::ColorImage::from_rgba_unmultiplied(
                     [decoded.width, decoded.height],
@@ -239,12 +256,12 @@ impl LocalImageStore {
 /// 顶层图片画廊的纯内存状态。
 #[derive(Default)]
 pub(crate) struct ImageGalleryState {
+    /// Dialog dimensions after a desktop resize, in logical points.
+    pub window_size: Option<egui::Vec2>,
     /// 本次打开期间收到的图片路径。
     pub paths: Vec<PathBuf>,
     /// 当前显示索引。
     pub current: usize,
-    /// 是否显示顶层画廊。
-    pub open: bool,
     /// 当前图片未切换时到达的新图数量。
     pub unseen: usize,
 }
@@ -255,22 +272,13 @@ impl ImageGalleryState {
     /// 适用场景：连续 `image.show`。示例：已看第 1 张 + 新图 -> 保持第 1 张。
     pub(crate) fn push(&mut self, path: PathBuf) {
         if self.paths.contains(&path) {
-            self.open = true;
             return;
         }
-        if self.open && !self.paths.is_empty() {
+        if !self.paths.is_empty() {
             self.unseen = self.unseen.saturating_add(1);
         }
         self.paths.push(path);
-        self.open = true;
         self.current = self.current.min(self.paths.len().saturating_sub(1));
-    }
-
-    /// 关闭并清空本次画廊队列。
-    ///
-    /// 适用场景：用户点击 Close。示例：3 张 -> 空队列。
-    pub(crate) fn close(&mut self) {
-        *self = Self::default();
     }
 
     /// 切换到相邻图片并清除新图提示。

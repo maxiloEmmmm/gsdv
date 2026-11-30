@@ -1,6 +1,7 @@
 //! 本地图片 AppEvent 派发、Markdown 装饰与 GUI 画廊。
 
 use super::*;
+use egui_antd as ant;
 
 impl GsdvGuiApp {
     /// 为 Workflow 片段准备带本地图片引用的 Markdown blocks。
@@ -38,7 +39,7 @@ impl GsdvGuiApp {
     pub(super) fn request_local_image(&mut self, path: PathBuf, gallery: bool) {
         if self.local_images.ready(&path).is_some() {
             if gallery {
-                self.image_gallery.push(path);
+                self.show_gallery_image(path);
                 self.request_app_repaint();
             }
             return;
@@ -156,60 +157,127 @@ impl GsdvGuiApp {
         self.live_panel_view
             .decorate_markdown_images(&self.local_images);
         if gallery && self.local_images.ready(&path).is_some() {
-            self.image_gallery.push(path);
+            self.show_gallery_image(path);
         }
         self.request_app_repaint();
+    }
+
+    /// Share the gallery state with native and terminal renderers. Example: closed -> None.
+    pub(super) fn image_gallery(
+        &self,
+    ) -> Option<(uiloop::OverlayId, &local_image::ImageGalleryState)> {
+        let (id, entry) = self.visible_layer(LayerKind::ImageGallery)?;
+        match &entry.layer {
+            AppLayer::ImageGallery(gallery) => Some((id, gallery)),
+            _ => None,
+        }
+    }
+
+    /// Append without interrupting the current image or a newer modal. Example: first image -> open.
+    fn show_gallery_image(&mut self, path: PathBuf) {
+        if let Some(id) = self.layer_id(LayerKind::ImageGallery)
+            && let Some(ScopedLayer {
+                layer: AppLayer::ImageGallery(gallery),
+                ..
+            }) = self.overlays.get_mut(id)
+        {
+            gallery.push(path);
+        } else {
+            let mut gallery = local_image::ImageGalleryState::default();
+            gallery.push(path);
+            self.push_global_layer(AppLayer::ImageGallery(gallery));
+        }
+    }
+
+    /// Apply a queued navigation to its originating instance. Example: Right -> next cached image.
+    pub(super) fn move_image_gallery(&mut self, id: uiloop::OverlayId, delta: isize) {
+        if let Some(ScopedLayer {
+            layer: AppLayer::ImageGallery(gallery),
+            ..
+        }) = self.overlays.get_mut(id)
+        {
+            gallery.move_by(delta);
+            self.request_app_repaint();
+        }
+    }
+
+    /// Clear the gallery's deferred display requests and release its instance. Example: close after Next.
+    pub(super) fn close_image_gallery(&mut self, id: uiloop::OverlayId) {
+        self.local_images.cancel_gallery_waiters();
+        self.overlays.remove(id);
     }
 
     /// 绘制 GUI 顶层图片画廊。
     ///
     /// 适用场景：socket 连续展示图片。示例：3 张 -> 左右翻页并提示新图。
     pub(super) fn image_gallery_overlay(&mut self, ctx: &egui::Context) {
-        if !self.image_gallery.open {
+        let Some((id, gallery)) = self.image_gallery() else {
             return;
-        }
-        let mut open = true;
+        };
         let mut move_by = 0_isize;
         let mut close = false;
-        let current = self
-            .image_gallery
-            .paths
-            .get(self.image_gallery.current)
-            .cloned();
-        egui::Window::new("Image Gallery")
-            .id(egui::Id::unique("gsdv-image-gallery"))
-            .collapsible(false)
-            .resizable(true)
-            .default_size(Vec2::new(920.0, 680.0))
-            .open(&mut open)
-            .show(ctx, |ui| {
+        let mut resize = None;
+        let current = gallery.paths.get(gallery.current);
+        let viewport = (ctx.content_rect().size() - Vec2::splat(16.0)).max(Vec2::splat(1.0));
+        let size = gallery
+            .window_size
+            .unwrap_or(Vec2::new(920.0, 680.0))
+            .min(viewport);
+        let options = ant::DialogOptions {
+            mask_closable: false,
+            draggable_title: true,
+            ..Default::default()
+        };
+        let open = self
+            .ant_modal(id)
+            .show(ctx, "Image Gallery", size, options, |ui| {
+                let bounds = ui.available_rect_before_wrap();
                 ui.horizontal(|ui| {
-                    if ui.button("<").clicked() {
+                    if ui
+                        .add(ant::Button::icon_only(
+                            "Previous image",
+                            ant::OfficialIcon::find("left", ant::IconStyle::Outlined)
+                                .expect("official left icon"),
+                        ))
+                        .clicked()
+                    {
                         move_by = -1;
                     }
-                    ui.label(format!(
-                        "{}/{}",
-                        self.image_gallery.current.saturating_add(1),
-                        self.image_gallery.paths.len()
-                    ));
-                    if ui.button(">").clicked() {
+                    ant::typography(
+                        ui,
+                        ant::TextKind::Body,
+                        format!(
+                            "{}/{}",
+                            gallery.current.saturating_add(1),
+                            gallery.paths.len()
+                        ),
+                    );
+                    if ui
+                        .add(ant::Button::icon_only(
+                            "Next image",
+                            ant::OfficialIcon::find("right", ant::IconStyle::Outlined)
+                                .expect("official right icon"),
+                        ))
+                        .clicked()
+                    {
                         move_by = 1;
                     }
-                    if self.image_gallery.unseen > 0 {
-                        ui.colored_label(
-                            theme::warning(),
-                            format!("{} new", self.image_gallery.unseen),
+                    if gallery.unseen > 0 {
+                        ant::typography(
+                            ui,
+                            ant::TextKind::Warning,
+                            format!("{} new", gallery.unseen),
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.add(ant::Button::new("Close")).clicked() {
                             close = true;
                         }
                     });
                 });
-                ui.separator();
-                if let Some(path) = current.as_ref() {
-                    ui.label(path.display().to_string());
+                ant::divider(ui, None);
+                if let Some(path) = current {
+                    ant::typography(ui, ant::TextKind::Secondary, path.display().to_string());
                     if let Some(image) = self.local_images.ready(path) {
                         let available = ui.available_size();
                         let original =
@@ -221,17 +289,47 @@ impl GsdvGuiApp {
                             ui.add(egui::Image::new((image.texture.id(), original * scale)));
                         });
                     } else if let Some(error) = self.local_images.error(path) {
-                        ui.colored_label(theme::danger(), error);
+                        ant::typography(ui, ant::TextKind::Danger, error);
                     } else {
-                        ui.spinner();
+                        ant::spin(ui, "");
                     }
                 }
+                // A centered panel moves both edges when resized. Double the pointer delta
+                // to keep its bottom-right grip under the pointer.
+                let grip = Rect::from_min_max(bounds.max - Vec2::splat(16.0), bounds.max);
+                let response = ui
+                    .interact(
+                        grip,
+                        egui::Id::unique(("gallery resize", id)),
+                        Sense::drag(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                let icon = ant::OfficialIcon::find("column-height", ant::IconStyle::Outlined)
+                    .expect("Ant column-height icon");
+                icon.paint_with(
+                    ui,
+                    grip,
+                    ant::IconOptions {
+                        rotate: -45.0,
+                        ..Default::default()
+                    },
+                    response.id,
+                );
+                if response.dragged() {
+                    resize = Some(
+                        (size + response.drag_delta() * 2.0)
+                            .clamp(Vec2::new(320.0, 240.0).min(viewport), viewport),
+                    );
+                }
             });
+        if let Some(size) = resize {
+            self.queue_app_event(AppEvent::ResizeImageGallery(id, size));
+        }
         if move_by != 0 {
-            self.image_gallery.move_by(move_by);
+            self.queue_app_event(AppEvent::MoveImageGallery(id, move_by));
         }
         if close || !open {
-            self.image_gallery.close();
+            self.queue_app_event(AppEvent::CloseOverlay(id));
         }
     }
 }

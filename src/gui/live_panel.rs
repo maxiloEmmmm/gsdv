@@ -25,13 +25,16 @@ pub(crate) use crate::gui::panel::sync::block_key;
 use crate::gui::panel::sync::{PanelChartInput, chart_row, hash_text, hash_value, markdown_text};
 use crate::gui::theme;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2,
-    Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2,
     text::{LayoutJob, TextFormat},
 };
+use egui_antd as ant;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 /// 分屏默认面板占比。
 pub(crate) const DEFAULT_SPLIT: f32 = 0.42;
@@ -56,7 +59,7 @@ const DEFAULT_CHART_HEIGHT: f32 = 12.0 * 24.0;
 /// 块间距（8px 节奏）。
 const BLOCK_GAP: f32 = 8.0;
 /// 头部高度。
-const TAB_ROW_HEIGHT: f32 = 32.0;
+const TAB_ROW_HEIGHT: f32 = 28.0;
 /// 默认图表窗口（与 TUI 一致）。
 const DEFAULT_CHART_WINDOW: usize = 600;
 
@@ -95,6 +98,18 @@ pub(crate) fn resolve_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
     }
 }
 
+/// Resolve responsive placement, e.g. a short bottom split becomes a modal.
+pub(crate) fn placement_kind(layout: PanelLayout, area: Rect) -> PlacementKind {
+    let mut kind = resolve_kind(layout, area);
+    if kind == PlacementKind::Right && area.width() < RIGHT_MIN_AREA_WIDTH {
+        kind = PlacementKind::Bottom;
+    }
+    if kind == PlacementKind::Bottom && area.height() < BOTTOM_MIN_AREA_HEIGHT {
+        kind = PlacementKind::Modal;
+    }
+    kind
+}
+
 /// 计算摆放。`area` 是工作区中心视图，`screen` 是整个窗口（modal 居中用）。
 pub(crate) fn placement(
     layout: PanelLayout,
@@ -102,16 +117,10 @@ pub(crate) fn placement(
     area: Rect,
     screen: Rect,
 ) -> PanelPlacement {
-    let mut kind = resolve_kind(layout, area);
+    let kind = placement_kind(layout, area);
     let fraction = user_split
         .unwrap_or(DEFAULT_SPLIT)
         .clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
-    if kind == PlacementKind::Right && area.width() < RIGHT_MIN_AREA_WIDTH {
-        kind = PlacementKind::Bottom;
-    }
-    if kind == PlacementKind::Bottom && area.height() < BOTTOM_MIN_AREA_HEIGHT {
-        kind = PlacementKind::Modal;
-    }
     match kind {
         PlacementKind::Right => {
             let max = (area.width() - MIN_REST_WIDTH - SPLITTER).max(MIN_PANEL_WIDTH);
@@ -1100,11 +1109,17 @@ pub(crate) fn render_panel(
     ctx: &PanelRenderCtx<'_>,
     out: &mut PanelRenderOutput,
 ) {
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, theme::bg());
+    // Modal 已有 Ant 容器和内边距；停靠时由当前面板填满工作区侧栏。
+    let inset = if ctx.kind == PlacementKind::Modal {
+        Vec2::ZERO
+    } else {
+        ui.painter_at(rect)
+            .rect_filled(rect, CornerRadius::ZERO, ant::Theme::current(ui).surface);
+        Vec2::new(10.0, 6.0)
+    };
     let mut child = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(12.0, 8.0)))
+            .max_rect(rect.shrink2(inset))
             .layout(Layout::top_down(Align::Min))
             .id_salt(("live-panel", panel.id.as_str())),
     );
@@ -1112,12 +1127,8 @@ pub(crate) fn render_panel(
     let ui = &mut child;
     render_header(ui, panels, panel, ctx, out);
     ui.add_space(4.0);
-    let line_y = ui.cursor().top();
-    ui.painter()
-        .hline(rect.x_range(), line_y, Stroke::new(1.0, theme::border()));
-    ui.add_space(8.0);
     let scroll = view.take_scroll(&panel.id);
-    ScrollArea::vertical()
+    ant::AntScrollArea::vertical()
         .id_salt(("live-panel-body", panel.id.as_str()))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1136,11 +1147,7 @@ pub(crate) fn render_panel(
             let width = ui.available_width();
             ui.set_width(width);
             if panel.blocks.is_empty() {
-                ui.label(
-                    RichText::new("Waiting for content…")
-                        .size(13.0)
-                        .color(theme::muted()),
-                );
+                ant::typography(ui, ant::TextKind::Secondary, "Waiting for content…");
             }
             for (index, block) in panel.blocks.iter().enumerate() {
                 if index > 0 {
@@ -1170,50 +1177,60 @@ fn render_header(
     // 右侧控件先画（right_to_left），剩余宽度给标签。
     tabs.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if icon_button(ui, "✕", "Close panel").clicked() {
+        if icon_button(ui, "close", "Close panel").clicked() {
             out.command(PanelUiCommand::Close(panel.id.clone()));
         }
-        if icon_button(ui, "–", "Hide panel (F3)").clicked() {
+        if icon_button(ui, "minus", "Hide panel (F3)").clicked() {
             out.command(PanelUiCommand::Hide(panel.id.clone()));
         }
-        ui.add_space(4.0);
-        for (kind, label) in [
-            (PlacementKind::Modal, "Modal"),
-            (PlacementKind::Bottom, "Bottom"),
-            (PlacementKind::Right, "Right"),
-        ] {
-            let layout = match kind {
-                PlacementKind::Right => PanelLayout::Right,
-                PlacementKind::Bottom => PanelLayout::Bottom,
-                PlacementKind::Modal => PanelLayout::Modal,
-            };
-            if segment(ui, label, ctx.kind == kind)
-                .on_hover_text("Panel layout (F4 cycles)")
-                .clicked()
-                && ctx.kind != kind
-            {
-                out.command(PanelUiCommand::SetLayout {
-                    id: panel.id.clone(),
-                    layout,
-                });
-            }
+        let mut selected = match ctx.kind {
+            PlacementKind::Right => 0,
+            PlacementKind::Bottom => 1,
+            PlacementKind::Modal => 2,
+        };
+        let layouts = [PanelLayout::Right, PanelLayout::Bottom, PanelLayout::Modal];
+        let options = [
+            ("border-right", "Dock right (F4 cycles layout)"),
+            ("border-bottom", "Dock at bottom (F4 cycles layout)"),
+            ("expand", "Open as modal (F4 cycles layout)"),
+        ]
+        .map(|(icon, help)| ant::SegmentedItem {
+            icon: ant::OfficialIcon::find(icon, ant::IconStyle::Outlined),
+            tooltip: Some(help),
+            ..Default::default()
+        });
+        let response = ant::segmented_with(
+            ui,
+            &options,
+            &mut selected,
+            ant::SegmentedOptions {
+                size: Some(ant::Size::Small),
+                ..Default::default()
+            },
+        );
+        if response.changed() {
+            out.command(PanelUiCommand::SetLayout {
+                id: panel.id.clone(),
+                layout: layouts[selected],
+            });
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ScrollArea::horizontal()
-                .id_salt(("live-panel-tabs", panel.id.as_str()))
+            if panels.panels().len() <= 1 {
+                let width = ui.available_width();
+                ant::table_cell_ellipsis(ui, &panel.title, width, true);
+                return;
+            }
+            ant::AntScrollArea::horizontal()
+                .id_salt("live-panel-tabs")
                 .auto_shrink([false, true])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show_scrollbars(false)
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let many = panels.panels().len() > 1;
+                        ui.spacing_mut().item_spacing.x = 2.0;
                         for candidate in panels.panels() {
                             let selected = candidate.id == panel.id;
-                            if !many && !selected {
-                                continue;
-                            }
-                            if tab(ui, candidate, selected, many).clicked() && !selected {
+                            if tab(ui, candidate, selected).clicked() && !selected {
                                 out.command(PanelUiCommand::Select(candidate.id.clone()));
                             }
                         }
@@ -1221,101 +1238,76 @@ fn render_header(
                 });
         });
     });
+    let status = status_label(panel, ctx.now);
+    if status.is_empty() && panel.invalid_updates == 0 && panel.last_error.is_none() {
+        return;
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(
-            RichText::new(status_label(panel, ctx.now))
-                .size(12.0)
-                .color(theme::muted()),
-        );
+        if !status.is_empty() {
+            ant::badge_with(
+                ui,
+                &status,
+                ant::BadgeContent::Status(ant::BadgeStatus::Default),
+                ant::BadgeOptions {
+                    color: Some(state_color(panel)),
+                    ..Default::default()
+                },
+            );
+        }
         if panel.invalid_updates > 0 {
             let text = format!(
                 "⚠ {} invalid update{}",
                 panel.invalid_updates,
                 if panel.invalid_updates == 1 { "" } else { "s" }
             );
-            let response = ui.label(RichText::new(text).size(12.0).color(theme::warning()));
+            let response = ant::typography(ui, ant::TextKind::Warning, text);
             if let Some(error) = &panel.last_error {
-                response.on_hover_text(error);
+                ant::tooltip(response, error);
             }
         } else if let Some(error) = &panel.last_error {
-            ui.label(RichText::new(error).size(12.0).color(theme::warning()));
+            ant::typography(ui, ant::TextKind::Warning, error);
         }
     });
 }
 
+/// 绘制面板工具按钮。示例：close -> 带关闭提示的图标按钮。
 fn icon_button(ui: &mut Ui, icon: &str, hover: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(icon).size(13.0).color(theme::muted()))
-            .frame(false)
-            .min_size(Vec2::splat(22.0)),
+    let icon = ant::OfficialIcon::find(icon, ant::IconStyle::Outlined)
+        .expect("official panel action icon");
+    ant::tooltip(
+        ui.add(
+            ant::Button::icon_only(hover, icon)
+                .variant(ant::ButtonVariant::Text)
+                .size(ant::Size::Small),
+        ),
+        hover,
     )
-    .on_hover_text(hover)
 }
 
-/// 布局切换段。
-fn segment(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let text = RichText::new(label).size(12.0).color(if selected {
-        theme::primary()
+/// 绘制面板标签。示例：多个面板 -> 当前面板使用选中底色。
+fn tab(ui: &mut Ui, panel: &Panel, selected: bool) -> egui::Response {
+    let variant = if selected {
+        ant::ButtonVariant::Filled
     } else {
-        theme::muted()
-    });
-    let button = egui::Button::new(text)
-        .fill(if selected {
-            theme::primary_soft()
-        } else {
-            Color32::TRANSPARENT
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if selected {
-                theme::primary_border()
-            } else {
-                theme::border()
-            },
-        ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-        .min_size(Vec2::new(0.0, 22.0));
-    ui.add(button)
-}
-
-/// 面板标签：状态点 + 标题。
-fn tab(ui: &mut Ui, panel: &Panel, selected: bool, many: bool) -> egui::Response {
-    let font = FontId::proportional(13.0);
-    let color = if selected || !many {
-        theme::text()
-    } else {
-        theme::muted()
+        ant::ButtonVariant::Text
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(panel.title.clone(), font, color);
-    let size = Vec2::new(galley.size().x + 30.0, 26.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let painter = ui.painter();
-    if many && selected {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::surface());
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            Stroke::new(1.0, theme::border()),
-            StrokeKind::Inside,
-        );
-    } else if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::hover());
-    }
-    painter.circle_filled(
-        Pos2::new(rect.left() + 12.0, rect.center().y),
-        4.0,
-        state_color(panel),
+    let response = ui.add(
+        ant::Button::new(panel.title.as_str())
+            .variant(variant)
+            .size(ant::Size::Small),
     );
-    let text_pos = Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5);
-    ui.painter().galley(text_pos, galley, color);
-    if many {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    }
+    ant::badge_on(
+        ui,
+        &response,
+        ant::BadgeContent::Dot,
+        ant::BadgeOptions {
+            color: Some(state_color(panel)),
+            offset: egui::vec2(-3.0, 4.0),
+            ..Default::default()
+        },
+    );
+    response
 }
 
 /// 绘制一个块。
@@ -1466,18 +1458,21 @@ pub(crate) fn child_widths(weights: &[f32], count: usize, width: f32) -> Vec<f32
         .collect()
 }
 
-/// 卡片外框（浅边框 + 8px 内边距）。
+/// 绘制紧凑卡片并传入可用内容宽度。示例：统计块 -> 带边框的指标。
 fn card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui, f32)) {
-    Frame::new()
-        .fill(theme::surface())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let inner = (width - 18.0).max(40.0);
-            ui.set_width(inner);
+    ant::card_with(
+        ui,
+        "",
+        ant::CardOptions {
+            small: true,
+            width: Some(width),
+            ..Default::default()
+        },
+        |ui| {
+            let inner = ui.available_width();
             add(ui, inner);
-        });
+        },
+    );
 }
 
 fn render_markdown(
@@ -1580,53 +1575,22 @@ fn render_progress(
     width: f32,
     running: bool,
 ) {
-    ui.horizontal(|ui| {
-        ui.set_width(width);
-        ui.label(
-            RichText::new(label.unwrap_or(""))
-                .size(12.0)
-                .color(theme::text()),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let text = fraction.map_or_else(
-                || "…".to_string(),
-                |fraction| format!("{:.0}%", fraction * 100.0),
-            );
-            ui.label(RichText::new(text).size(12.0).strong().color(theme::text()));
-        });
-    });
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), Sense::hover());
-    let radius = CornerRadius::same(4);
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, theme::hover());
-    match fraction {
-        Some(fraction) => {
-            let filled = Rect::from_min_size(
-                rect.min,
-                Vec2::new(rect.width() * fraction as f32, rect.height()),
-            );
-            painter.rect_filled(filled, radius, theme::primary());
-        }
-        // 已结束的面板不再动画（也不再每 50ms 唤醒）。
-        None if !running => {}
-        None => {
-            // 不定进度：按时钟滑动的一段（唤醒每 50ms，只在可见且面板运行中时）。
-            let t = indeterminate_phase(ui.ctx().input(|input| input.time));
-            let segment = rect.width() * 0.3;
-            let left = rect.left() + (rect.width() + segment) * t - segment;
-            let filled = Rect::from_min_max(
-                Pos2::new(left.max(rect.left()), rect.top()),
-                Pos2::new((left + segment).min(rect.right()), rect.bottom()),
-            );
-            painter.rect_filled(filled, radius, theme::primary());
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
-        }
+    if let Some(label) = label {
+        ant::typography(ui, ant::TextKind::Body, label);
     }
-}
-
-/// 不定进度条位置（0..1，周期 1.4s）。
-fn indeterminate_phase(time: f64) -> f32 {
-    ((time % 1.4) / 1.4) as f32
+    if fraction.is_none() && running {
+        ant::spin(ui, "");
+    } else {
+        ant::progress_with(
+            ui,
+            fraction.unwrap_or_default() as f32,
+            ant::ProgressOptions {
+                width,
+                show_info: fraction.is_some(),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn tone_color(tone: Tone) -> Color32 {
@@ -1646,34 +1610,35 @@ fn render_stat(
     width: f32,
 ) {
     card(ui, width, |ui, inner| {
-        if let Some(label) = label {
-            ui.add(
-                egui::Label::new(RichText::new(label).size(12.0).color(theme::muted())).truncate(),
-            );
-        }
-        let value_color = match tone {
-            Tone::Neutral => theme::text(),
-            tone => tone_color(tone),
-        };
-        let value_size = if inner >= 140.0 { 22.0 } else { 18.0 };
-        let value_text = RichText::new(value)
-            .size(value_size)
-            .strong()
-            .color(value_color);
-        // 宽卡片 delta 跟在数值后；窄卡片换行，数值不被挤成省略号。
-        let delta_text = delta.map(|delta| RichText::new(delta).size(12.0).color(tone_color(tone)));
-        if inner >= 180.0 {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(value_text).truncate());
-                if let Some(delta) = delta_text {
-                    ui.label(delta);
-                }
-            });
+        let value_color = if matches!(tone, Tone::Neutral) {
+            theme::text()
         } else {
-            ui.add(egui::Label::new(value_text).truncate());
-            if let Some(delta) = delta_text {
-                ui.add(egui::Label::new(delta).truncate());
-            }
+            tone_color(tone)
+        };
+        ant::statistic_with(
+            ui,
+            label.unwrap_or(""),
+            value,
+            ant::StatisticOptions {
+                value_color: Some(value_color),
+                suffix: if inner >= 180.0 {
+                    delta.unwrap_or("")
+                } else {
+                    ""
+                },
+                formatter: Some(&str::to_owned),
+                ..Default::default()
+            },
+        );
+        if inner < 180.0
+            && let Some(delta) = delta
+        {
+            let kind = match tone {
+                Tone::Good => ant::TextKind::Success,
+                Tone::Bad => ant::TextKind::Danger,
+                Tone::Neutral => ant::TextKind::Secondary,
+            };
+            ant::typography(ui, kind, delta);
         }
     });
 }
@@ -1712,31 +1677,21 @@ fn render_log(
     };
     let galley = galley.clone();
     let visible_rows = keep.clamp(3, 16) as f32;
-    Frame::new()
-        .fill(theme::surface())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width((width - 18.0).max(40.0));
-            ScrollArea::both()
-                .id_salt(("live-panel-log", key))
-                .max_height(visible_rows * 16.0)
-                .stick_to_bottom(true)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if galley.is_empty() {
-                        ui.label(
-                            RichText::new("(no output)")
-                                .size(12.0)
-                                .color(theme::muted()),
-                        );
-                    } else {
-                        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                        ui.painter().galley(rect.min, galley, theme::text());
-                    }
-                });
-        });
+    card(ui, width, |ui, _| {
+        ant::AntScrollArea::both()
+            .id_salt(("live-panel-log", key))
+            .max_height(visible_rows * 16.0)
+            .stick_to_bottom(true)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if galley.is_empty() {
+                    ant::typography(ui, ant::TextKind::Secondary, "(no output)");
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                    ui.painter().galley(rect.min, galley, theme::text());
+                }
+            });
+    });
 }
 
 /// ANSI SGR 前景色 / 粗体 -> egui LayoutJob（其他转义序列丢弃）。
@@ -1907,11 +1862,7 @@ fn render_table(
     card(ui, width, |ui, inner| {
         let count = rows.map_or(0, |rows| rows.len());
         if columns.is_empty() && count == 0 {
-            ui.label(
-                RichText::new("(empty table)")
-                    .size(12.0)
-                    .color(theme::muted()),
-            );
+            ant::typography(ui, ant::TextKind::Secondary, "(empty table)");
             return;
         }
         // 列宽：按可用宽度均分（至少 80px），表头与行共用，滚动时不跳动。
@@ -1925,14 +1876,8 @@ fn render_table(
         let gap = 16.0;
         let column_width =
             ((inner - gap * (column_count - 1) as f32) / column_count as f32).max(80.0);
-        let row_height = 18.0;
-        let cell = |ui: &mut Ui, text: RichText| {
-            ui.add_sized(
-                Vec2::new(column_width, row_height),
-                egui::Label::new(text).truncate(),
-            );
-        };
-        ScrollArea::horizontal()
+        let row_height = ant::ThemeMetrics::current(ui).height(ant::Size::Small);
+        ant::AntScrollArea::horizontal()
             .id_salt("live-panel-table")
             .auto_shrink([false, true])
             .max_width(inner)
@@ -1941,12 +1886,12 @@ fn render_table(
                 if !columns.is_empty() {
                     ui.horizontal(|ui| {
                         for column in columns {
-                            cell(
-                                ui,
-                                RichText::new(column)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(theme::muted()),
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(column_width, row_height),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ant::table_header_ellipsis(ui, column, column_width);
+                                },
                             );
                         }
                     });
@@ -1955,7 +1900,7 @@ fn render_table(
                     return;
                 };
                 // 只布局可见行（最多 1000 行的缓冲不再每帧全部排版）。
-                ScrollArea::vertical()
+                ant::AntScrollArea::vertical()
                     .id_salt("live-panel-table-rows")
                     .max_height(row_height * TABLE_VISIBLE_ROWS)
                     .auto_shrink([false, true])
@@ -1964,7 +1909,10 @@ fn render_table(
                         for index in range {
                             let row = &rows[index];
                             let (rect, _) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), row_height),
+                                Vec2::new(
+                                    (column_width + gap) * column_count as f32 - gap,
+                                    row_height,
+                                ),
                                 Sense::hover(),
                             );
                             if index % 2 == 1 {
@@ -1977,9 +1925,12 @@ fn render_table(
                             );
                             child.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
                             for text in row {
-                                cell(
-                                    &mut child,
-                                    RichText::new(text).size(12.0).color(theme::text()),
+                                child.allocate_ui_with_layout(
+                                    Vec2::new(column_width, row_height),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ant::table_cell_ellipsis(ui, text, column_width, true);
+                                    },
                                 );
                             }
                         }
@@ -1991,40 +1942,36 @@ fn render_table(
 /// 表格滚动区可见的行数。
 const TABLE_VISIBLE_ROWS: f32 = 16.0;
 
-fn step_icon(state: StepState) -> (&'static str, Color32) {
-    match state {
-        StepState::Done => ("✓", theme::success()),
-        StepState::Doing => ("●", theme::primary()),
-        StepState::Failed => ("✗", theme::danger()),
-        StepState::Skipped => ("–", theme::muted()),
-        StepState::Todo => ("○", theme::muted()),
-    }
-}
-
+/// 沿纵轴绘制协议中的步骤。示例：Failed -> 错误步骤，Skipped -> 跳过图标。
 fn render_steps(ui: &mut Ui, items: &[crate::gui::panel::protocol::StepItem], width: f32) {
+    let steps = items
+        .iter()
+        .map(|item| {
+            let mut step = ant::StepItem::new(&item.text);
+            step.status = Some(match item.state {
+                StepState::Done => ant::StepStatus::Finish,
+                StepState::Doing => ant::StepStatus::Process,
+                StepState::Failed => ant::StepStatus::Error,
+                StepState::Skipped | StepState::Todo => ant::StepStatus::Wait,
+            });
+            if item.state == StepState::Skipped {
+                step.icon = ant::OfficialIcon::find("minus", ant::IconStyle::Outlined);
+            }
+            step
+        })
+        .collect::<Vec<_>>();
     ui.vertical(|ui| {
         ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 4.0;
-        for item in items {
-            ui.horizontal_top(|ui| {
-                let (icon, color) = step_icon(item.state);
-                ui.add_sized(
-                    Vec2::new(16.0, 18.0),
-                    egui::Label::new(RichText::new(icon).size(13.0).color(color)),
-                );
-                let mut text = RichText::new(&item.text).size(13.0);
-                text = match item.state {
-                    StepState::Done | StepState::Skipped => text.color(theme::muted()),
-                    StepState::Doing => text.strong().color(theme::text()),
-                    StepState::Failed => text.color(theme::danger()),
-                    StepState::Todo => text.color(theme::text()),
-                };
-                if item.state == StepState::Skipped {
-                    text = text.strikethrough();
-                }
-                ui.add(egui::Label::new(text).wrap());
-            });
-        }
+        ant::steps_with(
+            ui,
+            &steps,
+            0,
+            ant::StepsOptions {
+                orientation: ant::StepsOrientation::Vertical,
+                size: ant::Size::Small,
+                ..Default::default()
+            },
+        );
     });
 }
 
@@ -2036,7 +1983,7 @@ fn render_image(
     images: &LocalImageStore,
 ) {
     let Some(path) = path else {
-        ui.label(RichText::new("(no image)").size(12.0).color(theme::muted()));
+        ant::typography(ui, ant::TextKind::Secondary, "(no image)");
         return;
     };
     if let Some(image) = images.image_ref(path) {
@@ -2048,10 +1995,10 @@ fn render_image(
         let size = natural * scale;
         ui.add(egui::Image::from_texture((image.texture_id, size)).corner_radius(4));
     } else if let Some(error) = images.error(path) {
-        ui.label(
-            RichText::new(format!("{}: {error}", path.display()))
-                .size(12.0)
-                .color(theme::danger()),
+        ant::typography(
+            ui,
+            ant::TextKind::Danger,
+            format!("{}: {error}", path.display()),
         );
     } else {
         placeholder(ui, Vec2::new(width, 64.0), "Loading image…", theme::muted());

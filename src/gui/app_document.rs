@@ -7,11 +7,12 @@ use super::*;
 
 impl GsdvGuiApp {
     pub(super) fn active_document(&self) -> Option<&DocumentState> {
-        self.documents.get(self.active_workspace)
+        self.documents.get(self.active_workspace())
     }
 
     pub(super) fn active_document_mut(&mut self) -> Option<&mut DocumentState> {
-        self.documents.get_mut(self.active_workspace)
+        self.documents
+            .get_mut(self.router.current().workspace_index)
     }
 
     pub(super) fn request_open_file(&mut self, path: PathBuf) {
@@ -26,10 +27,11 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn open_file_now(&mut self, path: PathBuf) {
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         if let Some(workspace) = self.current_workspace_mut() {
             workspace.selected_file = Some(path.clone());
-            workspace.center_mode = document_open_mode(workspace.center_mode);
+            let mode = document_open_mode(workspace.center_mode);
+            self.set_workspace_mode(index, mode);
         }
         self.record_recent_markdown_access(index, path.clone());
         self.mark_workspace_store_dirty();
@@ -72,7 +74,7 @@ impl GsdvGuiApp {
         let markdown_outline_collapsed = self
             .current_workspace()
             .is_some_and(|workspace| workspace.markdown_outline_collapsed);
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         if let Some(document) = self.active_document_mut() {
             if document.loading_path.as_ref() == Some(&path) {
                 return;
@@ -100,14 +102,16 @@ impl GsdvGuiApp {
         };
         let text = document.text.clone();
         let previous_text = document.saved_text.clone();
-        let index = self.active_workspace;
+        let index = self.active_workspace();
         let absolute = resolve_workspace_path(&workspace_root, &path);
         self.spawn_document_save_task(index, workspace_root, path, absolute, previous_text, text);
     }
 
     pub(super) fn discard_and_open_file(&mut self, target: PathBuf) {
         if let Some(document) = self.active_document_mut() {
-            document.text = document.saved_text.clone();
+            document
+                .editor
+                .replace_document(&mut document.text, document.saved_text.clone());
             document.invalidate_dirty();
             document.markdown_preview_metrics = None;
             document.markdown_preview_metrics_width = 0.0;
@@ -124,16 +128,12 @@ impl GsdvGuiApp {
         match action {
             OutlineAction::OpenEditor(path) => {
                 self.request_open_file(path);
-                if let Some(workspace) = self.current_workspace_mut() {
-                    workspace.center_mode = CenterMode::Editor;
-                }
+                self.set_workspace_mode(self.active_workspace(), CenterMode::Editor);
                 self.persist_workspaces();
             }
             OutlineAction::OpenPreview(path) => {
                 self.request_open_file(path);
-                if let Some(workspace) = self.current_workspace_mut() {
-                    workspace.center_mode = CenterMode::Preview;
-                }
+                self.set_workspace_mode(self.active_workspace(), CenterMode::Preview);
                 self.persist_workspaces();
             }
             OutlineAction::CreateMarkdown(dir) => {
@@ -186,7 +186,7 @@ impl GsdvGuiApp {
                 self.toggle_outline_favorite(path);
             }
             OutlineAction::Refresh => {
-                self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace]));
+                self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
                 self.sync_fs_watches();
             }
         }
@@ -225,7 +225,7 @@ impl GsdvGuiApp {
         workspace.attached_outline_dirs.push(path);
         self.mark_workspace_store_dirty();
         self.persist_workspaces();
-        self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace]));
+        self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
         self.sync_fs_watches();
     }
 
@@ -253,13 +253,16 @@ impl GsdvGuiApp {
         }
         self.mark_workspace_store_dirty();
         self.persist_workspaces();
-        self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace]));
+        self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
         self.sync_fs_watches();
     }
 
     /// 切换当前 workspace 的 outline 收藏过滤状态。
     pub(super) fn toggle_outline_favorites_only(&mut self, ctx: &egui::Context) {
-        let Some(value) = self.outline_favorites_only.get_mut(self.active_workspace) else {
+        let Some(value) = self
+            .outline_favorites_only
+            .get_mut(self.router.current().workspace_index)
+        else {
             return;
         };
         *value = !*value;
@@ -434,7 +437,7 @@ impl GsdvGuiApp {
         let target = self.workspace_relative_or_absolute(&absolute_file);
         let content = format!("# {}\n", markdown_title(&name));
         self.spawn_file_mutation_task(FileMutationTask::CreateMarkdown {
-            index: self.active_workspace,
+            index: self.active_workspace(),
             absolute_dir,
             absolute_file,
             target,
@@ -446,7 +449,7 @@ impl GsdvGuiApp {
         let name = normalize_folder_name(&name);
         let absolute_dir = self.resolve_outline_target(&dir).join(&name);
         self.spawn_file_mutation_task(FileMutationTask::CreateFolder {
-            index: self.active_workspace,
+            index: self.active_workspace(),
             absolute_dir,
         });
     }
@@ -468,7 +471,7 @@ impl GsdvGuiApp {
         let old_relative = self.workspace_relative_or_absolute(&absolute);
         let new_relative = self.workspace_relative_or_absolute(&target);
         self.spawn_file_mutation_task(FileMutationTask::Rename {
-            index: self.active_workspace,
+            index: self.active_workspace(),
             absolute,
             target,
             old_relative,
@@ -498,7 +501,7 @@ impl GsdvGuiApp {
             return;
         }
         self.spawn_file_mutation_task(FileMutationTask::DeletePath {
-            index: self.active_workspace,
+            index: self.active_workspace(),
             path,
             absolute,
             is_dir,

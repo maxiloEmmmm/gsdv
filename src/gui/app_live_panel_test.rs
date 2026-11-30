@@ -67,7 +67,8 @@ fn panel_commands(events: &[AppEvent]) -> Vec<PanelUiCommand> {
     events
         .iter()
         .filter_map(|event| match event {
-            AppEvent::Panel(PanelAppEvent::Ui(command)) => Some(command.clone()),
+            AppEvent::Panel(PanelAppEvent::Ui(command))
+            | AppEvent::LivePanelCommand(_, command) => Some(command.clone()),
             _ => None,
         })
         .collect()
@@ -76,7 +77,7 @@ fn panel_commands(events: &[AppEvent]) -> Vec<PanelUiCommand> {
 #[test]
 fn escape_in_modal_panel_hides_it_without_reaching_the_terminal() {
     let (mut app, ctx) = app_with_panel("modal");
-    assert!(app.live_panel_modal_visible());
+    assert!(app.layer_id(LayerKind::LivePanel).is_some());
     let events = route_key(&app, &ctx, egui::Key::Escape);
     assert_eq!(
         panel_commands(&events),
@@ -91,7 +92,7 @@ fn escape_in_modal_panel_hides_it_without_reaching_the_terminal() {
     for event in events {
         app.handle_app_event(&ctx, event);
     }
-    assert!(!app.live_panel_modal_visible());
+    assert!(!app.layer_id(LayerKind::LivePanel).is_some());
     assert!(app.active_workspace_panels().unwrap().visible().is_none());
     // F3 brings it back.
     let events = route_key(&app, &ctx, egui::Key::F3);
@@ -113,7 +114,7 @@ fn modal_panel_swallows_typing_meant_for_the_terminal() {
 #[test]
 fn function_keys_route_to_split_panel_and_escape_does_not() {
     let (mut app, ctx) = app_with_panel("right");
-    assert!(!app.live_panel_modal_visible());
+    assert!(!app.layer_id(LayerKind::LivePanel).is_some());
     assert!(panel_commands(&route_key(&app, &ctx, egui::Key::Escape)).is_empty());
     let events = route_key(&app, &ctx, egui::Key::F4);
     assert_eq!(
@@ -170,4 +171,59 @@ fn arrow_keys_in_modal_panel_scroll_it_instead_of_the_terminal() {
             .iter()
             .any(|event| matches!(event, AppEvent::LivePanelView(_)))
     );
+}
+
+/// A live panel in the foreground remains painted below a newer dialog; Escape removes only its target.
+#[test]
+fn painted_live_panel_modal_survives_covering_dialog() {
+    let (mut app, ctx) = app_with_panel("modal");
+    app.app_language = AppLanguage::English;
+    theme::configure(&ctx);
+    let original = app.layer_id(LayerKind::LivePanel).unwrap();
+    app.set_active_app_dialog(Some(AppDialog::Message {
+        title: "Above live panel".into(),
+        message: "Keep the panel open".into(),
+    }));
+    let frame = |app: &mut GsdvGuiApp| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 650.0),
+                )),
+                ..Default::default()
+            },
+            |_| app.paint_layers(&ctx),
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|item| match item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    frame(&mut app);
+    let labels = frame(&mut app);
+    let panel = labels.iter().position(|label| label == "T").unwrap();
+    let dialog = labels
+        .iter()
+        .position(|label| label == "Keep the panel open")
+        .unwrap();
+    assert!(panel < dialog);
+    for event in route_key(&app, &ctx, egui::Key::Escape) {
+        app.handle_app_event(&ctx, event);
+    }
+    assert_eq!(
+        app.top_input_layer(),
+        Some((original, LayerKind::LivePanel))
+    );
+    assert!(frame(&mut app).iter().any(|label| label == "T"));
+    for event in route_key(&app, &ctx, egui::Key::Escape) {
+        app.handle_app_event(&ctx, event);
+    }
+    assert!(app.layer_id(LayerKind::LivePanel).is_none());
+    assert!(!frame(&mut app).iter().any(|label| label == "T"));
 }

@@ -5,9 +5,8 @@
 
 use super::*;
 
-pub(super) const SPOTLIGHT_SIDEBAR_WIDTH: f32 = 220.0;
-pub(super) const SPOTLIGHT_COLLAPSED_SIDEBAR_WIDTH: f32 = 44.0;
-const SPOTLIGHT_ROW_HEIGHT: f32 = 42.0;
+pub(super) const SPOTLIGHT_SIDEBAR_WIDTH: f32 = 176.0;
+pub(super) const SPOTLIGHT_COLLAPSED_SIDEBAR_WIDTH: f32 = 36.0;
 
 impl GsdvGuiApp {
     /// Returns the stable id for one workspace Agent slot.
@@ -202,17 +201,15 @@ impl GsdvGuiApp {
     ///
     /// Example: workspace rail spotlight button -> dark global Agent list.
     pub(super) fn enter_spotlight_mode(&mut self, ctx: &egui::Context) {
-        if self.spotlight_mode {
+        if self.router.current().spotlight {
             return;
         }
-        self.spotlight_return_theme = Some(self.theme_mode);
-        self.spotlight_mode = true;
-        self.workspace_terminal_drawers.fill(false);
-        self.reviewer_helix_drawers.fill(false);
-        self.notifications.open = false;
-        self.extra_tools.open = false;
-        self.theme_mode = theme::ThemeMode::Dark;
-        theme::set_mode(ctx, theme::ThemeMode::Dark);
+        self.set_spotlight_route(true);
+        self.clear_layer_kind(LayerKind::Terminal);
+        self.clear_layer_kind(LayerKind::Helix);
+        self.close_notifications_without_restore();
+        self.close_extra_tools();
+        self.sync_spotlight_theme(ctx);
         self.spotlight_leader_agent_id = None;
         if self.spotlight_rank_mode {
             self.reconcile_spotlight_leader();
@@ -226,15 +223,26 @@ impl GsdvGuiApp {
     ///
     /// Example: selected reader Agent -> exit -> reader workspace Agent tab.
     pub(super) fn exit_spotlight_mode(&mut self, ctx: &egui::Context) {
-        if !self.spotlight_mode {
+        if !self.router.current().spotlight {
             return;
         }
-        self.spotlight_mode = false;
-        if let Some(mode) = self.spotlight_return_theme.take() {
-            self.theme_mode = mode;
-            theme::set_mode(ctx, mode);
-        }
+        self.set_spotlight_route(false);
+        self.sync_spotlight_theme(ctx);
         self.request_app_repaint();
+    }
+
+    /// Apply the theme of the selected layout, including on history traversal. Example: Back -> light workspace.
+    pub(super) fn sync_spotlight_theme(&mut self, ctx: &egui::Context) {
+        let mode = if self.router.current().spotlight {
+            self.spotlight_return_theme.get_or_insert(self.theme_mode);
+            theme::ThemeMode::Dark
+        } else if let Some(mode) = self.spotlight_return_theme.take() {
+            mode
+        } else {
+            return;
+        };
+        self.theme_mode = mode;
+        theme::set_mode(ctx, mode);
     }
 
     /// Collects spotlight Agents and orders stopped/error entries before active entries.
@@ -301,7 +309,7 @@ impl GsdvGuiApp {
         let next_id = leader.as_ref().map(|entry| entry.agent_id.clone());
         if leader.is_none() {
             self.spotlight_leader_agent_id = None;
-            if self.spotlight_mode {
+            if self.router.current().spotlight {
                 self.normalize_spotlight_selection();
             }
             return;
@@ -310,7 +318,7 @@ impl GsdvGuiApp {
             return;
         }
         self.spotlight_leader_agent_id = next_id;
-        if self.spotlight_mode
+        if self.router.current().spotlight
             && let Some(entry) = leader
         {
             self.prepare_spotlight_workspace(entry.workspace_index, entry.slot);
@@ -324,9 +332,9 @@ impl GsdvGuiApp {
         let entries = self.spotlight_agents();
         let current_slot = self.active_agent_slot();
         if entries.iter().any(|entry| {
-            entry.workspace_index == self.active_workspace && entry.slot == current_slot
+            entry.workspace_index == self.active_workspace() && entry.slot == current_slot
         }) {
-            self.prepare_spotlight_workspace(self.active_workspace, current_slot);
+            self.prepare_spotlight_workspace(self.active_workspace(), current_slot);
             return;
         }
         if let Some(entry) = entries.first() {
@@ -342,10 +350,9 @@ impl GsdvGuiApp {
         workspace_index: usize,
         slot: AgentSlotId,
     ) {
-        self.active_workspace = workspace_index;
+        self.activate_workspace_route(workspace_index);
+        self.replace_workspace_page(workspace_index, Route::Workspace, CenterMode::Agent);
         if let Some(workspace) = self.workspaces.get_mut(workspace_index) {
-            workspace.route = Route::Workspace;
-            workspace.center_mode = CenterMode::Agent;
             let column_slot = slot.to_column_slot();
             let location = workspace
                 .agent_rows
@@ -376,12 +383,7 @@ impl GsdvGuiApp {
     pub(super) fn spotlight_sidebar(&mut self, ui: &mut Ui) -> bool {
         let mut exit_requested = false;
         let collapsed = self.spotlight_sidebar_collapsed;
-        ui.set_min_width(if collapsed {
-            SPOTLIGHT_COLLAPSED_SIDEBAR_WIDTH
-        } else {
-            SPOTLIGHT_SIDEBAR_WIDTH
-        });
-        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
         if collapsed {
             ui.vertical_centered(|ui| {
                 if spotlight_sidebar_toggle_button(ui, false, self.app_language).clicked() {
@@ -393,7 +395,7 @@ impl GsdvGuiApp {
             });
         } else {
             ui.horizontal(|ui| {
-                ui.add_space(8.0);
+                ui.add_space(2.0);
                 if spotlight_back_button(ui, self.app_language).clicked() {
                     exit_requested = true;
                 }
@@ -401,24 +403,24 @@ impl GsdvGuiApp {
                     self.spotlight_sidebar_collapsed = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(8.0);
+                    ui.add_space(2.0);
                     if spotlight_rank_checkbox(ui, self.spotlight_rank_mode, self.app_language)
                         .clicked()
                     {
-                        self.set_spotlight_rank_mode(!self.spotlight_rank_mode);
+                        self.queue_app_event(AppEvent::SetSpotlightRank(!self.spotlight_rank_mode));
                     }
                 });
             });
         }
-        ui.add_space(6.0);
-        ui.separator();
+        ui.add_space(2.0);
+        egui_antd::divider(ui, None);
 
         let entries = self.spotlight_agents();
         let active_slot = self.active_agent_slot();
-        ScrollArea::vertical().show(ui, |ui| {
+        egui_antd::AntScrollArea::vertical().show(ui, |ui| {
             for entry in entries {
                 let selected =
-                    entry.workspace_index == self.active_workspace && entry.slot == active_slot;
+                    entry.workspace_index == self.active_workspace() && entry.slot == active_slot;
                 let response = if collapsed {
                     spotlight_compact_agent_row(ui, &entry, selected, &self.repaint_controller)
                 } else {
@@ -426,7 +428,7 @@ impl GsdvGuiApp {
                 };
                 let mut action = None;
                 let menu = self.spotlight_agent_menu_values(&entry);
-                response.context_menu(|ui| {
+                egui_antd::context_menu(ui, &response, |ui| {
                     if let Some((
                         kind,
                         model,
@@ -459,12 +461,12 @@ impl GsdvGuiApp {
                         );
                     }
                 });
-                if response.clicked() || response.secondary_clicked() {
-                    self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone());
-                }
-                if let Some(action) = action {
-                    self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone());
-                    self.handle_agent_tab_action(ui.ctx(), action);
+                if response.clicked() || response.secondary_clicked() || action.is_some() {
+                    self.queue_app_event(AppEvent::SelectSpotlightAgent {
+                        workspace: self.workspaces[entry.workspace_index].path.clone(),
+                        slot: entry.slot,
+                        action,
+                    });
                 }
             }
         });
@@ -478,11 +480,15 @@ impl GsdvGuiApp {
         let entries = self.spotlight_agents();
         let active_slot = self.active_agent_slot();
         let selected = entries.into_iter().find(|entry| {
-            entry.workspace_index == self.active_workspace && entry.slot == active_slot
+            entry.workspace_index == self.active_workspace() && entry.slot == active_slot
         });
         let Some(entry) = selected else {
             ui.centered_and_justified(|ui| {
-                ui.label(muted(i18n::text(self.app_language, "No spotlight agents")));
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Secondary,
+                    i18n::text(self.app_language, "No spotlight agents"),
+                );
             });
             return;
         };
@@ -585,123 +591,31 @@ fn spotlight_sidebar_toggle_button(
     expanded: bool,
     language: AppLanguage,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    let fill = if response.hovered() {
-        Color32::from_rgb(0x1D, 0x2A, 0x38)
+    let (label, icon) = if expanded {
+        ("Collapse spotlight sidebar", "menu-fold")
     } else {
-        Color32::TRANSPARENT
+        ("Expand spotlight sidebar", "menu-unfold")
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-    let direction = if expanded { -1.0 } else { 1.0 };
-    let center = rect.center();
-    let color = theme::text();
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x + 3.0 * direction, center.y - 5.0),
-            egui::pos2(center.x - 2.0 * direction, center.y),
-        ],
-        Stroke::new(1.5_f32, color),
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - 2.0 * direction, center.y),
-            egui::pos2(center.x + 3.0 * direction, center.y + 5.0),
-        ],
-        Stroke::new(1.5_f32, color),
-    );
-    response
-        .on_hover_text(i18n::text(
-            language,
-            if expanded {
-                "Collapse spotlight sidebar"
-            } else {
-                "Expand spotlight sidebar"
-            },
-        ))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    rail_header_icon_button(ui, i18n::text(language, label), icon)
 }
 
-/// Draws the icon-only spotlight exit control.
-///
-/// Example: click the left arrow -> exit spotlight mode.
+/// Exit the global agent list. Example: left arrow -> active workspace.
 fn spotlight_back_button(ui: &mut Ui, language: AppLanguage) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    let fill = if response.hovered() {
-        Color32::from_rgb(0x1D, 0x2A, 0x38)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-    let center = rect.center();
-    let color = theme::text();
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - 6.0, center.y),
-            egui::pos2(center.x + 6.0, center.y),
-        ],
-        Stroke::new(1.5_f32, color),
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - 6.0, center.y),
-            egui::pos2(center.x - 1.0, center.y - 5.0),
-        ],
-        Stroke::new(1.5_f32, color),
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - 6.0, center.y),
-            egui::pos2(center.x - 1.0, center.y + 5.0),
-        ],
-        Stroke::new(1.5_f32, color),
-    );
-    response
-        .on_hover_text(i18n::text(language, "Exit spotlight mode"))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    rail_header_icon_button(
+        ui,
+        i18n::text(language, "Exit spotlight mode"),
+        "arrow-left",
+    )
 }
 
-/// Draws the icon-only rank-mode checkbox.
-///
-/// Example: unchecked square -> click -> checked rank mode.
-fn spotlight_rank_checkbox(ui: &mut Ui, checked: bool, language: AppLanguage) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
-    let border = if checked {
-        Color32::from_rgb(0x60, 0xA5, 0xFA)
-    } else {
-        Color32::from_rgb(0x58, 0x6C, 0x84)
-    };
-    ui.painter().rect(
-        box_rect,
-        CornerRadius::same(3),
-        if checked {
-            border
-        } else {
-            Color32::TRANSPARENT
-        },
-        Stroke::new(1.2_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    if checked {
-        let center = box_rect.center();
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x - 4.0, center.y),
-                egui::pos2(center.x - 1.0, center.y + 3.0),
-            ],
-            Stroke::new(1.5_f32, Color32::WHITE),
-        );
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x - 1.0, center.y + 3.0),
-                egui::pos2(center.x + 5.0, center.y - 4.0),
-            ],
-            Stroke::new(1.5_f32, Color32::WHITE),
-        );
-    }
-    response
-        .on_hover_text(i18n::text(language, "Spotlight rank mode"))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+/// Toggle rank mode with the controlled checkbox. Example: unchecked -> enable rank ordering.
+fn spotlight_rank_checkbox(
+    ui: &mut Ui,
+    mut checked: bool,
+    language: AppLanguage,
+) -> egui::Response {
+    let response = egui_antd::checkbox(ui, "", &mut checked);
+    egui_antd::tooltip(response, i18n::text(language, "Spotlight rank mode"))
 }
 
 /// Returns the final workspace path segment for compact spotlight rows.
@@ -722,103 +636,67 @@ fn spotlight_agent_row(
     selected: bool,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), SPOTLIGHT_ROW_HEIGHT),
-        Sense::click(),
-    );
-    let fill = if selected {
-        Color32::from_rgb(0x17, 0x2C, 0x4A)
-    } else if response.hovered() {
-        Color32::from_rgb(0x1D, 0x2A, 0x38)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-    if selected {
-        ui.painter().rect_filled(
-            Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
-            CornerRadius::ZERO,
-            theme::primary(),
-        );
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        "★",
-        egui::FontId::proportional(16.0),
-        Color32::from_rgb(0xF5, 0xB8, 0x00),
-    );
     let label = format!(
         "{} · {}",
         entry.title,
         spotlight_workspace_leaf(&entry.workspace_name)
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 36.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        truncate_middle(&label, 24),
-        egui::FontId::proportional(13.0),
-        theme::text(),
-    );
-    let (status_color, _) = activity_style(entry.activity);
-    paint_activity_dot(
+    let response = egui_antd::tree_item(
         ui,
-        egui::pos2(rect.right() - 13.0, rect.center().y),
-        status_color,
-        entry.activity,
-        true,
-        repaint_controller,
+        &truncate_middle(&label, 24),
+        egui_antd::TreeItemOptions {
+            selected,
+            icon: Some(shell_icon("star")),
+
+            ..Default::default()
+        },
     );
-    response
-        .on_hover_text(format!("{}\n{}", entry.title, entry.workspace_name))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    spotlight_row_status(ui, response, entry, repaint_controller)
 }
 
-/// Draws one Agent selector inside the collapsed spotlight strip.
-///
-/// Example: selected Agent -> blue edge with centered yellow star and status tooltip.
+/// Show one agent in the collapsed rail. Example: active agent -> highlighted star.
 fn spotlight_compact_agent_row(
     ui: &mut Ui,
     entry: &SpotlightAgentEntry,
     selected: bool,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), SPOTLIGHT_ROW_HEIGHT),
-        Sense::click(),
-    );
-    let fill = if selected {
-        Color32::from_rgb(0x17, 0x2C, 0x4A)
-    } else if response.hovered() {
-        Color32::from_rgb(0x1D, 0x2A, 0x38)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-    if selected {
-        ui.painter().rect_filled(
-            Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
-            CornerRadius::ZERO,
-            theme::primary(),
-        );
-    }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "★",
-        egui::FontId::proportional(16.0),
-        Color32::from_rgb(0xF5, 0xB8, 0x00),
-    );
-    let (status_color, _) = activity_style(entry.activity);
+    let button = egui_antd::Button::icon_only(&*entry.title, shell_icon("star"))
+        .size(egui_antd::Size::Small)
+        .color(if selected {
+            egui_antd::ButtonColor::Primary
+        } else {
+            egui_antd::ButtonColor::Default
+        })
+        .variant(if selected {
+            egui_antd::ButtonVariant::Filled
+        } else {
+            egui_antd::ButtonVariant::Text
+        });
+    let response = ui.add(button);
+    spotlight_row_status(ui, response, entry, repaint_controller)
+}
+
+/// Attach status and identity to an Agent row. Example: Busy -> animated indicator over the row.
+fn spotlight_row_status(
+    ui: &Ui,
+    response: egui::Response,
+    entry: &SpotlightAgentEntry,
+    repaint_controller: &repaint_gate::RepaintController,
+) -> egui::Response {
+    let (color, _) = activity_style(entry.activity);
+    let center = response.rect.right_bottom() - Vec2::splat(4.0);
     paint_activity_dot(
         ui,
-        egui::pos2(rect.right() - 7.0, rect.bottom() - 7.0),
-        status_color,
+        &response,
+        center,
+        color,
         entry.activity,
         true,
         repaint_controller,
     );
-    response
-        .on_hover_text(format!("{} · {}", entry.title, entry.workspace_name))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    egui_antd::tooltip(
+        response,
+        &format!("{} · {}", entry.title, entry.workspace_name),
+    )
 }

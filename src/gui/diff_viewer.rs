@@ -1,8 +1,5 @@
 use crate::gui::theme;
-use eframe::egui::{
-    self, Align2, Button, Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense,
-    Stroke, Ui, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, Sense, Stroke, Ui, Vec2};
 
 /// 共享 diff 视图的显示模式。
 ///
@@ -118,16 +115,15 @@ pub(crate) fn diff_viewer_column(
     let mut selected_row = None;
     Frame::new()
         .fill(theme::bg())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::same(0))
+        .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
-            ui.set_min_height((frame_height - 2.0).max(120.0));
+            ui.set_min_height(frame_height.max(120.0));
             action = diff_viewer_header(ui, &snapshot);
+            ui.add_space(2.0);
             let scroll_height = (ui.available_height() - 2.0).max(100.0);
             let content_width = diff_viewer_content_width(ui, &snapshot);
             ui.spacing_mut().item_spacing.y = 0.0;
-            let mut scroll_area = ScrollArea::both()
+            let mut scroll_area = egui_antd::AntScrollArea::both()
                 .id_salt(id_salt)
                 .max_height(scroll_height)
                 .auto_shrink([false, false]);
@@ -218,168 +214,89 @@ fn diff_viewer_plain_key(input: &egui::InputState, key: egui::Key) -> bool {
         && !input.modifiers.alt
 }
 
+/// Shared height aligns all four reviewer headers, e.g. the file row starts level with the first diff line.
+pub(crate) fn reviewer_header_height(ui: &Ui) -> f32 {
+    egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small) + 8.0
+}
+
 /// 绘制 diff viewer 头部。
 fn diff_viewer_header(ui: &mut Ui, snapshot: &DiffViewerSnapshot<'_>) -> DiffViewerAction {
-    let height = 30.0;
-    let width = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::ZERO, theme::surface_elevated());
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, theme::border()),
-    );
-    let is_full = snapshot.mode == DiffViewerMode::Full;
-    let count_right = rect.right() - 10.0;
-    let button_width = 62.0;
-    let toggle_width = 58.0;
-    let block_count_width = 48.0;
-    let button_height = 22.0;
-    let button_gap = 6.0;
-    let toggle_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            count_right - 76.0 - toggle_width,
-            rect.center().y - button_height / 2.0,
-        ),
-        Vec2::new(toggle_width, button_height),
-    );
-    let next_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            toggle_rect.left() - button_gap - button_width,
-            rect.center().y - button_height / 2.0,
-        ),
-        Vec2::new(button_width, button_height),
-    );
-    let block_count_rect = next_rect.translate(Vec2::new(-(block_count_width + button_gap), 0.0));
-    let prev_rect = block_count_rect.translate(Vec2::new(-(button_width + button_gap), 0.0));
-    let title_right = if is_full {
-        prev_rect.left() - 8.0
-    } else {
-        toggle_rect.left() - 8.0
-    };
-    let title_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 10.0, rect.top()),
-        egui::pos2(title_right.max(rect.left() + 40.0), rect.bottom()),
-    );
-    ui.painter().with_clip_rect(title_rect).text(
-        egui::pos2(title_rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
-        snapshot.title,
-        egui::TextStyle::Small.resolve(ui.style()),
-        theme::muted(),
-    );
-
+    let full = snapshot.mode == DiffViewerMode::Full;
     let mut action = DiffViewerAction::None;
-    let toggle_label = if is_full { "Diff" } else { "Full" };
-    if diff_viewer_jump_button(
-        ui,
-        toggle_rect,
-        toggle_label,
-        true,
-        "Toggle diff/full mode (F)",
-    )
-    .clicked()
-    {
-        action = DiffViewerAction::ToggleMode;
-    }
-    if is_full {
-        if diff_viewer_jump_button(
-            ui,
-            prev_rect,
-            "N Prev",
-            snapshot.can_jump_previous_block,
-            "Previous diff block (Shift+N)",
-        )
-        .clicked()
-            && snapshot.can_jump_previous_block
-        {
-            action = DiffViewerAction::PreviousBlock;
-        }
-        diff_viewer_block_count(ui, block_count_rect, snapshot);
-        if diff_viewer_jump_button(
-            ui,
-            next_rect,
-            "n Next",
-            snapshot.can_jump_next_block,
-            "Next diff block (N)",
-        )
-        .clicked()
-            && snapshot.can_jump_next_block
-        {
-            action = DiffViewerAction::NextBlock;
-        }
-    }
-
-    ui.painter().text(
-        egui::pos2(rect.right() - 10.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        format!("{} lines", snapshot.lines.len()),
-        egui::TextStyle::Small.resolve(ui.style()),
-        theme::muted(),
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), reviewer_header_height(ui)),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            egui_antd::typography(
+                ui,
+                egui_antd::TextKind::Secondary,
+                format!("{} lines", snapshot.lines.len()),
+            );
+            if diff_viewer_jump_button(
+                ui,
+                if full { "Diff" } else { "Full" },
+                true,
+                "Toggle diff/full mode (F)",
+            )
+            .clicked()
+            {
+                action = DiffViewerAction::ToggleMode;
+            }
+            if full {
+                if diff_viewer_jump_button(
+                    ui,
+                    "n Next",
+                    snapshot.can_jump_next_block,
+                    "Next diff block (N)",
+                )
+                .clicked()
+                {
+                    action = DiffViewerAction::NextBlock;
+                }
+                let count = if snapshot.block_count == 0 {
+                    "-/-".to_owned()
+                } else {
+                    format!("{}/{}", snapshot.current_block, snapshot.block_count)
+                };
+                egui_antd::tag(ui, &count, None, false);
+                if diff_viewer_jump_button(
+                    ui,
+                    "N Prev",
+                    snapshot.can_jump_previous_block,
+                    "Previous diff block (Shift+N)",
+                )
+                .clicked()
+                {
+                    action = DiffViewerAction::PreviousBlock;
+                }
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(detail) = snapshot.title.strip_prefix("DIFF") {
+                    egui_antd::typography_inline(
+                        ui,
+                        &[
+                            (egui_antd::TextKind::Strong, "Diff"),
+                            (egui_antd::TextKind::Secondary, detail),
+                        ],
+                    );
+                } else {
+                    egui_antd::typography(ui, egui_antd::TextKind::Strong, snapshot.title);
+                }
+            });
+        },
     );
     action
 }
 
-/// 绘制当前和总 diff 块数量。
-fn diff_viewer_block_count(ui: &mut Ui, rect: egui::Rect, snapshot: &DiffViewerSnapshot<'_>) {
-    let label = if snapshot.block_count == 0 {
-        "-/-".to_string()
-    } else {
-        format!("{}/{}", snapshot.current_block, snapshot.block_count)
-    };
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        theme::diff_metadata_bg(),
+/// 绘制 diff 导航按钮，例如最后一个块禁用 Next。
+fn diff_viewer_jump_button(ui: &mut Ui, label: &str, enabled: bool, hover: &str) -> egui::Response {
+    let response = ui.add(
+        egui_antd::Button::new(label)
+            .size(egui_antd::Size::Small)
+            .enabled(enabled),
     );
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        Stroke::new(1.0, theme::border()),
-        egui::StrokeKind::Outside,
-    );
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        egui::TextStyle::Small.resolve(ui.style()),
-        theme::muted(),
-    );
-}
-
-/// 绘制 diff 头部里的跳转按钮。
-fn diff_viewer_jump_button(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    label: &str,
-    enabled: bool,
-    hover: &str,
-) -> egui::Response {
-    let text_color = if enabled {
-        theme::primary()
-    } else {
-        theme::muted()
-    };
-    let fill = if enabled {
-        theme::primary_soft()
-    } else {
-        theme::surface()
-    };
-    let stroke = if enabled {
-        Stroke::new(1.0, theme::primary_border())
-    } else {
-        Stroke::new(1.0, theme::border())
-    };
-    ui.put(
-        rect,
-        Button::new(RichText::new(label).size(11.0).color(text_color))
-            .small()
-            .min_size(rect.size())
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
-    )
-    .on_hover_text(hover)
+    egui_antd::tooltip(response, hover)
 }
 
 /// 计算等宽 diff 文本需要的横向宽度。

@@ -2,7 +2,7 @@
 //!
 //! 事件流（与 ```` ```chart ```` 共用 `ChartBlocks` 的同步与绘制钩子）：
 //! - `batch_end` 同步预览文本里的 mermaid 块（[`DiagramBlocks::sync`]），新块派发到后台：解析并算好
-//!   全部几档终端排版（舒展 → 紧凑 → 标签折行，`termdiagram::TermDiagram`），完成后投递
+//!   全部几档终端排版（舒展 → 紧凑 → 标签折行，`diagram::term::TermDiagram`），完成后投递
 //!   `AppEvent::TuiDiagramBuilt`，drain 里只换入结果。UI 线程从不解析或布局。
 //! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版，行数就是它的高度；都放不下时用最窄的
 //!   一档，下面多一行横向滚动提示。

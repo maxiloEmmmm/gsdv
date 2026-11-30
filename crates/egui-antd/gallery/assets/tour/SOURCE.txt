@@ -1,0 +1,3 @@
+Tour cover referenced by the Ant Design 6.7.2 gallery.
+https://github.com/ant-design/ant-design/blob/6.7.2/components/tour/demo/non-modal.tsx
+https://user-images.githubusercontent.com/5378891/197385811-55df8480-7ff4-44bd-9d43-a7dade598d70.png

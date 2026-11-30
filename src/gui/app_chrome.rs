@@ -10,7 +10,7 @@ pub(super) fn panel_frame() -> Frame {
     Frame::new()
         .fill(theme::bg())
         .stroke(Stroke::new(1.0, theme::border()))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(4, 3))
 }
 
 /// 返回 Outline 折叠恢复条使用的紧凑 frame。
@@ -21,7 +21,7 @@ pub(super) fn collapsed_outline_panel_frame() -> Frame {
     Frame::new()
         .fill(theme::bg())
         .stroke(Stroke::new(1.0, theme::border()))
-        .inner_margin(Margin::symmetric(2, 8))
+        .inner_margin(Margin::symmetric(1, 3))
 }
 
 pub(super) fn workspace_mode_tabs(
@@ -45,38 +45,22 @@ pub(super) fn workspace_mode_tabs(
                 matches!(current_mode, CenterMode::Editor | CenterMode::Preview),
             ),
         ] {
-            let button = ui.add_sized(
-                [82.0, 28.0],
-                Button::new(RichText::new(label).color(if active {
-                    theme::primary()
-                } else {
-                    theme::text()
-                }))
-                .fill(theme::bg())
-                .stroke(Stroke::NONE),
-            );
+            let button = shell_tab(ui, active, label);
             if button.clicked() {
                 set_mode(mode);
             }
             if matches!(mode, CenterMode::Editor | CenterMode::Preview) {
-                button.context_menu(|ui| {
+                egui_antd::context_menu(ui, &button, |ui| {
                     let (label, collapsed) = if markdown_outline_collapsed {
                         (i18n::text(language, "Show outline"), false)
                     } else {
                         (i18n::text(language, "Hide outline"), true)
                     };
-                    if ui.button(label).clicked() {
+                    if egui_antd::menu_action(ui, label).clicked() {
                         action = Some(AgentTabAction::SetMarkdownOutlineCollapsed(collapsed));
                         ui.close();
                     }
                 });
-            }
-            if active {
-                let rect = button.rect;
-                ui.painter().line_segment(
-                    [rect.left_bottom(), rect.right_bottom()],
-                    Stroke::new(2.0, theme::primary()),
-                );
             }
         }
     });
@@ -113,55 +97,24 @@ pub(super) fn agent_slot_tab_button(
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
     let (dot, _) = activity_style(activity);
-    let mut label_job = egui::text::LayoutJob::default();
-    label_job.append(
-        label,
-        0.0,
-        egui::TextFormat {
-            font_id: egui::FontId::proportional(13.0),
-            color: if active {
-                theme::primary()
-            } else {
-                theme::text()
-            },
-            ..Default::default()
-        },
-    );
+    let mut button = shell_tab_button(active, label).style(egui_antd::ButtonStyle {
+        padding_x: Some(15.0),
+        ..Default::default()
+    });
     if spotlight_level.is_some() {
-        label_job.append(
-            " ★",
-            0.0,
-            egui::TextFormat {
-                font_id: egui::FontId::proportional(14.0),
-                color: theme::warning(),
-                ..Default::default()
-            },
-        );
+        button = button.icon(shell_icon("star"), egui_antd::IconPlacement::End);
     }
-    let response = ui.add_sized(
-        [
-            label.chars().count().max(4) as f32 * 8.0
-                + 32.0
-                + if spotlight_level.is_some() { 16.0 } else { 0.0 },
-            30.0,
-        ],
-        Button::new(label_job)
-            .fill(if active {
-                theme::primary_soft()
-            } else {
-                theme::bg()
-            })
-            .stroke(Stroke::new(
-                1.0,
-                if active {
-                    theme::primary()
-                } else {
-                    theme::border()
-                },
-            )),
-    );
+    let response = ui.add(button);
     let center = egui::pos2(response.rect.left() + 10.0, response.rect.center().y);
-    paint_activity_dot(ui, center, dot, activity, true, repaint_controller);
+    paint_activity_dot(
+        ui,
+        &response,
+        center,
+        dot,
+        activity,
+        true,
+        repaint_controller,
+    );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -197,36 +150,35 @@ pub(super) fn agent_slot_context_menu(
             AgentTabAction::Stop(slot.clone()),
         )
     };
-    if ui.button(process_action.0).clicked() {
+    if egui_antd::menu_action(ui, process_action.0).clicked() {
         *action = Some(process_action.1);
         ui.close();
     }
     if allow_spotlight {
-        ui.menu_button(i18n::text(language, "Spotlight registration"), |ui| {
+        egui_antd::submenu(ui, i18n::text(language, "Spotlight registration"), |ui| {
             if spotlight_level.is_some() {
-                if ui
-                    .button(i18n::text(language, "Remove spotlight registration"))
+                if egui_antd::menu_action(ui, i18n::text(language, "Remove spotlight registration"))
                     .clicked()
                 {
                     *action = Some(AgentTabAction::RemoveSpotlight(slot.clone()));
                     ui.close();
                 }
-                ui.separator();
+                egui_antd::divider(ui, None);
             }
             for level in 1..=3 {
-                if ui
-                    .selectable_label(
-                        spotlight_level == Some(level),
-                        i18n::text(
-                            language,
-                            match level {
-                                1 => "Spotlight level 1",
-                                2 => "Spotlight level 2",
-                                _ => "Spotlight level 3",
-                            },
-                        ),
-                    )
-                    .clicked()
+                if egui_antd::menu_option(
+                    ui,
+                    spotlight_level == Some(level),
+                    i18n::text(
+                        language,
+                        match level {
+                            1 => "Spotlight level 1",
+                            2 => "Spotlight level 2",
+                            _ => "Spotlight level 3",
+                        },
+                    ),
+                )
+                .clicked()
                 {
                     *action = Some(AgentTabAction::SetSpotlightLevel(slot.clone(), level));
                     ui.close();
@@ -234,23 +186,23 @@ pub(super) fn agent_slot_context_menu(
             }
         });
     }
-    ui.separator();
+    egui_antd::divider(ui, None);
     if let Some(session_id) = current_session_id {
-        if ui.button(i18n::text(language, "Copy session ID")).clicked() {
+        if egui_antd::menu_action(ui, i18n::text(language, "Copy session ID")).clicked() {
             *action = Some(AgentTabAction::CopySessionId(session_id.to_string()));
             ui.close();
         }
     } else {
-        ui.add_enabled(
-            false,
-            Button::new(i18n::text(language, "Copy session ID (after chat)")),
-        );
+        ui.add_enabled_ui(false, |ui| {
+            egui_antd::menu_action(ui, i18n::text(language, "Copy session ID (after chat)"))
+        })
+        .inner;
     }
-    if ui.button(i18n::text(language, "Restart agent")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Restart agent")).clicked() {
         *action = Some(AgentTabAction::Restart(slot.clone()));
         ui.close();
     }
-    if ui.button(i18n::text(language, "Set model")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Set model")).clicked() {
         *action = Some(AgentTabAction::SetModel {
             slot: slot.clone(),
             model: current_agent_model.unwrap_or_default().to_string(),
@@ -258,9 +210,7 @@ pub(super) fn agent_slot_context_menu(
         ui.close();
     }
     if current_agent_kind.supports_model_provider()
-        && ui
-            .button(i18n::text(language, "Set model provider"))
-            .clicked()
+        && egui_antd::menu_action(ui, i18n::text(language, "Set model provider")).clicked()
     {
         *action = Some(AgentTabAction::SetModelProvider {
             slot: slot.clone(),
@@ -268,7 +218,7 @@ pub(super) fn agent_slot_context_menu(
         });
         ui.close();
     }
-    if ui.button(i18n::text(language, "Set work-dir")).clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Set work-dir")).clicked() {
         *action = Some(AgentTabAction::SetWorkDir {
             slot: slot.clone(),
             work_dir: current_agent_work_dir
@@ -277,10 +227,7 @@ pub(super) fn agent_slot_context_menu(
         });
         ui.close();
     }
-    if ui
-        .button(i18n::text(language, "Set Code work-dir"))
-        .clicked()
-    {
+    if egui_antd::menu_action(ui, i18n::text(language, "Set Code work-dir")).clicked() {
         *action = Some(AgentTabAction::SetHelixWorkDir {
             slot: slot.clone(),
             work_dir: current_agent_helix_work_dir
@@ -290,7 +237,7 @@ pub(super) fn agent_slot_context_menu(
         ui.close();
     }
     if let Some(name) = current_agent_name
-        && ui.button(i18n::text(language, "Rename subagent")).clicked()
+        && egui_antd::menu_action(ui, i18n::text(language, "Rename subagent")).clicked()
     {
         if let AgentSlotId::Subagent(id) = &slot {
             *action = Some(AgentTabAction::RenameSubagent {
@@ -300,11 +247,14 @@ pub(super) fn agent_slot_context_menu(
         }
         ui.close();
     }
-    ui.menu_button(i18n::text(language, "Effort"), |ui| {
+    egui_antd::submenu(ui, i18n::text(language, "Effort"), |ui| {
         let current = current_agent_effort.unwrap_or_default();
-        if ui
-            .selectable_label(current.is_empty(), i18n::text(language, "Default effort"))
-            .clicked()
+        if egui_antd::menu_option(
+            ui,
+            current.is_empty(),
+            i18n::text(language, "Default effort"),
+        )
+        .clicked()
         {
             *action = Some(AgentTabAction::SetEffort {
                 slot: slot.clone(),
@@ -313,7 +263,7 @@ pub(super) fn agent_slot_context_menu(
             ui.close();
         }
         for effort in current_agent_kind.effort_levels() {
-            if ui.selectable_label(current == *effort, *effort).clicked() {
+            if egui_antd::menu_option(ui, current == *effort, *effort).clicked() {
                 *action = Some(AgentTabAction::SetEffort {
                     slot: slot.clone(),
                     effort: Some((*effort).to_string()),
@@ -323,13 +273,13 @@ pub(super) fn agent_slot_context_menu(
         }
     });
     if current_agent_kind.supports_fast_mode() {
-        ui.menu_button(i18n::text(language, "Fast mode"), |ui| {
-            if ui
-                .selectable_label(
-                    current_agent_fast_mode.is_none(),
-                    i18n::text(language, "Default fast mode"),
-                )
-                .clicked()
+        egui_antd::submenu(ui, i18n::text(language, "Fast mode"), |ui| {
+            if egui_antd::menu_option(
+                ui,
+                current_agent_fast_mode.is_none(),
+                i18n::text(language, "Default fast mode"),
+            )
+            .clicked()
             {
                 *action = Some(AgentTabAction::SetFastMode {
                     slot: slot.clone(),
@@ -337,20 +287,14 @@ pub(super) fn agent_slot_context_menu(
                 });
                 ui.close();
             }
-            if ui
-                .selectable_label(current_agent_fast_mode == Some(true), "On")
-                .clicked()
-            {
+            if egui_antd::menu_option(ui, current_agent_fast_mode == Some(true), "On").clicked() {
                 *action = Some(AgentTabAction::SetFastMode {
                     slot: slot.clone(),
                     fast_mode: Some(true),
                 });
                 ui.close();
             }
-            if ui
-                .selectable_label(current_agent_fast_mode == Some(false), "Off")
-                .clicked()
-            {
+            if egui_antd::menu_option(ui, current_agent_fast_mode == Some(false), "Off").clicked() {
                 *action = Some(AgentTabAction::SetFastMode {
                     slot: slot.clone(),
                     fast_mode: Some(false),
@@ -359,12 +303,12 @@ pub(super) fn agent_slot_context_menu(
             }
         });
     }
-    ui.menu_button(i18n::text(language, "Switch agent"), |ui| {
+    egui_antd::submenu(ui, i18n::text(language, "Switch agent"), |ui| {
         for agent_kind in AgentKind::all() {
             if agent_kind == current_agent_kind {
                 continue;
             }
-            if ui.button(agent_kind.title()).clicked() {
+            if egui_antd::menu_action(ui, agent_kind.title()).clicked() {
                 *action = Some(AgentTabAction::Switch {
                     slot: slot.clone(),
                     next_kind: agent_kind,
@@ -557,453 +501,212 @@ pub(super) fn theme_mode_switch(
     mode: theme::ThemeMode,
     language: AppLanguage,
 ) -> egui::Response {
-    let size = Vec2::new(52.0, 24.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let active_left = mode == theme::ThemeMode::Light;
-    let active_rect = if active_left {
-        egui::Rect::from_min_size(rect.min + Vec2::splat(2.0), Vec2::new(24.0, 20.0))
-    } else {
-        egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 26.0, rect.top() + 2.0),
-            Vec2::new(24.0, 20.0),
-        )
-    };
-
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        theme::surface_elevated(),
-    );
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        Stroke::new(1.0, theme::border()),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().rect_filled(
-        active_rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        theme::primary_soft(),
-    );
-
-    let sun_color = if active_left {
-        theme::primary()
-    } else {
-        theme::muted()
-    };
-    let moon_color = if active_left {
-        theme::muted()
-    } else {
-        theme::primary()
-    };
-    ui.painter().text(
-        egui::pos2(rect.left() + 14.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        "☀",
-        egui::TextStyle::Body.resolve(ui.style()),
-        sun_color,
-    );
-    ui.painter().text(
-        egui::pos2(rect.right() - 14.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        "☾",
-        egui::TextStyle::Body.resolve(ui.style()),
-        moon_color,
-    );
-    response.on_hover_text(i18n::text(language, "Toggle light/dark mode"))
-}
-
-/// Draws the workspace focus filter toggle.
-///
-/// 适用场景：rail 底部切换是否只显示已聚焦 workspace。例：`false -> true`。
-pub(super) fn workspace_focus_filter_switch(
-    ui: &mut Ui,
-    enabled: bool,
-    language: AppLanguage,
-) -> egui::Response {
-    let size = Vec2::new(38.0, 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if enabled {
-        theme::primary()
-    } else {
-        theme::surface_elevated()
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(11),
-        Stroke::new(
-            1.0,
-            if enabled {
-                theme::primary()
-            } else {
-                theme::border()
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let knob_x = if enabled {
-        rect.right() - 11.0
-    } else {
-        rect.left() + 11.0
-    };
-    ui.painter().circle_filled(
-        egui::pos2(knob_x, rect.center().y),
-        8.0,
-        if enabled {
-            theme::on_primary()
-        } else {
-            theme::muted()
+    let compact = ui.available_width() < 36.0;
+    let mut dark = mode == theme::ThemeMode::Dark;
+    let response = egui_antd::switch_with(
+        ui,
+        "",
+        &mut dark,
+        egui_antd::SwitchOptions {
+            small: true,
+            checked_icon: (!compact).then(|| shell_icon("moon")),
+            unchecked_icon: (!compact).then(|| shell_icon("sun")),
+            ..Default::default()
         },
     );
-    response.on_hover_text(i18n::text(language, "Show focused workspaces only"))
+    egui_antd::tooltip(response, i18n::text(language, "Toggle light/dark mode"))
 }
 
-pub(super) fn rail_header_add_button(ui: &mut Ui) -> egui::Response {
-    rail_header_icon_button(ui, "Add", |ui, center, color| {
-        paint_plus_icon(ui, center, 5.0, color, 1.4);
-    })
-}
-
-pub(super) fn rail_header_back_button(ui: &mut Ui) -> egui::Response {
-    rail_header_icon_button(ui, "Back", |ui, center, color| {
-        paint_back_icon(ui, center, color);
-    })
-}
-
-pub(super) fn rail_header_collapse_button(ui: &mut Ui, expanded: bool) -> egui::Response {
-    let hover_text = if expanded {
-        "Collapse workspace rail"
-    } else {
-        "Expand workspace rail"
-    };
-    rail_header_icon_button(ui, hover_text, |ui, center, color| {
-        paint_sidebar_toggle_icon(ui, center, color, expanded);
-    })
-}
-
-/// 绘制本地 Outline 面板的折叠或展开按钮。
-///
-/// 适用场景：展开标题栏和 28px 恢复条共用同一图标。
-/// 例：`expanded=false -> Expand outline`。
-pub(super) fn outline_panel_collapse_button(ui: &mut Ui, expanded: bool) -> egui::Response {
-    let hover_text = if expanded {
-        "Collapse outline"
-    } else {
-        "Expand outline"
-    };
-    rail_header_icon_button(ui, hover_text, |ui, center, color| {
-        paint_sidebar_toggle_icon(ui, center, color, expanded);
-    })
-}
-
-pub(super) fn rail_header_icon_button(
+/// Toggle the rail focus filter. Example: click -> show only focused workspaces.
+pub(super) fn workspace_focus_filter_switch(
     ui: &mut Ui,
-    hover_text: &'static str,
-    paint_icon: impl FnOnce(&Ui, egui::Pos2, Color32),
+    mut enabled: bool,
+    language: AppLanguage,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    let fill = if response.hovered() {
-        theme::surface()
-    } else {
-        theme::bg()
-    };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(theme::RADIUS_SM),
-        Stroke::new(1.0, theme::muted()),
-        egui::StrokeKind::Inside,
+    let response = egui_antd::switch_with(
+        ui,
+        "",
+        &mut enabled,
+        egui_antd::SwitchOptions {
+            small: true,
+            ..Default::default()
+        },
     );
-    paint_icon(ui, rect.center(), theme::muted());
-    response.on_hover_text(hover_text)
+    egui_antd::tooltip(
+        response,
+        i18n::text(language, "Show focused workspaces only"),
+    )
 }
 
+/// Resolve a shell glyph from the bundled Ant icon set. Example: "plus" -> outlined plus.
+pub(super) fn shell_icon(name: &str) -> egui_antd::OfficialIcon {
+    egui_antd::OfficialIcon::find(name, egui_antd::IconStyle::Outlined)
+        .expect("shell icon must exist in the bundled Ant icon set")
+}
+
+/// Choose a compact tab button appearance. Example: active Agent -> primary filled tab.
+fn shell_tab_button(active: bool, label: &str) -> egui_antd::Button<'_> {
+    use egui_antd::{Button, ButtonColor, ButtonVariant, Size};
+    Button::new(label)
+        .size(Size::Small)
+        .color(if active {
+            ButtonColor::Primary
+        } else {
+            ButtonColor::Default
+        })
+        .variant(if active {
+            ButtonVariant::Filled
+        } else {
+            ButtonVariant::Text
+        })
+}
+
+/// Render a tab with an independent hit target. Example: right-click Work-flow -> context menu.
+pub(super) fn shell_tab(ui: &mut Ui, active: bool, label: &str) -> egui::Response {
+    ui.add(shell_tab_button(active, label))
+}
+
+/// Fit navigation tabs alongside their commands. Example: long Japanese labels become named icon targets.
+pub(super) fn outline_header_tab(
+    ui: &mut Ui,
+    active: bool,
+    label: &str,
+    icon: &str,
+    icons_only: bool,
+) -> egui::Response {
+    let button = if icons_only {
+        egui_antd::Button::icon_only(label, shell_icon(icon))
+    } else {
+        egui_antd::Button::new(label)
+    };
+    let button = button
+        .size(egui_antd::Size::Small)
+        .style(egui_antd::ButtonStyle {
+            padding_x: Some(4.0),
+            ..Default::default()
+        })
+        .color(if active {
+            egui_antd::ButtonColor::Primary
+        } else {
+            egui_antd::ButtonColor::Default
+        })
+        .variant(if active {
+            egui_antd::ButtonVariant::Filled
+        } else {
+            egui_antd::ButtonVariant::Text
+        });
+    egui_antd::tooltip(ui.add(button), label)
+}
+
+/// Draw an icon with its accessible name and hover help. Example: "plus" -> Add.
+pub(super) fn rail_header_icon_button(ui: &mut Ui, label: &str, icon: &str) -> egui::Response {
+    let response = ui.add(
+        egui_antd::Button::icon_only(label, shell_icon(icon))
+            .variant(egui_antd::ButtonVariant::Text)
+            .size(egui_antd::Size::Small),
+    );
+    egui_antd::tooltip(response, label)
+}
+
+/// Add a workspace from the header. Example: plus -> directory picker.
+pub(super) fn rail_header_add_button(ui: &mut Ui) -> egui::Response {
+    rail_header_icon_button(ui, "Add", "plus")
+}
+
+/// Return from the reviewer. Example: arrow -> previous workspace route.
+pub(super) fn rail_header_back_button(ui: &mut Ui) -> egui::Response {
+    rail_header_icon_button(ui, "Back", "arrow-left")
+}
+
+/// Toggle rail width. Example: expanded -> collapse affordance.
+pub(super) fn rail_header_collapse_button(ui: &mut Ui, expanded: bool) -> egui::Response {
+    let (label, icon) = if expanded {
+        ("Collapse workspace rail", "menu-fold")
+    } else {
+        ("Expand workspace rail", "menu-unfold")
+    };
+    rail_header_icon_button(ui, label, icon)
+}
+
+/// Toggle the outline. Example: collapsed -> restore affordance.
+pub(super) fn outline_panel_collapse_button(ui: &mut Ui, expanded: bool) -> egui::Response {
+    let (label, icon) = if expanded {
+        ("Collapse outline", "menu-fold")
+    } else {
+        ("Expand outline", "menu-unfold")
+    };
+    rail_header_icon_button(ui, label, icon)
+}
+
+/// Render a collapsed workspace as an initial with its current activity. Example: demo -> D.
 pub(super) fn compact_workspace_rail_row(
     ui: &mut Ui,
     workspace: &WorkspaceViewData,
     active: bool,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(38.0, 38.0), Sense::click());
-    let fill = if active {
-        theme::primary_soft()
-    } else if response.hovered() {
-        theme::surface()
-    } else {
-        theme::transparent()
-    };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_MD), fill);
-    }
-    if active {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(1.0, theme::primary_border()),
-            egui::StrokeKind::Inside,
-        );
-    }
-
+    let initial = workspace_initial(&workspace.name);
+    let response = ui.add(shell_tab_button(active, &initial).shape(egui_antd::ButtonShape::Circle));
     let activity = workspace_effective_activity(workspace);
-    let (dot_color, status) = activity_style(activity);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        workspace_initial(&workspace.name),
-        egui::FontId::proportional(15.0),
-        theme::text(),
-    );
+    let (color, status) = activity_style(activity);
+    let center = response.rect.right_bottom() - Vec2::splat(3.0);
     paint_activity_dot(
         ui,
-        egui::pos2(rect.right() - 7.0, rect.bottom() - 7.0),
-        dot_color,
+        &response,
+        center,
+        color,
         activity,
         true,
         repaint_controller,
     );
-    response.on_hover_text(format!("{}\n{}", workspace.name, status))
+    egui_antd::tooltip(response, &format!("{}\n{}", workspace.name, status))
 }
 
+/// Display an active workspace and its status. Example: Idle -> green indicator and Idle caption.
 pub(super) fn workspace_rail_row(
     ui: &mut Ui,
     workspace: &WorkspaceViewData,
     active: bool,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::click());
-    let paint_rect = rect.shrink2(Vec2::new(RAIL_EDGE_INSET, 0.0));
-    let fill = if active {
-        theme::primary_soft()
-    } else if response.hovered() {
-        theme::surface()
-    } else {
-        theme::transparent()
-    };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(paint_rect, CornerRadius::same(theme::RADIUS_MD), fill);
-    }
-    if active {
-        ui.painter().rect_stroke(
-            paint_rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(1.0, theme::primary_border()),
-            egui::StrokeKind::Inside,
-        );
-    }
-
-    let text_x = paint_rect.left() + 12.0;
-    ui.painter().text(
-        egui::pos2(text_x, paint_rect.top() + 18.0),
-        Align2::LEFT_CENTER,
-        truncate_middle(&workspace.name, 20),
-        egui::FontId::proportional(13.0),
-        theme::text(),
-    );
-
     let activity = workspace_effective_activity(workspace);
-    let (dot_color, status) = activity_style(activity);
-    paint_activity_dot(
+    let (color, status) = activity_style(activity);
+    let response = egui_antd::tree_item(
         ui,
-        egui::pos2(text_x + 3.0, paint_rect.top() + 35.0),
-        dot_color,
-        activity,
-        false,
-        repaint_controller,
-    );
-    ui.painter().text(
-        egui::pos2(text_x + 15.0, paint_rect.top() + 35.0),
-        Align2::LEFT_CENTER,
-        status,
-        egui::FontId::proportional(12.0),
-        if activity == WorkspaceActivity::Busy {
-            theme::primary()
-        } else {
-            theme::muted()
+        Path::new(&workspace.name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&workspace.name),
+        egui_antd::TreeItemOptions {
+            selected: active,
+
+            icon: Some(shell_icon("folder")),
+            ..Default::default()
         },
     );
-
-    ui.painter().text(
-        egui::pos2(paint_rect.right() - 18.0, paint_rect.center().y),
-        Align2::CENTER_CENTER,
-        "...",
-        egui::FontId::proportional(13.0),
-        theme::muted(),
+    // Overlay the activity at the folder edge to keep the whole row one click target.
+    let center = egui::pos2(response.rect.left() + 23.0, response.rect.bottom() - 5.0);
+    paint_activity_dot(
+        ui,
+        &response,
+        center,
+        color,
+        activity,
+        true,
+        repaint_controller,
     );
-    response
+    egui_antd::tooltip(response, &format!("{}\n{}", workspace.name, status))
 }
 
-pub(super) fn compact_rail_nav_button(
-    ui: &mut Ui,
-    hover_text: &'static str,
-    paint_icon: impl FnOnce(&Ui, egui::Pos2, Color32),
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::click());
-    let fill = if response.hovered() {
-        theme::surface()
-    } else {
-        theme::transparent()
-    };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    }
-    paint_icon(ui, rect.center(), theme::muted());
-    response.on_hover_text(hover_text)
-}
-
+/// Render a rail command. Example: "setting" -> gear and localized settings label.
 pub(super) fn rail_nav_row(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
-    let fill = if response.hovered() {
-        theme::surface()
-    } else {
-        theme::transparent()
-    };
-    if fill != theme::transparent() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
-    }
-    let icon_center = egui::pos2(rect.left() + 17.0, rect.center().y);
-    match icon {
-        "gear" => paint_gear_icon(ui, icon_center, theme::muted()),
-        "star" => {
-            ui.painter().text(
-                icon_center,
-                Align2::CENTER_CENTER,
-                "★",
-                egui::FontId::proportional(16.0),
-                theme::warning(),
-            );
-        }
-        _ => paint_plus_icon(ui, icon_center, 6.0, theme::muted(), 1.4),
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + 36.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        egui::TextStyle::Body.resolve(ui.style()),
-        theme::text(),
-    );
-    response
-}
-
-pub(super) fn paint_plus_icon(
-    ui: &Ui,
-    center: egui::Pos2,
-    radius: f32,
-    color: Color32,
-    width: f32,
-) {
-    let stroke = Stroke::new(width, color);
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - radius, center.y),
-            egui::pos2(center.x + radius, center.y),
-        ],
-        stroke,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x, center.y - radius),
-            egui::pos2(center.x, center.y + radius),
-        ],
-        stroke,
-    );
-}
-
-pub(super) fn paint_back_icon(ui: &Ui, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.4, color);
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x + 5.0, center.y),
-            egui::pos2(center.x - 5.0, center.y),
-        ],
-        stroke,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - 5.0, center.y),
-            egui::pos2(center.x - 1.0, center.y - 4.0),
-        ],
-        stroke,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(center.x - 5.0, center.y),
-            egui::pos2(center.x - 1.0, center.y + 4.0),
-        ],
-        stroke,
-    );
-}
-
-pub(super) fn paint_sidebar_toggle_icon(
-    ui: &Ui,
-    center: egui::Pos2,
-    color: Color32,
-    expanded: bool,
-) {
-    let stroke = Stroke::new(1.35, color);
-    let panel = egui::Rect::from_center_size(center, Vec2::new(14.0, 14.0));
-    ui.painter().rect_stroke(
-        panel,
-        CornerRadius::same(4),
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(panel.left() + 4.5, panel.top() + 2.5),
-            egui::pos2(panel.left() + 4.5, panel.bottom() - 2.5),
-        ],
-        stroke,
-    );
-
-    let arrow_x = if expanded {
-        panel.left() + 9.5
-    } else {
-        panel.left() + 7.0
-    };
-    let direction = if expanded { -1.0 } else { 1.0 };
-    ui.painter().line_segment(
-        [
-            egui::pos2(arrow_x, center.y),
-            egui::pos2(arrow_x + direction * 4.0, center.y),
-        ],
-        stroke,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(arrow_x + direction * 4.0, center.y),
-            egui::pos2(arrow_x + direction * 1.5, center.y - 2.5),
-        ],
-        stroke,
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(arrow_x + direction * 4.0, center.y),
-            egui::pos2(arrow_x + direction * 1.5, center.y + 2.5),
-        ],
-        stroke,
-    );
-}
-
-pub(super) fn paint_gear_icon(ui: &Ui, center: egui::Pos2, color: Color32) {
-    let stroke = Stroke::new(1.4, color);
-    ui.painter().circle_stroke(center, 5.0, stroke);
-    for (dx, dy) in [(0.0, -8.0), (0.0, 8.0), (-8.0, 0.0), (8.0, 0.0)] {
-        ui.painter().line_segment(
-            [
-                egui::pos2(center.x + dx * 0.62, center.y + dy * 0.62),
-                egui::pos2(center.x + dx, center.y + dy),
-            ],
-            stroke,
-        );
-    }
+    ui.add(
+        egui_antd::Button::new(label)
+            .variant(egui_antd::ButtonVariant::Text)
+            .icon(shell_icon(icon), egui_antd::IconPlacement::Start)
+            .size(egui_antd::Size::Small)
+            .block(true),
+    )
 }
 
 pub(super) fn activity_style(activity: WorkspaceActivity) -> (Color32, &'static str) {
@@ -1015,8 +718,10 @@ pub(super) fn activity_style(activity: WorkspaceActivity) -> (Color32, &'static 
     }
 }
 
+/// Attach a workspace activity badge. Example: idle -> success dot and busy -> moving bars.
 pub(super) fn paint_activity_dot(
     ui: &Ui,
+    anchor: &egui::Response,
     center: egui::Pos2,
     color: Color32,
     activity: WorkspaceActivity,
@@ -1026,7 +731,16 @@ pub(super) fn paint_activity_dot(
     if activity == WorkspaceActivity::Busy {
         paint_busy_activity_indicator(ui, center, compact, repaint_controller);
     } else {
-        ui.painter().circle_filled(center, 3.2, color);
+        egui_antd::badge_on(
+            ui,
+            anchor,
+            egui_antd::BadgeContent::Dot,
+            egui_antd::BadgeOptions {
+                color: Some(color),
+                offset: center - anchor.rect.right_top(),
+                ..Default::default()
+            },
+        );
     }
 }
 
@@ -1068,11 +782,6 @@ pub(super) fn workspace_initial(name: &str) -> String {
         .find(|ch| ch.is_alphanumeric())
         .map(|ch| ch.to_uppercase().collect())
         .unwrap_or_else(|| "W".to_string())
-}
-
-pub(super) fn tiny_status_dot(ui: &mut Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
 pub(super) fn should_show_outline_panel(workspace: Option<&WorkspaceViewData>) -> bool {

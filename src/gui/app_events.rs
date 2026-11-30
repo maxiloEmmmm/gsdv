@@ -24,11 +24,19 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        self.app.enqueue_workspace_action_visibility(self.ctx);
         self.app.enqueue_update_events(self.ctx);
+        if self.app.layer_id(LayerKind::Pomodoro).is_some()
+            && self.app.pomodoro.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
+        {
+            self.app.queue_app_event(AppEvent::AdvancePomodoroAnimation);
+        }
     }
 
     /// 登记下一个业务截止时间：窗口隐藏（只跑 logic）时也能按时醒来。
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        // The route may have changed while Alt stayed held during this batch.
+        self.app.enqueue_workspace_action_visibility(self.ctx);
         if let Some(delay) = self.app.next_update_delay() {
             loop_ctx.wake_after(delay);
         }
@@ -160,11 +168,11 @@ impl GsdvGuiApp {
         if self.extra_tools_event_due() {
             self.queue_app_event(AppEvent::ProcessExtraTools);
         }
-        if self
-            .next_toast_expiration_delay()
-            .is_some_and(|delay| delay.is_zero())
-        {
-            self.queue_app_event(AppEvent::ExpireToasts);
+        let now = Instant::now();
+        for (id, _) in self.toasts().take_while(|(_, toast)| {
+            now.duration_since(toast.created_at) >= app_notifications::TOAST_LIFETIME
+        }) {
+            self.queue_app_event(AppEvent::ExpireToast(id));
         }
     }
 
@@ -193,44 +201,59 @@ impl GsdvGuiApp {
     pub(super) fn input_runtime_request(
         &self,
         ctx: &egui::Context,
-        input: egui::InputState,
+        mut input: egui::InputState,
     ) -> Option<InputRuntimeRequest> {
-        let workspace = self.current_workspace()?;
-        let workspace_terminal_open = self.workspace_terminal_drawer_is_open();
-        let reviewer_helix_open = self.reviewer_helix_drawer_is_open();
-        let active_workspace = self.active_workspace;
-        let wants_keyboard_input = ctx.egui_wants_keyboard_input();
-        let active_app_dialog_open = self.active_app_dialog().is_some();
-        let workflow_quick_dialog_open = matches!(
-            self.active_app_dialog(),
-            Some(AppDialog::WorkflowQuickModal)
-        );
-        let agent_translation_dialog_open =
-            self.active_app_dialog().is_some_and(|dialog| match dialog {
-                AppDialog::Message { title, .. } => title.starts_with("Agent Input Translation"),
-                _ => false,
+        let workspace = self.current_workspace();
+        let input_layer = self.top_input_layer();
+        if workspace.is_none() && input_layer.is_none() {
+            return None;
+        }
+        let layer_kind = input_layer.map(|(_, kind)| kind);
+        if matches!(
+            layer_kind,
+            Some(LayerKind::App | LayerKind::Quick | LayerKind::Reviewer)
+        ) && input.key_pressed(egui::Key::Escape)
+            && egui::Popup::is_any_open(ctx)
+        {
+            // The open picker receives the original egui event when painted. Keep this Escape
+            // out of the app snapshot so the drain cannot unmount its parent form first.
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        ..
+                    }
+                )
             });
-        let active_reviewer_dialog_open = self.active_reviewer_dialog().is_some();
-        let notifications_open = self.notifications.open;
-        let route = workspace.route;
-        let outline_visible = !self.app_fullscreen && should_show_outline_panel(Some(workspace));
-        let recent_markdown_dialog_open = matches!(
-            self.active_app_dialog(),
-            Some(AppDialog::RecentMarkdownOutline { .. })
+        }
+        let app_dialog = match layer_kind.and_then(|kind| self.layer(kind)) {
+            Some(AppLayer::App(dialog)) => Some(dialog),
+            _ => None,
+        };
+        let active_workspace = self.active_workspace();
+        let wants_keyboard_input = ctx.egui_wants_keyboard_input();
+        let workflow_quick_dialog_open = matches!(app_dialog, Some(AppDialog::WorkflowQuickModal));
+        let agent_translation_dialog_open = matches!(
+            app_dialog,
+            Some(AppDialog::Message { title, .. }) if title.starts_with("Agent Input Translation")
         );
-        let recent_agent_helix_targets_dialog_open = matches!(
-            self.active_app_dialog(),
-            Some(AppDialog::RecentAgentHelixTargets)
-        );
-        let center_mode = workspace.center_mode;
+        let route = self.router.current().route;
+        let outline_visible =
+            workspace.is_some() && !self.app_fullscreen && route == Route::Workspace;
+        let recent_markdown_dialog_open =
+            matches!(app_dialog, Some(AppDialog::RecentMarkdownOutline { .. }));
+        let recent_agent_helix_targets_dialog_open =
+            matches!(app_dialog, Some(AppDialog::RecentAgentHelixTargets));
+        let center_mode = self.router.current().center_mode();
         let keyboard_layer_can_close_with_escape = self.keyboard_layer_can_close_with_escape();
         let in_reviewer_route = route == Route::Reviewer;
         let helix_shortcut_allowed =
             self.helix_shortcut_allowed(in_reviewer_route, wants_keyboard_input);
-        let mut terminal_input_target = if reviewer_helix_open {
-            None
-        } else {
-            default_terminal_input_target(workspace, workspace_terminal_open, reviewer_helix_open)
+        let mut terminal_input_target = match layer_kind {
+            Some(LayerKind::Terminal) => Some(TerminalSurfaceKind::Workspace),
+            None => workspace.and_then(|ws| default_terminal_input_target(ws, false, false)),
+            _ => None,
         };
         let focused_agent_slot = self.focused_agent_slot(active_workspace);
         if terminal_input_target == Some(TerminalSurfaceKind::Agent) {
@@ -241,11 +264,7 @@ impl GsdvGuiApp {
                 terminal_input_target = None;
             }
         }
-        let terminal_surface_owns_input = terminal_input_target.is_some()
-            && !active_app_dialog_open
-            && !active_reviewer_dialog_open
-            && !self.extra_tools.open
-            && !notifications_open;
+        let terminal_surface_owns_input = terminal_input_target.is_some();
         let active_agent_slot = focused_agent_slot.unwrap_or_else(|| self.active_agent_slot());
         let terminal_kitty_keyboard_protocol = terminal_input_target.is_some_and(|target| {
             self.terminal_input_kitty_keyboard_protocol(
@@ -265,14 +284,9 @@ impl GsdvGuiApp {
             route,
             center_mode,
             app_fullscreen: self.app_fullscreen,
-            active_app_dialog_open,
-            extra_tools_open: self.extra_tools.open,
+            input_layer,
             workflow_quick_dialog_open,
             agent_translation_dialog_open,
-            active_reviewer_dialog_open,
-            notifications_open,
-            workspace_terminal_open,
-            reviewer_helix_open,
             outline_visible,
             recent_markdown_dialog_open,
             recent_agent_helix_targets_dialog_open,
@@ -340,7 +354,7 @@ impl GsdvGuiApp {
 
     /// 根据当前前台 route 开关 terminal 事件 repaint。
     pub(super) fn sync_terminal_event_repaint_flags(&mut self) {
-        let active_workspace = self.active_workspace;
+        let active_workspace = self.active_workspace();
         let workspace_terminal_open = self.workspace_terminal_drawer_is_open();
         let reviewer_helix_open = self.reviewer_helix_drawer_is_open();
         for (index, hosts) in self.terminal_hosts.iter_mut().enumerate() {
@@ -401,15 +415,15 @@ impl GsdvGuiApp {
         let Some(workspace) = self.current_workspace() else {
             return false;
         };
-        if workspace.route == Route::Workspace
+        if self.router.current().route == Route::Workspace
             && matches!(
-                workspace.center_mode,
+                self.router.current().center_mode(),
                 CenterMode::Agent | CenterMode::Terminal
             )
             && self
                 .agent_terminal_slot_by_id(terminal_id)
                 .is_some_and(|(index, slot)| {
-                    index == self.active_workspace
+                    index == self.active_workspace()
                         && workspace.agent_rows.iter().any(|row| {
                             !row.collapsed
                                 && row.columns.iter().any(|column| {
@@ -425,7 +439,7 @@ impl GsdvGuiApp {
         if self.workspace_terminal_drawer_is_open()
             && self
                 .terminal_hosts
-                .get(self.active_workspace)
+                .get(self.active_workspace())
                 .and_then(|hosts| hosts.workspace.as_ref())
                 .is_some_and(|host| host.id() == terminal_id)
         {
@@ -434,7 +448,7 @@ impl GsdvGuiApp {
         self.reviewer_helix_drawer_is_open()
             && self
                 .terminal_hosts
-                .get(self.active_workspace)
+                .get(self.active_workspace())
                 .and_then(|hosts| hosts.helix.as_ref())
                 .is_some_and(|host| host.id() == terminal_id)
     }
@@ -525,6 +539,7 @@ impl GsdvGuiApp {
     /// Advances the pomodoro timer and handles ready-to-work input.
     pub(super) fn process_pomodoro_state(&mut self, ctx: &egui::Context) {
         if !self.runtime_settings.pomodoro_enabled {
+            self.sync_pomodoro_overlay();
             return;
         }
         let now = Instant::now();
@@ -583,6 +598,7 @@ impl GsdvGuiApp {
                 }
             }
         }
+        self.sync_pomodoro_overlay();
     }
 
     /// 处理 input runtime 检测到的番茄钟相关输入。
@@ -829,17 +845,27 @@ impl GsdvGuiApp {
             } => {
                 if let Some(document) = self.documents.get_mut(index)
                     && document.loading_path.as_ref().map_or_else(
-                        || document.path.as_ref() == Some(&path),
+                        // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
+                        || document.path.as_ref() == Some(&path) && !document.is_dirty(),
                         |loading| loading == &path,
                     )
                 {
                     document.markdown_outline_collapsed = markdown_outline_collapsed;
+                    let same_document = document.path.as_ref() == Some(&path);
+                    document.path = Some(path.clone());
+                    document.absolute_path = Some(absolute.clone());
+                    document.loading_path = None;
                     match result {
                         Ok(loaded) => {
-                            document.path = Some(path.clone());
-                            document.absolute_path = Some(absolute.clone());
-                            document.loading_path = None;
-                            document.text = loaded.text.clone();
+                            if same_document {
+                                document
+                                    .editor
+                                    .replace_document(&mut document.text, loaded.text.clone());
+                            } else {
+                                // 不同文件的选区与撤销基线各自独立。
+                                document.editor = Default::default();
+                                document.text = loaded.text.clone();
+                            }
                             document.saved_text = loaded.text;
                             document.markdown_outline_entries = loaded.outline_entries;
                             document.markdown_preview_blocks = loaded.preview_blocks;
@@ -848,9 +874,7 @@ impl GsdvGuiApp {
                             document.load_error = None;
                         }
                         Err(error) => {
-                            document.path = Some(path.clone());
-                            document.absolute_path = Some(absolute.clone());
-                            document.loading_path = None;
+                            document.editor = Default::default();
                             document.text.clear();
                             document.saved_text.clear();
                             document.markdown_outline_entries.clear();
@@ -971,21 +995,50 @@ impl GsdvGuiApp {
                     );
                 }
             },
+            AppEvent::TranslateIdleAgentDraft {
+                workspace_index,
+                agent_slot,
+                text,
+            } => {
+                if self.active_agent_translation_source_matches(workspace_index, &agent_slot, &text)
+                {
+                    self.start_agent_input_translation(
+                        ctx,
+                        workspace_index,
+                        agent_slot,
+                        text,
+                        false,
+                    );
+                }
+            }
+            AppEvent::DismissAgentTranslation(id) => {
+                if self.layer_id(LayerKind::AgentTranslation) == Some(id) {
+                    self.overlays.remove(id);
+                }
+            }
             AppEvent::AgentInputTranslationFinished {
+                popup_id,
                 workspace_index,
                 agent_slot,
                 source_text,
                 source_has_images,
                 result,
             } => {
-                self.agent_input_translation_in_flight
-                    .remove(&(workspace_index, agent_slot.clone()));
+                let key = (workspace_index, agent_slot.clone());
+                if self.agent_input_translation_in_flight.get(&key) != Some(&popup_id) {
+                    return;
+                }
+                self.agent_input_translation_in_flight.remove(&key);
+                // A result from a replaced preview must never modify the new one.
+                if self.layer_id(LayerKind::AgentTranslation) != Some(popup_id) {
+                    return;
+                }
                 if !self.active_agent_translation_source_matches(
                     workspace_index,
                     &agent_slot,
                     &source_text,
                 ) {
-                    self.agent_input_translation_popup = None;
+                    self.overlays.remove(popup_id);
                     return;
                 }
                 let message = match result {
@@ -1004,7 +1057,16 @@ impl GsdvGuiApp {
                     }
                     Err(error) => error,
                 };
-                self.agent_input_translation_popup = Some(AgentInputTranslationPopup { message });
+                if let Some(ScopedLayer {
+                    layer:
+                        AppLayer::AgentTranslation {
+                            message: current, ..
+                        },
+                    ..
+                }) = self.overlays.get_mut(popup_id)
+                {
+                    *current = message;
+                }
             }
             AppEvent::RuntimeFontsPrepared { settings, fonts } => {
                 if self.font_settings == settings {
@@ -1098,7 +1160,7 @@ impl GsdvGuiApp {
                 workspace_index,
                 spec,
             } => {
-                if workspace_index == self.active_workspace {
+                if workspace_index == self.active_workspace() {
                     self.open_terminal_file_helix_drawer(ctx, spec);
                 }
             }
@@ -1108,18 +1170,10 @@ impl GsdvGuiApp {
                 helix_work_dir,
                 origin,
             } => {
-                if workspace_index == self.active_workspace {
-                    match origin {
-                        TerminalOutputClickOrigin::Gui => {
-                            self.apply_classified_terminal_output_click(ctx, click, helix_work_dir);
-                        }
-                        TerminalOutputClickOrigin::Tui => {
-                            self.apply_classified_tui_terminal_output_click(
-                                ctx,
-                                click,
-                                helix_work_dir,
-                            );
-                        }
+                if workspace_index == self.active_workspace() {
+                    // TUI consumes its classified clicks in TuiLoop so it can update the directory selection.
+                    if matches!(origin, TerminalOutputClickOrigin::Gui) {
+                        self.apply_classified_terminal_output_click(ctx, click, helix_work_dir);
                     }
                 }
             }
@@ -1325,9 +1379,66 @@ impl GsdvGuiApp {
             AppEvent::Notification(line) => {
                 self.push_notification_line(line);
             }
+            AppEvent::SetWorkspaceActionsVisible(visible) => {
+                if visible != self.layer_id(LayerKind::WorkspaceActions).is_some() {
+                    self.set_layer(
+                        LayerKind::WorkspaceActions,
+                        visible.then_some(AppLayer::WorkspaceActions),
+                    );
+                    self.request_app_repaint();
+                }
+            }
+            AppEvent::SelectSpotlightAgent {
+                workspace,
+                slot,
+                action,
+            } => {
+                if self.router.current().spotlight
+                    && let Some(index) = self.workspaces.iter().position(|ws| ws.path == workspace)
+                {
+                    self.prepare_spotlight_workspace(index, slot);
+                    if let Some(action) = action {
+                        self.handle_agent_tab_action(ctx, action);
+                    }
+                }
+            }
+            AppEvent::SetSpotlightRank(enabled) => self.set_spotlight_rank_mode(enabled),
+            AppEvent::SetSpotlight(true) => self.enter_spotlight_mode(ctx),
+            AppEvent::SetSpotlight(false) => self.exit_spotlight_mode(ctx),
+            AppEvent::CloseOverlay(id) => self.close_overlay(id),
+            AppEvent::ResizeImageGallery(id, size) => {
+                if self.top_input_layer() == Some((id, LayerKind::ImageGallery))
+                    && let Some(ScopedLayer {
+                        layer: AppLayer::ImageGallery(gallery),
+                        ..
+                    }) = self.overlays.get_mut(id)
+                {
+                    gallery.window_size = Some(size);
+                }
+            }
+            AppEvent::MoveImageGallery(id, delta) => {
+                if self.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                    self.move_image_gallery(id, delta);
+                }
+            }
+            AppEvent::DialogAction(id, action) => self.apply_dialog_action(ctx, id, action),
             AppEvent::InputUiCommand(command) => {
                 self.dispatch_ui_command(ctx, command);
             }
+            AppEvent::NavigateHistory { forward } => {
+                // 输入从快照异步送达。若这时弹层刚打开，侧键不能切走它背后的页面。
+                if self.top_input_layer().is_none() {
+                    let was_spotlight = self.router.current().spotlight;
+                    self.navigate_history(forward);
+                    if was_spotlight != self.router.current().spotlight {
+                        self.sync_spotlight_theme(ctx);
+                    }
+                }
+            }
+            AppEvent::WorkspaceAction(path, action) => {
+                self.handle_workspace_action(ctx, &path, action);
+            }
+            AppEvent::ToggleWorkspaceFocusFilter => self.toggle_workspace_focus_filter(),
             AppEvent::InputReviewerDiffAction(action) => {
                 self.dispatch_reviewer_diff_action(ctx, action);
             }
@@ -1378,15 +1489,56 @@ impl GsdvGuiApp {
             AppEvent::ProcessAgentBusyWatchdogs => {
                 self.process_agent_busy_watchdogs(ctx);
             }
+            AppEvent::AdvancePomodoroAnimation => self.advance_pomodoro_animation(ctx),
+            AppEvent::StartPomodoroRest => {
+                if self.runtime_settings.pomodoro_enabled {
+                    self.pomodoro.start_resting(Instant::now());
+                    self.sync_pomodoro_overlay();
+                    self.request_app_repaint();
+                }
+            }
+            AppEvent::StartPomodoroWork => {
+                if self.runtime_settings.pomodoro_enabled {
+                    self.pomodoro.start_working(Instant::now());
+                    self.sync_pomodoro_overlay();
+                    self.request_app_repaint();
+                }
+            }
             AppEvent::ProcessPomodoroState => {
                 self.process_pomodoro_state(ctx);
             }
             AppEvent::ProcessExtraTools => {
                 self.process_extra_tools(ctx);
             }
-            AppEvent::ExpireToasts => self.expire_toasts(Instant::now()),
+            AppEvent::ShowToast(message, color) => {
+                self.push_global_layer(AppLayer::Toast(Toast {
+                    message,
+                    color,
+                    created_at: Instant::now(),
+                }));
+                self.request_app_repaint();
+            }
+            AppEvent::ExpireToast(id) => {
+                if self.overlays.remove(id).is_some() {
+                    self.request_app_repaint();
+                }
+            }
             AppEvent::ExternalHook(event) => {
                 self.handle_external_hook(ctx, event);
+            }
+            AppEvent::LivePanelFit(fit) => {
+                self.panel_modal_fit = fit;
+                self.sync_live_panel_overlay();
+            }
+            AppEvent::LivePanelCommand(id, command) => {
+                let top = if self.router.current().tui_page.is_some() {
+                    self.tui_input_layer()
+                } else {
+                    self.top_input_layer()
+                };
+                if top == Some((id, LayerKind::LivePanel)) {
+                    self.handle_panel_event(crate::gui::panel::host::PanelAppEvent::Ui(command));
+                }
             }
             AppEvent::Panel(event) => self.handle_panel_event(event),
             AppEvent::LivePanelView(event) => self.apply_live_panel_view_event(event),
@@ -1472,11 +1624,16 @@ impl GsdvGuiApp {
     ) {
         match result {
             Ok(adapter) => {
-                if let Some(snapshot_slot) = self.reviewer_snapshots.get_mut(self.active_workspace)
+                if let Some(snapshot_slot) = self
+                    .reviewer_snapshots
+                    .get_mut(self.router.current().workspace_index)
                 {
                     *snapshot_slot = Some(adapter.snapshot().clone());
                 }
-                if let Some(slot) = self.reviewer_adapters.get_mut(self.active_workspace) {
+                if let Some(slot) = self
+                    .reviewer_adapters
+                    .get_mut(self.router.current().workspace_index)
+                {
                     *slot = Some(adapter);
                 }
                 let message = i18n::text(self.app_language, "Switched {repo} to {target}")
@@ -1508,7 +1665,9 @@ impl GsdvGuiApp {
                 result,
             } => match result {
                 Ok(()) => {
-                    self.active_workspace = index.min(self.workspaces.len().saturating_sub(1));
+                    self.activate_workspace_route(
+                        index.min(self.workspaces.len().saturating_sub(1)),
+                    );
                     self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.open_file_now(target);

@@ -407,7 +407,7 @@ fn egui_render_requests_before_paint_do_not_schedule_extra_frame() {
     assert_eq!(sim.dropped_outdated, 0);
 }
 
-/// toast 过期由 AppEvent 移除（到期检查投递 ExpireToasts），绘制路径不修改列表。
+/// 到期事件按实例移除 Toast，例如旧提示消失时新提示仍在。
 #[test]
 fn expired_toasts_are_removed_by_event_not_by_paint() {
     let ctx = egui::Context::default();
@@ -419,17 +419,19 @@ fn expired_toasts_are_removed_by_event_not_by_paint() {
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
     });
-    app.push_toast("old", Color32::WHITE);
-    app.toasts[0].created_at = Instant::now() - app_notifications::TOAST_LIFETIME;
+    app.push_global_layer(AppLayer::Toast(Toast {
+        message: "old".into(),
+        color: Color32::WHITE,
+        created_at: Instant::now() - app_notifications::TOAST_LIFETIME,
+    }));
     app.push_toast("fresh", Color32::WHITE);
     assert_eq!(app.next_toast_expiration_delay(), Some(Duration::ZERO));
 
     app.drain_app_events(&ctx, Instant::now(), Duration::from_millis(50));
 
     let messages: Vec<_> = app
-        .toasts
-        .iter()
-        .map(|toast| toast.message.as_str())
+        .toasts()
+        .map(|(_, toast)| toast.message.as_str())
         .collect();
     assert_eq!(messages, ["fresh"]);
     assert!(app.next_toast_expiration_delay().unwrap() > Duration::from_secs(3));
@@ -443,14 +445,16 @@ fn egui_hidden_window_still_runs_business_deadlines_without_spinning() {
     sim.settle(&mut app);
 
     sim.hidden = true;
-    app.push_toast("expiring", Color32::WHITE);
-    app.toasts[0].created_at =
-        Instant::now() - app_notifications::TOAST_LIFETIME + Duration::from_millis(200);
+    app.push_global_layer(AppLayer::Toast(Toast {
+        message: "expiring".into(),
+        color: Color32::WHITE,
+        created_at: Instant::now() - app_notifications::TOAST_LIFETIME + Duration::from_millis(200),
+    }));
     // 隐藏状态下的唤醒：让 eframe 跑一次 logic，登记截止时间。
     app.app_event_tx.send(visible_change_event()).unwrap();
     sim.run_for(&mut app, Duration::from_millis(700));
 
-    assert!(app.toasts.is_empty(), "隐藏时 toast 也应按时过期");
+    assert!(app.toasts().next().is_none(), "隐藏时 toast 也应按时过期");
     assert!(
         sim.logic_only_calls <= 6,
         "隐藏时不应按帧率空转：logic 调用 {} 次",

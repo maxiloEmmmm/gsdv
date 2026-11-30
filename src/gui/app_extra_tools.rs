@@ -4,6 +4,7 @@
 //! 通过后台 runtime 完成，结果再回到唯一 AppEvent 队列。
 
 use super::*;
+use egui_antd as ant;
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 
@@ -11,9 +12,6 @@ const EXTRA_TOOL_CARD_WIDTH: f32 = 220.0;
 const EXTRA_TOOL_CARD_BASE_HEIGHT: f32 = 126.0;
 const EXTRA_TOOL_INPUT_ROW_HEIGHT: f32 = 24.0;
 const EXTRA_TOOL_MAX_VISIBLE_INPUT_ROWS: usize = 4;
-const EXTRA_TOOL_SWITCH_MIN_WIDTH: f32 = 68.0;
-const EXTRA_TOOL_SWITCH_MAX_WIDTH: f32 = 220.0;
-const EXTRA_TOOL_SWITCH_HEIGHT: f32 = 32.0;
 
 /// 外置工具脚本所在区块。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -204,8 +202,6 @@ impl ExtraToolActionResult {
 
 /// 外置工具 modal 和后台任务的总体状态。
 pub(super) struct ExtraToolsState {
-    /// modal 是否打开。
-    pub(super) open: bool,
     /// 全局脚本 cards。
     pub(super) global: Vec<ExtraToolCard>,
     /// 当前 workspace 根目录脚本 cards。
@@ -222,7 +218,6 @@ impl ExtraToolsState {
     /// 创建新 app 会话中的外置工具状态。
     pub(super) fn new(now: Instant) -> Self {
         Self {
-            open: false,
             global: Vec::new(),
             workspace: Vec::new(),
             scan_in_flight: false,
@@ -235,21 +230,21 @@ impl ExtraToolsState {
 impl GsdvGuiApp {
     /// 切换外置工具 modal，只允许在 Agent 主界面打开。
     pub(super) fn toggle_extra_tools(&mut self, ctx: &egui::Context) {
-        if self.extra_tools.open {
+        if self.layer(LayerKind::ExtraTools).is_some() {
             self.close_extra_tools();
             return;
         }
         if !self.extra_tools_shortcut_context_allowed() {
             return;
         }
-        self.extra_tools.open = true;
+        self.set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
         self.mark_extra_tools_scan_due();
         self.request_app_repaint();
     }
 
     /// 关闭外置工具 modal。
     pub(super) fn close_extra_tools(&mut self) {
-        self.extra_tools.open = false;
+        self.set_layer(LayerKind::ExtraTools, None);
     }
 
     /// 标记下一帧需要重新扫描外置工具。
@@ -259,7 +254,7 @@ impl GsdvGuiApp {
 
     /// 返回外置工具是否有到期事件需要进入 AppEvent。
     pub(super) fn extra_tools_event_due(&self) -> bool {
-        if !self.extra_tools.open {
+        if self.layer(LayerKind::ExtraTools).is_none() {
             return false;
         }
         self.extra_tools_scan_due() || self.extra_tools_value_refresh_due()
@@ -267,7 +262,7 @@ impl GsdvGuiApp {
 
     /// 返回下一次外置工具后台工作需要唤醒 UI 的延迟。
     pub(super) fn next_extra_tools_delay(&self) -> Option<Duration> {
-        if !self.extra_tools.open {
+        if self.layer(LayerKind::ExtraTools).is_none() {
             return None;
         }
         let mut next = Some(
@@ -395,54 +390,24 @@ impl GsdvGuiApp {
 
     /// 绘制外置工具右侧抽屉。
     pub(super) fn extra_tools_dialog(&mut self, ctx: &egui::Context) {
-        if !self.extra_tools.open {
+        let Some(id) = self.layer_id(LayerKind::ExtraTools) else {
             return;
-        }
+        };
         let mut action_request = None;
         let mut interrupt_request = None;
         let mut close_requested = false;
-        let screen = ctx.content_rect();
-        let rail_width = if self.rail_collapsed {
-            COMPACT_WORKSPACE_RAIL_WIDTH
-        } else {
-            WORKSPACE_RAIL_WIDTH
-        }
-        .min(screen.width());
-        let width = (screen.width() - rail_width).max(1.0);
-        let height = (screen.height() - BOTTOM_BAR_HEIGHT).max(1.0);
-        let pos = egui::pos2(screen.right() - width, screen.top());
-        let size = Vec2::new(width, height);
-
-        egui::Area::new(egui::Id::unique("extra_tools_overlay"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(size, Sense::click_and_drag());
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    ui.set_min_size(size);
-                    ui.set_max_size(size);
-                    Frame::new()
-                        .fill(theme::bg())
-                        .stroke(Stroke::new(1.0, theme::border()))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_min_size(Vec2::new(
-                                (size.x - 20.0).max(1.0),
-                                (size.y - 20.0).max(1.0),
-                            ));
-                            extra_tools_drawer_ui(
-                                ui,
-                                &mut self.extra_tools,
-                                &mut action_request,
-                                &mut interrupt_request,
-                                &mut close_requested,
-                                self.app_language,
-                            );
-                        });
-                });
-            });
+        self.workspace_drawer(ctx, LayerKind::ExtraTools, |app, ui| {
+            extra_tools_drawer_ui(
+                ui,
+                &mut app.extra_tools,
+                &mut action_request,
+                &mut interrupt_request,
+                &mut close_requested,
+                app.app_language,
+            );
+        });
         if close_requested {
-            self.queue_app_event(AppEvent::InputUiCommand(UiCommand::ToggleExtraTools));
+            self.queue_app_event(AppEvent::CloseOverlay(id));
         }
         if let Some(key) = interrupt_request {
             self.queue_app_event(AppEvent::ExtraToolInterruptRequested { key });
@@ -456,7 +421,7 @@ impl GsdvGuiApp {
     fn extra_tools_shortcut_context_allowed(&self) -> bool {
         self.active_app_dialog().is_none()
             && self.active_reviewer_dialog().is_none()
-            && !self.notifications.open
+            && self.layer(LayerKind::Notifications).is_none()
             && !self.workspace_terminal_drawer_is_open()
             && !self.reviewer_helix_drawer_is_open()
             && self.current_workspace().is_some_and(|workspace| {
@@ -748,7 +713,7 @@ fn extra_tools_drawer_ui(
     let _ = close_requested;
     let layout = extra_tool_layout(state);
     ui.vertical(|ui| {
-        ScrollArea::vertical()
+        egui_antd::AntScrollArea::vertical()
             .id_salt("extra-tools-scroll")
             .show(ui, |ui| {
                 extra_tool_section_ui(
@@ -835,10 +800,18 @@ fn extra_tool_section_ui(
     interrupt_request: &mut Option<ExtraToolKey>,
     language: AppLanguage,
 ) {
-    ui.label(section_label(i18n::text(language, scope.title())));
+    ant::typography(
+        ui,
+        ant::TextKind::Strong,
+        i18n::text(language, scope.title()),
+    );
     ui.add_space(6.0);
     if cards.is_empty() {
-        ui.label(muted(i18n::text(language, "No scripts")));
+        ant::typography(
+            ui,
+            ant::TextKind::Secondary,
+            i18n::text(language, "No scripts"),
+        );
         return;
     }
     let gap = 10.0;
@@ -922,87 +895,44 @@ fn extra_tool_switch_ui(
     language: AppLanguage,
 ) {
     let current = extra_tool_switch_value(card);
-    let enabled = current.is_some() && !card.processing && !card.value_in_flight;
     ui.push_id((&card.key.scope, &card.key.path), |ui| {
-        let width = extra_tool_switch_width(ui, &card.label);
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(width, EXTRA_TOOL_SWITCH_HEIGHT), Sense::click());
-        let mut response = if enabled {
-            response.on_hover_cursor(egui::CursorIcon::PointingHand)
-        } else {
-            response
-        };
-        if card.processing {
-            response = response.on_hover_text(i18n::text(language, "processing..."));
-        } else if card.value_in_flight {
-            response = response.on_hover_text(i18n::text(language, "loading..."));
-        } else if current.is_none() {
-            response = response.on_hover_text(i18n::text(language, "value must be true or false"));
-        }
-        if response.clicked() && enabled {
-            let next = (!current.unwrap_or(false)).to_string();
-            *action_request = Some((card.key.clone(), next));
-        }
-
-        let (mut fill, stroke, text) = extra_tool_switch_visuals(card, current);
-        if response.hovered() && enabled && current != Some(true) {
-            fill = theme::hover();
-        }
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            fill,
-            Stroke::new(1.0, stroke),
-            egui::StrokeKind::Outside,
-        );
-
-        let text_rect = rect.shrink2(Vec2::new(12.0, 0.0));
-        ui.painter().with_clip_rect(text_rect).text(
-            egui::pos2(text_rect.left(), text_rect.center().y),
-            Align2::LEFT_CENTER,
-            &card.label,
-            egui::TextStyle::Button.resolve(ui.style()),
-            text,
-        );
+        let mut value = current.unwrap_or(false);
+        ui.horizontal(|ui| {
+            let response = ant::switch_with(
+                ui,
+                &card.label,
+                &mut value,
+                ant::SwitchOptions {
+                    small: true,
+                    disabled: current.is_none(),
+                    loading: card.processing || card.value_in_flight,
+                    ..Default::default()
+                },
+            );
+            let caption =
+                ant::typography(ui, ant::TextKind::Body, &card.label).interact(Sense::click());
+            if response.changed()
+                || (caption.clicked()
+                    && current.is_some()
+                    && !card.processing
+                    && !card.value_in_flight)
+            {
+                *action_request = Some((card.key.clone(), (!current.unwrap_or(false)).to_string()));
+            }
+            let hint = if card.processing {
+                Some("processing...")
+            } else if card.value_in_flight {
+                Some("loading...")
+            } else if current.is_none() {
+                Some("value must be true or false")
+            } else {
+                None
+            };
+            if let Some(hint) = hint {
+                ant::tooltip(response.union(caption), i18n::text(language, hint));
+            }
+        });
     });
-}
-
-/// 根据脚本名估算 switch chip 宽度，避免单个开关撑成大卡片。
-fn extra_tool_switch_width(ui: &Ui, label: &str) -> f32 {
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font_id, theme::text());
-    (galley.rect.width() + 24.0).clamp(EXTRA_TOOL_SWITCH_MIN_WIDTH, EXTRA_TOOL_SWITCH_MAX_WIDTH)
-}
-
-/// 返回 switch 当前状态对应的颜色。
-fn extra_tool_switch_visuals(
-    card: &ExtraToolCard,
-    current: Option<bool>,
-) -> (Color32, Color32, Color32) {
-    if card.processing || card.value_in_flight {
-        return (
-            theme::accent_soft(theme::warning()),
-            theme::accent_border(theme::warning()),
-            theme::warning(),
-        );
-    }
-    if current.is_none() {
-        return (
-            theme::danger_soft(),
-            theme::danger_border(),
-            theme::danger(),
-        );
-    }
-    if current == Some(true) {
-        return (
-            theme::accent_soft(theme::success()),
-            theme::accent_border(theme::success()),
-            theme::success(),
-        );
-    }
-    (theme::surface_elevated(), theme::border(), theme::muted())
 }
 
 /// 从 value stdout 解析 switch 当前值。
@@ -1023,54 +953,35 @@ fn extra_tool_card_ui(
     interrupt_request: &mut Option<ExtraToolKey>,
     language: AppLanguage,
 ) {
-    let stroke_color = if card.error.is_some() {
-        theme::danger_border()
-    } else {
-        theme::border()
-    };
-    let id_scope = card.key.scope;
-    let id_path = card.key.path.clone();
-    ui.push_id((id_scope, id_path), |ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(layout.card_width, layout.card_height),
-            Layout::top_down(Align::LEFT),
+    ui.push_id(egui::IdSalt::new((card.key.scope, &card.key.path)), |ui| {
+        ant::card_presented(
+            ui,
+            "",
+            ant::CardOptions {
+                small: true,
+                width: Some(layout.card_width),
+                ..Default::default()
+            },
+            ant::CardPresentation {
+                style: ant::CardStyle {
+                    border_color: card.error.as_ref().map(|_| theme::danger_border()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             |ui| {
-                Frame::new()
-                    .fill(theme::surface_elevated())
-                    .stroke(Stroke::new(1.0, stroke_color))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(
-                            (layout.card_width - 20.0).max(1.0),
-                            (layout.card_height - 20.0).max(1.0),
-                        ));
-                        ui.set_max_size(Vec2::new(
-                            (layout.card_width - 20.0).max(1.0),
-                            (layout.card_height - 20.0).max(1.0),
-                        ));
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&card.label).strong().color(theme::text()));
-                            ui.add_space(3.0);
-                            extra_tool_value_ui(ui, card, language);
-                            if card
-                                .metadata
-                                .as_ref()
-                                .is_some_and(|metadata| metadata.input_need)
-                            {
-                                ui.add_space(3.0);
-                                extra_tool_input_ui(ui, layout, card, language);
-                            }
-                            ui.add_space(8.0);
-                            extra_tool_action_buttons(
-                                ui,
-                                card,
-                                action_request,
-                                interrupt_request,
-                                language,
-                            );
-                        });
-                    });
+                ui.set_min_height((layout.card_height - 24.0).max(1.0));
+                ant::typography(ui, ant::TextKind::Strong, &card.label);
+                extra_tool_value_ui(ui, card, language);
+                if card
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.input_need)
+                {
+                    extra_tool_input_ui(ui, layout, card, language);
+                }
+                ui.add_space(8.0);
+                extra_tool_action_buttons(ui, card, action_request, interrupt_request, language);
             },
         );
     });
@@ -1079,26 +990,30 @@ fn extra_tool_card_ui(
 /// 绘制 card 的 value 区域。
 fn extra_tool_value_ui(ui: &mut Ui, card: &ExtraToolCard, language: AppLanguage) {
     if card.processing {
-        ui.label(RichText::new(i18n::text(language, "processing...")).color(theme::warning()));
+        ant::typography(
+            ui,
+            ant::TextKind::Warning,
+            i18n::text(language, "processing..."),
+        );
     } else if card.value_in_flight && card.value.is_empty() {
-        ui.label(muted(i18n::text(language, "loading...")));
+        ant::typography(
+            ui,
+            ant::TextKind::Secondary,
+            i18n::text(language, "loading..."),
+        );
     } else {
-        ui.add(
-            egui::Label::new(
-                RichText::new(if card.value.is_empty() {
-                    "-"
-                } else {
-                    &card.value
-                })
-                .monospace()
-                .color(theme::text()),
-            )
-            .wrap(),
+        ant::typography(
+            ui,
+            ant::TextKind::Body,
+            if card.value.is_empty() {
+                "-"
+            } else {
+                &card.value
+            },
         );
     }
     if let Some(error) = &card.error {
-        ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new(error).size(12.0).color(theme::danger())).wrap());
+        ant::typography(ui, ant::TextKind::Danger, error);
     }
 }
 
@@ -1114,17 +1029,14 @@ fn extra_tool_input_ui(
         .as_ref()
         .map(|metadata| metadata.input_rows.max(1))
         .unwrap_or(1);
-    ScrollArea::vertical()
-        .id_salt("extra-tool-input-scroll")
-        .max_height(layout.input_height)
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut card.input)
-                    .desired_rows(desired_rows)
-                    .desired_width(layout.card_width - 20.0)
-                    .hint_text(i18n::text(language, "input")),
-            );
-        });
+    let width = ui.available_width();
+    ui.add(
+        ant::Input::new(&mut card.input)
+            .multiline(desired_rows)
+            .width(width)
+            .textarea_height(layout.input_height)
+            .placeholder(i18n::text(language, "input")),
+    );
 }
 
 /// 绘制单个 card 的 action 和中断按钮。
@@ -1139,19 +1051,25 @@ fn extra_tool_action_buttons(
         let actions = card
             .metadata
             .as_ref()
-            .map(|metadata| metadata.actions.clone())
+            .map(|metadata| metadata.actions.as_slice())
             .unwrap_or_default();
         for action in actions {
-            let response = ui.add_enabled(!card.processing, Button::new(action.as_str()));
+            let response = ui.add(
+                ant::Button::new(action.as_str())
+                    .size(ant::Size::Small)
+                    .enabled(!card.processing),
+            );
             if response.clicked() {
-                *action_request = Some((card.key.clone(), action));
+                *action_request = Some((card.key.clone(), action.clone()));
             }
         }
         if card.processing
             && ui
-                .add(Button::new(
-                    RichText::new(i18n::text(language, "Interrupt")).color(theme::danger()),
-                ))
+                .add(
+                    ant::Button::new(i18n::text(language, "Interrupt"))
+                        .size(ant::Size::Small)
+                        .color(ant::ButtonColor::Danger),
+                )
                 .clicked()
         {
             *interrupt_request = Some(card.key.clone());
