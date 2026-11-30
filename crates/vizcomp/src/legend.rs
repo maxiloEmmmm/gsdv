@@ -1,9 +1,54 @@
-//! 分类图例的布局：横排流式换行（分页）、竖排分列（分页）、行内对齐（`layout.justifyContent`）。
-//! 图例项的内容（值、标签、颜色、标记）由图表给出；项宽（标记 + 间距 + 标签宽）由调用方经文字度量算好。
+//! 分类图例的布局：横排流式换行（分页）、竖排分列（分页）、行内对齐（`layout.justifyContent`），
+//! 以及图例项的命中（[`hit`]）。图例项的内容（值、标签、颜色、标记）由图表给出；项宽（标记 + 间距 +
+//! 标签宽）由调用方经文字度量算好。
 //!
 //! 数值按后端原生类型计算（[`Scalar`]）：终端 `i32` 格，egui `f32` 像素，与迁移前逐位相同。
 
 use crate::Scalar;
+
+/// 图例项命中的规则（两个后端的手感不同，作为参数保留）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitRule<S> {
+    /// 项框向外扩的距离（终端 0；egui 2px，小项也好点中）。
+    pub pad: S,
+    /// 右边、下边是否算在框内：egui `Rect::contains` 是闭区间；终端的项占 `[x, x + w)` 格、一行，
+    /// 是半开区间。
+    pub inclusive: bool,
+}
+
+impl HitRule<i32> {
+    /// 终端：项占一行 `[x, x + w)` 格，不外扩。例：项 `(4, 2, 4 + 6, 2 + 1)` 命中 `(9, 2)`，不命中 `(10, 2)`
+    pub const CELL: Self = Self {
+        pad: 0,
+        inclusive: false,
+    };
+}
+
+impl HitRule<f32> {
+    /// egui：项矩形外扩 2px，边上的点也算（`rect.expand(2.0).contains(p)`）。
+    /// 例：项 `(10, 10, 30, 20)` 命中 `(32, 22)`，不命中 `(32.5, 15)`
+    pub const PX: Self = Self {
+        pad: 2.0,
+        inclusive: true,
+    };
+}
+
+/// 指针 `(x, y)` 命中的第一个图例项。`boxes` 是各项的框 `(min_x, min_y, max_x, max_y)`（只给当前页的项）。
+///
+/// 例：`hit([(0, 0, 5, 1), (7, 0, 12, 1)], (8, 0), HitRule::CELL) -> Some(1)`；`(5, 0) -> None`
+pub fn hit<S: Scalar>(
+    boxes: impl IntoIterator<Item = (S, S, S, S)>,
+    (x, y): (S, S),
+    rule: HitRule<S>,
+) -> Option<usize> {
+    let within = |v: S, lo: S, hi: S| {
+        let (lo, hi) = (lo - rule.pad, hi + rule.pad);
+        lo <= v && if rule.inclusive { v <= hi } else { v < hi }
+    };
+    boxes
+        .into_iter()
+        .position(|(x0, y0, x1, y1)| within(x, x0, x1) && within(y, y0, y1))
+}
 
 /// 一个图例项的位置（相对图例区域的起点）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,4 +176,74 @@ impl Justify {
             Justify::End => (avail - used).max_of(S::zero()),
         }
     }
+
+    /// 解析组件组（G2 groupComponents 的单元）的 `layout.justifyContent`：`flex-start` / `start` /
+    /// `left` / `top` 靠前，`center` 居中，其他值（包括 `flex-end`、`space-between`）都靠后。
+    /// 与 [`Justify::parse`] 不同（多认 `top`、不认识的值靠后而不是取默认）：这是 egui 组件排布原来的规则。
+    ///
+    /// 例：`Justify::parse_group("top") -> Start`；`parse_group("space-between") -> End`
+    pub fn parse_group(s: &str) -> Justify {
+        match s {
+            "center" => Justify::Center,
+            "flex-start" | "start" | "left" | "top" => Justify::Start,
+            _ => Justify::End,
+        }
+    }
+
+    /// 剩余空间 `diff`（可以为负）时整组的偏移，不夹到 0（组件组放不下时可以向前伸出）。
+    /// 居中用 [`Scalar::half`]。
+    ///
+    /// 例：`Justify::Center.offset(10.0) -> 5.0`；`Justify::End.offset(-4.0) -> -4.0`；`Start -> 0`
+    pub fn offset<S: Scalar>(self, diff: S) -> S {
+        match self {
+            Justify::Start => S::zero(),
+            Justify::Center => diff.half(),
+            Justify::End => diff,
+        }
+    }
+}
+
+/// G2 computeComponentSize 估计横排分类图例占几行、多长：项依次排开，`pos + w > cross` 时换行。
+/// `widths` 是每项占的宽度（标记 + 标签 + 间距 + 列间距）。返回（行数，长度）。
+/// 长度沿用 G2 的规则：只有一行时是这一行的长度；换过行时是各次换行前那一行长度的最大值
+/// （最后一行不计入）。第一项就放不下时也算换一次行（G2 同样如此）。
+///
+/// 例：`wrap_extent([40.0, 40.0, 40.0], 100.0) -> (2, 80.0)`；`wrap_extent([40.0, 40.0], 100.0) -> (1, 80.0)`
+pub fn wrap_extent<S: Scalar>(widths: impl IntoIterator<Item = S>, cross: S) -> (usize, S) {
+    let (mut rows, mut pos, mut max_pos) = (1usize, S::zero(), S::zero());
+    for w in widths {
+        if pos + w > cross {
+            max_pos = max_pos.max_of(pos);
+            pos = w;
+            rows += 1;
+        } else {
+            pos = pos + w;
+        }
+    }
+    if rows == 1 {
+        max_pos = pos;
+    }
+    (rows, max_pos)
+}
+
+/// G2 computeComponentSize 估计竖排分类图例分几列、多高：`n` 项、每项高 `height`，一列放到超过 `max_h`
+/// 就换列。返回（列数，长度）；长度规则同 [`wrap_extent`]（只有一列时是这一列的高度，否则是换列前各列
+/// 高度的最大值）。
+///
+/// 例：`column_extent(5, 20.0, 50.0) -> (3, 40.0)`；`column_extent(2, 20.0, 50.0) -> (1, 40.0)`
+pub fn column_extent<S: Scalar>(n: usize, height: S, max_h: S) -> (usize, S) {
+    let (mut pos, mut cols, mut max_pos) = (S::zero(), 1usize, S::zero());
+    for _ in 0..n {
+        if pos + height > max_h {
+            cols += 1;
+            max_pos = max_pos.max_of(pos);
+            pos = height;
+        } else {
+            pos = pos + height;
+        }
+    }
+    if cols <= 1 {
+        max_pos = pos;
+    }
+    (cols, max_pos)
 }

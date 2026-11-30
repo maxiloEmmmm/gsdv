@@ -96,11 +96,9 @@ pub struct TooltipContent {
     pub x: i32,
     /// 锚点（行）。
     pub y: i32,
-    /// 标题。
-    pub title: String,
-    /// 项。
-    pub items: Vec<TooltipItem>,
-    /// 涉及的图元。
+    /// 标题与各项（vizcomp 的内容结构，egui 后端用同一个）。
+    pub body: vizcomp::tooltip::Content<Option<Rgb>>,
+    /// 涉及的图元（共享 tooltip 时每项一个，单个图元命中时只有它自己）。
     pub elements: Vec<u32>,
     /// 十字线 x（共享 tooltip 时）。
     pub crosshair_x: Option<i32>,
@@ -2406,38 +2404,35 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         } else {
             f64::from(px) + 0.5
         };
-        let mut picked: Vec<(u32, TooltipItem)> = Vec::new();
-        let mut title = String::new();
+        let mut body = tooltip::Content::default();
+        let mut elements: Vec<u32> = Vec::new();
         let mut anchor = along;
+        let along_of = |p: &(f64, f64)| if view.kind.transposed { p.1 } else { p.0 };
         for r in &view.marks {
             for el in &plan.elements[r.start as usize..r.end as usize] {
                 if el.items.is_empty() && el.title.is_empty() {
                     continue;
                 }
                 if !el.series.is_empty() {
-                    // 系列：取 x 最近的点。
-                    let best = el
-                        .points
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, p)| !p.0.is_nan())
-                        .min_by(|a, b| {
-                            let da = if view.kind.transposed { a.1.1 } else { a.1.0 };
-                            let db = if view.kind.transposed { b.1.1 } else { b.1.0 };
-                            (da - along).abs().total_cmp(&(db - along).abs())
-                        });
-                    let Some((i, p)) = best else { continue };
-                    let d = if view.kind.transposed { p.1 } else { p.0 };
+                    // 系列：取 x 最近的点（终端只排除 x 为 NaN 的点）。
+                    let best = tooltip::nearest(
+                        el.points
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| !p.0.is_nan())
+                            .map(|(i, p)| (i, along_of(p))),
+                        along,
+                    );
+                    let Some((i, d)) = best else { continue };
                     if (d - along).abs() > (view.plot.2 / 2.0).max(2.0) {
                         continue;
                     }
                     anchor = d;
                     let row = el.series.get(i).copied().unwrap_or(el.index);
                     let item = series_item(plan, el, row);
-                    if title.is_empty() {
-                        title = series_title(plan, el, row);
-                    }
-                    picked.push((el.id, item));
+                    body.offer_title(|| series_title(plan, el, row));
+                    elements.push(el.id);
+                    body.items.push(item);
                 } else {
                     let (lo, hi) = if view.kind.transposed {
                         (el.bbox.1, el.bbox.3)
@@ -2447,17 +2442,16 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
                     let band_lo = lo.floor().min(hi.floor());
                     let band_hi = hi.ceil().max(band_lo + 1.0);
                     if along >= band_lo && along < band_hi {
-                        if title.is_empty() {
-                            title = el.title.clone();
-                        }
-                        picked.extend(el.items.iter().cloned().map(|i| (el.id, i)));
+                        body.offer_title(|| el.title.clone());
+                        elements.extend(el.items.iter().map(|_| el.id));
+                        body.items.extend(el.items.iter().cloned());
                         anchor = (lo + hi) / 2.0;
                     }
                 }
             }
         }
         let _ = nx;
-        if picked.is_empty() {
+        if body.items.is_empty() {
             return None;
         }
         let crosshair = vizcomp::crosshair::column(anchor, view.kind.transposed);
@@ -2473,9 +2467,8 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
             } else {
                 i32::from(py)
             },
-            title,
-            elements: picked.iter().map(|(id, _)| *id).collect(),
-            items: picked.into_iter().map(|(_, i)| i).collect(),
+            body,
+            elements,
             crosshair_x: crosshair,
         });
     }
@@ -2487,8 +2480,7 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         view: vi,
         x: i32::from(px),
         y: i32::from(py),
-        title: el.title.clone(),
-        items: el.items.clone(),
+        body: tooltip::Content::new(el.title.clone(), el.items.clone()),
         elements: vec![el.id],
         crosshair_x: None,
     })
@@ -2513,37 +2505,36 @@ fn polar_series_tooltip(plan: &Plan, vi: usize, (px, py): (u16, u16)) -> Option<
             d
         }
     };
-    let mut picked: Vec<(u32, TooltipItem)> = Vec::new();
-    let mut title = String::new();
+    let mut body = tooltip::Content::default();
+    let mut elements: Vec<u32> = Vec::new();
     for r in &view.marks {
         for el in &plan.elements[r.start as usize..r.end as usize] {
             if el.series.is_empty() || (el.items.is_empty() && el.title.is_empty()) {
                 continue;
             }
             let n = el.series.len().min(el.norm.len());
-            let Some(i) = (0..n)
-                .filter(|&i| !along(el.norm[i]).is_nan())
-                .min_by(|&a, &b| gap(along(el.norm[a])).total_cmp(&gap(along(el.norm[b]))))
-            else {
+            let Some((i, _)) = tooltip::nearest_by(
+                (0..n)
+                    .filter(|&i| !along(el.norm[i]).is_nan())
+                    .map(|i| (i, gap(along(el.norm[i])))),
+            ) else {
                 continue;
             };
             let row = el.series[i];
-            if title.is_empty() {
-                title = series_title(plan, el, row);
-            }
-            picked.push((el.id, series_item(plan, el, row)));
+            body.offer_title(|| series_title(plan, el, row));
+            elements.push(el.id);
+            body.items.push(series_item(plan, el, row));
         }
     }
-    if picked.is_empty() {
+    if body.items.is_empty() {
         return None;
     }
     Some(TooltipContent {
         view: vi,
         x: i32::from(px),
         y: i32::from(py),
-        title,
-        elements: picked.iter().map(|(id, _)| *id).collect(),
-        items: picked.into_iter().map(|(_, i)| i).collect(),
+        body,
+        elements,
         crosshair_x: None,
     })
 }
@@ -2576,14 +2567,20 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
             }
         }
     }
-    let has_title = !tip.title.is_empty();
+    let has_title = !tip.body.title.is_empty();
     let mut lines: Vec<(String, Option<Rgb>, bool)> = Vec::new();
     if has_title {
-        lines.push((tip.title.clone(), None, true));
+        lines.push((tip.body.title.clone(), None, true));
     }
     // 等宽格里项名补齐成一列，值跟在两格之后。
-    let name_w = tip.items.iter().map(|i| width(&i.name)).max().unwrap_or(0);
-    for it in &tip.items {
+    let name_w = tip
+        .body
+        .items
+        .iter()
+        .map(|i| width(&i.name))
+        .max()
+        .unwrap_or(0);
+    for it in &tip.body.items {
         let pad = " ".repeat((name_w - width(&it.name)).max(0) as usize);
         let text = if it.name.is_empty() {
             it.value.clone()

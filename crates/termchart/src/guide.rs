@@ -17,6 +17,7 @@ use crate::opts::Opt;
 use crate::raster::{Raster, attr};
 use crate::scale::{Scale, is_position};
 use crate::theme::Theme;
+use vizcomp::axis;
 
 /// 图例项的表达式作用域（`itemMarker`、`itemLabelText`）：`d` 是项的值，`d.label` / `d.value` / `d.color` /
 /// `d.id`，`i` 是序号。
@@ -268,20 +269,21 @@ pub(crate) fn reserve(
             let vertical = view.scales[si].name.starts_with('x') == kind.transposed;
             if vertical {
                 // 多条右侧坐标轴并排：每条占 轴线 + 空格 + 标签宽 + 1 格间隔。
-                let target = ((vh / 3).clamp(2, 10)) as usize;
-                let w = label_width(view, si, target) + 3;
+                let target = axis::tick_target(None, vh, 3);
+                let w = axis::side_axis_width(label_width(view, si, target));
                 r.right_axes.push((si, w));
                 r.right += w;
                 r.title_row |= axis_title(view, si, &o).is_some();
             } else {
-                r.top = r.top.max(2 + i32::from(axis_title(view, si, &o).is_some()));
+                r.top = r
+                    .top
+                    .max(axis::side_axis_height(axis_title(view, si, &o).is_some()));
             }
         }
     }
     // 平行坐标：竖排时标题在上、标签在轴线右侧；转置时标题在左、标签在轴线下方。
     if kind.parallel && !kind.polar {
         let dims = parallel_dims(view);
-        let n = dims.len().max(2) as i32;
         let titles: Vec<String> = dims
             .iter()
             .map(|&(_, si)| {
@@ -290,20 +292,17 @@ pub(crate) fn reserve(
             })
             .collect();
         let max_title = titles.iter().map(|t| width(t)).max().unwrap_or(0);
-        if kind.transposed {
-            r.left = (max_title.min(vw / 4) + 1).max(r.left);
-            // 最后一个维度的轴线落在绘图区下边界的下一行，标签再下一行。
-            r.bottom = r.bottom.max(2);
-        } else {
-            let spacing = (vw - 8) / (n - 1);
-            r.top = r.top.max(if max_title < spacing { 1 } else { 2 });
-            let labels = dims
-                .iter()
+        let p = axis::parallel_reserve(kind.transposed, dims.len(), max_title, vw, || {
+            dims.iter()
                 .map(|&(_, si)| label_width(view, si, 5))
                 .max()
-                .unwrap_or(0);
-            r.right = r.right.max(labels + 1);
-        }
+                .unwrap_or(0)
+        });
+        // 未要求的边是 0，已有留白都不小于 0：取较大者不改变它们。
+        r.left = r.left.max(p.left);
+        r.top = r.top.max(p.top);
+        r.right = r.right.max(p.right);
+        r.bottom = r.bottom.max(p.bottom);
     }
     let _ = vy;
     r

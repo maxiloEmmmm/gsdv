@@ -10,15 +10,13 @@ use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::ChartState;
-use vizcomp::tooltip as tooltip_layout;
+use vizcomp::tooltip as vtip;
 
 /// tooltip 内容。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Content {
-    /// 标题。
-    pub title: String,
-    /// 项：（颜色，名字，值）。
-    pub items: Vec<(Color32, String, String)>,
+    /// 标题与各项（vizcomp 的内容结构，终端后端用同一个；egui 的项总有色点）。
+    pub body: vtip::Content<Color32>,
     /// 十字线 x（系列图元）。
     pub crosshair: Option<(Pos2, Pos2)>,
     /// 系列在该 x 处的点。
@@ -50,20 +48,17 @@ pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
         let horizontal = !view.kind.transposed;
         let along = |q: (f64, f64)| if horizontal { q.0 as f32 } else { q.1 as f32 };
         let target = if horizontal { p.x } else { p.y };
-        // 所有系列点中离指针最近的 x。
-        let mut best: Option<f32> = None;
-        for e in &series {
-            for q in &e.points {
-                let v = along(*q);
-                if v.is_finite() && best.is_none_or(|b| (v - target).abs() < (b - target).abs()) {
-                    best = Some(v);
-                }
-            }
-        }
-        let bx = best?;
-        let mut items = Vec::new();
+        // 所有系列点中离指针最近的 x（egui 排除不是有限值的位置；序号用不到）。
+        let (_, bx) = vtip::nearest(
+            series
+                .iter()
+                .flat_map(|e| e.points.iter().map(|q| along(*q)))
+                .filter(|v| v.is_finite())
+                .map(|v| (0, v)),
+            target,
+        )?;
+        let mut body = vtip::Content::default();
         let mut markers = Vec::new();
-        let mut title = String::new();
         for e in &series {
             let Some(k) = e.points.iter().position(|q| (along(*q) - bx).abs() < 0.5) else {
                 continue;
@@ -77,23 +72,24 @@ pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
                 markers.push((pos2(q.0 as f32, q.1 as f32), color));
             }
             if let Some((t, v)) = plan.series_values.get(&(e.id, row)) {
-                if title.is_empty() {
-                    title = t.clone();
-                }
+                body.offer_title(|| t.clone());
                 let name = e.items.first().map_or_else(String::new, |i| i.name.clone());
-                items.push((color, name, v.clone()));
+                body.items.push(vtip::Row {
+                    name,
+                    value: v.clone(),
+                    color,
+                });
             }
         }
         let r = view.plot;
         let (a, b) =
             vizcomp::crosshair::segment(bx, (r.min.x, r.min.y, r.max.x, r.max.y), horizontal);
         let crosshair = Some((pos2(a.0, a.1), pos2(b.0, b.1)));
-        if items.is_empty() {
+        if body.items.is_empty() {
             return None;
         }
         return Some(Content {
-            title,
-            items,
+            body,
             crosshair,
             markers,
         });
@@ -102,19 +98,18 @@ pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
     if el.items.is_empty() && el.title.is_empty() {
         return None;
     }
+    // 没有颜色的项用图元颜色（egui 总画色点）。
+    let items = el
+        .items
+        .iter()
+        .map(|i| vtip::Row {
+            name: i.name.clone(),
+            value: i.value.clone(),
+            color: crate::theme::rgba(i.color.unwrap_or(el.color), 1.0),
+        })
+        .collect();
     Some(Content {
-        title: el.title.clone(),
-        items: el
-            .items
-            .iter()
-            .map(|i| {
-                (
-                    crate::theme::rgba(i.color.unwrap_or(el.color), 1.0),
-                    i.name.clone(),
-                    i.value.clone(),
-                )
-            })
-            .collect(),
+        body: vtip::Content::new(el.title.clone(), items),
         crosshair: None,
         markers: Vec::new(),
     })
@@ -287,38 +282,39 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
     let pad = 12.0f32;
     // 先量标题再量各项：量文字会把字形放进 egui 字体图集，顺序变了图集排布就变，
     // CPU 光栅的纹理采样随之不同（像素不再逐字节一致）。
+    let body = &c.body;
     let title_w =
-        (!c.title.is_empty()).then(|| vizcomp::text::width(&m, &c.title, font(fs, false)));
+        (!body.title.is_empty()).then(|| vizcomp::text::width(&m, &body.title, font(fs, false)));
     // 每项：8px 色点 + 8px 间距 + 项名 + 24px 间距 + 值。
-    let item_ws: Vec<f32> = c
+    let item_ws: Vec<f32> = body
         .items
         .iter()
-        .map(|(_, n, v)| {
+        .map(|row| {
             8.0 + 8.0
-                + vizcomp::text::width::<f32>(&m, n, font(fs, false))
+                + vizcomp::text::width::<f32>(&m, &row.name, font(fs, false))
                 + 24.0
-                + vizcomp::text::width::<f32>(&m, v, font(fs, false))
+                + vizcomp::text::width::<f32>(&m, &row.value, font(fs, false))
         })
         .collect();
     let bounds = canvas.clip();
-    let lay = tooltip_layout::layout(
+    let lay = vtip::layout(
         title_w,
         &item_ws,
         (p.x, p.y),
-        tooltip_layout::Bounds {
+        vtip::Bounds {
             min_x: bounds.min.x,
             min_y: bounds.min.y,
             max_x: bounds.max.x,
             max_y: bounds.max.y,
         },
-        &tooltip_layout::BoxStyle {
+        &vtip::BoxStyle {
             pad_x: pad,
             pad_y: pad,
             line_h,
             title_gap: 4.0,
             max_inner: None,
         },
-        tooltip_layout::Placement::Corner { offset: 10.0 },
+        vtip::Placement::Corner { offset: 10.0 },
     );
     let r = Rect::from_min_size(pos2(lay.x, lay.y), vec2(lay.w, lay.h));
     // 阴影（box-shadow 0 6px 12px rgba(0,0,0,.12)）。
@@ -340,7 +336,7 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
     let (text, muted, title) = (style.value, style.name, style.title);
     if let Some(top) = lay.title_top {
         canvas.text(
-            &c.title,
+            &body.title,
             pos2(r.min.x + pad, top + line_h / 2.0),
             fs,
             title,
@@ -349,11 +345,11 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
             false,
         );
     }
-    for ((col, name, value), top) in c.items.iter().zip(&lay.row_tops) {
+    for (row, top) in body.items.iter().zip(&lay.row_tops) {
         let cy = top + line_h / 2.0;
-        canvas.circle(pos2(r.min.x + pad + 4.0, cy), 4.0, Some(*col), None);
+        canvas.circle(pos2(r.min.x + pad + 4.0, cy), 4.0, Some(row.color), None);
         canvas.text(
-            name,
+            &row.name,
             pos2(r.min.x + pad + 16.0, cy),
             fs,
             muted,
@@ -362,7 +358,7 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
             false,
         );
         canvas.text(
-            value,
+            &row.value,
             pos2(r.max.x - pad, cy),
             fs,
             text,

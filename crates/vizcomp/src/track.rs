@@ -2,8 +2,59 @@
 //! 滚轮怎样改窗口（状态迁移，纯函数）。窗口本身的运算（缩放、拖动、翻转）在 [`crate::viewport`]。
 //!
 //! 命中（指针在不在轨道上、在轨道的哪个位置）由图表算：终端按格（`(at + 0.5) / len`），egui 按像素。
+//!
+//! 轨道放在哪：终端按格依次排开（[`first_column`]、[`Cells`]）；egui 的轨道是普通组件，
+//! 由 [`crate::place`] 与其他组件一起排布。
 
 use crate::Scalar;
+
+/// 终端竖向轨道的第一列：紧跟在绘图区右边、右侧坐标轴（至少空一列）和最右边的数据标签之后，
+/// 但要给 `vertical` 个竖向轨道各留两列（最后一个只要一列），不超出视图右边 `view_right`（不含）。
+///
+/// 例：`first_column(60, 8, 0, 80, 1) -> 68`；`first_column(75, 8, 0, 80, 2) -> 77`
+pub fn first_column(
+    plot_right: i32,
+    right_axes: i32,
+    labels_right: i32,
+    view_right: i32,
+    vertical: i32,
+) -> i32 {
+    (plot_right + right_axes.max(1))
+        .max(labels_right)
+        .min(view_right - 1 - 2 * (vertical - 1).max(0))
+}
+
+/// 终端轨道依次占的格：横向轨道从 `row` 行起每个一行、与绘图区同宽；竖向轨道从 `col` 列起每个
+/// 占两列（轨道 + 空列）、与绘图区同高。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cells {
+    /// 下一个横向轨道的行。
+    pub row: i32,
+    /// 下一个竖向轨道的列。
+    pub col: i32,
+}
+
+impl Cells {
+    /// 下一个轨道的矩形 `(x, y, w, h)`；`plot` 是绘图区 `(x, y, w, h)`（格）。
+    ///
+    /// 例：`Cells { row: 25, col: 70 }.next(false, (5, 2, 60, 20)) -> (5, 25, 60, 1)`，之后 `row == 26`；
+    /// `next(true, …) -> (70, 2, 1, 20)`，之后 `col == 72`
+    pub fn next(
+        &mut self,
+        vertical: bool,
+        (px, py, pw, ph): (i32, i32, i32, i32),
+    ) -> (i32, i32, i32, i32) {
+        if vertical {
+            let r = (self.col, py, 1, ph);
+            self.col += 2;
+            r
+        } else {
+            let r = (px, self.row, pw, 1);
+            self.row += 1;
+            r
+        }
+    }
+}
 use crate::viewport::{self, Grab, Window};
 
 /// 窗口 `(a, b)`（已换成后端数值类型的归一化区间）在轨道上的区间。

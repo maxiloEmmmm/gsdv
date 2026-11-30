@@ -17,6 +17,8 @@ use crate::state::{Action, ChartState};
 use std::collections::HashSet;
 use std::sync::Arc;
 use vizcomp::brush;
+use vizcomp::legend::{self, HitRule};
+use vizcomp::select::{self, By, FocusOrder};
 use vizcomp::track::{self, TrackFeel, TrackInput};
 use vizcomp::viewport;
 
@@ -57,20 +59,6 @@ pub(crate) fn element_at<'a>(
     raster
         .hit(x, y)
         .and_then(|id| plan.elements.get(id as usize))
-}
-
-/// 与某图元同组的图元 key（按颜色或按 x）。
-fn group_keys(plan: &Plan, el: &Element, by: &str) -> HashSet<Arc<str>> {
-    plan.elements
-        .iter()
-        .filter(|e| e.view == el.view)
-        .filter(|e| match by {
-            "color" => e.color_value == el.color_value,
-            "x" => e.x_value == el.x_value,
-            _ => e.key == el.key,
-        })
-        .map(|e| e.key.clone())
-        .collect()
 }
 
 /// slider / scrollbar：点击或拖动轨道移动窗口（slider 点在手柄附近时只移动那一端），
@@ -177,13 +165,12 @@ pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) ->
                 }
             }
             let el = element_at(plan, raster, x, y);
-            for (name, by) in [
-                ("elementHighlight", "self"),
-                ("elementHighlightByColor", "color"),
-                ("elementHighlightByX", "x"),
-            ] {
-                if enabled(&inter, name, false) {
-                    let set = el.map(|e| group_keys(plan, e, by)).unwrap_or_default();
+            // 终端：每个开着的变体都发一次（egui 只取优先的一个）。
+            for by in [By::Element, By::Color, By::X] {
+                if enabled(&inter, by.highlight(), false) {
+                    let set = el
+                        .map(|e| select::group(&plan.elements, e, by))
+                        .unwrap_or_default();
                     if set != state.active {
                         out.push(Action::SetActive(set));
                     }
@@ -212,15 +199,11 @@ pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) ->
                 return out;
             }
             let el = element_at(plan, raster, x, y);
-            for (name, by) in [
-                ("elementSelect", "self"),
-                ("elementSelectByColor", "color"),
-                ("elementSelectByX", "x"),
-            ] {
-                if enabled(&inter, name, false) {
+            for by in [By::Element, By::Color, By::X] {
+                if enabled(&inter, by.select(), false) {
                     match el {
                         Some(e) => {
-                            for k in group_keys(plan, e, by) {
+                            for k in select::group(&plan.elements, e, by) {
                                 out.push(Action::ToggleSelect(k));
                             }
                         }
@@ -277,13 +260,18 @@ pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) ->
     out
 }
 
+/// 指针下的图例项：（比例尺 key，值）。终端的项占一行 `[x, x + width)` 格（[`HitRule::CELL`]）。
+///
+/// 例：项在 `(4, 2)`、宽 6 -> 指针 `(9, 2)` 命中，`(10, 2)` 不命中。
 fn legend_item_at(plan: &Plan, vi: usize, x: u16, y: u16) -> Option<(Arc<str>, Arc<str>)> {
     let view = &plan.views[vi];
     for l in &view.legends {
-        for it in &l.items {
-            if i32::from(y) == it.y && i32::from(x) >= it.x && i32::from(x) < it.x + it.width {
-                return Some((view.scales[l.scale].key.clone(), it.value.to_key()));
-            }
+        let boxes = l
+            .items
+            .iter()
+            .map(|it| (it.x, it.y, it.x + it.width, it.y + 1));
+        if let Some(i) = legend::hit(boxes, (i32::from(x), i32::from(y)), HitRule::CELL) {
+            return Some((view.scales[l.scale].key.clone(), l.items[i].value.to_key()));
         }
     }
     None
@@ -346,34 +334,18 @@ fn brush_actions(plan: &Plan, vi: usize, kind: &str, a: (u16, u16), b: (u16, u16
 
 /// 键盘：←→ 沿 x 在图元间移动，↑↓ 在系列（颜色）间切换，Enter 选中，Esc 清除，+/- 缩放。
 fn keyboard(plan: &Plan, state: &ChartState, key: Key) -> Vec<Action> {
-    let order: Vec<&Element> = {
-        let mut v: Vec<&Element> = plan
-            .elements
-            .iter()
-            .filter(|e| !e.items.is_empty() || !e.title.is_empty())
-            .collect();
-        v.sort_by(|a, b| {
-            a.view
-                .cmp(&b.view)
-                .then(a.bbox.0.total_cmp(&b.bbox.0))
-                .then(a.bbox.1.total_cmp(&b.bbox.1))
-        });
-        v
-    };
+    // 终端按位置排（有 tooltip 内容的图元），到头停住。
+    let order: Vec<&Element> = select::focus_order(&plan.elements, FocusOrder::Position);
     if order.is_empty() {
         return Vec::new();
     }
     let current = state
         .focus
         .as_ref()
-        .and_then(|k| order.iter().position(|e| &e.key == k));
+        .and_then(|k| select::position(&order, k));
     match key {
         Key::Left | Key::Right => {
-            let next = match (current, key) {
-                (None, _) => 0,
-                (Some(i), Key::Left) => i.saturating_sub(1),
-                (Some(i), _) => (i + 1).min(order.len() - 1),
-            };
+            let next = select::step(order.len(), current, key == Key::Right, false);
             vec![Action::Focus(Some(order[next].key.clone()))]
         }
         Key::Up | Key::Down => {
@@ -382,18 +354,9 @@ fn keyboard(plan: &Plan, state: &ChartState, key: Key) -> Vec<Action> {
             };
             let cur = order[i];
             // 同一 x 位置的其他系列。
-            let mut same: Vec<&Element> = order
-                .iter()
-                .copied()
-                .filter(|e| e.view == cur.view && (e.bbox.0 - cur.bbox.0).abs() < 1.0)
-                .collect();
-            same.sort_by(|a, b| a.bbox.1.total_cmp(&b.bbox.1));
-            let pos = same.iter().position(|e| e.key == cur.key).unwrap_or(0);
-            let next = if key == Key::Up {
-                pos.saturating_sub(1)
-            } else {
-                (pos + 1).min(same.len() - 1)
-            };
+            let same = select::same_column(&order, cur);
+            let pos = select::position(&same, &cur.key).unwrap_or(0);
+            let next = select::step(same.len(), Some(pos), key == Key::Down, false);
             vec![Action::Focus(Some(same[next].key.clone()))]
         }
         Key::Enter => state

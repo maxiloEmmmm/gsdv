@@ -2,10 +2,14 @@
 //!
 //! - [`text`]：组件量文字的入口（经 vizshape `Metrics`，结果换回后端数值类型）。
 //! - [`title`]：标题对齐、行起点、副标题位置。
-//! - [`tooltip`]：tooltip 盒子尺寸、避开边界的放置（终端 `Side`、G2 DOM `Corner`）、行位置。
+//! - [`tooltip`]：tooltip 内容结构（标题 + 行）、取最近点、盒子尺寸、避开边界的放置（终端 `Side`、
+//!   G2 DOM `Corner`）、行位置。
 //! - [`axis`]：坐标轴标签布局（抽稀、隐藏重叠、旋转、放不下的判定、首尾伸出、标签框）。
-//! - [`legend`]：分类图例的流式 / 分列布局（分页）与行内对齐。
+//! - [`legend`]：分类图例的流式 / 分列布局（分页）、行内对齐、图例项命中。
 //! - [`interact`]：抽象输入 `Input` / `Key` 与集合状态的开关（图例过滤、选中）。
+//! - [`place`]：组件在绘图区四周的排布（G2 groupComponents / placeComponents：成组、长度分配、
+//!   由内向外叠放、组内排开与对齐）与厚度公式。
+//! - [`select`]：图元高亮 / 选中的分组（自身、ByColor、ByX）与键盘焦点顺序。
 //! - [`brush`]：框选拖动的状态迁移与松开后的过滤窗口。
 //! - [`track`]：slider / scrollbar 轨道上窗口的区间与按下 / 拖动 / 滚轮的状态迁移。
 //! - [`crosshair`]：tooltip 十字线的线段（像素）与列 / 行（字符格）。
@@ -24,7 +28,9 @@ pub mod brush;
 pub mod crosshair;
 pub mod interact;
 pub mod legend;
+pub mod place;
 pub mod scalar;
+pub mod select;
 pub mod text;
 pub mod title;
 pub mod tooltip;

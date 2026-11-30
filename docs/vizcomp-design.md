@@ -1,6 +1,7 @@
 # vizcomp 设计：图表 / 图示的共享组件层
 
-状态：第二轮完成。title、tooltip、viewport（第一轮）与 text、axis 标签、legend 布局、track、crosshair、brush、交互输入（第二轮）都在 `crates/vizcomp`（建立在 vizshape 之上），termchart 与 eguichart 都依赖它。
+状态：第三轮完成。title、tooltip、viewport（第一轮），text、axis 标签、legend 布局、track、crosshair、brush、交互输入（第二轮），
+tooltip 内容结构、图例命中、图元分组与焦点顺序、组件排布（place）、终端刻度数与坐标轴预留、终端轨道位置（第三轮）都在 `crates/vizcomp`（建立在 vizshape 之上），termchart 与 eguichart 都依赖它。
 
 
 ## 分层
@@ -107,9 +108,8 @@ impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) 
 - `BoxStyle { pad_x, pad_y, line_h, title_gap, max_inner }`：终端 `2 / 1 / 1 / 0 / 画布宽 − 4`，egui `12 / 12 / 20 / 4 / 无`。
 - `Placement::Side { right, left }`：放在锚点右侧，放不下就放左侧，竖直方向居中，最后夹在边界内（终端）。
   `Placement::Corner { offset }`：G2 DOM tooltip 的放法，左上角在锚点右下方，右边放不下翻到左侧，底部放不下就上移（egui）。
-- 内容（命中哪些图元、项名 / 值 / 颜色、十字线）仍由各后端的命中逻辑给出（`termchart::render::tooltip`、
-  `eguichart::tooltip::content`）。它们依赖 Plan，第二轮把内容结构 `TooltipContent { title, items, crosshair }`
-  移进 vizcomp，命中逻辑留在图表库。
+- 命中哪些图元仍由各后端的命中逻辑给出（`termchart::render::tooltip`、`eguichart::tooltip::content`，依赖 Plan）；
+  内容结构 `vizcomp::tooltip::Content { title, items }` 与取最近点的规则在第三轮移进 vizcomp（见下）。
 
 **title**（`title.rs`）：`Align::{parse, name, fraction}`、`line_start(align, x, w, text_w)`（终端按格算行起点）、
 `subtitle_top(top, title_h, spacing)`。egui 按锚点排版（`fraction`），终端按起点排版（`line_start`）。两者对同一
@@ -136,10 +136,22 @@ impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) 
 | `brush` | `on(state, Step::{Start, Move, End})`、`span(cur, u, v)` | 两个后端框选的开始 / 拖动 / 松开与过滤窗口 |
 | `interact` | `Input`、`Key`（从 termchart 移入，termchart 重新导出）、`toggle(set, value)` | 全部交互；`ChartState::apply` 的图例过滤与选中 |
 
-还留在图表库里的（依赖 `Plan` / 图元 / spec 选项，或两个后端的规则本来就不同）：tooltip 内容（命中与项）、
-图例项的命中（终端按行、egui 按矩形外扩 2px）、图元的高亮 / 选中分组、键盘焦点顺序（终端按位置、egui 按序号）、
-egui 的组件尺寸与分组（`compute_component_size` / `group_components` / `place_components`）、终端的
-`tick_target` / `guide::reserve`。
+### 第三轮（B2，已移入 `crates/vizcomp`）
+
+| 模块 | 函数 / 类型 | 两个后端的差异（参数） | 调用方（迁移前的位置） |
+|---|---|---|---|
+| `tooltip` | `Row<M> { name, value, color }`、`Content<M> { title, items }`（`offer_title`：第一个非空标题胜出）、`nearest` / `nearest_by`（取最近点，`total_cmp`，同距取先出现的） | 标记类型 `M`：终端 `Option<Rgb>`（`termchart::TooltipItem` 是它的别名），egui `Color32`；无效点过滤由调用方给（终端排除 x 为 NaN，egui 排除非有限值） | 终端 `render::tooltip` / `polar_series_tooltip`，egui `tooltip::content` / `paint_overlay` |
+| `legend` | `hit(boxes, p, HitRule { pad, inclusive })` | `HitRule::CELL`（一行、`[x, x + w)`、不外扩）、`HitRule::PX`（外扩 2px、闭区间） | 终端 `legend_item_at`，egui `legend::item_at` |
+| `select` | `By::{Element, Color, X}`（`highlight()` / `select()` 交互名）、`group`、`Member`（termchart `Element` 实现）、`focus_order`、`step`、`same_column`、`position` | 哪些变体生效留在后端（终端每个开着的都发，egui 按 ByColor > ByX > 自身取第一个）；`FocusOrder::Position`（终端：有内容的图元按位置，到头停住，↑↓ 同列）/ `Index`（egui：全部按序号，绕回） | 终端 / egui `group_keys`、`keyboard` |
+| `place` | `units`、`fill`、`thickness`、`stack`、`spread`、`handle_thickness`；`Justify::{parse_group, offset}` | 组内对齐按 egui 原规则（`top` 算靠前、不认识的值靠后、不夹到 0），与图例行内对齐的 `Justify::{parse, shift}` 分开 | egui `group_components` / `compute_padding` / `place_components`、slider 与连续图例的厚度 |
+| `legend` | `wrap_extent`、`column_extent`（G2 computeComponentSize 估计分类图例的行 / 列数与长度） | — | egui `legend_category_size` |
+| `axis` | `tick_count`、`tick_target`、`side_axis_width`、`side_axis_height`、`parallel_reserve` | 终端每 10 格（横）/ 3 行（竖）一个刻度；egui 只共用 `tickCount` 的换算 | 终端 `layout::tick_target`、`guide::reserve`、右侧坐标轴宽，egui `axis_tick_count` |
+| `track` | `first_column`、`Cells::next` | 终端按格排轨道；egui 的轨道是普通组件，走 `place` | 终端 `layout_view` 的控件位置 |
+
+还留在图表库里的（依赖 `Plan` / 图元 / spec 选项，或两个后端的规则本来就不同）：命中本身（终端按命中表
+与共享 x 的带宽、egui 按空间索引与系列点；系列项的回退规则也不同）、分派器、各组件读样式的部分
+（`compute_component_size` 里按 `CompKind` 读 `tickLength` / `labelSpacing` 等选项再求和、G2 `defaultSize` 表）、
+`guide::reserve` 里实例化比例尺量标签宽与连续大小图例的行。
 
 ## 交互状态机接口
 

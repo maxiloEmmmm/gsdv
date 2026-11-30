@@ -171,16 +171,9 @@ pub struct Geom {
     pub z: Vec<f64>,
 }
 
-/// tooltip 里的一项。
-#[derive(Debug, Clone, PartialEq)]
-pub struct TooltipItem {
-    /// 名字。
-    pub name: String,
-    /// 值（已格式化）。
-    pub value: String,
-    /// 颜色标记。
-    pub color: Option<Rgb>,
-}
+/// tooltip 里的一项（结构在 vizcomp，两个后端共用）：名字、已格式化的值、颜色标记
+/// （`None` 不画色块）。
+pub type TooltipItem = vizcomp::tooltip::Row<Option<Rgb>>;
 
 /// 布局后的图元。
 #[derive(Debug, Clone)]
@@ -236,6 +229,29 @@ pub struct Element {
     /// pack 修饰器把单位缩到一格以下时单位格的视觉边长（格）：点画成单位格里的一块子像素，
     /// 不再一格一个字形互相覆盖。通常为 `None`。
     pub packed: Option<f64>,
+}
+
+/// 图元参与高亮 / 选中分组与键盘焦点（vizcomp 的规则，两个后端都用 `termchart` 的图元）。
+impl vizcomp::select::Member for Element {
+    type Value = Value;
+    fn key(&self) -> &Arc<str> {
+        &self.key
+    }
+    fn view(&self) -> usize {
+        self.view
+    }
+    fn color_value(&self) -> &Value {
+        &self.color_value
+    }
+    fn x_value(&self) -> &Value {
+        &self.x_value
+    }
+    fn corner(&self) -> (f64, f64) {
+        (self.bbox.0, self.bbox.1)
+    }
+    fn has_tip(&self) -> bool {
+        !self.items.is_empty() || !self.title.is_empty()
+    }
 }
 
 /// 列式快路径的结果（`layout::build_columns`）：大 point / interval / cell mark 每行一项，不建 [`Element`]。

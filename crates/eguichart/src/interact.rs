@@ -14,6 +14,7 @@ use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::{Action, ChartState};
 use vizcomp::brush;
+use vizcomp::select::{self, By, FocusOrder};
 use vizcomp::track::{self, TrackFeel, TrackInput};
 use vizcomp::viewport;
 
@@ -185,21 +186,13 @@ pub fn hit_key(plan: &Plan, h: Hit) -> Arc<str> {
     }
 }
 
-fn group_keys(plan: &Plan, el: &Element, by: &str) -> HashSet<Arc<str>> {
-    if by == "key" {
-        // 列式项不在 `plan.elements` 里；按 key 分组就是它自己。
-        return HashSet::from([el.key.clone()]);
-    }
-    plan.elements
-        .iter()
-        .filter(|e| e.view == el.view)
-        .filter(|e| match by {
-            "color" => e.color_value == el.color_value,
-            "x" => e.x_value == el.x_value,
-            _ => e.key == el.key,
-        })
-        .map(|e| e.key.clone())
-        .collect()
+/// egui 的分组变体：ByColor > ByX > 自身，取第一个开着的（终端则每个开着的都发）。
+///
+/// 例：`elementHighlightByX` 与 `elementHighlight` 都开 -> `Some(By::X)`；都没开 -> `None`
+fn group_mode(inter: &Opt, name: fn(By) -> &'static str) -> Option<By> {
+    [By::Color, By::X, By::Element]
+        .into_iter()
+        .find(|&b| enabled(inter, name(b), false))
 }
 
 fn u(p: Pos2) -> (u16, u16) {
@@ -297,24 +290,15 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     out.push(Action::LegendActive(*v, k.clone(), None));
                 }
             }
-            let by = if enabled(&inter, "elementHighlightByColor", false) {
-                Some("color")
-            } else if enabled(&inter, "elementHighlightByX", false) {
-                Some("x")
-            } else if enabled(&inter, "elementHighlight", false) {
-                Some("key")
-            } else {
-                None
-            };
-            if let Some(by) = by {
+            if let Some(by) = group_mode(&inter, By::highlight) {
                 // 按 key 高亮只要命中项的 key：不把列式项实例化成完整图元（tooltip 文字等）。
-                let set = if by == "key" {
+                let set = if by == By::Element {
                     pick_hit(plan, p)
                         .map(|h| HashSet::from([hit_key(plan, h)]))
                         .unwrap_or_default()
                 } else {
                     pick(plan, p)
-                        .map(|el| group_keys(plan, &el, by))
+                        .map(|el| select::group(&plan.elements, &el, by))
                         .unwrap_or_default()
                 };
                 if set != state.active {
@@ -353,19 +337,10 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                 return out;
             };
             let inter = view_interaction(plan, vi);
-            let by = if enabled(&inter, "elementSelectByColor", false) {
-                Some("color")
-            } else if enabled(&inter, "elementSelectByX", false) {
-                Some("x")
-            } else if enabled(&inter, "elementSelect", false) {
-                Some("key")
-            } else {
-                None
-            };
-            if let Some(by) = by {
+            if let Some(by) = group_mode(&inter, By::select) {
                 match pick(plan, p) {
                     Some(el) => {
-                        let keys = group_keys(plan, &el, by);
+                        let keys = select::group(&plan.elements, &el, by);
                         let all_selected = keys.iter().all(|k| state.selected.contains(k));
                         if !enabled(inter.get("elementSelect"), "multiple", false) && !all_selected
                         {
@@ -574,27 +549,28 @@ pub fn brush_rect(plan: &Plan, vi: usize, inter: &Opt, a: Pos2, b: Pos2) -> Rect
     }
 }
 
+/// 键盘：egui 的焦点按图元表的序号移动（←↑ 上一个、→↓ 下一个，到头绕回），Enter 选中，
+/// Esc 清除焦点、选中与全部视口，+/- 缩放第一个视图的 x。
+///
+/// 例：3 个图元、焦点在最后一个，`Right` -> `Focus(第一个)`
 fn keyboard(plan: &Plan, state: &ChartState, k: Key, out: &mut Vec<Action>) {
-    let n = plan.elements.len();
-    if n == 0 {
+    let order = select::focus_order(&plan.elements, FocusOrder::Index);
+    if order.is_empty() {
         return;
     }
     let idx = state
         .focus
         .as_ref()
-        .and_then(|f| plan.elements.iter().position(|e| e.key == *f));
+        .and_then(|f| select::position(&order, f));
     match k {
-        Key::Left | Key::Up => {
-            let i = idx.map_or(0, |i| (i + n - 1) % n);
-            out.push(Action::Focus(Some(plan.elements[i].key.clone())));
-        }
-        Key::Right | Key::Down => {
-            let i = idx.map_or(0, |i| (i + 1) % n);
-            out.push(Action::Focus(Some(plan.elements[i].key.clone())));
+        Key::Left | Key::Up | Key::Right | Key::Down => {
+            let forward = matches!(k, Key::Right | Key::Down);
+            let i = select::step(order.len(), idx, forward, true);
+            out.push(Action::Focus(Some(order[i].key.clone())));
         }
         Key::Enter => {
             if let Some(i) = idx {
-                out.push(Action::ToggleSelect(plan.elements[i].key.clone()));
+                out.push(Action::ToggleSelect(order[i].key.clone()));
             }
         }
         Key::Escape => {

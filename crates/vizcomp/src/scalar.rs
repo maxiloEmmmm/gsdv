@@ -4,11 +4,20 @@
 //! 逐步舍入。统一成 `f64` 再转回会让 egui 的中间结果多出精度、终端的除法变成浮点除法，
 //! 像素 / 字符格就不再逐字节一致。每个后端用自己的原生类型实例化同一套算法即可。
 
-use std::ops::{Add, Mul, Sub};
+use std::ops::{Add, Div, Mul, Sub};
 
 /// 组件几何用的数值：`i32`（字符格）、`f32`（egui 像素）、`f64`（矢量输出）。
+///
+/// `Div` 与 `Sum` 给组件排布用（均分剩余长度、长度求和）：`Sum` 用标准库的实现，起始值与迁移前的
+/// `.sum::<f32>()` 相同。
 pub trait Scalar:
-    Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
+    Copy
+    + PartialOrd
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + std::iter::Sum
 {
     /// 零。例：`i32::zero() -> 0`
     fn zero() -> Self;
@@ -27,6 +36,11 @@ pub trait Scalar:
     /// 从文字度量的 `f64` 结果换回（`as` 转换）。度量的结果本来就是这个类型的值（终端整数格、egui 的
     /// `f32` 宽度），所以是精确的。例：`f32::from_f64(12.5) -> 12.5`，`i32::from_f64(5.0) -> 5`
     fn from_f64(v: f64) -> Self;
+    /// 绝对值。例：`(-3i32).abs_of() -> 3`，`(-0.5f32).abs_of() -> 0.5`
+    fn abs_of(self) -> Self;
+    /// 全序比较：浮点按 `total_cmp`（NaN 也有确定的位置），与迁移前取最近点的
+    /// `min_by(total_cmp)` 逐位一致。例：`1.0f64.total_cmp_of(&2.0) -> Ordering::Less`
+    fn total_cmp_of(&self, other: &Self) -> std::cmp::Ordering;
 }
 
 impl Scalar for i32 {
@@ -53,6 +67,12 @@ impl Scalar for i32 {
     }
     fn from_f64(v: f64) -> Self {
         v as i32
+    }
+    fn abs_of(self) -> Self {
+        self.abs()
+    }
+    fn total_cmp_of(&self, other: &Self) -> std::cmp::Ordering {
+        self.cmp(other)
     }
 }
 
@@ -81,6 +101,12 @@ impl Scalar for f32 {
     fn from_f64(v: f64) -> Self {
         v as f32
     }
+    fn abs_of(self) -> Self {
+        self.abs()
+    }
+    fn total_cmp_of(&self, other: &Self) -> std::cmp::Ordering {
+        self.total_cmp(other)
+    }
 }
 
 impl Scalar for f64 {
@@ -107,5 +133,11 @@ impl Scalar for f64 {
     }
     fn from_f64(v: f64) -> Self {
         v
+    }
+    fn abs_of(self) -> Self {
+        self.abs()
+    }
+    fn total_cmp_of(&self, other: &Self) -> std::cmp::Ordering {
+        self.total_cmp(other)
     }
 }
