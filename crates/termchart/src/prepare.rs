@@ -2031,7 +2031,19 @@ fn prepare_view(
             m.obj_mut()
                 .set("_roughSize", Opt::from(vec![rough.0, rough.1]));
         }
-        let children = impl_.expand(&m);
+        let mut children = impl_.expand(&m);
+        // 复合 mark（boxplot 等）在展开时读数据：先执行数据变换（filter、sortBy…），
+        // 否则展开用的是原始数据（G2 的 boxplot 是普通 mark，数据变换总会生效）。
+        // 变换后的表放回 `data`，子 mark 继承它，不会再变换一次。
+        if !children.is_empty() && !m.get("data").get("transform").arr().is_empty() {
+            let data_opt = m.get("data").clone();
+            let mut table = table_of(&data_opt).unwrap_or_else(|| Arc::new(Table::new()));
+            for (i, t) in data_opt.get("transform").arr().iter().enumerate() {
+                table = data_transform(table, t, &format!("{p}.data.transform[{i}]"))?;
+            }
+            m.obj_mut().set("data", Opt::Table(table));
+            children = impl_.expand(&m);
+        }
         if children.is_empty() {
             flat.push((m, p));
         } else {
