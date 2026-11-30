@@ -483,6 +483,12 @@ impl DomainBuilder {
         self.ordinal
     }
 
+    /// 不同取值的个数（离散定义域的大小；数值列最多记 4096 个）。
+    /// 例：加入 `["2022-12-03", "2022-12-09", "2022-12-03"]` 的时间列 → 2。
+    pub fn distinct(&self) -> usize {
+        self.cats.len()
+    }
+
     /// 是否全为时间。
     pub fn is_temporal(&self) -> bool {
         self.all_time && self.any_num
@@ -595,11 +601,19 @@ pub fn infer_kind(
     if builder.is_ordinal() {
         return ordinal_type();
     }
+    // 颜色按日期着色、日期只有几个（"今天 vs 昨天"）：按类别配色。G2 的 JSON 里日期是字符串，
+    // 本来就是分类；时间色带上两三个日期的颜色几乎一样，分不清线。日期多时仍用连续色带。
+    if name == "color" && builder.is_temporal() && builder.distinct() <= COLOR_DATE_CATEGORIES {
+        return ordinal_type();
+    }
     if builder.is_temporal() {
         return Kind::Time;
     }
     quantitative_type()
 }
+
+/// 颜色通道按日期着色时，不同日期数不超过它就按类别配色（G2 分类色板 category10 的大小）。
+const COLOR_DATE_CATEGORIES: usize = 10;
 
 fn opt_f64(opts: &Opt, key: &str) -> Option<f64> {
     opts.get(key)
