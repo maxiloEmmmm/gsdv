@@ -1708,6 +1708,30 @@ fn parse_rotate_deg(s: &str) -> Option<f64> {
     rest[..end].trim().trim_end_matches("deg").parse().ok()
 }
 
+/// G2 connector 的折线（`shape/connector/connector.ts` getPoints）：两端各按 offset 让开，
+/// 从起点竖直走出 `connectLength1`，横过去，再竖直落到终点——像括号一样把两个柱子连起来；
+/// 转置时横竖互换。没有这段时两点直连，成了一条斜线，看不出是在比较两个柱子。
+/// 例：a = (10, 100)、b = (90, 150)、offsetY 16、connectLength1 12 →
+/// [(10, 84), (10, 72), (90, 72), (90, 134)]。
+fn connector_path(a: Pos2, b: Pos2, st: &ElemStyle, transposed: bool) -> Vec<Pos2> {
+    let n = |k: &str, d: f32| st.opts.get(k).num().map_or(d, |v| v as f32);
+    let (ox, oy) = (n("offsetX", 0.0), n("offsetY", 0.0));
+    let (sox, tox) = (n("sourceOffsetX", ox), n("targetOffsetX", ox));
+    let (soy, toy) = (n("sourceOffsetY", oy), n("targetOffsetY", oy));
+    let length1 = n("connectLength1", 0.0);
+    if transposed {
+        let (x0, x1) = (a.x + soy, b.x + toy);
+        let x = x0 + length1;
+        let (y0, y1) = (a.y + sox, b.y + tox);
+        vec![pos2(x0, y0), pos2(x, y0), pos2(x, y1), pos2(x1, y1)]
+    } else {
+        let (y0, y1) = (a.y - soy, b.y - toy);
+        let y = y0 - length1;
+        let (x0, x1) = (a.x - sox, b.x - tox);
+        vec![pos2(x0, y0), pos2(x0, y), pos2(x1, y), pos2(x1, y1)]
+    }
+}
+
 fn paint_link(
     el: &Element,
     st: &ElemStyle,
@@ -1754,6 +1778,7 @@ fn paint_link(
             let my = (a.y + b.y) / 2.0;
             vec![a, pos2(a.x, my), pos2(b.x, my), b]
         }
+        "connector" if !view.kind.polar => connector_path(a, b, st, view.kind.transposed),
         _ if view.kind.polar => {
             let mut v = Vec::new();
             view.coord
