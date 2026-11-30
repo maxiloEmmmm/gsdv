@@ -1134,8 +1134,18 @@ impl Mark for TreeMark {
         let encode = mark.get("encode");
         let style = mark.get("style");
         let scale = fix_expr(mark.get("scale"));
-        // 深度方向两端留白：终端里根和叶子的标签放在节点外侧，贴边会被裁掉。
-        let depth_scale = opt! {"y" => opt!{"domain" => vec![-0.12, 1.25], "nice" => false}};
+        // 深度方向两端留白：根和叶子的标签放在节点外侧，贴边会被裁掉。没有节点标签时（G2 默认
+        // `text: ''`）不留白，与 G2 的 [0, 1] 相同：留白只会把树压窄。
+        let label_style = sub_object(style, "label");
+        let label_text = label_style.get("text");
+        let has_labels = !(label_text.is_null() || label_text.str() == Some(""))
+            || !mark.get("nodeLabels").arr().is_empty();
+        let depth_domain = if has_labels {
+            vec![-0.12, 1.25]
+        } else {
+            vec![0.0, 1.0]
+        };
+        let depth_scale = opt! {"y" => opt!{"domain" => depth_domain, "nice" => false}};
         let value_field = encode
             .get("value")
             .str()
