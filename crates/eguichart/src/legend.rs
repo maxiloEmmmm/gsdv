@@ -49,7 +49,9 @@ fn default_marker(view: &ViewPrep) -> &'static str {
             Some("smooth"),
         ) => "smooth",
         ("line", Some(s @ ("hv" | "vh" | "hvh"))) => leak(s),
-        ("line" | "trail" | "lineX" | "lineY" | "link" | "connector" | "vector", _) => "line",
+        // G2 快照里折线类的默认图例标记是横短线（`m-8 0 16 0`），不是 `line` 符号的竖线：
+        // 横线读起来就是"一条线"，竖线像分隔符。
+        ("line" | "trail" | "lineX" | "lineY" | "link" | "connector" | "vector", _) => "hyphen",
         ("point", Some(s)) => leak(s),
         _ => "point",
     }
