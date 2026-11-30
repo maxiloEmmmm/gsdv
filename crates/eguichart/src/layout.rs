@@ -1673,7 +1673,7 @@ fn finish_component(
     match c.kind {
         CompKind::Axis => crate::axis::finish_linear(c, scales, coord, kind, plot, m),
         CompKind::AxisArc => crate::axis::finish_arc(c, scales, coord, kind, m),
-        CompKind::AxisLinear => crate::axis::finish_radius(c, scales, coord, kind, m),
+        CompKind::AxisLinear => crate::axis::finish_radius(c, scales, coord, kind, m, None),
         CompKind::AxisRadar => crate::axis::finish_radar(c, view, scales, coord, kind, m),
         CompKind::LegendCategory => {
             crate::legend::finish_category(c, view, scales, theme, m, state, vi);

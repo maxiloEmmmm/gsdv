@@ -325,12 +325,16 @@ fn coord_inner(coord: &Coordinate) -> f64 {
 }
 
 /// 极坐标的径向轴（半径方向，画在起始角的射线上）：网格是同心圆（或多边形）。
+/// `radar` 是雷达坐标系里这条轴的维度（序号 k，维度数 n）：轴画在角度 k / n 的射线上，
+/// 网格是经过各维度的 n 边形；没有时按 polar 的 y / radial 的 x 画在起始角上。
+/// 例：`radar = Some((1, 5))` → 第二条轴在 1/5 圈处。
 pub fn finish_radius(
     c: &mut Comp,
     scales: &[Scale],
     coord: &Coordinate,
     kind: CoordKind,
     m: &Measure<'_>,
+    radar: Option<(usize, usize)>,
 ) {
     let Some(&si) = c.scales.first() else { return };
     let s = &scales[si];
@@ -340,9 +344,12 @@ pub fn finish_radius(
     // 半径方向的映射：polar 的 y、radial 的 x。
     let ((cx, cy), _) = coord.center();
     let _center = pos2(cx as f32, cy as f32);
+    // 雷达的维度轴：角度是维度位置 k / n（与 termchart `parallel_geometry` 相同），半径是刻度值。
+    // 不能走 polar 的分支：position 比例尺的名字不是 y，会把刻度值当成角度，所有轴挤在一起。
+    let angle0 = radar.map_or(0.0, |(k, n)| k as f64 / n.max(1) as f64);
     let at = |t: f64, a: f64| -> Pos2 {
-        if s.name.starts_with('y') {
-            p(coord.map((a, t)))
+        if radar.is_some() || s.name.starts_with('y') {
+            p(coord.map((a + angle0, t)))
         } else {
             p(coord.map((t, a)))
         }
@@ -368,7 +375,10 @@ pub fn finish_radius(
         let lp = q + normal * (tl + spacing);
         let bbox = label_box(lp, vec2(w, h), normal, 0.0);
         // 同心网格：沿角度一圈。
-        let grid: Vec<Pos2> = if gridpoly {
+        let grid: Vec<Pos2> = if let Some((_, n)) = radar.filter(|_| gridpoly) {
+            // 雷达：网格多边形经过每个维度（从本轴的角度起绕一圈）。
+            (0..=n).map(|i| at(t, i as f64 / n as f64)).collect()
+        } else if gridpoly {
             let n = scales
                 .iter()
                 .find(|x| {
@@ -416,8 +426,39 @@ pub fn finish_radar(
     kind: CoordKind,
     m: &Measure<'_>,
 ) {
-    finish_radius(c, scales, coord, kind, m);
-    let _ = view;
+    // 维度序号：`position` → 0，`positionK` → K；维度数 = 视图里 position* 比例尺的个数。
+    let dim = |name: &str| -> Option<usize> {
+        let rest = name.strip_prefix("position")?;
+        if rest.is_empty() {
+            Some(0)
+        } else {
+            rest.parse().ok()
+        }
+    };
+    let n = view.scales.iter().filter(|d| dim(&d.name).is_some()).count();
+    let k = c
+        .scales
+        .first()
+        .and_then(|&si| dim(&scales[si].name))
+        .unwrap_or(0);
+    // G2 axisRadar 的 important 样式：多边形网格（gridConnect line），只有第一维 `position` 画网格。
+    c.style.obj_mut().set("gridConnect", Opt::from("line"));
+    finish_radius(c, scales, coord, kind, m, (n > 0).then_some((k, n)));
+    c.grid = k == 0 && c.style.get("grid").bool() != Some(false);
+    // 标题在轴末端外侧，按朝向往外让半个标题宽（G2 `inferTitleTransform`：右半边 translate(50%, 0)，
+    // 左半边 translate(-50%, 0)），否则左右两侧的标题压在轴线末端上。
+    if let (Some(title), Some((at, rot)), [a, b]) = (&c.title, c.title_at, c.line.as_slice()) {
+        let dir = (*b - *a).normalized();
+        let (w, _) = m.size(title, num(&c.style, "titleFontSize", 12.0) as f32, false);
+        let shift = if dir.x > 1e-3 {
+            w / 2.0
+        } else if dir.x < -1e-3 {
+            -w / 2.0
+        } else {
+            0.0
+        };
+        c.title_at = Some((at + vec2(shift, 0.0), rot));
+    }
 }
 
 fn label_color(c: &Comp) -> egui::Color32 {
