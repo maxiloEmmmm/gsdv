@@ -419,6 +419,108 @@ pub fn kde(values: &[f64], points: &[f64], bandwidth: Option<f64>) -> Vec<f64> {
         .collect()
 }
 
+/// G2 `kde` 数据变换用的 pdfast 估计（三角核，按桶的前缀差分累加）：在 `[min, max]` 上等距取
+/// `size` 个点，返回（x，密度）且密度之和为 1。没给 `min` / `max` 时取数据范围并向外放宽
+/// `2 × width` 个步长，曲线两端收到 0（小提琴图的尖尾）；`width` 是核半宽（桶数）。
+/// 例：`pdfast(&[1.0, 2.0, 3.0], 10, 2, None, None)` → 10 个点，x 从 1 − 8/9 到 3 + 8/9，和为 1。
+pub fn pdfast(
+    values: &[f64],
+    size: usize,
+    width: usize,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Vec<(f64, f64)> {
+    let arr: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    if arr.is_empty() {
+        return Vec::new();
+    }
+    let size = size.max(2);
+    let w = width.max(1) as i64;
+    let data_min = arr.iter().copied().fold(f64::INFINITY, f64::min);
+    let data_max = arr.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (mut lo, mut hi) = (min.unwrap_or(data_min), max.unwrap_or(data_max));
+    let relax = 2.0 * w as f64 * (hi - lo) / (size - 1) as f64;
+    if min.is_none() {
+        lo -= relax;
+    }
+    if max.is_none() {
+        hi += relax;
+    }
+    let range = hi - lo;
+    let step = range / (size - 1) as f64;
+    if range == 0.0 || !step.is_finite() {
+        return vec![(lo, 1.0)];
+    }
+    let n = size as i64;
+    // 三角核在 -w..=w 上的前缀和（pdfast `generatePartialAreas`）。
+    let partial = |i: i64| -> f64 {
+        if i < -w || i > w {
+            return 0.0;
+        }
+        (-w..=i)
+            .map(|k| 1.0 - (k as f64 / w as f64).abs())
+            .sum()
+    };
+    let full = partial(w);
+    let c = if w >= 2 {
+        partial(w - 1) - partial(w - 2)
+    } else {
+        partial(0) - partial(-1)
+    };
+    let mut grad = vec![0.0; size];
+    let mut initial = 0.0;
+    let inside = |i: i64| (0..n).contains(&i);
+    for &x in &arr {
+        let bucket = ((x - lo) / step).floor() as i64;
+        if bucket + w < 0 || bucket - w >= n {
+            continue;
+        }
+        let start = (bucket - w).max(0);
+        let end = (bucket + w).min(n - 1);
+        let left = start - (bucket - w);
+        let right = (bucket + w) - end;
+        // 核伸到区间外的部分按比例补回（pdfast 的 spilled area）。
+        let spilled = |blocks: i64| {
+            if blocks > 0 {
+                partial(-w - 1 + blocks)
+            } else {
+                0.0
+            }
+        };
+        let weight = full / (full - spilled(left) - spilled(right));
+        if left > 0 {
+            initial += weight * (left - 1) as f64 * c;
+        }
+        let start_grad = (bucket - w + 1).max(0);
+        if inside(start_grad) {
+            grad[start_grad as usize] += weight * c;
+        }
+        if inside(bucket + 1) {
+            grad[(bucket + 1) as usize] -= weight * 2.0 * c;
+        }
+        if inside(end + 1) {
+            grad[(end + 1) as usize] += weight * c;
+        }
+    }
+    let (mut acc, mut g, mut area) = (initial, 0.0, 0.0);
+    let mut out: Vec<(f64, f64)> = grad
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            g += d;
+            acc += g;
+            area += acc;
+            (lo + i as f64 * step, acc)
+        })
+        .collect();
+    if area > 0.0 {
+        for p in &mut out {
+            p.1 /= area;
+        }
+    }
+    out
+}
+
 /// 指数移动平均。
 pub fn ewma(values: &[f64], alpha: f64) -> Vec<f64> {
     let mut out = Vec::with_capacity(values.len());

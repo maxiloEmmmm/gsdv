@@ -444,6 +444,17 @@ pub fn resolve(mk: &MarkPrep, kind: &str, elements: &[Element], theme: &Opt) -> 
                     lw_default = if leaf { 0.0 } else { 1.0 };
                 }
             }
+            // G2 density shape（`shape/density/density.ts`）：填充 fillOpacity 0.4、描边总是元素颜色。
+            // 半透明加轮廓让相邻 / 重叠的小提琴分得清；用户写了 fillOpacity / stroke 时仍按用户的。
+            if kind == "density" {
+                if st.get("fill").is_null() && st.get("fillOpacity").is_null() {
+                    fill = Some(solid(base, 0.4 * opacity * channel_opacity));
+                }
+                if st.get("stroke").is_null() {
+                    stroke = Some(solid(base, stroke_opacity * channel_opacity));
+                }
+                lw_default = 1.0;
+            }
             let line_width = numk("lineWidth").unwrap_or(lw_default) as f32;
             let dash: Vec<f32> = match get("lineDash") {
                 Some(Opt::Arr(a)) => a.iter().filter_map(|v| v.num().map(|x| x as f32)).collect(),

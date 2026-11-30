@@ -1286,8 +1286,8 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                 .iter()
                 .filter_map(|g| g.str().map(str::to_string))
                 .collect();
-            // 采样点数夹到 4096（每组 size 个点，每点要扫一遍数据）。
-            let size = (spec.get("size").num().unwrap_or(30.0) as usize).min(4096);
+            // 采样点数默认 10（G2），夹到 4096。
+            let size = (spec.get("size").num().unwrap_or(10.0) as usize).min(4096);
             let as_names: Vec<String> = spec
                 .get("as")
                 .arr()
@@ -1317,22 +1317,16 @@ fn data_transform(table: Arc<Table>, spec: &Opt, path: &str) -> Result<Arc<Table
                     }
                 }
             }
+            // G2 用 pdfast：三角核、核半宽 `width`（默认 2 个桶）、范围向外放宽到曲线收尖，
+            // 密度之和为 1（之前的高斯核在数据最小 / 最大值处截断，小提琴是平头）。
+            let width = spec.get("width").num().map_or(2, |w| w.max(1.0) as usize);
+            let (min, max) = (spec.get("min").num(), spec.get("max").num());
             let mut rows = Vec::new();
             for (key, values) in groups {
-                let (lo, hi) = values
-                    .iter()
-                    .filter(|v| !v.is_nan())
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
-                        (a.min(v), b.max(v))
-                    });
-                let points: Vec<f64> = (0..size)
-                    .map(|i| lo + (hi - lo) * i as f64 / (size.max(2) - 1) as f64)
-                    .collect();
-                let density = crate::stat::kde(&values, &points, None);
-                for (p, d) in points.iter().zip(density) {
+                for (p, d) in crate::stat::pdfast(&values, size, width, min, max) {
                     let mut row: Vec<(String, Value)> =
                         group_by.iter().cloned().zip(key.iter().cloned()).collect();
-                    row.push((yname.clone(), Value::Num(*p)));
+                    row.push((yname.clone(), Value::Num(p)));
                     row.push((sname.clone(), Value::Num(d)));
                     rows.push(row);
                 }
