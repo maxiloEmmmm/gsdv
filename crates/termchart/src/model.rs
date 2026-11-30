@@ -421,7 +421,7 @@ pub struct TitlePlan {
     /// 所在区域（格）：x, y（主标题那一行）, 宽。
     pub rect: (i32, i32, i32),
     /// 对齐：`left`（默认）/ `center` / `right`（G2 `align`）。
-    pub align: &'static str,
+    pub align: crate::component::title::Align,
     /// 主标题颜色（G2 `titleFill`），没有时用主题色。
     pub fill: Option<crate::color::Rgb>,
     /// 副标题颜色（G2 `subtitleFill`）。

@@ -3,6 +3,8 @@
 use crate::animate;
 use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
+use crate::component::title;
+use crate::component::tooltip;
 use crate::layout::{Plan, truncate};
 use crate::mark::DrawCtx;
 use crate::model::{Element, LabelPlan, TooltipItem, ViewPlan};
@@ -2213,11 +2215,7 @@ fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let (x, y, w) = t.rect;
     let line = |raster: &mut Raster, row: i32, text: &str, style: Style| {
         let text = truncate(text, w);
-        let x0 = match t.align {
-            "center" => x + (w - width(&text)) / 2,
-            "right" => x + w - width(&text),
-            _ => x,
-        };
+        let x0 = title::line_start(t.align, x, w, width(&text));
         raster.text(x0, row, &text, style, x + w);
     };
     let paint = |base: Style, fill: Option<crate::color::Rgb>| match fill {
@@ -2230,21 +2228,17 @@ fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     };
     let style = paint(theme.text, t.fill).with(attr::BOLD);
     let big = t.scale > 1 && {
-        let tw = 2 * width(&t.title);
-        let x0 = match t.align {
-            "center" => x + (w - tw) / 2,
-            "right" => x + w - tw,
-            _ => x,
-        };
+        let x0 = title::line_start(t.align, x, w, 2 * width(&t.title));
         raster.put_scaled(x0, y, &t.title, style, x + w).is_some()
     };
     if !big {
         line(raster, y, &t.title, style);
     }
     if let Some(sub) = &t.subtitle {
+        // 主标题占 `scale` 行，副标题紧随其后（终端没有额外间距）。
         line(
             raster,
-            y + i32::from(t.scale),
+            title::subtitle_top(y, i32::from(t.scale), 0),
             sub,
             paint(theme.muted, t.subtitle_fill),
         );
@@ -2582,10 +2576,12 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
             }
         }
     }
+    let has_title = !tip.title.is_empty();
     let mut lines: Vec<(String, Option<Rgb>, bool)> = Vec::new();
-    if !tip.title.is_empty() {
+    if has_title {
         lines.push((tip.title.clone(), None, true));
     }
+    // 等宽格里项名补齐成一列，值跟在两格之后。
     let name_w = tip.items.iter().map(|i| width(&i.name)).max().unwrap_or(0);
     for it in &tip.items {
         let pad = " ".repeat((name_w - width(&it.name)).max(0) as usize);
@@ -2596,20 +2592,31 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
         };
         lines.push((text, it.color, false));
     }
-    let inner = lines
-        .iter()
-        .map(|(t, c, _)| width(t) + if c.is_some() { 2 } else { 0 })
-        .max()
-        .unwrap_or(0)
-        .min(i32::from(raster.width()) - 4);
-    let (bw, bh) = (inner + 4, lines.len() as i32 + 2);
+    let line_w =
+        |(t, c, _): &(String, Option<Rgb>, bool)| width(t) + if c.is_some() { 2 } else { 0 };
+    let row_ws: Vec<i32> = lines[usize::from(has_title)..].iter().map(line_w).collect();
     let (rw, rh) = (i32::from(raster.width()), i32::from(raster.height()));
-    let mut x = tip.x + 2;
-    if x + bw > rw {
-        x = tip.x - bw - 1;
-    }
-    let x = x.clamp(0, (rw - bw).max(0));
-    let y = (tip.y - bh / 2).clamp(0, (rh - bh).max(0));
+    let box_layout = tooltip::layout(
+        has_title.then(|| line_w(&lines[0])),
+        &row_ws,
+        (tip.x, tip.y),
+        tooltip::Bounds {
+            min_x: 0,
+            min_y: 0,
+            max_x: rw,
+            max_y: rh,
+        },
+        // 一格边框 + 一格空白；每项一行；内容不超过画布宽减去两侧四格。
+        &tooltip::BoxStyle {
+            pad_x: 2,
+            pad_y: 1,
+            line_h: 1,
+            title_gap: 0,
+            max_inner: Some(rw - 4),
+        },
+        tooltip::Placement::Side { right: 2, left: 1 },
+    );
+    let (x, y, bw, bh) = (box_layout.x, box_layout.y, box_layout.w, box_layout.h);
     let border = Style {
         fg: theme.axis.fg,
         bg: theme.tooltip.bg,
@@ -2643,8 +2650,8 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
             );
         }
     }
-    for (i, (text, color, bold)) in lines.iter().enumerate() {
-        let ty = y + 1 + i as i32;
+    let tops = box_layout.title_top.into_iter().chain(box_layout.row_tops);
+    for ((text, color, bold), ty) in lines.iter().zip(tops) {
         let mut tx = x + 2;
         if let Some(c) = color {
             raster.put(

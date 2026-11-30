@@ -6,6 +6,7 @@ use crate::interact::{self, view_at};
 use crate::plan::Plan;
 use crate::scene::Sink;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
+use termchart::component::tooltip as tooltip_layout;
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::ChartState;
@@ -284,30 +285,36 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
     };
     let line_h = 20.0f32;
     let pad = 12.0f32;
-    let title_w = m.width(&c.title, fs, false);
-    let item_w = c
+    // 先量标题再量各项：量文字会把字形放进 egui 字体图集，顺序变了图集排布就变，
+    // CPU 光栅的纹理采样随之不同（像素不再逐字节一致）。
+    let title_w = (!c.title.is_empty()).then(|| m.width(&c.title, fs, false));
+    // 每项：8px 色点 + 8px 间距 + 项名 + 24px 间距 + 值。
+    let item_ws: Vec<f32> = c
         .items
         .iter()
         .map(|(_, n, v)| 8.0 + 8.0 + m.width(n, fs, false) + 24.0 + m.width(v, fs, false))
-        .fold(0.0, f32::max);
-    let w = title_w.max(item_w) + pad * 2.0;
-    let h = pad * 2.0
-        + if c.title.is_empty() {
-            0.0
-        } else {
-            line_h + 4.0
-        }
-        + c.items.len() as f32 * line_h;
+        .collect();
     let bounds = canvas.clip();
-    let mut at = p + vec2(10.0, 10.0);
-    if at.x + w > bounds.max.x {
-        at.x = p.x - 10.0 - w;
-    }
-    if at.y + h > bounds.max.y {
-        at.y = (bounds.max.y - h).max(bounds.min.y);
-    }
-    at.x = at.x.max(bounds.min.x);
-    let r = Rect::from_min_size(at, vec2(w, h));
+    let lay = tooltip_layout::layout(
+        title_w,
+        &item_ws,
+        (p.x, p.y),
+        tooltip_layout::Bounds {
+            min_x: bounds.min.x,
+            min_y: bounds.min.y,
+            max_x: bounds.max.x,
+            max_y: bounds.max.y,
+        },
+        &tooltip_layout::BoxStyle {
+            pad_x: pad,
+            pad_y: pad,
+            line_h,
+            title_gap: 4.0,
+            max_inner: None,
+        },
+        tooltip_layout::Placement::Corner { offset: 10.0 },
+    );
+    let r = Rect::from_min_size(pos2(lay.x, lay.y), vec2(lay.w, lay.h));
     // 阴影（box-shadow 0 6px 12px rgba(0,0,0,.12)）。
     for i in (1..=6).rev() {
         let e = i as f32 * 2.0;
@@ -324,22 +331,20 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
         );
     }
     canvas.rect(r, [4.0; 4], Some(style.background), None);
-    let mut y0 = r.min.y + pad;
     let (text, muted, title) = (style.value, style.name, style.title);
-    if !c.title.is_empty() {
+    if let Some(top) = lay.title_top {
         canvas.text(
             &c.title,
-            pos2(r.min.x + pad, y0 + line_h / 2.0),
+            pos2(r.min.x + pad, top + line_h / 2.0),
             fs,
             title,
             vec2(0.0, 0.5),
             0.0,
             false,
         );
-        y0 += line_h + 4.0;
     }
-    for (col, name, value) in &c.items {
-        let cy = y0 + line_h / 2.0;
+    for ((col, name, value), top) in c.items.iter().zip(&lay.row_tops) {
+        let cy = top + line_h / 2.0;
         canvas.circle(pos2(r.min.x + pad + 4.0, cy), 4.0, Some(*col), None);
         canvas.text(
             name,
@@ -359,6 +364,5 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
             0.0,
             false,
         );
-        y0 += line_h;
     }
 }

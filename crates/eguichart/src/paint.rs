@@ -9,6 +9,7 @@ use crate::text::Measure;
 use crate::theme::{self, num, style_color};
 use egui::{Color32, Rect, pos2, vec2};
 use termchart::color::Rgb;
+use termchart::component::title::{self, Align};
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::ChartState;
@@ -701,11 +702,14 @@ fn paint_title(c: &Comp, canvas: &mut dyn Sink<'_>) {
     let st = &c.style;
     let Some(title) = &c.title else { return };
     let b = c.bbox;
-    let (x, ax) = match st.get("align").str() {
-        Some("center" | "middle") => (b.center().x, 0.5),
-        Some("right" | "end") => (b.max.x, 1.0),
-        _ => (b.min.x, 0.0),
+    // egui 按锚点排文字：对齐方式决定锚点 x 与锚点比例。
+    let align = Align::parse(st.get("align").str());
+    let x = match align {
+        Align::Left => b.min.x,
+        Align::Center => b.center().x,
+        Align::Right => b.max.x,
     };
+    let ax = align.fraction();
     let fs = num(st, "titleFontSize", 16.0) as f32;
     let bold = !matches!(
         st.get("titleFontWeight").str(),
@@ -718,7 +722,11 @@ fn paint_title(c: &Comp, canvas: &mut dyn Sink<'_>) {
         let sfs = num(st, "subtitleFontSize", 12.0) as f32;
         let sc = style_color(st, "subtitleFill", &["subtitleFillOpacity"], BLACK)
             .unwrap_or(Color32::GRAY);
-        let y = b.min.y + canvas.metrics().height(fs) + num(st, "spacing", 8.0) as f32;
+        let y = title::subtitle_top(
+            b.min.y,
+            canvas.metrics().height(fs),
+            num(st, "spacing", 8.0) as f32,
+        );
         canvas.text(sub, pos2(x, y), sfs, sc, vec2(ax, 0.0), 0.0, false);
     }
     let _ = r;

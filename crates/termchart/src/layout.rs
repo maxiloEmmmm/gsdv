@@ -4,6 +4,7 @@
 
 use crate::canvas::Resolution;
 use crate::color::Rgb;
+use crate::component::title::Align as TitleAlign;
 use crate::component::viewport;
 use crate::coord::{CoordKind, Coordinate};
 use crate::data::{Row, Table, Value};
@@ -104,7 +105,7 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
             title: s.to_string(),
             subtitle: None,
             rect,
-            align: "left",
+            align: TitleAlign::Left,
             fill: None,
             subtitle_fill: None,
             scale: 1,
@@ -115,11 +116,7 @@ fn title_of(o: &Opt, rect: (i32, i32, i32)) -> Option<TitlePlan> {
                 title: t.to_string(),
                 subtitle: o.get("subtitle").str().map(str::to_string),
                 rect,
-                align: match o.get("align").str() {
-                    Some("center" | "middle") => "center",
-                    Some("right" | "end") => "right",
-                    _ => "left",
-                },
+                align: TitleAlign::parse(o.get("align").str()),
                 fill: color("titleFill"),
                 subtitle_fill: color("subtitleFill"),
                 // 大字号标题放大两倍（终端支持时适配器画真正的大字，否则是块字体）。

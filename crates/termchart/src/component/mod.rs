@@ -6,6 +6,8 @@
 //! 设计见仓库 `docs/vizcomp-design.md`。
 
 pub mod scalar;
+pub mod title;
+pub mod tooltip;
 pub mod viewport;
 
 pub use scalar::Scalar;
