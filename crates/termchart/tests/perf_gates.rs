@@ -48,6 +48,7 @@ fn streaming_append_and_render_stays_under_4ms() {
         }
     }
     let p = p99(samples);
+    eprintln!("流式追加 + 渲染 p99 {p:?}");
     assert!(p < Duration::from_millis(4), "流式追加 + 渲染 p99 {p:?}");
 }
 
@@ -77,6 +78,7 @@ fn hover_rerender_stays_under_1500us() {
         samples.push(t.elapsed());
     }
     let p = p99(samples);
+    eprintln!("悬停重绘 p99 {p:?}");
     assert!(p < Duration::from_micros(1500), "悬停重绘 p99 {p:?}");
 }
 
@@ -102,6 +104,7 @@ fn top20_replace_and_render_stays_under_4ms() {
         samples.push(t.elapsed());
     }
     let p = p99(samples);
+    eprintln!("Top 20 更新 p99 {p:?}");
     assert!(p < Duration::from_millis(4), "Top 20 更新 p99 {p:?}");
 }
 
@@ -125,6 +128,7 @@ fn million_point_line_layout_and_render_stays_under_60ms() {
         samples.push(t.elapsed());
     }
     let p = p99(samples);
+    eprintln!("100 万点 layout + render p99 {p:?}");
     assert!(
         p < Duration::from_millis(60),
         "100 万点 layout + render p99 {p:?}"
