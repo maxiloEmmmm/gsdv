@@ -78,8 +78,8 @@ fn gui_layout_clips_edge_endpoints_to_true_outlines() {
 fn gui_metrics_measure_real_glyphs() {
     let ctx = ctx_with_fonts();
     let m = EguiMetrics::new(Some(&ctx), &style(ThemeMode::Light));
-    let narrow = m.text_width("iiii", g::Font::default());
-    let wide = m.text_width("WWWW", g::Font::default());
+    let narrow = m.text_width("iiii", g::Font::regular(m.style().fonts().normal));
+    let wide = m.text_width("WWWW", g::Font::regular(m.style().fonts().normal));
     assert!(wide > narrow * 1.5, "{narrow} vs {wide}");
     assert!(!m.grid());
 }

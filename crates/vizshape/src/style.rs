@@ -338,3 +338,52 @@ mod tests {
         assert_eq!(unknown, vec!["foo".to_string()]);
     }
 }
+
+use crate::geom::FontSize;
+
+/// 小字相对正文的比例（序列图片段条件、编号；mermaid 的 0.86 em）。
+pub const SMALL_RATIO: f64 = 0.86;
+/// 标题相对正文的比例（图标题；1.3 em）。
+pub const TITLE_RATIO: f64 = 1.3;
+
+/// 主题的字号角色：正文、小字、标题各是多少像素。布局按角色取字号，写进几何的是像素
+/// （[`FontSize`]），画家与度量只认像素。
+///
+/// 两个构造按后端的原生数值类型换算：`diagram` 的像素度量一直按 `f64` 算 `em × 0.86`，egui 后端按
+/// `f32` 算。两者的乘积在多数 em 下差一个 ulp，所以换算必须沿用各自的类型，迁移前后字号才逐位相同。
+///
+/// 示例：`FontRoles::scaled(16.0)` -> 正文 16、小字 13.76、标题 20.8。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontRoles {
+    /// 正文。
+    pub normal: FontSize,
+    /// 小字。
+    pub small: FontSize,
+    /// 标题。
+    pub title: FontSize,
+}
+
+impl FontRoles {
+    /// 按正文字号（`f64`）换算。
+    ///
+    /// 示例：`FontRoles::scaled(14.0).small.get() -> 14.0 * 0.86`（`f64` 乘积）。
+    pub fn scaled(em: f64) -> FontRoles {
+        FontRoles {
+            normal: FontSize::px(em),
+            small: FontSize::px(em * SMALL_RATIO),
+            title: FontSize::px(em * TITLE_RATIO),
+        }
+    }
+
+    /// 按正文字号（`f32`，egui 后端）换算：乘积在 `f32` 里算，再无损放进 [`FontSize`]。
+    ///
+    /// 示例：`FontRoles::scaled_f32(14.0).small.get() as f32 -> 14f32 * 0.86f32`。
+    pub fn scaled_f32(em: f32) -> FontRoles {
+        let px = |v: f32| FontSize::px(f64::from(v));
+        FontRoles {
+            normal: px(em),
+            small: px(em * SMALL_RATIO as f32),
+            title: px(em * TITLE_RATIO as f32),
+        }
+    }
+}

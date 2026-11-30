@@ -50,9 +50,25 @@ vizshape 定义唯一的 `Metrics` trait，由 termchart（格）、eguichart（
 |---|---|---|
 | `text_width(text, font) -> f64` | 标签省略 / 旋转、图例项宽、tooltip 盒子宽 | 终端：`unicode-width`；egui：galley 宽度（无粗体字族时加 `0.05·size`） |
 | `line_height(font) -> f64` | 文字框高度 | 终端：1 格；egui：`ceil(size × line_ratio + line_offset)`（G2 `TextMetrics`，快照用 `G2_NODE`） |
-| 数值字号 | 图表字号来自 spec（`labelFontSize: 11` 等） | termdiagram 的 `FontSize` 只有档位（Normal / Small / Title），需要增加像素字号，比如 `FontSize::Px(f32)` |
+| 数值字号 | 图表字号来自 spec（`labelFontSize: 11` 等） | 已统一：`FontSize` 只有一种表示——像素（`f64` 位模式，见下） |
 | `bold` | 标题、tooltip 标题 | 已有 `Font::bold` |
 | 默认方法 `ellipsis` / `wrap` | 轴标签 `labelAutoEllipsis`、图形树 `wordWrap` | 终端：`termchart::layout::truncate`；egui：`text::Measure::{ellipsis, wrap}` |
+
+### 字号：唯一的表示是像素
+
+`vizshape::geom::FontSize` 存像素值的 `f64` 位模式（`FontSize::px(v)` / `.get()`）。档位（正文 / 小字 / 标题）
+不再是字号，而是主题的**字号角色** `vizshape::style::FontRoles { normal, small, title }`：布局按角色取像素写进几何，
+度量与画家只认像素。
+
+- 为什么是 `f64` 位模式：图表字号来自 spec，egui 按 `f32` 用；图示字号由主题按 em 换算，`diagram` 按 `f64`
+  算 `em × 0.86`，egui 按 `f32` 算。`f32` 与 `f64` 都能无损放进 `f64`，取回原样，迁移前后字号逐位相同
+  （1/100 px 整数表示不了任意 spec 值，`f32` 位表示不了 `diagram` 的 `f64` 乘积）。位模式可以 `Eq` / `Hash`
+  （测量缓存的键），`-0.0` 与 NaN 构造时归一。
+- 角色换算按后端的原生类型：`FontRoles::scaled(em)`（`f64`，`diagram::PixelMetrics`）、`FontRoles::scaled_f32(em)`
+  （egui 外观 `eguidiagram::Style::fonts`）、字符格 `scaled(1.0)`（格里字号不影响宽度）。两种乘积在多数 em
+  下差一个 ulp，所以不能统一成一种。
+- 布局通过 `diagram::metrics::LayoutMetrics::fonts()` 拿角色；`Measured` 的角色取自量文字的一方（egui 外观），
+  不取 `base`。
 
 后端接入：
 

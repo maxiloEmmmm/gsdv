@@ -298,25 +298,74 @@ pub enum Align {
     Right,
 }
 
-/// 字号档位。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum FontSize {
-    /// 正文。
-    #[default]
-    Normal,
-    /// 小字（片段条件、编号）。
-    Small,
-    /// 标题。
-    Title,
+/// 字号：唯一的表示是像素（字符格后端里 1 = 一格）。
+///
+/// 存 `f64` 的位模式，而不是 `f64` 本身或档位：
+/// - 精确：图表字号来自 spec（`labelFontSize: 11.5`，egui 后端按 `f32` 用），图示字号由主题按 em 换算
+///   （`em × 0.86`，`diagram` 按 `f64` 算，egui 后端按 `f32` 算）。`f32` 与 `f64` 都能无损放进 `f64`，取回时
+///   原样还原，所以迁移前后各后端拿到的字号逐位相同（整数 1/100 px 表示不了 `11.123` 这类 spec 值，
+///   `f32` 位表示不了 `diagram` 的 `f64` 乘积）。
+/// - 可比较、可做键：`f64` 不是 `Eq` / `Hash`；位模式是。`-0.0` 归一成 `0.0`、NaN 归一成同一个值，
+///   相等的字号位模式也相等（测量缓存按它做键）。
+///
+/// 示例：`FontSize::px(13.76).get() -> 13.76`；`FontSize::px(f64::from(12.5f32)).get() as f32 -> 12.5`。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontSize(u64);
+
+impl FontSize {
+    /// 按像素构造。
+    ///
+    /// 示例：`FontSize::px(16.0)` -> 16px；`FontSize::px(-0.0) == FontSize::px(0.0)`。
+    pub fn px(v: f64) -> FontSize {
+        // 位模式相等 ⇔ 值相等：-0.0 与 0.0、各种 NaN 位模式各自归一。
+        let v = if v == 0.0 {
+            0.0
+        } else if v.is_nan() {
+            f64::NAN
+        } else {
+            v
+        };
+        FontSize(v.to_bits())
+    }
+
+    /// 像素值。
+    ///
+    /// 示例：`FontSize::px(20.8).get() -> 20.8`。
+    pub fn get(self) -> f64 {
+        f64::from_bits(self.0)
+    }
+}
+
+impl std::fmt::Debug for FontSize {
+    /// 示例：`FontSize::px(13.76)` -> `13.76px`。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}px", self.get())
+    }
 }
 
 /// 字体。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Font {
     /// 字号。
     pub size: FontSize,
     /// 整体粗体（Markdown 的段内粗体在 [`crate::text::Span`] 上）。
     pub bold: bool,
+}
+
+impl Font {
+    /// 常规字重。
+    ///
+    /// 示例：`Font::regular(FontSize::px(16.0))` -> `Font { size: 16px, bold: false }`。
+    pub fn regular(size: FontSize) -> Font {
+        Font { size, bold: false }
+    }
+
+    /// 粗体。
+    ///
+    /// 示例：`Font::strong(FontSize::px(20.8))` -> `Font { size: 20.8px, bold: true }`。
+    pub fn strong(size: FontSize) -> Font {
+        Font { size, bold: true }
+    }
 }
 
 /// 图元的语义角色，GUI 用来做悬停 / 选中，测试用来检查不变量。下标指向解析结果里的对应元素。

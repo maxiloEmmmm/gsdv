@@ -2,6 +2,7 @@
 
 use egui::{Color32, FontFamily};
 use vizshape::geom::{Font, FontSize};
+use vizshape::style::FontRoles;
 use vizshape::style::Rgb;
 
 /// 图的配色。
@@ -345,14 +346,20 @@ impl Style {
         base.with_overrides(&geom.theme_variables)
     }
 
-    /// 字号档位 → px。绘制与测量共用（与 `termdiagram::metrics::PixelMetrics` 的档位一致）。
+    /// 字号角色（正文、小字、标题）：按 `font_size` 在 `f32` 里换算（`em × 0.86`、`em × 1.3`）。
+    /// 布局（`diagram::metrics::Measured`）把它写进几何，绘制与测量再按 [`Style::font_px`] 取回同一个 `f32`。
+    /// 为什么用 `f32`：迁移前 egui 一侧一直按 `f32` 算档位，`f64` 的乘积在多数 em 下差一个 ulp。
+    ///
+    /// 示例：`font_size 16` -> 16 / 13.76 / 20.8（`f32` 乘积）。
+    pub fn fonts(&self) -> FontRoles {
+        FontRoles::scaled_f32(self.font_size)
+    }
+
+    /// 几何里的字号 → egui 用的 px（`f32`）。由 [`Style::fonts`] 来的字号是精确的 `f32`，取回不变。
+    ///
+    /// 示例：`FontSize::px(13.76f32 as f64)` -> `13.76f32`。
     pub fn font_px(&self, size: FontSize) -> f32 {
-        let em = self.font_size;
-        match size {
-            FontSize::Normal => em,
-            FontSize::Small => em * 0.86,
-            FontSize::Title => em * 1.3,
-        }
+        size.get() as f32
     }
 
     /// 行高（与 `PixelMetrics::line_height` 相同：1.5 em 取整）。

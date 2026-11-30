@@ -13,23 +13,26 @@
 use super::{BlockKind, Event, NotePlacement, ParticipantKind, Sequence};
 use crate::LayoutOptions;
 use crate::geom::{
-    Align, Font, FontSize, Geometry, LineKind, Marker, Paint, Point, Prim, Rect, Role, ShapeKind,
-    Stroke, Symbol,
+    Align, Font, Geometry, LineKind, Marker, Paint, Point, Prim, Rect, Role, ShapeKind, Stroke,
+    Symbol,
 };
 use crate::metrics::{LayoutMetrics, Size, Spacing};
 use crate::text::{Label, Span, Wrap};
 
 const EPS: f64 = 1e-6;
 
-fn normal() -> Font {
-    Font::default()
+/// 正文字体（字号取自度量的主题角色）。
+///
+/// 示例：`normal(&PixelMetrics::new(16.0))` -> 16px 常规。
+fn normal(m: &dyn LayoutMetrics) -> Font {
+    Font::regular(m.fonts().normal)
 }
 
-fn small() -> Font {
-    Font {
-        size: FontSize::Small,
-        bold: false,
-    }
+/// 小字（片段条件、编号）。
+///
+/// 示例：`small(&PixelMetrics::new(16.0))` -> 13.76px 常规。
+fn small(m: &dyn LayoutMetrics) -> Font {
+    Font::regular(m.fonts().small)
 }
 
 struct Ctx<'a> {
@@ -131,7 +134,7 @@ impl Ctx<'_> {
 
     /// 自动编号圆圈的宽度。
     fn badge_w(&self, num: &str) -> f64 {
-        let tw = self.m.text_width(num, small());
+        let tw = self.m.text_width(num, small(self.m));
         if self.grid {
             tw.ceil()
         } else {
@@ -171,7 +174,7 @@ fn shape_of(kind: ParticipantKind) -> ShapeKind {
 }
 
 fn participant_box(cx: &Ctx, label: &Label, kind: ParticipantKind) -> PBox {
-    let (label, ts) = cx.label(label, normal());
+    let (label, ts) = cx.label(label, normal(cx.m));
     let shape = shape_of(kind);
     match shape {
         ShapeKind::Node(ns) => {
@@ -347,7 +350,7 @@ pub(super) fn layout(
 ) -> Geometry {
     let s = *m.spacing();
     let grid = s.grid;
-    let lh = m.line_height(normal());
+    let lh = m.line_height(normal(m));
     let cx = Ctx {
         m,
         s,
@@ -381,12 +384,12 @@ pub(super) fn layout(
     let msg_labels: Vec<(Label, Size)> = seq
         .messages
         .iter()
-        .map(|msg| cx.label(&msg.label, normal()))
+        .map(|msg| cx.label(&msg.label, normal(m)))
         .collect();
     let note_labels: Vec<(Label, Size)> = seq
         .notes
         .iter()
-        .map(|note| cx.label(&note.label, normal()))
+        .map(|note| cx.label(&note.label, normal(m)))
         .collect();
     let note_w = |k: usize| -> f64 {
         let w = note_labels[k].1.w + 2.0 * s.note_pad_x;
@@ -519,7 +522,7 @@ pub(super) fn layout(
         .iter()
         .map(|g| {
             g.title.as_ref().map(|t| {
-                let (l, sz) = cx.cond_label(t, normal());
+                let (l, sz) = cx.cond_label(t, normal(m));
                 if grid {
                     let w = sz.w + 2.0;
                     (pad_label(&l), Size::new(w, sz.h))
@@ -577,7 +580,7 @@ pub(super) fn layout(
     let mut life_start: Vec<f64> = vec![head_bottom; n];
     let mut life_end: Vec<Option<(f64, bool)>> = vec![None; n];
     let mut open: Vec<OpenBlock> = Vec::new();
-    let frag_font = small();
+    let frag_font = small(m);
 
     // 参与者框（`top` 为真时节点形状拉伸到统一高度、小人底对齐）。
     let draw_box = |out: &mut Layers, i: usize, y0: f64, top: bool| -> Rect {
@@ -593,7 +596,7 @@ pub(super) fn layout(
                     Rect::new(x, fy + b.fig_h, b.w, b.ts.h),
                     b.label.clone(),
                     Align::Center,
-                    normal(),
+                    normal(m),
                     role,
                 ));
             }
@@ -607,7 +610,7 @@ pub(super) fn layout(
                     Rect::new(x + il, y0 + it, b.w - il - ir, head_h - it - ib),
                     b.label.clone(),
                     Align::Center,
-                    normal(),
+                    normal(m),
                     role,
                 ));
             }
@@ -649,7 +652,7 @@ pub(super) fn layout(
                             - bw0
                             - depths * cx.astep.max(cx.aw);
                         if avail > w + EPS && !created.contains(&from) && !created.contains(&to) {
-                            cx.label_wrapped(&msg.label, normal(), Some(cx.floor(avail)))
+                            cx.label_wrapped(&msg.label, normal(m), Some(cx.floor(avail)))
                         } else {
                             msg_labels[k].clone()
                         }
@@ -776,7 +779,7 @@ pub(super) fn layout(
                         ext_l = ext_l.min(rect.x);
                         ext_r = ext_r.max(rect.right());
                         out.texts
-                            .push(text(rect, label, Align::Center, normal(), role));
+                            .push(text(rect, label, Align::Center, normal(m), role));
                     }
                     act_y = ya;
                 } else {
@@ -826,7 +829,7 @@ pub(super) fn layout(
                         let rect = Rect::new(cx.ceil(lx0), label_y, ls.w, ls.h);
                         ext_r = ext_r.max(rect.right());
                         out.texts
-                            .push(text(rect, label, Align::Left, normal(), role));
+                            .push(text(rect, label, Align::Left, normal(m), role));
                     }
                     act_y = y2;
                 }
@@ -835,10 +838,7 @@ pub(super) fn layout(
                     ext_r = ext_r.max(br.right());
                     out.boxes
                         .push(shape(br, ShapeKind::NumberBadge, Paint::default(), role));
-                    let font = Font {
-                        size: FontSize::Small,
-                        bold: true,
-                    };
+                    let font = Font::strong(m.fonts().small);
                     out.texts
                         .push(text(br, Label::plain(num), Align::Center, font, role));
                 }
@@ -912,7 +912,8 @@ pub(super) fn layout(
                     // 跨多列的便签按实际跨度重新折行。
                     let span = (c[note.a] - c[note.b]).abs() + 2.0 * ov - 2.0 * s.note_pad_x;
                     if span > w + EPS {
-                        (label, ls) = cx.label_wrapped(&note.label, normal(), Some(cx.floor(span)));
+                        (label, ls) =
+                            cx.label_wrapped(&note.label, normal(m), Some(cx.floor(span)));
                     }
                 }
                 let mut nw =
@@ -959,7 +960,7 @@ pub(super) fn layout(
                         ),
                         label,
                         Align::Center,
-                        normal(),
+                        normal(m),
                         Role::Note(k),
                     ));
                 }
@@ -1125,7 +1126,7 @@ pub(super) fn layout(
                 ),
                 tl.clone(),
                 Align::Left,
-                normal(),
+                normal(m),
                 Role::Group(g),
             ));
         }
@@ -1310,7 +1311,7 @@ fn close_block(
     let header = if block.kind == BlockKind::Rect {
         None
     } else {
-        Some(header_label(cx, block.kind, &block.label, small()))
+        Some(header_label(cx, block.kind, &block.label, small(cx.m)))
     };
     let mut need = header.as_ref().map_or(0.0, |(_, sz)| sz.w + 2.0 * inset);
     for (_, _, sz, _) in &ob.dividers {
@@ -1354,7 +1355,7 @@ fn close_block(
                 Rect::new(x + inset, hy, hsz.w, hsz.h),
                 hl,
                 Align::Left,
-                small(),
+                small(cx.m),
                 role,
             ));
         }
@@ -1381,7 +1382,7 @@ fn close_block(
                     Rect::new(x + inset, ty, dsz.w, dsz.h),
                     dl,
                     Align::Left,
-                    small(),
+                    small(cx.m),
                     role,
                 ));
             }

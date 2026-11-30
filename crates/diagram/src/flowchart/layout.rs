@@ -129,7 +129,7 @@ pub fn layout(
     opts: &LayoutOptions,
 ) -> Result<Geometry, Error> {
     let grid = m.spacing().grid;
-    let font = Font::default();
+    let font = Font::regular(m.fonts().normal);
     let measure = |s: &str| m.text_width(s, font);
     let wrap = |l: &Label| match opts.max_label_width {
         Some(w) => l.wrapped(w, &measure),
@@ -511,7 +511,7 @@ impl Ctx<'_> {
     /// 子图标题（折行后）与尺寸。
     fn cluster_title(&self, c: usize) -> (Label, Size) {
         let m = self.m;
-        let font = Font::default();
+        let font = Font::regular(self.m.fonts().normal);
         let cluster = &self.chart.clusters[c];
         let title = match self.max_wrap() {
             Some(w) => cluster.title.wrapped(w, &|s| m.text_width(s, font)),
@@ -562,7 +562,7 @@ impl Ctx<'_> {
             rect,
             label: title,
             align: Align::Center,
-            font: Font::default(),
+            font: Font::regular(self.m.fonts().normal),
             color: cluster.style.color,
             background: on_border,
             role: Role::Cluster(c),
@@ -1061,8 +1061,8 @@ impl Ctx<'_> {
                     });
                     if !self.labels[n].is_empty() && bx.text.w > 0.0 {
                         let font = Font {
+                            size: self.m.fonts().normal,
                             bold: node.style.bold.unwrap_or(false),
-                            ..Font::default()
                         };
                         block.texts.push(Prim::Text {
                             rect: Rect::new(
@@ -1110,7 +1110,7 @@ impl Ctx<'_> {
                 rect,
                 label: label.clone(),
                 align: Align::Center,
-                font: Font::default(),
+                font: Font::regular(self.m.fonts().normal),
                 color: style.color,
                 background: true,
                 role: Role::EdgeLabel(edge),
@@ -1189,7 +1189,7 @@ impl Ctx<'_> {
                     rect: Rect::new(m.snap(rect.x), m.snap(rect.y), rect.w, rect.h),
                     label: label.clone(),
                     align: Align::Left,
-                    font: Font::default(),
+                    font: Font::regular(self.m.fonts().normal),
                     color: self.chart.edges[i].style.color,
                     background: true,
                     role: Role::EdgeLabel(i),

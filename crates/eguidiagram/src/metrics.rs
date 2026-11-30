@@ -16,8 +16,8 @@ pub struct EguiMetrics<'a> {
     ctx: Option<&'a egui::Context>,
     /// 外观（字族已退回到存在的那个）。
     style: Style,
-    /// 量过的宽度：(文字, 字号, 粗体) → 宽度。
-    cache: RefCell<HashMap<(String, u8, bool), f64>>,
+    /// 量过的宽度：(文字, 字号, 粗体) → 宽度（字号按位模式做键，见 [`FontSize`]）。
+    cache: RefCell<HashMap<(String, FontSize, bool), f64>>,
 }
 
 impl<'a> EguiMetrics<'a> {
@@ -48,16 +48,13 @@ impl<'a> EguiMetrics<'a> {
         &self.style
     }
 
-    /// 没有上下文时的估算：显示宽度 × em × 0.56（粗体 0.62），em 按字号档位缩放。
+    /// 没有上下文时的估算：显示宽度 × 字号 × 0.56（粗体 0.62）。
+    /// 字号来自 [`Style::fonts`]（`f32` 换算）：正文与迁移前逐位相同；小字 / 标题与迁移前（`f64` 的
+    /// `em × 0.86`）差不到 1e-6 px。只在没有字体的测试与预览里用。
     ///
     /// 示例：16px 正文、`"ab"` -> `2 × 16 × 0.56 = 17.92`。
     fn estimate(&self, text: &str, size: FontSize, bold: bool) -> f64 {
-        let font_px = f64::from(self.style.font_size);
-        let em = match size {
-            FontSize::Normal => font_px,
-            FontSize::Small => font_px * 0.86,
-            FontSize::Title => font_px * 1.3,
-        };
+        let em = size.get();
         let cells = UnicodeWidthStr::width(text) as f64;
         cells * em * if bold { 0.62 } else { 0.56 }
     }
@@ -67,7 +64,7 @@ impl<'a> EguiMetrics<'a> {
         let Some(ctx) = self.ctx else {
             return self.estimate(text, size, bold);
         };
-        let key = (text.to_string(), size as u8, bold);
+        let key = (text.to_string(), size, bold);
         if let Some(width) = self.cache.borrow().get(&key) {
             return *width;
         }

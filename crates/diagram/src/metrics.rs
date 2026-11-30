@@ -2,8 +2,9 @@
 //! 布局只通过它知道"一段文字多宽、一个形状要多大、间距多少"，所以同一份布局代码既能按字符格
 //! （终端，[`CellLayout`]）也能按像素（GUI，[`PixelMetrics`] / [`Measured`]）排。
 
-use crate::geom::{Font, FontSize, Symbol};
+use crate::geom::{Font, Symbol};
 use crate::text::{Label, display_width};
+use vizshape::style::FontRoles;
 
 pub use vizshape::metrics::{Metrics, Size};
 
@@ -99,6 +100,10 @@ pub trait LayoutMetrics: Metrics {
     fn spacing(&self) -> &Spacing;
     /// 节点外框：给定文字尺寸，返回外框尺寸与文字区域。
     fn node_box(&self, shape: Symbol, text: Size) -> NodeBox;
+    /// 这一种单位下正文、小字、标题的字号（主题的字号角色）。布局按角色取字号写进几何。
+    ///
+    /// 示例：`PixelMetrics::new(16.0).fonts()` -> 16 / 13.76 / 20.8 px；字符格 -> 1 / 0.86 / 1.3（格里字号不影响宽度）。
+    fn fonts(&self) -> FontRoles;
 }
 
 /// 字符格布局：1 单位 = 1 列 / 1 行，文字由 `text`（终端后端的字符格度量）量，框按字符格画法留边。
@@ -200,6 +205,13 @@ impl Metrics for CellLayout<'_> {
 }
 
 impl LayoutMetrics for CellLayout<'_> {
+    /// 字符格：正文一格（字号只是标记，格里的字宽与行高与字号无关）。
+    ///
+    /// 示例：-> 正文 1、小字 0.86、标题 1.3。
+    fn fonts(&self) -> FontRoles {
+        FontRoles::scaled(1.0)
+    }
+
     fn spacing(&self) -> &Spacing {
         &self.spacing
     }
@@ -295,6 +307,11 @@ impl Metrics for WithSpacing<'_> {
 }
 
 impl LayoutMetrics for WithSpacing<'_> {
+    /// 示例：沿用 `inner` 的字号。
+    fn fonts(&self) -> FontRoles {
+        self.inner.fonts()
+    }
+
     fn spacing(&self) -> &Spacing {
         &self.spacing
     }
@@ -306,13 +323,17 @@ impl LayoutMetrics for WithSpacing<'_> {
 
 /// 文字度量换成 `text`（例如 GUI 的真实字形测量），间距与形状内边距沿用 `base`。
 ///
-/// 示例：`Measured { text: &egui_metrics, base: &PixelMetrics::new(16.0) }` -> 字宽来自 egui，
+/// 示例：`Measured { text: &egui_metrics, base: &PixelMetrics::new(16.0), fonts: style.fonts() }` -> 字宽来自 egui，
 /// 节点框与间距与 `PixelMetrics` 相同。
 pub struct Measured<'a> {
     /// 量文字（字宽、行高）。
     pub text: &'a dyn Metrics,
     /// 间距、形状内边距与是否取整。
     pub base: &'a dyn LayoutMetrics,
+    /// 字号角色：取自量文字的一方（egui 外观按 `f32` 换算），不取 `base`。
+    /// 为什么不用 `base.fonts()`：`base` 按 `f64` 算 `em × 0.86`，与 egui 绘制、测量用的 `f32` 字号差一个 ulp，
+    /// 几何里的字号就与绘制不一致。
+    pub fonts: FontRoles,
 }
 
 impl Metrics for Measured<'_> {
@@ -330,6 +351,11 @@ impl Metrics for Measured<'_> {
 }
 
 impl LayoutMetrics for Measured<'_> {
+    /// 示例：`Measured { fonts: style.fonts(), .. }` -> 量文字那一方（egui 外观）的字号。
+    fn fonts(&self) -> FontRoles {
+        self.fonts
+    }
+
     fn spacing(&self) -> &Spacing {
         self.base.spacing()
     }
@@ -399,12 +425,11 @@ impl PixelMetrics {
         &mut self.spacing
     }
 
+    /// 字号（px）：几何里的字号就是像素，档位已在 [`LayoutMetrics::fonts`] 换算过。
+    ///
+    /// 示例：`Font::regular(FontSize::px(13.76))` -> 13.76。
     fn em(&self, font: Font) -> f64 {
-        match font.size {
-            FontSize::Normal => self.font_px,
-            FontSize::Small => self.font_px * 0.86,
-            FontSize::Title => self.font_px * 1.3,
-        }
+        font.size.get()
     }
 }
 
@@ -425,6 +450,11 @@ impl Metrics for PixelMetrics {
 }
 
 impl LayoutMetrics for PixelMetrics {
+    /// 示例：`PixelMetrics::new(16.0).fonts()` -> 16 / 13.76 / 20.8（`f64` 换算，与迁移前的档位一致）。
+    fn fonts(&self) -> FontRoles {
+        FontRoles::scaled(self.font_px)
+    }
+
     fn spacing(&self) -> &Spacing {
         &self.spacing
     }
@@ -434,7 +464,11 @@ impl LayoutMetrics for PixelMetrics {
         // mermaid（classic look）各形状的尺寸：p 是 `flowchart.padding`（15px）。
         let k = self.font_px / 16.0;
         let p = 15.0 * k;
-        let (tw, th) = (text.w, text.h.max(self.line_height(Font::default())));
+        let (tw, th) = (
+            text.w,
+            text.h
+                .max(self.line_height(Font::regular(self.fonts().normal))),
+        );
         let plain = |w: f64, h: f64| NodeBox {
             size: Size::new(w, h),
             text_dx: (w - tw) / 2.0,
@@ -503,6 +537,6 @@ mod tests {
     #[test]
     fn cjk_counts_two_columns() {
         let m = CellLayout::comfortable(&CellMetrics);
-        assert_eq!(m.text_width("你好a", Font::default()), 5.0);
+        assert_eq!(m.text_width("你好a", Font::regular(m.fonts().normal)), 5.0);
     }
 }

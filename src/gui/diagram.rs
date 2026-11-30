@@ -10,7 +10,7 @@ use crate::gui::theme::{self, ThemeMode};
 use eframe::egui::{self, FontFamily, Painter, vec2};
 use eguidiagram::{BaseColors, Palette, Style};
 use std::sync::{Arc, Mutex, OnceLock};
-use vizshape::geom::{FontSize, Geometry};
+use vizshape::geom::Geometry;
 
 pub(crate) use eguidiagram::{EguiMetrics, Transform};
 
@@ -109,8 +109,9 @@ fn fonts_key(ctx: Option<&egui::Context>) -> u64 {
         return 0;
     };
     let metrics = EguiMetrics::new(Some(ctx), &style(ThemeMode::Light));
-    let w = metrics.measure("Mermaid 图 Wg", FontSize::Normal, false)
-        + 1000.0 * metrics.measure("Mermaid 图 Wg", FontSize::Normal, true);
+    let normal = metrics.style().fonts().normal;
+    let w = metrics.measure("Mermaid 图 Wg", normal, false)
+        + 1000.0 * metrics.measure("Mermaid 图 Wg", normal, true);
     w.to_bits()
 }
 

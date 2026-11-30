@@ -28,6 +28,7 @@ pub fn layout(
     let metrics = Measured {
         text: &text,
         base: &base,
+        fonts: text.style().fonts(),
     };
     let options = LayoutOptions {
         max_label_width: matches!(parsed.diagram, Diagram::Flowchart(_)).then_some(WRAP_WIDTH),

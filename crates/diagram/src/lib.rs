@@ -159,11 +159,8 @@ fn add_title(
     metrics: &dyn LayoutMetrics,
     options: &LayoutOptions,
 ) {
-    use geom::{Align, Font, FontSize, Prim, Rect, Role};
-    let font = Font {
-        size: FontSize::Title,
-        bold: true,
-    };
+    use geom::{Align, Font, Prim, Rect, Role};
+    let font = Font::strong(metrics.fonts().title);
     let (label, _) = text::parse_label(title, false, options.limits.max_label_chars);
     if label.is_empty() {
         return;
