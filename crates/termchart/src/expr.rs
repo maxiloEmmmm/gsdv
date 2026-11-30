@@ -1243,6 +1243,11 @@ fn call(name: &str, args: &[Value]) -> Value {
         "contains" => Value::Bool(s(0).contains(&s(1))),
         "startsWith" => Value::Bool(s(0).starts_with(&s(1))),
         "endsWith" => Value::Bool(s(0).ends_with(&s(1))),
+        // 日期按 dayjs 风格的模式格式化（G2 示例的 `format(d, "YYYY/M/D")`）；数字走 d3-format。
+        "format" if matches!(args.first(), Some(Value::Time(_))) => match args {
+            [Value::Time(t), ..] => text(crate::format::moment_format(*t, &s(1), 0)),
+            _ => Value::Null,
+        },
         "format" => match crate::format::NumberFormat::parse(&s(1)) {
             Some(f) => text(f.format(n(0))),
             None => text(s(0)),

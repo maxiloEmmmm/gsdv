@@ -724,7 +724,7 @@ formatters, tooltip items, `style` values.
 - `Math.*`: `abs sign floor ceil round trunc sqrt cbrt pow exp log log2 log10 sin cos tan atan
   atan2 hypot min max`, `Math.PI`, `Math.E`; `Math.random()` is always 0.5 (renders are
   reproducible). Also `Number(x)`, `String(x)`, `parseFloat`, `parseInt`, `isNaN`, `isFinite`.
-- Helpers: `format(x, ",.2f")` (d3-format), `time(t, "%Y-%m")` (strftime), `len upper lower trim
+- Helpers: `format(x, ",.2f")` (d3-format; on a date, dayjs tokens: `format(d, "YYYY/M/D")`), `time(t, "%Y-%m")` (strftime), `len upper lower trim
   contains startsWith endsWith`.
 - Numbers: `x.toFixed(1)`, `x.toPrecision(3)`, `x.toLocaleString()` (thousands separators).
 - Strings: `.length`, `toUpperCase toLowerCase trim trimStart trimEnd padStart padEnd slice

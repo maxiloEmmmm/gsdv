@@ -504,6 +504,51 @@ pub fn time_format(ms: i64, pattern: &str, offset_ms: i64) -> String {
     out
 }
 
+/// dayjs / moment 风格的日期格式（G2 示例里 `format(d, "YYYY/M/D")` 这类写法）：`YYYY YY MM M
+/// DD D HH H mm m ss s SSS`，`[...]` 原样输出，其他字符照抄。
+///
+/// 示例：`(2007-04-23 的毫秒, "YYYY/M/D", 0)` → `2007/4/23`；`"YYYY-MM-DD HH:mm"` → `2007-04-23 00:00`。
+pub fn moment_format(ms: i64, pattern: &str, offset_ms: i64) -> String {
+    let d = crate::time::DateTime::from_millis(ms, offset_ms);
+    let year = d.year.to_string();
+    let tokens: [(&str, String); 13] = [
+        ("YYYY", year.clone()),
+        ("YY", year[year.len().saturating_sub(2)..].to_string()),
+        ("SSS", format!("{:03}", d.millis)),
+        ("MM", format!("{:02}", d.month)),
+        ("M", d.month.to_string()),
+        ("DD", format!("{:02}", d.day)),
+        ("D", d.day.to_string()),
+        ("HH", format!("{:02}", d.hour)),
+        ("H", d.hour.to_string()),
+        ("mm", format!("{:02}", d.minute)),
+        ("m", d.minute.to_string()),
+        ("ss", format!("{:02}", d.second)),
+        ("s", d.second.to_string()),
+    ];
+    let mut out = String::new();
+    let mut rest = pattern;
+    'outer: while let Some(c) = rest.chars().next() {
+        if c == '[' {
+            // 转义：`[at]` 输出 `at`。
+            let end = rest.find(']').unwrap_or(rest.len());
+            out.push_str(&rest[1..end]);
+            rest = rest.get(end + 1..).unwrap_or("");
+            continue;
+        }
+        for (t, v) in &tokens {
+            if let Some(r) = rest.strip_prefix(t) {
+                out.push_str(v);
+                rest = r;
+                continue 'outer;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// 按间隔 `step` 定小数位（d3 `precisionFixed`：`max(0, -exponent(step))`），去掉末尾的 0。
 ///
 /// 示例：`(48539.82, 1000)` → `48540`；`(0.123456, 0.01)` → `0.12`；`(-30.0, 0.5)` → `-30`。
