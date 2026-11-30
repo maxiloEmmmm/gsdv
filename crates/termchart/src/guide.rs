@@ -11,12 +11,12 @@
 use crate::coord::{CoordKind, Coordinate};
 use crate::data::Value;
 use crate::layout::truncate;
+use crate::metrics::width;
 use crate::model::{AxisPlan, LegendPlan, Tick, ViewPlan, ViewPrep};
 use crate::opts::Opt;
 use crate::raster::{Raster, attr};
 use crate::scale::{Scale, is_position};
 use crate::theme::Theme;
-use unicode_width::UnicodeWidthStr;
 
 /// 图例项的表达式作用域（`itemMarker`、`itemLabelText`）：`d` 是项的值，`d.label` / `d.value` / `d.color` /
 /// `d.id`，`i` 是序号。
@@ -47,10 +47,6 @@ impl crate::expr::Scope for LegendScope {
             _ => None,
         }
     }
-}
-
-fn width(s: &str) -> i32 {
-    UnicodeWidthStr::width(s) as i32
 }
 
 /// 布局需要额外留出的边（格）。

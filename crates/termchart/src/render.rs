@@ -5,6 +5,7 @@ use crate::canvas::{Canvas, Paint, Resolution};
 use crate::color::Rgb;
 use crate::layout::{Plan, truncate};
 use crate::mark::DrawCtx;
+use crate::metrics::{CellText, width};
 use crate::model::{Element, LabelPlan, TooltipItem, ViewPlan};
 use crate::opts::Opt;
 use crate::raster::{Raster, Style, attr};
@@ -12,9 +13,8 @@ use crate::state::ChartState;
 use crate::theme::Theme;
 use std::collections::HashMap;
 use std::sync::Arc;
-use unicode_width::UnicodeWidthStr;
-use vizcomp::title;
 use vizcomp::tooltip;
+use vizcomp::{text, title};
 
 /// 动画中图元相对终点的位移（格），用于移动它的标签。
 #[derive(Debug, Clone, Copy)]
@@ -104,10 +104,6 @@ pub struct TooltipContent {
     pub elements: Vec<u32>,
     /// 十字线 x（共享 tooltip 时）。
     pub crosshair_x: Option<i32>,
-}
-
-fn width(s: &str) -> i32 {
-    UnicodeWidthStr::width(s) as i32
 }
 
 /// 渲染。
@@ -2111,8 +2107,7 @@ fn draw_widgets(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
             continue;
         }
         let (a, b) = wdg.window;
-        let start = ((a * f64::from(len)).floor() as i32).clamp(0, len - 1);
-        let end = ((b * f64::from(len)).ceil() as i32).clamp(start + 1, len);
+        let (start, end) = vizcomp::track::cell_span((a, b), len);
         for i in 0..len {
             let inside = i >= start && i < end;
             let (ch, style) = match (wdg.vertical, inside) {
@@ -2215,7 +2210,7 @@ fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let (x, y, w) = t.rect;
     let line = |raster: &mut Raster, row: i32, text: &str, style: Style| {
         let text = truncate(text, w);
-        let x0 = title::line_start(t.align, x, w, width(&text));
+        let x0 = title::line_start(t.align, x, w, text::width(&CellText, &text, CellText::FONT));
         raster.text(x0, row, &text, style, x + w);
     };
     let paint = |base: Style, fill: Option<crate::color::Rgb>| match fill {
@@ -2228,7 +2223,12 @@ fn draw_title(view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     };
     let style = paint(theme.text, t.fill).with(attr::BOLD);
     let big = t.scale > 1 && {
-        let x0 = title::line_start(t.align, x, w, 2 * width(&t.title));
+        let x0 = title::line_start(
+            t.align,
+            x,
+            w,
+            2 * text::width::<i32>(&CellText, &t.title, CellText::FONT),
+        );
         raster.put_scaled(x0, y, &t.title, style, x + w).is_some()
     };
     if !big {
@@ -2460,7 +2460,7 @@ pub fn tooltip(plan: &Plan, state: &ChartState, raster: &Raster) -> Option<Toolt
         if picked.is_empty() {
             return None;
         }
-        let crosshair = (!view.kind.transposed).then_some(anchor.floor() as i32);
+        let crosshair = vizcomp::crosshair::column(anchor, view.kind.transposed);
         return Some(TooltipContent {
             view: vi,
             x: if view.kind.transposed {
@@ -2570,7 +2570,7 @@ fn series_title(plan: &Plan, el: &Element, row: u32) -> String {
 fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &mut Raster) {
     let (_px, py, _pw, ph) = view.plot;
     if let Some(cx) = tip.crosshair_x {
-        for y in py as i32..(py + ph) as i32 {
+        for y in vizcomp::crosshair::rows(py, ph) {
             if raster.cell(cx as u16, y as u16).ch == ' ' {
                 raster.put(cx, y, '│', theme.grid);
             }
@@ -2592,8 +2592,9 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
         };
         lines.push((text, it.color, false));
     }
-    let line_w =
-        |(t, c, _): &(String, Option<Rgb>, bool)| width(t) + if c.is_some() { 2 } else { 0 };
+    let line_w = |(t, c, _): &(String, Option<Rgb>, bool)| {
+        text::width::<i32>(&CellText, t, CellText::FONT) + if c.is_some() { 2 } else { 0 }
+    };
     let row_ws: Vec<i32> = lines[usize::from(has_title)..].iter().map(line_w).collect();
     let (rw, rh) = (i32::from(raster.width()), i32::from(raster.height()));
     let box_layout = tooltip::layout(

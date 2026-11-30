@@ -24,6 +24,9 @@ pub trait Scalar:
     fn clamp_to(self, lo: Self, hi: Self) -> Self;
     /// 无损转成 `f64`（输出 vizshape 几何用；i32 / f32 到 f64 都是精确的）。例：`3i32.to_f64() -> 3.0`
     fn to_f64(self) -> f64;
+    /// 从文字度量的 `f64` 结果换回（`as` 转换）。度量的结果本来就是这个类型的值（终端整数格、egui 的
+    /// `f32` 宽度），所以是精确的。例：`f32::from_f64(12.5) -> 12.5`，`i32::from_f64(5.0) -> 5`
+    fn from_f64(v: f64) -> Self;
 }
 
 impl Scalar for i32 {
@@ -47,6 +50,9 @@ impl Scalar for i32 {
     }
     fn to_f64(self) -> f64 {
         f64::from(self)
+    }
+    fn from_f64(v: f64) -> Self {
+        v as i32
     }
 }
 
@@ -72,6 +78,9 @@ impl Scalar for f32 {
     fn to_f64(self) -> f64 {
         f64::from(self)
     }
+    fn from_f64(v: f64) -> Self {
+        v as f32
+    }
 }
 
 impl Scalar for f64 {
@@ -95,5 +104,8 @@ impl Scalar for f64 {
     }
     fn to_f64(self) -> f64 {
         self
+    }
+    fn from_f64(v: f64) -> Self {
+        v
     }
 }

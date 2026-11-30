@@ -36,6 +36,7 @@ pub mod json;
 pub mod keyframe;
 pub mod layout;
 pub mod mark;
+pub mod metrics;
 pub mod model;
 pub mod opts;
 pub mod palette;

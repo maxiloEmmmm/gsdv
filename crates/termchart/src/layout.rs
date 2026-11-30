@@ -10,6 +10,7 @@ use crate::expr::{Expr, RowScope};
 /// 坐标轴选项（`axis.x` 可以是数组）与主坐标轴的选取：两个后端共用。
 pub use crate::guide::{main_guides, primary_guide};
 use crate::mark::{GeomCtx, TooltipMode};
+use crate::metrics::{CellText, width};
 use crate::model::*;
 use crate::opts::Opt;
 use crate::scale::{Kind, Scale, is_position, parse_formatter};
@@ -17,9 +18,9 @@ use crate::state::ChartState;
 use crate::theme::Theme;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use unicode_width::UnicodeWidthStr;
 use vizcomp::title::Align as TitleAlign;
 use vizcomp::viewport;
+use vizshape::metrics::Metrics;
 
 /// 布局结果。
 #[derive(Clone)]
@@ -71,30 +72,11 @@ impl Default for LayoutOptions {
     }
 }
 
-fn width(s: &str) -> i32 {
-    UnicodeWidthStr::width(s) as i32
-}
-
-/// 截断到 `max` 格，超出时以 `…` 结尾。
+/// 截断到 `max` 格，超出时以 `…` 结尾（[`CellText`] 的逐字累加写法；`max <= 0` 返回空串）。
+///
+/// 示例：`truncate("abcdef", 4) -> "abc…"`。
 pub fn truncate(s: &str, max: i32) -> String {
-    if width(s) <= max {
-        return s.to_string();
-    }
-    if max <= 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut w = 0;
-    for ch in s.chars() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as i32;
-        if w + cw > max - 1 {
-            break;
-        }
-        out.push(ch);
-        w += cw;
-    }
-    out.push('…');
-    out
+    CellText.ellipsis(s, CellText::FONT, f64::from(max))
 }
 
 /// 视图标题：字符串，或 `{title | text, subtitle, align, titleFill, subtitleFill}`。

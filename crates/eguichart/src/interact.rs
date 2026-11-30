@@ -13,7 +13,9 @@ use termchart::interaction::{Input, Key};
 use termchart::model::Element;
 use termchart::opts::Opt;
 use termchart::state::{Action, ChartState};
-use vizcomp::viewport::{self, Grab};
+use vizcomp::brush;
+use vizcomp::track::{self, TrackFeel, TrackInput};
+use vizcomp::viewport;
 
 fn enabled(interaction: &Opt, name: &str, default: bool) -> bool {
     match interaction.get(name) {
@@ -246,31 +248,26 @@ fn widget_window(plan: &Plan, p: Pos2, wheel: Option<i8>) -> Option<Action> {
             } else {
                 ((b.max.y - p.y) / b.height().max(1.0)) as f64
             };
-            let (a, bb) = c.window;
-            let next = match wheel {
-                Some(delta) => viewport::zoom_center(
-                    c.window,
-                    viewport::zoom_factor(delta > 0),
-                    0.01,
-                    f64::INFINITY,
-                ),
-                None => {
-                    // 手柄 8px 内按下算抓住手柄。
-                    let near = |v: f64| {
-                        (v - t).abs() * f64::from(if horizontal { b.width() } else { b.height() })
-                            <= 8.0
-                    };
-                    let grab = if c.kind == CompKind::Slider && near(a) {
-                        Grab::Start
-                    } else if c.kind == CompKind::Slider && near(bb) {
-                        Grab::End
-                    } else {
-                        Grab::Window
-                    };
-                    viewport::drag_track(c.window, t, grab, 0.01)
-                }
+            let input = match wheel {
+                Some(delta) => TrackInput::Wheel(i32::from(delta)),
+                // 手柄 8px 内按下算抓住手柄。
+                None => TrackInput::Press {
+                    t,
+                    grab: track::grab_px(
+                        c.window,
+                        t,
+                        if horizontal { b.width() } else { b.height() },
+                        8.0,
+                        c.kind == CompKind::Slider,
+                    ),
+                },
             };
-            let w = viewport::visible(next, 1e-9);
+            let feel = TrackFeel {
+                min_span: 0.01,
+                min_half: 0.01,
+                reversed: false,
+            };
+            let w = track::on(c.window, input, &feel);
             return Some(if c.channel == "x" {
                 Action::ViewportX(vi, w)
             } else {
@@ -324,8 +321,8 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     out.push(Action::SetActive(set));
                 }
             }
-            if let Some((start, _)) = state.brush {
-                out.push(Action::Brush(Some((start, (x, y)))));
+            if let Some(b) = brush::on(state.brush, brush::Step::Move((x, y))) {
+                out.push(Action::Brush(b));
             }
         }
         Input::Leave => {
@@ -403,7 +400,9 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                 .iter()
                 .any(|n| enabled(&inter, n, false))
                 {
-                    out.push(Action::Brush(Some(((x, y), (x, y)))));
+                    out.extend(
+                        brush::on(state.brush, brush::Step::Start((x, y))).map(Action::Brush),
+                    );
                     if state.active_region.is_some() {
                         out.push(Action::SetActiveRegion(None));
                     }
@@ -412,8 +411,11 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
         }
         Input::Drag(x, y) => {
             let p = pos(x, y);
-            if let Some((start, _)) = state.brush {
-                out.push(Action::Brush(Some((start, (x, y)))));
+            if let (Some((start, _)), Some(b)) = (
+                state.brush,
+                brush::on(state.brush, brush::Step::Move((x, y))),
+            ) {
+                out.push(Action::Brush(b));
                 // brushHighlight：框内图元高亮。
                 if let Some(vi) = view_at(plan, pos(start.0, start.1)) {
                     let inter = view_interaction(plan, vi);
@@ -435,8 +437,10 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
             }
         }
         Input::DragEnd(x, y) => {
-            if let Some((start, _)) = state.brush {
-                out.push(Action::Brush(None));
+            if let (Some((start, _)), Some(b)) =
+                (state.brush, brush::on(state.brush, brush::Step::End))
+            {
+                out.push(Action::Brush(b));
                 let Some(vi) = view_at(plan, pos(start.0, start.1)) else {
                     return out;
                 };
@@ -451,10 +455,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     let na = view.coord.invert((f64::from(a.x), f64::from(a.y)));
                     let nb = view.coord.invert((f64::from(b.x), f64::from(b.y)));
                     let (cx, cy) = current(state, vi);
-                    let span = |c: (f64, f64), u: f64, v: f64| {
-                        let (lo, hi) = (u.min(v).clamp(0.0, 1.0), u.max(v).clamp(0.0, 1.0));
-                        viewport::compose(Some(c), lo, hi)
-                    };
+                    let span = |c: (f64, f64), u: f64, v: f64| brush::span(Some(c), u, v);
                     let (ux, vx, uy, vy) = if view.kind.transposed {
                         (na.1, nb.1, na.0, nb.0)
                     } else {

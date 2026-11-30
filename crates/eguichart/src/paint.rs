@@ -749,17 +749,13 @@ fn slider_track(c: &Comp, size: f32) -> Rect {
 
 /// slider / scrollbar 的窗口在控件上的范围（竖向时上下翻转：数据从下往上）。
 pub fn window_rect(c: &Comp, track: Rect) -> Rect {
-    let (a, b) = c.window;
+    let w = (c.window.0 as f32, c.window.1 as f32);
     if c.side.horizontal() {
-        Rect::from_min_max(
-            pos2(track.min.x + a as f32 * track.width(), track.min.y),
-            pos2(track.min.x + b as f32 * track.width(), track.max.y),
-        )
+        let (x0, x1) = vizcomp::track::window_span(w, track.min.x, track.width(), false);
+        Rect::from_min_max(pos2(x0, track.min.y), pos2(x1, track.max.y))
     } else {
-        Rect::from_min_max(
-            pos2(track.min.x, track.max.y - b as f32 * track.height()),
-            pos2(track.max.x, track.max.y - a as f32 * track.height()),
-        )
+        let (y0, y1) = vizcomp::track::window_span(w, track.max.y, track.height(), true);
+        Rect::from_min_max(pos2(track.min.x, y0), pos2(track.max.x, y1))
     }
 }
 

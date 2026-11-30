@@ -316,6 +316,9 @@ impl FontSize {
     /// 按像素构造。
     ///
     /// 示例：`FontSize::px(16.0)` -> 16px；`FontSize::px(-0.0) == FontSize::px(0.0)`。
+    /// 1 像素 / 1 格（字符格后端的正文字号：格里的字宽与字号无关，字号只是标记）。
+    pub const CELL: FontSize = FontSize(1.0f64.to_bits());
+
     pub fn px(v: f64) -> FontSize {
         // 位模式相等 ⇔ 值相等：-0.0 与 0.0、各种 NaN 位模式各自归一。
         let v = if v == 0.0 {

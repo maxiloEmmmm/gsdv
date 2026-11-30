@@ -1,7 +1,12 @@
 //! vizcomp：图表 / 图示的共享组件层（对应 AntV `@antv/component`），只依赖 std 与 vizshape。
 //!
+//! - [`text`]：组件量文字的入口（经 vizshape `Metrics`，结果换回后端数值类型）。
 //! - [`title`]：标题对齐、行起点、副标题位置。
 //! - [`tooltip`]：tooltip 盒子尺寸、避开边界的放置（终端 `Side`、G2 DOM `Corner`）、行位置。
+//! - [`interact`]：抽象输入 `Input` / `Key` 与集合状态的开关（图例过滤、选中）。
+//! - [`brush`]：框选拖动的状态迁移与松开后的过滤窗口。
+//! - [`track`]：slider / scrollbar 轨道上窗口的区间与按下 / 拖动 / 滚轮的状态迁移。
+//! - [`crosshair`]：tooltip 十字线的线段（像素）与列 / 行（字符格）。
 //! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
 //!
 //! 组件只算位置、尺寸和状态迁移，不绘制：终端后端（termchart，格）与 eguichart（像素）各自量文字、
@@ -12,9 +17,14 @@
 //! 示例：`tooltip::layout(Some(5), &[8, 6], (50, 10), 100×30 格, …) -> TooltipLayout { x: 52, y: 8, w: 12, h: 5, .. }`
 //! -> `layout.rect() == vizshape::geom::Rect { x: 52.0, y: 8.0, w: 12.0, h: 5.0 }`。
 
+pub mod brush;
+pub mod crosshair;
+pub mod interact;
 pub mod scalar;
+pub mod text;
 pub mod title;
 pub mod tooltip;
+pub mod track;
 pub mod viewport;
 
 pub use scalar::Scalar;

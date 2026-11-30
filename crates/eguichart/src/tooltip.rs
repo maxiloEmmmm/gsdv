@@ -5,6 +5,7 @@ use crate::canvas::LineStyle;
 use crate::interact::{self, view_at};
 use crate::plan::Plan;
 use crate::scene::Sink;
+use crate::text::font;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use termchart::model::Element;
 use termchart::opts::Opt;
@@ -83,11 +84,10 @@ pub fn content(plan: &Plan, state: &ChartState) -> Option<Content> {
                 items.push((color, name, v.clone()));
             }
         }
-        let crosshair = if horizontal {
-            Some((pos2(bx, view.plot.min.y), pos2(bx, view.plot.max.y)))
-        } else {
-            Some((pos2(view.plot.min.x, bx), pos2(view.plot.max.x, bx)))
-        };
+        let r = view.plot;
+        let (a, b) =
+            vizcomp::crosshair::segment(bx, (r.min.x, r.min.y, r.max.x, r.max.y), horizontal);
+        let crosshair = Some((pos2(a.0, a.1), pos2(b.0, b.1)));
         if items.is_empty() {
             return None;
         }
@@ -287,12 +287,18 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
     let pad = 12.0f32;
     // 先量标题再量各项：量文字会把字形放进 egui 字体图集，顺序变了图集排布就变，
     // CPU 光栅的纹理采样随之不同（像素不再逐字节一致）。
-    let title_w = (!c.title.is_empty()).then(|| m.width(&c.title, fs, false));
+    let title_w =
+        (!c.title.is_empty()).then(|| vizcomp::text::width(&m, &c.title, font(fs, false)));
     // 每项：8px 色点 + 8px 间距 + 项名 + 24px 间距 + 值。
     let item_ws: Vec<f32> = c
         .items
         .iter()
-        .map(|(_, n, v)| 8.0 + 8.0 + m.width(n, fs, false) + 24.0 + m.width(v, fs, false))
+        .map(|(_, n, v)| {
+            8.0 + 8.0
+                + vizcomp::text::width::<f32>(&m, n, font(fs, false))
+                + 24.0
+                + vizcomp::text::width::<f32>(&m, v, font(fs, false))
+        })
         .collect();
     let bounds = canvas.clip();
     let lay = tooltip_layout::layout(

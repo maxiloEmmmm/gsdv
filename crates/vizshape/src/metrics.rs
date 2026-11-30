@@ -65,4 +65,65 @@ pub trait Metrics {
             v
         }
     }
+    /// 截断到 `max` 宽，超出时以 `…` 结尾（G2 axis `labelAutoEllipsis`）：二分找出加上 `…` 后
+    /// 仍不超过 `max` 的最长前缀。放得下时原样返回。字符格后端可以覆盖（逐字累加的写法）。
+    ///
+    /// 示例：宽度 = 字符数时，`ellipsis("abcdef", font, 4.0) -> "abc…"`，`ellipsis("ab", font, 4.0) -> "ab"`。
+    fn ellipsis(&self, text: &str, font: Font, max: f64) -> String {
+        if self.text_width(text, font) <= max {
+            return text.to_string();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let (mut lo, mut hi) = (0usize, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let s: String = chars[..mid].iter().collect::<String>() + "…";
+            if self.text_width(&s, font) <= max {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        chars[..lo].iter().collect::<String>() + "…"
+    }
+
+    /// 按宽度折行（G2 `wordWrap`）：空格处断开，中日韩文字（码位 > U+2E80）之间可以断开，超长词不拆
+    /// （独占一行）。`\n` 是硬换行。
+    ///
+    /// 示例：宽度 = 字符数时，`wrap("ab cd ef", font, 5.0) -> ["ab cd", "ef"]`。
+    fn wrap(&self, text: &str, font: Font, max: f64) -> Vec<String> {
+        let mut out = Vec::new();
+        for para in text.split('\n') {
+            let mut line = String::new();
+            let mut tokens: Vec<String> = Vec::new();
+            let mut word = String::new();
+            for ch in para.chars() {
+                if ch == ' ' {
+                    word.push(ch);
+                    tokens.push(std::mem::take(&mut word));
+                } else if (ch as u32) > 0x2E80 {
+                    if !word.is_empty() {
+                        tokens.push(std::mem::take(&mut word));
+                    }
+                    tokens.push(ch.to_string());
+                } else {
+                    word.push(ch);
+                }
+            }
+            if !word.is_empty() {
+                tokens.push(word);
+            }
+            for tok in tokens {
+                let candidate = format!("{line}{tok}");
+                if !line.is_empty() && self.text_width(candidate.trim_end(), font) > max {
+                    out.push(line.trim_end().to_string());
+                    line = tok.trim_start().to_string();
+                } else {
+                    line = candidate;
+                }
+            }
+            out.push(line.trim_end().to_string());
+        }
+        out
+    }
 }

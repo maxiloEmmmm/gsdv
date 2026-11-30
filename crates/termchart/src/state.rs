@@ -127,16 +127,11 @@ impl ChartState {
             Action::SetActive(set) => self.active = set,
             Action::SetActiveRegion(r) => self.active_region = r,
             Action::ToggleSelect(key) => {
-                if !self.selected.remove(&key) {
-                    self.selected.insert(key);
-                }
+                vizcomp::interact::toggle(&mut self.selected, key);
             }
             Action::ClearSelect => self.selected.clear(),
             Action::ToggleLegend(view, scale, value) => {
-                let set = self.hidden.entry((view, scale)).or_default();
-                if !set.remove(&value) {
-                    set.insert(value);
-                }
+                vizcomp::interact::toggle(self.hidden.entry((view, scale)).or_default(), value);
             }
             Action::LegendActive(view, scale, value) => match value {
                 Some(v) => {

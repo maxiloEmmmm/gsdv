@@ -6,6 +6,8 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, Galley};
 use std::sync::Arc;
+use vizshape::geom::{Font, FontSize};
+use vizshape::metrics::Metrics;
 
 /// 粗体字族名：宿主注册了这个字族时标题等粗体文字用它，否则用双绘近似粗体。
 pub const BOLD_FAMILY: &str = "eguichart-bold";
@@ -147,59 +149,42 @@ impl Measure<'_> {
         (w, h)
     }
 
-    /// 截断到 `max` 宽，超出时以 `…` 结尾（G2 axis `labelAutoEllipsis`）。
+    /// 截断到 `max` 宽，超出时以 `…` 结尾（G2 axis `labelAutoEllipsis`；算法是 vizshape
+    /// [`Metrics::ellipsis`] 的二分，常规字重）。
+    ///
+    /// 示例：`ellipsis("a-very-long-label", 12.0, 40.0) -> "a-ve…"`（取决于字体）。
     pub fn ellipsis(&self, text: &str, size: f32, max: f32) -> String {
-        if self.width(text, size, false) <= max {
-            return text.to_string();
-        }
-        let chars: Vec<char> = text.chars().collect();
-        let (mut lo, mut hi) = (0usize, chars.len());
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            let s: String = chars[..mid].iter().collect::<String>() + "…";
-            if self.width(&s, size, false) <= max {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        chars[..lo].iter().collect::<String>() + "…"
+        Metrics::ellipsis(self, text, font(size, false), f64::from(max))
     }
 
-    /// 按宽度折行（G2 `wordWrap`）：空格处断开，中文字之间可以断开，超长词硬断。
+    /// 按宽度折行（G2 `wordWrap`；算法是 vizshape [`Metrics::wrap`]，常规字重）。
+    ///
+    /// 示例：`wrap("ab cd ef", 12.0, 30.0) -> ["ab cd", "ef"]`（取决于字体）。
     pub fn wrap(&self, text: &str, size: f32, max: f32) -> Vec<String> {
-        let mut out = Vec::new();
-        for para in text.split('\n') {
-            let mut line = String::new();
-            let mut tokens: Vec<String> = Vec::new();
-            let mut word = String::new();
-            for ch in para.chars() {
-                if ch == ' ' {
-                    word.push(ch);
-                    tokens.push(std::mem::take(&mut word));
-                } else if (ch as u32) > 0x2E80 {
-                    if !word.is_empty() {
-                        tokens.push(std::mem::take(&mut word));
-                    }
-                    tokens.push(ch.to_string());
-                } else {
-                    word.push(ch);
-                }
-            }
-            if !word.is_empty() {
-                tokens.push(word);
-            }
-            for tok in tokens {
-                let candidate = format!("{line}{tok}");
-                if !line.is_empty() && self.width(candidate.trim_end(), size, false) > max {
-                    out.push(line.trim_end().to_string());
-                    line = tok.trim_start().to_string();
-                } else {
-                    line = candidate;
-                }
-            }
-            out.push(line.trim_end().to_string());
-        }
-        out
+        Metrics::wrap(self, text, font(size, false), f64::from(max))
+    }
+}
+
+/// egui 像素字号 → vizshape 字体（`f32` 无损放进 [`FontSize`]）。
+///
+/// 示例：`font(12.0, true)` -> `Font { size: 12px, bold: true }`。
+pub fn font(size: f32, bold: bool) -> Font {
+    Font {
+        size: FontSize::px(f64::from(size)),
+        bold,
+    }
+}
+
+/// 组件（vizcomp）经它量文字：宽度是 egui 实测（[`Measure::width`]，`f32`），行高是 G2 文字框高度
+/// （[`Measure::height`]）。字号取回 `f32` 是精确的（[`font`] 放进去的就是 `f32`）。
+impl Metrics for Measure<'_> {
+    /// 示例：`text_width("abc", font(12.0, false))` -> egui 实测宽（如 19.0）。
+    fn text_width(&self, text: &str, font: Font) -> f64 {
+        f64::from(self.width(text, font.size.get() as f32, font.bold))
+    }
+
+    /// 示例：12px、默认度量 -> `ceil(12 × 1.17 + 1) = 16`。
+    fn line_height(&self, font: Font) -> f64 {
+        f64::from(self.height(font.size.get() as f32))
     }
 }

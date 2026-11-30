@@ -16,49 +16,12 @@ use crate::raster::Raster;
 use crate::state::{Action, ChartState};
 use std::collections::HashSet;
 use std::sync::Arc;
-use vizcomp::viewport::{self, Grab};
+use vizcomp::brush;
+use vizcomp::track::{self, TrackFeel, TrackInput};
+use vizcomp::viewport;
 
-/// 抽象输入（与终端库无关）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Input {
-    /// 指针移动。
-    Move(u16, u16),
-    /// 指针离开。
-    Leave,
-    /// 左键单击。
-    Click(u16, u16),
-    /// 开始拖动。
-    DragStart(u16, u16),
-    /// 拖动中。
-    Drag(u16, u16),
-    /// 结束拖动。
-    DragEnd(u16, u16),
-    /// 滚轮：正数向上（放大）。
-    Wheel(u16, u16, i8),
-    /// 按键。
-    Key(Key),
-}
-
-/// 交互用到的按键。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    /// ←
-    Left,
-    /// →
-    Right,
-    /// ↑
-    Up,
-    /// ↓
-    Down,
-    /// 回车（选中焦点图元）。
-    Enter,
-    /// Esc（清除焦点、选中、视口）。
-    Escape,
-    /// +（放大）。
-    ZoomIn,
-    /// -（缩小）。
-    ZoomOut,
-}
+// 抽象输入与按键在 vizcomp（与后端无关，egui 后端也用同一套）。
+pub use vizcomp::interact::{Input, Key};
 
 pub(crate) fn enabled(interaction: &Opt, name: &str, default: bool) -> bool {
     match interaction.get(name) {
@@ -127,35 +90,21 @@ fn widget_action(plan: &Plan, x: u16, y: u16, wheel: Option<i32>) -> Option<Acti
             };
             let len = f64::from(len.max(1));
             let t = (f64::from(at) + 0.5) / len;
-            let (a, b) = wdg.window;
-            let next = match wheel {
-                Some(delta) => viewport::zoom_center(
-                    wdg.window,
-                    viewport::zoom_factor(delta > 0),
-                    0.01,
-                    f64::INFINITY,
-                ),
-                None => {
-                    // 手柄占一格：按下处与手柄所在格相差不到一格就算抓住手柄。
-                    let cell = |v: f64| (v * len).floor();
-                    let here = f64::from(at);
-                    let grab = if wdg.slider && (here - cell(a)).abs() <= 1.0 {
-                        Grab::Start
-                    } else if wdg.slider && (here - cell(b) + 1.0).abs() <= 1.0 {
-                        Grab::End
-                    } else {
-                        Grab::Window
-                    };
-                    viewport::drag_track(wdg.window, t, grab, 0.02)
-                }
+            let input = match wheel {
+                Some(delta) => TrackInput::Wheel(delta),
+                // 手柄占一格：按下处与手柄所在格相差不到一格就算抓住手柄。
+                None => TrackInput::Press {
+                    t,
+                    grab: track::grab_cell(wdg.window, at, len, wdg.slider),
+                },
             };
-            // 竖向控件从上往下画，y 通道的值从下往上：翻回数据方向。
-            let next = if wdg.reversed {
-                viewport::flip(next)
-            } else {
-                next
+            // 竖向控件从上往下画，y 通道的值从下往上：`reversed` 时翻回数据方向。
+            let feel = TrackFeel {
+                min_span: 0.02,
+                min_half: 0.01,
+                reversed: wdg.reversed,
             };
-            let window = viewport::visible(next, 1e-9);
+            let window = track::on(wdg.window, input, &feel);
             return Some(if wdg.channel == "x" {
                 Action::ViewportX(vi, window)
             } else {
@@ -289,18 +238,21 @@ pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) ->
             }
         }
         Input::DragStart(x, y) => {
-            if brush_kind(plan, x, y).is_some() {
-                out.push(Action::Brush(Some(((x, y), (x, y)))));
+            if brush_kind(plan, x, y).is_some()
+                && let Some(b) = brush::on(state.brush, brush::Step::Start((x, y)))
+            {
+                out.push(Action::Brush(b));
             }
         }
         Input::Drag(x, y) => {
-            if let Some((a, _)) = state.brush {
-                out.push(Action::Brush(Some((a, (x, y)))));
+            if let Some(b) = brush::on(state.brush, brush::Step::Move((x, y))) {
+                out.push(Action::Brush(b));
             }
         }
         Input::DragEnd(x, y) => {
-            if let Some((a, _)) = state.brush {
-                out.push(Action::Brush(None));
+            if let (Some((a, _)), Some(b)) = (state.brush, brush::on(state.brush, brush::Step::End))
+            {
+                out.push(Action::Brush(b));
                 if let Some((vi, kind)) = brush_kind(plan, a.0, a.1) {
                     out.extend(brush_actions(plan, vi, &kind, a, (x, y)));
                 }
@@ -364,13 +316,13 @@ fn brush_actions(plan: &Plan, vi: usize, kind: &str, a: (u16, u16), b: (u16, u16
     if kind.ends_with("Filter") {
         let mut out = Vec::new();
         if kind != "brushYFilter" && x1 - x0 > 0.01 {
-            out.push(Action::ViewportX(vi, Some(viewport::compose(None, x0, x1))));
+            out.push(Action::ViewportX(vi, Some(brush::span(None, x0, x1))));
         }
         if kind != "brushXFilter" && y1 - y0 > 0.01 {
             // y 轴值域是 [1,0]：屏幕上方是大值。
             out.push(Action::ViewportY(
                 vi,
-                Some(viewport::compose(None, 1.0 - y1, 1.0 - y0)),
+                Some(brush::span(None, 1.0 - y1, 1.0 - y0)),
             ));
         }
         out

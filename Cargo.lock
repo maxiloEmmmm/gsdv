@@ -1467,6 +1467,7 @@ dependencies = [
  "serde_json",
  "termchart",
  "vizcomp",
+ "vizshape",
  "wgpu",
 ]
 
@@ -6364,6 +6365,7 @@ dependencies = [
  "uiloop",
  "unicode-width",
  "vizcomp",
+ "vizshape",
 ]
 
 [[package]]
