@@ -36,6 +36,9 @@ pub struct MarkState {
     pub channels: Vec<Channel>,
     /// mark 选项（style、labels、tooltip、scale 等）。
     pub opts: Opt,
+    /// 比例尺定义域用的行；`None` 时用 `index`。G2 的 sample 变换只改绘制的行（`I`），
+    /// 通道值仍是整列，定义域按采样前的行算：坐标轴范围与图例类别不随采样变化。
+    pub domain_index: Option<Vec<u32>>,
 }
 
 impl MarkState {

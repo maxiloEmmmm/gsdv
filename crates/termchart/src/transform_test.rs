@@ -36,6 +36,7 @@ fn state(rows: Vec<Vec<(&str, Value)>>, encode: &[(&str, &str)]) -> MarkState {
         data: table,
         channels,
         opts: Opt::obj(),
+        domain_index: None,
     }
 }
 

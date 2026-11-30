@@ -1907,6 +1907,7 @@ fn build_mark(
         data: table,
         channels,
         opts: mark_opts,
+        domain_index: None,
     };
     // 推断变换 → 用户变换 → 推断变换。
     for t in &props.pre {
@@ -2252,7 +2253,10 @@ fn prepare_view(
                     g.fields.push(base);
                 }
             }
-            g.builder.add(&c.column, &m.state.index);
+            g.builder.add(
+                &c.column,
+                m.state.domain_index.as_ref().unwrap_or(&m.state.index),
+            );
             g.members.push((mi, c.name.clone()));
         }
     }

@@ -1231,6 +1231,11 @@ fn sample(spec: &Opt, state: &mut MarkState) {
             index.extend(pick);
         }
     }
+    // G2 sample 只改 `I`，比例尺仍按整列推断：记下采样前的行给定义域用
+    // （连续采样时保留最早的那份）。
+    if state.domain_index.is_none() {
+        state.domain_index = Some(std::mem::take(&mut state.index));
+    }
     state.index = index;
 }
 
