@@ -52,9 +52,10 @@ fn streaming_append_and_render_stays_under_4ms() {
     assert!(p < Duration::from_millis(4), "流式追加 + 渲染 p99 {p:?}");
 }
 
+/// 悬停：移动指针 + 重绘。安静机器（load < 3）实测 p99 0.29–0.42 ms，上限取约 3 倍。
 #[cfg(not(debug_assertions))]
 #[test]
-fn hover_rerender_stays_under_1500us() {
+fn hover_rerender_stays_under_1200us() {
     let mut c = chart(r#"{"type":"line","encode":{"x":"t","y":"mbps","color":"stream"}}"#);
     for second in 1..=60 {
         let rows = iperf3::parse_line(&iperf3::demo_line(second, 4), true);
@@ -79,7 +80,7 @@ fn hover_rerender_stays_under_1500us() {
     }
     let p = p99(samples);
     eprintln!("悬停重绘 p99 {p:?}");
-    assert!(p < Duration::from_micros(1500), "悬停重绘 p99 {p:?}");
+    assert!(p < Duration::from_micros(1200), "悬停重绘 p99 {p:?}");
 }
 
 #[cfg(not(debug_assertions))]
