@@ -4,11 +4,20 @@
 //! 逐步舍入。统一成 `f64` 再转回会让 egui 的中间结果多出精度、终端的除法变成浮点除法，
 //! 像素 / 字符格就不再逐字节一致。每个后端用自己的原生类型实例化同一套算法即可。
 
-use std::ops::{Add, Mul, Sub};
+use std::ops::{Add, Div, Mul, Sub};
 
 /// 组件几何用的数值：`i32`（字符格）、`f32`（egui 像素）、`f64`（矢量输出）。
+///
+/// `Div` 与 `Sum` 给组件排布用（均分剩余长度、长度求和）：`Sum` 用标准库的实现，起始值与迁移前的
+/// `.sum::<f32>()` 相同。
 pub trait Scalar:
-    Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
+    Copy
+    + PartialOrd
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + std::iter::Sum
 {
     /// 零。例：`i32::zero() -> 0`
     fn zero() -> Self;

@@ -176,4 +176,74 @@ impl Justify {
             Justify::End => (avail - used).max_of(S::zero()),
         }
     }
+
+    /// 解析组件组（G2 groupComponents 的单元）的 `layout.justifyContent`：`flex-start` / `start` /
+    /// `left` / `top` 靠前，`center` 居中，其他值（包括 `flex-end`、`space-between`）都靠后。
+    /// 与 [`Justify::parse`] 不同（多认 `top`、不认识的值靠后而不是取默认）：这是 egui 组件排布原来的规则。
+    ///
+    /// 例：`Justify::parse_group("top") -> Start`；`parse_group("space-between") -> End`
+    pub fn parse_group(s: &str) -> Justify {
+        match s {
+            "center" => Justify::Center,
+            "flex-start" | "start" | "left" | "top" => Justify::Start,
+            _ => Justify::End,
+        }
+    }
+
+    /// 剩余空间 `diff`（可以为负）时整组的偏移，不夹到 0（组件组放不下时可以向前伸出）。
+    /// 居中用 [`Scalar::half`]。
+    ///
+    /// 例：`Justify::Center.offset(10.0) -> 5.0`；`Justify::End.offset(-4.0) -> -4.0`；`Start -> 0`
+    pub fn offset<S: Scalar>(self, diff: S) -> S {
+        match self {
+            Justify::Start => S::zero(),
+            Justify::Center => diff.half(),
+            Justify::End => diff,
+        }
+    }
+}
+
+/// G2 computeComponentSize 估计横排分类图例占几行、多长：项依次排开，`pos + w > cross` 时换行。
+/// `widths` 是每项占的宽度（标记 + 标签 + 间距 + 列间距）。返回（行数，长度）。
+/// 长度沿用 G2 的规则：只有一行时是这一行的长度；换过行时是各次换行前那一行长度的最大值
+/// （最后一行不计入）。第一项就放不下时也算换一次行（G2 同样如此）。
+///
+/// 例：`wrap_extent([40.0, 40.0, 40.0], 100.0) -> (2, 80.0)`；`wrap_extent([40.0, 40.0], 100.0) -> (1, 80.0)`
+pub fn wrap_extent<S: Scalar>(widths: impl IntoIterator<Item = S>, cross: S) -> (usize, S) {
+    let (mut rows, mut pos, mut max_pos) = (1usize, S::zero(), S::zero());
+    for w in widths {
+        if pos + w > cross {
+            max_pos = max_pos.max_of(pos);
+            pos = w;
+            rows += 1;
+        } else {
+            pos = pos + w;
+        }
+    }
+    if rows == 1 {
+        max_pos = pos;
+    }
+    (rows, max_pos)
+}
+
+/// G2 computeComponentSize 估计竖排分类图例分几列、多高：`n` 项、每项高 `height`，一列放到超过 `max_h`
+/// 就换列。返回（列数，长度）；长度规则同 [`wrap_extent`]（只有一列时是这一列的高度，否则是换列前各列
+/// 高度的最大值）。
+///
+/// 例：`column_extent(5, 20.0, 50.0) -> (3, 40.0)`；`column_extent(2, 20.0, 50.0) -> (1, 40.0)`
+pub fn column_extent<S: Scalar>(n: usize, height: S, max_h: S) -> (usize, S) {
+    let (mut pos, mut cols, mut max_pos) = (S::zero(), 1usize, S::zero());
+    for _ in 0..n {
+        if pos + height > max_h {
+            cols += 1;
+            max_pos = max_pos.max_of(pos);
+            pos = height;
+        } else {
+            pos = pos + height;
+        }
+    }
+    if cols <= 1 {
+        max_pos = pos;
+    }
+    (cols, max_pos)
 }
