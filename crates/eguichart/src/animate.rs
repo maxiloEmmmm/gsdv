@@ -1752,23 +1752,17 @@ impl AnimIr {
                 let e = (k + 1..n)
                     .find(|&e| matches!(to.ir.prims[e], Prim::EndEffect | Prim::Effect(_)))
                     .unwrap_or(n);
-                // 组员同一个槽、没有文字 / 形状、不是 pathIn、中间没有插入退场图元时，效果组跟着动画
-                // （GPU 每帧按插值后的实例重画效果图集；CPU 路径本来就不画效果）；否则动画期间不画效果。
+                // 组员没有文字 / 形状、中间没有插入退场图元时，效果组跟着动画（GPU 每帧按插值后的实例重画
+                // 效果图集，实例按各自组员的槽插值——组员可以在不同的槽里、可以是 pathIn，§2.24；CPU 路径
+                // 本来就不画效果）；否则动画期间不画效果。文字的遮罩是上传时 CPU 光栅的，跟不上 UI 线程的
+                // 过渡文字。
                 let members = || {
                     (k + 1..e)
                         .filter(|&j| !matches!(to.ir.prims[j], Prim::Clip(_) | Prim::Alpha(_)))
                 };
-                let first = members().next().map(|j| st.slot_of[j]);
-                let keep = first.is_some_and(|s0| {
-                    s0 != STATIC
-                        && b.slots
-                            .get(s0 as usize)
-                            .is_some_and(|s| s.fx != FxKind::Path)
-                        && members().all(|j| {
-                            st.slot_of[j] == s0 && !matches!(to.ir.prims[j], Prim::Shape(_))
-                        })
-                        && !st.extra.iter().any(|x| x.0 > k && x.0 <= e)
-                });
+                let keep = members().any(|j| st.slot_of[j] != STATIC)
+                    && members().all(|j| !matches!(to.ir.prims[j], Prim::Shape(_)))
+                    && !st.extra.iter().any(|x| x.0 > k && x.0 <= e);
                 if !keep && st.slot_of[k + 1..e].iter().any(|s| *s != STATIC) {
                     skip[k] = true;
                     if e < n && matches!(to.ir.prims[e], Prim::EndEffect) {

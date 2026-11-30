@@ -224,16 +224,16 @@ impl super::Compiler<'_> {
             match single(group) {
                 Some(Prim::Markers(list)) if list.len() == 1 => {
                     self.group_opacity = fx.opacity;
-                    for p in group {
-                        self.prim(p);
+                    for (m, p) in group.iter().enumerate() {
+                        self.member_prim(m, p);
                     }
                     self.group_opacity = 1.0;
                     return;
                 }
                 Some(Prim::Circle { .. }) => {
                     self.group_opacity = fx.opacity;
-                    for p in group {
-                        self.prim(p);
+                    for (m, p) in group.iter().enumerate() {
+                        self.member_prim(m, p);
                     }
                     self.group_opacity = 1.0;
                     return;
@@ -260,8 +260,8 @@ impl super::Compiler<'_> {
                 }
             }
         }
-        for p in group {
-            self.prim(p);
+        for (m, p) in group.iter().enumerate() {
+            self.member_prim(m, p);
         }
         self.drain();
     }
@@ -343,13 +343,29 @@ impl super::Compiler<'_> {
         true
     }
 
-    /// 编译 `prims` 到效果图集的内容（不进层）；返回 `FxData::items` 的范围。
-    fn capture(&mut self, prims: &[Prim], unbake: f32) -> Range<usize> {
+    /// 编译组员 `member`（组内下标）的一个图元。动画编译记组员表时（[`super::Compiler::member_marks`]）
+    /// 先把细分缓冲排空、记下此刻每种实例的数目：之后到下一个标记之前的实例都属于这个组员（组员可以在
+    /// 不同的动画槽里，§2.24）。静止编译不记，行为不变。
+    /// 例：组员 2 的一个折线 → 标记 (2, [网格顶点数, 点数, 线段数, …])，再编译出线段实例。
+    fn member_prim(&mut self, member: usize, p: &Prim) {
+        if self.member_marks.is_some() {
+            self.drain();
+            let counts = super::kind_counts(&self.data);
+            if let Some(marks) = &mut self.member_marks {
+                marks.push((member, counts));
+            }
+        }
+        self.prim(p);
+    }
+
+    /// 编译 `prims` 到效果图集的内容（不进层）；返回 `FxData::items` 的范围。`members[j]` 是 `prims[j]`
+    /// 的组员下标（[`Self::member_prim`]）。
+    fn capture(&mut self, prims: &[Prim], members: &[usize], unbake: f32) -> Range<usize> {
         self.drain();
         let prev = self.capture.replace(Vec::new());
         self.unbake = unbake;
-        for p in prims {
-            self.prim(p);
+        for (p, &m) in prims.iter().zip(members) {
+            self.member_prim(m, p);
         }
         self.drain();
         self.unbake = 1.0;
@@ -584,10 +600,15 @@ impl super::Compiler<'_> {
 
     /// 离屏阴影：遮罩 → 模糊 → 染色合成。
     fn offscreen_shadow(&mut self, sh: &Shadow, group: &[Prim]) {
-        let mask: Vec<Prim> = if sh.fill_only {
-            group.iter().filter_map(fill_part).collect()
+        // 遮罩图元与它们的组员下标（动画编译按组员找动画槽）。
+        let (mask, members): (Vec<Prim>, Vec<usize>) = if sh.fill_only {
+            group
+                .iter()
+                .enumerate()
+                .filter_map(|(m, p)| fill_part(p).map(|q| (q, m)))
+                .unzip()
         } else {
-            group.to_vec()
+            (group.to_vec(), (0..group.len()).collect())
         };
         // 文字（egui 形状）不能画进图集：在后台按字体图集光栅成遮罩。
         let texts: Vec<(Rect, TextShape)> = {
@@ -606,7 +627,7 @@ impl super::Compiler<'_> {
         let sigma_px = sigma * self.ppp;
         let down = (sigma_px / 3.0).ceil().max(1.0);
         let (start_clip, start_alpha) = (self.clip, self.alpha);
-        let items = self.capture(&mask, 1.0);
+        let items = self.capture(&mask, &members, 1.0);
         let mut b = self.fx_bounds(items.clone());
         for (clip, t) in &texts {
             b = b.union(t.visual_bounding_rect().expand(1.0).intersect(*clip));
@@ -656,7 +677,8 @@ impl super::Compiler<'_> {
             return false;
         }
         let start_clip = self.clip;
-        let items = self.capture(group, 1.0 / opacity);
+        let members: Vec<usize> = (0..group.len()).collect();
+        let items = self.capture(group, &members, 1.0 / opacity);
         let bounds = self.fx_bounds(items.clone()).expand(1.0);
         let end = (self.clip, self.alpha);
         let Some(region) = self.region(bounds, 1.0, items, 0.0) else {

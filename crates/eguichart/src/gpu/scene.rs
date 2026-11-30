@@ -1025,6 +1025,9 @@ pub(super) struct Compiler<'a> {
     marker_records: std::collections::HashMap<u32, u32>,
     /// egui 字体图集的副本（着色文字第一次用到时取一次；内层 `None` = 没有字体图集）。
     font_atlas: Option<Option<Arc<egui::ColorImage>>>,
+    /// 动画中的效果组的组员表（[`super::anim`] 编译一组时设成 `Some`）：每个组员图元编译之前的
+    /// （组员下标, 每种实例数）。之后的实例按它分给各自组员的动画槽（§2.24）。
+    pub(super) member_marks: Option<Vec<(usize, [usize; 6])>>,
 }
 
 /// 矩形的去向。
@@ -1066,6 +1069,7 @@ impl<'a> Compiler<'a> {
             marker_paints: Vec::new(),
             marker_records: std::collections::HashMap::new(),
             font_atlas: None,
+            member_marks: None,
         }
     }
 

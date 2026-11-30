@@ -367,9 +367,13 @@ pub fn compile_with(
                     sc.fx_anim = false;
                     c.fx_extra = sc.data.fx_region_bounds();
                     c.fx_anim = true;
+                    // 组员表：每个实例属于哪个组员（遮罩内容与正式内容各一份），按组员的槽给记录（§2.24：
+                    // 组员可以在不同的槽里，pathIn 的组员带各自的路径长度）。
+                    c.member_marks = Some(Vec::new());
                     c.effect_group(fx, &group);
                     c.drain();
                     c.end_prim();
+                    let marks = c.member_marks.take().unwrap_or_default();
                     c.fx_anim = false;
                     c.fx_extra = egui::Rect::NOTHING;
                     let after = counts(&c.data);
@@ -378,32 +382,19 @@ pub fn compile_with(
                     if !ok {
                         ad.fallbacks += 1;
                     }
-                    let s = &ir.slots[m.slot as usize];
-                    let rec: Rec = [
-                        s.delay,
-                        s.duration.max(0.0),
-                        s.easing as f32,
-                        s.fx as u32 as f32,
-                        s.alpha[0],
-                        s.alpha[1],
-                        s.frac[0],
-                        s.frac[1],
-                        s.lo,
-                        s.hi,
-                        0.0,
-                        0.0,
-                    ];
+                    let first = members.iter().position(|x| x.slot == m.slot).unwrap_or(0);
                     for k in 0..KINDS {
                         if ok {
                             ad.from[k].extend_from_slice(words(&sc.data, k, 0..got[k]));
                         } else {
                             let w = words(&c.data, k, before[k]..after[k]).to_vec();
                             ad.from[k].extend(w);
+                            ad.recs[k]
+                                .extend(std::iter::repeat_n(STATIC_REC, after[k] - before[k]));
+                            continue;
                         }
-                        ad.recs[k].extend(std::iter::repeat_n(
-                            if ok { rec } else { STATIC_REC },
-                            after[k] - before[k],
-                        ));
+                        let owners = member_owners(&marks, k, before[k]..after[k], first);
+                        member_recs(&mut ad.recs[k], &owners, members, ir, &c.data, k, before[k]);
                     }
                     ad.fx_groups += 1;
                 }
@@ -615,6 +606,84 @@ fn push_static(ad: &mut AnimData, d: &GpuSceneData, before: [usize; KINDS]) {
 
 /// pathIn：这个图元的各个实例在路径上的起止长度。线段 / trail 按实例顺序累计（段与段之间的空隙——
 /// 虚线、断点——按直线距离计入）；网格顶点按面积上边线的 x → 长度表。
+/// 效果组里种类 `kind` 的实例 `range` 各属于哪个组员（组内下标）：按编译时的组员表
+/// （[`Compiler::member_marks`]，每个组员图元之前的每种实例数）分段；第一个标记之前的实例记成 `first`。
+/// 例：标记 [(0, [..,0,..]), (1, [..,3,..]), (0, [..,5,..])]、线段 0..8 → [0, 0, 0, 1, 1, 0, 0, 0]。
+fn member_owners(
+    marks: &[(usize, [usize; 6])],
+    kind: usize,
+    range: std::ops::Range<usize>,
+    first: usize,
+) -> Vec<usize> {
+    let mut owners = vec![first; range.len()];
+    for (j, (member, at)) in marks.iter().enumerate() {
+        let lo = at[kind].max(range.start);
+        let hi = marks
+            .get(j + 1)
+            .map_or(range.end, |x| x.1[kind])
+            .min(range.end);
+        for o in lo..hi.max(lo) {
+            owners[o - range.start] = *member;
+        }
+    }
+    owners
+}
+
+/// 按组员的动画槽给效果组的实例写记录（[`member_owners`] 的结果，从 `start` 起）：同一组员的一段实例
+/// 用它的槽；静止的组员用 [`STATIC_REC`]；pathIn 的组员按这一段实例算路径长度（[`path_s`]，起点 `s0`）。
+/// 例：owners [0, 0, 1]，组员 0 淡入、组员 1 静止 → 两条淡入记录 + 一条静止记录。
+fn member_recs(
+    recs: &mut Vec<Rec>,
+    owners: &[usize],
+    members: &[crate::animate::AnimItem],
+    ir: &AnimIr,
+    d: &GpuSceneData,
+    kind: usize,
+    start: usize,
+) {
+    let mut j = 0;
+    while j < owners.len() {
+        let who = owners[j];
+        let e = (j..owners.len())
+            .find(|&q| owners[q] != who)
+            .unwrap_or(owners.len());
+        let x = &members[who];
+        if x.slot == STATIC {
+            recs.extend(std::iter::repeat_n(STATIC_REC, e - j));
+            j = e;
+            continue;
+        }
+        let s = &ir.slots[x.slot as usize];
+        let base: Rec = [
+            s.delay,
+            s.duration.max(0.0),
+            s.easing as f32,
+            s.fx as u32 as f32,
+            s.alpha[0],
+            s.alpha[1],
+            s.frac[0],
+            s.frac[1],
+            s.lo,
+            s.hi,
+            0.0,
+            0.0,
+        ];
+        let path = if s.fx == FxKind::Path {
+            path_s(d, kind, start + j..start + e, x.s0, s)
+        } else {
+            Vec::new()
+        };
+        for q in 0..e - j {
+            let mut r = base;
+            if let Some(p) = path.get(q) {
+                r[10..12].copy_from_slice(p);
+            }
+            recs.push(r);
+        }
+        j = e;
+    }
+}
+
 fn path_s(
     d: &GpuSceneData,
     kind: usize,
