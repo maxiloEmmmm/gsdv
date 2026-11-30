@@ -67,6 +67,8 @@ struct Pipelines {
     map: HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// 动画插值的计算 pipeline 与它的 bind group 布局（[`anim`]）。
     anim_mix: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
+    /// 动画中按当前包围盒重算颜料记录的计算 pipeline 与 bind group 布局（`anim_paint.wgsl`，§2.22）。
+    anim_paint: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
     /// 交互状态的 bind group 布局（group 2；[`state`]）与没有状态的场景用的空 bind group。
     state_layout: Option<wgpu::BindGroupLayout>,
     null_state: Option<wgpu::BindGroup>,
@@ -470,7 +472,7 @@ impl ChartGpu {
         {
             return b.clone();
         }
-        let (bind, _) = paint::PaintTable::default().upload(self);
+        let (bind, _, _) = paint::PaintTable::default().upload(self, false);
         self.pipelines
             .lock()
             .unwrap_or_else(|e| e.into_inner())

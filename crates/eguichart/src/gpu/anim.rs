@@ -87,6 +87,8 @@ pub struct AnimData {
     pub fx_groups: usize,
     /// 动画中的像素场层（见 [`AnimBuffers::field_layers`]）。
     pub field_layers: Vec<(usize, [f32; 4], Arc<Vec<f32>>)>,
+    /// 每帧按当前包围盒重算的颜料记录（§2.22）。
+    pub(super) paint_anim: Vec<PaintEntry>,
 }
 
 fn counts(d: &GpuSceneData) -> [usize; KINDS] {
@@ -174,6 +176,89 @@ fn paint_change(from: &Prim, to: &Prim) -> Option<bool> {
     }
 }
 
+/// 重算颜料记录的 GPU 资源（[`AnimBuffers::paint`]）。
+struct PaintBuffers {
+    /// `cs_paint` pipeline。
+    pipeline: wgpu::ComputePipeline,
+    /// 参数（时间的位模式、条数）。
+    params: wgpu::Buffer,
+    /// 参数、条目、缓动 LUT、可写颜料表。
+    bind: wgpu::BindGroup,
+    /// 条数。
+    count: u32,
+}
+
+/// 动画中的一条颜料记录（`anim_paint.wgsl` 的 `Entry`）：每帧按插值后的参照包围盒重算记录几何。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct PaintEntry {
+    /// 延迟、时长、缓动行、模式（[`super::paint::anim_params`]）。
+    t: [f32; 4],
+    /// 起点参照包围盒（min.x, min.y, max.x, max.y）。
+    from_box: [f32; 4],
+    /// 终点参照包围盒。
+    to_box: [f32; 4],
+    /// 模式参数。
+    p: [f32; 4],
+    /// 记录号（x；其余补齐）。
+    rec_at: [u32; 4],
+}
+
+/// 着色图元 morph 时给它的颜料记录各建一条 [`PaintEntry`]（G 每帧按当前形状算渐变 / 图案原点；§2.22）：
+/// 终点记录从 `rec_to` 起按终点各块几何的颜料顺序排；颜料不同时起点记录在 `rec_from`，同样按当前包围盒重算
+/// （片元仍按进度混合两种颜料）。几何块数对不上、或颜料不随包围盒变（纯色）时不建。
+///
+/// 例：渐变柱 scaleInY → 1 条（起点包围盒高 0、终点是柱）；纯色柱 → 0 条。
+fn paint_entries(
+    ad: &mut AnimData,
+    it: &crate::animate::AnimItem,
+    s: &crate::animate::Slot,
+    rec_to: u32,
+    rec_from: Option<std::ops::Range<u32>>,
+) {
+    let (Some(Prim::Painted { parts: fp, .. }), Prim::Painted { parts: tp, .. }) =
+        (&it.from, &it.to)
+    else {
+        return;
+    };
+    if fp.len() != tp.len() {
+        return;
+    }
+    let rect = |r: egui::Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
+    let mut push = |rec: u32, fill: &crate::fill::GpuFill, a: egui::Rect, b: egui::Rect| {
+        if let Some((mode, p)) = super::paint::anim_params(fill)
+            && a != b
+        {
+            ad.paint_anim.push(PaintEntry {
+                t: [s.delay, s.duration.max(0.0), s.easing as f32, mode as f32],
+                from_box: rect(a),
+                to_box: rect(b),
+                p,
+                rec_at: [rec, 0, 0, 0],
+            });
+        }
+    };
+    // 终点记录：有颜料的块各一条，顺序与 `Compiler::painted` 建记录的顺序相同。
+    let mut rec = rec_to;
+    for (f, t) in fp.iter().zip(tp) {
+        if let Some(fill) = &t.fill {
+            push(rec, fill, f.bbox, t.bbox);
+            rec += 1;
+        }
+    }
+    if let Some(range) = rec_from {
+        let mut rec = range.start;
+        for (f, t) in fp.iter().zip(tp) {
+            if let Some(fill) = &f.fill
+                && rec < range.end
+            {
+                push(rec, fill, f.bbox, t.bbox);
+                rec += 1;
+            }
+        }
+    }
+}
+
 /// 起点实例的颜料号换成终点实例的（同一种颜料：不混合，按终点的参照包围盒着色）。
 fn copy_paint_words(
     from: &mut [u32],
@@ -236,6 +321,9 @@ pub fn compile_with(
         c.end_prim();
         c.set_state_tag(it.tag);
         let before = counts(&c.data);
+        let rec_before = c.data.paints.record_count();
+        // 起点颜料不同时记进同一张表的起点记录（[起, 止)）。
+        let mut from_recs = None;
         let shapes_before = c.data.shapes.len();
         if let Prim::Effect(fx) = &it.to {
             // 静止的效果组（阴影、透明组）：按原样编译。
@@ -375,7 +463,15 @@ pub fn compile_with(
                 if paints == Some(true) {
                     std::mem::swap(&mut sc.data.paints, &mut c.data.paints);
                 }
+                let from_rec0 = if paints == Some(true) {
+                    sc.data.paints.record_count()
+                } else {
+                    0
+                };
                 sc.prim(f);
+                if paints == Some(true) {
+                    from_recs = Some(from_rec0..sc.data.paints.record_count());
+                }
                 sc.drain();
                 if paints == Some(true) {
                     std::mem::swap(&mut sc.data.paints, &mut c.data.paints);
@@ -419,6 +515,9 @@ pub fn compile_with(
         }
         // 记录。
         let slot = (animated).then(|| &ir.slots[it.slot as usize]);
+        if let Some(s) = slot.filter(|_| from_ok) {
+            paint_entries(&mut ad, it, s, rec_before, from_recs.clone());
+        }
         for k in 0..KINDS {
             let path = match slot {
                 Some(s) if s.fx == FxKind::Path => {
@@ -477,6 +576,7 @@ pub fn compile_with(
     c.end_prim();
     let ids = c.ids.take().map(|t| t.kinds);
     let mut data = c.finish();
+    data.paint_storage = !ad.paint_anim.is_empty();
     if let Some(mut ids) = ids {
         // 收尾的网格不属于图元。
         for (k, n) in super::scene::kind_counts(&data).into_iter().enumerate() {
@@ -570,6 +670,8 @@ struct KindBuffers {
 /// 上传好的动画 buffer（随 [`GpuScene`] 共享）。
 pub struct AnimBuffers {
     kinds: [Option<KindBuffers>; KINDS],
+    /// 按当前包围盒重算颜料记录（§2.22；没有着色图元 morph 时 `None`）。
+    paint: Option<PaintBuffers>,
     pipeline: wgpu::ComputePipeline,
     pipelines: [wgpu::RenderPipeline; KINDS],
     /// 派发记录：（已确认画出的毫秒数，这一帧已录制的（毫秒数，帧号））。
@@ -681,6 +783,74 @@ impl ChartGpu {
                 cache: None,
             });
         p.anim_mix = Some((pipeline.clone(), layout.clone()));
+        (pipeline, layout)
+    }
+
+    /// 动画中重算颜料记录的计算 pipeline（`anim_paint.wgsl`）与 bind group 布局：参数、条目、缓动 LUT、
+    /// 颜料表（RGBA32F 存储纹理，只写）。
+    ///
+    /// 例：第一次调用编译 pipeline，之后返回缓存的克隆。
+    fn anim_paint(&self) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+        let mut p = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(x) = &p.anim_paint {
+            return x.clone();
+        }
+        let buffer = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let layout = self
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("eguichart anim paint"),
+                entries: &[
+                    buffer(0, wgpu::BufferBindingType::Uniform),
+                    buffer(1, read),
+                    buffer(2, read),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba32Float,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("eguichart anim paint"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("anim_paint.wgsl").into()),
+            });
+        let groups = [Some(&layout)];
+        let pl = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("eguichart anim paint"),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            });
+        let pipeline = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("eguichart anim paint"),
+                layout: Some(&pl),
+                module: &module,
+                entry_point: Some("cs_paint"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        p.anim_paint = Some((pipeline.clone(), layout.clone()));
         (pipeline, layout)
     }
 
@@ -843,9 +1013,56 @@ pub fn upload_with_state(
             base,
         });
     }
+    let paint = match (&scene.paint_table, anim.paint_anim.is_empty()) {
+        (Some(table), false) => {
+            let (pipeline, layout) = gpu.anim_paint();
+            let entries = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("eguichart anim paint entries"),
+                contents: bytemuck::cast_slice(&anim.paint_anim),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let count = anim.paint_anim.len() as u32;
+            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("eguichart anim paint params"),
+                contents: bytemuck::cast_slice(&[0u32, count, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("eguichart anim paint"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: entries.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: lut_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(table),
+                    },
+                ],
+            });
+            bytes += entries.size() + params.size();
+            Some(PaintBuffers {
+                pipeline,
+                params,
+                bind,
+                count,
+            })
+        }
+        _ => None,
+    };
     scene.bytes += bytes;
     scene.anim = Some(AnimBuffers {
         kinds,
+        paint,
         pipeline,
         pipelines: [
             gpu.pipeline_anim(PipelineKind::Mesh),
@@ -902,6 +1119,18 @@ impl AnimBuffers {
             queue.write_buffer(&k.params, 0, bytemuck::bytes_of(&p));
             pass.set_bind_group(0, &k.bind, &[]);
             let groups = k.count.div_ceil(64);
+            pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+        }
+        // 着色图元的颜料记录按这一帧的包围盒重算（之后的渲染 pass 取样颜料表）。
+        if let Some(pb) = &self.paint {
+            queue.write_buffer(
+                &pb.params,
+                0,
+                bytemuck::cast_slice(&[ms.to_bits(), pb.count]),
+            );
+            pass.set_pipeline(&pb.pipeline);
+            pass.set_bind_group(0, &pb.bind, &[]);
+            let groups = pb.count.div_ceil(64);
             pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
         }
         true

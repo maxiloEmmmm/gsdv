@@ -507,6 +507,8 @@ pub enum SceneLayer {
 /// 后台编译好的 CPU 侧数据（还没上传）。
 #[derive(Default)]
 pub struct GpuSceneData {
+    /// 颜料表要能被计算着色器写（动画编译发现着色图元 morph 时设，§2.22）。
+    pub(super) paint_storage: bool,
     pub(super) points: Vec<PointInstance>,
     pub(super) segments: Vec<SegmentInstance>,
     pub(super) rects: Vec<RectInstance>,
@@ -1760,6 +1762,8 @@ pub struct GpuScene {
     view_layout: wgpu::BindGroupLayout,
     /// 颜料表（group 1）。
     paint_bind: wgpu::BindGroup,
+    /// 可写的颜料表视图（动画中按当前包围盒重算记录，§2.22；只有动画场景里有着色图元 morph 时才有）。
+    pub(super) paint_table: Option<wgpu::TextureView>,
     /// 颜料统计。
     pub paint_stats: super::paint::PaintStats,
     pipelines: [wgpu::RenderPipeline; 8],
@@ -2039,10 +2043,10 @@ impl GpuScene {
         let view_layout = gpu.view_layout();
         let views = Mutex::new(vec![ViewSlot::new(device, &view_layout)]);
         let paint_stats = data.paints.stats();
-        let (paint_bind, paint_bytes) = if data.paints.is_empty() {
-            (gpu.empty_paint_bind_group(), 0)
+        let (paint_bind, paint_bytes, paint_table) = if data.paints.is_empty() {
+            (gpu.empty_paint_bind_group(), 0, None)
         } else {
-            data.paints.upload(gpu)
+            data.paints.upload(gpu, data.paint_storage)
         };
         let (cache_uniform, cache_bind) = gpu.view_bind_group(ViewUniform::identity([1.0; 2], 1.0));
         let fields: Vec<super::field::GpuField> = data
@@ -2181,6 +2185,7 @@ impl GpuScene {
             views,
             view_layout,
             paint_bind,
+            paint_table,
             paint_stats,
             pipelines: [
                 gpu.pipeline(PipelineKind::Mesh),
