@@ -2337,9 +2337,13 @@ fn prepare_view(
             // 数组值字段展开出来的 `y.0`、`y.1` 在标题里收回成 `y`。
             // G2 只用第一个 mark 的通道字段作标题（plot.ts "Use the fields of the first channel"）：
             // 后面的 mark（groupY 的 `min of x` 等）不追加。
-            let first_mark = g.title_mark.is_none_or(|tm| tm == mi);
-            if let Some(f) = c.field.as_ref().filter(|_| first_mark) {
+            // 第一个 mark 的通道没有字段（表达式、常量数组）时，坐标轴就没有标题——不往后找有
+            // 字段的 mark（incomeLinkAnnotation：前面的 link 用表达式，散点的 `m` / `f` 不当标题）。
+            if g.title_mark.is_none() {
                 g.title_mark = Some(mi);
+            }
+            let first_mark = g.title_mark == Some(mi);
+            if let Some(f) = c.field.as_ref().filter(|_| first_mark) {
                 let base: Arc<str> = match f.rsplit_once('.') {
                     Some((head, tail))
                         if tail.chars().all(|ch| ch.is_ascii_digit()) && !head.is_empty() =>
