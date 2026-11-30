@@ -9,6 +9,7 @@ use crate::plan::{CompKind, Hit, Plan, ViewPlan};
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::collections::HashSet;
 use std::sync::Arc;
+use termchart::component::viewport::{self, Grab};
 use termchart::interaction::{Input, Key};
 use termchart::model::Element;
 use termchart::opts::Opt;
@@ -246,30 +247,30 @@ fn widget_window(plan: &Plan, p: Pos2, wheel: Option<i8>) -> Option<Action> {
                 ((b.max.y - p.y) / b.height().max(1.0)) as f64
             };
             let (a, bb) = c.window;
-            let d = bb - a;
-            let (na, nb) = match wheel {
-                Some(delta) => {
-                    let f = if delta > 0 { 0.8 } else { 1.25 };
-                    let cen = (a + bb) / 2.0;
-                    let half = (d / 2.0 * f).max(0.01);
-                    ((cen - half).max(0.0), (cen + half).min(1.0))
-                }
+            let next = match wheel {
+                Some(delta) => viewport::zoom_center(
+                    c.window,
+                    viewport::zoom_factor(delta > 0),
+                    0.01,
+                    f64::INFINITY,
+                ),
                 None => {
+                    // 手柄 8px 内按下算抓住手柄。
                     let near = |v: f64| {
                         (v - t).abs() * f64::from(if horizontal { b.width() } else { b.height() })
                             <= 8.0
                     };
-                    if c.kind == CompKind::Slider && near(a) {
-                        (t.min(bb - 0.01).max(0.0), bb)
+                    let grab = if c.kind == CompKind::Slider && near(a) {
+                        Grab::Start
                     } else if c.kind == CompKind::Slider && near(bb) {
-                        (a, t.max(a + 0.01).min(1.0))
+                        Grab::End
                     } else {
-                        let na = (t - d / 2.0).clamp(0.0, 1.0 - d);
-                        (na, na + d)
-                    }
+                        Grab::Window
+                    };
+                    viewport::drag_track(c.window, t, grab, 0.01)
                 }
             };
-            let w = (na > 1e-9 || nb < 1.0 - 1e-9).then_some((na, nb));
+            let w = viewport::visible(next, 1e-9);
             return Some(if c.channel == "x" {
                 Action::ViewportX(vi, w)
             } else {
@@ -452,7 +453,7 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     let (cx, cy) = current(state, vi);
                     let span = |c: (f64, f64), u: f64, v: f64| {
                         let (lo, hi) = (u.min(v).clamp(0.0, 1.0), u.max(v).clamp(0.0, 1.0));
-                        (c.0 + (c.1 - c.0) * lo, c.0 + (c.1 - c.0) * hi)
+                        viewport::compose(Some(c), lo, hi)
                     };
                     let (ux, vx, uy, vy) = if view.kind.transposed {
                         (na.1, nb.1, na.0, nb.0)
@@ -480,12 +481,12 @@ pub fn handle(plan: &Plan, state: &ChartState, input: Input) -> Vec<Action> {
                     let view = &plan.views[vi];
                     let n = view.coord.invert((f64::from(p.x), f64::from(p.y)));
                     let at = if view.kind.transposed { 1.0 - n.1 } else { n.0 };
-                    let (a, b) = current(state, vi).0;
-                    let f = if delta > 0 { 0.8 } else { 1.25 };
-                    let c = a + (b - a) * at.clamp(0.0, 1.0);
-                    let (na, nb) = ((c - (c - a) * f).max(0.0), (c + (b - c) * f).min(1.0));
-                    let w = (na > 1e-9 || nb < 1.0 - 1e-9).then_some((na, nb));
-                    out.push(Action::ViewportX(vi, w));
+                    let next = viewport::zoom_about(
+                        current(state, vi).0,
+                        at,
+                        viewport::zoom_factor(delta > 0),
+                    );
+                    out.push(Action::ViewportX(vi, viewport::visible(next, 1e-9)));
                 }
             }
         }
@@ -604,15 +605,13 @@ fn keyboard(plan: &Plan, state: &ChartState, k: Key, out: &mut Vec<Action>) {
             }
         }
         Key::ZoomIn | Key::ZoomOut => {
-            let (a, b) = current(state, 0).0;
-            let c = (a + b) / 2.0;
-            let f = if k == Key::ZoomIn { 0.8 } else { 1.25 };
-            let half = ((b - a) / 2.0 * f).clamp(0.01, 0.5);
-            let w = ((c - half).max(0.0), (c + half).min(1.0));
-            out.push(Action::ViewportX(
-                0,
-                (w.0 > 1e-9 || w.1 < 1.0 - 1e-9).then_some(w),
-            ));
+            let w = viewport::zoom_center(
+                current(state, 0).0,
+                viewport::zoom_factor(k == Key::ZoomIn),
+                0.01,
+                0.5,
+            );
+            out.push(Action::ViewportX(0, viewport::visible(w, 1e-9)));
         }
     }
 }

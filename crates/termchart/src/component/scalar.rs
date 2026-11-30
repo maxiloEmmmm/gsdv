@@ -1,0 +1,88 @@
+//! 组件几何的数值类型。
+//!
+//! 为什么是泛型而不是统一 `f64`：终端后端按整数格计算（`bh / 2` 是整数除法），egui 按 `f32`
+//! 逐步舍入。统一成 `f64` 再转回会让 egui 的中间结果多出精度、终端的除法变成浮点除法，
+//! 像素 / 字符格就不再逐字节一致。每个后端用自己的原生类型实例化同一套算法即可。
+
+use std::ops::{Add, Mul, Sub};
+
+/// 组件几何用的数值：`i32`（字符格）、`f32`（egui 像素）、`f64`（矢量输出）。
+pub trait Scalar:
+    Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self>
+{
+    /// 零。例：`i32::zero() -> 0`
+    fn zero() -> Self;
+    /// 从计数换算。例：`f32::from_count(3) -> 3.0`
+    fn from_count(n: usize) -> Self;
+    /// 一半（整数向零取整）。例：`7i32.half() -> 3`，`7.0f32.half() -> 3.5`
+    fn half(self) -> Self;
+    /// 较大者（浮点按 `f32::max` 的 NaN 规则）。例：`2.max_of(3) -> 3`
+    fn max_of(self, other: Self) -> Self;
+    /// 较小者。例：`2.min_of(3) -> 2`
+    fn min_of(self, other: Self) -> Self;
+    /// 夹到 `[lo, hi]`（要求 `lo <= hi`）。例：`5.clamp_to(0, 3) -> 3`
+    fn clamp_to(self, lo: Self, hi: Self) -> Self;
+}
+
+impl Scalar for i32 {
+    fn zero() -> Self {
+        0
+    }
+    fn from_count(n: usize) -> Self {
+        n as i32
+    }
+    fn half(self) -> Self {
+        self / 2
+    }
+    fn max_of(self, other: Self) -> Self {
+        self.max(other)
+    }
+    fn min_of(self, other: Self) -> Self {
+        self.min(other)
+    }
+    fn clamp_to(self, lo: Self, hi: Self) -> Self {
+        self.clamp(lo, hi)
+    }
+}
+
+impl Scalar for f32 {
+    fn zero() -> Self {
+        0.0
+    }
+    fn from_count(n: usize) -> Self {
+        n as f32
+    }
+    fn half(self) -> Self {
+        self / 2.0
+    }
+    fn max_of(self, other: Self) -> Self {
+        self.max(other)
+    }
+    fn min_of(self, other: Self) -> Self {
+        self.min(other)
+    }
+    fn clamp_to(self, lo: Self, hi: Self) -> Self {
+        self.clamp(lo, hi)
+    }
+}
+
+impl Scalar for f64 {
+    fn zero() -> Self {
+        0.0
+    }
+    fn from_count(n: usize) -> Self {
+        n as f64
+    }
+    fn half(self) -> Self {
+        self / 2.0
+    }
+    fn max_of(self, other: Self) -> Self {
+        self.max(other)
+    }
+    fn min_of(self, other: Self) -> Self {
+        self.min(other)
+    }
+    fn clamp_to(self, lo: Self, hi: Self) -> Self {
+        self.clamp(lo, hi)
+    }
+}

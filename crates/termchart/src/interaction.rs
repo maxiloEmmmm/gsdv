@@ -9,6 +9,7 @@
 //! sliderWheel（滚轮缩放 x）、以及终端扩展的 keyboard（方向键在图元间移动焦点）。
 //! elementPointMove、elementHoverScale、chartIndex、fisheye 在 [`crate::pointer`]。
 
+use crate::component::viewport::{self, Grab};
 use crate::layout::Plan;
 use crate::model::Element;
 use crate::opts::Opt;
@@ -127,34 +128,34 @@ fn widget_action(plan: &Plan, x: u16, y: u16, wheel: Option<i32>) -> Option<Acti
             let len = f64::from(len.max(1));
             let t = (f64::from(at) + 0.5) / len;
             let (a, b) = wdg.window;
-            let d = b - a;
-            let (na, nb) = match wheel {
-                Some(delta) => {
-                    let factor = if delta > 0 { 0.8 } else { 1.25 };
-                    let c = (a + b) / 2.0;
-                    let half = (d / 2.0 * factor).max(0.01);
-                    ((c - half).max(0.0), (c + half).min(1.0))
-                }
+            let next = match wheel {
+                Some(delta) => viewport::zoom_center(
+                    wdg.window,
+                    viewport::zoom_factor(delta > 0),
+                    0.01,
+                    f64::INFINITY,
+                ),
                 None => {
+                    // 手柄占一格：按下处与手柄所在格相差不到一格就算抓住手柄。
                     let cell = |v: f64| (v * len).floor();
                     let here = f64::from(at);
-                    if wdg.slider && (here - cell(a)).abs() <= 1.0 {
-                        (t.min(b - 0.02).max(0.0), b)
+                    let grab = if wdg.slider && (here - cell(a)).abs() <= 1.0 {
+                        Grab::Start
                     } else if wdg.slider && (here - cell(b) + 1.0).abs() <= 1.0 {
-                        (a, t.max(a + 0.02).min(1.0))
+                        Grab::End
                     } else {
-                        let na = (t - d / 2.0).clamp(0.0, 1.0 - d);
-                        (na, na + d)
-                    }
+                        Grab::Window
+                    };
+                    viewport::drag_track(wdg.window, t, grab, 0.02)
                 }
             };
             // 竖向控件从上往下画，y 通道的值从下往上：翻回数据方向。
-            let (na, nb) = if wdg.reversed {
-                (1.0 - nb, 1.0 - na)
+            let next = if wdg.reversed {
+                viewport::flip(next)
             } else {
-                (na, nb)
+                next
             };
-            let window = (na > 1e-9 || nb < 1.0 - 1e-9).then_some((na, nb));
+            let window = viewport::visible(next, 1e-9);
             return Some(if wdg.channel == "x" {
                 Action::ViewportX(vi, window)
             } else {
@@ -314,22 +315,9 @@ pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) ->
                 let view = &plan.views[vi];
                 let (px, _, pw, _) = view.plot;
                 let focus = ((f64::from(x) - px) / pw).clamp(0.0, 1.0);
-                let (a, b) = state.viewport_x.get(&vi).copied().unwrap_or((0.0, 1.0));
-                let factor = if delta > 0 { 0.8 } else { 1.25 };
-                let center = a + (b - a) * focus;
-                let (na, nb) = (
-                    center - (center - a) * factor,
-                    center + (b - center) * factor,
-                );
-                let (na, nb) = (na.max(0.0), nb.min(1.0));
-                out.push(Action::ViewportX(
-                    vi,
-                    if na <= 0.0 && nb >= 1.0 {
-                        None
-                    } else {
-                        Some((na, nb))
-                    },
-                ));
+                let cur = state.viewport_x.get(&vi).copied().unwrap_or(viewport::FULL);
+                let next = viewport::zoom_about(cur, focus, viewport::zoom_factor(delta > 0));
+                out.push(Action::ViewportX(vi, viewport::visible(next, 0.0)));
             }
         }
         Input::Key(key) => out.extend(keyboard(plan, state, key)),
@@ -375,18 +363,14 @@ fn brush_actions(plan: &Plan, vi: usize, kind: &str, a: (u16, u16), b: (u16, u16
     let (y0, y1) = (ny(a.1.min(b.1)), ny(a.1.max(b.1) + 1));
     if kind.ends_with("Filter") {
         let mut out = Vec::new();
-        let compose = |cur: Option<(f64, f64)>, lo: f64, hi: f64| {
-            let (ca, cb) = cur.unwrap_or((0.0, 1.0));
-            (ca + (cb - ca) * lo, ca + (cb - ca) * hi)
-        };
         if kind != "brushYFilter" && x1 - x0 > 0.01 {
-            out.push(Action::ViewportX(vi, Some(compose(None, x0, x1))));
+            out.push(Action::ViewportX(vi, Some(viewport::compose(None, x0, x1))));
         }
         if kind != "brushXFilter" && y1 - y0 > 0.01 {
             // y 轴值域是 [1,0]：屏幕上方是大值。
             out.push(Action::ViewportY(
                 vi,
-                Some(compose(None, 1.0 - y1, 1.0 - y0)),
+                Some(viewport::compose(None, 1.0 - y1, 1.0 - y0)),
             ));
         }
         out
@@ -482,18 +466,15 @@ fn keyboard(plan: &Plan, state: &ChartState, key: Key) -> Vec<Action> {
         }
         Key::ZoomIn | Key::ZoomOut => {
             let vi = current.map_or(0, |i| order[i].view);
-            let (a, b) = state.viewport_x.get(&vi).copied().unwrap_or((0.0, 1.0));
-            let c = (a + b) / 2.0;
-            let half = (b - a) / 2.0 * if key == Key::ZoomIn { 0.8 } else { 1.25 };
-            let (na, nb) = ((c - half).max(0.0), (c + half).min(1.0));
-            vec![Action::ViewportX(
-                vi,
-                if na <= 0.0 && nb >= 1.0 {
-                    None
-                } else {
-                    Some((na, nb))
-                },
-            )]
+            let cur = state.viewport_x.get(&vi).copied().unwrap_or(viewport::FULL);
+            // 键盘缩放不限半宽（与滚轮在控件上不同）：上下界取无穷，clamp 不改变值。
+            let next = viewport::zoom_center(
+                cur,
+                viewport::zoom_factor(key == Key::ZoomIn),
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+            );
+            vec![Action::ViewportX(vi, viewport::visible(next, 0.0))]
         }
     }
 }

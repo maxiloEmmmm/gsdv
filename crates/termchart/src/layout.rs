@@ -4,6 +4,7 @@
 
 use crate::canvas::Resolution;
 use crate::color::Rgb;
+use crate::component::viewport;
 use crate::coord::{CoordKind, Coordinate};
 use crate::data::{Row, Table, Value};
 use crate::expr::{Expr, RowScope};
@@ -221,22 +222,14 @@ pub fn viewport(
         && !crate::coord::parse(view.opts.get("coordinate"))
             .1
             .transposed;
-    let domain = |a: f64, b: f64| if flip { (1.0 - b, 1.0 - a) } else { (a, b) };
     if let Some(o) = widget_opts(view, "slider", channel) {
         let v = o.get("values").arr();
         if let [a, b] = v {
-            let (a, b) = (a.num()?, b.num()?);
-            let (a, b) = (a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0));
-            return (b > a && (a > 0.0 || b < 1.0)).then(|| domain(a, b));
+            return viewport::slider_initial(a.num()?, b.num()?, flip);
         }
     }
     if let Some(o) = widget_opts(view, "scrollbar", channel) {
-        let ratio = o.get("ratio").num().unwrap_or(0.5).clamp(0.01, 1.0);
-        // G2 Scrollbar 的初始值：range 正向为 0、反向（y）为 1——都是定义域的起点。
-        let default = if flip { 1.0 } else { 0.0 };
-        let value = o.get("value").num().unwrap_or(default).clamp(0.0, 1.0);
-        let a = value * (1.0 - ratio);
-        return (ratio < 1.0).then(|| domain(a, a + ratio));
+        return viewport::scrollbar_initial(o.get("ratio").num(), o.get("value").num(), flip);
     }
     None
 }
