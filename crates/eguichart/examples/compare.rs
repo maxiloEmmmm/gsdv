@@ -199,6 +199,14 @@ const DEVIATIONS: &[(&str, &str)] = &[
         "paragraphText",
         "快照的 node-canvas 退回衬线字体、行距 1.8 倍字号，我们按浏览器 1.2 倍",
     ),
+    (
+        "incomeLinkAnnotation",
+        "坐标轴标题取第一个有字段的 mark（G2 只看第一个 mark，常量 link 在前时没有标题）",
+    ),
+    (
+        "browserImageTrending",
+        "坐标轴标题取第一个有字段的 mark；快照环境不加载图片，我们画图片占位框",
+    ),
 ];
 
 /// 快照的偏差原因：名字匹配 `DEVIATIONS` 的前缀时返回原因。
