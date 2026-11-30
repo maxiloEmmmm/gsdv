@@ -1,0 +1,10 @@
+[package]
+name = "vizshape"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "与后端无关的可视化图元层（只依赖 std）：几何 IR（形状、折线、箭头、文字块）、文字度量接口、颜色与样式。"
+keywords = ["visualization", "geometry", "ir", "diagram", "chart"]
+categories = ["visualization"]
+
+[dependencies]

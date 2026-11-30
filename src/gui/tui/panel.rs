@@ -439,7 +439,7 @@ impl PanelView {
         &mut self,
         workbench: &str,
         id: u64,
-        result: Result<Box<termdiagram::TermDiagram>, String>,
+        result: Result<Box<::diagram::term::TermDiagram>, String>,
     ) -> bool {
         self.markdown
             .get_mut(workbench)

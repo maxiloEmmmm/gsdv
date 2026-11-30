@@ -1,8 +1,8 @@
 use super::*;
 use eframe::egui::{Color32, Pos2, Rect, Shape, pos2};
-use termdiagram::geom::{self as g, Prim, Role, ShapeKind};
-use termdiagram::metrics::Metrics;
-use termdiagram::outline::{distance_to_outline, node_outline};
+use eguidiagram::outline::{distance_to_outline, node_outline};
+use vizshape::geom::{self as g, Prim, Role, ShapeKind};
+use vizshape::metrics::Metrics;
 
 /// 跑一帧（丢掉纹理增量）。
 fn run(ctx: &egui::Context, f: impl FnMut(&mut egui::Ui)) {
@@ -19,7 +19,7 @@ fn ctx_with_fonts() -> egui::Context {
 
 const FLOW: &str = "flowchart TD\n  A([Start]) --> B{Valid?}\n  B -->|yes| C[(Store)]\n  B -->|no| D{{Retry}}\n  D -.-> A\n  C ==> E((Done))\n  subgraph S [Storage]\n    C\n  end";
 
-fn node_shapes(geom: &Geometry) -> Vec<(g::Rect, g::NodeShape)> {
+fn node_shapes(geom: &Geometry) -> Vec<(g::Rect, g::Symbol)> {
     geom.prims
         .iter()
         .filter_map(|prim| match prim {
@@ -81,7 +81,7 @@ fn gui_metrics_measure_real_glyphs() {
     let narrow = m.text_width("iiii", g::Font::default());
     let wide = m.text_width("WWWW", g::Font::default());
     assert!(wide > narrow * 1.5, "{narrow} vs {wide}");
-    assert!(!m.spacing().grid);
+    assert!(!m.grid());
 }
 
 #[test]

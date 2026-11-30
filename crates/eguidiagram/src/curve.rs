@@ -2,7 +2,7 @@
 //! （mermaid 用 d3 画边）：`basis` 是均匀三次 B 样条，起止于首尾点。
 
 use egui::{Pos2, pos2};
-use termdiagram::geom::Curve;
+use vizshape::geom::Curve;
 
 /// 每段贝塞尔采样的点数。
 const STEPS: usize = 8;

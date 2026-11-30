@@ -330,7 +330,7 @@ impl ChartBlocks {
     pub(super) fn apply_diagram_built(
         &mut self,
         id: u64,
-        result: Result<Box<termdiagram::TermDiagram>, String>,
+        result: Result<Box<::diagram::term::TermDiagram>, String>,
     ) -> bool {
         let applied = self.diagrams.apply_built(id, result);
         if applied {

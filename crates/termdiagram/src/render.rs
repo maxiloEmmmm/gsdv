@@ -4,11 +4,11 @@
 //! 穿过子图边框处变成 `┼`；斜边形状（菱形、平行四边形、梯形）用 `╱╲` 近似；文字最后画，
 //! 盖住线。
 
-use crate::geom::{Align, Geometry, LineKind, Marker, NodeShape, Paint, Point, Prim, ShapeKind};
 use crate::grid::{Grid, LineStyle, Pen, attr, dir};
-use crate::style::Rgb;
-use crate::text::Label;
 use unicode_width::UnicodeWidthStr;
+use vizshape::geom::{Align, Geometry, LineKind, Marker, Paint, Point, Prim, ShapeKind, Symbol};
+use vizshape::style::Rgb;
+use vizshape::text::Label;
 
 /// 终端配色。文字默认用终端前景色，线条用中间调，深浅背景都看得清。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,12 +100,12 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
                 if stroke.kind == LineKind::Invisible || points.len() < 2 {
                     continue;
                 }
-                let is_msg = matches!(role, crate::geom::Role::Message(_));
+                let is_msg = matches!(role, vizshape::geom::Role::Message(_));
                 let default = if is_msg {
                     theme.message
-                } else if matches!(role, crate::geom::Role::Lifeline(_)) {
+                } else if matches!(role, vizshape::geom::Role::Lifeline(_)) {
                     theme.lifeline
-                } else if matches!(role, crate::geom::Role::Fragment(_)) {
+                } else if matches!(role, vizshape::geom::Role::Fragment(_)) {
                     theme.fragment
                 } else {
                     theme.edge
@@ -130,9 +130,9 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
             } => {
                 let r = CellRect::from(rect);
                 let fg = color.or(match role {
-                    crate::geom::Role::Cluster(_) => Some(theme.cluster_title),
-                    crate::geom::Role::EdgeLabel(_) => theme.edge_label,
-                    crate::geom::Role::Fragment(_) => Some(theme.fragment),
+                    vizshape::geom::Role::Cluster(_) => Some(theme.cluster_title),
+                    vizshape::geom::Role::EdgeLabel(_) => theme.edge_label,
+                    vizshape::geom::Role::Fragment(_) => Some(theme.fragment),
                     _ => theme.text,
                 });
                 if *background {
@@ -177,8 +177,8 @@ struct CellRect {
     h: i64,
 }
 
-impl From<&crate::geom::Rect> for CellRect {
-    fn from(r: &crate::geom::Rect) -> CellRect {
+impl From<&vizshape::geom::Rect> for CellRect {
+    fn from(r: &vizshape::geom::Rect) -> CellRect {
         let x = r.x.round() as i64;
         let y = r.y.round() as i64;
         CellRect {
@@ -312,7 +312,7 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
 
 fn fill_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, fill: Rgb) {
     match kind {
-        ShapeKind::Node(NodeShape::Diamond | NodeShape::Hexagon) => {
+        ShapeKind::Node(Symbol::Diamond | Symbol::Hexagon) => {
             let half = (r.h - 1) / 2;
             for y in r.y..r.y + r.h {
                 let ind = ((y - r.y) - half).abs().min(half);
@@ -339,8 +339,8 @@ fn draw_actor(g: &mut Grid, r: CellRect, fg: Option<Rgb>) {
     }
 }
 
-fn draw_node(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line: LineStyle) {
-    use NodeShape::*;
+fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: LineStyle) {
+    use Symbol::*;
     let p = pen(fg);
     let (x, y, w, h, rr, b) = (r.x, r.y, r.w, r.h, r.r(), r.b());
     let round = if line == LineStyle::Light {
@@ -497,13 +497,13 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line:
 }
 
 /// 菱形（`<` `>` 尖角）与六边形（`{` `}`）：上下边向内缩，越靠近中间越宽。
-fn draw_pointy(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line: LineStyle) {
+fn draw_pointy(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: LineStyle) {
     let p = pen(fg);
     let half = (r.h - 1) / 2;
     let mid_odd = r.h % 2 == 1;
     for row in 0..r.h {
         let yy = r.y + row;
-        let ind = if shape == NodeShape::Diamond {
+        let ind = if shape == Symbol::Diamond {
             (row - half).abs().min(half)
         } else if row == 0 || row == r.h - 1 {
             1
@@ -522,7 +522,7 @@ fn draw_pointy(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, lin
             g.put(rr, yy, b, p);
             continue;
         }
-        let (a, b) = if shape == NodeShape::Diamond {
+        let (a, b) = if shape == Symbol::Diamond {
             if mid_odd && row == half {
                 ('<', '>')
             } else if row < half || (!mid_odd && row == half) {
@@ -541,8 +541,8 @@ fn draw_pointy(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, lin
 }
 
 /// 平行四边形与梯形：左右边用斜线，每行错开一格。
-fn draw_slanted(g: &mut Grid, r: CellRect, shape: NodeShape, fg: Option<Rgb>, line: LineStyle) {
-    use NodeShape::*;
+fn draw_slanted(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: LineStyle) {
+    use Symbol::*;
     let p = pen(fg);
     let n = r.h - 1;
     for row in 0..r.h {
@@ -855,7 +855,7 @@ fn marker_glyph(marker: Marker, travel: u8) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{Rect, Role, Stroke};
+    use vizshape::geom::{Rect, Role, Stroke};
 
     #[test]
     fn edge_from_box_bottom_joins_border_and_ends_in_arrow() {
@@ -865,7 +865,7 @@ mod tests {
             prims: vec![
                 Prim::Shape {
                     rect: Rect::new(0.0, 0.0, 7.0, 3.0),
-                    kind: ShapeKind::Node(NodeShape::Rect),
+                    kind: ShapeKind::Node(Symbol::Rect),
                     paint: Paint::default(),
                     role: Role::Node(0),
                 },
@@ -892,7 +892,7 @@ mod tests {
             height: 3.0,
             prims: vec![Prim::Shape {
                 rect: Rect::new(0.0, 0.0, 8.0, 3.0),
-                kind: ShapeKind::Node(NodeShape::Diamond),
+                kind: ShapeKind::Node(Symbol::Diamond),
                 paint: Paint::default(),
                 role: Role::Node(0),
             }],
