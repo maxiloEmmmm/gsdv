@@ -341,6 +341,15 @@ fn arrow_glyph(from: (f64, f64), to: (f64, f64), aspect: f64) -> char {
     }
 }
 
+/// mark 数据上 venn 变换的 `padding`（px，没有时 0；prepare 抄在 `_vennPadding`）。
+/// 例：`data: {transform: [{type: 'venn', padding: 10}]}` → 10。
+fn venn_padding(mark: &Opt) -> f64 {
+    mark.get("_vennPadding")
+        .num()
+        .filter(|p| p.is_finite() && *p > 0.0)
+        .unwrap_or(0.0)
+}
+
 /// 路径（G2 path）：`d` 通道是 SVG 路径。
 pub struct PathMark;
 
@@ -376,10 +385,16 @@ impl Mark for PathMark {
         };
         // 并集按等比缩放适配到绘图区（视觉空间：纵向除以宽高比）。
         let c = ctx.coord;
-        let (vw, vh) = (c.width, c.height / c.aspect);
+        // venn 变换的 `padding`（px）：G2 `scaleSolution` 先从绘图区四边各减去它再适配。
+        // 终端按一格 8 px 换算（视觉空间的单位是列宽）。
+        let pad = venn_padding(&ctx.state.opts) / if ctx.pixel { 1.0 } else { 8.0 };
+        let (vw, vh) = (
+            (c.width - 2.0 * pad).max(1e-9),
+            (c.height / c.aspect - 2.0 * pad).max(1e-9),
+        );
         let (bw, bh) = ((bx1 - bx0).max(1e-9), (by1 - by0).max(1e-9));
         let s = (vw / bw).min(vh / bh);
-        let (ox, oy) = ((vw - bw * s) / 2.0, (vh - bh * s) / 2.0);
+        let (ox, oy) = (pad + (vw - bw * s) / 2.0, pad + (vh - bh * s) / 2.0);
         let to_norm = |(x, y): (f64, f64)| {
             let cx = ox + (x - bx0) * s;
             let cy = (oy + (y - by0) * s) * c.aspect;

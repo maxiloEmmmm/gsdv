@@ -1889,6 +1889,18 @@ fn build_mark(
             channels.push(c);
         }
     }
+    // venn 数据变换的 `padding`（px）是绘图阶段的留白（G2 `scaleSolution`），数据节点下面就要删掉，
+    // 先抄到 mark 上给 path mark 用。
+    if let Some(pad) = mark_opts
+        .get("data")
+        .get("transform")
+        .arr()
+        .iter()
+        .find(|t| t.get("type").str() == Some("venn"))
+        .and_then(|t| t.get("padding").num())
+    {
+        mark_opts.obj_mut().set("_vennPadding", Opt::Num(pad));
+    }
     mark_opts.obj_mut().remove("data");
     let mut state = MarkState {
         index: (0..table.len() as u32).collect(),
