@@ -132,7 +132,9 @@ pub fn unmultiplied_stops(raw: &[(f32, [u8; 3], f64)]) -> Vec<(f32, Color32)> {
             if color(rgb0, a0).a() != color(rgb, a).a() && t > t0 {
                 for k in 1..STOP_SUBDIV {
                     let f = k as f32 / STOP_SUBDIV as f32;
-                    let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round() as u8;
+                    let l = |x: u8, y: u8| {
+                        (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round() as u8
+                    };
                     let c = [l(rgb0[0], rgb[0]), l(rgb0[1], rgb[1]), l(rgb0[2], rgb[2])];
                     out.push((t0 + (t - t0) * f, color(c, a0 + (a - a0) * f64::from(f))));
                 }

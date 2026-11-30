@@ -153,7 +153,9 @@ fn gpu_ten_million_points_density_and_line() {
             let (first, _) = perf::ui_frame(&ctx, &mut c, size, &state);
             firsts.push(accept + first);
             if kept.is_none() {
-                kept = Some((c, g, timings, prepare, relayout, coarse, build, accept, first));
+                kept = Some((
+                    c, g, timings, prepare, relayout, coarse, build, accept, first,
+                ));
             }
         }
         let (mut c, g, timings, prepare, relayout, coarse, build, accept, first) =
