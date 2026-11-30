@@ -634,7 +634,9 @@ pub fn paint(c: &Comp, canvas: &mut dyn Sink<'_>) {
             } else {
                 pos2(center.x, t.bbox.max.y)
             };
-            let anchor = if t.normal.y > 0.0 {
+            // 文字沿旋转方向离开轴：下方轴顺时针转（+）从起点往下写；逆时针转（`rotate(-90)`）
+            // 要以终点对齐起点，否则文字朝上写进绘图区、压在柱子上。上方轴相反。
+            let anchor = if (t.normal.y > 0.0) == (t.rotate > 0.0) {
                 vec2(0.0, 0.5)
             } else {
                 vec2(1.0, 0.5)
