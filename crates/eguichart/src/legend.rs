@@ -500,8 +500,15 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut dyn Sink<'_>, m: &M
         (pos2(c.bbox.min.x, y), pos2(c.bbox.min.x + len, y + ribbon))
     };
     let rect = Rect::from_min_max(r0, r1);
+    // 只有透明度比例尺的连续图例（G2 `[['opacity', 'continuous']]`）：色带是主题色，
+    // 透明度按比例尺从浅到深（G2 getLinearConfig 的 createColorScale + opacityScale.map）。
+    let opacity_only = s.name.starts_with("opacity");
     let color_at = |t: f64| -> Color32 {
         let v = s.value_at(t);
+        if opacity_only {
+            let a = s.map(&v).clamp(0.0, 1.0);
+            return theme::rgba(Rgb(0x17, 0x83, 0xff), a);
+        }
         s.map_color(&v)
             .map_or(Color32::GRAY, |c| theme::rgba(c, 1.0))
     };

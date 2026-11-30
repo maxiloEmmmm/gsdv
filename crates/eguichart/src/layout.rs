@@ -848,7 +848,10 @@ fn infer_components(
             CompKind::LegendBlock
         } else if has_size && !has_color {
             CompKind::LegendSize
-        } else if has_color && is_continuous_legend_scale(scales[primary].kind) {
+        } else if (has_color || &*desc.name == "opacity")
+            && is_continuous_legend_scale(scales[primary].kind)
+        {
+            // G2 LEGEND_INFER_STRATEGIES：连续颜色，或只有连续透明度（`[['opacity', 'continuous']]`）。
             CompKind::LegendContinuous
         } else {
             continue;

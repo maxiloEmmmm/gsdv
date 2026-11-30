@@ -1840,10 +1840,18 @@ fn draw_legends(
             for i in 0..ramp_w {
                 let t = f64::from(i) / f64::from((ramp_w - 1).max(1));
                 let v = s.d0 + (s.d1 - s.d0) * t;
-                let color = s
-                    .map_color(&crate::data::Value::Num(v))
-                    .unwrap_or(theme.color);
-                raster.put(cx + i, y, '█', Style::fg(color));
+                // 透明度色带：主题色按透明度混合到背景（终端没有 alpha）。
+                let (color, attrs) = if &*l.channel == "opacity" {
+                    theme.apply_opacity(theme.color, s.map(&crate::data::Value::Num(v)))
+                } else {
+                    let c = s
+                        .map_color(&crate::data::Value::Num(v))
+                        .unwrap_or(theme.color);
+                    (c, 0)
+                };
+                let mut style = Style::fg(color);
+                style.attrs |= attrs;
+                raster.put(cx + i, y, '█', style);
             }
             raster.text(cx + ramp_w + 1, y, &hi, theme.muted, x + w);
             continue;

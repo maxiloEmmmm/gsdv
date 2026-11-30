@@ -684,7 +684,18 @@ fn layout_view(
     let mut legend_rows_bottom = 0;
     for (si, desc) in view.scales.iter().enumerate() {
         let name = &*desc.name;
-        if !(name == "color" || name == "shape" || (name == "size" && desc.kind.is_discrete()))
+        // 只有连续透明度、同一字段没有颜色比例尺时，G2 画透明度色带（`[['opacity', 'continuous']]`）；
+        // 同字段有颜色时并进颜色图例，不另画一个。
+        let opacity_only = name == "opacity"
+            && desc.kind.is_continuous()
+            && !view
+                .scales
+                .iter()
+                .any(|s| &*s.name == "color" && s.fields == desc.fields);
+        if !(name == "color"
+            || name == "shape"
+            || opacity_only
+            || (name == "size" && desc.kind.is_discrete()))
             || desc.kind == Kind::Identity
             || desc.kind == Kind::Constant
         {
