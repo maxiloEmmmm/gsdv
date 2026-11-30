@@ -1,7 +1,8 @@
-//! | 单击 | — | 取得焦点；在小地图上 = 跳到那里 |
+//! 浏览组件：把一张图放进视口，拖动 / 滚轮 / 缩放 / 按键浏览，可选小地图与时序图的冻结表头。
 //!
 //! 小地图（`vizcomp::minimap`）半透明，且自动隐藏：只在指针靠近它、或刚浏览过（`minimap_hide_after`
-//! 秒内）时显示，随后淡出；极端长宽比时是贴边的细滚动条。这样放大浏览时它不会一直盖住内容。浏览组件：把一张图放进视口，拖动 / 滚轮 / 缩放 / 按键浏览，可选小地图与时序图的冻结表头。
+//! 秒内）时显示，随后淡出。极端长宽比时是细滚动条，画在视口右 / 下边留出的边槽里（[`bar_gutters`]），
+//! 不压在内容上。这样放大浏览时它不会盖住内容。
 //!
 //! 分工（见 `docs/vizcomp-design.md`）：状态机在 `vizcomp::pan_zoom`（[`View`] 归宿主所有，`handle` 纯函数），
 //! 小地图布局在 `vizcomp::minimap`；这里只做 egui 输入映射（[`input`]）与绘制（[`paint_view`]），
@@ -119,6 +120,69 @@ pub fn frame(geom: &Geometry, style: &Style, opts: &Options, viewport: (f32, f32
         max_scale: f64::from(opts.max_scale),
         readable: f64::from(opts.readable_pt / body).min(1.0),
     }
+}
+
+/// 滚动条与内容之间的间隙（px）。
+const BAR_GAP: f64 = 4.0;
+
+/// 滚动条模式（[`Minimap::Bars`]）下给滚动条留的边槽 `(右, 下)`（px）：哪个方向有滚动条就在
+/// 那一边留 `bar_margin + bar_width + 4`；等比缩略图、不显示小地图或放得下时是 `(0, 0)`。
+/// 内容只画在扣掉边槽的视口里（[`Frame`] 的视口也扣掉），滚动条画在边槽里。
+///
+/// 为什么需要：滚动条离边 `bar_margin`（12px，避开外层 ScrollArea 的浮动滚动条），正好压在视口
+/// 最下 / 最右那条内容上；浏览时（滚动条显示的 1.2s 里）长时序图最下面那条消息的标签被横条
+/// 划掉（r4 探针 seq-long 放大后的 "response 1"）。缩略图在角上、可以点开，不留边槽。
+///
+/// 示例：内容 1000×6000、视口 720×480、缩放 1（只有竖条，离边 12、粗 4）-> `(20, 0)`。
+pub fn bar_gutters(
+    geom: &Geometry,
+    style: &Style,
+    opts: &Options,
+    view: &View,
+    viewport: (f32, f32),
+) -> (f32, f32) {
+    if !opts.minimap {
+        return (0.0, 0.0);
+    }
+    let fr = frame(geom, style, opts, viewport);
+    let Some(Minimap::Bars(b)) = minimap::layout(view, &fr, &opts.minimap_options) else {
+        return (0.0, 0.0);
+    };
+    let g = (opts.minimap_options.bar_margin + opts.minimap_options.bar_width + BAR_GAP) as f32;
+    (
+        if b.vertical.is_some() { g } else { 0.0 },
+        if b.horizontal.is_some() { g } else { 0.0 },
+    )
+}
+
+/// 小地图布局（相对整个视口的左上角）：`fr` 是扣掉边槽 `gutters` 后的帧，滚动条按它算出后
+/// 挪进边槽（竖条右移 `gutters.0`、横条下移 `gutters.1`）；缩略图不动。
+///
+/// 示例：`fr` 视口 700×480、`gutters (20, 0)`、竖条轨道 x = 684 -> 挪到 x = 704（离整个视口右边 12）。
+pub fn minimap_layout(
+    view: &View,
+    fr: &Frame,
+    opts: &Options,
+    gutters: (f32, f32),
+) -> Option<Minimap> {
+    if !opts.minimap {
+        return None;
+    }
+    let (gx, gy) = (f64::from(gutters.0), f64::from(gutters.1));
+    Some(match minimap::layout(view, fr, &opts.minimap_options)? {
+        Minimap::Bars(mut b) => {
+            if let Some(v) = b.vertical.as_mut() {
+                v.track.x += gx;
+                v.thumb.x += gx;
+            }
+            if let Some(h) = b.horizontal.as_mut() {
+                h.track.y += gy;
+                h.thumb.y += gy;
+            }
+            Minimap::Bars(b)
+        }
+        m => m,
+    })
 }
 
 /// egui 输入 -> 浏览操作。`rect` 是视口在屏幕上的位置，`map` 是这一帧的小地图（有的话）。
@@ -268,6 +332,7 @@ pub fn minimap_items(geom: &Geometry, pad: f64) -> Vec<g::Rect> {
 /// 把同一批参与者图元下移 `frozen_offset` 再画一次（横向仍跟着平移），生命线就有名字了。
 ///
 /// 小地图按 `minimap_alpha`（0..1，由 [`show`] 按自动隐藏算出）整体半透明地画；`0` 不画。
+/// 滚动条模式下内容只画在扣掉边槽（[`bar_gutters`]）的部分，滚动条在边槽里。
 ///
 /// 示例：`view.y = 200`、表头 `0..65` -> 视口顶部出现参与者行（内容下移 200 画）。
 pub fn paint_view(
@@ -278,9 +343,13 @@ pub fn paint_view(
     view: &View,
     (opts, focused, minimap_alpha): (&Options, bool, f32),
 ) {
-    let painter = painter.with_clip_rect(rect);
+    let outer = painter.with_clip_rect(rect);
     let pal = style.palette_for(geom);
-    painter.rect_filled(rect, 0.0, pal.bg);
+    outer.rect_filled(rect, 0.0, pal.bg);
+    let gutters = bar_gutters(geom, style, opts, view, (rect.width(), rect.height()));
+    let full = rect;
+    let rect = Rect::from_min_size(rect.min, rect.size() - vec2(gutters.0, gutters.1));
+    let painter = painter.with_clip_rect(rect);
     let s = view.scale as f32;
     let pad = f64::from(opts.pad);
     let tf = Transform {
@@ -318,9 +387,8 @@ pub fn paint_view(
         painter.extend(shapes(&painter.with_clip_rect(band), &head, tf, style));
     }
     let frame = frame(geom, style, opts, (rect.width(), rect.height()));
-    if opts.minimap
-        && minimap_alpha > 0.0
-        && let Some(m) = minimap::layout(view, &frame, &opts.minimap_options)
+    if minimap_alpha > 0.0
+        && let Some(m) = minimap_layout(view, &frame, opts, gutters)
     {
         let mut mini = Geometry {
             width: geom.width,
@@ -333,7 +401,8 @@ pub fn paint_view(
             Minimap::Bars(_) => Vec::new(),
         };
         mini.prims = m.shapes(&items);
-        let mut painter = painter.clone();
+        // 整个视口（含边槽）裁剪：滚动条在边槽里。
+        let mut painter = outer.clone();
         painter.multiply_opacity(minimap_alpha);
         let mtf = Transform {
             origin: rect.min,
@@ -342,8 +411,8 @@ pub fn paint_view(
         painter.extend(shapes(&painter, &mini, mtf, style));
     }
     if focused {
-        painter.rect_stroke(
-            rect.shrink(0.5),
+        outer.rect_stroke(
+            full.shrink(0.5),
             2.0,
             Stroke::new(1.0, Color32::from_rgb(0x25, 0x63, 0xEB)),
             egui::StrokeKind::Inside,
@@ -368,21 +437,28 @@ pub fn show(
     // 先按宽度算这一帧的缩放，再定高度（高度跟着缩放走）。
     let probe = frame(geom, style, opts, (width, opts.max_height));
     let scale = state.view.map_or_else(|| probe.fit_scale(), |v| v.scale);
-    let height = ((probe.content.1 * scale) as f32)
-        .min(opts.max_height)
-        .max(24.0);
+    let start = pan_zoom::start_point(geom)
+        .map(|(x, y)| (x + f64::from(opts.pad), y + f64::from(opts.pad)));
+    // 滚动条的边槽按上一帧的视图（第一次按初始视图）估计；横条的边槽加到高度上，免得只是横向
+    // 放不下的宽图因为让出横条而纵向也放不下。
+    let guess = |h: f32| {
+        let v = state
+            .view
+            .unwrap_or_else(|| View::initial_at(&frame(geom, style, opts, (width, h)), start));
+        bar_gutters(geom, style, opts, &v, (width, h))
+    };
+    let natural = (probe.content.1 * scale) as f32;
+    let h0 = natural.min(opts.max_height).max(24.0);
+    let height = (natural + guess(h0).1).min(opts.max_height).max(24.0);
+    let gutters = guess(height);
     let (rect, mut response) = ui.allocate_exact_size(
         vec2(width, height),
         Sense::click_and_drag().union(Sense::focusable_noninteractive()),
     );
-    let fr = frame(geom, style, opts, (width, height));
+    let fr = frame(geom, style, opts, (width - gutters.0, height - gutters.1));
     let mut view = match state.view {
         // 第一次显示：起点（第一个节点 / 参与者）横向可见。
-        None => View::initial_at(
-            &fr,
-            pan_zoom::start_point(geom)
-                .map(|(x, y)| (x + f64::from(opts.pad), y + f64::from(opts.pad))),
-        ),
+        None => View::initial_at(&fr, start),
         Some(v) if state.last != Some((fr.content, fr.viewport)) => {
             match pan_zoom::handle(&v, &fr, Nav::Resize) {
                 Action::Set(n) => n,
@@ -410,11 +486,7 @@ pub fn show(
     }
     let now = ui.input(|i| i.time);
     let local = |p: Pos2| (f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y));
-    let laid = if opts.minimap {
-        minimap::layout(&view, &fr, &opts.minimap_options)
-    } else {
-        None
-    };
+    let laid = minimap_layout(&view, &fr, opts, gutters);
     // 指针靠近小地图（或正在小地图上拖动）就唤醒它；隐藏着的小地图不接收点击。
     let near = laid.zip(response.hover_pos()).is_some_and(|(m, p)| {
         let b = m.bounds();
@@ -477,7 +549,7 @@ pub fn show(
     }
     let reveal = minimap_reveal(state.minimap_active_at, now, opts);
     let on_map = response.hover_pos().is_some_and(|p| {
-        minimap::layout(&view, &fr, &opts.minimap_options).is_some_and(|m| m.contains(local(p)))
+        minimap_layout(&view, &fr, opts, gutters).is_some_and(|m| m.contains(local(p)))
     });
     // 指针在小地图上时不透明（点得准），否则半透明，下面的内容透得出来。
     let alpha = reveal * if on_map { 1.0 } else { opts.minimap_opacity };

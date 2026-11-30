@@ -59,13 +59,35 @@ fn depth_of(groups: &[Group], g: usize) -> usize {
     d
 }
 
-/// 复合图分层。
+/// 复合图分层。端点是子图本身的边（[`LEdge::groups`]）先按子图边框分层；这样排出环时
+/// （例如 `A --> B` 两个子图，同时 B 里的节点又连回 A 里的节点：锚点之间无环，边框之间有环）
+/// 退回按锚点分层。
+///
+/// 示例：子图 0 = {a}、子图 1 = {b}，边 `0 --> 1`（锚点 a → b，groups = (Some(0), Some(1)))
+/// -> b 的层在子图 0 的下边框之后。
 pub(super) fn rank(
     nodes: &[LNode],
     edges: &[LEdge],
     groups: &[Group],
     reversed: Vec<bool>,
 ) -> Ranking {
+    rank_with(nodes, edges, groups, &reversed, true)
+        .or_else(|| rank_with(nodes, edges, groups, &reversed, false))
+        .expect("按锚点分层总有结果")
+}
+
+/// [`rank`] 的一次尝试。`group_ends` 为真时子图端点用边框，约束图有环就返回 `None`；为假时
+/// 只用锚点（约束图一定无环，保险起见仍补上漏掉的节点），总是 `Some`。
+///
+/// 示例：上面 `rank` 的例子，`group_ends = false` -> b 只比 a 晚一个真实层，两个框可能在
+/// rank 方向重叠。
+fn rank_with(
+    nodes: &[LNode],
+    edges: &[LEdge],
+    groups: &[Group],
+    reversed: &[bool],
+    group_ends: bool,
+) -> Option<Ranking> {
     let n = nodes.len();
     let ng = groups.len();
     let depth: Vec<usize> = (0..ng).map(|g| depth_of(groups, g)).collect();
@@ -89,16 +111,51 @@ pub(super) fn rank(
             ends.push(None);
             continue;
         }
-        let (a, b) = if reversed[i] {
-            (e.to, e.from)
+        let ((a, ga), (b, gb)) = if reversed[i] {
+            ((e.to, e.groups.1), (e.from, e.groups.0))
         } else {
-            (e.from, e.to)
+            ((e.from, e.groups.0), (e.to, e.groups.1))
         };
-        // 真实边的 minlen 是 2 × 长度；放大成长度 × S。
-        add(a, b, e.minlen.max(1) * (dmax + 1));
-        real_out[a] += 1;
-        real_in[b] += 1;
-        ends.push(Some((a, b)));
+        let (ga, gb) = if group_ends { (ga, gb) } else { (None, None) };
+        if ga.is_none() && gb.is_none() {
+            // 真实边的 minlen 是 2 × 长度；放大成长度 × S。
+            add(a, b, e.minlen.max(1) * (dmax + 1));
+            real_out[a] += 1;
+            real_in[b] += 1;
+            ends.push(Some((a, b)));
+            continue;
+        }
+        // 子图端点：起点用下边框、终点用上边框。长度是两端槽位之差（模 S，至少跨过一个标签槽位），
+        // 长度 > 1 的边再加整数个 S。只有真实端点计入出入度（锚点不因这条边被往下拉）。
+        let class = |v: usize, d: usize| -> usize {
+            if v < n {
+                0
+            } else if v < n + ng {
+                dmax + 1 + d
+            } else {
+                dmax + 1 - d
+            }
+        };
+        let (t, dt) = match ga {
+            Some(g) => (bot(g), depth[g]),
+            None => (a, 0),
+        };
+        let (h, dh) = match gb {
+            Some(g) => (top(g), depth[g]),
+            None => (b, 0),
+        };
+        let mut base = (class(h, dh) + s - class(t, dt)) % s;
+        if base == 0 {
+            base = s;
+        }
+        add(t, h, base + e.minlen.saturating_sub(2) * (dmax + 1));
+        if ga.is_none() {
+            real_out[a] += 1;
+        }
+        if gb.is_none() {
+            real_in[b] += 1;
+        }
+        ends.push(Some((t, h)));
     }
     // 槽位（相对 R，模 S）：真实节点 0；深度 d 的下边框 D+1-d；标签 D+1；深度 d 的上边框 D+1+d。
     for (v, node) in nodes.iter().enumerate() {
@@ -121,7 +178,8 @@ pub(super) fn rank(
         }
         add(top(g), bot(g), 2 * (dmax + 1 - depth[g]));
     }
-    // 拓扑序（Kahn）；去环后只有真实边可能成环，所以一定是 DAG，保险起见补上漏掉的。
+    // 拓扑序（Kahn）；只用锚点时去环后只有真实边可能成环，所以一定是 DAG，保险起见补上漏掉的。
+    // 用子图边框时可能成环（见 `rank`），交给调用方退回。
     let mut indeg: Vec<usize> = pred.iter().map(Vec::len).collect();
     let mut queue: VecDeque<usize> = (0..total).filter(|&v| indeg[v] == 0).collect();
     let mut topo = Vec::with_capacity(total);
@@ -133,6 +191,9 @@ pub(super) fn rank(
                 queue.push_back(w);
             }
         }
+    }
+    if topo.len() < total && group_ends && edges.iter().any(|e| e.groups != (None, None)) {
+        return None;
     }
     if topo.len() < total {
         let mut seen = vec![false; total];
@@ -170,6 +231,44 @@ pub(super) fn rank(
             }
         }
     }
+    // 子图里没有任何边的成员（孤立成员）排到子图里有边的成员的最上一层（dagre 的 nesting graph +
+    // network simplex 也把它们收进子图已占的层）。为什么需要：最长路径把孤立成员排在上边框
+    // 紧后面，子图于是从很靠前的层一直跨到有边成员所在的层；两个兄弟子图（语料 flowchart/188 的
+    // APA 与 BAPA，各有一个孤立的 Q）在 rank 方向重叠，只能在 cross 方向错开，图被拉长一倍、
+    // 框里大片空白。只往下移，且不超过有边成员的最上一层，所以仍在子图的上下边框之间。
+    let isolated = |v: usize| nodes[v].kind == Kind::Real && real_in[v] == 0 && real_out[v] == 0;
+    let mut content_top: Vec<Option<i64>> = vec![None; ng];
+    for v in (0..n).filter(|&v| nodes[v].kind == Kind::Real && !isolated(v)) {
+        let mut cur = nodes[v].group;
+        let mut guard = 0;
+        while let Some(g) = cur
+            && guard <= ng
+        {
+            content_top[g] = Some(content_top[g].map_or(rank[v], |r| r.min(rank[v])));
+            cur = groups[g].parent;
+            guard += 1;
+        }
+    }
+    let mut moved = false;
+    for v in (0..n).filter(|&v| isolated(v)) {
+        if let Some(g) = nodes[v].group
+            && let Some(r) = content_top[g]
+            && r > rank[v]
+        {
+            rank[v] = r;
+            moved = true;
+        }
+    }
+    if moved {
+        // 孤立成员移动后，上边框再拉到紧贴成员（逆拓扑序：内层子图的上边框先定）。
+        for &v in topo.iter().rev().filter(|&&v| v >= n && v < n + ng) {
+            if let Some(lowest) = succ[v].iter().map(|&(w, len)| rank[w] - len).min()
+                && lowest > rank[v]
+            {
+                rank[v] = lowest;
+            }
+        }
+    }
     // 压缩：保留真实槽位、标签槽位与有边框的层。
     let lo = (0..root).map(|v| rank[v]).min().unwrap_or(0);
     let hi = (0..root).map(|v| rank[v]).max().unwrap_or(0);
@@ -199,26 +298,28 @@ pub(super) fn rank(
             let (a, b) = (*end)?;
             e.label?;
             let (ra, rb) = (rank[a], rank[b]);
-            if rb - ra <= lab {
+            // a 之后的第一个标签槽位（a 是真实节点时是 ra + lab；子图端点时 a 是下边框）。
+            let first = ra + (lab - ra).rem_euclid(s64);
+            if first >= rb {
                 return None;
             }
             // 离中点最近的标签槽位。
-            let kmax = (rb - 1 - ra - lab) / s64;
-            let mid2 = rb - ra - 2 * lab; // 2 × (中点 - 第一个槽位)
+            let kmax = (rb - 1 - first) / s64;
+            let mid2 = rb + ra - 2 * first; // 2 × (中点 - 第一个槽位)
             let k = ((mid2 as f64) / (2.0 * s as f64))
                 .round()
                 .clamp(0.0, kmax as f64) as i64;
-            Some(at(ra + lab + k * s64))
+            Some(at(first + k * s64))
         })
         .collect();
-    Ranking {
-        reversed,
+    Some(Ranking {
+        reversed: reversed.to_vec(),
         rank: (0..n).map(|v| at(rank[v])).collect(),
         label_rank,
         span: (0..ng)
             .map(|g| (at(rank[top(g)]), at(rank[bot(g)])))
             .collect(),
-    }
+    })
 }
 
 /// 长边上每个虚拟节点所在的子图（dagre 的 parentDummyChains）：先沿起点的子图链往外走，过了

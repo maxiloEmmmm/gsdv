@@ -41,6 +41,12 @@ struct Row {
     ref_cross: usize,
     /// 有意的偏离（`deviations.tsv` 的类别；空 = 无），报告里单列，避免分数误导。
     dev: String,
+    /// 我们的图尺寸（宽、高，px；与参考图同一比例）。
+    size: (f64, f64),
+    /// 参考图的尺寸（mermaid 的 viewBox 宽、高）。
+    ref_size: (f64, f64),
+    /// 被边穿过的子图标题数（`eguidiagram::compare::title_hits`）。
+    title_hits: usize,
 }
 
 struct Args {
@@ -205,10 +211,11 @@ fn tags(kind: &str, src: &str) -> Vec<String> {
     t
 }
 
-fn read_ref(path: &Path) -> Option<(bool, Structure)> {
+fn read_ref(path: &Path) -> Option<(bool, Structure, (f64, f64))> {
     let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
     let ok = v["ok"].as_bool().unwrap_or(false);
     let f = |x: &serde_json::Value, k: &str| x[k].as_f64().unwrap_or(0.0);
+    let size = (f(&v, "width"), f(&v, "height"));
     let rect = |x: &serde_json::Value| [f(x, "x"), f(x, "y"), f(x, "w"), f(x, "h")];
     let mut s = Structure::default();
     for b in v["boxes"].as_array().into_iter().flatten() {
@@ -239,7 +246,7 @@ fn read_ref(path: &Path) -> Option<(bool, Structure)> {
             rect: rect(t),
         });
     }
-    Some((ok, s))
+    Some((ok, s, size))
 }
 
 /// 拼图：参考 | 改前 | 改后。`before` 是 master 版 compare 的截图（参考 | 我们 | 叠加，三栏等宽、
@@ -303,7 +310,8 @@ fn score_one(
         tags: tags(kind, &src),
         ..Row::default()
     };
-    let Some((ref_ok, rs)) = read_ref(&refs.join(kind).join(format!("{name}.json"))) else {
+    let Some((ref_ok, rs, ref_size)) = read_ref(&refs.join(kind).join(format!("{name}.json")))
+    else {
         row.status = "no-ref".into();
         return row;
     };
@@ -339,6 +347,12 @@ fn score_one(
     let s = structure_score(&ours, &rs);
     row.cross = eguidiagram::compare::crossings(&ours);
     row.ref_cross = eguidiagram::compare::crossings(&rs);
+    row.size = (geom.width, geom.height);
+    row.ref_size = ref_size;
+    row.title_hits = eguidiagram::compare::title_hits(
+        &geom,
+        &eguidiagram::EguiMetrics::new(Some(&off.ctx), style),
+    );
     row.tolerant = s.total;
     row.text = s.text;
     row.boxes = s.boxes;
@@ -380,6 +394,27 @@ fn stats(v: &mut [f64]) -> (f64, f64, f64) {
     (mean, q(0.5), q(0.9))
 }
 
+/// 一组文件的尺寸统计：(面积比 ours / ref 的几何平均, 长宽比误差 mean |ln(ours 宽高比 ÷ ref 宽高比)|, 有效文件数)。
+/// 没有尺寸（旧的 scores.tsv）或尺寸为 0 的文件不计入。
+///
+/// 示例：ours 200×100、ref 100×100 -> (2.0, ln 2 ≈ 0.69, 1)。
+fn size_stats<'a>(rows: impl Iterator<Item = &'a Row>) -> (f64, f64, usize) {
+    let (mut area, mut aspect, mut n) = (0.0, 0.0, 0usize);
+    for r in rows {
+        let ((w, h), (rw, rh)) = (r.size, r.ref_size);
+        if !(w > 0.0 && h > 0.0 && rw > 0.0 && rh > 0.0) {
+            continue;
+        }
+        area += ((w * h) / (rw * rh)).ln();
+        aspect += ((w / h) / (rw / rh)).ln().abs();
+        n += 1;
+    }
+    if n == 0 {
+        return (f64::NAN, f64::NAN, 0);
+    }
+    ((area / n as f64).exp(), aspect / n as f64, n)
+}
+
 fn read_tsv(path: &Path) -> Vec<Row> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
@@ -392,6 +427,8 @@ fn read_tsv(path: &Path) -> Vec<Row> {
                 return None;
             }
             let f = |i: usize| c[i].parse().unwrap_or(f64::NAN);
+            // 尺寸列是后加的：旧的 scores.tsv 没有，读成 NaN（不参与尺寸统计）。
+            let num = |i: usize| c.get(i).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN);
             Some(Row {
                 kind: c[0].into(),
                 name: c[1].into(),
@@ -406,6 +443,9 @@ fn read_tsv(path: &Path) -> Vec<Row> {
                 cross: c.get(10).and_then(|v| v.parse().ok()).unwrap_or(0),
                 ref_cross: c.get(11).and_then(|v| v.parse().ok()).unwrap_or(0),
                 dev: c.get(12).map(|v| v.to_string()).unwrap_or_default(),
+                size: (num(13), num(14)),
+                ref_size: (num(15), num(16)),
+                title_hits: c.get(17).and_then(|v| v.parse().ok()).unwrap_or(0),
             })
         })
         .collect()
@@ -517,12 +557,12 @@ fn main() {
         .collect();
     // scores.tsv
     let mut tsv = String::from(
-        "kind\tname\tstatus\ttolerant\tstrict\tpix_tol\ttext\tboxes\tlines\ttags\tcross\tref_cross\tdev\n",
+        "kind\tname\tstatus\ttolerant\tstrict\tpix_tol\ttext\tboxes\tlines\ttags\tcross\tref_cross\tdev\tw\th\tref_w\tref_h\ttitle_hits\n",
     );
     for r in &rows {
         let _ = writeln!(
             tsv,
-            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}",
             r.kind,
             r.name,
             r.status,
@@ -535,7 +575,12 @@ fn main() {
             r.tags.join(","),
             r.cross,
             r.ref_cross,
-            r.dev
+            r.dev,
+            r.size.0,
+            r.size.1,
+            r.ref_size.0,
+            r.ref_size.1,
+            r.title_hits
         );
     }
     fs::write(a.out.join("scores.tsv"), tsv).expect("write scores");
@@ -679,6 +724,37 @@ fn main() {
                 r.ref_cross
             );
         }
+    }
+    // 图的大小与形状（flowchart 桶）：面积比的几何平均与长宽比误差，前后对比用同一批文件。
+    let _ = writeln!(
+        md,
+        "\n## size (flowchart)\n\narea = geometric mean of ours / ref area; aspect = mean |ln(ours w/h ÷ ref w/h)| (0 = same shape); title hits = subgraph titles crossed by an edge (sum).\n\n| bucket | n | area before | after | aspect before | after | title hits before / after |\n|---|---|---|---|---|---|---|"
+    );
+    let base_by: BTreeMap<(&str, &str), &Row> = base
+        .iter()
+        .map(|r| ((r.kind.as_str(), r.name.as_str()), r))
+        .collect();
+    for (name, list) in buckets(&rows) {
+        if !name.starts_with("flowchart") {
+            continue;
+        }
+        let pairs: Vec<(&Row, Option<&Row>)> = list
+            .iter()
+            .map(|r| {
+                (
+                    *r,
+                    base_by.get(&(r.kind.as_str(), r.name.as_str())).copied(),
+                )
+            })
+            .collect();
+        let (aa, ea, n) = size_stats(pairs.iter().map(|p| p.0));
+        let (ab, eb, _) = size_stats(pairs.iter().filter_map(|p| p.1));
+        let hb: usize = pairs.iter().filter_map(|p| p.1).map(|r| r.title_hits).sum();
+        let ha: usize = pairs.iter().map(|p| p.0.title_hits).sum();
+        let _ = writeln!(
+            md,
+            "| {name} | {n} | {ab:.2} | {aa:.2} | {eb:.2} | {ea:.2} | {hb} / {ha} |"
+        );
     }
     let mut ok: Vec<&Row> = rows.iter().filter(|r| r.status == "ok").collect();
     ok.sort_by(|x, y| y.tolerant.total_cmp(&x.tolerant));

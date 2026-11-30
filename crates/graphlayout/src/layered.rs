@@ -56,6 +56,10 @@ pub struct LEdge {
     pub minlen: usize,
     /// 标签尺寸（cross, rank）。
     pub label: Option<(f64, f64)>,
+    /// 端点是复合子图本身时的子图编号（起点, 终点）；`from` / `to` 仍是它的锚点成员（链从锚点画，
+    /// 在框上截断）。分层时这一端用子图的下（起点）/ 上（终点）边框代替锚点：`A --> B` 两个子图
+    /// 时 B 整个排在 A 后面，而不是只有两个锚点有先后、两个框在 rank 方向重叠后被迫横向错开。
+    pub groups: (Option<usize>, Option<usize>),
 }
 
 /// 复合子图：成员留在本图的分层图里，子图框横跨成员所在的层。
@@ -993,6 +997,7 @@ mod tests {
             to: b,
             minlen: 2,
             label: None,
+            groups: (None, None),
         }
     }
 
