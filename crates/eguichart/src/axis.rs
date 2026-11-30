@@ -153,91 +153,56 @@ pub fn finish_linear(
     }
 }
 
-/// 相邻刻度至少相隔的像素。G2 给离散轴的每个分类都画刻度；分类多到刻度挤在一起时
-/// （例如 30 万根柱子），1px 的刻度线叠成一条实心粗线。只在比它更密时抽稀，
-/// 平常的密轴（如 K 线图约 2.5px 一根）与 G2 一样全画。
-const MIN_TICK_PITCH: f32 = 2.0;
+/// 相邻刻度至少相隔的像素（测试用；算法在 [`vizcomp::axis::thin_stride`]）。
+#[cfg(test)]
+const THIN_TICK_PITCH: f32 = vizcomp::axis::THIN_TICK_PITCH;
 
-/// 抽稀后相邻刻度至少相隔的像素（一根 1px 刻度线留 3px 空）。
-const THIN_TICK_PITCH: f32 = 4.0;
-
-/// 刻度抽稀步长：平均间距不到 [`MIN_TICK_PITCH`] 时，取 1、2、5×10ⁿ 中让间距不小于
-/// [`THIN_TICK_PITCH`] 的最小步长（留下的分类序号整齐），否则 1（与 G2 一样每个刻度都画）。
-/// 间距按首末刻度的距离算（平行坐标的轴可横可竖，不看 `Side`）。
+/// 刻度抽稀步长（[`vizcomp::axis::thin_stride`]）：间距按首末刻度的距离算（平行坐标的轴可横可竖，
+/// 不看 `Side`）。少于 3 个刻度不抽稀。
+///
+/// 示例：900px 上 30 万个刻度 -> 2000；600px 上 50 个 -> 1。
 fn tick_stride(points: &[Pos2]) -> usize {
     let n = points.len();
-    if n < 3 {
-        return 1;
-    }
-    let pitch = points[n - 1].distance(points[0]) / (n - 1) as f32;
-    if !pitch.is_finite() || pitch >= MIN_TICK_PITCH {
-        return 1;
-    }
-    let need = if pitch > 0.0 {
-        (THIN_TICK_PITCH / pitch).ceil() as usize
+    // 少于 3 个时 vizcomp 不看距离（也避免空切片取下标）。
+    let span = if n < 3 {
+        0.0
     } else {
-        n
+        points[n - 1].distance(points[0])
     };
-    let mut base = 1usize;
-    loop {
-        for m in [1, 2, 5] {
-            let k = base.saturating_mul(m);
-            if k >= need || k >= n {
-                return k.min(n).max(1);
-            }
-        }
-        base = base.saturating_mul(10);
-    }
+    vizcomp::axis::thin_stride(span, n)
 }
 
-/// 标签框：`at` 是刻度外侧的起点，`normal` 指向外侧。
+/// 标签框（[`vizcomp::axis::label_box`]）：`at` 是刻度外侧的起点，`normal` 指向外侧。
+///
+/// 示例：`label_box((50, 100), 20×10, 向下, 0)` -> 左上 (40, 100)、20×10。
 fn label_box(at: Pos2, size: Vec2, normal: Vec2, rotate: f32) -> Rect {
-    if rotate.abs() > 1e-3 {
-        // 横轴标签旋转 90°：文字从锚点沿法向写出去。
-        let (w, h) = (size.x, size.y);
-        return if normal.y > 0.0 {
-            Rect::from_min_size(pos2(at.x - h / 2.0, at.y), vec2(h, w))
-        } else {
-            Rect::from_min_size(pos2(at.x - h / 2.0, at.y - w), vec2(h, w))
-        };
-    }
-    if normal.y > 0.0 {
-        Rect::from_min_size(pos2(at.x - size.x / 2.0, at.y), size)
-    } else if normal.y < 0.0 {
-        Rect::from_min_size(pos2(at.x - size.x / 2.0, at.y - size.y), size)
-    } else if normal.x < 0.0 {
-        Rect::from_min_size(pos2(at.x - size.x, at.y - size.y / 2.0), size)
-    } else {
-        Rect::from_min_size(pos2(at.x, at.y - size.y / 2.0), size)
-    }
+    let (x, y, w, h) =
+        vizcomp::axis::label_box((at.x, at.y), (size.x, size.y), (normal.x, normal.y), rotate);
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
-/// 等步长隐藏重叠标签（@antv/component overlap `hide`）。
+/// 等步长隐藏重叠标签（@antv/component overlap `hide`；步长由 [`vizcomp::axis::hide_stride`] 算）。
+///
+/// 示例：三个相邻相撞的横轴标签 -> 留第 1、3 个。
 fn hide_overlap(ticks: &mut [Tick], horizontal: bool) {
     let visible: Vec<usize> = (0..ticks.len()).filter(|&i| ticks[i].show).collect();
     if visible.len() < 2 {
         return;
     }
-    let overlaps = |a: &Rect, b: &Rect| {
-        if horizontal {
-            a.max.x > b.min.x - 1e-3 && b.max.x > a.min.x - 1e-3
-        } else {
-            a.max.y > b.min.y + 1e-3 && b.max.y > a.min.y + 1e-3
-        }
-    };
-    let mut stride = 1;
-    while stride < visible.len() {
-        let picked: Vec<usize> = visible.iter().copied().step_by(stride).collect();
-        if picked
-            .windows(2)
-            .all(|w| !overlaps(&ticks[w[0]].bbox, &ticks[w[1]].bbox))
-        {
-            break;
-        }
-        stride += 1;
-    }
+    let spans: Vec<(f32, f32)> = visible
+        .iter()
+        .map(|&i| {
+            let b = ticks[i].bbox;
+            if horizontal {
+                (b.min.x, b.max.x)
+            } else {
+                (b.min.y, b.max.y)
+            }
+        })
+        .collect();
+    let stride = vizcomp::axis::hide_stride(&spans, horizontal);
     for (k, &i) in visible.iter().enumerate() {
-        ticks[i].show = k % stride == 0;
+        ticks[i].show = vizcomp::axis::show(k, stride);
     }
 }
 

@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use vizcomp::title::Align as TitleAlign;
 use vizcomp::viewport;
+use vizcomp::{axis, legend};
 use vizshape::metrics::Metrics;
 
 /// 布局结果。
@@ -764,26 +765,34 @@ fn layout_view(
         let mut row = 0;
         for cap in [i32::MAX, 24, 16, 10, 6] {
             items.clear();
-            let mut x = vx;
-            row = 0;
             let max_label = (vw - 4).max(4).min(cap);
-            for (v, text, color, marker) in &entries {
-                let label = truncate(text, max_label);
-                let item_w = 2 + width(&label);
-                if x > vx && x + item_w > vx + vw {
-                    row += 1;
-                    x = vx;
-                }
+            let labels: Vec<String> = entries.iter().map(|e| truncate(&e.1, max_label)).collect();
+            // 项宽：标记一格 + 空一格 + 标签；项间空两格，放不下（且不是行首）就换行，不分页。
+            let widths: Vec<i32> = labels
+                .iter()
+                .map(|l| 2 + vizcomp::text::width::<i32>(&CellText, l, CellText::FONT))
+                .collect();
+            let flow = legend::Flow {
+                avail: vw,
+                eps: 0,
+                gap: 2,
+                line: 1,
+                max_rows: usize::MAX,
+            };
+            let slots = legend::flow(&widths, &flow);
+            row = slots.last().map_or(0, |s| s.row as i32);
+            for (((v, _, color, marker), label), (slot, item_w)) in
+                entries.iter().zip(labels).zip(slots.iter().zip(&widths))
+            {
                 items.push(LegendItem {
                     value: v.clone(),
                     label,
                     color: *color,
                     marker: *marker,
-                    x,
-                    y: row,
-                    width: item_w,
+                    x: vx + slot.x,
+                    y: slot.y,
+                    width: *item_w,
                 });
-                x += item_w + 2;
             }
             if row < max_rows {
                 break;
@@ -796,11 +805,10 @@ fn layout_view(
             it.y += base;
         }
         // 横向对齐：默认居中；`layout.justifyContent`（G2 flex 布局）可以靠左 / 靠右。
-        let justify = lo
-            .at("layout")
-            .get("justifyContent")
-            .str()
-            .unwrap_or("center");
+        let justify = legend::Justify::parse(
+            lo.at("layout").get("justifyContent").str(),
+            legend::Justify::Center,
+        );
         for r in 0..rows {
             let row_items: Vec<usize> = items
                 .iter()
@@ -810,11 +818,7 @@ fn layout_view(
                 .collect();
             if let (Some(&first), Some(&last)) = (row_items.first(), row_items.last()) {
                 let used = items[last].x + items[last].width - items[first].x;
-                let shift = match justify {
-                    "flex-start" | "start" | "left" => 0,
-                    "flex-end" | "end" | "right" => (vw - used).max(0),
-                    _ => ((vw - used) / 2).max(0),
-                };
+                let shift = justify.shift(vw, used);
                 for &i in &row_items {
                     items[i].x += shift;
                 }
@@ -2080,28 +2084,21 @@ fn axis_ticks(
     if horizontal && ticks.len() > 1 {
         // 竖排的标签（`labelTransform: rotate(±90)`）每个只占一列。
         let vertical = crate::model::rotate_dir(o.get("labelTransform").str()) != 0;
-        let fits = |stride: usize, ticks: &[Tick]| -> bool {
-            let mut last_end = f64::NEG_INFINITY;
-            for t in ticks.iter().step_by(stride) {
-                let w = if vertical {
-                    1.0
-                } else {
-                    f64::from(width(&t.label))
-                };
-                let start = t.pos - w / 2.0;
-                if start < last_end + 1.0 {
-                    return false;
-                }
-                last_end = start + w;
+        let label_w = |t: &Tick| -> f64 {
+            if vertical {
+                1.0
+            } else {
+                CellText.text_width(&t.label, CellText::FONT)
             }
-            true
         };
-        let mut stride = 1;
-        while stride < ticks.len() && !fits(stride, &ticks) {
-            stride += 1;
-        }
+        let stride = axis::min_stride(ticks.len(), |stride| {
+            axis::spaced(
+                ticks.iter().step_by(stride).map(|t| (t.pos, label_w(t))),
+                1.0,
+            )
+        });
         for (i, t) in ticks.iter_mut().enumerate() {
-            t.show = i % stride == 0;
+            t.show = axis::show(i, stride);
         }
     }
     if !horizontal && ticks.len() > 1 {
@@ -2120,30 +2117,17 @@ fn axis_ticks(
 /// 刻度间隔相等；逐个贪心会留下 5M、20M、30M 这种不等距的标签。离散比例尺逐个贪心。
 pub(crate) fn thin_vertical_ticks(ticks: &mut [Tick], discrete: bool) {
     if discrete {
-        let mut last_row = i64::MIN;
-        for t in ticks.iter_mut() {
-            let row = t.pos.floor() as i64;
-            t.show = row != last_row;
-            if t.show {
-                last_row = row;
-            }
+        let show = axis::first_per_row(ticks.iter().map(|t| t.pos));
+        for (t, s) in ticks.iter_mut().zip(show) {
+            t.show = s;
         }
         return;
     }
-    let distinct = |stride: usize| {
-        let rows: Vec<i64> = ticks
-            .iter()
-            .step_by(stride)
-            .map(|t| t.pos.floor() as i64)
-            .collect();
-        rows.windows(2).all(|w| w[0] != w[1])
-    };
-    let mut stride = 1;
-    while stride < ticks.len() && !distinct(stride) {
-        stride += 1;
-    }
+    let stride = axis::min_stride(ticks.len(), |stride| {
+        axis::distinct_rows(ticks.iter().step_by(stride).map(|t| t.pos))
+    });
     for (i, t) in ticks.iter_mut().enumerate() {
-        t.show = i % stride == 0;
+        t.show = axis::show(i, stride);
     }
 }
 

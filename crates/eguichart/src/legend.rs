@@ -4,7 +4,7 @@ use crate::canvas::{Gradient, LineStyle};
 use crate::plan::{Comp, CompKind, LegendItem, Side};
 use crate::scene::Sink;
 use crate::shape::symbol;
-use crate::text::Measure;
+use crate::text::{Measure, font};
 use crate::theme::{self, num, style_color};
 use egui::{Color32, Pos2, Rect, pos2, vec2};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use termchart::model::ViewPrep;
 use termchart::opts::Opt;
 use termchart::scale::{Kind, Scale};
 use termchart::state::ChartState;
+use vizcomp::legend as legend_layout;
 
 const BLACK: Rgb = Rgb(0x1D, 0x21, 0x29);
 
@@ -134,34 +135,44 @@ pub fn finish_category(
     let b = c.bbox;
     let origin = pos2(b.min.x, b.min.y + title_h);
     let mut items = Vec::new();
-    let (mut x, mut y, mut page, mut row) = (0.0f32, 0.0f32, 0usize, 0usize);
     let avail_w = b.width();
     let avail_h = (b.height() - title_h).max(item_h);
+    // 项宽：标记 + 间距 + 标签（经 vizshape `Metrics` 量）。
+    let item_w =
+        |label: &str| marker + spacing0 + vizcomp::text::width::<f32>(m, label, font(fs, false));
     let col_w = entries
         .iter()
-        .map(|e| marker + spacing0 + m.width(&e.1, fs, false) + col_padding)
+        .map(|e| item_w(&e.1) + col_padding)
         .fold(0.0, f32::max);
-    for e in &entries {
-        let w = marker + spacing0 + m.width(&e.1, fs, false);
-        if vertical {
-            if y > 0.0 && y + item_h > avail_h + 1e-3 {
-                y = 0.0;
-                x += col_w;
-                if x + col_w > avail_w + col_w * 0.5 {
-                    page += 1;
-                    x = 0.0;
-                }
-            }
-        } else if x > 0.0 && x + w > avail_w + 1e-3 {
-            x = 0.0;
-            y += item_h + row_padding;
-            row += 1;
-            if row >= max_rows {
-                row = 0;
-                y = 0.0;
-                page += 1;
-            }
-        }
+    let widths: Vec<f32> = entries.iter().map(|e| item_w(&e.1)).collect();
+    // 竖排分列（放不下换列、列超出就换页），横排流式换行（满 `maxRows` 行换页）。
+    let slots = if vertical {
+        legend_layout::columns(
+            entries.len(),
+            &legend_layout::Columns {
+                avail_w,
+                avail_h,
+                col_w,
+                item_h,
+                row_padding,
+                eps: 1e-3,
+            },
+        )
+    } else {
+        legend_layout::flow(
+            &widths,
+            &legend_layout::Flow {
+                avail: avail_w,
+                eps: 1e-3,
+                gap: col_padding,
+                line: item_h + row_padding,
+                max_rows,
+            },
+        )
+    };
+    let page = slots.last().map_or(0, |s| s.page);
+    for ((e, slot), &w) in entries.iter().zip(&slots).zip(&widths) {
+        let (x, y) = (slot.x, slot.y);
         let rect = Rect::from_min_size(origin + vec2(x, y), vec2(w, item_h));
         let item_marker = c.style.get("itemMarker");
         // 回调 / 表达式 / 图形树：按项求值（`d` 是项的值，`i` 是序号）。
@@ -182,13 +193,8 @@ pub fn finish_category(
             color,
             marker: marker_name,
             rect,
-            page,
+            page: slot.page,
         });
-        if vertical {
-            y += item_h + row_padding;
-        } else {
-            x += w + col_padding;
-        }
     }
     // 竖排：整列在区域里垂直居中（G2 alignItems center）。
     if vertical {
@@ -239,11 +245,14 @@ pub fn justify(c: &mut Comp, m: &Measure<'_>) {
     if matches!(c.side, Side::Left | Side::Right) {
         return;
     }
-    let k = match c.style.at("layout.justifyContent").str() {
-        Some("center") => 0.5,
-        Some("flex-end" | "end" | "right") => 1.0,
-        _ => return,
-    };
+    // 靠左（及没写）不动：不能当成移动 0，横排的分支还会减去行首偏移。
+    let justify = legend_layout::Justify::parse(
+        c.style.at("layout.justifyContent").str(),
+        legend_layout::Justify::Start,
+    );
+    if justify == legend_layout::Justify::Start {
+        return;
+    }
     let avail = c.bbox.width();
     if c.kind == CompKind::LegendCategory {
         let mut rows: Vec<(usize, f32, f32, f32)> = Vec::new();
@@ -265,7 +274,7 @@ pub fn justify(c: &mut Comp, m: &Measure<'_>) {
                 .iter()
                 .find(|r| r.0 == it.page && (r.1 - it.rect.min.y).abs() < 0.5)
             {
-                let dx = ((avail - (r.3 - r.2)) * k).max(0.0) - (r.2 - c.bbox.min.x);
+                let dx = justify.shift(avail, r.3 - r.2) - (r.2 - c.bbox.min.x);
                 it.rect = it.rect.translate(vec2(dx, 0.0));
             }
         }
@@ -276,7 +285,7 @@ pub fn justify(c: &mut Comp, m: &Measure<'_>) {
         m.width(t, num(&c.style, "titleFontSize", 12.0) as f32, false)
     });
     let w = len.max(title_w);
-    let dx = ((avail - w) * k).max(0.0);
+    let dx = justify.shift(avail, w);
     c.bbox = Rect::from_min_size(c.bbox.min + vec2(dx, 0.0), vec2(w, c.bbox.height()));
 }
 

@@ -1398,11 +1398,7 @@ fn parse_rotate(s: &str) -> Option<f32> {
 
 /// 旋转后的包围盒（宽、高）。
 fn rotated_extent(size: Vec2, rot: f32) -> (f32, f32) {
-    let (s, c) = rot.sin_cos();
-    (
-        (size.x * c).abs() + (size.y * s).abs(),
-        (size.x * s).abs() + (size.y * c).abs(),
-    )
+    vizcomp::axis::rotated_extent((size.x, size.y), rot)
 }
 
 /// G2 overflowX：横轴标签横排放不下（总宽超出、超出边界或相邻重叠）。
@@ -1416,44 +1412,22 @@ fn overflow_x(c: &Comp, cross: f32, cp: (f32, f32)) -> bool {
     overflow_check(c, cross, Some(cp))
 }
 
+/// [`vizcomp::axis::overflow`] 的接入：标签取（沿轴位置、框宽）。没有比例尺（只有标签）时只看总宽。
+///
+/// 示例：两个 30px 宽的标签在 0.25 / 0.75、轴长 100 -> 相撞，`true`。
 fn overflow_check(c: &Comp, cross: f32, edges: Option<(f32, f32)>) -> bool {
-    let total: f32 = c.ticks.iter().map(|t| t.bbox.width()).sum();
-    if total > cross {
-        return true;
-    }
+    let labels: Vec<(f32, f32)> = c
+        .ticks
+        .iter()
+        .map(|t| (t.anchor.x, t.bbox.width()))
+        .collect();
     if c.scales.is_empty() {
-        return false;
+        let total: f32 = labels.iter().map(|l| l.1).sum();
+        return total > cross;
     }
     // G2 把比例尺的 range 换成 [0, crossSize] 再量：反向的比例尺（转置后的 y）也按从左到右排。
     let reversed = c.ticks.len() > 1 && c.ticks[0].anchor.x > c.ticks[c.ticks.len() - 1].anchor.x;
-    let mut xs: Vec<(f32, f32)> = c
-        .ticks
-        .iter()
-        .map(|t| {
-            let a = if reversed {
-                1.0 - t.anchor.x
-            } else {
-                t.anchor.x
-            };
-            (a * cross, t.bbox.width())
-        })
-        .collect();
-    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for i in 0..xs.len() {
-        let (x, w) = xs[i];
-        let (x0, x1) = (x - w / 2.0, x + w / 2.0);
-        if let Some(cp) = edges
-            && (x0 < -cp.0 || x1 > cross + cp.1)
-        {
-            return true;
-        }
-        if let Some(&(y, wy)) = xs.get(i + 1)
-            && x1 > y - wy / 2.0
-        {
-            return true;
-        }
-    }
-    false
+    vizcomp::axis::overflow(&labels, cross, reversed, edges)
 }
 
 /// 不转的横轴首尾标签伸出绘图区时，加宽自动留白（左右各自，只在该边 padding 是 auto 时）让标签完整显示。
@@ -1480,17 +1454,12 @@ fn fit_edge_labels(
     }
     let reversed =
         ax.ticks.len() > 1 && ax.ticks[0].anchor.x > ax.ticks[ax.ticks.len() - 1].anchor.x;
-    let (mut left, mut right) = (0.0f32, 0.0f32);
-    for t in &ax.ticks {
-        let a = if reversed {
-            1.0 - t.anchor.x
-        } else {
-            t.anchor.x
-        };
-        let half = t.bbox.width() / 2.0;
-        left = left.max(half - a * *iw);
-        right = right.max(a * *iw + half - *iw);
-    }
+    let labels: Vec<(f32, f32)> = ax
+        .ticks
+        .iter()
+        .map(|t| (t.anchor.x, t.bbox.width()))
+        .collect();
+    let (left, right) = vizcomp::axis::overhang(&labels, *iw, reversed);
     if auto[0] {
         let diff = left - margin.0 - *pl;
         if diff > 0.0 {
