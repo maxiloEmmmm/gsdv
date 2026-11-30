@@ -662,12 +662,17 @@ impl ScaleDesc {
             align: opts.get("align").num().unwrap_or(0.5),
             thresholds: Vec::new(),
             range: Range::Num(vec![0.0, 1.0]),
-            tick_count: opts
+            tick_count: match opts
                 .get("tickCount")
                 .num()
-                .map(|n| n as usize)
+                .map(|n| if n == -1.0 { ticks::EVERY_DECADE } else { n as usize })
                 .or(tick_target)
-                .unwrap_or(5),
+                .unwrap_or(5)
+            {
+                // `tickCount: -1` 只对对数比例尺有意义（每个数量级一个刻度）；其他比例尺沿用 1。
+                ticks::EVERY_DECADE if self.kind != Kind::Log => 1,
+                n => n,
+            },
             tick_values: None,
             formatter: None,
             offset_ms: opts.get("offset").num().unwrap_or(0.0) as i64,
@@ -1877,7 +1882,8 @@ impl Scale {
             return values.clone();
         }
         let custom = match (&self.tick_method, self.kind.is_continuous()) {
-            (Some(f), true) => Some((f.0)(self.d0, self.d1, self.tick_count.max(2))),
+            // `tickCount: -1` 的哨兵值不交给用户的 tickMethod（会当成要上亿个刻度）。
+            (Some(f), true) => Some((f.0)(self.d0, self.d1, self.tick_count.clamp(2, 1000))),
             _ if !self.breaks.is_empty() => Some(self.broken_ticks()),
             _ => None,
         };

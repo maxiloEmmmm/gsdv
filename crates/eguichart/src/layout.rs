@@ -690,7 +690,7 @@ fn axis_tick_count(view: &ViewPrep, key: &str) -> Option<usize> {
     tl::main_guides(view, key)
         .iter()
         .find_map(|o| o.get("tickCount").num())
-        .map(vizcomp::axis::tick_count)
+        .map(termchart::ticks::tick_count)
 }
 
 /// 坐标轴的主题样式：`axis` ⊕ `axis{Side}` ⊕ 用户选项（G2 `styleOf`）。

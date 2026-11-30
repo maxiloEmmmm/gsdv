@@ -1992,7 +1992,11 @@ pub fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
 ///
 /// 例：`tick_target(&{}, 60, 10) -> 6`；`tick_target(&{tickCount: 3}, 60, 10) -> 3`
 fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
-    vizcomp::axis::tick_target(o.get("tickCount").num(), len, per)
+    match o.get("tickCount").num() {
+        // `tickCount: -1`：对数轴每个数量级一个刻度（[`crate::ticks::EVERY_DECADE`]）。
+        Some(n) if n == -1.0 => crate::ticks::EVERY_DECADE,
+        n => vizcomp::axis::tick_target(n, len, per),
+    }
 }
 
 /// 计算坐标轴刻度及避让：放不下时先隐藏一部分（每 N 个显示一个），最后截断。

@@ -193,6 +193,21 @@ pub fn log_base(base: f64) -> f64 {
 /// 一次最多产生多少个刻度。
 const MAX_TICKS: usize = 1000;
 
+/// `tickCount: -1` 在对数比例尺上的含义（@antv/scale `d3Log`：`n === -1` 时每个数量级一个刻度）。
+/// 刻度数是 `usize`，-1 存成这个哨兵值；只有对数比例尺保留它，其他比例尺实例化时换成 1。
+pub const EVERY_DECADE: usize = usize::MAX;
+
+/// 坐标轴 / 比例尺选项 `tickCount` 换成刻度数：-1 → [`EVERY_DECADE`]，其余按
+/// [`vizcomp::axis::tick_count`]（至少 1，向零取整）。
+/// 例：`tick_count(-1.0) -> EVERY_DECADE`；`tick_count(5.7) -> 5`
+pub fn tick_count(n: f64) -> usize {
+    if n == -1.0 {
+        EVERY_DECADE
+    } else {
+        vizcomp::axis::tick_count(n)
+    }
+}
+
 /// 对数刻度：10 的幂；太少时补 2、5 倍。
 pub fn log(min: f64, max: f64, target: usize, base: f64) -> Vec<f64> {
     if min <= 0.0 || max <= 0.0 || !min.is_finite() || !max.is_finite() {
@@ -208,6 +223,10 @@ pub fn log(min: f64, max: f64, target: usize, base: f64) -> Vec<f64> {
         .map(|e| base.powi(e))
         .filter(|v| *v >= lo * (1.0 - 1e-9) && *v <= hi * (1.0 + 1e-9))
         .collect();
+    // `tickCount: -1`：只要每个数量级一个，不补 2、5 倍、不抽稀。
+    if target == EVERY_DECADE {
+        return values;
+    }
     if values.len() < target / 2 + 1 && base == 10.0 {
         let mut more: Vec<f64> = (a..=b)
             .flat_map(|e| [1.0, 2.0, 5.0].map(|m| m * 10f64.powi(e)))
@@ -479,12 +498,24 @@ pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
         return Vec::new();
     }
     let base = log_base(base);
-    let logs = |x: f64| x.ln() / base.ln();
+    // d3 / @antv/scale 的 `logs`：底数 10、2 用 log10 / log2（精确的整数幂），否则 ln 相除
+    // （ln(0.001) / ln(10) = -2.9999999999999996，ceil 之后会丢掉 0.001 这个刻度）。
+    let logs = |x: f64| {
+        if base == 10.0 {
+            x.log10()
+        } else if base == 2.0 {
+            x.log2()
+        } else {
+            x.ln() / base.ln()
+        }
+    };
     let pows = |x: f64| base.powf(x);
     let (mut i, mut j) = (logs(u), logs(v));
-    let n = count as f64;
+    // @antv/scale：`n === -1` 时不走逐倍数分支，按数量级取 `j - i` 个。
+    let every = count == EVERY_DECADE;
+    let n = if every { j - i } else { count as f64 };
     let mut z: Vec<f64> = Vec::new();
-    if base.fract() == 0.0 && j - i < n {
+    if !every && base.fract() == 0.0 && j - i < n {
         i = i.floor();
         j = j.ceil();
         let mut e = i;
@@ -507,7 +538,10 @@ pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
             z = d3_ticks(u, v, count);
         }
     } else {
-        z = d3_ticks(i, j, (j - i).min(n).max(1.0) as usize)
+        // 每个数量级一个时数量级差按最近的整数算：log10(0.001) 是 -2.9999999999999996，
+        // 截断成 2 会隔一个数量级取一个（JS 把小数个数直接交给 tickIncrement，步长仍是 1）。
+        let count = if every { (j - i).round() } else { (j - i).min(n) };
+        z = d3_ticks(i, j, count.max(1.0) as usize)
             .into_iter()
             .map(pows)
             .collect();
