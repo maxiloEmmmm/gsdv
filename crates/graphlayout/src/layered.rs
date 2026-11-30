@@ -263,10 +263,12 @@ pub fn build(
     let (up, down) = adjacency(all.len(), &chains);
     let pos = if groups.is_empty() {
         order_layers(&mut layers, &up, &down, params.order_iters, None);
+        align_parallel(&mut layers, &chains);
         coordinates(&all, &layers, &up, &down, params)
     } else {
         let mut cx = compound::Compound::new(groups, &span, &all, &side, params, &rank, &order0);
         order_layers(&mut layers, &up, &down, params.order_iters, Some(&mut cx));
+        align_parallel(&mut layers, &chains);
         cx.coordinates(&layers, &up, &down)
             .unwrap_or_else(|| coordinates(&all, &layers, &up, &down, params))
     };
@@ -404,6 +406,52 @@ fn assign_ranks(nodes: &[LNode], edges: &[LEdge], reversed: &[bool]) -> Vec<usiz
     }
     let min = rank.iter().copied().min().unwrap_or(0);
     rank.iter().map(|&r| (r - min) as usize).collect()
+}
+
+/// 平行边（两端相同、跨同样层数的链）在每一层按同一顺序占它们那几个位置：按第一层虚拟节点的
+/// 先后定序，之后每层把这组虚拟节点占的位置排序后依次分给它们。
+///
+/// 为什么需要：平行链两两可以互换，交叉最小化看不出区别（重心相同），各层的先后可能不一致，
+/// 几条边在中途交换位置、拧成一股（语料 flowchart/188：三条 `D --> I`）。只在这组自己占的位置里
+/// 重新分配，和其他边的交叉数不变，组内交叉变成 0，画出来是并排的几条车道。
+///
+/// 示例：链 `[0, 5, 7, 1]` 与 `[0, 6, 8, 1]`，第 1 层 `[5, 6]`、第 2 层 `[8, 7]` -> 第 2 层改成 `[7, 8]`。
+fn align_parallel(layers: &mut [Vec<usize>], chains: &[Chain]) {
+    let mut groups: std::collections::BTreeMap<(usize, usize, usize), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (ci, ch) in chains.iter().enumerate() {
+        if let (Some(&a), Some(&b)) = (ch.nodes.first(), ch.nodes.last())
+            && ch.nodes.len() > 3
+        {
+            groups.entry((a, b, ch.nodes.len())).or_default().push(ci);
+        }
+    }
+    if groups.values().all(|g| g.len() < 2) {
+        return;
+    }
+    // 节点 -> (层, 层内位置)。
+    let n = layers.iter().flatten().copied().max().map_or(0, |m| m + 1);
+    let mut at = vec![(0usize, 0usize); n];
+    for (r, layer) in layers.iter().enumerate() {
+        for (i, &v) in layer.iter().enumerate() {
+            at[v] = (r, i);
+        }
+    }
+    for group in groups.values().filter(|g| g.len() >= 2) {
+        let mut order = group.clone();
+        order.sort_by_key(|&ci| at[chains[ci].nodes[1]].1);
+        let len = chains[order[0]].nodes.len();
+        for k in 2..len - 1 {
+            let r = at[chains[order[0]].nodes[k]].0;
+            let mut slots: Vec<usize> = order.iter().map(|&ci| at[chains[ci].nodes[k]].1).collect();
+            slots.sort_unstable();
+            for (&ci, &s) in order.iter().zip(&slots) {
+                let v = chains[ci].nodes[k];
+                layers[r][s] = v;
+                at[v] = (r, s);
+            }
+        }
+    }
 }
 
 fn adjacency(n: usize, chains: &[Chain]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {

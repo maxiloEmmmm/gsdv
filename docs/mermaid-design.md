@@ -501,3 +501,4 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
 |---|---|---|
 | 放大浏览长时序图时，小地图（极端长宽比被拉成 32px 宽的长条）盖住右侧消息箭头 | 见 §14.5：等比缩略图短边不足 `min_side` 时改成贴边细滚动条；egui 半透明 + 自动隐藏；终端内容字形优先 | 探针 `browse_probe` / `browse_tui --script` |
 | `wrap: true` 时带 `<br>` 的便签每段再按 150px 折，2 行变 4 行 | 标签有显式换行时换行处算行尾，只有超过超长兜底宽度（450px）的段才再折（`Ctx::wrap_for_label`）；mermaid 遇到 `<br>` 完全不折，我们保留超长段兜底 | sequence/142：容差分 51.4 → 23.0 |
+| 同一对节点之间的三条平行边在通道里拧成一股 | 通道轨道分配加不交叉的软约束：X 的上引脚落在 Y 的横段里（或 Y 的下引脚落在 X 的横段里）时 X 排在 Y 上面，两个方向都要求时不加（`graphlayout::layered::channel`）；分层后平行链在每层按同一顺序占位（`align_parallel`） | flowchart/188：交叉 3 → 0；全部 flowchart 交叉 47 → 35（mermaid 67），各桶分数不变或略好 |
