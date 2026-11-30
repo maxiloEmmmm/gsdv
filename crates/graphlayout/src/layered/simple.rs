@@ -95,6 +95,7 @@ impl Layout for LayeredLayout {
                 to: e.target,
                 minlen: 2 * e.min_len.max(1),
                 label: e.label.map(|(w, h)| frame_size(dir, w, h)),
+                groups: (None, None),
             })
             .collect();
         let params = Params {

@@ -668,6 +668,7 @@ impl Ctx<'_> {
                 label: self.edge_labels[i]
                     .as_ref()
                     .map(|(_, s)| odd_cross(grid, frame_size(dir, s.w, s.h))),
+                groups: (open_group(e.from), open_group(e.to)),
             });
             owners.push((i, false));
             clips.push((open_group(e.from), open_group(e.to)));
