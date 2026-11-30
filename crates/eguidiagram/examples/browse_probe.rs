@@ -216,9 +216,16 @@ fn main() {
     // 小地图：按当前视图算出它的位置，点缩略图右下四分之一处（跳到图的右下部分）；滚动条点竖条
     //（没有就横条）的四分之三处。
     let opts = Options::default();
-    let fr = eguidiagram::view::frame(&p.geom, &p.style, &opts, (p.rect.width(), p.rect.height()));
     let view = p.state.view.unwrap_or_default();
-    let m = match vizcomp::minimap::layout(&view, &fr, &opts.minimap_options) {
+    let size = (p.rect.width(), p.rect.height());
+    let gutters = eguidiagram::view::bar_gutters(&p.geom, &p.style, &opts, &view, size);
+    let fr = eguidiagram::view::frame(
+        &p.geom,
+        &p.style,
+        &opts,
+        (size.0 - gutters.0, size.1 - gutters.1),
+    );
+    let m = match eguidiagram::view::minimap_layout(&view, &fr, &opts, gutters) {
         Some(mm) => {
             let b = match mm {
                 vizcomp::minimap::Minimap::Bars(bars) => bars
