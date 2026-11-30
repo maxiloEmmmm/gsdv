@@ -238,8 +238,11 @@ fn widget_window(plan: &Plan, p: Pos2, wheel: Option<i8>) -> Option<Action> {
             let b = c.bbox;
             let t = if horizontal {
                 ((p.x - b.min.x) / b.width().max(1.0)) as f64
-            } else {
+            } else if crate::paint::vertical_low_at_bottom(c) {
                 ((b.max.y - p.y) / b.height().max(1.0)) as f64
+            } else {
+                // 转置后竖着放的 x：比例从上往下（与 `window_rect` 一致）。
+                ((p.y - b.min.y) / b.height().max(1.0)) as f64
             };
             let input = match wheel {
                 Some(delta) => TrackInput::Wheel(i32::from(delta)),

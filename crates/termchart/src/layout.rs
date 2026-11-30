@@ -180,6 +180,55 @@ pub fn widget_opts(view: &ViewPrep, kind: &str, channel: &str) -> Option<Opt> {
     }
 }
 
+/// 有几个独立位置比例尺（`scale.y.independent`）时，各自的 slider / scrollbar：（比例尺下标，
+/// 用到它的 mark 自己写的 `<kind>.<channel>` 选项按 mark 顺序合并）。G2 把这些选项挂在比例尺上，
+/// 每个比例尺一个组件、手柄文字是它自己的定义域；只有一个位置比例尺、或 mark 都没写时为空
+/// （视图共用一个，挂在主比例尺上）。像素后端（eguichart）用；字符后端每个通道只画一条——
+/// 一格宽的竖向轨道写不下各自的手柄值，多条只是一样的轨道（视口本来就作用于全部位置比例尺）。
+/// 三个 mark 各写 `slider.y`、两个独立 y -> `[(1, {}), (3, {}), (4, {position: right})]`。
+pub fn widget_scales(view: &ViewPrep, kind: &str, channel: &str) -> Vec<(usize, Opt)> {
+    let base = |name: &str| {
+        name.trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_string()
+    };
+    let positions: Vec<usize> = view
+        .scales
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| base(&s.name) == channel && !s.key.contains(['#', '@']))
+        .map(|(i, _)| i)
+        .collect();
+    if positions.len() < 2 {
+        return Vec::new();
+    }
+    let mut out: Vec<(usize, Opt)> = Vec::new();
+    for &si in &positions {
+        let mut merged: Option<Opt> = None;
+        for mk in &view.marks {
+            if !mk
+                .scale_of
+                .iter()
+                .any(|(n, i)| *i == si && base(n) == channel)
+            {
+                continue;
+            }
+            let o = match mk.state.opts.get(kind).get(channel) {
+                Opt::Null | Opt::Bool(false) => continue,
+                o @ Opt::Obj(_) => o.clone(),
+                _ => Opt::obj(),
+            };
+            merged = Some(match merged {
+                Some(m) => m.merged(&o),
+                None => o,
+            });
+        }
+        if let Some(o) = merged {
+            out.push((si, o));
+        }
+    }
+    out
+}
+
 /// 视口：交互状态里的优先；没有时取 spec 的初始值——slider 的 `values`，scrollbar 的
 /// `ratio`（可见比例，默认 0.5）与 `value`（滚动位置 0..1）。
 pub fn viewport(

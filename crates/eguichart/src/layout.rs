@@ -279,7 +279,15 @@ fn layout_view(
             let mut s = desc.instantiate_policy(&category(n), tick_count, TickPolicy::G2);
             if is_position(&d.name) {
                 let ch = if d.name.starts_with('x') { "x" } else { "y" };
-                if &*d.key == ch
+                // 独立比例尺各有 slider 时（见 `termchart::layout::widget_scales`），共用的视口窗口也作用于它们，
+                // 否则拖动它们的 slider 只缩放主比例尺。
+                let own = || {
+                    tl::widget_scales(view, "slider", ch)
+                        .iter()
+                        .chain(&tl::widget_scales(view, "scrollbar", ch))
+                        .any(|(i, _)| *i == si)
+                };
+                if (&*d.key == ch || own())
                     && let Some(w) = tl::viewport(view, state, vi, ch)
                 {
                     s.window(w.0, w.1);
@@ -433,6 +441,9 @@ fn layout_view(
         && !kind.transposed
         && (padding.left.is_some() || padding.right.is_some())
         && let Some(&si) = ax.scales.first()
+        // 时间轴不扩：G2 量的是 Date 对象（不是刻度文字），结果不扩边；这里的定义域是毫秒数，
+        // 量 `1335830400000` 这样的数字串会平白在右边多留 ~27px（aaplLineSlider*）。
+        && !(view.scales.get(si).is_some_and(|d| d.temporal) || scales[si].kind == Kind::Time)
     {
         let s = &scales[si];
         let domain: Vec<Value> = if s.is_discrete() {
@@ -767,22 +778,39 @@ fn infer_components(
                 let Some(o) = tl::widget_opts(view, name, channel) else {
                     continue;
                 };
-                let vertical = (channel == "x") == kind.transposed;
-                let default_side = if vertical { Side::Left } else { Side::Bottom };
-                let side = o
-                    .get("position")
-                    .str()
-                    .and_then(Side::parse)
-                    .unwrap_or(default_side);
-                let mut style = theme.get(name).clone();
-                style.merge(&o);
-                let mut c = Comp::new(ck, side, 1.0, 12.0, style);
-                c.channel = channel;
-                c.window = tl::viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
-                if let Some(i) = view.scales.iter().position(|s| &*s.key == channel) {
-                    c.scales.push(i);
+                // G2 把 slider / scrollbar 挂在比例尺上（addGuideToScale）：独立比例尺各有一个；
+                // 否则整个视图一个，挂在主比例尺上。
+                let mut per_scale = tl::widget_scales(view, name, channel);
+                if per_scale.is_empty() {
+                    per_scale = view
+                        .scales
+                        .iter()
+                        .position(|s| &*s.key == channel)
+                        .map(|i| (i, o.clone()))
+                        .into_iter()
+                        .collect();
+                    if per_scale.is_empty() {
+                        per_scale.push((usize::MAX, o.clone()));
+                    }
                 }
-                comps.push(c);
+                for (si, o) in per_scale {
+                    let vertical = (channel == "x") == kind.transposed;
+                    let default_side = if vertical { Side::Left } else { Side::Bottom };
+                    let side = o
+                        .get("position")
+                        .str()
+                        .and_then(Side::parse)
+                        .unwrap_or(default_side);
+                    let mut style = theme.get(name).clone();
+                    style.merge(&o);
+                    let mut c = Comp::new(ck, side, 1.0, 12.0, style);
+                    c.channel = channel;
+                    c.window = tl::viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
+                    if si != usize::MAX {
+                        c.scales.push(si);
+                    }
+                    comps.push(c);
+                }
             }
         }
     }

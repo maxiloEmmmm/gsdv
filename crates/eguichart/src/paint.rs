@@ -747,14 +747,25 @@ fn slider_track(c: &Comp, size: f32) -> Rect {
     }
 }
 
-/// slider / scrollbar 的窗口在控件上的范围（竖向时上下翻转：数据从下往上）。
+/// 竖向 slider / scrollbar 的窗口比例 0 是否在下端：y 通道（值域 [1, 0]，小值在下）是；转置后
+/// 竖着放的 x 通道（值域 [0, 1] 从上往下排，第一个日期在最上）不是——否则窗口与手柄文字和
+/// 绘图区里的数据上下颠倒。横向控件不用它。
+/// `channel "y"` -> `true`，`channel "x"`（转置）-> `false`。
+pub fn vertical_low_at_bottom(c: &Comp) -> bool {
+    c.channel != "x"
+}
+
+/// slider / scrollbar 的窗口在控件上的范围（竖向时按 [`vertical_low_at_bottom`] 定方向）。
 pub fn window_rect(c: &Comp, track: Rect) -> Rect {
     let w = (c.window.0 as f32, c.window.1 as f32);
     if c.side.horizontal() {
         let (x0, x1) = vizcomp::track::window_span(w, track.min.x, track.width(), false);
         Rect::from_min_max(pos2(x0, track.min.y), pos2(x1, track.max.y))
-    } else {
+    } else if vertical_low_at_bottom(c) {
         let (y0, y1) = vizcomp::track::window_span(w, track.max.y, track.height(), true);
+        Rect::from_min_max(pos2(track.min.x, y0), pos2(track.max.x, y1))
+    } else {
+        let (y0, y1) = vizcomp::track::window_span(w, track.min.y, track.height(), false);
         Rect::from_min_max(pos2(track.min.x, y0), pos2(track.max.x, y1))
     }
 }
@@ -868,10 +879,15 @@ fn paint_slider(c: &Comp, canvas: &mut dyn Sink<'_>) {
             pos2(sel.min.x, sel.center().y),
             pos2(sel.max.x, sel.center().y),
         ]
-    } else {
+    } else if vertical_low_at_bottom(c) {
         [
             pos2(sel.center().x, sel.max.y),
             pos2(sel.center().x, sel.min.y),
+        ]
+    } else {
+        [
+            pos2(sel.center().x, sel.min.y),
+            pos2(sel.center().x, sel.max.y),
         ]
     };
     let lc = style_color(st, "handleLabelFill", &["handleLabelFillOpacity"], BLACK)
@@ -887,27 +903,81 @@ fn paint_slider(c: &Comp, canvas: &mut dyn Sink<'_>) {
         } else {
             canvas.rect(r, [2.0; 4], Some(fill), Some((1.0, stroke)));
         }
-        if horizontal && st.get("handleIconShape").is_null() {
-            for dx in [-1.5, 1.5] {
-                canvas.line(
-                    pos2(p.x + dx, p.y - icon * 0.5),
-                    pos2(p.x + dx, p.y + icon * 0.5),
-                    &LineStyle::solid(1.0, stroke),
-                );
+        if st.get("handleIconShape").is_null() {
+            for d in [-1.5, 1.5] {
+                // 横向手柄两道竖纹；竖向手柄转 90°，两道横纹。
+                let (a, b) = if horizontal {
+                    (
+                        pos2(p.x + d, p.y - icon * 0.5),
+                        pos2(p.x + d, p.y + icon * 0.5),
+                    )
+                } else {
+                    (
+                        pos2(p.x - icon * 0.5, p.y + d),
+                        pos2(p.x + icon * 0.5, p.y + d),
+                    )
+                };
+                canvas.line(a, b, &LineStyle::solid(1.0, stroke));
             }
+        }
+        if let Some((a, b)) = &c.handle_labels
+            && st.get("handleLabel").bool() != Some(false)
+            && !horizontal
+        {
+            // 竖向 slider（G2 同样画）：文字顺时针转 90°，沿轨道放在手柄外侧（窗口外）；外侧
+            // 到轨道端头放不下时翻到内侧（窗口里）。G2 的手柄文字也是这个规则。
+            let text = if i == 0 { a } else { b };
+            let len = Measure {
+                fonts: canvas.fonts(),
+                metrics: canvas.metrics(),
+            }
+            .width(text, 12.0, false);
+            let gap = icon / 2.0 + 4.0;
+            // 外侧：起点手柄（i == 0）在下端时朝下，否则朝上；终点手柄相反。
+            let out_down = (i == 0) == vertical_low_at_bottom(c);
+            let room = if out_down {
+                track.max.y - p.y
+            } else {
+                p.y - track.min.y
+            };
+            let outside = room >= gap + len;
+            let down = out_down == outside;
+            let (anchor, off) = if down {
+                (vec2(0.0, 0.5), gap)
+            } else {
+                (vec2(1.0, 0.5), -gap)
+            };
+            canvas.text(
+                text,
+                pos2(p.x, p.y + off),
+                12.0,
+                lc,
+                anchor,
+                std::f32::consts::FRAC_PI_2,
+                false,
+            );
         }
         if let Some((a, b)) = &c.handle_labels {
             let text = if i == 0 { a } else { b };
             if st.get("handleLabel").bool() != Some(false) && horizontal {
-                let anchor = if i == 0 {
-                    vec2(1.0, 0.5)
+                // 与竖向相同：放在手柄外侧，外侧到轨道端头放不下时翻进窗口里（G2 的规则；
+                // 否则起点的值伸出轨道、压到左边的坐标轴区域）。
+                let len = Measure {
+                    fonts: canvas.fonts(),
+                    metrics: canvas.metrics(),
+                }
+                .width(text, 12.0, false);
+                let gap = icon / 2.0 + 4.0;
+                let room = if i == 0 {
+                    p.x - track.min.x
                 } else {
-                    vec2(0.0, 0.5)
+                    track.max.x - p.x
                 };
-                let off = if i == 0 {
-                    -icon / 2.0 - 4.0
+                let left = (i == 0) == (room >= gap + len);
+                let (anchor, off) = if left {
+                    (vec2(1.0, 0.5), -gap)
                 } else {
-                    icon / 2.0 + 4.0
+                    (vec2(0.0, 0.5), gap)
                 };
                 canvas.text(text, pos2(p.x + off, p.y), 12.0, lc, anchor, 0.0, false);
             }
