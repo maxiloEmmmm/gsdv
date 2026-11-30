@@ -45,6 +45,8 @@ struct Row {
     size: (f64, f64),
     /// 参考图的尺寸（mermaid 的 viewBox 宽、高）。
     ref_size: (f64, f64),
+    /// 被边穿过的子图标题数（`eguidiagram::compare::title_hits`）。
+    title_hits: usize,
 }
 
 struct Args {
@@ -347,6 +349,10 @@ fn score_one(
     row.ref_cross = eguidiagram::compare::crossings(&rs);
     row.size = (geom.width, geom.height);
     row.ref_size = ref_size;
+    row.title_hits = eguidiagram::compare::title_hits(
+        &geom,
+        &eguidiagram::EguiMetrics::new(Some(&off.ctx), style),
+    );
     row.tolerant = s.total;
     row.text = s.text;
     row.boxes = s.boxes;
@@ -439,6 +445,7 @@ fn read_tsv(path: &Path) -> Vec<Row> {
                 dev: c.get(12).map(|v| v.to_string()).unwrap_or_default(),
                 size: (num(13), num(14)),
                 ref_size: (num(15), num(16)),
+                title_hits: c.get(17).and_then(|v| v.parse().ok()).unwrap_or(0),
             })
         })
         .collect()
@@ -550,12 +557,12 @@ fn main() {
         .collect();
     // scores.tsv
     let mut tsv = String::from(
-        "kind\tname\tstatus\ttolerant\tstrict\tpix_tol\ttext\tboxes\tlines\ttags\tcross\tref_cross\tdev\tw\th\tref_w\tref_h\n",
+        "kind\tname\tstatus\ttolerant\tstrict\tpix_tol\ttext\tboxes\tlines\ttags\tcross\tref_cross\tdev\tw\th\tref_w\tref_h\ttitle_hits\n",
     );
     for r in &rows {
         let _ = writeln!(
             tsv,
-            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}",
+            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}",
             r.kind,
             r.name,
             r.status,
@@ -572,7 +579,8 @@ fn main() {
             r.size.0,
             r.size.1,
             r.ref_size.0,
-            r.ref_size.1
+            r.ref_size.1,
+            r.title_hits
         );
     }
     fs::write(a.out.join("scores.tsv"), tsv).expect("write scores");
@@ -720,7 +728,7 @@ fn main() {
     // 图的大小与形状（flowchart 桶）：面积比的几何平均与长宽比误差，前后对比用同一批文件。
     let _ = writeln!(
         md,
-        "\n## size (flowchart)\n\narea = geometric mean of ours / ref area; aspect = mean |ln(ours w/h ÷ ref w/h)| (0 = same shape).\n\n| bucket | n | area before | after | aspect before | after |\n|---|---|---|---|---|---|"
+        "\n## size (flowchart)\n\narea = geometric mean of ours / ref area; aspect = mean |ln(ours w/h ÷ ref w/h)| (0 = same shape); title hits = subgraph titles crossed by an edge (sum).\n\n| bucket | n | area before | after | aspect before | after | title hits before / after |\n|---|---|---|---|---|---|---|"
     );
     let base_by: BTreeMap<(&str, &str), &Row> = base
         .iter()
@@ -741,9 +749,11 @@ fn main() {
             .collect();
         let (aa, ea, n) = size_stats(pairs.iter().map(|p| p.0));
         let (ab, eb, _) = size_stats(pairs.iter().filter_map(|p| p.1));
+        let hb: usize = pairs.iter().filter_map(|p| p.1).map(|r| r.title_hits).sum();
+        let ha: usize = pairs.iter().map(|p| p.0.title_hits).sum();
         let _ = writeln!(
             md,
-            "| {name} | {n} | {ab:.2} | {aa:.2} | {eb:.2} | {ea:.2} |"
+            "| {name} | {n} | {ab:.2} | {aa:.2} | {eb:.2} | {ea:.2} | {hb} / {ha} |"
         );
     }
     let mut ok: Vec<&Row> = rows.iter().filter(|r| r.status == "ok").collect();

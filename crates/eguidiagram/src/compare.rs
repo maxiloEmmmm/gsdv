@@ -291,6 +291,69 @@ fn segments_cross(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     o1 * o2 < 0.0 && o3 * o4 < 0.0
 }
 
+/// 被边穿过的子图标题数：标题文字实际占的框（按 `metrics` 量宽、按对齐放在文字区域里，四周
+/// 放宽 2 单位）里有边的采样点（按画出来的曲线采样）就算一个。
+///
+/// 示例：TB 图里一条边竖直穿过子图标题 "BAPA" 的正中 -> 1；边从标题旁边进框 -> 0。
+pub fn title_hits(geom: &Geometry, metrics: &dyn vizshape::metrics::Metrics) -> usize {
+    let curves: Vec<Vec<egui::Pos2>> = geom
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Path {
+                points,
+                role: role @ Role::Edge(_),
+                ..
+            } => {
+                let pts: Vec<egui::Pos2> = points
+                    .iter()
+                    .map(|q| egui::pos2(q.x as f32, q.y as f32))
+                    .collect();
+                let sampled =
+                    crate::curve::sample(&pts, crate::paint::edge_curve(geom, *role), 6.0);
+                let flat: Vec<[f64; 2]> = sampled
+                    .iter()
+                    .map(|q| [f64::from(q.x), f64::from(q.y)])
+                    .collect();
+                Some(
+                    resample(&flat, 1.0)
+                        .iter()
+                        .map(|q| egui::pos2(q[0] as f32, q[1] as f32))
+                        .collect(),
+                )
+            }
+            _ => None,
+        })
+        .collect();
+    geom.prims
+        .iter()
+        .filter(|p| {
+            let Prim::Text {
+                rect,
+                label,
+                align,
+                font,
+                role: Role::Cluster(_),
+                ..
+            } = p
+            else {
+                return false;
+            };
+            let w = metrics.label_size(label, *font).w.min(rect.w);
+            let x = match align {
+                vizshape::geom::Align::Left => rect.x,
+                vizshape::geom::Align::Right => rect.x + rect.w - w,
+                _ => rect.x + (rect.w - w) / 2.0,
+            };
+            let (x0, x1, y0, y1) = (x - 2.0, x + w + 2.0, rect.y - 2.0, rect.y + rect.h + 2.0);
+            curves.iter().flatten().any(|q| {
+                let (qx, qy) = (f64::from(q.x), f64::from(q.y));
+                qx >= x0 && qx <= x1 && qy >= y0 && qy <= y1
+            })
+        })
+        .count()
+}
+
 /// 边与边的交叉数：有交点的边对数（flowchart 可读性的主要指标；只看 `edge` 线）。
 ///
 /// 为什么跳过端点附近：同一节点进出的边在节点边框上会合（mermaid 收拢到一点，我们分散），
