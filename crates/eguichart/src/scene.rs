@@ -98,6 +98,12 @@ pub trait Sink<'a> {
     fn field(&mut self, field: std::sync::Arc<crate::field::Field>);
     /// 并入一块已细分的网格（[`Prim::Mesh`]，与前后的几何同一批次）。
     fn append_mesh(&mut self, mesh: &Mesh);
+    /// 立即细分的 sink 的像素比（tooltip 浮层据此复用细分好的阴影网格）；记录图元的 sink 是 `None`。
+    ///
+    /// 例：`Canvas::new(.., 2.0, ..).pixels_per_point()` → `Some(2.0)`；`SceneSink` → `None`。
+    fn pixels_per_point(&self) -> Option<f32> {
+        None
+    }
     /// 画一张图片到四边形（左上、右上、右下、左下）；图片还没就绪时返回 `false`。
     fn image(&mut self, src: &str, quad: [Pos2; 4], opacity: f32) -> bool;
     /// 图片的像素宽高（就绪时）。

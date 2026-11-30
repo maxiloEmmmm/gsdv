@@ -131,6 +131,11 @@ fn run(name: &'static str, mut c: Chart, gpu: &ChartGpu) -> Gate {
     let g0 = c.scene().and_then(|s| s.gpu.clone()).expect("gpu scene");
     let mut hover = Vec::new();
     let mut flush: Vec<Duration> = Vec::new();
+    // 图表先显示一会儿再悬停（应用里总是这样）：空闲帧里预热 tooltip 字体（`tip_text`，每帧一小步），
+    // 量的是稳定悬停的每帧开销。第一次悬停现排的开销见 §2.22。
+    for _ in 0..100 {
+        frame(&ctx, &mut c, &mut state, Input::Leave);
+    }
     for i in 0..400 {
         let (x, y) = at(
             0.05 + 0.9 * (i as f32 / 400.0),
@@ -264,9 +269,10 @@ fn hover_brush_zoom_frames_stay_under_80us_on_the_gpu_path() {
         // 关卡：悬停、框选、缩放 p50 ≤ 80 µs（与 P2 / P5 的静止帧关卡同口径；悬停的热集合只写 64 B 的全局、
         // tooltip 文字测量与绘制共用一次排版，fix-r1 实测 p50 55～62 µs）。UI 线程不再 `write_buffer`（状态改动
         // 在 `prepare` 里经暂存带录制，§2.21）：框选、缩放 p99 实测 5～25 µs，关卡 100 µs；悬停 p99 剩下的是
-        // tooltip（egui 0.37 的 harfrust 给新数字排版、阴影细分），实测 130～260 µs（关掉 tooltip 时 50～80 µs），关卡 300 µs。
+        // tooltip。§2.22 起数字串按字符拼（`tip_text`，不交给 egui 排版）、阴影网格缓存：负载约 5 时 p99 110～170 µs，
+        // 关卡 300 → 200 µs（负载 20 以上 master 与本轮都会超，见 §2.22 的交替对照）。
         for (what, (p50, p99)) in [("hover", g.hover), ("brush", g.brush), ("zoom", g.zoom)] {
-            let p99_limit = if what == "hover" { 300 } else { 100 };
+            let p99_limit = if what == "hover" { 200 } else { 100 };
             if p50 > Duration::from_micros(80) || p99 > Duration::from_micros(p99_limit) {
                 failures.push(format!("{} {what} p50 {p50:?} p99 {p99:?}", g.name));
             }

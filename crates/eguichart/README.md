@@ -34,7 +34,7 @@ for a in r.actions {
   实例化线段、圆角矩形 SDF（interval / cell / rect）、扇形 SDF（饼、环、玫瑰、径向柱）、其余几何（面积带状三角化、
   多边形 earcut + 1 px 羽化）的网格；文字仍是 egui 形状），`show_scene` 每个 GPU 层只加一个 egui-wgpu paint 回调，
   滚动 / resize 拉伸只改 32 B 的视图统一变量；超过 2 万实例的层画进层缓存纹理（场景到达时在后台分配，
-  所有图合计 64 MB，效果图集也计在内，超出按最近使用回收层缓存），静止帧只贴图。
+  所有图合计 64 MB，效果图集也计在内，超出按最近使用回收层缓存或效果图集，回收的图集下次画时重画），静止帧只贴图。
   效果（P4）也在 shader 里逐像素算：渐变 LUT（G2 `l(…)` / `r(…)`、CSS linear / radial / conic，含渐变描边）、
   程序化图案（dots / lines / squares、自定义图形树、`p(a)url` 图片图案）、阴影（矩形 / 圆的解析式模糊；其余形状与文字走
   离屏遮罩 + 两遍可分离高斯模糊）、透明组（`opacity` 作用于填充 + 描边整体）。CPU 路径照旧（图案画代表色、不画阴影），
@@ -51,7 +51,7 @@ for a in r.actions {
   GPU 路径上传成 from / to 实例 + 缓动 LUT，UI 线程每帧只带上毫秒数（计算着色器插值，与数据量无关，10 万点以上的图也动画）；
   CPU 路径每帧只插值、细分（不重新布局）。新数据在过渡中到达时从画面上此刻的样子接着走。
   数值标签按 termchart `tween_text` 过渡（后台把要显示的每个数值预排成 galley，UI 线程每帧只换 `Arc<Galley>`）；
-  渐变 / 图案图元一起 morph，颜料不同时片元按进度混合两种颜料；阴影 / 透明组动画期间照常画（效果图集在每次插值后
+  渐变 / 图案图元一起 morph，渐变与图案原点每帧按当前包围盒重算（计算着色器写颜料表，§2.22），颜料不同时片元按进度混合两种颜料；阴影 / 透明组动画期间照常画（效果图集在每次插值后
   于同一个 encoder 里重画）；密度 / heatmap 的像素场换数据时新旧两个场交叉淡化（§2.19）。`EGUICHART_ANIM_SLOW=<倍数>`
   放慢动画（截图），`Chart::pin_animation` 钉住时钟（测试）。
   交互（P7）：GPU 场景按普通状态编译一次，高亮 / 选中 / 图例高亮 / 框选高亮是 GPU 上的状态 buffer（每个实例记所属图元，
@@ -71,8 +71,8 @@ for a in r.actions {
   区域查询 `interact::brushed`（框选）同样走索引。粗线按画出来的宽度命中。
 - 交互关卡（GPU 路径，`cargo test -p eguichart --release --features gpu --test interact_perf_gates -- --nocapture`）：
   100 万点散点 / 10 万根柱上悬停（tooltip + 高亮）、框选、滚轮缩放时 UI 线程每帧 p50 约 47～50 / 5～13 / 4～9 µs、
-  14～20 / 13～23 / 11～15 µs；p99 悬停 156～260 / 97～146 µs（剩下的是 tooltip：egui 0.37 给新数字排版与阴影细分；关掉
-  tooltip 约 50～80 µs），框选、缩放 5～45 µs（关卡 p50 ≤ 80 µs，p99 悬停 ≤ 300 µs、框选 / 缩放 ≤ 100 µs；`prepare` 里录状态
+  14～20 / 13～23 / 11～15 µs；p99 悬停 156～260 / 97～146 µs（§2.21）；§2.22 起 tooltip 的数字串按字符拼（不交给 egui 排版）、阴影网格缓存，
+  同负载交替对照 p50 36～57 → 19～32 µs、p99 89～152 → 82～107 µs，框选、缩放 5～45 µs（关卡 p50 ≤ 80 µs，p99 悬停 ≤ 200 µs、框选 / 缩放 ≤ 100 µs；`prepare` 里录状态
   p50 ≈ 1.4 µs）；100 万点悬停移动后一帧的 GPU 墙钟约 0.9～1.3 ms（覆盖层 < 1 ms，之前约 15 ms；整层重画约 105 ms）；
   两条路径的交互对照 `--features gpu,offscreen --test interact`。
 - 健壮性（设计文档 §2.20）：后台构建用 `SceneJob::try_build_progressive`（捕获 panic），失败的图退避重试，3 次后
@@ -138,7 +138,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU 全量重画（层缓存失效那一帧） | 约 90 ms（P5 起 100 万点散点自动走密度：后台 0.12 s、GPU buffer 4.1 MB，缓存失效帧是累积 + 着色） |
 | GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
-1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 35 ms，目标 25 ms）：
+1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 30 ms，目标 25 ms）：
 
 | 1000 万点 | 散点（密度） | 折线 | 面积 |
 |---|---:|---:|---:|
@@ -149,7 +149,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU buffer | 40 MB | 0.2 MB | 0.7 MB |
 | 静止帧 UI 线程 p50 / p99（关卡 p99 ≤ 80 µs） | 2.0 / 2.7 µs | 2.5 / 3.7 µs | 1.6 / 1.8 µs |
 | 场景到达后第一帧（`accept_scene` + `show_scene`） | 24 µs | 24 µs | 20 µs |
-| GPU 密度 pass（缓存失效那一帧，10 次的最小值；目标 25 ms，关卡 35 ms） | 22.0 ms（各次运行 19.6～30 ms），p50 25～34 ms | — | — |
+| GPU 密度 pass（缓存失效那一帧，10 次的最小值；目标 25 ms，关卡 30 ms） | 16.7～18.8 ms（§2.22，之前 19.6～30），p50 17.5～21 ms | — | — |
 | GPU 静止帧（层缓存贴图） | 0.65 ms | 0.87 ms | 0.70 ms |
 
 **列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`

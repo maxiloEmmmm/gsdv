@@ -116,6 +116,50 @@ impl PaintTable {
         self.records.is_empty()
     }
 
+    /// 记录数（下一条记录的下标）。
+    ///
+    /// 例：加过 3 条记录 → `3`。
+    pub fn record_count(&self) -> u32 {
+        self.records.len() as u32 / RECORD_TEXELS
+    }
+}
+
+/// 动画中按当前包围盒重算颜料记录几何（`anim_paint.wgsl` 的模式与参数；§2.22）：`(模式, 参数)`。
+/// 模式 1 = `Gradient::Linear`（参数：方向 cos、sin），2 = 纹理线性渐变（cos、sin），3 = `Gradient::Radial`（圆心比例
+/// x、y，半径比例），4 = 纹理径向渐变（圆心比例 x、y，半径；< 0 表示取最远的角），5 = conic（圆心比例 x、y，起始角），
+/// 6 = 图案（单元原点跟包围盒左上角；参数是记录里的旋转 cos、sin）。与 [`PaintTable::record`] 的几何部分一一对应。
+///
+/// 例：`l(90) 0:#f00 1:#00f` → `Some((1, [0.0, 1.0, 0, 0]))`；纯色 → `None`。
+pub fn anim_params(fill: &GpuFill) -> Option<(u32, [f32; 4])> {
+    match &fill.kind {
+        FillKind::Gradient(Gradient::Linear(deg, _)) => {
+            let (s, c) = deg.to_radians().sin_cos();
+            Some((1, [c, s, 0.0, 0.0]))
+        }
+        FillKind::Gradient(Gradient::Radial(center, r, _)) => {
+            Some((3, [center.x, center.y, *r, 0.0]))
+        }
+        FillKind::Conic { center, start, .. } => Some((5, [center.x, center.y, *start, 0.0])),
+        FillKind::Texture(t) => match &**t {
+            Texture::Linear { angle, .. } => {
+                let (s, c) = (angle.to_radians() as f32).sin_cos();
+                Some((2, [c, s, 0.0, 0.0]))
+            }
+            Texture::Radial { cx, cy, r, .. } => Some((
+                4,
+                [*cx as f32, *cy as f32, r.map_or(-1.0, |v| v as f32), 0.0],
+            )),
+            Texture::Pattern(p) => {
+                let (s, c) = (-p.rotate as f32).sin_cos();
+                Some((6, [c, s, 0.0, 0.0]))
+            }
+        },
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
+impl PaintTable {
     /// 加一条颜料记录：`bbox` 是颜料的参照包围盒（局部坐标），`alpha` 是 sink 的整体不透明度。
     /// 返回记录号 + 1（0 表示"不着色"）；图片还没就绪、表满时返回 `None`。
     pub fn add(
@@ -444,11 +488,18 @@ impl PaintTable {
         Some(pos)
     }
 
-    /// 上传成纹理并建 bind group（后台线程）。
-    pub fn upload(&self, gpu: &super::ChartGpu) -> (wgpu::BindGroup, u64) {
+    /// 上传成纹理并建 bind group（后台线程）。`storage`：颜料表要能被计算着色器写（动画中按当前包围盒重算
+    /// 记录，§2.22），这时也返回颜料表的视图。
+    ///
+    /// 例：`upload(gpu, false)` → `(bind group, 字节数, None)`；`upload(gpu, true)` → 第三项是颜料表视图。
+    pub fn upload(
+        &self,
+        gpu: &super::ChartGpu,
+        storage: bool,
+    ) -> (wgpu::BindGroup, u64, Option<wgpu::TextureView>) {
         let device = &gpu.device;
         let queue = &gpu.queue;
-        let f32_texture = |label: &str, texels: &[[f32; 4]]| {
+        let f32_texture = |label: &str, texels: &[[f32; 4]], extra: wgpu::TextureUsages| {
             let n = texels.len().max(1) as u32;
             let width = n.min(TABLE_WIDTH);
             let height = n.div_ceil(TABLE_WIDTH);
@@ -461,11 +512,21 @@ impl PaintTable {
                 [width, height],
                 wgpu::TextureFormat::Rgba32Float,
                 bytemuck::cast_slice(&data),
-                16,
+                extra,
             )
         };
-        let table = f32_texture("eguichart paint table", &self.records);
-        let shapes = f32_texture("eguichart paint shapes", &self.shapes);
+        // 动画中按当前包围盒重算记录（`anim_paint.wgsl`）时颜料表要能被计算着色器写。
+        let table_usage = if storage {
+            wgpu::TextureUsages::STORAGE_BINDING
+        } else {
+            wgpu::TextureUsages::empty()
+        };
+        let table = f32_texture("eguichart paint table", &self.records, table_usage);
+        let shapes = f32_texture(
+            "eguichart paint shapes",
+            &self.shapes,
+            wgpu::TextureUsages::empty(),
+        );
         let lut_rows = (self.lut.len() as u32 / LUT_WIDTH).max(1);
         let mut lut = vec![[0u8; 4]; (LUT_WIDTH * lut_rows) as usize];
         lut[..self.lut.len()].copy_from_slice(&self.lut);
@@ -476,7 +537,7 @@ impl PaintTable {
             [LUT_WIDTH, lut_rows],
             wgpu::TextureFormat::Rgba8Unorm,
             bytemuck::cast_slice(&lut),
-            4,
+            wgpu::TextureUsages::empty(),
         );
         let (aw, ah) = if self.atlas.is_empty() {
             (1, 1)
@@ -508,7 +569,7 @@ impl PaintTable {
             [aw, ah],
             wgpu::TextureFormat::Rgba8Unorm,
             &atlas,
-            4,
+            wgpu::TextureUsages::empty(),
         );
         let bytes = (self.records.len().max(1) + self.shapes.len().max(1)) as u64 * 16
             + lut.len() as u64 * 4
@@ -516,6 +577,7 @@ impl PaintTable {
         (
             gpu.paint_bind_group([&table, &shapes, &lut_tex, &atlas_tex]),
             bytes,
+            storage.then_some(table),
         )
     }
 }
@@ -535,7 +597,7 @@ fn texture(
     [width, height]: [u32; 2],
     format: wgpu::TextureFormat,
     data: &[u8],
-    texel: u32,
+    extra: wgpu::TextureUsages,
 ) -> wgpu::TextureView {
     use wgpu::util::DeviceExt;
     let tex = device.create_texture_with_data(
@@ -551,13 +613,12 @@ fn texture(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | extra,
             view_formats: &[],
         },
         wgpu::util::TextureDataOrder::LayerMajor,
         data,
     );
-    let _ = texel;
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 

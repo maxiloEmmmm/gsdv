@@ -1,0 +1,19 @@
+# 有意偏离 mermaid 参考图的语料文件：我们的画法按可读性判断更好，保留并记录（docs/mermaid-design.md §14）。
+# compare 报告单列这些文件（dev 列、"tolerant excl. dev" 列与 "deliberate deviations" 表），分数不被它们误导。
+# kind	name	category	reason
+sequence	012	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	020	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	022	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	024	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	027	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	029	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	152	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	169	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	171	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	173	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	177	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	179	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+sequence	205	long-label-wrap	mermaid 默认不折行；超过三倍参与者宽度（450px）的标签折行，图宽有上限
+flowchart	061	cycle-order	环从源码先写的节点开始（Start 在顶部）；参考图（flowchart-elk 降级）从 Flow 1 开始
+flowchart	390	icon-text-only	图标节点只画文字：终端与 egui 没有图标字体，mermaid 对没注册的图标包画 "?" 方块
+flowchart	391	icon-text-only	图片节点只画文字：不从不可信 Markdown 拉取网络图片

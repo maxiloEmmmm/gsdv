@@ -317,21 +317,7 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
         vtip::Placement::Corner { offset: 10.0 },
     );
     let r = Rect::from_min_size(pos2(lay.x, lay.y), vec2(lay.w, lay.h));
-    // 阴影（box-shadow 0 6px 12px rgba(0,0,0,.12)）。
-    for i in (1..=6).rev() {
-        let e = i as f32 * 2.0;
-        canvas.rect(
-            r.translate(vec2(0.0, 6.0)).expand(e),
-            [4.0 + e; 4],
-            Some(Color32::from_rgba_unmultiplied(
-                0,
-                0,
-                0,
-                (5 - i.min(4)) as u8 * 2 + 1,
-            )),
-            None,
-        );
-    }
+    paint_shadow(canvas, r);
     canvas.rect(r, [4.0; 4], Some(style.background), None);
     let (text, muted, title) = (style.value, style.name, style.title);
     if let Some(top) = lay.title_top {
@@ -367,4 +353,119 @@ pub fn paint_overlay(plan: &Plan, state: &ChartState, canvas: &mut dyn Sink<'_>,
             false,
         );
     }
+}
+
+/// tooltip 阴影的 6 层圆角矩形（box-shadow 0 6px 12px rgba(0,0,0,.12) 的近似）：第 `i` 层（6..=1）相对
+/// 框的外扩量、圆角与颜色。
+///
+/// 例：`shadow_layer(6)` → `(12.0, 16.0, rgba(0,0,0,3))`；`shadow_layer(1)` → `(2.0, 6.0, rgba(0,0,0,9))`。
+fn shadow_layer(i: u32) -> (f32, f32, Color32) {
+    let e = i as f32 * 2.0;
+    let a = (5 - i.min(4)) as u8 * 2 + 1;
+    (e, 4.0 + e, Color32::from_rgba_unmultiplied(0, 0, 0, a))
+}
+
+/// 阴影网格缓存的容量（不同的框尺寸）。
+const SHADOW_CAP: usize = 64;
+
+/// 细分好的阴影网格：键 (取整后框的物理像素宽、高, ppp 位模式) → (框左上角在原点的网格, 最近使用序号)。
+#[derive(Default)]
+struct ShadowCache {
+    /// 网格表。
+    meshes: std::collections::HashMap<(u32, u32, u32), (egui::Mesh, u64)>,
+    /// 使用序号（LRU 用）。
+    tick: u64,
+}
+
+thread_local! {
+    /// UI 线程的阴影网格缓存。
+    static SHADOWS: std::cell::RefCell<ShadowCache> = std::cell::RefCell::default();
+}
+
+/// 画 tooltip 框 `r` 的阴影。
+///
+/// 为什么缓存：6 个圆角矩形的 CPU 细分约占悬停一帧 tooltip 开销的三分之一，而框的尺寸只随文字宽度变、
+/// 位置每帧都变。egui 细分矩形前先把它取整到物理像素，所以按取整后框的像素尺寸作键、在原点细分一次，
+/// 之后平移整数个物理像素，与就地细分相同（外扩量 2..12 与下移 6 乘 ppp 是整数时逐顶点相同，ppp 为 1、
+/// 1.5、2 都是；其余 ppp 差不到一个物理像素）。立即细分的 sink 才缓存；记录图元的 sink、整体半透明时照旧逐层画。
+///
+/// 例：同一尺寸的框悬停 400 帧 → 细分 1 次，之后每帧只复制、平移几百个顶点。
+fn paint_shadow(canvas: &mut dyn Sink<'_>, r: Rect) {
+    let Some(ppp) = canvas
+        .pixels_per_point()
+        .filter(|p| *p > 0.0 && canvas.alpha() >= 1.0 && crate::tip_text::enabled())
+    else {
+        for i in (1..=6).rev() {
+            let (e, radius, color) = shadow_layer(i);
+            canvas.rect(
+                r.translate(vec2(0.0, 6.0)).expand(e),
+                [radius; 4],
+                Some(color),
+                None,
+            );
+        }
+        return;
+    };
+    let rr = egui::emath::GuiRounding::round_to_pixels(r, ppp);
+    let key = (
+        (rr.width() * ppp).round() as u32,
+        (rr.height() * ppp).round() as u32,
+        ppp.to_bits(),
+    );
+    SHADOWS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.tick += 1;
+        let tick = c.tick;
+        if !c.meshes.contains_key(&key) {
+            if c.meshes.len() >= SHADOW_CAP
+                && let Some(old) = c
+                    .meshes
+                    .iter()
+                    .min_by_key(|(_, (_, used))| *used)
+                    .map(|(k, _)| *k)
+            {
+                c.meshes.remove(&old);
+            }
+            c.meshes.insert(key, (shadow_mesh(rr.size(), ppp), tick));
+        }
+        let Some((mesh, used)) = c.meshes.get_mut(&key) else {
+            return;
+        };
+        *used = tick;
+        let mut m = mesh.clone();
+        m.translate(rr.min.to_vec2());
+        canvas.append_mesh(&m);
+    });
+}
+
+/// 在原点细分一个 `size` 大小（已取整到物理像素）的框的 6 层阴影，与 `Canvas::rect` 的细分设置相同。
+///
+/// 例：`shadow_mesh(vec2(120.0, 64.0), 2.0)` → 6 个圆角矩形（带 1 物理像素羽化）的网格。
+fn shadow_mesh(size: Vec2, ppp: f32) -> egui::Mesh {
+    let base = Rect::from_min_size(Pos2::ZERO, size);
+    let mut tess = egui::epaint::Tessellator::new(
+        ppp,
+        egui::epaint::TessellationOptions::default(),
+        [1, 1],
+        Vec::new(),
+    );
+    let mut mesh = egui::Mesh::default();
+    for i in (1..=6).rev() {
+        let (e, radius, color) = shadow_layer(i);
+        let s = base.translate(vec2(0.0, 6.0)).expand(e);
+        // 与 `Canvas::rect` 相同的圆角取整（不超过短边一半）。
+        let max = s.width().min(s.height()) / 2.0;
+        let cr = radius.clamp(0.0, max).round().min(255.0) as u8;
+        tess.tessellate_rect(
+            &egui::epaint::RectShape::new(
+                s,
+                egui::CornerRadius::same(cr),
+                color,
+                egui::Stroke::NONE,
+                egui::StrokeKind::Middle,
+            ),
+            &mut mesh,
+        );
+    }
+    mesh
 }

@@ -513,7 +513,9 @@ fn renders_without_garbling_at_narrow_widths() {
     let wide = d.render(200).unwrap().needed_width;
     let narrow = d.render(30).unwrap();
     assert!(narrow.needed_width <= wide);
-    assert_eq!(narrow.grid.width(), narrow.needed_width);
+    // 放不下时画正常间距的第一档（宿主横向浏览），画布不比最窄的一档窄。
+    assert!(narrow.grid.width() >= narrow.needed_width);
+    assert!(narrow.fits || narrow.attempt == 0);
     assert!(!narrow.fits || narrow.needed_width <= 30);
 }
 

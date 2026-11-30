@@ -194,23 +194,57 @@ pub fn parse_label(src: &str, markdown: bool, max_chars: usize) -> (Label, bool)
                 continue;
             }
         }
-        // Font Awesome 图标（`fa:fa-car`）终端里画不出，去掉。
-        if c == 'f'
-            && chars[i..].starts_with(&['f', 'a', ':', 'f', 'a', '-'])
-            && (i == 0 || chars[i - 1].is_whitespace())
-        {
-            let mut j = i + 6;
-            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '-') {
-                j += 1;
+        // Font Awesome 图标（`fa:fa-car`、`fab:fa-github`）：有等价的单宽 Unicode 符号就画符号，
+        // 否则去掉（终端与 egui 都没有图标字体；文字本身承载意思）。
+        if c == 'f' && (i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '>') {
+            let prefix = ["fa:fa-", "fab:fa-", "fas:fa-", "far:fa-", "fak:fa-"]
+                .iter()
+                .map(|p| p.chars().collect::<Vec<char>>())
+                .find(|p| chars[i..].starts_with(p));
+            if let Some(p) = prefix {
+                let mut j = i + p.len();
+                while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '-') {
+                    j += 1;
+                }
+                let name: String = chars[i + p.len()..j].iter().collect();
+                if let Some(g) = fa_glyph(&name) {
+                    buf.push_str(g);
+                } else if chars.get(j) == Some(&' ') {
+                    // 图标去掉后不留开头的空格（`fa:fa-car Car` -> `Car`）。
+                    j += 1;
+                }
+                i = j;
+                continue;
             }
-            i = j;
-            continue;
         }
         buf.push(if c == '\t' { ' ' } else { c });
         i += 1;
     }
     flush(&mut buf, &mut lines, &style);
     (Label { lines }.normalized(), truncated)
+}
+
+/// Font Awesome 图标名 → 单宽 Unicode 符号（终端按 1 列；egui 默认字体与 mermaid 字体里都有，✓ 没有所以用 √）。
+///
+/// 为什么只挑这些：emoji 在终端里宽度不一致（有的终端按 2 列画 `⚙`），图标字体又不能假定存在；
+/// 只映射有公认等价符号的图标，其余返回 `None`（去掉图标，保留文字）。
+///
+/// 示例：`"check"` -> `Some("√")`；`"cogs"` -> `None`。
+fn fa_glyph(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "check" | "check-circle" | "circle-check" => "√",
+        "times" | "xmark" | "close" => "×",
+        "circle" => "●",
+        "square" => "■",
+        "star" => "★",
+        "arrow-right" | "long-arrow-right" => "→",
+        "arrow-left" | "long-arrow-left" => "←",
+        "arrow-up" => "↑",
+        "arrow-down" => "↓",
+        "plus" => "+",
+        "minus" => "−",
+        _ => return None,
+    })
 }
 
 /// `_` 只有在单词边界才算斜体标记（`snake_case` 不算）。

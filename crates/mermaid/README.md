@@ -73,8 +73,12 @@ mermaid 仓库文档与测试里抽出的 785 个 flowchart、381 个 sequenceDi
 
 - `click` / `callback` / `href` 交互（终端没有链接目标）。
 - 配置里与布局 / 外观有关但没实现的键（`look: handDrawn`、`layout: elk`、`fontFamily` 等）：汇成一条警告。
-- 节点图标 / 图片（`icon:`、`img:`、`fa:fa-car` 只显示文字）、边动画（`e1@{ animate: true }`）。
-- 序列图消息的 `wrap:` 前缀（只去掉前缀；整图的 `sequence.wrap` 支持）。
+- 节点图标 / 图片（`icon:`、`img:` 只显示文字；`fa:fa-check` 这类有等价单宽符号的画成 `√` `×` `●` `★` 箭头等，
+  其余图标去掉）、边动画（`e1@{ animate: true }`）。
+- `flowchart-elk` / `layout: elk`、`look: handDrawn`：警告，按普通分层布局、普通外观画。
+
+序列图消息与便签的 `wrap:` / `nowrap:` 前缀逐条生效（`wrap:` 按 150px / 24 列折行）；没有任何折行设置时，
+超过三倍参与者宽度的长标签也会折行（有意偏离 mermaid，见 `docs/mermaid-design.md` §14）。
 - 字号、字体、透明度、圆角等样式属性。
 - flowchart 的步骤动画扩展（`flowchart step …`）、`flowchart-elk` 的 ELK 专有选项（按普通 flowchart 画）。
 - 其他图类型（`classDiagram`、`stateDiagram` 等）：解析报错，提示支持的类型。
@@ -106,18 +110,31 @@ cd ../termchart && cargo run -q --example validate -- --strict doc.md   # 同时
 crates/mermaid/tools/corpus.sh                    # 语料：固定提交的 mermaid 浅克隆 + 抽取，写到 ~/.cache/gsdv-work/mermaid/corpus
 crates/mermaid/tools/mermaid-ref/render-refs.sh   # 可选：固定版本 mermaid CLI 渲染参考图（缓存到 …/mermaid/ref）
 cd crates/eguidiagram && cargo run --release --features offscreen --example compare -- \
-  --out /tmp/compare [--baseline old/scores.tsv] [--shots 098,s:001]
+  --out /tmp/compare [--baseline old/scores.tsv] [--shots 098,s:001] [--before-shots old/shots]
 ```
 
-结构级容差分（框 IoU、文字与线的位置，对齐后）与像素严格分，按特性分桶。当前（mean error %，越小越好）：
+结构级容差分（框 IoU、文字与线的位置，对齐后）与像素严格分，按特性分桶；另有边的交叉数（我们 / 参考）
+与有意偏离（`tools/mermaid-ref/deviations.tsv`，报告里单列，并给出不含偏离的分数）。当前语料（mermaid@11.12.0，
+mean error %，越小越好）：
 
-| | 容差 前 → 后 | 严格 前 → 后 |
-|---|---|---|
-| flowchart（755） | 36.4 → 29.8 | 76.9 → 60.8 |
-| 其中带子图（184） | 63.0 → 48.8 | 86.4 → 77.9 |
-| sequenceDiagram（362） | 35.4 → 28.1 | 91.7 → 71.0 |
+| | 容差 前 → 后 | 严格 前 → 后 | 交叉 前 → 后（mermaid） |
+|---|---|---|---|
+| flowchart（429） | 28.0 → 26.8 | 58.4 → 57.9 | 110 → 47（67） |
+| 其中带子图（102） | 50.7 → 48.1 | 77.0 → 76.1 | 30 → 6（13） |
+| sequenceDiagram（231） | 28.0 → 26.7 | 69.0 → 68.6 | — |
 
-方法与分桶表见 `docs/mermaid-design.md` §12。
+方法与分桶表见 `docs/mermaid-design.md` §12、§14。
+
+## 浏览
+
+比视口大的图由画家浏览：`eguidiagram::view::show`（拖动、有焦点时滚轮、Ctrl/Cmd + 滚轮缩放、方向键、
+`+ - 0 1`、双击、小地图）与 `termdiagram::view`（方向键 / `hjkl`、滚轮、Shift + 滚轮、拖动、可选小地图），
+时序图滚动时参与者行冻结在顶部。状态机在 `vizcomp::pan_zoom` / `vizcomp::minimap`。试用：
+
+```sh
+cd crates/eguidiagram && cargo run --release --features demo --example browse -- a.mmd
+cd crates/termdiagram && cargo run --release --example browse_tui -- a.mmd
+```
 
 ## 测试
 

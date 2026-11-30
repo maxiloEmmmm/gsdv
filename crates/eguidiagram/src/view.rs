@@ -1,0 +1,440 @@
+//! 浏览组件：把一张图放进视口，拖动 / 滚轮 / 缩放 / 按键浏览，可选小地图与时序图的冻结表头。
+//!
+//! 分工（见 `docs/vizcomp-design.md`）：状态机在 `vizcomp::pan_zoom`（[`View`] 归宿主所有，`handle` 纯函数），
+//! 小地图布局在 `vizcomp::minimap`；这里只做 egui 输入映射（[`input`]）与绘制（[`paint_view`]），
+//! [`show`] 把两者串成一个控件。
+//!
+//! 输入（[`input`]）：
+//!
+//! | 操作 | 条件 | 效果 |
+//! |---|---|---|
+//! | 拖动 | 指针在图上 | 平移；在小地图上拖动 = 跳到那里 |
+//! | 滚轮 / 触控板 | 图有焦点（未聚焦时交给外层页面滚动） | 平移 |
+//! | Ctrl/Cmd + 滚轮、捏合 | 指针在图上 | 以指针为中心缩放 |
+//! | ← → ↑ ↓ | 有焦点 | 平移 `key_step` |
+//! | `+` / `-` | 有焦点 | 以中心缩放一档 |
+//! | `0` / `1` | 有焦点 | 适应宽度 / 原尺寸 |
+//! | 双击 | — | 适应宽度 ↔ 原尺寸 |
+//! | 单击 | — | 取得焦点；在小地图上 = 跳到那里 |
+//!
+//! ```no_run
+//! # fn demo(ui: &mut egui::Ui, geom: &vizshape::geom::Geometry, state: &mut eguidiagram::view::Browse) {
+//! let style = eguidiagram::Style::mermaid();
+//! eguidiagram::view::show(ui, geom, &style, state, &eguidiagram::view::Options::default());
+//! # }
+//! ```
+
+use crate::paint::{Transform, shapes};
+use crate::style::Style;
+use egui::{Color32, Event, Key, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use vizcomp::minimap::{self, Minimap};
+use vizcomp::pan_zoom::{self, Action, Frame, Nav, View};
+use vizshape::geom::{self as g, Geometry, Prim, Role};
+
+/// 浏览选项。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// 适应宽度时正文的最小字号（pt）：再小就不再缩，改为按可读尺寸显示、平移浏览。
+    pub readable_pt: f32,
+    /// 视口最大高度（px）；图更高时纵向浏览。
+    pub max_height: f32,
+    /// 图四周的留白（内容单位）。
+    pub pad: f32,
+    /// 手动缩放范围。
+    pub min_scale: f32,
+    /// 手动缩放上限。
+    pub max_scale: f32,
+    /// 方向键一次平移的距离（px）。
+    pub key_step: f32,
+    /// 图比视口大时显示小地图。
+    pub minimap: bool,
+    /// 小地图选项。
+    pub minimap_options: minimap::Options,
+    /// 时序图：参与者行滚出顶部时钉在视口顶部。
+    pub frozen_header: bool,
+}
+
+impl Default for Options {
+    /// 默认：10pt 可读下限、最高 480px、留白 8、缩放 0.1..4、方向键 40px、小地图与冻结表头打开。
+    /// 示例：`Options::default().readable_pt` -> `10.0`。
+    fn default() -> Self {
+        Options {
+            readable_pt: 10.0,
+            max_height: 480.0,
+            pad: 8.0,
+            min_scale: 0.1,
+            max_scale: 4.0,
+            key_step: 40.0,
+            minimap: true,
+            minimap_options: minimap::Options::default(),
+            frozen_header: true,
+        }
+    }
+}
+
+/// 宿主持有的浏览状态：视图 + 上一帧的几何（换图或改尺寸时据此重新适应）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Browse {
+    /// 当前视图（`None` = 还没显示过，第一帧按 [`View::initial`]）。
+    pub view: Option<View>,
+    /// 上一帧的 `(内容, 视口)` 尺寸；变了就发 [`Nav::Resize`]。
+    last: Option<((f64, f64), (f64, f64))>,
+    /// 这次拖动是从小地图开始的（拖动 = 在小地图上移动可见区域）。
+    minimap_drag: bool,
+}
+
+/// 这张图在这些选项下的帧几何（内容含留白）。
+///
+/// 示例：图 1200×800、`pad 8`、视口 600×480、正文 16px、`readable_pt 10` ->
+/// `Frame { content: (1216, 816), viewport: (600, 480), readable: 0.625, .. }`。
+pub fn frame(geom: &Geometry, style: &Style, opts: &Options, viewport: (f32, f32)) -> Frame {
+    let body = style.font_px(style.fonts().normal).max(1.0);
+    Frame {
+        content: (
+            geom.width + 2.0 * f64::from(opts.pad),
+            geom.height + 2.0 * f64::from(opts.pad),
+        ),
+        viewport: (f64::from(viewport.0), f64::from(viewport.1)),
+        min_scale: f64::from(opts.min_scale),
+        max_scale: f64::from(opts.max_scale),
+        readable: f64::from(opts.readable_pt / body).min(1.0),
+    }
+}
+
+/// egui 输入 -> 浏览操作。`rect` 是视口在屏幕上的位置，`map` 是这一帧的小地图（有的话）。
+/// 只读输入；滚轮与按键是否被吃掉由 [`show`] 按迁移结果决定（放得下时滚轮交给外层）。
+///
+/// 示例：有焦点时按 → -> `[Nav::Scroll { dx: 40, dy: 0 }]`；指针在 `(rect.min + (100, 50))` 处
+/// Ctrl + 滚轮放大 1.1 倍 -> `[Nav::Zoom { factor: 1.1, at: (100, 50) }]`。
+pub fn input(
+    ui: &Ui,
+    response: &Response,
+    state: &Browse,
+    map: Option<&Minimap>,
+    opts: &Options,
+) -> Vec<Nav> {
+    let rect = response.rect;
+    let local = |p: Pos2| (f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y));
+    let mut out = Vec::new();
+    let focused = response.has_focus();
+    let hover = response.hover_pos();
+    let on_map = |p: Pos2| map.is_some_and(|m| m.contains(local(p)));
+    // 指针：小地图优先。
+    if let Some(p) = response.interact_pointer_pos()
+        && let Some(m) = map
+        && (response.clicked() || (response.dragged() && state.minimap_drag))
+        && (on_map(p) || state.minimap_drag)
+    {
+        let (x, y) = m.to_content(local(p));
+        out.push(Nav::Center { x, y });
+    } else if response.dragged() && !state.minimap_drag {
+        let d = response.drag_delta();
+        if d != egui::Vec2::ZERO {
+            out.push(Nav::Drag {
+                dx: f64::from(d.x),
+                dy: f64::from(d.y),
+            });
+        }
+    }
+    if response.double_clicked()
+        && let Some(p) = response.interact_pointer_pos()
+        && !on_map(p)
+    {
+        out.push(Nav::Toggle { at: local(p) });
+    }
+    ui.input(|i| {
+        if let Some(p) = hover {
+            let z = i.zoom_delta();
+            if (z - 1.0).abs() > 1e-4 {
+                out.push(Nav::Zoom {
+                    factor: f64::from(z),
+                    at: local(p),
+                });
+            } else if focused {
+                let d = i.smooth_scroll_delta;
+                if d != egui::Vec2::ZERO {
+                    out.push(Nav::Scroll {
+                        dx: f64::from(-d.x),
+                        dy: f64::from(-d.y),
+                    });
+                }
+            }
+        }
+        if !focused {
+            return;
+        }
+        let step = f64::from(opts.key_step);
+        for e in &i.events {
+            let Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+            else {
+                continue;
+            };
+            // Cmd/Ctrl + 键留给宿主（egui 的界面缩放、快捷键）。
+            if modifiers.command || modifiers.ctrl || modifiers.alt {
+                continue;
+            }
+            out.push(match key {
+                Key::ArrowLeft => Nav::Scroll { dx: -step, dy: 0.0 },
+                Key::ArrowRight => Nav::Scroll { dx: step, dy: 0.0 },
+                Key::ArrowUp => Nav::Scroll { dx: 0.0, dy: -step },
+                Key::ArrowDown => Nav::Scroll { dx: 0.0, dy: step },
+                Key::Plus | Key::Equals => Nav::ZoomStep { zoom_in: true },
+                Key::Minus => Nav::ZoomStep { zoom_in: false },
+                Key::Num0 => Nav::FitWidth,
+                Key::Num1 => Nav::Actual,
+                _ => continue,
+            });
+        }
+    });
+    out
+}
+
+/// 时序图顶部参与者行的内容 y 区间（不含留白）；不是时序图返回 `None`。
+///
+/// 示例：两个参与者框 `y 0..65` -> `Some((0, 65))`。
+pub fn header_band(geom: &Geometry) -> Option<(f64, f64)> {
+    let mut band: Option<(f64, f64)> = None;
+    for p in &geom.prims {
+        if let Prim::Shape { rect, role, .. } | Prim::Text { rect, role, .. } = p
+            && matches!(role, Role::Participant { top: true, .. })
+        {
+            band = Some(match band {
+                Some((a, b)) => (a.min(rect.y), b.max(rect.bottom())),
+                None => (rect.y, rect.bottom()),
+            });
+        }
+    }
+    band
+}
+
+/// 小地图上画的内容块（内容坐标，含留白偏移）：节点、参与者、便签的框，消息线的外接框。
+///
+/// 示例：一个节点 `(0, 0, 100, 40)`、`pad 8` -> `[(8, 8, 100, 40)]`。
+pub fn minimap_items(geom: &Geometry, pad: f64) -> Vec<g::Rect> {
+    let mut out = Vec::new();
+    for p in &geom.prims {
+        let rect = match p {
+            Prim::Shape {
+                rect,
+                role: Role::Node(_) | Role::Participant { .. } | Role::Note(_),
+                ..
+            } => *rect,
+            Prim::Path {
+                points,
+                role: Role::Message(_),
+                ..
+            } => {
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for q in points {
+                    (x0, y0, x1, y1) = (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y));
+                }
+                g::Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+            _ => continue,
+        };
+        out.push(g::Rect::new(rect.x + pad, rect.y + pad, rect.w, rect.h));
+    }
+    out
+}
+
+/// 按视图画图：内容、冻结表头、小地图、焦点框。`rect` 是视口，画家裁剪到它。
+///
+/// 为什么冻结表头要单独画一遍：参与者框是普通图元，跟着内容滚走；滚过表头后在视口顶部铺一条底色，
+/// 把同一批参与者图元下移 `frozen_offset` 再画一次（横向仍跟着平移），生命线就有名字了。
+///
+/// 示例：`view.y = 200`、表头 `0..65` -> 视口顶部出现参与者行（内容下移 200 画）。
+pub fn paint_view(
+    painter: &Painter,
+    rect: Rect,
+    geom: &Geometry,
+    style: &Style,
+    view: &View,
+    (opts, focused): (&Options, bool),
+) {
+    let painter = painter.with_clip_rect(rect);
+    let pal = style.palette_for(geom);
+    painter.rect_filled(rect, 0.0, pal.bg);
+    let s = view.scale as f32;
+    let pad = f64::from(opts.pad);
+    let tf = Transform {
+        origin: rect.min + vec2(((pad - view.x) as f32) * s, ((pad - view.y) as f32) * s),
+        scale: s,
+    };
+    painter.extend(shapes(&painter, geom, tf, style));
+    if opts.frozen_header
+        && let Some((y0, y1)) = header_band(geom)
+        && let Some(dy) = pan_zoom::frozen_offset(view, (y0 + pad, y1 + pad))
+    {
+        let band_h = ((y1 - y0 + pad) as f32) * s;
+        let band = Rect::from_min_size(rect.min, vec2(rect.width(), band_h));
+        painter.rect_filled(band, 0.0, pal.bg);
+        painter.line_segment(
+            [band.left_bottom(), band.right_bottom()],
+            Stroke::new(1.0, pal.node_stroke.gamma_multiply(0.5)),
+        );
+        let mut head = Geometry {
+            width: geom.width,
+            height: geom.height,
+            curve: geom.curve,
+            theme: geom.theme.clone(),
+            theme_variables: geom.theme_variables.clone(),
+            ..Geometry::default()
+        };
+        head.prims = geom
+            .prims
+            .iter()
+            .filter(|p| matches!(p.role(), Role::Participant { top: true, .. }))
+            .cloned()
+            .collect();
+        // 表头贴在视口顶部，再留半个留白。
+        head.translate(0.0, dy - pad / 2.0);
+        painter.extend(shapes(&painter.with_clip_rect(band), &head, tf, style));
+    }
+    let frame = frame(geom, style, opts, (rect.width(), rect.height()));
+    if opts.minimap
+        && let Some(m) = minimap::layout(view, &frame, &opts.minimap_options)
+    {
+        let mut mini = Geometry {
+            width: geom.width,
+            height: geom.height,
+            ..Geometry::default()
+        };
+        mini.prims = m.shapes(&minimap_items(geom, pad));
+        let mtf = Transform {
+            origin: rect.min,
+            scale: 1.0,
+        };
+        painter.extend(shapes(&painter, &mini, mtf, style));
+    }
+    if focused {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            2.0,
+            Stroke::new(1.0, Color32::from_rgb(0x25, 0x63, 0xEB)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// 浏览控件：占可用宽度、高度取 `min(图高 × 缩放, max_height)`；处理输入、更新 `state`、画出来。
+///
+/// 焦点：单击取得焦点（只在点击那一帧请求，不每帧请求，免得打断输入法）；有焦点时方向键不再用于
+/// egui 的焦点切换。滚轮只在有焦点且图放不下时被吃掉，否则外层页面照常滚动。
+///
+/// 示例：`show(ui, &geom, &style, &mut state, &Options::default())` -> 图的 `Response`（`changed()` 表示视图变了）。
+pub fn show(
+    ui: &mut Ui,
+    geom: &Geometry,
+    style: &Style,
+    state: &mut Browse,
+    opts: &Options,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    // 先按宽度算这一帧的缩放，再定高度（高度跟着缩放走）。
+    let probe = frame(geom, style, opts, (width, opts.max_height));
+    let scale = state.view.map_or_else(|| probe.fit_scale(), |v| v.scale);
+    let height = ((probe.content.1 * scale) as f32)
+        .min(opts.max_height)
+        .max(24.0);
+    let (rect, mut response) = ui.allocate_exact_size(
+        vec2(width, height),
+        Sense::click_and_drag().union(Sense::focusable_noninteractive()),
+    );
+    let fr = frame(geom, style, opts, (width, height));
+    let mut view = match state.view {
+        // 第一次显示：起点（第一个节点 / 参与者）横向可见。
+        None => View::initial_at(
+            &fr,
+            pan_zoom::start_point(geom)
+                .map(|(x, y)| (x + f64::from(opts.pad), y + f64::from(opts.pad))),
+        ),
+        Some(v) if state.last != Some((fr.content, fr.viewport)) => {
+            match pan_zoom::handle(&v, &fr, Nav::Resize) {
+                Action::Set(n) => n,
+                Action::Ignore => v,
+            }
+        }
+        Some(v) => v,
+    };
+    state.last = Some((fr.content, fr.viewport));
+    if response.clicked() || response.drag_started() {
+        response.request_focus();
+    }
+    let focused = response.has_focus();
+    if focused {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    let map = if opts.minimap {
+        minimap::layout(&view, &fr, &opts.minimap_options)
+    } else {
+        None
+    };
+    if response.drag_started() {
+        state.minimap_drag = response
+            .interact_pointer_pos()
+            .zip(map.as_ref())
+            .is_some_and(|(p, m)| {
+                m.contains((f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y)))
+            });
+    }
+    let mut changed = false;
+    let mut consumed_scroll = false;
+    for nav in input(ui, &response, state, map.as_ref(), opts) {
+        let action = pan_zoom::handle(&view, &fr, nav);
+        if matches!(nav, Nav::Scroll { .. } | Nav::Zoom { .. }) && action != Action::Ignore {
+            consumed_scroll = true;
+        }
+        changed |= view.apply(action);
+    }
+    if response.drag_stopped() {
+        state.minimap_drag = false;
+    }
+    if consumed_scroll {
+        // 视图用掉了这次滚动：别让外层 ScrollArea 再滚一次。
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+    }
+    if focused {
+        ui.input_mut(|i| {
+            for k in [
+                Key::ArrowLeft,
+                Key::ArrowRight,
+                Key::ArrowUp,
+                Key::ArrowDown,
+                Key::Num0,
+                Key::Num1,
+                Key::Minus,
+                Key::Plus,
+                Key::Equals,
+            ] {
+                i.consume_key(egui::Modifiers::NONE, k);
+            }
+        });
+    }
+    state.view = Some(view);
+    if changed {
+        response.mark_changed();
+    }
+    paint_view(ui.painter(), rect, geom, style, &view, (opts, focused));
+    response
+}
+
+/// 视口内的一点（相对 `rect.min`）-> 屏幕坐标。
+///
+/// 示例：`rect.min = (10, 20)`、`(5, 5)` -> `(15, 25)`。
+pub fn screen_pos(rect: Rect, local: (f64, f64)) -> Pos2 {
+    pos2(rect.min.x + local.0 as f32, rect.min.y + local.1 as f32)
+}

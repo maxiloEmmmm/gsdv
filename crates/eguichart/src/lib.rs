@@ -54,6 +54,7 @@ pub mod shape;
 pub mod style;
 pub mod text;
 pub mod theme;
+pub mod tip_text;
 pub mod tooltip;
 
 pub use build::{ChartScene, SceneJob, SceneParams, SceneTimings};

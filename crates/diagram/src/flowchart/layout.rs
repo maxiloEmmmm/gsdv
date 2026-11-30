@@ -805,6 +805,8 @@ impl Ctx<'_> {
         }
         // 节点的每一侧：(链, 段下标, 是上端, 对端节点)。
         let mut sides: Vec<[Vec<(usize, usize, f64)>; 2]> = vec![[Vec::new(), Vec::new()]; n_all];
+        // 节点的这一侧是否把连接点汇到了中点（[上侧, 下侧]）；汇聚的边段走通道中线（见下面的边段）。
+        let mut converged: Vec<[bool; 2]> = vec![[false, false]; n_all];
         for (ci, ch) in lay.chains.iter().enumerate() {
             for (k, w) in ch.nodes.windows(2).enumerate() {
                 // w[0] 的下侧（1），w[1] 的上侧（0）。
@@ -824,6 +826,20 @@ impl Ctx<'_> {
                         Elem::Node(n)
                             if grid && dir.horizontal() && pointy(self.chart.nodes[n].shape) =>
                         {
+                            vec![self.m.snap_mid(left_of(v) + body_cross(v) / 2.0); list.len()]
+                        }
+                        // 矢量后端的扇出 / 扇入：对端铺得比节点宽两倍以上时，连接点汇到中点（mermaid 的画法）。
+                        // 为什么：分散的连接点各走一条通道轨道，横段上下错开、曲线互相穿过，
+                        // 像一束缠在一起的线（语料 flowchart/257）；从一点发散的扇形一眼能看出"一对多"。
+                        // 对端就在节点正下方（跨度不超过两倍节点宽）时仍分散，平行的竖线不会挤在一个箭头上。
+                        // 字符格不汇聚：格子里多条线汇到一格就分不清了。
+                        Elem::Node(_)
+                            if !grid
+                                && list.len() >= 3
+                                && list.last().map_or(0.0, |l| l.2) - list[0].2
+                                    > 2.0 * body_cross(v) =>
+                        {
+                            converged[v][side] = true;
                             vec![self.m.snap_mid(left_of(v) + body_cross(v) / 2.0); list.len()]
                         }
                         Elem::Node(n) => self.spread(
@@ -1129,8 +1145,14 @@ impl Ctx<'_> {
                 let r = lay.rank[a];
                 pts.push(sc(xa, exit_r(a)));
                 if (xa - xb).abs() > 1e-6 {
-                    let t = channels[r].track_of((ci, k));
-                    let tr = track_r(r, t);
+                    // 从汇聚点出发（或汇入）的边都在两层之间的中线拐弯：曲线从汇聚点呈扇形散开。
+                    // 走各自的轨道时横段贴在节点下方、高低错开，几条边像一束互相穿过的横线。
+                    // 仍是横竖折线（布局自检要求），矢量后端按 `curve` 画成平滑曲线。
+                    let tr = if converged[a][1] || converged[b][0] {
+                        (exit_r(a) + entry_r(b)) / 2.0
+                    } else {
+                        track_r(r, channels[r].track_of((ci, k)))
+                    };
                     pts.push(sc(xa, tr));
                     pts.push(sc(xb, tr));
                 }

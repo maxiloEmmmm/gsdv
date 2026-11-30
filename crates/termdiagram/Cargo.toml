@@ -9,4 +9,11 @@ categories = ["visualization", "command-line-interface"]
 
 [dependencies]
 vizshape = { path = "../vizshape" }
+vizcomp = { path = "../vizcomp" }
 unicode-width = "0.2"
+
+[dev-dependencies]
+# 浏览演示（examples/browse_tui.rs）：mermaid 解析 + diagram 终端排版 + crossterm 交互。
+mermaid = { path = "../mermaid", default-features = false }
+diagram = { path = "../diagram", features = ["term"] }
+crossterm = "0.29"
