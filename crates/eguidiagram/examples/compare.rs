@@ -35,6 +35,12 @@ struct Row {
     boxes: f64,
     lines: f64,
     tags: Vec<String>,
+    /// 我们的边交叉数（`eguidiagram::compare::crossings`；flowchart 才有意义）。
+    cross: usize,
+    /// 参考图的边交叉数。
+    ref_cross: usize,
+    /// 有意的偏离（`deviations.tsv` 的类别；空 = 无），报告里单列，避免分数误导。
+    dev: String,
 }
 
 struct Args {
@@ -47,6 +53,10 @@ struct Args {
     shots: Vec<String>,
     worst: usize,
     curve: Option<diagram::geom::Curve>,
+    /// 改动前的截图目录（master 的 `参考 | 我们 | 叠加`）：给了就拼成 `参考 | 改前 | 改后`。
+    before_shots: Option<PathBuf>,
+    /// 有意偏离清单（`kind\tname\tcategory\treason`）。
+    deviations: PathBuf,
 }
 
 /// 语料与参考图的缓存目录（`crates/mermaid/tools/corpus.sh` 与 `render-refs.sh` 的默认输出）。
@@ -70,6 +80,11 @@ fn args() -> Args {
         shots: Vec::new(),
         worst: 25,
         curve: None,
+        before_shots: None,
+        deviations: PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../mermaid/tools/mermaid-ref/deviations.tsv"
+        )),
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -85,6 +100,8 @@ fn args() -> Args {
             "--shots" => a.shots = list(&v),
             "--worst" => a.worst = v.parse().unwrap_or(25),
             "--curve" => a.curve = diagram::geom::Curve::from_name(&v),
+            "--before-shots" => a.before_shots = Some(v.into()),
+            "--deviations" => a.deviations = v.into(),
             _ => {
                 eprintln!("unknown argument {k}");
                 std::process::exit(2);
@@ -225,6 +242,45 @@ fn read_ref(path: &Path) -> Option<(bool, Structure)> {
     Some((ok, s))
 }
 
+/// 拼图：参考 | 改前 | 改后。`before` 是 master 版 compare 的截图（参考 | 我们 | 叠加，三栏等宽、
+/// 间隔 12px），取它的中间栏。
+///
+/// 示例：参考 300×100、改前截图 924×120、改后 300×110 -> 宽 300+12+300+12+300、高 120 的图。
+fn triptych(reference: &Image, before: &Image, after: &Image) -> Image {
+    let gap = 12;
+    let bw = before.width.saturating_sub(2 * gap) / 3;
+    let mid = before.crop(i64::from(bw + gap), 0, bw, before.height);
+    let panels = [reference, &mid, after];
+    let w: u32 = panels.iter().map(|p| p.width).sum::<u32>() + 2 * gap;
+    let h = panels.iter().map(|p| p.height).max().unwrap_or(1);
+    let mut out = Image::filled(w, h, egui::Color32::WHITE);
+    let mut ox = 0;
+    for p in panels {
+        for y in 0..p.height {
+            let src = (y * p.width * 4) as usize;
+            let dst = ((y * w + ox) * 4) as usize;
+            let n = (p.width * 4) as usize;
+            out.rgba[dst..dst + n].copy_from_slice(&p.rgba[src..src + n]);
+        }
+        ox += p.width + gap;
+    }
+    out
+}
+
+/// 读有意偏离清单：`kind\tname\tcategory\treason`，`#` 开头是注释。键是 `(kind, name)`，值是类别。
+///
+/// 示例：一行 `sequence\t027\tno-wrap-default\t…` -> `{("sequence", "027"): "no-wrap-default"}`。
+fn read_deviations(path: &Path) -> BTreeMap<(String, String), String> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            (c.len() >= 3).then(|| ((c[0].to_string(), c[1].to_string()), c[2].to_string()))
+        })
+        .collect()
+}
+
 const PAD: f32 = 8.0;
 
 fn score_one(
@@ -233,7 +289,7 @@ fn score_one(
     kind: &str,
     file: &Path,
     refs: &Path,
-    (shot_dir, curve): (Option<&Path>, Option<diagram::geom::Curve>),
+    (shot_dir, curve, before_shots): (Option<&Path>, Option<diagram::geom::Curve>, Option<&Path>),
 ) -> Row {
     let name = file
         .file_stem()
@@ -281,6 +337,8 @@ fn score_one(
         }
     }
     let s = structure_score(&ours, &rs);
+    row.cross = eguidiagram::compare::crossings(&ours);
+    row.ref_cross = eguidiagram::compare::crossings(&rs);
     row.tolerant = s.total;
     row.text = s.text;
     row.boxes = s.boxes;
@@ -294,7 +352,13 @@ fn score_one(
             row.strict = strict;
             row.pix_tol = pt;
             if let Some(dir) = shot_dir {
-                let _ = side_by_side(&a, &b).save_png(&dir.join(format!("{kind}-{name}.png")));
+                let file = format!("{kind}-{name}.png");
+                let prev = before_shots.and_then(|d| Image::load_png(&d.join(&file)).ok());
+                let shot = match prev {
+                    Some(p) => triptych(&a, &p, &b),
+                    None => side_by_side(&a, &b),
+                };
+                let _ = shot.save_png(&dir.join(file));
             }
         }
         Err(_) => {
@@ -339,6 +403,9 @@ fn read_tsv(path: &Path) -> Vec<Row> {
                 boxes: f(7),
                 lines: f(8),
                 tags: c[9].split(',').map(str::to_string).collect(),
+                cross: c.get(10).and_then(|v| v.parse().ok()).unwrap_or(0),
+                ref_cross: c.get(11).and_then(|v| v.parse().ok()).unwrap_or(0),
+                dev: c.get(12).map(|v| v.to_string()).unwrap_or_default(),
             })
         })
         .collect()
@@ -413,7 +480,11 @@ fn main() {
                             &kind,
                             &file,
                             &a.refs,
-                            (want_shot.then_some(shots_dir.as_path()), a.curve),
+                            (
+                                want_shot.then_some(shots_dir.as_path()),
+                                a.curve,
+                                a.before_shots.as_deref(),
+                            ),
                         )
                     }))
                     .unwrap_or_else(|_| {
@@ -433,14 +504,25 @@ fn main() {
     });
     let mut rows: Vec<(usize, Row)> = results.into_inner().unwrap();
     rows.sort_by_key(|r| r.0);
-    let rows: Vec<Row> = rows.into_iter().map(|r| r.1).collect();
+    let devs = read_deviations(&a.deviations);
+    let rows: Vec<Row> = rows
+        .into_iter()
+        .map(|(_, mut r)| {
+            r.dev = devs
+                .get(&(r.kind.clone(), r.name.clone()))
+                .cloned()
+                .unwrap_or_default();
+            r
+        })
+        .collect();
     // scores.tsv
-    let mut tsv =
-        String::from("kind\tname\tstatus\ttolerant\tstrict\tpix_tol\ttext\tboxes\tlines\ttags\n");
+    let mut tsv = String::from(
+        "kind\tname\tstatus\ttolerant\tstrict\tpix_tol\ttext\tboxes\tlines\ttags\tcross\tref_cross\tdev\n",
+    );
     for r in &rows {
         let _ = writeln!(
             tsv,
-            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}",
+            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}",
             r.kind,
             r.name,
             r.status,
@@ -450,7 +532,10 @@ fn main() {
             r.text,
             r.boxes,
             r.lines,
-            r.tags.join(",")
+            r.tags.join(","),
+            r.cross,
+            r.ref_cross,
+            r.dev
         );
     }
     fs::write(a.out.join("scores.tsv"), tsv).expect("write scores");
@@ -476,11 +561,21 @@ fn main() {
     }
     let _ = writeln!(md);
     let head = if base.is_empty() {
-        "| bucket | n | tolerant mean | median | p90 | strict mean | median | p90 | text | boxes | lines |\n|---|---|---|---|---|---|---|---|---|---|---|"
+        "| bucket | n | tolerant mean | median | p90 | strict mean | median | p90 | text | boxes | lines | cross ours / ref | dev | tolerant excl. dev |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     } else {
-        "| bucket | n | tolerant before | after | Δ | median after | p90 after | strict before | after | Δ | text | boxes | lines |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "| bucket | n | tolerant before | after | Δ | median after | p90 after | strict before | after | Δ | text | boxes | lines | cross before / after / ref | dev | tolerant excl. dev before / after |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     };
     let _ = writeln!(md, "{head}");
+    // 平均值（%）；空集为 NaN。
+    let m = |v: &[f64]| {
+        if v.is_empty() {
+            f64::NAN
+        } else {
+            v.iter().sum::<f64>() / v.len() as f64 * 100.0
+        }
+    };
+    // 交叉数的合计（不是平均：大多数文件是 0）。
+    let cross = |v: &[&Row], f: fn(&Row) -> usize| v.iter().map(|r| f(r)).sum::<usize>();
     for (name, list) in buckets(&rows) {
         let mut tol: Vec<f64> = list.iter().map(|r| r.tolerant).collect();
         let mut st: Vec<f64> = list.iter().map(|r| r.strict).collect();
@@ -489,10 +584,16 @@ fn main() {
         let (tm, tmed, tp) = stats(&mut tol);
         let (sm, smed, sp) = stats(&mut st);
         let p = |v: f64| v * 100.0;
+        let ndev = list.iter().filter(|r| !r.dev.is_empty()).count();
         if base.is_empty() {
+            let excl: Vec<f64> = list
+                .iter()
+                .filter(|r| r.dev.is_empty())
+                .map(|r| r.tolerant)
+                .collect();
             let _ = writeln!(
                 md,
-                "| {name} | {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
+                "| {name} | {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {} / {} | {ndev} | {:.1} |",
                 list.len(),
                 p(tm),
                 p(tmed),
@@ -502,15 +603,19 @@ fn main() {
                 p(sp),
                 mean(|r| r.text),
                 mean(|r| r.boxes),
-                mean(|r| r.lines)
+                mean(|r| r.lines),
+                cross(&list, |r| r.cross),
+                cross(&list, |r| r.ref_cross),
+                m(&excl)
             );
         } else {
             // 前后对比只在两边都 ok 的文件上算。
             let before: Vec<&Row> = base_b.get(&name).cloned().unwrap_or_default();
             let names: std::collections::HashSet<&str> =
                 before.iter().map(|r| r.name.as_str()).collect();
-            let after: Vec<&&Row> = list
+            let after: Vec<&Row> = list
                 .iter()
+                .copied()
                 .filter(|r| names.contains(r.name.as_str()))
                 .collect();
             let anames: std::collections::HashSet<&str> =
@@ -519,20 +624,25 @@ fn main() {
                 .into_iter()
                 .filter(|r| anames.contains(r.name.as_str()))
                 .collect();
-            let m = |v: &[f64]| {
-                if v.is_empty() {
-                    f64::NAN
-                } else {
-                    v.iter().sum::<f64>() / v.len() as f64 * 100.0
-                }
+            // 偏离按"现在的清单"排除，前后排除同一批文件。
+            let dev_names: std::collections::HashSet<&str> = after
+                .iter()
+                .filter(|r| !r.dev.is_empty())
+                .map(|r| r.name.as_str())
+                .collect();
+            let tol_of = |v: &[&Row], excl: bool| {
+                v.iter()
+                    .filter(|r| !excl || !dev_names.contains(r.name.as_str()))
+                    .map(|r| r.tolerant)
+                    .collect::<Vec<_>>()
             };
-            let tb = m(&before.iter().map(|r| r.tolerant).collect::<Vec<_>>());
-            let ta = m(&after.iter().map(|r| r.tolerant).collect::<Vec<_>>());
+            let tb = m(&tol_of(&before, false));
+            let ta = m(&tol_of(&after, false));
             let sb = m(&before.iter().map(|r| r.strict).collect::<Vec<_>>());
             let sa = m(&after.iter().map(|r| r.strict).collect::<Vec<_>>());
             let _ = writeln!(
                 md,
-                "| {name} | {} | {tb:.1} | {ta:.1} | {:+.1} | {:.1} | {:.1} | {sb:.1} | {sa:.1} | {:+.1} | {:.1} | {:.1} | {:.1} |",
+                "| {name} | {} | {tb:.1} | {ta:.1} | {:+.1} | {:.1} | {:.1} | {sb:.1} | {sa:.1} | {:+.1} | {:.1} | {:.1} | {:.1} | {} / {} / {} | {ndev} | {:.1} / {:.1} |",
                 after.len(),
                 ta - tb,
                 p(tmed),
@@ -540,7 +650,33 @@ fn main() {
                 sa - sb,
                 mean(|r| r.text),
                 mean(|r| r.boxes),
-                mean(|r| r.lines)
+                mean(|r| r.lines),
+                cross(&before, |r| r.cross),
+                cross(&after, |r| r.cross),
+                cross(&after, |r| r.ref_cross),
+                m(&tol_of(&before, true)),
+                m(&tol_of(&after, true))
+            );
+        }
+    }
+    if rows.iter().any(|r| !r.dev.is_empty()) {
+        let _ = writeln!(
+            md,
+            "\n## deliberate deviations\n\n| file | category | tolerant | cross ours / ref |\n|---|---|---|---|"
+        );
+        for r in rows
+            .iter()
+            .filter(|r| !r.dev.is_empty() && r.status == "ok")
+        {
+            let _ = writeln!(
+                md,
+                "| {}/{} | {} | {:.1} | {} / {} |",
+                r.kind,
+                r.name,
+                r.dev,
+                r.tolerant * 100.0,
+                r.cross,
+                r.ref_cross
             );
         }
     }
