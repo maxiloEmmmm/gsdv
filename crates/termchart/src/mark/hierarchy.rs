@@ -1140,7 +1140,8 @@ impl Mark for TreeMark {
         let label_text = label_style.get("text");
         let has_labels = !(label_text.is_null() || label_text.str() == Some(""))
             || !mark.get("nodeLabels").arr().is_empty();
-        let depth_domain = if has_labels {
+        // 视图已在深度方向写了留白（`_depthSpacing`，prepare 填）时也不留：标签用作者的留白。
+        let depth_domain = if has_labels && mark.get("_depthSpacing").bool() != Some(true) {
             vec![-0.12, 1.25]
         } else {
             vec![0.0, 1.0]

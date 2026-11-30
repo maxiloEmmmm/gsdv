@@ -1788,8 +1788,20 @@ fn paint_link(
             out
         }
         "vhv" => {
-            let my = (a.y + b.y) / 2.0;
-            vec![a, pos2(a.x, my), pos2(b.x, my), b]
+            // G2 getVHVPath：拐角在 `cornerRatio`（默认 1/3）处；转置时沿 x 拐（横向的树，
+            // 竖线在父子之间而不是贴着父节点）。
+            let ratio = st
+                .opts
+                .get("cornerRatio")
+                .num()
+                .map_or(1.0 / 3.0, |v| v as f32);
+            if view.kind.transposed && !view.kind.polar {
+                let mx = a.x + (b.x - a.x) * ratio;
+                vec![a, pos2(mx, a.y), pos2(mx, b.y), b]
+            } else {
+                let my = a.y + (b.y - a.y) * ratio;
+                vec![a, pos2(a.x, my), pos2(b.x, my), b]
+            }
         }
         "connector" if !view.kind.polar => connector_path(a, b, st, view.kind.transposed),
         _ if view.kind.polar => {

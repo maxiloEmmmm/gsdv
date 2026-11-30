@@ -2097,6 +2097,27 @@ fn prepare_view(
             m.obj_mut()
                 .set("_roughSize", Opt::from(vec![rough.0, rough.1]));
         }
+        // 树：视图在深度方向两端（转置时左右，否则上下）写了 margin / padding，就是作者给根和
+        // 叶子的标签留了地方（G2 的树不留，标签伸进这些留白）；树自己不再留，否则树被压窄两次。
+        if m.get("type").str() == Some("tree") && m.get("_depthSpacing").is_null() {
+            let coordinate = match m.get("coordinate") {
+                Opt::Null => view.opts.get("coordinate"),
+                c => c,
+            };
+            let transposed = crate::coord::parse(coordinate).1.transposed;
+            let sides: [&str; 2] = if transposed {
+                ["Left", "Right"]
+            } else {
+                ["Top", "Bottom"]
+            };
+            let explicit = ["margin", "padding"].iter().any(|k| {
+                !view.opts.get(k).is_null()
+                    || sides
+                        .iter()
+                        .any(|s| !view.opts.get(&format!("{k}{s}")).is_null())
+            });
+            m.obj_mut().set("_depthSpacing", Opt::Bool(explicit));
+        }
         let mut children = impl_.expand(&m);
         // 复合 mark（boxplot 等）在展开时读数据：先执行数据变换（filter、sortBy…），
         // 否则展开用的是原始数据（G2 的 boxplot 是普通 mark，数据变换总会生效）。
