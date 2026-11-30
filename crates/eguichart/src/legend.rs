@@ -692,12 +692,14 @@ fn paint_continuous(c: &Comp, scales: &[Scale], canvas: &mut dyn Sink<'_>, m: &M
     let _ = m;
 }
 
-/// 命中图例项（交互）。
+/// 命中图例项（交互）：只看当前页，项矩形外扩 2px、闭区间（[`vizcomp::legend::HitRule::PX`]）。
+///
+/// 例：当前页的项矩形 `(10, 10)-(30, 20)` -> 指针 `(32, 22)` 命中它，`(32.5, 15)` 不命中。
 pub fn item_at(c: &Comp, p: Pos2) -> Option<&LegendItem> {
-    c.items
-        .iter()
-        .filter(|i| i.page == c.pages.0)
-        .find(|i| i.rect.expand(2.0).contains(p))
+    let page = || c.items.iter().filter(|i| i.page == c.pages.0);
+    let boxes = page().map(|i| (i.rect.min.x, i.rect.min.y, i.rect.max.x, i.rect.max.y));
+    let k = vizcomp::legend::hit(boxes, (p.x, p.y), vizcomp::legend::HitRule::PX)?;
+    page().nth(k)
 }
 
 /// 比例尺类型是否连续（图例插值用）。

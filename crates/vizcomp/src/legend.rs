@@ -1,9 +1,54 @@
-//! 分类图例的布局：横排流式换行（分页）、竖排分列（分页）、行内对齐（`layout.justifyContent`）。
-//! 图例项的内容（值、标签、颜色、标记）由图表给出；项宽（标记 + 间距 + 标签宽）由调用方经文字度量算好。
+//! 分类图例的布局：横排流式换行（分页）、竖排分列（分页）、行内对齐（`layout.justifyContent`），
+//! 以及图例项的命中（[`hit`]）。图例项的内容（值、标签、颜色、标记）由图表给出；项宽（标记 + 间距 +
+//! 标签宽）由调用方经文字度量算好。
 //!
 //! 数值按后端原生类型计算（[`Scalar`]）：终端 `i32` 格，egui `f32` 像素，与迁移前逐位相同。
 
 use crate::Scalar;
+
+/// 图例项命中的规则（两个后端的手感不同，作为参数保留）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitRule<S> {
+    /// 项框向外扩的距离（终端 0；egui 2px，小项也好点中）。
+    pub pad: S,
+    /// 右边、下边是否算在框内：egui `Rect::contains` 是闭区间；终端的项占 `[x, x + w)` 格、一行，
+    /// 是半开区间。
+    pub inclusive: bool,
+}
+
+impl HitRule<i32> {
+    /// 终端：项占一行 `[x, x + w)` 格，不外扩。例：项 `(4, 2, 4 + 6, 2 + 1)` 命中 `(9, 2)`，不命中 `(10, 2)`
+    pub const CELL: Self = Self {
+        pad: 0,
+        inclusive: false,
+    };
+}
+
+impl HitRule<f32> {
+    /// egui：项矩形外扩 2px，边上的点也算（`rect.expand(2.0).contains(p)`）。
+    /// 例：项 `(10, 10, 30, 20)` 命中 `(32, 22)`，不命中 `(32.5, 15)`
+    pub const PX: Self = Self {
+        pad: 2.0,
+        inclusive: true,
+    };
+}
+
+/// 指针 `(x, y)` 命中的第一个图例项。`boxes` 是各项的框 `(min_x, min_y, max_x, max_y)`（只给当前页的项）。
+///
+/// 例：`hit([(0, 0, 5, 1), (7, 0, 12, 1)], (8, 0), HitRule::CELL) -> Some(1)`；`(5, 0) -> None`
+pub fn hit<S: Scalar>(
+    boxes: impl IntoIterator<Item = (S, S, S, S)>,
+    (x, y): (S, S),
+    rule: HitRule<S>,
+) -> Option<usize> {
+    let within = |v: S, lo: S, hi: S| {
+        let (lo, hi) = (lo - rule.pad, hi + rule.pad);
+        lo <= v && if rule.inclusive { v <= hi } else { v < hi }
+    };
+    boxes
+        .into_iter()
+        .position(|(x0, y0, x1, y1)| within(x, x0, x1) && within(y, y0, y1))
+}
 
 /// 一个图例项的位置（相对图例区域的起点）。
 #[derive(Debug, Clone, Copy, PartialEq)]

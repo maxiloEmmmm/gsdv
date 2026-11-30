@@ -231,6 +231,29 @@ pub struct Element {
     pub packed: Option<f64>,
 }
 
+/// 图元参与高亮 / 选中分组与键盘焦点（vizcomp 的规则，两个后端都用 `termchart` 的图元）。
+impl vizcomp::select::Member for Element {
+    type Value = Value;
+    fn key(&self) -> &Arc<str> {
+        &self.key
+    }
+    fn view(&self) -> usize {
+        self.view
+    }
+    fn color_value(&self) -> &Value {
+        &self.color_value
+    }
+    fn x_value(&self) -> &Value {
+        &self.x_value
+    }
+    fn corner(&self) -> (f64, f64) {
+        (self.bbox.0, self.bbox.1)
+    }
+    fn has_tip(&self) -> bool {
+        !self.items.is_empty() || !self.title.is_empty()
+    }
+}
+
 /// 列式快路径的结果（`layout::build_columns`）：大 point / interval / cell mark 每行一项，不建 [`Element`]。
 #[derive(Debug, Clone, Default)]
 pub struct Columns {
