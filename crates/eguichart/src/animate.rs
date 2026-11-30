@@ -1159,6 +1159,11 @@ fn geom_prim(g: &crate::fill::PaintGeom) -> Prim {
             half_widths: half_widths.clone(),
             color: *color,
         },
+        // 文字的几何在 CPU 图元里（随 `cpu` 插值）；这里给一个空填充，插值后 `prim_geom` 原样还回。
+        G::Text { color } => Prim::Fill {
+            pts: Vec::new(),
+            color: *color,
+        },
     }
 }
 

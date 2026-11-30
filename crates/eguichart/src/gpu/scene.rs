@@ -430,6 +430,21 @@ pub struct TrailInstance {
     pub paint: u32,
 }
 
+/// 着色文字的字形顶点（24 B；`glyphs.wgsl`，三角形列表、不用索引）：egui 细分出的字形四边形，
+/// uv 换成颜料图片图集里字形覆盖率块的像素坐标（[`super::paint::PaintTable::glyph`]）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GlyphVertex {
+    /// 位置（局部坐标，逻辑像素）。
+    pub pos: [f32; 2],
+    /// 图片图集里的像素坐标（覆盖率在 alpha 里）。
+    pub uv: [f32; 2],
+    /// 白色 × 整体不透明度（预乘 sRGB；颜料自己的不透明度在记录里）。
+    pub color: u32,
+    /// 颜料记录号 + 1（[`super::paint`]；不会是 0）。
+    pub paint: u32,
+}
+
 use effects::scale_color as effects_scale;
 
 /// 预乘 sRGB 颜色打包成 u32（与 egui `Vertex::color` 相同的字节序）。
@@ -461,7 +476,12 @@ enum Draw {
     /// 带相对颜料的点实例范围（与 `Points` 同一个实例 buffer，换成 [`PipelineKind::PaintedPoints`]；
     /// 5 万行以上的列式点的渐变 / 图案填充，§2.24）。单独一种绘制，没有颜料的点不付颜料求值的代价。
     PaintedPoints(Range<u32>),
+    /// 着色文字的字形顶点范围（[`GlyphVertex`]，六个顶点一个字形；没有交互状态与动画变体，§2.24）。
+    Glyphs(Range<u32>),
 }
+
+/// [`Draw::Glyphs`] 的 [`Draw::kind`]（字形顶点 buffer 与 [`PipelineKind::Glyphs`]）。
+pub(super) const GLYPHS: usize = 10;
 
 /// [`Draw::PaintedPoints`] 的 [`Draw::kind`]（pipeline 下标；实例 buffer 是点的，见 [`Draw::buf`]）。
 pub(super) const PAINTED_POINTS: usize = 9;
@@ -481,6 +501,7 @@ impl Draw {
             Draw::Composite(_) => 7,
             Draw::Field(_) => 8,
             Draw::PaintedPoints(_) => PAINTED_POINTS,
+            Draw::Glyphs(_) => GLYPHS,
         }
     }
 
@@ -502,7 +523,8 @@ impl Draw {
             | Draw::Trails(r)
             | Draw::Shadows(r)
             | Draw::Composite(r)
-            | Draw::PaintedPoints(r) => r.is_empty(),
+            | Draw::PaintedPoints(r)
+            | Draw::Glyphs(r) => r.is_empty(),
             Draw::Field(_) => false,
         }
     }
@@ -538,6 +560,8 @@ pub struct GpuSceneData {
     pub(super) rects: Vec<RectInstance>,
     pub(super) sectors: Vec<SectorInstance>,
     pub(super) trails: Vec<TrailInstance>,
+    /// 着色文字的字形顶点（[`Draw::Glyphs`]）。
+    pub(super) glyphs: Vec<GlyphVertex>,
     pub(super) mesh: Mesh,
     items: Vec<Item>,
     /// 动画场景（P6）：实例 buffer 也是计算着色器的输出（STORAGE），实例多的层不走层缓存（每帧在变）。
@@ -557,9 +581,10 @@ pub struct GpuSceneData {
 }
 
 impl GpuSceneData {
-    /// 有像素场或效果组（层缓存 / 效果图集按普通状态画好，GPU 交互状态改不到它们：这张图烘焙状态）。
+    /// 有像素场、效果组或着色文字（层缓存 / 效果图集 / 字形按普通状态画好，GPU 交互状态改不到它们：
+    /// 这张图烘焙状态，状态变化时重建场景）。
     pub fn bakes_state(&self) -> bool {
-        !self.fields.is_empty() || self.fx.has_any()
+        !self.fields.is_empty() || self.fx.has_any() || !self.glyphs.is_empty()
     }
 
     /// 点实例数。
@@ -581,6 +606,7 @@ impl GpuSceneData {
             ("rects", b(&self.rects)),
             ("sectors", b(&self.sectors)),
             ("trails", b(&self.trails)),
+            ("glyphs", b(&self.glyphs)),
             ("mesh vertices", b(&self.mesh.vertices)),
             ("mesh indices", b(&self.mesh.indices)),
             ("shadows", b(&self.fx.shadows)),
@@ -604,6 +630,7 @@ impl GpuSceneData {
             }
             if self.animated
                 && name != "mesh indices"
+                && name != "glyphs"
                 && name != "shadows"
                 && name != "composites"
                 && bytes > limits.max_storage_buffer_binding_size
@@ -658,6 +685,8 @@ fn item_instances(item: &Item) -> usize {
         | Draw::Shadows(r)
         | Draw::Composite(r) => r.len(),
         Draw::Mesh(r) => r.len() / 30,
+        // 六个顶点一个字形。
+        Draw::Glyphs(r) => r.len() / 6,
         // 场所在的层总是走层缓存。
         Draw::Field(_) => LAYER_CACHE_INSTANCES + 1,
     }
@@ -792,7 +821,7 @@ impl GpuSceneData {
                     hit(b.expand(1.0), clip)
                 }
                 Draw::Field(i) => hit(self.fields[*i as usize].rect.expand(px), clip),
-                Draw::Shadows(_) | Draw::Composite(_) => {
+                Draw::Shadows(_) | Draw::Composite(_) | Draw::Glyphs(_) => {
                     hit(self.draw_bounds(&item.draw, ppp), clip)
                 }
             }
@@ -838,6 +867,12 @@ impl GpuSceneData {
                     if let Some(v) = self.mesh.vertices.get(i as usize) {
                         b.extend_with(v.pos);
                     }
+                }
+                b = b.expand(1.0);
+            }
+            Draw::Glyphs(r) => {
+                for v in &self.glyphs[span(r)] {
+                    b.extend_with(Pos2::from(v.pos));
                 }
                 b = b.expand(1.0);
             }
@@ -988,6 +1023,8 @@ pub(super) struct Compiler<'a> {
     pub(super) marker_paints: Vec<Arc<GpuFill>>,
     /// `marker_paints` 的下标 → 颜料记录号 + 1（每种颜料只建一条单位包围盒的记录；0 = 建不成）。
     marker_records: std::collections::HashMap<u32, u32>,
+    /// egui 字体图集的副本（着色文字第一次用到时取一次；内层 `None` = 没有字体图集）。
+    font_atlas: Option<Option<Arc<egui::ColorImage>>>,
 }
 
 /// 矩形的去向。
@@ -1028,6 +1065,7 @@ impl<'a> Compiler<'a> {
             fx_shared: std::collections::HashMap::new(),
             marker_paints: Vec::new(),
             marker_records: std::collections::HashMap::new(),
+            font_atlas: None,
         }
     }
 
@@ -1286,6 +1324,7 @@ impl<'a> Compiler<'a> {
                 | (Draw::Sectors(a), Draw::Sectors(b))
                 | (Draw::Trails(a), Draw::Trails(b))
                 | (Draw::Shadows(a), Draw::Shadows(b))
+                | (Draw::Glyphs(a), Draw::Glyphs(b))
                     if a.end == b.start =>
                 {
                     a.end = b.end;
@@ -1608,8 +1647,113 @@ impl<'a> Compiler<'a> {
             ids.push(id);
         }
         for (part, id) in parts.iter().zip(ids) {
+            // 文字的几何是 `cpu` 里的文字形状。
+            if let PaintGeom::Text { .. } = part.geom {
+                self.painted_text(cpu, id);
+                continue;
+            }
             self.paint_part(&part.geom, id);
         }
+    }
+
+    /// 着色文字（[`PaintGeom::Text`]，§2.24）：`cpu` 里的每个文字形状按 egui 的规则细分成字形四边形，
+    /// 字形的覆盖率块从 egui 字体图集复制进颜料的图片图集（相同的块共用），顶点带颜料记录号，片元
+    /// 逐像素取颜料 × 覆盖率（`glyphs.wgsl`）。
+    ///
+    /// 不着色、画 `cpu`（egui 文字，代表色）的情况：颜料号为 0；动画编译（文字在动画里按 UI 线程的
+    /// 过渡文字走，字形顶点没有动画数据）；效果图集的内容（文字遮罩另有路径）；没有字体图集；图集满。
+    /// 例：`painted_text(&[Prim::Shape(文字 "AB")], 3)` → 12 个字形顶点、一个 `Draw::Glyphs`。
+    fn painted_text(&mut self, cpu: &[Prim], id: u32) {
+        let replay = |c: &mut Self| {
+            for p in cpu {
+                crate::scene::replay_prim(p, &mut c.tess);
+            }
+        };
+        if id == 0 || self.anim || self.capture.is_some() {
+            replay(self);
+            return;
+        }
+        if self.font_atlas.is_none() {
+            let mut img = None;
+            self.tess
+                .fonts()
+                .with_font_atlas(&mut |i| img = Some(Arc::new(i.clone())));
+            self.font_atlas = Some(img);
+        }
+        let Some(Some(atlas)) = self.font_atlas.clone() else {
+            replay(self);
+            return;
+        };
+        let [tw, th] = atlas.size;
+        let mut tess = egui::epaint::Tessellator::new(
+            self.ppp,
+            egui::epaint::TessellationOptions::default(),
+            atlas.size,
+            Vec::new(),
+        );
+        // 白色 × 整体不透明度（颜料自己的不透明度在记录里，代表色的 alpha 不再乘）。
+        let base = self.a(Color32::WHITE);
+        let mut verts: Vec<GlyphVertex> = Vec::new();
+        for p in cpu {
+            let Prim::Shape(Shape::Text(t)) = p else {
+                continue;
+            };
+            let mut mesh = egui::epaint::Mesh::default();
+            tess.tessellate_text(t, &mut mesh);
+            let color = pack(base.gamma_multiply(t.opacity_factor));
+            // egui 的字形（以及下划线等实心矩形）都是四个顶点一组（`add_rect_with_uv`）：每组一个覆盖率块。
+            let mut quads = Vec::with_capacity(mesh.vertices.len() / 4);
+            for q in mesh.vertices.chunks_exact(4) {
+                let (mut u0, mut v0, mut u1, mut v1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for v in q {
+                    u0 = u0.min(v.uv.x * tw as f32);
+                    v0 = v0.min(v.uv.y * th as f32);
+                    u1 = u1.max(v.uv.x * tw as f32);
+                    v1 = v1.max(v.uv.y * th as f32);
+                }
+                // 外扩 1 像素：双线性取样在块边上读到的是图集里的真实邻居（通常是 0）。
+                let x0 = (u0.floor() as i64 - 1).clamp(0, tw as i64) as u32;
+                let y0 = (v0.floor() as i64 - 1).clamp(0, th as i64) as u32;
+                let x1 = (u1.ceil() as i64 + 1).clamp(0, tw as i64) as u32;
+                let y1 = (v1.ceil() as i64 + 1).clamp(0, th as i64) as u32;
+                let key = [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)];
+                let alpha = || {
+                    let mut out = Vec::with_capacity((key[2] * key[3]) as usize);
+                    for y in key[1]..key[1] + key[3] {
+                        for x in key[0]..key[0] + key[2] {
+                            let i = y as usize * tw + x as usize;
+                            out.push(atlas.pixels.get(i).map_or(0, |c| c.a()));
+                        }
+                    }
+                    out
+                };
+                let Some(pos) = self.data.paints.glyph(key, alpha) else {
+                    replay(self);
+                    return;
+                };
+                quads.push([pos[0] as f32 - x0 as f32, pos[1] as f32 - y0 as f32]);
+            }
+            for &i in &mesh.indices {
+                let i = i as usize;
+                let (Some(v), Some(off)) = (mesh.vertices.get(i), quads.get(i / 4)) else {
+                    continue;
+                };
+                verts.push(GlyphVertex {
+                    pos: [v.pos.x, v.pos.y],
+                    uv: [v.uv.x * tw as f32 + off[0], v.uv.y * th as f32 + off[1]],
+                    color,
+                    paint: id,
+                });
+            }
+        }
+        if verts.is_empty() {
+            return;
+        }
+        self.drain();
+        let start = self.data.glyphs.len() as u32;
+        self.data.glyphs.extend(verts);
+        let end = self.data.glyphs.len() as u32;
+        self.push_item(self.clip, Draw::Glyphs(start..end));
     }
 
     /// 渐变填充（[`Prim::FillGradient`]）：CPU 路径按 12 px 网格的顶点色，这里逐像素查 LUT（同一个包围盒）。
@@ -1736,6 +1880,8 @@ impl<'a> Compiler<'a> {
                     t.paint = id;
                 }
             }
+            // 文字的几何在 CPU 图元里，由 `painted` 交给 `painted_text`。
+            PaintGeom::Text { .. } => {}
         }
     }
 
@@ -1850,6 +1996,10 @@ pub struct GpuScene {
     pub(super) rects: Option<wgpu::Buffer>,
     pub(super) sectors: Option<wgpu::Buffer>,
     pub(super) trails: Option<wgpu::Buffer>,
+    /// 着色文字的字形顶点（[`GlyphVertex`]）。
+    glyphs: Option<wgpu::Buffer>,
+    /// 着色文字的 pipeline（[`PipelineKind::Glyphs`]；场景里没有着色文字时不取）。
+    glyph_pipeline: Option<wgpu::RenderPipeline>,
     pub(super) mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
     /// 动画（P6）：from / to / 记录 buffer、计算 pipeline 与动画 pipeline（[`super::anim`]）。
     pub anim: Option<super::anim::AnimBuffers>,
@@ -2134,6 +2284,12 @@ impl GpuScene {
             bytemuck::cast_slice(&data.trails),
             inst_usage,
         );
+        // 着色文字的字形顶点（不参与动画，只是顶点 buffer）。
+        let glyphs = buffer(
+            "eguichart glyphs",
+            bytemuck::cast_slice(&data.glyphs),
+            wgpu::BufferUsages::VERTEX,
+        );
         let mesh = buffer(
             "eguichart mesh vertices",
             bytemuck::cast_slice(&data.mesh.vertices),
@@ -2264,6 +2420,7 @@ impl GpuScene {
             + rects.as_ref().map_or(0, |b| b.size())
             + sectors.as_ref().map_or(0, |b| b.size())
             + trails.as_ref().map_or(0, |b| b.size())
+            + glyphs.as_ref().map_or(0, |b| b.size())
             + mesh.as_ref().map_or(0, |(v, i)| v.size() + i.size())
             + shadows.as_ref().map_or(0, |b| b.size())
             + composites.as_ref().map_or(0, |b| b.size())
@@ -2276,6 +2433,7 @@ impl GpuScene {
             .iter()
             .any(|i| matches!(i.draw, Draw::PaintedPoints(_)))
             .then(|| gpu.pipeline(PipelineKind::PaintedPoints));
+        let glyph_pipeline = glyphs.is_some().then(|| gpu.pipeline(PipelineKind::Glyphs));
         let scene = GpuScene {
             items: data.items,
             layers: data.layers,
@@ -2285,6 +2443,8 @@ impl GpuScene {
             rects,
             sectors,
             trails,
+            glyphs,
+            glyph_pipeline,
             mesh,
             shadows,
             composites,
@@ -2691,7 +2851,9 @@ impl GpuScene {
                     | Draw::Rects(r)
                     | Draw::Sectors(r)
                     | Draw::Trails(r) => h.clip(item.draw.buf(), r).next().is_none(),
-                    Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) => true,
+                    Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) | Draw::Glyphs(_) => {
+                        true
+                    }
                 };
                 if skip {
                     continue;
@@ -2740,9 +2902,9 @@ impl GpuScene {
                         pass.set_pipeline(p);
                         pass.set_vertex_buffer(1, fx.slice(..));
                     }
-                    None => match (kind, &self.painted_points) {
-                        (PAINTED_POINTS, Some(p)) => pass.set_pipeline(p),
-                        (PAINTED_POINTS, None) => continue,
+                    None => match (kind, &self.painted_points, &self.glyph_pipeline) {
+                        (PAINTED_POINTS, Some(p), _) | (GLYPHS, _, Some(p)) => pass.set_pipeline(p),
+                        (PAINTED_POINTS | GLYPHS, _, _) => continue,
                         _ => pass.set_pipeline(&self.pipelines[kind]),
                     },
                 }
@@ -2767,6 +2929,7 @@ impl GpuScene {
                             4 => &self.sectors,
                             5 => &self.trails,
                             6 => &self.shadows,
+                            GLYPHS => &self.glyphs,
                             _ => &self.composites,
                         };
                         // 合成的 group 1 是效果图集，其余 pipeline 是颜料表。
@@ -2799,6 +2962,8 @@ impl GpuScene {
                     }
                     None => pass.draw(0..6, r.clone()),
                 },
+                // 字形顶点是三角形列表（不实例化）。
+                Draw::Glyphs(r) => pass.draw(r.clone(), 0..1),
                 Draw::Field(_) => {}
             }
         }

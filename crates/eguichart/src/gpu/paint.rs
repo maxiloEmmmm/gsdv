@@ -462,6 +462,36 @@ impl PaintTable {
         }
     }
 
+    /// 一块字形覆盖率放进图片图集（着色文字，§2.24；`glyphs.wgsl` 按图集像素坐标双线性取 alpha）。
+    /// `key` 是字体图集里的像素块（左、上、宽、高），相同的块共用；`alpha` 是这块的覆盖率（行优先，
+    /// 宽 × 高）。返回块在图片图集里的左上角；图集满时 `None`。
+    ///
+    /// 例：`glyph([10, 20, 8, 12], &[..96 个字节])` → `Some([x, y])`，同一个 `key` 再调 → 同一个位置。
+    pub fn glyph(&mut self, key: [u32; 4], alpha: impl FnOnce() -> Vec<u8>) -> Option<[u32; 2]> {
+        // 字形块与图片共用 `atlas_pos`：键的高位标记成字形（图片 id 是内容哈希，碰撞概率可忽略）。
+        let id = 0xf000_0000_0000_0000
+            | u64::from(key[0])
+            | u64::from(key[1]) << 15
+            | u64::from(key[2]) << 30
+            | u64::from(key[3]) << 45;
+        if let Some(p) = self.atlas_pos.get(&id) {
+            return Some(*p);
+        }
+        let [w, h] = [key[2], key[3]];
+        let a = alpha();
+        if a.len() != (w * h) as usize {
+            return None;
+        }
+        let rgba: Vec<u8> = a.iter().flat_map(|&v| [255, 255, 255, v]).collect();
+        self.atlas_add(&Arc::new(termchart::image::LoadedImage {
+            id,
+            width: w,
+            height: h,
+            rgba: Some(rgba.into()),
+            encoded: None,
+        }))
+    }
+
     /// 图片放进图集（按行装箱；相同图片共用）。太大时返回 `None`。
     fn atlas_add(&mut self, img: &Arc<termchart::image::LoadedImage>) -> Option<[u32; 2]> {
         if let Some(p) = self.atlas_pos.get(&img.id) {

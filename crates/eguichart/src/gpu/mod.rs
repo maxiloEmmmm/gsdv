@@ -50,6 +50,8 @@ pub enum PipelineKind {
     /// 带相对颜料的点标记（与 `Points` 同一种实例；片元按点中心查渐变 / 图案，§2.24）。单独的
     /// pipeline，`Points` 的片元一个字都不变。
     PaintedPoints,
+    /// 着色文字：字形三角形（[`scene::GlyphVertex`]），覆盖率取自颜料的图片图集，颜色逐像素查颜料（§2.24）。
+    Glyphs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -583,6 +585,15 @@ impl ChartGpu {
                     attributes: &POINT_ATTRS,
                 },
             ),
+            PipelineKind::Glyphs => (
+                "eguichart glyphs",
+                include_str!("glyphs.wgsl"),
+                wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<scene::GlyphVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &GLYPH_ATTRS,
+                },
+            ),
             PipelineKind::Rects => (
                 "eguichart rects",
                 include_str!("rects.wgsl"),
@@ -996,6 +1007,8 @@ fn painted_variant(src: &str) -> String {
 
 const MESH_ATTRS: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32];
+const GLYPH_ATTRS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32];
 const POINT_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Uint32, 4 => Uint32, 5 => Uint32
 ];

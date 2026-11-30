@@ -1730,8 +1730,59 @@ fn paint_text(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dyn Si
                 );
             }
         }
-        canvas.text(&text, at, size, color, vec2(ax, ay), rotate, bold);
+        // 渐变 / 只有 GPU 能画的颜料（conic 等）：GPU 按字形覆盖率逐像素着色（§2.24），CPU 路径画代表色。
+        let paint = GpuFill::of(st.fill.as_ref(), st.fill_gpu.as_ref());
+        match paint {
+            Some(fill) => {
+                let bbox = text_bbox(canvas, &text, at, size, vec2(ax, ay), rotate, bold);
+                let part = PaintPart {
+                    geom: PaintGeom::Text { color },
+                    fill: Some(fill),
+                    bbox,
+                };
+                let mut cpu = |c: &mut dyn Sink<'_>| {
+                    c.text(&text, at, size, color, vec2(ax, ay), rotate, bold);
+                };
+                if !canvas.painted(std::slice::from_ref(&part), &mut cpu) {
+                    cpu(canvas);
+                }
+            }
+            None => {
+                canvas.text(&text, at, size, color, vec2(ax, ay), rotate, bold);
+            }
+        }
     });
+}
+
+/// 文字的参照包围盒（颜料坐标相对它；G 按文字的包围盒算渐变）：按 egui 实测宽度与 G2 行高量出文字框，
+/// 按锚点放好，旋转时取旋转后四角的外接矩形。
+/// 例：`"AB"`、12 px、锚点 (0.5, 0.5)、不旋转、在 (100, 50) → 以 (100, 50) 为中心、宽约 16、高约 14 的框。
+fn text_bbox(
+    canvas: &mut dyn Sink<'_>,
+    text: &str,
+    at: Pos2,
+    size: f32,
+    anchor: Vec2,
+    rotate: f32,
+    bold: bool,
+) -> Rect {
+    let m = crate::text::Measure {
+        fonts: canvas.fonts(),
+        metrics: canvas.metrics(),
+    };
+    let (w, h) = m.size(text, size, bold);
+    let r = Rect::from_min_size(at - vec2(anchor.x * w, anchor.y * h), vec2(w, h));
+    if rotate == 0.0 {
+        return r;
+    }
+    let rot = egui::emath::Rot2::from_angle(rotate);
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
+    Rect::from_points(&corners.map(|p| at + rot * (p - at)))
 }
 
 fn parse_rotate_deg(s: &str) -> Option<f64> {

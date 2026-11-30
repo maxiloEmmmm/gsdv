@@ -498,8 +498,10 @@ impl super::Compiler<'_> {
                         k.push(u32::from_le_bytes(v.color.to_array()));
                     }
                 }
-                // 区域内容里没有这些（阴影、合成、像素场）；有就不共用。
-                Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) => k.push(u32::MAX),
+                // 区域内容里没有这些（阴影、合成、像素场、着色文字：捕获内容时文字画成 egui 形状）；有就不共用。
+                Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) | Draw::Glyphs(_) => {
+                    k.push(u32::MAX)
+                }
             }
         }
         k

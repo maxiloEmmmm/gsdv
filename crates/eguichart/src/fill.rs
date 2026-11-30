@@ -118,6 +118,12 @@ pub enum PaintGeom {
         /// 代表色。
         color: Color32,
     },
+    /// 文字的填充（§2.24）：几何就是同一个 [`crate::scene::Prim::Painted`] 的 CPU 图元里的文字形状
+    /// （egui galley）；GPU 按字形覆盖率 × 颜料逐像素着色，CPU 路径画代表色的文字。
+    Text {
+        /// 代表色。
+        color: Color32,
+    },
 }
 
 /// 一块着色的几何：几何、颜料（`None` 时按几何里的实色画）与颜料的参照包围盒（渐变、图案坐标相对它）。
