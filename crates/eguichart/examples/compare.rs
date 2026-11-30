@@ -187,6 +187,97 @@ impl Renderer {
     }
 }
 
+/// 有意与 G2 不同的快照（读起来我们的更好，或差异来自 G2 测试环境）：（名字前缀，原因）。
+/// 报告里这些行标出原因，汇总另给一行不计它们的分数，免得分数误导。
+/// 例：`("mockLineSmallInterval", "…")` → 名字以它开头的快照标为偏差。
+const DEVIATIONS: &[(&str, &str)] = &[
+    (
+        "mockLineSmallInterval",
+        "G2 测试按 Asia/Shanghai 解析本地时间，我们按 UTC（结果不依赖本机时区）",
+    ),
+    (
+        "paragraphText",
+        "快照的 node-canvas 退回衬线字体、行距 1.8 倍字号，我们按浏览器 1.2 倍",
+    ),
+];
+
+/// 快照的偏差原因：名字匹配 `DEVIATIONS` 的前缀时返回原因。
+/// 例：`"paragraphTextVis"` → `Some("快照的 node-canvas …")`，`"alphabetInterval"` → `None`。
+fn deviation(name: &str) -> Option<&'static str> {
+    DEVIATIONS
+        .iter()
+        .find(|(prefix, _)| name.starts_with(prefix))
+        .map(|(_, why)| *why)
+}
+
+/// 快照的类别：顶层 mark 类型；`view` 这类容器取第一个子节点的类型（`view/line`）。
+/// 例：`{"type":"view","children":[{"type":"line"}]}` → `"view/line"`，`{"type":"interval"}` → `"interval"`。
+fn category(spec: &termchart::Opt) -> String {
+    let top = spec.get("type").str().unwrap_or("view");
+    let child = match spec.get("children") {
+        termchart::Opt::Arr(c) => c.first().and_then(|c| c.get("type").str()),
+        _ => None,
+    };
+    match child {
+        Some(c) if matches!(top, "view" | "spaceLayer" | "spaceFlex" | "geoView") => {
+            format!("{top}/{c}")
+        }
+        _ => top.to_string(),
+    }
+}
+
+/// 一张快照的结果。
+struct Row {
+    /// 严格分（灰度差 / 墨迹量）；错误 / 崩溃时 > 1。
+    strict: f64,
+    /// 容差分（2px 邻域内找不到对应墨迹的比例）；错误 / 崩溃时 > 1。
+    tol: f64,
+    /// 快照名。
+    name: String,
+    /// 类别（`category`）。
+    cat: String,
+    /// 备注（错误原因等）。
+    note: String,
+}
+
+/// 一组分数的均值、中位数、p90。例：`[0.1, 0.2, 0.3]` → `(0.2, 0.2, 0.3)`。
+fn stats(values: &[f64]) -> (f64, f64, f64) {
+    if values.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    (
+        v.iter().sum::<f64>() / n as f64,
+        v[n / 2],
+        v[(n * 9 / 10).min(n - 1)],
+    )
+}
+
+/// 打印一行汇总（README 的口径：能渲染的快照，空图按 0.5 计入；错误 / 崩溃不计）。
+/// 例：`summary("all", &rows)` → `all: rendered 350 | tolerant mean 0.059 … | strict mean … median … p90 …`。
+fn summary(label: &str, rows: &[&Row]) {
+    let ok: Vec<&Row> = rows.iter().copied().filter(|r| r.tol <= 1.0).collect();
+    if ok.is_empty() {
+        return;
+    }
+    let tol: Vec<f64> = ok.iter().map(|r| r.tol).collect();
+    let strict: Vec<f64> = ok.iter().map(|r| r.strict).collect();
+    let (tm, tmed, tp90) = stats(&tol);
+    let (sm, smed, sp90) = stats(&strict);
+    let bucket = |lo: f64, hi: f64| tol.iter().filter(|t| **t >= lo && **t < hi).count();
+    println!(
+        "{label}: rendered {} | tolerant mean {tm:.3} median {tmed:.3} p90 {tp90:.3} | <0.1 {} 0.1-0.2 {} 0.2-0.3 {} 0.3-0.5 {} >=0.5 {} | strict mean {sm:.3} median {smed:.3} p90 {sp90:.3}",
+        ok.len(),
+        bucket(0.0, 0.1),
+        bucket(0.1, 0.2),
+        bucket(0.2, 0.3),
+        bucket(0.3, 0.5),
+        bucket(0.5, f64::INFINITY),
+    );
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut renderer = Renderer::new(take_backend(&mut args));
@@ -223,16 +314,25 @@ fn main() {
         .filter(|n| filter.as_ref().is_none_or(|f| n.contains(f.as_str())))
         .collect();
     names.sort();
-    // （分数，容差分数，名字，备注）
-    let mut rows: Vec<(f64, f64, String, String)> = Vec::new();
+    let row = |strict: f64, tol: f64, name: &str, cat: &str, note: &str| Row {
+        strict,
+        tol,
+        name: name.to_string(),
+        cat: cat.to_string(),
+        note: note.to_string(),
+    };
+    let mut rows: Vec<Row> = Vec::new();
     for name in &names {
         let spec_path = Path::new(specs).join(format!("{name}.json"));
         let Ok(text) = fs::read_to_string(&spec_path) else {
-            rows.push((2.0, 2.0, name.clone(), "无 spec".into()));
+            rows.push(row(2.0, 2.0, name, "-", "无 spec"));
             continue;
         };
+        let cat = termchart::json::parse(&text)
+            .map(|s| category(&s))
+            .unwrap_or_else(|_| "-".into());
         let Some(g2) = render_svg(&Path::new(svgs).join(format!("{name}.svg")), &opt) else {
-            rows.push((2.0, 2.0, name.clone(), "svg 渲染失败".into()));
+            rows.push(row(2.0, 2.0, name, &cat, "svg 渲染失败"));
             continue;
         };
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Image, String> {
@@ -252,54 +352,83 @@ fn main() {
                 sheet
                     .save_png(&Path::new(out).join(format!("{name}.png")))
                     .ok();
-                rows.push((score, tol, name.clone(), String::new()));
+                rows.push(row(score, tol, name, &cat, ""));
             }
-            Ok(Err(e)) => rows.push((
+            Ok(Err(e)) => rows.push(row(
                 3.0,
                 3.0,
-                name.clone(),
-                format!("错误：{}", e.chars().take(100).collect::<String>()),
+                name,
+                &cat,
+                &format!("错误：{}", e.chars().take(100).collect::<String>()),
             )),
-            Err(_) => rows.push((4.0, 4.0, name.clone(), "崩溃".into())),
+            Err(_) => rows.push(row(4.0, 4.0, name, &cat, "崩溃")),
         }
     }
-    rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.total_cmp(&a.0)));
+    rows.sort_by(|a, b| b.tol.total_cmp(&a.tol).then(b.strict.total_cmp(&a.strict)));
     let mut md = String::from(
-        "# G2 集成测试快照对照\n\n左：G2（resvg 渲染 SVG），中：eguichart，右：叠加（品红 G2、绿 egui）。分数 = 灰度差 / 墨迹量（越小越接近）；容差 = 2px 邻域内找不到对应墨迹的比例（不计细小位移，按它排序）。\n\n| 快照 | 分数 | 容差 | 备注 |\n|---|---|---|---|\n",
+        "# G2 集成测试快照对照\n\n左：G2（resvg 渲染 SVG），中：eguichart，右：叠加（品红 G2、绿 egui）。分数 = 灰度差 / 墨迹量（越小越接近）；容差 = 2px 邻域内找不到对应墨迹的比例（不计细小位移，按它排序）。\n\n\
+         「有意偏差」列：读起来我们的更好、或差异来自 G2 测试环境，分数高不代表要改（`DEVIATIONS`）。\n\n\
+         | 快照 | 类别 | 分数 | 容差 | 有意偏差 | 备注 |\n|---|---|---|---|---|---|\n",
     );
     let mut html = String::from(
         "<!doctype html><meta charset=utf-8><title>G2 vs eguichart</title><style>body{font:12px sans-serif}img{width:100%;max-width:1960px;border:1px solid #ccc}</style>",
     );
-    for (score, tol, name, note) in &rows {
-        md.push_str(&format!("| {name} | {score:.3} | {tol:.3} | {note} |\n"));
-        if note.is_empty() {
+    // `scores.tsv`：名字、类别、严格分、容差分、是否有意偏差；前后两次运行逐行对比用。
+    let mut tsv = String::new();
+    for r in &rows {
+        let dev = deviation(&r.name).unwrap_or("");
+        md.push_str(&format!(
+            "| {} | {} | {:.3} | {:.3} | {dev} | {} |\n",
+            r.name, r.cat, r.strict, r.tol, r.note
+        ));
+        tsv.push_str(&format!(
+            "{}\t{}\t{:.4}\t{:.4}\t{}\n",
+            r.name,
+            r.cat,
+            r.strict,
+            r.tol,
+            u8::from(!dev.is_empty())
+        ));
+        if r.note.is_empty() {
             html.push_str(&format!(
-                "<h4>{name} — {score:.3} / {tol:.3}</h4><img loading=lazy src=\"{name}.png\">"
+                "<h4>{} — {:.3} / {:.3}</h4><img loading=lazy src=\"{}.png\">",
+                r.name, r.strict, r.tol, r.name
             ));
         }
     }
+    // 按类别汇总：容差分均值从差到好，找差异集中的类别。
+    let mut cats: Vec<(String, Vec<&Row>)> = Vec::new();
+    for r in rows.iter().filter(|r| r.tol <= 1.0) {
+        match cats.iter_mut().find(|(c, _)| *c == r.cat) {
+            Some((_, v)) => v.push(r),
+            None => cats.push((r.cat.clone(), vec![r])),
+        }
+    }
+    let cat_mean = |v: &[&Row]| v.iter().map(|r| r.tol).sum::<f64>() / v.len() as f64;
+    cats.sort_by(|a, b| cat_mean(&b.1).total_cmp(&cat_mean(&a.1)));
+    md.push_str("\n## 按类别\n\n| 类别 | 张数 | 容差均值 | 容差最大 | 严格均值 | 最差 |\n|---|---:|---:|---:|---:|---|\n");
+    for (cat, v) in &cats {
+        let worst = v
+            .iter()
+            .max_by(|a, b| a.tol.total_cmp(&b.tol))
+            .map_or("", |r| r.name.as_str());
+        md.push_str(&format!(
+            "| {cat} | {} | {:.3} | {:.3} | {:.3} | {worst} |\n",
+            v.len(),
+            cat_mean(v),
+            v.iter().map(|r| r.tol).fold(0.0, f64::max),
+            v.iter().map(|r| r.strict).sum::<f64>() / v.len() as f64,
+        ));
+    }
     fs::write(Path::new(out).join("report.md"), md).ok();
     fs::write(Path::new(out).join("index.html"), html).ok();
+    fs::write(Path::new(out).join("scores.tsv"), tsv).ok();
     println!("{} 个快照", rows.len());
-    // 汇总（README 的口径：能渲染的快照，空图按 0.5 计入；错误 / 崩溃不计）。
-    let ok: Vec<&(f64, f64, String, String)> = rows.iter().filter(|r| r.1 <= 1.0).collect();
-    if !ok.is_empty() {
-        let n = ok.len() as f64;
-        let mut tol: Vec<f64> = ok.iter().map(|r| r.1).collect();
-        tol.sort_by(f64::total_cmp);
-        let mean_tol = tol.iter().sum::<f64>() / n;
-        let mean_strict = ok.iter().map(|r| r.0).sum::<f64>() / n;
-        let bucket = |lo: f64, hi: f64| tol.iter().filter(|t| **t >= lo && **t < hi).count();
-        println!(
-            "rendered {} | tolerant mean {mean_tol:.3} median {:.3} p90 {:.3} | <0.1 {} 0.1-0.2 {} 0.2-0.3 {} 0.3-0.5 {} >=0.5 {} | strict mean {mean_strict:.3}",
-            ok.len(),
-            tol[tol.len() / 2],
-            tol[(tol.len() * 9 / 10).min(tol.len() - 1)],
-            bucket(0.0, 0.1),
-            bucket(0.1, 0.2),
-            bucket(0.2, 0.3),
-            bucket(0.3, 0.5),
-            bucket(0.5, f64::INFINITY),
-        );
-    }
+    let all: Vec<&Row> = rows.iter().collect();
+    summary("all", &all);
+    let regular: Vec<&Row> = rows
+        .iter()
+        .filter(|r| deviation(&r.name).is_none())
+        .collect();
+    summary("excluding deliberate deviations", &regular);
 }
