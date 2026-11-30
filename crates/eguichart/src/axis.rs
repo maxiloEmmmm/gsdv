@@ -28,6 +28,41 @@ fn tick_len(c: &Comp) -> f32 {
     }
 }
 
+/// `tickLength` 是回调（表达式或 Rust 闭包，G2 `(datum, index, data)`）时每个刻度的长度；
+/// 常量或没写时返回 `None`（都用 [`tick_len`]）。回调里 `d.value` / `d.label` 是刻度的值与文字，
+/// `i` 是刻度序号（全部刻度一张表，行号就是序号）。
+/// 例：`tickLength: "i % 2 === 0 ? 15 : 5"`、三个刻度 → `Some([15, 5, 15])`。
+pub(crate) fn tick_lengths(c: &Comp, labels: &[(termchart::Value, f64, String)]) -> Option<Vec<f32>> {
+    let o = c.style.get("tickLength");
+    if c.style.get("tick").is_false() || matches!(o, Opt::Null | Opt::Num(_)) {
+        return None;
+    }
+    let table = termchart::Table::from_rows(labels.iter().map(|(v, _, l)| {
+        vec![
+            ("value", v.clone()),
+            ("label", termchart::Value::from(l.as_str())),
+        ]
+    }));
+    let expr = o
+        .expr_src()
+        .and_then(|s| termchart::expr::Expr::parse(s).ok());
+    let lengths = (0..labels.len())
+        .map(|i| {
+            let row = termchart::data::Row {
+                table: &table,
+                index: i,
+            };
+            let v = match (o, &expr) {
+                (Opt::Func(f), _) => f(row, None),
+                (_, Some(e)) => e.eval(&termchart::expr::RowScope { row, value: None }),
+                _ => termchart::Value::Null,
+            };
+            v.as_f64().map_or(4.0, |x| x as f32)
+        })
+        .collect();
+    Some(lengths)
+}
+
 fn label_size(c: &Comp) -> f32 {
     num(&c.style, "labelFontSize", 12.0) as f32
 }
@@ -94,8 +129,20 @@ pub fn finish_linear(
         .map(|(_, t, _)| tick_point(s, coord, *t))
         .collect();
     let stride = tick_stride(&points);
+    // `tickLength` 回调：每个刻度自己的长度，标签跟着刻度线末端走（G2 的 J 标签更靠下）。
+    let lengths = tick_lengths(c, &labels);
+    c.tick_lengths.clear();
     let mut ticks = Vec::with_capacity(labels.len() / stride + 1);
-    for ((value, _, label), q) in labels.into_iter().zip(points).step_by(stride) {
+    for (i, ((value, _, label), q)) in labels
+        .into_iter()
+        .zip(points)
+        .enumerate()
+        .step_by(stride)
+    {
+        let tl = lengths.as_ref().map_or(tl, |l| l[i]);
+        if lengths.is_some() {
+            c.tick_lengths.push(tl);
+        }
         let anchor = if horizontal {
             pos2(q.x, line_a.y)
         } else {
@@ -570,7 +617,8 @@ pub fn paint(c: &Comp, canvas: &mut dyn Sink<'_>) {
         .unwrap_or(egui::Color32::TRANSPARENT);
         let width = num(st, "tickLineWidth", 1.0) as f32;
         let style = LineStyle::solid(width, color);
-        for t in &c.ticks {
+        for (i, t) in c.ticks.iter().enumerate() {
+            let tl = c.tick_lengths.get(i).copied().unwrap_or(tl);
             canvas.line(t.anchor, t.anchor + t.normal * tl, &style);
         }
     }

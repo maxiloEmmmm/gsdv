@@ -1269,11 +1269,18 @@ fn compute_component_size(
             c.size = size;
         }
         CompKind::Axis => {
-            let tick_len = if c.style.get("tick").is_false() {
+            let mut tick_len = if c.style.get("tick").is_false() {
                 0.0
             } else {
                 num(&c.style, "tickLength", 4.0) as f32
             };
+            // `tickLength` 回调：轴区按最长的刻度线留位置。
+            if let Some(&si) = c.scales.first() {
+                let ticks = crate::layout_ticks(&scales[si], &c.style);
+                if let Some(l) = crate::axis::tick_lengths(c, &ticks) {
+                    tick_len = l.into_iter().fold(0.0, f32::max);
+                }
+            }
             let spacing = num(&c.style, "labelSpacing", 4.0) as f32;
             let fs = num(&c.style, "labelFontSize", 12.0) as f32;
             let labels = tick_texts_for(c, scales);

@@ -143,6 +143,19 @@ pub fn rewrite_data(name: &str, spec: &mut Opt) {
             let links = waterfall_links(&rows_of(spec));
             set_child_data(spec, 0, links);
         }
+        "alphabetIntervalAxisTickLengthCallback" => {
+            // `tickLength: (datum) => label.charCodeAt(0) - 'A' === 9 ? 20 : 10`（J 的刻度更长）。
+            let f: termchart::opts::Func = std::sync::Arc::new(|row, _| {
+                let label = row.get("label").to_string();
+                let pos = label.chars().next().map_or(-1, |c| c as i64 - 'A' as i64);
+                termchart::Value::Num(if pos == 9 { 20.0 } else { 10.0 })
+            });
+            let mut axis = spec.get("axis").clone();
+            let mut x = axis.get("x").clone();
+            x.obj_mut().set("tickLength", Opt::Func(f));
+            axis.obj_mut().set("x", x);
+            spec.obj_mut().set("axis", axis);
+        }
         "incomeStatementByRegionIntervalCustom" => {
             let rows = rows_of(spec);
             set_child_data(spec, 0, waterfall_links(&rows));

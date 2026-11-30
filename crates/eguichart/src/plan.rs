@@ -202,6 +202,8 @@ pub struct Comp {
     pub line: Vec<Pos2>,
     /// 坐标轴标题：锚点（文字中心）与旋转。
     pub title_at: Option<(Pos2, f32)>,
+    /// 每个刻度的刻度线长度（与 `ticks` 对齐；`tickLength` 是回调时才有，空表示都用 `tickLength`）。
+    pub tick_lengths: Vec<f32>,
 }
 
 impl Comp {
@@ -234,6 +236,7 @@ impl Comp {
             radar: None,
             line: Vec::new(),
             title_at: None,
+            tick_lengths: Vec::new(),
         }
     }
 }
