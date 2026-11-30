@@ -138,7 +138,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU 全量重画（层缓存失效那一帧） | 约 90 ms（P5 起 100 万点散点自动走密度：后台 0.12 s、GPU buffer 4.1 MB，缓存失效帧是累积 + 着色） |
 | GPU 静止帧（层缓存贴图） | 约 0.6～1.1 ms |
 
-1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 30 ms，目标 25 ms）：
+1000 万点（P5，`gpu_ten_million_points_density_and_line`；关卡：后台 ≤ 1.5 s、静止帧 UI p99 ≤ 80 µs、密度 pass ≤ 25 ms、换入 + 第一帧 5 张新图的中位数 < 400 µs）：
 
 | 1000 万点 | 散点（密度） | 折线 | 面积 |
 |---|---:|---:|---:|
@@ -149,7 +149,7 @@ Intel Iris Plus / Metal，960×540，ppp 2）：
 | GPU buffer | 40 MB | 0.2 MB | 0.7 MB |
 | 静止帧 UI 线程 p50 / p99（关卡 p99 ≤ 80 µs） | 2.0 / 2.7 µs | 2.5 / 3.7 µs | 1.6 / 1.8 µs |
 | 场景到达后第一帧（`accept_scene` + `show_scene`） | 24 µs | 24 µs | 20 µs |
-| GPU 密度 pass（缓存失效那一帧，10 次的最小值；目标 25 ms，关卡 30 ms） | 16.7～18.8 ms（§2.22，之前 19.6～30），p50 17.5～21 ms | — | — |
+| GPU 密度 pass（缓存失效那一帧，10 次的最小值；关卡 25 ms） | 16.7～18.8 ms（§2.22，之前 19.6～30），p50 17.5～21 ms | — | — |
 | GPU 静止帧（层缓存贴图） | 0.65 ms | 0.87 ms | 0.70 ms |
 
 **列式快路径**：≥ 1 万行、形状 / 样式与行无关的 point / interval / cell 不逐行建 `Element`
@@ -164,8 +164,8 @@ link、vector、桑基、弦图、带洞的地图；trail；层缓存与显存�
 逐像素参照；P5 的密度（单类别 / 多类别 / 线性）、heatmap、CPU 路径的超大图光栅、释放后重建；容差分 ≤ 0.01、严格分 ≤ 0.12）。
 
 性能关卡 `cargo test -p eguichart --release --test perf_gates --test scene_perf_gates`（上限与实测的余量见 `tests/perf_gates.rs` 开头：约 3 倍以上；关卡互斥、测量前 `perf::settle`，并行与 `--test-threads=1` 都稳定）：
-100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 20 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 5 ms 且 p50 < 0.5 ms；
-100 万点散点 layout < 300 ms 且走列式、30 万格热力图 layout < 400 ms、20 万点散点悬停拾取 p99 < 200 µs；
+100 万点 < 75 ms 且点数与宽度成正比、10 万点面积 < 20 ms 且点数与宽度成正比、Top 20 < 12 ms、流式追加 < 12 ms、悬停 p99 < 1.5 ms 且 p50 < 0.5 ms；
+100 万点散点 layout < 300 ms 且走列式、30 万格热力图 layout < 400 ms、20 万点散点悬停拾取 p99 < 25 µs；
 （`scene_perf_gates`，单独的进程）后台构建场景时 UI 线程的重新布局帧 / 场景到达后第一帧 / 静止帧 p99 < 200 µs（300 柱、iperf3 流、1 万点面积、1 万点散点、
 100 万点折线）；小图（3 行）的估计耗时在同步预算内、10 万点面积超出。
 
