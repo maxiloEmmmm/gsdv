@@ -68,7 +68,7 @@ fn streaming_append_and_tessellate_stays_under_12ms() {
 
 #[cfg(not(debug_assertions))]
 #[test]
-fn hover_frame_stays_under_5ms() {
+fn hover_frame_stays_under_1500us() {
     let _quiet = perf::exclusive();
     let ctx = perf::context();
     let v = perf::hover(&ctx, 300);
