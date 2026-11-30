@@ -669,7 +669,12 @@ fn facet_rect(
     if matches!(node.as_obj().and_then(|o| o.get("axis")), Some(Opt::Null)) {
         node_axis = Opt::Bool(false);
     }
-    let titles_off = |ch: &str| node_axis.is_false() || node_axis.get(ch).is_false();
+    // `label: false`：嵌套分面不在外层网格边上的格子（见下面子分面的 axis），行列值不画。
+    let titles_off = |ch: &str| {
+        node_axis.is_false()
+            || node_axis.get(ch).is_false()
+            || node_axis.get(ch).get("label").is_false()
+    };
     let color_domain = facet_frame(node, &table, group, area, path, registry, out)?;
     // ---- 行列（shareSize：按每行 / 列的数据量分配宽高）----
     let share_size = node.get("shareSize").bool() == Some(true);
@@ -829,6 +834,33 @@ fn facet_rect(
                     }
                 } else {
                     let mut n = adapt(c);
+                    // 嵌套分面的行列标题就是它的坐标轴，同样只在外层网格的边上显示（G2 把
+                    // createGuideX/YRect 套在每个子节点的 axis 上，子节点是 facetRect 也一样）：
+                    // 不在最下行的不画列标题、不在最左列的不画行标题，标题只在右下 / 左上格。
+                    // 否则每个外层格子里都重复一遍内层的行列标题和字段名。
+                    let mut axis = n.get("axis").clone();
+                    if !axis.is_false() {
+                        for (ch, show, title) in
+                            [("x", j + 1 == ny, i + 1 == nx), ("y", i == 0, j == 0)]
+                        {
+                            let a = axis.get(ch).clone();
+                            if a.is_false() || (show && title) {
+                                continue;
+                            }
+                            let hide = if show {
+                                Opt::obj().with("title", false)
+                            } else {
+                                Opt::obj().with("title", false).with("label", false)
+                            };
+                            let a = if a.as_obj().is_some() {
+                                hide.merged(&a)
+                            } else {
+                                hide
+                            };
+                            axis.obj_mut().set(ch, a);
+                        }
+                        n.obj_mut().set("axis", axis);
+                    }
                     n.obj_mut().set(
                         "_facetParent",
                         Opt::obj()

@@ -71,6 +71,8 @@ pub fn layout(
     };
     // 分面格子的区域（框架视图布局后得到）。
     let mut cells: HashMap<usize, Rect> = HashMap::new();
+    // 已布局的分面格子：（分组，列，行）→ 格子区域。嵌套分面的框架放进外层那一格。
+    let mut parent_cells: HashMap<(i64, i64, i64), Rect> = HashMap::new();
     for (vi, view) in prep.views.iter().enumerate() {
         let rect = Rect::from_min_size(
             pos2(
@@ -109,11 +111,19 @@ pub fn layout(
                 .filter(|(_, v)| v.opts.at("_facet.group").num() == Some(g))
                 .collect();
             let refs: Vec<&ViewPrep> = members.iter().map(|(_, v)| *v).collect();
-            let fv = crate::facet::frame_view(view, &refs);
+            // 嵌套分面（G2 把子 facetRect 当成外层格子的子视图：x / y / 宽高取那一格，
+            // margin 0、绘图区占满格子）：放进外层那一格，而不是 prepare 给的等分区域——外层
+            // shareSize 时格子不等大。
+            let parent =
+                facet_key(view.opts.get("_facetParent")).and_then(|k| parent_cells.get(&k));
+            let fv = match parent {
+                Some(_) => crate::facet::frame_view(&crate::facet::nested_frame(view), &refs),
+                None => crate::facet::frame_view(view, &refs),
+            };
             let vp = layout_view(
                 vi,
                 &fv,
-                rect,
+                parent.copied().unwrap_or(rect),
                 state,
                 &m,
                 &mut plan,
@@ -122,6 +132,9 @@ pub fn layout(
             cells.extend(crate::facet::cell_rects(&members, vp.plot));
             vp
         } else if let Some(cell) = cells.remove(&vi) {
+            if let Some(k) = facet_key(view.opts.get("_facet")) {
+                parent_cells.insert(k, cell);
+            }
             let cv = crate::facet::cell_view(view);
             let mut vp = layout_view(
                 vi,
@@ -163,6 +176,16 @@ pub fn layout(
         plan.index = Some(Arc::new(crate::index::SpatialIndex::build(&plan)));
     }
     plan
+}
+
+/// 分面格子的键（分组，列，行），取自 `_facet` / `_facetParent`；缺字段时 `None`。
+/// `{group: 0, col: 1, row: 2}` -> `Some((0, 1, 2))`，`Null` -> `None`。
+fn facet_key(o: &Opt) -> Option<(i64, i64, i64)> {
+    Some((
+        o.get("group").num()? as i64,
+        o.get("col").num()? as i64,
+        o.get("row").num()? as i64,
+    ))
 }
 
 /// 视图的四边：（左、右、上、下）。`None` 表示 `auto`。

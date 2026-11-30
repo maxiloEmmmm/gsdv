@@ -96,6 +96,16 @@ pub fn frame_view(view: &ViewPrep, members: &[&ViewPrep]) -> ViewPrep {
         if ch == "y" {
             opts = opts.with("range", Opt::Arr(vec![Opt::from(0.0), Opt::from(1.0)]));
         }
+        // shareSize：格子按数据量分宽高（[`cell_rects`]），行列标题也要对着加权后的格子
+        // （G2 facetRect 的 `flex`），否则标签停在等分位置、与格子错开。
+        let w = info(first).get(if ch == "x" {
+            "colWeights"
+        } else {
+            "rowWeights"
+        });
+        if w.arr().len() == n && w.arr().iter().any(|v| v.num() != w.arr()[0].num()) {
+            opts = opts.with("flex", w.clone());
+        }
         fv.scales.push(ScaleDesc {
             name: Arc::from(ch),
             key: key.clone(),
@@ -171,6 +181,18 @@ pub fn cell_rects(members: &[(usize, &ViewPrep)], plot: Rect) -> Vec<(usize, Rec
             (*vi, Rect::from_min_size(min, egui::vec2(w, h)))
         })
         .collect()
+}
+
+/// 嵌套分面的框架视图：放进外层格子时与格子视图一样 `margin: 0`、绘图区占满格子，行列标题
+/// 坐标轴按 auto 量尺寸、画在格子外（G2 里内层分面的绘图区就是外层那一格，`sex` 这类标题
+/// 离开标签一段距离，而不是挤在默认 45px 的组件里）。
+/// `{margin: 16}` -> `{margin: 0, _facetCell: true}`。
+pub fn nested_frame(view: &ViewPrep) -> ViewPrep {
+    let mut fv = view.clone();
+    let o = fv.opts.obj_mut();
+    o.set("margin", Opt::from(0.0));
+    o.set("_facetCell", Opt::Bool(true));
+    fv
 }
 
 /// 格子视图：`margin: 0`、`padding: 0`（坐标轴按 auto 量尺寸、画在格子外，占框架的留白）。
