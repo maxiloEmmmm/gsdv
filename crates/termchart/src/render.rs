@@ -2573,7 +2573,13 @@ fn draw_tooltip(tip: &TooltipContent, view: &ViewPlan, theme: &Theme, raster: &m
         lines.push((tip.body.title.clone(), None, true));
     }
     // 等宽格里项名补齐成一列，值跟在两格之后。
-    let name_w = tip.body.items.iter().map(|i| width(&i.name)).max().unwrap_or(0);
+    let name_w = tip
+        .body
+        .items
+        .iter()
+        .map(|i| width(&i.name))
+        .max()
+        .unwrap_or(0);
     for it in &tip.body.items {
         let pad = " ".repeat((name_w - width(&it.name)).max(0) as usize);
         let text = if it.name.is_empty() {

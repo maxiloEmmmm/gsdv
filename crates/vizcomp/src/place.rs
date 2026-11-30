@@ -88,11 +88,7 @@ pub fn stack<S: Scalar>(start: S, units: &[(S, S)], reverse: bool) -> Vec<S> {
     units
         .iter()
         .map(|&(size, cp)| {
-            let main = if reverse {
-                at - size - cp
-            } else {
-                at + cp
-            };
+            let main = if reverse { at - size - cp } else { at + cp };
             // 迁移前是 `at += (size + cp) * ±1.0`：乘 −1 是精确取负，`a + (−b)` 与 `a − b` 逐位相同。
             at = if reverse {
                 at - (size + cp)

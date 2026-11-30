@@ -1672,13 +1672,14 @@ fn layout_view(
             .iter()
             .filter(|a| a.position == "right")
             .map(|a| {
-                a.ticks
-                    .iter()
-                    .filter(|t| t.show)
-                    .map(|t| width(&t.label))
-                    .max()
-                    .unwrap_or(0)
-                    + 3
+                vizcomp::axis::side_axis_width(
+                    a.ticks
+                        .iter()
+                        .filter(|t| t.show)
+                        .map(|t| width(&t.label))
+                        .max()
+                        .unwrap_or(0),
+                )
             })
             .sum();
         // 竖向控件紧跟在绘图区、右侧坐标轴和最右边的数据标签（例如留边里的名字）之后，最远到视图边缘。
@@ -1688,10 +1689,18 @@ fn layout_view(
             .map(|l| l.x + l.width + 1)
             .max()
             .unwrap_or(0);
-        let first_col = ((plot_x + plot_w) as i32 + right_axes.max(1))
-            .max(labels_right)
-            .min(vx + vw - 1 - 2 * (vertical_widgets - 1).max(0));
-        let (mut row, mut col) = ((plot_y + plot_h) as i32 + below, first_col);
+        let first_col = vizcomp::track::first_column(
+            (plot_x + plot_w) as i32,
+            right_axes,
+            labels_right,
+            vx + vw,
+            vertical_widgets,
+        );
+        let mut cells = vizcomp::track::Cells {
+            row: (plot_y + plot_h) as i32 + below,
+            col: first_col,
+        };
+        let plot_cells = (plot_x as i32, plot_y as i32, plot_w as i32, plot_h as i32);
         for &(slider, channel, vertical) in &widget_specs {
             let window = viewport(view, state, vi, channel).unwrap_or((0.0, 1.0));
             // 竖向控件从上往下：数据从下往上排（连续 y 轴、从下往上的类别）时窗口要翻过来。
@@ -1717,15 +1726,7 @@ fn layout_view(
             } else {
                 window
             };
-            let rect = if vertical {
-                let r = (col, plot_y as i32, 1, plot_h as i32);
-                col += 2;
-                r
-            } else {
-                let r = (plot_x as i32, row, plot_w as i32, 1);
-                row += 1;
-                r
-            };
+            let rect = cells.next(vertical, plot_cells);
             let labels = slider
                 .then(|| slider_labels.iter().find(|(c, _)| *c == channel))
                 .flatten()
@@ -1976,12 +1977,11 @@ pub fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
     }
 }
 
-/// 期望刻度数：按可用格数，每 `per` 格一个。
+/// 期望刻度数：坐标轴选项 `tickCount` 优先，否则按可用格数每 `per` 格一个（[`vizcomp::axis::tick_target`]）。
+///
+/// 例：`tick_target(&{}, 60, 10) -> 6`；`tick_target(&{tickCount: 3}, 60, 10) -> 3`
 fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
-    if let Some(n) = o.get("tickCount").num() {
-        return n.max(1.0) as usize;
-    }
-    ((len / per.max(1)).clamp(2, 10)) as usize
+    vizcomp::axis::tick_target(o.get("tickCount").num(), len, per)
 }
 
 /// 计算坐标轴刻度及避让：放不下时先隐藏一部分（每 N 个显示一个），最后截断。

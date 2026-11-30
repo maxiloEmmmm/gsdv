@@ -682,7 +682,7 @@ fn axis_tick_count(view: &ViewPrep, key: &str) -> Option<usize> {
     tl::main_guides(view, key)
         .iter()
         .find_map(|o| o.get("tickCount").num())
-        .map(|n| n.max(1.0) as usize)
+        .map(vizcomp::axis::tick_count)
 }
 
 /// 坐标轴的主题样式：`axis` ⊕ `axis{Side}` ⊕ 用户选项（G2 `styleOf`）。
@@ -1175,11 +1175,7 @@ fn default_size(c: &Comp) -> f32 {
 /// G2 groupComponents（computePadding 里带交叉长度的那次）：同组成员的长度合计放得下时合成一组，
 /// 没有长度的成员均分剩余长度；放不下时整组改为独立组件。
 fn group_components(comps: &mut [Comp], members: &[usize], cross: f32) -> Vec<Group> {
-    let groups = place::units(
-        members,
-        |i| comps[i].group.as_ref(),
-        |i| comps[i].order,
-    );
+    let groups = place::units(members, |i| comps[i].group.as_ref(), |i| comps[i].order);
     let mut out = Vec::new();
     for g in groups {
         if g.members.len() < 2 {
@@ -1583,11 +1579,7 @@ fn place_components(
         let large_start = x0 + margin.left;
         // G2 groupComponents：同一组（默认同一侧的图例）合成一个单元，厚度取最大、order 取最大，
         // 再和其他组件一起按 order 由内向外排。
-        let mut units = place::units(
-            &members,
-            |i| comps[i].group.as_ref(),
-            |i| comps[i].order,
-        );
+        let mut units = place::units(&members, |i| comps[i].group.as_ref(), |i| comps[i].order);
         units.sort_by(|a, b| a.order.total_cmp(&b.order));
         let start = if reverse {
             main_start + main_size

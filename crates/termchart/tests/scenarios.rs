@@ -108,7 +108,12 @@ fn iperf3_hover_shows_all_streams_at_that_time() {
     }
     let tip = c.tooltip(&state).expect("悬停应出现 tooltip");
     assert_eq!(tip.body.items.len(), 4, "{tip:?}");
-    assert!(tip.body.items.iter().all(|i| i.value.parse::<f64>().is_ok()));
+    assert!(
+        tip.body
+            .items
+            .iter()
+            .all(|i| i.value.parse::<f64>().is_ok())
+    );
     let text = c.render(100, 26, &state, Instant::now()).to_plain();
     assert!(text.contains('╭') && text.contains("#11"), "{text}");
 }

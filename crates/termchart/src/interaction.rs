@@ -266,7 +266,10 @@ pub fn handle(plan: &Plan, raster: &Raster, state: &ChartState, input: Input) ->
 fn legend_item_at(plan: &Plan, vi: usize, x: u16, y: u16) -> Option<(Arc<str>, Arc<str>)> {
     let view = &plan.views[vi];
     for l in &view.legends {
-        let boxes = l.items.iter().map(|it| (it.x, it.y, it.x + it.width, it.y + 1));
+        let boxes = l
+            .items
+            .iter()
+            .map(|it| (it.x, it.y, it.x + it.width, it.y + 1));
         if let Some(i) = legend::hit(boxes, (i32::from(x), i32::from(y)), HitRule::CELL) {
             return Some((view.scales[l.scale].key.clone(), l.items[i].value.to_key()));
         }

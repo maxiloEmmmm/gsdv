@@ -1,7 +1,85 @@
-//! 坐标轴标签布局：抽稀、隐藏重叠、旋转后的包围盒、放不下的判定、首尾伸出量、标签框位置。
+//! 坐标轴标签布局：抽稀、隐藏重叠、旋转后的包围盒、放不下的判定、首尾伸出量、标签框位置；
+//! 刻度数目标（[`tick_target`]）与终端为坐标轴预留的格数（[`side_axis_width`] 等）。
 //! 刻度值与文字（比例尺、格式化）由图表给出；标签宽高经 vizshape `Metrics` 量好后传进来。
 //!
 //! 终端（格）按整数格判定，egui 按 `f32` 像素判定；同一种避让（按步长隐藏）共用 [`min_stride`]。
+
+/// 坐标轴选项 `tickCount` 换成刻度数：至少 1，小数向零取整（G2 `createScale` 里坐标轴的
+/// tickCount 优先于比例尺；两个后端相同）。
+///
+/// 例：`tick_count(5.7) -> 5`；`tick_count(0.0) -> 1`
+pub fn tick_count(n: f64) -> usize {
+    n.max(1.0) as usize
+}
+
+/// 终端轴上能放几个刻度：有 `tickCount` 时用它（[`tick_count`]），否则每 `per` 格一个，夹在 2..=10。
+/// 横轴每 10 格、竖轴每 3 行一个。
+///
+/// 例：`tick_target(None, 60, 10) -> 6`；`tick_target(None, 4, 3) -> 2`；`tick_target(Some(3.0), 60, 10) -> 3`
+pub fn tick_target(count: Option<f64>, len: i32, per: i32) -> usize {
+    match count {
+        Some(n) => tick_count(n),
+        None => (len / per.max(1)).clamp(2, 10) as usize,
+    }
+}
+
+/// 终端竖向副坐标轴（画在右侧，多条并排）占的宽：轴线 + 空格 + 标签宽 + 1 格间隔。
+///
+/// 例：`side_axis_width(5) -> 8`
+pub fn side_axis_width(label_w: i32) -> i32 {
+    label_w + 3
+}
+
+/// 终端横向副坐标轴（画在上方）占的行：轴线 + 标签行，有标题再加一行。
+///
+/// 例：`side_axis_height(true) -> 3`
+pub fn side_axis_height(title: bool) -> i32 {
+    2 + i32::from(title)
+}
+
+/// 终端平行坐标为轴标题与标签预留的格数（四边，`0` 表示这一边不要求）。调用方与已有留白取较大者。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ParallelReserve {
+    /// 左（转置时放标题）。
+    pub left: i32,
+    /// 上（竖排时放标题）。
+    pub top: i32,
+    /// 右（竖排时最后一条轴的标签）。
+    pub right: i32,
+    /// 下（转置时最后一条轴线与标签）。
+    pub bottom: i32,
+}
+
+/// 终端平行坐标的预留：竖排（轴竖着、横向排开）时标题在上——标题比轴间距窄占一行，否则两行（错开）；
+/// 标签在轴线右侧，右边留最宽的标签 + 1。转置时标题在左（不超过宽的 1/4，再加 1 格），
+/// 最后一个维度的轴线落在绘图区下边界的下一行、标签再下一行，下边留 2。
+/// `labels` 只在竖排时求值（要实例化各维度的比例尺）。
+///
+/// 例：`parallel_reserve(false, 4, 5, 80, || 6) -> { top: 1, right: 7, .. }`（轴间距 (80 − 8) / 3 = 24）；
+/// `parallel_reserve(true, 4, 30, 80, || 6) -> { left: 21, bottom: 2, .. }`
+pub fn parallel_reserve(
+    transposed: bool,
+    dims: usize,
+    max_title: i32,
+    width: i32,
+    labels: impl FnOnce() -> i32,
+) -> ParallelReserve {
+    if transposed {
+        ParallelReserve {
+            left: max_title.min(width / 4) + 1,
+            bottom: 2,
+            ..ParallelReserve::default()
+        }
+    } else {
+        let n = dims.max(2) as i32;
+        let spacing = (width - 8) / (n - 1);
+        ParallelReserve {
+            top: if max_title < spacing { 1 } else { 2 },
+            right: labels() + 1,
+            ..ParallelReserve::default()
+        }
+    }
+}
 
 /// 最小步长：从 1 起逐个试，直到 `ok(stride)` 成立或步长到了 `n`（只剩一个）。
 /// 之后 `i % stride == 0` 的刻度显示（[`show`]）。
