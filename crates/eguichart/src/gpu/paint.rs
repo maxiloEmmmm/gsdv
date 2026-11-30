@@ -582,12 +582,17 @@ impl PaintTable {
     }
 }
 
-/// termchart 色标 → 颜色色标（预乘，与 CPU 路径 `theme::rgba` 相同的换算）。
+/// termchart 色标 → 颜色色标（预乘；alpha 不同的段按 canvas 的未预乘插值细分，见
+/// [`crate::canvas::unmultiplied_stops`]）。例：白 α0 → 蓝 α1 两个色标 → 17 个，中点是淡蓝而不是暗蓝。
 fn tc_stops(stops: &[Stop]) -> Vec<(f32, Color32)> {
-    stops
+    let raw: Vec<(f32, [u8; 3], f64)> = stops
         .iter()
-        .map(|s| (s.offset as f32, crate::theme::rgba(s.color, s.alpha)))
-        .collect()
+        .map(|s| {
+            let c = s.color;
+            (s.offset as f32, [c.0, c.1, c.2], s.alpha)
+        })
+        .collect();
+    crate::canvas::unmultiplied_stops(&raw)
 }
 
 fn texture(

@@ -75,6 +75,22 @@ impl Ctx<'_> {
         }
     }
 
+    /// 某个标签的折行宽度：同 [`Self::wrap_for`]，但标签里有显式换行（`<br>`）时，作者已经定了行尾——
+    /// 换行处算行尾，只有比超长兜底宽度（`long_wrap`）还长的段才再折。
+    ///
+    /// 为什么需要：`wrap: true` 按 150px 折，带 `<br>` 的便签每段 ~200px 又被拆成两行，2 行变 4 行
+    /// （语料 sequence/142；mermaid 遇到 `<br>` 完全不折）。保留超长段的兜底，单段也不会撑得过宽。
+    /// 字符格没有 `long_wrap`，仍按终端档位折。
+    ///
+    /// 示例：`wrap = Some(150), long_wrap = Some(450)`：`"a<br>b"` -> `Some(450)`；`"a b"` -> `Some(150)`。
+    fn wrap_for_label(&self, flag: Option<bool>, l: &Label) -> Option<f64> {
+        let w = self.wrap_for(flag)?;
+        Some(match self.long_wrap {
+            Some(long) if l.lines.len() > 1 => w.max(long),
+            _ => w,
+        })
+    }
+
     fn bar_right(&self, c: f64, depth: usize) -> f64 {
         if depth == 0 {
             c + self.hw
@@ -409,12 +425,24 @@ pub(super) fn layout(
     let msg_labels: Vec<(Label, Size)> = seq
         .messages
         .iter()
-        .map(|msg| cx.label_wrapped(&msg.label, normal(m), cx.wrap_for(msg.wrap)))
+        .map(|msg| {
+            cx.label_wrapped(
+                &msg.label,
+                normal(m),
+                cx.wrap_for_label(msg.wrap, &msg.label),
+            )
+        })
         .collect();
     let note_labels: Vec<(Label, Size)> = seq
         .notes
         .iter()
-        .map(|note| cx.label_wrapped(&note.label, normal(m), cx.wrap_for(note.wrap)))
+        .map(|note| {
+            cx.label_wrapped(
+                &note.label,
+                normal(m),
+                cx.wrap_for_label(note.wrap, &note.label),
+            )
+        })
         .collect();
     let note_w = |k: usize| -> f64 {
         let w = note_labels[k].1.w + 2.0 * s.note_pad_x;
@@ -669,7 +697,7 @@ pub(super) fn layout(
                 let num_present = msg.number.is_some();
                 let bw0 = msg.number.as_deref().map_or(0.0, |v| cx.badge_w(v));
                 // 列定下来之后，跨多列的消息可以按实际空间重新折行（行数只会更少）。
-                let (label, ls) = match cx.wrap_for(msg.wrap) {
+                let (label, ls) = match cx.wrap_for_label(msg.wrap, &msg.label) {
                     Some(w) if from != to && !msg.label.is_empty() => {
                         let depths = (stacks[from].len() + stacks[to].len()) as f64;
                         let avail = (c[to] - c[from]).abs()
@@ -930,7 +958,7 @@ pub(super) fn layout(
             Event::Note(k) => {
                 let note = &seq.notes[k];
                 let (mut label, mut ls) = note_labels[k].clone();
-                if let Some(w) = cx.wrap_for(note.wrap)
+                if let Some(w) = cx.wrap_for_label(note.wrap, &note.label)
                     && note.placement == NotePlacement::Over
                     && note.a != note.b
                 {

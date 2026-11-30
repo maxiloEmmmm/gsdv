@@ -122,32 +122,48 @@ fn gpu_ten_million_points_density_and_line() {
     let state = ChartState::default();
     let mut report = Vec::new();
     for kind in ["point", "line", "area"] {
-        let mut c = if kind == "point" {
-            perf::scatter(n)
-        } else {
-            perf::series(kind, n)
-        };
-        c.set_gpu(Some(gpu.clone()));
-        c.set_sync_budget(Duration::ZERO);
-        let t = Instant::now();
-        c.core_mut().prepare().unwrap();
-        let prepare = t.elapsed();
-        let (relayout, r) = perf::ui_frame(&ctx, &mut c, size, &state);
-        let job = r.build.expect("10M builds in the background");
-        assert!(c.begin_build(&job));
-        let t = Instant::now();
-        let mut coarse = None;
-        let scene = job.build_progressive(&ctx, |_| coarse = Some(t.elapsed()));
-        let build = t.elapsed();
-        let g = scene.gpu.clone().expect("gpu scene");
-        let timings = scene.timings;
+        // 换入 + 第一帧只量一次时会被冷启动尖峰带偏（安静机器上 10M 折线多数 100～155 µs，偶尔单次 405 µs，
+        // perf-audit 2026-12-01）：每种重建几张全新的图各量一次，关卡取中位数；其余数字用第一张图。
+        let samples = if kind == "point" { 3 } else { 5 };
+        let mut firsts = Vec::new();
+        let mut kept = None;
+        for _ in 0..samples {
+            let mut c = if kind == "point" {
+                perf::scatter(n)
+            } else {
+                perf::series(kind, n)
+            };
+            c.set_gpu(Some(gpu.clone()));
+            c.set_sync_budget(Duration::ZERO);
+            let t = Instant::now();
+            c.core_mut().prepare().unwrap();
+            let prepare = t.elapsed();
+            let (relayout, r) = perf::ui_frame(&ctx, &mut c, size, &state);
+            let job = r.build.expect("10M builds in the background");
+            assert!(c.begin_build(&job));
+            let t = Instant::now();
+            let mut coarse = None;
+            let scene = job.build_progressive(&ctx, |_| coarse = Some(t.elapsed()));
+            let build = t.elapsed();
+            let g = scene.gpu.clone().expect("gpu scene");
+            let timings = scene.timings;
+            let t = Instant::now();
+            c.accept_scene(scene, Instant::now());
+            let accept = t.elapsed();
+            let (first, _) = perf::ui_frame(&ctx, &mut c, size, &state);
+            firsts.push(accept + first);
+            if kept.is_none() {
+                kept = Some((
+                    c, g, timings, prepare, relayout, coarse, build, accept, first,
+                ));
+            }
+        }
+        let (mut c, g, timings, prepare, relayout, coarse, build, accept, first) =
+            kept.expect("at least one sample");
+        let first_p50 = perf::p50(firsts.clone());
         if let Some(coarse) = coarse {
             println!("  progressive: coarse scene after {coarse:?}");
         }
-        let t = Instant::now();
-        c.accept_scene(scene, Instant::now());
-        let accept = t.elapsed();
-        let (first, _) = perf::ui_frame(&ctx, &mut c, size, &state);
         let mut still = Vec::new();
         for _ in 0..300 {
             let (dt, r) = perf::ui_frame(&ctx, &mut c, size, &state);
@@ -172,7 +188,8 @@ fn gpu_ten_million_points_density_and_line() {
             g.bytes as f64 / 1e6,
         );
         println!(
-            "  UI thread: relayout frame {relayout:?}, accept {accept:?} + first {first:?}, static p50 {p50:?} p99 {p99:?}; GPU ({}): cache fill min {fill_min:?} p50 {fill_p50:?}, static frame p50 {blit_p50:?}",
+            "  UI thread: relayout frame {relayout:?}, accept {accept:?} + first {first:?} (p50 of {} fresh charts {first_p50:?}: {firsts:?}), static p50 {p50:?} p99 {p99:?}; GPU ({}): cache fill min {fill_min:?} p50 {fill_p50:?}, static frame p50 {blit_p50:?}",
+            firsts.len(),
             gpu.info.name
         );
         // 渐进绘制：1000 万点的散点先在 0.5 s 内给出抽样的粗略场景（折线 / 面积按像素列 M4，完整构建就够快）。
@@ -184,23 +201,16 @@ fn gpu_ten_million_points_density_and_line() {
         } else {
             assert!(coarse.is_none(), "{kind} is not progressive");
         }
-        report.push((kind, build, p99, accept + first, fill_min, g.field_count()));
+        report.push((kind, build, p99, first_p50, fill_min, g.field_count()));
     }
     for (kind, build, p99, first, fill, fields) in report {
         if kind == "point" {
             assert_eq!(fields, 1, "10M scatter is a density field");
-            // 密度 pass（累积 1000 万个点 + 着色；墙钟，含临时 buffer 分配与提交）。目标 ≤ 25 ms（Iris Plus），这台机器上
-            // 同一份代码不同时刻的最小值以前在 20～30 ms 之间（GPU 频率 / 温度）；§2.22 起 `cs_max` 按 16 × 16 块归约后
-            // 实测 17～19 ms（负载 7～25），关卡按回归防线收到 30 ms，并打印是否达到目标。
-            println!(
-                "density pass {fill:?}: target 25 ms {}",
-                if fill <= Duration::from_millis(25) {
-                    "met"
-                } else {
-                    "missed"
-                }
-            );
-            assert!(fill <= Duration::from_millis(30), "density pass {fill:?}");
+            // 密度 pass（累积 1000 万个点 + 着色；墙钟，含临时 buffer 分配与提交），取 10 次的最小值。§2.22 起 `cs_max`
+            // 按 16 × 16 块归约；安静机器上（perf-audit 2026-12-01，Iris Plus，13 次）最小值 17.2～20.5 ms。关卡 = 设计目标
+            // 25 ms（约 1.2～1.45×：最小值本身已滤掉别的进程的提交，剩下的是 GPU 频率 / 温度的漂移）。
+            println!("density pass {fill:?} (gate 25 ms)");
+            assert!(fill <= Duration::from_millis(25), "density pass {fill:?}");
         }
         assert!(
             build <= Duration::from_millis(1500),
@@ -210,6 +220,11 @@ fn gpu_ten_million_points_density_and_line() {
             p99 <= Duration::from_micros(80),
             "{kind} static p99 {p99:?}"
         );
-        assert!(first < Duration::from_micros(400), "{kind} first {first:?}");
+        // 换入 + 第一帧的中位数（安静机器，13 次：点 25～65 µs、折线 100～155 µs、面积 55～135 µs），上限 400 µs
+        // 约 2.6×，留给负载下的抖动；折线单样本的冷启动尖峰（一次 405 µs）由中位数滤掉。
+        assert!(
+            first < Duration::from_micros(400),
+            "{kind} accept + first p50 {first:?}"
+        );
     }
 }

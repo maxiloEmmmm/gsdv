@@ -1047,9 +1047,40 @@ fn paint_trail(el: &Element, pts: &[Pos2], st: &ElemStyle, canvas: &mut dyn Sink
         .iter()
         .map(|s| *s as f32 / 2.0)
         .collect();
-    if !canvas.trail(&pts[..n], &half, color) {
-        draw_trail(canvas, &pts[..n], &half, color);
+    let mut cpu = |s: &mut dyn Sink<'_>| {
+        if !s.trail(&pts[..n], &half, color) {
+            draw_trail(s, &pts[..n], &half, color);
+        }
+    };
+    // 渐变 / 图案（与颜色取同一个颜料：先填充后描边）：GPU 整条 trail 逐像素着色；CPU 路径照旧画代表色
+    // （梯形 + 圆分块填充没有简单的渐变网格，CPU 输出逐字节不变）。
+    let fx = match &st.fill {
+        Some(f) => GpuFill::of(Some(f), st.fill_gpu.as_ref()),
+        None => stroke_fill(st),
+    };
+    if let Some(fx) = fx {
+        // 参照包围盒取整条 trail 的外轮廓（各点按半宽外扩），与 G 按图形包围盒算渐变一致。
+        let bbox = pts[..n]
+            .iter()
+            .zip(&half)
+            .filter(|(p, _)| finite(**p))
+            .fold(Rect::NOTHING, |r, (p, w)| {
+                r.union(Rect::from_center_size(*p, vec2(2.0 * w, 2.0 * w)))
+            });
+        let part = PaintPart {
+            geom: PaintGeom::Trail {
+                pts: pts[..n].to_vec(),
+                half_widths: half.clone(),
+                color,
+            },
+            fill: Some(fx),
+            bbox,
+        };
+        if canvas.painted(&[part], &mut cpu) {
+            return;
+        }
     }
+    cpu(canvas);
 }
 
 /// trail 的 CPU 画法（[`Prim::Trail`](crate::scene::Prim::Trail) 重放时也用它）：每段一个梯形（两端按各自半宽

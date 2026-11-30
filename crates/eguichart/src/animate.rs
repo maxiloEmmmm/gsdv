@@ -1146,6 +1146,15 @@ fn geom_prim(g: &crate::fill::PaintGeom) -> Prim {
             closed: *closed,
             style: style.clone(),
         },
+        G::Trail {
+            pts,
+            half_widths,
+            color,
+        } => Prim::Trail {
+            pts: pts.clone(),
+            half_widths: half_widths.clone(),
+            color: *color,
+        },
     }
 }
 
@@ -1171,6 +1180,18 @@ fn prim_geom(p: Prim, like: &crate::fill::PaintGeom) -> crate::fill::PaintGeom {
         },
         (Prim::Sector { sector, .. }, G::Sector(_)) => G::Sector(sector),
         (Prim::Stroke { pts, closed, style }, G::Stroke { .. }) => G::Stroke { pts, closed, style },
+        (
+            Prim::Trail {
+                pts,
+                half_widths,
+                color,
+            },
+            G::Trail { .. },
+        ) => G::Trail {
+            pts,
+            half_widths,
+            color,
+        },
         _ => like.clone(),
     }
 }

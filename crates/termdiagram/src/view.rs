@@ -16,7 +16,7 @@
 //! 示例：`let mut b = Browse::new(&grid, (80, 24), pan_zoom::start_point(&geom));` → `b.apply(&grid, (80, 24), Input::Key(Key::Down), &opts)`
 //! → `paint(&grid, &b.view, (80, 24), header_rows(&geom), &opts)` 得到 80×24 的视口画面。
 
-use crate::grid::{Cell, Grid, Pen};
+use crate::grid::{Cell, Grid};
 use vizcomp::minimap::{self, Minimap};
 use vizcomp::pan_zoom::{self, Frame, Nav, View};
 use vizshape::geom::{Geometry, Prim, Role};
@@ -51,6 +51,8 @@ impl Default for Options {
             margin: 1.0,
             min_side: 3.0,
             min_ratio: 1.5,
+            bar_width: 1.0,
+            bar_margin: 0.0,
             ..minimap::Options::default()
         };
         m.colors.item = Rgb(120, 130, 150);
@@ -311,27 +313,56 @@ pub fn paint(
     out
 }
 
-/// 按格画小地图：底（点）、有内容的格（`▪`）、可见区域（底色高亮）。图形来自
-/// [`Minimap::shapes`]：第一个是底、最后一个是可见区域框，中间的内容块这里改为按画布采样（终端的
-/// 节点框是字符，没有单独的矩形列表）。
+/// 按格画小地图：缩略图（[`draw_thumbnail`]）或贴边滚动条（[`draw_bars`]）。
 ///
-/// 示例：小地图 `(56, 15, 20, 6)` -> 视口右下角 20×6 格的缩略图。
+/// 为什么内容字形优先：终端没有半透明，小地图直接覆盖会挡住视口右下角的消息 / 节点；这里只在空格上
+/// 画小地图的字形，有字的格保留原字，只把底色染成小地图的颜色——位置仍看得出，内容照样能读。
+///
+/// 示例：缩略图 `(56, 15, 20, 6)` -> 视口右下角 20×6 格；只有竖条 -> 最右一列。
 fn draw_minimap(out: &mut Grid, m: &Minimap, grid: &Grid) {
-    let shapes = m.shapes(&[]);
-    let (Some(Prim::Shape { rect: bg, .. }), Some(Prim::Shape { rect: win, .. })) =
-        (shapes.first(), shapes.last())
-    else {
+    match m {
+        Minimap::Thumbnail(t) => draw_thumbnail(out, t, grid),
+        Minimap::Bars(b) => draw_bars(out, b),
+    }
+}
+
+/// 在 `(x, y)` 画小地图的一格：视口这一格是空的就画 `ch`（前景 `fg`），有字就保留原字；底色都换成 `bg`。
+///
+/// 示例：视口 `(79, 3)` 是空格、`ch = '▐'` -> 画 `▐`；是 `│` -> 仍是 `│`，底色变 `bg`。
+fn overlay(out: &mut Grid, (x, y): (i64, i64), ch: char, fg: Rgb, bg: Rgb) {
+    if x < 0 || y < 0 || x as usize >= out.width() || y as usize >= out.height() {
         return;
-    };
+    }
+    let under = out.cell(x as usize, y as usize);
+    let blank = under.ch == ' ' || under.ch == crate::grid::CONTINUATION;
+    out.set(
+        x,
+        y,
+        if blank {
+            Cell {
+                ch,
+                fg: Some(fg),
+                bg: Some(bg),
+                attrs: 0,
+            }
+        } else {
+            Cell {
+                bg: Some(bg),
+                ..under
+            }
+        },
+    );
+}
+
+/// 缩略图：底（点）、有内容的格（`▪`）、可见区域（底色高亮，字形换成实心，纯文本里也看得出）。
+/// 节点框是字符，没有单独的矩形列表，内容块按画布采样。
+///
+/// 示例：缩略图 `(56, 15, 20, 6)` -> 视口右下角 20×6 格的缩略图。
+fn draw_thumbnail(out: &mut Grid, m: &minimap::Thumbnail, grid: &Grid) {
+    let (bg, win) = (m.rect, m.window);
     let (x0, y0) = (bg.x.round() as i64, bg.y.round() as i64);
     let (w, h) = (bg.w.round() as i64, bg.h.round() as i64);
     let c = m.colors;
-    let pen_bg = Pen {
-        fg: Some(c.border),
-        bg: Some(c.background),
-        attrs: 0,
-    };
-    // 可见区域（格）：底色高亮，字形也换成实心，纯文本里也看得出。
     let (wx0, wy0) = (win.x.floor() as i64, win.y.floor() as i64);
     let wx1 = (win.x + win.w).ceil().max(win.x.floor() + 1.0) as i64;
     let wy1 = (win.y + win.h).ceil().max(win.y.floor() + 1.0) as i64;
@@ -354,27 +385,61 @@ fn draw_minimap(out: &mut Grid, m: &Minimap, grid: &Grid) {
                     }
                 }
             }
-            out.set(
-                x0 + xx,
-                y0 + yy,
-                Cell {
-                    ch: match (inside, any) {
-                        (true, true) => '■',
-                        (true, false) => '□',
-                        (false, true) => '▪',
-                        (false, false) => '·',
-                    },
-                    fg: Some(if inside {
-                        c.window
-                    } else if any {
-                        c.item
-                    } else {
-                        c.border
-                    }),
-                    bg: if inside { Some(tint) } else { pen_bg.bg },
-                    attrs: 0,
-                },
-            );
+            let ch = match (inside, any) {
+                (true, true) => '■',
+                (true, false) => '□',
+                (false, true) => '▪',
+                (false, false) => '·',
+            };
+            let fg = if inside {
+                c.window
+            } else if any {
+                c.item
+            } else {
+                c.border
+            };
+            let bg = if inside { tint } else { c.background };
+            overlay(out, (x0 + xx, y0 + yy), ch, fg, bg);
+        }
+    }
+}
+
+/// 滚动条：竖条在最右一列（轨道 `▕`、滑块 `▐`），横条在最下一行（轨道 `▁`、滑块 `▄`）。
+/// 用八分之一 / 半格块而不是 `│` `─`，免得和图里的线混淆。
+///
+/// 示例：视口 80×24、竖条轨道 `(79, 0, 1, 24)`、滑块 `(79, 0, 1, 3)` -> 第 79 列前 3 行 `▐`，其余 `▕`。
+fn draw_bars(out: &mut Grid, b: &minimap::Bars) {
+    let c = b.colors;
+    let tint = c.window.mix(c.background, 0.6);
+    // 一段 `[a, a + len)` 覆盖的格区间（至少一格）。
+    let span = |a: f64, len: f64| {
+        let s = a.floor() as i64;
+        (s, ((a + len).ceil() as i64).max(s + 1))
+    };
+    if let Some(v) = b.vertical {
+        let x = v.track.x.floor() as i64;
+        let (t0, t1) = span(v.thumb.y, v.thumb.h);
+        let (a, z) = span(v.track.y, v.track.h);
+        for y in a..z {
+            let (ch, fg, bg) = if (t0..t1).contains(&y) {
+                ('▐', c.window, tint)
+            } else {
+                ('▕', c.border, c.background)
+            };
+            overlay(out, (x, y), ch, fg, bg);
+        }
+    }
+    if let Some(hb) = b.horizontal {
+        let y = hb.track.y.floor() as i64;
+        let (t0, t1) = span(hb.thumb.x, hb.thumb.w);
+        let (a, z) = span(hb.track.x, hb.track.w);
+        for x in a..z {
+            let (ch, fg, bg) = if (t0..t1).contains(&x) {
+                ('▄', c.window, tint)
+            } else {
+                ('▁', c.border, c.background)
+            };
+            overlay(out, (x, y), ch, fg, bg);
         }
     }
 }

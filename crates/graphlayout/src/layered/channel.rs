@@ -154,6 +154,27 @@ impl Channel {
                 }
             }
         }
+        // 软约束（不交叉）：X 的上引脚落在 Y 的横段里，X 在下面的话它的竖线会穿过 Y 的横段，所以 X 在 Y
+        // 上面；Y 的下引脚落在 X 的横段里同理。两个方向都要求时（只能交叉一次）不加。
+        // 为什么需要：左边算法按左端从左到右往上面的轨道放，同向、错开的几条线（平行边 flowchart/188、
+        // 扇出的横段）左边那条占了最上面的轨道，右边那条的竖线就要穿过它，几条线拧成一股。
+        let inside = |p: f64, n: &Net| p > n.lo + 0.5 && p < n.hi - 0.5;
+        let over = |x: &Net, y: &Net| {
+            x.tops.iter().any(|&t| inside(t, y)) || y.bots.iter().any(|&b| inside(b, x))
+        };
+        for (i, &a) in live.iter().enumerate() {
+            for &b in &live[i + 1..] {
+                let (na, nb) = (&self.nets[a], &self.nets[b]);
+                if na.hi + 0.6 < nb.lo || nb.hi + 0.6 < na.lo {
+                    continue;
+                }
+                match (over(na, nb), over(nb, na)) {
+                    (true, false) => above.entry(b).or_default().push(a),
+                    (false, true) => above.entry(a).or_default().push(b),
+                    _ => {}
+                }
+            }
+        }
         let mut done: Vec<bool> = vec![false; self.nets.len()];
         let mut remaining: Vec<usize> = live.clone();
         remaining.sort_by(|&a, &b| self.nets[a].lo.total_cmp(&self.nets[b].lo));

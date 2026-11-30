@@ -409,7 +409,7 @@ pub struct SectorInstance {
     pub paint: u32,
 }
 
-/// trail 段实例（32 B；`trails.wgsl` 的 `Inst`）：梯形 a→b（两端按各自半宽沿法线展开）+ 终点的圆，
+/// trail 段实例（36 B；`trails.wgsl` 的 `Inst`）：梯形 a→b（两端按各自半宽沿法线展开）+ 终点的圆，
 /// `flags` bit0 另加起点的圆（第一段）。与 CPU 路径（`shape::draw_trail`）逐段相同的图形。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -420,10 +420,12 @@ pub struct TrailInstance {
     pub b: [f32; 2],
     /// 起点、终点处的半宽。
     pub half_widths: [f32; 2],
-    /// 颜色（预乘 sRGB）。
+    /// 颜色（预乘 sRGB；着色时是白色 × 整体不透明度）。
     pub color: u32,
     /// bit0 画起点的圆。
     pub flags: u32,
+    /// 颜料记录号 + 1（0 = 实色 `color`；[`super::paint`]）。
+    pub paint: u32,
 }
 
 use effects::scale_color as effects_scale;
@@ -1492,6 +1494,7 @@ impl<'a> Compiler<'a> {
                 half_widths: [half_widths[i], half_widths[i + 1]],
                 color: pack(color),
                 flags: u32::from(i == 0),
+                paint: 0,
             });
         }
         let end = self.data.trails.len() as u32;
@@ -1633,6 +1636,19 @@ impl<'a> Compiler<'a> {
                 self.stroke(pts, *closed, &style);
                 for seg in &mut self.data.segments[start..] {
                     seg.paint = id;
+                }
+            }
+            PaintGeom::Trail {
+                pts,
+                half_widths,
+                color,
+            } => {
+                // 着色时实例颜色是白色 × 整体不透明度（`paint_fill` 乘 `base.a`），每段带同一个颜料号。
+                let start = self.data.trails.len();
+                let c = if id == 0 { *color } else { Color32::WHITE };
+                self.trail(pts, half_widths, c);
+                for t in &mut self.data.trails[start..] {
+                    t.paint = id;
                 }
             }
         }

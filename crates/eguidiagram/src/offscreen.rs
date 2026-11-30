@@ -7,7 +7,8 @@ use crate::raster::raster_triangle;
 use crate::style::Style;
 use egui::epaint::{ClippedPrimitive, Primitive};
 use egui::{
-    Color32, ColorImage, FontData, FontDefinitions, FontFamily, Pos2, Rect, TextureId, pos2, vec2,
+    Color32, ColorImage, FontData, FontDefinitions, FontFamily, FontTweak, Pos2, Rect, TextureId,
+    pos2, vec2,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -156,6 +157,21 @@ const CJK_FONTS: [&str; 4] = [
     "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
 ];
 
+/// 不做 hinting 的字体数据（离屏渲染的 mermaid / CJK 字体都用它）。
+///
+/// 为什么需要：egui 0.37 默认用 skrifa 的 TrueType 指令解释器做 hinting；Trebuchet MS 的 `N` 经它
+/// hinting 后斜笔塌掉，16px 左右画成两条竖线（"Node" 成了 "Ilode"，各缩放都会出现，light 模式也一样；不是纹理采样问题）。
+/// 参考图来自 macOS 上的 Chrome，本来就不 hint；关掉 hinting 字形与参考一致。屏幕上的 GUI 用 egui
+/// 默认字体、不走这里，不受影响。
+///
+/// 示例：`unhinted(std::fs::read("Trebuchet MS.ttf")?)` -> `tweak.hinting == Some(false)` 的 `FontData`。
+fn unhinted(bytes: Vec<u8>) -> FontData {
+    FontData::from_owned(bytes).tweak(FontTweak {
+        hinting: Some(false),
+        ..FontTweak::default()
+    })
+}
+
 /// 粗体字族名（[`Offscreen::with_mermaid_fonts`] 注册）。
 pub const BOLD_FAMILY: &str = "eguidiagram-bold";
 
@@ -186,17 +202,16 @@ impl Offscreen {
         let mut bold_front = Vec::new();
         if let Some((regular, bold)) = pair {
             defs.font_data
-                .insert("mermaid".into(), Arc::new(FontData::from_owned(regular)));
+                .insert("mermaid".into(), Arc::new(unhinted(regular)));
             front.push("mermaid".to_string());
             if let Some(bold) = bold {
                 defs.font_data
-                    .insert("mermaid-bold".into(), Arc::new(FontData::from_owned(bold)));
+                    .insert("mermaid-bold".into(), Arc::new(unhinted(bold)));
                 bold_front.push("mermaid-bold".to_string());
             }
         }
         if let Some(c) = cjk {
-            defs.font_data
-                .insert("cjk".into(), Arc::new(FontData::from_owned(c)));
+            defs.font_data.insert("cjk".into(), Arc::new(unhinted(c)));
             front.push("cjk".to_string());
             bold_front.push("cjk".to_string());
         }

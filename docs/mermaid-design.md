@@ -456,7 +456,7 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
 | 其中带配置（20） | 35.4 | 25.4 | 25.4 | — |
 | 其中带便签（85） | 35.3 | 33.1 | 31.5 | — |
 
-剩下的差距：sequence/142（`wrap: true` 现在生效，带 `<br>` 的便签按 150px 再折，比 mermaid 多两行）；
+剩下的差距（sequence/142 已在 §15 修掉）：
 自环与回边的绕行侧、序列图片段框的内边距等，见 compare 报告的 worst 表。
 
 ### 14.5 浏览（库层，宿主驱动）
@@ -473,20 +473,33 @@ eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形�
   Toggle{at}, Center, Resize}`；图放得下时滚动 / 拖动返回 `Ignore`（交给外层页面）。`View::initial_at`
   + `start_point`：起点（第一个节点 / 参与者）不在视口里时横向对准它（很宽的树不会显示一片空白）。
   `frozen_offset`：表头滚出顶部时下移的距离。
-- `vizcomp::minimap`：角上的缩略图（`Options { max_w, max_h, margin, corner, min_ratio, min_side, colors }`），
-  极端长宽比时短边至少 `min_side`；`to_content` 把小地图上的点换回内容坐标；`shapes(items)` 出 vizshape 图形。
+- `vizcomp::minimap`：`Minimap::Thumbnail`（角上的等比缩略图）或 `Minimap::Bars`（等比缩略图短边不足
+  `min_side` 时——很长的时序图、很宽的树——改成贴右边 / 下边的细滚动条，只画溢出的方向，粗 `bar_width`）；
+  `to_content` 把小地图上的点换回内容坐标（滚动条只换算它的方向）；`shapes(items)` 出 vizshape 图形。
+  （r4：原来极端长宽比时把缩略图拉成 32px 宽、整个视口高的长条，放大浏览时盖住右侧的消息箭头。）
 - `eguidiagram::view`：`show(ui, geom, style, &mut Browse, &Options) -> Response`，或拆开用 `input` /
   `paint_view`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
   拖动平移；有焦点时滚轮 / 触控板平移（未聚焦交给外层滚动）；Ctrl/Cmd + 滚轮、捏合以指针为中心缩放；
-  有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转；单击取得
+  有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转（小地图半透明 0.7、指针在上面时不透明；自动隐藏：指针 32px 内或浏览后
+  1.2s 内显示，再 0.3s 淡出；滚动条离边 12px，避开外层 ScrollArea 的浮动滚动条）；单击取得
   焦点（只在点击那帧请求，不每帧请求）。示例：`examples/browse.rs`（开窗口，feature `demo`）、
   `examples/browse_probe.rs`（离屏脚本：事件序列 → 每步 PNG + `steps.txt`，`--bench` 量帧耗时）。
 - `termdiagram::view`：`Browse::{new, apply, resize}`、`input`、`paint(grid, view, viewport, header_rows, opts)`；
   方向键 / `hjkl` 平移，PageUp / PageDown 翻页，Home / End，滚轮纵向、Shift + 滚轮横向，拖动平移；
-  可选小地图（`m`）；时序图冻结表头（复制参与者行到视口顶部，下面一条 `▔` 分隔）。示例：
+  可选小地图（`m`；终端没有半透明，内容字形优先，小地图只画在空格上、有字的格只染底色；极端长宽比时是
+  最右一列 `▕▐` / 最下一行 `▁▄` 的滚动条）；时序图冻结表头（复制参与者行到视口顶部，下面一条 `▔` 分隔）。示例：
   `examples/browse_tui.rs`（crossterm 交互，或 `--script` 每步一帧文字快照）。
 - `TermDiagram::render`：先试间距与折行档位；都放不下时用正常间距的第一档（`fits = false`），交给宿主
   浏览，而不是最挤的一档。
 - 性能（release，720×560 视口，输入 + 迁移 + 生成形状 + 细分）：200 节点 flowchart 每帧中位数 0.70ms、
   p95 1.3ms；300 条消息的时序图 0.45ms / 1.1ms（关卡：`crates/eguidiagram/tests/perf_gates.rs`，
   中位数 < 4ms、p95 < 12ms）。
+
+## 15. 第四轮：小地图不挡内容、`<br>` 便签、平行边、离屏字形（2026-12-01，只动库）
+
+| 问题 | 改法 | 依据 |
+|---|---|---|
+| 放大浏览长时序图时，小地图（极端长宽比被拉成 32px 宽的长条）盖住右侧消息箭头 | 见 §14.5：等比缩略图短边不足 `min_side` 时改成贴边细滚动条；egui 半透明 + 自动隐藏；终端内容字形优先 | 探针 `browse_probe` / `browse_tui --script` |
+| `wrap: true` 时带 `<br>` 的便签每段再按 150px 折，2 行变 4 行 | 标签有显式换行时换行处算行尾，只有超过超长兜底宽度（450px）的段才再折（`Ctx::wrap_for_label`）；mermaid 遇到 `<br>` 完全不折，我们保留超长段兜底 | sequence/142：容差分 51.4 → 23.0 |
+| 同一对节点之间的三条平行边在通道里拧成一股 | 通道轨道分配加不交叉的软约束：X 的上引脚落在 Y 的横段里（或 Y 的下引脚落在 X 的横段里）时 X 排在 Y 上面，两个方向都要求时不加（`graphlayout::layered::channel`）；分层后平行链在每层按同一顺序占位（`align_parallel`） | flowchart/188：交叉 3 → 0；全部 flowchart 交叉 47 → 35（mermaid 67），各桶分数不变或略好 |
+| 离屏渲染把 `N` 画成 `Il`（各缩放） | 根因是 egui 0.37 的 skrifa TrueType hinting（normal、light 都会）把 Trebuchet MS 的 `N` 斜笔压塌，不是图集 / 采样；离屏的 mermaid / CJK 字体关掉 hinting（`FontTweak { hinting: Some(false) }`）。屏幕上的 GUI 用 egui 默认字体，`N` 正常，不受影响 | 参考图（macOS Chrome）本来不 hint；容差分各桶不变或略好，像素严格分 ±0.3 |
