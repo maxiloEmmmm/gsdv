@@ -186,6 +186,17 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
             Error::at(1, 1, "empty diagram").hint("start with `flowchart TD` or `sequenceDiagram`")
         );
     };
+    // mermaid 的 detectInit：`%%{init: {'config': {…}}}%%` 里的 `config` 键归到当前图类型下
+    // （`config.wrap` 就是 `sequence.wrap`）。以前这些键整体被忽略（语料 sequence/077）。
+    let prefix = match kind {
+        DiagramKind::Flowchart => "flowchart.",
+        DiagramKind::Sequence => "sequence.",
+    };
+    for (k, _) in &mut flat {
+        if let Some(rest) = k.strip_prefix("config.") {
+            *k = format!("{prefix}{rest}");
+        }
+    }
     let config = config::from_flat(&flat);
     if let (Some(line), false) = (config_line, config.ignored.is_empty()) {
         let shown: Vec<&str> = config.ignored.iter().take(6).map(String::as_str).collect();

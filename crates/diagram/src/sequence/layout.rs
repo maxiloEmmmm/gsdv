@@ -48,10 +48,33 @@ struct Ctx<'a> {
     pad: f64,
     /// 便签与生命线的距离。
     gap1: f64,
+    /// 整图的折行宽度（`sequence.wrap` 或终端排版档位）；`None` 不折行。
     wrap: Option<f64>,
+    /// `wrap:` 前缀的折行宽度（mermaid `sequence.width` 150px 的同一档；字符格 24 列）。
+    item_wrap: f64,
+    /// 没有任何折行设置时，超长标签的兜底折行宽度（矢量后端 `3 × item_wrap`；字符格 `None`，终端排版档位自己会折）。
+    long_wrap: Option<f64>,
 }
 
 impl Ctx<'_> {
+    /// 一条消息 / 便签的折行宽度：`nowrap:` 不折；`wrap:` 按 `item_wrap`（整图档位更窄时取更窄的）；
+    /// 没写前缀跟随整图。
+    ///
+    /// 为什么需要：mermaid 的 `wrap:` 只作用于这一条，整图仍不折行；以前只去掉前缀，一条长消息
+    /// 就把两个参与者推开到几倍宽（语料 sequence/178：1270px 对 mermaid 的 450px）。
+    ///
+    /// 示例：`wrap = None, item_wrap = 150, long_wrap = Some(450)`：`Some(true)` -> `Some(150)`，`None` -> `Some(450)`；
+    /// `wrap = Some(24)`（终端档位）：`Some(true)` -> `Some(24)`，`Some(false)` -> `None`。
+    fn wrap_for(&self, flag: Option<bool>) -> Option<f64> {
+        match flag {
+            Some(false) => None,
+            Some(true) => Some(self.wrap.map_or(self.item_wrap, |w| w.min(self.item_wrap))),
+            // 有意偏离 mermaid：mermaid 默认不折行，一条 130 字的消息把图撑到 1270px；超过三倍参与者宽度的
+            // 标签折成几行，图的宽度有上限，GUI 适应宽度时字不会缩得太小。
+            None => self.wrap.or(self.long_wrap),
+        }
+    }
+
     fn bar_right(&self, c: f64, depth: usize) -> f64 {
         if depth == 0 {
             c + self.hw
@@ -366,6 +389,8 @@ pub(super) fn layout(
         pad: s.edge_label_pad_x,
         gap1: if grid { 1.0 } else { s.edge_label_pad_x },
         wrap: options.max_label_width,
+        item_wrap: if grid { 24.0 } else { s.actor_min_w.max(80.0) },
+        long_wrap: (!grid).then(|| 3.0 * s.actor_min_w.max(80.0)),
     };
     let n = seq.participants.len();
     if n == 0 {
@@ -384,12 +409,12 @@ pub(super) fn layout(
     let msg_labels: Vec<(Label, Size)> = seq
         .messages
         .iter()
-        .map(|msg| cx.label(&msg.label, normal(m)))
+        .map(|msg| cx.label_wrapped(&msg.label, normal(m), cx.wrap_for(msg.wrap)))
         .collect();
     let note_labels: Vec<(Label, Size)> = seq
         .notes
         .iter()
-        .map(|note| cx.label(&note.label, normal(m)))
+        .map(|note| cx.label_wrapped(&note.label, normal(m), cx.wrap_for(note.wrap)))
         .collect();
     let note_w = |k: usize| -> f64 {
         let w = note_labels[k].1.w + 2.0 * s.note_pad_x;
@@ -644,7 +669,7 @@ pub(super) fn layout(
                 let num_present = msg.number.is_some();
                 let bw0 = msg.number.as_deref().map_or(0.0, |v| cx.badge_w(v));
                 // 列定下来之后，跨多列的消息可以按实际空间重新折行（行数只会更少）。
-                let (label, ls) = match cx.wrap {
+                let (label, ls) = match cx.wrap_for(msg.wrap) {
                     Some(w) if from != to && !msg.label.is_empty() => {
                         let depths = (stacks[from].len() + stacks[to].len()) as f64;
                         let avail = (c[to] - c[from]).abs()
@@ -905,7 +930,7 @@ pub(super) fn layout(
             Event::Note(k) => {
                 let note = &seq.notes[k];
                 let (mut label, mut ls) = note_labels[k].clone();
-                if let Some(w) = cx.wrap
+                if let Some(w) = cx.wrap_for(note.wrap)
                     && note.placement == NotePlacement::Over
                     && note.a != note.b
                 {
