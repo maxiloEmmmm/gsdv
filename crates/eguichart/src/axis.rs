@@ -32,7 +32,10 @@ fn tick_len(c: &Comp) -> f32 {
 /// 常量或没写时返回 `None`（都用 [`tick_len`]）。回调里 `d.value` / `d.label` 是刻度的值与文字，
 /// `i` 是刻度序号（全部刻度一张表，行号就是序号）。
 /// 例：`tickLength: "i % 2 === 0 ? 15 : 5"`、三个刻度 → `Some([15, 5, 15])`。
-pub(crate) fn tick_lengths(c: &Comp, labels: &[(termchart::Value, f64, String)]) -> Option<Vec<f32>> {
+pub(crate) fn tick_lengths(
+    c: &Comp,
+    labels: &[(termchart::Value, f64, String)],
+) -> Option<Vec<f32>> {
     let o = c.style.get("tickLength");
     if c.style.get("tick").is_false() || matches!(o, Opt::Null | Opt::Num(_)) {
         return None;
@@ -133,12 +136,7 @@ pub fn finish_linear(
     let lengths = tick_lengths(c, &labels);
     c.tick_lengths.clear();
     let mut ticks = Vec::with_capacity(labels.len() / stride + 1);
-    for (i, ((value, _, label), q)) in labels
-        .into_iter()
-        .zip(points)
-        .enumerate()
-        .step_by(stride)
-    {
+    for (i, ((value, _, label), q)) in labels.into_iter().zip(points).enumerate().step_by(stride) {
         let tl = lengths.as_ref().map_or(tl, |l| l[i]);
         if lengths.is_some() {
             c.tick_lengths.push(tl);
@@ -482,7 +480,11 @@ pub fn finish_radar(
             rest.parse().ok()
         }
     };
-    let n = view.scales.iter().filter(|d| dim(&d.name).is_some()).count();
+    let n = view
+        .scales
+        .iter()
+        .filter(|d| dim(&d.name).is_some())
+        .count();
     let k = c
         .scales
         .first()

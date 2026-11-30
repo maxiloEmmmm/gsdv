@@ -213,6 +213,18 @@ G2 快照用 node-canvas 的字体度量生成，文字宽度与系统 Arial 不
 | 第 8 轮之前（master 94e3da3，旧 spec） | 0.064 | 0.029 | 0.182 | 277 | 43 | 22 | 8 | 0 | 0.319 |
 | 第 8 轮之后（旧 spec） | 0.063 | 0.029 | 0.180 | 278 | 43 | 22 | 7 | 0 | 0.317 |
 | 第 8 轮之后（`extract.mjs` 带闭包变量重新提取） | 0.059 | 0.028 | 0.173 | 283 | 42 | 20 | 5 | 0 | 0.311 |
+| 第 9 轮之后 | 0.051 | 0.025 | 0.128 | 297 | 40 | 9 | 4 | 0 | 0.298 |
+| 第 9 轮之后，不计有意偏差（346 张） | 0.047 | 0.025 | 0.121 | 297 | 40 | 9 | 0 | 0 | 0.291 |
+
+第 9 轮（布局 / 几何，按可读性判断）：`compare` 报告加了类别列、按类别汇总、严格分的中位数 / p90、`scores.tsv`，
+以及"有意偏差"列（`DEVIATIONS`：时区、node-canvas 字体、坐标轴标题取第一个有字段的 mark），汇总另给一行不计它们的分数。
+修正：exceedAdjust 的 `bounds: 'main'` 与 offsetX / offsetY；树没有节点标签时深度方向不留白（`flareTreeDefault`
+0.272 → 0.001）；只有连续透明度时画透明度色带图例（终端同样）；颜色按 ≤ 10 个日期时按类别配色；venn 的 `padding`；
+sample 变换按整列推断定义域（G2 只改 `I`）；折线类图例默认横短线；area 的 maybeZeroPadding（离散 x 铺满）；复合 mark
+（boxplot 等）展开时先做数据变换（`morleyBox1D` 的 filter）；kde 按 G2 的 pdfast（三角核、范围放宽、尖尾），density
+填充 0.4 透明 + 描边；雷达的维度轴画在各自角度上（之前全挤在顶上）；对数轴 `tickCount: -1` 每个数量级一个刻度、log10
+精确取幂；`labelAutoRotate.optionalAngles`；`tickLength` 回调；`rotate(-90)` 的 x 标签挂在轴下（之前写进绘图区）；
+connector 画 G2 的括号折线；表达式写的 `custom` 数据回调（返回对象数组）按整份数据求值。
 
 第 4 轮修正：深色宿主背景用 G2 深色 token；sankey 的 G2 像素默认（节点描边、边 0.5 透明、标签在节点外侧、
 字号 10）；forceGraph 的多体力改用与 d3 相同的 Barnes-Hut 四叉树（布局与 G2 逐点一致）；facetCircle
@@ -247,8 +259,10 @@ G `wordWrap` / `maxLines` / `textOverflow`；chord 外半径 (短边 − 20) / �
 headless 渲染后读回）：
 
 ```text
-cpu: rendered 350 | tolerant mean 0.059 median 0.028 p90 0.173 | <0.1 283 0.1-0.2 42 0.2-0.3 20 0.3-0.5 5 >=0.5 0 | strict mean 0.311
-gpu: rendered 350 | tolerant mean 0.058 median 0.028 p90 0.172 | <0.1 283 0.1-0.2 44 0.2-0.3 18 0.3-0.5 5 >=0.5 0 | strict mean 0.310
+cpu all: rendered 350 | tolerant mean 0.051 median 0.025 p90 0.128 | <0.1 297 0.1-0.2 40 0.2-0.3 9 0.3-0.5 4 >=0.5 0 | strict mean 0.298 median 0.194 p90 0.738
+gpu all: rendered 350 | tolerant mean 0.050 median 0.025 p90 0.126 | <0.1 297 0.1-0.2 42 0.2-0.3 7 0.3-0.5 4 >=0.5 0 | strict mean 0.296 median 0.190 p90 0.744
+（不计有意偏差，346 张：CPU 0.047 / 0.025 / 0.121 / 严格 0.291，GPU 0.046 / 0.024 / 0.120 / 0.289。
+第 9 轮之前：CPU 0.059 / 0.028 / 0.173 / 严格 0.311（中位数 0.203、p90 0.779），GPU 0.058 / 0.028 / 0.172 / 0.310。）
 ```
 
 （第 8 轮之前同一份新 spec：CPU 0.061 / 0.028 / 0.179 / 严格 0.316，GPU 0.060 / 0.028 / 0.180 / 0.314；旧 spec 上
@@ -267,18 +281,22 @@ master CPU 0.064 / 0.029 / 0.182，GPU 0.063 / 0.028 / 0.181。）
 （第 7 轮之前，344 张：CPU 0.072 / 0.035 / 0.201 / 严格 0.337，GPU 0.071 / 0.033 / 0.199 / 0.336。
 P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 / 严格 0.341，GPU 0.072 / 0.034 / 0.200 / 0.337。）
 
-最差的剩余类别（第 8 轮之后，新 spec）：
+最差的剩余类别（第 9 轮之后；前四个是有意偏差，compare 报告的"有意偏差"列）：
 - `mockLineSmallInterval`（0.497）：G2 测试在 `TZ=Asia/Shanghai` 下跑，`new Date('2023-06-28 03:30:33.900123')` 按本地时间解析，
   比 termchart 的"本地 = UTC"（渲染可重复）早 8 小时，3 ms 宽的定义域里一根柱都不在。把定义域平移 8 小时后 0.006，
   亚毫秒时间比例尺本身没问题。不改：结果不应依赖运行机器的时区。
 - `paragraphTextVis`（0.377）与其他文字段落：G2 快照里 node-canvas 没有所写字体时退回衬线字体、行距 1.8 倍字号（见上），
   按浏览器的量法不改。
-- `incomeLinkAnnotation`（0.364）、`browserImageTrending`（0.306）、`bodyPointScatterPlotOpacity`（0.306）、`ordersLineMissingField`
-  （0.293）、`labelExceedAdjustBoundsMain`（0.288）、`flareTreeCustom` / `flareTreeDefault`、`vennHollow`、`housePricePointShapes`、
-  `mockPointLogTicks`（0.243，对数刻度）：这一轮没有查。
+- `incomeLinkAnnotation`（0.364）、`browserImageTrending`（0.306）：坐标轴标题取第一个有字段的 mark（G2 只看第一个 mark，
+  常量参考线在前时没有标题），后者的快照环境还不加载图片；读起来有标题更清楚，不改（termchart `docs/g2-differences.md`）。
+- `flareTreeCustom`（0.284）：带标签的树按标签留白、G2 靠用户的 margin；`labelExceedAdjustBoundsMain`（0.272）：日期字符串
+  在这里是时间轴（G2 是分类轴，`tickFilter` 按序号取首尾），面积的 CSS 渐变（透明白色到蓝）画成灰色（渐变着色，效果代码）。
+- `nbaLineRadar` / `cars3LineRadar`（0.258 / 0.168）：雷达轴已按维度角度画（第 9 轮之前全挤在顶上），半径仍比 G2 小约 20%。
+- `weatherLineMultiSlider`（0.253）：G2 每个独立 y 比例尺一个 slider（三个），这里一个视图一个；`titanicPointPackNested`
+  （0.237）：嵌套分面的 `shareSize`（按数量分宽高）只在最外层生效；`aaplLineScrollbar*` / `aaplLineSlider*`：窗口内定义域按
+  数据重算（G2 sliderFilter）的细小偏移。
 - 图例长度里 G2 测试环境量文字比画出来宽约 0.5px / 字（`countriesBubbleLegendSize` 的大小图例因此偏左 16px，按浏览器的量法不改）；
-  `acmeCropIncomeIntervalConnector` 的 connector 数据回调（转换成表达式的数组字面量）没画出来、旋转 -90° 的 x 轴标签位置；
-  `alphabetIntervalAxisTickLengthCallback` 的 `tickLength` 函数还没有 Rust 版。
+  `acmeCropIncomeIntervalConnector` 的 connector 标签按两端点的中点放，G2 放在括号顶上。
 
 ## 深色主题
 

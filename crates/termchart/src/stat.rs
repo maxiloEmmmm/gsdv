@@ -457,9 +457,7 @@ pub fn pdfast(
         if i < -w || i > w {
             return 0.0;
         }
-        (-w..=i)
-            .map(|k| 1.0 - (k as f64 / w as f64).abs())
-            .sum()
+        (-w..=i).map(|k| 1.0 - (k as f64 / w as f64).abs()).sum()
     };
     let full = partial(w);
     let c = if w >= 2 {

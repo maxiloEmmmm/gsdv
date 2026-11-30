@@ -665,7 +665,13 @@ impl ScaleDesc {
             tick_count: match opts
                 .get("tickCount")
                 .num()
-                .map(|n| if n == -1.0 { ticks::EVERY_DECADE } else { n as usize })
+                .map(|n| {
+                    if n == -1.0 {
+                        ticks::EVERY_DECADE
+                    } else {
+                        n as usize
+                    }
+                })
                 .or(tick_target)
                 .unwrap_or(5)
             {

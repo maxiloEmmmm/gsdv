@@ -540,7 +540,11 @@ pub fn d3_log_ticks(d0: f64, d1: f64, count: usize, base: f64) -> Vec<f64> {
     } else {
         // 每个数量级一个时数量级差按最近的整数算：log10(0.001) 是 -2.9999999999999996，
         // 截断成 2 会隔一个数量级取一个（JS 把小数个数直接交给 tickIncrement，步长仍是 1）。
-        let count = if every { (j - i).round() } else { (j - i).min(n) };
+        let count = if every {
+            (j - i).round()
+        } else {
+            (j - i).min(n)
+        };
         z = d3_ticks(i, j, count.max(1.0) as usize)
             .into_iter()
             .map(pows)

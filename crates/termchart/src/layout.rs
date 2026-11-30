@@ -1994,7 +1994,7 @@ pub fn axis_title(o: &Opt, desc: &crate::scale::ScaleDesc) -> Option<String> {
 fn tick_target(o: &Opt, len: i32, per: i32) -> usize {
     match o.get("tickCount").num() {
         // `tickCount: -1`：对数轴每个数量级一个刻度（[`crate::ticks::EVERY_DECADE`]）。
-        Some(n) if n == -1.0 => crate::ticks::EVERY_DECADE,
+        Some(-1.0) => crate::ticks::EVERY_DECADE,
         n => vizcomp::axis::tick_target(n, len, per),
     }
 }
