@@ -305,7 +305,7 @@ impl GsdvGuiApp {
             selected_reviewer_diff_row: self.selected_reviewer_diff_row_for_keyboard(),
             live_panel: (!nmk_mode && route == Route::Workspace
                 || layer_kind == Some(LayerKind::LivePanel))
-            .then(|| self.live_panel_key_context())
+            .then(|| self.live_panel_key_context(wants_keyboard_input))
             .flatten(),
             terminal_input_target,
             terminal_surface_owns_input,

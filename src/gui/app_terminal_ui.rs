@@ -304,7 +304,8 @@ impl GsdvGuiApp {
             && matches!(self.layer(LayerKind::AgentTranslation), Some(AppLayer::AgentTranslation { slot, .. }) if slot == &agent_slot);
         let accept_input = slot_accepts_input && self.center_surface_accepts_keyboard_input();
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
-        let request_focus = accept_input;
+        // 面板里的 mermaid 图拿着键盘时不抢回焦点；终端没焦点也就不读按键（见 `TerminalHost::ui`）。
+        let request_focus = accept_input && !self.agent_terminal_yields_to_panel_diagram(ui.ctx());
         self.respawn_exited_agent_terminal_host(ui.ctx(), &agent_slot);
         let spawn_key = TerminalSpawnKey {
             index: self.active_workspace(),

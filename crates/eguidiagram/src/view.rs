@@ -20,6 +20,7 @@
 //! | `0` / `1` | 有焦点 | 适应宽度 / 原尺寸 |
 //! | 双击 | — | 适应宽度 ↔ 原尺寸 |
 //! | 单击 | — | 取得焦点；在小地图上 = 跳到那里 |
+//! | Esc | 有焦点 | 让出焦点（按键被吃掉，宿主与后面画的控件看不到） |
 //!
 //! ```no_run
 //! # fn demo(ui: &mut egui::Ui, geom: &vizshape::geom::Geometry, state: &mut eguidiagram::view::Browse) {
@@ -457,6 +458,12 @@ pub fn show(
     if response.clicked() || response.drag_started() {
         response.request_focus();
     }
+    // Esc 释放焦点由图自己处理（焦点锁里包含 Esc，再在这里吃掉按键并让出焦点）。
+    // 为什么：egui 默认在帧开始就因 Esc 清掉焦点，宿主在这一帧已看不出 Esc 是给图的，会把它当作自己的
+    // Esc（终端发给 Agent、modal 关闭）；现在 Esc 那一帧焦点还在图上，且按键被吃掉，后面画的控件看不到。
+    if response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        response.surrender_focus();
+    }
     let focused = response.has_focus();
     if focused {
         ui.memory_mut(|m| {
@@ -465,6 +472,7 @@ pub fn show(
                 egui::EventFilter {
                     horizontal_arrows: true,
                     vertical_arrows: true,
+                    escape: true,
                     ..Default::default()
                 },
             );

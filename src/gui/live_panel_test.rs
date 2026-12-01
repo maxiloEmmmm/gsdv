@@ -34,6 +34,7 @@ fn context(kind: PlacementKind, hidden: bool) -> LivePanelKeyContext {
         id: "p".into(),
         hidden,
         kind,
+        diagram_focused: false,
     }
 }
 

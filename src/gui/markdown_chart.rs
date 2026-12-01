@@ -385,6 +385,9 @@ pub(crate) enum MarkdownChartCommand {
     ReleaseGpu,
     /// mermaid 块的新浏览状态（拖动、滚动、缩放、焦点后的按键；`DiagramViews::set`）。
     DiagramView(eguidiagram::view::Browse),
+    /// mermaid 块的键盘焦点变了（`true` = 单击后取得，`false` = Esc / 点别处后让出）。只有跟踪焦点的
+    /// 宿主（Live Panel，[`ChartRenderContext::with_diagram_focus`]）发；文档预览忽略。
+    DiagramFocus(bool),
 }
 
 /// 一篇文档的图表 GPU buffer 预算（实例、网格、像素场；层缓存纹理另有 eguichart 的全局 64 MB 预算）。
@@ -608,7 +611,7 @@ impl MarkdownCharts {
                 }
                 false
             }
-            MarkdownChartCommand::DiagramView(_) => false,
+            MarkdownChartCommand::DiagramView(_) | MarkdownChartCommand::DiagramFocus(_) => false,
         }
     }
 }
@@ -706,6 +709,9 @@ pub(crate) struct ChartRenderContext<'a> {
     pass: Option<u64>,
     /// 块所在表面的底色（Live Panel 的面板底色）；`None` = 预览底色。mermaid 浏览视口按它铺底。
     surface: Option<Color32>,
+    /// mermaid 键盘焦点跟踪：`None` = 不跟踪（文档预览）；`Some(f)` = 跟踪，`f` 是这组块里当前持有
+    /// 焦点的块（Live Panel：焦点持有期间 Agent 终端让出键盘）。
+    diagram_focus: Option<Option<u64>>,
 }
 
 impl<'a> ChartRenderContext<'a> {
@@ -719,7 +725,24 @@ impl<'a> ChartRenderContext<'a> {
             gpu: None,
             pass: None,
             surface: None,
+            diagram_focus: None,
         }
+    }
+
+    /// 跟踪 mermaid 块的键盘焦点：`focused` 是这组块里当前（app 状态中）持有焦点的块。块的焦点与它
+    /// 不一致时发 [`MarkdownChartCommand::DiagramFocus`]。
+    ///
+    /// 示例：`.with_diagram_focus(None)` + 单击块 7 -> 命令 `(7, DiagramFocus(true))`。
+    pub(crate) fn with_diagram_focus(mut self, focused: Option<u64>) -> Self {
+        self.diagram_focus = Some(focused);
+        self
+    }
+
+    /// 焦点跟踪状态（见 [`Self::with_diagram_focus`]）：`None` = 不跟踪。
+    ///
+    /// 示例：文档预览 -> `None`；Live Panel 块 7 持有焦点 -> `Some(Some(7))`。
+    pub(crate) fn diagram_focus(&self) -> Option<Option<u64>> {
+        self.diagram_focus
     }
 
     /// 块画在另一种表面上（Live Panel）：mermaid 视口用这个底色，与周围一致。

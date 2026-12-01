@@ -204,6 +204,9 @@ pub(crate) struct LivePanelKeyContext {
     pub hidden: bool,
     /// 上一帧的实际摆放（还没画过时按 right）。
     pub kind: PlacementKind,
+    /// 面板里的 mermaid 图持有键盘焦点（app 记下了，且 egui 里确有控件持有焦点）：按键归图，
+    /// modal 不再用 Esc / 方向键关闭或滚动。
+    pub diagram_focused: bool,
 }
 
 impl LivePanelKeyContext {
@@ -257,6 +260,10 @@ pub(crate) fn read_live_panel_key(
     }
     if !panel.modal_visible() {
         return None;
+    }
+    if panel.diagram_focused {
+        // 图拿着键盘：Esc 由图自己吃掉并让出焦点，方向键 / + / - 平移缩放图；面板只阻止终端输入。
+        return Some(LivePanelKey::Consumed);
     }
     if input.key_pressed(egui::Key::Escape) {
         return Some(LivePanelKey::Command(PanelUiCommand::Hide(
@@ -407,6 +414,8 @@ pub(crate) enum LivePanelViewEvent {
     },
     /// 键盘滚动面板内容（modal 可见时 ↑ / ↓ / PageUp / PageDown / Home / End / 空格）。
     Scroll { panel: String, scroll: PanelScroll },
+    /// 清掉 mermaid 键盘焦点状态（Agent 终端发现焦点已不在任何控件上：图被收起、滚出视口、面板关闭）。
+    ReleaseDiagramFocus,
 }
 
 /// 面板内容的键盘滚动。
@@ -473,6 +482,9 @@ pub(crate) struct LivePanelView {
     scroll: Option<(String, PanelScroll)>,
     /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
+    /// 持有键盘焦点的 mermaid 图（md 块 key，块标识）：只经 `DiagramFocus` 命令与
+    /// [`LivePanelViewEvent::ReleaseDiagramFocus`] 修改；持有期间 Agent 终端让出键盘。
+    diagram_focus: Option<(String, u64)>,
 }
 
 impl std::fmt::Debug for LivePanelRequest {
@@ -714,6 +726,23 @@ impl LivePanelView {
         false
     }
 
+    /// 是否有面板里的 mermaid 图持有键盘焦点（app 状态）。
+    ///
+    /// 示例：单击面板图、事件合并后 -> `true`；Esc 后 -> `false`。
+    pub(crate) fn diagram_focused(&self) -> bool {
+        self.diagram_focus.is_some()
+    }
+
+    /// md 块 `key` 里持有键盘焦点的 mermaid 块标识（焦点在别的块或没有时为 `None`）。
+    ///
+    /// 示例：焦点 `("p/md0", 7)` -> `diagram_focus_in("p/md0") == Some(7)`，`diagram_focus_in("p/md1") == None`。
+    pub(crate) fn diagram_focus_in(&self, key: &str) -> Option<u64> {
+        self.diagram_focus
+            .as_ref()
+            .filter(|(k, _)| k == key)
+            .map(|(_, id)| *id)
+    }
+
     /// 合并后台结果 / 交互。返回是否有可见变化。
     pub(crate) fn apply(&mut self, event: LivePanelViewEvent) -> bool {
         match event {
@@ -807,6 +836,24 @@ impl LivePanelView {
                 entry.blocks = Some(blocks);
                 true
             }
+            LivePanelViewEvent::MarkdownChart {
+                key,
+                id,
+                command: MarkdownChartCommand::DiagramFocus(focused),
+            } => {
+                let held = self
+                    .diagram_focus
+                    .as_ref()
+                    .is_some_and(|(k, i)| *k == key && *i == id);
+                if focused {
+                    self.diagram_focus = Some((key, id));
+                } else if held {
+                    // 只清自己的：点另一幅图时，新图的"取得"可能先于旧图的"让出"到达。
+                    self.diagram_focus = None;
+                }
+                true
+            }
+            LivePanelViewEvent::ReleaseDiagramFocus => self.diagram_focus.take().is_some(),
             LivePanelViewEvent::MarkdownChart { key, id, command } => self
                 .markdown
                 .get_mut(&key)
@@ -1484,6 +1531,7 @@ fn render_markdown(
     out: &mut PanelRenderOutput,
 ) {
     let chart_gpu = view.chart_gpu.clone();
+    let focused = view.diagram_focus_in(key);
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1495,7 +1543,8 @@ fn render_markdown(
     let surface = ant::Theme::current(ui).surface;
     let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode)
         .with_gpu(chart_gpu)
-        .with_surface(surface);
+        .with_surface(surface)
+        .with_diagram_focus(focused);
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, Some(&mut chart_ctx));
     let (commands, next_frame) = chart_ctx.finish();
     for (id, command) in commands {

@@ -209,8 +209,14 @@ impl GsdvGuiApp {
         });
     }
 
-    /// 键盘路由用的面板快照（没有面板时为 `None`）。
-    pub(super) fn live_panel_key_context(&self) -> Option<LivePanelKeyContext> {
+    /// 键盘路由用的面板快照（没有面板时为 `None`）。`wants_keyboard_input`：egui 里有控件持有焦点。
+    ///
+    /// 示例：面板图持有焦点（app 状态）且 egui 有焦点控件 -> `diagram_focused = true`；
+    /// 图已被收起（egui 丢了焦点、app 状态还没清）-> `false`，modal 的 Esc / 方向键照常。
+    pub(super) fn live_panel_key_context(
+        &self,
+        wants_keyboard_input: bool,
+    ) -> Option<LivePanelKeyContext> {
         let panel = self.active_workspace_panels()?.active()?;
         let kind = if self.layer(LayerKind::LivePanel).is_some() {
             PlacementKind::Modal
@@ -230,7 +236,31 @@ impl GsdvGuiApp {
             id: panel.id.clone(),
             hidden: panel.hidden,
             kind,
+            diagram_focused: wants_keyboard_input && self.live_panel_view.diagram_focused(),
         })
+    }
+
+    /// Agent 终端是否让出键盘给面板里的 mermaid 图。
+    ///
+    /// 为什么：终端每帧 `keep_focus`，图单击取得的焦点下一帧就被抢回，键盘与"有焦点时滚轮"都不可用。
+    /// app 记下图持有焦点（`DiagramFocus` 事件）且 egui 里确有控件持有焦点时让出；egui 已没有焦点控件
+    /// （图被收起、滚出视口、面板关闭，egui 自动丢焦点）时不让，并投递事件清掉过期状态，终端随即取回焦点。
+    /// Esc / 点别处由图自己让出焦点并上报，下一帧终端取回。
+    ///
+    /// 示例：单击面板图后 -> `true`；Esc 后的下一帧 -> `false`。
+    pub(super) fn agent_terminal_yields_to_panel_diagram(&self, ctx: &egui::Context) -> bool {
+        if !self.live_panel_view.diagram_focused() {
+            return false;
+        }
+        if ctx.memory(|memory| memory.focused().is_some()) {
+            return true;
+        }
+        if !ctx.will_discard() {
+            self.queue_app_event(AppEvent::LivePanelView(
+                LivePanelViewEvent::ReleaseDiagramFocus,
+            ));
+        }
+        false
     }
 
     /// 当前 workspace 有面板（Agent 终端让出 F3 / F4 / F6）。
