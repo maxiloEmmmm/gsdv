@@ -1244,9 +1244,8 @@ impl GsdvGuiApp {
                         if !agent_kind.supports_fast_mode() {
                             agent_fast_mode = None;
                         }
-                        if !agent_kind.supports_model_provider() {
-                            agent_model_provider.clear();
-                        }
+                        // A provider name has meaning only within the selected Agent type.
+                        agent_model_provider.clear();
                         next_dialog = Some(AppDialog::AddSubagent {
                             index,
                             column_id: column_id.clone(),
@@ -1295,12 +1294,17 @@ impl GsdvGuiApp {
                             "MODEL PROVIDER (OPTIONAL)",
                         ));
                         let provider_before = agent_model_provider.clone();
-                        codex_model_provider_picker(
+                        agent_model_provider_picker(
                             ui,
                             self.app_language,
                             ("add-subagent-model-provider", index),
+                            agent_kind,
                             &mut agent_model_provider,
-                            &model_providers,
+                            if agent_kind == AgentKind::Claude {
+                                &self.claude_provider_names
+                            } else {
+                                &model_providers
+                            },
                         );
                         if agent_model_provider != provider_before {
                             next_dialog = Some(AppDialog::AddSubagent {
@@ -1692,6 +1696,7 @@ impl GsdvGuiApp {
                     model_providers,
                 } => {
                     let workspace = self.agent_metadata_for_slot(index, &slot);
+                    let kind = workspace.as_ref().map_or(AgentKind::Codex, |item| item.agent_kind);
                     typography(ui, TextKind::Strong, i18n::text(self.app_language, "Agent model provider"));
                     if let Some(workspace) = workspace.as_ref() {
                         typography(ui, TextKind::Secondary, &format!(
@@ -1706,10 +1711,11 @@ impl GsdvGuiApp {
                         "MODEL PROVIDER (OPTIONAL)",
                     ));
                     let provider_before = model_provider.clone();
-                    let response = codex_model_provider_picker(
+                    let response = agent_model_provider_picker(
                         ui,
                         self.app_language,
                         ("set-agent-model-provider", index),
+                        kind,
                         &mut model_provider,
                         &model_providers,
                     );
@@ -3539,27 +3545,37 @@ fn codex_auth_identity(info: &crate::ai::CodexAuthInfo) -> String {
         .unwrap_or_else(|| info.account_id.clone())
 }
 
-/// Draws a Codex model provider picker backed by ~/.codex/config.toml names.
-fn codex_model_provider_picker(
+/// Draws the per-kind provider picker. Example: Claude `work.json` -> `work` option.
+fn agent_model_provider_picker(
     ui: &mut Ui,
     language: AppLanguage,
     id: impl std::hash::Hash + std::fmt::Debug,
+    kind: AgentKind,
     model_provider: &mut String,
     model_providers: &[String],
 ) -> egui::Response {
-    let mut response = ui.add(
-        egui_antd::Input::new(model_provider)
-            .placeholder(i18n::text(language, "empty passes no -c model_provider"))
-            .width(ui.available_width()),
-    );
-    ui.add_space(8.0);
+    let codex = kind == AgentKind::Codex;
+    // Codex accepts any provider id from config.toml, so it keeps a free-form input.
+    // Claude profiles must exist as files under ~/.gsdv/claudes, so it only offers choices.
+    let input = codex.then(|| {
+        let response = ui.add(
+            egui_antd::Input::new(model_provider)
+                .placeholder(i18n::text(language, "empty passes no -c model_provider"))
+                .width(ui.available_width()),
+        );
+        ui.add_space(8.0);
+        response
+    });
     let openai = data::CODEX_MODEL_PROVIDER_OPENAI;
-    let mut labels = vec![i18n::text(language, "None"), openai];
+    let mut labels = vec![i18n::text(language, "None")];
+    if codex {
+        labels.push(openai);
+    }
     labels.extend(
         model_providers
             .iter()
             .map(|name| name.trim())
-            .filter(|name| !name.is_empty() && *name != openai),
+            .filter(|name| !name.is_empty() && (!codex || *name != openai)),
     );
     let current = model_provider.trim();
     let mut selected = if current.is_empty() {
@@ -3570,11 +3586,11 @@ fn codex_model_provider_picker(
             .position(|label| *label == current)
             .map_or(usize::MAX, |index| index + 1)
     };
-    if ui
+    let choices = ui
         .push_id(id, |ui| egui_antd::radio(ui, &labels, &mut selected))
-        .inner
-        .changed()
-    {
+        .inner;
+    let mut response = input.unwrap_or_else(|| choices.clone());
+    if choices.changed() {
         model_provider.clear();
         if selected > 0 {
             model_provider.push_str(labels[selected]);
