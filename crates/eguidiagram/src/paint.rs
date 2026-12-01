@@ -55,11 +55,30 @@ pub fn paint(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) {
 }
 
 /// 生成全部 egui 形状（测试直接检查结果）。
+///
+/// 示例：一个节点、一条边、两个标签 -> 填充多边形、描边、曲线、箭头与两个 galley 形状。
 pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) -> Vec<Shape> {
+    let mut out = Vec::new();
+    shapes_into(painter, geom, tf, style, &mut out, &mut |_, _| {});
+    out
+}
+
+/// 同 [`shapes`]，追加到 `out`，并在每个图元开始前调用 `mark(图元下标, out.len())`、全部结束后调用
+/// `mark(图元数, out.len())`：图元 `i` 的形状是 `out[起点_i..起点_(i+1)]`（裁剪掉的图元是空区间）。
+/// GPU 编译（`gpu::compile`）按它把每个形状归到元素上，与 CPU 路径用同一份生成代码。
+///
+/// 示例：两个图元、第一个出 2 个形状 -> `mark(0, 0)`、`mark(1, 2)`、`mark(2, 2 + k)`。
+pub fn shapes_into(
+    painter: &Painter,
+    geom: &Geometry,
+    tf: Transform,
+    style: &Style,
+    out: &mut Vec<Shape>,
+    mark: &mut dyn FnMut(usize, usize),
+) {
     let palette = style.palette_for(geom);
     let pal = &palette;
     let clip = painter.clip_rect().expand(4.0);
-    let mut out = Vec::new();
     let cluster_fills: HashMap<usize, Color32> = geom
         .prims
         .iter()
@@ -85,7 +104,8 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
             _ => None,
         })
         .collect();
-    for prim in &geom.prims {
+    for (index, prim) in geom.prims.iter().enumerate() {
+        mark(index, out.len());
         match prim {
             Prim::Shape {
                 rect,
@@ -97,7 +117,7 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
                 if !clip.intersects(r.expand(4.0)) {
                     continue;
                 }
-                shape_prim(&mut out, r, *kind, paint, *role, tf.scale, pal);
+                shape_prim(out, r, *kind, paint, *role, tf.scale, pal);
             }
             Prim::Path {
                 points,
@@ -116,7 +136,7 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
                 }
                 let curve = edge_curve(geom, *role);
                 path_prim(
-                    &mut out,
+                    out,
                     pts,
                     stroke,
                     (*start, *end),
@@ -160,7 +180,7 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
                     None
                 };
                 text_prim(
-                    &mut out,
+                    out,
                     painter,
                     style,
                     TextArgs {
@@ -176,7 +196,7 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
             }
         }
     }
-    out
+    mark(geom.prims.len(), out.len());
 }
 
 /// 一条边画成什么曲线：单条边的设置优先，否则用整张图的。

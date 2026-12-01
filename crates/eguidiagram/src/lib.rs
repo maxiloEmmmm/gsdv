@@ -23,6 +23,8 @@
 #[cfg(feature = "offscreen")]
 pub mod compare;
 pub mod curve;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod metrics;
 #[cfg(feature = "offscreen")]
 pub mod offscreen;

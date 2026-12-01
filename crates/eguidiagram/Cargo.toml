@@ -13,6 +13,8 @@ default = []
 offscreen = ["dep:png", "egui/default_fonts"]
 # 开窗口的浏览演示（examples/browse.rs）。
 demo = ["dep:eframe", "egui/default_fonts"]
+# GPU 画家（vizgpu）：几何编译成实例、后台上传、每帧只写视图与状态（docs/g6-design.md §9）。
+gpu = ["dep:vizgpu", "dep:bytemuck", "egui/bytemuck"]
 
 [dependencies]
 vizshape = { path = "../vizshape" }
@@ -20,6 +22,8 @@ vizcomp = { path = "../vizcomp" }
 unicode-width = "0.2"
 egui = { version = "0.37", default-features = false }
 png = { version = "0.18", optional = true }
+vizgpu = { path = "../vizgpu", optional = true }
+bytemuck = { version = "1.25", optional = true }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"], optional = true }
 
 [dev-dependencies]
@@ -48,3 +52,7 @@ required-features = ["offscreen"]
 [[example]]
 name = "browse"
 required-features = ["demo"]
+
+[[example]]
+name = "gpu_parity"
+required-features = ["gpu", "offscreen"]
