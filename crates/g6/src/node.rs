@@ -5,7 +5,7 @@ use crate::style::Ctx;
 use crate::theme::{Kind, TABLEAU, named};
 use crate::value::{Datum, id, num, size, text, truthy};
 use diagram::diag::WarningKind;
-use diagram::network::{NetLabel, NetNode, NetPort, Placement};
+use diagram::network::{LabelTurn, NetLabel, NetNode, NetPort, Placement};
 use serde_json::{Map, Value};
 use vizshape::geom::{Paint, Symbol};
 
@@ -124,6 +124,7 @@ const USED: &[&str] = &[
     "donuts",
     "donutPalette",
     "innerHTML",
+    "labelTransform",
 ];
 
 /// 节点 / combo 的标签位置。示例：`"bottom"` -> `Bottom`；`"left-top"` -> `TopLeft`；未知 -> `None`。
@@ -202,6 +203,13 @@ pub fn label(
             Some(v) => num(v).unwrap_or(base * 2.0),
             None => base * 2.0,
         });
+    let turn = match kind {
+        // 与 G6 一样默认沿边转（`labelAutoRotate` 默认真，不倒读），`false` 横排；终端总是横排。
+        // 对照：转与不转容差分一样，严格分转了略好（edges 62.2 -> 61.4），带底色斜着读得清。
+        Kind::Edge if m.get("labelAutoRotate").is_none_or(truthy) => LabelTurn::AlongEdge,
+        Kind::Node => node_turn(m),
+        _ => LabelTurn::None,
+    };
     Some(NetLabel {
         text: t,
         placement,
@@ -222,7 +230,94 @@ pub fn label(
         }),
         background: m.get("labelBackground").is_some_and(truthy),
         wrap,
+        turn,
     })
+}
+
+/// 节点标签的旋转：`labelTransform` 里的旋转 / 平移是标签自己的（绕锚点）；否则节点的 `transform` 里有旋转时
+/// 标签随整个节点绕中心转（节点 `transform` 的平移会移动节点，不支持，忽略）。
+///
+/// 示例：`{labelTransform: [["rotate", 90], ["translate", 18]]}` -> `Label { π/2, (18, 0) }`；
+/// `{transform: [["rotate", 90]]}` -> `Element(π/2)`；都没有 -> `None`。
+fn node_turn(m: &Map<String, Value>) -> LabelTurn {
+    if let Some((angle, (tx, ty))) = m.get("labelTransform").and_then(transform)
+        && (angle != 0.0 || tx != 0.0 || ty != 0.0)
+    {
+        // 总平移 T 是在未转的坐标系里；`LabelTurn::Label` 的平移沿转过的坐标轴：shift = R(-θ) T。
+        let (s, c) = angle.sin_cos();
+        return LabelTurn::Label {
+            angle,
+            shift: (tx * c + ty * s, -tx * s + ty * c),
+        };
+    }
+    match m.get("transform").and_then(transform) {
+        Some((angle, _)) if angle != 0.0 => LabelTurn::Element(angle),
+        _ => LabelTurn::None,
+    }
+}
+
+/// G 的变换（`[["rotate", 度], ["translate", x, y]]` 数组，或 `"rotate(90deg) translate(18px, 0)"` 串）
+/// → (总转角（弧度，顺时针）, 总平移)：按书写顺序复合（后写的先作用于点，与 CSS 一样），点 p 变成
+/// `R(θ) p + T`。不认识的操作（scale 等）忽略；非有限值丢弃；角度限在 ±3600°、平移 ±1e4。
+///
+/// 示例：`[["rotate", 90], ["translate", 18]]` -> `(π/2, (0, 18))`；`"translate(5px, 0) rotate(180deg)"` ->
+/// `(π, (5, 0))`；`"scale(2)"` -> `(0, (0, 0))`。
+fn transform(v: &Value) -> Option<(f64, (f64, f64))> {
+    let ops: Vec<(String, Vec<f64>)> = match v {
+        Value::Array(a) => a
+            .iter()
+            .take(16)
+            .filter_map(|op| {
+                let op = op.as_array()?;
+                let name = op.first()?.as_str()?.to_string();
+                let args = op[1..].iter().filter_map(num).collect();
+                Some((name, args))
+            })
+            .collect(),
+        Value::String(s) => s
+            .split(')')
+            .take(16)
+            .filter_map(|part| {
+                let (name, args) = part.split_once('(')?;
+                let args = args
+                    .split([',', ' '])
+                    .filter(|a| !a.trim().is_empty())
+                    .filter_map(|a| {
+                        let a = a.trim();
+                        let a = a.strip_suffix("deg").or(a.strip_suffix("px")).unwrap_or(a);
+                        a.parse::<f64>().ok()
+                    })
+                    .collect();
+                Some((name.trim().to_string(), args))
+            })
+            .collect(),
+        _ => return None,
+    };
+    let (mut angle, mut t) = (0.0f64, (0.0f64, 0.0f64));
+    let fin = |x: f64, lim: f64| {
+        if x.is_finite() {
+            x.clamp(-lim, lim)
+        } else {
+            0.0
+        }
+    };
+    for (name, args) in ops {
+        let arg = |i: usize| args.get(i).copied().map_or(0.0, |x| fin(x, 1.0e4));
+        match name.as_str() {
+            "rotate" => angle += fin(args.first().copied().unwrap_or(0.0), 3600.0).to_radians(),
+            "translate" | "translateX" | "translateY" => {
+                let (dx, dy) = match name.as_str() {
+                    "translateX" => (arg(0), 0.0),
+                    "translateY" => (0.0, arg(0)),
+                    _ => (arg(0), arg(1)),
+                };
+                let (s, c) = angle.sin_cos();
+                t = (t.0 + dx * c - dy * s, t.1 + dx * s + dy * c);
+            }
+            _ => {}
+        }
+    }
+    Some((angle, t))
 }
 
 /// 填充与描边（`lineWidth` 0 时不描边）。示例：`{fill: red, lineWidth: 2, stroke: blue}` -> 红底蓝边 2px。
@@ -343,6 +438,16 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         _ => None,
     };
     let mut label = label(ctx, &m, Kind::Node, w, max_chars);
+    // 节点 `transform: rotate` 只转标签：圆不受影响，其他形状画成不转的。
+    if let Some(LabelTurn::Element(a)) = label.as_ref().map(|l| l.turn)
+        && !matches!(shape, Symbol::Circle | Symbol::Donut)
+        && (a / std::f64::consts::TAU).fract().abs() > 1e-9
+    {
+        ctx.eval.warnings.push(
+            WarningKind::Degraded,
+            "node `transform: rotate` turns the label only; the shape is drawn unrotated",
+        );
+    }
     let icon_text = m
         .get("iconText")
         .and_then(text)
@@ -359,6 +464,7 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         color: ctx.color(&m, "iconFill", "iconOpacity"),
         background: false,
         wrap: None,
+        turn: LabelTurn::None,
     });
     if ty == "html"
         && label.is_none()
@@ -376,6 +482,7 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
                 color: ctx.color(&m, "labelFill", "labelFillOpacity"),
                 background: false,
                 wrap: Some(w),
+                turn: LabelTurn::None,
             });
         }
     }

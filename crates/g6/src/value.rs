@@ -145,6 +145,13 @@ impl<'w> Eval<'w> {
             );
             return None;
         }
+        // 整个表达式是数据里的一条路径、取到的是嵌套数组（`d.style.controlPoints` -> `[[300, 190]]`）：
+        // 表达式语言只有标量与一层数组，按 JS 原样取 JSON。
+        if let Some(v) = bare_path(src).and_then(|p| path(datum.json, p))
+            && matches!(v, Value::Array(a) if a.iter().any(|x| x.is_array() || x.is_object()))
+        {
+            return Some(v.clone());
+        }
         // 顶层是数组字面量（`[d.data.w, d.data.h]`，G6 的 size / 坐标回调常这样写）：表达式语言的值没有
         // 数组，逐项求值再拼回 JSON 数组。
         if self.nest.get() < 4
@@ -181,6 +188,20 @@ impl<'w> Eval<'w> {
             }
         }
     }
+}
+
+/// 只是 `d.` 加一条点分路径（标识符或数字下标）的表达式 → 路径；其他返回 `None`。
+///
+/// 示例：`"d.style.controlPoints"` -> `Some("style.controlPoints")`；`"d.a + 1"` -> `None`；`"d"` -> `None`。
+fn bare_path(src: &str) -> Option<&str> {
+    let p = src.trim().strip_prefix("d.")?;
+    let ok = !p.is_empty()
+        && p.split('.').all(|k| {
+            !k.is_empty()
+                && k.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        });
+    ok.then_some(p)
 }
 
 /// 顶层数组字面量按顶层逗号切成各项（括号、引号里的逗号不切）；不是 `[ … ]` 整体时返回 `None`。

@@ -464,6 +464,9 @@ pub enum Prim {
         color: Option<Rgb>,
         /// 是否画背景（边标签盖在线上）。
         background: bool,
+        /// 旋转角（弧度，屏幕坐标里顺时针为正）：文字与背景绕 `rect` 的中心转；`rect` 是转之前的框。
+        /// 0 是水平。字符格后端忽略（终端画不了斜字）。
+        angle: f64,
         /// 角色。
         role: Role,
     },

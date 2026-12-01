@@ -119,6 +119,23 @@ fn seeds() -> Vec<Value> {
         json!({"data": {"nodes": nodes(6), "edges": [{"source": "n0", "target": "n1"}, {"source": "n1", "target": "n0"}, {"source": "n2", "target": "n3"}, {"source": "n4", "target": "n4"}]},
                "layout": {"type": "compact-box", "direction": "TB"}}),
         json!({"data": {"nodes": [], "edges": []}, "layout": {"type": "fishbone"}}),
+        // P4：orth 路由（端口、控制点、重叠的节点、留白数组）、斜标签（沿边、节点 transform、labelTransform、径向）。
+        json!({"data": {"nodes": [{"id": "a", "style": {"x": 0, "y": 0, "size": 80}}, {"id": "b", "style": {"x": 10, "y": 20}},
+                                  {"id": "c", "style": {"x": 200, "y": 90}}],
+                        "edges": [{"source": "a", "target": "b"}, {"source": "a", "target": "c", "style": {"controlPoints": [[100, 5], [150, 120]]}},
+                                  {"source": "c", "target": "c"}, {"source": "b", "target": "c", "style": {"labelText": "b-c"}}]},
+               "node": {"type": "rect", "style": {"ports": [{"placement": "top"}, {"placement": "bottom"}],
+                                                  "labelText": {"expr": "d.id"}, "labelTransform": [["rotate", 45], ["translate", 6, 2]]}},
+               "edge": {"type": "polyline", "style": {"radius": 6, "router": {"type": "orth", "padding": [4, 30]},
+                                                      "controlPoints": {"expr": "d.style.controlPoints"}}}}),
+        json!({"data": {"nodes": nodes(24), "edges": edges(24)}, "transforms": ["place-radial-labels", {"type": "map-node-size"}],
+               "node": {"style": {"labelText": {"expr": "d.id"}, "transform": "rotate(30deg) translate(4px, 0)"}},
+               "edge": {"type": "polyline", "style": {"labelText": {"expr": "d.source"}, "router": {"type": "orth"}}},
+               "layout": {"type": "dendrogram", "radial": true}}),
+        json!({"data": {"nodes": nodes(18), "edges": edges(18)},
+               "node": {"style": {"labelText": {"expr": "d.id"}, "labelPlacement": "right", "labelBackground": true}},
+               "edge": {"type": "polyline", "style": {"labelText": "e", "labelAutoRotate": false, "router": {"type": "orth"}}},
+               "layout": {"type": "indented", "direction": "RL", "indent": 40}}),
     ]
 }
 
@@ -249,8 +266,9 @@ fn check(g: &Geometry, name: &str) {
     );
     for p in &g.prims {
         let ok = match p {
-            Prim::Shape { rect, .. } | Prim::Text { rect, .. } => {
-                rect.x.is_finite() && rect.y.is_finite()
+            Prim::Shape { rect, .. } => rect.x.is_finite() && rect.y.is_finite(),
+            Prim::Text { rect, angle, .. } => {
+                rect.x.is_finite() && rect.y.is_finite() && angle.is_finite()
             }
             Prim::Path { points, .. } => points.iter().all(|q| q.x.is_finite() && q.y.is_finite()),
         };

@@ -194,6 +194,7 @@ fn add_title(
         font,
         color: None,
         background: false,
+        angle: 0.0,
         role: Role::Title,
     });
 }

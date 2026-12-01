@@ -17,7 +17,7 @@ let text = term.render(100)?.grid.to_plain();
 // GUI：diagram::egui::layout(&parsed, Some(ctx), &style) -> Geometry -> eguidiagram::paint
 ```
 
-## 支持（P1–P3）
+## 支持（P1–P3，P4 的集成前遗留）
 
 - `data`：`nodes` / `edges` / `combos`，元素的 `id`、`data`、`style`、`combo`、`type`、`states`；
   也可以是一棵树（`{id, children: [...]}`），按 G6 `treeToGraphData` 展开。
@@ -25,10 +25,12 @@ let text = term.render(100)?.grid.to_plain();
   结果是数组的表达式逐项求值：`[a, b]`、`d.style.size || [50, 20]`；数组按 JS 当真值，`d.children.length`）、`state`、`palette`（命名 / 数组 / `{type: group|value, field, color, invert}`）。
 - 节点：circle、rect（`radius` → 圆角）、ellipse、diamond、triangle（四个方向）、star、hexagon、donut
   （`donuts` 分段）；image / html 降级成框（html 只留文字）。标签九宫格位置、偏移、字号、粗细、颜色与
-  透明度、背景、`labelWordWrap`；`iconText`；`halo`（选中 / 激活）。
-- 边：line、polyline（`radius`、`controlPoints`）、cubic、cubic-horizontal、cubic-vertical、cubic-radial、quadratic
+  透明度、背景、`labelWordWrap`；斜标签：`labelTransform`（旋转 / 平移）、节点 `transform: rotate`、
+  `transforms: [place-radial-labels]`（只在 GUI）；`iconText`；`halo`（选中 / 激活）。
+- 边：line、polyline（`radius`、`controlPoints`、`router: {type: orth, padding}` 正交路由）、cubic、cubic-horizontal、cubic-vertical、cubic-radial、quadratic
   （`curvePosition` / `curveOffset` / 控制点）、自环；箭头 triangle / vee / simple / circle / diamond / rect；
-  标签 start / center / end / 比例。
+  标签 start / center / end / 比例，GUI 里随 `labelAutoRotate`（默认真）沿边转、不倒读。终端里正交路由的边、
+  树布局的折线与缩进树的边画成横竖框线。
 - 连接桩：节点 `ports`（`placement` 名字或比例、`r` / `portR`、`linkToCenter`），边 `sourcePort` / `targetPort`，
   没指定时取最近的桩。
 - combo：circle、rect，`padding`，嵌套；边可以连到 combo；`collapsed` 的 combo 画成带数量标记的节点

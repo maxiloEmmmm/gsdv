@@ -157,6 +157,40 @@ fn point(v: &Value) -> Option<(f64, f64)> {
     }
 }
 
+/// 折线的 `router`：`{type: 'orth', padding}` → 节点框四周的留白（上右下左，默认 10，与 G6 `parsePadding`
+/// 一样接受数或 1–4 个数的数组）；其他路由（`shortest-path` 等）警告后不路由。
+///
+/// 示例：`{type: orth}` -> `Some([10; 4])`；`{type: orth, padding: [4, 8]}` -> `Some([4, 8, 4, 8])`；
+/// `false` -> `None`。
+fn router(ctx: &mut Ctx, v: Option<&Value>) -> Option<[f64; 4]> {
+    let v = v.filter(|v| truthy(v))?;
+    let ty = v.get("type").and_then(text);
+    if ty.as_deref() != Some("orth") {
+        ctx.eval.warnings.push(
+            WarningKind::Degraded,
+            format!(
+                "polyline router `{}` is not supported; edges go through the control points",
+                ty.as_deref().unwrap_or("?")
+            ),
+        );
+        return None;
+    }
+    // 不可信输入：留白限在 0..=1000。
+    let fin = |x: Option<f64>| x.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1_000.0));
+    Some(match v.get("padding") {
+        Some(Value::Array(a)) => {
+            let at = |i: usize| fin(a.get(i).and_then(num));
+            let top = at(0).unwrap_or(0.0);
+            let right = at(1).unwrap_or(top);
+            let bottom = at(2).unwrap_or(top);
+            let left = at(3).unwrap_or(right);
+            [top, right, bottom, left]
+        }
+        Some(p) => [fin(num(p)).unwrap_or(10.0); 4],
+        None => [10.0; 4],
+    })
+}
+
 /// 解析一条边（端点与连接桩下标由调用方填），连同样式里的 `sourcePort` / `targetPort` 名字。
 ///
 /// 示例：`{type: cubic}` -> `(Cubic { (0.5,0.5), (20,-20) }, [None, None])`。
@@ -172,6 +206,7 @@ pub fn edge(
         "line" => EdgeKind::Line,
         "polyline" => EdgeKind::Polyline {
             radius: m.get("radius").and_then(num).unwrap_or(0.0).max(0.0),
+            orth: router(ctx, m.get("router")),
         },
         "cubic" => EdgeKind::Cubic {
             position: pair(m.get("curvePosition"), (0.5, 0.5), false),
@@ -201,12 +236,6 @@ pub fn edge(
             EdgeKind::Line
         }
     };
-    if m.get("router").is_some_and(truthy) {
-        ctx.eval.warnings.push(
-            WarningKind::Degraded,
-            "polyline `router` (orthogonal routing) is not supported; edges go through the control points",
-        );
-    }
     let ports = [
         m.get("sourcePort").and_then(id),
         m.get("targetPort").and_then(id),

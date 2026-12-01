@@ -694,6 +694,7 @@ impl Ctx<'_> {
             font: Font::regular(self.m.fonts().normal),
             color: cluster.style.color,
             background: on_border,
+            angle: 0.0,
             role: Role::Cluster(c),
         };
         (shape, Some(text))
@@ -1237,6 +1238,7 @@ impl Ctx<'_> {
                             font,
                             color: node.style.color,
                             background: false,
+                            angle: 0.0,
                             role: Role::Node(n),
                         });
                     }
@@ -1274,6 +1276,7 @@ impl Ctx<'_> {
                 font: Font::regular(self.m.fonts().normal),
                 color: style.color,
                 background: true,
+                angle: 0.0,
                 role: Role::EdgeLabel(edge),
             });
         }
@@ -1359,6 +1362,7 @@ impl Ctx<'_> {
                     font: Font::regular(self.m.fonts().normal),
                     color: self.chart.edges[i].style.color,
                     background: true,
+                    angle: 0.0,
                     role: Role::EdgeLabel(i),
                 });
             }

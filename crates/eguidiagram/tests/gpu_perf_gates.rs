@@ -85,6 +85,7 @@ fn big(n: usize, m: usize) -> Geometry {
             font: Font::regular(FontSize::px(12.0)),
             color: None,
             background: false,
+            angle: 0.0,
             role: Role::Node(i),
         });
     }
@@ -133,7 +134,7 @@ fn gpu_5k_nodes_10k_edges_static_and_pan_zoom_frames() {
     let mut gv = GraphView::new(Behaviors::browse());
     gv.gpu = Some(GpuDiagram::new(gpu.clone()));
     let mut time = 1.0;
-    let mut frame = |gv: &mut GraphView, events: Vec<Event>, time: f64| -> (Duration, bool) {
+    let frame = |gv: &mut GraphView, events: Vec<Event>, time: f64| -> (Duration, bool) {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
             events,
