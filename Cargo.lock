@@ -2036,6 +2036,7 @@ dependencies = [
  "serde_json",
  "termchart",
  "termdiagram",
+ "vizcomp",
  "vizshape",
 ]
 

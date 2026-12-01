@@ -71,11 +71,7 @@ impl Frame {
     /// 示例：内容宽 1200、视口宽 600、`readable 0.625` -> `0.625`；内容宽 400 -> `1.0`。
     pub fn fit_scale(&self) -> f64 {
         let (cw, _) = self.content;
-        let raw = if cw > 0.0 {
-            self.viewport.0 / cw
-        } else {
-            1.0
-        };
+        let raw = if cw > 0.0 { self.viewport.0 / cw } else { 1.0 };
         raw.min(1.0)
             .max(self.readable)
             .clamp(self.min_scale, self.max_scale)
@@ -297,13 +293,9 @@ pub fn handle(v: &View, frame: &Frame, nav: Nav) -> Action {
             )
         }
         Nav::Zoom { factor, at } => rescale(v, frame, v.scale * factor, at, Mode::Free),
-        Nav::ZoomStep { zoom_in } => rescale(
-            v,
-            frame,
-            v.scale / zoom_factor(zoom_in),
-            center,
-            Mode::Free,
-        ),
+        Nav::ZoomStep { zoom_in } => {
+            rescale(v, frame, v.scale / zoom_factor(zoom_in), center, Mode::Free)
+        }
         // 适应宽度：视口顶部对着的内容行不动（读到哪里还在哪里）。
         Nav::FitWidth => rescale(v, frame, frame.fit_scale(), (0.0, 0.0), Mode::Fit),
         Nav::Actual => rescale(v, frame, 1.0, center, Mode::Actual),
@@ -344,7 +336,12 @@ pub fn start_point(geom: &vizshape::geom::Geometry) -> Option<(f64, f64)> {
         .filter_map(|p| match p {
             Prim::Shape {
                 rect,
-                role: Role::Node(i) | Role::Participant { index: i, top: true },
+                role:
+                    Role::Node(i)
+                    | Role::Participant {
+                        index: i,
+                        top: true,
+                    },
                 ..
             } => Some((*i, rect.center())),
             _ => None,

@@ -13,6 +13,8 @@ graphlayout = { path = "../graphlayout" }
 vizshape = { path = "../vizshape" }
 # 只用表达式语言（`termchart::expr`），与 ```chart 块的回调写法一致。
 termchart = { path = "../termchart" }
+# 交互配置（`behaviors` → `vizcomp::graph::Behaviors`）。
+vizcomp = { path = "../vizcomp" }
 serde_json = "1"
 
 [dev-dependencies]

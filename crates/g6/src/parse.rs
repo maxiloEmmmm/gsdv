@@ -47,6 +47,20 @@ pub fn parse(src: &str) -> Result<Parsed, Error> {
 ///
 /// 示例：`{"data":{"nodes":[{"id":"a","style":{"x":0,"y":0}}]}}` -> 一个节点、预设坐标、没有警告。
 pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
+    parse_state(src, limits, &Overrides::default())
+}
+
+/// 交互状态对解析的覆盖（`collapse-expand`）：元素 id → 是否折叠，优先于数据里的 `collapsed`。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Overrides {
+    /// combo / 树节点的折叠覆盖。
+    pub collapsed: HashMap<String, bool>,
+}
+
+/// 带交互覆盖解析：折叠的 combo 画成节点；折叠的树节点（数据 `style.collapsed` 或覆盖）的后代不画。
+///
+/// 示例：树 `a → b → c`、覆盖 `{a: true}` -> 只剩节点 `a`、没有边。
+pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<Parsed, Error> {
     if src.len() > limits.max_source_bytes {
         return Err(Error::at(
             0,
@@ -203,6 +217,10 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
             limits.max_label_chars,
         );
         parts.combo.id = cid.clone();
+        // 交互式折叠 / 展开（宿主的覆盖）优先于数据里的 `collapsed`。
+        if let Some(&v) = overrides.collapsed.get(&cid) {
+            parts.collapsed = v;
+        }
         combo_index.insert(cid, combos.len());
         combos.push(parts.combo.clone());
         combo_parts.push(parts);
@@ -463,6 +481,17 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         edge_json.push(d);
     }
 
+    fold_trees(
+        &mut Graph {
+            nodes: &mut nodes,
+            node_json: &mut node_json,
+            node_index: &mut node_index,
+            edges: &mut edges,
+            edge_json: &mut edge_json,
+        },
+        &combo_index,
+        overrides,
+    );
     let has_positions = nodes.iter().any(|n| n.position.is_some());
     // 布局图只含两端都是节点的边（连到展开的 combo 的边不参与布局，与 G6 一致）。
     let layout_edges: Vec<(&Value, usize, usize)> = edges
@@ -546,5 +575,111 @@ fn marker_count(
         "descendant-count" => Some(nodes(false) + subs(false)),
         "node-count" => Some(nodes(false)),
         _ => None,
+    }
+}
+
+/// 解析中的节点 / 边与它们的原始数据（树折叠要一起过滤、重编号）。
+struct Graph<'a, 'v> {
+    /// 节点。
+    nodes: &'a mut Vec<NetNode>,
+    /// 节点的数据。
+    node_json: &'a mut Vec<&'v Value>,
+    /// 节点 id → 下标。
+    node_index: &'a mut HashMap<String, usize>,
+    /// 边。
+    edges: &'a mut Vec<NetEdge>,
+    /// 边的数据。
+    edge_json: &'a mut Vec<&'v Value>,
+}
+
+/// 按掩码保留（`keep[i]` 为真的第 i 项）。示例：`[a, b, c]`、`[true, false, true]` -> `[a, c]`。
+fn retain_mask<T>(v: &mut Vec<T>, keep: &[bool]) {
+    let mut i = 0;
+    v.retain(|_| {
+        i += 1;
+        keep.get(i - 1).copied().unwrap_or(true)
+    });
+}
+
+/// 折叠的树节点（数据 `style.collapsed: true` 或覆盖）：沿 `source → target` 的后代不画，连到它们的边也不画
+/// （G6 `collapse-expand` 对树节点的效果；折叠的节点本身照常画）。画成节点的 combo 不算树节点。
+///
+/// 示例：`a → b → c`、`a` 折叠 -> 节点只剩 `a`，两条边都去掉。
+fn fold_trees(g: &mut Graph<'_, '_>, combo_index: &HashMap<String, usize>, overrides: &Overrides) {
+    let n = g.nodes.len();
+    let folded: Vec<usize> = (0..n)
+        .filter(|&i| {
+            let id = &g.nodes[i].id;
+            if combo_index.contains_key(id) {
+                return false;
+            }
+            overrides.collapsed.get(id).copied().unwrap_or_else(|| {
+                g.node_json[i]
+                    .get("style")
+                    .and_then(|s| s.get("collapsed"))
+                    .is_some_and(truthy)
+            })
+        })
+        .collect();
+    if folded.is_empty() {
+        return;
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for e in g.edges.iter() {
+        if let (End::Node(s), End::Node(t)) = (e.source, e.target)
+            && s != t
+        {
+            children[s].push(t);
+        }
+    }
+    // 每个折叠节点各走一遍后代，不走回它自己（成环的"树"里折叠节点仍可见）。
+    let mut hidden = vec![false; n];
+    for &f in &folded {
+        let mut seen = vec![false; n];
+        seen[f] = true;
+        let mut stack = children[f].clone();
+        while let Some(x) = stack.pop() {
+            if seen[x] {
+                continue;
+            }
+            seen[x] = true;
+            hidden[x] = true;
+            stack.extend(children[x].iter().copied());
+        }
+    }
+    let mut remap = vec![usize::MAX; n];
+    let mut k = 0;
+    for i in 0..n {
+        if !hidden[i] {
+            remap[i] = k;
+            k += 1;
+        }
+    }
+    let keep_nodes: Vec<bool> = hidden.iter().map(|h| !h).collect();
+    retain_mask(g.nodes, &keep_nodes);
+    retain_mask(g.node_json, &keep_nodes);
+    g.node_index.retain(|_, v| !hidden[*v]);
+    for v in g.node_index.values_mut() {
+        *v = remap[*v];
+    }
+    let keep_edges: Vec<bool> = g
+        .edges
+        .iter()
+        .map(|e| {
+            let ok = |end: End| match end {
+                End::Node(x) => !hidden[x],
+                End::Combo(_) => true,
+            };
+            ok(e.source) && ok(e.target)
+        })
+        .collect();
+    retain_mask(g.edges, &keep_edges);
+    retain_mask(g.edge_json, &keep_edges);
+    for e in g.edges.iter_mut() {
+        for end in [&mut e.source, &mut e.target] {
+            if let End::Node(x) = end {
+                *x = remap[*x];
+            }
+        }
     }
 }

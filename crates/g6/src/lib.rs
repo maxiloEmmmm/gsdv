@@ -19,6 +19,7 @@ mod color;
 mod combo;
 mod edge;
 mod force;
+mod interaction;
 mod layout;
 mod limits;
 mod node;
@@ -30,5 +31,6 @@ mod tree_data;
 mod value;
 mod warn;
 
+pub use interaction::{GridLine, Interaction, Plugins, interaction};
 pub use limits::Limits;
-pub use parse::{parse, parse_with};
+pub use parse::{Overrides, parse, parse_state, parse_with};

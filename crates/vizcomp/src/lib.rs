@@ -14,6 +14,7 @@
 //! - [`track`]：slider / scrollbar 轨道上窗口的区间与按下 / 拖动 / 滚轮的状态迁移。
 //! - [`crosshair`]：tooltip 十字线的线段（像素）与列 / 行（字符格）。
 //! - [`pan_zoom`]：图示浏览的视图状态（缩放、平移、适应宽度 / 原尺寸）与状态迁移、冻结表头的偏移。
+//! - [`graph`]：图交互（G6 behaviors：拖动画布 / 元素、单击选中、悬停激活、折叠展开、聚焦、框选 / 套索）的状态机。
 //! - [`minimap`]：图比视口大时角上的缩略图与可见区域框（vizshape 图形）、点小地图跳转。
 //! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
 //!
@@ -28,6 +29,7 @@
 pub mod axis;
 pub mod brush;
 pub mod crosshair;
+pub mod graph;
 pub mod interact;
 pub mod legend;
 pub mod minimap;
