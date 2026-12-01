@@ -604,6 +604,7 @@ fn path_prim(
         let back = match marker {
             Marker::Arrow | Marker::HalfArrow { .. } => arrow * 0.85,
             Marker::Circle => arrow * 0.7,
+            Marker::Diamond | Marker::Square => arrow * 0.9,
             Marker::Cross | Marker::OpenArrow | Marker::HalfStick { .. } | Marker::None => 0.0,
         };
         let seg = (tip - prev).length();
@@ -683,6 +684,29 @@ fn marker_shape(
         Marker::Circle => {
             let r = size * 0.35;
             out.push(Shape::circle_filled(tip - dir * r, r, line.color));
+        }
+        Marker::Diamond => {
+            // 尖在端点上，长 = size，宽 = 0.6 size（G6 `diamond` 箭头）。
+            let mid = tip - dir * size * 0.5;
+            out.push(Shape::convex_polygon(
+                vec![
+                    tip,
+                    mid + normal * size * 0.3,
+                    tip - dir * size,
+                    mid - normal * size * 0.3,
+                ],
+                line.color,
+                Stroke::NONE,
+            ));
+        }
+        Marker::Square => {
+            let (a, b) = (tip, tip - dir * size * 0.8);
+            let k = normal * size * 0.4;
+            out.push(Shape::convex_polygon(
+                vec![a + k, b + k, b - k, a - k],
+                line.color,
+                Stroke::NONE,
+            ));
         }
         Marker::HalfArrow { top } | Marker::HalfStick { top } => {
             // 上侧 = 屏幕上方（竖线时左侧）。

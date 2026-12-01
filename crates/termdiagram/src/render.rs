@@ -312,7 +312,7 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
 
 fn fill_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, fill: Rgb) {
     match kind {
-        ShapeKind::Node(Symbol::Diamond | Symbol::Hexagon) => {
+        ShapeKind::Node(Symbol::Diamond | Symbol::Hexagon | Symbol::PointyHexagon) => {
             let half = (r.h - 1) / 2;
             for y in r.y..r.y + r.h {
                 let ind = ((y - r.y) - half).abs().min(half);
@@ -400,7 +400,8 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
                 g.put(rr, yy, ')', p);
             }
         }
-        Circle | SmallCircle | FilledCircle | FramedCircle | CrossCircle | DoubleCircle => {
+        Circle | SmallCircle | FilledCircle | FramedCircle | CrossCircle | DoubleCircle
+        | Ellipse | Donut | Star => {
             let inset = if shape == DoubleCircle { 2 } else { 1 };
             g.hline(x + inset, rr - inset, y, round, fg);
             g.hline(x + inset, rr - inset, b, round, fg);
@@ -414,6 +415,14 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
                 if shape == DoubleCircle {
                     g.put(x + 1, yy, '(', p);
                     g.put(rr - 1, yy, ')', p);
+                }
+            }
+            // 星形 / 圆环在框里有空行时画一个代表字符（G6 的标签默认在框外，框里是空的）。
+            if h >= 3 && w >= 3 {
+                match shape {
+                    Star => g.put(x + (w - 1) / 2, y + (h - 1) / 2, '★', p),
+                    Donut => g.put(x + (w - 1) / 2, y + (h - 1) / 2, '◎', p),
+                    _ => {}
                 }
             }
         }
@@ -476,6 +485,16 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
             }
         }
         Diamond | Hexagon | Braces => draw_pointy(g, r, shape, fg, line),
+        PointyHexagon => draw_pointy(g, r, Hexagon, fg, line),
+        TriangleLeft | TriangleRight => {
+            // 字符格画不出朝左 / 右的斜边：画框，里面有空间时放一个方向箭头。
+            g.frame(x, y, w, h, line, fg);
+            if h >= 3 && w >= 3 {
+                let ch = if shape == TriangleLeft { '◀' } else { '▶' };
+                g.put(x + (w - 1) / 2, y + (h - 1) / 2, ch, p);
+            }
+        }
+        Hexagon | Braces => draw_pointy(g, r, shape, fg, line),
         BraceLeft => {
             g.put(x, y, '╭', p);
             g.put(x, b, '╰', p);
@@ -619,9 +638,26 @@ fn path_cells(points: &[Point]) -> Vec<(i64, i64)> {
             cells.push(c);
         }
     };
-    for seg in points.windows(2) {
+    let last_seg = points.len().saturating_sub(2);
+    for (si, seg) in points.windows(2).enumerate() {
         let (a, b) = (seg[0], seg[1]);
         let horizontal = (a.y - b.y).abs() < 1e-6;
+        let vertical = (a.x - b.x).abs() < 1e-6;
+        if !horizontal && !vertical {
+            // 斜线段（G6 的直线边、贝塞尔边展平后的折线）：沿线段每 1/4 格采样取所在格，
+            // 相邻两格斜着相邻时 `push` 补成先横后竖（四连通，框线字符才接得上）。
+            // 整条线的起点与终点不采：它们在节点边框上，取整会落进节点里；中间段的终点要采，
+            // 下一段从它接着走。
+            let len = (b.x - a.x).abs().max((b.y - a.y).abs());
+            let steps = (len * 4.0).ceil().clamp(1.0, 1.0e6) as usize;
+            let end = if si == last_seg { steps } else { steps + 1 };
+            for k in 1..end {
+                let t = k as f64 / steps as f64;
+                let (x, y) = (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+                push((x.floor() as i64, y.floor() as i64), &mut cells);
+            }
+            continue;
+        }
         if horizontal {
             let y = (a.y - 0.5).round() as i64;
             let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
@@ -835,6 +871,8 @@ fn marker_glyph(marker: Marker, travel: u8) -> Option<char> {
         },
         Marker::Cross => '×',
         Marker::Circle => '●',
+        Marker::Diamond => '◆',
+        Marker::Square => '■',
         Marker::HalfArrow { top } => match (travel, top) {
             (dir::N, _) => '▲',
             (dir::S, _) => '▼',
