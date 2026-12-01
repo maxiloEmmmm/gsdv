@@ -7,7 +7,7 @@
 //! pathIn 的目标长度）。绘制用各图元 pipeline 的动画变体（`vs_anim`），片元按效果丢弃。
 //! 与数据量无关：UI 线程 O(1)，没有逐帧的重新布局或细分。
 
-use super::scene::{Compiler, GpuScene, GpuSceneData};
+use super::scene::{Compiler, GpuScene, GpuSceneData, TextRun};
 use super::{ChartGpu, PipelineKind};
 use crate::animate::{AnimIr, FxKind, STATIC};
 use crate::scene::Prim;
@@ -32,11 +32,12 @@ pub(super) fn animatable(kind: PipelineKind) -> bool {
             | PipelineKind::Rects
             | PipelineKind::Sectors
             | PipelineKind::Trails
+            | PipelineKind::Glyphs
     )
 }
 
-/// 实例种类（与 `Draw::kind` 的 0..6 相同：网格顶点、点、线段、矩形、扇形、trail）。
-const KINDS: usize = 6;
+/// 实例种类（[`super::scene::kind_counts`]：网格顶点、点、线段、矩形、扇形、trail、字形顶点）。
+const KINDS: usize = super::scene::INST_KINDS;
 
 /// 每种实例的字数与每个字的插值类型（0 取终点，1 f32 插值，2 颜色插值并乘透明度）。
 const LAYOUT: [(u32, &[u32]); KINDS] = [
@@ -52,7 +53,24 @@ const LAYOUT: [(u32, &[u32]); KINDS] = [
     (15, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
     // TrailInstance：a(2) b(2) half_widths(2) color flags paint
     (9, &[1, 1, 1, 1, 1, 1, 2, 0, 3]),
+    // GlyphVertex：pos(2) uv(2，图片图集的像素坐标，起点 / 终点编译的图集不同，取终点的) color paint
+    (6, &[1, 1, 0, 0, 2, 3]),
 ];
+
+/// 记录的效果字（`rec[3]`）加上它表示"带可见窗口"（§2.25：过渡文字的各段 galley）：`rec[10..12]` 是缓动进度的
+/// 窗口 [lo, hi)，窗口外的实例透明且移出裁剪体（`anim_mix.wgsl`）。窗口与 pathIn 的长度共用这两个字，文字没有 pathIn。
+const WINDOW_FLAG: f32 = 16.0;
+
+/// 给记录加上字形段的可见窗口（[`super::scene::ALWAYS`] 不加）。
+/// 例：`[.., fx 0, .., 0, 0]` + 窗口 [0.2, 0.4) → `[.., fx 16, .., 0.2, 0.4]`。
+fn with_window(mut r: Rec, w: [f32; 2]) -> Rec {
+    if w != super::scene::ALWAYS {
+        r[3] += WINDOW_FLAG;
+        r[10] = w[0];
+        r[11] = w[1];
+    }
+    r
+}
 
 /// 一条动画记录（`anim_mix.wgsl` 的 `rec`）。
 type Rec = [f32; 12];
@@ -93,14 +111,7 @@ pub struct AnimData {
 }
 
 fn counts(d: &GpuSceneData) -> [usize; KINDS] {
-    [
-        d.mesh.vertices.len(),
-        d.points.len(),
-        d.segments.len(),
-        d.rects.len(),
-        d.sectors.len(),
-        d.trails.len(),
-    ]
+    super::scene::kind_counts(d)
 }
 
 fn words(d: &GpuSceneData, kind: usize, range: std::ops::Range<usize>) -> &[u32] {
@@ -112,7 +123,8 @@ fn words(d: &GpuSceneData, kind: usize, range: std::ops::Range<usize>) -> &[u32]
         2 => bytemuck::cast_slice(&d.segments),
         3 => bytemuck::cast_slice(&d.rects),
         4 => bytemuck::cast_slice(&d.sectors),
-        _ => bytemuck::cast_slice(&d.trails),
+        5 => bytemuck::cast_slice(&d.trails),
+        _ => bytemuck::cast_slice(&d.glyphs),
     };
     &all[range.start * stride..range.end * stride]
 }
@@ -309,6 +321,8 @@ pub fn compile_with(
     }
     let mut sc = Compiler::new(fonts, metrics, ppp, ir.base_clip, images);
     sc.anim = true;
+    // 起点草稿：字形段画在起点位置（§2.25）。
+    sc.text_from = true;
     let mut ad = AnimData::default();
     let set_state = |c: &mut Compiler<'_>, clip, alpha| {
         if c.clip != clip {
@@ -345,12 +359,16 @@ pub fn compile_with(
                     push_static(&mut ad, &c.data, before);
                 }
                 Some(m) => {
-                    // 动画中的效果组（AnimIr 只留下组员同一个槽、没有文字、不是 pathIn 的组）：起点 / 终点
-                    // 各编译一遍整组（阴影都走离屏，块的范围取两边的并），图集每帧按插值后的实例重画。
+                    // 动画中的效果组：起点 / 终点各编译一遍整组（阴影都走离屏，块的范围取两边的并），图集每帧
+                    // 按插值后的实例重画。文字组员（实色与着色）两边都按同一份字形段画（§2.25：字形数相同，
+                    // 起点只差平移），遮罩与正式内容都是字形，跟着动。
                     let from: Vec<Prim> = members
                         .iter()
                         .map(|x| x.from.clone().unwrap_or_else(|| x.to.clone()))
                         .collect();
+                    let runs: Vec<Option<Arc<[TextRun]>>> = members.iter().map(text_runs).collect();
+                    sc.text_runs = runs.clone();
+                    c.text_runs = runs;
                     sc.reset(it.clip, it.alpha);
                     sc.fx_anim = true;
                     let swap = members.iter().any(|x| {
@@ -385,7 +403,18 @@ pub fn compile_with(
                     let first = members.iter().position(|x| x.slot == m.slot).unwrap_or(0);
                     for k in 0..KINDS {
                         if ok {
+                            let at = ad.from[k].len();
                             ad.from[k].extend_from_slice(words(&sc.data, k, 0..got[k]));
+                            // 颜料相同（没有交换颜料表）：起点草稿的颜料号属于它自己的表，换成终点的
+                            // （不混合）。
+                            if !swap {
+                                copy_paint_words(
+                                    &mut ad.from[k][at..],
+                                    &c.data,
+                                    k,
+                                    before[k]..after[k],
+                                );
+                            }
                         } else {
                             let w = words(&c.data, k, before[k]..after[k]).to_vec();
                             ad.from[k].extend(w);
@@ -394,8 +423,14 @@ pub fn compile_with(
                             continue;
                         }
                         let owners = member_owners(&marks, k, before[k]..after[k], first);
-                        member_recs(&mut ad.recs[k], &owners, members, ir, &c.data, k, before[k]);
+                        let span = Span {
+                            kind: k,
+                            start: before[k],
+                        };
+                        member_recs(&mut ad.recs[k], &owners, members, ir, &c, span);
                     }
+                    sc.text_runs.clear();
+                    c.text_runs.clear();
                     ad.fx_groups += 1;
                 }
             }
@@ -542,12 +577,18 @@ pub fn compile_with(
                         if let Some(p) = path.get(j - before[k]) {
                             r[10..12].copy_from_slice(p);
                         }
+                        if k == GLYPH_KIND {
+                            let w = c.glyph_windows.get(j).copied();
+                            r = with_window(r, w.unwrap_or(super::scene::ALWAYS));
+                        }
                         r
                     }
                 };
                 ad.recs[k].push(rec);
             }
         }
+        c.text_runs.clear();
+        sc.text_runs.clear();
         if animated {
             for shape in shapes_before..c.data.shapes.len() {
                 if let egui::Shape::Text(ts) = &c.data.shapes[shape].1 {
@@ -610,7 +651,7 @@ fn push_static(ad: &mut AnimData, d: &GpuSceneData, before: [usize; KINDS]) {
 /// （[`Compiler::member_marks`]，每个组员图元之前的每种实例数）分段；第一个标记之前的实例记成 `first`。
 /// 例：标记 [(0, [..,0,..]), (1, [..,3,..]), (0, [..,5,..])]、线段 0..8 → [0, 0, 0, 1, 1, 0, 0, 0]。
 fn member_owners(
-    marks: &[(usize, [usize; 6])],
+    marks: &[(usize, [usize; KINDS])],
     kind: usize,
     range: std::ops::Range<usize>,
     first: usize,
@@ -631,16 +672,17 @@ fn member_owners(
 
 /// 按组员的动画槽给效果组的实例写记录（[`member_owners`] 的结果，从 `start` 起）：同一组员的一段实例
 /// 用它的槽；静止的组员用 [`STATIC_REC`]；pathIn 的组员按这一段实例算路径长度（[`path_s`]，起点 `s0`）。
+/// 字形顶点再带上各自字形段的可见窗口（[`with_window`]；`c.glyph_windows`）。
 /// 例：owners [0, 0, 1]，组员 0 淡入、组员 1 静止 → 两条淡入记录 + 一条静止记录。
 fn member_recs(
     recs: &mut Vec<Rec>,
     owners: &[usize],
     members: &[crate::animate::AnimItem],
     ir: &AnimIr,
-    d: &GpuSceneData,
-    kind: usize,
-    start: usize,
+    c: &Compiler<'_>,
+    span: Span,
 ) {
+    let (d, kind, start) = (&c.data, span.kind, span.start);
     let mut j = 0;
     while j < owners.len() {
         let who = owners[j];
@@ -678,10 +720,86 @@ fn member_recs(
             if let Some(p) = path.get(q) {
                 r[10..12].copy_from_slice(p);
             }
+            if kind == GLYPH_KIND {
+                let w = c.glyph_windows.get(start + j + q).copied();
+                r = with_window(r, w.unwrap_or(super::scene::ALWAYS));
+            }
             recs.push(r);
         }
         j = e;
     }
+}
+
+/// 字形顶点在动画实例种类里的下标（[`super::scene::kind_counts`] 的最后一种）。
+const GLYPH_KIND: usize = 6;
+
+/// 一段实例：种类与在实例 buffer 里的起点（[`member_recs`]）。
+#[derive(Clone, Copy)]
+struct Span {
+    /// 实例种类（[`KINDS`] 之一）。
+    kind: usize,
+    /// 第一个实例的下标。
+    start: usize,
+}
+
+/// 文字图元（实色文字形状，或着色文字里的文字形状）。例：`Prim::Painted { cpu: [文字 "A"] }` → `Some(文字 "A")`。
+fn text_of(p: &Prim) -> Option<&egui::epaint::TextShape> {
+    match p {
+        Prim::Shape(egui::Shape::Text(t)) => Some(t),
+        Prim::Painted { parts, cpu }
+            if parts
+                .iter()
+                .any(|x| matches!(x.geom, crate::fill::PaintGeom::Text { .. })) =>
+        {
+            cpu.iter().find_map(|q| match q {
+                Prim::Shape(egui::Shape::Text(t)) => Some(t),
+                _ => None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 动画项的文字改画成的字形段（§2.25；不是文字时 `None`）。没有过渡文字：一段（终点 galley，起点平移到旧位置）。
+/// 数值标签的过渡文字：每个预排的 galley 一段，可见窗口按 [`crate::animate::Tween::window`]，位置按锚点修正——
+/// CPU 的位置是 `lerp(f, t, p) − a·(w_i − lerp(w0, w1, p))·方向`，对进度 p 仍是线性的，所以每段的起点 / 终点
+/// 各自修正后 GPU 线性插值就是同一个位置；再加终点文字一段（窗口 [1, ∞)）。
+/// 例：标签 "10" → "12"（按数值三步）→ 4 段：10、11、12 各在自己的窗口里，终点 "12" 在 [1, ∞)。
+fn text_runs(it: &crate::animate::AnimItem) -> Option<Arc<[TextRun]>> {
+    let to = text_of(&it.to)?;
+    let from = it.from.as_ref().and_then(text_of);
+    let off = from.map_or(Vec2::ZERO, |f| f.pos - to.pos);
+    let mut runs = Vec::new();
+    if let (Some(tw), Some(f)) = (&it.tween, from) {
+        let (sin, cos) = to.angle.sin_cos();
+        let dir = Vec2::new(cos, sin) * tw.anchor_x;
+        for (i, g) in tw.steps.iter().enumerate() {
+            let Some(window) = tw.window(i) else { continue };
+            let w = g.rect.width();
+            let to_pos = to.pos - dir * (w - tw.widths[1]);
+            let from_pos = f.pos - dir * (w - tw.widths[0]);
+            let mut shape = to.clone();
+            shape.galley = g.clone();
+            shape.pos = to_pos;
+            runs.push(TextRun {
+                shape,
+                from_off: from_pos - to_pos,
+                window,
+            });
+        }
+        runs.push(TextRun {
+            shape: to.clone(),
+            from_off: off,
+            window: [1.0, super::scene::ALWAYS[1]],
+        });
+    } else {
+        runs.push(TextRun {
+            shape: to.clone(),
+            from_off: off,
+            window: super::scene::ALWAYS,
+        });
+    }
+    Some(runs.into())
 }
 
 fn path_s(
@@ -939,6 +1057,7 @@ impl ChartGpu {
             PipelineKind::Rects,
             PipelineKind::Sectors,
             PipelineKind::Trails,
+            PipelineKind::Glyphs,
         ] {
             let _ = self.pipeline_anim(k);
         }
@@ -987,6 +1106,7 @@ pub fn upload_with_state(
         scene.rects.as_ref(),
         scene.sectors.as_ref(),
         scene.trails.as_ref(),
+        scene.glyphs.as_ref(),
     ];
     let mut kinds: [Option<KindBuffers>; KINDS] = Default::default();
     for k in 0..KINDS {
@@ -1146,6 +1266,7 @@ pub fn upload_with_state(
             gpu.pipeline_anim(PipelineKind::Rects),
             gpu.pipeline_anim(PipelineKind::Sectors),
             gpu.pipeline_anim(PipelineKind::Trails),
+            gpu.pipeline_anim(PipelineKind::Glyphs),
         ],
         painted_points: scene
             .painted_points
@@ -1163,14 +1284,15 @@ pub fn upload_with_state(
 
 impl AnimBuffers {
     /// 绘制种类 `kind`（`Draw::kind`）用的动画 pipeline 与效果 buffer（这种实例没有动画数据时 `None`）。
-    /// 着色点用点的实例与效果 buffer、自己的 pipeline。例：`pipeline(9)` → (着色点 pipeline, 点的效果 buffer)。
+    /// 着色点用点的实例与效果 buffer、自己的 pipeline；字形（`GLYPHS`）是第 7 种实例。
+    /// 例：`pipeline(9)` → (着色点 pipeline, 点的效果 buffer)；`pipeline(7)`（合成）→ `None`。
     pub(super) fn pipeline(&self, kind: usize) -> Option<(&wgpu::RenderPipeline, &wgpu::Buffer)> {
-        let buf = super::scene::buf_of(kind);
-        let k = self.kinds.get(buf)?.as_ref()?;
-        let p = if buf != kind {
+        let inst = super::scene::inst_of(kind)?;
+        let k = self.kinds.get(inst)?.as_ref()?;
+        let p = if kind == super::scene::PAINTED_POINTS {
             self.painted_points.as_ref()?
         } else {
-            &self.pipelines[kind]
+            &self.pipelines[inst]
         };
         Some((p, &k.fx))
     }

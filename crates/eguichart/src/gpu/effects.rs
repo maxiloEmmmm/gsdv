@@ -355,7 +355,10 @@ impl super::Compiler<'_> {
                 marks.push((member, counts));
             }
         }
+        // 文字组员按它自己的字形段画（[`super::Compiler::text_runs`]，§2.25）。
+        self.text_member = member;
         self.prim(p);
+        self.text_member = 0;
     }
 
     /// 编译 `prims` 到效果图集的内容（不进层）；返回 `FxData::items` 的范围。`members[j]` 是 `prims[j]`
@@ -610,14 +613,30 @@ impl super::Compiler<'_> {
         } else {
             (group.to_vec(), (0..group.len()).collect())
         };
-        // 文字（egui 形状）不能画进图集：在后台按字体图集光栅成遮罩。
+        // 文字（egui 形状）不能画进图集：在后台按字体图集光栅成遮罩。动画中的效果组里有字形段的文字
+        // 画成字形（遮罩内容里有它、跟着插值移动，§2.25），不光栅。
         let texts: Vec<(Rect, TextShape)> = {
             let mut clip = self.clip;
             let mut out = Vec::new();
-            for p in &mask {
+            for (p, &m) in mask.iter().zip(&members) {
+                let glyphs = self.anim && self.text_runs.get(m).is_some_and(Option::is_some);
                 match p {
                     Prim::Clip(r) => clip = *r,
-                    Prim::Shape(Shape::Text(t)) => out.push((clip, t.clone())),
+                    Prim::Shape(Shape::Text(t)) if !glyphs => out.push((clip, t.clone())),
+                    // 着色文字（§2.24）在图集内容里画成 egui 文字（丢弃），遮罩同样按它的文字形状光栅
+                    // （之前漏了：静止的渐变文字没有阴影，动画中有，§2.25）。
+                    Prim::Painted { parts, cpu }
+                        if !glyphs
+                            && parts
+                                .iter()
+                                .any(|x| matches!(x.geom, crate::fill::PaintGeom::Text { .. })) =>
+                    {
+                        for q in cpu {
+                            if let Prim::Shape(Shape::Text(t)) = q {
+                                out.push((clip, t.clone()));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

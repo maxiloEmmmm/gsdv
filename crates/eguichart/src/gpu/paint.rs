@@ -111,9 +111,10 @@ impl PaintTable {
         }
     }
 
-    /// 没有记录。
+    /// 没有记录、图片图集也空（实色字形只用图集里的覆盖率块、没有记录，§2.25：这时也要上传）。
+    /// 例：只有实色动画文字的场景 → `false`；什么颜料都没有 → `true`。
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.records.is_empty() && self.atlas.is_empty()
     }
 
     /// 记录数（下一条记录的下标）。

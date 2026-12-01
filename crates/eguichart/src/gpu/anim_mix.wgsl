@@ -68,7 +68,14 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
         raw = clamp((P.time - delay) / duration, 0.0, 1.0);
     }
     let t = ease_at(u32(rec[r + 2u] + 0.5), raw);
-    let alpha = mix(rec[r + 4u], rec[r + 5u], t);
+    var alpha = mix(rec[r + 4u], rec[r + 5u], t);
+    // 效果字 ≥ 16：带可见窗口（过渡文字的各段 galley，§2.25）。窗口 [rec[10], rec[11]) 之外透明，效果写 -1
+    // （字形的 vs_anim 把它移出裁剪体，不产生片元）。
+    let fx_word = u32(rec[r + 3u] + 0.5);
+    let hidden = fx_word >= 16u && (t < rec[r + 10u] || t >= rec[r + 11u]);
+    if hidden {
+        alpha = 0.0;
+    }
     let frac = mix(rec[r + 6u], rec[r + 7u], t);
     var paint_from = 0u;
     var blend = false;
@@ -104,7 +111,7 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
         cur[base + 4u] = bitcast<u32>(c.x + r1);
         cur[base + 5u] = bitcast<u32>(c.y + r1);
     }
-    let mode = u32(rec[r + 3u] + 0.5);
+    let mode = fx_word & 15u;
     let lo = rec[r + 8u];
     let hi = rec[r + 9u];
     var fx = vec4<f32>(0.0);
@@ -118,6 +125,9 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
     // 颜料混合（pathIn 的 z / w 另有用途，不混合）。
     if blend && mode != 3u && t < 1.0 {
         fx = vec4<f32>(fx.x + 8.0, fx.y, t, bitcast<f32>(paint_from));
+    }
+    if hidden {
+        fx = vec4<f32>(-1.0, 0.0, 0.0, 0.0);
     }
     fx_out[i] = fx;
 }

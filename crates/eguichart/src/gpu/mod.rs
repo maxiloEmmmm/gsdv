@@ -715,7 +715,8 @@ impl ChartGpu {
             });
         let fx_layout = wgpu::VertexBufferLayout {
             array_stride: 16,
-            step_mode: if kind == PipelineKind::Mesh {
+            // 网格与字形逐顶点（不实例化），其余逐实例。
+            step_mode: if matches!(kind, PipelineKind::Mesh | PipelineKind::Glyphs) {
                 wgpu::VertexStepMode::Vertex
             } else {
                 wgpu::VertexStepMode::Instance

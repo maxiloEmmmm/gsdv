@@ -577,7 +577,7 @@ pub struct GpuSceneData {
     /// 像素场（密度、heatmap）。
     fields: Vec<Arc<crate::field::Field>>,
     /// 交互状态（P7）：每种实例（网格逐顶点）的图元号字（[`super::state`]），与实例一一对应。
-    pub(super) ids: Option<[Vec<u32>; 6]>,
+    pub(super) ids: Option<[Vec<u32>; INST_KINDS]>,
 }
 
 impl GpuSceneData {
@@ -630,7 +630,6 @@ impl GpuSceneData {
             }
             if self.animated
                 && name != "mesh indices"
-                && name != "glyphs"
                 && name != "shadows"
                 && name != "composites"
                 && bytes > limits.max_storage_buffer_binding_size
@@ -957,8 +956,23 @@ pub fn compile_with(
     c.data
 }
 
-/// 每种实例数（与 `Draw::kind` 的 0..6 相同：网格顶点、点、线段、矩形、扇形、trail）。
-pub(super) fn kind_counts(d: &GpuSceneData) -> [usize; 6] {
+/// 有交互状态 / 动画数据的实例种类数（[`kind_counts`]；字形顶点是第 7 种，§2.25）。
+pub(super) const INST_KINDS: usize = 7;
+
+/// [`Draw::kind`] → 实例种类（[`kind_counts`] 的下标：状态 bind group、动画 buffer）；阴影、合成、像素场没有。
+/// 着色点用点的，字形是 6。例：`inst_of(9)` → `Some(1)`，`inst_of(GLYPHS)` → `Some(6)`，`inst_of(7)` → `None`。
+pub(super) fn inst_of(kind: usize) -> Option<usize> {
+    match kind {
+        0..=5 => Some(kind),
+        PAINTED_POINTS => Some(1),
+        GLYPHS => Some(6),
+        _ => None,
+    }
+}
+
+/// 每种实例数（交互状态的图元号与动画的字表都按这 [`INST_KINDS`] 种分：网格顶点、点、线段、矩形、扇形、trail、
+/// 字形顶点）。例：一根矩形柱 + 一个两字的着色标签 → [0, 0, 0, 1, 0, 0, 12]。
+pub(super) fn kind_counts(d: &GpuSceneData) -> [usize; INST_KINDS] {
     [
         d.mesh.vertices.len(),
         d.points.len(),
@@ -966,6 +980,7 @@ pub(super) fn kind_counts(d: &GpuSceneData) -> [usize; 6] {
         d.rects.len(),
         d.sectors.len(),
         d.trails.len(),
+        d.glyphs.len(),
     ]
 }
 
@@ -977,7 +992,7 @@ pub(super) struct IdTrack<'a> {
     /// 当前图元的 `inst` 字。
     cur: u32,
     /// 每种实例的字。
-    pub(super) kinds: [Vec<u32>; 6],
+    pub(super) kinds: [Vec<u32>; INST_KINDS],
 }
 
 impl<'a> IdTrack<'a> {
@@ -1027,8 +1042,33 @@ pub(super) struct Compiler<'a> {
     font_atlas: Option<Option<Arc<egui::ColorImage>>>,
     /// 动画中的效果组的组员表（[`super::anim`] 编译一组时设成 `Some`）：每个组员图元编译之前的
     /// （组员下标, 每种实例数）。之后的实例按它分给各自组员的动画槽（§2.24）。
-    pub(super) member_marks: Option<Vec<(usize, [usize; 6])>>,
+    pub(super) member_marks: Option<Vec<(usize, [usize; INST_KINDS])>>,
+    /// 动画编译（§2.25）：组员下标 → 这个组员的文字改画成的字形段（[`TextRun`]）。效果组里的文字、着色文字
+    /// 由它画成带动画数据的字形（平移、换 galley 都在 GPU 上），阴影遮罩随之移动。空 = 照旧画 egui 文字。
+    pub(super) text_runs: Vec<Option<Arc<[TextRun]>>>,
+    /// 正在编译的组员（[`Self::text_runs`] 的下标；`member_prim` 设，效果组之外为 0）。
+    pub(super) text_member: usize,
+    /// 编译起点（`true`）：字形段按 [`TextRun::from_off`] 平移到起点位置。
+    pub(super) text_from: bool,
+    /// 动画编译：每个字形顶点的可见进度窗口（与 `data.glyphs` 一一对应；[`TextRun::window`]）。
+    pub(super) glyph_windows: Vec<[f32; 2]>,
 }
+
+/// 动画中的一段文字的一次绘制（§2.25）：一个 galley、它在终点的位置、到起点的平移、可见的进度窗口。
+/// 数值标签的过渡文字是多段（每个预排的 galley 一段，窗口按 [`crate::animate::Tween::apply`] 的选取规则），
+/// 外加终点文字一段（窗口 [1, ∞)）；其余文字一段、一直可见。
+#[derive(Clone)]
+pub struct TextRun {
+    /// 终点的文字形状（galley 换成这一段的，位置已按锚点修正）。
+    pub(super) shape: egui::epaint::TextShape,
+    /// 起点位置 − 终点位置（GPU 按缓动进度线性插值，与 CPU `lerp_pos` + 锚点修正相同）。
+    pub(super) from_off: Vec2,
+    /// 可见的缓动进度窗口 [lo, hi)（[`ALWAYS`] = 一直可见）。
+    pub(super) window: [f32; 2],
+}
+
+/// 一直可见的进度窗口（[`TextRun::window`]；超出 [-1e9, 1e9] 的缓动进度不会出现）。
+pub(super) const ALWAYS: [f32; 2] = [-1e9, 1e9];
 
 /// 矩形的去向。
 enum RectOut {
@@ -1070,6 +1110,10 @@ impl<'a> Compiler<'a> {
             marker_records: std::collections::HashMap::new(),
             font_atlas: None,
             member_marks: None,
+            text_runs: Vec::new(),
+            text_member: 0,
+            text_from: false,
+            glyph_windows: Vec::new(),
         }
     }
 
@@ -1132,6 +1176,7 @@ impl<'a> Compiler<'a> {
     pub(super) fn reset(&mut self, clip: Rect, alpha: f32) {
         let _ = self.tess.take_output();
         self.data = GpuSceneData::default();
+        self.glyph_windows.clear();
         self.tess.set_clip(clip);
         self.clip = clip;
         Sink::set_alpha(&mut self.tess, alpha);
@@ -1269,6 +1314,14 @@ impl<'a> Compiler<'a> {
                 }
             }
             Prim::FillGradient { pts, gradient } => c.fill_gradient(pts, gradient),
+            // 动画编译里有字形段的文字（效果组的组员，§2.25）：画成带动画数据的字形，阴影遮罩跟着动。
+            Prim::Shape(Shape::Text(_)) if c.anim && c.runs_now().is_some() => {
+                if let Some(runs) = c.runs_now()
+                    && !c.emit_glyphs(&runs, 0)
+                {
+                    crate::scene::replay_prim(prim, &mut c.tess);
+                }
+            }
             other => crate::scene::replay_prim(other, &mut c.tess),
         }
     }
@@ -1664,8 +1717,10 @@ impl<'a> Compiler<'a> {
     /// 字形的覆盖率块从 egui 字体图集复制进颜料的图片图集（相同的块共用），顶点带颜料记录号，片元
     /// 逐像素取颜料 × 覆盖率（`glyphs.wgsl`）。
     ///
-    /// 不着色、画 `cpu`（egui 文字，代表色）的情况：颜料号为 0；动画编译（文字在动画里按 UI 线程的
-    /// 过渡文字走，字形顶点没有动画数据）；效果图集的内容（文字遮罩另有路径）；没有字体图集；图集满。
+    /// 动画编译（§2.25）：这个图元有字形段（[`Self::runs_now`]）时按字形段画（起点 / 终点各一份，GPU 插值）；
+    /// 没有时（静止的着色文字）照常画成字形、记录是静止的。
+    /// 不着色、画 `cpu`（egui 文字，代表色）的情况：颜料号为 0；静止的效果图集内容（文字遮罩另有路径）；
+    /// 没有字体图集；图集满。
     /// 例：`painted_text(&[Prim::Shape(文字 "AB")], 3)` → 12 个字形顶点、一个 `Draw::Glyphs`。
     fn painted_text(&mut self, cpu: &[Prim], id: u32) {
         let replay = |c: &mut Self| {
@@ -1673,10 +1728,50 @@ impl<'a> Compiler<'a> {
                 crate::scene::replay_prim(p, &mut c.tess);
             }
         };
-        if id == 0 || self.anim || self.capture.is_some() {
+        if id == 0 {
             replay(self);
             return;
         }
+        if self.anim
+            && let Some(runs) = self.runs_now()
+        {
+            if !self.emit_glyphs(&runs, id) {
+                replay(self);
+            }
+            return;
+        }
+        if self.capture.is_some() || self.anim {
+            replay(self);
+            return;
+        }
+        let runs: Vec<TextRun> = cpu
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Shape(Shape::Text(t)) => Some(TextRun {
+                    shape: t.clone(),
+                    from_off: Vec2::ZERO,
+                    window: ALWAYS,
+                }),
+                _ => None,
+            })
+            .collect();
+        if !self.emit_glyphs(&runs, id) {
+            replay(self);
+        }
+    }
+
+    /// 当前组员的字形段（[`Self::text_runs`]；没有时 `None`）。
+    /// 例：`text_runs = [None, Some(段)]`、`text_member = 1` → `Some(段)`。
+    pub(super) fn runs_now(&self) -> Option<Arc<[TextRun]>> {
+        self.text_runs.get(self.text_member).cloned().flatten()
+    }
+
+    /// 字形段画成字形顶点（一个 `Draw::Glyphs`）：每段按 egui 的规则细分（编译起点时先平移 `from_off`），
+    /// 覆盖率块复制进颜料的图片图集。`paint` 为颜料记录号 + 1；0 = 实色，顶点色取 egui 细分出的文字颜色
+    /// （已含 `opacity_factor`）× 整体不透明度。动画编译时每个顶点记下段的可见窗口。
+    /// 没有字体图集、图集满时返回 `false`（调用方改画 egui 文字）。
+    /// 例：一段 "AB"、`paint` 3 → 12 个顶点、`true`；图集满 → `false`，什么也不加。
+    pub(super) fn emit_glyphs(&mut self, runs: &[TextRun], paint: u32) -> bool {
         if self.font_atlas.is_none() {
             let mut img = None;
             self.tess
@@ -1685,8 +1780,7 @@ impl<'a> Compiler<'a> {
             self.font_atlas = Some(img);
         }
         let Some(Some(atlas)) = self.font_atlas.clone() else {
-            replay(self);
-            return;
+            return false;
         };
         let [tw, th] = atlas.size;
         let mut tess = egui::epaint::Tessellator::new(
@@ -1698,13 +1792,15 @@ impl<'a> Compiler<'a> {
         // 白色 × 整体不透明度（颜料自己的不透明度在记录里，代表色的 alpha 不再乘）。
         let base = self.a(Color32::WHITE);
         let mut verts: Vec<GlyphVertex> = Vec::new();
-        for p in cpu {
-            let Prim::Shape(Shape::Text(t)) = p else {
-                continue;
-            };
+        let mut windows: Vec<[f32; 2]> = Vec::new();
+        for run in runs {
+            let mut t = run.shape.clone();
+            if self.text_from {
+                t.pos += run.from_off;
+            }
             let mut mesh = egui::epaint::Mesh::default();
-            tess.tessellate_text(t, &mut mesh);
-            let color = pack(base.gamma_multiply(t.opacity_factor));
+            tess.tessellate_text(&t, &mut mesh);
+            let painted = pack(base.gamma_multiply(t.opacity_factor));
             // egui 的字形（以及下划线等实心矩形）都是四个顶点一组（`add_rect_with_uv`）：每组一个覆盖率块。
             let mut quads = Vec::with_capacity(mesh.vertices.len() / 4);
             for q in mesh.vertices.chunks_exact(4) {
@@ -1732,8 +1828,7 @@ impl<'a> Compiler<'a> {
                     out
                 };
                 let Some(pos) = self.data.paints.glyph(key, alpha) else {
-                    replay(self);
-                    return;
+                    return false;
                 };
                 quads.push([pos[0] as f32 - x0 as f32, pos[1] as f32 - y0 as f32]);
             }
@@ -1745,19 +1840,29 @@ impl<'a> Compiler<'a> {
                 verts.push(GlyphVertex {
                     pos: [v.pos.x, v.pos.y],
                     uv: [v.uv.x * tw as f32 + off[0], v.uv.y * th as f32 + off[1]],
-                    color,
-                    paint: id,
+                    // 实色文字：egui 细分出的顶点色（含文字颜色与 opacity_factor）× 整体不透明度。
+                    color: if paint != 0 {
+                        painted
+                    } else {
+                        pack(self.a(v.color))
+                    },
+                    paint,
                 });
+                windows.push(run.window);
             }
         }
         if verts.is_empty() {
-            return;
+            return true;
         }
         self.drain();
         let start = self.data.glyphs.len() as u32;
         self.data.glyphs.extend(verts);
+        if self.anim {
+            self.glyph_windows.extend(windows);
+        }
         let end = self.data.glyphs.len() as u32;
         self.push_item(self.clip, Draw::Glyphs(start..end));
+        true
     }
 
     /// 渐变填充（[`Prim::FillGradient`]）：CPU 路径按 12 px 网格的顶点色，这里逐像素查 LUT（同一个包围盒）。
@@ -2001,7 +2106,7 @@ pub struct GpuScene {
     pub(super) sectors: Option<wgpu::Buffer>,
     pub(super) trails: Option<wgpu::Buffer>,
     /// 着色文字的字形顶点（[`GlyphVertex`]）。
-    glyphs: Option<wgpu::Buffer>,
+    pub(super) glyphs: Option<wgpu::Buffer>,
     /// 着色文字的 pipeline（[`PipelineKind::Glyphs`]；场景里没有着色文字时不取）。
     glyph_pipeline: Option<wgpu::RenderPipeline>,
     pub(super) mesh: Option<(wgpu::Buffer, wgpu::Buffer)>,
@@ -2048,7 +2153,7 @@ pub struct GpuScene {
     /// 交互状态（P7；[`super::state`]）：有它时状态变化只写 GPU buffer，不重建场景。
     pub state: Option<Arc<super::state::GpuState>>,
     /// 每种实例（网格、点、线段、矩形、扇形、trail）的状态 bind group（group 2）。
-    state_binds: [wgpu::BindGroup; 6],
+    state_binds: [wgpu::BindGroup; INST_KINDS],
     /// 每种实例按图元号的连续段（覆盖层只画热集合的实例；网格逐顶点，不用）。
     runs: [InstRuns; 6],
 }
@@ -2238,7 +2343,7 @@ impl GpuScene {
             _ => Default::default(),
         };
         let mut state_inst_bytes = 0;
-        let state_binds: [wgpu::BindGroup; 6] = match (&state, &data.ids) {
+        let state_binds: [wgpu::BindGroup; INST_KINDS] = match (&state, &data.ids) {
             (Some(st), Some(ids)) => std::array::from_fn(|k| {
                 let b = super::state::inst_buffer(gpu, &ids[k]);
                 state_inst_bytes += b.size();
@@ -2288,11 +2393,11 @@ impl GpuScene {
             bytemuck::cast_slice(&data.trails),
             inst_usage,
         );
-        // 着色文字的字形顶点（不参与动画，只是顶点 buffer）。
+        // 字形顶点（着色文字；动画场景里也是计算着色器的输出，§2.25）。
         let glyphs = buffer(
             "eguichart glyphs",
             bytemuck::cast_slice(&data.glyphs),
-            wgpu::BufferUsages::VERTEX,
+            inst_usage,
         );
         let mesh = buffer(
             "eguichart mesh vertices",
@@ -2912,7 +3017,8 @@ impl GpuScene {
                         _ => pass.set_pipeline(&self.pipelines[kind]),
                     },
                 }
-                if let Some(b) = self.state_binds.get(buf) {
+                // 状态 bind group 按实例种类（字形是第 7 种；阴影、合成、像素场没有 group 2）。
+                if let Some(b) = inst_of(kind).and_then(|i| self.state_binds.get(i)) {
                     pass.set_bind_group(2, b, &[]);
                 }
                 if current == Some(7) && kind != 7 {
