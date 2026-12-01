@@ -505,7 +505,74 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       reopened_worker.fetch('resumed') && reopened_worker.fetch('thread') == thread &&
       reopened_worker.fetch('pending_on_open') == ['user-draft']
 
-    puts 'PASS native NMK manager decisions, document amendment, selective worker resume, review and restart'
+    # Hold the desktop across an amendment. The old holder can close its window before the next K starts.
+    stale = cli(scope,'submit','smoke','Speculative desktop check').fetch('change_id')
+    next_job = cli(scope,'submit','smoke','Verify the next desktop window').fetch('change_id')
+    cli(m,'dispatch',stale,worker,'Prepare to use the desktop')
+    cli(m,'dispatch',next_job,worker,'Prepare the second desktop check')
+    granted = cli(m,'reserve-resource','desktop',reuse,idle_worker)
+    abort 'first worker was not granted desktop' unless granted.fetch('granted')
+    grant = granted.fetch('assignment').fetch('id')
+    received(idle_worker,"[NMK resource desktop granted for #{reuse}")
+    [stale,next_job].each do |job|
+      reservation = cli(m,'reserve-resource','desktop',job,worker)
+      abort 'waiting worker received desktop' if reservation.fetch('granted')
+    end
+    rejected(identity(worker), 'must match', 'release-resource', 'desktop', grant)
+    cli(scope,'amend',stale,'The old desktop check has been replaced')
+    handoff = cli(identity(idle_worker),'release-resource','desktop',grant)
+    abort 'handoff did not skip the old plan' unless handoff.fetch('assignment').fetch('change_id') == next_job
+    received(worker,"[NMK resource desktop granted for #{next_job}")
+    queue = cli(m,'list').fetch('resources').fetch('desktop')
+    abort 'invalid desktop holder' unless queue.map { |entry| entry.fetch('change_id') } == [next_job]
+    rejected(m, 'must match', 'release-resource', 'desktop', grant)
+    cli(identity(worker),'release-resource','desktop',handoff.fetch('assignment').fetch('id'))
+    abort 'released desktop remained held' unless cli(m,'list').fetch('resources').empty?
+
+    # Force multiple messages behind an in-flight manager delivery, then check all socket receipts.
+    hold = Thread.new { cli(scope,'send',manager,'Hold manager delivery for the batch fixture') }
+    gate = File.join(@log,'manager-batch-gate')
+    wait_for('manager delivery gate', 8) { File.exist?(gate) }
+    labels = ['Batch request for sidebar', 'Batch request for search', 'Batch request for keyboard']
+    requests = labels.map { |label| Thread.new { cli(scope,'submit','smoke',label) } }
+    begin
+      wait_for('batch requests recorded before delivery', 8) do
+        records = cli(m,'list').fetch('changes').values
+        labels.all? { |label| records.any? { |record| record.fetch('text') == label } }
+      end
+    ensure
+      FileUtils.rm_f(gate)
+    end
+    abort 'original delivery failed' unless hold.value.fetch('delivered')
+    abort 'batch lost an individual receipt' unless requests.all? { |request| request.value.fetch('delivered') }
+    inputs = provider_events(manager,'messages').map { |line| JSON.parse(line) }
+    batched = inputs.select { |input| labels.any? { |label| input.include?(label) } }
+    abort 'manager received multiple inputs or lost a request' unless batched.size == 1 &&
+      labels.all? { |label| batched.first.include?(label) }
+
+    # Use the exact provider input to exercise selective retirement after the worker acknowledges dispatch.
+    notice = cli(scope,'submit','smoke','Verify retirement of one dispatched request').fetch('change_id')
+    original_notice = provider_events(manager,'messages').map { |line| JSON.parse(line) }.find do |input|
+      input.start_with?("[NMK change #{notice} from ")
+    end
+    abort 'missing delivered initial notice' unless original_notice
+    pending_path = File.join(@log, first_sessions.fetch(manager) + '.pending')
+    retained = [
+      ['user-message','Keep my draft'],
+      ['amendment',"[NMK amendment #{notice}]\nThe source has changed"],
+      ['mixed-batch',"[NMK batch]\n#{original_notice}\n[NMK result c9]\nKeep this evidence"]
+    ]
+    File.write(pending_path, ([['handled-change',original_notice]] + retained).map do |id, text|
+      {id:id, input:[{type:'text', text:text}]}
+    end.to_json)
+    assignment = cli(m,'dispatch',notice,worker,'Run the dedicated smoke')
+    abort 'worker dispatch was not accepted' unless assignment.fetch('delivered')
+    wait_for('manager queued input retired') do
+      pending = JSON.parse(File.read(pending_path)).map { |entry| entry.fetch('id') }
+      pending == retained.map(&:first)
+    end
+
+    puts 'PASS native NMK dispatch, resource handoff, manager batching, review and restart'
 
   ensure
     if $! && images && File.file?(File.join(@captures, 'latest.txt'))

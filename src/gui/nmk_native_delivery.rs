@@ -13,13 +13,32 @@ use tokio::{
     task::JoinHandle,
 };
 
-/// Clear pending input before reopening a Codex session. Example: workflow-only mode removes
-/// a finished worker's stale assignment and leaves its user messages queued.
+/// Select which queued inputs gsdv can retire, e.g. c2 after its initial dispatch.
+pub(crate) enum QueueCleanup {
+    /// Reset a manager before recovery from the workspace ledger.
+    ManagerRecovery,
+    /// Drop previous workflow inputs from a parked worker's session.
+    ParkedWorker,
+    /// Drop the standalone initial request after the manager dispatched plan zero.
+    DispatchedChange {
+        /// Workspace change ID.
+        change: String,
+        /// Originating requirement ID.
+        source: String,
+        /// Original request recorded in the workspace ledger.
+        text: String,
+    },
+}
+
+/// Reminder attached to collaborative inputs, e.g. a workspace change wakes M for one pass.
+const MANAGER_TURN_HINT: &str = "\n\nUse one current registry snapshot to handle these events. Resolve and dispatch everything actionable before checking individual reports. A waiting result, approval, or resource ends your turn. The corresponding notification starts the next turn.";
+
+/// Clear matching provider inputs, e.g. retire c2 without removing its later amendment.
 pub(crate) async fn clear_codex_queue(
     cwd: &Path,
     env: &HashMap<String, String>,
     thread: &str,
-    workflow_only: bool,
+    cleanup: QueueCleanup,
 ) -> anyhow::Result<()> {
     let mut server = Command::new("codex")
         .args(["app-server", "--listen", "stdio://"])
@@ -62,18 +81,15 @@ pub(crate) async fn clear_codex_queue(
             let rows = page["data"]
                 .as_array()
                 .ok_or_else(|| anyhow::anyhow!("Codex returned no queue data"))?;
-            for row in rows
-                .iter()
-                .filter(|row| !workflow_only || worker_workflow_input(row))
-            {
+            for row in rows.iter().filter(|row| cleanup.matches(row)) {
                 let id = row["id"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("Codex queue entry has no ID"))?;
                 stale_ids.push(id.to_owned());
             }
-            // K preserves other inputs, so scan each page before deleting from the same queue.
+            // In selective mode, scan every page before deleting from the same queue.
             cursor = page["nextCursor"].as_str().map(str::to_owned);
-            if !workflow_only || cursor.is_none() {
+            if matches!(&cleanup, QueueCleanup::ManagerRecovery) || cursor.is_none() {
                 break;
             }
         }
@@ -90,6 +106,38 @@ pub(crate) async fn clear_codex_queue(
             )
             .await?;
             request_id += 1;
+        }
+        if matches!(&cleanup, QueueCleanup::DispatchedChange { .. }) {
+            // During a live M turn the provider can also consume queue items. Retire only
+            // the IDs already inspected and leave later submissions for their own dispatch.
+            return Ok(());
+        }
+    }
+}
+
+impl QueueCleanup {
+    /// Identify a removable submission, e.g. a queued c2 amendment is kept after c2 dispatch.
+    fn matches(&self, row: &serde_json::Value) -> bool {
+        match self {
+            Self::ManagerRecovery => true,
+            Self::ParkedWorker => worker_workflow_input(row),
+            Self::DispatchedChange {
+                change,
+                source,
+                text,
+            } => {
+                let Some([item]) = row["input"].as_array().map(Vec::as_slice) else {
+                    return false;
+                };
+                item["type"] == "text"
+                    && item["text"].as_str().is_some_and(|input| {
+                        input.split_once('\n').is_some_and(|(header, body)| {
+                            header.starts_with(&format!("[NMK change {change} from {source}; "))
+                                && header.ends_with(']')
+                                && body.strip_suffix(MANAGER_TURN_HINT) == Some(text.as_str())
+                        })
+                    })
+            }
         }
     }
 }
@@ -109,6 +157,7 @@ fn worker_workflow_input(row: &serde_json::Value) -> bool {
             "[NMK assignment ",
             "[NMK resume ",
             "[NMK message from ",
+            "[NMK resource ",
             "[NMK execution answer ",
             "[NMK answer ",
         ]
@@ -210,13 +259,47 @@ impl NativeDelivery {
         cwd: PathBuf,
         env: HashMap<String, String>,
         paused: watch::Receiver<bool>,
+        manager: bool,
         on_error: impl Fn(String) + Send + 'static,
     ) -> Self {
         let (messages, mut incoming) = mpsc::unbounded_channel::<PendingDelivery>();
         let (address, mut registered) =
             watch::channel::<Option<Result<NativeAddress, String>>>(None);
         let worker = handle.spawn(async move {
-            while let Some(message) = incoming.recv().await {
+            let mut deferred = None;
+            loop {
+                let message = match deferred.take() {
+                    Some(message) => message,
+                    None => match incoming.recv().await {
+                        Some(message) => message,
+                        None => break,
+                    },
+                };
+                let startup_recovery = message.startup_recovery;
+                let mut messages = vec![message];
+                let mut text = messages[0].text.clone();
+                if manager && !startup_recovery {
+                    // A burst of K results and N amendments needs one scheduling pass. Keep
+                    // each original envelope and its receipt so no decision is lost in the batch.
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    while messages.len() < 16
+                        && let Ok(message) = incoming.try_recv()
+                    {
+                        if message.startup_recovery || text.len() + message.text.len() > 24 * 1024 {
+                            deferred = Some(message);
+                            break;
+                        }
+                        text.push_str("\n\n");
+                        text.push_str(&message.text);
+                        messages.push(message);
+                    }
+                    if messages.len() > 1 {
+                        // Live cleanup only recognizes standalone initial requests. A batch
+                        // can contain a newer amendment or result that still needs attention.
+                        text.insert_str(0, "[NMK batch]\n");
+                    }
+                    text.push_str(MANAGER_TURN_HINT);
+                }
                 let deliver = async {
                     anyhow::ensure!(!*paused.borrow(), STORAGE_PAUSED);
                     // SessionStart can race the first peer send. A new address wakes this worker.
@@ -230,16 +313,14 @@ impl NativeDelivery {
                     tokio::time::timeout(Duration::from_secs(15), async {
                         match destination {
                             NativeAddress::Codex(thread) => {
-                                queue_codex(&cwd, &env, &thread, &message.text).await
+                                queue_codex(&cwd, &env, &thread, &text).await
                             }
-                            NativeAddress::Claude(socket) => {
-                                post_claude(&socket, &message.text).await
-                            }
+                            NativeAddress::Claude(socket) => post_claude(&socket, &text).await,
                         }
                     })
                     .await?
                 };
-                let result = if message.startup_recovery {
+                let result = if startup_recovery {
                     // The launch owns this wait and aborts it on Stop, exit, or workspace close.
                     deliver.await
                 } else {
@@ -251,7 +332,9 @@ impl NativeDelivery {
                 if let Err(error) = &result {
                     on_error(error.clone());
                 }
-                message.reply.send_replace(Some(result));
+                for message in messages {
+                    message.reply.send_replace(Some(result.clone()));
+                }
             }
         });
         Self {

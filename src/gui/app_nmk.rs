@@ -3,7 +3,7 @@ use super::*;
 use crate::gui::{
     nmk_canvas::{self, NmkCanvasAction},
     nmk_model::{NmkRequirement, NmkWorkspaceModels},
-    nmk_native_delivery::{NativeAddress, NativeDelivery},
+    nmk_native_delivery::{NativeAddress, NativeDelivery, QueueCleanup, clear_codex_queue},
 };
 
 #[path = "app_nmk_environment.rs"]
@@ -72,7 +72,7 @@ fn queue_manager_recovery(
 ) -> Result<(), String> {
     if !*queued {
         delivery.send_recovery(format!(
-            "[NMK workspace recovery for {manager}]\nRun \"$GSDV_BIN\" nmk list now. Reconcile your changes against the current documents, plans, assignments, results, decisions and reviews. Resolve pending_manager_questions with nmk answer QUESTION TEXT. Resume unfinished current assignments with the original IDs and replan returns or amendments. Keep pending reviews and acceptances as recorded. For each K you own, consider previous work, open commitments, and whether old assumptions would hinder the next task. Rename workers reused for different work with rename-k, and park workers without open assignments that you do not need now with park-k. Apply the same review when workers report during this run. Submit complete work for review and end the turn when waiting for a report or user decision."
+            "[NMK workspace recovery for {manager}]\nRun \"$GSDV_BIN\" nmk list once. Resolve actionable questions, unassigned changes, and ready reviews first. Resume unfinished assignments with their existing IDs, except work waiting for a dependency or a resource. Replan amended or returned work. Reconcile resource holders with the state of their processes and files before handing off access. Reuse compatible workers and park workers with no pending work. End the turn after scheduling. New results, decisions, and changes arrive as messages."
         ))?;
         *queued = true;
     }
@@ -168,6 +168,48 @@ impl GsdvGuiApp {
             live.active_assignments
                 .insert(change.to_owned(), (round, receipt));
         }
+    }
+
+    /// Retire an initial wakeup after confirmed dispatch. Example: an already assigned c2 is skipped.
+    pub(super) fn nmk_retire_dispatched_notice(
+        &self,
+        index: usize,
+        manager: &str,
+        change_id: &str,
+        receipt: crate::gui::nmk_native_delivery::DeliveryReceipt,
+    ) {
+        let workspace = &self.workspaces[index];
+        let state = &workspace.nmk;
+        if state.provider(manager, workspace.agent_kind) != AgentKind::Codex {
+            return;
+        }
+        let Some(thread) = state.session(manager, AgentKind::Codex).map(str::to_owned) else {
+            return;
+        };
+        let change = &state.changes[change_id];
+        let cleanup = QueueCleanup::DispatchedChange {
+            change: change_id.to_owned(),
+            source: change.source_n.clone(),
+            text: change.text.clone(),
+        };
+        let cwd = state
+            .agent_config(manager)
+            .work_dir
+            .clone()
+            .unwrap_or_else(|| workspace.path.clone());
+        let env = self.network_settings.env_vars().into_iter().collect();
+        self.background_runtime.spawn(async move {
+            if receipt.result().await.is_err() {
+                return;
+            }
+            // The change remains in the ledger. If the provider consumed this input
+            // already or cleanup times out, M can still skip it on the next snapshot.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                clear_codex_queue(&cwd, &env, &thread, cleanup),
+            )
+            .await;
+        });
     }
 
     /// Reattach unfinished work with the original instructions. Example: after restart K2 resumes c1 once.
@@ -470,7 +512,7 @@ impl GsdvGuiApp {
         env.insert("GSDV_NMK_ROLE".into(), role.into());
         env.insert("GSDV_NMK_TOKEN".into(), token.clone());
         let mut role_prompt = format!(
-            "Your gsdv workflow role is {role}. Node ID: {id}. Scope: {scope}.\nUse the executable in GSDV_BIN for the gsdv commands below so they address the running version: \"$GSDV_BIN\" nmk list.\n{}",
+            "Your gsdv workflow role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Use the executable in GSDV_BIN for the gsdv commands below so they address this workspace: \"$GSDV_BIN\" nmk list.\n{}",
             include_str!("../../assets/skills/gsdv-wf-view/SKILL.md")
         );
         // An offline N can already own unanswered questions. Supply context on startup without
@@ -525,6 +567,7 @@ impl GsdvGuiApp {
             cwd.clone(),
             env.clone(),
             self.workspace_store_paused.subscribe(),
+            role == "m",
             move |error| {
                 let _ = tx.send(AppEvent::NmkTerminalError(
                     error_path.clone(),
@@ -575,11 +618,15 @@ impl GsdvGuiApp {
                 // its own pending input and deliver the new assignment after registration.
                 let cleanup = tokio::time::timeout(
                     std::time::Duration::from_secs(10),
-                    crate::gui::nmk_native_delivery::clear_codex_queue(
+                    clear_codex_queue(
                         &cwd,
                         &env,
                         session,
-                        discard_parked_worker_messages,
+                        if discard_parked_worker_messages {
+                            QueueCleanup::ParkedWorker
+                        } else {
+                            QueueCleanup::ManagerRecovery
+                        },
                     ),
                 )
                 .await

@@ -42,6 +42,12 @@ if ARGV.first == 'queue'
   thread = ARGV.fetch(ARGV.index('--thread') + 1)
   message = ARGV.find { |arg| arg.start_with?('--message=') }.delete_prefix('--message=')
   abort 'fixture provider rejected the queue request' if File.exist?(File.join(folder, 'reject-queue'))
+  if message.include?('Hold manager delivery for the batch fixture')
+    # Accumulate requests behind this delivery without relying on when their processes launch.
+    gate = File.join(folder, 'manager-batch-gate')
+    File.write(gate, '')
+    sleep 0.02 while File.exist?(gate)
+  end
   prefix = File.read(File.join(folder, thread + '.thread'))
   File.open(prefix + '.messages', 'a') { |file| file.puts message.to_json }
   exit

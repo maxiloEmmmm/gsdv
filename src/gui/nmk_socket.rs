@@ -118,6 +118,22 @@ pub(crate) enum Command {
         /// Assigned worker, or the manager's own work when omitted.
         worker: Option<String>,
     },
+    /// Schedule an assigned worker for an exclusive resource.
+    ReserveResource {
+        /// Workspace-local resource name, e.g. desktop.
+        resource: String,
+        /// Change for which the worker needs the resource.
+        change_id: String,
+        /// Worker assigned by the calling manager.
+        worker: String,
+    },
+    /// Hand off a resource after its current user has finished.
+    ReleaseResource {
+        /// Workspace-local resource name.
+        resource: String,
+        /// Exact reservation ID from the grant.
+        grant: String,
+    },
     /// Report an assigned worker's result to the manager.
     Result {
         /// Change associated with the assignment.
@@ -210,6 +226,8 @@ gsdv nmk park-k WORKER
 gsdv nmk dispatch CHANGE WORKER [TEXT] [--plan PLAN]
 gsdv nmk resume-work CHANGE WORKER
 gsdv nmk wait-for-change CHANGE BLOCKER [WORKER]
+gsdv nmk reserve-resource RESOURCE CHANGE WORKER
+gsdv nmk release-resource RESOURCE GRANT
 gsdv nmk result CHANGE TEXT [--plan PLAN]
 gsdv nmk progress CHANGE TEXT --plan PLAN
 gsdv nmk ready-for-review CHANGE SUMMARY [--plan PLAN]
@@ -316,6 +334,15 @@ fn parse(args: &[&str]) -> Result<Command> {
                 worker: worker.first().map(|worker| (*worker).to_owned()),
             }
         }
+        ["reserve-resource", resource, change_id, worker] => Command::ReserveResource {
+            resource: (*resource).into(),
+            change_id: (*change_id).into(),
+            worker: (*worker).into(),
+        },
+        ["release-resource", resource, grant] => Command::ReleaseResource {
+            resource: (*resource).into(),
+            grant: (*grant).into(),
+        },
         ["result", change_id, text, rest @ ..] => Command::Result {
             change_id: (*change_id).into(),
             text: (*text).into(),

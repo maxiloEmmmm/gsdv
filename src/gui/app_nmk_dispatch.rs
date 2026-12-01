@@ -2,6 +2,8 @@
 
 #[path = "app_nmk_agent_settings.rs"]
 mod agent_settings;
+#[path = "app_nmk_resources.rs"]
+mod resources;
 
 use super::*;
 use crate::gui::nmk_socket::{Command, Reply, Request};
@@ -210,6 +212,14 @@ impl GsdvGuiApp {
                 {
                     return Err("This worker still has an unfinished assignment".into());
                 }
+                if workspace
+                    .nmk
+                    .resources
+                    .values()
+                    .any(|queue| queue.front().is_some_and(|holder| holder.worker == worker))
+                {
+                    return Err("Release this worker's exclusive resource before parking it".into());
+                }
                 workspace.nmk.workers.get_mut(&worker).unwrap().parked = true;
                 if let Some(view) = self.nmk_views.get_mut(&workspace.path)
                     && view.selected.as_deref() == Some(&worker)
@@ -302,6 +312,14 @@ impl GsdvGuiApp {
                         change.progress.remove(&worker);
                     }
                     change.results.remove(&worker);
+                    if round == 0 && !previously_assigned {
+                        self.nmk_retire_dispatched_notice(
+                            index,
+                            actor,
+                            &change_id,
+                            receipt.clone(),
+                        );
+                    }
                     self.nmk_track_assignment(index, &worker, &change_id, round, receipt);
                     self.mark_nmk_topology_dirty(index);
                 }
@@ -356,6 +374,14 @@ impl GsdvGuiApp {
                     self.mark_nmk_topology_dirty(index);
                 }
                 Ok(json!({"change_id":change_id,"prerequisite":blocker,"waiting":waiting}))
+            }
+            Command::ReserveResource {
+                resource,
+                change_id,
+                worker,
+            } => self.reserve_nmk_resource(index, actor, &resource, &change_id, &worker),
+            Command::ReleaseResource { resource, grant } => {
+                self.release_nmk_resource(index, actor, &resource, &grant)
             }
             Command::Result {
                 change_id,
@@ -658,6 +684,7 @@ impl GsdvGuiApp {
             .collect();
         json!({"agent_id":actor, "requirements":requirements, "managers":state.managers,
             "workers":state.workers, "running_workers":running_workers, "changes":state.changes, "plans":plans,
+            "resources":state.resources,
             "decisions":state.decisions, "pending_decisions":pending_decisions,
             "manager_questions":manager_questions, "pending_manager_questions":pending_manager_questions,
             "storage_paused":*self.workspace_store_paused.borrow(),

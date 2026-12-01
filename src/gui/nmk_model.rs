@@ -8,7 +8,7 @@ use super::workflow::{
 };
 pub(crate) use nmk_agent_config::{NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// A projected workflow node, e.g. a nested step remains a requirement when its parent collapses.
@@ -488,6 +488,9 @@ pub(crate) struct NmkState {
     /// Internal execution questions, keyed by stable ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub manager_questions: BTreeMap<String, NmkManagerQuestion>,
+    /// Exclusive workspace resources. The first entry owns the resource.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: BTreeMap<String, VecDeque<NmkResourceAssignment>>,
     /// User confirmation remains pending after the environment becomes writable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_pause: Option<NmkEnvironmentPause>,
@@ -514,6 +517,7 @@ impl Default for NmkState {
             changes: Default::default(),
             decisions: Default::default(),
             manager_questions: Default::default(),
+            resources: Default::default(),
             environment_pause: None,
             agent_configs: Default::default(),
             providers: Default::default(),
@@ -521,6 +525,19 @@ impl Default for NmkState {
             inactive_codex_sessions: Default::default(),
         }
     }
+}
+
+/// An assignment's place in an exclusive resource queue, e.g. c2 plan 1 on K3.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkResourceAssignment {
+    /// Unique reservation ID used to reject delayed releases after a handoff.
+    pub id: String,
+    /// Change for which access is needed.
+    pub change_id: String,
+    /// Assigned worker entitled to use the resource when it reaches the front.
+    pub worker: String,
+    /// Plan that requested access.
+    pub plan: u64,
 }
 
 /// Return the next unused ID in a domain, e.g. m1, m2 -> m3.
