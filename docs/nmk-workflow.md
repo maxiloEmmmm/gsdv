@@ -58,13 +58,13 @@ M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问
 
 工作区是 git 仓库时（`GSDV_NMK_WORKTREES=0` 可关闭），派工前 gsdv 用临时 index 为共享目录的当前工作树（含未提交和未跟踪、不含忽略文件）生成快照提交，不动用户的 HEAD 和 index。快照之间串成链，引用保存在 `refs/gsdv-nmk/snapshot`。
 
-- K 的 worktree 位于 `<store 目录>/nmk/<工作区哈希>/worktrees/kN`（默认 `~/.gsdv/nmk/…`），分离 HEAD，不建分支。K 的进程在其中启动，`CARGO_TARGET_DIR` 指向同级 `build/kN`，各 K 互不争锁。
+- K 的 worktree 位于 `<store 目录>/nmk/<工作区哈希>/worktrees/kN`（默认 `~/.gsdv/nmk/…`），分离 HEAD，不建分支。K 的进程在其中启动，`CARGO_TARGET_DIR` 指向同级 `build/kN`，各 K 互不争锁。新建缓存时，macOS 上先用 `cp -cRp` 把共享目录（或仓库根）`target/` 下已有的 `debug/`、`release/` 以 APFS clone 种子化（保留 mtime，避免全量重编），完成后 K 才启动；失败或非 macOS 时用空目录。
 - K `result` 时 gsdv 提交 worktree，按结果到达顺序逐个合入：`git apply --check` 通过才写入共享目录。冲突时把最新快照合并进该 K 的 worktree，清掉结果并把冲突退回该 K；留有冲突标记的结果不会合入。
 - 同时存在的 worktree 上限 `GSDV_NMK_MAX_WORKTREES`（默认 6）。超限时回收空闲 K 的 worktree，都在忙时该 K 用共享目录。K 停放时删除其 worktree 和构建缓存。
 
 ## 环境护栏
 
-- 后台每 `GSDV_NMK_TICK_MS`（默认 5000）检查一次各 NMK 工作区所在卷的剩余空间，低于 `GSDV_NMK_MIN_FREE_MB`（默认 3072）时自动 `environment_pause`。快照写盘、provider 投递、worktree 和合并的写失败只要是磁盘满，也同样暂停。暂停会停掉该工作区所有 agent，恢复由用户在 M 标签确认。
+- 后台每 `GSDV_NMK_TICK_MS`（默认 5000）检查一次各 NMK 工作区所在卷的剩余空间，低于 `GSDV_NMK_MIN_FREE_MB`（默认 8192）时自动 `environment_pause`。快照写盘、provider 投递、worktree 和合并的写失败只要是磁盘满，也同样暂停。暂停会停掉该工作区所有 agent，恢复由用户在 M 标签确认。
 - 任一 NMK agent 忙时 gsdv 持有一个 `caffeinate -d -i -s -w <gsdv pid>`，全部空闲时释放。
 
 ## 命令（新旧对照）

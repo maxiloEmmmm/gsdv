@@ -78,6 +78,9 @@ impl GsdvGuiApp {
                 let subdir = path.strip_prefix(&repo).unwrap_or(Path::new("")).to_owned();
                 let snapshot = nmk_worktree::snapshot(&repo, &dir).await?;
                 let tree = nmk_worktree::prepare(&repo, &dir, &worker, &snapshot, &subdir).await?;
+                // Awaited here: the K starts (and compiles) only after its cache is seeded.
+                let sources = [path.clone(), repo.clone()];
+                nmk_worktree::seed_build(&sources, &nmk_worktree::build_dir(&dir, &worker)).await;
                 Ok(Some((repo, tree)))
             }
             .await

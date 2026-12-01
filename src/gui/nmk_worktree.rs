@@ -262,6 +262,60 @@ pub(crate) async fn remove(repo: &Path, dir: &Path, worker: &str) -> Result<()> 
     Ok(())
 }
 
+/// Seed a new K's build cache from the shared checkout so its first build is warm.
+/// Example: /ws/target/{debug,release} -> <dir>/build/k2/{debug,release} as APFS clones.
+/// Only runs when the cache does not exist yet; any failure leaves an empty cache.
+pub(crate) async fn seed_build(sources: &[PathBuf], build: &Path) {
+    if build.exists() {
+        return;
+    }
+    let seeded = async {
+        tokio::fs::create_dir_all(build).await?;
+        // macOS only: `cp -c` clones without copying data; elsewhere a cold cache is cheaper.
+        if !cfg!(target_os = "macos") {
+            return anyhow::Ok(());
+        }
+        let Some(target) = sources
+            .iter()
+            .map(|root| root.join("target"))
+            .find(|target| target.is_dir())
+        else {
+            return Ok(());
+        };
+        // Skip doc/ and the rest: only compiled profiles help the next build.
+        for profile in ["debug", "release"] {
+            let src = target.join(profile);
+            if !src.is_dir() {
+                continue;
+            }
+            // -p keeps mtimes; without it cargo sees every artifact as stale and rebuilds all.
+            let output = tokio::process::Command::new("cp")
+                .arg("-cRp")
+                .arg(&src)
+                .arg(build.join(profile))
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "cp {}: {}",
+                src.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = seeded {
+        log::warn!(
+            "NMK build cache seed for {} failed: {error:#}",
+            build.display()
+        );
+        let _ = tokio::fs::remove_dir_all(build).await;
+        let _ = tokio::fs::create_dir_all(build).await;
+    }
+}
+
 /// Per-worker build cache directory, e.g. k2 -> <dir>/build/k2 (used as CARGO_TARGET_DIR).
 pub(crate) fn build_dir(dir: &Path, worker: &str) -> PathBuf {
     dir.join("build").join(worker)

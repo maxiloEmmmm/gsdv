@@ -108,6 +108,13 @@ begin
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
   File.write(@workspace + '/shared.txt', "line one\n")
+  # Shared build output that a new K's cache is cloned from (debug/ only, never doc/).
+  File.write(@workspace + '/.gitignore', "target/\n")
+  FileUtils.mkdir_p([@workspace + '/target/debug/deps', @workspace + '/target/doc'])
+  File.write(@workspace + '/target/debug/deps/libwarm.rlib', 'warm')
+  File.write(@workspace + '/target/doc/index.html', 'doc')
+  @warm_mtime = Time.at(1_700_000_000)
+  File.utime(@warm_mtime, @warm_mtime, @workspace + '/target/debug/deps/libwarm.rlib')
   git(@workspace, 'init', '-q')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
@@ -186,6 +193,11 @@ begin
   k2 = identity('k2')
   tree = until_true('k2 worktree not saved') { registry.dig('worktrees', 'k2', 'path') }
   abort "k2 did not start in its worktree: #{k2['cwd']} vs #{tree}" unless tree && k2.fetch('cwd') == tree
+  # The cache is seeded before k2 starts: debug/ cloned with its mtime, doc/ left out.
+  build = File.join(File.dirname(File.dirname(tree)), 'build', 'k2')
+  warm = File.join(build, 'debug', 'deps', 'libwarm.rlib')
+  abort "k2 build cache not seeded: #{build}" unless File.file?(warm) && File.mtime(warm) == @warm_mtime
+  abort 'doc/ was cloned into the build cache' if File.exist?(File.join(build, 'doc'))
   received('k2', 'Implement feature A')
   abort 'await did not register' unless cli(m1, 'await', c2).fetch('awaiting')
   File.write(File.join(tree, 'feature.txt'), "feature A\n")
@@ -194,7 +206,9 @@ begin
   until_true('feature.txt was not merged') { File.exist?(File.join(@workspace, 'feature.txt')) }
   until_true('merge status missing') { registry.dig('changes', c2, 'merges', 'k2').then { |s| s.is_a?(Hash) && s.key?('merged') } }
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
-  puts 'PASS show limit, await wake, per-K worktree and in-order merge into the shared checkout'
+  puts 'PASS show limit, await wake, per-K worktree with a seeded build cache, in-order merge'
+  # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
+  exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 
   # 5. Deterministic review: k1 alone with complete evidence -> straight to N; M is not woken.
   quiet('m1') do

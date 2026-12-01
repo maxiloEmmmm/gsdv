@@ -5,8 +5,8 @@
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::watch;
 
-/// Default free-space floor before NMK pauses, e.g. 3 GiB.
-const DEFAULT_MIN_FREE_MB: u64 = 3 * 1024;
+/// Default free-space floor before NMK pauses, e.g. 8 GiB.
+const DEFAULT_MIN_FREE_MB: u64 = 8 * 1024;
 /// Default probe cadence, e.g. one report every five seconds.
 const DEFAULT_TICK_MS: u64 = 5_000;
 
