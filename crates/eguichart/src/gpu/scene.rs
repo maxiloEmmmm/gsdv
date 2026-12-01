@@ -581,10 +581,10 @@ pub struct GpuSceneData {
 }
 
 impl GpuSceneData {
-    /// 有像素场、效果组或着色文字（层缓存 / 效果图集 / 字形按普通状态画好，GPU 交互状态改不到它们：
-    /// 这张图烘焙状态，状态变化时重建场景）。
+    /// 有像素场或效果组（层缓存 / 效果图集按普通状态画好，GPU 交互状态改不到它们：这张图烘焙状态，状态变化时
+    /// 重建场景）。字形逐顶点带图元号（第 7 种实例，`glyphs.wgsl` 按状态改颜色 / 隐藏，§2.25），不再烘焙。
     pub fn bakes_state(&self) -> bool {
-        !self.fields.is_empty() || self.fx.has_any() || !self.glyphs.is_empty()
+        !self.fields.is_empty() || self.fx.has_any()
     }
 
     /// 点实例数。
@@ -2952,17 +2952,16 @@ impl GpuScene {
                 continue;
             }
             if let Some(h) = hot {
+                // 网格与字形逐顶点、不按热区间裁：整段画，状态着色器把不在热集合的顶点移出裁剪体。
                 let skip = match &item.draw {
-                    Draw::Mesh(_) => false,
+                    Draw::Mesh(_) | Draw::Glyphs(_) => false,
                     Draw::Points(r)
                     | Draw::PaintedPoints(r)
                     | Draw::Segments(r)
                     | Draw::Rects(r)
                     | Draw::Sectors(r)
                     | Draw::Trails(r) => h.clip(item.draw.buf(), r).next().is_none(),
-                    Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) | Draw::Glyphs(_) => {
-                        true
-                    }
+                    Draw::Shadows(_) | Draw::Composite(_) | Draw::Field(_) => true,
                 };
                 if skip {
                     continue;
