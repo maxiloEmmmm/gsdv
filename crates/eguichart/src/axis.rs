@@ -226,6 +226,31 @@ fn label_box(at: Pos2, size: Vec2, normal: Vec2, rotate: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
+/// 斜放的线性轴（极坐标 / 雷达的径向轴）的标签框：@antv/component `getLabelStyle` 只在标签方向
+/// 取整后正好是 0° / 90° / 180° / 270° 时按方向对齐（start / end / top / bottom），其余角度
+/// 文字居中在 `at` 上（textAlign center、baseline middle）。斜轴若照横竖轴的规则贴边对齐，
+/// 标签整体偏到轴的一侧，离刻度远、跟 G2 错开半个字。
+///
+/// 例：`radial_label_box((50, 50), (20, 10), (−1, 1e-17))` -> 右端贴 (50, 50)、竖直居中；
+/// `radial_label_box((50, 50), (20, 10), (−0.31, −0.95))` -> 中心在 (50, 50)。
+fn radial_label_box(at: Pos2, size: Vec2, normal: Vec2) -> Rect {
+    let deg = (normal
+        .y
+        .atan2(normal.x)
+        .to_degrees()
+        .rem_euclid(360.0)
+        .round() as i32)
+        % 360;
+    match deg {
+        // 取整后正好横竖：用整的方向，免得 1e-17 的 y 分量把右对齐判成顶对齐。
+        0 | 90 | 180 | 270 => {
+            let r = (deg as f32).to_radians();
+            label_box(at, size, vec2(r.cos().round(), r.sin().round()), 0.0)
+        }
+        _ => Rect::from_center_size(at, size),
+    }
+}
+
 /// 等步长隐藏重叠标签（@antv/component overlap `hide`；步长由 [`vizcomp::axis::hide_stride`] 算）。
 ///
 /// 示例：三个相邻相撞的横轴标签 -> 留第 1、3 个。
@@ -408,8 +433,15 @@ pub fn finish_radius(
     }
     c.line = vec![start, end];
     let dir = (end - start).normalized();
-    // 标签在轴线左侧（G2 labelDirection positive，竖直轴时文字在左边）。
-    let normal = vec2(-dir.y, dir.x) * if dir.y < 0.0 { 1.0 } else { -1.0 };
+    // 雷达轴（G2 axisRadar）从外圈指向圆心（`startPos` 是外端），标签在 `labelDirection:
+    // positive` 一侧：切向 (−dir) 逆时针转 90° = (dir.y, −dir.x)。竖直向上的轴文字在左边，
+    // 向右偏上的轴（第二维）文字在轴线上方——按 dir.y 翻成固定一侧会让一半维度的标签落到
+    // 轴的另一边。polar / radial 的径向轴（axisY、axisLinear）G2 的文字在轴线右 / 上侧，保持原样。
+    let normal = if radar.is_some() {
+        vec2(dir.y, -dir.x)
+    } else {
+        vec2(-dir.y, dir.x) * if dir.y < 0.0 { 1.0 } else { -1.0 }
+    };
     let tl = tick_len(c);
     let spacing = num(&c.style, "labelSpacing", 4.0) as f32;
     let gridpoly = c.style.get("gridConnect").str() == Some("line");
@@ -418,7 +450,11 @@ pub fn finish_radius(
         let q = at(t, 0.0);
         let (w, h) = m.size(&label, fs, false);
         let lp = q + normal * (tl + spacing);
-        let bbox = label_box(lp, vec2(w, h), normal, 0.0);
+        let bbox = if radar.is_some() {
+            radial_label_box(lp, vec2(w, h), normal)
+        } else {
+            label_box(lp, vec2(w, h), normal, 0.0)
+        };
         // 同心网格：沿角度一圈。
         let grid: Vec<Pos2> = if let Some((_, n)) = radar.filter(|_| gridpoly) {
             // 雷达：网格多边形经过每个维度（从本轴的角度起绕一圈）。
