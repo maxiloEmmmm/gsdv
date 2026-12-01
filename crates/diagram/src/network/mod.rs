@@ -81,6 +81,8 @@ pub struct NetNode {
     pub paint: Paint,
     /// 标签。
     pub label: Option<NetLabel>,
+    /// 图标文字（G6 `iconText`）：画在节点正中，与标签无关。
+    pub icon: Option<NetLabel>,
     /// 圆环节点的分段（值, 颜色），按顺序从正上方顺时针排；空表示只画圆环。
     pub donut: Vec<(f64, Rgb)>,
 }

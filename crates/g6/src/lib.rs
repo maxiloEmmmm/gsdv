@@ -1,0 +1,31 @@
+//! g6：AntV G6 v5 的前端——把 G6 的 options JSON 解析成 `diagram` 的节点-边图模型
+//! （[`diagram::network::Network`]），布局与绘制交给 `diagram` / `graphlayout` / 画家。
+//!
+//! ```text
+//! options JSON ──parse──▶ Parsed { diagram: Network, warnings }
+//!     ──diagram::layout / diagram::term::TermDiagram / diagram::egui::layout──▶ vizshape Geometry
+//! ```
+//!
+//! - 支持的选项、映射与偏离见 `docs/g6-design.md` 与 crate 的 README。
+//! - 回调写成表达式（`{"expr": "d.data.cluster === 'a' ? 'red' : 'blue'"}`，`d` 是元素数据，
+//!   `i` 是下标），语言同 ```chart 块（`termchart::expr`）。JS 源码回调（`{"__fn": …}`）不执行，警告后用默认值。
+//! - 不可信输入：源码大小、节点 / 边 / combo 数、combo 嵌套深度、标签长度都有上限（[`Limits`]）；
+//!   不认识或不支持的选项给出警告并降级，不会 panic。
+//!
+//! 示例：`g6::parse(r#"{"data":{"nodes":[{"id":"a"},{"id":"b"}],"edges":[{"source":"a","target":"b"}]}}"#)`
+//! -> 两个节点、一条边的 `Parsed`（没有布局与坐标时按网格排，带一条警告）。
+
+mod color;
+mod combo;
+mod edge;
+mod layout;
+mod limits;
+mod node;
+mod parse;
+mod style;
+mod theme;
+mod value;
+mod warn;
+
+pub use limits::Limits;
+pub use parse::{parse, parse_with};

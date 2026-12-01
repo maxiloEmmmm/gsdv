@@ -468,6 +468,19 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
                 role: Role::Node(i),
             });
         }
+        if let Some(icon) = &n.icon
+            && let Some(m) = measure(icon, metrics, u)
+        {
+            texts.push(Prim::Text {
+                rect: u.snap(around(node_rects[i], m.size, Placement::Center, (0.0, 0.0))),
+                label: m.label,
+                align: Align::Center,
+                font: m.font,
+                color: icon.color,
+                background: false,
+                role: Role::Node(i),
+            });
+        }
     }
     prims.extend(texts);
 

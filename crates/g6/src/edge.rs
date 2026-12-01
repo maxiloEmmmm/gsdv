@@ -1,0 +1,249 @@
+//! 边：类型 → 路径种类，合并后的样式 → 描边、箭头、标签、控制点。
+
+use crate::node::{dashed, label, warn_unknown};
+use crate::style::Ctx;
+use crate::theme::Kind;
+use crate::value::{Datum, num, text, truthy};
+use diagram::diag::WarningKind;
+use diagram::network::{EdgeKind, NetEdge};
+use serde_json::{Map, Value};
+use vizshape::geom::{LineKind, Marker, Stroke};
+
+/// 可以安全忽略的边样式。
+const SILENT: &[&str] = &[
+    "cursor",
+    "zIndex",
+    "pointerEvents",
+    "isBillboard",
+    "labelIsBillboard",
+    "labelAutoRotate",
+    "labelTextBaseline",
+    "labelTextAlign",
+    "labelFontFamily",
+    "labelLineHeight",
+    "labelPadding",
+    "labelOpacity",
+    "labelBackgroundFill",
+    "labelBackgroundOpacity",
+    "labelBackgroundRadius",
+    "labelBackgroundPadding",
+    "labelBackgroundStroke",
+    "labelBackgroundLineWidth",
+    "labelMaxWidth",
+    "labelWordWrap",
+    "labelMaxLines",
+    "labelTextOverflow",
+    "labelCursor",
+    "labelZIndex",
+    "increasedLineWidthForHitTesting",
+    "strokeOpacity",
+    "opacity",
+    "lineJoin",
+    "lineCap",
+    "startArrowOffset",
+    "endArrowOffset",
+    "endArrowFill",
+    "startArrowFill",
+    "endArrowStroke",
+    "startArrowStroke",
+    "endArrowLineWidth",
+    "startArrowLineWidth",
+    "endArrowOpacity",
+    "startArrowOpacity",
+    "endArrowLineDash",
+    "startArrowLineDash",
+    "endArrowLineJoin",
+    "startArrowLineJoin",
+    "endArrowTransformOrigin",
+    "startArrowTransformOrigin",
+    "shadowColor",
+    "shadowBlur",
+    "shadowOffsetX",
+    "shadowOffsetY",
+    "lineDashOffset",
+    "label",
+    "halo",
+    "badge",
+    "loop",
+    "loopPlacement",
+    "loopDist",
+    "loopClockwise",
+    "loopLineWidth",
+    "sourcePort",
+    "targetPort",
+    "sourceNode",
+    "targetNode",
+    "visibility",
+    "states",
+    "fill",
+    "fillOpacity",
+    "transform",
+    "class",
+    "endArrowSize",
+    "startArrowSize",
+    "labelFillOpacity",
+];
+
+/// 用到的样式键。
+const USED: &[&str] = &[
+    "stroke",
+    "lineWidth",
+    "lineDash",
+    "endArrow",
+    "startArrow",
+    "endArrowType",
+    "startArrowType",
+    "labelText",
+    "labelPlacement",
+    "labelOffsetX",
+    "labelOffsetY",
+    "labelFontSize",
+    "labelFontWeight",
+    "labelFill",
+    "labelBackground",
+    "curveOffset",
+    "curvePosition",
+    "controlPoints",
+    "controlPoint",
+    "radius",
+    "router",
+];
+
+/// 箭头类型 → 线端标记。示例：`"vee"` -> `Arrow`；`"simple"` -> `OpenArrow`；`"rect"` -> `Square`。
+fn marker(ctx: &mut Ctx, on: bool, ty: Option<String>) -> Marker {
+    if !on {
+        return Marker::None;
+    }
+    match ty.as_deref() {
+        None | Some("triangle" | "vee" | "triangleRect") => Marker::Arrow,
+        Some("simple") => Marker::OpenArrow,
+        Some("circle") => Marker::Circle,
+        Some("diamond") => Marker::Diamond,
+        Some("rect") => Marker::Square,
+        Some(other) => {
+            ctx.eval.warnings.push(
+                WarningKind::Degraded,
+                format!("arrow type `{other}` is not supported; drawn as a triangle"),
+            );
+            Marker::Arrow
+        }
+    }
+}
+
+/// 一对数（`curvePosition` / `curveOffset`）：数字 `v` 按 G6 展开（位置 → `[v, 1-v]`，偏移 → `[v, -v]`）。
+///
+/// 示例：位置 `0.3` -> `(0.3, 0.7)`；偏移 `20` -> `(20, -20)`；`[1, 2]` -> `(1, 2)`。
+fn pair(v: Option<&Value>, default: (f64, f64), offset: bool) -> (f64, f64) {
+    match v {
+        Some(Value::Array(a)) => (
+            a.first().and_then(num).unwrap_or(default.0),
+            a.get(1).and_then(num).unwrap_or(default.1),
+        ),
+        Some(v) => match num(v) {
+            Some(x) if offset => (x, -x),
+            Some(x) => (x, 1.0 - x),
+            None => default,
+        },
+        None => default,
+    }
+}
+
+/// 点：`[x, y]` 或 `{x, y}`。示例：`[1, 2]` -> `(1, 2)`。
+fn point(v: &Value) -> Option<(f64, f64)> {
+    match v {
+        Value::Array(a) => Some((a.first().and_then(num)?, a.get(1).and_then(num)?)),
+        Value::Object(o) => Some((o.get("x").and_then(num)?, o.get("y").and_then(num)?)),
+        _ => None,
+    }
+}
+
+/// 解析一条边（端点下标由调用方填）。示例：`{type: cubic}` -> `Cubic { (0.5,0.5), (20,-20) }`。
+pub fn edge(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usize) -> NetEdge {
+    let ty = ctx.element_type(Kind::Edge, datum);
+    let m: Map<String, Value> = ctx.style(Kind::Edge, datum, palette);
+    let kind = match ty.as_str() {
+        "line" => EdgeKind::Line,
+        "polyline" => EdgeKind::Polyline {
+            radius: m.get("radius").and_then(num).unwrap_or(0.0).max(0.0),
+        },
+        "cubic" | "cubic-radial" => {
+            if ty == "cubic-radial" {
+                ctx.eval.warnings.push(
+                    WarningKind::Degraded,
+                    "edge type `cubic-radial` is drawn as `cubic`",
+                );
+            }
+            EdgeKind::Cubic {
+                position: pair(m.get("curvePosition"), (0.5, 0.5), false),
+                offset: pair(m.get("curveOffset"), (20.0, -20.0), true),
+            }
+        }
+        "cubic-horizontal" => EdgeKind::CubicHorizontal {
+            position: pair(m.get("curvePosition"), (0.5, 0.5), false),
+            offset: pair(m.get("curveOffset"), (0.0, 0.0), true),
+        },
+        "cubic-vertical" => EdgeKind::CubicVertical {
+            position: pair(m.get("curvePosition"), (0.5, 0.5), false),
+            offset: pair(m.get("curveOffset"), (0.0, 0.0), true),
+        },
+        "quadratic" => EdgeKind::Quadratic {
+            position: m.get("curvePosition").and_then(num).unwrap_or(0.5),
+            offset: m.get("curveOffset").and_then(num).unwrap_or(30.0),
+        },
+        other => {
+            ctx.eval.warnings.push(
+                WarningKind::Degraded,
+                format!("edge type `{other}` is not supported; drawn as a line"),
+            );
+            EdgeKind::Line
+        }
+    };
+    if m.get("router").is_some_and(truthy) {
+        ctx.eval.warnings.push(
+            WarningKind::Degraded,
+            "polyline `router` (orthogonal routing) is not supported; edges go through the control points",
+        );
+    }
+    if m.get("sourcePort").is_some_and(truthy) || m.get("targetPort").is_some_and(truthy) {
+        ctx.eval.warnings.push(
+            WarningKind::Ignored,
+            "edge ports are not supported; edges connect to the outline",
+        );
+    }
+    warn_unknown(ctx, Kind::Edge, &m, USED, SILENT);
+    let width = m
+        .get("lineWidth")
+        .and_then(num)
+        .unwrap_or(1.0)
+        .clamp(0.0, 100.0);
+    let stroke = Stroke {
+        kind: if width <= 0.0 {
+            LineKind::Invisible
+        } else if m.get("lineDash").is_some_and(dashed) {
+            LineKind::Dotted
+        } else {
+            LineKind::Solid
+        },
+        color: ctx.color(&m, "stroke", "strokeOpacity"),
+        width: Some(width as f32),
+    };
+    let end_ty = m.get("endArrowType").and_then(text);
+    let start_ty = m.get("startArrowType").and_then(text);
+    let end = marker(ctx, m.get("endArrow").is_some_and(truthy), end_ty);
+    let start = marker(ctx, m.get("startArrow").is_some_and(truthy), start_ty);
+    let control_points = match (m.get("controlPoints"), m.get("controlPoint")) {
+        (Some(Value::Array(a)), _) => a.iter().take(1000).filter_map(point).collect(),
+        (_, Some(p)) => point(p).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    NetEdge {
+        source: 0,
+        target: 0,
+        kind,
+        stroke,
+        start,
+        end,
+        label: label(ctx, &m, Kind::Edge, 200.0, max_chars),
+        control_points,
+    }
+}
