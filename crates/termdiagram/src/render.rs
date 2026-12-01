@@ -82,6 +82,19 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
         Prim::Path { .. } => 1,
         Prim::Text { .. } => 2,
     };
+    // 节点标签所在的格子也不画盲文点：文字最后画、会盖住点，但词之间的空格与字旁的半格会留下点，
+    // 斜线从标签中间穿过时读不清。
+    for p in &geom.prims {
+        if let Prim::Text {
+            rect,
+            role: vizshape::geom::Role::Node(_),
+            ..
+        } = p
+        {
+            let r = CellRect::from(rect);
+            g.block(r.x, r.y, r.w, r.h);
+        }
+    }
     for prim in (0..3).flat_map(|k| geom.prims.iter().filter(move |p| pass(p) == k)) {
         match prim {
             Prim::Shape {

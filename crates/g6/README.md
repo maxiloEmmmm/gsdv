@@ -17,15 +17,16 @@ let text = term.render(100)?.grid.to_plain();
 // GUI：diagram::egui::layout(&parsed, Some(ctx), &style) -> Geometry -> eguidiagram::paint
 ```
 
-## 支持（P1 + P2）
+## 支持（P1–P3）
 
-- `data`：`nodes` / `edges` / `combos`，元素的 `id`、`data`、`style`、`combo`、`type`、`states`。
+- `data`：`nodes` / `edges` / `combos`，元素的 `id`、`data`、`style`、`combo`、`type`、`states`；
+  也可以是一棵树（`{id, children: [...]}`），按 G6 `treeToGraphData` 展开。
 - `node` / `edge` / `combo`：`type`、`style`（静态值或 `{"expr": "…"}` 回调，`d` = 元素数据、`i` = 下标；
-  `[a, b]` 数组字面量逐项求值）、`state`、`palette`（命名 / 数组 / `{type: group|value, field, color, invert}`）。
+  结果是数组的表达式逐项求值：`[a, b]`、`d.style.size || [50, 20]`；数组按 JS 当真值，`d.children.length`）、`state`、`palette`（命名 / 数组 / `{type: group|value, field, color, invert}`）。
 - 节点：circle、rect（`radius` → 圆角）、ellipse、diamond、triangle（四个方向）、star、hexagon、donut
   （`donuts` 分段）；image / html 降级成框（html 只留文字）。标签九宫格位置、偏移、字号、粗细、颜色与
   透明度、背景、`labelWordWrap`；`iconText`；`halo`（选中 / 激活）。
-- 边：line、polyline（`radius`、`controlPoints`）、cubic、cubic-horizontal、cubic-vertical、quadratic
+- 边：line、polyline（`radius`、`controlPoints`）、cubic、cubic-horizontal、cubic-vertical、cubic-radial、quadratic
   （`curvePosition` / `curveOffset` / 控制点）、自环；箭头 triangle / vee / simple / circle / diamond / rect；
   标签 start / center / end / 比例。
 - 连接桩：节点 `ports`（`placement` 名字或比例、`r` / `portR`、`linkToCenter`），边 `sourcePort` / `targetPort`，
@@ -33,7 +34,9 @@ let text = term.render(100)?.grid.to_plain();
 - combo：circle、rect，`padding`，嵌套；边可以连到 combo；`collapsed` 的 combo 画成带数量标记的节点
   （后代不画、边改连到它），空 combo 画成节点。
 - 布局：grid、circular、concentric、radial、dagre、antv-dagre；力导向族 force、d3-force、fruchterman、
-  force-atlas2，mds，combo-combined；布局数组是流水线（如 `[mds, force]`）。力导向固定种子、可重复，迭代按大小
+  force-atlas2（G6 force 的 `centripetalOptions` / `leafCluster`），mds，combo-combined；布局数组是流水线
+  （如 `[mds, force]`）；树布局 compact-box、dendrogram、indented、mindmap（方向 LR / RL / TB / BT / H / V、
+  `getSide` 分树、径向，盒子与间距可回调），fishbone（鱼刺带拐点），snake。力导向固定种子、可重复，迭代按大小
   封顶；有 combo 时成员拉向 combo 中心、combo 之间去重叠。见设计文档的映射表与偏离。没有布局时用数据坐标，
   也没有坐标时排成网格（警告）。
 - `width` / `height`（布局视口）、`autoFit`、`padding`、`theme: light | dark`、`background`。

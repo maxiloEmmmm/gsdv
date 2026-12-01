@@ -10,6 +10,8 @@
 //! - 力导向族（P2，固定种子、迭代按大小封顶）：d3-force 1000 节点 / 2000 边 < 150ms；fruchterman 500 节点 < 150ms；
 //!   force-atlas2 1000 节点 < 200ms；G6 force 1000 节点 < 200ms；mds 2000 节点 < 100ms；combo-combined 1000 节点
 //!   （20 个 combo）< 200ms；终端渲染一张 500 节点的 force 图（五档都放不下，布局只跑一次）< 250ms。
+//! - 树布局（P3）：compact-box / dendrogram / indented / mindmap / fishbone / snake 在 5000 个节点的随机树
+//!   与 5000 层的链上各 < 50ms。
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
 use std::time::{Duration, Instant};
@@ -297,4 +299,92 @@ fn term_force_500_nodes_under_250ms() {
     });
     eprintln!("term force 500 nodes (5 attempts): {dt:?}");
     assert!(dt < Duration::from_millis(250), "term force: {dt:?}");
+}
+
+/// `n` 个 32×32 节点的随机树（节点 i 的父节点在 `[0, i)` 里随机）；`chain` 时是一条链（最深的情形）。
+fn tree(n: usize, chain: bool) -> Graph {
+    let mut rng = Lcg(5);
+    Graph {
+        nodes: vec![
+            Node {
+                width: 32.0,
+                height: 32.0,
+                cluster: None
+            };
+            n
+        ],
+        edges: (1..n)
+            .map(|i| {
+                let p = if chain {
+                    i - 1
+                } else {
+                    rng.next(i as u64) as usize
+                };
+                Edge::new(p, i)
+            })
+            .collect(),
+        clusters: Vec::new(),
+    }
+}
+
+/// P3：树布局 5000 个节点 < 50ms（随机树与 5000 层的链各一次，中位数）。
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn tree_layouts_5000_nodes_under_50ms() {
+    use graphlayout::{FishboneLayout, Param, SnakeLayout, TreeDirection, TreeKind, TreeLayout};
+    let boxed = |kind: TreeKind, direction: TreeDirection, radial: bool| -> Box<dyn Layout> {
+        Box::new(TreeLayout {
+            kind,
+            direction,
+            width: Param::Const(32.0),
+            height: Param::Const(32.0),
+            hgap: Param::Const(40.0),
+            vgap: Param::Const(8.0),
+            radial,
+            ..TreeLayout::default()
+        })
+    };
+    let dendro = TreeKind::Dendrogram {
+        node_sep: 20.0,
+        rank_sep: 100.0,
+        sub_tree_sep: 10.0,
+    };
+    let indented = TreeKind::Indented {
+        indent: Param::Const(20.0),
+        drop_cap: true,
+        center: false,
+    };
+    let mindmap = TreeKind::Mindmap {
+        sub_tree_sep: Param::Default,
+    };
+    let cases: Vec<(&str, Box<dyn Layout>)> = vec![
+        (
+            "compact-box LR",
+            boxed(TreeKind::CompactBox, TreeDirection::LR, false),
+        ),
+        (
+            "compact-box H radial",
+            boxed(TreeKind::CompactBox, TreeDirection::H, true),
+        ),
+        ("dendrogram TB", boxed(dendro, TreeDirection::TB, false)),
+        ("indented H", boxed(indented, TreeDirection::H, false)),
+        ("mindmap H", boxed(mindmap, TreeDirection::H, false)),
+        ("fishbone", Box::new(FishboneLayout::default())),
+        ("snake", Box::new(SnakeLayout::default())),
+    ];
+    for chain in [false, true] {
+        let g = tree(5000, chain);
+        for (name, l) in &cases {
+            let dt = median(&|| {
+                let p = l.layout(&g).expect("layout");
+                assert_eq!(p.nodes.len(), 5000);
+                assert!(p.nodes.iter().all(|r| r.x.is_finite() && r.y.is_finite()));
+            });
+            eprintln!("{name} 5000 nodes (chain {chain}): {dt:?}");
+            assert!(
+                dt < Duration::from_millis(50),
+                "{name} chain {chain}: {dt:?}"
+            );
+        }
+    }
 }

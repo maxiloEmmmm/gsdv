@@ -13,16 +13,8 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
-/// 后续阶段的布局（还不在范围内，P1 + P2 之外）。
-const LATER: &[&str] = &[
-    "random",
-    "compact-box",
-    "dendrogram",
-    "indented",
-    "mindmap",
-    "fishbone",
-    "snake",
-];
+/// 后续阶段的布局（还不在范围内，P1–P3 之外）。
+const LATER: &[&str] = &["random"];
 
 /// 文件的布局类型（数组取第一个；没有为空）。示例：`{"layout":{"type":"grid"}}` -> `"grid"`。
 fn layout_type(src: &str) -> String {
