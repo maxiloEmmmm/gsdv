@@ -13,8 +13,14 @@ let (w, h) = termdiagram::render::grid_size(&geom); // 需要的列数 / 行数
   布局用 `diagram::metrics::CellLayout::comfortable(&CellMetrics)` 排出整数坐标的几何。
 - 按宽度收紧间距 / 折行的排版（`TermDiagram`）在 `diagram::term`（feature `term`），因为它要调用图布局。
 
+- `view`：浏览（方向键 / 拖动平移、小地图、时序图冻结表头）。
+- `interact`：终端里的 G6 交互（`docs/g6-design.md` §9.7）：`GraphBrowse::apply` 把单击 / 悬停 / Tab / 空格 / `c` / Esc
+  映射成 `vizcomp::graph` 事件（命中用 `vizcomp::graph_index`），`decorate` 按状态给视口上色（选中加粗铺底、active
+  强调色、inactive 弱化、光标下划线）；折叠交给宿主重新排版。终端里不拖元素。
+
 ```sh
 cd crates/termdiagram && cargo test     # 字符格绘制（框线合并、箭头、宽字符续格）
+cargo run --release --example graph_tui # 图交互探针：每步一帧文字快照（~/.cache/gsdv-work/g6-p4/shots/tui）
 ```
 
 MIT OR Apache-2.0。

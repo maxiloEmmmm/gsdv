@@ -94,3 +94,14 @@ UI 线程每帧: 一个 egui_wgpu::Callback（画家自己的 CallbackTrait）
   UI p50 3.2～3.5 µs（master 3.4～3.6 µs），GPU 静止帧 841～884 µs（master 831～892 µs）；120k morph 动画帧 UI p50
   16.5～16.7 µs（master 14.6～16.5 µs），GPU 17.1～17.5 ms（master 17.0～18.3 ms）；1M 散点悬停 UI p50 81～108 µs
   （master 100～103 µs）。每帧路径上唯一的新间接是 `Deref` 与预算里图集的 `dyn Evictable`（只在有效果图集时）。
+
+## 第二轮：图示画家需要的三处扩展（G6 P4，2026-12-01）
+
+图示（eguidiagram 的 GPU 画家，`docs/g6-design.md` §9）与图表的语义不同，加了三个只在图示设置的标志位；图表不设，
+着色器结果不变（eguichart `gpu_parity` 14 项、`interact` 5 项照常通过）：
+
+| 扩展 | 位置 | 作用 |
+|---|---|---|
+| 尺寸随视图缩放 | `ViewUniform::_pad` 的 bit2（`view::SIZE_SCALE`、`ViewUniform::scaled_sizes`；`view.wgsl` 的 `size_k`） | 点半径、矩形圆角与描边宽、线段线宽乘 `scale.x`：图的节点与线宽是内容尺寸，缩放中（新档位还没编译好）整幅图按 SDF 等比缩放 |
+| 逐元素状态模式 | `StGlobal.flags` bit3（`state::G_PER_ELEMENT`），元素字节 `E_ACTIVE` / `E_SELECTED` / `E_HIDDEN` | 每个元素按自己的字节：隐藏 > 选中 > active > inactive > unselected（G6 一个元素选中时别的元素仍可悬停激活；图表是全局"有选中就只看选中"） |
+| 整体平移槽 | `SlotStyle.zoom = 2`（`state::ZOOM_MOVE_ALL`） | 拖动：被拖的元素换进这个槽，`window` 平移它的所有实例，字形也跟着动（图表的缩放槽不移动字形） |

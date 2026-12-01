@@ -42,6 +42,13 @@ let text = term.render(100)?.grid.to_plain();
   封顶；有 combo 时成员拉向 combo 中心、combo 之间去重叠。见设计文档的映射表与偏离。没有布局时用数据坐标，
   也没有坐标时排成网格（警告）。
 - `width` / `height`（布局视口）、`autoFit`、`padding`、`theme: light | dark`、`background`。
+- 交互（P4，静态渲染不看）：`g6::interaction(src)` 把 `behaviors` / `plugins` 解析成 `vizcomp::graph::Behaviors`
+  （drag-canvas、zoom-canvas、scroll-canvas、drag-element[-force]、click-select（`multiple`、`trigger`、`degree`、
+  `unselectedState`）、hover-activate（`degree`、`inactiveState`）、collapse-expand（`trigger`）、focus-element、
+  brush-select / lasso-select（`trigger`、`mode: union`））与插件（minimap、tooltip、legend、grid-line、watermark），
+  其余列为不支持。`g6::parse_state(src, limits, &Overrides)` 带交互式折叠覆盖解析：combo 折叠 / 展开，树节点
+  （数据 `style.collapsed` 或覆盖）折叠时后代不画、节点上标 `+后代数`。画家一侧见 `eguidiagram::graph_view`、
+  `termdiagram::interact`。
 
 不支持的选项给警告（去重计数）并降级，不 panic。上限：`g6::Limits`（4 MiB、5000 节点、10000 边、500 combo、
 嵌套 24 层、标签 1000 字符、200 万次表达式求值），节点尺寸 ≤ 1000px，图的边长 ≤ 1e6px。

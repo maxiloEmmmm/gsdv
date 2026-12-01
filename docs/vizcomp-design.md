@@ -161,6 +161,8 @@ impl vizshape::Metrics for Measure<'_> { fn text_width(&self, t: &str, f: Font) 
 |---|---|---|
 | `pan_zoom` | `View { scale, x, y, mode }`、`Frame { content, viewport, min_scale, max_scale, readable }`、`Nav`、`Action`、`handle(&View, &Frame, Nav) -> Action`、`View::{initial, initial_at, apply, visible, to_screen, to_content}`、`clamp`、`start_point`、`frozen_offset` | egui：`readable = 10pt / 正文字号`、缩放 0.1..4；终端：缩放固定 1（缩放类操作失效），坐标按格取整 |
 | `minimap` | `layout(&View, &Frame, &Options) -> Option<Minimap>`、`Minimap::{to_content, contains, shapes}`（底、内容块、可见区域框的 vizshape 图形） | egui 160×120px、按节点 / 参与者矩形画块；终端 24×8 格、按画布非空格采样、可见区域用实心字形 + 底色 |
+| `graph` | G6 behaviors 状态机（`docs/g6-design.md` §9.7）：`Behaviors`（drag-canvas / zoom-canvas / scroll-canvas / drag-element[-force] / click-select / hover-activate / collapse-expand / focus-element / brush-select / lasso-select）、`State`（选中、悬停与 active、折叠、按下的手势、拖动、框选区域、键盘光标）、`Event`（已命中、内容坐标）、`handle(&State, &dyn Topology, &Behaviors, Event) -> Vec<Action>`、`State::apply`、`neighborhood`、`Behaviors::canvas`（过滤 `pan_zoom::Nav`） | egui：拖元素、Shift 多选 / 框选、双击折叠；终端：不拖元素，Tab / 空格 / `c` / Esc |
+| `graph_index` | `GraphIndex::of(&Geometry, trees)`：从几何推边的两端与 combo 成员、网格命中（节点 > 边 > combo），实现 `graph::Topology` | 坐标单位随几何（GUI 像素、终端格）；命中容差由画家给 |
 
 ## 交互状态机接口
 

@@ -17,7 +17,7 @@ Markdown 里将来是 ```` ```g6 ```` 块，内容是一份 G6 v5 options JSON�
 | P1 | 库：`g6` 前端；grid / circular / concentric / radial / dagre / antv-dagre；节点、边、combo 的形状与样式；两个画家；语料、对照、稳健性与性能关卡 | 完成 |
 | P2 | 力导向族（force、d3-force、fruchterman、force-atlas2）、mds、combo-combined、布局流水线；固定种子、时间有界、纯函数；combo 感知的力与嵌套去重叠、连到 combo 的边、折叠 / 空 combo 画成节点、连接桩；radial 去重叠；终端各档复用像素布局 | 完成（§7） |
 | P3 | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake；方向、分树、径向）、`treeToGraphData`；表达式里的数组、`cubic-radial` 边、force 的 `centripetalOptions` / `leafCluster`、命名色板的分组顺序、combo 标签算进去重叠、终端盲文边不进节点框 | 本轮完成（§8） |
-| P4（建议） | 交互（vizcomp）：拖动 / 缩放 / 折叠展开 combo 与节点 / hover 与选中状态；GPU 实例化绘制 | 建议 |
+| P4 | GPU 画家（vizgpu 实例化，CPU 降级 / 对照）；G6 behaviors（vizcomp 状态机：拖动画布 / 元素、缩放、滚动、单击选中、悬停激活、折叠展开 combo 与树节点、聚焦、框选 / 套索）；插件 minimap / tooltip / grid-line / watermark；orth 路由、斜标签、终端缩进树；终端交互 | 完成（§9、§10） |
 | P5（建议） | 集成：```` ```g6 ```` 块（预览、Live Panel、TUI）、`chart-check`、skill；插件里静态可画的部分（legend、title、hull） | 建议 |
 
 P1–P3 没有集成、没有 skill。还不支持的布局（`random`）降级成 grid，并给警告。
@@ -418,3 +418,69 @@ egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布�
 - **稳健性**：内置种子加 3 个（orth：桩、控制点、重叠节点、留白数组、自环；斜标签：`labelTransform`、串形式的
   `transform`、径向标签 + 别的 transforms、`labelAutoRotate: false`、`RL` 缩进树）；几何检查加上转角有限。
   默认 1500 + 200 例与语料做种子的 5000 例都通过；g6 性能关卡单独跑通过。
+
+## 10. 验收（P4）
+
+### 10.1 落地与设计的出入
+
+| 设计（§9） | 落地 |
+|---|---|
+| 形状分类 | 同设计；另外普通的圆 / 矩形 / 圆角矩形 / 胶囊节点直接出 SDF 实例（颜色仍取自 CPU 形状），不细分 48 边形——5000 个节点从 24 万条线段降到 5000 个点实例，放大后边缘清晰 |
+| 层与种类顺序 | 加了第六种 `LabelRects`（文字底色，紧挨着字形之前画）：标签底色是矩形、圆节点是点，按"矩形 → 点"会被节点盖住（`element-label-copy` 对照 19.9% → 0.5%）。图元自己"描边之后又填充"（叠放的文档、叠放的矩形）时按形状顺序逐条出命令（`flowchart/382` 5.2% → 0.4%）；折线层不需要（线段 → 网格本来就是边的顺序） |
+| 元素字节 bit2 隐藏 | 实现了（vizgpu `E_HIDDEN`），P4 里没用上：拖动用拖动槽，折叠由宿主重新布局 |
+| 拖动 | 被拖的元素进拖动槽（vizgpu `ZOOM_MOVE_ALL`，字形也平移），每帧只写 176 B；松开时宿主按新坐标重建（`Network::with_centers`）。**限制**：拖动中相连的边停在旧位置，松开才跟上（G6 实时重算边）；`drag-element-force` 以当前坐标为初值重跑布局，被拖节点不固定 |
+| 状态外观 | 一份表（`eguidiagram::interact::looks`），GPU 槽样式与 CPU 降级路径都由它来。光晕画不出来：节点 active 用墨色描边（强调色在蓝色节点上看不出来）、selected 墨色加粗 4；边 active 强调色 2.5、selected 加粗 3；inactive 按 G6 的透明度 |
+| 命中 | `vizcomp::graph_index::GraphIndex`（GUI 与终端共用）：从几何推边的两端与 combo 成员，64 单位的网格；长边按线段走格子。**限制**：5000 节点 / 10000 边的图第一次显示时在 UI 线程建索引 62 ms（之后缓存） |
+| 插件 | minimap（大于 400 个节点时缩略图画成一张贴图，按几何与尺寸缓存）、tooltip（悬停元素的标签文字）、grid-line（`follow` 与否）、watermark。**没做**：legend（G6 按数据字段分组，几何里没有字段） |
+| mermaid 切到 GPU | 对照过关（下表），库里的切换点是 `eguidiagram::gpu::show`（与 `view::show` 同样的浏览，内容走 GPU、没就绪时 CPU）；gsdv 里换成它是集成阶段的事（不在本轮范围） |
+
+### 10.2 GPU / CPU 对照
+
+`examples/gpu_parity.rs`（Intel Iris Plus / Metal，ppp 2，CPU 是软件光栅）。"像素差"= 某通道差 > 32 级的像素占比：
+
+| 语料 | n | 平均 | p50 | p90 | p99 | 最差 | ≤ 0.5% |
+|---|---|---|---|---|---|---|---|
+| mermaid（flowchart + sequence） | 715 | 0.049% | 0.004% | 0.185% | 0.584% | 0.771%（fc433） | 707 |
+| G6 官网示例 | 174 | 0.046% | 0.001% | 0.201% | 0.623% | 0.733% | 168 |
+
+剩下的差几乎都在圆的边缘：CPU 画 48 边形，GPU 画真圆（拼图见 `~/.cache/gsdv-work/g6-p4/parity/worst/`）。
+
+### 10.3 性能（release，关卡单独跑）
+
+`eguidiagram/tests/gpu_perf_gates.rs`：5000 节点（带标签）/ 10000 条带箭头的边。
+
+| 项 | 数 | 关卡 |
+|---|---|---|
+| 后台编译 + 上传 | 85 ms（实例：5000 点、10000 线段、6 万网格顶点、14 万字形顶点；7 MB；4 条绘制命令） | — |
+| 静止帧 UI（`show_graph` 一次调用） | p50 53 µs，p99 130 µs | p50 ≤ 80 µs |
+| 平移 / 缩放 + 悬停命中帧 UI | p50 62 µs，p99 100 µs | p50 ≤ 1 ms |
+| 第一帧（建命中索引） | 62 ms | — |
+
+### 10.4 交互探针
+
+- GUI：`examples/graph_probe.rs` → `~/.cache/gsdv-work/g6-p4/shots/gui/<场景>/`，每步左边是控件的 CPU 离屏帧、右边是
+  同一视图与状态下 GPU 场景的离屏帧（状态经状态 buffer，不重建场景）。场景：select（单击 + degree 1、Shift 多选、
+  点空白清空，unselectedState 变淡）、hover（148 节点 force 图，悬停度数最大的节点）、drag（拖动槽三步 + 松开重建）、
+  zoom（捏合缩放两档、空白处拖动平移、Cmd + 滚轮，grid-line 不跟随）、collapse-combo（单击折叠 combo2、单击展开 combo1）、
+  collapse-tree（双击折叠子树，节点上出现 `+8`；再双击展开）、brush、lasso、focus。
+- 终端：`termdiagram/examples/graph_tui.rs` → `~/.cache/gsdv-work/g6-p4/shots/tui/<场景>/`（`.txt` 视口文字 + 状态掩码，
+  `.ansi` 带颜色）。场景：select（悬停、单击、Shift 单击、Esc）、hover（悬停 + 方向键平移）、collapse-tree（Tab 移光标、
+  空格选中、`c` 折叠 / 展开）、collapse-combo。
+- orth 路由与斜标签的截图见 §9.8。
+
+### 10.5 有意偏离（新增）
+
+| 偏离 | 理由 |
+|---|---|
+| 折叠的树节点中间画 `+后代数` | G6 默认不画，折叠后看不出哪里还有收起的子树 |
+| 状态外观不画光晕，改用描边 | 见 10.1 |
+| `collapse-expand` 每张图一种触发方式（最后一个 behavior 的 `trigger`） | G6 用 `enable` 回调分 combo 配置；回调是 JS |
+| 终端不拖元素 | 字符格粗，拖动只平移画布 |
+
+### 10.6 验证
+
+- clippy `-D warnings`：vizgpu、vizcomp、vizshape、graphlayout、diagram、g6、termdiagram、eguidiagram（`gpu,offscreen`）。
+- 测试：各 crate 测试通过；eguichart `gpu_parity`（14）与 `interact`（5）在 vizgpu 改动后照常通过（新的着色器分支只在
+  图示设的标志位下生效）。
+- 稳健性：g6 `robustness` 的每个用例另跑 `g6::interaction`、命中索引 + 状态机（悬停、按下松开、Tab / `c`）、隔一个折叠后
+  重新解析布局（64 KiB 以下的输入）；默认用例与语料做种子的 5000 例都通过。

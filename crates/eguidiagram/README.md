@@ -14,9 +14,21 @@ eguidiagram::paint(ui.painter(), &geom, tf, &eguidiagram::Style::mermaid());
 - feature `offscreen`：`offscreen::Offscreen` 跑一帧 egui、软件光栅出 PNG；`compare` 打与 mermaid 参考图的
   结构 / 像素分（`examples/compare.rs`，参考图见 `crates/mermaid/tools/mermaid-ref`）。
 
+- feature `gpu`（`docs/g6-design.md` §9）：`gpu` 模块在 vizgpu 上画几何——后台把 CPU 路径的同一份形状编译成 SDF
+  点 / 矩形、线段、网格与字形实例（`gpu::compile`），上传一次（`GpuScene`），每帧只写视图统一变量与变了的交互状态；
+  `GpuDiagram` 是宿主缓存（后台编译、缩放停下后按新档位重编译、最新者胜），没有设备或还没编译好时走 CPU。
+  `gpu::show` 是只浏览的控件（mermaid 的切换点）。
+- `graph_view::show_graph`：浏览 + G6 交互（`vizcomp::graph` 状态机：拖动画布 / 元素、缩放、单击选中、悬停激活、
+  折叠展开、聚焦、框选 / 套索；插件 tooltip、grid-line、watermark、大图缩略贴图）；`interact` 是状态外观（GPU 与 CPU
+  共用一份）与 CPU 路径的改色。拖完 / 折叠交给宿主重建（`GraphResponse::actions`）。
+
 ```sh
 cd crates/eguidiagram
 cargo test --features offscreen
+# GPU / CPU 对照（mermaid 与 G6 语料）、交互探针、GPU 关卡（单独跑）
+cargo run --release --features gpu,offscreen --example gpu_parity
+cargo run --release --features gpu,offscreen --example graph_probe
+cargo test --release --features gpu --test gpu_perf_gates -- --nocapture
 cargo run --release --features offscreen --example compare -- --corpus <dir> --refs <dir> --out /tmp/compare
 ```
 
