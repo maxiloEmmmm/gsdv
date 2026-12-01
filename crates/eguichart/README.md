@@ -29,7 +29,8 @@ for a in r.actions {
   `accept_scene`（O(1)，过期代数丢弃）。数据在后台 prepare 的宿主用 `Chart::scene_params` +
   `SceneParams::job(prepared)` 在同一个后台任务里接着构建。图元词汇是 `scene::Sink`：`TessSink`（CPU 细分，
   原 `Canvas`）与 `SceneSink`（记录成 `SceneIr`，GPU 后端从 P2 起消费）。
-- feature `gpu`：`gpu::ChartGpu`（wgpu device / queue / pipeline 缓存，`from_render_state` 与 egui-wgpu 共用，
+- feature `gpu`：`gpu::ChartGpu`（= 共用的 `vizgpu::VizGpu` + 图表自己的缓存；pipeline、实例格式、颜料表、交互状态
+  格式、动画插值、层缓存预算都在 `crates/vizgpu`，见 `docs/vizgpu-design.md`；`from_render_state` 与 egui-wgpu 共用，
   或 `headless()`）。`Chart::set_gpu(Some(gpu))` 后场景在后台编译成 GPU buffer（`gpu::scene`：点标记 SDF、
   实例化线段、圆角矩形 SDF（interval / cell / rect）、扇形 SDF（饼、环、玫瑰、径向柱）、其余几何（面积带状三角化、
   多边形 earcut + 1 px 羽化）的网格；文字仍是 egui 形状），`show_scene` 每个 GPU 层只加一个 egui-wgpu paint 回调，

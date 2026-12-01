@@ -10,6 +10,9 @@
 //!
 //! 记录按图元各一条（包围盒不同），LUT 行与图案图形按颜料共用。图片还没就绪、表满时 [`PaintTable::add`]
 //! 返回 `None`，调用方改画 CPU 路径的图元（代表色）。
+//!
+//! 表的存储、LUT 去重、图集装箱与上传在 [`vizgpu::paint::PaintTable`]（与其他画家共用）；这里只有 G2 颜料
+//! （[`GpuFill`]：渐变、termchart 纹理、图案）到记录 / 图形的翻译，以及按纹理共用的图案缓存。
 
 use crate::canvas::Gradient;
 use crate::fill::{FillKind, GpuFill};
@@ -18,31 +21,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use termchart::image::ImageStore;
 use termchart::texture::{Pattern, PatternShape, Stop, Texture};
-
-/// 记录表、图形表的纹理宽（texel）。
-pub const TABLE_WIDTH: u32 = 1024;
-/// 每条颜料记录的 texel 数。
-pub const RECORD_TEXELS: u32 = 8;
-/// 每个图案图形的 texel 数。
-pub const SHAPE_TEXELS: u32 = 4;
-/// LUT 每行的格数。
-pub const LUT_WIDTH: u32 = 256;
-/// 图集宽（像素）。
-const ATLAS_WIDTH: u32 = 4096;
-/// 记录 / 图形表最多的 texel 行数（8192 是常见的纹理边长上限）。
-const MAX_ROWS: u32 = 8192;
-
-/// 颜料种类（`paint.wgsl` 的 `kind`）。
-const KIND_LINEAR: f32 = 1.0;
-const KIND_RADIAL: f32 = 2.0;
-const KIND_CONIC: f32 = 3.0;
-const KIND_PATTERN: f32 = 4.0;
-const KIND_IMAGE: f32 = 5.0;
-
-/// 图案图形种类。
-const SHAPE_CIRCLE: f32 = 1.0;
-const SHAPE_RECT: f32 = 2.0;
-const SHAPE_SEGMENT: f32 = 3.0;
+use vizgpu::paint::MAX_ROWS;
+pub use vizgpu::paint::{LUT_WIDTH, RECORD_TEXELS, SHAPE_TEXELS, TABLE_WIDTH};
+use vizgpu::paint::{
+    kind::{CONIC as KIND_CONIC, IMAGE as KIND_IMAGE, LINEAR as KIND_LINEAR},
+    kind::{PATTERN as KIND_PATTERN, RADIAL as KIND_RADIAL},
+    shape_kind::{CIRCLE as SHAPE_CIRCLE, RECT as SHAPE_RECT, SEGMENT as SHAPE_SEGMENT},
+};
 
 /// 一个图案（按 `Arc<Texture>` 共用）：图形范围、平均色、图集位置。
 #[derive(Clone, Copy)]
@@ -72,14 +57,10 @@ pub struct PaintStats {
 /// 后台编译的颜料表（CPU 侧）。
 #[derive(Default)]
 pub struct PaintTable {
-    records: Vec<[f32; 4]>,
-    shapes: Vec<[f32; 4]>,
-    lut: Vec<[u8; 4]>,
-    lut_rows: HashMap<Vec<u32>, u32>,
+    /// 记录、图形、LUT、图集的存储（vizgpu，共用的格式）。
+    tables: vizgpu::paint::PaintTable,
+    /// 纹理指针 → 已写进图形表 / 图集的图案。
     patterns: HashMap<usize, PatternEntry>,
-    atlas: Vec<(u32, [u32; 2], Arc<termchart::image::LoadedImage>)>,
-    atlas_pos: HashMap<u64, [u32; 2]>,
-    shelf: [u32; 3],
     /// 图片图案的纹理（`with_images` 的结果；保持 `Arc` 存活，键才稳定）。
     keep: Vec<Arc<Texture>>,
     /// 不同的图案数。
@@ -103,25 +84,25 @@ impl PaintTable {
     /// 统计。
     pub fn stats(&self) -> PaintStats {
         PaintStats {
-            records: self.records.len() / RECORD_TEXELS as usize,
-            gradients: self.lut.len() / LUT_WIDTH as usize,
+            records: self.tables.record_count() as usize,
+            gradients: self.tables.gradient_count(),
             patterns: self.distinct,
-            shapes: self.shapes.len() / SHAPE_TEXELS as usize,
-            images: self.atlas.len(),
+            shapes: self.tables.shape_count(),
+            images: self.tables.image_count(),
         }
     }
 
     /// 没有记录、图片图集也空（实色字形只用图集里的覆盖率块、没有记录，§2.25：这时也要上传）。
     /// 例：只有实色动画文字的场景 → `false`；什么颜料都没有 → `true`。
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty() && self.atlas.is_empty()
+        self.tables.is_empty()
     }
 
     /// 记录数（下一条记录的下标）。
     ///
     /// 例：加过 3 条记录 → `3`。
     pub fn record_count(&self) -> u32 {
-        self.records.len() as u32 / RECORD_TEXELS
+        self.tables.record_count()
     }
 }
 
@@ -170,8 +151,7 @@ impl PaintTable {
         alpha: f32,
         images: Option<&ImageStore>,
     ) -> Option<u32> {
-        let max_records = (TABLE_WIDTH * MAX_ROWS / RECORD_TEXELS) as usize;
-        if self.records.len() / RECORD_TEXELS as usize >= max_records
+        if self.tables.records_full()
             || !bbox.min.x.is_finite()
             || !bbox.min.y.is_finite()
             || !bbox.max.x.is_finite()
@@ -180,8 +160,7 @@ impl PaintTable {
             return None;
         }
         let rec = self.record(fill, bbox, alpha, images)?;
-        let id = self.records.len() as u32 / RECORD_TEXELS;
-        self.records.extend_from_slice(&rec);
+        let id = self.tables.push_record(&rec);
         self.sources.push((fill.clone(), bbox, alpha));
         Some(id + 1)
     }
@@ -321,26 +300,7 @@ impl PaintTable {
 
     /// 渐变 LUT 的行（相同色标共用一行）。
     fn lut_row(&mut self, stops: &[(f32, Color32)]) -> Option<u32> {
-        if stops.is_empty() {
-            return None;
-        }
-        let key: Vec<u32> = stops
-            .iter()
-            .flat_map(|(t, c)| [t.to_bits(), u32::from_le_bytes(c.to_array())])
-            .collect();
-        if let Some(row) = self.lut_rows.get(&key) {
-            return Some(*row);
-        }
-        let row = self.lut.len() as u32 / LUT_WIDTH;
-        if row >= MAX_ROWS {
-            return None;
-        }
-        for k in 0..LUT_WIDTH {
-            let c = Gradient::at(stops, k as f32 / (LUT_WIDTH - 1) as f32);
-            self.lut.push(c.to_srgba_unmultiplied());
-        }
-        self.lut_rows.insert(key, row);
-        Some(row)
+        self.tables.lut_row(stops, |t| Gradient::at(stops, t))
     }
 
     /// 图案（按纹理共用）：图形表、平均色、图集。图片还没就绪时返回 `None`。
@@ -379,17 +339,22 @@ impl PaintTable {
             _ => None,
         };
         let atlas = match &image {
-            Some(img) => Some(self.atlas_add(img)?),
+            Some(img) => {
+                Some(
+                    self.tables
+                        .atlas_add(img.id, img.width, img.height, img.rgba.as_ref())?,
+                )
+            }
             None => None,
         };
-        let start = self.shapes.len() as u32 / SHAPE_TEXELS;
+        let start = self.tables.shape_texels() / SHAPE_TEXELS;
         if image.is_none() {
             for shape in &p.shapes {
                 self.push_shape(shape);
             }
         }
-        let end = self.shapes.len() as u32 / SHAPE_TEXELS;
-        if self.shapes.len() as u32 > TABLE_WIDTH * MAX_ROWS {
+        let end = self.tables.shape_texels() / SHAPE_TEXELS;
+        if self.tables.shape_texels() > TABLE_WIDTH * MAX_ROWS {
             return None;
         }
         let background = p.background.map_or([0.0; 4], |(c, a)| premul(c, a));
@@ -420,7 +385,7 @@ impl PaintTable {
                 stroke,
             } => {
                 let (sc, sw) = stroke_of(stroke);
-                self.shapes.extend_from_slice(&[
+                self.tables.push_shape([
                     [SHAPE_CIRCLE, sw, 0.0, 0.0],
                     [*cx as f32, *cy as f32, *r as f32, 0.0],
                     fill.map_or([0.0; 4], |(c, a)| premul(c, a)),
@@ -436,7 +401,7 @@ impl PaintTable {
                 stroke,
             } => {
                 let (sc, sw) = stroke_of(stroke);
-                self.shapes.extend_from_slice(&[
+                self.tables.push_shape([
                     [SHAPE_RECT, sw, 0.0, 0.0],
                     [*x as f32, *y as f32, *w as f32, *h as f32],
                     fill.map_or([0.0; 4], |(c, a)| premul(c, a)),
@@ -446,7 +411,7 @@ impl PaintTable {
             PatternShape::Path { segments, stroke } => {
                 let sc = premul(stroke.0, stroke.1);
                 for (i, (a, b)) in segments.iter().enumerate() {
-                    self.shapes.extend_from_slice(&[
+                    self.tables.push_shape([
                         [
                             SHAPE_SEGMENT,
                             stroke.2 as f32,
@@ -469,54 +434,7 @@ impl PaintTable {
     ///
     /// 例：`glyph([10, 20, 8, 12], &[..96 个字节])` → `Some([x, y])`，同一个 `key` 再调 → 同一个位置。
     pub fn glyph(&mut self, key: [u32; 4], alpha: impl FnOnce() -> Vec<u8>) -> Option<[u32; 2]> {
-        // 字形块与图片共用 `atlas_pos`：键的高位标记成字形（图片 id 是内容哈希，碰撞概率可忽略）。
-        let id = 0xf000_0000_0000_0000
-            | u64::from(key[0])
-            | u64::from(key[1]) << 15
-            | u64::from(key[2]) << 30
-            | u64::from(key[3]) << 45;
-        if let Some(p) = self.atlas_pos.get(&id) {
-            return Some(*p);
-        }
-        let [w, h] = [key[2], key[3]];
-        let a = alpha();
-        if a.len() != (w * h) as usize {
-            return None;
-        }
-        let rgba: Vec<u8> = a.iter().flat_map(|&v| [255, 255, 255, v]).collect();
-        self.atlas_add(&Arc::new(termchart::image::LoadedImage {
-            id,
-            width: w,
-            height: h,
-            rgba: Some(rgba.into()),
-            encoded: None,
-        }))
-    }
-
-    /// 图片放进图集（按行装箱；相同图片共用）。太大时返回 `None`。
-    fn atlas_add(&mut self, img: &Arc<termchart::image::LoadedImage>) -> Option<[u32; 2]> {
-        if let Some(p) = self.atlas_pos.get(&img.id) {
-            return Some(*p);
-        }
-        let (w, h) = (img.width, img.height);
-        if w == 0 || h == 0 || w > ATLAS_WIDTH || img.rgba.is_none() {
-            return None;
-        }
-        let [x, y, row_h] = &mut self.shelf;
-        if *x + w > ATLAS_WIDTH {
-            *y += *row_h;
-            *x = 0;
-            *row_h = 0;
-        }
-        if *y + h > MAX_ROWS {
-            return None;
-        }
-        let pos = [*x, *y];
-        *x += w;
-        *row_h = (*row_h).max(h);
-        self.atlas.push((img.width, pos, img.clone()));
-        self.atlas_pos.insert(img.id, pos);
-        Some(pos)
+        self.tables.glyph(key, alpha)
     }
 
     /// 上传成纹理并建 bind group（后台线程）。`storage`：颜料表要能被计算着色器写（动画中按当前包围盒重算
@@ -528,88 +446,7 @@ impl PaintTable {
         gpu: &super::ChartGpu,
         storage: bool,
     ) -> (wgpu::BindGroup, u64, Option<wgpu::TextureView>) {
-        let device = &gpu.device;
-        let queue = &gpu.queue;
-        let f32_texture = |label: &str, texels: &[[f32; 4]], extra: wgpu::TextureUsages| {
-            let n = texels.len().max(1) as u32;
-            let width = n.min(TABLE_WIDTH);
-            let height = n.div_ceil(TABLE_WIDTH);
-            let mut data = vec![[0.0f32; 4]; (width * height) as usize];
-            data[..texels.len()].copy_from_slice(texels);
-            texture(
-                device,
-                queue,
-                label,
-                [width, height],
-                wgpu::TextureFormat::Rgba32Float,
-                bytemuck::cast_slice(&data),
-                extra,
-            )
-        };
-        // 动画中按当前包围盒重算记录（`anim_paint.wgsl`）时颜料表要能被计算着色器写。
-        let table_usage = if storage {
-            wgpu::TextureUsages::STORAGE_BINDING
-        } else {
-            wgpu::TextureUsages::empty()
-        };
-        let table = f32_texture("eguichart paint table", &self.records, table_usage);
-        let shapes = f32_texture(
-            "eguichart paint shapes",
-            &self.shapes,
-            wgpu::TextureUsages::empty(),
-        );
-        let lut_rows = (self.lut.len() as u32 / LUT_WIDTH).max(1);
-        let mut lut = vec![[0u8; 4]; (LUT_WIDTH * lut_rows) as usize];
-        lut[..self.lut.len()].copy_from_slice(&self.lut);
-        let lut_tex = texture(
-            device,
-            queue,
-            "eguichart paint lut",
-            [LUT_WIDTH, lut_rows],
-            wgpu::TextureFormat::Rgba8Unorm,
-            bytemuck::cast_slice(&lut),
-            wgpu::TextureUsages::empty(),
-        );
-        let (aw, ah) = if self.atlas.is_empty() {
-            (1, 1)
-        } else {
-            let w = self
-                .atlas
-                .iter()
-                .map(|(w, p, _)| p[0] + w)
-                .max()
-                .unwrap_or(1);
-            let h = self.shelf[1] + self.shelf[2];
-            (w.max(1), h.max(1))
-        };
-        let mut atlas = vec![0u8; (aw * ah * 4) as usize];
-        for (w, pos, img) in &self.atlas {
-            let Some(rgba) = &img.rgba else { continue };
-            let row = (*w * 4) as usize;
-            for y in 0..img.height as usize {
-                let dst = ((pos[1] as usize + y) * aw as usize + pos[0] as usize) * 4;
-                if let Some(src) = rgba.get(y * row..(y + 1) * row) {
-                    atlas[dst..dst + row].copy_from_slice(src);
-                }
-            }
-        }
-        let atlas_tex = texture(
-            device,
-            queue,
-            "eguichart paint atlas",
-            [aw, ah],
-            wgpu::TextureFormat::Rgba8Unorm,
-            &atlas,
-            wgpu::TextureUsages::empty(),
-        );
-        let bytes = (self.records.len().max(1) + self.shapes.len().max(1)) as u64 * 16
-            + lut.len() as u64 * 4
-            + atlas.len() as u64;
-        (
-            gpu.paint_bind_group([&table, &shapes, &lut_tex, &atlas_tex]),
-            bytes,
-            storage.then_some(table),
-        )
+        self.tables.upload(gpu, storage)
     }
 }
 
@@ -625,39 +462,6 @@ fn tc_stops(stops: &[Stop]) -> Vec<(f32, Color32)> {
         .collect();
     crate::canvas::unmultiplied_stops(&raw)
 }
-
-fn texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    [width, height]: [u32; 2],
-    format: wgpu::TextureFormat,
-    data: &[u8],
-    extra: wgpu::TextureUsages,
-) -> wgpu::TextureView {
-    use wgpu::util::DeviceExt;
-    let tex = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | extra,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        data,
-    );
-    tex.create_view(&wgpu::TextureViewDescriptor::default())
-}
-
 /// 图案单元的平均色（预乘）：单元比 2 个物理像素还小时片元直接用它（逐像素取样只剩摩尔纹）。
 fn average(p: &Pattern, image: Option<&termchart::image::LoadedImage>) -> [f32; 4] {
     if let Some(img) = image {

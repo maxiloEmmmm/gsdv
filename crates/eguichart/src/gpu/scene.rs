@@ -17,7 +17,10 @@ mod effects;
 #[doc(hidden)]
 pub use effects::set_region_sharing as set_fx_region_sharing;
 
-pub use effects::{BlurInstance, CompositeInstance, ShadowInstance};
+pub use vizgpu::instance::{
+    BlurInstance, CompositeInstance, GlyphVertex, PointInstance, RectInstance, SectorInstance,
+    SegmentInstance, ShadowInstance, TrailInstance, pack,
+};
 
 use super::{ChartGpu, PipelineKind, ViewUniform};
 use crate::canvas::{Cap, Gradient, LineStyle, Output, TessSink, dash_path};
@@ -28,429 +31,20 @@ use egui::epaint::{Mesh, TextureId};
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+pub use vizgpu::cache::LAYER_CACHE_BUDGET;
+use vizgpu::cache::{CacheSlot, cache_bytes, cache_key, new_cache};
+use vizgpu::view::ViewSlots;
 
 /// 一层的实例数超过它就画进层缓存纹理（静止帧只贴图；docs/eguichart-gpu-design.md §3.6）。
 pub const LAYER_CACHE_INSTANCES: usize = 20_000;
 
-/// 层缓存纹理的显存预算（docs/eguichart-gpu-design.md §6.4：每个文档 64 MB）。超出时按最近使用回收
-/// 其他图（通常是滚出可见区、不再画的图）的缓存纹理；CPU 侧与实例 buffer 保留。
-pub const LAYER_CACHE_BUDGET: u64 = 64 << 20;
-
-/// 层缓存：一层画进图表大小的透明纹理（物理像素），键是（像素尺寸、拉伸、ppp）。
-struct LayerCache {
-    key: ([u32; 2], [u32; 2], u32),
-    bind: wgpu::BindGroup,
-    _texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    /// 纹理里已经画好这一层。
-    valid: bool,
-    /// 画的时候的交互状态版本（[`super::state::GpuState::version`]；变了就重画）。
-    state_ver: u64,
-    /// 纹理字节数。
-    bytes: u64,
-}
-
-/// 一层的缓存槽：纹理在场景到达时（后台）分配，被预算回收（或预算不够没分配）时为 `None`。
-pub(crate) struct CacheSlot {
-    tex: Mutex<Option<LayerCache>>,
-    last: AtomicU64,
-    /// 最后一次画它的帧序号（[`CacheBudget::note_frame`]）：这一帧、上一帧画过的槽不回收。
-    epoch: AtomicU64,
-}
-
-impl CacheSlot {
-    fn new(tex: Option<LayerCache>, budget: &CacheBudget) -> CacheSlot {
-        CacheSlot {
-            tex: Mutex::new(tex),
-            last: AtomicU64::new(budget.tick()),
-            epoch: AtomicU64::new(budget.epoch()),
-        }
-    }
-}
-
-/// 全部图共用的纹理缓存预算（[`ChartGpu`] 持有）：层缓存纹理与效果图集（阴影、透明组）一起计。
-/// 超出时回收最久没用的层缓存或效果图集的 A、B 纹理（这一帧、上一帧用过的不回收；图集回收后下次要画时
-/// 在 `prepare` 里重新分配、重画）。
-#[derive(Default)]
-pub(crate) struct CacheBudget {
-    clock: AtomicU64,
-    slots: Mutex<Vec<Weak<CacheSlot>>>,
-    atlases: Mutex<Vec<Weak<effects::FxAtlas>>>,
-    /// 帧序号：回调带来的帧号（egui pass 号）变了就加一（[`CacheBudget::note_frame`]）。
-    epoch: AtomicU64,
-    last_frame: AtomicU64,
-    /// 分配过的层缓存纹理数（测试：可见的图超出预算时不再每帧回收、重新分配）。
-    allocs: AtomicU64,
-}
-
-impl CacheBudget {
-    fn tick(&self) -> u64 {
-        self.clock.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::Relaxed)
-    }
-
-    /// `prepare` 里记下回调的帧号：和上一个不同就进入新的一帧。
-    fn note_frame(&self, frame: u64) {
-        if self.last_frame.swap(frame, Ordering::Relaxed) != frame {
-            self.epoch.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// 槽在这一帧或上一帧画过（不回收：可见的图互相回收会每帧重新分配、重画整层）。
-    fn recent(&self, slot: &CacheSlot) -> bool {
-        slot.epoch.load(Ordering::Relaxed) + 1 >= self.epoch()
-    }
-
-    /// 要再分配 `bytes` 字节的缓存纹理：先回收不是最近画过的槽，返回之后放不放得下。
-    fn reserve(&self, bytes: u64) -> bool {
-        self.evict(None, bytes) + bytes <= LAYER_CACHE_BUDGET
-    }
-
-    /// 现有效果图集的总字节数。
-    fn atlas_bytes(&self) -> u64 {
-        let mut atlases = self.atlases.lock().unwrap_or_else(|e| e.into_inner());
-        atlases.retain(|w| w.strong_count() > 0);
-        atlases
-            .iter()
-            .filter_map(Weak::upgrade)
-            .map(|a| a.bytes())
-            .sum()
-    }
-
-    /// 登记一个刚分配的效果图集（计入预算；超出时回收最久没用的层缓存或别的图集）。新图集算作这一帧
-    /// 用过（它马上就要画），不会被自己的登记挤掉。
-    fn admit_atlas(&self, atlas: &Arc<effects::FxAtlas>) {
-        self.touch_atlas(atlas);
-        self.atlases
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Arc::downgrade(atlas));
-        self.evict(None, 0);
-    }
-
-    /// 记下效果图集这一帧用到了（最近使用的时钟与帧序号）。
-    ///
-    /// 例：`prepare` 里 `ensure_fx` → `touch_atlas` → 这一帧、下一帧都不回收它。
-    fn touch_atlas(&self, atlas: &effects::FxAtlas) {
-        atlas.last.store(self.tick(), Ordering::Relaxed);
-        atlas.epoch.store(self.epoch(), Ordering::Relaxed);
-    }
-
-    /// 帧序号 `epoch` 是这一帧或上一帧（这时用过的层缓存 / 图集不回收）。
-    ///
-    /// 例：现在是第 10 帧 → `recent_epoch(9)`、`recent_epoch(10)` 为真，`recent_epoch(8)` 为假。
-    fn recent_epoch(&self, epoch: u64) -> bool {
-        epoch + 1 >= self.epoch()
-    }
-
-    /// 登记一个槽（纹理可能还没分配）；总量超出预算时回收不是最近画过的其他槽的纹理。
-    fn admit(&self, slot: &Arc<CacheSlot>) {
-        {
-            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-            slots.retain(|w| w.strong_count() > 0);
-            if !slots
-                .iter()
-                .any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(slot)))
-            {
-                slots.push(Arc::downgrade(slot));
-            }
-        }
-        self.evict(Some(slot), 0);
-    }
-
-    /// 总量（层缓存 + 图集 + 将要分配的 `extra`）超出预算时，按最近使用回收层缓存（`keep` 和这一帧、上一帧画过的
-    /// 除外）。返回回收后的总量（不含 `extra`）。
-    fn evict(&self, keep: Option<&Arc<CacheSlot>>, extra: u64) -> u64 {
-        let atlas = self.atlas_bytes();
-        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        let live: Vec<Arc<CacheSlot>> = slots.iter().filter_map(Weak::upgrade).collect();
-        drop(slots);
-        let bytes = |s: &CacheSlot| {
-            s.tex
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map_or(0, |c| c.bytes)
-        };
-        let atlases: Vec<Arc<effects::FxAtlas>> = self
-            .atlases
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect();
-        let mut used: u64 = live.iter().map(|s| bytes(s)).sum::<u64>() + atlas;
-        while used + extra > LAYER_CACHE_BUDGET {
-            // 最久没用的层缓存与最久没用的效果图集里取更久的那个（这一帧、上一帧用过的都不动）。
-            let slot = live
-                .iter()
-                .filter(|s| {
-                    keep.is_none_or(|k| !Arc::ptr_eq(s, k)) && bytes(s) > 0 && !self.recent(s)
-                })
-                .min_by_key(|s| s.last.load(Ordering::Relaxed));
-            let fx = atlases
-                .iter()
-                .filter(|a| a.resident() && !self.recent_epoch(a.epoch.load(Ordering::Relaxed)))
-                .min_by_key(|a| a.last.load(Ordering::Relaxed));
-            let freed = match (slot, fx) {
-                (Some(s), Some(a))
-                    if a.last.load(Ordering::Relaxed) < s.last.load(Ordering::Relaxed) =>
-                {
-                    a.evict(|e| self.recent_epoch(e))
-                }
-                (Some(s), _) => s
-                    .tex
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                    .map_or(0, |c| c.bytes),
-                (None, Some(a)) => a.evict(|e| self.recent_epoch(e)),
-                (None, None) => break,
-            };
-            // 图集在挑中之后被用到（另一线程的 `prepare`）时 `evict` 什么也不放；下一轮它已是"最近用过"，
-            // 不会再被挑中，循环照样往前走。
-            used = used.saturating_sub(freed);
-        }
-        used
-    }
-
-    /// 现有缓存纹理（层缓存 + 效果图集）的总字节数（测试、诊断）。
-    pub(crate) fn used(&self) -> u64 {
-        let atlas = self.atlas_bytes();
-        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        atlas
-            + slots
-                .iter()
-                .filter_map(Weak::upgrade)
-                .map(|s| {
-                    s.tex
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .as_ref()
-                        .map_or(0, |c| c.bytes)
-                })
-                .sum::<u64>()
-    }
-}
-
-impl ChartGpu {
-    /// 层缓存纹理与效果图集现在占用的显存（字节；所有图合计，上限 [`LAYER_CACHE_BUDGET`]）。
-    pub fn layer_cache_bytes(&self) -> u64 {
-        self.cache_budget.used()
-    }
-
-    /// 其中效果图集的字节数。
-    pub fn fx_atlas_bytes(&self) -> u64 {
-        self.cache_budget.atlas_bytes()
-    }
-
-    /// 分配过的层缓存纹理总数（诊断、测试）。
-    pub fn layer_cache_allocs(&self) -> u64 {
-        self.cache_budget.allocs.load(Ordering::Relaxed)
-    }
-}
-
-/// 层缓存纹理的字节数。
-fn cache_bytes(key: ([u32; 2], [u32; 2], u32)) -> u64 {
-    u64::from(key.0[0]) * u64::from(key.0[1]) * 4
-}
-
-/// 层缓存的键：（物理像素尺寸、拉伸、ppp）。
-fn cache_key(size: Vec2, scale: Vec2, ppp: f32) -> ([u32; 2], [u32; 2], u32) {
-    let px = [
-        (size.x * ppp).round().max(1.0) as u32,
-        (size.y * ppp).round().max(1.0) as u32,
-    ];
-    (px, [scale.x.to_bits(), scale.y.to_bits()], ppp.to_bits())
-}
-
-/// 分配一张层缓存纹理（还没有内容）。
-fn new_cache(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    format: wgpu::TextureFormat,
-    key: ([u32; 2], [u32; 2], u32),
-) -> Option<LayerCache> {
-    let px = key.0;
-    let max = device.limits().max_texture_dimension_2d;
-    if px[0] > max || px[1] > max {
-        return None;
-    }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("eguichart layer cache"),
-        size: wgpu::Extent3d {
-            width: px[0],
-            height: px[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&Default::default());
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("eguichart layer cache"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    Some(LayerCache {
-        key,
-        bind,
-        _texture: texture,
-        view,
-        valid: false,
-        state_ver: 0,
-        bytes: cache_bytes(key),
-    })
-}
 use termchart::image::ImageStore;
 use wgpu::util::DeviceExt;
 
-/// 点标记实例（28 B；`points.wgsl` 的 `Inst`）。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct PointInstance {
-    /// 圆心（局部坐标）。
-    pub center: [f32; 2],
-    /// 半径。
-    pub radius: f32,
-    /// 描边宽度（没有描边时 0）。
-    pub stroke_width: f32,
-    /// 填充（预乘 sRGB，`r | g << 8 | b << 16 | a << 24`；没有填充时 0；着色时是白色 × 整体不透明度）。
-    pub fill: u32,
-    /// 描边颜色。
-    pub stroke: u32,
-    /// 低 8 位形状（[`MarkerShape`] 的值）；8～15 位相对颜料的记录号 + 1（只在 [`Draw::PaintedPoints`]
-    /// 里非 0，片元按点的 `center ± radius` 换算，`paint.wgsl` 的 `paint_fill_rel`）；高 16 位透明组的
-    /// opacity（0 = 不是透明组）。
-    pub shape: u32,
-}
-
-/// 线段实例（48 B；`segments.wgsl` 的 `Inst`）。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct SegmentInstance {
-    /// 起点。
-    pub a: [f32; 2],
-    /// 终点。
-    pub b: [f32; 2],
-    /// 前一点（没有时等于起点）。
-    pub prev: [f32; 2],
-    /// 后一点（没有时等于终点）。
-    pub next: [f32; 2],
-    /// 线宽。
-    pub width: f32,
-    /// 颜色。
-    pub color: u32,
-    /// bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）。
-    pub flags: u32,
-    /// 颜料记录号 + 1（0 = 实色 `color`；[`super::paint`]）。
-    pub paint: u32,
-}
-
-/// 圆角矩形实例（48 B；`rects.wgsl` 的 `Inst`）。外框与外半径已经按 egui `tessellate_rect` 的规则算好
-/// （取整到物理像素、Middle 描边外扩、圆角修正），描边在外框内侧。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct RectInstance {
-    /// 左上（局部坐标）。
-    pub min: [f32; 2],
-    /// 右下。
-    pub max: [f32; 2],
-    /// 四角外半径（左上、右上、右下、左下）。
-    pub radius: [f32; 4],
-    /// 描边宽度（没有描边时 0）。
-    pub stroke_width: f32,
-    /// 填充（预乘 sRGB）。
-    pub fill: u32,
-    /// 描边颜色。
-    pub stroke: u32,
-    /// 填充的颜料记录号 + 1（0 = 实色 `fill`；[`super::paint`]）。
-    pub paint: u32,
-}
-
-/// 扇形实例（60 B；`sectors.wgsl` 的 `Inst`）。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct SectorInstance {
-    /// 圆心（局部坐标）。
-    pub center: [f32; 2],
-    /// 包围盒左上。
-    pub bmin: [f32; 2],
-    /// 包围盒右下。
-    pub bmax: [f32; 2],
-    /// 内半径、外半径、起始角、终止角。
-    pub geom: [f32; 4],
-    /// 圆角半径（已按扇形尺寸限制）。
-    pub corner: f32,
-    /// 描边宽度（居中于边；没有描边时 0）。
-    pub stroke_width: f32,
-    /// 填充（预乘 sRGB）。
-    pub fill: u32,
-    /// 描边颜色。
-    pub stroke: u32,
-    /// 填充的颜料记录号 + 1（0 = 实色 `fill`；[`super::paint`]）。
-    pub paint: u32,
-}
-
-/// trail 段实例（36 B；`trails.wgsl` 的 `Inst`）：梯形 a→b（两端按各自半宽沿法线展开）+ 终点的圆，
-/// `flags` bit0 另加起点的圆（第一段）。与 CPU 路径（`shape::draw_trail`）逐段相同的图形。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct TrailInstance {
-    /// 起点。
-    pub a: [f32; 2],
-    /// 终点。
-    pub b: [f32; 2],
-    /// 起点、终点处的半宽。
-    pub half_widths: [f32; 2],
-    /// 颜色（预乘 sRGB；着色时是白色 × 整体不透明度）。
-    pub color: u32,
-    /// bit0 画起点的圆。
-    pub flags: u32,
-    /// 颜料记录号 + 1（0 = 实色 `color`；[`super::paint`]）。
-    pub paint: u32,
-}
-
-/// 着色文字的字形顶点（24 B；`glyphs.wgsl`，三角形列表、不用索引）：egui 细分出的字形四边形，
-/// uv 换成颜料图片图集里字形覆盖率块的像素坐标（[`super::paint::PaintTable::glyph`]）。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct GlyphVertex {
-    /// 位置（局部坐标，逻辑像素）。
-    pub pos: [f32; 2],
-    /// 图片图集里的像素坐标（覆盖率在 alpha 里）。
-    pub uv: [f32; 2],
-    /// 白色 × 整体不透明度（预乘 sRGB；颜料自己的不透明度在记录里）。
-    pub color: u32,
-    /// 颜料记录号 + 1（[`super::paint`]；不会是 0）。
-    pub paint: u32,
-}
-
 use effects::scale_color as effects_scale;
-
-/// 预乘 sRGB 颜色打包成 u32（与 egui `Vertex::color` 相同的字节序）。
-pub fn pack(c: Color32) -> u32 {
-    u32::from_le_bytes(c.to_array())
-}
 
 /// 一次绘制。
 #[derive(Clone, Debug, PartialEq)]
@@ -2119,8 +1713,7 @@ pub struct GpuScene {
     fx_blur: wgpu::RenderPipeline,
     /// 视图统一变量槽（group 0）：同一场景一帧里画在几个位置（两个视口、同一张图出现两次）时每个位置一个槽，
     /// 回调在 `prepare` 里按帧号认领（[`ScenePaint::frame`]），`paint` 用认领到的槽（§2.20）。槽 0 也给计时用。
-    views: Mutex<Vec<ViewSlot>>,
-    view_layout: wgpu::BindGroupLayout,
+    views: ViewSlots,
     /// 颜料表（group 1）。
     paint_bind: wgpu::BindGroup,
     /// 可写的颜料表视图（动画中按当前包围盒重算记录，§2.22；只有动画场景里有着色图元 morph 时才有）。
@@ -2138,7 +1731,7 @@ pub struct GpuScene {
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     caches: HashMap<usize, Arc<CacheSlot>>,
-    budget: Arc<CacheBudget>,
+    budget: Arc<vizgpu::cache::CacheBudget>,
     pipelines_format: wgpu::TextureFormat,
     /// 像素场（[`super::field`]）。
     fields: Vec<super::field::GpuField>,
@@ -2240,70 +1833,6 @@ impl HotRanges {
             .sum()
     }
 }
-
-/// 一个视图统一变量槽：普通视图与悬停覆盖层的视图（`_pad` = 2：只画热集合；走层缓存的层贴图之后，把悬停的
-/// 图元画在上面，悬停移动不重画整层，§3.8）。
-struct ViewSlot {
-    uniform: wgpu::Buffer,
-    bind: wgpu::BindGroup,
-    overlay_uniform: wgpu::Buffer,
-    overlay_bind: wgpu::BindGroup,
-    last: Option<ViewUniform>,
-    last_overlay: Option<ViewUniform>,
-    /// 最后认领它的帧号（[`ScenePaint::frame`]）。
-    frame: u64,
-}
-
-impl ViewSlot {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> ViewSlot {
-        let make = || {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("eguichart view"),
-                size: std::mem::size_of::<ViewUniform>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("eguichart view"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
-            (buffer, bind)
-        };
-        let (uniform, bind) = make();
-        let (overlay_uniform, overlay_bind) = make();
-        ViewSlot {
-            uniform,
-            bind,
-            overlay_uniform,
-            overlay_bind,
-            last: None,
-            last_overlay: None,
-            frame: u64::MAX,
-        }
-    }
-
-    fn write(&mut self, queue: &wgpu::Queue, view: ViewUniform) {
-        if self.last != Some(view) {
-            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&view));
-            self.last = Some(view);
-        }
-    }
-
-    fn write_overlay(&mut self, queue: &wgpu::Queue, mut view: ViewUniform) {
-        view._pad = 2.0;
-        if self.last_overlay != Some(view) {
-            queue.write_buffer(&self.overlay_uniform, 0, bytemuck::bytes_of(&view));
-            self.last_overlay = Some(view);
-        }
-    }
-}
-
-/// 一个场景最多的视图槽（超过时复用最后一个：同一场景一帧画在 8 个以上不同位置的极端情况，最后几个位置共用视图）。
-const MAX_VIEW_SLOTS: usize = 8;
 
 impl std::fmt::Debug for GpuScene {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2409,8 +1938,7 @@ impl GpuScene {
             bytemuck::cast_slice(&data.mesh.indices),
             wgpu::BufferUsages::INDEX,
         ));
-        let view_layout = gpu.view_layout();
-        let views = Mutex::new(vec![ViewSlot::new(device, &view_layout)]);
+        let views = ViewSlots::new(device, gpu.view_layout());
         let paint_stats = data.paints.stats();
         let (paint_bind, paint_bytes, paint_table) = if data.paints.is_empty() {
             (gpu.empty_paint_bind_group(), 0, None)
@@ -2486,7 +2014,8 @@ impl GpuScene {
         let fx = effects::FxAtlas::upload(gpu, &mut data.fx, &texture_layout, &sampler, ppp)
             .map(Arc::new);
         if let Some(a) = &fx {
-            gpu.cache_budget.admit_atlas(a);
+            gpu.cache_budget
+                .admit_atlas(&(a.clone() as Arc<dyn vizgpu::cache::Evictable>));
         }
         let shadows = buffer(
             "eguichart shadows",
@@ -2561,7 +2090,6 @@ impl GpuScene {
             fx,
             fx_blur: gpu.pipeline(PipelineKind::Blur),
             views,
-            view_layout,
             paint_bind,
             paint_table,
             paint_stats,
@@ -2606,19 +2134,17 @@ impl GpuScene {
 
     /// 写槽 0 的视图统一变量（值没变时跳过；计时、[`GpuScene::draw`] 用）。
     pub fn write_view(&self, queue: &wgpu::Queue, view: ViewUniform) {
-        self.views.lock().unwrap_or_else(|e| e.into_inner())[0].write(queue, view);
+        self.views.write(queue, view);
     }
 
     /// 视图槽的（视图，覆盖层）bind group。
     fn view_binds(&self, slot: usize) -> (wgpu::BindGroup, wgpu::BindGroup) {
-        let views = self.views.lock().unwrap_or_else(|e| e.into_inner());
-        let v = &views[slot.min(views.len() - 1)];
-        (v.bind.clone(), v.overlay_bind.clone())
+        self.views.binds(slot)
     }
 
     /// 视图槽个数（测试：同一场景一帧画两处时为 2）。
     pub fn view_slots(&self) -> usize {
-        self.views.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.views.len()
     }
 
     /// 为 `frame` 帧里的一个回调认领视图槽并写入视图（`prepare` 里调用）：同一帧里视图相同的回调共用一个槽，
@@ -2631,26 +2157,7 @@ impl GpuScene {
         view: ViewUniform,
         overlay: bool,
     ) -> usize {
-        let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
-        let found = views
-            .iter()
-            .position(|v| v.frame == frame && v.last == Some(view))
-            .or_else(|| views.iter().position(|v| v.frame != frame));
-        let i = match found {
-            Some(i) => i,
-            None if views.len() < MAX_VIEW_SLOTS => {
-                views.push(ViewSlot::new(device, &self.view_layout));
-                views.len() - 1
-            }
-            None => views.len() - 1,
-        };
-        let v = &mut views[i];
-        v.frame = frame;
-        v.write(queue, view);
-        if overlay {
-            v.write_overlay(queue, view);
-        }
-        i
+        self.views.claim(device, queue, frame, view, overlay)
     }
 
     /// 把交互状态的待写改动录进 `encoder`（[`super::state::GpuState::flush`]）。
@@ -2688,7 +2195,7 @@ impl GpuScene {
 
     /// 槽 0 的覆盖层视图统一变量（与 `write_view` 相同，`_pad` = 2）；没变时不写。
     fn write_overlay_view(&self, queue: &wgpu::Queue, view: ViewUniform) {
-        self.views.lock().unwrap_or_else(|e| e.into_inner())[0].write_overlay(queue, view);
+        self.views.write_overlay(queue, view);
     }
 
     /// 这一层是否走层缓存。
@@ -3089,7 +2596,7 @@ impl GpuScene {
     pub fn ensure_fx(&self, device: &wgpu::Device, queue: &wgpu::Queue, ppp: f32, scale: Vec2) {
         if let Some(fx) = &self.fx {
             // 先记下这一帧用到它（预算回收看这个），再画：回收与 `ensure` 互斥，记下之后它就不会被回收。
-            self.budget.touch_atlas(fx);
+            self.budget.touch_atlas(&**fx);
             fx.ensure(self, device, queue, ppp, scale);
         }
     }
@@ -3181,7 +2688,7 @@ impl egui_wgpu::CallbackTrait for ScenePaint {
         {
             // 动画中的效果组：插值之后在同一个 encoder 里重画效果图集（内容、模糊），阴影 / 透明组跟着动。
             self.scene.budget.note_frame(self.frame);
-            self.scene.budget.touch_atlas(fx);
+            self.scene.budget.touch_atlas(&**fx);
             fx.encode(
                 &self.scene,
                 device,

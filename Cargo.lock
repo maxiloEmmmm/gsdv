@@ -1467,6 +1467,7 @@ dependencies = [
  "serde_json",
  "termchart",
  "vizcomp",
+ "vizgpu",
  "vizshape",
  "wgpu",
 ]
@@ -7059,6 +7060,17 @@ name = "vizcomp"
 version = "0.1.0"
 dependencies = [
  "vizshape",
+]
+
+[[package]]
+name = "vizgpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
+ "pollster 0.4.0",
+ "wgpu",
 ]
 
 [[package]]

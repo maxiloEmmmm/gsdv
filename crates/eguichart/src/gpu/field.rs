@@ -162,11 +162,7 @@ impl ChartGpu {
             cache: None,
         });
         let view_layout = self.view_layout();
-        let source = format!(
-            "{}\n{}",
-            include_str!("view.wgsl"),
-            include_str!("field.wgsl")
-        );
+        let source = format!("{}\n{}", vizgpu::VIEW_WGSL, include_str!("field.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("eguichart field"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
