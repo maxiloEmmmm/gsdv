@@ -242,10 +242,11 @@ fn report(
                         &block.info,
                         origin.as_ref(),
                     )?;
-                    Some(resolved.result.map(|source| mermaid::validate::External {
-                        name: file,
-                        source,
-                    }))
+                    Some(
+                        resolved
+                            .result
+                            .map(|source| mermaid::validate::External { name: file, source }),
+                    )
                 },
             )
         } else {

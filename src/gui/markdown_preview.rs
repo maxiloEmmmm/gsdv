@@ -618,6 +618,8 @@ fn end_tag(
                     }
                     Some(info) if crate::gui::markdown_diagram::is_mermaid_fence(&info) => {
                         MarkdownBlock::Diagram(crate::gui::markdown_diagram::DiagramBlock::new(
+                            chart_occurrences.id(&info, &text),
+                            &info,
                             text,
                         ))
                     }
@@ -907,7 +909,13 @@ fn render_blocks_range(
             },
             MarkdownBlock::Diagram(diagram) => {
                 ui.push_id(("markdown-diagram", diagram.id), |ui| {
-                    crate::gui::markdown_diagram::render_diagram_block(ui, diagram, width, mode);
+                    crate::gui::markdown_diagram::render_diagram_block(
+                        ui,
+                        diagram,
+                        width,
+                        mode,
+                        charts.as_deref_mut(),
+                    );
                 });
             }
             MarkdownBlock::Layout(block) => layout::render_layout(

@@ -1228,9 +1228,23 @@ pub(super) fn text_edit_undo_modifiers(modifiers: egui::Modifiers) -> bool {
 
 /// 截图调试命令里的输入（逻辑像素）：`pointer:x,y` 移动指针；`click:x,y` 单击，`right-click:x,y` 打开上下文菜单；
 /// `drag:x0,y0,x1,y1` 按下、分 12 步拖动、松开；`zoom:x,y,factor` 在 (x, y) 处缩放（Ctrl / ⌘ + 滚轮）。
+/// `wheel:x,y,dx,dy` 在 (x, y) 处滚动（点，正值让内容向右 / 向下移动）；`key:ArrowDown` 按下并松开一个键
+/// （egui 键名）。
 /// 每个元素是一帧的事件。不是这些命令时返回 `None`。
 pub(super) fn debug_input_batches(command: &str) -> Option<Vec<Vec<egui::Event>>> {
     let (verb, rest) = command.trim().split_once(':')?;
+    if verb == "key" {
+        // 键名不是数字，单独解析：按下一帧、松开一帧（与真实键盘相同）。
+        let key = egui::Key::from_name(rest.trim())?;
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        return Some(vec![vec![event(true)], vec![event(false)]]);
+    }
     let v: Vec<f32> = rest
         .split(',')
         .map(|x| x.trim().parse::<f32>())
@@ -1261,13 +1275,26 @@ pub(super) fn debug_input_batches(command: &str) -> Option<Vec<Vec<egui::Event>>
         ("drag", [x0, y0, x1, y1]) => {
             let (a, b) = (at(*x0, *y0), at(*x1, *y1));
             let key = egui::PointerButton::Primary;
-            let mut out = vec![vec![egui::Event::PointerMoved(a)], vec![button(a, true, key)]];
+            let mut out = vec![
+                vec![egui::Event::PointerMoved(a)],
+                vec![button(a, true, key)],
+            ];
             for i in 1..=12 {
                 out.push(vec![egui::Event::PointerMoved(a.lerp(b, i as f32 / 12.0))]);
             }
             out.push(vec![button(b, false, key)]);
             out
         }
+        ("wheel", [x, y, dx, dy]) => vec![
+            vec![egui::Event::PointerMoved(at(*x, *y))],
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(*dx, *dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ],
         ("zoom", [x, y, f]) => vec![
             vec![egui::Event::PointerMoved(at(*x, *y))],
             vec![egui::Event::Zoom(*f)],

@@ -175,10 +175,11 @@ fn main() {
                                 &block.info,
                                 Some(&origin),
                             )?;
-                            Some(resolved.result.map(|source| mermaid::validate::External {
-                                name,
-                                source,
-                            }))
+                            Some(
+                                resolved
+                                    .result
+                                    .map(|source| mermaid::validate::External { name, source }),
+                            )
                         },
                     )
                 })

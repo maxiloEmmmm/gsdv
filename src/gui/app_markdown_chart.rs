@@ -44,6 +44,33 @@ impl GsdvGuiApp {
                 );
             }
         }
+        self.watch_document_diagrams(index);
+    }
+
+    /// 登记 mermaid 块 `file=` 读过的文件（每次解析结果到达时替换；没有 `file=` 的块撤销登记）。
+    ///
+    /// 为什么每次都登记：`file=` 块的内容为空，文件改了块标识也不变，`sync` 看不出变化；版本戳只在
+    /// 后台解析读文件时记下，重新解析后换成新戳，轮询才不会反复触发。
+    fn watch_document_diagrams(&self, index: usize) {
+        let (Some(document), Some(workspace)) =
+            (self.documents.get(index), self.workspaces.get(index))
+        else {
+            return;
+        };
+        let mut diagrams = Vec::new();
+        crate::gui::markdown_diagram::collect_diagram_blocks(
+            &document.markdown_preview_blocks,
+            &mut diagrams,
+        );
+        for block in diagrams {
+            self.chart_file_watch.watch(
+                chart_watch::ChartWatchOwner::Markdown {
+                    workspace: workspace.path.clone(),
+                },
+                block.id,
+                block.deps.clone(),
+            );
+        }
     }
 
     /// 块引用的外部文件变了：标成待重建（下次绘制派发构建，结果到达时播放 update 动画）。
@@ -61,10 +88,17 @@ impl GsdvGuiApp {
         let Some(document) = self.documents.get_mut(index) else {
             return;
         };
+        let mut reparse = false;
         for id in ids {
-            if !document.markdown_charts.files_changed(id) {
+            if document.markdown_charts.is_diagram(id) {
+                // mermaid 的 `file=` 在后台解析 Markdown 时读：重新解析整篇（只排队，update 里派发）。
+                reparse = true;
+            } else if !document.markdown_charts.files_changed(id) {
                 self.chart_file_watch.forget(&owner, id);
             }
+        }
+        if reparse {
+            self.pending_markdown_reparse.insert(index);
         }
     }
 

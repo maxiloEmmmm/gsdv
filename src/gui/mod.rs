@@ -7,6 +7,7 @@ mod chart_image;
 mod claude_provider;
 mod data;
 mod diagram;
+mod diagram_view;
 mod diff_viewer;
 mod frame_stats;
 mod gpu;

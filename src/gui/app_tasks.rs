@@ -339,6 +339,23 @@ impl GsdvGuiApp {
         });
     }
 
+    /// Markdown 文件里 `file=` 引用的解析起点（文件路径 + 最深的 workspace 根）。只比较路径、不做 IO，
+    /// 规范化与越界检查在后台解析时做。
+    ///
+    /// 示例：`/ws/docs/a.md`、workspace `/ws` -> `Origin { file: /ws/docs/a.md, workspace: Some(/ws) }`；
+    /// 没有磁盘路径 -> `None`。
+    pub(super) fn markdown_origin(
+        &self,
+        file: Option<&std::path::Path>,
+    ) -> Option<termchart::source::Origin> {
+        crate::gui::chart_block::chart_origin(
+            file,
+            self.workspaces
+                .iter()
+                .map(|workspace| workspace.path.as_path()),
+        )
+    }
+
     /// 将 Markdown 解析派发到 egui update 路径之外。
     pub(super) fn spawn_markdown_reparse_task(
         &self,
@@ -350,13 +367,18 @@ impl GsdvGuiApp {
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let fonts = ctx.clone();
+        let origin = self.markdown_origin(
+            self.documents
+                .get(index)
+                .and_then(|document| document.absolute_path.as_deref()),
+        );
         self.background_runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
                 let source_hash = markdown_text_hash(&text);
                 let outline_entries = markdown_outline_entries(&text);
                 let mut preview_blocks = markdown_preview::parse(&text);
-                // mermaid 块在后台布局（egui 字形测量），UI 线程只画。
-                markdown_diagram::layout_blocks(&mut preview_blocks, Some(&fonts));
+                // mermaid 块在后台读 `file=`、布局（egui 字形测量），UI 线程只画。
+                markdown_diagram::layout_blocks(&mut preview_blocks, Some(&fonts), origin.as_ref());
                 (source_hash, outline_entries, preview_blocks)
             })
             .await;
@@ -414,11 +436,16 @@ impl GsdvGuiApp {
         let repaint_ctx = self.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let fonts = self.app_repaint_ctx.clone();
+        let origin = self.markdown_origin(Some(&absolute));
         self.background_runtime.spawn(async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => tokio::task::spawn_blocking(move || {
                     let mut preview_blocks = markdown_preview::parse(&text);
-                    markdown_diagram::layout_blocks(&mut preview_blocks, fonts.as_ref());
+                    markdown_diagram::layout_blocks(
+                        &mut preview_blocks,
+                        fonts.as_ref(),
+                        origin.as_ref(),
+                    );
                     LoadedDocument {
                         outline_entries: markdown_outline_entries(&text),
                         preview_blocks,

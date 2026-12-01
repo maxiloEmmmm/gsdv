@@ -121,10 +121,7 @@ impl ChartOccurrences {
     /// 适用场景：解析到 ```` ```chart ```` 围栏结束。示例：两个相同的块 -> 不同标识。
     pub(crate) fn block(&mut self, info: &str, source: String) -> ChartBlock {
         let info = info.trim();
-        let content = xxhash_rust::xxh3::xxh3_64(source.as_bytes());
-        let count = self.0.entry((info.to_string(), content)).or_insert(0);
-        let id = termframe::markdown::fenced_block_id(info, &source, *count);
-        *count += 1;
+        let id = self.id(info, &source);
         ChartBlock {
             id,
             size: ChartSizeHint::from_source(&source),
@@ -132,6 +129,18 @@ impl ChartOccurrences {
             file: chart_block::fence_file(info).map(Arc::from),
             info: Arc::from(info),
         }
+    }
+
+    /// 文档顺序上下一个围栏块（chart 或 mermaid）的稳定标识：与 TUI 相同；完全相同的块按出现次序区分。
+    ///
+    /// 示例：两个相同的 ```` ```mermaid ```` 块 -> 不同标识；只改别的段落 -> 标识不变。
+    pub(crate) fn id(&mut self, info: &str, source: &str) -> u64 {
+        let info = info.trim();
+        let content = xxhash_rust::xxh3::xxh3_64(source.as_bytes());
+        let count = self.0.entry((info.to_string(), content)).or_insert(0);
+        let id = termframe::markdown::fenced_block_id(info, source, *count);
+        *count += 1;
+        id
     }
 }
 
@@ -374,6 +383,8 @@ pub(crate) enum MarkdownChartCommand {
     BuildScene(Box<eguichart::SceneJob>),
     /// 释放 GPU 侧（离视口很远、文档的图表 GPU buffer 超出 [`PREVIEW_GPU_BUDGET`]；回到附近时后台重建）。
     ReleaseGpu,
+    /// mermaid 块的新浏览状态（拖动、滚动、缩放、焦点后的按键；`DiagramViews::set`）。
+    DiagramView(eguidiagram::view::Browse),
 }
 
 /// 一篇文档的图表 GPU buffer 预算（实例、网格、像素场；层缓存纹理另有 eguichart 的全局 64 MB 预算）。
@@ -425,6 +436,8 @@ pub(crate) struct MarkdownCharts {
     entries: HashMap<u64, ChartEntry>,
     /// 文档内图表共用的图片缓存。
     images: ChartImages,
+    /// 同一文档里 ```` ```mermaid ```` 块的浏览状态（与 chart 块共用同步、命令与 `file=` 观察）。
+    diagrams: crate::gui::diagram_view::DiagramViews,
 }
 
 impl std::fmt::Debug for MarkdownCharts {
@@ -441,11 +454,12 @@ impl MarkdownCharts {
     /// 标识不变的块保留结果与交互状态（不重新 prepare）；消失的块丢弃；同一位置的块原文被改动时
     /// 沿用旧图表与交互状态直到新结果到达。返回块集合是否变化。
     pub(crate) fn sync(&mut self, blocks: &[MarkdownBlock]) -> bool {
+        let diagrams_changed = self.diagrams.sync(blocks);
         let mut sources = Vec::new();
         markdown_preview::collect_chart_blocks(blocks, &mut sources);
         let order: Vec<u64> = sources.iter().map(|block| block.id).collect();
         if order == self.order {
-            return false;
+            return diagrams_changed;
         }
         for (index, block) in sources.into_iter().enumerate() {
             if self.entries.contains_key(&block.id) {
@@ -483,7 +497,12 @@ impl MarkdownCharts {
 
     /// 块是否还在文档里。
     pub(crate) fn contains(&self, id: u64) -> bool {
-        self.entries.contains_key(&id)
+        self.entries.contains_key(&id) || self.diagrams.contains(id)
+    }
+
+    /// 是否是 mermaid 块（`file=` 改动时重新解析文档，而不是重建图表）。
+    pub(crate) fn is_diagram(&self, id: u64) -> bool {
+        self.diagrams.contains(id)
     }
 
     /// 块引用的外部文件变了：沿用旧图表（标成更新中），下次绘制重新派发构建，结果到达时播放
@@ -566,6 +585,10 @@ impl MarkdownCharts {
 
     /// 应用预览发来的命令（`Prepare` 由 app 单独处理）。返回块高度是否可能变化。
     pub(crate) fn apply_command(&mut self, id: u64, command: MarkdownChartCommand) -> bool {
+        if let MarkdownChartCommand::DiagramView(browse) = command {
+            // mermaid 块：缩放变了时块高度跟着变（浏览控件的高度随缩放）。
+            return self.diagrams.set(id, browse);
+        }
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
@@ -585,6 +608,7 @@ impl MarkdownCharts {
                 }
                 false
             }
+            MarkdownChartCommand::DiagramView(_) => false,
         }
     }
 }
@@ -726,6 +750,18 @@ impl<'a> ChartRenderContext<'a> {
         for id in release_order(&charts, pass, PREVIEW_GPU_BUDGET) {
             self.push(id, MarkdownChartCommand::ReleaseGpu);
         }
+    }
+
+    /// mermaid 块当前的浏览状态副本（绘制只读）。
+    ///
+    /// 示例：没显示过的块 -> 初始状态（第一帧适应宽度）。
+    pub(crate) fn diagram_view(&self, id: u64) -> eguidiagram::view::Browse {
+        self.charts.diagrams.get(id)
+    }
+
+    /// mermaid 块绘制产生的命令（与 chart 命令一起投递成 AppEvent）。
+    pub(crate) fn push_command(&mut self, id: u64, command: MarkdownChartCommand) {
+        self.push(id, command);
     }
 
     fn push(&mut self, id: u64, command: MarkdownChartCommand) {

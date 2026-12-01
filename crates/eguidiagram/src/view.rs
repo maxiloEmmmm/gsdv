@@ -434,23 +434,9 @@ pub fn show(
     opts: &Options,
 ) -> Response {
     let width = ui.available_width().max(1.0);
-    // 先按宽度算这一帧的缩放，再定高度（高度跟着缩放走）。
-    let probe = frame(geom, style, opts, (width, opts.max_height));
-    let scale = state.view.map_or_else(|| probe.fit_scale(), |v| v.scale);
+    let (height, gutters) = layout_height(geom, style, state, opts, width);
     let start = pan_zoom::start_point(geom)
         .map(|(x, y)| (x + f64::from(opts.pad), y + f64::from(opts.pad)));
-    // 滚动条的边槽按上一帧的视图（第一次按初始视图）估计；横条的边槽加到高度上，免得只是横向
-    // 放不下的宽图因为让出横条而纵向也放不下。
-    let guess = |h: f32| {
-        let v = state
-            .view
-            .unwrap_or_else(|| View::initial_at(&frame(geom, style, opts, (width, h)), start));
-        bar_gutters(geom, style, opts, &v, (width, h))
-    };
-    let natural = (probe.content.1 * scale) as f32;
-    let h0 = natural.min(opts.max_height).max(24.0);
-    let height = (natural + guess(h0).1).min(opts.max_height).max(24.0);
-    let gutters = guess(height);
     let (rect, mut response) = ui.allocate_exact_size(
         vec2(width, height),
         Sense::click_and_drag().union(Sense::focusable_noninteractive()),
@@ -569,6 +555,46 @@ pub fn show(
         (opts, focused, alpha),
     );
     response
+}
+
+/// [`show`] 在 `width` 宽时占的高度（px）：`min(图高 × 缩放 + 横条边槽, max_height)`，至少 24。
+/// 只读状态、不处理输入，宿主可以在不画的时候（例如测量整篇文档、图在视口外）用它占位，结果与
+/// [`show`] 分配的高度相同。
+///
+/// 示例：图 400×300、留白 8、宽 600、没显示过 -> 适应宽度缩放 1（不放大）-> `316`。
+pub fn height(geom: &Geometry, style: &Style, state: &Browse, opts: &Options, width: f32) -> f32 {
+    layout_height(geom, style, state, opts, width.max(1.0)).0
+}
+
+/// [`height`] 与这一高度下滚动条的边槽 `(右, 下)`。
+///
+/// 为什么边槽要估两次：横条的边槽加到高度上（只是横向放不下的宽图不会因为让出横条而纵向也放不下），
+/// 而高度又决定有没有竖条；先按不含边槽的高度估一次，再按最终高度估一次。
+/// 视图按上一帧（第一次按初始视图）估计。
+///
+/// 示例：宽 600、图很宽只需横条 -> `(316 + 20, (0, 20))`。
+fn layout_height(
+    geom: &Geometry,
+    style: &Style,
+    state: &Browse,
+    opts: &Options,
+    width: f32,
+) -> (f32, (f32, f32)) {
+    // 先按宽度算这一帧的缩放，再定高度（高度跟着缩放走）。
+    let probe = frame(geom, style, opts, (width, opts.max_height));
+    let scale = state.view.map_or_else(|| probe.fit_scale(), |v| v.scale);
+    let start = pan_zoom::start_point(geom)
+        .map(|(x, y)| (x + f64::from(opts.pad), y + f64::from(opts.pad)));
+    let guess = |h: f32| {
+        let v = state
+            .view
+            .unwrap_or_else(|| View::initial_at(&frame(geom, style, opts, (width, h)), start));
+        bar_gutters(geom, style, opts, &v, (width, h))
+    };
+    let natural = (probe.content.1 * scale) as f32;
+    let h0 = natural.min(opts.max_height).max(24.0);
+    let height = (natural + guess(h0).1).min(opts.max_height).max(24.0);
+    (height, guess(height))
 }
 
 /// 小地图自动隐藏的可见度 0..1：唤醒后 `minimap_hide_after` 秒内为 1，再用 0.3 秒线性淡出到 0；

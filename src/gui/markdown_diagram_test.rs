@@ -63,7 +63,7 @@ fn mermaid_fences_become_diagram_blocks_including_inside_columns() {
     let found = diagrams(&blocks);
     assert_eq!(found.len(), 3, "{blocks:?}");
     assert!(found.iter().all(|d| d.layout.is_none()));
-    layout_blocks(&mut blocks, None);
+    layout_blocks(&mut blocks, None, None);
     let found = diagrams(&blocks);
     assert!(found.iter().all(|d| matches!(d.layout, Some(Ok(_)))));
 }
@@ -94,7 +94,7 @@ fn diagrams_scale_down_to_fit_then_scroll() {
 fn rendered_diagram_takes_its_scaled_height_and_errors_show_a_box() {
     let ctx = ctx_with_fonts();
     let mut ok = markdown_preview::parse("```mermaid\nflowchart TD\n  A --> B --> C\n```\n");
-    layout_blocks(&mut ok, Some(&ctx));
+    layout_blocks(&mut ok, Some(&ctx), None);
     let Some(Ok(layout)) = &diagrams(&ok)[0].layout else {
         panic!("layout");
     };
@@ -103,7 +103,7 @@ fn rendered_diagram_takes_its_scaled_height_and_errors_show_a_box() {
     assert!(h >= natural.y && h < natural.y + 16.0, "{h} vs {natural:?}");
 
     let mut bad = markdown_preview::parse("```mermaid\nflowchart TD\n  A[oops --> B\n```\n");
-    layout_blocks(&mut bad, Some(&ctx));
+    layout_blocks(&mut bad, Some(&ctx), None);
     let Some(Err(error)) = &diagrams(&bad)[0].layout else {
         panic!("expected error");
     };
