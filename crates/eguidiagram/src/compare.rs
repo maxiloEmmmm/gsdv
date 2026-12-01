@@ -92,6 +92,9 @@ impl Structure {
     /// 从我们的几何抽结构（`pad` 是渲染时的边距，坐标与离屏 PNG 一致）。边按几何的 `curve` 采样。
     pub fn from_geometry(geom: &Geometry, pad: f64) -> Structure {
         let mut s = Structure::default();
+        // 生命线标号 -> （它在 `s.lines` 里的下标，第一段的起点）：断开的各段合回一条。
+        let mut lifelines: std::collections::HashMap<usize, (usize, egui::Pos2)> =
+            std::collections::HashMap::new();
         let sequence = geom
             .prims
             .iter()
@@ -146,17 +149,28 @@ impl Structure {
                         Role::Lifeline(_) => "lifeline",
                         _ => continue,
                     };
-                    let pts: Vec<egui::Pos2> = points
+                    let mut pts: Vec<egui::Pos2> = points
                         .iter()
                         .map(|q| egui::pos2((q.x + pad) as f32, (q.y + pad) as f32))
                         .collect();
+                    // 生命线在消息标签处断成几段（标签不被竖线穿过）：结构上仍是一条线，合回从第一段起点
+                    // 到这一段终点的一条，免得每段都算一条多余的线（mermaid 只有一条）。
+                    let mut merge_into = None;
+                    if let Role::Lifeline(i) = role {
+                        if let (Some(&(slot, first)), Some(last)) = (lifelines.get(i), pts.last()) {
+                            pts = vec![first, *last];
+                            merge_into = Some(slot);
+                        } else if let Some(first) = pts.first() {
+                            lifelines.insert(*i, (s.lines.len(), *first));
+                        }
+                    }
                     let curve = if kind == "edge" {
                         crate::paint::edge_curve(geom, *role)
                     } else {
                         Curve::Linear
                     };
                     let sampled = crate::curve::sample(&pts, curve, 6.0);
-                    s.lines.push(SLine {
+                    let line = SLine {
                         kind: kind.into(),
                         points: resample(
                             &sampled
@@ -165,7 +179,11 @@ impl Structure {
                                 .collect::<Vec<_>>(),
                             4.0,
                         ),
-                    });
+                    };
+                    match merge_into {
+                        Some(slot) => s.lines[slot] = line,
+                        None => s.lines.push(line),
+                    }
                 }
                 Prim::Text { rect, label, .. } => {
                     if badges.contains(rect) {

@@ -357,6 +357,40 @@ struct Layers {
     arrows: Vec<Prim>,
     boxes: Vec<Prim>,
     texts: Vec<Prim>,
+    /// 消息标签的外接框：生命线在这些地方断开，标签不被竖线穿过（[`lifeline_segments`]）。
+    label_gaps: Vec<Rect>,
+}
+
+/// 一条生命线（`x`，从 `y0` 到 `y1`）在消息标签处断开后的各段，自上而下。
+///
+/// 为什么：标签没有底色，穿过多个参与者的消息（`G->>S: write chunk 4` 跨过 Auth）会被中间的生命线从字
+/// 中间划过；mermaid 的标签读起来是干净的。只断生命线、不给标签铺底色：标签可能落在 `rect` 彩色背景块或
+/// 激活条上，铺画布底色会留下一道色带。横向多留一点（像素 4、字符格 1 格），竖线不会贴着字；纵向只占
+/// 标签本身的行，不碰下面的消息箭头。
+///
+/// 示例：`x = 100`、生命线 0..200、标签框 (60, 50, 80, 20) -> `[(0, 50), (70, 200)]`；
+/// 标签不经过 x -> `[(0, 200)]`。
+fn lifeline_segments(x: f64, y0: f64, y1: f64, gaps: &[Rect], grid: bool) -> Vec<(f64, f64)> {
+    let pad = if grid { 1.0 } else { 4.0 };
+    let mut cuts: Vec<(f64, f64)> = gaps
+        .iter()
+        .filter(|r| x > r.x - pad - EPS && x < r.right() + pad - EPS)
+        .map(|r| (r.y, r.bottom()))
+        .filter(|&(a, b)| b > y0 + EPS && a < y1 - EPS)
+        .collect();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut at = y0;
+    for (a, b) in cuts {
+        if a > at + EPS {
+            out.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if y1 > at + EPS {
+        out.push((at, y1));
+    }
+    out
 }
 
 fn text(rect: Rect, label: Label, align: Align, font: Font, role: Role) -> Prim {
@@ -831,6 +865,7 @@ pub(super) fn layout(
                         let rect = Rect::new(x, label_y, ls.w, ls.h);
                         ext_l = ext_l.min(rect.x);
                         ext_r = ext_r.max(rect.right());
+                        out.label_gaps.push(rect);
                         out.texts
                             .push(text(rect, label, Align::Center, normal(m), role));
                     }
@@ -881,6 +916,7 @@ pub(super) fn layout(
                     if !label.is_empty() {
                         let rect = Rect::new(cx.ceil(lx0), label_y, ls.w, ls.h);
                         ext_r = ext_r.max(rect.right());
+                        out.label_gaps.push(rect);
                         out.texts
                             .push(text(rect, label, Align::Left, normal(m), role));
                     }
@@ -1116,17 +1152,26 @@ pub(super) fn layout(
         }
         let (end, cross) = life_end[i].unwrap_or((y_bot, false));
         if end > life_start[i] + EPS {
-            out.life.push(Prim::Path {
-                points: vec![Point::new(c[i], life_start[i]), Point::new(c[i], end)],
-                stroke: Stroke {
-                    kind: LineKind::Solid,
-                    color: None,
-                    width: None,
-                },
-                start: Marker::None,
-                end: if cross { Marker::Cross } else { Marker::None },
-                role: Role::Lifeline(i),
-            });
+            let segments = lifeline_segments(c[i], life_start[i], end, &out.label_gaps, grid);
+            let last = segments.len().saturating_sub(1);
+            for (k, (y0, y1)) in segments.into_iter().enumerate() {
+                out.life.push(Prim::Path {
+                    points: vec![Point::new(c[i], y0), Point::new(c[i], y1)],
+                    stroke: Stroke {
+                        kind: LineKind::Solid,
+                        color: None,
+                        width: None,
+                    },
+                    start: Marker::None,
+                    // 销毁的叉只画在最后一段的末端。
+                    end: if cross && k == last {
+                        Marker::Cross
+                    } else {
+                        Marker::None
+                    },
+                    role: Role::Lifeline(i),
+                });
+            }
         }
         if !p.destroyed && mirror {
             draw_box(&mut out, i, y_bot, false);

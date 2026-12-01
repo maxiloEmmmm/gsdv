@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verifies ```mermaid blocks in the real TUI Markdown preview: a flowchart (subgraphs, decision,
-# LR and TD) and a sequence diagram render as figures without chrome, a diagram inside a row/col
+# LR and TD) and a sequence diagram render as figures without chrome (a message label that spans a
+# participant reads cleanly: no lifeline next to or through it), a diagram inside a row/col
 # layout, the inline error box (line:col + hint), horizontal scrolling of a diagram wider than the
 # preview, and live reload after the Markdown file changes on disk. Browsing (termdiagram::view):
 # click focus, arrows / Shift+wheel / focused wheel / PageDown / End, frozen sequence header,
@@ -132,6 +133,7 @@ sequenceDiagram
     B-)S: refresh
   end
   S-->>-B: done
+  U->>S: skip the browser
 ${fence}
 EOF
 cat >"$workspace/layout.md" <<EOF
@@ -262,6 +264,13 @@ wait_for 'Auth server'
 sleep 0.5
 snapshot 03-sequence
 expect 'open /login' 'POST /session' 'alt [password ok]' 'loop [every 5 min]' 'token valid 1h' 'refresh'
+# The Browser lifeline breaks under a label that spans it: the label row has only spaces between
+# the User and Auth server lifelines and the text (no `│` touching or inside the label).
+label_row="$(capture | grep -F 'skip the browser')"
+grep -E '│ +skip the browser +│' <<<"$label_row" >/dev/null || {
+  printf 'FAIL: lifeline crosses or touches the label\n%s\n' "$label_row" >&2
+  exit 1
+}
 
 open_file 'layout.md'
 wait_for 'Validation runs'

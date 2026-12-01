@@ -541,3 +541,12 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 按键 / 鼠标（TUI）：点击取焦点；←→↑↓ / `hjkl` 平移（横 8 列、纵 2 行）、PgUp / PgDn 翻页、Home / End、
 有焦点时滚轮纵向 / Shift + 滚轮横向（图滚到头时交还预览）、拖动；`m` 小地图；Esc 释放。
 调试截图请求新增 `wheel:x,y,dx,dy` 与 `key:ArrowDown`（`app_helpers::debug_input_batches`）。
+
+## 18. 第七轮：Agent 视图里面板图的键盘焦点、消息标签不被生命线穿过（2026-12-01）
+
+| 问题 | 改法 | 依据 |
+|---|---|---|
+| GUI Agent 视图：终端每帧 `keep_focus`，面板图单击取得的焦点下一帧就被抢回，只能拖动 / 缩放 / 双击，方向键与"有焦点时滚轮"无效 | 焦点归属是 app 状态：面板图的 egui 焦点与 `LivePanelView::diagram_focus` 不一致时发 `MarkdownChartCommand::DiagramFocus`（`AppEvent::LivePanelView` 合并）；持有期间 Agent 终端不请求焦点（没焦点也就不读按键，`agent_terminal_yields_to_panel_diagram`）。Esc 由 `eguidiagram::view` 自己处理（焦点锁含 Esc，吃掉按键再让出），所以 Esc 那一帧焦点还在图上，终端 / modal 看不到这个 Esc；点别处由 egui 让出焦点，图上报后终端下一帧取回。图被收起 / 滚出视口时 egui 自动丢焦点，终端发现"状态说图拿着、egui 里没人拿着"就投递 `ReleaseDiagramFocus` 并取回。modal 里图有焦点时面板不再把 Esc / 方向键当作关闭 / 滚动 | capture.request E2E：点图 → 3×↓ + 滚轮平移图、终端无回显；Esc 后 ↓ 回显到终端，Esc 本身不进终端；再点图、点终端 → ↑ 回显到终端；modal：第一下 Esc 只让出图的焦点，第二下关面板 |
+| 序列图消息标签被中间参与者的生命线从字中间划过（"write chunk 4" 被 Auth 穿过） | 生命线在消息标签处断开（`sequence::layout::lifeline_segments`：标签框横向多留 4px / 1 格，纵向只占标签本身）。不给标签铺底色：标签可能落在 `rect` 彩色背景块或激活条上，铺画布色会留一道色带。字符格里文字本来就盖住那一格，所以终端输出不变；compare 把同一参与者的几段合回一条线（mermaid 只有一条） | 序列图 231 个文件容差分 26.5 → 26.5、严格分 68.7 → 68.7（各桶 ±0.0） |
+
+已知：Esc 关闭 modal 面板时这个 Esc 也会进 Agent 终端（master 上就是这样，与本轮无关）。
