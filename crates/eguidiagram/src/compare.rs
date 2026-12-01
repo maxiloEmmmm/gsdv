@@ -68,6 +68,8 @@ pub struct StructScore {
 fn box_kind(kind: ShapeKind, role: Role) -> Option<&'static str> {
     Some(match (kind, role) {
         (ShapeKind::Node(_), Role::Participant { .. }) => "actor",
+        // G6 的圆形 combo 用圆形节点的形状画，角色是子图。
+        (ShapeKind::Node(_), Role::Cluster(_)) => "cluster",
         (ShapeKind::Node(_), _) => "node",
         (ShapeKind::Actor | ShapeKind::Boundary | ShapeKind::Control | ShapeKind::Entity, _) => {
             "actor"

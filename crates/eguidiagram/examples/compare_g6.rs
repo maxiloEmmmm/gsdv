@@ -431,8 +431,8 @@ fn svg_structure(svg: &str) -> Structure {
             }
         }
         i = gt + 1;
-        if tag.starts_with('/') {
-            if tag[1..].trim_start().starts_with('g') && stack.len() > 1 {
+        if let Some(closing) = tag.strip_prefix('/') {
+            if closing.trim_start().starts_with('g') && stack.len() > 1 {
                 stack.pop();
             }
             continue;

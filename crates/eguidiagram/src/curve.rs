@@ -44,7 +44,20 @@ fn bezier(p: &[Pos2]) -> Vec<Pos2> {
     }
     let mut out = vec![p[0]];
     for k in (0..p.len() - 1).step_by(3) {
-        cubic(&mut out, p[k], p[k + 1], p[k + 2], p[k + 3]);
+        // G6 的长曲线边：固定 8 段会看出折角；按控制多边形长度每 6pt 一段（8..=64 段）。
+        let len = (p[k + 1] - p[k]).length()
+            + (p[k + 2] - p[k + 1]).length()
+            + (p[k + 3] - p[k + 2]).length();
+        let steps = ((len / 6.0).ceil() as usize).clamp(STEPS, 64);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let v = p[k].to_vec2() * (u * u * u)
+                + p[k + 1].to_vec2() * (3.0 * u * u * t)
+                + p[k + 2].to_vec2() * (3.0 * u * t * t)
+                + p[k + 3].to_vec2() * (t * t * t);
+            out.push(v.to_pos2());
+        }
     }
     out
 }
