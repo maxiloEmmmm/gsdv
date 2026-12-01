@@ -1476,6 +1476,7 @@ dependencies = [
 name = "eguidiagram"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "diagram",
  "eframe",
  "egui",
@@ -1486,6 +1487,7 @@ dependencies = [
  "serde_json",
  "unicode-width",
  "vizcomp",
+ "vizgpu",
  "vizshape",
 ]
 
