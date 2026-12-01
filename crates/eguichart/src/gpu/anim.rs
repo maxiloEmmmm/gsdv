@@ -461,6 +461,16 @@ pub fn compile_with(
             i += 1;
             continue;
         }
+        // 动画中的着色文字（§2.25）：画成带动画数据的字形（平移、淡入淡出、颜料都在 GPU 上），不再退回代表色的
+        // egui 文字。实色文字仍是 egui 形状、UI 线程每帧移动（便宜，且与 egui 自己的文字逐像素相同）。
+        let runs = match &it.to {
+            Prim::Painted { .. } if animated => text_runs(it),
+            _ => None,
+        };
+        c.text_runs = runs.iter().cloned().map(Some).collect();
+        sc.text_runs = c.text_runs.clone();
+        c.text_member = 0;
+        sc.text_member = 0;
         let mut from_mesh = None;
         match (&it.from, &it.to) {
             (Some(Prim::Fill { pts: fa, color: ca }), Prim::Fill { pts: ta, color: tc })

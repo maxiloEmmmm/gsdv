@@ -1740,7 +1740,7 @@ impl<'a> Compiler<'a> {
             }
             return;
         }
-        if self.capture.is_some() || self.anim {
+        if self.capture.is_some() {
             replay(self);
             return;
         }
