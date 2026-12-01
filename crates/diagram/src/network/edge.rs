@@ -68,10 +68,17 @@ fn self_loop(n: NodeGeom) -> EdgePath {
     }
 }
 
-/// 一条边的路径（像素空间）。`ctrl` 是控制点（数据里给的，或分层布局的拐点）。
+/// 一条边的路径（像素空间）。`ctrl` 是控制点（数据里给的，或分层布局的拐点）；`origin` 是径向边
+/// （`cubic-radial`）的圆心：G6 取第一个根节点的位置。
 ///
 /// 示例：两个圆节点之间的 `line` -> 两点，端点在两个圆周上；`cubic` -> 四点的贝塞尔。
-pub fn route(edge: &NetEdge, s: NodeGeom, t: NodeGeom, ctrl: &[Point]) -> EdgePath {
+pub fn route(
+    edge: &NetEdge,
+    s: NodeGeom,
+    t: NodeGeom,
+    ctrl: &[Point],
+    origin: Option<Point>,
+) -> EdgePath {
     if edge.source == edge.target {
         return self_loop(s);
     }
@@ -114,6 +121,41 @@ pub fn route(edge: &NetEdge, s: NodeGeom, t: NodeGeom, ctrl: &[Point]) -> EdgePa
             };
             EdgePath {
                 points: vec![p0, c1, c2, p1],
+                curve: Curve::Bezier,
+            }
+        }
+        EdgeKind::CubicRadial { position, offset } => {
+            // G6 `CubicRadial`：起点在源节点背向圆心的一侧、终点在目标节点朝向圆心的一侧（源节点就是圆心
+            // 时按普通 cubic 取端点），两个控制点都沿源节点的径向方向，曲线顺着放射方向弯过去。
+            let o = origin.unwrap_or(sc);
+            let at_origin = (sc.x - o.x).hypot(sc.y - o.y) < 1e-6;
+            let (p0, p1) = if at_origin {
+                (clip_s(tc), clip_t(sc))
+            } else {
+                (
+                    clip(
+                        s.1,
+                        s.0,
+                        Point::new(2.0 * sc.x - o.x, 2.0 * sc.y - o.y),
+                        false,
+                    ),
+                    clip_t(o),
+                )
+            };
+            let r1 = (p0.x - o.x).hypot(p0.y - o.y);
+            let r2 = (p1.x - o.x).hypot(p1.y - o.y);
+            let a = (p0.y - o.y).atan2(p0.x - o.x);
+            let (ca, sa) = (a.cos(), a.sin());
+            let d = r2 - r1;
+            let k1 = d * position.0 + offset.0;
+            let k2 = d * position.1 - offset.0;
+            EdgePath {
+                points: vec![
+                    p0,
+                    Point::new(p0.x + k1 * ca, p0.y + k1 * sa),
+                    Point::new(p1.x - k2 * ca, p1.y - k2 * sa),
+                    p1,
+                ],
                 curve: Curve::Bezier,
             }
         }

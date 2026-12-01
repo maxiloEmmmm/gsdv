@@ -8,6 +8,7 @@ use diagram::diag::WarningKind;
 use diagram::network::NetLayout;
 use graphlayout::combined::Part;
 use graphlayout::force::d3::{Axis, Collide, Link, ManyBody};
+use graphlayout::force::g6force::Centripetal;
 use graphlayout::{
     ComboCombinedLayout, D3ForceLayout, ForceAtlas2Layout, ForceLayout, FruchtermanLayout,
     MdsLayout, Param, Point,
@@ -149,12 +150,7 @@ fn iterations(o: &Map<String, Value>, k: &str) -> Option<usize> {
 /// 边长 50、按 `cluster` 聚类。
 pub fn force(ctx: &mut Ctx, o: &Map<String, Value>, inp: &LayoutInput) -> NetLayout {
     let d = ForceLayout::default();
-    ignore(
-        ctx,
-        o,
-        "force",
-        &["leafCluster", "centripetalOptions", "getCenter"],
-    );
+    ignore(ctx, o, "force", &["getCenter"]);
     let clusters = match (
         o.get("clustering").is_some_and(truthy),
         o.get("nodeClusterBy"),
@@ -162,6 +158,7 @@ pub fn force(ctx: &mut Ctx, o: &Map<String, Value>, inp: &LayoutInput) -> NetLay
         (true, Some(by)) => cluster_keys(ctx, inp, by),
         _ => Vec::new(),
     };
+    let centripetal = centripetal(ctx, o, inp);
     NetLayout::Force(Box::new(ForceLayout {
         width: f(o, "width").unwrap_or(inp.width),
         height: f(o, "height").unwrap_or(inp.height),
@@ -196,9 +193,63 @@ pub fn force(ctx: &mut Ctx, o: &Map<String, Value>, inp: &LayoutInput) -> NetLay
         max_iteration: iterations(o, "maxIteration").unwrap_or(d.max_iteration),
         clusters,
         cluster_strength: f(o, "clusterNodeStrength").unwrap_or(d.cluster_strength),
+        centripetal,
         init: init(inp),
         seed: d.seed,
     }))
+}
+
+/// G6 force 的向心力：`centripetalOptions`（`leaf` / `single` / `others` 是值或回调，`center` 是 `{x, y}`
+/// 或 `[x, y]`）与 `leafCluster`（要配 `nodeClusterBy`，G6 没有它时不生效）。都没有时 `None`。
+///
+/// 示例：`{"leafCluster": true, "nodeClusterBy": "cluster"}` -> 叶子聚类模式；
+/// `{"centripetalOptions": {"leaf": 5}}` -> 叶子强度 5、其余默认。
+fn centripetal(ctx: &mut Ctx, o: &Map<String, Value>, inp: &LayoutInput) -> Option<Centripetal> {
+    let leaf_cluster = match (
+        o.get("leafCluster").is_some_and(truthy),
+        o.get("nodeClusterBy"),
+    ) {
+        (true, Some(by)) => cluster_keys(ctx, inp, by),
+        _ => Vec::new(),
+    };
+    let opts = o.get("centripetalOptions").and_then(Value::as_object);
+    if leaf_cluster.is_empty() && opts.is_none() {
+        return None;
+    }
+    let empty = Map::new();
+    let c = opts.unwrap_or(&empty);
+    let center = match c.get("center") {
+        Some(Value::Object(m)) => match (m.get("x").and_then(num), m.get("y").and_then(num)) {
+            (Some(x), Some(y)) => Some(Point::new(x, y)),
+            _ => None,
+        },
+        Some(Value::Array(_)) => pt(c, "center"),
+        Some(v) if Eval::is_callback(v) => {
+            ctx.eval.warnings.push(
+                WarningKind::Ignored,
+                "force centripetalOptions.center callback is not supported; using the layout center",
+            );
+            None
+        }
+        _ => None,
+    };
+    Some(Centripetal {
+        leaf: node_param(ctx, inp, c.get("leaf"), "layout.centripetalOptions.leaf"),
+        single: node_param(
+            ctx,
+            inp,
+            c.get("single"),
+            "layout.centripetalOptions.single",
+        ),
+        others: node_param(
+            ctx,
+            inp,
+            c.get("others"),
+            "layout.centripetalOptions.others",
+        ),
+        center,
+        leaf_cluster,
+    })
 }
 
 /// 子对象选项（`link` / `manyBody` / `collide` / `x` / `y` / `radial`）：`false` -> `Err(())`（关掉），

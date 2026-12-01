@@ -174,6 +174,13 @@ pub enum EdgeKind {
         /// 两个控制点的垂直偏移（px）。
         offset: (f64, f64),
     },
+    /// 径向三次贝塞尔（`cubic-radial`）：控制点沿源节点相对圆心（第一个根节点）的径向方向。
+    CubicRadial {
+        /// 两个控制点在径向距离上的位置比例。
+        position: (f64, f64),
+        /// 径向偏移（px，G6 只用第一个）。
+        offset: (f64, f64),
+    },
     /// 横向三次贝塞尔（`cubic-horizontal`）：控制点与端点同高。
     CubicHorizontal {
         /// 控制点横向位置比例。
