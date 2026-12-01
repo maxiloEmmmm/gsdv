@@ -12,6 +12,7 @@
 mod edge;
 mod label;
 mod layout;
+mod orth;
 mod port;
 mod shape;
 
@@ -166,6 +167,9 @@ pub enum EdgeKind {
     Polyline {
         /// 拐角圆角半径（px）。
         radius: f64,
+        /// 正交路由（G6 `router: {type: 'orth'}`）：节点框四周的留白（px，上右下左，G6 `padding` 默认 10）；
+        /// `None` 是不路由（直接经过控制点）。
+        orth: Option<[f64; 4]>,
     },
     /// 三次贝塞尔（`cubic`）：控制点在两端连线的 `position` 处、垂直偏 `offset`。
     Cubic {

@@ -7,7 +7,7 @@
 use super::edge::{self, EdgePath, flatten, point_at};
 use super::label::{around, on_edge};
 use super::shape::clip;
-use super::{ComboShape, End, NetLabel, NetLayout, Network, Placement};
+use super::{ComboShape, EdgeKind, End, NetLabel, NetLayout, Network, Placement};
 use crate::diag::Error;
 use crate::text::Wrap;
 use graphlayout::{Cluster, Edge as LEdge, Graph, Layout, Node as LNode, Positions};
@@ -578,6 +578,13 @@ fn build(
             .and_then(|i| node_px_rects.get(i))
             .map(|r| r.center())
     };
+    // 字符格里按正交路由画的边：树布局的折线（G6 里是直线或 orth），缩进树的所有边（G6 示例都是 orth 折线
+    // 或自定义的折线边；斜线会穿过右侧的标签列）。
+    let tree_orth = matches!(net.layout, NetLayout::Tree(_));
+    let indented = matches!(
+        &net.layout,
+        NetLayout::Tree(t) if matches!(t.kind, graphlayout::TreeKind::Indented { .. })
+    );
     let mut li = 0usize;
     for (i, e) in net.edges.iter().enumerate() {
         let (Some(sgeom), Some(tgeom), Some(sclip), Some(tclip)) = (
@@ -613,7 +620,33 @@ fn build(
         } else {
             Vec::new()
         };
+        // 字符格里的正交边（`router: orth`、树布局的折线、缩进树的所有边）：在字符格里路由，横竖段落在格子中线上，
+        // 终端画成框线而不是盲文斜线（见 [`cell_orth`]）。
+        let cell_route = if u.cells && e.source != e.target {
+            let pad = match e.kind {
+                EdgeKind::Polyline { orth: Some(p), .. } => Some(p),
+                EdgeKind::Polyline { .. } if tree_orth => Some([10.0; 4]),
+                _ if indented => Some([10.0; 4]),
+                _ => None,
+            };
+            // 一端的字符格框与（节点的）标签框。
+            let rect_of = |end: End| match end {
+                End::Node(n) => Some((*node_rects.get(n)?, node_label_rects[n])),
+                End::Combo(c) => Some((combo_rects.get(c).copied().flatten()?, None)),
+            };
+            match (pad, rect_of(e.source), rect_of(e.target)) {
+                (Some(pad), Some(s), Some(t)) => {
+                    let ctrl: Vec<Point> = ctrl.iter().map(|p| u.pt(*p)).collect();
+                    let pad = [pad[0] * u.sy, pad[1] * u.sx, pad[2] * u.sy, pad[3] * u.sx];
+                    cell_orth(s, t, &ctrl, pad)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         // 连接桩（只在 GUI；字符格里桩太小，端点仍裁到节点框上）。自环不用桩：环要绕着节点画。
+        let (sgeom0, tgeom0) = (sgeom, tgeom);
         let (sgeom, tgeom) = if u.cells || e.source == e.target {
             (sgeom, tgeom)
         } else {
@@ -635,8 +668,26 @@ fn build(
             );
             (sp.unwrap_or(sgeom), tp.unwrap_or(tgeom))
         };
+        // G6 `router: orth`：从两端的连接点（节点中心或桩）出发、绕开两端节点框（加留白）的正交拐点，
+        // 路由经过数据里的控制点；端点再按普通折线裁到轮廓上（G6 `Polyline.getControlPoints`）。
+        let ctrl = match e.kind {
+            EdgeKind::Polyline {
+                orth: Some(pad), ..
+            } if !u.cells && e.source != e.target => super::orth::orth(
+                sgeom.0.center(),
+                tgeom.0.center(),
+                sgeom0.0,
+                tgeom0.0,
+                &ctrl,
+                pad,
+            ),
+            _ => ctrl,
+        };
         let path = edge::route(e, sgeom, tgeom, &ctrl, origin);
-        let (points, curve) = to_units(&path, u, sclip, tclip);
+        let (points, curve) = match cell_route {
+            Some(points) => (points, Curve::Linear),
+            None => to_units(&path, u, sclip, tclip),
+        };
         if points.len() < 2 {
             continue;
         }
@@ -891,6 +942,94 @@ fn to_units(path: &EdgePath, u: Units, rs: Rect, rt: Rect) -> (Vec<Point>, Curve
     );
     out.push(pts[n - 1]);
     (out, Curve::Linear)
+}
+
+/// 字符格里的正交边：`s` / `t` 是两端的字符格框与标签框。从两端框的中心按 G6 orth 路由（经过控制点
+/// `ctrl`、绕开加了留白 `pad` 的框），所有点吸附到格子中线（`floor + 0.5`，横竖关系不变），首尾裁到框的
+/// 边界上：裁的是第一段离开 / 最后一段进入框的那一段，裁完仍是横竖段，终端画成框线并接到节点边框上。
+/// 线离开框后马上进了自己的标签时裁到"框 ∪ 标签"上。路由退化（两端框重叠、全在框里）时返回 `None`，
+/// 交给普通的换算。
+///
+/// 示例：`s (2,0,3,2)`、`t (8,4,3,2)`（无标签）-> `[(3.5,2), (3.5,5.5), (8,5.5)]`：从源框底边竖下来、
+/// 横着进目标框左边。
+fn cell_orth(
+    s: (Rect, Option<Rect>),
+    t: (Rect, Option<Rect>),
+    ctrl: &[Point],
+    pad: [f64; 4],
+) -> Option<Vec<Point>> {
+    let ((rs, slabel), (rt, tlabel)) = (s, t);
+    // 先按真实中心路由（G6 靠"起点是不是框的中心"选路由方式），再吸附：拐点的坐标都取自端点或控制点，
+    // 同一个坐标吸附到同一条中线，横竖关系不变。
+    let snap = |p: Point| Point::new(p.x.floor() + 0.5, p.y.floor() + 0.5);
+    let (sc, tc) = (rs.center(), rt.center());
+    let mut pts = vec![snap(sc)];
+    pts.extend(
+        super::orth::orth(sc, tc, rs, rt, ctrl, pad)
+            .into_iter()
+            .map(snap),
+    );
+    pts.push(snap(tc));
+    pts.dedup();
+    let inside = |r: &Rect, p: Point| p.x > r.x && p.x < r.right() && p.y > r.y && p.y < r.bottom();
+    // 第一段离开源框的线段 `a → b`（a 在框里、b 不在）与框边界的交点。
+    let exit = |r: &Rect, a: Point, b: Point| -> Point {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let mut t = 1.0f64;
+        if dx > 0.0 {
+            t = t.min((r.right() - a.x) / dx);
+        } else if dx < 0.0 {
+            t = t.min((r.x - a.x) / dx);
+        }
+        if dy > 0.0 {
+            t = t.min((r.bottom() - a.y) / dy);
+        } else if dy < 0.0 {
+            t = t.min((r.y - a.y) / dy);
+        }
+        let t = t.clamp(0.0, 1.0);
+        Point::new(a.x + dx * t, a.y + dy * t)
+    };
+    // 从 `pts` 的开头裁到框 `r`：第一段离开框的线段下标与交点。
+    let cut = |pts: &[Point], r: &Rect| -> Option<(usize, Point)> {
+        let k = (0..pts.len() - 1).find(|&k| !inside(r, pts[k + 1]))?;
+        Some((k, exit(r, pts[k], pts[k + 1])))
+    };
+    // 先裁到节点框；离开节点框后马上进了自己的标签（标签在框下方、线竖着出来）时改裁到"框 ∪ 标签"，
+    // 线不从文字中间穿过。标签在别处时仍接在节点框上（"框 ∪ 标签"的外接矩形会把从侧面进来的线
+    // 截在比标签更远的地方）。
+    let end = |pts: &[Point], node: &Rect, label: Option<Rect>| -> Option<(usize, Point)> {
+        let (k, p) = cut(pts, node)?;
+        let Some(label) = label else {
+            return Some((k, p));
+        };
+        let b = pts[k + 1];
+        let len = (b.x - p.x).hypot(b.y - p.y);
+        let into_label = len > 1e-9 && {
+            let s = 0.5_f64.min(len) / len;
+            inside(
+                &label,
+                Point::new(p.x + (b.x - p.x) * s, p.y + (b.y - p.y) * s),
+            )
+        };
+        if into_label {
+            cut(pts, &node.union(&label))
+        } else {
+            Some((k, p))
+        }
+    };
+    let n = pts.len();
+    let (first, start) = end(&pts, &rs, slabel)?;
+    let rev: Vec<Point> = pts.iter().rev().copied().collect();
+    let (k2, stop) = end(&rev, &rt, tlabel)?;
+    let last = n - 1 - k2;
+    if first + 1 > last {
+        return None;
+    }
+    let mut out = vec![start];
+    out.extend_from_slice(&pts[first + 1..last]);
+    out.push(stop);
+    out.dedup();
+    (out.len() >= 2).then_some(out)
 }
 
 /// 光晕：沿 `points` 的宽描边（装饰角色，不算节点 / 边）。示例：圆的轮廓、宽 12 -> 一圈 12px 的浅色环。

@@ -220,6 +220,14 @@ impl TreeLayout {
                     drop_cap: *drop_cap,
                     center: *center,
                 };
+                // 终端适配时盒子宽各不相同（框加左右两侧的标签宽）：左右镜像按 `x + 宽` 翻，兄弟节点会错开、
+                // 标签压到竖线上；统一成最宽的盒子，镜像只差一个平移（像素布局里 G6 的盒子本来就等宽）。
+                if fit.is_some() {
+                    let w = h.nodes.iter().map(|n| n.width).fold(0.0, f64::max);
+                    for n in &mut h.nodes {
+                        n.width = w;
+                    }
+                }
                 // 缩进树不走 `do-layout`：没有固定根与径向，方向只有 LR / RL / H（其余按 LR）。
                 match self.direction {
                     TreeDirection::RL => {

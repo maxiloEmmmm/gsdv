@@ -90,7 +90,7 @@ pub fn route(
             points: vec![clip_s(tc), clip_t(sc)],
             curve: Curve::Linear,
         },
-        EdgeKind::Polyline { radius } => {
+        EdgeKind::Polyline { radius, .. } => {
             let first = ctrl.first().copied().unwrap_or(tc);
             let last = ctrl.last().copied().unwrap_or(sc);
             let mut points = vec![clip_s(first)];
