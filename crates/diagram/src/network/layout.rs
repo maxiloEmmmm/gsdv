@@ -7,7 +7,7 @@
 use super::edge::{self, EdgePath, flatten, point_at};
 use super::label::{around, on_edge};
 use super::shape::clip;
-use super::{ComboShape, NetLabel, NetLayout, Network, Placement};
+use super::{ComboShape, End, NetLabel, NetLayout, Network, Placement};
 use crate::diag::Error;
 use crate::text::Wrap;
 use graphlayout::{Cluster, Edge as LEdge, Graph, Layout, Node as LNode, Positions};
@@ -126,16 +126,15 @@ fn measure(l: &NetLabel, metrics: &dyn Metrics, u: Units) -> Option<Measured> {
 ///
 /// 示例：两个节点一条边、网格布局 -> 两个圆、一条直线（端点在圆周上）、两个节点下方的标签。
 pub fn layout(net: &Network, metrics: &dyn Metrics) -> Result<Geometry, Error> {
-    build(
-        net,
-        metrics,
-        Units {
-            cells: false,
-            sx: 1.0,
-            sy: 1.0,
-        },
-    )
+    build(net, metrics, GUI, None)
 }
+
+/// GUI 单位（1:1 像素）。
+const GUI: Units = Units {
+    cells: false,
+    sx: 1.0,
+    sy: 1.0,
+};
 
 /// 字符格布局：按 `scale` 把像素换成列 / 行，`metrics` 是字符格度量。
 ///
@@ -145,20 +144,114 @@ pub fn layout_cells(
     metrics: &dyn Metrics,
     scale: CellScale,
 ) -> Result<Geometry, Error> {
+    build(net, metrics, cell_units(scale), None)
+}
+
+/// 同 [`layout_cells`]，但复用 [`place`] 算好的像素布局（不重跑布局）：只按这一档的字符格节点框
+/// 去重叠（子图由内向外，间距一格）。终端依次试各档换算时，迭代式布局（力导向等）只跑一次。
+///
+/// 示例：`let p = place(&net)?; layout_cells_placed(&net, &CellMetrics, CELL_SCALES[2], &p)` -> 与
+/// `layout_cells` 同样的几何结构，节点位置来自 `p`。
+pub fn layout_cells_placed(
+    net: &Network,
+    metrics: &dyn Metrics,
+    scale: CellScale,
+    placed: &Positions,
+) -> Result<Geometry, Error> {
+    build(net, metrics, cell_units(scale), Some(placed))
+}
+
+/// 像素布局（GUI 的节点尺寸），给 [`layout_cells_placed`] 复用。示例：两个节点、网格 -> 两个节点框。
+pub fn place(net: &Network) -> Result<Positions, Error> {
+    let node_px: Vec<(f64, f64)> = net.nodes.iter().map(|n| px_size(n.size)).collect();
+    run_layout(net, &layout_graph(net, &node_px))
+}
+
+/// 换算档 → 输出单位。示例：每列 8px、每行 16px -> `sx = 1/8`、`sy = 1/16`。
+fn cell_units(scale: CellScale) -> Units {
     let pos = |v: f64, d: f64| if v.is_finite() && v > 0.0 { v } else { d };
-    build(
-        net,
-        metrics,
-        Units {
-            cells: true,
-            sx: 1.0 / pos(scale.px_per_col, 8.0),
-            sy: 1.0 / pos(scale.px_per_row, 16.0),
-        },
+    Units {
+        cells: true,
+        sx: 1.0 / pos(scale.px_per_col, 8.0),
+        sy: 1.0 / pos(scale.px_per_row, 16.0),
+    }
+}
+
+/// 节点的像素尺寸（非有限当 0，限在 1..=1000）。示例：`(32, 32)` -> `(32, 32)`；`(NaN, 5000)` -> `(1, 1000)`。
+fn px_size(size: (f64, f64)) -> (f64, f64) {
+    let fin = |v: f64| if v.is_finite() { v } else { 0.0 };
+    (
+        fin(size.0).clamp(1.0, 1_000.0),
+        fin(size.1).clamp(1.0, 1_000.0),
     )
 }
 
-/// 布局主流程。示例：见 [`layout`]。
-fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Error> {
+/// 布局用的图：节点尺寸（加 antv-dagre 的间距）、两端都是节点的边、子图与内边距。
+///
+/// 示例：两个 32px 的节点、一条边、网格 -> 两个 32×32 的节点、一条边。
+fn layout_graph(net: &Network, node_px: &[(f64, f64)]) -> Graph {
+    let fin = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let pad_max = |p: &[f64; 4]| p.iter().copied().map(fin).fold(0.0, f64::max);
+    // antv-dagre 的节点间距算在节点尺寸里（见 [`NetLayout::Dagre::node_pad`]）。
+    let (pad_x, pad_y) = match net.layout {
+        NetLayout::Dagre { node_pad, .. } => (
+            fin(node_pad.0).clamp(0.0, 1e4),
+            fin(node_pad.1).clamp(0.0, 1e4),
+        ),
+        _ => (0.0, 0.0),
+    };
+    Graph {
+        nodes: net
+            .nodes
+            .iter()
+            .zip(node_px)
+            .map(|(n, &(w, h))| LNode {
+                width: w + 2.0 * pad_x,
+                height: h + 2.0 * pad_y,
+                cluster: n.combo.filter(|&c| c < net.combos.len()),
+            })
+            .collect(),
+        edges: net
+            .edges
+            .iter()
+            .filter_map(|e| match (e.source, e.target) {
+                (End::Node(s), End::Node(t)) if s < net.nodes.len() && t < net.nodes.len() => {
+                    Some(LEdge::new(s, t))
+                }
+                _ => None,
+            })
+            .collect(),
+        clusters: net
+            .combos
+            .iter()
+            .map(|c| Cluster {
+                parent: c.parent.filter(|&p| p < net.combos.len()),
+                padding: pad_max(&c.padding),
+            })
+            .collect(),
+    }
+}
+
+/// 复用的像素布局按本档的节点框（像素）去重叠：子图由内向外，间距一格。
+///
+/// 示例：两个节点在 GUI 尺寸下不重叠、换成字符格后的框（更大）重叠 -> 被推开。
+fn reuse(graph: &Graph, placed: &Positions, u: Units) -> Positions {
+    let mut centers: Vec<graphlayout::Point> = placed.nodes.iter().map(|r| r.center()).collect();
+    centers.resize(graph.nodes.len(), graphlayout::Point::default());
+    let boxes: Vec<(f64, f64)> = graph.nodes.iter().map(|n| (n.width, n.height)).collect();
+    // 横竖各留一格：字符格里框线紧挨着读不清。
+    let gap = (1.0 / u.sx).max(1.0 / u.sy) / 2.0;
+    graphlayout::overlap::separate_nested(graph, &mut centers, &boxes, gap);
+    graphlayout::place::from_centers(graph, &centers)
+}
+
+/// 布局主流程；`placed` 给出时复用它的节点中心（只按本档的节点框去重叠）。示例：见 [`layout`]。
+fn build(
+    net: &Network,
+    metrics: &dyn Metrics,
+    u: Units,
+    placed: Option<&Positions>,
+) -> Result<Geometry, Error> {
     let fin = |v: f64| if v.is_finite() { v } else { 0.0 };
     // 1. 标签与节点的有效尺寸（像素）。
     let node_labels: Vec<Option<Measured>> = net
@@ -171,10 +264,7 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         .iter()
         .zip(&node_labels)
         .map(|(n, lab)| {
-            let (w, h) = (
-                fin(n.size.0).clamp(1.0, 1_000.0),
-                fin(n.size.1).clamp(1.0, 1_000.0),
-            );
+            let (w, h) = px_size(n.size);
             if !u.cells {
                 return (w, h);
             }
@@ -190,43 +280,12 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         })
         .collect();
 
-    // 2. 布局（像素）。
-    let pad_max = |p: &[f64; 4]| p.iter().copied().map(fin).fold(0.0, f64::max);
-    // antv-dagre 的节点间距算在节点尺寸里（见 [`NetLayout::Dagre::node_pad`]）。
-    let (pad_x, pad_y) = match net.layout {
-        NetLayout::Dagre { node_pad, .. } => (
-            fin(node_pad.0).clamp(0.0, 1e4),
-            fin(node_pad.1).clamp(0.0, 1e4),
-        ),
-        _ => (0.0, 0.0),
+    // 2. 布局（像素）：复用给定的像素布局时只按本档的框去重叠。
+    let graph = layout_graph(net, &node_px);
+    let laid = match placed {
+        Some(p) => reuse(&graph, p, u),
+        None => run_layout(net, &graph)?,
     };
-    let graph = Graph {
-        nodes: net
-            .nodes
-            .iter()
-            .zip(&node_px)
-            .map(|(n, &(w, h))| LNode {
-                width: w + 2.0 * pad_x,
-                height: h + 2.0 * pad_y,
-                cluster: n.combo.filter(|&c| c < net.combos.len()),
-            })
-            .collect(),
-        edges: net
-            .edges
-            .iter()
-            .filter(|e| e.source < net.nodes.len() && e.target < net.nodes.len())
-            .map(|e| LEdge::new(e.source, e.target))
-            .collect(),
-        clusters: net
-            .combos
-            .iter()
-            .map(|c| Cluster {
-                parent: c.parent.filter(|&p| p < net.combos.len()),
-                padding: pad_max(&c.padding),
-            })
-            .collect(),
-    };
-    let laid = run_layout(net, &graph)?;
     // 预设坐标的平移量：数据里的控制点与节点坐标在同一坐标系，跟着平移。
     let preset_shift = match (&net.layout, net.nodes.first(), laid.nodes.first()) {
         (NetLayout::Preset, Some(n), Some(r)) => {
@@ -390,13 +449,47 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
             ..
         }
     );
+    // 一端的像素几何（框与形状）与字符格裁剪框：节点用自己的框，combo 用它画出来的框（圆 combo 在 GUI 里
+    // 按圆裁）；连接桩换成桩所在的小圆（简单桩是一个点）。
+    let end_px = |end: End| -> Option<(Rect, Symbol)> {
+        match end {
+            End::Node(n) => Some((*node_px_rects.get(n)?, net.nodes[n].shape)),
+            End::Combo(c) => {
+                let r = (*combo_rects.get(c)?)?;
+                let shape = match (net.combos[c].shape, u.cells) {
+                    (ComboShape::Circle, false) => Symbol::Circle,
+                    _ => Symbol::Rect,
+                };
+                Some((
+                    Rect::new(r.x / u.sx, r.y / u.sy, r.w / u.sx, r.h / u.sy),
+                    shape,
+                ))
+            }
+        }
+    };
+    let end_clip = |end: End| -> Option<Rect> {
+        match end {
+            End::Node(n) => clip_rects.get(n).copied(),
+            End::Combo(c) => combo_rects.get(c).copied().flatten(),
+        }
+    };
     let mut li = 0usize;
     for (i, e) in net.edges.iter().enumerate() {
-        if e.source >= net.nodes.len() || e.target >= net.nodes.len() {
+        let (Some(sgeom), Some(tgeom), Some(sclip), Some(tclip)) = (
+            end_px(e.source),
+            end_px(e.target),
+            end_clip(e.source),
+            end_clip(e.target),
+        ) else {
             continue;
-        }
-        let laid_edge = laid.edges.get(li);
-        li += 1;
+        };
+        // 只有两端都是节点的边进了布局图（与 `layout_graph` 的过滤一致）。
+        let laid_edge = if matches!((e.source, e.target), (End::Node(_), End::Node(_))) {
+            li += 1;
+            laid.edges.get(li - 1)
+        } else {
+            None
+        };
         let ctrl: Vec<Point> = if dagre_points {
             laid_edge
                 .filter(|p| p.len() > 2)
@@ -415,10 +508,30 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         } else {
             Vec::new()
         };
-        let sgeom = (node_px_rects[e.source], net.nodes[e.source].shape);
-        let tgeom = (node_px_rects[e.target], net.nodes[e.target].shape);
+        // 连接桩（只在 GUI；字符格里桩太小，端点仍裁到节点框上）。
+        let (sgeom, tgeom) = if u.cells {
+            (sgeom, tgeom)
+        } else {
+            let sp = super::port::geom(
+                &net.nodes,
+                e.source,
+                e.source_port,
+                sgeom.0,
+                e.target,
+                tgeom.0,
+            );
+            let tp = super::port::geom(
+                &net.nodes,
+                e.target,
+                e.target_port,
+                tgeom.0,
+                e.source,
+                sgeom.0,
+            );
+            (sp.unwrap_or(sgeom), tp.unwrap_or(tgeom))
+        };
         let path = edge::route(e, sgeom, tgeom, &ctrl);
-        let (points, curve) = to_units(&path, u, &clip_rects, e.source, e.target);
+        let (points, curve) = to_units(&path, u, sclip, tclip);
         if points.len() < 2 {
             continue;
         }
@@ -502,6 +615,9 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         if !u.cells && n.shape == Symbol::Donut {
             prims.extend(donut_segments(i, node_rects[i], &n.donut));
         }
+        if !u.cells {
+            prims.extend(super::port::prims(i, n, node_rects[i]));
+        }
         if let (Some(l), Some(m), Some(r)) = (&n.label, &node_labels[i], node_label_rects[i]) {
             texts.push(Prim::Text {
                 rect: r,
@@ -574,8 +690,13 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
 
 /// 按布局类型算像素空间的位置。示例：`Preset` -> 用节点自己的坐标；`Grid` -> 网格。
 fn run_layout(net: &Network, graph: &Graph) -> Result<Positions, Error> {
+    run(&net.layout, net, graph)
+}
+
+/// 运行一个布局（流水线逐步运行）。示例：`Pipeline([mds, force])` -> 先 MDS，再以它为初值跑 force。
+fn run(layout: &NetLayout, net: &Network, graph: &Graph) -> Result<Positions, Error> {
     let err = |e: graphlayout::LayoutError| Error::at(0, 0, format!("layout failed: {e}"));
-    match &net.layout {
+    match layout {
         NetLayout::Preset => {
             let centers: Vec<graphlayout::Point> = net
                 .nodes
@@ -593,13 +714,53 @@ fn run_layout(net: &Network, graph: &Graph) -> Result<Positions, Error> {
         NetLayout::Concentric(l) => l.layout(graph).map_err(err),
         NetLayout::Radial(l) => l.layout(graph).map_err(err),
         NetLayout::Dagre { layered, .. } => layered.layout(graph).map_err(err),
+        NetLayout::Force(l) => l.layout(graph).map_err(err),
+        NetLayout::D3Force(l) => l.layout(graph).map_err(err),
+        NetLayout::Fruchterman(l) => l.layout(graph).map_err(err),
+        NetLayout::Atlas2(l) => l.layout(graph).map_err(err),
+        NetLayout::Mds(l) => l.layout(graph).map_err(err),
+        NetLayout::Combined(l) => l.layout(graph).map_err(err),
+        NetLayout::Pipeline(steps) => {
+            // 流水线不嵌套流水线（前端已展平），步数有上限。
+            let mut last: Option<Positions> = None;
+            for step in steps
+                .iter()
+                .filter(|s| !matches!(s, NetLayout::Pipeline(_)))
+                .take(8)
+            {
+                let init: Vec<graphlayout::Point> = last
+                    .as_ref()
+                    .map(|p| p.nodes.iter().map(|r| r.center()).collect())
+                    .unwrap_or_default();
+                last = Some(run(&with_init(step, init), net, graph)?);
+            }
+            match last {
+                Some(p) => Ok(p),
+                None => run(&NetLayout::Preset, net, graph),
+            }
+        }
     }
+}
+
+/// 给力导向族换上初始位置（流水线里上一个布局的结果）；其他布局原样。
+///
+/// 示例：`with_init(Force(f), [p0, p1])` -> `Force(f)`，`f.init = [p0, p1]`；`Grid(g)` -> `Grid(g)`。
+fn with_init(layout: &NetLayout, init: Vec<graphlayout::Point>) -> NetLayout {
+    let mut l = layout.clone();
+    match &mut l {
+        NetLayout::Force(f) => f.init = init,
+        NetLayout::D3Force(f) => f.init = init,
+        NetLayout::Fruchterman(f) => f.init = init,
+        NetLayout::Atlas2(f) => f.init = init,
+        _ => {}
+    }
+    l
 }
 
 /// 像素路径 → 输出单位。GUI 原样；字符格展平贝塞尔、换算、首尾裁到字符格框上，曲线改直线段。
 ///
 /// 示例：字符格、两点直线 `(16,16)`→`(96,16)`，节点框 `(0,0,4,2)`、`(10,0,4,2)` -> `[(4,1), (10,1)]`。
-fn to_units(path: &EdgePath, u: Units, rects: &[Rect], s: usize, t: usize) -> (Vec<Point>, Curve) {
+fn to_units(path: &EdgePath, u: Units, rs: Rect, rt: Rect) -> (Vec<Point>, Curve) {
     if !u.cells {
         return (path.points.clone(), path.curve);
     }
@@ -608,7 +769,6 @@ fn to_units(path: &EdgePath, u: Units, rects: &[Rect], s: usize, t: usize) -> (V
     if n < 2 {
         return (pts, Curve::Linear);
     }
-    let (rs, rt) = (rects[s], rects[t]);
     pts[0] = clip(Symbol::Rect, rs, pts[1], true);
     pts[n - 1] = clip(Symbol::Rect, rt, pts[n - 2], true);
     // 去掉落在端点框里的中间点（贝塞尔起步的一小段在框内）。

@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! cd crates/eguidiagram && cargo run --release --features offscreen --example compare_g6 -- \
-//!   [--tests ~/.cache/gsdv-work/g6/tests] [--out ~/.cache/gsdv-work/g6-p1/compare] [--filter grid,dagre] [--all-shots]
+//!   [--tests ~/.cache/gsdv-work/g6/tests] [--out ~/.cache/gsdv-work/g6-p2/compare] [--filter grid,dagre] [--all-shots]
 //! ```
 //!
 //! 每个快照：G6 前端解析 → `diagram::egui::layout` → 离屏 PNG；参考 SVG 用 resvg 光栅化，并从 SVG 里抽结构
@@ -15,7 +15,7 @@
 //!   边的倒角距离、文字中心距离，平均误差 0..1，越小越好；
 //! - 严格分（像素）：按墨迹对齐后的像素差（`pixel_scores`）。
 //!
-//! 按"布局 / 特性"分桶；P1 不支持的（力导向、树布局、交互、插件）标成 out-of-scope，只列不评。
+//! 按"布局 / 特性"分桶；还不支持的（树布局、交互、插件）标成 later，只列不评；P1 + P2（力导向族、MDS、组合布局）在范围内。
 //! 输出 `<out>/scores.tsv`、`<out>/report.md`、`<out>/shots/*.png`（参考 | 我们）。
 
 use eguidiagram::Style;
@@ -42,7 +42,7 @@ struct Row {
     name: String,
     /// 分桶。
     bucket: String,
-    /// P1 范围内。
+    /// 在已支持的范围内（P1 + P2）。
     in_scope: bool,
     /// `ok` / `our-error` / `ref-error` / `panic`。
     status: String,
@@ -60,17 +60,28 @@ struct Row {
     warnings: usize,
 }
 
-/// 快照名 → (分桶, 是否 P1 范围)。
+/// 快照名 → (分桶, 是否在已支持的范围内)。
 ///
 /// 示例：`layouts/grid/sortby-id` -> `("layout:grid", true)`；`layouts/d3-force/default` ->
-/// `("layout:d3-force", false)`；`elements/nodes/star/default` -> `("nodes", true)`。
+/// `("layout:d3-force", true)`；`layouts/mindmap/h` -> `("layout:mindmap", false)`；`elements/nodes/star/default` -> `("nodes", true)`。
 fn bucket(name: &str) -> (String, bool) {
     let parts: Vec<&str> = name.split('/').collect();
     match parts.as_slice() {
         ["layouts", t, ..] => {
             let p1 = matches!(
                 *t,
-                "grid" | "circular" | "concentric" | "radial-layout" | "dagre"
+                "grid"
+                    | "circular"
+                    | "concentric"
+                    | "radial-layout"
+                    | "dagre"
+                    | "d3-force"
+                    | "d3-force-collision"
+                    | "d3-force-lattice"
+                    | "fruchterman"
+                    | "mds"
+                    | "pipeline"
+                    | "combo-layout"
             );
             (format!("layout:{t}"), p1)
         }
@@ -609,7 +620,7 @@ fn main() {
             .cloned()
     };
     let tests = opt_arg("--tests").map_or(home.join(".cache/gsdv-work/g6/tests"), PathBuf::from);
-    let out = opt_arg("--out").map_or(home.join(".cache/gsdv-work/g6-p1/compare"), PathBuf::from);
+    let out = opt_arg("--out").map_or(home.join(".cache/gsdv-work/g6-p2/compare"), PathBuf::from);
     let filter: Vec<String> = opt_arg("--filter")
         .map(|f| f.split(',').map(String::from).collect())
         .unwrap_or_default();
@@ -745,7 +756,7 @@ fn main() {
             "{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{}",
             r.name,
             r.bucket,
-            if r.in_scope { "P1" } else { "later" },
+            if r.in_scope { "in" } else { "later" },
             r.status,
             r.tolerant,
             r.strict,
@@ -759,7 +770,7 @@ fn main() {
 
     // report.md
     let mut md = String::from(
-        "# G6 compare (P1)\n\nTolerant = structure error (0 best), strict = pixel error, both mean.\n\n",
+        "# G6 compare (P1 + P2)\n\nTolerant = structure error (0 best), strict = pixel error, both mean.\n\n",
     );
     md.push_str("| bucket | n | ok | tolerant mean | tolerant median | strict mean | text | boxes | lines |\n|---|---|---|---|---|---|---|---|---|\n");
     let mut buckets: BTreeMap<(bool, String), Vec<&Row>> = BTreeMap::new();
@@ -803,7 +814,7 @@ fn main() {
         .collect();
     let _ = writeln!(
         md,
-        "| **all P1** | {} | {} | {:.1} | {:.1} | {:.1} | | | |",
+        "| **all in scope** | {} | {} | {:.1} | {:.1} | {:.1} | | | |",
         all_p1.len(),
         ok.len(),
         mean(&ok),
@@ -816,7 +827,9 @@ fn main() {
             let _ = writeln!(md, "- {b}: {}", rs.len());
         }
     }
-    md.push_str("\n## Worst P1\n\n| name | tolerant | strict | status |\n|---|---|---|---|\n");
+    md.push_str(
+        "\n## Worst in scope\n\n| name | tolerant | strict | status |\n|---|---|---|---|\n",
+    );
     let mut worst: Vec<&&Row> = all_p1.iter().collect();
     worst.sort_by(|a, b| b.tolerant.total_cmp(&a.tolerant));
     for r in worst.iter().take(15) {
@@ -829,7 +842,7 @@ fn main() {
             r.status
         );
     }
-    md.push_str("\n## Warnings (P1 and later, by message)\n\n");
+    md.push_str("\n## Warnings (all, by message)\n\n");
     let mut wk: Vec<(&String, &usize)> = warning_kinds.iter().collect();
     wk.sort_by(|a, b| b.1.cmp(a.1));
     for (k, n) in wk.iter().take(25) {

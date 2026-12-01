@@ -1,5 +1,5 @@
-//! `layout` 选项 → [`NetLayout`]：P1 支持 grid / circular / concentric / radial / dagre / antv-dagre；
-//! 其余（力导向、树布局等，后续阶段）降级并警告。
+//! `layout` 选项 → [`NetLayout`]：grid / circular / concentric / radial / dagre / antv-dagre，力导向族与
+//! combo-combined（[`crate::force`]），布局数组是流水线；树布局等（后续阶段）降级并警告。
 
 use crate::style::Ctx;
 use crate::value::{Datum, id, num, path, text, truthy};
@@ -14,14 +14,6 @@ use std::collections::HashMap;
 
 /// 后续阶段才支持的布局：(名字, 用什么代替)。
 const LATER: &[(&str, &str)] = &[
-    ("force", "radial"),
-    ("d3-force", "radial"),
-    ("d3-force-3d", "radial"),
-    ("force-atlas2", "radial"),
-    ("fruchterman", "radial"),
-    ("fruchterman-gpu", "radial"),
-    ("gforce", "radial"),
-    ("mds", "radial"),
     ("random", "grid"),
     ("compact-box", "dagre"),
     ("dendrogram", "dagre"),
@@ -29,10 +21,10 @@ const LATER: &[(&str, &str)] = &[
     ("mindmap", "dagre"),
     ("fishbone", "dagre"),
     ("snake", "grid"),
-    ("combo-combined", "dagre"),
 ];
 
-/// 布局需要的上下文：画布尺寸、节点数据、id → 下标。
+/// 布局需要的上下文：画布尺寸、节点数据、id → 下标、边数据、初始坐标与节点尺寸。
+#[derive(Clone, Copy)]
 pub struct LayoutInput<'a> {
     /// 画布宽（px）。
     pub width: f64,
@@ -44,16 +36,22 @@ pub struct LayoutInput<'a> {
     pub index: &'a HashMap<String, usize>,
     /// 有节点给了坐标。
     pub has_positions: bool,
+    /// 布局图的边（两端都是节点）：(边数据, 起点下标, 终点下标)，顺序同布局图。
+    pub edges: &'a [(&'a Value, usize, usize)],
+    /// 每个节点数据里的坐标（中心，px）。
+    pub positions: &'a [Option<(f64, f64)>],
+    /// 每个节点的尺寸（长边，px）。
+    pub sizes: &'a [f64],
 }
 
 /// 取数值选项。示例：`{"nodeSpacing": 10}`、`"nodeSpacing"` -> `Some(10)`。
-fn f(o: &Map<String, Value>, k: &str) -> Option<f64> {
+pub(crate) fn f(o: &Map<String, Value>, k: &str) -> Option<f64> {
     // 布局选项都是像素量级：限在 ±1e6 以内，极端值不会把坐标推到无穷。
     o.get(k).and_then(num).map(|v| v.clamp(-1.0e6, 1.0e6))
 }
 
 /// 点选项 `[x, y]`。示例：`[100, 50]` -> `Point(100, 50)`。
-fn pt(o: &Map<String, Value>, k: &str) -> Option<graphlayout::Point> {
+pub(crate) fn pt(o: &Map<String, Value>, k: &str) -> Option<graphlayout::Point> {
     match o.get(k)? {
         Value::Array(a) => Some(graphlayout::Point::new(
             a.first().and_then(num)?,
@@ -98,18 +96,22 @@ fn keys(ctx: &mut Ctx, inp: &LayoutInput, sort: &Value) -> Vec<SortKey> {
 /// 解析 `layout`。没有布局时：有坐标用预设，没有坐标退回网格（警告）。
 ///
 /// 示例：`{"type": "circular", "radius": 200}` -> `NetLayout::Circular(半径 200)`；
-/// `{"type": "force"}` -> 径向（警告：P2 才支持）。
+/// `[{"type": "mds"}, {"type": "force"}]` -> 流水线（MDS 的结果当 force 的初值）。
 pub fn layout(ctx: &mut Ctx, opt: Option<&Value>, inp: &LayoutInput) -> NetLayout {
     let opt = match opt {
-        Some(Value::Array(a)) => {
-            if a.len() > 1 {
-                ctx.eval.warnings.push(
-                    WarningKind::Degraded,
-                    "layout pipelines run only their first layout",
-                );
-            }
-            a.first()
+        // 流水线（G6 的布局数组）：依次运行，后一个以前一个的结果为初值；最多 8 步，不嵌套。
+        Some(Value::Array(a)) if a.len() > 1 => {
+            let steps: Vec<NetLayout> = a
+                .iter()
+                .take(8)
+                .map(|s| match s {
+                    Value::Array(_) => NetLayout::Preset,
+                    s => layout(ctx, Some(s), inp),
+                })
+                .collect();
+            return NetLayout::Pipeline(steps);
         }
+        Some(Value::Array(a)) => a.first(),
         other => other,
     };
     let Some(Value::Object(o)) = opt else {
@@ -132,6 +134,13 @@ pub fn layout(ctx: &mut Ctx, opt: Option<&Value>, inp: &LayoutInput) -> NetLayou
         "radial" => radial(ctx, o, inp),
         "dagre" => dagre(ctx, o, false),
         "antv-dagre" => dagre(ctx, o, true),
+        "force" | "gforce" => crate::force::force(ctx, o, inp),
+        "d3-force" => crate::force::d3(ctx, o, inp, false),
+        "d3-force-3d" => crate::force::d3(ctx, o, inp, true),
+        "fruchterman" | "fruchterman-gpu" => crate::force::fruchterman(ctx, o, inp),
+        "force-atlas2" => crate::force::atlas2(ctx, o, inp),
+        "mds" => crate::force::mds(o, inp),
+        "combo-combined" => crate::force::combined(ctx, o, inp),
         _ => {
             let fallback = LATER
                 .iter()

@@ -42,6 +42,8 @@ pub struct TermDiagram {
     limits: Limits,
     theme: Theme,
     layouts: Vec<Option<Result<Geometry, Error>>>,
+    /// 节点-边图的迭代式布局（力导向等）只算一次的像素布局，各换算档复用。
+    placed: Option<Result<graphlayout::Positions, Error>>,
     last: Option<(usize, Rendered)>,
 }
 
@@ -62,6 +64,7 @@ impl TermDiagram {
             limits,
             theme: Theme::default(),
             layouts: vec![None; ATTEMPTS.len()],
+            placed: None,
             last: None,
         }
     }
@@ -96,6 +99,22 @@ impl TermDiagram {
             };
             // 节点-边图按换算档（每列 8 → 16px）收紧，而不是间距与折行档。
             let laid = match &self.parsed.diagram {
+                // 迭代式布局（力导向、MDS、径向等）只跑一次像素布局，各档只按自己的字符格框去重叠；
+                // 便宜的布局（网格、分层）按档重跑，间距按放大后的框算。
+                crate::Diagram::Network(net) if net.layout.is_iterative() => {
+                    let placed = self
+                        .placed
+                        .get_or_insert_with(|| crate::network::place(net));
+                    match placed {
+                        Ok(p) => crate::network::layout_cells_placed(
+                            net,
+                            &CellMetrics,
+                            crate::network::CELL_SCALES[i],
+                            p,
+                        ),
+                        Err(e) => Err(e.clone()),
+                    }
+                }
                 crate::Diagram::Network(net) => {
                     crate::network::layout_cells(net, &CellMetrics, crate::network::CELL_SCALES[i])
                 }

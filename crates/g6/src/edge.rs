@@ -3,9 +3,9 @@
 use crate::node::{dashed, halo, label, warn_unknown};
 use crate::style::Ctx;
 use crate::theme::Kind;
-use crate::value::{Datum, num, text, truthy};
+use crate::value::{Datum, id, num, text, truthy};
 use diagram::diag::WarningKind;
-use diagram::network::{EdgeKind, NetEdge};
+use diagram::network::{EdgeKind, End, NetEdge};
 use serde_json::{Map, Value};
 use vizshape::geom::{LineKind, Marker, Stroke};
 
@@ -157,8 +157,15 @@ fn point(v: &Value) -> Option<(f64, f64)> {
     }
 }
 
-/// 解析一条边（端点下标由调用方填）。示例：`{type: cubic}` -> `Cubic { (0.5,0.5), (20,-20) }`。
-pub fn edge(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usize) -> NetEdge {
+/// 解析一条边（端点与连接桩下标由调用方填），连同样式里的 `sourcePort` / `targetPort` 名字。
+///
+/// 示例：`{type: cubic}` -> `(Cubic { (0.5,0.5), (20,-20) }, [None, None])`。
+pub fn edge(
+    ctx: &mut Ctx,
+    datum: &Datum,
+    palette: Option<&str>,
+    max_chars: usize,
+) -> (NetEdge, [Option<String>; 2]) {
     let ty = ctx.element_type(Kind::Edge, datum);
     let m: Map<String, Value> = ctx.style(Kind::Edge, datum, palette);
     let kind = match ty.as_str() {
@@ -204,12 +211,10 @@ pub fn edge(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
             "polyline `router` (orthogonal routing) is not supported; edges go through the control points",
         );
     }
-    if m.get("sourcePort").is_some_and(truthy) || m.get("targetPort").is_some_and(truthy) {
-        ctx.eval.warnings.push(
-            WarningKind::Ignored,
-            "edge ports are not supported; edges connect to the outline",
-        );
-    }
+    let ports = [
+        m.get("sourcePort").and_then(id),
+        m.get("targetPort").and_then(id),
+    ];
     warn_unknown(ctx, Kind::Edge, &m, USED, SILENT);
     let width = m
         .get("lineWidth")
@@ -236,9 +241,11 @@ pub fn edge(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         (_, Some(p)) => point(p).into_iter().collect(),
         _ => Vec::new(),
     };
-    NetEdge {
-        source: 0,
-        target: 0,
+    let e = NetEdge {
+        source: End::Node(0),
+        target: End::Node(0),
+        source_port: None,
+        target_port: None,
         kind,
         stroke,
         start,
@@ -246,5 +253,6 @@ pub fn edge(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         label: label(ctx, &m, Kind::Edge, 200.0, max_chars),
         control_points,
         halo: halo(ctx, &m, "stroke"),
-    }
+    };
+    (e, ports)
 }

@@ -3,9 +3,9 @@
 use crate::color;
 use crate::style::Ctx;
 use crate::theme::{Kind, TABLEAU, named};
-use crate::value::{Datum, num, size, text, truthy};
+use crate::value::{Datum, id, num, size, text, truthy};
 use diagram::diag::WarningKind;
-use diagram::network::{NetLabel, NetNode, Placement};
+use diagram::network::{NetLabel, NetNode, NetPort, Placement};
 use serde_json::{Map, Value};
 use vizshape::geom::{Paint, Symbol};
 
@@ -329,14 +329,7 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
             .warnings
             .push(WarningKind::Ignored, "node badges are not drawn");
     }
-    if m.get("ports")
-        .is_some_and(|b| b.as_array().is_some_and(|a| !a.is_empty()))
-    {
-        ctx.eval.warnings.push(
-            WarningKind::Ignored,
-            "node ports are not supported; edges connect to the outline",
-        );
-    }
+    let ports = ports(ctx, &m);
     warn_unknown(ctx, Kind::Node, &m, USED, SILENT);
     let mut p = paint(ctx, &m);
     if matches!(ty.as_str(), "image" | "html") && p.stroke_width.is_some_and(|w| w <= 0.0) {
@@ -402,7 +395,90 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         icon,
         donut,
         halo,
+        ports,
     }
+}
+
+/// 桩的位置名 → 比例（G6 `PORT_MAP`）；数组 `[x, y]` 原样。示例：`"left"` -> `(0, 0.5)`；`[1, 0]` -> `(1, 0)`。
+fn port_at(v: Option<&Value>) -> (f64, f64) {
+    match v {
+        Some(Value::Array(a)) => (
+            a.first().and_then(num).unwrap_or(0.5).clamp(-10.0, 10.0),
+            a.get(1).and_then(num).unwrap_or(0.5).clamp(-10.0, 10.0),
+        ),
+        Some(Value::String(s)) => match s.to_ascii_lowercase().as_str() {
+            "left" => (0.0, 0.5),
+            "right" => (1.0, 0.5),
+            "top" => (0.5, 0.0),
+            "bottom" => (0.5, 1.0),
+            "left-top" | "top-left" => (0.0, 0.0),
+            "right-top" | "top-right" => (1.0, 0.0),
+            "left-bottom" | "bottom-left" => (0.0, 1.0),
+            "right-bottom" | "bottom-right" => (1.0, 1.0),
+            _ => (0.5, 0.5),
+        },
+        _ => (0.5, 0.5),
+    }
+}
+
+/// 连接桩（`ports` 数组）：每项 `key`、`placement`、`r`（0 或没有是简单桩）、`linkToCenter` 与样式
+/// （`fill` / `stroke` / `lineWidth`，缺省取节点的 `portFill` / `portStroke` / `portLineWidth`，再缺省同 G6 主题）。
+/// `port: false` 时只留简单桩（G6 不画也不连非简单桩）。最多 64 个。
+///
+/// 示例：`[{key: "left", placement: "left", r: 4}]` -> 一个在左边中点、半径 4 的桩。
+fn ports(ctx: &Ctx, m: &Map<String, Value>) -> Vec<NetPort> {
+    let Some(Value::Array(list)) = m.get("ports") else {
+        return Vec::new();
+    };
+    let shown = m.get("port").is_none_or(truthy);
+    list.iter()
+        .take(64)
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let p = p.as_object()?;
+            let r = p.get("r").and_then(num).unwrap_or(0.0).clamp(0.0, 100.0);
+            if r > 0.0 && !shown {
+                return None;
+            }
+            // 桩的样式：节点的 port* 默认 < 桩自己的键。
+            let mut s = Map::new();
+            s.insert(
+                "fill".into(),
+                m.get("portFill")
+                    .or(m.get("fill"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            s.insert(
+                "stroke".into(),
+                m.get("portStroke")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("#000000".into())),
+            );
+            s.insert(
+                "strokeOpacity".into(),
+                m.get("portStrokeOpacity")
+                    .cloned()
+                    .unwrap_or(serde_json::json!(0.65)),
+            );
+            s.insert(
+                "lineWidth".into(),
+                m.get("portLineWidth")
+                    .cloned()
+                    .unwrap_or(serde_json::json!(1)),
+            );
+            for (k, v) in p {
+                s.insert(k.clone(), v.clone());
+            }
+            Some(NetPort {
+                key: p.get("key").and_then(id).unwrap_or_else(|| i.to_string()),
+                at: port_at(p.get("placement")),
+                r,
+                paint: paint(ctx, &s),
+                link_to_center: p.get("linkToCenter").is_some_and(truthy),
+            })
+        })
+        .collect()
 }
 
 /// 光晕（`halo: true` 时）：宽度 `haloLineWidth`（默认 12），颜色 `haloStroke`，没给时用元素的

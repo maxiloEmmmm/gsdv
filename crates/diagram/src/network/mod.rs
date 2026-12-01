@@ -12,11 +12,15 @@
 mod edge;
 mod label;
 mod layout;
+mod port;
 mod shape;
 
-pub use layout::{CELL_SCALES, CellScale, layout, layout_cells};
+pub use layout::{CELL_SCALES, CellScale, layout, layout_cells, layout_cells_placed, place};
 
-use graphlayout::{CircularLayout, ConcentricLayout, GridLayout, LayeredLayout, RadialLayout};
+use graphlayout::{
+    CircularLayout, ComboCombinedLayout, ConcentricLayout, D3ForceLayout, ForceAtlas2Layout,
+    ForceLayout, FruchtermanLayout, GridLayout, LayeredLayout, MdsLayout, RadialLayout,
+};
 use vizshape::geom::{Marker, Paint, Stroke, Symbol};
 use vizshape::style::Rgb;
 
@@ -87,6 +91,23 @@ pub struct NetNode {
     pub donut: Vec<(f64, Rgb)>,
     /// 光晕（G6 `halo`，选中 / 激活状态）：沿轮廓的宽描边（宽度 px, 已预混的颜色），画在节点下面。
     pub halo: Option<(f64, Rgb)>,
+    /// 连接桩（G6 `ports`）：边可以连到这些点上。
+    pub ports: Vec<NetPort>,
+}
+
+/// 连接桩：节点框上的一个点（按比例定位），半径大于 0 时画成小圆。
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetPort {
+    /// 名字（G6 `key`，边的 `sourcePort` / `targetPort` 引用它）。
+    pub key: String,
+    /// 在节点外接框里的位置（0..1 的比例，`(0, 0.5)` 是左边中点）。
+    pub at: (f64, f64),
+    /// 半径（px）；0 是"简单桩"：只是一个连接点，不画。
+    pub r: f64,
+    /// 填充与描边。
+    pub paint: Paint,
+    /// 边连到桩的中心（G6 `linkToCenter`），否则停在桩的圆周上。
+    pub link_to_center: bool,
 }
 
 /// 标签。
@@ -175,13 +196,26 @@ pub enum EdgeKind {
     },
 }
 
+/// 边的一端：节点或 combo（G6 允许边连到 combo 上）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// 节点（[`Network::nodes`] 的下标）。
+    Node(usize),
+    /// combo（[`Network::combos`] 的下标）：连到 combo 的外框上，不参与布局。
+    Combo(usize),
+}
+
 /// 边。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetEdge {
-    /// 起点节点下标。
-    pub source: usize,
-    /// 终点节点下标。
-    pub target: usize,
+    /// 起点。
+    pub source: End,
+    /// 终点。
+    pub target: End,
+    /// 起点用的连接桩（[`NetNode::ports`] 的下标）；`None` 且节点有桩时用离对端最近的桩。
+    pub source_port: Option<usize>,
+    /// 终点用的连接桩。
+    pub target_port: Option<usize>,
     /// 类型。
     pub kind: EdgeKind,
     /// 描边。
@@ -248,4 +282,38 @@ pub enum NetLayout {
         /// 再分层（层间距另为 0），`dagre` 为 0。
         node_pad: (f64, f64),
     },
+    /// G6 `force`。
+    Force(Box<ForceLayout>),
+    /// `d3-force`。
+    D3Force(Box<D3ForceLayout>),
+    /// `fruchterman`。
+    Fruchterman(Box<FruchtermanLayout>),
+    /// `force-atlas2`。
+    Atlas2(Box<ForceAtlas2Layout>),
+    /// `mds`。
+    Mds(MdsLayout),
+    /// `combo-combined`。
+    Combined(Box<ComboCombinedLayout>),
+    /// 流水线（G6 的 `layout` 数组）：依次运行，后一个以前一个的结果为初值（力导向族用得上）。
+    Pipeline(Vec<NetLayout>),
+}
+
+impl NetLayout {
+    /// 迭代式（贵）的布局：力导向族、MDS、组合布局与含它们的流水线。终端各换算档复用同一次像素布局
+    /// （见 `TermDiagram`），不按档重跑。
+    ///
+    /// 示例：`Force(..)` -> true；`Grid(..)` -> false。
+    pub fn is_iterative(&self) -> bool {
+        match self {
+            NetLayout::Force(_)
+            | NetLayout::D3Force(_)
+            | NetLayout::Fruchterman(_)
+            | NetLayout::Atlas2(_)
+            | NetLayout::Mds(_)
+            | NetLayout::Combined(_) => true,
+            NetLayout::Radial(_) => true,
+            NetLayout::Pipeline(ls) => ls.iter().any(NetLayout::is_iterative),
+            _ => false,
+        }
+    }
 }

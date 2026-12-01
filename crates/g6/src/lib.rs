@@ -18,6 +18,7 @@
 mod color;
 mod combo;
 mod edge;
+mod force;
 mod layout;
 mod limits;
 mod node;

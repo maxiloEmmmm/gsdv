@@ -1,7 +1,7 @@
 //! 入口：G6 options JSON → [`Parsed`]（`Diagram::Network`）。
 
 use crate::color;
-use crate::combo::combo;
+use crate::combo::{ComboParts, combo};
 use crate::edge::edge;
 use crate::layout::{LayoutInput, layout};
 use crate::limits::Limits;
@@ -12,7 +12,7 @@ use crate::value::{Datum, Eval, id, num, sides, text, truthy};
 use crate::warn::Warnings;
 use diagram::config::Config;
 use diagram::diag::{Error, WarningKind};
-use diagram::network::{Canvas, NetCombo, NetEdge, NetNode, Network};
+use diagram::network::{Canvas, End, NetCombo, NetEdge, NetLabel, NetNode, Network, Placement};
 use diagram::{Diagram, Parsed};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -178,6 +178,7 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
     let mut combo_index: HashMap<String, usize> = HashMap::new();
     let mut combos: Vec<NetCombo> = Vec::new();
     let mut combo_json: Vec<&Value> = Vec::new();
+    let mut combo_parts: Vec<ComboParts> = Vec::new();
     for (i, d) in combo_data.iter().enumerate() {
         let Some(cid) = d.get("id").and_then(id) else {
             ctx.eval
@@ -192,14 +193,15 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
             );
             continue;
         }
-        let mut c = combo(
+        let mut parts = combo(
             &mut ctx,
             &Datum { json: d, index: i },
             limits.max_label_chars,
         );
-        c.id = cid.clone();
+        parts.combo.id = cid.clone();
         combo_index.insert(cid, combos.len());
-        combos.push(c);
+        combos.push(parts.combo.clone());
+        combo_parts.push(parts);
         combo_json.push(d);
     }
     for (ci, d) in combo_json.iter().enumerate() {
@@ -237,6 +239,27 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
             p = combos[q].parent;
         }
     }
+
+    // 折叠：每个 combo 最外层的折叠祖先（含自己）。折叠的 combo 画成一个节点，它的后代都不画，
+    // 连到后代的边改连到这个节点（G6 的折叠效果；交互式展开 / 折叠在 P4）。
+    let folded_root: Vec<Option<usize>> = (0..combos.len())
+        .map(|c| {
+            let (mut out, mut p, mut steps) = (None, Some(c), 0);
+            while let Some(q) = p {
+                if combo_parts[q].collapsed {
+                    out = Some(q);
+                }
+                p = combos[q].parent;
+                steps += 1;
+                if steps > combos.len() {
+                    break;
+                }
+            }
+            out
+        })
+        .collect();
+    // 被折叠藏起来的节点 id → 折叠它的 combo。
+    let mut hidden_in: HashMap<String, usize> = HashMap::new();
 
     // 节点。
     let node_palette = ctx.palette(Kind::Node, &node_data);
@@ -284,14 +307,111 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
                 ),
             }
         }
+        if let Some(f) = n.combo.and_then(|c| folded_root[c]) {
+            hidden_in.insert(nid, f);
+            continue;
+        }
         node_index.insert(nid, nodes.len());
         nodes.push(n);
         node_json.push(d);
     }
 
+    // 折叠的 combo（最外层的）与空 combo 画成节点，放在父 combo 里。
+    let mut combo_node: Vec<Option<usize>> = vec![None; combos.len()];
+    let has_nodes: Vec<bool> = {
+        let mut v = vec![false; combos.len()];
+        for n in &nodes {
+            if let Some(c) = n.combo {
+                v[c] = true;
+            }
+        }
+        v
+    };
+    let has_children: Vec<bool> = {
+        let mut v = vec![false; combos.len()];
+        for c in &combos {
+            if let Some(p) = c.parent {
+                v[p] = true;
+            }
+        }
+        v
+    };
+    for c in 0..combos.len() {
+        let folded = folded_root[c] == Some(c);
+        let empty = folded_root[c].is_none() && !has_nodes[c] && !has_children[c];
+        if !(folded || empty) {
+            continue;
+        }
+        let parts = &combo_parts[c];
+        let mut n = if folded {
+            parts.folded.clone()
+        } else {
+            parts.empty.clone()
+        };
+        n.id = combos[c].id.clone();
+        n.combo = combos[c].parent;
+        if folded && let Some(kind) = &parts.marker {
+            let count = marker_count(kind, c, &combos, &node_data, &combo_index);
+            n.icon = count.map(|k| NetLabel {
+                text: k.to_string(),
+                placement: Placement::Center,
+                offset: (0.0, 0.0),
+                font_size: parts.marker_style.1,
+                bold: false,
+                color: parts.marker_style.0,
+                background: false,
+                wrap: None,
+            });
+        }
+        if n.position.is_none() && folded {
+            // 没有坐标时放在被折叠的节点的平均位置（预设坐标的图里不跑到原点）。
+            let (mut sx, mut sy, mut k) = (0.0, 0.0, 0.0);
+            for (d, f) in node_data.iter().filter_map(|d| {
+                let nid = d.get("id").and_then(id)?;
+                Some((d, *hidden_in.get(&nid)?))
+            }) {
+                let style = d.get("style");
+                if f == c
+                    && let (Some(x), Some(y)) = (
+                        style.and_then(|s| s.get("x")).and_then(num),
+                        style.and_then(|s| s.get("y")).and_then(num),
+                    )
+                {
+                    sx += x;
+                    sy += y;
+                    k += 1.0;
+                }
+            }
+            if k > 0.0 {
+                n.position = Some((sx / k, sy / k));
+            }
+        }
+        combo_node[c] = Some(nodes.len());
+        node_index.entry(n.id.clone()).or_insert(nodes.len());
+        nodes.push(n);
+        node_json.push(combo_json[c]);
+    }
+    // 边的一端：节点、被折叠的节点（改连到折叠它的 combo 节点）、画成节点的 combo，或展开的 combo。
+    let resolve = |key: &str| -> Option<End> {
+        if let Some(&c) = combo_index.get(key) {
+            return Some(match folded_root[c].or(combo_node[c].map(|_| c)) {
+                Some(f) => End::Node(combo_node[f]?),
+                None => End::Combo(c),
+            });
+        }
+        if let Some(&n) = node_index.get(key) {
+            return Some(End::Node(n));
+        }
+        hidden_in
+            .get(key)
+            .and_then(|&f| combo_node[f])
+            .map(End::Node)
+    };
+
     // 边。
     let edge_palette = ctx.palette(Kind::Edge, &edge_data);
     let mut edges: Vec<NetEdge> = Vec::new();
+    let mut edge_json: Vec<&Value> = Vec::new();
     for (i, d) in edge_data.iter().enumerate() {
         let (Some(s), Some(t)) = (d.get("source").and_then(id), d.get("target").and_then(id))
         else {
@@ -301,22 +421,17 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
             );
             continue;
         };
-        let (Some(&si), Some(&ti)) = (node_index.get(&s), node_index.get(&t)) else {
-            let combo_end = combo_index.contains_key(&s) || combo_index.contains_key(&t);
+        let (Some(se), Some(te)) = (resolve(&s), resolve(&t)) else {
             ctx.eval.warnings.push(
-                if combo_end {
-                    WarningKind::Ignored
-                } else {
-                    WarningKind::Unknown
-                },
-                if combo_end {
-                    "edges to combos are not supported yet; skipped".to_string()
-                } else {
-                    "edge refers to a missing node; skipped".to_string()
-                },
+                WarningKind::Unknown,
+                "edge refers to a missing node; skipped",
             );
             continue;
         };
+        // 两端都在同一个折叠的 combo 里：G6 不画（折叠后是 combo 内部的边）。
+        if se == te && s != t {
+            continue;
+        }
         if d.get("style")
             .and_then(|s| s.get("visibility"))
             .and_then(text)
@@ -325,24 +440,46 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         {
             continue;
         }
-        let mut e = edge(
+        let (mut e, [sp, tp]) = edge(
             &mut ctx,
             &Datum { json: d, index: i },
             edge_palette[i].as_deref(),
             limits.max_label_chars,
         );
-        e.source = si;
-        e.target = ti;
+        // 连接桩：按名字找节点上的桩（找不到时与没指定一样，取最近的桩）。
+        let port = |end: End, key: Option<String>| match (end, key) {
+            (End::Node(n), Some(k)) => nodes[n].ports.iter().position(|p| p.key == k),
+            _ => None,
+        };
+        e.source_port = port(se, sp);
+        e.target_port = port(te, tp);
+        e.source = se;
+        e.target = te;
         edges.push(e);
+        edge_json.push(d);
     }
 
     let has_positions = nodes.iter().any(|n| n.position.is_some());
+    // 布局图只含两端都是节点的边（连到展开的 combo 的边不参与布局，与 G6 一致）。
+    let layout_edges: Vec<(&Value, usize, usize)> = edges
+        .iter()
+        .zip(&edge_json)
+        .filter_map(|(e, d)| match (e.source, e.target) {
+            (End::Node(s), End::Node(t)) => Some((*d, s, t)),
+            _ => None,
+        })
+        .collect();
+    let positions: Vec<Option<(f64, f64)>> = nodes.iter().map(|n| n.position).collect();
+    let sizes: Vec<f64> = nodes.iter().map(|n| n.size.0.max(n.size.1)).collect();
     let input = LayoutInput {
         width: canvas.width,
         height: canvas.height,
         nodes: &node_json,
         index: &node_index,
         has_positions,
+        edges: &layout_edges,
+        positions: &positions,
+        sizes: &sizes,
     };
     let net_layout = layout(&mut ctx, top.get("layout"), &input);
     let net = Network {
@@ -360,4 +497,50 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         warnings: warnings.into_diagnostics(),
         config: Config::default(),
     })
+}
+
+/// 折叠的 combo 上的数量标记：`child-count` 是数据里直接的子节点与子 combo 数，`descendant-count` 是所有后代，
+/// `node-count` 是后代节点数；其他类型（回调）没有标记。
+///
+/// 示例：combo `a` 含节点 1、2 与 combo `b`（`b` 含节点 3）-> child-count 3、descendant-count 4、node-count 3。
+fn marker_count(
+    kind: &str,
+    c: usize,
+    combos: &[NetCombo],
+    node_data: &[Value],
+    combo_index: &HashMap<String, usize>,
+) -> Option<usize> {
+    // 是否在 c 之下（`direct` 时只算直接的子元素）。
+    let under = |mut p: Option<usize>, direct: bool| {
+        let mut steps = 0;
+        while let Some(q) = p {
+            if q == c {
+                return true;
+            }
+            if direct || steps > combos.len() {
+                return false;
+            }
+            p = combos[q].parent;
+            steps += 1;
+        }
+        false
+    };
+    let node_parent = |d: &Value| {
+        d.get("combo")
+            .and_then(id)
+            .and_then(|k| combo_index.get(&k).copied())
+    };
+    let nodes = |direct: bool| {
+        node_data
+            .iter()
+            .filter(|d| under(node_parent(d), direct))
+            .count()
+    };
+    let subs = |direct: bool| combos.iter().filter(|k| under(k.parent, direct)).count();
+    match kind {
+        "child-count" => Some(nodes(true) + subs(true)),
+        "descendant-count" => Some(nodes(false) + subs(false)),
+        "node-count" => Some(nodes(false)),
+        _ => None,
+    }
 }

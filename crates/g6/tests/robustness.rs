@@ -73,6 +73,27 @@ fn seeds() -> Vec<Value> {
         json!({"data": {"nodes": [{"id": "x", "type": "triangle", "style": {"direction": "left"}}, {"id": "y", "type": "ellipse", "style": {"size": [80, 30]}}, {"id": "z", "type": "html", "style": {"innerHTML": "<b>Hi</b><br>there"}}],
                         "edges": [{"source": "x", "target": "y"}, {"source": "y", "target": "z"}]},
                "layout": {"type": "force"}, "behaviors": ["drag-canvas"], "plugins": [{"type": "minimap"}]}),
+        // P2：力导向族、MDS、组合布局、流水线、连接桩、连到 combo 的边、折叠的 combo。
+        json!({"data": {"nodes": nodes(30), "edges": edges(30)},
+               "layout": {"type": "d3-force", "nodeSize": {"expr": "d.data.v + 10"}, "collide": {"strength": 0.5, "iterations": 2},
+                          "manyBody": {"strength": {"expr": "i ? -30 : -300"}}, "link": {"distance": {"expr": "d.source.data.v * 3"}, "strength": 0.5},
+                          "x": {"strength": 0.05}, "y": {"strength": 0.05}, "alphaTarget": 0.1, "velocityDecay": 0.2}}),
+        json!({"data": {"nodes": nodes(24), "edges": edges(24)},
+               "layout": {"type": "fruchterman", "gravity": 5, "speed": 5, "clustering": true, "nodeClusterBy": "cluster", "clusterGravity": 16}}),
+        json!({"data": {"nodes": nodes(40), "edges": edges(40)},
+               "layout": {"type": "force-atlas2", "preventOverlap": true, "kr": 20, "center": [250, 250], "mode": "linlog", "dissuadeHubs": true}}),
+        json!({"data": {"nodes": nodes(20), "edges": edges(20)},
+               "layout": {"type": "force", "linkDistance": {"expr": "(d.source == 'n0') ? 200 : 80"}, "clustering": true, "nodeClusterBy": "cluster",
+                          "preventOverlap": true, "nodeSize": 24, "maxIteration": 100}}),
+        json!({"data": {"nodes": nodes(18), "edges": edges(18)}, "layout": [{"type": "mds", "linkDistance": 100}, {"type": "force", "maxSpeed": 500, "minMovement": 1.5}]}),
+        json!({"data": {"nodes": nodes(16), "edges": edges(16), "combos": [{"id": "c1"}, {"id": "c2", "combo": "c1"}, {"id": "c3", "style": {"collapsed": true}}, {"id": "c4"}]},
+               "layout": {"type": "combo-combined", "comboPadding": 10, "comboSpacing": 40, "innerLayout": {"type": "grid"}}}),
+        json!({"data": {"nodes": [{"id": "a", "combo": "g", "style": {"ports": [{"key": "l", "placement": "left", "r": 4}, {"key": "r", "placement": [1, 0.5]}]}},
+                                  {"id": "b", "combo": "h"}, {"id": "c", "combo": "h"}, {"id": "d"}],
+                        "edges": [{"source": "a", "target": "d", "style": {"sourcePort": "r"}}, {"source": "d", "target": "g"}, {"source": "b", "target": "c"},
+                                  {"source": "h", "target": "g"}, {"source": "c", "target": "d"}],
+                        "combos": [{"id": "g", "type": "rect"}, {"id": "h", "style": {"collapsed": true, "collapsedMarkerType": "node-count"}}]},
+               "layout": {"type": "d3-force", "preventOverlap": true}}),
     ]
 }
 
