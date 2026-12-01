@@ -474,7 +474,11 @@ fn stack_y(spec: &Opt, state: &mut MarkState) {
     }
     let field = y.field.clone();
     set_num(state, "y", top, field.clone());
-    set_num(state, "y1", bottom, field);
+    // G2 stackY 对 point 不写 y1：point 有 y1 时画在 (y + y1) / 2，堆叠后的点会落到层的中间、
+    // 离开同一视图里堆叠折线的顶点（stackPointCoincide）。
+    if state.opts.get("type").str() != Some("point") {
+        set_num(state, "y1", bottom, field);
+    }
 }
 
 fn normalize_y(spec: &Opt, state: &mut MarkState) {
