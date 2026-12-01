@@ -1612,9 +1612,23 @@ impl GuiTerminalHost {
                             "SessionEnd": hook,
                         }
                     });
+                    // 选了 Claude provider 时 args 里已有一个 `--settings <profile 路径>`。
+                    // 为什么合并：同时传两个 --settings 时 Claude 的取舍不确定，可能让 nmk hook 或
+                    // provider 之一失效；按"nmk 优先"合并成一份写进用户私有文件，凭据不进命令行。
+                    let settings = match args.iter().position(|arg| arg == "--settings") {
+                        Some(at) if at + 1 < args.len() => {
+                            let profile = args.drain(at..at + 2).nth(1).unwrap_or_default();
+                            super::claude_provider::merged_settings_file(
+                                &profile,
+                                &settings,
+                                &format!("nmk-{id}"),
+                            )?
+                        }
+                        _ => settings.to_string(),
+                    };
                     args.extend([
                         "--settings".into(),
-                        settings.to_string(),
+                        settings,
                         "--append-system-prompt".to_owned(),
                         role_prompt.to_owned(),
                     ])
