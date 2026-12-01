@@ -41,7 +41,7 @@ server.mount_proc('/') do |req,res|
   body=JSON.parse(req.body)
   inputs=body.fetch('messages') { body.fetch('input',[]) }
   user_text=Array(inputs).select { |m| m.is_a?(Hash) && m['role']=='user' }.map { |m| m['content'] }.to_json
-  if (manager=user_text[/NMK workspace recovery for (m\d+)/,1])
+  if (manager=user_text[/NMK recovery for (m\d+)/,1])
     File.open(File.join(root,'manager-recoveries'),'a') { |f| f.puts manager }
   end
   if user_text.include?('Outdated manager queue sentinel')

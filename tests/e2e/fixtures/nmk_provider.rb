@@ -79,7 +79,7 @@ else
   Open3.capture3({'CODEX_THREAD_ID'=>thread}, ENV.fetch('GSDV_BIN'), 'nmk', 'connect')
 end
 abort error unless status.success?
-File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.to_json) }
+File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.merge('cwd' => Dir.pwd).to_json) }
 File.rename(prefix + '.json.new', prefix + '.json')
 File.open(prefix + '.pids', 'a') { |file| file.puts Process.pid }
 File.open(prefix + '.sessions', 'a') do |file|
@@ -98,5 +98,23 @@ if server
     end
   end
 else
+  # A test drops <prefix>.storm holding N to replay one turn N times via the Codex
+  # run-state title, like a provider that cannot record consuming a queued message.
+  Thread.new do
+    loop do
+      storm = prefix + '.storm'
+      if File.exist?(storm)
+        turns = File.read(storm).to_i
+        File.delete(storm)
+        turns.times do
+          print "\e]0;Working\a"
+          sleep 0.4
+          print "\e]0;Ready\a"
+          sleep 0.4
+        end
+      end
+      sleep 0.1
+    end
+  end
   STDIN.each_line {}
 end

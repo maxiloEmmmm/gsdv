@@ -396,7 +396,7 @@ begin
     # Its earlier provider session is offline. The native queue keeps this message until resume.
     queue_env = {'HOME'=>@tmp+'/home', 'CODEX_HOME'=>@tmp+'/codex'}
     _, queue_error, queued = Open3.capture3(queue_env, 'codex', 'queue', '--thread', old_manager,
-      '--message', 'Outdated manager queue sentinel', chdir:@workspace)
+      '--message', "[NMK message from k2]\nOutdated manager queue sentinel", chdir:@workspace)
     abort "cannot seed the old manager queue: #{queue_error}" unless queued.success?
     File.write(File.join(@tmp, 'delay-manager-resume'), '')
     open_model_provider('M1')

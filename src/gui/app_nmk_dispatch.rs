@@ -563,6 +563,9 @@ impl GsdvGuiApp {
         if !state.can_tell(actor, to) {
             return Err("tell goes from M to its own K, or from K to a peer K of the same M. Use result or ask to reach M.".into());
         }
+        if state.workers.get(to).is_some_and(|k| k.parked) {
+            return Err(format!("{to} is parked; dispatch new work to start it"));
+        }
         let scope = change_id
             .map(|id| {
                 state

@@ -57,7 +57,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
   store = File.join(run, 'store.json')
   bin = File.join(run, 'bin')
   @binary = File.join(run, 'gsdv')
-  FileUtils.mkdir_p([File.join(workspace, 'gsdv-spec'), @peers, bin])
+  FileUtils.mkdir_p([File.join(workspace, 'gsdv-spec'), @peers, bin, File.join(run, 'home')])
   raise 'copy fixture binary failed' unless system('cp', '-c', source, @binary)
   unless system('codesign', '--verify', @binary, err: File::NULL)
     raise 'sign fixture binary failed' unless system('codesign', '--force', '--sign', '-', @binary)
@@ -75,17 +75,19 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
                                  workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]))
   server = ['tmux', '-L', "gsdv-store-fault-#{Process.pid}", '-f', '/dev/null']
   env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'),
-         'NMK_FIXTURE_DIR' => @peers, 'GSDV_STORE_PATH' => store, 'TMPDIR' => run}
+         'NMK_FIXTURE_DIR' => @peers, 'GSDV_STORE_PATH' => store, 'TMPDIR' => run,
+         'GSDV_NMK_TICK_MS' => '300', 'GSDV_NMK_PARK_AFTER_SECS' => '2', 'GSDV_NMK_WORKTREES' => '0',
+         'HOME' => File.join(run, 'home'), 'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil}
   raise 'could not start isolated TUI' unless system(env, *server, 'new-session', '-d', '-x', '120', '-y', '40',
     '-c', workspace, @binary, 'tui', '--fps', '60')
   begin
     manager = identity('m1')
-    raise 'worker did not start' unless cli(manager, 'resume-work', 'c1', 'k1').fetch('delivered')
+    # c1 is an open assignment, so gsdv resumes k1 itself with one recovery summary.
     worker = identity('k1')
-    rejected(worker, 'Only its manager', 'rename-k', 'k1', 'Unauthorized rename')
-    rejected(manager, 'unfinished assignment', 'park-k', 'k1')
-    question = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?').fetch('question_id')
-    retry_reply = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?')
+    wait_for('k1 recovery summary') { File.read(peer_file('k1', '.messages')).include?('[NMK recovery for k1]') rescue false }
+    rejected(worker, "Only the change's manager", 'dispatch', 'c1', 'Unauthorized', '--plan', '0', '--label', 'x')
+    question = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0').fetch('question_id')
+    retry_reply = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0')
     raise 'retry duplicated an execution question' unless retry_reply.fetch('duplicate') && retry_reply.fetch('question_id') == question
     rejected(worker, 'Only the assigned manager', 'answer', question, 'Unauthorized answer')
     wait_for('execution question is durable') do
@@ -99,26 +101,20 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       restored = identity('m1')
       restored if restored.fetch('GSDV_NMK_TOKEN') != manager.fetch('GSDV_NMK_TOKEN')
     end
-    recovered = cli(manager, 'list')
-    raise 'execution question was lost on reopen' unless recovered.fetch('pending_manager_questions') == [question]
-    answer = cli(manager, 'answer', question, 'Use the isolated rollback fixture')
-    raise 'answer started an idle worker' if answer.fetch('delivered') || cli(manager, 'list').fetch('running_workers').include?('k1')
-    raise 'worker did not resume after reopen' unless cli(manager, 'resume-work', 'c1', 'k1').fetch('delivered')
-    worker = wait_for('worker restored after manager reply') do
+    wait_for('recovery summary lists the open question') do
+      File.read(peer_file('m1', '.messages')).include?("open question #{question}") rescue false
+    end
+    recovered = cli(manager, 'show')
+    raise 'execution question was lost on reopen' unless recovered.fetch('pending_questions').keys == [question]
+    worker = wait_for('worker resumed after reopen') do
       restored = identity('k1')
       restored if restored.fetch('GSDV_NMK_TOKEN') != worker.fetch('GSDV_NMK_TOKEN')
     end
-    raise 'worker lost its offline answer' unless cli(worker, 'list').dig('manager_questions', question, 'answer') == 'Use the isolated rollback fixture'
+    cli(manager, 'answer', question, 'Use the isolated rollback fixture')
+    wait_for('answer reached the worker') { File.read(peer_file('k1', '.messages')).include?('Use the isolated rollback fixture') }
+    answers = cli(worker, 'show').dig('assignments', 'c1', 'answers')
+    raise 'worker lost its answer' unless answers.any? { |row| row['answer'] == 'Use the isolated rollback fixture' }
     prior_worker_starts = File.readlines(peer_file('k1', '.pids')).size
-    fault = File.join(@peers, 'reject-queue')
-    File.write(fault, '')
-    rejected(manager, 'fixture provider rejected', 'send', 'k1', 'Undeliverable message')
-    failed = cli(manager, 'dispatch', 'c1', 'k1', 'Retry this assignment')
-    raise 'failed dispatch was reported as delivered' if failed.fetch('delivered')
-    raise 'missing provider failure' unless failed.fetch('delivery_error').include?('fixture provider rejected')
-    File.unlink(fault)
-    raise 'failed assignment could not be resumed' unless cli(manager, 'resume-work', 'c1', 'k1').fetch('delivered')
-    raise 'resume repeated a confirmed delivery' if cli(manager, 'resume-work', 'c1', 'k1').fetch('resumed')
 
     # Replace the store with a directory so the application cannot complete a save.
     File.rename(store, store + '.baseline')
@@ -138,7 +134,6 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     end
     _, _, status = command(worker, 'result', 'c1', 'Must not finish', '--plan', '0')
     raise 'stopped worker retained its capability' if status.success?
-    raise 'blocked dispatch reached provider' if File.read(peer_file('k1', '.messages')).include?('Must not launch')
 
     Dir.rmdir(store)
     File.rename(store + '.baseline', store)
@@ -154,40 +149,44 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       next_manager = identity('m1')
       next_manager if next_manager['GSDV_NMK_TOKEN'] != manager['GSDV_NMK_TOKEN']
     end
-    wait_for('storage error clears independently of execution pause') do
-      status = cli(manager, 'list')
-      status['environment_pause'] && !status['storage_paused']
-    end
-    rejected(manager, 'environment confirmation', 'dispatch', 'c1', 'k1', 'Must remain stopped')
+    status = cli(manager, 'show')
+    raise 'storage pause and execution pause are not independent' unless status['environment_pause'] && !status['storage_paused']
+    rejected(manager, 'environment confirmation', 'dispatch', 'c1', 'Must remain stopped', '--plan', '0')
     system(*server, 'send-keys', 'F7')
     wait_for('recovery control is visible') do
       system(*server, 'capture-pane', '-p', out: File.join(run, 'frame'))
       File.read(File.join(run, 'frame')).include?('Confirm recovery')
     end
     system(*server, 'send-keys', '-l', 'r')
-    wait_for('execution resumes only after confirmation') { !cli(manager, 'list')['environment_pause'] }
-    raise 'dispatch failed after recovery' unless cli(manager, 'dispatch', 'c1', 'k1', 'Recovered work').fetch('delivered')
-    messages = File.readlines(peer_file('k1', '.messages')).map { |line| JSON.parse(line) }
-    raise 'recovery replayed the new dispatch' unless messages.count { |line| line.include?('Recovered work') } == 1
-    worker = identity('k1')
+    wait_for('execution resumes only after confirmation') do
+      !JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')['environment_pause']
+    end
+    cli(manager, 'dispatch', 'c1', 'Recovered work', '--plan', '0', '--to', 'k1')
+    worker = wait_for('worker restarted for the recovered assignment') do
+      current = identity('k1')
+      current if current.fetch('GSDV_NMK_TOKEN') != worker.fetch('GSDV_NMK_TOKEN')
+    end
+    wait_for('recovered assignment delivered once') do
+      messages = File.readlines(peer_file('k1', '.messages')).map { |line| JSON.parse(line) }
+      messages.count { |line| line.include?('Recovered work') } == 1
+    end
     cli(worker, 'result', 'c1', 'Native save path verified', '--plan', '0')
     prior_session = JSON.parse(File.readlines(peer_file('k1', '.sessions')).last).fetch('thread')
     released_pid = File.readlines(peer_file('k1', '.pids')).last.to_i
-    cli(manager, 'park-k', 'k1')
-    wait_for('manager released the worker process and card') do
-      state = cli(manager, 'list')
+    # No park command: a K without work is parked after GSDV_NMK_PARK_AFTER_SECS.
+    wait_for('idle worker parked, process and card released') do
+      state = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       stopped = begin
         Process.kill(0, released_pid)
         false
       rescue Errno::ESRCH
         true
       end
-      stopped && state.dig('workers', 'k1', 'parked') && !state.fetch('running_workers').include?('k1') &&
+      stopped && state.dig('workers', 'k1', 'parked') &&
         !Open3.capture3(*server, 'capture-pane', '-p').first.include?('K1 Worker')
     end
-    rejected(manager, 'Dispatch a new assignment', 'send', 'k1', 'Stay parked')
-    cli(manager, 'rename-k', 'k1', 'Verify reload')
-    raise 'reused worker did not receive new assignment' unless cli(manager, 'dispatch', 'c2', 'k1', 'Verify settings reload').fetch('delivered')
+    rejected(manager, 'parked', 'tell', 'k1', 'Stay parked')
+    cli(manager, 'dispatch', 'c2', 'Verify settings reload', '--plan', '0', '--to', 'k1', '--label', 'Verify reload')
     worker = wait_for('same worker registered its resumed conversation') do
       current = identity('k1')
       current if current.fetch('GSDV_NMK_TOKEN') != worker.fetch('GSDV_NMK_TOKEN')
@@ -195,15 +194,22 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     session = JSON.parse(File.readlines(peer_file('k1', '.sessions')).last)
     raise 'reused worker lost its conversation' unless session.fetch('thread') == prior_session && session.fetch('resumed')
     wait_for('new name is shown and the old result is preserved') do
-      state = cli(manager, 'list')
+      state = JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')
       !state.dig('workers', 'k1', 'parked') && state.dig('changes', 'c1', 'results', 'k1') == 'Native save path verified' &&
         Open3.capture3(*server, 'capture-pane', '-p').first.include?('K1 Verify reload')
     end
-    cli(worker, 'report-environment-failure', 'Shared toolchain is unavailable')
-    wait_for('worker report appears on the manager tab') do
+    # A provider that keeps refusing the same digest trips the breaker instead of retrying forever.
+    File.write(File.join(@peers, 'reject-queue'), '')
+    cli(manager, 'tell', 'k1', 'Undeliverable note')
+    wait_for('delivery breaker') do
+      JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk').dig('unhealthy', 'k1').to_s.include?('delivery failed')
+    end
+    File.unlink(File.join(@peers, 'reject-queue'))
+    cli(manager, 'halt', 'Shared toolchain is unavailable')
+    wait_for('halt reason appears on the manager tab') do
       `#{server.join(' ')} capture-pane -p`.include?('Shared toolchain')
     end
-    puts 'PASS native NMK manager parks and reuses workers, with shared-fault recovery'
+    puts 'PASS NMK auto-resumes, auto-parks and reuses workers, breaks on failing delivery, with shared-fault recovery'
   rescue
     system(*server, 'capture-pane', '-p', '-S', '-40')
     raise
