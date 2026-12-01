@@ -14,13 +14,13 @@ Markdown 里将来是 ```` ```g6 ```` 块，内容是一份 G6 v5 options JSON�
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| P1 | 库：`g6` 前端；grid / circular / concentric / radial / dagre / antv-dagre；节点、边、combo 的形状与样式；两个画家；语料、对照、稳健性与性能关卡 | 本轮完成 |
-| P2 | 力导向族（force、d3-force、fruchterman、force-atlas2、mds），固定种子、可重复；布局放到 UI 线程之外 | 计划 |
-| P3（建议） | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake）、`treeToGraphData`、combo-combined | 建议 |
+| P1 | 库：`g6` 前端；grid / circular / concentric / radial / dagre / antv-dagre；节点、边、combo 的形状与样式；两个画家；语料、对照、稳健性与性能关卡 | 完成 |
+| P2 | 力导向族（force、d3-force、fruchterman、force-atlas2）、mds、combo-combined、布局流水线；固定种子、时间有界、纯函数；combo 感知的力与嵌套去重叠、连到 combo 的边、折叠 / 空 combo 画成节点、连接桩；radial 去重叠；终端各档复用像素布局 | 本轮完成（§7） |
+| P3（建议） | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake）、`treeToGraphData`；表达式里的数组（`d.style.size \|\| [50, 20]`） | 建议 |
 | P4（建议） | 交互（vizcomp）：拖动 / 缩放 / 折叠展开 combo 与节点 / hover 与选中状态；GPU 实例化绘制 | 建议 |
 | P5（建议） | 集成：```` ```g6 ```` 块（预览、Live Panel、TUI）、`chart-check`、skill；插件里静态可画的部分（legend、title、hull） | 建议 |
 
-P1 没有集成、没有 skill。后续阶段的布局现在降级（力导向 → radial，树布局 → dagre，其余 → grid），并给警告。
+P1、P2 没有集成、没有 skill。后续阶段的布局现在降级（树布局 → dagre，其余 → grid），并给警告。
 
 ## 2. 几何 IR 与 GPU
 
@@ -56,9 +56,18 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | `radial` | `RadialLayout` | `center` `focusNode` `unitRadius` `linkDistance` `maxIteration` `preventOverlap` `nodeSize` `nodeSpacing` `sortBy`（`data` / 字段 / 表达式）`sortStrength` |
 | `dagre` | `LayeredLayout` | `rankdir` `nodesep` `ranksep` `controlPoints` |
 | `antv-dagre` | `LayeredLayout` + 节点四周加 2×间距 | 同上；与 @antv/layout 一样把 `nodesep` / `ranksep` 加进节点尺寸，`edgeLabelSpace`（默认开）时层间距为 0 |
+| `force`（`gforce`） | `graphlayout::ForceLayout` | `linkDistance`（默认 200，可回调）`nodeStrength`（1000）`edgeStrength`（50）`nodeSize` `nodeSpacing` `preventOverlap`（默认开）`collideStrength` `gravity`（10）`factor` `coulombDisScale` `damping` `maxSpeed` `minMovement` `interval` `maxIteration`（500）`clustering` + `nodeClusterBy` + `clusterNodeStrength` `getMass` `center`；`leafCluster` `centripetalOptions` `getCenter` 忽略（警告） |
+| `d3-force`（`d3-force-3d` 按二维） | `D3ForceLayout` | `link`（`distance` 30 / `strength` 1/min 度数 / `iterations`，或顶层 `linkDistance` `edgeStrength` `edgeIterations`；`false` 关）`manyBody`（`strength` -30 / `theta` / `distanceMin` / `distanceMax`，或 `nodeStrength`）`center`（`{x, y, strength}`、`centerX/Y/Strength`、`false`）`collide`（`radius` 默认 (nodeSize + nodeSpacing) / 2、`strength`、`iterations`；`preventOverlap` 或给了 `collide` 时开）`x` / `y`（`forceX/YPosition`、`forceX/YStrength`）`radial*` `alpha` `alphaMin` `alphaDecay` `alphaTarget` `velocityDecay` `iterations`；link 回调里 `d.source` / `d.target` 是节点对象 |
+| `fruchterman`（`fruchterman-gpu` 在 CPU 上算） | `FruchtermanLayout` | `maxIteration`（1000）`gravity`（10）`speed`（5）`clustering` + `nodeClusterBy`（默认 `node.cluster`）+ `clusterGravity` `center` |
+| `force-atlas2` | `ForceAtlas2Layout` | `kr`（5）`kg`（1）`ks` `ksmax` `tao` `mode: 'linlog'` `dissuadeHubs` `preventOverlap` `nodeSize` `nodeSpacing` `maxIteration`（0 按节点数自动）`barnesHut`（> 250 自动）`prune`（> 100 自动）`center` |
+| `mds` | `MdsLayout` | `linkDistance`（50）`center`；≤ 300 节点经典 MDS，更多用 pivot MDS（64 个枢纽） |
+| `combo-combined` | `ComboCombinedLayout` | `innerLayout` / `outerLayout` / `layout`（对象；回调不支持）默认内层同心圆、外层 force（都防重叠）；`comboPadding`（默认用 combo 的 `padding`）`comboSpacing` `nodeSpacing`；子 combo 当成与它的框同大的节点，边提升到同一层 |
+| 布局数组 | `NetLayout::Pipeline` | 依次运行（最多 8 步），力导向族以上一步的结果为初值（G6 的 `[mds, force]` 流水线） |
 | 无 | 数据坐标（`style.x/y`）；都没有时网格（警告） | |
 
 布局的视口是 `width` / `height`（默认 640×480），中心在视口中央；节点尺寸默认用元素的 `size`（G6 运行时也这样传）。
+力导向族把数据里的 `style.x/y` 当初值（G6 原样），没有的在视口内随机（固定种子）；d3-force 没有初值的按叶序排
+（与 d3 一样，不随机）。逐节点 / 逐边的选项可以是 `{"expr": …}` 回调，求值成每个元素一个数。
 
 ### 元素
 
@@ -69,13 +78,16 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | `labelText` `labelPlacement`（九宫格）`labelOffsetX/Y` `labelFontSize` `labelFontWeight` `labelFill` `labelFillOpacity` `labelOpacity` `labelBackground` `labelWordWrap` + `labelMaxWidth` | 标签框 |
 | `iconText` `iconFill` `iconFontSize` | 正中的文字 |
 | `halo` `haloLineWidth` `haloStroke` `haloStrokeOpacity` | 沿轮廓的宽描边（只在矢量后端） |
-| `badges` `ports` | 不画（警告） |
+| `badges` | 不画（警告） |
+| `ports`（`key` `placement` 名字或 `[x, y]` 比例 `r` `linkToCenter` `fill` `stroke` `lineWidth`，节点的 `port` `portR` `port*` 默认） | 显示时画成节点框上的小圆（半径 `r`，缺省 `portR`），不显示时只留没给 `r` 的简单桩；边按 `sourcePort` / `targetPort` 连到桩上，没指定时取离对端最近的桩（G6 `findPort`）；只在矢量后端，自环不用桩 |
 | 边 `line` `polyline` `cubic` `cubic-horizontal` `cubic-vertical` `quadratic` | 端点裁到节点真实轮廓；控制点同 G6（`curveOffset` 垂直于连线，`perpendicular(v, false)`） |
 | `cubic-radial` | 画成 `cubic`（警告） |
 | `endArrow` / `startArrow` + `*ArrowType` | triangle / vee / triangleRect → 实心箭头，simple → 开放箭头，circle、diamond、rect |
-| 边到 combo、端口、`router` | 跳过 / 忽略（警告） |
+| 边到 combo | 端点裁到 combo 画出来的外框（圆 combo 按圆裁）；不参与布局（G6 一样） |
+| `router` | 忽略（警告） |
 | combo `circle` / `rect`、`padding` | 内容框（成员框 + 成员标签 + 子 combo）加内边距；圆是内容框对角线的一半 |
-| `collapsed` | 画成展开（警告） |
+| `collapsed`（`collapsedSize` `collapsedFill/Stroke/LineWidth/FillOpacity` `collapsedMarker` `collapsedMarkerType` `collapsedMarkerFill/FontSize`） | 最外层的折叠 combo 画成一个节点（尺寸 `collapsedSize` 默认 32、填充不透明度 1、标记默认是直接子元素数），后代不画，连到后代的边改连到它、内部的边不画；位置是被折叠节点的平均坐标，没有时用 combo 自己的坐标（G6 `getComboPosition`）。角色是 `Node(i)`；交互式展开 / 折叠在 P4 |
+| 空 combo（没有成员） | 画成节点：`collapsedSize` 加内边距，样式同展开的 combo（G6 `getEmptyKeySize`） |
 
 ### 画布与主题
 
@@ -90,13 +102,31 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
   曲线展平成折线；边端点裁到"节点框 ∪ 节点标签"上，线不穿过标签那一行。
 - 圆 combo 画成框（字符格画不出大圆），内边距至少一格；光晕、圆环分段不画（终端没有半透明宽线），
   圆环 / 星形在框里有空间时放 `◎` / `★`。
+- 迭代式布局（力导向族、MDS、radial、combo-combined 与含它们的流水线，`NetLayout::is_iterative`）在 `TermDiagram`
+  里只跑一次像素布局（`network::place`，GUI 的节点尺寸），五个换算档复用它（`layout_cells_placed`）：每档只按自己的
+  字符格框（含框外标签）由内向外去重叠，间距一格。便宜的布局（网格、分层）仍按档重跑。500 节点的 force 图五档都
+  算一遍 135ms（P1 的做法是五次布局）。
+- 连接桩只在矢量后端生效：字符格里桩比一格还小，边端点仍裁到"节点框 ∪ 标签"上。
 
 ## 5. 有意偏离
 
 | 偏离 | 理由 |
 |---|---|
 | radial 初始位置用 BFS 树扇区（子树按叶子数分角度），不用 MDS；应力迭代有总量上限（`n² × 次数 ≤ 3e6`，少于 50 次时不迭代） | MDS 是 O(n³) 且结果的旋转 / 翻转取决于 SVD 实现；扇区让子树挨着、不交叉，大图时间有界（2000 节点 1.6ms）。对照分低（radial 桶 77%）主要是角度不同 |
-| radial `preventOverlap` 在每个圆上按角度推开，`strictRadial: false` 不支持 | 确定、有界，节点始终在自己的圆上 |
+| radial 不论 `preventOverlap` 都在每个圆上按角度推开（关时间距 4px），整圈放不下时把这一圈放大到刚好放下、外圈同量外移；`strictRadial: false` 不支持 | G6 关掉时节点叠成一摞（`radial-layout/basic` 里 23、26–32 叠在一起），标签读不出来；确定、O(n)，节点始终在自己的圆上（2000 节点仍 1.5ms） |
+| 力导向族用固定种子（d3 的 LCG），初值在视口内"随机"；d3-force 没有初值时用叶序（与 d3 一样） | 可重复；G6 用 `Math.random`，所以与参考只能结构上比（整体形状、密度、聚类），不能逐点比 |
+| 迭代次数按大小封顶：`min(请求, max(2e5 / 节点数, 60))`；fruchterman 被封顶时按比例放大每步位移上限，d3-force 被封顶时加快冷却（最后一步仍降到 `alphaMin`） | 时间有界（1000 节点约 200 步）；fruchterman 每步最多走 `√面积 / 10 × speed / 800`，少跑的步数要补回行程；d3 停在半热的状态还没展开 |
+| 斥力 Barnes–Hut：G6 force 按 G6 的判据（θ = 1/0.9）、d3 θ 0.9（同 d3）、fruchterman 1/0.9（G6 逐对精确）、force-atlas2 0.8（G6 0.5）；G6 force 200 个、fruchterman 300 个节点以下逐对精确（d3 总用四叉树，同 d3） | 大图 O(n log n)；force-atlas2 的 0.5 每步的相互作用多一倍，肉眼看不出差别 |
+| 逐节点的斥力与碰撞在 128 个节点以上分到最多 4 个作用域线程上算（d3 的碰撞在 500 个节点以下仍按 d3 的顺序逐个处理）；重合点的抖动用（节点, 步数）散列 | 每步几十万次相互作用（CPU 密集）；每个节点的合力只取决于它自己，与线程数无关，结果确定；布局仍是纯函数 |
+| d3-force 在 `alphaTarget ≥ alphaMin`（浏览器里会一直跑）时按默认的 300 步停 | 静态图要停下来 |
+| G6 force 的 `clustering` 拉向同类节点的实时中心 | G6 在初始化坐标之前就算了中心（全是原点），实际是把所有聚类拉向原点 |
+| force-atlas2 剪枝后的精调也用 Barnes–Hut | G6 退回 O(n²)，1000 节点要 50M 次 |
+| MDS 用幂迭代取前两个特征向量，符号固定为"绝对值最大的分量为正"；> 300 个节点用 pivot MDS；结束后把压在一起的节点推开 | G6 的符号取决于 SVD 库（参考里 `mds/ld100` 是上下翻转、流水线是左右翻转，没有一种约定能都对上）；O(n³) 的 SVD 在几千节点时太慢；最短路距离相同的节点坐标重合 |
+| 力导向族、MDS 遇到 combo 时把成员拉向所在 combo 的中心（每往外一层减半），结束后由内向外去重叠（combo 当刚体在父层推开）；节点-边图层再按"节点框 + 标签"推一次 | G6 的这些布局不感知 combo，成员散开、combo 互相压住；去重叠后 combo 不重叠、不压住旁边的节点 |
+| `leafCluster` `centripetalOptions` `getCenter`、d3 的 `clustering`（force-in-a-box）不支持（警告） | 依赖 JS 回调或细节多，静态图意义不大 |
+| combo-combined 的 `layout` 回调不支持，只接受对象 | 回调按 combo id 选布局，表达式语言表达不了布局对象 |
+| 折叠的 combo 画成节点，角色是 `Node(i)` 而不是 `Cluster(c)` | 静态图里它就是一个节点；交互式折叠（P4）再区分 |
+| 自环不用连接桩 | 环要绕着节点画；G6 的自环接桩在静态图里少见 |
 | 边标签总是铺画布色底、不随边旋转 | G6 默认无底色、沿边旋转，被线穿过；水平带底色更易读，终端也只能水平 |
 | `layout.sortBy` 是单参数表达式时按它排序 | G6 把单参数函数当比较器，返回值不是数时实际不排序（测试 demo `layout-grid`） |
 | 色板 `type: 'value'` 配离散颜色数组时在数组上插值 | G6 用 0..1 的小数当下标，取不到颜色 |
@@ -129,4 +159,43 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
   combos 里 `combo-with-position` 是折叠 combo（P4）。截图：`~/.cache/gsdv-work/g6-p1/shots/`（参考 | 我们 | 叠加）。
 - **性能**（release）：2000 节点 grid 0.5ms、circular 0.2ms、concentric 0.2ms、radial 1.6ms；dagre 500 节点 20ms；
   2000 节点 options 端到端（解析 + 布局 + 边 + 标签）33–35ms。关卡：`crates/g6/tests/perf_gates.rs`。
-- **稳健性**：默认 1500 个变异用例（内置种子）+ 200 个随机串；加官网语料做种子跑 5000 个（`G6_FUZZ_CORPUS`）：不 panic、单个 < 250ms、几何有限。
+- **稳健性**：默认 1500 个变异用例（内置种子）+ 200 个随机串；加官网语料做种子跑 5000 个（`G6_FUZZ_CORPUS`）：不 panic、单个 < 250ms（P2 放宽到 500ms，见 §7）、几何有限。
+
+## 7. 验收（P2）
+
+- **对照**（`compare_g6`，范围扩到 P1 + P2：58 个快照）。容差分 = 结构平均误差（%，越小越好）；"P1" 列是 P1 的同一快照
+  （力导向桶当时用 radial 代替画、只渲染不评分）：
+
+| 桶 | n | P1 容差 | P2 容差 | P2 严格 | 说明 |
+|---|---|---|---|---|---|
+| layout:d3-force | 1 | 96.6 | 14.0 | 95.3 | d3-force 照搬（叶序初值、LCG、力的顺序），与 G6 几乎同形 |
+| layout:d3-force-collision | 1 | 94.4 | 73.0 | 42.6 | 环形结构一致（像素分好），节点在环上的排列不同 |
+| layout:d3-force-lattice | 1 | 78.9 | 59.6 | 92.3 | 网格结构一致，整体转了约 30°（混沌：四叉树细节不同） |
+| layout:fruchterman | 2 | 88.9 | 84.3 | 89.9 | G6 用 `Math.random` 初值，参考还没收敛；我们的更舒展，只能结构上比 |
+| layout:mds | 1 | 81.2 | 74.7 | 95.6 | 与参考上下翻转（SVD 符号）；重合节点推开（偏离） |
+| layout:pipeline（mds → force） | 1 | 86.4 | 90.1 | 97.2 | 左右翻转，结构一致 |
+| layout:combo-layout（combo-combined） | 1 | 84.6 | 86.1 | 89.2 | 内层同心圆、嵌套 combo、外层 force 都对上；外层随机初值，旋转不同 |
+| layout:radial-layout | 5 | 77.3 | 77.9 | 83.4 | 总在圆上推开、放不下的圈放大：读得清，分数略降（偏离） |
+| combos | 3 | 38.8 | 19.5 | 60.0 | `combo-with-position`（折叠 combo）97.8 → 39.8 |
+| edges | 14 | 48.0 | 47.6 | 68.6 | `port` 30.6 → 25.9（连接桩） |
+| elements | 8 | 31.2 | 28.3 | 29.9 | `z-index` 50.7 → 27.5 |
+| 全部在范围内 | 58 | — | 37.9 | 59.7 | 其中 P1 的 50 个：34.3 → 32.7 |
+
+  范围外的 `behaviors/collapse-expand-combo/default` 等折叠 combo 快照 74.4 → 17.6。
+  截图（参考 | 我们 | 叠加）19 张：`~/.cache/gsdv-work/g6-p2/shots/`（d3-force × 3、fruchterman × 2、mds、流水线、
+  combo-combined、combo × 3、antv-dagre combo、折叠 combo × 3、连接桩 × 2、radial × 2）。
+- **语料**：178 个：解析成功 174（无警告 23、有警告 151），错误 4（> 5000 节点，按上限报错），panic 0；
+  还在后续阶段的布局 26 个（树布局等）。终端 100 列放得下 152 个、60 列 139 个（P1 145：力导向图比降级的 radial
+  舒展，放不下的交给宿主横向浏览）。最慢的是 1086 节点的 d3-force（解析 + 终端两种宽度 309ms）。
+- **性能**（release，本机 4 核 8 线程，`perf_gates` 单独跑，中位数）：d3-force 1000 节点 / 2000 边 77ms（关卡 150）、
+  fruchterman 500 节点 65ms（150）、force-atlas2 1000 节点 101ms（200）、G6 force 1000 节点 118ms（200）、
+  mds 2000 节点 77ms（100，含去重叠）、combo-combined 1000 节点 20 个 combo 2.4ms（200）、终端渲染 500 节点 force
+  图（五档都算）141ms（250）。P1 的关卡不变（radial 2000 节点 1.6ms、端到端 2000 节点 32ms）。
+- **稳健性**：内置种子加了 7 个 P2 用例（各力导向布局与回调、流水线、combo-combined + 嵌套 / 折叠 / 空 combo、
+  连接桩、连到 combo 的边）；默认 1500 + 200 例与语料做种子的 5000 例都通过：不 panic、几何有限；单例上限从 250ms
+  放宽到 500ms（每例做两次布局：GUI 一次、终端一次，1086 节点的力导向每次约 115ms）。
+- **P3 需要**：树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake）与 `treeToGraphData`；
+  表达式里的数组（`d.style.size || [50, 20]`，现在 `edges/polyline` 等的节点画成方的）；`tableau` 等命名色板的
+  分组顺序（`d3-force-collision` 的颜色对不上）；终端里盲文边不穿过节点框内部；combo 的标签算进去重叠的框；
+  `leafCluster` / `centripetalOptions`、d3 `clustering`（force-in-a-box）、combo-combined 的 `layout` 回调。
+  交互式折叠与 GPU 实例化（vizgpu）在 P4。

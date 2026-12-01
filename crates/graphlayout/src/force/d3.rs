@@ -160,6 +160,9 @@ impl Default for Collide {
     }
 }
 
+/// 节点少于这个数时碰撞按 d3 的顺序逐个处理，更多时分到线程上（每个节点按同一份快照累加）。
+const SEQUENTIAL_COLLIDE_MAX: usize = 500;
+
 /// 叶序初值的半径单位（d3 `initialRadius`）。
 const INITIAL_RADIUS: f64 = 10.0;
 
@@ -454,7 +457,7 @@ fn many_body(
 
 /// collide 力（d3 `forceCollide`）：按"位置 + 速度"预测的位置找重叠的对，按半径平方的比例推开；不乘 alpha。
 ///
-/// 与 d3 的差别：d3 逐个节点处理、后面的节点看得到前面刚改的速度（顺序相关）；这里每个节点按同一份
+/// 与 d3 的差别：小图（< [`SEQUENTIAL_COLLIDE_MAX`]）与 d3 一样逐个节点处理（顺序相关）；大图每个节点按同一份
 /// "位置 + 速度"快照累加它受的推力（与逐对加减的总量相同），再一起应用——可以分到多个线程上，结果确定。
 /// 重合时的抖动用这一对的散列（两边方向相反）。
 ///
@@ -467,6 +470,47 @@ fn collide(radii: &[f64], strength: f64, pos: &[Point], vel: &mut [Point], tick:
     let xs: Vec<f64> = (0..n).map(|i| pos[i].x + vel[i].x).collect();
     let ys: Vec<f64> = (0..n).map(|i| pos[i].y + vel[i].y).collect();
     let tree = QuadTree::build(&xs, &ys, &[], radii);
+    if n < SEQUENTIAL_COLLIDE_MAX {
+        // 小图按 d3 的顺序逐个处理（后面的节点看得到前面刚改的速度），与 d3 的结果更接近。
+        let mut near = Vec::new();
+        for i in 0..n {
+            let ri = radii[i];
+            let ri2 = ri * ri;
+            let (xi, yi) = (pos[i].x + vel[i].x, pos[i].y + vel[i].y);
+            near.clear();
+            tree.near(xi, yi, ri, |j| {
+                if j > i {
+                    near.push(j);
+                }
+            });
+            for &j in &near {
+                let rj = radii[j];
+                let r = ri + rj;
+                let mut x = xi - pos[j].x - vel[j].x;
+                let mut y = yi - pos[j].y - vel[j].y;
+                let mut l = x * x + y * y;
+                if l >= r * r {
+                    continue;
+                }
+                if x == 0.0 {
+                    x = super::jiggle(i * 65_537 + j, tick, 0);
+                    l += x * x;
+                }
+                if y == 0.0 {
+                    y = super::jiggle(i * 65_537 + j, tick, 1);
+                    l += y * y;
+                }
+                let d = l.sqrt();
+                let k = (r - d) / d * strength;
+                let rr = rj * rj / (ri2 + rj * rj).max(1e-12);
+                vel[i].x += x * k * rr;
+                vel[i].y += y * k * rr;
+                vel[j].x -= x * k * (1.0 - rr);
+                vel[j].y -= y * k * (1.0 - rr);
+            }
+        }
+        return;
+    }
     let delta = super::par_map(n, |i| {
         let ri = radii[i];
         let ri2 = ri * ri;

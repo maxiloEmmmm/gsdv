@@ -17,7 +17,7 @@ let text = term.render(100)?.grid.to_plain();
 // GUI：diagram::egui::layout(&parsed, Some(ctx), &style) -> Geometry -> eguidiagram::paint
 ```
 
-## 支持（P1）
+## 支持（P1 + P2）
 
 - `data`：`nodes` / `edges` / `combos`，元素的 `id`、`data`、`style`、`combo`、`type`、`states`。
 - `node` / `edge` / `combo`：`type`、`style`（静态值或 `{"expr": "…"}` 回调，`d` = 元素数据、`i` = 下标；
@@ -28,8 +28,13 @@ let text = term.render(100)?.grid.to_plain();
 - 边：line、polyline（`radius`、`controlPoints`）、cubic、cubic-horizontal、cubic-vertical、quadratic
   （`curvePosition` / `curveOffset` / 控制点）、自环；箭头 triangle / vee / simple / circle / diamond / rect；
   标签 start / center / end / 比例。
-- combo：circle、rect，`padding`，嵌套。
-- 布局：grid、circular、concentric、radial、dagre、antv-dagre（见设计文档的映射表）；没有布局时用数据坐标，
+- 连接桩：节点 `ports`（`placement` 名字或比例、`r` / `portR`、`linkToCenter`），边 `sourcePort` / `targetPort`，
+  没指定时取最近的桩。
+- combo：circle、rect，`padding`，嵌套；边可以连到 combo；`collapsed` 的 combo 画成带数量标记的节点
+  （后代不画、边改连到它），空 combo 画成节点。
+- 布局：grid、circular、concentric、radial、dagre、antv-dagre；力导向族 force、d3-force、fruchterman、
+  force-atlas2，mds，combo-combined；布局数组是流水线（如 `[mds, force]`）。力导向固定种子、可重复，迭代按大小
+  封顶；有 combo 时成员拉向 combo 中心、combo 之间去重叠。见设计文档的映射表与偏离。没有布局时用数据坐标，
   也没有坐标时排成网格（警告）。
 - `width` / `height`（布局视口）、`autoFit`、`padding`、`theme: light | dark`、`background`。
 
@@ -45,4 +50,5 @@ let text = term.render(100)?.grid.to_plain();
 | 语料统计 + 100 / 60 列渲染 | `cd crates/g6 && cargo run --release --example corpus -- ~/.cache/gsdv-work/g6/site [输出目录]` |
 | 与 G6 快照对照（结构分 + 像素分 + 分桶报告 + 截图） | `cd crates/eguidiagram && cargo run --release --features offscreen --example compare_g6` |
 | 随机 / 变异输入 | `cd crates/g6 && cargo test --release --test robustness`（`G6_FUZZ_CORPUS`、`G6_FUZZ_CASES`） |
-| 性能关卡 | `cd crates/g6 && cargo test --release --test perf_gates` |
+| 性能关卡（单独跑） | `cd crates/g6 && cargo test --release --test perf_gates -- --test-threads 1` |
+| 力导向耗时探针 | `cd crates/graphlayout && cargo run --release --example force_probe -- d3 1000 2000` |

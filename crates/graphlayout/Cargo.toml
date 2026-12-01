@@ -3,7 +3,7 @@ name = "graphlayout"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "纯图布局算法（只依赖 std）：分层（Sugiyama / dagre 式）+ 复合子图、通道走线；按 @antv/layout 的思路以后并列加 force / radial / circular / grid / 树布局。"
+description = "纯图布局算法（只依赖 std）：分层（Sugiyama / dagre 式）+ 复合子图、通道走线；按 @antv/layout 并列的 grid / circular / concentric / radial / 力导向族（force、d3-force、fruchterman、force-atlas2）/ mds / combo-combined。"
 keywords = ["graph", "layout", "sugiyama", "dagre", "diagram"]
 categories = ["visualization", "algorithms"]
 
