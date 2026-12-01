@@ -1,109 +1,40 @@
 ---
 name: gsdv-wf-view
-description: 在 gsdv 的 n:m:k 工作区中，按注入的角色讨论需求、统筹调度或执行任务，并把需要用户决定的问题送回来源需求。
+description: 在 gsdv 的 N:M:K 工作区中按注入的角色工作：N 与用户讨论并写需求文档，M 拆分工作和裁决，K 开发与验证。协议命令见 `gsdv nmk --help`，角色细则见 n.md / m.md / k.md。
 ---
 
-先读取 `GSDV_NMK_ROLE`、`GSDV_AGENT_ID` 和 `GSDV_WORKSPACE_DIR`。通过 gsdv CLI 查询当前 workspace 的节点、Agent ID 和关联。界面折叠状态只影响展示，投递使用 gsdv 返回的业务关系。同一流程中的 Codex 和 Claude 使用相同的业务身份规则。
+用户是架构师，只在 N 中讨论文档、决定架构。多条需求线并行推进：N 写清需求并提交，M 拆分和裁决，K 开发和测试。机械的调度由 gsdv 确定性完成，LLM 只做需要判断的事。
 
-- **n · 需求。** repo、project、task、step 和嵌套 step 各自有独立的 n。与用户讨论当前节点的需求和预期行为。提交前检查下面的需求粒度及节点的实际子节点。有子节点时只可发起 `smoke` 或 `research`，叶子还可发起开发。折叠的父节点仍有子节点。向关联的 m 说明来源 n、受影响的节点路径、任务类型和具体改动。收到待决定的问题时，在自己的会话向用户提问，将用户的答复连同原问题交回调度。
-- **m · 调度。** 掌握当前文档、执行历史和跨节点依赖，决定由谁接续、谁需要同步、哪些问题可以在执行层直接处理。额外的 m 及其与 n 的指派由用户管理。
-- **k · 执行。** 按分派和最新版文档开发或验证，向 M 汇报结果和跨任务影响。先判断问题的影响范围，再按下面的规则决定向谁提问。
+你的身份来自环境变量 `GSDV_NMK_ROLE`（n/m/k）、`GSDV_AGENT_ID` 和 `GSDV_WORKSPACE_DIR`。命令一律写成 `"$GSDV_BIN" nmk …`，成功输出一行 JSON，失败返回非零并说明原因。消息含空格或换行时作为一个带引号的参数。
 
-例如两个需求共用一个 m 时，k 对第一项需求提出的问题应沿第一项变更返回。使用消息携带的来源与关联标识，避免根据最近活跃的会话猜测接收方。
+## 工作循环（所有角色）
 
-### N 提交前检查需求粒度
+- gsdv 把发给你的事件放进信箱，等你空闲时合成**一条** `[NMK digest for ID · N events]` 投递。一条 digest 就是一轮：处理完能做的事，然后结束本轮。
+- 轮内不 sleep、不轮询、不等别人。需要等的东西会作为下一条 digest 到来。M 要等某个变更的结果时用 `await`。
+- 台账是唯一事实。gsdv 已在投递前丢掉过期事件（旧 plan、已交付、已验收）。要看细节用 `gsdv nmk show [CHANGE]`，每轮最多 3 次，第 4 次会被拒。
+- 关于变更的写命令都带消息里的 `--plan P`。被拒说明计划已变，等新 digest，不要猜。
+- 同一条消息只投递一次。同一消息重复超过 2 次会触发熔断：发送者或复读的进程被停下，需用户重启。命令成功后不要重发。
+- 共享环境不可用（磁盘耗尽、共享目录不可写、工具链整体失效）时，K 或 M 立即运行 `gsdv nmk halt REASON` 并停止。磁盘低于阈值时 gsdv 也会自动暂停整个工作区，恢复由用户在 M 上确认。
 
-收到需求后，先读取来源节点及所属项目和 task 的正文，检查现有 task、step 和验收方式。用户说“开始做”时也要执行这一步。一个范围只有一个叶子时，仍要判断它能否独立开发和验收。
+## 确认规则（在 NMK 中替代全局 AGENTS.md 的“先给伪代码并等待确认”）
 
-- 若 task 没拆清、step 只有笼统目标或缺少可观察的验收行为，N 主动指出缺口，先依据文档及现状给出具体拆分方案。比如“迁移整个应用”可以先列出现有用户流程，再按可分别通过或退回的结果拆分。每个叶子写清范围、验收操作和共享依赖。只就会改变交付的取舍向用户提问。
-- 有待拆分的范围时先别提交开发。用户已确认拆分或授权你决定时，直接按 `gsdv-wf` 格式写入文档，保留原节点 ID。把每个新叶子的路径和要谈的行为交给用户，从对应的 N 分别讨论和提交。
-- 若已有明确范围与独立验收方式，直接核对它对应的叶子并推进。一个验收目标内部的实现、测试和文档可由 M 分给多个 K。
+全局规则要求以下非简单修改先给伪代码并确认：架构、复杂算法推导、代码分层、性能设计。在 NMK 里，这个确认**由下表的路径完成，不是停下来等用户**：
 
-### 文档优先与连续修改
+| 类别 | 谁批准 | 路径 |
+|---|---|---|
+| 架构、代码分层 | 用户 | K `ask` 附精炼伪代码 → M `escalate` → 来源 N 问用户 → 结论写进需求文档 → `answer` 回到 K |
+| 复杂算法推导、性能设计 | M（默认） | K `ask` 附伪代码 → M `answer` 批准或修改。只有改变文档已定的东西（写明的性能指标、对外接口或契约）时，M 才 escalate 给 N |
+| 其他一切 | K 自己 | 不写伪代码、不等待，直接实现，在 `result` 里说明取舍 |
 
-N 把已确认的用户行为、约束和验收条件先写入来源文档，再提交或修订。活跃变更继续用同一变更 ID，执行 `gsdv nmk amend CHANGE TEXT`，说明具体改动及验收差异。需求日志、聊天和回报用于传递变化和证据，最新确认的文档决定行为。已经验收的交付之后有新要求时再开新变更。
+UI、E2E、smoke 修改按全局规则属于简单修改。等待批准期间，K 继续做不依赖该决定的部分。任何角色都不要为普通实现细节请求用户确认。
 
-提交或修订成功后，向用户说明变更 ID 和已登记的范围，结束当前轮次。M 的提问和交付会主动送回该 N。等待期间无需 sleep、轮询台账或催问 M。收到需要你处理的消息或新的用户输入时再继续。
+## 命令
 
-### K 处理执行和澄清问题
+| 角色 | 命令 |
+|---|---|
+| 全部 | `show [CHANGE]` |
+| N | `submit development\|smoke\|research TEXT [--node LEAF]` · `amend CHANGE TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `answer DECISION TEXT` |
+| M | `dispatch CHANGE TEXT --plan P [--to K] [--label NAME] [--provider codex\|claude] [--needs desktop]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `await CHANGE` · `block CHANGE BLOCKER [--worker K]` · `tell K TEXT [--change C]` · `release RESOURCE --holder K` · `halt REASON` |
+| K | `progress CHANGE TEXT --plan P` · `result CHANGE TEXT --plan P [--evidence CHECKLIST]` · `ask CHANGE QUESTION --plan P` · `ask-n CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `release RESOURCE` · `halt REASON` |
 
-- 收到 M 的消息时先用 `gsdv nmk list` 核对自己的当前派工、计划编号、结果和验收状态，再运行工具或开启实操。消息是唤醒信号，台账里的当前派工和来源文档为准。遇到已交付、已验收或过期计划的排队消息，直接跳过，并接续自己仍待执行的派工。消息没有变更 ID 时，也按台账定位对应工作。新的执行范围由 M 用 `dispatch` 记录。
-- 先检查当前计划、来源文档和已记录的决定。已有答案就按文档执行。分派范围内授权的执行细节由 K 处理。
-- 阶段证据或暂时阻塞用 `gsdv nmk progress CHANGE TEXT --plan PLAN` 存到工作区。M 可以在 `list` 查看，恢复后的 K 也从这里接续。需要 M 决定如何继续时，用 `ask` 提出具体问题。当前分派完成并有验证证据后，用 `result` 通知 M，把需要交接的接口和后续动作写进同一份回报。每项反馈通过对应命令提交一次。
-- 下一步需要等 M 决定、另一名 K 的交接或共享资源释放时，保存停下的位置和恢复条件，完成本地可推进的工作后结束当前轮次。收到交接消息再核对台账并接续。收到资源授权时，核对 `list` 的 `resources` 中自己是队首，完成该段操作并关闭占用后执行 `release-resource`，gsdv 会通知下一位 K。
-- 发现共享执行环境不可用时立即停下当前执行和重试。从 K 或 M 运行 `gsdv nmk report-environment-failure REASON`，写清故障和停下的位置。磁盘耗尽、共享目录整体不可写、共用工具链失效都适用。整个工作区会暂停，确认入口在 M 上。若命令因环境故障也无法执行，保持停工。
-- 影响仅限当前 N 的需求细节，可用 `gsdv nmk ask-n CHANGE QUESTION --plan PLAN`。附上当前行为、可选项和建议。比如当前计划页在分类仍被引用时应显示什么提示。接口按派工找到来源 N，答复回提问的 K，M 可以在 `list` 查看。N 先把用户的答复写入来源文档，再调用 `answer`。K 恢复时也从 `decisions` 查同一 change 和计划的答复。
-- 问题涉及架构、公共组件、共享数据契约、其他 N、多个 K 的分工，或归属不明确时，用 `gsdv nmk ask CHANGE QUESTION` 找 M。比如跨设备删除会同时影响存储、同步和计划页。M 判断能否直接协调，或请来源 N 决定归属。发现直发问题有这些影响时，交回 M 并撤回原问题。跨 N 的新需求由用户在来源 N 决定挂在哪个新叶子。
-
-### M 负责执行闭环
-
-- 收到一批协作消息时，用一次 `list` 获取工作区的当前计划、派工、结果和待答事项。先处理能立即派发的新需求、能送验的结果及会卡住其他工作的决定，再处理消息中的新增信息。排队的旧回报、已经答复的阻塞和已执行的派工直接略过。需要复验时，把具体证据缺口交给 K。
-- 用 `list` 的 `pending_manager_questions` 处理 K 的执行问题，通过 `answer QUESTION TEXT` 记录答复。M 启动时也查这份记录。需要 N 决定的部分另向来源 N 提问，拿到决定后回复原来的 K。K 接续时从 `manager_questions` 查本次派工计划的答复。
-- 派完这一轮能做的工作后，结束本轮，等下一条消息触发。K 负责实现、测试和取证。M 收到需要决断的问题或交付后再处理；阶段状态留在台账，双方无需来回询问。
-- 独立副本上的工作先并行派发。需要共享前台或默认数据目录时，在派工中注明先完成独立准备，收到 `desktop` 授权后再进入该场。用 `gsdv nmk reserve-resource desktop CHANGE WORKER` 登记顺序。队首获授权，归还后 gsdv 通知下一位 K。
-- 有多条待处理的变更时，先根据来源文档把能独立开展的工作派出去。尚未确定共享接口时，可先派无冲突的验证或实现，把依赖和写入范围说清。执行方负责源码排查和取证，M 用结论处理跨任务取舍。
-- 为各自能通过或退回的需求叶子分别派工和送验。一个叶子等待跨需求决策或某个平台验证时，已交付且符合验收条件的其他叶子可以先送各自的 N。
-- 用户在来源 N 决定新增 N2 后，等 N2 从自己的文档提交变更，再用 `gsdv nmk wait-for-change CHANGE BLOCKER [WORKER]` 挂起受影响的派工。省略 WORKER 表示 M 自己的工作在等待。N2 验收后，M 收到通知，读最新文档，恢复或重新分派受影响的工作。重启时以 `list` 的依赖和验收结果为准。
-- M 决定已有哪个 K 最适合接续。先看 `list` 中的历史派工、阶段证据、结果、仍在执行的工作和依赖。判断既有上下文能否省去交接，旧计划、旧接口或旧假设是否会干扰新工作。复用时先用 `rename-k` 把卡片改成当前工作名称，再用 `dispatch` 说明哪些结论沿用、哪些已失效、范围和验收条件。若上下文冲突、需要独立验收或并行能力，选择另一名现有 K 或新建 K。通知受影响的 K 对齐接口、数据或验证条件。
-- 启动核对、收到交付、需求修订或验收后，M 复核自己管理的 K。无当前未交付派工且暂时无合适工作的 K 用 `park-k` 回收进程并收起卡片。保留原 ID 和会话。以后由 M 派新工作再启动。仍有实际工作的 K 保留其当前派工。
-- 先综合 K 的证据，自己决定实现细节、执行顺序、测试与工具问题，向具体 K 发决定或新分派。只有影响用户可见行为、既定范围或核心架构，且文档未给出答案时，才从 M 向来源 N 提一项明确决策。给出影响、可选项及建议。其余可以继续的工作照常推进。
-- 转交前核对用户授权与项目要求。一条反馈里同时有产品选择和执行问题时，先处理执行部分，只把仍需用户裁定的选择送给 N。已授权、已有文档结论或随范围调整失效的问题，用 `gsdv nmk withdraw DECISION REASON` 撤回，并将实际执行决定告诉相关 K。
-- M 查询当前 `plans`，对照文档后用对应编号派工和提交验收。新工作或执行范围变化用 `dispatch`，普通 `send` 用于已有派工的同步和交接，并写上变更及计划编号。分派和恢复消息携带 `plan`，K 回报时使用该编号。修订后重新派发受影响的工作，避免将旧回报当成当前验收证据。
-
-所有工作完成后，M 汇总改动、验证证据和待核对事项，向来源 N 提交人工验收。N 在自己的会话呈现交付和证据。用户确认通过后，N 把结论、轮次和证据写回来源文档，并调用 `accept` 登记。若已通过的交付覆盖该 step 的全部验收条件，把标题的 `[ ]` 改成 `[x]`，保留 ID。金勾来自文档的复选框。一次调研、smoke 或阶段验收只覆盖部分条件时，记下剩余项，step 保持待办。退回后，N 在文档中记录补验条件并调用 `return`，由 M 按原变更重新规划。
-
-M 每次启动都收到核对已有工作的提示。运行 `gsdv nmk list`，按自己的 Agent ID 找到负责的变更，逐项核对验收状态、已分派的 K 和各自结果。`running_workers` 列出本次运行已启动的 K，`workers` 保留可复用的 ID。
-
-- 已通过的变更已经结束；待人工验收的变更继续等待来源 n 的用户决定。
-- 用户退回的变更先读退回意见，再用 `dispatch` 分派下一轮具体工作。
-- 正在执行的变更，从 `progress`、依赖和资源队列确认 K 停在哪一步。可继续的当前派工用 `gsdv nmk resume-work "$change_id" "$worker_id"` 接续。已停在资源等待处的 K 由授权消息唤醒。旧版把阶段回报存为结果时，先读其中的剩余工作，再用 `dispatch` 把可执行的部分交回原 K。
-- 尚未派工或文档已更新的变更，M 先依据现状完成规划，再分派当前工作。
-
-打开画布和展开树只展示节点。每个 n 的进程由 gsdv 在用户首次点开该节点的会话时启动。向已运行的目标发送消息时，直接按 Agent ID 提交，客户端负责处理忙时输入。需要确认对方完成了任务时，以对方回报的结果为准。
-
-例如 M 给 K1 和 K2 分别派工后，依次预留 `desktop c1 k1` 和 `desktop c2 k2`。K2 用独立副本先准备。K1 完成前台场并关闭相关窗口后，用授权消息里的 `grant` 执行 `gsdv nmk release-resource desktop GRANT`。gsdv 跳过已失效的排队项并通知下一位仍有当前派工的 K。进程意外退出时，由 M 核对该场的窗口和占用都已清理，再用队首的 `id` 代为归还。
-
-### 通过 CLI 协作
-
-重新打开 N 的会话时，从 `changes` 中按当前 `source_n` 寻找末轮为 `pending` 的变更，从 `pending_decisions` 找出仍可答复的 ID，再读 `decisions` 中属于当前 N 的问题。用户的答复对应具体问题或已展示的交付轮次。
-
-N 按决定编号的数字部分逐条讨论。收到排队的提问通知时，先查 `list`。略过已登记、撤回或失效的问题，晚于当前问题的留在待答台账。追问、要求先做 smoke 或等证据时，保留当前问题。用户明确确认结论后写入文档并执行 `answer DECISION TEXT`。登记成功后立即查 `list`，在同一会话说明刚登记的结论并直接展示本 N 下一条仍待答的问题及选项。
-
-在 gsdv 托管的 Agent 环境内运行 `gsdv nmk list`，从返回的 JSON 读取本工作区的 Agent ID、变更和决策 ID。下列变量代表对应命令返回的实际 ID。消息包含空格或换行时作为一个带引号的参数传递。
-
-```sh
-# N 发起变更。父节点可将 development 换成 smoke 或 research。
-gsdv nmk submit development '修复工作区选择器切换时遗失焦点的问题'
-gsdv nmk amend "$change_id" '文档已更新。取消切换后焦点回到原输入框。'
-
-# M 查看已有 K，或创建新的独立 K，再对同一变更分派不同工作。
-gsdv nmk list
-gsdv nmk create-k --label '交互验收' --provider claude
-gsdv nmk rename-k "$implementation_k" '切换工作区后恢复焦点'
-gsdv nmk dispatch "$change_id" "$implementation_k" '修复焦点恢复' --plan "$plan"
-gsdv nmk dispatch "$change_id" "$verification_k" '验收中英文输入与键盘操作' --plan "$plan"
-# M 确认这个 K 无未完成派工，且本轮没有合适的后续工作。
-gsdv nmk park-k "$idle_k"
-
-# K 向来源 N 澄清本需求细节，把共享问题交给 M。
-gsdv nmk ask-n "$change_id" '过滤结果为空时保留已选分类吗？' --plan "$plan"
-gsdv nmk ask "$change_id" '分类删除会改变共享同步协议，请协调数据与同步叶子'
-gsdv nmk ask "$change_id" '切换工作区后，焦点应回到哪个输入框？'
-gsdv nmk answer "$decision_id" '回到最近使用的输入框'
-gsdv nmk withdraw "$decision_id" '新版需求已明确焦点行为，按最新版文档执行'
-
-# 保存阶段证据，或向 M 正式交付执行结果。
-gsdv nmk progress "$change_id" '已验证日文输入，接下来检查中文输入' --plan "$plan"
-gsdv nmk result "$change_id" '修复完成，中文和日文输入验证通过' --plan "$plan"
-
-# M 汇总完成情况，提交来源 N 等待用户验收。
-gsdv nmk ready-for-review "$change_id" '焦点恢复已修复，输入法和键盘操作已复验。请验收切换工作区后的焦点位置。' --plan "$plan"
-
-# 来源 N 按用户对本轮的决定选用一条。
-gsdv nmk accept "$change_id" "$round"
-gsdv nmk return "$change_id" "$round" '日文输入后焦点仍丢失，请修复并补验。'
-```
-
-成功后 CLI 输出 JSON，失败时返回非零退出码并说明原因。每次调用自动使用当前进程注入的身份和工作区。查看参数可运行 `gsdv nmk --help`。
-
-其他 Unix 客户端可连接 `GSDV_HOOK_ENDPOINT`。一次连接发一条请求，前 4 字节是大端无符号长度，随后是 UTF-8 的 `nmk:` 加 JSON，总载荷最多 64 KiB。请求对象的 `workspace`、`agent_id`、`token` 分别取自 `GSDV_WORKSPACE_DIR`、`GSDV_AGENT_ID`、`GSDV_NMK_TOKEN`，`command` 包含 `op` 和该操作的参数。例如查询用 `{"op":"list"}`，派发用 `{"op":"dispatch","change_id":"…","worker":"…","text":"验收输入法"}`。服务端在 drain 完成操作后写回一行 `{"Ok":...}` 或 `{"Err":"原因"}`，随后关闭连接。CLI 自动完成编解码并输出成功值。
+你的角色细则（gsdv 启动时附在本文之后，也可读同目录的 `n.md`、`m.md`、`k.md`）给出每条命令的使用条件和例子。项目、task、step 文档的写法见 `gsdv-wf` skill。

@@ -8,85 +8,94 @@ description: Write and maintain detailed gsdv-spec project, task, and step docum
 - Later arguments are consumed by the matched route.
 </entry-args>
 
-<desc>
-This is a lightweight task management convention. The core directory `$GSDV_SPEC` is fixed as ./gsdv-spec.
+## Layout and IDs
 
-**Root project: `$GSDV_SPEC`/`<repo_id>.root.md`**
+`$GSDV_SPEC` is `./gsdv-spec`.
 
-`repo_id` is exactly 4 lowercase ASCII letters or digits. The root project mainly indexes the whole project overview. If exactly one valid root file does not exist, stop. It is called ROOT_MD below.
+| Level | Path | ID |
+|---|---|---|
+| Root project (ROOT_MD) | `$GSDV_SPEC/<repo_id>.root.md` | 4 chars `[0-9a-z]`; exactly one root file, otherwise stop |
+| Project (P_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/root.md` | 4 chars, unique in the repo |
+| Task (P_TASK_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/<task_id>.task-<name>.md` | 4 chars, unique in the project |
+| Step | `## [ ]<step_id> title` heading inside a task | 6 chars, unique in the task including nested steps |
+| Acceptance record | `$GSDV_SPEC/ps/<project_id>.<name>/acceptance/<task_id>.<step_id>.md` | named after its step |
 
-**Subproject: `$GSDV_SPEC`/ps/`<project_id>.<project_name>`/root.md**
+A task file is an introduction followed by steps:
 
-`project_id` is exactly 4 lowercase ASCII letters or digits and is unique within the repo. Example: `$GSDV_SPEC`/ps/a1b2.some/root.md`. The file describes the core mechanism of this project. It is called P_MD below.
+```markdown
+Task introduction…
 
-**Task: `<project_id>.<project_name>`/`<task_id>.task-<task_name>.md`**
+## [x]a1b2c3 First step title
+Behavior spec…
 
-`task_id` is exactly 4 lowercase ASCII letters or digits and is unique within its project. These task description Markdown files are called P_TASK_MD below.
+## [ ]d4e5f6 Second step title
+Behavior spec…
 
-**This Markdown layout is**
+### [ ]g7h8i9 Nested child step
+Behavior spec…
+```
 
-desc... about this task before first step.
+- A step heading is one line: checkbox, ID, space, title. `[x]` means every acceptance condition of the step has passed.
+- The step body is everything up to the next step heading. Nested steps use `###` and deeper with the same checkbox+ID form.
+- Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
+- Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.
+- Other docs or PRDs can be referenced from a task with `@path`.
 
-## [x]a1b2c3 step1 title
-Step description...
+## What each document says
 
-## [ ]d4e5f6 step2 title
-Step description...
+- **Project root**: the outcome and who needs it, how the current system works, target behavior and boundaries, shared contracts and external dependencies, and how the project is accepted across tasks. Link the decisions that set those boundaries. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred.
+- **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
+- **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
 
-- Each step is a Markdown level-2 heading with a checkbox immediately followed by a stable ID: `## [ ]<step_id> title` or `## [x]<step_id> title`.
-- `step_id` is exactly 6 lowercase ASCII letters or digits and is unique within its task, including nested steps.
-- A step title is exactly one heading line. It may contain spaces or Chinese text, but must not contain a newline.
-- The step description is the Markdown content after the step heading and before the next step heading.
-- Document every new or materially changed project, task, and step using the guidance below.
-- Preserve every existing repo, project, task, and step ID when editing or renaming. Never derive identity from a display name.
-- When creating an item, generate a random lowercase `0-9a-z` ID of the required length and retry until it is unique in the stated scope.
-- Treat malformed checkbox headings, invalid IDs, duplicate IDs, multiple repo roots, or mixed legacy/stable roots as invalid workflow data; do not silently parse around them.
-- Legacy `root.md`, `ps/<name>`, `task-*.md`, and `## [ ] title` data is migrated lazily by GSDV when opened. Do not create new legacy-format data.
+Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess, fill the gap from the evidence you have.
 
-<some/docs>
-some docs or prd can @ref in `*.task-*.md`
-</some/docs>
+Example: "fix the login screen" becomes: from an expired session, opening a protected page shows the login prompt and keeps the destination; a successful login returns there; an invalid login keeps the prompt and shows a retryable error; verify both paths from the same protected page with an expired test session.
 
-</desc>
+## Spec and evidence live apart
 
-## Write enough detail to hand off the work
+The step body stays a readable spec. Evidence — command output, screenshot paths, review rounds, who accepted what — goes to the step's acceptance record, newest first:
 
-Read the matching product docs, source, and existing workflow items before writing. Refer to the paths and flows you verified. Separate confirmed behavior, proposed behavior, and unresolved choices. Recheck upstream scope and keep established IDs when expanding old documents.
+```markdown
+# a1b2c3 First step title
+## Round 2 · accepted · 2026-12-01
+- [x] cargo test store:: passes (log: …)
+- [x] manual delete of a referenced category shows the InUse prompt
+## Round 1 · returned
+Feedback: …
+```
 
-- **Project root** explains the outcome and who needs it, how the existing system works, the target behavior and boundaries, shared contracts and external dependencies, and how the project will be accepted across its tasks. Link any source docs or decisions that define those boundaries. For a migration, account for existing user flows and platform capabilities, including what has been explicitly deferred.
-- **Task introduction** describes one feature or flow from the user's perspective. Include the starting state, entry point, expected behavior and failure cases, the deliverables, prerequisites or overlap with other tasks, and how the whole flow will be accepted. Supply this context before the first step so each step can focus on its own outcome.
-- **Step body** explains what to implement or verify, the relevant files or entry points when known, behavior and constraints, and concrete acceptance. Specify the setup, action, and observable result for the normal path and any significant failure or boundary case. Name the platform or fixture where it matters. When a decision is unresolved, state the exact choice and its impact. Record evidence when marking a step complete.
+The step body keeps a single line pointing to it, e.g. `Acceptance: acceptance/t001.a1b2c3.md`. Tick the step `[x]` only when the record shows every acceptance condition passed; a smoke or research run that covers part of them leaves the step open.
 
-Before submitting or implementing, check whether another agent could make the same scope decisions from the document and whether a reviewer could independently verify the result. If either would need to guess, fill in the gap using the available evidence. If one step bundles outcomes that can be accepted or returned separately, propose separate steps under the right tasks. A simple change can be brief when its behavior and acceptance are still clear.
+## When to split
 
-For example, expand “fix the login screen” into the affected flow. From an expired session, opening a protected page should show the login prompt and preserve the original destination. A successful login returns the user there. An invalid login keeps the prompt active and shows a retryable error. Verify both paths from the same protected page with an expired test session.
+Split a step into child steps (or sibling steps) when:
+
+- a second independently developable sub-scope appears, e.g. a data migration and a settings entry in one step;
+- a smoke or research run covers only part of the acceptance;
+- outcomes in one step could be accepted or returned separately.
+
+Each new leaf gets its own scope, acceptance operations and shared dependencies, so independent leaves can be submitted and built in parallel.
 
 <route>
 <r.next>
-  1. find the first unchecked step across all project tasks, ordered by project name and task name.
-  2. Read the project, task and step. Fill missing implementation and acceptance details before working. Propose a split if the scope is too broad, and discuss only open choices that materially change the result.
-  3. check the current implementation progress of this step, then continue implementing it based on the step title and step description.
-  4. mark the step as complete only when the implementation is actually finished and no known blocker remains. If the work is partial, blocked, or needs user confirmation, do not mark it complete.
-  5. if entry args include loop:true
-     repeat r.next after each completed step
-     stop when no unchecked step remains, work is blocked, or user confirmation is needed
+  1. Find the first unchecked step across all project tasks, ordered by project name and task name.
+  2. Read the project, task and step. Fill missing behavior and acceptance before working; split per "When to split".
+  3. Check how far the implementation of this step has progressed, then continue from the step title and body.
+  4. Tick the step only when it is implemented and its acceptance record shows every condition passed.
+  5. If entry args include loop:true, repeat r.next after each completed step; stop when no unchecked step remains or the step is blocked by an open decision recorded in the document.
 </r.next>
 
 <r.step>
-  find the project task file and target step from entry args
-  if the task file can't be identified
-    ask user which task file to use, then stop
-  read the project and task context, then identify missing steps and underspecified existing steps
-  if the steps are missing, too broad, or underspecified
-    propose concrete changes and highlight any scope decision requiring user input
-    when the user has authorized the scope, write the steps with detailed bodies and unique 6-character IDs for new steps
+  Find the task file and target step from entry args.
+  If the task file can't be identified, ask which task file to use, then stop.
+  Read the project and task context; identify missing, too broad or underspecified steps.
+  Propose concrete steps, raising only the scope choices that change the result.
+  When the scope is authorized, write the steps with full behavior specs and new unique 6-character IDs.
 </r.step>
 
 <r.other>
-  if the entry args do not match any route above, follow the user's intent from the entry args
-  if user gives a full workflow logical path like: project > task > step
-    run step 2 of `r.next` directly for that target step
-  if entry args not clear
-    ask what the user wants to do
+  If entry args match no route, follow the user's intent.
+  For a full logical path like project > task > step, run step 2 of `r.next` for that step.
+  If the intent is unclear, ask what the user wants to do.
 </r.other>
 </route>

@@ -446,8 +446,14 @@ impl GsdvGuiApp {
             self.network_settings.env_vars().into_iter().collect();
         env.insert("GSDV_NMK_ROLE".into(), role.into());
         env.insert("GSDV_NMK_TOKEN".into(), token.clone());
+        // Progressive disclosure: the shared protocol plus only this role's rules.
+        let role_rules = match role {
+            "n" => include_str!("../../assets/skills/gsdv-wf-view/n.md"),
+            "m" => include_str!("../../assets/skills/gsdv-wf-view/m.md"),
+            _ => include_str!("../../assets/skills/gsdv-wf-view/k.md"),
+        };
         let mut role_prompt = format!(
-            "Your gsdv NMK role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}",
+            "Your gsdv NMK role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{role_rules}",
             include_str!("../../assets/skills/gsdv-wf-view/SKILL.md")
         );
         // An offline N can already own unanswered questions. Supply context on startup without
