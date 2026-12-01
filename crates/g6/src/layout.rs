@@ -129,7 +129,8 @@ pub fn layout(ctx: &mut Ctx, opt: Option<&Value>, inp: &LayoutInput) -> NetLayou
         "circular" => circular(ctx, o, inp),
         "concentric" => concentric(ctx, o, inp),
         "radial" => radial(ctx, o, inp),
-        "dagre" | "antv-dagre" => dagre(ctx, o),
+        "dagre" => dagre(ctx, o, false),
+        "antv-dagre" => dagre(ctx, o, true),
         _ => {
             let fallback = LATER
                 .iter()
@@ -143,7 +144,7 @@ pub fn layout(ctx: &mut Ctx, opt: Option<&Value>, inp: &LayoutInput) -> NetLayou
             let empty = Map::new();
             match fallback {
                 "radial" => radial(ctx, &empty, inp),
-                "dagre" => dagre(ctx, &empty),
+                "dagre" => dagre(ctx, &empty, false),
                 "preset" => NetLayout::Preset,
                 _ => grid(ctx, &empty, inp),
             }
@@ -307,8 +308,10 @@ fn radial(ctx: &mut Ctx, o: &Map<String, Value>, inp: &LayoutInput) -> NetLayout
 }
 
 /// 分层（G6 `dagre` / `antv-dagre`）。示例：`{rankdir: 'LR', nodesep: 20}` -> 左到右，同层间距 20。
-fn dagre(ctx: &mut Ctx, o: &Map<String, Value>) -> NetLayout {
+fn dagre(ctx: &mut Ctx, o: &Map<String, Value>, antv: bool) -> NetLayout {
     let d = LayeredLayout::default();
+    let nodesep = f(o, "nodesep").unwrap_or(d.node_sep).clamp(0.0, 10_000.0);
+    let ranksep = f(o, "ranksep").unwrap_or(d.rank_sep).clamp(0.0, 10_000.0);
     let direction = match o
         .get("rankdir")
         .and_then(text)
@@ -336,13 +339,28 @@ fn dagre(ctx: &mut Ctx, o: &Map<String, Value>) -> NetLayout {
             );
         }
     }
+    // antv-dagre（@antv/layout）把节点宽高各加 2 × 横 / 纵间距再交给 dagre，层间距在默认的
+    // `edgeLabelSpace: true` 下为 0；横纵间距在 LR / RL 时对调。plain `dagre` 是标准 dagre。
+    let horizontal = matches!(direction, Direction::LR | Direction::RL);
+    let label_space = o.get("edgeLabelSpace").is_none_or(truthy);
+    let (node_pad, rank_sep) = if antv {
+        let pad = if horizontal {
+            (ranksep, nodesep)
+        } else {
+            (nodesep, ranksep)
+        };
+        (pad, if label_space { 0.0 } else { 50.0 })
+    } else {
+        ((0.0, 0.0), ranksep)
+    };
     NetLayout::Dagre {
         layered: LayeredLayout {
             direction,
-            node_sep: f(o, "nodesep").unwrap_or(d.node_sep).clamp(0.0, 10_000.0),
-            rank_sep: f(o, "ranksep").unwrap_or(d.rank_sep).clamp(0.0, 10_000.0),
+            node_sep: nodesep,
+            rank_sep,
             max_nodes: d.max_nodes,
         },
         control_points: o.get("controlPoints").is_some_and(truthy),
+        node_pad,
     }
 }

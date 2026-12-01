@@ -46,6 +46,40 @@ fn polygon(shape: Symbol, r: Rect) -> Option<Vec<Point>> {
     })
 }
 
+/// 闭合的轮廓折线（光晕沿它描边）：多边形类取顶点，圆 / 椭圆 / 圆环采 48 点，其余取外接矩形。
+///
+/// 示例：`Diamond`、`(0,0,20,10)` -> 菱形 4 个顶点再回到第一个，共 5 点。
+pub fn outline(shape: Symbol, r: Rect) -> Vec<Point> {
+    let mut pts = match shape {
+        Symbol::Circle | Symbol::Donut | Symbol::Ellipse => {
+            let c = r.center();
+            let (rx, ry) = if shape == Symbol::Ellipse {
+                (r.w / 2.0, r.h / 2.0)
+            } else {
+                (r.w.min(r.h) / 2.0, r.w.min(r.h) / 2.0)
+            };
+            (0..48)
+                .map(|k| {
+                    let a = k as f64 * std::f64::consts::TAU / 48.0;
+                    Point::new(c.x + rx * a.cos(), c.y + ry * a.sin())
+                })
+                .collect()
+        }
+        _ => polygon(shape, r).unwrap_or_else(|| {
+            vec![
+                Point::new(r.x, r.y),
+                Point::new(r.right(), r.y),
+                Point::new(r.right(), r.bottom()),
+                Point::new(r.x, r.bottom()),
+            ]
+        }),
+    };
+    if let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+    pts
+}
+
 /// 从中心朝 `toward` 的射线与轮廓的交点；`toward` 与中心重合时返回中心。字符格（`cells`）
 /// 一律用外接矩形。
 ///

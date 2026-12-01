@@ -72,6 +72,8 @@ pub struct Eval<'w> {
     count: Cell<usize>,
     /// 上限。
     max: usize,
+    /// 数组字面量的嵌套层数（拆数组是递归的，限深防栈溢出）。
+    nest: Cell<usize>,
 }
 
 impl<'w> Eval<'w> {
@@ -81,6 +83,7 @@ impl<'w> Eval<'w> {
             warnings,
             count: Cell::new(0),
             max,
+            nest: Cell::new(0),
         }
     }
 
@@ -125,6 +128,19 @@ impl<'w> Eval<'w> {
             );
             return None;
         }
+        // 顶层是数组字面量（`[d.data.w, d.data.h]`，G6 的 size / 坐标回调常这样写）：表达式语言的值没有
+        // 数组，逐项求值再拼回 JSON 数组。
+        if self.nest.get() < 4
+            && let Some(items) = split_array(src)
+        {
+            self.nest.set(self.nest.get() + 1);
+            let out: Option<Vec<Value>> = items
+                .into_iter()
+                .map(|it| self.value(&serde_json::json!({ "expr": it }), datum, what))
+                .collect();
+            self.nest.set(self.nest.get() - 1);
+            return out.map(Value::Array);
+        }
         match Expr::parse(src) {
             Ok(e) => {
                 // G6 布局回调的参数名是 `node`（@antv/layout 的表达式）；当作 `d`。
@@ -144,6 +160,46 @@ impl<'w> Eval<'w> {
             }
         }
     }
+}
+
+/// 顶层数组字面量按顶层逗号切成各项（括号、引号里的逗号不切）；不是 `[ … ]` 整体时返回 `None`。
+///
+/// 示例：`"[d.a, max(1, 2)]"` -> `["d.a", "max(1, 2)"]`；`"[1][0]"` -> `None`；`"d.a"` -> `None`。
+fn split_array(src: &str) -> Option<Vec<&str>> {
+    let s = src.trim();
+    let inner = s.strip_prefix('[')?.strip_suffix(']')?;
+    let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0usize);
+    let mut items = Vec::new();
+    let mut prev = ' ';
+    for (i, c) in inner.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q && prev != '\\' => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => {
+                depth -= 1;
+                // `[1][0]`：第一个 `]` 就回到了外层，说明不是一个整体数组。
+                if depth < 0 {
+                    return None;
+                }
+            }
+            (None, ',') if depth == 0 => {
+                items.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        prev = c;
+    }
+    if depth != 0 || quote.is_some() {
+        return None;
+    }
+    let last = inner[start..].trim();
+    if !last.is_empty() {
+        items.push(last);
+    }
+    Some(items)
 }
 
 /// 数值（数字或数字字符串）。示例：`"12"` -> 12；`"a"` -> None。

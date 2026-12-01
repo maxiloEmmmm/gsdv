@@ -9,7 +9,7 @@
 //! ```
 //!
 //! 每个快照：G6 前端解析 → `diagram::egui::layout` → 离屏 PNG；参考 SVG 用 resvg 光栅化，并从 SVG 里抽结构
-//! （`class="key"` 的形状：填充的是节点 / combo（填充不透明度 < 0.2 的是 combo），不填充的路径是边；
+//! （`class="key"` 的形状：填充的是节点 / combo（填充不透明度 < 0.05 的是 combo，G6 默认 0.04），不填充的路径是边；
 //! `class="text"` / `"icon"` 的文字，宽度按字号估算）。打两种分：
 //! - 容差分（结构）：`eguidiagram::compare::structure_score`——按外接框与文字中心对齐后，节点 / combo 框的 IoU、
 //!   边的倒角距离、文字中心距离，平均误差 0..1，越小越好；
@@ -20,7 +20,7 @@
 
 use eguidiagram::Style;
 use eguidiagram::compare::{
-    SBox, SLine, SText, Structure, align_pair, pixel_scores, resample, side_by_side,
+    SBox, SLine, SText, Structure, align_pair, ink_bounds, pixel_scores, resample, side_by_side,
     structure_score,
 };
 use eguidiagram::offscreen::{Image, Offscreen};
@@ -70,7 +70,7 @@ fn bucket(name: &str) -> (String, bool) {
         ["layouts", t, ..] => {
             let p1 = matches!(
                 *t,
-                "grid" | "circular" | "concentric" | "radial-layout" | "dagre" | "custom-dagre"
+                "grid" | "circular" | "concentric" | "radial-layout" | "dagre"
             );
             (format!("layout:{t}"), p1)
         }
@@ -520,7 +520,7 @@ fn svg_structure(svg: &str) -> Structure {
                     .and_then(|v| v.parse::<f64>().ok())
                     .unwrap_or(1.0);
                 s.boxes.push(SBox {
-                    kind: if fo < 0.2 { "cluster" } else { "node" }.into(),
+                    kind: if fo < 0.05 { "cluster" } else { "node" }.into(),
                     rect: r,
                 });
             }
@@ -543,6 +543,43 @@ fn render_svg(path: &Path, opt: &usvg::Options) -> Option<Image> {
         height: size.height(),
         rgba: pixmap.data().to_vec(),
     })
+}
+
+/// 按比例 `s`（< 1）缩小，盒式平均。示例：100×100、0.5 -> 50×50，每个像素是 2×2 的平均。
+fn downscale(img: &Image, s: f64) -> Image {
+    let w = ((f64::from(img.width) * s).round() as u32).max(1);
+    let h = ((f64::from(img.height) * s).round() as u32).max(1);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let (y0, y1) = (
+            (f64::from(y) / s) as u32,
+            ((f64::from(y + 1) / s) as u32).min(img.height),
+        );
+        for x in 0..w {
+            let (x0, x1) = (
+                (f64::from(x) / s) as u32,
+                ((f64::from(x + 1) / s) as u32).min(img.width),
+            );
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for yy in y0..y1.max(y0 + 1).min(img.height) {
+                for xx in x0..x1.max(x0 + 1).min(img.width) {
+                    let p = img.get(xx, yy);
+                    for k in 0..4 {
+                        acc[k] += u32::from(p[k]);
+                    }
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            rgba.extend(acc.iter().map(|v| (v / n) as u8));
+        }
+    }
+    Image {
+        width: w,
+        height: h,
+        rgba,
+    }
 }
 
 /// 平均值。示例：`[1, 3]` -> 2。
@@ -638,16 +675,52 @@ fn main() {
             rows.push(row);
             continue;
         };
-        let refs = svg_structure(&svg_src);
-        let ours = Structure::from_geometry(&geom, f64::from(PAD));
+        // 两边都去掉没有字母数字的文字（G6 的 iconfont 图标是私用区字符，配不上对，只会虚增误差）。
+        let keep = |mut s: Structure| {
+            s.texts
+                .retain(|t| !eguidiagram::compare::text_key(&t.text).is_empty());
+            s
+        };
+        let refs = keep(svg_structure(&svg_src));
+        let ours = keep(Structure::from_geometry(&geom, f64::from(PAD)));
+        if std::env::var_os("G6_COMPARE_DUMP").is_some() {
+            // 调试：两边的框与文字。
+            for (side, st) in [("ours", &ours), ("ref", &refs)] {
+                for b in &st.boxes {
+                    eprintln!(
+                        "{name} {side} box {} {:?}",
+                        b.kind,
+                        b.rect.map(|v| v.round())
+                    );
+                }
+                for t in &st.texts {
+                    eprintln!(
+                        "{name} {side} text {:?} {:?}",
+                        t.text,
+                        t.rect.map(|v| v.round())
+                    );
+                }
+                eprintln!("{name} {side} lines {}", st.lines.len());
+            }
+        }
         let s = structure_score(&ours, &refs);
         row.tolerant = s.total;
         row.text = s.text;
         row.boxes = s.boxes;
         row.lines = s.lines;
-        let img = off.render(&geom, &style, PAD);
+        let mut img = off.render(&geom, &style, PAD);
+        let fit_view = src.contains("\"autoFit\":\"view\"");
         match render_svg(Path::new(svg), &usvg_opt) {
             Some(r) => {
+                // `autoFit: 'view'` 时 G6 把整张图缩放到画布里：像素比较前把我们的图按墨迹框缩到同样大小
+                // （只缩小；结构分本来就按外接框对齐了尺度）。
+                if fit_view && let (Some(o), Some(rb)) = (ink_bounds(&img), ink_bounds(&r)) {
+                    let s =
+                        (f64::from(rb.2) / f64::from(o.2)).min(f64::from(rb.3) / f64::from(o.3));
+                    if s < 0.98 {
+                        img = downscale(&img, s.max(0.05));
+                    }
+                }
                 let (a, b) = align_pair(&r, &img, 6);
                 let (strict, _) = pixel_scores(&a, &b);
                 row.strict = strict;

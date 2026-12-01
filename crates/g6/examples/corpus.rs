@@ -135,7 +135,7 @@ fn main() {
     println!("slowest: {} ({:.1} ms)", worst.1, worst.0);
     println!("\n== top warnings");
     let mut w: Vec<_> = warns.into_iter().collect();
-    w.sort_by(|a, b| b.1.cmp(&a.1));
+    w.sort_by_key(|x| std::cmp::Reverse(x.1));
     for (m, n) in w.into_iter().take(30) {
         println!("{n:4} × {m}");
     }

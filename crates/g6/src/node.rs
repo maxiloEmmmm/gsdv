@@ -211,7 +211,15 @@ pub fn label(
         ),
         font_size: m.get("labelFontSize").and_then(num).unwrap_or(12.0),
         bold,
-        color: ctx.color(m, "labelFill", "labelFillOpacity"),
+        // `labelOpacity`（状态样式里常见）再淡一层。
+        color: ctx.color(m, "labelFill", "labelFillOpacity").map(|c| {
+            let lo = m
+                .get("labelOpacity")
+                .and_then(num)
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            color::over(c, lo as f32, ctx.bg)
+        }),
         background: m.get("labelBackground").is_some_and(truthy),
         wrap,
     })
@@ -312,11 +320,7 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
             Symbol::Circle
         }
     };
-    if m.get("halo").is_some_and(truthy) {
-        ctx.eval
-            .warnings
-            .push(WarningKind::Ignored, "node halo is not drawn");
-    }
+    let halo = halo(ctx, &m, "fill");
     if m.get("badges")
         .is_some_and(|b| b.as_array().is_some_and(|a| !a.is_empty()))
     {
@@ -396,7 +400,29 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         label,
         icon,
         donut,
+        halo,
     }
+}
+
+/// 光晕（`halo: true` 时）：宽度 `haloLineWidth`（默认 12），颜色 `haloStroke`，没给时用元素的
+/// `base` 键（节点是填充色、边是描边色），透明度 `haloStrokeOpacity`（默认 0.25）× `opacity`。
+///
+/// 示例：`{halo: true, fill: '#1783ff'}` -> `Some((12, 浅蓝))`；`{halo: false}` -> `None`。
+pub fn halo(ctx: &Ctx, m: &Map<String, Value>, base: &str) -> Option<(f64, vizshape::style::Rgb)> {
+    if !m.get("halo").is_some_and(truthy) {
+        return None;
+    }
+    let c = m.get("haloStroke").or_else(|| m.get(base)).and_then(text)?;
+    let (rgb, a) = color::parse(&c)?;
+    let k = m.get("haloStrokeOpacity").and_then(num).unwrap_or(0.25);
+    let o = m.get("opacity").and_then(num).unwrap_or(1.0);
+    let alpha = (f64::from(a) * k * o).clamp(0.0, 1.0) as f32;
+    let width = m
+        .get("haloLineWidth")
+        .and_then(num)
+        .unwrap_or(12.0)
+        .clamp(0.0, 200.0);
+    (alpha > 0.0 && width > 0.0).then(|| (width, color::over(rgb, alpha, ctx.bg)))
 }
 
 /// 圆环分段：`donuts` 是数字或 `{value, color}` 的数组，没给颜色的按 `donutPalette`（默认 tableau）取。

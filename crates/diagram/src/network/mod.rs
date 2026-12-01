@@ -85,6 +85,8 @@ pub struct NetNode {
     pub icon: Option<NetLabel>,
     /// 圆环节点的分段（值, 颜色），按顺序从正上方顺时针排；空表示只画圆环。
     pub donut: Vec<(f64, Rgb)>,
+    /// 光晕（G6 `halo`，选中 / 激活状态）：沿轮廓的宽描边（宽度 px, 已预混的颜色），画在节点下面。
+    pub halo: Option<(f64, Rgb)>,
 }
 
 /// 标签。
@@ -192,6 +194,8 @@ pub struct NetEdge {
     pub label: Option<NetLabel>,
     /// 数据里给的控制点（px，`polyline` 的拐点；`cubic` 的两个控制点；`quadratic` 的一个）。
     pub control_points: Vec<(f64, f64)>,
+    /// 光晕：沿边的宽描边（宽度 px, 已预混的颜色），画在边下面。
+    pub halo: Option<(f64, Rgb)>,
 }
 
 /// combo 的形状。
@@ -240,5 +244,8 @@ pub enum NetLayout {
         layered: LayeredLayout,
         /// 边沿分层结果的拐点走（G6 `controlPoints: true`，折线边用）。
         control_points: bool,
+        /// 布局时每个节点四周额外占的空间（横, 纵，px）：`antv-dagre` 把节点宽高各加 2 × nodesep / ranksep
+        /// 再分层（层间距另为 0），`dagre` 为 0。
+        node_pad: (f64, f64),
     },
 }

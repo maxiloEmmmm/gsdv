@@ -187,23 +187,50 @@ impl Theme {
     ///
     /// 示例：`LIGHT.state(Kind::Node, "selected")["lineWidth"]` -> `4`；未知状态 -> 空。
     pub fn state(&self, kind: Kind, state: &str) -> Map<String, Value> {
+        // G6 `themes/base.ts` 的 state 段（与绘制有关的键）；不透明度按亮 / 暗主题的 token。
+        let (sel_halo, act_halo, inactive, disabled_opacity) = if self.dark {
+            (0.45, 0.25, 0.45, 0.25)
+        } else {
+            (0.25, 0.15, 0.25, 0.06)
+        };
+        let disabled = if self.dark { "#D0E4FF" } else { "#1B324F" };
         let v = match (kind, state) {
-            (Kind::Node, "selected" | "highlight" | "active") => json!({
-                "lineWidth": 4, "stroke": self.node_stroke, "labelFontWeight": "bold"
+            (Kind::Node, "selected") => json!({
+                "halo": true, "haloLineWidth": 24, "haloStrokeOpacity": sel_halo,
+                "labelFontWeight": "bold", "lineWidth": 4, "stroke": self.node_stroke
             }),
-            (Kind::Node, "inactive") => json!({"opacity": 0.25}),
-            (Kind::Node, "disabled") => {
-                json!({"fill": if self.dark { "#D0E4FF" } else { "#1B324F" }, "opacity": 0.06})
+            (Kind::Node, "active") => {
+                json!({"halo": true, "haloLineWidth": 12, "haloStrokeOpacity": act_halo})
             }
-            (Kind::Edge, "selected" | "highlight" | "active") => json!({
-                "lineWidth": 3, "labelFontWeight": "bold"
+            (Kind::Node, "highlight") => json!({
+                "labelFontWeight": "bold", "lineWidth": 4, "stroke": self.node_stroke,
+                "strokeOpacity": 0.85
             }),
-            (Kind::Edge, "inactive") => json!({"opacity": 0.25}),
-            (Kind::Edge, "disabled") => {
-                json!({"stroke": if self.dark { "#637088" } else { "#d9d9d9" }})
-            }
-            (Kind::Combo, "selected" | "highlight" | "active") => json!({"lineWidth": 4}),
-            (Kind::Combo, "inactive") => json!({"opacity": 0.25}),
+            (Kind::Node, "inactive") => json!({
+                "fillOpacity": inactive, "labelFillOpacity": inactive, "strokeOpacity": inactive
+            }),
+            (Kind::Node, "disabled") => json!({
+                "fill": disabled, "fillOpacity": disabled_opacity, "iconFill": disabled,
+                "labelFillOpacity": 0.25, "strokeOpacity": disabled_opacity
+            }),
+            (Kind::Edge, "selected") => json!({
+                "halo": true, "haloStrokeOpacity": 0.25, "labelFontSize": 14,
+                "labelFontWeight": "bold", "lineWidth": 3
+            }),
+            (Kind::Edge, "active") => json!({"halo": true, "haloStrokeOpacity": 0.15}),
+            (Kind::Edge, "highlight") => json!({"labelFontWeight": "bold", "lineWidth": 3}),
+            (Kind::Edge, "inactive") => json!({
+                "stroke": disabled, "strokeOpacity": 0.08, "labelOpacity": 0.25
+            }),
+            (Kind::Edge, "disabled") => json!({
+                "stroke": if self.dark { "#637088" } else { "#d9d9d9" }, "strokeOpacity": 0.45,
+                "labelOpacity": 0.25
+            }),
+            (Kind::Combo, "selected") => json!({
+                "halo": true, "labelFontSize": 14, "labelFontWeight": "bold", "lineWidth": 4
+            }),
+            (Kind::Combo, "active") => json!({"halo": true}),
+            (Kind::Combo, "inactive") => json!({"fillOpacity": 0.65, "labelOpacity": 0.25}),
             _ => json!({}),
         };
         match v {

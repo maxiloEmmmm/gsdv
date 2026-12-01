@@ -189,14 +189,22 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
 
     // 2. 布局（像素）。
     let pad_max = |p: &[f64; 4]| p.iter().copied().map(fin).fold(0.0, f64::max);
+    // antv-dagre 的节点间距算在节点尺寸里（见 [`NetLayout::Dagre::node_pad`]）。
+    let (pad_x, pad_y) = match net.layout {
+        NetLayout::Dagre { node_pad, .. } => (
+            fin(node_pad.0).clamp(0.0, 1e4),
+            fin(node_pad.1).clamp(0.0, 1e4),
+        ),
+        _ => (0.0, 0.0),
+    };
     let graph = Graph {
         nodes: net
             .nodes
             .iter()
             .zip(&node_px)
             .map(|(n, &(w, h))| LNode {
-                width: w,
-                height: h,
+                width: w + 2.0 * pad_x,
+                height: h + 2.0 * pad_y,
                 cluster: n.combo.filter(|&c| c < net.combos.len()),
             })
             .collect(),
@@ -431,6 +439,20 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
                 role: Role::EdgeLabel(i),
             });
         }
+        // 光晕（只在矢量后端画：终端没有半透明的宽线）：展平后的路径，画在边下面。
+        if let (Some((w, color)), false) = (e.halo, u.cells) {
+            prims.push(halo_path(
+                flatten(
+                    &EdgePath {
+                        points: points.clone(),
+                        curve,
+                    },
+                    12,
+                ),
+                w,
+                color,
+            ));
+        }
         prims.push(Prim::Path {
             points,
             stroke: e.stroke,
@@ -447,6 +469,13 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
             // 字符格没有"只有填充"的形状：框线用填充色画。
             paint.stroke = paint.fill.or(paint.stroke);
             paint.stroke_width = None;
+        }
+        if let (Some((w, color)), false) = (n.halo, u.cells) {
+            prims.push(halo_path(
+                super::shape::outline(n.shape, node_rects[i]),
+                w,
+                color,
+            ));
         }
         prims.push(Prim::Shape {
             rect: node_rects[i],
@@ -567,6 +596,21 @@ fn to_units(path: &EdgePath, u: Units, rects: &[Rect], s: usize, t: usize) -> (V
     );
     out.push(pts[n - 1]);
     (out, Curve::Linear)
+}
+
+/// 光晕：沿 `points` 的宽描边（装饰角色，不算节点 / 边）。示例：圆的轮廓、宽 12 -> 一圈 12px 的浅色环。
+fn halo_path(points: Vec<Point>, width: f64, color: vizshape::style::Rgb) -> Prim {
+    Prim::Path {
+        points,
+        stroke: Stroke {
+            kind: LineKind::Solid,
+            color: Some(color),
+            width: Some(width.clamp(0.0, 200.0) as f32),
+        },
+        start: Marker::None,
+        end: Marker::None,
+        role: Role::Decoration,
+    }
 }
 
 /// 圆环分段：在外半径与内半径（一半）之间画粗弧线，按值的比例从正上方顺时针。

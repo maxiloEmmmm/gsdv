@@ -46,7 +46,7 @@ impl Rng {
 fn seeds() -> Vec<Value> {
     let nodes = |n: usize| -> Vec<Value> {
         (0..n)
-            .map(|i| json!({"id": format!("n{i}"), "data": {"cluster": ["a", "b", "c"][i % 3], "v": i}, "combo": if i % 4 == 0 { json!("c1") } else { json!(null) }}))
+            .map(|i| json!({"id": format!("n{i}"), "data": {"cluster": (["a", "b", "c"][i % 3]), "v": i}, "combo": if i % 4 == 0 { json!("c1") } else { json!(null) }}))
             .collect()
     };
     let edges = |n: usize| -> Vec<Value> {
@@ -87,7 +87,7 @@ fn random_leaf(rng: &mut Rng) -> Value {
         5 => json!(-5),
         6 => json!("x".repeat(rng.below(5000))),
         7 => {
-            json!({"expr": ["d.data.v / 0", "d.nope.nope", "((((", "'a' + 1", "d.id ? 1 : 'red'", "Math.sqrt(-1)"][rng.below(6)]})
+            json!({"expr": (["d.data.v / 0", "d.nope.nope", "((((", "'a' + 1", "d.id ? 1 : 'red'", "Math.sqrt(-1)"][rng.below(6)])})
         }
         8 => json!({"__fn": "(d) => d"}),
         9 => json!([1e9, -1e9]),

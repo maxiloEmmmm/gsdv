@@ -1,6 +1,6 @@
 //! 边：类型 → 路径种类，合并后的样式 → 描边、箭头、标签、控制点。
 
-use crate::node::{dashed, label, warn_unknown};
+use crate::node::{dashed, halo, label, warn_unknown};
 use crate::style::Ctx;
 use crate::theme::Kind;
 use crate::value::{Datum, num, text, truthy};
@@ -245,5 +245,6 @@ pub fn edge(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         end,
         label: label(ctx, &m, Kind::Edge, 200.0, max_chars),
         control_points,
+        halo: halo(ctx, &m, "stroke"),
     }
 }
