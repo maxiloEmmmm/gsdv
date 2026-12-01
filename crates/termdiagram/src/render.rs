@@ -637,26 +637,9 @@ fn path_cells(points: &[Point]) -> Vec<(i64, i64)> {
             cells.push(c);
         }
     };
-    let last_seg = points.len().saturating_sub(2);
-    for (si, seg) in points.windows(2).enumerate() {
+    for seg in points.windows(2) {
         let (a, b) = (seg[0], seg[1]);
         let horizontal = (a.y - b.y).abs() < 1e-6;
-        let vertical = (a.x - b.x).abs() < 1e-6;
-        if !horizontal && !vertical {
-            // 斜线段（G6 的直线边、贝塞尔边展平后的折线）：沿线段每 1/4 格采样取所在格，
-            // 相邻两格斜着相邻时 `push` 补成先横后竖（四连通，框线字符才接得上）。
-            // 整条线的起点与终点不采：它们在节点边框上，取整会落进节点里；中间段的终点要采，
-            // 下一段从它接着走。
-            let len = (b.x - a.x).abs().max((b.y - a.y).abs());
-            let steps = (len * 4.0).ceil().clamp(1.0, 1.0e6) as usize;
-            let end = if si == last_seg { steps } else { steps + 1 };
-            for k in 1..end {
-                let t = k as f64 / steps as f64;
-                let (x, y) = (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-                push((x.floor() as i64, y.floor() as i64), &mut cells);
-            }
-            continue;
-        }
         if horizontal {
             let y = (a.y - 0.5).round() as i64;
             let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
@@ -743,6 +726,15 @@ fn draw_path(
     start: Marker,
     end: Marker,
 ) {
+    // 有斜线段（G6 的直线 / 曲线边）时用盲文点画：框线字符只有横竖，斜线画成台阶后与相邻的线
+    // 合成一片 `┼┬┴`，读不出走向；盲文每格 2×4 个点，斜线清楚，交叉处只是点重合。
+    let diagonal = points
+        .windows(2)
+        .any(|s| (s[0].x - s[1].x).abs() > 1e-6 && (s[0].y - s[1].y).abs() > 1e-6);
+    if diagonal {
+        draw_braille_path(g, points, fg, start, end);
+        return;
+    }
     let cells = path_cells(points);
     if cells.is_empty() {
         return;
@@ -797,6 +789,58 @@ fn draw_path(
     }
     if let Some(ch) = marker_glyph(start, travel_start) {
         g.put(cells[0].0, cells[0].1, ch, p);
+    }
+}
+
+/// 盲文折线：每段按子格（每格 2×4）步进点点；端点标记放在端点外侧半格处，箭头按八个方向选字符。
+///
+/// 示例：`(0.5,0.5)` → `(10.5,5.5)` 的斜线 -> 一串盲文点；`end = Arrow` 时末端是 `↘`。
+fn draw_braille_path(g: &mut Grid, points: &[Point], fg: Option<Rgb>, start: Marker, end: Marker) {
+    for s in points.windows(2) {
+        let (ax, ay, bx, by) = (s[0].x * 2.0, s[0].y * 4.0, s[1].x * 2.0, s[1].y * 4.0);
+        let n = (bx - ax)
+            .abs()
+            .max((by - ay).abs())
+            .ceil()
+            .clamp(1.0, 1.0e6) as usize;
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            g.dot(
+                (ax + (bx - ax) * t).floor() as i64,
+                (ay + (by - ay) * t).floor() as i64,
+                fg,
+            );
+        }
+    }
+    let p = pen(fg);
+    let n = points.len();
+    for (marker, tip, prev, at_end) in [
+        (end, points[n - 1], points[n - 2], true),
+        (start, points[0], points[1], false),
+    ] {
+        if marker == Marker::None {
+            continue;
+        }
+        let (dx, dy) = (tip.x - prev.x, tip.y - prev.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-9 {
+            continue;
+        }
+        // 端点在节点边框上，往回退半格落到框外的格子里。
+        let (cx, cy) = (tip.x - dx / len * 0.5, tip.y - dy / len * 0.5);
+        let ch = match marker {
+            Marker::Arrow | Marker::OpenArrow => {
+                // 行高约是列宽的两倍：按屏幕上的角度选箭头。
+                let a = (dy * 2.0).atan2(dx).to_degrees();
+                ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗']
+                    [(((a + 360.0 + 22.5) % 360.0) / 45.0) as usize % 8]
+            }
+            other => match marker_glyph(other, travel(points, at_end)) {
+                Some(c) => c,
+                None => continue,
+            },
+        };
+        g.put(cx.floor() as i64, cy.floor() as i64, ch, p);
     }
 }
 
