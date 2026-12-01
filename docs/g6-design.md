@@ -31,6 +31,8 @@ P1–P3 没有集成、没有 skill。还不支持的布局（`random`）降级�
 vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, TriangleRight, Donut}`、
 `Curve::Bezier`（`P0 C1 C2 P1 …` 控制多边形；二次贝塞尔升阶成三次）、`Marker::{Diamond, Square}`。
 透明度不进 IR：前端按画布背景预混（终端也没有 alpha）。
+`Prim::Text` 有转角 `angle`（弧度，顺时针，绕 `rect` 的中心；`rect` 是转之前的框，其他前端都给 0）：
+eguidiagram 按 egui `TextShape::angle` 画、背景换成转过的四边形，termdiagram 不用。
 
 ## 3. 选项映射
 
@@ -94,6 +96,9 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | 节点 `circle` `rect` `ellipse` `diamond` `triangle`（`direction`）`star` `hexagon` `donut` | 对应 `Symbol`；`rect` + `radius` → 圆角框；圆用短边 |
 | `image` / `html` | 圆角框 / 框（警告）；html 的 `innerHTML` 去标签后当框内文字 |
 | `labelText` `labelPlacement`（九宫格）`labelOffsetX/Y` `labelFontSize` `labelFontWeight` `labelFill` `labelFillOpacity` `labelOpacity` `labelBackground` `labelWordWrap` + `labelMaxWidth` | 标签框 |
+| 节点 `labelTransform`（`[['rotate', 度], ['translate', x, y]]` 或 `"rotate(90deg) translate(18px)"`） | 标签绕锚点（贴着节点的那一点，如 `right` 时是标签左边中点）转，再沿转过的坐标轴平移（只在矢量后端） |
+| 节点 `transform: [['rotate', 度]]` | 标签放好后绕节点中心一起转；形状不转（圆没区别，其他形状警告），平移忽略 |
+| `transforms: ['place-radial-labels']`（`offset` 默认 5） | 标签沿"第一个根节点 → 节点"的方向：叶子（没有出边）在外侧、其余在内侧，左半边转半圈不倒读；根节点不转 |
 | `iconText` `iconFill` `iconFontSize` | 正中的文字 |
 | `halo` `haloLineWidth` `haloStroke` `haloStrokeOpacity` | 沿轮廓的宽描边（只在矢量后端） |
 | `badges` | 不画（警告） |
@@ -102,7 +107,9 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | `cubic-radial` | 控制点沿源节点相对圆心（第一个根节点，没有入边的节点）的径向方向；起点在源节点背向圆心的一侧、终点在目标节点朝向圆心的一侧（G6 `CubicRadial`） |
 | `endArrow` / `startArrow` + `*ArrowType` | triangle / vee / triangleRect → 实心箭头，simple → 开放箭头，circle、diamond、rect |
 | 边到 combo | 端点裁到 combo 画出来的外框（圆 combo 按圆裁）；不参与布局（G6 一样） |
-| `router` | 忽略（警告） |
+| 折线 `router: {type: 'orth', padding}` | `network::orth`（G6 `utils/router/orth.ts` 逐函数移植）：从两端连接点（节点中心或桩）出发、绕开加了 `padding`（默认 10，数或 1–4 个数）的节点框，经过 `controlPoints`（含 dagre 的拐点），只走横竖段；端点再裁到轮廓 / 桩上，`radius` 画圆角 |
+| 其他 `router`（`shortest-path` 等） | 不路由（警告），经过控制点 |
+| 边 `labelAutoRotate`（默认真） | 矢量后端沿标签所在处的切向转，朝左时再转半圈（不倒读），偏移沿转过的坐标轴；`false` 横排；终端总是横排 |
 | combo `circle` / `rect`、`padding` | 内容框（成员框 + 成员标签 + 子 combo）加内边距；圆是内容框对角线的一半 |
 | `collapsed`（`collapsedSize` `collapsedFill/Stroke/LineWidth/FillOpacity` `collapsedMarker` `collapsedMarkerType` `collapsedMarkerFill/FontSize`） | 最外层的折叠 combo 画成一个节点（尺寸 `collapsedSize` 默认 32、填充不透明度 1、标记默认是直接子元素数），后代不画，连到后代的边改连到它、内部的边不画；位置是被折叠节点的平均坐标，没有时用 combo 自己的坐标（G6 `getComboPosition`）。角色是 `Node(i)`；交互式展开 / 折叠在 P4 |
 | 空 combo（没有成员） | 画成节点：`collapsedSize` 加内边距，样式同展开的 combo（G6 `getEmptyKeySize`） |
@@ -129,6 +136,11 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
   加宽 / 加高）、间距至少两列 / 一行（`NetLayout::with_fit`）。G6 的盒子是像素（`getWidth: 32`），字符格的框与
   标签大得多，按原尺寸排会叠在一起。
 - 盲文点不画进节点框内部与节点标签所在的格子（`Grid::block`）：斜线边穿过别的节点或标签时只在框外留点。
+- 正交边在字符格里重新路由（`cell_orth`）：`router: orth` 的边、树布局（compact-box / dendrogram / indented /
+  mindmap）的折线、缩进树的所有边。按字符格框的中心跑同一个 orth，所有点吸附到格子中线，横竖段画成框线
+  （`├──`），不画盲文斜线；端点裁到节点框，线一出框就进自己标签（标签在下方、线竖着出来）时裁到"框 ∪ 标签"。
+  终端适配的缩进树把盒子统一成最宽的那个，`RL` / `H` 镜像后兄弟节点对齐（各自加了标签宽，按 `x + 宽` 翻会错开）。
+- 标签总是横排：几何里的转角（`Prim::Text::angle`）字符格后端不用，网络图在字符格里也不给转角。
 
 ## 5. 有意偏离
 
@@ -151,12 +163,15 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | 蛇形总按拓扑序（Kahn，同 G6 的队列顺序），环上剩下的按下标接在后面 | G6 只接受一条路径，否则不排 |
 | 鱼骨图的递归深度上限 1500（超出时用主骨的 y / 0），病态深链不栈溢出 | 原版递归，5000 层会爆栈 |
 | 树布局在终端里按字符格框重排（见 §4） | 像素盒子在字符格里会叠在一起 |
-| 斜着的标签（`labelTransform` / `transform: rotate`）、整个 style 是 JS 回调（用 `this`）仍不支持 | 树例子里常见（`dendrogram/tb`、`mindmap/h`、`compact-box/left-align`）：布局对得上、标签横排或没有，对照分因此偏高 |
-| 折线的 `router: orth` 仍不支持（直线段） | G6 的 orth 是 X6 式的正交路由（350 行），缩进树示例用它；留到集成阶段 |
+| 整个 style 是 JS 回调（用 `this`）仍不支持 | 树例子里常见（`dendrogram/tb`、`mindmap/h`）：布局对得上、标签横排或没有，对照分因此偏高；斜标签本身已支持（见 §3 元素） |
+| orth 判断"起点是不是节点中心"用 1e-6 的容差；G6 `Object.assign(defaultOptions, options)` 把上一条边的 `padding` 留给下一条的毛病不照搬；两个候选拐点都走回头路时（G6 取到 `undefined`）用第一个 | 中心由框与留白重新算出，差一个舍入误差就会走错分支；后两条是 G6 的缺陷 |
+| 终端里树布局的折线、缩进树的所有边画成正交框线（G6 里没有 `router` 的折线是直线，自定义的 `indented` 边也降级成直线） | 斜线在字符格里是盲文点，缩进树的斜线横穿右侧的标签列，读不清；横竖框线与节点框接得上 |
+| `place-radial-labels` 的叶子按"没有出边"判断、锚点不受 `labelPlacement` 影响（从节点中心沿径向量） | G6 看数据里的 `children`（普通图数据没有，全算叶子）；结果对树数据一样，对普通图更合理 |
+| 节点 `transform: rotate` 只转标签，形状不转 | 几何 IR 的形状没有转角；G6 例子里转的都是圆节点（`compact-box/left-align`），转了也一样 |
 | combo-combined 的 `layout` 回调不支持，只接受对象 | 回调按 combo id 选布局，表达式语言表达不了布局对象 |
 | 折叠的 combo 画成节点，角色是 `Node(i)` 而不是 `Cluster(c)` | 静态图里它就是一个节点；交互式折叠（P4）再区分 |
 | 自环不用连接桩 | 环要绕着节点画；G6 的自环接桩在静态图里少见 |
-| 边标签总是铺画布色底、不随边旋转 | G6 默认无底色、沿边旋转，被线穿过；水平带底色更易读，终端也只能水平 |
+| 边标签总是铺画布色底（矢量后端随 `labelAutoRotate` 沿边转，底也一起转；终端总是横排） | G6 默认无底色，标签被线穿过；带底色更易读。转不转按 G6 的默认（转）：对照里转与不转容差分一样、严格分转了略好（edges 62.2 → 61.4），带底的斜字读得清，也不像横排那样盖住陡边的一大段 |
 | `layout.sortBy` 是单参数表达式时按它排序 | G6 把单参数函数当比较器，返回值不是数时实际不排序（测试 demo `layout-grid`） |
 | 色板 `type: 'value'` 配离散颜色数组时在数组上插值 | G6 用 0..1 的小数当下标，取不到颜色 |
 | 没有布局也没有坐标时排成网格 | G6 全部叠在原点 |
@@ -270,3 +285,41 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 - **P4 需要**：交互（vizcomp：拖动 / 缩放、折叠展开 combo 与树节点——`collapsed` 的树节点现在照常画出子树、
   hover / 选中状态）；GPU 实例化绘制（vizgpu，`Role::Node(i)` / `Edge(i)` 已能按实例分组）；折线的 `router: orth`
   与斜着的标签（`labelTransform`）可以放在集成前；`random` 布局、d3 的 `clustering`。
+
+### 9.x 集成前遗留：orth 路由、斜标签、终端缩进树
+
+- **orth 路由**：`diagram::network::orth` 逐函数移植 G6 `utils/router/orth.ts`（`pointToPoint` / `nodeToPoint` /
+  `pointToNode` / `nodeToNode` / `insideNode` / `freeJoin`，比较按 G6 的精确相等，只有"起点是不是中心"用容差）。
+  GUI 里 `router: orth` 的折线从连接点（节点中心或桩）出发，经过数据 / dagre 的控制点，端点再按普通折线裁到轮廓上；
+  `padding` 数或数组。`d.style.controlPoints` 这种只取一条路径、结果是嵌套数组的表达式按 JS 原样取 JSON
+  （`polyline-orth-with-cps` 示例的控制点之前丢了）。别的 `router` 仍警告。
+- **斜标签**：几何 IR `Prim::Text::angle`（mermaid、flowchart、sequence、标题都给 0）；eguidiagram 转文字与底。
+  网络图的 `NetLabel::turn`（`LabelTurn`）：边 `AlongEdge`（`labelAutoRotate`，默认真，与 G6 一致）、节点
+  `labelTransform`（`Label`，绕锚点）、节点 `transform` 的旋转（`Element`，绕节点中心）、`place-radial-labels`
+  （`Radial`）。整图边界与 combo 内容框按转后的外接矩形算。`dendrogram/tb` 的斜标签写在整个 style 的 JS 回调里，
+  仍画不出。
+- **终端缩进树**：见 §4（`cell_orth`、缩进树盒子统一宽度）。改前 `layout-indented-right-side` 的边是一片盲文斜线、
+  穿过右侧的标签；改后是 `├───` 的树形框线。
+- **对照**（`compare_g6`，70 个在范围内的快照；"之前"是 P3 的结果，按桶，容差 / 严格，越小越好）：
+
+| 桶 | 之前 容差 | 之后 容差 | 之前 严格 | 之后 严格 | 说明 |
+|---|---|---|---|---|---|
+| edges | 44.9 | 44.5 | 62.4 | 61.4 | `polyline` 11.8 → 7.1（四条 orth 边与参考重合）；`polyline-orth` 69.5 → 68.4（dagre 节点顺序不同，边已是正交）；边标签沿边转：`cubic-vertical` 严格 29.8 → 23.5 |
+| elements | 26.2 | 26.2 | 21.2 | 20.3 | `visibility` 严格 45.8 → 38.5（边标签沿边） |
+| layout:compact-box | 46.0 | 39.7 | 80.6 | 72.4 | `left-align`（节点 `transform: rotate(90)`，叶子标签竖排）67.8 → 49.0 |
+| layout:indented | 1.5 | 1.5 | 95.3 | 95.3 | 测试快照没有 `router`（G6 也画直线） |
+| 全部在范围内 | 39.4 | 39.0 | 58.8 | 58.1 | |
+
+  范围外：`bugs/element-orth-router` 6.0 → 0.0（与参考逐点一致）；`transforms/transform-position-radial-labels`
+  72.6 → 80.6：标签的方向、内外侧与参考一致，分数变差是因为 G6 的 autoFit 只按节点适配、长标签被画布裁掉，
+  我们把转过的标签算进边界，整图缩得更小。
+- **截图**（`~/.cache/gsdv-work/g6-p4/shots/`，参考 | 我们 | 叠加）：`orth-element-orth-router`、`orth-polyline-orth`、
+  `orth-polyline-default`、`orth-indented-tree`（缩进树测试数据加 `router: orth`，参考是 G6 的直线版）、
+  `orth-polyline-orth-with-cps`（官网示例，没有参考）、`rot-compact-box-left-align`、`rot-radial-labels`、
+  `rot-edge-labels-visibility`、`rot-edge-labels-cubic-vertical`；终端：`tui-indented-right-before.txt` /
+  `tui-indented-right-after.txt`、`tui-indented-left-after.txt`、`tui-dagre-orth-after.txt`。
+- **语料**：178 个，解析成功 174（无警告 15、有警告 159），错误 4（> 5000 节点），panic 0；终端 100 列放得下 157 个、
+  60 列 146 个（P3 156 / 145）。`router` 的警告没有了。
+- **稳健性**：内置种子加 3 个（orth：桩、控制点、重叠节点、留白数组、自环；斜标签：`labelTransform`、串形式的
+  `transform`、径向标签 + 别的 transforms、`labelAutoRotate: false`、`RL` 缩进树）；几何检查加上转角有限。
+  默认 1500 + 200 例与语料做种子的 5000 例都通过；g6 性能关卡单独跑通过。
