@@ -154,8 +154,9 @@ fn main() {
                 continue;
             }
         };
-        // ```mermaid 块交给 termdiagram 检查（解析 → 布局 → 按宽度渲染）。
+        // ```mermaid 块交给 termdiagram 检查（解析 → 布局 → 按宽度渲染）；`file=` 按 chart 的引用规则读文件。
         let mermaid = if file.ends_with(".md") {
+            let origin = termchart::source::Origin::for_cli(std::path::Path::new(file));
             std::fs::read_to_string(file)
                 .map(|t| {
                     let preview = if options.ansi {
@@ -163,7 +164,23 @@ fn main() {
                     } else {
                         options.render as u8
                     };
-                    mermaid::validate::check_markdown(&t, options.width as usize, preview)
+                    mermaid::validate::check_markdown_with(
+                        &t,
+                        options.width as usize,
+                        preview,
+                        |block| {
+                            let name = termchart::source::fence_attrs(&block.info).file?;
+                            let resolved = termchart::source::resolve_file_block(
+                                &block.source,
+                                &block.info,
+                                Some(&origin),
+                            )?;
+                            Some(resolved.result.map(|source| mermaid::validate::External {
+                                name,
+                                source,
+                            }))
+                        },
+                    )
                 })
                 .unwrap_or_default()
         } else {

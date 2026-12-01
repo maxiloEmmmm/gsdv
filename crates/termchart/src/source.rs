@@ -168,6 +168,52 @@ pub fn resolve(source: &str, attrs: &FenceAttrs, origin: Option<&Origin>) -> Res
     }
 }
 
+/// 读一个块引用的文本文件（```` ```mermaid file=diagrams/x.mmd ````），与 chart 的 `file=` 同一套安全规则：
+/// 不读 URL；规范化后必须在工作区根（或 Markdown 所在目录树）内；只读普通文件（FIFO、设备不阻塞）；
+/// 超过 `max` 字节报错；必须是 UTF-8。读过（或尝试读、文件还不存在）的文件记进 `deps`，宿主观察它们以便改动后刷新。
+///
+/// `origin` 为 `None`（Live Panel 的块没有 Markdown 路径）时报与 chart 相同的错误。
+///
+/// 示例：`resolve_text("d/x.mmd", Some(&origin), MAX_SPEC_BYTES, "diagram file")` -> 文件内容；
+/// `"https://x/a.mmd"` -> `Err("https://x/a.mmd: remote data is not supported …")`。
+pub fn resolve_text(file: &str, origin: Option<&Origin>, max: u64, what: &str) -> Resolution {
+    let mut resolver = Resolver {
+        origin,
+        sandbox: None,
+        deps: Vec::new(),
+    };
+    let mut run = || -> Result<String, String> {
+        let base = resolver.sandbox()?.base.clone();
+        let path = resolver.locate(file, &base)?;
+        let bytes = read_bounded(&path, max, file.trim(), what)?;
+        String::from_utf8(bytes).map_err(|_| format!("{}: {what} is not UTF-8 text", file.trim()))
+    };
+    let result = run();
+    Resolution {
+        result,
+        deps: resolver.deps,
+    }
+}
+
+/// 文本块（```` ```mermaid ````）的 `file=`：没有 `file=` 时返回 `None`（用块内源码）；有时读文件
+/// （[`resolve_text`]，上限 [`MAX_SPEC_BYTES`]）。块内还写了内容时报错：文本没法像 JSON spec 那样合并，
+/// 两份源码同时存在只会让人以为改块内容有用。
+///
+/// 示例：`("", "mermaid file=d/x.mmd", origin)` -> `Some(文件内容)`；`("A-->B", "mermaid", _)` -> `None`；
+/// `("A-->B", "mermaid file=d/x.mmd", _)` -> `Some(Err("d/x.mmd: … must be empty …"))`。
+pub fn resolve_file_block(source: &str, info: &str, origin: Option<&Origin>) -> Option<Resolution> {
+    let file = fence_attrs(info).file?;
+    if !source.trim().is_empty() {
+        return Some(Resolution {
+            result: Err(format!(
+                "{file}: a block with file= must be empty (the diagram comes from the file; edit it there)"
+            )),
+            deps: Vec::new(),
+        });
+    }
+    Some(resolve_text(&file, origin, MAX_SPEC_BYTES, "diagram file"))
+}
+
 /// 深合并：`over` 的对象键递归合并进 `base`，其余值（数组、标量、类型不同的值）整体替换。
 ///
 /// 示例：`{"a": {"x": 1, "y": 2}}` + `{"a": {"y": 3}}` -> `{"a": {"x": 1, "y": 3}}`。

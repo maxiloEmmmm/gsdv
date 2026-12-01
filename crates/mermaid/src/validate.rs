@@ -44,10 +44,60 @@ fn shift(d: &Diagnostic, fence_line: usize) -> String {
 }
 
 /// 检查 Markdown 文本里所有 mermaid 块。`preview`: 0 不出预览，1 纯文字，2 ANSI。
+/// 不解析 `file=`（块内源码原样检查）；要解析引用用 [`check_markdown_with`]。
+///
+/// 示例：一个 ```` ```mermaid ```` 块写了 `A[oops` -> 一个带文件行号错误的报告。
 pub fn check_markdown(markdown: &str, width: usize, preview: u8) -> Vec<BlockReport> {
+    check_markdown_with(markdown, width, preview, |_| None)
+}
+
+/// 块引用的外部文件（`file=`）读出来的源码。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct External {
+    /// 写在围栏里的文件名（报告里的前缀）。
+    pub name: String,
+    /// 文件内容（mermaid 源码）。
+    pub source: String,
+}
+
+/// 同 [`check_markdown`]，但每个块先交给 `resolve`：`None` = 检查块内源码；`Some(Ok)` = 检查引用文件的
+/// 源码（错误与警告的行号是文件里的行号，前面加 `文件名: `）；`Some(Err)` = 引用本身的错误（文件不存在、越界……）。
+///
+/// 为什么文件解析交给宿主：引用的安全规则（只读工作区 / Markdown 目录内的普通文件、大小上限、不读 URL）
+/// 在宿主的图表引用解析器里，本 crate 不依赖它。
+///
+/// 示例：```` ```mermaid file=d/x.mmd ```` + `resolve` 读到 `flowchart LR\nA[x` -> 错误 `d/x.mmd: line 2:…`。
+pub fn check_markdown_with(
+    markdown: &str,
+    width: usize,
+    preview: u8,
+    resolve: impl Fn(&crate::markdown::Block) -> Option<Result<External, String>>,
+) -> Vec<BlockReport> {
     mermaid_blocks(markdown)
         .into_iter()
-        .map(|b| check_source(&b.source, b.line, width, preview))
+        .map(|b| match resolve(&b) {
+            None => check_source(&b.source, b.line, width, preview),
+            Some(Err(message)) => BlockReport {
+                line: b.line,
+                kind: "",
+                error: Some(message),
+                warnings: Vec::new(),
+                issues: Vec::new(),
+                needed_width: 0,
+                fits: true,
+                preview: None,
+            },
+            Some(Ok(ext)) => {
+                let mut report = check_source(&ext.source, 0, width, preview);
+                report.line = b.line;
+                let prefix = |s: &mut String| *s = format!("{}: {s}", ext.name);
+                if let Some(e) = report.error.as_mut() {
+                    prefix(e);
+                }
+                report.warnings.iter_mut().for_each(prefix);
+                report
+            }
+        })
         .collect()
 }
 

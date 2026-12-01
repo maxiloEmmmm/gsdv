@@ -7,6 +7,8 @@ pub struct Block {
     pub line: usize,
     /// 块内源码。
     pub source: String,
+    /// 围栏 info（`mermaid file=diagrams/a.mmd`）：宿主据此解析 `file=` 引用。
+    pub info: String,
 }
 
 /// 找出所有信息串以 `mermaid` 开头的围栏代码块（```` ``` ```` 或 `~~~`，可缩进最多 3 格）。
@@ -35,6 +37,7 @@ pub fn mermaid_blocks(markdown: &str) -> Vec<Block> {
             out.push(Block {
                 line: i + 1,
                 source,
+                info: info.to_string(),
             });
         }
     }

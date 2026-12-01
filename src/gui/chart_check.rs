@@ -229,8 +229,25 @@ fn report(
         let origin =
             (file != "-").then(|| termchart::source::Origin::for_cli(std::path::Path::new(file)));
         // ```mermaid 块交给 `mermaid::validate` 检查（解析 → 布局 → 按宽度渲染）；警告只在这里报告，预览不显示。
+        // `file=` 的块按 chart 的引用规则读文件（工作区 / Markdown 目录内、大小上限、不读 URL）。
         let diagrams = if markdown {
-            mermaid::validate::check_markdown(&text, usize::from(columns), u8::from(render))
+            mermaid::validate::check_markdown_with(
+                &text,
+                usize::from(columns),
+                u8::from(render),
+                |block| {
+                    let file = termchart::source::fence_attrs(&block.info).file?;
+                    let resolved = termchart::source::resolve_file_block(
+                        &block.source,
+                        &block.info,
+                        origin.as_ref(),
+                    )?;
+                    Some(resolved.result.map(|source| mermaid::validate::External {
+                        name: file,
+                        source,
+                    }))
+                },
+            )
         } else {
             Vec::new()
         };
