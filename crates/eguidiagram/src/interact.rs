@@ -201,13 +201,8 @@ impl GraphIndex {
             }
             ix.adj.entry(me).or_default().extend([*a, *b]);
             for w in pts.windows(2) {
-                let r = g::Rect::new(
-                    w[0].x.min(w[1].x),
-                    w[0].y.min(w[1].y),
-                    (w[0].x - w[1].x).abs(),
-                    (w[0].y - w[1].y).abs(),
-                );
-                for c in cells(r) {
+                // 沿线段走格子，不按外接框：长斜线的外接框有上千格（5000 节点的图建索引要 300ms）。
+                for c in segment_cells(w[0], w[1]) {
                     let v = ix.grid.entry(c).or_default();
                     if v.last() != Some(&me) {
                         v.push(me);
@@ -538,4 +533,26 @@ pub fn restyle(s: &mut Shape, look: &Look, scale: f32) {
         }
         _ => {}
     }
+}
+
+/// 线段经过的网格格子（按半格步长采样，去掉连续重复）。示例：`(0,0)-(130,0)` -> `(0,0)`、`(1,0)`、`(2,0)`。
+fn segment_cells(a: g::Point, b: g::Point) -> Vec<(i32, i32)> {
+    let len = (b.x - a.x).hypot(b.y - a.y);
+    let steps = if len.is_finite() {
+        ((len / (CELL / 4.0)).ceil() as usize).clamp(1, 100_000)
+    } else {
+        1
+    };
+    let mut out: Vec<(i32, i32)> = Vec::with_capacity(steps + 1);
+    for k in 0..=steps {
+        let t = k as f64 / steps as f64;
+        let c = (
+            ((a.x + (b.x - a.x) * t) / CELL).floor() as i32,
+            ((a.y + (b.y - a.y) * t) / CELL).floor() as i32,
+        );
+        if out.last() != Some(&c) {
+            out.push(c);
+        }
+    }
+    out
 }

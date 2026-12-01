@@ -362,7 +362,7 @@ pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) 
         if c.sdf_node(prim, list, scale, id) {
             continue;
         }
-        if needs_strict(list) {
+        if key % 2 == 0 && needs_strict(list) {
             // 图元自己有"描边之后又填充"（叠放的文档、叠放的矩形）：层内按种类画会让后面的描边透过前面的
             // 填充。这个图元按形状顺序逐个出绘制命令，之后重新开层。
             if let Some((k, at)) = layer {

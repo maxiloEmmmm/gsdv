@@ -178,7 +178,12 @@ pub fn show_graph(
         elem_state: &mut gv.elem_state,
         used_gpu: false,
     };
-    let response = show_with(ui, geom, style, &mut gv.browse, opts, &mut content);
+    // 节点-边图没有时序图的表头：关掉冻结表头，省掉每帧扫一遍图元找参与者。
+    let opts = Options {
+        frozen_header: false,
+        ..*opts
+    };
+    let response = show_with(ui, geom, style, &mut gv.browse, &opts, &mut content);
     GraphResponse {
         response,
         actions: content.out,
@@ -413,8 +418,8 @@ impl Content for GraphContent<'_> {
         k: f32,
         alpha: f32,
     ) -> bool {
-        let items = minimap_items(self.geom, 0.0);
-        if items.len() <= 400 {
+        // 判断大小用命中索引的节点数（每帧都调，不能每帧遍历图元）。
+        if self.index.nodes.len() <= 400 {
             return false;
         }
         let ppp = painter.ctx().pixels_per_point();
@@ -425,6 +430,7 @@ impl Content for GraphContent<'_> {
         let key = Arc::as_ptr(self.geom) as usize;
         let fresh = !matches!(&*self.thumb, Some((g, s, _)) if *g == key && *s == size);
         if fresh {
+            let items = minimap_items(self.geom, 0.0);
             let mut img = egui::ColorImage::filled(size, Color32::TRANSPARENT);
             let item = Color32::from_rgb(0x94, 0xA3, 0xB8);
             let off = (origin - thumb.min) * ppp;
