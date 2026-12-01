@@ -18,6 +18,22 @@ pub const THIN: u32 = 1 << 25;
 /// mark 槽的上限（`meta` 低 8 位；255 = 没有槽）。
 pub const MAX_SLOTS: usize = 255;
 
+/// 全局标志（[`StateGlobal::flags`]）：有选中。
+pub const G_SELECTED: u32 = 1;
+/// 全局标志：有高亮集合（字节 bit0 或热集合）。
+pub const G_HIGHLIGHT: u32 = 2;
+/// 全局标志：逐元素模式（图示画家）：每个元素按自己的字节决定状态——隐藏 > 选中 > active >
+/// inactive（有 [`G_HIGHLIGHT`] 时其余元素）> unselected（有 [`G_SELECTED`] 时其余元素）。图表不设。
+pub const G_PER_ELEMENT: u32 = 8;
+/// 元素字节（逐元素模式）：active。
+pub const E_ACTIVE: u8 = 1;
+/// 元素字节：选中。
+pub const E_SELECTED: u8 = 2;
+/// 元素字节（逐元素模式）：隐藏（整个元素剔除）。
+pub const E_HIDDEN: u8 = 4;
+/// [`SlotStyle::zoom`]：平移整个元素、字形也跟着动（图示拖动槽，`window = [1, 1, dx, dy]`）。
+pub const ZOOM_MOVE_ALL: u32 = 2;
+
 /// 状态样式标志：填充覆盖。
 pub const FILL_OV: u32 = 1;
 /// 描边覆盖。

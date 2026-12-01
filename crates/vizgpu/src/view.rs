@@ -20,7 +20,19 @@ pub struct ViewUniform {
     pub scale: [f32; 2],
 }
 
+/// [`ViewUniform::_pad`] 的"尺寸随视图缩放"位（`view.wgsl` 的 `size_k`）：点半径、矩形圆角与描边宽、线段线宽乘
+/// `scale[0]`。图示画家设（节点、线宽是内容尺寸）；图表不设（标记、线宽是屏幕尺寸）。低两位仍是绘制模式。
+pub const SIZE_SCALE: f32 = 4.0;
+
 impl ViewUniform {
+    /// 同一视图，尺寸随视图缩放（`_pad` 加 [`SIZE_SCALE`]）。
+    ///
+    /// 例：`ViewUniform::identity([100.0, 50.0], 2.0).scaled_sizes()._pad` → `4.0`。
+    pub fn scaled_sizes(mut self) -> ViewUniform {
+        self._pad += SIZE_SCALE;
+        self
+    }
+
     /// 恒等变换（局部坐标就是屏幕坐标）。
     pub fn identity(screen_points: [f32; 2], ppp: f32) -> ViewUniform {
         ViewUniform {

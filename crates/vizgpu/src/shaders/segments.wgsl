@@ -60,7 +60,9 @@ fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     let nrm = perp(dir);
     let len = length(b - a);
     let px = 1.0 / view.ppp;
-    let hw = max(inst.width, px) * 0.5;
+    // 图示画家：线宽随视图缩放（view.wgsl `size_k`；图表为 1）。
+    let width = inst.width * size_k();
+    let hw = max(width, px) * 0.5;
     let ext = hw + px;
     var pos: vec2<f32>;
     var along: f32;
@@ -123,7 +125,7 @@ fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     out.uv = vec2<f32>(along, dot(pos - a, nrm));
     out.len = len;
     out.half_width = hw;
-    let thin = clamp(inst.width * view.ppp, 0.0, 1.0);
+    let thin = clamp(width * view.ppp, 0.0, 1.0);
     out.color = unpack_color(inst.color) * thin;
     out.flags = inst.flags;
     out.paint = inst.paint;

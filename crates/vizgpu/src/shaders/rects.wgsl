@@ -46,8 +46,9 @@ fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     out.position = screen_to_clip(center + local);
     out.local = local;
     out.half = half;
-    out.radius = inst.radius;
-    out.stroke_width = inst.stroke_width;
+    // 图示画家：圆角、描边宽随视图缩放（view.wgsl `size_k`；图表为 1）。
+    out.radius = inst.radius * size_k();
+    out.stroke_width = inst.stroke_width * size_k();
     out.fill = unpack_color(inst.fill);
     out.stroke = unpack_color(inst.stroke);
     out.paint = inst.paint;

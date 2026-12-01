@@ -22,7 +22,9 @@ struct VertexOutput {
 fn vs_core(vi: u32, pos: vec2<f32>, uv: vec2<f32>, color: u32, paint: u32) -> VertexOutput {
     let s = st_of(vi);
     var out: VertexOutput;
-    out.position = st_cull(s, screen_to_clip(to_screen(pos)));
+    // 图示拖动槽（zoom == 2）连字形一起平移；图表的缩放槽不移动字形。
+    let moved = select(pos, st_pos(s, pos), s.move_all);
+    out.position = st_cull(s, screen_to_clip(to_screen(moved)));
     out.uv = uv;
     var c = color;
     var p = paint;

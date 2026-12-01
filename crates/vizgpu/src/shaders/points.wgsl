@@ -41,13 +41,15 @@ fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
         vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
     );
     // 圆的描边在外侧（egui `tessellate_circle` 是 outside），其余居中。
-    let half = inst.radius + max(inst.stroke_width, 1.0 / view.ppp) + 1.5 / view.ppp;
+    // 图示画家：半径、描边宽随视图缩放（view.wgsl `size_k`；图表为 1）。
+    let k = size_k();
+    let half = inst.radius * k + max(inst.stroke_width * k, 1.0 / view.ppp) + 1.5 / view.ppp;
     let local = corners[vi] * half;
     var out: VertexOutput;
     out.position = screen_to_clip(to_screen(inst.center) + local);
     out.local = local;
-    out.radius = inst.radius;
-    out.stroke_width = inst.stroke_width;
+    out.radius = inst.radius * k;
+    out.stroke_width = inst.stroke_width * k;
     out.fill = unpack_color(inst.fill);
     out.stroke = unpack_color(inst.stroke);
     out.shape = inst.shape & 255u;

@@ -62,6 +62,8 @@ struct St {
     ghost: bool,
     thin: bool,
     zoom: bool,
+    // 槽的 zoom == 2（图示拖动）：平移整个元素，字形也跟着动（图表的缩放槽不移动字形）。
+    move_all: bool,
     style: StStyle,
     window: vec4<f32>,
     plot: vec4<f32>,
@@ -87,11 +89,12 @@ fn st_cull(s: St, p: vec4<f32>) -> vec4<f32> {
 }
 
 fn st_of(index: u32) -> St {
-    var out = St(0u, false, false, false, st_identity(), vec4<f32>(1.0, 1.0, 0.0, 0.0), vec4<f32>(-1e9, -1e9, 1e9, 1e9));
+    var out = St(0u, false, false, false, false, st_identity(), vec4<f32>(1.0, 1.0, 0.0, 0.0), vec4<f32>(-1e9, -1e9, 1e9, 1e9));
     // 绘制模式（视图统一变量的 `_pad`）：0 普通（热集合算高亮）；1 层缓存的底图（热集合不算高亮，
     // 只取决于其余状态，悬停移动不用重画整层）；2 覆盖层（只画热集合里的图元，按高亮；其余实例，
     // 包括坐标轴这类不属于图元的实例，都剔除）。
-    let mode = u32(view._pad + 0.5);
+    // `_pad` 的 bit2 是"尺寸随视图缩放"（view.wgsl `size_k`），不属于模式。
+    let mode = u32(view._pad + 0.5) & 3u;
     if mode == 2u {
         out.state = 5u;
     }
@@ -120,6 +123,7 @@ fn st_of(index: u32) -> St {
     let slot = st_slots[slot_i];
     if slot.zoom != 0u {
         out.zoom = true;
+        out.move_all = slot.zoom == 2u;
         out.window = slot.window;
         out.plot = slot.plot;
     }
@@ -130,6 +134,29 @@ fn st_of(index: u32) -> St {
     }
     let fb = (st_dyn[(id - 1u) >> 2u] >> (((id - 1u) & 3u) * 8u)) & 255u;
     var s = 0u;
+    // 逐元素模式（全局 bit3，图示画家用；图表不设）：G6 里一个元素被选中时别的元素仍可以被悬停激活，
+    // 所以不能用"有选中就只看选中"的全局规则。字节 bit2 = 隐藏（拖动 / 折叠中的元素）。
+    // 优先级：隐藏 > 选中 > active（字节或热集合）> inactive（有激活集合时其余元素）> unselected（有选中时）。
+    if (st_g.flags & 8u) != 0u {
+        if (fb & 4u) != 0u {
+            out.state = 5u;
+            return out;
+        }
+        if (fb & 2u) != 0u {
+            s = 3u;
+        } else if (fb & 1u) != 0u || (hot && mode != 1u) {
+            s = 1u;
+        } else if (st_g.flags & 2u) != 0u {
+            s = 2u;
+        } else if (st_g.flags & 1u) != 0u {
+            s = 4u;
+        }
+        out.state = s;
+        if s != 0u {
+            out.style = slot.st[s - 1u];
+        }
+        return out;
+    }
     if (st_g.flags & 1u) != 0u {
         s = select(4u, 3u, (fb & 2u) != 0u);
     } else if (cw & 1u) != 0u {

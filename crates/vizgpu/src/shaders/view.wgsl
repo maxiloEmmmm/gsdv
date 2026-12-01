@@ -22,6 +22,15 @@ fn to_screen(p: vec2<f32>) -> vec2<f32> {
     return view.translate + p * view.scale;
 }
 
+// 尺寸系数：`_pad` 的 bit2（图示画家设）= 点半径、矩形圆角与描边宽、线段线宽随视图缩放（乘 scale.x）。
+// 为什么：图的节点、线宽是内容尺寸，放大时要跟着变大；图表的标记、线宽是屏幕尺寸，不设这一位（系数 1，结果不变）。
+fn size_k() -> f32 {
+    if (u32(view._pad + 0.5) & 4u) != 0u {
+        return view.scale.x;
+    }
+    return 1.0;
+}
+
 fn screen_to_clip(p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(
         2.0 * p.x / view.screen_points.x - 1.0,
