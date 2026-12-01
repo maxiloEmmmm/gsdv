@@ -61,10 +61,24 @@ const BUNDLED_SKILLS: [BundledSkill; 4] = [
     },
     BundledSkill {
         name: "gsdv-wf-view",
-        files: &[(
-            "SKILL.md",
-            include_str!("../../assets/skills/gsdv-wf-view/SKILL.md"),
-        )],
+        files: &[
+            (
+                "SKILL.md",
+                include_str!("../../assets/skills/gsdv-wf-view/SKILL.md"),
+            ),
+            (
+                "n.md",
+                include_str!("../../assets/skills/gsdv-wf-view/n.md"),
+            ),
+            (
+                "m.md",
+                include_str!("../../assets/skills/gsdv-wf-view/m.md"),
+            ),
+            (
+                "k.md",
+                include_str!("../../assets/skills/gsdv-wf-view/k.md"),
+            ),
+        ],
     },
     BundledSkill {
         name: "gsdv-chart",

@@ -695,6 +695,7 @@ impl GsdvGuiApp {
             }
             AppEvent::NmkSocketReady => {
                 self.nmk_socket_ready = true;
+                self.start_nmk_guards();
                 self.enter_nmk_workspace();
             }
             AppEvent::NmkCanvas(path, action) => self.nmk_canvas_action(&path, action),
@@ -710,6 +711,15 @@ impl GsdvGuiApp {
             AppEvent::NmkTerminalError(path, id, generation, error) => {
                 self.nmk_terminal_error(&path, &id, generation, error)
             }
+            AppEvent::NmkFlush(path, agent) => self.nmk_flush(&path, &agent),
+            AppEvent::NmkDelivered(path, agent, generation, entries, result) => {
+                self.nmk_delivered(&path, &agent, generation, entries, result)
+            }
+            AppEvent::NmkTick(report) => self.nmk_tick(report),
+            AppEvent::NmkWorktreeReady(path, worker, result) => {
+                self.nmk_worktree_ready(&path, &worker, result)
+            }
+            AppEvent::NmkMerged(path, job, result) => self.nmk_merged(&path, job, result),
 
             AppEvent::NmkRequest(request, reply) => {
                 self.reply_to_nmk_request(request, reply);

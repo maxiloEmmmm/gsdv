@@ -25,7 +25,8 @@ pub(crate) struct Request {
     pub command: Command,
 }
 
-/// Operations accepted by the workspace registry. Example: one Submit creates one change.
+/// Operations accepted by the workspace registry, grouped by the role allowed to call them.
+/// Example: one Submit from N creates one change; one Dispatch from M assigns one K.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
@@ -43,171 +44,172 @@ pub(crate) enum Command {
         /// True after a prompt or tool activity, false on Stop or SessionEnd.
         busy: bool,
     },
-    /// List identities and current task information visible to the caller.
-    List,
-    /// Stop the workspace after a shared execution environment fails.
-    ReportEnvironmentFailure {
-        /// Fault and the last completed operation, reported by K or M.
+    /// Any role: read the caller's own slice of the ledger. Limited to 3 calls per turn.
+    Show {
+        /// Narrow the view to one change, e.g. c4.
+        #[serde(default)]
+        change_id: Option<String>,
+    },
+    /// K or M: stop the whole workspace because the shared environment failed.
+    Halt {
+        /// Fault and the last completed operation.
         reason: String,
     },
-    /// Deliver a message along a permitted relationship.
-    Send {
-        /// Recipient's stable agent id.
-        target: String,
-        /// Message to deliver.
-        text: String,
-    },
-    /// Submit work from a requirement to its assigned manager.
+    /// N: open a change for this node or one of its descendants.
     Submit {
         /// Development, smoke, or research.
         kind: NmkTaskKind,
-        /// Change description from the source requirement.
+        /// What to do, referring to the already-written document.
         text: String,
+        /// Descendant leaf the work is about, when a parent N submits for it.
+        #[serde(default)]
+        node: Option<String>,
     },
-    /// Report an edit to the source document for an open change.
+    /// N: report a document edit for an open change; starts a new plan.
     Amend {
         /// Existing change owned by the source N.
         change_id: String,
-        /// What changed in the document and how it affects acceptance.
+        /// What changed in the document and how acceptance changes.
         text: String,
     },
-    /// Allocate a new independent worker owned by the calling manager.
-    CreateK {
-        /// Human-readable worker name, when supplied.
-        label: Option<String>,
-        /// Explicit agent provider, or the workspace default.
-        provider: Option<AgentKind>,
-    },
-    /// Rename a worker owned by the calling manager.
-    RenameK {
-        /// Stable identity whose work and conversation history are retained.
-        worker: String,
-        /// Human-readable name for the next assignment.
-        label: String,
-    },
-    /// Stop and hide a worker that has no unfinished assignment.
-    ParkK {
-        /// Stable identity retained for a future dispatch.
-        worker: String,
-    },
-    /// Assign a particular change to a worker, optionally with a narrower task.
-    Dispatch {
-        /// Stable change identifier.
-        change_id: String,
-        /// Target worker's agent id.
-        worker: String,
-        /// Optional instructions for this assignment.
-        text: Option<String>,
-        /// Plan read by the manager before dispatching amended work.
-        #[serde(default)]
-        plan: Option<u64>,
-    },
-    /// Wake the assigned worker to continue its unfinished assignment.
-    ResumeWork {
-        /// Stable identifier of the manager's existing change.
-        change_id: String,
-        /// Worker already assigned to that change.
-        worker: String,
-    },
-    /// Record that an agent's work needs an accepted change from another requirement.
-    WaitForChange {
-        /// Change containing the blocked work.
-        change_id: String,
-        /// Change that will unblock this work once accepted.
-        blocker: String,
-        /// Assigned worker, or the manager's own work when omitted.
-        worker: Option<String>,
-    },
-    /// Schedule an assigned worker for an exclusive resource.
-    ReserveResource {
-        /// Workspace-local resource name, e.g. desktop.
-        resource: String,
-        /// Change for which the worker needs the resource.
-        change_id: String,
-        /// Worker assigned by the calling manager.
-        worker: String,
-    },
-    /// Hand off a resource after its current user has finished.
-    ReleaseResource {
-        /// Workspace-local resource name.
-        resource: String,
-        /// Exact reservation ID from the grant.
-        grant: String,
-    },
-    /// Report an assigned worker's result to the manager.
-    Result {
-        /// Change associated with the assignment.
-        change_id: String,
-        /// Work result for the manager.
-        text: String,
-        /// Assignment version echoed by the worker when reporting amended work.
-        #[serde(default)]
-        plan: Option<u64>,
-    },
-    /// Record an interim checkpoint from a worker without asking M to review.
-    Progress {
-        /// Assignment receiving the checkpoint.
-        change_id: String,
-        /// Current evidence or status from the worker.
-        text: String,
-        /// Current assignment plan.
-        plan: u64,
-    },
-    /// Submit the manager's completed change to the originating requirement for human acceptance.
-    ReadyForReview {
-        /// Change being offered for review.
-        change_id: String,
-        /// Changes and verification evidence for the reviewer.
-        summary: String,
-        /// Plan checked by the manager before publishing amended work.
-        #[serde(default)]
-        plan: Option<u64>,
-    },
-    /// Apply the user's acceptance in the originating requirement's conversation.
+    /// N: accept a delivered round after the user approves it.
     Accept {
         /// Change reviewed by the user.
         change_id: String,
-        /// Specific delivery round shown to the user.
+        /// Delivery round shown to the user.
         round: u64,
     },
-    /// Return a particular delivery to its manager with the user's feedback.
+    /// N: return a delivered round with the user's feedback; gsdv redispatches.
     Return {
         /// Change reviewed by the user.
         change_id: String,
-        /// Specific delivery round shown to the user.
+        /// Delivery round shown to the user.
         round: u64,
-        /// Changes the user requested.
+        /// The user's feedback, forwarded verbatim to the worker.
         feedback: String,
     },
-    /// Raise a decision for the requirement owning this change.
-    Ask {
-        /// Change whose source requirement makes the decision.
-        change_id: String,
-        /// Question for the decision owner.
-        question: String,
-    },
-    /// Ask the assigned change's source N about behavior local to that requirement.
-    AskSource {
-        /// Change whose source requirement may answer.
-        change_id: String,
-        /// Question for the source requirement.
-        question: String,
-        /// Current assignment plan read by the worker.
-        plan: u64,
-    },
-    /// Return a decision answer through its coordinating manager.
+    /// N answers a decision (d*), M answers a worker question (q*).
     Answer {
-        /// Stable decision identifier.
-        decision_id: String,
-        /// Answer for the original requester.
+        /// Decision or question ID.
+        id: String,
+        /// The answer.
         text: String,
     },
-    /// Let the issuing manager retire an obsolete decision.
+    /// M: assign work to a K. Without `to`, gsdv picks the K deterministically.
+    Dispatch {
+        /// Change to work on.
+        change_id: String,
+        /// Concrete work package for this K.
+        text: String,
+        /// Plan read from the digest; a stale plan is rejected.
+        plan: u64,
+        /// Explicit worker, or `None` for gsdv's pick.
+        #[serde(default)]
+        to: Option<String>,
+        /// Card name for the worker, e.g. "search smoke".
+        #[serde(default)]
+        label: Option<String>,
+        /// Provider for a newly created worker.
+        #[serde(default)]
+        provider: Option<AgentKind>,
+        /// Exclusive resource the work needs, e.g. desktop; gsdv queues it.
+        #[serde(default)]
+        needs: Option<String>,
+    },
+    /// M: hand the current plan's results to the source N for acceptance.
+    Review {
+        /// Change being offered.
+        change_id: String,
+        /// Summary and evidence for the user.
+        summary: String,
+        /// Plan checked by M.
+        plan: u64,
+    },
+    /// M: ask the source N (and its user) for a decision the documents do not settle.
+    Escalate {
+        /// Change the decision belongs to.
+        change_id: String,
+        /// Impact, options and recommendation.
+        question: String,
+    },
+    /// M: retire a decision that no longer needs an answer.
     Withdraw {
-        /// Stable decision identifier.
+        /// Decision ID.
         decision_id: String,
-        /// Why the question no longer needs a user answer.
+        /// Why it is obsolete.
         reason: String,
+    },
+    /// M: be woken by the next worker result on this change; the turn should end afterwards.
+    Await {
+        /// Change to watch.
+        change_id: String,
+    },
+    /// M: record that work waits for another requirement's change to be accepted.
+    Block {
+        /// Change containing the blocked work.
+        change_id: String,
+        /// Change that unblocks it once accepted.
+        blocker: String,
+        /// Blocked worker, or M's own work when omitted.
+        #[serde(default)]
+        worker: Option<String>,
+    },
+    /// M -> own K, or K -> peer K: a note copied to the ledger; M is not woken.
+    Tell {
+        /// Receiving K.
+        to: String,
+        /// Note text.
+        text: String,
+        /// Change the note is about.
+        #[serde(default)]
+        change_id: Option<String>,
+    },
+    /// K: save a checkpoint silently.
+    Progress {
+        /// Assignment's change.
+        change_id: String,
+        /// Evidence or status.
+        text: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K: deliver the assignment; with a complete evidence checklist a lone K goes to review directly.
+    Result {
+        /// Assignment's change.
+        change_id: String,
+        /// What was done and how to use it.
+        text: String,
+        /// Current plan.
+        plan: u64,
+        /// Markdown checklist, e.g. "- [x] cargo test passes".
+        #[serde(default)]
+        evidence: Option<String>,
+    },
+    /// K: ask M an execution question.
+    Ask {
+        /// Assignment's change.
+        change_id: String,
+        /// Question with options and recommendation.
+        question: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K: ask the source N a requirement-only question (see the ask-n condition).
+    AskN {
+        /// Assignment's change.
+        change_id: String,
+        /// Question with current behavior, options and recommendation.
+        question: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K (holder) or M: hand an exclusive resource to the next queued K.
+    Release {
+        /// Resource name, e.g. desktop.
+        resource: String,
+        /// M only: the holder being released on its behalf.
+        #[serde(default)]
+        holder: Option<String>,
     },
 }
 
@@ -215,34 +217,39 @@ pub(crate) enum Command {
 pub(crate) type Reply = std::result::Result<Value, String>;
 
 const HELP: &str = "\
-gsdv nmk list
-gsdv nmk report-environment-failure REASON
-gsdv nmk send TARGET TEXT
-gsdv nmk submit development|smoke|research TEXT
-gsdv nmk amend CHANGE TEXT
-gsdv nmk create-k [--label NAME] [--provider codex|claude]
-gsdv nmk rename-k WORKER NAME
-gsdv nmk park-k WORKER
-gsdv nmk dispatch CHANGE WORKER [TEXT] [--plan PLAN]
-gsdv nmk resume-work CHANGE WORKER
-gsdv nmk wait-for-change CHANGE BLOCKER [WORKER]
-gsdv nmk reserve-resource RESOURCE CHANGE WORKER
-gsdv nmk release-resource RESOURCE GRANT
-gsdv nmk result CHANGE TEXT [--plan PLAN]
-gsdv nmk progress CHANGE TEXT --plan PLAN
-gsdv nmk ready-for-review CHANGE SUMMARY [--plan PLAN]
-gsdv nmk accept CHANGE ROUND
-gsdv nmk return CHANGE ROUND FEEDBACK
-gsdv nmk ask CHANGE QUESTION
-gsdv nmk ask-n CHANGE QUESTION --plan PLAN
-gsdv nmk answer DECISION_OR_QUESTION TEXT
-gsdv nmk withdraw DECISION REASON
+Any role:
+  gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
+N (requirement):
+  gsdv nmk submit development|smoke|research TEXT [--node NODE]
+  gsdv nmk amend CHANGE TEXT
+  gsdv nmk accept CHANGE ROUND
+  gsdv nmk return CHANGE ROUND FEEDBACK
+  gsdv nmk answer DECISION TEXT
+M (manager):
+  gsdv nmk dispatch CHANGE TEXT --plan PLAN [--to K] [--label NAME] [--provider codex|claude] [--needs desktop]
+  gsdv nmk review CHANGE SUMMARY --plan PLAN
+  gsdv nmk escalate CHANGE QUESTION
+  gsdv nmk answer QUESTION TEXT
+  gsdv nmk withdraw DECISION REASON
+  gsdv nmk await CHANGE
+  gsdv nmk block CHANGE BLOCKER [--worker K]
+  gsdv nmk tell K TEXT [--change CHANGE]
+K (worker):
+  gsdv nmk progress CHANGE TEXT --plan PLAN
+  gsdv nmk result CHANGE TEXT --plan PLAN [--evidence CHECKLIST]
+  gsdv nmk ask CHANGE QUESTION --plan PLAN
+  gsdv nmk ask-n CHANGE QUESTION --plan PLAN
+  gsdv nmk tell K TEXT [--change CHANGE]
+  gsdv nmk release RESOURCE
+K or M:
+  gsdv nmk halt REASON
+  gsdv nmk release RESOURCE --holder K          (M only)
 
 Run inside a gsdv-managed N, M or K. Quote each message as one argument.
 Successful commands print one JSON value. Errors go to stderr.
 ";
 
-/// CLI entry point. Example: gsdv nmk list prints the authorized workspace's registry.
+/// CLI entry point. Example: gsdv nmk show prints the caller's slice of the ledger.
 pub(crate) fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
     let args: Vec<_> = args.into_iter().collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
@@ -262,11 +269,41 @@ pub(crate) fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
     }
 }
 
-/// Parse one action. Example: dispatch c-1 k-1 "exercise IME" retains the worker instructions.
+/// Split `--flag value` pairs off the end, e.g. ["--plan","2","--to","k3"] -> {plan:2, to:k3}.
+fn flags<'a>(
+    args: &[&'a str],
+    allowed: &[&str],
+) -> Result<std::collections::BTreeMap<&'a str, &'a str>> {
+    let mut out = std::collections::BTreeMap::new();
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, value] if allowed.contains(flag) && !out.contains_key(flag) => {
+                out.insert(*flag, *value);
+            }
+            _ => bail!(
+                "unexpected arguments {pair:?}; allowed flags: {}",
+                allowed.join(", ")
+            ),
+        }
+    }
+    Ok(out)
+}
+
+/// Read a required `--plan`, e.g. {"--plan": "2"} -> 2.
+fn plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<u64> {
+    flags
+        .get("--plan")
+        .context("--plan PLAN is required; copy it from the message")?
+        .parse()
+        .context("expected an unsigned plan")
+}
+
+/// Parse one action. Example: dispatch c1 "verify IME" --plan 0 -> Dispatch.
 fn parse(args: &[&str]) -> Result<Command> {
     if args.iter().any(|arg| arg.trim().is_empty()) {
         bail!("arguments must contain text");
     }
+    let text = |value: &str| value.to_owned();
     Ok(match args {
         // The native Codex shell injects the thread it actually opened, after directory trust.
         // Reading that id here also works on a new idle thread before any model turn.
@@ -275,126 +312,110 @@ fn parse(args: &[&str]) -> Result<Command> {
             session_id: std::env::var("CODEX_THREAD_ID").context("missing Codex thread id")?,
             inbox: None,
         },
-        ["list"] => Command::List,
-        ["report-environment-failure", reason] => Command::ReportEnvironmentFailure {
-            reason: (*reason).into(),
+        ["show"] => Command::Show { change_id: None },
+        ["show", change] => Command::Show {
+            change_id: Some(text(change)),
         },
-        ["send", target, text] => Command::Send {
-            target: (*target).into(),
-            text: (*text).into(),
+        ["halt", reason] => Command::Halt {
+            reason: text(reason),
         },
-        ["submit", kind, text] => Command::Submit {
-            kind: serde_json::from_value(Value::from(*kind))
-                .context("expected development, smoke or research")?,
-            text: (*text).into(),
-        },
-        ["amend", change_id, text] => Command::Amend {
-            change_id: (*change_id).into(),
-            text: (*text).into(),
-        },
-        ["create-k", flags @ ..] => {
-            let mut label = None;
-            let mut provider = None;
-            for flag in flags.chunks(2) {
-                match flag {
-                    ["--label", name] if label.is_none() => label = Some((*name).to_owned()),
-                    ["--provider", name] if provider.is_none() => provider = Some(name.parse()?),
-                    _ => bail!("expected create-k [--label NAME] [--provider codex|claude]"),
-                }
+        ["submit", kind, body, rest @ ..] => {
+            let flags = flags(rest, &["--node"])?;
+            Command::Submit {
+                kind: serde_json::from_value(Value::from(*kind))
+                    .context("expected development, smoke or research")?,
+                text: text(body),
+                node: flags.get("--node").map(|node| text(node)),
             }
-            Command::CreateK { label, provider }
         }
-        ["rename-k", worker, label] => Command::RenameK {
-            worker: (*worker).into(),
-            label: (*label).into(),
+        ["amend", change, body] => Command::Amend {
+            change_id: text(change),
+            text: text(body),
         },
-        ["park-k", worker] => Command::ParkK {
-            worker: (*worker).into(),
+        ["accept", change, round] => Command::Accept {
+            change_id: text(change),
+            round: round.parse().context("expected an unsigned review round")?,
         },
-        ["dispatch", change_id, worker, rest @ ..] => {
-            let (text, plan_args) = match rest {
-                [text, flags @ ..] if *text != "--plan" => (Some((*text).into()), flags),
-                _ => (None, rest),
-            };
+        ["return", change, round, feedback] => Command::Return {
+            change_id: text(change),
+            round: round.parse().context("expected an unsigned review round")?,
+            feedback: text(feedback),
+        },
+        ["answer", id, body] => Command::Answer {
+            id: text(id),
+            text: text(body),
+        },
+        ["dispatch", change, body, rest @ ..] => {
+            let flags = flags(
+                rest,
+                &["--plan", "--to", "--label", "--provider", "--needs"],
+            )?;
             Command::Dispatch {
-                change_id: (*change_id).into(),
-                worker: (*worker).into(),
-                text,
-                plan: parse_plan(plan_args)?,
+                change_id: text(change),
+                text: text(body),
+                plan: plan(&flags)?,
+                to: flags.get("--to").map(|v| text(v)),
+                label: flags.get("--label").map(|v| text(v)),
+                provider: flags.get("--provider").map(|v| v.parse()).transpose()?,
+                needs: flags.get("--needs").map(|v| text(v)),
             }
         }
-        ["resume-work", change_id, worker] => Command::ResumeWork {
-            change_id: (*change_id).into(),
-            worker: (*worker).into(),
+        ["review", change, summary, rest @ ..] => Command::Review {
+            change_id: text(change),
+            summary: text(summary),
+            plan: plan(&flags(rest, &["--plan"])?)?,
         },
-        ["wait-for-change", change_id, blocker, worker @ ..] if worker.len() <= 1 => {
-            Command::WaitForChange {
-                change_id: (*change_id).into(),
-                blocker: (*blocker).into(),
-                worker: worker.first().map(|worker| (*worker).to_owned()),
+        ["escalate", change, question] => Command::Escalate {
+            change_id: text(change),
+            question: text(question),
+        },
+        ["withdraw", decision, reason] => Command::Withdraw {
+            decision_id: text(decision),
+            reason: text(reason),
+        },
+        ["await", change] => Command::Await {
+            change_id: text(change),
+        },
+        ["block", change, blocker, rest @ ..] => Command::Block {
+            change_id: text(change),
+            blocker: text(blocker),
+            worker: flags(rest, &["--worker"])?.get("--worker").map(|v| text(v)),
+        },
+        ["tell", to, body, rest @ ..] => Command::Tell {
+            to: text(to),
+            text: text(body),
+            change_id: flags(rest, &["--change"])?.get("--change").map(|v| text(v)),
+        },
+        ["progress", change, body, rest @ ..] => Command::Progress {
+            change_id: text(change),
+            text: text(body),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        ["result", change, body, rest @ ..] => {
+            let flags = flags(rest, &["--plan", "--evidence"])?;
+            Command::Result {
+                change_id: text(change),
+                text: text(body),
+                plan: plan(&flags)?,
+                evidence: flags.get("--evidence").map(|v| text(v)),
             }
         }
-        ["reserve-resource", resource, change_id, worker] => Command::ReserveResource {
-            resource: (*resource).into(),
-            change_id: (*change_id).into(),
-            worker: (*worker).into(),
+        ["ask", change, question, rest @ ..] => Command::Ask {
+            change_id: text(change),
+            question: text(question),
+            plan: plan(&flags(rest, &["--plan"])?)?,
         },
-        ["release-resource", resource, grant] => Command::ReleaseResource {
-            resource: (*resource).into(),
-            grant: (*grant).into(),
+        ["ask-n", change, question, rest @ ..] => Command::AskN {
+            change_id: text(change),
+            question: text(question),
+            plan: plan(&flags(rest, &["--plan"])?)?,
         },
-        ["result", change_id, text, rest @ ..] => Command::Result {
-            change_id: (*change_id).into(),
-            text: (*text).into(),
-            plan: parse_plan(rest)?,
-        },
-        ["progress", change_id, text, "--plan", plan] => Command::Progress {
-            change_id: (*change_id).into(),
-            text: (*text).into(),
-            plan: plan.parse().context("expected an unsigned plan")?,
-        },
-        ["ready-for-review", change_id, summary, rest @ ..] => Command::ReadyForReview {
-            change_id: (*change_id).into(),
-            summary: (*summary).into(),
-            plan: parse_plan(rest)?,
-        },
-        ["accept", change_id, round] => Command::Accept {
-            change_id: (*change_id).into(),
-            round: round.parse().context("expected an unsigned review round")?,
-        },
-        ["return", change_id, round, feedback] => Command::Return {
-            change_id: (*change_id).into(),
-            round: round.parse().context("expected an unsigned review round")?,
-            feedback: (*feedback).into(),
-        },
-        ["ask", change_id, question] => Command::Ask {
-            change_id: (*change_id).into(),
-            question: (*question).into(),
-        },
-        ["ask-n", change_id, question, "--plan", plan] => Command::AskSource {
-            change_id: (*change_id).into(),
-            question: (*question).into(),
-            plan: plan.parse().context("expected an unsigned plan")?,
-        },
-        ["answer", decision_id, text] => Command::Answer {
-            decision_id: (*decision_id).into(),
-            text: (*text).into(),
-        },
-        ["withdraw", decision_id, reason] => Command::Withdraw {
-            decision_id: (*decision_id).into(),
-            reason: (*reason).into(),
+        ["release", resource, rest @ ..] => Command::Release {
+            resource: text(resource),
+            holder: flags(rest, &["--holder"])?.get("--holder").map(|v| text(v)),
         },
         _ => bail!("{HELP}"),
     })
-}
-
-/// Parse the optional version attached to evidence, e.g. --plan 4 -> Some(4).
-fn parse_plan(args: &[&str]) -> Result<Option<u64>> {
-    match args {
-        [] => Ok(None),
-        ["--plan", value] => Ok(Some(value.parse().context("expected an unsigned plan")?)),
-        _ => bail!("expected an optional --plan PLAN"),
-    }
 }
 
 /// Send a single RPC using the host-injected identity. Example: a rejected dispatch exits with the drain's error.

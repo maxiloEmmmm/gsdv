@@ -13,32 +13,12 @@ use tokio::{
     task::JoinHandle,
 };
 
-/// Select which queued inputs gsdv can retire, e.g. c2 after its initial dispatch.
-pub(crate) enum QueueCleanup {
-    /// Reset a manager before recovery from the workspace ledger.
-    ManagerRecovery,
-    /// Drop previous workflow inputs from a parked worker's session.
-    ParkedWorker,
-    /// Drop the standalone initial request after the manager dispatched plan zero.
-    DispatchedChange {
-        /// Workspace change ID.
-        change: String,
-        /// Originating requirement ID.
-        source: String,
-        /// Original request recorded in the workspace ledger.
-        text: String,
-    },
-}
-
-/// Reminder attached to collaborative inputs, e.g. a workspace change wakes M for one pass.
-const MANAGER_TURN_HINT: &str = "\n\nUse one current registry snapshot to handle these events. Resolve and dispatch everything actionable before checking individual reports. A waiting result, approval, or resource ends your turn. The corresponding notification starts the next turn.";
-
-/// Clear matching provider inputs, e.g. retire c2 without removing its later amendment.
+/// Drop every gsdv envelope still queued in a Codex thread, keeping user input.
+/// Example: 64 old "[NMK …]" messages + 1 typed prompt -> only the typed prompt remains.
 pub(crate) async fn clear_codex_queue(
     cwd: &Path,
     env: &HashMap<String, String>,
     thread: &str,
-    cleanup: QueueCleanup,
 ) -> anyhow::Result<()> {
     let mut server = Command::new("codex")
         .args(["app-server", "--listen", "stdio://"])
@@ -65,104 +45,57 @@ pub(crate) async fn clear_codex_queue(
     input.write_all(b"{\"method\":\"initialized\"}\n").await?;
 
     let mut request_id = 2;
+    let mut cursor = None::<String>;
+    let mut stale_ids = Vec::new();
+    // Scan every page before deleting from the same queue.
     loop {
-        let mut cursor = None::<String>;
-        let mut stale_ids = Vec::new();
-        loop {
-            let page = call_codex_server(
-                &mut input,
-                &mut output,
-                request_id,
-                "thread/queue/list",
-                serde_json::json!({"threadId": thread, "limit": 100, "cursor": cursor}),
-            )
-            .await?;
-            request_id += 1;
-            let rows = page["data"]
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("Codex returned no queue data"))?;
-            for row in rows.iter().filter(|row| cleanup.matches(row)) {
-                let id = row["id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("Codex queue entry has no ID"))?;
-                stale_ids.push(id.to_owned());
-            }
-            // In selective mode, scan every page before deleting from the same queue.
-            cursor = page["nextCursor"].as_str().map(str::to_owned);
-            if matches!(&cleanup, QueueCleanup::ManagerRecovery) || cursor.is_none() {
-                break;
-            }
+        let page = call_codex_server(
+            &mut input,
+            &mut output,
+            request_id,
+            "thread/queue/list",
+            serde_json::json!({"threadId": thread, "limit": 100, "cursor": cursor}),
+        )
+        .await?;
+        request_id += 1;
+        let rows = page["data"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Codex returned no queue data"))?;
+        for row in rows.iter().filter(|row| workflow_input(row)) {
+            let id = row["id"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Codex queue entry has no ID"))?;
+            stale_ids.push(id.to_owned());
         }
-        if stale_ids.is_empty() {
-            return Ok(());
-        }
-        for id in stale_ids {
-            call_codex_server(
-                &mut input,
-                &mut output,
-                request_id,
-                "thread/queue/delete",
-                serde_json::json!({"threadId": thread, "queuedSubmissionId": id}),
-            )
-            .await?;
-            request_id += 1;
-        }
-        if matches!(&cleanup, QueueCleanup::DispatchedChange { .. }) {
-            // During a live M turn the provider can also consume queue items. Retire only
-            // the IDs already inspected and leave later submissions for their own dispatch.
-            return Ok(());
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
         }
     }
-}
-
-impl QueueCleanup {
-    /// Identify a removable submission, e.g. a queued c2 amendment is kept after c2 dispatch.
-    fn matches(&self, row: &serde_json::Value) -> bool {
-        match self {
-            Self::ManagerRecovery => true,
-            Self::ParkedWorker => worker_workflow_input(row),
-            Self::DispatchedChange {
-                change,
-                source,
-                text,
-            } => {
-                let Some([item]) = row["input"].as_array().map(Vec::as_slice) else {
-                    return false;
-                };
-                item["type"] == "text"
-                    && item["text"].as_str().is_some_and(|input| {
-                        input.split_once('\n').is_some_and(|(header, body)| {
-                            header.starts_with(&format!("[NMK change {change} from {source}; "))
-                                && header.ends_with(']')
-                                && body.strip_suffix(MANAGER_TURN_HINT) == Some(text.as_str())
-                        })
-                    })
-            }
-        }
+    for id in stale_ids {
+        call_codex_server(
+            &mut input,
+            &mut output,
+            request_id,
+            "thread/queue/delete",
+            serde_json::json!({"threadId": thread, "queuedSubmissionId": id}),
+        )
+        .await?;
+        request_id += 1;
     }
+    Ok(())
 }
 
-/// Recognize the single-text messages gsdv queues to a worker. Example: an NMK assignment
-/// envelope matches, while text followed by an image is ordinary provider input.
-fn worker_workflow_input(row: &serde_json::Value) -> bool {
+/// Recognize a single-text message gsdv queued. Example: "[NMK digest for k2 · 1 events]\n…"
+/// matches, while text followed by an image is ordinary provider input.
+fn workflow_input(row: &serde_json::Value) -> bool {
     let Some([item]) = row["input"].as_array().map(Vec::as_slice) else {
         return false;
     };
     let Some((header, _)) = item["text"].as_str().and_then(|text| text.split_once('\n')) else {
         return false;
     };
-    item["type"] == "text"
-        && header.ends_with(']')
-        && [
-            "[NMK assignment ",
-            "[NMK resume ",
-            "[NMK message from ",
-            "[NMK resource ",
-            "[NMK execution answer ",
-            "[NMK answer ",
-        ]
-        .iter()
-        .any(|prefix| header.starts_with(*prefix))
+    item["type"] == "text" && header.starts_with("[NMK ") && header.ends_with(']')
 }
 
 /// Request a Codex app-server operation, ignoring unrelated notifications.
@@ -211,24 +144,14 @@ impl DeliveryReceipt {
             .clone()
             .expect("waited for delivery result")
     }
-
-    /// Check whether this assignment needs another delivery, e.g. a provider rejected it.
-    pub(crate) fn failed(&self) -> bool {
-        match self.0.borrow().as_ref() {
-            Some(result) => result.is_err(),
-            None => self.0.has_changed().is_err(),
-        }
-    }
 }
 
-/// A message waiting for the native provider, e.g. an assignment sent during SessionStart.
+/// A message waiting for the native provider, e.g. a digest handed over after SessionStart.
 struct PendingDelivery {
     /// Text passed verbatim to the provider.
     text: String,
     /// Completion channel for this message.
     reply: watch::Sender<Option<Result<(), String>>>,
-    /// Startup may outlast an ordinary peer request. Keep recovery until registration or exit.
-    startup_recovery: bool,
 }
 
 /// Rejection shared by the command handler and transport while workspace persistence is unavailable.
@@ -244,8 +167,9 @@ pub(crate) enum NativeAddress {
 }
 
 /// Scope the queue to one live process generation, e.g. reopening a node creates a fresh queue.
+/// Batching and dedupe live in the app mailbox; this only hands one text to the provider.
 pub(crate) struct NativeDelivery {
-    /// Ordered incoming peer messages, including those sent before the session is ready.
+    /// Ordered outgoing digests, including those sent before the session is ready.
     messages: mpsc::UnboundedSender<PendingDelivery>,
     /// Latest provider endpoint for this process.
     address: watch::Sender<Option<Result<NativeAddress, String>>>,
@@ -253,56 +177,23 @@ pub(crate) struct NativeDelivery {
     worker: JoinHandle<()>,
 }
 impl NativeDelivery {
-    /// Start an idle queue, e.g. first dispatch while Codex is still starting.
+    /// Start an idle queue, e.g. first digest while Codex is still starting.
     pub(crate) fn spawn(
         handle: &Handle,
         cwd: PathBuf,
         env: HashMap<String, String>,
         paused: watch::Receiver<bool>,
-        manager: bool,
         on_error: impl Fn(String) + Send + 'static,
     ) -> Self {
         let (messages, mut incoming) = mpsc::unbounded_channel::<PendingDelivery>();
         let (address, mut registered) =
             watch::channel::<Option<Result<NativeAddress, String>>>(None);
         let worker = handle.spawn(async move {
-            let mut deferred = None;
-            loop {
-                let message = match deferred.take() {
-                    Some(message) => message,
-                    None => match incoming.recv().await {
-                        Some(message) => message,
-                        None => break,
-                    },
-                };
-                let startup_recovery = message.startup_recovery;
-                let mut messages = vec![message];
-                let mut text = messages[0].text.clone();
-                if manager && !startup_recovery {
-                    // A burst of K results and N amendments needs one scheduling pass. Keep
-                    // each original envelope and its receipt so no decision is lost in the batch.
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                    while messages.len() < 16
-                        && let Ok(message) = incoming.try_recv()
-                    {
-                        if message.startup_recovery || text.len() + message.text.len() > 24 * 1024 {
-                            deferred = Some(message);
-                            break;
-                        }
-                        text.push_str("\n\n");
-                        text.push_str(&message.text);
-                        messages.push(message);
-                    }
-                    if messages.len() > 1 {
-                        // Live cleanup only recognizes standalone initial requests. A batch
-                        // can contain a newer amendment or result that still needs attention.
-                        text.insert_str(0, "[NMK batch]\n");
-                    }
-                    text.push_str(MANAGER_TURN_HINT);
-                }
+            while let Some(message) = incoming.recv().await {
+                let text = &message.text;
                 let deliver = async {
                     anyhow::ensure!(!*paused.borrow(), STORAGE_PAUSED);
-                    // SessionStart can race the first peer send. A new address wakes this worker.
+                    // The app flushes only after registration; this wait covers a re-register.
                     let destination = registered
                         .wait_for(Option::is_some)
                         .await?
@@ -310,31 +201,21 @@ impl NativeDelivery {
                         .expect("waited for node address")
                         .map_err(anyhow::Error::msg)?;
                     anyhow::ensure!(!*paused.borrow(), STORAGE_PAUSED);
-                    tokio::time::timeout(Duration::from_secs(15), async {
-                        match destination {
-                            NativeAddress::Codex(thread) => {
-                                queue_codex(&cwd, &env, &thread, &text).await
-                            }
-                            NativeAddress::Claude(socket) => post_claude(&socket, &text).await,
+                    match destination {
+                        NativeAddress::Codex(thread) => {
+                            queue_codex(&cwd, &env, &thread, text).await
                         }
-                    })
-                    .await?
+                        NativeAddress::Claude(socket) => post_claude(&socket, text).await,
+                    }
                 };
-                let result = if startup_recovery {
-                    // The launch owns this wait and aborts it on Stop, exit, or workspace close.
-                    deliver.await
-                } else {
-                    tokio::time::timeout(Duration::from_secs(15), deliver)
-                        .await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("provider confirmation timed out")))
-                }
-                .map_err(|error| format!("NMK delivery failed: {error:#}"));
+                let result = tokio::time::timeout(Duration::from_secs(15), deliver)
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("provider confirmation timed out")))
+                    .map_err(|error| format!("NMK delivery failed: {error:#}"));
                 if let Err(error) = &result {
                     on_error(error.clone());
                 }
-                for message in messages {
-                    message.reply.send_replace(Some(result.clone()));
-                }
+                message.reply.send_replace(Some(result));
             }
         });
         Self {
@@ -354,32 +235,14 @@ impl NativeDelivery {
         self.address.send_replace(Some(Err(reason)));
     }
 
-    /// Enqueue peer input without touching the PTY, e.g. assign work while the user types.
+    /// Hand one digest to the provider without touching the PTY, e.g. while the user types.
     pub(crate) fn send(&self, text: String) -> Result<DeliveryReceipt, String> {
-        self.send_pending(text, false)
-    }
-
-    /// Reserve the first manager turn through a slow provider launch. Example: register after 36s.
-    pub(crate) fn send_recovery(&self, text: String) -> Result<(), String> {
-        self.send_pending(text, true).map(|_| ())
-    }
-
-    /// Append one pending delivery. Example: normal send -> provider receipt.
-    fn send_pending(
-        &self,
-        text: String,
-        startup_recovery: bool,
-    ) -> Result<DeliveryReceipt, String> {
         if let Some(Err(reason)) = &*self.address.borrow() {
             return Err(reason.clone());
         }
         let (reply, receipt) = watch::channel(None);
         self.messages
-            .send(PendingDelivery {
-                text,
-                reply,
-                startup_recovery,
-            })
+            .send(PendingDelivery { text, reply })
             .map_err(|_| "NMK delivery worker stopped".to_owned())?;
         Ok(DeliveryReceipt(receipt))
     }

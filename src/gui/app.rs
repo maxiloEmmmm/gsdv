@@ -73,6 +73,12 @@ mod app_dialogs;
 mod app_nmk;
 #[path = "app_nmk_dispatch.rs"]
 mod app_nmk_dispatch;
+#[path = "app_nmk_guard.rs"]
+mod app_nmk_guard;
+#[path = "app_nmk_mailbox.rs"]
+mod app_nmk_mailbox;
+#[path = "app_nmk_merge.rs"]
+mod app_nmk_merge;
 #[path = "app_nmk_terminal_ui.rs"]
 mod app_nmk_terminal;
 
@@ -603,8 +609,12 @@ struct GsdvGuiApp {
     workspace_store_retry_at: Option<Instant>,
     /// Shared dispatch gate, e.g. a failed snapshot pauses all NMK peer delivery.
     workspace_store_paused: tokio::sync::watch::Sender<bool>,
-    /// Provider receipts collected during one socket command.
-    nmk_delivery_receipts: Option<Vec<crate::gui::nmk_native_delivery::DeliveryReceipt>>,
+    /// What the background NMK probe watches: workspaces for disk space, desktop lock.
+    nmk_tick_watch: tokio::sync::watch::Sender<crate::gui::nmk_guard::TickWatch>,
+    /// True while any NMK agent is busy; the guard holds `caffeinate` meanwhile.
+    nmk_awake: tokio::sync::watch::Sender<bool>,
+    /// Last screen-lock probe, `None` until a desktop queue asked for one.
+    nmk_screen_locked: Option<bool>,
     /// 最近一次检查可选截图请求文件的时间。
     last_screenshot_request_poll: Instant,
     /// 可选截图请求文件是否正在后台读取。
@@ -1126,7 +1136,9 @@ impl GsdvGuiApp {
             workspace_store_save_pending: false,
             workspace_store_retry_at: None,
             workspace_store_paused: tokio::sync::watch::channel(false).0,
-            nmk_delivery_receipts: None,
+            nmk_tick_watch: tokio::sync::watch::channel(Default::default()).0,
+            nmk_awake: tokio::sync::watch::channel(false).0,
+            nmk_screen_locked: None,
             last_screenshot_request_poll: Instant::now(),
             screenshot_request_read_in_flight: false,
             debug_input: std::collections::VecDeque::new(),
@@ -1860,6 +1872,26 @@ enum AppEvent {
     NmkTerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
     /// One routed peer message failed for this live provider.
     NmkTerminalError(PathBuf, String, u128, String),
+    /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
+    NmkFlush(PathBuf, String),
+    /// Provider confirmed or refused a digest for this agent generation.
+    NmkDelivered(
+        PathBuf,
+        String,
+        u128,
+        Vec<crate::gui::nmk_mailbox::MailEntry>,
+        Result<(), String>,
+    ),
+    /// Background probe: free disk per workspace and screen-lock state.
+    NmkTick(crate::gui::nmk_guard::TickReport),
+    /// A worker's private worktree is ready (or the workspace is not a git repo).
+    NmkWorktreeReady(PathBuf, String, app_nmk_merge::WorktreeReady),
+    /// One merge-queue job finished.
+    NmkMerged(
+        PathBuf,
+        crate::gui::nmk_model::NmkMergeJob,
+        app_nmk_merge::MergeDone,
+    ),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.
     NmkRequest(
         crate::gui::nmk_socket::Request,

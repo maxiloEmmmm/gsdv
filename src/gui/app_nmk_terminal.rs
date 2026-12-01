@@ -36,13 +36,13 @@ impl GsdvGuiApp {
 
     /// Apply an authenticated Claude turn signal. Example: Stop clears its busy marker.
     pub(in crate::gui::app) fn nmk_claude_activity(&mut self, path: &Path, id: &str, busy: bool) {
-        if let Some(node) = self
+        if self
             .nmk_views
-            .get_mut(path)
-            .and_then(|view| view.live.get_mut(id))
-            && node.kind == AgentKind::Claude
+            .get(path)
+            .and_then(|view| view.live.get(id))
+            .is_some_and(|node| node.kind == AgentKind::Claude)
         {
-            node.busy = busy;
+            self.nmk_set_busy(path, id, busy);
         }
     }
 
@@ -134,6 +134,8 @@ impl GsdvGuiApp {
         } else {
             live.input.push(input)
         }
+        // A human turn is new input, not a provider replay.
+        self.nmk_user_input(path, id);
     }
 
     /// Accept an asynchronous launch only if its node generation is still live. Example: close workspace while starting.
@@ -182,18 +184,22 @@ impl GsdvGuiApp {
         let Some(node) = view.live.get_mut(id).filter(|n| n.generation == generation) else {
             return;
         };
+        let mut busy = None;
         if let Some(host) = node.host.as_mut() {
             host.flush_node_input();
             if node.kind == AgentKind::Codex {
-                node.busy = host.codex_nmk_turn_running();
+                busy = Some(host.codex_nmk_turn_running());
             }
         }
         if let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) {
-            node.busy = false;
+            busy = Some(false);
             // Exit can precede SessionStart, for example when directory trust is declined.
             // Release pending peer deliveries so the failure is visible to the operator.
             node.delivery.unavailable(format!("Agent exited: {status}"));
             view.statuses.insert(id.to_owned(), status);
+        }
+        if let Some(busy) = busy {
+            self.nmk_set_busy(path, id, busy);
         }
     }
 
@@ -231,8 +237,8 @@ impl GsdvGuiApp {
     ) {
         let Some(node) = self
             .nmk_views
-            .get(path)
-            .and_then(|v| v.live.get(id))
+            .get_mut(path)
+            .and_then(|v| v.live.get_mut(id))
             .filter(|n| {
                 n.kind == kind
                     && n.token == token
@@ -251,7 +257,8 @@ impl GsdvGuiApp {
                 .map(|path| NativeAddress::Claude(path.to_owned())),
         };
         if let Some(address) = address {
-            node.delivery.register(address)
+            node.delivery.register(address);
+            node.registered = true;
         } else {
             node.delivery
                 .unavailable("Claude did not publish a session inbox".into());
@@ -262,5 +269,7 @@ impl GsdvGuiApp {
             ws.nmk.set_session(id, kind, session_id.to_owned());
             self.mark_workspace_store_dirty();
         }
+        // Held mail (the recovery summary, a first assignment) can go out now.
+        self.nmk_schedule_flush(path, id);
     }
 }

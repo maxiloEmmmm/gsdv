@@ -45,6 +45,8 @@ impl GsdvGuiApp {
                 config.stopped = false;
                 let state = &mut self.workspaces[index].nmk;
                 state.set_agent_config(id, config);
+                // An explicit user start is the only way to clear a tripped repeat breaker.
+                state.unhealthy.remove(id);
                 if matches!(action, Restart { resume: false }) {
                     state.clear_session(id, kind);
                 }

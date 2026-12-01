@@ -46,18 +46,15 @@ impl GsdvGuiApp {
         }
     }
 
-    /// Surface an explicit ENOSPC from the native provider, e.g. Codex SQLite FULL.
-    pub(super) fn pause_nmk_for_delivery_failure(&mut self, path: &Path, actor: &str, error: &str) {
-        let reason = error.to_ascii_lowercase();
-        if ![
-            "no space left on device",
-            "enospc",
-            "database or disk is full",
-            "disk quota exceeded",
-        ]
-        .iter()
-        .any(|needle| reason.contains(needle))
-        {
+    /// Pause on any write failure caused by a full disk: provider delivery, worktree or merge.
+    /// Example: Codex SQLite FULL, or git "No space left on device" -> workspace paused.
+    pub(in crate::gui::app) fn pause_nmk_for_delivery_failure(
+        &mut self,
+        path: &Path,
+        actor: &str,
+        error: &str,
+    ) {
+        if !crate::gui::nmk_guard::is_disk_full(error) {
             return;
         }
         let Some(index) = self

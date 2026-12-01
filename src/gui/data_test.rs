@@ -1027,13 +1027,13 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     assert_eq!(state.manager_for(&nested.id), "m1");
     assert!(
         state
-            .submit_change(parent, NmkTaskKind::Development, "Implement")
+            .submit_change(parent, None, NmkTaskKind::Development, "Implement")
             .is_err()
     );
     let manager = state.create_manager("Second").unwrap();
     state.assign_manager(&nested.id, &manager).unwrap();
     let change = state
-        .submit_change(nested, NmkTaskKind::Development, "Implement")
+        .submit_change(nested, None, NmkTaskKind::Development, "Implement")
         .unwrap();
     let worker = state.create_worker(&manager, "Worker").unwrap();
     assert!(state.dispatch("m1", &change, &worker, None).is_err());

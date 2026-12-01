@@ -1,0 +1,185 @@
+//! Periodic NMK upkeep from the background probe: disk floor, idle parking, desktop lock,
+//! retrying held mail and keeping the host awake while agents work.
+use super::*;
+use crate::gui::nmk_guard::{self, TickReport, TickWatch};
+use crate::gui::nmk_scheduler;
+
+/// Idle time before a K without work is parked, e.g. `GSDV_NMK_PARK_AFTER_SECS=60` -> 60 s.
+fn park_after() -> Duration {
+    Duration::from_secs(
+        std::env::var("GSDV_NMK_PARK_AFTER_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(20 * 60),
+    )
+}
+
+impl GsdvGuiApp {
+    /// Start the probe and the sleep guard once the agent socket is up.
+    pub(super) fn start_nmk_guards(&mut self) {
+        let tx = self.app_event_tx.clone();
+        let watch = self.nmk_tick_watch.subscribe();
+        self.background_runtime
+            .spawn(nmk_guard::run_ticks(watch, move |report| {
+                tx.send(AppEvent::NmkTick(report)).is_ok()
+            }));
+        self.background_runtime
+            .spawn(nmk_guard::hold_awake(self.nmk_awake.subscribe()));
+        self.nmk_publish_tick_watch();
+    }
+
+    /// Tell the probe what to watch, e.g. two NMK workspaces and a pending desktop queue.
+    pub(super) fn nmk_publish_tick_watch(&self) {
+        let watch = TickWatch {
+            paths: self
+                .workspaces
+                .iter()
+                .filter(|ws| ws.nmk.enabled)
+                .map(|ws| ws.path.clone())
+                .collect(),
+            probe_lock: self.workspaces.iter().any(|ws| {
+                ws.nmk
+                    .resources
+                    .get("desktop")
+                    .is_some_and(|q| !q.is_empty())
+            }),
+        };
+        self.nmk_tick_watch.send_if_modified(|current| {
+            let changed = *current != watch;
+            *current = watch;
+            changed
+        });
+    }
+
+    /// Hold `caffeinate` while any NMK agent is busy, e.g. k2 turn running -> awake.
+    pub(super) fn nmk_publish_awake(&self) {
+        let busy = self
+            .nmk_views
+            .values()
+            .any(|view| view.live.values().any(|live| live.busy));
+        self.nmk_awake.send_if_modified(|current| {
+            let changed = *current != busy;
+            *current = busy;
+            changed
+        });
+    }
+
+    /// Apply one probe report. Example: 900 MB free with a 3 GB floor -> workspace paused.
+    pub(super) fn nmk_tick(&mut self, report: TickReport) {
+        let floor = nmk_guard::min_free_bytes();
+        for (path, free) in report.free {
+            let Some(free) = free.filter(|free| *free < floor) else {
+                continue;
+            };
+            let Some(index) = self.workspaces.iter().position(|ws| ws.path == path) else {
+                continue;
+            };
+            if self.workspaces[index].nmk.environment_pause.is_none() {
+                let manager = self.workspaces[index]
+                    .nmk
+                    .managers
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| "m1".into());
+                let reason = format!(
+                    "Free disk space {} MB is below the {} MB floor. Free space, then confirm in M.",
+                    free / (1024 * 1024),
+                    floor / (1024 * 1024)
+                );
+                self.pause_nmk_environment(index, &manager, "disk guard", &reason);
+                self.push_toast(reason, theme::danger());
+            }
+        }
+        if report.locked.is_some() {
+            self.nmk_screen_locked = report.locked;
+        }
+        for index in 0..self.workspaces.len() {
+            let path = self.workspaces[index].path.clone();
+            let Some(view) = self.nmk_views.get(&path) else {
+                continue;
+            };
+            if view.desktop_frozen {
+                // Unlocked again (or still locked: grant_front retries the wake).
+                self.nmk_grant_front(index, "desktop");
+            }
+            self.nmk_check_desktop_lease(index);
+            self.nmk_park_idle(index);
+            let waiting: Vec<String> = self
+                .nmk_views
+                .get(&path)
+                .map(|view| {
+                    view.mailboxes
+                        .iter()
+                        .filter(|(_, mailbox)| mailbox.has_pending())
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for agent in waiting {
+                self.nmk_flush(&path, &agent);
+            }
+        }
+    }
+
+    /// Park Ks idle past the limit, e.g. k3 idle 20 min with no work -> parked and tree removed.
+    fn nmk_park_idle(&mut self, index: usize) {
+        let path = self.workspaces[index].path.clone();
+        let limit = park_after();
+        let state = &self.workspaces[index].nmk;
+        let Some(view) = self.nmk_views.get_mut(&path) else {
+            return;
+        };
+        // Start the idle clock for any running K without work; providers that never report
+        // a busy turn (or a K that just delivered) are covered the same way.
+        let workers: Vec<String> = view
+            .live
+            .keys()
+            .filter(|id| state.workers.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in workers {
+            let free = nmk_scheduler::worker_free(state, &id) && !view.live[&id].busy;
+            if !free {
+                view.idle_since.remove(&id);
+            } else {
+                view.idle_since.entry(id).or_insert_with(Instant::now);
+            }
+        }
+        let idle: Vec<String> = view
+            .idle_since
+            .iter()
+            .filter(|(id, since)| {
+                since.elapsed() >= limit
+                    && state.workers.get(*id).is_some_and(|k| !k.parked)
+                    && view.live.get(*id).is_some_and(|live| !live.busy)
+                    && view.mailboxes.get(*id).is_none_or(|m| !m.has_pending())
+                    && nmk_scheduler::worker_free(state, id)
+                    && !state.merge_queue.iter().any(|job| job.worker == **id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for worker in idle {
+            self.nmk_park(index, &worker);
+        }
+    }
+
+    /// Stop and hide a K, keeping its ID and session for a later dispatch.
+    /// Example: park k3 -> process stopped, worktree and build cache deleted.
+    pub(super) fn nmk_park(&mut self, index: usize, worker: &str) {
+        let path = self.workspaces[index].path.clone();
+        if let Some(k) = self.workspaces[index].nmk.workers.get_mut(worker) {
+            k.parked = true;
+        }
+        if let Some(view) = self.nmk_views.get_mut(&path) {
+            view.idle_since.remove(worker);
+            view.mailboxes.remove(worker);
+            if view.selected.as_deref() == Some(worker) {
+                view.selected = None;
+            }
+        }
+        self.stop_nmk_node(index, worker);
+        self.nmk_remove_worktree(index, worker);
+        self.mark_nmk_topology_dirty(index);
+    }
+}
