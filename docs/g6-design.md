@@ -270,3 +270,98 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 - **P4 需要**：交互（vizcomp：拖动 / 缩放、折叠展开 combo 与树节点——`collapsed` 的树节点现在照常画出子树、
   hover / 选中状态）；GPU 实例化绘制（vizgpu，`Role::Node(i)` / `Edge(i)` 已能按实例分组）；折线的 `router: orth`
   与斜着的标签（`labelTransform`）可以放在集成前；`random` 布局、d3 的 `clustering`。
+
+## 9. P4：GPU 画家与交互（设计，先评审后实现）
+
+P4 只动库（vizgpu、eguidiagram、vizcomp、diagram、g6、termdiagram），不集成、不加 skill。用户决定：图从一开始就走
+GPU（"2B"），CPU 的 egui 形状路径保留为降级路径与对照基准（oracle）。
+
+### 9.1 结构
+
+```text
+后台线程（有 VizGpu 与 egui 字体）
+  Geometry + Style + 档位 b ──eguidiagram::gpu::compile──▶ SceneData（CPU 侧数组，纯数据，可测）
+      每个图元：paint::prim_shapes(prim, Transform { origin: 0, scale: b })   ← 与 CPU 路径同一份代码
+        → egui Shape 分类：
+            Rect（圆角、填充 + 描边）             → RectInstance（SDF）
+            Circle                               → PointInstance CIRCLE（SDF）
+            开放折线 / 线段 / 虚线段 / 闭合描边    → SegmentInstance（斜接、端头；虚线已在 CPU 路径切好）
+            凸多边形 / Mesh 填充（菱形、箭头……）  → 网格（egui Tessellator 细分，带羽化）
+            文字 galley                           → GlyphVertex（覆盖率块复制进颜料图集，同 eguichart 着色文字）
+        → 每个实例 / 网格顶点 / 字形顶点带 inst 字 = 元素号 + 1（元素号 = Role 的稳定下标，见 9.3）
+      绘制顺序：按图元顺序分"层"（Role 种类相同的连续一段：所有 Edge(_) 是一层、所有 Node(_) 与其文字是一层……），
+        层内按种类画：一般层 网格 → 矩形 → 点 → 线段 → 字形（填充在描边下、文字在最上）；边层 线段 → 网格（箭头盖住线头）→ 字形。
+        层数 = Role 种类切换次数（G6 图 4～6 层；时序图几十层），不随节点数增长。
+  ──upload──▶ GpuScene（不可变、Arc 共享）：每种实例一个顶点 buffer、网格的顶点 / 索引 buffer、颜料图集 bind group、
+              状态 buffer（9.3），绘制表 [(层, 种类, 范围)]
+UI 线程每帧：一个 egui_wgpu::Callback
+  prepare：视图槽写 32 B 视图统一变量；有脏的状态字节就 write_buffer 这几个字节
+  paint：按绘制表 set_pipeline / set_vertex_buffer / draw(0..6, range)（网格 draw_indexed）
+```
+
+模块：`eguidiagram::gpu::{compile（Shape → 实例，纯 CPU）, scene（上传、绘制表、画进 pass）, state（元素状态 buffer）,
+callback（CallbackTrait）, offscreen（headless 渲染读回，对照与截图）}`，feature `gpu`（依赖 vizgpu）。
+`eguidiagram::view` 加 GPU 入口（宿主给 `VizGpu` 与 `GpuView` 缓存），输入映射、小地图、焦点逻辑与 CPU 版共用。
+
+### 9.2 坐标、档位与缩放
+
+- 场景按档位 b 编译：坐标 = 内容坐标 × b，线宽、箭头、字号、虚线、`scale.max(0.6)` 这些非线性规则与 CPU 路径在
+  `scale = b` 时逐条相同；视图统一变量 `translate = 原点`、`scale = s / b`（s 是当前缩放）。
+- **vizgpu 扩展（不改变 eguichart）**：视图的 `_pad` 加一位"尺寸随视图缩放"（`_pad = mode + 4`，`mode = _pad & 3`）：
+  点半径、矩形圆角与描边宽、线段线宽乘 `view.scale.x`。eguichart 从不设这一位，着色器结果逐位不变。于是缩放过程中
+  （新档还没编译好）整个画面按 SDF 等比缩放、几何正确、边缘清晰，只有字形是拉伸的位图。
+- 缩放停下 150 ms 后若 `|ln(s / b)| > 0.01`，后台按 `b = s` 重编译，编译好换入（`Arc` 交换）。平移从不重编译。
+  字号 × s < 1 px 的文字不编译（与 CPU 一样不画）。
+
+### 9.3 元素与状态 buffer（group 2，复用 vizgpu `state` 格式）
+
+- 元素号：节点 i → i，边 j → N + j（边标签同号），combo / 子图 c → N + E + c，其他（标题、时序图元素）按 Role 依次编号。
+  `ElemInfo { 中心, 槽 = 元素类（节点 / 边 / combo / 其他）}`；`SlotStyle` 是这一类的 active / inactive / selected /
+  unselected 样式（G6 主题的状态样式换成透明度倍数、填充 / 描边覆盖、线宽覆盖）。
+- 动态字节：bit0 active、bit1 selected、bit2 hidden（新）、bit3 inactive（新）。悬停高亮 ≤ 8 个元素时只写全局的热集合
+  （64 B），不写字节。
+- **vizgpu 扩展（不改变 eguichart）**：`StGlobal.flags` bit3 = "逐元素模式"：选中 > active > inactive > unselected
+  逐元素决定（G6 一个元素可以同时被选中、别的元素被激活；G2 的规则是全局选中压过高亮）；bit2 hidden → 状态 5（剔除）。
+  `SlotStyle.zoom = 2` = "平移整个元素（含字形）"：拖动时把被拖的元素换进拖动槽，每帧只写这个槽的 `window`（176 B）。
+  eguichart 不设 bit3、不用 `zoom = 2`。
+
+### 9.4 更新模型
+
+| 变化 | 做法 | UI 线程成本 |
+|---|---|---|
+| 平移、滚动、缩放进行中 | 视图 32 B | O(1) |
+| 缩放停下 | 后台按新档重编译，好了换入 | O(1) |
+| 悬停 / 选中 / 激活 / 框选 | 写变化的状态字节或热集合 | O(变化的元素数) |
+| 拖动节点 / combo | 被拖的元素（combo 连同后代）换进拖动槽，每帧写槽的平移；后台按新坐标重建几何（不重跑布局，`drag-element-force` 则以当前坐标为初值、被拖节点固定重跑力导向），最新者胜，好了换入 | O(被拖元素数) |
+| 折叠 / 展开（combo、树节点） | 宿主带折叠集合重新解析 + 布局（后台），编译，换入；状态按 id 迁移 | O(1) |
+| 换图 / 改主题 | 后台重编译 | O(1) |
+
+### 9.5 降级与对照
+
+- 降级：没有 `VizGpu`、`check_capabilities` 不过、device 丢失、或首个场景还没编译好时，同一个控件走 CPU
+  `paint::shapes`（交互状态在 CPU 路径里按同一份状态样式改 egui 形状的颜色 / 线宽、跳过 hidden）。
+- 对照：同一张图分别经 CPU 离屏（`offscreen::Offscreen`，软件光栅）与 GPU 离屏（headless `render_offscreen`）出 PNG，
+  逐像素比：差 > 32 级的像素占比、平均绝对差；mermaid 语料与 G6 语料各跑一遍，报告分布与最差的几个。mermaid 在
+  库里切到 GPU 路径的条件是对照过关（宿主切换是集成阶段的一行）。
+
+### 9.6 性能关卡
+
+`eguidiagram/tests/gpu_perf_gates.rs`（release、没有 adapter 时跳过）：5000 节点 / 10000 边的图，场景到达后
+静止帧 UI p50 ≤ 80 µs，平移 / 缩放帧 UI p50 ≤ 1 ms；另报后台编译、上传耗时与 GPU 时间。
+
+### 9.7 交互：vizcomp 状态机
+
+`vizcomp::graph`（宿主持有状态、纯函数迁移，同 `pan_zoom`）：
+
+```text
+egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布）──▶ graph::Event
+   ──graph::handle(&State, &Topology, &Behaviors, Event)──▶ Vec<Action>
+   ──宿主：State::apply、pan_zoom::handle（画布类）、重建（拖动 / 折叠）──▶ 画家按 State 写状态 buffer
+```
+
+- 行为与 G6 选项对应：drag-canvas、zoom-canvas、scroll-canvas（映射到 `pan_zoom::Nav`）、drag-element（节点与 combo，
+  `drag-element-force` 重跑布局）、click-select（单选 / `multiple` + 修饰键、`degree` 邻居、`unselectedState`）、
+  hover-activate（`degree`、`inactiveState`）、collapse-expand（双击，combo 与树节点）、focus-element（点击后居中）、
+  brush-select（Shift 拖框）/ lasso-select（多边形，便宜就做）。`Topology` 给邻居与 combo 成员，由画家从图模型建。
+- 插件：minimap、tooltip、legend 复用 vizcomp；grid-line、watermark 便宜就做（画在内容下面）。
+- 终端：选中、折叠 / 展开用键，平移复用 `termdiagram::view`，鼠标悬停高亮。
