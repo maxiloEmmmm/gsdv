@@ -5,8 +5,9 @@
 //!   同一子树的节点挨着，子树之间不交叉。
 //! - 之后与 G6 一样做带半径约束的应力迭代（`run`），但总计算量有上限：`n² × 迭代数 ≤`
 //!   [`STRESS_BUDGET`]，大图（几千个节点）直接用扇区结果，保证时间有界。
-//! - 防重叠（`preventOverlap`）不用力导向，而是在每个圆上按角度顺序把相邻节点推开到
-//!   至少（尺寸 + 间距）的弧长；放不下时按需要的弧长比例均分整圈。节点始终在自己的圆上。
+//! - 防重叠不用力导向，而是在每个圆上按角度顺序把相邻节点推开到至少（尺寸 + 间距）的弧长；
+//!   不论 `preventOverlap` 都做（关时间距 [`MIN_GAP`]）；整圈放不下时把这一圈放大到刚好放下，
+//!   外面的圈跟着外移：读得清比与 G6 叠在一起更重要。
 
 use crate::geom::Point;
 use crate::graph::{Graph, Layout, LayoutError, Positions};
@@ -22,6 +23,9 @@ pub const STRESS_BUDGET: f64 = 3.0e6;
 
 /// 应力迭代的最少次数，算出的次数更少时直接用扇区结果。
 pub const STRESS_MIN_ITERS: usize = 50;
+
+/// `preventOverlap` 关时同圆相邻节点之间至少留的间距（px）。
+pub const MIN_GAP: f64 = 4.0;
 
 /// 同一圆上节点的排序方式（`sortBy`）。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -317,14 +321,24 @@ impl RadialLayout {
         }
     }
 
+    /// 防重叠用的节点直径：`nodeSize`（或节点框长边）加间距；`preventOverlap` 关时间距至少 [`MIN_GAP`]。
+    ///
+    /// 示例：32px 的节点、间距 0、关 -> 36；开 -> 32。
+    fn ring_size(&self, graph: &Graph, v: usize) -> f64 {
+        let nd = &graph.nodes[v];
+        let gap = if self.prevent_overlap {
+            finite(self.node_spacing)
+        } else {
+            finite(self.node_spacing).max(MIN_GAP)
+        };
+        finite(self.node_size.unwrap_or(nd.width.max(nd.height))) + gap
+    }
+
     /// 防重叠：每个圆上按角度排序，相邻节点的弧长至少是两者尺寸（含间距）的平均；
-    /// 整圈放不下时按需要的弧长比例均分。示例：两个节点挤在同一角度 -> 分开到弧长 ≥ 尺寸。
+    /// 整圈放不下时把这一圈的半径放大到刚好放下（外圈同量外移）。示例：两个节点挤在同一角度 -> 分开到弧长 ≥ 尺寸。
     fn spread(&self, graph: &Graph, radii: &[f64], pos: &mut [Point]) {
         let n = pos.len();
-        let size = |v: usize| {
-            let nd = &graph.nodes[v];
-            finite(self.node_size.unwrap_or(nd.width.max(nd.height))) + finite(self.node_spacing)
-        };
+        let size = |v: usize| self.ring_size(graph, v);
         let mut rings: Vec<(f64, Vec<usize>)> = Vec::new();
         let mut by_r: Vec<usize> = (0..n).filter(|&v| radii[v] > 0.0).collect();
         by_r.sort_by(|&a, &b| radii[a].total_cmp(&radii[b]));
@@ -334,13 +348,29 @@ impl RadialLayout {
                 _ => rings.push((radii[v], vec![v])),
             }
         }
-        for (r, mut vs) in rings {
+        // 内圈放大后外圈整体外移的量（圈与圈的间距不变）。
+        let mut extra = 0.0;
+        for (r0, mut vs) in rings {
+            let mut r = r0 + extra;
+            let angle = |p: Point| p.y.atan2(p.x).rem_euclid(2.0 * PI);
             if vs.len() < 2 {
+                if let (Some(&v), true) = (vs.first(), extra > 0.0) {
+                    let a = angle(pos[v]);
+                    pos[v] = Point::new(r * a.cos(), r * a.sin());
+                }
                 continue;
             }
-            let angle = |p: Point| p.y.atan2(p.x).rem_euclid(2.0 * PI);
             vs.sort_by(|&a, &b| angle(pos[a]).total_cmp(&angle(pos[b])));
             let k = vs.len();
+            // 整圈需要的弧长超过周长时放大半径（有意偏离：G6 让节点叠在一起）。
+            let arc: f64 = (0..k)
+                .map(|i| (size(vs[i]) + size(vs[(i + 1) % k])) / 2.0)
+                .sum();
+            if arc > 2.0 * PI * r {
+                let grown = arc / (2.0 * PI);
+                extra += grown - r;
+                r = grown;
+            }
             let gaps: Vec<f64> = (0..k)
                 .map(|i| (size(vs[i]) + size(vs[(i + 1) % k])) / 2.0 / r)
                 .collect();
@@ -410,9 +440,10 @@ impl Layout for RadialLayout {
         };
         let mut pos = sectors(&parent, &radii, focus, keys);
         me.stress(&adj, &dist, &radii, unit, &mut pos);
-        if self.prevent_overlap {
-            me.spread(graph, &radii, &mut pos);
-        }
+        // 有意偏离：不论 `preventOverlap`，都在每个圆上按角度把节点推开（关时只留 [`MIN_GAP`]）。G6 关掉时节点
+        // 常叠成一摞（应力迭代把同圆上理想距离相同的节点拉到同一角度），标签互相压住读不出来。
+        // 圆周放不下时（半径太小）把这一圈放大到刚好放下，外面的圈跟着往外挪。
+        me.spread(graph, &radii, &mut pos);
         let centers: Vec<Point> = pos
             .iter()
             .map(|p| Point::new(c.x + finite(p.x), c.y + finite(p.y)))

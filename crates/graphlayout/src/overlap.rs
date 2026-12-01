@@ -1,0 +1,214 @@
+//! 去重叠的后处理：把互相压住的框推开，位移尽量小。
+//!
+//! - [`separate`]：一组框（中心 + 宽高）两两推开到至少 `gap`。每轮按网格哈希找相交的对，沿中心连线
+//!   推开到刚好不相交（两边各一半），所有位移攒齐后再一起应用（与顺序无关，结果确定）；
+//!   轮数有上限，挤成一团时不保证完全分开。
+//! - [`separate_nested`]：带子图（combo）的版本，由内向外：先在每个子图里分开它的直接成员
+//!   （节点与子子图的整体框），再把子图当成刚体在父层分开，子图的所有后代跟着平移。
+//!
+//! 力导向布局的 `preventOverlap` 之外、终端每档换算后的节点框，以及 combo 之间都用它。
+
+use crate::geom::Point;
+use crate::graph::Graph;
+use std::collections::HashMap;
+
+/// [`separate`] 默认的最多轮数。
+pub const ROUNDS: usize = 60;
+
+/// 把 `centers` 处、尺寸 `sizes`（宽, 高）的框两两推开到间距至少 `gap`；`pinned[i]` 为真的不动
+/// （空切片表示都能动）。返回是否已经没有重叠。
+///
+/// 示例：两个 10×10 的框，中心 `(0,0)` 与 `(4,0)`，gap 0 -> 中心变成 `(-3,0)` 与 `(7,0)`，返回 true。
+pub fn separate(
+    centers: &mut [Point],
+    sizes: &[(f64, f64)],
+    gap: f64,
+    pinned: &[bool],
+    rounds: usize,
+) -> bool {
+    let n = centers.len().min(sizes.len());
+    if n < 2 {
+        return true;
+    }
+    let fin = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let gap = fin(gap);
+    let sz: Vec<(f64, f64)> = sizes[..n].iter().map(|&(w, h)| (fin(w), fin(h))).collect();
+    // 网格边长取最大的框（加间距）：相交的两个框中心一定在相邻的格子里。
+    let cell = sz.iter().map(|&(w, h)| w.max(h)).fold(0.0f64, f64::max) + gap;
+    if cell <= 0.0 {
+        return true;
+    }
+    let is_pinned = |i: usize| pinned.get(i).copied().unwrap_or(false);
+    let mut moves = vec![Point::default(); n];
+    for _ in 0..rounds {
+        let mut grid: HashMap<(i64, i64), Vec<u32>> = HashMap::with_capacity(n);
+        let key = |p: Point| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
+        for (i, c) in centers[..n].iter().enumerate() {
+            grid.entry(key(*c)).or_default().push(i as u32);
+        }
+        moves.iter_mut().for_each(|m| *m = Point::default());
+        let mut any = false;
+        for i in 0..n {
+            let (gx, gy) = key(centers[i]);
+            for ox in -1..=1 {
+                for oy in -1..=1 {
+                    let Some(bucket) = grid.get(&(gx + ox, gy + oy)) else {
+                        continue;
+                    };
+                    for &j in bucket {
+                        let j = j as usize;
+                        if j <= i {
+                            continue;
+                        }
+                        let (a, b) = (centers[i], centers[j]);
+                        let (mut dx, mut dy) = (b.x - a.x, b.y - a.y);
+                        let sx = (sz[i].0 + sz[j].0) / 2.0 + gap;
+                        let sy = (sz[i].1 + sz[j].1) / 2.0 + gap;
+                        if dx.abs() >= sx || dy.abs() >= sy {
+                            continue;
+                        }
+                        any = true;
+                        if dx == 0.0 && dy == 0.0 {
+                            // 完全重合：按下标给一个确定的方向（黄金角），不同的对散向不同方向。
+                            let t = (i * 31 + j) as f64 * 2.399_963;
+                            (dx, dy) = (t.cos() * 1e-6, t.sin() * 1e-6);
+                        }
+                        let len = (dx * dx + dy * dy).sqrt();
+                        let (ux, uy) = (dx / len, dy / len);
+                        // 沿连线移动 t 后在 x 或 y 方向分开，取两者中较小的。
+                        let tx = if ux.abs() > 1e-12 {
+                            (sx - dx.abs()) / ux.abs()
+                        } else {
+                            f64::INFINITY
+                        };
+                        let ty = if uy.abs() > 1e-12 {
+                            (sy - dy.abs()) / uy.abs()
+                        } else {
+                            f64::INFINITY
+                        };
+                        let t = tx.min(ty).min(sx.max(sy) * 2.0);
+                        let (pi, pj) = (is_pinned(i), is_pinned(j));
+                        let (wi, wj) = match (pi, pj) {
+                            (true, true) => continue,
+                            (true, false) => (0.0, 1.0),
+                            (false, true) => (1.0, 0.0),
+                            (false, false) => (0.5, 0.5),
+                        };
+                        moves[i].x -= ux * t * wi;
+                        moves[i].y -= uy * t * wi;
+                        moves[j].x += ux * t * wj;
+                        moves[j].y += uy * t * wj;
+                    }
+                }
+            }
+        }
+        if !any {
+            return true;
+        }
+        for (c, m) in centers[..n].iter_mut().zip(&moves) {
+            c.x += m.x;
+            c.y += m.y;
+        }
+    }
+    false
+}
+
+/// 带子图的去重叠：由内向外，每个子图（与顶层）里把直接成员——节点框与子子图的整体框（成员框加
+/// `padding`）——推开到至少 `gap`；子图整体移动时它的所有后代节点一起平移。
+///
+/// 示例：两个子图各含一个节点、两个子图的框相交 -> 两个子图连同成员被推开，框不再相交。
+pub fn separate_nested(graph: &Graph, centers: &mut [Point], sizes: &[(f64, f64)], gap: f64) {
+    let n = graph.nodes.len().min(centers.len()).min(sizes.len());
+    let nc = graph.clusters.len();
+    if nc == 0 {
+        separate(&mut centers[..n], &sizes[..n], gap, &[], ROUNDS);
+        return;
+    }
+    let ok = |c: Option<usize>| c.filter(|&c| c < nc);
+    // 每个子图（下标 nc 是顶层）的直接成员节点与子子图。
+    let mut member_nodes: Vec<Vec<usize>> = vec![Vec::new(); nc + 1];
+    let mut member_clusters: Vec<Vec<usize>> = vec![Vec::new(); nc + 1];
+    for (i, nd) in graph.nodes[..n].iter().enumerate() {
+        member_nodes[ok(nd.cluster).unwrap_or(nc)].push(i);
+    }
+    for (c, cl) in graph.clusters.iter().enumerate() {
+        member_clusters[ok(cl.parent).unwrap_or(nc)].push(c);
+    }
+    // 每个子图的所有后代节点（平移用）。
+    let mut descendants: Vec<Vec<usize>> = vec![Vec::new(); nc];
+    for (i, nd) in graph.nodes[..n].iter().enumerate() {
+        let mut c = ok(nd.cluster);
+        let mut steps = 0;
+        while let Some(k) = c {
+            descendants[k].push(i);
+            c = ok(graph.clusters[k].parent);
+            steps += 1;
+            if steps > nc {
+                break;
+            }
+        }
+    }
+    let depth = |mut c: usize| {
+        let mut d = 0;
+        while let Some(p) = ok(graph.clusters[c].parent) {
+            d += 1;
+            c = p;
+            if d > nc {
+                break;
+            }
+        }
+        d
+    };
+    let mut order: Vec<usize> = (0..nc).collect();
+    order.sort_by_key(|&c| std::cmp::Reverse(depth(c)));
+    order.push(nc);
+    let fin = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    for parent in order {
+        let nodes = &member_nodes[parent];
+        let subs = &member_clusters[parent];
+        if nodes.len() + subs.len() < 2 {
+            continue;
+        }
+        let mut unit_c: Vec<Point> = nodes.iter().map(|&i| centers[i]).collect();
+        let mut unit_s: Vec<(f64, f64)> = nodes.iter().map(|&i| sizes[i]).collect();
+        let mut sub_used: Vec<usize> = Vec::new();
+        for &c in subs {
+            let Some((x0, y0, x1, y1)) = bbox(&descendants[c], centers, sizes) else {
+                continue;
+            };
+            let p = fin(graph.clusters[c].padding);
+            unit_c.push(Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+            unit_s.push((x1 - x0 + 2.0 * p, y1 - y0 + 2.0 * p));
+            sub_used.push(c);
+        }
+        let before = unit_c.clone();
+        separate(&mut unit_c, &unit_s, gap, &[], ROUNDS);
+        for (k, &i) in nodes.iter().enumerate() {
+            centers[i] = unit_c[k];
+        }
+        for (k, &c) in sub_used.iter().enumerate() {
+            let u = nodes.len() + k;
+            let (dx, dy) = (unit_c[u].x - before[u].x, unit_c[u].y - before[u].y);
+            if dx != 0.0 || dy != 0.0 {
+                for &i in &descendants[c] {
+                    centers[i].x += dx;
+                    centers[i].y += dy;
+                }
+            }
+        }
+    }
+}
+
+/// 一组节点框的外接框 `(x0, y0, x1, y1)`；空组为 `None`。示例：一个 10×10 的框在 `(5,5)` -> `(0,0,10,10)`。
+fn bbox(nodes: &[usize], centers: &[Point], sizes: &[(f64, f64)]) -> Option<(f64, f64, f64, f64)> {
+    let mut b: Option<(f64, f64, f64, f64)> = None;
+    for &i in nodes {
+        let (c, (w, h)) = (centers[i], sizes[i]);
+        let r = (c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
+        b = Some(match b {
+            None => r,
+            Some(o) => (o.0.min(r.0), o.1.min(r.1), o.2.max(r.2), o.3.max(r.3)),
+        });
+    }
+    b
+}
