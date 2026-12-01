@@ -885,11 +885,20 @@ fn sort_domain(spec: &Opt, state: &mut MarkState, channel: &str) {
         .to_string();
     let reducer = spec.get("reducer").str().unwrap_or("max").to_string();
     let reverse = spec.get("reverse").bool().unwrap_or(false);
+    // 写了 `scale.<channel>.domain` 时只排定义域里的类别（G2 sort `filterIndex`），否则排序结果
+    // 把定义域换回全部类别，显式的子集失效。
+    let specified: Option<std::collections::HashSet<Arc<str>>> = {
+        let d = state.opts.get("scale").get(channel).get("domain").arr();
+        (!d.is_empty()).then(|| d.iter().map(|o| o.to_value().to_key()).collect())
+    };
     let mut order: Vec<Value> = Vec::new();
     let mut values: HashMap<Arc<str>, Vec<f64>> = HashMap::new();
     for &r in &state.index {
         let v = key_col.column.get(r as usize);
         let k = v.to_key();
+        if specified.as_ref().is_some_and(|s| !s.contains(&k)) {
+            continue;
+        }
         let entry = values.entry(k).or_insert_with(|| {
             order.push(v.clone());
             Vec::new()
