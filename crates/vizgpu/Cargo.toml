@@ -1,0 +1,16 @@
+[package]
+name = "vizgpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "egui 画家共用的 GPU 优先绘制原语（wgpu + egui-wgpu paint 回调）：实例化 SDF 点 / 线段 / 矩形 / 扇形、网格、颜料（渐变 LUT、图案）、字形、阴影与模糊、层缓存预算、交互状态、动画插值。不认识图表或图。"
+keywords = ["egui", "wgpu", "gpu", "visualization"]
+categories = ["visualization", "gui", "rendering"]
+
+[dependencies]
+egui = { version = "0.37", default-features = false, features = ["bytemuck"] }
+# egui-wgpu 经工作区的 `[patch.crates-io]` 用 vendor/egui-wgpu。
+egui-wgpu = "0.37"
+wgpu = "30"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "0.4"

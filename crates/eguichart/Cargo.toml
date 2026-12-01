@@ -15,12 +15,14 @@ svg = ["dep:resvg"]
 offscreen = ["dep:png", "egui/default_fonts"]
 # GPU 后端（wgpu）：`ChartGpu`（device / queue / pipeline 缓存）、headless 渲染。egui-wgpu 经工作区的
 # `[patch.crates-io]` 用 vendor/egui-wgpu。设计见 docs/eguichart-gpu-design.md。
-gpu = ["dep:egui-wgpu", "dep:wgpu", "dep:bytemuck", "dep:pollster", "egui/bytemuck"]
+gpu = ["dep:vizgpu", "dep:egui-wgpu", "dep:wgpu", "dep:bytemuck", "dep:pollster", "egui/bytemuck"]
 
 [dependencies]
 termchart = { path = "../termchart" }
 vizcomp = { path = "../vizcomp" }
 vizshape = { path = "../vizshape" }
+# GPU 原语（实例化 SDF、颜料、交互状态、动画插值；与 eguidiagram 共用）。
+vizgpu = { path = "../vizgpu", optional = true }
 egui = { version = "0.37", default-features = false }
 png = { version = "0.18", optional = true }
 # 多边形三角化（mapbox earcut 的移植：带洞、退化多边形稳健，O(n log n) 级）。

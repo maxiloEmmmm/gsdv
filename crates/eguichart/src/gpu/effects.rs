@@ -15,7 +15,9 @@
 //! （内容 → A，文字遮罩从 C 复制进 A，横向模糊 A → B，纵向模糊 B → A），用自己的 encoder 立即提交（跳帧安全，
 //! 与层缓存相同）。没有效果的场景不分配、不加 pass。
 
-use super::{Draw, GpuScene, GpuSceneData, Item, pack};
+use super::{
+    BlurInstance, CompositeInstance, Draw, GpuScene, GpuSceneData, Item, ShadowInstance, pack,
+};
 use crate::gpu::{ChartGpu, ViewUniform};
 use crate::scene::{Effect, Marker, MarkerShape, Prim, Shadow};
 use egui::epaint::{Mesh, TextShape};
@@ -32,60 +34,6 @@ thread_local! {
 #[doc(hidden)]
 pub fn set_region_sharing(on: bool) {
     SHARE_REGIONS.with(|c| c.set(on));
-}
-
-/// 解析阴影实例（48 B；`shadows.wgsl` 的 `Inst`）：模糊前的阴影形状（已平移）、四角半径、σ、颜色。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct ShadowInstance {
-    /// 左上（局部坐标，已加偏移）。
-    pub min: [f32; 2],
-    /// 右下。
-    pub max: [f32; 2],
-    /// 四角半径（左上、右上、右下、左下）。
-    pub radius: [f32; 4],
-    /// 高斯 σ（逻辑像素，= shadowBlur / 2）。
-    pub sigma: f32,
-    /// 颜色（预乘 sRGB，已乘填充的 alpha）。
-    pub color: u32,
-    /// 对齐。
-    pub _pad: [u32; 2],
-}
-
-/// 合成实例（48 B；`composite.wgsl` 的 `Inst`）：把效果图集的一块贴到局部矩形。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct CompositeInstance {
-    /// 目标左上（局部坐标）。
-    pub min: [f32; 2],
-    /// 目标右下。
-    pub max: [f32; 2],
-    /// 图集里的像素范围（左上、右下）。
-    pub uv: [f32; 4],
-    /// 阴影颜色（预乘；`mode` 1）。
-    pub color: u32,
-    /// 整体不透明度（`mode` 0）。
-    pub factor: f32,
-    /// 0 透明组（取样 × factor），1 阴影（color × 取样的 alpha）。
-    pub mode: u32,
-    /// 对齐。
-    pub _pad: u32,
-}
-
-/// 模糊实例（32 B；`blur.wgsl` 的 `Inst`）：图集里的一块（像素），σ（像素），方向。
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct BlurInstance {
-    /// 左上（像素）。
-    pub min: [f32; 2],
-    /// 右下。
-    pub max: [f32; 2],
-    /// σ（像素）。
-    pub sigma: f32,
-    /// 0 横向，1 纵向。
-    pub dir: u32,
-    /// 对齐。
-    pub _pad: [u32; 2],
 }
 
 /// 效果图集里的一块（后台编译时定尺寸，上传时定位置）。
@@ -922,7 +870,7 @@ pub(super) struct FxAtlas {
     layout: wgpu::BindGroupLayout,
     /// 同上：取样器。
     sampler: wgpu::Sampler,
-    /// 最近一次用到它的预算时钟（[`super::scene::CacheBudget`] 按它挑最久没用的回收）。
+    /// 最近一次用到它的预算时钟（[`vizgpu::cache::CacheBudget`] 按它挑最久没用的回收）。
     pub(super) last: std::sync::atomic::AtomicU64,
     /// 最近一次用到它的帧序号（这一帧、上一帧用过的不回收）。
     pub(super) epoch: std::sync::atomic::AtomicU64,
@@ -1389,6 +1337,34 @@ impl FxAtlas {
         let one = u64::from(self.size[0]) * u64::from(self.size[1]) * 4;
         let masks = if self.masks.is_some() { one } else { 0 };
         masks + if self.resident() { self.tex_bytes() } else { 0 }
+    }
+}
+
+/// 效果图集在共用的纹理预算里（[`vizgpu::cache::CacheBudget`]）与层缓存一起按最近使用回收。
+impl vizgpu::cache::Evictable for FxAtlas {
+    /// 例：A、B 在显存里、有文字遮罩 → 三张纹理的字节数。
+    fn bytes(&self) -> u64 {
+        FxAtlas::bytes(self)
+    }
+
+    /// 例：被回收过、还没重新分配 → `false`。
+    fn resident(&self) -> bool {
+        FxAtlas::resident(self)
+    }
+
+    /// 例：`touch_atlas` 之后 → 预算的最新时钟。
+    fn last(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.last
+    }
+
+    /// 例：这一帧画过 → 当前帧序号。
+    fn epoch(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.epoch
+    }
+
+    /// 例：滚出视口两帧以上 → 释放 A、B 的字节数（[`FxAtlas::evict`]）。
+    fn evict(&self, recent: &dyn Fn(u64) -> bool) -> u64 {
+        FxAtlas::evict(self, recent)
     }
 }
 
