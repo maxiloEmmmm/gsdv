@@ -120,10 +120,11 @@ impl GsdvGuiApp {
             .get(path)
             .and_then(|view| view.mailboxes.get(worker))
             .is_some_and(|mailbox| mailbox.has_pending());
-        if has_mail && !self.nmk_host_running(index, worker) {
-            if let Err(error) = self.start_nmk_node(index, worker) {
-                self.push_toast(format!("{worker}: {error}"), theme::danger());
-            }
+        if has_mail
+            && !self.nmk_host_running(index, worker)
+            && let Err(error) = self.start_nmk_node(index, worker)
+        {
+            self.push_toast(format!("{worker}: {error}"), theme::danger());
         }
         self.nmk_schedule_flush(path, worker);
     }

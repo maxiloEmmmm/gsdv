@@ -574,7 +574,8 @@ impl GsdvGuiApp {
                     log::warn!("Could not clear the NMK backlog of {launch_id}: {error:#}");
                 }
             }
-            let _ = handle.clone().spawn_blocking(move || {
+            // Detached on purpose: the launch reports back through NmkTerminalSpawned.
+            drop(handle.clone().spawn_blocking(move || {
                 let result = GuiTerminalHost::spawn_with_agent_session(
                     &ctx,
                     &metadata,
@@ -595,7 +596,7 @@ impl GsdvGuiApp {
                     generation,
                     result,
                 ));
-            });
+            }));
         });
         view.live.insert(
             id.clone(),
