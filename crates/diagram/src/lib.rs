@@ -5,7 +5,8 @@
 //!     ──layout(&dyn LayoutMetrics)──▶ Geometry（抽象单位）──▶ 后端（termdiagram 字符格 / eguidiagram 矢量）
 //! ```
 //!
-//! - 模型：[`flowchart::Flowchart`]（节点、边、子图）、[`sequence::Sequence`]。
+//! - 模型：[`flowchart::Flowchart`]（节点、边、子图）、[`sequence::Sequence`]、[`network::Network`]（G6 的
+//!   数据驱动节点-边图：布局用 graphlayout 的网格 / 环形 / 同心圆 / 径向 / 分层）。
 //! - 布局：flowchart 经 [`graphlayout`] 的分层布局得到层坐标，再在这里放标签、子图标题与正交走线；
 //!   序列图不是图布局，按列 / 按事件排，也在这里。
 //! - [`metrics::Metrics`] 决定单位：[`metrics::CellMetrics`] 按字符格排（终端），
@@ -19,6 +20,7 @@ pub mod diag;
 pub mod flowchart;
 pub use vizshape::geom;
 pub mod metrics;
+pub mod network;
 pub mod sequence;
 pub use vizshape::style;
 #[cfg(feature = "egui")]
@@ -38,6 +40,8 @@ pub enum DiagramKind {
     Flowchart,
     /// `sequenceDiagram`。
     Sequence,
+    /// 数据驱动的节点-边图（G6）。
+    Network,
 }
 
 /// 解析出的图。
@@ -47,6 +51,8 @@ pub enum Diagram {
     Flowchart(flowchart::Flowchart),
     /// sequenceDiagram。
     Sequence(sequence::Sequence),
+    /// 节点-边图（G6 前端）。
+    Network(network::Network),
 }
 
 /// 解析结果：图、标题与警告。
@@ -68,6 +74,7 @@ impl Parsed {
         match self.diagram {
             Diagram::Flowchart(_) => DiagramKind::Flowchart,
             Diagram::Sequence(_) => DiagramKind::Sequence,
+            Diagram::Network(_) => DiagramKind::Network,
         }
     }
 }
@@ -143,9 +150,17 @@ pub fn layout(
             g
         }
         Diagram::Sequence(s) => sequence::layout(s, metrics, options, cfg)?,
+        // 节点-边图自带布局与配色；字符格度量时按最舒展的一档换算。
+        Diagram::Network(n) if metrics.grid() => {
+            network::layout_cells(n, metrics, network::CELL_SCALES[0])?
+        }
+        Diagram::Network(n) => network::layout(n, metrics)?,
     };
-    geom.theme = cfg.theme.clone();
-    geom.theme_variables = cfg.theme_variables.clone();
+    // 节点-边图的主题名由前端定（`g6` / `g6-dark`），mermaid 配置不覆盖。
+    if !matches!(parsed.diagram, Diagram::Network(_)) {
+        geom.theme = cfg.theme.clone();
+        geom.theme_variables = cfg.theme_variables.clone();
+    }
     if let Some(title) = &parsed.title {
         add_title(&mut geom, title, metrics, options);
     }

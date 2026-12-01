@@ -494,7 +494,6 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
                 g.put(x + (w - 1) / 2, y + (h - 1) / 2, ch, p);
             }
         }
-        Hexagon | Braces => draw_pointy(g, r, shape, fg, line),
         BraceLeft => {
             g.put(x, y, '╭', p);
             g.put(x, b, '╰', p);

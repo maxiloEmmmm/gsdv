@@ -32,6 +32,10 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
     let prepared = source::prepare(src, limits)?;
     let mut warnings = prepared.warnings.clone();
     let (diagram, title) = match prepared.kind {
+        // 预处理只认出 flowchart / sequence；节点-边图来自 G6 前端。
+        DiagramKind::Network => {
+            return Err(diagram::diag::Error::at(1, 1, "not a mermaid diagram type"));
+        }
         DiagramKind::Flowchart => (
             Diagram::Flowchart(flowchart::parse(&prepared, limits, &mut warnings)?),
             prepared.title.clone(),

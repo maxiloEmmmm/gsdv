@@ -35,6 +35,9 @@ pub fn layout(
         ..LayoutOptions::default()
     };
     let mut geom = crate::layout(parsed, &metrics, &options)?;
-    eguidiagram::outline::clip_edges(&mut geom);
+    // 节点-边图的端点已经裁到真实轮廓（[`crate::network`]），折线拐点来自布局，不再做 flowchart 的台阶拉直。
+    if !matches!(parsed.diagram, Diagram::Network(_)) {
+        eguidiagram::outline::clip_edges(&mut geom);
+    }
     Ok(geom)
 }

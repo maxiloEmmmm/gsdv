@@ -94,7 +94,14 @@ impl TermDiagram {
                 max_label_width: wrap,
                 limits: self.limits,
             };
-            let result = layout(&self.parsed, &metrics, &options).and_then(|g| {
+            // 节点-边图按换算档（每列 8 → 16px）收紧，而不是间距与折行档。
+            let laid = match &self.parsed.diagram {
+                crate::Diagram::Network(net) => {
+                    crate::network::layout_cells(net, &CellMetrics, crate::network::CELL_SCALES[i])
+                }
+                _ => layout(&self.parsed, &metrics, &options),
+            };
+            let result = laid.and_then(|g| {
                 let (w, h) = render::grid_size(&g);
                 if w.saturating_mul(h) > self.limits.max_cells {
                     Err(Error::at(

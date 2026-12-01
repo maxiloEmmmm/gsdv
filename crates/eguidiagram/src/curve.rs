@@ -39,7 +39,7 @@ pub fn sample(pts: &[Pos2], curve: Curve, radius: f32) -> Vec<Pos2> {
 ///
 /// 示例：`[(0,0), (0,10), (10,10), (10,20)]` -> 从 (0,0) 到 (10,20) 的 S 形，共 1 + 8 个点。
 fn bezier(p: &[Pos2]) -> Vec<Pos2> {
-    if p.len() < 4 || (p.len() - 1) % 3 != 0 {
+    if p.len() < 4 || !(p.len() - 1).is_multiple_of(3) {
         return p.to_vec();
     }
     let mut out = vec![p[0]];
