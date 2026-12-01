@@ -143,7 +143,7 @@ watch 默认填自己的 id）。
 
 | type | 内容字段 | 说明 |
 |---|---|---|
-| `md` | `text` / `file` | 任意 Markdown，含 ```` ```chart ````、```` ```mermaid ````（流程图 / 时序图）、表格、图片 |
+| `md` | `text` / `file` | 任意 Markdown，含 ```` ```chart ````、```` ```mermaid ````（流程图 / 时序图）、```` ```g6 ````（关系 / 网络 / 层级图）、表格、图片 |
 | `chart` | `spec`，`data` | G2 spec（同 ```` ```chart ````）；`append` 流式追加行，`window` 保留最近 N 行 |
 | `progress` | `value`（0–1 或配 `max`），`label` | 进度条；`value: null` 为不定进度 |
 | `stat` | `value`，`label`，`delta`，`tone` | 大号数字卡片（`tone`：good / bad / neutral） |
@@ -289,6 +289,7 @@ gsdv-panel，且面板只有一个 md 块（标题、```text ASCII 流程、表�
 - 面板持久化（重启后恢复最近的已结束面板）：待定，第一版不做。
 - 开不开面板、用不用 watch 由 LLM 决定：默认不自动开面板，默认面板与延迟都是可选参数；skill 不规定用法。
 - ```` ```mermaid ```` 块（**已完成**，`crates/mermaid` → `crates/diagram` → `crates/termdiagram` / `crates/eguidiagram`，见 `docs/mermaid-design.md`）：Markdown 预览与面板 `md`
-  块里渲染 `flowchart` + `sequenceDiagram`，TUI 与 GUI 共用同一个渲染器。**不加**单独的 `diagram` / `mermaid`
+  块里渲染 `flowchart` + `sequenceDiagram`，TUI 与 GUI 共用同一个渲染器。```` ```g6 ```` 块（**已完成**，`docs/g6-design.md` §11）
+  走同一条路：md 块里的 G6 options，可交互（选中、悬停、折叠）。**不加**单独的 `diagram` / `mermaid`
   块类型：图本身就是 Markdown 围栏块，放进 `md` 块里不需要任何协议改动，还能和表格、说明文字排在一起；
   单独的块类型只会多一份解析、模型与两端渲染，而没有新能力（图没有流式追加的需求）。

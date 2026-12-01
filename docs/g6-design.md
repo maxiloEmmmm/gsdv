@@ -8,7 +8,7 @@ g6（options JSON → 模型）──▶ diagram::network（模型 + 布局胶�
     ──▶ graphlayout（纯布局，std）──▶ vizshape Geometry ──▶ termdiagram（字符格）/ eguidiagram（egui、离屏 PNG）
 ```
 
-Markdown 里将来是 ```` ```g6 ```` 块，内容是一份 G6 v5 options JSON；回调写成 termchart 的表达式。
+Markdown 里是 ```` ```g6 ```` 块（P5），内容是一份 G6 v5 options JSON；回调写成 termchart 的表达式。
 
 ## 1. 分阶段
 
@@ -18,9 +18,9 @@ Markdown 里将来是 ```` ```g6 ```` 块，内容是一份 G6 v5 options JSON�
 | P2 | 力导向族（force、d3-force、fruchterman、force-atlas2）、mds、combo-combined、布局流水线；固定种子、时间有界、纯函数；combo 感知的力与嵌套去重叠、连到 combo 的边、折叠 / 空 combo 画成节点、连接桩；radial 去重叠；终端各档复用像素布局 | 完成（§7） |
 | P3 | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake；方向、分树、径向）、`treeToGraphData`；表达式里的数组、`cubic-radial` 边、force 的 `centripetalOptions` / `leafCluster`、命名色板的分组顺序、combo 标签算进去重叠、终端盲文边不进节点框 | 本轮完成（§8） |
 | P4 | GPU 画家（vizgpu 实例化，CPU 降级 / 对照）；G6 behaviors（vizcomp 状态机：拖动画布 / 元素、缩放、滚动、单击选中、悬停激活、折叠展开 combo 与树节点、聚焦、框选 / 套索）；插件 minimap / tooltip / grid-line / watermark；orth 路由、斜标签、终端缩进树；终端交互 | 完成（§9、§10） |
-| P5（建议） | 集成：```` ```g6 ```` 块（预览、Live Panel、TUI）、`chart-check`、skill；插件里静态可画的部分（legend、title、hull） | 建议 |
+| P5 | 集成：```` ```g6 ```` 块（GUI 预览、Live Panel、TUI，与 ```` ```mermaid ```` 共用一条路）；gsdv 的 mermaid 切到 GPU 画家；静态插件 legend / title / hull；`chart-check` / `validate` 识别 g6 块（带位置的警告、JSON Schema）；skill | 完成（§11） |
 
-P1–P3 没有集成、没有 skill。还不支持的布局（`random`）降级成 grid，并给警告。
+P1–P4 没有集成、没有 skill（P5 起有）。还不支持的布局（`random`）降级成 grid，并给警告。
 
 ## 2. 几何 IR 与 GPU
 
@@ -484,3 +484,95 @@ egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布�
   图示设的标志位下生效）。
 - 稳健性：g6 `robustness` 的每个用例另跑 `g6::interaction`、命中索引 + 状态机（悬停、按下松开、Tab / `c`）、隔一个折叠后
   重新解析布局（64 KiB 以下的输入）；默认用例与语料做种子的 5000 例都通过。
+
+## 11. P5：集成（2026-12-02）
+
+### 11.1 一条路：```` ```g6 ```` 与 ```` ```mermaid ```` 共用集成
+
+| 环节 | 做法 |
+|---|---|
+| 识别 | `diagram::markdown::is_lang` / `fenced_blocks`（从 mermaid 搬来的围栏扫描）；gsdv 的 `DiagramLang::{Mermaid, G6}`，`MarkdownBlock::Diagram` 带语言 |
+| 解析 + 布局（后台） | `gui::diagram::layout_lang(lang, src, ctx, dark)`：同一个后台解析任务、同一个（语言、源码、主题、字体）LRU；g6 额外留下 `G6Model`（源码、`Network`、折叠覆盖、`g6::interaction` 的 behaviors / plugins） |
+| `file=` | 同 mermaid / chart：`termchart::source::resolve_file_block`（工作区 / Markdown 目录内、2 MiB、不读 URL、块内不能再写内容），读过的文件交给 `chart_watch`；Live Panel 报同样的错 |
+| 状态 | `DiagramViews` 每块一份 app 状态 `DiagramView { browse, graph: vizcomp::graph::State }`，只经 `MarkdownChartCommand::DiagramView` 改（AppEvent）；绘制读副本，`GraphView::set_state` 换入、修订号变了 GPU 状态重建 |
+| 绘制缓存 | 同一张表里的 `DiagramCache::{Gpu(GpuDiagram), Graph(GraphView)}`（命中索引、缩略贴图、GPU 场景）。外观键（深浅 + 底色）变了就 `invalidate` 重编译 |
+| GUI 画法 | mermaid：`eguidiagram::gpu::show`；g6：`graph_view::show_graph`。都是 `ChartGpu::core()` 那个 `VizGpu`；没有设备（软件 adapter、`GSDV_CHART_GPU=0`、设备丢失）或场景没编译好时 CPU |
+| 宿主动作 | `DragEnd` / `ToggleCollapse` → `MarkdownChartCommand::DiagramRelayout(RelayoutJob)` → app 编号（只收最新代数）→ 后台 `Network::with_centers` 或 `g6::parse_state(覆盖)` + egui 布局 → `AppEvent::DiagramRelaid` → 换入"重排出的布局"（按解析结果的 `Arc` 认，`file=` / 源码变了作废）。折叠后选中与光标按 id 迁移（`g6::migrate`） |
+| TUI | `tui/diagram.rs` 的 `DiagramBlocks` 加 g6 分支：后台 `build_lang`（`g6::parse_state` + 五档 `TermDiagram`），g6 块总是可交互（放得下时视口就是整张图），`termdiagram::interact::GraphBrowse` + `decorate`；折叠记覆盖后重排，视图与选中 / 光标按 id 接上 |
+| 焦点 / 路由 | GUI 同 mermaid（Live Panel 的 `DiagramFocus`）；`Options::lock_tab` 让有焦点的图拿到 Tab。TUI 复用 `ChartPointer::route_diagram`：悬停 → `Hover`，单击选中、同格 400ms 内再点是双击；有焦点时 Tab / Shift+Tab / 空格 / 回车 / `c`（只给 g6 块），Esc 清空并释放 |
+| 错误 | 同一个错误框，标题 `g6 error`（`file=` 时带文件名），正文 `line L:C · 原因` |
+
+规则沿用 mermaid：无装饰（没有标题栏、按钮、边框；有焦点时的 1px 焦点框是 mermaid 已有的键盘提示），警告只在 chart-check 里报。
+
+### 11.2 静态插件：legend 的字段从哪来
+
+第一性原理：几何 IR 是外观，不该带数据；图例要的"分类 + 颜色 + 标记"只有前端同时知道——分类来自元素的 `data[字段]`
+（G6 `nodeField` / `edgeField` / `comboField`：字段名，或返回字段名的回调），颜色来自元素合并后的样式（主题 < 色板 <
+数据 < 选项）。所以 `g6::plugins` 在解析末尾把它们算成纯外观的 `NetLegend { items: [(分类, 颜色, 标记)] }`，
+`diagram::network::plugins` 只负责摆放（标题在上、图例按 `position` 在四周、hull 在所有元素下面），三个后端（CPU、
+GPU、字符格）都画得出来，交互宿主不用再碰数据。分类顺序按 JS `Object.values`（`value::object_key_order`，与色板分组共用）。
+
+- **title**：主 / 副标题（G6 默认 16px 粗体 #1D2129 × 0.9、12px × 0.65、`align`、`spacing`），在内容上方；终端是两行字。
+- **legend**：`marker` 按 G6 `markerMapping`（矩形是方块、椭圆是圆……），边是短线；横排按内容宽度（至少 240px / 30 列）
+  折行，左右竖排；`titleText` 是粗体首行。终端里标记是彩色的 `● ■ ▲ ◆ ★ ─`。
+- **hull**：成员中心的凸包（单调链）向外扩"成员渲染框（节点 ∪ 标签）从中心量出的最大半边长 + `padding`"，`rounded`
+  是凸包与圆的 Minkowski 和（15° 一段），`sharp` 是斜接偏移（限 4r）；一个点是圆 / 方，两个点是胶囊 / 矩形
+  （G6 `computeHullPath` 的特例）。颜色按 `fillOpacity` / `strokeOpacity` 预混。几何 IR 新增 `Prim::Polygon`
+  （闭合、可凹）：egui 填充 + 闭合描边（GPU 经同一份形状编译），字符格给中心落在里面的格子铺底色。标签在轮廓最下面，
+  `labelBackgroundFill` 在矢量后端是圆角底，终端改成文字色。
+
+### 11.3 主题
+
+mermaid 的颜色在绘制时跟主题；g6 的颜色在解析时就定了（G6 主题、色板、预混）。options 没写 `theme` 时跟随宿主：
+`g6::Overrides::default_dark`，GUI 按当前深浅解析（布局缓存键带上它，切换主题时重新解析打开的文档），Live Panel 按面板
+底色判断，TUI 总是深色。写了 `theme` 时以 options 为准。
+
+### 11.4 校验
+
+- `diagram::validate`（feature `term`）：围栏块 → 解析 → 终端排版 → 自检，mermaid 与 g6 共用（节点-边图不做字符格对齐
+  自检：斜边是盲文点）；`mermaid::validate` 是薄封装，输出不变；`g6::validate`（默认 feature）同样的接口。
+- 位置：`g6::locate`（JSON 指针 → 行列，最小扫描）；警告带指针（`Warnings::push_at`，去重时留第一次的位置）：不认识的
+  顶层选项、样式键（选项里或第一个写了它的数据元素）、不支持的行为 / 插件（指向列表里那一项）、不支持的布局、缺 id、
+  重复 id、边连到不存在的节点。`parse` 不再对整个 `behaviors` / `plugins` 警告，只报不支持的项。JSON 语法错误本来就有行列
+  （去掉 serde 文字里重复的位置）。
+- `crates/g6/schema/options.schema.json`（`g6::validate::SCHEMA`）：gsdv 支持范围的 JSON Schema（顶层键封闭；布局、节点、
+  边、combo、行为、插件的类型名是枚举；样式开放）。termchart 的 `validate` 示例对 g6 块先做 schema（错误按指针定位到
+  文件行号）再做 g6 检查；gsdv 的 `chart-check` 用 g6 自己的检查（与 chart 块不带 schema 一致）。`tests/schema.rs`
+  保证 schema 里的类型名解析器都认识。
+
+### 11.5 Skill
+
+gsdv-chart 的 description 写清三种块各自适合什么（数据图 / 流程与时序 / 关系、网络、层级、拓扑），SKILL.md 只加一条
+引用；细节在 `graphs.md`（选哪种块、数据、布局怎么选、插件与交互、尺寸、`file=`、检查），`g6.schema.json` 随 skill
+安装。gsdv-panel 的块说明与 explain 表加一行。
+
+### 11.6 E2E（截图与产物：`~/.cache/gsdv-work/g6-p5/`）
+
+- TUI：`tests/e2e/third_party/tui_g6.sh` → `tui/`（`.txt` + `.ansi`）：dagre 服务图的标题 / 副标题 / 图例 / hull 标签、
+  没有源码与装饰；悬停（强调色）、单击选中（浅蓝底）、Esc 清空；缩进树单击两次折叠（`+2`）/ 展开，Shift+Tab + `c`
+  折叠根（`+6`）再展开；错误框 `line 3:29`；宽图浏览（`◂ 224–323/323`）；`file=` 与热重载；chart-check 报
+  `line 9, column 3: unknown option` 与 `line 10, column 15: plugin fisheye`；Live Panel md 块里的图点选。
+- GUI（macOS 原生窗口、真实 GPU 帧、Vision OCR）：`tests/e2e/third_party/gui_g6.sh` → `gui/`：预览里服务图（标题、图例、
+  hull、选中描边、悬停邻居）、compact-box 树双击根折叠（后台重排）后 Tab + C 展开、mermaid 流程图（GPU）、g6 错误框；
+  Live Panel 里的图与点选。
+- 回归：`tui_mermaid.sh` 照常通过。
+
+### 11.7 有意偏离与已知限制
+
+| 项 | 说明 |
+|---|---|
+| legend 没写字段时用这类元素色板的 `field` | G6 没字段时图例为空；色板按字段分了色时图例就是这些颜色的说明 |
+| hull `concavity`（凹包）按凸包画、`corner: smooth` 按圆角画（都有警告） | 凸包 + Minkowski 圆角已经读得清；凹包要移植 G6 的 concaveman |
+| 标题在内容上方、图例在内容四周（几何的一部分） | G6 画在画布的独立图层上，随视口不动；我们的图会被浏览缩放，放进几何才能一起浏览、终端也有 |
+| legend 不可交互（G6 悬停 / 点击图例高亮该类） | 静态插件；需要时由 `NetLegend` 加分类 → 元素下标即可接 `vizcomp::graph` |
+| 终端里 g6 块总是占焦点路由（点击即选中） | 放得下的 mermaid 图不可交互；g6 的选中 / 折叠在小图上也有用 |
+| GUI 拖动元素：松开时节点回到原位直到后台重排到达（几 ms–几十 ms） | 同 P4 的宿主模型 |
+| Live Panel 切换主题后，面板里没写 `theme` 的 g6 图要等面板内容下次变化才换色 | 面板的解析按文本哈希去重，主题不在键里 |
+
+### 11.8 验证
+
+- 测试：vizshape、diagram（`term,egui`）、mermaid、g6（含 release 的 `robustness`、`schema`）、termdiagram、vizcomp、
+  eguidiagram（`offscreen,gpu`）；`cargo test --bin gsdv`（634 通过）。
+- clippy `-D warnings`：vizshape、diagram、mermaid、g6、termdiagram、vizcomp、eguidiagram（`gpu,offscreen`）、termchart 的
+  `validate` 示例；gsdv 改过的文件没有新警告。
+- E2E：`tui_g6.sh`、`gui_g6.sh`、`tui_mermaid.sh`（回归）通过。

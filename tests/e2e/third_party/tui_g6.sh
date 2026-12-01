@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# Verifies ```g6 blocks in the real TUI Markdown preview: a dagre service map with the static
+# plugins drawn into the figure (title + subtitle, legend by a data field, hull label) and no
+# chrome or source; interaction through termdiagram::interact (hover highlights, click selects,
+# a second click on the same cell folds a tree node, Tab / `c` / Esc on the focused graph); the
+# inline error box with line:col; a graph wider than the preview browsed in place; ```g6 file=
+# (live reload, chart-check with positioned warnings); and a Live Panel md block with a graph.
+# Example: bash tests/e2e/third_party/tui_g6.sh [binary] [capture-dir]
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
+binary="${1:-$target_dir/release/gsdv}"
+binary="$(realpath "$binary")"
+capture_dir="${2:-}"
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/gsdv-tui-g6.XXXXXX")"
+test_home="$tmp_dir/home"
+workspace="$tmp_dir/workspace"
+store="$tmp_dir/store.json"
+socket_name="g6-$$"
+session_name="g6"
+target="$session_name:0.0"
+
+# Stops only this test's isolated tmux server and process tree.
+cleanup() {
+  pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$pane_pid" ]]; then
+    pkill -TERM -P "$pane_pid" 2>/dev/null || true
+    kill "$pane_pid" 2>/dev/null || true
+  fi
+  tmux -L "$socket_name" kill-server >/dev/null 2>&1 || true
+  find "$tmp_dir" -depth -delete
+}
+trap cleanup EXIT
+
+capture() {
+  tmux -L "$socket_name" capture-pane -p -t "$target"
+}
+
+capture_ansi() {
+  tmux -L "$socket_name" capture-pane -p -e -t "$target"
+}
+
+snapshot() {
+  if [[ -n "$capture_dir" ]]; then
+    mkdir -p "$capture_dir"
+    capture >"$capture_dir/$1.txt"
+    capture_ansi >"$capture_dir/$1.ansi"
+  fi
+}
+
+wait_for() {
+  for _ in $(seq 1 400); do
+    capture | grep -F -- "$1" >/dev/null && return 0
+    sleep 0.02
+  done
+  printf 'FAIL: timed out waiting for %s\n' "$1" >&2
+  capture >&2
+  exit 1
+}
+
+wait_gone() {
+  for _ in $(seq 1 400); do
+    capture | grep -F -- "$1" >/dev/null || return 0
+    sleep 0.02
+  done
+  printf 'FAIL: %s did not disappear\n' "$1" >&2
+  capture >&2
+  exit 1
+}
+
+# Waits until the colored screen contains the SGR fragment $1 (a style the graph decorates with).
+wait_style() {
+  for _ in $(seq 1 400); do
+    capture_ansi | grep -F -- "$1" >/dev/null && return 0
+    sleep 0.02
+  done
+  printf 'FAIL: timed out waiting for style %q\n' "$1" >&2
+  capture_ansi | head -n 40 >&2
+  exit 1
+}
+
+expect() {
+  local screen
+  screen="$(capture)"
+  for needle in "$@"; do
+    grep -F -- "$needle" <<<"$screen" >/dev/null || { printf 'FAIL: missing %s\n%s\n' "$needle" "$screen" >&2; exit 1; }
+  done
+}
+
+absent() {
+  if capture | grep -F -- "$1" >/dev/null; then
+    printf 'FAIL: unexpected %s\n' "$1" >&2
+    capture >&2
+    exit 1
+  fi
+}
+
+# Prints "column row" (1-based display cells, for SGR mouse) of the first match of $1, column + $2.
+locate() {
+  python3 -c '
+import sys, unicodedata
+needle, offset = sys.argv[1], int(sys.argv[2])
+for row, line in enumerate(sys.stdin.read().split("\n"), 1):
+    index = line.find(needle)
+    if index >= 0:
+        col = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in line[:index])
+        print(col + 1 + offset, row)
+        break
+' "$1" "$2"
+}
+
+click() {
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'M'
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'m'
+}
+
+# SGR mouse move without buttons (hover).
+hover() {
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<35;'"$1;$2"'M'
+}
+
+key() {
+  tmux -L "$socket_name" send-keys -t "$target" "$@"
+}
+
+open_file() {
+  read -r file_col file_row < <(capture | locate "$1" 1)
+  click "$file_col" "$file_row"
+}
+
+mkdir -p "$test_home/bin" "$workspace/graphs"
+fence='```'
+cat >"$workspace/graph.md" <<EOF
+# Services
+
+${fence}g6
+{
+  "data": {
+    "nodes": [
+      {"id": "gateway", "data": {"team": "edge"}},
+      {"id": "auth", "data": {"team": "core"}},
+      {"id": "orders", "data": {"team": "core"}},
+      {"id": "billing", "data": {"team": "payments"}},
+      {"id": "ledger", "data": {"team": "payments"}}
+    ],
+    "edges": [
+      {"source": "gateway", "target": "auth"},
+      {"source": "gateway", "target": "orders"},
+      {"source": "orders", "target": "billing"},
+      {"source": "billing", "target": "ledger"}
+    ]
+  },
+  "node": {"style": {"labelText": {"expr": "d.id"}}, "palette": {"field": "team"}},
+  "layout": {"type": "dagre", "rankdir": "LR"},
+  "plugins": [
+    {"type": "title", "title": "Service map", "subtitle": "owners by team"},
+    {"type": "legend"},
+    {"type": "hull", "members": ["billing", "ledger"], "labelText": "money path"}
+  ]
+}
+${fence}
+
+After the graph.
+EOF
+cat >"$workspace/tree.md" <<EOF
+# Modules
+
+${fence}g6
+{
+  "data": {
+    "id": "app",
+    "children": [
+      {"id": "ui", "children": [{"id": "panels"}, {"id": "editor"}]},
+      {"id": "core", "children": [{"id": "store"}, {"id": "events"}]}
+    ]
+  },
+  "node": {"style": {"labelText": {"expr": "d.id"}, "labelPlacement": "right"}},
+  "edge": {"type": "polyline"},
+  "layout": {"type": "indented", "direction": "LR", "indent": 60, "getHeight": {"expr": "16"}, "getWidth": {"expr": "16"}}
+}
+${fence}
+EOF
+cat >"$workspace/errors.md" <<EOF
+# Broken
+
+${fence}g6
+{
+  "data": {"nodes": [{"id": "a"}]},
+  "layout": {"type": "grid",}
+}
+${fence}
+EOF
+{
+  printf '# Wide\n\n%sg6\n{"data": {"nodes": [' "$fence"
+  for i in $(seq 1 24); do
+    [[ $i -gt 1 ]] && printf ', '
+    printf '{"id": "service-%02d"}' "$i"
+  done
+  printf ']}, "node": {"style": {"labelText": {"expr": "d.id"}}}, "layout": {"type": "grid", "rows": 1}, "width": 2600}\n%s\n' "$fence"
+} >"$workspace/wide.md"
+cat >"$workspace/graphs/deps.json" <<'EOF'
+{"data": {"nodes": [{"id": "parser"}, {"id": "layout"}], "edges": [{"source": "parser", "target": "layout"}]},
+ "node": {"style": {"labelText": {"expr": "d.id"}}}, "layout": {"type": "dagre", "rankdir": "LR"}}
+EOF
+cat >"$workspace/filed.md" <<EOF
+# File graph
+
+${fence}g6 file=graphs/deps.json
+${fence}
+
+${fence}g6
+{
+  "data": {"nodes": [{"id": "a"}]},
+  "nodez": [],
+  "plugins": ["fisheye"]
+}
+${fence}
+EOF
+cat >"$workspace/explain.md" <<EOF
+# Ownership
+
+${fence}g6
+{"data": {"nodes": [{"id": "panel-api", "data": {"t": "a"}}, {"id": "panel-ui", "data": {"t": "b"}}],
+ "edges": [{"source": "panel-api", "target": "panel-ui"}]},
+ "node": {"style": {"labelText": {"expr": "d.id"}}, "palette": {"field": "t"}},
+ "layout": {"type": "dagre", "rankdir": "LR"}}
+${fence}
+EOF
+for agent in codex claude; do
+  printf '%s\n' '#!/bin/sh' 'while :; do sleep 1; done' >"$test_home/bin/$agent"
+  chmod +x "$test_home/bin/$agent"
+done
+jq -n \
+  --arg path "$workspace" \
+  '{
+    active: 0,
+    default_agent_kind: "codex",
+    runtime_settings: {remote_server_enabled: false},
+    workspaces: [{path: $path, agent_kind: "codex", agent_id: "g6-agent"}]
+  }' >"$store"
+
+mkdir -p "$tmp_dir/t"
+tmux -L "$socket_name" new-session -d -x 150 -y 60 -s "$session_name" \
+  "cd '$workspace' && exec env -u XDG_RUNTIME_DIR HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
+wait_for '[Dir]'
+pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | head -n 1)"
+endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
+gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
+
+read -r dir_col dir_row < <(capture | locate '[Dir]' 1)
+click "$dir_col" "$dir_row"
+wait_for 'Root'
+click 1 2
+wait_for 'graph.md'
+
+# Service map: title, subtitle, node labels, legend entries and the hull label are in the figure;
+# no block chrome or JSON source.
+open_file 'graph.md'
+wait_for 'Service map'
+sleep 0.5
+snapshot 01-graph
+expect 'owners by team' 'gateway' 'orders' 'ledger' '● edge' '● core' '● payments' 'money path' 'After the graph.'
+if capture | grep -E '\[(Copy|Source)\]|"data"|labelText|^ *g6 *$' >/dev/null; then
+  printf 'FAIL: g6 block shows chrome or source\n' >&2
+  capture >&2
+  exit 1
+fi
+
+# Hover a node: it and its neighbours turn bold accent blue (#2563EB).
+read -r col row < <(capture | locate 'orders' 0)
+hover "$col" "$((row - 1))"
+wait_style '38;2;37;99;235'
+snapshot 02-graph-hover
+# Click the node: selected cells get the light blue background (#DBEAFE).
+click "$col" "$((row - 1))"
+wait_style '48;2;219;234;254'
+snapshot 03-graph-selected
+# Esc clears the selection and releases the focus.
+key Escape
+for _ in $(seq 1 200); do capture_ansi | grep -F '48;2;219;234;254' >/dev/null || break; sleep 0.02; done
+if capture_ansi | grep -F '48;2;219;234;254' >/dev/null; then
+  printf 'FAIL: Esc kept the selection\n' >&2
+  exit 1
+fi
+
+# Indented tree: clicking a node twice on the same cell folds its subtree (`+2` marker), the same
+# again unfolds it; with the graph focused Tab / Shift+Tab move the cursor and `c` folds its node.
+open_file 'tree.md'
+wait_for 'panels'
+sleep 0.4
+snapshot 04-tree
+expect 'app' 'ui' 'editor' 'core' 'store' 'events'
+read -r col row < <(capture | locate ' ui' 1)
+for _ in 1 2; do click "$((col - 2))" "$row"; done
+wait_gone 'panels'
+expect '+2' 'core' 'store'
+absent 'editor'
+snapshot 05-tree-folded
+for _ in 1 2; do click "$((col - 2))" "$row"; done
+wait_for 'panels'
+expect 'editor'
+# The click left the keyboard cursor on `ui` (kept across the relayout by element id): Shift+Tab
+# moves it to the root, `c` folds everything under it, `c` again unfolds.
+key BTab
+key c
+wait_gone 'store'
+expect '+6'
+snapshot 06-tree-root-folded
+key c
+wait_for 'store'
+key Escape
+snapshot 07-tree-unfolded
+
+open_file 'errors.md'
+wait_for 'g6 error'
+sleep 0.2
+snapshot 08-error
+expect 'line 3:' 'invalid JSON'
+
+open_file 'wide.md'
+wait_for 'service-01'
+sleep 0.3
+snapshot 09-wide
+expect 'click, ←/→'
+absent 'service-24'
+read -r col row < <(capture | locate 'service-01' 0)
+click "$col" "$row"
+for _ in $(seq 1 40); do key Right; done
+wait_for 'service-24'
+snapshot 10-wide-browsed
+key Escape
+
+# ```g6 file=: rendered from the JSON file, reloaded after it changes; chart-check reports the
+# second block's unknown option and unsupported plugin at their lines.
+open_file 'filed.md'
+wait_for 'parser'
+expect 'layout'
+snapshot 11-file
+cat >"$workspace/graphs/deps.json" <<'EOF'
+{"data": {"nodes": [{"id": "parser"}, {"id": "checker"}, {"id": "layout"}],
+ "edges": [{"source": "parser", "target": "checker"}, {"source": "checker", "target": "layout"}]},
+ "node": {"style": {"labelText": {"expr": "d.id"}}}, "layout": {"type": "dagre", "rankdir": "LR"}}
+EOF
+wait_for 'checker'
+snapshot 12-file-reloaded
+check="$(env HOME="$test_home" GSDV_STORE_PATH="$store" "$binary" chart-check "$workspace/filed.md" 2>&1 || true)"
+grep -F 'filed.md:3 (g6)' <<<"$check" >/dev/null || { printf 'FAIL: chart-check file= block\n%s\n' "$check" >&2; exit 1; }
+grep -F 'line 9, column 3: unknown option `nodez`' <<<"$check" >/dev/null || { printf 'FAIL: chart-check position of unknown option\n%s\n' "$check" >&2; exit 1; }
+grep -F 'line 10, column 15: plugin `fisheye` is not supported' <<<"$check" >/dev/null || { printf 'FAIL: chart-check position of plugin\n%s\n' "$check" >&2; exit 1; }
+if [[ -n "$capture_dir" ]]; then printf '%s\n' "$check" >"$capture_dir/13-chart-check.txt"; fi
+
+# Live Panel: a graph in an md block, interactive through the same focus routing.
+key Escape
+sleep 0.3
+(cd "$workspace" && gsdv_client panel open --id owners --title 'Owners' --layout right --md-file explain.md)
+wait_for 'Owners'
+wait_for 'panel-api'
+sleep 0.3
+snapshot 14-panel
+read -r col row < <(capture | locate 'panel-ui' 0)
+click "$col" "$((row - 1))"
+wait_style '48;2;219;234;254'
+snapshot 15-panel-selected
+key Escape
+
+echo "tui_g6: ok"

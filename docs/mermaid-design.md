@@ -550,3 +550,11 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 | 序列图消息标签被中间参与者的生命线从字中间划过（"write chunk 4" 被 Auth 穿过） | 生命线在消息标签处断开（`sequence::layout::lifeline_segments`：标签框横向多留 4px / 1 格，纵向只占标签本身）。不给标签铺底色：标签可能落在 `rect` 彩色背景块或激活条上，铺画布色会留一道色带。字符格里文字本来就盖住那一格，所以终端输出不变；compare 把同一参与者的几段合回一条线（mermaid 只有一条） | 序列图 231 个文件容差分 26.5 → 26.5、严格分 68.7 → 68.7（各桶 ±0.0） |
 
 已知：Esc 关闭 modal 面板时这个 Esc 也会进 Agent 终端（master 上就是这样，与本轮无关）。
+
+## 19. GPU 画家（2026-12-02，G6 P5）
+
+GUI 预览与 Live Panel 里的 mermaid 块改用 `eguidiagram::gpu::show`（`docs/g6-design.md` §10.2 的对照通过）：同样的浏览、
+输入与小地图，内容是后台编译的 GPU 场景；没有图表 GPU 后端（`ChartGpu`，软件 adapter、`GSDV_CHART_GPU=0`、设备丢失）
+或场景还没编译好的那几帧走 CPU 形状。场景缓存（`GpuDiagram`）是块的绘制缓存（`DiagramViews`），主题 / 面板底色变了就
+重编译。```` ```g6 ```` 块与 mermaid 共用解析、`file=`、状态与错误框（`docs/g6-design.md` §11）；fence 扫描与检查移到
+`diagram::markdown` / `diagram::validate`，`mermaid::validate` 是薄封装，输出不变。
