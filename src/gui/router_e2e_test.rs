@@ -122,3 +122,57 @@ fn root_router_restores_painted_workspace_pages() {
     drop(app);
     fs::remove_dir_all(base).unwrap();
 }
+
+/// A workspace owns its graph mode and its previous page. Example: NMK A -> editor B -> NMK A -> original draft.
+#[test]
+fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
+    let base = app_test_root("nmk-route-frames");
+    let mut left = test_workspace();
+    left.path = base.join("left");
+    left.center_mode = CenterMode::Editor;
+    left.markdown_outline_collapsed = true;
+    let mut right = left.clone();
+    right.path = base.join("right");
+    fs::create_dir_all(&left.path).unwrap();
+    fs::create_dir_all(&right.path).unwrap();
+    let left_path = left.path.clone();
+    let right_path = right.path.clone();
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        active_workspace: 0,
+        workspaces: vec![left, right],
+        rail_collapsed: false,
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+    });
+    app.app_language = AppLanguage::English;
+    app.documents[0].text = "left unsaved draft".into();
+    app.documents[1].text = "right unsaved draft".into();
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
+    app.queue_app_event(AppEvent::NmkMode(left_path.clone(), true));
+    assert_frame(&mut app, &ctx, vec![], "M1");
+    let request = app
+        .input_runtime_request(&ctx, key_input(egui::Key::Num2, egui::Modifiers::ALT))
+        .unwrap();
+    assert!(request.nmk_mode);
+    assert!(request.terminal_input_target.is_none());
+    assert!(process_input_runtime_request(request).is_empty());
+    app.spawn_terminal_host_for_workspace(&ctx, 0, TerminalSurfaceKind::Agent);
+    assert!(app.pending_terminal_spawns.is_empty());
+    app.queue_app_event(AppEvent::WorkspaceAction(
+        right_path,
+        WorkspaceAction::Switch,
+    ));
+    assert_frame(&mut app, &ctx, vec![], "right unsaved draft");
+    app.queue_app_event(AppEvent::WorkspaceAction(
+        left_path.clone(),
+        WorkspaceAction::Switch,
+    ));
+    assert_frame(&mut app, &ctx, vec![], "M1");
+    app.queue_app_event(AppEvent::NmkMode(left_path, false));
+    assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
+    drop(app);
+    fs::remove_dir_all(base).unwrap();
+}

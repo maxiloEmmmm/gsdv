@@ -266,6 +266,13 @@ impl GsdvGuiApp {
 
     /// 应用 socket 直达的 Agent 状态变化。
     pub(super) fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
+        // Old globally installed hooks can still send classic status from NMK processes.
+        // These scoped ids must never replace the classic workspace session through cwd fallback.
+        if self.workspaces.iter().enumerate().any(|(index, ws)| {
+            ws.path == Path::new(&status.workspace) && self.nmk_node_exists(index, &status.agent_id)
+        }) {
+            return;
+        }
         let activity = workspace_activity_from_hook_status(&status.status);
         let workspace_path = PathBuf::from(&status.workspace);
         let normalized_workspace = workspace_path.canonicalize().unwrap_or(workspace_path);

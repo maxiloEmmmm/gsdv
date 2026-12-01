@@ -103,6 +103,8 @@ impl TuiOverlay {
                 _ => return true,
             },
             TuiLayer::Confirm(confirm) => match &mut confirm.action {
+                // NMK confirmations use a workspace path; closing a preceding tab cannot retarget them.
+                TuiAppAction::ManageNmk(..) => return true,
                 TuiAppAction::CloseWorkspace(index)
                 | TuiAppAction::RestartAgent { index, .. }
                 | TuiAppAction::SwitchAgentKind { index, .. }

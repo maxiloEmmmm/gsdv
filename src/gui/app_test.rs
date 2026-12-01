@@ -24,6 +24,7 @@ fn test_agent_rows() -> Vec<crate::gui::data::AgentRowViewData> {
 
 fn test_workspace() -> WorkspaceViewData {
     WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2266,6 +2267,7 @@ fn help_shortcut_event_uses_current_modifiers_when_event_modifiers_lag() {
 #[test]
 fn reviewer_route_hides_outline_panel() {
     let mut workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2310,6 +2312,7 @@ fn reviewer_route_hides_outline_panel() {
 #[test]
 fn workspace_terminal_drawer_can_open_over_reviewer_route() {
     let workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2875,6 +2878,7 @@ fn codex_auth_client_accepts_socks_network_proxy() {
 #[test]
 fn reviewer_helix_drawer_is_workspace_scoped_outside_reviewer_route() {
     let workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -2923,6 +2927,7 @@ fn reviewer_helix_drawer_is_workspace_scoped_outside_reviewer_route() {
 #[test]
 fn reviewer_helix_toggle_closes_outside_reviewer_route() {
     let workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,

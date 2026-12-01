@@ -1,0 +1,96 @@
+#!/usr/bin/env ruby
+# Offline native-terminal peer for testing the desktop host and its authenticated agent hook.
+require 'digest'
+require 'json'
+require 'open3'
+require 'socket'
+require 'securerandom'
+
+STDOUT.sync = true
+if ARGV.include?('--version')
+  puts '1.0.0'
+  exit
+end
+folder = ENV.fetch('NMK_FIXTURE_DIR')
+if ARGV.first == 'app-server'
+  STDIN.each_line do |line|
+    request = JSON.parse(line)
+    next unless request['id']
+    result = case request['method']
+             when 'initialize' then {}
+             when 'thread/queue/list', 'thread/queue/delete'
+               params = request.fetch('params')
+               pending_path = File.join(folder, params.fetch('threadId') + '.pending')
+               pending = File.file?(pending_path) ? JSON.parse(File.read(pending_path)) : []
+               if request['method'] == 'thread/queue/list'
+                 # Use single-item pages to exercise keeping user input ahead of stale messages.
+                 offset = params['cursor'].to_i
+                 next_cursor = (offset + 1).to_s if offset + 1 < pending.length
+                 {data: pending.drop(offset).first(1), nextCursor: next_cursor}
+               else
+                 removed = pending.reject! { |entry| entry.fetch('id') == params.fetch('queuedSubmissionId') }
+                 File.write(pending_path, pending.to_json)
+                 {deleted: !removed.nil?}
+               end
+             else abort "unexpected fixture request #{request['method']}"
+             end
+    puts({ id: request['id'], result: result }.to_json)
+  end
+  exit
+end
+if ARGV.first == 'queue'
+  thread = ARGV.fetch(ARGV.index('--thread') + 1)
+  message = ARGV.find { |arg| arg.start_with?('--message=') }.delete_prefix('--message=')
+  abort 'fixture provider rejected the queue request' if File.exist?(File.join(folder, 'reject-queue'))
+  prefix = File.read(File.join(folder, thread + '.thread'))
+  File.open(prefix + '.messages', 'a') { |file| file.puts message.to_json }
+  exit
+end
+unless ENV['GSDV_NMK_TOKEN']
+  puts 'Workspace terminal'
+  STDIN.each_line {}
+  exit
+end
+scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN', 'GSDV_WORKSPACE_DIR')
+id = scope.fetch('GSDV_AGENT_ID')
+kind = ENV.fetch('GSDV_AGENT_KIND')
+prefix = File.join(folder, Digest::SHA256.hexdigest(id))
+resume_arg = ARGV.index(kind == 'codex' ? 'resume' : '--resume')
+thread = if resume_arg
+  ARGV.drop(resume_arg + 1).find { |arg| arg.match?(/\A[0-9a-f-]{36}\z/) } || abort('missing resume UUID')
+else
+  SecureRandom.uuid
+end
+File.write(File.join(folder, thread + '.thread'), prefix)
+pending_path = File.join(folder, thread + '.pending')
+pending_on_open = File.file?(pending_path) ? JSON.parse(File.read(pending_path)) : []
+socket_path = File.join(folder, "#{Process.pid}.sock")
+server = UNIXServer.new(socket_path) if kind == 'claude'
+_, error, status = if server
+  Open3.capture3({'CLAUDE_CODE_MESSAGING_SOCKET'=>socket_path}, ENV.fetch('GSDV_BIN'), 'agent-status-hook', '--nmk',
+    stdin_data: {hook_event_name:'SessionStart',session_id:thread}.to_json)
+else
+  Open3.capture3({'CODEX_THREAD_ID'=>thread}, ENV.fetch('GSDV_BIN'), 'nmk', 'connect')
+end
+abort error unless status.success?
+File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.to_json) }
+File.rename(prefix + '.json.new', prefix + '.json')
+File.open(prefix + '.pids', 'a') { |file| file.puts Process.pid }
+File.open(prefix + '.sessions', 'a') do |file|
+  file.puts({thread:thread,resumed:!resume_arg.nil?, pending_on_open:pending_on_open.map { |entry| entry.fetch('id') }}.to_json)
+end
+puts "#{kind} native session #{id}"
+if server
+  loop do
+    peer = server.accept
+    begin
+      payload = JSON.parse(peer.readline)
+      message = payload.fetch('message').fetch('content')
+      File.open(prefix + '.messages', 'a') { |file| file.puts message.to_json }
+    ensure
+      peer.close
+    end
+  end
+else
+  STDIN.each_line {}
+end

@@ -73,7 +73,20 @@ impl GsdvGuiApp {
                     .is_some_and(|state| state.tree.is_some());
                 // TUI 的 Workflow 视图不复用 GUI 左栏 tab，但会持有同一棵 tree。
                 // 已加载 tree 也必须响应文件变化，否则 Markdown 与 Step 列会展示不同快照。
-                if gui_workflow_visible || workflow_tree_loaded {
+                if gui_workflow_visible
+                    || workflow_tree_loaded
+                    || self.workspaces.get(index).is_some_and(|ws| ws.nmk.enabled)
+                {
+                    if self
+                        .workflow_states
+                        .get(index)
+                        .is_some_and(|state| state.loading)
+                    {
+                        // A step can be saved after the running scan read its task.
+                        // Preserve the event until that scan can be followed by another.
+                        self.fs_watch_dirty.mark_workflow_dirty(index);
+                        continue;
+                    }
                     self.request_workflow_tree_refresh(ctx, index);
                 }
             }
@@ -159,7 +172,10 @@ fn add_workflow_watch_dirs(
     state: &WorkflowUiState,
 ) {
     if let Some(tree) = state.tree.as_ref() {
-        dirs.insert(resolve_workspace_path(workspace_root, &tree.spec_path));
+        dirs.extend(
+            workflow_trees(tree)
+                .map(|tree| resolve_workspace_path(workspace_root, &tree.spec_path)),
+        );
     }
     if let Some(target) = state.selected.as_ref() {
         add_relative_file_parent(dirs, workspace_root, workflow_target_path(target));

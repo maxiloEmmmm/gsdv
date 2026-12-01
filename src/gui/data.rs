@@ -72,6 +72,8 @@ pub enum ReviewerMode {
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceViewData {
+    /// Workspace-scoped requirement, manager and worker records.
+    pub(crate) nmk: super::nmk_model::NmkState,
     /// 本地项目 Outline 面板是否折叠成 28px 恢复条。
     pub outline_panel_collapsed: bool,
     /// Whether this workspace is included when focus filtering is enabled.
@@ -703,6 +705,9 @@ fn replace_proxy_scheme(proxy: &str, schemes: &[&str], replacement: &str) -> Opt
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct StoreFile {
+    /// Agent relationships for workspace paths removed from the rail.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    closed_nmk: BTreeMap<PathBuf, super::nmk_model::NmkState>,
     active: Option<usize>,
     /// A new workspace starts with the compact rail. A saved false keeps the expanded rail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -738,6 +743,9 @@ struct StoreFile {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredWorkspace {
+    /// Workspace-scoped agent relationships and provider sessions.
+    #[serde(default)]
+    nmk: super::nmk_model::NmkState,
     path: String,
     /// 旧版 SSH Remote Workspace 标记，仅用于一次性删除整条记录。
     #[serde(default, rename = "remote", skip_serializing)]
@@ -1292,6 +1300,7 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
     build_workspace(
         path.clone(),
         StoredWorkspace {
+            nmk: load_store().closed_nmk.remove(&path).unwrap_or_default(),
             path: path.to_string_lossy().to_string(),
             legacy_remote: None,
             outline_panel_collapsed: false,
@@ -1315,6 +1324,7 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
     )
 }
 
+#[cfg(test)]
 pub fn save_workspace_store(
     workspaces: &[WorkspaceViewData],
     active: usize,
@@ -1323,15 +1333,51 @@ pub fn save_workspace_store(
     spotlight_agents: &BTreeMap<String, u8>,
     spotlight_rank_mode: bool,
 ) {
+    save_workspace_store_with_nmk(
+        workspaces,
+        active,
+        rail_collapsed,
+        focus_filter_enabled,
+        spotlight_agents,
+        spotlight_rank_mode,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+}
+
+/// Atomically persist the rail and the latest closed workspace states, e.g. close A and reopen A after restart.
+pub fn save_workspace_store_with_nmk(
+    workspaces: &[WorkspaceViewData],
+    active: usize,
+    rail_collapsed: bool,
+    focus_filter_enabled: bool,
+    spotlight_agents: &BTreeMap<String, u8>,
+    spotlight_rank_mode: bool,
+    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
+) -> std::io::Result<()> {
     let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
+    let path = gsdv_store_path()
+        .ok_or_else(|| std::io::Error::other("workspace store path unavailable"))?;
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    let existing_store = load_store();
+    // Preserve archives on read failure: writing a default snapshot here could destroy closed sessions.
+    let existing_store: StoreFile = match fs::read_to_string(&path) {
+        Ok(content) => serde_json::from_str(&content).map_err(std::io::Error::other)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoreFile::default(),
+        Err(error) => return Err(error),
+    };
+    let mut closed_nmk = existing_store.closed_nmk;
+    closed_nmk.extend(
+        pending_closed_nmk
+            .iter()
+            .map(|(path, state)| (path.clone(), state.as_ref().clone())),
+    );
+    for workspace in workspaces {
+        closed_nmk.remove(&workspace.path);
+    }
     let store = StoreFile {
+        closed_nmk,
         active: (!workspaces.is_empty()).then_some(active.min(workspaces.len().saturating_sub(1))),
         rail_collapsed: Some(rail_collapsed),
         focus_filter_enabled,
@@ -1348,6 +1394,7 @@ pub fn save_workspace_store(
         workspaces: workspaces
             .iter()
             .map(|workspace| StoredWorkspace {
+                nmk: workspace.nmk.clone(),
                 path: workspace.path.to_string_lossy().to_string(),
                 legacy_remote: None,
                 outline_panel_collapsed: workspace.outline_panel_collapsed,
@@ -1378,14 +1425,14 @@ pub fn save_workspace_store(
             })
             .collect(),
     };
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+    let content = serde_json::to_string_pretty(&store).map_err(std::io::Error::other)?;
+    write_file_atomic(&path, &content)?;
     for workspace in workspaces {
         save_workspace_subagents(workspace);
         save_workspace_outline_favorites(&workspace.path, &workspace.outline_favorites);
         let _ = save_workspace_recent_markdowns(&workspace.path, &workspace.recent_markdowns);
     }
+    Ok(())
 }
 
 /// 将 subagent 数据保存到 workspace 独立 sidecar 文件。
@@ -1853,6 +1900,7 @@ fn build_workspace(
     (agent_rows, agent_focus) = normalize_agent_rows(agent_rows, agent_focus, &subagents);
 
     WorkspaceViewData {
+        nmk: stored.nmk,
         outline_panel_collapsed: stored.outline_panel_collapsed,
         focused: stored.focused,
         name: workspace_name(&path),

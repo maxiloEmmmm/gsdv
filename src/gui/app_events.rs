@@ -204,6 +204,8 @@ impl GsdvGuiApp {
         mut input: egui::InputState,
     ) -> Option<InputRuntimeRequest> {
         let workspace = self.current_workspace();
+        let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk.enabled)
+            && !self.router.current().spotlight;
         let input_layer = self.top_input_layer();
         if workspace.is_none() && input_layer.is_none() {
             return None;
@@ -240,7 +242,7 @@ impl GsdvGuiApp {
         );
         let route = self.router.current().route;
         let outline_visible =
-            workspace.is_some() && !self.app_fullscreen && route == Route::Workspace;
+            workspace.is_some() && !nmk_mode && !self.app_fullscreen && route == Route::Workspace;
         let recent_markdown_dialog_open =
             matches!(app_dialog, Some(AppDialog::RecentMarkdownOutline { .. }));
         let recent_agent_helix_targets_dialog_open =
@@ -252,7 +254,9 @@ impl GsdvGuiApp {
             self.helix_shortcut_allowed(in_reviewer_route, wants_keyboard_input);
         let mut terminal_input_target = match layer_kind {
             Some(LayerKind::Terminal) => Some(TerminalSurfaceKind::Workspace),
-            None => workspace.and_then(|ws| default_terminal_input_target(ws, false, false)),
+            None if !nmk_mode => {
+                workspace.and_then(|ws| default_terminal_input_target(ws, false, false))
+            }
             _ => None,
         };
         let focused_agent_slot = self.focused_agent_slot(active_workspace);
@@ -276,6 +280,7 @@ impl GsdvGuiApp {
         let active_agent_busy = self.agent_slot_activity(active_workspace, &active_agent_slot)
             == WorkspaceActivity::Busy;
         Some(InputRuntimeRequest {
+            nmk_mode,
             input,
             wants_keyboard_input,
             active_workspace,
@@ -298,9 +303,10 @@ impl GsdvGuiApp {
                 .flatten(),
             helix_shortcut_allowed,
             selected_reviewer_diff_row: self.selected_reviewer_diff_row_for_keyboard(),
-            live_panel: (route == Route::Workspace)
-                .then(|| self.live_panel_key_context())
-                .flatten(),
+            live_panel: (!nmk_mode && route == Route::Workspace
+                || layer_kind == Some(LayerKind::LivePanel))
+            .then(|| self.live_panel_key_context())
+            .flatten(),
             terminal_input_target,
             terminal_surface_owns_input,
             terminal_kitty_keyboard_protocol,
@@ -677,6 +683,38 @@ impl GsdvGuiApp {
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
     pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
         match event {
+            AppEvent::NmkMode(path, enabled) => self.set_nmk_mode(ctx, &path, enabled),
+            AppEvent::NmkAgentAction(path, id, action) => {
+                self.apply_nmk_agent_action(&path, &id, action);
+            }
+            AppEvent::NmkWorkspaceModels(path, models) => {
+                self.apply_nmk_workspace_models(&path, models);
+            }
+            AppEvent::NmkAgentDirectoryValidated(path, id, helix, generation, result) => {
+                self.nmk_directory_validated(&path, &id, helix, generation, result);
+            }
+            AppEvent::NmkSocketReady => {
+                self.nmk_socket_ready = true;
+                self.enter_nmk_workspace();
+            }
+            AppEvent::NmkCanvas(path, action) => self.nmk_canvas_action(&path, action),
+            AppEvent::NmkClose(path, id, kind) => self.nmk_close(&path, &id, kind),
+            AppEvent::NmkTerminalSpawned(path, id, generation, result) => {
+                self.nmk_terminal_spawned(&path, &id, generation, result)
+            }
+            AppEvent::NmkTerminalEvent(path, id, generation, event) => {
+                if event.kind == TerminalRuntimeEventKind::StateChanged {
+                    self.nmk_terminal_changed(&path, &id, generation);
+                }
+            }
+            AppEvent::NmkTerminalError(path, id, generation, error) => {
+                self.nmk_terminal_error(&path, &id, generation, error)
+            }
+
+            AppEvent::NmkRequest(request, reply) => {
+                self.reply_to_nmk_request(request, reply);
+            }
+            AppEvent::WorkspaceStoreSaved(result) => self.workspace_store_saved(result),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::TuiInput(_)
             | AppEvent::TuiTerminalOutput
@@ -784,11 +822,15 @@ impl GsdvGuiApp {
                 }
             }
             AppEvent::WorkflowTreeLoaded {
+                requirements,
                 index,
                 workspace_path,
                 scanned_sub_workflows,
                 result,
             } => {
+                if self.workflow_request_identity_matches(index, &workspace_path) {
+                    self.install_nmk_requirements(&workspace_path, requirements);
+                }
                 self.apply_workflow_tree_loaded(
                     ctx,
                     index,

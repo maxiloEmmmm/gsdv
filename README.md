@@ -63,6 +63,8 @@ Terminal output is rendered from the emulator grid with damage-based updates. Hi
 
 ## TUI Workflow
 
+For a document-led workflow, use [N:M:K mode](docs/nmk-workflow.md). Discuss requirements in their own nodes and let the assigned manager coordinate execution.
+
 ### Run Agents
 
 The Agent view is the home screen. Each workspace begins with one agent and can grow into a grid of rows and columns. Columns contain agent tabs; the focused pane receives keyboard input.

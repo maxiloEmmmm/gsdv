@@ -69,6 +69,13 @@ use app_overlay::{AppLayer, LayerKind, ScopedLayer};
 #[path = "app_dialogs.rs"]
 mod app_dialogs;
 
+#[path = "app_nmk.rs"]
+mod app_nmk;
+#[path = "app_nmk_dispatch.rs"]
+mod app_nmk_dispatch;
+#[path = "app_nmk_terminal_ui.rs"]
+mod app_nmk_terminal;
+
 #[path = "app_panel.rs"]
 mod app_panel;
 
@@ -184,6 +191,7 @@ const SCREENSHOT_REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const FS_WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
 const EXTRA_TOOLS_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const WORKSPACE_STORE_SAVE_DEBOUNCE: Duration = Duration::from_millis(120);
+const WORKSPACE_STORE_RETRY_DELAY: Duration = Duration::from_secs(2);
 const AGENT_INPUT_TRANSLATION_IDLE_DEBOUNCE: Duration = Duration::from_millis(500);
 const AGENT_BUSY_AUTO_GO_INPUT: &[u8] = b"go\r";
 const AGENT_QUICK_REPLIES: [&str; 9] = [
@@ -470,6 +478,10 @@ struct WorkflowAgentSidecarSaveState {
 struct GsdvGuiApp {
     /// 当前完整页面与前进、后退历史。
     router: uiloop::Router<AppRoute>,
+    /// Workspace-local graph and live sessions, keyed independently of tab order.
+    nmk_views: BTreeMap<PathBuf, app_nmk::WorkspaceNodes>,
+    /// A manager may call the local CLI immediately after receiving the startup audit.
+    nmk_socket_ready: bool,
     /// Active overlay instances in opening order.
     overlays: uiloop::OverlayStack<ScopedLayer>,
     workspaces: Vec<WorkspaceViewData>,
@@ -577,10 +589,20 @@ struct GsdvGuiApp {
     frame_stats: crate::gui::frame_stats::FrameStats,
     /// 本帧 uiloop 帧闸门的等待时间（帧时间诊断用）。
     last_paint_gate_wait: Duration,
+    /// Current snapshots of recently closed paths, including changes not yet saved by the writer.
+    pending_closed_nmk: BTreeMap<PathBuf, Arc<crate::gui::nmk_model::NmkState>>,
     /// workspace store 最近一次被业务标记为需要持久化的时间。
     workspace_store_dirty_at: Option<Instant>,
-    /// 独立 workspace store writer 是否正在写磁盘。
-    workspace_store_save_in_flight: Arc<AtomicBool>,
+    /// 当前 workspace 写入任务；退出时按序等待它再保存最新 dirty 快照。
+    workspace_store_writer: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    /// An asynchronous snapshot result has yet to reach the drain.
+    workspace_store_save_pending: bool,
+    /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
+    workspace_store_retry_at: Option<Instant>,
+    /// Shared dispatch gate, e.g. a failed snapshot pauses all NMK peer delivery.
+    workspace_store_paused: tokio::sync::watch::Sender<bool>,
+    /// Provider receipts collected during one socket command.
+    nmk_delivery_receipts: Option<Vec<crate::gui::nmk_native_delivery::DeliveryReceipt>>,
     /// 最近一次检查可选截图请求文件的时间。
     last_screenshot_request_poll: Instant,
     /// 可选截图请求文件是否正在后台读取。
@@ -953,6 +975,11 @@ impl GsdvGuiApp {
             .set_wake(ctx.clone(), self.repaint_controller.clone());
         self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
+        for index in 0..self.workspaces.len() {
+            if self.workspaces[index].nmk.enabled {
+                self.request_workflow_tree_refresh(ctx, index);
+            }
+        }
         self.restart_remote_server(ctx, false);
     }
 
@@ -1021,6 +1048,8 @@ impl GsdvGuiApp {
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
         let mut app = Self {
+            nmk_views: BTreeMap::new(),
+            nmk_socket_ready: false,
             overlays: uiloop::OverlayStack::new(),
             router: uiloop::Router::new(AppRoute::remembered(
                 value.active_workspace,
@@ -1088,8 +1117,13 @@ impl GsdvGuiApp {
             screenshot_request_poll_enabled: screenshot_request_poll_enabled(),
             frame_stats: crate::gui::frame_stats::FrameStats::from_env(),
             last_paint_gate_wait: Duration::ZERO,
+            pending_closed_nmk: BTreeMap::new(),
             workspace_store_dirty_at: None,
-            workspace_store_save_in_flight: Arc::new(AtomicBool::new(false)),
+            workspace_store_writer: None,
+            workspace_store_save_pending: false,
+            workspace_store_retry_at: None,
+            workspace_store_paused: tokio::sync::watch::channel(false).0,
+            nmk_delivery_receipts: None,
             last_screenshot_request_poll: Instant::now(),
             screenshot_request_read_in_flight: false,
             debug_input: std::collections::VecDeque::new(),
@@ -1575,7 +1609,15 @@ impl FsWatcherService {
             if !self.watched_workspace_dirs.contains(path)
                 && reviewer_watch_path.as_ref() != Some(path)
             {
-                self.watch_path(path, RecursiveMode::NonRecursive);
+                // A requirement may be added to a collapsed project or a new
+                // project directory. Watch the spec tree without walking the rest
+                // of the repository or its build outputs.
+                let mode = if path.ends_with(crate::gui::workflow::GSDV_SPEC_DIR) {
+                    RecursiveMode::Recursive
+                } else {
+                    RecursiveMode::NonRecursive
+                };
+                self.watch_path(path, mode);
             }
         }
 
@@ -1795,6 +1837,33 @@ struct ReviewerScript {
 /// 非渲染业务副作用不要塞进这里；例如 store 持久化只标 dirty，
 /// 由独立 writer 合并处理。
 enum AppEvent {
+    /// Change mode for the workspace that produced the rail click.
+    NmkMode(PathBuf, bool),
+    /// Apply the agent context menu to its originating workspace and node, e.g. restart k1.
+    NmkAgentAction(PathBuf, String, crate::gui::nmk_model::NmkAgentAction),
+    /// Save the workspace's NMK defaults and restart its live sessions if needed.
+    NmkWorkspaceModels(PathBuf, crate::gui::nmk_model::NmkWorkspaceModels),
+    /// Directory lookup result tagged with the field and its edit generation.
+    NmkAgentDirectoryValidated(PathBuf, String, bool, u64, Result<PathBuf, String>),
+    /// Local listener is accepting agent requests, e.g. a restored workspace can start its managers.
+    NmkSocketReady,
+    /// Apply a relationship graph click to its workspace.
+    NmkCanvas(PathBuf, crate::gui::nmk_canvas::NmkCanvasAction),
+    /// Detach the visible terminal without stopping its provider, e.g. F7 on k1.
+    NmkClose(PathBuf, String, AgentKind),
+    /// A real interactive PTY finished opening for this generation.
+    NmkTerminalSpawned(PathBuf, String, u128, Result<GuiTerminalHost, String>),
+    /// Coalesced output or exit signal from the node's alacritty runtime.
+    NmkTerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
+    /// One routed peer message failed for this live provider.
+    NmkTerminalError(PathBuf, String, u128, String),
+    /// Apply a workspace agent command in the drain and return the result to its Unix caller.
+    NmkRequest(
+        crate::gui::nmk_socket::Request,
+        tokio::sync::oneshot::Sender<crate::gui::nmk_socket::Reply>,
+    ),
+    /// Report asynchronous snapshot completion, e.g. ENOSPC -> pause workflow dispatch.
+    WorkspaceStoreSaved(Result<(), String>),
     /// Change the desktop layout in drain, e.g. choose Spotlight from the rail.
     SetSpotlight(bool),
     /// Reorder the Spotlight list in drain, as a leader change can navigate to another workspace.
@@ -1909,6 +1978,8 @@ enum AppEvent {
     },
     /// 单个 workspace 的 workflow tree 刷新完成。
     WorkflowTreeLoaded {
+        /// Prepared workflow projection shared by the NMK canvas and routing.
+        requirements: Vec<crate::gui::nmk_model::NmkRequirement>,
         index: usize,
         workspace_path: PathBuf,
         /// 本次加载是否执行了子 repo 发现扫描。
@@ -2198,6 +2269,8 @@ enum AppEvent {
 
 /// input runtime 消费的 egui 原生输入快照。
 struct InputRuntimeRequest {
+    /// Route keyboard input to the workspace relationship graph. Example: Ctrl+Right stays in its chat.
+    nmk_mode: bool,
     /// egui 本帧输入状态快照。
     input: egui::InputState,
     /// 当前是否有 egui 文本控件需要键盘输入。
@@ -2603,6 +2676,24 @@ impl DocumentState {
 
 #[derive(Clone, PartialEq)]
 enum AppDialog {
+    /// Edit the model and provider defaults for one NMK workspace.
+    NmkWorkspaceModels {
+        /// Workspace that owns the settings.
+        path: PathBuf,
+        /// Editable settings. Save passes the draft through the app event queue.
+        models: crate::gui::nmk_model::NmkWorkspaceModels,
+    },
+    /// Edit a field for the addressed node. Example: k2 -> change its model.
+    NmkAgentSetting {
+        /// Workspace that owns the terminal.
+        path: PathBuf,
+        /// Stable requirement, manager or worker ID.
+        id: String,
+        /// Setting selected in the terminal menu.
+        field: app_nmk_terminal::NmkField,
+        /// Current editable text until the user confirms.
+        value: String,
+    },
     RecentMarkdownOutline {
         nodes: Vec<OutlineNode>,
     },
@@ -3009,6 +3100,11 @@ enum ReviewerCommand {
 }
 
 impl eframe::App for GsdvGuiApp {
+    /// Flush accepted work before the runtime closes, e.g. a provider switch immediately before quit.
+    fn on_exit(&mut self) {
+        self.flush_workspace_store_on_exit();
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::bg().to_normalized_gamma_f32()
     }
@@ -3117,7 +3213,11 @@ impl GsdvGuiApp {
                     .frame(panel_frame())
                     .show(root, |ui| self.workspace_rail(ui));
 
-                if !self.workspaces.is_empty() && self.router.current().route == Route::Workspace {
+                if self
+                    .current_workspace()
+                    .is_some_and(|workspace| !workspace.nmk.enabled)
+                    && self.router.current().route == Route::Workspace
+                {
                     let outline_collapsed = self
                         .current_workspace()
                         .is_some_and(|workspace| workspace.outline_panel_collapsed);
@@ -3355,8 +3455,12 @@ impl GsdvGuiApp {
 
     /// 返回 workspace store writer 的最近合并保存时间。
     fn next_workspace_store_save_delay(&self) -> Option<Duration> {
-        self.workspace_store_dirty_at
-            .map(|dirty_at| duration_until_due(dirty_at, WORKSPACE_STORE_SAVE_DEBOUNCE))
+        self.workspace_store_dirty_at.map(|dirty_at| {
+            let save_at = dirty_at + WORKSPACE_STORE_SAVE_DEBOUNCE;
+            save_at
+                .max(self.workspace_store_retry_at.unwrap_or(save_at))
+                .saturating_duration_since(Instant::now())
+        })
     }
 
     /// 返回主题变化触发的 Agent 延迟重启最近时间。

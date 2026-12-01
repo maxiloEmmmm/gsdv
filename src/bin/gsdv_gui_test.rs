@@ -170,7 +170,7 @@ fn install_skill_writes_gsdv_wf_skill() {
 
     let content = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(content.contains("name: gsdv-wf"));
-    assert!(content.contains("description: \"Lightweight task management\""));
+    assert_eq!(content, ensure_trailing_newline(GSDV_WF_SKILL));
 
     let _ = fs::remove_dir_all(root);
 }

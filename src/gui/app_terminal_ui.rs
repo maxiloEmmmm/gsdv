@@ -71,7 +71,7 @@ fn terminal_remote_connected_panel(ui: &mut Ui) -> bool {
 }
 
 /// 在终端右键菜单绘制快捷回复。示例：点击自定义回复 -> 返回原始文本。
-fn agent_quick_reply_menu<'a>(ui: &mut Ui, custom: &'a str) -> Option<&'a str> {
+pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, custom: &'a str) -> Option<&'a str> {
     let mut selected = None;
     let mut response_button = |ui: &mut Ui, reply: &'a str| {
         if ui
@@ -642,7 +642,10 @@ impl GsdvGuiApp {
             self.agent_input_translation_watch = None;
             return;
         };
-        if workspace.route != Route::Workspace || workspace.center_mode != CenterMode::Agent {
+        if workspace.nmk.enabled
+            || workspace.route != Route::Workspace
+            || workspace.center_mode != CenterMode::Agent
+        {
             self.agent_input_translation_watch = None;
             self.dismiss_visible_agent_translation();
             return;

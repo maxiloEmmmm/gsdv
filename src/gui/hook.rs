@@ -446,12 +446,17 @@ pub(crate) fn gsdv_shim_dir() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let runtime = app_hook_socket_dir();
         ensure_private_dir(&runtime).ok()?;
-        let dir = runtime.join("bin");
+        // Concurrent checkouts can launch different builds. Each app's terminals
+        // must keep resolving the executable that owns their socket.
+        let identity = xxhash_rust::xxh3::xxh3_64(exe.as_os_str().as_encoded_bytes());
+        let dir = runtime.join(format!("bin-{identity:016x}"));
         ensure_private_dir(&dir).ok()?;
         let link = dir.join("gsdv");
-        if std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()) {
-            let _ = std::fs::remove_file(&link);
-            std::os::unix::fs::symlink(&exe, &link).ok()?;
+        if let Err(error) = std::os::unix::fs::symlink(&exe, &link)
+            && (error.kind() != std::io::ErrorKind::AlreadyExists
+                || std::fs::read_link(&link).ok().as_deref() != Some(exe.as_path()))
+        {
+            return None;
         }
         Some(dir)
     })

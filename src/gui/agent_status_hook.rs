@@ -11,6 +11,13 @@ enum HookStatus {
 }
 
 pub fn run_from_stdin() -> Result<()> {
+    // A managed NMK terminal supplies its own hook at process launch. Global hook
+    // entries continue serving classic terminals and should not register this node twice.
+    if env::var_os("GSDV_NMK_MANAGED_HOOK").is_some()
+        && env::args().nth(2).as_deref() != Some("--nmk")
+    {
+        return Ok(());
+    }
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -32,6 +39,11 @@ fn run_with_input(input: &str) -> Result<()> {
         .get("hook_event_name")
         .and_then(Value::as_str)
         .unwrap_or("");
+    // NMK has its own authenticated identity. The classic status receiver also
+    // matches a workspace path, which would bind the node to the main Agent.
+    if env::var_os(crate::gui::nmk_socket::TOKEN_ENV).is_some() {
+        return notify_nmk_activity(event, &payload);
+    }
     let status = match event {
         "SessionStart" | "Stop" | "SessionEnd" => HookStatus::Idle,
         "UserPromptSubmit" | "PreModelRequest" => HookStatus::Busy,
@@ -44,6 +56,29 @@ fn run_with_input(input: &str) -> Result<()> {
         _ => return Ok(()),
     };
     notify_agent_status(agent_id, &workspace_dir, status, &payload);
+    Ok(())
+}
+
+/// Bind a Claude session or forward turn activity. Example: Stop -> busy=false.
+fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
+    use crate::gui::nmk_socket::{Command, call};
+    let command = match event {
+        "SessionStart" => {
+            let Some(session_id) = payload["session_id"].as_str().filter(|id| !id.is_empty())
+            else {
+                return Ok(());
+            };
+            Command::RegisterSession {
+                kind: env::var("GSDV_AGENT_KIND")?.parse()?,
+                session_id: session_id.to_owned(),
+                inbox: env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(Into::into),
+            }
+        }
+        "UserPromptSubmit" | "PreToolUse" => Command::ClaudeActivity { busy: true },
+        "Stop" | "SessionEnd" => Command::ClaudeActivity { busy: false },
+        _ => return Ok(()),
+    };
+    call(command)?;
     Ok(())
 }
 

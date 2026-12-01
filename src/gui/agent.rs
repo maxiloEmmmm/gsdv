@@ -168,6 +168,51 @@ pub struct AgentLaunchConfig {
 }
 
 impl AgentLaunchConfig {
+    /// Read an inherited Codex setting from the launch args. Example: -c model_provider="example-provider" -> example-provider.
+    pub(super) fn codex_launch_value(&self, setting: &str) -> Option<String> {
+        let mut value = None;
+        let mut args = self.coder_args.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            if arg == "--" {
+                break;
+            }
+            let raw = match arg {
+                "-m" | "--model" if setting == "model" => {
+                    value = args.next().map(str::to_owned);
+                    continue;
+                }
+                "-m" | "--model" => {
+                    args.next();
+                    continue;
+                }
+                "-c" | "--config" => args.next(),
+                _ => {
+                    if setting == "model"
+                        && let Some(model) = arg.strip_prefix("--model=")
+                    {
+                        value = Some(model.to_owned());
+                    }
+                    arg.strip_prefix("--config=")
+                        .or_else(|| arg.strip_prefix("-c="))
+                }
+            };
+            if let Some((key, raw)) = raw.and_then(|raw| raw.split_once('='))
+                && key.trim() == setting
+            {
+                let raw = raw.trim();
+                value = serde_json::from_str::<String>(raw).ok().or_else(|| {
+                    Some(
+                        raw.strip_prefix('\'')
+                            .and_then(|v| v.strip_suffix('\''))
+                            .unwrap_or(raw)
+                            .to_owned(),
+                    )
+                });
+            }
+        }
+        value.filter(|value| !value.is_empty())
+    }
+
     pub fn from_env_args() -> Self {
         Self::from_args(env::args().skip(1))
     }
@@ -225,6 +270,7 @@ impl AgentLaunchConfig {
         if let Some(cwd) = normalized_codex_resume_cwd_arg(kind, session_id, resume_cwd) {
             args.splice(0..0, ["-C".to_string(), cwd.display().to_string()]);
         }
+        args.extend(self.coder_args.iter().cloned());
         if let Some(model) = normalized_agent_model_arg(model) {
             args.push("--model".to_string());
             args.push(model.to_string());
@@ -252,7 +298,6 @@ impl AgentLaunchConfig {
             args.push("-c".to_string());
             args.push(format!("service_tier=\"{service_tier}\""));
         }
-        args.extend(self.coder_args.iter().cloned());
         args
     }
 }

@@ -170,6 +170,7 @@ impl GsdvGuiApp {
                 agent.session_id.as_deref(),
                 None,
                 false,
+                false,
                 &mut agent_action,
                 self.app_language,
             );
@@ -724,7 +725,11 @@ impl GsdvGuiApp {
     /// 判断 workflow 后台结果是否仍属于当前 workspace。
     ///
     /// 适用场景：切换 workspace 目录后丢弃旧结果。例：`same path -> true`。
-    fn workflow_request_identity_matches(&self, index: usize, workspace_path: &Path) -> bool {
+    pub(super) fn workflow_request_identity_matches(
+        &self,
+        index: usize,
+        workspace_path: &Path,
+    ) -> bool {
         self.workspaces
             .get(index)
             .is_some_and(|workspace| workspace.path == workspace_path)
@@ -1036,7 +1041,12 @@ impl GsdvGuiApp {
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
+            let requirements = result
+                .as_ref()
+                .map(crate::gui::nmk_model::nmk_requirements)
+                .unwrap_or_default();
             let _ = tx.send(AppEvent::WorkflowTreeLoaded {
+                requirements,
                 index,
                 workspace_path: event_workspace_path,
                 scanned_sub_workflows: scan_sub_workflows,

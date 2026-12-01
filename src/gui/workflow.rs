@@ -14,7 +14,7 @@ use crate::gui::data::{
 };
 
 /// workspace 根目录下的 workflow 规范目录。
-const GSDV_SPEC_DIR: &str = "gsdv-spec";
+pub(super) const GSDV_SPEC_DIR: &str = "gsdv-spec";
 /// 历史根项目索引文件名，仅用于惰性迁移。
 const LEGACY_ROOT_MD: &str = "root.md";
 /// 子项目目录名。

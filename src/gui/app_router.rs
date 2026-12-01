@@ -69,6 +69,7 @@ impl GsdvGuiApp {
         } else {
             self.router.push(next);
         }
+        self.enter_nmk_workspace();
     }
 
     /// 切换当前布局。例如工作区 A 进入 Spotlight，退出时仍显示同一工作区。
@@ -84,6 +85,7 @@ impl GsdvGuiApp {
     pub(super) fn activate_workspace_route(&mut self, index: usize) {
         if index < self.workspaces.len() {
             self.router.push(self.remembered_workspace_route(index));
+            self.enter_nmk_workspace();
         }
     }
 
@@ -147,6 +149,7 @@ impl GsdvGuiApp {
             workspace.center_mode = page.mode;
         }
         if old_workspace != page.workspace_index {
+            self.enter_nmk_workspace();
             self.clear_agent_input_translation_state();
             self.mark_extra_tools_scan_due();
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
