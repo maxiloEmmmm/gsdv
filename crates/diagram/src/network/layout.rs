@@ -278,6 +278,16 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         })
         .collect();
 
+    // 字符格里边的端点裁到"节点框 ∪ 节点标签"上：标签在框外一行，线从框边出发会穿过标签那一行，
+    // 盲文点挤在字旁边读不清；GUI 里线细、标签有间距，仍按节点轮廓裁（与 G6 一致）。
+    let clip_rects: Vec<Rect> = node_rects
+        .iter()
+        .zip(&node_label_rects)
+        .map(|(r, l)| match (u.cells, l) {
+            (true, Some(l)) => r.union(l),
+            _ => *r,
+        })
+        .collect();
     let mut prims: Vec<Prim> = Vec::new();
     let mut texts: Vec<Prim> = Vec::new();
 
@@ -316,11 +326,14 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         let Some(inner) = content[c] else { continue };
         let combo = &net.combos[c];
         let [pt, pr, pb, pl] = combo.padding.map(|v| fin(v).max(0.0));
+        // 字符格里内边距至少一格：否则成员的框线压在 combo 的框线上。
+        let (min_x, min_y) = if u.cells { (1.0, 1.0) } else { (0.0, 0.0) };
+        let side = |p: f64, s: f64, m: f64| (p * s).max(m);
         let padded = Rect::new(
-            inner.x - pl * u.sx,
-            inner.y - pt * u.sy,
-            inner.w + (pl + pr) * u.sx,
-            inner.h + (pt + pb) * u.sy,
+            inner.x - side(pl, u.sx, min_x),
+            inner.y - side(pt, u.sy, min_y),
+            inner.w + side(pl, u.sx, min_x) + side(pr, u.sx, min_x),
+            inner.h + side(pt, u.sy, min_y) + side(pb, u.sy, min_y),
         );
         let (rect, kind) = match (combo.shape, u.cells) {
             (ComboShape::Circle, false) => {
@@ -405,7 +418,7 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         let sgeom = (node_px_rects[e.source], net.nodes[e.source].shape);
         let tgeom = (node_px_rects[e.target], net.nodes[e.target].shape);
         let path = edge::route(e, sgeom, tgeom, &ctrl);
-        let (points, curve) = to_units(&path, u, &node_rects, e.source, e.target);
+        let (points, curve) = to_units(&path, u, &clip_rects, e.source, e.target);
         if points.len() < 2 {
             continue;
         }
