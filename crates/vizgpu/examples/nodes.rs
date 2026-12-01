@@ -89,7 +89,11 @@ fn main() {
     let t0 = std::time::Instant::now();
     gpu.warm_up();
     let compile = t0.elapsed();
-    let (rb, sb, pb) = (upload(&gpu, &rects), upload(&gpu, &segs), upload(&gpu, &points));
+    let (rb, sb, pb) = (
+        upload(&gpu, &rects),
+        upload(&gpu, &segs),
+        upload(&gpu, &points),
+    );
     let (_uniform, view) = gpu.view_bind_group(ViewUniform::identity([W, H], PPP));
     let paint = gpu.empty_paint_bind_group();
     let no_state = state::null_bind_group(&gpu);

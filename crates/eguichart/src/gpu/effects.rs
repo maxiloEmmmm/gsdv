@@ -19,13 +19,13 @@ use super::{
     BlurInstance, CompositeInstance, Draw, GpuScene, GpuSceneData, Item, ShadowInstance, pack,
 };
 use crate::gpu::{ChartGpu, ViewUniform};
-use vizgpu::effects::{BlurTargets, shelf_pack, target_pass};
 use crate::scene::{Effect, Marker, MarkerShape, Prim, Shadow};
 use egui::epaint::{Mesh, TextShape};
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
 use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use vizgpu::effects::{BlurTargets, shelf_pack, target_pass};
 
 thread_local! {
     static SHARE_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -1108,7 +1108,13 @@ impl FxAtlas {
     }
 
     /// 记录画图集的 pass（内容 → A，文字遮罩 C → A，横向模糊 A → B，纵向模糊 B → A）。
-    fn record(&self, scene: &GpuScene, encoder: &mut wgpu::CommandEncoder, ppp: f32, t: &BlurTargets) {
+    fn record(
+        &self,
+        scene: &GpuScene,
+        encoder: &mut wgpu::CommandEncoder,
+        ppp: f32,
+        t: &BlurTargets,
+    ) {
         {
             let mut pass = target_pass(encoder, "eguichart fx content", &t.a_view, true);
             for (i, r) in self.region_data.iter().enumerate() {

@@ -157,7 +157,11 @@ pub fn target_pass<'e>(
 /// 放不下（`None`）。返回每块的左上角与用到的尺寸。
 ///
 /// 例：`shelf_pack(&[[10, 10], [10, 10]], 8192, u64::MAX)` → `([Some([1, 1]), Some([1, 13])], [12, 24])`（宽取面积的平方根 17）。
-pub fn shelf_pack(sizes: &[[u32; 2]], max: u32, max_area: u64) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
+pub fn shelf_pack(
+    sizes: &[[u32; 2]],
+    max: u32,
+    max_area: u64,
+) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
     let area: u64 = sizes
         .iter()
         .map(|s| u64::from(s[0] + 2) * u64::from(s[1] + 2))
@@ -199,4 +203,3 @@ pub fn shelf_pack(sizes: &[[u32; 2]], max: u32, max_area: u64) -> (Vec<Option<[u
     }
     (out, used)
 }
-

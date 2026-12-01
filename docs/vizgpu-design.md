@@ -1,0 +1,92 @@
+# vizgpu 设计：egui 画家共用的 GPU 原语
+
+状态：第一轮（2026-12-01）。从 eguichart 的 GPU 后端（`docs/eguichart-gpu-design.md` §2～§3）抽出，eguichart
+的行为逐字节不变（G2 画廊 CPU / GPU 各 429 张 PNG、G2 快照对照的分数与报告、离屏探针的帧都与抽取前相同）。
+
+## 分层（用户决定 A）
+
+```text
+                vizshape（图形 IR）   vizcomp（组件）
+                        │                  │
+   画家：termdiagram（字符格）   eguidiagram（egui：mermaid，之后 G6）   eguichart（egui：G2 图表）
+                                        │                                     │
+                                        └────────────── vizgpu ───────────────┘
+                                          （wgpu + egui-wgpu paint 回调）
+```
+
+规则：**vizgpu 不认识 G2 spec、图表或图**，只接受普通的实例与统一变量数据。图表 / 图的语义（哪个元素
+画成哪种实例、颜料怎么从 spec 翻译、交互状态什么时候变、动画怎么配对）都在画家里。
+
+## 模块与搬家记录
+
+| vizgpu 模块 | 内容 | 来自 |
+|---|---|---|
+| `context` | `VizGpu`：device / queue / adapter 信息 / 目标格式 / 采样数、`new` / `from_render_state` / `headless`、`check_capabilities`、`adapter_rank`、device 丢失（`on_device_lost` / `is_lost`）、共用暂存带（`belt`、`BELT_CHUNK`）、共用纹理预算（`cache_budget`） | eguichart `gpu/mod.rs`（`ChartGpu` 的通用部分）、`state.rs` 的 `BELT_CHUNK` |
+| `pipeline` | `PipelineKind`（Mesh、Points、PaintedPoints、Segments、Rects、Sectors、Trails、Glyphs、Shadows、Composite、Blur、Blit）、pipeline / bind group 布局缓存、`warm_up`、`FX_ATTRS`、`animatable`、`VIEW_WGSL`、着色点变体 | `gpu/mod.rs`、`anim.rs` 的 `FX_ATTRS` / `animatable` |
+| `instance` | `PointInstance`、`SegmentInstance`、`RectInstance`、`SectorInstance`、`TrailInstance`、`GlyphVertex`、`ShadowInstance`、`CompositeInstance`、`BlurInstance`、`pack`、`point_shape` 形状号 | `scene.rs`、`effects.rs` |
+| `view` | `ViewUniform`（32 B：屏幕 = translate + 局部 × scale）、`view_bind_group`、`ViewSlot` / `ViewSlots`（每帧按回调认领的视图槽，悬停覆盖层） | `gpu/mod.rs`、`scene.rs` |
+| `paint` | 颜料表：记录表、图案图形表、渐变 LUT（按色标去重）、图片 / 字形图集（按行装箱）、上传成 group 1 | `paint.rs` 的存储与上传部分 |
+| `state` | 交互状态的 buffer 格式：`inst` 字标志（`ID_MASK`、`GHOST`、`THIN`）、`StateStyle` / `SlotStyle` / `ElemInfo` / `StateGlobal`、`storage` / `bind` / `inst_buffer` / `null_bind_group` | `state.rs` 的格式部分 |
+| `anim` | `anim_mix`（起点 / 终点实例按字插值、缓动 LUT、片元效果）与 `anim_paint`（按插值的包围盒重算颜料记录）两条计算 pipeline、`warm_up_anim` | `anim.rs` 的 pipeline 部分 |
+| `cache` | `LayerCache` / `CacheSlot` / `CacheBudget`（层缓存纹理、按最近使用回收、这一帧和上一帧用过的不回收）、`Evictable`（画家登记的其他可回收纹理）、`LAYER_CACHE_BUDGET`、`cache_key` / `new_cache` | `scene.rs` |
+| `effects` | `BlurTargets`（A / B 两张纹理的可分离模糊目标）、`blur` 两遍、`target_pass`、`shelf_pack` 装箱 | `effects.rs` 的纹理部分 |
+| `offscreen` | `GpuMesh` / `upload_mesh`、`render_meshes`、`render_offscreen`（读回 RGBA8）、`clear_pass` | `gpu/mod.rs` |
+| `shaders/*.wgsl` | 17 个着色器（视图、颜料、动画、状态、各图元、阴影、合成、模糊、贴图、两个计算着色器） | `gpu/*.wgsl` |
+
+### 绑定约定
+
+每条渲染 pipeline 的源文 = `view.wgsl` + `paint.wgsl` + （可动画的种类）`anim.wgsl` + `state.wgsl` + 图元自己的源文。
+
+| 位置 | 内容 |
+|---|---|
+| group 0 | `ViewUniform` |
+| group 1 | 颜料表（`PaintTable::upload` / `empty_paint_bind_group`）；Blit / Composite / Blur 是源纹理 + 采样器（`texture_layout`） |
+| group 2 | 交互状态（`state::bind`；没有状态用 `state::null_bind_group`），只有可动画的种类有 |
+| vertex buffer 0 | 实例（`instance`），网格与字形是顶点 |
+| vertex buffer 1 | 动画变体（`pipeline_anim`）的 16 B 片元效果（`FX_ATTRS`） |
+
+每个实例画一个 6 顶点的四边形：`draw(0..6, 0..n)`。
+
+## 画家怎么用（eguidiagram 画 N 个节点 / 边）
+
+```text
+后台线程（布局完成后）:
+  nodes: Vec<RectInstance>      ← 每个节点：min / max（局部坐标）、四角半径、填充 / 描边（pack(Color32)）、paint = 0
+  edges: Vec<SegmentInstance>   ← 每段：a / b / prev / next、线宽、颜色、端头 flags
+  markers: Vec<PointInstance>   ← 箭头以外的端点标记（point_shape::*）
+  渐变填充时：PaintTable::lut_row / push_record → 实例的 paint = 记录号 + 1，再 upload → group 1
+  buffer = device.create_buffer_init(cast_slice(&nodes), VERTEX)   （每种一个）
+  gpu.warm_up()                                                    （第一次）
+
+UI 线程每帧: 一个 egui_wgpu::Callback（画家自己的 CallbackTrait）
+  prepare: views.claim(device, queue, frame, ViewUniform{translate = 平移, scale = 缩放}, false)
+  paint:   set_pipeline(gpu.pipeline(Rects)); set_bind_group(0, views.binds(slot).0)
+           set_bind_group(1, gpu.empty_paint_bind_group()); set_bind_group(2, state::null_bind_group(gpu))
+           set_vertex_buffer(0, nodes); draw(0..6, 0..n_nodes)
+           同样画 Segments、Points；文字仍走 egui 形状（或 Glyphs + 颜料图集）
+```
+
+平移 / 缩放只改 32 B 的视图；悬停高亮用 `state`（每个实例的 `inst` 字 = 元素号 + 1，`ElemInfo` / `SlotStyle`
+给出 active / inactive 的样式，状态变化只写几个字）；节点很多时把一层画进 `cache::LayerCache`（与图表共用
+`VizGpu::cache_budget`）。与图表共用一个设备：`ChartGpu::with_core(viz.clone())`，或 `chart_gpu.core().clone()`。
+
+## 留在 eguichart 的部分与原因
+
+| 留下的 | 原因 |
+|---|---|
+| `gpu/scene.rs` 的 `Compiler`（场景 IR → 实例 / 网格、合并层、线的连接与虚线、细矩形） | 输入是图表的 `SceneIr` / `Prim` / `Marker` 与 canvas 的细分（`TessSink`、`dash_path`），是"图表怎么画成实例"本身 |
+| `GpuSceneData` / `GpuScene` / `ScenePaint`（场景运行时：层、层缓存的填充与贴图、效果组、悬停覆盖层、计时） | 与像素场、动画场景、效果图集、图表的状态元数据交织在一起（`draw_with` 按 `Draw` 枚举分派，`Draw::Field` / 效果合成 / 动画 pipeline 都在同一个循环里）。原语（层缓存、视图槽、预算、pipeline）已在 vizgpu，运行时本身等 eguidiagram 真正需要层缓存时再抽成通用的"保留场景"，避免为一个使用者设计接口 |
+| `gpu/paint.rs` 的 `PaintTable::add` / `record` / `pattern` / `relative_key`、`anim_params`、`pattern_at` | 把 G2 颜料（`GpuFill`、termchart `Texture` / `Pattern`）翻译成记录；按纹理指针共用图案、效果图集按内容共用区域的键都是图表语义 |
+| `gpu/state.rs` 的 `state_style`、`StateMeta`、`GpuState`（`sync` / `flush` / 热集合 / 缩放窗口） | 按 G2 的 `state.active / inactive / selected`、图例过滤、框选区域、slider 缩放写状态字；依赖 `Plan` / `ChartState` / `Opt` |
+| `gpu/anim.rs` 的配对与上传（`AnimData`、`TextRun`、数字补间、`upload`） | G2 动画语义：enter / update / exit 配对、分组错开、pathIn、morph、文字补间。通用的插值着色器已在 vizgpu |
+| `gpu/field.rs` 与 `field.wgsl` / `density_*.wgsl`（密度、heatmap） | 输入是图表的 `crate::field::Field`（G2 density / heatmap 的核、传递函数、色带），传递函数与 CPU 参照逐公式一致；不是"干净的通用"原语。它复用 vizgpu 的 `VIEW_WGSL`、视图布局与层缓存 |
+| `gpu/effects.rs` 的 `FxAtlas` 与 `Compiler::effect`（阴影 / 透明组的分组、解析阴影 vs 离屏、区域共用、文字遮罩） | 按 G2 的 `shadowColor` / `shadowBlur` / 组 opacity 选画法；画图集内容要调 `GpuScene::draw_with`。纹理、模糊两遍、装箱、预算回收（`Evictable`）已在 vizgpu |
+| `ChartGpu` | = `VizGpu` + 图表自己的缓存（像素场 pipeline、合并层开关），`Deref` 到 `VizGpu`，公共 API 不变 |
+
+## 验证（每一步）
+
+- 画廊：eguichart G2 画廊 CPU 429 张、GPU 429 张 PNG 与 master 逐字节相同（报告去掉耗时列后相同）。
+- G2 快照对照：CPU / GPU 两个后端的分数行与全部输出文件相同（CPU tolerant mean 0.041、strict 0.277；GPU 0.040 / 0.275）。
+- 测试：gpu_parity、animate、interact、paint_effects、gpu_robust、keyframes 等全部非关卡测试通过。
+- 探针：r12（颜料、面积渐变、动画中的阴影）、r13（动画文字阴影、着色文字的交互状态）的 94 帧与 master 逐字节相同。
+- 性能关卡：五个 release 关卡单独运行通过。
