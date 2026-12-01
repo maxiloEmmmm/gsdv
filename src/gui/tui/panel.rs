@@ -224,8 +224,14 @@ pub(super) struct PanelView {
     content_rows: usize,
     view_rows: usize,
     last_tick: Option<Instant>,
-    /// md 块里 mermaid 图待派发的后台构建：(workbench key, 块标识, 源码)。
-    diagram_requests: Vec<(String, u64, std::sync::Arc<str>)>,
+    /// md 块里 mermaid 图待派发的后台构建：(workbench key, 请求, `file=` 起点；面板没有，恒为 `None`)。
+    diagram_requests: Vec<(
+        String,
+        super::diagram::DiagramRequest,
+        Option<termchart::source::Origin>,
+    )>,
+    /// 获得焦点的 md 块图（与预览共用 `ChartPointer` 的焦点；绘制前从它复制，用来画焦点提示）。
+    pub focused_chart: Option<(String, u64)>,
 }
 
 /// md 块里 ```chart 的后台构建请求：(workbench key, 请求)。
@@ -310,8 +316,9 @@ impl PanelView {
                         for request in entry.charts.take_build_requests() {
                             requests.push((key.clone(), request));
                         }
-                        for (id, source) in entry.charts.diagrams.take_requests() {
-                            self.diagram_requests.push((key.clone(), id, source));
+                        // 面板没有 Markdown 路径：`file=` 报与 chart 相同的错误。
+                        for request in entry.charts.diagrams.take_requests() {
+                            self.diagram_requests.push((key.clone(), request, None));
                         }
                     }
                     _ => {}
@@ -444,6 +451,24 @@ impl PanelView {
         self.markdown
             .get_mut(workbench)
             .is_some_and(|markdown| markdown.charts.apply_diagram_built(id, result))
+    }
+
+    /// 面板 md 块里还有这个围栏块（焦点 / 拖动引用不悬空）。
+    ///
+    /// 示例：面板关掉之后 -> `false`。
+    pub(super) fn has_markdown_block(&self, workbench: &str, id: u64) -> bool {
+        self.markdown
+            .get(workbench)
+            .is_some_and(|markdown| markdown.charts.contains(id))
+    }
+
+    /// 面板 md 块的围栏块状态（焦点路由把 mermaid 浏览输入交给它）。
+    ///
+    /// 示例：`panel\u{1f}/ws\u{1f}p\u{1f}0` -> 这个 md 块的 `ChartBlocks`；块已消失 -> `None`。
+    pub(super) fn markdown_charts_mut(&mut self, workbench: &str) -> Option<&mut ChartBlocks> {
+        self.markdown
+            .get_mut(workbench)
+            .map(|markdown| &mut markdown.charts)
     }
 
     /// 面板 md 块里的 ```chart：上一帧出现在屏幕上、还没播 enter 动画的从现在开始（`batch_end` 调用）。
@@ -1010,6 +1035,11 @@ fn draw_block(
         (BlockKind::Md(md), _) => {
             let key = key_of(block);
             let text = markdown_text(md, block);
+            let focused = view
+                .focused_chart
+                .as_ref()
+                .filter(|(focused, _)| *focused == key)
+                .map(|(_, id)| *id);
             let entry = view.markdown.entry(key.clone()).or_default();
             let screen_y = ctx.top + (visible_start - ctx.scroll) as u16;
             let mut scroll = visible_start - vy;
@@ -1017,7 +1047,7 @@ fn draw_block(
                 workbench: &key,
                 charts: &mut entry.charts,
                 viewport_rows: ctx.view_rows as u16,
-                focused: None,
+                focused,
                 hit_regions: ctx.hit_regions,
                 now: ctx.now,
             };
@@ -1656,6 +1686,7 @@ impl TuiState {
             return;
         }
         let workspace = Self::active_workspace_key(app);
+        self.panel_view.focused_chart = self.markdown_workbenches.chart_pointer.focused.clone();
         draw_panel(
             &mut self.panel_view,
             frame,
@@ -1671,6 +1702,16 @@ impl TuiState {
 
     /// 面板键盘；返回是否消费。
     pub(super) fn handle_live_panel_key(&mut self, key: &KeyEvent, app: &GsdvGuiApp) -> bool {
+        // 面板里获得焦点的图（md 块的 mermaid）先拿按键：与预览同一套焦点路由，Esc 释放。
+        let panel_focus = self
+            .markdown_workbenches
+            .chart_pointer
+            .focused
+            .as_ref()
+            .is_some_and(|(workbench, _)| workbench.starts_with(PANEL_CHART_PREFIX));
+        if panel_focus && self.route_chart_key(key) {
+            return true;
+        }
         let active = app
             .active_workspace_panels()
             .and_then(|panels| panels.active());
@@ -1694,6 +1735,21 @@ impl TuiState {
 
     /// 面板鼠标；返回是否消费。
     pub(super) fn handle_live_panel_mouse(&mut self, event: &MouseEvent, app: &GsdvGuiApp) -> bool {
+        // 面板 md 块里的图：按下、拖动、焦点滚轮交给与预览相同的图表指针路由；点面板别处释放焦点。
+        let inside = self
+            .panel_view
+            .drawn
+            .as_ref()
+            .is_some_and(|(place, _)| place.rect.contains(event.column, event.row));
+        let panel_drag = self
+            .markdown_workbenches
+            .chart_pointer
+            .dragging
+            .as_ref()
+            .is_some_and(|(region, _, _)| region.key.starts_with(PANEL_CHART_PREFIX));
+        if (inside || panel_drag) && self.route_chart_mouse(event) {
+            return true;
+        }
         let mut commands = Vec::new();
         let (consumed, dirty) = self.panel_view.handle_mouse(event, &mut commands);
         if dirty {

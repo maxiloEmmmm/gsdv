@@ -2,7 +2,10 @@
 # Verifies ```mermaid blocks in the real TUI Markdown preview: a flowchart (subgraphs, decision,
 # LR and TD) and a sequence diagram render as figures without chrome, a diagram inside a row/col
 # layout, the inline error box (line:col + hint), horizontal scrolling of a diagram wider than the
-# preview, and live reload after the Markdown file changes on disk.
+# preview, and live reload after the Markdown file changes on disk. Browsing (termdiagram::view):
+# click focus, arrows / Shift+wheel / focused wheel / PageDown / End, frozen sequence header,
+# `m` minimap, Esc; ```mermaid file= (live reload of the .mmd, URL refused, chart-check); and a
+# Live Panel md block with a long sequence diagram browsed through the same focus routing.
 # Example: bash tests/e2e/third_party/tui_mermaid.sh [binary] [capture-dir]
 set -euo pipefail
 
@@ -164,6 +167,34 @@ flowchart LR
   a[alpha service] --> b[bravo service] --> c[charlie service] --> d[delta service] --> e[echo service] --> f[foxtrot service] --> g[golf service] --> h[hotel service]
 ${fence}
 EOF
+# A sequence diagram much taller than the preview: browsed inside its viewport, header pinned.
+{
+  printf '# Long handshake\n\n%smermaid\nsequenceDiagram\n' "$fence"
+  printf '  participant C as Client\n  participant G as Gateway\n  participant S as Storage\n'
+  for i in $(seq 1 16); do
+    printf '  C->>G: request %s\n  G->>S: write chunk %s\n  S-->>G: stored %s\n  G-->>C: response %s\n' "$i" "$i" "$i" "$i"
+  done
+  printf '%s\n\nAfter the long diagram.\n' "$fence"
+} >"$workspace/seqlong.md"
+# ```mermaid file= reads a local .mmd (live reload); URLs are refused like chart file=.
+mkdir -p "$workspace/diagrams"
+printf 'flowchart LR\n  A[Original source] --> B[Second node]\n' >"$workspace/diagrams/x.mmd"
+cat >"$workspace/filed.md" <<EOF
+# File diagram
+
+${fence}mermaid file=diagrams/x.mmd
+${fence}
+
+${fence}mermaid file=https://example.com/a.mmd
+${fence}
+EOF
+# Live Panel explanation with a long sequence diagram (browsed inside the panel).
+{
+  printf '# How upload works\n\n%smermaid\nsequenceDiagram\n' "$fence"
+  printf '  participant U as Uploader\n  participant P as Proxy\n'
+  for i in $(seq 1 20); do printf '  U->>P: part %s\n  P-->>U: ack %s\n' "$i" "$i"; done
+  printf '%s\n' "$fence"
+} >"$workspace/explain.md"
 for agent in codex claude; do
   printf '%s\n' '#!/bin/sh' 'while :; do sleep 1; done' >"$test_home/bin/$agent"
   chmod +x "$test_home/bin/$agent"
@@ -177,9 +208,32 @@ jq -n \
     workspaces: [{path: $path, agent_kind: "codex", agent_id: "mermaid-agent"}]
   }' >"$store"
 
+mkdir -p "$tmp_dir/t"
 tmux -L "$socket_name" new-session -d -x 150 -y 60 -s "$session_name" \
-  "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
+  "cd '$workspace' && exec env -u XDG_RUNTIME_DIR HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
 wait_for '[Dir]'
+pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | head -n 1)"
+endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
+# Panel clients run outside the TUI with the hook endpoint pointing at it (like a hosted terminal).
+gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
+
+# SGR mouse wheel at column $1 row $2: $3 = 64 up / 65 down, +4 with Shift (68 / 69).
+wheel() {
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$3;$1;$2"'M'
+}
+
+key() {
+  tmux -L "$socket_name" send-keys -t "$target" "$@"
+}
+
+# Fails unless the screen does not contain $1.
+absent() {
+  if capture | grep -F -- "$1" >/dev/null; then
+    printf 'FAIL: unexpected %s\n' "$1" >&2
+    capture >&2
+    exit 1
+  fi
+}
 
 read -r dir_col dir_row < <(capture | locate '[Dir]' 1)
 click "$dir_col" "$dir_row"
@@ -241,5 +295,80 @@ done
 wait_for 'hotel'
 snapshot 07-wide-scrolled
 expect 'Esc'
+# Shift+wheel on the focused diagram scrolls sideways back to the start; Esc releases the focus.
+read -r col row < <(capture | locate 'hotel' 0)
+for _ in $(seq 1 30); do wheel "$col" "$row" 68; done
+wait_for 'alpha'
+key Escape
+wait_for 'click, ←/→'
+
+# Long sequence diagram: browsed in a viewport, page wheel untouched until focused, header pinned,
+# minimap toggle, End, Esc.
+open_file 'seqlong.md'
+wait_for 'request 1'
+sleep 0.3
+snapshot 08-seqlong
+expect 'click, ←/→ ↑/↓' 'After the long diagram'
+absent 'response 16'
+read -r col row < <(capture | locate 'request 2' 0)
+click "$col" "$row"
+wait_for 'PgUp/PgDn'
+range_before="$(capture | grep -oE '[0-9]+–[0-9]+/[0-9]+' | head -n 1)"
+for _ in $(seq 1 4); do wheel "$col" "$row" 65; done
+for _ in $(seq 1 50); do
+  [[ "$(capture | grep -oE '[0-9]+–[0-9]+/[0-9]+' | head -n 1)" != "$range_before" ]] && break
+  sleep 0.02
+done
+[[ "$(capture | grep -oE '[0-9]+–[0-9]+/[0-9]+' | head -n 1)" != "$range_before" ]] || {
+  printf 'FAIL: focused wheel did not scroll the diagram (%s)\n' "$range_before" >&2
+  capture >&2
+  exit 1
+}
+key PageDown
+key j
+wait_for '▔'
+expect 'Client' 'Gateway' 'Storage' '▴▾'
+snapshot 09-seqlong-header
+key m
+for _ in $(seq 1 100); do capture | grep -E '▐|▕' >/dev/null && break; sleep 0.02; done
+capture | grep -E '▐|▕' >/dev/null || { printf 'FAIL: minimap bars missing\n' >&2; capture >&2; exit 1; }
+snapshot 10-seqlong-minimap
+key End
+wait_for 'response 16'
+expect '▔' 'Client'
+key Escape
+wait_for 'click, ←/→ ↑/↓'
+
+# ```mermaid file=: local file rendered, URL refused, live reload after the .mmd changes.
+open_file 'filed.md'
+wait_for 'Original source'
+expect 'remote data is not supported' 'mermaid error'
+snapshot 11-file
+printf 'flowchart LR\n  A[Edited source] --> B[Second node] --> C[Third node]\n' >"$workspace/diagrams/x.mmd"
+wait_for 'Edited source'
+expect 'Third node'
+snapshot 12-file-reloaded
+check="$(env HOME="$test_home" GSDV_STORE_PATH="$store" "$binary" chart-check "$workspace/filed.md" 2>&1 || true)"
+grep -F 'filed.md:3 (mermaid flowchart)' <<<"$check" >/dev/null || { printf 'FAIL: chart-check file= block\n%s\n' "$check" >&2; exit 1; }
+grep -F 'remote data is not supported' <<<"$check" >/dev/null || { printf 'FAIL: chart-check URL block\n%s\n' "$check" >&2; exit 1; }
+
+# Live Panel explanation: the md block's sequence diagram is browsed inside the panel with the same
+# focus routing (click, PageDown, header pinned, Esc).
+key Escape
+sleep 0.3
+(cd "$workspace" && gsdv_client panel open --id explain --title 'Upload flow' --layout right --md-file explain.md)
+wait_for 'Upload flow'
+wait_for 'part 1'
+sleep 0.3
+snapshot 13-panel
+read -r col row < <(capture | locate 'part 2' 0)
+click "$col" "$row"
+wait_for 'PgUp/PgDn'
+key PageDown
+wait_for '▔'
+expect 'Uploader' 'Proxy'
+snapshot 14-panel-browsed
+key Escape
+wait_for 'click, ←/→ ↑/↓'
 
 echo "tui_mermaid: ok"

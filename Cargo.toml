@@ -19,6 +19,7 @@ egui-kit = { path = "crates/egui-kit", features = ["markdown-editor"] }
 termchart = { path = "crates/termchart" }
 termdiagram = { path = "crates/termdiagram" }
 vizshape = { path = "crates/vizshape" }
+vizcomp = { path = "crates/vizcomp" }
 diagram = { path = "crates/diagram", features = ["term", "egui"] }
 mermaid = { path = "crates/mermaid" }
 eguidiagram = { path = "crates/eguidiagram" }

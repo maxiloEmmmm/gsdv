@@ -499,8 +499,12 @@ fn md_blocks_render_mermaid_diagrams_through_the_shared_renderer() {
     sync_view(&mut view, 1, &panels);
     let requests = std::mem::take(&mut view.diagram_requests);
     assert_eq!(requests.len(), 1, "one background build for the diagram");
-    let (key, id, source) = &requests[0];
-    assert!(view.apply_diagram_built(key, *id, super::super::diagram::build_diagram(source)));
+    let (key, request, _) = &requests[0];
+    assert!(view.apply_diagram_built(
+        key,
+        request.id,
+        super::super::diagram::build_diagram(&request.source)
+    ));
     let screen = render(&panels, &mut view, (120, 40)).join("\n");
     for needle in ["Client", "Server", "hello", "welcome", "step"] {
         assert!(screen.contains(needle), "{needle} missing:\n{screen}");

@@ -251,7 +251,8 @@ impl ChartBlocks {
     /// 块已消失时返回 `false`。
     pub(super) fn files_changed(&mut self, id: u64) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
-            return false;
+            // mermaid 块的 `file=`：沿用旧图，重新派发构建。
+            return self.diagrams.files_changed(id);
         };
         entry.updating = matches!(entry.body, ChartBody::Ready(_));
         entry.requested = false;
@@ -359,6 +360,16 @@ impl ChartBlocks {
             changed |= entry.state.apply(action);
         }
         (reacted, changed)
+    }
+
+    /// 是否是 mermaid 块（焦点路由按它选浏览输入映射）。
+    pub(super) fn is_diagram(&self, id: u64) -> bool {
+        self.diagrams.contains(id)
+    }
+
+    /// mermaid 块的浏览输入。返回视图是否变了。
+    pub(super) fn handle_diagram(&mut self, id: u64, input: super::diagram::DiagramInput) -> bool {
+        self.diagrams.handle(id, input)
     }
 
     /// 宿主直接修改交互状态（例如取消单击产生的零长度框选）。
@@ -486,6 +497,15 @@ pub(super) enum ChartCommand {
         key: String,
         /// 块标识。
         id: u64,
+    },
+    /// 交给 mermaid 块的浏览输入。
+    Diagram {
+        /// 工作台（面板 md 块以 `PANEL_CHART_PREFIX` 开头）。
+        key: String,
+        /// 块标识。
+        id: u64,
+        /// 输入。
+        input: super::diagram::DiagramInput,
     },
 }
 
@@ -634,6 +654,111 @@ impl ChartPointer {
             key: workbench,
             id,
             input: ChartInput::Key(chart_key),
+        })
+    }
+
+    /// mermaid 块的鼠标路由（同一套焦点 / 拖动状态，宿主按目标块是 mermaid 时调用）：按下取得焦点并开始拖动，
+    /// 拖动平移、松开结束；有焦点时滚轮纵向、Shift + 滚轮（或横向滚轮）横向，图没有动时交还预览；
+    /// 其余事件（悬停、离开）按图表规则。
+    ///
+    /// 示例：在图上按下 -> `Consumed([Diagram(Press)])` 且取得焦点；没焦点的滚轮 -> `PassThrough`。
+    pub(super) fn route_diagram(
+        &mut self,
+        event: &MouseEvent,
+        hit: Option<ChartRegion>,
+    ) -> ChartRoute {
+        use super::diagram::DiagramInput;
+        use termdiagram::view::Input as View;
+        let command = |region: &ChartRegion, input: View| ChartCommand::Diagram {
+            key: region.key.clone(),
+            id: region.id,
+            input: DiagramInput::View(input),
+        };
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some(region) = hit else {
+                    return self.route(event, None);
+                };
+                let (x, y) = region.local(event.column, event.row);
+                self.focused = Some((region.key.clone(), region.id));
+                let input = command(&region, View::Press(x, y));
+                self.dragging = Some((region, (x, y), false));
+                ChartRoute::Consumed(vec![input])
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some((region, start, moved)) = self.dragging.as_mut() else {
+                    return ChartRoute::PassThrough(Vec::new());
+                };
+                let (x, y) = region.local(event.column, event.row);
+                *moved |= (x, y) != *start;
+                ChartRoute::Consumed(vec![command(region, View::Drag(x, y))])
+            }
+            MouseEventKind::Up(MouseButton::Left) => match self.dragging.take() {
+                Some((region, _, _)) => ChartRoute::Consumed(vec![command(&region, View::Release)]),
+                None => ChartRoute::PassThrough(Vec::new()),
+            },
+            MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollLeft
+            | MouseEventKind::ScrollRight => {
+                let Some(region) = hit else {
+                    return ChartRoute::PassThrough(Vec::new());
+                };
+                if self.focused.as_ref() != Some(&(region.key.clone(), region.id)) {
+                    return ChartRoute::PassThrough(Vec::new());
+                }
+                let shift = event.modifiers.contains(KeyModifiers::SHIFT)
+                    || matches!(
+                        event.kind,
+                        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+                    );
+                let down = matches!(
+                    event.kind,
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollRight
+                );
+                ChartRoute::Wheel(command(&region, View::Wheel { down, shift }))
+            }
+            _ => self.route(event, hit),
+        }
+    }
+
+    /// 获得焦点的 mermaid 块接收的按键：方向键 / `hjkl` 平移，PgUp / PgDn 翻页，Home / End，`m` 开关
+    /// 小地图；Esc 释放焦点。没有焦点或按键无关时返回 `None`（交给页面）。
+    ///
+    /// 示例：`j` -> `Diagram(View(Key(Char('j'))))`；`x` -> `None`。
+    pub(super) fn route_diagram_key(&mut self, key: &KeyEvent) -> Option<ChartCommand> {
+        use super::diagram::DiagramInput;
+        use termdiagram::view::{Input as View, Key};
+        let (workbench, id) = self.focused.clone()?;
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return None;
+        }
+        let input = match key.code {
+            KeyCode::Left => DiagramInput::View(View::Key(Key::Left)),
+            KeyCode::Right => DiagramInput::View(View::Key(Key::Right)),
+            KeyCode::Up => DiagramInput::View(View::Key(Key::Up)),
+            KeyCode::Down => DiagramInput::View(View::Key(Key::Down)),
+            KeyCode::PageUp => DiagramInput::View(View::Key(Key::PageUp)),
+            KeyCode::PageDown => DiagramInput::View(View::Key(Key::PageDown)),
+            KeyCode::Home => DiagramInput::View(View::Key(Key::Home)),
+            KeyCode::End => DiagramInput::View(View::Key(Key::End)),
+            KeyCode::Char(c @ ('h' | 'j' | 'k' | 'l')) => {
+                DiagramInput::View(View::Key(Key::Char(c)))
+            }
+            KeyCode::Char('m') => DiagramInput::ToggleMinimap,
+            KeyCode::Esc => {
+                self.focused = None;
+                DiagramInput::View(View::Release)
+            }
+            _ => return None,
+        };
+        Some(ChartCommand::Diagram {
+            key: workbench,
+            id,
+            input,
         })
     }
 
@@ -827,10 +952,11 @@ impl TuiChartRenderer<'_> {
             );
         }
         let focused = self.focused == Some(block.id);
+        let max_rows = super::diagram::max_view_rows(self.viewport_rows);
         if let Some(rect) =
             self.charts
                 .diagrams
-                .draw(lines, block.id, area, skip, block.width, focused)
+                .draw(lines, block.id, area, skip, block.width, max_rows, focused)
         {
             self.hit_regions.push(HitRegion {
                 rect,
@@ -852,7 +978,8 @@ impl TuiChartRenderer<'_> {
 impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16> {
         if crate::gui::markdown_diagram::is_mermaid_fence(info) {
-            return Some(self.charts.diagrams.rows(id, width));
+            let max_rows = super::diagram::max_view_rows(self.viewport_rows);
+            return Some(self.charts.diagrams.rows(id, width, max_rows));
         }
         chart_block::is_chart_fence(info).then(|| self.content_rows(id, source, width))
     }

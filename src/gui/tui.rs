@@ -1220,7 +1220,9 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             AppEvent::TuiChartBuilt(built) => self
                 .tui
                 .apply_chart_built(built, &self.app.chart_file_watch),
-            AppEvent::TuiDiagramBuilt(built) => self.tui.apply_diagram_built(built),
+            AppEvent::TuiDiagramBuilt(built) => self
+                .tui
+                .apply_diagram_built(built, &self.app.chart_file_watch),
             AppEvent::ChartFilesChanged {
                 owner: chart_watch::ChartWatchOwner::Tui { workbench },
                 ids,
@@ -2405,13 +2407,6 @@ impl TuiState {
                     |id| charts.contains(id),
                 );
             }
-            for (id, source) in item.charts.diagrams.take_requests() {
-                diagram_requests.push((key.clone(), id, source));
-            }
-            let requested = item.charts.take_build_requests();
-            if requested.is_empty() {
-                continue;
-            }
             // 只比较路径（不做 IO）；规范化与越界检查在后台解析时做。
             let origin = crate::gui::chart_block::chart_origin(
                 item.markdown_file.as_deref(),
@@ -2419,14 +2414,26 @@ impl TuiState {
                     .iter()
                     .map(|workspace| workspace.path.as_path()),
             );
+            for request in item.charts.diagrams.take_requests() {
+                diagram_requests.push((key.clone(), request, origin.clone()));
+            }
+            let requested = item.charts.take_build_requests();
+            if requested.is_empty() {
+                continue;
+            }
             for request in requested {
                 requests.push((key.clone(), request, origin.clone()));
             }
         }
         let items = &self.markdown_workbenches.items;
-        self.markdown_workbenches
-            .chart_pointer
-            .retain(|key, id| items.get(key).is_some_and(|item| item.charts.contains(id)));
+        let panel = &self.panel_view;
+        // 焦点也可能在 Live Panel md 块的图上（同一套焦点路由）：按面板的块判断是否还在。
+        self.markdown_workbenches.chart_pointer.retain(|key, id| {
+            if key.starts_with(PANEL_CHART_PREFIX) {
+                return panel.has_markdown_block(key, id);
+            }
+            items.get(key).is_some_and(|item| item.charts.contains(id))
+        });
         if changed {
             self.dirty = true;
         }
@@ -2486,19 +2493,23 @@ impl TuiState {
         }
     }
 
-    /// 装入后台排好的 mermaid 图（AppEvent drain 内调用，只改内存状态）。
-    fn apply_diagram_built(&mut self, built: TuiDiagramBuilt) {
+    /// 装入后台排好的 mermaid 图，并登记 `file=` 读过的文件（改动后经 `ChartFilesChanged` 重建）。
+    fn apply_diagram_built(&mut self, built: TuiDiagramBuilt, watch: &chart_watch::ChartFileWatch) {
         let TuiDiagramBuilt {
             workbench,
             id,
             result,
+            deps,
         } = built;
         if workbench.starts_with(PANEL_CHART_PREFIX) {
             self.dirty |= self.panel_view.apply_diagram_built(&workbench, id, result);
             return;
         }
-        if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench) {
-            self.dirty |= item.charts.apply_diagram_built(id, result);
+        if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench)
+            && item.charts.apply_diagram_built(id, result)
+        {
+            self.dirty = true;
+            watch.watch(chart_watch::ChartWatchOwner::Tui { workbench }, id, deps);
         }
     }
 
@@ -2558,7 +2569,7 @@ impl TuiState {
             .min()
     }
 
-    /// 执行路由给图表的命令，返回图表是否产生了动作。
+    /// 执行路由给图表的命令，返回图表是否产生了动作（mermaid 块：视图是否变了）。
     fn apply_chart_commands(&mut self, commands: Vec<ChartCommand>) -> bool {
         let mut reacted = false;
         for command in commands {
@@ -2575,18 +2586,59 @@ impl TuiState {
                         self.dirty |= item.charts.apply_action(id, termchart::Action::Brush(None));
                     }
                 }
+                ChartCommand::Diagram { key, id, input } => {
+                    if let Some(charts) = self.fenced_blocks_mut(&key) {
+                        let changed = charts.handle_diagram(id, input);
+                        reacted |= changed;
+                        self.dirty |= changed;
+                    }
+                }
             }
         }
         reacted
     }
 
-    /// 预览里的图表鼠标路由；返回事件是否已被图表消费。
+    /// 工作台 key 对应的围栏块状态：预览工作台，或 Live Panel 的 md 块（key 以 `PANEL_CHART_PREFIX` 开头）。
     ///
-    /// 适用场景：悬停 tooltip、图例点击、焦点图表的滚轮缩放。示例：普通滚轮 -> 继续滚动预览。
+    /// 示例：`"/ws/a.md"` -> 预览的 `ChartBlocks`；`"panel\u{1f}…"` -> 面板 md 块的。
+    fn fenced_blocks_mut(&mut self, key: &str) -> Option<&mut chart::ChartBlocks> {
+        if key.starts_with(PANEL_CHART_PREFIX) {
+            return self.panel_view.markdown_charts_mut(key);
+        }
+        self.markdown_workbenches
+            .items
+            .get_mut(key)
+            .map(|item| &mut item.charts)
+    }
+
+    /// 这个块是不是 mermaid 图（焦点路由按它选浏览映射，其余照图表规则）。
+    fn is_diagram_block(&mut self, key: &str, id: u64) -> bool {
+        self.fenced_blocks_mut(key)
+            .is_some_and(|charts| charts.is_diagram(id))
+    }
+
+    /// 预览（与 Live Panel md 块）里的图表鼠标路由；返回事件是否已被图表消费。
+    ///
+    /// 适用场景：悬停 tooltip、图例点击、焦点图表的滚轮缩放、mermaid 块的拖动 / 焦点滚轮浏览。
+    /// 示例：普通滚轮 -> 继续滚动预览。
     fn route_chart_mouse(&mut self, event: &MouseEvent) -> bool {
         let hit = chart_region_at(&self.hit_regions, event.column, event.row);
         let focused_before = self.markdown_workbenches.chart_pointer.focused.clone();
-        let route = self.markdown_workbenches.chart_pointer.route(event, hit);
+        // 拖动中按拖动的块，否则按指针下的块，决定走 mermaid 浏览映射还是图表映射。
+        let target = self
+            .markdown_workbenches
+            .chart_pointer
+            .dragging
+            .as_ref()
+            .map(|(region, _, _)| (region.key.clone(), region.id))
+            .or_else(|| hit.as_ref().map(|region| (region.key.clone(), region.id)));
+        let diagram = target.is_some_and(|(key, id)| self.is_diagram_block(&key, id));
+        let pointer = &mut self.markdown_workbenches.chart_pointer;
+        let route = if diagram {
+            pointer.route_diagram(event, hit)
+        } else {
+            pointer.route(event, hit)
+        };
         if self.markdown_workbenches.chart_pointer.focused != focused_before {
             self.dirty = true;
         }
@@ -2606,7 +2658,16 @@ impl TuiState {
     /// 焦点图表的键盘输入；返回是否已消费。
     fn route_chart_key(&mut self, key: &KeyEvent) -> bool {
         let focused_before = self.markdown_workbenches.chart_pointer.focused.clone();
-        let Some(command) = self.markdown_workbenches.chart_pointer.route_key(key) else {
+        let diagram = focused_before
+            .clone()
+            .is_some_and(|(workbench, id)| self.is_diagram_block(&workbench, id));
+        let pointer = &mut self.markdown_workbenches.chart_pointer;
+        let command = if diagram {
+            pointer.route_diagram_key(key)
+        } else {
+            pointer.route_key(key)
+        };
+        let Some(command) = command else {
             return false;
         };
         if self.markdown_workbenches.chart_pointer.focused != focused_before {

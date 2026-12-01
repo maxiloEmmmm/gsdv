@@ -1,13 +1,17 @@
 //! TUI Markdown 预览（与 Live Panel md 块）里的 ```` ```mermaid ```` 块。
 //!
-//! 事件流（与 ```` ```chart ```` 共用 `ChartBlocks` 的同步与绘制钩子）：
-//! - `batch_end` 同步预览文本里的 mermaid 块（[`DiagramBlocks::sync`]），新块派发到后台：解析并算好
-//!   全部几档终端排版（舒展 → 紧凑 → 标签折行，`diagram::term::TermDiagram`），完成后投递
-//!   `AppEvent::TuiDiagramBuilt`，drain 里只换入结果。UI 线程从不解析或布局。
-//! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版，行数就是它的高度；都放不下时用最窄的
-//!   一档，下面多一行横向滚动提示。
-//! - 绘制只把可见行从字符格（按（档位）缓存的栅格）拷进帧里；图比预览宽时点击获得焦点，
-//!   `←` / `→` 或拖动横向滚动（复用图表的焦点 / 指针路由），滚轮照常滚动预览。
+//! 事件流（与 ```` ```chart ```` 共用 `ChartBlocks` 的同步、绘制钩子、焦点与指针路由 `ChartPointer`）：
+//! - `batch_end` 同步预览文本里的 mermaid 块（[`DiagramBlocks::sync`]），新块派发到后台：先按 chart 的
+//!   引用规则读 `file=`（`termchart::source::resolve_file_block`），再解析并算好全部几档终端排版（舒展 →
+//!   紧凑 → 标签折行，`diagram::term::TermDiagram`），完成后投递 `AppEvent::TuiDiagramBuilt`，drain 里只换入
+//!   结果、登记读过的文件（`chart_watch`，改动后重建）。UI 线程从不解析、布局或读文件。
+//! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版；都放不下时用正常间距的第一档（与
+//!   `TermDiagram::render` 相同）。块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
+//!   视口大时下面多一行浏览提示。
+//! - 放得下的图直接把字符格拷进帧里（居中）。放不下时用 `termdiagram::view` 浏览：点击取得焦点（焦点、
+//!   拖动、Esc 释放与图表相同），然后方向键 / `hjkl` 平移、PgUp / PgDn 翻页、Home / End、滚轮纵向 /
+//!   Shift + 滚轮横向、拖动；`m` 开关小地图；时序图滚过参与者行时把它钉在视口顶部。没有焦点时滚轮照常
+//!   滚动预览，图滚到头时也把滚轮交还预览。
 //! - 解析错误画内联错误框（块内行列与改法建议）；警告不显示（`validate` / chart-check 报告）。
 
 use super::*;
@@ -16,8 +20,10 @@ use crate::gui::markdown_diagram::is_mermaid_fence;
 use ::diagram::term::TermDiagram;
 use std::collections::HashMap;
 use std::sync::Arc;
+use termchart::source::{Dep, Origin};
 use termchart::{Input as ChartInput, Key as ChartKey};
 use termdiagram::grid::{CONTINUATION, Grid};
+use termdiagram::view::{self as tview, Browse};
 
 /// 后台构建完成的图，经唯一 AppEvent 队列回到 TUI 循环。
 pub(in crate::gui) struct TuiDiagramBuilt {
@@ -27,6 +33,18 @@ pub(in crate::gui) struct TuiDiagramBuilt {
     pub id: u64,
     /// 排好的图或错误框正文。
     pub result: Result<Box<TermDiagram>, String>,
+    /// `file=` 读过（或尝试读）的文件：登记观察，改动后重建。
+    pub deps: Vec<Dep>,
+}
+
+/// 一个待构建的块（[`DiagramBlocks::take_requests`]）。
+pub(in crate::gui) struct DiagramRequest {
+    /// 围栏块标识。
+    pub id: u64,
+    /// 块内源码。
+    pub source: Arc<str>,
+    /// 围栏 info（`mermaid file=d/a.mmd`）。
+    pub info: Arc<str>,
 }
 
 /// 后台：解析并算好全部几档排版（只在后台线程调用）。
@@ -42,21 +60,42 @@ pub(in crate::gui) fn build_diagram(source: &str) -> Result<Box<TermDiagram>, St
     Ok(Box::new(diagram))
 }
 
-/// 派发后台构建（`requests` 来自 [`DiagramBlocks::take_requests`]）。
+/// 后台：先解析 `file=`（同步 IO），再 [`build_diagram`]。返回结果与读过的文件。
+///
+/// 示例：`("", "mermaid file=d/a.mmd", origin)` -> 读文件构建；Live Panel（`origin = None`）-> 与 chart 相同的错误。
+pub(in crate::gui) fn build_diagram_resolved(
+    source: &str,
+    info: &str,
+    origin: Option<&Origin>,
+) -> (Result<Box<TermDiagram>, String>, Vec<Dep>) {
+    match termchart::source::resolve_file_block(source, info, origin) {
+        None => (build_diagram(source), Vec::new()),
+        Some(resolution) => (
+            resolution.result.and_then(|text| build_diagram(&text)),
+            resolution.deps,
+        ),
+    }
+}
+
+/// 派发后台构建（`requests` 来自 [`DiagramBlocks::take_requests`]，带所属工作台与 `file=` 的解析起点）。
 pub(in crate::gui) fn spawn_diagram_builds(
     app: &GsdvGuiApp,
-    requests: Vec<(String, u64, Arc<str>)>,
+    requests: Vec<(String, DiagramRequest, Option<Origin>)>,
 ) {
-    for (workbench, id, source) in requests {
+    for (workbench, request, origin) in requests {
         let tx = app.app_event_tx.clone();
+        let id = request.id;
         app.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || build_diagram(&source))
-                .await
-                .unwrap_or_else(|error| Err(error.to_string()));
+            let (result, deps) = tokio::task::spawn_blocking(move || {
+                build_diagram_resolved(&request.source, &request.info, origin.as_ref())
+            })
+            .await
+            .unwrap_or_else(|error| (Err(error.to_string()), Vec::new()));
             let _ = tx.send(AppEvent::TuiDiagramBuilt(TuiDiagramBuilt {
                 workbench,
                 id,
                 result,
+                deps,
             }));
         });
     }
@@ -73,6 +112,32 @@ fn diagram_theme() -> termdiagram::render::Theme {
     }
 }
 
+/// 浏览选项：方向键横向 8 列（与原来的横向滚动步长相同）、纵向 2 行；小地图由块的开关决定。
+fn view_options(minimap: bool) -> tview::Options {
+    tview::Options {
+        key_cols: 8,
+        minimap,
+        ..tview::Options::default()
+    }
+}
+
+/// 块视口最多占多少行：预览可见行数的四分之三（至少 8 行），留出上下文让人知道这是页面里的一幅图，
+/// 页面也还能滚动。
+///
+/// 示例：预览 40 行 -> 30；预览 6 行 -> 8。
+pub(super) fn max_view_rows(viewport_rows: u16) -> u16 {
+    (viewport_rows.saturating_mul(3) / 4).max(8)
+}
+
+/// 交给 mermaid 块的输入（焦点路由 `ChartPointer` 产生）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiagramInput {
+    /// 浏览输入（按键、滚轮、按下 / 拖动 / 松开）。
+    View(tview::Input),
+    /// `m`：开关小地图。
+    ToggleMinimap,
+}
+
 enum Body {
     Pending,
     Ready {
@@ -83,48 +148,64 @@ enum Body {
     Failed(String),
 }
 
+/// 画好的一档排版。
+struct Raster {
+    /// 档位。
+    attempt: usize,
+    /// 字符格。
+    grid: Grid,
+    /// 时序图参与者行 `[起, 止)`（冻结表头用）。
+    header: Option<(usize, usize)>,
+    /// 图的起点（第一个节点 / 参与者，格），初始视图横向对准它。
+    start: Option<(f64, f64)>,
+}
+
 /// 一个 mermaid 块。
 pub(super) struct DiagramEntry {
     source: Arc<str>,
+    info: Arc<str>,
     body: Body,
     requested: bool,
-    /// 栅格缓存：（档位，字符格）。
-    raster: Option<(usize, Grid)>,
-    /// 横向滚动列数。
-    pub scroll_x: u16,
-    /// 拖动起点（指针列、当时的滚动）。
-    drag: Option<(u16, u16)>,
-    /// 上次绘制的可见宽度与图宽（滚动上限）。
-    view: (u16, u16),
+    /// 栅格缓存（按档位）。
+    raster: Option<Raster>,
+    /// 浏览状态（图比视口大、画过一次之后才有）。
+    browse: Option<Browse>,
+    /// 上次绘制的视口（列，行）：输入按它迁移。
+    viewport: (u16, u16),
+    /// 小地图开关（`m`）。
+    minimap: bool,
 }
 
 impl DiagramEntry {
-    fn new(source: Arc<str>) -> Self {
+    fn new(source: Arc<str>, info: Arc<str>) -> Self {
         Self {
             source,
+            info,
             body: Body::Pending,
             requested: false,
             raster: None,
-            scroll_x: 0,
-            drag: None,
-            view: (0, 0),
+            browse: None,
+            viewport: (0, 0),
+            minimap: false,
         }
     }
 }
 
-/// 挑排版：第一档放得下的；都放不下时取最窄的（`fits = false`）。与 `TermDiagram::render` 同规则。
+/// 挑排版：第一档放得下的；都放不下时取第一档（正常间距，交给浏览，与 `TermDiagram::render` 同规则）。
+///
+/// 示例：档宽 `[120, 90, 70]`、宽 100 -> 第 1 档（放得下）；宽 50 -> 第 0 档（`fits = false`）。
 fn pick(sizes: &[Option<(u16, u16)>], width: u16) -> Option<(usize, (u16, u16), bool)> {
-    let mut best: Option<(usize, (u16, u16))> = None;
     for (i, size) in sizes.iter().enumerate() {
-        let Some(size) = *size else { continue };
-        if size.0 <= width {
+        if let Some(size) = *size
+            && size.0 <= width
+        {
             return Some((i, size, true));
         }
-        if best.is_none_or(|(_, b)| size.0 < b.0) {
-            best = Some((i, size));
-        }
     }
-    best.map(|(i, size)| (i, size, false))
+    sizes
+        .iter()
+        .enumerate()
+        .find_map(|(i, size)| size.map(|size| (i, size, false)))
 }
 
 /// 一个工作台里的全部 mermaid 块。
@@ -135,8 +216,8 @@ pub(super) struct DiagramBlocks {
 }
 
 impl DiagramBlocks {
-    /// 按文档里的围栏块同步：新块等待构建，消失的丢弃；同一位置被改动的块沿用旧图直到新结果到达
-    /// （编辑时不闪）。返回块集合是否变化。
+    /// 按文档里的围栏块同步：新块等待构建，消失的丢弃；同一位置被改动的块沿用旧图与浏览状态直到新结果
+    /// 到达（编辑时不闪）。返回块集合是否变化。
     pub(super) fn sync(&mut self, sources: &[termframe::markdown::FencedSource]) -> bool {
         let blocks: Vec<_> = sources
             .iter()
@@ -151,6 +232,7 @@ impl DiagramBlocks {
                 continue;
             }
             let source: Arc<str> = Arc::from(block.source.as_str());
+            let info: Arc<str> = Arc::from(block.info.trim());
             let replaced = self
                 .order
                 .get(index)
@@ -159,13 +241,14 @@ impl DiagramBlocks {
             let entry = match replaced {
                 Some(mut entry) => {
                     entry.source = source;
+                    entry.info = info;
                     entry.requested = false;
                     if !matches!(entry.body, Body::Ready { .. }) {
                         entry.body = Body::Pending;
                     }
                     entry
                 }
-                None => DiagramEntry::new(source),
+                None => DiagramEntry::new(source, info),
             };
             self.entries.insert(block.id, entry);
         }
@@ -179,15 +262,27 @@ impl DiagramBlocks {
         self.entries.contains_key(&id)
     }
 
-    /// 取出尚未派发的构建请求（块标识、源码）。
-    pub(super) fn take_requests(&mut self) -> Vec<(u64, Arc<str>)> {
+    /// 块引用的文件变了：沿用旧图，重新派发构建。块已消失时返回 `false`。
+    pub(super) fn files_changed(&mut self, id: u64) -> bool {
+        self.entries
+            .get_mut(&id)
+            .map(|entry| entry.requested = false)
+            .is_some()
+    }
+
+    /// 取出尚未派发的构建请求。
+    pub(super) fn take_requests(&mut self) -> Vec<DiagramRequest> {
         let mut out = Vec::new();
         for id in &self.order {
             if let Some(entry) = self.entries.get_mut(id)
                 && !entry.requested
             {
                 entry.requested = true;
-                out.push((*id, entry.source.clone()));
+                out.push(DiagramRequest {
+                    id: *id,
+                    source: entry.source.clone(),
+                    info: entry.info.clone(),
+                });
             }
         }
         out
@@ -224,15 +319,20 @@ impl DiagramBlocks {
         true
     }
 
-    /// 测量：块在 `width` 列宽下占的行数。
-    pub(super) fn rows(&self, id: u64, width: u16) -> u16 {
+    /// 测量：块在 `width` 列宽、视口最多 `max_rows` 行时占的行数（图比视口大时加一行提示）。
+    ///
+    /// 示例：图 60×12、宽 100、上限 30 -> 12；图 60×80 -> 31（30 行视口 + 提示）。
+    pub(super) fn rows(&self, id: u64, width: u16, max_rows: u16) -> u16 {
         match self.entries.get(&id).map(|entry| &entry.body) {
             Some(Body::Failed(message)) => {
-                u16::try_from(titled_error_box(ERROR_TITLE, message, width).len())
+                u16::try_from(titled_error_box(&self.error_title(id), message, width).len())
                     .unwrap_or(u16::MAX)
             }
             Some(Body::Ready { sizes, .. }) => match pick(sizes, width) {
-                Some((_, (_, h), fits)) => h.max(1) + u16::from(!fits),
+                Some((_, (_, h), fits)) => {
+                    let browse = !fits || h > max_rows;
+                    h.clamp(1, max_rows.max(1)) + u16::from(browse)
+                }
                 None => 1,
             },
             // 等待构建：占一行，结果到达后重新测量。
@@ -248,45 +348,50 @@ impl DiagramBlocks {
         )
     }
 
-    /// 横向滚动 / 拖动。返回（是否消费，是否需要重绘）。
+    /// 图表风格的输入（测试与旧路由）：←→↑↓ 平移，按下 / 拖动 / 松开拖动平移；滚轮不归图。
+    /// 返回（是否消费，是否需要重绘）。
     pub(super) fn handle_input(&mut self, id: u64, input: ChartInput) -> (bool, bool) {
-        let Some(entry) = self.entries.get_mut(&id) else {
-            return (false, false);
+        let view = match input {
+            ChartInput::Key(ChartKey::Left) => tview::Input::Key(tview::Key::Left),
+            ChartInput::Key(ChartKey::Right) => tview::Input::Key(tview::Key::Right),
+            ChartInput::Key(ChartKey::Up) => tview::Input::Key(tview::Key::Up),
+            ChartInput::Key(ChartKey::Down) => tview::Input::Key(tview::Key::Down),
+            ChartInput::DragStart(x, y) => tview::Input::Press(x, y),
+            ChartInput::Drag(x, y) => tview::Input::Drag(x, y),
+            ChartInput::DragEnd(..) | ChartInput::Click(..) => tview::Input::Release,
+            _ => return (false, false),
         };
-        let (view, content) = entry.view;
-        let max = content.saturating_sub(view);
-        let before = entry.scroll_x;
-        let consumed = match input {
-            ChartInput::DragStart(x, _) => {
-                entry.drag = Some((x, entry.scroll_x));
-                true
-            }
-            ChartInput::Drag(x, _) => {
-                if let Some((start, scroll)) = entry.drag {
-                    let target = i32::from(scroll) + i32::from(start) - i32::from(x);
-                    entry.scroll_x = target.clamp(0, i32::from(max)) as u16;
-                }
-                true
-            }
-            ChartInput::DragEnd(..) | ChartInput::Click(..) => {
-                entry.drag = None;
-                true
-            }
-            ChartInput::Key(ChartKey::Left) => {
-                entry.scroll_x = entry.scroll_x.saturating_sub(8);
-                true
-            }
-            ChartInput::Key(ChartKey::Right) => {
-                entry.scroll_x = (entry.scroll_x + 8).min(max);
-                true
-            }
-            _ => false,
-        };
-        (consumed, entry.scroll_x != before)
+        let changed = self.handle(id, DiagramInput::View(view));
+        (self.entries.contains_key(&id), changed)
     }
 
-    /// 画块的可见部分：`area` 是屏幕上的可见矩形，`skip` 是顶部滚出的行数，`width` 是块宽度。
-    /// 返回可交互区域（图比视口宽时）。
+    /// 浏览输入。返回视图是否变了（`false` 时宿主可以把滚轮交给预览）。
+    ///
+    /// 示例：画布 200×60、视口 80×24、`View(Key(Char('j')))` -> `true`；放得下的图 -> `false`。
+    pub(super) fn handle(&mut self, id: u64, input: DiagramInput) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        let (Some(raster), Some(browse)) = (entry.raster.as_ref(), entry.browse.as_mut()) else {
+            return false;
+        };
+        match input {
+            DiagramInput::ToggleMinimap => {
+                entry.minimap = !entry.minimap;
+                true
+            }
+            DiagramInput::View(ev) => browse.apply(
+                &raster.grid,
+                entry.viewport,
+                ev,
+                &view_options(entry.minimap),
+            ),
+        }
+    }
+
+    /// 画块的可见部分：`area` 是屏幕上的可见矩形，`skip` 是顶部滚出的行数，`width` 是块宽度，
+    /// `max_rows` 是视口行数上限。返回可交互区域（图比视口大时）。
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
         lines: &mut [RenderLine],
@@ -294,6 +399,7 @@ impl DiagramBlocks {
         area: TuiRect,
         skip: u16,
         width: u16,
+        max_rows: u16,
         focused: bool,
     ) -> Option<TuiRect> {
         let palette = tui_markdown_palette();
@@ -301,11 +407,12 @@ impl DiagramBlocks {
         match &mut entry.body {
             Body::Pending => None,
             Body::Failed(message) => {
-                for (row, (text, color)) in titled_error_box(ERROR_TITLE, message, area.width)
-                    .into_iter()
-                    .skip(usize::from(skip))
-                    .take(usize::from(area.height))
-                    .enumerate()
+                for (row, (text, color)) in
+                    titled_error_box(&error_title(&entry.info), message, area.width)
+                        .into_iter()
+                        .skip(usize::from(skip))
+                        .take(usize::from(area.height))
+                        .enumerate()
                 {
                     styled_overlay_text(
                         lines,
@@ -321,34 +428,75 @@ impl DiagramBlocks {
             }
             Body::Ready { diagram, sizes } => {
                 let (attempt, (w, h), fits) = pick(sizes, width)?;
-                if entry.raster.as_ref().is_none_or(|(a, _)| *a != attempt) {
+                if entry.raster.as_ref().is_none_or(|r| r.attempt != attempt) {
                     let geom = diagram.geometry(attempt).ok()?;
-                    let grid = termdiagram::render::draw(geom, &diagram_theme());
-                    entry.raster = Some((attempt, grid));
+                    entry.raster = Some(Raster {
+                        attempt,
+                        grid: termdiagram::render::draw(geom, &diagram_theme()),
+                        header: tview::header_rows(geom),
+                        start: vizcomp::pan_zoom::start_point(geom),
+                    });
+                    // 换了档位（宽度变了、新结果）：坐标系变了，重新初始化视图。
+                    entry.browse = None;
                 }
-                let (_, grid) = entry.raster.as_ref()?;
-                let view = area.width.min(width);
-                entry.view = (view, w);
-                entry.scroll_x = entry.scroll_x.min(w.saturating_sub(view));
-                // 放得下时居中（与 GUI 一致）。
-                let pad = if fits { (view - w.min(view)) / 2 } else { 0 };
+                let raster = entry.raster.as_ref()?;
+                let vw = area.width.min(width);
+                let vh = h.clamp(1, max_rows.max(1));
+                if fits && h <= max_rows {
+                    // 放得下：居中（与 GUI 一致），不浏览。
+                    entry.browse = None;
+                    let pad = (vw - w.min(vw)) / 2;
+                    for row in 0..area.height {
+                        let r = skip + row;
+                        if r < h {
+                            draw_grid_row(
+                                lines,
+                                &raster.grid,
+                                usize::from(r),
+                                (area.x + pad, area.y + row),
+                                0,
+                                usize::from(vw - pad),
+                                palette.body,
+                                palette.background,
+                            );
+                        }
+                    }
+                    return None;
+                }
+                let viewport = (vw, vh);
+                match entry.browse.as_mut() {
+                    None => entry.browse = Some(Browse::new(&raster.grid, viewport, raster.start)),
+                    Some(browse) if entry.viewport != viewport => {
+                        browse.resize(&raster.grid, viewport);
+                    }
+                    Some(_) => {}
+                }
+                entry.viewport = viewport;
+                let browse = entry.browse.as_ref()?;
+                let painted = tview::paint(
+                    &raster.grid,
+                    &browse.view,
+                    viewport,
+                    raster.header,
+                    &view_options(entry.minimap),
+                );
                 for row in 0..area.height {
                     let r = skip + row;
                     let y = area.y + row;
-                    if r < h {
+                    if r < vh {
                         draw_grid_row(
                             lines,
-                            grid,
+                            &painted,
                             usize::from(r),
-                            (area.x + pad, y),
-                            usize::from(entry.scroll_x),
-                            usize::from(view - pad),
+                            (area.x, y),
+                            0,
+                            usize::from(vw),
                             palette.body,
                             palette.background,
                         );
-                    } else if !fits {
-                        let hint = scroll_hint(entry.scroll_x, view, w, focused);
-                        let hint = clip_text(&hint, view);
+                    } else {
+                        let hint = browse_hint(&browse.view, viewport, (w, h), focused);
+                        let hint = clip_text(&hint, vw);
                         styled_overlay_text(
                             lines,
                             y,
@@ -368,42 +516,72 @@ impl DiagramBlocks {
                         );
                     }
                 }
-                (!fits).then_some(TuiRect {
+                Some(TuiRect {
                     x: area.x,
                     y: area.y,
-                    width: view,
+                    width: vw,
                     height: area.height,
                 })
             }
         }
     }
 
-    /// 源码（测试用）。
-    #[cfg(test)]
-    pub(super) fn source(&self, id: u64) -> Option<&str> {
-        self.entries.get(&id).map(|e| e.source.as_ref())
-    }
-
-    /// 横向滚动（测试用）。
+    /// 横向滚动列数（测试用）。
     #[cfg(test)]
     pub(super) fn scroll_x(&self, id: u64) -> Option<u16> {
-        self.entries.get(&id).map(|e| e.scroll_x)
+        let entry = self.entries.get(&id)?;
+        Some(entry.browse.map_or(0, |b| b.view.x.max(0.0).round() as u16))
+    }
+
+    /// 块的错误框标题（没有这个块时是内联源码的标题）。
+    fn error_title(&self, id: u64) -> String {
+        error_title(self.entries.get(&id).map_or("mermaid", |entry| &entry.info))
     }
 }
 
-/// 错误框标题。
-const ERROR_TITLE: &str = " mermaid error ";
+/// 错误框标题：写明是哪个块（`file=` 的文件名或内联源码），与 GUI 相同。
+///
+/// 示例：`mermaid file=d/a.mmd` -> ` mermaid error · d/a.mmd `；`mermaid` -> ` mermaid error `。
+fn error_title(info: &str) -> String {
+    format!(
+        " {} ",
+        crate::gui::markdown_diagram::error_title(
+            termchart::source::fence_attrs(info).file.as_deref()
+        )
+    )
+}
 
-/// 横向滚动提示：位置与操作。
-fn scroll_hint(scroll: u16, view: u16, width: u16, focused: bool) -> String {
-    let left = if scroll > 0 { "◂" } else { " " };
-    let right = if scroll + view < width { "▸" } else { " " };
-    let end = (scroll + view).min(width);
-    let span = format!("{left}{right} {}–{end}/{width}", scroll + 1);
+/// 浏览提示：可见范围（溢出的方向）与操作。没有焦点时提示点击，有焦点时列出按键。
+///
+/// 示例：宽图、没焦点 -> ` ◂▸ 1–30/120 · click, ←/→ `；有焦点 -> ` ◂▸ 9–38/120 · Esc · ←→↑↓ hjkl … `。
+fn browse_hint(
+    view: &vizcomp::pan_zoom::View,
+    (vw, vh): (u16, u16),
+    (w, h): (u16, u16),
+    focused: bool,
+) -> String {
+    let range = |at: f64, span: u16, total: u16| {
+        let start = (at.max(0.0).round() as u16).min(total.saturating_sub(span));
+        (start + 1, (start + span).min(total))
+    };
+    let mut spans = Vec::new();
+    if w > vw {
+        let (a, b) = range(view.x, vw, w);
+        let left = if a > 1 { "◂" } else { " " };
+        let right = if b < w { "▸" } else { " " };
+        spans.push(format!("{left}{right} {a}–{b}/{w}"));
+    }
+    if h > vh {
+        let (a, b) = range(view.y, vh, h);
+        let up = if a > 1 { "▴" } else { " " };
+        let down = if b < h { "▾" } else { " " };
+        spans.push(format!("{up}{down} {a}–{b}/{h}"));
+    }
+    let span = spans.join("  ");
     if focused {
-        format!(" {span} · ←/→ drag · Esc ")
+        format!(" {span} · Esc · ←→↑↓ hjkl PgUp/PgDn Home/End drag · m map ")
     } else {
-        format!(" {span} · click, ←/→ ")
+        format!(" {span} · click, ←/→ ↑/↓ ")
     }
 }
 

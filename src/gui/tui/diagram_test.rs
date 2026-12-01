@@ -6,8 +6,8 @@ const FLOW: &str =
 /// 同步并在当前线程完成构建（代替后台任务）。
 fn ready(blocks: &mut ChartBlocks, markdown: &str) {
     blocks.sync(markdown);
-    for (id, source) in blocks.diagrams.take_requests() {
-        blocks.apply_diagram_built(id, build_diagram(&source));
+    for request in blocks.diagrams.take_requests() {
+        blocks.apply_diagram_built(request.id, build_diagram(&request.source));
     }
 }
 
@@ -72,12 +72,11 @@ fn mermaid_blocks_are_synced_built_in_background_and_drawn() {
     let requests = blocks.diagrams.take_requests();
     assert_eq!(requests.len(), 1, "one background build per block");
     assert!(blocks.diagrams.take_requests().is_empty());
-    let (id, source) = &requests[0];
-    assert_eq!(blocks.diagrams.source(*id), Some(source.as_ref()));
+    let (id, source) = (&requests[0].id, &requests[0].source);
     // 构建完成前只占一行，什么都不画。
-    assert_eq!(blocks.diagrams.rows(*id, 100), 1);
+    assert_eq!(blocks.diagrams.rows(*id, 100, 30), 1);
     assert!(blocks.apply_diagram_built(*id, build_diagram(source)));
-    let rows = blocks.diagrams.rows(*id, 100);
+    let rows = blocks.diagrams.rows(*id, 100, 30);
     assert!(rows >= 3, "{rows}");
     let (lines, _) = draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 40), None);
     let text = screen(&lines);
@@ -178,12 +177,12 @@ fn editing_keeps_the_old_diagram_until_the_new_one_arrives() {
     assert!(blocks.sync(&edited));
     let requests = blocks.diagrams.take_requests();
     assert_eq!(requests.len(), 1);
-    let id = requests[0].0;
+    let id = requests[0].id;
     assert!(
         blocks.diagrams.is_ready(id),
         "old layout stays while rebuilding"
     );
-    blocks.apply_diagram_built(id, build_diagram(&requests[0].1));
+    blocks.apply_diagram_built(id, build_diagram(&requests[0].source));
     let (lines, _) = draw_preview(&mut blocks, &edited, TuiRect::new(0, 0, 100, 30), None);
     assert!(screen(&lines).contains("Refuse"));
 }
