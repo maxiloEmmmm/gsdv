@@ -12,7 +12,7 @@ TUI 有待确认的决定或待验收的交付时，Workflow 和当前 Agent 或
 
 「NMK 设置」可以为 N、M、K 分别选择默认 Agent，以及各角色的 Codex 和 Claude 模型。角色 Agent 默认继承工作区。Codex 默认给 N、M 用 `gpt-6.2-astra`，给 K 用 `gpt-6.2-sol`。Claude 默认用 `opus-5.5`。所有节点固定 `high`，Codex 固定开启 Fast。
 
-Codex Provider 在单个节点的右键菜单中设置。留空时继承旧工作区已保存的值或 gsdv 启动配置。切换 Provider 只重启该节点，切回时可继续该节点在原 Provider 的会话。保存角色设置后，M 重新检查当前派工并恢复未完成的 K。当前打开的 N 会重新挂载，其他 N 仍按需启动。
+Codex Provider 在单个节点的右键菜单中设置。留空时依次继承：NMK 设置里保存的值、工作区 Agent 的 Provider（工作区 Agent 也是 Codex 时）、gsdv 启动配置。Claude 节点没有单独的 Provider，跟随工作区 Agent 的 Claude Provider 配置（工作区 Agent 也是 Claude 时）。切换 Provider 只重启该节点，切回时可继续该节点在原 Provider 的会话。保存角色设置后，M 重新检查当前派工并恢复未完成的 K。当前打开的 N 会重新挂载，其他 N 仍按需启动。
 
 ## 角色分工
 
@@ -48,9 +48,9 @@ Codex Provider 在单个节点的右键菜单中设置。留空时继承旧工�
 | 单 K 结果带完整证据清单（至少一项 `- [x]`，没有 `- [ ]`） | 合并成功后直接生成验收轮次送来源 N |
 | 多 K | 当前 plan 的结果全部到齐后唤醒 M 汇总 |
 | 用户退回，该轮只有一个 K | 同一个 K 新 plan，用户原话原样转交 |
-| K 空闲超过 `GSDV_NMK_PARK_AFTER_SECS`（默认 1200） | 停放，删除 worktree 和构建缓存 |
+| K 空闲超过 `GSDV_NMK_PARK_AFTER_SECS`（默认 1200） | 停放：结束它启动的全部进程，删除 worktree、构建缓存和 `TMPDIR` |
 | 派工 `--needs desktop` | 排入桌面队列；授权前用 `caffeinate -u -t 1` 唤醒显示器；锁屏且唤醒失败时冻结，解锁后授权；每段租约 600s（`GSDV_NMK_DESKTOP_LEASE_SECS`），有人等待时提醒，再过 120s 宽限移到队尾 |
-| 重启 | provider 队列中的 gsdv 信封全部删除（保留用户输入）；M 收到一条恢复摘要；有未完成派工的 K 自动启动并各收到一条恢复摘要 |
+| 重启 | provider 队列中的 gsdv 信封全部删除（保留用户输入）；M 收到一条恢复摘要（只列未验收的变更，下一条 digest 的台账增量从摘要算起）；有未完成派工的 K 先拿到私有 worktree（受上限约束），再启动并各收到一条恢复摘要 |
 
 M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问题送 N、多 K 汇总。
 
@@ -58,14 +58,29 @@ M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问
 
 工作区是 git 仓库时（`GSDV_NMK_WORKTREES=0` 可关闭），派工前 gsdv 用临时 index 为共享目录的当前工作树（含未提交和未跟踪、不含忽略文件）生成快照提交，不动用户的 HEAD 和 index。快照之间串成链，引用保存在 `refs/gsdv-nmk/snapshot`。
 
-- K 的 worktree 位于 `<store 目录>/nmk/<工作区哈希>/worktrees/kN`（默认 `~/.gsdv/nmk/…`），分离 HEAD，不建分支。K 的进程在其中启动，`CARGO_TARGET_DIR` 指向同级 `build/kN`，各 K 互不争锁。新建缓存时，macOS 上先用 `cp -cRp` 把共享目录（或仓库根）`target/` 下已有的 `debug/`、`release/` 以 APFS clone 种子化（保留 mtime，避免全量重编），完成后 K 才启动；失败或非 macOS 时用空目录。
-- K `result` 时 gsdv 提交 worktree，按结果到达顺序逐个合入：`git apply --check` 通过才写入共享目录。冲突时把最新快照合并进该 K 的 worktree，清掉结果并把冲突退回该 K；留有冲突标记的结果不会合入。
-- 同时存在的 worktree 上限 `GSDV_NMK_MAX_WORKTREES`（默认 6）。超限时回收空闲 K 的 worktree，都在忙时该 K 用共享目录。K 停放时删除其 worktree 和构建缓存。
+- K 的 worktree 位于 `<store 目录>/nmk/<工作区哈希>/worktrees/kN`（默认 `~/.gsdv/nmk/…`），分离 HEAD，不建分支。K 的进程在其中启动，`CARGO_TARGET_DIR` 指向同级 `build/kN`，各 K 互不争锁；`TMPDIR` 指向同级 `tmp/kN`。
+- 新建缓存时，macOS 上用 `cp -cRp`（APFS clone，保留 mtime，避免全量重编）把共享目录（或仓库根）`target/` 的每个顶层条目逐个种子化：`debug/`、`release/` 和 `<triple>/`（如 `x86_64-apple-ios/`）都算，只跳过 `doc/`。某个条目克隆失败时拆成子条目重试，挂载点（跨设备）和读不了的目录只丢它自己。完成后 K 才启动。跳过的路径写进日志和台账事件，并作为抄送出现在 M 的下一条 digest、作为一条消息给该 K。非 macOS 用空目录。
+- K `result` 时 gsdv 提交 worktree，按结果到达顺序逐个合入：`git apply --check` 通过才写入共享目录。合入（或没有改动）后，该 K 的基线前移到这次提交，下一次 `result` 只带新改动；同一个 K 先后交两个变更不会因为自己上次合入的文件冲突。冲突时把最新快照合并进该 K 的 worktree，清掉结果并把冲突退回该 K；留有冲突标记的结果不会合入。
+- 给已有 worktree 的 K 派新工作时，若它手里还有别的未完成派工，worktree 不重置（重置会丢掉未提交的工作）。
+- 同时存在的 worktree 上限 `GSDV_NMK_MAX_WORKTREES`（默认 6），准备中的也计入，一批派工不能越过。超限时回收一个空闲 K（没有未完成派工、没在合并）的 worktree：停掉该 K 及它启动的进程，删除 worktree、构建缓存和 `TMPDIR`。没有可回收的就排队：该 K 不启动（也不会在共享目录启动），状态显示排队位置；有 K 空出来时按派工顺序依次分配。K 停放时同样删除其 worktree、构建缓存和 `TMPDIR`。
 
 ## 环境护栏
 
-- 后台每 `GSDV_NMK_TICK_MS`（默认 5000）检查一次各 NMK 工作区所在卷的剩余空间，低于 `GSDV_NMK_MIN_FREE_MB`（默认 8192）时自动 `environment_pause`。快照写盘、provider 投递、worktree 和合并的写失败只要是磁盘满，也同样暂停。暂停会停掉该工作区所有 agent，恢复由用户在 M 标签确认。
+- 后台每 `GSDV_NMK_TICK_MS`（默认 5000）检查一次各 NMK 工作区所在卷和 NMK 目录（worktree、构建缓存、各 K 的 `TMPDIR`）所在卷的剩余空间，取较低者，低于 `GSDV_NMK_MIN_FREE_MB`（默认 8192）时自动 `environment_pause`。快照写盘、provider 投递、worktree 和合并的写失败只要是磁盘满，也同样暂停。暂停会停掉该工作区所有 agent 及它们启动的全部进程，恢复由用户在 M 标签确认。
+- 用户也可以随时暂停：任一节点的右键菜单（GUI 和 TUI，TUI 画布空白处的菜单也有）里有「暂停工作区」，暂停后同一位置变为「恢复工作区」，等同于在 M 标签确认恢复。
+- 每个 agent 进程的环境里有 `GSDV_NMK_PROC=<工作区哈希>/<节点>/<代>`，子进程经 fork/exec、`nohup`、`setsid`、双重 fork 都会继承。停放、熔断、暂停和回收 worktree 时，gsdv 扫描本用户的进程表（macOS 用 libproc + `KERN_PROCARGS2`，Linux 用 `/proc`），结束带该标记的进程及其仍存活的后代（覆盖清空了环境的子进程）：先 SIGTERM，1.5s 后对仍在的再 SIGKILL。进程组和会话都会被 `setsid` 改掉，环境标记不会，所以选它。
 - 任一 NMK agent 忙时 gsdv 持有一个 `caffeinate -d -i -s -w <gsdv pid>`，全部空闲时释放。
+
+## 日志与台账事件
+
+- gsdv（GUI、TUI）的日志写到 store 同级的 `gsdv.log`（默认 `~/.gsdv/gsdv.log`），超过 8 MiB 轮转为 `gsdv.log.1`。gsdv 自己的记录默认 `info` 级，依赖库只记 `warn` 以上；`GSDV_LOG=debug|info|warn|error|off` 调整。
+- 每个 NMK 工作区的时间线写到 `<store 目录>/nmk/<工作区哈希>/events.jsonl`，一行一个事件，`at` 为毫秒时间戳，同样按大小轮转。事件包括：`mail`（事件进信箱）、`digest`（合成并交给 provider）、`delivered` / `delivery_failed`、`busy` / `idle`、`start` / `stop`、`cmd`（每条 agent 命令及结果，读命令除外）、`worktree_prepare` / `worktree_ready`（含种子化跳过的路径）/ `worktree_queued` / `worktree_removed` / `worktree_failed`、`merge`、`park`、`breaker`、`reaped`、`pause` / `resume`。投递延迟 = `mail` 到 `delivered`，派工延迟 = `cmd submit/dispatch` 到 K 的 `start` / `digest`，K 忙闲 = `busy` 到 `idle`。
+- 写入都在后台任务里做，UI drain 只往通道里放一行。
+
+## Provider hook
+
+- NMK 的 Codex 会话以 `-c features.hooks=false` 启动：它的忙闲来自终端标题，会话由 `nmk connect` 绑定，全局 gsdv hook 在这里本来就立即返回。不关掉的话，每次模型请求前后 Codex 都要起一次 `$SHELL -c` 加 gsdv 进程，高负载下就是 `hook timed out after 5s` 的来源。代价是这些会话也不跑用户自己装的 Codex hook。
+- Claude 节点的 `--nmk` hook（会话绑定、轮次忙闲）是单向信号：gsdv 收到入队后立即应答，不等 UI drain 处理。
 
 ## 命令（新旧对照）
 
@@ -104,10 +119,22 @@ Unix socket 协议不变：一次连接一条请求，4 字节大端长度 + `nm
 | 重启后积压逐条重放 | m1-recovery 64 条，每条 80–100s，排空 1.5–2.8h | 删除 provider 中的旧信封，每个 agent 一条恢复摘要，K 自动接续 |
 | 机械决策占用 M | smoke/research 派工、送验、退回重派由 M 逐条处理 | 见“确定性调度” |
 
+第二轮依据 me-nsh 狗粮（12-02，见狗粮记录 I-03…I-19）：
+
+| 诊断 | 数字 | 改动 |
+|---|---|---|
+| 同一 K 第二次 `result` 必定假冲突 | 冲突退回 2 次，真实冲突 0 | 合入后基线前移到合入的提交 |
+| worktree 上限不生效 | 上限 3，实际 7 | 准备中的计入上限；超限排队，空出后按序启动 |
+| 构建缓存种子全空，K 改回共享 `target/` | 7 个 `build/kN` 均 0B；挂载点让整个种子失败 | 逐条目克隆含 `<triple>/`，跳过挂载点；跳过的对 K 和 M 可见 |
+| warn 无处可见，台账无时间 | 延迟只能靠外部 5s 采样 | `gsdv.log` 与带毫秒时间戳的 `events.jsonl` |
+| 暂停后 K 的 nohup 进程仍在写盘；`/private/tmp` 40G+ | 13 分钟的 PPID 1 测试进程 | 按环境标记结束后代进程；每个 K 私有 `TMPDIR`，停放时删除并计入磁盘护栏 |
+| 高负载下 Codex hook 5s 超时 | load 495–772 | NMK Codex 会话不跑 hook；Claude 的 hook 信号入队即应答 |
+| 用户想停工只能让 M 代跑 `halt` | — | 节点菜单「暂停 / 恢复工作区」 |
+
 ## 共享执行环境不可用时
 
 整个工作区的 NMK 执行暂停：所有 agent 停止，新命令被拒。M 标签显示工作区级「待确认」和上报者。环境恢复后由用户在 M 确认，M 收到恢复摘要后接续未完成的派工。工作区快照写盘失败时 `show` 返回 `storage_paused: true`，gsdv 每两秒重试保存；写入成功后清除该错误，但执行仍需用户确认。
 
 ## 验证
 
-`tests/e2e/third_party/nmk_protocol.sh`（TUI + 私有 tmux + 桩 provider，不开窗口）覆盖恢复摘要、批量 digest、`show` 上限、`await`、确定性送验和退回、smoke 路由、K↔K 抄送、worktree 合并与冲突退回、去重和两类熔断、磁盘护栏。`nmk_storage_failure.sh` 覆盖写盘失败暂停、自动接续与停放、投递失败熔断和 `halt`。
+`tests/e2e/third_party/nmk_protocol.sh`（TUI + 私有 tmux + 桩 provider，不开窗口）覆盖恢复摘要（只列未验收、尾句一次、重启在途派工进私有 worktree）、Provider 继承与关闭 Codex hook、批量 digest、`show` 上限、`await`、构建缓存种子化（triple 目录、跳过读不了的目录并通知 K 和 M）、确定性送验和退回、smoke 路由、K↔K 抄送、worktree 合并与冲突退回、去重和两类熔断（含结束脱离的后台进程）、批量派工超过 worktree 上限时排队并按序启动、同一 K 连续两次 `result` 都干净合入、回收 worktree 时删除 `TMPDIR`、节点菜单暂停 / 恢复工作区、磁盘护栏、事件时间线和 `gsdv.log`。`nmk_storage_failure.sh` 覆盖写盘失败暂停、自动接续与停放、投递失败熔断和 `halt`。
