@@ -544,6 +544,22 @@ fn compare_with(e: &crate::expr::Expr, a: &Value, b: &Value) -> std::cmp::Orderi
         .map_or(std::cmp::Ordering::Equal, |x| x.total_cmp(&0.0))
 }
 
+/// 离散值的比例尺类型（G2 `inferScaleType` 的 ordinal 分支）：mark 给的 `ordinal` 默认值优先，
+/// 否则位置 / 大小通道取 point、其他通道取 ordinal。
+///
+/// 例：`ordinal_kind("x", &{})` -> `Kind::Point`；`ordinal_kind("x", &{"ordinal": "band"})` ->
+/// `Kind::Band`；`ordinal_kind("color", &{})` -> `Kind::Ordinal`。
+pub fn ordinal_kind(name: &str, opts: &Opt) -> Kind {
+    opts.get("ordinal")
+        .str()
+        .and_then(Kind::parse)
+        .unwrap_or(if is_quantitative_name(name) {
+            Kind::Point
+        } else {
+            Kind::Ordinal
+        })
+}
+
 /// 推断比例尺类型（G2 `inferScaleType`）。
 pub fn infer_kind(
     name: &str,
@@ -557,16 +573,7 @@ pub fn infer_kind(
     if let Some(kind) = descriptor {
         return kind;
     }
-    let ordinal_type = || {
-        opts.get("ordinal")
-            .str()
-            .and_then(Kind::parse)
-            .unwrap_or(if is_quantitative_name(name) {
-                Kind::Point
-            } else {
-                Kind::Ordinal
-            })
-    };
+    let ordinal_type = || ordinal_kind(name, opts);
     let quantitative_type = || {
         opts.get("quantitative")
             .str()

@@ -1617,6 +1617,17 @@ fn numeric_strings(column: &Column) -> Option<Column> {
     values.map(Column::from_values)
 }
 
+/// 坐标轴的 `tickFilter` 是否按刻度序号挑选（表达式引用了变量 `i`）。Rust 闭包看不到源码，
+/// 不算。
+///
+/// 例：`{"tickFilter": "i % 2 === 0"}` -> true；`{"tickFilter": "d > 3"}` -> false。
+fn index_tick_filter(axis: &Opt) -> bool {
+    axis.get("tickFilter")
+        .expr_src()
+        .and_then(|src| Expr::parse(src).ok())
+        .is_some_and(|e| e.uses_var("i"))
+}
+
 /// 选项树里有没有字符串包含 `needle`（表达式源码）。
 fn mentions(o: &Opt, needle: &str) -> bool {
     match o {
@@ -2378,7 +2389,20 @@ fn prepare_view(
         } else if g.constant {
             Kind::Constant
         } else {
-            infer_kind(&g.name, &g.builder, &g.opts, g.descriptor)
+            let kind = infer_kind(&g.name, &g.builder, &g.opts, g.descriptor);
+            // 日期字符串的位置通道默认当时间轴；但坐标轴的 tickFilter 按序号 `i` 挑刻度时
+            // （G2 示例 `data[index].showLabel`），作者假定一个数据一个刻度——G2 里 JSON 日期
+            // 本来就是分类。时间轴的刻度是整齐的日期，序号对不上数据行（只剩第一个刻度、还不是
+            // 想标的那天），所以这时按分类（point / band）。显式写了 `type` 的不动。
+            if kind == Kind::Time
+                && crate::scale::is_position(&g.name)
+                && g.opts.get("type").is_null()
+                && index_tick_filter(opts.get("axis").get(key.as_str()))
+            {
+                crate::scale::ordinal_kind(&g.name, &g.opts)
+            } else {
+                kind
+            }
         };
         let temporal = g.builder.is_temporal();
         if matches!(kind, Kind::Ordinal | Kind::Band | Kind::Point) {
