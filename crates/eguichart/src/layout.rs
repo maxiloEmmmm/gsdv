@@ -1350,8 +1350,10 @@ fn compute_component_size(
                     let explicit = c.style.get("labelTransform").str().is_some();
                     // 显式 `size` 的轴不做默认的 90° 旋转：G2 `autoSizeOf` 见到 size 就跳过
                     // computeAxisSize，`rotate(90)` 只在那里设（写了 `labelAutoRotate` 的照样在
-                    // 渲染时按候选角度转）。转了的长标签也会被固定的轴高截断。
-                    let fixed = c.style.get("size").num().is_some();
+                    // 渲染时按候选角度转）。转了的长标签也会被固定的轴高截断。分面格子同理：G2 给
+                    // 每格 padding 0（数值），也不走 computeAxisSize，格子里的刻度横排、相撞的隐藏。
+                    let fixed = c.style.get("size").num().is_some()
+                        || view.opts.get("_facetCell").bool() == Some(true);
                     // G2：标签放不下、相撞或首尾伸出绘图区都转 90°。`label_edge_fit`（gsdv 宿主主题）时
                     // 只在放不下 / 相撞时转，首尾伸出由 `fit_edge_labels` 加宽自动留白。
                     let overflow = if c.label_edge_fit {
