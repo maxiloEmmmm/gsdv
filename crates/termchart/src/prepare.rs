@@ -2183,6 +2183,22 @@ fn prepare_view(
         };
         opts.obj_mut().set("coordinate", merged);
     }
+    // 视图区域样式：G2 `[...markViewStyles, viewStyle].reduce(deepMix)`——靠后的 mark 覆盖靠前的，
+    // 视图自己的 `style`（展开时已放进 `viewStyle`）最后覆盖。视图里写了 children 时 mark 的
+    // `viewStyle` 不会在展开时提到视图上，不合并就只剩视图自己的那几项。
+    let mut vs = Opt::obj();
+    for m in &marks {
+        let mv = m.state.opts.get("viewStyle");
+        if mv.as_obj().is_some() {
+            vs.merge(mv);
+        }
+    }
+    if vs.as_obj().is_some_and(|o| !o.0.is_empty()) {
+        if opts.get("viewStyle").as_obj().is_some() {
+            vs.merge(opts.get("viewStyle"));
+        }
+        opts.obj_mut().set("viewStyle", vs);
+    }
     for (mi, m) in marks.iter().enumerate() {
         for k in [
             "interaction",
