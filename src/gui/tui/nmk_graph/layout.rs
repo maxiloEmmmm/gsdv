@@ -1,0 +1,210 @@
+//! Terminal cells for the shared NMK Workflow rows and manager tabs.
+
+use super::*;
+use crate::gui::{nmk_canvas::Graph, nmk_model::NmkEnvironmentPause};
+
+/// Paint the manager tabs and workers in the right work area.
+pub(super) fn draw(
+    ui: &mut NmkGraph,
+    frame: &mut [RenderLine],
+    body: TuiRect,
+    graph: &Graph,
+    pause: Option<&NmkEnvironmentPause>,
+    active: &str,
+    language: AppLanguage,
+    activity: &impl Fn(&str) -> Activity,
+) {
+    if body.is_empty() {
+        return;
+    }
+    draw_tabs(ui, frame, body, graph, active, pause, language, activity);
+    let cards = if let Some(pause) = pause.filter(|_| body.height > 1) {
+        let notice = TuiRect::new(body.x, body.y + 1, body.width, 1);
+        let mut start = notice;
+        if let Some(manager) = graph.managers.clone().find(|&index| {
+            graph.nodes[index].id == pause.manager && graph.nodes[index].id == active
+        }) {
+            let recover = label(
+                language,
+                "[R Confirm recovery]",
+                "[R 确认恢复]",
+                "[R 復旧を確認]",
+            );
+            let width = print(frame, notice, recover, GOLD, SURFACE, true);
+            ui.hits.push((
+                TuiRect::new(notice.x, notice.y, width, 1),
+                Hit::Recover(manager),
+            ));
+            start = after(notice, width.saturating_add(2));
+        }
+        print(
+            frame,
+            start,
+            &format!(
+                "{} · {} · {}",
+                label(
+                    language,
+                    "Workspace paused",
+                    "工作区已暂停",
+                    "作業領域を一時停止中"
+                ),
+                pause.reported_by,
+                pause.reason.lines().next().unwrap_or_default(),
+            ),
+            GOLD,
+            SURFACE,
+            false,
+        );
+        TuiRect::new(body.x, body.y + 1, body.width, body.height - 1)
+    } else {
+        body
+    };
+    draw_workers(ui, frame, cards, graph, active, activity);
+}
+
+/// Paint NMK settings and overflow. Example: when the pane is narrow, keep the overflow menu.
+pub(super) fn draw_controls(
+    ui: &mut NmkGraph,
+    frame: &mut [RenderLine],
+    body: TuiRect,
+    language: AppLanguage,
+) -> u16 {
+    if body.is_empty() {
+        return body.x;
+    }
+    let settings = label(language, "[NMK Settings]", "[NMK 设置]", "[NMK 設定]");
+    let settings_width = display_width(settings) as u16;
+    let overflow_width = body.width.min(4);
+    let overflow = TuiRect::new(body.right() - overflow_width, body.y, overflow_width, 1);
+    print(frame, overflow, "[…]", MUTED, SURFACE, false);
+    ui.hits.push((overflow, Hit::Overflow));
+    if body.width >= settings_width + 17 {
+        let x = overflow.x - settings_width - 1;
+        let area = TuiRect::new(x, body.y, settings_width, 1);
+        print(frame, area, settings, TEXT, SURFACE, false);
+        ui.hits.push((area, Hit::Settings));
+        x
+    } else {
+        overflow.x
+    }
+}
+
+/// Paint manager tabs and their independent Agent hit targets in a single row.
+fn draw_tabs(
+    ui: &mut NmkGraph,
+    frame: &mut [RenderLine],
+    body: TuiRect,
+    graph: &Graph,
+    active: &str,
+    pause: Option<&NmkEnvironmentPause>,
+    language: AppLanguage,
+    activity: &impl Fn(&str) -> Activity,
+) {
+    let full = TuiRect::new(body.x, body.y, body.width, 1);
+    let tab_end = draw_controls(ui, frame, body, language);
+    let mut x = full.x;
+    let mut first = graph.managers.start;
+    // Keep the active tab visible even when a workspace contains more managers than fit this row.
+    if let Some(focus) = graph
+        .managers
+        .clone()
+        .find(|&index| graph.nodes[index].id == active || (ui.follow_cursor && index == ui.cursor))
+    {
+        let tab_width = |index: usize| display_width(&graph.nodes[index].label).min(16) + 7;
+        let available = usize::from(tab_end.saturating_sub(full.x));
+        let mut width = tab_width(focus);
+        first = focus;
+        while first > graph.managers.start && width + tab_width(first - 1) <= available {
+            first -= 1;
+            width += tab_width(first);
+        }
+    }
+    for i in first..graph.managers.end {
+        let node = &graph.nodes[i];
+        let available = tab_end.saturating_sub(x);
+        if available < 7 {
+            break;
+        }
+        let (marker, color) = activity(&node.id);
+        let attention = pause.is_some_and(|pause| pause.manager == node.id);
+        let name = clip_text_to(
+            &node.label,
+            usize::from(available.saturating_sub(7).min(16)),
+        );
+        let bg = if node.id == active { ACTIVE } else { SURFACE };
+        let start = TuiRect::new(x, full.y, available, 1);
+        let painted = print(
+            frame,
+            start,
+            &format!("[  {name}{} ", if attention { "!" } else { "" }),
+            TEXT,
+            bg,
+            i == ui.cursor,
+        );
+        print(frame, after(start, 1), marker, color, bg, true);
+        let tab = TuiRect::new(x, full.y, painted, 1);
+        let open = TuiRect::new(tab.right(), full.y, 2, 1);
+        print(frame, open, "›]", CYAN, bg, false);
+        ui.hits.push((tab, Hit::Activate(i)));
+        ui.hits.push((open, Hit::Open(i)));
+        x = open.right() + 1;
+    }
+}
+
+/// Paint the visible worker cells. Example: five workers at 100 columns wrap into two groups.
+fn draw_workers(
+    ui: &mut NmkGraph,
+    frame: &mut [RenderLine],
+    body: TuiRect,
+    graph: &Graph,
+    active: &str,
+    activity: &impl Fn(&str) -> Activity,
+) {
+    let workers = graph.workers(active);
+    let columns = usize::from((body.width / 27).max(1)).min(workers.len().max(1));
+    let width = (body.width / columns as u16).max(1);
+    let rows = workers.len().div_ceil(columns);
+    let page = usize::from(body.height.saturating_sub(1)).div_ceil(3);
+    if ui.follow_cursor && workers.contains(&ui.cursor) {
+        ui.worker_offset = follow(
+            ui.worker_offset,
+            (ui.cursor - workers.start) / columns,
+            rows,
+            page,
+        );
+    }
+    ui.worker_offset = ui.worker_offset.min(rows.saturating_sub(page));
+    for (slot, index) in workers
+        .skip(ui.worker_offset * columns)
+        .take(page * columns)
+        .enumerate()
+    {
+        let x = body.x + (slot % columns) as u16 * width;
+        let y = body.y + 1 + (slot / columns) as u16 * 3;
+        let node = &graph.nodes[index];
+        let height = 1 + u16::from(!node.description.is_empty());
+        let card = TuiRect::new(
+            x,
+            y,
+            width.saturating_sub(1).max(1),
+            (body.bottom() - y).min(height),
+        );
+        let focused = ui.cursor == index;
+        let bg = if focused { ACTIVE } else { SURFACE };
+        let (marker, color) = activity(&node.id);
+        termframe::frame::fill(frame, card, termframe::Style::new().bg(bg));
+        print(frame, card, marker, color, bg, false);
+        print(frame, after(card, 2), &node.label, TEXT, bg, focused);
+        if card.height > 1 {
+            print(
+                frame,
+                TuiRect::new(x + 2, y + 1, card.width.saturating_sub(2), 1),
+                &node.description,
+                MUTED,
+                bg,
+                false,
+            );
+        }
+        ui.hits.push((card, Hit::Open(index)));
+    }
+}

@@ -1,0 +1,1308 @@
+//! Workspace-owned relationships and decisions for the requirement, manager and worker view.
+#[path = "nmk_agent_config.rs"]
+mod nmk_agent_config;
+use super::agent::AgentKind;
+use super::workflow::{
+    WorkflowStepNode, WorkflowTree, workflow_projects_for_display, workflow_steps_for_display,
+    workflow_tasks_for_display, workflow_trees_for_display,
+};
+pub(crate) use nmk_agent_config::{NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+/// A projected workflow node, e.g. a nested step remains a requirement when its parent collapses.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct NmkRequirement {
+    /// Identity derived from stable workflow IDs in their declared scope.
+    pub id: String,
+    /// Visible node name.
+    pub label: String,
+    /// Immediate parent in the workflow tree.
+    pub parent: Option<String>,
+    /// Readable path used in agent requests.
+    pub path: String,
+    /// Workspace-relative Markdown document containing this node.
+    pub document: PathBuf,
+    /// True when the underlying workflow node has children.
+    pub has_children: bool,
+    /// True when this non-repo node has checkbox work and every checkbox in its subtree is checked.
+    pub completed: bool,
+}
+
+/// Checkbox counts for one projected subtree, e.g. an empty task contributes zero to its project.
+#[derive(Clone, Copy, Default)]
+struct CheckboxProgress {
+    /// Number of checkboxes belonging to the node and its descendants.
+    total: usize,
+    /// Number of checked boxes in that same subtree.
+    checked: usize,
+}
+
+impl CheckboxProgress {
+    /// Start with the node's own status, e.g. a non-checkable group contributes no box.
+    fn from_checkbox(checked: Option<bool>) -> Self {
+        Self {
+            total: usize::from(checked.is_some()),
+            checked: usize::from(checked == Some(true)),
+        }
+    }
+
+    /// Combine disjoint children, e.g. 1/1 plus 0/1 gives 1/2.
+    fn add(&mut self, other: Self) {
+        self.total += other.total;
+        self.checked += other.checked;
+    }
+
+    /// Only nonempty, fully checked work gets a completion mark, e.g. 0/0 returns false.
+    fn complete(self) -> bool {
+        self.total > 0 && self.checked == self.total
+    }
+}
+
+/// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> four requirements.
+pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
+    let mut out = Vec::new();
+    for repo in workflow_trees_for_display(tree) {
+        // The workflow loader supplies workspace-relative repo paths. Keep IDs independent of the GUI's cwd.
+        let scope = if repo.repo_path.as_os_str().is_empty() {
+            "root".to_owned()
+        } else {
+            format!(
+                "{:016x}",
+                xxhash_rust::xxh3::xxh3_64(repo.repo_path.as_os_str().as_encoded_bytes())
+            )
+        };
+        let repo_id = format!("n-{scope}-{}", repo.id);
+        let repo_name = if repo.repo_path.as_os_str().is_empty() {
+            "Root".to_owned()
+        } else {
+            repo.repo_path.display().to_string()
+        };
+        out.push(NmkRequirement {
+            id: repo_id.clone(),
+            label: repo_name.clone(),
+            parent: None,
+            path: repo_name.clone(),
+            document: repo.root_path.clone(),
+            has_children: !repo.projects.is_empty(),
+            completed: false,
+        });
+        for project in workflow_projects_for_display(repo) {
+            let project_id = format!("{repo_id}-{}", project.id);
+            let project_path = format!("{repo_name} / {}", project.label);
+            let project_index = out.len();
+            let mut project_progress = CheckboxProgress::default();
+            out.push(NmkRequirement {
+                id: project_id.clone(),
+                label: project.label.clone(),
+                parent: Some(repo_id.clone()),
+                path: project_path.clone(),
+                document: project.root_path.clone(),
+                has_children: !project.tasks.is_empty(),
+                completed: false,
+            });
+            for task in workflow_tasks_for_display(project) {
+                let task_id = format!("{project_id}-{}", task.id);
+                let task_path = format!("{project_path} / {}", task.label);
+                let task_index = out.len();
+                out.push(NmkRequirement {
+                    id: task_id.clone(),
+                    label: task.label.clone(),
+                    parent: Some(project_id.clone()),
+                    path: task_path.clone(),
+                    document: task.path.clone(),
+                    has_children: !task.steps.is_empty(),
+                    completed: false,
+                });
+                let mut known = BTreeSet::new();
+                collect_step_ids(&task.steps, &mut known);
+                let task_progress = append_steps(
+                    &mut out,
+                    &task.steps,
+                    &task_id,
+                    &task_id,
+                    &task_path,
+                    &task.path,
+                    &mut known,
+                );
+                out[task_index].completed = task_progress.complete();
+                project_progress.add(task_progress);
+            }
+            out[project_index].completed = project_progress.complete();
+        }
+    }
+    out
+}
+
+/// Reserve workflow-owned IDs before projecting embedded headings, e.g. an example cannot shadow a later real step.
+fn collect_step_ids(steps: &[WorkflowStepNode], known: &mut BTreeSet<String>) {
+    for step in steps {
+        known.insert(step.id.clone());
+        collect_step_ids(&step.children, known);
+    }
+}
+
+/// Use the owning task to scope step identity, e.g. moving the same step to a new parent preserves its agent.
+fn append_steps(
+    out: &mut Vec<NmkRequirement>,
+    steps: &[WorkflowStepNode],
+    task_id: &str,
+    parent: &str,
+    parent_path: &str,
+    document: &Path,
+    known: &mut BTreeSet<String>,
+) -> CheckboxProgress {
+    let mut total = CheckboxProgress::default();
+    for step in workflow_steps_for_display(steps) {
+        let id = format!("{task_id}-{}", step.id);
+        let path = format!("{parent_path} / {}", step.title);
+        out.push(NmkRequirement {
+            id: id.clone(),
+            label: step.title.clone(),
+            parent: Some(parent.to_owned()),
+            path: path.clone(),
+            document: document.to_owned(),
+            has_children: !step.children.is_empty(),
+            completed: false,
+        });
+        // Workflow's writable document format owns a whole H2 body. Read nested stable-ID headings
+        // from that body without splitting it in the shared editor's delete, save or merge paths.
+        let owner = out.len() - 1;
+        let mut progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
+        progress.add(append_markdown_children(
+            out, owner, task_id, &step.desc, known,
+        ));
+        progress.add(append_steps(
+            out,
+            &step.children,
+            task_id,
+            &id,
+            &path,
+            document,
+            known,
+        ));
+        out[owner].completed = progress.complete();
+        total.add(progress);
+    }
+    total
+}
+
+/// Project nested requirement headings. Example: H3 → H4 → H3 attaches the last heading to the H2 again.
+fn append_markdown_children(
+    out: &mut Vec<NmkRequirement>,
+    owner: usize,
+    task_id: &str,
+    body: &str,
+    known: &mut BTreeSet<String>,
+) -> CheckboxProgress {
+    let mut progress = CheckboxProgress::default();
+    if !body.contains("###") {
+        return progress;
+    }
+    let mut ancestors = vec![(2u8, owner)];
+    for (event, range) in pulldown_cmark::Parser::new(body).into_offset_iter() {
+        let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Heading { level, .. }) = event else {
+            continue;
+        };
+        let level = level as u8;
+        if level < 3 {
+            continue;
+        }
+        let heading = body[range].trim_end().trim_start_matches('#').trim_start();
+        let Some(text) = heading
+            .strip_prefix("[ ]")
+            .or_else(|| heading.strip_prefix("[x]"))
+            .or_else(|| heading.strip_prefix("[X]"))
+        else {
+            continue;
+        };
+        let Some((step_id, title)) = text.split_once(' ') else {
+            continue;
+        };
+        let title = title.trim();
+        if !super::workflow::is_stable_id(step_id, 6)
+            || title.is_empty()
+            || !known.insert(step_id.to_owned())
+        {
+            continue;
+        }
+        while ancestors.last().is_some_and(|(depth, _)| *depth >= level) {
+            ancestors.pop();
+        }
+        let parent = ancestors.last().unwrap().1;
+        out[parent].has_children = true;
+        let checked = !heading.starts_with("[ ]");
+        progress.add(CheckboxProgress::from_checkbox(Some(checked)));
+        if !checked {
+            // Each pending child also makes its currently open ancestor steps pending.
+            for &(_, ancestor) in &ancestors[1..] {
+                out[ancestor].completed = false;
+            }
+        }
+        let requirement = NmkRequirement {
+            id: format!("{task_id}-{step_id}"),
+            parent: Some(out[parent].id.clone()),
+            path: format!("{} / {title}", out[parent].path),
+            document: out[parent].document.clone(),
+            label: title.to_owned(),
+            has_children: false,
+            completed: checked,
+        };
+        ancestors.push((level, out.len()));
+        out.push(requirement);
+    }
+    progress
+}
+
+/// Work a requirement can submit to its manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NmkTaskKind {
+    /// Implement a leaf requirement.
+    Development,
+    /// Verify a requirement at any level.
+    Smoke,
+    /// Investigate a requirement at any level.
+    Research,
+}
+impl std::fmt::Display for NmkTaskKind {
+    /// Return the CLI spelling, e.g. Smoke -> smoke.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Development => "development",
+            Self::Smoke => "smoke",
+            Self::Research => "research",
+        })
+    }
+}
+
+/// Independent execution agent attached to one manager.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkWorker {
+    /// Owning manager ID.
+    pub manager: String,
+    /// User-visible label.
+    pub label: String,
+    /// The manager released the process and retained this worker for possible reuse.
+    #[serde(default)]
+    pub parked: bool,
+}
+
+/// A change retains its origin and manager even if another request becomes active.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkChange {
+    /// Requirement that initiated this change.
+    pub source_n: String,
+    /// Manager assigned when the change was submitted.
+    pub manager: String,
+    /// Approved class of work.
+    pub kind: NmkTaskKind,
+    /// Request as supplied by the requirement.
+    pub text: String,
+    /// Ordered document changes reported by the originating N after submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amendments: Vec<String>,
+    /// Workers explicitly assigned to this change.
+    pub workers: BTreeSet<String>,
+    /// Explicit dispatch instructions for an individual worker on this change.
+    #[serde(default)]
+    pub instructions: BTreeMap<String, String>,
+    /// Last planning round delivered to each worker. Existing assignments belong to round zero.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dispatch_rounds: BTreeMap<String, u64>,
+    /// Latest progress by worker on its recorded dispatch round.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub progress: BTreeMap<String, String>,
+    /// Latest reported result for each participating worker.
+    pub results: BTreeMap<String, String>,
+    /// Cross-requirement blockers keyed by the affected agent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependencies: BTreeMap<String, NmkDependency>,
+    /// Ordered acceptance rounds. Older changes start with no submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<NmkReview>,
+}
+
+impl NmkChange {
+    /// Identify the current plan for dispatch retries, e.g. returning review one opens a new plan for the same K.
+    pub fn plan_round(&self) -> u64 {
+        let returns = self
+            .reviews
+            .iter()
+            .filter(|review| matches!(review.status, NmkReviewStatus::Returned { .. }))
+            .count();
+        (returns as u64).saturating_add(self.amendments.len() as u64)
+    }
+    /// Look up the current actionable delivery, e.g. returning round one removes it from the N inbox.
+    pub fn pending_review(&self) -> Option<&NmkReview> {
+        self.reviews
+            .last()
+            .filter(|review| review.status == NmkReviewStatus::Pending)
+    }
+
+    /// Recognize a finished dependency. Example: c2 with accepted review -> true.
+    pub fn accepted(&self) -> bool {
+        self.reviews
+            .last()
+            .is_some_and(|review| review.status == NmkReviewStatus::Accepted)
+    }
+
+    /// Check for unfinished work in the current plan. Example: a reported K is free for reuse.
+    pub fn worker_has_open_assignment(&self, worker: &str) -> bool {
+        self.workers.contains(worker)
+            && !self.accepted()
+            && self.pending_review().is_none()
+            && self
+                .dispatch_rounds
+                .get(worker)
+                .copied()
+                .unwrap_or_default()
+                == self.plan_round()
+            && !self.results.contains_key(worker)
+    }
+}
+
+/// An agent's work waiting for independently reviewed work in another requirement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkDependency {
+    /// Change from the other requirement that must reach acceptance.
+    pub blocker: String,
+    /// Blocked change's plan when this link was recorded.
+    pub plan: u64,
+}
+
+/// Manager's delivery and the originating requirement's verdict for a single round.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkReview {
+    /// Monotonically increasing round number, scoped to the change.
+    pub round: u64,
+    /// Delivery summary submitted by the change's manager.
+    pub summary: String,
+    /// Worker reports visible when the manager submitted this round.
+    pub results: BTreeMap<String, String>,
+    /// Outstanding approval or the user's recorded disposition.
+    pub status: NmkReviewStatus,
+}
+
+/// Persisted outcome of a delivery round, e.g. returned work can be submitted in a later round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NmkReviewStatus {
+    /// Waiting for the user at the change's originating requirement.
+    Pending,
+    /// The user accepted this delivery.
+    Accepted,
+    /// The requirement changed while this delivery was waiting for acceptance.
+    Superseded,
+    /// The user requested another planning pass.
+    Returned {
+        /// Instructions carried back to the manager.
+        feedback: String,
+    },
+}
+
+/// One decision addressed to the requirement that initiated the change.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkDecision {
+    /// Requirement allowed to answer.
+    pub source_n: String,
+    /// Manager responsible for relaying the answer.
+    pub manager: String,
+    /// Originating worker if a worker raised the question.
+    pub worker: Option<String>,
+    /// Assignment plan for a question sent directly by an assigned worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_plan: Option<u64>,
+    /// Change to which the question belongs.
+    pub change_id: String,
+    /// Question presented to the user.
+    pub question: String,
+    /// User answer after resolution.
+    pub answer: Option<String>,
+    /// Reason the manager closed the question without a user answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
+}
+
+impl NmkDecision {
+    /// Check whether N still needs a user answer, e.g. a withdrawn question is closed.
+    pub fn pending(&self) -> bool {
+        self.answer.is_none() && self.withdrawal_reason.is_none()
+    }
+
+    /// Route direct clarifications back to K. Example: a legacy M question resumes its M.
+    pub fn recipient(&self) -> &str {
+        self.worker_plan
+            .and(self.worker.as_deref())
+            .unwrap_or(&self.manager)
+    }
+}
+
+/// An execution question from K to its manager, retained across provider restarts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkManagerQuestion {
+    /// Change owning the assignment.
+    pub change_id: String,
+    /// Current assignment plan when the worker asked.
+    pub plan: u64,
+    /// Manager authorized to answer.
+    pub manager: String,
+    /// Worker receiving the answer.
+    pub worker: String,
+    /// Execution question and context.
+    pub question: String,
+    /// The manager's answer, available to the worker even when offline.
+    pub answer: Option<String>,
+}
+
+/// A shared execution fault that must be acknowledged in the manager's workspace view.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkEnvironmentPause {
+    /// Manager whose tab shows the confirmation controls.
+    pub manager: String,
+    /// K, M, or workspace subsystem that first detected the failure.
+    pub reported_by: String,
+    /// Brief description of the fault and where execution stopped.
+    pub reason: String,
+}
+
+/// Durable workspace relationships. Requirement labels and topology come from the live workflow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct NmkState {
+    /// Whether the workspace currently uses this view.
+    pub enabled: bool,
+    /// Shared model defaults and backend for all NMK sessions in the workspace.
+    pub models: NmkWorkspaceModels,
+    /// Explicit manager IDs and user-visible names.
+    pub managers: BTreeMap<String, String>,
+    /// Independent worker IDs and owners.
+    pub workers: BTreeMap<String, NmkWorker>,
+    /// Requirement-to-manager overrides of the initial m1 relationship.
+    pub assignments: BTreeMap<String, String>,
+    /// Instantiated changes, keyed by stable ID.
+    pub changes: BTreeMap<String, NmkChange>,
+    /// Questions and their correlated answers, keyed by stable ID.
+    pub decisions: BTreeMap<String, NmkDecision>,
+    /// Internal execution questions, keyed by stable ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub manager_questions: BTreeMap<String, NmkManagerQuestion>,
+    /// User confirmation remains pending after the environment becomes writable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_pause: Option<NmkEnvironmentPause>,
+    /// Node-specific launch settings and explicit process stops.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    agent_configs: BTreeMap<String, NmkAgentConfig>,
+    /// Selected provider per logical agent.
+    providers: BTreeMap<String, AgentKind>,
+    /// Independent provider session slots for each logical agent.
+    sessions: BTreeMap<String, BTreeMap<AgentKind, String>>,
+    /// Codex sessions kept with the backend that created them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    inactive_codex_sessions: BTreeMap<String, BTreeMap<String, String>>,
+}
+impl Default for NmkState {
+    /// Start with m1 and no sessions, e.g. opening an existing workspace starts zero processes.
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            models: Default::default(),
+            managers: BTreeMap::from([("m1".into(), "M1".into())]),
+            workers: Default::default(),
+            assignments: Default::default(),
+            changes: Default::default(),
+            decisions: Default::default(),
+            manager_questions: Default::default(),
+            environment_pause: None,
+            agent_configs: Default::default(),
+            providers: Default::default(),
+            sessions: Default::default(),
+            inactive_codex_sessions: Default::default(),
+        }
+    }
+}
+
+/// Return the next unused ID in a domain, e.g. m1, m2 -> m3.
+fn next_id<T>(records: &BTreeMap<String, T>, prefix: &str) -> String {
+    let mut serial = records.len().saturating_add(1);
+    loop {
+        let id = format!("{prefix}{serial}");
+        if !records.contains_key(&id) {
+            return id;
+        }
+        serial += 1;
+    }
+}
+
+/// Reject blank input while preserving the submitted content, e.g. spaces -> error.
+fn require_text(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        Err("A nonempty message is required".into())
+    } else {
+        Ok(())
+    }
+}
+
+impl NmkState {
+    /// Find the active unaccepted dependency. Example: c1/K2 waits for c2 on plan 1.
+    pub fn blocking_change(&self, change: &NmkChange, agent: &str) -> Option<&str> {
+        let dependency = change.dependencies.get(agent)?;
+        if dependency.plan == change.plan_round()
+            && self
+                .changes
+                .get(&dependency.blocker)
+                .is_some_and(|change| !change.accepted())
+        {
+            Some(self.changes.get_key_value(&dependency.blocker)?.0.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// Record a current-plan dependency between distinct N nodes. Example: c1/K2 waits for c2.
+    pub fn wait_for_change(
+        &mut self,
+        manager: &str,
+        change_id: &str,
+        blocker_id: &str,
+        worker: Option<&str>,
+    ) -> Result<bool, String> {
+        let change = self
+            .changes
+            .get(change_id)
+            .ok_or("Unknown blocked change")?;
+        let blocker = self
+            .changes
+            .get(blocker_id)
+            .ok_or("Unknown prerequisite change")?;
+        if change.manager != manager || !self.managers.contains_key(manager) {
+            return Err("Only the owning manager may link a prerequisite".into());
+        }
+        if change.source_n == blocker.source_n {
+            return Err("The prerequisite must come from another requirement".into());
+        }
+        let plan = change.plan_round();
+        if change.accepted()
+            || change.pending_review().is_some()
+            || worker.is_some_and(|worker| {
+                !change.workers.contains(worker)
+                    || change.results.contains_key(worker)
+                    || change
+                        .dispatch_rounds
+                        .get(worker)
+                        .copied()
+                        .unwrap_or_default()
+                        != plan
+            })
+        {
+            return Err(
+                "Only unfinished work on the current plan may wait for a prerequisite".into(),
+            );
+        }
+        if blocker.accepted() {
+            return Ok(false);
+        }
+        let mut pending = vec![blocker_id];
+        let mut seen = BTreeSet::new();
+        while let Some(next) = pending.pop() {
+            if next == change_id {
+                return Err("This prerequisite would create a circular dependency".into());
+            }
+            if seen.insert(next)
+                && let Some(change) = self.changes.get(next)
+            {
+                pending.extend(
+                    change
+                        .dependencies
+                        .keys()
+                        .filter_map(|agent| self.blocking_change(change, agent)),
+                );
+            }
+        }
+        self.changes
+            .get_mut(change_id)
+            .expect("validated change")
+            .dependencies
+            .insert(
+                worker.unwrap_or(manager).to_owned(),
+                NmkDependency {
+                    blocker: blocker_id.to_owned(),
+                    plan,
+                },
+            );
+        Ok(true)
+    }
+
+    /// Resolve a node's launch model. Example: a K without an override uses the workspace K model.
+    pub fn agent_model(&self, id: &str, kind: AgentKind) -> &str {
+        self.agent_config(id)
+            .model
+            .as_deref()
+            .unwrap_or_else(|| self.models.model(id, kind))
+    }
+
+    /// Resolve a shared backend. Example: a saved example-provider value takes precedence over the launch flag.
+    pub fn codex_model_provider(&self, launch: &super::agent::AgentLaunchConfig) -> Option<String> {
+        if self.models.model_provider.is_empty() {
+            launch.codex_launch_value("model_provider")
+        } else {
+            Some(self.models.model_provider.clone())
+        }
+    }
+
+    /// Resolve the provider at launch. Example: K2's example-provider overrides the inherited backend.
+    pub fn agent_codex_model_provider(
+        &self,
+        id: &str,
+        launch: &super::agent::AgentLaunchConfig,
+    ) -> Option<String> {
+        self.agent_config(id)
+            .model_provider
+            .clone()
+            .or_else(|| self.codex_model_provider(launch))
+    }
+
+    /// Move a single Codex resume ID between provider slots. Example: k2 example-provider -> openai -> example-provider.
+    pub fn set_agent_model_provider(
+        &mut self,
+        id: &str,
+        provider: Option<String>,
+        launch: &super::agent::AgentLaunchConfig,
+    ) -> bool {
+        let mut config = self.agent_config(id).clone();
+        if config.model_provider == provider {
+            return false;
+        }
+        let previous = self
+            .agent_codex_model_provider(id, launch)
+            .unwrap_or_default();
+        config.model_provider = provider;
+        self.set_agent_config(id, config);
+        let current = self
+            .agent_codex_model_provider(id, launch)
+            .unwrap_or_default();
+        if previous != current {
+            self.swap_codex_session(id, previous, &current);
+        }
+        true
+    }
+
+    /// Preserve the old node's Codex thread and restore its thread for the new backend.
+    /// Example: a K2 backend switch leaves K3 sessions alone.
+    fn swap_codex_session(&mut self, id: &str, previous: String, current: &str) {
+        if let Some(session) = self.session(id, AgentKind::Codex).map(str::to_owned) {
+            self.clear_session(id, AgentKind::Codex);
+            self.inactive_codex_sessions
+                .entry(previous)
+                .or_default()
+                .insert(id.to_owned(), session);
+        }
+        if let Some(sessions) = self.inactive_codex_sessions.get_mut(current)
+            && let Some(session) = sessions.remove(id)
+        {
+            if sessions.is_empty() {
+                self.inactive_codex_sessions.remove(current);
+            }
+            self.set_session(id, AgentKind::Codex, session);
+        }
+    }
+
+    /// Save workbench defaults and swap Codex session IDs when its backend changes.
+    /// Example: example-provider -> openai -> example-provider restores every saved example-provider transcript.
+    pub fn set_workspace_models(
+        &mut self,
+        models: NmkWorkspaceModels,
+        launch: &super::agent::AgentLaunchConfig,
+    ) {
+        let previous = self.codex_model_provider(launch).unwrap_or_default();
+        self.models = models;
+        let current = self.codex_model_provider(launch).unwrap_or_default();
+        if previous == current {
+            return;
+        }
+        let agents: BTreeSet<String> = self
+            .sessions
+            .keys()
+            .chain(
+                self.inactive_codex_sessions
+                    .get(&current)
+                    .into_iter()
+                    .flat_map(|sessions| sessions.keys()),
+            )
+            .filter(|id| self.agent_config(id).model_provider.is_none())
+            .cloned()
+            .collect();
+        for agent in agents {
+            self.swap_codex_session(&agent, previous.clone(), &current);
+        }
+    }
+
+    /// Get one node's effective settings. Example: an untouched node returns the empty defaults.
+    pub fn agent_config(&self, id: &str) -> &NmkAgentConfig {
+        static DEFAULTS: std::sync::LazyLock<NmkAgentConfig> =
+            std::sync::LazyLock::new(NmkAgentConfig::default);
+        self.agent_configs.get(id).unwrap_or(&DEFAULTS)
+    }
+
+    /// Persist a node override. Example: clearing the last override removes its store entry.
+    pub fn set_agent_config(&mut self, id: &str, config: NmkAgentConfig) {
+        if config == NmkAgentConfig::default() {
+            self.agent_configs.remove(id);
+        } else {
+            self.agent_configs.insert(id.to_owned(), config);
+        }
+    }
+
+    /// Forget the selected provider's resume token. Example: restarting a Codex session leaves the Claude token intact.
+    pub fn clear_session(&mut self, id: &str, kind: AgentKind) {
+        if let Some(sessions) = self.sessions.get_mut(id) {
+            sessions.remove(&kind);
+            if sessions.is_empty() {
+                self.sessions.remove(id);
+            }
+        }
+    }
+
+    /// Resolve the active N→M assignment, e.g. a newly loaded N uses m1.
+    pub fn manager_for(&self, n: &str) -> &str {
+        self.assignments.get(n).map(String::as_str).unwrap_or("m1")
+    }
+    /// Add a manager only on request, e.g. the second manager gets ID m2.
+    pub fn create_manager(&mut self, name: &str) -> Result<String, String> {
+        let id = next_id(&self.managers, "m");
+        let label = if name.trim().is_empty() {
+            id.to_uppercase()
+        } else {
+            name.trim().to_owned()
+        };
+        self.managers.insert(id.clone(), label);
+        Ok(id)
+    }
+    /// Assign a requirement to an existing manager, e.g. N→m2 affects subsequent changes.
+    pub fn assign_manager(&mut self, n: &str, m: &str) -> Result<(), String> {
+        if !n.starts_with("n-") || !self.managers.contains_key(m) {
+            return Err("Unknown requirement or manager".into());
+        }
+        if m == "m1" {
+            self.assignments.remove(n);
+        } else {
+            self.assignments.insert(n.to_owned(), m.to_owned());
+        }
+        Ok(())
+    }
+    /// Create an independent K owned by the calling manager, e.g. m2 -> k3.
+    pub fn create_worker(&mut self, manager: &str, name: &str) -> Result<String, String> {
+        if !self.managers.contains_key(manager) {
+            return Err("Only a manager can create a worker".into());
+        }
+        let id = next_id(&self.workers, "k");
+        let label = if name.trim().is_empty() {
+            id.to_uppercase()
+        } else {
+            name.trim().to_owned()
+        };
+        self.workers.insert(
+            id.clone(),
+            NmkWorker {
+                manager: manager.to_owned(),
+                label,
+                parked: false,
+            },
+        );
+        Ok(id)
+    }
+    /// Resolve one node's provider, e.g. unset node inherits the workspace provider.
+    pub fn provider(&self, agent: &str, fallback: AgentKind) -> AgentKind {
+        self.providers
+            .get(agent)
+            .copied()
+            .or_else(|| self.models.agent(agent))
+            .unwrap_or(fallback)
+    }
+    /// Switch a node's selected provider while keeping both resume IDs.
+    pub fn set_provider(&mut self, agent: &str, provider: AgentKind) {
+        self.providers.insert(agent.to_owned(), provider);
+    }
+    /// Recover the opaque session ID for a specific provider, e.g. k2/Claude -> session UUID.
+    pub fn session(&self, agent: &str, provider: AgentKind) -> Option<&str> {
+        self.sessions.get(agent)?.get(&provider).map(String::as_str)
+    }
+    /// Record a provider-reported session, e.g. the first Codex turn establishes its resume token.
+    pub fn set_session(&mut self, agent: &str, provider: AgentKind, session_id: String) {
+        self.sessions
+            .entry(agent.to_owned())
+            .or_default()
+            .insert(provider, session_id);
+    }
+    /// Validate actual child membership and capture the assigned manager, e.g. a parent accepts research.
+    pub fn submit_change(
+        &mut self,
+        source: &NmkRequirement,
+        kind: NmkTaskKind,
+        text: &str,
+    ) -> Result<String, String> {
+        require_text(text)?;
+        if source.has_children && kind == NmkTaskKind::Development {
+            return Err("Only leaf requirements may submit development".into());
+        }
+        let id = next_id(&self.changes, "c");
+        self.changes.insert(
+            id.clone(),
+            NmkChange {
+                source_n: source.id.clone(),
+                manager: self.manager_for(&source.id).to_owned(),
+                kind,
+                text: text.to_owned(),
+                amendments: Vec::new(),
+                workers: Default::default(),
+                instructions: Default::default(),
+                dispatch_rounds: Default::default(),
+                progress: Default::default(),
+                results: Default::default(),
+                dependencies: Default::default(),
+                reviews: Vec::new(),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Apply an update from its source N. Example: amending c5 retires its pending review.
+    pub fn amend_change(
+        &mut self,
+        source_n: &str,
+        change_id: &str,
+        text: &str,
+    ) -> Result<bool, String> {
+        require_text(text)?;
+        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        if change.source_n != source_n {
+            return Err("Only the originating requirement may amend this change".into());
+        }
+        if change
+            .reviews
+            .last()
+            .is_some_and(|r| r.status == NmkReviewStatus::Accepted)
+        {
+            return Err("Submit a new change for work after an accepted delivery".into());
+        }
+        if change
+            .amendments
+            .last()
+            .is_some_and(|previous| previous == text)
+        {
+            return Ok(false);
+        }
+        change.amendments.push(text.to_owned());
+        if let Some(review) = change.reviews.last_mut()
+            && review.status == NmkReviewStatus::Pending
+        {
+            review.status = NmkReviewStatus::Superseded;
+        }
+        Ok(true)
+    }
+    /// Assign an owned worker to a change belonging to the same manager, e.g. m1/c1/k2.
+    pub fn dispatch(
+        &mut self,
+        manager: &str,
+        change_id: &str,
+        worker: &str,
+        plan: Option<u64>,
+    ) -> Result<(), String> {
+        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        if manager != change.manager
+            || self
+                .workers
+                .get(worker)
+                .is_none_or(|w| w.manager != manager)
+        {
+            return Err("Manager, change and worker must share an assignment".into());
+        }
+        if plan.is_some_and(|plan| plan != change.plan_round())
+            || (!change.amendments.is_empty() && plan.is_none())
+        {
+            return Err("Read the current document and pass its plan to dispatch".into());
+        }
+        if change.reviews.last().is_some_and(|review| {
+            matches!(
+                review.status,
+                NmkReviewStatus::Pending | NmkReviewStatus::Accepted
+            )
+        }) {
+            return Err("Dispatch requires a change currently open for work".into());
+        }
+        change.workers.insert(worker.to_owned());
+        Ok(())
+    }
+    /// Record a participating worker's result, e.g. k2/c1 -> its manager's result slot.
+    pub fn result(
+        &mut self,
+        worker: &str,
+        change_id: &str,
+        text: &str,
+        plan: Option<u64>,
+    ) -> Result<(), String> {
+        require_text(text)?;
+        let change = self.worker_report_target(worker, change_id, plan)?;
+        change.results.insert(worker.to_owned(), text.to_owned());
+        Ok(())
+    }
+
+    /// Keep a checkpoint available without completing the assignment. Example: K2 saves evidence while a decision is pending.
+    pub fn report_progress(
+        &mut self,
+        worker: &str,
+        change_id: &str,
+        text: &str,
+        plan: u64,
+    ) -> Result<bool, String> {
+        require_text(text)?;
+        let change = self.worker_report_target(worker, change_id, Some(plan))?;
+        if change.results.contains_key(worker) {
+            return Err("This assignment already has a result".into());
+        }
+        if change
+            .progress
+            .get(worker)
+            .is_some_and(|previous| previous == text)
+        {
+            return Ok(false);
+        }
+        change.progress.insert(worker.to_owned(), text.to_owned());
+        Ok(true)
+    }
+
+    /// Validate the reporting worker against its current assignment. Example: plan 0 cannot update plan 1.
+    fn worker_report_target(
+        &mut self,
+        worker: &str,
+        change_id: &str,
+        plan: Option<u64>,
+    ) -> Result<&mut NmkChange, String> {
+        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        if !change.workers.contains(worker) {
+            return Err("Worker is not assigned this change".into());
+        }
+        let current = change.plan_round();
+        if change.dispatch_rounds.get(worker).copied().unwrap_or(0) != current
+            || plan.is_some_and(|plan| plan != current)
+            || (!change.amendments.is_empty() && plan.is_none())
+        {
+            return Err("Report against the current assignment using --plan PLAN".into());
+        }
+        Ok(change)
+    }
+
+    /// Publish a manager-selected delivery, e.g. a returned first round can be followed by round two.
+    pub fn ready_for_review(
+        &mut self,
+        manager: &str,
+        change_id: &str,
+        summary: &str,
+        plan: Option<u64>,
+    ) -> Result<u64, String> {
+        require_text(summary)?;
+        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        if change.manager != manager {
+            return Err("Only the change's manager may submit it for review".into());
+        }
+        let current = change.plan_round();
+        if plan.is_some_and(|plan| plan != current)
+            || (!change.amendments.is_empty() && plan.is_none())
+        {
+            return Err("Review the current document and pass its plan to ready-for-review".into());
+        }
+        if change.workers.iter().any(|worker| {
+            change.dispatch_rounds.get(worker).copied().unwrap_or(0) == current
+                && !change.results.contains_key(worker)
+        }) {
+            return Err("Wait for the workers dispatched on the current plan to report".into());
+        }
+        let round = match change.reviews.last() {
+            None => 1,
+            Some(review) => match review.status {
+                NmkReviewStatus::Pending => {
+                    return Err("The change already has a pending review".into());
+                }
+                NmkReviewStatus::Accepted => return Err("The change was already accepted".into()),
+                NmkReviewStatus::Returned { .. } | NmkReviewStatus::Superseded => {
+                    review.round.checked_add(1).ok_or("Review round overflow")?
+                }
+            },
+        };
+        change.reviews.push(NmkReview {
+            round,
+            summary: summary.to_owned(),
+            results: change
+                .results
+                .iter()
+                .filter(|(worker, _)| {
+                    change.dispatch_rounds.get(*worker).copied().unwrap_or(0) == current
+                })
+                .map(|(worker, result)| (worker.clone(), result.clone()))
+                .collect(),
+            status: NmkReviewStatus::Pending,
+        });
+        Ok(round)
+    }
+
+    /// Decide the displayed round, e.g. a stale return for round one cannot replace round two.
+    pub fn review_change(
+        &mut self,
+        source_n: &str,
+        change_id: &str,
+        round: u64,
+        return_feedback: Option<&str>,
+    ) -> Result<(), String> {
+        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        if change.source_n != source_n {
+            return Err("Only the originating requirement may review this change".into());
+        }
+        let review = change
+            .reviews
+            .last_mut()
+            .ok_or("The change has no review")?;
+        if review.round != round || review.status != NmkReviewStatus::Pending {
+            return Err("This review round is no longer pending".into());
+        }
+        review.status = match return_feedback {
+            Some(feedback) => {
+                require_text(feedback)?;
+                NmkReviewStatus::Returned {
+                    feedback: feedback.to_owned(),
+                }
+            }
+            None => NmkReviewStatus::Accepted,
+        };
+        Ok(())
+    }
+    /// Open a decision for the user, e.g. m1 escalates a change in scope on c1.
+    pub fn ask(&mut self, actor: &str, change_id: &str, question: &str) -> Result<String, String> {
+        require_text(question)?;
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if actor != change.manager {
+            return Err("Only the assigned manager can open a user decision".into());
+        }
+        Ok(self.record_decision(change_id, question, None))
+    }
+
+    /// Keep a worker's execution question before notifying M. Example: retrying the same question returns q1.
+    pub fn ask_manager(
+        &mut self,
+        worker: &str,
+        change_id: &str,
+        question: &str,
+    ) -> Result<(String, bool), String> {
+        require_text(question)?;
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        let plan = change.plan_round();
+        if !change.worker_has_open_assignment(worker)
+            || !self.current_worker_decision(change_id, worker, plan)
+        {
+            return Err("Ask against an unfinished assignment on the current plan".into());
+        }
+        let question = question.trim();
+        if let Some((id, _)) = self.manager_questions.iter().find(|(_, saved)| {
+            saved.change_id == change_id
+                && saved.worker == worker
+                && saved.plan == plan
+                && saved.question == question
+        }) {
+            return Ok((id.clone(), false));
+        }
+        let id = next_id(&self.manager_questions, "q");
+        self.manager_questions.insert(
+            id.clone(),
+            NmkManagerQuestion {
+                change_id: change_id.into(),
+                plan,
+                manager: change.manager.clone(),
+                worker: worker.into(),
+                question: question.into(),
+                answer: None,
+            },
+        );
+        Ok((id, true))
+    }
+
+    /// Determine whether M still owes an execution answer. Example: a new plan makes q1 obsolete.
+    pub fn manager_question_pending(&self, question: &NmkManagerQuestion) -> bool {
+        question.answer.is_none()
+            && self.changes.get(&question.change_id).is_some_and(|change| {
+                change.plan_round() == question.plan
+                    && change.worker_has_open_assignment(&question.worker)
+            })
+    }
+
+    /// Save M's execution answer. Example: a retry with the same answer leaves q1 unchanged.
+    pub fn answer_manager_question(
+        &mut self,
+        manager: &str,
+        id: &str,
+        answer: &str,
+    ) -> Result<bool, String> {
+        require_text(answer)?;
+        let question = self
+            .manager_questions
+            .get(id)
+            .ok_or("Unknown manager question")?;
+        if question.manager != manager || !self.managers.contains_key(manager) {
+            return Err("Only the assigned manager can answer this question".into());
+        }
+        if question.answer.as_deref() == Some(answer) {
+            return Ok(false);
+        }
+        if !self.manager_question_pending(question) {
+            return Err("This question no longer needs an answer".into());
+        }
+        self.manager_questions.get_mut(id).unwrap().answer = Some(answer.into());
+        Ok(true)
+    }
+
+    /// A worker can ask its own source N on the current plan. Example: K1/c1/0 -> c1's N.
+    pub fn ask_source(
+        &mut self,
+        worker: &str,
+        change_id: &str,
+        question: &str,
+        plan: u64,
+    ) -> Result<(String, bool), String> {
+        require_text(question)?;
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if !change.workers.contains(worker) {
+            return Err("Only a worker assigned to this change may ask its source N".into());
+        }
+        if !self.current_worker_decision(change_id, worker, plan) {
+            return Err("Ask the source N against the current assignment plan".into());
+        }
+        if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
+            decision.change_id == change_id
+                && decision.worker.as_deref() == Some(worker)
+                && decision.worker_plan == Some(plan)
+                && decision.question == question
+                && decision.withdrawal_reason.is_none()
+        }) {
+            return Ok((id.clone(), false));
+        }
+        Ok((
+            self.record_decision(change_id, question, Some((worker, plan))),
+            true,
+        ))
+    }
+
+    /// Save a question after authorization. Example: no worker records an M decision.
+    fn record_decision(
+        &mut self,
+        change_id: &str,
+        question: &str,
+        worker: Option<(&str, u64)>,
+    ) -> String {
+        let change = &self.changes[change_id];
+        let id = next_id(&self.decisions, "d");
+        self.decisions.insert(
+            id.clone(),
+            NmkDecision {
+                source_n: change.source_n.clone(),
+                manager: change.manager.clone(),
+                worker: worker.map(|(id, _)| id.to_owned()),
+                worker_plan: worker.map(|(_, plan)| plan),
+                change_id: change_id.to_owned(),
+                question: question.to_owned(),
+                answer: None,
+                withdrawal_reason: None,
+            },
+        );
+        id
+    }
+
+    /// Check whether the work that raised a question is still open. Example: a newer c1 plan retires old questions from K.
+    fn current_worker_decision(&self, change_id: &str, worker: &str, plan: u64) -> bool {
+        self.changes.get(change_id).is_some_and(|change| {
+            change.workers.contains(worker)
+                && self
+                    .workers
+                    .get(worker)
+                    .is_some_and(|k| k.manager == change.manager)
+                && change.plan_round() == plan
+                && change.dispatch_rounds.get(worker).copied().unwrap_or(0) == plan
+                && change.reviews.last().is_none_or(|review| {
+                    !matches!(
+                        review.status,
+                        NmkReviewStatus::Pending | NmkReviewStatus::Accepted
+                    )
+                })
+        })
+    }
+
+    /// Check whether the user can still answer a question. Example: d1 on an older plan is closed.
+    pub fn decision_pending(&self, decision: &NmkDecision) -> bool {
+        decision.pending()
+            && decision.worker_plan.is_none_or(|plan| {
+                decision.worker.as_deref().is_some_and(|worker| {
+                    self.current_worker_decision(&decision.change_id, worker, plan)
+                })
+            })
+    }
+    /// Resolve a specific originating requirement's decision, e.g. n2 cannot answer n1's question.
+    pub fn answer(&mut self, source_n: &str, decision_id: &str, text: &str) -> Result<(), String> {
+        require_text(text)?;
+        let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
+        if decision.source_n != source_n {
+            return Err("Only the originating requirement can answer".into());
+        }
+        if decision.withdrawal_reason.is_some() {
+            return Err("Decision was withdrawn".into());
+        }
+        if decision.answer.is_some() {
+            return Err("Decision already answered".into());
+        }
+        if !self.decision_pending(decision) {
+            return Err("Decision no longer matches the current assignment".into());
+        }
+        self.decisions.get_mut(decision_id).unwrap().answer = Some(text.to_owned());
+        Ok(())
+    }
+
+    /// Close an obsolete question and retain its explanation, e.g. m1 withdraws d1 after resolving it with K.
+    pub fn withdraw_decision(
+        &mut self,
+        manager: &str,
+        decision_id: &str,
+        reason: &str,
+    ) -> Result<Option<String>, String> {
+        require_text(reason)?;
+        let decision = self
+            .decisions
+            .get_mut(decision_id)
+            .ok_or("Unknown decision")?;
+        if decision.manager != manager
+            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(manager))
+        {
+            return Err("Only the decision's manager or asking worker may withdraw".into());
+        }
+        if decision.withdrawal_reason.as_deref() == Some(reason) {
+            return Ok(None);
+        }
+        if !decision.pending() {
+            return Err("Decision is no longer pending".into());
+        }
+        decision.withdrawal_reason = Some(reason.to_owned());
+        Ok(Some(decision.source_n.clone()))
+    }
+    /// Check explicit N↔M and M↔K relationships before plain delivery, e.g. two unrelated workers cannot send.
+    pub fn can_send(&self, actor: &str, target: &str) -> bool {
+        let (manager, other) = if self.managers.contains_key(actor) {
+            (actor, target)
+        } else if self.managers.contains_key(target) {
+            (target, actor)
+        } else {
+            return false;
+        };
+        if other.starts_with("n-") {
+            return self.manager_for(other) == manager;
+        }
+        self.workers
+            .get(other)
+            .is_some_and(|worker| worker.manager == manager)
+    }
+}

@@ -229,7 +229,7 @@ impl GsdvGuiApp {
                 }
                 return;
             }
-            WorkspaceAddTaskResult::New { workspace } => {
+            WorkspaceAddTaskResult::New { mut workspace } => {
                 if let Some(index) = self
                     .workspaces
                     .iter()
@@ -237,6 +237,9 @@ impl GsdvGuiApp {
                 {
                     self.switch_workspace(index);
                     return;
+                }
+                if let Some(recent) = self.pending_closed_nmk.remove(&workspace.path) {
+                    workspace.nmk = Arc::unwrap_or_clone(recent);
                 }
                 self.workspaces.push(*workspace);
             }
@@ -263,10 +266,13 @@ impl GsdvGuiApp {
         self.workflow_states.push(WorkflowUiState::default());
         self.memo_save_errors.push(None);
         let index = self.workspaces.len() - 1;
+        if self.workspaces[index].nmk.enabled {
+            self.request_workflow_tree_refresh(ctx, index);
+        }
         if index == 0 {
             // 从空窗口打开首个工作区时，用它替换启动占位页。
-            self.router
-                .replace(self.remembered_workspace_route(index));
+            self.router.replace(self.remembered_workspace_route(index));
+            self.enter_nmk_workspace();
         } else {
             self.activate_workspace_route(index);
         }
@@ -283,7 +289,7 @@ impl GsdvGuiApp {
     /// 例：`Changed(index=1)` -> index 1 保留 Agent 身份并换成新 path。
     pub(super) fn apply_workspace_directory_change_result(
         &mut self,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
         result: Result<WorkspaceDirectoryChangeTaskResult, String>,
     ) {
         let result = match result {
@@ -354,8 +360,12 @@ impl GsdvGuiApp {
                 }
                 self.overlays
                     .retain(|_, entry| entry.owner.as_ref() != Some(&old_path));
+                self.nmk_views.remove(&old_path);
                 self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
+                if self.workspaces[index].nmk.enabled {
+                    self.request_workflow_tree_refresh(ctx, index);
+                }
                 self.activate_workspace_route(index);
                 self.mark_extra_tools_scan_due();
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
@@ -382,6 +392,14 @@ impl GsdvGuiApp {
         // 不能直接替换对象：workspace 身份、memo、Agent 布局和 session 要保留。
         // 防止副作用：避免切目录后所有 Agent tab 消失或 session 丢失。
         workspace.name = directory_workspace.name;
+        let next = self
+            .pending_closed_nmk
+            .remove(&directory_workspace.path)
+            .map(Arc::unwrap_or_clone)
+            .unwrap_or(directory_workspace.nmk);
+        let previous = std::mem::replace(&mut workspace.nmk, next);
+        self.pending_closed_nmk
+            .insert(workspace.path.clone(), Arc::new(previous));
         workspace.path = directory_workspace.path;
         workspace.selected_file = directory_workspace.selected_file;
         workspace.outline = directory_workspace.outline;
@@ -521,7 +539,10 @@ impl GsdvGuiApp {
             return;
         };
         self.forget_workspace_overlays(index, &workspace_path);
-        self.workspaces.remove(index);
+        self.nmk_views.remove(&workspace_path);
+        let closed = self.workspaces.remove(index);
+        self.pending_closed_nmk
+            .insert(closed.path, Arc::new(closed.nmk));
         // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
         self.close_workspace_panels(&workspace_path);
         self.reviewer_adapters.remove(index);
@@ -543,6 +564,7 @@ impl GsdvGuiApp {
         self.workflow_states.remove(index);
         self.memo_save_errors.remove(index);
         self.forget_closed_workspace(index);
+        self.enter_nmk_workspace();
         self.ensure_active_workspace_visible();
         self.mark_extra_tools_scan_due();
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);

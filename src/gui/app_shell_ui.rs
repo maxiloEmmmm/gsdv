@@ -9,6 +9,8 @@ impl GsdvGuiApp {
     pub(super) fn bottom_bar(&mut self, ui: &mut Ui) {
         let language = self.app_language;
         let center_mode = self.router.current().center_mode();
+        let nmk = self.current_workspace().is_some_and(|ws| ws.nmk.enabled)
+            && !self.router.current().spotlight;
         let (workspace_name, mode, file_label) = self
             .current_workspace()
             .map(|workspace| {
@@ -55,12 +57,16 @@ impl GsdvGuiApp {
             Vec2::new(ui.available_width(), ui.available_height()),
             Layout::left_to_right(Align::Center),
             |ui| {
-                egui_antd::typography(ui, egui_antd::TextKind::Secondary, mode);
+                egui_antd::typography(
+                    ui,
+                    egui_antd::TextKind::Secondary,
+                    if nmk { "N:M:K" } else { mode },
+                );
                 if let Some((remaining_fraction, warning)) = work_remaining {
                     separator_dot(ui);
                     pomodoro_work_remaining_footer_bar(ui, remaining_fraction, warning);
                 }
-                if matches!(center_mode, CenterMode::Editor | CenterMode::Preview) {
+                if !nmk && matches!(center_mode, CenterMode::Editor | CenterMode::Preview) {
                     separator_dot(ui);
                     if dirty {
                         egui_antd::typography(ui, egui_antd::TextKind::Warning, md_state);
@@ -82,12 +88,14 @@ impl GsdvGuiApp {
                         egui_antd::TextKind::Secondary,
                         &truncate_middle(&workspace_name, 28),
                     );
-                    separator_dot(ui);
-                    egui_antd::typography(
-                        ui,
-                        egui_antd::TextKind::Secondary,
-                        &truncate_middle(&file_label, 48),
-                    );
+                    if !nmk {
+                        separator_dot(ui);
+                        egui_antd::typography(
+                            ui,
+                            egui_antd::TextKind::Secondary,
+                            &truncate_middle(&file_label, 48),
+                        );
+                    }
                 });
             },
         );
@@ -198,6 +206,7 @@ impl GsdvGuiApp {
                 ui.add_space(2.0);
 
                 self.workspace_rail_list(ui, false);
+                self.workspace_mode_menu(ui, false);
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), 24.0),
                     Layout::right_to_left(Align::Center),
@@ -263,6 +272,7 @@ impl GsdvGuiApp {
                 }
                 egui_antd::divider(ui, None);
                 self.workspace_rail_list(ui, true);
+                self.workspace_mode_menu(ui, true);
                 if workspace_focus_filter_switch(ui, self.focus_filter_enabled, self.app_language)
                     .clicked()
                 {
@@ -298,12 +308,41 @@ impl GsdvGuiApp {
         );
     }
 
+    /// Switch modes for the displayed workspace. Example: N:M:K -> relationship graph, Agents -> previous route.
+    fn workspace_mode_menu(&self, ui: &mut Ui, compact: bool) {
+        let Some(workspace) = self.current_workspace() else {
+            return;
+        };
+        let (label, icon) = if workspace.nmk.enabled {
+            ("Agents", "code")
+        } else {
+            ("N:M:K", "apartment")
+        };
+        let response = if compact {
+            rail_header_icon_button(ui, label, icon)
+        } else {
+            rail_nav_row(ui, icon, label)
+        };
+        if response.clicked() {
+            self.queue_app_event(AppEvent::NmkMode(
+                workspace.path.clone(),
+                !workspace.nmk.enabled,
+            ));
+        }
+    }
+
     /// Leave the rail commands visible and scroll surplus workspaces. Example: a short window keeps Settings reachable.
     fn workspace_rail_list(&self, ui: &mut Ui, compact: bool) {
         let toggle_height = if compact { 16.0 } else { 24.0 };
         let button_height = egui_antd::ThemeMetrics::current(ui).height(egui_antd::Size::Small);
         let spacing = ui.spacing().item_spacing.y;
-        let footer_height = toggle_height + 3.0 * (button_height + 2.0 + spacing);
+        let footer_height = toggle_height
+            + 3.0 * (button_height + 2.0 + spacing)
+            + if self.workspaces.is_empty() {
+                0.0
+            } else {
+                button_height + spacing
+            };
         let list_height = (ui.available_height() - footer_height - spacing).max(1.0);
         egui_antd::AntScrollArea::vertical()
             .id_salt(("workspace-rail-list", compact))
@@ -1118,6 +1157,10 @@ impl GsdvGuiApp {
 
         let location = self.router.current();
         let index = location.workspace_index;
+        if self.workspaces[index].nmk.enabled {
+            self.nmk_surface(ui);
+            return;
+        }
         let current_mode = location.center_mode();
         let route = location.route;
         let reviewer_mode = self.workspaces[index].reviewer_mode;
@@ -1662,6 +1705,7 @@ impl GsdvGuiApp {
                         workspace.session_id.as_deref(),
                         self.spotlight_agents.get(&workspace.agent_id).copied(),
                         true,
+                        false,
                         agent_tab_action,
                         self.app_language,
                     );
@@ -1709,6 +1753,7 @@ impl GsdvGuiApp {
                         subagent.session_id.as_deref(),
                         self.spotlight_agents.get(&subagent.agent_id).copied(),
                         true,
+                        false,
                         agent_tab_action,
                         self.app_language,
                     );

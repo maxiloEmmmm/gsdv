@@ -1,0 +1,496 @@
+#!/bin/sh
+# Drive the terminal NMK UI on a private tmux PTY. Example: tui_nmk.sh target/debug/gsdv /tmp/tui-screens.
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'tmpdir'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'timeout'
+require 'digest'
+
+# Run only against the isolated tmux server. Example: capture-pane -> visible terminal cells.
+def tmux(*args)
+  out, err, status=Open3.capture3('tmux', *@server, *args)
+  raise "tmux #{args.first}: #{err}" unless status.success?
+  out
+end
+
+# Match visible PTY content. Example: a completed provider turn -> a visible assistant reply.
+def until_true(label, seconds = 30)
+  Timeout.timeout(seconds) { loop { result=yield; return result if result; sleep 0.08 } }
+rescue Timeout::Error
+  abort "#{label}\n#{screen}"
+end
+
+# Read plain terminal cells for matching. Example: sidebar -> Accept / Return buttons.
+def screen
+  tmux('capture-pane','-p','-t',@target)
+end
+
+# Verify rendered content after a key or delivery, e.g. Right -> the child's name.
+def shown(text)
+  until_true("missing #{text}") { frame=screen; frame if frame.include?(text) }
+end
+
+# Send a keyboard event through the terminal, e.g. F8 switches between agents and NMK.
+def key(name)
+  tmux('send-keys','-t',@target,name)
+end
+
+# Read the active fixture store without exposing its terminal capabilities.
+def registry
+  JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
+end
+
+# Record a decision or review under the real source terminal's identity.
+# Example: accept c1 round 1 -> the next reply is painted in the same N.
+def reply(*args)
+  scope = until_true('source N did not start') do
+    path = File.join(@tmp, 'reply-scope')
+    lines = File.readlines(path, chomp:true) if File.exist?(path)
+    lines if lines&.size == 3
+  end
+  endpoint, workspace, token = scope
+  env = {'GSDV_HOOK_ENDPOINT'=>endpoint, 'GSDV_WORKSPACE_DIR'=>workspace,
+    'GSDV_AGENT_ID'=>@reply_node, 'GSDV_NMK_TOKEN'=>token}
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  abort "#{args.join(' ')}: #{err}" unless status.success?
+  JSON.parse(out)
+end
+
+# Drive the lower panel and verify questions stay attached to the same native session.
+def verify_reply_panel
+  first = shown('search / Search project')
+  split = first.lines.index { |row| row.count('─') >= 100 }
+  tab = first.lines.index { |row| row.include?('search / Search project') }
+  abort 'reply divider does not span the entire workspace' unless split && tab > split
+  abort 'reply source started before the tab was opened' if registry.dig('sessions', @reply_node)
+  until_true('fixture managers did not initialize their provider store') do
+    path = File.join(@tmp, 'manager-recoveries')
+    File.file?(path) && (%w[m1 m2] - File.readlines(path,chomp:true)).empty?
+  end
+  click('›]')
+  shown('M1  ·  codex')
+  click('search / Search project')
+  shown('d9  Keep the search order?')
+  shown('Search project  ·  codex')
+  n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
+  abort 'upper M terminal was replaced by the reply tab' unless screen.include?('M1  ·  codex')
+  capture('tui-replies-open')
+
+  tmux('send-keys','-l','-t',@target,'Check local workspace before deciding')
+  shown('Check local workspace before deciding')
+  sleep 0.5
+  key('Enter')
+  shown('Workspace verified locally.')
+  abort 'discussion advanced the question' unless screen.include?('d9  Keep the search order?')
+  abort 'discussion wrote an answer' if registry.dig('decisions','d9','answer')
+
+  tmux('send-keys','-l','-t',@target,'Draft survives closing the reply')
+  shown('Draft survives closing the reply')
+  key('F7')
+  until_true('closing the terminal must keep the reply tab') do
+    frame = screen
+    frame.include?('search / Search project') && !frame.include?('Draft survives closing the reply')
+  end
+  click('search / Search project')
+  shown('Draft survives closing the reply')
+  key('C-u')
+  reply('answer','d9','Keep the original sort order.')
+  second = shown('d10  Remember the query?')
+  abort 'first reply did not decrement the tab' unless second.lines.any? { |row| row.match?(/search \/ Search project\s+4│/) }
+  abort 'source N was restarted between decisions' unless registry.dig('sessions',@reply_node,'codex') == n_session
+  reply('answer','d10','Remember the last query.')
+  shown('d11  Use a shortcut?')
+  capture('tui-replies-next')
+  reply('answer','d11','Use the existing shortcut.')
+  shown('Review  c1/1  Search is ready for acceptance')
+  capture('tui-replies-review')
+  reply('accept','c1','1')
+  shown('Review  c3/1  Search keyboard navigation')
+  abort 'source N was restarted before review' unless registry.dig('sessions',@reply_node,'codex') == n_session
+  reply('return','c3','1','Keep focus after returning.')
+  until_true('the last reply should restore the full-height workspace') do
+    frame = screen
+    !frame.include?('Awaiting reply') && frame.include?('M1  ·  codex') &&
+      !frame.include?('Search project  ·  codex')
+  end
+  abort 'one of the decisions was not recorded' unless %w[d9 d10 d11].all? { |id| registry.dig('decisions',id,'answer') }
+  abort 'review outcomes were not recorded' unless registry.dig('changes','c1','reviews',0,'status') == 'accepted' &&
+    registry.dig('changes','c3','reviews',0,'status','returned','feedback') == 'Keep focus after returning.'
+  key('F7')
+  shown('K1 Verify 1')
+end
+
+# Open role defaults from the visible settings entry.
+def open_models
+  click('NMK Settings')
+  shown('N Default Agent')
+end
+
+# Choose one Agent's provider through its own right-click menu.
+def open_model_provider(label)
+  line, y = shown(label).lines.each_with_index.find { |row, _| row.include?(label) }
+  x = line.index(label) + 2
+  tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y+1}M\e[<2;#{x};#{y+1}m")
+  shown('Set model provider...')
+  click('Set model provider...')
+  shown('Set model provider')
+end
+
+# Read the native CLI descendants of the test pane without including the shared daemon.
+def codex_children
+  root=tmux('display-message','-p','-t',@target,'#{pane_pid}').to_i
+  rows=IO.popen(%w[ps -axww -o pid=,ppid=,command=], &:read).lines.map { |line| line.strip.split(/\s+/,3) }
+  descendants=[root]
+  loop do
+    children=rows.filter_map { |pid,parent,_| pid.to_i if descendants.include?(parent.to_i) } - descendants
+    break if children.empty?
+    descendants.concat(children)
+  end
+  rows.filter_map do |pid,_,command|
+    pid.to_i if descendants.include?(pid.to_i) && File.basename(command.split.first) == 'codex' &&
+      command.include?('--no-daemon') && command.include?(@workspace)
+  end
+end
+
+# Click the center of a visible English action, using terminal columns and SGR mouse coordinates.
+def click(label)
+  line,y=shown(label).lines.each_with_index.find { |row,_| row.include?(label) }
+  x=line.index(label)+label.length/2+1
+  tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+end
+
+# Use raw colored terminal cells for a gallery capture. Example: a review card -> a PNG of the PTY.
+def capture(name)
+  return unless @images
+  FileUtils.mkdir_p(@images)
+  ansi=tmux('capture-pane','-e','-p','-t',@target).lines.map(&:chomp).join("\r\n")
+  cast=File.join(@tmp,name+'.cast')
+  gif=File.join(@tmp,name+'.gif')
+  width,height=tmux('display-message','-p','-t',@target,'#{pane_width} #{pane_height}').split.map(&:to_i)
+  File.write(cast,[{version:2,width:width,height:height}.to_json,[0.1,'o',ansi].to_json].join("\n")+"\n")
+  font_dir = ENV['GSDV_TUI_CAPTURE_FONT_DIR']
+  fonts = font_dir ? ['--font-dir',font_dir] : []
+  raise 'terminal frame render failed' unless system('agg','-q',*fonts,'--font-family','DejaVuSansM Nerd Font Mono,DejaVu Sans Mono','--font-size','14','--last-frame-duration','0.1',cast,gif) &&
+    system('magick',gif+'[-1]',File.join(@images,name+'.png'))
+end
+
+# Start with an allowlist so the local provider fixture and isolated store are the only data sources.
+def start_tui
+  env=['env','-i',"HOME=#{@tmp}/home","PATH=#{@tmp}/bin:#{ENV.fetch('PATH')}","TMPDIR=#{@tmp}",
+       "GSDV_STORE_PATH=#{@store}","CODEX_HOME=#{@tmp}/codex","CLAUDE_CONFIG_DIR=#{@tmp}/claude",
+       "ANTHROPIC_BASE_URL=#{@url}",'ANTHROPIC_API_KEY=local-test-only',
+       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','DISABLE_AUTOUPDATER=1','LANG=en_US.UTF-8','TERM=xterm-256color']
+  command=Shellwords.join([*env,@binary,'tui','--fps','60','--agent=codex','--coder-arg=-c',
+    '--coder-arg=model_provider="fixture"'])
+  if @external
+    tmux('respawn-pane','-k','-t',@target,'-c',@workspace,"exec #{command}")
+  else
+    tmux('new-session','-d','-x','160','-y','52','-c',@workspace,'-s','nmk',"exec #{command}")
+  end
+end
+
+binary=File.realpath(ARGV.fetch(0))
+@images=File.expand_path(ARGV[1]) if ARGV[1]
+@socket="gsdv-nmk-#{Process.pid}"
+@external=ENV['GSDV_TUI_E2E_PANE']
+@server=@external ? [] : ['-L',@socket]
+@target=@external || 'nmk:0.0'
+abort 'external target must be an explicitly allocated %pane id' if @external && !@target.match?(/\A%\d+\z/)
+dir=Dir.mktmpdir('tui-nmk','/tmp')
+begin
+  @tmp=File.realpath(dir)
+  @workspace=File.join(@tmp,'workspace')
+  project=File.join(@workspace,'gsdv-spec','ps','p001.desktop')
+  @log=File.join(@tmp,'providers')
+  @store=File.join(@tmp,'store.json')
+  @binary=File.join(@tmp,'gsdv')
+  FileUtils.mkdir_p([project,@log,@tmp+'/home',@tmp+'/bin'],mode:0700)
+  codex, _, found = Open3.capture3('which', 'codex')
+  abort 'Codex CLI is required' unless found.success?
+  slow_resume = Shellwords.escape(File.join(@tmp, 'delay-manager-resume'))
+  @reply_node = 'n-root-r001-p001-t002-bbbbbb'
+  reply_scope = Shellwords.escape(File.join(@tmp, 'reply-scope'))
+  File.write(@tmp+'/bin/codex', <<~SH)
+    #!/bin/sh
+    if [ "${GSDV_AGENT_ID:-}" = #{@reply_node} ] && [ -n "${GSDV_NMK_TOKEN:-}" ]; then
+      umask 077
+      printf '%s\\n' "$GSDV_HOOK_ENDPOINT" "$GSDV_WORKSPACE_DIR" "$GSDV_NMK_TOKEN" > #{reply_scope}
+    fi
+    if [ "${GSDV_AGENT_ID:-}" = m1 ] && [ -f #{slow_resume} ]; then
+      for argument do
+        if [ "$argument" = resume ]; then
+          rm #{slow_resume}
+          sleep 17
+          break
+        fi
+      done
+    fi
+    exec #{Shellwords.escape(codex.strip)} "$@"
+  SH
+  File.chmod(0700, @tmp+'/bin/codex')
+  FileUtils.cp(binary,@binary)
+  if RUBY_PLATFORM.include?('darwin')
+    abort 'cannot sign private executable' unless system('codesign','--force','--sign','-',@binary)
+  end
+  FileUtils.mkdir_p([@tmp+'/codex',@tmp+'/claude'])
+  ruby=ENV.fetch('RUBY','/usr/bin/ruby')
+  api=Process.spawn(ruby,File.expand_path('tests/e2e/fixtures/nmk_loopback.rb'),@tmp,
+    out:@tmp+'/api.log',err:[:child,:out],pgroup:true)
+  @url="http://127.0.0.1:#{Timeout.timeout(12) { sleep 0.05 until File.size?(@tmp+'/port'); File.read(@tmp+'/port') }}"
+  File.write(@tmp+'/codex/config.toml',<<~TOML)
+    model = "gpt-5.4"
+    model_provider = "fixture"
+    [projects.#{@workspace.to_json}]
+    trust_level = "trusted"
+    [model_providers.fixture]
+    name = "fixture"
+    base_url = "#{@url}/v1"
+    wire_api = "responses"
+    supports_websockets = false
+    [model_providers.next]
+    name = "next"
+    base_url = "#{@url}/next/v1"
+    wire_api = "responses"
+    supports_websockets = false
+  TOML
+  # Initialize the private provider store before several native processes open it concurrently.
+  provider_env = {'HOME'=>@tmp+'/home', 'CODEX_HOME'=>@tmp+'/codex'}
+  _, warm_error, warmed = Open3.capture3(provider_env, codex.strip, 'exec', '--skip-git-repo-check',
+    'Initialize the isolated fixture session.', chdir:@workspace)
+  abort "failed to initialize the isolated Codex store: #{warm_error}" unless warmed.success?
+  File.write(@tmp+'/claude/.claude.json',{hasCompletedOnboarding:true,theme:'dark',
+    customApiKeyResponses:{approved:['local-test-only']},
+    projects:{@workspace=>{hasTrustDialogAccepted:true}}}.to_json)
+  File.write(@workspace+'/gsdv-spec/r001.root.md',"# Requirements\n")
+  File.write(project+'/root.md',"# Desktop\n")
+  File.write(project+'/t001.task-navigation.md',"# Navigation\n\n## [x]aaaaaa Keyboard\n")
+  File.write(project+'/t002.task-search.md',"# Search\n\n## [ ]bbbbbb Search project\n")
+  workers=(1..5).to_h { |number| ["k#{number}", {manager:'m1', label:"Verify #{number}"}] }
+  changes={c1:{source_n:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',
+    text:'Verify project search',workers:[],results:{},
+    reviews:[{round:1,summary:'Search is ready for acceptance',results:{},status:'pending'}]}}
+  reply_panel = ENV['GSDV_TUI_E2E_SCENE'] == 'replies'
+  decisions={}
+  if reply_panel
+    changes[:c2]={source_n:@reply_node,manager:'m1',kind:'development',text:'Search settings',workers:['k5'],results:{},reviews:[]}
+    changes[:c3]={source_n:@reply_node,manager:'m1',kind:'development',text:'Search keyboard navigation',workers:[],results:{},
+      reviews:[{round:1,summary:'Search keyboard navigation',results:{},status:'pending'}]}
+    decisions={d9:'Keep the search order?',d10:'Remember the query?',d11:'Use a shortcut?'}.transform_values do |question|
+      {source_n:@reply_node,manager:'m1',change_id:'c2',question:question}
+    end
+    decisions[:d9].merge!(worker:'k5',worker_plan:0)
+  end
+  File.write(@store,{active:0,language:'english',runtime_settings:{remote_server_enabled:false},workspaces:[{path:@workspace,agent_kind:'codex',nmk:{managers:{m1:'M1',m2:'M2'},workers:workers,changes:changes,decisions:decisions}}]}.to_json)
+  begin
+    start_tui
+    shown('Workflow')
+    key('F8')
+    graph=shown('Repo')
+    abort 'the worker name renders twice' unless shown('K1 Verify 1').scan('Verify 1').size == 1
+    abort 'management shortcuts still in graph header' if graph.include?('[m] New scheduler') || graph.include?('[a] Assign')
+    if reply_panel
+      verify_reply_panel
+      puts 'PASS full-width native replies, draft restore, decisions and reviews in one N session'
+      exit
+    end
+    click('[…]')
+    shown('New scheduler')
+    shown('NMK Settings')
+    capture('tui-graph-menu')
+    key('Escape')
+    root_line,root_y=shown('Root').lines.each_with_index.find { |line,_| line.include?('Root') }
+    root_x=root_line.index('Root')+3
+    tmux('send-keys','-l','-t',@target,"\e[<2;#{root_x};#{root_y+1}M\e[<2;#{root_x};#{root_y+1}m")
+    shown('Assign scheduler')
+    capture('tui-node-menu')
+    key('Escape')
+
+    key('Home')
+    key('Right')
+    shown('desktop')
+    key('Right')
+    shown('navigation')
+    until_true('closed search task does not show its pending review') do
+      screen.lines.any? { |row| row.split('│')[2]&.match?(/search.*↺/) }
+    end
+    key('Right')
+    shown('Keyboard')
+    # An agent saves a new step in the existing task while NMK stays open.
+    navigation = project+'/t001.task-navigation.md'
+    File.write(navigation+'.new', "# Navigation\n\n## [x]aaaaaa Keyboard\n\n## [ ]cccccc Live step\n")
+    File.rename(navigation+'.new', navigation)
+    shown('Live step')
+    if !@external
+      tmux('resize-window','-t',@target,'-x','139','-y','40')
+      until_true('139 columns must keep at least two workers side by side') do
+        screen.lines.any? { |row| row.include?('K1 Verify 1') && row.include?('K2 Verify 2') }
+      end
+      capture('tui-columns-139')
+      tmux('resize-window','-t',@target,'-x','220','-y','40')
+      until_true('wide terminal should show four workers side by side') do
+        screen.lines.any? { |row| row.include?('K1 Verify 1') && row.include?('K4 Verify 4') }
+      end
+      capture('tui-columns-wide')
+      tmux('resize-window','-t',@target,'-x','139','-y','40')
+    end
+    capture('tui-graph')
+    key('Enter')
+    shown('Ask Codex to do anything')
+    frame=shown('[F7 Back]')
+    abort 'worker grid reduces native terminal space' if frame.include?('K1 Verify 1')
+    capture('tui-columns-agent')
+    until_true('node startup did not register both managers and the idle requirement') do
+      sessions = JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions') || {}
+      managers = %w[m1 m2].map { |node| sessions.dig(node,'codex') }
+      requirement = sessions.find { |node,providers| node.start_with?('n-') && providers['codex'] }
+      managers.all? && requirement && (managers + [requirement.last.fetch('codex')]).uniq.size == 3
+    end
+    until_true('startup recovery did not reach both native manager sessions') do
+      path = File.join(@tmp, 'manager-recoveries')
+      File.file?(path) && (%w[m1 m2] - File.readlines(path,chomp:true)).empty?
+    end
+    tmux('send-keys','-l','-t',@target,'Check local workspace animation')
+    shown('Check local workspace animation')
+    sleep 0.5
+    key('Enter')
+    key('F7')
+    frames=[]
+    until_true('the hidden Codex turn did not animate in the graph') do
+      frame=screen
+      if frame.include?('Keyboard')
+        frames.concat(frame.scan(/[◐◓◑◒]/))
+      end
+      frames.uniq.size >= 2
+    end
+    until_true('turn completion did not stop the graph animation') { !screen.match?(/[◐◓◑◒]/) }
+    sessions_before=JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions')
+    pids_before=codex_children
+    abort 'no native Codex processes were observed' if pids_before.empty?
+    open_models
+    key('Enter')
+    shown('Keyboard')
+    abort 'saving identical settings restarted the nodes' unless (pids_before - codex_children).empty?
+    open_model_provider('M1')
+    7.times { key('BSpace') }
+    tmux('send-keys','-l','-t',@target,'next')
+    key('Enter')
+    until_true('M1 provider was not persisted') do
+      JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','agent_configs','m1','model_provider') == 'next'
+    end
+    until_true('M1 did not recover with its chosen provider and model') do
+      requests=File.readlines(File.join(@tmp,'launch-requests')).map { |line| JSON.parse(line) }
+      requests.any? { |req| req['path']=='/next/v1/responses' && req['model']=='gpt-6.2-astra' &&
+        req['effort']=='high' && req['service_tier']=='priority' }
+    end
+    sessions_after=JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions')
+    abort 'M1 reused a session across model providers' if sessions_before.dig('m1','codex') == sessions_after.dig('m1','codex')
+    abort 'M2 session changed along with M1' unless sessions_before.dig('m2','codex') == sessions_after.dig('m2','codex')
+    old_manager = sessions_before.fetch('m1').fetch('codex')
+    recovery_log = File.join(@tmp, 'manager-recoveries')
+    recoveries = File.readlines(recovery_log, chomp:true).count('m1')
+    # Its earlier provider session is offline. The native queue keeps this message until resume.
+    queue_env = {'HOME'=>@tmp+'/home', 'CODEX_HOME'=>@tmp+'/codex'}
+    _, queue_error, queued = Open3.capture3(queue_env, 'codex', 'queue', '--thread', old_manager,
+      '--message', 'Outdated manager queue sentinel', chdir:@workspace)
+    abort "cannot seed the old manager queue: #{queue_error}" unless queued.success?
+    File.write(File.join(@tmp, 'delay-manager-resume'), '')
+    open_model_provider('M1')
+    4.times { key('BSpace') }
+    key('Enter')
+    until_true('switching back did not restore the original M1 session ID') do
+      state=JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
+      !state.dig('agent_configs','m1','model_provider') && state.fetch('sessions') == sessions_before
+    end
+    until_true('manager did not audit after a slow resume of its saved session', 55) do
+      File.readlines(recovery_log, chomp:true).count('m1') > recoveries
+    end
+    abort 'stale input reached the manager before the audit' if File.exist?(File.join(@tmp,'stale-manager-message'))
+    key('Enter')
+    shown('Ask Codex to do anything')
+    probe='Check local workspace'
+
+    tmux('send-keys','-l','-t',@target,probe)
+    shown(probe)
+    sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
+    key('Enter')
+    shown('Workspace verified locally.')
+    tmux('send-keys','-l','-t',@target,'/')
+    shown('/model')
+    capture('tui-codex')
+    key('Escape')
+    key('C-u')
+    tmux('send-keys','-l','-t',@target,'Keep my draft')
+    shown('Keep my draft')
+    key('F7')
+    until_true('terminal hidden') { !screen.include?('Keep my draft') }
+    key('Enter')
+    shown('Keep my draft')
+    width,height=tmux('display-message','-p','-t',@target,'#{pane_width} #{pane_height}').split.map(&:to_i)
+    x=width-12
+    frame = screen
+    divider = frame.lines.index { |line| line.start_with?('─' * 100) }
+    y = divider ? divider / 2 : height / 2
+    tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
+    shown('Restart')
+    capture('tui-agent-menu')
+    click('Restart agent')
+    click('Resume session')
+    shown('Restart this Agent and resume its session?')
+    node_id = 'n-root-r001-p001-t001-aaaaaa'
+    session_id = registry.fetch('sessions').fetch(node_id).fetch('codex')
+    before_resume = codex_children
+    key('Enter')
+    until_true('Codex did not relaunch') { !(codex_children - before_resume).empty? }
+    shown('Ask Codex to do anything')
+    abort 'restart did not retain the selected session' unless registry.dig('sessions',node_id,'codex') == session_id
+    tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y}M\e[<2;#{x};#{y}m")
+    shown('Restart')
+    click('Switch agent')
+    click('claude')
+    shown('Switching Agent type')
+    key('Enter')
+    until_true('Claude initialization') { frame=screen; frame if frame.include?('Yes, I accept') || frame.include?('Claude Code v') }
+    if screen.include?('Yes, I accept')
+      key('Down')
+      key('Enter')
+    end
+    shown('Claude Code v')
+    tmux('send-keys','-l','-t',@target,probe)
+    shown(probe)
+    sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
+    key('Enter')
+    shown('Workspace verified locally.')
+    until_true('Claude session did not register alongside this node’s Codex session') do
+      sessions = JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions') || {}
+      sessions.any? { |node,providers| node.start_with?('n-') && providers['codex'] && providers['claude'] }
+    end
+    tmux('send-keys','-l','-t',@target,'/')
+    shown('/add-dir')
+    capture('tui-claude')
+    puts "PASS installed Codex and Claude native PTYs, slash menus, right-click, local replies and draft restore in #{@target}"
+    puts "Interactive acceptance pane #{@target} · #{@tmp}" if @external
+  ensure
+    unless @external
+      system('tmux','-L',@socket,'kill-server',out:File::NULL,err:File::NULL)
+      Process.kill('TERM',api) rescue nil
+      Process.wait(api) rescue nil
+      # The classic terminal can have started a private daemon before F8. Stop just
+      # that fixture daemon before its subprocesses race the directory cleanup.
+      system({'HOME'=>@tmp+'/home', 'CODEX_HOME'=>@tmp+'/codex'}, 'codex','app-server','daemon','stop',out:File::NULL,err:File::NULL)
+      Timeout.timeout(8) do
+        begin
+          FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
+        rescue Errno::ENOTEMPTY
+          sleep 0.1
+          retry
+        end
+      end
+    end
+  end
+end
+RUBY

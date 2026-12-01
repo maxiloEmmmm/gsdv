@@ -693,7 +693,13 @@ fn draw_directory_column(
 /// 绘制列标题和右侧分隔线。
 ///
 /// 适用场景：所有 Column View 导航列。示例：标题使用蓝色强调。
-fn draw_column_chrome(frame: &mut [RenderLine], x: u16, width: u16, height: u16, title: &str) {
+pub(super) fn draw_column_chrome(
+    frame: &mut [RenderLine],
+    x: u16,
+    width: u16,
+    height: u16,
+    title: &str,
+) {
     styled_overlay_text(
         frame,
         0,
@@ -705,7 +711,16 @@ fn draw_column_chrome(frame: &mut [RenderLine], x: u16, width: u16, height: u16,
     );
     let separator_x = x.saturating_add(width);
     for y in 0..height {
-        put_char(frame, y, separator_x, '│');
+        // The navigation can sit above a styled pane background, which covers base text.
+        styled_overlay_text(
+            frame,
+            y,
+            separator_x,
+            "│",
+            (71, 85, 105),
+            (11, 16, 22),
+            false,
+        );
     }
 }
 

@@ -1,0 +1,545 @@
+//! Bind NMK Workflow navigation and reply tabs to the existing native terminals.
+use super::*;
+use crate::gui::nmk_canvas::NmkCanvasAction;
+use nmk_replies::{ReplyTabs, has_pending, pending_tabs};
+
+/// Object under a secondary click, e.g. an empty canvas opens workspace graph actions.
+pub(super) enum ContextTarget<'a> {
+    /// Empty graph background.
+    Canvas,
+    /// Open the workspace NMK settings directly.
+    Settings,
+    /// Logical node in the graph.
+    Node(&'a str),
+    /// Node's interactive terminal.
+    Terminal(&'a str),
+}
+
+/// Which NMK area owns input. Example: clicking a reply tab moves typing to the lower terminal.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// Workflow browser and manager view.
+    #[default]
+    Graph,
+    /// Terminal opened from the upper graph.
+    MainTerminal,
+    /// Terminal opened from the lower reply list.
+    ReplyTerminal,
+}
+
+/// The painted NMK workspace. Example: a pending decision adds a second terminal viewport.
+#[derive(Default)]
+pub(super) struct NmkTui {
+    /// Workspace that owns these selections and targets.
+    workspace: PathBuf,
+    /// Keyboard cursor and graph hit targets.
+    graph: nmk_graph::NmkGraph,
+    /// Last upper workflow area.
+    graph_rect: TuiRect,
+    /// Reply list and its hit targets.
+    tabs: ReplyTabs,
+    /// Lower terminal owner, independent of the graph's selected agent.
+    reply: Option<String>,
+    /// Upper native terminal viewport.
+    main_terminal: NativePane,
+    /// Lower native terminal viewport.
+    reply_terminal: NativePane,
+    /// Current keyboard input owner.
+    focus: Focus,
+}
+
+/// One native viewport, e.g. a manager's terminal stays mounted while a user replies to N.
+#[derive(Default)]
+struct NativePane {
+    /// Stable node ID and provider for this viewport.
+    target: Option<(String, AgentKind)>,
+    /// PTY output cache and subscription.
+    terminal: nmk_terminal::NodeTerminal,
+    /// Last painted native terminal bounds.
+    rect: TuiRect,
+    /// Close control bounds.
+    close: TuiRect,
+}
+
+impl NativePane {
+    /// Bind the screen to its current agent, e.g. switching tabs starts with that agent's own grid.
+    fn select(&mut self, owner: Option<(&str, AgentKind)>) {
+        if owner != self.target.as_ref().map(|(id, kind)| (id.as_str(), *kind)) {
+            *self = Self {
+                target: owner.map(|(id, kind)| (id.to_owned(), kind)),
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Render a live terminal or its launch status. Example: an unopened PTY shows Starting Agent terminal….
+    fn draw(
+        &mut self,
+        frame: &mut [RenderLine],
+        header: TuiRect,
+        rect: TuiRect,
+        name: Option<&str>,
+        workspace: &Path,
+        app: &mut GsdvGuiApp,
+        notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
+        busy_frame: usize,
+    ) -> Option<(u16, u16)> {
+        self.rect = rect;
+        self.close = TuiRect::default();
+        let (id, kind) = self.target.as_ref()?;
+        if header.is_empty() || rect.is_empty() {
+            self.rect = TuiRect::default();
+            self.terminal = Default::default();
+            return None;
+        }
+        let ws = app.current_workspace()?;
+        let provider = (*kind == AgentKind::Codex)
+            .then(|| ws.nmk.agent_codex_model_provider(id, &app.agent_launch))
+            .flatten();
+        self.close = draw_terminal_header(
+            frame,
+            header,
+            name.unwrap_or(id),
+            *kind,
+            provider.as_deref(),
+            node_activity(app, id, busy_frame),
+        );
+        let Some(host) = app.nmk_host_mut(workspace, id) else {
+            self.terminal = Default::default();
+            let status = app
+                .nmk_terminal_status(workspace, id)
+                .unwrap_or_else(|| i18n::text(app.app_language, "Starting Agent terminal..."));
+            set_base_text(frame, rect.y, rect.x, status, rect.width);
+            return None;
+        };
+        self.terminal.draw(frame, rect, host, notify)
+    }
+
+    /// Forward keys using the child's native protocol. Example: an arrow is encoded for its current mode.
+    fn key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp, workspace: &Path) {
+        let Some((id, kind)) = &self.target else {
+            return;
+        };
+        self.terminal.live();
+        let modes = app
+            .nmk_host(workspace, id)
+            .map(GuiTerminalHost::tui_key_modes)
+            .unwrap_or_default();
+        if let Some(bytes) = termframe::input::encode_key(&key, modes) {
+            app.nmk_write_input(workspace, id, *kind, bytes);
+        }
+    }
+
+    /// Forward native mouse cells, e.g. wheel scroll in the PTY without scrolling the reply list.
+    fn mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp, workspace: &Path) {
+        if let Some((id, _)) = &self.target
+            && let Some(host) = app.nmk_host_mut(workspace, id)
+        {
+            self.terminal.mouse(host, self.rect, event);
+        }
+    }
+}
+
+impl NmkTui {
+    /// Sync the drain-owned state, e.g. the final answer immediately invalidates its tab and input target.
+    fn sync(&mut self, app: &GsdvGuiApp) {
+        let Some(ws) = app.current_workspace() else {
+            return;
+        };
+        if self.workspace != ws.path {
+            *self = Self {
+                workspace: ws.path.clone(),
+                ..Default::default()
+            };
+        }
+        let Some(view) = app.nmk_views.get(&ws.path) else {
+            return;
+        };
+        let requirements = app.nmk_requirements(app.active_workspace());
+        if self.reply.as_deref().is_some_and(|id| {
+            !has_pending(&ws.nmk, id) || !requirements.iter().any(|node| node.id == id)
+        }) {
+            self.reply = None;
+        }
+        let owner = |id| (id, ws.nmk.provider(id, ws.agent_kind));
+        let main = view
+            .selected
+            .as_deref()
+            .filter(|id| Some(*id) != self.reply.as_deref());
+        self.main_terminal.select(main.map(owner));
+        self.reply_terminal.select(self.reply.as_deref().map(owner));
+        if self.focus != Focus::ReplyTerminal || self.reply.is_none() {
+            self.focus = if main.is_some() {
+                Focus::MainTerminal
+            } else {
+                Focus::Graph
+            };
+        }
+        let graph = view.canvas.columns(&ws.nmk, requirements);
+        self.graph
+            .sync(graph, view.active_manager.as_deref().unwrap_or("m1"));
+    }
+
+    /// Draw the Workflow and, when there are pending replies, split the lower half across all columns.
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut [RenderLine],
+        area: TuiRect,
+        app: &mut GsdvGuiApp,
+        notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
+        busy_frame: usize,
+    ) -> Option<(u16, u16)> {
+        self.sync(app);
+        let ws = app.current_workspace()?;
+        let view = app.nmk_views.get(&ws.path)?;
+        let requirements = app.nmk_requirements(app.active_workspace());
+        let tabs = pending_tabs(&ws.nmk, requirements);
+        let mut reply_area = TuiRect::default();
+        self.graph_rect = area;
+        if !tabs.is_empty() && area.height >= 8 {
+            self.graph_rect.height /= 2;
+            let lower = TuiRect::new(
+                area.x,
+                self.graph_rect.bottom(),
+                area.width,
+                area.height - self.graph_rect.height,
+            );
+            reply_area =
+                self.tabs
+                    .draw(frame, lower, &tabs, self.reply.as_deref(), app.app_language);
+            if let Some(id) = &self.reply {
+                nmk_replies::current_item(
+                    frame,
+                    TuiRect::new(
+                        reply_area.x,
+                        reply_area.y + 1,
+                        reply_area.width,
+                        u16::from(reply_area.height >= 2),
+                    ),
+                    &tabs,
+                    id,
+                    app.app_language,
+                );
+            }
+        } else {
+            self.tabs = ReplyTabs::default();
+        }
+        let main_area = self.graph.draw(
+            frame,
+            self.graph_rect,
+            &view.canvas,
+            &ws.nmk,
+            requirements,
+            view.active_manager.as_deref().unwrap_or("m1"),
+            self.main_terminal
+                .target
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            app.app_language,
+            |id| node_activity(app, id, busy_frame),
+        );
+        let main_name = self
+            .main_terminal
+            .target
+            .as_ref()
+            .and_then(|(id, _)| self.graph.node_label(id));
+        let reply_name = self
+            .reply
+            .as_deref()
+            .and_then(|id| self.graph.node_label(id));
+        let main_cursor = self.main_terminal.draw(
+            frame,
+            pane_row(main_area, 1),
+            pane_body(main_area),
+            main_name,
+            &self.workspace,
+            app,
+            notify,
+            busy_frame,
+        );
+        let reply_cursor = self.reply_terminal.draw(
+            frame,
+            pane_row(reply_area, 0),
+            pane_body(reply_area),
+            reply_name,
+            &self.workspace,
+            app,
+            notify,
+            busy_frame,
+        );
+        match self.focus {
+            Focus::Graph => None,
+            Focus::MainTerminal => main_cursor,
+            Focus::ReplyTerminal => reply_cursor,
+        }
+    }
+
+    /// Read damage for both PTYs before repainting. Example: the lower N can reply while M is streaming above it.
+    pub(super) fn update(&mut self) -> bool {
+        let main = self.main_terminal.terminal.update();
+        let reply = self.reply_terminal.terminal.update();
+        main || reply
+    }
+
+    /// Release hidden output subscriptions. Example: F8 switches to ordinary Agents.
+    pub(super) fn unmount_terminal(&mut self) {
+        self.main_terminal.terminal = Default::default();
+        self.reply_terminal.terminal = Default::default();
+    }
+
+    /// Hit-test existing menus, e.g. a pending N tab has the same agent menu as its tree row.
+    pub(super) fn menu_at(&self, x: u16, y: u16) -> Option<(&Path, ContextTarget<'_>)> {
+        let target = if self.reply_terminal.rect.contains(x, y) {
+            ContextTarget::Terminal(&self.reply_terminal.target.as_ref()?.0)
+        } else if self.main_terminal.rect.contains(x, y) {
+            ContextTarget::Terminal(&self.main_terminal.target.as_ref()?.0)
+        } else if let Some(id) = self.tabs.node_at(x, y) {
+            ContextTarget::Node(id)
+        } else if self.graph_rect.contains(x, y) {
+            self.graph.menu_at(x, y)?
+        } else {
+            return None;
+        };
+        Some((&self.workspace, target))
+    }
+
+    /// Resolve the upper toolbar, e.g. NMK Settings opens its form.
+    pub(super) fn toolbar_at(&self, x: u16, y: u16) -> Option<(&Path, ContextTarget<'_>)> {
+        self.graph_rect.contains(x, y).then_some(())?;
+        self.graph
+            .toolbar_at(x, y)
+            .map(|target| (self.workspace.as_path(), target))
+    }
+
+    /// Check live input ownership, e.g. an answered decision cannot capture the next queued shortcut.
+    pub(super) fn terminal_selected(&self, app: &GsdvGuiApp) -> bool {
+        app.tui_nmk_active()
+            && app.current_workspace().is_some_and(|ws| {
+                let reply_focused = self.workspace == ws.path
+                    && self.focus == Focus::ReplyTerminal
+                    && self
+                        .reply
+                        .as_deref()
+                        .is_some_and(|id| has_pending(&ws.nmk, id));
+                reply_focused
+                    || app
+                        .nmk_views
+                        .get(&ws.path)
+                        .is_some_and(|view| view.selected.is_some())
+            })
+    }
+
+    /// Route keys to the focused view. Example: F7 hides the reply PTY and keeps the tab.
+    pub(super) fn key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) {
+        self.sync(app);
+        if self.focus != Focus::Graph {
+            if key.code == KeyCode::F(7) && key.modifiers.is_empty() {
+                if key.kind == KeyEventKind::Press {
+                    self.close(self.focus, app);
+                }
+            } else {
+                let pane = match self.focus {
+                    Focus::MainTerminal => &mut self.main_terminal,
+                    Focus::ReplyTerminal => &mut self.reply_terminal,
+                    Focus::Graph => unreachable!(),
+                };
+                pane.key(key, app, &self.workspace);
+            }
+        } else if let Some(action) = self.graph.key(key) {
+            self.graph_action(action, app);
+        }
+    }
+
+    /// Paste to the currently focused native session, e.g. a multiline N answer stays in its composer.
+    pub(super) fn paste(&mut self, text: &str, app: &mut GsdvGuiApp) {
+        self.sync(app);
+        let workspace = self.workspace.clone();
+        if let Some(pane) = self.focused_terminal()
+            && let Some((id, kind)) = &pane.target
+        {
+            pane.terminal.live();
+            app.nmk_paste(&workspace, id, *kind, text.to_owned());
+        }
+    }
+
+    /// Route pointer input by viewport, e.g. clicking M focuses M while the lower N remains open.
+    pub(super) fn mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) -> bool {
+        let (x, y) = (event.column, event.row);
+        let click = event.kind == MouseEventKind::Down(MouseButton::Left);
+        if click && self.reply_terminal.close.contains(x, y) {
+            self.close(Focus::ReplyTerminal, app);
+        } else if click && self.main_terminal.close.contains(x, y) {
+            self.close(Focus::MainTerminal, app);
+        } else if self.reply_terminal.rect.contains(x, y) {
+            if click {
+                self.focus = Focus::ReplyTerminal;
+            }
+            self.reply_terminal.mouse(event, app, &self.workspace);
+        } else if self.main_terminal.rect.contains(x, y) {
+            if click {
+                self.focus = Focus::MainTerminal;
+            }
+            self.main_terminal.mouse(event, app, &self.workspace);
+        } else if click && let Some(id) = self.tabs.node_at(x, y).map(str::to_owned) {
+            self.open_reply(id, app);
+        } else if self.graph_rect.contains(x, y) {
+            if let Some(action) = self.graph.mouse(event) {
+                self.graph_action(action, app);
+            }
+        } else {
+            return self.tabs.scroll(event);
+        }
+        true
+    }
+
+    /// Return the keyboard-owned viewport. Example: the graph cursor alone has no PTY.
+    fn focused_terminal(&mut self) -> Option<&mut NativePane> {
+        match self.focus {
+            Focus::Graph => None,
+            Focus::MainTerminal => Some(&mut self.main_terminal),
+            Focus::ReplyTerminal => Some(&mut self.reply_terminal),
+        }
+    }
+
+    /// Reuse normal graph actions, e.g. opening a pending N from its tree row also opens its reply tab.
+    fn graph_action(&mut self, action: NmkCanvasAction, app: &mut GsdvGuiApp) {
+        match action {
+            NmkCanvasAction::Models => {
+                if let Some(ws) = app.current_workspace()
+                    && let Some(MenuAction::Form(form)) = nmk_models_menu(ws).action
+                {
+                    app.open_tui_layer(TuiLayer::Form(form));
+                }
+            }
+            NmkCanvasAction::Select(id) => {
+                if app
+                    .current_workspace()
+                    .is_some_and(|ws| has_pending(&ws.nmk, &id))
+                {
+                    self.open_reply(id, app);
+                } else {
+                    self.focus = Focus::MainTerminal;
+                    app.nmk_canvas_action(&self.workspace, NmkCanvasAction::Select(id));
+                }
+            }
+            action => app.nmk_canvas_action(&self.workspace, action),
+        }
+    }
+
+    /// Open the existing N session on demand. Example: opening a tab while M is visible preserves M.
+    fn open_reply(&mut self, id: String, app: &mut GsdvGuiApp) {
+        let Some(ws) = app
+            .current_workspace()
+            .filter(|ws| ws.path == self.workspace && has_pending(&ws.nmk, &id))
+        else {
+            return;
+        };
+        let kind = ws.nmk.provider(&id, ws.agent_kind);
+        if let Err(error) = app.start_nmk_node(app.active_workspace(), &id) {
+            app.push_toast(error, Color32::RED);
+            return;
+        }
+        // A question can arrive while this same N is open above. Move its view to the reply pane.
+        app.nmk_close(&self.workspace, &id, kind);
+        self.reply = Some(id);
+        self.focus = Focus::ReplyTerminal;
+    }
+
+    /// Close a viewport without interrupting its Agent. Example: reopening a tab restores the live draft.
+    fn close(&mut self, focus: Focus, app: &mut GsdvGuiApp) {
+        match focus {
+            Focus::ReplyTerminal => {
+                self.reply = None;
+                self.reply_terminal = NativePane::default();
+                self.focus = Focus::Graph;
+            }
+            Focus::MainTerminal => {
+                if let Some((id, kind)) = &self.main_terminal.target {
+                    app.nmk_close(&self.workspace, id, *kind);
+                    self.main_terminal = NativePane::default();
+                }
+                if self.focus == Focus::MainTerminal {
+                    self.focus = Focus::Graph;
+                }
+            }
+            Focus::Graph => {}
+        }
+    }
+}
+
+/// Obtain a live status glyph, e.g. a busy decision agent animates in its own terminal header.
+fn node_activity(app: &GsdvGuiApp, id: &str, busy_frame: usize) -> nmk_graph::Activity {
+    let Some(ws) = app.current_workspace() else {
+        return nmk_graph::activity(false, false, false, busy_frame);
+    };
+    nmk_graph::activity(
+        app.nmk_node_busy(&ws.path, id),
+        app.nmk_host_running(app.active_workspace(), id),
+        ws.nmk.agent_config(id).stopped,
+        busy_frame,
+    )
+}
+
+/// Pick a one-row header inside a terminal area. Example: the upper viewport reserves row zero for controls.
+fn pane_row(area: TuiRect, offset: u16) -> TuiRect {
+    TuiRect::new(
+        area.x,
+        area.y + offset,
+        area.width,
+        u16::from(area.height > offset),
+    )
+}
+
+/// Share the terminal drawing convention, e.g. row two is the first terminal row.
+fn pane_body(area: TuiRect) -> TuiRect {
+    TuiRect::new(
+        area.x,
+        area.y + 2,
+        area.width,
+        area.height.saturating_sub(2),
+    )
+}
+
+/// Paint the agent identity and native close control. Example: Playback · codex · example-provider.
+fn draw_terminal_header(
+    frame: &mut [RenderLine],
+    area: TuiRect,
+    name: &str,
+    kind: AgentKind,
+    provider: Option<&str>,
+    (marker, color): nmk_graph::Activity,
+) -> TuiRect {
+    let y = area.y;
+    let back = "[F7 Back]";
+    let width = area.width.min(back.len() as u16);
+    let close = TuiRect::new(area.right() - width, y, width, 1);
+    styled_overlay_text(
+        frame,
+        y,
+        close.x,
+        back,
+        (151, 166, 184),
+        (11, 16, 22),
+        false,
+    );
+    if close.x > area.x + 2 {
+        styled_overlay_text(frame, y, area.x, marker, color, (11, 16, 22), true);
+        let agent = kind.title();
+        let title = match provider {
+            Some(provider) => format!("{name}  ·  {agent} · {provider}"),
+            None => format!("{name}  ·  {agent}"),
+        };
+        let title =
+            termframe::text::clip_text_to(&title, usize::from(close.x.saturating_sub(area.x + 3)));
+        styled_overlay_text(
+            frame,
+            y,
+            area.x + 2,
+            title,
+            (216, 225, 237),
+            (11, 16, 22),
+            true,
+        );
+    }
+    close
+}

@@ -1,0 +1,281 @@
+//! Shared presentation of the NMK workflow tree and its manager tabs.
+
+mod desktop;
+pub(crate) use desktop::{DesktopView, show};
+
+use crate::gui::nmk_model::{NmkRequirement, NmkState};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    sync::Arc,
+};
+
+/// Visible workflow rows and agent groups cached until the app drains a relevant change.
+#[derive(Default)]
+pub(crate) struct CanvasCache {
+    /// Expanded rows presented by the desktop tree.
+    graph: OnceCell<Graph>,
+    /// All rows for the terminal's column browser.
+    columns: OnceCell<Graph>,
+}
+
+impl CanvasCache {
+    /// Prepare a view from the loaded workflow and active change data. Example: folded task -> one row.
+    pub(super) fn projection(
+        &self,
+        state: &NmkState,
+        requirements: &[NmkRequirement],
+        expanded: &BTreeSet<String>,
+    ) -> &Graph {
+        self.graph
+            .get_or_init(|| graph(state, requirements, Some(expanded)))
+    }
+
+    /// Reuse the unfiltered Workflow hierarchy. Example: a folded GUI project still has TUI columns.
+    pub(super) fn columns(&self, state: &NmkState, requirements: &[NmkRequirement]) -> &Graph {
+        self.columns
+            .get_or_init(|| graph(state, requirements, None))
+    }
+
+    /// Ignore the previous projection after a topology change. Example: expanding a task reveals its steps.
+    pub(crate) fn invalidate(&mut self) {
+        self.graph.take();
+        self.columns.take();
+    }
+}
+
+/// An interaction handled by the owning app. Example: selecting a manager tab shows its K group.
+#[derive(Clone, Debug)]
+pub(crate) enum NmkCanvasAction {
+    /// Edit the workspace's NMK defaults.
+    Models,
+    /// Activate a manager tab without opening its terminal.
+    ActivateManager(String),
+    /// Confirm recovery on the designated manager tab.
+    ResumeEnvironment(String),
+    /// Open the selected agent by its stable ID.
+    Select(String),
+    /// Expand or collapse a requirement branch.
+    Toggle(String),
+    /// Create a manually managed scheduler.
+    CreateManager,
+    /// Route a requirement to a scheduler.
+    AssignManager {
+        /// Requirement ID.
+        requirement: String,
+        /// Scheduler ID.
+        manager: String,
+    },
+}
+
+/// One workflow row or agent slot, identified by its stable NMK ID.
+#[derive(Debug)]
+pub(super) struct Node {
+    /// Identity reused for terminal selection and menus.
+    pub(super) id: String,
+    /// Visible workflow name, manager label or K identity.
+    pub(super) label: String,
+    /// Indentation within the workflow tree.
+    pub(super) depth: usize,
+    /// Index of the parent requirement in this projection.
+    pub(super) parent: Option<usize>,
+    /// Metadata on a root, project, or worker slot.
+    pub(super) description: String,
+    /// The manager assigned to this requirement or worker.
+    pub(super) manager: String,
+    /// Expansion caret is available for this requirement.
+    pub(super) branch: bool,
+    /// All checkboxes in this requirement are checked.
+    pub(super) completed: bool,
+    /// Pending user decisions addressed to this row.
+    pub(super) questions: usize,
+    /// Pending delivery reviews addressed to this row.
+    pub(super) reviews: usize,
+    /// Decisions on descendants, surfaced by the column browser on unopened branches.
+    pub(super) descendant_questions: usize,
+    /// Reviews on descendants, surfaced by the column browser on unopened branches.
+    pub(super) descendant_reviews: usize,
+    /// Pending items hidden under this collapsed requirement.
+    pub(super) hidden: usize,
+}
+
+/// Workflow rows, manager tabs, and worker groups projected from one workspace.
+pub(super) struct Graph {
+    /// Flat node indices shared by the TUI cursor and mouse hit map.
+    pub(super) nodes: Arc<[Node]>,
+    /// Workflow rows in preorder.
+    pub(super) demands: Range<usize>,
+    /// Manager tabs in workspace order.
+    pub(super) managers: Range<usize>,
+    /// The contiguous K slots for each manager.
+    workers: BTreeMap<String, Range<usize>>,
+}
+
+impl Graph {
+    /// Resolve a tab to its worker slots. Example: M2 with no K -> an empty range.
+    pub(super) fn workers(&self, manager: &str) -> Range<usize> {
+        self.workers.get(manager).cloned().unwrap_or_default()
+    }
+}
+
+/// Project visible requirements and group K agents by their current manager.
+fn graph(
+    state: &NmkState,
+    requirements: &[NmkRequirement],
+    expanded: Option<&BTreeSet<String>>,
+) -> Graph {
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut questions = BTreeMap::<&str, usize>::new();
+    for decision in state
+        .decisions
+        .values()
+        .filter(|d| state.decision_pending(d))
+    {
+        *questions.entry(&decision.source_n).or_default() += 1;
+    }
+    let mut reviews = BTreeMap::<&str, usize>::new();
+    let mut assignments = BTreeMap::<&str, &str>::new();
+    for change in state.changes.values() {
+        if change.pending_review().is_some() {
+            *reviews.entry(&change.source_n).or_default() += 1;
+        }
+        for worker in &change.workers {
+            if change.worker_has_open_assignment(worker) {
+                let instructions = change.instructions.get(worker).unwrap_or(&change.text);
+                assignments.insert(worker.as_str(), instructions.as_str());
+            }
+        }
+    }
+    let mut index = BTreeMap::<&str, usize>::new();
+    let mut hidden_under = BTreeMap::<&str, usize>::new();
+    for requirement in requirements {
+        let id = requirement.id.as_str();
+        let own_questions = questions.get(id).copied().unwrap_or_default();
+        let own_reviews = reviews.get(id).copied().unwrap_or_default();
+        if let Some(&ancestor) = requirement
+            .parent
+            .as_deref()
+            .and_then(|parent| hidden_under.get(parent))
+        {
+            nodes[ancestor].hidden += own_reviews + own_questions;
+            hidden_under.insert(id, ancestor);
+            continue;
+        }
+        let parent = requirement
+            .parent
+            .as_deref()
+            .and_then(|parent| index.get(parent))
+            .copied();
+        let depth = parent.map_or(0, |parent| nodes[parent].depth + 1);
+        let row = nodes.len();
+        if requirement.has_children && expanded.is_some_and(|expanded| !expanded.contains(id)) {
+            hidden_under.insert(id, row);
+        }
+        let (label, description) = match depth {
+            0 if requirement.label == "Root" => ("root.md".to_owned(), "ROOT"),
+            0 => (format!("{}/root.md", requirement.label), "ROOT"),
+            1 => (requirement.label.clone(), "PROJECT"),
+            _ => (requirement.label.clone(), ""),
+        };
+        nodes.push(Node {
+            id: id.to_owned(),
+            label,
+            depth,
+            parent,
+            description: description.to_owned(),
+            manager: state.manager_for(id).to_owned(),
+            branch: requirement.has_children,
+            completed: requirement.completed,
+            questions: own_questions,
+            reviews: own_reviews,
+            descendant_questions: 0,
+            descendant_reviews: 0,
+            hidden: 0,
+        });
+        index.insert(id, row);
+    }
+    let demands = 0..nodes.len();
+    if expanded.is_none() {
+        // The column browser keeps every branch in the projection. Its selected path
+        // determines which descendant badges are visible to the user.
+        for child in demands.clone().rev() {
+            if let Some(parent) = nodes[child].parent {
+                let questions = nodes[child].questions + nodes[child].descendant_questions;
+                let reviews = nodes[child].reviews + nodes[child].descendant_reviews;
+                nodes[parent].descendant_questions += questions;
+                nodes[parent].descendant_reviews += reviews;
+            }
+        }
+    }
+    for (id, label) in &state.managers {
+        nodes.push(agent_node(
+            id,
+            agent_caption(id, label),
+            String::new(),
+            String::new(),
+        ));
+    }
+    let managers = demands.end..nodes.len();
+    let mut by_manager = BTreeMap::<&str, Vec<(&str, &str)>>::new();
+    for (id, worker) in &state.workers {
+        if !worker.parked {
+            by_manager
+                .entry(&worker.manager)
+                .or_default()
+                .push((id, &worker.label));
+        }
+    }
+    let mut workers = BTreeMap::new();
+    for (manager, group) in by_manager {
+        let first = nodes.len();
+        for (id, label) in group {
+            let description = assignments
+                .get(id)
+                .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                .filter(|line| *line != label.trim())
+                .unwrap_or_default();
+            nodes.push(agent_node(
+                id,
+                agent_caption(id, label),
+                description.chars().take(160).collect(),
+                manager.to_owned(),
+            ));
+        }
+        workers.insert(manager.to_owned(), first..nodes.len());
+    }
+    Graph {
+        nodes: nodes.into(),
+        demands,
+        managers,
+        workers,
+    }
+}
+
+/// Make one tab or card. Example: m1 only has a title, K1 also has a dispatch summary.
+fn agent_node(id: &str, label: String, description: String, manager: String) -> Node {
+    Node {
+        id: id.to_owned(),
+        label,
+        depth: 0,
+        parent: None,
+        description,
+        manager,
+        branch: false,
+        completed: false,
+        questions: 0,
+        reviews: 0,
+        descendant_questions: 0,
+        descendant_reviews: 0,
+        hidden: 0,
+    }
+}
+
+/// Keep a stable visible ID for a named agent. Example: "m2/Export" -> "M2 Export".
+fn agent_caption(id: &str, label: &str) -> String {
+    if label.eq_ignore_ascii_case(id) {
+        id.to_uppercase()
+    } else {
+        format!("{} {label}", id.to_uppercase())
+    }
+}

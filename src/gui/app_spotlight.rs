@@ -456,6 +456,7 @@ impl GsdvGuiApp {
                             session.as_deref(),
                             Some(entry.spotlight_level),
                             true,
+                            false,
                             &mut action,
                             self.app_language,
                         );

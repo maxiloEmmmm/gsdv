@@ -1,6 +1,6 @@
 ---
 name: gsdv-wf
-description: "Lightweight task management"
+description: Write and maintain detailed gsdv-spec project, task, and step documents. Use when scoping work, breaking down requirements, preparing a handoff, or recording acceptance.
 ---
 
 <entry-args>
@@ -37,7 +37,7 @@ Step description...
 - `step_id` is exactly 6 lowercase ASCII letters or digits and is unique within its task, including nested steps.
 - A step title is exactly one heading line. It may contain spaces or Chinese text, but must not contain a newline.
 - The step description is the Markdown content after the step heading and before the next step heading.
-- A step description may contain implementation notes, reasoning, pseudocode, constraints, or acceptance details.
+- Document every new or materially changed project, task, and step using the guidance below.
 - Preserve every existing repo, project, task, and step ID when editing or renaming. Never derive identity from a display name.
 - When creating an item, generate a random lowercase `0-9a-z` ID of the required length and retry until it is unique in the stated scope.
 - Treat malformed checkbox headings, invalid IDs, duplicate IDs, multiple repo roots, or mixed legacy/stable roots as invalid workflow data; do not silently parse around them.
@@ -49,11 +49,22 @@ some docs or prd can @ref in `*.task-*.md`
 
 </desc>
 
+## Write enough detail to hand off the work
+
+Read the matching product docs, source, and existing workflow items before writing. Refer to the paths and flows you verified. Separate confirmed behavior, proposed behavior, and unresolved choices. Recheck upstream scope and keep established IDs when expanding old documents.
+
+- **Project root** explains the outcome and who needs it, how the existing system works, the target behavior and boundaries, shared contracts and external dependencies, and how the project will be accepted across its tasks. Link any source docs or decisions that define those boundaries. For a migration, account for existing user flows and platform capabilities, including what has been explicitly deferred.
+- **Task introduction** describes one feature or flow from the user's perspective. Include the starting state, entry point, expected behavior and failure cases, the deliverables, prerequisites or overlap with other tasks, and how the whole flow will be accepted. Supply this context before the first step so each step can focus on its own outcome.
+- **Step body** explains what to implement or verify, the relevant files or entry points when known, behavior and constraints, and concrete acceptance. Specify the setup, action, and observable result for the normal path and any significant failure or boundary case. Name the platform or fixture where it matters. When a decision is unresolved, state the exact choice and its impact. Record evidence when marking a step complete.
+
+Before submitting or implementing, check whether another agent could make the same scope decisions from the document and whether a reviewer could independently verify the result. If either would need to guess, fill in the gap using the available evidence. If one step bundles outcomes that can be accepted or returned separately, propose separate steps under the right tasks. A simple change can be brief when its behavior and acceptance are still clear.
+
+For example, expand “fix the login screen” into the affected flow. From an expired session, opening a protected page should show the login prompt and preserve the original destination. A successful login returns the user there. An invalid login keeps the prompt active and shows a retryable error. Verify both paths from the same protected page with an expired test session.
 
 <route>
 <r.next>
   1. find the first unchecked step across all project tasks, ordered by project name and task name.
-  2. if step desc is description, first `plan` with user, and fill to step description.
+  2. Read the project, task and step. Fill missing implementation and acceptance details before working. Propose a split if the scope is too broad, and discuss only open choices that materially change the result.
   3. check the current implementation progress of this step, then continue implementing it based on the step title and step description.
   4. mark the step as complete only when the implementation is actually finished and no known blocker remains. If the work is partial, blocked, or needs user confirmation, do not mark it complete.
   5. if entry args include loop:true
@@ -65,14 +76,10 @@ some docs or prd can @ref in `*.task-*.md`
   find the project task file and target step from entry args
   if the task file can't be identified
     ask user which task file to use, then stop
-  if no step exists in the task file
-    need_fill_step = true
-  else
-    ask user whether current steps are enough
-    need_fill_step = user's answer is no
-  if need_fill_step
-    propose a `plan` with detected steps from the task file and wait for user confirmation
-    after user confirms, fill the steps into the task file as Markdown level-2 checkbox headings with unique 6-character step IDs
+  read the project and task context, then identify missing steps and underspecified existing steps
+  if the steps are missing, too broad, or underspecified
+    propose concrete changes and highlight any scope decision requiring user input
+    when the user has authorized the scope, write the steps with detailed bodies and unique 6-character IDs for new steps
 </r.step>
 
 <r.other>

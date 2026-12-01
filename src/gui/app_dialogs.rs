@@ -26,6 +26,10 @@ pub(super) enum DialogAction {
 
 /// 主弹窗内的业务操作，例如确认重命名后由 drain 更新文档。
 pub(super) enum DialogCommand {
+    /// Apply a field confirmed in the addressed node’s settings.
+    NmkAgent(PathBuf, String, crate::gui::nmk_model::NmkAgentAction),
+    /// Save the model defaults of the workspace that opened the dialog.
+    NmkWorkspaceModels(PathBuf, crate::gui::nmk_model::NmkWorkspaceModels),
     Outline(OutlineAction),
     OpenRecentHelixTarget(RecentHelixTarget),
     SaveThenOpen(PathBuf),
@@ -226,6 +230,7 @@ impl GsdvGuiApp {
             | AppDialog::SetAgentWorkDir { .. }
             | AppDialog::SetAgentHelixWorkDir { .. } => Vec2::new(520.0, 260.0),
             AppDialog::ConfirmThemeSwitch { .. } => Vec2::new(460.0, 250.0),
+            AppDialog::NmkWorkspaceModels { .. } => Vec2::new(620.0, 365.0),
             AppDialog::AgentExitedAbnormally { .. } => Vec2::new(620.0, 340.0),
             AppDialog::Help => Vec2::new(760.0, 640.0),
             AppDialog::Settings => Vec2::new(620.0, 600.0),
@@ -234,6 +239,82 @@ impl GsdvGuiApp {
             _ => Vec2::new(440.0, 250.0),
         };
         modal.show(ctx, title, size, app_overlay::AppModal::actions_only(), |ui| match dialog.clone() {
+                AppDialog::NmkWorkspaceModels { path, mut models } => {
+                    let language = self.app_language;
+                    ui.columns(3, |columns| {
+                        let [agents, codex, claude] = columns else { return; };
+                        typography(agents, TextKind::Body, i18n::text(language, "Default Agent"));
+                        for (role, value) in [("N", &mut models.agent_n), ("M", &mut models.agent_m), ("K", &mut models.agent_k)] {
+                            typography(agents, TextKind::Body, role);
+                            settings_select(agents, role, "Inherit", value, &[None, Some(AgentKind::Codex), Some(AgentKind::Claude)], |kind| {
+                                kind.map(AgentKind::title).unwrap_or("Inherit")
+                            });
+                        }
+                        for (column, name, fields) in [
+                            (codex, "Codex", [("N", &mut models.codex_n), ("M", &mut models.codex_m), ("K", &mut models.codex_k)]),
+                            (claude, "Claude", [("N", &mut models.claude_n), ("M", &mut models.claude_m), ("K", &mut models.claude_k)]),
+                        ] {
+                            typography(column, TextKind::Body, name);
+                            for (role, value) in fields {
+                                typography(column, TextKind::Body, role);
+                                column.add(egui_antd::Input::new(value).width(column.available_width()));
+                            }
+                        }
+                    });
+                    typography(ui, TextKind::Secondary, "Effort · high     Codex Fast · on");
+                    typography(ui, TextKind::Secondary, i18n::text(language, "Saving changes restarts NMK sessions and resumes unfinished work."));
+                    let mut save = false;
+                    let mut cancel = false;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        save = primary_action(ui, i18n::text(language, "Save")).clicked();
+                        cancel = secondary_action(ui, i18n::text(language, "Cancel")).clicked();
+                    });
+                    next_dialog = if save {
+                        command = Some(DialogCommand::NmkWorkspaceModels(path, models));
+                        None
+                    } else if cancel {
+                        None
+                    } else {
+                        Some(AppDialog::NmkWorkspaceModels { path, models })
+                    };
+                }
+                AppDialog::NmkAgentSetting { path, id, field, mut value } => {
+                    use app_nmk_terminal::NmkField;
+                    let language = self.app_language;
+                    let mut save = None;
+                    if field == NmkField::Restart {
+                        typography(ui, TextKind::Body, i18n::text(language, "Resume keeps the stored session id. New clears the stored session and starts fresh."));
+                    } else {
+                        let input = ui.add(egui_antd::Input::new(&mut value).width(ui.available_width()));
+                        if input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            save = Some(false);
+                        }
+                        if matches!(field, NmkField::WorkDir | NmkField::HelixDir)
+                            && secondary_action(ui, i18n::text(language, "Browse")).clicked() {
+                            let mut picker = rfd::FileDialog::new();
+                            if let Some(dir) = work_dir_dialog_start_dir(&value, Some(&path)) {
+                                picker = picker.set_directory(dir);
+                            }
+                            if let Some(dir) = picker.pick_folder() {
+                                value = dir.to_string_lossy().into_owned();
+                            }
+                        }
+                        next_dialog = Some(AppDialog::NmkAgentSetting {path:path.clone(),id:id.clone(),field,value:value.clone()});
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if field == NmkField::Restart {
+                            if primary_action(ui, i18n::text(language,"Restart Resume")).clicked() { save = Some(true); }
+                            if secondary_action(ui, i18n::text(language,"Restart New")).clicked() { save = Some(false); }
+                        } else if primary_action(ui, i18n::text(language,"Save")).clicked() {
+                            save = Some(false);
+                        }
+                        if secondary_action(ui, i18n::text(language,"Cancel")).clicked() { next_dialog=None; save=None; }
+                    });
+                    if let Some(resume) = save {
+                        command=Some(DialogCommand::NmkAgent(path,id,field.save(&value,resume)));
+                        next_dialog=None;
+                    }
+                }
                 AppDialog::WorkflowQuickModal => {
                     self.workflow_column_modal_surface(ui);
                 }
@@ -1163,9 +1244,8 @@ impl GsdvGuiApp {
                         if !agent_kind.supports_fast_mode() {
                             agent_fast_mode = None;
                         }
-                        if !agent_kind.supports_model_provider() {
-                            agent_model_provider.clear();
-                        }
+                        // A provider name has meaning only within the selected Agent type.
+                        agent_model_provider.clear();
                         next_dialog = Some(AppDialog::AddSubagent {
                             index,
                             column_id: column_id.clone(),
@@ -1214,12 +1294,17 @@ impl GsdvGuiApp {
                             "MODEL PROVIDER (OPTIONAL)",
                         ));
                         let provider_before = agent_model_provider.clone();
-                        codex_model_provider_picker(
+                        agent_model_provider_picker(
                             ui,
                             self.app_language,
                             ("add-subagent-model-provider", index),
+                            agent_kind,
                             &mut agent_model_provider,
-                            &model_providers,
+                            if agent_kind == AgentKind::Claude {
+                                &self.claude_provider_names
+                            } else {
+                                &model_providers
+                            },
                         );
                         if agent_model_provider != provider_before {
                             next_dialog = Some(AppDialog::AddSubagent {
@@ -1611,6 +1696,7 @@ impl GsdvGuiApp {
                     model_providers,
                 } => {
                     let workspace = self.agent_metadata_for_slot(index, &slot);
+                    let kind = workspace.as_ref().map_or(AgentKind::Codex, |item| item.agent_kind);
                     typography(ui, TextKind::Strong, i18n::text(self.app_language, "Agent model provider"));
                     if let Some(workspace) = workspace.as_ref() {
                         typography(ui, TextKind::Secondary, &format!(
@@ -1625,10 +1711,11 @@ impl GsdvGuiApp {
                         "MODEL PROVIDER (OPTIONAL)",
                     ));
                     let provider_before = model_provider.clone();
-                    let response = codex_model_provider_picker(
+                    let response = agent_model_provider_picker(
                         ui,
                         self.app_language,
                         ("set-agent-model-provider", index),
+                        kind,
                         &mut model_provider,
                         &model_providers,
                     );
@@ -2220,6 +2307,12 @@ impl GsdvGuiApp {
     /// 执行通过实例校验的按钮动作，例如 Save -> 保存文档并切换。
     fn apply_dialog_command(&mut self, ctx: &egui::Context, command: DialogCommand) {
         match command {
+            DialogCommand::NmkAgent(path, id, action) => {
+                self.queue_app_event(AppEvent::NmkAgentAction(path, id, action))
+            }
+            DialogCommand::NmkWorkspaceModels(path, models) => {
+                self.queue_app_event(AppEvent::NmkWorkspaceModels(path, models));
+            }
             DialogCommand::Outline(action) => {
                 self.handle_outline_action(ctx, action);
             }
@@ -2654,6 +2747,8 @@ fn reviewer_dialog_title(dialog: &ReviewerDialog, language: AppLanguage) -> &'st
 /// 返回应用弹窗标题，消息弹窗保留调用方给出的动态标题。
 fn app_dialog_title(dialog: &AppDialog, language: AppLanguage) -> &str {
     let title = match dialog {
+        AppDialog::NmkAgentSetting { field, .. } => field.title(),
+        AppDialog::NmkWorkspaceModels { .. } => "NMK Settings",
         AppDialog::RecentMarkdownOutline { .. } => "Recent Markdown",
         AppDialog::RecentAgentHelixTargets => "Recent Helix Targets",
         AppDialog::UnsavedSwitch { .. } => "Unsaved Changes",
@@ -3450,27 +3545,37 @@ fn codex_auth_identity(info: &crate::ai::CodexAuthInfo) -> String {
         .unwrap_or_else(|| info.account_id.clone())
 }
 
-/// Draws a Codex model provider picker backed by ~/.codex/config.toml names.
-fn codex_model_provider_picker(
+/// Draws the per-kind provider picker. Example: Claude `work.json` -> `work` option.
+fn agent_model_provider_picker(
     ui: &mut Ui,
     language: AppLanguage,
     id: impl std::hash::Hash + std::fmt::Debug,
+    kind: AgentKind,
     model_provider: &mut String,
     model_providers: &[String],
 ) -> egui::Response {
-    let mut response = ui.add(
-        egui_antd::Input::new(model_provider)
-            .placeholder(i18n::text(language, "empty passes no -c model_provider"))
-            .width(ui.available_width()),
-    );
-    ui.add_space(8.0);
+    let codex = kind == AgentKind::Codex;
+    // Codex accepts any provider id from config.toml, so it keeps a free-form input.
+    // Claude profiles must exist as files under ~/.gsdv/claudes, so it only offers choices.
+    let input = codex.then(|| {
+        let response = ui.add(
+            egui_antd::Input::new(model_provider)
+                .placeholder(i18n::text(language, "empty passes no -c model_provider"))
+                .width(ui.available_width()),
+        );
+        ui.add_space(8.0);
+        response
+    });
     let openai = data::CODEX_MODEL_PROVIDER_OPENAI;
-    let mut labels = vec![i18n::text(language, "None"), openai];
+    let mut labels = vec![i18n::text(language, "None")];
+    if codex {
+        labels.push(openai);
+    }
     labels.extend(
         model_providers
             .iter()
             .map(|name| name.trim())
-            .filter(|name| !name.is_empty() && *name != openai),
+            .filter(|name| !name.is_empty() && (!codex || *name != openai)),
     );
     let current = model_provider.trim();
     let mut selected = if current.is_empty() {
@@ -3481,11 +3586,11 @@ fn codex_model_provider_picker(
             .position(|label| *label == current)
             .map_or(usize::MAX, |index| index + 1)
     };
-    if ui
+    let choices = ui
         .push_id(id, |ui| egui_antd::radio(ui, &labels, &mut selected))
-        .inner
-        .changed()
-    {
+        .inner;
+    let mut response = input.unwrap_or_else(|| choices.clone());
+    if choices.changed() {
         model_provider.clear();
         if selected > 0 {
             model_provider.push_str(labels[selected]);

@@ -503,6 +503,7 @@ fn save_workspace_store_preserves_default_agent_kind() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -651,6 +652,7 @@ fn save_workspace_store_persists_agent_kind() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -731,6 +733,7 @@ fn save_workspace_store_persists_non_empty_session_id() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let workspace = WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -849,6 +852,7 @@ fn test_workspace_data(
     outline: Vec<OutlineNode>,
 ) -> WorkspaceViewData {
     WorkspaceViewData {
+        nmk: Default::default(),
         outline_panel_collapsed: false,
         focused: false,
         helix_work_dir: None,
@@ -983,4 +987,125 @@ fn unparsable_store_is_backed_up_before_it_can_be_overwritten() {
             .contains("workspaces")
     );
     let _ = fs::remove_dir_all(root);
+}
+
+/// Load an old workspace and its Markdown, dispatch a change, then reopen the actual store and resume both providers.
+#[test]
+fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
+    use super::super::{
+        nmk_model::{NmkTaskKind, nmk_requirements},
+        workflow::load_workflow_tree,
+    };
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = test_root("nmk-store");
+    let workspace = root.join("workspace");
+    let project = workspace.join("gsdv-spec/ps/pp01.project");
+    let task = project.join("tt01.task-route.md");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(workspace.join("gsdv-spec/rr01.root.md"), "# Workspace").unwrap();
+    fs::write(project.join("root.md"), "# Project").unwrap();
+    let body = "## [ ]parent Review\n### [ ]nested Check\n\n```md\n#### [ ]sample Example\n```\n";
+    fs::write(&task, body).unwrap();
+    let store = root.join("store.json");
+    fs::write(
+        &store,
+        serde_json::json!({"workspaces":[{"path":workspace}]}).to_string(),
+    )
+    .unwrap();
+    let previous = env::var_os("GSDV_STORE_PATH");
+    unsafe {
+        env::set_var("GSDV_STORE_PATH", &store);
+    }
+    let mut loaded = load_initial_gui_data(AgentKind::Codex);
+    let requirements = nmk_requirements(&load_workflow_tree(&workspace).unwrap());
+    let parent = requirements.iter().find(|n| n.label == "Review").unwrap();
+    let nested = requirements.iter().find(|n| n.label == "Check").unwrap();
+    assert_eq!(requirements.len(), 5);
+    assert!(parent.has_children);
+    assert_eq!(nested.parent.as_ref(), Some(&parent.id));
+    let state = &mut loaded.workspaces[0].nmk;
+    assert_eq!(state.manager_for(&nested.id), "m1");
+    assert!(
+        state
+            .submit_change(parent, NmkTaskKind::Development, "Implement")
+            .is_err()
+    );
+    let manager = state.create_manager("Second").unwrap();
+    state.assign_manager(&nested.id, &manager).unwrap();
+    let change = state
+        .submit_change(nested, NmkTaskKind::Development, "Implement")
+        .unwrap();
+    let worker = state.create_worker(&manager, "Worker").unwrap();
+    assert!(state.dispatch("m1", &change, &worker, None).is_err());
+    state.dispatch(&manager, &change, &worker, None).unwrap();
+    state.assign_manager(&nested.id, "m1").unwrap();
+    let decision = state.ask(&manager, &change, "Choose a route").unwrap();
+    assert!(state.answer(&parent.id, &decision, "Wrong origin").is_err());
+    state.answer(&nested.id, &decision, "Proceed").unwrap();
+    state.set_session(&nested.id, AgentKind::Codex, "codex-thread".to_owned());
+    state.set_session(&nested.id, AgentKind::Claude, "claude-session".to_owned());
+    state.set_provider(&nested.id, AgentKind::Claude);
+    state.enabled = true;
+    save_workspace_store(
+        &loaded.workspaces,
+        0,
+        false,
+        false,
+        &Default::default(),
+        false,
+    );
+    let restored = load_initial_gui_data(AgentKind::Codex);
+    let state = &restored.workspaces[0].nmk;
+    assert!(state.enabled);
+    assert_eq!(state.decisions[&decision].source_n, nested.id);
+    assert_eq!(state.decisions[&decision].manager, manager);
+    assert_eq!(
+        state.decisions[&decision].answer.as_deref(),
+        Some("Proceed")
+    );
+    assert_eq!(
+        state.session(&nested.id, AgentKind::Codex),
+        Some("codex-thread")
+    );
+    assert_eq!(
+        state.session(&nested.id, AgentKind::Claude),
+        Some("claude-session")
+    );
+    assert_eq!(
+        state.provider(&nested.id, AgentKind::Codex),
+        AgentKind::Claude
+    );
+    // Closing the last workspace must persist the newer dirty snapshot even though the rail is empty.
+    let mut latest = state.clone();
+    latest.set_session(&nested.id, AgentKind::Claude, "final-before-close".into());
+    let closed = BTreeMap::from([(workspace.clone(), std::sync::Arc::new(latest))]);
+    save_workspace_store_with_nmk(&[], 0, false, false, &BTreeMap::new(), false, &closed).unwrap();
+    assert!(
+        load_initial_gui_data(AgentKind::Codex)
+            .workspaces
+            .is_empty()
+    );
+    let reopened = new_workspace(workspace.clone(), AgentKind::Codex);
+    assert_eq!(
+        reopened.nmk.session(&nested.id, AgentKind::Claude),
+        Some("final-before-close")
+    );
+    let other_workspace = new_workspace(root.clone(), AgentKind::Codex);
+    assert!(!other_workspace.nmk.enabled);
+    save_workspace_store(&[reopened], 0, false, false, &BTreeMap::new(), false);
+    assert!(load_store().closed_nmk.is_empty());
+    fs::write(&task, body.replace("Check", "Renamed")).unwrap();
+    let renamed = nmk_requirements(&load_workflow_tree(&workspace).unwrap());
+    assert_eq!(
+        renamed.iter().find(|n| n.label == "Renamed").unwrap().id,
+        nested.id
+    );
+    unsafe {
+        if let Some(previous) = previous {
+            env::set_var("GSDV_STORE_PATH", previous);
+        } else {
+            env::remove_var("GSDV_STORE_PATH");
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }

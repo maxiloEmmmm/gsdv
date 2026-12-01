@@ -136,6 +136,7 @@ pub(super) fn agent_slot_context_menu(
     current_session_id: Option<&str>,
     spotlight_level: Option<u8>,
     allow_spotlight: bool,
+    shared_launch_settings: bool,
     action: &mut Option<AgentTabAction>,
     language: AppLanguage,
 ) {
@@ -209,8 +210,17 @@ pub(super) fn agent_slot_context_menu(
         });
         ui.close();
     }
+    let provider_label = i18n::text(language, "Set model provider");
+    let provider_label =
+        current_agent_model_provider.map(|provider| format!("{provider_label} ({provider})"));
     if current_agent_kind.supports_model_provider()
-        && egui_antd::menu_action(ui, i18n::text(language, "Set model provider")).clicked()
+        && egui_antd::menu_action(
+            ui,
+            provider_label
+                .as_deref()
+                .unwrap_or_else(|| i18n::text(language, "Set model provider")),
+        )
+        .clicked()
     {
         *action = Some(AgentTabAction::SetModelProvider {
             slot: slot.clone(),
@@ -247,61 +257,73 @@ pub(super) fn agent_slot_context_menu(
         }
         ui.close();
     }
-    egui_antd::submenu(ui, i18n::text(language, "Effort"), |ui| {
-        let current = current_agent_effort.unwrap_or_default();
-        if egui_antd::menu_option(
-            ui,
-            current.is_empty(),
-            i18n::text(language, "Default effort"),
-        )
-        .clicked()
-        {
-            *action = Some(AgentTabAction::SetEffort {
-                slot: slot.clone(),
-                effort: None,
-            });
-            ui.close();
-        }
-        for effort in current_agent_kind.effort_levels() {
-            if egui_antd::menu_option(ui, current == *effort, *effort).clicked() {
-                *action = Some(AgentTabAction::SetEffort {
-                    slot: slot.clone(),
-                    effort: Some((*effort).to_string()),
-                });
-                ui.close();
-            }
-        }
-    });
-    if current_agent_kind.supports_fast_mode() {
-        egui_antd::submenu(ui, i18n::text(language, "Fast mode"), |ui| {
+    if shared_launch_settings {
+        let label = if current_agent_kind.supports_fast_mode() {
+            "Effort · high     Fast · on"
+        } else {
+            "Effort · high"
+        };
+        ui.add_enabled_ui(false, |ui| egui_antd::menu_action(ui, label));
+    } else {
+        egui_antd::submenu(ui, i18n::text(language, "Effort"), |ui| {
+            let current = current_agent_effort.unwrap_or_default();
             if egui_antd::menu_option(
                 ui,
-                current_agent_fast_mode.is_none(),
-                i18n::text(language, "Default fast mode"),
+                current.is_empty(),
+                i18n::text(language, "Default effort"),
             )
             .clicked()
             {
-                *action = Some(AgentTabAction::SetFastMode {
+                *action = Some(AgentTabAction::SetEffort {
                     slot: slot.clone(),
-                    fast_mode: None,
+                    effort: None,
                 });
                 ui.close();
             }
-            if egui_antd::menu_option(ui, current_agent_fast_mode == Some(true), "On").clicked() {
-                *action = Some(AgentTabAction::SetFastMode {
-                    slot: slot.clone(),
-                    fast_mode: Some(true),
-                });
-                ui.close();
-            }
-            if egui_antd::menu_option(ui, current_agent_fast_mode == Some(false), "Off").clicked() {
-                *action = Some(AgentTabAction::SetFastMode {
-                    slot: slot.clone(),
-                    fast_mode: Some(false),
-                });
-                ui.close();
+            for effort in current_agent_kind.effort_levels() {
+                if egui_antd::menu_option(ui, current == *effort, *effort).clicked() {
+                    *action = Some(AgentTabAction::SetEffort {
+                        slot: slot.clone(),
+                        effort: Some((*effort).to_string()),
+                    });
+                    ui.close();
+                }
             }
         });
+        if current_agent_kind.supports_fast_mode() {
+            egui_antd::submenu(ui, i18n::text(language, "Fast mode"), |ui| {
+                if egui_antd::menu_option(
+                    ui,
+                    current_agent_fast_mode.is_none(),
+                    i18n::text(language, "Default fast mode"),
+                )
+                .clicked()
+                {
+                    *action = Some(AgentTabAction::SetFastMode {
+                        slot: slot.clone(),
+                        fast_mode: None,
+                    });
+                    ui.close();
+                }
+                if egui_antd::menu_option(ui, current_agent_fast_mode == Some(true), "On").clicked()
+                {
+                    *action = Some(AgentTabAction::SetFastMode {
+                        slot: slot.clone(),
+                        fast_mode: Some(true),
+                    });
+                    ui.close();
+                }
+                if egui_antd::menu_option(ui, current_agent_fast_mode == Some(false), "Off")
+                    .clicked()
+                {
+                    *action = Some(AgentTabAction::SetFastMode {
+                        slot: slot.clone(),
+                        fast_mode: Some(false),
+                    });
+                    ui.close();
+                }
+            });
+        }
     }
     egui_antd::submenu(ui, i18n::text(language, "Switch agent"), |ui| {
         for agent_kind in AgentKind::all() {

@@ -54,10 +54,17 @@ const GSDV_WF_SKILL: &str = include_str!("../../assets/skills/gsdv-wf/SKILL.md")
 
 /// 安装到 `~/.codex/skills/<name>` 与 `~/.claude/skills/<name>` 的内置 skill。
 /// 新增 `assets/skills/<name>/` 下的文件时要加到这里（`bundled_skills_cover_every_asset_file` 会检查）。
-const BUNDLED_SKILLS: [BundledSkill; 3] = [
+const BUNDLED_SKILLS: [BundledSkill; 4] = [
     BundledSkill {
         name: "gsdv-wf",
         files: &[("SKILL.md", GSDV_WF_SKILL)],
+    },
+    BundledSkill {
+        name: "gsdv-wf-view",
+        files: &[(
+            "SKILL.md",
+            include_str!("../../assets/skills/gsdv-wf-view/SKILL.md"),
+        )],
     },
     BundledSkill {
         name: "gsdv-chart",
@@ -166,6 +173,9 @@ fn main() -> eframe::Result<()> {
     if first_arg.as_deref() == Some("panel") {
         std::process::exit(gui::panel::cli::run_panel(std::env::args().skip(2)));
     }
+    if first_arg.as_deref() == Some("nmk") {
+        std::process::exit(gui::nmk_socket::run_cli(std::env::args().skip(2)));
+    }
     if first_arg.as_deref() == Some("chart-check") {
         std::process::exit(gui::chart_check::run(std::env::args().skip(2)));
     }
@@ -226,6 +236,7 @@ usage:
   gsdv tui [--fps N]               start the terminal UI
   gsdv watch [options] -- cmd ...  run a command, forwarding `::gsdv {json}` lines to a Live Panel
   gsdv panel open|set|append|status|close|send ...   one-shot Live Panel updates
+  gsdv nmk --help                  list workspace agents, send work and resolve decisions
   gsdv chart-check [--strict] [--render] [--width N] <file.md|spec.json|->...   check ```chart blocks
   gsdv hook-client ...             internal: agent hook forwarding
 
@@ -258,10 +269,11 @@ fn info_request(
 }
 
 /// 已知子命令；GUI 自己的参数都是 `--` 开头的 flag。
-const SUBCOMMANDS: [&str; 6] = [
+const SUBCOMMANDS: [&str; 7] = [
     "agent-status-hook",
     "watch",
     "panel",
+    "nmk",
     "chart-check",
     "hook-client",
     "tui",

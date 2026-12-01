@@ -38,7 +38,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 static TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 static TERMINAL_REMOTE_SESSION_ID: AtomicU64 = AtomicU64::new(1);
-static TERMINAL_SPAWN_ENV_LOCK: Mutex<()> = Mutex::new(());
 const TERMINAL_SCROLLBACK_HISTORY_LINES: usize = 2_000;
 const TERMINAL_BELL_FLASH_DURATION: Duration = Duration::from_millis(180);
 const TERMINAL_WAKEUP_FORWARD_INTERVAL: Duration = Duration::from_millis(100);
@@ -644,6 +643,8 @@ pub struct GuiTerminalHost {
     helix_spec: Option<HelixLaunchSpec>,
     launched_with_resume: bool,
     backend: TerminalBackend,
+    /// Pending input for an NMK CLI that has not yet installed its terminal mode.
+    startup_input: Vec<NodeTerminalInput>,
     /// terminal runtime 独立消费 PTY 后写入的轻量 UI 状态。
     runtime_state: Arc<Mutex<TerminalRuntimeState>>,
     /// 当前主题，供 terminal runtime 回复 OSC dynamic color query。
@@ -659,6 +660,14 @@ pub struct GuiTerminalHost {
     /// Agent terminal 的 IME 组合态，用于 Windows 输入法按键过滤。
     ime_state: TerminalImeState,
     font: FontId,
+}
+
+/// Ordered native keystrokes and literal paste received before the interactive CLI is ready.
+enum NodeTerminalInput {
+    /// Bytes from the active keyboard encoder.
+    Bytes(Vec<u8>),
+    /// Text encoded using bracketed paste once the terminal is ready.
+    Paste(String),
 }
 
 /// Agent terminal IME 状态。
@@ -856,6 +865,11 @@ impl TerminalTuiOutputSource {
         termframe::input::KeyModes::from_term_mode(*self.term.lock().mode())
     }
 
+    /// Read the child's active mouse protocol, e.g. an SGR-enabled CLI receives cell coordinates.
+    pub fn mouse_modes(&self) -> termframe::input::MouseModes {
+        termframe::input::MouseModes::from_term_mode(*self.term.lock().mode())
+    }
+
     /// 按指定滚动偏移重新读取 viewport，不触发 Web 输出路径。
     ///
     /// 适用场景：用户滚动本地 shell 历史。示例：scroll=3 -> 上移三行。
@@ -975,6 +989,9 @@ impl TerminalSessionSource {
 
 /// 持有 PTY 事件循环，并向 egui 暴露借用渲染入口。
 struct TerminalBackend {
+    /// Temporary descriptor for inspecting this NMK PTY before its first raw-mode input.
+    #[cfg(unix)]
+    startup_tty: Option<Arc<std::fs::File>>,
     /// egui focus memory 使用的稳定 widget id。
     id: u64,
     /// PTY reader 线程更新的共享终端状态。
@@ -1018,6 +1035,8 @@ struct TerminalEventProxy {
     next_repaint_forward_ms: Arc<AtomicU64>,
     /// 下一次允许转发 title 状态事件的毫秒刻度。
     next_title_forward_ms: Arc<AtomicU64>,
+    /// NMK consumes native OSC titles as turn state.
+    preserve_titles: bool,
 }
 
 impl EventListener for TerminalEventProxy {
@@ -1070,7 +1089,11 @@ impl EventListener for TerminalEventProxy {
         }
         if matches!(event, PtyEvent::Title(_) | PtyEvent::ResetTitle) {
             crate::gui::perf_log::count("terminal.proxy.title");
-            if !self.forward_due(&self.next_title_forward_ms, TERMINAL_TITLE_FORWARD_INTERVAL) {
+            // A fast turn may complete within one title interval. Dropping its final
+            // Ready would leave a background NMK node permanently busy.
+            if !self.preserve_titles
+                && !self.forward_due(&self.next_title_forward_ms, TERMINAL_TITLE_FORWARD_INTERVAL)
+            {
                 crate::gui::perf_log::count("terminal.proxy.title_coalesced");
                 return;
             }
@@ -1121,15 +1144,22 @@ impl TerminalBackend {
         egui_ctx: egui::Context,
         event_tx: UnboundedSender<(u64, PtyEvent)>,
         settings: BackendSettings,
+        env: HashMap<String, String>,
     ) -> Result<Self> {
         let pty_config = tty::Options {
             shell: Some(tty::Shell::new(settings.shell, settings.args)),
             working_directory: settings.working_directory,
+            env,
             ..tty::Options::default()
         };
         let size = TerminalSize::default();
         let runtime_size = Arc::new(Mutex::new(size));
         let pty = tty::new(&pty_config, size.into(), id)?;
+        #[cfg(unix)]
+        let startup_tty = settings
+            .check_input_mode
+            .then(|| pty.file().try_clone().map(Arc::new))
+            .transpose()?;
         let repaint_enabled = Arc::new(AtomicBool::new(false));
         let throttle_origin = Instant::now();
         let proxy = TerminalEventProxy {
@@ -1144,6 +1174,7 @@ impl TerminalBackend {
             next_wakeup_forward_ms: Arc::new(AtomicU64::new(0)),
             next_repaint_forward_ms: Arc::new(AtomicU64::new(0)),
             next_title_forward_ms: Arc::new(AtomicU64::new(0)),
+            preserve_titles: settings.check_input_mode,
         };
         let repaint_controller = proxy.repaint_controller.clone();
         let term = Term::new(
@@ -1160,6 +1191,8 @@ impl TerminalBackend {
         let _pty_thread = event_loop.spawn();
 
         Ok(Self {
+            #[cfg(unix)]
+            startup_tty,
             id,
             term,
             notifier,
@@ -1395,6 +1428,8 @@ impl Drop for GuiTerminalHost {
 
 /// Backend settings needed to spawn a terminal child process.
 struct BackendSettings {
+    /// Watch termios until a new NMK terminal takes control of its input.
+    check_input_mode: bool,
     /// Program to execute inside the PTY.
     shell: String,
     /// Arguments passed to the program.
@@ -1469,6 +1504,7 @@ impl GuiTerminalHost {
             runtime_handle,
             event_sink,
             workspace.session_id.as_deref(),
+            None,
         )
     }
 
@@ -1493,10 +1529,12 @@ impl GuiTerminalHost {
             runtime_handle,
             event_sink,
             None,
+            None,
         )
     }
 
-    fn spawn_with_agent_session(
+    /// Launch a terminal with optional NMK role and process credentials. Example: resumed K keeps its own thread.
+    pub(super) fn spawn_with_agent_session(
         egui_ctx: &egui::Context,
         workspace: &TerminalWorkspaceMetadata,
         kind: TerminalSurfaceKind,
@@ -1507,6 +1545,7 @@ impl GuiTerminalHost {
         runtime_handle: Handle,
         event_sink: TerminalRuntimeEventSink,
         agent_session_id: Option<&str>,
+        node: Option<(&str, HashMap<String, String>)>,
     ) -> Result<Self> {
         let id = TERMINAL_ID.fetch_add(1, Ordering::Relaxed);
         let (event_tx, pty_events) = unbounded_channel();
@@ -1519,8 +1558,70 @@ impl GuiTerminalHost {
             session_id: workspace.session_id.clone(),
         }));
         let shell = terminal_command(workspace, kind);
-        let args = terminal_args(workspace, kind, id, agent_launch, agent_session_id);
-        let env = terminal_env(workspace, kind, network_settings);
+        let mut args = terminal_args(workspace, kind, id, agent_launch, agent_session_id)?;
+        let mut env = terminal_env(workspace, kind, network_settings);
+        let check_input_mode = node.is_some();
+        if let Some((role_prompt, node_env)) = node {
+            env.extend(node_env);
+            // Only the instance-owned registration hook binds this node. A globally installed
+            // hook might belong to an older gsdv release, including during isolated runs.
+            env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
+            match workspace.agent_kind {
+                AgentKind::Codex => {
+                    // The daemon belongs to the user's other Codex sessions. An embedded
+                    // server inherits this node's socket, capability, and working directory.
+                    args.splice(0..0, ["--no-daemon".to_owned()]);
+                    if agent_session_id.is_none() {
+                        args.splice(
+                            0..0,
+                            [
+                                "-C".into(),
+                                terminal_working_directory(workspace, kind)
+                                    .display()
+                                    .to_string(),
+                            ],
+                        );
+                    }
+                    args.extend([
+                        "-c".to_owned(),
+                        format!(
+                            "developer_instructions={}",
+                            serde_json::to_string(role_prompt)?
+                        ),
+                        "-c".to_owned(),
+                        r#"tui.terminal_title=["run-state"]"#.to_owned(),
+                    ]);
+                    // SessionStart is delayed until the first model turn in Codex. Its native
+                    // local shell receives CODEX_THREAD_ID at startup, even on an idle thread.
+                    args.extend(["--".into(), r#"! "$GSDV_BIN" nmk connect"#.into()]);
+                }
+                AgentKind::Claude => {
+                    let exe = std::env::current_exe()?;
+                    let hook = format!(
+                        "{} agent-status-hook --nmk",
+                        crate::shell_quote(&crate::agent_hook_shell_path(&exe))
+                    );
+
+                    let hook = serde_json::json!([{"hooks":[{"type":"command","command":hook}]}]);
+                    let settings = serde_json::json!({
+                        "hooks": {
+                            "SessionStart": hook,
+                            "UserPromptSubmit": hook,
+                            "PreToolUse": hook,
+                            "Stop": hook,
+                            "SessionEnd": hook,
+                        }
+                    });
+                    args.extend([
+                        "--settings".into(),
+                        settings.to_string(),
+                        "--append-system-prompt".to_owned(),
+                        role_prompt.to_owned(),
+                    ])
+                }
+            }
+        }
+
         let working_directory = terminal_working_directory(workspace, kind);
         let launch_command = command_display(&shell, &args);
         let initial_history = (kind == TerminalSurfaceKind::Workspace)
@@ -1535,6 +1636,7 @@ impl GuiTerminalHost {
             egui_ctx.clone(),
             event_tx,
             BackendSettings {
+                check_input_mode,
                 shell,
                 args,
                 working_directory: Some(working_directory),
@@ -1543,8 +1645,35 @@ impl GuiTerminalHost {
                 tui_output_tx: tui_output_tx.clone(),
                 initial_history,
             },
-            &env,
+            env,
         )?;
+        // A child may flush canonical input when it first enters raw mode, even after PTY creation.
+        // Probe only at startup and use a weak file reference so closing a node cancels the probe.
+        #[cfg(unix)]
+        if let Some(tty) = &backend.startup_tty {
+            let tty = Arc::downgrade(tty);
+            let state = Arc::downgrade(&runtime_state);
+            let ready = event_sink.clone();
+            runtime_handle.spawn(async move {
+                while let Some(file) = tty.upgrade() {
+                    if node_tty_ready(&file) {
+                        ready(TerminalRuntimeEvent {
+                            id,
+                            kind: TerminalRuntimeEventKind::StateChanged,
+                        });
+                        return;
+                    }
+                    if state
+                        .upgrade()
+                        .is_none_or(|state| state.lock().is_ok_and(|s| s.exited_status.is_some()))
+                    {
+                        return;
+                    }
+                    drop(file);
+                    tokio::time::sleep(Duration::from_millis(12)).await;
+                }
+            });
+        }
         spawn_terminal_runtime_drainer(
             runtime_handle,
             TerminalRuntimeDrainer {
@@ -1579,6 +1708,7 @@ impl GuiTerminalHost {
             remote_output_tx,
             session_metadata,
             remote_session: None,
+            startup_input: Vec::new(),
             ime_state: TerminalImeState::default(),
             font: FontId::monospace(14.0),
         })
@@ -1611,6 +1741,7 @@ impl GuiTerminalHost {
             egui_ctx.clone(),
             event_tx,
             BackendSettings {
+                check_input_mode: false,
                 shell: "hx".to_string(),
                 args,
                 working_directory: Some(spec.workdir.clone()),
@@ -1619,7 +1750,7 @@ impl GuiTerminalHost {
                 tui_output_tx: tui_output_tx.clone(),
                 initial_history: None,
             },
-            &terminal_env(workspace, TerminalSurfaceKind::Helix, network_settings),
+            terminal_env(workspace, TerminalSurfaceKind::Helix, network_settings),
         )?;
         spawn_terminal_runtime_drainer(
             runtime_handle,
@@ -1655,6 +1786,7 @@ impl GuiTerminalHost {
             remote_output_tx,
             session_metadata,
             remote_session: None,
+            startup_input: Vec::new(),
             ime_state: TerminalImeState::default(),
             font: FontId::monospace(14.0),
         })
@@ -1721,6 +1853,11 @@ impl GuiTerminalHost {
             theme_mode: self.runtime_theme_mode.clone(),
             output_rx: self.remote_output_tx.subscribe(),
         }
+    }
+
+    /// Read keyboard flags directly for a native key, e.g. Up on a DECCKM screen uses SS3.
+    pub fn tui_key_modes(&self) -> termframe::input::KeyModes {
+        termframe::input::KeyModes::from_term_mode(*self.backend.term.lock().mode())
     }
 
     /// 返回本机字符界面使用的 terminal 输出源。
@@ -2116,8 +2253,30 @@ impl GuiTerminalHost {
         false
     }
 
+    /// Release startup input once the native CLI owns its line discipline. Example: Enter + first text in one batch.
+    pub(super) fn flush_node_input(&mut self) -> bool {
+        #[cfg(unix)]
+        if let Some(file) = &self.backend.startup_tty {
+            if !node_tty_ready(file) {
+                return false;
+            }
+            self.backend.startup_tty = None;
+        }
+        for input in std::mem::take(&mut self.startup_input) {
+            match input {
+                NodeTerminalInput::Bytes(bytes) => self.backend.write_bytes(bytes),
+                NodeTerminalInput::Paste(text) => self.paste_text(&text),
+            }
+        }
+        true
+    }
     pub fn paste_text(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        if !self.flush_node_input() {
+            self.startup_input
+                .push(NodeTerminalInput::Paste(text.to_owned()));
             return;
         }
         if self.terminal_mode().contains(TermMode::BRACKETED_PASTE) {
@@ -2241,6 +2400,11 @@ impl GuiTerminalHost {
 
     pub fn write_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
+            return;
+        }
+        if !self.flush_node_input() {
+            self.startup_input
+                .push(NodeTerminalInput::Bytes(bytes.to_vec()));
             return;
         }
         self.backend.write_bytes(bytes.to_vec());
@@ -5406,6 +5570,18 @@ impl TerminalHost for GuiTerminalHost {
     }
 }
 
+impl GuiTerminalHost {
+    /// Read the provider's OSC run-state on StateChanged. Example: Thinking -> true.
+    pub(super) fn codex_nmk_turn_running(&self) -> bool {
+        self.runtime_state.lock().ok().is_some_and(|state| {
+            matches!(
+                state.terminal_title.as_deref(),
+                Some("Starting" | "Working" | "Thinking" | "Waiting")
+            )
+        })
+    }
+}
+
 fn terminal_command(workspace: &TerminalWorkspaceMetadata, kind: TerminalSurfaceKind) -> String {
     match kind {
         TerminalSurfaceKind::Agent => workspace.agent_kind.command().to_string(),
@@ -5435,18 +5611,18 @@ fn non_empty_os_string(value: Option<OsString>) -> Option<OsString> {
     value.filter(|value| !value.as_os_str().is_empty())
 }
 
+/// Builds PTY command arguments. Example: Claude provider `work` -> `--settings …/work.json`.
 fn terminal_args(
     workspace: &TerminalWorkspaceMetadata,
     kind: TerminalSurfaceKind,
     _id: u64,
     agent_launch: &AgentLaunchConfig,
     agent_session_id: Option<&str>,
-) -> Vec<String> {
+) -> Result<Vec<String>> {
     match kind {
         TerminalSurfaceKind::Agent => {
-            let mut args = Vec::new();
             let resume_cwd = terminal_working_directory(workspace, kind);
-            args.extend(agent_launch.args_for(
+            let mut args = agent_launch.args_for(
                 workspace.agent_kind,
                 agent_session_id,
                 workspace.agent_model.as_deref(),
@@ -5454,11 +5630,16 @@ fn terminal_args(
                 workspace.agent_effort.as_deref(),
                 workspace.agent_fast_mode,
                 Some(resume_cwd.as_path()),
-            ));
-            args
+            );
+            if workspace.agent_kind == AgentKind::Claude
+                && let Some(provider) = workspace.agent_model_provider.as_deref()
+            {
+                let settings = super::claude_provider::settings_arg(provider)?;
+                args.extend(["--settings".to_owned(), settings]);
+            }
+            Ok(args)
         }
-        TerminalSurfaceKind::Workspace => Vec::new(),
-        TerminalSurfaceKind::Helix => Vec::new(),
+        TerminalSurfaceKind::Workspace | TerminalSurfaceKind::Helix => Ok(Vec::new()),
     }
 }
 
@@ -5523,38 +5704,26 @@ fn terminal_env(
     env
 }
 
+/// Detect when the interactive CLI has entered character mode, e.g. Codex disables canonical input and echo.
+#[cfg(unix)]
+fn node_tty_ready(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // tcgetattr initializes the termios buffer on success; an unusable descriptor cannot become ready.
+    unsafe {
+        libc::tcgetattr(file.as_raw_fd(), attributes.as_mut_ptr()) != 0
+            || attributes.assume_init().c_lflag & (libc::ICANON | libc::ECHO) == 0
+    }
+}
+
 fn spawn_backend_with_env(
     id: u64,
     egui_ctx: egui::Context,
     event_tx: UnboundedSender<(u64, PtyEvent)>,
     settings: BackendSettings,
-    env: &HashMap<String, String>,
+    env: HashMap<String, String>,
 ) -> Result<TerminalBackend> {
-    if env.is_empty() {
-        return TerminalBackend::new(id, egui_ctx, event_tx, settings);
-    }
-    let _guard = TERMINAL_SPAWN_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let previous = env
-        .keys()
-        .map(|key| (key.clone(), std::env::var_os(key)))
-        .collect::<Vec<(String, Option<OsString>)>>();
-    for (key, value) in env {
-        unsafe {
-            std::env::set_var(key, value);
-        }
-    }
-    let result = TerminalBackend::new(id, egui_ctx, event_tx, settings);
-    for (key, value) in previous {
-        unsafe {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-    result
+    TerminalBackend::new(id, egui_ctx, event_tx, settings, env)
 }
 
 fn helix_args(spec: &HelixLaunchSpec) -> Vec<String> {

@@ -38,7 +38,7 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         events.push(AppEvent::PomodoroInputDetected);
     }
 
-    if request.input_layer.is_none() {
+    if request.input_layer.is_none() && !request.nmk_mode {
         // 同一帧可能包含多次侧键和文字输入。逐个读取按下事件，保留侧键顺序和本帧键盘输入。
         for event in &request.input.events {
             if let egui::Event::PointerButton {
@@ -289,6 +289,34 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
                 InputRuntimeKeyboardAction::SuppressTerminalInput
             }
         };
+    }
+    if request.nmk_mode {
+        // NMK fields and the selected chat receive native editing keys. Global shell commands still work.
+        return read_ui_command(
+            input,
+            false,
+            false,
+            false,
+            false,
+            false,
+            request.app_fullscreen,
+        )
+        .or_else(|| read_workspace_command(input, false))
+        .filter(|command| {
+            matches!(
+                command,
+                UiCommand::OpenHelp
+                    | UiCommand::OpenSettings
+                    | UiCommand::CaptureScreenshot
+                    | UiCommand::AddWorkspace
+                    | UiCommand::SwitchActiveWorkspace
+                    | UiCommand::SwitchInactiveWorkspace
+                    | UiCommand::ToggleNotifications
+                    | UiCommand::ToggleWorkspaceTerminal
+            )
+        })
+        .map(InputRuntimeKeyboardAction::Command)
+        .unwrap_or(InputRuntimeKeyboardAction::None);
     }
     if matches!(request.route, Route::Workspace)
         && matches!(request.center_mode, CenterMode::Editor)

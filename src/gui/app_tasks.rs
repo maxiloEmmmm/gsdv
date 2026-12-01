@@ -760,6 +760,16 @@ impl GsdvGuiApp {
         key: TerminalSpawnKey,
         workspace: TerminalWorkspaceMetadata,
     ) {
+        // NMK agents start through their provider runtime when opened. Route restores and
+        // deferred work must not start a hidden legacy Agent for this workspace.
+        if key.kind == TerminalSurfaceKind::Agent
+            && self
+                .workspaces
+                .get(key.index)
+                .is_some_and(|ws| ws.nmk.enabled)
+        {
+            return;
+        }
         if !self.pending_terminal_spawns.insert(key.clone()) {
             return;
         }
@@ -1591,6 +1601,7 @@ async fn run_external_hook_server(
         let listener = UnixListener::bind(&endpoint)?;
         std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
         hook::hook_info(format_args!("server listen endpoint={endpoint}"));
+        let _ = tx.send(AppEvent::NmkSocketReady);
         loop {
             let (mut stream, _) = listener.accept().await?;
             if !hook::peer_is_same_user(&stream) {
@@ -1622,6 +1633,16 @@ async fn run_external_hook_server(
                     return;
                 }
                 match hook::parse_hook_payload(&payload) {
+                    Ok(event) if event.key == crate::gui::nmk_socket::KEY => {
+                        crate::gui::nmk_socket::serve(stream, &event.data, |request, reply| {
+                            if tx.send(AppEvent::NmkRequest(request, reply)).is_err() {
+                                return false;
+                            }
+                            repaint_controller.request_repaint(&repaint_ctx);
+                            true
+                        })
+                        .await;
+                    }
                     Ok(event) if event.key == crate::gui::panel::client::PANEL_KEY => {
                         // 面板长连接：之后连续读取帧，按批投递。
                         serve_panel_stream(stream, &event.data, tx).await;
