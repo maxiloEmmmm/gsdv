@@ -112,6 +112,8 @@ pub struct ClickSelect {
     pub trigger: Modifier,
     /// 邻居度数（`degree`，0 = 只选自己）。
     pub degree: u32,
+    /// 有选中时其余元素画成 inactive（`unselectedState`）。
+    pub unselected: bool,
 }
 
 /// `hover-activate` 选项。
@@ -170,6 +172,7 @@ impl Behaviors {
                 multiple: false,
                 trigger: Modifier::Shift,
                 degree: 0,
+                unselected: false,
             }),
             hover_activate: Some(HoverActivate {
                 degree: 1,

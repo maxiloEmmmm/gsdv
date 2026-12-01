@@ -51,6 +51,8 @@ pub struct GpuDiagram {
     pub state: Arc<ElemState>,
     /// 后台编译次数（探针、关卡看）。
     pub builds: u64,
+    /// unselected 用 inactive 外观（click-select 的 `unselectedState`；改了要 [`GpuDiagram::invalidate`]）。
+    pub dim_unselected: bool,
 }
 
 impl GpuDiagram {
@@ -67,6 +69,7 @@ impl GpuDiagram {
             frame: 0,
             state: Arc::new(ElemState::default()),
             builds: 0,
+            dim_unselected: false,
         }
     }
 
@@ -178,6 +181,7 @@ impl GpuDiagram {
         }
         let (tx, rx) = mpsc::channel();
         let gpu = self.gpu.clone();
+        let dim = self.dim_unselected;
         let ctx = ctx.clone();
         let scale = f32::from_bits(key.scale);
         self.builds += 1;
@@ -185,7 +189,7 @@ impl GpuDiagram {
         std::thread::spawn(move || {
             let dark = is_dark(&style, &geom);
             let data = compile(&ctx, &geom, &style, scale);
-            let scene = GpuScene::upload(&gpu, data, &slot_styles(dark, scale));
+            let scene = GpuScene::upload(&gpu, data, &slot_styles(dark, scale, dim));
             if tx.send(scene).is_ok() {
                 ctx.request_repaint();
             }
@@ -203,7 +207,11 @@ impl GpuDiagram {
     ) -> Arc<GpuScene> {
         let dark = is_dark(style, geom);
         let data = compile(ctx, geom, style, zoom);
-        let scene = Arc::new(GpuScene::upload(&self.gpu, data, &slot_styles(dark, zoom)));
+        let scene = Arc::new(GpuScene::upload(
+            &self.gpu,
+            data,
+            &slot_styles(dark, zoom, self.dim_unselected),
+        ));
         self.current = Some(scene.clone());
         self.current_key = Some(Key {
             geom: Arc::as_ptr(geom) as usize,

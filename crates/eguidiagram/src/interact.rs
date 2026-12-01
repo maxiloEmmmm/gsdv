@@ -33,6 +33,8 @@ pub struct GraphIndex {
     adj: HashMap<Elem, Vec<Elem>>,
     /// 树节点可折叠（有出边的节点；G6 树图）。
     pub trees: bool,
+    /// 已折叠的树节点（宿主标记：后代藏起来了、没有出边，仍可展开）。
+    pub folded: Vec<usize>,
     /// 命中网格：格子 → 元素。
     grid: HashMap<(i32, i32), Vec<Elem>>,
 }
@@ -330,6 +332,7 @@ impl Topology for GraphIndex {
     fn collapsible(&self, e: Elem) -> bool {
         match e {
             Elem::Combo(_) => true,
+            Elem::Node(i) if self.folded.contains(&i) => true,
             Elem::Node(i) => {
                 self.trees
                     && self
@@ -407,12 +410,14 @@ impl Look {
 /// 状态外观表：`[元素类][状态]`，元素类 = 节点、边、combo、其他；状态 = active、inactive、selected、unselected。
 /// 取自 G6 主题的状态样式（`themes/base.ts`）；光晕画不出来，active 用强调色描边表示。
 ///
-/// - 节点：selected 线宽 4、描边 = 墨色；active 强调色、线宽 3；inactive × 0.25。
+/// - 节点：selected 线宽 4、描边 = 墨色；active 墨色、线宽 2（强调色在蓝色节点上看不出来）；inactive × 0.25。
 /// - 边：selected 线宽 3；active 强调色、线宽 2.5；inactive 描边 × 0.08、标签 × 0.25。
 /// - combo：selected 线宽 4；active 强调色、线宽 2；inactive × 0.65。其他同节点。
 ///
-/// 示例：`looks(false)[0][2].width` -> `Some(4.0)`。
-pub fn looks(dark: bool) -> [[Look; 4]; 4] {
+/// `dim_unselected`（click-select 的 `unselectedState`）：unselected 用 inactive 的外观。
+///
+/// 示例：`looks(false, false)[0][2].width` -> `Some(4.0)`。
+pub fn looks(dark: bool, dim_unselected: bool) -> [[Look; 4]; 4] {
     let ink = if dark { Color32::WHITE } else { Color32::BLACK };
     let accent = Color32::from_rgb(0x17, 0x83, 0xFF);
     let l = |fill_k, stroke_k, stroke, width| Look {
@@ -423,7 +428,7 @@ pub fn looks(dark: bool) -> [[Look; 4]; 4] {
     };
     let id = Look::IDENTITY;
     let node = [
-        l(1.0, 1.0, Some(accent), Some(3.0)),
+        l(1.0, 1.0, Some(ink), Some(2.0)),
         l(0.25, 0.25, None, None),
         l(1.0, 1.0, Some(ink), Some(4.0)),
         id,
@@ -440,7 +445,13 @@ pub fn looks(dark: bool) -> [[Look; 4]; 4] {
         l(1.0, 1.0, None, Some(4.0)),
         id,
     ];
-    [node, edge, combo, node]
+    let mut t = [node, edge, combo, node];
+    if dim_unselected {
+        for row in &mut t {
+            row[3] = row[1];
+        }
+    }
+    t
 }
 
 /// 元素类下标（[`looks`] 的第一维）。示例：`Edge(_)` -> `1`。
@@ -489,7 +500,8 @@ pub fn restyle(s: &mut Shape, look: &Look, scale: f32) {
         }
         Shape::Path(p) => {
             p.fill = k(p.fill, look.fill_k);
-            if p.stroke.width > 0.0 {
+            // 没有描边的节点轮廓（G6 默认 lineWidth 0）：线宽覆盖时也要画出描边。
+            if p.stroke.width > 0.0 || (p.closed && look.width.is_some() && look.stroke.is_some()) {
                 p.stroke.width = width(p.stroke.width);
                 if let ColorMode::Solid(c) = p.stroke.color {
                     p.stroke.color = ColorMode::Solid(look.stroke.unwrap_or(k(c, look.stroke_k)));

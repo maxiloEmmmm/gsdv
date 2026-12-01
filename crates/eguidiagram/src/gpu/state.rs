@@ -102,9 +102,11 @@ fn slot(st: [StateStyle; 4]) -> SlotStyle {
 /// 交互外观（[`crate::interact::looks`]，CPU 降级路径用同一份）→ GPU 状态样式；`scale` 是场景档位
 /// （线宽覆盖按档位空间写，着色器再随视图缩放）。拖动槽：样式同节点，`zoom = 2`（平移整个元素）。
 ///
-/// 示例：`slot_styles(false, 1.0)[SLOT_NODE].st[2].width` -> `4.0`。
-pub fn slot_styles(dark: bool, scale: f32) -> [SlotStyle; SLOTS] {
-    let table = crate::interact::looks(dark);
+/// `dim_unselected` 同 [`crate::interact::looks`]。
+///
+/// 示例：`slot_styles(false, 1.0, false)[SLOT_NODE].st[2].width` -> `4.0`。
+pub fn slot_styles(dark: bool, scale: f32, dim_unselected: bool) -> [SlotStyle; SLOTS] {
+    let table = crate::interact::looks(dark, dim_unselected);
     let conv = |row: &[crate::interact::Look; 4]| {
         slot(row.map(|l| style(l.fill_k, l.stroke_k, l.stroke, l.width.map(|w| w * scale))))
     };

@@ -101,6 +101,7 @@ pub fn interaction(src: &str) -> Interaction {
                         trigger: modifier(m.and_then(|m| m.get("trigger")))
                             .unwrap_or(Modifier::Shift),
                         degree: num("degree").unwrap_or(0.0).clamp(0.0, 8.0) as u32,
+                        unselected: has("unselectedState"),
                     });
                 }
                 "hover-activate" => {

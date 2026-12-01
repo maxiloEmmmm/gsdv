@@ -646,6 +646,20 @@ fn fold_trees(g: &mut Graph<'_, '_>, combo_index: &HashMap<String, usize>, overr
             hidden[x] = true;
             stack.extend(children[x].iter().copied());
         }
+        // 折叠标记（有意偏离：G6 默认不画）：节点中间 "+后代数"，否则看不出哪里还有被收起的子树。
+        let count = seen.iter().filter(|s| **s).count() - 1;
+        if count > 0 && g.nodes[f].icon.is_none() {
+            g.nodes[f].icon = Some(NetLabel {
+                text: format!("+{count}"),
+                placement: Placement::Center,
+                offset: (0.0, 0.0),
+                font_size: 10.0,
+                bold: true,
+                color: Some(vizshape::style::Rgb(255, 255, 255)),
+                background: false,
+                wrap: None,
+            });
+        }
     }
     let mut remap = vec![usize::MAX; n];
     let mut k = 0;

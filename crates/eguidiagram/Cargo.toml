@@ -56,3 +56,7 @@ required-features = ["demo"]
 [[example]]
 name = "gpu_parity"
 required-features = ["gpu", "offscreen"]
+
+[[example]]
+name = "graph_probe"
+required-features = ["gpu", "offscreen"]

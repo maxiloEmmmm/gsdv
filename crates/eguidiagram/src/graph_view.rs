@@ -44,6 +44,8 @@ pub struct GraphView {
     pub plugins: Plugins,
     /// 树节点可折叠（G6 树图）。
     pub trees: bool,
+    /// 宿主标记的已折叠树节点（下标；换几何时一起换），双击可展开。
+    pub folded: Vec<usize>,
     /// 命中索引（按几何的 `Arc` 地址缓存）。
     index: Option<(usize, Arc<GraphIndex>)>,
     /// 交互状态的修订号（变了就重建 GPU 状态）。
@@ -83,7 +85,9 @@ impl GraphView {
         match &self.index {
             Some((k, ix)) if *k == key => ix.clone(),
             _ => {
-                let ix = Arc::new(GraphIndex::of(geom, self.trees));
+                let mut ix = GraphIndex::of(geom, self.trees);
+                ix.folded = self.folded.clone();
+                let ix = Arc::new(ix);
                 self.index = Some((key, ix.clone()));
                 ix
             }
@@ -164,7 +168,10 @@ pub fn show_graph(
         out: Vec::new(),
         thumb: &mut gv.thumb,
         pointer: None,
-        looks: looks(dark),
+        looks: looks(
+            dark,
+            gv.behaviors.click_select.is_some_and(|c| c.unselected),
+        ),
         #[cfg(feature = "gpu")]
         gpu: gv.gpu.as_mut(),
         #[cfg(feature = "gpu")]

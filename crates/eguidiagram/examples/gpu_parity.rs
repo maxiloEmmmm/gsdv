@@ -117,7 +117,7 @@ fn run_one(
     let cpu = off.render(geom, style, PAD);
     let t = Instant::now();
     let data = compile(&off.ctx, geom, style, 1.0);
-    let scene = GpuScene::upload(gpu, data, &slot_styles(false, 1.0));
+    let scene = GpuScene::upload(gpu, data, &slot_styles(false, 1.0, false));
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
     let size = [cpu.width as f32 / off.scale, cpu.height as f32 / off.scale];
     let (w, h, rgba) = offscreen::render(
