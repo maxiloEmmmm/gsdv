@@ -215,6 +215,8 @@ fn install_chart_skill_writes_guide_and_schema_next_to_skill() {
         "layout.md",
         "relations.md",
         "diagrams.md",
+        "graphs.md",
+        "g6.schema.json",
     ] {
         assert!(skill_dir.join(reference).is_file(), "{reference}");
     }

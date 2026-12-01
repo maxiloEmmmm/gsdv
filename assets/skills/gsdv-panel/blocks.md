@@ -46,7 +46,7 @@ Blocks (`id` needed for anything you update later):
 
 | type | fields |
 |---|---|
-| `md` | `text` or `file` — any Markdown, including ```` ```chart ```` and ```` ```mermaid ```` blocks (inline source; `file=` inside them is not resolved in panels; large diagrams are browsable) |
+| `md` | `text` or `file` — any Markdown, including ```` ```chart ````, ```` ```mermaid ```` and ```` ```g6 ```` blocks (inline source; `file=` inside them is not resolved in panels; large diagrams are browsable, g6 graphs interactive) |
 | `chart` | `spec` (G2 spec, same as ```` ```chart ````), `data`, `window` (keep last N rows), `height` (rows, or px when > 40 = px / 16 rows; default 12 rows; the GUI draws a row as 24 pt) |
 | `progress` | `value` (0–1, or with `max`; `null` = indeterminate), `label` |
 | `stat` | `value`, `label`, `delta`, `tone`: good / bad / neutral |

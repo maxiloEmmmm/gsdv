@@ -107,6 +107,10 @@ const BUNDLED_SKILLS: [BundledSkill; 4] = [
                 "diagrams.md",
                 include_str!("../../assets/skills/gsdv-chart/diagrams.md"),
             ),
+            (
+                "graphs.md",
+                include_str!("../../assets/skills/gsdv-chart/graphs.md"),
+            ),
             // 完整作图指南与 spec 的 JSON Schema：仓库里的唯一来源，安装时放到 skill 旁边。
             (
                 "chart-authoring.md",
@@ -115,6 +119,10 @@ const BUNDLED_SKILLS: [BundledSkill; 4] = [
             (
                 "spec.schema.json",
                 include_str!("../../crates/termchart/schema/spec.schema.json"),
+            ),
+            (
+                "g6.schema.json",
+                include_str!("../../crates/g6/schema/options.schema.json"),
             ),
         ],
     },

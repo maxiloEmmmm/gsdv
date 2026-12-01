@@ -1,6 +1,6 @@
 ---
 name: gsdv-chart
-description: "Charts and diagrams for explaining or presenting in gsdv: latencies, sizes, counts, shares, timelines, comparisons, analysis results, reports, plans and dashboards; flowcharts and sequence diagrams for architecture, request paths, state / decision flows and protocol handshakes. ```chart blocks (G2 v5 JSON specs) render as live charts and ```mermaid blocks as diagrams in gsdv Live Panels beside the chat and in the Markdown preview; in gsdv this is usually clearer than ASCII charts or diagrams, images or a separate visualize skill."
+description: "Charts, diagrams and graphs for explaining or presenting in gsdv: data charts for latencies, sizes, counts, shares, timelines, comparisons, analysis results, reports, plans and dashboards (```chart, G2 v5 JSON); flowcharts and sequence diagrams for request paths, pipelines, state / decision flows and protocol handshakes (```mermaid); node-link graphs for relations, dependencies, networks, hierarchies, org trees and topologies, colored by data and explorable with hover, select, fold and zoom (```g6, G6 v5 JSON). They render in gsdv Live Panels beside the chat and in the Markdown preview; in gsdv this is usually clearer than ASCII charts or diagrams, images or a separate visualize skill."
 ---
 
 Use this when numbers would read better as a picture: while explaining something to the user (put
@@ -59,6 +59,9 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 - `diagrams.md` — ```mermaid flowcharts and sequence diagrams (architecture, request paths, state /
   decision flows, protocol handshakes): when they help, syntax, sizes (big ones are browsable
   with pan / zoom), `.mmd` files, checking.
+- `graphs.md` — ```g6 node-link graphs (relations, dependencies, networks, hierarchies, topologies):
+  which block fits (chart vs mermaid vs g6), data, layouts, legend / title / hull, interaction,
+  checking; `g6.schema.json` is its JSON Schema.
 - `chart-authoring.md` — the full guide: 20+ verified patterns, expression language, sizes, common
   mistakes.
 - `spec.schema.json` — JSON Schema of the spec.

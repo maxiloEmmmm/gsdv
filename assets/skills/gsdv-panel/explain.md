@@ -15,6 +15,7 @@ panel's strength is mixing block types, each carrying the part it shows best:
 | who talks to / depends on whom, without a direction or order | `chart` with `forceGraph` |
 | architecture, request path, state / decision flow with arrows | `md` with a ```` ```mermaid ```` flowchart |
 | a protocol handshake or call sequence between parties | `md` with a ```` ```mermaid ```` sequence diagram |
+| dependencies, a network, an org / module tree, clusters (relations without a fixed order) | `md` with a ```` ```g6 ```` graph (gsdv-chart's `graphs.md`) |
 | how strongly each pair is linked: co-changes, traffic between teams | `chart` with `chord` |
 
 The relation specs (verified in a ~55-column TUI panel and the GUI) are in gsdv-chart's

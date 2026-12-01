@@ -1,0 +1,124 @@
+# Graphs: ```g6 node-link diagrams (relations, networks, hierarchies, topologies)
+
+gsdv renders a fenced block whose info string is `g6` as an interactive node-link graph, in the
+Markdown preview (TUI and GUI) and inside Live Panel `md` blocks. The block holds one AntV G6 v5
+options object as strict JSON; callbacks are expressions, as in ```chart blocks.
+
+## Which block fits
+
+| What the picture says | Block |
+|---|---|
+| amounts: sizes, counts, trends, shares, distributions | ```chart (G2) |
+| a flow with a direction or an order: request path, pipeline, decision / state flow, handshake | ```mermaid (`flowchart`, `sequenceDiagram`) |
+| relations: who depends on / talks to / owns whom; a network, a hierarchy or org tree, a topology, clusters; data-driven node colors and sizes; more nodes than you would hand-place | ```g6 |
+
+Mermaid is quick to write by hand for a dozen boxes in an order. G6 takes the data (nodes, edges,
+groups) and lays it out (force, tree, radial, grid, …), colors it by a data field and lets the
+reader explore it: hover highlights neighbours, click selects, double-click folds a group or
+subtree, the view pans and zooms. A chart's `forceGraph` / `tree` marks (see `relations.md`) are
+data views inside a chart; a ```g6 block is a standalone graph with groups, layouts and interaction.
+
+## Example
+
+````markdown
+```g6
+{
+  "data": {
+    "nodes": [
+      {"id": "gateway", "data": {"team": "edge"}},
+      {"id": "auth", "data": {"team": "core"}},
+      {"id": "orders", "data": {"team": "core"}},
+      {"id": "billing", "data": {"team": "payments"}},
+      {"id": "ledger", "data": {"team": "payments"}}
+    ],
+    "edges": [
+      {"source": "gateway", "target": "auth"},
+      {"source": "gateway", "target": "orders"},
+      {"source": "orders", "target": "billing"},
+      {"source": "billing", "target": "ledger"}
+    ]
+  },
+  "node": {
+    "style": {"labelText": {"expr": "d.id"}, "size": 28},
+    "palette": {"field": "team"}
+  },
+  "edge": {"style": {"endArrow": true}},
+  "layout": {"type": "dagre", "rankdir": "LR", "nodesep": 24, "ranksep": 48},
+  "plugins": [{"type": "legend"}]
+}
+```
+````
+
+- `data.nodes` need a unique `id`; `data.edges` need `source` / `target` ids; `data.combos` are
+  groups (a node joins one with `"combo": "id"`; combos nest the same way). A tree can be given
+  as `{"id": …, "children": [ … ]}` instead of nodes / edges.
+- Per-element fields go in `data` (anything you want to color, size or label by); per-element
+  looks in `style`. `node.style` / `edge.style` / `combo.style` apply to all elements and may be
+  expressions: `{"expr": "d.data.load > 0.8 ? '#dc2626' : '#2563eb'"}` (`d` = the element,
+  `i` = its index).
+- Common styles: `size` (number or `[w, h]`), `fill`, `stroke`, `lineWidth`, `labelText`,
+  `labelPlacement` (`bottom` default, `center`, `right`, …), `labelFontSize`; edges
+  `endArrow`, `lineDash`, `labelText`. Node `type`: `circle` (default), `rect` (with `radius`),
+  `ellipse`, `diamond`, `triangle`, `star`, `hexagon`, `donut`. Edge `type`: `line` (default),
+  `polyline` (with `router: {"type": "orth"}` for right angles), `cubic`, `cubic-horizontal`,
+  `cubic-vertical`, `quadratic`, `cubic-radial`.
+- `palette: {"field": "team"}` colors nodes (or edges) by a data field; `"type": "value"` maps a
+  number onto a color ramp.
+
+## Layouts
+
+| Shape of the data | `layout.type` |
+|---|---|
+| layered dependencies, call graphs, DAGs | `dagre` / `antv-dagre` (`rankdir` `TB` / `LR`, `nodesep`, `ranksep`) |
+| a tree: org chart, file tree, taxonomy | `compact-box`, `dendrogram`, `indented`, `mindmap` (`direction` `LR` / `TB` / `H` …); `fishbone` for cause → effect |
+| an unordered network, clusters, communities | `force`, `d3-force`, `fruchterman`, `force-atlas2` |
+| centrality around one node | `radial` (`focusNode`, `unitRadius`), `concentric` (`sortBy`) |
+| a ring or a plain grid | `circular`, `grid` |
+| groups (combos) laid out inside and between | `combo-combined` |
+| a process snaking across rows | `snake` |
+
+Without a layout, nodes use their `style.x` / `style.y`, or a grid. Force layouts are seeded, so
+the same data draws the same picture. An array runs layouts in order (`[{"type": "mds"},
+{"type": "force"}]`).
+
+## Plugins and behaviors
+
+- Drawn into the picture: `{"type": "title", "title": "…", "subtitle": "…"}`;
+  `{"type": "legend", "nodeField": "team"}` (categories of a data field with their colors; without
+  a field it follows the palette's `field`; `position` `bottom` / `top` / `left` / `right`);
+  `{"type": "hull", "members": ["a", "b"], "labelText": "core", "fill": "#2563eb"}` (a soft
+  outline around a set of nodes).
+- Interactive: `minimap`, `tooltip` (hovered element's label), `grid-line`, `watermark`.
+- `behaviors` choose the interaction. Without it the graph is browsable: drag the canvas, zoom,
+  click to select, hover to highlight neighbours, double-click a combo or tree node to fold /
+  unfold it. Listing `behaviors` replaces that set: `drag-canvas`, `zoom-canvas`, `scroll-canvas`,
+  `drag-element` / `drag-element-force`, `click-select` (`multiple`, `degree`),
+  `hover-activate` (`degree`), `collapse-expand`, `focus-element`, `brush-select`, `lasso-select`.
+- In the TUI: click selects, a second click on the same cell folds, the pointer highlights; with
+  the graph focused Tab / Shift+Tab walk the nodes, Space selects, `c` folds, Esc clears and
+  leaves. Elements are not dragged in a terminal.
+
+## Size and readability
+
+- `width` / `height` (px) are the layout viewport (default 640×480); the figure itself is cropped
+  to the content. A large graph fits the width first and stays browsable in place (pan, zoom,
+  minimap), like big diagrams; size alone is no reason to split one.
+- Short labels read well in a ~55-column panel; long ones are better as `tooltip` text or in
+  `data` with a `legend`.
+- `collapsed: true` on a combo (or `style.collapsed` on a tree node) starts it folded, which keeps
+  a big structure readable until the reader opens a part.
+
+## Files and checking
+
+`file=` works as for charts and diagrams (`g6 file=graphs/deps.json`, relative to the Markdown
+file, inside the workspace, local files only, 2 MiB, live reload, empty block body). Live Panel
+`md` blocks take g6 inline only.
+
+```sh
+"${GSDV_BIN:-$HOME/.gsdv/hooks/gsdv}" chart-check --strict --render notes.md
+```
+
+reports JSON errors and warnings with `line:column` in the Markdown file: unknown options and
+style keys, missing ids, edges to missing nodes, layouts / behaviors / plugins gsdv does not draw.
+`g6.schema.json` next to this file is the JSON Schema of what gsdv supports. JavaScript functions
+cannot run: write callbacks as `{"expr": "…"}`.
