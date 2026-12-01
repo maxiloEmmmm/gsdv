@@ -16,9 +16,12 @@ use crate::place::{finite, from_centers};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-/// 应力迭代的计算量上限（`节点数² × 迭代数`）：200 个节点时可以跑满 G6 默认的 1000 次的 3/4，
-/// 2000 个节点时不迭代。
-pub const STRESS_BUDGET: f64 = 3.0e7;
+/// 应力迭代的计算量上限（`节点数² × 迭代数`）：55 个节点以内跑满 G6 默认的 1000 次，
+/// 少于 [`STRESS_MIN_ITERS`] 次（约 245 个节点以上；终端排版每档都要重新布局，一张图最多布局 6 次）时不迭代：几次迭代改不了多少，却要先算全源最短路。
+pub const STRESS_BUDGET: f64 = 3.0e6;
+
+/// 应力迭代的最少次数，算出的次数更少时直接用扇区结果。
+pub const STRESS_MIN_ITERS: usize = 50;
 
 /// 同一圆上节点的排序方式（`sortBy`）。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -230,7 +233,7 @@ impl RadialLayout {
     ) {
         let n = adj.len();
         let iters = ((STRESS_BUDGET / (n * n) as f64) as usize).min(self.max_iteration);
-        if iters == 0 || n < 3 {
+        if iters < STRESS_MIN_ITERS.min(self.max_iteration).max(1) || n < 3 {
             return;
         }
         // 全源最短路；不可达对用 |d_f(i) - d_f(j)|（0 时取 1），与 G6 handleInfinity 一致。

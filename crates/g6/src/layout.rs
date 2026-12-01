@@ -48,7 +48,8 @@ pub struct LayoutInput<'a> {
 
 /// 取数值选项。示例：`{"nodeSpacing": 10}`、`"nodeSpacing"` -> `Some(10)`。
 fn f(o: &Map<String, Value>, k: &str) -> Option<f64> {
-    o.get(k).and_then(num)
+    // 布局选项都是像素量级：限在 ±1e6 以内，极端值不会把坐标推到无穷。
+    o.get(k).and_then(num).map(|v| v.clamp(-1.0e6, 1.0e6))
 }
 
 /// 点选项 `[x, y]`。示例：`[100, 50]` -> `Point(100, 50)`。

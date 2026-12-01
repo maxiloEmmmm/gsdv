@@ -237,7 +237,18 @@ fn run(src: &str, name: &str) {
         &src[..src.len().min(2000)]
     );
     let dt = t0.elapsed();
-    assert!(dt < Duration::from_millis(250), "{name}: took {dt:?}");
+    // 调试：`G6_FUZZ_DUMP=<目录>` 时把超时的输入写出来，便于用 `render` 示例复现。
+    if dt >= Duration::from_millis(250)
+        && let Some(dir) = std::env::var_os("G6_FUZZ_DUMP")
+    {
+        let _ = std::fs::write(std::path::Path::new(&dir).join("slow.json"), src);
+    }
+    assert!(
+        dt < Duration::from_millis(250),
+        "{name}: took {dt:?} ({} bytes): {}",
+        src.len(),
+        &src[..src.len().min(300)]
+    );
 }
 
 #[test]
@@ -282,7 +293,7 @@ fn random_and_mutated_inputs_never_panic() {
     for case in 0..200 {
         let n = rng.below(300);
         let s: String = (0..n)
-            .map(|_| char::from(b" {}[]\":,0123456789abcdeftrunl-.e"[rng.below(33)]))
+            .map(|_| char::from(b" {}[]\":,0123456789abcdeftrunl-.e"[rng.below(32)]))
             .collect();
         run(&s, &format!("random {case}"));
     }

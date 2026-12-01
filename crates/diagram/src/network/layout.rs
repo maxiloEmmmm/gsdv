@@ -52,6 +52,9 @@ pub const CELL_SCALES: [CellScale; 5] = [
     },
 ];
 
+/// 图的最大边长（px）：超过时布局报错（不可信输入里的极端坐标）。
+const MAX_EXTENT: f64 = 1.0e6;
+
 /// 像素 → 输出单位。
 #[derive(Debug, Clone, Copy)]
 struct Units {
@@ -169,8 +172,8 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         .zip(&node_labels)
         .map(|(n, lab)| {
             let (w, h) = (
-                fin(n.size.0).clamp(1.0, 10_000.0),
-                fin(n.size.1).clamp(1.0, 10_000.0),
+                fin(n.size.0).clamp(1.0, 1_000.0),
+                fin(n.size.1).clamp(1.0, 1_000.0),
             );
             if !u.cells {
                 return (w, h);
@@ -528,6 +531,17 @@ fn build(net: &Network, metrics: &dyn Metrics, u: Units) -> Result<Geometry, Err
         net.canvas.padding.map(|v| fin(v).clamp(0.0, 1_000.0))
     };
     if let Some(b) = bounds {
+        // 不可信输入（坐标、半径、偏移给成 1e300）会让图大到画不了：超过上限直接报错，不往下传。
+        if !(b.w.is_finite() && b.h.is_finite()) || b.w.max(b.h) > MAX_EXTENT * u.sx.max(u.sy) {
+            return Err(Error::at(
+                0,
+                0,
+                format!(
+                    "graph extends {:.0}×{:.0}, more than the size limit",
+                    b.w, b.h
+                ),
+            ));
+        }
         let (dx, dy) = (pl - b.x, pt - b.y);
         let (dx, dy) = if u.cells {
             (dx.round(), dy.round())

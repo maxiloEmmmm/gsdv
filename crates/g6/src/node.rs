@@ -281,7 +281,8 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
     let ty = ctx.element_type(Kind::Node, datum);
     let m = ctx.style(Kind::Node, datum, palette);
     let (w, h) = m.get("size").and_then(size).unwrap_or((32.0, 32.0));
-    let (w, h) = (w.clamp(1.0, 10_000.0), h.clamp(1.0, 10_000.0));
+    // 节点尺寸限在 1..=1000px：更大的值来自病态输入，会让终端排版铺满几百万格。
+    let (w, h) = (w.clamp(1.0, 1_000.0), h.clamp(1.0, 1_000.0));
     let radius = m.get("radius").and_then(num).unwrap_or(0.0);
     let shape = match ty.as_str() {
         "circle" => Symbol::Circle,
