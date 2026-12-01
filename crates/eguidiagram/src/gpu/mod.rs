@@ -9,9 +9,11 @@
 //! | [`callback`] | egui-wgpu paint 回调 |
 //! | [`offscreen`] | headless 渲染读回（对照、截图、关卡） |
 //! | [`host`] | 宿主缓存：后台编译、档位重编译、最新者胜 |
+//! | [`content`] | 浏览控件的 GPU 内容（[`show`]：mermaid 等只浏览的图） |
 
 pub mod callback;
 pub mod compile;
+pub mod content;
 pub mod host;
 pub mod offscreen;
 pub mod scene;
@@ -19,6 +21,7 @@ pub mod state;
 
 pub use callback::DiagramPaint;
 pub use compile::{Elements, SceneData, compile};
+pub use content::show;
 pub use host::GpuDiagram;
 pub use scene::GpuScene;
 pub use state::{ElemState, slot_styles};

@@ -105,6 +105,9 @@ fn files(dir: &Path, ext: &str) -> Vec<PathBuf> {
     out
 }
 
+/// 一张图的对照结果：(差 > 32 的占比, 平均差, 最大差, CPU 图, GPU 图, 热图, 实例数, 绘制命令数, 编译耗时 ms)。
+type Outcome = (f64, f64, u8, Image, Image, Image, [usize; 5], usize, f64);
+
 /// 对照一张图：CPU 离屏一张、GPU 离屏一张，返回结果与两张图。
 ///
 /// 示例：一张 2 节点的 flowchart -> 差异很小的一行。
@@ -113,7 +116,7 @@ fn run_one(
     off: &mut Offscreen,
     style: &Style,
     geom: &Geometry,
-) -> Result<(f64, f64, u8, Image, Image, Image, [usize; 5], usize, f64), String> {
+) -> Result<Outcome, String> {
     let cpu = off.render(geom, style, PAD);
     let t = Instant::now();
     let data = compile(&off.ctx, geom, style, 1.0);

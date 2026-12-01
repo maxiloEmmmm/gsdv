@@ -150,14 +150,12 @@ pub fn restyle(s: &mut Shape, look: &Look, scale: f32) {
             }
         }
         Shape::Text(t) => t.opacity_factor *= look.fill_k,
-        Shape::Mesh(m) => {
-            if look.fill_k != 1.0 {
-                let mut mm: Mesh = (**m).clone();
-                for v in &mut mm.vertices {
-                    v.color = k(v.color, look.fill_k);
-                }
-                *m = std::sync::Arc::new(mm);
+        Shape::Mesh(m) if look.fill_k != 1.0 => {
+            let mut mm: Mesh = (**m).clone();
+            for v in &mut mm.vertices {
+                v.color = k(v.color, look.fill_k);
             }
+            *m = std::sync::Arc::new(mm);
         }
         _ => {}
     }

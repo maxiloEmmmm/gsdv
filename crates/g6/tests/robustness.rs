@@ -280,9 +280,65 @@ fn check(g: &Geometry, name: &str) {
 fn run(src: &str, name: &str) {
     let t0 = Instant::now();
     let r = catch_unwind(AssertUnwindSafe(|| {
+        // P4 交互：behaviors / plugins 解析不 panic。
+        let _ = g6::interaction(src);
         if let Ok(p) = g6::parse(src) {
             if let Ok(g) = layout(&p, &PixelMetrics::new(16.0), &LayoutOptions::default()) {
                 check(&g, name);
+                // 命中索引与状态机：几个点的命中、悬停、单击、键盘光标不 panic。
+                let ix = vizcomp::graph_index::GraphIndex::of(&g, true);
+                let mut st = vizcomp::graph::State::default();
+                let b = vizcomp::graph::Behaviors::browse();
+                for (k, at) in [
+                    (0.0, 0.0),
+                    (g.width / 2.0, g.height / 2.0),
+                    (g.width, g.height),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let hit = ix.hit(at, 4.0);
+                    let evs = [
+                        vizcomp::graph::Event::Move { at, hit },
+                        vizcomp::graph::Event::Press {
+                            at,
+                            hit,
+                            mods: Default::default(),
+                        },
+                        vizcomp::graph::Event::Release { at, hit },
+                        vizcomp::graph::Event::Key(if k == 0 {
+                            vizcomp::graph::GraphKey::Next
+                        } else {
+                            vizcomp::graph::GraphKey::Collapse
+                        }),
+                    ];
+                    for e in evs {
+                        for a in vizcomp::graph::handle(&st, &ix, &b, e) {
+                            st.apply(&a);
+                        }
+                    }
+                }
+            }
+            // 交互式折叠：每隔一个节点 / combo 折叠后重新解析、布局。
+            // 只对不大的输入做（大输入第一遍已经量过时间；再解析一遍会超出单例的时间上限）。
+            if src.len() < 64 * 1024
+                && let diagram::Diagram::Network(n) = &p.diagram
+            {
+                let mut ov = g6::Overrides::default();
+                for id in n
+                    .nodes
+                    .iter()
+                    .map(|x| &x.id)
+                    .chain(n.combos.iter().map(|c| &c.id))
+                    .step_by(2)
+                {
+                    ov.collapsed.insert(id.clone(), true);
+                }
+                if let Ok(q) = g6::parse_state(src, &g6::Limits::default(), &ov)
+                    && let Ok(g) = layout(&q, &PixelMetrics::new(16.0), &LayoutOptions::default())
+                {
+                    check(&g, name);
+                }
             }
             let mut d = TermDiagram::new(p);
             for w in [100, 60] {
