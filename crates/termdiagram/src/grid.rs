@@ -157,6 +157,8 @@ pub struct Grid {
     width: usize,
     height: usize,
     cells: Vec<Cell>,
+    /// 不画盲文点的格子（节点框的内部）：斜线边穿过别的节点时不在框里留点。
+    blocked: Vec<bool>,
 }
 
 impl Grid {
@@ -166,6 +168,7 @@ impl Grid {
             width,
             height,
             cells: vec![Cell::default(); width * height],
+            blocked: vec![false; width * height],
         }
     }
 
@@ -251,6 +254,9 @@ impl Grid {
         const BITS: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
         let (x, y) = (sx.div_euclid(2), sy.div_euclid(4));
         let Some(i) = self.idx(x, y) else { return };
+        if self.blocked.get(i).copied().unwrap_or(false) {
+            return;
+        }
         let cur = self.cells[i].ch as u32;
         let base = if cur == u32::from(' ') {
             0x2800
@@ -263,6 +269,19 @@ impl Grid {
         if let Some(ch) = char::from_u32(base | bit) {
             self.cells[i].ch = ch;
             self.cells[i].fg = fg;
+        }
+    }
+
+    /// 把一块区域标成"不画盲文点"（节点框的内部）：之后的 [`Grid::dot`] 跳过这些格子。
+    ///
+    /// 示例：`block(1, 1, 2, 1)` 后 `dot(2, 4, None)`（落在格子 (1, 1)）不画。
+    pub fn block(&mut self, x: i64, y: i64, w: i64, h: i64) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                if let Some(i) = self.idx(xx, yy) {
+                    self.blocked[i] = true;
+                }
+            }
         }
     }
 

@@ -85,10 +85,18 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
     for prim in (0..3).flat_map(|k| geom.prims.iter().filter(move |p| pass(p) == k)) {
         match prim {
             Prim::Shape {
-                rect, kind, paint, ..
+                rect,
+                kind,
+                paint,
+                role,
             } => {
                 let r = CellRect::from(rect);
                 draw_shape(&mut g, r, *kind, paint, theme);
+                // 节点框的内部不画盲文点：斜线边穿过别的节点时，框里的点像是连到了这个节点。
+                // 只挡节点（combo / 子图的框里本来就有边经过）。
+                if matches!(role, vizshape::geom::Role::Node(_)) {
+                    g.block(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+                }
             }
             Prim::Path {
                 points,

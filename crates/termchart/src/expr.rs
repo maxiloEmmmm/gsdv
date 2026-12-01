@@ -39,6 +39,11 @@ pub trait Scope {
     fn row_count(&self) -> Option<usize> {
         None
     }
+    /// 读取数组值的字段（`d.style.size` 是 `[50, 20]`）：表达式的值没有数组，标量求值时数组字段是 `Null`；
+    /// 给出时 `!d.children`、`d.children || …` 按 JS 把数组当真值，[`Expr::eval_list`] 取出整个数组。
+    fn field_list(&self, _name: &str) -> Option<Vec<Value>> {
+        None
+    }
 }
 
 /// 解析错误。
@@ -699,6 +704,13 @@ impl Expr {
             .collect()
     }
 
+    /// 结果是数组时（数组字面量、数组字段，或经 `?:` / `||` / `&&` 选出的它们）逐项求值；否则 `None`
+    /// （按 [`Expr::eval`] 取标量）。G6 的尺寸 / 坐标回调常这样写。
+    /// 例：`d.style.size || [50, 20]`，`d.style.size` 缺失 → `Some([50, 20])`；是 `[8, 8]` → `Some([8, 8])`。
+    pub fn eval_list(&self, scope: &dyn Scope) -> Option<Vec<Value>> {
+        list_value(&self.root, scope)
+    }
+
     /// 是否引用了变量 `name`（`i`、`a`、`b` 等；`d.x` 是字段，不算）。
     pub fn uses_var(&self, name: &str) -> bool {
         let mut found = false;
@@ -750,6 +762,44 @@ fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or(f64::NAN)
 }
 
+/// JS 真值：值本身为真，或者节点是数组（字面量，或 [`Scope::field_list`] 给出的数组字段——标量求值时是 `Null`）。
+///
+/// 示例：`d.children` 是 `["a"]` -> 真；`d.x` 是 0 -> 假；`[1]` -> 真。
+fn truthy_value(node: &Node, v: &Value, scope: &dyn Scope) -> bool {
+    v.truthy()
+        || matches!(node, Node::Arr(_))
+        || (v.is_null() && matches!(node, Node::Field(f) if scope.field_list(f).is_some()))
+}
+
+/// 节点的 JS 真值（见 [`truthy_value`]）。示例：`!d.children`、`d.children = []` -> `!真` = 假。
+fn truthy(node: &Node, scope: &dyn Scope) -> bool {
+    truthy_value(node, &eval(node, scope), scope)
+}
+
+/// 列表求值（见 [`Expr::eval_list`]）：数组字面量、数组字段，以及选出它们的 `?:` / `||` / `&&`；其余 `None`。
+///
+/// 示例：`d.style.size || [50, 20]`、`d.style.size` 缺失 -> `[50, 20]`；`d.x + 1` -> `None`。
+fn list_value(node: &Node, scope: &dyn Scope) -> Option<Vec<Value>> {
+    match node {
+        Node::Arr(items) => Some(items.iter().map(|x| eval(x, scope)).collect()),
+        Node::Field(f) => scope.field_list(f),
+        Node::Cond(c, a, b) => {
+            if truthy(c, scope) {
+                list_value(a, scope)
+            } else {
+                list_value(b, scope)
+            }
+        }
+        Node::Binary(Op::Or, a, b) => match list_value(a, scope) {
+            Some(l) => Some(l),
+            None if truthy(a, scope) => None,
+            None => list_value(b, scope),
+        },
+        Node::Binary(Op::And, a, b) if truthy(a, scope) => list_value(b, scope),
+        _ => None,
+    }
+}
+
 fn eval(node: &Node, scope: &dyn Scope) -> Value {
     match node {
         Node::Lit(v) => v.clone(),
@@ -762,11 +812,11 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
             v => v,
         },
         Node::Var(v) => scope.var(v).unwrap_or(Value::Null),
-        Node::Unary('!', a) => Value::Bool(!eval(a, scope).truthy()),
+        Node::Unary('!', a) => Value::Bool(!truthy(a, scope)),
         Node::Unary('-', a) => Value::Num(-num(&eval(a, scope))),
         Node::Unary(_, a) => Value::Num(num(&eval(a, scope))),
         Node::Cond(c, a, b) => {
-            if eval(c, scope).truthy() {
+            if truthy(c, scope) {
                 eval(a, scope)
             } else {
                 eval(b, scope)
@@ -774,11 +824,19 @@ fn eval(node: &Node, scope: &dyn Scope) -> Value {
         }
         Node::Binary(Op::And, a, b) => {
             let l = eval(a, scope);
-            if l.truthy() { eval(b, scope) } else { l }
+            if truthy_value(a, &l, scope) {
+                eval(b, scope)
+            } else {
+                l
+            }
         }
         Node::Binary(Op::Or, a, b) => {
             let l = eval(a, scope);
-            if l.truthy() { l } else { eval(b, scope) }
+            if truthy_value(a, &l, scope) {
+                l
+            } else {
+                eval(b, scope)
+            }
         }
         Node::Binary(op, a, b) => binary(*op, eval(a, scope), eval(b, scope)),
         Node::Call(name, args) => {
