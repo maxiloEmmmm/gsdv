@@ -1348,6 +1348,10 @@ fn compute_component_size(
                 } else {
                     let auto_rotate = c.style.get("labelAutoRotate");
                     let explicit = c.style.get("labelTransform").str().is_some();
+                    // 显式 `size` 的轴不做默认的 90° 旋转：G2 `autoSizeOf` 见到 size 就跳过
+                    // computeAxisSize，`rotate(90)` 只在那里设（写了 `labelAutoRotate` 的照样在
+                    // 渲染时按候选角度转）。转了的长标签也会被固定的轴高截断。
+                    let fixed = c.style.get("size").num().is_some();
                     // G2：标签放不下、相撞或首尾伸出绘图区都转 90°。`label_edge_fit`（gsdv 宿主主题）时
                     // 只在放不下 / 相撞时转，首尾伸出由 `fit_edge_labels` 加宽自动留白。
                     let overflow = if c.label_edge_fit {
@@ -1374,7 +1378,7 @@ fn compute_component_size(
                             .map(|t| rotated_extent(t.bbox.size(), rot).1)
                             .fold(0.0, f32::max);
                         c.size = ext + padding_tick;
-                    } else if overflow && !explicit && !auto_rotate.is_false() {
+                    } else if overflow && !explicit && !fixed && !auto_rotate.is_false() {
                         c.label_rotate = std::f32::consts::FRAC_PI_2;
                         c.size = max_w + padding_tick;
                     } else {
