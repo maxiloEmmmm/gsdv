@@ -131,6 +131,35 @@ pub struct NetLabel {
     pub background: bool,
     /// 折行宽度（px；G6 `labelWordWrap` 开时的 `labelMaxWidth`）。
     pub wrap: Option<f64>,
+    /// 旋转（只在矢量后端；终端总是横排）。
+    pub turn: LabelTurn,
+}
+
+/// 标签的旋转方式（G6 `labelAutoRotate`、节点 `transform: rotate`、`labelTransform`、`place-radial-labels`）。
+/// 角度都是弧度，屏幕坐标里顺时针为正。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum LabelTurn {
+    /// 水平（默认）。
+    #[default]
+    None,
+    /// 沿边的方向（边标签，G6 `labelAutoRotate: true`）：取标签所在处的切向，朝左时再转半圈，不倒着读。
+    AlongEdge,
+    /// 整个元素转了这个角（节点 `transform: [['rotate', 度]]`）：标签按位置放好后绕元素中心一起转。
+    Element(f64),
+    /// 标签自己转（`labelTransform`）：绕标签贴着元素的那一点（锚点，如 `right` 时是标签左边中点）转 `angle`，
+    /// 再沿转过的坐标轴平移 `shift`（px，G 的 `rotate(…) translate(…)` 顺序）。
+    Label {
+        /// 旋转角。
+        angle: f64,
+        /// 转后的平移（沿文字方向, 垂直文字方向）。
+        shift: (f64, f64),
+    },
+    /// 径向（G6 `place-radial-labels` 变换）：标签沿"第一个根节点 → 本节点"的方向，叶子（没有出边）在外侧、
+    /// 其余在内侧，左半边转半圈不倒读；`offset` 是离节点框的距离（px，G6 默认 5）。根节点自己不转。
+    Radial {
+        /// 离节点框的距离（px）。
+        offset: f64,
+    },
 }
 
 /// 标签位置：节点 / combo 用九宫格，边用起点 / 中点 / 终点或比例。

@@ -12,7 +12,9 @@ use crate::value::{Datum, Eval, id, num, sides, text, truthy};
 use crate::warn::Warnings;
 use diagram::config::Config;
 use diagram::diag::{Error, WarningKind};
-use diagram::network::{Canvas, End, NetCombo, NetEdge, NetLabel, NetNode, Network, Placement};
+use diagram::network::{
+    Canvas, End, LabelTurn, NetCombo, NetEdge, NetLabel, NetNode, Network, Placement,
+};
 use diagram::{Diagram, Parsed};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -37,6 +39,32 @@ const SILENT: &[&str] = &[
 
 /// 顶层选项里交互 / 插件类、不画的键（给一条提示）。
 const INTERACTIVE: &[&str] = &["behaviors", "plugins", "transforms"];
+
+/// `transforms` 里的 `place-radial-labels`（字符串或 `{type, offset}`）→ (偏移 px（G6 默认 5，限在 ±1000）,
+/// 是否还有别的变换)；没有它时 `None`。
+///
+/// 示例：`["place-radial-labels"]` -> `Some((5, false))`；`[{type: "place-radial-labels", offset: 8}, "x"]` ->
+/// `Some((8, true))`；`["map-node-size"]` -> `None`。
+fn radial_labels(v: &Value) -> Option<(f64, bool)> {
+    let items = v.as_array()?;
+    let ty = |it: &Value| match it {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) => o.get("type").and_then(Value::as_str).map(String::from),
+        _ => None,
+    };
+    let hit = items
+        .iter()
+        .find(|it| ty(it).as_deref() == Some("place-radial-labels"))?;
+    let offset = hit
+        .get("offset")
+        .and_then(crate::value::num)
+        .filter(|x| x.is_finite())
+        .map_or(5.0, |x| x.clamp(-1_000.0, 1_000.0));
+    let rest = items
+        .iter()
+        .any(|it| ty(it).as_deref() != Some("place-radial-labels"));
+    Some((offset, rest))
+}
 
 /// 用默认上限解析。示例：见 crate 文档。
 pub fn parse(src: &str) -> Result<Parsed, Error> {
@@ -80,6 +108,10 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
                 | "background"
         );
         if known || SILENT.contains(&k.as_str()) || k.starts_with("__") {
+            continue;
+        }
+        // `transforms` 里只有 `place-radial-labels` 是静态可画的（见 [`radial_labels`]），其余才警告。
+        if k == "transforms" && radial_labels(&top[k]).is_some_and(|(_, rest)| !rest) {
             continue;
         }
         if INTERACTIVE.contains(&k.as_str()) {
@@ -365,6 +397,7 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
                 color: parts.marker_style.0,
                 background: false,
                 wrap: None,
+                turn: LabelTurn::None,
             });
         }
         if folded {
@@ -486,6 +519,12 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         sizes: &sizes,
     };
     let net_layout = layout(&mut ctx, top.get("layout"), &input);
+    // `place-radial-labels`：节点标签沿径向排（根节点在布局里决定，那里跳过它）。
+    if let Some((offset, _)) = top.get("transforms").and_then(radial_labels) {
+        for l in nodes.iter_mut().filter_map(|n| n.label.as_mut()) {
+            l.turn = LabelTurn::Radial { offset };
+        }
+    }
     let net = Network {
         nodes,
         edges,

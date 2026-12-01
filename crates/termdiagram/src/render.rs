@@ -148,6 +148,8 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
                 color,
                 background,
                 role,
+                // 终端画不了斜字：总是横排。
+                angle: _,
             } => {
                 let r = CellRect::from(rect);
                 let fg = color.or(match role {

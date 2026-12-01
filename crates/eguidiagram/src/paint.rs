@@ -133,9 +133,16 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
                 color,
                 background,
                 role,
+                angle,
             } => {
                 let r = tf.rect(*rect);
-                if !clip.intersects(r.expand(8.0)) {
+                // 转过的标签可能伸出原来的框（最多到半条对角线）。
+                let reach = if *angle != 0.0 {
+                    r.width().max(r.height()) / 2.0
+                } else {
+                    0.0
+                };
+                if !clip.intersects(r.expand(8.0 + reach)) {
                     continue;
                 }
                 let badge = badges.contains(rect);
@@ -171,6 +178,7 @@ pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) 
                         color,
                         back,
                         scale: tf.scale,
+                        angle: *angle as f32,
                     },
                 );
             }
@@ -740,8 +748,14 @@ struct TextArgs<'a> {
     color: Color32,
     back: Option<Color32>,
     scale: f32,
+    /// 旋转角（弧度，顺时针为正）：文字与背景绕 `rect` 的中心转（[`Prim::Text`] 的 `angle`）。
+    angle: f32,
 }
 
+/// 画一个文字块：逐行排在 `rect` 里（垂直居中、按对齐），有背景时先铺圆角底；`angle` 不为 0 时
+/// 文字与底一起绕 `rect` 的中心转（底换成转过的四边形）。
+///
+/// 示例：`rect (0,0,80,16)`、`"a"`、`angle = π/2` -> 一个竖着读（自上而下）的 `a`，中心仍在 `(40,8)`。
 fn text_prim(out: &mut Vec<Shape>, painter: &Painter, fonts: &Style, a: TextArgs<'_>) {
     let size = fonts.font_px(a.font.size) * a.scale;
     if size < 1.0 || a.label.lines.is_empty() {
@@ -796,6 +810,34 @@ fn text_prim(out: &mut Vec<Shape>, painter: &Painter, fonts: &Style, a: TextArgs
         let pos = pos2(x, y);
         bounds = bounds.union(Rect::from_min_size(pos, gs));
         placed.push((pos, galley));
+    }
+    if a.angle.is_finite() && a.angle != 0.0 {
+        // 斜着的标签：按水平排好的位置绕框的中心转（egui 的文字绕自己的左上角转，位置先转过去）。
+        let c = a.rect.center();
+        let rot = egui::emath::Rot2::from_angle(a.angle);
+        let turn = |p: Pos2| c + rot * (p - c);
+        if let Some(back) = a.back
+            && bounds.is_positive()
+        {
+            let b = bounds.expand2(vec2(4.0, 1.5) * a.scale);
+            let corners = [
+                b.left_top(),
+                b.right_top(),
+                b.right_bottom(),
+                b.left_bottom(),
+            ];
+            out.push(Shape::convex_polygon(
+                corners.iter().map(|&p| turn(p)).collect(),
+                back,
+                Stroke::NONE,
+            ));
+        }
+        for (pos, galley) in placed {
+            out.push(Shape::Text(
+                egui::epaint::TextShape::new(turn(pos), galley, a.color).with_angle(a.angle),
+            ));
+        }
+        return;
     }
     if let Some(back) = a.back
         && bounds.is_positive()

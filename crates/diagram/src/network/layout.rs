@@ -5,9 +5,9 @@
 //! 文字——这些放大后的尺寸先换回像素再布局，所以间距按放大后的框算，不会挤在一起。
 
 use super::edge::{self, EdgePath, flatten, point_at};
-use super::label::{around, on_edge};
+use super::label::{anchor, around, on_edge, radial, turn_about, turned_bounds, upright};
 use super::shape::clip;
-use super::{ComboShape, EdgeKind, End, NetLabel, NetLayout, Network, Placement};
+use super::{ComboShape, EdgeKind, End, LabelTurn, NetLabel, NetLayout, Network, Placement};
 use crate::diag::Error;
 use crate::text::Wrap;
 use graphlayout::{Cluster, Edge as LEdge, Graph, Layout, Node as LNode, Positions};
@@ -422,6 +422,51 @@ fn build(
             Some(u.snap(around(*r, m.size, l.placement, offset(l))))
         })
         .collect();
+    // 第一个根节点（没有入边的节点，G6 `getRootsData()[0]`）与有出边的节点：径向边、径向标签用。
+    let (root, has_out) = {
+        let n = net.nodes.len();
+        let (mut has_in, mut has_out) = (vec![false; n], vec![false; n]);
+        for e in &net.edges {
+            if let (End::Node(s), End::Node(t)) = (e.source, e.target)
+                && s != t
+                && t < n
+            {
+                has_in[t] = true;
+                if s < n {
+                    has_out[s] = true;
+                }
+            }
+        }
+        let root = (0..n).find(|&i| !has_in[i]).or((n > 0).then_some(0));
+        (root, has_out)
+    };
+    // 转过的节点标签（只在 GUI）：框（水平、中心已就位）与转角。
+    let node_label_turned: Vec<Option<(Rect, f64)>> = net
+        .nodes
+        .iter()
+        .enumerate()
+        .zip(&node_labels)
+        .map(|((i, n), m)| {
+            let (l, m, r) = (n.label.as_ref()?, m.as_ref()?, node_label_rects[i]?);
+            if u.cells {
+                return Some((r, 0.0));
+            }
+            let node = node_rects[i];
+            Some(match l.turn {
+                LabelTurn::None | LabelTurn::AlongEdge => (r, 0.0),
+                LabelTurn::Element(a) => (turn_about(r, node.center(), a, (0.0, 0.0)), a),
+                LabelTurn::Label { angle, shift } => {
+                    (turn_about(r, anchor(r, l.placement), angle, shift), angle)
+                }
+                LabelTurn::Radial { offset } => match root {
+                    Some(k) if k != i => {
+                        radial(node, m.size, node_rects[k].center(), offset, !has_out[i])
+                    }
+                    _ => (r, 0.0),
+                },
+            })
+        })
+        .collect();
 
     // 字符格里边的端点裁到"节点框 ∪ 节点标签"上：标签在框外一行，线从框边出发会穿过标签那一行，
     // 盲文点挤在字旁边读不清；GUI 里线细、标签有间距，仍按节点轮廓裁（与 G6 一致）。
@@ -458,8 +503,8 @@ fn build(
     for (i, n) in net.nodes.iter().enumerate() {
         if let Some(c) = n.combo.filter(|&c| c < nc) {
             grow(&mut content, c, node_rects[i]);
-            if let Some(l) = node_label_rects[i] {
-                grow(&mut content, c, l);
+            if let Some((l, a)) = node_label_turned[i] {
+                grow(&mut content, c, turned_bounds(l, a));
             }
         }
     }
@@ -506,6 +551,7 @@ fn build(
                 font: m.font,
                 color: l.color,
                 background: l.background,
+                angle: 0.0,
                 role: Role::Cluster(c),
             });
         }
@@ -561,23 +607,7 @@ fn build(
         }
     };
     // `cubic-radial` 的圆心：第一个根节点（没有入边的节点，G6 `getRootsData()[0]`），像素空间。
-    let origin = {
-        let n = net.nodes.len();
-        let mut has_in = vec![false; n];
-        for e in &net.edges {
-            if let (End::Node(s), End::Node(t)) = (e.source, e.target)
-                && s != t
-                && t < n
-            {
-                has_in[t] = true;
-            }
-        }
-        (0..n)
-            .find(|&i| !has_in[i])
-            .or((n > 0).then_some(0))
-            .and_then(|i| node_px_rects.get(i))
-            .map(|r| r.center())
-    };
+    let origin = root.and_then(|i| node_px_rects.get(i)).map(|r| r.center());
     // 字符格里按正交路由画的边：树布局的折线（G6 里是直线或 orth），缩进树的所有边（G6 示例都是 orth 折线
     // 或自定义的折线边；斜线会穿过右侧的标签列）。
     let tree_orth = matches!(net.layout, NetLayout::Tree(_));
@@ -712,15 +742,25 @@ fn build(
             } else {
                 points.clone()
             };
-            let (at, _) = point_at(&along, ratio);
+            let (at, dir) = point_at(&along, ratio);
+            // 沿边转（G6 `labelAutoRotate: true`；只在 GUI）：偏移量也沿转过的坐标轴（G6 `getXYByPlacement`）。
+            let (rect, angle) = match l.turn {
+                LabelTurn::AlongEdge if !u.cells => {
+                    let a = upright(dir.0, dir.1);
+                    let r = on_edge(at, m.size, (0.0, 0.0));
+                    (turn_about(r, r.center(), a, offset(l)), a)
+                }
+                _ => (u.snap(on_edge(at, m.size, offset(l))), 0.0),
+            };
             texts.push(Prim::Text {
-                rect: u.snap(on_edge(at, m.size, offset(l))),
+                rect,
                 label: m.label,
                 align: Align::Center,
                 font: m.font,
                 color: l.color,
                 // 有意偏离：G6 默认不铺底色（标签被线穿过）；我们总是铺画布色，读起来清楚。
                 background: true,
+                angle,
                 role: Role::EdgeLabel(i),
             });
         }
@@ -774,7 +814,9 @@ fn build(
         if !u.cells {
             prims.extend(super::port::prims(i, n, node_rects[i]));
         }
-        if let (Some(l), Some(m), Some(r)) = (&n.label, &node_labels[i], node_label_rects[i]) {
+        if let (Some(l), Some(m), Some((r, angle))) =
+            (&n.label, &node_labels[i], node_label_turned[i])
+        {
             texts.push(Prim::Text {
                 rect: r,
                 label: m.label.clone(),
@@ -782,6 +824,7 @@ fn build(
                 font: m.font,
                 color: l.color,
                 background: l.background,
+                angle,
                 role: Role::Node(i),
             });
         }
@@ -795,6 +838,7 @@ fn build(
                 font: m.font,
                 color: icon.color,
                 background: false,
+                angle: 0.0,
                 role: Role::Node(i),
             });
         }
@@ -1103,7 +1147,9 @@ fn bounds(g: &Geometry) -> Option<Rect> {
     };
     for p in &g.prims {
         match p {
-            Prim::Shape { rect, .. } | Prim::Text { rect, .. } => add(*rect),
+            Prim::Shape { rect, .. } => add(*rect),
+            // 转过的标签按转后的外接矩形算。
+            Prim::Text { rect, angle, .. } => add(turned_bounds(*rect, *angle)),
             Prim::Path { points, .. } => {
                 for q in points {
                     add(Rect::new(q.x, q.y, 0.0, 0.0));

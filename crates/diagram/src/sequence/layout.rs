@@ -401,6 +401,7 @@ fn text(rect: Rect, label: Label, align: Align, font: Font, role: Role) -> Prim 
         font,
         color: None,
         background: false,
+        angle: 0.0,
         role,
     }
 }
