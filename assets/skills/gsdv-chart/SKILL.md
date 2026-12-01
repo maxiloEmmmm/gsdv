@@ -51,12 +51,14 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 ## References (read what you need)
 
 - `patterns.md` — bar, stacked / grouped, top-N, line, pie / donut, histogram, wide rows, live updates.
-- `files.md` — specs and rows in files next to the Markdown (`file=`, `fetch` of csv / json).
+- `files.md` — specs, rows and `.mmd` diagrams in files next to the Markdown (`file=`, `fetch` of
+  csv / json).
 - `layout.md` — charts side by side in Markdown (`:::: row` / `::: col`).
 - `relations.md` — structure instead of amounts: hierarchy (`tree`, `partition`, `treemap`), flows
   with volumes (`sankey`), who connects to whom (`forceGraph`), pairwise strength (`chord`).
 - `diagrams.md` — ```mermaid flowcharts and sequence diagrams (architecture, request paths, state /
-  decision flows, protocol handshakes): when they help, syntax, sizes, checking.
+  decision flows, protocol handshakes): when they help, syntax, sizes (big ones are browsable
+  with pan / zoom), `.mmd` files, checking.
 - `chart-authoring.md` — the full guide: 20+ verified patterns, expression language, sizes, common
   mistakes.
 - `spec.schema.json` — JSON Schema of the spec.

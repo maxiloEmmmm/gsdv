@@ -20,7 +20,10 @@ panel's strength is mixing block types, each carrying the part it shows best:
 The relation specs (verified in a ~55-column TUI panel and the GUI) are in gsdv-chart's
 `relations.md`; keep them to about 4–12 nodes. Directed flowcharts and sequence diagrams are
 ```` ```mermaid ```` blocks inside an `md` block (gsdv-chart's `diagrams.md`); they sit well next to a
-`table` of the parties or the numbers, e.g. a `row` with the sequence diagram and a table.
+`table` of the parties or the numbers, e.g. a `row` with the sequence diagram and a table. In a
+panel they are browsable like in the preview (pan / zoom, minimap, pinned participant row in long
+sequences), so a long handshake can stay one diagram; the source is written inline in the `md`
+text (`file=` is not resolved in panels).
 
 A typical explanation layout, verified in the TUI and GUI panel (numbers here are illustrative):
 

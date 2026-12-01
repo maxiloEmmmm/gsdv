@@ -20,3 +20,9 @@ them, inside the workspace; local files only, no URLs):
 This tends to pay off with many charts in one document, large or script-generated data, or one
 spec reused with small changes; short specs read fine inline. Details: "Spec and data files" in
 `chart-authoring.md`.
+
+## Mermaid sources
+
+```` ```mermaid file=diagrams/flow.mmd ```` works the same way (same path rules, 2 MiB, live
+reload, checked by `chart-check`), except that the block body must be empty: a text diagram can't
+be merged like a JSON spec. Live Panel `md` blocks take mermaid inline only. See `diagrams.md`.
