@@ -1,41 +1,58 @@
-//! egui Markdown 预览里的 ```` ```mermaid ```` 块。
+//! egui Markdown 预览里的 ```` ```mermaid ```` 与 ```` ```g6 ```` 块。
 //!
 //! - 解析（后台）：`markdown_preview::parse` 把围栏块变成 [`MarkdownBlock::Diagram`]；随后同一个后台
 //!   任务调用 [`layout_blocks`]，先按 chart 的引用规则读 `file=`（`termchart::source::resolve_file_block`），
-//!   再用 egui 字形测量把每个块解析 + 布局好（`diagram::layout_source`，按源码缓存），结果随 blocks 经
+//!   再用 egui 字形测量把每个块解析 + 布局好（`diagram::layout_lang`，按源码缓存），结果随 blocks 经
 //!   `MarkdownParsed` / `DocumentLoaded` / Live Panel 的 `MarkdownParsed` 事件回到 UI 线程。所以 UI
-//!   线程从不解析、布局 mermaid 或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_watch`，
+//!   线程从不解析、布局图或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_watch`，
 //!   改动后重新解析文档。
-//! - 绘制：正文里的一幅图，没有标题栏、按钮与边框，用 `eguidiagram::view` 浏览：默认适应宽度（正文
-//!   不小于 10pt），放不下时按可读尺寸平移浏览；单击取得焦点，有焦点时滚轮 / 方向键平移，Ctrl/Cmd +
-//!   滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。浏览状态归 `MarkdownCharts`
+//! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show` 浏览（GPU 场景，
+//!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；单击取得
+//!   焦点，有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。
+//!   g6 用 `eguidiagram::graph_view::show_graph`：同样的浏览，加上 G6 `behaviors`（没写时：拖画布、缩放、
+//!   单击选中、悬停高亮邻居、双击折叠 / 展开）与 `plugins`（minimap、tooltip、grid-line、watermark；
+//!   title / legend / hull 已画进几何）。状态归 `MarkdownCharts`
 //!   （[`DiagramViews`](crate::gui::diagram_view::DiagramViews)），绘制只读副本，变化经
-//!   `MarkdownChartCommand::DiagramView` 投递。解析错误画内联错误框；警告不显示（chart-check 报告）。
+//!   `MarkdownChartCommand::DiagramView` 投递；拖动结束、折叠 / 展开经 `DiagramRelayout` 在后台重排。
+//!   解析错误画内联错误框；警告不显示（chart-check 报告）。
 //! - 没有经过 [`layout_blocks`] 的块（Workflow 片段预览）按普通代码块显示；没有块状态的宿主
 //!   （没有 `ChartRenderContext`）画静态图（适应宽度，再窄就横向滚动）。
 
-use crate::gui::diagram::{self, DiagramError, DiagramResult, Transform};
+use crate::gui::diagram::{
+    self, DiagramError, DiagramLang, DiagramLayout, DiagramResult, RelayoutJob, RelayoutKind,
+    Transform,
+};
+use crate::gui::diagram_view::{DiagramCache, DiagramView};
 use crate::gui::markdown_chart::{ChartRenderContext, MarkdownChartCommand};
 use crate::gui::markdown_preview::MarkdownBlock;
 use crate::gui::{markdown_chart, theme};
 use eframe::egui::{self, Sense, Ui, UiBuilder, vec2};
+use eguidiagram::graph_view::{GraphView, Plugins};
 use std::sync::Arc;
 use termchart::source::{Dep, Origin};
+use vizcomp::graph::{Action, Behaviors, Elem, Topology};
 
 /// 判断围栏 info 是否为 mermaid 块：第一个词是 `mermaid`。
 ///
 /// 示例：`mermaid` -> true；`mermaid title=x` -> true；`json` -> false。
 pub(crate) fn is_mermaid_fence(info: &str) -> bool {
-    info.split(|c: char| c.is_whitespace() || c == '{' || c == ',')
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("mermaid"))
+    DiagramLang::of_fence(info) == Some(DiagramLang::Mermaid)
 }
 
-/// 预览里的一个 mermaid 块。
+/// 判断围栏 info 是否为图块（```` ```mermaid ```` 或 ```` ```g6 ````）。
+///
+/// 示例：`g6 file=a.json` -> true；`chart` -> false。
+pub(crate) fn is_diagram_fence(info: &str) -> bool {
+    DiagramLang::of_fence(info).is_some()
+}
+
+/// 预览里的一个图块。
 #[derive(Clone, Debug)]
 pub(crate) struct DiagramBlock {
     /// 稳定标识（与 chart 块、TUI 相同的 `fenced_block_id`）：浏览状态与 egui id 都按它。
     pub id: u64,
+    /// 语言。
+    pub lang: DiagramLang,
     /// 块内源码。
     pub source: Arc<str>,
     /// 围栏 info（`mermaid file=diagrams/a.mmd`）。
@@ -51,6 +68,7 @@ pub(crate) struct DiagramBlock {
 impl PartialEq for DiagramBlock {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
+            && self.lang == other.lang
             && self.source == other.source
             && self.info == other.info
             && self.deps == other.deps
@@ -68,10 +86,11 @@ impl Eq for DiagramBlock {}
 impl DiagramBlock {
     /// 解析到围栏块结束时创建（还没布局）。
     ///
-    /// 示例：`new(id, "mermaid file=d/a.mmd", "")` -> `file = Some("d/a.mmd")`。
+    /// 示例：`new(id, "mermaid file=d/a.mmd", "")` -> `file = Some("d/a.mmd")`；`new(id, "g6", "{}")` -> `lang = G6`。
     pub(crate) fn new(id: u64, info: &str, source: String) -> Self {
         Self {
             id,
+            lang: DiagramLang::of_fence(info).unwrap_or(DiagramLang::Mermaid),
             source: Arc::from(source),
             info: Arc::from(info.trim()),
             file: termchart::source::fence_attrs(info).file.map(Arc::from),
@@ -81,7 +100,7 @@ impl DiagramBlock {
     }
 }
 
-/// 收集 blocks（含列表、引用、脚注、分栏里的）中的 mermaid 块，文档顺序。
+/// 收集 blocks（含列表、引用、脚注、分栏里的）中的图块，文档顺序。
 ///
 /// 示例：一个分栏里一个、正文一个 -> 两个。
 pub(crate) fn collect_diagram_blocks<'a>(
@@ -116,7 +135,7 @@ pub(crate) fn collect_diagram_blocks<'a>(
     }
 }
 
-/// 给 blocks（含列表、引用、脚注、分栏里的）中的每个 mermaid 块做布局。只在后台线程调用。
+/// 给 blocks（含列表、引用、脚注、分栏里的）中的每个图块做布局。只在后台线程调用。
 ///
 /// `ctx` 用于 egui 字形测量；没有时按估算字宽排。`origin` 是解析 `file=` 的起点（文档路径与
 /// workspace 根）；`None`（Live Panel）时 `file=` 报与 chart 相同的错误。
@@ -127,25 +146,37 @@ pub(crate) fn layout_blocks(
     ctx: Option<&egui::Context>,
     origin: Option<&Origin>,
 ) {
+    layout_blocks_themed(blocks, ctx, origin, false);
+}
+
+/// 同 [`layout_blocks`]，`dark`：界面是深色（没写 `theme` 的 g6 图按 G6 暗色主题解析）。
+///
+/// 示例：深色模式下一个 ```` ```g6 ```` 块 -> 黑底、浅色标签的几何。
+pub(crate) fn layout_blocks_themed(
+    blocks: &mut [MarkdownBlock],
+    ctx: Option<&egui::Context>,
+    origin: Option<&Origin>,
+    dark: bool,
+) {
     for block in blocks {
         match block {
             MarkdownBlock::Diagram(diagram) => {
-                let (layout, deps) = layout_one(diagram, ctx, origin);
+                let (layout, deps) = layout_one(diagram, ctx, origin, dark);
                 diagram.layout = Some(layout);
                 diagram.deps = deps;
             }
             MarkdownBlock::List(list) => {
                 for item in &mut list.items {
-                    layout_blocks(&mut item.blocks, ctx, origin);
+                    layout_blocks_themed(&mut item.blocks, ctx, origin, dark);
                 }
             }
             MarkdownBlock::Quote(children)
             | MarkdownBlock::FootnoteDefinition {
                 blocks: children, ..
-            } => layout_blocks(children, ctx, origin),
+            } => layout_blocks_themed(children, ctx, origin, dark),
             MarkdownBlock::Layout(layout) => {
                 for children in layout.children_mut() {
-                    layout_blocks(children, ctx, origin);
+                    layout_blocks_themed(children, ctx, origin, dark);
                 }
             }
             MarkdownBlock::Paragraph(_)
@@ -166,12 +197,16 @@ fn layout_one(
     block: &DiagramBlock,
     ctx: Option<&egui::Context>,
     origin: Option<&Origin>,
+    dark: bool,
 ) -> (DiagramResult, Vec<Dep>) {
     match termchart::source::resolve_file_block(&block.source, &block.info, origin) {
-        None => (diagram::layout_source(&block.source, ctx), Vec::new()),
+        None => (
+            diagram::layout_lang(block.lang, &block.source, ctx, dark),
+            Vec::new(),
+        ),
         Some(resolution) => {
             let layout = match resolution.result {
-                Ok(text) => diagram::layout_source(&text, ctx),
+                Ok(text) => diagram::layout_lang(block.lang, &text, ctx, dark),
                 Err(message) => Err(DiagramError {
                     line: 0,
                     col: 0,
@@ -197,13 +232,13 @@ pub(crate) fn fit(natural: egui::Vec2, available: f32) -> (f32, egui::Vec2) {
     (scale, natural * scale)
 }
 
-/// 错误框标题：写明是哪个块（`file=` 的文件名或内联源码）。
+/// 错误框标题：写明是哪种图、哪个块（`file=` 的文件名或内联源码）。
 ///
-/// 示例：`Some("d/a.mmd")` -> `mermaid error · d/a.mmd`；`None` -> `mermaid error`。
-pub(crate) fn error_title(file: Option<&str>) -> String {
+/// 示例：`(Mermaid, Some("d/a.mmd"))` -> `mermaid error · d/a.mmd`；`(G6, None)` -> `g6 error`。
+pub(crate) fn error_title(lang: DiagramLang, file: Option<&str>) -> String {
     match file {
-        Some(file) => format!("mermaid error · {file}"),
-        None => "mermaid error".to_string(),
+        Some(file) => format!("{} error · {file}", lang.name()),
+        None => format!("{} error", lang.name()),
     }
 }
 
@@ -212,7 +247,7 @@ fn view_options() -> eguidiagram::view::Options {
     eguidiagram::view::Options::default()
 }
 
-/// 绘制一个 mermaid 块。高度只由布局结果、浏览状态与宽度决定（测量与虚拟化绘制一致）。
+/// 绘制一个图块。高度只由布局结果、浏览状态与宽度决定（测量与虚拟化绘制一致）。
 ///
 /// 有 `charts`（文档预览、Live Panel）时用浏览控件；状态变化收集成 `DiagramView` 命令，由宿主作为
 /// `AppEvent` 应用（egui multipass 可能对同一帧调用多次，这里不改 app 状态）。
@@ -227,7 +262,7 @@ pub(crate) fn render_diagram_block(
         (None, _) => {
             crate::gui::markdown_preview::render_code_block(
                 ui,
-                Some("mermaid"),
+                Some(block.lang.name()),
                 &block.source,
                 width,
                 mode,
@@ -236,7 +271,7 @@ pub(crate) fn render_diagram_block(
         (Some(Err(error)), _) => {
             markdown_chart::render_error_box(
                 ui,
-                &error_title(block.file.as_deref()),
+                &error_title(block.lang, block.file.as_deref()),
                 &error.text(),
                 width,
                 mode,
@@ -253,7 +288,7 @@ pub(crate) fn render_diagram_block(
 fn render_browse(
     ui: &mut Ui,
     id: u64,
-    layout: &diagram::DiagramLayout,
+    base: &Arc<DiagramLayout>,
     width: f32,
     mode: theme::ThemeMode,
     charts: &mut ChartRenderContext<'_>,
@@ -261,20 +296,39 @@ fn render_browse(
     let style = charts.diagram_style(mode);
     let opts = view_options();
     let state = charts.diagram_view(id);
-    let height = eguidiagram::view::height(&layout.geom, &style, &state, &opts, width);
+    // g6 图拖动 / 折叠后重排出的几何（基于这份解析结果时）优先。
+    let layout = charts
+        .diagrams_mut()
+        .relaid(id, base)
+        .unwrap_or_else(|| base.clone());
+    let height = eguidiagram::view::height(&layout.geom, &style, &state.browse, &opts, width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let mut next = state;
+    let mut next = state.clone();
     let mut child = ui.new_child(
         UiBuilder::new()
-            .id_salt(("mermaid-view", id))
+            .id_salt(("diagram-view", id))
             .max_rect(rect),
     );
-    let response = eguidiagram::view::show(&mut child, &layout.geom, &style, &mut next, &opts);
+    let key = charts.diagram_style_key(mode);
+    let gpu = charts.diagram_gpu();
+    let response = match &layout.graph {
+        None => show_mermaid(&mut child, id, &layout, &style, &mut next, gpu, key, charts),
+        Some(model) => {
+            let (response, actions) = show_g6(
+                &mut child, id, &layout, model, &style, &mut next, gpu, key, charts,
+            );
+            let from = Arc::as_ptr(base) as usize;
+            for job in relayout_jobs(model, &layout, &actions, charts, id, from) {
+                charts.push_command(id, MarkdownChartCommand::DiagramRelayout(Box::new(job)));
+            }
+            response
+        }
+    };
     if next != state {
-        charts.push_command(id, MarkdownChartCommand::DiagramView(next));
+        charts.push_command(id, MarkdownChartCommand::DiagramView(Box::new(next)));
     }
     // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（单击取得、Esc / 点别处让出）。
     // 为什么：Agent 终端每帧保持焦点，只有 app 状态知道"图拿着键盘"时它才让出；终端先于面板绘制，
@@ -285,6 +339,165 @@ fn render_browse(
             charts.push_command(id, MarkdownChartCommand::DiagramFocus(has));
         }
     }
+}
+
+/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。
+#[allow(clippy::too_many_arguments)]
+fn show_mermaid(
+    ui: &mut Ui,
+    id: u64,
+    layout: &DiagramLayout,
+    style: &eguidiagram::Style,
+    next: &mut DiagramView,
+    gpu: Option<eguidiagram::gpu::VizGpu>,
+    key: crate::gui::diagram_view::StyleKey,
+    charts: &mut ChartRenderContext<'_>,
+) -> egui::Response {
+    let opts = view_options();
+    let Some(gpu) = gpu else {
+        return eguidiagram::view::show(ui, &layout.geom, style, &mut next.browse, &opts);
+    };
+    let views = charts.diagrams_mut();
+    let fresh = !matches!(views.cache_mut(id), Some(DiagramCache::Gpu(..)));
+    if fresh {
+        views.put_cache(
+            id,
+            DiagramCache::Gpu(Box::new(eguidiagram::gpu::GpuDiagram::new(gpu)), key),
+        );
+    }
+    let Some(DiagramCache::Gpu(cache, cached_key)) = views.cache_mut(id) else {
+        return eguidiagram::view::show(ui, &layout.geom, style, &mut next.browse, &opts);
+    };
+    if *cached_key != key {
+        // 换了主题 / 底色：场景按新配色重编译。
+        cache.invalidate();
+        *cached_key = key;
+    }
+    eguidiagram::gpu::show(ui, &layout.geom, style, &mut next.browse, cache, &opts)
+}
+
+/// g6：图控件（浏览 + G6 behaviors / plugins），内容走 GPU（有设备时）或 CPU。返回 egui 响应与宿主要处理的动作。
+#[allow(clippy::too_many_arguments)]
+fn show_g6(
+    ui: &mut Ui,
+    id: u64,
+    layout: &DiagramLayout,
+    model: &Arc<diagram::G6Model>,
+    style: &eguidiagram::Style,
+    next: &mut DiagramView,
+    gpu: Option<eguidiagram::gpu::VizGpu>,
+    key: crate::gui::diagram_view::StyleKey,
+    charts: &mut ChartRenderContext<'_>,
+) -> (egui::Response, Vec<Action>) {
+    let views = charts.diagrams_mut();
+    if !matches!(views.cache_mut(id), Some(DiagramCache::Graph(..))) {
+        views.put_cache(id, DiagramCache::Graph(Box::new(graph_view(model)), key));
+    }
+    let Some(DiagramCache::Graph(gv, cached_key)) = views.cache_mut(id) else {
+        unreachable!("刚放入 g6 控件");
+    };
+    match (&gpu, &mut gv.gpu) {
+        (Some(device), None) => gv.gpu = Some(eguidiagram::gpu::GpuDiagram::new(device.clone())),
+        (None, Some(_)) => gv.gpu = None,
+        _ => {}
+    }
+    if *cached_key != key {
+        if let Some(cache) = gv.gpu.as_mut() {
+            cache.invalidate();
+        }
+        *cached_key = key;
+    }
+    // 交互配置跟着模型（重排后模型换了，配置不变；折叠集合按新模型）。
+    gv.folded = model.net.folded.clone();
+    gv.browse = next.browse;
+    gv.set_state(next.graph.clone());
+    let response =
+        eguidiagram::graph_view::show_graph(ui, &layout.geom, style, gv, &view_options());
+    next.browse = gv.browse;
+    next.graph = gv.state.clone();
+    (response.response, response.actions)
+}
+
+/// 按 G6 `behaviors` / `plugins` 建控件（没写 `behaviors` 时用浏览默认：拖画布、缩放、单击选中、悬停高亮邻居、
+/// 双击折叠 / 展开）。示例：`behaviors: ["drag-element"]` -> 只开拖元素。
+fn graph_view(model: &diagram::G6Model) -> GraphView {
+    let ix = &model.interaction;
+    let mut gv = GraphView::new(if ix.has_behaviors {
+        ix.behaviors
+    } else {
+        Behaviors::browse()
+    });
+    gv.trees = g6::collapsible_trees(&model.net);
+    gv.plugins = Plugins {
+        tooltip: ix.plugins.tooltip,
+        grid_line: ix.plugins.grid_line.map(|g| {
+            (
+                g.size as f32,
+                egui::Color32::from_rgb(g.stroke.0, g.stroke.1, g.stroke.2),
+                g.follow,
+            )
+        }),
+        watermark: ix.plugins.watermark.clone(),
+    };
+    gv
+}
+
+/// 控件交上来的动作 -> 后台重排：拖动结束按新中心重建（`drag-element-force` 时重跑布局），折叠 / 展开带新的
+/// 覆盖重新解析。其余（选中）控件自己处理。
+///
+/// 示例：`DragEnd { elems: [Node(2)], offset: (40, 0) }` -> `Moved`，节点 2 的中心右移 40。
+fn relayout_jobs(
+    model: &Arc<diagram::G6Model>,
+    layout: &DiagramLayout,
+    actions: &[Action],
+    charts: &mut ChartRenderContext<'_>,
+    id: u64,
+    base: usize,
+) -> Vec<RelayoutJob> {
+    let mut out = Vec::new();
+    for action in actions {
+        let kind = match action {
+            Action::DragEnd {
+                elems,
+                offset,
+                relayout,
+            } => {
+                let Some(DiagramCache::Graph(gv, _)) = charts.diagrams_mut().cache_mut(id) else {
+                    continue;
+                };
+                let index = gv.index(&layout.geom);
+                let centers = (0..model.net.nodes.len())
+                    .map(|i| {
+                        let c = index.center(Elem::Node(i))?;
+                        Some(if elems.contains(&Elem::Node(i)) {
+                            (c.0 + offset.0, c.1 + offset.1)
+                        } else {
+                            c
+                        })
+                    })
+                    .collect();
+                RelayoutKind::Moved {
+                    centers,
+                    relayout: *relayout,
+                }
+            }
+            Action::ToggleCollapse(e) => {
+                let mut overrides = model.overrides.clone();
+                if !g6::toggle_collapse(&model.net, *e, &mut overrides) {
+                    continue;
+                }
+                RelayoutKind::Collapse(overrides)
+            }
+            _ => continue,
+        };
+        out.push(RelayoutJob {
+            base,
+            model: model.clone(),
+            kind,
+            generation: 0,
+        });
+    }
+    out
 }
 
 /// 静态图（没有块状态的宿主）：放得下时居中；放不下时缩小（字号不小于 10pt），再窄就横向滚动。
@@ -304,7 +517,7 @@ fn render_static(
         }
     } else {
         egui::ScrollArea::horizontal()
-            .id_salt(("mermaid-scroll", id))
+            .id_salt(("diagram-scroll", id))
             .max_width(width)
             .auto_shrink([false, true])
             .show(ui, |ui| {

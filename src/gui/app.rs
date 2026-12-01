@@ -1984,6 +1984,13 @@ enum AppEvent {
         generation: u64,
         scene: Option<Box<eguichart::ChartScene>>,
     },
+    /// g6 块交互后的后台重排完成（拖动结束、折叠 / 展开）：处理函数只换入布局（只收最新代数）。
+    DiagramRelaid {
+        owner: markdown_chart::ChartSceneOwner,
+        id: u64,
+        job: Box<crate::gui::diagram::RelayoutJob>,
+        result: crate::gui::diagram::DiagramResult,
+    },
     /// 请求在后台加载一张本地图片。
     RequestLocalImage {
         /// 已解析的绝对图片路径。

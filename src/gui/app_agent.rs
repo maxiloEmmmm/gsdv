@@ -653,6 +653,9 @@ impl GsdvGuiApp {
     pub(super) fn apply_theme_switch(&mut self, ctx: &egui::Context, mode: theme::ThemeMode) {
         self.theme_mode = mode;
         theme::set_mode(ctx, mode);
+        // g6 图的颜色在解析时按主题定：重新解析打开的文档（mermaid 只在绘制时换色，复用布局缓存）。
+        self.pending_markdown_reparse
+            .extend(0..self.documents.len());
         self.spawn_theme_mode_save(mode);
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
         self.request_app_repaint();

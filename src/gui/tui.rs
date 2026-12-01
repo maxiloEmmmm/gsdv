@@ -2611,10 +2611,16 @@ impl TuiState {
             .map(|item| &mut item.charts)
     }
 
-    /// 这个块是不是 mermaid 图（焦点路由按它选浏览映射，其余照图表规则）。
+    /// 这个块是不是图块（mermaid / g6：焦点路由按它选浏览映射，其余照图表规则）。
     fn is_diagram_block(&mut self, key: &str, id: u64) -> bool {
         self.fenced_blocks_mut(key)
             .is_some_and(|charts| charts.is_diagram(id))
+    }
+
+    /// 这个块是不是 g6 图（焦点路由另外交给它图操作键）。
+    fn is_graph_block(&mut self, key: &str, id: u64) -> bool {
+        self.fenced_blocks_mut(key)
+            .is_some_and(|charts| charts.is_graph(id))
     }
 
     /// 预览（与 Live Panel md 块）里的图表鼠标路由；返回事件是否已被图表消费。
@@ -2661,9 +2667,12 @@ impl TuiState {
         let diagram = focused_before
             .clone()
             .is_some_and(|(workbench, id)| self.is_diagram_block(&workbench, id));
+        let graph = focused_before
+            .clone()
+            .is_some_and(|(workbench, id)| self.is_graph_block(&workbench, id));
         let pointer = &mut self.markdown_workbenches.chart_pointer;
         let command = if diagram {
-            pointer.route_diagram_key(key)
+            pointer.route_diagram_key(key, graph)
         } else {
             pointer.route_key(key)
         };

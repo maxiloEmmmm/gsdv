@@ -1,10 +1,11 @@
-//! GUI 里的 mermaid 图：布局与绘制在 `eguidiagram`（termdiagram 的 egui 后端），这里只接 gsdv 的主题、
-//! 字体与后台布局缓存。
+//! GUI 里的 ```` ```mermaid ```` 与 ```` ```g6 ```` 图：布局与绘制在 `eguidiagram`（vizshape 几何的 egui 后端），
+//! 这里只接 gsdv 的主题、字体与后台布局缓存。
 //!
-//! - 布局（解析 + 分层 + 走线）在后台线程做：Markdown 在后台解析时调用 [`layout_source`]，
-//!   结果放进 Markdown 块（见 `markdown_diagram`）。布局与宽度、主题无关（GUI 按宽度整体缩放），
-//!   按（源码、字体）缓存，只改其他段落时不重排。
-//! - 绘制：[`paint`] 用主题派生的配色（白 / 深色表面、`#2563EB` 主色）调 `eguidiagram::paint`。
+//! - 布局（解析 + 布局 + 走线）在后台线程做：Markdown 在后台解析时调用 [`layout_lang`]，结果放进 Markdown 块
+//!   （见 `markdown_diagram`）。布局与宽度、主题无关（GUI 按宽度整体缩放），按（语言、源码、字体）缓存，只改
+//!   其他段落时不重排。g6 图另外留下图模型（[`G6Model`]），交互里的拖动 / 折叠在后台重排（[`RelayoutJob`]）。
+//! - 绘制：[`paint`] 用主题派生的配色（白 / 深色表面、`#2563EB` 主色）调 `eguidiagram::paint`；浏览控件走 GPU
+//!   （`eguidiagram::gpu::show` / `graph_view::show_graph`，没有设备时 CPU）。
 
 use crate::gui::theme::{self, ThemeMode};
 use eframe::egui::{self, FontFamily, Painter, vec2};
@@ -60,11 +61,56 @@ impl DiagramError {
     }
 }
 
+/// 围栏块的图语言。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DiagramLang {
+    /// ```` ```mermaid ````：flowchart / sequenceDiagram 文字图。
+    Mermaid,
+    /// ```` ```g6 ````：G6 v5 options JSON（节点-边图，可交互）。
+    G6,
+}
+
+impl DiagramLang {
+    /// 围栏 info 的第一个词 -> 语言。示例：`g6 file=a.json` -> `Some(G6)`；`json` -> `None`。
+    pub(crate) fn of_fence(info: &str) -> Option<DiagramLang> {
+        if ::diagram::markdown::is_lang(info, "mermaid") {
+            Some(DiagramLang::Mermaid)
+        } else if ::diagram::markdown::is_lang(info, "g6") {
+            Some(DiagramLang::G6)
+        } else {
+            None
+        }
+    }
+
+    /// 语言名（错误框标题、代码块回退）。示例：`G6` -> `"g6"`。
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            DiagramLang::Mermaid => "mermaid",
+            DiagramLang::G6 => "g6",
+        }
+    }
+}
+
+/// g6 图的模型：交互（拖动后按新坐标重排、折叠 / 展开重新解析）从它出发。
+#[derive(Debug)]
+pub(crate) struct G6Model {
+    /// options 源码（`file=` 已读进来）：折叠 / 展开带覆盖重新解析。
+    pub source: Arc<str>,
+    /// 当前的图模型（解析、布局前）。
+    pub net: ::diagram::network::Network,
+    /// 当前的折叠覆盖。
+    pub overrides: g6::Overrides,
+    /// G6 `behaviors` / `plugins`（没写 `behaviors` 时用浏览默认）。
+    pub interaction: g6::Interaction,
+}
+
 /// 排好的图（单位 pt，缩放 1 时的尺寸）。
 #[derive(Debug)]
 pub(crate) struct DiagramLayout {
-    /// 几何（边端点已裁到真实轮廓）。
-    pub geom: Geometry,
+    /// 几何（边端点已裁到真实轮廓）。`Arc`：GPU 缓存与命中索引按它的地址认图。
+    pub geom: Arc<Geometry>,
+    /// g6 图的模型（mermaid 为 `None`）。
+    pub graph: Option<Arc<G6Model>>,
 }
 
 impl DiagramLayout {
@@ -123,28 +169,174 @@ fn fonts_key(ctx: Option<&egui::Context>) -> u64 {
     w.to_bits()
 }
 
-/// 解析并布局（只在后台线程调用；结果按（源码、字体）缓存）。
+/// 解析并布局 mermaid 源码（同 [`layout_lang`]）。
 ///
 /// 示例：`flowchart LR\nA-->B` -> 两个节点一条边；`flowchart LR\nA[x` -> 带行列的错误。
 pub(crate) fn layout_source(source: &str, ctx: Option<&egui::Context>) -> DiagramResult {
+    layout_lang(DiagramLang::Mermaid, source, ctx, false)
+}
+
+/// 解析并布局（只在后台线程调用；结果按（语言、源码、主题、字体）缓存）。`dark`：界面是深色。mermaid 的配色在绘制时
+/// 跟随主题；g6 的颜色在解析时定（G6 主题），options 没写 `theme` 时跟随界面（切换主题后宿主重新解析）。
+///
+/// 示例：`(G6, "{\"data\":{\"nodes\":[{\"id\":\"a\"}]}}", false)` -> 一个节点；`(G6, "{")` -> `line 1:2 · invalid JSON…`。
+pub(crate) fn layout_lang(
+    lang: DiagramLang,
+    source: &str,
+    ctx: Option<&egui::Context>,
+    dark: bool,
+) -> DiagramResult {
+    let dark = dark && lang == DiagramLang::G6;
     let key = (
-        xxhash_rust::xxh3::xxh3_64(source.as_bytes()),
+        xxhash_rust::xxh3::xxh3_64(source.as_bytes())
+            ^ (lang as u64).rotate_left(61)
+            ^ u64::from(dark).rotate_left(59),
         fonts_key(ctx),
     );
     if let Some(hit) = cache_get(key) {
         return hit;
     }
-    let result = layout_uncached(source, ctx);
+    let result = layout_uncached(lang, source, ctx, dark);
     cache_put(key, result.clone());
     result
 }
 
-fn layout_uncached(source: &str, ctx: Option<&egui::Context>) -> DiagramResult {
-    // 布局只用字族与字号；配色不影响布局。
-    let geom = mermaid::parse(source)
-        .and_then(|parsed| ::diagram::egui::layout(&parsed, ctx, &style(ThemeMode::Light)))
+fn layout_uncached(
+    lang: DiagramLang,
+    source: &str,
+    ctx: Option<&egui::Context>,
+    dark: bool,
+) -> DiagramResult {
+    let error = |error: ::diagram::diag::Error| DiagramError::from_termdiagram(&error);
+    match lang {
+        DiagramLang::Mermaid => {
+            // 布局只用字族与字号；配色不影响布局。
+            let geom = mermaid::parse(source)
+                .and_then(|parsed| ::diagram::egui::layout(&parsed, ctx, &style(ThemeMode::Light)))
+                .map_err(error)?;
+            Ok(Arc::new(DiagramLayout {
+                geom: Arc::new(geom),
+                graph: None,
+            }))
+        }
+        DiagramLang::G6 => {
+            let overrides = g6::Overrides {
+                default_dark: dark,
+                ..g6::Overrides::default()
+            };
+            let parsed =
+                g6::parse_state(source, &g6::Limits::default(), &overrides).map_err(error)?;
+            let ::diagram::Diagram::Network(net) = parsed.diagram else {
+                return Err(DiagramError {
+                    line: 0,
+                    col: 0,
+                    message: "not a G6 graph".to_string(),
+                    hint: None,
+                });
+            };
+            graph_layout(
+                G6Model {
+                    source: Arc::from(source),
+                    net,
+                    overrides,
+                    interaction: g6::interaction(source),
+                },
+                ctx,
+            )
+        }
+    }
+}
+
+/// g6 模型 -> 几何（egui 字形测量）。示例：两个节点的模型 -> 两个圆与标签。
+fn graph_layout(model: G6Model, ctx: Option<&egui::Context>) -> DiagramResult {
+    let parsed = ::diagram::Parsed {
+        diagram: ::diagram::Diagram::Network(model.net.clone()),
+        title: None,
+        warnings: Vec::new(),
+        config: Default::default(),
+    };
+    let geom = ::diagram::egui::layout(&parsed, ctx, &style(ThemeMode::Light))
         .map_err(|error| DiagramError::from_termdiagram(&error))?;
-    Ok(Arc::new(DiagramLayout { geom }))
+    Ok(Arc::new(DiagramLayout {
+        geom: Arc::new(geom),
+        graph: Some(Arc::new(model)),
+    }))
+}
+
+/// g6 图交互后的重排（拖动结束、折叠 / 展开），在后台跑，结果经 `AppEvent::DiagramRelaid` 换入块状态。
+#[derive(Debug, Clone)]
+pub(crate) struct RelayoutJob {
+    /// 块的解析结果（`Arc` 地址）：结果只在块仍是这份解析结果时生效。
+    pub base: usize,
+    /// 出发的模型。
+    pub model: Arc<G6Model>,
+    /// 做什么。
+    pub kind: RelayoutKind,
+    /// 代数（宿主派发时编号，只换入最新的结果）。
+    pub generation: u64,
+}
+
+/// 重排的种类。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RelayoutKind {
+    /// 拖动结束：节点放到这些中心（px，按节点下标；`None` 不动），`relayout` 时以它们为初值重跑布局
+    /// （`drag-element-force`），否则按预设坐标重建。
+    Moved {
+        /// 新中心。
+        centers: Vec<Option<(f64, f64)>>,
+        /// 重跑布局。
+        relayout: bool,
+    },
+    /// 折叠 / 展开：带这些覆盖重新解析（节点下标会变）。
+    Collapse(g6::Overrides),
+}
+
+impl PartialEq for RelayoutJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.base == other.base
+            && Arc::ptr_eq(&self.model, &other.model)
+            && self.kind == other.kind
+            && self.generation == other.generation
+    }
+}
+
+impl RelayoutJob {
+    /// 跑（只在后台线程调用）。示例：`Collapse({a: true})` -> 重新解析后 `a` 的子树不画。
+    pub(crate) fn run(&self, ctx: Option<&egui::Context>) -> DiagramResult {
+        let model = &self.model;
+        match &self.kind {
+            RelayoutKind::Moved { centers, relayout } => graph_layout(
+                G6Model {
+                    source: model.source.clone(),
+                    net: model.net.with_centers(centers, *relayout),
+                    overrides: model.overrides.clone(),
+                    interaction: model.interaction.clone(),
+                },
+                ctx,
+            ),
+            RelayoutKind::Collapse(overrides) => {
+                let parsed = g6::parse_state(&model.source, &g6::Limits::default(), overrides)
+                    .map_err(|error| DiagramError::from_termdiagram(&error))?;
+                let ::diagram::Diagram::Network(net) = parsed.diagram else {
+                    return Err(DiagramError {
+                        line: 0,
+                        col: 0,
+                        message: "not a G6 graph".to_string(),
+                        hint: None,
+                    });
+                };
+                graph_layout(
+                    G6Model {
+                        source: model.source.clone(),
+                        net,
+                        overrides: overrides.clone(),
+                        interaction: model.interaction.clone(),
+                    },
+                    ctx,
+                )
+            }
+        }
+    }
 }
 
 /// 最近用过的布局（键：源码哈希、字体摘要）。
@@ -176,11 +368,12 @@ fn cache_put(key: (u64, u64), result: DiagramResult) {
     }
 }
 
-/// 布局缓存里是否有这份源码（测试用）。
+/// 布局缓存里是否有这份 mermaid 源码（测试用）。
 #[cfg(test)]
 pub(crate) fn is_cached(source: &str, ctx: Option<&egui::Context>) -> bool {
     let key = (
-        xxhash_rust::xxh3::xxh3_64(source.as_bytes()),
+        xxhash_rust::xxh3::xxh3_64(source.as_bytes())
+            ^ (DiagramLang::Mermaid as u64).rotate_left(61),
         fonts_key(ctx),
     );
     cache()

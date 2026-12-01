@@ -331,7 +331,7 @@ impl ChartBlocks {
     pub(super) fn apply_diagram_built(
         &mut self,
         id: u64,
-        result: Result<Box<::diagram::term::TermDiagram>, String>,
+        result: super::diagram::DiagramBuild,
     ) -> bool {
         let applied = self.diagrams.apply_built(id, result);
         if applied {
@@ -362,9 +362,14 @@ impl ChartBlocks {
         (reacted, changed)
     }
 
-    /// 是否是 mermaid 块（焦点路由按它选浏览输入映射）。
+    /// 是否是图块（mermaid / g6：焦点路由按它选浏览输入映射）。
     pub(super) fn is_diagram(&self, id: u64) -> bool {
         self.diagrams.contains(id)
+    }
+
+    /// 是否是 g6 块（焦点路由另外把 Tab / 空格 / `c` 交给它）。
+    pub(super) fn is_graph(&self, id: u64) -> bool {
+        self.diagrams.is_graph(id)
     }
 
     /// mermaid 块的浏览输入。返回视图是否变了。
@@ -697,6 +702,31 @@ impl ChartPointer {
                 Some((region, _, _)) => ChartRoute::Consumed(vec![command(&region, View::Release)]),
                 None => ChartRoute::PassThrough(Vec::new()),
             },
+            // 悬停（g6：高亮邻居；mermaid 不变）。
+            MouseEventKind::Moved if hit.is_some() => {
+                let Some(region) = hit else {
+                    return ChartRoute::PassThrough(Vec::new());
+                };
+                let (x, y) = region.local(event.column, event.row);
+                let target = (region.key.clone(), region.id);
+                let mut commands = Vec::new();
+                if self.hovered.as_ref() != Some(&target)
+                    && let Some((key, id)) = self.hovered.take()
+                {
+                    commands.push(ChartCommand::Input {
+                        key,
+                        id,
+                        input: ChartInput::Leave,
+                    });
+                }
+                self.hovered = Some(target);
+                commands.push(ChartCommand::Diagram {
+                    key: region.key.clone(),
+                    id: region.id,
+                    input: DiagramInput::Hover(x, y),
+                });
+                ChartRoute::Consumed(commands)
+            }
             MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
             | MouseEventKind::ScrollLeft
@@ -722,11 +752,16 @@ impl ChartPointer {
         }
     }
 
-    /// 获得焦点的 mermaid 块接收的按键：方向键 / `hjkl` 平移，PgUp / PgDn 翻页，Home / End，`m` 开关
-    /// 小地图；Esc 释放焦点。没有焦点或按键无关时返回 `None`（交给页面）。
+    /// 获得焦点的图块接收的按键：方向键 / `hjkl` 平移，PgUp / PgDn 翻页，Home / End，`m` 开关
+    /// 小地图；Esc 释放焦点。`graph`（g6 块）另外接收 Tab / Shift+Tab（移光标）、空格 / 回车（选中）、`c`（折叠 /
+    /// 展开）。没有焦点或按键无关时返回 `None`（交给页面）。
     ///
-    /// 示例：`j` -> `Diagram(View(Key(Char('j'))))`；`x` -> `None`。
-    pub(super) fn route_diagram_key(&mut self, key: &KeyEvent) -> Option<ChartCommand> {
+    /// 示例：`j` -> `Diagram(View(Key(Char('j'))))`；g6 块的 Tab -> `Diagram(Graph(Next))`；`x` -> `None`。
+    pub(super) fn route_diagram_key(
+        &mut self,
+        key: &KeyEvent,
+        graph: bool,
+    ) -> Option<ChartCommand> {
         use super::diagram::DiagramInput;
         use termdiagram::view::{Input as View, Key};
         let (workbench, id) = self.focused.clone()?;
@@ -751,8 +786,17 @@ impl ChartPointer {
             KeyCode::Char('m') => DiagramInput::ToggleMinimap,
             KeyCode::Esc => {
                 self.focused = None;
-                DiagramInput::View(View::Release)
+                DiagramInput::Escape
             }
+            KeyCode::BackTab if graph => DiagramInput::Graph(vizcomp::graph::GraphKey::Prev),
+            KeyCode::Tab if graph && key.modifiers.contains(KeyModifiers::SHIFT) => {
+                DiagramInput::Graph(vizcomp::graph::GraphKey::Prev)
+            }
+            KeyCode::Tab if graph => DiagramInput::Graph(vizcomp::graph::GraphKey::Next),
+            KeyCode::Char(' ') | KeyCode::Enter if graph => {
+                DiagramInput::Graph(vizcomp::graph::GraphKey::Toggle)
+            }
+            KeyCode::Char('c') if graph => DiagramInput::Graph(vizcomp::graph::GraphKey::Collapse),
             _ => return None,
         };
         Some(ChartCommand::Diagram {
@@ -977,7 +1021,7 @@ impl TuiChartRenderer<'_> {
 
 impl FencedBlockRenderer for TuiChartRenderer<'_> {
     fn measure(&self, info: &str, source: &str, id: u64, width: u16) -> Option<u16> {
-        if crate::gui::markdown_diagram::is_mermaid_fence(info) {
+        if crate::gui::markdown_diagram::is_diagram_fence(info) {
             let max_rows = super::diagram::max_view_rows(self.viewport_rows);
             return Some(self.charts.diagrams.rows(id, width, max_rows));
         }

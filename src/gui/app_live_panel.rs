@@ -124,6 +124,23 @@ impl GsdvGuiApp {
             LivePanelViewEvent::MarkdownChart {
                 key,
                 id,
+                command: markdown_chart::MarkdownChartCommand::DiagramRelayout(mut job),
+            } => {
+                if self
+                    .live_panel_view
+                    .begin_diagram_relayout(&key, id, &mut job)
+                {
+                    self.spawn_diagram_relayout(
+                        markdown_chart::ChartSceneOwner::LivePanelMarkdown { key, id },
+                        id,
+                        *job,
+                    );
+                }
+                return;
+            }
+            LivePanelViewEvent::MarkdownChart {
+                key,
+                id,
                 command: markdown_chart::MarkdownChartCommand::BuildScene(job),
             } => {
                 if self.live_panel_view.begin_markdown_scene(&key, id, &job) {

@@ -800,6 +800,14 @@ impl GsdvGuiApp {
             } => {
                 self.apply_chart_scene_ready(owner, generation, scene);
             }
+            AppEvent::DiagramRelaid {
+                owner,
+                id,
+                job,
+                result,
+            } => {
+                self.apply_diagram_relaid(owner, id, &job, result);
+            }
             AppEvent::RequestLocalImage { path, gallery } => {
                 self.request_local_image(path, gallery);
             }

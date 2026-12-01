@@ -555,8 +555,11 @@ impl LivePanelRequest {
             }
             LivePanelRequest::ParseMarkdown { key, hash, text } => {
                 let mut blocks = markdown_preview::parse(&text);
-                // mermaid 块在后台布局（与文档预览同一个渲染器）。
-                crate::gui::markdown_diagram::layout_blocks(&mut blocks, fonts, None);
+                // 图块在后台布局（与文档预览同一个渲染器）；没写 `theme` 的 g6 图跟随面板的深浅。
+                let dark = vizshape::style::parse_color(background).is_some_and(|c| {
+                    u32::from(c.0) * 299 + u32::from(c.1) * 587 + u32::from(c.2) * 114 < 128_000
+                });
+                crate::gui::markdown_diagram::layout_blocks_themed(&mut blocks, fonts, None, dark);
                 LivePanelViewEvent::MarkdownParsed { key, hash, blocks }
             }
         }
@@ -1054,6 +1057,31 @@ impl LivePanelView {
                 true
             }
         }
+    }
+
+    /// md 块里 g6 图的重排派发前编号。返回是否派发（块已消失时不派发）。
+    pub(crate) fn begin_diagram_relayout(
+        &mut self,
+        key: &str,
+        id: u64,
+        job: &mut crate::gui::diagram::RelayoutJob,
+    ) -> bool {
+        self.markdown
+            .get_mut(key)
+            .is_some_and(|entry| entry.charts.begin_relayout(id, job).is_some())
+    }
+
+    /// md 块里 g6 图的重排结果。返回是否有可见变化。
+    pub(crate) fn accept_diagram_relayout(
+        &mut self,
+        key: &str,
+        id: u64,
+        job: &crate::gui::diagram::RelayoutJob,
+        result: crate::gui::diagram::DiagramResult,
+    ) -> bool {
+        self.markdown
+            .get_mut(key)
+            .is_some_and(|entry| entry.charts.accept_relayout(id, job, result))
     }
 
     /// md 块里 chart 的场景构建结果。返回是否有可见变化。

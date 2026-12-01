@@ -3154,6 +3154,7 @@ dependencies = [
  "eguichart",
  "eguidiagram",
  "futures",
+ "g6",
  "gix",
  "image",
  "libc",
@@ -6377,6 +6378,7 @@ name = "termchart"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "g6",
  "jsonschema",
  "libc",
  "mermaid",

@@ -228,27 +228,36 @@ fn report(
             || (file == "-" && !text.trim_start().starts_with('{'));
         let origin =
             (file != "-").then(|| termchart::source::Origin::for_cli(std::path::Path::new(file)));
-        // ```mermaid 块交给 `mermaid::validate` 检查（解析 → 布局 → 按宽度渲染）；警告只在这里报告，预览不显示。
-        // `file=` 的块按 chart 的引用规则读文件（工作区 / Markdown 目录内、大小上限、不读 URL）。
+        // ```mermaid / ```g6 块交给 `mermaid::validate` / `g6::validate` 检查（解析 → 布局 → 按宽度渲染；g6 的警告
+        // 带块内位置）；警告只在这里报告，预览不显示。`file=` 的块按 chart 的引用规则读文件（工作区 / Markdown 目录内、
+        // 大小上限、不读 URL）。
         let diagrams = if markdown {
-            mermaid::validate::check_markdown_with(
-                &text,
-                usize::from(columns),
-                u8::from(render),
-                |block| {
-                    let file = termchart::source::fence_attrs(&block.info).file?;
-                    let resolved = termchart::source::resolve_file_block(
-                        &block.source,
-                        &block.info,
-                        origin.as_ref(),
-                    )?;
-                    Some(
-                        resolved
-                            .result
-                            .map(|source| mermaid::validate::External { name: file, source }),
-                    )
-                },
-            )
+            let resolve = |block: &diagram::markdown::Block| {
+                let file = termchart::source::fence_attrs(&block.info).file?;
+                let resolved = termchart::source::resolve_file_block(
+                    &block.source,
+                    &block.info,
+                    origin.as_ref(),
+                )?;
+                Some(
+                    resolved
+                        .result
+                        .map(|source| diagram::validate::External { name: file, source }),
+                )
+            };
+            let (width, preview) = (usize::from(columns), u8::from(render));
+            let mut all: Vec<(&str, diagram::validate::BlockReport)> =
+                mermaid::validate::check_markdown_with(&text, width, preview, resolve)
+                    .into_iter()
+                    .map(|r| ("mermaid", r))
+                    .collect();
+            all.extend(
+                g6::validate::check_markdown_with(&text, width, preview, resolve)
+                    .into_iter()
+                    .map(|r| ("g6", r)),
+            );
+            all.sort_by_key(|(_, r)| r.line);
+            all
         } else {
             Vec::new()
         };
@@ -276,16 +285,16 @@ fn report(
             }]
         };
         if blocks.is_empty() && diagrams.is_empty() && !quiet {
-            let _ = writeln!(out, "- {file}: no ```chart or ```mermaid blocks");
+            let _ = writeln!(out, "- {file}: no ```chart, ```mermaid or ```g6 blocks");
         }
-        for report in &diagrams {
+        for (lang, report) in &diagrams {
             checked += 1;
-            let kind = if report.kind.is_empty() {
+            let kind = if report.kind.is_empty() || *lang == "g6" {
                 String::new()
             } else {
                 format!(" {}", report.kind)
             };
-            let label = format!("{file}:{} (mermaid{kind})", report.line);
+            let label = format!("{file}:{} ({lang}{kind})", report.line);
             if let Some(error) = &report.error {
                 failed += 1;
                 let _ = writeln!(out, "✗ {label}\n    {error}");

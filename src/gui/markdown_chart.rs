@@ -383,8 +383,10 @@ pub(crate) enum MarkdownChartCommand {
     BuildScene(Box<eguichart::SceneJob>),
     /// 释放 GPU 侧（离视口很远、文档的图表 GPU buffer 超出 [`PREVIEW_GPU_BUDGET`]；回到附近时后台重建）。
     ReleaseGpu,
-    /// mermaid 块的新浏览状态（拖动、滚动、缩放、焦点后的按键；`DiagramViews::set`）。
-    DiagramView(eguidiagram::view::Browse),
+    /// mermaid / g6 块的新状态（拖动、滚动、缩放、焦点后的按键、g6 的选中 / 悬停；`DiagramViews::set`）。
+    DiagramView(Box<crate::gui::diagram_view::DiagramView>),
+    /// g6 块交互后要重排（拖动结束、折叠 / 展开）：app 编号后派发后台，结果经 `AppEvent::DiagramRelaid` 回来。
+    DiagramRelayout(Box<crate::gui::diagram::RelayoutJob>),
     /// mermaid 块的键盘焦点变了（`true` = 单击后取得，`false` = Esc / 点别处后让出）。只有跟踪焦点的
     /// 宿主（Live Panel，[`ChartRenderContext::with_diagram_focus`]）发；文档预览忽略。
     DiagramFocus(bool),
@@ -439,7 +441,7 @@ pub(crate) struct MarkdownCharts {
     entries: HashMap<u64, ChartEntry>,
     /// 文档内图表共用的图片缓存。
     images: ChartImages,
-    /// 同一文档里 ```` ```mermaid ```` 块的浏览状态（与 chart 块共用同步、命令与 `file=` 观察）。
+    /// 同一文档里 ```` ```mermaid ```` / ```` ```g6 ```` 块的状态（与 chart 块共用同步、命令与 `file=` 观察）。
     diagrams: crate::gui::diagram_view::DiagramViews,
 }
 
@@ -503,9 +505,38 @@ impl MarkdownCharts {
         self.entries.contains_key(&id) || self.diagrams.contains(id)
     }
 
-    /// 是否是 mermaid 块（`file=` 改动时重新解析文档，而不是重建图表）。
+    /// 是否是图块（mermaid / g6：`file=` 改动时重新解析文档，而不是重建图表）。
     pub(crate) fn is_diagram(&self, id: u64) -> bool {
         self.diagrams.contains(id)
+    }
+
+    /// g6 块的重排派发前编号（`DiagramRelayout` 命令处理里调用）；块已消失时返回 `None`。
+    ///
+    /// 示例：拖动结束 -> `Some(1)`，app 随后派发后台重排。
+    pub(crate) fn begin_relayout(
+        &mut self,
+        id: u64,
+        job: &mut crate::gui::diagram::RelayoutJob,
+    ) -> Option<u64> {
+        self.diagrams.begin_relayout(id, job)
+    }
+
+    /// 换入后台重排结果（只收最新代数；失败的丢弃）。返回块高度是否可能变化。
+    ///
+    /// 示例：折叠后的新几何到达 -> `true`（图的尺寸变了）。
+    pub(crate) fn accept_relayout(
+        &mut self,
+        id: u64,
+        job: &crate::gui::diagram::RelayoutJob,
+        result: crate::gui::diagram::DiagramResult,
+    ) -> bool {
+        match result {
+            Ok(layout) => self.diagrams.accept_relayout(id, job, layout),
+            Err(error) => {
+                log::warn!("g6 relayout failed: {}", error.text());
+                false
+            }
+        }
     }
 
     /// 块引用的外部文件变了：沿用旧图表（标成更新中），下次绘制重新派发构建，结果到达时播放
@@ -588,9 +619,9 @@ impl MarkdownCharts {
 
     /// 应用预览发来的命令（`Prepare` 由 app 单独处理）。返回块高度是否可能变化。
     pub(crate) fn apply_command(&mut self, id: u64, command: MarkdownChartCommand) -> bool {
-        if let MarkdownChartCommand::DiagramView(browse) = command {
-            // mermaid 块：缩放变了时块高度跟着变（浏览控件的高度随缩放）。
-            return self.diagrams.set(id, browse);
+        if let MarkdownChartCommand::DiagramView(view) = command {
+            // 图块：缩放变了时块高度跟着变（浏览控件的高度随缩放）。
+            return self.diagrams.set(id, *view);
         }
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
@@ -611,7 +642,9 @@ impl MarkdownCharts {
                 }
                 false
             }
-            MarkdownChartCommand::DiagramView(_) | MarkdownChartCommand::DiagramFocus(_) => false,
+            MarkdownChartCommand::DiagramView(_)
+            | MarkdownChartCommand::DiagramFocus(_)
+            | MarkdownChartCommand::DiagramRelayout(_) => false,
         }
     }
 }
@@ -753,6 +786,25 @@ impl<'a> ChartRenderContext<'a> {
         self
     }
 
+    /// 图块外观的键（主题、底色）：变了就作废 GPU 场景。示例：切到深色 -> `(true, 深色底)`。
+    pub(crate) fn diagram_style_key(
+        &self,
+        mode: theme::ThemeMode,
+    ) -> crate::gui::diagram_view::StyleKey {
+        let bg = self.surface.unwrap_or_else(|| theme::bg_for(mode));
+        (mode == theme::ThemeMode::Dark, bg.to_array())
+    }
+
+    /// 图块的 GPU 设备（与图表共用同一个 `VizGpu`；`None` = CPU 路径）。
+    pub(crate) fn diagram_gpu(&self) -> Option<eguidiagram::gpu::VizGpu> {
+        self.gpu.as_ref().map(|gpu| gpu.core().clone())
+    }
+
+    /// 图块的状态（绘制缓存、重排结果）。
+    pub(crate) fn diagrams_mut(&mut self) -> &mut crate::gui::diagram_view::DiagramViews {
+        &mut self.charts.diagrams
+    }
+
     /// mermaid 块的外观：主题配色，底色取表面色（有的话）。
     pub(crate) fn diagram_style(&self, mode: theme::ThemeMode) -> eguidiagram::Style {
         match self.surface {
@@ -794,10 +846,10 @@ impl<'a> ChartRenderContext<'a> {
         }
     }
 
-    /// mermaid 块当前的浏览状态副本（绘制只读）。
+    /// 图块当前的状态副本（绘制只读）。
     ///
     /// 示例：没显示过的块 -> 初始状态（第一帧适应宽度）。
-    pub(crate) fn diagram_view(&self, id: u64) -> eguidiagram::view::Browse {
+    pub(crate) fn diagram_view(&self, id: u64) -> crate::gui::diagram_view::DiagramView {
         self.charts.diagrams.get(id)
     }
 

@@ -152,6 +152,20 @@ impl GsdvGuiApp {
             }
             return;
         }
+        if let markdown_chart::MarkdownChartCommand::DiagramRelayout(mut job) = command {
+            if document
+                .markdown_charts
+                .begin_relayout(id, &mut job)
+                .is_some()
+            {
+                self.spawn_diagram_relayout(
+                    markdown_chart::ChartSceneOwner::Markdown { workspace, id },
+                    id,
+                    *job,
+                );
+            }
+            return;
+        }
         if let markdown_chart::MarkdownChartCommand::LoadImages(srcs) = command {
             let fresh = document.markdown_charts.request_images(id, srcs);
             let base = document.absolute_path.clone();
@@ -313,6 +327,75 @@ impl GsdvGuiApp {
             });
             repaint_controller.request_repaint(&fonts);
         });
+    }
+
+    /// g6 块的后台重排（拖动结束、折叠 / 展开）：重新解析 / 布局是 CPU 活（egui 字形测量），结果经
+    /// `AppEvent::DiagramRelaid` 回来。
+    pub(super) fn spawn_diagram_relayout(
+        &self,
+        owner: markdown_chart::ChartSceneOwner,
+        id: u64,
+        job: crate::gui::diagram::RelayoutJob,
+    ) {
+        let tx = self.app_event_tx.clone();
+        let fonts = self.app_repaint_ctx.clone();
+        let repaint_controller = self.repaint_controller.clone();
+        self.background_runtime.spawn(async move {
+            let run = job.clone();
+            let ctx = fonts.clone();
+            let result = tokio::task::spawn_blocking(move || run.run(ctx.as_ref()))
+                .await
+                .unwrap_or_else(|error| {
+                    Err(crate::gui::diagram::DiagramError {
+                        line: 0,
+                        col: 0,
+                        message: error.to_string(),
+                        hint: None,
+                    })
+                });
+            let _ = tx.send(AppEvent::DiagramRelaid {
+                owner,
+                id,
+                job: Box::new(job),
+                result,
+            });
+            if let Some(ctx) = fonts {
+                repaint_controller.request_repaint(&ctx);
+            }
+        });
+    }
+
+    /// `DiagramRelaid` 处理：按归属换入重排出的布局（只收最新代数），块高度可能变了时让预览重新测量。
+    pub(super) fn apply_diagram_relaid(
+        &mut self,
+        owner: markdown_chart::ChartSceneOwner,
+        id: u64,
+        job: &crate::gui::diagram::RelayoutJob,
+        result: crate::gui::diagram::DiagramResult,
+    ) {
+        use markdown_chart::ChartSceneOwner;
+        let accepted = match owner {
+            ChartSceneOwner::Markdown { workspace, .. } => {
+                let Some(document) = self
+                    .workspace_document_index(&workspace)
+                    .and_then(|index| self.documents.get_mut(index))
+                else {
+                    return;
+                };
+                let accepted = document.markdown_charts.accept_relayout(id, job, result);
+                if accepted {
+                    invalidate_preview_metrics(document);
+                }
+                accepted
+            }
+            ChartSceneOwner::LivePanelMarkdown { key, .. } => self
+                .live_panel_view
+                .accept_diagram_relayout(&key, id, job, result),
+            ChartSceneOwner::LivePanelChart { .. } => false,
+        };
+        if accepted {
+            self.render_dirty = true;
+        }
     }
 
     /// `ChartSceneReady` 处理：按归属换入场景（O(1)），失败时让图表重新请求。

@@ -22,7 +22,8 @@ vizshape = { path = "crates/vizshape" }
 vizcomp = { path = "crates/vizcomp" }
 diagram = { path = "crates/diagram", features = ["term", "egui"] }
 mermaid = { path = "crates/mermaid" }
-eguidiagram = { path = "crates/eguidiagram" }
+g6 = { path = "crates/g6" }
+eguidiagram = { path = "crates/eguidiagram", features = ["gpu"] }
 eguichart = { path = "crates/eguichart", features = ["gpu"] }
 termframe = { path = "crates/termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
 uiloop = { path = "crates/uiloop", features = ["crossterm", "egui"] }

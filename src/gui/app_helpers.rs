@@ -1226,7 +1226,8 @@ pub(super) fn text_edit_undo_modifiers(modifiers: egui::Modifiers) -> bool {
     (modifiers.command || modifiers.mac_cmd || modifiers.ctrl) && !modifiers.alt
 }
 
-/// 截图调试命令里的输入（逻辑像素）：`pointer:x,y` 移动指针；`click:x,y` 单击，`right-click:x,y` 打开上下文菜单；
+/// 截图调试命令里的输入（逻辑像素）：`pointer:x,y` 移动指针；`click:x,y` 单击，`double-click:x,y` 双击（同一帧里
+/// 两次按下 / 松开），`right-click:x,y` 打开上下文菜单；
 /// `drag:x0,y0,x1,y1` 按下、分 12 步拖动、松开；`zoom:x,y,factor` 在 (x, y) 处缩放（Ctrl / ⌘ + 滚轮）。
 /// `wheel:x,y,dx,dy` 在 (x, y) 处滚动（点，正值让内容向右 / 向下移动）；`key:ArrowDown` 按下并松开一个键
 /// （egui 键名）。
@@ -1270,6 +1271,20 @@ pub(super) fn debug_input_batches(command: &str) -> Option<Vec<Vec<egui::Event>>
                 vec![egui::Event::PointerMoved(p)],
                 vec![button(p, true, key)],
                 vec![button(p, false, key)],
+            ]
+        }
+        ("double-click", [x, y]) => {
+            let p = at(*x, *y);
+            let key = egui::PointerButton::Primary;
+            // 两次按下 / 松开放在同一帧：慢帧（debug 构建）下两次按下的间隔也不超过 egui 的双击时限。
+            vec![
+                vec![egui::Event::PointerMoved(p)],
+                vec![
+                    button(p, true, key),
+                    button(p, false, key),
+                    button(p, true, key),
+                    button(p, false, key),
+                ],
             ]
         }
         ("drag", [x0, y0, x1, y1]) => {

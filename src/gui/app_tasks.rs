@@ -367,6 +367,7 @@ impl GsdvGuiApp {
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let fonts = ctx.clone();
+        let dark = self.theme_mode == theme::ThemeMode::Dark;
         let origin = self.markdown_origin(
             self.documents
                 .get(index)
@@ -378,7 +379,12 @@ impl GsdvGuiApp {
                 let outline_entries = markdown_outline_entries(&text);
                 let mut preview_blocks = markdown_preview::parse(&text);
                 // mermaid 块在后台读 `file=`、布局（egui 字形测量），UI 线程只画。
-                markdown_diagram::layout_blocks(&mut preview_blocks, Some(&fonts), origin.as_ref());
+                markdown_diagram::layout_blocks_themed(
+                    &mut preview_blocks,
+                    Some(&fonts),
+                    origin.as_ref(),
+                    dark,
+                );
                 (source_hash, outline_entries, preview_blocks)
             })
             .await;
@@ -436,15 +442,17 @@ impl GsdvGuiApp {
         let repaint_ctx = self.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let fonts = self.app_repaint_ctx.clone();
+        let dark = self.theme_mode == theme::ThemeMode::Dark;
         let origin = self.markdown_origin(Some(&absolute));
         self.background_runtime.spawn(async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => tokio::task::spawn_blocking(move || {
                     let mut preview_blocks = markdown_preview::parse(&text);
-                    markdown_diagram::layout_blocks(
+                    markdown_diagram::layout_blocks_themed(
                         &mut preview_blocks,
                         fonts.as_ref(),
                         origin.as_ref(),
+                        dark,
                     );
                     LoadedDocument {
                         outline_entries: markdown_outline_entries(&text),
