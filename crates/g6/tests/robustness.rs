@@ -1,1 +1,290 @@
+//! 随机 / 变异输入的稳健性（只在 release 下跑，与 mermaid 的 `robustness` 同样的模式）：
+//!
+//! ```sh
+//! cd crates/g6 && cargo test --release --test robustness -- --nocapture
+//! G6_FUZZ_CORPUS=~/.cache/gsdv-work/g6/site G6_FUZZ_CASES=5000 cargo test --release --test robustness -- --nocapture
+//! ```
+//!
+//! 种子是内置的 options（可以用 `G6_FUZZ_CORPUS` 再加一个目录下的全部 `.json`）。每个用例对种子做 1～6 次
+//! 确定性的变异：结构变异（把 JSON 里随机一处换成别的类型 / 极端数 / 深嵌套 / 超长字符串，删键，复制数组，
+//! 换元素类型与布局类型，表达式里塞随机记号）与文本变异（截断、插入随机字符）。每个用例：解析、像素布局、
+//! 终端渲染 100 与 60 列。断言：不 panic、单个用例 < 250ms、几何尺寸有限且有界。
+#![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+use diagram::geom::{Geometry, Prim};
+use diagram::metrics::PixelMetrics;
+use diagram::term::TermDiagram;
+use diagram::{LayoutOptions, layout};
+use serde_json::{Value, json};
+
+/// 确定性的伪随机数（xorshift64*）。
+struct Rng(u64);
+
+impl Rng {
+    /// 下一个数。
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// `[0, n)`。
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
+}
+
+/// 内置种子：覆盖各种节点 / 边 / combo 类型、布局与回调。
+fn seeds() -> Vec<Value> {
+    let nodes = |n: usize| -> Vec<Value> {
+        (0..n)
+            .map(|i| json!({"id": format!("n{i}"), "data": {"cluster": ["a", "b", "c"][i % 3], "v": i}, "combo": if i % 4 == 0 { json!("c1") } else { json!(null) }}))
+            .collect()
+    };
+    let edges = |n: usize| -> Vec<Value> {
+        (1..n)
+            .map(|i| json!({"source": format!("n{}", i / 2), "target": format!("n{i}")}))
+            .collect()
+    };
+    vec![
+        json!({"data": {"nodes": nodes(12), "edges": edges(12), "combos": [{"id": "c1"}, {"id": "c2", "combo": "c1"}]},
+               "node": {"type": "rect", "style": {"labelText": {"expr": "d.id"}, "size": [60, 24], "labelPlacement": "center"}, "palette": {"type": "group", "field": "cluster"}},
+               "edge": {"type": "polyline", "style": {"endArrow": true, "labelText": "e"}},
+               "layout": {"type": "antv-dagre", "rankdir": "LR", "controlPoints": true}}),
+        json!({"data": {"nodes": nodes(20), "edges": edges(20)}, "layout": {"type": "grid", "sortBy": "id"},
+               "node": {"style": {"labelText": {"expr": "d.data.v > 5 ? 'big' : 'small'"}}}}),
+        json!({"data": {"nodes": nodes(16), "edges": edges(16)}, "layout": {"type": "circular", "startRadius": 10, "endRadius": 200, "divisions": 3},
+               "edge": {"type": "cubic", "style": {"startArrow": true, "endArrowType": "diamond"}}}),
+        json!({"data": {"nodes": nodes(16), "edges": edges(16)}, "layout": {"type": "concentric", "sortBy": "v", "preventOverlap": true},
+               "node": {"type": "star", "style": {"size": 30}}, "theme": "dark"}),
+        json!({"data": {"nodes": nodes(25), "edges": edges(25)}, "layout": {"type": "radial", "focusNode": "n0", "unitRadius": 60, "preventOverlap": true, "sortBy": "cluster"},
+               "node": {"type": "hexagon"}, "edge": {"type": "quadratic"}}),
+        json!({"data": {"nodes": [{"id": "a", "style": {"x": 10, "y": 10}}, {"id": "b", "style": {"x": 200, "y": 80}}, {"id": "c", "type": "donut", "style": {"x": 100, "y": 200, "donuts": [1, 2, {"value": 3, "color": "red"}]}}],
+                        "edges": [{"source": "a", "target": "b", "type": "cubic-horizontal"}, {"source": "b", "target": "b"}, {"source": "c", "target": "a", "type": "cubic-vertical", "style": {"labelText": "loop"}}]},
+               "node": {"style": {"iconText": "X"}}}),
+        json!({"data": {"nodes": [{"id": "x", "type": "triangle", "style": {"direction": "left"}}, {"id": "y", "type": "ellipse", "style": {"size": [80, 30]}}, {"id": "z", "type": "html", "style": {"innerHTML": "<b>Hi</b><br>there"}}],
+                        "edges": [{"source": "x", "target": "y"}, {"source": "y", "target": "z"}]},
+               "layout": {"type": "force"}, "behaviors": ["drag-canvas"], "plugins": [{"type": "minimap"}]}),
+    ]
+}
+
+/// 随机的叶子值：各种类型与极端值。
+fn random_leaf(rng: &mut Rng) -> Value {
+    match rng.below(14) {
+        0 => Value::Null,
+        1 => json!(true),
+        2 => json!(-1e308),
+        3 => json!(1e308),
+        4 => json!(0),
+        5 => json!(-5),
+        6 => json!("x".repeat(rng.below(5000))),
+        7 => {
+            json!({"expr": ["d.data.v / 0", "d.nope.nope", "((((", "'a' + 1", "d.id ? 1 : 'red'", "Math.sqrt(-1)"][rng.below(6)]})
+        }
+        8 => json!({"__fn": "(d) => d"}),
+        9 => json!([1e9, -1e9]),
+        10 => json!(
+            [
+                "circle",
+                "rect",
+                "star",
+                "hexagon",
+                "donut",
+                "image",
+                "html",
+                "nope",
+                "cubic",
+                "polyline",
+                "quadratic",
+                "line"
+            ][rng.below(12)]
+        ),
+        11 => json!(
+            [
+                "grid",
+                "circular",
+                "concentric",
+                "radial",
+                "dagre",
+                "antv-dagre",
+                "force",
+                "mindmap",
+                ""
+            ][rng.below(9)]
+        ),
+        12 => {
+            // 深嵌套。
+            let mut v = json!(1);
+            for _ in 0..rng.below(60) {
+                v = json!([v]);
+            }
+            v
+        }
+        _ => json!("NaN"),
+    }
+}
+
+/// 结构变异：随机走到一处，换掉 / 删掉 / 复制。
+fn mutate(v: &mut Value, rng: &mut Rng, depth: usize) {
+    match v {
+        Value::Object(m) if !m.is_empty() && depth < 8 => {
+            let keys: Vec<String> = m.keys().cloned().collect();
+            let k = keys[rng.below(keys.len())].clone();
+            match rng.below(6) {
+                0 => {
+                    m.remove(&k);
+                }
+                1 => {
+                    m.insert(k, random_leaf(rng));
+                }
+                2 => {
+                    let extra = [
+                        "type",
+                        "style",
+                        "combo",
+                        "layout",
+                        "size",
+                        "x",
+                        "y",
+                        "states",
+                        "palette",
+                        "sortBy",
+                        "focusNode",
+                        "controlPoints",
+                        "source",
+                        "target",
+                    ];
+                    m.insert(extra[rng.below(extra.len())].to_string(), random_leaf(rng));
+                }
+                _ => {
+                    if let Some(c) = m.get_mut(&k) {
+                        mutate(c, rng, depth + 1);
+                    }
+                }
+            }
+        }
+        Value::Array(a) if !a.is_empty() && depth < 8 => {
+            let i = rng.below(a.len());
+            match rng.below(5) {
+                0 => {
+                    a.remove(i);
+                }
+                1 => {
+                    let c = a[i].clone();
+                    a.insert(rng.below(a.len() + 1), c);
+                }
+                2 => a[i] = random_leaf(rng),
+                _ => mutate(&mut a[i], rng, depth + 1),
+            }
+        }
+        _ => *v = random_leaf(rng),
+    }
+}
+
+/// 检查几何：尺寸有限、不过大、图元的坐标有限。
+fn check(g: &Geometry, name: &str) {
+    assert!(
+        g.width.is_finite() && g.height.is_finite(),
+        "{name}: non-finite size"
+    );
+    assert!(
+        g.width < 1e7 && g.height < 1e7,
+        "{name}: size {}×{}",
+        g.width,
+        g.height
+    );
+    for p in &g.prims {
+        let ok = match p {
+            Prim::Shape { rect, .. } | Prim::Text { rect, .. } => {
+                rect.x.is_finite() && rect.y.is_finite()
+            }
+            Prim::Path { points, .. } => points.iter().all(|q| q.x.is_finite() && q.y.is_finite()),
+        };
+        assert!(ok, "{name}: non-finite primitive");
+    }
+}
+
+/// 跑一个用例：解析、像素布局、终端 100 / 60 列。
+fn run(src: &str, name: &str) {
+    let t0 = Instant::now();
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        if let Ok(p) = g6::parse(src) {
+            if let Ok(g) = layout(&p, &PixelMetrics::new(16.0), &LayoutOptions::default()) {
+                check(&g, name);
+            }
+            let mut d = TermDiagram::new(p);
+            for w in [100, 60] {
+                if let Ok(r) = d.render(w) {
+                    assert!(
+                        r.grid.width() * r.grid.height() <= 4_000_000,
+                        "{name}: too many cells"
+                    );
+                }
+            }
+        }
+    }));
+    assert!(
+        r.is_ok(),
+        "{name}: panic on input:\n{}",
+        &src[..src.len().min(2000)]
+    );
+    let dt = t0.elapsed();
+    assert!(dt < Duration::from_millis(250), "{name}: took {dt:?}");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn random_and_mutated_inputs_never_panic() {
+    let mut seeds = seeds();
+    if let Ok(dir) = std::env::var("G6_FUZZ_CORPUS") {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if let Ok(s) = std::fs::read_to_string(e.path())
+                && let Ok(v) = serde_json::from_str::<Value>(&s)
+                && s.len() < 512 * 1024
+            {
+                seeds.push(v);
+            }
+        }
+    }
+    let cases: usize = std::env::var("G6_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let t0 = Instant::now();
+    for case in 0..cases {
+        let mut v = seeds[rng.below(seeds.len())].clone();
+        for _ in 0..1 + rng.below(6) {
+            mutate(&mut v, &mut rng, 0);
+        }
+        let mut s = v.to_string();
+        if rng.below(5) == 0 {
+            // 文本变异：截断或插入随机字符。
+            let at = rng.below(s.len() + 1);
+            let at = (0..=at).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+            if rng.below(2) == 0 {
+                s.truncate(at);
+            } else {
+                s.insert_str(at, ["{", "]", "\"", "\\u0000", "é", ",,"][rng.below(6)]);
+            }
+        }
+        run(&s, &format!("case {case}"));
+    }
+    // 纯随机字节串。
+    for case in 0..200 {
+        let n = rng.below(300);
+        let s: String = (0..n)
+            .map(|_| char::from(b" {}[]\":,0123456789abcdeftrunl-.e"[rng.below(33)]))
+            .collect();
+        run(&s, &format!("random {case}"));
+    }
+    eprintln!("{cases} mutated + 200 random cases in {:?}", t0.elapsed());
+}

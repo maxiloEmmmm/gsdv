@@ -28,9 +28,16 @@ serde_json = "1"
 # 对照工具与需要先布局的测试：mermaid 源码 → diagram 布局 → 本 crate 绘制。
 diagram = { path = "../diagram", features = ["egui"] }
 mermaid = { path = "../mermaid", default-features = false }
+# G6 对照（`compare_g6`）：G6 前端，参考快照 SVG 用 resvg 光栅化。
+g6 = { path = "../g6" }
+resvg = "0.45"
 
 [[example]]
 name = "compare"
+required-features = ["offscreen"]
+
+[[example]]
+name = "compare_g6"
 required-features = ["offscreen"]
 
 
