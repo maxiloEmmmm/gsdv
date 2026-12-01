@@ -6404,6 +6404,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "diagram",
+ "g6",
  "mermaid",
  "unicode-width",
  "vizcomp",
