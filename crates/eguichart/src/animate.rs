@@ -312,6 +312,47 @@ impl Tween {
         })
     }
 
+    /// 第 `i` 个预排 galley 被 [`Self::apply`] 选中的缓动进度区间 [lo, hi)（GPU 字形段的可见窗口，§2.25）；
+    /// 不会被选中时 `None`。区间之外用 ±1e9 表示无界，上界不超过 1（进度 ≥ 1 显示终点文字）。
+    /// 选取是进度的单调函数：按数值取时边界在数值 × `scale` 跨过 `lo + k − 0.5` 处，按进度取时在 `k / n` 处。
+    /// 例：数值 0 → 2（`scale` 1、`lo` 0，三个 galley）、线性进度：`window(0)` → [−1e9, 0.25)，
+    /// `window(1)` → [0.25, 0.75)，`window(2)` → [0.75, 1)。
+    pub fn window(&self, i: usize) -> Option<[f32; 2]> {
+        const INF: f64 = 1e9;
+        let n = self.steps.len();
+        if i >= n {
+            return None;
+        }
+        let [a, b] = self.values;
+        let (lo, hi) = match self.scale {
+            Some(scale) => {
+                if b == a {
+                    let k = ((a * scale).round() as i64 - self.lo).clamp(0, n as i64 - 1);
+                    if k as usize != i {
+                        return None;
+                    }
+                    (-INF, INF)
+                } else {
+                    // 第 k 个边界（galley k − 1 与 k 之间）处的进度。
+                    let edge = |k: usize| ((self.lo as f64 + k as f64 - 0.5) / scale - a) / (b - a);
+                    let below = if i == 0 { None } else { Some(edge(i)) };
+                    let above = if i + 1 >= n { None } else { Some(edge(i + 1)) };
+                    if b > a {
+                        (below.unwrap_or(-INF), above.unwrap_or(INF))
+                    } else {
+                        (above.unwrap_or(-INF), below.unwrap_or(INF))
+                    }
+                }
+            }
+            None => {
+                let lo = if i == 0 { -INF } else { i as f64 / n as f64 };
+                (lo, (i + 1) as f64 / n as f64)
+            }
+        };
+        let hi = hi.min(1.0);
+        (lo < hi).then_some([lo as f32, hi as f32])
+    }
+
     /// 进度 `t`（缓动后）时的文字：换 galley，按锚点修正 `ts.pos`（`ts.pos` 已是插值后的左上角）。
     pub fn apply(&self, t: f32, ts: &mut egui::epaint::TextShape) {
         if t >= 1.0 {
@@ -1752,16 +1793,18 @@ impl AnimIr {
                 let e = (k + 1..n)
                     .find(|&e| matches!(to.ir.prims[e], Prim::EndEffect | Prim::Effect(_)))
                     .unwrap_or(n);
-                // 组员没有文字 / 形状、中间没有插入退场图元时，效果组跟着动画（GPU 每帧按插值后的实例重画
-                // 效果图集，实例按各自组员的槽插值——组员可以在不同的槽里、可以是 pathIn，§2.24；CPU 路径
-                // 本来就不画效果）；否则动画期间不画效果。文字的遮罩是上传时 CPU 光栅的，跟不上 UI 线程的
-                // 过渡文字。
+                // 组员没有图片等 egui 形状、中间没有插入退场图元时，效果组跟着动画（GPU 每帧按插值后的实例重画
+                // 效果图集，实例按各自组员的槽插值——组员可以在不同的槽里、可以是 pathIn，§2.24；文字组员
+                // 画成带动画数据的字形，平移、淡入淡出、过渡文字都在 GPU 上，遮罩跟着动，§2.25；CPU 路径
+                // 本来就不画效果）；否则动画期间不画效果。
                 let members = || {
                     (k + 1..e)
                         .filter(|&j| !matches!(to.ir.prims[j], Prim::Clip(_) | Prim::Alpha(_)))
                 };
                 let keep = members().any(|j| st.slot_of[j] != STATIC)
-                    && members().all(|j| !matches!(to.ir.prims[j], Prim::Shape(_)))
+                    && members().all(|j| {
+                        !matches!(&to.ir.prims[j], Prim::Shape(s) if !matches!(s, Shape::Text(_)))
+                    })
                     && !st.extra.iter().any(|x| x.0 > k && x.0 <= e);
                 if !keep && st.slot_of[k + 1..e].iter().any(|s| *s != STATIC) {
                     skip[k] = true;
