@@ -12,15 +12,19 @@
 //! | [`paint`] | 颜料表：渐变 LUT、图案图形、图片 / 字形图集 |
 //! | [`state`] | 交互状态的 buffer 格式（元素记录、状态字、槽样式、热集合） |
 //! | [`anim`] | 动画插值与颜料重算的计算 pipeline |
+//! | [`cache`] | 层缓存纹理与所有画家共用的显存预算（最近使用回收，[`cache::Evictable`]） |
+//! | [`effects`] | 可分离模糊的目标纹理、离屏 pass、块装箱 |
 //! | [`offscreen`] | 网格上传、离屏渲染与读回 |
 //!
 //! 一个画家画 N 个节点 / 边的最短路径：填 [`instance::RectInstance`] / [`instance::SegmentInstance`]，上传成
 //! 顶点 buffer，`pipeline(PipelineKind::Rects)`，绑定 group 0（[`VizGpu::view_bind_group`]）、group 1
 //! （[`VizGpu::empty_paint_bind_group`] 或颜料表）、group 2（[`state::null_bind_group`]），`draw(0..6, 0..n)`（每个实例一个 6 顶点的四边形）。
+//! 完整的例子见 `examples/nodes.rs`。
 
 pub mod anim;
 pub mod cache;
 pub mod context;
+pub mod effects;
 pub mod instance;
 pub mod offscreen;
 pub mod paint;

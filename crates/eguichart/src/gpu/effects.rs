@@ -19,6 +19,7 @@ use super::{
     BlurInstance, CompositeInstance, Draw, GpuScene, GpuSceneData, Item, ShadowInstance, pack,
 };
 use crate::gpu::{ChartGpu, ViewUniform};
+use vizgpu::effects::{BlurTargets, shelf_pack, target_pass};
 use crate::scene::{Effect, Marker, MarkerShape, Prim, Shadow};
 use egui::epaint::{Mesh, TextShape};
 use egui::{Color32, Pos2, Rect, Shape, Vec2};
@@ -782,88 +783,11 @@ fn raster_mesh(
     }
 }
 
-/// 效果图集的纹理 A、B（[`FxAtlas::tex`]）：预算回收时整个丢掉，下次要画之前按同样的尺寸重新分配、重画。
-#[derive(Clone)]
-struct AtlasTex {
-    /// 纹理 A（内容、纵向模糊的目标；合成从它取样）。
-    a: wgpu::Texture,
-    /// A 的视图。
-    a_view: wgpu::TextureView,
-    /// B 的视图（横向模糊的目标）。
-    b_view: wgpu::TextureView,
-    /// 纹理 A 的 bind group（合成、纵向模糊取样）。
-    a_bind: wgpu::BindGroup,
-    /// 纹理 B 的 bind group（纵向模糊取样）。
-    b_bind: wgpu::BindGroup,
-    /// 纹理 B（只为持有）。
-    _b: wgpu::Texture,
-}
-
-impl AtlasTex {
-    /// 分配 `size` 大小的 A、B 两张纹理与它们的 bind group。
-    ///
-    /// 例：`AtlasTex::new(device, [512, 256], Bgra8Unorm, layout, sampler)` → 两张 512×256 的纹理（共 1 MiB）。
-    fn new(
-        device: &wgpu::Device,
-        size: [u32; 2],
-        format: wgpu::TextureFormat,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-    ) -> AtlasTex {
-        let texture = |label: &str| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
-        let a = texture("eguichart fx atlas A");
-        let b = texture("eguichart fx atlas B");
-        let a_view = a.create_view(&Default::default());
-        let b_view = b.create_view(&Default::default());
-        let bind = |view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("eguichart fx atlas"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                ],
-            })
-        };
-        AtlasTex {
-            a_bind: bind(&a_view),
-            b_bind: bind(&b_view),
-            a,
-            a_view,
-            b_view,
-            _b: b,
-        }
-    }
-}
-
 /// 上传后的效果图集（[`GpuScene`] 持有）。
 pub(super) struct FxAtlas {
     ppp: f32,
     /// 纹理 A、B；被预算回收（[`FxAtlas::evict`]）时为 `None`，`ensure` / `encode` 前重新分配。
-    tex: Mutex<Option<AtlasTex>>,
+    tex: Mutex<Option<BlurTargets>>,
     /// 重新分配 A、B 用：纹理格式、bind group 布局与取样器。
     format: wgpu::TextureFormat,
     /// 同上：bind group 布局。
@@ -897,82 +821,9 @@ pub(super) struct FxAtlas {
     pub(super) renders: AtomicUsize,
 }
 
-/// 开一个画进效果图集的 pass（`clear`：先清成透明）。
-fn fx_pass<'e>(
-    encoder: &'e mut wgpu::CommandEncoder,
-    label: &str,
-    view: &wgpu::TextureView,
-    clear: bool,
-) -> wgpu::RenderPass<'e> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: if clear {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                } else {
-                    wgpu::LoadOp::Load
-                },
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    })
-}
-
 /// 一张图的效果图集（A、B、文字遮罩 C 合计）最多占用的字节（§2.20）。放不下的块：透明组直接画（逐颜料
 /// opacity，与图集不可用时相同），阴影不画。之前图集按需长到 8192²，两张约 512 MB，且随场景常驻。
 pub const FX_ATLAS_BYTES_MAX: u64 = 96 << 20;
-
-/// 架子装箱（行高取该行最高的块）；超出 `max` 边长、或让图集面积超过 `max_area` 像素的块放不下（`None`）。
-fn shelf_pack(sizes: &[[u32; 2]], max: u32, max_area: u64) -> (Vec<Option<[u32; 2]>>, [u32; 2]) {
-    let area: u64 = sizes
-        .iter()
-        .map(|s| u64::from(s[0] + 2) * u64::from(s[1] + 2))
-        .sum();
-    let width = sizes
-        .iter()
-        .map(|s| s[0] + 2)
-        .max()
-        .unwrap_or(1)
-        .max((area as f64).sqrt().ceil() as u32)
-        .min(max);
-    let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
-    let mut used = [1u32, 1u32];
-    let mut out = Vec::with_capacity(sizes.len());
-    for s in sizes {
-        let (w, h) = (s[0] + 2, s[1] + 2);
-        if w > width {
-            out.push(None);
-            continue;
-        }
-        let (mut cx, mut cy, mut crow) = (x, y, row);
-        if cx + w > width {
-            cx = 0;
-            cy += crow;
-            crow = 0;
-        }
-        if cy + h > max {
-            out.push(None);
-            continue;
-        }
-        let next = [used[0].max(cx + w), used[1].max(cy + crow.max(h))];
-        if u64::from(next[0]) * u64::from(next[1]) > max_area {
-            out.push(None);
-            continue;
-        }
-        out.push(Some([cx + 1, cy + 1]));
-        (x, y, row) = (cx + w, cy, crow.max(h));
-        used = next;
-    }
-    (out, used)
-}
 
 impl FxAtlas {
     /// 上传（后台）：装箱、分配图集、建每块的视图统一变量；`composites` 的 uv 加上块的位置（放不下的块的合成
@@ -1021,7 +872,7 @@ impl FxAtlas {
                 view_formats: &[],
             })
         };
-        let tex = AtlasTex::new(device, size, gpu.target_format, layout, sampler);
+        let tex = BlurTargets::new(device, size, gpu.target_format, layout, sampler);
         let mut regions = Vec::with_capacity(fx.regions.len());
         let (mut blurs_h, mut blurs_v) = (Vec::new(), Vec::new());
         let mut mask_rects = Vec::new();
@@ -1201,15 +1052,15 @@ impl FxAtlas {
     /// 被回收之后重新分配 A、B（同样的尺寸、格式；内容由调用方接着重画）。
     ///
     /// 例：回收后又滚回来的图 → `prepare` 里 `ensure` → `realloc` + 重画一次图集。
-    fn realloc(&self, device: &wgpu::Device) -> AtlasTex {
-        AtlasTex::new(device, self.size, self.format, &self.layout, &self.sampler)
+    fn realloc(&self, device: &wgpu::Device) -> BlurTargets {
+        BlurTargets::new(device, self.size, self.format, &self.layout, &self.sampler)
     }
 
     /// 在显存里的 A、B（被回收过就先重新分配）；返回句柄的副本，画的时候不持有锁（内容里的绘制可能要读
     /// [`FxAtlas::atlas_bind`]）。
     ///
     /// 例：没被回收 → 现有纹理的句柄；回收过 → 新分配的两张纹理（内容待画）。
-    fn resident_tex(&self, device: &wgpu::Device) -> AtlasTex {
+    fn resident_tex(&self, device: &wgpu::Device) -> BlurTargets {
         self.tex
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1257,9 +1108,9 @@ impl FxAtlas {
     }
 
     /// 记录画图集的 pass（内容 → A，文字遮罩 C → A，横向模糊 A → B，纵向模糊 B → A）。
-    fn record(&self, scene: &GpuScene, encoder: &mut wgpu::CommandEncoder, ppp: f32, t: &AtlasTex) {
+    fn record(&self, scene: &GpuScene, encoder: &mut wgpu::CommandEncoder, ppp: f32, t: &BlurTargets) {
         {
-            let mut pass = fx_pass(encoder, "eguichart fx content", &t.a_view, true);
+            let mut pass = target_pass(encoder, "eguichart fx content", &t.a_view, true);
             for (i, r) in self.region_data.iter().enumerate() {
                 let (_, bind, o) = &self.regions[i];
                 let rp = ppp / r.down;
@@ -1308,27 +1159,14 @@ impl FxAtlas {
             }
         }
         if self.blur_count > 0 {
-            let blur = &scene.fx_blur;
-            {
-                let mut pass = fx_pass(encoder, "eguichart fx blur h", &t.b_view, true);
-                pass.set_pipeline(blur);
-                pass.set_bind_group(0, &self.blur_view, &[]);
-                pass.set_bind_group(1, &t.a_bind, &[]);
-                if let Some(b) = &self.blurs_h {
-                    pass.set_vertex_buffer(0, b.slice(..));
-                }
-                pass.draw(0..6, 0..self.blur_count);
-            }
-            {
-                let mut pass = fx_pass(encoder, "eguichart fx blur v", &t.a_view, false);
-                pass.set_pipeline(blur);
-                pass.set_bind_group(0, &self.blur_view, &[]);
-                pass.set_bind_group(1, &t.b_bind, &[]);
-                if let Some(b) = &self.blurs_v {
-                    pass.set_vertex_buffer(0, b.slice(..));
-                }
-                pass.draw(0..6, 0..self.blur_count);
-            }
+            t.blur(
+                encoder,
+                &scene.fx_blur,
+                &self.blur_view,
+                self.blurs_h.as_ref(),
+                self.blurs_v.as_ref(),
+                self.blur_count,
+            );
         }
     }
 
@@ -1389,33 +1227,5 @@ impl FxAtlas {
         } else {
             CompositeKind::Skip
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shelf_pack_keeps_the_atlas_under_the_area_cap() {
-        // 40 块 1000² 的区域（不封顶时约 8000 × 5000，两张图集 ~320 MB）。
-        let sizes = vec![[1000u32, 1000u32]; 40];
-        let cap = FX_ATLAS_BYTES_MAX / 8;
-        let (pos, size) = shelf_pack(&sizes, 8192, cap);
-        assert!(u64::from(size[0]) * u64::from(size[1]) <= cap, "{size:?}");
-        let placed = pos.iter().filter(|p| p.is_some()).count();
-        assert!(placed > 0 && placed < 40, "{placed}");
-        // 不重叠。
-        let rects: Vec<_> = pos.iter().flatten().collect();
-        for (i, a) in rects.iter().enumerate() {
-            for b in &rects[i + 1..] {
-                let overlap_x = a[0] < b[0] + 1000 && b[0] < a[0] + 1000;
-                let overlap_y = a[1] < b[1] + 1000 && b[1] < a[1] + 1000;
-                assert!(!(overlap_x && overlap_y), "{a:?} {b:?}");
-            }
-        }
-        // 没有面积上限时全部放下（行为与之前相同）。
-        let (pos, _) = shelf_pack(&sizes, 8192, u64::MAX);
-        assert!(pos.iter().all(Option::is_some));
     }
 }
