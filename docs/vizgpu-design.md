@@ -1,6 +1,6 @@
 # vizgpu 设计：egui 画家共用的 GPU 原语
 
-状态：第一轮（2026-12-01）。从 eguichart 的 GPU 后端（`docs/eguichart-gpu-design.md` §2～§3）抽出，eguichart
+状态：第一轮（2026-12-01，三步：核心原语、层缓存预算与视图槽、模糊目标）。从 eguichart 的 GPU 后端（`docs/eguichart-gpu-design.md` §2～§3）抽出，eguichart
 的行为逐字节不变（G2 画廊 CPU / GPU 各 429 张 PNG、G2 快照对照的分数与报告、离屏探针的帧都与抽取前相同）。
 
 ## 分层（用户决定 A）
@@ -89,4 +89,8 @@ UI 线程每帧: 一个 egui_wgpu::Callback（画家自己的 CallbackTrait）
 - G2 快照对照：CPU / GPU 两个后端的分数行与全部输出文件相同（CPU tolerant mean 0.041、strict 0.277；GPU 0.040 / 0.275）。
 - 测试：gpu_parity、animate、interact、paint_effects、gpu_robust、keyframes 等全部非关卡测试通过。
 - 探针：r12（颜料、面积渐变、动画中的阴影）、r13（动画文字阴影、着色文字的交互状态）的 94 帧与 master 逐字节相同。
-- 性能关卡：五个 release 关卡单独运行通过。
+- 性能关卡：五个 release 关卡逐个单独运行，与 master 的二进制交替跑（机器上另有 agent 在编译，load 4～10）。perf_gates
+  两边都过；scene / gpu / anim / interact 关卡在这个负载下 master 与新版都会偶发超时，数字同分布：1M 散点静止帧
+  UI p50 3.2～3.5 µs（master 3.4～3.6 µs），GPU 静止帧 841～884 µs（master 831～892 µs）；120k morph 动画帧 UI p50
+  16.5～16.7 µs（master 14.6～16.5 µs），GPU 17.1～17.5 ms（master 17.0～18.3 ms）；1M 散点悬停 UI p50 81～108 µs
+  （master 100～103 µs）。每帧路径上唯一的新间接是 `Deref` 与预算里图集的 `dyn Evictable`（只在有效果图集时）。
