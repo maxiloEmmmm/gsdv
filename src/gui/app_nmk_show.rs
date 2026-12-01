@@ -1,0 +1,197 @@
+//! `gsdv nmk show`: each role's own slice of the ledger, small enough to read in one go.
+use super::*;
+use serde_json::{Value, json};
+
+impl GsdvGuiApp {
+    /// Build the caller's view, e.g. K -> its assignments, peers and answers.
+    pub(super) fn nmk_show(&self, index: usize, actor: &str, change: Option<&str>) -> Reply {
+        let state = &self.workspaces[index].nmk;
+        if let Some(id) = change {
+            let record = state.changes.get(id).ok_or("Unknown change")?;
+            let related = record.source_n == actor
+                || record.manager == actor
+                || record.workers.contains(actor)
+                || record.node.as_deref() == Some(actor);
+            if !related {
+                return Err("This change is not yours".into());
+            }
+            return Ok(
+                json!({"change_id":id,"plan":record.plan_round(),"change":record,
+                "node":self.nmk_node_json(index, record.target())}),
+            );
+        }
+        let common = json!({"agent_id":actor,
+            "storage_paused":*self.workspace_store_paused.borrow(),
+            "environment_pause":state.environment_pause});
+        let mut view = if state.managers.contains_key(actor) {
+            self.nmk_manager_view(index, actor)
+        } else if state.workers.contains_key(actor) {
+            self.nmk_worker_view(index, actor)
+        } else {
+            self.nmk_requirement_view(index, actor)
+        };
+        if let (Some(view), Some(common)) = (view.as_object_mut(), common.as_object()) {
+            view.extend(common.clone());
+        }
+        Ok(view)
+    }
+
+    /// Path and document of a requirement, e.g. n-…-bbbbbb -> {path:"Root / Search", document:"…"}.
+    fn nmk_node_json(&self, index: usize, id: &str) -> Value {
+        self.nmk_requirements(index)
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| json!({"id":n.id,"path":n.path,"document":n.document,"has_children":n.has_children}))
+            .unwrap_or(Value::Null)
+    }
+
+    /// M: open changes with plans, its K roster, pending questions and resource queues.
+    fn nmk_manager_view(&self, index: usize, manager: &str) -> Value {
+        let state = &self.workspaces[index].nmk;
+        let path = &self.workspaces[index].path;
+        let open: BTreeMap<_, _> = state
+            .changes
+            .iter()
+            .filter(|(_, c)| c.manager == manager && !c.accepted())
+            .map(|(id, c)| {
+                (id, json!({"plan":c.plan_round(),"kind":c.kind,"source_n":c.source_n,
+                    "node":self.nmk_node_json(index, c.target()),"text":c.text,"amendments":c.amendments,
+                    "workers":c.current_workers(),"instructions":c.instructions,"progress":c.progress,
+                    "results":c.results,"evidence":c.evidence,"merges":c.merges,
+                    "reviews":c.reviews,"dependencies":c.dependencies,
+                    "awaited":state.awaits.contains(id)}))
+            })
+            .collect();
+        let accepted: Vec<_> = state
+            .changes
+            .iter()
+            .filter(|(_, c)| c.manager == manager && c.accepted())
+            .map(|(id, _)| id)
+            .collect();
+        let workers: BTreeMap<_, _> = state
+            .workers
+            .iter()
+            .filter(|(_, k)| k.manager == manager)
+            .map(|(id, k)| {
+                (id, json!({"label":k.label,"parked":k.parked,
+                    "running":self.nmk_host_running(index, id),"busy":self.nmk_node_busy(path, id),
+                    "free":crate::gui::nmk_scheduler::worker_free(state, id),
+                    "unhealthy":state.unhealthy.get(id),"worktree":state.worktrees.get(id).map(|t| &t.path)}))
+            })
+            .collect();
+        let questions: BTreeMap<_, _> = state
+            .manager_questions
+            .iter()
+            .filter(|(_, q)| q.manager == manager && state.manager_question_pending(q))
+            .collect();
+        let decisions: BTreeMap<_, _> = state
+            .decisions
+            .iter()
+            .filter(|(_, d)| d.manager == manager && state.decision_pending(d))
+            .collect();
+        json!({"role":"m","changes":open,"accepted":accepted,"workers":workers,
+            "pending_questions":questions,"pending_decisions":decisions,
+            "resources":state.resources,"merge_queue":state.merge_queue})
+    }
+
+    /// K: its open assignments with answers, its peers and its resource grants.
+    fn nmk_worker_view(&self, index: usize, worker: &str) -> Value {
+        let state = &self.workspaces[index].nmk;
+        let manager = &state.workers[worker].manager;
+        let assignments: BTreeMap<_, _> = state
+            .changes
+            .iter()
+            .filter(|(_, c)| c.workers.contains(worker) && !c.accepted())
+            .map(|(id, c)| {
+                let plan = c.plan_round();
+                let answers: Vec<_> = state
+                    .manager_questions
+                    .iter()
+                    .filter(|(_, q)| q.worker == worker && q.change_id == *id && q.plan == plan)
+                    .map(|(qid, q)| json!({"id":qid,"question":q.question,"answer":q.answer}))
+                    .chain(
+                        state
+                            .decisions
+                            .iter()
+                            .filter(|(_, d)| d.worker.as_deref() == Some(worker) && d.change_id == *id && d.worker_plan == Some(plan))
+                            .map(|(did, d)| json!({"id":did,"question":d.question,"answer":d.answer})),
+                    )
+                    .collect();
+                (id, json!({"plan":plan,"current":c.worker_has_open_assignment(worker),
+                    "kind":c.kind,"source_n":c.source_n,"node":self.nmk_node_json(index, c.target()),
+                    "instructions":c.instructions.get(worker).unwrap_or(&c.text),
+                    "progress":c.progress.get(worker),"result":c.results.get(worker),
+                    "merge":c.merges.get(worker),"answers":answers,
+                    "blocked_by":state.blocking_change(c, worker)}))
+            })
+            .collect();
+        let peers: BTreeMap<_, _> = state
+            .workers
+            .iter()
+            .filter(|(id, k)| k.manager == *manager && *id != worker && !k.parked)
+            .map(|(id, k)| {
+                let working: Vec<_> = state
+                    .changes
+                    .iter()
+                    .filter(|(_, c)| c.worker_has_open_assignment(id))
+                    .map(|(cid, _)| cid)
+                    .collect();
+                (id, json!({"label":k.label,"working_on":working}))
+            })
+            .collect();
+        let resources: BTreeMap<_, _> = state
+            .resources
+            .iter()
+            .filter_map(|(name, queue)| {
+                queue
+                    .iter()
+                    .position(|entry| entry.worker == worker)
+                    .map(|position| (name, json!({"position":position,"granted":position == 0})))
+            })
+            .collect();
+        json!({"role":"k","manager":manager,"assignments":assignments,"peers":peers,
+            "resources":resources,"worktree":state.worktrees.get(worker).map(|t| &t.path)})
+    }
+
+    /// N: its changes with review rounds, open decisions, and its subtree for `--node`.
+    fn nmk_requirement_view(&self, index: usize, requirement: &str) -> Value {
+        let state = &self.workspaces[index].nmk;
+        let changes: BTreeMap<_, _> = state
+            .changes
+            .iter()
+            .filter(|(_, c)| c.source_n == requirement)
+            .map(|(id, c)| {
+                (
+                    id,
+                    json!({"kind":c.kind,"plan":c.plan_round(),"node":c.target(),"text":c.text,
+                    "reviews":c.reviews,"pending_review":c.pending_review().map(|r| r.round)}),
+                )
+            })
+            .collect();
+        let decisions: BTreeMap<_, _> = state
+            .decisions
+            .iter()
+            .filter(|(_, d)| d.source_n == requirement && state.decision_pending(d))
+            .map(|(id, d)| (id, json!({"change_id":d.change_id,"question":d.question,"from":d.worker.as_deref().unwrap_or(&d.manager)})))
+            .collect();
+        let requirements = self.nmk_requirements(index);
+        let mut subtree = vec![requirement.to_owned()];
+        let mut cursor = 0;
+        while cursor < subtree.len() {
+            let parent = subtree[cursor].clone();
+            subtree.extend(
+                requirements
+                    .iter()
+                    .filter(|n| n.parent.as_deref() == Some(parent.as_str()))
+                    .map(|n| n.id.clone()),
+            );
+            cursor += 1;
+        }
+        let nodes: Vec<_> = subtree
+            .iter()
+            .map(|id| self.nmk_node_json(index, id))
+            .collect();
+        json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
+            "pending_decisions":decisions,"nodes":nodes})
+    }
+}

@@ -322,6 +322,90 @@ pub(crate) struct NmkChange {
     /// Ordered acceptance rounds. Older changes start with no submission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<NmkReview>,
+    /// Requirement the work is about when a parent N submits for a child leaf, e.g. `n-…-bbbbbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Evidence checklist attached to each worker's current result, e.g. `- [x] smoke passes`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub evidence: BTreeMap<String, String>,
+    /// Merge-queue outcome of each worker's current result, e.g. k2 -> merged.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merges: BTreeMap<String, NmkMergeStatus>,
+}
+
+/// Where a worker's committed result stands in the workspace merge queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NmkMergeStatus {
+    /// Waiting for earlier results to land, e.g. position 2.
+    Queued,
+    /// Applied to the shared checkout; lists the touched paths.
+    Merged {
+        /// Paths written into the shared checkout, e.g. `["src/a.rs"]`.
+        files: Vec<String>,
+    },
+    /// The result changed nothing, e.g. a smoke run that only produced evidence.
+    Empty,
+    /// The patch no longer applies; the producing worker must rebase and report again.
+    Conflict {
+        /// git's explanation, e.g. `patch failed: src/a.rs:12`.
+        detail: String,
+    },
+}
+
+/// One K's private checkout, e.g. k2 -> ~/.gsdv/nmk/<ws>/worktrees/k2 on branch gsdv-nmk/k2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkWorktree {
+    /// Root of the worktree that git commands run in.
+    pub path: PathBuf,
+    /// Directory the K process runs in: the workspace's place inside the worktree.
+    pub cwd: PathBuf,
+    /// Snapshot commit of the shared checkout that this worktree started from.
+    pub base: String,
+}
+
+/// A worker result waiting to be applied to the shared checkout, e.g. c4/k2 plan 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkMergeJob {
+    /// Change whose result is being merged.
+    pub change_id: String,
+    /// Worker that produced the commit.
+    pub worker: String,
+    /// Plan the result belongs to; a newer plan retires the job.
+    pub plan: u64,
+}
+
+/// A K↔K or M→K note copied to the ledger without waking M, e.g. k2 tells k3 about an API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkLogEntry {
+    /// Monotonic sequence number used for digest deltas, e.g. 41.
+    pub seq: u64,
+    /// Sender agent ID.
+    pub from: String,
+    /// Recipient agent ID.
+    pub to: String,
+    /// Change the note refers to, when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    /// Message body.
+    pub text: String,
+}
+
+impl NmkChange {
+    /// Requirement the work is about, e.g. a child leaf submitted by its parent N.
+    pub fn target(&self) -> &str {
+        self.node.as_deref().unwrap_or(&self.source_n)
+    }
+
+    /// Workers dispatched on the current plan, e.g. {k2} after a single-K dispatch.
+    pub fn current_workers(&self) -> Vec<&str> {
+        let plan = self.plan_round();
+        self.workers
+            .iter()
+            .filter(|worker| self.dispatch_rounds.get(*worker).copied().unwrap_or(0) == plan)
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 impl NmkChange {
@@ -494,6 +578,27 @@ pub(crate) struct NmkState {
     /// User confirmation remains pending after the environment becomes writable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_pause: Option<NmkEnvironmentPause>,
+    /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub delivered: BTreeMap<String, VecDeque<u64>>,
+    /// Agents stopped by the repeat breaker, with the reason shown to the user.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unhealthy: BTreeMap<String, String>,
+    /// Changes whose next worker result must wake their manager, e.g. {c4}.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub awaits: BTreeSet<String>,
+    /// Bounded CC log of peer notes, oldest first.
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub log: VecDeque<NmkLogEntry>,
+    /// Last log sequence included in each manager's digest, e.g. m1 -> 40.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub digest_seen: BTreeMap<String, u64>,
+    /// Private checkouts of workers, keyed by worker ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktrees: BTreeMap<String, NmkWorktree>,
+    /// Results waiting to be applied to the shared checkout, oldest first.
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub merge_queue: VecDeque<NmkMergeJob>,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -519,6 +624,13 @@ impl Default for NmkState {
             manager_questions: Default::default(),
             resources: Default::default(),
             environment_pause: None,
+            delivered: Default::default(),
+            unhealthy: Default::default(),
+            awaits: Default::default(),
+            log: Default::default(),
+            digest_seen: Default::default(),
+            worktrees: Default::default(),
+            merge_queue: Default::default(),
             agent_configs: Default::default(),
             providers: Default::default(),
             sessions: Default::default(),
@@ -853,16 +965,21 @@ impl NmkState {
             .insert(provider, session_id);
     }
     /// Validate actual child membership and capture the assigned manager, e.g. a parent accepts research.
+    /// `target` is the leaf a parent N submits for, e.g. parent n-…-task + child step -> node = child.
     pub fn submit_change(
         &mut self,
         source: &NmkRequirement,
+        target: Option<&NmkRequirement>,
         kind: NmkTaskKind,
         text: &str,
     ) -> Result<String, String> {
         require_text(text)?;
-        if source.has_children && kind == NmkTaskKind::Development {
+        if target.unwrap_or(source).has_children && kind == NmkTaskKind::Development {
             return Err("Only leaf requirements may submit development".into());
         }
+        let node = target
+            .filter(|target| target.id != source.id)
+            .map(|target| target.id.clone());
         let id = next_id(&self.changes, "c");
         self.changes.insert(
             id.clone(),
@@ -879,6 +996,9 @@ impl NmkState {
                 results: Default::default(),
                 dependencies: Default::default(),
                 reviews: Vec::new(),
+                node,
+                evidence: Default::default(),
+                merges: Default::default(),
             },
         );
         Ok(id)
@@ -958,11 +1078,56 @@ impl NmkState {
         change_id: &str,
         text: &str,
         plan: Option<u64>,
+        evidence: Option<&str>,
     ) -> Result<(), String> {
         require_text(text)?;
         let change = self.worker_report_target(worker, change_id, plan)?;
         change.results.insert(worker.to_owned(), text.to_owned());
+        match evidence.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(evidence) => change
+                .evidence
+                .insert(worker.to_owned(), evidence.to_owned()),
+            None => change.evidence.remove(worker),
+        };
+        change.merges.remove(worker);
         Ok(())
+    }
+
+    /// Append a CC note to the bounded ledger log, e.g. k2 -> k3 about c4 gets seq 7.
+    pub fn log_note(&mut self, from: &str, to: &str, change_id: Option<&str>, text: &str) -> u64 {
+        let seq = self.log.back().map_or(1, |entry| entry.seq + 1);
+        self.log.push_back(NmkLogEntry {
+            seq,
+            from: from.to_owned(),
+            to: to.to_owned(),
+            change_id: change_id.map(str::to_owned),
+            text: text.chars().take(4000).collect(),
+        });
+        // Keep the store small: the log is a CC trail, not an archive.
+        while self.log.len() > 200 {
+            self.log.pop_front();
+        }
+        seq
+    }
+
+    /// Remember a delivered message hash, e.g. k1 + 0xab -> true the first time, false after.
+    pub fn remember_delivery(&mut self, agent: &str, hash: u64) -> bool {
+        let seen = self.delivered.entry(agent.to_owned()).or_default();
+        if seen.contains(&hash) {
+            return false;
+        }
+        seen.push_back(hash);
+        while seen.len() > 256 {
+            seen.pop_front();
+        }
+        true
+    }
+
+    /// Check whether this exact message already reached the agent, e.g. a replayed result -> true.
+    pub fn was_delivered(&self, agent: &str, hash: u64) -> bool {
+        self.delivered
+            .get(agent)
+            .is_some_and(|seen| seen.contains(&hash))
     }
 
     /// Keep a checkpoint available without completing the assignment. Example: K2 saves evidence while a decision is pending.
@@ -1306,20 +1471,19 @@ impl NmkState {
         decision.withdrawal_reason = Some(reason.to_owned());
         Ok(Some(decision.source_n.clone()))
     }
-    /// Check explicit N↔M and M↔K relationships before plain delivery, e.g. two unrelated workers cannot send.
-    pub fn can_send(&self, actor: &str, target: &str) -> bool {
-        let (manager, other) = if self.managers.contains_key(actor) {
-            (actor, target)
-        } else if self.managers.contains_key(target) {
-            (target, actor)
-        } else {
+    /// Allow notes only toward a K: M -> its own K, or K -> a peer K of the same M.
+    /// Example: m1 -> k2 true, k2 -> k3 (both m1) true, k2 -> m1 false.
+    pub fn can_tell(&self, actor: &str, target: &str) -> bool {
+        let Some(worker) = self.workers.get(target) else {
             return false;
         };
-        if other.starts_with("n-") {
-            return self.manager_for(other) == manager;
+        if actor == target {
+            return false;
         }
-        self.workers
-            .get(other)
-            .is_some_and(|worker| worker.manager == manager)
+        worker.manager == actor
+            || self
+                .workers
+                .get(actor)
+                .is_some_and(|peer| peer.manager == worker.manager)
     }
 }

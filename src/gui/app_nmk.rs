@@ -3,7 +3,7 @@ use super::*;
 use crate::gui::{
     nmk_canvas::{self, NmkCanvasAction},
     nmk_model::{NmkRequirement, NmkWorkspaceModels},
-    nmk_native_delivery::{NativeAddress, NativeDelivery, QueueCleanup, clear_codex_queue},
+    nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
 };
 
 #[path = "app_nmk_environment.rs"]
@@ -28,31 +28,55 @@ pub(super) struct WorkspaceNodes {
     /// Manager whose workers are shown. An unopened view uses M1.
     pub(super) active_manager: Option<String>,
     /// At most one running provider per business node.
-    live: BTreeMap<String, LiveNode>,
+    pub(super) live: BTreeMap<String, LiveNode>,
     /// Spawn failures and exit statuses remain visible until the next launch.
-    statuses: BTreeMap<String, String>,
+    pub(super) statuses: BTreeMap<String, String>,
+    /// Held events per agent, delivered as one digest when the agent is idle.
+    pub(super) mailboxes: BTreeMap<String, crate::gui::nmk_mailbox::Mailbox>,
+    /// Agents with a coalescing flush already scheduled.
+    pub(super) flush_scheduled: BTreeSet<String>,
+    /// Change lines each manager saw in its last digest, for the ledger delta.
+    pub(super) digest_lines: BTreeMap<String, BTreeMap<String, String>>,
+    /// When each running K became idle without work, for automatic parking.
+    pub(super) idle_since: BTreeMap<String, Instant>,
+    /// Workers whose worktree is being prepared; they start once it is ready.
+    pub(super) worktree_pending: BTreeSet<String>,
+    /// A merge-queue job is running in the background.
+    pub(super) merging: bool,
+    /// Repository root of the workspace: unknown, not a repo, or the root.
+    pub(super) repo: Option<Option<PathBuf>>,
+    /// The desktop grant waits for the screen to unlock.
+    pub(super) desktop_frozen: bool,
+    /// Current desktop holder's grant, its start and whether the lease warning went out.
+    pub(super) desktop_lease: Option<(String, Instant, bool)>,
+    /// Workers with open work were resumed after this gsdv process opened the workspace.
+    resumed: bool,
 }
 
 /// A process and the capability bound to its lifetime.
-struct LiveNode {
+pub(super) struct LiveNode {
     /// Interactive terminal attached to this generation once the background launch finishes.
     host: Option<GuiTerminalHost>,
     /// Keyboard and paste events received while the asynchronous PTY is opening.
     input: Vec<NodeInput>,
     /// Independent peer queue addressed to the same running provider session.
-    delivery: NativeDelivery,
+    pub(super) delivery: NativeDelivery,
     /// Capability supplied to this process's CLI calls.
     token: String,
     /// Discards delayed events from previous instances.
-    generation: u128,
-    /// Change and plan round delivered to this K during its current process lifetime.
-    active_assignments: BTreeMap<String, (u64, crate::gui::nmk_native_delivery::DeliveryReceipt)>,
+    pub(super) generation: u128,
     /// Provider for this instance's transcript.
     kind: AgentKind,
     /// Whether the native provider is processing a turn.
-    busy: bool,
-    /// A recovery turn was queued for this manager generation.
-    recovery_queued: bool,
+    pub(super) busy: bool,
+    /// The provider published its session, so digests can be handed over.
+    pub(super) registered: bool,
+    /// `show` calls in the current turn, capped to stop in-turn polling.
+    pub(super) show_calls: u32,
+    /// Turns started since the last digest or human input; replays trip the breaker.
+    pub(super) turns_without_input: u32,
+    /// When the last digest was handed over.
+    pub(super) delivered_at: Option<Instant>,
     /// Cancel asynchronous queue cleanup when this node is stopped.
     launch: tokio::task::JoinHandle<()>,
 }
@@ -62,21 +86,6 @@ impl Drop for LiveNode {
     fn drop(&mut self) {
         self.launch.abort();
     }
-}
-
-/// Queue an audit once per manager process. Example: reopen M1 without starting another audit.
-fn queue_manager_recovery(
-    delivery: &NativeDelivery,
-    manager: &str,
-    queued: &mut bool,
-) -> Result<(), String> {
-    if !*queued {
-        delivery.send_recovery(format!(
-            "[NMK workspace recovery for {manager}]\nRun \"$GSDV_BIN\" nmk list once. Resolve actionable questions, unassigned changes, and ready reviews first. Resume unfinished assignments with their existing IDs, except work waiting for a dependency or a resource. Replan amended or returned work. Reconcile resource holders with the state of their processes and files before handing off access. Reuse compatible workers and park workers with no pending work. End the turn after scheduling. New results, decisions, and changes arrive as messages."
-        ))?;
-        *queued = true;
-    }
-    Ok(())
 }
 
 impl GsdvGuiApp {
@@ -149,102 +158,39 @@ impl GsdvGuiApp {
                 self.push_toast(format!("{manager}: {error}"), Color32::RED);
             }
         }
-    }
-
-    /// Track delivery to this K process. Example: c1/round 0 cannot be resumed while pending.
-    pub(super) fn nmk_track_assignment(
-        &mut self,
-        index: usize,
-        worker: &str,
-        change: &str,
-        round: u64,
-        receipt: crate::gui::nmk_native_delivery::DeliveryReceipt,
-    ) {
-        if let Some(live) = self
-            .nmk_views
-            .get_mut(&self.workspaces[index].path)
-            .and_then(|v| v.live.get_mut(worker))
-        {
-            live.active_assignments
-                .insert(change.to_owned(), (round, receipt));
-        }
-    }
-
-    /// Retire an initial wakeup after confirmed dispatch. Example: an already assigned c2 is skipped.
-    pub(super) fn nmk_retire_dispatched_notice(
-        &self,
-        index: usize,
-        manager: &str,
-        change_id: &str,
-        receipt: crate::gui::nmk_native_delivery::DeliveryReceipt,
-    ) {
-        let workspace = &self.workspaces[index];
-        let state = &workspace.nmk;
-        if state.provider(manager, workspace.agent_kind) != AgentKind::Codex {
+        // Resume Ks with open, unblocked work once per gsdv process; each gets one recovery
+        // summary (queued by start_nmk_node) instead of a replay of its old messages.
+        let path = self.workspaces[index].path.clone();
+        let view = self.nmk_views.entry(path).or_default();
+        if std::mem::replace(&mut view.resumed, true) {
             return;
         }
-        let Some(thread) = state.session(manager, AgentKind::Codex).map(str::to_owned) else {
-            return;
-        };
-        let change = &state.changes[change_id];
-        let cleanup = QueueCleanup::DispatchedChange {
-            change: change_id.to_owned(),
-            source: change.source_n.clone(),
-            text: change.text.clone(),
-        };
-        let cwd = state
-            .agent_config(manager)
-            .work_dir
-            .clone()
-            .unwrap_or_else(|| workspace.path.clone());
-        let env = self.network_settings.env_vars().into_iter().collect();
-        self.background_runtime.spawn(async move {
-            if receipt.result().await.is_err() {
-                return;
+        let state = &self.workspaces[index].nmk;
+        let workers: Vec<String> = state
+            .workers
+            .iter()
+            .filter(|(id, k)| {
+                !k.parked
+                    && !state.unhealthy.contains_key(*id)
+                    && !state.agent_config(id).stopped
+                    && state.changes.values().any(|change| {
+                        change.worker_has_open_assignment(id)
+                            && state.blocking_change(change, id).is_none()
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for worker in workers {
+            if let Err(error) = self.start_nmk_node(index, &worker) {
+                self.push_toast(format!("{worker}: {error}"), Color32::RED);
             }
-            // The change remains in the ledger. If the provider consumed this input
-            // already or cleanup times out, M can still skip it on the next snapshot.
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                clear_codex_queue(&cwd, &env, &thread, cleanup),
-            )
-            .await;
-        });
+        }
+        self.nmk_publish_tick_watch();
     }
 
-    /// Reattach unfinished work with the original instructions. Example: after restart K2 resumes c1 once.
-    pub(super) fn nmk_resume_assignment(
-        &mut self,
-        index: usize,
-        worker: &str,
-        change: &str,
-        round: u64,
-        text: &str,
-    ) -> Result<bool, String> {
-        let live = self
-            .nmk_views
-            .get(&self.workspaces[index].path)
-            .and_then(|v| v.live.get(worker));
-        if live
-            .and_then(|k| k.active_assignments.get(change))
-            .is_some_and(|(tracked_round, receipt)| *tracked_round == round && !receipt.failed())
-        {
-            return Ok(false);
-        }
-        let receipt = self.nmk_deliver(index, worker, text)?;
-        self.nmk_track_assignment(index, worker, change, round, receipt);
-        Ok(true)
-    }
-
-    /// Allow a worker to receive fresh instructions after a recorded prerequisite completes.
-    pub(super) fn nmk_forget_delivery(&mut self, index: usize, worker: &str, change: &str) {
-        if let Some(live) = self
-            .nmk_views
-            .get_mut(&self.workspaces[index].path)
-            .and_then(|view| view.live.get_mut(worker))
-        {
-            live.active_assignments.remove(change);
-        }
+    /// Borrow a running node mutably, e.g. to count `show` calls of k2.
+    pub(super) fn nmk_live_mut(&mut self, path: &Path, id: &str) -> Option<&mut LiveNode> {
+        self.nmk_views.get_mut(path)?.live.get_mut(id)
     }
 
     /// Install an immutable workflow projection, e.g. after a file rename.
@@ -456,42 +402,31 @@ impl GsdvGuiApp {
     }
 
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
+    /// A new M or K generation gets one recovery summary instead of its old backlog.
     pub(super) fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
-        self.start_nmk_node_with_queue_reset(index, id, false)
-    }
-
-    /// Start a provider and optionally discard a parked K's old workflow queue.
-    /// Example: a new dispatch for parked K2 starts from the new assignment.
-    fn start_nmk_node_with_queue_reset(
-        &mut self,
-        index: usize,
-        id: &str,
-        discard_parked_worker_messages: bool,
-    ) -> Result<(), String> {
         let ws = &self.workspaces[index];
         let is_manager = ws.nmk.managers.contains_key(id);
-        let recover_manager = is_manager
-            && ws.nmk.environment_pause.is_none()
-            && !*self.workspace_store_paused.borrow();
         if ws.nmk.environment_pause.is_some() && !is_manager {
             return Err(environment::PAUSED.into());
         }
         if ws.nmk.workers.get(id).is_some_and(|worker| worker.parked) {
             return Err("Dispatch a new assignment to start this worker".into());
         }
+        if let Some(reason) = ws.nmk.unhealthy.get(id) {
+            return Err(format!(
+                "Stopped by the repeat breaker: {reason}. Use Restart to clear it."
+            ));
+        }
         let path = ws.path.clone();
         let view = self.nmk_views.entry(path.clone()).or_default();
         if ws.nmk.agent_config(id).stopped {
             return Err("Agent is stopped".into());
         }
-        if let Some(live) = view
+        if view
             .live
-            .get_mut(id)
-            .filter(|live| live.host.as_ref().is_none_or(|host| !host.has_exited()))
+            .get(id)
+            .is_some_and(|live| live.host.as_ref().is_none_or(|host| !host.has_exited()))
         {
-            if recover_manager {
-                queue_manager_recovery(&live.delivery, id, &mut live.recovery_queued)?;
-            }
             return Ok(());
         }
         view.live.remove(id);
@@ -512,7 +447,7 @@ impl GsdvGuiApp {
         env.insert("GSDV_NMK_ROLE".into(), role.into());
         env.insert("GSDV_NMK_TOKEN".into(), token.clone());
         let mut role_prompt = format!(
-            "Your gsdv workflow role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Use the executable in GSDV_BIN for the gsdv commands below so they address this workspace: \"$GSDV_BIN\" nmk list.\n{}",
+            "Your gsdv NMK role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}",
             include_str!("../../assets/skills/gsdv-wf-view/SKILL.md")
         );
         // An offline N can already own unanswered questions. Supply context on startup without
@@ -551,6 +486,21 @@ impl GsdvGuiApp {
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = config.work_dir.clone();
         metadata.helix_work_dir = config.helix_work_dir.clone();
+        if config.work_dir.is_none()
+            && let Some(tree) = ws.nmk.worktrees.get(id)
+        {
+            // A K with a private worktree runs there and builds into its own cache directory.
+            metadata.agent_work_dir = Some(tree.cwd.clone());
+            if let Some(dir) = crate::gui::nmk_worktree::workspace_dir(&path) {
+                let build = crate::gui::nmk_worktree::build_dir(&dir, id);
+                env.insert("CARGO_TARGET_DIR".into(), build.display().to_string());
+            }
+        }
+        let recovery = match role {
+            "m" => Some(crate::gui::nmk_digest::manager_recovery(&ws.nmk, id)),
+            "k" => crate::gui::nmk_digest::worker_recovery(&ws.nmk, id),
+            _ => None,
+        };
         let ctx = self
             .app_repaint_ctx
             .clone()
@@ -567,7 +517,6 @@ impl GsdvGuiApp {
             cwd.clone(),
             env.clone(),
             self.workspace_store_paused.subscribe(),
-            role == "m",
             move |error| {
                 let _ = tx.send(AppEvent::NmkTerminalError(
                     error_path.clone(),
@@ -577,11 +526,6 @@ impl GsdvGuiApp {
                 ));
             },
         );
-        let mut recovery_queued = false;
-        if recover_manager {
-            // Reserve the first delivery before registration can release new peer messages.
-            queue_manager_recovery(&delivery, id, &mut recovery_queued)?;
-        }
         view.statuses.insert(id.to_owned(), "Starting…".into());
         let id = id.to_owned();
         let sink_tx = self.app_event_tx.clone();
@@ -609,43 +553,19 @@ impl GsdvGuiApp {
         let launch_id = id.clone();
         let launch_path = path.clone();
         let launch = self.background_runtime.spawn(async move {
-            if (is_manager || discard_parked_worker_messages)
-                && kind == AgentKind::Codex
+            if kind == AgentKind::Codex
                 && let Some(session) = metadata.session_id.as_deref()
             {
-                // Codex can claim old turns as soon as its session opens. M recovers from
-                // the ledger. A parked K had finished its assignments, so preserve only
-                // its own pending input and deliver the new assignment after registration.
+                // A saved Codex thread can hold gsdv messages from before a restart. Drop them
+                // (user input stays); the recovery summary from the ledger replaces them.
                 let cleanup = tokio::time::timeout(
                     std::time::Duration::from_secs(10),
-                    clear_codex_queue(
-                        &cwd,
-                        &env,
-                        session,
-                        if discard_parked_worker_messages {
-                            QueueCleanup::ParkedWorker
-                        } else {
-                            QueueCleanup::ManagerRecovery
-                        },
-                    ),
+                    clear_codex_queue(&cwd, &env, session),
                 )
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Codex queue cleanup timed out")));
                 if let Err(error) = cleanup {
-                    if is_manager {
-                        let _ = tx.send(AppEvent::NmkTerminalSpawned(
-                            launch_path,
-                            launch_id,
-                            generation,
-                            Err(format!("Could not clear the manager queue: {error:#}")),
-                        ));
-                        return;
-                    }
-                    // The assignment is already recorded. The K role checks it before working
-                    // even if this Codex queue API is unavailable.
-                    log::warn!(
-                        "Could not clear the parked worker queue for {launch_id}: {error:#}"
-                    );
+                    log::warn!("Could not clear the NMK backlog of {launch_id}: {error:#}");
                 }
             }
             let _ = handle.clone().spawn_blocking(move || {
@@ -672,65 +592,32 @@ impl GsdvGuiApp {
             });
         });
         view.live.insert(
-            id,
+            id.clone(),
             LiveNode {
                 host: None,
                 input: Vec::new(),
                 delivery,
-                active_assignments: BTreeMap::new(),
                 token,
                 generation,
                 kind,
                 busy: false,
-                recovery_queued,
+                registered: false,
+                show_calls: 0,
+                turns_without_input: 0,
+                delivered_at: None,
                 launch,
             },
         );
-        Ok(())
-    }
-
-    /// Inject submitted text independently of the composer, e.g. an M dispatch starts its K.
-    pub(super) fn nmk_deliver(
-        &mut self,
-        index: usize,
-        target: &str,
-        text: &str,
-    ) -> Result<crate::gui::nmk_native_delivery::DeliveryReceipt, String> {
-        self.nmk_deliver_with_queue_reset(index, target, text, false)
-    }
-
-    /// Queue peer input, optionally removing stale workflow messages before a parked K resumes.
-    /// Example: K2 receives its new assignment after its saved Codex session registers.
-    pub(super) fn nmk_deliver_with_queue_reset(
-        &mut self,
-        index: usize,
-        target: &str,
-        text: &str,
-        discard_parked_worker_messages: bool,
-    ) -> Result<crate::gui::nmk_native_delivery::DeliveryReceipt, String> {
-        if *self.workspace_store_paused.borrow() {
-            return Err(crate::gui::nmk_native_delivery::STORAGE_PAUSED.into());
-        }
-        if self.workspaces[index].nmk.environment_pause.is_some() {
-            return Err(environment::PAUSED.into());
-        }
-        let path = self.workspaces[index].path.clone();
-        if target.starts_with("n-")
-            && !self
-                .nmk_views
-                .get(&path)
-                .is_some_and(|v| v.live.contains_key(target))
+        let mailbox = view.mailboxes.entry(id.clone()).or_default();
+        // A fresh process never saw the in-flight batch of the previous one.
+        mailbox.in_flight = false;
+        if let Some(summary) = recovery
+            && (role == "m" || !mailbox.has_pending())
         {
-            return Err("Requirement agent has not been opened".into());
+            mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(summary)]);
         }
-        self.start_nmk_node_with_queue_reset(index, target, discard_parked_worker_messages)?;
-        let receipt = self.nmk_views[&path].live[target]
-            .delivery
-            .send(text.to_owned())?;
-        if let Some(receipts) = &mut self.nmk_delivery_receipts {
-            receipts.push(receipt.clone());
-        }
-        Ok(receipt)
+        self.nmk_publish_tick_watch();
+        Ok(())
     }
 
     /// Close only the view that emitted the event, e.g. closing K1 cannot hide K2 after switching.
