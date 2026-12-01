@@ -13,15 +13,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 /// 后续阶段才支持的布局：(名字, 用什么代替)。
-const LATER: &[(&str, &str)] = &[
-    ("random", "grid"),
-    ("compact-box", "dagre"),
-    ("dendrogram", "dagre"),
-    ("indented", "dagre"),
-    ("mindmap", "dagre"),
-    ("fishbone", "dagre"),
-    ("snake", "grid"),
-];
+const LATER: &[(&str, &str)] = &[("random", "grid")];
 
 /// 布局需要的上下文：画布尺寸、节点数据、id → 下标、边数据、初始坐标与节点尺寸。
 #[derive(Clone, Copy)]
@@ -141,6 +133,11 @@ pub fn layout(ctx: &mut Ctx, opt: Option<&Value>, inp: &LayoutInput) -> NetLayou
         "force-atlas2" => crate::force::atlas2(ctx, o, inp),
         "mds" => crate::force::mds(o, inp),
         "combo-combined" => crate::force::combined(ctx, o, inp),
+        "compact-box" | "dendrogram" | "indented" | "mindmap" => {
+            crate::tree::hierarchy(ctx, o, inp, &ty)
+        }
+        "fishbone" => crate::tree::fishbone(ctx, o, inp),
+        "snake" => crate::tree::snake(ctx, o, inp),
         _ => {
             let fallback = LATER
                 .iter()

@@ -236,10 +236,16 @@ fn layout_graph(net: &Network, node_px: &[(f64, f64)]) -> Graph {
 /// 而 combo 画出来要包住成员的标签、字符格里的框也比像素大：不再推一次，combo 会压住旁边的节点。
 ///
 /// 示例：两个节点在 GUI 尺寸下不重叠、换成字符格后的框（更大）重叠 -> 被推开。
-fn settle(graph: &Graph, placed: &Positions, boxes: &[(f64, f64)], gap: f64) -> Positions {
+fn settle(
+    graph: &Graph,
+    placed: &Positions,
+    boxes: &[(f64, f64)],
+    margins: &[[f64; 4]],
+    gap: f64,
+) -> Positions {
     let mut centers: Vec<graphlayout::Point> = placed.nodes.iter().map(|r| r.center()).collect();
     centers.resize(graph.nodes.len(), graphlayout::Point::default());
-    graphlayout::overlap::separate_nested(graph, &mut centers, boxes, gap);
+    graphlayout::overlap::separate_nested_with(graph, &mut centers, boxes, gap, margins);
     graphlayout::place::from_centers(graph, &centers)
 }
 
@@ -296,13 +302,71 @@ fn build(
             },
         )
         .collect();
+    // combo 标签在框外占的位置（像素，上右下左）：去重叠时算进 combo 的整体框，标签才不压住旁边的 combo。
+    let combo_margins: Vec<[f64; 4]> = net
+        .combos
+        .iter()
+        .map(|c| {
+            let Some((l, m)) = c
+                .label
+                .as_ref()
+                .and_then(|l| Some((l, measure(l, metrics, u)?)))
+            else {
+                return [0.0; 4];
+            };
+            let (w, h) = (m.size.0 / u.sx, m.size.1 / u.sy);
+            match l.placement {
+                Placement::Top | Placement::TopLeft | Placement::TopRight => [h, 0.0, 0.0, 0.0],
+                Placement::Left => [0.0, 0.0, 0.0, w],
+                Placement::Right => [0.0, w, 0.0, 0.0],
+                Placement::Center | Placement::Ratio(_) => [0.0; 4],
+                _ => [0.0, 0.0, h, 0.0],
+            }
+        })
+        .collect();
     let laid = match placed {
         // 横竖各留一格：字符格里框线紧挨着读不清。
-        Some(p) => settle(&graph, p, &settle_boxes, (1.0 / u.sx).max(1.0 / u.sy) / 2.0),
+        Some(p) => settle(
+            &graph,
+            p,
+            &settle_boxes,
+            &combo_margins,
+            (1.0 / u.sx).max(1.0 / u.sy) / 2.0,
+        ),
+        // 树布局族在字符格里按"节点框 + 框外标签"重排（盒子至少这么大、间距至少两列 / 一行）：G6 的盒子
+        // 是像素尺寸（如 getWidth 32），字符格的框与标签大得多，按原尺寸排会叠在一起。
+        None if u.cells && net.layout.is_tree() => {
+            let mut g = graph.clone();
+            for ((n, m), nd) in g.nodes.iter_mut().zip(&node_labels).zip(&net.nodes) {
+                let Some(m) = m else { continue };
+                let (lw, lh) = (m.size.0 / u.sx, m.size.1 / u.sy);
+                // 标签在框外的哪一侧就把框往两侧对称地加宽 / 加高（布局按中心对齐，对称才不偏）。
+                let (sx, sy) = match nd.label.as_ref().map(|l| l.placement) {
+                    Some(Placement::Left | Placement::Right) => (true, false),
+                    Some(Placement::Top | Placement::Bottom) => (false, true),
+                    Some(
+                        Placement::TopLeft
+                        | Placement::TopRight
+                        | Placement::BottomLeft
+                        | Placement::BottomRight,
+                    ) => (true, true),
+                    _ => (false, false),
+                };
+                if sx {
+                    n.width += 2.0 * lw;
+                }
+                if sy {
+                    n.height += 2.0 * lh;
+                    n.width = n.width.max(lw);
+                }
+            }
+            let gap = (2.0 / u.sx).max(1.0 / u.sy);
+            run(&net.layout.with_fit(gap), net, &g)?
+        }
         None => {
             let p = run_layout(net, &graph)?;
             if net.layout.is_iterative() && !net.combos.is_empty() {
-                settle(&graph, &p, &settle_boxes, 0.0)
+                settle(&graph, &p, &settle_boxes, &combo_margins, 0.0)
             } else {
                 p
             }
@@ -464,12 +528,13 @@ fn build(
 
     // 5. 边：像素空间算路径，再换单位。
     let mut edge_curves = Vec::new();
+    // 布局给出拐点的边：dagre（`controlPoints: true`）与鱼骨图（G6 把拐点写进边的 controlPoints）。
     let dagre_points = matches!(
         net.layout,
         NetLayout::Dagre {
             control_points: true,
             ..
-        }
+        } | NetLayout::Fishbone(_)
     );
     // 一端的像素几何（框与形状）与字符格裁剪框：节点用自己的框，combo 用它画出来的框（圆 combo 在 GUI 里
     // 按圆裁）；连接桩换成桩所在的小圆（简单桩是一个点）。
@@ -494,6 +559,24 @@ fn build(
             End::Node(n) => clip_rects.get(n).copied(),
             End::Combo(c) => combo_rects.get(c).copied().flatten(),
         }
+    };
+    // `cubic-radial` 的圆心：第一个根节点（没有入边的节点，G6 `getRootsData()[0]`），像素空间。
+    let origin = {
+        let n = net.nodes.len();
+        let mut has_in = vec![false; n];
+        for e in &net.edges {
+            if let (End::Node(s), End::Node(t)) = (e.source, e.target)
+                && s != t
+                && t < n
+            {
+                has_in[t] = true;
+            }
+        }
+        (0..n)
+            .find(|&i| !has_in[i])
+            .or((n > 0).then_some(0))
+            .and_then(|i| node_px_rects.get(i))
+            .map(|r| r.center())
     };
     let mut li = 0usize;
     for (i, e) in net.edges.iter().enumerate() {
@@ -552,7 +635,7 @@ fn build(
             );
             (sp.unwrap_or(sgeom), tp.unwrap_or(tgeom))
         };
-        let path = edge::route(e, sgeom, tgeom, &ctrl);
+        let path = edge::route(e, sgeom, tgeom, &ctrl, origin);
         let (points, curve) = to_units(&path, u, sclip, tclip);
         if points.len() < 2 {
             continue;
@@ -742,6 +825,9 @@ fn run(layout: &NetLayout, net: &Network, graph: &Graph) -> Result<Positions, Er
         NetLayout::Atlas2(l) => l.layout(graph).map_err(err),
         NetLayout::Mds(l) => l.layout(graph).map_err(err),
         NetLayout::Combined(l) => l.layout(graph).map_err(err),
+        NetLayout::Tree(l) => l.layout(graph).map_err(err),
+        NetLayout::Fishbone(l) => l.layout(graph).map_err(err),
+        NetLayout::Snake(l) => l.layout(graph).map_err(err),
         NetLayout::Pipeline(steps) => {
             // 流水线不嵌套流水线（前端已展平），步数有上限。
             let mut last: Option<Positions> = None;

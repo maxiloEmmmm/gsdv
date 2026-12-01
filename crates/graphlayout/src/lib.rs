@@ -4,7 +4,8 @@
 //!   （节点框、边折线、标签框、子图框）。每种算法是一个实现 [`Layout`] 的参数结构，对应 @antv/layout：
 //!   [`LayeredLayout`]（dagre）、[`GridLayout`]、[`CircularLayout`]、[`ConcentricLayout`]、[`RadialLayout`]、
 //!   力导向族 [`force`]（[`ForceLayout`]、[`D3ForceLayout`]、[`FruchtermanLayout`]、[`ForceAtlas2Layout`]）、
-//!   [`MdsLayout`]、组合布局 [`ComboCombinedLayout`]；以后的树布局并列加进来。只算中心的布局经
+//!   [`MdsLayout`]、组合布局 [`ComboCombinedLayout`]、树布局 [`tree`]（[`TreeLayout`]：compact-box / dendrogram /
+//!   indented / mindmap，[`FishboneLayout`]、[`SnakeLayout`]）。只算中心的布局经
 //!   [`place::from_centers`] 收尾。力导向用固定种子（[`rng`]）、按大小封顶的迭代次数与 Barnes–Hut 四叉树
 //!   （[`quadtree`]），确定且时间有界；[`overlap`] 是去重叠的后处理。
 //! - 分层算法的各个步骤在 [`layered`] 里公开（层坐标系里的 [`layered::rank`]、[`layered::build`]、
@@ -32,6 +33,7 @@ pub mod place;
 pub mod quadtree;
 pub mod radial;
 pub mod rng;
+pub mod tree;
 
 pub use circular::CircularLayout;
 pub use combined::ComboCombinedLayout;
@@ -45,3 +47,4 @@ pub use layered::LayeredLayout;
 pub use mds::MdsLayout;
 pub use order::{Order, SortKey};
 pub use radial::{RadialLayout, RadialSort};
+pub use tree::{FishboneLayout, Forest, Side, SnakeLayout, TreeDirection, TreeKind, TreeLayout};

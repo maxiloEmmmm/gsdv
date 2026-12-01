@@ -138,6 +138,22 @@ pub fn separate(
 ///
 /// 示例：两个子图各含一个节点、两个子图的框相交 -> 两个子图连同成员被推开，框不再相交。
 pub fn separate_nested(graph: &Graph, centers: &mut [Point], sizes: &[(f64, f64)], gap: f64) {
+    separate_nested_with(graph, centers, sizes, gap, &[]);
+}
+
+/// 同 [`separate_nested`]，子图的整体框再加 `margins[c]`（上、右、下、左，px）：combo 的标签在框外，
+/// 不算进去时两个 combo 的标签会压在对方的框上。子图框由内向外按"成员节点框 ∪ 子子图的整体框"
+/// 加内边距与外沿求出（嵌套的内边距逐层累加，与画出来的框一致）。
+///
+/// 示例：两个子图各含一个节点、下方各有一行 20px 高的标签、上下挨着 -> 推开后上面子图的标签不压住
+/// 下面的子图。
+pub fn separate_nested_with(
+    graph: &Graph,
+    centers: &mut [Point],
+    sizes: &[(f64, f64)],
+    gap: f64,
+    margins: &[[f64; 4]],
+) {
     let n = graph.nodes.len().min(centers.len()).min(sizes.len());
     let nc = graph.clusters.len();
     if nc == 0 {
@@ -182,8 +198,7 @@ pub fn separate_nested(graph: &Graph, centers: &mut [Point], sizes: &[(f64, f64)
     let mut order: Vec<usize> = (0..nc).collect();
     order.sort_by_key(|&c| std::cmp::Reverse(depth(c)));
     order.push(nc);
-    let fin = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
-    for parent in order {
+    for &parent in &order {
         let nodes = &member_nodes[parent];
         let subs = &member_clusters[parent];
         if nodes.len() + subs.len() < 2 {
@@ -192,13 +207,13 @@ pub fn separate_nested(graph: &Graph, centers: &mut [Point], sizes: &[(f64, f64)
         let mut unit_c: Vec<Point> = nodes.iter().map(|&i| centers[i]).collect();
         let mut unit_s: Vec<(f64, f64)> = nodes.iter().map(|&i| sizes[i]).collect();
         let mut sub_used: Vec<usize> = Vec::new();
+        let boxes = cluster_boxes(graph, centers, sizes, margins, &order);
         for &c in subs {
-            let Some((x0, y0, x1, y1)) = bbox(&descendants[c], centers, sizes) else {
+            let Some((x0, y0, x1, y1)) = boxes[c] else {
                 continue;
             };
-            let p = fin(graph.clusters[c].padding);
             unit_c.push(Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0));
-            unit_s.push((x1 - x0 + 2.0 * p, y1 - y0 + 2.0 * p));
+            unit_s.push((x1 - x0, y1 - y0));
             sub_used.push(c);
         }
         let before = unit_c.clone();
@@ -219,16 +234,46 @@ pub fn separate_nested(graph: &Graph, centers: &mut [Point], sizes: &[(f64, f64)
     }
 }
 
-/// 一组节点框的外接框 `(x0, y0, x1, y1)`；空组为 `None`。示例：一个 10×10 的框在 `(5,5)` -> `(0,0,10,10)`。
-fn bbox(nodes: &[usize], centers: &[Point], sizes: &[(f64, f64)]) -> Option<(f64, f64, f64, f64)> {
-    let mut b: Option<(f64, f64, f64, f64)> = None;
-    for &i in nodes {
-        let (c, (w, h)) = (centers[i], sizes[i]);
-        let r = (c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0);
-        b = Some(match b {
-            None => r,
-            Some(o) => (o.0.min(r.0), o.1.min(r.1), o.2.max(r.2), o.3.max(r.3)),
-        });
+/// 每个子图的整体框 `(x0, y0, x1, y1)`：直接成员节点框与子子图整体框的并，加内边距与 `margins[c]`
+/// （上、右、下、左）；`order` 是由深到浅的子图顺序（大于等于子图数的项跳过）。没有成员的子图为 `None`。
+///
+/// 示例：子图 0 含一个 10×10 的节点（中心原点）、padding 5、margins `[0, 0, 20, 0]` -> `(-10, -10, 10, 30)`。
+fn cluster_boxes(
+    graph: &Graph,
+    centers: &[Point],
+    sizes: &[(f64, f64)],
+    margins: &[[f64; 4]],
+    order: &[usize],
+) -> Vec<Option<(f64, f64, f64, f64)>> {
+    let nc = graph.clusters.len();
+    let fin = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let union = |a: Option<(f64, f64, f64, f64)>, b: (f64, f64, f64, f64)| {
+        Some(match a {
+            None => b,
+            Some(o) => (o.0.min(b.0), o.1.min(b.1), o.2.max(b.2), o.3.max(b.3)),
+        })
+    };
+    let mut inner: Vec<Option<(f64, f64, f64, f64)>> = vec![None; nc];
+    let n = graph.nodes.len().min(centers.len()).min(sizes.len());
+    for (i, nd) in graph.nodes[..n].iter().enumerate() {
+        if let Some(c) = nd.cluster.filter(|&c| c < nc) {
+            let (p, (w, h)) = (centers[i], sizes[i]);
+            inner[c] = union(
+                inner[c],
+                (p.x - w / 2.0, p.y - h / 2.0, p.x + w / 2.0, p.y + h / 2.0),
+            );
+        }
     }
-    b
+    let mut out: Vec<Option<(f64, f64, f64, f64)>> = vec![None; nc];
+    for &c in order.iter().filter(|&&c| c < nc) {
+        let Some(b) = inner[c] else { continue };
+        let p = fin(graph.clusters[c].padding);
+        let [mt, mr, mb, ml] = margins.get(c).copied().unwrap_or([0.0; 4]).map(fin);
+        let full = (b.0 - p - ml, b.1 - p - mt, b.2 + p + mr, b.3 + p + mb);
+        out[c] = Some(full);
+        if let Some(parent) = graph.clusters[c].parent.filter(|&q| q < nc) {
+            inner[parent] = union(inner[parent], full);
+        }
+    }
+    out
 }

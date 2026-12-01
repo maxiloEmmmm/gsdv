@@ -173,18 +173,14 @@ pub fn edge(
         "polyline" => EdgeKind::Polyline {
             radius: m.get("radius").and_then(num).unwrap_or(0.0).max(0.0),
         },
-        "cubic" | "cubic-radial" => {
-            if ty == "cubic-radial" {
-                ctx.eval.warnings.push(
-                    WarningKind::Degraded,
-                    "edge type `cubic-radial` is drawn as `cubic`",
-                );
-            }
-            EdgeKind::Cubic {
-                position: pair(m.get("curvePosition"), (0.5, 0.5), false),
-                offset: pair(m.get("curveOffset"), (20.0, -20.0), true),
-            }
-        }
+        "cubic" => EdgeKind::Cubic {
+            position: pair(m.get("curvePosition"), (0.5, 0.5), false),
+            offset: pair(m.get("curveOffset"), (20.0, -20.0), true),
+        },
+        "cubic-radial" => EdgeKind::CubicRadial {
+            position: pair(m.get("curvePosition"), (0.5, 0.5), false),
+            offset: pair(m.get("curveOffset"), (20.0, 20.0), false),
+        },
         "cubic-horizontal" => EdgeKind::CubicHorizontal {
             position: pair(m.get("curvePosition"), (0.5, 0.5), false),
             offset: pair(m.get("curveOffset"), (0.0, 0.0), true),

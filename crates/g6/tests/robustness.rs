@@ -94,6 +94,31 @@ fn seeds() -> Vec<Value> {
                                   {"source": "h", "target": "g"}, {"source": "c", "target": "d"}],
                         "combos": [{"id": "g", "type": "rect"}, {"id": "h", "style": {"collapsed": true, "collapsedMarkerType": "node-count"}}]},
                "layout": {"type": "d3-force", "preventOverlap": true}}),
+        // P3：树布局（各方向、回调、径向、分树）、树数据、鱼骨图、蛇形、数组表达式、向心力、径向边。
+        json!({"data": {"nodes": nodes(31), "edges": edges(31)},
+               "node": {"style": {"labelText": {"expr": "d.id"}, "size": {"expr": "d.style.size || [30, 20]"},
+                                  "labelPlacement": {"expr": "(!d.children || d.children.length == 0) ? 'right' : 'left'"}}},
+               "edge": {"type": "cubic-horizontal"},
+               "layout": {"type": "compact-box", "direction": "H", "getHeight": {"expr": "d.data.v + 10"}, "getWidth": 32,
+                          "getVGap": {"expr": "10"}, "getHGap": 60, "getSide": {"expr": "i % 2 ? 'left' : 'right'"}}}),
+        json!({"data": {"nodes": nodes(31), "edges": edges(31)}, "edge": {"type": "cubic-radial"},
+               "layout": {"type": "dendrogram", "radial": true, "nodeSep": 30, "rankSep": 120, "direction": "BT"}}),
+        json!({"data": {"nodes": nodes(25), "edges": edges(25)},
+               "layout": {"type": "mindmap", "direction": "V", "getSubTreeSep": {"expr": "d.data.v % 3"}, "radial": true}}),
+        json!({"data": {"id": "root", "children": [{"id": "a", "children": [{"id": "a1"}, {"id": "a2", "children": [{"id": "a21"}]}]}, {"id": "b"}, {"id": "c", "children": [{"id": "c1"}]}]},
+               "node": {"style": {"labelText": {"expr": "d.id + ':' + d.depth"}}},
+               "layout": {"type": "indented", "direction": "H", "indent": {"expr": "d.depth * 10 + 20"}, "dropCap": false, "align": "center"}}),
+        json!({"data": {"nodes": nodes(33), "edges": edges(33)}, "node": {"type": "rect", "style": {"size": [32, 32]}}, "edge": {"type": "polyline"},
+               "layout": {"type": "fishbone", "direction": "LR", "hGap": 40, "vGap": 48, "getRibSep": {"expr": "(d.depth == 0) ? 0 : (-50)"}}}),
+        json!({"data": {"nodes": nodes(16), "edges": (1..16).map(|i| json!({"source": format!("n{}", i - 1), "target": format!("n{i}")})).collect::<Vec<_>>()},
+               "layout": {"type": "snake", "cols": 4, "padding": [20, 140, 80], "rowGap": 60, "clockwise": false}}),
+        json!({"data": {"nodes": nodes(20), "edges": edges(20)},
+               "layout": {"type": "force", "leafCluster": true, "nodeClusterBy": "cluster", "clusterNodeStrength": 35,
+                          "centripetalOptions": {"leaf": {"expr": "d.data.v"}, "single": 4, "center": {"x": 100, "y": 50}}}}),
+        // 成环的"树"、多个根、空树。
+        json!({"data": {"nodes": nodes(6), "edges": [{"source": "n0", "target": "n1"}, {"source": "n1", "target": "n0"}, {"source": "n2", "target": "n3"}, {"source": "n4", "target": "n4"}]},
+               "layout": {"type": "compact-box", "direction": "TB"}}),
+        json!({"data": {"nodes": [], "edges": []}, "layout": {"type": "fishbone"}}),
     ]
 }
 

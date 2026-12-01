@@ -53,7 +53,24 @@ pub fn path<'a>(v: &'a Value, p: &str) -> Option<&'a Value> {
 impl Scope for Datum<'_> {
     /// `d.data.cluster` -> 数据里的 `data.cluster`。
     fn field(&self, name: &str) -> TValue {
-        path(self.json, name).map_or(TValue::Null, to_tvalue)
+        match path(self.json, name) {
+            Some(v) => to_tvalue(v),
+            // `d.children.length`：数组的长度（路径的最后一段是 `length`、前面是数组）。
+            None => match name
+                .strip_suffix(".length")
+                .and_then(|p| path(self.json, p))
+            {
+                Some(Value::Array(a)) => TValue::Num(a.len() as f64),
+                _ => TValue::Null,
+            },
+        }
+    }
+    /// `d.style.size` 是 `[50, 20]` -> 两个数（数组里的对象 / 数组取 `Null`）。
+    fn field_list(&self, name: &str) -> Option<Vec<TValue>> {
+        match path(self.json, name)? {
+            Value::Array(a) => Some(a.iter().map(to_tvalue).collect()),
+            _ => None,
+        }
     }
     /// `i` / `index` -> 下标；单独的 `d` 没有标量值。
     fn var(&self, name: &str) -> Option<TValue> {
@@ -149,7 +166,11 @@ impl<'w> Eval<'w> {
                 } else {
                     e
                 };
-                Some(to_json(e.eval(datum)))
+                // 结果是数组（`d.style.size || [50, 20]`）时拼回 JSON 数组，否则取标量。
+                match e.eval_list(datum) {
+                    Some(items) => Some(Value::Array(items.into_iter().map(to_json).collect())),
+                    None => Some(to_json(e.eval(datum))),
+                }
             }
             Err(err) => {
                 self.warnings.push(
@@ -216,11 +237,18 @@ pub fn num(v: &Value) -> Option<f64> {
     }
 }
 
-/// 文字（字符串、数字、布尔都转成文字）。示例：`3` -> `"3"`；`null` -> None。
+/// 文字（字符串、数字、布尔都转成文字；数字按 JS `String(n)`：整数不带 `.0`）。
+///
+/// 示例：`3` -> `"3"`；`2.0`（表达式算出的数）-> `"2"`；`0.5` -> `"0.5"`；`null` -> None。
+/// 为什么要按 JS 格式：色板分组键、标签文字都是 G6 里 `String(值)` 的结果，`"2.0"` 会被当成另一组
+/// （不再是整数样的键，`Object.keys` 的顺序也就不同）。
 pub fn text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
+        Value::Number(n) => Some(match n.as_f64() {
+            Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+            _ => n.to_string(),
+        }),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }

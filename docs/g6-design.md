@@ -15,12 +15,12 @@ Markdown 里将来是 ```` ```g6 ```` 块，内容是一份 G6 v5 options JSON�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P1 | 库：`g6` 前端；grid / circular / concentric / radial / dagre / antv-dagre；节点、边、combo 的形状与样式；两个画家；语料、对照、稳健性与性能关卡 | 完成 |
-| P2 | 力导向族（force、d3-force、fruchterman、force-atlas2）、mds、combo-combined、布局流水线；固定种子、时间有界、纯函数；combo 感知的力与嵌套去重叠、连到 combo 的边、折叠 / 空 combo 画成节点、连接桩；radial 去重叠；终端各档复用像素布局 | 本轮完成（§7） |
-| P3（建议） | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake）、`treeToGraphData`；表达式里的数组（`d.style.size \|\| [50, 20]`） | 建议 |
+| P2 | 力导向族（force、d3-force、fruchterman、force-atlas2）、mds、combo-combined、布局流水线；固定种子、时间有界、纯函数；combo 感知的力与嵌套去重叠、连到 combo 的边、折叠 / 空 combo 画成节点、连接桩；radial 去重叠；终端各档复用像素布局 | 完成（§7） |
+| P3 | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake；方向、分树、径向）、`treeToGraphData`；表达式里的数组、`cubic-radial` 边、force 的 `centripetalOptions` / `leafCluster`、命名色板的分组顺序、combo 标签算进去重叠、终端盲文边不进节点框 | 本轮完成（§8） |
 | P4（建议） | 交互（vizcomp）：拖动 / 缩放 / 折叠展开 combo 与节点 / hover 与选中状态；GPU 实例化绘制 | 建议 |
 | P5（建议） | 集成：```` ```g6 ```` 块（预览、Live Panel、TUI）、`chart-check`、skill；插件里静态可画的部分（legend、title、hull） | 建议 |
 
-P1、P2 没有集成、没有 skill。后续阶段的布局现在降级（树布局 → dagre，其余 → grid），并给警告。
+P1–P3 没有集成、没有 skill。还不支持的布局（`random`）降级成 grid，并给警告。
 
 ## 2. 几何 IR 与 GPU
 
@@ -45,6 +45,9 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 `{"expr": "…"}`，`d` 是元素数据（`d.id`、`d.data.x`、`d.style.x`），`i` 是下标；布局回调里的 `node` 当作 `d`。
 `[a, b]` 数组字面量逐项求值（size / 坐标常见）。`{"__fn": "…"}`（语料工具转换不了的 JS）不执行，警告后用默认值。
 整个 style 是一个回调的写法不支持（语料工具已拆成逐键表达式）。
+结果是数组的表达式（`d.style.size || [50, 20]`、`cond ? [a, b] : d.style.size`）逐项求值：termchart 的
+`Expr::eval_list` 选出数组字面量或数组字段（`Scope::field_list`）；数组按 JS 当真值（`!d.children`），
+`d.children.length` 是数组长度。数字转文字按 JS `String(n)`（`2`，不是 `2.0`）：色板分组键、标签都这样。
 
 ### 布局
 
@@ -56,18 +59,33 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | `radial` | `RadialLayout` | `center` `focusNode` `unitRadius` `linkDistance` `maxIteration` `preventOverlap` `nodeSize` `nodeSpacing` `sortBy`（`data` / 字段 / 表达式）`sortStrength` |
 | `dagre` | `LayeredLayout` | `rankdir` `nodesep` `ranksep` `controlPoints` |
 | `antv-dagre` | `LayeredLayout` + 节点四周加 2×间距 | 同上；与 @antv/layout 一样把 `nodesep` / `ranksep` 加进节点尺寸，`edgeLabelSpace`（默认开）时层间距为 0 |
-| `force`（`gforce`） | `graphlayout::ForceLayout` | `linkDistance`（默认 200，可回调）`nodeStrength`（1000）`edgeStrength`（50）`nodeSize` `nodeSpacing` `preventOverlap`（默认开）`collideStrength` `gravity`（10）`factor` `coulombDisScale` `damping` `maxSpeed` `minMovement` `interval` `maxIteration`（500）`clustering` + `nodeClusterBy` + `clusterNodeStrength` `getMass` `center`；`leafCluster` `centripetalOptions` `getCenter` 忽略（警告） |
+| `force`（`gforce`） | `graphlayout::ForceLayout` | `linkDistance`（默认 200，可回调）`nodeStrength`（1000）`edgeStrength`（50）`nodeSize` `nodeSpacing` `preventOverlap`（默认开）`collideStrength` `gravity`（10）`factor` `coulombDisScale` `damping` `maxSpeed` `minMovement` `interval` `maxIteration`（500）`clustering` + `nodeClusterBy` + `clusterNodeStrength` `getMass` `center`；`centripetalOptions`（`leaf` / `single` / `others` 值或回调，`center` 是 `{x, y}` 或 `[x, y]`）、`leafCluster` + `nodeClusterBy`（同类叶子拉向它们初始位置的平均）；`getCenter` 忽略（警告） |
 | `d3-force`（`d3-force-3d` 按二维） | `D3ForceLayout` | `link`（`distance` 30 / `strength` 1/min 度数 / `iterations`，或顶层 `linkDistance` `edgeStrength` `edgeIterations`；`false` 关）`manyBody`（`strength` -30 / `theta` / `distanceMin` / `distanceMax`，或 `nodeStrength`）`center`（`{x, y, strength}`、`centerX/Y/Strength`、`false`）`collide`（`radius` 默认 (nodeSize + nodeSpacing) / 2、`strength`、`iterations`；`preventOverlap` 或给了 `collide` 时开）`x` / `y`（`forceX/YPosition`、`forceX/YStrength`）`radial*` `alpha` `alphaMin` `alphaDecay` `alphaTarget` `velocityDecay` `iterations`；link 回调里 `d.source` / `d.target` 是节点对象 |
 | `fruchterman`（`fruchterman-gpu` 在 CPU 上算） | `FruchtermanLayout` | `maxIteration`（1000）`gravity`（10）`speed`（5）`clustering` + `nodeClusterBy`（默认 `node.cluster`）+ `clusterGravity` `center` |
 | `force-atlas2` | `ForceAtlas2Layout` | `kr`（5）`kg`（1）`ks` `ksmax` `tao` `mode: 'linlog'` `dissuadeHubs` `preventOverlap` `nodeSize` `nodeSpacing` `maxIteration`（0 按节点数自动）`barnesHut`（> 250 自动）`prune`（> 100 自动）`center` |
 | `mds` | `MdsLayout` | `linkDistance`（50）`center`；≤ 300 节点经典 MDS，更多用 pivot MDS（64 个枢纽） |
 | `combo-combined` | `ComboCombinedLayout` | `innerLayout` / `outerLayout` / `layout`（对象；回调不支持）默认内层同心圆、外层 force（都防重叠）；`comboPadding`（默认用 combo 的 `padding`）`comboSpacing` `nodeSpacing`；子 combo 当成与它的框同大的节点，边提升到同一层 |
+| `compact-box` | `graphlayout::TreeLayout`（`TreeKind::CompactBox`，@antv/hierarchy 的 non-layered tidy） | `direction`（`LR` 默认 / `RL` / `TB` / `BT` / `H` / `V`）`getWidth`（18）`getHeight`（36）`getHGap`（18）`getVGap`（18）都可回调；`getSide`（`H` / `V` 分树，回调对根的子节点求值、`i` 是下标；默认前一半在右）`radial` `fixedRoot`；`getPreH` / `getPreV` 忽略（警告） |
+| `dendrogram` | `TreeKind::Dendrogram` | `nodeSep`（20）`rankSep`（200）`subTreeSep`（10）`direction` `radial`；节点尺寸不参与（原版一样） |
+| `indented` | `TreeKind::Indented` | `direction`（`LR` / `RL` / `H`，其余按 `LR` 并警告）`indent`（20，可回调）`dropCap`（默认开）`align: center` 与盒子回调；没有径向 |
+| `mindmap` | `TreeKind::Mindmap` | `direction` `getSubTreeSep`（0，可回调）`radial` 与盒子回调 |
+| `fishbone` | `graphlayout::FishboneLayout`（G6 `FishboneLayout`） | `direction`（`RL` 默认 / `LR`）`hGap` `vGap`（默认最大的节点宽 / 高）`getRibSep`（60，可回调）`nodeSize`（默认节点尺寸）`width` `height`；每条父子边带一个拐点（G6 写进 `controlPoints`，折线画成鱼刺） |
+| `snake` | `graphlayout::SnakeLayout`（G6 `SnakeLayout`） | `cols`（5）`padding` `rowGap` `colGap`（默认按视口均分）`clockwise`（默认开）`nodeSize`（默认最大的节点尺寸）；`sortBy` 比较器不支持（警告），按拓扑序 |
 | 布局数组 | `NetLayout::Pipeline` | 依次运行（最多 8 步），力导向族以上一步的结果为初值（G6 的 `[mds, force]` 流水线） |
+| 树数据 | `treeToGraphData` | `data` 是一棵树（`{id, children: [...]}`，没有 `nodes` / `edges`）时按 G6 展开：先序，`children` 换成 id 数组、加 `depth`，每个父子关系一条边 |
 | 无 | 数据坐标（`style.x/y`）；都没有时网格（警告） | |
 
 布局的视口是 `width` / `height`（默认 640×480），中心在视口中央；节点尺寸默认用元素的 `size`（G6 运行时也这样传）。
 力导向族把数据里的 `style.x/y` 当初值（G6 原样），没有的在视口内随机（固定种子）；d3-force 没有初值的按叶序排
 （与 d3 一样，不随机）。逐节点 / 逐边的选项可以是 `{"expr": …}` 回调，求值成每个元素一个数。
+
+树布局（`graphlayout::tree`）：树结构由边得到（`source → target` 是父 → 子，后面的边覆盖前面的，与 G6
+`createTreeStructure` 一样；成环处按下标断开）。@antv/hierarchy 的四种照搬原版（源码取自 `@antv/hierarchy@0.7.1`
+的 sourcemap）：每个节点一个带间距的盒子，盒子左上角的坐标直接当节点中心（G6 原样），`fixedRoot` 把根平移到原点，
+`H` / `V` 把根的子节点分成两棵树、一棵镜像后拼在一起，`radial` 把层坐标当半径、排列坐标线性映到角度（原版的怪处
+也照搬：根最先变换，之后的节点按"坐标 − 0"当半径）。树布局回调里的 `d` 是节点数据（含 `depth`、`children` id），
+不是 hierarchy 的节点对象。原版的递归都改成迭代（5000 层的链不栈溢出），mindmap 的子树平移改成先记后推（O(n)）。
+鱼骨图、蛇形照搬 G6 的 `layouts/fishbone.ts` / `snake.ts`。
 
 ### 元素
 
@@ -81,7 +99,7 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | `badges` | 不画（警告） |
 | `ports`（`key` `placement` 名字或 `[x, y]` 比例 `r` `linkToCenter` `fill` `stroke` `lineWidth`，节点的 `port` `portR` `port*` 默认） | 显示时画成节点框上的小圆（半径 `r`，缺省 `portR`），不显示时只留没给 `r` 的简单桩；边按 `sourcePort` / `targetPort` 连到桩上，没指定时取离对端最近的桩（G6 `findPort`）；只在矢量后端，自环不用桩 |
 | 边 `line` `polyline` `cubic` `cubic-horizontal` `cubic-vertical` `quadratic` | 端点裁到节点真实轮廓；控制点同 G6（`curveOffset` 垂直于连线，`perpendicular(v, false)`） |
-| `cubic-radial` | 画成 `cubic`（警告） |
+| `cubic-radial` | 控制点沿源节点相对圆心（第一个根节点，没有入边的节点）的径向方向；起点在源节点背向圆心的一侧、终点在目标节点朝向圆心的一侧（G6 `CubicRadial`） |
 | `endArrow` / `startArrow` + `*ArrowType` | triangle / vee / triangleRect → 实心箭头，simple → 开放箭头，circle、diamond、rect |
 | 边到 combo | 端点裁到 combo 画出来的外框（圆 combo 按圆裁）；不参与布局（G6 一样） |
 | `router` | 忽略（警告） |
@@ -107,6 +125,10 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
   字符格框（含框外标签）由内向外去重叠，间距一格。便宜的布局（网格、分层）仍按档重跑。500 节点的 force 图五档都
   算一遍 135ms（P1 的做法是五次布局）。
 - 连接桩只在矢量后端生效：字符格里桩比一格还小，边端点仍裁到"节点框 ∪ 标签"上。
+- 树布局族（树、鱼骨图、蛇形）在字符格里每档重排：盒子至少是本档的字符格节点框（标签在框外时往那一侧对称
+  加宽 / 加高）、间距至少两列 / 一行（`NetLayout::with_fit`）。G6 的盒子是像素（`getWidth: 32`），字符格的框与
+  标签大得多，按原尺寸排会叠在一起。
+- 盲文点不画进节点框内部与节点标签所在的格子（`Grid::block`）：斜线边穿过别的节点或标签时只在框外留点。
 
 ## 5. 有意偏离
 
@@ -123,7 +145,14 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
 | force-atlas2 剪枝后的精调也用 Barnes–Hut | G6 退回 O(n²)，1000 节点要 50M 次 |
 | MDS 用幂迭代取前两个特征向量，符号固定为"绝对值最大的分量为正"；> 300 个节点用 pivot MDS；结束后把压在一起的节点推开 | G6 的符号取决于 SVD 库（参考里 `mds/ld100` 是上下翻转、流水线是左右翻转，没有一种约定能都对上）；O(n³) 的 SVD 在几千节点时太慢；最短路距离相同的节点坐标重合 |
 | 力导向族、MDS 遇到 combo 时把成员拉向所在 combo 的中心（每往外一层减半），结束后由内向外去重叠（combo 当刚体在父层推开）；节点-边图层再按"节点框 + 标签"推一次 | G6 的这些布局不感知 combo，成员散开、combo 互相压住；去重叠后 combo 不重叠、不压住旁边的节点 |
-| `leafCluster` `centripetalOptions` `getCenter`、d3 的 `clustering`（force-in-a-box）不支持（警告） | 依赖 JS 回调或细节多，静态图意义不大 |
+| `getCenter`、d3 的 `clustering`（force-in-a-box）、`centripetalOptions.center` 回调不支持（警告） | 依赖返回对象的 JS 回调或细节多（force-in-a-box 要移植 treemap 焦点），静态图意义不大 |
+| `leafCluster` 的孤点拉向布局中心 | G6 拉向 `(100, 100)`（画布左上角附近），孤点跑到角落 |
+| 多棵树（多个根）每棵单独排，再沿排列方向依次摆开（间距 40px）；鱼骨图多于 2 个根、蛇形不是一条路径时也照排 | G6 把多棵树都叠在原点；鱼骨图多于 2 个根、蛇形不是单一路径时不排（节点全在原点） |
+| 蛇形总按拓扑序（Kahn，同 G6 的队列顺序），环上剩下的按下标接在后面 | G6 只接受一条路径，否则不排 |
+| 鱼骨图的递归深度上限 1500（超出时用主骨的 y / 0），病态深链不栈溢出 | 原版递归，5000 层会爆栈 |
+| 树布局在终端里按字符格框重排（见 §4） | 像素盒子在字符格里会叠在一起 |
+| 斜着的标签（`labelTransform` / `transform: rotate`）、整个 style 是 JS 回调（用 `this`）仍不支持 | 树例子里常见（`dendrogram/tb`、`mindmap/h`、`compact-box/left-align`）：布局对得上、标签横排或没有，对照分因此偏高 |
+| 折线的 `router: orth` 仍不支持（直线段） | G6 的 orth 是 X6 式的正交路由（350 行），缩进树示例用它；留到集成阶段 |
 | combo-combined 的 `layout` 回调不支持，只接受对象 | 回调按 combo id 选布局，表达式语言表达不了布局对象 |
 | 折叠的 combo 画成节点，角色是 `Node(i)` 而不是 `Cluster(c)` | 静态图里它就是一个节点；交互式折叠（P4）再区分 |
 | 自环不用连接桩 | 环要绕着节点画；G6 的自环接桩在静态图里少见 |
@@ -199,3 +228,45 @@ vizshape 本轮新增：`Symbol::{Ellipse, Star, PointyHexagon, TriangleLeft, Tr
   分组顺序（`d3-force-collision` 的颜色对不上）；终端里盲文边不穿过节点框内部；combo 的标签算进去重叠的框；
   `leafCluster` / `centripetalOptions`、d3 `clustering`（force-in-a-box）、combo-combined 的 `layout` 回调。
   交互式折叠与 GPU 实例化（vizgpu）在 P4。
+
+## 8. 验收（P3）
+
+- **新增**：`graphlayout::tree`（`Forest`、`TreeLayout` 的四种 @antv/hierarchy 算法与六个方向 + 径向、
+  `FishboneLayout`、`SnakeLayout`、多棵树摆开、终端 `fit`）；g6 的树布局映射与 `treeToGraphData`；
+  `cubic-radial` 边；termchart 表达式的数组（`Scope::field_list`、`Expr::eval_list`）；数字按 JS 转文字
+  （`d3-force-collision` 的 tableau 分组颜色对上了）；force 的 `centripetalOptions` / `leafCluster`；
+  `overlap::separate_nested_with`：嵌套 combo 的整体框逐层累加内边距、加上 combo 标签（之前只按后代节点框加一层
+  内边距）；终端盲文点不进节点框内部与节点标签。
+- **对照**（`compare_g6`，范围扩到 P1–P3：70 个快照，新增 12 个树布局快照）。容差分 = 结构平均误差（%，越小越好），
+  "之前"是 P2 的同一快照（树布局当时降级成 dagre / grid）：
+
+| 桶 | n | 之前 容差 | P3 容差 | 之前 严格 | P3 严格 | 说明 |
+|---|---|---|---|---|---|---|
+| layout:compact-box | 3 | 89.7 | 46.0 | 99.3 | 80.5 | `basic` / `top-to-bottom` 布局与参考重合；`left-align` 的标签是转 90° 的（不支持） |
+| layout:dendrogram | 2 | 92.8 | 69.4 | 99.4 | 47.4 | `basic` 44.5；`tb` 的叶子标签转 90°、样式是 JS 回调 |
+| layout:indented | 1 | 96.7 | 1.5 | 99.1 | 95.3 | 结构几乎完全重合（严格分高是 autoFit 缩放后的像素差） |
+| layout:mindmap | 4 | 94.6 | 59.3 | 98.7 | 86.8 | `h-left` / `h-right` 26–28；`h` / `h-custom-side` 的整个样式是用 `this` 的 JS 回调（没有标签），布局本身重合 |
+| layout:fishbone | 1 | 93.3 | 94.2 | 98.9 | 22.6 | 与参考逐像素重合（严格 22.6）；容差分高是对照工具的问题：没有文字时 autoFit 的缩放对不齐（参考框 9px、我们 32px） |
+| layout:snake | 1 | 91.5 | 1.5 | 92.3 | 4.2 | 重合 |
+| edges | 14 | 47.6 | 44.9 | 68.6 | 62.4 | `polyline` 31.8 → 11.8（数组表达式：节点不再是方的）；`cubic-radial` 91.0 → 73.6（严格 99.3 → 13.4） |
+| elements | 8 | 28.3 | 26.2 | 29.9 | 21.2 | 数字标签按 JS 格式 |
+| layout:d3-force-collision | 1 | 73.0 | 73.0 | 42.6 | 43.3 | 颜色对上了（tableau 分组）；排列仍不同（混沌） |
+| layout:combo-layout | 1 | 86.1 | 86.4 | 89.2 | 89.5 | 嵌套 combo 框按真实大小去重叠 |
+| 其余 P1 / P2 桶 | | | 不变 | | 不变 | |
+| 全部在范围内 | 70 | — | 39.4 | — | 58.8 | P2 的 58 个：37.9 → 37.0（严格 59.7 → 57.0） |
+
+  范围外的树相关快照也变好：`transforms/transform-position-radial-labels`（径向系统树）93.2 → 72.6、
+  `runtime/graph/add-children-data` 93.1 → 33.4、`bugs/tree-update-collapsed-node` 86.7 → 52.3、
+  `behaviors/collapse-expand-node` 96.7 → 80.8。截图（参考 | 我们 | 叠加）17 张：`~/.cache/gsdv-work/g6-p3/shots/`
+  （compact-box × 3、dendrogram × 2、indented、mindmap × 3、fishbone、snake、cubic-radial、径向标签、
+  add-children-data、polyline、d3-force-collision、collapse-expand-node）。
+- **语料**：178 个：解析成功 174（无警告 14、有警告 160），错误 4（> 5000 节点），panic 0；还在后续阶段的布局
+  0 个（P2 26 个）。终端 100 列放得下 156 个、60 列 145 个（P2 152 / 139）。
+- **性能**（release，`perf_gates` 单独跑，中位数）：5000 个节点的随机树 / 5000 层的链，compact-box 2.1–2.3ms、
+  compact-box `H` + 径向 1.9–2.1ms、dendrogram 1.1–1.3ms、indented `H` 1.1–1.2ms、mindmap `H` 1.5–1.7ms、
+  fishbone 2.1ms（链 21ms：每层回溯）、snake 0.5ms，关卡 50ms。P1 / P2 的关卡不变。
+- **稳健性**：内置种子加了 9 个 P3 用例（各树布局与回调、分树、径向、树数据、鱼骨图、蛇形、数组表达式、向心力 /
+  叶子聚类、`cubic-radial`、成环的"树"、多个根、空图）；默认 1500 + 200 例与语料做种子的 5000 例都通过。
+- **P4 需要**：交互（vizcomp：拖动 / 缩放、折叠展开 combo 与树节点——`collapsed` 的树节点现在照常画出子树、
+  hover / 选中状态）；GPU 实例化绘制（vizgpu，`Role::Node(i)` / `Edge(i)` 已能按实例分组）；折线的 `router: orth`
+  与斜着的标签（`labelTransform`）可以放在集成前；`random` 布局、d3 的 `clustering`。

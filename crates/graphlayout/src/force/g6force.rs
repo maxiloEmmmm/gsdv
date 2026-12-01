@@ -68,10 +68,30 @@ pub struct ForceLayout {
     pub clusters: Vec<usize>,
     /// 聚类的拉力（`clusterNodeStrength`）。
     pub cluster_strength: f64,
+    /// 向心力（`centripetalOptions` / `leafCluster`）；`None` 不加。
+    pub centripetal: Option<Centripetal>,
     /// 初始位置（数据坐标或流水线上一个布局的结果）；非有限的项随机。
     pub init: Vec<Point>,
     /// 随机种子。
     pub seed: u64,
+}
+
+/// G6 `force` 的向心力（/layout `forceCentripetal`）：按节点类别拉向一个中心，加速度
+/// `强度 × (p - 中心) / 质量`。类别：孤点（度 0）用 `single`，只有入边或只有出边的节点用 `leaf`，其余 `others`。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Centripetal {
+    /// 叶子的强度（`leaf`，逐节点，默认 2）。
+    pub leaf: Param,
+    /// 孤点的强度（`single`，逐节点，默认 2）。
+    pub single: Param,
+    /// 其余节点的强度（`others`，逐节点，默认 1）。
+    pub others: Param,
+    /// 中心（`center`）；`None` 是布局中心。
+    pub center: Option<Point>,
+    /// `leafCluster` 模式：每个节点的类别号（`nodeClusterBy`）；非空时按 G6 的叶子聚类规则：度为 1 的节点
+    /// 拉向同一个核心节点下同类叶子的初始平均位置（强度 `clusterNodeStrength`，同类即全部时 1），孤点以
+    /// 强度 100 拉向中心，其余不受力。
+    pub leaf_cluster: Vec<usize>,
 }
 
 /// 默认值同 @antv/layout `force`（视口 300×300）。
@@ -99,6 +119,7 @@ impl Default for ForceLayout {
             max_iteration: 500,
             clusters: Vec::new(),
             cluster_strength: 20.0,
+            centripetal: None,
             init: Vec::new(),
             seed: SEED,
         }
@@ -163,6 +184,13 @@ impl Layout for ForceLayout {
             self.clusters.iter().max().map_or(0, |m| m + 1)
         } else {
             0
+        };
+        // 向心力（聚类开着时由聚类负责，与 G6 一样覆盖它）：每个节点的 (强度, 中心)。
+        let pulls: Vec<Option<(f64, Point)>> = match &self.centripetal {
+            Some(cp) if !clustering => {
+                centripetal_pulls(graph, cp, &pos, c, finite(self.cluster_strength))
+            }
+            _ => Vec::new(),
         };
         let mut vel = vec![Point::default(); n];
         let mut acc = vec![Point::default(); n];
@@ -272,6 +300,13 @@ impl Layout for ForceLayout {
                     acc[i].y -= s * (pos[i].y - cy) / mass[i];
                 }
             }
+            // 向心力。
+            for (i, p) in pulls.iter().enumerate() {
+                if let Some((s, t)) = p {
+                    acc[i].x -= s * (pos[i].x - t.x) / mass[i];
+                    acc[i].y -= s * (pos[i].y - t.y) / mass[i];
+                }
+            }
             // combo：拉向所在子图的中心（G6 的 force 不感知 combo；拉在一起 combo 才不散）。
             if let Some(pull) = pull.as_mut() {
                 pull.update(&pos);
@@ -368,4 +403,82 @@ fn collide(
         a.x += g.x;
         a.y += g.y;
     }
+}
+
+/// 每个节点的向心力（强度, 中心）；`None` 不受力。`init` 是初始位置（叶子聚类的中心按它算，与 G6 在
+/// 初始化时算一次一样），`center` 是布局中心，`cluster_strength` 是 `clusterNodeStrength`。
+///
+/// 示例：普通模式、默认强度、节点 0 → 1 → 2 -> 0 与 2 是叶子（强度 2）、1 是其余（强度 1），中心都是布局中心；
+/// 叶子聚类模式、核心 0 带三片同类叶子 -> 三片叶子各拉向三者初始位置的平均。
+fn centripetal_pulls(
+    graph: &Graph,
+    cp: &Centripetal,
+    init: &[Point],
+    center: Point,
+    cluster_strength: f64,
+) -> Vec<Option<(f64, Point)>> {
+    let n = graph.nodes.len();
+    let (mut indeg, mut outdeg) = (vec![0usize; n], vec![0usize; n]);
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for e in graph.edges.iter().filter(|e| e.source != e.target) {
+        outdeg[e.source] += 1;
+        indeg[e.target] += 1;
+        adj[e.source].push(e.target);
+        adj[e.target].push(e.source);
+    }
+    let leafish = |i: usize| indeg[i] == 0 || outdeg[i] == 0;
+    if cp.leaf_cluster.len() != n {
+        let target = cp
+            .center
+            .map(|p| Point::new(finite(p.x), finite(p.y)))
+            .unwrap_or(center);
+        return (0..n)
+            .map(|i| {
+                let s = if adj[i].is_empty() {
+                    cp.single.get(i, 2.0)
+                } else if leafish(i) {
+                    cp.leaf.get(i, 2.0)
+                } else {
+                    cp.others.get(i, 1.0)
+                };
+                (s != 0.0).then_some((finite(s), target))
+            })
+            .collect();
+    }
+    // leafCluster：G6 `getSameTypeLeafMap` + 叶子聚类的 centripetal 选项。
+    let keys = &cp.leaf_cluster;
+    let mut distinct = keys.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    (0..n)
+        .map(|i| {
+            if adj[i].is_empty() {
+                // G6 拉向 (100, 100)（画布左上角附近）；这里拉向布局中心，孤点不跑到角落。
+                return Some((100.0, center));
+            }
+            if adj[i].len() != 1 {
+                return None;
+            }
+            let core = adj[i][0];
+            let siblings: Vec<usize> = adj[core].iter().copied().filter(|&s| leafish(s)).collect();
+            let same: Vec<usize> = siblings
+                .iter()
+                .copied()
+                .filter(|&s| keys[s] == keys[i])
+                .collect();
+            if same.len() <= 1 {
+                return None;
+            }
+            let s = if same.len() == siblings.len() || distinct.len() == 1 {
+                1.0
+            } else {
+                cluster_strength
+            };
+            let k = same.len() as f64;
+            let (sx, sy) = same.iter().fold((0.0, 0.0), |a, &j| {
+                (a.0 + finite(init[j].x), a.1 + finite(init[j].y))
+            });
+            Some((s, Point::new(sx / k, sy / k)))
+        })
+        .collect()
 }

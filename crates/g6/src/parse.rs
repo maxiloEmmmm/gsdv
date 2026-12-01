@@ -130,7 +130,11 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         auto_fit: top.get("autoFit").is_some_and(truthy),
     };
 
-    let data = top.get("data");
+    // 树数据（`{id, children}`）按 G6 `treeToGraphData` 展开成节点与边。
+    let tree = top
+        .get("data")
+        .and_then(|d| crate::tree_data::tree_to_graph(d, limits.max_nodes));
+    let data = tree.as_ref().or(top.get("data"));
     let list = |k: &str, w: &mut Warnings| -> Vec<Value> {
         match data.and_then(|d| d.get(k)) {
             Some(Value::Array(a)) => a.clone(),
