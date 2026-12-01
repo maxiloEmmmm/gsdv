@@ -2,7 +2,7 @@
 //! 平移（[`ElemState`]）；场景只写变了的部分。状态样式按元素类（节点 / 边 / combo / 其他）各一份
 //! （[`slot_styles`]），取自 G6 主题的状态样式。
 
-use super::compile::{SLOT_COMBO, SLOT_DRAG, SLOT_EDGE, SLOT_NODE, SLOT_OTHER, SLOTS};
+use super::compile::{SLOT_COMBO, SLOT_DRAG, SLOT_EDGE, SLOT_OTHER, SLOTS};
 use egui::Color32;
 use vizgpu::instance::pack;
 use vizgpu::state::{self, SlotStyle, StateGlobal, StateStyle};
@@ -99,45 +99,22 @@ fn slot(st: [StateStyle; 4]) -> SlotStyle {
     }
 }
 
-/// G6 主题的状态样式（`themes/base.ts` 的 node / edge / combo `state`），换成 GPU 状态样式；`scale` 是场景档位
-/// （线宽覆盖按档位空间写，着色器再随视图缩放）。光晕（`halo`）画不出来，active 改用强调色描边表示。
-///
-/// - 节点：selected 线宽 4、描边 = 节点描边色；active 强调色描边、线宽 3；inactive 填充 / 描边 / 文字 × 0.25。
-/// - 边：selected 线宽 3；active 线宽 2.5、强调色；inactive 描边 × 0.08、标签 × 0.25。
-/// - combo：selected 线宽 4；active 强调色描边；inactive × 0.65。
-/// - 其他（时序图元素）：与节点相同。拖动槽：不改样式，`zoom = 2`（平移整个元素），样式同节点。
+/// 交互外观（[`crate::interact::looks`]，CPU 降级路径用同一份）→ GPU 状态样式；`scale` 是场景档位
+/// （线宽覆盖按档位空间写，着色器再随视图缩放）。拖动槽：样式同节点，`zoom = 2`（平移整个元素）。
 ///
 /// 示例：`slot_styles(false, 1.0)[SLOT_NODE].st[2].width` -> `4.0`。
 pub fn slot_styles(dark: bool, scale: f32) -> [SlotStyle; SLOTS] {
-    let ink = if dark { Color32::WHITE } else { Color32::BLACK };
-    let accent = Color32::from_rgb(0x17, 0x83, 0xFF);
-    let w = |v: f32| Some(v * scale);
-    let id = StateStyle::IDENTITY;
-    let node = slot([
-        style(1.0, 1.0, Some(accent), w(3.0)),
-        style(0.25, 0.25, None, None),
-        style(1.0, 1.0, Some(ink), w(4.0)),
-        id,
-    ]);
-    let edge = slot([
-        style(1.0, 1.0, Some(accent), w(2.5)),
-        style(0.25, 0.08, None, None),
-        style(1.0, 1.0, None, w(3.0)),
-        id,
-    ]);
-    let combo = slot([
-        style(1.0, 1.0, Some(accent), w(2.0)),
-        style(0.65, 0.65, None, None),
-        style(1.0, 1.0, None, w(4.0)),
-        id,
-    ]);
+    let table = crate::interact::looks(dark);
+    let conv = |row: &[crate::interact::Look; 4]| {
+        slot(row.map(|l| style(l.fill_k, l.stroke_k, l.stroke, l.width.map(|w| w * scale))))
+    };
+    let node = conv(&table[0]);
     let mut drag = node;
     drag.zoom = state::ZOOM_MOVE_ALL;
-    let mut out = [slot([id; 4]); SLOTS];
-    out[SLOT_NODE as usize] = node;
-    out[SLOT_EDGE as usize] = edge;
-    out[SLOT_COMBO as usize] = combo;
-    out[SLOT_OTHER as usize] = node;
+    let mut out = [node; SLOTS];
+    out[SLOT_EDGE as usize] = conv(&table[1]);
+    out[SLOT_COMBO as usize] = conv(&table[2]);
+    out[SLOT_OTHER as usize] = conv(&table[3]);
     out[SLOT_DRAG as usize] = drag;
     out
 }

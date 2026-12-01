@@ -31,7 +31,9 @@
 
 use crate::paint::{Transform, shapes};
 use crate::style::Style;
-use egui::{Color32, Event, Key, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Color32, Event, Key, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2,
+};
 use vizcomp::minimap::{self, Minimap};
 use vizcomp::pan_zoom::{self, Action, Frame, Nav, View};
 use vizshape::geom::{self as g, Geometry, Prim, Role};
@@ -342,7 +344,81 @@ pub fn paint_view(
     geom: &Geometry,
     style: &Style,
     view: &View,
+    look: (&Options, bool, f32),
+) {
+    paint_view_with(
+        painter,
+        rect,
+        geom,
+        style,
+        view,
+        look,
+        &mut CpuContent { geom, style },
+    );
+}
+
+/// 浏览控件里"内容"的画法与额外输入：CPU 形状（[`CpuContent`]），或 GPU 回调与图交互（`gpu` feature 的
+/// `graph_view`）。浏览本身（视图迁移、小地图、焦点、冻结表头）不变。
+pub trait Content {
+    /// 画主内容（`tf`：内容坐标 → 屏幕；画家已裁剪到视口）。
+    fn paint(&mut self, painter: &Painter, tf: Transform);
+
+    /// 小地图缩略图里的内容块：画了返回 `true`（`thumb` 是缩略图在屏幕上的矩形，`k` 是内容单位 → 像素，
+    /// `origin` 是内容原点（含留白）在屏幕上的位置，`alpha` 是小地图的不透明度）；默认 `false`（按
+    /// [`minimap_items`] 画矩形）。
+    fn minimap(
+        &mut self,
+        painter: &Painter,
+        thumb: Rect,
+        origin: Pos2,
+        k: f32,
+        alpha: f32,
+    ) -> bool {
+        let _ = (painter, thumb, origin, k, alpha);
+        false
+    }
+
+    /// 这一帧的浏览操作（默认原样）：图交互在这里拦下按在元素上的拖动、加上画布平移等。
+    fn navs(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        rect: Rect,
+        view: &View,
+        navs: Vec<Nav>,
+    ) -> Vec<Nav> {
+        let _ = (ui, response, rect, view);
+        navs
+    }
+}
+
+/// CPU 内容：几何直接出 egui 形状（[`shapes`]）。
+pub struct CpuContent<'a> {
+    /// 几何。
+    pub geom: &'a Geometry,
+    /// 外观。
+    pub style: &'a Style,
+}
+
+impl Content for CpuContent<'_> {
+    /// 示例：`paint(p, tf)` -> `p.extend(shapes(p, geom, tf, style))`。
+    fn paint(&mut self, painter: &Painter, tf: Transform) {
+        painter.extend(shapes(painter, self.geom, tf, self.style));
+    }
+}
+
+/// 同 [`paint_view`]，内容由 `content` 画（CPU 形状或 GPU 回调）。
+///
+/// 示例：`paint_view_with(p, rect, &geom, &style, &view, look, &mut CpuContent { geom: &geom, style: &style })`
+/// 与 `paint_view(p, rect, &geom, &style, &view, look)` 相同。
+pub fn paint_view_with(
+    painter: &Painter,
+    rect: Rect,
+    geom: &Geometry,
+    style: &Style,
+    view: &View,
     (opts, focused, minimap_alpha): (&Options, bool, f32),
+    content: &mut dyn Content,
 ) {
     let outer = painter.with_clip_rect(rect);
     let pal = style.palette_for(geom);
@@ -357,7 +433,7 @@ pub fn paint_view(
         origin: rect.min + vec2(((pad - view.x) as f32) * s, ((pad - view.y) as f32) * s),
         scale: s,
     };
-    painter.extend(shapes(&painter, geom, tf, style));
+    content.paint(&painter, tf);
     if opts.frozen_header
         && let Some((y0, y1)) = header_band(geom)
         && let Some(dy) = pan_zoom::frozen_offset(view, (y0 + pad, y1 + pad))
@@ -396,12 +472,6 @@ pub fn paint_view(
             height: geom.height,
             ..Geometry::default()
         };
-        // 滚动条不画内容块，省掉遍历图元。
-        let items = match m {
-            Minimap::Thumbnail(_) => minimap_items(geom, pad),
-            Minimap::Bars(_) => Vec::new(),
-        };
-        mini.prims = m.shapes(&items);
         // 整个视口（含边槽）裁剪：滚动条在边槽里。
         let mut painter = outer.clone();
         painter.multiply_opacity(minimap_alpha);
@@ -409,6 +479,47 @@ pub fn paint_view(
             origin: rect.min,
             scale: 1.0,
         };
+        // 内容块：内容自己画（GPU 缩略图贴图）时按"底 → 内容 → 可见区域框"三步画。
+        let drew = match m {
+            Minimap::Thumbnail(t) => {
+                mini.prims = m.shapes(&[]);
+                let thumb = Rect::from_min_size(
+                    rect.min + vec2(t.rect.x as f32, t.rect.y as f32),
+                    vec2(t.rect.w as f32, t.rect.h as f32),
+                );
+                let first = Geometry {
+                    prims: mini.prims[..1.min(mini.prims.len())].to_vec(),
+                    ..mini.clone()
+                };
+                let shown = painter.clone();
+                let mut bg = Vec::new();
+                crate::paint::shapes_into(&shown, &first, mtf, style, &mut bg, &mut |_, _| {});
+                let at = painter.add(Shape::Noop);
+                if content.minimap(
+                    &painter,
+                    thumb,
+                    thumb.min + vec2(1.0, 1.0) * (pad as f32 * t.kx as f32),
+                    t.kx as f32,
+                    minimap_alpha,
+                ) {
+                    painter.set(at, Shape::Vec(bg));
+                    mini.prims.remove(0);
+                    true
+                } else {
+                    painter.set(at, Shape::Noop);
+                    false
+                }
+            }
+            Minimap::Bars(_) => false,
+        };
+        if !drew {
+            // 滚动条不画内容块，省掉遍历图元。
+            let items = match m {
+                Minimap::Thumbnail(_) => minimap_items(geom, pad),
+                Minimap::Bars(_) => Vec::new(),
+            };
+            mini.prims = m.shapes(&items);
+        }
         painter.extend(shapes(&painter, &mini, mtf, style));
     }
     if focused {
@@ -433,6 +544,28 @@ pub fn show(
     style: &Style,
     state: &mut Browse,
     opts: &Options,
+) -> Response {
+    show_with(
+        ui,
+        geom,
+        style,
+        state,
+        opts,
+        &mut CpuContent { geom, style },
+    )
+}
+
+/// 同 [`show`]，内容与额外输入由 `content` 决定（GPU 回调、图交互）。
+///
+/// 示例：`show_with(ui, &geom, &style, &mut state, &opts, &mut CpuContent { geom: &geom, style: &style })`
+/// 与 `show(ui, &geom, &style, &mut state, &opts)` 相同。
+pub fn show_with(
+    ui: &mut Ui,
+    geom: &Geometry,
+    style: &Style,
+    state: &mut Browse,
+    opts: &Options,
+    content: &mut dyn Content,
 ) -> Response {
     let width = ui.available_width().max(1.0);
     let (height, gutters) = layout_height(geom, style, state, opts, width);
@@ -503,7 +636,8 @@ pub fn show(
     }
     let mut changed = false;
     let mut consumed_scroll = false;
-    for nav in input(ui, &response, state, map.as_ref(), opts) {
+    let navs = input(ui, &response, state, map.as_ref(), opts);
+    for nav in content.navs(ui, &response, rect, &view, navs) {
         let action = pan_zoom::handle(&view, &fr, nav);
         if matches!(nav, Nav::Scroll { .. } | Nav::Zoom { .. }) && action != Action::Ignore {
             consumed_scroll = true;
@@ -554,13 +688,14 @@ pub fn show(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f32(wait));
     }
-    paint_view(
+    paint_view_with(
         ui.painter(),
         rect,
         geom,
         style,
         &view,
         (opts, focused, alpha),
+        content,
     );
     response
 }

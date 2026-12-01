@@ -356,3 +356,23 @@ impl NetLayout {
         l
     }
 }
+
+impl Network {
+    /// 拖动之后的图（G6 `drag-element` / `drag-element-force`）：每个节点放到给定的中心（px，`None` 保持原样）。
+    /// `relayout` 为假时改成预设坐标（不重跑布局，只重算 combo 框与边）；为真时保留原布局、以这些坐标为初值
+    /// 重跑（力导向族把坐标当初值，`drag-element-force`）。
+    ///
+    /// 示例：两个节点、`centers [Some((0, 0)), Some((100, 0))]`、`relayout false` -> 布局 `Preset`，节点坐标是这两个点。
+    pub fn with_centers(&self, centers: &[Option<(f64, f64)>], relayout: bool) -> Network {
+        let mut net = self.clone();
+        for (n, c) in net.nodes.iter_mut().zip(centers) {
+            if let Some(c) = c {
+                n.position = Some(*c);
+            }
+        }
+        if !relayout {
+            net.layout = NetLayout::Preset;
+        }
+        net
+    }
+}
