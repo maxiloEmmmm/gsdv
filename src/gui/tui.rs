@@ -3966,14 +3966,19 @@ impl TuiState {
         };
         let mut keep = true;
         let mut markdown_decision = None;
+        let mut kind_before = None;
         let form_event = match layer {
             TuiLayer::Confirm(confirm) => {
                 Some(confirm.handle_click(event.column, event.row, self.size))
             }
-            TuiLayer::Form(form) => Some(form.handle_click(event.column, event.row, self.size)),
+            TuiLayer::Form(form) => {
+                kind_before = add_agent_form_kind(form);
+                Some(form.handle_click(event.column, event.row, self.size))
+            }
             _ => None,
         };
         if let Some(event) = form_event {
+            refresh_agent_provider_field(app, id, kind_before);
             self.finish_form_event(id, event, app);
             return;
         }
@@ -4366,7 +4371,9 @@ impl TuiState {
                         .unwrap_or(app.default_agent_kind);
                     items.push(MenuItem {
                         label: "Agent...".to_string(),
-                        action: Some(MenuAction::Form(workflow_agent_form(index, binding, kind))),
+                        action: Some(MenuAction::Form(workflow_agent_form(
+                            index, binding, kind, app,
+                        ))),
                     });
                 }
             }
@@ -4602,7 +4609,35 @@ impl TuiState {
             AgentTextField::Model,
             app,
         ));
-        if current_kind.is_some_and(AgentKind::supports_model_provider) {
+        if current_kind == Some(AgentKind::Claude) {
+            let selected = app
+                .agent_metadata_for_slot(target.workspace_index, &target.slot)
+                .and_then(|metadata| metadata.agent_model_provider);
+            let providers = std::iter::once("")
+                .chain(app.claude_provider_names.iter().map(String::as_str))
+                .map(|provider| {
+                    let title = if provider.is_empty() {
+                        i18n::text(app.app_language, "None")
+                    } else {
+                        provider
+                    };
+                    let label = if selected.as_deref().unwrap_or_default() == provider {
+                        format!("● {title}")
+                    } else {
+                        title.to_owned()
+                    };
+                    menu_queue(
+                        &label,
+                        TuiAppAction::SetAgentModelProvider {
+                            index: target.workspace_index,
+                            slot: target.slot.clone(),
+                            value: provider.to_owned(),
+                        },
+                    )
+                })
+                .collect();
+            items.push(menu_submenu("Set model provider", providers));
+        } else if current_kind == Some(AgentKind::Codex) {
             items.push(agent_text_menu(
                 "Set model provider...",
                 target,
@@ -4745,6 +4780,7 @@ impl TuiState {
                     workspace_index,
                     AddAgentPlacement::ExistingColumn(column_id.to_string()),
                     app.default_agent_kind,
+                    app,
                 ))),
             },
             MenuItem {
@@ -4753,6 +4789,7 @@ impl TuiState {
                     workspace_index,
                     AddAgentPlacement::NewRow(row_index),
                     app.default_agent_kind,
+                    app,
                 ))),
             },
             MenuItem {
@@ -4761,6 +4798,7 @@ impl TuiState {
                     workspace_index,
                     AddAgentPlacement::NewColumn(row_index),
                     app.default_agent_kind,
+                    app,
                 ))),
             },
             menu_separator(),
@@ -5133,7 +5171,9 @@ impl TuiState {
         };
         let markdown_decision = match layer {
             TuiLayer::Form(form) => {
+                let kind_before = add_agent_form_kind(form);
                 let event = form.handle_key(&key);
+                refresh_agent_provider_field(app, id, kind_before);
                 self.finish_form_event(id, event, app);
                 return;
             }
@@ -6458,7 +6498,12 @@ use termframe::text::display_width;
 /// 构造新增 Agent 的全字段表单。
 ///
 /// 适用场景：Add tab/row/column。示例：默认 Agent 类型来自 settings。
-fn add_agent_form(index: usize, placement: AddAgentPlacement, kind: AgentKind) -> FormDialog {
+fn add_agent_form(
+    index: usize,
+    placement: AddAgentPlacement,
+    kind: AgentKind,
+    app: &GsdvGuiApp,
+) -> FormDialog {
     let kinds = AgentKind::all();
     let selected = kinds.iter().position(|item| *item == kind).unwrap_or(0);
     FormDialog {
@@ -6477,10 +6522,7 @@ fn add_agent_form(index: usize, placement: AddAgentPlacement, kind: AgentKind) -
                 label: "Model".to_string(),
                 value: String::new(),
             },
-            FormField::Text {
-                label: "Model provider".to_string(),
-                value: String::new(),
-            },
+            new_agent_provider_field(kind, app),
             FormField::Text {
                 label: "Effort".to_string(),
                 value: String::new(),
@@ -6509,11 +6551,73 @@ fn add_agent_form(index: usize, placement: AddAgentPlacement, kind: AgentKind) -
     }
 }
 
+/// Builds the provider field for the chosen agent type. Example: Claude -> `None`, `work`.
+fn new_agent_provider_field(kind: AgentKind, app: &GsdvGuiApp) -> FormField {
+    let label = "Model provider".to_owned();
+    match kind {
+        AgentKind::Claude => FormField::Choice {
+            label,
+            options: std::iter::once(i18n::text(app.app_language, "None").to_owned())
+                .chain(app.claude_provider_names.iter().cloned())
+                .collect(),
+            selected: 0,
+        },
+        AgentKind::Codex => FormField::Text {
+            label,
+            value: String::new(),
+        },
+    }
+}
+
+/// Reads the Agent type chosen in an Add Agent form. Example: Add Agent on Claude -> `Some(Claude)`.
+///
+/// Other forms return `None`, so callers can compare before/after a generic form input.
+fn add_agent_form_kind(form: &FormDialog) -> Option<AgentKind> {
+    matches!(form.submit, FormSubmit::AddAgent { .. })
+        .then(|| AgentKind::all().get(form_choice(form, 1)).copied())
+        .flatten()
+}
+
+/// Rebuilds the provider field after an Add Agent form switches type. Example: Codex -> Claude
+/// swaps the free-text field for the profile choice list.
+///
+/// termframe's generic `Form` cycles choices without app context, so the swap runs here
+/// afterwards; provider names belong to one Agent type and must not carry across a switch.
+fn refresh_agent_provider_field(
+    app: &mut GsdvGuiApp,
+    id: uiloop::OverlayId,
+    kind_before: Option<AgentKind>,
+) {
+    let kind_after = match app.tui_layer_mut(id) {
+        Some(TuiLayer::Form(form)) => add_agent_form_kind(form),
+        _ => None,
+    };
+    let Some(kind) = kind_after.filter(|kind| Some(*kind) != kind_before) else {
+        return;
+    };
+    let field = new_agent_provider_field(kind, app);
+    if let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id)
+        && let Some(provider) = form.fields.get_mut(3)
+    {
+        *provider = field;
+    }
+}
+
 /// 复用完整 Agent 表单创建 Workflow Agent，并填入目标默认名。
 ///
 /// 适用场景：TUI Workflow 右键 Agent。例：Task build -> Name 默认 build。
-fn workflow_agent_form(index: usize, binding: WorkflowAgentBinding, kind: AgentKind) -> FormDialog {
-    let mut form = add_agent_form(index, AddAgentPlacement::Workflow(binding.clone()), kind);
+fn workflow_agent_form(
+    index: usize,
+    binding: WorkflowAgentBinding,
+    kind: AgentKind,
+    app: &GsdvGuiApp,
+) -> FormDialog {
+    let mut form = add_agent_form(
+        index,
+        AddAgentPlacement::Workflow(binding.clone()),
+        kind,
+        app,
+    );
     form.title = format!("Workflow Agent · {}", binding.label);
     if let Some(FormField::Text { value, .. }) = form.fields.first_mut() {
         *value = binding.label;
@@ -6666,7 +6770,14 @@ fn submit_form(form: &FormDialog, app: &GsdvGuiApp) -> std::result::Result<TuiAp
                 name,
                 kind,
                 model: form_text(form, 2),
-                model_provider: form_text(form, 3),
+                model_provider: match kind {
+                    AgentKind::Claude => form_choice(form, 3)
+                        .checked_sub(1)
+                        .and_then(|index| app.claude_provider_names.get(index))
+                        .cloned()
+                        .unwrap_or_default(),
+                    AgentKind::Codex => form_text(form, 3),
+                },
                 effort: form_text(form, 4),
                 fast_mode: match form_choice(form, 5) {
                     1 => Some(true),

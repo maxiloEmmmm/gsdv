@@ -549,6 +549,8 @@ struct GsdvGuiApp {
     /// 用户设置的新 workspace 默认 agent。
     default_agent_kind: AgentKind,
     agent_launch: AgentLaunchConfig,
+    /// Local Claude profile titles loaded before rendering. Example: `work.json` -> `work`.
+    claude_provider_names: Vec<String>,
     fs_watcher: Arc<Mutex<FsWatcherService>>,
     fs_watch_dirty: FsWatchDirtyState,
     /// 上一次 UI pass 中 memo 文本变化的 workspace。
@@ -1070,6 +1072,7 @@ impl GsdvGuiApp {
             app_fullscreen: false,
             default_agent_kind: agent_launch.kind,
             agent_launch,
+            claude_provider_names: super::claude_provider::names(),
             fs_watcher: Arc::new(Mutex::new(FsWatcherService::new(
                 app_event_tx.clone(),
                 repaint_controller.clone(),

@@ -4,6 +4,7 @@ mod app;
 mod chart_block;
 pub(crate) mod chart_check;
 mod chart_image;
+mod claude_provider;
 mod data;
 mod diagram;
 mod diff_viewer;
