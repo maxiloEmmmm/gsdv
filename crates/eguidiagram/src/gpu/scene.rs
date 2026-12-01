@@ -24,6 +24,8 @@ struct Part {
 pub struct GpuScene {
     /// 矩形。
     rects: Option<Part>,
+    /// 文字底色矩形。
+    label_rects: Option<Part>,
     /// 点。
     points: Option<Part>,
     /// 线段。
@@ -132,6 +134,12 @@ impl GpuScene {
             &data.rect_ids,
             PipelineKind::Rects,
         );
+        let label_rects = part(
+            "eguidiagram label rects",
+            bytemuck::cast_slice(&data.label_rects),
+            &data.label_rect_ids,
+            PipelineKind::Rects,
+        );
         let points = part(
             "eguidiagram points",
             bytemuck::cast_slice(&data.points),
@@ -173,6 +181,7 @@ impl GpuScene {
         };
         GpuScene {
             rects,
+            label_rects,
             points,
             segments,
             mesh,
@@ -318,6 +327,7 @@ impl GpuScene {
             }
             let part = match d.kind {
                 Kind::Rects => &self.rects,
+                Kind::LabelRects => &self.label_rects,
                 Kind::Points => &self.points,
                 Kind::Segments => &self.segments,
                 Kind::Mesh => &self.mesh,

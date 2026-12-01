@@ -50,6 +50,9 @@ pub enum Kind {
     Points,
     /// 线段（斜接、端头）。
     Segments,
+    /// 文字底色的矩形（同矩形 pipeline，另一段实例）：总在字形之前、层里其他图形之后画。
+    /// 为什么单独一种：圆节点（点实例）里的标签底色若按"矩形 → 点"的顺序会被节点盖住。
+    LabelRects,
     /// 字形四边形（三角形列表）。
     Glyphs,
 }
@@ -219,6 +222,10 @@ pub struct SceneData {
     pub rects: Vec<RectInstance>,
     /// 每个矩形实例的 inst 字（元素号 + 1，0 = 不属于元素）。
     pub rect_ids: Vec<u32>,
+    /// 文字底色矩形实例（[`Kind::LabelRects`]）。
+    pub label_rects: Vec<RectInstance>,
+    /// 每个文字底色矩形的 inst 字。
+    pub label_rect_ids: Vec<u32>,
     /// 点实例。
     pub points: Vec<PointInstance>,
     /// 每个点实例的 inst 字。
@@ -253,7 +260,7 @@ impl SceneData {
     /// 实例统计 `[矩形, 点, 线段, 网格顶点, 字形顶点]`。示例：一个圆节点 → `[0, 1, 0, 0, 0]`。
     pub fn counts(&self) -> [usize; 5] {
         [
-            self.rects.len(),
+            self.rects.len() + self.label_rects.len(),
             self.points.len(),
             self.segments.len(),
             self.mesh.vertices.len(),
@@ -287,14 +294,15 @@ pub fn layer_key(prim: &Prim) -> u8 {
 /// 层内的种类顺序：折线层 线段 → 网格（箭头盖住线头）→ 点 → 矩形 → 字形；其余 网格（填充）→ 矩形 → 点 →
 /// 线段（描边）→ 字形（文字在最上）。
 ///
-/// 示例：`kind_order(3)`（边的折线层）-> `[Segments, Mesh, Points, Rects, Glyphs]`。
-pub fn kind_order(key: u8) -> [Kind; 5] {
+/// 示例：`kind_order(3)`（边的折线层）-> `[Segments, Mesh, Points, Rects, LabelRects, Glyphs]`。
+pub fn kind_order(key: u8) -> [Kind; 6] {
     if key % 2 == 1 {
         [
             Kind::Segments,
             Kind::Mesh,
             Kind::Points,
             Kind::Rects,
+            Kind::LabelRects,
             Kind::Glyphs,
         ]
     } else {
@@ -303,6 +311,7 @@ pub fn kind_order(key: u8) -> [Kind; 5] {
             Kind::Rects,
             Kind::Points,
             Kind::Segments,
+            Kind::LabelRects,
             Kind::Glyphs,
         ]
     }
@@ -335,7 +344,7 @@ pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) 
     c.data.scale = scale;
     c.data.ppp = ppp;
     c.data.size = [geom.width as f32 * scale, geom.height as f32 * scale];
-    let mut layer: Option<(u8, [u32; 5])> = None;
+    let mut layer: Option<(u8, [u32; 6])> = None;
     for (i, prim) in geom.prims.iter().enumerate() {
         let (Some(&a), Some(&b)) = (starts.get(i), starts.get(i + 1)) else {
             break;
@@ -349,10 +358,26 @@ pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) 
         }
         let id = elements.id(prim.role()).map_or(0, |e| e + 1);
         let list = &shapes[a..b];
-        if !c.sdf_node(prim, list, scale, id) {
-            for s in list {
-                c.shape(s, id);
+        c.in_text = matches!(prim, Prim::Text { .. });
+        if c.sdf_node(prim, list, scale, id) {
+            continue;
+        }
+        if needs_strict(list) {
+            // 图元自己有"描边之后又填充"（叠放的文档、叠放的矩形）：层内按种类画会让后面的描边透过前面的
+            // 填充。这个图元按形状顺序逐个出绘制命令，之后重新开层。
+            if let Some((k, at)) = layer {
+                c.close_layer(k, at);
             }
+            for s in list {
+                let at = c.lens();
+                c.shape(s, id);
+                c.close_layer(0, at);
+            }
+            layer = Some((key, c.lens()));
+            continue;
+        }
+        for s in list {
+            c.shape(s, id);
         }
     }
     if let Some((k, at)) = layer {
@@ -372,6 +397,8 @@ struct Compiler {
     atlas: Arc<ColorImage>,
     /// 像素密度。
     ppp: f32,
+    /// 正在编译文字图元（矩形是文字底色，进 [`Kind::LabelRects`]）。
+    in_text: bool,
 }
 
 impl Compiler {
@@ -382,16 +409,18 @@ impl Compiler {
             tess: Tessellator::new(ppp, TessellationOptions::default(), atlas.size, Vec::new()),
             atlas,
             ppp,
+            in_text: false,
         }
     }
 
-    /// 各种类当前的长度（层的起点）：`[网格索引, 矩形, 点, 线段, 字形顶点]`。示例：空 -> `[0; 5]`。
-    fn lens(&self) -> [u32; 5] {
+    /// 各种类当前的长度（层的起点）：`[网格索引, 矩形, 点, 线段, 文字底色, 字形顶点]`。示例：空 -> `[0; 6]`。
+    fn lens(&self) -> [u32; 6] {
         [
             self.data.mesh.indices.len() as u32,
             self.data.rects.len() as u32,
             self.data.points.len() as u32,
             self.data.segments.len() as u32,
+            self.data.label_rects.len() as u32,
             self.data.glyphs.len() as u32,
         ]
     }
@@ -399,7 +428,7 @@ impl Compiler {
     /// 结束一层：按 [`kind_order`] 给每种非空的范围出一条绘制命令（与上一条同种且相接时合并）。
     ///
     /// 示例：层里只有两个点实例 -> 一条 `Draw { Points, 0..2 }`。
-    fn close_layer(&mut self, key: u8, at: [u32; 5]) {
+    fn close_layer(&mut self, key: u8, at: [u32; 6]) {
         let now = self.lens();
         for kind in kind_order(key) {
             let k = match kind {
@@ -407,7 +436,8 @@ impl Compiler {
                 Kind::Rects => 1,
                 Kind::Points => 2,
                 Kind::Segments => 3,
-                Kind::Glyphs => 4,
+                Kind::LabelRects => 4,
+                Kind::Glyphs => 5,
             };
             if now[k] <= at[k] {
                 continue;
@@ -735,7 +765,7 @@ impl Compiler {
                 (v + grow + 0.4).max(sw + 0.1).min(half)
             }
         };
-        self.data.rects.push(RectInstance {
+        let inst = RectInstance {
             min: [rect.min.x, rect.min.y],
             max: [rect.max.x, rect.max.y],
             radius: [
@@ -752,8 +782,14 @@ impl Compiler {
                 Color32::TRANSPARENT
             }),
             paint: 0,
-        });
-        self.data.rect_ids.push(id);
+        };
+        if self.in_text {
+            self.data.label_rects.push(inst);
+            self.data.label_rect_ids.push(id);
+        } else {
+            self.data.rects.push(inst);
+            self.data.rect_ids.push(id);
+        }
     }
 
     /// 文字 → 字形顶点：按 egui 的规则细分成字形四边形，每个四边形的覆盖率块从字体图集复制进颜料图集
@@ -810,4 +846,28 @@ impl Compiler {
             self.data.glyph_ids.push(id);
         }
     }
+}
+
+/// 一个图元的形状里有没有"描边之后又出现填充"（层内按种类画会改变遮挡关系）。
+///
+/// 示例：`[填充, 描边, 填充, 描边]`（叠放的文档）-> `true`；`[填充, 描边, 装饰线]` -> `false`。
+fn needs_strict(list: &[Shape]) -> bool {
+    let mut stroked = false;
+    let walk = |s: &Shape, stroked: &mut bool| -> bool {
+        let (fill, stroke) = match s {
+            Shape::Path(p) => (p.closed && p.fill.a() > 0, p.stroke.width > 0.0),
+            Shape::Mesh(_) => (true, false),
+            Shape::Rect(r) => (r.fill.a() > 0, r.stroke.width > 0.0),
+            Shape::Circle(c) => (c.fill.a() > 0, c.stroke.width > 0.0),
+            Shape::LineSegment { .. } => (false, true),
+            _ => (false, false),
+        };
+        let bad = fill && *stroked;
+        *stroked |= stroke;
+        bad
+    };
+    list.iter().any(|s| match s {
+        Shape::Vec(v) => v.iter().any(|s| walk(s, &mut stroked)),
+        s => walk(s, &mut stroked),
+    })
 }
