@@ -131,7 +131,10 @@ pub fn finish_category(
         .get("maxRows")
         .num()
         .map_or(usize::MAX, |v| v.max(1.0) as usize);
-    let title_h = c.title.as_ref().map_or(0.0, |_| {
+    // 空串标题（分面框架的默认标题）只在量尺寸时占一行高度（G2 computeCategoryLegendSize），
+    // 渲染时 Category 没有标题包围盒，整块图例项在区域里居中——按标题高度下移会比 G2 低半个
+    // 标题（titanicPointPack* 的图例低约 14px）。
+    let title_h = c.title.as_ref().filter(|t| !t.is_empty()).map_or(0.0, |_| {
         m.height(num(st, "titleFontSize", 12.0) as f32) + num(st, "titleSpacing", 4.0) as f32
     });
     let b = c.bbox;
