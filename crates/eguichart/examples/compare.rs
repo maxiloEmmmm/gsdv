@@ -204,6 +204,10 @@ const DEVIATIONS: &[(&str, &str)] = &[
         "坐标轴标题取第一个有字段的 mark（G2 只看第一个 mark，常量 link 在前时没有标题）",
     ),
     (
+        "acmeCropIncomeIntervalConnector",
+        "快照的 node-canvas 量竖排长标签比实际绘制宽约 8px（轴区多留白，绘图区底边高 8px）",
+    ),
+    (
         "browserImageTrending",
         "坐标轴标题取第一个有字段的 mark；快照环境不加载图片，我们画图片占位框",
     ),
