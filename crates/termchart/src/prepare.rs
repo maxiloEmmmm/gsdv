@@ -874,6 +874,18 @@ fn facet_rect(
             // 坐标轴：只有最左列画 y 轴、最下行画 x 轴；y 轴标题只在左上格、x 轴标题只在右下格
             // （G2 createGuideX/YRect）。内部分面的坐标轴只留网格线（G2 createInnerGuide：
             // 不画标题、刻度、标签），空格子连网格线也不画。
+            // G2 `createGuide`：格子坐标轴写成回调 `(facet) => …` 时，返回值就是这一格的坐标轴，
+            // 不再套上面的默认规则（例如只在第一行把 x 轴放到上方）。回调里 `d` 是格子信息。
+            let facet_row = Table::from_rows([vec![
+                ("columnField", fx.map_or(Value::Null, Value::from)),
+                ("columnIndex", Value::Num(i as f64)),
+                ("columnValue", xv.clone()),
+                ("columnValuesLength", Value::Num(nx as f64)),
+                ("rowField", fy.map_or(Value::Null, Value::from)),
+                ("rowIndex", Value::Num(j as f64)),
+                ("rowValue", yv.clone()),
+                ("rowValuesLength", Value::Num(ny as f64)),
+            ]]);
             for m in &mut marks {
                 let mut axis = m.get("axis").clone();
                 if axis.is_false() {
@@ -881,6 +893,17 @@ fn facet_rect(
                 }
                 for (ch, show, title) in [("x", j + 1 == ny, i + 1 == nx), ("y", i == 0, j == 0)] {
                     let mut a = axis.get(ch).clone();
+                    if is_callback(&a) {
+                        let row = Row {
+                            table: &facet_row,
+                            index: 0,
+                        };
+                        let v = crate::opts::eval_object(&a, row);
+                        // 回调返回 null（G2 不画这条轴）。
+                        let v = if v.is_null() { Opt::Bool(false) } else { v };
+                        axis.obj_mut().set(ch, v);
+                        continue;
+                    }
                     if a.is_false() || (show && title) {
                         continue;
                     }
@@ -1615,6 +1638,19 @@ fn numeric_strings(column: &Column) -> Option<Column> {
         })
         .collect();
     values.map(Column::from_values)
+}
+
+/// 选项是不是转换来的回调对象（`{__pick, of}`、`{__object}` 或只有 `expr` 的对象），要按一行
+/// 数据求值后才是真正的选项。
+///
+/// 例：`{"__pick": {"expr": "d.rowIndex == 0 ? 0 : 1"}, "of": [..]}` -> true；
+/// `{"position": "top"}` -> false。
+fn is_callback(o: &Opt) -> bool {
+    o.as_obj().is_some_and(|obj| {
+        obj.get("__pick").is_some()
+            || obj.get("__object").is_some()
+            || (obj.0.len() == 1 && obj.get("expr").is_some())
+    })
 }
 
 /// 坐标轴的 `tickFilter` 是否按刻度序号挑选（表达式引用了变量 `i`）。Rust 闭包看不到源码，
