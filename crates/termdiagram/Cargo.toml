@@ -16,4 +16,6 @@ unicode-width = "0.2"
 # 浏览演示（examples/browse_tui.rs）：mermaid 解析 + diagram 终端排版 + crossterm 交互。
 mermaid = { path = "../mermaid", default-features = false }
 diagram = { path = "../diagram", features = ["term"] }
+# 图交互探针（examples/graph_tui.rs）：G6 前端。
+g6 = { path = "../g6" }
 crossterm = "0.29"

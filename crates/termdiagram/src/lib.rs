@@ -10,6 +10,7 @@
 //! - 不认识 mermaid 或图模型：图的布局与按宽度收紧排版在 `diagram`（feature `term`）。
 
 pub mod grid;
+pub mod interact;
 pub mod render;
 pub mod view;
 

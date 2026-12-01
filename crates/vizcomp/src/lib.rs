@@ -30,6 +30,7 @@ pub mod axis;
 pub mod brush;
 pub mod crosshair;
 pub mod graph;
+pub mod graph_index;
 pub mod interact;
 pub mod legend;
 pub mod minimap;
