@@ -23,7 +23,7 @@ fn scalar(v: &Value) -> Option<f64> {
 /// 逐节点的参数：常数 → [`Param::Const`]，回调 → 每个节点求值（`d` 是节点数据），其余 → 默认。
 ///
 /// 示例：`20` -> `Const(20)`；`{"expr": "d.data.r * 2"}` -> `Each([…])`。
-fn node_param(ctx: &mut Ctx, inp: &LayoutInput, v: Option<&Value>, what: &str) -> Param {
+pub(crate) fn node_param(ctx: &mut Ctx, inp: &LayoutInput, v: Option<&Value>, what: &str) -> Param {
     match v {
         None | Some(Value::Null) | Some(Value::Bool(_)) => Param::Default,
         Some(v) if Eval::is_callback(v) => Param::Each(
@@ -129,7 +129,7 @@ fn cluster_keys(ctx: &mut Ctx, inp: &LayoutInput, by: &Value) -> Vec<usize> {
 }
 
 /// 不支持的选项：给了就警告。示例：`{"leafCluster": true}` -> 一条"忽略"警告。
-fn ignore(ctx: &mut Ctx, o: &Map<String, Value>, layout: &str, keys: &[&str]) {
+pub(crate) fn ignore(ctx: &mut Ctx, o: &Map<String, Value>, layout: &str, keys: &[&str]) {
     for k in keys {
         if o.get(*k).is_some_and(truthy) {
             ctx.eval.warnings.push(

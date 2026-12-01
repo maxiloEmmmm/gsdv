@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! cd crates/eguidiagram && cargo run --release --features offscreen --example compare_g6 -- \
-//!   [--tests ~/.cache/gsdv-work/g6/tests] [--out ~/.cache/gsdv-work/g6-p2/compare] [--filter grid,dagre] [--all-shots]
+//!   [--tests ~/.cache/gsdv-work/g6/tests] [--out ~/.cache/gsdv-work/g6-p3/compare] [--filter grid,dagre] [--all-shots]
 //! ```
 //!
 //! 每个快照：G6 前端解析 → `diagram::egui::layout` → 离屏 PNG；参考 SVG 用 resvg 光栅化，并从 SVG 里抽结构
@@ -15,7 +15,7 @@
 //!   边的倒角距离、文字中心距离，平均误差 0..1，越小越好；
 //! - 严格分（像素）：按墨迹对齐后的像素差（`pixel_scores`）。
 //!
-//! 按"布局 / 特性"分桶；还不支持的（树布局、交互、插件）标成 later，只列不评；P1 + P2（力导向族、MDS、组合布局）在范围内。
+//! 按"布局 / 特性"分桶；还不支持的（交互、插件）标成 later，只列不评；P1 + P2（力导向族、MDS、组合布局）+ P3（树布局）在范围内。
 //! 输出 `<out>/scores.tsv`、`<out>/report.md`、`<out>/shots/*.png`（参考 | 我们）。
 
 use eguidiagram::Style;
@@ -42,7 +42,7 @@ struct Row {
     name: String,
     /// 分桶。
     bucket: String,
-    /// 在已支持的范围内（P1 + P2）。
+    /// 在已支持的范围内（P1 + P2 + P3）。
     in_scope: bool,
     /// `ok` / `our-error` / `ref-error` / `panic`。
     status: String,
@@ -82,6 +82,12 @@ fn bucket(name: &str) -> (String, bool) {
                     | "mds"
                     | "pipeline"
                     | "combo-layout"
+                    | "compact-box"
+                    | "dendrogram"
+                    | "indented"
+                    | "mindmap"
+                    | "fishbone"
+                    | "snake"
             );
             (format!("layout:{t}"), p1)
         }
@@ -620,7 +626,7 @@ fn main() {
             .cloned()
     };
     let tests = opt_arg("--tests").map_or(home.join(".cache/gsdv-work/g6/tests"), PathBuf::from);
-    let out = opt_arg("--out").map_or(home.join(".cache/gsdv-work/g6-p2/compare"), PathBuf::from);
+    let out = opt_arg("--out").map_or(home.join(".cache/gsdv-work/g6-p3/compare"), PathBuf::from);
     let filter: Vec<String> = opt_arg("--filter")
         .map(|f| f.split(',').map(String::from).collect())
         .unwrap_or_default();
@@ -770,7 +776,7 @@ fn main() {
 
     // report.md
     let mut md = String::from(
-        "# G6 compare (P1 + P2)\n\nTolerant = structure error (0 best), strict = pixel error, both mean.\n\n",
+        "# G6 compare (P1 + P2 + P3)\n\nTolerant = structure error (0 best), strict = pixel error, both mean.\n\n",
     );
     md.push_str("| bucket | n | ok | tolerant mean | tolerant median | strict mean | text | boxes | lines |\n|---|---|---|---|---|---|---|---|---|\n");
     let mut buckets: BTreeMap<(bool, String), Vec<&Row>> = BTreeMap::new();

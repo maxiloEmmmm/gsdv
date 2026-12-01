@@ -18,8 +18,9 @@ mod shape;
 pub use layout::{CELL_SCALES, CellScale, layout, layout_cells, layout_cells_placed, place};
 
 use graphlayout::{
-    CircularLayout, ComboCombinedLayout, ConcentricLayout, D3ForceLayout, ForceAtlas2Layout,
-    ForceLayout, FruchtermanLayout, GridLayout, LayeredLayout, MdsLayout, RadialLayout,
+    CircularLayout, ComboCombinedLayout, ConcentricLayout, D3ForceLayout, FishboneLayout,
+    ForceAtlas2Layout, ForceLayout, FruchtermanLayout, GridLayout, LayeredLayout, MdsLayout,
+    RadialLayout, SnakeLayout, TreeLayout,
 };
 use vizshape::geom::{Marker, Paint, Stroke, Symbol};
 use vizshape::style::Rgb;
@@ -294,6 +295,12 @@ pub enum NetLayout {
     Mds(MdsLayout),
     /// `combo-combined`。
     Combined(Box<ComboCombinedLayout>),
+    /// 树布局（`compact-box` / `dendrogram` / `indented` / `mindmap`）。
+    Tree(Box<TreeLayout>),
+    /// 鱼骨图（`fishbone`）：边经过布局给的拐点。
+    Fishbone(Box<FishboneLayout>),
+    /// 蛇形（`snake`）。
+    Snake(Box<SnakeLayout>),
     /// 流水线（G6 的 `layout` 数组）：依次运行，后一个以前一个的结果为初值（力导向族用得上）。
     Pipeline(Vec<NetLayout>),
 }
@@ -315,5 +322,30 @@ impl NetLayout {
             NetLayout::Pipeline(ls) => ls.iter().any(NetLayout::is_iterative),
             _ => false,
         }
+    }
+
+    /// 树布局族（树、鱼骨图、蛇形）：终端里按字符格的节点框（含框外标签）重排，见 [`NetLayout::with_fit`]。
+    ///
+    /// 示例：`Tree(..)` -> true；`Grid(..)` -> false。
+    pub fn is_tree(&self) -> bool {
+        matches!(
+            self,
+            NetLayout::Tree(_) | NetLayout::Fishbone(_) | NetLayout::Snake(_)
+        )
+    }
+
+    /// 终端适配的树布局：盒子至少是节点框、间距至少 `gap` px（字符格里框比像素大，按 G6 的像素盒子排会
+    /// 压在一起）；其他布局原样。
+    ///
+    /// 示例：`Tree(t).with_fit(16)` -> `t.fit = Some(16)`；`Grid(g).with_fit(16)` -> `Grid(g)`。
+    pub fn with_fit(&self, gap: f64) -> NetLayout {
+        let mut l = self.clone();
+        match &mut l {
+            NetLayout::Tree(t) => t.fit = Some(gap),
+            NetLayout::Fishbone(t) => t.fit = Some(gap),
+            NetLayout::Snake(t) => t.fit = Some(gap),
+            _ => {}
+        }
+        l
     }
 }
