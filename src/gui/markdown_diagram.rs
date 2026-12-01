@@ -258,7 +258,7 @@ fn render_browse(
     mode: theme::ThemeMode,
     charts: &mut ChartRenderContext<'_>,
 ) {
-    let style = diagram::style(mode);
+    let style = charts.diagram_style(mode);
     let opts = view_options();
     let state = charts.diagram_view(id);
     let height = eguidiagram::view::height(&layout.geom, &style, &state, &opts, width);

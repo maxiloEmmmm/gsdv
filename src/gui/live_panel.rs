@@ -1491,7 +1491,11 @@ fn render_markdown(
         ui.label(RichText::new("…").color(theme::muted()));
         return;
     };
-    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode).with_gpu(chart_gpu);
+    // 面板底色与预览不同：mermaid 视口按面板底色铺底，没有色块边框。
+    let surface = ant::Theme::current(ui).surface;
+    let mut chart_ctx = ChartRenderContext::new(charts, ctx.mode)
+        .with_gpu(chart_gpu)
+        .with_surface(surface);
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, Some(&mut chart_ctx));
     let (commands, next_frame) = chart_ctx.finish();
     for (id, command) in commands {

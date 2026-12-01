@@ -704,6 +704,8 @@ pub(crate) struct ChartRenderContext<'a> {
     gpu: Option<eguichart::gpu::ChartGpu>,
     /// 本 pass 的 `cumulative_pass_nr`（画过图表块时才有）。
     pass: Option<u64>,
+    /// 块所在表面的底色（Live Panel 的面板底色）；`None` = 预览底色。mermaid 浏览视口按它铺底。
+    surface: Option<Color32>,
 }
 
 impl<'a> ChartRenderContext<'a> {
@@ -716,6 +718,23 @@ impl<'a> ChartRenderContext<'a> {
             next_frame: None,
             gpu: None,
             pass: None,
+            surface: None,
+        }
+    }
+
+    /// 块画在另一种表面上（Live Panel）：mermaid 视口用这个底色，与周围一致。
+    ///
+    /// 示例：`.with_surface(ant_theme.surface)`。
+    pub(crate) fn with_surface(mut self, surface: Color32) -> Self {
+        self.surface = Some(surface);
+        self
+    }
+
+    /// mermaid 块的外观：主题配色，底色取表面色（有的话）。
+    pub(crate) fn diagram_style(&self, mode: theme::ThemeMode) -> eguidiagram::Style {
+        match self.surface {
+            Some(bg) => crate::gui::diagram::style_on(mode, bg),
+            None => crate::gui::diagram::style(mode),
         }
     }
 

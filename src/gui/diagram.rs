@@ -87,10 +87,18 @@ fn families() -> (FontFamily, FontFamily) {
 
 /// gsdv 主题下的图外观：配色由主题派生，字族与预览正文相同，字号 [`FONT_PX`]。
 pub(crate) fn style(mode: ThemeMode) -> Style {
+    style_on(mode, theme::bg_for(mode))
+}
+
+/// 同 [`style`]，但图的底色是 `bg`（图所在表面的颜色，例如 Live Panel 的面板底色），
+/// 让浏览视口与冻结表头的底和周围一致，没有色块边框。
+///
+/// 示例：深色面板 `#151515` -> 视口底色 `#151515`，节点与文字颜色不变。
+pub(crate) fn style_on(mode: ThemeMode, bg: egui::Color32) -> Style {
     let (body, strong) = families();
     Style {
         palette: Palette::from_base(BaseColors {
-            bg: theme::bg_for(mode),
+            bg,
             text: theme::markdown_text_for(mode),
             muted: theme::muted_for(mode),
             primary: theme::primary_for(mode),
