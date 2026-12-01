@@ -41,6 +41,8 @@ pub(super) struct WorkspaceNodes {
     pub(super) idle_since: BTreeMap<String, Instant>,
     /// Workers whose worktree is being prepared; they start once it is ready.
     pub(super) worktree_pending: BTreeSet<String>,
+    /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
+    pub(super) worktree_queue: VecDeque<String>,
     /// A merge-queue job is running in the background.
     pub(super) merging: bool,
     /// Repository root of the workspace: unknown, not a repo, or the root.
@@ -51,6 +53,13 @@ pub(super) struct WorkspaceNodes {
     pub(super) desktop_lease: Option<(String, Instant, bool)>,
     /// Workers with open work were resumed after this gsdv process opened the workspace.
     resumed: bool,
+}
+
+impl WorkspaceNodes {
+    /// Whether a K must not run yet because its tree is preparing or queued, e.g. k4 queued -> true.
+    pub(super) fn awaiting_tree(&self, id: &str) -> bool {
+        self.worktree_pending.contains(id) || self.worktree_queue.iter().any(|queued| queued == id)
+    }
 }
 
 /// A process and the capability bound to its lifetime.
@@ -98,9 +107,10 @@ impl GsdvGuiApp {
         if self.workspaces[index].nmk.models == models {
             return;
         }
+        let inherited = self.nmk_inherited_provider(&self.workspaces[index], AgentKind::Codex);
         self.workspaces[index]
             .nmk
-            .set_workspace_models(models, &self.agent_launch);
+            .set_workspace_models(models, inherited.as_deref());
         self.mark_workspace_store_dirty();
         let view = self.nmk_views.entry(path.to_owned()).or_default();
         let selected_n = view.selected.take().filter(|id| {
@@ -181,6 +191,11 @@ impl GsdvGuiApp {
             .map(|(id, _)| id.clone())
             .collect();
         for worker in workers {
+            // Work in flight before the restart gets a private tree too (never the shared
+            // checkout); the K starts once it is ready or a slot frees up.
+            if self.nmk_prepare_worktree(index, &worker, None) {
+                continue;
+            }
             if let Err(error) = self.start_nmk_node(index, &worker) {
                 self.push_toast(format!("{worker}: {error}"), Color32::RED);
             }
@@ -275,6 +290,7 @@ impl GsdvGuiApp {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
         }
         let mut node_action = None;
+        let mut pause_action = None;
         if let Some(action) = nmk_canvas::show(
             ui,
             nmk_canvas::DesktopView {
@@ -291,8 +307,14 @@ impl GsdvGuiApp {
                 if let Some(action) = self.nmk_node_agent_menu(ui, id) {
                     node_action = Some((id.to_owned(), action));
                 }
+                if let Some(action) = self.nmk_pause_menu(ui) {
+                    pause_action = Some(action);
+                }
             },
         ) {
+            self.queue_app_event(AppEvent::NmkCanvas(path.clone(), action));
+        }
+        if let Some(action) = pause_action {
             self.queue_app_event(AppEvent::NmkCanvas(path.clone(), action));
         }
         if let Some((id, action)) = node_action {
@@ -324,6 +346,7 @@ impl GsdvGuiApp {
                 Ok(())
             }
             NmkCanvasAction::ResumeEnvironment(id) => self.resume_nmk_environment(index, &id),
+            NmkCanvasAction::PauseWorkspace => self.pause_nmk_by_user(index),
             NmkCanvasAction::Select(id) => {
                 let view = self.nmk_views.entry(path.to_owned()).or_default();
                 if self.workspaces[index].nmk.managers.contains_key(&id) {
@@ -418,9 +441,15 @@ impl GsdvGuiApp {
             ));
         }
         let path = ws.path.clone();
+        let kind = ws.nmk.provider(id, ws.agent_kind);
+        let inherited = self.nmk_inherited_provider(ws, kind);
         let view = self.nmk_views.entry(path.clone()).or_default();
         if ws.nmk.agent_config(id).stopped {
             return Err("Agent is stopped".into());
+        }
+        if view.awaiting_tree(id) {
+            // Starting now would run the K in the shared checkout.
+            return Err("Waiting for its private worktree".into());
         }
         if view
             .live
@@ -439,13 +468,27 @@ impl GsdvGuiApp {
         } else {
             return Err("Unknown NMK node".into());
         };
-        let kind = ws.nmk.provider(id, ws.agent_kind);
         let generation = rand::random::<u128>();
         let token = format!("{:032x}", rand::random::<u128>());
         let mut env: std::collections::HashMap<_, _> =
             self.network_settings.env_vars().into_iter().collect();
         env.insert("GSDV_NMK_ROLE".into(), role.into());
         env.insert("GSDV_NMK_TOKEN".into(), token.clone());
+        // Inherited by every descendant, even detached ones, so stop/pause can find them.
+        env.insert(
+            crate::gui::nmk_procs::MARKER_ENV.into(),
+            crate::gui::nmk_procs::marker(&path, id, generation),
+        );
+        let nmk_dir = crate::gui::nmk_worktree::workspace_dir(&path);
+        // Each K gets its own TMPDIR inside the NMK folder: counted by the disk guard and
+        // deleted with the K's worktree, instead of piling up in the shared /tmp.
+        let tmp_dir = nmk_dir
+            .as_deref()
+            .filter(|_| role == "k")
+            .map(|dir| crate::gui::nmk_worktree::tmp_dir(dir, id));
+        if let Some(tmp) = &tmp_dir {
+            env.insert("TMPDIR".into(), tmp.display().to_string());
+        }
         // Progressive disclosure: the shared protocol plus only this role's rules.
         let role_rules = match role {
             "n" => include_str!("../../assets/skills/gsdv-wf-view/n.md"),
@@ -485,9 +528,12 @@ impl GsdvGuiApp {
         metadata.agent_kind = kind;
         metadata.session_id = ws.nmk.session(id, kind).map(str::to_owned);
         metadata.agent_model = Some(ws.nmk.agent_model(id, kind).to_owned());
-        metadata.agent_model_provider = (kind == AgentKind::Codex)
-            .then(|| ws.nmk.agent_codex_model_provider(id, &self.agent_launch))
-            .flatten();
+        // Codex: node override > NMK setting > workspace/launch provider. Claude has no NMK
+        // override; it uses the workspace's Claude provider profile like the main Agent.
+        metadata.agent_model_provider = match kind {
+            AgentKind::Codex => ws.nmk.agent_codex_model_provider(id, inherited.as_deref()),
+            AgentKind::Claude => inherited,
+        };
         metadata.agent_effort = Some("high".into());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = config.work_dir.clone();
@@ -497,8 +543,8 @@ impl GsdvGuiApp {
         {
             // A K with a private worktree runs there and builds into its own cache directory.
             metadata.agent_work_dir = Some(tree.cwd.clone());
-            if let Some(dir) = crate::gui::nmk_worktree::workspace_dir(&path) {
-                let build = crate::gui::nmk_worktree::build_dir(&dir, id);
+            if let Some(dir) = &nmk_dir {
+                let build = crate::gui::nmk_worktree::build_dir(dir, id);
                 env.insert("CARGO_TARGET_DIR".into(), build.display().to_string());
             }
         }
@@ -518,6 +564,7 @@ impl GsdvGuiApp {
             .agent_work_dir
             .clone()
             .unwrap_or_else(|| path.clone());
+        let cwd_shown = cwd.clone();
         let delivery = NativeDelivery::spawn(
             self.background_runtime.handle(),
             cwd.clone(),
@@ -559,6 +606,14 @@ impl GsdvGuiApp {
         let launch_id = id.clone();
         let launch_path = path.clone();
         let launch = self.background_runtime.spawn(async move {
+            if let Some(tmp) = &tmp_dir
+                && let Err(error) = tokio::fs::create_dir_all(tmp).await
+            {
+                log::warn!(
+                    "Could not create TMPDIR {} for {launch_id}: {error}",
+                    tmp.display()
+                );
+            }
             if kind == AgentKind::Codex
                 && let Some(session) = metadata.session_id.as_deref()
             {
@@ -622,9 +677,43 @@ impl GsdvGuiApp {
             && (role == "m" || !mailbox.has_pending())
         {
             mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(summary)]);
+            if role == "m" {
+                // The summary already lists every open change; the next ledger delta starts
+                // from it instead of repeating the whole ledger (accepted changes included).
+                view.digest_lines.insert(
+                    id.clone(),
+                    crate::gui::nmk_digest::manager_lines(&ws.nmk, &id),
+                );
+            }
         }
+        crate::gui::nmk_journal::record(
+            &path,
+            "start",
+            serde_json::json!({"agent": id, "provider": kind.to_string(),
+                "cwd": cwd_shown.display().to_string()}),
+        );
         self.nmk_publish_tick_watch();
         Ok(())
+    }
+
+    /// Provider a node inherits without its own override: the workspace's saved Agent
+    /// provider when it belongs to the same CLI, else (Codex) the gsdv launch flag.
+    /// Example: workspace Codex Agent on example-provider -> Some("example-provider") for every Codex N/M/K.
+    pub(super) fn nmk_inherited_provider(
+        &self,
+        workspace: &WorkspaceViewData,
+        kind: AgentKind,
+    ) -> Option<String> {
+        let saved = (workspace.agent_kind == kind)
+            .then(|| workspace.agent_model_provider.clone())
+            .flatten()
+            .filter(|provider| !provider.trim().is_empty());
+        match kind {
+            AgentKind::Codex => {
+                saved.or_else(|| self.agent_launch.codex_launch_value("model_provider"))
+            }
+            AgentKind::Claude => saved,
+        }
     }
 
     /// Close only the view that emitted the event, e.g. closing K1 cannot hide K2 after switching.

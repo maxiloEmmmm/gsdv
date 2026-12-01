@@ -771,25 +771,22 @@ impl NmkState {
             .unwrap_or_else(|| self.models.model(id, kind))
     }
 
-    /// Resolve a shared backend. Example: a saved example-provider value takes precedence over the launch flag.
-    pub fn codex_model_provider(&self, launch: &super::agent::AgentLaunchConfig) -> Option<String> {
+    /// Resolve a shared backend; `inherited` is the workspace or launch provider.
+    /// Example: a saved example-provider value takes precedence over an inherited openai.
+    pub fn codex_model_provider(&self, inherited: Option<&str>) -> Option<String> {
         if self.models.model_provider.is_empty() {
-            launch.codex_launch_value("model_provider")
+            inherited.map(str::to_owned)
         } else {
             Some(self.models.model_provider.clone())
         }
     }
 
     /// Resolve the provider at launch. Example: K2's example-provider overrides the inherited backend.
-    pub fn agent_codex_model_provider(
-        &self,
-        id: &str,
-        launch: &super::agent::AgentLaunchConfig,
-    ) -> Option<String> {
+    pub fn agent_codex_model_provider(&self, id: &str, inherited: Option<&str>) -> Option<String> {
         self.agent_config(id)
             .model_provider
             .clone()
-            .or_else(|| self.codex_model_provider(launch))
+            .or_else(|| self.codex_model_provider(inherited))
     }
 
     /// Move a single Codex resume ID between provider slots. Example: k2 example-provider -> openai -> example-provider.
@@ -797,19 +794,19 @@ impl NmkState {
         &mut self,
         id: &str,
         provider: Option<String>,
-        launch: &super::agent::AgentLaunchConfig,
+        inherited: Option<&str>,
     ) -> bool {
         let mut config = self.agent_config(id).clone();
         if config.model_provider == provider {
             return false;
         }
         let previous = self
-            .agent_codex_model_provider(id, launch)
+            .agent_codex_model_provider(id, inherited)
             .unwrap_or_default();
         config.model_provider = provider;
         self.set_agent_config(id, config);
         let current = self
-            .agent_codex_model_provider(id, launch)
+            .agent_codex_model_provider(id, inherited)
             .unwrap_or_default();
         if previous != current {
             self.swap_codex_session(id, previous, &current);
@@ -839,14 +836,10 @@ impl NmkState {
 
     /// Save workbench defaults and swap Codex session IDs when its backend changes.
     /// Example: example-provider -> openai -> example-provider restores every saved example-provider transcript.
-    pub fn set_workspace_models(
-        &mut self,
-        models: NmkWorkspaceModels,
-        launch: &super::agent::AgentLaunchConfig,
-    ) {
-        let previous = self.codex_model_provider(launch).unwrap_or_default();
+    pub fn set_workspace_models(&mut self, models: NmkWorkspaceModels, inherited: Option<&str>) {
+        let previous = self.codex_model_provider(inherited).unwrap_or_default();
         self.models = models;
-        let current = self.codex_model_provider(launch).unwrap_or_default();
+        let current = self.codex_model_provider(inherited).unwrap_or_default();
         if previous == current {
             return;
         }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exercise the NMK agent protocol end to end in the terminal UI on a private tmux server
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
-# worktree merge queue, repeat breaker and the disk guard.
+# worktree merge queue and cap, repeat breaker, process cleanup, user pause and the disk guard.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -81,6 +81,42 @@ def quiet(id, seconds = 2.5)
   abort "#{id} was woken: #{digests(id).drop(before).inspect}" unless digests(id).size == before
 end
 
+# Make an agent leave a detached `nohup sleep` behind and return its PID. Example: detached_child('k2').
+def detached_child(id)
+  prefix = File.join(@log, Digest::SHA256.hexdigest(id))
+  File.delete(prefix + '.child') if File.exist?(prefix + '.child')
+  File.write(prefix + '.spawn', '')
+  pid = until_true("#{id} did not spawn its runner") { File.size?(prefix + '.child') && File.read(prefix + '.child').to_i }
+  abort "#{id} runner #{pid} is not running" unless alive?(pid)
+  @children << pid
+  pid
+end
+
+# Check a process without signalling it. Example: alive?(812) -> true.
+def alive?(pid)
+  Process.kill(0, pid)
+  true
+rescue Errno::ESRCH, Errno::EPERM
+  false
+end
+
+# Right-click a visible label and pick a menu item. Example: node_menu('Keyboard', 'Pause workspace').
+def node_menu(label, item)
+  screen = until_true("missing #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(label) }
+  row = screen.lines.index { |line| line.include?(label) }
+  x = screen.lines[row].index(label) + 2
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
+  menu = until_true("menu lacks #{item}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(item) }
+  row = menu.lines.index { |line| line.include?(item) }
+  x = menu.lines[row].index(item) + item.length / 2 + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+end
+
+# Worktree folders on disk right now. Example: ["k1", "k2", "k3"].
+def tree_dirs
+  Dir.children(File.join(@nmk_dir, 'worktrees')).sort
+end
+
 # Run git in a directory. Example: git(@workspace, 'status').
 def git(dir, *args)
   out, err, status = Open3.capture3('git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args, chdir: dir)
@@ -90,6 +126,8 @@ end
 
 binary = File.realpath(ARGV.fetch(0))
 @socket = "gsdv-nmk-protocol-#{Process.pid}"
+# Detached runners this test made agents start; killed in `ensure` if gsdv missed one.
+@children = []
 dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
@@ -115,6 +153,14 @@ begin
   File.write(@workspace + '/target/doc/index.html', 'doc')
   @warm_mtime = Time.at(1_700_000_000)
   File.utime(@warm_mtime, @warm_mtime, @workspace + '/target/debug/deps/libwarm.rlib')
+  # A <triple>/<profile> tree is seeded too; an unreadable folder costs only itself.
+  FileUtils.mkdir_p(@workspace + '/target/x86_64-apple-ios/debug/deps')
+  File.write(@workspace + '/target/x86_64-apple-ios/debug/deps/libios.rlib', 'ios')
+  File.utime(@warm_mtime, @warm_mtime, @workspace + '/target/x86_64-apple-ios/debug/deps/libios.rlib')
+  @locked = @workspace + '/target/debug/locked'
+  FileUtils.mkdir_p(@locked)
+  File.write(@locked + '/secret', 'x')
+  File.chmod(0o000, @locked)
   git(@workspace, 'init', '-q')
   git(@workspace, 'add', '-A')
   git(@workspace, 'commit', '-q', '-m', 'base')
@@ -127,18 +173,24 @@ begin
     old = (1..5).map { |n| {id: "old#{n}", input: [{type: 'text', text: "[NMK message from k2]\nstale #{n}"}]} }
     File.write(File.join(@log, thread + '.pending'), (old + [{id: 'user', input: [{type: 'text', text: 'my own note'}]}]).to_json)
   end
+  # c0 was accepted long ago: the restart summary and the first ledger delta leave it out.
+  accepted = {source_n: leaf, manager: 'm1', kind: 'development', text: 'Old accepted work', workers: [],
+              results: {}, reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
   nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy'}},
-         changes: {c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
+         changes: {c0: accepted,
+                   c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
                         workers: ['k1'], instructions: {k1: 'Finish the legacy work'}, results: {}}},
          sessions: {m1: {codex: m1_thread}, k1: {codex: k1_thread}}}
+  # The workspace's own Agent runs on a named Codex provider; NMK sessions inherit it.
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
-                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
+                      workspaces: [{path: @workspace, agent_kind: 'codex', agent_model_provider: 'fixtureprov',
+                                    nmk: nmk}]}.to_json)
   @free = File.join(tmp, 'free-mb')
   File.write(@free, '100000')
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1000', "GSDV_NMK_FAKE_FREE_FILE=#{@free}",
-         'GSDV_NMK_PARK_AFTER_SECS=600']
+         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('Workflow')
@@ -153,12 +205,30 @@ begin
   sleep 1
   abort "m1 got more than the summary: #{digests('m1')}" unless digests('m1').size == 1
   abort "k1 got more than the summary: #{digests('k1')}" unless digests('k1').size == 1
+  # Only open changes, no ledger dump of accepted work, and each closing tail exactly once.
+  summary = digests('m1').first
+  abort "m1 summary lists accepted c0 or a full ledger: #{summary}" if summary.include?('c0 ') || summary.include?('Ledger delta')
+  abort 'm1 tail repeated' unless summary.scan('gsdv already handled the mechanical routing').size == 1
+  abort 'k1 tail repeated' unless digests('k1').first.scan('Act on the current plan only').size == 1
   [m1_thread, k1_thread].each do |thread|
     left = JSON.parse(File.read(File.join(@log, thread + '.pending'))).map { |entry| entry['id'] }
     abort "backlog not dropped for #{thread}: #{left}" unless left == ['user']
   end
-  abort 'k1 does not run in its worktree' unless k1.fetch('cwd') == @workspace
-  puts 'PASS restart: one recovery summary per agent, backlog dropped, user input kept'
+  # Work in flight before the restart resumes in a private worktree, never the shared checkout.
+  k1_tree = until_true('k1 worktree not saved') { registry.dig('worktrees', 'k1', 'path') }
+  abort "k1 resumed in #{k1['cwd']}, not its worktree #{k1_tree}" unless k1.fetch('cwd') == k1_tree
+  abort 'k1 summary does not name its worktree' unless digests('k1').first.include?("Your private worktree: #{k1_tree}")
+  @nmk_dir = File.dirname(File.dirname(k1_tree))
+  abort "k1 TMPDIR #{k1['TMPDIR']}" unless k1['TMPDIR'] == File.join(@nmk_dir, 'tmp', 'k1') && File.directory?(k1['TMPDIR'])
+  abort "m1 got a K TMPDIR: #{m1['TMPDIR']}" if m1['TMPDIR'].to_s.start_with?(@nmk_dir)
+  abort "k1 process marker #{k1['GSDV_NMK_PROC']}" unless k1['GSDV_NMK_PROC'].to_s.include?('/k1/')
+  # Codex sessions carry the workspace's provider and run no global hooks.
+  [m1, k1].each do |agent|
+    argv = JSON.parse(agent.fetch('argv'))
+    abort "provider missing: #{argv}" unless argv.include?('model_provider="fixtureprov"')
+    abort "hooks not disabled: #{argv}" unless argv.include?('features.hooks=false')
+  end
+  puts 'PASS restart: one recovery summary per agent in a private worktree, backlog dropped, user input kept'
 
   # Open the leaf N from the graph.
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
@@ -169,8 +239,10 @@ begin
 
   # 2. Batch digest: a K question and an N submit inside one coalescing window -> one M turn.
   before = digests('m1').size
-  cli(k1, 'ask', 'c1', 'Keep the legacy flag?', '--plan', '0')
+  # Sent concurrently: two sequential CLI launches of a debug binary can exceed the 300 ms window.
+  ask = Thread.new { cli(k1, 'ask', 'c1', 'Keep the legacy flag?', '--plan', '0') }
   c2 = cli(n, 'submit', 'development', 'Feature A').fetch('change_id')
+  ask.value
   digest = received('m1', 'Feature A')
   abort "not one batched digest: #{digests('m1').drop(before)}" unless digests('m1').size == before + 1 &&
     digest.include?('· 2 events') && digest.include?('Keep the legacy flag?')
@@ -198,11 +270,17 @@ begin
   warm = File.join(build, 'debug', 'deps', 'libwarm.rlib')
   abort "k2 build cache not seeded: #{build}" unless File.file?(warm) && File.mtime(warm) == @warm_mtime
   abort 'doc/ was cloned into the build cache' if File.exist?(File.join(build, 'doc'))
+  ios = File.join(build, 'x86_64-apple-ios', 'debug', 'deps', 'libios.rlib')
+  abort "triple tree not seeded: #{ios}" unless File.file?(ios) && File.mtime(ios) == @warm_mtime
+  abort 'unreadable folder was not skipped' if File.exist?(File.join(build, 'debug', 'locked', 'secret'))
+  # The cold part is visible to the K and in M's next digest (CC), not only in a log.
+  received('k2', 'build cache for k2 seeded from target/ without: debug/locked')
   received('k2', 'Implement feature A')
   abort 'await did not register' unless cli(m1, 'await', c2).fetch('awaiting')
   File.write(File.join(tree, 'feature.txt'), "feature A\n")
   cli(k2, 'result', c2, 'Feature A done', '--plan', '0', '--evidence', '- [x] feature.txt exists')
-  received('m1', "results #{c2} plan 0")
+  digest = received('m1', "results #{c2} plan 0")
+  abort "M's digest lacks the cold-cache CC: #{digest}" unless digest.include?('gsdv -> k2: build cache for k2')
   until_true('feature.txt was not merged') { File.exist?(File.join(@workspace, 'feature.txt')) }
   until_true('merge status missing') { registry.dig('changes', c2, 'merges', 'k2').then { |s| s.is_a?(Hash) && s.key?('merged') } }
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
@@ -221,9 +299,8 @@ begin
     received('k1', "Their feedback, verbatim:\nPlease also handle the empty state.")
   end
   until_true('return did not open plan 1 on k1') { registry.dig('changes', 'c1', 'dispatch_rounds', 'k1') == 1 }
-  # The redispatch gave k1 its first worktree, so gsdv restarted it there (new capability).
-  k1_tree = until_true('k1 worktree not saved') { registry.dig('worktrees', 'k1', 'path') }
-  until_true('k1 restarted in its worktree') { identity('k1')['cwd'] == k1_tree }
+  # The redispatch reset k1's tree to the latest shared state in place; k1 keeps running there.
+  until_true('k1 left its worktree') { identity('k1')['cwd'] == k1_tree }
   k1 = identity('k1')
   # 7. Smoke goes to the K that last delivered on this leaf and is free (k2), without M.
   quiet('m1') do
@@ -259,22 +336,108 @@ begin
   received('k1', 'Same note again')
   sleep 2.5
   abort 'duplicate note delivered twice' unless digests('k1').count { |d| d.include?('Same note again') } == 1
+  # k2 leaves a detached runner behind (nohup, own process group, PPID 1); the breaker stops it.
+  k2_child = detached_child('k2')
   cli(k2, 'tell', 'k1', 'Same note again')
   until_true('breaker did not trip on k2') { registry.dig('unhealthy', 'k2') }
+  until_true("k2's detached runner #{k2_child} survived the breaker", 10) { !alive?(k2_child) }
   received('m1', 'breaker tripped on k2')
   rejected(m1, 'repeat breaker', 'dispatch', 'c1', 'x', '--plan', '1', '--to', 'k2')
   # Provider replay storm: k1 starts 4 turns with no new input -> stopped.
   File.write(File.join(@log, Digest::SHA256.hexdigest('k1') + '.storm'), '5')
   until_true('turn-loop breaker did not trip on k1', 20) { registry.dig('unhealthy', 'k1') }
-  puts 'PASS dedupe delivers once; repeated sends and replayed turns trip the breaker'
+  puts 'PASS dedupe delivers once; repeated sends and replayed turns trip the breaker; detached runners stopped'
 
-  # 11. Disk guard: free space under the floor pauses the workspace and refuses commands.
+  # 11. Worktree cap (GSDV_NMK_MAX_WORKTREES=3). k1 and k2 (stopped by the breaker) keep their
+  # trees, so a batch of four dispatches gets one tree now and the rest queue in order.
+  c5 = cli(n, 'submit', 'development', 'Feature B').fetch('change_id')
+  c6 = cli(n, 'submit', 'development', 'Feature C').fetch('change_id')
+  workers = %w[one two three four].map { |part| cli(m1, 'dispatch', c5, "Part #{part}", '--plan', '0').fetch('worker_id') }
+  abort "batch did not create new Ks: #{workers}" unless workers == %w[k3 k4 k5 k6]
+  k3 = identity('k3')
+  k3_tree = until_true('k3 worktree not saved') { registry.dig('worktrees', 'k3', 'path') }
+  abort "k3 not in its worktree: #{k3['cwd']}" unless k3.fetch('cwd') == k3_tree
+  15.times do
+    abort "cap exceeded: #{tree_dirs} / #{registry['worktrees'].keys}" if tree_dirs.size > 3 || registry['worktrees'].size > 3
+    %w[k4 k5 k6].each { |id| abort "#{id} started before a slot freed" if File.exist?(File.join(@log, Digest::SHA256.hexdigest(id) + '.json')) }
+    sleep 0.1
+  end
+  puts 'PASS a batch over the worktree cap queues the extra Ks instead of creating trees'
+
+  # 12. The same K delivers twice: the second merge carries only its new work (no false conflict),
+  # including a second edit of a file the first result already changed.
+  cli(m1, 'dispatch', c6, 'Feature C on the same K', '--plan', '0', '--to', 'k3')
+  received('k3', 'Feature C on the same K')
+  shared = File.join(k3_tree, 'shared.txt')
+  File.write(File.join(k3_tree, 'b.txt'), "b\n")
+  File.write(shared, File.read(shared) + "from c5\n")
+  cli(k3, 'result', c5, 'Part one done', '--plan', '0', '--evidence', '- [x] b.txt')
+  merged = ->(change) { registry.dig('changes', change, 'merges', 'k3').then { |s| s.is_a?(Hash) && s['merged'] } }
+  until_true("first k3 result did not merge: #{registry.dig('changes', c5, 'merges')}") { merged.(c5) }
+  File.write(File.join(k3_tree, 'c.txt'), "c\n")
+  File.write(shared, File.read(shared) + "from c6\n")
+  k3_child = detached_child('k3')
+  cli(k3, 'result', c6, 'Feature C done', '--plan', '0', '--evidence', '- [x] c.txt')
+  second = until_true("second k3 result did not merge: #{registry.dig('changes', c6, 'merges')}") { merged.(c6) }
+  abort "second merge carried old work: #{second}" unless second['files'].sort == %w[c.txt shared.txt]
+  abort 'shared checkout lacks both edits' unless File.read(File.join(@workspace, 'shared.txt')).end_with?("from c5\nfrom c6\n")
+  received(leaf, "delivery #{c6} round 1")
+  puts 'PASS two results of one K both merge cleanly'
+
+  # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
+  # starts in the freed slot; k5 and k6 follow one by one.
+  k4 = identity('k4')
+  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(@nmk_dir, 'worktrees', 'k4')
+  until_true("k3's detached runner survived its eviction", 10) { !alive?(k3_child) }
+  until_true('k3 tree or TMPDIR left behind') { !File.exist?(k3_tree) && !File.exist?(File.join(@nmk_dir, 'tmp', 'k3')) }
+  abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
+  abort 'k5 started before k4 delivered' if File.exist?(File.join(@log, Digest::SHA256.hexdigest('k5') + '.json'))
+  %w[k4 k5 k6].each_cons(2) do |current, following|
+    agent = identity(current)
+    cli(agent, 'result', c5, "#{current} done", '--plan', '0')
+    abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(@nmk_dir, 'worktrees', following)
+    abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
+  end
+  cli(identity('k6'), 'result', c5, 'k6 done', '--plan', '0')
+  received('m1', "results #{c5} plan 0")
+  puts 'PASS queued Ks start in order as slots free; evicted K loses its tree, TMPDIR and runners'
+
+  # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
+  # processes an agent detached (M here).
+  m1_child = detached_child('m1')
+  old_token = m1.fetch('GSDV_NMK_TOKEN')
+  node_menu('Keyboard', 'Pause workspace')
+  until_true('user pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'user' }
+  until_true("m1's detached runner survived the pause", 10) { !alive?(m1_child) }
+  rejected(m1, 'Unknown live agent', 'show')
+  node_menu('Keyboard', 'Resume workspace')
+  until_true('resume not recorded') { registry['environment_pause'].nil? }
+  m1 = until_true('m1 did not restart after resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
+  until_true('no recovery summary after resume') { digests('m1').count { |d| d.include?('[NMK recovery for m1]') } == 2 }
+  puts 'PASS user pause and resume from the node menu; pause stops detached runners'
+
+  # 15. Disk guard: free space under the floor pauses the workspace and refuses commands.
   File.write(@free, '10')
   until_true('disk guard did not pause') { registry.dig('environment_pause', 'reported_by') == 'disk guard' }
   # Pausing stops every live agent of the workspace, so their capabilities are revoked.
   rejected(m1, 'Unknown live agent', 'dispatch', c2, 'x', '--plan', '0')
   puts 'PASS disk floor pauses the workspace and stops its agents'
+
+  # 16. Timestamped journal and the log file next to the store.
+  journal = File.join(@nmk_dir, 'events.jsonl')
+  wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
+              worktree_removed merge reaped breaker pause resume]
+  events = until_true("journal incomplete: #{journal}") do
+    rows = File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : []
+    rows if (wanted - rows.map { |row| row['ev'] }).empty?
+  end
+  abort 'journal rows lack timestamps' unless events.all? { |row| row['at'].is_a?(Integer) && row['at'] > 1_600_000_000_000 }
+  log = File.join(File.dirname(@store), 'gsdv.log')
+  until_true('warnings missing from gsdv.log') { File.file?(log) && File.read(log).match?(/WARN .*build cache for k2/) }
+  puts 'PASS journal has timestamped events; warnings reach gsdv.log'
 ensure
+  (@children || []).each { |pid| Process.kill('KILL', pid) rescue nil }
+  File.chmod(0o755, @locked) if @locked && File.exist?(@locked)
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Timeout.timeout(8) do
     begin

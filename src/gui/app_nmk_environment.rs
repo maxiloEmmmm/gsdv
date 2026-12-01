@@ -32,8 +32,33 @@ impl GsdvGuiApp {
         for (id, _) in std::mem::take(&mut view.live) {
             view.statuses.insert(id, PAUSED.into());
         }
+        crate::gui::nmk_journal::record(
+            &workspace.path,
+            "pause",
+            serde_json::json!({"by": actor, "manager": manager, "reason": reason}),
+        );
+        // Pausing is for damage control: detached test runners and servers stop as well.
+        self.nmk_reap(index, None);
         self.mark_workspace_store_dirty();
         self.mark_render_dirty();
+    }
+
+    /// The user's own pause from a node menu, e.g. disk at 13 GB -> stop everything now.
+    pub(super) fn pause_nmk_by_user(&mut self, index: usize) -> Result<(), String> {
+        let state = &self.workspaces[index].nmk;
+        if state.environment_pause.is_some() {
+            return Err("NMK is already paused".into());
+        }
+        let path = &self.workspaces[index].path;
+        let manager = self
+            .nmk_views
+            .get(path)
+            .and_then(|view| view.active_manager.clone())
+            .filter(|id| state.managers.contains_key(id))
+            .or_else(|| state.managers.keys().next().cloned())
+            .unwrap_or_else(|| "m1".into());
+        self.pause_nmk_environment(index, &manager, "user", "Paused by the user");
+        Ok(())
     }
 
     /// A failed shared snapshot writer affects every NMK workbench on this store.
@@ -94,6 +119,11 @@ impl GsdvGuiApp {
             return Err("This manager has no pending environment confirmation".into());
         }
         workspace.nmk.environment_pause = None;
+        crate::gui::nmk_journal::record(
+            &workspace.path,
+            "resume",
+            serde_json::json!({"manager": manager}),
+        );
         self.mark_workspace_store_dirty();
         if index == self.active_workspace() {
             self.enter_nmk_workspace();

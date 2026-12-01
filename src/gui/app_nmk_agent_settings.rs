@@ -100,11 +100,13 @@ impl GsdvGuiApp {
                 }
                 let provider = setting_text(value);
                 let running = self.nmk_host_running(index, id);
+                let inherited =
+                    self.nmk_inherited_provider(&self.workspaces[index], AgentKind::Codex);
+                let inherited = inherited.as_deref();
                 let state = &mut self.workspaces[index].nmk;
-                let previous = state.agent_codex_model_provider(id, &self.agent_launch);
-                if state.set_agent_model_provider(id, provider, &self.agent_launch) {
-                    let changed =
-                        previous != state.agent_codex_model_provider(id, &self.agent_launch);
+                let previous = state.agent_codex_model_provider(id, inherited);
+                if state.set_agent_model_provider(id, provider, inherited) {
+                    let changed = previous != state.agent_codex_model_provider(id, inherited);
                     self.mark_nmk_topology_dirty(index);
                     if running && changed {
                         self.stop_nmk_node(index, id);

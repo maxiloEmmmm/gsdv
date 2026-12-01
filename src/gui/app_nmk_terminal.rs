@@ -90,7 +90,10 @@ impl GsdvGuiApp {
             .get(index)
             .and_then(|w| self.nmk_views.get_mut(&w.path))
         {
-            view.live.remove(id);
+            if view.live.remove(id).is_some() {
+                let path = &self.workspaces[index].path;
+                crate::gui::nmk_journal::record(path, "stop", serde_json::json!({"agent": id}));
+            }
             view.statuses.insert(id.to_owned(), "Stopped".into());
         }
     }

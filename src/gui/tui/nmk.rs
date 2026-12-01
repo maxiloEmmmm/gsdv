@@ -94,7 +94,10 @@ impl NativePane {
         }
         let ws = app.current_workspace()?;
         let provider = (*kind == AgentKind::Codex)
-            .then(|| ws.nmk.agent_codex_model_provider(id, &app.agent_launch))
+            .then(|| {
+                let inherited = app.nmk_inherited_provider(ws, AgentKind::Codex);
+                ws.nmk.agent_codex_model_provider(id, inherited.as_deref())
+            })
             .flatten();
         self.close = draw_terminal_header(
             frame,

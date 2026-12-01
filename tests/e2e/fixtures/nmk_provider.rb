@@ -79,7 +79,10 @@ else
   Open3.capture3({'CODEX_THREAD_ID'=>thread}, ENV.fetch('GSDV_BIN'), 'nmk', 'connect')
 end
 abort error unless status.success?
-File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.merge('cwd' => Dir.pwd).to_json) }
+# Launch facts the protocol E2E checks, all strings (other scripts pass this file as an env):
+# argv as JSON (provider flags), TMPDIR, process marker, build cache.
+facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'CARGO_TARGET_DIR').merge('cwd' => Dir.pwd, 'argv' => ARGV.to_json)
+File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.merge(facts).to_json) }
 File.rename(prefix + '.json.new', prefix + '.json')
 File.open(prefix + '.pids', 'a') { |file| file.puts Process.pid }
 File.open(prefix + '.sessions', 'a') do |file|
@@ -102,6 +105,16 @@ else
   # run-state title, like a provider that cannot record consuming a queued message.
   Thread.new do
     loop do
+      # A test drops <prefix>.spawn to make this agent leave a detached grandchild behind,
+      # like `nohup runner &`: new process group, reparented to launchd, same environment.
+      spawn = prefix + '.spawn'
+      if File.exist?(spawn)
+        File.delete(spawn)
+        pid = Process.spawn('sh', '-c', 'nohup sleep 300 >/dev/null 2>&1 & echo $!', pgroup: true,
+                            out: prefix + '.child.new')
+        Process.wait(pid)
+        File.rename(prefix + '.child.new', prefix + '.child')
+      end
       storm = prefix + '.storm'
       if File.exist?(storm)
         turns = File.read(storm).to_i
