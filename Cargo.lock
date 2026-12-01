@@ -1479,8 +1479,10 @@ dependencies = [
  "diagram",
  "eframe",
  "egui",
+ "g6",
  "mermaid",
  "png 0.18.1",
+ "resvg",
  "serde_json",
  "unicode-width",
  "vizcomp",
@@ -2021,6 +2023,18 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "g6"
+version = "0.1.0"
+dependencies = [
+ "diagram",
+ "graphlayout",
+ "serde_json",
+ "termchart",
+ "termdiagram",
+ "vizshape",
 ]
 
 [[package]]

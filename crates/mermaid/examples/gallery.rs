@@ -198,6 +198,7 @@ fn run(src: &str, widths: &[usize], out: &Path, file: &Path) -> Result<RunResult
                 v.extend(diagram::sequence::check_layout(s, &geom));
                 v
             }
+            Diagram::Network(_) => check::geometry_issues(&geom),
         };
         found.extend(check::grid_issues(&geom));
         for i in found.into_iter().take(5) {

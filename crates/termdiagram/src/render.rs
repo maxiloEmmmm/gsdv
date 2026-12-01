@@ -312,7 +312,7 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
 
 fn fill_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, fill: Rgb) {
     match kind {
-        ShapeKind::Node(Symbol::Diamond | Symbol::Hexagon) => {
+        ShapeKind::Node(Symbol::Diamond | Symbol::Hexagon | Symbol::PointyHexagon) => {
             let half = (r.h - 1) / 2;
             for y in r.y..r.y + r.h {
                 let ind = ((y - r.y) - half).abs().min(half);
@@ -400,7 +400,8 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
                 g.put(rr, yy, ')', p);
             }
         }
-        Circle | SmallCircle | FilledCircle | FramedCircle | CrossCircle | DoubleCircle => {
+        Circle | SmallCircle | FilledCircle | FramedCircle | CrossCircle | DoubleCircle
+        | Ellipse | Donut | Star => {
             let inset = if shape == DoubleCircle { 2 } else { 1 };
             g.hline(x + inset, rr - inset, y, round, fg);
             g.hline(x + inset, rr - inset, b, round, fg);
@@ -414,6 +415,14 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
                 if shape == DoubleCircle {
                     g.put(x + 1, yy, '(', p);
                     g.put(rr - 1, yy, ')', p);
+                }
+            }
+            // 星形 / 圆环在框里有空行时画一个代表字符（G6 的标签默认在框外，框里是空的）。
+            if h >= 3 && w >= 3 {
+                match shape {
+                    Star => g.put(x + (w - 1) / 2, y + (h - 1) / 2, '★', p),
+                    Donut => g.put(x + (w - 1) / 2, y + (h - 1) / 2, '◎', p),
+                    _ => {}
                 }
             }
         }
@@ -476,6 +485,15 @@ fn draw_node(g: &mut Grid, r: CellRect, shape: Symbol, fg: Option<Rgb>, line: Li
             }
         }
         Diamond | Hexagon | Braces => draw_pointy(g, r, shape, fg, line),
+        PointyHexagon => draw_pointy(g, r, Hexagon, fg, line),
+        TriangleLeft | TriangleRight => {
+            // 字符格画不出朝左 / 右的斜边：画框，里面有空间时放一个方向箭头。
+            g.frame(x, y, w, h, line, fg);
+            if h >= 3 && w >= 3 {
+                let ch = if shape == TriangleLeft { '◀' } else { '▶' };
+                g.put(x + (w - 1) / 2, y + (h - 1) / 2, ch, p);
+            }
+        }
         BraceLeft => {
             g.put(x, y, '╭', p);
             g.put(x, b, '╰', p);
@@ -708,6 +726,15 @@ fn draw_path(
     start: Marker,
     end: Marker,
 ) {
+    // 有斜线段（G6 的直线 / 曲线边）时用盲文点画：框线字符只有横竖，斜线画成台阶后与相邻的线
+    // 合成一片 `┼┬┴`，读不出走向；盲文每格 2×4 个点，斜线清楚，交叉处只是点重合。
+    let diagonal = points
+        .windows(2)
+        .any(|s| (s[0].x - s[1].x).abs() > 1e-6 && (s[0].y - s[1].y).abs() > 1e-6);
+    if diagonal {
+        draw_braille_path(g, points, fg, start, end);
+        return;
+    }
     let cells = path_cells(points);
     if cells.is_empty() {
         return;
@@ -762,6 +789,58 @@ fn draw_path(
     }
     if let Some(ch) = marker_glyph(start, travel_start) {
         g.put(cells[0].0, cells[0].1, ch, p);
+    }
+}
+
+/// 盲文折线：每段按子格（每格 2×4）步进点点；端点标记放在端点外侧半格处，箭头按八个方向选字符。
+///
+/// 示例：`(0.5,0.5)` → `(10.5,5.5)` 的斜线 -> 一串盲文点；`end = Arrow` 时末端是 `↘`。
+fn draw_braille_path(g: &mut Grid, points: &[Point], fg: Option<Rgb>, start: Marker, end: Marker) {
+    for s in points.windows(2) {
+        let (ax, ay, bx, by) = (s[0].x * 2.0, s[0].y * 4.0, s[1].x * 2.0, s[1].y * 4.0);
+        let n = (bx - ax)
+            .abs()
+            .max((by - ay).abs())
+            .ceil()
+            .clamp(1.0, 1.0e6) as usize;
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            g.dot(
+                (ax + (bx - ax) * t).floor() as i64,
+                (ay + (by - ay) * t).floor() as i64,
+                fg,
+            );
+        }
+    }
+    let p = pen(fg);
+    let n = points.len();
+    for (marker, tip, prev, at_end) in [
+        (end, points[n - 1], points[n - 2], true),
+        (start, points[0], points[1], false),
+    ] {
+        if marker == Marker::None {
+            continue;
+        }
+        let (dx, dy) = (tip.x - prev.x, tip.y - prev.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-9 {
+            continue;
+        }
+        // 端点在节点边框上，往回退半格落到框外的格子里。
+        let (cx, cy) = (tip.x - dx / len * 0.5, tip.y - dy / len * 0.5);
+        let ch = match marker {
+            Marker::Arrow | Marker::OpenArrow => {
+                // 行高约是列宽的两倍：按屏幕上的角度选箭头。
+                let a = (dy * 2.0).atan2(dx).to_degrees();
+                ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗']
+                    [(((a + 360.0 + 22.5) % 360.0) / 45.0) as usize % 8]
+            }
+            other => match marker_glyph(other, travel(points, at_end)) {
+                Some(c) => c,
+                None => continue,
+            },
+        };
+        g.put(cx.floor() as i64, cy.floor() as i64, ch, p);
     }
 }
 
@@ -835,6 +914,8 @@ fn marker_glyph(marker: Marker, travel: u8) -> Option<char> {
         },
         Marker::Cross => '×',
         Marker::Circle => '●',
+        Marker::Diamond => '◆',
+        Marker::Square => '■',
         Marker::HalfArrow { top } => match (travel, top) {
             (dir::N, _) => '▲',
             (dir::S, _) => '▼',

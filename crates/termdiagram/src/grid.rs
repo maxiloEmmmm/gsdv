@@ -243,6 +243,29 @@ impl Grid {
         }
     }
 
+    /// 在盲文子格上点一个点（每格 2×4 个子格；`sx`、`sy` 是子格坐标）：格子是空格或盲文时并入这一点，
+    /// 已有框线、文字的格子不动（斜线不盖住节点与标签）。
+    ///
+    /// 示例：`dot(0, 0, None)` 在 (0,0) 格写 `⠁`；再 `dot(1, 3, None)` -> `⢁`。
+    pub fn dot(&mut self, sx: i64, sy: i64, fg: Option<Rgb>) {
+        const BITS: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+        let (x, y) = (sx.div_euclid(2), sy.div_euclid(4));
+        let Some(i) = self.idx(x, y) else { return };
+        let cur = self.cells[i].ch as u32;
+        let base = if cur == u32::from(' ') {
+            0x2800
+        } else if (0x2800..=0x28FF).contains(&cur) {
+            cur
+        } else {
+            return;
+        };
+        let bit = BITS[sx.rem_euclid(2) as usize][sy.rem_euclid(4) as usize];
+        if let Some(ch) = char::from_u32(base | bit) {
+            self.cells[i].ch = ch;
+            self.cells[i].fg = fg;
+        }
+    }
+
     /// 写一行文字，返回写到的列（不含）。超过 `max_x` 的部分截断。
     pub fn text(&mut self, x: i64, y: i64, text: &str, pen: Pen, max_x: i64) -> i64 {
         let mut cx = x;

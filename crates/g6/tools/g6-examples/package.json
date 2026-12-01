@@ -1,0 +1,10 @@
+{
+  "name": "g6-examples-harness",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@antv/g6": "5.1.1",
+    "acorn": "^8.14.0",
+    "esbuild": "^0.24.0"
+  }
+}

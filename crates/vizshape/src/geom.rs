@@ -185,6 +185,18 @@ pub enum Symbol {
     LinedDocument,
     /// 云，`cloud`。
     Cloud,
+    /// 椭圆（G6 `ellipse`）：内切于外接矩形。
+    Ellipse,
+    /// 五角星（G6 `star`）：外半径是短边的一半，内半径是外半径的 3/8。
+    Star,
+    /// 尖顶朝上的正六边形（G6 `hexagon`；mermaid 的 [`Symbol::Hexagon`] 是左右尖的长条）。
+    PointyHexagon,
+    /// 尖朝左的三角形（G6 `triangle` + `direction: left`）。
+    TriangleLeft,
+    /// 尖朝右的三角形（G6 `direction: right`）。
+    TriangleRight,
+    /// 圆环（G6 `donut`）：外圆 + 内圆（内半径是外半径的一半）；分段着色另有 [`Prim::Path`]。
+    Donut,
 }
 
 /// 形状种类：flowchart 节点之外还有子图、序列图元素。
@@ -284,6 +296,10 @@ pub enum Marker {
         /// 在上侧。
         top: bool,
     },
+    /// 实心菱形（G6 `diamond` 箭头）。
+    Diamond,
+    /// 实心方块（G6 `rect` 箭头）。
+    Square,
 }
 
 /// 文字对齐。
@@ -478,6 +494,9 @@ pub enum Curve {
     Smooth,
     /// 正交折线，拐角画小圆角（phase 2 的画法）。
     Rounded,
+    /// 三次贝塞尔（G6 `cubic` / `quadratic` 边）：顶点依次是 `起点, 控制点 1, 控制点 2, 终点`，
+    /// 多段时首尾相接（`P0 C1 C2 P1 C3 C4 P2 …`）；点数不是 `3k + 1` 时退回直线段。
+    Bezier,
 }
 
 impl Curve {

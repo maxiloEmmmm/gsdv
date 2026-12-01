@@ -191,6 +191,8 @@ pub fn prepare(src: &str, limits: &Limits) -> Result<Prepared, Error> {
     let prefix = match kind {
         DiagramKind::Flowchart => "flowchart.",
         DiagramKind::Sequence => "sequence.",
+        // mermaid 源码不会解析成节点-边图（那是 G6 前端）。
+        DiagramKind::Network => "network.",
     };
     for (k, _) in &mut flat {
         if let Some(rest) = k.strip_prefix("config.") {

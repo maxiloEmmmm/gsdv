@@ -123,6 +123,7 @@ pub fn check_source(src: &str, fence_line: usize, width: usize, preview: u8) -> 
     report.kind = match d.parsed().diagram {
         Diagram::Flowchart(_) => "flowchart",
         Diagram::Sequence(_) => "sequenceDiagram",
+        Diagram::Network(_) => "g6",
     };
     report.warnings = d.warnings().iter().map(|w| shift(w, fence_line)).collect();
     let (attempt, text) = match d.render(width) {
@@ -151,6 +152,7 @@ pub fn check_source(src: &str, fence_line: usize, width: usize, preview: u8) -> 
                 v.extend(diagram::sequence::check_layout(s, &geom));
                 v
             }
+            Diagram::Network(_) => check::geometry_issues(&geom),
         };
         issues.extend(check::grid_issues(&geom));
         report.issues = issues;

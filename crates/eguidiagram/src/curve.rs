@@ -11,6 +11,10 @@ const STEPS: usize = 8;
 ///
 /// 示例：`[(0,0), (0,10), (10,10)]` + `Linear` -> 原样；`Basis` -> 从 (0,0) 平滑弯到 (10,10)。
 pub fn sample(pts: &[Pos2], curve: Curve, radius: f32) -> Vec<Pos2> {
+    // 贝塞尔的控制点可能与端点重合（`cubic-horizontal` 的水平边），不能去重，否则分段错位。
+    if curve == Curve::Bezier {
+        return bezier(pts);
+    }
     let mut p: Vec<Pos2> = Vec::with_capacity(pts.len());
     for &q in pts {
         if p.last().is_none_or(|l: &Pos2| (*l - q).length() > 0.01) {
@@ -26,7 +30,36 @@ pub fn sample(pts: &[Pos2], curve: Curve, radius: f32) -> Vec<Pos2> {
         Curve::Basis => basis(&p),
         Curve::Step => step(&p),
         Curve::Smooth => catmull_rom(&p),
+        // 上面已返回；这里只为穷尽匹配。
+        Curve::Bezier => bezier(&p),
     }
+}
+
+/// 三次贝塞尔链（`P0 C1 C2 P1 C3 C4 P2 …`）采样；点数不是 `3k + 1` 时原样当折线。
+///
+/// 示例：`[(0,0), (0,10), (10,10), (10,20)]` -> 从 (0,0) 到 (10,20) 的 S 形，共 1 + 8 个点。
+fn bezier(p: &[Pos2]) -> Vec<Pos2> {
+    if p.len() < 4 || !(p.len() - 1).is_multiple_of(3) {
+        return p.to_vec();
+    }
+    let mut out = vec![p[0]];
+    for k in (0..p.len() - 1).step_by(3) {
+        // G6 的长曲线边：固定 8 段会看出折角；按控制多边形长度每 6pt 一段（8..=64 段）。
+        let len = (p[k + 1] - p[k]).length()
+            + (p[k + 2] - p[k + 1]).length()
+            + (p[k + 3] - p[k + 2]).length();
+        let steps = ((len / 6.0).ceil() as usize).clamp(STEPS, 64);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let v = p[k].to_vec2() * (u * u * u)
+                + p[k + 1].to_vec2() * (3.0 * u * u * t)
+                + p[k + 2].to_vec2() * (3.0 * u * t * t)
+                + p[k + 3].to_vec2() * (t * t * t);
+            out.push(v.to_pos2());
+        }
+    }
+    out
 }
 
 fn cubic(out: &mut Vec<Pos2>, p0: Pos2, c1: Pos2, c2: Pos2, p3: Pos2) {

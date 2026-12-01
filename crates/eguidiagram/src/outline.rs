@@ -223,6 +223,43 @@ pub fn node_outline(shape: Symbol, r: Rect) -> Outline {
             o = main(vec![p(x, y), p(rr, y), p(rr, b), p(x, b), p(x + n, c.y)]);
         }
         Diamond => o = main(vec![p(c.x, y), p(rr, c.y), p(c.x, b), p(x, c.y)]),
+        Ellipse => o = main(ellipse(r, 48)),
+        Donut => {
+            // 外圆 + 内圆线（内半径是外半径的一半，G6 `innerR: 50%`）。
+            let d = w.min(h);
+            let cr = vizshape::geom::Rect::new(c.x - d / 2.0, c.y - d / 2.0, d, d);
+            o = main(ellipse(cr, 48));
+            let mut inner = ellipse(shrink(cr, d / 4.0), 32);
+            inner.push(inner[0]);
+            o.lines.push(inner);
+        }
+        Star => {
+            // G6 `getStarPoints`：外半径 = 短边一半，内半径 = 外半径 × 3/8，第一个尖朝上。
+            let (ro, ri) = (w.min(h) / 2.0, w.min(h) / 2.0 * 0.375);
+            o = main(
+                (0..10)
+                    .map(|k| {
+                        let rad = if k % 2 == 0 { ro } else { ri };
+                        let a = -FRAC_PI_2 + k as f64 * PI / 5.0;
+                        p(c.x + rad * a.cos(), c.y + rad * a.sin())
+                    })
+                    .collect(),
+            );
+        }
+        PointyHexagon => {
+            // G6 `getHexagonPoints`：外接圆半径 = 短边一半，上下是尖。
+            let rad = w.min(h) / 2.0;
+            o = main(
+                (0..6)
+                    .map(|k| {
+                        let a = -FRAC_PI_2 + k as f64 * PI / 3.0;
+                        p(c.x + rad * a.cos(), c.y + rad * a.sin())
+                    })
+                    .collect(),
+            );
+        }
+        TriangleLeft => o = main(vec![p(x, c.y), p(rr, y), p(rr, b)]),
+        TriangleRight => o = main(vec![p(rr, c.y), p(x, b), p(x, y)]),
         Hexagon => {
             let m = (h / 2.0).min(w / 4.0);
             o = main(vec![
