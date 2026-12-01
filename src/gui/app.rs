@@ -1052,6 +1052,10 @@ impl GsdvGuiApp {
             .collect();
         let memo_save_errors = (0..value.workspaces.len()).map(|_| None).collect();
         let background_runtime = Arc::new(build_background_runtime());
+        if !cfg!(test) {
+            // Log and NMK journal lines queued since startup are written from here on.
+            crate::gui::file_sink::start(background_runtime.handle());
+        }
         let (event_loop, event_frames) =
             uiloop::egui::runtime::<AppEvent>(uiloop::Config::default());
         let repaint_controller =

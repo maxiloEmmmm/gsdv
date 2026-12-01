@@ -3670,6 +3670,14 @@ impl TuiState {
                 label,
                 action: Some(MenuAction::NmkGraph(path.to_owned(), action)),
             };
+            // Workspace-wide pause or resume, offered from every node menu and the canvas.
+            let pause = match &ws.nmk.environment_pause {
+                Some(pause) => entry(
+                    "Resume workspace".into(),
+                    NmkCanvasAction::ResumeEnvironment(pause.manager.clone()),
+                ),
+                None => entry("Pause workspace".into(), NmkCanvasAction::PauseWorkspace),
+            };
             let items = match target {
                 ContextTarget::Settings => {
                     if let Some(MenuAction::Form(form)) = nmk_models_menu(ws).action {
@@ -3680,6 +3688,7 @@ impl TuiState {
                 ContextTarget::Canvas => vec![
                     nmk_models_menu(ws),
                     entry("New scheduler".into(), NmkCanvasAction::CreateManager),
+                    pause,
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {
                     let config = ws.nmk.agent_config(id);
@@ -3725,6 +3734,8 @@ impl TuiState {
                             app,
                         ));
                     }
+                    items.push(menu_separator());
+                    items.push(pause);
                     items
                 }
             };
@@ -7153,7 +7164,8 @@ fn agent_text_menu(
                                 .to_owned(),
                         ),
                         AgentTextField::ModelProvider => {
-                            ws.nmk.agent_codex_model_provider(id, &app.agent_launch)
+                            let inherited = app.nmk_inherited_provider(ws, AgentKind::Codex);
+                            ws.nmk.agent_codex_model_provider(id, inherited.as_deref())
                         }
                         AgentTextField::WorkDir => {
                             c.work_dir.as_ref().map(|p| p.display().to_string())

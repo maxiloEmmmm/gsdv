@@ -88,6 +88,7 @@ impl GsdvGuiApp {
         let kind = state.provider(id, workspace.agent_kind);
         let config = state.agent_config(id);
         let mut slot_action = None;
+        let mut pause_action = None;
         let mut quick_reply = None;
         let mut close = false;
         egui_antd::context_menu(ui, &response, |ui| {
@@ -100,11 +101,15 @@ impl GsdvGuiApp {
                 egui_antd::divider(ui, None);
             }
             slot_action = self.nmk_node_agent_menu(ui, id);
+            pause_action = self.nmk_pause_menu(ui);
             if egui_antd::menu_action(ui, i18n::text(language, "Close")).clicked() {
                 close = true;
                 ui.close();
             }
         });
+        if let Some(action) = pause_action {
+            self.queue_app_event(AppEvent::NmkCanvas(path.to_owned(), action));
+        }
         let helix_dir = config.helix_work_dir.clone();
         if let Some(reply) = quick_reply
             && let Some(host) = self.nmk_host_mut(path, id)
@@ -138,7 +143,8 @@ impl GsdvGuiApp {
         let config = state.agent_config(id);
         let kind = state.provider(id, workspace.agent_kind);
         let language = self.app_language;
-        let provider = state.agent_codex_model_provider(id, &self.agent_launch);
+        let inherited = self.nmk_inherited_provider(workspace, AgentKind::Codex);
+        let provider = state.agent_codex_model_provider(id, inherited.as_deref());
         let mut action = None;
         let name = state
             .managers
@@ -165,6 +171,29 @@ impl GsdvGuiApp {
             language,
         );
         action
+    }
+
+    /// Workspace-wide pause or resume, appended to every node menu.
+    /// Example: running -> "Pause workspace"; paused -> "Resume workspace" (confirms recovery).
+    pub(super) fn nmk_pause_menu(
+        &self,
+        ui: &mut Ui,
+    ) -> Option<crate::gui::nmk_canvas::NmkCanvasAction> {
+        use crate::gui::nmk_canvas::NmkCanvasAction;
+        let state = &self.workspaces[self.active_workspace()].nmk;
+        let (label, action) = match &state.environment_pause {
+            Some(pause) => (
+                "Resume workspace",
+                NmkCanvasAction::ResumeEnvironment(pause.manager.clone()),
+            ),
+            None => ("Pause workspace", NmkCanvasAction::PauseWorkspace),
+        };
+        egui_antd::divider(ui, None);
+        if egui_antd::menu_action(ui, i18n::text(self.app_language, label)).clicked() {
+            ui.close();
+            return Some(action);
+        }
+        None
     }
 
     /// Translate a shared context-menu choice. Example: changing K2's provider opens its input.

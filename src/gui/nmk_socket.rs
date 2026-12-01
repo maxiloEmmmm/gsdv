@@ -460,7 +460,9 @@ pub(super) fn call(_: Command) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 
-/// Decode a request and asynchronously write its drain-confirmed result back to the same Unix connection.
+/// Decode a request and asynchronously write its drain-confirmed result back to the same Unix
+/// connection; provider hook signals are acknowledged as soon as they are queued.
+/// Example: ClaudeActivity -> `{"Ok":{}}` at once; dispatch -> the drain's reply.
 #[cfg(unix)]
 pub(crate) async fn serve(
     mut stream: tokio::net::UnixStream,
@@ -470,13 +472,21 @@ pub(crate) async fn serve(
     use tokio::io::AsyncWriteExt;
     let reply = match serde_json::from_str::<Request>(data) {
         Ok(request) => {
+            // Provider hooks (session binding, turn activity) are one-way signals; the hook
+            // process must not wait for the UI drain, which under load takes seconds.
+            let signal = matches!(
+                request.command,
+                Command::RegisterSession { .. } | Command::ClaudeActivity { .. }
+            );
             let (sender, receiver) = tokio::sync::oneshot::channel();
-            if enqueue(request, sender) {
+            if !enqueue(request, sender) {
+                Err("gsdv event loop is closed".into())
+            } else if signal {
+                Ok(Value::Object(Default::default()))
+            } else {
                 receiver
                     .await
                     .unwrap_or_else(|_| Err("workspace closed before completion".into()))
-            } else {
-                Err("gsdv event loop is closed".into())
             }
         }
         Err(error) => Err(format!("invalid NMK command: {error}")),

@@ -1590,6 +1590,12 @@ impl GuiTerminalHost {
                         ),
                         "-c".to_owned(),
                         r#"tui.terminal_title=["run-state"]"#.to_owned(),
+                        // NMK Codex nodes take turn state from the title and the session from
+                        // `nmk connect`, so the global gsdv hooks only no-op here. Each one is
+                        // still a `$SHELL -c` + gsdv exec around every model request, which
+                        // under load timed out at 5 s; this session runs none of them.
+                        "-c".to_owned(),
+                        "features.hooks=false".to_owned(),
                     ]);
                     // SessionStart is delayed until the first model turn in Codex. Its native
                     // local shell receives CODEX_THREAD_ID at startup, even on an idle thread.

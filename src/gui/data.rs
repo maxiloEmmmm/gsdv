@@ -2575,7 +2575,7 @@ fn home_dir() -> Option<PathBuf> {
     crate::home::home_dir()
 }
 
-fn gsdv_store_path() -> Option<PathBuf> {
+pub(crate) fn gsdv_store_path() -> Option<PathBuf> {
     let explicit = env::var_os("GSDV_STORE_PATH").map(PathBuf::from);
     // 单元测试不读写用户真实的 ~/.gsdv/store：否则测试结果取决于本机设置（例如关掉番茄钟），
     // 还可能改动用户数据。需要 store 的测试显式设置 GSDV_STORE_PATH。

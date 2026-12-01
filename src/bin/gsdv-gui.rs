@@ -227,6 +227,8 @@ fn main() -> eframe::Result<()> {
     } else {
         None
     };
+    // App modes only: hooks and CLI helpers above run per agent event and must stay silent.
+    gui::file_log::install();
     if let Err(error) = install_self() {
         eprintln!("failed to install gsdv integration: {error:#}");
         std::process::exit(1);

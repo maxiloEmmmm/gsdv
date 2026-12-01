@@ -102,7 +102,8 @@ pub(crate) fn digest(
     text
 }
 
-/// One summary replacing a manager's restart backlog, e.g. "c4 … · k2 working".
+/// One summary replacing a manager's restart backlog: open (unaccepted) changes and open
+/// questions only, e.g. "c4 … · k2 working". The digest around it adds the closing tail.
 pub(crate) fn manager_recovery(state: &NmkState, manager: &str) -> String {
     let lines = manager_lines(state, manager);
     let mut open: Vec<(&String, &String)> = lines
@@ -128,11 +129,11 @@ pub(crate) fn manager_recovery(state: &NmkState, manager: &str) -> String {
     for question in questions {
         let _ = writeln!(text, "- open question {question}");
     }
-    text.push_str(MANAGER_TAIL);
     text
 }
 
 /// One summary for a worker's open assignments, e.g. k2 -> "c4 plan 1: …"; None when idle.
+/// The digest around it adds the closing tail once.
 pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
     let mut open: Vec<(&String, &NmkChange)> = state
         .changes
@@ -154,6 +155,13 @@ pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> 
             let _ = writeln!(text, "  saved progress: {progress}");
         }
     }
-    text.push_str(WORKER_TAIL);
+    if let Some(tree) = state.worktrees.get(worker) {
+        // Work started before the restart may have run in the shared checkout.
+        let _ = writeln!(
+            text,
+            "Your private worktree: {}. Work only there; gsdv commits and merges it on `result`.",
+            tree.path.display()
+        );
+    }
     Some(text)
 }

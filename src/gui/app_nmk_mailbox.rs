@@ -1,8 +1,10 @@
 //! Mailbox delivery: one digest per idle agent, at-most-once per message, and the repeat breaker.
 use super::*;
 use crate::gui::nmk_digest;
+use crate::gui::nmk_journal;
 use crate::gui::nmk_mailbox::{MAX_REPEATS, MailEntry, Push};
 use crate::gui::nmk_scheduler;
+use serde_json::json;
 
 /// Delay that lets a burst of events (several K results) land in the same digest.
 const COALESCE: Duration = Duration::from_millis(300);
@@ -26,6 +28,13 @@ impl GsdvGuiApp {
             return;
         }
         let delivered = entry.dedupe && self.workspaces[index].nmk.was_delivered(agent, entry.hash);
+        nmk_journal::record(
+            &path,
+            "mail",
+            json!({"agent": agent, "from": from, "hash": format!("{:016x}", entry.hash),
+                "change": entry.scope.as_ref().map(|(change, _)| change),
+                "head": entry.text.lines().next().unwrap_or_default()}),
+        );
         let view = self.nmk_views.entry(path.clone()).or_default();
         match view
             .mailboxes
@@ -45,7 +54,7 @@ impl GsdvGuiApp {
                 return;
             }
         }
-        let pending_tree = view.worktree_pending.contains(agent);
+        let pending_tree = view.awaiting_tree(agent);
         let unhealthy = self.workspaces[index].nmk.unhealthy.contains_key(agent);
         if !live
             && !pending_tree
@@ -103,7 +112,7 @@ impl GsdvGuiApp {
         let Some(view) = self.nmk_views.get_mut(path) else {
             return;
         };
-        let pending_tree = view.worktree_pending.contains(agent);
+        let pending_tree = view.awaiting_tree(agent);
         let Some(live) = view.live.get(agent) else {
             return;
         };
@@ -163,6 +172,15 @@ impl GsdvGuiApp {
         live.show_calls = 0;
         live.turns_without_input = 0;
         let generation = live.generation;
+        let hashes: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("{:016x}", entry.hash))
+            .collect();
+        nmk_journal::record(
+            path,
+            "digest",
+            json!({"agent": agent, "events": entries.len(), "hashes": hashes}),
+        );
         view.mailboxes.get_mut(agent).unwrap().in_flight = true;
         if role == "m"
             && let Some(last) = self.workspaces[index].nmk.log.back().map(|n| n.seq)
@@ -210,6 +228,15 @@ impl GsdvGuiApp {
         }
         let mailbox = view.mailboxes.entry(agent.to_owned()).or_default();
         mailbox.in_flight = false;
+        nmk_journal::record(
+            path,
+            if result.is_ok() {
+                "delivered"
+            } else {
+                "delivery_failed"
+            },
+            json!({"agent": agent, "events": entries.len(), "error": result.as_ref().err()}),
+        );
         match result {
             Ok(()) => {
                 mailbox.failures = 0;
@@ -251,12 +278,15 @@ impl GsdvGuiApp {
         state.unhealthy.insert(agent.to_owned(), reason.to_owned());
         let manager = state.workers.get(agent).map(|k| k.manager.clone());
         let path = self.workspaces[index].path.clone();
+        nmk_journal::record(&path, "breaker", json!({"agent": agent, "reason": reason}));
         if let Some(view) = self.nmk_views.get_mut(&path)
             && let Some(mailbox) = view.mailboxes.get_mut(agent)
         {
             mailbox.clear();
         }
         self.stop_nmk_node(index, agent);
+        // A replaying agent may have started test runners or servers; stop them too.
+        self.nmk_reap(index, Some(agent));
         let status = format!("Repeat breaker: {reason}. Restart this agent to clear it.");
         self.nmk_views
             .entry(path)
@@ -292,6 +322,13 @@ impl GsdvGuiApp {
         };
         let was = live.busy;
         live.busy = busy;
+        if busy != was {
+            nmk_journal::record(
+                path,
+                if busy { "busy" } else { "idle" },
+                json!({"agent": id}),
+            );
+        }
         let mut trip = None;
         if busy && !was {
             live.turns_without_input += 1;

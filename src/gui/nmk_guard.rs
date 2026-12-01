@@ -2,7 +2,10 @@
 //!
 //! Every probe here runs on the background runtime. The UI drain only receives
 //! the finished [`TickReport`] and decides what to pause, park or grant.
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::sync::watch;
 
 /// Default free-space floor before NMK pauses, e.g. 8 GiB.
@@ -132,7 +135,15 @@ pub(crate) async fn run_ticks(
             paths
                 .into_iter()
                 .map(|path| {
-                    let free = free_bytes(&path);
+                    // Worktrees, build caches and each K's TMPDIR live under the NMK folder,
+                    // which can sit on another volume than the workspace; the lower one counts.
+                    let nmk = super::nmk_worktree::workspace_dir(&path)
+                        .and_then(|dir| dir.ancestors().find(|a| a.exists()).map(Path::to_owned));
+                    let free = [Some(path.as_path()), nmk.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(free_bytes)
+                        .min();
                     (path, free)
                 })
                 .collect()

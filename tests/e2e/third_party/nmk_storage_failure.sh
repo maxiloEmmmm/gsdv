@@ -117,8 +117,13 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     prior_worker_starts = File.readlines(peer_file('k1', '.pids')).size
 
     # Replace the store with a directory so the application cannot complete a save.
-    File.rename(store, store + '.baseline')
-    Dir.mkdir(store)
+    # The writer may land a save between the two calls (e.g. k1's worktree after reopen); retry.
+    begin
+      File.rename(store, store + '.baseline')
+      Dir.mkdir(store)
+    rescue Errno::EEXIST
+      retry
+    end
     cli(worker, 'progress', 'c1', 'Checkpoint recorded before save failed', '--plan', '0')
     wait_for('manager pending confirmation') do
       `#{server.join(' ')} capture-pane -p`.include?('Confirm recovery')

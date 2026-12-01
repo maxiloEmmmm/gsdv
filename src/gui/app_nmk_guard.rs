@@ -105,6 +105,9 @@ impl GsdvGuiApp {
             }
             self.nmk_check_desktop_lease(index);
             self.nmk_park_idle(index);
+            // Catch-all for Ks queued on the worktree cap: a K can become free without a
+            // merge (review verdict, reassignment), which frees its slot only here.
+            self.nmk_drain_worktree_queue(index);
             let waiting: Vec<String> = self
                 .nmk_views
                 .get(&path)
@@ -178,7 +181,10 @@ impl GsdvGuiApp {
                 view.selected = None;
             }
         }
+        crate::gui::nmk_journal::record(&path, "park", serde_json::json!({"agent": worker}));
         self.stop_nmk_node(index, worker);
+        // Test runners and servers it left behind (nohup, setsid) go with it.
+        self.nmk_reap(index, Some(worker));
         self.nmk_remove_worktree(index, worker);
         self.mark_nmk_topology_dirty(index);
     }

@@ -54,6 +54,8 @@ pub(crate) enum NmkCanvasAction {
     ActivateManager(String),
     /// Confirm recovery on the designated manager tab.
     ResumeEnvironment(String),
+    /// The user pauses the whole workspace from a node menu.
+    PauseWorkspace,
     /// Open the selected agent by its stable ID.
     Select(String),
     /// Expand or collapse a requirement branch.

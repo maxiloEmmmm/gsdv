@@ -28,7 +28,25 @@ impl GsdvGuiApp {
         request: Request,
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
-        let _ = reply.send(self.handle_nmk_request(request));
+        // Every command except reads and provider signals is journaled with its outcome.
+        let journal = (!matches!(
+            request.command,
+            Command::Show { .. } | Command::RegisterSession { .. } | Command::ClaudeActivity { .. }
+        ))
+        .then(|| {
+            let command = serde_json::to_value(&request.command).unwrap_or_default();
+            (request.workspace.clone(), request.agent_id.clone(), command)
+        });
+        let result = self.handle_nmk_request(request);
+        if let Some((path, agent, command)) = journal {
+            crate::gui::nmk_journal::record(
+                &path,
+                "cmd",
+                json!({"agent": agent, "command": command, "ok": result.is_ok(),
+                    "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
+            );
+        }
+        let _ = reply.send(result);
     }
 
     /// Validate the live sender before inspecting its workspace. Example: old token -> rejected.
@@ -455,10 +473,21 @@ impl GsdvGuiApp {
         );
         let k = state.workers.get_mut(worker).unwrap();
         k.parked = false;
-        let worktree = state
+        // A new K's tree is still being prepared (or queued); name where it will be.
+        let private = self.nmk_prepare_worktree(index, worker, Some(change_id));
+        let path = &self.workspaces[index].path;
+        let worktree = self.workspaces[index]
+            .nmk
             .worktrees
             .get(worker)
-            .map(|tree| format!("\nYour private worktree: {}. gsdv commits and merges it when you report `result`.", tree.path.display()))
+            .map(|tree| tree.path.clone())
+            .or_else(|| {
+                private
+                    .then(|| crate::gui::nmk_worktree::workspace_dir(path))
+                    .flatten()
+                    .map(|dir| dir.join("worktrees").join(worker))
+            })
+            .map(|tree| format!("\nYour private worktree: {}. gsdv commits and merges it when you report `result`.", tree.display()))
             .unwrap_or_default();
         let entry = MailEntry::new(
             Some((change_id, round)),
@@ -466,7 +495,6 @@ impl GsdvGuiApp {
                 "{header}\n{instructions}{worktree}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round} --evidence CHECKLIST`."
             ),
         );
-        self.nmk_prepare_worktree(index, worker);
         self.nmk_notify(index, worker, Some(manager), entry);
         let mut response =
             json!({"change_id":change_id, "worker_id":worker, "plan":round, "queued":true});
