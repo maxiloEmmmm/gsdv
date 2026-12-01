@@ -227,6 +227,8 @@ impl Structure {
                         rect: [rect.x + pad, rect.y + pad, rect.w, rect.h],
                     });
                 }
+                // hull 轮廓是装饰（参考 SVG 的结构抽取也不算它）。
+                Prim::Polygon { .. } => {}
             }
         }
         s

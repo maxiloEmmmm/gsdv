@@ -202,7 +202,7 @@ fn prim_center(p: &Prim) -> (f64, f64) {
         Prim::Shape { rect, .. } | Prim::Text { rect, .. } => {
             (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
         }
-        Prim::Path { points, .. } => {
+        Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
             let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for q in points {
                 (x0, y0, x1, y1) = (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y));

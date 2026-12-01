@@ -40,7 +40,7 @@ pub fn geometry_issues(geom: &Geometry) -> Vec<String> {
                     labels.push((*role, *rect));
                 }
             }
-            Prim::Path { points, role, .. } => {
+            Prim::Path { points, role, .. } | Prim::Polygon { points, role, .. } => {
                 for pt in points {
                     if !bounds.contains(*pt) {
                         out.push(format!("{role:?} point {pt:?} is outside the canvas"));
@@ -115,7 +115,8 @@ pub fn grid_issues(geom: &Geometry) -> Vec<String> {
                     }
                 }
             }
-            Prim::Text { .. } => {}
+            // 文字按自己的框排；hull 轮廓只铺底色，不要求在格线上。
+            Prim::Text { .. } | Prim::Polygon { .. } => {}
         }
     }
     out

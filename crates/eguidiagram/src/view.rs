@@ -65,6 +65,8 @@ pub struct Options {
     pub minimap_opacity: f32,
     /// 时序图：参与者行滚出顶部时钉在视口顶部。
     pub frozen_header: bool,
+    /// 有焦点时 Tab / Shift+Tab 留给内容（图控件用它们在节点间移光标），不让 egui 拿去切换焦点。
+    pub lock_tab: bool,
 }
 
 impl Default for Options {
@@ -90,6 +92,7 @@ impl Default for Options {
             minimap_near: 32.0,
             minimap_opacity: 0.7,
             frozen_header: true,
+            lock_tab: false,
         }
     }
 }
@@ -606,7 +609,7 @@ pub fn show_with(
                     horizontal_arrows: true,
                     vertical_arrows: true,
                     escape: true,
-                    ..Default::default()
+                    tab: opts.lock_tab,
                 },
             );
         });

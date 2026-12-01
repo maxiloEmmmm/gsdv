@@ -34,8 +34,9 @@ crossterm = "0.29"
 uiloop = { path = "../uiloop", features = ["crossterm"] }
 # JSON Schema 校验（schema/spec.schema.json 与语料一致性测试、`validate` 示例）；关掉 HTTP 解析。
 jsonschema = { version = "0.62", default-features = false }
-# `validate` 示例顺带检查 Markdown 里的 ```mermaid 块。
+# `validate` 示例顺带检查 Markdown 里的 ```mermaid 与 ```g6 块。
 mermaid = { path = "../mermaid" }
+g6 = { path = "../g6" }
 
 [[example]]
 name = "iperf3_live"

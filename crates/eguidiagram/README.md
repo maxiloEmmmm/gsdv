@@ -17,10 +17,11 @@ eguidiagram::paint(ui.painter(), &geom, tf, &eguidiagram::Style::mermaid());
 - feature `gpu`（`docs/g6-design.md` §9）：`gpu` 模块在 vizgpu 上画几何——后台把 CPU 路径的同一份形状编译成 SDF
   点 / 矩形、线段、网格与字形实例（`gpu::compile`），上传一次（`GpuScene`），每帧只写视图统一变量与变了的交互状态；
   `GpuDiagram` 是宿主缓存（后台编译、缩放停下后按新档位重编译、最新者胜），没有设备或还没编译好时走 CPU。
-  `gpu::show` 是只浏览的控件（mermaid 的切换点）。
+  `gpu::show` 是只浏览的控件（gsdv 的 mermaid 块用它）。
 - `graph_view::show_graph`：浏览 + G6 交互（`vizcomp::graph` 状态机：拖动画布 / 元素、缩放、单击选中、悬停激活、
   折叠展开、聚焦、框选 / 套索；插件 tooltip、grid-line、watermark、大图缩略贴图）；`interact` 是状态外观（GPU 与 CPU
-  共用一份）与 CPU 路径的改色。拖完 / 折叠交给宿主重建（`GraphResponse::actions`）。
+  共用一份）与 CPU 路径的改色。拖完 / 折叠交给宿主重建（`GraphResponse::actions`）。宿主自己持有交互状态时每帧用
+  `GraphView::set_state` 换入；`Options::lock_tab` 让有焦点的图拿到 Tab / Shift+Tab（`show_graph` 打开）。
 
 ```sh
 cd crates/eguidiagram

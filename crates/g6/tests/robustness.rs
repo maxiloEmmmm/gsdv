@@ -270,7 +270,9 @@ fn check(g: &Geometry, name: &str) {
             Prim::Text { rect, angle, .. } => {
                 rect.x.is_finite() && rect.y.is_finite() && angle.is_finite()
             }
-            Prim::Path { points, .. } => points.iter().all(|q| q.x.is_finite() && q.y.is_finite()),
+            Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
+                points.iter().all(|q| q.x.is_finite() && q.y.is_finite())
+            }
         };
         assert!(ok, "{name}: non-finite primitive");
     }

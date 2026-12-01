@@ -346,6 +346,31 @@ pub fn dashed(v: &Value) -> bool {
     }
 }
 
+/// 样式键 `k` 写在哪里（JSON 指针）：选项的 `node.style.k`，否则第一个写了它的数据元素的 `style.k`。
+///
+/// 示例：`{"node": {"style": {"fooo": 1}}}` -> `/node/style/fooo`；只在第 3 个节点里 -> `/data/nodes/2/style/fooo`。
+fn style_pointer(ctx: &Ctx, kind: Kind, k: &str) -> Option<String> {
+    let key = crate::parse::pointer_key(k);
+    if ctx
+        .section(kind)
+        .and_then(|s| s.get("style"))
+        .and_then(|s| s.get(k))
+        .is_some()
+    {
+        return Some(format!("/{}/style/{key}", kind.key()));
+    }
+    let list = match kind {
+        Kind::Node => "nodes",
+        Kind::Edge => "edges",
+        Kind::Combo => "combos",
+    };
+    let items = ctx.options.get("data")?.get(list)?.as_array()?;
+    let i = items
+        .iter()
+        .position(|d| d.get("style").and_then(|s| s.get(k)).is_some())?;
+    Some(format!("/data/{list}/{i}/style/{key}"))
+}
+
 /// 不认识的样式键给一条警告（每个键一次）。示例：`foo` -> "node style `foo` is not supported"。
 pub fn warn_unknown(
     ctx: &mut Ctx,
@@ -364,10 +389,11 @@ pub fn warn_unknown(
         if v.is_null() || v == &Value::Bool(false) {
             continue;
         }
-        ctx.eval.warnings.push(
-            WarningKind::Ignored,
-            format!("{} style `{k}` is not supported; ignored", kind.key()),
-        );
+        let message = format!("{} style `{k}` is not supported; ignored", kind.key());
+        match style_pointer(ctx, kind, k) {
+            Some(p) => ctx.eval.warnings.push_at(WarningKind::Ignored, p, message),
+            None => ctx.eval.warnings.push(WarningKind::Ignored, message),
+        }
     }
 }
 

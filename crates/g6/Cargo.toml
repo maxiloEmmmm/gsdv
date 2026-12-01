@@ -7,6 +7,11 @@ description = "AntV G6 v5 前端：把 G6 的 options JSON（data / node / edge 
 keywords = ["g6", "graph", "network", "diagram", "antv"]
 categories = ["visualization", "parser-implementations"]
 
+[features]
+default = ["validate"]
+# `validate`：检查 Markdown 里的 g6 块（解析 + 终端排版 + 布局自检），chart-check 与 termchart 的 validate 用。
+validate = ["diagram/term"]
+
 [dependencies]
 diagram = { path = "../diagram" }
 graphlayout = { path = "../graphlayout" }

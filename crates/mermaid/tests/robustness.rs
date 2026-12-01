@@ -244,7 +244,9 @@ fn check_geom(g: &Geometry, what: &str, src: &str) {
             Prim::Shape { rect, .. } | Prim::Text { rect, .. } => {
                 rect.x.is_finite() && rect.y.is_finite() && rect.w.is_finite() && rect.h.is_finite()
             }
-            Prim::Path { points, .. } => points.iter().all(|q| q.x.is_finite() && q.y.is_finite()),
+            Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
+                points.iter().all(|q| q.x.is_finite() && q.y.is_finite())
+            }
         };
         assert!(finite, "{what}: non-finite prim {p:?} for\n{src:?}");
     }

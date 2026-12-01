@@ -214,24 +214,7 @@ impl Ctx<'_, '_> {
                 _ => "default".into(),
             })
             .collect();
-        let mut ints: Vec<(u64, String)> = Vec::new();
-        let mut others: Vec<String> = Vec::new();
-        for k in &keys {
-            let is_int = !k.is_empty()
-                && k.len() <= 10
-                && k.bytes().all(|b| b.is_ascii_digit())
-                && (k == "0" || !k.starts_with('0'));
-            if is_int {
-                let n = k.parse::<u64>().unwrap_or(0);
-                if !ints.iter().any(|(_, s)| s == k) {
-                    ints.push((n, k.clone()));
-                }
-            } else if !others.contains(k) {
-                others.push(k.clone());
-            }
-        }
-        ints.sort_by_key(|(n, _)| *n);
-        let order: Vec<String> = ints.into_iter().map(|(_, s)| s).chain(others).collect();
+        let order = crate::value::object_key_order(&keys);
         let colors: Vec<String> = if invert {
             colors.into_iter().rev().collect()
         } else {

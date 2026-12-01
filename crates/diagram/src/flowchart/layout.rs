@@ -62,7 +62,7 @@ impl Block {
                         rect.x += dx;
                         rect.y += dy;
                     }
-                    Prim::Path { points, .. } => {
+                    Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
                         for pt in points {
                             pt.x += dx;
                             pt.y += dy;
@@ -1589,7 +1589,7 @@ fn content_bbox(b: &Block, grid: bool) -> Rect {
     for p in b.bg.iter().chain(&b.nodes).chain(&b.texts) {
         match p {
             Prim::Shape { rect, .. } | Prim::Text { rect, .. } => add(*rect),
-            Prim::Path { .. } => {}
+            Prim::Path { .. } | Prim::Polygon { .. } => {}
         }
     }
     for s in &b.segs {

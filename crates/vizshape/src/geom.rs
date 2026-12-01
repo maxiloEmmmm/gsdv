@@ -470,13 +470,26 @@ pub enum Prim {
         /// 角色。
         role: Role,
     },
+    /// 闭合多边形（G6 `hull` 插件的轮廓）：按 `paint` 填充与描边，`fill` 为 `None` 时不填充。
+    /// 顶点按顺序首尾相连（至少三个），可以是凹的；字符格后端只给内部的格子铺底色。
+    Polygon {
+        /// 顶点。
+        points: Vec<Point>,
+        /// 填充与描边。
+        paint: Paint,
+        /// 角色。
+        role: Role,
+    },
 }
 
 impl Prim {
     /// 角色。
     pub fn role(&self) -> Role {
         match self {
-            Prim::Shape { role, .. } | Prim::Path { role, .. } | Prim::Text { role, .. } => *role,
+            Prim::Shape { role, .. }
+            | Prim::Path { role, .. }
+            | Prim::Text { role, .. }
+            | Prim::Polygon { role, .. } => *role,
         }
     }
 }
@@ -547,7 +560,7 @@ impl Geometry {
                     rect.x += dx;
                     rect.y += dy;
                 }
-                Prim::Path { points, .. } => {
+                Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
                     for pt in points {
                         pt.x += dx;
                         pt.y += dy;

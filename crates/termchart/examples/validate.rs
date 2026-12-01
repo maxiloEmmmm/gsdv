@@ -11,6 +11,9 @@
 //! 缺省 16 行；宽度取 `--width`，缺省 80 列），渲染不出任何图元时给出警告。
 //! 有错误时退出码为 1。
 //!
+//! ```` ```mermaid ```` 与 ```` ```g6 ```` 块一起检查：mermaid 解析 + 布局；g6 先按 `crates/g6/schema/options.schema.json`
+//! 校验结构（错误带文件行号），再解析、布局、按宽度渲染。
+//!
 //! 选项：`--render` 打印纯文本预览，`--ansi` 打印彩色预览，`--width N` 预览宽度，`--quiet` 只打印问题。
 //!
 //! 外部文件：```` ```chart file=charts/a.json ```` 与 `"data": {"type": "fetch", "value": "data/a.csv"}`
@@ -187,8 +190,41 @@ fn main() {
         } else {
             Vec::new()
         };
-        if items.is_empty() && mermaid.is_empty() && !options.quiet {
+        // ```g6 块：JSON Schema（`g6::validate::SCHEMA`，错误带块内位置）+ g6 检查（解析 → 布局 → 终端渲染）。
+        let g6_blocks = if file.ends_with(".md") {
+            std::fs::read_to_string(file)
+                .map(|t| check_g6(file, &t, &options))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if items.is_empty() && mermaid.is_empty() && g6_blocks.is_empty() && !options.quiet {
             println!("- {file}: 没有 ```chart 块");
+        }
+        for (label, report, schema) in &g6_blocks {
+            checked += 1;
+            if let Some(e) = &report.error {
+                failed += 1;
+                println!("✗ {label}\n    {e}");
+            } else if !schema.is_empty() || !report.issues.is_empty() {
+                failed += 1;
+                println!("✗ {label}");
+                let problems = schema.iter().chain(report.issues.iter().take(5));
+                for p in problems.chain(report.warnings.iter()) {
+                    println!("    {p}");
+                }
+            } else if !report.warnings.is_empty() {
+                warned += 1;
+                println!("! {label}");
+                for w in &report.warnings {
+                    println!("    {w}");
+                }
+            } else if !options.quiet {
+                println!("✓ {label}");
+            }
+            if let Some(p) = &report.preview {
+                print!("{p}");
+            }
         }
         for r in &mermaid {
             checked += 1;
@@ -249,6 +285,73 @@ fn main() {
     if failed > 0 || (options.strict && warned > 0) {
         std::process::exit(1);
     }
+}
+
+/// 检查 Markdown 里的 ```g6 块：每块（`file=` 按 chart 的引用规则读）先按 JSON Schema 校验（位置换算成文件行号），
+/// 再交给 `g6::validate::check_source`。返回（标签, g6 报告, schema 问题）。
+///
+/// 示例：块里 `"layout": {"type": "forcee"}` -> schema 问题 `line 7:13 · $.layout.type: …`。
+fn check_g6(
+    file: &str,
+    text: &str,
+    options: &Options,
+) -> Vec<(String, g6::validate::BlockReport, Vec<String>)> {
+    let origin = termchart::source::Origin::for_cli(std::path::Path::new(file));
+    let preview = if options.ansi {
+        2
+    } else {
+        options.render as u8
+    };
+    let schema: serde_json::Value =
+        serde_json::from_str(g6::validate::SCHEMA).expect("g6 schema 是合法 JSON");
+    let validator = jsonschema::validator_for(&schema).expect("g6 schema 能编译");
+    g6::validate::g6_blocks(text)
+        .into_iter()
+        .map(|b| {
+            let label = format!("{file}:{} (g6)", b.line);
+            let resolved = termchart::source::resolve_file_block(&b.source, &b.info, Some(&origin));
+            let (source, fence, name) = match resolved {
+                None => (b.source.clone(), b.line, None),
+                Some(r) => match r.result {
+                    Ok(src) => (src, 0, termchart::source::fence_attrs(&b.info).file),
+                    Err(e) => {
+                        let mut report = g6::validate::check_source("", b.line, 1, 0);
+                        report.error = Some(e);
+                        return (label, report, Vec::new());
+                    }
+                },
+            };
+            let mut report =
+                g6::validate::check_source(&source, fence, options.width as usize, preview);
+            report.line = b.line;
+            let prefix = |s: String| match &name {
+                Some(n) => format!("{n}: {s}"),
+                None => s,
+            };
+            let problems: Vec<String> = match serde_json::from_str::<serde_json::Value>(&source) {
+                Ok(value) => validator
+                    .iter_errors(&value)
+                    .map(|e| {
+                        let pointer = e.instance_path().to_string();
+                        let at = g6::locate::locate(&source, &pointer)
+                            .map(|(l, c)| format!("line {}:{c} · ", l + fence))
+                            .unwrap_or_default();
+                        let mut message = e.to_string();
+                        if message.chars().count() > 240 {
+                            message = format!("{}…", message.chars().take(240).collect::<String>());
+                        }
+                        prefix(format!("{at}{}: {message}", specs::json_path(&pointer)))
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            if let Some(e) = report.error.take() {
+                report.error = Some(prefix(e));
+            }
+            report.warnings = report.warnings.into_iter().map(prefix).collect();
+            (label, report, problems)
+        })
+        .collect()
 }
 
 enum Outcome {

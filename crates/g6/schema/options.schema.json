@@ -1,0 +1,627 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gsdv.local/g6/options.schema.json",
+  "title": "G6 v5 options (gsdv ```g6 blocks)",
+  "description": "The G6 v5 options object that a ```g6 Markdown block holds. Callbacks are {\"expr\": \"...\"} expressions (the termchart expression language: d is the element datum, i its index). Lists only what gsdv draws; see docs/g6-design.md and assets/skills/gsdv-chart/g6.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "node": {
+      "$ref": "#/$defs/nodeOptions"
+    },
+    "edge": {
+      "$ref": "#/$defs/edgeOptions"
+    },
+    "combo": {
+      "$ref": "#/$defs/comboOptions"
+    },
+    "layout": {
+      "description": "One layout object, or an array run in order (force-family steps start from the previous result).",
+      "if": {
+        "type": "array"
+      },
+      "then": {
+        "items": {
+          "$ref": "#/$defs/layout"
+        },
+        "maxItems": 8
+      },
+      "else": {
+        "$ref": "#/$defs/layout"
+      }
+    },
+    "behaviors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/behavior"
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/plugin"
+      }
+    },
+    "transforms": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transform"
+      }
+    },
+    "theme": {
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "background": {
+      "type": "string"
+    },
+    "width": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "height": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "padding": {
+      "$ref": "#/$defs/sides"
+    },
+    "autoFit": {},
+    "container": {},
+    "renderer": {},
+    "devicePixelRatio": {},
+    "cursor": {},
+    "autoResize": {},
+    "zoom": {},
+    "zoomRange": {},
+    "x": {},
+    "y": {},
+    "rotation": {},
+    "optimize": {},
+    "animation": {},
+    "id": {},
+    "className": {}
+  },
+  "$defs": {
+    "expr": {
+      "type": "object",
+      "required": [
+        "expr"
+      ],
+      "properties": {
+        "expr": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sides": {
+      "oneOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 1,
+          "maxItems": 4
+        }
+      ]
+    },
+    "style": {
+      "description": "Element style keys (fill, stroke, lineWidth, size, labelText, labelPlacement, ...); any value may be an {\"expr\"} callback.",
+      "oneOf": [
+        {
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/expr"
+        }
+      ]
+    },
+    "palette": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "group",
+                "value"
+              ]
+            },
+            "field": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/expr"
+                }
+              ]
+            },
+            "color": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "invert": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "states": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "nodeType": {
+      "enum": [
+        "circle",
+        "rect",
+        "ellipse",
+        "diamond",
+        "triangle",
+        "star",
+        "hexagon",
+        "donut",
+        "image",
+        "html"
+      ]
+    },
+    "edgeType": {
+      "enum": [
+        "line",
+        "polyline",
+        "cubic",
+        "cubic-horizontal",
+        "cubic-vertical",
+        "quadratic",
+        "cubic-radial"
+      ]
+    },
+    "comboType": {
+      "enum": [
+        "circle",
+        "rect"
+      ]
+    },
+    "nodeOptions": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/nodeType"
+            },
+            {
+              "$ref": "#/$defs/expr"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "state": {
+          "$ref": "#/$defs/states"
+        },
+        "palette": {
+          "$ref": "#/$defs/palette"
+        },
+        "animation": {}
+      },
+      "additionalProperties": false
+    },
+    "edgeOptions": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/edgeType"
+            },
+            {
+              "$ref": "#/$defs/expr"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "state": {
+          "$ref": "#/$defs/states"
+        },
+        "palette": {
+          "$ref": "#/$defs/palette"
+        },
+        "animation": {}
+      },
+      "additionalProperties": false
+    },
+    "comboOptions": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/comboType"
+            },
+            {
+              "$ref": "#/$defs/expr"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "state": {
+          "$ref": "#/$defs/states"
+        },
+        "animation": {}
+      },
+      "additionalProperties": false
+    },
+    "id": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "$ref": "#/$defs/nodeType"
+        },
+        "data": {
+          "type": "object"
+        },
+        "style": {
+          "type": "object"
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "combo": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "children": {
+          "type": "array"
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": [
+        "source",
+        "target"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "$ref": "#/$defs/id"
+        },
+        "target": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "$ref": "#/$defs/edgeType"
+        },
+        "data": {
+          "type": "object"
+        },
+        "style": {
+          "type": "object"
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "combo": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "$ref": "#/$defs/comboType"
+        },
+        "data": {
+          "type": "object"
+        },
+        "style": {
+          "type": "object"
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "combo": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "data": {
+      "description": "Graph data ({nodes, edges, combos}) or a tree ({id, children: [...]}, expanded like G6 treeToGraphData).",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edge"
+          }
+        },
+        "combos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/combo"
+          }
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "children": {
+          "type": "array"
+        }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "grid",
+            "circular",
+            "concentric",
+            "radial",
+            "dagre",
+            "antv-dagre",
+            "force",
+            "gforce",
+            "d3-force",
+            "d3-force-3d",
+            "fruchterman",
+            "fruchterman-gpu",
+            "force-atlas2",
+            "mds",
+            "combo-combined",
+            "compact-box",
+            "dendrogram",
+            "indented",
+            "mindmap",
+            "fishbone",
+            "snake"
+          ]
+        }
+      }
+    },
+    "behaviorType": {
+      "enum": [
+        "drag-canvas",
+        "zoom-canvas",
+        "scroll-canvas",
+        "drag-element",
+        "drag-element-force",
+        "click-select",
+        "hover-activate",
+        "collapse-expand",
+        "focus-element",
+        "brush-select",
+        "lasso-select"
+      ]
+    },
+    "behavior": {
+      "if": {
+        "type": "string"
+      },
+      "then": {
+        "$ref": "#/$defs/behaviorType"
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/$defs/behaviorType"
+          },
+          "enable": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "pluginType": {
+      "enum": [
+        "title",
+        "legend",
+        "hull",
+        "minimap",
+        "tooltip",
+        "grid-line",
+        "watermark"
+      ]
+    },
+    "plugin": {
+      "if": {
+        "type": "string"
+      },
+      "then": {
+        "$ref": "#/$defs/pluginType"
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/$defs/pluginType"
+          },
+          "enable": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "align": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ]
+          },
+          "nodeField": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/expr"
+              }
+            ]
+          },
+          "edgeField": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/expr"
+              }
+            ]
+          },
+          "comboField": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/expr"
+              }
+            ]
+          },
+          "position": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "corner": {
+            "enum": [
+              "rounded",
+              "smooth",
+              "sharp"
+            ]
+          },
+          "padding": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "transform": {
+      "if": {
+        "type": "string"
+      },
+      "then": {
+        "const": "place-radial-labels"
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "place-radial-labels"
+          },
+          "offset": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  }
+}

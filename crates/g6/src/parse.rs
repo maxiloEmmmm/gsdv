@@ -37,9 +37,6 @@ const SILENT: &[&str] = &[
     "className",
 ];
 
-/// 顶层选项里交互 / 插件类、不画的键（给一条提示）。
-const INTERACTIVE: &[&str] = &["behaviors", "plugins", "transforms"];
-
 /// `transforms` 里的 `place-radial-labels`（字符串或 `{type, offset}`）→ (偏移 px（G6 默认 5，限在 ±1000）,
 /// 是否还有别的变换)；没有它时 `None`。
 ///
@@ -66,6 +63,11 @@ fn radial_labels(v: &Value) -> Option<(f64, bool)> {
     Some((offset, rest))
 }
 
+/// 选项键写进 JSON 指针（RFC 6901：`~` → `~0`，`/` → `~1`）。示例：`a/b` -> `a~1b`。
+pub(crate) fn pointer_key(k: &str) -> String {
+    k.replace('~', "~0").replace('/', "~1")
+}
+
 /// 用默认上限解析。示例：见 crate 文档。
 pub fn parse(src: &str) -> Result<Parsed, Error> {
     parse_with(src, &Limits::default())
@@ -83,6 +85,8 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
 pub struct Overrides {
     /// combo / 树节点的折叠覆盖。
     pub collapsed: HashMap<String, bool>,
+    /// options 没写 `theme` 时用暗色主题（宿主的界面是深色：终端、深色模式的 GUI）；写了时以 options 为准。
+    pub default_dark: bool,
 }
 
 /// 带交互覆盖解析：折叠的 combo 画成节点；折叠的树节点（数据 `style.collapsed` 或覆盖）的后代不画。
@@ -100,8 +104,14 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
             ),
         ));
     }
-    let root: Value = serde_json::from_str(src)
-        .map_err(|e| Error::at(e.line(), e.column(), format!("invalid JSON: {e}")))?;
+    let root: Value = serde_json::from_str(src).map_err(|e| {
+        // serde 的说明末尾自带 "at line L column C"；位置已经在诊断的行列里，去掉重复的。
+        let text = e.to_string();
+        let message = text
+            .rsplit_once(" at line ")
+            .map_or(text.as_str(), |(m, _)| m);
+        Error::at(e.line(), e.column(), format!("invalid JSON: {message}"))
+    })?;
     let Value::Object(top) = &root else {
         return Err(Error::at(1, 1, "G6 options must be a JSON object"));
     };
@@ -125,24 +135,57 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
             continue;
         }
         // `transforms` 里只有 `place-radial-labels` 是静态可画的（见 [`radial_labels`]），其余才警告。
-        if k == "transforms" && radial_labels(&top[k]).is_some_and(|(_, rest)| !rest) {
-            continue;
-        }
-        if INTERACTIVE.contains(&k.as_str()) {
-            warnings.push(
-                WarningKind::Ignored,
-                format!("`{k}` (interaction / plugins) is not part of the static render; ignored"),
-            );
+        if k == "transforms" {
+            if radial_labels(&top[k]).is_none_or(|(_, rest)| rest) {
+                warnings.push(
+                    WarningKind::Ignored,
+                    "`transforms` other than `place-radial-labels` are not supported; ignored",
+                );
+            }
+        } else if k == "behaviors" || k == "plugins" {
+            // 交互式宿主（gsdv 的预览、终端）支持的行为与插件不警告，只报不支持的项（[`crate::interaction`]）。
+            if !top[k].is_array() {
+                warnings.push(
+                    WarningKind::Unknown,
+                    format!("`{k}` must be an array; ignored"),
+                );
+            }
         } else {
-            warnings.push(
+            warnings.push_at(
                 WarningKind::Unknown,
+                format!("/{}", pointer_key(k)),
                 format!("unknown option `{k}`; ignored"),
             );
+        }
+    }
+    // 不支持的行为 / 插件：指向列表里的那一项。
+    let unsupported = crate::interaction::of(top).unsupported;
+    for (list, what) in [("behaviors", "behavior"), ("plugins", "plugin")] {
+        let Some(Value::Array(items)) = top.get(list) else {
+            continue;
+        };
+        for (i, item) in items.iter().enumerate() {
+            let ty = match item {
+                Value::String(s) => Some(s.as_str()),
+                Value::Object(o) => o.get("type").and_then(Value::as_str),
+                _ => None,
+            };
+            if let Some(ty) = ty {
+                let name = format!("{what} `{ty}`");
+                if unsupported.contains(&name) {
+                    warnings.push_at(
+                        WarningKind::Ignored,
+                        format!("/{list}/{i}"),
+                        format!("{name} is not supported; ignored"),
+                    );
+                }
+            }
         }
     }
     let theme = match top.get("theme") {
         Some(Value::String(t)) if t == "dark" => &DARK,
         Some(Value::String(t)) if t == "light" => &LIGHT,
+        None | Some(Value::Null) if overrides.default_dark => &DARK,
         None | Some(Value::Null) => &LIGHT,
         Some(other) => {
             warnings.push(
@@ -231,14 +274,17 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
     let mut combo_parts: Vec<ComboParts> = Vec::new();
     for (i, d) in combo_data.iter().enumerate() {
         let Some(cid) = d.get("id").and_then(id) else {
-            ctx.eval
-                .warnings
-                .push(WarningKind::Unknown, "combo without `id`; skipped");
+            ctx.eval.warnings.push_at(
+                WarningKind::Unknown,
+                format!("/data/combos/{i}"),
+                "combo without `id`; skipped",
+            );
             continue;
         };
         if combo_index.contains_key(&cid) {
-            ctx.eval.warnings.push(
+            ctx.eval.warnings.push_at(
                 WarningKind::Unknown,
+                format!("/data/combos/{i}/id"),
                 format!("duplicate combo id `{cid}`; skipped"),
             );
             continue;
@@ -324,15 +370,18 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
         let nid = match d.get("id").and_then(id) {
             Some(n) => n,
             None => {
-                ctx.eval
-                    .warnings
-                    .push(WarningKind::Unknown, "node without `id`; skipped");
+                ctx.eval.warnings.push_at(
+                    WarningKind::Unknown,
+                    format!("/data/nodes/{i}"),
+                    "node without `id`; skipped",
+                );
                 continue;
             }
         };
         if node_index.contains_key(&nid) {
-            ctx.eval.warnings.push(
+            ctx.eval.warnings.push_at(
                 WarningKind::Unknown,
+                format!("/data/nodes/{i}/id"),
                 format!("duplicate node id `{nid}`; skipped"),
             );
             continue;
@@ -470,15 +519,22 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
     for (i, d) in edge_data.iter().enumerate() {
         let (Some(s), Some(t)) = (d.get("source").and_then(id), d.get("target").and_then(id))
         else {
-            ctx.eval.warnings.push(
+            ctx.eval.warnings.push_at(
                 WarningKind::Unknown,
+                format!("/data/edges/{i}"),
                 "edge without source / target; skipped",
             );
             continue;
         };
         let (Some(se), Some(te)) = (resolve(&s), resolve(&t)) else {
-            ctx.eval.warnings.push(
+            let end = if resolve(&s).is_none() {
+                "source"
+            } else {
+                "target"
+            };
+            ctx.eval.warnings.push_at(
                 WarningKind::Unknown,
+                format!("/data/edges/{i}/{end}"),
                 "edge refers to a missing node; skipped",
             );
             continue;
@@ -514,7 +570,7 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
         edge_json.push(d);
     }
 
-    fold_trees(
+    let folded_trees = fold_trees(
         &mut Graph {
             nodes: &mut nodes,
             node_json: &mut node_json,
@@ -554,6 +610,31 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
             l.turn = LabelTurn::Radial { offset };
         }
     }
+    let plugins = crate::plugins::plugins(
+        &mut ctx,
+        top.get("plugins"),
+        &crate::plugins::Elements {
+            nodes: &nodes,
+            node_json: &node_json,
+            node_index: &node_index,
+            edges: &edges,
+            edge_json: &edge_json,
+            combos: &combos,
+            combo_json: &combo_json,
+        },
+    );
+    // 折叠着、可以展开的节点：画成节点的折叠 combo 与折叠的树节点。
+    let folded: Vec<usize> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            folded_trees.contains(&n.id)
+                || combo_index
+                    .get(&n.id)
+                    .is_some_and(|&c| folded_root[c] == Some(c))
+        })
+        .map(|(i, _)| i)
+        .collect();
     let net = Network {
         nodes,
         edges,
@@ -562,11 +643,13 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
         canvas,
         dark: theme.dark,
         background: Some(bg),
+        plugins: Box::new(plugins),
+        folded,
     };
     Ok(Parsed {
         diagram: Diagram::Network(net),
         title: None,
-        warnings: warnings.into_diagnostics(),
+        warnings: warnings.into_diagnostics(src),
         config: Config::default(),
     })
 }
@@ -643,8 +726,14 @@ fn retain_mask<T>(v: &mut Vec<T>, keep: &[bool]) {
 /// 折叠的树节点（数据 `style.collapsed: true` 或覆盖）：沿 `source → target` 的后代不画，连到它们的边也不画
 /// （G6 `collapse-expand` 对树节点的效果；折叠的节点本身照常画）。画成节点的 combo 不算树节点。
 ///
-/// 示例：`a → b → c`、`a` 折叠 -> 节点只剩 `a`，两条边都去掉。
-fn fold_trees(g: &mut Graph<'_, '_>, combo_index: &HashMap<String, usize>, overrides: &Overrides) {
+/// 返回折叠着的树节点 id（宿主据此知道哪些节点双击会展开）。
+///
+/// 示例：`a → b → c`、`a` 折叠 -> 节点只剩 `a`，两条边都去掉，返回 `["a"]`。
+fn fold_trees(
+    g: &mut Graph<'_, '_>,
+    combo_index: &HashMap<String, usize>,
+    overrides: &Overrides,
+) -> Vec<String> {
     let n = g.nodes.len();
     let folded: Vec<usize> = (0..n)
         .filter(|&i| {
@@ -661,8 +750,9 @@ fn fold_trees(g: &mut Graph<'_, '_>, combo_index: &HashMap<String, usize>, overr
         })
         .collect();
     if folded.is_empty() {
-        return;
+        return Vec::new();
     }
+    let folded_ids: Vec<String> = folded.iter().map(|&i| g.nodes[i].id.clone()).collect();
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     for e in g.edges.iter() {
         if let (End::Node(s), End::Node(t)) = (e.source, e.target)
@@ -736,4 +826,5 @@ fn fold_trees(g: &mut Graph<'_, '_>, combo_index: &HashMap<String, usize>, overr
             }
         }
     }
+    folded_ids
 }

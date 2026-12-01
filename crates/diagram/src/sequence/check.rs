@@ -31,7 +31,7 @@ pub fn check_layout(seq: &Sequence, geom: &Geometry) -> Vec<String> {
                     ));
                 }
             }
-            Prim::Path { points, .. } => {
+            Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
                 for pt in points {
                     if !bounds.contains(*pt) {
                         errs.push(format!(

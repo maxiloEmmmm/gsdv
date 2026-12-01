@@ -275,6 +275,31 @@ pub fn text(v: &Value) -> Option<String> {
     }
 }
 
+/// 去重后的键按 JS `Object.keys` 的顺序：整数样的键（`"0"`、`"12"`，不含前导零）先按数值升序，其余按出现顺序。
+///
+/// 示例：`["b", "10", "a", "2", "b"]` -> `["2", "10", "b", "a"]`。
+/// 为什么：G6 用对象收集分组（色板、图例），输出顺序就是 `Object.keys` / `Object.values` 的顺序。
+pub fn object_key_order(keys: &[String]) -> Vec<String> {
+    let mut ints: Vec<(u64, String)> = Vec::new();
+    let mut others: Vec<String> = Vec::new();
+    for k in keys {
+        let is_int = !k.is_empty()
+            && k.len() <= 10
+            && k.bytes().all(|b| b.is_ascii_digit())
+            && (k == "0" || !k.starts_with('0'));
+        if is_int {
+            let n = k.parse::<u64>().unwrap_or(0);
+            if !ints.iter().any(|(_, s)| s == k) {
+                ints.push((n, k.clone()));
+            }
+        } else if !others.contains(k) {
+            others.push(k.clone());
+        }
+    }
+    ints.sort_by_key(|(n, _)| *n);
+    ints.into_iter().map(|(_, s)| s).chain(others).collect()
+}
+
 /// 布尔（JS 真值）。示例：`true` -> true；`0` -> false；`"x"` -> true。
 pub fn truthy(v: &Value) -> bool {
     match v {

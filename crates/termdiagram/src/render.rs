@@ -76,11 +76,12 @@ pub fn grid_size(geom: &Geometry) -> (usize, usize) {
 pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
     let (w, h) = grid_size(geom);
     let mut g = Grid::new(w, h);
-    // 三遍：先所有形状（背景框在前），再线（这样线接到边框上能合并成 `┬`），最后文字。
+    // 四遍：先 hull 轮廓的底色，再所有形状（背景框在前），再线（这样线接到边框上能合并成 `┬`），最后文字。
     let pass = |p: &Prim| match p {
-        Prim::Shape { .. } => 0,
-        Prim::Path { .. } => 1,
-        Prim::Text { .. } => 2,
+        Prim::Polygon { .. } => 0,
+        Prim::Shape { .. } => 1,
+        Prim::Path { .. } => 2,
+        Prim::Text { .. } => 3,
     };
     // 节点标签所在的格子也不画盲文点：文字最后画、会盖住点，但词之间的空格与字旁的半格会留下点，
     // 斜线从标签中间穿过时读不清。
@@ -95,8 +96,14 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
             g.block(r.x, r.y, r.w, r.h);
         }
     }
-    for prim in (0..3).flat_map(|k| geom.prims.iter().filter(move |p| pass(p) == k)) {
+    for prim in (0..4).flat_map(|k| geom.prims.iter().filter(move |p| pass(p) == k)) {
         match prim {
+            Prim::Polygon { points, paint, .. } => {
+                // 终端没有半透明：中心落在多边形里的格子铺填充色（已按画布预混），之后的形状与文字盖在上面。
+                if let Some(fill) = paint.fill.filter(|_| !paint.no_fill) {
+                    tint_polygon(&mut g, points, fill);
+                }
+            }
             Prim::Shape {
                 rect,
                 kind,
@@ -189,6 +196,42 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
         }
     }
     g
+}
+
+/// 给中心落在多边形（奇偶规则）里的格子铺底色。顶点是格坐标；少于三个点不画。
+///
+/// 示例：三角形 `(0,0) (6,0) (0,6)` -> 左上角的若干格 `bg = fill`，右下角不变。
+fn tint_polygon(g: &mut Grid, points: &[Point], fill: Rgb) {
+    if points.len() < 3 {
+        return;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in points {
+        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+    }
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        return;
+    }
+    let (gw, gh) = (g.width() as i64, g.height() as i64);
+    let (cx0, cy0) = ((x0.floor() as i64).max(0), (y0.floor() as i64).max(0));
+    let (cx1, cy1) = ((x1.ceil() as i64).min(gw), (y1.ceil() as i64).min(gh));
+    let n = points.len();
+    for y in cy0..cy1 {
+        let py = y as f64 + 0.5;
+        for x in cx0..cx1 {
+            let px = x as f64 + 0.5;
+            let mut inside = false;
+            for i in 0..n {
+                let (a, b) = (points[i], points[(i + n - 1) % n]);
+                if (a.y > py) != (b.y > py) && px < (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x {
+                    inside = !inside;
+                }
+            }
+            if inside {
+                g.tint(x, y, 1, 1, fill);
+            }
+        }
+    }
 }
 
 /// 取整后的格子矩形。

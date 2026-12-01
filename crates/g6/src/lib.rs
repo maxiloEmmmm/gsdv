@@ -22,15 +22,21 @@ mod force;
 mod interaction;
 mod layout;
 mod limits;
+pub mod locate;
 mod node;
 mod parse;
+mod plugins;
 mod style;
 mod theme;
 mod tree;
 mod tree_data;
+#[cfg(feature = "validate")]
+pub mod validate;
 mod value;
 mod warn;
 
-pub use interaction::{GridLine, Interaction, Plugins, interaction};
+pub use interaction::{
+    GridLine, Interaction, Plugins, collapsible_trees, interaction, migrate, toggle_collapse,
+};
 pub use limits::Limits;
 pub use parse::{Overrides, parse, parse_state, parse_with};

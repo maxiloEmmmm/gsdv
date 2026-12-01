@@ -46,12 +46,26 @@ let text = term.render(100)?.grid.to_plain();
   （drag-canvas、zoom-canvas、scroll-canvas、drag-element[-force]、click-select（`multiple`、`trigger`、`degree`、
   `unselectedState`）、hover-activate（`degree`、`inactiveState`）、collapse-expand（`trigger`）、focus-element、
   brush-select / lasso-select（`trigger`、`mode: union`））与插件（minimap、tooltip、legend、grid-line、watermark），
-  其余列为不支持。`g6::parse_state(src, limits, &Overrides)` 带交互式折叠覆盖解析：combo 折叠 / 展开，树节点
-  （数据 `style.collapsed` 或覆盖）折叠时后代不画、节点上标 `+后代数`。画家一侧见 `eguidiagram::graph_view`、
-  `termdiagram::interact`。
+  其余列为不支持（`parse` 的警告指向列表里的那一项）。`g6::parse_state(src, limits, &Overrides)` 带交互式折叠覆盖解析：combo 折叠 / 展开，树节点
+  （数据 `style.collapsed` 或覆盖）折叠时后代不画、节点上标 `+后代数`；`Network::folded` 是折叠着的节点，
+  `g6::toggle_collapse(net, elem, &mut overrides)` 是宿主处理 `ToggleCollapse` 的规则，`g6::collapsible_trees` 判断
+  树节点能不能折。画家一侧见 `eguidiagram::graph_view`、`termdiagram::interact`。
+- 静态插件（P5，画进几何，GUI / GPU / 终端都有）：`title`（主副标题、`align`）、`legend`（`nodeField` /
+  `edgeField` / `comboField` 字段或返回字段名的表达式，分类按 JS `Object.values` 顺序，颜色取元素合并后的填充 /
+  描边；没写字段时用这类元素色板的 `field`；`position`、`titleText`、`itemLabelFontSize`、`itemMarkerSize`）、
+  `hull`（成员凸包向外扩 `padding` + 成员半边长，`corner: rounded | sharp`（`smooth` 按圆角），颜色按不透明度预混，
+  `labelText` / `labelBackgroundFill`）。几何里是 `Role::Title` / `Role::Decoration`，轮廓是 `Prim::Polygon`。
 
 不支持的选项给警告（去重计数）并降级，不 panic。上限：`g6::Limits`（4 MiB、5000 节点、10000 边、500 combo、
 嵌套 24 层、标签 1000 字符、200 万次表达式求值），节点尺寸 ≤ 1000px，图的边长 ≤ 1e6px。
+
+## 校验（feature `validate`，默认开）
+
+`g6::validate::check_markdown_with` / `check_source`：Markdown 里 ```` ```g6 ```` 块的解析 → 终端排版 → 布局自检
+（通用部分在 `diagram::validate`，与 mermaid 共用），gsdv 的 `chart-check` 用它。警告带块内位置（`g6::locate`：
+JSON 指针 → 行列）：不认识的顶层选项与样式键、不支持的行为 / 插件、缺 id、边连到不存在的节点、不支持的布局。
+`schema/options.schema.json`（`g6::validate::SCHEMA`）是 gsdv 支持范围的 JSON Schema，termchart 的 `validate`
+示例用它做结构检查；`tests/schema.rs` 保证 schema 里的类型名解析器都认识。
 
 ## 工具与验证
 

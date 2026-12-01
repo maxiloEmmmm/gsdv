@@ -245,6 +245,8 @@ pub fn decorate(out: &mut Grid, offset: (i64, i64), geom: &Geometry, state: &Sta
                     }
                 }
             }
+            // hull 是装饰，没有元素号（上面已跳过），这里只为穷尽。
+            Prim::Polygon { .. } => {}
             Prim::Path { points, .. } => {
                 for wnd in points.windows(2) {
                     let (a, b) = (wnd[0], wnd[1]);

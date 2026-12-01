@@ -57,13 +57,13 @@ const MAX_EXTENT: f64 = 1.0e6;
 
 /// 像素 → 输出单位。
 #[derive(Debug, Clone, Copy)]
-struct Units {
+pub(super) struct Units {
     /// 字符格输出（坐标取整、框线画在外接矩形上）。
-    cells: bool,
+    pub(super) cells: bool,
     /// 横向比例。
-    sx: f64,
+    pub(super) sx: f64,
     /// 纵向比例。
-    sy: f64,
+    pub(super) sy: f64,
 }
 
 impl Units {
@@ -72,7 +72,7 @@ impl Units {
         Point::new(p.x * self.sx, p.y * self.sy)
     }
     /// 字符格时取整到格子边界。示例：`(1.4, 2.6, 3.2, 1.0)` -> `(1, 3, 3, 1)`。
-    fn snap(&self, r: Rect) -> Rect {
+    pub(super) fn snap(&self, r: Rect) -> Rect {
         if self.cells {
             Rect::new(
                 r.x.round(),
@@ -87,17 +87,17 @@ impl Units {
 }
 
 /// 一个标签的测量结果。
-struct Measured {
+pub(super) struct Measured {
     /// 文字。
-    label: Label,
+    pub(super) label: Label,
     /// 字体。
-    font: Font,
+    pub(super) font: Font,
     /// 尺寸（输出单位）。
-    size: (f64, f64),
+    pub(super) size: (f64, f64),
 }
 
 /// 测量标签（输出单位）；空文字返回 `None`。示例：`"node-1"`、字符格 -> 6×1。
-fn measure(l: &NetLabel, metrics: &dyn Metrics, u: Units) -> Option<Measured> {
+pub(super) fn measure(l: &NetLabel, metrics: &dyn Metrics, u: Units) -> Option<Measured> {
     let mut label = Label::plain(&l.text);
     if label.is_empty() {
         return None;
@@ -478,7 +478,18 @@ fn build(
             _ => *r,
         })
         .collect();
-    let mut prims: Vec<Prim> = Vec::new();
+    // 轮廓（hull 插件）在所有元素下面。
+    // 成员的范围按"节点框 ∪ 标签"算（G6 按元素的渲染框，含标签）。
+    let member_rects: Vec<Rect> = node_rects
+        .iter()
+        .zip(&node_label_turned)
+        .map(|(r, l)| match l {
+            Some((l, a)) => r.union(&turned_bounds(*l, *a)),
+            None => *r,
+        })
+        .collect();
+    let mut prims: Vec<Prim> =
+        super::plugins::hull_prims(&net.plugins, &node_rects, &member_rects, metrics, u);
     let mut texts: Vec<Prim> = Vec::new();
 
     // 4. combo：由内向外按成员（节点框、节点标签、子 combo 框与其标签）求框。
@@ -845,7 +856,7 @@ fn build(
     }
     prims.extend(texts);
 
-    // 7. 平移到留白之后，总尺寸。
+    // 7. 标题与图例摆在内容四周；再平移到留白之后，总尺寸。
     let mut geom = Geometry {
         prims,
         curve: Curve::Linear,
@@ -853,6 +864,10 @@ fn build(
         theme: Some(if net.dark { "g6-dark" } else { "g6" }.to_string()),
         ..Geometry::default()
     };
+    if let Some(content) = bounds(&geom) {
+        let frame = super::plugins::frame_prims(&net.plugins, content, metrics, u);
+        geom.prims.extend(frame);
+    }
     let bounds = bounds(&geom);
     let [pt, pr, pb, pl] = if u.cells {
         [0.0, 1.0, 0.0, 1.0]
@@ -1150,7 +1165,7 @@ fn bounds(g: &Geometry) -> Option<Rect> {
             Prim::Shape { rect, .. } => add(*rect),
             // 转过的标签按转后的外接矩形算。
             Prim::Text { rect, angle, .. } => add(turned_bounds(*rect, *angle)),
-            Prim::Path { points, .. } => {
+            Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
                 for q in points {
                     add(Rect::new(q.x, q.y, 0.0, 0.0));
                 }

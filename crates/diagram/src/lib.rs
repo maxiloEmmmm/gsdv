@@ -19,6 +19,7 @@ pub mod config;
 pub mod diag;
 pub mod flowchart;
 pub use vizshape::geom;
+pub mod markdown;
 pub mod metrics;
 pub mod network;
 pub mod sequence;
@@ -28,6 +29,8 @@ pub mod egui;
 #[cfg(feature = "term")]
 pub mod term;
 pub mod text;
+#[cfg(feature = "term")]
+pub mod validate;
 
 use diag::{Diagnostic, Error, Limits};
 use geom::Geometry;

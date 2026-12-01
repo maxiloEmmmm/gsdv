@@ -94,6 +94,15 @@ impl GraphView {
         }
     }
 
+    /// 换入宿主持有的交互状态（宿主经自己的事件队列合并状态、绘制前交给控件）；与当前不同时修订号加一，
+    /// GPU 状态随后重建。示例：`set_state(app_state.clone())` 连续两帧相同 -> 只在第一帧变。
+    pub fn set_state(&mut self, state: State) {
+        if self.state != state {
+            self.state = state;
+            self.rev += 1;
+        }
+    }
+
     /// 应用一个动作（宿主也可以直接喂动作，例如脚本）。示例：`apply(&Action::Select(..))` -> 修订号加一。
     pub fn apply(&mut self, a: &Action) -> bool {
         let changed = self.state.apply(a);
@@ -181,6 +190,8 @@ pub fn show_graph(
     // 节点-边图没有时序图的表头：关掉冻结表头，省掉每帧扫一遍图元找参与者。
     let opts = Options {
         frozen_header: false,
+        // Tab / Shift+Tab 在节点间移键盘光标（不切换 egui 焦点）。
+        lock_tab: true,
         ..*opts
     };
     let response = show_with(ui, geom, style, &mut gv.browse, &opts, &mut content);

@@ -202,9 +202,34 @@ pub fn shapes_into(
                     },
                 );
             }
+            Prim::Polygon { points, paint, .. } => {
+                if points.len() < 3 {
+                    continue;
+                }
+                let pts: Vec<Pos2> = points.iter().map(|p| tf.pt(*p)).collect();
+                if !clip.intersects(Rect::from_points(&pts).expand(4.0)) {
+                    continue;
+                }
+                polygon_prim(out, pts, paint, tf.scale);
+            }
         }
     }
     mark(geom.prims.len(), out.len());
+}
+
+/// 闭合多边形（hull）：先填充（可以是凹的），再沿轮廓描边；线宽随缩放（不小于 0.6 倍）。
+///
+/// 示例：三个点、`fill = 浅蓝`、`stroke = 蓝` -> 一个填充多边形 + 一条闭合线。
+fn polygon_prim(out: &mut Vec<Shape>, pts: Vec<Pos2>, paint: &g::Paint, scale: f32) {
+    if let Some(fill) = paint.fill.filter(|_| !paint.no_fill) {
+        fill_polygon(out, &pts, rgb(fill));
+    }
+    if let Some(stroke) = paint.stroke {
+        let width = paint.stroke_width.unwrap_or(1.0) * scale.max(0.6);
+        if width > 0.0 {
+            out.push(Shape::closed_line(pts, Stroke::new(width, rgb(stroke))));
+        }
+    }
 }
 
 /// 一条边画成什么曲线：单条边的设置优先，否则用整张图的。

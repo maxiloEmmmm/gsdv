@@ -144,8 +144,9 @@ pub fn layout(ctx: &mut Ctx, opt: Option<&Value>, inp: &LayoutInput) -> NetLayou
                 .find(|(n, _)| *n == ty)
                 .map(|(_, f)| *f)
                 .unwrap_or(if inp.has_positions { "preset" } else { "grid" });
-            ctx.eval.warnings.push(
+            ctx.eval.warnings.push_at(
                 WarningKind::Degraded,
+                "/layout".to_string(),
                 format!("layout `{ty}` is not supported yet; drawn with `{fallback}`"),
             );
             let empty = Map::new();

@@ -13,6 +13,7 @@ mod edge;
 mod label;
 mod layout;
 mod orth;
+mod plugins;
 mod port;
 mod shape;
 
@@ -43,6 +44,134 @@ pub struct Network {
     pub dark: bool,
     /// 画布背景色（透明度预混用的底色，宿主可以用它铺背景）。
     pub background: Option<Rgb>,
+    /// 静态可画的插件（G6 `plugins` 里的 `title` / `legend` / `hull`）；装箱：多数图没有插件，模型保持小。
+    pub plugins: Box<NetPlugins>,
+    /// 折叠着的节点（[`Network::nodes`] 的下标）：画成节点的折叠 combo 与收起了子树的树节点，交互式宿主
+    /// 据此让它们可以展开。
+    pub folded: Vec<usize>,
+}
+
+/// 静态可画的插件：标题、图例、轮廓。都是前端算好的纯外观数据（文字、颜色、成员下标），布局只负责摆放；
+/// 几何里它们的角色是 `Role::Title`（标题）与 `Role::Decoration`（图例、轮廓）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NetPlugins {
+    /// 标题（G6 `title` 插件）。
+    pub title: Option<NetTitle>,
+    /// 图例（G6 `legend` 插件）。
+    pub legend: Option<NetLegend>,
+    /// 轮廓（G6 `hull` 插件，可以有多个），按顺序画在所有元素下面。
+    pub hulls: Vec<NetHull>,
+}
+
+/// 水平对齐。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HAlign {
+    /// 左对齐（G6 `title` 默认）。
+    #[default]
+    Left,
+    /// 居中。
+    Center,
+    /// 右对齐。
+    Right,
+}
+
+/// 标题插件：主标题与副标题，画在图的上方。
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetTitle {
+    /// 主标题（粗体）。
+    pub title: NetLabel,
+    /// 副标题。
+    pub subtitle: Option<NetLabel>,
+    /// 对齐（相对整张图的宽度）。
+    pub align: HAlign,
+    /// 主副标题之间的距离（px，G6 `spacing` 默认 8）。
+    pub spacing: f64,
+    /// 标题区与图之间的距离（px，G6 `padding` 的下边加上 `size` 余下的高度）。
+    pub gap: f64,
+}
+
+/// 图例的位置（G6 `position`，相对整张图）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LegendSide {
+    /// 上方（标题之下）。
+    Top,
+    /// 下方（G6 默认 `bottom`）。
+    #[default]
+    Bottom,
+    /// 左侧（竖排）。
+    Left,
+    /// 右侧（竖排）。
+    Right,
+}
+
+/// 图例项的标记。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LegendMarker {
+    /// 节点 / combo：形状（G6 把元素类型映射成图例标记）。
+    Shape(Symbol),
+    /// 边：一小段线。
+    Line,
+}
+
+/// 图例的一项：一个分类。
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegendItem {
+    /// 分类名（元素 `data[字段]` 的值）。
+    pub label: String,
+    /// 颜色（这个分类第一个元素的填充色，边是描边色）。
+    pub color: Rgb,
+    /// 标记。
+    pub marker: LegendMarker,
+}
+
+/// 图例插件：按数据字段分组的分类表。
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetLegend {
+    /// 图例标题（G6 `titleText`，粗体，在分类上面）。
+    pub title: Option<NetLabel>,
+    /// 分类（节点、边、combo 依次，各自按 G6 的顺序）。
+    pub items: Vec<LegendItem>,
+    /// 位置。
+    pub side: LegendSide,
+    /// 文字色。
+    pub text: Rgb,
+    /// 字号（px，G6 `itemLabelFontSize` 默认 16）。
+    pub font_size: f64,
+    /// 标记边长（px，G6 `itemMarkerSize` 默认 16）。
+    pub marker_size: f64,
+    /// 项之间的距离（px，G6 `colPadding` / `rowPadding` 默认 10）。
+    pub spacing: f64,
+}
+
+/// 轮廓的拐角（G6 `corner`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HullCorner {
+    /// 圆角（默认）：凸包向外扩 `padding`，拐角是圆弧。
+    #[default]
+    Rounded,
+    /// 尖角：凸包的边向外平移 `padding`，拐角延长相交。
+    Sharp,
+}
+
+/// 轮廓插件：把一组节点圈起来（凸包向外扩），画在所有元素下面。
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetHull {
+    /// 成员（[`Network::nodes`] 的下标）。
+    pub members: Vec<usize>,
+    /// 填充（已按画布预混的颜色；`None` 不填充）。
+    pub fill: Option<Rgb>,
+    /// 描边（已预混；`None` 不描边）。
+    pub stroke: Option<Rgb>,
+    /// 描边宽（px）。
+    pub stroke_width: f32,
+    /// 成员框之外再留的距离（px，G6 `padding` 默认 10）。
+    pub padding: f64,
+    /// 拐角。
+    pub corner: HullCorner,
+    /// 标签（画在轮廓下方）。
+    pub label: Option<NetLabel>,
+    /// 标签的底色（G6 `labelBackgroundFill`；`None` 没有底）。
+    pub label_bg: Option<Rgb>,
 }
 
 /// 画布选项。

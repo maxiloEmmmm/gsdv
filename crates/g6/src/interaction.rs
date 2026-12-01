@@ -23,7 +23,7 @@ pub struct Plugins {
     pub minimap: bool,
     /// `tooltip`：悬停元素时显示 id 与数据字段。
     pub tooltip: bool,
-    /// `legend`：按节点颜色分组的图例。
+    /// `legend`：按数据字段分组的图例（静态部分由 [`crate::parse`] 画进几何）。
     pub legend: bool,
     /// `grid-line`。
     pub grid_line: Option<GridLine>,
@@ -40,7 +40,7 @@ pub struct Interaction {
     pub has_behaviors: bool,
     /// 插件。
     pub plugins: Plugins,
-    /// 不支持的行为 / 插件（名字）。
+    /// 不支持的行为 / 插件（"behavior `名字`" / "plugin `名字`"）。
     pub unsupported: Vec<String>,
 }
 
@@ -70,10 +70,17 @@ fn modifier(v: Option<&Value>) -> Option<Modifier> {
 /// 示例：`{"behaviors": ["drag-canvas", {"type": "click-select", "multiple": true}]}`
 /// -> `drag_canvas: true`、`click_select: Some(multiple)`、其余关。
 pub fn interaction(src: &str) -> Interaction {
+    match serde_json::from_str::<Value>(src) {
+        Ok(Value::Object(top)) => of(&top),
+        _ => Interaction::default(),
+    }
+}
+
+/// 同 [`interaction`]，输入是已解析的顶层对象（[`crate::parse`] 用它报不支持的项）。
+///
+/// 示例：`{"plugins": ["fisheye"]}` -> `unsupported == ["plugin `fisheye`"]`。
+pub(crate) fn of(top: &serde_json::Map<String, Value>) -> Interaction {
     let mut out = Interaction::default();
-    let Ok(Value::Object(top)) = serde_json::from_str::<Value>(src) else {
-        return out;
-    };
     let b = &mut out.behaviors;
     if let Some(Value::Array(list)) = top.get("behaviors") {
         out.has_behaviors = true;
@@ -133,7 +140,7 @@ pub fn interaction(src: &str) -> Interaction {
                         b.lasso_select = Some(s);
                     }
                 }
-                other => out.unsupported.push(other.to_string()),
+                other => out.unsupported.push(format!("behavior `{other}`")),
             }
         }
     }
@@ -141,6 +148,8 @@ pub fn interaction(src: &str) -> Interaction {
         for (ty, m) in list.iter().filter_map(entry) {
             let get = |k: &str| m.and_then(|m| m.get(k));
             match ty.as_str() {
+                // 静态插件（标题、轮廓）由 [`crate::parse`] 画进几何（`crate::plugins`）。
+                "title" | "hull" => {}
                 "minimap" => out.plugins.minimap = true,
                 "tooltip" => out.plugins.tooltip = true,
                 "legend" => out.plugins.legend = true,
@@ -165,9 +174,63 @@ pub fn interaction(src: &str) -> Interaction {
                         .and_then(Value::as_str)
                         .map(|t| t.chars().take(200).collect());
                 }
-                other => out.unsupported.push(other.to_string()),
+                other => out.unsupported.push(format!("plugin `{other}`")),
             }
         }
     }
     out
+}
+
+/// 宿主处理 `collapse-expand`（`vizcomp::graph::Action::ToggleCollapse`）：按元素在当前模型里的 id 记下折叠覆盖，
+/// 宿主随后用 [`crate::parse_state`] 重新解析、布局。返回是否改了覆盖（边没有折叠）。
+///
+/// 规则：展开着的 combo → 折叠；画成节点的折叠 combo 与收起的树节点（`Network::folded`）→ 展开；
+/// 其余节点（树图里）→ 收起子树。
+///
+/// 示例：`ToggleCollapse(Combo(0))` -> 覆盖 `{combo0: true}`；再对画成节点的它 -> `{combo0: false}`。
+pub fn toggle_collapse(
+    net: &diagram::network::Network,
+    e: vizcomp::graph::Elem,
+    ov: &mut crate::Overrides,
+) -> bool {
+    use vizcomp::graph::Elem;
+    let (id, next) = match e {
+        Elem::Combo(c) => match net.combos.get(c) {
+            Some(c) => (c.id.clone(), true),
+            None => return false,
+        },
+        Elem::Node(i) => match net.nodes.get(i) {
+            Some(n) => (n.id.clone(), !net.folded.contains(&i)),
+            None => return false,
+        },
+        Elem::Edge(_) => return false,
+    };
+    ov.collapsed.insert(id, next);
+    true
+}
+
+/// 树节点可以折叠（树布局族：节点的出边是父子关系）。示例：`compact-box` -> `true`；`force` -> `false`。
+pub fn collapsible_trees(net: &diagram::network::Network) -> bool {
+    net.layout.is_tree()
+}
+
+/// 重新解析（折叠 / 展开）后把交互状态里的元素按 id 换到新模型的下标：节点按节点 id（折叠成节点的 combo
+/// 也按 id 找），combo 按 combo id；边与找不到的丢掉。
+///
+/// 示例：旧模型选中 `Node(3)`（id `b`），折叠后 `b` 是新模型的第 1 个节点 -> `Some(Node(1))`。
+pub fn migrate(
+    old: &diagram::network::Network,
+    new: &diagram::network::Network,
+    e: vizcomp::graph::Elem,
+) -> Option<vizcomp::graph::Elem> {
+    use vizcomp::graph::Elem;
+    let id = match e {
+        Elem::Node(i) => &old.nodes.get(i)?.id,
+        Elem::Combo(c) => &old.combos.get(c)?.id,
+        Elem::Edge(_) => return None,
+    };
+    if let Some(i) = new.nodes.iter().position(|n| &n.id == id) {
+        return Some(Elem::Node(i));
+    }
+    new.combos.iter().position(|c| &c.id == id).map(Elem::Combo)
 }

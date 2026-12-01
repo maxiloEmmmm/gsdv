@@ -1266,7 +1266,7 @@ pub(super) fn layout(
                 x1 = x1.max(rect.right());
                 y1 = y1.max(rect.bottom());
             }
-            Prim::Path { points, .. } => {
+            Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
                 for pt in points {
                     x0 = x0.min(pt.x - cx.hw);
                     x1 = x1.max(pt.x + cx.hw);
