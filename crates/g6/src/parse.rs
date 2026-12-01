@@ -363,8 +363,8 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
                 wrap: None,
             });
         }
-        if n.position.is_none() && folded {
-            // 没有坐标时放在被折叠的节点的平均位置（预设坐标的图里不跑到原点）。
+        if folded {
+            // 与 G6 `getComboPosition` 一致：被折叠的节点有坐标时放在它们的平均位置，否则用 combo 自己的坐标。
             let (mut sx, mut sy, mut k) = (0.0, 0.0, 0.0);
             for (d, f) in node_data.iter().filter_map(|d| {
                 let nid = d.get("id").and_then(id)?;

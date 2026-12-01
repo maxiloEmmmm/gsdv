@@ -242,10 +242,16 @@ impl Layout for D3ForceLayout {
         let fy = axis_vals(&self.y, c.y);
         let fr = axis_vals(&self.radial, 100.0);
         let mut pull = ClusterPull::new(graph);
-        let ticks = iteration_cap(self.ticks(), n);
+        let natural = self.ticks();
+        let ticks = iteration_cap(natural, n);
         let mut alpha = finite(self.alpha);
-        let decay = finite(self.alpha_decay).clamp(0.0, 1.0);
         let target = finite(self.alpha_target);
+        let mut decay = finite(self.alpha_decay).clamp(0.0, 1.0);
+        // 步数被封顶时加快冷却：仍在最后一步降到 alphaMin（模拟退火压缩到更少的步数），而不是停在半热的状态。
+        let min = finite(self.alpha_min).max(1e-9);
+        if ticks < natural && ticks > 0 && target < min && alpha > min {
+            decay = decay.max(1.0 - ((min - target) / (alpha - target)).powf(1.0 / ticks as f64));
+        }
         let keep = 1.0 - finite(self.velocity_decay).clamp(0.0, 1.0);
         for tick in 0..ticks {
             alpha += (target - alpha) * decay;
@@ -275,7 +281,7 @@ impl Layout for D3ForceLayout {
             }
             if let Some(col) = &self.collide {
                 for _ in 0..col.iterations.clamp(1, 50) {
-                    collide(&collide_r, finite(col.strength), &pos, &mut vel, &mut rng);
+                    collide(&collide_r, finite(col.strength), &pos, &mut vel, tick);
                 }
             }
             if let Some((t, s)) = &fx {
@@ -448,8 +454,12 @@ fn many_body(
 
 /// collide 力（d3 `forceCollide`）：按"位置 + 速度"预测的位置找重叠的对，按半径平方的比例推开；不乘 alpha。
 ///
+/// 与 d3 的差别：d3 逐个节点处理、后面的节点看得到前面刚改的速度（顺序相关）；这里每个节点按同一份
+/// "位置 + 速度"快照累加它受的推力（与逐对加减的总量相同），再一起应用——可以分到多个线程上，结果确定。
+/// 重合时的抖动用这一对的散列（两边方向相反）。
+///
 /// 示例：两个半径 5 的节点重合 -> 抖动后向两边推开。
-fn collide(radii: &[f64], strength: f64, pos: &[Point], vel: &mut [Point], rng: &mut Lcg) {
+fn collide(radii: &[f64], strength: f64, pos: &[Point], vel: &mut [Point], tick: usize) {
     let n = pos.len();
     if n < 2 || radii.len() != n {
         return;
@@ -457,42 +467,42 @@ fn collide(radii: &[f64], strength: f64, pos: &[Point], vel: &mut [Point], rng: 
     let xs: Vec<f64> = (0..n).map(|i| pos[i].x + vel[i].x).collect();
     let ys: Vec<f64> = (0..n).map(|i| pos[i].y + vel[i].y).collect();
     let tree = QuadTree::build(&xs, &ys, &[], radii);
-    let mut near = Vec::new();
-    for i in 0..n {
+    let delta = super::par_map(n, |i| {
         let ri = radii[i];
         let ri2 = ri * ri;
-        let (xi, yi) = (pos[i].x + vel[i].x, pos[i].y + vel[i].y);
-        near.clear();
+        let (xi, yi) = (xs[i], ys[i]);
+        let mut d = Point::default();
         tree.near(xi, yi, ri, |j| {
-            if j > i {
-                near.push(j);
+            if j == i {
+                return;
             }
-        });
-        for &j in &near {
             let rj = radii[j];
             let r = ri + rj;
-            let mut x = xi - pos[j].x - vel[j].x;
-            let mut y = yi - pos[j].y - vel[j].y;
+            let mut x = xi - xs[j];
+            let mut y = yi - ys[j];
             let mut l = x * x + y * y;
-            if l < r * r {
-                if x == 0.0 {
-                    x = rng.jiggle();
-                    l += x * x;
-                }
-                if y == 0.0 {
-                    y = rng.jiggle();
-                    l += y * y;
-                }
-                let d = l.sqrt();
-                let k = (r - d) / d * strength;
-                x *= k;
-                y *= k;
-                let rr = rj * rj / (ri2 + rj * rj).max(1e-12);
-                vel[i].x += x * rr;
-                vel[i].y += y * rr;
-                vel[j].x -= x * (1.0 - rr);
-                vel[j].y -= y * (1.0 - rr);
+            if l >= r * r {
+                return;
             }
-        }
+            let (lo, hi, sign) = if i < j { (i, j, 1.0) } else { (j, i, -1.0) };
+            if x == 0.0 {
+                x = super::jiggle(lo * 65_537 + hi, tick, 0) * sign;
+                l += x * x;
+            }
+            if y == 0.0 {
+                y = super::jiggle(lo * 65_537 + hi, tick, 1) * sign;
+                l += y * y;
+            }
+            let dist = l.sqrt();
+            let k = (r - dist) / dist * strength;
+            let share = rj * rj / (ri2 + rj * rj).max(1e-12);
+            d.x += x * k * share;
+            d.y += y * k * share;
+        });
+        d
+    });
+    for (v, d) in vel.iter_mut().zip(delta) {
+        v.x += d.x;
+        v.y += d.y;
     }
 }

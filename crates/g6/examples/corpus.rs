@@ -4,7 +4,7 @@
 //! cd crates/g6 && cargo run --release --example corpus -- ~/.cache/gsdv-work/g6/site [输出目录]
 //! ```
 //!
-//! 输出：每个文件的状态（`ok` / `warn` / `error` / `panic`）、是否 P1 范围（布局类型是后续阶段的算 out-of-scope）、
+//! 输出：每个文件的状态（`ok` / `warn` / `error` / `panic`）、是否在范围内（P1 + P2；布局类型是后续阶段的算 out-of-scope）、
 //! 警告数、两种宽度下是否放得下、耗时；汇总表与最常见的警告。给了输出目录时把 100 / 60 列的文字写到
 //! `<输出>/<名字>.100.txt` / `.60.txt`。
 
@@ -13,16 +13,8 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
-/// 后续阶段的布局（不在 P1 范围）。
+/// 后续阶段的布局（还不在范围内，P1 + P2 之外）。
 const LATER: &[&str] = &[
-    "force",
-    "d3-force",
-    "d3-force-3d",
-    "force-atlas2",
-    "fruchterman",
-    "fruchterman-gpu",
-    "gforce",
-    "mds",
     "random",
     "compact-box",
     "dendrogram",
@@ -30,7 +22,6 @@ const LATER: &[&str] = &[
     "mindmap",
     "fishbone",
     "snake",
-    "combo-combined",
 ];
 
 /// 文件的布局类型（数组取第一个；没有为空）。示例：`{"layout":{"type":"grid"}}` -> `"grid"`。
@@ -123,7 +114,7 @@ fn main() {
         *counts.entry(status).or_default() += 1;
         println!(
             "{name}\t{status}\t{}\t{ly}\t{ms:.1}ms",
-            if later { "later" } else { "P1" }
+            if later { "later" } else { "in" }
         );
     }
     println!("\n== {} files", names.len());

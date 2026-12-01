@@ -54,15 +54,15 @@ impl Param {
     }
 }
 
-/// 迭代次数的计算量预算（`节点数 × 迭代数`）：1000 个节点约 300 次，小图跑满请求的次数。
-pub const WORK_BUDGET: f64 = 3.0e5;
+/// 迭代次数的计算量预算（`节点数 × 迭代数`）：1000 个节点约 200 次，小图跑满请求的次数。
+pub const WORK_BUDGET: f64 = 2.0e5;
 
 /// 最少迭代次数（大图也至少跑这么多，否则还没展开）。
 pub const MIN_ITERATIONS: usize = 60;
 
 /// 按图的大小封顶的迭代次数：`min(请求, max(预算 / 节点数, 最少次数))`。
 ///
-/// 示例：请求 500、100 个节点 -> 500；请求 500、5000 个节点 -> 60。
+/// 示例：请求 500、100 个节点 -> 500；请求 500、5000 个节点 -> 60；请求 500、1000 个节点 -> 200。
 pub fn iteration_cap(requested: usize, n: usize) -> usize {
     let by_size = (WORK_BUDGET / n.max(1) as f64) as usize;
     requested.min(by_size.max(MIN_ITERATIONS))
@@ -72,7 +72,7 @@ pub fn iteration_cap(requested: usize, n: usize) -> usize {
 pub const BARNES_HUT_MIN: usize = 200;
 
 /// 节点多于这个数时，逐节点的斥力分到多个线程上算（每步几十万次相互作用，CPU 密集）。
-pub const PARALLEL_MIN: usize = 400;
+pub const PARALLEL_MIN: usize = 128;
 
 /// 最多用几个线程。
 const MAX_THREADS: usize = 4;

@@ -5,7 +5,7 @@
 //! 指向同类节点中心、大小 `k × clusterGravity` 的力。G6 默认跑满 `maxIteration`（1000）步；这里按图的大小
 //! 封顶，节点多时斥力用 Barnes–Hut。
 
-use super::{BARNES_HUT_MIN, ClusterPull, finish, initial_positions, iteration_cap};
+use super::{ClusterPull, finish, initial_positions, iteration_cap};
 use crate::geom::Point;
 use crate::graph::{Graph, Layout, LayoutError, Positions};
 use crate::grid::pos_or;
@@ -59,6 +59,9 @@ impl Default for FruchtermanLayout {
 /// 速度的除数（@antv/layout `SPEED_DIVISOR`）。
 const SPEED_DIVISOR: f64 = 800.0;
 
+/// 节点多于这个数时斥力用 Barnes–Hut：fruchterman 的逐对斥力没有开方、很便宜，三百个节点以内逐对算更快。
+const EXACT_MAX: usize = 300;
+
 /// Barnes–Hut 的 θ（G6 的 fruchterman 逐对精确计算；大图这里近似，取与 G6 force 相同的精度）。
 const THETA: f64 = 1.0 / 0.9;
 
@@ -101,7 +104,7 @@ impl Layout for FruchtermanLayout {
         for _ in 0..iters {
             disp.iter_mut().for_each(|d| *d = Point::default());
             // 斥力 k² / d（沿连线向外）。
-            if n >= BARNES_HUT_MIN {
+            if n >= EXACT_MAX {
                 let xs: Vec<f64> = pos.iter().map(|p| p.x).collect();
                 let ys: Vec<f64> = pos.iter().map(|p| p.y).collect();
                 let tree = QuadTree::build(&xs, &ys, &[], &[]);

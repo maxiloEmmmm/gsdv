@@ -399,7 +399,7 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
     }
 }
 
-/// 桩的位置名 → 比例（G6 `PORT_MAP`）；数组 `[x, y]` 原样。示例：`"left"` -> `(0, 0.5)`；`[1, 0]` -> `(1, 0)`。
+/// 桩的位置名 → 比例（G6 `PORT_MAP`）；数组 `[x, y]` 原样；没给是左边。示例：`"left"` -> `(0, 0.5)`；`[1, 0]` -> `(1, 0)`。
 fn port_at(v: Option<&Value>) -> (f64, f64) {
     match v {
         Some(Value::Array(a)) => (
@@ -417,7 +417,8 @@ fn port_at(v: Option<&Value>) -> (f64, f64) {
             "right-bottom" | "bottom-right" => (1.0, 1.0),
             _ => (0.5, 0.5),
         },
-        _ => (0.5, 0.5),
+        // 没给位置时在左边（G6 `getPortXY` 的默认 `left`）。
+        _ => (0.0, 0.5),
     }
 }
 
@@ -436,10 +437,15 @@ fn ports(ctx: &Ctx, m: &Map<String, Value>) -> Vec<NetPort> {
         .enumerate()
         .filter_map(|(i, p)| {
             let p = p.as_object()?;
-            let r = p.get("r").and_then(num).unwrap_or(0.0).clamp(0.0, 100.0);
-            if r > 0.0 && !shown {
-                return None;
+            // G6：显示桩时每项都画成小圆（半径 `r`，缺省 `portR`）；不显示时只留没给 `r` 的"简单桩"（一个连接点）。
+            let own = p.get("r").and_then(num).filter(|r| *r > 0.0);
+            let r = match (shown, own) {
+                (true, Some(r)) => r,
+                (true, None) => m.get("portR").and_then(num).unwrap_or(0.0),
+                (false, None) => 0.0,
+                (false, Some(_)) => return None,
             }
+            .clamp(0.0, 100.0);
             // 桩的样式：节点的 port* 默认 < 桩自己的键。
             let mut s = Map::new();
             s.insert(

@@ -113,11 +113,18 @@ impl Structure {
                 _ => None,
             })
             .collect();
+        // 同一个节点的第二个及以后的形状（G6 的连接桩小圆）是附件，不算节点框（参考 SVG 只抽 key 形状）。
+        let mut keyed: std::collections::HashSet<usize> = std::collections::HashSet::new();
         for p in &geom.prims {
             match p {
                 Prim::Shape {
                     rect, kind, role, ..
                 } => {
+                    if let (Role::Node(i), ShapeKind::Node(_)) = (role, kind)
+                        && !keyed.insert(*i)
+                    {
+                        continue;
+                    }
                     if let Some(k) = box_kind(*kind, *role) {
                         // mermaid 的小人类参与者是一个 `<g>`，外接框包括下面的名字：并上同一角色的文字。
                         let mut r = *rect;

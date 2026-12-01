@@ -8,7 +8,7 @@
 //! 种子是内置的 options（可以用 `G6_FUZZ_CORPUS` 再加一个目录下的全部 `.json`）。每个用例对种子做 1～6 次
 //! 确定性的变异：结构变异（把 JSON 里随机一处换成别的类型 / 极端数 / 深嵌套 / 超长字符串，删键，复制数组，
 //! 换元素类型与布局类型，表达式里塞随机记号）与文本变异（截断、插入随机字符）。每个用例：解析、像素布局、
-//! 终端渲染 100 与 60 列。断言：不 panic、单个用例 < 250ms、几何尺寸有限且有界。
+//! 终端渲染 100 与 60 列。断言：不 panic、单个用例 < 500ms（P2 起力导向族在语料里最大的 1086 节点图上每次布局约 115ms，每个用例算两次：GUI 一次、终端一次，再加五档排版）、几何尺寸有限且有界。
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -259,13 +259,13 @@ fn run(src: &str, name: &str) {
     );
     let dt = t0.elapsed();
     // 调试：`G6_FUZZ_DUMP=<目录>` 时把超时的输入写出来，便于用 `render` 示例复现。
-    if dt >= Duration::from_millis(250)
+    if dt >= Duration::from_millis(500)
         && let Some(dir) = std::env::var_os("G6_FUZZ_DUMP")
     {
         let _ = std::fs::write(std::path::Path::new(&dir).join("slow.json"), src);
     }
     assert!(
-        dt < Duration::from_millis(250),
+        dt < Duration::from_millis(500),
         "{name}: took {dt:?} ({} bytes): {}",
         src.len(),
         &src[..src.len().min(300)]

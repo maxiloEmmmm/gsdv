@@ -116,10 +116,12 @@ impl QuadTree {
             start: base as u32,
             end: (base + idx.len()) as u32,
         });
-        let coincident = idx.iter().all(|&i| {
-            self.x[i as usize] == self.x[idx[0] as usize]
-                && self.y[i as usize] == self.y[idx[0] as usize]
-        });
+        // 只在很深时检查"全部重合"（重合的点永远分不开）；浅层的检查是白费的 O(n)。
+        let coincident = depth > 16
+            && idx.iter().all(|&i| {
+                self.x[i as usize] == self.x[idx[0] as usize]
+                    && self.y[i as usize] == self.y[idx[0] as usize]
+            });
         if idx.len() > LEAF_SIZE && depth < MAX_DEPTH && !coincident {
             let (mx, my) = (x0 + size / 2.0, y0 + size / 2.0);
             // 先按 y 分上下，再各自按 x 分左右：象限 0 左上、1 右上、2 左下、3 右下。

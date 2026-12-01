@@ -232,16 +232,14 @@ fn layout_graph(net: &Network, node_px: &[(f64, f64)]) -> Graph {
     }
 }
 
-/// 复用的像素布局按本档的节点框（像素）去重叠：子图由内向外，间距一格。
+/// 按"节点框 + 标签"（像素）去重叠：子图由内向外，间距 `gap`。迭代式布局只按节点尺寸排，
+/// 而 combo 画出来要包住成员的标签、字符格里的框也比像素大：不再推一次，combo 会压住旁边的节点。
 ///
 /// 示例：两个节点在 GUI 尺寸下不重叠、换成字符格后的框（更大）重叠 -> 被推开。
-fn reuse(graph: &Graph, placed: &Positions, u: Units) -> Positions {
+fn settle(graph: &Graph, placed: &Positions, boxes: &[(f64, f64)], gap: f64) -> Positions {
     let mut centers: Vec<graphlayout::Point> = placed.nodes.iter().map(|r| r.center()).collect();
     centers.resize(graph.nodes.len(), graphlayout::Point::default());
-    let boxes: Vec<(f64, f64)> = graph.nodes.iter().map(|n| (n.width, n.height)).collect();
-    // 横竖各留一格：字符格里框线紧挨着读不清。
-    let gap = (1.0 / u.sx).max(1.0 / u.sy) / 2.0;
-    graphlayout::overlap::separate_nested(graph, &mut centers, &boxes, gap);
+    graphlayout::overlap::separate_nested(graph, &mut centers, boxes, gap);
     graphlayout::place::from_centers(graph, &centers)
 }
 
@@ -282,9 +280,33 @@ fn build(
 
     // 2. 布局（像素）：复用给定的像素布局时只按本档的框去重叠。
     let graph = layout_graph(net, &node_px);
+    // 去重叠用的框：节点框，标签在框外时上下各加标签高、宽取两者大的（标签多在下方，对称放大保持中心）。
+    let settle_boxes: Vec<(f64, f64)> = graph
+        .nodes
+        .iter()
+        .zip(&node_labels)
+        .zip(&net.nodes)
+        .map(
+            |((g, m), n)| match (m, n.label.as_ref().map(|l| l.placement)) {
+                (Some(m), Some(p)) if p != Placement::Center => (
+                    g.width.max(m.size.0 / u.sx),
+                    g.height + 2.0 * m.size.1 / u.sy,
+                ),
+                _ => (g.width, g.height),
+            },
+        )
+        .collect();
     let laid = match placed {
-        Some(p) => reuse(&graph, p, u),
-        None => run_layout(net, &graph)?,
+        // 横竖各留一格：字符格里框线紧挨着读不清。
+        Some(p) => settle(&graph, p, &settle_boxes, (1.0 / u.sx).max(1.0 / u.sy) / 2.0),
+        None => {
+            let p = run_layout(net, &graph)?;
+            if net.layout.is_iterative() && !net.combos.is_empty() {
+                settle(&graph, &p, &settle_boxes, 0.0)
+            } else {
+                p
+            }
+        }
     };
     // 预设坐标的平移量：数据里的控制点与节点坐标在同一坐标系，跟着平移。
     let preset_shift = match (&net.layout, net.nodes.first(), laid.nodes.first()) {
@@ -508,8 +530,8 @@ fn build(
         } else {
             Vec::new()
         };
-        // 连接桩（只在 GUI；字符格里桩太小，端点仍裁到节点框上）。
-        let (sgeom, tgeom) = if u.cells {
+        // 连接桩（只在 GUI；字符格里桩太小，端点仍裁到节点框上）。自环不用桩：环要绕着节点画。
+        let (sgeom, tgeom) = if u.cells || e.source == e.target {
             (sgeom, tgeom)
         } else {
             let sp = super::port::geom(

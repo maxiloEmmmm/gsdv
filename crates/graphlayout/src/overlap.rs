@@ -39,66 +39,86 @@ pub fn separate(
         return true;
     }
     let is_pinned = |i: usize| pinned.get(i).copied().unwrap_or(false);
+    // 格子边长取中位的框：大框（combo、长标签）跨多个格子登记。只取最大的框时，几个大框会让所有点挤进
+    // 同一个格子，退化成 O(n²)。
+    let mut dims: Vec<f64> = sz.iter().map(|&(w, h)| w.max(h)).collect();
+    dims.sort_by(f64::total_cmp);
+    let cell = cell.min(dims[n / 2] + gap).max(1e-6);
+    // 一个框（四周各加半个间距）覆盖的格子范围，太大的框最多登记 64×64 个格子。
+    let range = |c: Point, (w, h): (f64, f64)| {
+        let k = |v: f64| (v / cell).floor().clamp(-1.0e15, 1.0e15) as i64;
+        let (x0, x1) = (k(c.x - w / 2.0 - gap / 2.0), k(c.x + w / 2.0 + gap / 2.0));
+        let (y0, y1) = (k(c.y - h / 2.0 - gap / 2.0), k(c.y + h / 2.0 + gap / 2.0));
+        (x0, x1.min(x0 + 63), y0, y1.min(y0 + 63))
+    };
     let mut moves = vec![Point::default(); n];
+    let mut ranges = vec![(0i64, 0i64, 0i64, 0i64); n];
     for _ in 0..rounds {
         let mut grid: HashMap<(i64, i64), Vec<u32>> = HashMap::with_capacity(n);
-        let key = |p: Point| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
         for (i, c) in centers[..n].iter().enumerate() {
-            grid.entry(key(*c)).or_default().push(i as u32);
+            let r = range(*c, sz[i]);
+            ranges[i] = r;
+            for gx in r.0..=r.1 {
+                for gy in r.2..=r.3 {
+                    grid.entry((gx, gy)).or_default().push(i as u32);
+                }
+            }
         }
         moves.iter_mut().for_each(|m| *m = Point::default());
         let mut any = false;
-        for i in 0..n {
-            let (gx, gy) = key(centers[i]);
-            for ox in -1..=1 {
-                for oy in -1..=1 {
-                    let Some(bucket) = grid.get(&(gx + ox, gy + oy)) else {
+        // 格子按键排序后遍历：HashMap 的顺序不确定，攒位移的加法顺序要确定。
+        let mut keys: Vec<(i64, i64)> = grid.keys().copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let bucket = &grid[&key];
+            for (a, &i) in bucket.iter().enumerate() {
+                let i = i as usize;
+                for &j in &bucket[a + 1..] {
+                    let j = j as usize;
+                    let (ri, rj) = (ranges[i], ranges[j]);
+                    // 同一对可能在几个格子里相遇：只在两者范围交集的左上角那个格子里算一次。
+                    if (ri.0.max(rj.0), ri.2.max(rj.2)) != key {
                         continue;
-                    };
-                    for &j in bucket {
-                        let j = j as usize;
-                        if j <= i {
-                            continue;
-                        }
-                        let (a, b) = (centers[i], centers[j]);
-                        let (mut dx, mut dy) = (b.x - a.x, b.y - a.y);
-                        let sx = (sz[i].0 + sz[j].0) / 2.0 + gap;
-                        let sy = (sz[i].1 + sz[j].1) / 2.0 + gap;
-                        if dx.abs() >= sx || dy.abs() >= sy {
-                            continue;
-                        }
-                        any = true;
-                        if dx == 0.0 && dy == 0.0 {
-                            // 完全重合：按下标给一个确定的方向（黄金角），不同的对散向不同方向。
-                            let t = (i * 31 + j) as f64 * 2.399_963;
-                            (dx, dy) = (t.cos() * 1e-6, t.sin() * 1e-6);
-                        }
-                        let len = (dx * dx + dy * dy).sqrt();
-                        let (ux, uy) = (dx / len, dy / len);
-                        // 沿连线移动 t 后在 x 或 y 方向分开，取两者中较小的。
-                        let tx = if ux.abs() > 1e-12 {
-                            (sx - dx.abs()) / ux.abs()
-                        } else {
-                            f64::INFINITY
-                        };
-                        let ty = if uy.abs() > 1e-12 {
-                            (sy - dy.abs()) / uy.abs()
-                        } else {
-                            f64::INFINITY
-                        };
-                        let t = tx.min(ty).min(sx.max(sy) * 2.0);
-                        let (pi, pj) = (is_pinned(i), is_pinned(j));
-                        let (wi, wj) = match (pi, pj) {
-                            (true, true) => continue,
-                            (true, false) => (0.0, 1.0),
-                            (false, true) => (1.0, 0.0),
-                            (false, false) => (0.5, 0.5),
-                        };
-                        moves[i].x -= ux * t * wi;
-                        moves[i].y -= uy * t * wi;
-                        moves[j].x += ux * t * wj;
-                        moves[j].y += uy * t * wj;
                     }
+                    let (i, j) = (i.min(j), i.max(j));
+                    let (a, b) = (centers[i], centers[j]);
+                    let (mut dx, mut dy) = (b.x - a.x, b.y - a.y);
+                    let sx = (sz[i].0 + sz[j].0) / 2.0 + gap;
+                    let sy = (sz[i].1 + sz[j].1) / 2.0 + gap;
+                    if dx.abs() >= sx || dy.abs() >= sy {
+                        continue;
+                    }
+                    any = true;
+                    if dx == 0.0 && dy == 0.0 {
+                        // 完全重合：按下标给一个确定的方向（黄金角），不同的对散向不同方向。
+                        let t = (i * 31 + j) as f64 * 2.399_963;
+                        (dx, dy) = (t.cos() * 1e-6, t.sin() * 1e-6);
+                    }
+                    let len = (dx * dx + dy * dy).sqrt();
+                    let (ux, uy) = (dx / len, dy / len);
+                    // 沿连线移动 t 后在 x 或 y 方向分开，取两者中较小的。
+                    let tx = if ux.abs() > 1e-12 {
+                        (sx - dx.abs()) / ux.abs()
+                    } else {
+                        f64::INFINITY
+                    };
+                    let ty = if uy.abs() > 1e-12 {
+                        (sy - dy.abs()) / uy.abs()
+                    } else {
+                        f64::INFINITY
+                    };
+                    let t = tx.min(ty).min(sx.max(sy) * 2.0);
+                    let (pi, pj) = (is_pinned(i), is_pinned(j));
+                    let (wi, wj) = match (pi, pj) {
+                        (true, true) => continue,
+                        (true, false) => (0.0, 1.0),
+                        (false, true) => (1.0, 0.0),
+                        (false, false) => (0.5, 0.5),
+                    };
+                    moves[i].x -= ux * t * wi;
+                    moves[i].y -= uy * t * wi;
+                    moves[j].x += ux * t * wj;
+                    moves[j].y += uy * t * wj;
                 }
             }
         }
