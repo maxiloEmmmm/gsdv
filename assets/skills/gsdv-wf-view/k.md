@@ -15,7 +15,9 @@
 
 - 阶段证据：`progress CHANGE TEXT --plan P`。静默保存，不唤醒任何人，恢复时从这里接续。
 - 交付：`result CHANGE TEXT --plan P --evidence CHECKLIST`。清单每项一行，`- [x]` 表示已验证，`- [ ]` 表示未验证。全部打勾且只有你一个 K 时，gsdv 把它放进集成 worktree 后直接送 N 验收。
-- gsdv 在 `result` 时提交你的 worktree，把这个变更放进集成 worktree 供用户试用；用户验收后才写进共享目录。冲突会退回给你：worktree 里已合入最新共享状态和其他待验变更，解决冲突标记后再次 `result`。
+- gsdv 在 `result` 时提交你的 worktree，把这个变更放进集成 worktree 供用户试用；用户验收后才写进共享目录。worktree 里只会合入共享目录的快照（用户验收过的内容），不会合入别的待验变更，所以你的补丁只有你为这个变更做的改动。
+- 和共享目录冲突时退回给你：worktree 里已合入最新共享快照，解决冲突标记后再次 `result`。只和别的待验变更改了同一处时不退回：你的结果等那个变更验收或退回后再进集成目录，期间不用做什么。
+- 同一个变更进入新 plan（amend、退回）时，gsdv 把最新共享快照合入你的 worktree，你的改动保留，共享目录新加的文件（例如项目根 Makefile）随之出现。
 
 ```sh
 "$GSDV_BIN" nmk result c7 '删除接口和迁移完成；InUse 时返回错误' --plan 0 --evidence '- [x] cargo test store:: 通过
@@ -44,7 +46,11 @@
 
 ## 独占资源
 
-gsdv 不分配桌面、虚拟桌面、设备这类独占资源。项目根 Makefile 提供 `lease-acquire` / `lease-hold` / `lease-release`（协议见 gsdv 的 docs/lease-protocol.md）时，就用它们：`lease-acquire KIND=…` 会阻塞到拿到为止，拿到后 `lease-hold LEASE=…` 以后台任务方式运行，用完 `lease-release LEASE=…`。
+在真实桌面或虚拟桌面上跑 GUI 或 E2E 时，必须持有对应的租约。只用辅助功能定向、开独立窗口的场景也算：别人的场景随时会抢焦点、全屏或弹系统面板，证据因此失真。gsdv 不分配这些资源。
+
+- 项目的测试入口自己会申请租约时，直接用测试入口。
+- 否则用项目根 Makefile 的 `lease-acquire` / `lease-hold` / `lease-release`（协议见 gsdv 的 docs/lease-protocol.md）。`lease-acquire KIND=…` 阻塞排队直到拿到，这段等待就是协议要的公平排队；`NOWAIT=1` 会跳过排队。拿到后，用你会话自己的后台任务机制运行 `lease-hold LEASE=…`，它随你的会话一起结束；同一条 shell 命令里的 `&` 会随那个 shell 退出而释放租约。用完立即 `lease-release LEASE=…`。
+- 一次只拿当前场景要的那一种。
 
 ## 环境故障
 
