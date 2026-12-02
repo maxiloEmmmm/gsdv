@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 
 /// Calls of `show` allowed per agent turn before gsdv rejects polling.
 const SHOW_LIMIT: u32 = 3;
+/// Rejection of a development dispatch that names no K (D9).
+const DEVELOPMENT_NEEDS_TARGET: &str = "development dispatch needs --to K or --new: pick the K from the K portrait in the submit digest (`gsdv nmk show --workers CHANGE` rebuilds it)";
 
 impl GsdvGuiApp {
     /// Apply a command and answer its caller at once; delivery is asynchronous by design.
@@ -31,6 +33,16 @@ impl GsdvGuiApp {
         request: Request,
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
+        // The K portrait is built in the background; its reply follows from NmkProfiled.
+        if let Command::Show {
+            change_id: Some(change),
+            workers: true,
+        } = &request.command
+        {
+            let change = change.clone();
+            self.nmk_show_workers(&request, &change, reply);
+            return;
+        }
         // Every command except reads and provider signals is journaled with its outcome.
         let journal = (!matches!(
             request.command,
@@ -93,7 +105,7 @@ impl GsdvGuiApp {
                 self.nmk_claude_activity(&req.workspace, actor, busy);
                 Ok(json!({}))
             }
-            Command::Show { change_id } => {
+            Command::Show { change_id, .. } => {
                 self.nmk_count_show(index, actor)?;
                 self.nmk_show(index, actor, change_id.as_deref())
             }
@@ -135,11 +147,12 @@ impl GsdvGuiApp {
                 text,
                 plan,
                 to,
+                new,
                 label,
                 provider,
             } => {
-                let worker =
-                    self.nmk_resolve_worker(index, actor, &change_id, to, label, provider)?;
+                let worker = self
+                    .nmk_resolve_worker(index, actor, &change_id, plan, to, new, label, provider)?;
                 self.nmk_assign(index, actor, &change_id, &worker, text, Some(plan))
             }
             Command::Review {
@@ -248,7 +261,7 @@ impl GsdvGuiApp {
     }
 
     /// Count `show` calls in the current turn, e.g. the 4th call -> rejected with a nudge.
-    fn nmk_count_show(&mut self, index: usize, actor: &str) -> Result<(), String> {
+    pub(super) fn nmk_count_show(&mut self, index: usize, actor: &str) -> Result<(), String> {
         let path = self.workspaces[index].path.clone();
         let Some(live) = self.nmk_live_mut(&path, actor) else {
             return Ok(());
@@ -283,7 +296,7 @@ impl GsdvGuiApp {
     }
 
     /// Open a change for the caller's own node and route it, e.g. smoke -> auto-dispatched K;
-    /// development (step N only) -> wake M.
+    /// development (step N only) -> wake M with the K portrait once it is built.
     fn nmk_submit(&mut self, index: usize, actor: &str, kind: NmkTaskKind, text: &str) -> Reply {
         let source = self
             .nmk_requirements(index)
@@ -314,18 +327,19 @@ impl GsdvGuiApp {
             response["manager"] = json!(manager);
             return Ok(response);
         }
-        self.nmk_notify(
+        // M picks the K for development; the submit reaches it together with the portrait.
+        let submit = format!(
+            "submit {change_id} {kind} plan 0 from {actor}; node={}; document={}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan 0 --to K` or `--new`.",
+            source.path,
+            source.document.display()
+        );
+        self.nmk_profile_request(
             index,
-            &manager,
-            None,
-            MailEntry::new(
-                Some((&change_id, 0)),
-                format!(
-                    "submit {change_id} {kind} plan 0 from {actor}; node={}; document={}\n{text}",
-                    source.path,
-                    source.document.display()
-                ),
-            ),
+            &change_id,
+            super::app_nmk_profile::ProfileFor::Submit {
+                manager: manager.clone(),
+                text: submit,
+            },
         );
         Ok(json!({"change_id": change_id, "manager": manager, "source_n": actor}))
     }
@@ -368,26 +382,37 @@ impl GsdvGuiApp {
         Ok(json!({"change_id":change_id, "plan":plan, "amended":amended}))
     }
 
-    /// Pick or create the K for a dispatch, e.g. no --to -> the last K on the same leaf.
+    /// Pick or create the K for a dispatch: `--to K`, `--new`, or (smoke / research only) gsdv's
+    /// pick. Example: development without --to / --new -> rejected; smoke -> the last K on the leaf.
+    #[allow(clippy::too_many_arguments)]
     fn nmk_resolve_worker(
         &mut self,
         index: usize,
         manager: &str,
         change_id: &str,
+        plan: u64,
         to: Option<String>,
+        new: bool,
         label: Option<String>,
         provider: Option<AgentKind>,
     ) -> Result<String, String> {
         let state = &mut self.workspaces[index].nmk;
-        if !state.managers.contains_key(manager)
-            || state
-                .changes
-                .get(change_id)
-                .is_none_or(|c| c.manager != manager)
-        {
+        let Some(change) = state
+            .changes
+            .get(change_id)
+            .filter(|c| state.managers.contains_key(manager) && c.manager == manager)
+        else {
             return Err("Only the change's manager may dispatch it".into());
+        };
+        let development = change.kind == NmkTaskKind::Development;
+        // A stale plan must not leave a new K behind.
+        if new && change.plan_round() != plan {
+            return Err("Read the current document and pass its plan to dispatch".into());
         }
         let worker = match to {
+            Some(_) if new => return Err("--to and --new exclude each other".into()),
+            None if new => state.create_worker(manager, label.as_deref().unwrap_or(""))?,
+            None if development => return Err(DEVELOPMENT_NEEDS_TARGET.into()),
             Some(worker) => {
                 if state
                     .workers

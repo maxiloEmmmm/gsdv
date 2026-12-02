@@ -68,12 +68,20 @@ pub(super) struct WorkspaceNodes {
     /// The agent that paused the workspace with `halt`, kept until its turn ends or the
     /// deadline passes so its command result is recorded, e.g. ("m1", now + 60 s).
     pub(super) halting: Option<(String, Instant)>,
+    /// Development submits whose K portrait is being built, as (manager, change); the
+    /// manager's digest waits for it, e.g. ("m1", "c84").
+    pub(super) profiling: BTreeSet<(String, String)>,
 }
 
 impl WorkspaceNodes {
     /// Whether a K must not run yet because its tree is preparing or queued, e.g. k4 queued -> true.
     pub(super) fn awaiting_tree(&self, id: &str) -> bool {
         self.worktree_pending.contains(id) || self.worktree_queue.iter().any(|queued| queued == id)
+    }
+
+    /// Whether an M's digest waits for a K portrait, e.g. m1 while c84's portrait builds -> true.
+    pub(super) fn awaiting_profile(&self, id: &str) -> bool {
+        self.profiling.iter().any(|(manager, _)| manager == id)
     }
 }
 

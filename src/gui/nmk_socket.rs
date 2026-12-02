@@ -49,6 +49,9 @@ pub(crate) enum Command {
         /// Narrow the view to one change, e.g. c4.
         #[serde(default)]
         change_id: Option<String>,
+        /// M: the K portrait of this change instead of the change itself (`--workers`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workers: bool,
     },
     /// K or M: stop the whole workspace because the shared environment failed.
     Halt {
@@ -97,7 +100,8 @@ pub(crate) enum Command {
         /// The answer.
         text: String,
     },
-    /// M: assign work to a K. Without `to`, gsdv picks the K deterministically.
+    /// M: assign work to a K. Development names the K (`to`) or asks for a new one (`new`);
+    /// other kinds without either let gsdv pick the K deterministically.
     Dispatch {
         /// Change to work on.
         change_id: String,
@@ -105,9 +109,12 @@ pub(crate) enum Command {
         text: String,
         /// Plan read from the digest; a stale plan is rejected.
         plan: u64,
-        /// Explicit worker, or `None` for gsdv's pick.
+        /// Explicit worker, or `None` for `new` or gsdv's pick.
         #[serde(default)]
         to: Option<String>,
+        /// Create a new worker for this assignment (`--new`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new: bool,
         /// Card name for the worker, e.g. "search smoke".
         #[serde(default)]
         label: Option<String>,
@@ -220,6 +227,7 @@ pub(crate) type Reply = std::result::Result<Value, String>;
 const HELP: &str = "\
 Any role:
   gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
+  gsdv nmk show --workers CHANGE               M: K portrait of CHANGE (counts as a show)
 N (requirement):
   gsdv nmk submit development|smoke|research TEXT   development: step N only
   gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
@@ -228,7 +236,8 @@ N (requirement):
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
 M (manager):
-  gsdv nmk dispatch CHANGE TEXT --plan PLAN [--to K] [--label NAME] [--provider codex|claude]
+  gsdv nmk dispatch CHANGE TEXT --plan PLAN (--to K | --new) [--label NAME] [--provider codex|claude]
+                                               development needs --to or --new; smoke/research may omit both
   gsdv nmk review CHANGE SUMMARY --plan PLAN
   gsdv nmk escalate CHANGE QUESTION
   gsdv nmk answer QUESTION TEXT
@@ -290,6 +299,27 @@ fn flags<'a>(
     Ok(out)
 }
 
+/// Dispatch switch that asks for a new worker.
+const NEW_FLAG: &str = "--new";
+
+/// Take a value-less switch out of `--flag value` pairs, e.g. ["--new","--plan","2"] ->
+/// (true, ["--plan","2"]). Only flag positions count, so `--label --new` stays a label.
+fn switch<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
+    let mut found = false;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == name {
+            found = true;
+            index += 1;
+            continue;
+        }
+        rest.extend(args[index..].iter().take(2));
+        index += 2;
+    }
+    (found, rest)
+}
+
 /// Read a required `--plan`, e.g. {"--plan": "2"} -> 2.
 fn plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<u64> {
     flags
@@ -313,9 +343,17 @@ fn parse(args: &[&str]) -> Result<Command> {
             session_id: std::env::var("CODEX_THREAD_ID").context("missing Codex thread id")?,
             inbox: None,
         },
-        ["show"] => Command::Show { change_id: None },
+        ["show"] => Command::Show {
+            change_id: None,
+            workers: false,
+        },
+        ["show", "--workers", change] => Command::Show {
+            change_id: Some(text(change)),
+            workers: true,
+        },
         ["show", change] => Command::Show {
             change_id: Some(text(change)),
+            workers: false,
         },
         ["halt", reason] => Command::Halt {
             reason: text(reason),
@@ -347,12 +385,17 @@ fn parse(args: &[&str]) -> Result<Command> {
             text: text(body),
         },
         ["dispatch", change, body, rest @ ..] => {
-            let flags = flags(rest, &["--plan", "--to", "--label", "--provider"])?;
+            let (new, rest) = switch(rest, NEW_FLAG);
+            let flags = flags(
+                &rest,
+                &["--plan", "--to", "--label", "--provider", NEW_FLAG],
+            )?;
             Command::Dispatch {
                 change_id: text(change),
                 text: text(body),
                 plan: plan(&flags)?,
                 to: flags.get("--to").map(|v| text(v)),
+                new,
                 label: flags.get("--label").map(|v| text(v)),
                 provider: flags.get("--provider").map(|v| v.parse()).transpose()?,
             }

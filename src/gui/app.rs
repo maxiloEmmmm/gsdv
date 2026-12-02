@@ -79,6 +79,8 @@ mod app_nmk_guard;
 mod app_nmk_integration;
 #[path = "app_nmk_mailbox.rs"]
 mod app_nmk_mailbox;
+#[path = "app_nmk_profile.rs"]
+mod app_nmk_profile;
 #[path = "app_nmk_queue.rs"]
 mod app_nmk_queue;
 #[path = "app_nmk_repair.rs"]
@@ -1901,6 +1903,14 @@ enum AppEvent {
         PathBuf,
         app_nmk_integration::LaneJob,
         app_nmk_integration::LaneDone,
+    ),
+    /// A K portrait finished in the background (change, who asked, time taken, result).
+    NmkProfiled(
+        PathBuf,
+        String,
+        app_nmk_profile::ProfileFor,
+        Duration,
+        app_nmk_profile::ProfileDone,
     ),
     /// The startup checks of a workspace's NMK trees finished.
     NmkTreesRepaired(PathBuf, app_nmk_repair::StartupChecked),

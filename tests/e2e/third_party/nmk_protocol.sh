@@ -22,6 +22,9 @@
 # reaches only running descendants; old `--node` changes move to their step's N once.
 # Round eight (inside the same separate gsdv): M reports a defect in another step to that
 # step's N, which gets it once on opening, submits its own fix and answers M.
+# Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
+# (Ks of the step first, in-flight overlaps, paths named in the step body); development
+# dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -288,8 +291,15 @@ def round7(tmp, binary)
   change = submitted.fetch('change_id')
   abort "development source #{submitted}" unless submitted['source_n'] == keyboard
   m1 = identity('m1')
-  received('m1', "submit #{change} development plan 0 from #{keyboard}")
-  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0').fetch('worker_id')
+  first = received('m1', "submit #{change} development plan 0 from #{keyboard}")
+  abort "submit digest lacks the K portrait: #{first}" unless first.include?("K 画像（#{change} · step Keyboard") &&
+                                                             first.include?('- 还没有 K') && first.include?('--to K` or `--new`')
+  # Round 9: development names its K (D9); --to and --new exclude each other.
+  rejected(m1, 'needs --to K or --new', 'dispatch', change, 'Implement the shortcuts', '--plan', '0')
+  rejected(m1, 'exclude each other', 'dispatch', change, 'x', '--plan', '0', '--new', '--to', 'k1')
+  rejected(m1, 'pass its plan', 'dispatch', change, 'x', '--plan', '7', '--new')
+  abort "a refused dispatch created a K: #{registry['workers']}" unless registry.fetch('workers', {}).empty?
+  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0', '--new').fetch('worker_id')
   k = identity(worker)
   received(worker, 'Implement the shortcuts')
   File.write(File.join(registry.dig('worktrees', worker, 'path'), 'keys.txt'), "keys\n")
@@ -298,6 +308,9 @@ def round7(tmp, binary)
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
   abort "task smoke #{smoke}" unless smoke['source_n'] == task_n
+  # Smoke is still dispatched by gsdv itself, without an M turn or a portrait.
+  abort "smoke was not dispatched directly: #{smoke}" unless smoke['worker_id']
+  abort 'smoke reached M' if digests('m1').any? { |d| d.include?("submit #{smoke['change_id']}") }
   until_true('task smoke not saved') { registry.dig('changes', smoke.fetch('change_id'), 'source_n') == task_n }
   puts 'PASS round 7: development only from a step N and its delivery returns there; --node is refused'
 
@@ -358,6 +371,48 @@ def round7(tmp, binary)
   sleep 1
   abort 'the report was delivered twice' unless count(mouse, "report #{report_id}") == 1
   puts 'PASS round 8: the step N gets the report once, submits its own fix and the answer reaches M'
+
+  # Round 9: the K portrait. The keyboard step body names src/keys/; seven new Ks work on the
+  # mouse fix, k2 touching keys.txt (the keyboard change's file) and k3 a file under src/keys/.
+  # A second keyboard submit reaches M with a portrait: k1 (did this step) first, then k2 and
+  # k3 by overlap, at most six K rows plus a count, both in-flight overlaps listed, context
+  # and case status unknown until batches 3 and 2.
+  FileUtils.mkdir_p(File.join(@workspace, 'src', 'keys'))
+  File.write(File.join(@workspace, 'src', 'keys', 'map.rs'), "// keys\n")
+  File.write(desktop + '/t001.task-navigation.md',
+             "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
+  fix_workers = 7.times.map { |i| cli(m1, 'dispatch', fix, "Fix part #{i}", '--plan', '0', '--new').fetch('worker_id') }
+  abort "new Ks #{fix_workers}" unless fix_workers == %w[k2 k3 k4 k5 k6 k7 k8]
+  tree_of = lambda do |id|
+    until_true("#{id} tree not on #{fix}") { registry.dig('worktrees', id).then { |t| t['path'] if t && t['change'] == fix } }
+  end
+  File.write(File.join(tree_of.('k2'), 'keys.txt'), "k2 keys\n")
+  FileUtils.mkdir_p(File.join(tree_of.('k3'), 'src', 'keys'))
+  File.write(File.join(tree_of.('k3'), 'src', 'keys', 'wheel.rs'), "// wheel\n")
+  followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
+  digest = received('m1', "submit #{followup} development plan 0")
+  portrait = digest[digest.index("K 画像（#{followup}")..]
+  rows = portrait.lines.select { |line| line.start_with?('- k') }
+  abort "portrait rows not bounded: #{portrait}" unless rows.size == 6 && portrait.include?('- 另有 2 个 K 未列出')
+  abort "k1 (this step) not first: #{portrait}" unless rows[0].start_with?('- k1 ') && rows[0].include?("本 step：#{change}")
+  abort "overlap order: #{portrait}" unless rows[1].start_with?('- k2 ') && rows[1].include?('相关：keys.txt 1') &&
+                                            rows[2].start_with?('- k3 ') && rows[2].include?('相关：src/keys/ 1')
+  abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
+  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：未知') && rows[1].include?('worktree：落后')
+  conflicts = portrait[portrait.index('在途冲突：')..]
+  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2 k3）：keys.txt 1 · src/keys/ 1") &&
+                                                  conflicts.include?("- #{change}（k1）：keys.txt 1")
+  abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：未知') && portrait.include?('（仅供参考）')
+  row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
+  abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
+  # show --workers rebuilds the same portrait for the change's M only, and counts as a show.
+  rebuilt = cli(m1, 'show', '--workers', followup)
+  abort "show --workers #{rebuilt}" unless rebuilt['text'].start_with?("K 画像（#{followup}") &&
+                                         rebuilt.dig('profile', 'rows').map { |r| r['id'] }.first(3) == %w[k1 k2 k3] &&
+                                         rebuilt.dig('profile', 'hidden') == 2
+  rejected(kb, "for the change's manager", 'show', '--workers', followup)
+  cli(m1, 'dispatch', followup, 'Follow-up on the keyboard work', '--plan', '0', '--to', 'k1')
+  puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
 
   # The move runs once: an old-style change added afterwards stays where it is.
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
@@ -564,7 +619,7 @@ begin
 
   # 4. Dispatch creates k2 (k1 is busy) in its own worktree; await turns a lone evidence result
   # into an M wake instead of the automatic review.
-  dispatched = cli(m1, 'dispatch', c2, 'Implement feature A', '--plan', '0')
+  dispatched = cli(m1, 'dispatch', c2, 'Implement feature A', '--plan', '0', '--new')
   abort "dispatch reused a busy K: #{dispatched}" unless dispatched.fetch('worker_id') == 'k2'
   k2 = identity('k2')
   tree = until_true('k2 worktree not saved') { registry.dig('worktrees', 'k2', 'path') }
@@ -759,7 +814,7 @@ begin
   # trees, so a batch of four dispatches gets one tree now and the rest queue in order.
   c5 = cli(n, 'submit', 'development', 'Feature B').fetch('change_id')
   c6 = cli(n, 'submit', 'development', 'Feature C').fetch('change_id')
-  workers = %w[one two three four].map { |part| cli(m1, 'dispatch', c5, "Part #{part}", '--plan', '0').fetch('worker_id') }
+  workers = %w[one two three four].map { |part| cli(m1, 'dispatch', c5, "Part #{part}", '--plan', '0', '--new').fetch('worker_id') }
   abort "batch did not create new Ks: #{workers}" unless workers == %w[k3 k4 k5 k6]
   k3 = identity('k3')
   k3_tree = until_true('k3 worktree not saved') { registry.dig('worktrees', 'k3', 'path') }

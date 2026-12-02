@@ -76,6 +76,8 @@ pub(crate) enum NmkEvent {
     SourceMoved,
     /// M told another step's N about a defect found while working on one of its changes.
     Report,
+    /// A K portrait for a development change was built (change, ms, rows).
+    Profile,
 }
 
 impl NmkEvent {
@@ -115,6 +117,7 @@ impl NmkEvent {
             Self::Notify => "notify",
             Self::SourceMoved => "source_moved",
             Self::Report => "report",
+            Self::Profile => "profile",
         }
     }
 }

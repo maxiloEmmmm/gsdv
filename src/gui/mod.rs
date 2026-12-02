@@ -32,6 +32,8 @@ mod nmk_model;
 mod nmk_native_delivery;
 mod nmk_own_work;
 mod nmk_procs;
+mod nmk_profile;
+mod nmk_profile_facts;
 mod nmk_repair;
 mod nmk_scheduler;
 pub(crate) mod nmk_socket;
