@@ -200,7 +200,8 @@ def round7(tmp, binary)
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(spec + '/r001.root.md', "# Requirements\n")
   File.write(desktop + '/root.md', "# Desktop\n")
-  File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n## [ ]bbbbbb Mouse\n")
+  # A `###` checkbox heading in a step body is body text, never a node of its own.
+  File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
   File.write(server + '/root.md', "# Server\n")
   File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
   git(@workspace, 'init', '-q')
@@ -211,6 +212,7 @@ def round7(tmp, binary)
   task_n = "#{project_n}-t001"
   keyboard = "#{task_n}-aaaaaa"
   mouse = "#{task_n}-bbbbbb"
+  nested = "#{task_n}-dddddd"
   server_n = "#{repo_n}-p002"
   # The old ledger: the project N submitted c1 (pending review, an open and an answered
   # question) and c2 (accepted) for steps with `--node`, and c3 for the task (not a step).
@@ -219,9 +221,13 @@ def round7(tmp, binary)
   nmk = {enabled: false, managers: {m1: 'M1'},
          changes: {c1: legacy.(keyboard, 'development', pending),
                    c2: legacy.(mouse, 'development', [{round: 1, summary: 'Mouse done', results: {}, status: 'accepted'}]),
-                   c3: legacy.(task_n, 'smoke', pending)},
+                   c3: legacy.(task_n, 'smoke', pending),
+                   # An older gsdv projected `###` headings as nodes: c9 and a session of that N
+                   # remain in the ledger and are ignored on loading.
+                   c9: legacy.(nil, 'development', pending).merge(source_n: nested)},
          decisions: {d1: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Which shortcut opens search?', answer: nil},
-                     d2: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Old question', answer: 'Settled'}}}
+                     d2: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Old question', answer: 'Settled'}},
+         sessions: {nested => {codex: SecureRandom.uuid}}}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -267,6 +273,8 @@ def round7(tmp, binary)
   abort "project N still lists c1: #{view['changes'].keys}" unless view['changes'].keys.sort == %w[c2 c3]
   abort "project N still has d1: #{view['pending_decisions']}" unless view['pending_decisions'].empty?
   abort "nodes lack kinds: #{view['nodes']}" unless view['nodes'].map { |n| n['kind'] }.sort == %w[project step step task]
+  abort "a ### heading became a node: #{view['nodes']}" if view['nodes'].any? { |n| n['id'] == nested }
+  abort "the ignored c9 changed: #{registry.dig('changes', 'c9')}" unless registry.dig('changes', 'c9', 'source_n') == nested
   puts 'PASS round 7: old --node changes and their open questions moved to the step N, which gets them on opening'
 
   # Development comes only from a step's N, for its own step; the delivery returns there.

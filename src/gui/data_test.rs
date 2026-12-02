@@ -1018,38 +1018,47 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     }
     let mut loaded = load_initial_gui_data(AgentKind::Codex);
     let requirements = nmk_requirements(&load_workflow_tree(&workspace).unwrap());
-    let parent = requirements.iter().find(|n| n.label == "Review").unwrap();
-    let nested = requirements.iter().find(|n| n.label == "Check").unwrap();
-    assert_eq!(requirements.len(), 5);
-    assert!(parent.has_children);
-    assert_eq!(nested.parent.as_ref(), Some(&parent.id));
+    // A step has no child steps: `###` headings in its body are text, not nodes.
+    let step = requirements.iter().find(|n| n.label == "Review").unwrap();
+    assert_eq!(requirements.len(), 4);
+    assert!(!step.has_children);
+    assert!(
+        requirements
+            .iter()
+            .all(|n| n.label != "Check" && n.label != "Example")
+    );
     let state = &mut loaded.workspaces[0].nmk;
-    assert_eq!(state.manager_for(&nested.id), "m1");
+    assert_eq!(state.manager_for(&step.id), "m1");
     // Development comes only from a step's N; the task's N is refused.
     let task_node = requirements
         .iter()
         .find(|n| n.kind == crate::gui::data::WorkflowAgentTargetKind::Task)
         .unwrap();
+    assert_eq!(step.parent.as_ref(), Some(&task_node.id));
     assert!(
         state
             .submit_change(task_node, NmkTaskKind::Development, "Implement")
             .is_err()
     );
     let manager = state.create_manager("Second").unwrap();
-    state.assign_manager(&nested.id, &manager).unwrap();
+    state.assign_manager(&step.id, &manager).unwrap();
     let change = state
-        .submit_change(nested, NmkTaskKind::Development, "Implement")
+        .submit_change(step, NmkTaskKind::Development, "Implement")
         .unwrap();
     let worker = state.create_worker(&manager, "Worker").unwrap();
     assert!(state.dispatch("m1", &change, &worker, None).is_err());
     state.dispatch(&manager, &change, &worker, None).unwrap();
-    state.assign_manager(&nested.id, "m1").unwrap();
+    state.assign_manager(&step.id, "m1").unwrap();
     let decision = state.ask(&manager, &change, "Choose a route").unwrap();
-    assert!(state.answer(&parent.id, &decision, "Wrong origin").is_err());
-    state.answer(&nested.id, &decision, "Proceed").unwrap();
-    state.set_session(&nested.id, AgentKind::Codex, "codex-thread".to_owned());
-    state.set_session(&nested.id, AgentKind::Claude, "claude-session".to_owned());
-    state.set_provider(&nested.id, AgentKind::Claude);
+    assert!(
+        state
+            .answer(&task_node.id, &decision, "Wrong origin")
+            .is_err()
+    );
+    state.answer(&step.id, &decision, "Proceed").unwrap();
+    state.set_session(&step.id, AgentKind::Codex, "codex-thread".to_owned());
+    state.set_session(&step.id, AgentKind::Claude, "claude-session".to_owned());
+    state.set_provider(&step.id, AgentKind::Claude);
     state.enabled = true;
     save_workspace_store(
         &loaded.workspaces,
@@ -1062,27 +1071,27 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     let restored = load_initial_gui_data(AgentKind::Codex);
     let state = &restored.workspaces[0].nmk;
     assert!(state.enabled);
-    assert_eq!(state.decisions[&decision].source_n, nested.id);
+    assert_eq!(state.decisions[&decision].source_n, step.id);
     assert_eq!(state.decisions[&decision].manager, manager);
     assert_eq!(
         state.decisions[&decision].answer.as_deref(),
         Some("Proceed")
     );
     assert_eq!(
-        state.session(&nested.id, AgentKind::Codex),
+        state.session(&step.id, AgentKind::Codex),
         Some("codex-thread")
     );
     assert_eq!(
-        state.session(&nested.id, AgentKind::Claude),
+        state.session(&step.id, AgentKind::Claude),
         Some("claude-session")
     );
     assert_eq!(
-        state.provider(&nested.id, AgentKind::Codex),
+        state.provider(&step.id, AgentKind::Codex),
         AgentKind::Claude
     );
     // Closing the last workspace must persist the newer dirty snapshot even though the rail is empty.
     let mut latest = state.clone();
-    latest.set_session(&nested.id, AgentKind::Claude, "final-before-close".into());
+    latest.set_session(&step.id, AgentKind::Claude, "final-before-close".into());
     let closed = BTreeMap::from([(workspace.clone(), std::sync::Arc::new(latest))]);
     save_workspace_store_with_nmk(&[], 0, false, false, &BTreeMap::new(), false, &closed).unwrap();
     assert!(
@@ -1092,18 +1101,18 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     );
     let reopened = new_workspace(workspace.clone(), AgentKind::Codex);
     assert_eq!(
-        reopened.nmk.session(&nested.id, AgentKind::Claude),
+        reopened.nmk.session(&step.id, AgentKind::Claude),
         Some("final-before-close")
     );
     let other_workspace = new_workspace(root.clone(), AgentKind::Codex);
     assert!(!other_workspace.nmk.enabled);
     save_workspace_store(&[reopened], 0, false, false, &BTreeMap::new(), false);
     assert!(load_store().closed_nmk.is_empty());
-    fs::write(&task, body.replace("Check", "Renamed")).unwrap();
+    fs::write(&task, body.replace("Review", "Renamed")).unwrap();
     let renamed = nmk_requirements(&load_workflow_tree(&workspace).unwrap());
     assert_eq!(
         renamed.iter().find(|n| n.label == "Renamed").unwrap().id,
-        nested.id
+        step.id
     );
     unsafe {
         if let Some(previous) = previous {

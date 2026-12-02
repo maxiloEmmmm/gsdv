@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-/// A projected workflow node, e.g. a nested step remains a requirement when its parent collapses.
+/// A projected workflow node: repo, project, task or step. A step is a leaf; `###` headings in
+/// its body are body text, not nodes. Example: `## [ ]aaaaaa Keyboard` -> one Step requirement.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NmkRequirement {
     /// Identity derived from stable workflow IDs in their declared scope.
@@ -121,17 +122,8 @@ pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                     has_children: !task.steps.is_empty(),
                     completed: false,
                 });
-                let mut known = BTreeSet::new();
-                collect_step_ids(&task.steps, &mut known);
-                let task_progress = append_steps(
-                    &mut out,
-                    &task.steps,
-                    &task_id,
-                    &task_id,
-                    &task_path,
-                    &task.path,
-                    &mut known,
-                );
+                let task_progress =
+                    append_steps(&mut out, &task.steps, &task_id, &task_path, &task.path);
                 out[task_index].completed = task_progress.complete();
                 project_progress.add(task_progress);
             }
@@ -141,126 +133,30 @@ pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
     out
 }
 
-/// Reserve workflow-owned IDs before projecting embedded headings, e.g. an example cannot shadow a later real step.
-fn collect_step_ids(steps: &[WorkflowStepNode], known: &mut BTreeSet<String>) {
-    for step in steps {
-        known.insert(step.id.clone());
-        collect_step_ids(&step.children, known);
-    }
-}
-
-/// Use the owning task to scope step identity, e.g. moving the same step to a new parent preserves its agent.
+/// Project a task's steps as leaves under the task, e.g. two `## [ ]` headings -> two steps.
 fn append_steps(
     out: &mut Vec<NmkRequirement>,
     steps: &[WorkflowStepNode],
     task_id: &str,
-    parent: &str,
-    parent_path: &str,
+    task_path: &str,
     document: &Path,
-    known: &mut BTreeSet<String>,
 ) -> CheckboxProgress {
     let mut total = CheckboxProgress::default();
     for step in workflow_steps_for_display(steps) {
-        let id = format!("{task_id}-{}", step.id);
-        let path = format!("{parent_path} / {}", step.title);
+        let progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
         out.push(NmkRequirement {
-            id: id.clone(),
+            id: format!("{task_id}-{}", step.id),
             label: step.title.clone(),
             kind: WorkflowAgentTargetKind::Step,
-            parent: Some(parent.to_owned()),
-            path: path.clone(),
+            parent: Some(task_id.to_owned()),
+            path: format!("{task_path} / {}", step.title),
             document: document.to_owned(),
-            has_children: !step.children.is_empty(),
-            completed: false,
+            has_children: false,
+            completed: progress.complete(),
         });
-        // Workflow's writable document format owns a whole H2 body. Read nested stable-ID headings
-        // from that body without splitting it in the shared editor's delete, save or merge paths.
-        let owner = out.len() - 1;
-        let mut progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
-        progress.add(append_markdown_children(
-            out, owner, task_id, &step.desc, known,
-        ));
-        progress.add(append_steps(
-            out,
-            &step.children,
-            task_id,
-            &id,
-            &path,
-            document,
-            known,
-        ));
-        out[owner].completed = progress.complete();
         total.add(progress);
     }
     total
-}
-
-/// Project nested requirement headings. Example: H3 → H4 → H3 attaches the last heading to the H2 again.
-fn append_markdown_children(
-    out: &mut Vec<NmkRequirement>,
-    owner: usize,
-    task_id: &str,
-    body: &str,
-    known: &mut BTreeSet<String>,
-) -> CheckboxProgress {
-    let mut progress = CheckboxProgress::default();
-    if !body.contains("###") {
-        return progress;
-    }
-    let mut ancestors = vec![(2u8, owner)];
-    for (event, range) in pulldown_cmark::Parser::new(body).into_offset_iter() {
-        let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Heading { level, .. }) = event else {
-            continue;
-        };
-        let level = level as u8;
-        if level < 3 {
-            continue;
-        }
-        let heading = body[range].trim_end().trim_start_matches('#').trim_start();
-        let Some(text) = heading
-            .strip_prefix("[ ]")
-            .or_else(|| heading.strip_prefix("[x]"))
-            .or_else(|| heading.strip_prefix("[X]"))
-        else {
-            continue;
-        };
-        let Some((step_id, title)) = text.split_once(' ') else {
-            continue;
-        };
-        let title = title.trim();
-        if !super::workflow::is_stable_id(step_id, 6)
-            || title.is_empty()
-            || !known.insert(step_id.to_owned())
-        {
-            continue;
-        }
-        while ancestors.last().is_some_and(|(depth, _)| *depth >= level) {
-            ancestors.pop();
-        }
-        let parent = ancestors.last().unwrap().1;
-        out[parent].has_children = true;
-        let checked = !heading.starts_with("[ ]");
-        progress.add(CheckboxProgress::from_checkbox(Some(checked)));
-        if !checked {
-            // Each pending child also makes its currently open ancestor steps pending.
-            for &(_, ancestor) in &ancestors[1..] {
-                out[ancestor].completed = false;
-            }
-        }
-        let requirement = NmkRequirement {
-            id: format!("{task_id}-{step_id}"),
-            parent: Some(out[parent].id.clone()),
-            path: format!("{} / {title}", out[parent].path),
-            document: out[parent].document.clone(),
-            label: title.to_owned(),
-            kind: WorkflowAgentTargetKind::Step,
-            has_children: false,
-            completed: checked,
-        };
-        ancestors.push((level, out.len()));
-        out.push(requirement);
-    }
-    progress
 }
 
 /// Every node below `id`, nearest first. Example: a task -> its steps; a step -> nothing.

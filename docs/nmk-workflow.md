@@ -276,6 +276,7 @@ Unix socket 协议不变：一次连接一条请求，4 字节大端长度 + `nm
 | 祖先 N 可替后代提交，development 的交付和问题回到祖先 | `submit` 删除 `--node`（CLI 报错点名 `--node`，旧协议的 `node` 字段因 `deny_unknown_fields` 被拒）；`development` 只接受 step 的 N（`NmkRequirement.kind` 用已有的 `WorkflowAgentTargetKind` 判别），否则「开发变更由 step 的 N 提交」 |
 | 非 step 的 N 改了文档，下层正在做的 N 不知道 | `notify TEXT`：只投后代中在跑的 N，不投不在跑的和非后代；step 的 N 调用被拒；记 `notify` 事件。工作区暂停时照常可用（它只给 N 投信，不改动工作） |
 | 旧台账里 `--node` 提交的未验收变更仍归祖先 N | 工作流首次加载后一次迁移（台账标记 `steps_own_changes`）：未验收、`node` 是 step 且 `source_n` 不是它的变更，`source_n` 改为该 step 的 N、清掉 `node`，未答的待决问题随之改过去，记 `source_moved`。step 的 N 不在线时，按离线 N 上线收 digest 的现有机制拿到交付和问题；在线时立即投 |
+| N:M:K 投影把 step 正文里 `###` 复选框标题当成子需求节点（5df8ce0 起） | 删除该投影：step 正文里的 `###` 只是正文，task 下的 step 一律是叶子。旧台账里这类节点的会话和变更保留但加载时忽略 |
 
 狗粮 store 副本上的结果（工作流取自 me-nsh 的 `gsdv-spec` 副本）：当前 store 里 c70、c71、c77、c78 已验收，不动；迁移的是 c79（→ `n2yo` 的 step `h9iidr` 的 N）和 c83（→ `qeyi` 的 step `lpsjl1` 的 N），它们没有未答的问题（c79 的 d14 已撤回、d15 已答，不动）。第六轮前的 store 副本上迁移 c70（→ `58d7ey`）、c71（→ `n3n2dy`）、c77（→ `vmgc6v`）、c79（→ `h9iidr`）。
 
