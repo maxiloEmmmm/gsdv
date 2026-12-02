@@ -504,7 +504,26 @@ pub(crate) enum NmkReviewStatus {
     },
 }
 
-/// One decision addressed to the requirement that initiated the change.
+/// What an N is asked to decide, e.g. a question on its own change or a defect report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NmkDecisionKind {
+    /// A question about the N's own change (escalate, ask-n).
+    #[default]
+    Question,
+    /// A defect in the N's step found while M worked on another step's change (`report`).
+    Report,
+}
+
+impl NmkDecisionKind {
+    /// Keep the ledger shape of ordinary questions, e.g. Question -> field omitted.
+    fn is_question(&self) -> bool {
+        *self == Self::Question
+    }
+}
+
+/// One decision addressed to a requirement: the one that initiated the change or, for a
+/// report, the step the defect belongs to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct NmkDecision {
     /// Requirement allowed to answer.
@@ -525,6 +544,9 @@ pub(crate) struct NmkDecision {
     /// Reason the manager closed the question without a user answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal_reason: Option<String>,
+    /// Question on the N's own change, or a defect report from another change.
+    #[serde(default, skip_serializing_if = "NmkDecisionKind::is_question")]
+    pub kind: NmkDecisionKind,
 }
 
 impl NmkDecision {
@@ -1791,9 +1813,57 @@ impl NmkState {
                 question: question.to_owned(),
                 answer: None,
                 withdrawal_reason: None,
+                kind: NmkDecisionKind::Question,
             },
         );
         id
+    }
+
+    /// Record a defect found in `change_id` for another step's N (`target`), who decides on a
+    /// fix and answers M. Retrying the same open report returns it, e.g. -> ("d4", false).
+    pub fn report(
+        &mut self,
+        manager: &str,
+        change_id: &str,
+        target: &str,
+        text: &str,
+    ) -> Result<(String, bool), String> {
+        require_text(text)?;
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if change.manager != manager {
+            return Err("Only the change's manager may report from it".into());
+        }
+        if change.source_n == target {
+            return Err(format!(
+                "{target} is the step of {change_id}: handle the defect inside {change_id}"
+            ));
+        }
+        let text = text.trim();
+        if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
+            decision.kind == NmkDecisionKind::Report
+                && decision.pending()
+                && decision.change_id == change_id
+                && decision.source_n == target
+                && decision.question == text
+        }) {
+            return Ok((id.clone(), false));
+        }
+        let id = next_id(&self.decisions, "d");
+        self.decisions.insert(
+            id.clone(),
+            NmkDecision {
+                source_n: target.to_owned(),
+                manager: manager.to_owned(),
+                worker: None,
+                worker_plan: None,
+                change_id: change_id.to_owned(),
+                question: text.to_owned(),
+                answer: None,
+                withdrawal_reason: None,
+                kind: NmkDecisionKind::Report,
+            },
+        );
+        Ok((id, true))
     }
 
     /// Check whether the work that raised a question is still open. Example: a newer c1 plan retires old questions from K.

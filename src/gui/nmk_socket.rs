@@ -131,6 +131,16 @@ pub(crate) enum Command {
         /// Impact, options and recommendation.
         question: String,
     },
+    /// M: tell another step's N about a defect found while working on a change; that N
+    /// decides whether to submit a fix and answers M.
+    Report {
+        /// Change during which the defect was found.
+        change_id: String,
+        /// The defective step: its 6-character ID or its N's ID.
+        step: String,
+        /// Symptom, reproduction and impact.
+        text: String,
+    },
     /// M: retire a decision that no longer needs an answer.
     Withdraw {
         /// Decision ID.
@@ -223,6 +233,7 @@ M (manager):
   gsdv nmk escalate CHANGE QUESTION
   gsdv nmk answer QUESTION TEXT
   gsdv nmk withdraw DECISION REASON
+  gsdv nmk report CHANGE STEP TEXT             defect in another step found during CHANGE; its N decides
   gsdv nmk await CHANGE
   gsdv nmk block CHANGE BLOCKER [--worker K]
   gsdv nmk tell K TEXT [--change CHANGE]
@@ -354,6 +365,11 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["escalate", change, question] => Command::Escalate {
             change_id: text(change),
             question: text(question),
+        },
+        ["report", change, step, body] => Command::Report {
+            change_id: text(change),
+            step: text(step),
+            text: text(body),
         },
         ["withdraw", decision, reason] => Command::Withdraw {
             decision_id: text(decision),

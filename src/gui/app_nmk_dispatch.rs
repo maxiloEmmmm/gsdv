@@ -7,13 +7,15 @@
 mod agent_settings;
 #[path = "app_nmk_notify.rs"]
 mod notify;
+#[path = "app_nmk_report.rs"]
+mod report;
 #[path = "app_nmk_show.rs"]
 mod show;
 
 use super::*;
 use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
-use crate::gui::nmk_model::{NmkReviewStatus, NmkTaskKind};
+use crate::gui::nmk_model::{NmkDecisionKind, NmkReviewStatus, NmkTaskKind};
 use crate::gui::nmk_scheduler::{self, Pick, ResultRoute};
 use crate::gui::nmk_socket::{Command, Reply, Request};
 use serde_json::{Value, json};
@@ -154,6 +156,11 @@ impl GsdvGuiApp {
                     .ask(actor, &change_id, &question)?;
                 Ok(self.notify_nmk_decision(index, actor, &id))
             }
+            Command::Report {
+                change_id,
+                step,
+                text,
+            } => self.nmk_report(index, actor, &change_id, &step, &text),
             Command::Withdraw {
                 decision_id,
                 reason,
@@ -907,8 +914,12 @@ impl GsdvGuiApp {
         let scope = decision
             .worker_plan
             .map(|plan| (decision.change_id.clone(), plan));
+        let asked = match decision.kind {
+            NmkDecisionKind::Question => "Question",
+            NmkDecisionKind::Report => "Report",
+        };
         let message = format!(
-            "answer {id} about {} from {origin}\nQuestion: {}\nAnswer: {text}",
+            "answer {id} about {} from {origin}\n{asked}: {}\nAnswer: {text}",
             decision.change_id, decision.question
         );
         state.answer(origin, id, text)?;

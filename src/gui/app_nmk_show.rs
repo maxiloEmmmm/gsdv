@@ -169,7 +169,7 @@ impl GsdvGuiApp {
             .decisions
             .iter()
             .filter(|(_, d)| d.source_n == requirement && state.decision_pending(d))
-            .map(|(id, d)| (id, json!({"change_id":d.change_id,"question":d.question,"from":d.worker.as_deref().unwrap_or(&d.manager)})))
+            .map(|(id, d)| (id, json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.worker.as_deref().unwrap_or(&d.manager)})))
             .collect();
         // This node and every node below it, e.g. a task N sees its steps (notify reaches the
         // running ones).

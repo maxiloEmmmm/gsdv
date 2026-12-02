@@ -1,7 +1,7 @@
 //! Text an agent receives: one digest per turn, a ledger delta for M, and restart summaries.
 use super::nmk_mailbox::{MailEntry, Question};
 use super::nmk_model::{
-    NmkChange, NmkDecision, NmkMergeStatus, NmkReviewStatus, NmkRole, NmkState,
+    NmkChange, NmkDecision, NmkDecisionKind, NmkMergeStatus, NmkReviewStatus, NmkRole, NmkState,
 };
 use super::nmk_scheduler::{resume_blocker, serial, workers_with_open_work};
 use std::collections::BTreeMap;
@@ -269,16 +269,22 @@ fn integration_note(state: &NmkState, change_id: &str) -> String {
 /// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …".
 pub(crate) fn decision_entry(id: &str, decision: &NmkDecision) -> MailEntry {
     let from = decision.worker.as_deref().unwrap_or(&decision.manager);
-    MailEntry::new(
-        None,
-        format!(
-            "decision {id} about {} from {from}; reply_to={}\n{}\nAsk the user in this conversation, write the answer into the document, then run `gsdv nmk answer {id} TEXT`.",
+    let text = match decision.kind {
+        NmkDecisionKind::Question => format!(
+            "decision {id} about {} from {from}; reply_to={}\n{}\nAsk the user in this conversation, write the conclusion into the document, then run `gsdv nmk answer {id} TEXT`.",
             decision.change_id,
             decision.recipient(),
             decision.question
         ),
-    )
-    .about(Question::Asked(id.to_owned()))
+        NmkDecisionKind::Report => format!(
+            "report {id} from {from}: a defect in your step, found while working on {}; reply_to={}\n{}\nShow it to the user and decide together whether to fix it; {} will not carry the fix. To fix: untick the step if its acceptance no longer holds, correct the rule if it changes, then `gsdv nmk submit development`. Then run `gsdv nmk answer {id} TEXT` with the decision (the fix change, or why not).",
+            decision.change_id,
+            decision.recipient(),
+            decision.question,
+            decision.change_id
+        ),
+    };
+    MailEntry::new(None, text).about(Question::Asked(id.to_owned()))
 }
 
 /// Everything a requirement still owes the user, as the events it would have received

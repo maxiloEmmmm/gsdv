@@ -74,6 +74,8 @@ pub(crate) enum NmkEvent {
     Notify,
     /// Open changes an ancestor N had submitted for a step moved to the step's N (round 7).
     SourceMoved,
+    /// M told another step's N about a defect found while working on one of its changes.
+    Report,
 }
 
 impl NmkEvent {
@@ -112,6 +114,7 @@ impl NmkEvent {
             Self::StripForeign => "strip_foreign",
             Self::Notify => "notify",
             Self::SourceMoved => "source_moved",
+            Self::Report => "report",
         }
     }
 }

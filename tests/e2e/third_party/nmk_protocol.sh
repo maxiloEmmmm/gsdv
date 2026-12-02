@@ -20,6 +20,8 @@
 # Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): only a
 # step's N submits development and gets the delivery back; `--node` is refused; notify
 # reaches only running descendants; old `--node` changes move to their step's N once.
+# Round eight (inside the same separate gsdv): M reports a defect in another step to that
+# step's N, which gets it once on opening, submits its own fix and answers M.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -299,6 +301,29 @@ def round7(tmp, binary)
   until_true('task smoke not saved') { registry.dig('changes', smoke.fetch('change_id'), 'source_n') == task_n }
   puts 'PASS round 7: development only from a step N and its delivery returns there; --node is refused'
 
+  # Round 8: while working on the keyboard change, M finds a defect in the mouse step. It
+  # reports it to the mouse step's N (not running yet) instead of fixing it inside the change.
+  rows = journal.size
+  defect = 'Wheel scrolls twice per notch; repro: scroll the list once; impact: keyboard e2e flakes'
+  rejected(kb, 'only a manager may report', 'report', change, 'bbbbbb', defect)
+  rejected(m1, 'is the step of', 'report', change, 'aaaaaa', defect)
+  rejected(m1, 'no step p001', 'report', change, 'p001', defect)
+  rejected(m1, 'no step', 'report', change, task_n, defect)
+  reported = cli(m1, 'report', change, 'bbbbbb', defect)
+  report_id = reported.fetch('decision_id')
+  abort "report #{reported}" unless reported['source_n'] == mouse && reported['running'] == false
+  again = cli(m1, 'report', change, mouse, defect)
+  abort "repeated report #{again}" unless again['duplicate'] && again['decision_id'] == report_id
+  saved = until_true('report not saved') { registry.dig('decisions', report_id) }
+  abort "saved report #{saved}" unless saved['kind'] == 'report' && saved['source_n'] == mouse &&
+                                        saved['change_id'] == change && saved['manager'] == 'm1' && saved['answer'].nil?
+  abort "the change took on the fix: #{registry.dig('changes', change, 'workers')}" unless registry.dig('changes', change, 'workers') == [worker]
+  row = until_true('report not journaled') { journal.drop(rows).find { |r| r['ev'] == 'report' } }
+  abort "report row #{row}" unless row['agent'] == 'm1' && row['step'] == mouse && row['decision'] == report_id && row['change'] == change
+  sleep 1
+  abort 'the report reached the keyboard N' if digests(keyboard).any? { |d| d.include?("report #{report_id}") }
+  puts 'PASS round 8: M reports a defect to another step N by step ID; duplicates and wrong targets are refused'
+
   # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
   # N nor the running repo and server Ns; a step N cannot notify.
   rows = journal.size
@@ -314,10 +339,25 @@ def round7(tmp, binary)
   abort "notify row #{row}" unless row['agent'] == project_n && row['not_running'] == [mouse]
   rejected(kb, 'notify is for repo, project and task Ns', 'notify', 'Step text')
   node_menu('Mouse', 'Start agent')
-  identity(mouse)
+  mn = identity(mouse)
   sleep 2
   abort 'the stopped N got the notify later' if digests(mouse).any? { |d| d.include?('文档变更') }
   puts 'PASS round 7: notify reaches running descendants only; a step N cannot notify'
+
+  # Round 8: the mouse N gets the report once on opening, decides on a fix of its own and
+  # answers; the answer returns to M, and the fix is the mouse step's change.
+  first = received(mouse, "report #{report_id} from m1")
+  abort "report digest #{first}" unless first.include?(defect) && first.include?("while working on #{change}") &&
+                                         first.include?("#{change} will not carry the fix")
+  abort "pending report #{cli(mn, 'show')['pending_decisions']}" unless cli(mn, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
+  fix = cli(mn, 'submit', 'development', 'Fix the double wheel scroll').fetch('change_id')
+  cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
+  answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
+  abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
+  abort "fix source #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == mouse
+  sleep 1
+  abort 'the report was delivered twice' unless count(mouse, "report #{report_id}") == 1
+  puts 'PASS round 8: the step N gets the report once, submits its own fix and the answer reaches M'
 
   # The move runs once: an old-style change added afterwards stays where it is.
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
