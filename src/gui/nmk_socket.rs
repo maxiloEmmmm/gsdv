@@ -55,15 +55,17 @@ pub(crate) enum Command {
         /// Fault and the last completed operation.
         reason: String,
     },
-    /// N: open a change for this node or one of its descendants.
+    /// N: open a change for this node; development only from a step's N.
     Submit {
         /// Development, smoke, or research.
         kind: NmkTaskKind,
         /// What to do, referring to the already-written document.
         text: String,
-        /// Descendant leaf the work is about, when a parent N submits for it.
-        #[serde(default)]
-        node: Option<String>,
+    },
+    /// Repo, project or task N: tell the running Ns below it that its documents changed.
+    Notify {
+        /// What changed in which document.
+        text: String,
     },
     /// N: report a document edit for an open change; starts a new plan.
     Amend {
@@ -209,7 +211,8 @@ const HELP: &str = "\
 Any role:
   gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
 N (requirement):
-  gsdv nmk submit development|smoke|research TEXT [--node NODE]
+  gsdv nmk submit development|smoke|research TEXT   development: step N only
+  gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
   gsdv nmk amend CHANGE TEXT
   gsdv nmk accept CHANGE ROUND
   gsdv nmk return CHANGE ROUND FEEDBACK
@@ -306,15 +309,15 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["halt", reason] => Command::Halt {
             reason: text(reason),
         },
-        ["submit", kind, body, rest @ ..] => {
-            let flags = flags(rest, &["--node"])?;
-            Command::Submit {
-                kind: serde_json::from_value(Value::from(*kind))
-                    .context("expected development, smoke or research")?,
-                text: text(body),
-                node: flags.get("--node").map(|node| text(node)),
-            }
-        }
+        ["submit", kind, body] => Command::Submit {
+            kind: serde_json::from_value(Value::from(*kind))
+                .context("expected development, smoke or research")?,
+            text: text(body),
+        },
+        ["submit", _, _, rest @ ..] => bail!(
+            "unexpected arguments {rest:?}: submit takes no flags. `--node` was removed: each N submits for its own node, development only from a step's N"
+        ),
+        ["notify", body] => Command::Notify { text: text(body) },
         ["amend", change, body] => Command::Amend {
             change_id: text(change),
             text: text(body),

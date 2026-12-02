@@ -17,6 +17,9 @@
 # pending delivery waits for its verdict), and work polluted by an older gsdv is rebuilt at
 # startup; a new plan of the same change refreshes the K's tree from the shared checkout;
 # startup work agents wait for shows in the status line until it is done.
+# Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): only a
+# step's N submits development and gets the delivery back; `--node` is refused; notify
+# reaches only running descendants; old `--node` changes move to their step's N once.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -35,7 +38,8 @@ require 'time'
 def until_true(label, seconds = 30)
   Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
 rescue Timeout::Error
-  abort "timed out: #{label}\n#{File.read(@store) rescue ''}"
+  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  abort "timed out: #{label}\n#{File.read(@store) rescue ''}\nscreen:\n#{screen}"
 end
 
 # Run only against the private tmux server. Example: send F8 to the NMK pane.
@@ -174,6 +178,157 @@ def long_turn(id, seconds)
   until_true("#{id} never became busy") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == id } }
 end
 
+# Round 7: a fresh gsdv with two projects and an old ledger. Only a step's N submits
+# development and gets its deliveries; `--node` is gone; a repo/project/task N's notify
+# reaches only its running descendants; old `--node` changes move to their step's N once.
+# Runs in the tmux session "nmk", which it removes again. Example: round7(tmp, binary).
+def round7(tmp, binary)
+  root = File.join(tmp, 'r7')
+  @workspace = File.join(root, 'workspace')
+  @log = File.join(root, 'providers')
+  @store = File.join(root, 'store', 'store.json')
+  @home = File.join(root, 'home')
+  @binary = File.join(root, 'gsdv')
+  bin = File.join(root, 'bin')
+  spec = File.join(@workspace, 'gsdv-spec')
+  desktop = File.join(spec, 'ps', 'p001.desktop')
+  server = File.join(spec, 'ps', 'p002.server')
+  FileUtils.mkdir_p([desktop, server, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  File.write(spec + '/r001.root.md', "# Requirements\n")
+  File.write(desktop + '/root.md', "# Desktop\n")
+  File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n## [ ]bbbbbb Mouse\n")
+  File.write(server + '/root.md', "# Server\n")
+  File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
+  git(@workspace, 'init', '-q')
+  git(@workspace, 'add', '-A')
+  git(@workspace, 'commit', '-q', '-m', 'base')
+  repo_n = 'n-root-r001'
+  project_n = "#{repo_n}-p001"
+  task_n = "#{project_n}-t001"
+  keyboard = "#{task_n}-aaaaaa"
+  mouse = "#{task_n}-bbbbbb"
+  server_n = "#{repo_n}-p002"
+  # The old ledger: the project N submitted c1 (pending review, an open and an answered
+  # question) and c2 (accepted) for steps with `--node`, and c3 for the task (not a step).
+  pending = [{round: 1, summary: 'Keyboard done', results: {}, status: 'pending'}]
+  legacy = ->(node, kind, reviews) { {source_n: project_n, node: node, manager: 'm1', kind: kind, text: "Legacy #{node}", workers: [], results: {}, reviews: reviews} }
+  nmk = {enabled: false, managers: {m1: 'M1'},
+         changes: {c1: legacy.(keyboard, 'development', pending),
+                   c2: legacy.(mouse, 'development', [{round: 1, summary: 'Mouse done', results: {}, status: 'accepted'}]),
+                   c3: legacy.(task_n, 'smoke', pending)},
+         decisions: {d1: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Which shortcut opens search?', answer: nil},
+                     d2: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Old question', answer: 'Settled'}}}
+  File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  shown('Workflow')
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+
+  # Migration: c1 and its open question d1 belong to the keyboard step's N now, once.
+  until_true('old --node changes not moved') { registry['steps_own_changes'] }
+  changes = registry['changes']
+  abort "c1 not moved: #{changes['c1']}" unless changes.dig('c1', 'source_n') == keyboard && !changes['c1'].key?('node')
+  abort "accepted c2 moved: #{changes['c2']}" unless changes.dig('c2', 'source_n') == project_n && changes.dig('c2', 'node') == mouse
+  abort "task c3 moved: #{changes['c3']}" unless changes.dig('c3', 'source_n') == project_n && changes.dig('c3', 'node') == task_n
+  decisions = registry['decisions']
+  abort "open d1 not moved: #{decisions['d1']}" unless decisions.dig('d1', 'source_n') == keyboard
+  abort "answered d2 moved: #{decisions['d2']}" unless decisions.dig('d2', 'source_n') == project_n
+  @nmk_dir = until_true('journal folder missing') do
+    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  end
+  moved = until_true('source_moved not journaled') { journal.find { |row| row['ev'] == 'source_moved' } }['moved']
+  abort "source_moved #{moved}" unless moved == [{'change' => 'c1', 'from' => project_n, 'to' => keyboard, 'decisions' => ['d1']}]
+
+  # Start the non-descendants first (they move the selection), then the desktop chain.
+  node_menu('Root', 'Start agent')
+  identity(repo_n)
+  node_menu('server', 'Start agent')
+  identity(server_n)
+  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
+  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
+  shown('Keyboard')
+  node_menu('Keyboard', 'Start agent')
+  kb = identity(keyboard)
+  digest = received(keyboard, 'delivery c1 round 1')
+  abort "step N lacks the moved question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
+  node_menu('navigation', 'Start agent')
+  tn = identity(task_n)
+  node_menu('desktop', 'Start agent')
+  pn = identity(project_n)
+  view = cli(pn, 'show')
+  abort "project N still lists c1: #{view['changes'].keys}" unless view['changes'].keys.sort == %w[c2 c3]
+  abort "project N still has d1: #{view['pending_decisions']}" unless view['pending_decisions'].empty?
+  abort "nodes lack kinds: #{view['nodes']}" unless view['nodes'].map { |n| n['kind'] }.sort == %w[project step step task]
+  puts 'PASS round 7: old --node changes and their open questions moved to the step N, which gets them on opening'
+
+  # Development comes only from a step's N, for its own step; the delivery returns there.
+  rejected(tn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Task-wide work')
+  rejected(pn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Project-wide work')
+  rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
+  rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
+  submitted = cli(kb, 'submit', 'development', 'Keyboard shortcuts')
+  change = submitted.fetch('change_id')
+  abort "development source #{submitted}" unless submitted['source_n'] == keyboard
+  m1 = identity('m1')
+  received('m1', "submit #{change} development plan 0 from #{keyboard}")
+  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0').fetch('worker_id')
+  k = identity(worker)
+  received(worker, 'Implement the shortcuts')
+  File.write(File.join(registry.dig('worktrees', worker, 'path'), 'keys.txt'), "keys\n")
+  cli(k, 'result', change, 'Shortcuts done', '--plan', '0', '--evidence', '- [x] keys.txt')
+  received(keyboard, "delivery #{change} round 1")
+  abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
+  smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
+  abort "task smoke #{smoke}" unless smoke['source_n'] == task_n
+  until_true('task smoke not saved') { registry.dig('changes', smoke.fetch('change_id'), 'source_n') == task_n }
+  puts 'PASS round 7: development only from a step N and its delivery returns there; --node is refused'
+
+  # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
+  # N nor the running repo and server Ns; a step N cannot notify.
+  rows = journal.size
+  note = 'Project root: shortcuts move to the settings page'
+  reply = cli(pn, 'notify', note)
+  abort "notified #{reply}" unless reply['notified'].sort == [keyboard, task_n].sort
+  [task_n, keyboard].each { |id| received(id, "[文档变更 from #{project_n}] #{note}") }
+  sleep 1.5
+  [repo_n, server_n, project_n].each do |id|
+    abort "#{id} heard the notify" if digests(id).any? { |d| d.include?('文档变更') }
+  end
+  row = until_true('notify not journaled') { journal.drop(rows).find { |r| r['ev'] == 'notify' } }
+  abort "notify row #{row}" unless row['agent'] == project_n && row['not_running'] == [mouse]
+  rejected(kb, 'notify is for repo, project and task Ns', 'notify', 'Step text')
+  node_menu('Mouse', 'Start agent')
+  identity(mouse)
+  sleep 2
+  abort 'the stopped N got the notify later' if digests(mouse).any? { |d| d.include?('文档变更') }
+  puts 'PASS round 7: notify reaches running descendants only; a step N cannot notify'
+
+  # The move runs once: an old-style change added afterwards stays where it is.
+  tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
+  sleep 1.5
+  data = JSON.parse(File.read(@store))
+  data['workspaces'][0]['nmk']['changes']['c90'] = legacy.(mouse, 'development', pending)
+  File.write(@store, JSON.generate(data))
+  tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
+  shown('Workflow')
+  # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
+  until_true('restarted gsdv did not load the workflow') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('Root / desktop') && line.match?(/\s2│/) }
+  end
+  sleep 1
+  abort "the move ran twice: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
+  puts 'PASS round 7: the move runs once per store'
+  tmux('kill-session', '-t', 'nmk')
+end
+
 binary = File.realpath(ARGV.fetch(0))
 @socket = "gsdv-nmk-protocol-#{Process.pid}"
 # Detached runners this test made agents start; killed in `ensure` if gsdv missed one.
@@ -181,6 +336,8 @@ binary = File.realpath(ARGV.fetch(0))
 dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
+  round7(tmp, binary)
+  exit if ENV['NMK_PROTOCOL_ONLY'] == 'round7'
   @workspace = File.join(tmp, 'workspace')
   project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
   @log = File.join(tmp, 'providers')
@@ -345,7 +502,7 @@ begin
   digest = received('m1', 'Feature A')
   abort "not one batched digest: #{digests('m1').drop(before)}" unless digests('m1').size == before + 1 &&
     digest.include?('· 2 events') && digest.include?('Keep the legacy flag?')
-  rejected(n, 'descendants', 'submit', 'smoke', 'x', '--node', 'n-root-r001-p001-t001')
+  rejected(n, '--node', 'submit', 'smoke', 'x', '--node', 'n-root-r001-p001-t001')
   puts 'PASS batch: K question and N submit arrive as one M digest'
 
   # 3. No in-turn polling: the 4th show in one turn is refused.

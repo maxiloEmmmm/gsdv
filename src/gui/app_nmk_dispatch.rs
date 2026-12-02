@@ -5,6 +5,8 @@
 
 #[path = "app_nmk_agent_settings.rs"]
 mod agent_settings;
+#[path = "app_nmk_notify.rs"]
+mod notify;
 #[path = "app_nmk_show.rs"]
 mod show;
 
@@ -61,6 +63,7 @@ impl GsdvGuiApp {
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
                 | Command::Halt { .. }
+                | Command::Notify { .. }
         );
         if !passive && *self.workspace_store_paused.borrow() {
             return Err(crate::gui::nmk_native_delivery::STORAGE_PAUSED.into());
@@ -93,9 +96,8 @@ impl GsdvGuiApp {
                 self.nmk_show(index, actor, change_id.as_deref())
             }
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
-            Command::Submit { kind, text, node } => {
-                self.nmk_submit(index, actor, kind, &text, node.as_deref())
-            }
+            Command::Submit { kind, text } => self.nmk_submit(index, actor, kind, &text),
+            Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
             Command::Amend { change_id, text } => self.nmk_amend(index, actor, &change_id, &text),
             Command::Accept { change_id, round } => {
                 self.resolve_nmk_review(index, actor, &change_id, round, None)?;
@@ -273,52 +275,18 @@ impl GsdvGuiApp {
             "next":"Recorded. End this turn now; gsdv stops your session when the turn ends. The user resumes the workspace; you will be told when that happens. Do not run halt again for this failure."}))
     }
 
-    /// Open a change and route it, e.g. smoke -> auto-dispatched K; development -> wake M.
-    fn nmk_submit(
-        &mut self,
-        index: usize,
-        actor: &str,
-        kind: NmkTaskKind,
-        text: &str,
-        node: Option<&str>,
-    ) -> Reply {
-        let requirements = self.nmk_requirements(index);
-        let source = requirements
+    /// Open a change for the caller's own node and route it, e.g. smoke -> auto-dispatched K;
+    /// development (step N only) -> wake M.
+    fn nmk_submit(&mut self, index: usize, actor: &str, kind: NmkTaskKind, text: &str) -> Reply {
+        let source = self
+            .nmk_requirements(index)
             .iter()
             .find(|n| n.id == actor)
             .ok_or("only a requirement agent may submit a change")?
             .clone();
-        let target = match node {
-            Some(node) => {
-                let target = requirements
-                    .iter()
-                    .find(|n| n.id == node)
-                    .ok_or("Unknown --node")?
-                    .clone();
-                // Walk up the parents: a parent N may submit for any descendant leaf.
-                let mut cursor = target.parent.clone();
-                let mut descendant = target.id == source.id;
-                while let Some(parent) = cursor {
-                    if parent == source.id {
-                        descendant = true;
-                        break;
-                    }
-                    cursor = requirements
-                        .iter()
-                        .find(|n| n.id == parent)
-                        .and_then(|n| n.parent.clone());
-                }
-                if !descendant {
-                    return Err("--node must be this requirement or one of its descendants".into());
-                }
-                Some(target)
-            }
-            None => None,
-        };
         let state = &mut self.workspaces[index].nmk;
-        let change_id = state.submit_change(&source, target.as_ref(), kind, text)?;
+        let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();
-        let shown = target.as_ref().unwrap_or(&source);
         self.mark_nmk_topology_dirty(index);
         if kind != NmkTaskKind::Development {
             // Smoke and research have one obvious owner; dispatch without an M turn.
@@ -330,8 +298,8 @@ impl GsdvGuiApp {
                 };
             let instructions = format!(
                 "{text}\nRequirement: {} ({}).",
-                shown.path,
-                shown.document.display()
+                source.path,
+                source.document.display()
             );
             let mut response =
                 self.nmk_assign(index, &manager, &change_id, &worker, instructions, Some(0))?;
@@ -347,8 +315,8 @@ impl GsdvGuiApp {
                 Some((&change_id, 0)),
                 format!(
                     "submit {change_id} {kind} plan 0 from {actor}; node={}; document={}\n{text}",
-                    shown.path,
-                    shown.document.display()
+                    source.path,
+                    source.document.display()
                 ),
             ),
         );

@@ -1025,15 +1025,20 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     assert_eq!(nested.parent.as_ref(), Some(&parent.id));
     let state = &mut loaded.workspaces[0].nmk;
     assert_eq!(state.manager_for(&nested.id), "m1");
+    // Development comes only from a step's N; the task's N is refused.
+    let task_node = requirements
+        .iter()
+        .find(|n| n.kind == crate::gui::data::WorkflowAgentTargetKind::Task)
+        .unwrap();
     assert!(
         state
-            .submit_change(parent, None, NmkTaskKind::Development, "Implement")
+            .submit_change(task_node, NmkTaskKind::Development, "Implement")
             .is_err()
     );
     let manager = state.create_manager("Second").unwrap();
     state.assign_manager(&nested.id, &manager).unwrap();
     let change = state
-        .submit_change(nested, None, NmkTaskKind::Development, "Implement")
+        .submit_change(nested, NmkTaskKind::Development, "Implement")
         .unwrap();
     let worker = state.create_worker(&manager, "Worker").unwrap();
     assert!(state.dispatch("m1", &change, &worker, None).is_err());

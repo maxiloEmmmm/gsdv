@@ -2,6 +2,7 @@
 #[path = "nmk_agent_config.rs"]
 mod nmk_agent_config;
 use super::agent::AgentKind;
+use super::data::WorkflowAgentTargetKind;
 use super::workflow::{
     WorkflowStepNode, WorkflowTree, workflow_projects_for_display, workflow_steps_for_display,
     workflow_tasks_for_display, workflow_trees_for_display,
@@ -18,6 +19,8 @@ pub(crate) struct NmkRequirement {
     pub id: String,
     /// Visible node name.
     pub label: String,
+    /// Workflow level, e.g. Step for `## [ ]aaaaaa` (only a step's N submits development).
+    pub kind: WorkflowAgentTargetKind,
     /// Immediate parent in the workflow tree.
     pub parent: Option<String>,
     /// Readable path used in agent requests.
@@ -82,6 +85,7 @@ pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
         out.push(NmkRequirement {
             id: repo_id.clone(),
             label: repo_name.clone(),
+            kind: WorkflowAgentTargetKind::Repo,
             parent: None,
             path: repo_name.clone(),
             document: repo.root_path.clone(),
@@ -96,6 +100,7 @@ pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
             out.push(NmkRequirement {
                 id: project_id.clone(),
                 label: project.label.clone(),
+                kind: WorkflowAgentTargetKind::Project,
                 parent: Some(repo_id.clone()),
                 path: project_path.clone(),
                 document: project.root_path.clone(),
@@ -109,6 +114,7 @@ pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                 out.push(NmkRequirement {
                     id: task_id.clone(),
                     label: task.label.clone(),
+                    kind: WorkflowAgentTargetKind::Task,
                     parent: Some(project_id.clone()),
                     path: task_path.clone(),
                     document: task.path.clone(),
@@ -160,6 +166,7 @@ fn append_steps(
         out.push(NmkRequirement {
             id: id.clone(),
             label: step.title.clone(),
+            kind: WorkflowAgentTargetKind::Step,
             parent: Some(parent.to_owned()),
             path: path.clone(),
             document: document.to_owned(),
@@ -246,6 +253,7 @@ fn append_markdown_children(
             path: format!("{} / {title}", out[parent].path),
             document: out[parent].document.clone(),
             label: title.to_owned(),
+            kind: WorkflowAgentTargetKind::Step,
             has_children: false,
             completed: checked,
         };
@@ -255,11 +263,33 @@ fn append_markdown_children(
     progress
 }
 
+/// Every node below `id`, nearest first. Example: a task -> its steps; a step -> nothing.
+pub(crate) fn nmk_descendants<'a>(
+    requirements: &'a [NmkRequirement],
+    id: &str,
+) -> Vec<&'a NmkRequirement> {
+    let mut out: Vec<&NmkRequirement> = Vec::new();
+    let mut parents = vec![id];
+    while let Some(parent) = parents.pop() {
+        let start = out.len();
+        out.extend(
+            requirements
+                .iter()
+                .filter(|n| n.parent.as_deref() == Some(parent)),
+        );
+        parents.extend(out[start..].iter().map(|n| n.id.as_str()));
+    }
+    out
+}
+
+/// Error for a development submit from a repo, project or task N.
+pub(crate) const DEVELOPMENT_FROM_STEP: &str = "开发变更由 step 的 N 提交";
+
 /// Work a requirement can submit to its manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NmkTaskKind {
-    /// Implement a leaf requirement.
+    /// Implement one step; only the step's own N submits it.
     Development,
     /// Verify a requirement at any level.
     Smoke,
@@ -336,7 +366,8 @@ pub(crate) struct NmkChange {
     /// Ordered acceptance rounds. Older changes start with no submission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<NmkReview>,
-    /// Requirement the work is about when a parent N submits for a child leaf, e.g. `n-…-bbbbbb`.
+    /// Step the work was about when an ancestor N submitted it with the removed `--node`,
+    /// e.g. `n-…-bbbbbb`; only in older stores (open ones move to the step's N at startup).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     /// Evidence checklist attached to each worker's current result, e.g. `- [x] smoke passes`.
@@ -483,7 +514,7 @@ pub(crate) struct NmkLogEntry {
 }
 
 impl NmkChange {
-    /// Requirement the work is about, e.g. a child leaf submitted by its parent N.
+    /// Requirement the work is about: its source N, or the legacy `node`.
     pub fn target(&self) -> &str {
         self.node.as_deref().unwrap_or(&self.source_n)
     }
@@ -835,6 +866,10 @@ pub(crate) struct NmkState {
     /// ignored the user's config (I-29); false in older stores, e.g. -> repair on next entry.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trees_byte_exact: bool,
+    /// Open changes submitted for a step by an ancestor N (the removed `--node`) were moved
+    /// to the step's N once; false in older stores, e.g. -> moved at the next workflow load.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steps_own_changes: bool,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -873,6 +908,7 @@ impl Default for NmkState {
             integration: None,
             dispatch_counter: 0,
             trees_byte_exact: false,
+            steps_own_changes: false,
             agent_configs: Default::default(),
             providers: Default::default(),
             sessions: Default::default(),
@@ -1283,22 +1319,18 @@ impl NmkState {
             }
         }
     }
-    /// Validate actual child membership and capture the assigned manager, e.g. a parent accepts research.
-    /// `target` is the leaf a parent N submits for, e.g. parent n-…-task + child step -> node = child.
+    /// Open a change for the submitting node and capture its manager. Development comes
+    /// only from a step's N; smoke and research from any N. Example: task N + smoke -> c4.
     pub fn submit_change(
         &mut self,
         source: &NmkRequirement,
-        target: Option<&NmkRequirement>,
         kind: NmkTaskKind,
         text: &str,
     ) -> Result<String, String> {
         require_text(text)?;
-        if target.unwrap_or(source).has_children && kind == NmkTaskKind::Development {
-            return Err("Only leaf requirements may submit development".into());
+        if kind == NmkTaskKind::Development && source.kind != WorkflowAgentTargetKind::Step {
+            return Err(DEVELOPMENT_FROM_STEP.into());
         }
-        let node = target
-            .filter(|target| target.id != source.id)
-            .map(|target| target.id.clone());
         let id = next_id(&self.changes, "c");
         self.changes.insert(
             id.clone(),
@@ -1315,7 +1347,7 @@ impl NmkState {
                 results: Default::default(),
                 dependencies: Default::default(),
                 reviews: Vec::new(),
-                node,
+                node: None,
                 evidence: Default::default(),
                 merges: Default::default(),
                 dispatch_seq: Default::default(),

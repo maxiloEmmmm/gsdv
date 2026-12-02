@@ -41,7 +41,7 @@ impl GsdvGuiApp {
         self.nmk_requirements(index)
             .iter()
             .find(|n| n.id == id)
-            .map(|n| json!({"id":n.id,"path":n.path,"document":n.document,"has_children":n.has_children}))
+            .map(|n| json!({"id":n.id,"kind":n.kind,"path":n.path,"document":n.document,"has_children":n.has_children}))
             .unwrap_or(Value::Null)
     }
 
@@ -150,7 +150,7 @@ impl GsdvGuiApp {
             "worktree":state.worktrees.get(worker).map(|t| &t.path)})
     }
 
-    /// N: its changes with review rounds, open decisions, and its subtree for `--node`.
+    /// N: its changes with review rounds, open decisions, and its node with the nodes below it.
     fn nmk_requirement_view(&self, index: usize, requirement: &str) -> Value {
         let state = &self.workspaces[index].nmk;
         let changes: BTreeMap<_, _> = state
@@ -171,21 +171,14 @@ impl GsdvGuiApp {
             .filter(|(_, d)| d.source_n == requirement && state.decision_pending(d))
             .map(|(id, d)| (id, json!({"change_id":d.change_id,"question":d.question,"from":d.worker.as_deref().unwrap_or(&d.manager)})))
             .collect();
-        let requirements = self.nmk_requirements(index);
-        let mut subtree = vec![requirement.to_owned()];
-        let mut cursor = 0;
-        while cursor < subtree.len() {
-            let parent = subtree[cursor].clone();
-            subtree.extend(
-                requirements
-                    .iter()
-                    .filter(|n| n.parent.as_deref() == Some(parent.as_str()))
-                    .map(|n| n.id.clone()),
-            );
-            cursor += 1;
-        }
-        let nodes: Vec<_> = subtree
-            .iter()
+        // This node and every node below it, e.g. a task N sees its steps (notify reaches the
+        // running ones).
+        let nodes: Vec<_> = std::iter::once(requirement)
+            .chain(
+                crate::gui::nmk_model::nmk_descendants(self.nmk_requirements(index), requirement)
+                    .into_iter()
+                    .map(|n| n.id.as_str()),
+            )
             .map(|id| self.nmk_node_json(index, id))
             .collect();
         json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,

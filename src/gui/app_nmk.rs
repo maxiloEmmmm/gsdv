@@ -8,6 +8,8 @@ use crate::gui::{
 
 #[path = "app_nmk_environment.rs"]
 mod environment;
+#[path = "app_nmk_step_sources.rs"]
+mod step_sources;
 #[path = "app_nmk_terminal.rs"]
 mod terminal;
 use crate::gui::nmk_journal::NmkEvent;
@@ -257,6 +259,9 @@ impl GsdvGuiApp {
         }
         view.requirements = requirements;
         view.canvas.invalidate();
+        if let Some(index) = self.workspaces.iter().position(|w| w.path == path) {
+            self.nmk_move_changes_to_steps(index);
+        }
     }
 
     /// Return the topology used for dispatch, e.g. a collapsed branch still has children.

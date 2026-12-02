@@ -70,6 +70,10 @@ pub(crate) enum NmkEvent {
     Cancelled,
     /// Other changes' content was found in a K's work and taken out of it (I-36).
     StripForeign,
+    /// A repo, project or task N told its running descendant Ns about a document change.
+    Notify,
+    /// Open changes an ancestor N had submitted for a step moved to the step's N (round 7).
+    SourceMoved,
 }
 
 impl NmkEvent {
@@ -106,6 +110,8 @@ impl NmkEvent {
             Self::EolRepair => "eol_repair",
             Self::Cancelled => "cancelled",
             Self::StripForeign => "strip_foreign",
+            Self::Notify => "notify",
+            Self::SourceMoved => "source_moved",
         }
     }
 }
