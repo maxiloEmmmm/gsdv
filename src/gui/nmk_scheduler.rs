@@ -187,6 +187,16 @@ pub(crate) fn route_result(state: &NmkState, change_id: &str) -> ResultRoute {
             ResultRoute::Wait
         };
     }
+    // A result held out of the integration worktree routes once it gets in.
+    let waiting = current.iter().any(|worker| {
+        matches!(
+            change.merges.get(*worker),
+            Some(super::nmk_model::NmkMergeStatus::Waiting { .. })
+        )
+    });
+    if waiting {
+        return ResultRoute::Wait;
+    }
     let mergeable = current.iter().all(|worker| {
         change.merges.get(*worker).is_none_or(|status| {
             !matches!(status, super::nmk_model::NmkMergeStatus::Conflict { .. })

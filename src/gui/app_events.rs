@@ -723,7 +723,8 @@ impl GsdvGuiApp {
                 self.nmk_worktree_ready(&path, &worker, result)
             }
             AppEvent::NmkMerged(path, job, result) => self.nmk_merged(&path, job, result),
-            AppEvent::NmkTreesRepaired(path, results) => self.nmk_trees_repaired(&path, results),
+            AppEvent::NmkTreesRepaired(path, checked) => self.nmk_trees_repaired(&path, checked),
+            AppEvent::NmkStartup(path, task) => self.nmk_startup_progress(&path, task),
 
             AppEvent::NmkRequest(request, reply) => {
                 self.reply_to_nmk_request(request, reply);

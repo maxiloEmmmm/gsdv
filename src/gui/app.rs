@@ -1902,8 +1902,10 @@ enum AppEvent {
         app_nmk_integration::LaneJob,
         app_nmk_integration::LaneDone,
     ),
-    /// The one-time line-ending repair of a workspace's NMK trees finished.
-    NmkTreesRepaired(PathBuf, Vec<crate::gui::nmk_repair::Repaired>),
+    /// The startup checks of a workspace's NMK trees finished.
+    NmkTreesRepaired(PathBuf, app_nmk_repair::StartupChecked),
+    /// Startup work of a workspace progressed (None: it is over).
+    NmkStartup(PathBuf, Option<crate::gui::nmk_startup::StartupTask>),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.
     NmkRequest(
         crate::gui::nmk_socket::Request,

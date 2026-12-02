@@ -1,7 +1,15 @@
 //! Terminal cells for the shared NMK Workflow rows and manager tabs.
 
 use super::*;
-use crate::gui::{nmk_canvas::Graph, nmk_model::NmkEnvironmentPause};
+use crate::gui::{nmk_canvas::Graph, nmk_model::NmkEnvironmentPause, nmk_startup::StartupTask};
+
+/// Workspace-wide lines shown above the workers.
+pub(super) struct Notices<'a> {
+    /// The workspace is paused.
+    pub(super) pause: Option<&'a NmkEnvironmentPause>,
+    /// Startup work agents wait for, e.g. checking k8 c70 (3/7).
+    pub(super) startup: Option<&'a StartupTask>,
+}
 
 /// Paint the manager tabs and workers in the right work area.
 pub(super) fn draw(
@@ -9,7 +17,7 @@ pub(super) fn draw(
     frame: &mut [RenderLine],
     body: TuiRect,
     graph: &Graph,
-    pause: Option<&NmkEnvironmentPause>,
+    notices: Notices<'_>,
     active: &str,
     language: AppLanguage,
     activity: &impl Fn(&str) -> Activity,
@@ -17,7 +25,16 @@ pub(super) fn draw(
     if body.is_empty() {
         return;
     }
+    let pause = notices.pause;
     draw_tabs(ui, frame, body, graph, active, pause, language, activity);
+    let body = match notices.startup.filter(|_| body.height > 1) {
+        Some(task) => {
+            let line = TuiRect::new(body.x, body.y + 1, body.width, 1);
+            print(frame, line, &task.text(language), GOLD, SURFACE, false);
+            TuiRect::new(body.x, body.y + 1, body.width, body.height - 1)
+        }
+        None => body,
+    };
     let cards = if let Some(pause) = pause.filter(|_| body.height > 1) {
         let notice = TuiRect::new(body.x, body.y + 1, body.width, 1);
         let mut start = notice;

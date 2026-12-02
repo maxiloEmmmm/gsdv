@@ -23,6 +23,8 @@ pub(crate) struct DesktopView<'a> {
     pub(crate) cache: &'a CanvasCache,
     /// Authoritative NMK domain state.
     pub(crate) state: &'a NmkState,
+    /// Startup work agents wait for, shown under the manager tabs until it is done.
+    pub(crate) startup: Option<&'a crate::gui::nmk_startup::StartupTask>,
     /// Requirement tree read from Workflow.
     pub(crate) requirements: &'a [NmkRequirement],
     /// Expanded branches keyed by their requirement ID.
@@ -89,7 +91,7 @@ pub(crate) fn show(
             ant::typography(
                 ui,
                 ant::TextKind::Secondary,
-                &format!(
+                format!(
                     "{} · {} · {}",
                     caption(
                         view.language,
@@ -102,6 +104,9 @@ pub(crate) fn show(
                 ),
             );
         });
+    }
+    if let Some(task) = view.startup {
+        ant::typography(ui, ant::TextKind::Warning, task.text(view.language));
     }
     let workers = graph.workers(view.active_manager);
     if !workers.is_empty() {

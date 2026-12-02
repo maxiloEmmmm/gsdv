@@ -232,6 +232,7 @@ impl NmkGraph {
         rect: TuiRect,
         cache: &CanvasCache,
         state: &NmkState,
+        startup: Option<&crate::gui::nmk_startup::StartupTask>,
         requirements: &[NmkRequirement],
         active_manager: &str,
         selected: Option<&str>,
@@ -310,7 +311,10 @@ impl NmkGraph {
                 frame,
                 work,
                 graph,
-                state.environment_pause.as_ref(),
+                layout::Notices {
+                    pause: state.environment_pause.as_ref(),
+                    startup,
+                },
                 active_manager,
                 language,
                 &activity,
@@ -332,7 +336,14 @@ impl NmkGraph {
                 );
             }
         } else {
-            layout::draw_controls(self, frame, work, language);
+            let controls = layout::draw_controls(self, frame, work, language);
+            // The row left of the controls is free while a terminal is open.
+            if let Some(task) = startup
+                && controls > work.x + 1
+            {
+                let free = TuiRect::new(work.x, work.y, controls - work.x - 1, 1);
+                print(frame, free, &task.text(language), GOLD, SURFACE, false);
+            }
         }
         self.follow_cursor = false;
         work

@@ -68,6 +68,8 @@ pub(crate) enum NmkEvent {
     EolRepair,
     /// Questions withdrawn in the same batch were dropped with their withdrawal.
     Cancelled,
+    /// Other changes' content was found in a K's work and taken out of it (I-36).
+    StripForeign,
 }
 
 impl NmkEvent {
@@ -103,6 +105,7 @@ impl NmkEvent {
             Self::ManagerDeleted => "manager_deleted",
             Self::EolRepair => "eol_repair",
             Self::Cancelled => "cancelled",
+            Self::StripForeign => "strip_foreign",
         }
     }
 }

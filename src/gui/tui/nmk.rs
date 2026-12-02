@@ -239,6 +239,7 @@ impl NmkTui {
             self.graph_rect,
             &view.canvas,
             &ws.nmk,
+            view.startup.as_ref(),
             requirements,
             view.active_manager
                 .as_deref()

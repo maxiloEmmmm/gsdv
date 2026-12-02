@@ -33,8 +33,12 @@ pub(crate) struct Repaired {
 }
 
 /// Repair every K worktree and the integration worktree under an NMK folder, while no tree is
-/// created, switched or removed. Example: <dir>/worktrees/{k1,k2} + integration -> 3 results.
-pub(crate) async fn repair(dir: &Path) -> Vec<Repaired> {
+/// created, switched or removed; `progress(done, total, tree)` reports each tree.
+/// Example: <dir>/worktrees/{k1,k2} + integration -> 3 results.
+pub(crate) async fn repair(
+    dir: &Path,
+    progress: super::nmk_integration::Progress<'_>,
+) -> Vec<Repaired> {
     let _trees = nmk_worktree::lock_trees().await;
     let mut trees: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(mut entries) = tokio::fs::read_dir(dir.join("worktrees")).await {
@@ -48,7 +52,9 @@ pub(crate) async fn repair(dir: &Path) -> Vec<Repaired> {
     trees.sort();
     trees.push(("integration".into(), dir.join("integration")));
     let mut results = Vec::new();
-    for (name, path) in trees {
+    let total = trees.len();
+    for (done, (name, path)) in trees.into_iter().enumerate() {
+        progress(done, total, &name);
         if !path.join(".git").exists() {
             continue;
         }
@@ -62,6 +68,7 @@ pub(crate) async fn repair(dir: &Path) -> Vec<Repaired> {
             error,
         });
     }
+    progress(total, total, "");
     results
 }
 

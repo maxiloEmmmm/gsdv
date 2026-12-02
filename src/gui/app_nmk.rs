@@ -49,9 +49,13 @@ pub(super) struct WorkspaceNodes {
     /// The integration worktree was checked against the ledger and the shared checkout since
     /// gsdv started; false makes the lane run one rebuild check (no-op when nothing moved).
     pub(super) integration_checked: bool,
-    /// The one-time line-ending repair of this workspace's trees is running; agents and the
-    /// integration lane wait for it.
+    /// The startup checks of this workspace's trees (line endings, own work) are running;
+    /// agents and the integration lane wait for them.
     pub(super) repairing: bool,
+    /// The startup checks ran in this process.
+    pub(super) trees_checked: bool,
+    /// Startup work agents wait for, shown in the status area, e.g. checking k8 c70 (3/7).
+    pub(super) startup: Option<crate::gui::nmk_startup::StartupTask>,
     /// After a failed lane job, the next try waits until then.
     pub(super) lane_retry_at: Option<Instant>,
     /// Repository root of the workspace: unknown, not a repo, or the root.
@@ -321,6 +325,7 @@ impl GsdvGuiApp {
             nmk_canvas::DesktopView {
                 cache: &view.canvas,
                 state: &workspace.nmk,
+                startup: view.startup.as_ref(),
                 requirements: &view.requirements,
                 expanded: &view.expanded,
                 selected: selected.as_deref(),
@@ -485,6 +490,11 @@ impl GsdvGuiApp {
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
     /// A new M or K generation gets one recovery summary instead of its old backlog.
     pub(super) fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
+        // M and K work in trees the startup checks may still rewrite; they start afterwards.
+        if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_trees_ready(index)
+        {
+            return Err("Waiting for the NMK startup checks".into());
+        }
         let ws = &self.workspaces[index];
         let is_manager = ws.nmk.managers.contains_key(id);
         // N is the user's conversation and runs during a pause (it is told about it).

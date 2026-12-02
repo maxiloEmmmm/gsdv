@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 /// Ref that keeps the latest snapshot reachable, so `git gc` cannot drop a worker's base.
-const SNAPSHOT_REF: &str = "refs/gsdv-nmk/snapshot";
+/// Snapshots chain on it, so the newest one a commit contains is its merge base with it.
+pub(crate) const SNAPSHOT_REF: &str = "refs/gsdv-nmk/snapshot";
 
 /// Serializes `worktree add/remove`: evicting k2 and re-dispatching it right away must not
 /// delete the folder the new tree is being created in. FIFO, so they run in call order.
@@ -172,14 +173,18 @@ pub(crate) async fn drop_work(repo: &Path, change: &str) {
 pub(crate) struct TreeStart {
     /// Commit to check out, or None to keep the current HEAD (rebase in place).
     pub from: Option<String>,
-    /// Commit merged in afterwards, which becomes the patch base, e.g. the latest snapshot.
+    /// Shared snapshot merged in afterwards, which becomes the patch base. Never anything
+    /// else: content merged in but not in the base would ship as this change (I-36).
     pub onto: Option<String>,
+    /// Plan of the change the tree is brought up to date for, e.g. 2.
+    pub plan: u64,
 }
 
 /// Create or switch a worker's worktree, e.g. k2 -> <dir>/worktrees/k2 at `start.from`, then
 /// merge `start.onto` (conflict markers are left for the K). Reset keeps ignored files
 /// (dependency folders) so warm caches survive between assignments.
 /// Example: from snapshot S, no onto -> base S; from work ref H, onto S -> base S.
+/// Returns the tree and the files the merge left conflict markers in.
 pub(crate) async fn prepare(
     repo: &Path,
     dir: &Path,
@@ -187,7 +192,7 @@ pub(crate) async fn prepare(
     start: &TreeStart,
     subdir: &Path,
     change: &str,
-) -> Result<NmkWorktree> {
+) -> Result<(NmkWorktree, Vec<String>)> {
     let _ops = TREE_OPS.lock().await;
     let path = dir.join("worktrees").join(worker);
     let existed = path.join(".git").exists();
@@ -213,15 +218,18 @@ pub(crate) async fn prepare(
         path,
         change: Some(change.to_owned()),
         settled: false,
+        plan: Some(start.plan),
     };
+    let mut markers = Vec::new();
     if let Some(onto) = &start.onto {
         tree = rebase(&tree, onto).await?;
+        markers = unresolved(&tree.path).await?;
     }
-    Ok(tree)
+    Ok((tree, markers))
 }
 
 /// Find files still holding conflict markers, e.g. after `rebase` left src/a.rs unresolved.
-async fn unresolved(path: &Path) -> Result<Vec<String>> {
+pub(crate) async fn unresolved(path: &Path) -> Result<Vec<String>> {
     let listed = git(path, &["diff", "--name-only", "--diff-filter=U"], &[]).await?;
     let mut files = Vec::new();
     for file in listed.lines() {
@@ -252,6 +260,14 @@ pub(crate) async fn commit_all(path: &Path, message: &str) -> Result<String> {
 pub(crate) enum Committed {
     /// The tree still holds conflict markers; nothing was committed, e.g. "src/a.rs".
     Markers(String),
+    /// Other deliveries' content was taken out of the tree, but some files mix it with the
+    /// K's edits; the K keeps only its part and delivers again.
+    Contested {
+        /// Tree afterwards: on the rebuilt work, based on its snapshot.
+        tree: NmkWorktree,
+        /// What happened and which files, for the K.
+        detail: String,
+    },
     /// The change's patch is `base..head`; `files` is empty when it changed nothing.
     Done {
         /// Tree afterwards: same base, settled on the new head.
@@ -266,10 +282,13 @@ pub(crate) enum Committed {
 /// Commit a worker's tree for `result` and point the change's work ref at it. The base stays
 /// where the change started, so the patch carries all of this change's work across rounds.
 /// `merged` lists other changes of this K already in the shared checkout, to migrate a tree
-/// from before per-change bases (see [`merged_base`]).
+/// from before per-change bases (see [`merged_base`]). A tree whose history still holds
+/// other deliveries (merged in before I-36) is rebuilt without them first (`scratch` holds
+/// the throwaway index); a path where both are mixed is handed back to the K.
 /// Example: k2 changed src/a.rs on c4 -> Done { files: ["src/a.rs"], .. }.
 pub(crate) async fn commit_result(
     repo: &Path,
+    scratch: &Path,
     worktree: &NmkWorktree,
     change: &str,
     worker: &str,
@@ -284,14 +303,42 @@ pub(crate) async fn commit_result(
             markers.join(", ")
         )));
     }
-    let head = commit_all(&worktree.path, message).await?;
-    git(repo, &["update-ref", &work_ref(change, worker), &head], &[]).await?;
+    let mut head = commit_all(&worktree.path, message).await?;
     let mut tree = worktree.clone();
-    if let Some(base) = merged_base(&worktree.path, &worktree.base, &head, message, merged).await {
+    if let Some(stripped) = super::nmk_own_work::check(repo, scratch, change, worker, &head).await?
+    {
+        log::warn!(
+            "NMK {change} by {worker} held other deliveries ({}); kept own work, backup {}",
+            stripped.foreign.join(", "),
+            stripped.backup
+        );
+        super::nmk_own_work::install(&worktree.path, &stripped.head).await?;
+        git(
+            repo,
+            &["update-ref", &work_ref(change, worker), &stripped.head],
+            &[],
+        )
+        .await?;
+        tree.base = stripped.base;
+        if !stripped.contested.is_empty() {
+            tree.settled = false;
+            return Ok(Committed::Contested {
+                tree,
+                detail: format!(
+                    "your worktree had other changes merged in ({}); gsdv removed them and kept your work, but these files hold both and need you to keep only your part: {}",
+                    stripped.foreign.join(", "),
+                    stripped.contested.join(", ")
+                ),
+            });
+        }
+        head = stripped.head;
+    }
+    git(repo, &["update-ref", &work_ref(change, worker), &head], &[]).await?;
+    if let Some(base) = merged_base(&worktree.path, &tree.base, &head, message, merged).await {
         log::info!(
             "NMK worktree {} base {} -> {base}: already merged before",
             worktree.path.display(),
-            worktree.base
+            tree.base
         );
         tree.base = base;
     }
@@ -365,9 +412,9 @@ pub(crate) async fn write_patch(repo: &Path, base: &str, head: &str, file: &Path
     Ok(())
 }
 
-/// Merge `onto` (latest snapshot or integration head) into a worker's tree; the merged commit
-/// becomes the base. Conflicts stay as markers for the K. A merge that could not even start
-/// keeps the old base, so the next patch never reverts shared work.
+/// Merge `onto` (the latest shared snapshot) into a worker's tree; the merged commit becomes
+/// the base. Conflicts stay as markers for the K. A merge that could not even start keeps the
+/// old base, so the next patch never reverts shared work.
 /// Example: conflict on src/a.rs -> markers in the worktree, base = onto.
 pub(crate) async fn rebase(worktree: &NmkWorktree, onto: &str) -> Result<NmkWorktree> {
     // A conflicting merge exits non-zero and leaves markers; that is the expected handoff.

@@ -361,11 +361,13 @@ pub(crate) struct NmkChange {
 pub(crate) struct NmkDelivery {
     /// Plan the delivery answered.
     pub plan: u64,
-    /// Commit the worker's tree was based on for this change, e.g. a shared snapshot.
+    /// Shared snapshot the worker's tree was based on for this change; the patch is
+    /// `base..head`, so it holds only this K's work for this change.
     pub base: String,
     /// Commit gsdv made of the worker's tree at `result`.
     pub head: String,
-    /// The patch stopped applying; the next activation rebases onto the integration head.
+    /// The delivery went back to its K (stopped applying, or other changes' content was
+    /// removed from it); the assignment message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
 }
@@ -393,6 +395,12 @@ pub(crate) enum NmkMergeStatus {
         /// git's explanation, e.g. `patch failed: src/a.rs:12`.
         detail: String,
     },
+    /// The patch applies on the shared checkout but touches what other deliveries awaiting a
+    /// verdict touch; it enters the integration worktree once those are accepted or returned.
+    Waiting {
+        /// Changes it waits for, e.g. `["c71"]`.
+        behind: Vec<String>,
+    },
 }
 
 /// One K's private checkout, e.g. k2 -> ~/.gsdv/nmk/<ws>/worktrees/k2 on branch gsdv-nmk/k2.
@@ -402,7 +410,7 @@ pub(crate) struct NmkWorktree {
     pub path: PathBuf,
     /// Directory the K process runs in: the workspace's place inside the worktree.
     pub cwd: PathBuf,
-    /// Commit this change's patch is measured from: a shared snapshot or the integration head.
+    /// Shared snapshot this change's patch is measured from (the one merged in last).
     pub base: String,
     /// Change the tree holds, e.g. Some("c4"); None for trees from before one-change-per-K.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,6 +418,10 @@ pub(crate) struct NmkWorktree {
     /// The change's work is committed (delivered); reactivating it rebases instead of keeping.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,
+    /// Plan of the change the tree was last brought up to date for, e.g. Some(2); a newer
+    /// plan merges the latest shared snapshot in first. None for trees from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<u64>,
 }
 
 /// The workspace's integration worktree: latest shared snapshot plus every delivery awaiting a
@@ -426,6 +438,10 @@ pub(crate) struct NmkIntegration {
     pub head: String,
     /// Applied deliveries in order.
     pub entries: Vec<NmkIntegrated>,
+    /// Every delivery the last rebuild was asked for, in order, including the ones left out
+    /// (waiting or conflicting); the rebuild is redone when this list changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<NmkIntegrated>,
 }
 
 /// One delivery applied in the integration worktree, e.g. c4 by k2 at head 3f2a.
@@ -1640,6 +1656,18 @@ impl NmkState {
                 && !change.results.contains_key(worker)
         }) {
             return Err("Wait for the workers dispatched on the current plan to report".into());
+        }
+        // A result outside the integration worktree could not be tried, nor land on accept.
+        if let Some((worker, _)) = change.merges.iter().find(|(worker, status)| {
+            change.dispatch_rounds.get(*worker).copied().unwrap_or(0) == current
+                && matches!(
+                    status,
+                    NmkMergeStatus::Queued | NmkMergeStatus::Waiting { .. }
+                )
+        }) {
+            return Err(format!(
+                "The result of {worker} is not in the integration worktree yet; gsdv wakes you when it is"
+            ));
         }
         let round = match change.reviews.last() {
             None => 1,

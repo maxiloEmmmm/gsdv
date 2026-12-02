@@ -216,3 +216,39 @@ pub(crate) async fn git(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Re
     let stdout = git_raw(dir, args, envs).await?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
 }
+
+/// Run git with `input` on stdin and return trimmed stdout.
+/// Example: `update-index -z --index-info` with b"100644 3f2a…\tsrc/a.rs\0" -> "".
+pub(crate) async fn git_input(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    input: Vec<u8>,
+) -> Result<String> {
+    use tokio::io::AsyncWriteExt;
+    let mut command = command(dir).await;
+    command
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().context("run git")?;
+    let mut stdin = child.stdin.take().context("git stdin")?;
+    // Written concurrently: a large answer could fill the pipe before all input is sent.
+    let writer = tokio::spawn(async move {
+        let _ = stdin.write_all(&input).await;
+    });
+    let output = child.wait_with_output().await.context("run git")?;
+    let _ = writer.await;
+    if !output.status.success() {
+        bail!(
+            "git {}: {}",
+            args.first().copied().unwrap_or_default(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}

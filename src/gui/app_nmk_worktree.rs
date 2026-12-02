@@ -21,9 +21,12 @@ fn evict_idle() -> Duration {
     )
 }
 
-/// Outcome of preparing a worktree: repository root, the tree and how its build cache was
-/// seeded, or `None` outside git.
-pub(super) type WorktreeReady = Result<Option<(PathBuf, NmkWorktree, SeedReport)>, String>;
+/// A prepared worktree: repository root, the tree, how its build cache was seeded and the
+/// files merging the latest snapshot left conflict markers in, e.g. ["src/a.rs"].
+pub(super) type PreparedTree = (PathBuf, NmkWorktree, SeedReport, Vec<String>);
+
+/// Outcome of preparing a worktree, or `None` outside git.
+pub(super) type WorktreeReady = Result<Option<PreparedTree>, String>;
 
 /// How a K's tree gets to its active change, decided from the ledger in the drain.
 #[derive(Debug, Clone)]
@@ -32,18 +35,20 @@ struct TreePlan {
     change: String,
     /// Change the existing tree holds now, set aside under its work ref first.
     save: Option<String>,
-    /// Keep the current HEAD and only merge the latest state in (the tree already holds it).
+    /// Keep the current HEAD and only merge the latest snapshot in (the tree already holds it).
     in_place: bool,
-    /// The change's last patch stopped applying: merge the integration head, not the snapshot.
-    onto_integration: Option<String>,
+    /// Plan of the change the tree is brought up to date for, e.g. 2.
+    plan: u64,
 }
 
 impl GsdvGuiApp {
     /// Make sure `worker`'s tree holds its active change before it runs. Returns true when the
     /// K must wait: its tree is being prepared, or the cap is reached and it queues for a slot.
-    /// A tree already on that change with work in progress is kept as is; a tree whose change
-    /// was delivered (a return, a conflict) is rebased in place; any other tree is switched,
-    /// its unfinished work set aside first.
+    /// A tree already on that change and plan with work in progress is kept as is; a tree
+    /// whose change was delivered (a return, a conflict) or moved to a newer plan (an amend, a
+    /// redispatch) merges the latest shared snapshot in place, so files added to the shared
+    /// checkout since show up (I-31); any other tree is switched, its unfinished work set
+    /// aside first.
     /// Example: 4th K with GSDV_NMK_MAX_WORKTREES=3 and no idle K -> queued, true.
     pub(super) fn nmk_prepare_worktree(&mut self, index: usize, worker: &str) -> bool {
         let workspace = &self.workspaces[index];
@@ -56,7 +61,8 @@ impl GsdvGuiApp {
         if matches!(view.repo, Some(None)) {
             return false;
         }
-        if view.awaiting_tree(worker) {
+        // The startup checks may still rewrite trees; they resume every K when done.
+        if view.awaiting_tree(worker) || !view.trees_checked {
             return true;
         }
         let Some(change) = state.active_assignment(worker).map(str::to_owned) else {
@@ -79,7 +85,13 @@ impl GsdvGuiApp {
                     self.mark_workspace_store_dirty();
                     return false;
                 }
-                Some(held) if held == change && !tree.settled => return false,
+                Some(held)
+                    if held == change
+                        && !tree.settled
+                        && tree.plan == state.changes.get(&change).map(|c| c.plan_round()) =>
+                {
+                    return false;
+                }
                 _ => {}
             }
         } else if self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
@@ -113,16 +125,10 @@ impl GsdvGuiApp {
         let state = &self.workspaces[index].nmk;
         let change = state.active_assignment(worker)?.to_owned();
         let held = state.worktrees.get(worker).and_then(|t| t.change.clone());
-        let conflict = state.changes[&change]
-            .deliveries
-            .get(worker)
-            .is_some_and(|delivery| delivery.conflict);
         Some(TreePlan {
             in_place: held.as_deref() == Some(change.as_str()),
             save: held,
-            onto_integration: conflict
-                .then(|| state.integration.as_ref().map(|i| i.head.clone()))
-                .flatten(),
+            plan: state.changes[&change].plan_round(),
             change,
         })
     }
@@ -199,8 +205,8 @@ impl GsdvGuiApp {
         nmk_journal::record(
             &path,
             NmkEvent::WorktreePrepare,
-            json!({"agent": worker, "change": plan.change, "in_place": plan.in_place,
-                "onto_integration": plan.onto_integration.is_some()}),
+            json!({"agent": worker, "change": plan.change, "plan": plan.plan,
+                "in_place": plan.in_place}),
         );
         let tx = self.app_event_tx.clone();
         let worker = worker.to_owned();
@@ -218,33 +224,37 @@ impl GsdvGuiApp {
                     // Work of the change the tree held stays reachable under its work ref.
                     nmk_worktree::save_work(&tree_path, held, &worker).await?;
                 }
-                let onto = plan.onto_integration.clone().unwrap_or(snapshot.clone());
+                // Only the shared snapshot is ever merged in: what else a tree held would ship
+                // as this change (I-36).
                 let start = if plan.in_place {
                     TreeStart {
                         from: None,
-                        onto: Some(onto),
+                        onto: Some(snapshot),
+                        plan: plan.plan,
                     }
                 } else {
                     match nmk_worktree::work_head(&repo, &plan.change, &worker).await {
-                        // Back to a change it worked on: its commits, then the latest state.
+                        // Back to a change it worked on: its commits, then the latest snapshot.
                         Some(head) => TreeStart {
                             from: Some(head),
-                            onto: Some(onto),
+                            onto: Some(snapshot),
+                            plan: plan.plan,
                         },
                         None => TreeStart {
                             from: Some(snapshot),
                             onto: None,
+                            plan: plan.plan,
                         },
                     }
                 };
-                let tree =
+                let (tree, markers) =
                     nmk_worktree::prepare(&repo, &dir, &worker, &start, &subdir, &plan.change)
                         .await?;
                 // Awaited here: the K starts (and compiles) only after its cache is seeded.
                 let sources = [path.clone(), repo.clone()];
                 let build = nmk_worktree::build_dir(&dir, &worker);
                 let seed = nmk_worktree::seed_build(&sources, &build).await;
-                Ok(Some((repo, tree, seed)))
+                Ok(Some((repo, tree, seed, markers)))
             }
             .await
             .map_err(|error: anyhow::Error| format!("{error:#}"));
@@ -297,15 +307,22 @@ impl GsdvGuiApp {
         view.worktree_pending.remove(worker);
         view.statuses.remove(worker);
         let mut cold = None;
+        let mut conflicted = None;
         match result {
-            Ok(Some((repo, tree, seed))) => {
+            Ok(Some((repo, tree, seed, markers))) => {
                 view.repo = Some(Some(repo));
                 nmk_journal::record(
                     path,
                     NmkEvent::WorktreeReady,
-                    json!({"agent": worker, "change": tree.change, "base": tree.base,
-                        "seeded": seed.cloned, "skipped": seed.skipped}),
+                    json!({"agent": worker, "change": tree.change, "plan": tree.plan,
+                        "base": tree.base, "seeded": seed.cloned, "skipped": seed.skipped,
+                        "markers": markers}),
                 );
+                if !markers.is_empty()
+                    && let Some(change) = tree.change.clone()
+                {
+                    conflicted = Some((change, tree.plan.unwrap_or_default(), markers));
+                }
                 let state = &mut self.workspaces[index].nmk;
                 let moved = state
                     .worktrees
@@ -347,9 +364,21 @@ impl GsdvGuiApp {
         {
             self.push_toast(format!("{worker}: {error}"), theme::danger());
         }
-        // After the start: a resumed K first gets its recovery summary, then this note.
+        // After the start: a resumed K first gets its recovery summary, then these notes.
         if let Some(seed) = cold {
             self.nmk_report_seed(index, worker, &seed);
+        }
+        if let Some((change, plan, markers)) = conflicted {
+            let text = format!(
+                "gsdv merged the latest shared checkout into your worktree for {change} plan {plan}; conflict markers are left in: {}. Resolve them and keep your change.",
+                markers.join(", ")
+            );
+            self.nmk_notify(
+                index,
+                worker,
+                None,
+                MailEntry::new(Some((&change, plan)), text),
+            );
         }
         self.nmk_schedule_flush(path, worker);
         self.nmk_drain_worktree_queue(index);

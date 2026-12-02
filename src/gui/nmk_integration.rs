@@ -42,7 +42,7 @@ impl Entry {
 /// An applied patch: change, worker and the paths it touches, e.g. (c4, k2, ["src/a.rs"]).
 pub(crate) type Applied = (String, String, Vec<String>);
 
-/// A patch that no longer applies, e.g. c4/k2: "patch failed: src/a.rs:12".
+/// A patch left out of the integration worktree, e.g. c4/k2: "patch failed: src/a.rs:12".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Conflict {
     /// Change of the patch.
@@ -51,6 +51,11 @@ pub(crate) struct Conflict {
     pub worker: String,
     /// git's explanation, trimmed.
     pub detail: String,
+    /// It applies on the shared snapshot alone: only other pending deliveries are in the way,
+    /// so it waits for their verdict instead of going back to its K.
+    pub alone: bool,
+    /// Changes applied before it that touch the same paths, e.g. ["c71"].
+    pub behind: Vec<String>,
 }
 
 /// What a rebuild produced, e.g. two patches applied and one conflict.
@@ -87,10 +92,23 @@ async fn changed_files(repo: &Path, base: &str, head: &str) -> Result<Vec<String
     Ok(files.lines().map(str::to_owned).collect())
 }
 
+/// Deliveries the integration worktree was last asked for (older ledgers: the applied ones).
+pub(crate) fn tried(integration: &NmkIntegration) -> &[NmkIntegrated] {
+    if integration.tried.is_empty() {
+        &integration.entries
+    } else {
+        &integration.tried
+    }
+}
+
+/// Progress callback of a long git job: (done, total, current item), e.g. (2, 5, "c71/k3").
+pub(crate) type Progress<'a> = &'a (dyn Fn(usize, usize, &str) + Send + Sync);
+
 /// Rebuild the integration worktree as `snapshot of the shared checkout + entries`, in order.
 /// Nothing is done when the shared checkout and the entries are what `current` already holds.
-/// Patches that no longer apply are reported and left out. `workspace` is the shared folder
-/// (maybe a repo subfolder); its `target/` seeds the new worktree's build cache.
+/// Patches that no longer apply are reported and left out, marked `alone` when they still
+/// apply on the snapshot by themselves. `workspace` is the shared folder (maybe a repo
+/// subfolder); its `target/` seeds the new worktree's build cache.
 /// Example: S + [c4/k2, c6/k3] where c6 conflicts -> head = S + c4, conflicts = [c6/k3].
 pub(crate) async fn sync(
     repo: &Path,
@@ -98,13 +116,16 @@ pub(crate) async fn sync(
     workspace: &Path,
     current: Option<&NmkIntegration>,
     entries: &[Entry],
+    progress: Progress<'_>,
 ) -> Result<Synced> {
     let snapshot = nmk_worktree::snapshot(repo, dir).await?;
     let path = root(dir);
     let subdir = workspace.strip_prefix(repo).unwrap_or(Path::new(""));
     let exists = path.join(".git").exists();
     let keys: Vec<NmkIntegrated> = entries.iter().map(Entry::key).collect();
-    if let Some(current) = current.filter(|c| exists && c.base == snapshot && c.entries == keys) {
+    if let Some(current) =
+        current.filter(|c| exists && c.base == snapshot && tried(c) == keys.as_slice())
+    {
         // Shared checkout and deliveries unchanged: the worktree is already right.
         let head = git(&path, &["rev-parse", "HEAD"], &[]).await.ok();
         if head.as_deref() == Some(current.head.as_str()) {
@@ -115,14 +136,22 @@ pub(crate) async fn sync(
         }
     }
     let index = scratch(dir, "index");
+    let alone_index = scratch(dir, "alone.index");
     let patch = scratch(dir, "patch");
     let envs = [("GIT_INDEX_FILE", index.as_path())];
+    let alone_envs = [("GIT_INDEX_FILE", alone_index.as_path())];
     let built: Result<(String, Vec<Applied>, Vec<Conflict>)> = async {
         git(repo, &["read-tree", &snapshot], &envs).await?;
         let mut head = snapshot.clone();
-        let mut applied = Vec::new();
+        let mut applied: Vec<Applied> = Vec::new();
         let mut conflicts = Vec::new();
-        for entry in entries {
+        let mut alone_ready = false;
+        for (done, entry) in entries.iter().enumerate() {
+            progress(
+                done,
+                entries.len(),
+                &format!("{}/{}", entry.change_id, entry.worker),
+            );
             let files = changed_files(repo, &entry.base, &entry.head).await?;
             if files.is_empty() {
                 applied.push((entry.change_id.clone(), entry.worker.clone(), files));
@@ -143,10 +172,33 @@ pub(crate) async fn sync(
             )
             .await;
             if let Err(error) = check {
+                // Does it apply on the snapshot by itself? Then only other deliveries are in
+                // the way. The index is read once and never written.
+                if !alone_ready {
+                    git(repo, &["read-tree", &snapshot], &alone_envs).await?;
+                    alone_ready = true;
+                }
+                let alone_check = [
+                    "apply",
+                    "--cached",
+                    "--check",
+                    "--whitespace=nowarn",
+                    &patch_arg,
+                ];
+                let alone = git(repo, &alone_check, &alone_envs).await.is_ok();
+                let mut behind: Vec<String> = applied
+                    .iter()
+                    .filter(|(_, _, touched)| touched.iter().any(|file| files.contains(file)))
+                    .map(|(change, _, _)| change.clone())
+                    .collect();
+                behind.sort();
+                behind.dedup();
                 conflicts.push(Conflict {
                     change_id: entry.change_id.clone(),
                     worker: entry.worker.clone(),
                     detail: detail(&error),
+                    alone,
+                    behind,
                 });
                 continue;
             }
@@ -166,7 +218,9 @@ pub(crate) async fn sync(
     }
     .await;
     let _ = tokio::fs::remove_file(&index).await;
+    let _ = tokio::fs::remove_file(&alone_index).await;
     let _ = tokio::fs::remove_file(&patch).await;
+    progress(entries.len(), entries.len(), "");
     let (head, applied, conflicts) = built?;
     if exists {
         // A user-started merge would block checkout; the worktree belongs to gsdv.
@@ -212,6 +266,7 @@ pub(crate) async fn sync(
                         .map(Entry::key)
                 })
                 .collect(),
+            tried: keys,
         },
         applied,
         conflicts,

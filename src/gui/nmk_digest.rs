@@ -44,6 +44,7 @@ pub(crate) fn change_line(id: &str, change: &NmkChange) -> String {
             Some(NmkMergeStatus::Merged { .. }) => " in shared checkout",
             Some(NmkMergeStatus::Empty) => " no diff",
             Some(NmkMergeStatus::Conflict { .. }) => " merge conflict",
+            Some(NmkMergeStatus::Waiting { .. }) => " waiting for other deliveries",
             None => "",
         };
         let _ = write!(line, " · {worker} {state}{merge}");

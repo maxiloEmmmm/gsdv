@@ -6,12 +6,13 @@
 //! the integration worktree should hold; the lane converges on it (level-driven), so a
 //! verdict, an amend or a restart only has to ask the lane to run.
 use super::*;
-use crate::gui::nmk_integration::{self, Entry, Landed, Synced};
+use crate::gui::nmk_integration::{self, Conflict, Entry, Landed, Synced};
 use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_model::{
     NmkDelivery, NmkIntegrated, NmkMergeJob, NmkMergeStatus, NmkState, NmkWorktree,
 };
+use crate::gui::nmk_startup::StartupStep;
 use crate::gui::nmk_worktree::Committed;
 use crate::gui::{nmk_journal, nmk_scheduler, nmk_worktree};
 use serde_json::json;
@@ -26,10 +27,12 @@ enum MergeOutcome {
     Integrated,
     /// The K changed nothing.
     Empty,
-    /// The patch does not apply on the integration head.
+    /// The patch does not apply on the shared checkout itself.
     Conflict,
     /// The K's tree still holds conflict markers; nothing was committed.
     Markers,
+    /// The patch applies on the shared checkout but overlaps other pending deliveries.
+    Waiting,
 }
 
 impl MergeOutcome {
@@ -40,6 +43,7 @@ impl MergeOutcome {
             Self::Empty => "empty",
             Self::Conflict => "conflict",
             Self::Markers => "markers",
+            Self::Waiting => "waiting",
         }
     }
 }
@@ -60,7 +64,7 @@ pub(super) enum LaneJob {
 pub(super) struct LaneOutput {
     /// The K's commit for a result.
     committed: Option<Committed>,
-    /// The K's tree afterwards (rebased onto the integration head after a conflict).
+    /// The K's tree afterwards (the latest snapshot merged in after a conflict).
     tree: Option<NmkWorktree>,
     /// Landing outcome.
     landed: Option<Landed>,
@@ -72,7 +76,7 @@ pub(super) struct LaneOutput {
 pub(super) type LaneDone = Result<LaneOutput, String>;
 
 /// Deliveries the integration worktree should hold, in its current order then newcomers by
-/// change: current-plan results marked integrated on changes not yet accepted.
+/// change: current-plan results integrated (or waiting to be) on changes not yet accepted.
 /// Example: c4/k2 integrated, c6/k3 returned -> [c4/k2].
 fn integration_entries(state: &NmkState) -> Vec<Entry> {
     let order: Vec<(&str, &str)> = state
@@ -90,8 +94,11 @@ fn integration_entries(state: &NmkState) -> Vec<Entry> {
             let Some(delivery) = change.deliveries.get(worker) else {
                 continue;
             };
-            if !matches!(status, NmkMergeStatus::Integrated { .. })
-                || delivery.plan != change.plan_round()
+            // Waiting ones are retried on every rebuild, after the integrated ones.
+            if !matches!(
+                status,
+                NmkMergeStatus::Integrated { .. } | NmkMergeStatus::Waiting { .. }
+            ) || delivery.plan != change.plan_round()
             {
                 continue;
             }
@@ -208,7 +215,7 @@ impl GsdvGuiApp {
         let held = state
             .integration
             .as_ref()
-            .map(|integration| integration.entries.as_slice())
+            .map(nmk_integration::tried)
             .unwrap_or_default();
         let checked = self
             .nmk_views
@@ -292,10 +299,33 @@ impl GsdvGuiApp {
             LaneJob::Land(change) => landing_entries(state, change),
             _ => Vec::new(),
         };
-        self.nmk_views.entry(path.clone()).or_default().merging = true;
+        let view = self.nmk_views.entry(path.clone()).or_default();
+        view.merging = true;
         let tx = self.app_event_tx.clone();
+        // Until the first lane pass after a start, its work shows in the status area.
+        let startup = (!view.integration_checked).then(|| {
+            let step = if matches!(job, LaneJob::Land(_)) {
+                StartupStep::Landing
+            } else {
+                StartupStep::Integration
+            };
+            super::app_nmk_repair::startup_progress(tx.clone(), path.clone(), step)
+        });
+        if let Some(report) = &startup {
+            let item = match &job {
+                LaneJob::Land(change) => change.clone(),
+                LaneJob::Result(job) => format!("{}/{}", job.change_id, job.worker),
+                LaneJob::Sync => String::new(),
+            };
+            report(0, 0, &item);
+        }
         let lane = job.clone();
         self.background_runtime.spawn(async move {
+            let quiet = |_: usize, _: usize, _: &str| {};
+            let progress: nmk_integration::Progress<'_> = match &startup {
+                Some(report) => report,
+                None => &quiet,
+            };
             let result: Result<LaneOutput, anyhow::Error> = async {
                 let repo = nmk_worktree::repo_root(&path)
                     .await
@@ -308,6 +338,7 @@ impl GsdvGuiApp {
                             format!("{} plan {} by {}", job.change_id, job.plan, job.worker);
                         let committed = nmk_worktree::commit_result(
                             &repo,
+                            &dir,
                             &tree,
                             &job.change_id,
                             &job.worker,
@@ -315,6 +346,9 @@ impl GsdvGuiApp {
                             &merged,
                         )
                         .await?;
+                        if let Committed::Contested { tree, .. } = &committed {
+                            out.tree = Some(tree.clone());
+                        }
                         if let Committed::Done { tree, head, files } = &committed {
                             out.tree = Some(tree.clone());
                             if !files.is_empty() {
@@ -337,16 +371,19 @@ impl GsdvGuiApp {
                                     &path,
                                     current.as_ref(),
                                     &wanted,
+                                    progress,
                                 )
                                 .await?;
-                                let rejected = synced.conflicts.iter().any(|c| {
+                                let rejected = synced.conflicts.iter().find(|c| {
                                     c.change_id == job.change_id && c.worker == job.worker
                                 });
-                                if rejected {
-                                    // Hand the K what its patch must apply to: the latest
-                                    // shared state plus the other deliveries.
-                                    let head = synced.integration.head.clone();
-                                    out.tree = Some(nmk_worktree::rebase(tree, &head).await?);
+                                if rejected.is_some_and(|c| !c.alone) {
+                                    // It conflicts with the shared checkout itself: merge the
+                                    // latest snapshot (only accepted work) for the K to resolve.
+                                    // Pending deliveries never enter a K's tree (I-36); a patch
+                                    // that only overlaps them waits for their verdict instead.
+                                    let snapshot = synced.integration.base.clone();
+                                    out.tree = Some(nmk_worktree::rebase(tree, &snapshot).await?);
                                 }
                                 out.synced = Some(synced);
                             }
@@ -356,15 +393,27 @@ impl GsdvGuiApp {
                     LaneJob::Land(change) => {
                         out.landed =
                             Some(nmk_integration::land(&repo, &dir, change, &landed).await?);
-                        let synced =
-                            nmk_integration::sync(&repo, &dir, &path, current.as_ref(), &entries)
-                                .await?;
+                        let synced = nmk_integration::sync(
+                            &repo,
+                            &dir,
+                            &path,
+                            current.as_ref(),
+                            &entries,
+                            progress,
+                        )
+                        .await?;
                         out.synced = Some(synced);
                     }
                     LaneJob::Sync => {
-                        let synced =
-                            nmk_integration::sync(&repo, &dir, &path, current.as_ref(), &entries)
-                                .await?;
+                        let synced = nmk_integration::sync(
+                            &repo,
+                            &dir,
+                            &path,
+                            current.as_ref(),
+                            &entries,
+                            progress,
+                        )
+                        .await?;
                         out.synced = Some(synced);
                     }
                 }
@@ -384,6 +433,13 @@ impl GsdvGuiApp {
         };
         let view = self.nmk_views.entry(path.to_owned()).or_default();
         view.merging = false;
+        // A startup lane step is over; the next job (still before the first full pass)
+        // announces itself again.
+        if view.startup.as_ref().is_some_and(|task| {
+            matches!(task.step, StartupStep::Landing | StartupStep::Integration)
+        }) {
+            view.startup = None;
+        }
         if let LaneJob::Result(result_job) = &job
             && self.workspaces[index].nmk.merge_queue.front() == Some(result_job)
         {
@@ -416,7 +472,7 @@ impl GsdvGuiApp {
                             .conflicts
                             .iter()
                             .find(|c| &c.change_id == change && &c.worker == worker)
-                            .map(|c| c.detail.clone())
+                            .cloned()
                     });
                     let own = own.as_ref().map(|(c, w)| (c.as_str(), w.as_str()));
                     self.nmk_apply_synced(index, synced, own);
@@ -486,9 +542,10 @@ impl GsdvGuiApp {
         }
     }
 
-    /// Install a rebuilt integration worktree; deliveries that stopped applying go back to
-    /// their K (`rejected` is the result just committed, which its caller handles).
-    /// Example: the user edited src/a.rs in the shared checkout -> c4/k2 bounced.
+    /// Install a rebuilt integration worktree. Waiting deliveries that got in route now;
+    /// deliveries left out only because other pending ones overlap them wait; the rest went
+    /// stale and go back to their K (`rejected` is the result just committed, which its caller
+    /// handles). Example: the user edited src/a.rs in the shared checkout -> c4/k2 bounced.
     fn nmk_apply_synced(&mut self, index: usize, synced: Synced, rejected: Option<(&str, &str)>) {
         let path = self.workspaces[index].path.clone();
         let view = self.nmk_views.entry(path.clone()).or_default();
@@ -500,6 +557,8 @@ impl GsdvGuiApp {
                 "entries": synced.integration.entries.iter()
                     .map(|e| format!("{}/{}", e.change_id, e.worker)).collect::<Vec<_>>(),
                 "conflicts": synced.conflicts.iter()
+                    .map(|c| format!("{}/{}", c.change_id, c.worker)).collect::<Vec<_>>(),
+                "waiting": synced.conflicts.iter().filter(|c| c.alone)
                     .map(|c| format!("{}/{}", c.change_id, c.worker)).collect::<Vec<_>>()}),
         );
         if let Some(seed) = synced.seed.filter(|seed| !seed.skipped.is_empty()) {
@@ -508,30 +567,82 @@ impl GsdvGuiApp {
                 seed.skipped.join("; ")
             );
         }
-        self.workspaces[index].nmk.integration = Some(synced.integration);
+        let state = &mut self.workspaces[index].nmk;
+        state.integration = Some(synced.integration);
+        // Waiting deliveries the rebuild let in: integrated now, routed below.
+        let mut admitted = Vec::new();
+        for (change_id, worker, files) in synced.applied {
+            if let Some(change) = state.changes.get_mut(&change_id)
+                && matches!(
+                    change.merges.get(&worker),
+                    Some(NmkMergeStatus::Waiting { .. })
+                )
+            {
+                change
+                    .merges
+                    .insert(worker.clone(), NmkMergeStatus::Integrated { files });
+                admitted.push((change_id, worker));
+            }
+        }
         self.mark_workspace_store_dirty();
         for conflict in synced.conflicts {
             if rejected == Some((conflict.change_id.as_str(), conflict.worker.as_str())) {
                 continue;
             }
+            let state = &mut self.workspaces[index].nmk;
+            let in_review = state
+                .changes
+                .get(&conflict.change_id)
+                .is_some_and(|change| {
+                    change
+                        .pending_review()
+                        .is_some_and(|review| review.results.contains_key(&conflict.worker))
+                });
+            if conflict.alone && !in_review {
+                // Only other pending deliveries are in the way: wait for their verdict.
+                if let Some(change) = state.changes.get_mut(&conflict.change_id) {
+                    change.merges.insert(
+                        conflict.worker.clone(),
+                        NmkMergeStatus::Waiting {
+                            behind: conflict.behind.clone(),
+                        },
+                    );
+                }
+                continue;
+            }
+            let text = format!(
+                "{} by {} no longer applies on the latest shared checkout plus the other deliveries awaiting a verdict, so gsdv took it out of the integration worktree:\n{}",
+                conflict.change_id, conflict.worker, conflict.detail
+            );
             self.nmk_bounce(
                 index,
                 &conflict.change_id,
                 &conflict.worker,
+                &text,
                 &conflict.detail,
             );
+        }
+        for (change_id, worker) in admitted {
+            nmk_journal::record(
+                &path,
+                NmkEvent::Merge,
+                json!({"agent": worker, "change": change_id,
+                    "outcome": MergeOutcome::Integrated.as_str(), "after": "waiting"}),
+            );
+            self.nmk_route_result(index, &change_id, &worker);
         }
     }
 
     /// Record a committed result: delivery, integration status, then the usual routing and
-    /// the K's next queued assignment. A conflict reopens the work for the same K.
+    /// the K's next queued assignment. A conflict with the shared checkout reopens the work for
+    /// the same K; an overlap with other pending deliveries waits for their verdict.
     /// Example: c4/k2 integrated -> single-K review at N with the integration path.
     fn nmk_result_committed(
         &mut self,
         index: usize,
         job: &NmkMergeJob,
         out: LaneOutput,
-        rejection: Option<String>,
+        rejection: Option<Conflict>,
     ) {
         let path = self.workspaces[index].path.clone();
         let state = &mut self.workspaces[index].nmk;
@@ -540,7 +651,7 @@ impl GsdvGuiApp {
             return;
         };
         let (status, outcome) = match (&committed, rejection) {
-            (Committed::Markers(detail), _) => (
+            (Committed::Markers(detail) | Committed::Contested { detail, .. }, _) => (
                 NmkMergeStatus::Conflict {
                     detail: detail.clone(),
                 },
@@ -549,9 +660,18 @@ impl GsdvGuiApp {
             (Committed::Done { files, .. }, _) if files.is_empty() => {
                 (NmkMergeStatus::Empty, MergeOutcome::Empty)
             }
-            (Committed::Done { .. }, Some(detail)) => {
-                (NmkMergeStatus::Conflict { detail }, MergeOutcome::Conflict)
-            }
+            (Committed::Done { .. }, Some(conflict)) if conflict.alone => (
+                NmkMergeStatus::Waiting {
+                    behind: conflict.behind,
+                },
+                MergeOutcome::Waiting,
+            ),
+            (Committed::Done { .. }, Some(conflict)) => (
+                NmkMergeStatus::Conflict {
+                    detail: conflict.detail,
+                },
+                MergeOutcome::Conflict,
+            ),
             (Committed::Done { files, .. }, None) => (
                 NmkMergeStatus::Integrated {
                     files: files.clone(),
@@ -564,7 +684,9 @@ impl GsdvGuiApp {
             NmkEvent::Merge,
             json!({"agent": job.worker, "change": job.change_id, "plan": job.plan,
                 "outcome": outcome.as_str(), "files": match &status {
-                    NmkMergeStatus::Integrated { files } => files.len(), _ => 0 }}),
+                    NmkMergeStatus::Integrated { files } => files.len(), _ => 0 },
+                "behind": match &status {
+                    NmkMergeStatus::Waiting { behind } => behind.clone(), _ => Vec::new() }}),
         );
         if !current {
             return;
@@ -583,17 +705,45 @@ impl GsdvGuiApp {
             );
         }
         change.merges.insert(job.worker.clone(), status.clone());
+        if let NmkMergeStatus::Waiting { behind } = &status {
+            let others = if behind.is_empty() {
+                "other deliveries awaiting a verdict".to_owned()
+            } else {
+                format!("{} (awaiting a verdict)", behind.join(", "))
+            };
+            let text = format!(
+                "result {} plan {} by {} is committed. It changes what {others} also change, so gsdv keeps it out of the integration worktree until they are accepted or returned. Then it goes on to review, or back to {} if it no longer applies on the accepted state. Nothing to do now; your worktree keeps only this change.",
+                job.change_id, job.plan, job.worker, job.worker
+            );
+            // M sees it as a CC in its next digest.
+            state.log_note(
+                crate::gui::nmk_model::GSDV_ACTOR,
+                &job.worker,
+                Some(&job.change_id),
+                &text,
+            );
+            self.nmk_notify(
+                index,
+                &job.worker,
+                None,
+                MailEntry::new(Some((&job.change_id, job.plan)), text),
+            );
+            self.nmk_advance_queue(index, &job.worker);
+            return;
+        }
         if let NmkMergeStatus::Conflict { detail } = status {
             // Reopen the assignment: the same K resolves and reports again (still active).
             change.results.remove(&job.worker);
             change.evidence.remove(&job.worker);
-            let why = if outcome == MergeOutcome::Markers {
-                "Your worktree still has conflict markers"
-            } else {
-                "Your result does not apply on the integration worktree (latest shared checkout plus the deliveries awaiting a verdict)"
+            let why = match (&committed, outcome) {
+                (Committed::Contested { .. }, _) => "Other changes' content was in your worktree",
+                (_, MergeOutcome::Markers) => "Your worktree still has conflict markers",
+                _ => {
+                    "Your result does not apply on the latest shared checkout (accepted work only); gsdv merged it into your worktree"
+                }
             };
             let text = format!(
-                "merge conflict {} plan {}\n{why}:\n{detail}\ngsdv merged that state into your worktree. Resolve the conflict markers, keep your change, then run `gsdv nmk result {} TEXT --plan {} --evidence CHECKLIST` again.",
+                "merge conflict {} plan {}\n{why}:\n{detail}\nResolve what is listed, keep your change, then run `gsdv nmk result {} TEXT --plan {} --evidence CHECKLIST` again.",
                 job.change_id, job.plan, job.change_id, job.plan
             );
             self.nmk_notify(
@@ -608,10 +758,18 @@ impl GsdvGuiApp {
         self.nmk_advance_queue(index, &job.worker);
     }
 
-    /// Take a delivery that stopped applying out of review and back to its K. A pending round
+    /// Take a delivery out of review and back to its K, `text` saying why. A pending round
     /// becomes a return (N is told; single-K rounds go back to the same K); otherwise the
-    /// result is reopened in the K's queue. Example: c4/k2 after the user edited src/a.rs.
-    pub(super) fn nmk_bounce(&mut self, index: usize, change_id: &str, worker: &str, detail: &str) {
+    /// result is reopened in the K's queue. Its tree later merges the latest shared snapshot.
+    /// Example: c4/k2 after the user edited src/a.rs.
+    pub(super) fn nmk_bounce(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        worker: &str,
+        text: &str,
+        detail: &str,
+    ) {
         let path = self.workspaces[index].path.clone();
         let state = &mut self.workspaces[index].nmk;
         let Some(change) = state.changes.get(change_id) else {
@@ -622,13 +780,9 @@ impl GsdvGuiApp {
         }
         let plan = change.plan_round();
         let source = change.source_n.clone();
-        let manager = change.manager.clone();
         let in_review = change
             .pending_review()
             .is_some_and(|review| review.results.contains_key(worker));
-        let text = format!(
-            "{change_id} by {worker} no longer applies on the latest shared checkout plus the other deliveries awaiting a verdict, so gsdv took it out of the integration worktree:\n{detail}"
-        );
         nmk_journal::record(
             &path,
             NmkEvent::Bounce,
@@ -636,7 +790,7 @@ impl GsdvGuiApp {
         );
         if in_review {
             let feedback = format!(
-                "{text}\ngsdv merges that state into the worktree: resolve the conflicts, keep the change and deliver again."
+                "{text}\ngsdv merges the latest shared checkout into the worktree: resolve any conflicts, keep the change and deliver again."
             );
             let Some(round) = state.withdraw_review(change_id, &feedback) else {
                 return;
@@ -674,7 +828,7 @@ impl GsdvGuiApp {
             crate::gui::nmk_model::GSDV_ACTOR,
             worker,
             Some(change_id),
-            &text,
+            text,
         );
         self.mark_nmk_topology_dirty(index);
         self.nmk_advance_queue(index, worker);
@@ -682,7 +836,7 @@ impl GsdvGuiApp {
 
     /// Finish a landing: the change is in the shared checkout (dependents are told), or it
     /// conflicted and its accepted round turns into a return. Example: c4 landed -> c9 unblocked.
-    fn nmk_landed(&mut self, index: usize, change_id: &str, landed: Landed) {
+    pub(super) fn nmk_landed(&mut self, index: usize, change_id: &str, landed: Landed) {
         let path = self.workspaces[index].path.clone();
         let state = &mut self.workspaces[index].nmk;
         let Some(change) = state.changes.get_mut(change_id) else {

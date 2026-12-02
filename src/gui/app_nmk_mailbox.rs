@@ -57,9 +57,12 @@ impl GsdvGuiApp {
             }
         }
         let pending_tree = view.awaiting_tree(agent);
+        // M and K start after the startup checks (which then start them); N right away.
+        let checking = !view.trees_checked && NmkRole::of(agent) != Some(NmkRole::N);
         let unhealthy = self.workspaces[index].nmk.unhealthy.contains_key(agent);
         if !live
             && !pending_tree
+            && !checking
             && !unhealthy
             && let Err(error) = self.start_nmk_node(index, agent)
         {
@@ -368,6 +371,20 @@ impl GsdvGuiApp {
         } else if !busy && was {
             // The agent that ran `halt` stops once this turn (with the halt result) is over.
             self.nmk_finish_halt(index, Some(id));
+            // A K whose change moved to a newer plan during this turn gets the latest shared
+            // snapshot merged into its tree before the next digest (it waits for the tree).
+            // (Switching to another change is the queue's job, right below.)
+            let state = &self.workspaces[index].nmk;
+            let active = state.active_assignment(id);
+            if active.is_some()
+                && state
+                    .worktrees
+                    .get(id)
+                    .and_then(|tree| tree.change.as_deref())
+                    == active
+            {
+                self.nmk_prepare_worktree(index, id);
+            }
             // A K that delivered during this turn gets its next queued assignment now.
             self.nmk_advance_queue(index, id);
             self.nmk_schedule_flush(path, id);

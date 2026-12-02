@@ -23,7 +23,12 @@ impl GsdvGuiApp {
     /// (parked, stopped, breaker, waiting for a prerequisite; its recovery summary covers it).
     pub(super) fn nmk_advance_queue(&mut self, index: usize, worker: &str) {
         let state = &self.workspaces[index].nmk;
-        if state.environment_pause.is_some() {
+        // Before the startup checks no tree may switch; they advance every K when done.
+        let checked = self
+            .nmk_views
+            .get(&self.workspaces[index].path)
+            .is_some_and(|view| view.trees_checked);
+        if state.environment_pause.is_some() || !checked {
             return;
         }
         let Some(next) = state.active_marker(worker) else {
@@ -88,7 +93,7 @@ impl GsdvGuiApp {
             .filter(|delivery| delivery.conflict)
             .map(|_| match change.merges.get(worker) {
                 Some(crate::gui::nmk_model::NmkMergeStatus::Conflict { detail }) => format!(
-                    "\nYour last delivery of {change_id} no longer applied:\n{detail}\ngsdv merged the latest shared state plus the other deliveries awaiting a verdict into your worktree. Resolve any conflict markers and keep your change."
+                    "\nYour last delivery of {change_id} came back to you:\n{detail}\ngsdv merges the latest shared checkout (accepted work only) into your worktree. Resolve any conflict markers and keep your change."
                 ),
                 _ => String::new(),
             })
