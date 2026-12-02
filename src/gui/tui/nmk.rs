@@ -182,8 +182,12 @@ impl NmkTui {
             };
         }
         let graph = view.canvas.columns(&ws.nmk, requirements);
-        self.graph
-            .sync(graph, view.active_manager.as_deref().unwrap_or("m1"));
+        self.graph.sync(
+            graph,
+            view.active_manager
+                .as_deref()
+                .unwrap_or(crate::gui::nmk_model::FIRST_MANAGER),
+        );
     }
 
     /// Draw the Workflow and, when there are pending replies, split the lower half across all columns.
@@ -236,7 +240,9 @@ impl NmkTui {
             &view.canvas,
             &ws.nmk,
             requirements,
-            view.active_manager.as_deref().unwrap_or("m1"),
+            view.active_manager
+                .as_deref()
+                .unwrap_or(crate::gui::nmk_model::FIRST_MANAGER),
             self.main_terminal
                 .target
                 .as_ref()

@@ -86,8 +86,14 @@ pub(crate) async fn clear_codex_queue(
     Ok(())
 }
 
+/// Codex queue item type of plain text input.
+const TEXT_INPUT: &str = "text";
+/// First characters of every gsdv envelope header, e.g. "[NMK digest for m1 · 2 events]".
+const ENVELOPE_START: &str = "[NMK ";
+
 /// Recognize a single-text message gsdv queued. Example: "[NMK digest for k2 · 1 events]\n…"
 /// matches, while text followed by an image is ordinary provider input.
+/// Example: [{"type":"text","text":"[NMK digest for m1 · 2 events]\n…"}] -> true.
 fn workflow_input(row: &serde_json::Value) -> bool {
     let Some([item]) = row["input"].as_array().map(Vec::as_slice) else {
         return false;
@@ -95,7 +101,7 @@ fn workflow_input(row: &serde_json::Value) -> bool {
     let Some((header, _)) = item["text"].as_str().and_then(|text| text.split_once('\n')) else {
         return false;
     };
-    item["type"] == "text" && header.starts_with("[NMK ") && header.ends_with(']')
+    item["type"] == TEXT_INPUT && header.starts_with(ENVELOPE_START) && header.ends_with(']')
 }
 
 /// Request a Codex app-server operation, ignoring unrelated notifications.

@@ -3,6 +3,7 @@
 //!
 //! Git runs on the background runtime; the drain only records outcomes.
 use super::*;
+use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_model::NmkWorktree;
 use crate::gui::nmk_worktree::{SeedReport, TreeStart};
@@ -94,7 +95,7 @@ impl GsdvGuiApp {
                     );
                     nmk_journal::record(
                         &path,
-                        "worktree_queued",
+                        NmkEvent::WorktreeQueued,
                         json!({"agent": worker, "position": position,
                             "cap": nmk_worktree::max_worktrees()}),
                     );
@@ -197,7 +198,7 @@ impl GsdvGuiApp {
             .insert(worker.to_owned(), "Preparing worktree…".into());
         nmk_journal::record(
             &path,
-            "worktree_prepare",
+            NmkEvent::WorktreePrepare,
             json!({"agent": worker, "change": plan.change, "in_place": plan.in_place,
                 "onto_integration": plan.onto_integration.is_some()}),
         );
@@ -301,7 +302,7 @@ impl GsdvGuiApp {
                 view.repo = Some(Some(repo));
                 nmk_journal::record(
                     path,
-                    "worktree_ready",
+                    NmkEvent::WorktreeReady,
                     json!({"agent": worker, "change": tree.change, "base": tree.base,
                         "seeded": seed.cloned, "skipped": seed.skipped}),
                 );
@@ -322,7 +323,7 @@ impl GsdvGuiApp {
             Err(error) => {
                 nmk_journal::record(
                     path,
-                    "worktree_failed",
+                    NmkEvent::WorktreeFailed,
                     json!({"agent": worker, "error": error}),
                 );
                 log::warn!("NMK worktree for {worker} failed: {error}");
@@ -364,7 +365,7 @@ impl GsdvGuiApp {
         log::warn!("NMK {text}");
         self.push_toast(text.clone(), theme::danger());
         let state = &mut self.workspaces[index].nmk;
-        state.log_note("gsdv", worker, None, &text);
+        state.log_note(crate::gui::nmk_model::GSDV_ACTOR, worker, None, &text);
         self.mark_workspace_store_dirty();
         // Not deduplicated: the same cold cache after every re-seed is news, not a replay.
         let entry = MailEntry {
@@ -391,7 +392,7 @@ impl GsdvGuiApp {
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
             return;
         };
-        nmk_journal::record(&path, "worktree_removed", json!({"agent": worker}));
+        nmk_journal::record(&path, NmkEvent::WorktreeRemoved, json!({"agent": worker}));
         let worker = worker.to_owned();
         self.background_runtime.spawn(async move {
             if let Some(tree) = removed {
@@ -444,7 +445,7 @@ impl GsdvGuiApp {
                 .collect();
             nmk_journal::record(
                 &path,
-                "reaped",
+                NmkEvent::Reaped,
                 json!({"agent": scope, "processes": processes}),
             );
         });

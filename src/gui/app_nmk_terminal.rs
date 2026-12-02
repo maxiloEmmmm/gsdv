@@ -1,5 +1,9 @@
 //! Interactive terminal ownership for individual NMK nodes.
 use super::*;
+use crate::gui::nmk_journal::NmkEvent;
+
+/// Codex's own name for its default model provider (what "" resolves to).
+const CODEX_DEFAULT_PROVIDER: &str = "openai";
 
 /// Keyboard input received during an asynchronous PTY launch.
 pub(super) enum NodeInput {
@@ -108,13 +112,12 @@ impl GsdvGuiApp {
             ws.nmk.record_session_provider(id, kind, found);
             self.mark_workspace_store_dirty();
         }
-        // "openai" is Codex's own name for its default provider.
-        if found == configured || (configured.is_empty() && found == "openai") {
+        if found == configured || (configured.is_empty() && found == CODEX_DEFAULT_PROVIDER) {
             return;
         }
         crate::gui::nmk_journal::record(
             path,
-            "session_provider",
+            NmkEvent::SessionProvider,
             serde_json::json!({"agent": id, "session_provider": found,
                 "configured": configured, "source": "rollout"}),
         );
@@ -133,7 +136,11 @@ impl GsdvGuiApp {
         {
             if view.live.remove(id).is_some() {
                 let path = &self.workspaces[index].path;
-                crate::gui::nmk_journal::record(path, "stop", serde_json::json!({"agent": id}));
+                crate::gui::nmk_journal::record(
+                    path,
+                    NmkEvent::Stop,
+                    serde_json::json!({"agent": id}),
+                );
             }
             view.statuses.insert(id.to_owned(), "Stopped".into());
         }

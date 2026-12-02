@@ -1,5 +1,6 @@
 //! Per-node overrides shared by the NMK GUI, TUI, and process launcher.
 use super::AgentKind;
+use super::NmkRole;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -51,12 +52,10 @@ impl Default for NmkWorkspaceModels {
 impl NmkWorkspaceModels {
     /// Resolve the role's default Agent. Example: m2 with configured M=Claude -> Claude.
     pub fn agent(&self, id: &str) -> Option<AgentKind> {
-        if id.starts_with("n-") {
-            self.agent_n
-        } else if id.starts_with('m') {
-            self.agent_m
-        } else {
-            self.agent_k
+        match NmkRole::of(id) {
+            Some(NmkRole::N) => self.agent_n,
+            Some(NmkRole::M) => self.agent_m,
+            _ => self.agent_k,
         }
     }
 
@@ -66,12 +65,10 @@ impl NmkWorkspaceModels {
             AgentKind::Codex => [&self.codex_n, &self.codex_m, &self.codex_k],
             AgentKind::Claude => [&self.claude_n, &self.claude_m, &self.claude_k],
         };
-        if id.starts_with("n-") {
-            models[0]
-        } else if id.starts_with('m') {
-            models[1]
-        } else {
-            models[2]
+        match NmkRole::of(id) {
+            Some(NmkRole::N) => models[0],
+            Some(NmkRole::M) => models[1],
+            _ => models[2],
         }
     }
 

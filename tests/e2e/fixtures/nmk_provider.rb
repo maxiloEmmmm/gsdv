@@ -130,6 +130,19 @@ else
         sleep 0.4
         print "\e]0;Ready\a"
       end
+      # A test drops <prefix>.busy holding seconds to keep this agent in one long turn, like
+      # an N writing a document for the user; <prefix>.busy-done appears just before the turn
+      # ends (title Ready), so a test can tell the turn ran to its end.
+      busy = prefix + '.busy'
+      if File.exist?(busy)
+        seconds = File.read(busy).to_f
+        File.delete(busy)
+        print "\e]0;Working\a"
+        sleep seconds
+        File.write(prefix + '.busy-done', Process.pid.to_s)
+        sleep 0.4
+        print "\e]0;Ready\a"
+      end
       storm = prefix + '.storm'
       if File.exist?(storm)
         turns = File.read(storm).to_i

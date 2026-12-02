@@ -1,6 +1,8 @@
 //! Text an agent receives: one digest per turn, a ledger delta for M, and restart summaries.
-use super::nmk_mailbox::MailEntry;
-use super::nmk_model::{NmkChange, NmkDecision, NmkMergeStatus, NmkReviewStatus, NmkState};
+use super::nmk_mailbox::{MailEntry, Question};
+use super::nmk_model::{
+    NmkChange, NmkDecision, NmkMergeStatus, NmkReviewStatus, NmkRole, NmkState,
+};
 use super::nmk_scheduler::{resume_blocker, serial, workers_with_open_work};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -75,7 +77,7 @@ pub(crate) fn delta(
 /// Merge a batch into one turn, e.g. three K results -> "[NMK digest for m1 · 3 events]".
 pub(crate) fn digest(
     agent: &str,
-    role: &str,
+    role: NmkRole,
     entries: &[MailEntry],
     ledger: &[String],
     notes: &[String],
@@ -97,9 +99,9 @@ pub(crate) fn digest(
         }
     }
     text.push_str(match role {
-        "m" => MANAGER_TAIL,
-        "k" => WORKER_TAIL,
-        _ => REQUIREMENT_TAIL,
+        NmkRole::M => MANAGER_TAIL,
+        NmkRole::K => WORKER_TAIL,
+        NmkRole::N => REQUIREMENT_TAIL,
     });
     text
 }
@@ -275,6 +277,7 @@ pub(crate) fn decision_entry(id: &str, decision: &NmkDecision) -> MailEntry {
             decision.question
         ),
     )
+    .about(Question::Asked(id.to_owned()))
 }
 
 /// Everything a requirement still owes the user, as the events it would have received

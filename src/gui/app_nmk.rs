@@ -2,7 +2,7 @@
 use super::*;
 use crate::gui::{
     nmk_canvas::{self, NmkCanvasAction},
-    nmk_model::{NmkRequirement, NmkWorkspaceModels},
+    nmk_model::{NmkRequirement, NmkRole, NmkWorkspaceModels},
     nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
 };
 
@@ -10,6 +10,7 @@ use crate::gui::{
 mod environment;
 #[path = "app_nmk_terminal.rs"]
 mod terminal;
+use crate::gui::nmk_journal::NmkEvent;
 use terminal::NodeInput;
 
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
@@ -48,6 +49,9 @@ pub(super) struct WorkspaceNodes {
     /// The integration worktree was checked against the ledger and the shared checkout since
     /// gsdv started; false makes the lane run one rebuild check (no-op when nothing moved).
     pub(super) integration_checked: bool,
+    /// The one-time line-ending repair of this workspace's trees is running; agents and the
+    /// integration lane wait for it.
+    pub(super) repairing: bool,
     /// After a failed lane job, the next try waits until then.
     pub(super) lane_retry_at: Option<Instant>,
     /// Repository root of the workspace: unknown, not a repo, or the root.
@@ -122,7 +126,7 @@ impl GsdvGuiApp {
         self.mark_workspace_store_dirty();
         let view = self.nmk_views.entry(path.to_owned()).or_default();
         let selected_n = view.selected.take().filter(|id| {
-            id.starts_with("n-")
+            NmkRole::of(id) == Some(NmkRole::N)
                 && view
                     .live
                     .get(id)
@@ -166,6 +170,12 @@ impl GsdvGuiApp {
         {
             return;
         }
+        // Trees checked out under the user's git config are repaired before any agent runs
+        // in them; the repair re-enters here when it is done.
+        if !self.nmk_trees_ready(index) {
+            return;
+        }
+        let workspace = &self.workspaces[index];
         let managers: Vec<_> = workspace
             .nmk
             .managers
@@ -233,11 +243,11 @@ impl GsdvGuiApp {
         let ids: BTreeSet<&str> = requirements.iter().map(|n| n.id.as_str()).collect();
         view.expanded.retain(|id| ids.contains(id.as_str()));
         view.live
-            .retain(|id, _| !id.starts_with("n-") || ids.contains(id.as_str()));
+            .retain(|id, _| NmkRole::of(id) != Some(NmkRole::N) || ids.contains(id.as_str()));
         if view
             .selected
             .as_ref()
-            .is_some_and(|id| id.starts_with("n-") && !ids.contains(id.as_str()))
+            .is_some_and(|id| NmkRole::of(id) == Some(NmkRole::N) && !ids.contains(id.as_str()))
         {
             view.selected = None;
         }
@@ -314,7 +324,10 @@ impl GsdvGuiApp {
                 requirements: &view.requirements,
                 expanded: &view.expanded,
                 selected: selected.as_deref(),
-                active_manager: view.active_manager.as_deref().unwrap_or("m1"),
+                active_manager: view
+                    .active_manager
+                    .as_deref()
+                    .unwrap_or(crate::gui::nmk_model::FIRST_MANAGER),
                 language: self.app_language,
             },
             |id| self.nmk_node_busy(&path, id),
@@ -426,7 +439,11 @@ impl GsdvGuiApp {
                 view.selected = None;
             }
         }
-        crate::gui::nmk_journal::record(&path, "manager_deleted", serde_json::json!({"agent": id}));
+        crate::gui::nmk_journal::record(
+            &path,
+            NmkEvent::ManagerDeleted,
+            serde_json::json!({"agent": id}),
+        );
         self.mark_nmk_topology_dirty(index);
         Ok(())
     }
@@ -470,7 +487,9 @@ impl GsdvGuiApp {
     pub(super) fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
         let ws = &self.workspaces[index];
         let is_manager = ws.nmk.managers.contains_key(id);
-        if ws.nmk.environment_pause.is_some() && !is_manager {
+        // N is the user's conversation and runs during a pause (it is told about it).
+        if ws.nmk.environment_pause.is_some() && !is_manager && NmkRole::of(id) != Some(NmkRole::N)
+        {
             return Err(environment::PAUSED.into());
         }
         if ws.nmk.workers.get(id).is_some_and(|worker| worker.parked) {
@@ -501,11 +520,11 @@ impl GsdvGuiApp {
         }
         view.live.remove(id);
         let (role, scope) = if let Some(n) = view.requirements.iter().find(|n| n.id == id) {
-            ("n", n.path.as_str())
+            (NmkRole::N, n.path.as_str())
         } else if let Some(label) = ws.nmk.managers.get(id) {
-            ("m", label.as_str())
+            (NmkRole::M, label.as_str())
         } else if let Some(worker) = ws.nmk.workers.get(id) {
-            ("k", worker.label.as_str())
+            (NmkRole::K, worker.label.as_str())
         } else {
             return Err("Unknown NMK node".into());
         };
@@ -513,7 +532,7 @@ impl GsdvGuiApp {
         let token = format!("{:032x}", rand::random::<u128>());
         let mut env: std::collections::HashMap<_, _> =
             self.network_settings.env_vars().into_iter().collect();
-        env.insert("GSDV_NMK_ROLE".into(), role.into());
+        env.insert("GSDV_NMK_ROLE".into(), role.as_str().into());
         env.insert("GSDV_NMK_TOKEN".into(), token.clone());
         // Inherited by every descendant, even detached ones, so stop/pause can find them.
         env.insert(
@@ -525,25 +544,22 @@ impl GsdvGuiApp {
         // deleted with the K's worktree, instead of piling up in the shared /tmp.
         let tmp_dir = nmk_dir
             .as_deref()
-            .filter(|_| role == "k")
+            .filter(|_| role == NmkRole::K)
             .map(|dir| crate::gui::nmk_worktree::tmp_dir(dir, id));
         if let Some(tmp) = &tmp_dir {
             env.insert("TMPDIR".into(), tmp.display().to_string());
         }
         // Progressive disclosure: the shared protocol plus only this role's rules.
-        let role_rules = match role {
-            "n" => include_str!("../../assets/skills/gsdv-wf-view/n.md"),
-            "m" => include_str!("../../assets/skills/gsdv-wf-view/m.md"),
-            _ => include_str!("../../assets/skills/gsdv-wf-view/k.md"),
-        };
+        let role_rules = role.rules();
         let role_prompt = format!(
-            "Your gsdv NMK role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{role_rules}",
+            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{role_rules}",
+            role.as_str(),
             include_str!("../../assets/skills/gsdv-wf-view/SKILL.md")
         );
         // An N opened by the user gets what it missed while offline (reviews, questions) as
         // the same events it would have received online, so each arrives once: entries
         // already delivered or still queued are left out. They form its first digest.
-        let backlog = if role == "n" {
+        let mut backlog: Vec<crate::gui::nmk_mailbox::MailEntry> = if role == NmkRole::N {
             crate::gui::nmk_digest::requirement_backlog(&ws.nmk, id)
                 .into_iter()
                 .filter(|entry| !ws.nmk.was_delivered(id, entry.hash))
@@ -551,6 +567,18 @@ impl GsdvGuiApp {
         } else {
             Vec::new()
         };
+        // An N opened during a pause hears about it first, once per pause.
+        let pause_note = ws
+            .nmk
+            .environment_pause
+            .as_ref()
+            .filter(|pause| role == NmkRole::N && !pause.informed.iter().any(|known| known == id))
+            .map(|pause| crate::gui::nmk_mailbox::MailEntry {
+                dedupe: false,
+                ..crate::gui::nmk_mailbox::MailEntry::new(None, pause.requirement_text())
+            });
+        let informed = pause_note.is_some();
+        backlog.splice(0..0, pause_note);
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
         let config = ws.nmk.agent_config(id);
         metadata.name = scope.to_owned();
@@ -579,7 +607,7 @@ impl GsdvGuiApp {
                 .map(|recorded| {
                     crate::gui::nmk_journal::record(
                         &path,
-                        "session_provider",
+                        NmkEvent::SessionProvider,
                         serde_json::json!({"agent": id, "session": metadata.session_id,
                         "session_provider": recorded, "configured": configured}),
                     );
@@ -591,7 +619,6 @@ impl GsdvGuiApp {
             && metadata.session_id.is_some()
             && ws.nmk.session_provider(id, kind).is_none();
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
-        let metadata_provider = provider.clone();
         metadata.agent_effort = Some("high".into());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = config.work_dir.clone();
@@ -607,9 +634,9 @@ impl GsdvGuiApp {
             }
         }
         let recovery = match role {
-            "m" => Some(crate::gui::nmk_digest::manager_recovery(&ws.nmk, id)),
-            "k" => crate::gui::nmk_digest::worker_recovery(&ws.nmk, id),
-            _ => None,
+            NmkRole::M => Some(crate::gui::nmk_digest::manager_recovery(&ws.nmk, id)),
+            NmkRole::K => crate::gui::nmk_digest::worker_recovery(&ws.nmk, id),
+            NmkRole::N => None,
         };
         let ctx = self
             .app_repaint_ctx
@@ -622,7 +649,7 @@ impl GsdvGuiApp {
             .agent_work_dir
             .clone()
             .unwrap_or_else(|| path.clone());
-        let cwd_shown = cwd.clone();
+        let cwd_shown = cwd.display().to_string();
         let delivery = NativeDelivery::spawn(
             self.background_runtime.handle(),
             cwd.clone(),
@@ -689,6 +716,15 @@ impl GsdvGuiApp {
                     probe_configured,
                 ));
             }
+            // Journaled here, after the rollout probe, so a resumed session's first start
+            // records the provider it really runs on ("" = the CLI default).
+            crate::gui::nmk_journal::record(
+                &launch_path,
+                NmkEvent::Start,
+                serde_json::json!({"agent": launch_id, "provider": kind.to_string(),
+                    "model_provider": metadata.agent_model_provider.clone().unwrap_or_default(),
+                    "cwd": cwd_shown}),
+            );
             if kind == AgentKind::Codex
                 && let Some(session) = metadata.session_id.as_deref()
             {
@@ -752,13 +788,13 @@ impl GsdvGuiApp {
         let mut told_resume = false;
         let mut handed = false;
         if let Some(summary) = recovery
-            && (role == "m" || !mailbox.has_pending())
+            && (role == NmkRole::M || !mailbox.has_pending())
         {
             told_resume = summary.contains(crate::gui::nmk_model::RESUME_MARK);
             // A K's summary hands over its active assignment; the queue starts from there.
-            handed = role == "k";
+            handed = role == NmkRole::K;
             mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(summary)]);
-            if role == "m" {
+            if role == NmkRole::M {
                 // The summary already lists every open change; the next ledger delta starts
                 // from it instead of repeating the whole ledger (accepted changes included).
                 view.digest_lines.insert(
@@ -770,14 +806,18 @@ impl GsdvGuiApp {
             .nmk
             .resume_note
             .as_ref()
-            .filter(|note| role != "n" && note.pending.contains(&id))
+            .filter(|note| note.pending.contains(&id))
         {
-            // No summary this time (no open work, or mail is already waiting): the pause
-            // explanation still goes out once, ahead of that mail.
+            // No summary this time (no open work, mail already waiting, or an N that was told
+            // about the pause): the explanation still goes out once, ahead of that mail.
             told_resume = true;
-            mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(format!(
-                "[NMK workspace resumed]\n{}",
+            let text = if role == NmkRole::N {
+                note.requirement_text()
+            } else {
                 note.text()
+            };
+            mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(format!(
+                "[NMK workspace resumed]\n{text}"
             ))]);
         }
         for entry in backlog {
@@ -785,14 +825,12 @@ impl GsdvGuiApp {
                 let _ = mailbox.push(entry, false);
             }
         }
-        crate::gui::nmk_journal::record(
-            &path,
-            "start",
-            serde_json::json!({"agent": id, "provider": kind.to_string(),
-                "model_provider": metadata_provider, "cwd": cwd_shown.display().to_string()}),
-        );
         if told_resume {
             self.workspaces[index].nmk.forget_resume_note(&id);
+            self.mark_workspace_store_dirty();
+        }
+        if informed && let Some(pause) = self.workspaces[index].nmk.environment_pause.as_mut() {
+            pause.informed.push(id.clone());
             self.mark_workspace_store_dirty();
         }
         if handed {
@@ -806,7 +844,7 @@ impl GsdvGuiApp {
         if let Some(notice) = provider_warning {
             self.push_toast(notice, theme::warning());
         }
-        if role == "m" {
+        if role == NmkRole::M {
             // M's summary just named the workers gsdv resumes; make it so.
             self.nmk_resume_workers(index);
         }

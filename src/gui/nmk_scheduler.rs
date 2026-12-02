@@ -135,6 +135,11 @@ pub(crate) fn pick_worker(state: &NmkState, manager: &str, change_id: &str) -> P
         .map_or(Pick::New, |(id, _)| Pick::Existing((*id).clone()))
 }
 
+/// Checklist mark of an item not verified yet.
+const UNCHECKED: &str = "[ ]";
+/// Checklist marks of a verified item.
+const CHECKED: [&str; 2] = ["[x]", "[X]"];
+
 /// A checklist counts as evidence when it has checked items and none unchecked.
 /// Example: "- [x] smoke\n- [x] build" -> true, "- [x] a\n- [ ] b" -> false.
 pub(crate) fn evidence_complete(text: &str) -> bool {
@@ -144,10 +149,10 @@ pub(crate) fn evidence_complete(text: &str) -> bool {
             .strip_prefix("- ")
             .or_else(|| line.strip_prefix("* "))
             .unwrap_or("");
-        if item.starts_with("[ ]") {
+        if item.starts_with(UNCHECKED) {
             return false;
         }
-        if item.starts_with("[x]") || item.starts_with("[X]") {
+        if CHECKED.iter().any(|mark| item.starts_with(mark)) {
             checked += 1;
         }
     }

@@ -4,18 +4,11 @@
 //! The shared checkout is never committed to. A snapshot commit is built with a
 //! throwaway index and workers branch from it in detached worktrees. What happens to a
 //! delivered patch afterwards (integration, then the shared checkout) is `nmk_integration`.
+pub(crate) use super::nmk_git::git;
 use super::nmk_model::NmkWorktree;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
-
-/// Identity for commits gsdv makes inside worker worktrees.
-pub(crate) const GIT_IDENTITY: [&str; 4] = [
-    "-c",
-    "user.name=gsdv nmk",
-    "-c",
-    "user.email=gsdv-nmk@localhost",
-];
 
 /// Ref that keeps the latest snapshot reachable, so `git gc` cannot drop a worker's base.
 const SNAPSHOT_REF: &str = "refs/gsdv-nmk/snapshot";
@@ -23,6 +16,11 @@ const SNAPSHOT_REF: &str = "refs/gsdv-nmk/snapshot";
 /// Serializes `worktree add/remove`: evicting k2 and re-dispatching it right away must not
 /// delete the folder the new tree is being created in. FIFO, so they run in call order.
 static TREE_OPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Hold off `prepare` and `remove` while every tree is checked, e.g. the one-time repair.
+pub(crate) async fn lock_trees() -> tokio::sync::MutexGuard<'static, ()> {
+    TREE_OPS.lock().await
+}
 
 /// Durable per-workspace directory, e.g. /ws -> ~/.gsdv/nmk/3f2a…; follows `GSDV_STORE_PATH`.
 pub(crate) fn workspace_dir(workspace: &Path) -> Option<PathBuf> {
@@ -55,25 +53,8 @@ pub(crate) fn max_worktrees() -> usize {
 
 /// Whether workers get private worktrees, e.g. `GSDV_NMK_WORKTREES=0` -> false.
 pub(crate) fn enabled() -> bool {
-    std::env::var("GSDV_NMK_WORKTREES").map_or(true, |value| value.trim() != "0")
-}
-
-/// Run git and return trimmed stdout, e.g. `rev-parse HEAD` -> "3f2a…".
-pub(crate) async fn git(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Result<String> {
-    let mut command = Command::new("git");
-    command.args(args).current_dir(dir).kill_on_drop(true);
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    let output = command.output().await.context("run git")?;
-    if !output.status.success() {
-        bail!(
-            "git {}: {}",
-            args.first().copied().unwrap_or_default(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    // Off only with the value 0, e.g. GSDV_NMK_WORKTREES=0.
+    std::env::var("GSDV_NMK_WORKTREES").map_or(true, |value| value.trim().parse() != Ok(0))
 }
 
 /// Top of the repository holding `workspace`, e.g. /ws/app -> Some(/ws); a plain folder -> None.
@@ -87,6 +68,16 @@ pub(crate) async fn repo_root(workspace: &Path) -> Option<PathBuf> {
 /// Commit the shared checkout's working tree without touching its index or HEAD.
 /// Example: uncommitted edits in /ws -> a commit on top of HEAD that includes them.
 pub(crate) async fn snapshot(repo: &Path, scratch: &Path) -> Result<String> {
+    let (commit, index) = snapshot_indexed(repo, scratch).await?;
+    let _ = tokio::fs::remove_file(&index).await;
+    Ok(commit)
+}
+
+/// [`snapshot`] that also returns the index it was built with; the caller deletes it. That
+/// index holds the stat data of every file it hashed, so a later two-tree `read-tree -u` on
+/// it writes the shared checkout and refuses files the user changed since.
+/// Example: /ws -> ("3f2a…", <scratch>/snapshot-1a2b.index).
+pub(crate) async fn snapshot_indexed(repo: &Path, scratch: &Path) -> Result<(String, PathBuf)> {
     // Concurrent snapshots (a batch of dispatches) would race on SNAPSHOT_REF and break
     // the chain that conflict merges use as their base; take them one at a time.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -121,15 +112,18 @@ pub(crate) async fn snapshot(repo: &Path, scratch: &Path) -> Result<String> {
         if let Some(parent) = previous.as_deref() {
             args.extend(["-p", parent]);
         }
-        let mut full = GIT_IDENTITY.to_vec();
-        full.extend(args);
-        let commit = git(repo, &full, &[]).await?;
+        let commit = git(repo, &args, &[]).await?;
         git(repo, &["update-ref", SNAPSHOT_REF, &commit], &[]).await?;
         Ok(commit)
     }
     .await;
-    let _ = tokio::fs::remove_file(&index).await;
-    result
+    match result {
+        Ok(commit) => Ok((commit, index)),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&index).await;
+            Err(error)
+        }
+    }
 }
 
 /// Ref holding a K's latest commit for one change, e.g. ("c4", "k2") -> refs/gsdv-nmk/work/c4/k2.
@@ -248,9 +242,7 @@ async fn unresolved(path: &Path) -> Result<Vec<String>> {
 pub(crate) async fn commit_all(path: &Path, message: &str) -> Result<String> {
     git(path, &["add", "-A"], &[]).await?;
     if !git(path, &["status", "--porcelain"], &[]).await?.is_empty() {
-        let mut args = GIT_IDENTITY.to_vec();
-        args.extend(["commit", "-q", "--no-verify", "-m", message]);
-        git(path, &args, &[]).await?;
+        git(path, &["commit", "-q", "--no-verify", "-m", message], &[]).await?;
     }
     git(path, &["rev-parse", "HEAD"], &[]).await
 }
@@ -355,20 +347,21 @@ async fn merged_base(
 }
 
 /// Write the binary diff between two tree-ishes to `file`, e.g. base..head -> c4-k2.patch.
+/// Plumbing `diff-tree`, so no diff config (prefixes, colors, external tools) shapes it.
 pub(crate) async fn write_patch(repo: &Path, base: &str, head: &str, file: &Path) -> Result<()> {
-    let output = Command::new("git")
-        .args(["diff", "--binary", "--full-index", base, head])
-        .current_dir(repo)
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    if !output.status.success() {
-        bail!(
-            "git diff: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    tokio::fs::write(file, &output.stdout).await?;
+    let args = [
+        "diff-tree",
+        "-r",
+        "-p",
+        "--binary",
+        "--full-index",
+        "--no-textconv",
+        "--no-ext-diff",
+        base,
+        head,
+    ];
+    let patch = super::nmk_git::git_raw(repo, &args, &[]).await?;
+    tokio::fs::write(file, &patch).await?;
     Ok(())
 }
 
@@ -377,10 +370,8 @@ pub(crate) async fn write_patch(repo: &Path, base: &str, head: &str, file: &Path
 /// keeps the old base, so the next patch never reverts shared work.
 /// Example: conflict on src/a.rs -> markers in the worktree, base = onto.
 pub(crate) async fn rebase(worktree: &NmkWorktree, onto: &str) -> Result<NmkWorktree> {
-    let mut args = GIT_IDENTITY.to_vec();
-    args.extend(["merge", "--no-edit", "-q", onto]);
     // A conflicting merge exits non-zero and leaves markers; that is the expected handoff.
-    let _ = git(&worktree.path, &args, &[]).await;
+    let _ = git(&worktree.path, &["merge", "--no-edit", "-q", onto], &[]).await;
     let merged = git(
         &worktree.path,
         &["merge-base", "--is-ancestor", onto, "HEAD"],
@@ -481,16 +472,19 @@ async fn profile_dir(path: &Path) -> bool {
         || tokio::fs::metadata(path.join("deps")).await.is_ok()
 }
 
+/// Files cargo itself keeps at the top of target/.
+const CARGO_FILES: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
+/// Built-in cargo profile folders.
+const CARGO_PROFILES: [&str; 2] = ["debug", "release"];
+
 /// Whether a top-level entry of target/ is cargo output: `debug/`, `release/`, a custom
 /// profile folder, a `<target-triple>/` folder holding a profile, or cargo's
 /// `CACHEDIR.TAG` / `.rustc_info.json`. Evidence and scratch folders a K left in target/
 /// (and nested CARGO_TARGET_DIRs, which look like a triple folder but are not named like one)
 /// are not. Example: "x86_64-apple-ios" with debug/deps -> true, "c17-photo.dlxYkf" -> false.
 async fn cargo_output(path: &Path, name: &str) -> bool {
-    match name {
-        "CACHEDIR.TAG" | ".rustc_info.json" => return true,
-        "debug" | "release" => return true,
-        _ => {}
+    if CARGO_FILES.contains(&name) || CARGO_PROFILES.contains(&name) {
+        return true;
     }
     if !tokio::fs::metadata(path)
         .await

@@ -23,6 +23,7 @@
 - 回答 `question qN`：`answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。
 - 多 K 汇总、证据有缺口、合并失败：补派或 `review CHANGE SUMMARY --plan P`。
+- 只有让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）才 `halt`。某个 K 缺测试设备或依赖时，改派、`block`，或带缺口送验；需要用户决定时 `escalate`。
 - 依赖另一个 N 的变更：`block CHANGE BLOCKER [--worker K]`；对方验收后你会收到通知。
 
 ## 工作方式

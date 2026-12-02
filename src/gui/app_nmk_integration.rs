@@ -7,6 +7,7 @@
 //! verdict, an amend or a restart only has to ask the lane to run.
 use super::*;
 use crate::gui::nmk_integration::{self, Entry, Landed, Synced};
+use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_model::{
     NmkDelivery, NmkIntegrated, NmkMergeJob, NmkMergeStatus, NmkState, NmkWorktree,
@@ -17,6 +18,31 @@ use serde_json::json;
 
 /// Pause after a failed lane job before the next try, e.g. git refused a write.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// What committing a K's result came to, written as the `merge` row's `outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeOutcome {
+    /// The patch is in the integration worktree.
+    Integrated,
+    /// The K changed nothing.
+    Empty,
+    /// The patch does not apply on the integration head.
+    Conflict,
+    /// The K's tree still holds conflict markers; nothing was committed.
+    Markers,
+}
+
+impl MergeOutcome {
+    /// Journal value, e.g. Markers -> "markers".
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Integrated => "integrated",
+            Self::Empty => "empty",
+            Self::Conflict => "conflict",
+            Self::Markers => "markers",
+        }
+    }
+}
 
 /// One unit of lane work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +191,7 @@ impl GsdvGuiApp {
         }
         nmk_journal::record(
             &self.workspaces[index].path,
-            "landing",
+            NmkEvent::Landing,
             json!({"change": change_id}),
         );
         self.mark_workspace_store_dirty();
@@ -197,6 +223,10 @@ impl GsdvGuiApp {
         let path = self.workspaces[index].path.clone();
         if self.workspaces[index].nmk.environment_pause.is_some() {
             // Nothing writes to disk while paused (the disk guard may be why).
+            return;
+        }
+        if !self.nmk_trees_ready(index) {
+            // A commit now would record CRLF the old checkout wrote; the repair reruns this.
             return;
         }
         if self.nmk_views.get(&path).is_some_and(|view| {
@@ -414,12 +444,15 @@ impl GsdvGuiApp {
         let path = self.workspaces[index].path.clone();
         let (actor, change) = match job {
             LaneJob::Result(job) => (job.worker.clone(), Some(job.change_id.clone())),
-            LaneJob::Land(change) => ("gsdv".to_owned(), Some(change.clone())),
-            LaneJob::Sync => ("gsdv".to_owned(), None),
+            LaneJob::Land(change) => (
+                crate::gui::nmk_model::GSDV_ACTOR.to_owned(),
+                Some(change.clone()),
+            ),
+            LaneJob::Sync => (crate::gui::nmk_model::GSDV_ACTOR.to_owned(), None),
         };
         nmk_journal::record(
             &path,
-            "merge_failed",
+            NmkEvent::MergeFailed,
             json!({"agent": actor, "change": change, "job": format!("{job:?}"), "error": error}),
         );
         log::warn!("NMK integration job {job:?} failed: {error}");
@@ -462,7 +495,7 @@ impl GsdvGuiApp {
         view.integration_checked = true;
         nmk_journal::record(
             &path,
-            "integration",
+            NmkEvent::Integration,
             json!({"base": synced.integration.base, "head": synced.integration.head,
                 "entries": synced.integration.entries.iter()
                     .map(|e| format!("{}/{}", e.change_id, e.worker)).collect::<Vec<_>>(),
@@ -511,26 +544,26 @@ impl GsdvGuiApp {
                 NmkMergeStatus::Conflict {
                     detail: detail.clone(),
                 },
-                "markers",
+                MergeOutcome::Markers,
             ),
             (Committed::Done { files, .. }, _) if files.is_empty() => {
-                (NmkMergeStatus::Empty, "empty")
+                (NmkMergeStatus::Empty, MergeOutcome::Empty)
             }
             (Committed::Done { .. }, Some(detail)) => {
-                (NmkMergeStatus::Conflict { detail }, "conflict")
+                (NmkMergeStatus::Conflict { detail }, MergeOutcome::Conflict)
             }
             (Committed::Done { files, .. }, None) => (
                 NmkMergeStatus::Integrated {
                     files: files.clone(),
                 },
-                "integrated",
+                MergeOutcome::Integrated,
             ),
         };
         nmk_journal::record(
             &path,
-            "merge",
+            NmkEvent::Merge,
             json!({"agent": job.worker, "change": job.change_id, "plan": job.plan,
-                "outcome": outcome, "files": match &status {
+                "outcome": outcome.as_str(), "files": match &status {
                     NmkMergeStatus::Integrated { files } => files.len(), _ => 0 }}),
         );
         if !current {
@@ -554,7 +587,7 @@ impl GsdvGuiApp {
             // Reopen the assignment: the same K resolves and reports again (still active).
             change.results.remove(&job.worker);
             change.evidence.remove(&job.worker);
-            let why = if outcome == "markers" {
+            let why = if outcome == MergeOutcome::Markers {
                 "Your worktree still has conflict markers"
             } else {
                 "Your result does not apply on the integration worktree (latest shared checkout plus the deliveries awaiting a verdict)"
@@ -598,7 +631,7 @@ impl GsdvGuiApp {
         );
         nmk_journal::record(
             &path,
-            "bounce",
+            NmkEvent::Bounce,
             json!({"agent": worker, "change": change_id, "plan": plan, "review": in_review}),
         );
         if in_review {
@@ -626,12 +659,23 @@ impl GsdvGuiApp {
                     format!("delivery {change_id} round {round} withdrawn by gsdv\n{text}\nIt goes back to its K and comes back as a new round; there is nothing to accept now."),
                 ),
             );
-            self.nmk_after_return(index, change_id, round, &feedback, "gsdv");
+            self.nmk_after_return(
+                index,
+                change_id,
+                round,
+                &feedback,
+                crate::gui::nmk_model::GSDV_ACTOR,
+            );
             return;
         }
         state.reopen_conflict(change_id, worker, detail);
         // M sees it in its next digest (CC and ledger delta); the K gets it on activation.
-        state.log_note("gsdv", worker, Some(change_id), &text);
+        state.log_note(
+            crate::gui::nmk_model::GSDV_ACTOR,
+            worker,
+            Some(change_id),
+            &text,
+        );
         self.mark_nmk_topology_dirty(index);
         self.nmk_advance_queue(index, worker);
     }
@@ -655,7 +699,7 @@ impl GsdvGuiApp {
                 }
                 nmk_journal::record(
                     &path,
-                    "land",
+                    NmkEvent::Land,
                     json!({"change": change_id, "outcome": "merged", "files": count}),
                 );
                 self.mark_nmk_topology_dirty(index);
@@ -684,7 +728,7 @@ impl GsdvGuiApp {
                 };
                 nmk_journal::record(
                     &path,
-                    "land",
+                    NmkEvent::Land,
                     json!({"change": change_id, "outcome": "conflict", "round": round}),
                 );
                 self.mark_nmk_topology_dirty(index);
@@ -697,7 +741,13 @@ impl GsdvGuiApp {
                         format!("accepted {change_id} round {round} could not be written into the shared directory\n{detail}\nThe round counts as returned: undo its acceptance record. It goes back to its K and comes back as a new round."),
                     ),
                 );
-                self.nmk_after_return(index, change_id, round, &feedback, "gsdv");
+                self.nmk_after_return(
+                    index,
+                    change_id,
+                    round,
+                    &feedback,
+                    crate::gui::nmk_model::GSDV_ACTOR,
+                );
             }
         }
     }

@@ -120,8 +120,45 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-/// UTC timestamp for log lines, e.g. 1_764_633_600_123 -> "2025-12-02T00:00:00.123Z".
+/// Local timestamp with its UTC offset, shared by gsdv.log, events.jsonl (`time`) and the
+/// pause notes, e.g. 1_764_633_600_123 at UTC+8 -> "2025-12-02T08:00:00.123+08:00".
+pub(crate) fn local_stamp(ms: u64) -> String {
+    let offset = local_offset(ms / 1000);
+    let shifted = (ms as i64 + offset * 1000).max(0) as u64;
+    let sign = if offset < 0 { '-' } else { '+' };
+    let minutes = offset.abs() / 60;
+    format!(
+        "{}{sign}{:02}:{:02}",
+        civil(shifted),
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+/// UTC timestamp, e.g. 1_764_633_600_123 -> "2025-12-02T00:00:00.123Z".
 pub(crate) fn utc_stamp(ms: u64) -> String {
+    format!("{}Z", civil(ms))
+}
+
+/// Seconds east of UTC at a Unix time in the process time zone (TZ, /etc/localtime),
+/// e.g. Asia/Shanghai -> 28800; 0 when the zone cannot be read.
+fn local_offset(secs: u64) -> i64 {
+    #[cfg(unix)]
+    {
+        let time = secs as libc::time_t;
+        // SAFETY: localtime_r only writes the caller-owned `tm`; both pointers are valid.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+            return tm.tm_gmtoff as i64;
+        }
+    }
+    let _ = secs;
+    0
+}
+
+/// Calendar date and time of milliseconds since the epoch, no zone suffix,
+/// e.g. 1_764_633_600_123 -> "2025-12-02T00:00:00.123".
+fn civil(ms: u64) -> String {
     let secs = ms / 1000;
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -136,7 +173,7 @@ pub(crate) fn utc_stamp(ms: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}",
         rem / 3600,
         rem % 3600 / 60,
         rem % 60,

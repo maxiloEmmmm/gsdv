@@ -32,14 +32,14 @@ impl Log for FileLogger {
         metadata.level() <= floor
     }
 
-    /// Queue one formatted line, e.g. "2026-12-02T01:02:03.004Z WARN gsdv::gui::x: msg".
+    /// Queue one formatted line, e.g. "2026-12-02T09:02:03.004+08:00 WARN gsdv::gui::x: msg".
     fn log(&self, record: &Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
         }
         let line = format!(
             "{} {:<5} {}: {}",
-            file_sink::utc_stamp(file_sink::now_ms()),
+            file_sink::local_stamp(file_sink::now_ms()),
             record.level(),
             record.target(),
             record.args()

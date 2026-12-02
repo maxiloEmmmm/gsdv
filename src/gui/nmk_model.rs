@@ -73,9 +73,9 @@ pub(crate) fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                 xxhash_rust::xxh3::xxh3_64(repo.repo_path.as_os_str().as_encoded_bytes())
             )
         };
-        let repo_id = format!("n-{scope}-{}", repo.id);
+        let repo_id = format!("{}{scope}-{}", NmkRole::N.prefix(), repo.id);
         let repo_name = if repo.repo_path.as_os_str().is_empty() {
-            "Root".to_owned()
+            ROOT_LABEL.to_owned()
         } else {
             repo.repo_path.display().to_string()
         };
@@ -630,6 +630,21 @@ pub(crate) struct NmkEnvironmentPause {
     /// Agents that were running when the pause stopped them, e.g. ["m1", "k2"].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped: Vec<String>,
+    /// Requirement agents (N) told about the pause; a pause never stops an N, e.g. ["n-root"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub informed: Vec<String>,
+}
+
+impl NmkEnvironmentPause {
+    /// What a running N is told when the workspace pauses, e.g. "… paused at … by k14 …".
+    pub fn requirement_text(&self) -> String {
+        let reason = self.reason.lines().next().unwrap_or_default();
+        format!(
+            "[NMK workspace paused]\nThe workspace was paused at {} by {} (reason: {reason}). gsdv stopped every M and K and the processes they started; you keep running and this conversation is not affected. Until the user resumes the workspace (M tab, or Resume workspace in a node menu), commands that change work (submit, amend, accept, return, answer) are refused. Tell the user, keep discussing and writing documents, and run those commands after the resume.",
+            clock(self.at),
+            self.reported_by,
+        )
+    }
 }
 
 /// The last pause the user resumed, told once to each agent it stopped.
@@ -658,15 +673,93 @@ impl NmkResumeNote {
             clock(self.resumed_at),
         )
     }
+
+    /// The resume as an N hears it, e.g. "… resumed by the user at … M and K run again".
+    pub fn requirement_text(&self) -> String {
+        let reason = self.pause.reason.lines().next().unwrap_or_default();
+        format!(
+            "The workspace was paused at {} by {} (reason: {reason}) and resumed by the user at {}. M and K run again, and submit, amend, accept, return and answer work again.",
+            clock(self.pause.at),
+            self.pause.reported_by,
+            clock(self.resumed_at),
+        )
+    }
 }
 
-/// UTC time of a millisecond timestamp, e.g. 1796151166285 -> "2026-12-01T18:52:46.285Z".
+/// Local time of a millisecond timestamp, e.g. 1796151166285 -> "2026-12-02T02:52:46.285+08:00".
 fn clock(ms: u64) -> String {
     if ms == 0 {
         return "an unrecorded time".into();
     }
-    super::file_sink::utc_stamp(ms)
+    super::file_sink::local_stamp(ms)
 }
+
+/// Kind of NMK agent. The role is part of the agent ID ("n-…", "m3", "k2"), and
+/// [`NmkRole::of`] is the only place that reads it from there; everything else matches on
+/// the enum. Example: NmkRole::of("k2") -> Some(K).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NmkRole {
+    /// Requirement: talks with the user about one workflow node.
+    N,
+    /// Manager: splits work and rules on questions.
+    M,
+    /// Worker: develops and verifies in its own worktree.
+    K,
+}
+
+impl NmkRole {
+    /// Role of an agent ID, e.g. "n-root-r001" -> N, "m2" -> M, "k14" -> K, "x1" -> None.
+    pub fn of(id: &str) -> Option<Self> {
+        if id.starts_with(Self::N.prefix()) {
+            return Some(Self::N);
+        }
+        [Self::M, Self::K].into_iter().find(|role| {
+            id.strip_prefix(role.prefix()).is_some_and(|serial| {
+                !serial.is_empty() && serial.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+    }
+
+    /// ID prefix, e.g. N -> "n-", M -> "m" (as in "m2").
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::N => "n-",
+            Self::M => "m",
+            Self::K => "k",
+        }
+    }
+
+    /// Value of `GSDV_NMK_ROLE` and of "Your gsdv NMK role is …", e.g. K -> "k".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::N => "n",
+            Self::M => "m",
+            Self::K => "k",
+        }
+    }
+
+    /// This role's rules from the gsdv-wf-view skill, e.g. K -> k.md.
+    pub fn rules(self) -> &'static str {
+        match self {
+            Self::N => include_str!("../../assets/skills/gsdv-wf-view/n.md"),
+            Self::M => include_str!("../../assets/skills/gsdv-wf-view/m.md"),
+            Self::K => include_str!("../../assets/skills/gsdv-wf-view/k.md"),
+        }
+    }
+}
+
+/// The default manager, which always exists and cannot be deleted.
+pub(crate) const FIRST_MANAGER: &str = "m1";
+/// Label of the workspace's own repository in the workflow tree.
+pub(crate) const ROOT_LABEL: &str = "Root";
+/// Actor name of gsdv itself, e.g. a delivery gsdv withdrew because it stopped applying.
+pub(crate) const GSDV_ACTOR: &str = "gsdv";
+/// Reporter of a pause the user started from a node menu.
+pub(crate) const USER_ACTOR: &str = "user";
+/// Reporter of a pause the free-space guard started.
+pub(crate) const DISK_GUARD_ACTOR: &str = "disk guard";
+/// Reporter of a pause caused by failing to save the workspace store.
+pub(crate) const STORE_ACTOR: &str = "workspace store";
 
 /// Durable workspace relationships. Requirement labels and topology come from the live workflow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -722,6 +815,10 @@ pub(crate) struct NmkState {
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
+    /// The worktrees were checked once for line endings that git rewrote before NMK git
+    /// ignored the user's config (I-29); false in older stores, e.g. -> repair on next entry.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trees_byte_exact: bool,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -742,7 +839,7 @@ impl Default for NmkState {
         Self {
             enabled: false,
             models: Default::default(),
-            managers: BTreeMap::from([("m1".into(), "M1".into())]),
+            managers: BTreeMap::from([(FIRST_MANAGER.into(), FIRST_MANAGER.to_uppercase())]),
             workers: Default::default(),
             assignments: Default::default(),
             changes: Default::default(),
@@ -759,6 +856,7 @@ impl Default for NmkState {
             merge_queue: Default::default(),
             integration: None,
             dispatch_counter: 0,
+            trees_byte_exact: false,
             agent_configs: Default::default(),
             providers: Default::default(),
             sessions: Default::default(),
@@ -1016,11 +1114,14 @@ impl NmkState {
 
     /// Resolve the active N→M assignment, e.g. a newly loaded N uses m1.
     pub fn manager_for(&self, n: &str) -> &str {
-        self.assignments.get(n).map(String::as_str).unwrap_or("m1")
+        self.assignments
+            .get(n)
+            .map(String::as_str)
+            .unwrap_or(FIRST_MANAGER)
     }
     /// Add a manager only on request, e.g. the second manager gets ID m2.
     pub fn create_manager(&mut self, name: &str) -> Result<String, String> {
-        let id = next_id(&self.managers, "m");
+        let id = next_id(&self.managers, NmkRole::M.prefix());
         let label = if name.trim().is_empty() {
             id.to_uppercase()
         } else {
@@ -1031,10 +1132,10 @@ impl NmkState {
     }
     /// Assign a requirement to an existing manager, e.g. N→m2 affects subsequent changes.
     pub fn assign_manager(&mut self, n: &str, m: &str) -> Result<(), String> {
-        if !n.starts_with("n-") || !self.managers.contains_key(m) {
+        if NmkRole::of(n) != Some(NmkRole::N) || !self.managers.contains_key(m) {
             return Err("Unknown requirement or manager".into());
         }
-        if m == "m1" {
+        if m == FIRST_MANAGER {
             self.assignments.remove(n);
         } else {
             self.assignments.insert(n.to_owned(), m.to_owned());
@@ -1055,7 +1156,7 @@ impl NmkState {
     pub fn manager_undeletable(&self, id: &str) -> Option<&'static str> {
         if !self.managers.contains_key(id) {
             Some("Unknown scheduler")
-        } else if id == "m1" {
+        } else if id == FIRST_MANAGER {
             Some("M1 is the default scheduler and cannot be deleted")
         } else if self.changes.values().any(|change| change.manager == id)
             || self.workers.values().any(|worker| worker.manager == id)
@@ -1098,7 +1199,7 @@ impl NmkState {
         if !self.managers.contains_key(manager) {
             return Err("Only a manager can create a worker".into());
         }
-        let id = next_id(&self.workers, "k");
+        let id = next_id(&self.workers, NmkRole::K.prefix());
         let label = if name.trim().is_empty() {
             id.to_uppercase()
         } else {

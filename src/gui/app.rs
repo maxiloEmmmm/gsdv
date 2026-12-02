@@ -75,16 +75,18 @@ mod app_nmk;
 mod app_nmk_dispatch;
 #[path = "app_nmk_guard.rs"]
 mod app_nmk_guard;
-#[path = "app_nmk_mailbox.rs"]
-mod app_nmk_mailbox;
-#[path = "app_nmk_worktree.rs"]
-mod app_nmk_worktree;
 #[path = "app_nmk_integration.rs"]
 mod app_nmk_integration;
+#[path = "app_nmk_mailbox.rs"]
+mod app_nmk_mailbox;
 #[path = "app_nmk_queue.rs"]
 mod app_nmk_queue;
+#[path = "app_nmk_repair.rs"]
+mod app_nmk_repair;
 #[path = "app_nmk_terminal_ui.rs"]
 mod app_nmk_terminal;
+#[path = "app_nmk_worktree.rs"]
+mod app_nmk_worktree;
 
 #[path = "app_panel.rs"]
 mod app_panel;
@@ -1895,7 +1897,13 @@ enum AppEvent {
     /// A worker's private worktree is ready (or the workspace is not a git repo).
     NmkWorktreeReady(PathBuf, String, app_nmk_worktree::WorktreeReady),
     /// One integration-lane job (result, landing or rebuild) finished.
-    NmkMerged(PathBuf, app_nmk_integration::LaneJob, app_nmk_integration::LaneDone),
+    NmkMerged(
+        PathBuf,
+        app_nmk_integration::LaneJob,
+        app_nmk_integration::LaneDone,
+    ),
+    /// The one-time line-ending repair of a workspace's NMK trees finished.
+    NmkTreesRepaired(PathBuf, Vec<crate::gui::nmk_repair::Repaired>),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.
     NmkRequest(
         crate::gui::nmk_socket::Request,

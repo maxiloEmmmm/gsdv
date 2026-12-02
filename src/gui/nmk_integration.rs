@@ -4,7 +4,7 @@
 //! Patches are applied to a throwaway index first and the worktree checks out the result
 //! once, so a rebuild only rewrites files whose content changes (warm builds stay warm).
 use super::nmk_model::{NmkIntegrated, NmkIntegration};
-use super::nmk_worktree::{self, GIT_IDENTITY, SeedReport, git};
+use super::nmk_worktree::{self, SeedReport, git};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -158,9 +158,7 @@ pub(crate) async fn sync(
             .await?;
             let tree = git(repo, &["write-tree"], &envs).await?;
             let subject = entry.subject();
-            let mut args = GIT_IDENTITY.to_vec();
-            args.extend(["commit-tree", tree.as_str(), "-p", head.as_str(), "-m"]);
-            args.push(&subject);
+            let args = ["commit-tree", &tree, "-p", &head, "-m", &subject];
             head = git(repo, &args, &[]).await?;
             applied.push((entry.change_id.clone(), entry.worker.clone(), files));
         }
@@ -234,14 +232,18 @@ pub(crate) enum Landed {
 /// index untouched, uncommitted user edits kept). All patches are combined on a scratch index
 /// first, so the change lands whole or not at all; patches already present are skipped,
 /// which makes a repeated landing (after a restart) a no-op. The change's work refs go.
-/// Example: c4 by k2 and k3 -> one `git apply` of both; the user edited src/a.rs -> Conflict.
+/// The working tree is written by a two-tree `read-tree -m -u` on the snapshot's own index:
+/// only paths the change touches are written, byte for byte, and a path the user changed
+/// since the snapshot is refused instead of overwritten. (`git apply` on the working tree
+/// is not used: git 2.50 crashes in it when attributes come from GIT_ATTR_SOURCE.)
+/// Example: c4 by k2 and k3 -> one write of both; the user edited src/a.rs -> Conflict.
 pub(crate) async fn land(
     repo: &Path,
     dir: &Path,
     change: &str,
     entries: &[Entry],
 ) -> Result<Landed> {
-    let snapshot = nmk_worktree::snapshot(repo, dir).await?;
+    let (snapshot, shared_index) = nmk_worktree::snapshot_indexed(repo, dir).await?;
     let index = scratch(dir, "index");
     let patch = scratch(dir, "patch");
     let envs = [("GIT_INDEX_FILE", index.as_path())];
@@ -287,21 +289,33 @@ pub(crate) async fn land(
         let tree = git(repo, &["write-tree"], &envs).await?;
         let spec = format!("{snapshot}^{{tree}}");
         if git(repo, &["rev-parse", &spec], &[]).await? != tree {
-            nmk_worktree::write_patch(repo, &snapshot, &tree, &patch).await?;
-            let check = ["apply", "--check", "--whitespace=nowarn", &patch_arg];
-            if let Err(error) = git(repo, &check, &[]).await {
-                // The user edited the same place between the snapshot and now.
+            let shared = [("GIT_INDEX_FILE", shared_index.as_path())];
+            let write = ["read-tree", "-m", "-u", &snapshot, &tree];
+            if let Err(error) = git(repo, &write, &shared).await {
+                if !refused(&error) {
+                    return Err(error);
+                }
+                // The user edited a touched file (or created a new one) since the snapshot.
                 return Ok(Landed::Conflict(detail(&error)));
             }
-            git(repo, &["apply", "--whitespace=nowarn", &patch_arg], &[]).await?;
         }
         Ok(Landed::Done(files))
     }
     .await;
     let _ = tokio::fs::remove_file(&index).await;
     let _ = tokio::fs::remove_file(&patch).await;
+    let _ = tokio::fs::remove_file(&shared_index).await;
     if matches!(outcome, Ok(Landed::Done(_))) {
         nmk_worktree::drop_work(repo, change).await;
     }
     outcome
+}
+
+/// Whether `read-tree -u` refused to overwrite the user's files (a conflict) rather than
+/// failed (a full disk). Example: "Entry 'a.rs' not uptodate. Cannot merge." -> true.
+fn refused(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    ["not uptodate", "would be overwritten", "would be lost"]
+        .iter()
+        .any(|phrase| text.contains(phrase))
 }

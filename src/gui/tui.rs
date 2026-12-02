@@ -3711,7 +3711,10 @@ impl TuiState {
                         Some("high"),
                         (kind == AgentKind::Codex).then_some(true),
                     );
-                    if matches!(target, ContextTarget::Node(_)) && id.starts_with("n-") {
+                    if matches!(target, ContextTarget::Node(_))
+                        && crate::gui::nmk_model::NmkRole::of(id)
+                            == Some(crate::gui::nmk_model::NmkRole::N)
+                    {
                         let managers = ws
                             .nmk
                             .managers

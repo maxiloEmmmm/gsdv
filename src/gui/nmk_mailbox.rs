@@ -18,9 +18,56 @@ pub(crate) struct MailEntry {
     pub text: String,
     /// False for recovery summaries, which legitimately repeat across restarts.
     pub dedupe: bool,
+    /// The question to N this entry asks or withdraws, if any, e.g. Asked("d14").
+    pub question: Option<Question>,
+}
+
+/// What an entry says about a question to N, so a question withdrawn before N saw it cancels
+/// out with its withdrawal. Example: Asked("d14") then Withdrawn("d14") in one batch -> neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Question {
+    /// The question itself, e.g. "decision d14 about c82 …".
+    Asked(String),
+    /// Its withdrawal, e.g. "decision d14 withdrawn by m1 …".
+    Withdrawn(String),
+}
+
+/// Drop every question that is withdrawn in the same batch, together with its withdrawal:
+/// the recipient never saw it, so there is nothing to answer or to explain. Returns the
+/// remaining entries and the cancelled IDs. Example: [ask d14, delivery c82, withdraw d14]
+/// -> ([delivery c82], ["d14"]).
+pub(crate) fn cancel_withdrawn(entries: Vec<MailEntry>) -> (Vec<MailEntry>, Vec<String>) {
+    let asked = |id: &str| {
+        entries
+            .iter()
+            .any(|entry| matches!(&entry.question, Some(Question::Asked(asked)) if asked == id))
+    };
+    let cancelled: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| match &entry.question {
+            Some(Question::Withdrawn(id)) if asked(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let kept = entries
+        .into_iter()
+        .filter(|entry| {
+            !matches!(&entry.question, Some(Question::Asked(id) | Question::Withdrawn(id))
+                if cancelled.contains(id))
+        })
+        .collect();
+    (kept, cancelled)
 }
 
 impl MailEntry {
+    /// Mark the question this entry asks or withdraws, e.g. entry.about(Question::Asked("d14")).
+    pub(crate) fn about(self, question: Question) -> Self {
+        Self {
+            question: Some(question),
+            ..self
+        }
+    }
+
     /// Build a deduplicated event, e.g. ("c4", 1, "result …") -> hash over scope and text.
     pub(crate) fn new(scope: Option<(&str, u64)>, text: String) -> Self {
         let key = match scope {
@@ -32,6 +79,7 @@ impl MailEntry {
             scope: scope.map(|(change, plan)| (change.to_owned(), plan)),
             text,
             dedupe: true,
+            question: None,
         }
     }
 
@@ -42,6 +90,7 @@ impl MailEntry {
             scope: None,
             text,
             dedupe: false,
+            question: None,
         }
     }
 }

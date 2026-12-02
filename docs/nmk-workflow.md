@@ -30,7 +30,7 @@ Codex Provider 在单个节点的右键菜单中设置。留空时依次继承�
 
 - 每个 agent 有一个 gsdv 侧信箱。事件先进信箱，agent 空闲且会话已注册时，gsdv 把全部待投事件合成**一条** `[NMK digest for ID · N events]`，一轮一条。300ms 内到达的事件合并；投递后 2s 内视为忙。
 - M 的 digest 附 `Ledger delta`（自上一条 digest 以来变化的变更行）和 K 之间的抄送。
-- 投递前丢弃过期事件：所属变更已验收或 plan 已变。
+- 投递前丢弃过期事件：所属变更已验收或 plan 已变。同一批里既有某个提问、又有它的撤回时，两条都不投（收件人没见过这个提问，无需回答也无需解释），台账事件 `cancelled` 记下被抵消的提问。
 - 同一 agent 的同一条消息（内容哈希）最多投递一次，已投递哈希持久化在台账（每 agent 最近 256 条）。同一消息重复超过 2 次、同一批投递失败超过 2 次、或 agent 在没有新输入时连续开始超过 3 轮（provider 复读），都会触发熔断：标记 `unhealthy`、停进程、通知 M。只有用户在节点菜单 Start/Restart 能解除。
 - 命令立即返回，不等 provider 确认（`queued: true`）。台账是唯一事实。
 - `show` 每轮最多 3 次。轮次以 provider 的忙闲信号和每次 digest 投递为界。
@@ -64,6 +64,7 @@ M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问
 工作区是 git 仓库时（`GSDV_NMK_WORKTREES=0` 可关闭），gsdv 用临时 index 为共享目录的当前工作树（含未提交和未跟踪、不含忽略文件）生成快照提交，不动用户的 HEAD 和 index。快照之间串成链，引用保存在 `refs/gsdv-nmk/snapshot`；工作树和上一个快照相同时沿用上一个快照，不新建提交。
 
 - K 的 worktree 位于 `<store 目录>/nmk/<工作区哈希>/worktrees/kN`（默认 `~/.gsdv/nmk/…`），分离 HEAD，不建分支。K 的进程在其中启动，`CARGO_TARGET_DIR` 指向同级 `build/kN`，各 K 互不争锁；`TMPDIR` 指向同级 `tmp/kN`。
+- gsdv 的 git 操作（快照、检出、合并、提交、补丁、落地）只搬运字节，与用户的 git 配置无关，见下文“字节精确”。
 - 新建缓存时，macOS 上用 `cp -cRp`（APFS clone，保留 mtime，避免全量重编）把共享目录（或仓库根）`target/` 里的 cargo 产物逐个种子化：`debug/`、`release/`、直接含 `.fingerprint` 的自定义 profile 目录、`<triple>/`（名字是 rustc 三元组形态，首段是架构名如 `x86_64`、`aarch64`、`wasm32`，且其下有含 `.fingerprint` 或 `deps` 的 profile 目录），以及 `CACHEDIR.TAG`、`.rustc_info.json`。`doc/`、K 放进 `target/` 的现场和证据目录、K 自建的嵌套 `CARGO_TARGET_DIR`（如 `c47-k12-cargo/`，结构像三元组目录但名字不是）都不克隆。某个条目克隆失败时拆成子条目重试，挂载点（跨设备）和读不了的目录只丢它自己。完成后 K 才启动。跳过的路径写进日志和台账事件，并作为抄送出现在 M 的下一条 digest、作为一条消息给该 K。非 macOS 用空目录。
 - **一个 K 同一时间只有一个活动变更。** 派给手里已有活动变更的 K 的工作进入该 K 自己的队列（按派工顺序；同一变更重复派工保持原位），`dispatch` 返回 `queued_behind`。活动变更交付（`result` 已提交）或失效（amend 后的旧 plan）、且该 K 不在轮次中时，下一个才生效：gsdv 发出派工消息，worktree 切到这个变更。K 的会话不变，上下文保留。排队中的变更不能 `progress`、`result`、`ask`、`ask-n`。
 - worktree 只装当前活动变更。切到别的变更时，未交付的改动先提交并记在 `refs/gsdv-nmk/work/<变更>/<K>`，再从最新共享快照检出；回到某个变更（退回、amend 后重派、冲突退回）时从这个引用检出，再合入最新共享快照（冲突退回时合入集成头，见下节），基线是合入的那个提交；worktree 还装着这个变更时原地合入。一个变更的补丁 = 基线到 K 最新提交的差异，只含这个变更的工作，跨多轮累积。`result` 时 gsdv 提交 worktree 并移动该引用。升级前的 worktree 若基线之后还有 gsdv 为该 K 提交、且已写进共享目录的其他变更（`<变更> plan <P> by <K>`），提交时基线先前移到其中最新的一个。
@@ -95,7 +96,7 @@ M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问
 ```
 
 - **result**：gsdv 在后台提交 K 的 worktree，补丁进集成；成功后才按原规则路由（单 K 完整证据直接送 N，否则唤醒 M）。冲突（与共享目录的新改动，或与其他待裁决补丁）退回该 K：它的 worktree 已合入集成头（共享快照 + 其他待裁决变更），解决标记后再交。这时它的补丁以集成头为基线，依赖它冲突过的那个变更：先验收它会在落地时冲突并退回。
-- **accept**：台账立即记为通过，变更标为「落地中」（`accept` 返回 `landing: true`）。gsdv 在后台重新快照共享目录，把该变更所有 K 的补丁依次应用到临时 index；全部通过后把合并后的差异一次 `git apply` 写进共享目录的**工作树**：不提交、不动 index，用户未提交的改动保留，与快照方式一致。已经在共享目录里的补丁（`apply -R --check` 通过）跳过，所以重复落地是幂等的。成功后状态为「已进共享目录」，删除该变更的 work 引用，通知依赖它的变更（`block` 的前置在落地完成前仍算未通过），集成在新快照上重建。失败（用户在共享目录改了同一处）时本轮改为 returned，按退回规则回到 K，N 收到一条说明，要撤回这轮的验收记录。
+- **accept**：台账立即记为通过，变更标为「落地中」（`accept` 返回 `landing: true`）。gsdv 在后台重新快照共享目录，把该变更所有 K 的补丁依次应用到临时 index；全部通过后用快照自己的 index 做一次两树 `read-tree -m -u 快照 结果`，写进共享目录的**工作树**：只写这个变更涉及的路径，逐字节；不提交、不动用户的 index，用户未提交的改动保留。快照之后用户又改过的涉及文件会被拒绝而不是覆盖（算冲突）。已经在共享目录里的补丁（`apply -R --check` 通过）跳过，所以重复落地是幂等的。成功后状态为「已进共享目录」，删除该变更的 work 引用，通知依赖它的变更（`block` 的前置在落地完成前仍算未通过），集成在新快照上重建。失败（用户在共享目录改了同一处）时本轮改为 returned，按退回规则回到 K，N 收到一条说明，要撤回这轮的验收记录。
 - **return / amend**：变更的补丁从集成移除，其余待验变更保留。单 K 退回仍回到同一个 K 的新 plan；该 K 正在做别的变更时排在后面。
 - **共享目录被用户改动**：不定期轮询。每次集成操作（交付、验收落地、退回、amend、重启后第一次）都重新快照，S 变了就在新 S 上重建；已集成的补丁在新 S 上不再适用时退回对应 K。新 K worktree 和每次切换变更都从最新共享快照检出。
 - **重启恢复**：台账保存集成状态（基线快照、头、补丁顺序）、每个 K 每个变更交付的基线和提交、落地中标记、待提交的结果队列、每个 K 当前活动的变更。启动后先续做落地（幂等），再续做待提交的结果，然后做一次重建核对：内容没变时什么都不做，集成目录被删了就重建。交付的提交和中途保存的工作由 `refs/gsdv-nmk/work/…` 保持可达，K 的 worktree 被回收或停放后也能恢复。
@@ -105,10 +106,29 @@ M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问
 - 升级前的台账：`merges` 里已有的 `merged` 表示早已写进共享目录，不进集成、验收时也不再落地；旧 store 里桌面队列的 `resources` 字段读取时忽略。
 - 资源（真实桌面、虚拟桌面、设备）不归 gsdv 管：agent 通过项目根 Makefile 的 `lease-acquire` / `lease-hold` / `lease-release` 申请，见 [资源租约协议](lease-protocol.md)。gsdv 只在停放、熔断、暂停时结束 agent 的整棵进程树（SIGTERM，3s 后 SIGKILL），`lease-hold` 借此释放租约。
 
+## 字节精确
+
+NMK 的快照、K worktree 和集成目录的检出、合并、提交、补丁和落地，是在共享目录、K 和集成目录之间搬运用户工作树的字节，所以结果只取决于字节本身，不受用户 git 配置影响（第五轮 I-29：用户全局 `core.autocrlf=true` 让 worktree 检出成 CRLF，落地又把 CRLF 写回共享目录）。每条 gsdv 的 git 命令都这样运行：
+
+| 会改字节或执行代码的来源 | 处理 |
+|---|---|
+| 全局 / 系统配置（`core.autocrlf`、`apply.whitespace=fix`、LFS 过滤器、`diff.noprefix`、hooks、gpg 签名…） | 不读：`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM=1` |
+| 仓库自己的 `.git/config` 里同类设置 | `-c` 覆盖：`core.autocrlf=false`、`core.eol=lf`、`core.safecrlf=false`、`core.hooksPath=/dev/null`、`core.fsmonitor=false`、`commit.gpgSign=false`、`apply.whitespace=nowarn`、`apply.ignoreWhitespace=no`、`merge.renormalize=false`、`merge.ff=true`、`core.quotePath=false`，以及 gsdv 的提交身份 |
+| `.gitattributes`（`text`、`eol`、`filter`、`ident`、`working-tree-encoding`），含仓库里的和全局的 | 属性从空树读（`GIT_ATTR_SOURCE`，需 git ≥ 2.40，更老的 git 在 `gsdv.log` 里告警一次）；`core.attributesFile=/dev/null`；`GIT_ATTR_NOSYSTEM=1` |
+| gsdv 继承的 `GIT_*` 环境变量（`GIT_DIR`、`GIT_INDEX_FILE`、`GIT_CONFIG_PARAMETERS`…） | 除 `GIT_EXEC_PATH` 外全部去掉；消息用 `LC_ALL=C`，便于识别冲突和磁盘满 |
+| 补丁格式（前缀、颜色、外部 diff、textconv） | 用 plumbing `diff-tree -p --binary --full-index --no-textconv --no-ext-diff` |
+| 写共享目录的工作树 | 不用 `git apply`（git 2.50 在设了 `GIT_ATTR_SOURCE` 时对工作树 apply 会崩溃），改为两树 `read-tree -m -u` |
+
+保留用户的：仓库的文件系统事实（`git init` 写在 `.git/config` 的 `core.fileMode`、`core.ignorecase`、`core.symlinks`、`core.precomposeunicode`）；全局配置里决定仓库内容和信任的 `core.excludesFile`（快照与用户 `git status` 看到的文件一致）和 `safe.directory`，它们以 `-c` 转交。LFS 文件按工作树里的实际内容进快照，不再经过过滤器。K 自己在 worktree 里跑的 git 仍用用户配置，不受影响。机制由 `tests/e2e/third_party/git_byte_exact.sh` 论证（含不加前缀的对照组）。
+
+**升级修复（一次）**：旧版在用户配置下检出的 K worktree 和集成目录里，LF 文件可能被写成了 CRLF；那时的提交是干净的（`add` 时又转回了 LF），坏的只是工作树文件。台账里没有 `trees_byte_exact` 标记时，gsdv 在启动任何 agent 和集成任务之前，在后台检查 `<store 目录>/nmk/<工作区哈希>/` 下的每个 K worktree 和集成目录（期间不建、不删、不切 worktree）：已跟踪、无冲突、不含 NUL 的文件，若 index 里的 blob 没有 CR 而工作树文件有 CRLF，就把每个 CRLF 换成 LF。未改动的文件因此恢复原样，K 未交付的改动（编辑器按文件原有 CRLF 写入）保留内容、改回 LF；blob 本身带 CR 的文件、二进制、未跟踪文件不动。结果写进台账事件 `eol_repair` 和 `gsdv.log`，然后打上标记，以后不再执行。共享目录属于用户，不自动改。
+
 ## 环境护栏
 
 - 后台每 `GSDV_NMK_TICK_MS`（默认 5000）检查一次各 NMK 工作区所在卷和 NMK 目录（worktree、构建缓存、各 K 的 `TMPDIR`）所在卷的剩余空间，取较低者，低于 `GSDV_NMK_MIN_FREE_MB`（默认 8192）时自动 `environment_pause`。快照写盘、provider 投递、worktree 和合并的写失败只要是磁盘满，也同样暂停。暂停会停掉该工作区所有 agent 及它们启动的全部进程，恢复由用户在 M 标签确认。
-- agent 自己 `halt` 时，其他 agent 立即停，发起者留到本轮结束（provider 报告轮次结束，最长 60s），命令结果因此能进它的记录，随后再停它及它的进程。台账记下暂停时间和被停的 agent；用户恢复后，每个被停的 M、K 恰好收到一次说明：下次启动时写进恢复摘要（仍在运行的直接收到一条消息），内容是“工作区曾于 T 被 X 以原因 Y 暂停，已由用户恢复，不要为此再 halt”。
+- `halt` 只用于让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）。只挡住某项工作的条件（缺某类测试设备、某个依赖不可用、需要授权）由 K `ask` 或在 `result` 里写明缺口，M `escalate`，见 `k.md`、`m.md`。
+- agent 自己 `halt` 时，其他 M、K 立即停，发起者留到本轮结束（provider 报告轮次结束，最长 60s），命令结果因此能进它的记录，随后再停它及它的进程。台账记下暂停时间和被停的 agent；用户恢复后，每个被停的 M、K 恰好收到一次说明：下次启动时写进恢复摘要（仍在运行的直接收到一条消息），内容是“工作区曾于 T 被 X 以原因 Y 暂停，已由用户恢复，不要为此再 halt”。
+- **任何暂停都不停 N**（halt、磁盘护栏、写盘失败、用户暂停）。N 只在用户输入时行动、在共享目录里写文档，停它保护不了什么，却会截断用户正在进行的对话（第五轮 I-28：k14 的 halt 截断了正在按用户指令改文档的 N，而那条指令正是处理该故障的）。在线的 N 在当前轮次结束后收到一条 `[NMK workspace paused]`（时间、发起者、原因；暂停期间 submit、amend、accept、return、answer 会被拒）；暂停期间打开的 N 启动时收到同一条。这些 N 记在暂停的 `informed` 里，恢复时各收到一次 `[NMK workspace resumed]`（不含 halt 劝告）。N 的进程和它启动的进程不被结束。
 - 结束进程分两步：先 SIGTERM，3s 后只对第一步选中的进程（同一 PID 和标记）及它们期间派生的子进程 SIGKILL。3s 是租约协议要求的宽限，让 `lease-hold` 来得及释放租约。这 3s 内因恢复而启动的新一代 agent 不受影响。
 - 用户也可以随时暂停：任一节点的右键菜单（GUI 和 TUI，TUI 画布空白处的菜单也有）里有「暂停工作区」，暂停后同一位置变为「恢复工作区」，等同于在 M 标签确认恢复。
 - 没有变更也没有 K 的多余调度器（如误建的 M2）在 TUI 的 M 节点菜单里有「Delete scheduler」；它的需求指派回到 m1。M1 不能删。TUI 菜单只响应菜单框内的左键：点在菜单外（包括菜单右侧同一行）只关闭菜单。
@@ -117,8 +137,9 @@ M 保留：拆 K 工作包、跨 K 接口裁决、回答 `ask`、判断哪些问
 
 ## 日志与台账事件
 
+- 时间基准统一为**带 UTC 偏移的本地时间**，如 `2026-12-02T12:19:50.123+08:00`：`gsdv.log` 每行开头、`events.jsonl` 每行的 `time`、暂停和恢复说明里的时间都用它，对时不用换算；`events.jsonl` 另保留 `at`（Unix 毫秒）用于计算延迟，两者是同一时刻。
 - gsdv（GUI、TUI）的日志写到 store 同级的 `gsdv.log`（默认 `~/.gsdv/gsdv.log`），超过 8 MiB 轮转为 `gsdv.log.1`。gsdv 自己的记录默认 `info` 级，依赖库只记 `warn` 以上；`GSDV_LOG=debug|info|warn|error|off` 调整。
-- 每个 NMK 工作区的时间线写到 `<store 目录>/nmk/<工作区哈希>/events.jsonl`，一行一个事件，`at` 为毫秒时间戳，同样按大小轮转。事件包括：`mail`（事件进信箱）、`digest`（合成并交给 provider）、`delivered` / `delivery_failed`、`busy` / `idle`、`start` / `stop`、`cmd`（每条 agent 命令及结果，读命令除外）、`worktree_prepare` / `worktree_ready`（含种子化跳过的路径）/ `worktree_queued` / `worktree_removed` / `worktree_failed`、`merge`（K 的结果提交：`integrated` / `empty` / `conflict` / `markers`）、`integration`（集成 worktree 重建：基线、头、补丁、冲突）、`bounce`（已集成的补丁不再适用，退回 K）、`landing` / `land`（验收后写进共享目录）、`merge_failed`、`park`、`breaker`、`reaped`、`pause`（`draining` 为留到本轮结束的发起者）/ `resume`（`notify` 为要收到暂停说明的 agent）、`session_provider`（续接会话的 Provider 与配置不一致）、`manager_deleted`。投递延迟 = `mail` 到 `delivered`，派工延迟 = `cmd submit/dispatch` 到 K 的 `start` / `digest`，K 忙闲 = `busy` 到 `idle`。
+- 每个 NMK 工作区的时间线写到 `<store 目录>/nmk/<工作区哈希>/events.jsonl`，一行一个事件，`at` 为毫秒时间戳、`time` 为同一时刻的本地时间，同样按大小轮转。事件包括：`mail`（事件进信箱）、`digest`（合成并交给 provider）、`delivered` / `delivery_failed`、`busy` / `idle`、`start` / `stop`、`cmd`（每条 agent 命令及结果，读命令除外）、`worktree_prepare` / `worktree_ready`（含种子化跳过的路径）/ `worktree_queued` / `worktree_removed` / `worktree_failed`、`merge`（K 的结果提交：`integrated` / `empty` / `conflict` / `markers`）、`integration`（集成 worktree 重建：基线、头、补丁、冲突）、`bounce`（已集成的补丁不再适用，退回 K）、`landing` / `land`（验收后写进共享目录）、`merge_failed`、`park`、`breaker`、`reaped`、`pause`（`draining` 为留到本轮结束的发起者）/ `resume`（`notify` 为要收到暂停说明的 agent）、`session_provider`（续接会话的 Provider 与配置不一致）、`manager_deleted`、`eol_repair`（升级修复）、`cancelled`（同批抵消的提问）。`start` 的 `model_provider` 是进程实际使用的 Provider：没有记录的旧会话先从 rollout 读出再记，空串表示 CLI 默认。`pause` 的 `informed` 是被告知的 N。事件名在代码里是枚举 `NmkEvent`。投递延迟 = `mail` 到 `delivered`，派工延迟 = `cmd submit/dispatch` 到 K 的 `start` / `digest`，K 忙闲 = `busy` 到 `idle`。
 - 写入都在后台任务里做，UI drain 只往通道里放一行。
 
 ## Provider hook
@@ -197,10 +218,21 @@ Unix socket 协议不变：一次连接一条请求，4 字节大端长度 + `nm
 | I-05、I-10、I-12：资源只有 `desktop` 一种，K 不能自己申请；设备时段靠 M 用自然语言协调 | 删除 gsdv 内置的桌面队列（`--needs`、`release`、10 分钟时间片、授权前唤醒、锁屏探测、台账 `resources`）。资源归项目：K 按需用 Makefile 的 `lease-acquire` / `lease-hold` / `lease-release`（[租约协议](lease-protocol.md)）。gsdv 只结束进程树，宽限从 1.5s 改为协议要求的 3s |
 | 第三轮遗留：停放是否保护裁决中的 K | 不保护。结果已在集成目录，验收不依赖 K；退回时从引用恢复 worktree |
 
+第五轮依据同一狗粮（I-28、I-29、I-30 及小点）：
+
+| 诊断 | 改动 |
+|---|---|
+| I-29：用户全局 `core.autocrlf=true`，K worktree 与集成目录检出成 CRLF，落地把 CRLF 写进共享目录（打包脚本、签名文件因此失败） | NMK 的 git 一律字节精确：不读全局 / 系统配置，`-c` 覆盖仓库配置里的同类项，属性从空树读，去掉继承的 `GIT_*`，补丁用 plumbing，落地改为两树 `read-tree -m -u`；保留 `core.excludesFile`、`safe.directory` 和仓库的文件系统事实。旧树启动时一次性修复（CRLF→LF，保留 K 的改动），见“字节精确” |
+| I-28：K 的 `halt` 停掉了正在和用户对话的 N，N 写文档写到一半被截断；恢复说明不发给 N；K 因缺模拟器 halt 整个工作区 | 暂停不停 N，N 在轮次结束后收到暂停说明、恢复时收到恢复说明；`halt` 收窄为让所有 agent 都无法工作的环境故障，缺设备或依赖走 `ask` / 带缺口的 `result` / `escalate` |
+| I-30：同一条 digest 里同时投递提问和它的撤回 | 合成 digest 时成对抵消，都不投，记 `cancelled` |
+| `start` 首次启动的 `model_provider` 是空串 | rollout 探测之后再记 `start` |
+| `gsdv.log` 是 UTC、`events.jsonl` 是毫秒时间戳，对时要换算 | 都用带偏移的本地时间（journal 另留 `at`） |
+| 角色、事件名、合入结果等靠字符串字面量区分 | `NmkRole`（`NmkRole::of` 是从 ID 读角色的唯一入口）、`NmkEvent`、合入结果枚举，其余判别值改为常量；持久化和输出的字符串不变 |
+
 ## 共享执行环境不可用时
 
-整个工作区的 NMK 执行暂停：所有 agent 停止，新命令被拒。M 标签显示工作区级「待确认」和上报者。环境恢复后由用户在 M 确认，M 收到恢复摘要后接续未完成的派工。工作区快照写盘失败时 `show` 返回 `storage_paused: true`，gsdv 每两秒重试保存；写入成功后清除该错误，但执行仍需用户确认。
+整个工作区的 NMK 执行暂停：所有 M 和 K 停止，N 照常运行并收到说明，改动工作的命令被拒。M 标签显示工作区级「待确认」和上报者。环境恢复后由用户在 M 确认，M 收到恢复摘要后接续未完成的派工。工作区快照写盘失败时 `show` 返回 `storage_paused: true`，gsdv 每两秒重试保存；写入成功后清除该错误，但执行仍需用户确认。
 
 ## 验证
 
-`tests/e2e/third_party/nmk_protocol.sh`（TUI + 私有 tmux + 桩 provider，不开窗口）覆盖恢复摘要（只列未验收、尾句一次、重启在途派工进私有 worktree）、Provider 继承与关闭 Codex hook、批量 digest、`show` 上限、`await`、构建缓存种子化（triple 目录、跳过读不了的目录并通知 K 和 M）、确定性送验和退回、smoke 路由、K↔K 抄送、去重和两类熔断（含结束脱离的后台进程）、批量派工超过 worktree 上限时排队并按序启动、回收 worktree 时删除 `TMPDIR`、节点菜单暂停 / 恢复工作区、磁盘护栏、事件时间线和 `gsdv.log`。第三轮另覆盖：`halt` 结果回到发起者后它才停、两次恢复都接续有派工的 K 且 M 摘要点名、暂停说明只给被停的 agent 一次、离线 N 打开后一次收到交付和问题且不重复、会话 Provider 记录与 rollout 补记、种子化跳过现场目录和嵌套 target、升级前 worktree 的基线迁移、待验收的 K 不被回收且退回原地复用。第四轮另覆盖：结果进集成目录而不进共享目录、送验带集成路径、验收后写进共享目录、退回只移除该变更而其他待验变更保留、同一 K 的第二个变更排队且上一个交付后才生效（补丁不含上一个变更）、冲突退回时 worktree 合入集成头、共享目录被改后重建时把不再适用的补丁退回对应 K、重启后集成状态保留且验收照常落地、旧 store 的桌面队列字段被忽略、`--needs` 被拒。`tui_nmk_menu.sh` 覆盖各排 K 的左右键、菜单外点击不触发菜单项、删除多余调度器。`nmk_storage_failure.sh` 覆盖写盘失败暂停、自动接续与停放、投递失败熔断和 `halt`。
+`tests/e2e/third_party/nmk_protocol.sh`（TUI + 私有 tmux + 桩 provider，不开窗口）覆盖恢复摘要（只列未验收、尾句一次、重启在途派工进私有 worktree）、Provider 继承与关闭 Codex hook、批量 digest、`show` 上限、`await`、构建缓存种子化（triple 目录、跳过读不了的目录并通知 K 和 M）、确定性送验和退回、smoke 路由、K↔K 抄送、去重和两类熔断（含结束脱离的后台进程）、批量派工超过 worktree 上限时排队并按序启动、回收 worktree 时删除 `TMPDIR`、节点菜单暂停 / 恢复工作区、磁盘护栏、事件时间线和 `gsdv.log`。第三轮另覆盖：`halt` 结果回到发起者后它才停、两次恢复都接续有派工的 K 且 M 摘要点名、暂停说明只给被停的 agent 一次、离线 N 打开后一次收到交付和问题且不重复、会话 Provider 记录与 rollout 补记、种子化跳过现场目录和嵌套 target、升级前 worktree 的基线迁移、待验收的 K 不被回收且退回原地复用。第四轮另覆盖：结果进集成目录而不进共享目录、送验带集成路径、验收后写进共享目录、退回只移除该变更而其他待验变更保留、同一 K 的第二个变更排队且上一个交付后才生效（补丁不含上一个变更）、冲突退回时 worktree 合入集成头、共享目录被改后重建时把不再适用的补丁退回对应 K、重启后集成状态保留且验收照常落地、旧 store 的桌面队列字段被忽略、`--needs` 被拒。第五轮另覆盖：隔离 HOME 的全局配置设 `core.autocrlf=true`、`apply.whitespace=fix`、`diff.noprefix`，仓库带 `* text=auto` 和 `eol=crlf` 属性时，K worktree、集成目录、落地后的共享目录与原文件逐字节一致（CRLF 文件、混合行尾、二进制、新增二进制）；升级修复（未改动文件恢复、K 的 CRLF 编辑保留内容改回 LF、blob 带 CR 的文件和二进制不动、集成目录恢复、只执行一次）；M 的 halt 不停不截断正在长轮次中的 N，N 轮次结束后才收到暂停说明、恢复时收到恢复说明、暂停期间 N 的 submit 被拒；同批的提问与撤回都不投；首次启动的 `start` 记 rollout 里的 Provider；journal 的 `time` 与 `at` 一致、`gsdv.log` 用同一格式。`git_byte_exact.sh` 论证 git 机制本身（含对照组）。`tui_nmk_menu.sh` 覆盖各排 K 的左右键、菜单外点击不触发菜单项、删除多余调度器。`nmk_storage_failure.sh` 覆盖写盘失败暂停、自动接续与停放、投递失败熔断和 `halt`。

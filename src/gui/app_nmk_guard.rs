@@ -2,6 +2,7 @@
 //! integration lane, retrying held mail and keeping the host awake while agents work.
 use super::*;
 use crate::gui::nmk_guard::{self, TickReport, TickWatch};
+use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_scheduler;
 
 /// Idle time before a K without work is parked, e.g. `GSDV_NMK_PARK_AFTER_SECS=60` -> 60 s.
@@ -75,13 +76,19 @@ impl GsdvGuiApp {
                     .keys()
                     .next()
                     .cloned()
-                    .unwrap_or_else(|| "m1".into());
+                    .unwrap_or_else(|| crate::gui::nmk_model::FIRST_MANAGER.into());
                 let reason = format!(
                     "Free disk space {} MB is below the {} MB floor. Free space, then confirm in M.",
                     free / (1024 * 1024),
                     floor / (1024 * 1024)
                 );
-                self.pause_nmk_environment(index, &manager, "disk guard", &reason, None);
+                self.pause_nmk_environment(
+                    index,
+                    &manager,
+                    crate::gui::nmk_model::DISK_GUARD_ACTOR,
+                    &reason,
+                    None,
+                );
                 self.push_toast(reason, theme::danger());
             }
         }
@@ -173,7 +180,11 @@ impl GsdvGuiApp {
                 view.selected = None;
             }
         }
-        crate::gui::nmk_journal::record(&path, "park", serde_json::json!({"agent": worker}));
+        crate::gui::nmk_journal::record(
+            &path,
+            NmkEvent::Park,
+            serde_json::json!({"agent": worker}),
+        );
         self.stop_nmk_node(index, worker);
         // Test runners and servers it left behind (nohup, setsid) go with it.
         self.nmk_reap(index, Some(worker));

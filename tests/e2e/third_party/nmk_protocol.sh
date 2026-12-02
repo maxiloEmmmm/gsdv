@@ -7,6 +7,11 @@
 # tree while its result is ruled on, and the integration worktree: results go there first,
 # accepted changes land in the shared checkout, returns remove only their change, one active
 # change per K with a queue, rebuilds that bounce stale patches, and a restart in between.
+# Round five: NMK git moves bytes verbatim under a hostile global git config and attributes
+# (snapshot, worktrees, integration, landing) and repairs trees from before once; a halt
+# never stops or cuts an N (it is told instead); a question withdrawn before N saw it is
+# dropped with its withdrawal; first starts journal the real provider; log and journal share
+# a local time stamp with offset.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -19,6 +24,7 @@ require 'shellwords'
 require 'timeout'
 require 'digest'
 require 'securerandom'
+require 'time'
 
 # Poll until the block returns a value. Example: wait for k1's first digest.
 def until_true(label, seconds = 30)
@@ -133,11 +139,34 @@ def tree_dirs
   Dir.children(File.join(@nmk_dir, 'worktrees')).sort
 end
 
-# Run git in a directory. Example: git(@workspace, 'status').
+# Run git in a directory as the user would, with the test HOME's global config.
+# Example: git(@workspace, 'status').
 def git(dir, *args)
-  out, err, status = Open3.capture3('git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args, chdir: dir)
+  out, err, status = Open3.capture3({ 'HOME' => @home }, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args, chdir: dir)
   abort "git #{args.join(' ')}: #{err}" unless status.success?
   out
+end
+
+# Compare files byte for byte. Example: same_bytes!(k1_tree, @workspace, %w[win.bat], 'k1').
+def same_bytes!(dir, reference, names, what)
+  names.each do |name|
+    want = File.binread(File.join(reference, name))
+    got = File.binread(File.join(dir, name))
+    abort "#{what}: #{name} is #{got.inspect}, expected #{want.inspect}" unless got == want
+  end
+end
+
+# Digests of an agent containing text. Example: count('k1', 'recovery') -> 2.
+def count(id, text)
+  digests(id).count { |digest| digest.include?(text) }
+end
+
+# Keep an agent in one long turn and wait until gsdv saw it start. Example: long_turn(leaf, 3).
+def long_turn(id, seconds)
+  File.delete(prefix(id) + '.busy-done') if File.exist?(prefix(id) + '.busy-done')
+  rows = journal.size
+  File.write(prefix(id) + '.busy', seconds.to_s)
+  until_true("#{id} never became busy") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == id } }
 end
 
 binary = File.realpath(ARGV.fetch(0))
@@ -154,6 +183,9 @@ begin
   @binary = File.join(tmp, 'gsdv')
   bin = File.join(tmp, 'bin')
   FileUtils.mkdir_p([project, @log, File.dirname(@store), tmp + '/home', bin], mode: 0o700)
+  @home = File.join(tmp, 'home')
+  # The user's global git config would rewrite bytes on every NMK git operation (I-29).
+  File.write(File.join(@home, '.gitconfig'), "[core]\n\tautocrlf = true\n[apply]\n\twhitespace = fix\n[diff]\n\tnoprefix = true\n")
   abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
@@ -162,6 +194,16 @@ begin
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
   File.write(@workspace + '/shared.txt', "line one\n")
+  # Bytes NMK must move verbatim: a CRLF script (LF in HEAD after the autocrlf commit), a
+  # mixed file, an LF file an attribute wants as CRLF, a binary with CR bytes.
+  @exact = {
+    'win.bat' => "@echo off\r\necho hi\r\n",
+    'mixed.md' => "one\r\ntwo\n",
+    'eol.cfg' => "a=1\n",
+    'logo.bin' => "\x89PNG\r\n\x1a\n\x00\r\nend".b,
+    '.gitattributes' => "* text=auto\neol.cfg text eol=crlf\n",
+  }
+  @exact.each { |name, bytes| File.binwrite(File.join(@workspace, name), bytes) }
   # Shared build output that a new K's cache is cloned from (debug/ only, never doc/).
   File.write(@workspace + '/.gitignore', "target/\n")
   FileUtils.mkdir_p([@workspace + '/target/debug/deps', @workspace + '/target/doc'])
@@ -258,6 +300,7 @@ begin
   abort "k1 TMPDIR #{k1['TMPDIR']}" unless k1['TMPDIR'] == File.join(@nmk_dir, 'tmp', 'k1') && File.directory?(k1['TMPDIR'])
   abort "m1 got a K TMPDIR: #{m1['TMPDIR']}" if m1['TMPDIR'].to_s.start_with?(@nmk_dir)
   abort "k1 process marker #{k1['GSDV_NMK_PROC']}" unless k1['GSDV_NMK_PROC'].to_s.include?('/k1/')
+  same_bytes!(k1_tree, @workspace, @exact.keys, 'k1 worktree')
   # Codex sessions carry the workspace's provider and run no global hooks; a saved session
   # resumes on the provider it was created on (k1: read from its rollout), recorded and reported.
   { m1 => 'fixtureprov', k1 => 'archived-provider' }.each do |agent, provider|
@@ -269,6 +312,10 @@ begin
     registry.dig('session_providers', 'm1', 'codex') == 'fixtureprov' &&
       registry.dig('session_providers', 'k1', 'codex') == 'archived-provider'
   end
+  # The first start after the restart journals the provider read from the rollout, not "".
+  until_true('k1 start lacks its provider') { journal.any? { |row| row['ev'] == 'start' && row['agent'] == 'k1' } }
+  starts = journal.select { |row| row['ev'] == 'start' && row['agent'] == 'k1' }.map { |row| row['model_provider'] }
+  abort "k1 start journaled provider #{starts}" unless starts == ['archived-provider']
   until_true('k1 provider mismatch not journaled') do
     journal.any? { |row| row['ev'] == 'session_provider' && row['agent'] == 'k1' && row['session_provider'] == 'archived-provider' }
   end
@@ -325,7 +372,10 @@ begin
   received('k2', 'build cache for k2 seeded from target/ without: debug/locked')
   received('k2', 'Implement feature A')
   abort 'await did not register' unless cli(m1, 'await', c2).fetch('awaiting')
+  same_bytes!(tree, @workspace, @exact.keys, 'k2 worktree')
   File.write(File.join(tree, 'feature.txt'), "feature A\n")
+  File.binwrite(File.join(tree, 'win.bat'), @exact['win.bat'] + "echo k2\r\n")
+  File.binwrite(File.join(tree, 'k2.bin'), "\x00\r\n\xff".b)
   cli(k2, 'result', c2, 'Feature A done', '--plan', '0', '--evidence', '- [x] feature.txt exists')
   digest = received('m1', "results #{c2} plan 0")
   abort "M's digest lacks the cold-cache CC: #{digest}" unless digest.include?('gsdv -> k2: build cache for k2')
@@ -335,6 +385,8 @@ begin
   abort "integration worktree at #{@integration}" unless @integration == File.join(@nmk_dir, 'integration')
   abort 'feature.txt missing from the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
+  same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
+  same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
   warm = File.join(@integration, 'target', 'debug', 'deps', 'libwarm.rlib')
   abort 'integration build cache not seeded' unless File.file?(warm) && File.mtime(warm) == @warm_mtime
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
@@ -392,6 +444,8 @@ begin
   abort 'conflict reached the shared checkout' unless File.read(File.join(@workspace, 'shared.txt')).include?('shared checkout')
   abort "k1's tree lacks the pending feature A after the conflict merge" unless File.exist?(File.join(k1_tree, 'feature.txt'))
   File.write(File.join(k1_tree, 'shared.txt'), "line one from the shared checkout\nline two from k1\n")
+  File.binwrite(File.join(k1_tree, 'mixed.md'), "one\r\ntwo\nthree\r\n")
+  File.binwrite(File.join(k1_tree, 'eol.cfg'), "a=1\nb=2\n")
   cli(k1, 'result', 'c1', 'Empty state handled after rebase', '--plan', '1', '--evidence', '- [x] empty state')
   until_true('resolved result not in the integration worktree') { File.read(File.join(@integration, 'shared.txt')).include?('line two from k1') }
   abort 'resolved result reached the shared checkout before acceptance' if File.read(File.join(@workspace, 'shared.txt')).include?('line two')
@@ -405,10 +459,18 @@ begin
     registry.dig('changes', 'c1', 'merges', 'k1').then { |s| s.is_a?(Hash) && s.key?('merged') } && !registry.dig('changes', 'c1', 'landing')
   end
   abort 'pending feature A reached the shared checkout with c1' if File.exist?(File.join(@workspace, 'feature.txt'))
+  # Landed byte for byte: CRLF and mixed lines kept, the eol=crlf attribute ignored, and the
+  # files c1 did not touch (including k2's pending win.bat edit) unchanged.
+  { 'mixed.md' => "one\r\ntwo\nthree\r\n", 'eol.cfg' => "a=1\nb=2\n", 'win.bat' => @exact['win.bat'],
+    'logo.bin' => @exact['logo.bin'] }.each do |name, bytes|
+    got = File.binread(File.join(@workspace, name))
+    abort "landing changed #{name}: #{got.inspect}" unless got == bytes
+  end
   until_true("integration should hold only feature A: #{entries.()}") { entries.() == ["#{c2}/k2"] }
   abort 'integration lost the landed c1 content' unless File.read(File.join(@integration, 'shared.txt')).include?('line two from k1')
   until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c1' && row['outcome'] == 'merged' } }
   puts 'PASS conflict returned to its K onto the integration head; accepted change lands alone in the shared checkout'
+  puts 'PASS worktrees, integration and landing keep bytes under a global core.autocrlf=true and .gitattributes'
 
   # 10. Dedupe and breaker: one delivery, then the 3rd repeat stops the sending K.
   3.times { cli(k2, 'tell', 'k1', 'Same note again') }
@@ -567,6 +629,12 @@ begin
   # M stops when its turn ends. After the user resumes (second resume in this process), M is
   # told the pause is over and not to halt again, and k6 restarts once more.
   k6_token = k6.fetch('GSDV_NMK_TOKEN')
+  # N is in the middle of a long turn (writing a document for the user) when M halts.
+  paused_notes = count(leaf, '[NMK workspace paused]')
+  resumed_notes = count(leaf, '[NMK workspace resumed]')
+  n_token = n.fetch('GSDV_NMK_TOKEN')
+  rows_before_halt = journal.size
+  long_turn(leaf, 3)
   File.write(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
   ran = until_true('halt result never reached m1') { JSON.parse(File.read(prefix('m1') + '.ran')) if File.exist?(prefix('m1') + '.ran') }
   abort "halt failed inside m1's turn: #{ran}" unless ran['status'] == 0 && JSON.parse(ran['out'])['environment_paused']
@@ -579,6 +647,17 @@ begin
   halted = rows.rindex { |row| row['ev'] == 'cmd' && row['agent'] == 'm1' && row.dig('command', 'op') == 'halt' }
   stopped = rows.rindex { |row| row['ev'] == 'stop' && row['agent'] == 'm1' }
   abort 'm1 was stopped before its halt returned' unless halted && stopped && stopped > halted
+  # N is neither stopped nor interrupted: its turn runs to the end, then it is told.
+  until_true("N's turn was cut by the halt", 15) { File.exist?(prefix(leaf) + '.busy-done') }
+  abort 'N heard of the pause inside its turn' unless count(leaf, '[NMK workspace paused]') == paused_notes
+  abort 'the halt stopped N' if journal.drop(rows_before_halt).any? { |row| row['ev'] == 'stop' && row['agent'] == leaf }
+  abort 'N was restarted' unless identity(leaf)['GSDV_NMK_TOKEN'] == n_token
+  until_true('N was not told about the pause') { count(leaf, '[NMK workspace paused]') == paused_notes + 1 }
+  note = digests(leaf).reverse.find { |d| d.include?('[NMK workspace paused]') }
+  abort "pause note lacks who and why: #{note}" unless note.include?('by m1 (reason: Simulated disk full)')
+  abort 'pause row does not list N as informed' unless journal.reverse.find { |row| row['ev'] == 'pause' }['informed'] == [leaf]
+  cli(n, 'show')
+  rejected(n, 'paused', 'submit', 'smoke', 'During the pause')
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Resume workspace')
   m1 = until_true('m1 did not restart after the second resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
@@ -587,10 +666,17 @@ begin
   k6 = until_true('k6 did not restart after the second resume') { identity('k6').then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
   received('k6', 'by m1 (reason: Simulated disk full)')
   until_true('resume note kept after everyone was told') { registry['resume_note'].nil? }
+  until_true('N was not told about the resume') { count(leaf, '[NMK workspace resumed]') == resumed_notes + 1 }
+  abort 'N got the halt advice' if digests(leaf).last.include?('do not run `halt`')
   puts 'PASS halt returns to its caller before it stops; every resume restarts open work with the pause explained'
+  puts 'PASS a halt neither stops nor cuts N; N hears of the pause after its turn and of the resume'
 
-  # 14c. N is offline (the pause stopped it) when M escalates a question and k6 delivers:
+  # 14c. N is offline (the user stopped it) when M escalates a question and k6 delivers:
   # opening N gives one digest with both, and opening it again later repeats nothing.
+  node_menu('Keyboard', 'Stop agent')
+  until_true('N did not stop') do
+    Open3.capture3(n.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'show')[1].include?('Unknown live agent')
+  end
   ask = cli(m1, 'escalate', c7, 'Which accent color?')
   cli(k6, 'result', c7, 'Feature D done', '--plan', '0', '--evidence', '- [x] feature D')
   until_true('c7 did not reach review') { registry.dig('changes', c7, 'reviews', 0, 'status') == 'pending' }
@@ -605,11 +691,24 @@ begin
   until_true('resume not recorded') { registry['environment_pause'].nil? }
   m1 = until_true('m1 did not restart after the third resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
   old_n = n.fetch('GSDV_NMK_TOKEN')
+  node_menu('Keyboard', 'Stop agent')
   node_menu('Keyboard', 'Start agent')
   n = until_true('N did not restart') { identity(leaf).then { |id| id if id['GSDV_NMK_TOKEN'] != old_n } }
   sleep 2.5
   abort 'catch-up digest repeated' unless digests(leaf).count { |d| d.include?("delivery #{c7} round 1") } == 1
   puts 'PASS an N opened after missing a delivery and a question gets them once'
+
+  # 14c2. M asks N something and withdraws it while N is in a turn: N never sees either.
+  long_turn(leaf, 2)
+  asked = cli(m1, 'escalate', c7, 'Short-lived question?').fetch('decision_id')
+  cli(m1, 'withdraw', asked, 'Settled with k6')
+  until_true("N's turn did not end", 15) { File.exist?(prefix(leaf) + '.busy-done') }
+  until_true('cancellation not journaled') do
+    journal.any? { |row| row['ev'] == 'cancelled' && row['agent'] == leaf && row['decisions'] == [asked] }
+  end
+  sleep 1
+  abort "N received the withdrawn question: #{digests(leaf).last}" if digests(leaf).any? { |d| d.include?("decision #{asked}") }
+  puts 'PASS a question withdrawn in the same batch reaches N neither as a question nor as a withdrawal'
 
   # 14d. Restart gsdv: the integration worktree and its pending deliveries survive, and
   # accepting after the restart still lands the change (c8) in the shared checkout.
@@ -618,7 +717,30 @@ begin
   abort "nothing pending before the restart: #{before}" unless before.include?("#{c8}/k6")
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   rows_before = journal.size
+  # The store and trees look like they did under the old gsdv: no repair mark, an untouched
+  # LF file and a K's uncommitted edit checked out as CRLF (I-29).
+  tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
+  sleep 1.5
+  data = JSON.parse(File.read(@store))
+  abort 'store lacks the repair mark' unless data['workspaces'][0]['nmk'].delete('trees_byte_exact')
+  File.write(@store, JSON.generate(data))
+  k6_tree = File.join(@nmk_dir, 'worktrees', 'k6')
+  eol_lf = File.binread(File.join(k6_tree, 'eol.cfg'))
+  abort "k6 eol.cfg already has CR: #{eol_lf.inspect}" if eol_lf.include?("\r")
+  File.binwrite(File.join(k6_tree, 'legacy.txt'), "legacy\r\n")
+  File.binwrite(File.join(k6_tree, 'eol.cfg'), eol_lf.gsub("\n", "\r\n") + "k6 wip\r\n")
+  File.binwrite(File.join(@integration, 'legacy.txt'), "legacy\r\n")
+  kept = %w[win.bat mixed.md logo.bin].to_h { |name| [name, File.binread(File.join(k6_tree, name))] }
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
+  repair = until_true('trees not repaired after the upgrade') { journal.drop(rows_before).find { |row| row['ev'] == 'eol_repair' } }
+  fixed = repair['trees'].to_h { |tree| [tree['tree'], tree['files'].sort] }
+  abort "repair report #{repair}" unless fixed['k6'] == %w[eol.cfg legacy.txt] && fixed['integration'] == ['legacy.txt']
+  abort 'untouched file not restored' unless File.binread(File.join(k6_tree, 'legacy.txt')) == "legacy\n"
+  abort "k6's edit lost or still CRLF" unless File.binread(File.join(k6_tree, 'eol.cfg')) == eol_lf + "k6 wip\n"
+  abort 'integration file not restored' unless File.binread(File.join(@integration, 'legacy.txt')) == "legacy\n"
+  kept.each { |name, bytes| abort "repair touched #{name}" unless File.binread(File.join(k6_tree, name)) == bytes }
+  until_true('repair mark not saved') { registry['trees_byte_exact'] }
+  puts 'PASS trees checked out under the old git config are repaired once: CRLF undone, edits and CRLF files kept'
   m1 = until_true('m1 did not restart with gsdv') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
   # The first lane run after the restart checks the integration worktree and changes nothing.
   until_true('integration not checked after the restart') do
@@ -663,14 +785,21 @@ begin
   # 16. Timestamped journal and the log file next to the store.
   journal = File.join(@nmk_dir, 'events.jsonl')
   wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
-              worktree_removed merge integration bounce landing land reaped breaker pause resume session_provider]
+              worktree_removed merge integration bounce landing land reaped breaker pause resume session_provider
+              eol_repair cancelled]
   events = until_true("journal incomplete: #{journal}") do
     rows = File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : []
     rows if (wanted - rows.map { |row| row['ev'] }).empty?
   end
   abort 'journal rows lack timestamps' unless events.all? { |row| row['at'].is_a?(Integer) && row['at'] > 1_600_000_000_000 }
+  # Journal and log share one time base: local time with its UTC offset, e.g. ...T12:19:50.123+08:00.
+  stamp = /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d\z/
+  bad = events.reject { |row| row['time'].to_s.match?(stamp) && (Time.iso8601(row['time']).to_r * 1000 - row['at']).abs < 1 }
+  abort "journal times disagree with at: #{bad.first(2)}" unless bad.empty?
   log = File.join(File.dirname(@store), 'gsdv.log')
   until_true('warnings missing from gsdv.log') { File.file?(log) && File.read(log).match?(/WARN .*build cache for k2/) }
+  line = File.readlines(log).first
+  abort "gsdv.log time is not local with offset: #{line}" unless line.split(' ').first.match?(stamp)
   puts 'PASS journal has timestamped events; warnings reach gsdv.log'
 ensure
   (@children || []).each { |pid| Process.kill('KILL', pid) rescue nil }

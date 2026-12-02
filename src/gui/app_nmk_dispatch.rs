@@ -9,6 +9,7 @@ mod agent_settings;
 mod show;
 
 use super::*;
+use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_model::{NmkReviewStatus, NmkTaskKind};
 use crate::gui::nmk_scheduler::{self, Pick, ResultRoute};
@@ -39,7 +40,7 @@ impl GsdvGuiApp {
         if let Some((path, agent, command)) = journal {
             crate::gui::nmk_journal::record(
                 &path,
-                "cmd",
+                NmkEvent::Cmd,
                 json!({"agent": agent, "command": command, "ok": result.is_ok(),
                     "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
             );
@@ -168,7 +169,10 @@ impl GsdvGuiApp {
                         MailEntry::new(
                             None,
                             format!("decision {decision_id} withdrawn by {actor}: {reason}. It no longer needs an answer."),
-                        ),
+                        )
+                        .about(crate::gui::nmk_mailbox::Question::Withdrawn(
+                            decision_id.clone(),
+                        )),
                     );
                 }
                 Ok(json!({"decision_id":decision_id, "withdrawn":true}))
@@ -885,7 +889,7 @@ impl GsdvGuiApp {
                 (worker, previous)
             });
         if let Some((worker, previous)) = redispatch {
-            let by = if origin == "gsdv" {
+            let by = if origin == crate::gui::nmk_model::GSDV_ACTOR {
                 format!("Returned by gsdv (round {round}).")
             } else {
                 format!("Returned by the user (round {round}). Their feedback, verbatim:")
@@ -909,7 +913,7 @@ impl GsdvGuiApp {
             index,
             &manager,
             // gsdv itself is no sender the repeat breaker could stop.
-            (origin != "gsdv").then_some(origin),
+            (origin != crate::gui::nmk_model::GSDV_ACTOR).then_some(origin),
             MailEntry::new(
                 Some((change_id, plan)),
                 format!("returned {change_id} round {round} by {origin}; replan as plan {plan}\n{feedback}"),

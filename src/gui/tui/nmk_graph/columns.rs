@@ -240,8 +240,8 @@ fn draw_row(
             trailing(&format!(" {badge}"), ink);
         }
     }
-    let label = if node.label == "root.md" {
-        "Root"
+    let label = if node.label == crate::gui::nmk_canvas::ROOT_FILE {
+        crate::gui::nmk_model::ROOT_LABEL
     } else {
         &node.label
     };

@@ -2,8 +2,11 @@
 
 use super::*;
 use crate::gui::file_sink::now_ms;
+use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
-use crate::gui::nmk_model::{NmkEnvironmentPause, NmkResumeNote};
+use crate::gui::nmk_model::{
+    FIRST_MANAGER, NmkEnvironmentPause, NmkResumeNote, NmkRole, STORE_ACTOR, USER_ACTOR,
+};
 
 /// Error shared by dispatch and new PTY requests while confirmation is pending.
 pub(super) const PAUSED: &str = "NMK is paused pending workspace environment confirmation";
@@ -30,11 +33,31 @@ impl GsdvGuiApp {
         }
         let view = self.nmk_views.entry(workspace.path.clone()).or_default();
         view.active_manager = Some(manager.to_owned());
-        view.selected = None;
+        // An open N conversation stays on screen; an M or K terminal closes with its process.
+        if view
+            .selected
+            .as_deref()
+            .is_some_and(|id| NmkRole::of(id) != Some(NmkRole::N))
+        {
+            view.selected = None;
+        }
         // Removing each live generation aborts its delivery queue and shuts down its PTY.
         // Late spawn results are rejected by the same generation check as a normal Stop.
         let mut live = std::mem::take(&mut view.live);
         let kept = initiator.and_then(|id| live.remove_entry(id));
+        // N keeps running: it only acts on the user's input in the shared checkout, so
+        // stopping it protects nothing and would cut the user's conversation mid-turn (I-28).
+        // It is told instead, once its current turn is over.
+        let requirements: Vec<String> = live
+            .keys()
+            .filter(|id| NmkRole::of(id) == Some(NmkRole::N))
+            .cloned()
+            .collect();
+        for id in &requirements {
+            if let Some(node) = live.remove(id) {
+                view.live.insert(id.clone(), node);
+            }
+        }
         let mut stopped: Vec<String> = live.into_keys().collect();
         for id in &stopped {
             view.statuses.insert(id.clone(), PAUSED.into());
@@ -52,15 +75,25 @@ impl GsdvGuiApp {
             reason: reason.chars().take(2000).collect(),
             at: now_ms(),
             stopped,
+            informed: requirements.clone(),
         });
         crate::gui::nmk_journal::record(
             &workspace.path,
-            "pause",
+            NmkEvent::Pause,
             serde_json::json!({"by": actor, "manager": manager, "reason": reason,
-                "draining": initiator}),
+                "draining": initiator, "informed": requirements}),
         );
+        let text = workspace
+            .nmk
+            .environment_pause
+            .as_ref()
+            .map(|pause| pause.requirement_text())
+            .unwrap_or_default();
+        for id in &requirements {
+            self.nmk_notify_news(index, id, text.clone());
+        }
         // Pausing is for damage control: detached test runners and servers stop as well
-        // (the draining initiator's keep running with it until its turn ends).
+        // (the draining initiator's keep running with it until its turn ends; N's stay).
         self.nmk_reap(index, None);
         self.mark_workspace_store_dirty();
         self.mark_render_dirty();
@@ -92,6 +125,16 @@ impl GsdvGuiApp {
         self.mark_render_dirty();
     }
 
+    /// Queue a pause or resume note; never deduplicated (each pause is news) and
+    /// delivered when its turn is over, e.g. n-root mid-reply -> after the reply.
+    pub(in crate::gui::app) fn nmk_notify_news(&mut self, index: usize, id: &str, text: String) {
+        let entry = MailEntry {
+            dedupe: false,
+            ..MailEntry::new(None, text)
+        };
+        self.nmk_notify(index, id, None, entry);
+    }
+
     /// The user's own pause from a node menu, e.g. disk at 13 GB -> stop everything now.
     pub(super) fn pause_nmk_by_user(&mut self, index: usize) -> Result<(), String> {
         let state = &self.workspaces[index].nmk;
@@ -105,8 +148,8 @@ impl GsdvGuiApp {
             .and_then(|view| view.active_manager.clone())
             .filter(|id| state.managers.contains_key(id))
             .or_else(|| state.managers.keys().next().cloned())
-            .unwrap_or_else(|| "m1".into());
-        self.pause_nmk_environment(index, &manager, "user", "Paused by the user", None);
+            .unwrap_or_else(|| FIRST_MANAGER.into());
+        self.pause_nmk_environment(index, &manager, USER_ACTOR, "Paused by the user", None);
         Ok(())
     }
 
@@ -115,7 +158,7 @@ impl GsdvGuiApp {
     pub(in crate::gui::app) fn pause_nmk_for_store_failure(&mut self, error: &str) {
         for index in 0..self.workspaces.len() {
             if self.workspaces[index].nmk.enabled {
-                self.pause_nmk_environment(index, "m1", "workspace store", error, None);
+                self.pause_nmk_environment(index, FIRST_MANAGER, STORE_ACTOR, error, None);
             }
         }
     }
@@ -171,13 +214,14 @@ impl GsdvGuiApp {
         }
         let pause = workspace.nmk.environment_pause.take().unwrap();
         let state = &workspace.nmk;
-        // Ms and Ks only: N never halts and gets no recovery summary. A pause from an older
-        // store has no stopped list; its reporter and confirming M still need to know.
+        // Every M and K it stopped, and every N it was told to. A pause from an older store
+        // has no stopped list; its reporter and confirming M still need to know.
         let pending = pause
             .stopped
             .iter()
             .chain([&pause.reported_by, &pause.manager])
             .filter(|id| state.managers.contains_key(*id) || state.workers.contains_key(*id))
+            .chain(&pause.informed)
             .cloned()
             .collect();
         let mut note = NmkResumeNote {
@@ -187,7 +231,7 @@ impl GsdvGuiApp {
         };
         crate::gui::nmk_journal::record(
             &workspace.path,
-            "resume",
+            NmkEvent::Resume,
             serde_json::json!({"manager": manager, "notify": note.pending}),
         );
         let path = workspace.path.clone();
@@ -202,17 +246,19 @@ impl GsdvGuiApp {
             .cloned()
             .collect();
         let text = note.text();
+        let requirement_text = note.requirement_text();
         for id in &running {
             note.pending.remove(id);
         }
         self.workspaces[index].nmk.resume_note = (!note.pending.is_empty()).then_some(note);
         for id in running {
-            // Not deduplicated: each resume is news.
-            let entry = MailEntry {
-                dedupe: false,
-                ..MailEntry::new(None, format!("[NMK workspace resumed]\n{text}"))
+            // Not deduplicated: each resume is news. N never halts, so it gets no halt advice.
+            let text = if NmkRole::of(&id) == Some(NmkRole::N) {
+                &requirement_text
+            } else {
+                &text
             };
-            self.nmk_notify(index, &id, None, entry);
+            self.nmk_notify_news(index, &id, format!("[NMK workspace resumed]\n{text}"));
         }
         self.mark_workspace_store_dirty();
         if index == self.active_workspace() {

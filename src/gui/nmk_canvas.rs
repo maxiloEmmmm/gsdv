@@ -11,6 +11,9 @@ use std::{
     sync::Arc,
 };
 
+/// Label of the root repository row, as the TUI columns also show it.
+pub(crate) const ROOT_FILE: &str = "root.md";
+
 /// Visible workflow rows and agent groups cached until the app drains a relevant change.
 #[derive(Default)]
 pub(crate) struct CanvasCache {
@@ -177,8 +180,10 @@ fn graph(
             hidden_under.insert(id, row);
         }
         let (label, description) = match depth {
-            0 if requirement.label == "Root" => ("root.md".to_owned(), "ROOT"),
-            0 => (format!("{}/root.md", requirement.label), "ROOT"),
+            0 if requirement.label == super::nmk_model::ROOT_LABEL => {
+                (ROOT_FILE.to_owned(), "ROOT")
+            }
+            0 => (format!("{}/{ROOT_FILE}", requirement.label), "ROOT"),
             1 => (requirement.label.clone(), "PROJECT"),
             _ => (requirement.label.clone(), ""),
         };

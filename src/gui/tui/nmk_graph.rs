@@ -4,6 +4,7 @@ use super::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, RenderLine, TuiRect,
     WorkspaceActivity, status_marker, styled_overlay_text,
 };
+use crate::gui::nmk_model::NmkRole;
 use crate::gui::{
     data::AppLanguage,
     nmk_canvas::{CanvasCache, NmkCanvasAction, Node},
@@ -383,7 +384,7 @@ impl NmkGraph {
         let Some(node) = self
             .nodes
             .get(self.cursor)
-            .filter(|node| node.id.starts_with("n-"))
+            .filter(|node| NmkRole::of(&node.id) == Some(NmkRole::N))
         else {
             return;
         };
@@ -391,7 +392,7 @@ impl NmkGraph {
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, node)| node.id.starts_with('m'))
+            .filter(|(_, node)| NmkRole::of(&node.id) == Some(NmkRole::M))
             .map(|(i, _)| i)
             .collect();
         if !managers.is_empty() {
@@ -467,7 +468,7 @@ impl NmkGraph {
         }
         let i = self.cursor;
         let node = self.nodes.get(i);
-        let requirement = node.is_some_and(|node| node.id.starts_with("n-"));
+        let requirement = node.is_some_and(|node| NmkRole::of(&node.id) == Some(NmkRole::N));
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             let next = if requirement {
                 self.visible
@@ -508,7 +509,7 @@ impl NmkGraph {
         } else {
             let agents = self
                 .visible
-                .partition_point(|&index| self.nodes[index].id.starts_with("n-"));
+                .partition_point(|&index| NmkRole::of(&self.nodes[index].id) == Some(NmkRole::N));
             let items = &self.visible[agents..];
             let mut slot = items
                 .iter()
@@ -540,7 +541,9 @@ impl NmkGraph {
             KeyCode::Char('m') => Hit::New,
             KeyCode::Char('a') => Hit::Assign,
             KeyCode::Enter => Hit::Open(i),
-            KeyCode::Char(' ') if node.is_some_and(|n| n.id.starts_with('m')) => Hit::Activate(i),
+            KeyCode::Char(' ') if node.is_some_and(|n| NmkRole::of(&n.id) == Some(NmkRole::M)) => {
+                Hit::Activate(i)
+            }
             _ => return None,
         };
         self.activate(hit)

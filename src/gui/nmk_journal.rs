@@ -7,16 +7,118 @@ use super::{file_sink, nmk_worktree};
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// Kind of a journal row, written as its `ev` string, e.g. Start -> "start".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NmkEvent {
+    /// An event entered an agent's mailbox.
+    Mail,
+    /// A batch was merged into one digest and handed to the provider.
+    Digest,
+    /// The provider accepted a digest.
+    Delivered,
+    /// The provider refused a digest.
+    DeliveryFailed,
+    /// An agent started a turn.
+    Busy,
+    /// An agent finished a turn.
+    Idle,
+    /// An agent process was launched (with the provider it runs on).
+    Start,
+    /// An agent process was stopped.
+    Stop,
+    /// An agent command and its result (read commands excluded).
+    Cmd,
+    /// A K worktree is being created or switched.
+    WorktreePrepare,
+    /// A K worktree is ready (with the seeding report).
+    WorktreeReady,
+    /// A K waits for a worktree slot.
+    WorktreeQueued,
+    /// A K worktree, build cache and TMPDIR were deleted.
+    WorktreeRemoved,
+    /// Preparing a K worktree failed.
+    WorktreeFailed,
+    /// A K result was committed: integrated, empty, conflict or markers.
+    Merge,
+    /// The integration worktree was rebuilt.
+    Integration,
+    /// An integrated patch stopped applying and went back to its K.
+    Bounce,
+    /// An accepted change started landing in the shared checkout.
+    Landing,
+    /// A landing finished: merged or conflict.
+    Land,
+    /// An integration-lane job failed.
+    MergeFailed,
+    /// An idle K was parked.
+    Park,
+    /// The repeat breaker stopped an agent.
+    Breaker,
+    /// Leftover processes of an agent were stopped.
+    Reaped,
+    /// The workspace paused.
+    Pause,
+    /// The user resumed the workspace.
+    Resume,
+    /// A resumed session runs on another provider than configured.
+    SessionProvider,
+    /// An unused scheduler was deleted.
+    ManagerDeleted,
+    /// The one-time CRLF repair of the NMK trees ran (I-29).
+    EolRepair,
+    /// Questions withdrawn in the same batch were dropped with their withdrawal.
+    Cancelled,
+}
+
+impl NmkEvent {
+    /// The `ev` value in events.jsonl, e.g. WorktreeReady -> "worktree_ready".
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Mail => "mail",
+            Self::Digest => "digest",
+            Self::Delivered => "delivered",
+            Self::DeliveryFailed => "delivery_failed",
+            Self::Busy => "busy",
+            Self::Idle => "idle",
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Cmd => "cmd",
+            Self::WorktreePrepare => "worktree_prepare",
+            Self::WorktreeReady => "worktree_ready",
+            Self::WorktreeQueued => "worktree_queued",
+            Self::WorktreeRemoved => "worktree_removed",
+            Self::WorktreeFailed => "worktree_failed",
+            Self::Merge => "merge",
+            Self::Integration => "integration",
+            Self::Bounce => "bounce",
+            Self::Landing => "landing",
+            Self::Land => "land",
+            Self::MergeFailed => "merge_failed",
+            Self::Park => "park",
+            Self::Breaker => "breaker",
+            Self::Reaped => "reaped",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::SessionProvider => "session_provider",
+            Self::ManagerDeleted => "manager_deleted",
+            Self::EolRepair => "eol_repair",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// Longest string kept per field, e.g. a result body is cut to 240 chars.
 const FIELD_CHARS: usize = 240;
 
-/// Append one event for `workspace`, e.g. ("dispatch", {"agent":"k2","change":"c4"})
-/// -> `{"at":1764633600123,"ev":"dispatch","agent":"k2","change":"c4"}`.
-pub(crate) fn record(workspace: &Path, event: &str, fields: Value) {
+/// Append one event for `workspace`, e.g. (Cmd, {"agent":"k2","change":"c4"})
+/// -> `{"at":1764633600123,"time":"2025-12-02T08:00:00.123+08:00","ev":"dispatch",…}`.
+/// `at` (Unix ms) is for arithmetic; `time` is the same instant as gsdv.log writes it.
+pub(crate) fn record(workspace: &Path, event: NmkEvent, fields: Value) {
     let Some(dir) = nmk_worktree::workspace_dir(workspace) else {
         return;
     };
-    let mut line = json!({"at": file_sink::now_ms(), "ev": event});
+    let at = file_sink::now_ms();
+    let mut line = json!({"at": at, "time": file_sink::local_stamp(at), "ev": event.as_str()});
     if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), shorten(fields)) {
         line.extend(fields);
     }

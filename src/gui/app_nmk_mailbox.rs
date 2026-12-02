@@ -2,7 +2,9 @@
 use super::*;
 use crate::gui::nmk_digest;
 use crate::gui::nmk_journal;
-use crate::gui::nmk_mailbox::{MAX_REPEATS, MailEntry, Push};
+use crate::gui::nmk_journal::NmkEvent;
+use crate::gui::nmk_mailbox::{MAX_REPEATS, MailEntry, Push, cancel_withdrawn};
+use crate::gui::nmk_model::NmkRole;
 use crate::gui::nmk_scheduler;
 use serde_json::json;
 
@@ -23,14 +25,14 @@ impl GsdvGuiApp {
     ) {
         let path = self.workspaces[index].path.clone();
         let live = self.nmk_host_running(index, agent);
-        if agent.starts_with("n-") && !live {
+        if NmkRole::of(agent) == Some(NmkRole::N) && !live {
             // An unopened N reads pending decisions and reviews from its startup prompt.
             return;
         }
         let delivered = entry.dedupe && self.workspaces[index].nmk.was_delivered(agent, entry.hash);
         nmk_journal::record(
             &path,
-            "mail",
+            NmkEvent::Mail,
             json!({"agent": agent, "from": from, "hash": format!("{:016x}", entry.hash),
                 "change": entry.scope.as_ref().map(|(change, _)| change),
                 "head": entry.text.lines().next().unwrap_or_default()}),
@@ -95,19 +97,21 @@ impl GsdvGuiApp {
         if let Some(view) = self.nmk_views.get_mut(path) {
             view.flush_scheduled.remove(agent);
         }
+        // A pause holds M and K mail; an N keeps talking to the user and hears about it.
         if *self.workspace_store_paused.borrow()
-            || self.workspaces[index].nmk.environment_pause.is_some()
+            || (self.workspaces[index].nmk.environment_pause.is_some()
+                && NmkRole::of(agent) != Some(NmkRole::N))
             || self.workspaces[index].nmk.unhealthy.contains_key(agent)
         {
             return;
         }
         let state = &self.workspaces[index].nmk;
         let role = if state.managers.contains_key(agent) {
-            "m"
+            NmkRole::M
         } else if state.workers.contains_key(agent) {
-            "k"
+            NmkRole::K
         } else {
-            "n"
+            NmkRole::N
         };
         let Some(view) = self.nmk_views.get_mut(path) else {
             return;
@@ -134,10 +138,19 @@ impl GsdvGuiApp {
             Some((change, plan)) => nmk_scheduler::scope_current(state, change, *plan),
             None => true,
         });
+        // A question withdrawn before the recipient saw it is dropped with its withdrawal.
+        let (entries, cancelled) = cancel_withdrawn(entries);
+        if !cancelled.is_empty() {
+            nmk_journal::record(
+                path,
+                NmkEvent::Cancelled,
+                json!({"agent": agent, "decisions": cancelled}),
+            );
+        }
         if entries.is_empty() {
             return;
         }
-        let (ledger, notes) = if role == "m" {
+        let (ledger, notes) = if role == NmkRole::M {
             let current = nmk_digest::manager_lines(state, agent);
             let previous = view.digest_lines.insert(agent.to_owned(), current.clone());
             let ledger = nmk_digest::delta(&previous.unwrap_or_default(), &current);
@@ -178,11 +191,11 @@ impl GsdvGuiApp {
             .collect();
         nmk_journal::record(
             path,
-            "digest",
+            NmkEvent::Digest,
             json!({"agent": agent, "events": entries.len(), "hashes": hashes}),
         );
         view.mailboxes.get_mut(agent).unwrap().in_flight = true;
-        if role == "m"
+        if role == NmkRole::M
             && let Some(last) = self.workspaces[index].nmk.log.back().map(|n| n.seq)
         {
             self.workspaces[index]
@@ -231,9 +244,9 @@ impl GsdvGuiApp {
         nmk_journal::record(
             path,
             if result.is_ok() {
-                "delivered"
+                NmkEvent::Delivered
             } else {
-                "delivery_failed"
+                NmkEvent::DeliveryFailed
             },
             json!({"agent": agent, "events": entries.len(), "error": result.as_ref().err()}),
         );
@@ -278,7 +291,11 @@ impl GsdvGuiApp {
         state.unhealthy.insert(agent.to_owned(), reason.to_owned());
         let manager = state.workers.get(agent).map(|k| k.manager.clone());
         let path = self.workspaces[index].path.clone();
-        nmk_journal::record(&path, "breaker", json!({"agent": agent, "reason": reason}));
+        nmk_journal::record(
+            &path,
+            NmkEvent::Breaker,
+            json!({"agent": agent, "reason": reason}),
+        );
         if let Some(view) = self.nmk_views.get_mut(&path)
             && let Some(mailbox) = view.mailboxes.get_mut(agent)
         {
@@ -325,7 +342,7 @@ impl GsdvGuiApp {
         if busy != was {
             nmk_journal::record(
                 path,
-                if busy { "busy" } else { "idle" },
+                if busy { NmkEvent::Busy } else { NmkEvent::Idle },
                 json!({"agent": id}),
             );
         }
