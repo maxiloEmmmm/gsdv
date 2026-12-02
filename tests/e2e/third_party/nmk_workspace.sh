@@ -505,30 +505,6 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       reopened_worker.fetch('resumed') && reopened_worker.fetch('thread') == thread &&
       reopened_worker.fetch('pending_on_open') == ['user-draft']
 
-    # Hold the desktop across an amendment. The old holder can close its window before the next K starts.
-    stale = cli(scope,'submit','smoke','Speculative desktop check').fetch('change_id')
-    next_job = cli(scope,'submit','smoke','Verify the next desktop window').fetch('change_id')
-    cli(m,'dispatch',stale,worker,'Prepare to use the desktop')
-    cli(m,'dispatch',next_job,worker,'Prepare the second desktop check')
-    granted = cli(m,'reserve-resource','desktop',reuse,idle_worker)
-    abort 'first worker was not granted desktop' unless granted.fetch('granted')
-    grant = granted.fetch('assignment').fetch('id')
-    received(idle_worker,"[NMK resource desktop granted for #{reuse}")
-    [stale,next_job].each do |job|
-      reservation = cli(m,'reserve-resource','desktop',job,worker)
-      abort 'waiting worker received desktop' if reservation.fetch('granted')
-    end
-    rejected(identity(worker), 'must match', 'release-resource', 'desktop', grant)
-    cli(scope,'amend',stale,'The old desktop check has been replaced')
-    handoff = cli(identity(idle_worker),'release-resource','desktop',grant)
-    abort 'handoff did not skip the old plan' unless handoff.fetch('assignment').fetch('change_id') == next_job
-    received(worker,"[NMK resource desktop granted for #{next_job}")
-    queue = cli(m,'list').fetch('resources').fetch('desktop')
-    abort 'invalid desktop holder' unless queue.map { |entry| entry.fetch('change_id') } == [next_job]
-    rejected(m, 'must match', 'release-resource', 'desktop', grant)
-    cli(identity(worker),'release-resource','desktop',handoff.fetch('assignment').fetch('id'))
-    abort 'released desktop remained held' unless cli(m,'list').fetch('resources').empty?
-
     # Force multiple messages behind an in-flight manager delivery, then check all socket receipts.
     hold = Thread.new { cli(scope,'send',manager,'Hold manager delivery for the batch fixture') }
     gate = File.join(@log,'manager-batch-gate')
@@ -572,7 +548,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       pending == retained.map(&:first)
     end
 
-    puts 'PASS native NMK dispatch, resource handoff, manager batching, review and restart'
+    puts 'PASS native NMK dispatch, manager batching, review and restart'
 
   ensure
     if $! && images && File.file?(File.join(@captures, 'latest.txt'))

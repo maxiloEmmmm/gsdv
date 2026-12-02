@@ -1,10 +1,12 @@
 #!/bin/sh
 # Exercise the NMK agent protocol end to end in the terminal UI on a private tmux server
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
-# worktree merge queue and cap, repeat breaker, process cleanup, user pause and the disk guard,
-# halt keeping its caller until the turn ends, every resume restarting open work, the offline N
-# catch-up digest, session providers, cargo-only cache seeding, legacy-tree base migration and
-# keeping a tree while its result is ruled on.
+# worktree cap, repeat breaker, process cleanup, user pause and the disk guard, halt keeping
+# its caller until the turn ends, every resume restarting open work, the offline N catch-up
+# digest, session providers, cargo-only cache seeding, legacy-tree base migration, keeping a
+# tree while its result is ruled on, and the integration worktree: results go there first,
+# accepted changes land in the shared checkout, returns remove only their change, one active
+# change per K with a queue, rebuilds that bounce stale patches, and a restart in between.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -76,7 +78,7 @@ end
 def cli(scope, *args)
   env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
   out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
-  abort "nmk #{args.join(' ')}: #{err}" unless status.success?
+  abort "nmk #{args.join(' ')} as #{env['GSDV_AGENT_ID']} via #{env['GSDV_HOOK_ENDPOINT']}: #{err}" unless status.success?
   JSON.parse(out)
 end
 
@@ -197,10 +199,12 @@ begin
   accepted = {source_n: leaf, manager: 'm1', kind: 'development', text: 'Old accepted work', workers: ['k1'],
               results: {k1: 'old'}, merges: {k1: {merged: {files: ['legacy.txt']}}},
               reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
+  # The ledger also carries the removed desktop queue (`resources`); loading ignores it.
   nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy'}},
          changes: {c0: accepted,
                    c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
                         workers: ['k1'], instructions: {k1: 'Finish the legacy work'}, results: {}}},
+         resources: {desktop: [{id: 'grant1', change_id: 'c1', worker: 'k1', plan: 0}]},
          sessions: {m1: {codex: m1_thread}, k1: {codex: k1_thread}}}
   # The workspace's own Agent runs on a named Codex provider; NMK sessions inherit it.
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -219,6 +223,12 @@ begin
          'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3', 'GSDV_NMK_EVICT_IDLE_SECS=1']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  # Files of a worker's private tree. Example: tree_file('k3', 'b.txt').
+  tree_file = ->(worker, name) { File.join(@nmk_dir, 'worktrees', worker, name) }
+  # Integration status of one delivery, e.g. integrated.(c5, 'k3') -> {"files" => ["b.txt"]}.
+  integrated = ->(change, worker) { registry.dig('changes', change, 'merges', worker).then { |s| s.is_a?(Hash) && s['integrated'] } }
+  # Deliveries in the integration worktree, e.g. ["c2/k2", "c5/k3"].
+  entries = -> { (registry.dig('integration', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
   shown('Workflow')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
@@ -262,6 +272,7 @@ begin
   until_true('k1 provider mismatch not journaled') do
     journal.any? { |row| row['ev'] == 'session_provider' && row['agent'] == 'k1' && row['session_provider'] == 'archived-provider' }
   end
+  until_true('the old desktop queue field was kept') { !registry.key?('resources') }
   puts 'PASS restart: one recovery summary per agent in a private worktree, backlog dropped, user input kept'
 
   # Open the leaf N from the graph.
@@ -318,10 +329,18 @@ begin
   cli(k2, 'result', c2, 'Feature A done', '--plan', '0', '--evidence', '- [x] feature.txt exists')
   digest = received('m1', "results #{c2} plan 0")
   abort "M's digest lacks the cold-cache CC: #{digest}" unless digest.include?('gsdv -> k2: build cache for k2')
-  until_true('feature.txt was not merged') { File.exist?(File.join(@workspace, 'feature.txt')) }
-  until_true('merge status missing') { registry.dig('changes', c2, 'merges', 'k2').then { |s| s.is_a?(Hash) && s.key?('merged') } }
+  # The result goes to the integration worktree, not to the shared checkout.
+  until_true('integrated status missing') { integrated.(c2, 'k2') }
+  @integration = registry.dig('integration', 'cwd')
+  abort "integration worktree at #{@integration}" unless @integration == File.join(@nmk_dir, 'integration')
+  abort 'feature.txt missing from the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
+  abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
+  warm = File.join(@integration, 'target', 'debug', 'deps', 'libwarm.rlib')
+  abort 'integration build cache not seeded' unless File.file?(warm) && File.mtime(warm) == @warm_mtime
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
-  puts 'PASS show limit, await wake, per-K worktree with a seeded build cache, in-order merge'
+  # The desktop queue is gone: `--needs` is an unknown flag now.
+  rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
+  puts 'PASS show limit, await wake, per-K worktree with a seeded build cache, result in the integration worktree only'
   # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 
@@ -337,7 +356,7 @@ begin
     received(leaf, 'delivery c1 round 1')
   end
   status = registry.dig('changes', 'c1', 'merges', 'k1')
-  abort "legacy tree re-sent merged work: #{status}" unless status == 'empty' || (status.is_a?(Hash) && !status.dig('merged', 'files').include?('legacy.txt'))
+  abort "legacy tree re-sent merged work: #{status}" unless status == 'empty' || (status.is_a?(Hash) && !status.dig('integrated', 'files').include?('legacy.txt'))
   # 6. Return goes back to the same K with the user's words; M is not woken.
   quiet('m1') do
     cli(n, 'return', 'c1', '1', 'Please also handle the empty state.')
@@ -364,17 +383,32 @@ begin
   abort "digest lacks CC/delta: #{digest}" unless digest.include?('k1 -> k2: The empty-state API') && digest.include?('Ledger delta')
   puts 'PASS deterministic review, return redispatch, smoke routing and K<->K CC without waking M'
 
-  # 9. Merge conflict goes back to the producing K; after resolving, the result merges.
+  # 9. A result that no longer applies (the user edited the shared checkout) goes back to its K,
+  # whose tree gets the integration head merged in (shared edit plus pending feature A).
   File.write(File.join(@workspace, 'shared.txt'), "line one from the shared checkout\n")
   File.write(File.join(k1_tree, 'shared.txt'), "line one from k1\n")
   cli(k1, 'result', 'c1', 'Empty state handled', '--plan', '1', '--evidence', '- [x] empty state')
   received('k1', 'merge conflict c1 plan 1')
   abort 'conflict reached the shared checkout' unless File.read(File.join(@workspace, 'shared.txt')).include?('shared checkout')
+  abort "k1's tree lacks the pending feature A after the conflict merge" unless File.exist?(File.join(k1_tree, 'feature.txt'))
   File.write(File.join(k1_tree, 'shared.txt'), "line one from the shared checkout\nline two from k1\n")
   cli(k1, 'result', 'c1', 'Empty state handled after rebase', '--plan', '1', '--evidence', '- [x] empty state')
-  until_true('resolved result did not merge') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
-  received(leaf, 'delivery c1 round 2')
-  puts 'PASS merge conflict returned to its K, resolved result merged and reviewed'
+  until_true('resolved result not in the integration worktree') { File.read(File.join(@integration, 'shared.txt')).include?('line two from k1') }
+  abort 'resolved result reached the shared checkout before acceptance' if File.read(File.join(@workspace, 'shared.txt')).include?('line two')
+  delivery = received(leaf, 'delivery c1 round 2')
+  abort "delivery lacks the integration path: #{delivery}" unless delivery.include?("Try it in the integration worktree #{@integration}")
+  # 9b. Accepting lands only c1 in the shared checkout; pending feature A stays in integration.
+  reply = cli(n, 'accept', 'c1', '2')
+  abort "accept did not start landing: #{reply}" unless reply['landing']
+  until_true('accepted c1 did not reach the shared checkout') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
+  until_true('c1 not recorded in the shared checkout') do
+    registry.dig('changes', 'c1', 'merges', 'k1').then { |s| s.is_a?(Hash) && s.key?('merged') } && !registry.dig('changes', 'c1', 'landing')
+  end
+  abort 'pending feature A reached the shared checkout with c1' if File.exist?(File.join(@workspace, 'feature.txt'))
+  until_true("integration should hold only feature A: #{entries.()}") { entries.() == ["#{c2}/k2"] }
+  abort 'integration lost the landed c1 content' unless File.read(File.join(@integration, 'shared.txt')).include?('line two from k1')
+  until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c1' && row['outcome'] == 'merged' } }
+  puts 'PASS conflict returned to its K onto the integration head; accepted change lands alone in the shared checkout'
 
   # 10. Dedupe and breaker: one delivery, then the 3rd repeat stops the sending K.
   3.times { cli(k2, 'tell', 'k1', 'Same note again') }
@@ -409,28 +443,31 @@ begin
   end
   puts 'PASS a batch over the worktree cap queues the extra Ks instead of creating trees'
 
-  # 12. The same K delivers twice: the second merge carries only its new work (no false conflict),
-  # including a second edit of a file the first result already changed.
-  cli(m1, 'dispatch', c6, 'Feature C on the same K', '--plan', '0', '--to', 'k3')
-  received('k3', 'Feature C on the same K')
-  shared = File.join(k3_tree, 'shared.txt')
+  # 12. One active change per K: c6 queues behind k3's c5 and reaches k3 only after c5 is
+  # delivered; k3's tree then holds c6 alone, so c6's patch carries none of c5's work (I-13).
+  queued = cli(m1, 'dispatch', c6, 'Feature C on the same K', '--plan', '0', '--to', 'k3')
+  abort "c6 did not queue behind c5: #{queued}" unless queued['queued_behind'] == c5
+  rejected(k3, 'waits in your queue', 'result', c6, 'too early', '--plan', '0')
   File.write(File.join(k3_tree, 'b.txt'), "b\n")
-  File.write(shared, File.read(shared) + "from c5\n")
-  cli(k3, 'result', c5, 'Part one done', '--plan', '0', '--evidence', '- [x] b.txt')
-  merged = ->(change) { registry.dig('changes', change, 'merges', 'k3').then { |s| s.is_a?(Hash) && s['merged'] } }
-  until_true("first k3 result did not merge: #{registry.dig('changes', c5, 'merges')}") { merged.(c5) }
-  File.write(File.join(k3_tree, 'c.txt'), "c\n")
-  File.write(shared, File.read(shared) + "from c6\n")
+  sleep 0.5
+  abort 'k3 got c6 before delivering c5' if digests('k3').any? { |d| d.include?('Feature C on the same K') }
   k3_child = detached_child('k3')
+  cli(k3, 'result', c5, 'Part one done', '--plan', '0', '--evidence', '- [x] b.txt')
+  until_true("k3's c5 part not integrated") { integrated.(c5, 'k3') }
+  received('k3', 'Feature C on the same K')
+  until_true('k3 tree still holds c5') { registry.dig('worktrees', 'k3', 'change') == c6 && !File.exist?(File.join(k3_tree, 'b.txt')) }
+  File.write(File.join(k3_tree, 'c.txt'), "c\n")
   cli(k3, 'result', c6, 'Feature C done', '--plan', '0', '--evidence', '- [x] c.txt')
-  second = until_true("second k3 result did not merge: #{registry.dig('changes', c6, 'merges')}") { merged.(c6) }
-  abort "second merge carried old work: #{second}" unless second['files'].sort == %w[c.txt shared.txt]
-  abort 'shared checkout lacks both edits' unless File.read(File.join(@workspace, 'shared.txt')).end_with?("from c5\nfrom c6\n")
+  second = until_true("k3's c6 not integrated") { integrated.(c6, 'k3') }
+  abort "c6 carried c5's work: #{second}" unless second['files'] == ['c.txt']
   received(leaf, "delivery #{c6} round 1")
-  puts 'PASS two results of one K both merge cleanly'
+  %w[b.txt c.txt].each { |f| abort "#{f} reached the shared checkout before acceptance" if File.exist?(File.join(@workspace, f)) }
+  %w[b.txt c.txt feature.txt].each { |f| abort "#{f} missing from the integration worktree" unless File.exist?(File.join(@integration, f)) }
+  puts "PASS a second change queues behind the K's active one and starts on a clean tree"
 
   # 12b. k3's c6 result waits for the user's verdict: its tree stays although k4 is queued and
-  # k3 idles past GSDV_NMK_EVICT_IDLE_SECS. A return goes back to k3 in place (no queue, no restart).
+  # k3 idles past GSDV_NMK_EVICT_IDLE_SECS. A return goes back to k3 in place (no queue, no
+  # restart) and takes only c6 out of the integration worktree; accepting round 2 lands c6 alone.
   sleep 2.5
   abort 'k3 tree evicted while its review is pending' unless File.directory?(k3_tree)
   abort 'k4 started before the verdict on c6' if File.exist?(prefix('k4') + '.json')
@@ -439,15 +476,22 @@ begin
   received('k3', "Their feedback, verbatim:\nAlso add d.txt")
   abort 'k3 was restarted or moved by the return' unless identity('k3')['GSDV_NMK_TOKEN'] == k3_token &&
     registry.dig('worktrees', 'k3', 'path') == k3_tree
+  until_true('the return did not take c6 out of the integration worktree') { !File.exist?(File.join(@integration, 'c.txt')) }
+  %w[b.txt feature.txt].each { |f| abort "the return removed #{f} of another pending change" unless File.exist?(File.join(@integration, f)) }
+  abort 'k3 lost its c6 work on the return' unless File.exist?(File.join(k3_tree, 'c.txt'))
   abort 'k4 took the slot of the returned K' if File.exist?(prefix('k4') + '.json')
   File.write(File.join(k3_tree, 'd.txt'), "d\n")
   cli(k3, 'result', c6, 'd.txt added', '--plan', '1', '--evidence', '- [x] d.txt')
   received(leaf, "delivery #{c6} round 2")
+  round2 = integrated.(c6, 'k3')
+  abort "c6 round 2 patch: #{round2}" unless round2 && round2['files'].sort == %w[c.txt d.txt]
   cli(n, 'accept', c6, '2')
-  puts 'PASS a K keeps its tree while its result is ruled on; a return reuses it in place'
+  until_true('accepted c6 not in the shared checkout') { %w[c.txt d.txt].all? { |f| File.exist?(File.join(@workspace, f)) } }
+  abort 'pending c5 reached the shared checkout with c6' if File.exist?(File.join(@workspace, 'b.txt'))
+  puts 'PASS a K keeps its tree while its result is ruled on; a return reuses it in place and removes only that change'
 
   # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
-  # starts in the freed slot; k5 and k6 follow one by one.
+  # starts in the freed slot; k5 and k6 follow one by one, each adding its own file.
   k4 = identity('k4')
   abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(@nmk_dir, 'worktrees', 'k4')
   until_true("k3's detached runner survived its eviction", 10) { !alive?(k3_child) }
@@ -456,13 +500,43 @@ begin
   abort 'k5 started before k4 delivered' if File.exist?(File.join(@log, Digest::SHA256.hexdigest('k5') + '.json'))
   %w[k4 k5 k6].each_cons(2) do |current, following|
     agent = identity(current)
+    File.write(tree_file.(current, "#{current}.txt"), "#{current} part\n")
     cli(agent, 'result', c5, "#{current} done", '--plan', '0')
     abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(@nmk_dir, 'worktrees', following)
     abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   end
+  File.write(tree_file.('k6', 'k6.txt'), "k6 part\n")
   cli(identity('k6'), 'result', c5, 'k6 done', '--plan', '0')
   received('m1', "results #{c5} plan 0")
+  until_true("k6's c5 part not integrated") { integrated.(c5, 'k6') }
   puts 'PASS queued Ks start in order as slots free; evicted K loses its tree, TMPDIR and runners'
+
+  # 13b. The user edits the shared checkout where k6's pending c5 part writes. The next
+  # integration (k6 delivering c8) rebuilds on the new snapshot: that part no longer applies and
+  # goes back to k6 with the latest state merged in; the other deliveries stay.
+  File.write(File.join(@workspace, 'k6.txt'), "user version\n")
+  c8 = cli(n, 'submit', 'development', 'Feature E').fetch('change_id')
+  cli(m1, 'dispatch', c8, 'Feature E work', '--plan', '0', '--to', 'k6')
+  received('k6', 'Feature E work')
+  until_true('k6 tree not switched to c8') { registry.dig('worktrees', 'k6', 'change') == c8 }
+  File.write(tree_file.('k6', 'e.txt'), "e\n")
+  cli(identity('k6'), 'result', c8, 'Feature E done', '--plan', '0', '--evidence', '- [x] e.txt')
+  received(leaf, "delivery #{c8} round 1")
+  until_true("k6's c5 part not bounced") { registry.dig('changes', c5, 'merges', 'k6').then { |s| s.is_a?(Hash) && s.key?('conflict') } }
+  held = entries.()
+  abort "bounced part still integrated: #{held}" if held.include?("#{c5}/k6")
+  abort "other deliveries dropped by the rebuild: #{held}" unless (["#{c2}/k2", "#{c5}/k4", "#{c8}/k6"] - held).empty?
+  received('k6', 'no longer applied')
+  until_true("k6's tree not back on c5 with conflict markers") do
+    registry.dig('worktrees', 'k6', 'change') == c5 && File.read(tree_file.('k6', 'k6.txt')).include?('<<<<<<<')
+  end
+  File.write(tree_file.('k6', 'k6.txt'), "user version\nk6 part\n")
+  cli(identity('k6'), 'result', c5, 'k6 part rebased', '--plan', '0')
+  until_true('rebased k6 part not integrated') { integrated.(c5, 'k6') && entries.().include?("#{c5}/k6") }
+  abort 'integration lacks the rebased k6 part' unless File.read(File.join(@integration, 'k6.txt')) == "user version\nk6 part\n"
+  abort 'the shared checkout changed before acceptance' unless File.read(File.join(@workspace, 'k6.txt')) == "user version\n"
+  until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5 && row['agent'] == 'k6' } }
+  puts 'PASS a shared-checkout edit rebuilds the integration worktree; a patch that no longer applies goes back to its K'
 
   # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
   # processes an agent detached (M here). k6 holds open work: every resume restarts it, and
@@ -537,6 +611,48 @@ begin
   abort 'catch-up digest repeated' unless digests(leaf).count { |d| d.include?("delivery #{c7} round 1") } == 1
   puts 'PASS an N opened after missing a delivery and a question gets them once'
 
+  # 14d. Restart gsdv: the integration worktree and its pending deliveries survive, and
+  # accepting after the restart still lands the change (c8) in the shared checkout.
+  sleep 1
+  before = entries.()
+  abort "nothing pending before the restart: #{before}" unless before.include?("#{c8}/k6")
+  old_token = m1.fetch('GSDV_NMK_TOKEN')
+  rows_before = journal.size
+  tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
+  m1 = until_true('m1 did not restart with gsdv') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
+  # The first lane run after the restart checks the integration worktree and changes nothing.
+  until_true('integration not checked after the restart') do
+    journal.drop(rows_before).any? { |row| row['ev'] == 'integration' && row['entries'] == before }
+  end
+  abort "integration state changed by the restart: #{entries.()} vs #{before}" unless entries.() == before
+  %w[e.txt b.txt feature.txt].each { |f| abort "#{f} lost from the integration worktree" unless File.exist?(File.join(@integration, f)) }
+  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
+  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
+  node_menu('Keyboard', 'Start agent')
+  # The restarted gsdv listens on a new endpoint; a file from before the restart does not count.
+  fresh = ->(id) { until_true("#{id} did not start after the restart") { identity(id).then { |x| x if x['GSDV_HOOK_ENDPOINT'] == m1['GSDV_HOOK_ENDPOINT'] } } }
+  n = fresh.(leaf)
+  # The user wrote e.txt in the shared checkout just before accepting c8: the landing conflicts,
+  # the round turns into a return to k6, whose tree gets the latest state merged in.
+  File.write(File.join(@workspace, 'e.txt'), "user e\n")
+  reply = cli(n, 'accept', c8, '1')
+  abort "accept did not start landing: #{reply}" unless reply['landing']
+  received(leaf, "accepted #{c8} round 1 could not be written into the shared directory")
+  until_true('the failed landing did not return the round') { registry.dig('changes', c8, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
+  abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'e.txt')) == "user e\n"
+  received('k6', 'Accepted, but gsdv could not write it into the shared directory')
+  until_true("k6's tree not back on c8 with conflict markers") do
+    registry.dig('worktrees', 'k6', 'change') == c8 && File.read(tree_file.('k6', 'e.txt')).include?('<<<<<<<')
+  end
+  File.write(tree_file.('k6', 'e.txt'), "user e\ne\n")
+  cli(fresh.('k6'), 'result', c8, 'Feature E on top of the user edit', '--plan', '1', '--evidence', '- [x] e.txt')
+  received(leaf, "delivery #{c8} round 2")
+  cli(n, 'accept', c8, '2')
+  until_true('c8 did not land after the restart') { File.read(File.join(@workspace, 'e.txt')) == "user e\ne\n" }
+  until_true('c8 still in the integration worktree') { !entries.().include?("#{c8}/k6") }
+  abort 'pending c2 landed with c8' if File.exist?(File.join(@workspace, 'feature.txt'))
+  puts 'PASS the integration worktree survives a restart; a landing that conflicts returns the round; the redelivery lands'
+
   # 15. Disk guard: free space under the floor pauses the workspace and refuses commands.
   File.write(@free, '10')
   until_true('disk guard did not pause') { registry.dig('environment_pause', 'reported_by') == 'disk guard' }
@@ -547,7 +663,7 @@ begin
   # 16. Timestamped journal and the log file next to the store.
   journal = File.join(@nmk_dir, 'events.jsonl')
   wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
-              worktree_removed merge reaped breaker pause resume session_provider]
+              worktree_removed merge integration bounce landing land reaped breaker pause resume session_provider]
   events = until_true("journal incomplete: #{journal}") do
     rows = File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : []
     rows if (wanted - rows.map { |row| row['ev'] }).empty?
