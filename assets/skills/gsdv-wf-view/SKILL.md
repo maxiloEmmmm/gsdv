@@ -33,7 +33,7 @@ UI、E2E、smoke 修改按全局规则属于简单修改。等待批准期间，
 | 角色 | 命令 |
 |---|---|
 | 全部 | `show [CHANGE]` |
-| N | `submit development\|smoke\|research TEXT [--node LEAF]` · `amend CHANGE TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `answer DECISION TEXT` |
+| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `notify TEXT`（repo、project、task 的 N）· `amend CHANGE TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `answer DECISION TEXT` |
 | M | `dispatch CHANGE TEXT --plan P [--to K] [--label NAME] [--provider codex\|claude]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `await CHANGE` · `block CHANGE BLOCKER [--worker K]` · `tell K TEXT [--change C]` · `halt REASON` |
 | K | `progress CHANGE TEXT --plan P` · `result CHANGE TEXT --plan P [--evidence CHECKLIST]` · `ask CHANGE QUESTION --plan P` · `ask-n CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
 

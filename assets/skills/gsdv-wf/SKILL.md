@@ -17,7 +17,7 @@ description: Write and maintain detailed gsdv-spec project, task, and step docum
 | Root project (ROOT_MD) | `$GSDV_SPEC/<repo_id>.root.md` | 4 chars `[0-9a-z]`; exactly one root file, otherwise stop |
 | Project (P_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/root.md` | 4 chars, unique in the repo |
 | Task (P_TASK_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/<task_id>.task-<name>.md` | 4 chars, unique in the project |
-| Step | `## [ ]<step_id> title` heading inside a task | 6 chars, unique in the task including nested steps |
+| Step | `## [ ]<step_id> title` heading inside a task | 6 chars, unique in the task |
 | Acceptance record | `$GSDV_SPEC/ps/<project_id>.<name>/acceptance/<task_id>.<step_id>.md` | named after its step |
 
 A task file is an introduction followed by steps:
@@ -30,13 +30,11 @@ Behavior spec…
 
 ## [ ]d4e5f6 Second step title
 Behavior spec…
-
-### [ ]g7h8i9 Nested child step
-Behavior spec…
 ```
 
 - A step heading is one line: checkbox, ID, space, title. `[x]` means every acceptance condition of the step has passed.
-- The step body is everything up to the next step heading. Nested steps use `###` and deeper with the same checkbox+ID form.
+- The step body is everything up to the next step heading.
+- A step is the smallest requirement unit and has no child steps. Work too big for one step becomes several sibling steps in the same task.
 - Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
 - Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.
 - Other docs or PRDs can be referenced from a task with `@path`.
@@ -68,13 +66,13 @@ The step body keeps a single line pointing to it, e.g. `Acceptance: acceptance/t
 
 ## When to split
 
-Split a step into child steps (or sibling steps) when:
+Propose separate steps under the right tasks — siblings in the same task, never steps inside a step — when:
 
-- a second independently developable sub-scope appears, e.g. a data migration and a settings entry in one step;
+- a second independently developable scope appears, e.g. a data migration and a settings entry in one step;
 - a smoke or research run covers only part of the acceptance;
 - outcomes in one step could be accepted or returned separately.
 
-Each new leaf gets its own scope, acceptance operations and shared dependencies, so independent leaves can be submitted and built in parallel.
+Each new step gets its own scope, acceptance operations and shared dependencies, so independent steps can be built and accepted in parallel. Keep the original step's ID for the part it still covers.
 
 <route>
 <r.next>
