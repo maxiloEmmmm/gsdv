@@ -31,7 +31,7 @@ make -s --no-print-directory -C <repo-root> <target> VAR=...
 ### KIND
 
 - 小写标识符，含义由项目定义，例如 `desktop`、`vdesk`、`android`、`staging-db`。
-- `desktop` 保留给**真实桌面独占**（容量 1），对应 gsdv 的 `--needs desktop`。
+- `desktop` 保留给**真实桌面独占**（容量 1）。gsdv 没有自己的桌面队列。
 - 项目不认识的 KIND 按协议输入错误处理（`bad_request`，退出 2）。
 
 ### 等待
@@ -94,10 +94,10 @@ make -s --no-print-directory -C <repo-root> <target> VAR=...
 
 ## gsdv 的职责
 
-agent 被停放、熔断或结束时，gsdv 只做一件事：杀掉 agent 的**整棵进程树**。
+agent 被停放、熔断、暂停或结束时，gsdv 只做一件事：杀掉 agent 的**整棵进程树**（按进程环境标记 `GSDV_NMK_PROC` 找全，含 `nohup` / `setsid` 脱离的后代）。
 
 1. 向进程树（含后台任务）发 SIGTERM；
-2. 宽限至少 3 秒，让 hold 进程完成 release；
+2. 宽限 3 秒（至少 3 秒），让 hold 进程完成 release；
 3. 对仍存活的进程发 SIGKILL。
 
 gsdv 不调用 `lease-release`，不读、不缓存、不转交租约。被 SIGKILL 的 hold 无法释放，由提供方 TTL 回收（deskd：TTL + 最多 5 秒清扫）。
