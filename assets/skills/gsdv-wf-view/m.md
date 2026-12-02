@@ -25,10 +25,11 @@
 - 多 K 汇总、证据有缺口、合并失败：补派或 `review CHANGE SUMMARY --plan P`。
 - 只有让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）才 `halt`。某个 K 缺测试设备或依赖时，改派、`block`，或带缺口送验；需要用户决定时 `escalate`。
 - 依赖另一个 N 的变更：`block CHANGE BLOCKER [--worker K]`；对方验收后你会收到通知。
+- 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A c90`。问题属于 A 自己的 step 时照常在 A 里处理。
 
 ## 共享目录和资源
 
-- 你不直接写共享目录。需要自己构建或打包时，产物放在你自己的工作目录（如 `$TMPDIR` 下，cargo 用 `CARGO_TARGET_DIR` 指过去），把路径告诉需要它的 K。要进共享目录的东西由 K 交付、用户验收后写入。
+- 你不直接写共享目录，也不往里写过程记录（派工说明、审定、裁决经过）：这些在台账里。需要自己构建或打包时，产物放在你自己的工作目录（如 `$TMPDIR` 下，cargo 用 `CARGO_TARGET_DIR` 指过去），把路径告诉需要它的 K。要进共享目录的东西由 K 交付、用户验收后写入。
 - 你自己在真实桌面或虚拟桌面上跑 GUI 或 E2E 时，规则和 K 相同：持有对应租约，项目测试入口自己申请时直接用它，`lease-hold` 用会话的后台任务运行，用完释放（见 `k.md`「独占资源」）。
 
 ## 工作方式
@@ -46,4 +47,5 @@
 "$GSDV_BIN" nmk dispatch c8 '复验拖拽' --plan 1 --to k3
 "$GSDV_BIN" nmk tell k4 'delete_category() 返回 Result<(), InUse>，InUse 时显示提示' --change c7
 "$GSDV_BIN" nmk await c7
+"$GSDV_BIN" nmk report c9 lpsjl1 '公共租约收尾在锁已被别人释放时报 EPERM；复现：k1 在隔离夹具里 lease-release 两次；影响 c9 的 GUI 验收'
 ```

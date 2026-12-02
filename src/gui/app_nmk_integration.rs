@@ -892,7 +892,7 @@ impl GsdvGuiApp {
                     None,
                     MailEntry::new(
                         None,
-                        format!("accepted {change_id} round {round} could not be written into the shared directory\n{detail}\nThe round counts as returned: undo its acceptance record. It goes back to its K and comes back as a new round."),
+                        format!("accepted {change_id} round {round} could not be written into the shared directory\n{detail}\nThe round counts as returned: if you ticked the step for it, untick it. It goes back to its K and comes back as a new round."),
                     ),
                 );
                 self.nmk_after_return(

@@ -15,6 +15,7 @@
 
 - 阶段证据：`progress CHANGE TEXT --plan P`。静默保存，不唤醒任何人，恢复时从这里接续。
 - 交付：`result CHANGE TEXT --plan P --evidence CHECKLIST`。清单每项一行，`- [x]` 表示已验证，`- [ ]` 表示未验证。全部打勾且只有你一个 K 时，gsdv 把它放进集成 worktree 后直接送 N 验收。
+- 证据（截图、日志、包、读数）放在仓库之外：`$TMPDIR`，或 worktree 里被 git 忽略的路径。在 `result` 里给路径，关键读数和日志摘录直接写进正文或清单：你停放时 `$TMPDIR` 和 worktree 会被删除，而验收可能在那之后。不要把证据目录（如 `acceptance/…`）加进项目仓库，worktree 里未忽略的文件都会随交付进入共享目录。项目代码和测试照常写。
 - gsdv 在 `result` 时提交你的 worktree，把这个变更放进集成 worktree 供用户试用；用户验收后才写进共享目录。worktree 里只会合入共享目录的快照（用户验收过的内容），不会合入别的待验变更，所以你的补丁只有你为这个变更做的改动。
 - 和共享目录冲突时退回给你：worktree 里已合入最新共享快照，解决冲突标记后再次 `result`。只和别的待验变更改了同一处时不退回：你的结果等那个变更验收或退回后再进集成目录，期间不用做什么。
 - 同一个变更进入新 plan（amend、退回）时，gsdv 把最新共享快照合入你的 worktree，你的改动保留，共享目录新加的文件（例如项目根 Makefile）随之出现。

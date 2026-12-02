@@ -1,6 +1,6 @@
 ---
 name: gsdv-wf
-description: Write and maintain detailed gsdv-spec project, task, and step documents. Use when scoping work, breaking down requirements, preparing a handoff, or recording acceptance.
+description: Write and maintain detailed gsdv-spec project, task, and step documents. Use when scoping work, breaking down requirements, preparing a handoff, or ticking an accepted step.
 ---
 
 <entry-args>
@@ -18,7 +18,6 @@ description: Write and maintain detailed gsdv-spec project, task, and step docum
 | Project (P_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/root.md` | 4 chars, unique in the repo |
 | Task (P_TASK_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/<task_id>.task-<name>.md` | 4 chars, unique in the project |
 | Step | `## [ ]<step_id> title` heading inside a task | 6 chars, unique in the task |
-| Acceptance record | `$GSDV_SPEC/ps/<project_id>.<name>/acceptance/<task_id>.<step_id>.md` | named after its step |
 
 A task file is an introduction followed by steps:
 
@@ -41,28 +40,21 @@ Behavior spec…
 
 ## What each document says
 
-- **Project root**: the outcome and who needs it, how the current system works, target behavior and boundaries, shared contracts and external dependencies, and how the project is accepted across tasks. Link the decisions that set those boundaries. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred.
+- **Project root**: the outcome and who needs it, how the current system works, target behavior and boundaries, shared contracts and external dependencies, and how the project is accepted across tasks. Link the design docs that set those boundaries. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred.
 - **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
 - **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
 
-Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess, fill the gap from the evidence you have.
+Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess, fill the gap from the source and docs you have read.
 
 Example: "fix the login screen" becomes: from an expired session, opening a protected page shows the login prompt and keeps the destination; a successful login returns there; an invalid login keeps the prompt and shows a retryable error; verify both paths from the same protected page with an expired test session.
 
-## Spec and evidence live apart
+## Documents hold conclusions, not process
 
-The step body stays a readable spec. Evidence — command output, screenshot paths, review rounds, who accepted what — goes to the step's acceptance record, newest first:
+Every document states the current rules: behavior, boundaries, constraints, acceptance criteria and settled decisions. It does not record how they came about: no change or decision IDs, rounds, who built or accepted what, evidence, logs, screenshots, debates or history. That record already lives in the work ledger, the conversation and git.
 
-```markdown
-# a1b2c3 First step title
-## Round 2 · accepted · 2026-12-01
-- [x] cargo test store:: passes (log: …)
-- [x] manual delete of a referenced category shows the InUse prompt
-## Round 1 · returned
-Feedback: …
-```
-
-The step body keeps a single line pointing to it, e.g. `Acceptance: acceptance/t001.a1b2c3.md`. Tick the step `[x]` only when the record shows every acceptance condition passed; a smoke or research run that covers part of them leaves the step open.
+- When acceptance passes, tick the step `[x]`. The tick is the conclusion. Tick only when every acceptance condition passed; a smoke or research run that covers part of them leaves the step open.
+- When a requirement changes, rewrite the rule itself so the document reads as if it had always said so. Do not append revision notes.
+- A settled decision becomes part of the rule it settles, e.g. "deleting a referenced category shows the InUse prompt", not "decided in round 2 after …".
 
 ## When to split
 
@@ -79,8 +71,8 @@ Each new step gets its own scope, acceptance operations and shared dependencies,
   1. Find the first unchecked step across all project tasks, ordered by project name and task name.
   2. Read the project, task and step. Fill missing behavior and acceptance before working; split per "When to split".
   3. Check how far the implementation of this step has progressed, then continue from the step title and body.
-  4. Tick the step only when it is implemented and its acceptance record shows every condition passed.
-  5. If entry args include loop:true, repeat r.next after each completed step; stop when no unchecked step remains or the step is blocked by an open decision recorded in the document.
+  4. Tick the step only when it is implemented and every acceptance condition passed.
+  5. If entry args include loop:true, repeat r.next after each completed step; stop when no unchecked step remains or the step is blocked by an unresolved choice stated in the document.
 </r.next>
 
 <r.step>
