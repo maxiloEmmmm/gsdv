@@ -34,7 +34,7 @@ UI、E2E、smoke 修改按全局规则属于简单修改。等待批准期间，
 |---|---|
 | 全部 | `show [CHANGE]` |
 | N | `submit development\|smoke\|research TEXT [--node LEAF]` · `amend CHANGE TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `answer DECISION TEXT` |
-| M | `dispatch CHANGE TEXT --plan P [--to K] [--label NAME] [--provider codex\|claude] [--needs desktop]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `await CHANGE` · `block CHANGE BLOCKER [--worker K]` · `tell K TEXT [--change C]` · `release RESOURCE --holder K` · `halt REASON` |
-| K | `progress CHANGE TEXT --plan P` · `result CHANGE TEXT --plan P [--evidence CHECKLIST]` · `ask CHANGE QUESTION --plan P` · `ask-n CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `release RESOURCE` · `halt REASON` |
+| M | `dispatch CHANGE TEXT --plan P [--to K] [--label NAME] [--provider codex\|claude]` · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `await CHANGE` · `block CHANGE BLOCKER [--worker K]` · `tell K TEXT [--change C]` · `halt REASON` |
+| K | `progress CHANGE TEXT --plan P` · `result CHANGE TEXT --plan P [--evidence CHECKLIST]` · `ask CHANGE QUESTION --plan P` · `ask-n CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
 
 你的角色细则（gsdv 启动时附在本文之后，也可读同目录的 `n.md`、`m.md`、`k.md`）给出每条命令的使用条件和例子。项目、task、step 文档的写法见 `gsdv-wf` skill。

@@ -5,7 +5,7 @@
 ## 收到派工
 
 - `assignment CHANGE plan P` 写明来源 N、类型、文档和具体工作。按最新版文档执行。派工范围内的实现细节由你决定（见 SKILL.md 确认规则）：复用哪个现有夹具、工具或测试设施，怎么组织代码和测试，都是这一类，直接做，在 `result` 里写明取舍。
-- 有私有 worktree 时，派工会写出路径，你的进程已在其中启动。只在这里改代码，不要碰共享目录。不用自己提交 git。
+- 有私有 worktree 时，派工会写出路径，你的进程已在其中启动。只在这里改代码，不要碰共享目录。不用自己提交 git。worktree 只装你当前这一个变更：你同时只有一个活动派工，再派来的由 gsdv 排队，交付后才送达，那时 worktree 已切到新变更。
 - 构建产物写到 gsdv 给的 `CARGO_TARGET_DIR`。它已用共享目录 `target/` 的现有产物（含 `<triple>/` 目录）预热；改用共享 `target/` 会和其他 K 抢 cargo 锁，并把产物写进用户目录。预热跳过了哪些目录，digest 里会说明。
 - `$TMPDIR` 是你私有的临时目录：占用计入磁盘护栏，停放时随 worktree 删除。写死 `/tmp` 的文件两者都没有，会一直留在共享磁盘上。
 - 你启动的后台进程（包括 `nohup`、`setsid` 的）在停放、熔断或工作区暂停时由 gsdv 结束。需要跨轮保留的状态写进文件和 `progress`。
@@ -14,8 +14,8 @@
 ## 汇报
 
 - 阶段证据：`progress CHANGE TEXT --plan P`。静默保存，不唤醒任何人，恢复时从这里接续。
-- 交付：`result CHANGE TEXT --plan P --evidence CHECKLIST`。清单每项一行，`- [x]` 表示已验证，`- [ ]` 表示未验证。全部打勾且只有你一个 K 时，gsdv 合并后直接送 N 验收。
-- gsdv 在 `result` 时提交并合并你的 worktree。合并冲突会退回给你：worktree 里已合入最新共享状态，解决冲突标记后再次 `result`。
+- 交付：`result CHANGE TEXT --plan P --evidence CHECKLIST`。清单每项一行，`- [x]` 表示已验证，`- [ ]` 表示未验证。全部打勾且只有你一个 K 时，gsdv 把它放进集成 worktree 后直接送 N 验收。
+- gsdv 在 `result` 时提交你的 worktree，把这个变更放进集成 worktree 供用户试用；用户验收后才写进共享目录。冲突会退回给你：worktree 里已合入最新共享状态和其他待验变更，解决冲突标记后再次 `result`。
 
 ```sh
 "$GSDV_BIN" nmk result c7 '删除接口和迁移完成；InUse 时返回错误' --plan 0 --evidence '- [x] cargo test store:: 通过
@@ -42,9 +42,9 @@
 
 `tell K TEXT --change C` 直接发给同一 M 下的另一个 K（接口约定、交接）。它会抄送台账，不唤醒 M。`show` 的 `peers` 列出同伴和他们的工作。没有发给 M 的自由消息：给 M 的只有 `result` 和 `ask`。
 
-## 共享桌面
+## 独占资源
 
-需要真实桌面的派工会自动排队。收到 `resource desktop granted` 后再操作前台；先做完能在独立环境里完成的准备。用完关掉你打开的窗口和数据，`release desktop`。租约约 10 分钟，别人等待时会提醒你释放，超时会把你排到队尾。
+gsdv 不分配桌面、虚拟桌面、设备这类独占资源。项目根 Makefile 提供 `lease-acquire` / `lease-hold` / `lease-release`（协议见 gsdv 的 docs/lease-protocol.md）时，就用它们：`lease-acquire KIND=…` 会阻塞到拿到为止，拿到后 `lease-hold LEASE=…` 以后台任务方式运行，用完 `lease-release LEASE=…`。
 
 ## 环境故障
 

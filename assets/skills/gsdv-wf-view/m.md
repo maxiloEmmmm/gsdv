@@ -13,8 +13,7 @@
 | 用户退回、该轮只有一个 K | 同一个 K、新 plan，用户原话原样转交，不唤醒你 |
 | K 空闲超时 | 停放，删除其 worktree；下次派工自动恢复原会话 |
 | 过期或重复的消息 | 投递前丢弃 |
-| `--needs desktop` | 自动排入桌面队列，轮到时授权；锁屏先唤醒显示器；每段租约约 10 分钟 |
-| K 的工作合并 | 每个 K 在自己的 worktree 工作；结果按顺序合入共享目录，冲突自动退回该 K |
+| K 的工作合并 | 每个 K 在自己的 worktree 工作，同时只有一个活动变更（再派的排进它的队列，交付后生效）；结果先进集成 worktree，用户验收后才写进共享目录，退回只移出该变更；冲突自动退回该 K |
 | 重启或用户恢复工作区（每次） | 你和每个有活的 K 各收到一条恢复摘要，旧积压已丢弃；摘要列出 gsdv 接续哪些 K、哪些没接续及原因，与实际一致 |
 
 ## 你决定的事
@@ -38,7 +37,7 @@
 ```sh
 "$GSDV_BIN" nmk dispatch c7 '实现删除接口与迁移，写入 src/store/；验收：文档 aaaaaa 第 2–4 条' --plan 0 --label 'store 删除'
 "$GSDV_BIN" nmk dispatch c7 '计划页空态 UI，依赖 store 的 delete_category()' --plan 0 --label '计划页'
-"$GSDV_BIN" nmk dispatch c8 '在真实桌面复验拖拽' --plan 1 --to k3 --needs desktop
+"$GSDV_BIN" nmk dispatch c8 '复验拖拽' --plan 1 --to k3
 "$GSDV_BIN" nmk tell k4 'delete_category() 返回 Result<(), InUse>，InUse 时显示提示' --change c7
 "$GSDV_BIN" nmk await c7
 ```
