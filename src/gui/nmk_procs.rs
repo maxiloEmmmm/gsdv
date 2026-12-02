@@ -11,8 +11,9 @@ use std::time::Duration;
 
 /// Environment variable carrying the marker, e.g. GSDV_NMK_PROC=3f2a…/k2/9c1e….
 pub(crate) const MARKER_ENV: &str = "GSDV_NMK_PROC";
-/// Time between SIGTERM and SIGKILL, e.g. a test runner gets 1.5 s to clean up.
-const GRACE: Duration = Duration::from_millis(1500);
+/// Time between SIGTERM and SIGKILL, e.g. a test runner gets 3 s to clean up and a
+/// `make lease-hold` gets time to release its lease (docs/lease-protocol.md asks for 3 s).
+const GRACE: Duration = Duration::from_secs(3);
 
 /// Marker of one agent generation, e.g. (/ws, "k2", 7) -> "3f2a…/k2/00…07".
 pub(crate) fn marker(workspace: &Path, agent: &str, generation: u128) -> String {
@@ -92,7 +93,7 @@ pub(crate) async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec
     tokio::time::sleep(GRACE).await;
     // Rescan so a recycled PID that is no longer ours is never killed. Only the processes
     // signalled above (same PID and marker) and what they spawned meanwhile are killed: an
-    // agent generation started during the grace (pause, then resume within 1.5 s) is not ours.
+    // agent generation started during the grace (pause, then resume within the grace) is not ours.
     let second = scan_async().await;
     let signalled: BTreeMap<i32, Option<String>> = targets
         .iter()

@@ -45,7 +45,7 @@ impl GsdvGuiApp {
             .unwrap_or(Value::Null)
     }
 
-    /// M: open changes with plans, its K roster, pending questions and resource queues.
+    /// M: open changes with plans, its K roster and queues, pending questions and integration.
     fn nmk_manager_view(&self, index: usize, manager: &str) -> Value {
         let state = &self.workspaces[index].nmk;
         let path = &self.workspaces[index].path;
@@ -76,6 +76,7 @@ impl GsdvGuiApp {
                 (id, json!({"label":k.label,"parked":k.parked,
                     "running":self.nmk_host_running(index, id),"busy":self.nmk_node_busy(path, id),
                     "free":crate::gui::nmk_scheduler::worker_free(state, id),
+                    "active":state.active_assignment(id),"queued":state.queued_assignments(id),
                     "unhealthy":state.unhealthy.get(id),"worktree":state.worktrees.get(id).map(|t| &t.path)}))
             })
             .collect();
@@ -90,14 +91,18 @@ impl GsdvGuiApp {
             .filter(|(_, d)| d.manager == manager && state.decision_pending(d))
             .collect();
         json!({"role":"m","changes":open,"accepted":accepted,"workers":workers,
-            "pending_questions":questions,"pending_decisions":decisions,
-            "resources":state.resources,"merge_queue":state.merge_queue})
+        "pending_questions":questions,"pending_decisions":decisions,
+        "merge_queue":state.merge_queue,"integration":state.integration.as_ref().map(|i| {
+            json!({"path":i.cwd,"deliveries":i.entries.iter()
+                .map(|e| format!("{} by {}", e.change_id, e.worker)).collect::<Vec<_>>()})
+        })})
     }
 
-    /// K: its open assignments with answers, its peers and its resource grants.
+    /// K: its assignments (the active one, then its queue) with answers, and its peers.
     fn nmk_worker_view(&self, index: usize, worker: &str) -> Value {
         let state = &self.workspaces[index].nmk;
         let manager = &state.workers[worker].manager;
+        let active = state.active_assignment(worker);
         let assignments: BTreeMap<_, _> = state
             .changes
             .iter()
@@ -118,6 +123,7 @@ impl GsdvGuiApp {
                     )
                     .collect();
                 (id, json!({"plan":plan,"current":c.worker_has_open_assignment(worker),
+                    "active":active == Some(id.as_str()),
                     "kind":c.kind,"source_n":c.source_n,"node":self.nmk_node_json(index, c.target()),
                     "instructions":c.instructions.get(worker).unwrap_or(&c.text),
                     "progress":c.progress.get(worker),"result":c.results.get(worker),
@@ -139,18 +145,9 @@ impl GsdvGuiApp {
                 (id, json!({"label":k.label,"working_on":working}))
             })
             .collect();
-        let resources: BTreeMap<_, _> = state
-            .resources
-            .iter()
-            .filter_map(|(name, queue)| {
-                queue
-                    .iter()
-                    .position(|entry| entry.worker == worker)
-                    .map(|position| (name, json!({"position":position,"granted":position == 0})))
-            })
-            .collect();
         json!({"role":"k","manager":manager,"assignments":assignments,"peers":peers,
-            "resources":resources,"worktree":state.worktrees.get(worker).map(|t| &t.path)})
+            "active":active,"queued":state.queued_assignments(worker),
+            "worktree":state.worktrees.get(worker).map(|t| &t.path)})
     }
 
     /// N: its changes with review rounds, open decisions, and its subtree for `--node`.

@@ -1,15 +1,16 @@
-//! Private git worktrees for workers and the deterministic merge into the shared checkout.
+//! Private git worktrees for workers: snapshots of the shared checkout, one change per tree,
+//! and the commit of a delivered result.
 //!
 //! The shared checkout is never committed to. A snapshot commit is built with a
-//! throwaway index, workers branch from it in detached worktrees, and each result
-//! is applied back as a patch only when it applies cleanly.
-use super::nmk_model::{NmkMergeStatus, NmkWorktree};
+//! throwaway index and workers branch from it in detached worktrees. What happens to a
+//! delivered patch afterwards (integration, then the shared checkout) is `nmk_integration`.
+use super::nmk_model::NmkWorktree;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 /// Identity for commits gsdv makes inside worker worktrees.
-const GIT_IDENTITY: [&str; 4] = [
+pub(crate) const GIT_IDENTITY: [&str; 4] = [
     "-c",
     "user.name=gsdv nmk",
     "-c",
@@ -58,7 +59,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 /// Run git and return trimmed stdout, e.g. `rev-parse HEAD` -> "3f2a…".
-async fn git(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Result<String> {
+pub(crate) async fn git(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Result<String> {
     let mut command = Command::new("git");
     command.args(args).current_dir(dir).kill_on_drop(true);
     for (key, value) in envs {
@@ -105,10 +106,17 @@ pub(crate) async fn snapshot(repo: &Path, scratch: &Path) -> Result<String> {
         let tree = git(repo, &["write-tree"], &envs).await?;
         // Chain snapshots so a conflict merge uses the previous snapshot as its merge base;
         // with HEAD as the base, unrelated edits between two snapshots would conflict.
-        let previous = git(repo, &["rev-parse", "--verify", "-q", SNAPSHOT_REF], &[])
+        let latest = git(repo, &["rev-parse", "--verify", "-q", SNAPSHOT_REF], &[])
             .await
-            .ok()
-            .or(head);
+            .ok();
+        if let Some(latest) = &latest {
+            // Unchanged shared checkout: same commit, so callers can tell "nothing moved".
+            let spec = format!("{latest}^{{tree}}");
+            if git(repo, &["rev-parse", &spec], &[]).await.ok().as_deref() == Some(&tree) {
+                return Ok(latest.clone());
+            }
+        }
+        let previous = latest.or(head);
         let mut args = vec!["commit-tree", tree.as_str(), "-m", "gsdv nmk snapshot"];
         if let Some(parent) = previous.as_deref() {
             args.extend(["-p", parent]);
@@ -124,39 +132,98 @@ pub(crate) async fn snapshot(repo: &Path, scratch: &Path) -> Result<String> {
     result
 }
 
-/// Create or reset a worker's worktree at `snapshot`, e.g. k2 -> <dir>/worktrees/k2.
-/// Reset keeps ignored files (dependency folders) so warm caches survive between assignments.
+/// Ref holding a K's latest commit for one change, e.g. ("c4", "k2") -> refs/gsdv-nmk/work/c4/k2.
+/// It keeps delivered and set-aside work reachable after the tree moves on or is removed.
+pub(crate) fn work_ref(change: &str, worker: &str) -> String {
+    format!("refs/gsdv-nmk/work/{change}/{worker}")
+}
+
+/// Commit of a work ref, e.g. ("c4", "k2") after a delivery -> Some("3f2a…"); none yet -> None.
+pub(crate) async fn work_head(repo: &Path, change: &str, worker: &str) -> Option<String> {
+    git(
+        repo,
+        &["rev-parse", "--verify", "-q", &work_ref(change, worker)],
+        &[],
+    )
+    .await
+    .ok()
+}
+
+/// Set aside what a tree holds for `change` before it switches to other work: uncommitted edits
+/// become a commit and the work ref points at it. Example: c4 half done -> "c4 wip by k2".
+pub(crate) async fn save_work(path: &Path, change: &str, worker: &str) -> Result<()> {
+    commit_all(path, &format!("{change} wip by {worker}")).await?;
+    git(
+        path,
+        &["update-ref", &work_ref(change, worker), "HEAD"],
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Delete every work ref of a change once it reached the shared checkout, e.g. c4 -> all Ks.
+pub(crate) async fn drop_work(repo: &Path, change: &str) {
+    let prefix = format!("refs/gsdv-nmk/work/{change}/");
+    let Ok(refs) = git(repo, &["for-each-ref", "--format=%(refname)", &prefix], &[]).await else {
+        return;
+    };
+    for name in refs.lines() {
+        let _ = git(repo, &["update-ref", "-d", name], &[]).await;
+    }
+}
+
+/// Where a worker's tree should start for its active change, e.g. a fresh change -> the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TreeStart {
+    /// Commit to check out, or None to keep the current HEAD (rebase in place).
+    pub from: Option<String>,
+    /// Commit merged in afterwards, which becomes the patch base, e.g. the latest snapshot.
+    pub onto: Option<String>,
+}
+
+/// Create or switch a worker's worktree, e.g. k2 -> <dir>/worktrees/k2 at `start.from`, then
+/// merge `start.onto` (conflict markers are left for the K). Reset keeps ignored files
+/// (dependency folders) so warm caches survive between assignments.
+/// Example: from snapshot S, no onto -> base S; from work ref H, onto S -> base S.
 pub(crate) async fn prepare(
     repo: &Path,
     dir: &Path,
     worker: &str,
-    snapshot: &str,
+    start: &TreeStart,
     subdir: &Path,
+    change: &str,
 ) -> Result<NmkWorktree> {
     let _ops = TREE_OPS.lock().await;
     let path = dir.join("worktrees").join(worker);
-    if path.join(".git").exists() {
-        // An abandoned conflict resolution would block checkout; a new assignment starts clean.
-        let _ = git(&path, &["merge", "--abort"], &[]).await;
-        git(&path, &["checkout", "--detach", "-f", snapshot], &[]).await?;
-        git(&path, &["clean", "-fd"], &[]).await?;
-    } else {
-        tokio::fs::create_dir_all(dir.join("worktrees")).await?;
-        let target = path.to_string_lossy().into_owned();
-        // A stale registration from a deleted folder would block `worktree add`.
-        let _ = git(repo, &["worktree", "prune"], &[]).await;
-        git(
-            repo,
-            &["worktree", "add", "--detach", &target, snapshot],
-            &[],
-        )
-        .await?;
+    let existed = path.join(".git").exists();
+    if let Some(from) = &start.from {
+        if existed {
+            // An abandoned conflict resolution would block checkout; a new assignment starts clean.
+            let _ = git(&path, &["merge", "--abort"], &[]).await;
+            git(&path, &["checkout", "--detach", "-f", from], &[]).await?;
+            git(&path, &["clean", "-fd"], &[]).await?;
+        } else {
+            tokio::fs::create_dir_all(dir.join("worktrees")).await?;
+            let target = path.to_string_lossy().into_owned();
+            // A stale registration from a deleted folder would block `worktree add`.
+            let _ = git(repo, &["worktree", "prune"], &[]).await;
+            git(repo, &["worktree", "add", "--detach", &target, from], &[]).await?;
+        }
+    } else if !existed {
+        bail!("worktree of {worker} is missing");
     }
-    Ok(NmkWorktree {
+    let mut tree = NmkWorktree {
         cwd: path.join(subdir),
+        base: git(&path, &["rev-parse", "HEAD"], &[]).await?,
         path,
-        base: snapshot.to_owned(),
-    })
+        change: Some(change.to_owned()),
+        settled: false,
+    };
+    if let Some(onto) = &start.onto {
+        tree = rebase(&tree, onto).await?;
+    }
+    Ok(tree)
 }
 
 /// Find files still holding conflict markers, e.g. after `rebase` left src/a.rs unresolved.
@@ -188,73 +255,67 @@ pub(crate) async fn commit_all(path: &Path, message: &str) -> Result<String> {
     git(path, &["rev-parse", "HEAD"], &[]).await
 }
 
-/// Apply a worker's work to the shared checkout if it applies cleanly, else report a conflict.
-/// The returned tree is what the next merge diffs from: after Merged or Empty its base is
-/// the commit just applied, so a second result of the same K carries only its new work.
-/// Example: k2 changed src/a.rs from base -> (Merged { files: ["src/a.rs"] }, base = head).
-pub(crate) async fn merge(
+/// A delivered result after gsdv committed the worker's tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Committed {
+    /// The tree still holds conflict markers; nothing was committed, e.g. "src/a.rs".
+    Markers(String),
+    /// The change's patch is `base..head`; `files` is empty when it changed nothing.
+    Done {
+        /// Tree afterwards: same base, settled on the new head.
+        tree: NmkWorktree,
+        /// Commit of the worker's work.
+        head: String,
+        /// Paths the patch touches, e.g. ["src/a.rs"].
+        files: Vec<String>,
+    },
+}
+
+/// Commit a worker's tree for `result` and point the change's work ref at it. The base stays
+/// where the change started, so the patch carries all of this change's work across rounds.
+/// `merged` lists other changes of this K already in the shared checkout, to migrate a tree
+/// from before per-change bases (see [`merged_base`]).
+/// Example: k2 changed src/a.rs on c4 -> Done { files: ["src/a.rs"], .. }.
+pub(crate) async fn commit_result(
     repo: &Path,
     worktree: &NmkWorktree,
+    change: &str,
+    worker: &str,
     message: &str,
     merged: &[String],
-) -> Result<(NmkMergeStatus, NmkWorktree)> {
+) -> Result<Committed> {
     let markers = unresolved(&worktree.path).await?;
     if !markers.is_empty() {
-        // Committing now would ship conflict markers into the shared checkout.
-        let detail = format!("unresolved conflict markers in {}", markers.join(", "));
-        return Ok((NmkMergeStatus::Conflict { detail }, worktree.clone()));
+        // Committing now would ship conflict markers into the integration worktree.
+        return Ok(Committed::Markers(format!(
+            "unresolved conflict markers in {}",
+            markers.join(", ")
+        )));
     }
     let head = commit_all(&worktree.path, message).await?;
-    let migrated;
-    let worktree = match merged_base(&worktree.path, &worktree.base, &head, message, merged).await {
-        Some(base) => {
-            log::info!(
-                "NMK worktree {} base {} -> {base}: already merged before",
-                worktree.path.display(),
-                worktree.base
-            );
-            migrated = NmkWorktree {
-                base,
-                ..worktree.clone()
-            };
-            &migrated
-        }
-        None => worktree,
-    };
-    let advanced = NmkWorktree {
-        base: head.clone(),
-        ..worktree.clone()
-    };
+    git(repo, &["update-ref", &work_ref(change, worker), &head], &[]).await?;
+    let mut tree = worktree.clone();
+    if let Some(base) = merged_base(&worktree.path, &worktree.base, &head, message, merged).await {
+        log::info!(
+            "NMK worktree {} base {} -> {base}: already merged before",
+            worktree.path.display(),
+            worktree.base
+        );
+        tree.base = base;
+    }
     let files = git(
         &worktree.path,
-        &["diff", "--name-only", &worktree.base, &head],
+        &["diff", "--name-only", &tree.base, &head],
         &[],
     )
     .await?;
-    if files.is_empty() {
-        return Ok((NmkMergeStatus::Empty, advanced));
-    }
-    let patch = scratch_patch(&worktree.path, &worktree.base, &head).await?;
-    let patch_arg = patch.to_string_lossy().into_owned();
-    let check = git(
-        repo,
-        &["apply", "--check", "--whitespace=nowarn", &patch_arg],
-        &[],
-    )
-    .await;
-    let outcome = match check {
-        Ok(_) => {
-            git(repo, &["apply", "--whitespace=nowarn", &patch_arg], &[]).await?;
-            let files = files.lines().map(str::to_owned).collect();
-            (NmkMergeStatus::Merged { files }, advanced)
-        }
-        Err(error) => {
-            let detail = error.to_string().chars().take(2000).collect();
-            (NmkMergeStatus::Conflict { detail }, worktree.clone())
-        }
-    };
-    let _ = tokio::fs::remove_file(&patch).await;
-    Ok(outcome)
+    tree.change = Some(change.to_owned());
+    tree.settled = true;
+    Ok(Committed::Done {
+        tree,
+        head,
+        files: files.lines().map(str::to_owned).collect(),
+    })
 }
 
 /// Base a tree from before the base-advancing fix should diff from: the newest commit after
@@ -293,11 +354,11 @@ async fn merged_base(
     })
 }
 
-/// Write the binary diff between two commits next to the worktree, e.g. base..head -> k2.patch.
-async fn scratch_patch(path: &Path, base: &str, head: &str) -> Result<PathBuf> {
+/// Write the binary diff between two tree-ishes to `file`, e.g. base..head -> c4-k2.patch.
+pub(crate) async fn write_patch(repo: &Path, base: &str, head: &str, file: &Path) -> Result<()> {
     let output = Command::new("git")
         .args(["diff", "--binary", "--full-index", base, head])
-        .current_dir(path)
+        .current_dir(repo)
         .kill_on_drop(true)
         .output()
         .await?;
@@ -307,20 +368,44 @@ async fn scratch_patch(path: &Path, base: &str, head: &str) -> Result<PathBuf> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let file = path.with_extension("patch");
-    tokio::fs::write(&file, &output.stdout).await?;
-    Ok(file)
+    tokio::fs::write(file, &output.stdout).await?;
+    Ok(())
 }
 
-/// Bring the latest shared state into a conflicted worktree so its worker can resolve it.
-/// Example: conflict on src/a.rs -> markers in the worktree, base = new snapshot.
-pub(crate) async fn rebase(worktree: &NmkWorktree, snapshot: &str) -> Result<NmkWorktree> {
+/// Merge `onto` (latest snapshot or integration head) into a worker's tree; the merged commit
+/// becomes the base. Conflicts stay as markers for the K. A merge that could not even start
+/// keeps the old base, so the next patch never reverts shared work.
+/// Example: conflict on src/a.rs -> markers in the worktree, base = onto.
+pub(crate) async fn rebase(worktree: &NmkWorktree, onto: &str) -> Result<NmkWorktree> {
     let mut args = GIT_IDENTITY.to_vec();
-    args.extend(["merge", "--no-edit", "-q", snapshot]);
+    args.extend(["merge", "--no-edit", "-q", onto]);
     // A conflicting merge exits non-zero and leaves markers; that is the expected handoff.
     let _ = git(&worktree.path, &args, &[]).await;
+    let merged = git(
+        &worktree.path,
+        &["merge-base", "--is-ancestor", onto, "HEAD"],
+        &[],
+    )
+    .await
+    .is_ok();
+    let merging = git(
+        &worktree.path,
+        &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        &[],
+    )
+    .await
+    .is_ok();
+    if !merged && !merging {
+        log::warn!(
+            "NMK could not merge {onto} into {}; keeping base {}",
+            worktree.path.display(),
+            worktree.base
+        );
+        return Ok(worktree.clone());
+    }
     Ok(NmkWorktree {
-        base: snapshot.to_owned(),
+        base: onto.to_owned(),
+        settled: false,
         ..worktree.clone()
     })
 }

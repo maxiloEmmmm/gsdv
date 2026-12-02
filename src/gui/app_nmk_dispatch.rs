@@ -5,8 +5,6 @@
 
 #[path = "app_nmk_agent_settings.rs"]
 mod agent_settings;
-#[path = "app_nmk_resources.rs"]
-mod resources;
 #[path = "app_nmk_show.rs"]
 mod show;
 
@@ -100,7 +98,19 @@ impl GsdvGuiApp {
             Command::Amend { change_id, text } => self.nmk_amend(index, actor, &change_id, &text),
             Command::Accept { change_id, round } => {
                 self.resolve_nmk_review(index, actor, &change_id, round, None)?;
-                Ok(json!({"change_id":change_id,"round":round,"status":"accepted"}))
+                let landing = self.workspaces[index]
+                    .nmk
+                    .changes
+                    .get(&change_id)
+                    .is_some_and(|change| change.landing);
+                let mut reply = json!({"change_id":change_id,"round":round,"status":"accepted",
+                    "landing":landing});
+                if landing {
+                    reply["next"] = json!(
+                        "gsdv now writes this change into the shared directory. If the shared directory changed in the same place, you get a note and the round turns into a return."
+                    );
+                }
+                Ok(reply)
             }
             Command::Return {
                 change_id,
@@ -122,11 +132,10 @@ impl GsdvGuiApp {
                 to,
                 label,
                 provider,
-                needs,
             } => {
                 let worker =
                     self.nmk_resolve_worker(index, actor, &change_id, to, label, provider)?;
-                self.nmk_assign(index, actor, &change_id, &worker, text, Some(plan), needs)
+                self.nmk_assign(index, actor, &change_id, &worker, text, Some(plan))
             }
             Command::Review {
                 change_id,
@@ -221,9 +230,6 @@ impl GsdvGuiApp {
                     return Ok(json!({"decision_id":id, "duplicate":true}));
                 }
                 Ok(self.notify_nmk_decision(index, actor, &id))
-            }
-            Command::Release { resource, holder } => {
-                self.release_nmk_resource(index, actor, &resource, holder.as_deref())
             }
         }
     }
@@ -323,15 +329,8 @@ impl GsdvGuiApp {
                 shown.path,
                 shown.document.display()
             );
-            let mut response = self.nmk_assign(
-                index,
-                &manager,
-                &change_id,
-                &worker,
-                instructions,
-                Some(0),
-                None,
-            )?;
+            let mut response =
+                self.nmk_assign(index, &manager, &change_id, &worker, instructions, Some(0))?;
             response["source_n"] = json!(actor);
             response["manager"] = json!(manager);
             return Ok(response);
@@ -367,8 +366,16 @@ impl GsdvGuiApp {
         let change = &state.changes[change_id];
         let plan = change.plan_round();
         let manager = change.manager.clone();
+        let workers: Vec<String> = change.workers.iter().cloned().collect();
         if amended {
             self.mark_nmk_topology_dirty(index);
+            // Old-plan work is retired: Ks move on to their next queued work (this change's
+            // unfinished work is set aside and comes back with the redispatch), and a
+            // superseded review leaves the integration worktree.
+            for worker in workers {
+                self.nmk_advance_queue(index, &worker);
+            }
+            self.nmk_run_merge(index);
             self.nmk_notify(
                 index,
                 &manager,
@@ -432,9 +439,10 @@ impl GsdvGuiApp {
         Ok(worker)
     }
 
-    /// Assign one K: ledger, unpark, worktree, resource queue and one mailbox entry.
-    /// Example: m1, c4, k2, "fix focus", plan 1 -> k2 wakes with the assignment.
-    #[allow(clippy::too_many_arguments)]
+    /// Assign one K: ledger, then hand it over now when it is the K's active work (unpark,
+    /// worktree, one mailbox entry), else leave it in the K's queue behind the active one.
+    /// Example: m1, c4, k2, "fix focus", plan 1 -> k2 wakes with the assignment; k2 busy on c3
+    /// -> {"queued_behind":"c3"}.
     pub(super) fn nmk_assign(
         &mut self,
         index: usize,
@@ -443,7 +451,6 @@ impl GsdvGuiApp {
         worker: &str,
         instructions: String,
         plan: Option<u64>,
-        needs: Option<String>,
     ) -> Reply {
         if instructions.trim().is_empty() {
             return Err("assignment instructions must contain text".into());
@@ -456,53 +463,50 @@ impl GsdvGuiApp {
         {
             return Err(format!("This assignment is waiting for {blocker}"));
         }
+        // A redispatch of work the K already holds keeps its place in the queue.
+        let open_before = state
+            .changes
+            .get(change_id)
+            .is_some_and(|change| change.worker_has_open_assignment(worker));
         state.dispatch(manager, change_id, worker, plan)?;
+        let seq = (!open_before).then(|| state.next_dispatch_seq());
         let change = state.changes.get_mut(change_id).unwrap();
         let round = change.plan_round();
         let previous_round = change.dispatch_rounds.insert(worker.to_owned(), round);
         if previous_round != Some(round) {
             change.progress.remove(worker);
         }
-        change
-            .instructions
-            .insert(worker.to_owned(), instructions.clone());
+        if let Some(seq) = seq {
+            change.dispatch_seq.insert(worker.to_owned(), seq);
+        }
+        change.instructions.insert(worker.to_owned(), instructions);
         change.results.remove(worker);
         change.evidence.remove(worker);
         change.merges.remove(worker);
-        let header = format!(
-            "assignment {change_id} plan {round} from {manager}; source_n={}; kind={}",
-            change.source_n, change.kind
-        );
-        let k = state.workers.get_mut(worker).unwrap();
-        k.parked = false;
-        // A new K's tree is still being prepared (or queued); name where it will be.
-        let private = self.nmk_prepare_worktree(index, worker, Some(change_id));
-        let path = &self.workspaces[index].path;
-        let worktree = self.workspaces[index]
-            .nmk
-            .worktrees
-            .get(worker)
-            .map(|tree| tree.path.clone())
-            .or_else(|| {
-                private
-                    .then(|| crate::gui::nmk_worktree::workspace_dir(path))
-                    .flatten()
-                    .map(|dir| dir.join("worktrees").join(worker))
-            })
-            .map(|tree| format!("\nYour private worktree: {}. gsdv commits and merges it when you report `result`.", tree.display()))
-            .unwrap_or_default();
-        let entry = MailEntry::new(
-            Some((change_id, round)),
-            format!(
-                "{header}\n{instructions}{worktree}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round} --evidence CHECKLIST`."
-            ),
-        );
-        self.nmk_notify(index, worker, Some(manager), entry);
+        let next = state.active_marker(worker);
+        let holding = state.workers[worker].active.clone();
         let mut response =
             json!({"change_id":change_id, "worker_id":worker, "plan":round, "queued":true});
-        if let Some(resource) = needs {
-            response["resource"] =
-                self.reserve_nmk_resource(index, &resource, change_id, worker)?;
+        let now = next.as_ref().is_some_and(|next| next.change == change_id)
+            && (holding
+                .as_ref()
+                .is_some_and(|held| held.change == change_id)
+                || self.nmk_can_switch(index, worker));
+        if now {
+            self.workspaces[index]
+                .nmk
+                .workers
+                .get_mut(worker)
+                .unwrap()
+                .active = next;
+            self.nmk_announce(index, manager, worker, change_id);
+        } else {
+            // Handed over when the K's current work is delivered (and its turn is over).
+            let behind = next
+                .filter(|next| next.change != change_id)
+                .or(holding)
+                .map(|active| active.change);
+            response["queued_behind"] = json!(behind);
         }
         self.mark_nmk_topology_dirty(index);
         Ok(response)
@@ -526,6 +530,16 @@ impl GsdvGuiApp {
         {
             return Err(format!("This change is waiting for {blocker}"));
         }
+        if let Some((worker, _)) = state.changes.get(change_id).and_then(|change| {
+            change
+                .merges
+                .iter()
+                .find(|(_, status)| **status == crate::gui::nmk_model::NmkMergeStatus::Queued)
+        }) {
+            return Err(format!(
+                "gsdv is still integrating {worker}'s result. Run `gsdv nmk await {change_id}` and end the turn; you are woken when it is in the integration worktree."
+            ));
+        }
         let round = state.ready_for_review(actor, change_id, summary, Some(plan))?;
         let source = self.nmk_publish_review(index, change_id, round, actor, summary);
         Ok(json!({"change_id":change_id,"source_n":source,"round":round}))
@@ -544,7 +558,7 @@ impl GsdvGuiApp {
         state.awaits.remove(change_id);
         let source = state.changes[change_id].source_n.clone();
         // Same text as N's catch-up digest, so a delivery reaches N exactly once.
-        let entry = crate::gui::nmk_digest::review_entry(change_id, round, from, summary);
+        let entry = crate::gui::nmk_digest::review_entry(state, change_id, round, from, summary);
         self.nmk_notify(index, &source, None, entry);
         self.mark_nmk_topology_dirty(index);
         source
@@ -649,9 +663,11 @@ impl GsdvGuiApp {
         state.result(actor, change_id, text, Some(plan), evidence)?;
         self.mark_nmk_topology_dirty(index);
         if self.nmk_queue_merge(index, change_id, actor, plan) {
-            return Ok(json!({"change_id":change_id,"merge":"queued"}));
+            return Ok(json!({"change_id":change_id,"merge":"queued",
+                "next":"gsdv commits your worktree and puts this change in the integration worktree; your next queued assignment (if any) follows. End this turn."}));
         }
         let route = self.nmk_route_result(index, change_id, actor);
+        self.nmk_advance_queue(index, actor);
         Ok(json!({"change_id":change_id,"route":route}))
     }
 
@@ -773,7 +789,7 @@ impl GsdvGuiApp {
     }
 
     /// Wake affected managers after N accepts a prerequisite. Example: c2 accepted -> c1's M rechecks K2.
-    fn notify_nmk_prerequisite_accepted(&mut self, index: usize, blocker: &str) {
+    pub(super) fn notify_nmk_prerequisite_accepted(&mut self, index: usize, blocker: &str) {
         let state = &self.workspaces[index].nmk;
         let mut managers = BTreeMap::<String, String>::new();
         for (id, change) in &state.changes {
@@ -814,8 +830,10 @@ impl GsdvGuiApp {
             || self.nmk_requirements(index).iter().any(|n| n.id == agent)
     }
 
-    /// Apply a human verdict. Accept: ledger only (+ prerequisites). Return: same K redispatched
-    /// when the round had one K, else M is woken. Example: c1 round 2 returned -> k2 plan 3.
+    /// Apply a human verdict. Accept: ledger, then the change lands in the shared checkout
+    /// (prerequisites are told once it is there). Return: the change leaves the integration
+    /// worktree; same K redispatched when the round had one K, else M is woken.
+    /// Example: c1 round 2 returned -> k2 plan 3.
     pub(super) fn resolve_nmk_review(
         &mut self,
         index: usize,
@@ -827,7 +845,33 @@ impl GsdvGuiApp {
         let state = &mut self.workspaces[index].nmk;
         state.review_change(origin, change_id, round, feedback)?;
         state.awaits.remove(change_id);
-        let change = &state.changes[change_id];
+        self.mark_nmk_topology_dirty(index);
+        let Some(feedback) = feedback else {
+            // Accepted: the change goes into the shared checkout now; dependents hear about
+            // it once it is there.
+            if !self.nmk_start_landing(index, change_id) {
+                self.notify_nmk_prerequisite_accepted(index, change_id);
+            }
+            return Ok(None);
+        };
+        // Returned: the change leaves the integration worktree; its other deliveries stay.
+        self.nmk_run_merge(index);
+        Ok(self.nmk_after_return(index, change_id, round, feedback, origin))
+    }
+
+    /// Route a returned round: one K -> the same K on the new plan (queued behind its current
+    /// work) with the feedback verbatim; several Ks -> M replans. `origin` is the N, or gsdv
+    /// when the delivery stopped applying. Example: c1 round 2 returned -> k2 plan 3.
+    pub(super) fn nmk_after_return(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        round: u64,
+        feedback: &str,
+        origin: &str,
+    ) -> Option<String> {
+        let state = &self.workspaces[index].nmk;
+        let change = state.changes.get(change_id)?;
         let manager = change.manager.clone();
         let plan = change.plan_round();
         let redispatch = nmk_scheduler::return_worker(change)
@@ -840,16 +884,13 @@ impl GsdvGuiApp {
                     .clone();
                 (worker, previous)
             });
-        self.mark_nmk_topology_dirty(index);
-        let Some(feedback) = feedback else {
-            self.nmk_release_change_resources(index, change_id);
-            self.notify_nmk_prerequisite_accepted(index, change_id);
-            return Ok(None);
-        };
         if let Some((worker, previous)) = redispatch {
-            let instructions = format!(
-                "Returned by the user (round {round}). Their feedback, verbatim:\n{feedback}\n\nOriginal assignment:\n{previous}"
-            );
+            let by = if origin == "gsdv" {
+                format!("Returned by gsdv (round {round}).")
+            } else {
+                format!("Returned by the user (round {round}). Their feedback, verbatim:")
+            };
+            let instructions = format!("{by}\n{feedback}\n\nOriginal assignment:\n{previous}");
             if self
                 .nmk_assign(
                     index,
@@ -858,23 +899,23 @@ impl GsdvGuiApp {
                     &worker,
                     instructions,
                     Some(plan),
-                    None,
                 )
                 .is_ok()
             {
-                return Ok(Some(worker));
+                return Some(worker);
             }
         }
         self.nmk_notify(
             index,
             &manager,
-            Some(origin),
+            // gsdv itself is no sender the repeat breaker could stop.
+            (origin != "gsdv").then_some(origin),
             MailEntry::new(
                 Some((change_id, plan)),
                 format!("returned {change_id} round {round} by {origin}; replan as plan {plan}\n{feedback}"),
             ),
         );
-        Ok(None)
+        None
     }
 
     /// Answer from the original requirement. Example: K1's direct question sends the answer to K1.

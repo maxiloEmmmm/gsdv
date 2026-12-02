@@ -24,6 +24,7 @@ mod markdown_preview;
 mod nmk_canvas;
 mod nmk_digest;
 mod nmk_guard;
+mod nmk_integration;
 mod nmk_journal;
 mod nmk_mailbox;
 mod nmk_model;

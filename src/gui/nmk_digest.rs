@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Closing instruction for a manager digest, e.g. appended after the ledger delta.
-const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, single-K review, return redispatch, parking, resource queue). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
+const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue, integration worktree, single-K review, return redispatch, landing accepted changes, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
 /// Closing instruction for a worker digest.
 const WORKER_TAIL: &str = "Act on the current plan only; anything older was already dropped. Report with `gsdv nmk progress|result|ask|ask-n` and end the turn when waiting.";
 /// Closing instruction for a requirement digest.
@@ -36,8 +36,10 @@ pub(crate) fn change_line(id: &str, change: &NmkChange) -> String {
             "working".to_owned()
         };
         let merge = match change.merges.get(worker) {
-            Some(NmkMergeStatus::Queued) => " merge queued",
-            Some(NmkMergeStatus::Merged { .. }) => " merged",
+            Some(NmkMergeStatus::Queued) => " integrating",
+            Some(NmkMergeStatus::Integrated { .. }) if change.landing => " landing",
+            Some(NmkMergeStatus::Integrated { .. }) => " integrated",
+            Some(NmkMergeStatus::Merged { .. }) => " in shared checkout",
             Some(NmkMergeStatus::Empty) => " no diff",
             Some(NmkMergeStatus::Conflict { .. }) => " merge conflict",
             None => "",
@@ -189,36 +191,35 @@ pub(crate) fn manager_recovery(state: &NmkState, manager: &str) -> String {
     text
 }
 
-/// One summary for a worker's open assignments, e.g. k2 -> "c4 plan 1: …"; None when idle.
-/// The digest around it adds the closing tail once.
+/// One summary for a worker's active assignment and its queue, e.g. k2 -> "c4 plan 1: …";
+/// None when idle. The digest around it adds the closing tail once.
 pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
-    let mut open: Vec<(&String, &NmkChange)> = state
-        .changes
-        .iter()
-        .filter(|(_, change)| change.worker_has_open_assignment(worker))
-        .collect();
-    if open.is_empty() {
-        return None;
-    }
-    open.sort_by_key(|(id, _)| serial(id));
+    let id = state.active_assignment(worker)?;
+    let change = &state.changes[id];
     let mut text = format!("[NMK recovery for {worker}]\n{RECOVERY_INTRO}\n");
     if let Some(line) = resume_line(state, worker) {
         let _ = writeln!(text, "{line}");
     }
-    text.push_str("Continue these assignments from your saved progress:\n");
-    for (id, change) in open {
-        let plan = change.plan_round();
-        let instructions = change.instructions.get(worker).unwrap_or(&change.text);
-        let _ = writeln!(text, "- {id} plan {plan} ({}): {instructions}", change.kind);
-        if let Some(progress) = change.progress.get(worker) {
-            let _ = writeln!(text, "  saved progress: {progress}");
-        }
+    text.push_str("Continue this assignment from your saved progress:\n");
+    let plan = change.plan_round();
+    let instructions = change.instructions.get(worker).unwrap_or(&change.text);
+    let _ = writeln!(text, "- {id} plan {plan} ({}): {instructions}", change.kind);
+    if let Some(progress) = change.progress.get(worker) {
+        let _ = writeln!(text, "  saved progress: {progress}");
+    }
+    let queued = state.queued_assignments(worker);
+    if !queued.is_empty() {
+        let _ = writeln!(
+            text,
+            "Queued for you after it (gsdv hands them over one at a time once {id} is delivered): {}.",
+            queued.join(", ")
+        );
     }
     if let Some(tree) = state.worktrees.get(worker) {
         // Work started before the restart may have run in the shared checkout.
         let _ = writeln!(
             text,
-            "Your private worktree: {}. Work only there; gsdv commits and merges it on `result`.",
+            "Your private worktree: {}. It holds only {id}; work only there. On `result` gsdv commits it into the integration worktree.",
             tree.path.display()
         );
     }
@@ -227,13 +228,38 @@ pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> 
 
 /// The event N receives for a delivery, the same text online and in the catch-up digest so
 /// it is delivered once. Example: c4 round 1 from m1 -> "delivery c4 round 1 from m1 …".
-pub(crate) fn review_entry(change_id: &str, round: u64, from: &str, summary: &str) -> MailEntry {
+pub(crate) fn review_entry(
+    state: &NmkState,
+    change_id: &str,
+    round: u64,
+    from: &str,
+    summary: &str,
+) -> MailEntry {
     MailEntry::new(
         None,
         format!(
-            "delivery {change_id} round {round} from {from}\n{summary}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`."
+            "delivery {change_id} round {round} from {from}\n{summary}{}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`.",
+            integration_note(state, change_id)
         ),
     )
+}
+
+/// Where the user tries a delivery that is in the integration worktree, e.g.
+/// "\nTry it in the integration worktree …/integration: …"; empty otherwise.
+fn integration_note(state: &NmkState, change_id: &str) -> String {
+    let integrated = state.changes.get(change_id).is_some_and(|change| {
+        change
+            .merges
+            .values()
+            .any(|status| matches!(status, NmkMergeStatus::Integrated { .. }))
+    });
+    match state.integration.as_ref().filter(|_| integrated) {
+        Some(integration) => format!(
+            "\nTry it in the integration worktree {}: the shared directory plus every delivery awaiting a verdict. Build and run there as in the shared directory (its target/ was seeded from the shared one). Accept writes only this change into the shared directory; return takes it out of the integration worktree.",
+            integration.cwd.display()
+        ),
+        None => String::new(),
+    }
 }
 
 /// The event N receives for an open question, shared by the online and catch-up paths.
@@ -276,6 +302,7 @@ pub(crate) fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<Ma
     for (id, change) in reviews {
         if let Some(review) = change.pending_review() {
             entries.push(review_entry(
+                state,
                 id,
                 review.round,
                 &change.manager,

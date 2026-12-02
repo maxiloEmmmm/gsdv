@@ -287,6 +287,20 @@ pub(crate) struct NmkWorker {
     /// The manager released the process and retained this worker for possible reuse.
     #[serde(default)]
     pub parked: bool,
+    /// Assignment the K was last handed as its one active work, e.g. c72 at queue order 3.
+    /// Later dispatches wait in its queue until this one is delivered or retired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<NmkActive>,
+}
+
+/// The assignment a K was last handed, e.g. c72 at queue order 3. A redispatch or a bounced
+/// delivery gets a new order, so handing it over again is noticed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkActive {
+    /// Change of the assignment.
+    pub change: String,
+    /// Its order in the K's queue when it was handed over.
+    pub seq: u64,
 }
 
 /// A change retains its origin and manager even if another request becomes active.
@@ -328,18 +342,46 @@ pub(crate) struct NmkChange {
     /// Evidence checklist attached to each worker's current result, e.g. `- [x] smoke passes`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub evidence: BTreeMap<String, String>,
-    /// Merge-queue outcome of each worker's current result, e.g. k2 -> merged.
+    /// Integration outcome of each worker's current result, e.g. k2 -> integrated.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub merges: BTreeMap<String, NmkMergeStatus>,
+    /// Order of each worker's dispatch in its K queue, e.g. k2 -> 7; the lowest open one is active.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dispatch_seq: BTreeMap<String, u64>,
+    /// Commits of each worker's latest delivery, e.g. k2 -> base S1, head 3f2a.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deliveries: BTreeMap<String, NmkDelivery>,
+    /// Accepted and still being written into the shared checkout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landing: bool,
 }
 
-/// Where a worker's committed result stands in the workspace merge queue.
+/// One delivered patch of a worker, `git diff base head`, e.g. c4/k2 plan 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkDelivery {
+    /// Plan the delivery answered.
+    pub plan: u64,
+    /// Commit the worker's tree was based on for this change, e.g. a shared snapshot.
+    pub base: String,
+    /// Commit gsdv made of the worker's tree at `result`.
+    pub head: String,
+    /// The patch stopped applying; the next activation rebases onto the integration head.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
+}
+
+/// Where a worker's committed result stands: integration worktree, then shared checkout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NmkMergeStatus {
-    /// Waiting for earlier results to land, e.g. position 2.
+    /// Waiting for the integration lane, e.g. behind another K's result.
     Queued,
-    /// Applied to the shared checkout; lists the touched paths.
+    /// In the integration worktree awaiting a verdict; lists the touched paths.
+    Integrated {
+        /// Paths the patch changes, e.g. `["src/a.rs"]`.
+        files: Vec<String>,
+    },
+    /// Accepted and written into the shared checkout; lists the touched paths.
     Merged {
         /// Paths written into the shared checkout, e.g. `["src/a.rs"]`.
         files: Vec<String>,
@@ -360,8 +402,41 @@ pub(crate) struct NmkWorktree {
     pub path: PathBuf,
     /// Directory the K process runs in: the workspace's place inside the worktree.
     pub cwd: PathBuf,
-    /// Snapshot commit of the shared checkout that this worktree started from.
+    /// Commit this change's patch is measured from: a shared snapshot or the integration head.
     pub base: String,
+    /// Change the tree holds, e.g. Some("c4"); None for trees from before one-change-per-K.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    /// The change's work is committed (delivered); reactivating it rebases instead of keeping.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+}
+
+/// The workspace's integration worktree: latest shared snapshot plus every delivery awaiting a
+/// verdict, one commit each, e.g. S + "c4 plan 0 by k2" + "c6 plan 1 by k3".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkIntegration {
+    /// Root of the integration worktree, e.g. ~/.gsdv/nmk/<ws>/integration.
+    pub path: PathBuf,
+    /// The workspace's place inside it, where the user builds and tries deliveries.
+    pub cwd: PathBuf,
+    /// Shared snapshot the patches sit on.
+    pub base: String,
+    /// Commit checked out in the integration worktree.
+    pub head: String,
+    /// Applied deliveries in order.
+    pub entries: Vec<NmkIntegrated>,
+}
+
+/// One delivery applied in the integration worktree, e.g. c4 by k2 at head 3f2a.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkIntegrated {
+    /// Change the patch belongs to.
+    pub change_id: String,
+    /// Worker that produced it.
+    pub worker: String,
+    /// Delivery head, so a redelivery of the same change is noticed.
+    pub head: String,
 }
 
 /// A worker result waiting to be applied to the shared checkout, e.g. c4/k2 plan 1.
@@ -614,9 +689,6 @@ pub(crate) struct NmkState {
     /// Internal execution questions, keyed by stable ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub manager_questions: BTreeMap<String, NmkManagerQuestion>,
-    /// Exclusive workspace resources. The first entry owns the resource.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub resources: BTreeMap<String, VecDeque<NmkResourceAssignment>>,
     /// User confirmation remains pending after the environment becomes writable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_pause: Option<NmkEnvironmentPause>,
@@ -641,9 +713,15 @@ pub(crate) struct NmkState {
     /// Private checkouts of workers, keyed by worker ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, NmkWorktree>,
-    /// Results waiting to be applied to the shared checkout, oldest first.
+    /// Results waiting to be committed and integrated, oldest first.
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub merge_queue: VecDeque<NmkMergeJob>,
+    /// Integration worktree state, once a delivery reached it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration: Option<NmkIntegration>,
+    /// Last dispatch sequence handed out, ordering each K's queue.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub dispatch_counter: u64,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -670,7 +748,6 @@ impl Default for NmkState {
             changes: Default::default(),
             decisions: Default::default(),
             manager_questions: Default::default(),
-            resources: Default::default(),
             environment_pause: None,
             resume_note: None,
             delivered: Default::default(),
@@ -680,6 +757,8 @@ impl Default for NmkState {
             digest_seen: Default::default(),
             worktrees: Default::default(),
             merge_queue: Default::default(),
+            integration: None,
+            dispatch_counter: 0,
             agent_configs: Default::default(),
             providers: Default::default(),
             sessions: Default::default(),
@@ -689,17 +768,9 @@ impl Default for NmkState {
     }
 }
 
-/// An assignment's place in an exclusive resource queue, e.g. c2 plan 1 on K3.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct NmkResourceAssignment {
-    /// Unique reservation ID used to reject delayed releases after a handoff.
-    pub id: String,
-    /// Change for which access is needed.
-    pub change_id: String,
-    /// Assigned worker entitled to use the resource when it reaches the front.
-    pub worker: String,
-    /// Plan that requested access.
-    pub plan: u64,
+/// Skip a zero counter when saving, e.g. a ledger without dispatches omits `dispatch_counter`.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// Return the next unused ID in a domain, e.g. m1, m2 -> m3.
@@ -731,7 +802,8 @@ impl NmkState {
             && self
                 .changes
                 .get(&dependency.blocker)
-                .is_some_and(|change| !change.accepted())
+                // Accepted but still being written into the shared checkout counts as open.
+                .is_some_and(|change| !change.accepted() || change.landing)
         {
             Some(self.changes.get_key_value(&dependency.blocker)?.0.as_str())
         } else {
@@ -779,7 +851,7 @@ impl NmkState {
                 "Only unfinished work on the current plan may wait for a prerequisite".into(),
             );
         }
-        if blocker.accepted() {
+        if blocker.accepted() && !blocker.landing {
             return Ok(false);
         }
         let mut pending = vec![blocker_id];
@@ -1038,6 +1110,7 @@ impl NmkState {
                 manager: manager.to_owned(),
                 label,
                 parked: false,
+                active: None,
             },
         );
         Ok(id)
@@ -1128,6 +1201,9 @@ impl NmkState {
                 node,
                 evidence: Default::default(),
                 merges: Default::default(),
+                dispatch_seq: Default::default(),
+                deliveries: Default::default(),
+                landing: false,
             },
         );
         Ok(id)
@@ -1290,7 +1366,7 @@ impl NmkState {
         change_id: &str,
         plan: Option<u64>,
     ) -> Result<&mut NmkChange, String> {
-        let change = self.changes.get_mut(change_id).ok_or("Unknown change")?;
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
         if !change.workers.contains(worker) {
             return Err("Worker is not assigned this change".into());
         }
@@ -1301,7 +1377,142 @@ impl NmkState {
         {
             return Err("Report against the current assignment using --plan PLAN".into());
         }
-        Ok(change)
+        self.require_active(worker, change_id)?;
+        Ok(self.changes.get_mut(change_id).expect("checked change"))
+    }
+
+    /// The K's one active assignment: its open dispatch with the lowest queue order.
+    /// Example: k9 holds c72 (seq 3) and c75 (seq 5) -> Some("c72"); c75 waits in its queue.
+    pub fn active_assignment(&self, worker: &str) -> Option<&str> {
+        self.changes
+            .iter()
+            .filter(|(_, change)| change.worker_has_open_assignment(worker))
+            .min_by_key(|(id, change)| {
+                let seq = change.dispatch_seq.get(worker).copied().unwrap_or(0);
+                (seq, super::nmk_scheduler::serial(id))
+            })
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// The active assignment with its queue order, e.g. k9 -> c72 at 3.
+    pub fn active_marker(&self, worker: &str) -> Option<NmkActive> {
+        let change = self.active_assignment(worker)?;
+        Some(NmkActive {
+            change: change.to_owned(),
+            seq: self.changes[change]
+                .dispatch_seq
+                .get(worker)
+                .copied()
+                .unwrap_or(0),
+        })
+    }
+
+    /// Open assignments waiting behind the active one, in queue order, e.g. k9 -> ["c75", "c78"].
+    pub fn queued_assignments(&self, worker: &str) -> Vec<&str> {
+        let active = self.active_assignment(worker);
+        let mut queued: Vec<(&String, &NmkChange)> = self
+            .changes
+            .iter()
+            .filter(|(id, change)| {
+                change.worker_has_open_assignment(worker) && Some(id.as_str()) != active
+            })
+            .collect();
+        queued.sort_by_key(|(id, change)| {
+            let seq = change.dispatch_seq.get(worker).copied().unwrap_or(0);
+            (seq, super::nmk_scheduler::serial(id))
+        });
+        queued.into_iter().map(|(id, _)| id.as_str()).collect()
+    }
+
+    /// Allow K commands only on its active work, plus a corrected result while its tree still
+    /// holds that change. Example: k9 runs `result c75` while c72 is active -> rejected.
+    fn require_active(&self, worker: &str, change_id: &str) -> Result<(), String> {
+        let active = self.active_assignment(worker);
+        let redelivery = active.is_none()
+            && self
+                .workers
+                .get(worker)
+                .and_then(|k| k.active.as_ref())
+                .is_some_and(|active| active.change == change_id);
+        if active == Some(change_id) || redelivery {
+            return Ok(());
+        }
+        Err(match active {
+            Some(active) => format!(
+                "{change_id} waits in your queue behind {active}. Finish and deliver {active} first; gsdv hands you {change_id} after that."
+            ),
+            None => format!("{change_id} is not your active assignment"),
+        })
+    }
+
+    /// Next dispatch order for a K queue, e.g. 7 -> 8.
+    pub fn next_dispatch_seq(&mut self) -> u64 {
+        self.dispatch_counter += 1;
+        self.dispatch_counter
+    }
+
+    /// Send a delivered patch that stopped applying back to its K's queue, e.g. c4/k2 after the
+    /// shared checkout changed: result cleared, queued behind the K's current work.
+    pub fn reopen_conflict(&mut self, change_id: &str, worker: &str, detail: &str) {
+        let seq = self.next_dispatch_seq();
+        let Some(change) = self.changes.get_mut(change_id) else {
+            return;
+        };
+        change.results.remove(worker);
+        change.evidence.remove(worker);
+        change.merges.insert(
+            worker.to_owned(),
+            NmkMergeStatus::Conflict {
+                detail: detail.to_owned(),
+            },
+        );
+        if let Some(delivery) = change.deliveries.get_mut(worker) {
+            delivery.conflict = true;
+        }
+        change.dispatch_seq.insert(worker.to_owned(), seq);
+    }
+
+    /// Turn an accepted round whose patch could not reach the shared checkout into a return,
+    /// e.g. c4 round 2 accepted -> returned with gsdv's explanation. Returns the round.
+    pub fn fail_landing(&mut self, change_id: &str, feedback: &str) -> Option<u64> {
+        let change = self.changes.get_mut(change_id)?;
+        change.landing = false;
+        let review = change.reviews.last_mut()?;
+        if review.status != NmkReviewStatus::Accepted {
+            return None;
+        }
+        review.status = NmkReviewStatus::Returned {
+            feedback: feedback.to_owned(),
+        };
+        let round = review.round;
+        let workers: Vec<String> = review.results.keys().cloned().collect();
+        for worker in workers {
+            if let Some(delivery) = change.deliveries.get_mut(&worker) {
+                delivery.conflict = true;
+            }
+        }
+        Some(round)
+    }
+
+    /// Withdraw a pending delivery whose patch stopped applying, e.g. c4 round 1 -> returned.
+    /// Returns the round, or None when no review is pending.
+    pub fn withdraw_review(&mut self, change_id: &str, feedback: &str) -> Option<u64> {
+        let change = self.changes.get_mut(change_id)?;
+        let review = change.reviews.last_mut()?;
+        if review.status != NmkReviewStatus::Pending {
+            return None;
+        }
+        review.status = NmkReviewStatus::Returned {
+            feedback: feedback.to_owned(),
+        };
+        let round = review.round;
+        let workers: Vec<String> = review.results.keys().cloned().collect();
+        for worker in workers {
+            if let Some(delivery) = change.deliveries.get_mut(&worker) {
+                delivery.conflict = true;
+            }
+        }
+        Some(round)
     }
 
     /// Publish a manager-selected delivery, e.g. a returned first round can be followed by round two.
@@ -1412,6 +1623,7 @@ impl NmkState {
         {
             return Err("Ask against an unfinished assignment on the current plan".into());
         }
+        self.require_active(worker, change_id)?;
         let question = question.trim();
         if let Some((id, _)) = self.manager_questions.iter().find(|(_, saved)| {
             saved.change_id == change_id
@@ -1486,6 +1698,7 @@ impl NmkState {
         if !self.current_worker_decision(change_id, worker, plan) {
             return Err("Ask the source N against the current assignment plan".into());
         }
+        self.require_active(worker, change_id)?;
         if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
             decision.change_id == change_id
                 && decision.worker.as_deref() == Some(worker)

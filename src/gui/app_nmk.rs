@@ -43,14 +43,15 @@ pub(super) struct WorkspaceNodes {
     pub(super) worktree_pending: BTreeSet<String>,
     /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
     pub(super) worktree_queue: VecDeque<String>,
-    /// A merge-queue job is running in the background.
+    /// An integration-lane job (result, landing, rebuild) is running in the background.
     pub(super) merging: bool,
+    /// The integration worktree was checked against the ledger and the shared checkout since
+    /// gsdv started; false makes the lane run one rebuild check (no-op when nothing moved).
+    pub(super) integration_checked: bool,
+    /// After a failed lane job, the next try waits until then.
+    pub(super) lane_retry_at: Option<Instant>,
     /// Repository root of the workspace: unknown, not a repo, or the root.
     pub(super) repo: Option<Option<PathBuf>>,
-    /// The desktop grant waits for the screen to unlock.
-    pub(super) desktop_frozen: bool,
-    /// Current desktop holder's grant, its start and whether the lease warning went out.
-    pub(super) desktop_lease: Option<(String, Instant, bool)>,
     /// Workers with open work were resumed since the workspace last stopped every agent
     /// (gsdv start, workspace pause, settings change); reset by each of those.
     pub(super) resumed: bool,
@@ -207,7 +208,7 @@ impl GsdvGuiApp {
             }
             // Work in flight before the restart gets a private tree too (never the shared
             // checkout); the K starts once it is ready or a slot frees up.
-            if self.nmk_prepare_worktree(index, &worker, None) {
+            if self.nmk_prepare_worktree(index, &worker) {
                 continue;
             }
             if let Err(error) = self.start_nmk_node(index, &worker) {
@@ -749,10 +750,13 @@ impl GsdvGuiApp {
         // A fresh process never saw the in-flight batch of the previous one.
         mailbox.in_flight = false;
         let mut told_resume = false;
+        let mut handed = false;
         if let Some(summary) = recovery
             && (role == "m" || !mailbox.has_pending())
         {
             told_resume = summary.contains(crate::gui::nmk_model::RESUME_MARK);
+            // A K's summary hands over its active assignment; the queue starts from there.
+            handed = role == "k";
             mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(summary)]);
             if role == "m" {
                 // The summary already lists every open change; the next ledger delta starts
@@ -789,6 +793,14 @@ impl GsdvGuiApp {
         );
         if told_resume {
             self.workspaces[index].nmk.forget_resume_note(&id);
+            self.mark_workspace_store_dirty();
+        }
+        if handed {
+            let state = &mut self.workspaces[index].nmk;
+            let active = state.active_marker(&id);
+            if let Some(k) = state.workers.get_mut(&id) {
+                k.active = active;
+            }
             self.mark_workspace_store_dirty();
         }
         if let Some(notice) = provider_warning {

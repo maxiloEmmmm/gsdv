@@ -112,9 +112,6 @@ pub(crate) enum Command {
         /// Provider for a newly created worker.
         #[serde(default)]
         provider: Option<AgentKind>,
-        /// Exclusive resource the work needs, e.g. desktop; gsdv queues it.
-        #[serde(default)]
-        needs: Option<String>,
     },
     /// M: hand the current plan's results to the source N for acceptance.
     Review {
@@ -203,14 +200,6 @@ pub(crate) enum Command {
         /// Current plan.
         plan: u64,
     },
-    /// K (holder) or M: hand an exclusive resource to the next queued K.
-    Release {
-        /// Resource name, e.g. desktop.
-        resource: String,
-        /// M only: the holder being released on its behalf.
-        #[serde(default)]
-        holder: Option<String>,
-    },
 }
 
 /// Send one response to the calling agent, e.g. Ok({change_id: ...}).
@@ -226,7 +215,7 @@ N (requirement):
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
 M (manager):
-  gsdv nmk dispatch CHANGE TEXT --plan PLAN [--to K] [--label NAME] [--provider codex|claude] [--needs desktop]
+  gsdv nmk dispatch CHANGE TEXT --plan PLAN [--to K] [--label NAME] [--provider codex|claude]
   gsdv nmk review CHANGE SUMMARY --plan PLAN
   gsdv nmk escalate CHANGE QUESTION
   gsdv nmk answer QUESTION TEXT
@@ -240,10 +229,8 @@ K (worker):
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk ask-n CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
-  gsdv nmk release RESOURCE
 K or M:
   gsdv nmk halt REASON
-  gsdv nmk release RESOURCE --holder K          (M only)
 
 Run inside a gsdv-managed N, M or K. Quote each message as one argument.
 Successful commands print one JSON value. Errors go to stderr.
@@ -346,10 +333,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             text: text(body),
         },
         ["dispatch", change, body, rest @ ..] => {
-            let flags = flags(
-                rest,
-                &["--plan", "--to", "--label", "--provider", "--needs"],
-            )?;
+            let flags = flags(rest, &["--plan", "--to", "--label", "--provider"])?;
             Command::Dispatch {
                 change_id: text(change),
                 text: text(body),
@@ -357,7 +341,6 @@ fn parse(args: &[&str]) -> Result<Command> {
                 to: flags.get("--to").map(|v| text(v)),
                 label: flags.get("--label").map(|v| text(v)),
                 provider: flags.get("--provider").map(|v| v.parse()).transpose()?,
-                needs: flags.get("--needs").map(|v| text(v)),
             }
         }
         ["review", change, summary, rest @ ..] => Command::Review {
@@ -409,10 +392,6 @@ fn parse(args: &[&str]) -> Result<Command> {
             change_id: text(change),
             question: text(question),
             plan: plan(&flags(rest, &["--plan"])?)?,
-        },
-        ["release", resource, rest @ ..] => Command::Release {
-            resource: text(resource),
-            holder: flags(rest, &["--holder"])?.get("--holder").map(|v| text(v)),
         },
         _ => bail!("{HELP}"),
     })

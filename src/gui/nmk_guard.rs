@@ -1,7 +1,9 @@
-//! Host guards for NMK execution: free disk, sleep prevention and screen lock.
+//! Host guards for NMK execution: free disk and sleep prevention.
 //!
 //! Every probe here runs on the background runtime. The UI drain only receives
-//! the finished [`TickReport`] and decides what to pause, park or grant.
+//! the finished [`TickReport`] and decides what to pause or park. Exclusive resources
+//! (desktops, devices) are not gsdv's: agents lease them through the project's Makefile
+//! (docs/lease-protocol.md) and gsdv only stops the process tree that holds them.
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -13,13 +15,11 @@ const DEFAULT_MIN_FREE_MB: u64 = 8 * 1024;
 /// Default probe cadence, e.g. one report every five seconds.
 const DEFAULT_TICK_MS: u64 = 5_000;
 
-/// One background probe result, e.g. `/ws` has 1.2 GB free and the screen is unlocked.
+/// One background probe result, e.g. `/ws` has 1.2 GB free.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TickReport {
     /// Free bytes per watched workspace. `None` means the probe itself failed.
     pub free: Vec<(PathBuf, Option<u64>)>,
-    /// Screen lock state when a desktop queue asked for it, otherwise `None`.
-    pub locked: Option<bool>,
 }
 
 /// What the tick task should probe, published by the UI owner.
@@ -27,8 +27,6 @@ pub(crate) struct TickReport {
 pub(crate) struct TickWatch {
     /// Workspaces with NMK enabled, e.g. `[/Users/me/me-nsh]`.
     pub paths: Vec<PathBuf>,
-    /// True while a desktop reservation exists, so idle hosts skip `ioreg`.
-    pub probe_lock: bool,
 }
 
 /// Free-space floor in bytes, e.g. `GSDV_NMK_MIN_FREE_MB=500` -> 524_288_000.
@@ -82,45 +80,6 @@ pub(crate) fn free_bytes(_path: &std::path::Path) -> Option<u64> {
     None
 }
 
-/// Check the console session lock, e.g. a locked Mac -> true.
-/// `GSDV_NMK_SCREEN_LOCK_FILE` replaces the probe: the file existing means locked.
-pub(crate) async fn screen_locked() -> bool {
-    if let Some(file) = std::env::var_os("GSDV_NMK_SCREEN_LOCK_FILE") {
-        return std::path::Path::new(&file).exists();
-    }
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    // The key only appears in IOConsoleUsers while the session is locked.
-    tokio::process::Command::new("ioreg")
-        .args(["-n", "Root", "-d1"])
-        .kill_on_drop(true)
-        .output()
-        .await
-        .is_ok_and(|out| {
-            String::from_utf8_lossy(&out.stdout).contains("\"CGSSessionScreenIsLocked\"=Yes")
-        })
-}
-
-/// Declare user activity so a passwordless lock screen and the display wake up.
-/// Example: locked -> `caffeinate -u -t 1`. The test hook removes a lock file that says `wakeable`.
-pub(crate) async fn wake_display() {
-    if let Some(file) = std::env::var_os("GSDV_NMK_SCREEN_LOCK_FILE") {
-        let path = std::path::Path::new(&file);
-        if std::fs::read_to_string(path).is_ok_and(|text| text.trim() == "wakeable") {
-            let _ = std::fs::remove_file(path);
-        }
-        return;
-    }
-    if cfg!(target_os = "macos") {
-        let _ = tokio::process::Command::new("caffeinate")
-            .args(["-u", "-t", "1"])
-            .kill_on_drop(true)
-            .status()
-            .await;
-    }
-}
-
 /// Run the periodic probe until the app closes, e.g. every 5 s send one report.
 pub(crate) async fn run_ticks(
     mut watch: watch::Receiver<TickWatch>,
@@ -150,12 +109,7 @@ pub(crate) async fn run_ticks(
         })
         .await
         .unwrap_or_default();
-        let locked = if current.probe_lock {
-            Some(screen_locked().await)
-        } else {
-            None
-        };
-        if !send(TickReport { free, locked }) {
+        if !send(TickReport { free }) {
             return;
         }
     }

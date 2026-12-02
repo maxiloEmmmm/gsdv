@@ -20,17 +20,13 @@ pub(crate) enum Pick {
     New,
 }
 
-/// Check whether a worker can take new work now, e.g. k2 with an open c3 assignment -> false.
+/// Check whether a worker can take new work now, e.g. k2 with an open (or queued) c3 -> false.
 pub(crate) fn worker_free(state: &NmkState, worker: &str) -> bool {
     !state.unhealthy.contains_key(worker)
         && !state
             .changes
             .values()
             .any(|change| change.worker_has_open_assignment(worker))
-        && !state
-            .resources
-            .values()
-            .any(|queue| queue.iter().any(|entry| entry.worker == worker))
 }
 
 /// Whether a worker's current-plan result is being ruled on by M or N (review pending, or

@@ -1,5 +1,5 @@
-//! Periodic NMK upkeep from the background probe: disk floor, idle parking, desktop lock,
-//! retrying held mail and keeping the host awake while agents work.
+//! Periodic NMK upkeep from the background probe: disk floor, idle parking, K queues, the
+//! integration lane, retrying held mail and keeping the host awake while agents work.
 use super::*;
 use crate::gui::nmk_guard::{self, TickReport, TickWatch};
 use crate::gui::nmk_scheduler;
@@ -28,7 +28,7 @@ impl GsdvGuiApp {
         self.nmk_publish_tick_watch();
     }
 
-    /// Tell the probe what to watch, e.g. two NMK workspaces and a pending desktop queue.
+    /// Tell the probe what to watch, e.g. two NMK workspaces.
     pub(super) fn nmk_publish_tick_watch(&self) {
         let watch = TickWatch {
             paths: self
@@ -37,12 +37,6 @@ impl GsdvGuiApp {
                 .filter(|ws| ws.nmk.enabled)
                 .map(|ws| ws.path.clone())
                 .collect(),
-            probe_lock: self.workspaces.iter().any(|ws| {
-                ws.nmk
-                    .resources
-                    .get("desktop")
-                    .is_some_and(|q| !q.is_empty())
-            }),
         };
         self.nmk_tick_watch.send_if_modified(|current| {
             let changed = *current != watch;
@@ -91,25 +85,21 @@ impl GsdvGuiApp {
                 self.push_toast(reason, theme::danger());
             }
         }
-        if report.locked.is_some() {
-            self.nmk_screen_locked = report.locked;
-        }
         for index in 0..self.workspaces.len() {
             let path = self.workspaces[index].path.clone();
-            let Some(view) = self.nmk_views.get(&path) else {
+            if !self.nmk_views.contains_key(&path) {
                 continue;
-            };
-            if view.desktop_frozen {
-                // Unlocked again (or still locked: grant_front retries the wake).
-                self.nmk_grant_front(index, "desktop");
             }
-            self.nmk_check_desktop_lease(index);
             // A halting agent whose provider never reported the turn end stops at its deadline.
             self.nmk_finish_halt(index, None);
             self.nmk_park_idle(index);
             // Catch-all for Ks queued on the worktree cap: a K can become free without a
             // merge (review verdict, reassignment), which frees its slot only here.
             self.nmk_drain_worktree_queue(index);
+            // Catch-all for K queues (a K that went idle after delivering) and the lane
+            // (a verdict or amend that changed what the integration worktree should hold).
+            self.nmk_advance_all(index);
+            self.nmk_run_merge(index);
             let waiting: Vec<String> = self
                 .nmk_views
                 .get(&path)
