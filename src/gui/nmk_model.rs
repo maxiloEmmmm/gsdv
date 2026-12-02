@@ -549,6 +549,48 @@ pub(crate) struct NmkEnvironmentPause {
     pub reported_by: String,
     /// Brief description of the fault and where execution stopped.
     pub reason: String,
+    /// When the pause began, in milliseconds since the epoch (0 in stores from before).
+    #[serde(default)]
+    pub at: u64,
+    /// Agents that were running when the pause stopped them, e.g. ["m1", "k2"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<String>,
+}
+
+/// The last pause the user resumed, told once to each agent it stopped.
+/// Example: m1 halted for ENOSPC -> m1's next recovery summary says "do not halt again".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NmkResumeNote {
+    /// The pause as it was recorded.
+    pub pause: NmkEnvironmentPause,
+    /// When the user resumed, in milliseconds since the epoch.
+    pub resumed_at: u64,
+    /// Agents that still have to hear about it, e.g. {"k2"} after m1 got its summary.
+    pub pending: BTreeSet<String>,
+}
+
+/// Phrase every resume note contains, so a summary that carried it can be recognized.
+pub(crate) const RESUME_MARK: &str = "That pause is over and already handled";
+
+impl NmkResumeNote {
+    /// One line for a recovery summary, e.g. "The workspace was paused at … by m1 …".
+    pub fn text(&self) -> String {
+        let reason = self.pause.reason.lines().next().unwrap_or_default();
+        format!(
+            "The workspace was paused at {} by {} (reason: {reason}) and resumed by the user at {}. {RESUME_MARK}: do not run `halt` again for it. Halt only for a new failure you observe yourself.",
+            clock(self.pause.at),
+            self.pause.reported_by,
+            clock(self.resumed_at),
+        )
+    }
+}
+
+/// UTC time of a millisecond timestamp, e.g. 1796151166285 -> "2026-12-01T18:52:46.285Z".
+fn clock(ms: u64) -> String {
+    if ms == 0 {
+        return "an unrecorded time".into();
+    }
+    super::file_sink::utc_stamp(ms)
 }
 
 /// Durable workspace relationships. Requirement labels and topology come from the live workflow.
@@ -578,6 +620,9 @@ pub(crate) struct NmkState {
     /// User confirmation remains pending after the environment becomes writable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_pause: Option<NmkEnvironmentPause>,
+    /// The last resumed pause, until every agent it stopped has been told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_note: Option<NmkResumeNote>,
     /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub delivered: BTreeMap<String, VecDeque<u64>>,
@@ -606,6 +651,9 @@ pub(crate) struct NmkState {
     providers: BTreeMap<String, AgentKind>,
     /// Independent provider session slots for each logical agent.
     sessions: BTreeMap<String, BTreeMap<AgentKind, String>>,
+    /// Model provider each saved session was created on ("" = the CLI default), e.g. k2/codex -> "example-provider".
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    session_providers: BTreeMap<String, BTreeMap<AgentKind, String>>,
     /// Codex sessions kept with the backend that created them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     inactive_codex_sessions: BTreeMap<String, BTreeMap<String, String>>,
@@ -624,6 +672,7 @@ impl Default for NmkState {
             manager_questions: Default::default(),
             resources: Default::default(),
             environment_pause: None,
+            resume_note: None,
             delivered: Default::default(),
             unhealthy: Default::default(),
             awaits: Default::default(),
@@ -634,6 +683,7 @@ impl Default for NmkState {
             agent_configs: Default::default(),
             providers: Default::default(),
             sessions: Default::default(),
+            session_providers: Default::default(),
             inactive_codex_sessions: Default::default(),
         }
     }
@@ -818,9 +868,13 @@ impl NmkState {
     /// Example: a K2 backend switch leaves K3 sessions alone.
     fn swap_codex_session(&mut self, id: &str, previous: String, current: &str) {
         if let Some(session) = self.session(id, AgentKind::Codex).map(str::to_owned) {
+            // File the thread under the provider it was created on when that is known.
+            let owner = self
+                .session_provider(id, AgentKind::Codex)
+                .map_or(previous, str::to_owned);
             self.clear_session(id, AgentKind::Codex);
             self.inactive_codex_sessions
-                .entry(previous)
+                .entry(owner)
                 .or_default()
                 .insert(id.to_owned(), session);
         }
@@ -831,6 +885,7 @@ impl NmkState {
                 self.inactive_codex_sessions.remove(current);
             }
             self.set_session(id, AgentKind::Codex, session);
+            self.record_session_provider(id, AgentKind::Codex, current);
         }
     }
 
@@ -884,6 +939,7 @@ impl NmkState {
                 self.sessions.remove(id);
             }
         }
+        self.forget_session_provider(id, kind);
     }
 
     /// Resolve the active N→M assignment, e.g. a newly loaded N uses m1.
@@ -911,6 +967,58 @@ impl NmkState {
         } else {
             self.assignments.insert(n.to_owned(), m.to_owned());
         }
+        Ok(())
+    }
+    /// Mark the resume note as told to `agent`; the note goes once nobody is left.
+    /// Example: pending {m1, k2}, m1 got its summary -> {k2}.
+    pub fn forget_resume_note(&mut self, agent: &str) {
+        if let Some(note) = self.resume_note.as_mut() {
+            note.pending.remove(agent);
+            if note.pending.is_empty() {
+                self.resume_note = None;
+            }
+        }
+    }
+    /// Why a scheduler cannot be deleted, e.g. m1 -> the default; None for an unused M2.
+    pub fn manager_undeletable(&self, id: &str) -> Option<&'static str> {
+        if !self.managers.contains_key(id) {
+            Some("Unknown scheduler")
+        } else if id == "m1" {
+            Some("M1 is the default scheduler and cannot be deleted")
+        } else if self.changes.values().any(|change| change.manager == id)
+            || self.workers.values().any(|worker| worker.manager == id)
+        {
+            Some("Only a scheduler without changes or workers can be deleted")
+        } else if self
+            .environment_pause
+            .as_ref()
+            .is_some_and(|pause| pause.manager == id)
+        {
+            Some("Resume the workspace before deleting the scheduler that confirms it")
+        } else {
+            None
+        }
+    }
+    /// Delete a scheduler that never received work, e.g. an M2 created by mistake.
+    /// Its requirements fall back to m1. Example: m2 with no changes and no K -> removed.
+    pub fn delete_manager(&mut self, id: &str) -> Result<(), String> {
+        if let Some(reason) = self.manager_undeletable(id) {
+            return Err(reason.into());
+        }
+        self.managers.remove(id);
+        self.assignments.retain(|_, manager| manager != id);
+        self.agent_configs.remove(id);
+        self.providers.remove(id);
+        self.sessions.remove(id);
+        self.session_providers.remove(id);
+        self.delivered.remove(id);
+        self.unhealthy.remove(id);
+        self.digest_seen.remove(id);
+        for sessions in self.inactive_codex_sessions.values_mut() {
+            sessions.remove(id);
+        }
+        self.inactive_codex_sessions
+            .retain(|_, sessions| !sessions.is_empty());
         Ok(())
     }
     /// Create an independent K owned by the calling manager, e.g. m2 -> k3.
@@ -951,11 +1059,39 @@ impl NmkState {
         self.sessions.get(agent)?.get(&provider).map(String::as_str)
     }
     /// Record a provider-reported session, e.g. the first Codex turn establishes its resume token.
+    /// A different session ID forgets the old one's model provider.
     pub fn set_session(&mut self, agent: &str, provider: AgentKind, session_id: String) {
-        self.sessions
+        let previous = self
+            .sessions
             .entry(agent.to_owned())
             .or_default()
-            .insert(provider, session_id);
+            .insert(provider, session_id.clone());
+        if previous.as_ref() != Some(&session_id) {
+            self.forget_session_provider(agent, provider);
+        }
+    }
+    /// Model provider a saved session was created on, e.g. k2/codex -> Some("example-provider"); None if unknown.
+    pub fn session_provider(&self, agent: &str, kind: AgentKind) -> Option<&str> {
+        self.session_providers
+            .get(agent)?
+            .get(&kind)
+            .map(String::as_str)
+    }
+    /// Remember the provider a session runs on, e.g. (k2, codex, "example-provider"); "" is the CLI default.
+    pub fn record_session_provider(&mut self, agent: &str, kind: AgentKind, provider: &str) {
+        self.session_providers
+            .entry(agent.to_owned())
+            .or_default()
+            .insert(kind, provider.to_owned());
+    }
+    /// Drop one provider record, e.g. after the session itself was cleared.
+    fn forget_session_provider(&mut self, agent: &str, kind: AgentKind) {
+        if let Some(providers) = self.session_providers.get_mut(agent) {
+            providers.remove(&kind);
+            if providers.is_empty() {
+                self.session_providers.remove(agent);
+            }
+        }
     }
     /// Validate actual child membership and capture the assigned manager, e.g. a parent accepts research.
     /// `target` is the leaf a parent N submits for, e.g. parent n-…-task + child step -> node = child.

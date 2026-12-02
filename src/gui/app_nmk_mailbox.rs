@@ -349,6 +349,8 @@ impl GsdvGuiApp {
                 &format!("{turns} turns started without new input"),
             );
         } else if !busy && was {
+            // The agent that ran `halt` stops once this turn (with the halt result) is over.
+            self.nmk_finish_halt(index, Some(id));
             self.nmk_schedule_flush(path, id);
         }
         self.nmk_publish_awake();

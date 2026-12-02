@@ -703,6 +703,9 @@ impl GsdvGuiApp {
             AppEvent::NmkTerminalSpawned(path, id, generation, result) => {
                 self.nmk_terminal_spawned(&path, &id, generation, result)
             }
+            AppEvent::NmkSessionProvider(path, id, generation, found, configured) => {
+                self.nmk_session_provider(&path, &id, generation, &found, &configured)
+            }
             AppEvent::NmkTerminalEvent(path, id, generation, event) => {
                 if event.kind == TerminalRuntimeEventKind::StateChanged {
                     self.nmk_terminal_changed(&path, &id, generation);

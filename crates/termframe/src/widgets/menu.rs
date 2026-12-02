@@ -196,7 +196,7 @@ impl<I: MenuEntry> Menu<I> {
         }
     }
 
-    /// 左键点击：点中可见项则激活，点到菜单外则全部关闭。
+    /// 左键点击：点中可见项则激活，点到菜单外（含右侧同一行）则全部关闭。
     pub fn handle_click(
         mut self,
         column: u16,
@@ -204,7 +204,8 @@ impl<I: MenuEntry> Menu<I> {
         (width, height): (u16, u16),
     ) -> MenuKey<I> {
         let visible = self.visible_range(height);
-        if column >= self.x && row > self.y && usize::from(row - self.y - 1) < visible.len() {
+        let inside = column >= self.x && column < self.x.saturating_add(self.width());
+        if inside && row > self.y && usize::from(row - self.y - 1) < visible.len() {
             self.selected = visible.start + usize::from(row - self.y - 1);
             return match self.activate(width) {
                 MenuActivation::Item(item) => MenuKey::Activated(item),

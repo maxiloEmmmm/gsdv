@@ -257,8 +257,10 @@ impl GsdvGuiApp {
         if reason.is_empty() {
             return Err("halt needs a reason".into());
         }
-        self.pause_nmk_environment(index, &manager, actor, reason);
-        Ok(json!({"environment_paused":true}))
+        // The caller keeps running until its turn ends, so this reply reaches its transcript.
+        self.pause_nmk_environment(index, &manager, actor, reason, Some(actor));
+        Ok(json!({"environment_paused":true,
+            "next":"Recorded. End this turn now; gsdv stops your session when the turn ends. The user resumes the workspace; you will be told when that happens. Do not run halt again for this failure."}))
     }
 
     /// Open a change and route it, e.g. smoke -> auto-dispatched K; development -> wake M.
@@ -541,15 +543,9 @@ impl GsdvGuiApp {
         let state = &mut self.workspaces[index].nmk;
         state.awaits.remove(change_id);
         let source = state.changes[change_id].source_n.clone();
-        self.nmk_notify(
-            index,
-            &source,
-            None,
-            MailEntry::new(
-                None,
-                format!("delivery {change_id} round {round} from {from}\n{summary}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`."),
-            ),
-        );
+        // Same text as N's catch-up digest, so a delivery reaches N exactly once.
+        let entry = crate::gui::nmk_digest::review_entry(change_id, round, from, summary);
+        self.nmk_notify(index, &source, None, entry);
         self.mark_nmk_topology_dirty(index);
         source
     }
@@ -803,12 +799,9 @@ impl GsdvGuiApp {
     fn notify_nmk_decision(&mut self, index: usize, actor: &str, id: &str) -> Value {
         let decision = &self.workspaces[index].nmk.decisions[id];
         let source = decision.source_n.clone();
-        let recipient = decision.recipient().to_owned();
-        let text = format!(
-            "decision {id} about {} from {actor}; reply_to={recipient}\n{}\nAsk the user in this conversation, write the answer into the document, then run `gsdv nmk answer {id} TEXT`.",
-            decision.change_id, decision.question
-        );
-        self.nmk_notify(index, &source, Some(actor), MailEntry::new(None, text));
+        // Same text as N's catch-up digest, so a question reaches N exactly once.
+        let entry = crate::gui::nmk_digest::decision_entry(id, decision);
+        self.nmk_notify(index, &source, Some(actor), entry);
         self.mark_nmk_topology_dirty(index);
         json!({"decision_id":id, "source_n":source})
     }

@@ -1872,6 +1872,9 @@ enum AppEvent {
     NmkClose(PathBuf, String, AgentKind),
     /// A real interactive PTY finished opening for this generation.
     NmkTerminalSpawned(PathBuf, String, u128, Result<GuiTerminalHost, String>),
+    /// A legacy Codex session's provider read from its rollout before launch:
+    /// (workspace, node, generation, session provider, configured provider).
+    NmkSessionProvider(PathBuf, String, u128, String, String),
     /// Coalesced output or exit signal from the node's alacritty runtime.
     NmkTerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
     /// One routed peer message failed for this live provider.

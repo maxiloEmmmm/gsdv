@@ -3743,6 +3743,14 @@ impl TuiState {
                             app,
                         ));
                     }
+                    // Only an unused extra scheduler can go, e.g. an M2 created by mistake.
+                    if ws.nmk.managers.contains_key(id) && ws.nmk.manager_undeletable(id).is_none()
+                    {
+                        items.push(entry(
+                            "Delete scheduler".into(),
+                            NmkCanvasAction::DeleteManager(id.to_owned()),
+                        ));
+                    }
                     items.push(menu_separator());
                     items.push(pause);
                     items

@@ -196,6 +196,7 @@ pub(crate) async fn merge(
     repo: &Path,
     worktree: &NmkWorktree,
     message: &str,
+    merged: &[String],
 ) -> Result<(NmkMergeStatus, NmkWorktree)> {
     let markers = unresolved(&worktree.path).await?;
     if !markers.is_empty() {
@@ -204,6 +205,22 @@ pub(crate) async fn merge(
         return Ok((NmkMergeStatus::Conflict { detail }, worktree.clone()));
     }
     let head = commit_all(&worktree.path, message).await?;
+    let migrated;
+    let worktree = match merged_base(&worktree.path, &worktree.base, &head, message, merged).await {
+        Some(base) => {
+            log::info!(
+                "NMK worktree {} base {} -> {base}: already merged before",
+                worktree.path.display(),
+                worktree.base
+            );
+            migrated = NmkWorktree {
+                base,
+                ..worktree.clone()
+            };
+            &migrated
+        }
+        None => worktree,
+    };
     let advanced = NmkWorktree {
         base: head.clone(),
         ..worktree.clone()
@@ -238,6 +255,42 @@ pub(crate) async fn merge(
     };
     let _ = tokio::fs::remove_file(&patch).await;
     Ok(outcome)
+}
+
+/// Base a tree from before the base-advancing fix should diff from: the newest commit after
+/// `base` that gsdv made for a result the ledger records as merged (or empty) for this K.
+/// Such a tree still diffs from its dispatch snapshot and would re-send (and conflict on)
+/// work that already reached the shared checkout. Trees whose base already moved past their
+/// merges have no such commit in range. `message` is the current job's commit subject
+/// ("c75 plan 0 by k9"); `merged` the K's merged change IDs, e.g. ["c72"].
+/// Example: base S0, S0..HEAD = [c75 work, "c72 plan 0 by k9"] -> Some(that c72 commit).
+async fn merged_base(
+    path: &Path,
+    base: &str,
+    head: &str,
+    message: &str,
+    merged: &[String],
+) -> Option<String> {
+    let worker = message.rsplit_once(" by ")?.1;
+    if merged.is_empty() {
+        return None;
+    }
+    let range = format!("{base}..{head}");
+    // Only descendants of base: after a conflict rebase, older merged commits of this K are
+    // not, and must not become the base.
+    let log = git(
+        path,
+        &["log", "--ancestry-path", "--format=%H%x09%s", &range],
+        &[],
+    )
+    .await
+    .ok()?;
+    log.lines().find_map(|line| {
+        let (commit, subject) = line.split_once('\t')?;
+        let (change, rest) = subject.split_once(" plan ")?;
+        let by = rest.split_once(" by ")?.1;
+        (by == worker && merged.iter().any(|id| id == change)).then(|| commit.to_owned())
+    })
 }
 
 /// Write the binary diff between two commits next to the worktree, e.g. base..head -> k2.patch.
@@ -297,11 +350,93 @@ pub(crate) struct SeedReport {
     pub skipped: Vec<String>,
 }
 
+/// Architectures that start a rustc target triple, e.g. "aarch64" in aarch64-apple-ios-sim.
+const TRIPLE_ARCHES: [&str; 22] = [
+    "x86",
+    "i386",
+    "i586",
+    "i686",
+    "aarch64",
+    "arm",
+    "thumb",
+    "wasm",
+    "riscv",
+    "mips",
+    "powerpc",
+    "s390x",
+    "sparc",
+    "loongarch",
+    "nvptx",
+    "bpf",
+    "avr",
+    "msp430",
+    "hexagon",
+    "csky",
+    "m68k",
+    "xtensa",
+];
+
+/// Whether a name has the shape of a rustc target triple, e.g. "x86_64-apple-ios" -> true,
+/// "c47-k12-cargo" (a K's own CARGO_TARGET_DIR) -> false.
+fn triple_shaped(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    (2..=5).contains(&parts.len())
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+        })
+        && TRIPLE_ARCHES.iter().any(|arch| parts[0].starts_with(arch))
+}
+
+/// Whether a folder is a cargo profile output, e.g. target/debug holds `.fingerprint` and `deps`.
+async fn profile_dir(path: &Path) -> bool {
+    tokio::fs::metadata(path.join(".fingerprint")).await.is_ok()
+        || tokio::fs::metadata(path.join("deps")).await.is_ok()
+}
+
+/// Whether a top-level entry of target/ is cargo output: `debug/`, `release/`, a custom
+/// profile folder, a `<target-triple>/` folder holding a profile, or cargo's
+/// `CACHEDIR.TAG` / `.rustc_info.json`. Evidence and scratch folders a K left in target/
+/// (and nested CARGO_TARGET_DIRs, which look like a triple folder but are not named like one)
+/// are not. Example: "x86_64-apple-ios" with debug/deps -> true, "c17-photo.dlxYkf" -> false.
+async fn cargo_output(path: &Path, name: &str) -> bool {
+    match name {
+        "CACHEDIR.TAG" | ".rustc_info.json" => return true,
+        "debug" | "release" => return true,
+        _ => {}
+    }
+    if !tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_dir())
+    {
+        return false;
+    }
+    if profile_dir(path).await {
+        // A custom profile, e.g. target/perf.
+        return true;
+    }
+    if !triple_shaped(name) {
+        return false;
+    }
+    let Ok(mut entries) = tokio::fs::read_dir(path).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if profile_dir(&entry.path()).await {
+            return true;
+        }
+    }
+    false
+}
+
 /// Seed a new K's build cache from the shared checkout so its first build is warm.
-/// Every top-level entry of target/ except doc/ is cloned: profiles and `<triple>/<profile>`
-/// trees alike. An entry that fails is redone child by child, so a mount point or an
-/// unreadable folder only loses itself. Only runs when the cache does not exist yet.
-/// Example: /ws/target/{debug,x86_64-apple-ios,doc} -> build/k2/{debug,x86_64-apple-ios}.
+/// Only cargo output is cloned (see [`cargo_output`]): profiles and `<triple>/<profile>` trees
+/// alike, never doc/ or what Ks put in target/. An entry that fails is redone child by child,
+/// so a mount point or an unreadable folder only loses itself. Only runs when the cache does
+/// not exist yet.
+/// Example: /ws/target/{debug,x86_64-apple-ios,doc,c17-evidence} -> build/k2/{debug,x86_64-apple-ios}.
 pub(crate) async fn seed_build(sources: &[PathBuf], build: &Path) -> SeedReport {
     let mut report = SeedReport::default();
     if build.exists() {
@@ -340,8 +475,8 @@ pub(crate) async fn seed_build(sources: &[PathBuf], build: &Path) -> SeedReport 
         names.sort();
         for name in names {
             let top = shown.is_empty();
-            // Documentation never speeds up a build.
-            if top && name == "doc" {
+            // Documentation, evidence and scratch folders never speed up a build.
+            if top && !cargo_output(&src.join(&name), &name.to_string_lossy()).await {
                 continue;
             }
             let rel = if top {

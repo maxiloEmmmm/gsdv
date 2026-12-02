@@ -84,9 +84,12 @@ impl NativePane {
         notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
         busy_frame: usize,
     ) -> Option<(u16, u16)> {
-        self.rect = rect;
         self.close = TuiRect::default();
+        // Without an agent there is no terminal: an old rect would swallow clicks on the
+        // worker rows painted in the same area (every K row below the first).
+        self.rect = TuiRect::default();
         let (id, kind) = self.target.as_ref()?;
+        self.rect = rect;
         if header.is_empty() || rect.is_empty() {
             self.rect = TuiRect::default();
             self.terminal = Default::default();

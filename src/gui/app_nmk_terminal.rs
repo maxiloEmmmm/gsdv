@@ -83,6 +83,47 @@ impl GsdvGuiApp {
             .is_some_and(|node| node.host.as_ref().is_none_or(|h| !h.has_exited()))
     }
 
+    /// Adopt the provider read from a legacy Codex session's rollout: record it with the
+    /// session and say so when it differs from the configuration.
+    /// Example: k3's thread was created on example-provider, nothing configured -> journal + toast.
+    pub(in crate::gui::app) fn nmk_session_provider(
+        &mut self,
+        path: &Path,
+        id: &str,
+        generation: u128,
+        found: &str,
+        configured: &str,
+    ) {
+        let Some(node) = self
+            .nmk_views
+            .get_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+            .filter(|node| node.generation == generation)
+        else {
+            return;
+        };
+        node.provider = found.to_owned();
+        let kind = node.kind;
+        if let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.path == path) {
+            ws.nmk.record_session_provider(id, kind, found);
+            self.mark_workspace_store_dirty();
+        }
+        // "openai" is Codex's own name for its default provider.
+        if found == configured || (configured.is_empty() && found == "openai") {
+            return;
+        }
+        crate::gui::nmk_journal::record(
+            path,
+            "session_provider",
+            serde_json::json!({"agent": id, "session_provider": found,
+                "configured": configured, "source": "rollout"}),
+        );
+        self.push_toast(
+            super::session_provider_notice(id, found, configured),
+            theme::warning(),
+        );
+    }
+
     /// Revoke a capability before its host is dropped. Example: an old hook cannot bind a restarted node.
     pub(in crate::gui::app) fn stop_nmk_node(&mut self, index: usize, id: &str) {
         if let Some(view) = self
@@ -266,10 +307,21 @@ impl GsdvGuiApp {
             node.delivery
                 .unavailable("Claude did not publish a session inbox".into());
         }
-        if let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.path == path)
-            && ws.nmk.session(id, kind) != Some(session_id)
-        {
-            ws.nmk.set_session(id, kind, session_id.to_owned());
+        let provider = node.provider.clone();
+        let mut dirty = false;
+        if let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.path == path) {
+            if ws.nmk.session(id, kind) != Some(session_id) {
+                ws.nmk.set_session(id, kind, session_id.to_owned());
+                dirty = true;
+            }
+            // The session runs on the provider this generation was launched with; a later
+            // resume uses it even if the configuration changed meanwhile.
+            if ws.nmk.session_provider(id, kind) != Some(provider.as_str()) {
+                ws.nmk.record_session_provider(id, kind, &provider);
+                dirty = true;
+            }
+        }
+        if dirty {
             self.mark_workspace_store_dirty();
         }
         // Held mail (the recovery summary, a first assignment) can go out now.

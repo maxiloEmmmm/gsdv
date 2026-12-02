@@ -1,7 +1,10 @@
 #!/bin/sh
 # Exercise the NMK agent protocol end to end in the terminal UI on a private tmux server
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
-# worktree merge queue and cap, repeat breaker, process cleanup, user pause and the disk guard.
+# worktree merge queue and cap, repeat breaker, process cleanup, user pause and the disk guard,
+# halt keeping its caller until the turn ends, every resume restarting open work, the offline N
+# catch-up digest, session providers, cargo-only cache seeding, legacy-tree base migration and
+# keeping a tree while its result is ruled on.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -43,6 +46,17 @@ end
 def identity(id)
   path = File.join(@log, Digest::SHA256.hexdigest(id) + '.json')
   until_true("provider #{id} did not start") { JSON.parse(File.read(path)) if File.size?(path) }
+end
+
+# Fixture file prefix of an agent. Example: prefix('m1') + '.run'.
+def prefix(id)
+  File.join(@log, Digest::SHA256.hexdigest(id))
+end
+
+# Journal rows of this workspace. Example: journal.select { |row| row['ev'] == 'stop' }.
+def journal
+  path = File.join(@nmk_dir, 'events.jsonl')
+  File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
 end
 
 # Digests an agent received, one per provider handoff.
@@ -151,6 +165,11 @@ begin
   FileUtils.mkdir_p([@workspace + '/target/debug/deps', @workspace + '/target/doc'])
   File.write(@workspace + '/target/debug/deps/libwarm.rlib', 'warm')
   File.write(@workspace + '/target/doc/index.html', 'doc')
+  # Cargo's own tag is seeded; what Ks left in target/ (evidence, a nested CARGO_TARGET_DIR) is not.
+  File.write(@workspace + '/target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55')
+  FileUtils.mkdir_p([@workspace + '/target/c17-evidence.abc', @workspace + '/target/c47-k12-cargo/debug/.fingerprint'])
+  File.write(@workspace + '/target/c17-evidence.abc/shot.png', 'png')
+  File.write(@workspace + '/target/c47-k12-cargo/CACHEDIR.TAG', 'tag')
   @warm_mtime = Time.at(1_700_000_000)
   File.utime(@warm_mtime, @warm_mtime, @workspace + '/target/debug/deps/libwarm.rlib')
   # A <triple>/<profile> tree is seeded too; an unreadable folder costs only itself.
@@ -174,8 +193,10 @@ begin
     File.write(File.join(@log, thread + '.pending'), (old + [{id: 'user', input: [{type: 'text', text: 'my own note'}]}]).to_json)
   end
   # c0 was accepted long ago: the restart summary and the first ledger delta leave it out.
-  accepted = {source_n: leaf, manager: 'm1', kind: 'development', text: 'Old accepted work', workers: [],
-              results: {}, reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
+  # k1's result on it was merged by a gsdv that did not yet advance the tree's base.
+  accepted = {source_n: leaf, manager: 'm1', kind: 'development', text: 'Old accepted work', workers: ['k1'],
+              results: {k1: 'old'}, merges: {k1: {merged: {files: ['legacy.txt']}}},
+              reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
   nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy'}},
          changes: {c0: accepted,
                    c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
@@ -185,12 +206,17 @@ begin
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', agent_model_provider: 'fixtureprov',
                                     nmk: nmk}]}.to_json)
+  # k1's thread predates recorded providers; its Codex rollout says it was created on archived-provider.
+  rollout = File.join(tmp, 'home', '.codex', 'sessions', '2026', '11', '30')
+  FileUtils.mkdir_p(rollout)
+  File.write(File.join(rollout, "rollout-2026-11-30T01-00-00-#{k1_thread}.jsonl"),
+             {type: 'session_meta', payload: {id: k1_thread, model_provider: 'archived-provider'}}.to_json + "\n")
   @free = File.join(tmp, 'free-mb')
   File.write(@free, '100000')
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1000', "GSDV_NMK_FAKE_FREE_FILE=#{@free}",
-         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3']
+         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3', 'GSDV_NMK_EVICT_IDLE_SECS=1']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('Workflow')
@@ -222,11 +248,19 @@ begin
   abort "k1 TMPDIR #{k1['TMPDIR']}" unless k1['TMPDIR'] == File.join(@nmk_dir, 'tmp', 'k1') && File.directory?(k1['TMPDIR'])
   abort "m1 got a K TMPDIR: #{m1['TMPDIR']}" if m1['TMPDIR'].to_s.start_with?(@nmk_dir)
   abort "k1 process marker #{k1['GSDV_NMK_PROC']}" unless k1['GSDV_NMK_PROC'].to_s.include?('/k1/')
-  # Codex sessions carry the workspace's provider and run no global hooks.
-  [m1, k1].each do |agent|
+  # Codex sessions carry the workspace's provider and run no global hooks; a saved session
+  # resumes on the provider it was created on (k1: read from its rollout), recorded and reported.
+  { m1 => 'fixtureprov', k1 => 'archived-provider' }.each do |agent, provider|
     argv = JSON.parse(agent.fetch('argv'))
-    abort "provider missing: #{argv}" unless argv.include?('model_provider="fixtureprov"')
+    abort "provider #{provider} missing: #{argv}" unless argv.include?("model_provider=\"#{provider}\"")
     abort "hooks not disabled: #{argv}" unless argv.include?('features.hooks=false')
+  end
+  until_true('session providers not recorded') do
+    registry.dig('session_providers', 'm1', 'codex') == 'fixtureprov' &&
+      registry.dig('session_providers', 'k1', 'codex') == 'archived-provider'
+  end
+  until_true('k1 provider mismatch not journaled') do
+    journal.any? { |row| row['ev'] == 'session_provider' && row['agent'] == 'k1' && row['session_provider'] == 'archived-provider' }
   end
   puts 'PASS restart: one recovery summary per agent in a private worktree, backlog dropped, user input kept'
 
@@ -273,6 +307,9 @@ begin
   ios = File.join(build, 'x86_64-apple-ios', 'debug', 'deps', 'libios.rlib')
   abort "triple tree not seeded: #{ios}" unless File.file?(ios) && File.mtime(ios) == @warm_mtime
   abort 'unreadable folder was not skipped' if File.exist?(File.join(build, 'debug', 'locked', 'secret'))
+  abort 'CACHEDIR.TAG not seeded' unless File.file?(File.join(build, 'CACHEDIR.TAG'))
+  %w[c17-evidence.abc c47-k12-cargo].each { |junk| abort "#{junk} was cloned into the build cache" if File.exist?(File.join(build, junk)) }
+  until_true('k2 session provider not recorded') { registry.dig('session_providers', 'k2', 'codex') == 'fixtureprov' }
   # The cold part is visible to the K and in M's next digest (CC), not only in a log.
   received('k2', 'build cache for k2 seeded from target/ without: debug/locked')
   received('k2', 'Implement feature A')
@@ -288,11 +325,19 @@ begin
   # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 
-  # 5. Deterministic review: k1 alone with complete evidence -> straight to N; M is not woken.
+  # 5. Legacy tree: k1's tree still diffs from its snapshot although its c0 commit was merged
+  # before the upgrade. Its next result must not re-send (and conflict on) legacy.txt.
+  File.write(File.join(k1_tree, 'legacy.txt'), "legacy\n")
+  git(k1_tree, 'add', 'legacy.txt')
+  git(k1_tree, 'commit', '-q', '-m', 'c0 plan 0 by k1')
+  File.write(File.join(@workspace, 'legacy.txt'), "legacy\n")
+  # Deterministic review: k1 alone with complete evidence -> straight to N; M is not woken.
   quiet('m1') do
     cli(k1, 'result', 'c1', 'Legacy done', '--plan', '0', '--evidence', "- [x] unit tests\n- [x] smoke")
     received(leaf, 'delivery c1 round 1')
   end
+  status = registry.dig('changes', 'c1', 'merges', 'k1')
+  abort "legacy tree re-sent merged work: #{status}" unless status == 'empty' || (status.is_a?(Hash) && !status.dig('merged', 'files').include?('legacy.txt'))
   # 6. Return goes back to the same K with the user's words; M is not woken.
   quiet('m1') do
     cli(n, 'return', 'c1', '1', 'Please also handle the empty state.')
@@ -384,6 +429,23 @@ begin
   received(leaf, "delivery #{c6} round 1")
   puts 'PASS two results of one K both merge cleanly'
 
+  # 12b. k3's c6 result waits for the user's verdict: its tree stays although k4 is queued and
+  # k3 idles past GSDV_NMK_EVICT_IDLE_SECS. A return goes back to k3 in place (no queue, no restart).
+  sleep 2.5
+  abort 'k3 tree evicted while its review is pending' unless File.directory?(k3_tree)
+  abort 'k4 started before the verdict on c6' if File.exist?(prefix('k4') + '.json')
+  k3_token = identity('k3').fetch('GSDV_NMK_TOKEN')
+  cli(n, 'return', c6, '1', 'Also add d.txt')
+  received('k3', "Their feedback, verbatim:\nAlso add d.txt")
+  abort 'k3 was restarted or moved by the return' unless identity('k3')['GSDV_NMK_TOKEN'] == k3_token &&
+    registry.dig('worktrees', 'k3', 'path') == k3_tree
+  abort 'k4 took the slot of the returned K' if File.exist?(prefix('k4') + '.json')
+  File.write(File.join(k3_tree, 'd.txt'), "d\n")
+  cli(k3, 'result', c6, 'd.txt added', '--plan', '1', '--evidence', '- [x] d.txt')
+  received(leaf, "delivery #{c6} round 2")
+  cli(n, 'accept', c6, '2')
+  puts 'PASS a K keeps its tree while its result is ruled on; a return reuses it in place'
+
   # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
   # starts in the freed slot; k5 and k6 follow one by one.
   k4 = identity('k4')
@@ -403,9 +465,14 @@ begin
   puts 'PASS queued Ks start in order as slots free; evicted K loses its tree, TMPDIR and runners'
 
   # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
-  # processes an agent detached (M here).
+  # processes an agent detached (M here). k6 holds open work: every resume restarts it, and
+  # M's summary names it as resumed.
+  c7 = cli(n, 'submit', 'development', 'Feature D').fetch('change_id')
+  cli(m1, 'dispatch', c7, 'Feature D work', '--plan', '0', '--to', 'k6')
+  received('k6', 'Feature D work')
   m1_child = detached_child('m1')
   old_token = m1.fetch('GSDV_NMK_TOKEN')
+  k6_token = identity('k6').fetch('GSDV_NMK_TOKEN')
   node_menu('Keyboard', 'Pause workspace')
   until_true('user pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'user' }
   until_true("m1's detached runner survived the pause", 10) { !alive?(m1_child) }
@@ -413,8 +480,62 @@ begin
   node_menu('Keyboard', 'Resume workspace')
   until_true('resume not recorded') { registry['environment_pause'].nil? }
   m1 = until_true('m1 did not restart after resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
-  until_true('no recovery summary after resume') { digests('m1').count { |d| d.include?('[NMK recovery for m1]') } == 2 }
-  puts 'PASS user pause and resume from the node menu; pause stops detached runners'
+  summary = until_true('no recovery summary after resume') do
+    found = digests('m1').select { |d| d.include?('[NMK recovery for m1]') }
+    found.last if found.size == 2
+  end
+  abort "m1 summary does not name k6 as resumed: #{summary}" unless summary.match?(/gsdv resumes these workers[^\n]*k6/)
+  k6 = until_true('k6 did not restart after the first resume') { identity('k6').then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
+  received('k6', '[NMK recovery for k6]')
+  puts 'PASS user pause and resume from the node menu; pause stops detached runners; open work resumes'
+
+  # 14b. M halts from inside its own turn: the command result reaches it, the others stop now,
+  # M stops when its turn ends. After the user resumes (second resume in this process), M is
+  # told the pause is over and not to halt again, and k6 restarts once more.
+  k6_token = k6.fetch('GSDV_NMK_TOKEN')
+  File.write(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
+  ran = until_true('halt result never reached m1') { JSON.parse(File.read(prefix('m1') + '.ran')) if File.exist?(prefix('m1') + '.ran') }
+  abort "halt failed inside m1's turn: #{ran}" unless ran['status'] == 0 && JSON.parse(ran['out'])['environment_paused']
+  until_true('halt pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'm1' }
+  rejected(k6, 'Unknown live agent', 'show')
+  until_true('m1 kept running after its halt turn') do
+    Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'show')[1].include?('Unknown live agent')
+  end
+  rows = journal
+  halted = rows.rindex { |row| row['ev'] == 'cmd' && row['agent'] == 'm1' && row.dig('command', 'op') == 'halt' }
+  stopped = rows.rindex { |row| row['ev'] == 'stop' && row['agent'] == 'm1' }
+  abort 'm1 was stopped before its halt returned' unless halted && stopped && stopped > halted
+  old_token = m1.fetch('GSDV_NMK_TOKEN')
+  node_menu('Keyboard', 'Resume workspace')
+  m1 = until_true('m1 did not restart after the second resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
+  summary = received('m1', 'by m1 (reason: Simulated disk full)')
+  abort "m1 summary lacks the do-not-halt note: #{summary}" unless summary.include?('do not run `halt` again')
+  k6 = until_true('k6 did not restart after the second resume') { identity('k6').then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
+  received('k6', 'by m1 (reason: Simulated disk full)')
+  until_true('resume note kept after everyone was told') { registry['resume_note'].nil? }
+  puts 'PASS halt returns to its caller before it stops; every resume restarts open work with the pause explained'
+
+  # 14c. N is offline (the pause stopped it) when M escalates a question and k6 delivers:
+  # opening N gives one digest with both, and opening it again later repeats nothing.
+  ask = cli(m1, 'escalate', c7, 'Which accent color?')
+  cli(k6, 'result', c7, 'Feature D done', '--plan', '0', '--evidence', '- [x] feature D')
+  until_true('c7 did not reach review') { registry.dig('changes', c7, 'reviews', 0, 'status') == 'pending' }
+  node_menu('Keyboard', 'Start agent')
+  n = identity(leaf)
+  digest = received(leaf, "delivery #{c7} round 1")
+  abort "catch-up digest lacks the question: #{digest}" unless digest.include?("decision #{ask.fetch('decision_id')}") && digest.include?('Which accent color?')
+  old_token = m1.fetch('GSDV_NMK_TOKEN')
+  node_menu('Keyboard', 'Pause workspace')
+  until_true('pause not recorded') { registry.dig('environment_pause', 'reported_by') == 'user' }
+  node_menu('Keyboard', 'Resume workspace')
+  until_true('resume not recorded') { registry['environment_pause'].nil? }
+  m1 = until_true('m1 did not restart after the third resume') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
+  old_n = n.fetch('GSDV_NMK_TOKEN')
+  node_menu('Keyboard', 'Start agent')
+  n = until_true('N did not restart') { identity(leaf).then { |id| id if id['GSDV_NMK_TOKEN'] != old_n } }
+  sleep 2.5
+  abort 'catch-up digest repeated' unless digests(leaf).count { |d| d.include?("delivery #{c7} round 1") } == 1
+  puts 'PASS an N opened after missing a delivery and a question gets them once'
 
   # 15. Disk guard: free space under the floor pauses the workspace and refuses commands.
   File.write(@free, '10')
@@ -426,7 +547,7 @@ begin
   # 16. Timestamped journal and the log file next to the store.
   journal = File.join(@nmk_dir, 'events.jsonl')
   wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
-              worktree_removed merge reaped breaker pause resume]
+              worktree_removed merge reaped breaker pause resume session_provider]
   events = until_true("journal incomplete: #{journal}") do
     rows = File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : []
     rows if (wanted - rows.map { |row| row['ev'] }).empty?

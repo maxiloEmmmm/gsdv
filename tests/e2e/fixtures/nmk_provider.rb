@@ -115,6 +115,21 @@ else
         Process.wait(pid)
         File.rename(prefix + '.child.new', prefix + '.child')
       end
+      # A test drops <prefix>.run holding a JSON argv to make this agent run
+      # `gsdv nmk ARGV...` inside one turn (Working ... Ready), as its own child with its
+      # environment, and record what the command returned in <prefix>.ran.
+      run = prefix + '.run'
+      if File.exist?(run)
+        args = JSON.parse(File.read(run))
+        File.delete(run)
+        print "\e]0;Working\a"
+        sleep 0.4
+        out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *args)
+        File.write(prefix + '.ran.new', {status: status.exitstatus, out: out, err: err}.to_json)
+        File.rename(prefix + '.ran.new', prefix + '.ran')
+        sleep 0.4
+        print "\e]0;Ready\a"
+      end
       storm = prefix + '.storm'
       if File.exist?(storm)
         turns = File.read(storm).to_i

@@ -9,6 +9,17 @@ use crate::gui::nmk_worktree::SeedReport;
 use crate::gui::{nmk_journal, nmk_procs, nmk_scheduler, nmk_worktree};
 use serde_json::json;
 
+/// Idle time before a running K's tree may be taken for a queued K, e.g.
+/// `GSDV_NMK_EVICT_IDLE_SECS=30` -> 30 s (default 120).
+fn evict_idle() -> Duration {
+    Duration::from_secs(
+        std::env::var("GSDV_NMK_EVICT_IDLE_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(120),
+    )
+}
+
 /// Outcome of preparing a worktree: repository root, the tree and how its build cache was
 /// seeded, or `None` outside git.
 pub(super) type WorktreeReady = Result<Option<(PathBuf, NmkWorktree, SeedReport)>, String>;
@@ -99,23 +110,42 @@ impl GsdvGuiApp {
         workspace.nmk.worktrees.len() + pending
     }
 
-    /// An installed tree whose K has nothing left to lose, e.g. k2 delivered and idle -> k2.
+    /// An installed tree whose K has nothing left to lose: no open work, no merge, no result
+    /// that M or N is still ruling on (it may come back to the same K), and, when running,
+    /// idle for at least `GSDV_NMK_EVICT_IDLE_SECS`. A K that is not running goes first, then
+    /// the one idle longest. Example: k2 accepted and idle 5 min, k3 awaiting review -> k2.
     fn nmk_worktree_victim(&self, index: usize, worker: &str) -> Option<String> {
         let state = &self.workspaces[index].nmk;
         let view = self.nmk_views.get(&self.workspaces[index].path);
+        let min_idle = evict_idle();
         state
             .worktrees
             .keys()
-            .find(|id| {
+            .filter(|id| {
                 *id != worker
                     && nmk_scheduler::worker_free(state, id)
+                    && !nmk_scheduler::awaiting_verdict(state, id)
                     && !state.merge_queue.iter().any(|job| job.worker == **id)
-                    && view.is_none_or(|view| {
-                        !view.worktree_pending.contains(*id)
-                            && view.live.get(*id).is_none_or(|live| !live.busy)
-                    })
+                    && view.is_none_or(|view| !view.worktree_pending.contains(*id))
             })
-            .cloned()
+            .filter_map(|id| {
+                // None = not running: nothing to interrupt. Otherwise how long it has idled.
+                let idle = match view.and_then(|view| view.live.get(id)) {
+                    None => None,
+                    Some(live) if live.busy => return None,
+                    Some(_) => {
+                        let since = view.and_then(|view| view.idle_since.get(id))?;
+                        let idle = since.elapsed();
+                        if idle < min_idle {
+                            return None;
+                        }
+                        Some(idle)
+                    }
+                };
+                Some((idle, id))
+            })
+            .max_by_key(|(idle, _)| idle.map_or(Duration::MAX, |idle| idle))
+            .map(|(_, id)| id.clone())
     }
 
     /// Create or reset `worker`'s tree in the background; the K starts when it is ready.
@@ -329,6 +359,19 @@ impl GsdvGuiApp {
             return;
         };
         let tree = state.worktrees[&job.worker].clone();
+        // Changes of this K already in the shared checkout, to migrate a tree whose base
+        // predates the base-advancing fix (it would conflict on its own earlier merge).
+        let merged: Vec<String> = state
+            .changes
+            .iter()
+            .filter(|(_, change)| {
+                matches!(
+                    change.merges.get(&job.worker),
+                    Some(NmkMergeStatus::Merged { .. } | NmkMergeStatus::Empty)
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
             return;
         };
@@ -340,7 +383,7 @@ impl GsdvGuiApp {
                 let repo = nmk_worktree::repo_root(&path)
                     .await
                     .unwrap_or_else(|| path.clone());
-                let (status, tree) = nmk_worktree::merge(&repo, &tree, &message).await?;
+                let (status, tree) = nmk_worktree::merge(&repo, &tree, &message, &merged).await?;
                 if matches!(status, NmkMergeStatus::Conflict { .. }) {
                     // Hand the K a tree that already contains the latest shared state.
                     let snapshot = nmk_worktree::snapshot(&repo, &dir).await?;

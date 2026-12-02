@@ -62,6 +62,8 @@ pub(crate) enum NmkCanvasAction {
     Toggle(String),
     /// Create a manually managed scheduler.
     CreateManager,
+    /// Delete a scheduler that has no changes or workers, e.g. an M2 created by mistake.
+    DeleteManager(String),
     /// Route a requirement to a scheduler.
     AssignManager {
         /// Requirement ID.
