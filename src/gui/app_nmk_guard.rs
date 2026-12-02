@@ -87,7 +87,7 @@ impl GsdvGuiApp {
                     free / (1024 * 1024),
                     floor / (1024 * 1024)
                 );
-                self.pause_nmk_environment(index, &manager, "disk guard", &reason);
+                self.pause_nmk_environment(index, &manager, "disk guard", &reason, None);
                 self.push_toast(reason, theme::danger());
             }
         }
@@ -104,6 +104,8 @@ impl GsdvGuiApp {
                 self.nmk_grant_front(index, "desktop");
             }
             self.nmk_check_desktop_lease(index);
+            // A halting agent whose provider never reported the turn end stops at its deadline.
+            self.nmk_finish_halt(index, None);
             self.nmk_park_idle(index);
             // Catch-all for Ks queued on the worktree cap: a K can become free without a
             // merge (review verdict, reassignment), which frees its slot only here.

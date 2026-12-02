@@ -105,6 +105,11 @@ impl Mailbox {
             .collect()
     }
 
+    /// Whether an entry with this hash is already waiting, e.g. a queued delivery -> true.
+    pub(crate) fn contains(&self, hash: u64) -> bool {
+        self.pending.iter().any(|entry| entry.hash == hash)
+    }
+
     /// Check for waiting work, e.g. an empty inbox -> false.
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()

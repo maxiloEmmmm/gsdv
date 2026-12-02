@@ -51,8 +51,12 @@ pub(super) struct WorkspaceNodes {
     pub(super) desktop_frozen: bool,
     /// Current desktop holder's grant, its start and whether the lease warning went out.
     pub(super) desktop_lease: Option<(String, Instant, bool)>,
-    /// Workers with open work were resumed after this gsdv process opened the workspace.
-    resumed: bool,
+    /// Workers with open work were resumed since the workspace last stopped every agent
+    /// (gsdv start, workspace pause, settings change); reset by each of those.
+    pub(super) resumed: bool,
+    /// The agent that paused the workspace with `halt`, kept until its turn ends or the
+    /// deadline passes so its command result is recorded, e.g. ("m1", now + 60 s).
+    pub(super) halting: Option<(String, Instant)>,
 }
 
 impl WorkspaceNodes {
@@ -76,6 +80,9 @@ pub(super) struct LiveNode {
     pub(super) generation: u128,
     /// Provider for this instance's transcript.
     kind: AgentKind,
+    /// Model provider this generation was launched on ("" = the CLI default), recorded with
+    /// the session it registers, e.g. "example-provider".
+    pub(super) provider: String,
     /// Whether the native provider is processing a turn.
     pub(super) busy: bool,
     /// The provider published its session, so digests can be handed over.
@@ -123,6 +130,8 @@ impl GsdvGuiApp {
         // Invalidate old capabilities and pending launches before issuing any recovery turns.
         view.live.clear();
         view.statuses.clear();
+        // Every agent stopped, so the Ks with open work are resumed again.
+        view.resumed = false;
         if index == self.active_workspace() {
             self.enter_nmk_workspace();
             if let Some(id) = selected_n {
@@ -168,29 +177,34 @@ impl GsdvGuiApp {
                 self.push_toast(format!("{manager}: {error}"), Color32::RED);
             }
         }
-        // Resume Ks with open, unblocked work once per gsdv process; each gets one recovery
-        // summary (queued by start_nmk_node) instead of a replay of its old messages.
+        // Resume Ks with open, unblocked work after every full stop (gsdv start, workspace
+        // pause, settings change), not on every visit; each gets one recovery summary
+        // (queued by start_nmk_node) instead of a replay of its old messages. M's summary
+        // lists the same verdicts.
         let path = self.workspaces[index].path.clone();
         let view = self.nmk_views.entry(path).or_default();
-        if std::mem::replace(&mut view.resumed, true) {
+        if !std::mem::replace(&mut view.resumed, true) {
+            self.nmk_resume_workers(index);
+        }
+    }
+
+    /// Start every K that holds open work gsdv may resume and is not running; idempotent.
+    /// Runs after a full stop and whenever M restarts, so M's recovery summary ("gsdv
+    /// resumes k3, k7") is what happens. Example: second resume in one process -> k3 starts.
+    fn nmk_resume_workers(&mut self, index: usize) {
+        let state = &self.workspaces[index].nmk;
+        if state.environment_pause.is_some() || *self.workspace_store_paused.borrow() {
             return;
         }
-        let state = &self.workspaces[index].nmk;
-        let workers: Vec<String> = state
-            .workers
-            .iter()
-            .filter(|(id, k)| {
-                !k.parked
-                    && !state.unhealthy.contains_key(*id)
-                    && !state.agent_config(id).stopped
-                    && state.changes.values().any(|change| {
-                        change.worker_has_open_assignment(id)
-                            && state.blocking_change(change, id).is_none()
-                    })
-            })
-            .map(|(id, _)| id.clone())
+        let workers: Vec<String> = crate::gui::nmk_scheduler::workers_with_open_work(state)
+            .into_iter()
+            .filter(|id| crate::gui::nmk_scheduler::resume_blocker(state, id).is_none())
+            .map(str::to_owned)
             .collect();
         for worker in workers {
+            if self.nmk_host_running(index, &worker) {
+                continue;
+            }
             // Work in flight before the restart gets a private tree too (never the shared
             // checkout); the K starts once it is ready or a slot frees up.
             if self.nmk_prepare_worktree(index, &worker, None) {
@@ -367,6 +381,7 @@ impl GsdvGuiApp {
                 .nmk
                 .create_manager("")
                 .map(|_| self.mark_nmk_topology_dirty(index)),
+            NmkCanvasAction::DeleteManager(id) => self.delete_nmk_manager(index, &id),
             NmkCanvasAction::AssignManager {
                 requirement,
                 manager,
@@ -388,6 +403,31 @@ impl GsdvGuiApp {
             self.push_toast(error, Color32::RED);
         }
         self.mark_render_dirty();
+    }
+
+    /// Remove an unused scheduler and its process, e.g. an M2 created by a stray click.
+    fn delete_nmk_manager(&mut self, index: usize, id: &str) -> Result<(), String> {
+        if let Some(reason) = self.workspaces[index].nmk.manager_undeletable(id) {
+            return Err(reason.into());
+        }
+        self.stop_nmk_node(index, id);
+        self.nmk_reap(index, Some(id));
+        self.workspaces[index].nmk.delete_manager(id)?;
+        let path = self.workspaces[index].path.clone();
+        if let Some(view) = self.nmk_views.get_mut(&path) {
+            view.statuses.remove(id);
+            view.mailboxes.remove(id);
+            view.digest_lines.remove(id);
+            if view.active_manager.as_deref() == Some(id) {
+                view.active_manager = None;
+            }
+            if view.selected.as_deref() == Some(id) {
+                view.selected = None;
+            }
+        }
+        crate::gui::nmk_journal::record(&path, "manager_deleted", serde_json::json!({"agent": id}));
+        self.mark_nmk_topology_dirty(index);
+        Ok(())
     }
 
     /// Open the shared settings, e.g. from an individual Codex node's provider menu.
@@ -495,32 +535,21 @@ impl GsdvGuiApp {
             "m" => include_str!("../../assets/skills/gsdv-wf-view/m.md"),
             _ => include_str!("../../assets/skills/gsdv-wf-view/k.md"),
         };
-        let mut role_prompt = format!(
+        let role_prompt = format!(
             "Your gsdv NMK role is {role}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{role_rules}",
             include_str!("../../assets/skills/gsdv-wf-view/SKILL.md")
         );
-        // An offline N can already own unanswered questions. Supply context on startup without
-        // synthesizing a user turn or waking an unopened requirement.
-        if role == "n" {
-            for (decision_id, decision) in &ws.nmk.decisions {
-                if decision.source_n == id && ws.nmk.decision_pending(decision) {
-                    role_prompt.push_str(&format!(
-                        "\nPending user decision {decision_id} for {}: {}",
-                        decision.change_id, decision.question
-                    ));
-                }
-            }
-            for (change_id, change) in &ws.nmk.changes {
-                if change.source_n == id
-                    && let Some(review) = change.pending_review()
-                {
-                    role_prompt.push_str(&format!(
-                        "\nAwaiting human acceptance of {change_id}, round {}: {}",
-                        review.round, review.summary
-                    ));
-                }
-            }
-        }
+        // An N opened by the user gets what it missed while offline (reviews, questions) as
+        // the same events it would have received online, so each arrives once: entries
+        // already delivered or still queued are left out. They form its first digest.
+        let backlog = if role == "n" {
+            crate::gui::nmk_digest::requirement_backlog(&ws.nmk, id)
+                .into_iter()
+                .filter(|entry| !ws.nmk.was_delivered(id, entry.hash))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
         let config = ws.nmk.agent_config(id);
         metadata.name = scope.to_owned();
@@ -530,10 +559,38 @@ impl GsdvGuiApp {
         metadata.agent_model = Some(ws.nmk.agent_model(id, kind).to_owned());
         // Codex: node override > NMK setting > workspace/launch provider. Claude has no NMK
         // override; it uses the workspace's Claude provider profile like the main Agent.
-        metadata.agent_model_provider = match kind {
+        let configured = match kind {
             AgentKind::Codex => ws.nmk.agent_codex_model_provider(id, inherited.as_deref()),
             AgentKind::Claude => inherited,
-        };
+        }
+        .unwrap_or_default();
+        // A saved session continues on the provider it was created on; a new one follows the
+        // inheritance chain. "" stands for the CLI's default provider.
+        let recorded = metadata
+            .session_id
+            .as_ref()
+            .and_then(|_| ws.nmk.session_provider(id, kind))
+            .map(str::to_owned);
+        let provider = recorded.clone().unwrap_or_else(|| configured.clone());
+        let provider_warning =
+            recorded
+                .filter(|recorded| *recorded != configured)
+                .map(|recorded| {
+                    crate::gui::nmk_journal::record(
+                        &path,
+                        "session_provider",
+                        serde_json::json!({"agent": id, "session": metadata.session_id,
+                        "session_provider": recorded, "configured": configured}),
+                    );
+                    session_provider_notice(id, &recorded, &configured)
+                });
+        // A session saved before providers were recorded: the launch reads it from the
+        // Codex rollout and reports it back (NmkSessionProvider) before the PTY opens.
+        let probe_provider = kind == AgentKind::Codex
+            && metadata.session_id.is_some()
+            && ws.nmk.session_provider(id, kind).is_none();
+        metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
+        let metadata_provider = provider.clone();
         metadata.agent_effort = Some("high".into());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = config.work_dir.clone();
@@ -605,6 +662,8 @@ impl GsdvGuiApp {
         let network = self.network_settings.clone();
         let launch_id = id.clone();
         let launch_path = path.clone();
+        let probe_tx = self.app_event_tx.clone();
+        let probe_configured = configured.clone();
         let launch = self.background_runtime.spawn(async move {
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
@@ -613,6 +672,21 @@ impl GsdvGuiApp {
                     "Could not create TMPDIR {} for {launch_id}: {error}",
                     tmp.display()
                 );
+            }
+            if probe_provider
+                && let Some(session) = metadata.session_id.clone()
+                && let Some(found) =
+                    crate::gui::session_stream::codex_session_provider(&session).await
+            {
+                // Resume on the provider the thread was created on, named explicitly.
+                metadata.agent_model_provider = (!found.is_empty()).then(|| found.clone());
+                let _ = probe_tx.send(AppEvent::NmkSessionProvider(
+                    launch_path.clone(),
+                    launch_id.clone(),
+                    generation,
+                    found,
+                    probe_configured,
+                ));
             }
             if kind == AgentKind::Codex
                 && let Some(session) = metadata.session_id.as_deref()
@@ -662,6 +736,7 @@ impl GsdvGuiApp {
                 token,
                 generation,
                 kind,
+                provider,
                 busy: false,
                 registered: false,
                 show_calls: 0,
@@ -673,9 +748,11 @@ impl GsdvGuiApp {
         let mailbox = view.mailboxes.entry(id.clone()).or_default();
         // A fresh process never saw the in-flight batch of the previous one.
         mailbox.in_flight = false;
+        let mut told_resume = false;
         if let Some(summary) = recovery
             && (role == "m" || !mailbox.has_pending())
         {
+            told_resume = summary.contains(crate::gui::nmk_model::RESUME_MARK);
             mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(summary)]);
             if role == "m" {
                 // The summary already lists every open change; the next ledger delta starts
@@ -685,13 +762,42 @@ impl GsdvGuiApp {
                     crate::gui::nmk_digest::manager_lines(&ws.nmk, &id),
                 );
             }
+        } else if let Some(note) = ws
+            .nmk
+            .resume_note
+            .as_ref()
+            .filter(|note| role != "n" && note.pending.contains(&id))
+        {
+            // No summary this time (no open work, or mail is already waiting): the pause
+            // explanation still goes out once, ahead of that mail.
+            told_resume = true;
+            mailbox.requeue(vec![crate::gui::nmk_mailbox::MailEntry::recovery(format!(
+                "[NMK workspace resumed]\n{}",
+                note.text()
+            ))]);
+        }
+        for entry in backlog {
+            if !mailbox.contains(entry.hash) {
+                let _ = mailbox.push(entry, false);
+            }
         }
         crate::gui::nmk_journal::record(
             &path,
             "start",
             serde_json::json!({"agent": id, "provider": kind.to_string(),
-                "cwd": cwd_shown.display().to_string()}),
+                "model_provider": metadata_provider, "cwd": cwd_shown.display().to_string()}),
         );
+        if told_resume {
+            self.workspaces[index].nmk.forget_resume_note(&id);
+            self.mark_workspace_store_dirty();
+        }
+        if let Some(notice) = provider_warning {
+            self.push_toast(notice, theme::warning());
+        }
+        if role == "m" {
+            // M's summary just named the workers gsdv resumes; make it so.
+            self.nmk_resume_workers(index);
+        }
         self.nmk_publish_tick_watch();
         Ok(())
     }
@@ -729,4 +835,21 @@ impl GsdvGuiApp {
             }
         }
     }
+}
+
+/// Toast for a session resumed on the provider it was created on rather than the configured
+/// one, e.g. ("k3", "example-provider", "") -> "k3: resuming its session on example-provider … (configured: the CLI default)".
+fn session_provider_notice(id: &str, recorded: &str, configured: &str) -> String {
+    let shown = |name: &str| {
+        if name.is_empty() {
+            "the CLI default".to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+    format!(
+        "{id}: resuming its session on {}, the provider it was created on (configured: {})",
+        shown(recorded),
+        shown(configured)
+    )
 }

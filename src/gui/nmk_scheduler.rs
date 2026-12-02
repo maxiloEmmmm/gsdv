@@ -33,6 +33,65 @@ pub(crate) fn worker_free(state: &NmkState, worker: &str) -> bool {
             .any(|queue| queue.iter().any(|entry| entry.worker == worker))
 }
 
+/// Whether a worker's current-plan result is being ruled on by M or N (review pending, or
+/// every K of the plan reported and M decides: unchecked items, possibly a return to the same
+/// K). A result still waiting for sibling Ks is not: those may be queued behind this K's tree.
+/// Example: k9 delivered c75 alone with "- [ ] device run" and M has not acted -> true.
+pub(crate) fn awaiting_verdict(state: &NmkState, worker: &str) -> bool {
+    state.changes.values().any(|change| {
+        let current = change.current_workers();
+        !change.accepted()
+            && change.results.contains_key(worker)
+            && current.contains(&worker)
+            && (change.pending_review().is_some()
+                || current.iter().all(|k| change.results.contains_key(*k)))
+    })
+}
+
+/// Workers holding an unfinished assignment, e.g. ["k3", "k7"].
+pub(crate) fn workers_with_open_work(state: &NmkState) -> Vec<&str> {
+    state
+        .workers
+        .keys()
+        .filter(|id| {
+            state
+                .changes
+                .values()
+                .any(|change| change.worker_has_open_assignment(id))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Why gsdv does not resume a worker with open work after a restart or a workspace resume,
+/// or None when it does. The M recovery summary states the same verdict.
+/// Example: k7 stopped from its menu -> Some("stopped by the user").
+pub(crate) fn resume_blocker(state: &NmkState, worker: &str) -> Option<String> {
+    if state.workers.get(worker).is_some_and(|k| k.parked) {
+        return Some("parked".into());
+    }
+    if let Some(reason) = state.unhealthy.get(worker) {
+        return Some(format!("stopped by the repeat breaker ({reason})"));
+    }
+    if state.agent_config(worker).stopped {
+        return Some("stopped by the user".into());
+    }
+    let blockers: Vec<Option<&str>> = state
+        .changes
+        .values()
+        .filter(|change| change.worker_has_open_assignment(worker))
+        .map(|change| state.blocking_change(change, worker))
+        .collect();
+    if blockers.is_empty() {
+        return Some("no open assignment".into());
+    }
+    if blockers.iter().all(Option::is_some) {
+        let waiting: Vec<&str> = blockers.into_iter().flatten().collect();
+        return Some(format!("waiting for prerequisite {}", waiting.join(", ")));
+    }
+    None
+}
+
 /// Pick a K for `change_id`: last deliverer on the same leaf, else an idle K, else new.
 /// Example: c7 smoke on leaf L where k3 delivered c5 -> Existing("k3").
 pub(crate) fn pick_worker(state: &NmkState, manager: &str, change_id: &str) -> Pick {

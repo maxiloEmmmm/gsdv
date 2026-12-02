@@ -5,7 +5,7 @@
 //! forks, so a scan of the process table finds them even after they changed process
 //! group, session or parent (PPID 1). Live descendants of a marked process are taken
 //! too, which covers children started with a cleared environment (`env -i`).
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -90,9 +90,42 @@ pub(crate) async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec
         signal(proc.pid, Signal::Term);
     }
     tokio::time::sleep(GRACE).await;
-    // Rescan so a recycled PID that is no longer ours is never killed.
+    // Rescan so a recycled PID that is no longer ours is never killed. Only the processes
+    // signalled above (same PID and marker) and what they spawned meanwhile are killed: an
+    // agent generation started during the grace (pause, then resume within 1.5 s) is not ours.
     let second = scan_async().await;
-    for proc in select(&second, &prefixes, &keep) {
+    let signalled: BTreeMap<i32, Option<String>> = targets
+        .iter()
+        .map(|proc| (proc.pid, proc.marker.clone()))
+        .collect();
+    let parents: BTreeMap<i32, i32> = second.iter().map(|proc| (proc.pid, proc.ppid)).collect();
+    let ours = |proc: &Proc| {
+        if signalled
+            .get(&proc.pid)
+            .is_some_and(|marker| *marker == proc.marker)
+        {
+            return true;
+        }
+        // A descendant of a signalled process, e.g. a runner it forked during the grace.
+        let mut pid = proc.pid;
+        for _ in 0..64 {
+            let Some(&parent) = parents.get(&pid) else {
+                return false;
+            };
+            if parent <= 1 {
+                return false;
+            }
+            if signalled.contains_key(&parent) {
+                return true;
+            }
+            pid = parent;
+        }
+        false
+    };
+    for proc in select(&second, &prefixes, &keep)
+        .into_iter()
+        .filter(|proc| ours(proc))
+    {
         signal(proc.pid, Signal::Kill);
     }
     targets

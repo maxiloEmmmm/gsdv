@@ -765,6 +765,29 @@ async fn locate_session_file(agent_kind: AgentKind, session_id: &str) -> Option<
     .flatten()
 }
 
+/// Model provider a Codex thread was created on, from its rollout's `session_meta` line.
+///
+/// Example: a thread started with `-c model_provider="example-provider"` -> Some("example-provider"); unknown -> None.
+pub(crate) async fn codex_session_provider(session_id: &str) -> Option<String> {
+    use tokio::io::AsyncBufReadExt;
+    let path = locate_session_file(AgentKind::Codex, session_id).await?;
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut first = String::new();
+    tokio::io::BufReader::new(file)
+        .read_line(&mut first)
+        .await
+        .ok()?;
+    let meta: serde_json::Value = serde_json::from_str(&first).ok()?;
+    (meta.get("type")?.as_str()? == "session_meta")
+        .then(|| {
+            meta.get("payload")?
+                .get("model_provider")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .flatten()
+}
+
 /// Recursively finds a matching session JSONL within bounded provider directories.
 ///
 /// Example: depth 9 -> stop instead of scanning an unexpected tree forever.

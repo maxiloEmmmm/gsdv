@@ -1,7 +1,7 @@
 //! Text an agent receives: one digest per turn, a ledger delta for M, and restart summaries.
 use super::nmk_mailbox::MailEntry;
-use super::nmk_model::{NmkChange, NmkMergeStatus, NmkReviewStatus, NmkState};
-use super::nmk_scheduler::serial;
+use super::nmk_model::{NmkChange, NmkDecision, NmkMergeStatus, NmkReviewStatus, NmkState};
+use super::nmk_scheduler::{resume_blocker, serial, workers_with_open_work};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -102,8 +102,21 @@ pub(crate) fn digest(
     text
 }
 
-/// One summary replacing a manager's restart backlog: open (unaccepted) changes and open
-/// questions only, e.g. "c4 … · k2 working". The digest around it adds the closing tail.
+/// Opening of every recovery summary, e.g. after a gsdv restart or a workspace resume.
+const RECOVERY_INTRO: &str = "Your session was restarted (gsdv restart, workspace resume or settings change). Older queued messages were dropped; this summary replaces them.";
+
+/// The resumed-pause line for an agent the pause stopped, e.g. m1 after its own `halt`.
+fn resume_line(state: &NmkState, agent: &str) -> Option<String> {
+    state
+        .resume_note
+        .as_ref()
+        .filter(|note| note.pending.contains(agent))
+        .map(|note| note.text())
+}
+
+/// One summary replacing a manager's restart backlog: open (unaccepted) changes, open
+/// questions and what gsdv does with each K that holds open work, e.g. "k7 not resumed:
+/// stopped by the user". The digest around it adds the closing tail.
 pub(crate) fn manager_recovery(state: &NmkState, manager: &str) -> String {
     let lines = manager_lines(state, manager);
     let mut open: Vec<(&String, &String)> = lines
@@ -111,9 +124,10 @@ pub(crate) fn manager_recovery(state: &NmkState, manager: &str) -> String {
         .filter(|(id, _)| state.changes.get(*id).is_some_and(|c| !c.accepted()))
         .collect();
     open.sort_by_key(|(id, _)| serial(id));
-    let mut text = format!(
-        "[NMK recovery for {manager}]\ngsdv restarted. Older queued messages were dropped; this summary replaces them. Workers with open assignments are being resumed by gsdv.\n"
-    );
+    let mut text = format!("[NMK recovery for {manager}]\n{RECOVERY_INTRO}\n");
+    if let Some(line) = resume_line(state, manager) {
+        let _ = writeln!(text, "{line}");
+    }
     if open.is_empty() {
         text.push_str("No open changes.\n");
     }
@@ -128,6 +142,49 @@ pub(crate) fn manager_recovery(state: &NmkState, manager: &str) -> String {
         .collect();
     for question in questions {
         let _ = writeln!(text, "- open question {question}");
+    }
+    // The same verdict gsdv applies when it resumes workers, so this list matches reality.
+    let mut resumed = Vec::new();
+    let mut held = Vec::new();
+    for worker in workers_with_open_work(state) {
+        if state
+            .workers
+            .get(worker)
+            .is_none_or(|k| k.manager != manager)
+        {
+            continue;
+        }
+        match resume_blocker(state, worker) {
+            None => resumed.push(worker),
+            Some(reason) => held.push(format!("{worker} ({reason})")),
+        }
+    }
+    if let Some(pause) = &state.environment_pause {
+        let _ = writeln!(
+            text,
+            "The workspace is paused (reported by {}: {}). Nothing runs until the user resumes it; do not halt again.",
+            pause.reported_by,
+            pause.reason.lines().next().unwrap_or_default()
+        );
+    }
+    if !resumed.is_empty() {
+        let _ = writeln!(
+            text,
+            "{} these workers with their open assignments (each gets its own recovery summary; a K may first wait for a worktree slot): {}.",
+            if state.environment_pause.is_some() {
+                "When the user resumes the workspace, gsdv resumes"
+            } else {
+                "gsdv resumes"
+            },
+            resumed.join(", ")
+        );
+    }
+    if !held.is_empty() {
+        let _ = writeln!(
+            text,
+            "Not resumed, their open work is idle until you act (redispatch with --to another K, or the user restarts them): {}.",
+            held.join("; ")
+        );
     }
     text
 }
@@ -144,9 +201,11 @@ pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> 
         return None;
     }
     open.sort_by_key(|(id, _)| serial(id));
-    let mut text = format!(
-        "[NMK recovery for {worker}]\ngsdv restarted. Older queued messages were dropped. Continue these assignments from your saved progress:\n"
-    );
+    let mut text = format!("[NMK recovery for {worker}]\n{RECOVERY_INTRO}\n");
+    if let Some(line) = resume_line(state, worker) {
+        let _ = writeln!(text, "{line}");
+    }
+    text.push_str("Continue these assignments from your saved progress:\n");
     for (id, change) in open {
         let plan = change.plan_round();
         let instructions = change.instructions.get(worker).unwrap_or(&change.text);
@@ -164,4 +223,65 @@ pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> 
         );
     }
     Some(text)
+}
+
+/// The event N receives for a delivery, the same text online and in the catch-up digest so
+/// it is delivered once. Example: c4 round 1 from m1 -> "delivery c4 round 1 from m1 …".
+pub(crate) fn review_entry(change_id: &str, round: u64, from: &str, summary: &str) -> MailEntry {
+    MailEntry::new(
+        None,
+        format!(
+            "delivery {change_id} round {round} from {from}\n{summary}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`."
+        ),
+    )
+}
+
+/// The event N receives for an open question, shared by the online and catch-up paths.
+/// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …".
+pub(crate) fn decision_entry(id: &str, decision: &NmkDecision) -> MailEntry {
+    let from = decision.worker.as_deref().unwrap_or(&decision.manager);
+    MailEntry::new(
+        None,
+        format!(
+            "decision {id} about {} from {from}; reply_to={}\n{}\nAsk the user in this conversation, write the answer into the document, then run `gsdv nmk answer {id} TEXT`.",
+            decision.change_id,
+            decision.recipient(),
+            decision.question
+        ),
+    )
+}
+
+/// Everything a requirement still owes the user, as the events it would have received
+/// online: pending reviews and unanswered questions, oldest first.
+/// Example: N offline while c80 went to review -> [delivery c80 round 1 …].
+pub(crate) fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
+    let mut decisions: Vec<(&String, &NmkDecision)> = state
+        .decisions
+        .iter()
+        .filter(|(_, decision)| {
+            decision.source_n == requirement && state.decision_pending(decision)
+        })
+        .collect();
+    decisions.sort_by_key(|(id, _)| serial(id));
+    let mut entries: Vec<MailEntry> = decisions
+        .into_iter()
+        .map(|(id, decision)| decision_entry(id, decision))
+        .collect();
+    let mut reviews: Vec<(&String, &NmkChange)> = state
+        .changes
+        .iter()
+        .filter(|(_, change)| change.source_n == requirement)
+        .collect();
+    reviews.sort_by_key(|(id, _)| serial(id));
+    for (id, change) in reviews {
+        if let Some(review) = change.pending_review() {
+            entries.push(review_entry(
+                id,
+                review.round,
+                &change.manager,
+                &review.summary,
+            ));
+        }
+    }
+    entries
 }
