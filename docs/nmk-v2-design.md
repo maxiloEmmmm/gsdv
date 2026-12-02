@@ -6,7 +6,7 @@
 
 | 方向 | 现在 | v2 |
 |---|---|---|
-| 1 关键规则 | 写在 skill 里，靠 LLM 自觉；八轮狗粮反复违反 | gsdv 收口：文档写入、勾选、证据、跨 step 修复都只有一条 gsdv 命令通路，命令校验；做不到的事后审计 |
+| 1 关键规则 | 写在 skill 里，靠 LLM 自觉；八轮狗粮反复违反 | gsdv 收口：文档写入、勾选、证据、跨 step 修复都只有一条 gsdv 命令通路，命令校验；N 的决定类命令只在用户回合里、带用户原话；做不到的事后审计 |
 | 2 验收 | K 自报证据清单，N 常亲自复验 | step 文档写 case，K 在项目里实现 suite，gsdv 用项目 Makefile 标准入口跑，结果是唯一门槛与证据 |
 | 3 合并 | 快照提交链 + 补丁 + 集成 worktree + 两树写工作树；为它加了 strip_foreign、eol 修复、基线迁移 | 每个变更一条分支，gsdv 合并队列推进主干分支；验收前只在分支和试用树里 |
 | 4 派工 | M 只凭台账文字派工，gsdv 只给 smoke/research 做确定性派工 | development 仍由 M 派；gsdv 在 submit 时附 K 画像（做过的 step、改过的模块、在途冲突、上下文余量），M 决定 |
@@ -28,6 +28,7 @@
 | K 按租约协议用桌面 | `NOWAIT=1`、不 hold、同时持两个租约（I-33）；不申请就跑 GUI（I-34，含 N 自己复验） | I-33、I-34 |
 | 跨 step 缺陷由那个 step 修 | M 把 lpsjl1 的租约修复以 c86 名义派给 k1（I-40） | I-40 |
 | 证据不进仓库、N/M 不写共享目录 | 574 个证据文件进了 `acceptance/`（I-32）；N 写 `round-2/` 复验记录、M 写 `target/bundles/`（第五轮观察） | I-32、第五轮“观察” |
+| N 的命令源自用户意图 | n.md 只写“文档写好后再提交”，N 可以在 digest 触发的轮次里自行 submit、accept、answer，没有任何约束 | 现行 n.md「提交」「验收」两节 |
 
 一个已经证明有效的反例：第七轮把“development 只由 step 的 N 提交”做成 `submit` 的校验后，项目 N 的代交被拒，它自己改走正确路径。规则写进命令就不再依赖记忆。
 
@@ -48,7 +49,7 @@
   - 标题行的复选框和 ID 被改动（复选框只归 R2）；
   - 验证段（见 2.2）里出现代码块、项目 catalog 声明的 `suite_paths` 路径、`nmk-*` target 名；
   - step 没有验证段或没有 case 时，`submit development` 被拒（不在 `spec edit` 时拒，允许先写草稿）。
-- 写入：gsdv 把正文作为一次主干提交（`spec(marjie): <首行摘要>`）经合并队列推进（见 3.5），共享目录随之更新。文档的修订过程因此在 git 历史里，正文只剩结论。
+- 写入：gsdv 把正文作为一次主干提交（`spec(marjie): <首行摘要>`）经合并队列推进（见 3.2、3.6），共享目录随之更新。文档的修订过程因此在 git 历史里，正文只剩结论。
 - 审计：N 每次 busy→idle，gsdv 对 `gsdv-spec/` 做 `git status`。这一轮里出现、且不是 `spec` 命令写的改动：只有这个 N 忙 → 撤回到主干版本，给 N 一条“用 spec edit”并附它的 diff；同一窗口内用户也可能编辑（外部编辑器）→ 不撤回，在 N 标签上显示待确认横幅（保留 / 还原）。gsdv 内置编辑器的写入算用户写入。见灰色区域 G2。
 
 **R2 勾选归 gsdv。**
@@ -74,6 +75,15 @@
 - `result` 前置校验（3.4）：K 的分支必须已提交、只含自己的提交；新增文件命中 catalog 声明的 `evidence_globs`（如 `acceptance/**`）时拒绝。
 - 证据有了固定去处（2.6），K 没有理由再往仓库里放。
 - N、M、K 的 busy→idle 审计同 R1，范围扩到整个共享目录（K 在自己的 worktree 工作，但能按绝对路径写共享目录）：gsdv-spec 以外的新改动不撤回（可能是用户的），在该 agent 的下一条 digest 和 M 标签上点名。
+
+**R7 N 的命令源自用户。**
+- 范围：`submit`（三种）、`amend`、`accept`、`return`、`answer` 只能在**用户回合**里执行；N 可以建议，不能替用户按下。`notify` 是唯一由 N 自主发出的命令。`spec edit` 是否纳入见 G29。
+- 能机械化的部分：
+  - **回合来源**。gsdv 自己投递 digest，也自己转发用户在 N 终端里的输入，所以知道每一轮由谁开启。判据取 provider 记录里该 N 最近一条用户消息（Codex rollout 的用户消息事件；Claude 的 `UserPromptSubmit` hook 已带原文）：它以 `[NMK digest` 开头、或早于最近一次 digest 投递，就不是用户回合，命令被拒（“先向用户展示并等他的决定”）。这条直接封住“收到交付 digest 就自己 accept”。
+  - **引用原话**。上述命令必须带 `--quote '用户原话片段'`（至少 4 个字），gsdv 校验它是那条用户消息的子串；引用和命令一起记入台账事件 `cmd`，并在回复面板上显示“依据：<引用>”。N 编造意图就得引用一句与之无关的话，用户在面板上一眼可见。
+  - 读 transcript 是异步 IO，放在 socket 服务任务里做，结果（消息哈希、时间、是否 digest）附在请求上进入 drain，drain 只做比较，符合 `AppEvent` handler 不做阻塞 IO 的约束。
+- 做不到的部分：引用的那句话是不是真的表达了这个意图（用户说“看看 c84”不等于“通过 c84”），gsdv 不理解语义。这一层留给 n.md：建议要说出来让用户确认，用户没给出结论就不执行。
+- 更强的替代：`accept`、`return` 不由 N 执行，改为用户在回复面板点按钮，N 只负责展示和记录意见原文（G28）。
 
 **做不到机械强制的**：K 为普通细节请求确认（I-09）、K 绕开 `CARGO_TARGET_DIR`（I-11）、halt 判断（I-28）。这些都没有可校验的外部状态，保留 skill 说明；运行槽自带热缓存（2.5）可以去掉 I-11 的动机。
 
@@ -118,6 +128,26 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
   journal audit
 ```
 
+```code
+-> src/gui/nmk_socket.rs
+serve(...) 收到 Request{agent_id: "n-root-qzgk-tg01-marjie", command: Accept{change_id: "c84", round: 1, quote: "c84 可以，通过"}}
+  // 浓缩：读帧、解析
+  新增：if NmkRole::of(agent_id) == N && command.needs_user():      // submit/amend/accept/return/answer
+          turn = nmk_usage::last_user_message(kind, session).await   // 与画像共用 transcript 读取；Claude 用 hook 缓存的原文
+          request.user_turn = Some(UserTurn{ text_hash, at: turn.at, from_digest: turn.text.starts_with("[NMK digest"),
+                                             quoted: turn.text.contains("c84 可以，通过") })
+  // 浓缩：转入 drain
+
+-> src/gui/app_nmk_dispatch.rs
+handle_nmk_request(req)
+  // 浓缩：token、暂停态
+  新增：if command.needs_user():
+          t = req.user_turn.ok_or("读不到你的会话记录")?
+          t.from_digest || t.at < view.last_digest_at["n-root-qzgk-tg01-marjie"] -> Err("这一轮不是用户开启的：向用户展示并等他的决定")
+          !t.quoted -> Err("--quote 必须是用户最近一条消息里的原话")
+  // 浓缩：原有分派；journal cmd 记 quote
+```
+
 勾选与取消勾选的写入在合并队列里，见 3.5 的 `LaneJob::Land`、`LaneJob::Spec`。
 
 ### 1.5 删除 / 新增
@@ -127,7 +157,8 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 | 新增模块 | `nmk_spec.rs`（task 文件解析、lint、case ID、复选框改写）、`app_nmk_spec.rs`（spec 命令）、`app_nmk_audit.rs`（idle 审计） |
 | 新增命令 | N：`spec edit NODE --file F`、`spec add-step TASK --title T --file F`；K：`run`、`defect`（G25）、`lease`（G24） |
 | 删除 | `result --evidence`；n.md 的“改 `[ ]`/`[x]`”“验收后勾选”“落地失败时取消勾选”；k.md 的证据存放说明（改为指向 2.6） |
-| 台账 | `NmkChange.step`（变更绑定的 step ID）；`spec_writes`（每次 spec 提交：节点、提交、发起者） |
+| 改命令 | N 的 `submit`、`amend`、`accept`、`return`、`answer` 增加必填 `--quote`，并要求用户回合（R7） |
+| 台账 | `NmkChange.step`（变更绑定的 step ID）；`spec_writes`（每次 spec 提交：节点、提交、发起者）；`cmd` 事件记 `quote` |
 | 事件 | `spec`、`spec_untick`、`audit` |
 
 ### 1.6 风险与取舍
@@ -617,13 +648,17 @@ handle Dispatch{change_id:"c84", to: None, new: false, …}
 
 ---
 
-## 5. N 会话长度：skill 引导
+## 5. N 的 skill 引导：会话长度与用户意图
 
 不加轮换、重开或阈值机制。一个 N 的对话变长只有两种原因：用户在用错 N（在项目 N 里处理各个 step 的事，I-35 的 Migration N），或这个 step 还能拆。n.md 增加一段描述：
 
 > 你代表的是一个节点。对话在同一个 step 上反复往返、范围越谈越大，通常说明这个 step 里有不止一个可以独立验收的部分：向用户指出，并提议在同一 task 下拆成并列 step，各自由自己的 N 继续。对话转到不属于你这个节点的事情上时，告诉用户对应的是哪个节点，请他去那个 N 谈。你是 repo、project 或 task 的 N 而用户要做 step 级的事（提交开发、验收交付、回答某个 step 的问题）时，直接引导用户打开那个 step 的 N。
 
 M、K 同样不加会话机制。
+
+R7 的语义部分同样放在 n.md，作为描述：
+
+> 你替用户记录决定，不替用户做决定。提交、修订、验收、退回、回答问题，都应该是用户在这次对话里说出的结论；你可以给出建议和理由，然后等用户说“可以”。gsdv 会要求你引用用户的原话，这句话应该真的表达了这个决定。改完文档后通知下层 N 是你自己的职责，不需要等用户。
 
 ---
 
@@ -658,6 +693,8 @@ M、K 同样不加会话机制。
 | G25 | 跨 step 缺陷谁发起 | A 只 M `report`；B K 也可 `defect`，抄送 M；是否自动 `block` 当前变更 | B 少一轮 M；自动 block 可能挡住不依赖修复的部分 |
 | G26 | M→K 自由 `tell` | A 保留；B 只保留 `answer` 与派工 | B 封住口头加派（I-40 的剩余路径），但 M 无法主动提醒接口变化 |
 | G27 | 没有 Makefile 契约、或非 git、或不提交的项目 | A 只允许 smoke/research；B development 退化为旧的 K 自报证据，交付标“未经 suite”；C 拒绝启用 NMK | A 逼项目接入；B 兼容但两套路径并存 |
+| G28 | 验收结论谁按下 | A N 执行 `accept`/`return`，受 R7 校验；B 用户在回复面板点“通过 / 退回”，退回意见取用户在 N 对话里的原话，N 不再有这两条命令 | B 对验收是完全机械的；代价是用户要离开对话点一次按钮 |
+| G29 | R7 覆盖哪些命令 | A 只限 submit、amend、accept、return、answer；B 再加 `spec edit`、`spec add-step` | B 防止 N 自行改文档，但用户说“按刚才的讨论写进去”后 N 分几轮写时，每轮都要引用 |
 
 ---
 
