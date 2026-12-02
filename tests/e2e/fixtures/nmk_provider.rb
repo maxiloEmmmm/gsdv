@@ -157,5 +157,14 @@ else
       sleep 0.1
     end
   end
-  STDIN.each_line {}
+  # Bytes the user typed into this terminal, so a test can tell where keys went. Character
+  # mode like the real CLIs: gsdv holds typed input until the child leaves canonical mode.
+  require 'io/console'
+  STDIN.raw! if STDIN.tty?
+  loop do
+    bytes = STDIN.readpartial(4096)
+    File.open(prefix + '.stdin', 'ab') { |file| file.write(bytes) }
+  rescue EOFError
+    break
+  end
 end

@@ -162,7 +162,14 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
       system(*server, 'capture-pane', '-p', out: File.join(run, 'frame'))
       File.read(File.join(run, 'frame')).include?('Confirm recovery')
     end
+    # Recovery is a click on its control; a typed `r` (as in stray text) must not confirm it.
     system(*server, 'send-keys', '-l', 'r')
+    sleep 1
+    raise 'a typed r confirmed recovery' unless JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')['environment_pause']
+    lines = File.read(File.join(run, 'frame')).lines
+    row = lines.index { |line| line.include?('[Confirm recovery]') }
+    col = lines[row].index('[Confirm recovery]') + 3
+    system(*server, 'send-keys', '-l', "\e[<0;#{col};#{row + 1}M\e[<0;#{col};#{row + 1}m")
     wait_for('execution resumes only after confirmation') do
       !JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk')['environment_pause']
     end

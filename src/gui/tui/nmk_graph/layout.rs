@@ -41,12 +41,7 @@ pub(super) fn draw(
         if let Some(manager) = graph.managers.clone().find(|&index| {
             graph.nodes[index].id == pause.manager && graph.nodes[index].id == active
         }) {
-            let recover = label(
-                language,
-                "[R Confirm recovery]",
-                "[R 确认恢复]",
-                "[R 復旧を確認]",
-            );
+            let recover = label(language, "[Confirm recovery]", "[确认恢复]", "[復旧を確認]");
             let width = print(frame, notice, recover, GOLD, SURFACE, true);
             ui.hits.push((
                 TuiRect::new(notice.x, notice.y, width, 1),

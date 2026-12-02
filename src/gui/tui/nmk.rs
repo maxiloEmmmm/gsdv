@@ -27,6 +27,42 @@ enum Focus {
     ReplyTerminal,
 }
 
+/// One-row hint about where typing goes, e.g. after the reply pane closed under the user.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusNotice {
+    /// The focused reply pane closed by itself (its last item was answered). Keys are held
+    /// until Esc or a click, so text meant for that N reaches neither the graph nor another agent.
+    ReplyClosed,
+    /// Text was typed while the Workflow had focus; it was ignored.
+    GraphTyping,
+}
+
+impl FocusNotice {
+    /// Localized text, e.g. GraphTyping in Chinese -> "工作流有焦点：键入的文字被忽略…".
+    fn text(self, language: AppLanguage) -> &'static str {
+        match (self, language) {
+            (Self::ReplyClosed, AppLanguage::English) => {
+                "Reply pane closed: its N has no pending items. Typing is paused - press Esc or click to continue"
+            }
+            (Self::ReplyClosed, AppLanguage::Chinese) => {
+                "回复面板已收起：该 N 没有待回复项。输入已暂停，按 Esc 或点击后继续"
+            }
+            (Self::ReplyClosed, AppLanguage::Japanese) => {
+                "返信パネルを閉じました：この N に未返信はありません。入力は一時停止中、Esc かクリックで再開"
+            }
+            (Self::GraphTyping, AppLanguage::English) => {
+                "The Workflow has focus and ignores typed text. Enter opens the selected node"
+            }
+            (Self::GraphTyping, AppLanguage::Chinese) => {
+                "工作流有焦点：键入的文字被忽略。Enter 打开选中节点"
+            }
+            (Self::GraphTyping, AppLanguage::Japanese) => {
+                "ワークフローにフォーカスがあり、入力文字は無視されます。Enter で選択ノードを開く"
+            }
+        }
+    }
+}
+
 /// The painted NMK workspace. Example: a pending decision adds a second terminal viewport.
 #[derive(Default)]
 pub(super) struct NmkTui {
@@ -46,6 +82,8 @@ pub(super) struct NmkTui {
     reply_terminal: NativePane,
     /// Current keyboard input owner.
     focus: Focus,
+    /// Visible hint about the input owner; ReplyClosed also holds keys.
+    notice: Option<FocusNotice>,
 }
 
 /// One native viewport, e.g. a manager's terminal stays mounted while a user replies to N.
@@ -165,6 +203,11 @@ impl NmkTui {
         if self.reply.as_deref().is_some_and(|id| {
             !has_pending(&ws.nmk, id) || !requirements.iter().any(|node| node.id == id)
         }) {
+            // The user may still be typing to this N: hold the keys and say why.
+            if self.focus == Focus::ReplyTerminal {
+                self.notice = Some(FocusNotice::ReplyClosed);
+                self.focus = Focus::Graph;
+            }
             self.reply = None;
         }
         let owner = |id| (id, ws.nmk.provider(id, ws.agent_kind));
@@ -174,7 +217,10 @@ impl NmkTui {
             .filter(|id| Some(*id) != self.reply.as_deref());
         self.main_terminal.select(main.map(owner));
         self.reply_terminal.select(self.reply.as_deref().map(owner));
-        if self.focus != Focus::ReplyTerminal || self.reply.is_none() {
+        if self.notice == Some(FocusNotice::ReplyClosed) {
+            // Held: neither the graph nor the upper terminal takes keys until Esc or a click.
+            self.focus = Focus::Graph;
+        } else if self.focus != Focus::ReplyTerminal || self.reply.is_none() {
             self.focus = if main.is_some() {
                 Focus::MainTerminal
             } else {
@@ -280,6 +326,25 @@ impl NmkTui {
             notify,
             busy_frame,
         );
+        if let Some(notice) = self.notice
+            && area.height > 0
+        {
+            let row = TuiRect::new(area.x, area.bottom() - 1, area.width, 1);
+            termframe::frame::fill(frame, row, termframe::Style::new().bg((58, 44, 10)));
+            let text = termframe::text::clip_text_to(
+                notice.text(app.app_language),
+                usize::from(row.width),
+            );
+            styled_overlay_text(
+                frame,
+                row.y,
+                row.x,
+                text,
+                (232, 179, 57),
+                (58, 44, 10),
+                true,
+            );
+        }
         match self.focus {
             Focus::Graph => None,
             Focus::MainTerminal => main_cursor,
@@ -345,6 +410,17 @@ impl NmkTui {
     /// Route keys to the focused view. Example: F7 hides the reply PTY and keeps the tab.
     pub(super) fn key(&mut self, key: KeyEvent, app: &mut GsdvGuiApp) {
         self.sync(app);
+        if self.notice == Some(FocusNotice::ReplyClosed) {
+            // Every key is held; Esc releases and the next sync picks the input owner again.
+            if key.code == KeyCode::Esc && key.kind == KeyEventKind::Press {
+                self.notice = None;
+                self.sync(app);
+            }
+            return;
+        }
+        if key.kind == KeyEventKind::Press {
+            self.notice = None;
+        }
         if self.focus != Focus::Graph {
             if key.code == KeyCode::F(7) && key.modifiers.is_empty() {
                 if key.kind == KeyEventKind::Press {
@@ -360,12 +436,22 @@ impl NmkTui {
             }
         } else if let Some(action) = self.graph.key(key) {
             self.graph_action(action, app);
+        } else if key.kind == KeyEventKind::Press
+            && matches!(key.code, KeyCode::Char(_))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER)
+        {
+            self.notice = Some(FocusNotice::GraphTyping);
         }
     }
 
     /// Paste to the currently focused native session, e.g. a multiline N answer stays in its composer.
     pub(super) fn paste(&mut self, text: &str, app: &mut GsdvGuiApp) {
         self.sync(app);
+        if self.notice == Some(FocusNotice::ReplyClosed) {
+            return;
+        }
         let workspace = self.workspace.clone();
         if let Some(pane) = self.focused_terminal()
             && let Some((id, kind)) = &pane.target
@@ -379,6 +465,10 @@ impl NmkTui {
     pub(super) fn mouse(&mut self, event: MouseEvent, app: &mut GsdvGuiApp) -> bool {
         let (x, y) = (event.column, event.row);
         let click = event.kind == MouseEventKind::Down(MouseButton::Left);
+        if click {
+            // A click names the input owner again, e.g. on the upper terminal.
+            self.notice = None;
+        }
         if click && self.reply_terminal.close.contains(x, y) {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {
@@ -417,13 +507,6 @@ impl NmkTui {
     /// Reuse normal graph actions, e.g. opening a pending N from its tree row also opens its reply tab.
     fn graph_action(&mut self, action: NmkCanvasAction, app: &mut GsdvGuiApp) {
         match action {
-            NmkCanvasAction::Models => {
-                if let Some(ws) = app.current_workspace()
-                    && let Some(MenuAction::Form(form)) = nmk_models_menu(ws).action
-                {
-                    app.open_tui_layer(TuiLayer::Form(form));
-                }
-            }
             NmkCanvasAction::Select(id) => {
                 if app
                     .current_workspace()

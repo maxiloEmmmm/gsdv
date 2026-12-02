@@ -1,7 +1,8 @@
 #!/bin/sh
 # Drive NMK context menus in the terminal UI on a private tmux server: every K row answers
 # left and right clicks, a click beside an open menu closes it without running the item on that
-# row, and an unused extra scheduler can be deleted from its menu.
+# row, text typed on the Workflow writes nothing to the ledger, an unused extra scheduler can be
+# deleted from its menu, and a reply pane that closes under the user holds keys with a notice.
 # Example: tui_nmk_menu.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -12,6 +13,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require 'digest'
 
 # Run only against the private tmux server. Example: capture the pane.
 def tmux(*args)
@@ -56,6 +58,8 @@ def starts
   end
 end
 
+ROOT_N = 'n-root-r001'
+KEYBOARD_N = 'n-root-r001-p001-t001-aaaaaa'
 binary = File.realpath(ARGV.fetch(0))
 fixture = File.realpath('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-menu-#{Process.pid}"
@@ -74,7 +78,9 @@ begin
   # Fourteen Ks wrap into three rows at 240 columns; M2 was created by mistake and owns nothing.
   # The workspace is paused, so no click may start an agent unless it means to.
   workers = (1..14).to_h { |i| ["k#{i}", {manager: 'm1', label: "Worker#{i}"}] }
+  # The repo N is assigned to M2, so a stray assignment back to M1 shows in the ledger.
   nmk = {enabled: true, managers: {m1: 'M1', m2: 'M2'}, workers: workers, changes: {},
+         assignments: {ROOT_N => 'm2'},
          environment_pause: {manager: 'm1', reported_by: 'user', reason: 'Paused by the user'}}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
@@ -132,7 +138,24 @@ begin
   abort "a click beside the menu created a scheduler: #{registry['managers']}" unless registry['managers'].keys.sort == %w[m1 m2]
   puts 'PASS clicking beside the canvas menu creates nothing'
 
-  # 5. The unused M2 can be deleted from its own menu.
+  # 5. Text typed while the Workflow has focus only navigates. With the cursor on the repo N,
+  # "Remember marjie and macOS" + Enter once meant: R confirm recovery, m new scheduler,
+  # a assignment picker, Enter assign to M1. Now a notice says the text is ignored.
+  tmux('send-keys', '-t', 'menu:0.0', 'Tab')
+  tmux('send-keys', '-l', '-t', 'menu:0.0', 'Remember marjie and macOS')
+  until_true('no notice for text typed on the Workflow') { screen.include?('ignores typed text') }
+  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+  sleep 1
+  ledger = registry
+  abort "typed text created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys.sort == %w[m1 m2]
+  abort "typed text changed an assignment: #{ledger['assignments']}" unless ledger['assignments'] == {ROOT_N => 'm2'}
+  abort 'typed text confirmed recovery' unless ledger['environment_pause']
+  # Enter opened the selected N, which is navigation; close it again.
+  tmux('send-keys', '-t', 'menu:0.0', 'F7')
+  until_true('opened N did not close') { screen.include?('M2') && !screen.include?('ignores typed text') }
+  puts 'PASS typed text on the Workflow creates no scheduler, keeps assignments and the pause'
+
+  # 6. The unused M2 can be deleted from its own menu.
   x, y = at('M2')
   click(x, y, 2)
   frame = until_true('M2 menu lacks Delete scheduler') { text = screen; text if text.include?('Delete scheduler') }
@@ -141,6 +164,55 @@ begin
   until_true('M2 was not deleted') { registry['managers'].keys == ['m1'] }
   until_true('M2 tab still painted') { !screen.include?('M2') }
   puts 'PASS an unused scheduler is deleted from its menu'
+  tmux('kill-session', '-t', 'menu')
+
+  # 7. The reply pane closes under the user (its N answered the last item) while the repo N's
+  # terminal is open above: keys are held with a visible notice, reach neither that terminal
+  # nor the Workflow, and Esc hands them back.
+  reply_store = File.join(tmp, 'reply-store', 'store.json')
+  FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
+  change = {source_n: KEYBOARD_N, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: []}
+  nmk = {enabled: true, managers: {m1: 'M1', m2: 'M2'}, assignments: {ROOT_N => 'm2'},
+         changes: {c1: change},
+         decisions: {d1: {source_n: KEYBOARD_N, manager: 'm1', change_id: 'c1', question: 'Which key opens search?', answer: nil}}}
+  File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                           workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
+  @store = reply_store
+  providers = File.join(tmp, 'reply-providers')
+  env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
+         "GSDV_STORE_PATH=#{reply_store}", "NMK_FIXTURE_DIR=#{providers}", 'LANG=en_US.UTF-8',
+         'TERM=xterm-256color', 'GSDV_NMK_WORKTREES=0']
+  command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
+  frame = until_true('repo row missing') { text = screen; text if text.include?('↵') }
+  row = frame.lines.index { |line| line.include?('Root') && line.include?('↵') }
+  click(frame.lines[row].index('↵') + 1, row + 1, 0)
+  until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
+  frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') || text.include?('Keyboard') }
+  row = frame.lines.rindex { |line| line.include?('Keyboard') }
+  click(frame.lines[row].index('Keyboard') + 2, row + 1, 0)
+  until_true('reply pane did not open') { screen.include?('d1  Which key opens search?') }
+  n_env = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.json')
+  scope = JSON.parse(until_true('keyboard N did not start') { File.size?(n_env) && File.read(n_env) })
+  scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+  _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
+  abort "answer failed: #{err}" unless status.success?
+  until_true('no notice after the reply pane closed') { screen.include?('Reply pane closed') }
+  tmux('send-keys', '-l', '-t', 'menu:0.0', 'marjie macOS')
+  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+  sleep 1
+  typed = File.join(providers, Digest::SHA256.hexdigest(ROOT_N) + '.stdin')
+  abort "held keys reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
+  abort 'the notice went away while keys were held' unless screen.include?('Reply pane closed')
+  ledger = registry
+  abort "held keys created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys.sort == %w[m1 m2]
+  abort "held keys changed an assignment: #{ledger['assignments']}" unless ledger['assignments'] == {ROOT_N => 'm2'}
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  until_true('Esc did not clear the notice') { !screen.include?('Reply pane closed') }
+  tmux('send-keys', '-l', '-t', 'menu:0.0', 'zq7')
+  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+  until_true('after Esc the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
+  puts 'PASS a reply pane closing under the user holds keys with a notice until Esc'
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Timeout.timeout(8) do

@@ -56,6 +56,7 @@ fn label<'a>(language: AppLanguage, en: &'a str, zh: &'a str, ja: &'a str) -> &'
 }
 
 /// Local UI action attached to a painted row, e.g. clicking a chevron expands its requirement.
+/// Ledger writes (new scheduler, assignment) are menu items, never painted rows or letter keys.
 #[derive(Clone, Copy)]
 enum Hit {
     /// Open the conversation at a projection index.
@@ -68,16 +69,8 @@ enum Hit {
     Settings,
     /// Open other workspace controls.
     Overflow,
-    /// Confirm recovery on the manager's tab.
+    /// Confirm recovery on the manager's tab; a click only, never a letter key.
     Recover(usize),
-    /// Add one scheduler.
-    New,
-    /// Enter the scheduler picker.
-    Assign,
-    /// Confirm the manager at the given picker index.
-    Manager(usize),
-    /// Return to the graph without applying the picker.
-    Back,
 }
 
 /// Transient presentation state for a workspace's terminal graph, e.g. scroll from n1 to k3.
@@ -103,20 +96,6 @@ pub(super) struct NmkGraph {
     rect: TuiRect,
     /// Visible interactive portions, ordered from least to most specific.
     hits: Vec<(TuiRect, Hit)>,
-    /// Source N and stable manager choices while assigning.
-    picker: Option<Picker>,
-}
-
-/// The active manager picker, e.g. n1 can select m2 using a keyboard or mouse.
-struct Picker {
-    /// Stable source requirement ID.
-    requirement: String,
-    /// Indices into the current graph projection.
-    managers: Vec<usize>,
-    /// Focused manager choice.
-    cursor: usize,
-    /// Top visible item of this picker.
-    offset: usize,
 }
 
 /// Print only complete display cells and return the occupied width, e.g. two columns for 中.
@@ -182,23 +161,7 @@ impl NmkGraph {
                 .filter(|_| self.navigated)
                 .and_then(|previous| nodes.iter().position(|node| node.id == previous.id));
             self.cursor = next.unwrap_or(self.cursor.min(nodes.len().saturating_sub(1)));
-            let previous = std::mem::replace(&mut self.nodes, Arc::clone(nodes));
-            if let Some(picker) = self.picker.take()
-                && self.nodes.iter().any(|node| node.id == picker.requirement)
-            {
-                self.begin_assign();
-                if let Some(new) = self.picker.as_mut()
-                    && let Some(manager) = picker.managers.get(picker.cursor)
-                {
-                    // An incoming worker report can repaint an open picker just before confirmation.
-                    new.cursor = new
-                        .managers
-                        .iter()
-                        .position(|&slot| self.nodes[slot].id == previous[*manager].id)
-                        .unwrap_or(0);
-                    new.offset = picker.offset;
-                }
-            }
+            self.nodes = Arc::clone(nodes);
         }
         if !changed && self.active_manager == active {
             return;
@@ -249,45 +212,6 @@ impl NmkGraph {
         termframe::frame::fill(frame, rect, termframe::Style::new().bg(SURFACE));
         let top = TuiRect::new(rect.x, rect.y, rect.width, 1);
         let page = usize::from(rect.height.saturating_sub(2)).max(1);
-        if let Some(picker) = self.picker.as_mut() {
-            let back = label(language, "← Back", "← 返回", "← 戻る");
-            let width = print(frame, top, back, CYAN, SURFACE, true);
-            self.hits
-                .push((TuiRect::new(top.x, top.y, width, 1), Hit::Back));
-            print(frame, after(top, width), "  ", MUTED, SURFACE, false);
-            print(
-                frame,
-                after(top, width + 2),
-                label(language, "Assign scheduler", "指派调度", "調整役を割当"),
-                TEXT,
-                SURFACE,
-                true,
-            );
-            picker.offset = follow(picker.offset, picker.cursor, picker.managers.len(), page);
-            for (screen, (index, &slot)) in picker
-                .managers
-                .iter()
-                .enumerate()
-                .skip(picker.offset)
-                .take(page.min(usize::from(rect.height.saturating_sub(1))))
-                .enumerate()
-            {
-                let row = TuiRect::new(rect.x, rect.y + 1 + screen as u16, rect.width, 1);
-                let selected = picker.cursor == index;
-                let name = &self.nodes[slot].label;
-                let text = format!("{} {name}", if selected { "›" } else { " " });
-                print(
-                    frame,
-                    row,
-                    &text,
-                    CYAN,
-                    if selected { ACTIVE } else { SURFACE },
-                    selected,
-                );
-                self.hits.push((row, Hit::Manager(index)));
-            }
-            return TuiRect::default();
-        }
         let body = TuiRect::new(
             rect.x,
             rect.y,
@@ -321,19 +245,27 @@ impl NmkGraph {
             );
             if rect.height > 2 {
                 let bottom = TuiRect::new(rect.x, rect.bottom() - 1, rect.width, 1);
-                print(
+                let hint = print(
                     frame,
                     bottom,
                     label(
                         language,
-                        "↑↓ Select  ←→ Columns  Enter Open  Tab Switch pane  S Settings",
-                        "↑↓ 选择  ←→ 切列  Enter 打开  Tab 切区  S 设置",
-                        "↑↓ 選択  ←→ 列移動  Enter 開く  Tab 切替  S 設定",
+                        "↑↓ Select  ←→ Columns  Enter Open  Tab Switch pane",
+                        "↑↓ 选择  ←→ 切列  Enter 打开  Tab 切区",
+                        "↑↓ 選択  ←→ 列移動  Enter 開く  Tab 切替",
                     ),
                     MUTED,
                     SURFACE,
                     false,
                 );
+                // Settings is a click target, not a letter key: typed text never opens it.
+                let settings = label(language, "[NMK Settings]", "[NMK 设置]", "[NMK 設定]");
+                let width = display_width(settings) as u16;
+                if bottom.width >= hint + width + 2 {
+                    let area = TuiRect::new(bottom.right() - width, bottom.y, width, 1);
+                    print(frame, area, settings, TEXT, SURFACE, false);
+                    self.hits.push((area, Hit::Settings));
+                }
             }
         } else {
             let controls = layout::draw_controls(self, frame, work, language);
@@ -359,10 +291,7 @@ impl NmkGraph {
 
     /// Resolve a secondary click on this graph without opening the agent. Example: a node's name opens its menu.
     pub(super) fn menu_at(&self, x: u16, y: u16) -> Option<super::nmk::ContextTarget<'_>> {
-        if self.picker.is_some()
-            || !self.rect.contains(x, y)
-            || y == self.rect.bottom().saturating_sub(1)
-        {
+        if !self.rect.contains(x, y) || y == self.rect.bottom().saturating_sub(1) {
             return None;
         }
         let found = self.hits.iter().rev().find(|(rect, _)| rect.contains(x, y));
@@ -390,33 +319,7 @@ impl NmkGraph {
         }
     }
 
-    /// Show the manager picker for the focused requirement, e.g. a on n2 lists m1 and m2.
-    fn begin_assign(&mut self) {
-        let Some(node) = self
-            .nodes
-            .get(self.cursor)
-            .filter(|node| NmkRole::of(&node.id) == Some(NmkRole::N))
-        else {
-            return;
-        };
-        let managers: Vec<_> = self
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| NmkRole::of(&node.id) == Some(NmkRole::M))
-            .map(|(i, _)| i)
-            .collect();
-        if !managers.is_empty() {
-            self.picker = Some(Picker {
-                requirement: node.id.clone(),
-                managers,
-                cursor: 0,
-                offset: 0,
-            });
-        }
-    }
-
-    /// Activate a painted control, e.g. picking m2 emits an assignment for the original N.
+    /// Activate a painted control, e.g. clicking a requirement row browses its children.
     fn activate(&mut self, hit: Hit) -> Option<NmkCanvasAction> {
         match hit {
             Hit::Open(i) | Hit::Browse(i) | Hit::Activate(i) | Hit::Recover(i) => {
@@ -437,27 +340,13 @@ impl NmkGraph {
                 })
             }
             Hit::Settings | Hit::Overflow => None,
-            Hit::New => Some(NmkCanvasAction::CreateManager),
-            Hit::Assign => {
-                self.begin_assign();
-                None
-            }
-            Hit::Back => {
-                self.picker = None;
-                None
-            }
-            Hit::Manager(i) => {
-                let picker = self.picker.take()?;
-                let manager = self.nodes.get(*picker.managers.get(i)?)?.id.clone();
-                Some(NmkCanvasAction::AssignManager {
-                    requirement: picker.requirement,
-                    manager,
-                })
-            }
         }
     }
 
     /// Handle a terminal key, e.g. Right expands the branch and Enter opens its owner's conversation.
+    /// Keys only navigate and open, never on a bare letter: text typed here by mistake (say
+    /// after a reply pane closed) writes nothing, so new schedulers, assignments, recovery and
+    /// settings live in menus and clickable controls.
     pub(super) fn key(&mut self, key: KeyEvent) -> Option<NmkCanvasAction> {
         if key
             .modifiers
@@ -466,17 +355,6 @@ impl NmkGraph {
             return None;
         }
         let page = usize::from(self.rect.height.saturating_sub(2)).max(1);
-        if let Some(picker) = self.picker.as_mut() {
-            if move_cursor(key.code, &mut picker.cursor, picker.managers.len(), page) {
-                return None;
-            }
-            let hit = match key.code {
-                KeyCode::Enter => Hit::Manager(picker.cursor),
-                KeyCode::Esc => Hit::Back,
-                _ => return None,
-            };
-            return self.activate(hit);
-        }
         let i = self.cursor;
         let node = self.nodes.get(i);
         let requirement = node.is_some_and(|node| NmkRole::of(&node.id) == Some(NmkRole::N));
@@ -541,16 +419,6 @@ impl NmkGraph {
             }
         }
         let hit = match key.code {
-            KeyCode::Char('s' | 'S') => return Some(NmkCanvasAction::Models),
-            KeyCode::Char('r' | 'R') => self.hits.iter().find_map(|(_, hit)| {
-                if matches!(hit, Hit::Recover(_)) {
-                    Some(*hit)
-                } else {
-                    None
-                }
-            })?,
-            KeyCode::Char('m') => Hit::New,
-            KeyCode::Char('a') => Hit::Assign,
             KeyCode::Enter => Hit::Open(i),
             KeyCode::Char(' ') if node.is_some_and(|n| NmkRole::of(&n.id) == Some(NmkRole::M)) => {
                 Hit::Activate(i)
@@ -583,12 +451,6 @@ impl NmkGraph {
                     event.kind,
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollLeft
                 );
-                if self.picker.is_some() {
-                    return self.key(KeyEvent::new(
-                        if up { KeyCode::Up } else { KeyCode::Down },
-                        KeyModifiers::NONE,
-                    ));
-                }
                 if !self.columns.scroll(event.column, event.row, up) {
                     self.worker_offset = if up {
                         self.worker_offset.saturating_sub(3)
