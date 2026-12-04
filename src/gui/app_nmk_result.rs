@@ -444,6 +444,34 @@ impl GsdvGuiApp {
             let (trunk, finished) = gate?;
             let summary = finished.summary();
             if finished.report.verdict != nmk_qa::Verdict::Passed {
+                let change = state.changes.get_mut(change_id).expect("checked change");
+                let manager = change.manager.clone();
+                let failure_notice = match finished.report.verdict {
+                    nmk_qa::Verdict::Failed | nmk_qa::Verdict::Missing => {
+                        change.gate_failures.push_back(summary.clone());
+                        (change.gate_failures.len() == 3).then(|| {
+                            let attempts = change
+                                .gate_failures
+                                .drain(..)
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            format!("{change_id} failed three consecutive Suite gates.\n{attempts}")
+                        })
+                    }
+                    nmk_qa::Verdict::Invalid => Some(format!(
+                        "{change_id} could not run its Suite after a retry.\n{summary}"
+                    )),
+                    nmk_qa::Verdict::Passed => None,
+                };
+                self.mark_workspace_store_dirty();
+                if let Some(notice) = failure_notice {
+                    self.nmk_notify(
+                        index,
+                        &manager,
+                        None,
+                        crate::gui::nmk_mailbox::MailEntry::new(Some((change_id, plan)), notice),
+                    );
+                }
                 return Err(summary);
             }
             gate_trunk = Some(trunk);
@@ -457,6 +485,7 @@ impl GsdvGuiApp {
             suite_evidence.as_deref().or(evidence),
         )?;
         let change = state.changes.get_mut(change_id).expect("checked change");
+        change.gate_failures.clear();
         change.deliveries.insert(
             actor.to_owned(),
             NmkDelivery {

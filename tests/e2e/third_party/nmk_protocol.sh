@@ -272,6 +272,7 @@ def round7(tmp, binary)
                         features: [{name: feature, status: status}]}]}
     %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
     File.write(File.join(root, 'result.json'), JSON.generate(result))
+    exit(status == 'passed' ? 0 : 1)
   QA
   git(@workspace, 'init', '-q')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
@@ -372,6 +373,19 @@ def round7(tmp, binary)
   received(worker, 'Implement the shortcuts')
   worktree = registry.dig('worktrees', worker, 'path')
   abort 'the worktree did not check out the change branch' unless git(worktree, 'branch', '--show-current').strip == "nmk/#{change}"
+  3.times do |attempt|
+    failed = cli(k, 'result', change, "Missing implementation #{attempt + 1}", '--plan', '0')
+    abort "failed gate did not queue: #{failed}" unless failed['gate'] == 'queued'
+    until_true("gate failure #{attempt + 1} was not persisted") do
+      if attempt < 2
+        registry.dig('changes', change, 'gate_failures')&.size == attempt + 1
+      else
+        digests('m1').any? { |digest| digest.include?("#{change} failed three consecutive Suite gates") }
+      end
+    end
+  end
+  abort 'failed gate opened a review' if registry.dig('changes', change, 'reviews')&.any?
+
   File.write(File.join(worktree, 'keys.txt'), "keys\n")
   rejected(k, 'uncommitted', 'result', change, 'Shortcuts done', '--plan', '0')
   git(worktree, 'add', '--', 'keys.txt')
@@ -384,7 +398,7 @@ def round7(tmp, binary)
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.map { |item| item['purpose'] }.sort == %w[gate probe]
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 1
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')

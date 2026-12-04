@@ -219,9 +219,7 @@ async fn run_make(
                 &output.stderr,
             )
             .await?;
-            if output.status.code().is_none_or(|code| code >= 2)
-                || tokio::fs::try_exists(&build_error).await?
-            {
+            if output.status.code().is_none() || tokio::fs::try_exists(&build_error).await? {
                 bail!(
                     "qa-run {} did not complete: {}",
                     suite.name,
@@ -238,6 +236,11 @@ async fn run_make(
                 "result",
             )?;
             report.validate(suite, &suite_id)?;
+            // GNU make reports any recipe error with status 2. A valid failed
+            // archive distinguishes the runner's result from a broken recipe.
+            if !output.status.success() && report.status == "passed" {
+                bail!("qa-run {} failed after reporting success", suite.name);
+            }
             Ok::<_, anyhow::Error>(report)
         }
         .await;
@@ -246,7 +249,42 @@ async fn run_make(
         release?;
         results.push((suite, report));
     }
-    nmk_qa::judge(&cases, &results)
+    let report = nmk_qa::judge(&cases, &results)?;
+    if job.purpose != "probe" && report.verdict == nmk_qa::Verdict::Passed {
+        for (suite, run) in &results {
+            let archive = evidence.join("archive").join(&suite.name).join(&run.run_id);
+            let destination = history.join(&suite.name).join(&run.run_id);
+            publish_history(&archive, &destination).await?;
+        }
+    }
+    Ok(report)
+}
+
+/// Publish an Archive to the local history without exposing an incomplete copy.
+async fn publish_history(archive: &Path, destination: &Path) -> Result<()> {
+    let parent = destination
+        .parent()
+        .context("QA history has no parent directory")?;
+    tokio::fs::create_dir_all(parent).await?;
+    let temporary = parent.join(format!(".nmk-copy-{:032x}", rand::random::<u128>()));
+    let output = Command::new("cp")
+        .arg("-R")
+        .arg(archive)
+        .arg(&temporary)
+        .output()
+        .await?;
+    if !output.status.success() {
+        let _ = tokio::fs::remove_dir_all(&temporary).await;
+        bail!(
+            "publish QA history: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    if let Err(error) = tokio::fs::rename(&temporary, destination).await {
+        let _ = tokio::fs::remove_dir_all(&temporary).await;
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// One timed Makefile invocation, e.g. `make -s --no-print-directory qa-catalog`.
@@ -343,8 +381,12 @@ async fn release(cwd: &Path, evidence: &Path, leases: Vec<Lease>) -> Result<()> 
     let mut result = Ok(());
     for mut lease in leases.into_iter().rev() {
         if let Some(mut hold) = lease.hold.take() {
-            if hold.try_wait()?.is_some() {
-                result = Err(anyhow::anyhow!("lost {} lease during QA", lease.resource));
+            match hold.try_wait() {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    result = Err(anyhow::anyhow!("lost {} lease during QA", lease.resource))
+                }
+                Err(error) => result = Err(error.into()),
             }
             let _ = hold.kill().await;
         }

@@ -256,6 +256,9 @@ pub(crate) struct NmkChange {
     pub progress: BTreeMap<String, String>,
     /// Latest reported result for each participating worker.
     pub results: BTreeMap<String, String>,
+    /// Consecutive rejected Suite gates on the current delivery plan.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub gate_failures: VecDeque<String>,
     /// Cross-requirement blockers keyed by the affected agent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, NmkDependency>,
@@ -1364,6 +1367,7 @@ impl NmkState {
                 dispatch_rounds: Default::default(),
                 progress: Default::default(),
                 results: Default::default(),
+                gate_failures: Default::default(),
                 dependencies: Default::default(),
                 reviews: Vec::new(),
                 node: None,
@@ -1406,6 +1410,7 @@ impl NmkState {
             return Ok(false);
         }
         change.amendments.push(text.to_owned());
+        change.gate_failures.clear();
         if let Some(review) = change.reviews.last_mut()
             && review.status == NmkReviewStatus::Pending
         {
