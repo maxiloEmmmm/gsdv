@@ -1,0 +1,378 @@
+//! K 画像接入：development 提交时给 M 的 digest 附画像，`show --workers` 随时重取。
+//! drain 只拷台账，git 与文件读取在后台完成后经 `AppEvent::NmkProfiled` 回来拼文本。
+use super::*;
+use crate::gui::nmk_journal::{self, NmkEvent};
+use crate::gui::nmk_mailbox::MailEntry;
+use crate::gui::nmk_model::{NmkChange, NmkMergeStatus, NmkReviewStatus, NmkState};
+use crate::gui::nmk_profile::{
+    self, FileSource, Input, Phase, Profiles, RECENT_CHANGES, Verdict, Work, WorkerInput,
+    WorkerStatus,
+};
+use crate::gui::nmk_scheduler::{self, Pick, serial};
+use crate::gui::nmk_socket::{Reply, Request};
+use crate::gui::nmk_worktree;
+use serde_json::json;
+
+/// 画像后台任务的上限；超时则 M 照常收到提交，只是画像显示不可用。
+const PROFILE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 画像算好后交给谁。Example: submit -> 并进 M 的 digest；show -> 回给调用者。
+pub(super) enum ProfileFor {
+    /// N 提交了 development：画像随提交消息一起进 M 的信箱。
+    Submit {
+        /// 变更的 M。
+        manager: String,
+        /// 原本立即发给 M 的提交消息。
+        text: String,
+    },
+    /// M 运行了 `show --workers CHANGE`。
+    Show(tokio::sync::oneshot::Sender<Reply>),
+}
+
+/// 后台画像结果。Example: Ok(Profiles{rows: [k3, k5], ..})。
+pub(super) type ProfileDone = Result<Profiles, String>;
+
+/// K 在一个变更上的结论，从台账推出。Example: k3 交付的 round 被退回 -> Returned。
+fn verdict(change: &NmkChange, worker: &str) -> Verdict {
+    if let Some(review) = change
+        .reviews
+        .iter()
+        .rev()
+        .find(|review| review.results.contains_key(worker))
+    {
+        return match review.status {
+            NmkReviewStatus::Pending => Verdict::Pending,
+            NmkReviewStatus::Accepted => Verdict::Accepted,
+            NmkReviewStatus::Returned { .. } => Verdict::Returned,
+            NmkReviewStatus::Superseded => Verdict::Superseded,
+        };
+    }
+    if change.results.contains_key(worker) {
+        Verdict::Delivered
+    } else if change.worker_has_open_assignment(worker) {
+        Verdict::Open
+    } else {
+        Verdict::Superseded
+    }
+}
+
+/// 一份（变更, K）工作改过哪些文件的来源，按当前台账模型取：已集成或已合入的文件清单，
+/// 否则已交付的提交区间，否则 K 的 worktree 里未交付的改动。
+/// Example: c80/k3 已合入 -> Listed；c84/k3 开发中 -> Tree{path}。
+fn work_source(state: &NmkState, id: &str, change: &NmkChange, worker: &str) -> Option<FileSource> {
+    if let Some(NmkMergeStatus::Landed { files } | NmkMergeStatus::Integrated { files }) =
+        change.merges.get(worker)
+    {
+        return Some(FileSource::Listed(files.clone()));
+    }
+    if let Some(delivery) = change.deliveries.get(worker) {
+        return Some(FileSource::Commits {
+            base: delivery.legacy_base.clone(),
+            head: delivery.head.clone(),
+        });
+    }
+    let tree = state
+        .worktrees
+        .get(worker)
+        .filter(|tree| tree.change.as_deref() == Some(id))?;
+    Some(FileSource::Tree {
+        path: tree.path.clone(),
+    })
+}
+
+/// K 当前手上的活：开发中的活动变更，否则已交付、等集成或裁定的那个。
+/// Example: k3 的 c84 结果在集成队列 -> Some(("c84", Integrating))。
+fn worker_work(state: &NmkState, worker: &str) -> Option<(String, Phase)> {
+    if let Some(active) = state.active_assignment(worker) {
+        return Some((active.to_owned(), Phase::Developing));
+    }
+    state
+        .changes
+        .iter()
+        .filter(|(_, change)| {
+            !change.accepted()
+                && change.results.contains_key(worker)
+                && change.current_workers().contains(&worker)
+        })
+        .max_by_key(|(id, _)| serial(id))
+        .map(|(id, change)| {
+            let phase = match change.merges.get(worker) {
+                Some(NmkMergeStatus::Queued) => Phase::Integrating,
+                _ => Phase::AwaitingVerdict,
+            };
+            (id.clone(), phase)
+        })
+}
+
+impl GsdvGuiApp {
+    /// 从台账拷出画像输入（只拷需要的字段），e.g. c84 on step marjie -> m1 的 K、同 step 历史。
+    fn nmk_profile_input(&self, index: usize, change_id: &str) -> Option<Input> {
+        let workspace = &self.workspaces[index];
+        let state = &workspace.nmk;
+        let change = state.changes.get(change_id)?;
+        let requirements = self.nmk_requirements(index);
+        let step = requirements.iter().find(|n| n.id == change.target());
+        let task = step.and_then(|n| n.parent.clone());
+        // 同 task 的 step：父节点相同的需求节点。
+        let siblings: BTreeSet<&str> = requirements
+            .iter()
+            .filter(|n| task.is_some() && n.parent == task)
+            .map(|n| n.id.as_str())
+            .collect();
+        let target = change.target();
+        let mut ordered: Vec<(&String, &NmkChange)> = state.changes.iter().collect();
+        ordered.sort_by_key(|(id, _)| std::cmp::Reverse(serial(id)));
+        let history: Vec<String> = ordered
+            .iter()
+            .filter(|(id, other)| {
+                *id != change_id && (other.target() == target || siblings.contains(other.target()))
+            })
+            .map(|(id, _)| (*id).clone())
+            .collect();
+        let open: Vec<(String, Vec<String>)> = ordered
+            .iter()
+            .filter(|(id, other)| {
+                *id != change_id && !other.accepted() && !other.workers.is_empty()
+            })
+            .map(|(id, other)| ((*id).clone(), other.workers.iter().cloned().collect()))
+            .collect();
+        let dir = nmk_worktree::workspace_dir(&workspace.path);
+        let path = &workspace.path;
+        let mut needed: BTreeSet<String> = history.iter().cloned().collect();
+        needed.extend(open.iter().map(|(id, _)| id.clone()));
+        let workers: Vec<WorkerInput> = state
+            .workers
+            .iter()
+            .filter(|(_, k)| k.manager == change.manager)
+            .map(|(id, k)| {
+                let status = if state.unhealthy.contains_key(id) {
+                    WorkerStatus::Tripped
+                } else if state.agent_config(id).stopped {
+                    WorkerStatus::Stopped
+                } else if k.parked {
+                    WorkerStatus::Parked
+                } else if self.nmk_node_busy(path, id) {
+                    WorkerStatus::Busy
+                } else {
+                    WorkerStatus::Idle
+                };
+                let kind = state.provider(id, workspace.agent_kind);
+                let mine: Vec<(&String, &NmkChange)> = ordered
+                    .iter()
+                    .filter(|(cid, c)| *cid != change_id && c.workers.contains(id))
+                    .copied()
+                    .collect();
+                let recent: Vec<String> = mine
+                    .iter()
+                    .take(RECENT_CHANGES)
+                    .map(|(cid, _)| (*cid).clone())
+                    .collect();
+                needed.extend(recent.iter().cloned());
+                WorkerInput {
+                    id: id.clone(),
+                    label: k.label.clone(),
+                    agent: format!("{kind}/{}", state.agent_model(id, kind)),
+                    status,
+                    free: nmk_scheduler::worker_free(state, id),
+                    active: worker_work(state, id),
+                    queued: state
+                        .queued_assignments(id)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    same_step: mine
+                        .iter()
+                        .filter(|(_, c)| c.target() == target)
+                        .map(|(cid, c)| ((*cid).clone(), verdict(c, id)))
+                        .collect(),
+                    same_task: mine
+                        .iter()
+                        .filter(|(_, c)| c.target() != target && siblings.contains(c.target()))
+                        .map(|(cid, _)| (*cid).clone())
+                        .collect(),
+                    recent,
+                    tree: state
+                        .worktrees
+                        .get(id)
+                        .map(|tree| (tree.path.clone(), "HEAD".to_owned())),
+                    build: dir.as_ref().map(|dir| nmk_worktree::build_dir(dir, id)),
+                }
+            })
+            .collect();
+        let works: Vec<Work> = needed
+            .iter()
+            .filter_map(|cid| state.changes.get(cid).map(|c| (cid, c)))
+            .flat_map(|(cid, c)| {
+                c.workers.iter().map(move |worker| Work {
+                    change: cid.clone(),
+                    worker: worker.clone(),
+                    source: work_source(state, cid, c, worker),
+                })
+            })
+            .collect();
+        let hint = match nmk_scheduler::pick_worker(state, &change.manager, change_id) {
+            Pick::Existing(worker) => Some(worker),
+            Pick::New => None,
+        };
+        Some(Input {
+            change: change_id.to_owned(),
+            step: step.map_or_else(|| target.to_owned(), |n| n.label.clone()),
+            workspace: path.clone(),
+            repo: None,
+            trunk: state.trunk.as_ref().map_or_else(
+                || "HEAD".to_owned(),
+                |trunk| format!("refs/heads/{}", trunk.branch),
+            ),
+            step_doc: step.map(|n| {
+                let id = n.id.rsplit('-').next().unwrap_or_default().to_owned();
+                (path.join(&n.document), id)
+            }),
+            history,
+            open,
+            works,
+            workers,
+            // 上下文余量（第 3 批 nmk_usage）与 case 状态（第 2 批 Catalog）未上线：显示“未知”。
+            usage: BTreeMap::new(),
+            cases: None,
+            hint,
+        })
+    }
+
+    /// 在后台算画像，算好投 `NmkProfiled`。提交时先挡住 M 的 flush，让同一窗口里的事件
+    /// 仍合成一条 digest。Example: c84 submit -> m1 的 digest 等画像一起到。
+    pub(super) fn nmk_profile_request(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        purpose: ProfileFor,
+    ) {
+        let path = self.workspaces[index].path.clone();
+        let Some(mut input) = self.nmk_profile_input(index, change_id) else {
+            match purpose {
+                ProfileFor::Show(reply) => {
+                    let _ = reply.send(Err("Unknown change".into()));
+                }
+                ProfileFor::Submit { .. } => {}
+            }
+            return;
+        };
+        if let ProfileFor::Submit { manager, .. } = &purpose {
+            self.nmk_views
+                .entry(path.clone())
+                .or_default()
+                .profiling
+                .insert((manager.clone(), change_id.to_owned()));
+        }
+        let tx = self.app_event_tx.clone();
+        let change = change_id.to_owned();
+        self.background_runtime.spawn(async move {
+            let started = Instant::now();
+            let result = tokio::time::timeout(PROFILE_TIMEOUT, async {
+                if input.repo.is_none() {
+                    input.repo = nmk_worktree::repo_root(&input.workspace).await;
+                }
+                let facts = crate::gui::nmk_profile_facts::collect(&input).await;
+                nmk_profile::assemble(&input, &facts)
+            })
+            .await
+            .map_err(|_| format!("超过 {} 秒未算完", PROFILE_TIMEOUT.as_secs()));
+            let _ = tx.send(AppEvent::NmkProfiled(
+                path,
+                change,
+                purpose,
+                started.elapsed(),
+                result,
+            ));
+        });
+    }
+
+    /// 画像回来：提交消息带画像进 M 的信箱，或把画像回给 `show --workers`。
+    /// Example: c84 -> "submit c84 development …\nK 画像（c84 …）"。
+    pub(super) fn nmk_profiled(
+        &mut self,
+        path: &Path,
+        change_id: &str,
+        purpose: ProfileFor,
+        took: Duration,
+        result: ProfileDone,
+    ) {
+        nmk_journal::record(
+            path,
+            NmkEvent::Profile,
+            json!({"change": change_id, "ms": took.as_millis() as u64,
+                "rows": result.as_ref().map(|p| p.rows.len()).ok(),
+                "error": result.as_ref().err()}),
+        );
+        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+            if let ProfileFor::Show(reply) = purpose {
+                let _ = reply.send(Err("workspace closed before completion".into()));
+            }
+            return;
+        };
+        let rendered = match &result {
+            Ok(profiles) => nmk_profile::render(profiles),
+            Err(error) => {
+                format!("K 画像不可用：{error}。可用 `gsdv nmk show --workers {change_id}` 重取。")
+            }
+        };
+        match purpose {
+            ProfileFor::Submit { manager, text } => {
+                if let Some(view) = self.nmk_views.get_mut(path) {
+                    view.profiling
+                        .remove(&(manager.clone(), change_id.to_owned()));
+                }
+                self.nmk_notify(
+                    index,
+                    &manager,
+                    None,
+                    MailEntry::new(Some((change_id, 0)), format!("{text}\n{rendered}")),
+                );
+            }
+            ProfileFor::Show(reply) => {
+                let reply_value = result.map(|profiles| {
+                    json!({"change_id": change_id, "text": rendered, "profile": profiles})
+                });
+                let _ = reply.send(reply_value);
+            }
+        }
+    }
+
+    /// `show --workers CHANGE`：只给该变更的 M，计入每轮 3 次 show；画像算好后才回复。
+    /// Example: m1 show --workers c84 -> {"text":"K 画像（c84 …）", "profile":{…}}。
+    pub(super) fn nmk_show_workers(
+        &mut self,
+        request: &Request,
+        change_id: &str,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) {
+        match self.nmk_check_show_workers(request, change_id) {
+            Ok(index) => self.nmk_profile_request(index, change_id, ProfileFor::Show(reply)),
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    /// 校验 `show --workers` 的调用者，e.g. 别的 M 或 K 调用 -> 拒绝；第 4 次 show -> 拒绝。
+    fn nmk_check_show_workers(
+        &mut self,
+        request: &Request,
+        change_id: &str,
+    ) -> Result<usize, String> {
+        let actor = request.agent_id.as_str();
+        let index = self.nmk_validate_caller(&request.workspace, actor, &request.token)?;
+        if !self.nmk_node_exists(index, actor) {
+            return Err("The calling agent is no longer registered in this workspace".into());
+        }
+        let change = self.workspaces[index]
+            .nmk
+            .changes
+            .get(change_id)
+            .ok_or("Unknown change")?;
+        if change.manager != actor {
+            return Err("show --workers is for the change's manager".into());
+        }
+        self.nmk_count_show(index, actor)?;
+        Ok(index)
+    }
+}

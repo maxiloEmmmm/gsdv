@@ -4,9 +4,11 @@
 //! Everything here is plumbing (`merge-tree`, `commit-tree`, two-tree `read-tree`,
 //! `update-ref` with the old value), so the user's hooks and merge settings play no part and
 //! the user's own index keeps what they staged.
-use super::nmk_git::{git, git_exit};
+use super::nmk_git::{command, git, git_exit};
 use anyhow::{Result, bail};
 use std::path::Path;
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Prefix of a local branch ref, e.g. "refs/heads/" + "main".
 pub(crate) const HEADS: &str = "refs/heads/";
@@ -113,11 +115,22 @@ pub(crate) async fn squash_commit(
         &[],
     )
     .await?;
-    let files = git(repo, &["diff-tree", "--no-commit-id", "--name-only", "-r", trunk, &commit], &[])
-        .await?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let files = git(
+        repo,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            trunk,
+            &commit,
+        ],
+        &[],
+    )
+    .await?
+    .lines()
+    .map(str::to_owned)
+    .collect();
     Ok(Squashed::Commit(commit, files))
 }
 
@@ -137,7 +150,8 @@ pub(crate) enum Advanced {
 /// Move `branch` from `old` to `new` in the shared checkout `repo`, the way `git merge
 /// --ff-only` would update its files: a two-tree `read-tree -m -u old new` on the checkout's
 /// own index (only paths that differ are written; the user's other edits and staged changes
-/// stay; an edited path in the way is refused), then `update-ref` with the old value.
+/// stay; an edited path in the way is refused), while a prepared ref transaction holds the
+/// branch lock.
 /// Example: (main, 1b42a4e, 7c0d9e1), user edited an unrelated file -> Done, edit kept.
 pub(crate) async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<Advanced> {
     let current = current_branch(repo).await?;
@@ -151,21 +165,66 @@ pub(crate) async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> 
     }
     // Stale stat data would make unchanged files look edited; exit 1 just means "dirty".
     let _ = git_exit(repo, &["update-index", "-q", "--refresh"], &[]).await?;
+    let name = format!("{HEADS}{branch}");
+    let mut transaction = command(repo)
+        .await
+        .args(["update-ref", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut input = transaction.stdin.take().expect("piped git stdin");
+    let mut output = BufReader::new(transaction.stdout.take().expect("piped git stdout"));
+    input
+        .write_all(format!("start\nupdate {name} {new} {old}\nprepare\n").as_bytes())
+        .await?;
+    let mut started = String::new();
+    output.read_line(&mut started).await?;
+    let mut prepared = String::new();
+    output.read_line(&mut prepared).await?;
+    if prepared.trim() != "prepare: ok" {
+        drop(input);
+        let error = transaction.wait_with_output().await?;
+        if let Some(head) = branch_head(repo, branch).await?
+            && head != old
+        {
+            return Ok(Advanced::Moved(head));
+        }
+        bail!(
+            "git could not lock {branch}: {}",
+            String::from_utf8_lossy(&error.stderr).trim()
+        );
+    }
+    // Check again under the branch lock before touching the checkout.
+    let current = current_branch(repo).await?;
+    if current.as_deref() != Some(branch) {
+        drop(input);
+        transaction.wait().await?;
+        return Ok(Advanced::Switched(current));
+    }
     let (ok, _, err) = git_exit(repo, &["read-tree", "-m", "-u", old, new], &[]).await?;
     if !ok {
+        drop(input);
+        transaction.wait().await?;
         let paths = refused_paths(&err);
         if paths.is_empty() {
             bail!("git read-tree -m -u {old} {new}: {err}");
         }
         return Ok(Advanced::Overlap(paths));
     }
-    let name = format!("{HEADS}{branch}");
-    let (moved, _, _) = git_exit(repo, &["update-ref", &name, new, old], &[]).await?;
-    if !moved {
-        // Someone moved the branch in between: put the files back where they were.
-        let _ = git_exit(repo, &["read-tree", "-m", "-u", new, old], &[]).await?;
-        let head = branch_head(repo, branch).await?.unwrap_or_default();
-        return Ok(Advanced::Moved(head));
+    let _ = input.write_all(b"commit\n").await;
+    drop(input);
+    let committed = transaction.wait_with_output().await?;
+    if !committed.status.success() && branch_head(repo, branch).await?.as_deref() != Some(new) {
+        let (restored, _, rollback) =
+            git_exit(repo, &["read-tree", "-m", "-u", new, old], &[]).await?;
+        if !restored {
+            bail!("NMK checkout rollback failed after updating {branch}: {rollback}");
+        }
+        bail!(
+            "git could not advance {branch}: {}",
+            String::from_utf8_lossy(&committed.stderr).trim()
+        );
     }
     Ok(Advanced::Done)
 }

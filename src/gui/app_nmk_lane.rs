@@ -391,7 +391,12 @@ impl GsdvGuiApp {
             .entry(path.clone())
             .or_default()
             .lane_retry_at = Some(Instant::now() + RETRY_AFTER);
-        self.pause_nmk_for_delivery_failure(&path, GSDV_ACTOR, error);
+        if error.starts_with("NMK checkout rollback failed") {
+            let manager = self.nmk_pause_manager(index);
+            self.pause_nmk_environment(index, &manager, GSDV_ACTOR, error, None);
+        } else {
+            self.pause_nmk_for_delivery_failure(&path, GSDV_ACTOR, error);
+        }
         self.push_toast(format!("NMK lane: {error}"), theme::danger());
     }
 
@@ -465,7 +470,12 @@ impl GsdvGuiApp {
                     },
                 );
                 if newly {
-                    self.nmk_tell_waiting(index, &conflict.change_id, &conflict.worker, &conflict.behind);
+                    self.nmk_tell_waiting(
+                        index,
+                        &conflict.change_id,
+                        &conflict.worker,
+                        &conflict.behind,
+                    );
                 }
                 continue;
             }

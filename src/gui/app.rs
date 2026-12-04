@@ -81,6 +81,8 @@ mod app_nmk_lane;
 mod app_nmk_mailbox;
 #[path = "app_nmk_migrate.rs"]
 mod app_nmk_migrate;
+#[path = "app_nmk_profile.rs"]
+mod app_nmk_profile;
 #[path = "app_nmk_queue.rs"]
 mod app_nmk_queue;
 #[path = "app_nmk_result.rs"]
@@ -1902,10 +1904,20 @@ enum AppEvent {
     NmkMerged(PathBuf, app_nmk_lane::LaneJob, app_nmk_lane::LaneDone),
     /// The git check of a workspace (and its one-time migration) finished.
     NmkGitChecked(PathBuf, Box<app_nmk_migrate::GitChecked>),
+    /// Background cleanup of legacy Git data after persisting the migrated ledger.
+    NmkMigrationCleaned(PathBuf, Result<(), String>),
     /// The periodic look at the shared checkout's branch, head and uncommitted paths.
     NmkTrunkProbed(PathBuf, app_nmk_migrate::TrunkProbe),
     /// The git check of a K's branch for `result` finished; the caller is answered now.
     NmkResultChecked(Box<app_nmk_result::ResultCheck>),
+    /// A K portrait finished in the background (change, who asked, time taken, result).
+    NmkProfiled(
+        PathBuf,
+        String,
+        app_nmk_profile::ProfileFor,
+        Duration,
+        app_nmk_profile::ProfileDone,
+    ),
     /// Startup work of a workspace progressed (None: it is over).
     NmkStartup(PathBuf, Option<crate::gui::nmk_startup::StartupTask>),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.

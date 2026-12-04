@@ -67,10 +67,6 @@ pub(super) struct MigratedItem {
 pub(super) struct Migrated {
     /// Every item.
     items: Vec<MigratedItem>,
-    /// v1 refs deleted, e.g. 3.
-    refs: usize,
-    /// v1 trees removed, e.g. ["k5", "k6", "integration"].
-    trees: Vec<String>,
 }
 
 /// What the git check found.
@@ -145,7 +141,11 @@ fn legacy_items(state: &mut NmkState) -> Vec<LegacyItem> {
         let change = &state.changes[id];
         let plan = change.plan_round();
         for (worker, delivery) in &change.deliveries {
-            let Some(base) = delivery.legacy_base.clone().filter(|_| delivery.plan == plan) else {
+            let Some(base) = delivery
+                .legacy_base
+                .clone()
+                .filter(|_| delivery.plan == plan)
+            else {
                 continue;
             };
             items.push(LegacyItem {
@@ -257,19 +257,25 @@ async fn check(
     {
         return Ok(GitChecked::Switched(Some(branch)));
     }
+    let has_legacy_refs = has_v1_refs(&repo).await?;
     let mut migrated = None;
-    if let Some(items) = migrate {
-        if !items.is_empty() || has_v1_refs(&repo).await? {
+    let _trees = nmk_branch::lock_trees().await;
+    match migrate {
+        Some(items) if !items.is_empty() || has_legacy_refs => {
             let dirty = nmk_trunk::status(&repo).await?;
             if let Some(reason) = uncommitted_reason(&dirty) {
                 return Ok(GitChecked::Blocked(reason));
             }
+            let head = nmk_trunk::branch_head(&repo, &branch)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("trunk branch {branch} is gone"))?;
+            migrated = Some(migrate_items(&repo, &dir, &head, items, progress).await?);
         }
-        let head = nmk_trunk::branch_head(&repo, &branch)
-            .await?
-            .unwrap_or_default();
-        let _trees = nmk_branch::lock_trees().await;
-        migrated = Some(migrate_items(&repo, &dir, &head, items, progress).await?);
+        None if has_legacy_refs => {
+            // The migrated ledger survived a restart before cleanup finished.
+            cleanup_legacy(&repo, &dir).await?;
+        }
+        _ => {}
     }
     let head = nmk_trunk::branch_head(&repo, &branch)
         .await?
@@ -305,9 +311,16 @@ async fn migrate_items(
             total,
             &format!("{}/{}", item.change, item.worker),
         );
-        out.items.push(migrate_item(repo, &scratch, trunk, item).await?);
+        out.items
+            .push(migrate_item(repo, &scratch, trunk, item).await?);
     }
     progress(StartupStep::Migration, total, total, "");
+    Ok(out)
+}
+
+/// Remove v1 material after the updated ledger has been persisted.
+/// Example: a saved migrated ledger -> remove v1 worktrees and snapshot refs.
+async fn cleanup_legacy(repo: &Path, dir: &Path) -> anyhow::Result<()> {
     // The v1 trees go: every K gets a fresh tree on its branch when it next works.
     let trees = dir.join("worktrees");
     if let Ok(mut entries) = tokio::fs::read_dir(&trees).await {
@@ -316,8 +329,6 @@ async fn migrate_items(
             let target = path.to_string_lossy().into_owned();
             let _ = nmk_git::git(repo, &["worktree", "remove", "--force", &target], &[]).await;
             let _ = tokio::fs::remove_dir_all(&path).await;
-            out.trees
-                .push(entry.file_name().to_string_lossy().into_owned());
         }
     }
     let trial = nmk_integration::root(dir);
@@ -325,16 +336,13 @@ async fn migrate_items(
         let target = trial.to_string_lossy().into_owned();
         let _ = nmk_git::git(repo, &["worktree", "remove", "--force", &target], &[]).await;
         let _ = tokio::fs::remove_dir_all(&trial).await;
-        out.trees.push("integration".into());
     }
     let _ = nmk_git::git(repo, &["worktree", "prune"], &[]).await;
     let refs = nmk_git::git(repo, &["for-each-ref", "--format=%(refname)", V1_REFS], &[]).await?;
     for name in refs.lines() {
         nmk_git::git(repo, &["update-ref", "-d", name], &[]).await?;
-        out.refs += 1;
     }
-    out.trees.sort();
-    Ok(out)
+    Ok(())
 }
 
 /// One item: the delivery as a commit on the trunk, then the K's later unfinished work as a
@@ -369,12 +377,9 @@ async fn migrate_item(
     if let Some(latest) = latest {
         match &item.delivery {
             Some((_, _, head)) => {
-                let (descends, _, _) = nmk_git::git_exit(
-                    repo,
-                    &["merge-base", "--is-ancestor", head, &latest],
-                    &[],
-                )
-                .await?;
+                let (descends, _, _) =
+                    nmk_git::git_exit(repo, &["merge-base", "--is-ancestor", head, &latest], &[])
+                        .await?;
                 if descends && &latest != head {
                     parts.push((head.clone(), latest, WIP_MESSAGE.into()));
                 }
@@ -464,7 +469,9 @@ impl GsdvGuiApp {
             };
             let checked = check(path.clone(), dir, trunk, migrate, &report)
                 .await
-                .unwrap_or_else(|error| GitChecked::Blocked(format!("git check failed: {error:#}")));
+                .unwrap_or_else(|error| {
+                    GitChecked::Blocked(format!("git check failed: {error:#}"))
+                });
             let _ = tx.send(AppEvent::NmkGitChecked(path, Box::new(checked)));
         });
         false
@@ -517,13 +524,67 @@ impl GsdvGuiApp {
                         state.trunk.as_ref().map(|t| &t.branch)
                     );
                 }
-                if let Some(migrated) = migrated {
-                    self.nmk_migrated(index, migrated);
-                }
                 self.workspaces[index].nmk.git_native = true;
                 self.mark_workspace_store_dirty();
+                if let Some(migrated) = migrated {
+                    self.nmk_migrated(index, migrated);
+                    let view = self.nmk_views.entry(path.to_owned()).or_default();
+                    view.git_checking = true;
+                    view.migration_cleanup = true;
+                    return;
+                }
             }
         }
+        self.nmk_finish_git_start(index);
+    }
+
+    /// Start cleanup only after the workspace writer saved every pending edit.
+    /// Example: a saved branch-based ledger starts background removal of v1 refs.
+    pub(super) fn nmk_finalize_saved_migrations(&mut self) {
+        for (path, view) in &mut self.nmk_views {
+            if !std::mem::take(&mut view.migration_cleanup) {
+                continue;
+            }
+            let path = path.clone();
+            let tx = self.app_event_tx.clone();
+            self.background_runtime.spawn(async move {
+                let outcome = async {
+                    let repo = nmk_worktree::repo_root(&path)
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("workspace repository disappeared"))?;
+                    let dir = nmk_worktree::workspace_dir(&path)
+                        .ok_or_else(|| anyhow::anyhow!("workspace NMK directory disappeared"))?;
+                    let _trees = nmk_branch::lock_trees().await;
+                    cleanup_legacy(&repo, &dir).await
+                }
+                .await
+                .map_err(|error| format!("NMK migration cleanup failed: {error:#}"));
+                let _ = tx.send(AppEvent::NmkMigrationCleaned(path, outcome));
+            });
+        }
+    }
+
+    /// Finish startup after cleanup, or pause with the error for recovery.
+    /// Example: legacy refs removed -> unlock the Git gate for M and K.
+    pub(super) fn nmk_migration_cleaned(&mut self, path: &Path, outcome: Result<(), String>) {
+        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+            return;
+        };
+        if let Some(view) = self.nmk_views.get_mut(path) {
+            view.git_checking = false;
+        }
+        match outcome {
+            Ok(()) => self.nmk_finish_git_start(index),
+            Err(reason) => {
+                let manager = self.nmk_pause_manager(index);
+                self.pause_nmk_environment(index, &manager, GIT_ACTOR, &reason, None);
+            }
+        }
+    }
+
+    /// Open the Git gate after initialization, e.g. start queued dispatches on main.
+    fn nmk_finish_git_start(&mut self, index: usize) {
+        let path = &self.workspaces[index].path;
         if let Some(view) = self.nmk_views.get_mut(path) {
             view.git_ready = true;
         }
@@ -535,7 +596,7 @@ impl GsdvGuiApp {
     }
 
     /// The manager whose tab shows a git pause, e.g. the open M, else m1.
-    fn nmk_pause_manager(&self, index: usize) -> String {
+    pub(super) fn nmk_pause_manager(&self, index: usize) -> String {
         let state = &self.workspaces[index].nmk;
         self.nmk_views
             .get(&self.workspaces[index].path)
@@ -575,9 +636,11 @@ impl GsdvGuiApp {
         state.integration = None;
         for done in &migrated.items {
             let item = &done.item;
-            rows.push(json!({"change": item.change, "agent": item.worker, "branch": item.branch,
+            rows.push(
+                json!({"change": item.change, "agent": item.worker, "branch": item.branch,
                 "delivery": item.delivery.is_some(), "tree": item.tree.is_some(),
-                "dropped": done.dropped, "conflict": done.conflict}));
+                "dropped": done.dropped, "conflict": done.conflict}),
+            );
             let Some(change) = state.changes.get_mut(&item.change) else {
                 continue;
             };
@@ -623,15 +686,12 @@ impl GsdvGuiApp {
         nmk_journal::record(
             &path,
             NmkEvent::Migrated,
-            json!({"items": rows, "refs": migrated.refs, "trees": migrated.trees,
-                "land_queue": state.land_queue}),
+            json!({"items": rows, "land_queue": state.land_queue}),
         );
         log::info!(
-            "NMK migrated {} open items to branches ({} returned), removed {} v1 refs and trees {:?}",
+            "NMK migrated {} open items to branches ({} returned)",
             migrated.items.len(),
-            returns.len(),
-            migrated.refs,
-            migrated.trees
+            returns.len()
         );
         self.mark_nmk_topology_dirty(index);
         for (change, worker, text) in returns {

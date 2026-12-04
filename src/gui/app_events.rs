@@ -724,8 +724,12 @@ impl GsdvGuiApp {
             }
             AppEvent::NmkMerged(path, job, result) => self.nmk_merged(&path, job, result),
             AppEvent::NmkGitChecked(path, checked) => self.nmk_git_checked(&path, *checked),
+            AppEvent::NmkMigrationCleaned(path, outcome) => self.nmk_migration_cleaned(&path, outcome),
             AppEvent::NmkTrunkProbed(path, probe) => self.nmk_trunk_probed(&path, probe),
             AppEvent::NmkResultChecked(check) => self.nmk_result_checked(*check),
+            AppEvent::NmkProfiled(path, change, purpose, took, result) => {
+                self.nmk_profiled(&path, &change, purpose, took, result)
+            }
             AppEvent::NmkStartup(path, task) => self.nmk_startup_progress(&path, task),
 
             AppEvent::NmkRequest(request, reply) => {

@@ -124,7 +124,8 @@ impl GsdvGuiApp {
         let Some(view) = self.nmk_views.get_mut(path) else {
             return;
         };
-        let pending_tree = view.awaiting_tree(agent);
+        // A K waits for its tree; an M waits for the portrait of a submit it is about to get.
+        let pending_tree = view.awaiting_tree(agent) || view.awaiting_profile(agent);
         let Some(live) = view.live.get(agent) else {
             return;
         };

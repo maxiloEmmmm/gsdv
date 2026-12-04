@@ -43,6 +43,17 @@ Behavior spec…
 - **Project root**: the outcome and who needs it, how the current system works, target behavior and boundaries, shared contracts and external dependencies, and how the project is accepted across tasks. Link the design docs that set those boundaries. For a migration, list existing user flows and platform capabilities, including what is explicitly deferred.
 - **Task introduction**: one feature or flow from the user's side: starting state, entry point, expected behavior, failure cases, deliverables, prerequisites or overlap with other tasks, and how the whole flow is accepted.
 - **Step body — the behavior spec**: what to implement or verify, relevant files or entry points when known, constraints, and concrete acceptance: setup, action and observable result for the normal path and each significant failure or boundary case, with the platform or fixture where it matters. State any unresolved choice exactly, with its impact. A simple change can be short if behavior and acceptance stay clear.
+- **Step verification cases**: a step may require a suite, but its document only describes the cases, never the suite's implementation. At most one verification section per step, each `####` one case whose title ends with `case`; a performance requirement is a case starting with `benchmark` that states `需要达到 <target>`:
+
+  ```markdown
+  ### 需要验证如下
+  #### 删除被引用的分类 case
+  Delete a category a plan still references: the "remove references first" prompt appears and the category stays.
+  #### benchmark 首屏加载 case 需要达到 p95 ≤ 300ms
+  Cold-start 20 times on the 10k-record fixture and measure time to an interactive first screen.
+  ```
+
+  A case states setup, action and observable result. It contains no code blocks, repository file paths, test frameworks, `make` targets or assertion code: how the suite implements it is the developer's choice.
 
 Check before handing off: could another agent make the same scope decisions from the document, and could a reviewer verify the result independently? If either would guess, fill the gap from the source and docs you have read.
 
