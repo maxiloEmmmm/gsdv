@@ -3,20 +3,13 @@
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
 # worktree cap, repeat breaker, process cleanup, user pause and the disk guard, halt keeping
 # its caller until the turn ends, every resume restarting open work, the offline N catch-up
-# digest, session providers, cargo-only cache seeding, legacy-tree base migration, keeping a
-# tree while its result is ruled on, and the integration worktree: results go there first,
-# accepted changes land in the shared checkout, returns remove only their change, one active
-# change per K with a queue, rebuilds that bounce stale patches, and a restart in between.
-# Round five: NMK git moves bytes verbatim under a hostile global git config and attributes
-# (snapshot, worktrees, integration, landing) and repairs trees from before once; a halt
-# never stops or cuts an N (it is told instead); a question withdrawn before N saw it is
-# dropped with its withdrawal; first starts journal the real provider; log and journal share
-# a local time stamp with offset.
-# Round six: a change's patch holds only its own K's work: a K's tree never gets pending
-# deliveries merged in (a conflict merges the shared snapshot only; an overlap with another
-# pending delivery waits for its verdict), and work polluted by an older gsdv is rebuilt at
-# startup; a new plan of the same change refreshes the K's tree from the shared checkout;
-# startup work agents wait for shows in the status line until it is done.
+# digest, session providers, Cargo cache seeding, and holding a K's worktree until a verdict.
+# Each change has a branch. Delivery runs its Suite gate before joining the trial worktree.
+# A confirmed acceptance squashes that branch into trunk. Returns remove only their own
+# delivery. Overlaps with a pending delivery wait, while conflicts with trunk go back to K.
+# Worktrees, trial and landing preserve bytes under hostile Git config and attributes.
+# During startup the status line shows the Git checks and agents wait. First starts journal
+# the real provider. A question withdrawn before N sees it leaves no message in its inbox.
 # Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): only a
 # step's N submits development and gets the delivery back; `--node` is refused; notify
 # reaches only running descendants; old `--node` changes move to their step's N once.
@@ -25,6 +18,7 @@
 # Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
 # (Ks of the step first, in-flight overlaps, paths named in the step body); development
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
+# NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -178,13 +172,30 @@ def focus_reply_tab(label)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
 end
 
-# Confirm the drafts by typing in the N's actual terminal.
-def confirm_drafts(label)
+# Confirm drafts in the N's terminal and wait for them to be applied before leaving.
+# Example: confirm_drafts('navigation / Keyboard', keyboard).
+def confirm_drafts(label, id)
+  until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
   focus_reply_tab(label)
   shown('待发出')
+  input = prefix(id) + '.stdin'
+  prior = File.size?(input).to_i
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  until_true("#{id} did not receive done on its terminal") do
+    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r")
+  end
+  until_true("#{id} did not apply the drafts after done") { registry.dig('drafts', id).to_a.empty? }
+  frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+  key = frame.include?('Typing is paused') ? 'Escape' : 'F7'
+  tmux('send-keys', '-t', 'nmk:0.0', key)
+end
+
+# Draft a verdict and confirm it in the source N's reply tab. Example: verdict(n, 'return', 'c1', 1, 'Try again').
+def verdict(n, action, change, round, *feedback)
+  response = cli(n, action, change, round.to_s, *feedback)
+  abort "#{action} did not draft a verdict for #{change}: #{response}" unless response['pending']
+  confirm_drafts('navigation / Keyboard', n.fetch('GSDV_AGENT_ID'))
 end
 
 # Worktree folders on disk right now. Example: ["k1", "k2", "k3"].
@@ -555,7 +566,7 @@ def round7(tmp, binary)
   until_true('the draft discard control did not remove the draft') { registry.dig('drafts', mouse).to_a.empty? }
   abort 'discard applied the draft' if registry.dig('decisions', report_id, 'answer')
   cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
-  confirm_drafts('navigation / Mouse')
+  confirm_drafts('navigation / Mouse', mouse)
   answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
   abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
   abort "fix source #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == mouse
@@ -619,7 +630,7 @@ def round7(tmp, binary)
   drafted = cli(kb, 'accept', change, '1')
   abort 'accept skipped draft confirmation' unless drafted['pending']
   abort 'draft landed before user confirmation' if File.exist?(File.join(@workspace, 'keys.txt'))
-  confirm_drafts('navigation / Keyboard')
+  confirm_drafts('navigation / Keyboard', keyboard)
   until_true('invalid landing did not hold the change') { registry.dig('changes', change, 'land_waiting_for_qa') }
   abort 'invalid landing advanced the worktree' if File.exist?(File.join(@workspace, 'keys.txt'))
   git(@workspace, 'rm', '--', 'invalid-suite')
@@ -742,6 +753,7 @@ begin
     end
   QA
   File.write(@workspace + '/shared.txt', "line one\n")
+  File.write(@workspace + '/legacy.txt', "legacy\n")
   # Bytes NMK must move verbatim from the committed blobs: a CRLF script, a
   # mixed file, an LF file an attribute wants as CRLF, a binary with CR bytes.
   @exact = {
@@ -790,7 +802,7 @@ begin
     File.write(File.join(@log, thread + '.pending'), (old + [{id: 'user', input: [{type: 'text', text: 'my own note'}]}]).to_json)
   end
   # c0 was accepted long ago: the restart summary and the first ledger delta leave it out.
-  # k1's result on it was merged by a gsdv that did not yet advance the tree's base.
+  # Its legacy.txt is already in the initial trunk commit.
   accepted = {source_n: leaf, manager: 'm1', kind: 'development', text: 'Old accepted work', workers: ['k1'],
               results: {k1: 'old'}, merges: {k1: {merged: {files: ['legacy.txt']}}},
               reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
@@ -959,22 +971,17 @@ begin
   # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 
-  # 5. Legacy tree: k1's tree still diffs from its snapshot although its c0 commit was merged
-  # before the upgrade. Its next result must not re-send (and conflict on) legacy.txt.
-  File.write(File.join(k1_tree, 'legacy.txt'), "legacy\n")
-  git(k1_tree, 'add', 'legacy.txt')
-  git(k1_tree, 'commit', '-q', '-m', 'c0 plan 0 by k1')
-  File.write(File.join(@workspace, 'legacy.txt'), "legacy\n")
-  # Deterministic review: k1 alone with complete evidence -> straight to N; M is not woken.
+  # 5. k1 resumes its open c1 from trunk with the previously accepted c0 already there.
+  # A passing Suite and one K send the result straight to N.
+  abort 'k1 resumed without the landed c0' unless File.read(File.join(k1_tree, 'legacy.txt')) == "legacy\n"
   quiet('m1') do
-    cli(k1, 'result', 'c1', 'Legacy done', '--plan', '0', '--evidence', "- [x] unit tests\n- [x] smoke")
+    cli(k1, 'result', 'c1', 'Legacy done', '--plan', '0')
     received(leaf, 'delivery c1 round 1')
   end
-  status = registry.dig('changes', 'c1', 'merges', 'k1')
-  abort "legacy tree re-sent merged work: #{status}" unless status == 'empty' || (status.is_a?(Hash) && !status.dig('integrated', 'files').include?('legacy.txt'))
+  until_true('legacy work was sent again') { registry.dig('changes', 'c1', 'merges', 'k1') == 'empty' }
   # 6. Return goes back to the same K with the user's words; M is not woken.
   quiet('m1') do
-    cli(n, 'return', 'c1', '1', 'Please also handle the empty state.')
+    verdict(n, 'return', 'c1', 1, 'Please also handle the empty state.')
     received('k1', "Their feedback, verbatim:\nPlease also handle the empty state.")
   end
   until_true('return did not open plan 1 on k1') { registry.dig('changes', 'c1', 'dispatch_rounds', 'k1') == 1 }
@@ -982,6 +989,7 @@ begin
   until_true('k1 left its worktree') { identity('k1')['cwd'] == k1_tree }
   k1 = identity('k1')
   # 7. Smoke goes to the K that last delivered on this leaf and is free (k2), without M.
+  user_submit_turn('Keyboard', leaf)
   quiet('m1') do
     c3 = cli(n, 'submit', 'smoke', 'Smoke the keyboard leaf').fetch('change_id')
     until_true('smoke not routed to k2') { registry.dig('changes', c3, 'workers') == ['k2'] }
@@ -998,31 +1006,33 @@ begin
   abort "digest lacks CC/delta: #{digest}" unless digest.include?('k1 -> k2: The empty-state API') && digest.include?('Ledger delta')
   puts 'PASS deterministic review, return redispatch, smoke routing and K<->K CC without waking M'
 
-  # 9. A result that no longer applies (the user edited the shared checkout) goes back to its K,
-  # whose tree gets the latest shared snapshot merged in: the user's edit, never pending
-  # feature A of another change (it would ship as c1, I-36).
+  # 9. A result that conflicts with trunk leaves conflict markers in the K's tree.
+  # The merge brings in the user's commit without feature A of another change.
   File.write(File.join(@workspace, 'shared.txt'), "line one from the shared checkout\n")
+  git(@workspace, 'commit', '-qm', 'Edit on trunk', '--', 'shared.txt')
   File.write(File.join(k1_tree, 'shared.txt'), "line one from k1\n")
-  cli(k1, 'result', 'c1', 'Empty state handled', '--plan', '1', '--evidence', '- [x] empty state')
-  received('k1', 'merge conflict c1 plan 1')
+  git(k1_tree, 'commit', '-qam', 'Edit on c1')
+  rejected(k1, 'conflicts with the trunk', 'result', 'c1', 'Empty state handled', '--plan', '1')
+  abort 'conflict markers missing' unless File.read(File.join(k1_tree, 'shared.txt')).include?('<<<<<<<')
   abort 'conflict reached the shared checkout' unless File.read(File.join(@workspace, 'shared.txt')).include?('shared checkout')
   abort "k1's tree got pending feature A of #{c2} merged in" if File.exist?(File.join(k1_tree, 'feature.txt'))
   File.write(File.join(k1_tree, 'shared.txt'), "line one from the shared checkout\nline two from k1\n")
   File.binwrite(File.join(k1_tree, 'mixed.md'), "one\r\ntwo\nthree\r\n")
   File.binwrite(File.join(k1_tree, 'eol.cfg'), "a=1\nb=2\n")
-  cli(k1, 'result', 'c1', 'Empty state handled after rebase', '--plan', '1', '--evidence', '- [x] empty state')
+  stage_exact(k1_tree, 'shared.txt', 'mixed.md', 'eol.cfg')
+  git(k1_tree, 'commit', '-qm', 'Resolve the trunk conflict')
+  cli(k1, 'result', 'c1', 'Empty state handled after merge', '--plan', '1')
   until_true('resolved result not in the integration worktree') { File.read(File.join(@integration, 'shared.txt')).include?('line two from k1') }
   c1_files = until_true('resolved c1 not recorded as integrated') { integrated.('c1', 'k1') }['files']
   abort "c1's patch carries other changes' files: #{c1_files}" unless c1_files.sort == %w[eol.cfg mixed.md shared.txt]
   abort 'resolved result reached the shared checkout before acceptance' if File.read(File.join(@workspace, 'shared.txt')).include?('line two')
   delivery = received(leaf, 'delivery c1 round 2')
-  abort "delivery lacks the integration path: #{delivery}" unless delivery.include?("Try it in the integration worktree #{@integration}")
+  abort "delivery lacks the trial path: #{delivery}" unless delivery.include?("Try it in the trial worktree #{@integration}")
   # 9b. Accepting lands only c1 in the shared checkout; pending feature A stays in integration.
-  reply = cli(n, 'accept', 'c1', '2')
-  abort "accept did not start landing: #{reply}" unless reply['landing']
+  verdict(n, 'accept', 'c1', 2)
   until_true('accepted c1 did not reach the shared checkout') { File.read(File.join(@workspace, 'shared.txt')).include?('line two from k1') }
   until_true('c1 not recorded in the shared checkout') do
-    registry.dig('changes', 'c1', 'merges', 'k1').then { |s| s.is_a?(Hash) && s.key?('merged') } && !registry.dig('changes', 'c1', 'landing')
+    registry.dig('changes', 'c1', 'merges', 'k1', 'landed', 'files')&.sort == %w[eol.cfg mixed.md shared.txt]
   end
   abort 'pending feature A reached the shared checkout with c1' if File.exist?(File.join(@workspace, 'feature.txt'))
   # Landed byte for byte: CRLF and mixed lines kept, the eol=crlf attribute ignored, and the
@@ -1034,60 +1044,71 @@ begin
   end
   until_true("integration should hold only feature A: #{entries.()}") { entries.() == ["#{c2}/k2"] }
   abort 'integration lost the landed c1 content' unless File.read(File.join(@integration, 'shared.txt')).include?('line two from k1')
-  until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c1' && row['outcome'] == 'merged' } }
-  puts 'PASS conflict returned to its K with only the shared snapshot merged in; accepted change lands alone in the shared checkout'
+  until_true('landing not journaled') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c1' && row['outcome'] == 'landed' } }
+  puts 'PASS a conflict merges only trunk into the K branch; acceptance lands only the selected change'
 
   # 9c. Overlap with another pending delivery: k1 delivers cA (wait.txt, a-only.txt), then cB
   # also writing wait.txt. cB applies on the shared checkout but not next to cA, so it waits
   # (no review, no conflict markers, nothing of cA in k1's tree for cB). The user returns cA:
   # cB enters the integration worktree and goes to review holding only wait.txt; accepting it
   # lands wait.txt alone, never cA's file.
+  user_submit_turn('Keyboard', leaf)
   ca = cli(n, 'submit', 'development', 'Feature W1').fetch('change_id')
+  cb = cli(n, 'submit', 'development', 'Feature W2').fetch('change_id')
   cli(m1, 'dispatch', ca, 'Write wait.txt as A', '--plan', '0', '--to', 'k1')
   received('k1', 'Write wait.txt as A')
   until_true('k1 tree not on cA') { registry.dig('worktrees', 'k1', 'change') == ca }
   File.write(File.join(k1_tree, 'wait.txt'), "A\n")
   File.write(File.join(k1_tree, 'a-only.txt'), "only A\n")
-  cli(k1, 'result', ca, 'wait.txt A', '--plan', '0', '--evidence', '- [x] wait.txt')
+  git(k1_tree, 'add', '--', 'wait.txt', 'a-only.txt')
+  git(k1_tree, 'commit', '-qm', 'Feature W1')
+  cli(k1, 'result', ca, 'wait.txt A', '--plan', '0')
   received(leaf, "delivery #{ca} round 1")
-  cb = cli(n, 'submit', 'development', 'Feature W2').fetch('change_id')
   cli(m1, 'dispatch', cb, 'Write wait.txt as B', '--plan', '0', '--to', 'k1')
   received('k1', 'Write wait.txt as B')
   until_true('k1 tree not on cB') { registry.dig('worktrees', 'k1', 'change') == cb }
   abort "k1's tree for #{cb} holds #{ca}'s files" if File.exist?(File.join(k1_tree, 'a-only.txt')) || File.exist?(File.join(k1_tree, 'wait.txt'))
   File.write(File.join(k1_tree, 'wait.txt'), "B\n")
+  git(k1_tree, 'add', '--', 'wait.txt')
+  git(k1_tree, 'commit', '-qm', 'Feature W2')
   quiet(leaf) do
-    cli(k1, 'result', cb, 'wait.txt B', '--plan', '0', '--evidence', '- [x] wait.txt')
-    received('k1', "result #{cb} plan 0 by k1 is committed")
+    cli(k1, 'result', cb, 'wait.txt B', '--plan', '0')
+    received('k1', "result #{cb} plan 0 by k1 is checked")
   end
   waiting = until_true("#{cb} not recorded as waiting") { registry.dig('changes', cb, 'merges', 'k1').then { |st| st if st.is_a?(Hash) && st.key?('waiting') } }
   abort "#{cb} is not waiting behind #{ca}: #{waiting}" unless waiting.is_a?(Hash) && waiting.dig('waiting', 'behind') == [ca]
   abort "waiting #{cb} entered the integration worktree" if entries.().include?("#{cb}/k1")
   abort "#{cb} went to review while waiting" if registry.dig('changes', cb, 'reviews')
   abort "k1's tree got conflict markers for a pending overlap" if File.read(File.join(k1_tree, 'wait.txt')).include?('<<<<<<<')
-  cli(n, 'return', ca, '1', 'Not now')
+  verdict(n, 'return', ca, 1, 'Not now')
   received(leaf, "delivery #{cb} round 1")
   cb_files = until_true("#{cb} not integrated after #{ca} was returned") { integrated.(cb, 'k1') }['files']
   abort "#{cb}'s patch carries other files: #{cb_files}" unless cb_files == ['wait.txt']
   abort "integration still holds returned #{ca}" if File.exist?(File.join(@integration, 'a-only.txt'))
-  cli(n, 'accept', cb, '1')
+  verdict(n, 'accept', cb, 1)
   until_true("#{cb} did not land") { File.exist?(File.join(@workspace, 'wait.txt')) && File.read(File.join(@workspace, 'wait.txt')) == "B\n" }
   abort "returned #{ca} landed with #{cb}" if File.exist?(File.join(@workspace, 'a-only.txt'))
   puts 'PASS an overlap with a pending delivery waits for its verdict; returned work never lands with the waiting change'
 
-  # 9d. The returned cA is k1's active change again. The user adds a Makefile to the shared
-  # checkout and amends cA: the redispatch of plan 2 refreshes k1's tree from the latest
-  # shared snapshot in place, keeping k1's cA work (I-31).
+  # 9d. The returned cA is k1's active change again. Amending cA and redispatching
+  # merges the latest trunk into the same worktree and keeps its own work.
   until_true('k1 tree not back on cA') { registry.dig('worktrees', 'k1', 'change') == ca && File.exist?(File.join(k1_tree, 'a-only.txt')) }
-  File.write(File.join(@workspace, 'Makefile'), "lease-acquire:\n\t@true\n")
-  cli(n, 'amend', ca, 'Also keep A short')
+  File.write(File.join(@workspace, 'trunk.txt'), "trunk update\n")
+  git(@workspace, 'add', '--', 'trunk.txt')
+  git(@workspace, 'commit', '-qm', 'Advance trunk after return')
+  amended = cli(n, 'amend', ca, 'Also keep A short')
+  abort "amend was not drafted: #{amended}" unless amended['pending']
+  confirm_drafts('navigation / Keyboard', leaf)
+  until_true('amend was not applied') { registry.dig('changes', ca, 'amendments') == ['Also keep A short'] }
   cli(m1, 'dispatch', ca, 'Plan 2 of W1', '--plan', '2', '--to', 'k1')
   received('k1', 'Plan 2 of W1')
-  until_true('k1 tree not refreshed for plan 2') { registry.dig('worktrees', 'k1', 'plan') == 2 && File.exist?(File.join(k1_tree, 'Makefile')) }
+  until_true('k1 tree not refreshed for plan 2') { registry.dig('worktrees', 'k1', 'plan') == 2 && File.exist?(File.join(k1_tree, 'trunk.txt')) }
+  abort 'redispatch did not merge current trunk' unless git(k1_tree, 'rev-parse', 'MERGE_HEAD') == git(@workspace, 'rev-parse', 'HEAD')
   abort "k1 lost its #{ca} work on the refresh" unless File.read(File.join(k1_tree, 'a-only.txt')) == "only A\n"
   abort 'k1 was moved by the refresh' unless identity('k1')['cwd'] == k1_tree
   puts 'PASS a new plan of the same change refreshes the K tree from the shared checkout and keeps its work'
   puts 'PASS worktrees, integration and landing keep bytes under a global core.autocrlf=true and .gitattributes'
+  exit if ENV['NMK_PROTOCOL_ONLY'] == 'landing'
 
   # 10. Dedupe and breaker: one delivery, then the 3rd repeat stops the sending K.
   3.times { cli(k2, 'tell', 'k1', 'Same note again') }
@@ -1106,11 +1127,14 @@ begin
   until_true('turn-loop breaker did not trip on k1', 20) { registry.dig('unhealthy', 'k1') }
   puts 'PASS dedupe delivers once; repeated sends and replayed turns trip the breaker; detached runners stopped'
 
-  # 11. Worktree cap (GSDV_NMK_MAX_WORKTREES=3). k1 and k2 (stopped by the breaker) keep their
-  # trees, so a batch of four dispatches gets one tree now and the rest queue in order.
+  # 11. Each v2 change has one K. Four assignments hit the cap and wait in order.
+  user_submit_turn('Keyboard', leaf)
   c5 = cli(n, 'submit', 'development', 'Feature B').fetch('change_id')
   c6 = cli(n, 'submit', 'development', 'Feature C').fetch('change_id')
-  workers = %w[one two three four].map { |part| cli(m1, 'dispatch', c5, "Part #{part}", '--plan', '0', '--new').fetch('worker_id') }
+  queued_changes = [c5] + %w[k4 k5 k6].map do |worker|
+    cli(n, 'submit', 'development', "Feature for #{worker}").fetch('change_id')
+  end
+  workers = queued_changes.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0', '--new').fetch('worker_id') }
   abort "batch did not create new Ks: #{workers}" unless workers == %w[k3 k4 k5 k6]
   k3 = identity('k3')
   k3_tree = until_true('k3 worktree not saved') { registry.dig('worktrees', 'k3', 'path') }
@@ -1128,15 +1152,19 @@ begin
   abort "c6 did not queue behind c5: #{queued}" unless queued['queued_behind'] == c5
   rejected(k3, 'waits in your queue', 'result', c6, 'too early', '--plan', '0')
   File.write(File.join(k3_tree, 'b.txt'), "b\n")
+  git(k3_tree, 'add', '--', 'b.txt')
+  git(k3_tree, 'commit', '-qm', 'Feature B')
   sleep 0.5
   abort 'k3 got c6 before delivering c5' if digests('k3').any? { |d| d.include?('Feature C on the same K') }
   k3_child = detached_child('k3')
-  cli(k3, 'result', c5, 'Part one done', '--plan', '0', '--evidence', '- [x] b.txt')
-  until_true("k3's c5 part not integrated") { integrated.(c5, 'k3') }
+  cli(k3, 'result', c5, 'Feature B done', '--plan', '0')
+  received(leaf, "delivery #{c5} round 1")
   received('k3', 'Feature C on the same K')
   until_true('k3 tree still holds c5') { registry.dig('worktrees', 'k3', 'change') == c6 && !File.exist?(File.join(k3_tree, 'b.txt')) }
   File.write(File.join(k3_tree, 'c.txt'), "c\n")
-  cli(k3, 'result', c6, 'Feature C done', '--plan', '0', '--evidence', '- [x] c.txt')
+  git(k3_tree, 'add', '--', 'c.txt')
+  git(k3_tree, 'commit', '-qm', 'Feature C')
+  cli(k3, 'result', c6, 'Feature C done', '--plan', '0')
   second = until_true("k3's c6 not integrated") { integrated.(c6, 'k3') }
   abort "c6 carried c5's work: #{second}" unless second['files'] == ['c.txt']
   received(leaf, "delivery #{c6} round 1")
@@ -1151,7 +1179,7 @@ begin
   abort 'k3 tree evicted while its review is pending' unless File.directory?(k3_tree)
   abort 'k4 started before the verdict on c6' if File.exist?(prefix('k4') + '.json')
   k3_token = identity('k3').fetch('GSDV_NMK_TOKEN')
-  cli(n, 'return', c6, '1', 'Also add d.txt')
+  verdict(n, 'return', c6, 1, 'Also add d.txt')
   received('k3', "Their feedback, verbatim:\nAlso add d.txt")
   abort 'k3 was restarted or moved by the return' unless identity('k3')['GSDV_NMK_TOKEN'] == k3_token &&
     registry.dig('worktrees', 'k3', 'path') == k3_tree
@@ -1160,14 +1188,17 @@ begin
   abort 'k3 lost its c6 work on the return' unless File.exist?(File.join(k3_tree, 'c.txt'))
   abort 'k4 took the slot of the returned K' if File.exist?(prefix('k4') + '.json')
   File.write(File.join(k3_tree, 'd.txt'), "d\n")
-  cli(k3, 'result', c6, 'd.txt added', '--plan', '1', '--evidence', '- [x] d.txt')
+  git(k3_tree, 'add', '--', 'd.txt')
+  git(k3_tree, 'commit', '-qm', 'Address return of Feature C')
+  cli(k3, 'result', c6, 'd.txt added', '--plan', '1')
   received(leaf, "delivery #{c6} round 2")
   # The ledger file is written behind the digest; wait for it.
   round2 = until_true("c6 round 2 not recorded as integrated") { integrated.(c6, 'k3') }
   abort "c6 round 2 patch: #{round2}" unless round2 && round2['files'].sort == %w[c.txt d.txt]
-  cli(n, 'accept', c6, '2')
+  verdict(n, 'accept', c6, 2)
   until_true('accepted c6 not in the shared checkout') { %w[c.txt d.txt].all? { |f| File.exist?(File.join(@workspace, f)) } }
   abort 'pending c5 reached the shared checkout with c6' if File.exist?(File.join(@workspace, 'b.txt'))
+  verdict(n, 'accept', c5, 1)
   puts 'PASS a K keeps its tree while its result is ruled on; a return reuses it in place and removes only that change'
 
   # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
@@ -1178,49 +1209,72 @@ begin
   until_true('k3 tree or TMPDIR left behind') { !File.exist?(k3_tree) && !File.exist?(File.join(@nmk_dir, 'tmp', 'k3')) }
   abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   abort 'k5 started before k4 delivered' if File.exist?(File.join(@log, Digest::SHA256.hexdigest('k5') + '.json'))
-  %w[k4 k5 k6].each_cons(2) do |current, following|
-    agent = identity(current)
-    File.write(tree_file.(current, "#{current}.txt"), "#{current} part\n")
-    cli(agent, 'result', c5, "#{current} done", '--plan', '0')
+  %w[k4 k5 k6].each_cons(2).with_index(1) do |(current, following), index|
+    worktree = identity(current).fetch('cwd')
+    file = "#{current}.txt"
+    File.write(File.join(worktree, file), "#{current} work\n")
+    git(worktree, 'add', '--', file)
+    git(worktree, 'commit', '-qm', "Feature for #{current}")
+    change = queued_changes.fetch(index)
+    cli(identity(current), 'result', change, "#{current} done", '--plan', '0')
+    received(leaf, "delivery #{change} round 1")
+    verdict(n, 'accept', change, 1)
     abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(@nmk_dir, 'worktrees', following)
     abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   end
-  File.write(tree_file.('k6', 'k6.txt'), "k6 part\n")
-  cli(identity('k6'), 'result', c5, 'k6 done', '--plan', '0')
-  received('m1', "results #{c5} plan 0")
-  until_true("k6's c5 part not integrated") { integrated.(c5, 'k6') }
+  c5d = queued_changes.last
+  k6_tree = identity('k6').fetch('cwd')
+  File.write(tree_file.('k6', 'k6.txt'), "k6 work\n")
+  git(k6_tree, 'add', '--', 'k6.txt')
+  git(k6_tree, 'commit', '-qm', 'Feature for k6')
+  cli(identity('k6'), 'result', c5d, 'k6 done', '--plan', '0')
+  received(leaf, "delivery #{c5d} round 1")
   puts 'PASS queued Ks start in order as slots free; evicted K loses its tree, TMPDIR and runners'
 
-  # 13b. The user edits the shared checkout where k6's pending c5 part writes. The next
-  # integration (k6 delivering c8) rebuilds on the new snapshot: that part no longer applies and
-  # goes back to k6 with the latest state merged in; the other deliveries stay.
-  File.write(File.join(@workspace, 'k6.txt'), "user version\n")
+  # 13b. A new trunk commit makes a pending delivery conflict. The next trial rebuild
+  # returns that delivery to k6 and keeps the unrelated entries.
+  File.write(File.join(@workspace, 'k6.txt'), "user version
+")
+  git(@workspace, 'add', '--', 'k6.txt')
+  git(@workspace, 'commit', '-qm', 'Add k6.txt on trunk')
+  user_submit_turn('Keyboard', leaf)
   c8 = cli(n, 'submit', 'development', 'Feature E').fetch('change_id')
   cli(m1, 'dispatch', c8, 'Feature E work', '--plan', '0', '--to', 'k6')
   received('k6', 'Feature E work')
   until_true('k6 tree not switched to c8') { registry.dig('worktrees', 'k6', 'change') == c8 }
-  File.write(tree_file.('k6', 'e.txt'), "e\n")
-  cli(identity('k6'), 'result', c8, 'Feature E done', '--plan', '0', '--evidence', '- [x] e.txt')
+  File.write(tree_file.('k6', 'e.txt'), "e
+")
+  git(k6_tree, 'add', '--', 'e.txt')
+  git(k6_tree, 'commit', '-qm', 'Feature E')
+  cli(identity('k6'), 'result', c8, 'Feature E done', '--plan', '0')
   received(leaf, "delivery #{c8} round 1")
-  until_true("k6's c5 part not bounced") { registry.dig('changes', c5, 'merges', 'k6').then { |s| s.is_a?(Hash) && s.key?('conflict') } }
-  held = entries.()
-  abort "bounced part still integrated: #{held}" if held.include?("#{c5}/k6")
-  abort "other deliveries dropped by the rebuild: #{held}" unless (["#{c2}/k2", "#{c5}/k4", "#{c8}/k6"] - held).empty?
-  received('k6', 'came back to you')
-  until_true("k6's tree not back on c5 with conflict markers") do
-    registry.dig('worktrees', 'k6', 'change') == c5 && File.read(tree_file.('k6', 'k6.txt')).include?('<<<<<<<')
+  received(leaf, "delivery #{c5d} round 1 withdrawn")
+  until_true("k6's tree not back on #{c5d} with conflict markers") do
+    registry.dig('worktrees', 'k6', 'change') == c5d && File.read(tree_file.('k6', 'k6.txt')).include?('<<<<<<<')
   end
-  File.write(tree_file.('k6', 'k6.txt'), "user version\nk6 part\n")
-  cli(identity('k6'), 'result', c5, 'k6 part rebased', '--plan', '0')
-  until_true('rebased k6 part not integrated') { integrated.(c5, 'k6') && entries.().include?("#{c5}/k6") }
-  abort 'integration lacks the rebased k6 part' unless File.read(File.join(@integration, 'k6.txt')) == "user version\nk6 part\n"
-  abort 'the shared checkout changed before acceptance' unless File.read(File.join(@workspace, 'k6.txt')) == "user version\n"
-  until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5 && row['agent'] == 'k6' } }
-  puts 'PASS a shared-checkout edit rebuilds the integration worktree; a patch that no longer applies goes back to its K'
+  held = entries.()
+  abort "bounced delivery still in trial worktree: #{held}" if held.include?("#{c5d}/k6")
+  abort "other deliveries dropped by the rebuild: #{held}" unless (["#{c2}/k2", "#{c8}/k6"] - held).empty?
+  File.write(tree_file.('k6', 'k6.txt'), "user version
+k6 work
+")
+  git(k6_tree, 'add', '--', 'k6.txt')
+  git(k6_tree, 'commit', '-qm', 'Resolve k6.txt conflict')
+  cli(identity('k6'), 'result', c5d, 'k6.txt conflict resolved', '--plan', '1')
+  received(leaf, "delivery #{c5d} round 2")
+  until_true('rebased k6 delivery not integrated') { integrated.(c5d, 'k6') && entries.().include?("#{c5d}/k6") }
+  abort 'trial worktree lacks the resolved k6 delivery' unless File.read(File.join(@integration, 'k6.txt')) == "user version
+k6 work
+"
+  abort 'the shared checkout changed before acceptance' unless File.read(File.join(@workspace, 'k6.txt')) == "user version
+"
+  until_true('bounce not journaled') { journal.any? { |row| row['ev'] == 'bounce' && row['change'] == c5d && row['agent'] == 'k6' } }
+  puts 'PASS a conflicting trunk commit returns one pending delivery and preserves the others'
 
   # 14. The user pauses and resumes the workspace from a node's menu; pausing also stops
   # processes an agent detached (M here). k6 holds open work: every resume restarts it, and
   # M's summary names it as resumed.
+  user_submit_turn('Keyboard', leaf)
   c7 = cli(n, 'submit', 'development', 'Feature D').fetch('change_id')
   cli(m1, 'dispatch', c7, 'Feature D work', '--plan', '0', '--to', 'k6')
   received('k6', 'Feature D work')
@@ -1296,7 +1350,7 @@ begin
     Open3.capture3(n.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'show')[1].include?('Unknown live agent')
   end
   ask = cli(m1, 'escalate', c7, 'Which accent color?')
-  cli(k6, 'result', c7, 'Feature D done', '--plan', '0', '--evidence', '- [x] feature D')
+  cli(k6, 'result', c7, 'Feature D done', '--plan', '0')
   until_true('c7 did not reach review') { registry.dig('changes', c7, 'reviews', 0, 'status') == 'pending' }
   node_menu('Keyboard', 'Start agent')
   n = identity(leaf)
@@ -1328,108 +1382,56 @@ begin
   abort "N received the withdrawn question: #{digests(leaf).last}" if digests(leaf).any? { |d| d.include?("decision #{asked}") }
   puts 'PASS a question withdrawn in the same batch reaches N neither as a question nor as a withdrawal'
 
-  # 14d. Restart gsdv: the integration worktree and its pending deliveries survive, and
-  # accepting after the restart still lands the change (c8) in the shared checkout.
-  sleep 1
+  # 14d. Pending branches survive a restart. Agents wait for Git startup to finish.
   before = entries.()
   abort "nothing pending before the restart: #{before}" unless before.include?("#{c8}/k6")
   old_token = m1.fetch('GSDV_NMK_TOKEN')
   rows_before = journal.size
-  # The store and trees look like they did under the old gsdv: no repair mark, an untouched
-  # LF file and a K's uncommitted edit checked out as CRLF (I-29).
-  tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
-  sleep 1.5
-  data = JSON.parse(File.read(@store))
-  abort 'store lacks the repair mark' unless data['workspaces'][0]['nmk'].delete('trees_byte_exact')
-  File.write(@store, JSON.generate(data))
-  k6_tree = File.join(@nmk_dir, 'worktrees', 'k6')
-  eol_lf = File.binread(File.join(k6_tree, 'eol.cfg'))
-  abort "k6 eol.cfg already has CR: #{eol_lf.inspect}" if eol_lf.include?("\r")
-  File.binwrite(File.join(k6_tree, 'legacy.txt'), "legacy\r\n")
-  File.binwrite(File.join(k6_tree, 'eol.cfg'), eol_lf.gsub("\n", "\r\n") + "k6 wip\r\n")
-  File.binwrite(File.join(@integration, 'legacy.txt'), "legacy\r\n")
-  kept = %w[win.bat mixed.md logo.bin].to_h { |name| [name, File.binread(File.join(k6_tree, name))] }
-  # An older gsdv merged the integration head into k4's c5 work on a conflict (I-36): its
-  # delivery now carries every pending delivery, and k4 edited c5/k3's b.txt on top.
-  integration_head = data['workspaces'][0]['nmk'].dig('integration', 'head')
-  k4_delivery = data['workspaces'][0]['nmk'].dig('changes', c5, 'deliveries', 'k4')
-  index = File.join(tmp, 'pollute.index')
-  plumb = lambda do |*args, input: nil|
-    out, err, status = Open3.capture3({ 'GIT_INDEX_FILE' => index, 'HOME' => @home }, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args, stdin_data: input, chdir: @workspace)
-    abort "git #{args.first}: #{err}" unless status.success?
-    out.strip
-  end
-  plumb.('read-tree', integration_head)
-  b_blob = plumb.('hash-object', '-w', '--stdin', input: File.read(File.join(@integration, 'b.txt')) + "k4 edit\n")
-  plumb.('update-index', '--cacheinfo', "100644,#{b_blob},b.txt")
-  polluted = plumb.('commit-tree', plumb.('write-tree'), '-p', k4_delivery['head'], '-p', integration_head, '-m', 'Merge integration head into c5')
-  foreign_files = plumb.('diff', '--name-only', k4_delivery['base'], polluted).lines.map(&:strip)
-  abort "pollution setup carries no foreign files: #{foreign_files}" unless foreign_files.include?('feature.txt')
-  k4_delivery['head'] = polluted
-  File.write(@store, JSON.generate(data))
-  # Agents wait for the startup checks; the status line says what runs.
   File.write(@hold, '')
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
-  shown('NMK startup · Repairing line endings in NMK trees')
-  sleep 1
+  shown('NMK startup · Checking the git trunk')
   abort 'm1 started before the startup checks' unless identity('m1')['GSDV_NMK_TOKEN'] == old_token
   File.delete(@hold)
   until_true('startup status left on screen') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('NMK startup') }
-  puts 'PASS startup checks show in the status line while agents wait, and the line goes when they are done'
-  repair = until_true('trees not repaired after the upgrade') { journal.drop(rows_before).find { |row| row['ev'] == 'eol_repair' } }
-  fixed = repair['trees'].to_h { |tree| [tree['tree'], tree['files'].sort] }
-  abort "repair report #{repair}" unless fixed['k6'] == %w[eol.cfg legacy.txt] && fixed['integration'] == ['legacy.txt']
-  abort 'untouched file not restored' unless File.binread(File.join(k6_tree, 'legacy.txt')) == "legacy\n"
-  abort "k6's edit lost or still CRLF" unless File.binread(File.join(k6_tree, 'eol.cfg')) == eol_lf + "k6 wip\n"
-  abort 'integration file not restored' unless File.binread(File.join(@integration, 'legacy.txt')) == "legacy\n"
-  kept.each { |name, bytes| abort "repair touched #{name}" unless File.binread(File.join(k6_tree, name)) == bytes }
-  until_true('repair mark not saved') { registry['trees_byte_exact'] }
-  puts 'PASS trees checked out under the old git config are repaired once: CRLF undone, edits and CRLF files kept'
-  # The polluted c5/k4 delivery was rebuilt on its snapshot: k4's own k4.txt and its b.txt edit
-  # (reported) stay, every other delivery's file is gone; it leaves the integration worktree.
-  stripped = until_true('polluted c5/k4 not rebuilt') { journal.drop(rows_before).find { |row| row['ev'] == 'strip_foreign' && row['agent'] == 'k4' } }
-  abort "strip report #{stripped}" unless stripped['change'] == c5 && stripped['contested'] == ['b.txt'] &&
-    stripped['dropped'].include?('feature.txt') && stripped['patch_changed']
-  fixed = until_true('rebuilt c5/k4 delivery not saved') { registry.dig('changes', c5, 'deliveries', 'k4').then { |d| d if d['head'] != polluted } }
-  own = git(@workspace, 'diff', '--name-only', fixed['base'], fixed['head']).lines.map(&:strip).sort
-  abort "rebuilt c5/k4 patch: #{own}" unless own == %w[b.txt k4.txt]
-  abort 'backup ref lost the polluted work' unless git(@workspace, 'rev-parse', stripped['backup']).strip == polluted
-  until_true('rebuilt c5/k4 not taken back to k4') { registry.dig('changes', c5, 'merges', 'k4').then { |st| st.is_a?(Hash) && st.key?('conflict') } }
-  before -= ["#{c5}/k4"]
-  puts 'PASS work polluted by an older gsdv is rebuilt at startup: own work kept, other deliveries removed, mixed files reported'
   m1 = until_true('m1 did not restart with gsdv') { identity('m1').then { |id| id if id['GSDV_NMK_TOKEN'] != old_token } }
-  # The first lane run after the restart checks the integration worktree and changes nothing.
-  until_true('integration not checked after the restart') do
+  until_true('trial worktree not checked after restart') do
     journal.drop(rows_before).any? { |row| row['ev'] == 'integration' && row['entries'] == before }
   end
-  abort "integration state changed by the restart: #{entries.()} vs #{before}" unless entries.() == before
-  %w[e.txt b.txt feature.txt].each { |f| abort "#{f} lost from the integration worktree" unless File.exist?(File.join(@integration, f)) }
+  abort "trial worktree entries changed by the restart: #{entries.()} vs #{before}" unless entries.() == before
+  %w[e.txt k6.txt feature.txt].each { |f| abort "#{f} lost from the trial worktree" unless File.exist?(File.join(@integration, f)) }
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
   %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
   node_menu('Keyboard', 'Start agent')
-  # The restarted gsdv listens on a new endpoint; a file from before the restart does not count.
   fresh = ->(id) { until_true("#{id} did not start after the restart") { identity(id).then { |x| x if x['GSDV_HOOK_ENDPOINT'] == m1['GSDV_HOOK_ENDPOINT'] } } }
   n = fresh.(leaf)
-  # The user wrote e.txt in the shared checkout just before accepting c8: the landing conflicts,
-  # the round turns into a return to k6, whose tree gets the latest state merged in.
-  File.write(File.join(@workspace, 'e.txt'), "user e\n")
-  reply = cli(n, 'accept', c8, '1')
-  abort "accept did not start landing: #{reply}" unless reply['landing']
-  received(leaf, "accepted #{c8} round 1 could not be written into the shared directory")
+  # A conflicting trunk commit after the trial is prepared returns the accepted round.
+  File.write(File.join(@workspace, 'e.txt'), "user e
+")
+  git(@workspace, 'add', '--', 'e.txt')
+  git(@workspace, 'commit', '-qm', 'Add e.txt on trunk while delivery is under review')
+  verdict(n, 'accept', c8, 1)
+  received(leaf, "accepted #{c8} round 1 could not be squashed into the trunk")
   until_true('the failed landing did not return the round') { registry.dig('changes', c8, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
-  abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'e.txt')) == "user e\n"
-  received('k6', 'Accepted, but gsdv could not write it into the shared directory')
+  abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'e.txt')) == "user e
+"
+  received('k6', 'Accepted, but gsdv could not squash it into the trunk')
   until_true("k6's tree not back on c8 with conflict markers") do
     registry.dig('worktrees', 'k6', 'change') == c8 && File.read(tree_file.('k6', 'e.txt')).include?('<<<<<<<')
   end
-  File.write(tree_file.('k6', 'e.txt'), "user e\ne\n")
-  cli(fresh.('k6'), 'result', c8, 'Feature E on top of the user edit', '--plan', '1', '--evidence', '- [x] e.txt')
+  File.write(tree_file.('k6', 'e.txt'), "user e
+e
+")
+  git(k6_tree, 'add', '--', 'e.txt')
+  git(k6_tree, 'commit', '-qm', 'Resolve e.txt conflict')
+  cli(fresh.('k6'), 'result', c8, 'Feature E on top of the user edit', '--plan', '1')
   received(leaf, "delivery #{c8} round 2")
-  cli(n, 'accept', c8, '2')
-  until_true('c8 did not land after the restart') { File.read(File.join(@workspace, 'e.txt')) == "user e\ne\n" }
-  until_true('c8 still in the integration worktree') { !entries.().include?("#{c8}/k6") }
+  verdict(n, 'accept', c8, 2)
+  until_true('c8 did not land after the restart') { File.read(File.join(@workspace, 'e.txt')) == "user e
+e
+" }
+  until_true('c8 still in the trial worktree') { !entries.().include?("#{c8}/k6") }
   abort 'pending c2 landed with c8' if File.exist?(File.join(@workspace, 'feature.txt'))
-  puts 'PASS the integration worktree survives a restart; a landing that conflicts returns the round; the redelivery lands'
+  puts 'PASS startup holds agents; pending deliveries survive restart; a conflicting landing returns and redelivers'
 
   # 15. Disk guard: free space under the floor pauses the workspace and refuses commands.
   File.write(@free, '10')
@@ -1442,7 +1444,7 @@ begin
   journal = File.join(@nmk_dir, 'events.jsonl')
   wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
               worktree_removed merge integration bounce landing land reaped breaker pause resume session_provider
-              eol_repair cancelled strip_foreign]
+              cancelled]
   events = until_true("journal incomplete: #{journal}") do
     rows = File.file?(journal) ? File.readlines(journal).map { |line| JSON.parse(line) } : []
     rows if (wanted - rows.map { |row| row['ev'] }).empty?

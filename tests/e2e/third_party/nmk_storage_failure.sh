@@ -64,6 +64,13 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
   end
   File.symlink(fixture, File.join(bin, 'codex'))
   File.write(File.join(workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+  # NMK v2 starts workers only after it can read a committed trunk.
+  git = ['git', '-C', workspace]
+  raise 'cannot initialize fixture trunk' unless system(*git, 'init', '-q') &&
+    system(*git, 'config', 'user.name', 'NMK Fixture') &&
+    system(*git, 'config', 'user.email', 'nmk@example.test') &&
+    system(*git, 'add', '--', 'gsdv-spec') &&
+    system(*git, 'commit', '-qm', 'Fixture trunk')
   nmk = {
     enabled: true, managers: {'m1' => 'Manager'}, workers: {'k1' => {manager: 'm1', label: 'Worker'}},
     changes: {'c1' => {source_n: 'n-root-r001', manager: 'm1', kind: 'research',
@@ -76,7 +83,7 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
   server = ['tmux', '-L', "gsdv-store-fault-#{Process.pid}", '-f', '/dev/null']
   env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'),
          'NMK_FIXTURE_DIR' => @peers, 'GSDV_STORE_PATH' => store, 'TMPDIR' => run,
-         'GSDV_NMK_TICK_MS' => '300', 'GSDV_NMK_PARK_AFTER_SECS' => '2', 'GSDV_NMK_WORKTREES' => '0',
+         'GSDV_NMK_TICK_MS' => '300', 'GSDV_NMK_PARK_AFTER_SECS' => '2',
          'HOME' => File.join(run, 'home'), 'GSDV_BIN' => nil, 'GSDV_HOOK_ENDPOINT' => nil}
   raise 'could not start isolated TUI' unless system(env, *server, 'new-session', '-d', '-x', '120', '-y', '40',
     '-c', workspace, @binary, 'tui', '--fps', '60')
