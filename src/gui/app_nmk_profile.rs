@@ -231,7 +231,7 @@ impl GsdvGuiApp {
             open,
             works,
             workers,
-            // 上下文余量（第 3 批 nmk_usage）与 case 状态（第 2 批 Catalog）未上线：显示“未知”。
+            // 后台读取上下文和 Catalog 后再组装画像。
             usage: BTreeMap::new(),
             cases: None,
             hint,
@@ -263,6 +263,18 @@ impl GsdvGuiApp {
                 .profiling
                 .insert((manager.clone(), change_id.to_owned()));
         }
+        let workspace = &self.workspaces[index];
+        let sessions: Vec<_> = input
+            .workers
+            .iter()
+            .filter_map(|worker| {
+                let kind = workspace.nmk.provider(&worker.id, workspace.agent_kind);
+                workspace
+                    .nmk
+                    .session(&worker.id, kind)
+                    .map(|session| (worker.id.clone(), kind, session.to_owned()))
+            })
+            .collect();
         let tx = self.app_event_tx.clone();
         let change = change_id.to_owned();
         self.background_runtime.spawn(async move {
@@ -271,6 +283,15 @@ impl GsdvGuiApp {
                 if input.repo.is_none() {
                     input.repo = nmk_worktree::repo_root(&input.workspace).await;
                 }
+                let usage = futures::future::join_all(sessions.into_iter().map(
+                    |(worker, kind, session)| async move {
+                        crate::gui::nmk_usage::latest(kind, &session)
+                            .await
+                            .map(|usage| (worker, usage))
+                    },
+                ))
+                .await;
+                input.usage.extend(usage.into_iter().flatten());
                 let facts = crate::gui::nmk_profile_facts::collect(&input).await;
                 nmk_profile::assemble(&input, &facts)
             })

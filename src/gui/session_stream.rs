@@ -747,7 +747,7 @@ async fn tail_line_start(
 /// Locates a Codex or Claude JSONL file when the Hook session id changes.
 ///
 /// Example: Codex id under a dated rollout directory -> matching JSONL path.
-async fn locate_session_file(agent_kind: AgentKind, session_id: &str) -> Option<PathBuf> {
+pub(crate) async fn locate_session_file(agent_kind: AgentKind, session_id: &str) -> Option<PathBuf> {
     let session_id = session_id.to_string();
     tokio::task::spawn_blocking(move || {
         let home = crate::home::home_dir()?;

@@ -164,6 +164,13 @@ else
   require 'fileutils'
   rollout = File.join(Dir.home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
   FileUtils.mkdir_p(File.dirname(rollout))
+  if id == 'k2'
+    File.open(rollout, 'a') do |file|
+      file.puts({type: 'event_msg', payload: {type: 'token_count', info: {
+        model_context_window: 200_000, last_token_usage: {input_tokens: 20_000}
+      }}}.to_json)
+    end
+  end
   terminal_line = ''
   STDIN.raw! if STDIN.tty?
   loop do

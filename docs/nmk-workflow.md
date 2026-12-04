@@ -2,6 +2,16 @@
 
 在工作区中用 `F8` 或工作区右键菜单切换到 N:M:K。展开需求树，点对应的 N 打开它的原生 Agent 终端。需求以 workspace 中的 `gsdv-spec` 文档为准。
 
+## v2 主流程
+
+- N 在用户开启的轮次提交变更。开发变更绑定该 step 和已提交的验证用例。N 用 `spec edit` 改自己的节点，用 `spec add-step` 新建同一 task 的 step。gsdv 分配 case ID，并在用例变更时取消旧勾选。
+- M 为开发变更选一个 K。派工从主干切出 `nmk/<变更>`。改派会把同一分支交给目标 K。K 在分支里正常提交，交付时 gsdv 校验分支和提交内容。
+- `gsdv nmk run CHANGE --plan PLAN` 在 K 分支头自测。`result` 在主干与交付的合并候选上运行 Suite，通过后才能送验。主干前移时合入前复跑。K 用 `depend FIX --change CHANGE --plan PLAN` 声明其他 step 的前置修复。[Suite 契约](nmk-suite-contract.md)
+- N 的验收、退回、修订和回答先保存在「待发出」。用户在该 N 的终端输入 `done` 后，gsdv 确认 provider 收到原文，并按输入当刻的快照执行。验收通过后，一个变更压成一个提交合入主干。该 step 的全部用例通过时追加勾选提交。
+- 从旧版本升级时，先提交共享目录，再迁移开放变更。旧改动应用失败时保留补丁并退回。新台账保存后才清理旧引用。
+
+下文的快照和补丁流程记录 v1 行为，v2 的设计与验收项见 [NMK v2](nmk-v2-design.md)。
+
 ## Workflow 树和调度标签
 
 GUI 与 TUI 都沿用 Workflow 的文档层级。TUI 按 Repo、Project、Task、Step 分列，点一行查看下一层，按 Enter 或点选中行末尾的 ↵ 打开 Agent。选择 M 标签可以查看它的 K，点击标签内的终端入口打开 M 会话。需求行在归属其他 M 时显示标记。
@@ -10,7 +20,7 @@ K 的每行数量随右侧区域宽度调整。打开 Agent 后，右侧显示�
 
 TUI 有待确认的决定或待验收的交付时，Workflow 和当前 Agent 或 M/K 显示在上半屏。下半屏左侧每个来源 N 一条标签，标出待回复总数。点击标签打开该 N 的原生终端。顶部先按编号显示待答问题，问题答完后显示待验收的变更和轮次。追问或先跑 smoke 时保留当前问题。N 登记回复或验收结论后，下方立即显示该 N 的下一项。F7 可收起终端，标签仍可重开。所有 N 的待回复处理完后，工作区恢复全高。
 
-「NMK 设置」可以为 N、M、K 分别选择默认 Agent，以及各角色的 Codex 和 Claude 模型。角色 Agent 默认继承工作区。Codex 默认给 N、M 用 `gpt-6.2-astra`，给 K 用 `gpt-6.2-sol`。Claude 默认用 `opus-5.5`。所有节点固定 `high`，Codex 固定开启 Fast。
+「NMK 设置」可以为 N、M、K 分别选择默认 Agent，以及各角色的 Codex 和 Claude 模型。角色 Agent 默认继承工作区。Codex 默认给 N、M 用 `gpt-6.2-astra`，给 K 用 `gpt-6.2-sol`。Claude 默认用 `opus-5.5`。Codex N、M 的思考等级默认 `xhigh`，K 默认 `high`。Claude 三个角色默认 `high`，共用一个覆盖设置。选回默认会清除覆盖。Codex 开启 Fast。
 
 Codex Provider 在单个节点的右键菜单中设置。留空时依次继承：NMK 设置里保存的值、工作区 Agent 的 Provider（工作区 Agent 也是 Codex 时）、gsdv 启动配置。Claude 节点没有单独的 Provider，跟随工作区 Agent 的 Claude Provider 配置（工作区 Agent 也是 Claude 时）。切换 Provider 只重启该节点，切回时可继续该节点在原 Provider 的会话。保存角色设置后，M 重新检查当前派工并恢复未完成的 K。
 
@@ -77,11 +87,11 @@ development 由 M 派工，gsdv 只提供全局信息，决定权在 M：M 看�
 | 本 step / 同 task | 参与过本 step 的变更及结论（进行中 / 已交付 / 待验 / 通过 / 退回 / 作废）；参与过同 task 其他 step 的变更 | 台账 |
 | 相关 | 本 step 相关文件与该 K 最近 10 个变更改过文件的重合，按目录前两级聚合，最多 3 组，如 `src/keys/ 1 · keys.txt 1` | 见下 |
 | worktree | 无，或落后主干几个提交、构建缓存是否已预热 | 台账、git、构建目录 |
-| 上下文 | 最近一轮输入 token / 上下文窗口 | 第 3 批 `nmk_usage` 上线前一律“未知” |
+| 上下文 | 最近一轮输入 token / 上下文窗口 | provider transcript 明确报告的窗口与最近用量 |
 
 画像之后：在途冲突（其他未验收、改到相关文件的变更，只列真正改到的 K，最多 4 条）、本 step 的 case 实现情况（第 2 批 Catalog 上线前为“未知”）、gsdv 按 smoke 规则会选的 K（标“仅供参考”）。排序为（参与过本 step 的变更数、相关重合数、空闲、编号）。
 
-本 step 的相关文件 = 同 step、同 task 的历史变更改过的文件 ∪ step 正文提到且在仓库里存在的路径（目录按前缀匹配）。一份（变更, K）工作改过的文件按当前台账模型取：已集成或已合入的文件清单，否则已交付的 `base..head`，否则该 K worktree 里还没交付的改动（含未跟踪文件）；“主干”暂为快照链 `refs/gsdv-nmk/snapshot`。第 1 批的分支模型上线后只需改 `app_nmk_profile::work_source` 和主干 ref。
+本 step 的相关文件 = 同 step、同 task 的历史变更改过的文件 ∪ step 正文提到且在仓库里存在的路径（目录按前缀匹配）。一份（变更, K）工作改过的文件按当前台账模型取：已集成或已合入的文件清单，否则已交付的 `base..head`，否则该 K worktree 里还没交付的改动（含未跟踪文件）；v2 用主干与交付头的共同祖先计算文件差异，并以当前主干分支计算 worktree 落后数。
 
 `dispatch`：development 必须写 `--to K` 或 `--new`（D9），两者互斥；不写时报错并提示看画像。`--new` 先校验 plan，过期的 plan 不会留下空 K。smoke / research 仍由 gsdv 直接派工，M 补派时可以不写。M↔K 的 `tell` 不变。记 `profile` 事件（`change`、`ms`、`rows`、`error`）。
 
@@ -322,7 +332,7 @@ v2 第 4 批（[nmk-v2-design.md](nmk-v2-design.md) 第 5、6 节）：
 | 5.3 K 画像随 development 提交附给 M | 已实现，见「K 画像」。上下文余量、case 状态依赖第 3、2 批，显示“未知”；文件集与主干暂按快照模型取，第 1 批后改分支 |
 | 5.4 `dispatch --new`、development 必填 `--to` / `--new` | 已实现 |
 | 5.4 `show --workers CHANGE` | 已实现，计入每轮 3 次 |
-| 5.4 `--to` 另一个 K 为改派（分支随之交接） | 未实现：交接依赖第 1 批的变更分支，本批保持原语义（`--to` 另一个 K 仍是加派） |
+| 5.4 `--to` 另一个 K 为改派（分支随之交接） | v2 已接入改派，原分支包含的提交及未提交编辑随分支移交 |
 | 5.5 m.md 派工引导 | 已写：先看在途冲突、再看本 step / 相关模块、上下文高可 `--new`、没有合适接续者才用空闲 K；描述不规定 |
 | 6 n.md 引导 | 已写「对话范围」：同一 step 反复多轮、范围扩大、处理别的节点的事时向用户指出并提议拆并列 step 或去对应的 N；非 step 的 N 被要求做 step 级的事时引导去那个 step 的 N；替用户记录决定，不替用户做决定。待确认与 `done` 属第 3 批 |
 | 3.2 step 只描述 case | n.md「验证 case」与 gsdv-wf 的 step 正文规则：`### 需要验证如下` / `#### xxx case` / `#### benchmark zzz case 需要达到 qqq`，不写 suite 实现 |

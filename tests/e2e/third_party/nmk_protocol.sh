@@ -501,7 +501,7 @@ def round7(tmp, binary)
   abort "overlap order: #{portrait}" unless rows[1].start_with?('- k2 ') && rows[1].include?('相关：keys.txt 1') &&
                                             rows[2].start_with?('- k3 ') && rows[2].include?('相关：src/keys/ 1')
   abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
-  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：未知') && rows[1].include?('worktree：落后')
+  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：落后')
   conflicts = portrait[portrait.index('在途冲突：')..]
   abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2）：keys.txt 1") && conflicts.include?("- #{fixes[1]}（k3）：src/keys/ 1") &&
                                                   conflicts.include?("- #{change}（k1）：keys.txt 1")

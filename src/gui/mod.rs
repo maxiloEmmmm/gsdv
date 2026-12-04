@@ -42,6 +42,7 @@ pub(crate) mod nmk_socket;
 mod nmk_startup;
 mod nmk_step_sources;
 mod nmk_trunk;
+mod nmk_usage;
 mod nmk_worktree;
 mod outline;
 pub(crate) mod panel;
