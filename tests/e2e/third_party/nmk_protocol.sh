@@ -572,6 +572,22 @@ def round7(tmp, binary)
   edited = cli(kb, 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   abort "spec edit did not uncheck an affected case: #{edited}" unless edited['unticked'] &&
     File.read(doc).include?('## [ ]aaaaaa Keyboard') && File.read(doc).include?('Shortcut and menu open case {#k3f9}')
+  former = '#### Shortcut and menu open case {#k3f9}'
+  latest = '#### Direct unapproved case {#k3f9}'
+  edit = prefix(keyboard) + '.audit-edit'
+  rows = journal.size
+  File.write(edit, {path: doc, old: former, new: latest}.to_json)
+  until_true('an attributed direct spec edit was not restored') do
+    journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['restored']&.any? }
+  end
+  abort 'the required text was not restored' unless File.read(doc).include?(former)
+  rows = journal.size
+  File.write(edit, {path: doc, old: former, new: latest, external: "\nUser changed the same document\n"}.to_json)
+  until_true('an ambiguous edit was not reported') do
+    journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['observed']&.any? }
+  end
+  abort 'the user edit was reverted' unless File.read(doc).include?('User changed the same document')
+  git(@workspace, 'restore', '--', doc)
   puts 'PASS git-native dispatch, commit-required delivery, squash and staged edit preservation'
 
   # The move runs once: an old-style change added afterwards stays where it is.

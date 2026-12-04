@@ -21,6 +21,7 @@ mod local_image;
 mod markdown_chart;
 mod markdown_diagram;
 mod markdown_preview;
+mod nmk_audit;
 mod nmk_branch;
 mod nmk_canvas;
 mod nmk_digest;

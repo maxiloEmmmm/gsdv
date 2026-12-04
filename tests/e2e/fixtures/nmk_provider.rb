@@ -101,6 +101,17 @@ if server
     end
   end
 else
+  require 'time'
+  require 'fileutils'
+  rollout = File.join(Dir.home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
+  FileUtils.mkdir_p(File.dirname(rollout))
+  if id == 'k2'
+    File.open(rollout, 'a') do |file|
+      file.puts({type: 'event_msg', payload: {type: 'token_count', info: {
+        model_context_window: 200_000, last_token_usage: {input_tokens: 20_000}
+      }}}.to_json)
+    end
+  end
   # A test drops <prefix>.storm holding N to replay one turn N times via the Codex
   # run-state title, like a provider that cannot record consuming a queued message.
   Thread.new do
@@ -143,6 +154,24 @@ else
         sleep 0.4
         print "\e]0;Ready\a"
       end
+      edit = prefix + '.audit-edit'
+      if File.exist?(edit)
+        plan = JSON.parse(File.read(edit))
+        File.delete(edit)
+        print "\e]0;Working\a"
+        sleep 0.6
+        path = plan.fetch('path')
+        former = plan.fetch('old')
+        latest = plan.fetch('new')
+        patch = "*** Begin Patch\n*** Update File: #{path}\n@@\n-#{former}\n+#{latest}\n*** End Patch"
+        File.open(rollout, 'a') do |file|
+          file.puts({timestamp: Time.now.utc.iso8601(6), type: 'response_item', payload: {
+            type: 'custom_tool_call', name: 'apply_patch', input: patch
+          }}.to_json)
+        end
+        File.write(path, File.read(path).sub(former, latest) + plan.fetch('external', ''))
+        print "\e]0;Ready\a"
+      end
       storm = prefix + '.storm'
       if File.exist?(storm)
         turns = File.read(storm).to_i
@@ -160,17 +189,6 @@ else
   # Bytes the user typed into this terminal, so a test can tell where keys went. Character
   # mode like the real CLIs: gsdv holds typed input until the child leaves canonical mode.
   require 'io/console'
-  require 'time'
-  require 'fileutils'
-  rollout = File.join(Dir.home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
-  FileUtils.mkdir_p(File.dirname(rollout))
-  if id == 'k2'
-    File.open(rollout, 'a') do |file|
-      file.puts({type: 'event_msg', payload: {type: 'token_count', info: {
-        model_context_window: 200_000, last_token_usage: {input_tokens: 20_000}
-      }}}.to_json)
-    end
-  end
   terminal_line = ''
   STDIN.raw! if STDIN.tty?
   loop do

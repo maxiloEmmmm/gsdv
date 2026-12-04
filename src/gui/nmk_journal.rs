@@ -12,6 +12,8 @@ use std::path::Path;
 pub(crate) enum NmkEvent {
     /// User confirmed one N's pending actions.
     Done,
+    /// One N turn completed a shared checkout audit.
+    Audit,
     /// An event entered an agent's mailbox.
     Mail,
     /// A batch was merged into one digest and handed to the provider.
@@ -91,6 +93,7 @@ impl NmkEvent {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Done => "done",
+            Self::Audit => "audit",
             Self::Mail => "mail",
             Self::Digest => "digest",
             Self::Delivered => "delivered",

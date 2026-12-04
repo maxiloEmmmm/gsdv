@@ -71,6 +71,8 @@ mod app_dialogs;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
+#[path = "app_nmk_audit.rs"]
+mod app_nmk_audit;
 #[path = "app_nmk_dispatch.rs"]
 mod app_nmk_dispatch;
 #[path = "app_nmk_draft.rs"]
@@ -1920,6 +1922,8 @@ enum AppEvent {
     NmkSuiteProbe(PathBuf, String, String, u64, String),
     /// First provider user message after a local N submission.
     NmkDraftPrompt(PathBuf, String, Option<chrono::DateTime<chrono::Utc>>, String),
+    /// Shared checkout audit of one N turn completed.
+    NmkAudited(PathBuf, String, crate::gui::nmk_audit::Findings),
     /// A K portrait finished in the background (change, who asked, time taken, result).
     NmkProfiled(
         PathBuf,

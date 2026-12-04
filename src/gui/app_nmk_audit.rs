@@ -1,0 +1,99 @@
+//! Drive off-thread requirement auditing from an N's authenticated turn.
+
+use super::*;
+use crate::gui::{nmk_audit, nmk_journal, nmk_mailbox::MailEntry, nmk_model::NmkRole};
+use serde_json::json;
+
+/// A captured N turn with its pending snapshot.
+pub(super) struct Turn {
+    /// Provider transcript time bounds begin here.
+    start: chrono::DateTime<chrono::Utc>,
+    /// Previously dirty paths and the starting Git head.
+    baseline: tokio::sync::oneshot::Receiver<anyhow::Result<nmk_audit::Baseline>>,
+}
+
+impl GsdvGuiApp {
+    /// Record or inspect one N turn without doing filesystem work in the drain.
+    pub(super) fn nmk_audit_turn(&mut self, index: usize, actor: &str, busy: bool) {
+        if NmkRole::of(actor) != Some(NmkRole::N) {
+            return;
+        }
+        let ws = &self.workspaces[index];
+        let path = ws.path.clone();
+        let kind = ws.nmk.provider(actor, ws.agent_kind);
+        let Some(session) = ws.nmk.session(actor, kind).map(str::to_owned) else {
+            return;
+        };
+        let Some(live) = self
+            .nmk_views
+            .get_mut(&path)
+            .and_then(|view| view.live.get_mut(actor))
+        else {
+            return;
+        };
+        let now = chrono::Utc::now();
+        if busy {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            live.audit = Some(Turn {
+                start: now,
+                baseline: receive,
+            });
+            self.background_runtime.spawn(async move {
+                let _ = send.send(nmk_audit::baseline(&path).await);
+            });
+        } else if let Some(turn) = live.audit.take() {
+            let tx = self.app_event_tx.clone();
+            let actor = actor.to_owned();
+            self.background_runtime.spawn(async move {
+                if let Ok(Ok(baseline)) = turn.baseline.await
+                    && let Ok(findings) =
+                        nmk_audit::inspect(&path, baseline, kind, &session, turn.start, now).await
+                    && !(findings.restored.is_empty() && findings.observed.is_empty())
+                {
+                    let _ = tx.send(AppEvent::NmkAudited(path, actor, findings));
+                }
+            });
+        }
+    }
+
+    /// Notify the turn owner about edits gsdv could reproduce, and record unmatched paths.
+    pub(super) fn nmk_audited(&mut self, path: &Path, actor: &str, findings: nmk_audit::Findings) {
+        let Some(index) = self.workspaces.iter().position(|ws| ws.path == path) else {
+            return;
+        };
+        nmk_journal::record(
+            path,
+            nmk_journal::NmkEvent::Audit,
+            json!({"agent": actor, "restored": findings.restored, "observed": findings.observed}),
+        );
+        let mut text = String::new();
+        if !findings.restored.is_empty() {
+            text.push_str(&format!(
+                "未经 spec 命令的文档改动已撤回：{}。请通过 spec edit 写入需求。",
+                findings.restored.join(", ")
+            ));
+        }
+        if !findings.observed.is_empty() {
+            let observed = findings
+                .observed
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            text.push_str(&format!("\n共享目录有新增的未提交改动：{observed}。"));
+            let state = &self.workspaces[index].nmk;
+            let manager = state.manager_for(actor).to_owned();
+            self.nmk_notify(
+                index,
+                &manager,
+                None,
+                MailEntry::new(
+                    None,
+                    format!("{actor} 结束轮次时检测到共享目录改动：{observed}。"),
+                ),
+            );
+        }
+        self.nmk_notify(index, actor, None, MailEntry::new(None, text));
+    }
+}

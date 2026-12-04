@@ -128,6 +128,8 @@ pub(super) struct LiveNode {
     pub(super) delivered_at: Option<Instant>,
     /// Latest Enter considered user input for submit authorization.
     pub(super) user_enter_at: Option<Instant>,
+    /// Shared checkout snapshot for the current N turn.
+    pub(super) audit: Option<super::app_nmk_audit::Turn>,
     /// Cancel asynchronous queue cleanup when this node is stopped.
     launch: tokio::task::JoinHandle<()>,
 }
@@ -823,6 +825,7 @@ impl GsdvGuiApp {
                 turns_without_input: 0,
                 delivered_at: None,
                 user_enter_at: None,
+                audit: None,
                 launch,
             },
         );

@@ -368,6 +368,9 @@ impl GsdvGuiApp {
             live.show_calls = 0;
             view.idle_since.insert(id.to_owned(), Instant::now());
         }
+        if busy != was {
+            self.nmk_audit_turn(index, id, busy);
+        }
         if let Some(turns) = trip {
             self.nmk_trip_breaker(
                 index,
