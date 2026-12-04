@@ -124,6 +124,8 @@ pub(super) struct LiveNode {
     pub(super) turns_without_input: u32,
     /// When the last digest was handed over.
     pub(super) delivered_at: Option<Instant>,
+    /// Latest Enter considered user input for submit authorization.
+    pub(super) user_enter_at: Option<Instant>,
     /// Cancel asynchronous queue cleanup when this node is stopped.
     launch: tokio::task::JoinHandle<()>,
 }
@@ -818,6 +820,7 @@ impl GsdvGuiApp {
                 show_calls: 0,
                 turns_without_input: 0,
                 delivered_at: None,
+                user_enter_at: None,
                 launch,
             },
         );

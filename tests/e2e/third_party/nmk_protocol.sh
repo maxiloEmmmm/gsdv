@@ -148,6 +148,26 @@ def node_menu(label, item)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
+# Type a user instruction in a particular N's actual terminal before submit.
+def user_submit_turn(label, id, reply_tab: false)
+  screen = until_true("visible N #{label}") do
+    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame if frame.lines.any? { |line| reply_tab ? line.start_with?(label) : line.include?(label) }
+  end
+  row = screen.lines.index { |line| reply_tab ? line.start_with?(label) : line.include?(label) }
+  line = screen.lines[row]
+  x = line.index(label)
+  x = line.index('↵', x) || x unless reply_tab
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+  input = prefix(id) + '.stdin'
+  prior = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Submit the change')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true("#{id} did not receive a user prompt") do
+    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("Submit the change\r")
+  end
+end
+
 # Open a pending reply and confirm the drafts by typing in the native terminal.
 def confirm_drafts(label)
   screen = until_true("reply tab missing for #{label}") do
@@ -333,6 +353,8 @@ def round7(tmp, binary)
   rejected(pn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Project-wide work')
   rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
   rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
+  rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
+  user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true)
   submitted = cli(kb, 'submit', 'development', 'Keyboard shortcuts')
   change = submitted.fetch('change_id')
   abort "development source #{submitted}" unless submitted['source_n'] == keyboard
@@ -364,6 +386,7 @@ def round7(tmp, binary)
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
   abort "missing gate and probe evidence: #{evidence}" unless evidence.map { |item| item['purpose'] }.sort == %w[gate probe]
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
+  user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
   abort "task smoke #{smoke}" unless smoke['source_n'] == task_n
   # Smoke is still dispatched by gsdv itself, without an M turn or a portrait.
@@ -421,7 +444,9 @@ def round7(tmp, binary)
   abort "report digest #{first}" unless first.include?(defect) && first.include?("while working on #{change}") &&
                                          first.include?("#{change} will not carry the fix")
   abort "pending report #{cli(mn, 'show')['pending_decisions']}" unless cli(mn, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
+  user_submit_turn('navigation / Mouse', mouse, reply_tab: true)
   fix = cli(mn, 'submit', 'development', 'Fix the double wheel scroll').fetch('change_id')
+  fixes = [fix] + 6.times.map { |i| cli(mn, 'submit', 'development', "Mouse fix #{i + 2}").fetch('change_id') }
   drafted = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
   abort 'answer skipped draft confirmation' unless drafted['pending']
   abort 'draft already sent the answer' if registry.dig('decisions', report_id, 'answer')
@@ -442,7 +467,6 @@ def round7(tmp, binary)
   File.write(File.join(@workspace, 'src', 'keys', 'map.rs'), "// keys\n")
   File.write(desktop + '/t001.task-navigation.md',
              "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
-  fixes = [fix] + 6.times.map { |i| cli(mn, 'submit', 'development', "Mouse fix #{i + 2}").fetch('change_id') }
   fix_workers = fixes.map { |id| cli(m1, 'dispatch', id, "Implement #{id}", '--plan', '0', '--new').fetch('worker_id') }
   abort "new Ks #{fix_workers}" unless fix_workers == %w[k2 k3 k4 k5 k6 k7 k8]
   tree_of = lambda do |id|
@@ -452,6 +476,7 @@ def round7(tmp, binary)
   File.write(File.join(tree_of.('k2'), 'keys.txt'), "k2 keys\n")
   FileUtils.mkdir_p(File.join(tree_of.('k3'), 'src', 'keys'))
   File.write(File.join(tree_of.('k3'), 'src', 'keys', 'wheel.rs'), "// wheel\n")
+  user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true)
   followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
   digest = received('m1', "submit #{followup} development plan 0")
   portrait = digest[digest.index("K 画像（#{followup}")..]

@@ -420,6 +420,23 @@ impl GsdvGuiApp {
             .find(|n| n.id == actor)
             .ok_or("only a requirement agent may submit a change")?
             .clone();
+        if kind == NmkTaskKind::Development && source.kind != data::WorkflowAgentTargetKind::Step {
+            return Err("开发变更由 step 的 N 提交".into());
+        }
+        let workspace = &self.workspaces[index];
+        let user_turn = self
+            .nmk_views
+            .get(&workspace.path)
+            .and_then(|view| view.live.get(actor))
+            .is_some_and(|live| {
+                live.user_enter_at.is_some_and(|entered| {
+                    live.delivered_at
+                        .is_none_or(|delivered| entered > delivered)
+                })
+            });
+        if !user_turn {
+            return Err("这一轮不是由用户开启，请先等用户明确要求再提交".into());
+        }
         let state = &mut self.workspaces[index].nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();

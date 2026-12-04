@@ -180,11 +180,21 @@ impl GsdvGuiApp {
         };
         match &input {
             NodeInput::Keys(bytes) => self.nmk_observe_draft_input(path, id, kind, bytes, false),
-            NodeInput::Paste(text) => self.nmk_observe_draft_input(path, id, kind, text.as_bytes(), true),
+            NodeInput::Paste(text) => {
+                self.nmk_observe_draft_input(path, id, kind, text.as_bytes(), true)
+            }
         }
-        let Some(live) = self.nmk_views.get_mut(path).and_then(|view| view.live.get_mut(id)) else {
+        let Some(live) = self
+            .nmk_views
+            .get_mut(path)
+            .and_then(|view| view.live.get_mut(id))
+        else {
             return;
         };
+        if matches!(&input, NodeInput::Keys(bytes) if bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n')))
+        {
+            live.user_enter_at = Some(Instant::now());
+        }
         if let Some(host) = &mut live.host {
             if !host.has_exited() {
                 input.write(host)
