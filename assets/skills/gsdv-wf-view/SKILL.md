@@ -33,8 +33,8 @@ UI、E2E、smoke 修改按全局规则属于简单修改。等待批准期间，
 | 角色 | 命令 |
 |---|---|
 | 全部 | `show [CHANGE]`（M 另有 `show --workers CHANGE`：该变更的 K 画像） |
-| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `notify TEXT`（repo、project、task 的 N）· `amend CHANGE TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `answer DECISION TEXT` |
+| N | `submit development\|smoke\|research TEXT`（development 只由 step 的 N 提交）· `spec edit NODE --old-file FILE --new-file FILE` · `spec add-step TASK --title TITLE --file FILE` · `discard TARGET` · `notify TEXT`（repo、project、task 的 N）· `amend CHANGE TEXT` · `accept CHANGE ROUND` · `return CHANGE ROUND FEEDBACK` · `answer DECISION TEXT` |
 | M | `dispatch CHANGE TEXT --plan P (--to K \| --new) [--label NAME] [--provider codex\|claude]`（development 必须二选一） · `review CHANGE SUMMARY --plan P` · `escalate CHANGE QUESTION` · `answer QUESTION TEXT` · `withdraw DECISION REASON` · `report CHANGE STEP TEXT` · `await CHANGE` · `block CHANGE BLOCKER [--worker K]` · `tell K TEXT [--change C]` · `halt REASON` |
-| K | `progress CHANGE TEXT --plan P` · `result CHANGE TEXT --plan P [--evidence CHECKLIST]` · `ask CHANGE QUESTION --plan P` · `ask-n CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
+| K | `progress CHANGE TEXT --plan P` · `run CHANGE --plan P` · `result CHANGE TEXT --plan P` · `depend FIX --change CHANGE --plan P` · `ask CHANGE QUESTION --plan P` · `ask-n CHANGE QUESTION --plan P` · `tell K TEXT [--change C]` · `halt REASON` |
 
 你的角色细则（gsdv 启动时附在本文之后，也可读同目录的 `n.md`、`m.md`、`k.md`）给出每条命令的使用条件和例子。项目、task、step 文档的写法见 `gsdv-wf` skill。
