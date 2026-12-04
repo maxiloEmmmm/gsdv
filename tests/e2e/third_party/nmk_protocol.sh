@@ -200,6 +200,14 @@ def git(dir, *args)
   out
 end
 
+# Stage exact fixture bytes even when global attributes normalize text.
+def stage_exact(dir, *paths)
+  paths.each do |path|
+    blob = git(dir, 'hash-object', '-w', '--no-filters', '--', path).strip
+    git(dir, 'update-index', '--add', '--cacheinfo', "100644,#{blob},#{path}")
+  end
+end
+
 # Compare files byte for byte. Example: same_bytes!(k1_tree, @workspace, %w[win.bat], 'k1').
 def same_bytes!(dir, reference, names, what)
   names.each do |name|
@@ -710,9 +718,31 @@ begin
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
   File.write(project + '/root.md', "# Desktop\n")
-  File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
+  File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: qa-catalog qa-run\nqa-catalog:\n\t@ruby qa.rb catalog\nqa-run:\n\t@ruby qa.rb run\n")
+  File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
+    require 'json'
+    require 'fileutils'
+    feature = 'aaaaaa/k3f9'
+    suite = 'keyboard'
+    if ARGV.first == 'catalog'
+      puts JSON.generate(schema_version: 1, project: 'nmk-broad-fixture', suites: [
+        {name: suite, kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
+         features: [feature], warmup_rounds: 0, measured_rounds: 1}
+      ])
+    else
+      run = ENV.fetch('QA_RUN_ID')
+      root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', suite, run)
+      FileUtils.mkdir_p(root)
+      result = {schema_version: 1, run_id: run, status: 'passed',
+                rounds: [{index: 0, measured: true, status: 'passed',
+                          features: [{name: feature, status: 'passed'}]}]}
+      %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
+      File.write(File.join(root, 'result.json'), JSON.generate(result))
+    end
+  QA
   File.write(@workspace + '/shared.txt', "line one\n")
-  # Bytes NMK must move verbatim: a CRLF script (LF in HEAD after the autocrlf commit), a
+  # Bytes NMK must move verbatim from the committed blobs: a CRLF script, a
   # mixed file, an LF file an attribute wants as CRLF, a binary with CR bytes.
   @exact = {
     'win.bat' => "@echo off\r\necho hi\r\n",
@@ -746,6 +776,9 @@ begin
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
+  # Model a trunk committed with exact bytes, then let hostile user configuration
+  # try to rewrite those bytes while NMK checks out the worker.
+  stage_exact(@workspace, *@exact.keys)
   git(@workspace, 'commit', '-q', '-m', 'base')
   leaf = 'n-root-r001-p001-t001-aaaaaa'
   # Restart scenario: k1 holds open work from before the restart and both M and K have a
@@ -850,6 +883,12 @@ begin
   shown('Keyboard')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   n = identity(leaf)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Submit the changes')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true('the source N did not receive user input') do
+    path = prefix(leaf) + '.stdin'
+    File.file?(path) && File.binread(path).include?("Submit the changes\r")
+  end
 
   # 2. Batch digest: a K question and an N submit inside one coalescing window -> one M turn.
   before = digests('m1').size
@@ -898,7 +937,9 @@ begin
   File.write(File.join(tree, 'feature.txt'), "feature A\n")
   File.binwrite(File.join(tree, 'win.bat'), @exact['win.bat'] + "echo k2\r\n")
   File.binwrite(File.join(tree, 'k2.bin'), "\x00\r\n\xff".b)
-  cli(k2, 'result', c2, 'Feature A done', '--plan', '0', '--evidence', '- [x] feature.txt exists')
+  stage_exact(tree, 'feature.txt', 'win.bat', 'k2.bin')
+  git(tree, 'commit', '-qm', 'Feature A')
+  cli(k2, 'result', c2, 'Feature A done', '--plan', '0')
   digest = received('m1', "results #{c2} plan 0")
   abort "M's digest lacks the cold-cache CC: #{digest}" unless digest.include?('gsdv -> k2: build cache for k2')
   # The result goes to the integration worktree, not to the shared checkout.
