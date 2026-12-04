@@ -74,6 +74,8 @@ pub(super) struct NmkTui {
     graph_rect: TuiRect,
     /// Reply list and its hit targets.
     tabs: ReplyTabs,
+    /// Click targets for the painted draft discard controls.
+    draft_discard: Vec<(TuiRect, u64)>,
     /// Lower terminal owner, independent of the graph's selected agent.
     reply: Option<String>,
     /// Upper native terminal viewport.
@@ -306,9 +308,10 @@ impl NmkTui {
             .reply
             .as_deref()
             .and_then(|id| self.graph.node_label(id));
+        self.draft_discard.clear();
         let mut reply_body = pane_body(reply_area);
         if let Some(drafts) = self.reply.as_ref().and_then(|id| ws.nmk.drafts.get(id)) {
-            let rows = nmk_replies::draw_drafts(frame, reply_body, drafts);
+            let rows = nmk_replies::draw_drafts(frame, reply_body, drafts, &mut self.draft_discard);
             reply_body.y += rows;
             reply_body.height -= rows;
         }
@@ -475,7 +478,19 @@ impl NmkTui {
             // A click names the input owner again, e.g. on the upper terminal.
             self.notice = None;
         }
-        if click && self.reply_terminal.close.contains(x, y) {
+        if click
+            && let Some(id) = &self.reply
+            && let Some((_, draft)) = self
+                .draft_discard
+                .iter()
+                .find(|(rect, _)| rect.contains(x, y))
+        {
+            app.queue_app_event(AppEvent::NmkDiscardDraft(
+                self.workspace.clone(),
+                id.clone(),
+                *draft,
+            ));
+        } else if click && self.reply_terminal.close.contains(x, y) {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {
             self.close(Focus::MainTerminal, app);

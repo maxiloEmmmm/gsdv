@@ -1922,6 +1922,8 @@ enum AppEvent {
     NmkSuiteProbe(PathBuf, String, String, u64, String),
     /// First provider user message after a local N submission.
     NmkDraftPrompt(PathBuf, String, Option<chrono::DateTime<chrono::Utc>>, String),
+    /// The user clicked the discard control for a pending draft.
+    NmkDiscardDraft(PathBuf, String, u64),
     /// Shared checkout audit of one N turn completed.
     NmkAudited(PathBuf, String, crate::gui::nmk_audit::Findings),
     /// A K portrait finished in the background (change, who asked, time taken, result).

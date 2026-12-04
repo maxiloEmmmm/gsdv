@@ -45,6 +45,11 @@ pub(super) enum Action {
 }
 
 impl Draft {
+    /// Identify this draft generation from its rendered row.
+    pub(in crate::gui) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The exact pending text for reply surfaces, e.g. a return with feedback.
     pub(in crate::gui) fn label(&self) -> String {
         self.action.label()
@@ -172,6 +177,26 @@ impl GsdvGuiApp {
         }
         self.mark_nmk_topology_dirty(index);
         Ok(json!({"discarded": target}))
+    }
+
+    /// Remove the exact draft the user clicked, preserving any later replacement.
+    pub(super) fn nmk_discard_clicked(&mut self, path: &Path, actor: &str, id: u64) {
+        let Some(index) = self
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.path == path)
+        else {
+            return;
+        };
+        let Some(rows) = self.workspaces[index].nmk.drafts.get_mut(actor) else {
+            return;
+        };
+        let before = rows.len();
+        rows.retain(|draft| draft.id != id);
+        if rows.len() != before {
+            self.mark_nmk_topology_dirty(index);
+            self.mark_render_dirty();
+        }
     }
 
     /// Drop draft actions whose review, plan, or decision stopped being current.

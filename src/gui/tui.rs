@@ -1260,6 +1260,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                             TuiAppAction::NmkWorkspaceModels(..) | TuiAppAction::ManageNmk(..)
                         )
                         | AppEvent::NmkRequest(..)
+                        | AppEvent::NmkDiscardDraft(..)
                         | AppEvent::WorkspaceStoreSaved(..)
                         | AppEvent::WorkflowTreeLoaded { .. }
                 ) || matches!(&event, AppEvent::NmkTerminalEvent(path, _, _, state)

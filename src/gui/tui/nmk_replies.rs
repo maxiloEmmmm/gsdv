@@ -146,6 +146,7 @@ pub(super) fn draw_drafts(
     frame: &mut [RenderLine],
     area: TuiRect,
     drafts: &[crate::gui::app::app_nmk_draft::Draft],
+    discard: &mut Vec<(TuiRect, u64)>,
 ) -> u16 {
     if drafts.is_empty() || area.height < 3 {
         return 0;
@@ -160,13 +161,20 @@ pub(super) fn draw_drafts(
     );
     for (offset, draft) in drafts.iter().take(usize::from(width - 1)).enumerate() {
         let label = draft.label();
+        let y = area.y + 1 + offset as u16;
+        let body = TuiRect::new(area.x, y, area.width.saturating_sub(3), 1);
         draw_text(
             frame,
-            TuiRect::new(area.x, area.y + 1 + offset as u16, area.width, 1),
+            body,
             label.lines().next().unwrap_or_default(),
             TEXT,
             SURFACE,
         );
+        if area.width >= 4 {
+            let button = TuiRect::new(area.right() - 3, y, 3, 1);
+            draw_text(frame, button, "[×]", GOLD, SURFACE);
+            discard.push((button, draft.id()));
+        }
     }
     width
 }

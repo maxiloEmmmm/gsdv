@@ -729,6 +729,7 @@ impl GsdvGuiApp {
             AppEvent::NmkResultChecked(check) => self.nmk_result_checked(*check),
             AppEvent::NmkSubmitChecked(check) => self.nmk_submit_checked(*check),
             AppEvent::NmkAudited(path, actor, findings) => self.nmk_audited(&path, &actor, findings),
+            AppEvent::NmkDiscardDraft(path, actor, id) => self.nmk_discard_clicked(&path, &actor, id),
             AppEvent::NmkDraftPrompt(path, actor, time, prompt) => self.nmk_confirm_drafts(&path, &actor, time, &prompt),
             AppEvent::NmkSuiteProbe(path, actor, change, plan, result) => {
                 self.nmk_suite_probe_finished(&path, &actor, &change, plan, result);

@@ -168,14 +168,19 @@ def user_submit_turn(label, id, reply_tab: false)
   end
 end
 
-# Open a pending reply and confirm the drafts by typing in the native terminal.
-def confirm_drafts(label)
+# Open the named N in the native reply viewport.
+def focus_reply_tab(label)
   screen = until_true("reply tab missing for #{label}") do
     text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
     text if text.lines.any? { |line| line.start_with?(label) }
   end
   row = screen.lines.index { |line| line.start_with?(label) }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
+end
+
+# Confirm the drafts by typing in the N's actual terminal.
+def confirm_drafts(label)
+  focus_reply_tab(label)
   shown('待发出')
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
@@ -507,6 +512,14 @@ def round7(tmp, binary)
   drafted = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
   abort 'answer skipped draft confirmation' unless drafted['pending']
   abort 'draft already sent the answer' if registry.dig('decisions', report_id, 'answer')
+  focus_reply_tab('navigation / Mouse')
+  shown('[×]')
+  frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+  discard_row = frame.lines.index { |line| line.include?('[×]') }
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;159;#{discard_row + 1}M\e[<0;159;#{discard_row + 1}m")
+  until_true('the draft discard control did not remove the draft') { registry.dig('drafts', mouse).to_a.empty? }
+  abort 'discard applied the draft' if registry.dig('decisions', report_id, 'answer')
+  cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
   confirm_drafts('navigation / Mouse')
   answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
   abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
