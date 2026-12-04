@@ -62,6 +62,8 @@ pub(super) enum Landed {
     },
     /// It no longer merges into the trunk, e.g. "conflicts in src/a.rs".
     Conflict(String),
+    /// The re-run against the landing candidate failed.
+    SuiteFailed(String),
     /// Uncommitted edits in the shared checkout touch these paths; retried later.
     Blocked(Vec<String>),
     /// The trunk moved under the job (the user committed); retried on the new head.
@@ -264,6 +266,37 @@ impl GsdvGuiApp {
             ),
             LaneJob::Sync => (Vec::new(), Vec::new(), String::new()),
         };
+        let gate = if let LaneJob::Land(change_id) = &job {
+            state.changes.get(change_id).and_then(|change| {
+                if change.kind != crate::gui::nmk_model::NmkTaskKind::Development {
+                    return None;
+                }
+                let target = change.target();
+                let node = self
+                    .nmk_requirements(index)
+                    .iter()
+                    .find(|node| node.id == target)?;
+                let tested_trunk = change
+                    .deliveries
+                    .values()
+                    .filter(|delivery| delivery.plan == change.plan_round() && !delivery.conflict)
+                    .filter_map(|delivery| delivery.gate_trunk.clone())
+                    .next();
+                // A v1 acceptance may still be in the queue after upgrade.
+                Some((
+                    tested_trunk,
+                    crate::gui::nmk_runs::Job {
+                        workspace: path.clone(),
+                        document: node.document.clone(),
+                        step: target.rsplit('-').next().unwrap_or(target).to_owned(),
+                        change: change_id.clone(),
+                        purpose: "land",
+                    },
+                ))
+            })
+        } else {
+            None
+        };
         let view = self.nmk_views.entry(path.clone()).or_default();
         view.merging = true;
         let tx = self.app_event_tx.clone();
@@ -296,7 +329,15 @@ impl GsdvGuiApp {
                     .unwrap_or_else(|| path.clone());
                 let mut out = LaneOutput::default();
                 if let LaneJob::Land(_) = &lane {
-                    let landed = land(&repo, &trunk.branch, &heads, &branches, &message).await?;
+                    let landed = land(
+                        &repo,
+                        &trunk.branch,
+                        &heads,
+                        &branches,
+                        &message,
+                        gate.as_ref(),
+                    )
+                    .await?;
                     let done = matches!(landed, Landed::Done { .. });
                     out.landed = Some(landed);
                     if !done {
@@ -691,6 +732,16 @@ impl GsdvGuiApp {
                     .unwrap_or_default();
                 self.nmk_trunk_switched(index, &trunk, now.as_deref());
             }
+            Landed::SuiteFailed(summary) => {
+                let feedback = format!("Suite failed on the landing candidate.\n{summary}");
+                if let Some(round) = self.workspaces[index]
+                    .nmk
+                    .fail_landing(change_id, &feedback)
+                {
+                    self.mark_nmk_topology_dirty(index);
+                    self.nmk_after_return(index, change_id, round, &feedback, GSDV_ACTOR);
+                }
+            }
             Landed::Conflict(detail) => {
                 let state = &mut self.workspaces[index].nmk;
                 let Some(change) = state.changes.get_mut(change_id) else {
@@ -747,6 +798,7 @@ async fn land(
     heads: &[String],
     branches: &[String],
     message: &str,
+    gate: Option<&(Option<String>, crate::gui::nmk_runs::Job)>,
 ) -> Result<Landed, anyhow::Error> {
     let current = nmk_trunk::current_branch(repo).await?;
     if current.as_deref() != Some(trunk) {
@@ -764,6 +816,14 @@ async fn land(
         }
         Squashed::Commit(commit, files) => (commit, files),
     };
+    if let Some((tested_trunk, job)) = gate
+        && tested_trunk.as_ref().is_some_and(|tested| tested != &old)
+    {
+        let finished = crate::gui::nmk_runs::execute(repo, &commit, job).await;
+        if finished.report.verdict != crate::gui::nmk_qa::Verdict::Passed {
+            return Ok(Landed::SuiteFailed(finished.summary()));
+        }
+    }
     let commit = if files.is_empty() {
         // Everything is in the trunk already (e.g. a repeat after a restart).
         None

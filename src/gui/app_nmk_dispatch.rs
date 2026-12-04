@@ -247,6 +247,7 @@ impl GsdvGuiApp {
                 }
                 Ok(json!({"change_id":change_id,"updated":changed}))
             }
+            Command::Run { change_id, plan } => self.nmk_probe_suite(index, actor, &change_id, plan),
             Command::Result {
                 change_id,
                 text,
@@ -688,9 +689,7 @@ impl GsdvGuiApp {
             ResultRoute::AutoReview => {
                 let result = change.results.get(worker).cloned().unwrap_or_default();
                 let evidence = change.evidence.get(worker).cloned().unwrap_or_default();
-                let summary = format!(
-                    "{worker} delivered alone with a complete evidence checklist.\n{result}\nEvidence:\n{evidence}"
-                );
+                let summary = format!("{worker} delivered.\n{result}\nEvidence:\n{evidence}");
                 let Ok(round) = self.workspaces[index].nmk.ready_for_review(
                     &manager,
                     change_id,

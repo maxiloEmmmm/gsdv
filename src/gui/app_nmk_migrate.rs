@@ -663,6 +663,7 @@ impl GsdvGuiApp {
                     plan: *plan,
                     branch: item.branch.clone(),
                     head: head.clone(),
+                    gate_trunk: None,
                     conflict: delivery.conflict,
                     legacy_base: None,
                 };

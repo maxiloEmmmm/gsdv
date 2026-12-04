@@ -209,6 +209,36 @@ def round7(tmp, binary)
   File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
   File.write(server + '/root.md', "# Server\n")
   File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
+  doc = desktop + '/t001.task-navigation.md'
+  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading"))
+  File.write(File.join(@workspace, 'Makefile'), <<~MAKE)
+    .PHONY: qa-catalog qa-run
+    qa-catalog:
+    \t@ruby qa.rb catalog
+    qa-run:
+    \t@ruby qa.rb run
+  MAKE
+  File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
+    require 'json'
+    require 'fileutils'
+    feature = 'aaaaaa/k3f9'
+    if ARGV.fetch(0) == 'catalog'
+      puts JSON.generate(schema_version: 1, project: 'nmk-fixture', suites: [
+        {name: 'keyboard', kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
+         features: [feature], warmup_rounds: 0, measured_rounds: 1}
+      ])
+      exit
+    end
+    run_id = ENV.fetch('QA_RUN_ID')
+    root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', ENV.fetch('QA_SUITE'), run_id)
+    FileUtils.mkdir_p(root)
+    status = File.exist?('keys.txt') ? 'passed' : 'failed'
+    result = {schema_version: 1, run_id: run_id, status: status,
+              rounds: [{index: 0, measured: true, status: status,
+                        features: [{name: feature, status: status}]}]}
+    %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
+    File.write(File.join(root, 'result.json'), JSON.generate(result))
+  QA
   git(@workspace, 'init', '-q')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
@@ -310,8 +340,15 @@ def round7(tmp, binary)
   rejected(k, 'uncommitted', 'result', change, 'Shortcuts done', '--plan', '0')
   git(worktree, 'add', '--', 'keys.txt')
   git(worktree, 'commit', '-m', 'Implement shortcuts')
-  cli(k, 'result', change, 'Shortcuts done', '--plan', '0', '--evidence', '- [x] keys.txt')
-  received(keyboard, "delivery #{change} round 1")
+  probe = cli(k, 'run', change, '--plan', '0')
+  abort "probe was not queued: #{probe}" unless probe['probe'] == 'queued'
+  received(worker, "Suite probe #{change}")
+  result = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
+  abort "gate was not queued: #{result}" unless result['gate'] == 'queued'
+  delivery = received(keyboard, "delivery #{change} round 1")
+  abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
+  evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.map { |item| item['purpose'] }.sort == %w[gate probe]
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
   abort "task smoke #{smoke}" unless smoke['source_n'] == task_n
@@ -387,7 +424,7 @@ def round7(tmp, binary)
   FileUtils.mkdir_p(File.join(@workspace, 'src', 'keys'))
   File.write(File.join(@workspace, 'src', 'keys', 'map.rs'), "// keys\n")
   File.write(desktop + '/t001.task-navigation.md',
-             "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
+             "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
   fix_workers = 7.times.map { |i| cli(m1, 'dispatch', fix, "Fix part #{i}", '--plan', '0', '--new').fetch('worker_id') }
   abort "new Ks #{fix_workers}" unless fix_workers == %w[k2 k3 k4 k5 k6 k7 k8]
   tree_of = lambda do |id|
@@ -422,6 +459,8 @@ def round7(tmp, binary)
   puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
 
   abort 'an unaccepted change reached trunk' if File.exist?(File.join(@workspace, 'keys.txt'))
+  git(@workspace, 'add', '--', 'gsdv-spec', 'src')
+  git(@workspace, 'commit', '-m', 'Advance trunk after gate')
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(File.join(@workspace, 'notes.txt'), "staged user notes\n")
   git(@workspace, 'add', '--', 'notes.txt')
@@ -435,6 +474,8 @@ def round7(tmp, binary)
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
+  evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
+  abort 'moving trunk bypassed the landing Suite' unless evidence.any? { |item| item['purpose'] == 'land' }
 
   puts 'PASS git-native dispatch, commit-required delivery, squash and staged edit preservation'
 

@@ -306,6 +306,9 @@ pub(crate) struct NmkDelivery {
     pub branch: String,
     /// Branch head at `result`.
     pub head: String,
+    /// Trunk head included in a successful Suite gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_trunk: Option<String>,
     /// The delivery went back to its K (it stopped merging into the trunk); the assignment
     /// message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

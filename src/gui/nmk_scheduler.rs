@@ -204,10 +204,8 @@ pub(crate) fn route_result(state: &NmkState, change_id: &str) -> ResultRoute {
     });
     if current.len() == 1
         && mergeable
-        && change
-            .evidence
-            .get(current[0])
-            .is_some_and(|text| evidence_complete(text))
+        && (change.deliveries.get(current[0]).is_some_and(|delivery| delivery.gate_trunk.is_some())
+            || change.evidence.get(current[0]).is_some_and(|text| evidence_complete(text)))
         && !state.awaits.contains(change_id)
     {
         ResultRoute::AutoReview

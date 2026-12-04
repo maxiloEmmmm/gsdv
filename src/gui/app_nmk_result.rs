@@ -4,10 +4,11 @@
 //! the ledger untouched, so the K fixes its branch and runs `result` again.
 use super::*;
 use crate::gui::nmk_branch::{self, Checked};
-use crate::gui::nmk_journal::NmkEvent;
-use crate::gui::nmk_model::{NmkDelivery, NmkMergeStatus};
-use crate::gui::nmk_socket::Reply;
 use crate::gui::nmk_journal;
+use crate::gui::nmk_journal::NmkEvent;
+use crate::gui::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
+use crate::gui::nmk_socket::Reply;
+use crate::gui::{nmk_qa, nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::{Value, json};
 
 /// Journal value of a result check's outcome.
@@ -54,7 +55,9 @@ pub(crate) struct ResultCheck {
     /// The command as journaled.
     command: Value,
     /// The caller waiting for the reply.
-    reply: tokio::sync::oneshot::Sender<Reply>,
+    reply: Option<tokio::sync::oneshot::Sender<Reply>>,
+    /// Gate evidence and the exact trunk it was tested against.
+    gate: Option<Result<(String, nmk_runs::Finished), String>>,
     /// What the check found, once it ran.
     outcome: Option<Result<Checked, String>>,
 }
@@ -62,7 +65,11 @@ pub(crate) struct ResultCheck {
 impl std::fmt::Debug for ResultCheck {
     /// Show what is checked, not the reply channel, e.g. "ResultCheck(k3 c84 nmk/c84)".
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ResultCheck({} {} {})", self.actor, self.change_id, self.branch)
+        write!(
+            f,
+            "ResultCheck({} {} {})",
+            self.actor, self.change_id, self.branch
+        )
     }
 }
 
@@ -95,6 +102,8 @@ pub(super) struct ResultBegin {
     trunk: String,
     /// Other in-flight branches, e.g. [("c85", "nmk/c85")].
     others: Vec<(String, String)>,
+    /// Committed verification manifest for development.
+    gate: Option<nmk_runs::Job>,
 }
 
 impl GsdvGuiApp {
@@ -120,7 +129,11 @@ impl GsdvGuiApp {
         }
         let duplicate = state.changes.get(change_id).is_some_and(|change| {
             change.results.get(actor).map(String::as_str) == Some(text)
-                && change.evidence.get(actor).map(String::as_str) == evidence.map(str::trim)
+                && (change
+                    .deliveries
+                    .get(actor)
+                    .is_some_and(|delivery| delivery.gate_trunk.is_some())
+                    || change.evidence.get(actor).map(String::as_str) == evidence.map(str::trim))
         });
         if duplicate {
             return Ok(None);
@@ -146,6 +159,12 @@ impl GsdvGuiApp {
             .as_ref()
             .map(|trunk| trunk.branch.clone())
             .ok_or("NMK has no trunk yet")?;
+        let change = &state.changes[change_id];
+        let gate = if change.kind == NmkTaskKind::Development {
+            Some(self.nmk_suite_job(index, change_id, "gate")?)
+        } else {
+            None
+        };
         Ok(Some(ResultBegin {
             actor: actor.to_owned(),
             change_id: change_id.to_owned(),
@@ -153,10 +172,114 @@ impl GsdvGuiApp {
             plan,
             evidence: evidence.map(str::to_owned),
             others: state.other_branches(change_id, actor),
+            gate,
             branch,
             tree,
             trunk,
         }))
+    }
+
+    /// Capture the committed requirements for one Suite purpose, e.g. c84 gate.
+    pub(super) fn nmk_suite_job(
+        &self,
+        index: usize,
+        change_id: &str,
+        purpose: &'static str,
+    ) -> Result<nmk_runs::Job, String> {
+        let workspace = &self.workspaces[index];
+        let target = workspace
+            .nmk
+            .changes
+            .get(change_id)
+            .ok_or("unknown change")?
+            .target();
+        let node = self
+            .nmk_requirements(index)
+            .iter()
+            .find(|node| node.id == target)
+            .ok_or("could not find the step document")?;
+        Ok(nmk_runs::Job {
+            workspace: workspace.path.clone(),
+            document: node.document.clone(),
+            step: target.rsplit('-').next().unwrap_or(target).to_owned(),
+            change: change_id.to_owned(),
+            purpose,
+        })
+    }
+
+    /// Queue a K self-check on its current branch head, e.g. k3 runs c84 plan 0.
+    pub(super) fn nmk_probe_suite(
+        &self,
+        index: usize,
+        actor: &str,
+        change_id: &str,
+        plan: u64,
+    ) -> Reply {
+        let state = &self.workspaces[index].nmk;
+        let change = state.changes.get(change_id).ok_or("unknown change")?;
+        if change.kind != NmkTaskKind::Development
+            || change.plan_round() != plan
+            || state.active_assignment(actor) != Some(change_id)
+        {
+            return Err(
+                "run requires the K's active development assignment and its current plan".into(),
+            );
+        }
+        let branch = change
+            .branches
+            .get(actor)
+            .cloned()
+            .ok_or("assignment has no branch")?;
+        let job = self.nmk_suite_job(index, change_id, "probe")?;
+        let actor = actor.to_owned();
+        let tx = self.app_event_tx.clone();
+        self.background_runtime.spawn(async move {
+            let outcome = async {
+                let repo = nmk_worktree::repo_root(&job.workspace)
+                    .await
+                    .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
+                let head = nmk_trunk::branch_head(&repo, &branch)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("assignment branch is missing"))?;
+                Ok::<_, anyhow::Error>(nmk_runs::execute(&repo, &head, &job).await.summary())
+            }
+            .await;
+            let summary = outcome.unwrap_or_else(|error| format!("{error:#}"));
+            let _ = tx.send(AppEvent::NmkSuiteProbe(
+                job.workspace,
+                actor,
+                job.change,
+                plan,
+                summary,
+            ));
+        });
+        Ok(json!({"change_id": change_id, "probe": "queued"}))
+    }
+
+    /// Send one probe outcome to its K, e.g. a failed case and its evidence directory.
+    pub(super) fn nmk_suite_probe_finished(
+        &mut self,
+        path: &Path,
+        actor: &str,
+        change: &str,
+        plan: u64,
+        summary: String,
+    ) {
+        if let Some(index) = self
+            .workspaces
+            .iter()
+            .position(|workspace| workspace.path == path)
+        {
+            self.nmk_notify(
+                index,
+                actor,
+                None,
+                crate::gui::nmk_mailbox::MailEntry::new(
+                    Some((change, plan)),
+                    format!("Suite probe {change}\n{summary}"),
+                ),
+            );
+        }
     }
 
     /// Run the git check of a `result` in the background; the reply waits for it.
@@ -169,10 +292,21 @@ impl GsdvGuiApp {
     ) {
         let tx = self.app_event_tx.clone();
         self.background_runtime.spawn(async move {
+            let mut reply = Some(reply);
             let outcome =
                 nmk_branch::check_result(&begin.tree, &begin.branch, &begin.trunk, &begin.others)
                     .await
                     .map_err(|error| format!("{error:#}"));
+            let gate = match (&begin.gate, &outcome) {
+                (Some(job), Ok(Checked::Ready(head, _))) => {
+                    if let Some(reply) = reply.take() {
+                        let _ =
+                            reply.send(Ok(json!({"change_id": begin.change_id, "gate": "queued"})));
+                    }
+                    Some(run_development_gate(&begin.trunk, head, job).await)
+                }
+                _ => None,
+            };
             let check = ResultCheck {
                 path,
                 actor: begin.actor,
@@ -183,6 +317,7 @@ impl GsdvGuiApp {
                 branch: begin.branch,
                 command,
                 reply,
+                gate,
                 outcome: Some(outcome),
             };
             let _ = tx.send(AppEvent::NmkResultChecked(Box::new(check)));
@@ -203,6 +338,7 @@ impl GsdvGuiApp {
             branch,
             command,
             reply,
+            gate,
             outcome,
         } = check;
         let result = match self.workspaces.iter().position(|w| w.path == path) {
@@ -215,6 +351,7 @@ impl GsdvGuiApp {
                 plan,
                 evidence.as_deref(),
                 &branch,
+                gate,
                 outcome.unwrap_or_else(|| Err("not checked".into())),
             ),
         };
@@ -224,7 +361,18 @@ impl GsdvGuiApp {
             json!({"agent": actor, "command": command, "ok": result.is_ok(),
                 "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
         );
-        let _ = reply.send(result);
+        if let Some(reply) = reply {
+            let _ = reply.send(result);
+        } else if let Err(error) = result
+            && let Some(index) = self.workspaces.iter().position(|w| w.path == path)
+        {
+            self.nmk_notify(
+                index,
+                &actor,
+                None,
+                crate::gui::nmk_mailbox::MailEntry::new(Some((&change_id, plan)), error),
+            );
+        }
     }
 
     /// The drain half of [`Self::nmk_result_checked`] for a live workspace.
@@ -238,6 +386,7 @@ impl GsdvGuiApp {
         plan: u64,
         evidence: Option<&str>,
         branch: &str,
+        gate: Option<Result<(String, nmk_runs::Finished), String>>,
         outcome: Result<Checked, String>,
     ) -> Reply {
         let path = self.workspaces[index].path.clone();
@@ -277,7 +426,34 @@ impl GsdvGuiApp {
             Checked::Ready(head, files) => (head, files),
         };
         let state = &mut self.workspaces[index].nmk;
-        state.result(actor, change_id, text, Some(plan), evidence)?;
+        state.check_result(actor, change_id, text, plan)?;
+        if state
+            .changes
+            .get(change_id)
+            .and_then(|change| change.branches.get(actor))
+            .map(String::as_str)
+            != Some(branch)
+        {
+            return Err("assignment branch changed while result was checked".into());
+        }
+        let mut gate_trunk = None;
+        let mut suite_evidence = None;
+        if let Some(gate) = gate {
+            let (trunk, finished) = gate?;
+            let summary = finished.summary();
+            if finished.report.verdict != nmk_qa::Verdict::Passed {
+                return Err(summary);
+            }
+            gate_trunk = Some(trunk);
+            suite_evidence = Some(summary);
+        }
+        state.result(
+            actor,
+            change_id,
+            text,
+            Some(plan),
+            suite_evidence.as_deref().or(evidence),
+        )?;
         let change = state.changes.get_mut(change_id).expect("checked change");
         change.deliveries.insert(
             actor.to_owned(),
@@ -285,6 +461,7 @@ impl GsdvGuiApp {
                 plan,
                 branch: branch.to_owned(),
                 head,
+                gate_trunk,
                 conflict: false,
                 legacy_base: None,
             },
@@ -309,7 +486,37 @@ impl GsdvGuiApp {
         journal(ResultOutcome::Queued, files.len());
         self.nmk_run_merge(index);
         self.nmk_advance_queue(index, actor);
-        Ok(json!({"change_id":change_id,"branch":branch,"files":files.len(),"merge":"queued",
-            "next":"gsdv puts your branch in the trial worktree for the user; the trunk gets it once the user accepts. Your next queued assignment (if any) follows. End this turn."}))
+        Ok(
+            json!({"change_id":change_id,"branch":branch,"files":files.len(),"merge":"queued",
+            "next":"gsdv puts your branch in the trial worktree for the user; the trunk gets it once the user accepts. Your next queued assignment (if any) follows. End this turn."}),
+        )
     }
+}
+
+/// Build an immutable trunk-plus-delivery candidate and run the committed suite contract.
+async fn run_development_gate(
+    trunk: &str,
+    head: &str,
+    job: &nmk_runs::Job,
+) -> Result<(String, nmk_runs::Finished), String> {
+    let run = async {
+        let repo = nmk_worktree::repo_root(&job.workspace)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
+        let old = nmk_trunk::branch_head(&repo, trunk)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no NMK trunk head"))?;
+        let candidate =
+            match nmk_trunk::squash_commit(&repo, &old, &[head.to_owned()], "NMK suite candidate")
+                .await?
+            {
+                nmk_trunk::Squashed::Commit(commit, _) => commit,
+                nmk_trunk::Squashed::Conflict(files) => {
+                    anyhow::bail!("candidate conflicts: {}", files.join(", "))
+                }
+            };
+        let finished = nmk_runs::execute(&repo, &candidate, job).await;
+        Ok::<_, anyhow::Error>((old, finished))
+    };
+    run.await.map_err(|error| format!("{error:#}"))
 }

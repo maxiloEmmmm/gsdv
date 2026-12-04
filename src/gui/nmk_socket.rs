@@ -189,6 +189,13 @@ pub(crate) enum Command {
         /// Current plan.
         plan: u64,
     },
+    /// K: run the current step Suites against the committed assignment branch.
+    Run {
+        /// Assignment change ID.
+        change_id: String,
+        /// Current plan.
+        plan: u64,
+    },
     /// K: deliver the assignment; with a complete evidence checklist a lone K goes to review directly.
     Result {
         /// Assignment's change.
@@ -248,6 +255,7 @@ M (manager):
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
+  gsdv nmk run CHANGE --plan PLAN
   gsdv nmk result CHANGE TEXT --plan PLAN [--evidence CHECKLIST]
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk ask-n CHANGE QUESTION --plan PLAN
@@ -434,6 +442,10 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["progress", change, body, rest @ ..] => Command::Progress {
             change_id: text(change),
             text: text(body),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        ["run", change, rest @ ..] => Command::Run {
+            change_id: text(change),
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
         ["result", change, body, rest @ ..] => {
