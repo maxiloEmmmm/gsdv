@@ -642,7 +642,7 @@ impl GsdvGuiApp {
             && metadata.session_id.is_some()
             && ws.nmk.session_provider(id, kind).is_none();
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
-        metadata.agent_effort = Some("high".into());
+        metadata.agent_effort = Some(ws.nmk.models.effort(id, kind).to_owned());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = config.work_dir.clone();
         metadata.helix_work_dir = config.helix_work_dir.clone();

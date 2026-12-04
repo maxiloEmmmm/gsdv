@@ -230,7 +230,7 @@ impl GsdvGuiApp {
             | AppDialog::SetAgentWorkDir { .. }
             | AppDialog::SetAgentHelixWorkDir { .. } => Vec2::new(520.0, 260.0),
             AppDialog::ConfirmThemeSwitch { .. } => Vec2::new(460.0, 250.0),
-            AppDialog::NmkWorkspaceModels { .. } => Vec2::new(620.0, 365.0),
+            AppDialog::NmkWorkspaceModels { .. } => Vec2::new(620.0, 475.0),
             AppDialog::AgentExitedAbnormally { .. } => Vec2::new(620.0, 340.0),
             AppDialog::Help => Vec2::new(760.0, 640.0),
             AppDialog::Settings => Vec2::new(620.0, 600.0),
@@ -261,7 +261,17 @@ impl GsdvGuiApp {
                             }
                         }
                     });
-                    typography(ui, TextKind::Secondary, "Effort · high     Codex Fast · on");
+                    ui.columns(2, |columns| {
+                        let [codex, claude] = columns else { return; };
+                        for (label, effort, default) in [
+                            ("Codex N Effort", &mut models.codex_n_effort, "Default (xhigh)"),
+                            ("Codex M Effort", &mut models.codex_m_effort, "Default (xhigh)"),
+                            ("Codex K Effort", &mut models.codex_k_effort, "Default (high)"),
+                        ] {
+                            nmk_effort_select(codex, label, AgentKind::Codex, effort, default);
+                        }
+                        nmk_effort_select(claude, "Claude Effort", AgentKind::Claude, &mut models.claude_effort, "Default (high)");
+                    });
                     typography(ui, TextKind::Secondary, i18n::text(language, "Saving changes restarts NMK sessions and resumes unfinished work."));
                     let mut save = false;
                     let mut cancel = false;
@@ -3373,6 +3383,16 @@ fn settings_select<T: Copy + PartialEq>(
         return true;
     }
     false
+}
+
+/// Select an effort override, e.g. Default (xhigh) clears a Codex N override.
+fn nmk_effort_select(ui: &mut Ui, label: &str, kind: AgentKind, value: &mut Option<String>, default: &'static str) {
+    typography(ui, TextKind::Body, label);
+    let levels: Vec<_> = std::iter::once(None).chain(kind.effort_levels().iter().copied().map(Some)).collect();
+    let mut selected = levels.iter().copied().find(|level| *level == value.as_deref()).flatten();
+    if settings_select(ui, label, default, &mut selected, &levels, |level| level.unwrap_or(default)) {
+        *value = selected.map(str::to_owned);
+    }
 }
 
 /// Edit a bounded setting at its stored precision. Example: 14 px + 0.25 -> 14.25 px.
