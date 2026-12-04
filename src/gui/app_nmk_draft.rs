@@ -174,6 +174,36 @@ impl GsdvGuiApp {
         Ok(json!({"discarded": target}))
     }
 
+    /// Drop draft actions whose review, plan, or decision stopped being current.
+    pub(super) fn nmk_prune_drafts(&mut self, index: usize) {
+        let state = &mut self.workspaces[index].nmk;
+        if state.drafts.is_empty() {
+            return;
+        }
+        let mut drafts = std::mem::take(&mut state.drafts);
+        let mut notices = Vec::new();
+        drafts.retain(|actor, rows| {
+            rows.retain(|draft| match draft.action.validate(state, actor) {
+                Ok(()) => true,
+                Err(reason) => {
+                    notices.push((
+                        actor.clone(),
+                        format!("待发出项已失效：{}（{reason}）", draft.label()),
+                    ));
+                    false
+                }
+            });
+            !rows.is_empty()
+        });
+        state.drafts = drafts;
+        if !notices.is_empty() {
+            self.mark_nmk_topology_dirty(index);
+        }
+        for (actor, message) in notices {
+            self.nmk_notify(index, &actor, None, MailEntry::new(None, message));
+        }
+    }
+
     /// Observe input only on the native N terminal route, e.g. key bytes for `done\r`.
     pub(super) fn nmk_observe_draft_input(
         &mut self,

@@ -292,6 +292,9 @@ pub(crate) struct NmkChange {
     /// Landing is held until a worker or manager retries an invalid Suite.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub land_waiting_for_qa: bool,
+    /// Unix milliseconds when this accepted change reached the trunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_at: Option<u64>,
     /// v1 ledgers only: accepted and not yet written into the shared checkout. The one-time
     /// migration moves it to `NmkState::land_queue`.
     #[serde(
@@ -1381,6 +1384,7 @@ impl NmkState {
                 branches: Default::default(),
                 blocked_paths: Vec::new(),
                 land_waiting_for_qa: false,
+                landed_at: None,
                 legacy_landing: false,
             },
         );

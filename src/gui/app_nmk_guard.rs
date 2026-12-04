@@ -110,6 +110,8 @@ impl GsdvGuiApp {
             self.nmk_run_merge(index);
             // The shared checkout's branch (a switch pauses NMK), trunk head and edits.
             self.nmk_probe_trunk(index);
+            self.nmk_sweep_evidence(index);
+            self.nmk_prune_drafts(index);
             let waiting: Vec<String> = self
                 .nmk_views
                 .get(&path)
@@ -125,6 +127,50 @@ impl GsdvGuiApp {
                 self.nmk_flush(&path, &agent);
             }
         }
+    }
+
+    /// Reclaim evidence seven days after a change lands, keeping the benchmark history.
+    fn nmk_sweep_evidence(&mut self, index: usize) {
+        let workspace = &self.workspaces[index];
+        let Some(view) = self.nmk_views.get_mut(&workspace.path) else {
+            return;
+        };
+        if view
+            .evidence_swept
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(3600))
+        {
+            return;
+        }
+        view.evidence_swept = Some(Instant::now());
+        let Some(dir) = crate::gui::nmk_worktree::workspace_dir(&workspace.path) else {
+            return;
+        };
+        let before = crate::gui::file_sink::now_ms().saturating_sub(7 * 24 * 60 * 60 * 1000);
+        let expired: Vec<_> = workspace
+            .nmk
+            .changes
+            .iter()
+            .filter(|(id, change)| {
+                crate::gui::nmk_qa::safe_segment(id)
+                    && change.accepted()
+                    && change.landed_at.is_some_and(|landed| landed <= before)
+                    && !workspace.nmk.landing(id)
+            })
+            .map(|(change, _)| change.clone())
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        self.background_runtime.spawn(async move {
+            for change in expired {
+                let evidence = dir.join("evidence").join(&change);
+                if let Err(error) = tokio::fs::remove_dir_all(evidence).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("NMK could not expire evidence for {change}: {error}");
+                }
+            }
+        });
     }
 
     /// Park Ks idle past the limit, e.g. k3 idle 20 min with no work -> parked and tree removed.

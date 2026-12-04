@@ -579,6 +579,12 @@ def round7(tmp, binary)
   sleep 1.5
   data = JSON.parse(File.read(@store))
   data['workspaces'][0]['nmk']['changes']['c90'] = legacy.(mouse, 'development', pending)
+  data['workspaces'][0]['nmk']['changes']['c2']['landed_at'] = ((Time.now.to_f - 8 * 24 * 60 * 60) * 1000).to_i
+  expired_dir = File.join(@nmk_dir, 'evidence', 'c2', 'expired')
+  live_dir = File.join(@nmk_dir, 'evidence', followup, 'live')
+  FileUtils.mkdir_p([expired_dir, live_dir])
+  File.write(File.join(expired_dir, 'meta.json'), '{}')
+  File.write(File.join(live_dir, 'meta.json'), '{}')
   File.write(@store, JSON.generate(data))
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
   shown('Workflow')
@@ -588,6 +594,8 @@ def round7(tmp, binary)
   end
   sleep 1
   abort "the move ran twice: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
+  until_true('expired evidence was not pruned') { !File.exist?(expired_dir) }
+  abort 'evidence for an open change was pruned' unless File.exist?(live_dir)
   puts 'PASS round 7: the move runs once per store'
   tmux('kill-session', '-t', 'nmk')
 end

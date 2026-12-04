@@ -660,6 +660,7 @@ impl GsdvGuiApp {
                     return;
                 };
                 change.blocked_paths.clear();
+                change.landed_at = Some(crate::gui::file_sink::now_ms());
                 let workers: Vec<String> = change
                     .reviews
                     .last()

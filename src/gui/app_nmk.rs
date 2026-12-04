@@ -67,6 +67,8 @@ pub(super) struct WorkspaceNodes {
     pub(super) probing: bool,
     /// When the last probe started; probes run at most every [`TRUNK_PROBE_EVERY`].
     pub(super) probed_at: Option<Instant>,
+    /// Latest scheduling of the workspace evidence sweep.
+    pub(super) evidence_swept: Option<Instant>,
     /// Uncommitted paths of the shared checkout at the last probe, e.g. ["notes.md"]; Ks do
     /// not see them (E9).
     pub(super) shared_dirty: Vec<String>,
