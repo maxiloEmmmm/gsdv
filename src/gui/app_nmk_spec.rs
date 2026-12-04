@@ -140,3 +140,104 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
     }
     anyhow::bail!("trunk kept moving while updating the requirement")
 }
+
+/// A user-authorized development submission whose committed cases must be checked.
+pub(super) struct SubmitJob {
+    /// Workspace holding the requirements.
+    pub workspace: PathBuf,
+    /// Source N that opened the request.
+    pub actor: String,
+    /// Caller capability revalidated after the asynchronous read.
+    pub token: String,
+    /// User's development instructions.
+    pub text: String,
+    /// Source step and its Markdown path.
+    pub node: crate::gui::nmk_model::NmkRequirement,
+    /// Current tracked trunk branch.
+    pub trunk: String,
+}
+
+/// Completion of the background requirement read.
+pub(crate) struct SubmitChecked {
+    /// Request with its source and authorization.
+    job: SubmitJob,
+    /// Verification status against the committed document.
+    outcome: Result<(), String>,
+    /// Socket response sent after checking live state.
+    reply: tokio::sync::oneshot::Sender<Reply>,
+}
+
+impl std::fmt::Debug for SubmitChecked {
+    /// Show the source step without printing the socket capability.
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("SubmitChecked")
+            .field("actor", &self.job.actor)
+            .field("outcome", &self.outcome)
+            .finish()
+    }
+}
+
+impl GsdvGuiApp {
+    /// Check the committed case declarations without blocking the workspace UI.
+    pub(super) fn nmk_check_submission(
+        &self,
+        job: SubmitJob,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) {
+        let tx = self.app_event_tx.clone();
+        self.background_runtime.spawn(async move {
+            let outcome = check_submission(&job)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(AppEvent::NmkSubmitChecked(Box::new(SubmitChecked {
+                job,
+                outcome,
+                reply,
+            })));
+        });
+    }
+
+    /// Complete a checked submission only while its authenticated N and workspace are active.
+    pub(super) fn nmk_submit_checked(&mut self, checked: SubmitChecked) {
+        use crate::gui::nmk_model::NmkTaskKind;
+        let SubmitChecked {
+            job,
+            outcome,
+            reply,
+        } = checked;
+        let result = outcome.and_then(|()| {
+            let index = self.nmk_validate_caller(&job.workspace, &job.actor, &job.token)?;
+            if *self.workspace_store_paused.borrow()
+                || self.workspaces[index].nmk.environment_pause.is_some()
+            {
+                return Err("NMK is paused".into());
+            }
+            self.nmk_submit(index, &job.actor, NmkTaskKind::Development, &job.text)
+        });
+        crate::gui::nmk_journal::record(
+            &job.workspace,
+            crate::gui::nmk_journal::NmkEvent::Cmd,
+            json!({"agent": job.actor, "command": {"op": "submit", "kind": "development", "text": job.text},
+                "ok": result.is_ok(), "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
+        );
+        let _ = reply.send(result);
+    }
+}
+
+/// Reject a step with no accepted case declarations before development is queued.
+async fn check_submission(job: &SubmitJob) -> anyhow::Result<()> {
+    let repo = nmk_worktree::repo_root(&job.workspace)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("workspace repository disappeared"))?;
+    let document = job.workspace.strip_prefix(&repo)?.join(&job.node.document);
+    let name = document
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
+    let tree = format!("refs/heads/{}:{name}", job.trunk);
+    let text = String::from_utf8(nmk_git::git_raw(&repo, &["show", &tree], &[]).await?)?;
+    let step = job.node.id.rsplit('-').next().unwrap_or(&job.node.id);
+    if nmk_spec::cases(&text, step)?.is_empty() {
+        anyhow::bail!("step {step} has no committed verification cases; add them with spec edit");
+    }
+    Ok(())
+}

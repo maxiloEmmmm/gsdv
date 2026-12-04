@@ -244,6 +244,7 @@ def round7(tmp, binary)
   File.write(server + '/root.md', "# Server\n")
   File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
   doc = desktop + '/t001.task-navigation.md'
+  File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
   File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading"))
   File.write(File.join(@workspace, 'Makefile'), <<~MAKE)
     .PHONY: qa-catalog qa-run

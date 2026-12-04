@@ -59,6 +59,10 @@ impl GsdvGuiApp {
         });
         let result = match self.handle_nmk_request(request) {
             Handled::Now(result) => result,
+            Handled::Submit(job) => {
+                self.nmk_check_submission(job, reply);
+                return;
+            }
             Handled::Spec(job) => {
                 self.nmk_execute_spec(job, reply);
                 return;
@@ -146,7 +150,25 @@ impl GsdvGuiApp {
                 self.nmk_show(index, actor, change_id.as_deref())
             }
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
-            Command::Submit { kind, text } => self.nmk_submit(index, actor, kind, &text),
+            Command::Submit { kind, text } => {
+                let source = self.nmk_check_submitter(index, actor, kind)?;
+                if kind == NmkTaskKind::Development {
+                    let trunk = self.workspaces[index]
+                        .nmk
+                        .trunk
+                        .as_ref()
+                        .ok_or("NMK trunk is not ready")?;
+                    return Ok(Handled::Submit(super::app_nmk_spec::SubmitJob {
+                        workspace: req.workspace,
+                        actor: req.agent_id,
+                        token: req.token,
+                        text,
+                        node: source,
+                        trunk: trunk.branch.clone(),
+                    }));
+                }
+                self.nmk_submit(index, actor, kind, &text)
+            }
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
             Command::SpecEdit { node, old, new } => {
                 return self
@@ -411,9 +433,13 @@ impl GsdvGuiApp {
             "next":"Recorded. End this turn now; gsdv stops your session when the turn ends. The user resumes the workspace; you will be told when that happens. Do not run halt again for this failure."}))
     }
 
-    /// Open a change for the caller's own node and route it, e.g. smoke -> auto-dispatched K;
-    /// development (step N only) -> wake M with the K portrait once it is built.
-    fn nmk_submit(&mut self, index: usize, actor: &str, kind: NmkTaskKind, text: &str) -> Reply {
+    /// Validate the source and user-started turn, e.g. development from a project is refused.
+    fn nmk_check_submitter(
+        &self,
+        index: usize,
+        actor: &str,
+        kind: NmkTaskKind,
+    ) -> Result<crate::gui::nmk_model::NmkRequirement, String> {
         let source = self
             .nmk_requirements(index)
             .iter()
@@ -437,6 +463,18 @@ impl GsdvGuiApp {
         if !user_turn {
             return Err("这一轮不是由用户开启，请先等用户明确要求再提交".into());
         }
+        Ok(source)
+    }
+
+    /// Open a change for the source N after validation, e.g. development wakes M.
+    pub(super) fn nmk_submit(
+        &mut self,
+        index: usize,
+        actor: &str,
+        kind: NmkTaskKind,
+        text: &str,
+    ) -> Reply {
+        let source = self.nmk_check_submitter(index, actor, kind)?;
         let state = &mut self.workspaces[index].nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();

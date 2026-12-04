@@ -1914,6 +1914,8 @@ enum AppEvent {
     NmkTrunkProbed(PathBuf, app_nmk_migrate::TrunkProbe),
     /// The git check of a K's branch for `result` finished; the caller is answered now.
     NmkResultChecked(Box<app_nmk_result::ResultCheck>),
+    /// Finished reading the step requirements for a development submission.
+    NmkSubmitChecked(Box<app_nmk_spec::SubmitChecked>),
     /// A K self-check finished off the UI thread.
     NmkSuiteProbe(PathBuf, String, String, u64, String),
     /// First provider user message after a local N submission.

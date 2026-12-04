@@ -82,6 +82,8 @@ pub(super) enum Handled {
     Check(PathBuf, ResultBegin),
     /// A spec edit is authorized and needs a background Git transaction.
     Spec(super::app_nmk_spec::Job),
+    /// Verify the committed cases before creating a development change.
+    Submit(super::app_nmk_spec::SubmitJob),
 }
 
 /// The ledger part of a `result`, before the git check, e.g. k3 c84 plan 0 on nmk/c84.
