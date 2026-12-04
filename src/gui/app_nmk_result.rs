@@ -48,8 +48,6 @@ pub(crate) struct ResultCheck {
     text: String,
     /// Plan the result answers.
     plan: u64,
-    /// Evidence checklist (until the suite gate replaces it).
-    evidence: Option<String>,
     /// The K's branch, e.g. "nmk/c84".
     branch: String,
     /// The command as journaled.
@@ -96,8 +94,6 @@ pub(super) struct ResultBegin {
     text: String,
     /// Plan.
     plan: u64,
-    /// Evidence checklist.
-    evidence: Option<String>,
     /// The K's branch.
     branch: String,
     /// The K's tree.
@@ -120,7 +116,6 @@ impl GsdvGuiApp {
         change_id: &str,
         text: &str,
         plan: u64,
-        evidence: Option<&str>,
     ) -> Result<Option<ResultBegin>, String> {
         let state = &self.workspaces[index].nmk;
         if let Some(blocker) = state
@@ -132,12 +127,8 @@ impl GsdvGuiApp {
             return Err(format!("This assignment is waiting for {blocker}"));
         }
         let duplicate = state.changes.get(change_id).is_some_and(|change| {
-            change.results.get(actor).map(String::as_str) == Some(text)
-                && (change
-                    .deliveries
-                    .get(actor)
-                    .is_some_and(|delivery| delivery.gate_trunk.is_some())
-                    || change.evidence.get(actor).map(String::as_str) == evidence.map(str::trim))
+            change.plan_round() == plan
+                && change.results.get(actor).map(String::as_str) == Some(text)
         });
         if duplicate {
             return Ok(None);
@@ -174,7 +165,6 @@ impl GsdvGuiApp {
             change_id: change_id.to_owned(),
             text: text.to_owned(),
             plan,
-            evidence: evidence.map(str::to_owned),
             others: state.other_branches(change_id, actor),
             gate,
             branch,
@@ -317,7 +307,6 @@ impl GsdvGuiApp {
                 change_id: begin.change_id,
                 text: begin.text,
                 plan: begin.plan,
-                evidence: begin.evidence,
                 branch: begin.branch,
                 command,
                 reply,
@@ -338,7 +327,6 @@ impl GsdvGuiApp {
             change_id,
             text,
             plan,
-            evidence,
             branch,
             command,
             reply,
@@ -353,7 +341,6 @@ impl GsdvGuiApp {
                 &change_id,
                 &text,
                 plan,
-                evidence.as_deref(),
                 &branch,
                 gate,
                 outcome.unwrap_or_else(|| Err("not checked".into())),
@@ -388,7 +375,6 @@ impl GsdvGuiApp {
         change_id: &str,
         text: &str,
         plan: u64,
-        evidence: Option<&str>,
         branch: &str,
         gate: Option<Result<(String, nmk_runs::Finished), String>>,
         outcome: Result<Checked, String>,
@@ -484,7 +470,7 @@ impl GsdvGuiApp {
             change_id,
             text,
             Some(plan),
-            suite_evidence.as_deref().or(evidence),
+            suite_evidence.as_deref(),
         )?;
         let change = state.changes.get_mut(change_id).expect("checked change");
         change.gate_failures.clear();

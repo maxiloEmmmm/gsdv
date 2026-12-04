@@ -374,6 +374,7 @@ def round7(tmp, binary)
   received(worker, 'Implement the shortcuts')
   worktree = registry.dig('worktrees', worker, 'path')
   abort 'the worktree did not check out the change branch' unless git(worktree, 'branch', '--show-current').strip == "nmk/#{change}"
+  rejected(k, '--evidence', 'result', change, 'Unverified claim', '--plan', '0', '--evidence', '- [x] fabricated')
   3.times do |attempt|
     failed = cli(k, 'result', change, "Missing implementation #{attempt + 1}", '--plan', '0')
     abort "failed gate did not queue: #{failed}" unless failed['gate'] == 'queued'

@@ -235,7 +235,7 @@ pub(crate) enum Command {
         /// Current plan.
         plan: u64,
     },
-    /// K: deliver the assignment; with a complete evidence checklist a lone K goes to review directly.
+    /// K: deliver the committed assignment to the Suite gate.
     Result {
         /// Assignment's change.
         change_id: String,
@@ -243,9 +243,6 @@ pub(crate) enum Command {
         text: String,
         /// Current plan.
         plan: u64,
-        /// Markdown checklist, e.g. "- [x] cargo test passes".
-        #[serde(default)]
-        evidence: Option<String>,
     },
     /// K: ask M an execution question.
     Ask {
@@ -299,7 +296,7 @@ K (worker):
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE
   gsdv nmk discard TARGET
-  gsdv nmk result CHANGE TEXT --plan PLAN [--evidence CHECKLIST]
+  gsdv nmk result CHANGE TEXT --plan PLAN
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk ask-n CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
@@ -548,12 +545,11 @@ fn parse(args: &[&str]) -> Result<Command> {
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
         ["result", change, body, rest @ ..] => {
-            let flags = flags(rest, &["--plan", "--evidence"])?;
+            let flags = flags(rest, &["--plan"])?;
             Command::Result {
                 change_id: text(change),
                 text: text(body),
                 plan: plan(&flags)?,
-                evidence: flags.get("--evidence").map(|v| text(v)),
             }
         }
         ["ask", change, question, rest @ ..] => Command::Ask {

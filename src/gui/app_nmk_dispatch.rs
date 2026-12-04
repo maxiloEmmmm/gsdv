@@ -360,19 +360,13 @@ impl GsdvGuiApp {
                 change_id,
                 text,
                 plan,
-                evidence,
             } => {
                 return Ok(
-                    match self.nmk_result(
-                        index,
-                        actor,
-                        &change_id,
-                        &text,
-                        plan,
-                        evidence.as_deref(),
-                    )? {
+                    match self.nmk_result(index, actor, &change_id, &text, plan)? {
                         Some(begin) => Handled::Check(req.workspace.clone(), begin),
-                        None => Handled::Now(Ok(json!({"change_id":change_id,"duplicate":true}))),
+                        None => {
+                            Handled::Now(Ok(json!({"change_id": change_id, "duplicate": true})))
+                        }
                     },
                 );
             }
