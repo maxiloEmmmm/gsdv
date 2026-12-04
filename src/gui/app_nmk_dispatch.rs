@@ -310,6 +310,27 @@ impl GsdvGuiApp {
                 }
                 Ok(json!({"change_id":change_id,"updated":changed}))
             }
+            Command::Depend {
+                fix,
+                change_id,
+                plan,
+            } => {
+                let state = &mut self.workspaces[index].nmk;
+                let manager = state
+                    .changes
+                    .get(&change_id)
+                    .filter(|change| {
+                        state.active_assignment(actor) == Some(change_id.as_str())
+                            && change.plan_round() == plan
+                    })
+                    .map(|change| change.manager.clone())
+                    .ok_or("depend requires your active assignment and current plan")?;
+                let waiting = state.wait_for_change(&manager, &change_id, &fix, Some(actor))?;
+                if waiting {
+                    self.mark_nmk_topology_dirty(index);
+                }
+                Ok(json!({"change_id": change_id, "blocker": fix, "waiting": waiting}))
+            }
             Command::Run { change_id, plan } => {
                 self.nmk_probe_suite(index, actor, &change_id, plan)
             }
@@ -565,6 +586,35 @@ impl GsdvGuiApp {
         if instructions.trim().is_empty() {
             return Err("assignment instructions must contain text".into());
         }
+        let old_workers = self.workspaces[index]
+            .nmk
+            .changes
+            .get(change_id)
+            .filter(|change| change.kind == NmkTaskKind::Development)
+            .map(|change| {
+                change
+                    .workers
+                    .iter()
+                    .filter(|old| old.as_str() != worker)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if old_workers.len() > 1 {
+            return Err("This legacy change has multiple branches; finish its existing deliveries before reassignment".into());
+        }
+        if let Some(old) = old_workers.first() {
+            let path = &self.workspaces[index].path;
+            if self
+                .nmk_views
+                .get(path)
+                .is_some_and(|view| view.worktree_pending.contains(old))
+            {
+                return Err(
+                    "The previous K's worktree is being updated; retry after it is ready".into(),
+                );
+            }
+        }
         let state = &mut self.workspaces[index].nmk;
         if let Some(blocker) = state
             .changes
@@ -579,6 +629,11 @@ impl GsdvGuiApp {
             .get(change_id)
             .is_some_and(|change| change.worker_has_open_assignment(worker));
         state.dispatch(manager, change_id, worker, plan)?;
+        if let Some(old) = old_workers.first() {
+            state.reassign_branch(change_id, old, worker);
+            self.stop_nmk_node(index, old);
+        }
+        let state = &mut self.workspaces[index].nmk;
         let seq = (!open_before).then(|| state.next_dispatch_seq());
         let change = state.changes.get_mut(change_id).unwrap();
         let round = change.plan_round();
@@ -623,6 +678,9 @@ impl GsdvGuiApp {
                 .or(holding)
                 .map(|active| active.change);
             response["queued_behind"] = json!(behind);
+        }
+        for old in old_workers {
+            self.nmk_advance_queue(index, &old);
         }
         self.mark_nmk_topology_dirty(index);
         Ok(response)

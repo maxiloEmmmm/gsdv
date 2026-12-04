@@ -907,6 +907,42 @@ impl NmkState {
         Some(branch)
     }
 
+    /// Transfer a development branch between K assignments, e.g. c84/k3 -> c84/k5.
+    pub fn reassign_branch(&mut self, change_id: &str, from: &str, to: &str) {
+        let Some(change) = self.changes.get_mut(change_id) else {
+            return;
+        };
+        if let Some(branch) = change.branches.remove(from) {
+            change.branches.insert(to.to_owned(), branch);
+        }
+        change.workers.remove(from);
+        change.instructions.remove(from);
+        change.dispatch_rounds.remove(from);
+        change.dispatch_seq.remove(from);
+        change.progress.remove(from);
+        change.results.remove(from);
+        change.evidence.remove(from);
+        change.merges.remove(from);
+        change.deliveries.remove(from);
+        if let Some(dependency) = change.dependencies.remove(from) {
+            change.dependencies.insert(to.to_owned(), dependency);
+        }
+        if let Some(worker) = self.workers.get_mut(from)
+            && worker
+                .active
+                .as_ref()
+                .is_some_and(|active| active.change == change_id)
+        {
+            worker.active = None;
+        }
+        if let Some(tree) = self.worktrees.get_mut(from)
+            && tree.change.as_deref() == Some(change_id)
+        {
+            tree.change = None;
+            tree.plan = None;
+        }
+    }
+
     /// (change, branch) of every in-flight branch except one K's own on `change_id`: open
     /// changes and accepted ones not yet in the trunk, e.g. [("c85", "nmk/c85")].
     pub fn other_branches(&self, change_id: &str, worker: &str) -> Vec<(String, String)> {

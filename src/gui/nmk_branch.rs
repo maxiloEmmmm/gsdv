@@ -80,6 +80,18 @@ pub(crate) async fn switch(
     let _ops = TREE_OPS.lock().await;
     let path = dir.join("worktrees").join(worker);
     let existed = nmk_trunk::branch_head(repo, &to.branch).await?.is_some();
+    if existed {
+        for previous in trees_on(repo, &to.branch).await? {
+            if previous == path {
+                continue;
+            }
+            if previous.parent() != Some(dir.join("worktrees").as_path()) {
+                anyhow::bail!("{} is checked out in an external worktree", to.branch);
+            }
+            wip(&previous).await?;
+            git(&previous, &["switch", "--detach", "-q"], &[]).await?;
+        }
+    }
     if path.join(".git").exists() {
         let current = nmk_trunk::current_branch(&path).await?;
         if current.as_deref() != Some(to.branch.as_str()) {
@@ -188,7 +200,10 @@ pub(crate) async fn check_result(
         }
         let range = format!("{trunk}..{name}");
         let theirs = git(tree, &["rev-list", &range], &[]).await?;
-        if let Some(shared) = theirs.lines().find(|sha| own.iter().any(|mine| mine == sha)) {
+        if let Some(shared) = theirs
+            .lines()
+            .find(|sha| own.iter().any(|mine| mine == sha))
+        {
             return Ok(Checked::Refused(format!(
                 "{branch} contains commit {} of {change} ({other}); merge only {trunk} into your branch, never another change's branch. Rebuild the branch without it",
                 &shared[..shared.len().min(12)]
@@ -268,7 +283,12 @@ pub(crate) async fn archive(repo: &Path, branch: &str) -> Result<()> {
     let message = format!("gsdv nmk archive of {branch}");
     // Annotated, so the tag carries the archive time that `prune_archives` reads.
     let short = tag.trim_start_matches("refs/tags/");
-    git(repo, &["tag", "-f", "-a", "-m", &message, short, &head], &[]).await?;
+    git(
+        repo,
+        &["tag", "-f", "-a", "-m", &message, short, &head],
+        &[],
+    )
+    .await?;
     for tree in trees_on(repo, branch).await? {
         let _ = git_exit(&tree, &["switch", "--detach", "-q"], &[]).await?;
     }
@@ -358,7 +378,14 @@ pub(crate) async fn from_patch(
         }
         let added = git(
             repo,
-            &["diff", "--cached", "--name-only", "-z", "--diff-filter=A", parent],
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--diff-filter=A",
+                parent,
+            ],
             &envs,
         )
         .await?;
@@ -377,7 +404,12 @@ pub(crate) async fn from_patch(
             git_input(repo, &remove, &envs, input).await?;
         }
         let tree = git(repo, &["write-tree"], &envs).await?;
-        let commit = git(repo, &["commit-tree", &tree, "-p", parent, "-m", message], &[]).await?;
+        let commit = git(
+            repo,
+            &["commit-tree", &tree, "-p", parent, "-m", message],
+            &[],
+        )
+        .await?;
         Ok(Some((commit, dropped)))
     }
     .await;
@@ -390,6 +422,11 @@ pub(crate) async fn set_branch(repo: &Path, branch: &str, commit: &str) -> Resul
     if !branch.starts_with(BRANCH_PREFIX) {
         bail!("{branch} is not an NMK branch");
     }
-    git(repo, &["update-ref", &format!("{HEADS}{branch}"), commit], &[]).await?;
+    git(
+        repo,
+        &["update-ref", &format!("{HEADS}{branch}"), commit],
+        &[],
+    )
+    .await?;
     Ok(())
 }

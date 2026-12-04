@@ -442,10 +442,12 @@ def round7(tmp, binary)
   File.write(File.join(@workspace, 'src', 'keys', 'map.rs'), "// keys\n")
   File.write(desktop + '/t001.task-navigation.md',
              "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
-  fix_workers = 7.times.map { |i| cli(m1, 'dispatch', fix, "Fix part #{i}", '--plan', '0', '--new').fetch('worker_id') }
+  fixes = [fix] + 6.times.map { |i| cli(mn, 'submit', 'development', "Mouse fix #{i + 2}").fetch('change_id') }
+  fix_workers = fixes.map { |id| cli(m1, 'dispatch', id, "Implement #{id}", '--plan', '0', '--new').fetch('worker_id') }
   abort "new Ks #{fix_workers}" unless fix_workers == %w[k2 k3 k4 k5 k6 k7 k8]
   tree_of = lambda do |id|
-    until_true("#{id} tree not on #{fix}") { registry.dig('worktrees', id).then { |t| t['path'] if t && t['change'] == fix } }
+    assigned = fixes.fetch(fix_workers.index(id))
+    until_true("#{id} tree not on #{assigned}") { registry.dig('worktrees', id).then { |t| t['path'] if t && t['change'] == assigned } }
   end
   File.write(File.join(tree_of.('k2'), 'keys.txt'), "k2 keys\n")
   FileUtils.mkdir_p(File.join(tree_of.('k3'), 'src', 'keys'))
@@ -461,7 +463,7 @@ def round7(tmp, binary)
   abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
   abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：未知') && rows[1].include?('worktree：落后')
   conflicts = portrait[portrait.index('在途冲突：')..]
-  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2 k3）：keys.txt 1 · src/keys/ 1") &&
+  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2）：keys.txt 1") && conflicts.include?("- #{fixes[1]}（k3）：src/keys/ 1") &&
                                                   conflicts.include?("- #{change}（k1）：keys.txt 1")
   abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：未知') && portrait.include?('（仅供参考）')
   row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
@@ -473,6 +475,9 @@ def round7(tmp, binary)
                                          rebuilt.dig('profile', 'hidden') == 2
   rejected(kb, "for the change's manager", 'show', '--workers', followup)
   cli(m1, 'dispatch', followup, 'Follow-up on the keyboard work', '--plan', '0', '--to', 'k1')
+  reassigned = cli(m1, 'dispatch', fix, 'Continue the mouse fix', '--plan', '0', '--to', 'k1')
+  abort "reassignment lost its branch: #{reassigned}" unless reassigned['branch'] == "nmk/#{fix}"
+  until_true('the old K still owns the change') { registry.dig('changes', fix, 'workers') == ['k1'] }
   puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
 
   abort 'an unaccepted change reached trunk' if File.exist?(File.join(@workspace, 'keys.txt'))

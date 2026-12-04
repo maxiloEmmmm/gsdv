@@ -219,6 +219,15 @@ pub(crate) enum Command {
         /// Current plan.
         plan: u64,
     },
+    /// K: declare that its current work needs a change from another step.
+    Depend {
+        /// Prerequisite change.
+        fix: String,
+        /// Current assignment.
+        change_id: String,
+        /// Current assignment plan.
+        plan: u64,
+    },
     /// K: run the current step Suites against the committed assignment branch.
     Run {
         /// Assignment change ID.
@@ -285,6 +294,7 @@ M (manager):
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
+  gsdv nmk depend FIX --change CHANGE --plan PLAN
   gsdv nmk run CHANGE --plan PLAN
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE
@@ -521,6 +531,18 @@ fn parse(args: &[&str]) -> Result<Command> {
             text: text(body),
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
+        ["depend", fix, rest @ ..] => {
+            let options = flags(rest, &["--change", "--plan"])?;
+            Command::Depend {
+                fix: text(fix),
+                change_id: text(
+                    options
+                        .get("--change")
+                        .context("--change CHANGE is required")?,
+                ),
+                plan: plan(&options)?,
+            }
+        }
         ["run", change, rest @ ..] => Command::Run {
             change_id: text(change),
             plan: plan(&flags(rest, &["--plan"])?)?,
