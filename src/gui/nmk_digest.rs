@@ -8,14 +8,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Closing instruction for a manager digest, e.g. appended after the ledger delta.
-const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue, integration worktree, single-K review, return redispatch, landing accepted changes, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
+const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue and branch, trial worktree, single-K review, return redispatch, squashing accepted changes into the trunk, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
 /// Closing instruction for a worker digest.
 const WORKER_TAIL: &str = "Act on the current plan only; anything older was already dropped. Report with `gsdv nmk progress|result|ask|ask-n` and end the turn when waiting.";
 /// Closing instruction for a requirement digest.
 const REQUIREMENT_TAIL: &str = "Present these to the user in this conversation and record their verdicts with `gsdv nmk accept|return|answer`.";
 
 /// One-line state of a change for M, e.g. "c4 development plan 1 · k2 result ✓ merged".
-pub(crate) fn change_line(id: &str, change: &NmkChange) -> String {
+pub(crate) fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
     let mut line = format!("{id} {} plan {}", change.kind, change.plan_round());
     if let Some(review) = change.reviews.last() {
         let status = match &review.status {
@@ -38,10 +38,10 @@ pub(crate) fn change_line(id: &str, change: &NmkChange) -> String {
             "working".to_owned()
         };
         let merge = match change.merges.get(worker) {
-            Some(NmkMergeStatus::Queued) => " integrating",
-            Some(NmkMergeStatus::Integrated { .. }) if change.landing => " landing",
-            Some(NmkMergeStatus::Integrated { .. }) => " integrated",
-            Some(NmkMergeStatus::Merged { .. }) => " in shared checkout",
+            Some(NmkMergeStatus::Queued) => " checked, joining the trial worktree",
+            Some(NmkMergeStatus::Integrated { .. }) if landing => " landing in the trunk",
+            Some(NmkMergeStatus::Integrated { .. }) => " in the trial worktree",
+            Some(NmkMergeStatus::Landed { .. }) => " in the trunk",
             Some(NmkMergeStatus::Empty) => " no diff",
             Some(NmkMergeStatus::Conflict { .. }) => " merge conflict",
             Some(NmkMergeStatus::Waiting { .. }) => " waiting for other deliveries",
@@ -58,7 +58,7 @@ pub(crate) fn manager_lines(state: &NmkState, manager: &str) -> BTreeMap<String,
         .changes
         .iter()
         .filter(|(_, change)| change.manager == manager)
-        .map(|(id, change)| (id.clone(), change_line(id, change)))
+        .map(|(id, change)| (id.clone(), change_line(id, change, state.landing(id))))
         .collect()
 }
 
@@ -222,8 +222,9 @@ pub(crate) fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> 
         // Work started before the restart may have run in the shared checkout.
         let _ = writeln!(
             text,
-            "Your private worktree: {}. It holds only {id}; work only there. On `result` gsdv commits it into the integration worktree.",
-            tree.path.display()
+            "Your private worktree: {}. On branch {}; it holds only {id}. Work and commit only there; on `result` gsdv checks the branch and puts it in the trial worktree.",
+            tree.path.display(),
+            state.changes.get(id).and_then(|c| c.branches.get(worker)).map_or("", String::as_str)
         );
     }
     Some(text)
@@ -247,8 +248,8 @@ pub(crate) fn review_entry(
     )
 }
 
-/// Where the user tries a delivery that is in the integration worktree, e.g.
-/// "\nTry it in the integration worktree …/integration: …"; empty otherwise.
+/// Where the user tries a delivery that is in the trial worktree, e.g.
+/// "\nTry it in the trial worktree …/integration: …"; empty otherwise.
 fn integration_note(state: &NmkState, change_id: &str) -> String {
     let integrated = state.changes.get(change_id).is_some_and(|change| {
         change
@@ -256,9 +257,10 @@ fn integration_note(state: &NmkState, change_id: &str) -> String {
             .values()
             .any(|status| matches!(status, NmkMergeStatus::Integrated { .. }))
     });
+    let trunk = state.trunk.as_ref().map_or("", |t| t.branch.as_str());
     match state.integration.as_ref().filter(|_| integrated) {
         Some(integration) => format!(
-            "\nTry it in the integration worktree {}: the shared directory plus every delivery awaiting a verdict. Build and run there as in the shared directory (its target/ was seeded from the shared one). Accept writes only this change into the shared directory; return takes it out of the integration worktree.",
+            "\nTry it in the trial worktree {}: the trunk {trunk} plus every delivery awaiting a verdict. Build and run there as in the shared directory (its target/ was seeded from the shared one). Accept squashes only this change into one commit on {trunk} and updates the shared directory; return takes it out of the trial worktree and keeps its branch.",
             integration.cwd.display()
         ),
         None => String::new(),

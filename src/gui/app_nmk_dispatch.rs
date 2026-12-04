@@ -18,6 +18,7 @@ use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_model::{NmkDecisionKind, NmkReviewStatus, NmkTaskKind};
 use crate::gui::nmk_scheduler::{self, Pick, ResultRoute};
 use crate::gui::nmk_socket::{Command, Reply, Request};
+use super::app_nmk_result::Handled;
 use serde_json::{Value, json};
 
 /// Calls of `show` allowed per agent turn before gsdv rejects polling.
@@ -40,7 +41,15 @@ impl GsdvGuiApp {
             let command = serde_json::to_value(&request.command).unwrap_or_default();
             (request.workspace.clone(), request.agent_id.clone(), command)
         });
-        let result = self.handle_nmk_request(request);
+        let result = match self.handle_nmk_request(request) {
+            Handled::Now(result) => result,
+            Handled::Check(path, begin) => {
+                // Journaled and answered once the branch check is done.
+                let command = journal.map(|(_, _, command)| command).unwrap_or_default();
+                self.nmk_result_spawn(path, begin, command, reply);
+                return;
+            }
+        };
         if let Some((path, agent, command)) = journal {
             crate::gui::nmk_journal::record(
                 &path,
@@ -53,7 +62,15 @@ impl GsdvGuiApp {
     }
 
     /// Validate the live sender before inspecting its workspace. Example: old token -> rejected.
-    pub(super) fn handle_nmk_request(&mut self, req: Request) -> Reply {
+    pub(super) fn handle_nmk_request(&mut self, req: Request) -> Handled {
+        match self.nmk_command(req) {
+            Ok(handled) => handled,
+            Err(error) => Handled::Now(Err(error)),
+        }
+    }
+
+    /// Apply one command: a reply now, or a `result` whose branch is checked first.
+    fn nmk_command(&mut self, req: Request) -> Result<Handled, String> {
         let actor = req.agent_id.as_str();
         let index = self.nmk_validate_caller(&req.workspace, actor, &req.token)?;
         if !self.nmk_node_exists(index, actor) {
@@ -73,7 +90,7 @@ impl GsdvGuiApp {
         if !passive && self.workspaces[index].nmk.environment_pause.is_some() {
             return Err("NMK is paused pending workspace environment confirmation".into());
         }
-        match req.command {
+        let reply = match req.command {
             Command::RegisterSession {
                 kind,
                 session_id,
@@ -103,16 +120,12 @@ impl GsdvGuiApp {
             Command::Amend { change_id, text } => self.nmk_amend(index, actor, &change_id, &text),
             Command::Accept { change_id, round } => {
                 self.resolve_nmk_review(index, actor, &change_id, round, None)?;
-                let landing = self.workspaces[index]
-                    .nmk
-                    .changes
-                    .get(&change_id)
-                    .is_some_and(|change| change.landing);
+                let landing = self.workspaces[index].nmk.landing(&change_id);
                 let mut reply = json!({"change_id":change_id,"round":round,"status":"accepted",
                     "landing":landing});
                 if landing {
                     reply["next"] = json!(
-                        "gsdv now writes this change into the shared directory. If the shared directory changed in the same place, you get a note and the round turns into a return."
+                        "gsdv now squashes this change into one commit on the trunk and updates the shared directory. If it no longer merges, the round turns into a return; if uncommitted edits in the shared directory are in the way, you get a note and gsdv retries once they are committed or reverted."
                     );
                 }
                 Ok(reply)
@@ -226,7 +239,21 @@ impl GsdvGuiApp {
                 text,
                 plan,
                 evidence,
-            } => self.nmk_result(index, actor, &change_id, &text, plan, evidence.as_deref()),
+            } => {
+                return Ok(
+                    match self.nmk_result(
+                        index,
+                        actor,
+                        &change_id,
+                        &text,
+                        plan,
+                        evidence.as_deref(),
+                    )? {
+                        Some(begin) => Handled::Check(req.workspace.clone(), begin),
+                        None => Handled::Now(Ok(json!({"change_id":change_id,"duplicate":true}))),
+                    },
+                );
+            }
             Command::Ask {
                 change_id,
                 question,
@@ -239,12 +266,14 @@ impl GsdvGuiApp {
             } => {
                 let state = &mut self.workspaces[index].nmk;
                 let (id, created) = state.ask_source(actor, &change_id, &question, plan)?;
-                if !created {
-                    return Ok(json!({"decision_id":id, "duplicate":true}));
+                if created {
+                    Ok(self.notify_nmk_decision(index, actor, &id))
+                } else {
+                    Ok(json!({"decision_id":id, "duplicate":true}))
                 }
-                Ok(self.notify_nmk_decision(index, actor, &id))
             }
-        }
+        };
+        Ok(Handled::Now(reply))
     }
 
     /// Count `show` calls in the current turn, e.g. the 4th call -> rejected with a nudge.
@@ -314,6 +343,7 @@ impl GsdvGuiApp {
             response["manager"] = json!(manager);
             return Ok(response);
         }
+        let hint = self.nmk_shared_dirty_hint(index);
         self.nmk_notify(
             index,
             &manager,
@@ -327,7 +357,11 @@ impl GsdvGuiApp {
                 ),
             ),
         );
-        Ok(json!({"change_id": change_id, "manager": manager, "source_n": actor}))
+        let mut reply = json!({"change_id": change_id, "manager": manager, "source_n": actor});
+        if let Some(hint) = hint {
+            reply["shared_uncommitted"] = json!(hint);
+        }
+        Ok(reply)
     }
 
     /// Record a document edit and wake M once, e.g. c4 plan 0 -> plan 1.
@@ -349,8 +383,8 @@ impl GsdvGuiApp {
         if amended {
             self.mark_nmk_topology_dirty(index);
             // Old-plan work is retired: Ks move on to their next queued work (this change's
-            // unfinished work is set aside and comes back with the redispatch), and a
-            // superseded review leaves the integration worktree.
+            // unfinished work stays on its branch and comes back with the redispatch), and a
+            // superseded review leaves the trial worktree.
             for worker in workers {
                 self.nmk_advance_queue(index, &worker);
             }
@@ -462,10 +496,16 @@ impl GsdvGuiApp {
         change.results.remove(worker);
         change.evidence.remove(worker);
         change.merges.remove(worker);
+        let development = change.kind == NmkTaskKind::Development;
+        // The change's branch for this K, made from the trunk head when its tree gets it.
+        let branch = state.assign_branch(change_id, worker);
         let next = state.active_marker(worker);
         let holding = state.workers[worker].active.clone();
-        let mut response =
-            json!({"change_id":change_id, "worker_id":worker, "plan":round, "queued":true});
+        let mut response = json!({"change_id":change_id, "worker_id":worker, "plan":round,
+            "queued":true, "branch":branch});
+        if development && let Some(hint) = self.nmk_shared_dirty_hint(index) {
+            response["shared_uncommitted"] = json!(hint);
+        }
         let now = next.as_ref().is_some_and(|next| next.change == change_id)
             && (holding
                 .as_ref()
@@ -516,7 +556,7 @@ impl GsdvGuiApp {
                 .find(|(_, status)| **status == crate::gui::nmk_model::NmkMergeStatus::Queued)
         }) {
             return Err(format!(
-                "gsdv is still integrating {worker}'s result. Run `gsdv nmk await {change_id}` and end the turn; you are woken when it is in the integration worktree."
+                "gsdv is still putting {worker}'s branch in the trial worktree. Run `gsdv nmk await {change_id}` and end the turn; you are woken when it is there."
             ));
         }
         let round = state.ready_for_review(actor, change_id, summary, Some(plan))?;
@@ -604,50 +644,6 @@ impl GsdvGuiApp {
             MailEntry::new(scope, format!("note from {actor}{about}\n{text}")),
         );
         Ok(json!({"to":to,"logged":seq}))
-    }
-
-    /// Save a K result and route it deterministically, e.g. lone K + evidence -> review at N.
-    fn nmk_result(
-        &mut self,
-        index: usize,
-        actor: &str,
-        change_id: &str,
-        text: &str,
-        plan: u64,
-        evidence: Option<&str>,
-    ) -> Reply {
-        let state = &mut self.workspaces[index].nmk;
-        if let Some(blocker) = state
-            .changes
-            .get(change_id)
-            .filter(|change| change.workers.contains(actor))
-            .and_then(|change| state.blocking_change(change, actor))
-        {
-            return Err(format!("This assignment is waiting for {blocker}"));
-        }
-        let previous = state
-            .changes
-            .get(change_id)
-            .and_then(|c| c.results.get(actor))
-            .cloned();
-        let duplicate = previous.as_deref() == Some(text)
-            && state.changes[change_id]
-                .evidence
-                .get(actor)
-                .map(String::as_str)
-                == evidence.map(str::trim);
-        if duplicate {
-            return Ok(json!({"change_id":change_id,"duplicate":true}));
-        }
-        state.result(actor, change_id, text, Some(plan), evidence)?;
-        self.mark_nmk_topology_dirty(index);
-        if self.nmk_queue_merge(index, change_id, actor, plan) {
-            return Ok(json!({"change_id":change_id,"merge":"queued",
-                "next":"gsdv commits your worktree and puts this change in the integration worktree; your next queued assignment (if any) follows. End this turn."}));
-        }
-        let route = self.nmk_route_result(index, change_id, actor);
-        self.nmk_advance_queue(index, actor);
-        Ok(json!({"change_id":change_id,"route":route}))
     }
 
     /// Apply the deterministic result route, e.g. 2 of 2 results -> one entry to M.
@@ -809,10 +805,10 @@ impl GsdvGuiApp {
             || self.nmk_requirements(index).iter().any(|n| n.id == agent)
     }
 
-    /// Apply a human verdict. Accept: ledger, then the change lands in the shared checkout
-    /// (prerequisites are told once it is there). Return: the change leaves the integration
-    /// worktree; same K redispatched when the round had one K, else M is woken.
-    /// Example: c1 round 2 returned -> k2 plan 3.
+    /// Apply a human verdict. Accept: ledger, then the change joins the land queue and is
+    /// squashed into the trunk (prerequisites are told once it is there). Return: the change
+    /// leaves the trial worktree, its branch stays; same K redispatched when the round had
+    /// one K, else M is woken. Example: c1 round 2 returned -> k2 plan 3 on nmk/c1.
     pub(super) fn resolve_nmk_review(
         &mut self,
         index: usize,
@@ -826,14 +822,14 @@ impl GsdvGuiApp {
         state.awaits.remove(change_id);
         self.mark_nmk_topology_dirty(index);
         let Some(feedback) = feedback else {
-            // Accepted: the change goes into the shared checkout now; dependents hear about
-            // it once it is there.
-            if !self.nmk_start_landing(index, change_id) {
+            // Accepted: the change goes into the trunk now; dependents hear about it once it
+            // is there.
+            if !self.nmk_queue_land(index, change_id) {
                 self.notify_nmk_prerequisite_accepted(index, change_id);
             }
             return Ok(None);
         };
-        // Returned: the change leaves the integration worktree; its other deliveries stay.
+        // Returned: the change leaves the trial worktree; its other deliveries stay.
         self.nmk_run_merge(index);
         Ok(self.nmk_after_return(index, change_id, round, feedback, origin))
     }

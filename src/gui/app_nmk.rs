@@ -15,6 +15,9 @@ mod terminal;
 use crate::gui::nmk_journal::NmkEvent;
 use terminal::NodeInput;
 
+/// Shortest time between two probes of a shared checkout's branch and uncommitted paths.
+pub(super) const TRUNK_PROBE_EVERY: Duration = Duration::from_secs(2);
+
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
 pub(super) struct WorkspaceNodes {
@@ -46,22 +49,27 @@ pub(super) struct WorkspaceNodes {
     pub(super) worktree_pending: BTreeSet<String>,
     /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
     pub(super) worktree_queue: VecDeque<String>,
-    /// An integration-lane job (result, landing, rebuild) is running in the background.
+    /// A lane job (landing, trial rebuild) is running in the background.
     pub(super) merging: bool,
-    /// The integration worktree was checked against the ledger and the shared checkout since
-    /// gsdv started; false makes the lane run one rebuild check (no-op when nothing moved).
+    /// The trial worktree was checked against the ledger and the trunk since gsdv started;
+    /// false makes the lane run one rebuild check (no-op when nothing moved).
     pub(super) integration_checked: bool,
-    /// The startup checks of this workspace's trees (line endings, own work) are running;
-    /// agents and the integration lane wait for them.
-    pub(super) repairing: bool,
-    /// The startup checks ran in this process.
-    pub(super) trees_checked: bool,
-    /// Startup work agents wait for, shown in the status area, e.g. checking k8 c70 (3/7).
+    /// The git check (and the one-time migration) of this workspace is running; agents and
+    /// the lane wait for it.
+    pub(super) git_checking: bool,
+    /// The git check passed in this process: a repository on its trunk, migrated.
+    pub(super) git_ready: bool,
+    /// A probe of the shared checkout's branch and uncommitted paths is running.
+    pub(super) probing: bool,
+    /// When the last probe started; probes run at most every [`TRUNK_PROBE_EVERY`].
+    pub(super) probed_at: Option<Instant>,
+    /// Uncommitted paths of the shared checkout at the last probe, e.g. ["notes.md"]; Ks do
+    /// not see them (E9).
+    pub(super) shared_dirty: Vec<String>,
+    /// Startup work agents wait for, shown in the status area, e.g. migrating c70/k8 (3/7).
     pub(super) startup: Option<crate::gui::nmk_startup::StartupTask>,
     /// After a failed lane job, the next try waits until then.
     pub(super) lane_retry_at: Option<Instant>,
-    /// Repository root of the workspace: unknown, not a repo, or the root.
-    pub(super) repo: Option<Option<PathBuf>>,
     /// Workers with open work were resumed since the workspace last stopped every agent
     /// (gsdv start, workspace pause, settings change); reset by each of those.
     pub(super) resumed: bool,
@@ -176,9 +184,9 @@ impl GsdvGuiApp {
         {
             return;
         }
-        // Trees checked out under the user's git config are repaired before any agent runs
-        // in them; the repair re-enters here when it is done.
-        if !self.nmk_trees_ready(index) {
+        // NMK runs on git only: the check (and the one-time migration) comes before any M or
+        // K and re-enters here when it is done.
+        if !self.nmk_git_ready(index) {
             return;
         }
         let workspace = &self.workspaces[index];
@@ -495,12 +503,17 @@ impl GsdvGuiApp {
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
     /// A new M or K generation gets one recovery summary instead of its old backlog.
     pub(super) fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
-        // M and K work in trees the startup checks may still rewrite; they start afterwards.
-        if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_trees_ready(index)
+        // M and K work on branches the git check (and migration) may still rebuild; they
+        // start afterwards.
+        if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index)
         {
-            return Err("Waiting for the NMK startup checks".into());
+            return Err("Waiting for the NMK git check".into());
         }
         let ws = &self.workspaces[index];
+        // A K works only in its own tree on its change's branch, never in the shared checkout.
+        if NmkRole::of(id) == Some(NmkRole::K) && !ws.nmk.worktrees.contains_key(id) {
+            return Err("This worker gets its worktree with its next assignment".into());
+        }
         let is_manager = ws.nmk.managers.contains_key(id);
         // N is the user's conversation and runs during a pause (it is told about it).
         if ws.nmk.environment_pause.is_some() && !is_manager && NmkRole::of(id) != Some(NmkRole::N)
@@ -638,10 +651,9 @@ impl GsdvGuiApp {
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = config.work_dir.clone();
         metadata.helix_work_dir = config.helix_work_dir.clone();
-        if config.work_dir.is_none()
-            && let Some(tree) = ws.nmk.worktrees.get(id)
-        {
-            // A K with a private worktree runs there and builds into its own cache directory.
+        if let Some(tree) = ws.nmk.worktrees.get(id) {
+            // A K runs in its own tree (a node work directory does not apply to it) and
+            // builds into its own cache directory.
             metadata.agent_work_dir = Some(tree.cwd.clone());
             if let Some(dir) = &nmk_dir {
                 let build = crate::gui::nmk_worktree::build_dir(dir, id);

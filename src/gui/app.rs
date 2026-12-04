@@ -75,14 +75,16 @@ mod app_nmk;
 mod app_nmk_dispatch;
 #[path = "app_nmk_guard.rs"]
 mod app_nmk_guard;
-#[path = "app_nmk_integration.rs"]
-mod app_nmk_integration;
+#[path = "app_nmk_lane.rs"]
+mod app_nmk_lane;
 #[path = "app_nmk_mailbox.rs"]
 mod app_nmk_mailbox;
+#[path = "app_nmk_migrate.rs"]
+mod app_nmk_migrate;
 #[path = "app_nmk_queue.rs"]
 mod app_nmk_queue;
-#[path = "app_nmk_repair.rs"]
-mod app_nmk_repair;
+#[path = "app_nmk_result.rs"]
+mod app_nmk_result;
 #[path = "app_nmk_terminal_ui.rs"]
 mod app_nmk_terminal;
 #[path = "app_nmk_worktree.rs"]
@@ -1896,14 +1898,14 @@ enum AppEvent {
     NmkTick(crate::gui::nmk_guard::TickReport),
     /// A worker's private worktree is ready (or the workspace is not a git repo).
     NmkWorktreeReady(PathBuf, String, app_nmk_worktree::WorktreeReady),
-    /// One integration-lane job (result, landing or rebuild) finished.
-    NmkMerged(
-        PathBuf,
-        app_nmk_integration::LaneJob,
-        app_nmk_integration::LaneDone,
-    ),
-    /// The startup checks of a workspace's NMK trees finished.
-    NmkTreesRepaired(PathBuf, app_nmk_repair::StartupChecked),
+    /// One lane job (landing or trial rebuild) finished.
+    NmkMerged(PathBuf, app_nmk_lane::LaneJob, app_nmk_lane::LaneDone),
+    /// The git check of a workspace (and its one-time migration) finished.
+    NmkGitChecked(PathBuf, Box<app_nmk_migrate::GitChecked>),
+    /// The periodic look at the shared checkout's branch, head and uncommitted paths.
+    NmkTrunkProbed(PathBuf, app_nmk_migrate::TrunkProbe),
+    /// The git check of a K's branch for `result` finished; the caller is answered now.
+    NmkResultChecked(Box<app_nmk_result::ResultCheck>),
     /// Startup work of a workspace progressed (None: it is over).
     NmkStartup(PathBuf, Option<crate::gui::nmk_startup::StartupTask>),
     /// Apply a workspace agent command in the drain and return the result to its Unix caller.

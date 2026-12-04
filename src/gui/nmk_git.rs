@@ -1,5 +1,5 @@
-//! Byte-exact git for NMK: every snapshot, checkout, commit, patch and landing moves the
-//! user's bytes unchanged, whatever their git configuration says (I-29).
+//! Byte-exact git for NMK: every branch checkout, merge, squash commit and trunk advance moves
+//! the user's bytes unchanged, whatever their git configuration says (I-29). Needs git 2.40.
 //!
 //! What can rewrite bytes or run code on the way, and how it is neutralized:
 //! - global and system config (`core.autocrlf=true`, `apply.whitespace=fix`, LFS filters,
@@ -13,8 +13,9 @@
 //!
 //! Kept from the user: the repo's filesystem facts (`core.fileMode`, `core.ignorecase`,
 //! `core.symlinks`, `core.precomposeunicode`, written by `git init`), and from their global
-//! config what defines the repo's content and trust: `core.excludesFile` (what counts as
-//! ignored, so snapshots hold what the user's `git status` shows) and `safe.directory`.
+//! config what defines the repo's content, trust and authorship: `core.excludesFile` (what
+//! counts as ignored, as the user's `git status` shows it), `safe.directory`, and
+//! `user.name` / `user.email` (gsdv commits as the user, D2).
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 
 /// Config every NMK git command runs with (`-c`, above every config file).
-pub(crate) const CONFIG: [&str; 14] = [
+pub(crate) const CONFIG: [&str; 12] = [
     // Line endings: stored and checked out as they are.
     "core.autocrlf=false",
     "core.eol=lf",
@@ -40,10 +41,13 @@ pub(crate) const CONFIG: [&str; 14] = [
     "apply.ignoreWhitespace=no",
     "merge.renormalize=false",
     "merge.ff=true",
-    // Identity of the commits gsdv makes (snapshots, K work, merges, integration).
-    "user.name=gsdv nmk",
-    "user.email=gsdv-nmk@localhost",
 ];
+
+/// Oldest git NMK runs with: `merge-tree --write-tree` needs 2.38, `GIT_ATTR_SOURCE` 2.40.
+pub(crate) const MIN_VERSION: (u32, u32) = (2, 40);
+
+/// Identity keys forwarded from the user's own config, e.g. "user.name".
+const IDENTITY_KEYS: [&str; 2] = ["user.name", "user.email"];
 
 /// Object format name git reports for SHA-256 repositories.
 const SHA256: &str = "sha256";
@@ -61,7 +65,8 @@ struct Profile {
     /// Empty tree of the repository's hash format, used as the attribute source,
     /// e.g. "4b825dc6…" (SHA-1); None outside a repository.
     attr_source: Option<String>,
-    /// The user's settings carried over as `-c` pairs, e.g. "safe.directory=/srv/app".
+    /// The user's settings carried over as `-c` pairs, e.g. "safe.directory=/srv/app",
+    /// "user.name=Ada".
     forwarded: Vec<String>,
 }
 
@@ -105,7 +110,6 @@ async fn profile(dir: &Path) -> Arc<Profile> {
     {
         return found;
     }
-    warn_old_git().await;
     let mut format = base(dir);
     format.args(["rev-parse", "--show-object-format"]);
     let attr_source = output(format).await.map(|out| {
@@ -130,6 +134,14 @@ async fn profile(dir: &Path) -> Arc<Profile> {
             forwarded.push(format!("core.excludesFile={path}"));
         }
     }
+    for key in IDENTITY_KEYS {
+        if let Some(out) = output(user(&["config", "--get", key])).await {
+            let value = String::from_utf8_lossy(&out).trim().to_owned();
+            if !value.is_empty() {
+                forwarded.push(format!("{key}={value}"));
+            }
+        }
+    }
     if let Some(out) = output(user(&["config", "--get-all", "safe.directory"])).await {
         forwarded.extend(
             String::from_utf8_lossy(&out)
@@ -152,19 +164,15 @@ async fn profile(dir: &Path) -> Arc<Profile> {
     profile
 }
 
-/// Log once when git is too old to ignore in-tree `.gitattributes` (needs 2.40).
-/// Example: "git version 2.39.5" -> one warning in gsdv.log.
-async fn warn_old_git() {
-    static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
+/// Check that git is new enough for NMK, e.g. "git version 2.39.5" -> Err("… 2.40 …").
+/// Example: "git version 2.50.1 (Apple Git-155)" -> Ok(()).
+pub(crate) async fn require_version() -> Result<(), String> {
     let mut command = Command::new("git");
     command.arg("version").kill_on_drop(true);
     let Some(out) = output(command).await else {
-        return;
+        return Err("NMK needs git, but `git version` did not run".into());
     };
-    let text = String::from_utf8_lossy(&out).into_owned();
+    let text = String::from_utf8_lossy(&out).trim().to_owned();
     let mut numbers = text
         .split_whitespace()
         .nth(2)
@@ -172,12 +180,40 @@ async fn warn_old_git() {
         .split('.')
         .map(|part| part.parse::<u32>().unwrap_or(0));
     let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
-    if version < (2, 40) {
-        log::warn!(
-            "NMK: {} cannot ignore in-tree .gitattributes (needs git 2.40); text/eol/filter attributes may still change bytes in worktrees",
-            text.trim()
-        );
+    if version < MIN_VERSION {
+        return Err(format!(
+            "NMK needs git {}.{} or newer (merge-tree --write-tree, GIT_ATTR_SOURCE); found {text}",
+            MIN_VERSION.0, MIN_VERSION.1
+        ));
     }
+    Ok(())
+}
+
+/// Whether the user's git config names the author of gsdv's commits (D2).
+/// Example: no user.name in the repo or global config -> false.
+pub(crate) async fn has_identity(dir: &Path) -> bool {
+    for key in IDENTITY_KEYS {
+        // Read with the user's own configuration, like `profile`; never cached, so setting
+        // it and resuming NMK is enough.
+        let mut command = Command::new("git");
+        command
+            .args(["config", "--get", key])
+            .current_dir(dir)
+            .kill_on_drop(true);
+        let set = output(command)
+            .await
+            .is_some_and(|out| !String::from_utf8_lossy(&out).trim().is_empty());
+        if !set {
+            return false;
+        }
+    }
+    // A cached profile from before the identity was set would commit without it.
+    if let Ok(mut map) = PROFILES.lock()
+        && let Some(map) = map.as_mut()
+    {
+        map.remove(dir);
+    }
+    true
 }
 
 /// A byte-exact git command for `dir`, e.g. command(repo).args(["add", "-A"]).
@@ -211,6 +247,26 @@ pub(crate) async fn git_raw(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -
     Ok(output.stdout)
 }
 
+/// Run git and return (succeeded, stdout, stderr) instead of failing on a non-zero exit.
+/// Example: `merge-tree --write-tree a b` with a conflict -> (false, "<tree>\nsrc/a.rs\n", "").
+pub(crate) async fn git_exit(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+) -> Result<(bool, String, String)> {
+    let mut command = command(dir).await;
+    command.args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command.output().await.context("run git")?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    ))
+}
+
 /// Run git and return trimmed stdout, e.g. `rev-parse HEAD` -> "3f2a…".
 pub(crate) async fn git(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Result<String> {
     let stdout = git_raw(dir, args, envs).await?;
@@ -225,6 +281,21 @@ pub(crate) async fn git_input(
     envs: &[(&str, &Path)],
     input: Vec<u8>,
 ) -> Result<String> {
+    let (ok, out, err) = git_input_exit(dir, args, envs, input).await?;
+    if !ok {
+        bail!("git {}: {err}", args.first().copied().unwrap_or_default());
+    }
+    Ok(out.trim().to_owned())
+}
+
+/// [`git_input`] that returns (succeeded, stdout, stderr) instead of failing on a non-zero
+/// exit, e.g. `check-ignore --stdin` with nothing ignored -> (false, "", "").
+pub(crate) async fn git_input_exit(
+    dir: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    input: Vec<u8>,
+) -> Result<(bool, String, String)> {
     use tokio::io::AsyncWriteExt;
     let mut command = command(dir).await;
     command
@@ -243,12 +314,9 @@ pub(crate) async fn git_input(
     });
     let output = child.wait_with_output().await.context("run git")?;
     let _ = writer.await;
-    if !output.status.success() {
-        bail!(
-            "git {}: {}",
-            args.first().copied().unwrap_or_default(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    ))
 }

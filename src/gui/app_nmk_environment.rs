@@ -195,7 +195,7 @@ impl GsdvGuiApp {
     /// Resume after a user clicks the owning M's action. Every agent the pause stopped learns
     /// when, by whom and why it happened, once: in its recovery summary when gsdv restarts it,
     /// or as a message when it is still running. Example: m1 halted -> "do not halt again".
-    pub(super) fn resume_nmk_environment(
+    pub(in crate::gui::app) fn resume_nmk_environment(
         &mut self,
         index: usize,
         manager: &str,

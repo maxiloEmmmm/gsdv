@@ -57,13 +57,18 @@ impl GsdvGuiApp {
             }
         }
         let pending_tree = view.awaiting_tree(agent);
-        // M and K start after the startup checks (which then start them); N right away.
-        let checking = !view.trees_checked && NmkRole::of(agent) != Some(NmkRole::N);
-        let unhealthy = self.workspaces[index].nmk.unhealthy.contains_key(agent);
+        // M and K start after the git check (which then starts them); N right away. A K
+        // without a tree keeps its mail until its next assignment brings one.
+        let checking = !view.git_ready && NmkRole::of(agent) != Some(NmkRole::N);
+        let state = &self.workspaces[index].nmk;
+        let unhealthy = state.unhealthy.contains_key(agent);
+        let treeless =
+            NmkRole::of(agent) == Some(NmkRole::K) && !state.worktrees.contains_key(agent);
         if !live
             && !pending_tree
             && !checking
             && !unhealthy
+            && !treeless
             && let Err(error) = self.start_nmk_node(index, agent)
         {
             self.nmk_views

@@ -38,17 +38,17 @@ pub(crate) enum NmkEvent {
     WorktreeRemoved,
     /// Preparing a K worktree failed.
     WorktreeFailed,
-    /// A K result was committed: integrated, empty, conflict or markers.
+    /// A K result was checked: queued for the trial worktree, empty, conflict or refused.
     Merge,
-    /// The integration worktree was rebuilt.
+    /// The trial worktree was rebuilt.
     Integration,
-    /// An integrated patch stopped applying and went back to its K.
+    /// A delivered branch stopped merging and went back to its K.
     Bounce,
-    /// An accepted change started landing in the shared checkout.
+    /// An accepted change joined the land queue.
     Landing,
-    /// A landing finished: merged or conflict.
+    /// A landing finished: landed (squashed into the trunk) or conflict.
     Land,
-    /// An integration-lane job failed.
+    /// A lane job (landing, trial rebuild) failed.
     MergeFailed,
     /// An idle K was parked.
     Park,
@@ -64,12 +64,16 @@ pub(crate) enum NmkEvent {
     SessionProvider,
     /// An unused scheduler was deleted.
     ManagerDeleted,
-    /// The one-time CRLF repair of the NMK trees ran (I-29).
-    EolRepair,
+    /// The trunk moved to a new commit (squash of a change), with old and new heads.
+    TrunkAdvance,
     /// Questions withdrawn in the same batch were dropped with their withdrawal.
     Cancelled,
-    /// Other changes' content was found in a K's work and taken out of it (I-36).
-    StripForeign,
+    /// A landing waits: uncommitted edits in the shared checkout touch its paths.
+    LandBlocked,
+    /// The shared checkout left the trunk branch (NMK paused) or came back (resumed).
+    TrunkSwitched,
+    /// The one-time migration of a v1 ledger to branches ran.
+    Migrated,
     /// A repo, project or task N told its running descendant Ns about a document change.
     Notify,
     /// Open changes an ancestor N had submitted for a step moved to the step's N (round 7).
@@ -109,9 +113,11 @@ impl NmkEvent {
             Self::Resume => "resume",
             Self::SessionProvider => "session_provider",
             Self::ManagerDeleted => "manager_deleted",
-            Self::EolRepair => "eol_repair",
+            Self::TrunkAdvance => "trunk_advance",
             Self::Cancelled => "cancelled",
-            Self::StripForeign => "strip_foreign",
+            Self::LandBlocked => "land_blocked",
+            Self::TrunkSwitched => "trunk_switched",
+            Self::Migrated => "migrated",
             Self::Notify => "notify",
             Self::SourceMoved => "source_moved",
             Self::Report => "report",

@@ -92,7 +92,8 @@ impl GsdvGuiApp {
             .collect();
         json!({"role":"m","changes":open,"accepted":accepted,"workers":workers,
         "pending_questions":questions,"pending_decisions":decisions,
-        "merge_queue":state.merge_queue,"integration":state.integration.as_ref().map(|i| {
+        "trunk":state.trunk.as_ref().map(|t| &t.branch),"land_queue":state.land_queue,
+        "trial":state.integration.as_ref().map(|i| {
             json!({"path":i.cwd,"deliveries":i.entries.iter()
                 .map(|e| format!("{} by {}", e.change_id, e.worker)).collect::<Vec<_>>()})
         })})

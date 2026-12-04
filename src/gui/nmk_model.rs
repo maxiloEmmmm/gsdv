@@ -275,91 +275,116 @@ pub(crate) struct NmkChange {
     /// Order of each worker's dispatch in its K queue, e.g. k2 -> 7; the lowest open one is active.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatch_seq: BTreeMap<String, u64>,
-    /// Commits of each worker's latest delivery, e.g. k2 -> base S1, head 3f2a.
+    /// Each worker's delivered branch head, e.g. k2 -> nmk/c4 at 3f2a.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deliveries: BTreeMap<String, NmkDelivery>,
-    /// Accepted and still being written into the shared checkout.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub landing: bool,
+    /// Branch of each worker on this change, e.g. k2 -> "nmk/c4" (one K per change; an
+    /// older multi-K change gives a further K "nmk/c4-k5").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub branches: BTreeMap<String, String>,
+    /// Accepted, but uncommitted edits in the shared checkout touch these paths: landing
+    /// waits for the user to commit or revert them, e.g. ["src/a.rs"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_paths: Vec<String>,
+    /// v1 ledgers only: accepted and not yet written into the shared checkout. The one-time
+    /// migration moves it to `NmkState::land_queue`.
+    #[serde(
+        default,
+        rename = "landing",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub legacy_landing: bool,
 }
 
-/// One delivered patch of a worker, `git diff base head`, e.g. c4/k2 plan 1.
+/// A worker's delivery: its branch head at `result`, e.g. c4/k2 plan 1 at nmk/c4 3f2a.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NmkDelivery {
     /// Plan the delivery answered.
     pub plan: u64,
-    /// Shared snapshot the worker's tree was based on for this change; the patch is
-    /// `base..head`, so it holds only this K's work for this change.
-    pub base: String,
-    /// Commit gsdv made of the worker's tree at `result`.
+    /// Branch delivered, e.g. "nmk/c4"; the change is `merge-base(trunk, head)..head`.
+    #[serde(default)]
+    pub branch: String,
+    /// Branch head at `result`.
     pub head: String,
-    /// The delivery went back to its K (stopped applying, or other changes' content was
-    /// removed from it); the assignment message says why.
+    /// The delivery went back to its K (it stopped merging into the trunk); the assignment
+    /// message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
+    /// v1 ledgers only: snapshot the patch `base..head` was measured from, read once by the
+    /// migration to rebuild the delivery as a branch, then cleared.
+    #[serde(default, rename = "base", skip_serializing_if = "Option::is_none")]
+    pub legacy_base: Option<String>,
 }
 
-/// Where a worker's committed result stands: integration worktree, then shared checkout.
+/// Where a worker's delivered branch stands: trial worktree, then trunk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NmkMergeStatus {
-    /// Waiting for the integration lane, e.g. behind another K's result.
+    /// Checked and waiting for the next trial-worktree rebuild.
     Queued,
-    /// In the integration worktree awaiting a verdict; lists the touched paths.
+    /// In the trial worktree awaiting a verdict; lists the touched paths.
     Integrated {
-        /// Paths the patch changes, e.g. `["src/a.rs"]`.
+        /// Paths the branch changes against the trunk, e.g. `["src/a.rs"]`.
         files: Vec<String>,
     },
-    /// Accepted and written into the shared checkout; lists the touched paths.
-    Merged {
-        /// Paths written into the shared checkout, e.g. `["src/a.rs"]`.
+    /// Squashed into the trunk; lists the touched paths. (v1 ledgers wrote `merged` for a
+    /// change written into the shared checkout, which the migration's full commit put in
+    /// the trunk as well.)
+    #[serde(alias = "merged")]
+    Landed {
+        /// Paths the squash commit changes, e.g. `["src/a.rs"]`.
         files: Vec<String>,
     },
-    /// The result changed nothing, e.g. a smoke run that only produced evidence.
+    /// The branch changes nothing against the trunk, e.g. a smoke run.
     Empty,
-    /// The patch no longer applies; the producing worker must rebase and report again.
+    /// The branch no longer merges into the trunk; its K resolves and reports again.
     Conflict {
-        /// git's explanation, e.g. `patch failed: src/a.rs:12`.
+        /// What conflicts, e.g. `src/a.rs`.
         detail: String,
     },
-    /// The patch applies on the shared checkout but touches what other deliveries awaiting a
-    /// verdict touch; it enters the integration worktree once those are accepted or returned.
+    /// The branch merges into the trunk but not next to other deliveries awaiting a verdict;
+    /// it enters the trial worktree once those are accepted or returned.
     Waiting {
         /// Changes it waits for, e.g. `["c71"]`.
         behind: Vec<String>,
     },
 }
 
-/// One K's private checkout, e.g. k2 -> ~/.gsdv/nmk/<ws>/worktrees/k2 on branch gsdv-nmk/k2.
+/// One K's private checkout on the branch of its active change, e.g. k2 ->
+/// ~/.gsdv/nmk/<ws>/worktrees/k2 on nmk/c4.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NmkWorktree {
     /// Root of the worktree that git commands run in.
     pub path: PathBuf,
     /// Directory the K process runs in: the workspace's place inside the worktree.
     pub cwd: PathBuf,
-    /// Shared snapshot this change's patch is measured from (the one merged in last).
-    pub base: String,
-    /// Change the tree holds, e.g. Some("c4"); None for trees from before one-change-per-K.
+    /// Change whose branch the tree holds, e.g. Some("c4").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<String>,
-    /// The change's work is committed (delivered); reactivating it rebases instead of keeping.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub settled: bool,
-    /// Plan of the change the tree was last brought up to date for, e.g. Some(2); a newer
-    /// plan merges the latest shared snapshot in first. None for trees from before.
+    /// Plan the tree was last brought up to date for (trunk merged in), e.g. Some(2); a newer
+    /// plan, or None after a delivery went back to its K, merges the trunk again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<u64>,
 }
 
-/// The workspace's integration worktree: latest shared snapshot plus every delivery awaiting a
-/// verdict, one commit each, e.g. S + "c4 plan 0 by k2" + "c6 plan 1 by k3".
+/// The trunk NMK works against (D3): the shared checkout's branch when NMK started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NmkTrunk {
+    /// Branch name, e.g. "main".
+    pub branch: String,
+    /// Head gsdv last saw or advanced it to, e.g. "1b42a4e…".
+    pub head: String,
+}
+
+/// The workspace's trial worktree (the integration worktree of v1): the trunk head plus every
+/// branch awaiting a verdict, merged in order, e.g. main + nmk/c4 + nmk/c6.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NmkIntegration {
-    /// Root of the integration worktree, e.g. ~/.gsdv/nmk/<ws>/integration.
+    /// Root of the trial worktree, e.g. ~/.gsdv/nmk/<ws>/integration.
     pub path: PathBuf,
     /// The workspace's place inside it, where the user builds and tries deliveries.
     pub cwd: PathBuf,
-    /// Shared snapshot the patches sit on.
+    /// Trunk head the branches are merged onto.
     pub base: String,
     /// Commit checked out in the integration worktree.
     pub head: String,
@@ -380,17 +405,6 @@ pub(crate) struct NmkIntegrated {
     pub worker: String,
     /// Delivery head, so a redelivery of the same change is noticed.
     pub head: String,
-}
-
-/// A worker result waiting to be applied to the shared checkout, e.g. c4/k2 plan 1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct NmkMergeJob {
-    /// Change whose result is being merged.
-    pub change_id: String,
-    /// Worker that produced the commit.
-    pub worker: String,
-    /// Plan the result belongs to; a newer plan retires the job.
-    pub plan: u64,
 }
 
 /// A K↔K or M→K note copied to the ledger without waking M, e.g. k2 tells k3 about an API.
@@ -725,6 +739,12 @@ pub(crate) const USER_ACTOR: &str = "user";
 pub(crate) const DISK_GUARD_ACTOR: &str = "disk guard";
 /// Reporter of a pause caused by failing to save the workspace store.
 pub(crate) const STORE_ACTOR: &str = "workspace store";
+/// Reporter of a pause because the shared checkout cannot run NMK yet (no git, no commit,
+/// no identity, uncommitted work before the migration); resuming re-runs the git check.
+pub(crate) const GIT_ACTOR: &str = "git check";
+/// Reporter of a pause because the shared checkout left the trunk branch; it resumes by
+/// itself once the checkout is back on the trunk.
+pub(crate) const TRUNK_ACTOR: &str = "git trunk";
 
 /// Durable workspace relationships. Requirement labels and topology come from the live workflow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -771,19 +791,22 @@ pub(crate) struct NmkState {
     /// Private checkouts of workers, keyed by worker ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, NmkWorktree>,
-    /// Results waiting to be committed and integrated, oldest first.
-    #[serde(skip_serializing_if = "VecDeque::is_empty")]
-    pub merge_queue: VecDeque<NmkMergeJob>,
-    /// Integration worktree state, once a delivery reached it.
+    /// Trial worktree state, once a delivery reached it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration: Option<NmkIntegration>,
+    /// The trunk, recorded when NMK first ran on git (D3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trunk: Option<NmkTrunk>,
+    /// Accepted changes waiting to be squashed into the trunk, in acceptance order.
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub land_queue: VecDeque<String>,
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
-    /// The worktrees were checked once for line endings that git rewrote before NMK git
-    /// ignored the user's config (I-29); false in older stores, e.g. -> repair on next entry.
+    /// The v1 ledger (snapshots, patches, work refs) was migrated to branches once; false
+    /// in older stores, e.g. -> migrated at the next start.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub trees_byte_exact: bool,
+    pub git_native: bool,
     /// Open changes submitted for a step by an ancestor N (the removed `--node`) were moved
     /// to the step's N once; false in older stores, e.g. -> moved at the next workflow load.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -822,10 +845,11 @@ impl Default for NmkState {
             log: Default::default(),
             digest_seen: Default::default(),
             worktrees: Default::default(),
-            merge_queue: Default::default(),
             integration: None,
+            trunk: None,
+            land_queue: Default::default(),
             dispatch_counter: 0,
-            trees_byte_exact: false,
+            git_native: false,
             steps_own_changes: false,
             agent_configs: Default::default(),
             providers: Default::default(),
@@ -863,6 +887,40 @@ fn require_text(text: &str) -> Result<(), String> {
 }
 
 impl NmkState {
+    /// Branch of a K on a change, assigned on first use: `nmk/c84` for its first K, a
+    /// further K of an older multi-K change gets `nmk/c84-k5`. None for an unknown change.
+    pub fn assign_branch(&mut self, change_id: &str, worker: &str) -> Option<String> {
+        let change = self.changes.get_mut(change_id)?;
+        if let Some(branch) = change.branches.get(worker) {
+            return Some(branch.clone());
+        }
+        let taken = !change.branches.is_empty();
+        let branch = super::nmk_branch::branch_name(change_id, worker, taken);
+        change.branches.insert(worker.to_owned(), branch.clone());
+        Some(branch)
+    }
+
+    /// (change, branch) of every in-flight branch except one K's own on `change_id`: open
+    /// changes and accepted ones not yet in the trunk, e.g. [("c85", "nmk/c85")].
+    pub fn other_branches(&self, change_id: &str, worker: &str) -> Vec<(String, String)> {
+        self.changes
+            .iter()
+            .filter(|(id, change)| !change.accepted() || self.landing(id))
+            .flat_map(|(id, change)| {
+                change
+                    .branches
+                    .iter()
+                    .filter(move |(k, _)| !(id.as_str() == change_id && k.as_str() == worker))
+                    .map(move |(_, branch)| (id.clone(), branch.clone()))
+            })
+            .collect()
+    }
+
+    /// Whether an accepted change still waits to be squashed into the trunk, e.g. c4 queued -> true.
+    pub fn landing(&self, change_id: &str) -> bool {
+        self.land_queue.iter().any(|id| id == change_id)
+    }
+
     /// Find the active unaccepted dependency. Example: c1/K2 waits for c2 on plan 1.
     pub fn blocking_change(&self, change: &NmkChange, agent: &str) -> Option<&str> {
         let dependency = change.dependencies.get(agent)?;
@@ -870,8 +928,8 @@ impl NmkState {
             && self
                 .changes
                 .get(&dependency.blocker)
-                // Accepted but still being written into the shared checkout counts as open.
-                .is_some_and(|change| !change.accepted() || change.landing)
+                // Accepted but not yet in the trunk counts as open.
+                .is_some_and(|change| !change.accepted() || self.landing(&dependency.blocker))
         {
             Some(self.changes.get_key_value(&dependency.blocker)?.0.as_str())
         } else {
@@ -919,7 +977,7 @@ impl NmkState {
                 "Only unfinished work on the current plan may wait for a prerequisite".into(),
             );
         }
-        if blocker.accepted() && !blocker.landing {
+        if blocker.accepted() && !self.landing(blocker_id) {
             return Ok(false);
         }
         let mut pending = vec![blocker_id];
@@ -1270,7 +1328,9 @@ impl NmkState {
                 merges: Default::default(),
                 dispatch_seq: Default::default(),
                 deliveries: Default::default(),
-                landing: false,
+                branches: Default::default(),
+                blocked_paths: Vec::new(),
+                legacy_landing: false,
             },
         );
         Ok(id)
@@ -1433,6 +1493,25 @@ impl NmkState {
         change_id: &str,
         plan: Option<u64>,
     ) -> Result<&mut NmkChange, String> {
+        self.check_report(worker, change_id, plan)?;
+        Ok(self.changes.get_mut(change_id).expect("checked change"))
+    }
+
+    /// [`Self::result`]'s ledger checks without recording anything, so the git check of the
+    /// branch can run first. Example: k9 on plan 0 of a change now at plan 1 -> Err.
+    pub fn check_result(
+        &self,
+        worker: &str,
+        change_id: &str,
+        text: &str,
+        plan: u64,
+    ) -> Result<(), String> {
+        require_text(text)?;
+        self.check_report(worker, change_id, Some(plan))
+    }
+
+    /// Validate the reporting worker against its current assignment, read-only.
+    fn check_report(&self, worker: &str, change_id: &str, plan: Option<u64>) -> Result<(), String> {
         let change = self.changes.get(change_id).ok_or("Unknown change")?;
         if !change.workers.contains(worker) {
             return Err("Worker is not assigned this change".into());
@@ -1444,8 +1523,7 @@ impl NmkState {
         {
             return Err("Report against the current assignment using --plan PLAN".into());
         }
-        self.require_active(worker, change_id)?;
-        Ok(self.changes.get_mut(change_id).expect("checked change"))
+        self.require_active(worker, change_id)
     }
 
     /// The K's one active assignment: its open dispatch with the lowest queue order.
@@ -1518,10 +1596,16 @@ impl NmkState {
         self.dispatch_counter
     }
 
-    /// Send a delivered patch that stopped applying back to its K's queue, e.g. c4/k2 after the
-    /// shared checkout changed: result cleared, queued behind the K's current work.
+    /// Send a delivery that stopped merging back to its K's queue, e.g. c4/k2 after the trunk
+    /// moved: result cleared, queued behind the K's current work; its tree merges the trunk
+    /// again when it gets the change back.
     pub fn reopen_conflict(&mut self, change_id: &str, worker: &str, detail: &str) {
         let seq = self.next_dispatch_seq();
+        if let Some(tree) = self.worktrees.get_mut(worker)
+            && tree.change.as_deref() == Some(change_id)
+        {
+            tree.plan = None;
+        }
         let Some(change) = self.changes.get_mut(change_id) else {
             return;
         };
@@ -1539,11 +1623,12 @@ impl NmkState {
         change.dispatch_seq.insert(worker.to_owned(), seq);
     }
 
-    /// Turn an accepted round whose patch could not reach the shared checkout into a return,
+    /// Turn an accepted round that could not be squashed into the trunk into a return,
     /// e.g. c4 round 2 accepted -> returned with gsdv's explanation. Returns the round.
     pub fn fail_landing(&mut self, change_id: &str, feedback: &str) -> Option<u64> {
+        self.land_queue.retain(|id| id != change_id);
         let change = self.changes.get_mut(change_id)?;
-        change.landing = false;
+        change.blocked_paths.clear();
         let review = change.reviews.last_mut()?;
         if review.status != NmkReviewStatus::Accepted {
             return None;

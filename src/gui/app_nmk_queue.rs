@@ -6,15 +6,13 @@ use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_scheduler;
 
 impl GsdvGuiApp {
-    /// Whether a K's tree may move to other work now: no uncommitted result, no tree
-    /// operation and no running turn. Example: k2 mid-turn -> false; retried when it idles.
+    /// Whether a K's tree may move to other work now: no tree operation and no running turn.
+    /// Example: k2 mid-turn -> false; retried when it idles.
     pub(super) fn nmk_can_switch(&self, index: usize, worker: &str) -> bool {
-        let state = &self.workspaces[index].nmk;
         let view = self.nmk_views.get(&self.workspaces[index].path);
-        !state.merge_queue.iter().any(|job| job.worker == worker)
-            && view.is_none_or(|view| {
-                !view.awaiting_tree(worker) && view.live.get(worker).is_none_or(|live| !live.busy)
-            })
+        view.is_none_or(|view| {
+            !view.awaiting_tree(worker) && view.live.get(worker).is_none_or(|live| !live.busy)
+        })
     }
 
     /// Hand the K its next queued assignment once the active one is delivered or retired,
@@ -23,11 +21,11 @@ impl GsdvGuiApp {
     /// (parked, stopped, breaker, waiting for a prerequisite; its recovery summary covers it).
     pub(super) fn nmk_advance_queue(&mut self, index: usize, worker: &str) {
         let state = &self.workspaces[index].nmk;
-        // Before the startup checks no tree may switch; they advance every K when done.
+        // Before the git check no tree may switch; it advances every K when done.
         let checked = self
             .nmk_views
             .get(&self.workspaces[index].path)
-            .is_some_and(|view| view.trees_checked);
+            .is_some_and(|view| view.git_ready);
         if state.environment_pause.is_some() || !checked {
             return;
         }
@@ -93,7 +91,7 @@ impl GsdvGuiApp {
             .filter(|delivery| delivery.conflict)
             .map(|_| match change.merges.get(worker) {
                 Some(crate::gui::nmk_model::NmkMergeStatus::Conflict { detail }) => format!(
-                    "\nYour last delivery of {change_id} came back to you:\n{detail}\ngsdv merges the latest shared checkout (accepted work only) into your worktree. Resolve any conflict markers and keep your change."
+                    "\nYour last delivery of {change_id} came back to you:\n{detail}\ngsdv merges the trunk (accepted work only) into your branch. Resolve any conflict markers, commit and keep your change."
                 ),
                 _ => String::new(),
             })
@@ -112,9 +110,20 @@ impl GsdvGuiApp {
         }
         // A new K's tree is still being prepared (or queued); name where it will be.
         let private = self.nmk_prepare_worktree(index, worker);
+        let state = &self.workspaces[index].nmk;
+        let branch = state
+            .changes
+            .get(change_id)
+            .and_then(|change| change.branches.get(worker))
+            .cloned()
+            .unwrap_or_default();
+        let trunk = state
+            .trunk
+            .as_ref()
+            .map(|trunk| trunk.branch.clone())
+            .unwrap_or_default();
         let path = &self.workspaces[index].path;
-        let worktree = self.workspaces[index]
-            .nmk
+        let worktree = state
             .worktrees
             .get(worker)
             .map(|tree| tree.path.clone())
@@ -124,7 +133,7 @@ impl GsdvGuiApp {
                     .flatten()
                     .map(|dir| dir.join("worktrees").join(worker))
             })
-            .map(|tree| format!("\nYour private worktree: {}. It holds only this change. On `result` gsdv commits it and puts the change in the integration worktree for the user to try; the shared checkout gets it once the user accepts.", tree.display()))
+            .map(|tree| format!("\nYour private worktree: {}, on branch {branch} (made from the trunk {trunk}). It holds only this change. Commit your work there yourself (git add, git commit). On `result` gsdv checks the branch (all committed, only your own commits, no ignored files added) and puts it in the trial worktree for the user to try; the trunk gets it as one commit once the user accepts.", tree.display()))
             .unwrap_or_default();
         let entry = MailEntry::new(
             Some((change_id, round)),

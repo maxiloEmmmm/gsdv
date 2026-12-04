@@ -1,5 +1,5 @@
 //! Periodic NMK upkeep from the background probe: disk floor, idle parking, K queues, the
-//! integration lane, retrying held mail and keeping the host awake while agents work.
+//! merge lane, the trunk probe, retrying held mail and keeping the host awake while agents work.
 use super::*;
 use crate::gui::nmk_guard::{self, TickReport, TickWatch};
 use crate::gui::nmk_journal::NmkEvent;
@@ -104,9 +104,12 @@ impl GsdvGuiApp {
             // merge (review verdict, reassignment), which frees its slot only here.
             self.nmk_drain_worktree_queue(index);
             // Catch-all for K queues (a K that went idle after delivering) and the lane
-            // (a verdict or amend that changed what the integration worktree should hold).
+            // (a verdict or amend that changed what the trial worktree should hold, a landing
+            // waiting for the user's uncommitted edits).
             self.nmk_advance_all(index);
             self.nmk_run_merge(index);
+            // The shared checkout's branch (a switch pauses NMK), trunk head and edits.
+            self.nmk_probe_trunk(index);
             let waiting: Vec<String> = self
                 .nmk_views
                 .get(&path)
@@ -157,7 +160,6 @@ impl GsdvGuiApp {
                     && view.live.get(*id).is_some_and(|live| !live.busy)
                     && view.mailboxes.get(*id).is_none_or(|m| !m.has_pending())
                     && nmk_scheduler::worker_free(state, id)
-                    && !state.merge_queue.iter().any(|job| job.worker == **id)
             })
             .map(|(id, _)| id.clone())
             .collect();

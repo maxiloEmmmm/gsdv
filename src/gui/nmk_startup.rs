@@ -1,36 +1,37 @@
-//! What NMK is busy with while agents wait after a start (repairs, checks, the first
-//! integration rebuild), shown in the TUI and GUI status area until it is done.
+//! What NMK is busy with while agents wait after a start (the git check, the one-time
+//! migration to branches, the first landing and trial rebuild), shown in the TUI and GUI
+//! status area until it is done.
 use super::data::AppLanguage;
 
-/// Kind of startup work, e.g. the one-time line-ending repair.
+/// Kind of startup work, e.g. the one-time migration to branches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartupStep {
-    /// Line endings of trees checked out under the user's git config (I-29), once.
-    EolRepair,
-    /// Other changes' content in a K's work (I-36), every start.
-    OwnWork,
-    /// Landing a change accepted before the restart.
+    /// The shared checkout is a git repository on its trunk, every start.
+    GitCheck,
+    /// Open v1 deliveries and trees become branches, once.
+    Migration,
+    /// Squashing a change accepted before the restart into the trunk.
     Landing,
-    /// Committing results and rebuilding the integration worktree after the restart.
+    /// Rebuilding the trial worktree after the restart.
     Integration,
 }
 
 impl StartupStep {
-    /// Caption in the app language, e.g. (OwnWork, Chinese) -> "检查各变更补丁".
+    /// Caption in the app language, e.g. (Migration, Chinese) -> "把未验收的变更转成分支".
     fn caption(self, language: AppLanguage) -> &'static str {
         match (self, language) {
-            (Self::EolRepair, AppLanguage::English) => "Repairing line endings in NMK trees",
-            (Self::EolRepair, AppLanguage::Chinese) => "修复 NMK 工作树的行尾",
-            (Self::EolRepair, AppLanguage::Japanese) => "NMK ツリーの改行を修復中",
-            (Self::OwnWork, AppLanguage::English) => "Checking each change's patch",
-            (Self::OwnWork, AppLanguage::Chinese) => "检查各变更补丁",
-            (Self::OwnWork, AppLanguage::Japanese) => "各変更のパッチを確認中",
+            (Self::GitCheck, AppLanguage::English) => "Checking the git trunk",
+            (Self::GitCheck, AppLanguage::Chinese) => "检查 git 主干",
+            (Self::GitCheck, AppLanguage::Japanese) => "git の主幹を確認中",
+            (Self::Migration, AppLanguage::English) => "Moving open changes to branches",
+            (Self::Migration, AppLanguage::Chinese) => "把未验收的变更转成分支",
+            (Self::Migration, AppLanguage::Japanese) => "未承認の変更をブランチへ移行中",
             (Self::Landing, AppLanguage::English) => "Landing accepted changes",
-            (Self::Landing, AppLanguage::Chinese) => "落地已验收的变更",
-            (Self::Landing, AppLanguage::Japanese) => "承認済みの変更を反映中",
-            (Self::Integration, AppLanguage::English) => "Rebuilding the integration worktree",
-            (Self::Integration, AppLanguage::Chinese) => "重建集成目录",
-            (Self::Integration, AppLanguage::Japanese) => "統合ワークツリーを再構築中",
+            (Self::Landing, AppLanguage::Chinese) => "把已验收的变更合入主干",
+            (Self::Landing, AppLanguage::Japanese) => "承認済みの変更を主幹へ反映中",
+            (Self::Integration, AppLanguage::English) => "Rebuilding the trial worktree",
+            (Self::Integration, AppLanguage::Chinese) => "重建试用目录",
+            (Self::Integration, AppLanguage::Japanese) => "試用ワークツリーを再構築中",
         }
     }
 }
@@ -49,7 +50,7 @@ pub(crate) struct StartupTask {
 }
 
 impl StartupTask {
-    /// One status line, e.g. "NMK startup · Checking each change's patch · k8 c70 (3/7) · agents wait".
+    /// One status line, e.g. "NMK startup · Moving open changes to branches · c70/k8 (3/7) · agents wait".
     pub(crate) fn text(&self, language: AppLanguage) -> String {
         let (prefix, wait) = match language {
             AppLanguage::English => ("NMK startup", "agents wait"),
