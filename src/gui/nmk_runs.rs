@@ -1,6 +1,6 @@
 //! Run the project's my_ci Makefile targets from a committed candidate.
 
-use super::{nmk_git, nmk_procs, nmk_qa, nmk_spec};
+use super::{nmk_git, nmk_procs, nmk_qa, nmk_run_slots, nmk_spec};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 use tokio::process::{Child, Command};
-
-/// Serialize local checkouts and resource acquisition, e.g. a second probe waits for the gate.
-static RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Immutable inputs for one suite run, e.g. gate c84 on its squash candidate.
 #[derive(Debug, Clone)]
@@ -69,16 +66,16 @@ impl Finished {
 
 /// Run the same committed candidate again once when the initial evidence is invalid.
 pub(crate) async fn execute(repo: &Path, candidate: &str, job: &Job) -> Finished {
-    let _guard = RUN_LOCK.lock().await;
-    let mut result = attempt(repo, candidate, job).await;
+    let slot = nmk_run_slots::take().await;
+    let mut result = attempt(repo, candidate, job, slot.number).await;
     if result.report.verdict == nmk_qa::Verdict::Invalid {
-        result = attempt(repo, candidate, job).await;
+        result = attempt(repo, candidate, job, slot.number).await;
     }
     result
 }
 
 /// Allocate one evidence directory, prepare the checkout and preserve a report even on error.
-async fn attempt(repo: &Path, candidate: &str, job: &Job) -> Finished {
+async fn attempt(repo: &Path, candidate: &str, job: &Job, slot: usize) -> Finished {
     let run_id = format!("r{:032x}", rand::random::<u128>());
     let base = super::nmk_worktree::workspace_dir(&job.workspace);
     let evidence = base
@@ -87,7 +84,7 @@ async fn attempt(repo: &Path, candidate: &str, job: &Job) -> Finished {
         .unwrap_or_default();
     let outcome = async {
         let base = base.context("NMK store directory is unavailable")?;
-        let result = run_candidate(repo, candidate, job, &run_id, &base, &evidence).await;
+        let result = run_candidate(repo, candidate, job, &run_id, &base, &evidence, slot).await;
         result
     }
     .await;
@@ -112,7 +109,7 @@ async fn attempt(repo: &Path, candidate: &str, job: &Job) -> Finished {
     Finished { report, evidence }
 }
 
-/// Run catalog and suites in a fresh detached checkout, then remove the checkout.
+/// Run catalog and suites in a reusable detached checkout reserved to this run.
 async fn run_candidate(
     repo: &Path,
     candidate: &str,
@@ -120,26 +117,30 @@ async fn run_candidate(
     run_id: &str,
     base: &Path,
     evidence: &Path,
+    slot: usize,
 ) -> Result<nmk_qa::Report> {
     let relative = job.workspace.strip_prefix(repo)?;
-    let tree = base.join("runs").join(run_id);
+    let runs = base.join("runs");
+    let tree = runs.join(format!("r{slot}"));
     let tree_path = tree.to_str().context("QA checkout path is not UTF-8")?;
+    let cache = runs.join(format!("target-r{slot}"));
     tokio::fs::create_dir_all(evidence).await?;
-    tokio::fs::create_dir_all(tree.parent().context("QA checkout has no parent")?).await?;
-    nmk_git::git(
-        repo,
-        &["worktree", "add", "--detach", tree_path, candidate],
-        &[],
-    )
-    .await?;
+    tokio::fs::create_dir_all(&runs).await?;
+    if tokio::fs::try_exists(tree.join(".git")).await? {
+        nmk_git::git(&tree, &["switch", "--detach", "--force", candidate], &[]).await?;
+        nmk_git::git(&tree, &["clean", "-ffdx"], &[]).await?;
+    } else {
+        nmk_git::git(
+            repo,
+            &["worktree", "add", "--detach", tree_path, candidate],
+            &[],
+        )
+        .await?;
+        let _ = super::nmk_worktree::seed_build(&[job.workspace.join("target")], &cache).await;
+    }
     let cwd = tree.join(relative);
     let marker = nmk_procs::marker(&job.workspace, "suite", rand::random());
-    let result = run_make(&cwd, job, run_id, base, evidence, &marker).await;
-    if let Err(error) = nmk_git::git(repo, &["worktree", "remove", "--force", tree_path], &[]).await
-    {
-        log::warn!("cannot clean NMK run worktree: {error}");
-    }
-    result
+    run_make(&cwd, job, run_id, base, evidence, &marker, &cache).await
 }
 
 /// Execute the project contract from the checked out source and evaluate the required cases.
@@ -150,6 +151,7 @@ async fn run_make(
     base: &Path,
     evidence: &Path,
     marker: &str,
+    target: &Path,
 ) -> Result<nmk_qa::Report> {
     let document = tokio::fs::read_to_string(cwd.join(&job.document)).await?;
     let cases = nmk_spec::cases(&document, &job.step)?;
@@ -183,13 +185,13 @@ async fn run_make(
         }
     }
     let history = base.join("qa-history");
-    let target = base.join("runs").join("target");
     let bundle = evidence.join("bundle");
     let history_value = history.to_str().context("invalid QA history path")?;
     let target_value = target.to_str().context("invalid Cargo target path")?;
     let bundle_value = bundle.to_str().context("invalid QA bundle path")?;
     let mut results = Vec::new();
     for suite in suites {
+        let _claims = nmk_run_slots::claims(suite).await;
         let mut leases = Vec::new();
         let suite_id = format!("{run_id}-{}", suite.name);
         let build_error = evidence.join(format!("{}.build-error", suite.name));

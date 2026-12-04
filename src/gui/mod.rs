@@ -35,6 +35,7 @@ mod nmk_native_delivery;
 mod nmk_procs;
 mod nmk_qa;
 mod nmk_runs;
+mod nmk_run_slots;
 mod nmk_spec;
 mod nmk_profile;
 mod nmk_profile_facts;

@@ -247,23 +247,45 @@ def round7(tmp, binary)
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
   File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading"))
   File.write(File.join(@workspace, 'Makefile'), <<~MAKE)
-    .PHONY: qa-catalog qa-run
+    .PHONY: qa-catalog qa-run lease-acquire lease-hold lease-release
     qa-catalog:
     \t@ruby qa.rb catalog
     qa-run:
     \t@ruby qa.rb run
+    lease-acquire:
+    \t@ruby qa.rb acquire
+    lease-hold:
+    \t@exec ruby qa.rb hold
+    lease-release:
+    \t@ruby qa.rb release
   MAKE
   File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
     require 'json'
     require 'fileutils'
     feature = 'aaaaaa/k3f9'
+    evidence = ENV.fetch('QA_OUTPUT_DIR')
+    lease = File.join(File.dirname(File.dirname(File.dirname(evidence))), 'fixture-desktop-lease')
+    case ARGV.fetch(0)
+    when 'acquire'
+      File.open(lease, File::WRONLY | File::CREAT | File::EXCL) { |file| file.puts('fixture-desktop') }
+      puts JSON.generate(lease_id: 'fixture-desktop')
+      exit
+    when 'hold'
+      sleep
+    when 'release'
+      abort 'release without lease' unless File.read(lease).strip == ENV.fetch('LEASE')
+      File.delete(lease)
+      exit
+    end
     if ARGV.fetch(0) == 'catalog'
       puts JSON.generate(schema_version: 1, project: 'nmk-fixture', suites: [
         {name: 'keyboard', kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
-         features: [feature], warmup_rounds: 0, measured_rounds: 1}
+         features: [feature], warmup_rounds: 0, measured_rounds: 1,
+         resource_claims: [{resource: 'desktop', mode: 'exclusive'}]}
       ])
       exit
     end
+    abort 'Suite started without its lease' unless File.read(lease).strip == ENV.fetch('LEASE')
     if File.exist?('invalid-suite')
       warn 'simulated unavailable Suite runner'
       exit 2
@@ -309,7 +331,7 @@ def round7(tmp, binary)
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('Workflow')
@@ -404,15 +426,22 @@ def round7(tmp, binary)
   rejected(k, 'uncommitted', 'result', change, 'Shortcuts done', '--plan', '0')
   git(worktree, 'add', '--', 'keys.txt')
   git(worktree, 'commit', '-m', 'Implement shortcuts')
-  probe = cli(k, 'run', change, '--plan', '0')
-  abort "probe was not queued: #{probe}" unless probe['probe'] == 'queued'
-  received(worker, "Suite probe #{change}")
+  2.times do
+    probe = cli(k, 'run', change, '--plan', '0')
+    abort "probe was not queued: #{probe}" unless probe['probe'] == 'queued'
+  end
+  until_true('the exclusive probes did not both pass') do
+    evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
+    evidence.count { |item| item['purpose'] == 'probe' && item.dig('assessment', 'verdict') == 'passed' } == 2
+  end
+  abort 'the second run slot was unused' unless File.exist?(File.join(@nmk_dir, 'runs', 'r2', '.git'))
+  abort 'the lease was not released' if File.exist?(File.join(@nmk_dir, 'fixture-desktop-lease'))
   result = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
   abort "gate was not queued: #{result}" unless result['gate'] == 'queued'
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 6 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 1
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 6 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 2
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
