@@ -375,6 +375,23 @@ begin
     key('Enter')
     shown('Keyboard')
     abort 'saving identical settings restarted the nodes' unless (pids_before - codex_children).empty?
+    open_models
+    defaults=screen
+    abort 'wrong Codex N default' unless defaults.match?(/Codex N Effort.*Default \(xhigh\)/)
+    abort 'wrong Codex M default' unless defaults.match?(/Codex M Effort.*Default \(xhigh\)/)
+    abort 'wrong Codex K default' unless defaults.match?(/Codex K Effort.*Default \(high\)/)
+    abort 'wrong Claude default' unless defaults.match?(/Claude Effort.*Default \(high\)/)
+    click('Codex M Effort')
+    key('Enter')
+    until_true('Codex M effort override was not saved') { registry.dig('models','codex_m_effort') == 'low' }
+    shown('Keyboard')
+    open_models
+    click('Codex M Effort')
+    key('Left')
+    key('Left')
+    key('Enter')
+    until_true('Codex M effort did not return to the default') { registry.dig('models','codex_m_effort').nil? }
+    shown('Keyboard')
     open_model_provider('M1')
     7.times { key('BSpace') }
     tmux('send-keys','-l','-t',@target,'next')
@@ -385,7 +402,7 @@ begin
     until_true('M1 did not recover with its chosen provider and model') do
       requests=File.readlines(File.join(@tmp,'launch-requests')).map { |line| JSON.parse(line) }
       requests.any? { |req| req['path']=='/next/v1/responses' && req['model']=='gpt-6.2-astra' &&
-        req['effort']=='high' && req['service_tier']=='priority' }
+        req['effort']=='xhigh' && req['service_tier']=='priority' }
     end
     sessions_after=JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions')
     abort 'M1 reused a session across model providers' if sessions_before.dig('m1','codex') == sessions_after.dig('m1','codex')

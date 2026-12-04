@@ -6938,10 +6938,24 @@ fn nmk_models_menu(ws: &WorkspaceViewData) -> MenuItem {
             value: claude.clone(),
         });
     }
+    for (label, kind, value, default) in [
+        ("Codex N Effort", AgentKind::Codex, &models.codex_n_effort, "Default (xhigh)"),
+        ("Codex M Effort", AgentKind::Codex, &models.codex_m_effort, "Default (xhigh)"),
+        ("Codex K Effort", AgentKind::Codex, &models.codex_k_effort, "Default (high)"),
+        ("Claude Effort", AgentKind::Claude, &models.claude_effort, "Default (high)"),
+    ] {
+        let levels = kind.effort_levels();
+        let selected = levels.iter().position(|level| Some(*level) == value.as_deref()).map_or(0, |index| index + 1);
+        fields.push(FormField::Choice {
+            label: label.to_owned(),
+            options: std::iter::once(default).chain(levels.iter().copied()).map(str::to_owned).collect(),
+            selected,
+        });
+    }
     MenuItem {
         label: "NMK Settings…".into(),
         action: Some(MenuAction::Form(FormDialog {
-            title: "NMK Settings · high / Codex Fast".into(),
+            title: "NMK Settings".into(),
             fields,
             active: 0,
             submit: FormSubmit::NmkWorkspaceModels(ws.path.clone(), models.model_provider.clone()),
@@ -7380,6 +7394,9 @@ fn submit_form(form: &FormDialog, app: &GsdvGuiApp) -> std::result::Result<TuiAp
                 2 => Some(AgentKind::Claude),
                 _ => None,
             };
+            let effort = |kind: AgentKind, index| {
+                form_choice(form, index).checked_sub(1).and_then(|index| kind.effort_levels().get(index)).map(|level| (*level).to_owned())
+            };
             Ok(TuiAppAction::NmkWorkspaceModels(
                 path.clone(),
                 NmkWorkspaceModels {
@@ -7392,6 +7409,10 @@ fn submit_form(form: &FormDialog, app: &GsdvGuiApp) -> std::result::Result<TuiAp
                     agent_k: agent(6),
                     codex_k: form_text(form, 7),
                     claude_k: form_text(form, 8),
+                    codex_n_effort: effort(AgentKind::Codex, 9),
+                    codex_m_effort: effort(AgentKind::Codex, 10),
+                    codex_k_effort: effort(AgentKind::Codex, 11),
+                    claude_effort: effort(AgentKind::Claude, 12),
                     model_provider: previous_provider.clone(),
                 },
             ))

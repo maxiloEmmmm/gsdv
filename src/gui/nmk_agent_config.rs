@@ -26,6 +26,18 @@ pub(crate) struct NmkWorkspaceModels {
     pub claude_m: String,
     /// Default model for worker agents using Claude.
     pub claude_k: String,
+    /// Codex N effort override. Empty uses xhigh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_n_effort: Option<String>,
+    /// Codex M effort override. Empty uses xhigh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_m_effort: Option<String>,
+    /// Codex K effort override. Empty uses high.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_k_effort: Option<String>,
+    /// Claude effort override shared by N, M and K. Empty uses high.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_effort: Option<String>,
     /// Compatibility fallback from stores saved before per-node Provider selection.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model_provider: String,
@@ -44,6 +56,10 @@ impl Default for NmkWorkspaceModels {
             claude_n: "opus-5.5".into(),
             claude_m: "opus-5.5".into(),
             claude_k: "opus-5.5".into(),
+            codex_n_effort: None,
+            codex_m_effort: None,
+            codex_k_effort: None,
+            claude_effort: None,
             model_provider: String::new(),
         }
     }
@@ -72,6 +88,21 @@ impl NmkWorkspaceModels {
         }
     }
 
+    /// Resolve the role's launch effort. Example: an unset Codex M uses xhigh.
+    pub fn effort(&self, id: &str, kind: AgentKind) -> &str {
+        let (value, default) = match (kind, NmkRole::of(id)) {
+            (AgentKind::Claude, _) => (&self.claude_effort, "high"),
+            (AgentKind::Codex, Some(NmkRole::N)) => (&self.codex_n_effort, "xhigh"),
+            (AgentKind::Codex, Some(NmkRole::M)) => (&self.codex_m_effort, "xhigh"),
+            (AgentKind::Codex, _) => (&self.codex_k_effort, "high"),
+        };
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| kind.supports_effort(value))
+            .unwrap_or(default)
+    }
+
     /// Normalize form input. Example: clearing the Codex K field restores gpt-6.2-sol.
     pub fn normalized(mut self) -> Self {
         let defaults = Self::default();
@@ -88,6 +119,18 @@ impl NmkWorkspaceModels {
             } else {
                 value.trim().to_owned()
             };
+        }
+        for (kind, value) in [
+            (AgentKind::Codex, &mut self.codex_n_effort),
+            (AgentKind::Codex, &mut self.codex_m_effort),
+            (AgentKind::Codex, &mut self.codex_k_effort),
+            (AgentKind::Claude, &mut self.claude_effort),
+        ] {
+            *value = value
+                .as_deref()
+                .map(str::trim)
+                .filter(|level| kind.supports_effort(level))
+                .map(str::to_owned);
         }
         self.model_provider = self.model_provider.trim().to_owned();
         self
