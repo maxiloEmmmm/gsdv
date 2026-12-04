@@ -57,6 +57,8 @@ pub(super) struct WorkspaceNodes {
     /// The git check (and the one-time migration) of this workspace is running; agents and
     /// the lane wait for it.
     pub(super) git_checking: bool,
+    /// Local terminal input awaiting a provider user-message confirmation per N.
+    pub(super) draft_input: BTreeMap<String, super::app_nmk_draft::Input>,
     /// Migration data is in memory and must be saved before the v1 refs are removed.
     pub(super) migration_cleanup: bool,
     /// The git check passed in this process: a repository on its trunk, migrated.

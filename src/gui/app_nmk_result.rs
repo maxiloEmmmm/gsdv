@@ -80,6 +80,8 @@ pub(super) enum Handled {
     /// A K's branch in this workspace is checked first; [`GsdvGuiApp::nmk_result_checked`]
     /// answers.
     Check(PathBuf, ResultBegin),
+    /// A spec edit is authorized and needs a background Git transaction.
+    Spec(super::app_nmk_spec::Job),
 }
 
 /// The ledger part of a `result`, before the git check, e.g. k3 c84 plan 0 on nmk/c84.

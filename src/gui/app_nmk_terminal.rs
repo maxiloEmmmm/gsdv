@@ -170,12 +170,19 @@ impl GsdvGuiApp {
 
     /// Keep startup input in arrival order. Example: a paste followed by Enter reaches the same provider.
     fn queue_nmk_input(&mut self, path: &Path, id: &str, kind: AgentKind, input: NodeInput) {
-        let Some(live) = self
+        let Some(_) = self
             .nmk_views
-            .get_mut(path)
-            .and_then(|v| v.live.get_mut(id))
+            .get(path)
+            .and_then(|v| v.live.get(id))
             .filter(|n| n.kind == kind)
         else {
+            return;
+        };
+        match &input {
+            NodeInput::Keys(bytes) => self.nmk_observe_draft_input(path, id, kind, bytes, false),
+            NodeInput::Paste(text) => self.nmk_observe_draft_input(path, id, kind, text.as_bytes(), true),
+        }
+        let Some(live) = self.nmk_views.get_mut(path).and_then(|view| view.live.get_mut(id)) else {
             return;
         };
         if let Some(host) = &mut live.host {

@@ -12,13 +12,14 @@ mod report;
 #[path = "app_nmk_show.rs"]
 mod show;
 
+use super::app_nmk_draft::Action;
+use super::app_nmk_result::Handled;
 use super::*;
 use crate::gui::nmk_journal::NmkEvent;
 use crate::gui::nmk_mailbox::MailEntry;
 use crate::gui::nmk_model::{NmkDecisionKind, NmkReviewStatus, NmkTaskKind};
 use crate::gui::nmk_scheduler::{self, Pick, ResultRoute};
 use crate::gui::nmk_socket::{Command, Reply, Request};
-use super::app_nmk_result::Handled;
 use serde_json::{Value, json};
 
 /// Calls of `show` allowed per agent turn before gsdv rejects polling.
@@ -47,7 +48,10 @@ impl GsdvGuiApp {
         // Every command except reads and provider signals is journaled with its outcome.
         let journal = (!matches!(
             request.command,
-            Command::Show { .. } | Command::RegisterSession { .. } | Command::ClaudeActivity { .. }
+            Command::Show { .. }
+                | Command::RegisterSession { .. }
+                | Command::ClaudeActivity { .. }
+                | Command::ClaudePrompt { .. }
         ))
         .then(|| {
             let command = serde_json::to_value(&request.command).unwrap_or_default();
@@ -55,6 +59,10 @@ impl GsdvGuiApp {
         });
         let result = match self.handle_nmk_request(request) {
             Handled::Now(result) => result,
+            Handled::Spec(job) => {
+                self.nmk_execute_spec(job, reply);
+                return;
+            }
             Handled::Check(path, begin) => {
                 // Journaled and answered once the branch check is done.
                 let command = journal.map(|(_, _, command)| command).unwrap_or_default();
@@ -93,6 +101,7 @@ impl GsdvGuiApp {
             Command::Show { .. }
                 | Command::RegisterSession { .. }
                 | Command::ClaudeActivity { .. }
+                | Command::ClaudePrompt { .. }
                 | Command::Halt { .. }
                 | Command::Notify { .. }
         );
@@ -122,6 +131,16 @@ impl GsdvGuiApp {
                 self.nmk_claude_activity(&req.workspace, actor, busy);
                 Ok(json!({}))
             }
+            Command::ClaudePrompt { session_id, prompt } => {
+                if self.workspaces[index].nmk.session(actor, AgentKind::Claude)
+                    == Some(session_id.as_str())
+                {
+                    self.nmk_claude_activity(&req.workspace, actor, true);
+                    self.nmk_confirm_drafts(&req.workspace, actor, None, &prompt);
+                }
+                Ok(json!({}))
+            }
+            Command::Discard { target } => self.nmk_discard(index, actor, &target),
             Command::Show { change_id, .. } => {
                 self.nmk_count_show(index, actor)?;
                 self.nmk_show(index, actor, change_id.as_deref())
@@ -129,32 +148,76 @@ impl GsdvGuiApp {
             Command::Halt { reason } => self.nmk_halt(index, actor, &reason),
             Command::Submit { kind, text } => self.nmk_submit(index, actor, kind, &text),
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
-            Command::Amend { change_id, text } => self.nmk_amend(index, actor, &change_id, &text),
-            Command::Accept { change_id, round } => {
-                self.resolve_nmk_review(index, actor, &change_id, round, None)?;
-                let landing = self.workspaces[index].nmk.landing(&change_id);
-                let mut reply = json!({"change_id":change_id,"round":round,"status":"accepted",
-                    "landing":landing});
-                if landing {
-                    reply["next"] = json!(
-                        "gsdv now squashes this change into one commit on the trunk and updates the shared directory. If it no longer merges, the round turns into a return; if uncommitted edits in the shared directory are in the way, you get a note and gsdv retries once they are committed or reverted."
-                    );
-                }
-                Ok(reply)
+            Command::SpecEdit { node, old, new } => {
+                return self
+                    .nmk_spec_job(
+                        index,
+                        actor,
+                        &node,
+                        crate::gui::nmk_spec::Edit::Replace { old, new },
+                    )
+                    .map(Handled::Spec);
             }
+            Command::SpecAddStep { task, title, body } => {
+                return self
+                    .nmk_spec_job(
+                        index,
+                        actor,
+                        &task,
+                        crate::gui::nmk_spec::Edit::AddStep { title, body },
+                    )
+                    .map(Handled::Spec);
+            }
+            Command::Amend { change_id, text } => {
+                let plan = self.workspaces[index]
+                    .nmk
+                    .changes
+                    .get(&change_id)
+                    .ok_or("Unknown change")?
+                    .plan_round();
+                self.nmk_draft(
+                    index,
+                    actor,
+                    Action::Amend {
+                        change: change_id,
+                        plan,
+                        text,
+                    },
+                )
+            }
+            Command::Accept { change_id, round } => self.nmk_draft(
+                index,
+                actor,
+                Action::Review {
+                    change: change_id,
+                    round,
+                    feedback: None,
+                },
+            ),
             Command::Return {
                 change_id,
                 round,
                 feedback,
-            } => {
-                let redispatched =
-                    self.resolve_nmk_review(index, actor, &change_id, round, Some(&feedback))?;
-                Ok(
-                    json!({"change_id":change_id,"round":round,"status":"returned",
-                    "redispatched_to":redispatched}),
-                )
+            } => self.nmk_draft(
+                index,
+                actor,
+                Action::Review {
+                    change: change_id,
+                    round,
+                    feedback: Some(feedback),
+                },
+            ),
+            Command::Answer { id, text } => {
+                if self.workspaces[index]
+                    .nmk
+                    .manager_questions
+                    .contains_key(&id)
+                {
+                    self.nmk_answer(index, actor, &id, &text)
+                } else {
+                    self.nmk_draft(index, actor, Action::Answer { decision: id, text })
+                }
             }
-            Command::Answer { id, text } => self.nmk_answer(index, actor, &id, &text),
             Command::Dispatch {
                 change_id,
                 text,
@@ -247,7 +310,9 @@ impl GsdvGuiApp {
                 }
                 Ok(json!({"change_id":change_id,"updated":changed}))
             }
-            Command::Run { change_id, plan } => self.nmk_probe_suite(index, actor, &change_id, plan),
+            Command::Run { change_id, plan } => {
+                self.nmk_probe_suite(index, actor, &change_id, plan)
+            }
             Command::Result {
                 change_id,
                 text,
@@ -380,7 +445,13 @@ impl GsdvGuiApp {
     }
 
     /// Record a document edit and wake M once, e.g. c4 plan 0 -> plan 1.
-    fn nmk_amend(&mut self, index: usize, actor: &str, change_id: &str, text: &str) -> Reply {
+    pub(super) fn nmk_amend(
+        &mut self,
+        index: usize,
+        actor: &str,
+        change_id: &str,
+        text: &str,
+    ) -> Reply {
         let document = self
             .nmk_requirements(index)
             .iter()

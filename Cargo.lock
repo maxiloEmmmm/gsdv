@@ -3145,6 +3145,7 @@ dependencies = [
  "async-stream",
  "axum",
  "base64",
+ "chrono",
  "crossterm",
  "diagram",
  "eframe",

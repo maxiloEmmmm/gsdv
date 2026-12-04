@@ -50,6 +50,22 @@ impl NmkField {
 impl GsdvGuiApp {
     /// Render only the selected node's PTY. Example: reopening k1 uses its own process and selection buffer.
     pub(super) fn nmk_terminal_surface(&mut self, ui: &mut Ui, path: &Path, id: &str) {
+        if let Some(rows) = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.path == path)
+            .and_then(|workspace| workspace.nmk.drafts.get(id))
+            .filter(|rows| !rows.is_empty())
+        {
+            ui.collapsing(
+                format!("待发出 · 输入 done 发出 {} 项", rows.len()),
+                |ui| {
+                    for draft in rows {
+                        ui.label(draft.label());
+                    }
+                },
+            );
+        }
         let theme = self.theme_mode;
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =

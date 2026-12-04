@@ -160,10 +160,26 @@ else
   # Bytes the user typed into this terminal, so a test can tell where keys went. Character
   # mode like the real CLIs: gsdv holds typed input until the child leaves canonical mode.
   require 'io/console'
+  require 'time'
+  require 'fileutils'
+  rollout = File.join(Dir.home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
+  FileUtils.mkdir_p(File.dirname(rollout))
+  terminal_line = ''
   STDIN.raw! if STDIN.tty?
   loop do
     bytes = STDIN.readpartial(4096)
     File.open(prefix + '.stdin', 'ab') { |file| file.write(bytes) }
+    bytes.each_char do |char|
+      if char == "\r" || char == "\n"
+        File.open(rollout, 'a') do |file|
+          file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg',
+                     payload: {type: 'user_message', message: terminal_line}}.to_json)
+        end
+        terminal_line = ''
+      else
+        terminal_line += char
+      end
+    end
   rescue EOFError
     break
   end

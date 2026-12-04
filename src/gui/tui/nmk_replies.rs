@@ -16,6 +16,8 @@ enum ReplyItem<'a> {
     Decision(&'a str, &'a NmkDecision),
     /// The current delivery keyed by change ID.
     Review(&'a str, &'a NmkReview),
+    /// Keeps an N with queued amendments visible even without a separate reply.
+    Drafts(&'a str),
 }
 
 impl<'a> ReplyItem<'a> {
@@ -24,6 +26,7 @@ impl<'a> ReplyItem<'a> {
         match self {
             Self::Decision(id, _) => (0, id.len(), id),
             Self::Review(id, _) => (1, id.len(), id),
+            Self::Drafts(id) => (2, id.len(), id),
         }
     }
 }
@@ -67,6 +70,12 @@ fn pending_items(state: &NmkState) -> impl Iterator<Item = (&str, ReplyItem<'_>)
             let review = change.pending_review()?;
             Some((change.source_n.as_str(), ReplyItem::Review(id, review)))
         }))
+        .chain(
+            state
+                .drafts
+                .iter()
+                .flat_map(|(id, rows)| rows.iter().map(|_| (id.as_str(), ReplyItem::Drafts(id)))),
+        )
 }
 
 /// Return actionable tabs in workflow order. Example: d9 is shown before d10 for the same N.
@@ -113,6 +122,7 @@ pub(super) fn current_item(
 ) {
     if let Some(tab) = tabs.iter().find(|tab| tab.requirement.id == selected) {
         let title = match &tab.first {
+            ReplyItem::Drafts(_) => return,
             ReplyItem::Decision(id, decision) => {
                 let first_line = decision.question.lines().next().unwrap_or_default();
                 format!("{id}  {first_line}")
@@ -129,6 +139,36 @@ pub(super) fn current_item(
         };
         draw_text(frame, area, &title, GOLD, SURFACE);
     }
+}
+
+/// Show current draft details above the N terminal and reserve the painted rows.
+pub(super) fn draw_drafts(
+    frame: &mut [RenderLine],
+    area: TuiRect,
+    drafts: &[crate::gui::app::app_nmk_draft::Draft],
+) -> u16 {
+    if drafts.is_empty() || area.height < 3 {
+        return 0;
+    }
+    let width = area.height.saturating_sub(2).min(drafts.len() as u16 + 1);
+    draw_text(
+        frame,
+        TuiRect::new(area.x, area.y, area.width, 1),
+        &format!("待发出 · 输入 done 发出 {} 项", drafts.len()),
+        GOLD,
+        SURFACE,
+    );
+    for (offset, draft) in drafts.iter().take(usize::from(width - 1)).enumerate() {
+        let label = draft.label();
+        draw_text(
+            frame,
+            TuiRect::new(area.x, area.y + 1 + offset as u16, area.width, 1),
+            label.lines().next().unwrap_or_default(),
+            TEXT,
+            SURFACE,
+        );
+    }
+    width
 }
 
 impl ReplyTabs {

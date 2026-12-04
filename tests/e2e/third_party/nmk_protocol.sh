@@ -148,6 +148,20 @@ def node_menu(label, item)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
+# Open a pending reply and confirm the drafts by typing in the native terminal.
+def confirm_drafts(label)
+  screen = until_true("reply tab missing for #{label}") do
+    text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    text if text.lines.any? { |line| line.start_with?(label) }
+  end
+  row = screen.lines.index { |line| line.start_with?(label) }
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
+  shown('待发出')
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+end
+
 # Worktree folders on disk right now. Example: ["k1", "k2", "k3"].
 def tree_dirs
   Dir.children(File.join(@nmk_dir, 'worktrees')).sort
@@ -408,7 +422,10 @@ def round7(tmp, binary)
                                          first.include?("#{change} will not carry the fix")
   abort "pending report #{cli(mn, 'show')['pending_decisions']}" unless cli(mn, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
   fix = cli(mn, 'submit', 'development', 'Fix the double wheel scroll').fetch('change_id')
-  cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
+  drafted = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
+  abort 'answer skipped draft confirmation' unless drafted['pending']
+  abort 'draft already sent the answer' if registry.dig('decisions', report_id, 'answer')
+  confirm_drafts('navigation / Mouse')
   answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
   abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
   abort "fix source #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == mouse
@@ -464,11 +481,16 @@ def round7(tmp, binary)
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(File.join(@workspace, 'notes.txt'), "staged user notes\n")
   git(@workspace, 'add', '--', 'notes.txt')
-  cli(kb, 'accept', change, '1')
+  drafted = cli(kb, 'accept', change, '1')
+  abort 'accept skipped draft confirmation' unless drafted['pending']
+  abort 'draft landed before user confirmation' if File.exist?(File.join(@workspace, 'keys.txt'))
+  confirm_drafts('navigation / Keyboard')
   until_true('accepted change was not squashed') do
-    git(@workspace, 'log', '-1', '--format=%s').start_with?("#{change} ")
+    git(@workspace, 'log', '-1', '--format=%s').start_with?("spec(aaaaaa):")
   end
-  abort 'more than one commit landed' unless git(@workspace, 'rev-list', '--count', "#{before}..HEAD").strip == '1'
+  commits = git(@workspace, 'log', '--format=%s', "#{before}..HEAD").lines
+  abort "expected a squash and a checkbox commit: #{commits}" unless commits.length == 2 && commits.last.start_with?("#{change} ")
+  abort 'accepted step was not checked' unless File.read(doc).include?('## [x]aaaaaa Keyboard')
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
@@ -477,6 +499,14 @@ def round7(tmp, binary)
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
   abort 'moving trunk bypassed the landing Suite' unless evidence.any? { |item| item['purpose'] == 'land' }
 
+  old_fragment = File.join(root, 'old.md')
+  new_fragment = File.join(root, 'new.md')
+  File.write(old_fragment, 'Shortcut opens case')
+  File.write(new_fragment, 'Shortcut and menu open case')
+  rejected(mn, 'outside your requirement scope', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  edited = cli(kb, 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  abort "spec edit did not uncheck an affected case: #{edited}" unless edited['unticked'] &&
+    File.read(doc).include?('## [ ]aaaaaa Keyboard') && File.read(doc).include?('Shortcut and menu open case {#k3f9}')
   puts 'PASS git-native dispatch, commit-required delivery, squash and staged edit preservation'
 
   # The move runs once: an old-style change added afterwards stays where it is.

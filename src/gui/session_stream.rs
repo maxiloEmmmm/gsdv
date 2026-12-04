@@ -816,3 +816,38 @@ fn find_session_file(root: &Path, session_id: &str, depth: usize) -> Option<Path
     }
     None
 }
+
+
+/// First Codex user prompt after local submission, e.g. Enter -> recorded `done`.
+pub(crate) async fn next_codex_user_input(
+    session: &str,
+    after: chrono::DateTime<chrono::Utc>,
+) -> Option<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(path) = locate_session_file(AgentKind::Codex, session).await
+            && let Ok(file) = tokio::fs::File::open(path).await
+        {
+            let mut reader = tokio::io::BufReader::new(file);
+            let end = reader.seek(std::io::SeekFrom::End(0)).await.ok()?;
+            reader.seek(std::io::SeekFrom::Start(end.saturating_sub(1024 * 1024))).await.ok()?;
+            let mut lines = reader.lines();
+            while let Some(line) = lines.next_line().await.ok()? {
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                if event["type"] != "event_msg" || event["payload"]["type"] != "user_message" {
+                    continue;
+                }
+                let event_time = event["timestamp"].as_str()
+                    .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok());
+                if event_time.is_some_and(|time| time >= after) {
+                    return event["payload"]["message"].as_str().map(str::to_owned);
+                }
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}

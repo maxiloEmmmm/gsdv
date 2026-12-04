@@ -767,6 +767,9 @@ pub(crate) struct NmkState {
     pub changes: BTreeMap<String, NmkChange>,
     /// Questions and their correlated answers, keyed by stable ID.
     pub decisions: BTreeMap<String, NmkDecision>,
+    /// Pending user confirmations owned by each N.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drafts: BTreeMap<String, Vec<super::app::app_nmk_draft::Draft>>,
     /// Internal execution questions, keyed by stable ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub manager_questions: BTreeMap<String, NmkManagerQuestion>,
@@ -839,6 +842,7 @@ impl Default for NmkState {
             assignments: Default::default(),
             changes: Default::default(),
             decisions: Default::default(),
+            drafts: Default::default(),
             manager_questions: Default::default(),
             environment_pause: None,
             resume_note: None,

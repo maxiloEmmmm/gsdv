@@ -306,6 +306,12 @@ impl NmkTui {
             .reply
             .as_deref()
             .and_then(|id| self.graph.node_label(id));
+        let mut reply_body = pane_body(reply_area);
+        if let Some(drafts) = self.reply.as_ref().and_then(|id| ws.nmk.drafts.get(id)) {
+            let rows = nmk_replies::draw_drafts(frame, reply_body, drafts);
+            reply_body.y += rows;
+            reply_body.height -= rows;
+        }
         let main_cursor = self.main_terminal.draw(
             frame,
             pane_row(main_area, 1),
@@ -319,7 +325,7 @@ impl NmkTui {
         let reply_cursor = self.reply_terminal.draw(
             frame,
             pane_row(reply_area, 0),
-            pane_body(reply_area),
+            reply_body,
             reply_name,
             &self.workspace,
             app,

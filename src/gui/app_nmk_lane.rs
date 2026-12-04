@@ -835,6 +835,22 @@ async fn land(
             Advanced::Switched(now) => return Ok(Landed::Switched(now)),
         }
     };
+    if let Some((Some(_), job)) = gate {
+        let accepted = commit.as_deref().unwrap_or(&old);
+        match tick_after_landing(repo, trunk, accepted, job).await {
+            Ok(Some(checked)) => {
+                log::info!("NMK step {} checked at {checked}", job.step);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!(
+                    "NMK landed {}, but could not check {}: {error:#}",
+                    job.change,
+                    job.step
+                );
+            }
+        }
+    }
     for branch in branches {
         if let Err(error) = nmk_branch::archive(repo, branch).await {
             log::warn!("NMK could not archive {branch}: {error:#}");
@@ -850,4 +866,36 @@ async fn land(
         log::info!("NMK removed archive tags older than 7 days: {removed:?}");
     }
     Ok(Landed::Done { old, commit, files })
+}
+
+/// Check off the requirement in a second commit once its passing candidate lands.
+async fn tick_after_landing(
+    repo: &Path,
+    trunk: &str,
+    accepted: &str,
+    job: &crate::gui::nmk_runs::Job,
+) -> anyhow::Result<Option<String>> {
+    use crate::gui::{nmk_git, nmk_spec};
+    let document = job.workspace.strip_prefix(repo)?.join(&job.document);
+    let name = document
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
+    let text = String::from_utf8(
+        nmk_git::git_raw(repo, &["show", &format!("{accepted}:{name}")], &[]).await?,
+    )?;
+    if nmk_spec::cases(&text, &job.step)?.is_empty() {
+        return Ok(None);
+    }
+    let Some(next) = nmk_spec::tick(&text, &job.step) else {
+        return Ok(None);
+    };
+    let message = format!("spec({}): 验收通过", job.step);
+    let new =
+        nmk_trunk::commit_document(repo, accepted, &document, next.into_bytes(), &message).await?;
+    match nmk_trunk::advance(repo, trunk, accepted, &new).await? {
+        Advanced::Done => Ok(Some(new)),
+        Advanced::Moved(_) => anyhow::bail!("the trunk moved after acceptance"),
+        Advanced::Overlap(paths) => anyhow::bail!("uncommitted edits touch {}", paths.join(", ")),
+        Advanced::Switched(_) => anyhow::bail!("the shared checkout switched branches"),
+    }
 }

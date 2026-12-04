@@ -55,6 +55,7 @@ notify = "8.2.0"
 pprof = { version = "0.15.0", features = ["protobuf-codec"], optional = true }
 pprof-alloc = { version = "0.4.1", optional = true }
 rand = "0.9"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 pulldown-cmark = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "stream", "rustls-tls"] }
 sha2 = "0.10"

@@ -287,3 +287,43 @@ pub(crate) async fn status(repo: &Path) -> Result<Vec<String>> {
     }
     Ok(paths)
 }
+
+/// Create a single-path commit from `old`, e.g. update a requirement document without
+/// reading or changing the shared index.
+pub(crate) async fn commit_document(
+    repo: &Path,
+    old: &str,
+    document: &Path,
+    text: Vec<u8>,
+    message: &str,
+) -> Result<String> {
+    use super::nmk_git::git_input;
+    let path = document
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 document path"))?;
+    let filepath = format!("{old}:{path}");
+    git(repo, &["cat-file", "-e", &filepath], &[]).await?;
+    let blob = git_input(repo, &["hash-object", "-w", "--stdin"], &[], text).await?;
+    let git_dir = git(repo, &["rev-parse", "--absolute-git-dir"], &[]).await?;
+    let index =
+        Path::new(&git_dir).join(format!("gsdv-spec-{:032x}.index", rand::random::<u128>()));
+    let env = [("GIT_INDEX_FILE", index.as_path())];
+    let result = async {
+        git(repo, &["read-tree", old], &env).await?;
+        git(
+            repo,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("100644,{blob},{path}"),
+            ],
+            &env,
+        )
+        .await?;
+        let tree = git(repo, &["write-tree"], &env).await?;
+        git(repo, &["commit-tree", &tree, "-p", old, "-m", message], &[]).await
+    }
+    .await;
+    let _ = tokio::fs::remove_file(index).await;
+    result
+}

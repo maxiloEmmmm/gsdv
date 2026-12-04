@@ -44,6 +44,18 @@ pub(crate) enum Command {
         /// True after a prompt or tool activity, false on Stop or SessionEnd.
         busy: bool,
     },
+    /// Internal Claude UserPromptSubmit event containing the provider's actual prompt.
+    ClaudePrompt {
+        /// The provider session associated with the prompt.
+        session_id: String,
+        /// Provider-submitted prompt.
+        prompt: String,
+    },
+    /// N: drop a draft by its change or decision ID.
+    Discard {
+        /// Draft target, e.g. c84 or d19.
+        target: String,
+    },
     /// Any role: read the caller's own slice of the ledger. Limited to 3 calls per turn.
     Show {
         /// Narrow the view to one change, e.g. c4.
@@ -69,6 +81,24 @@ pub(crate) enum Command {
     Notify {
         /// What changed in which document.
         text: String,
+    },
+    /// N: replace an exact fragment in an authorized requirement.
+    SpecEdit {
+        /// Target requirement.
+        node: String,
+        /// Existing fragment.
+        old: String,
+        /// Replacement fragment.
+        new: String,
+    },
+    /// N: add a sibling step to its task.
+    SpecAddStep {
+        /// Target task.
+        task: String,
+        /// New step title.
+        title: String,
+        /// New step body.
+        body: String,
     },
     /// N: report a document edit for an open change; starts a new plan.
     Amend {
@@ -256,6 +286,9 @@ M (manager):
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
   gsdv nmk run CHANGE --plan PLAN
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE
+  gsdv nmk spec add-step TASK --title TITLE --file FILE
+  gsdv nmk discard TARGET
   gsdv nmk result CHANGE TEXT --plan PLAN [--evidence CHECKLIST]
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk ask-n CHANGE QUESTION --plan PLAN
@@ -337,6 +370,19 @@ fn plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<u64> {
         .context("expected an unsigned plan")
 }
 
+/// Read a bounded UTF-8 fragment in the calling CLI, e.g. an empty replacement file.
+fn spec_fragment(path: &str) -> Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(256 * 1024 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > 256 * 1024 {
+        bail!("spec fragment exceeds 256 KiB");
+    }
+    Ok(text)
+}
+
 /// Parse one action. Example: dispatch c1 "verify IME" --plan 0 -> Dispatch.
 fn parse(args: &[&str]) -> Result<Command> {
     if args.iter().any(|arg| arg.trim().is_empty()) {
@@ -374,7 +420,38 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["submit", _, _, rest @ ..] => bail!(
             "unexpected arguments {rest:?}: submit takes no flags. `--node` was removed: each N submits for its own node, development only from a step's N"
         ),
+        ["discard", target] => Command::Discard {
+            target: text(target),
+        },
         ["notify", body] => Command::Notify { text: text(body) },
+        ["spec", "edit", node, rest @ ..] => {
+            let options = flags(rest, &["--old-file", "--new-file"])?;
+            Command::SpecEdit {
+                node: text(node),
+                old: spec_fragment(
+                    options
+                        .get("--old-file")
+                        .context("--old-file FILE is required")?,
+                )?,
+                new: spec_fragment(
+                    options
+                        .get("--new-file")
+                        .context("--new-file FILE is required")?,
+                )?,
+            }
+        }
+        ["spec", "add-step", task, rest @ ..] => {
+            let options = flags(rest, &["--title", "--file"])?;
+            Command::SpecAddStep {
+                task: text(task),
+                title: text(
+                    options
+                        .get("--title")
+                        .context("--title TITLE is required")?,
+                ),
+                body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+            }
+        }
         ["amend", change, body] => Command::Amend {
             change_id: text(change),
             text: text(body),

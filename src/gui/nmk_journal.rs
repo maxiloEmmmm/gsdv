@@ -10,6 +10,8 @@ use std::path::Path;
 /// Kind of a journal row, written as its `ev` string, e.g. Start -> "start".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NmkEvent {
+    /// User confirmed one N's pending actions.
+    Done,
     /// An event entered an agent's mailbox.
     Mail,
     /// A batch was merged into one digest and handed to the provider.
@@ -88,6 +90,7 @@ impl NmkEvent {
     /// The `ev` value in events.jsonl, e.g. WorktreeReady -> "worktree_ready".
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Done => "done",
             Self::Mail => "mail",
             Self::Digest => "digest",
             Self::Delivered => "delivered",

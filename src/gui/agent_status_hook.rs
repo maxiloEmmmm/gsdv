@@ -74,7 +74,11 @@ fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
                 inbox: env::var_os("CLAUDE_CODE_MESSAGING_SOCKET").map(Into::into),
             }
         }
-        "UserPromptSubmit" | "PreToolUse" => Command::ClaudeActivity { busy: true },
+        "UserPromptSubmit" => Command::ClaudePrompt {
+            session_id: payload["session_id"].as_str().unwrap_or_default().to_owned(),
+            prompt: payload["prompt"].as_str().unwrap_or_default().to_owned(),
+        },
+        "PreToolUse" => Command::ClaudeActivity { busy: true },
         "Stop" | "SessionEnd" => Command::ClaudeActivity { busy: false },
         _ => return Ok(()),
     };

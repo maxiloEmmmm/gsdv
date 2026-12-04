@@ -73,6 +73,8 @@ mod app_dialogs;
 mod app_nmk;
 #[path = "app_nmk_dispatch.rs"]
 mod app_nmk_dispatch;
+#[path = "app_nmk_draft.rs"]
+pub(super) mod app_nmk_draft;
 #[path = "app_nmk_guard.rs"]
 mod app_nmk_guard;
 #[path = "app_nmk_lane.rs"]
@@ -87,6 +89,8 @@ mod app_nmk_profile;
 mod app_nmk_queue;
 #[path = "app_nmk_result.rs"]
 mod app_nmk_result;
+#[path = "app_nmk_spec.rs"]
+mod app_nmk_spec;
 #[path = "app_nmk_terminal_ui.rs"]
 mod app_nmk_terminal;
 #[path = "app_nmk_worktree.rs"]
@@ -1912,6 +1916,8 @@ enum AppEvent {
     NmkResultChecked(Box<app_nmk_result::ResultCheck>),
     /// A K self-check finished off the UI thread.
     NmkSuiteProbe(PathBuf, String, String, u64, String),
+    /// First provider user message after a local N submission.
+    NmkDraftPrompt(PathBuf, String, Option<chrono::DateTime<chrono::Utc>>, String),
     /// A K portrait finished in the background (change, who asked, time taken, result).
     NmkProfiled(
         PathBuf,

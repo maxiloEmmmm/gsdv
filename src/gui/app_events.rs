@@ -727,6 +727,7 @@ impl GsdvGuiApp {
             AppEvent::NmkMigrationCleaned(path, outcome) => self.nmk_migration_cleaned(&path, outcome),
             AppEvent::NmkTrunkProbed(path, probe) => self.nmk_trunk_probed(&path, probe),
             AppEvent::NmkResultChecked(check) => self.nmk_result_checked(*check),
+            AppEvent::NmkDraftPrompt(path, actor, time, prompt) => self.nmk_confirm_drafts(&path, &actor, time, &prompt),
             AppEvent::NmkSuiteProbe(path, actor, change, plan, result) => {
                 self.nmk_suite_probe_finished(&path, &actor, &change, plan, result);
             }
