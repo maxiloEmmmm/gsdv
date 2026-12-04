@@ -292,6 +292,7 @@ impl GsdvGuiApp {
                 ))
                 .await;
                 input.usage.extend(usage.into_iter().flatten());
+                input.cases = crate::gui::nmk_profile_facts::case_status(&input).await;
                 let facts = crate::gui::nmk_profile_facts::collect(&input).await;
                 nmk_profile::assemble(&input, &facts)
             })

@@ -264,6 +264,10 @@ def round7(tmp, binary)
       ])
       exit
     end
+    if File.exist?('invalid-suite')
+      warn 'simulated unavailable Suite runner'
+      exit 2
+    end
     run_id = ENV.fetch('QA_RUN_ID')
     root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', ENV.fetch('QA_SUITE'), run_id)
     FileUtils.mkdir_p(root)
@@ -388,6 +392,14 @@ def round7(tmp, binary)
   end
   abort 'failed gate opened a review' if registry.dig('changes', change, 'reviews')&.any?
 
+  File.write(File.join(worktree, 'invalid-suite'), "invalid")
+  git(worktree, 'add', '--', 'invalid-suite')
+  git(worktree, 'commit', '-m', 'Temporarily invalidate the fixture runner')
+  invalid = cli(k, 'result', change, 'Suite infrastructure unavailable', '--plan', '0')
+  abort "invalid gate did not queue: #{invalid}" unless invalid['gate'] == 'queued'
+  received('m1', "#{change} could not run its Suite after a retry")
+  git(worktree, 'rm', '--', 'invalid-suite')
+  git(worktree, 'commit', '-m', 'Restore the fixture runner')
   File.write(File.join(worktree, 'keys.txt'), "keys\n")
   rejected(k, 'uncommitted', 'result', change, 'Shortcuts done', '--plan', '0')
   git(worktree, 'add', '--', 'keys.txt')
@@ -400,7 +412,7 @@ def round7(tmp, binary)
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 1
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 6 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 1
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
@@ -506,7 +518,7 @@ def round7(tmp, binary)
   conflicts = portrait[portrait.index('在途冲突：')..]
   abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2）：keys.txt 1") && conflicts.include?("- #{fixes[1]}（k3）：src/keys/ 1") &&
                                                   conflicts.include?("- #{change}（k1）：keys.txt 1")
-  abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：未知') && portrait.include?('（仅供参考）')
+  abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：1/1 已实现') && portrait.include?('（仅供参考）')
   row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
   abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
   # show --workers rebuilds the same portrait for the change's M only, and counts as a show.

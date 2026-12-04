@@ -1,6 +1,6 @@
 //! Run the project's my_ci Makefile targets from a committed candidate.
 
-use super::{nmk_git, nmk_qa, nmk_spec};
+use super::{nmk_git, nmk_procs, nmk_qa, nmk_spec};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,7 +133,8 @@ async fn run_candidate(
     )
     .await?;
     let cwd = tree.join(relative);
-    let result = run_make(&cwd, job, run_id, base, evidence).await;
+    let marker = nmk_procs::marker(&job.workspace, "suite", rand::random());
+    let result = run_make(&cwd, job, run_id, base, evidence, &marker).await;
     if let Err(error) = nmk_git::git(repo, &["worktree", "remove", "--force", tree_path], &[]).await
     {
         log::warn!("cannot clean NMK run worktree: {error}");
@@ -148,10 +149,11 @@ async fn run_make(
     run_id: &str,
     base: &Path,
     evidence: &Path,
+    marker: &str,
 ) -> Result<nmk_qa::Report> {
     let document = tokio::fs::read_to_string(cwd.join(&job.document)).await?;
     let cases = nmk_spec::cases(&document, &job.step)?;
-    let catalog = make(cwd, "qa-catalog", evidence, &[]).await?;
+    let catalog = make(cwd, "qa-catalog", evidence, marker, &[]).await?;
     tokio::fs::write(evidence.join("catalog.json"), &catalog.stdout).await?;
     tokio::fs::write(evidence.join("catalog.stderr.log"), &catalog.stderr).await?;
     if !catalog.status.success() {
@@ -160,10 +162,19 @@ async fn run_make(
             String::from_utf8_lossy(&catalog.stderr).trim()
         );
     }
-    let catalog: nmk_qa::Catalog = nmk_qa::decode(&catalog.stdout, "catalog")?;
-    let suites = catalog.select(&job.step)?;
-    if catalog.campaign_prepare {
-        let prepared = make(cwd, "qa-prepare", evidence, &[("QA_CAMPAIGN_ID", run_id)]).await?;
+    let parsed: nmk_qa::Catalog = nmk_qa::decode(&catalog.stdout, "catalog")?;
+    let suites = parsed.select(&job.step)?;
+    let tree = nmk_git::git(cwd, &["rev-parse", "HEAD^{tree}"], &[]).await?;
+    cache_catalog(base, &tree, &catalog.stdout).await?;
+    if parsed.campaign_prepare {
+        let prepared = make(
+            cwd,
+            "qa-prepare",
+            evidence,
+            marker,
+            &[("QA_CAMPAIGN_ID", run_id)],
+        )
+        .await?;
         if !prepared.status.success() {
             bail!(
                 "qa-prepare failed: {}",
@@ -191,7 +202,7 @@ async fn run_make(
                 .map(|claim| claim.resource.as_str())
                 .collect();
             for resource in resources {
-                acquire(cwd, evidence, resource, &mut leases).await?;
+                acquire(cwd, evidence, marker, resource, &mut leases).await?;
             }
             let mut env = vec![
                 ("QA_RUN_ID", suite_id.as_str()),
@@ -208,7 +219,7 @@ async fn run_make(
             if let [lease] = leases.as_slice() {
                 env.push(("LEASE", lease.id.as_str()));
             }
-            let output = make(cwd, "qa-run", evidence, &env).await?;
+            let output = make(cwd, "qa-run", evidence, marker, &env).await?;
             tokio::fs::write(
                 evidence.join(format!("{}.stdout.log", suite.name)),
                 &output.stdout,
@@ -244,7 +255,7 @@ async fn run_make(
             Ok::<_, anyhow::Error>(report)
         }
         .await;
-        let release = release(cwd, evidence, leases).await;
+        let release = release(cwd, evidence, marker, leases).await;
         let report = run?;
         release?;
         results.push((suite, report));
@@ -258,6 +269,28 @@ async fn run_make(
         }
     }
     Ok(report)
+}
+
+/// Resolve the Catalog for a precise source tree, e.g. a candidate that later became trunk.
+pub(crate) async fn cached_catalog(base: &Path, tree: &str) -> Option<nmk_qa::Catalog> {
+    let bytes = tokio::fs::read(base.join("catalog").join(format!("{tree}.json")))
+        .await
+        .ok()?;
+    nmk_qa::decode(&bytes, "cached catalog").ok()
+}
+
+/// Save a Catalog parsed from that exact candidate without exposing a partial file.
+async fn cache_catalog(base: &Path, tree: &str, bytes: &[u8]) -> Result<()> {
+    let dir = base.join("catalog");
+    tokio::fs::create_dir_all(&dir).await?;
+    let temporary = dir.join(format!(".catalog-{:032x}", rand::random::<u128>()));
+    tokio::fs::write(&temporary, bytes).await?;
+    let destination = dir.join(format!("{tree}.json"));
+    if let Err(error) = tokio::fs::rename(&temporary, destination).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// Publish an Archive to the local history without exposing an incomplete copy.
@@ -287,26 +320,46 @@ async fn publish_history(archive: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-/// One timed Makefile invocation, e.g. `make -s --no-print-directory qa-catalog`.
-async fn make(cwd: &Path, target: &str, evidence: &Path, env: &[(&str, &str)]) -> Result<Output> {
+/// Execute a Make target within its limit, stopping its descendants before a retry.
+async fn make(
+    cwd: &Path,
+    target: &str,
+    evidence: &Path,
+    marker: &str,
+    env: &[(&str, &str)],
+) -> Result<Output> {
     let configured = std::env::var("GSDV_NMK_RUN_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(600);
-    let mut command = make_command(cwd, target, evidence, env);
-    tokio::time::timeout(Duration::from_secs(configured), command.output())
-        .await
-        .with_context(|| format!("{target} timed out"))?
-        .with_context(|| format!("start {target}"))
+    // Disjoint markers keep a timed-out recipe from killing the Suite's lease heartbeat.
+    let invocation = format!("{marker}/{:032x}", rand::random::<u128>());
+    let mut command = make_command(cwd, target, evidence, &invocation, env);
+    let mut output = Box::pin(command.output());
+    match tokio::time::timeout(Duration::from_secs(configured), &mut output).await {
+        Ok(result) => result.with_context(|| format!("start {target}")),
+        Err(_) => {
+            nmk_procs::stop_marked(vec![invocation], Vec::new()).await;
+            drop(output);
+            bail!("{target} timed out");
+        }
+    }
 }
 
 /// Build a clean local invocation, e.g. inherited QA_ENDPOINT is cleared.
-fn make_command(cwd: &Path, target: &str, evidence: &Path, env: &[(&str, &str)]) -> Command {
+fn make_command(
+    cwd: &Path,
+    target: &str,
+    evidence: &Path,
+    marker: &str,
+    env: &[(&str, &str)],
+) -> Command {
     let mut command = Command::new("make");
     command
         .args(["-s", "--no-print-directory", target])
         .current_dir(cwd)
+        .env(nmk_procs::MARKER_ENV, marker)
         .kill_on_drop(true);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(|key| key.starts_with("QA_")) {
@@ -338,10 +391,18 @@ struct Lease {
 async fn acquire(
     cwd: &Path,
     evidence: &Path,
+    marker: &str,
     resource: &str,
     leases: &mut Vec<Lease>,
 ) -> Result<()> {
-    let output = make(cwd, "lease-acquire", evidence, &[("KIND", resource)]).await?;
+    let output = make(
+        cwd,
+        "lease-acquire",
+        evidence,
+        marker,
+        &[("KIND", resource)],
+    )
+    .await?;
     if !output.status.success() {
         bail!(
             "lease-acquire {resource} failed: {}",
@@ -367,6 +428,7 @@ async fn acquire(
             cwd,
             "lease-hold",
             evidence,
+            marker,
             &[("KIND", resource), ("LEASE", &lease.id), ("OWNER", &owner)],
         )
         .stdout(Stdio::null())
@@ -377,7 +439,7 @@ async fn acquire(
 }
 
 /// Stop every heartbeat and release slots in reverse order, even if one release fails.
-async fn release(cwd: &Path, evidence: &Path, leases: Vec<Lease>) -> Result<()> {
+async fn release(cwd: &Path, evidence: &Path, marker: &str, leases: Vec<Lease>) -> Result<()> {
     let mut result = Ok(());
     for mut lease in leases.into_iter().rev() {
         if let Some(mut hold) = lease.hold.take() {
@@ -394,6 +456,7 @@ async fn release(cwd: &Path, evidence: &Path, leases: Vec<Lease>) -> Result<()> 
             cwd,
             "lease-release",
             evidence,
+            marker,
             &[("KIND", &lease.resource), ("LEASE", &lease.id)],
         )
         .await;

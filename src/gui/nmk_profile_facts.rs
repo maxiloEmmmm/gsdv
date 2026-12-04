@@ -56,6 +56,44 @@ pub(crate) async fn collect(input: &Input) -> Facts {
     facts
 }
 
+/// Count cases implemented by the local Catalog of the exact current trunk source tree.
+pub(crate) async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus> {
+    let (document, step) = input.step_doc.as_ref()?;
+    let repo = input.repo.as_ref()?;
+    let base = super::nmk_worktree::workspace_dir(&input.workspace)?;
+    let relative = document.strip_prefix(repo).ok()?.to_str()?;
+    let tree = git(
+        repo,
+        &["rev-parse", &format!("{}^{{tree}}", input.trunk)],
+        &[],
+    )
+    .await
+    .ok()?;
+    let catalog = super::nmk_runs::cached_catalog(&base, &tree).await?;
+    let suites = catalog.select(step).ok()?;
+    let document = git_raw(repo, &["show", &format!("{}:{relative}", input.trunk)], &[])
+        .await
+        .ok()?;
+    let cases = super::nmk_spec::cases(std::str::from_utf8(&document).ok()?, step).ok()?;
+    let implemented = cases
+        .iter()
+        .filter(|case| {
+            let kind = if case.target.is_some() {
+                "benchmark"
+            } else {
+                "business"
+            };
+            suites
+                .iter()
+                .any(|suite| suite.kind == kind && suite.features.contains(&case.feature))
+        })
+        .count();
+    Some(super::nmk_profile::CaseStatus {
+        implemented,
+        total: cases.len(),
+    })
+}
+
 /// 把 `git … -z` 的输出拆成路径集合。Example: b"a\0b/c\0" -> {a, b/c}。
 fn split_z(bytes: &[u8]) -> BTreeSet<String> {
     bytes
