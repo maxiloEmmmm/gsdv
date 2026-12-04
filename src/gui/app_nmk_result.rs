@@ -250,6 +250,35 @@ impl GsdvGuiApp {
         Ok(json!({"change_id": change_id, "probe": "queued"}))
     }
 
+    /// Retry a held landing after its Suite environment was repaired.
+    pub(super) fn nmk_retry_landing(
+        &mut self,
+        index: usize,
+        actor: &str,
+        change_id: &str,
+        plan: u64,
+    ) -> Result<bool, String> {
+        let state = &mut self.workspaces[index].nmk;
+        if !state.landing(change_id) {
+            return Ok(false);
+        }
+        let change = state.changes.get_mut(change_id).ok_or("unknown change")?;
+        if !change.land_waiting_for_qa {
+            return Ok(false);
+        }
+        let assigned = change
+            .reviews
+            .last()
+            .is_some_and(|review| review.results.contains_key(actor));
+        if (change.manager != actor && !assigned) || change.plan_round() != plan {
+            return Err("only this landing's M or K may retry its current plan".into());
+        }
+        change.land_waiting_for_qa = false;
+        self.mark_nmk_topology_dirty(index);
+        self.nmk_run_merge(index);
+        Ok(true)
+    }
+
     /// Send one probe outcome to its K, e.g. a failed case and its evidence directory.
     pub(super) fn nmk_suite_probe_finished(
         &mut self,

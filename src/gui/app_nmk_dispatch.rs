@@ -354,7 +354,11 @@ impl GsdvGuiApp {
                 Ok(json!({"change_id": change_id, "blocker": fix, "waiting": waiting}))
             }
             Command::Run { change_id, plan } => {
-                self.nmk_probe_suite(index, actor, &change_id, plan)
+                if self.nmk_retry_landing(index, actor, &change_id, plan)? {
+                    Ok(json!({"change_id": change_id, "land": "queued"}))
+                } else {
+                    self.nmk_probe_suite(index, actor, &change_id, plan)
+                }
             }
             Command::Result {
                 change_id,

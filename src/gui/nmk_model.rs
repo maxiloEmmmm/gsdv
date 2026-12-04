@@ -289,6 +289,9 @@ pub(crate) struct NmkChange {
     /// waits for the user to commit or revert them, e.g. ["src/a.rs"].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_paths: Vec<String>,
+    /// Landing is held until a worker or manager retries an invalid Suite.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub land_waiting_for_qa: bool,
     /// v1 ledgers only: accepted and not yet written into the shared checkout. The one-time
     /// migration moves it to `NmkState::land_queue`.
     #[serde(
@@ -1377,6 +1380,7 @@ impl NmkState {
                 deliveries: Default::default(),
                 branches: Default::default(),
                 blocked_paths: Vec::new(),
+                land_waiting_for_qa: false,
                 legacy_landing: false,
             },
         );

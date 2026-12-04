@@ -534,15 +534,22 @@ def round7(tmp, binary)
   puts 'PASS round 9: development submit carries a bounded K portrait; show --workers; dispatch names --to or --new'
 
   abort 'an unaccepted change reached trunk' if File.exist?(File.join(@workspace, 'keys.txt'))
-  git(@workspace, 'add', '--', 'gsdv-spec', 'src')
+  File.write(File.join(@workspace, 'invalid-suite'), "invalid on landing")
+  git(@workspace, 'add', '--', 'gsdv-spec', 'src', 'invalid-suite')
   git(@workspace, 'commit', '-m', 'Advance trunk after gate')
-  before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(File.join(@workspace, 'notes.txt'), "staged user notes\n")
   git(@workspace, 'add', '--', 'notes.txt')
   drafted = cli(kb, 'accept', change, '1')
   abort 'accept skipped draft confirmation' unless drafted['pending']
   abort 'draft landed before user confirmation' if File.exist?(File.join(@workspace, 'keys.txt'))
   confirm_drafts('navigation / Keyboard')
+  until_true('invalid landing did not hold the change') { registry.dig('changes', change, 'land_waiting_for_qa') }
+  abort 'invalid landing advanced the worktree' if File.exist?(File.join(@workspace, 'keys.txt'))
+  git(@workspace, 'rm', '--', 'invalid-suite')
+  git(@workspace, 'commit', '--only', '-m', 'Restore Suite environment', '--', 'invalid-suite')
+  before = git(@workspace, 'rev-parse', 'HEAD').strip
+  resumed = cli(m1, 'run', change, '--plan', '0')
+  abort "landing did not resume: #{resumed}" unless resumed['land'] == 'queued'
   until_true('accepted change was not squashed') do
     git(@workspace, 'log', '-1', '--format=%s').start_with?("spec(aaaaaa):")
   end

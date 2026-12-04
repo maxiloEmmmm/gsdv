@@ -64,6 +64,8 @@ pub(super) enum Landed {
     Conflict(String),
     /// The re-run against the landing candidate failed.
     SuiteFailed(String),
+    /// The Suite did not produce valid evidence after retry.
+    SuiteInvalid(String),
     /// Uncommitted edits in the shared checkout touch these paths; retried later.
     Blocked(Vec<String>),
     /// The trunk moved under the job (the user committed); retried on the new head.
@@ -243,6 +245,13 @@ impl GsdvGuiApp {
             return;
         };
         let job = if let Some(change) = state.land_queue.front() {
+            if state
+                .changes
+                .get(change)
+                .is_some_and(|change| change.land_waiting_for_qa)
+            {
+                return;
+            }
             LaneJob::Land(change.clone())
         } else if self.nmk_integration_stale(index) {
             LaneJob::Sync
@@ -732,6 +741,33 @@ impl GsdvGuiApp {
                     .unwrap_or_default();
                 self.nmk_trunk_switched(index, &trunk, now.as_deref());
             }
+            Landed::SuiteInvalid(summary) => {
+                let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
+                    return;
+                };
+                change.land_waiting_for_qa = true;
+                let manager = change.manager.clone();
+                let workers: Vec<_> = change
+                    .reviews
+                    .last()
+                    .into_iter()
+                    .flat_map(|review| review.results.keys())
+                    .cloned()
+                    .collect();
+                let plan = change.plan_round();
+                self.mark_nmk_topology_dirty(index);
+                let message = format!(
+                    "{change_id} is waiting for a valid landing Suite. Run `gsdv nmk run {change_id} --plan {plan}` after resolving the environment issue.\n{summary}"
+                );
+                for recipient in std::iter::once(manager).chain(workers) {
+                    self.nmk_notify(
+                        index,
+                        &recipient,
+                        None,
+                        MailEntry::new(None, message.clone()),
+                    );
+                }
+            }
             Landed::SuiteFailed(summary) => {
                 let feedback = format!("Suite failed on the landing candidate.\n{summary}");
                 if let Some(round) = self.workspaces[index]
@@ -820,8 +856,13 @@ async fn land(
         && tested_trunk.as_ref().is_some_and(|tested| tested != &old)
     {
         let finished = crate::gui::nmk_runs::execute(repo, &commit, job).await;
-        if finished.report.verdict != crate::gui::nmk_qa::Verdict::Passed {
-            return Ok(Landed::SuiteFailed(finished.summary()));
+        use crate::gui::nmk_qa::Verdict;
+        match finished.report.verdict {
+            Verdict::Passed => {}
+            Verdict::Failed | Verdict::Missing => {
+                return Ok(Landed::SuiteFailed(finished.summary()));
+            }
+            Verdict::Invalid => return Ok(Landed::SuiteInvalid(finished.summary())),
         }
     }
     let commit = if files.is_empty() {
