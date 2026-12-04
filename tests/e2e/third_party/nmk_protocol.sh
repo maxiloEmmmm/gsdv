@@ -250,7 +250,7 @@ def round7(tmp, binary)
   File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
   doc = desktop + '/t001.task-navigation.md'
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
-  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading"))
+  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\n\n### [ ]dddddd Nested heading"))
   File.write(File.join(@workspace, 'Makefile'), <<~MAKE)
     .PHONY: qa-catalog qa-run lease-acquire lease-hold lease-release
     qa-catalog:
@@ -285,12 +285,15 @@ def round7(tmp, binary)
     if ARGV.fetch(0) == 'catalog'
       puts JSON.generate(schema_version: 1, project: 'nmk-fixture', suites: [
         {name: 'keyboard', kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
-         features: [feature], warmup_rounds: 0, measured_rounds: 1,
-         resource_claims: [{resource: 'desktop', mode: 'exclusive'}]}
+         features: (File.exist?('missing-suite') ? [] : [feature]), warmup_rounds: 0, measured_rounds: 1,
+         resource_claims: [{resource: 'desktop', mode: 'exclusive'}]},
+        {name: 'keyboard-benchmark', kind: 'benchmark', mode: 'controlled', tags: ['nmk:aaaaaa'],
+         features: ['aaaaaa/b7q0'], warmup_rounds: 0, measured_rounds: 1}
       ])
       exit
     end
-    abort 'Suite started without its lease' unless File.read(lease).strip == ENV.fetch('LEASE')
+    benchmark = ENV.fetch('QA_SUITE') == 'keyboard-benchmark'
+    abort 'Suite started without its lease' unless benchmark || File.read(lease).strip == ENV.fetch('LEASE')
     if File.exist?('invalid-suite')
       warn 'simulated unavailable Suite runner'
       exit 2
@@ -298,10 +301,15 @@ def round7(tmp, binary)
     run_id = ENV.fetch('QA_RUN_ID')
     root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', ENV.fetch('QA_SUITE'), run_id)
     FileUtils.mkdir_p(root)
-    status = File.exist?('keys.txt') ? 'passed' : 'failed'
+    status = benchmark || File.exist?('keys.txt') ? 'passed' : 'failed'
+    outcome = {name: benchmark ? 'aaaaaa/b7q0' : feature, status: status}
+    if benchmark
+      target = File.exist?('wrong-target') ? 'p95 ≤ 5s' : 'p95 ≤ 300ms'
+      outcome[:performance_assertions] = [{name: 'nmk-target', passed: true, message: target}]
+    end
     result = {schema_version: 1, run_id: run_id, status: status,
               rounds: [{index: 0, measured: true, status: status,
-                        features: [{name: feature, status: status}]}]}
+                        features: [outcome]}]}
     %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
     File.write(File.join(root, 'result.json'), JSON.generate(result))
     exit(status == 'passed' ? 0 : 1)
@@ -431,6 +439,25 @@ def round7(tmp, binary)
   rejected(k, 'uncommitted', 'result', change, 'Shortcuts done', '--plan', '0')
   git(worktree, 'add', '--', 'keys.txt')
   git(worktree, 'commit', '-m', 'Implement shortcuts')
+  {
+    'missing-suite' => ['aaaaaa/k3f9', 'missing'],
+    'wrong-target' => ['aaaaaa/b7q0', 'failed']
+  }.each do |flag, (feature, verdict)|
+    File.write(File.join(worktree, flag), flag)
+    git(worktree, 'add', '--', flag)
+    git(worktree, 'commit', '-m', "Exercise #{flag}")
+    cli(k, 'result', change, flag, '--plan', '0')
+    assessment = until_true("the #{flag} gate was not classified") do
+      reports = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |file| JSON.parse(File.read(file)) }
+      reports.find { |report| report.dig('assessment', 'cases', feature, 'verdict') == verdict }
+    end
+    if flag == 'wrong-target'
+      abort 'the benchmark did not report its target mismatch' unless assessment.dig('assessment', 'cases', feature, 'detail').include?('target mismatch')
+    end
+    git(worktree, 'rm', '--', flag)
+    git(worktree, 'commit', '-m', "Clear #{flag}")
+  end
+
   2.times do
     probe = cli(k, 'run', change, '--plan', '0')
     abort "probe was not queued: #{probe}" unless probe['probe'] == 'queued'
@@ -446,7 +473,7 @@ def round7(tmp, binary)
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 6 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 2
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 8 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 2
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
@@ -536,7 +563,7 @@ def round7(tmp, binary)
   FileUtils.mkdir_p(File.join(@workspace, 'src', 'keys'))
   File.write(File.join(@workspace, 'src', 'keys', 'map.rs'), "// keys\n")
   File.write(desktop + '/t001.task-navigation.md',
-             "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### 需要验证如下\n#### Shortcut opens case {#k3f9}\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
+             "# Navigation\n\n## [ ]aaaaaa Keyboard\n\nKey handling lives in `src/keys/`.\n\n### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
   fix_workers = fixes.map { |id| cli(m1, 'dispatch', id, "Implement #{id}", '--plan', '0', '--new').fetch('worker_id') }
   abort "new Ks #{fix_workers}" unless fix_workers == %w[k2 k3 k4 k5 k6 k7 k8]
   tree_of = lambda do |id|
@@ -560,7 +587,7 @@ def round7(tmp, binary)
   conflicts = portrait[portrait.index('在途冲突：')..]
   abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2）：keys.txt 1") && conflicts.include?("- #{fixes[1]}（k3）：src/keys/ 1") &&
                                                   conflicts.include?("- #{change}（k1）：keys.txt 1")
-  abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：1/1 已实现') && portrait.include?('（仅供参考）')
+  abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：2/2 已实现') && portrait.include?('（仅供参考）')
   row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
   abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
   # show --workers rebuilds the same portrait for the change's M only, and counts as a show.
