@@ -178,6 +178,7 @@ def confirm_drafts(label, id)
   until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
   focus_reply_tab(label)
   shown('待发出')
+  receipts = count(id, '[NMK done]')
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
@@ -186,6 +187,8 @@ def confirm_drafts(label, id)
     File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r")
   end
   until_true("#{id} did not apply the drafts after done") { registry.dig('drafts', id).to_a.empty? }
+  # A later user turn starts after the provider receives this confirmation digest.
+  until_true("#{id} did not receive the confirmation receipt") { count(id, '[NMK done]') > receipts }
   frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
   key = frame.include?('Typing is paused') ? 'Escape' : 'F7'
   tmux('send-keys', '-t', 'nmk:0.0', key)
@@ -363,7 +366,7 @@ def round7(tmp, binary)
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('Workflow')
@@ -1302,10 +1305,12 @@ k6 work
   # told the pause is over and not to halt again, and k6 restarts once more.
   k6_token = k6.fetch('GSDV_NMK_TOKEN')
   # N is in the middle of a long turn (writing a document for the user) when M halts.
-  paused_notes = count(leaf, '[NMK workspace paused]')
-  resumed_notes = count(leaf, '[NMK workspace resumed]')
+  pause_reason = 'by m1 (reason: Simulated disk full)'
+  pause_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace paused]') && d.include?(pause_reason) } }
+  resume_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace resumed]') && d.include?(pause_reason) } }
   n_token = n.fetch('GSDV_NMK_TOKEN')
   rows_before_halt = journal.size
+  File.write(prefix(leaf) + '.hold-before-ready', '')
   long_turn(leaf, 3)
   File.write(prefix('m1') + '.run', ['halt', 'Simulated disk full'].to_json)
   ran = until_true('halt result never reached m1') { JSON.parse(File.read(prefix('m1') + '.ran')) if File.exist?(prefix('m1') + '.ran') }
@@ -1321,10 +1326,11 @@ k6 work
   abort 'm1 was stopped before its halt returned' unless halted && stopped && stopped > halted
   # N is neither stopped nor interrupted: its turn runs to the end, then it is told.
   until_true("N's turn was cut by the halt", 15) { File.exist?(prefix(leaf) + '.busy-done') }
-  abort 'N heard of the pause inside its turn' unless count(leaf, '[NMK workspace paused]') == paused_notes
+  abort "N heard of M1's pause inside its turn: #{pause_notes.call.last}" unless pause_notes.call.empty?
   abort 'the halt stopped N' if journal.drop(rows_before_halt).any? { |row| row['ev'] == 'stop' && row['agent'] == leaf }
   abort 'N was restarted' unless identity(leaf)['GSDV_NMK_TOKEN'] == n_token
-  until_true('N was not told about the pause') { count(leaf, '[NMK workspace paused]') == paused_notes + 1 }
+  File.delete(prefix(leaf) + '.hold-before-ready')
+  until_true('N was not told about the pause') { pause_notes.call.size == 1 }
   note = digests(leaf).reverse.find { |d| d.include?('[NMK workspace paused]') }
   abort "pause note lacks who and why: #{note}" unless note.include?('by m1 (reason: Simulated disk full)')
   abort 'pause row does not list N as informed' unless journal.reverse.find { |row| row['ev'] == 'pause' }['informed'] == [leaf]
@@ -1338,7 +1344,7 @@ k6 work
   k6 = until_true('k6 did not restart after the second resume') { identity('k6').then { |id| id if id['GSDV_NMK_TOKEN'] != k6_token } }
   received('k6', 'by m1 (reason: Simulated disk full)')
   until_true('resume note kept after everyone was told') { registry['resume_note'].nil? }
-  until_true('N was not told about the resume') { count(leaf, '[NMK workspace resumed]') == resumed_notes + 1 }
+  until_true('N was not told about the resume') { resume_notes.call.size == 1 }
   abort 'N got the halt advice' if digests(leaf).last.include?('do not run `halt`')
   puts 'PASS halt returns to its caller before it stops; every resume restarts open work with the pause explained'
   puts 'PASS a halt neither stops nor cuts N; N hears of the pause after its turn and of the resume'

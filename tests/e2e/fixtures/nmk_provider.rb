@@ -151,6 +151,8 @@ else
         print "\e]0;Working\a"
         sleep seconds
         File.write(prefix + '.busy-done', Process.pid.to_s)
+        # Keep Working until the halt case has inspected its in-turn guarantees.
+        sleep 0.05 while File.exist?(prefix + '.hold-before-ready')
         sleep 0.4
         print "\e]0;Ready\a"
       end
@@ -197,8 +199,12 @@ else
     bytes.each_char do |char|
       if char == "\r" || char == "\n"
         File.open(rollout, 'a') do |file|
-          file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg',
-                     payload: {type: 'user_message', message: terminal_line}}.to_json)
+          payload = if ENV['NMK_FIXTURE_TYPED_USER_ITEMS']
+            {type: 'item_completed', item: {type: 'UserMessage', content: [{type: 'text', text: terminal_line, text_elements: []}]}}
+          else
+            {type: 'user_message', message: terminal_line}
+          end
+          file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: payload}.to_json)
         end
         terminal_line = ''
       else

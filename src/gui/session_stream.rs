@@ -835,13 +835,29 @@ pub(crate) async fn next_codex_user_input(
             let mut lines = reader.lines();
             while let Some(line) = lines.next_line().await.ok()? {
                 let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-                if event["type"] != "event_msg" || event["payload"]["type"] != "user_message" {
+                if event["type"] != "event_msg" {
                     continue;
                 }
                 let event_time = event["timestamp"].as_str()
                     .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok());
-                if event_time.is_some_and(|time| time >= after) {
-                    return event["payload"]["message"].as_str().map(str::to_owned);
+                if event_time.is_none_or(|time| time < after) {
+                    continue;
+                }
+                let payload = &event["payload"];
+                match payload["type"].as_str() {
+                    Some("user_message") => return payload["message"].as_str().map(str::to_owned),
+                    Some("item_completed") if payload["item"]["type"] == "UserMessage" => {
+                        // The first user prompt decides. A mixed prompt with an attachment
+                        // cannot confirm a draft, even when its text part reads "done".
+                        let [input] = payload["item"]["content"].as_array()?.as_slice() else {
+                            return None;
+                        };
+                        if input["type"] != "text" {
+                            return None;
+                        }
+                        return input["text"].as_str().map(str::to_owned);
+                    }
+                    _ => continue,
                 }
             }
         }
