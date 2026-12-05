@@ -832,9 +832,11 @@ pub(crate) async fn next_codex_user_input(
             let mut reader = tokio::io::BufReader::new(file);
             let end = reader.seek(std::io::SeekFrom::End(0)).await.ok()?;
             reader.seek(std::io::SeekFrom::Start(end.saturating_sub(1024 * 1024))).await.ok()?;
-            let mut lines = reader.lines();
-            while let Some(line) = lines.next_line().await.ok()? {
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            // The byte window can start inside a UTF-8 character. Discard an invalid
+            // record individually so subsequent complete user messages are still read.
+            let mut lines = reader.split(b'\n');
+            while let Some(line) = lines.next_segment().await.ok()? {
+                let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else { continue };
                 if event["type"] != "event_msg" {
                     continue;
                 }
