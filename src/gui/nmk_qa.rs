@@ -1,4 +1,4 @@
-//! The local subset of the my_ci Catalog and Result contracts.
+//! Read the project Makefile’s catalog and evaluate its per-case results.
 
 use super::nmk_spec::Case;
 use anyhow::{Context, Result, bail};
@@ -37,7 +37,7 @@ pub(crate) struct Suite {
     /// Claims that must be held while the Suite runs.
     #[serde(default)]
     pub resource_claims: Vec<ResourceClaim>,
-    /// Remote execution targets, which require my_ci.
+    /// Remote execution targets declared by the Makefile.
     #[serde(default)]
     pub ssh_targets: Vec<String>,
     /// Number of rounds eligible for acceptance.

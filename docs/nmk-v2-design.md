@@ -312,7 +312,7 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 | `qa-prepare`（Catalog 声明 `campaign_prepare: true` 时） | `QA_CAMPAIGN_ID`（= 本次运行 ID） | 每次运行前调用一次 |
 | `qa-run` | `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`QA_PROFILE=0`、`QA_BUNDLE_DIR`（有 bundle 时）、`BUILD_ERROR_FILE`；另加 `CARGO_TARGET_DIR`（运行目录的缓存） | 阻塞跑完一个 Suite，把 Archive 发布到 `$QA_OUTPUT_DIR/archive/<suite>/<run-id>/`（`manifest.json`、`result.json`、`report.json`） |
 
-- **不注入的**：`QA_ENDPOINT`、`DEPLOY_IP`、`ARCH`、`QA_CLI_*`、`QA_SKIP_RUNTIME_BUILD`。`QA_ENDPOINT` 为空就表示本机运行：Makefile 直接启动项目的 QA 二进制，不包 `my-ci-qa exec`。这是同一个 Makefile 同时服务 gsdv 和 my_ci 的唯一分支点。
+- **不注入的**：`QA_ENDPOINT`、`DEPLOY_IP`、`ARCH`、`QA_CLI_*`、`QA_SKIP_RUNTIME_BUILD`。具体执行命令由项目 Makefile 决定。
 - **不调用的**：`dev-deploy`（本机运行，需要的构建由 `qa-run` 自己完成）。
 - **只运行** `mode` 为 `controlled` 的 Suite；`target-local` 和声明了 `ssh_targets` 的 Suite 在 gsdv 里不可用，对应 case 判为 `missing` 并说明原因。
 - **规则沿用 my_ci**：`.PHONY` 包含入口；协议输入缺失时退出 2；`@` 防止回显污染 stdout；不吞 runner 的退出码；有 bundle 时只读 `QA_BUNDLE_DIR`（gsdv 在 catalog 之后把 bundle 目录设为只读）。

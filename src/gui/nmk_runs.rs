@@ -1,4 +1,4 @@
-//! Run the project's my_ci Makefile targets from a committed candidate.
+//! Run the project Makefile’s Suite targets from a committed candidate.
 
 use super::{nmk_git, nmk_procs, nmk_qa, nmk_run_slots, nmk_spec};
 use anyhow::{Context, Result, bail};
