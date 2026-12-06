@@ -1,0 +1,275 @@
+//! NMK workspace processes, scheduler and background event dispatch.
+use crate::agent::{AgentKind, AgentLaunchConfig};
+use crate::data::{self, NetworkSettings, ThemeMode, WorkspaceViewData};
+use crate::workspace::palette::{self as theme, Color32};
+use crate::workspace::terminal_host::*;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+mod audit;
+mod dispatch;
+mod draft;
+mod guard;
+mod lane;
+mod mailbox;
+mod migrate;
+mod nodes;
+mod profile;
+mod queue;
+mod result;
+mod spec;
+mod worktree;
+pub use nodes::WorkspaceNodes;
+
+/// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
+pub enum RuntimeEvent {
+    /// Change mode for the workspace that produced the rail click.
+    Mode(PathBuf, bool),
+    /// Environment check completed for one workspace entry request. Example: Git 2.39 -> show a message.
+    ModeChecked(PathBuf, u128, Result<(), String>),
+    /// Apply the agent context menu to its originating workspace and node, e.g. restart k1.
+    AgentAction(PathBuf, String, crate::nmk_model::NmkAgentAction),
+    /// Save the workspace's NMK defaults and restart its live sessions if needed.
+    WorkspaceModels(PathBuf, crate::nmk_model::NmkWorkspaceModels),
+    /// Directory lookup result tagged with the field and its edit generation.
+    AgentDirectoryValidated(PathBuf, String, bool, u64, Result<PathBuf, String>),
+    /// Local listener is accepting agent requests, e.g. a restored workspace can start its managers.
+    SocketReady,
+    /// Apply a relationship graph click to its workspace.
+    Canvas(PathBuf, crate::nmk_canvas::NmkCanvasAction),
+    /// Detach the visible terminal without stopping its provider, e.g. F7 on k1.
+    Close(PathBuf, String, AgentKind),
+    /// A real interactive PTY finished opening for this generation.
+    TerminalSpawned(PathBuf, String, u128, Result<WorkspaceTerminalHost, String>),
+    /// A legacy Codex session's provider read from its rollout before launch:
+    /// (workspace, node, generation, session provider, configured provider).
+    SessionProvider(PathBuf, String, u128, String, String),
+    /// Coalesced output or exit signal from the node's alacritty runtime.
+    TerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
+    /// One routed peer message failed for this live provider.
+    TerminalError(PathBuf, String, u128, String),
+    /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
+    Flush(PathBuf, String),
+    /// Provider confirmed or refused a digest for this agent generation.
+    Delivered(
+        PathBuf,
+        String,
+        u128,
+        Vec<crate::nmk_mailbox::MailEntry>,
+        Result<(), String>,
+    ),
+    /// Background probe: free disk per workspace.
+    Tick(crate::nmk_guard::TickReport),
+    /// A worker's private worktree is ready (or the workspace is not a git repo).
+    WorktreeReady(PathBuf, String, worktree::WorktreeReady),
+    /// One lane job (landing or trial rebuild) finished.
+    Merged(PathBuf, lane::LaneJob, lane::LaneDone),
+    /// The git check of a workspace (and its one-time migration) finished.
+    GitChecked(PathBuf, Box<migrate::GitChecked>),
+    /// Background cleanup of legacy Git data after persisting the migrated ledger.
+    MigrationCleaned(PathBuf, Result<(), String>),
+    /// The periodic look at the shared checkout's branch, head and uncommitted paths.
+    TrunkProbed(PathBuf, migrate::TrunkProbe),
+    /// The git check of a K's branch for `result` finished; the caller is answered now.
+    ResultChecked(Box<result::ResultCheck>),
+    /// Finished reading the step requirements for a development submission.
+    SubmitChecked(Box<spec::SubmitChecked>),
+    /// A K self-check finished off the UI thread.
+    SuiteProbe(PathBuf, String, String, u64, String),
+    /// First provider user message after a local N submission.
+    DraftPrompt(
+        PathBuf,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        String,
+    ),
+    /// The user clicked the discard control for a pending draft.
+    DiscardDraft(PathBuf, String, u64),
+    /// Shared checkout audit of one N turn completed.
+    Audited(PathBuf, String, crate::nmk_audit::Findings),
+    /// A K portrait finished in the background (change, who asked, time taken, result).
+    Profiled(
+        PathBuf,
+        String,
+        profile::ProfileFor,
+        Duration,
+        profile::ProfileDone,
+    ),
+    /// Startup work of a workspace progressed (None: it is over).
+    Startup(PathBuf, Option<crate::nmk_startup::StartupTask>),
+    /// Apply a workspace agent command in the drain and return the result to its Unix caller.
+    Request(
+        crate::nmk_socket::Request,
+        tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+    ),
+}
+
+/// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
+pub enum Presentation {
+    /// Entry check failed for this workspace.
+    EntryError(PathBuf, String),
+    /// Open the model settings for the active workspace.
+    Models(PathBuf),
+    /// Refresh the workflow of the addressed workspace.
+    Refresh(PathBuf),
+    /// Resume managers if the workspace is visible and optionally restore its previously open N.
+    Resume(PathBuf, Option<String>),
+    /// Show a transient notification.
+    Toast(String, Color32),
+    /// Invalidate the current frame.
+    Repaint,
+}
+
+/// Publishes events directly to the owning application's single event queue.
+pub type EventSink = Arc<dyn Fn(RuntimeEvent) -> bool + Send + Sync>;
+
+/// Process and ledger state for all open workspaces.
+pub struct WorkspaceRuntime {
+    /// Workspace records in tab order.
+    pub workspaces: Vec<WorkspaceViewData>,
+    /// Live nodes, keyed by workspace path.
+    pub nmk_views: BTreeMap<PathBuf, WorkspaceNodes>,
+    /// Whether the agent command socket is accepting connections.
+    pub nmk_socket_ready: bool,
+    /// First unsaved workspace change.
+    pub workspace_store_dirty_at: Option<Instant>,
+    /// Pauses delivery after a failed store write.
+    pub workspace_store_paused: tokio::sync::watch::Sender<bool>,
+    /// Current network preferences for agent launches.
+    pub network_settings: NetworkSettings,
+    /// Current UI theme passed to child terminals.
+    pub theme_mode: ThemeMode,
+    /// Current agent launch settings, including provider defaults.
+    pub agent_launch: AgentLaunchConfig,
+    /// Runtime for asynchronous launches and background work.
+    pub background_runtime: Arc<tokio::runtime::Runtime>,
+    /// Frontend wake installed when a terminal surface attaches.
+    pub terminal_wake: Option<TerminalWake>,
+    /// Background job completions go to the application's event queue.
+    app_event_tx: EventSink,
+    /// Frontend owns native dialogs, rendering and navigation.
+    present: Arc<dyn Fn(Presentation) + Send + Sync>,
+    /// Updates the set of workspaces checked for available disk space.
+    nmk_tick_watch: tokio::sync::watch::Sender<crate::nmk_guard::TickWatch>,
+    /// Holds the system awake while an agent is busy.
+    nmk_awake: tokio::sync::watch::Sender<bool>,
+}
+impl WorkspaceRuntime {
+    /// Bind workspaces and agent jobs to the frontend's existing event queue at startup.
+    pub fn new(
+        workspaces: Vec<WorkspaceViewData>,
+        agent_launch: AgentLaunchConfig,
+        theme_mode: ThemeMode,
+        background_runtime: Arc<tokio::runtime::Runtime>,
+        app_event_tx: EventSink,
+        present: Arc<dyn Fn(Presentation) + Send + Sync>,
+    ) -> Self {
+        Self {
+            workspaces,
+            agent_launch,
+            theme_mode,
+            background_runtime,
+            app_event_tx,
+            present,
+            nmk_views: Default::default(),
+            nmk_socket_ready: false,
+            workspace_store_dirty_at: None,
+            workspace_store_paused: tokio::sync::watch::channel(false).0,
+            network_settings: crate::data::load_network_settings(),
+            terminal_wake: None,
+            nmk_tick_watch: tokio::sync::watch::channel(Default::default()).0,
+            nmk_awake: tokio::sync::watch::channel(false).0,
+        }
+    }
+    /// Schedule a store snapshot after a ledger change.
+    pub fn mark_workspace_store_dirty(&mut self) {
+        self.workspace_store_dirty_at
+            .get_or_insert_with(Instant::now);
+    }
+    /// Invalidate the owning view after a workspace change.
+    fn mark_render_dirty(&self) {
+        (self.present)(Presentation::Repaint);
+    }
+    /// Report a process or workflow result to the owning view.
+    fn push_toast(&self, message: impl Into<String>, color: Color32) {
+        (self.present)(Presentation::Toast(message.into(), color));
+    }
+    /// Apply an event from the application's drain. The active index and visibility come from its current route.
+    pub fn handle(&mut self, event: RuntimeEvent, active: usize, visible: bool) {
+        match event {
+            RuntimeEvent::ModeChecked(path, generation, result) => {
+                self.finish_nmk_entry(&path, generation, result)
+            }
+            RuntimeEvent::Mode(path, enabled) => self.set_nmk_mode(&path, enabled),
+            RuntimeEvent::AgentAction(path, id, action) => {
+                self.apply_nmk_agent_action(&path, &id, action);
+            }
+            RuntimeEvent::WorkspaceModels(path, models) => {
+                self.apply_nmk_workspace_models(&path, models);
+            }
+            RuntimeEvent::AgentDirectoryValidated(path, id, helix, generation, result) => {
+                self.nmk_directory_validated(&path, &id, helix, generation, result);
+            }
+            RuntimeEvent::SocketReady => {
+                self.nmk_socket_ready = true;
+                self.start_nmk_guards();
+                if visible {
+                    self.resume_nmk_workspace(active);
+                }
+            }
+            RuntimeEvent::Canvas(path, action) => self.nmk_canvas_action(&path, action),
+            RuntimeEvent::Close(path, id, kind) => self.nmk_close(&path, &id, kind),
+            RuntimeEvent::TerminalSpawned(path, id, generation, result) => {
+                self.nmk_terminal_spawned(&path, &id, generation, result)
+            }
+            RuntimeEvent::SessionProvider(path, id, generation, found, configured) => {
+                self.nmk_session_provider(&path, &id, generation, &found, &configured)
+            }
+            RuntimeEvent::TerminalEvent(path, id, generation, event) => {
+                if event.kind == TerminalRuntimeEventKind::StateChanged {
+                    self.nmk_terminal_changed(&path, &id, generation);
+                }
+            }
+            RuntimeEvent::TerminalError(path, id, generation, error) => {
+                self.nmk_terminal_error(&path, &id, generation, error)
+            }
+            RuntimeEvent::Flush(path, agent) => self.nmk_flush(&path, &agent),
+            RuntimeEvent::Delivered(path, agent, generation, entries, result) => {
+                self.nmk_delivered(&path, &agent, generation, entries, result)
+            }
+            RuntimeEvent::Tick(report) => self.nmk_tick(report),
+            RuntimeEvent::WorktreeReady(path, worker, result) => {
+                self.nmk_worktree_ready(&path, &worker, result)
+            }
+            RuntimeEvent::Merged(path, job, result) => self.nmk_merged(&path, job, result),
+            RuntimeEvent::GitChecked(path, checked) => self.nmk_git_checked(&path, *checked),
+            RuntimeEvent::MigrationCleaned(path, outcome) => {
+                self.nmk_migration_cleaned(&path, outcome)
+            }
+            RuntimeEvent::TrunkProbed(path, probe) => self.nmk_trunk_probed(&path, probe),
+            RuntimeEvent::ResultChecked(check) => self.nmk_result_checked(*check),
+            RuntimeEvent::SubmitChecked(check) => self.nmk_submit_checked(*check),
+            RuntimeEvent::Audited(path, actor, findings) => {
+                self.nmk_audited(&path, &actor, findings)
+            }
+            RuntimeEvent::DiscardDraft(path, actor, id) => {
+                self.nmk_discard_clicked(&path, &actor, id)
+            }
+            RuntimeEvent::DraftPrompt(path, actor, time, prompt) => {
+                self.nmk_confirm_drafts(&path, &actor, time, &prompt)
+            }
+            RuntimeEvent::SuiteProbe(path, actor, change, plan, result) => {
+                self.nmk_suite_probe_finished(&path, &actor, &change, plan, result);
+            }
+            RuntimeEvent::Profiled(path, change, purpose, took, result) => {
+                self.nmk_profiled(&path, &change, purpose, took, result)
+            }
+            RuntimeEvent::Startup(path, task) => self.nmk_startup_progress(&path, task),
+            RuntimeEvent::Request(request, reply) => {
+                self.reply_to_nmk_request(request, reply);
+            }
+        }
+    }
+}

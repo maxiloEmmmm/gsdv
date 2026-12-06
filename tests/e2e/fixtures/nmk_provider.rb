@@ -80,7 +80,7 @@ else
 end
 abort error unless status.success?
 # Launch facts the protocol E2E checks, all strings (other scripts pass this file as an env):
-# argv as JSON (provider flags), TMPDIR, process marker, build cache.
+# argv as JSON (provider flags), TMPDIR, process marker, inherited build environment.
 facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'CARGO_TARGET_DIR').merge('cwd' => Dir.pwd, 'argv' => ARGV.to_json)
 File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.merge(facts).to_json) }
 File.rename(prefix + '.json.new', prefix + '.json')

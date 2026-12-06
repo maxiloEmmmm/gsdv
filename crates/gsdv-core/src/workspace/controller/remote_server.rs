@@ -1,0 +1,379 @@
+use super::*;
+/// Shared remote server operations for a workspace event loop.
+pub trait RemoteServerActions: WorkspaceHost {
+    /// Restarts the embedded remote server listener from current runtime settings.
+    fn restart_remote_server(&mut self, ctx: &Self::Context, announce_stopped: bool) {
+        self.remote_server_generation = self.remote_server_generation.wrapping_add(1);
+        let generation = self.remote_server_generation;
+        let settings = self.runtime_settings.remote_server_settings();
+        let stopped_task = self.remote_server_task.take();
+        let had_task = stopped_task.is_some();
+        if let Some(task) = stopped_task {
+            task.abort();
+        }
+        if !settings.enabled {
+            if announce_stopped && had_task {
+                self.push_toast(
+                    i18n::text(self.app_language, "Remote server stopped"),
+                    theme::warning(),
+                );
+            }
+            return;
+        }
+        self.remote_server_task = Some(spawn_remote_server_listener(
+            Arc::clone(&self.workspace.background_runtime),
+            RemoteSender(Arc::new({
+                let tx = self.events.clone();
+                let wake = self.wake(ctx);
+                move |event| {
+                    let event = match event {
+                        RemoteEvent::ServerStarted {
+                            generation,
+                            address,
+                        } => AppEvent::RemoteServerStarted {
+                            generation,
+                            address,
+                        },
+                        RemoteEvent::ServerFailed { generation, error } => {
+                            AppEvent::RemoteServerFailed { generation, error }
+                        }
+                        RemoteEvent::ApiRequest(request) => AppEvent::RemoteApiRequest(request),
+                        RemoteEvent::AgentOutputClosed { target, session_id } => {
+                            AppEvent::RemoteAgentOutputClosed { target, session_id }
+                        }
+                    };
+                    tx.send(event).map_err(|_| ())?;
+                    wake.request_repaint();
+                    Ok(())
+                }
+            })),
+            self.remote_clipboard(ctx),
+            generation,
+            settings,
+        ));
+    }
+    /// Applies a remote server listener success event to visible UI state.
+    fn apply_remote_server_started(&mut self, generation: u64, address: String) {
+        if generation != self.remote_server_generation {
+            return;
+        }
+        self.push_toast(
+            i18n::text_with_arg(
+                self.app_language,
+                "Remote server listening on {address}",
+                "{address}",
+                address,
+            ),
+            theme::success(),
+        );
+    }
+    /// Applies a remote server listener failure event to visible UI state.
+    fn apply_remote_server_failed(&mut self, generation: u64, error: String) {
+        if generation != self.remote_server_generation {
+            return;
+        }
+        self.remote_server_task = None;
+        self.push_toast(
+            i18n::text_with_arg(
+                self.app_language,
+                "Remote server failed: {error}",
+                "{error}",
+                error,
+            ),
+            theme::danger(),
+        );
+    }
+    /// 处理 remote HTTP API 通过 AppEvent 投递的请求。
+    fn handle_remote_api_envelope(&mut self, ctx: &Self::Context, envelope: RemoteApiEnvelope) {
+        let result = self.handle_remote_api_request(ctx, envelope.request);
+        let _ = envelope.reply.send(result);
+    }
+    /// 在 GUI 主线程处理一个 remote API 请求。
+    fn handle_remote_api_request(
+        &mut self,
+        ctx: &Self::Context,
+        request: RemoteApiRequest,
+    ) -> RemoteApiResult {
+        match request {
+            RemoteApiRequest::Workspace => {
+                RemoteApiResult::Ok(RemoteApiPayload::Workspace(self.web_workspace_response()))
+            }
+            RemoteApiRequest::SpotlightRankMode(input) => {
+                self.set_spotlight_rank_mode(input.enabled);
+                RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+            }
+            RemoteApiRequest::AgentInput(input) => self.handle_remote_agent_input(ctx, input),
+            RemoteApiRequest::AgentEsc(target) => {
+                self.handle_remote_agent_bytes(ctx, target, &[0x03], false)
+            }
+            RemoteApiRequest::AgentImage(input) => self.handle_remote_agent_image(ctx, input),
+            RemoteApiRequest::AgentOutputSubscribe(target) => {
+                self.handle_remote_agent_output_subscribe(ctx, target)
+            }
+            RemoteApiRequest::AgentSessionSubscribe(target) => {
+                self.handle_remote_agent_session_subscribe(ctx, target)
+            }
+            RemoteApiRequest::AgentResize(input) => self.handle_remote_agent_resize(ctx, input),
+            RemoteApiRequest::AgentScroll(input) => self.handle_remote_agent_scroll(input),
+            RemoteApiRequest::AgentKey(input) => self.handle_remote_agent_key(input),
+        }
+    }
+    /// 构造 Remote Web 的 workspace 元数据响应。
+    fn web_workspace_response(&self) -> WebWorkspaceResponse {
+        WebWorkspaceResponse {
+            spotlight_rank_mode: self.spotlight_rank_mode,
+            workspaces: self
+                .workspace
+                .workspaces
+                .iter()
+                .enumerate()
+                .map(|(workspace_index, workspace)| {
+                    web_workspace_from_view_data(
+                        workspace,
+                        self.terminal_hosts.get(workspace_index),
+                        &self.spotlight_agents,
+                        &self.spotlight_stopped_order,
+                    )
+                })
+                .collect(),
+        }
+    }
+    /// 处理 remote agent 文本输入。
+    fn handle_remote_agent_input(
+        &mut self,
+        ctx: &Self::Context,
+        input: RemoteAgentInput,
+    ) -> RemoteApiResult {
+        if input.text.trim().is_empty() {
+            return RemoteApiResult::Err(remote_bad_request(
+                "invalid_request",
+                "text must not be empty",
+            ));
+        }
+        let target = RemoteAgentTarget {
+            workspace_id: input.workspace_id,
+            row_index: input.row_index,
+            col_index: input.col_index,
+            agent_id: input.agent_id,
+        };
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
+                return RemoteApiResult::Err(remote_agent_starting());
+            }
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        if !host.ready_for_remote_input() {
+            return RemoteApiResult::Err(remote_agent_starting());
+        }
+        if let Err(error) = host.submit_remote_text(&input.text) {
+            return RemoteApiResult::Err(remote_internal_error(&error));
+        }
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+    }
+    /// 处理 remote agent 原始控制字节输入。
+    fn handle_remote_agent_bytes(
+        &mut self,
+        ctx: &Self::Context,
+        target: RemoteAgentTarget,
+        bytes: &[u8],
+        submit: bool,
+    ) -> RemoteApiResult {
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
+                return RemoteApiResult::Err(remote_agent_starting());
+            }
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        if !bytes.is_empty() {
+            host.write_bytes(bytes);
+        }
+        if submit {
+            host.submit_current_input();
+        }
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+    }
+    /// 处理 remote agent 输出订阅请求。
+    fn handle_remote_agent_output_subscribe(
+        &mut self,
+        ctx: &Self::Context,
+        target: RemoteAgentTarget,
+    ) -> RemoteApiResult {
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
+                return RemoteApiResult::Err(remote_agent_starting());
+            }
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        let Some(remote_session) = host.begin_remote_output_session() else {
+            return RemoteApiResult::Err(remote_agent_already_connected());
+        };
+        let source = host.remote_output_source();
+        let (snapshot, state) = source.snapshot();
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(Box::new(
+            RemoteAgentOutputSubscription {
+                session_id: remote_session.session_id,
+                disconnect_rx: remote_session.disconnect_rx,
+                source,
+                snapshot,
+                state,
+            },
+        )))
+    }
+    /// Creates a lightweight session-file subscription descriptor for one Agent.
+    ///
+    /// Example: Codex Agent -> Agent-change receiver without cloning terminal rows.
+    fn handle_remote_agent_session_subscribe(
+        &mut self,
+        ctx: &Self::Context,
+        target: RemoteAgentTarget,
+    ) -> RemoteApiResult {
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
+                return RemoteApiResult::Err(remote_agent_starting());
+            }
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        RemoteApiResult::Ok(RemoteApiPayload::AgentSessionSubscription(
+            SessionStreamDescriptor {
+                stream_key: format!("{}:{}", target.workspace_id, target.agent_id),
+                source: host.session_source(),
+            },
+        ))
+    }
+    /// 在 AppEvent drain 中处理当前 Web 会话的交互式终端滚轮。
+    /// 例：lines=3 -> 复用桌面终端上滚三行的处理。
+    fn handle_remote_agent_scroll(&mut self, input: RemoteAgentScroll) -> RemoteApiResult {
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        host.scroll_remote(input.session_id, input.lines, input.col.zip(input.row));
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+    }
+    /// Handles one key from the currently owning Web terminal session.
+    ///
+    /// Example: `up` -> current Agent PTY receives CSI A.
+    fn handle_remote_agent_key(&mut self, input: RemoteAgentKey) -> RemoteApiResult {
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        if let Some(session_id) = input.session_id {
+            host.send_remote_key(session_id, input.key);
+        } else {
+            host.send_remote_key_direct(input.key);
+        }
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+    }
+    /// 处理 remote agent terminal resize。
+    fn handle_remote_agent_resize(
+        &mut self,
+        ctx: &Self::Context,
+        input: RemoteAgentResize,
+    ) -> RemoteApiResult {
+        if input.cols == 0
+            || input.rows == 0
+            || input.cols > REMOTE_AGENT_RESIZE_MAX_COLS
+            || input.rows > REMOTE_AGENT_RESIZE_MAX_ROWS
+        {
+            return RemoteApiResult::Err(remote_bad_request(
+                "invalid_terminal_size",
+                "terminal size is outside supported remote bounds",
+            ));
+        }
+
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
+                return RemoteApiResult::Err(remote_agent_starting());
+            }
+            return RemoteApiResult::Err(remote_not_found());
+        };
+        host.resize_remote_grid(input.cols, input.rows);
+        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+    }
+    /// 查找 remote agent 目标对应的 workspace index 和 agent slot。
+    fn remote_agent_slot(&self, target: &RemoteAgentTarget) -> Option<(usize, AgentSlotId)> {
+        if target.workspace_id.trim().is_empty() || target.agent_id.trim().is_empty() {
+            return None;
+        }
+        self.workspace
+            .workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(workspace_index, workspace)| {
+                let workspace_id = data::workspace_store_key(&workspace.path);
+                if workspace_id != target.workspace_id {
+                    return None;
+                }
+                let column = workspace
+                    .agent_rows
+                    .get(target.row_index)?
+                    .columns
+                    .get(target.col_index)?;
+                remote_column_agent_slot(workspace, column, &target.agent_id)
+                    .map(|slot| (workspace_index, slot))
+            })
+    }
+    /// 返回指定 Agent slot 已就绪的 terminal host。
+    fn remote_agent_host_mut(
+        &mut self,
+        workspace_index: usize,
+        slot_id: &AgentSlotId,
+    ) -> Option<&mut WorkspaceTerminalHost> {
+        self.terminal_hosts
+            .get_mut(workspace_index)?
+            .agents
+            .get_mut(slot_id)?
+            .host
+            .as_mut()
+    }
+    /// 判断 remote 请求目标 agent 是否正在后台创建 terminal host。
+    fn remote_agent_spawn_pending(&self, workspace_index: usize, slot_id: &AgentSlotId) -> bool {
+        self.pending_terminal_spawns.contains(&TerminalSpawnKey {
+            index: workspace_index,
+            workspace_path: self
+                .workspace
+                .workspaces
+                .get(workspace_index)
+                .map(|workspace| workspace.path.clone())
+                .unwrap_or_default(),
+            kind: TerminalSurfaceKind::Agent,
+            agent_slot: slot_id.clone(),
+        })
+    }
+    /// 清理 remote WebSocket 退出后的 Agent terminal 占用状态。
+    fn apply_remote_agent_output_closed(&mut self, target: RemoteAgentTarget, session_id: u64) {
+        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
+            return;
+        };
+        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+            return;
+        };
+        host.finish_remote_output_session(session_id);
+    }
+}
+impl<H: WorkspaceHost> RemoteServerActions for H {}

@@ -3,7 +3,7 @@
 # (no desktop window): restart summary, digests, await, deterministic routing, K<->K CC,
 # worktree cap, repeat breaker, process cleanup, user pause and the disk guard, halt keeping
 # its caller until the turn ends, every resume restarting open work, the offline N catch-up
-# digest, session providers, Cargo cache seeding, and holding a K's worktree until a verdict.
+# digest, session providers, project-owned build settings, and holding a K's worktree until a verdict.
 # Each change has a branch. Delivery runs its Suite gate before joining the trial worktree.
 # A confirmed acceptance squashes that branch into trunk. Returns remove only their own
 # delivery. Overlaps with a pending delivery wait, while conflicts with trunk go back to K.
@@ -290,6 +290,7 @@ def round7(tmp, binary)
     require 'json'
     require 'fileutils'
     feature = 'aaaaaa/k3f9'
+    abort 'QA injected a Cargo directory' if ENV.key?('CARGO_TARGET_DIR')
     evidence = ENV.fetch('QA_OUTPUT_DIR')
     lease = File.join(File.dirname(File.dirname(File.dirname(evidence))), 'fixture-desktop-lease')
     case ARGV.fetch(0)
@@ -432,6 +433,7 @@ def round7(tmp, binary)
   abort "a refused dispatch created a K: #{registry['workers']}" unless registry.fetch('workers', {}).empty?
   worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0', '--new').fetch('worker_id')
   k = identity(worker)
+  abort 'K injected a Cargo directory' if k.key?('CARGO_TARGET_DIR')
   received(worker, 'Implement the shortcuts')
   worktree = registry.dig('worktrees', worker, 'path')
   abort 'the worktree did not check out the change branch' unless git(worktree, 'branch', '--show-current').strip == "nmk/#{change}"
@@ -739,6 +741,7 @@ begin
     require 'fileutils'
     feature = 'aaaaaa/k3f9'
     suite = 'keyboard'
+    abort 'QA lost the project build environment' unless ENV['CARGO_TARGET_DIR'] == 'project-defined'
     if ARGV.first == 'catalog'
       puts JSON.generate(schema_version: 1, project: 'nmk-broad-fixture', suites: [
         {name: suite, kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
@@ -767,26 +770,10 @@ begin
     '.gitattributes' => "* text=auto\neol.cfg text eol=crlf\n",
   }
   @exact.each { |name, bytes| File.binwrite(File.join(@workspace, name), bytes) }
-  # Shared build output that a new K's cache is cloned from (debug/ only, never doc/).
+  # An ignored project output stays in the shared checkout.
   File.write(@workspace + '/.gitignore', "target/\n")
-  FileUtils.mkdir_p([@workspace + '/target/debug/deps', @workspace + '/target/doc'])
-  File.write(@workspace + '/target/debug/deps/libwarm.rlib', 'warm')
-  File.write(@workspace + '/target/doc/index.html', 'doc')
-  # Cargo's own tag is seeded; what Ks left in target/ (evidence, a nested CARGO_TARGET_DIR) is not.
-  File.write(@workspace + '/target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55')
-  FileUtils.mkdir_p([@workspace + '/target/c17-evidence.abc', @workspace + '/target/c47-k12-cargo/debug/.fingerprint'])
-  File.write(@workspace + '/target/c17-evidence.abc/shot.png', 'png')
-  File.write(@workspace + '/target/c47-k12-cargo/CACHEDIR.TAG', 'tag')
-  @warm_mtime = Time.at(1_700_000_000)
-  File.utime(@warm_mtime, @warm_mtime, @workspace + '/target/debug/deps/libwarm.rlib')
-  # A <triple>/<profile> tree is seeded too; an unreadable folder costs only itself.
-  FileUtils.mkdir_p(@workspace + '/target/x86_64-apple-ios/debug/deps')
-  File.write(@workspace + '/target/x86_64-apple-ios/debug/deps/libios.rlib', 'ios')
-  File.utime(@warm_mtime, @warm_mtime, @workspace + '/target/x86_64-apple-ios/debug/deps/libios.rlib')
-  @locked = @workspace + '/target/debug/locked'
-  FileUtils.mkdir_p(@locked)
-  File.write(@locked + '/secret', 'x')
-  File.chmod(0o000, @locked)
+  FileUtils.mkdir_p(@workspace + '/target/debug')
+  File.write(@workspace + '/target/debug/project-output', 'local')
   git(@workspace, 'init', '-q')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
@@ -810,7 +797,7 @@ begin
               results: {k1: 'old'}, merges: {k1: {merged: {files: ['legacy.txt']}}},
               reviews: [{round: 1, summary: 'done', results: {}, status: 'accepted'}]}
   # The ledger also carries the removed desktop queue (`resources`); loading ignores it.
-  nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy'}},
+  nmk = {enabled: false, managers: {m1: 'M1'}, workers: {k1: {manager: 'm1', label: 'Legacy', active: {change: 'c1', seq: 0}}},
          changes: {c0: accepted,
                    c1: {source_n: leaf, manager: 'm1', kind: 'development', text: 'Legacy work',
                         workers: ['k1'], instructions: {k1: 'Finish the legacy work'}, results: {}}},
@@ -829,7 +816,7 @@ begin
   File.write(@free, '100000')
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1000', "GSDV_NMK_FAKE_FREE_FILE=#{@free}",
+         'CARGO_TARGET_DIR=project-defined', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1000', "GSDV_NMK_FAKE_FREE_FILE=#{@free}",
          'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3', 'GSDV_NMK_EVICT_IDLE_SECS=1',
          "GSDV_NMK_STARTUP_HOLD_FILE=#{tmp}/startup-hold"]
   @hold = File.join(tmp, 'startup-hold')
@@ -933,19 +920,9 @@ begin
   k2 = identity('k2')
   tree = until_true('k2 worktree not saved') { registry.dig('worktrees', 'k2', 'path') }
   abort "k2 did not start in its worktree: #{k2['cwd']} vs #{tree}" unless tree && k2.fetch('cwd') == tree
-  # The cache is seeded before k2 starts: debug/ cloned with its mtime, doc/ left out.
-  build = File.join(File.dirname(File.dirname(tree)), 'build', 'k2')
-  warm = File.join(build, 'debug', 'deps', 'libwarm.rlib')
-  abort "k2 build cache not seeded: #{build}" unless File.file?(warm) && File.mtime(warm) == @warm_mtime
-  abort 'doc/ was cloned into the build cache' if File.exist?(File.join(build, 'doc'))
-  ios = File.join(build, 'x86_64-apple-ios', 'debug', 'deps', 'libios.rlib')
-  abort "triple tree not seeded: #{ios}" unless File.file?(ios) && File.mtime(ios) == @warm_mtime
-  abort 'unreadable folder was not skipped' if File.exist?(File.join(build, 'debug', 'locked', 'secret'))
-  abort 'CACHEDIR.TAG not seeded' unless File.file?(File.join(build, 'CACHEDIR.TAG'))
-  %w[c17-evidence.abc c47-k12-cargo].each { |junk| abort "#{junk} was cloned into the build cache" if File.exist?(File.join(build, junk)) }
+  abort 'K lost the project build environment' unless k2['CARGO_TARGET_DIR'] == 'project-defined'
+  abort 'NMK created a worker build directory' if File.exist?(File.join(@nmk_dir, 'build', 'k2'))
   until_true('k2 session provider not recorded') { registry.dig('session_providers', 'k2', 'codex') == 'fixtureprov' }
-  # The cold part is visible to the K and in M's next digest (CC), not only in a log.
-  received('k2', 'build cache for k2 seeded from target/ without: debug/locked')
   received('k2', 'Implement feature A')
   abort 'await did not register' unless cli(m1, 'await', c2).fetch('awaiting')
   same_bytes!(tree, @workspace, @exact.keys, 'k2 worktree')
@@ -955,8 +932,7 @@ begin
   stage_exact(tree, 'feature.txt', 'win.bat', 'k2.bin')
   git(tree, 'commit', '-qm', 'Feature A')
   cli(k2, 'result', c2, 'Feature A done', '--plan', '0')
-  digest = received('m1', "results #{c2} plan 0")
-  abort "M's digest lacks the cold-cache CC: #{digest}" unless digest.include?('gsdv -> k2: build cache for k2')
+  received('m1', "results #{c2} plan 0")
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
   @integration = registry.dig('integration', 'cwd')
@@ -965,12 +941,12 @@ begin
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
   same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
-  warm = File.join(@integration, 'target', 'debug', 'deps', 'libwarm.rlib')
-  abort 'integration build cache not seeded' unless File.file?(warm) && File.mtime(warm) == @warm_mtime
+  abort 'trial checkout copied ignored output' if File.exist?(File.join(@integration, 'target'))
+  abort 'NMK created a QA build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', 'target-r*')).empty?
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
-  puts 'PASS show limit, await wake, per-K worktree with a seeded build cache, result in the integration worktree only'
+  puts 'PASS show limit, await wake, per-K worktree with project-owned build settings, result in the integration worktree only'
   # NMK_PROTOCOL_ONLY=worktree stops after the worktree cases (restart and batch run first as setup).
   exit if ENV['NMK_PROTOCOL_ONLY'] == 'worktree'
 
@@ -1461,13 +1437,12 @@ e
   bad = events.reject { |row| row['time'].to_s.match?(stamp) && (Time.iso8601(row['time']).to_r * 1000 - row['at']).abs < 1 }
   abort "journal times disagree with at: #{bad.first(2)}" unless bad.empty?
   log = File.join(File.dirname(@store), 'gsdv.log')
-  until_true('warnings missing from gsdv.log') { File.file?(log) && File.read(log).match?(/WARN .*build cache for k2/) }
+  until_true('gsdv.log missing') { File.size?(log) }
   line = File.readlines(log).first
   abort "gsdv.log time is not local with offset: #{line}" unless line.split(' ').first.match?(stamp)
-  puts 'PASS journal has timestamped events; warnings reach gsdv.log'
+  puts 'PASS journal has timestamped events; gsdv.log uses local timestamps'
 ensure
   (@children || []).each { |pid| Process.kill('KILL', pid) rescue nil }
-  File.chmod(0o755, @locked) if @locked && File.exist?(@locked)
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Timeout.timeout(8) do
     begin

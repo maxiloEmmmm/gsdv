@@ -171,7 +171,7 @@
 
 ### 2.10 机械强制不了的
 
-K 为普通细节请求确认（I-09）、K 绕开 `CARGO_TARGET_DIR`（I-11）、halt 判断（I-28）、M 口头让 K 顺手修（2.7）。这几项都没有可以校验的外部状态，保留 skill 说明。运行目录自带热缓存（3.5），可以去掉 I-11 的动机。
+K 为普通细节请求确认（I-09）、halt 判断（I-28）、M 口头让 K 顺手修（2.7）。这几项都没有可以校验的外部状态，保留 skill 说明。
 
 ### 2.11 伪代码
 
@@ -310,7 +310,7 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 |---|---|---|
 | `qa-catalog` | `QA_OUTPUT_DIR`、`QA_PROFILE=0` | stdout 只输出一个 `model.Catalog` JSON，日志走 stderr；不运行 Suite。可在 `$QA_OUTPUT_DIR/bundle/` 固定配置和控制器 |
 | `qa-prepare`（Catalog 声明 `campaign_prepare: true` 时） | `QA_CAMPAIGN_ID`（= 本次运行 ID） | 每次运行前调用一次 |
-| `qa-run` | `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`QA_PROFILE=0`、`QA_BUNDLE_DIR`（有 bundle 时）、`BUILD_ERROR_FILE`；另加 `CARGO_TARGET_DIR`（运行目录的缓存） | 阻塞跑完一个 Suite，把 Archive 发布到 `$QA_OUTPUT_DIR/archive/<suite>/<run-id>/`（`manifest.json`、`result.json`、`report.json`） |
+| `qa-run` | `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`QA_PROFILE=0`、`QA_BUNDLE_DIR`（有 bundle 时）、`BUILD_ERROR_FILE` | 阻塞跑完一个 Suite，把 Archive 发布到 `$QA_OUTPUT_DIR/archive/<suite>/<run-id>/`（`manifest.json`、`result.json`、`report.json`） |
 
 - **不注入的**：`QA_ENDPOINT`、`DEPLOY_IP`、`ARCH`、`QA_CLI_*`、`QA_SKIP_RUNTIME_BUILD`。具体执行命令由项目 Makefile 决定。
 - **不调用的**：`dev-deploy`（本机运行，需要的构建由 `qa-run` 自己完成）。
@@ -357,7 +357,7 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 
 ### 3.5 在哪跑
 
-- **运行目录**（D4）：`<store 目录>/nmk/<ws>/runs/rN`，detached worktree，按提交切换（只改内容变了的文件）。`target/` 首次用现有预热逻辑克隆，之后保留。上限 `GSDV_NMK_RUN_DIRS`。集成目录装着所有待验变更，一个变更失败会被算到别的变更头上，所以门槛不在集成目录跑，集成目录只给用户试用。
+- **运行目录**（D4）：`<store 目录>/nmk/<ws>/runs/rN`，detached worktree，按提交切换（只改内容变了的文件）。构建由项目的 Makefile 负责。上限 `GSDV_NMK_RUN_DIRS`。集成目录装着所有待验变更，一个变更失败会被算到别的变更头上，所以门槛不在集成目录跑，集成目录只给用户试用。
 - **调度**：suite 队列 FIFO；队首的 exclusive claims 与正在运行的冲突时，后面不冲突的可以先跑。
 - **超时**：一次运行的总时限 `GSDV_NMK_RUN_TIMEOUT_SECS`；到时结束进程树（`GSDV_NMK_PROC` 标记），判 `invalid`。
 
@@ -548,7 +548,7 @@ v2 里 K 只看得到提交：用户没提交的东西对 K、门槛、试用树
 | 处理 | 内容 |
 |---|---|
 | 删除 | `nmk_own_work.rs`（strip_foreign、tainted、备份引用）；`nmk_repair.rs`、`app_nmk_repair.rs` 的 CRLF 修复（启动状态行 `startup_progress` 移到 `nmk_startup.rs`）；`nmk_worktree.rs` 的 `snapshot`、`snapshot_indexed`、`work_ref` / `save_work` / `work_head` / `drop_work`、`write_patch`、`merged_base`、`rebase`；`nmk_integration::land`；`LaneJob::Result` 与 `merge_queue`；`GSDV_NMK_WORKTREES=0` 与“没有私有 worktree 的 K 在共享目录工作”的分支；台账 `NmkDelivery.base`、`NmkMergeStatus::Merged` 的旧语义、`trees_byte_exact`；引用 `refs/gsdv-nmk/snapshot`、`refs/gsdv-nmk/work/*`、`refs/gsdv-nmk/backup/*`；事件 `strip_foreign`、`eol_repair` |
-| 保留 | 每 K 一个 worktree、上限与回收、构建缓存预热、`TMPDIR`、K 单活动变更队列、试用树（改用 `merge-tree` 重建）、`nmk_git.rs` 的配置隔离（D15）、两树写工作树（作为 `advance` 的实现） |
+| 保留 | 每 K 一个 worktree、上限与回收、`TMPDIR`、K 单活动变更队列、试用树（改用 `merge-tree` 重建）、`nmk_git.rs` 的配置隔离（D15）、两树写工作树（作为 `advance` 的实现） |
 | 新增 | `nmk_trunk.rs`（`merge_tree`、`squash_commit`、`commit_paths`、`advance`、`status`、`restore_paths`）、`nmk_branch.rs`（`switch`、`check_result`、分支与归档 tag 清理）、`app_nmk_migrate.rs`（一次性迁移）；台账 `trunk`（分支名与上次推进的头）、`land_queue`、`NmkDelivery{branch, head}`；事件 `trunk_advance`、`land_blocked`、`trunk_switched`、`migrated` |
 | 要求 | git ≥ 2.40（`merge-tree --write-tree` 需要 2.38，配置隔离的 `GIT_ATTR_SOURCE` 需要 2.40） |
 
@@ -668,7 +668,7 @@ M 收到 `submit development` 时 digest 里附这张表；`show --workers CHANG
 | 同 step / 同 task | 交付过本 step 的变更及结论；同 task 的其他 step | 台账 |
 | 相关度 | 本 step 的相关文件（同 step、同 task 历史变更改过的文件，加上 step 正文提到的路径）与该 K 最近 10 个变更改过的文件的重合，按目录前两级聚合，例如 `src/telegram/ 14 · tests/e2e/third_party/ 3` | git：合入提交与在途分支的 diff |
 | 在途冲突 | 其他在途变更中改过相关文件的：变更、K、重合路径 | git：`master...nmk/cX` |
-| worktree | 是否存在、落后主干几个提交、构建缓存是否已预热 | 台账、git |
+| worktree | 是否存在、落后主干几个提交 | 台账、git |
 | 上下文余量 | 最近一轮输入 token / 上下文窗口，如 `61% 已用（290k/475k）` | Codex rollout 的 `token_count`（`last_token_usage.input_tokens`、`model_context_window`）；Claude transcript 的 `usage` |
 | case 状态 | 本 step 各 case 在主干 Catalog 里是否已有 Feature | 主干 Catalog 缓存 |
 

@@ -6,7 +6,7 @@
 | --- | --- |
 | `qa-catalog` | 使用 `QA_OUTPUT_DIR` 和 `QA_PROFILE=0`。stdout 输出一个 schema 1 Catalog JSON。 |
 | `qa-prepare` | Catalog 声明 `campaign_prepare: true` 时执行，接收 `QA_CAMPAIGN_ID`。 |
-| `qa-run` | 接收 `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`BUILD_ERROR_FILE`、`CARGO_TARGET_DIR`。Catalog 生成 bundle 时另传 `QA_BUNDLE_DIR`。 |
+| `qa-run` | 接收 `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`BUILD_ERROR_FILE`。Catalog 生成 bundle 时另传 `QA_BUNDLE_DIR`。 |
 
 `qa-run` 在 `$QA_OUTPUT_DIR/archive/$QA_SUITE/$QA_RUN_ID/` 发布 `manifest.json`、`result.json` 和 `report.json`。gsdv 匹配带 `nmk:<step>` 标签的本机 `controlled` Suite，使用 `<step>/<case>` 匹配 Feature。所需 Feature 必须在每次 measured round 通过。Benchmark 的 `nmk-target` 断言必须通过，消息必须包含 step 中约定的目标原文。
 

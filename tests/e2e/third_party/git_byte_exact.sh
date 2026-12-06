@@ -15,7 +15,7 @@ require 'open3'
 
 # The empty tree of a SHA-1 repository; the fixture repo uses the default format.
 EMPTY = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
-# Same overrides as src/gui/nmk_git.rs (CONFIG).
+# Same overrides as crates/gsdv-core/src/nmk_git.rs (CONFIG).
 CONFIG = %w[core.autocrlf=false core.eol=lf core.safecrlf=false core.attributesFile=/dev/null
             core.hooksPath=/dev/null core.fsmonitor=false core.quotePath=false commit.gpgSign=false
             apply.whitespace=nowarn apply.ignoreWhitespace=no merge.renormalize=false merge.ff=true

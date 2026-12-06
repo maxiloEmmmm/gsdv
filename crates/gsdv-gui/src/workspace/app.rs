@@ -1,0 +1,1261 @@
+use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
+type PomodoroState = NativePomodoro;
+use gsdv_core::workspace::controller as shared;
+use shared::AppEvent as WorkspaceEvent;
+use shared::lifecycle::*;
+use shared::{
+    AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
+    ExtraToolsActions, FsActions, FsWatchAppEvent, FsWatchDirtyState, FsWatcherService,
+    LifecycleActions, LocalImageActions, MarkdownOutlinePanelResult, NavigationActions,
+    NotificationsActions, OverlayActions, PanelActions, PomodoroActions, PomodoroClock,
+    PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
+    TerminalUiActions, Toast, WorkflowActions, WorkspaceHost, WorkspaceWatchSpec,
+    WorkspacesActions,
+};
+type AppEventSender = uiloop::Sender<AppEvent>;
+type AppLayer = shared::AppLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
+type ScopedLayer = shared::ScopedLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
+type AppRoute = shared::AppRoute<<GsdvGuiApp as WorkspaceHost>::Page>;
+type DocumentState = shared::DocumentState<<GsdvGuiApp as WorkspaceHost>::Document>;
+use shared::LayerKind;
+#[derive(Default)]
+struct DesktopDocument {
+    editor: egui_kit::components::markdown_editor::MarkdownEditorState,
+    markdown_preview_blocks: Vec<markdown_preview::MarkdownBlock>,
+    markdown_preview_metrics: Option<markdown_preview::MarkdownRenderMetrics>,
+    markdown_charts: markdown_chart::MarkdownCharts,
+}
+use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
+use crate::workspace::data::{
+    self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
+    RemoteServerSettings, RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
+};
+use crate::workspace::hook;
+use crate::workspace::i18n;
+use crate::workspace::local_image;
+use crate::workspace::markdown_chart;
+use crate::workspace::markdown_diagram;
+use crate::workspace::markdown_preview;
+#[cfg(test)]
+use crate::workspace::outline::tree_row_content_width_from_label_width;
+use crate::workspace::outline::{
+    OutlineAction, TreeRowMarker, collapse_outline_to_first_level, compact_tree_row,
+    outline_path_is_global, recent_markdown_outline_dialog_content, recent_markdown_outline_nodes,
+    render_favorite_outline_node, render_outline_node, toggle_path_in_set,
+};
+use crate::workspace::repaint_gate;
+use crate::workspace::session_stream::{
+    SessionStreamDescriptor, SessionStreamHub, SessionStreamMessage,
+};
+use crate::workspace::terminal_host::{
+    AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, TerminalFileLineClick,
+    TerminalHost, TerminalInputShortcutScope, TerminalOutputClick, TerminalRemoteKey,
+    TerminalRemoteOutputSource, TerminalRemoteOutputState, TerminalRemoteSnapshot,
+    TerminalRemoteUpdate, TerminalRuntimeEvent, TerminalRuntimeEventKind, TerminalRuntimeEventSink,
+    TerminalSessionMetadata, TerminalSessionSource, TerminalSurfaceKind, TerminalWorkspaceMetadata,
+    agent_input_bytes_from_events_with_kitty_protocol, classify_terminal_output_path_click,
+    classify_tui_terminal_output_path_click, terminal_agent_input_submit_bytes,
+};
+use crate::workspace::theme;
+use crate::workspace::workflow::{
+    WorkflowAgentBinding, WorkflowMutationRequest, WorkflowProjectNode, WorkflowSaveRequest,
+    WorkflowSaveSuccess, WorkflowSelectionTarget, WorkflowStepEditor, WorkflowStepNode,
+    WorkflowTaskEditor, WorkflowTaskNode, WorkflowTree, path_is_workflow_spec_path,
+    workflow_project_state_key, workflow_project_state_key_from_path, workflow_projects,
+    workflow_projects_for_display, workflow_root_missing_error, workflow_step_editor_from_node,
+    workflow_steps_for_display, workflow_task_editor_from_node, workflow_tasks,
+    workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
+};
+use gsdv_core::workspace::agent_slots::AgentSlotId;
+use gsdv_core::workspace::fonts::SystemFontEntry;
+use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
+use gsdv_core::workspace::model::*;
+use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent, WorkspaceRuntime};
+use gsdv_core::workspace::terminal_sessions::{AgentHostSlot, WorkspaceTerminalHosts};
+
+use eframe::egui::text_edit::{TextEditOutput, TextEditState};
+use eframe::egui::{
+    self, Align, Align2, Button, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel,
+    Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+};
+use egui_extras::{Size, StripBuilder};
+use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
+use notify::{RecursiveMode, Watcher};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, Sender},
+};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{env, fs};
+
+#[path = "app_overlay.rs"]
+mod app_overlay;
+
+#[path = "app_dialogs.rs"]
+mod app_dialogs;
+
+#[path = "app_nmk.rs"]
+mod app_nmk;
+#[path = "app_nmk_terminal_ui.rs"]
+mod app_nmk_terminal;
+
+#[path = "app_panel.rs"]
+mod app_panel;
+
+#[path = "app_live_panel.rs"]
+mod app_live_panel;
+
+#[path = "app_document.rs"]
+mod app_document;
+
+#[path = "app_events.rs"]
+mod app_events;
+
+#[path = "app_commands.rs"]
+mod app_commands;
+
+#[path = "app_extra_tools.rs"]
+mod app_extra_tools;
+use app_extra_tools::*;
+
+#[path = "app_agent.rs"]
+mod app_agent;
+
+#[path = "app_chrome.rs"]
+mod app_chrome;
+use app_chrome::*;
+
+#[path = "app_fonts.rs"]
+mod app_fonts;
+use app_fonts::*;
+
+#[path = "app_helpers.rs"]
+mod app_helpers;
+use app_helpers::*;
+
+#[path = "app_input.rs"]
+mod app_input;
+use app_input::{process_input_runtime_request, read_base_route_command_for_input};
+#[path = "app_markdown.rs"]
+mod app_markdown;
+
+#[path = "app_local_image.rs"]
+mod app_local_image;
+
+#[path = "app_markdown_chart.rs"]
+mod app_markdown_chart;
+
+use app_markdown::*;
+use gsdv_core::workspace::chart_watch;
+
+#[path = "app_notifications.rs"]
+mod app_notifications;
+
+#[path = "app_pomodoro.rs"]
+mod app_pomodoro;
+
+#[path = "app_remote_server.rs"]
+mod app_remote_server;
+
+#[path = "app_shell_ui.rs"]
+mod app_shell_ui;
+
+#[path = "app_spotlight.rs"]
+mod app_spotlight;
+
+#[path = "app_screenshot.rs"]
+mod app_screenshot;
+
+#[path = "app_terminal_ui.rs"]
+mod app_terminal_ui;
+
+#[path = "app_router.rs"]
+mod app_router;
+
+#[path = "app_workspace.rs"]
+mod app_workspace;
+
+#[path = "app_store.rs"]
+mod app_store;
+
+#[path = "app_tasks.rs"]
+mod app_tasks;
+
+#[path = "app_workflow.rs"]
+mod app_workflow;
+
+#[path = "app_workflow_columns.rs"]
+mod app_workflow_columns;
+
+#[cfg(test)]
+use app_input::{agent_tab_own_shortcut_pressed, read_ui_command};
+
+const POMODORO_CAT_SIZE: Vec2 = Vec2::new(220.0, 220.0);
+
+pub fn run() -> eframe::Result<()> {
+    crate::workspace::frame_stats::mark_process_start();
+    configure_platform_about_metadata();
+    let mut agent_launch = AgentLaunchConfig::from_env_args();
+    if !agent_launch.kind_explicit {
+        agent_launch.kind = data::load_default_agent_kind().unwrap_or_else(|| {
+            let agent_kind = default_agent_kind_from_available_commands();
+            data::save_default_agent_kind(agent_kind);
+            agent_kind
+        });
+    }
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: crate::workspace::gpu::wgpu_options(),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1560.0, 980.0])
+            .with_min_inner_size([1280.0, 800.0])
+            .with_title("gsdv")
+            .with_icon(app_icon_data()),
+        ..Default::default()
+    };
+
+    let result = eframe::run_native(
+        "gsdv",
+        options,
+        Box::new(|cc| {
+            let system_fonts = scan_system_fonts();
+            let mut font_settings = if data::has_saved_font_settings() {
+                data::load_font_settings()
+            } else {
+                let font_settings = initial_font_settings(&system_fonts);
+                data::save_font_settings(&font_settings);
+                font_settings
+            };
+            if normalize_font_settings(&mut font_settings, &system_fonts) {
+                data::save_font_settings(&font_settings);
+            }
+            theme::configure(&cc.egui_ctx);
+            if let Some(theme_mode) = data::load_theme_mode() {
+                theme::set_mode(&cc.egui_ctx, theme_mode);
+            }
+            let data = data::load_initial_gui_data(agent_launch.kind);
+            apply_runtime_fonts(&cc.egui_ctx, &font_settings);
+            let mut app =
+                GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
+            i18n::apply_component_locale(&cc.egui_ctx, app.common.app_language);
+            app.attach_frontend_runtime(&cc.egui_ctx);
+            app.start_chart_gpu(cc.wgpu_render_state.as_ref());
+            Ok(Box::new(app))
+        }),
+    );
+    if let Err(eframe::Error::Wgpu(error)) = &result {
+        crate::workspace::gpu::report_startup_failure(&error.to_string());
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn configure_platform_about_metadata() {
+    macos_about::configure();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn configure_platform_about_metadata() {}
+
+fn app_icon_data() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../../assets/gsdv-icon.png"))
+        .expect("embedded gsdv app icon must be a valid PNG")
+}
+
+/// 启动 input runtime，独立消费 egui 原生输入快照。
+fn spawn_input_runtime(
+    runtime_handle: tokio::runtime::Handle,
+    app_event_tx: AppEventSender,
+) -> tokio::sync::mpsc::UnboundedSender<InputRuntimeRequest> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<InputRuntimeRequest>();
+    runtime_handle.spawn(async move {
+        while let Some(request) = rx.recv().await {
+            let repaint_ctx = request.repaint_ctx.clone();
+            let repaint_controller = request.repaint_controller.clone();
+            let events = process_input_runtime_request(request);
+            if events.is_empty() {
+                continue;
+            }
+            for event in events {
+                let _ = app_event_tx.send(event);
+            }
+            repaint_controller.request_repaint(&repaint_ctx);
+        }
+    });
+    tx
+}
+
+#[cfg(target_os = "macos")]
+mod macos_about {
+    use std::ffi::{CString, c_char, c_void};
+    use std::ptr;
+
+    use super::{APP_COPYRIGHT, APP_NAME, APP_VERSION};
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFBundleGetMainBundle() -> *const c_void;
+        fn CFBundleGetInfoDictionary(bundle: *const c_void) -> *mut c_void;
+        fn CFDictionarySetValue(dict: *mut c_void, key: *const c_void, value: *const c_void);
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub fn configure() {
+        // AppKit's standard About panel reads these keys from the main bundle.
+        // When running outside a .app bundle, winit still creates the macOS menu,
+        // so we patch the process bundle dictionary early enough for that panel.
+        unsafe {
+            let bundle = CFBundleGetMainBundle();
+            if bundle.is_null() {
+                return;
+            }
+            let info = CFBundleGetInfoDictionary(bundle);
+            if info.is_null() {
+                return;
+            }
+
+            set_bundle_string(info, "CFBundleName", APP_NAME);
+            set_bundle_string(info, "CFBundleDisplayName", APP_NAME);
+            set_bundle_string(info, "CFBundleShortVersionString", APP_VERSION);
+            set_bundle_string(info, "CFBundleVersion", APP_VERSION);
+            set_bundle_string(info, "NSHumanReadableCopyright", APP_COPYRIGHT);
+        }
+    }
+
+    unsafe fn set_bundle_string(info: *mut c_void, key: &str, value: &str) {
+        let Ok(key) = CString::new(key) else {
+            return;
+        };
+        let Ok(value) = CString::new(value) else {
+            return;
+        };
+        let key = unsafe {
+            CFStringCreateWithCString(ptr::null(), key.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        };
+        let value = unsafe {
+            CFStringCreateWithCString(ptr::null(), value.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        };
+        if !key.is_null() && !value.is_null() {
+            unsafe { CFDictionarySetValue(info, key, value) };
+        }
+        if !key.is_null() {
+            unsafe { CFRelease(key) };
+        }
+        if !value.is_null() {
+            unsafe { CFRelease(value) };
+        }
+    }
+}
+
+struct GsdvGuiApp {
+    common: shared::WorkspaceState<Self>,
+
+    /// GUI 面板派生状态（图表、md 解析、log 排版缓存）。
+    live_panel_view: crate::workspace::live_panel::LivePanelView,
+
+    /// 每个 workspace 最近一次绘制出的 outline tree 区域。
+    outline_tree_rects: Vec<Option<Rect>>,
+    /// 每个 workspace 的 outline 是否只显示收藏项。
+    outline_favorites_only: Vec<bool>,
+
+    /// 上次把 Markdown diff 上下文粘贴给 Agent 的 Unix 毫秒时间。
+    markdown_diff_paste_since_ms: u128,
+
+    /// Whether spotlight keeps only its compact Agent selector strip visible.
+    spotlight_sidebar_collapsed: bool,
+
+    /// Whether F11 hides navigation chrome and keeps only center content plus bottom bar.
+    app_fullscreen: bool,
+
+    /// 需要重建 Markdown 派生缓存的 workspace。
+    pending_markdown_reparse: BTreeSet<usize>,
+    /// 需要折叠 Markdown 本地 outline 的 workspace。
+    pending_markdown_outline_collapse: BTreeSet<usize>,
+    /// IME fallback 输入是否请求了下一次 UI pass。
+    pending_input_repaint: bool,
+
+    /// 帧时间诊断（`GSDV_FRAME_STATS`）。
+    frame_stats: crate::workspace::frame_stats::FrameStats,
+    /// 本帧 uiloop 帧闸门的等待时间（帧时间诊断用）。
+    last_paint_gate_wait: Duration,
+
+    /// 可选截图请求文件是否正在后台读取。
+    screenshot_request_read_in_flight: bool,
+    /// 截图调试命令注入的 egui 输入（`pointer:` / `drag:` / `click:` / `zoom:`；每帧一批，
+    /// 只在 `GSDV_SCREENSHOT_REQUEST_POLL` 开启时由 `capture.request` 产生）。
+    debug_input: std::collections::VecDeque<Vec<egui::Event>>,
+    /// 等预览图表画好再截的调试截图（`preview` / `preview-scroll:`）：截图来源与最晚截止时间。
+    pending_debug_capture: Option<(&'static str, Instant)>,
+
+    /// 图表 GPU 后端（pipeline 后台预编译完成后由 `AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
+    chart_gpu: Option<eguichart::gpu::ChartGpu>,
+    /// app 主动 repaint 的无锁 FPS 控制器。
+    repaint_controller: repaint_gate::RepaintController,
+
+    suppress_editor_input: bool,
+
+    /// 唯一渲染状态事件发送端，后台结果和外部信号都必须投递到这里。
+    app_event_tx: AppEventSender,
+    /// ```chart 块引用的外部文件（`file=`、fetch 数据）：改动后经 `ChartFilesChanged` 刷新。
+    chart_file_watch: chart_watch::ChartFileWatch,
+    /// 唯一 AppEvent 队列的消费端与定时器（uiloop）。
+    ///
+    /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
+    event_loop: Option<uiloop::Runtime<AppEvent>>,
+    /// egui 帧驱动：任何线程投递事件后经同一个闸门唤醒 egui（前端 Context 接入后生效）。
+    ///
+    /// TUI 接入的是无头 Context，唤醒是空操作，由 TUI 自己的循环阻塞等待事件。
+    event_frames: uiloop::egui::EguiFrames,
+    /// 原生 egui 输入快照发送端，交给 input runtime 独立解析。
+    input_runtime_tx: tokio::sync::mpsc::UnboundedSender<InputRuntimeRequest>,
+
+    global_outline_favorites: BTreeSet<PathBuf>,
+
+    font_settings: FontSettings,
+    system_fonts: Vec<SystemFontEntry>,
+    /// Prepared filter for the default primary font picker.
+    default_font_filter: FontPickerFilter,
+    /// Prepared filter for the default fallback font picker.
+    default_fallback_font_filter: FontPickerFilter,
+    /// Prepared filter for the agent primary font picker.
+    agent_font_filter: FontPickerFilter,
+    /// Prepared filter for the agent fallback font picker.
+    agent_fallback_font_filter: FontPickerFilter,
+    /// Prepared filter for the terminal primary font picker.
+    terminal_font_filter: FontPickerFilter,
+    /// Prepared filter for the terminal fallback font picker.
+    terminal_fallback_font_filter: FontPickerFilter,
+    /// Prepared filter for the editor primary font picker.
+    editor_font_filter: FontPickerFilter,
+    /// Prepared filter for the editor fallback font picker.
+    editor_fallback_font_filter: FontPickerFilter,
+
+    /// Cached texture for the user-provided Hajimi pixel sprite.
+    hajimi_texture: Option<egui::TextureHandle>,
+    suppress_default_agent_input: bool,
+}
+
+#[derive(Debug, Clone)]
+/// 休息时哈基米飘出的提示文本。
+struct PomodoroMeow {
+    /// 提示文本在 app 窗口里的生成位置。
+    origin: egui::Pos2,
+    /// 提示文本创建时间。
+    created_at: Instant,
+}
+
+struct NativePomodoro {
+    clock: shared::PomodoroState,
+    /// 哈基米在窗口里的左上角位置。
+    cat_pos: egui::Pos2,
+    /// 哈基米弹跳移动时使用的速度。
+    cat_velocity: Vec2,
+    /// 休息模式里飘出的提示文本。
+    meows: Vec<PomodoroMeow>,
+}
+impl std::ops::Deref for NativePomodoro {
+    type Target = shared::PomodoroState;
+    fn deref(&self) -> &Self::Target {
+        &self.clock
+    }
+}
+impl std::ops::DerefMut for NativePomodoro {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.clock
+    }
+}
+impl NativePomodoro {
+    /// 为新的 app 会话创建非持久番茄钟状态。
+    fn new(now: Instant) -> Self {
+        Self {
+            clock: shared::PomodoroState {
+                phase: PomodoroPhase::Working,
+                phase_started_at: now,
+                last_animation_at: now,
+                rest_quiet_animation_started_at: now,
+                next_meow_at: now + POMODORO_MEOW_INTERVAL,
+            },
+            cat_pos: egui::pos2(520.0, 240.0),
+            cat_velocity: Vec2::new(118.0, 86.0),
+            meows: Vec::new(),
+        }
+    }
+}
+impl shared::PomodoroClock for NativePomodoro {
+    /// 休息结束或菜单手动触发后进入工作阶段。
+    fn start_working(&mut self, now: Instant) {
+        self.phase = PomodoroPhase::Working;
+        self.phase_started_at = now;
+        self.last_animation_at = now;
+        self.rest_quiet_animation_started_at = now;
+        self.meows.clear();
+    }
+
+    /// 休息期间检测到输入后进入等待安静阶段。
+    fn wait_for_rest_quiet(&mut self, now: Instant) {
+        let previous_phase = self.phase;
+        let already_resting = matches!(
+            previous_phase,
+            PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
+        );
+        self.phase = PomodoroPhase::WaitingForRestQuiet;
+        self.phase_started_at = now;
+        if !already_resting {
+            self.last_animation_at = now;
+            self.rest_quiet_animation_started_at = now;
+        } else if previous_phase == PomodoroPhase::Resting {
+            self.rest_quiet_animation_started_at = now;
+        }
+        self.meows.clear();
+    }
+
+    /// 开始回到工作前的短退场动画。
+    fn start_returning_to_work(&mut self, now: Instant) {
+        self.phase = PomodoroPhase::ReturningToWork;
+        self.phase_started_at = now;
+        self.last_animation_at = now;
+        self.rest_quiet_animation_started_at = now;
+        self.meows.clear();
+    }
+}
+
+impl GsdvGuiApp {
+    /// 把 GUI 或 TUI 前端接入同一套后台服务生命周期。
+    ///
+    /// 适用场景：前端 Context 创建后。示例：TUI 启动 -> Web listener 可用。
+    fn attach_frontend_runtime(&mut self, ctx: &egui::Context) {
+        self.common.app_repaint_ctx = Some(ctx.clone());
+        let terminal_ctx = ctx.clone();
+        let repaint = self.repaint_controller.clone();
+        self.common.workspace.terminal_wake =
+            Some(Arc::new(move || repaint.request_repaint(&terminal_ctx)));
+        self.event_frames.attach(ctx);
+        let chart_ctx = ctx.clone();
+        let repaint = self.repaint_controller.clone();
+        self.chart_file_watch
+            .set_wake(move || repaint.request_repaint(&chart_ctx));
+        self.set_fs_watch_repaint_context(ctx.clone());
+        self.spawn_external_hook_server(ctx.clone());
+        for index in 0..self.common.workspace.workspaces.len() {
+            self.restore_nmk_mode(index);
+        }
+        self.restart_remote_server(ctx, false);
+    }
+
+    fn new_with_font_settings(
+        mut value: InitialGuiData,
+        agent_launch: AgentLaunchConfig,
+        mut font_settings: FontSettings,
+        system_fonts: Vec<SystemFontEntry>,
+    ) -> Self {
+        normalize_font_settings(&mut font_settings, &system_fonts);
+        for workspace in &mut value.workspaces {
+            if workspace.center_mode == CenterMode::Terminal {
+                workspace.center_mode = CenterMode::Agent;
+            }
+            if workspace.previous_center_mode == CenterMode::Terminal {
+                workspace.previous_center_mode = CenterMode::Agent;
+            }
+        }
+
+        let outline_tree_rects = (0..value.workspaces.len()).map(|_| None).collect();
+        let outline_favorites_only = (0..value.workspaces.len()).map(|_| false).collect();
+
+        let background_runtime = Arc::new(build_background_runtime());
+        if !cfg!(test) {
+            // Log and NMK journal lines queued since startup are written from here on.
+            crate::workspace::file_sink::start(background_runtime.handle());
+        }
+        let (event_loop, event_frames) =
+            uiloop::egui::runtime::<AppEvent>(uiloop::Config::default());
+        let repaint_controller =
+            repaint_gate::RepaintController::from_gate(event_frames.gate().clone());
+        let app_event_tx = event_loop.sender();
+        let workspace_events = shared::AppEventSender(Arc::new({
+            let tx = app_event_tx.clone();
+            move |event| tx.send(AppEvent::Workspace(event))
+        }));
+        let input_runtime_tx =
+            spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
+        let mut app = Self {
+            live_panel_view: crate::workspace::live_panel::LivePanelView::default(),
+
+            outline_tree_rects,
+            outline_favorites_only,
+
+            markdown_diff_paste_since_ms: u128::from(current_unix_millis()),
+
+            spotlight_sidebar_collapsed: false,
+
+            app_fullscreen: false,
+
+            pending_markdown_reparse: BTreeSet::new(),
+            pending_markdown_outline_collapse: BTreeSet::new(),
+            pending_input_repaint: false,
+
+            frame_stats: crate::workspace::frame_stats::FrameStats::from_env(),
+            last_paint_gate_wait: Duration::ZERO,
+
+            screenshot_request_read_in_flight: false,
+            debug_input: std::collections::VecDeque::new(),
+            pending_debug_capture: None,
+
+            chart_gpu: None,
+            repaint_controller,
+
+            suppress_editor_input: false,
+
+            chart_file_watch: chart_watch::ChartFileWatch::new(background_runtime.clone(), {
+                let events = app_event_tx.clone();
+                move |owner, ids| {
+                    let _ = events.send(AppEvent::ChartFilesChanged { owner, ids });
+                }
+            }),
+            app_event_tx: app_event_tx.clone(),
+            event_loop: Some(event_loop),
+            event_frames,
+            input_runtime_tx,
+
+            global_outline_favorites: data::load_global_outline_favorites(),
+
+            font_settings,
+            system_fonts,
+            default_font_filter: FontPickerFilter::default(),
+            default_fallback_font_filter: FontPickerFilter::default(),
+            agent_font_filter: FontPickerFilter::default(),
+            agent_fallback_font_filter: FontPickerFilter::default(),
+            terminal_font_filter: FontPickerFilter::default(),
+            terminal_fallback_font_filter: FontPickerFilter::default(),
+            editor_font_filter: FontPickerFilter::default(),
+            editor_fallback_font_filter: FontPickerFilter::default(),
+
+            hajimi_texture: None,
+            suppress_default_agent_input: false,
+            common: shared::WorkspaceState::new(
+                value,
+                agent_launch,
+                theme::current_mode(),
+                background_runtime,
+                workspace_events,
+                NativePomodoro::new(Instant::now()),
+                screenshot_request_poll_enabled(),
+            ),
+        };
+        app.sync_fs_watches();
+        app.initialize_spotlight_stopped_order();
+        app
+    }
+}
+
+/// 影响当前界面状态或触发界面状态更新任务的唯一 app 事件类型。
+///
+/// 只能表示“UI 状态如何变化”或“需要派发哪类后台工作”。
+/// 非渲染业务副作用不要塞进这里；例如 store 持久化只标 dirty，
+/// 由独立 writer 合并处理。
+enum AppEvent {
+    /// Event for the shared workspace controller.
+    Workspace(WorkspaceEvent),
+
+    /// Show or release the held-Alt actions in fullscreen or Spotlight.
+    SetWorkspaceActionsVisible(bool),
+
+    /// Resize the originating image gallery from its bottom corner.
+    ResizeImageGallery(uiloop::OverlayId, Vec2),
+    /// Apply an edit or action to its originating dialog.
+    DialogAction(uiloop::OverlayId, app_dialogs::DialogAction),
+    /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（[`chart_watch`] 轮询）：重建这些块。
+    /// `Tui` 归属由 TUI 循环消费。
+    ChartFilesChanged {
+        owner: chart_watch::ChartWatchOwner,
+        ids: Vec<u64>,
+    },
+    /// 单个 workspace 文档的 Markdown 解析完成。
+    MarkdownParsed {
+        index: usize,
+        source_hash: u64,
+        outline_entries: Vec<MarkdownOutlineEntry>,
+        preview_blocks: Vec<markdown_preview::MarkdownBlock>,
+    },
+    /// 预览里的 ```chart 块后台 prepare 完成。按 workspace 路径路由：关闭 workspace 会让序号移位，
+    /// 后台结果回来时序号可能已指向别的文档。
+    MarkdownChartPrepared {
+        workspace: PathBuf,
+        /// 块标识。
+        id: u64,
+        /// 构建时注入的主题背景；主题又变了时结果过期。
+        background: std::sync::Arc<str>,
+        /// 已 prepare 的图表或可读错误。
+        result: Result<markdown_chart::PreparedChart, String>,
+        /// 读过的外部文件（`file=`、fetch 数据）：登记到 [`chart_watch`]，改动后刷新。
+        deps: Vec<termchart::source::Dep>,
+    },
+    /// 预览 chart 块引用的图片后台加载完成（按 workspace 路径路由，按地址合并进文档的图片缓存）。
+    MarkdownChartImageLoaded {
+        workspace: PathBuf,
+        /// 图表里的原始地址。
+        src: String,
+        result: Result<termchart::image::LoadedImage, String>,
+    },
+    /// 预览绘制收集的 chart 块命令（构建、源码视图、交互动作）。
+    MarkdownChartCommand {
+        index: usize,
+        /// 块标识。
+        id: u64,
+        command: markdown_chart::MarkdownChartCommand,
+    },
+    /// eguichart 场景（布局 + 细分）在后台构建完成：处理函数只换入 `Arc`。
+    /// `scene` 为 `None` 表示构建任务失败（图表下一帧重新请求）。
+    /// 图表 GPU 后端就绪（device 与 egui 共用，pipeline 已在后台编译）。之后新构建的场景走 GPU。
+    ChartGpuReady(Box<eguichart::gpu::ChartGpu>),
+    /// 图表 GPU 后端的 device 丢失（驱动重置等；wgpu 回调投递）：丢掉后端，图表按 CPU 路径重建。
+    ChartGpuLost(String),
+    ChartSceneReady {
+        owner: markdown_chart::ChartSceneOwner,
+        generation: u64,
+        scene: Option<Box<eguichart::ChartScene>>,
+    },
+    /// g6 块交互后的后台重排完成（拖动结束、折叠 / 展开）：处理函数只换入布局（只收最新代数）。
+    DiagramRelaid {
+        owner: markdown_chart::ChartSceneOwner,
+        id: u64,
+        job: Box<crate::workspace::diagram::RelayoutJob>,
+        result: crate::workspace::diagram::DiagramResult,
+    },
+
+    /// 单个 workspace 的 Markdown 文件加载和解析完成。
+    DocumentLoaded {
+        index: usize,
+        path: PathBuf,
+        absolute: PathBuf,
+        markdown_outline_collapsed: bool,
+        result: Result<LoadedDocument, String>,
+    },
+
+    /// 后台构建好的运行时字体定义。
+    RuntimeFontsPrepared {
+        settings: FontSettings,
+        fonts: egui::FontDefinitions,
+    },
+
+    /// 截图图片落盘完成。
+    ScreenshotSaved {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+    /// egui 截图回调投递的截图完成事件。
+    ScreenshotCaptured {
+        purpose: Option<ScreenshotPurpose>,
+        image: Arc<egui::ColorImage>,
+    },
+    /// 可选截图请求文件读取完成。
+    ScreenshotRequestLoaded {
+        result: Result<Option<String>, String>,
+    },
+
+    /// input runtime 解析出的 UI 命令。
+    InputUiCommand(UiCommand),
+
+    /// 点击工作区控件产生的动作；路径标识绘制该控件时的工作区。
+    WorkspaceAction(PathBuf, WorkspaceAction),
+
+    /// 派发 Markdown 重解析任务。
+    ProcessPendingMarkdownReparse,
+    /// 应用 Markdown outline 折叠请求。
+    ProcessPendingMarkdownOutlineCollapse,
+
+    /// 处理 IME fallback 需要的下一帧 repaint。
+    ProcessPendingInputRepaint,
+    /// 启用时轮询截图请求文件。
+    HandleScreenshotRequestFile,
+
+    /// 更新 GUI 猫的位置和提示文字，例如 33ms 到期 -> 生成下一帧。
+    AdvancePomodoroAnimation,
+
+    /// GUI Live Panel 派生状态：后台结果与绘制收集的交互。
+    LivePanelView(crate::workspace::live_panel::LivePanelViewEvent),
+}
+
+/// input runtime 消费的 egui 原生输入快照。
+struct InputRuntimeRequest {
+    /// Route keyboard input to the workspace relationship graph. Example: Ctrl+Right stays in its chat.
+    nmk_mode: bool,
+    /// egui 本帧输入状态快照。
+    input: egui::InputState,
+    /// 当前是否有 egui 文本控件需要键盘输入。
+    wants_keyboard_input: bool,
+    /// 输入快照对应的 active workspace。
+    active_workspace: usize,
+    /// 输入快照对应的 active agent slot。
+    active_agent_slot: AgentSlotId,
+    /// 当前 active Agent 是否处于 Busy 状态。
+    active_agent_busy: bool,
+    /// 当前 workspace center mode。
+    center_mode: CenterMode,
+    /// app 是否处于 F11 全屏模式。
+    app_fullscreen: bool,
+    /// 输入发生时接收键盘的浮层实例。例如确认框上方有 Toast 时仍指向确认框。
+    input_layer: Option<(uiloop::OverlayId, LayerKind)>,
+    /// workflow quick modal 是否打开。
+    workflow_quick_dialog_open: bool,
+    /// 基础 outline 面板是否在当前 route 可见。
+    outline_visible: bool,
+    /// 最近访问 Markdown modal 当前是否打开。
+    recent_markdown_dialog_open: bool,
+    /// 最近 Agent Helix 目标 modal 当前是否打开。
+    recent_agent_helix_targets_dialog_open: bool,
+    /// Escape 是否允许关闭当前键盘层。
+    keyboard_layer_can_close_with_escape: bool,
+    /// active outline tree 最近绘制区域。
+    outline_tree_rect: Option<Rect>,
+    /// 当前上下文是否允许 helix 快捷键。
+    helix_shortcut_allowed: bool,
+    /// active workspace 的前台 Live Panel（workspace route 才有）。
+    live_panel: Option<crate::workspace::live_panel::LivePanelKeyContext>,
+    /// 默认 terminal 输入目标。
+    terminal_input_target: Option<TerminalSurfaceKind>,
+    /// 可见 terminal surface 是否已经接管本帧键盘输入。
+    terminal_surface_owns_input: bool,
+    /// 默认 terminal 输入目标是否已启用 kitty keyboard protocol。
+    terminal_kitty_keyboard_protocol: bool,
+    /// input runtime 投回 AppEvent 后用于唤醒 UI。
+    repaint_ctx: egui::Context,
+    /// input runtime 投回 AppEvent 后使用的 FPS 控制器。
+    repaint_controller: repaint_gate::RepaintController,
+    /// 番茄钟是否启用。
+    pomodoro_enabled: bool,
+    /// 当前番茄钟阶段。
+    pomodoro_phase: PomodoroPhase,
+}
+
+#[derive(Debug)]
+struct LoadedDocument {
+    /// File text read from disk.
+    text: String,
+    /// Heading outline parsed off the UI thread.
+    outline_entries: Vec<MarkdownOutlineEntry>,
+    /// Markdown preview blocks parsed off the UI thread.
+    preview_blocks: Vec<markdown_preview::MarkdownBlock>,
+}
+
+/// Returns a fast content hash for stale Markdown parse detection.
+///
+/// Example: `"abc"` and `"abcd"` -> different hash values.
+fn markdown_text_hash(text: &str) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+}
+
+impl eframe::App for GsdvGuiApp {
+    /// Flush accepted work before the runtime closes, e.g. a provider switch immediately before quit.
+    fn on_exit(&mut self) {
+        self.flush_workspace_store_on_exit();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::bg().to_normalized_gamma_f32()
+    }
+
+    /// 截图调试命令注入的输入：每帧并入一批（与真实指针事件走同一条 egui 输入路径）。
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(batch) = self.debug_input.pop_front() {
+            raw_input.events.extend(batch);
+            ctx.request_repaint();
+        }
+    }
+
+    /// eframe 0.37：每遍 `ui` 之前调用；窗口隐藏时只调这个（不绘制）。
+    ///
+    /// 只消费已排队事件、不等待；隐藏时状态照样推进。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::workspace::perf_log::count("app.logic");
+        let logic_started_at = Instant::now();
+        self.common.app_repaint_ctx = Some(ctx.clone());
+        self.process_logic_events(ctx);
+        self.frame_stats.add_logic(logic_started_at.elapsed());
+    }
+
+    /// eframe 0.37：绘制。第一遍等到帧时间片（期间继续消费事件），multipass 后续遍不等待。
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ui_started_at = Instant::now();
+        let ctx = ui.ctx().clone();
+        if ctx.current_pass_index() == 0 {
+            self.frame_stats.begin_frame(frame.info().cpu_usage);
+        }
+        self.last_paint_gate_wait = Duration::ZERO;
+        crate::workspace::perf_log::count("app.update");
+        crate::workspace::perf_log::count(runtime_max_fps_label(
+            self.common.runtime_settings.max_frame_rate,
+        ));
+        log_egui_repaint_causes(&ctx);
+        self.enqueue_consumed_frame_shortcuts(&ctx);
+        self.process_update_events(&ctx);
+        self.process_workspace_store_writer(&ctx);
+        self.sync_live_panel_view();
+        self.paint_update_frame(ui);
+        self.finish_update_frame(&ctx);
+        self.frame_stats
+            .end_frame(&ctx, ui_started_at.elapsed(), self.last_paint_gate_wait);
+    }
+}
+
+impl GsdvGuiApp {
+    /// Converts frame-level shortcuts into AppEvents after consuming raw egui input.
+    fn enqueue_consumed_frame_shortcuts(&self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.queue_app_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
+        }
+    }
+
+    /// Runs egui layout and paint for the current immutable app state.
+    fn paint_update_frame(&mut self, root: &mut egui::Ui) {
+        crate::workspace::perf_log::count("app.paint_frame");
+        let ctx = &root.ctx().clone();
+        let paint_started_at = Instant::now();
+        self.common.render_dirty = false;
+        self.common.rendering_frame = true;
+
+        if self.common.router.current().spotlight {
+            let mut exit_requested = false;
+            Panel::bottom("window_bottombar")
+                .exact_size(BOTTOM_BAR_HEIGHT)
+                .frame(bottom_bar_frame())
+                .show(root, |ui| self.bottom_bar(ui));
+            let spotlight_sidebar_width = if self.spotlight_sidebar_collapsed {
+                app_spotlight::SPOTLIGHT_COLLAPSED_SIDEBAR_WIDTH
+            } else {
+                app_spotlight::SPOTLIGHT_SIDEBAR_WIDTH
+            };
+            Panel::left("spotlight_agent_sidebar")
+                .exact_size(spotlight_sidebar_width)
+                .frame(
+                    Frame::new()
+                        .fill(Color32::from_rgb(0x11, 0x18, 0x21))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(0x29, 0x36, 0x46))),
+                )
+                .show(root, |ui| {
+                    exit_requested = self.spotlight_sidebar(ui);
+                });
+            CentralPanel::default()
+                .frame(Frame::new().fill(Color32::from_rgb(0x0B, 0x10, 0x16)))
+                .show(root, |ui| self.spotlight_agent_surface(ui));
+            if exit_requested {
+                self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(false)));
+            }
+        } else {
+            Panel::bottom("window_bottombar")
+                .exact_size(BOTTOM_BAR_HEIGHT)
+                .frame(bottom_bar_frame())
+                .show(root, |ui| self.bottom_bar(ui));
+
+            if !self.app_fullscreen {
+                let workspace_rail_width = if self.common.rail_collapsed {
+                    COMPACT_WORKSPACE_RAIL_WIDTH
+                } else {
+                    WORKSPACE_RAIL_WIDTH
+                };
+                Panel::left("workspace_rail")
+                    .exact_size(workspace_rail_width)
+                    .frame(panel_frame())
+                    .show(root, |ui| self.workspace_rail(ui));
+
+                if self
+                    .current_workspace()
+                    .is_some_and(|workspace| !workspace.nmk.enabled)
+                {
+                    let outline_collapsed = self
+                        .current_workspace()
+                        .is_some_and(|workspace| workspace.outline_panel_collapsed);
+                    let outline_width = if outline_collapsed {
+                        COLLAPSED_OUTLINE_WIDTH
+                    } else {
+                        184.0
+                    };
+                    let frame = if outline_collapsed {
+                        collapsed_outline_panel_frame()
+                    } else {
+                        panel_frame()
+                    };
+                    Panel::left("outline_panel")
+                        .exact_size(outline_width)
+                        .frame(frame)
+                        .show(root, |ui| self.outline_panel(ui));
+                }
+            }
+
+            CentralPanel::default()
+                .frame(panel_frame())
+                .show(root, |ui| self.center_panel(ui));
+        }
+
+        self.paint_layers(ctx);
+        self.toast_overlay(ctx);
+        self.bottom_bar_overlay(ctx);
+        self.common.rendering_frame = false;
+        crate::workspace::perf_log::duration_us("app.paint_frame_us", paint_started_at.elapsed());
+    }
+
+    /// 一帧画完：记录帧时间，按事件循环给出的最近截止时间安排下一次 update。
+    ///
+    /// 绘制中又标脏（`render_dirty`）、预算用完仍有积压、定时器、业务截止时间
+    /// 都汇总成一个唤醒，经 FPS 闸门交给 egui。
+    fn finish_update_frame(&mut self, ctx: &egui::Context) {
+        let Some(mut event_loop) = self.event_loop.take() else {
+            self.schedule_next_update(ctx);
+            return;
+        };
+        // 绘制可能改变截止时间（例如新 toast）：画完再登记一次。
+        if let Some(delay) = self.next_update_delay() {
+            event_loop.wake_at(Instant::now() + delay);
+        }
+        self.event_frames
+            .end_ui(&mut event_loop, self.common.render_dirty);
+        self.event_loop = Some(event_loop);
+    }
+
+    /// 调度没有原生事件唤醒的 route 和后台工作。
+    fn schedule_next_update(&self, ctx: &egui::Context) {
+        crate::workspace::perf_log::count("app.schedule_next_update");
+        if let Some(duration) = self.next_update_delay() {
+            crate::workspace::perf_log::count("app.schedule_timed_update.next");
+            self.schedule_timed_update(ctx, duration);
+        }
+    }
+
+    /// 调度业务 deadline 唤醒，最终 repaint 仍由无参 FPS 闸门消费。
+    fn schedule_timed_update(&self, ctx: &egui::Context, duration: Duration) {
+        crate::workspace::perf_log::count("app.schedule_timed_update");
+        // 触发条件：store debounce、poll、动画等业务 deadline 尚未到期。
+        // 不能直接走 request_repaint：否则会按 FPS 空转等待长 deadline。
+        // 防止回归：后台空闲时仍以 30fps 唤醒导致风扇升高。
+        self.repaint_controller
+            .request_timed_update(ctx, duration.max(self.max_repaint_interval()));
+    }
+}
+
+/// 返回运行时 FPS 配置日志桶，适用于确认内存设置是否等于 store。
+fn runtime_max_fps_label(max_frame_rate: u16) -> &'static str {
+    match max_frame_rate {
+        0..=15 => "app.max_fps_le_15",
+        16..=30 => "app.max_fps_16_30",
+        31..=60 => "app.max_fps_31_60",
+        61..=120 => "app.max_fps_61_120",
+        _ => "app.max_fps_gt_120",
+    }
+}
+
+/// 记录 egui 自己声明的 repaint 原因，适用于定位绕过 app gate 的 repaint。
+fn log_egui_repaint_causes(ctx: &egui::Context) {
+    if !crate::workspace::perf_log::enabled() {
+        return;
+    }
+    let causes = ctx.repaint_causes();
+    if causes.is_empty() {
+        return;
+    }
+    crate::workspace::perf_log::count("egui.repaint_causes");
+    for cause in &causes {
+        crate::workspace::perf_log::count(egui_repaint_cause_label(cause));
+    }
+    let message = causes
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    crate::workspace::perf_log::note_throttled(
+        "egui.repaint_causes",
+        Duration::from_secs(1),
+        &message,
+    );
+}
+
+/// 把 egui repaint cause 粗分桶，适用于保持主 perf 日志可聚合。
+fn egui_repaint_cause_label(cause: &egui::RepaintCause) -> &'static str {
+    if cause.file.contains("gsdv-gui/src/") {
+        return "egui.repaint_cause.gsdv_gui";
+    }
+    if cause.file.contains("/egui-") {
+        return "egui.repaint_cause.egui";
+    }
+    if cause.file.contains("/eframe-") {
+        return "egui.repaint_cause.eframe";
+    }
+    "egui.repaint_cause.other"
+}
+
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod app_test;
+#[cfg(test)]
+#[path = "event_loop_test.rs"]
+mod event_loop_test;
+
+type WorkspaceApp = GsdvGuiApp;
+type FrontendWake = egui::Context;
+type WorkspaceTerminalHost = GuiTerminalHost;
+
+impl std::ops::Deref for GsdvGuiApp {
+    type Target = shared::WorkspaceState<Self>;
+    fn deref(&self) -> &Self::Target {
+        &self.common
+    }
+}
+impl std::ops::DerefMut for GsdvGuiApp {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.common
+    }
+}
+
+impl From<InitialGuiData> for GsdvGuiApp {
+    fn from(value: InitialGuiData) -> Self {
+        Self::new(value, AgentLaunchConfig::default())
+    }
+}
+impl GsdvGuiApp {
+    fn new(value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
+        Self::new_with_font_settings(
+            value,
+            agent_launch,
+            data::load_font_settings(),
+            scan_system_fonts(),
+        )
+    }
+    /// Send a native or workspace command to the same event drain.
+    fn queue_app_event(&self, event: AppEvent) {
+        gsdv_core::perf_log::count("app.queue_event");
+        let _ = self.app_event_tx.send(event);
+    }
+}
+impl WorkspaceHost for GsdvGuiApp {
+    type Context = FrontendWake;
+    type Page = ();
+    type Overlay = std::convert::Infallible;
+    type Document = DesktopDocument;
+    type Images = local_image::LocalImageStore;
+    type Texture = egui::TextureHandle;
+    type Pomodoro = NativePomodoro;
+    fn handle_live_panel_command(
+        &mut self,
+        id: uiloop::OverlayId,
+        command: gsdv_core::panel::host::PanelUiCommand,
+    ) {
+        let top = self.top_input_layer();
+        if top == Some((id, LayerKind::LivePanel)) {
+            self.handle_panel_event(crate::workspace::panel::host::PanelAppEvent::Ui(command));
+        }
+    }
+    fn apply_theme(&self, ctx: &FrontendWake, mode: theme::ThemeMode) {
+        theme::set_mode(ctx, mode);
+    }
+    fn wake(&self, ctx: &FrontendWake) -> shared::FrontendWake {
+        let window = ctx.clone();
+        let clipboard = ctx.clone();
+        let repaint = self.repaint_controller.clone();
+        shared::FrontendWake {
+            repaint: Arc::new(move || repaint.request_repaint(&window)),
+            copy: Arc::new(move |text| clipboard.copy_text(text)),
+        }
+    }
+    fn apply_local_image_loaded(
+        &mut self,
+        ctx: &FrontendWake,
+        path: PathBuf,
+        result: Result<local_image::DecodedLocalImage, String>,
+    ) {
+        self.apply_local_image_loaded(ctx, path, result)
+    }
+    fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
+        self.apply_nmk_presentation(ctx, event)
+    }
+    fn apply_workspace_add_result(
+        &mut self,
+        ctx: &FrontendWake,
+        result: Result<WorkspaceAddTaskResult, String>,
+    ) {
+        self.apply_workspace_add_result(ctx, result)
+    }
+    fn apply_workspace_close_sidecar_result(
+        &mut self,
+        _ctx: &FrontendWake,
+        index: usize,
+        workspace_path: PathBuf,
+        result: Result<(), String>,
+    ) {
+        self.apply_workspace_close_sidecar_result(_ctx, index, workspace_path, result)
+    }
+    fn close_overlay(&mut self, id: uiloop::OverlayId) {
+        self.close_overlay(id)
+    }
+    fn enter_nmk_workspace(&mut self) {
+        self.enter_nmk_workspace()
+    }
+    fn handle_remote_agent_image(
+        &mut self,
+        ctx: &FrontendWake,
+        input: RemoteAgentImage,
+    ) -> RemoteApiResult {
+        self.handle_remote_agent_image(ctx, input)
+    }
+    fn next_live_panel_tick_delay(&self) -> Option<Duration> {
+        self.next_live_panel_tick_delay()
+    }
+    fn nmk_view_visible(&self) -> bool {
+        self.nmk_view_visible()
+    }
+    fn open_helix_drawer_for_active_workspace(&mut self) {
+        self.open_helix_drawer_for_active_workspace()
+    }
+    fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
+        self.process_pending_settings_side_effects(ctx)
+    }
+    fn remembered_workspace_route(&self, index: usize) -> AppRoute {
+        self.remembered_workspace_route(index)
+    }
+    fn remote_clipboard(&self, ctx: &FrontendWake) -> RemoteClipboard {
+        self.remote_clipboard(ctx)
+    }
+    fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
+        self.reset_workspace_runtime_for_directory_change(index)
+    }
+    fn schedule_timed_update(&self, ctx: &FrontendWake, duration: Duration) {
+        self.schedule_timed_update(ctx, duration)
+    }
+    fn spawn_document_load_task(
+        &self,
+        index: usize,
+        path: PathBuf,
+        absolute: PathBuf,
+        markdown_outline_collapsed: bool,
+    ) {
+        self.spawn_document_load_task(index, path, absolute, markdown_outline_collapsed)
+    }
+    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
+        self.stop_agent_slot(index, slot)
+    }
+    fn sync_live_panel_overlay(&mut self) {
+        self.sync_live_panel_overlay()
+    }
+}
+
+impl GsdvGuiApp {
+    /// Convert the current desktop theme color when queuing a workspace toast.
+    fn push_toast(&self, message: impl Into<String>, color: egui::Color32) {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        shared::NotificationsActions::push_toast(
+            self,
+            message,
+            gsdv_core::workspace::palette::Color32::from_rgba_unmultiplied(r, g, b, a),
+        );
+    }
+}

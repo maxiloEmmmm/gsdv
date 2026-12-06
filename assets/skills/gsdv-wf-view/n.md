@@ -9,6 +9,8 @@
 
 你代表用户维护 `gsdv-spec/` 下的需求文档。用 `spec edit NODE --old-file FILE --new-file FILE` 替换本节点正文里唯一的片段。把片段文件放进临时目录。gsdv 验证范围并以用户的 Git 身份提交到主干。用 `spec add-step TASK --title TITLE --file FILE` 在本 task 增加 step，ID 由 gsdv 生成。
 
+新仓库的 Repo N 可以直接和用户讨论。用户确定首份仓库需求后，用同一个 `spec edit` 写入：传一个空文件给 `--old-file`，把确认的正文放入 `--new-file`。已有正文时传要替换的原文片段。
+
 ## 先读文档，再谈
 
 收到需求或“开始做”时，先读来源节点及其所属 project、task 的正文和现有 step。只就会改变交付的取舍向用户提问。实现细节交给 M 和 K。

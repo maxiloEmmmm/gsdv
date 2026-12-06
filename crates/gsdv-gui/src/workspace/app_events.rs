@@ -1,0 +1,620 @@
+//! AppEvent 唯一队列和事件处理。
+//!
+//! 本模块是 UI 状态变更的核心通道：只能 drain `AppEvent`、修改内存
+//! 中的渲染状态，或者派发后台任务；不能在这里做阻塞 IO 或长计算。
+
+use super::*;
+
+/// 把 uiloop 的批次接到 `GsdvGuiApp`：GUI 与 TUI 共用的 AppEvent 消费入口。
+///
+/// - `batch_start`：把本批到期信号转成 AppEvent，本批内即被消费。
+/// - `handle`：唯一的 UI 状态修改入口。
+pub(super) struct AppEventHandler<'a> {
+    pub(super) app: &'a mut GsdvGuiApp,
+    pub(super) ctx: &'a egui::Context,
+}
+
+impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
+    fn handle(&mut self, event: AppEvent, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        crate::workspace::perf_log::count("app.drain_event");
+        self.app.handle_app_event(self.ctx, event);
+    }
+
+    fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        self.app.enqueue_workspace_action_visibility(self.ctx);
+        self.app.enqueue_update_events(self.ctx);
+        if self.app.layer_id(LayerKind::Pomodoro).is_some()
+            && self.app.common.pomodoro.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
+        {
+            self.app.queue_app_event(AppEvent::AdvancePomodoroAnimation);
+        }
+    }
+
+    /// 登记下一个业务截止时间：窗口隐藏（只跑 logic）时也能按时醒来。
+    fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
+        // The route may have changed while Alt stayed held during this batch.
+        self.app.enqueue_workspace_action_visibility(self.ctx);
+        if let Some(delay) = self.app.next_update_delay() {
+            loop_ctx.wake_after(delay);
+        }
+    }
+}
+
+impl GsdvGuiApp {
+    /// 事件总控入口，只允许通过唯一队列修改跨组件 UI 状态。
+    ///
+    /// 帧已到点：只消费已排队事件（预算 `min(200ms, 帧间隔)`）。
+    /// 帧没到点（eframe 被输入或 egui 自己的重绘请求提前唤醒）：一边等帧时间一边
+    /// 消费事件，代替 sleep，保证完整绘制不超过配置的 FPS。
+    pub(super) fn process_update_events(&mut self, ctx: &egui::Context) {
+        if ctx.current_pass_index() > 0 {
+            // multipass 后续遍只为重新布局：不发输入、不等帧、不消费事件。
+            return;
+        }
+        crate::workspace::perf_log::count("app.process_update_events");
+        let started_at = Instant::now();
+
+        // 到期检查（enqueue_update_events）在事件循环的 batch_start 里执行。
+        self.send_input_runtime_request(ctx);
+        let Some(mut event_loop) = self.event_loop.take() else {
+            return;
+        };
+        event_loop.set_config(self.event_loop_config());
+        let frames = self.event_frames.clone();
+        // 本帧马上就要完整绘制：handler 的渲染请求由这一帧满足，不再额外请求下一帧。
+        self.common.rendering_frame = true;
+        let frame = frames.begin_ui(
+            &mut event_loop,
+            ctx,
+            &mut AppEventHandler { app: self, ctx },
+        );
+        self.common.rendering_frame = false;
+        self.event_loop = Some(event_loop);
+        if let Some(frame) = &frame {
+            self.last_paint_gate_wait = frame.waited;
+        }
+        if let Some(frame) = frame
+            && !frame.waited.is_zero()
+        {
+            crate::workspace::perf_log::count("app.paint_gate_wait");
+            crate::workspace::perf_log::duration_us("app.paint_gate_wait_us", frame.waited);
+        }
+        crate::workspace::perf_log::duration_us(
+            "app.process_update_events_us",
+            started_at.elapsed(),
+        );
+    }
+
+    /// `App::logic`：每帧开始重置帧内输入标记，然后不等待地消费已排队事件。
+    ///
+    /// 输入标记必须在消费前重置：事件处理（例如快捷键）会在这里重新设置它们，
+    /// 随后的绘制读取。窗口隐藏时 eframe 只调这里，状态照样推进。
+    pub(super) fn process_logic_events(&mut self, ctx: &egui::Context) {
+        if ctx.current_pass_index() == 0 {
+            self.suppress_default_agent_input = false;
+            self.suppress_editor_input = false;
+        }
+        let Some(mut event_loop) = self.event_loop.take() else {
+            return;
+        };
+        event_loop.set_config(self.event_loop_config());
+        let frames = self.event_frames.clone();
+        // 可见时紧接着绘制；隐藏时没有可画的，渲染请求都不需要额外唤醒。
+        self.common.rendering_frame = true;
+        frames.logic(&mut event_loop, &mut AppEventHandler { app: self, ctx });
+        self.common.rendering_frame = false;
+        self.event_loop = Some(event_loop);
+    }
+
+    /// 事件循环参数：帧率上限取运行时设置，事件预算固定。
+    pub(super) fn event_loop_config(&self) -> uiloop::Config {
+        let max_frame_rate = self
+            .common
+            .runtime_settings
+            .max_frame_rate
+            .clamp(data::MIN_MAX_FRAME_RATE, data::MAX_MAX_FRAME_RATE);
+        uiloop::Config {
+            event_budget: APP_EVENT_BUDGET,
+            max_frame_rate: u32::from(max_frame_rate),
+        }
+    }
+
+    /// 把本帧到期信号转换成 AppEvent，避免 update 分散消费多路状态。
+    ///
+    /// 这里只允许做轻量到期判断和事件入队。
+    /// 不能在这里直接改业务状态，也不能 drain 子系统队列。
+    pub(super) fn enqueue_update_events(&self, ctx: &egui::Context) {
+        if self.has_pending_settings_side_effects() {
+            self.queue_app_event(AppEvent::Workspace(
+                WorkspaceEvent::ProcessPendingSettingsSideEffects,
+            ));
+        }
+        if !self.pending_markdown_reparse.is_empty() {
+            self.queue_app_event(AppEvent::ProcessPendingMarkdownReparse);
+        }
+        if !self.pending_markdown_outline_collapse.is_empty() {
+            self.queue_app_event(AppEvent::ProcessPendingMarkdownOutlineCollapse);
+        }
+        if !self.common.pending_memo_saves.is_empty() {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPendingMemoSaves));
+        }
+        if self.pending_input_repaint {
+            self.queue_app_event(AppEvent::ProcessPendingInputRepaint);
+        }
+        if self.screenshot_request_poll_due() {
+            self.queue_app_event(AppEvent::HandleScreenshotRequestFile);
+        }
+        if self
+            .next_fs_watch_dirty_delay()
+            .is_some_and(|delay| delay.is_zero())
+        {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessFsWatchDirty));
+        }
+        if self
+            .next_pending_agent_theme_restart_delay()
+            .is_some_and(|delay| delay.is_zero())
+        {
+            self.queue_app_event(AppEvent::Workspace(
+                WorkspaceEvent::FinishPendingAgentThemeRestarts,
+            ));
+        }
+        if self
+            .next_agent_busy_watchdog_delay()
+            .is_some_and(|delay| delay.is_zero())
+        {
+            self.queue_app_event(AppEvent::Workspace(
+                WorkspaceEvent::ProcessAgentBusyWatchdogs,
+            ));
+        }
+        if self.pomodoro_state_event_due() {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPomodoroState));
+        }
+        if self.extra_tools_event_due() {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessExtraTools));
+        }
+        let now = Instant::now();
+        for (id, _) in self.toasts().take_while(|(_, toast)| {
+            now.duration_since(toast.created_at) >= app_notifications::TOAST_LIFETIME
+        }) {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(id)));
+        }
+    }
+
+    /// 将本帧 egui 原生输入快照交给 input runtime 解析。
+    pub(super) fn send_input_runtime_request(&self, ctx: &egui::Context) {
+        let input = ctx.input(Clone::clone);
+        if input.events.is_empty() {
+            return;
+        }
+        let Some(request) = self.input_runtime_request(ctx, input) else {
+            return;
+        };
+        let _ = self.input_runtime_tx.send(request);
+    }
+
+    /// 构建 input runtime 所需的只读 UI 状态快照。
+    pub(super) fn input_runtime_request(
+        &self,
+        ctx: &egui::Context,
+        mut input: egui::InputState,
+    ) -> Option<InputRuntimeRequest> {
+        let workspace = self.current_workspace();
+        let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk.enabled)
+            && !self.common.router.current().spotlight;
+        let input_layer = self.top_input_layer();
+        if workspace.is_none() && input_layer.is_none() {
+            return None;
+        }
+        let layer_kind = input_layer.map(|(_, kind)| kind);
+        if matches!(layer_kind, Some(LayerKind::App | LayerKind::Quick))
+            && input.key_pressed(egui::Key::Escape)
+            && egui::Popup::is_any_open(ctx)
+        {
+            // The open picker receives the original egui event when painted. Keep this Escape
+            // out of the app snapshot so the drain cannot unmount its parent form first.
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        ..
+                    }
+                )
+            });
+        }
+        let app_dialog = match layer_kind.and_then(|kind| self.layer(kind)) {
+            Some(AppLayer::App(dialog)) => Some(dialog),
+            _ => None,
+        };
+        let active_workspace = self.active_workspace();
+        let wants_keyboard_input = ctx.egui_wants_keyboard_input();
+        let workflow_quick_dialog_open = matches!(app_dialog, Some(AppDialog::WorkflowQuickModal));
+        let outline_visible = workspace.is_some() && !nmk_mode && !self.app_fullscreen;
+        let recent_markdown_dialog_open =
+            matches!(app_dialog, Some(AppDialog::RecentMarkdownOutline { .. }));
+        let recent_agent_helix_targets_dialog_open =
+            matches!(app_dialog, Some(AppDialog::RecentAgentHelixTargets));
+        let center_mode = self.common.router.current().center_mode();
+        let keyboard_layer_can_close_with_escape = self.keyboard_layer_can_close_with_escape();
+        let helix_shortcut_allowed = self.helix_shortcut_allowed(wants_keyboard_input);
+        let mut terminal_input_target = match layer_kind {
+            Some(LayerKind::Terminal) => Some(TerminalSurfaceKind::Workspace),
+            None if !nmk_mode => {
+                workspace.and_then(|ws| default_terminal_input_target(ws, false, false))
+            }
+            _ => None,
+        };
+        let focused_agent_slot = self.focused_agent_slot(active_workspace);
+        if terminal_input_target == Some(TerminalSurfaceKind::Agent) {
+            let agent_can_receive_input = focused_agent_slot
+                .as_ref()
+                .is_some_and(|slot| !self.agent_slot_manually_stopped(active_workspace, slot));
+            if !agent_can_receive_input {
+                terminal_input_target = None;
+            }
+        }
+        let terminal_surface_owns_input = terminal_input_target.is_some();
+        let active_agent_slot = focused_agent_slot.unwrap_or_else(|| self.active_agent_slot());
+        let terminal_kitty_keyboard_protocol = terminal_input_target.is_some_and(|target| {
+            self.terminal_input_kitty_keyboard_protocol(
+                active_workspace,
+                target,
+                &active_agent_slot,
+            )
+        });
+        let active_agent_busy = self.agent_slot_activity(active_workspace, &active_agent_slot)
+            == WorkspaceActivity::Busy;
+        Some(InputRuntimeRequest {
+            nmk_mode,
+            input,
+            wants_keyboard_input,
+            active_workspace,
+            active_agent_slot,
+            active_agent_busy,
+            center_mode,
+            app_fullscreen: self.app_fullscreen,
+            input_layer,
+            workflow_quick_dialog_open,
+            outline_visible,
+            recent_markdown_dialog_open,
+            recent_agent_helix_targets_dialog_open,
+            keyboard_layer_can_close_with_escape,
+            outline_tree_rect: self
+                .outline_tree_rects
+                .get(active_workspace)
+                .copied()
+                .flatten(),
+            helix_shortcut_allowed,
+            live_panel: (!nmk_mode || layer_kind == Some(LayerKind::LivePanel))
+                .then(|| self.live_panel_key_context(wants_keyboard_input))
+                .flatten(),
+            terminal_input_target,
+            terminal_surface_owns_input,
+            terminal_kitty_keyboard_protocol,
+            repaint_ctx: ctx.clone(),
+            repaint_controller: self.repaint_controller.clone(),
+            pomodoro_enabled: self.common.runtime_settings.pomodoro_enabled,
+            pomodoro_phase: self.common.pomodoro.phase,
+        })
+    }
+
+    /// 查询 input runtime 默认 terminal 目标的 kitty 协议状态。
+    fn terminal_input_kitty_keyboard_protocol(
+        &self,
+        workspace_index: usize,
+        target: TerminalSurfaceKind,
+        agent_slot: &AgentSlotId,
+    ) -> bool {
+        let Some(hosts) = self.common.terminal_hosts.get(workspace_index) else {
+            return false;
+        };
+        let host = match target {
+            TerminalSurfaceKind::Agent => hosts
+                .agents
+                .get(agent_slot)
+                .and_then(|slot| slot.host.as_ref()),
+            TerminalSurfaceKind::Workspace => hosts.workspace.as_ref(),
+            TerminalSurfaceKind::Helix => hosts.helix.as_ref(),
+        };
+        // 触发条件：input runtime 在绘制路径之外补发 terminal 输入。
+        // 不能默认旧协议：Codex working 时已可能启用 kitty 增强键盘。
+        // 防止回归：事件队列先写裸 Esc，破坏后续 CSI-u 解析。
+        host.is_some_and(GuiTerminalHost::kitty_keyboard_protocol_enabled)
+    }
+
+    /// 判断截图请求文件轮询是否到期。
+    pub(super) fn screenshot_request_poll_due(&self) -> bool {
+        self.common.screenshot_request_poll_enabled
+            && !self.screenshot_request_read_in_flight
+            && self.common.last_screenshot_request_poll.elapsed()
+                >= SCREENSHOT_REQUEST_POLL_INTERVAL
+    }
+
+    /// Schedules another update when lightweight event handling used its slice.
+    pub(super) fn event_budget_spent(
+        &mut self,
+        ctx: &egui::Context,
+        started_at: Instant,
+        budget: Duration,
+    ) -> bool {
+        if started_at.elapsed() < budget {
+            return false;
+        }
+        self.request_app_repaint();
+        true
+    }
+
+    /// 在当前帧预算内只负责取事件和调度消费。
+    ///
+    /// 这里不能直接做业务判断、IO、扫描或同步等待。
+    /// 触发界面变化的 producer 必须先投 AppEvent。
+    /// 每消费一个事件就检查预算，避免长队列独占 UI 线程。
+    pub(super) fn drain_app_events(
+        &mut self,
+        ctx: &egui::Context,
+        started_at: Instant,
+        budget: Duration,
+    ) {
+        let Some(mut event_loop) = self.event_loop.take() else {
+            return;
+        };
+        let remaining = budget.saturating_sub(started_at.elapsed());
+        let handled = event_loop.drain(&mut AppEventHandler { app: self, ctx }, remaining);
+        let budget_exhausted = handled > 0 && started_at.elapsed() >= budget;
+        self.event_loop = Some(event_loop);
+        if budget_exhausted {
+            // 预算用完时队列里可能还有事件：保证还有下一次 update。
+            self.request_app_repaint();
+        }
+    }
+
+    /// 消费单个 AppEvent，只允许轻量改状态或派发后台任务。
+    ///
+    /// 禁止在这里做阻塞 IO、重 CPU、递归扫描或等待后台结果。
+    /// 需要慢操作时只能 spawn，完成后再投递新的 AppEvent。
+    /// 这里的 match 是业务路由边界，不是第二套事件循环。
+    pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
+        if let AppEvent::Workspace(event) = event {
+            self.handle_workspace_event(ctx, event);
+            return;
+        }
+        match event {
+            // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
+            AppEvent::MarkdownParsed {
+                index,
+                source_hash,
+                outline_entries,
+                preview_blocks,
+            } => {
+                if let Some(document) = self.common.documents.get_mut(index)
+                    && markdown_text_hash(&document.text) == source_hash
+                {
+                    document.markdown_outline_entries = outline_entries;
+                    document.native.markdown_preview_blocks = preview_blocks;
+                    document.native.markdown_preview_metrics = None;
+                    document.markdown_preview_metrics_width = 0.0;
+                    document.markdown_preview_heading_offsets.clear();
+                    document.markdown_preview_max_scroll_y = 0.0;
+                }
+                self.sync_document_charts(index);
+                self.request_document_local_images(index);
+            }
+            AppEvent::MarkdownChartPrepared {
+                workspace,
+                id,
+                background,
+                result,
+                deps,
+            } => {
+                if let Some(index) = self.workspace_document_index(&workspace)
+                    && self.apply_markdown_chart_prepared(index, id, background, result)
+                {
+                    self.chart_file_watch.watch(
+                        chart_watch::ChartWatchOwner::Markdown { workspace },
+                        id,
+                        deps,
+                    );
+                }
+            }
+            AppEvent::ChartFilesChanged {
+                owner: chart_watch::ChartWatchOwner::Markdown { workspace },
+                ids,
+            } => self.apply_markdown_chart_files_changed(workspace, ids),
+            // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。
+            AppEvent::MarkdownChartImageLoaded {
+                workspace,
+                src,
+                result,
+            } => {
+                if let Some(index) = self.workspace_document_index(&workspace) {
+                    self.apply_markdown_chart_image(index, &src, result);
+                }
+            }
+            AppEvent::MarkdownChartCommand { index, id, command } => {
+                self.apply_markdown_chart_command(index, id, command);
+            }
+            AppEvent::ChartGpuReady(gpu) => {
+                self.apply_chart_gpu_ready(*gpu);
+            }
+            AppEvent::ChartGpuLost(reason) => {
+                self.apply_chart_gpu_lost(&reason);
+            }
+            AppEvent::ChartSceneReady {
+                owner,
+                generation,
+                scene,
+            } => {
+                self.apply_chart_scene_ready(owner, generation, scene);
+            }
+            AppEvent::DiagramRelaid {
+                owner,
+                id,
+                job,
+                result,
+            } => {
+                self.apply_diagram_relaid(owner, id, &job, result);
+            }
+
+            AppEvent::DocumentLoaded {
+                index,
+                path,
+                absolute,
+                markdown_outline_collapsed,
+                result,
+            } => {
+                if let Some(document) = self.common.documents.get_mut(index)
+                    && document.loading_path.as_ref().map_or_else(
+                        // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
+                        || document.path.as_ref() == Some(&path) && !document.is_dirty(),
+                        |loading| loading == &path,
+                    )
+                {
+                    document.markdown_outline_collapsed = markdown_outline_collapsed;
+                    let same_document = document.path.as_ref() == Some(&path);
+                    document.path = Some(path.clone());
+                    document.absolute_path = Some(absolute.clone());
+                    document.loading_path = None;
+                    match result {
+                        Ok(loaded) => {
+                            if same_document {
+                                document
+                                    .native
+                                    .editor
+                                    .replace_document(&mut document.text, loaded.text.clone());
+                            } else {
+                                // 不同文件的选区与撤销基线各自独立。
+                                document.native.editor = Default::default();
+                                document.text = loaded.text.clone();
+                            }
+                            document.saved_text = loaded.text;
+                            document.markdown_outline_entries = loaded.outline_entries;
+                            document.native.markdown_preview_blocks = loaded.preview_blocks;
+                            document.native.markdown_preview_metrics = None;
+                            document.markdown_preview_metrics_width = 0.0;
+                            document.load_error = None;
+                        }
+                        Err(error) => {
+                            document.native.editor = Default::default();
+                            document.text.clear();
+                            document.saved_text.clear();
+                            document.markdown_outline_entries.clear();
+                            document.native.markdown_preview_blocks.clear();
+                            document.native.markdown_preview_metrics = None;
+                            document.markdown_preview_metrics_width = 0.0;
+                            document.load_error =
+                                Some(format!("Failed to read {}: {error}", absolute.display()));
+                        }
+                    }
+                    document.markdown_preview_heading_offsets.clear();
+                    document.markdown_preview_max_scroll_y = 0.0;
+                    document.markdown_editor_max_scroll_y = 0.0;
+                    document.invalidate_dirty();
+                }
+                self.sync_document_charts(index);
+                self.request_document_local_images(index);
+            }
+
+            AppEvent::RuntimeFontsPrepared { settings, fonts } => {
+                if self.font_settings == settings {
+                    theme::apply_runtime_font_definitions(ctx, fonts);
+                }
+            }
+
+            AppEvent::ScreenshotSaved { path, result } => match result {
+                Ok(()) => {
+                    self.common.last_screenshot_path = Some(path);
+                }
+                Err(error) => {
+                    self.push_toast(
+                        i18n::text_with_arg(
+                            self.common.app_language,
+                            "Screenshot failed: {error}",
+                            "{error}",
+                            error,
+                        ),
+                        theme::danger(),
+                    );
+                }
+            },
+            AppEvent::ScreenshotCaptured { purpose, image } => {
+                self.handle_screenshot_captured(ctx, purpose, image);
+            }
+            AppEvent::ScreenshotRequestLoaded { result } => {
+                self.screenshot_request_read_in_flight = false;
+                match result {
+                    Ok(Some(command)) => {
+                        let source = self.apply_debug_capture_command(ctx, command.trim());
+                        if debug_capture_waits_for_charts(source) {
+                            // 切到预览的那一帧图表还没派发构建：等图表画好（或超时）再截。
+                            self.pending_debug_capture =
+                                Some((source, Instant::now() + DEBUG_CAPTURE_SETTLE_TIMEOUT));
+                        } else {
+                            self.request_egui_screenshot(ctx, source);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.push_toast(
+                        i18n::text_with_arg(
+                            self.common.app_language,
+                            "Screenshot request file failed: {error}",
+                            "{error}",
+                            error,
+                        ),
+                        theme::danger(),
+                    ),
+                }
+            }
+
+            AppEvent::SetWorkspaceActionsVisible(visible) => {
+                if visible != self.layer_id(LayerKind::WorkspaceActions).is_some() {
+                    self.set_layer(
+                        LayerKind::WorkspaceActions,
+                        visible.then_some(AppLayer::WorkspaceActions),
+                    );
+                    self.request_app_repaint();
+                }
+            }
+
+            AppEvent::ResizeImageGallery(id, size) => {
+                if self.top_input_layer() == Some((id, LayerKind::ImageGallery))
+                    && let Some(ScopedLayer {
+                        layer: AppLayer::ImageGallery(gallery),
+                        ..
+                    }) = self.common.overlays.get_mut(id)
+                {
+                    gallery.window_size = Some(size.into());
+                }
+            }
+
+            AppEvent::DialogAction(id, action) => self.apply_dialog_action(ctx, id, action),
+            AppEvent::InputUiCommand(command) => {
+                self.dispatch_ui_command(ctx, command);
+            }
+
+            AppEvent::WorkspaceAction(path, action) => {
+                self.handle_workspace_action(ctx, &path, action);
+            }
+
+            AppEvent::ProcessPendingMarkdownReparse => {
+                self.process_pending_markdown_reparse(ctx);
+            }
+            AppEvent::ProcessPendingMarkdownOutlineCollapse => {
+                self.process_pending_markdown_outline_collapse(ctx);
+            }
+
+            AppEvent::ProcessPendingInputRepaint => {
+                self.process_pending_input_repaint(ctx);
+            }
+            AppEvent::HandleScreenshotRequestFile => {
+                self.handle_screenshot_request_file(ctx);
+            }
+
+            AppEvent::AdvancePomodoroAnimation => self.advance_pomodoro_animation(ctx),
+
+            AppEvent::LivePanelView(event) => self.apply_live_panel_view_event(event),
+            _ => unreachable!("workspace event already consumed"),
+        }
+    }
+}
+
+pub(super) use shared::dispatch::*;

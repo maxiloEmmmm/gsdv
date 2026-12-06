@@ -1,0 +1,330 @@
+//! Text an agent receives: one digest per turn, a ledger delta for M, and restart summaries.
+use super::nmk_mailbox::{MailEntry, Question};
+use super::nmk_model::{
+    NmkChange, NmkDecision, NmkDecisionKind, NmkMergeStatus, NmkReviewStatus, NmkRole, NmkState,
+};
+use super::nmk_scheduler::{resume_blocker, serial, workers_with_open_work};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// Closing instruction for a manager digest, e.g. appended after the ledger delta.
+const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue and branch, trial worktree, single-K review, return redispatch, squashing accepted changes into the trunk, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
+/// Closing instruction for a worker digest.
+const WORKER_TAIL: &str = "Act on the current plan only; anything older was already dropped. Report with `gsdv nmk progress|result|ask|ask-n` and end the turn when waiting.";
+/// Closing instruction for a requirement digest.
+const REQUIREMENT_TAIL: &str = "Present these to the user in this conversation and record their verdicts with `gsdv nmk accept|return|answer`.";
+
+/// One-line state of a change for M, e.g. "c4 development plan 1 · k2 result ✓ merged".
+pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
+    let mut line = format!("{id} {} plan {}", change.kind, change.plan_round());
+    if let Some(review) = change.reviews.last() {
+        let status = match &review.status {
+            NmkReviewStatus::Pending => "review pending",
+            NmkReviewStatus::Accepted => "accepted",
+            NmkReviewStatus::Superseded => "review superseded",
+            NmkReviewStatus::Returned { .. } => "returned",
+        };
+        let _ = write!(line, " · round {} {status}", review.round);
+    }
+    for worker in change.current_workers() {
+        let state = if let Some(evidence) = change.evidence.get(worker) {
+            let checked = evidence.matches("[x]").count();
+            format!("result ✓{checked}")
+        } else if change.results.contains_key(worker) {
+            "result".to_owned()
+        } else if change.progress.contains_key(worker) {
+            "working (progress saved)".to_owned()
+        } else {
+            "working".to_owned()
+        };
+        let merge = match change.merges.get(worker) {
+            Some(NmkMergeStatus::Queued) => " checked, joining the trial worktree",
+            Some(NmkMergeStatus::Integrated { .. }) if landing => " landing in the trunk",
+            Some(NmkMergeStatus::Integrated { .. }) => " in the trial worktree",
+            Some(NmkMergeStatus::Landed { .. }) => " in the trunk",
+            Some(NmkMergeStatus::Empty) => " no diff",
+            Some(NmkMergeStatus::Conflict { .. }) => " merge conflict",
+            Some(NmkMergeStatus::Waiting { .. }) => " waiting for other deliveries",
+            None => "",
+        };
+        let _ = write!(line, " · {worker} {state}{merge}");
+    }
+    line
+}
+
+/// Current lines of every change a manager owns, e.g. m1 -> {c4: "c4 development …"}.
+pub fn manager_lines(state: &NmkState, manager: &str) -> BTreeMap<String, String> {
+    state
+        .changes
+        .iter()
+        .filter(|(_, change)| change.manager == manager)
+        .map(|(id, change)| (id.clone(), change_line(id, change, state.landing(id))))
+        .collect()
+}
+
+/// Lines that differ from the previous digest, in change order, e.g. c4 got a result -> its new line.
+pub fn delta(
+    previous: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut lines: Vec<(&String, &String)> = current
+        .iter()
+        .filter(|(id, line)| previous.get(*id) != Some(*line))
+        .collect();
+    lines.sort_by_key(|(id, _)| serial(id));
+    lines.into_iter().map(|(_, line)| line.clone()).collect()
+}
+
+/// Merge a batch into one turn, e.g. three K results -> "[NMK digest for m1 · 3 events]".
+pub fn digest(
+    agent: &str,
+    role: NmkRole,
+    entries: &[MailEntry],
+    ledger: &[String],
+    notes: &[String],
+) -> String {
+    let mut text = format!("[NMK digest for {agent} · {} events]\n", entries.len());
+    for (number, entry) in entries.iter().enumerate() {
+        let _ = writeln!(text, "{}. {}", number + 1, entry.text.trim_end());
+    }
+    if !ledger.is_empty() {
+        text.push_str("Ledger delta:\n");
+        for line in ledger {
+            let _ = writeln!(text, "- {line}");
+        }
+    }
+    if !notes.is_empty() {
+        text.push_str("CC (no action needed unless it changes your plan):\n");
+        for line in notes {
+            let _ = writeln!(text, "- {line}");
+        }
+    }
+    text.push_str(match role {
+        NmkRole::M => MANAGER_TAIL,
+        NmkRole::K => WORKER_TAIL,
+        NmkRole::N => REQUIREMENT_TAIL,
+    });
+    text
+}
+
+/// Opening of every recovery summary, e.g. after a gsdv restart or a workspace resume.
+const RECOVERY_INTRO: &str = "Your session was restarted (gsdv restart, workspace resume or settings change). Older queued messages were dropped; this summary replaces them.";
+
+/// The resumed-pause line for an agent the pause stopped, e.g. m1 after its own `halt`.
+fn resume_line(state: &NmkState, agent: &str) -> Option<String> {
+    state
+        .resume_note
+        .as_ref()
+        .filter(|note| note.pending.contains(agent))
+        .map(|note| note.text())
+}
+
+/// One summary replacing a manager's restart backlog: open (unaccepted) changes, open
+/// questions and what gsdv does with each K that holds open work, e.g. "k7 not resumed:
+/// stopped by the user". The digest around it adds the closing tail.
+pub fn manager_recovery(state: &NmkState, manager: &str) -> String {
+    let lines = manager_lines(state, manager);
+    let mut open: Vec<(&String, &String)> = lines
+        .iter()
+        .filter(|(id, _)| state.changes.get(*id).is_some_and(|c| !c.accepted()))
+        .collect();
+    open.sort_by_key(|(id, _)| serial(id));
+    let mut text = format!("[NMK recovery for {manager}]\n{RECOVERY_INTRO}\n");
+    if let Some(line) = resume_line(state, manager) {
+        let _ = writeln!(text, "{line}");
+    }
+    if open.is_empty() {
+        text.push_str("No open changes.\n");
+    }
+    for (_, line) in open {
+        let _ = writeln!(text, "- {line}");
+    }
+    let questions: Vec<_> = state
+        .manager_questions
+        .iter()
+        .filter(|(_, q)| q.manager == manager && state.manager_question_pending(q))
+        .map(|(id, q)| format!("{id} from {} on {}: {}", q.worker, q.change_id, q.question))
+        .collect();
+    for question in questions {
+        let _ = writeln!(text, "- open question {question}");
+    }
+    // The same verdict gsdv applies when it resumes workers, so this list matches reality.
+    let mut resumed = Vec::new();
+    let mut held = Vec::new();
+    for worker in workers_with_open_work(state) {
+        if state
+            .workers
+            .get(worker)
+            .is_none_or(|k| k.manager != manager)
+        {
+            continue;
+        }
+        match resume_blocker(state, worker) {
+            None => resumed.push(worker),
+            Some(reason) => held.push(format!("{worker} ({reason})")),
+        }
+    }
+    if let Some(pause) = &state.environment_pause {
+        let _ = writeln!(
+            text,
+            "The workspace is paused (reported by {}: {}). Nothing runs until the user resumes it; do not halt again.",
+            pause.reported_by,
+            pause.reason.lines().next().unwrap_or_default()
+        );
+    }
+    if !resumed.is_empty() {
+        let _ = writeln!(
+            text,
+            "{} these workers with their open assignments (each gets its own recovery summary; a K may first wait for a worktree slot): {}.",
+            if state.environment_pause.is_some() {
+                "When the user resumes the workspace, gsdv resumes"
+            } else {
+                "gsdv resumes"
+            },
+            resumed.join(", ")
+        );
+    }
+    if !held.is_empty() {
+        let _ = writeln!(
+            text,
+            "Not resumed, their open work is idle until you act (redispatch with --to another K, or the user restarts them): {}.",
+            held.join("; ")
+        );
+    }
+    text
+}
+
+/// One summary for a worker's active assignment and its queue, e.g. k2 -> "c4 plan 1: …";
+/// None when idle. The digest around it adds the closing tail once.
+pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
+    let id = state.active_assignment(worker)?;
+    let change = &state.changes[id];
+    let mut text = format!("[NMK recovery for {worker}]\n{RECOVERY_INTRO}\n");
+    if let Some(line) = resume_line(state, worker) {
+        let _ = writeln!(text, "{line}");
+    }
+    text.push_str("Continue this assignment from your saved progress:\n");
+    let plan = change.plan_round();
+    let instructions = change.instructions.get(worker).unwrap_or(&change.text);
+    let _ = writeln!(text, "- {id} plan {plan} ({}): {instructions}", change.kind);
+    if let Some(progress) = change.progress.get(worker) {
+        let _ = writeln!(text, "  saved progress: {progress}");
+    }
+    let queued = state.queued_assignments(worker);
+    if !queued.is_empty() {
+        let _ = writeln!(
+            text,
+            "Queued for you after it (gsdv hands them over one at a time once {id} is delivered): {}.",
+            queued.join(", ")
+        );
+    }
+    if let Some(tree) = state.worktrees.get(worker) {
+        // Work started before the restart may have run in the shared checkout.
+        let _ = writeln!(
+            text,
+            "Your private worktree: {}. On branch {}; it holds only {id}. Work and commit only there; on `result` gsdv checks the branch and puts it in the trial worktree.",
+            tree.path.display(),
+            state
+                .changes
+                .get(id)
+                .and_then(|c| c.branches.get(worker))
+                .map_or("", String::as_str)
+        );
+    }
+    Some(text)
+}
+
+/// The event N receives for a delivery, the same text online and in the catch-up digest so
+/// it is delivered once. Example: c4 round 1 from m1 -> "delivery c4 round 1 from m1 …".
+pub fn review_entry(
+    state: &NmkState,
+    change_id: &str,
+    round: u64,
+    from: &str,
+    summary: &str,
+) -> MailEntry {
+    MailEntry::new(
+        None,
+        format!(
+            "delivery {change_id} round {round} from {from}\n{summary}{}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`.",
+            integration_note(state, change_id)
+        ),
+    )
+}
+
+/// Where the user tries a delivery that is in the trial worktree, e.g.
+/// "\nTry it in the trial worktree …/integration: …"; empty otherwise.
+fn integration_note(state: &NmkState, change_id: &str) -> String {
+    let integrated = state.changes.get(change_id).is_some_and(|change| {
+        change
+            .merges
+            .values()
+            .any(|status| matches!(status, NmkMergeStatus::Integrated { .. }))
+    });
+    let trunk = state.trunk.as_ref().map_or("", |t| t.branch.as_str());
+    match state.integration.as_ref().filter(|_| integrated) {
+        Some(integration) => format!(
+            "\nTry it in the trial worktree {}: the trunk {trunk} plus every delivery awaiting a verdict. Build and run there as in the shared directory. Accept squashes only this change into one commit on {trunk} and updates the shared directory; return takes it out of the trial worktree and keeps its branch.",
+            integration.cwd.display()
+        ),
+        None => String::new(),
+    }
+}
+
+/// The event N receives for an open question, shared by the online and catch-up paths.
+/// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …".
+pub fn decision_entry(id: &str, decision: &NmkDecision) -> MailEntry {
+    let from = decision.worker.as_deref().unwrap_or(&decision.manager);
+    let text = match decision.kind {
+        NmkDecisionKind::Question => format!(
+            "decision {id} about {} from {from}; reply_to={}\n{}\nAsk the user in this conversation, write the conclusion into the document, then run `gsdv nmk answer {id} TEXT`.",
+            decision.change_id,
+            decision.recipient(),
+            decision.question
+        ),
+        NmkDecisionKind::Report => format!(
+            "report {id} from {from}: a defect in your step, found while working on {}; reply_to={}\n{}\nShow it to the user and decide together whether to fix it; {} will not carry the fix. To fix: untick the step if its acceptance no longer holds, correct the rule if it changes, then `gsdv nmk submit development`. Then run `gsdv nmk answer {id} TEXT` with the decision (the fix change, or why not).",
+            decision.change_id,
+            decision.recipient(),
+            decision.question,
+            decision.change_id
+        ),
+    };
+    MailEntry::new(None, text).about(Question::Asked(id.to_owned()))
+}
+
+/// Everything a requirement still owes the user, as the events it would have received
+/// online: pending reviews and unanswered questions, oldest first.
+/// Example: N offline while c80 went to review -> [delivery c80 round 1 …].
+pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
+    let mut decisions: Vec<(&String, &NmkDecision)> = state
+        .decisions
+        .iter()
+        .filter(|(_, decision)| {
+            decision.source_n == requirement && state.decision_pending(decision)
+        })
+        .collect();
+    decisions.sort_by_key(|(id, _)| serial(id));
+    let mut entries: Vec<MailEntry> = decisions
+        .into_iter()
+        .map(|(id, decision)| decision_entry(id, decision))
+        .collect();
+    let mut reviews: Vec<(&String, &NmkChange)> = state
+        .changes
+        .iter()
+        .filter(|(_, change)| change.source_n == requirement)
+        .collect();
+    reviews.sort_by_key(|(id, _)| serial(id));
+    for (id, change) in reviews {
+        if let Some(review) = change.pending_review() {
+            entries.push(review_entry(
+                state,
+                id,
+                review.round,
+                &change.manager,
+                &review.summary,
+            ));
+        }
+    }
+    entries
+}

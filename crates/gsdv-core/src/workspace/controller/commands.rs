@@ -1,0 +1,522 @@
+use super::*;
+/// 规范化 Helix 当前光标 hook 数据。
+pub fn normalize_helix_current_hook_data(data: &str) -> Option<String> {
+    let (file, line) = data.rsplit_once(':')?;
+    if file.trim().is_empty() || line.trim().is_empty() {
+        return None;
+    }
+    Some(format!("{file}:{line}"))
+}
+
+/// 将 hook status 字符串转为 workspace activity。
+pub fn workspace_activity_from_hook_status(status: &str) -> WorkspaceActivity {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "busy" => WorkspaceActivity::Busy,
+        "idle" => WorkspaceActivity::Idle,
+        "error" => WorkspaceActivity::Error,
+        _ => WorkspaceActivity::Unknown,
+    }
+}
+
+/// Shared commands operations for a workspace event loop.
+pub trait CommandActions: WorkspaceHost {
+    /// 将 Helix 选中的位置复制给 Agent，例如 main.rs:12。
+    fn copy_text_to_agent(&mut self, ctx: &Self::Context, text: &str) {
+        if self.copy_to_clipboard_and_paste_to_agent(ctx, text) {
+            self.push_toast(
+                i18n::text(self.app_language, "Copied and pasted to agent"),
+                theme::success(),
+            );
+        } else {
+            self.push_toast(
+                i18n::text(
+                    self.app_language,
+                    "Copied, but agent terminal is unavailable",
+                ),
+                theme::warning(),
+            );
+        }
+    }
+    /// 处理外部 hook 事件。
+    fn handle_external_hook(&mut self, ctx: &Self::Context, event: hook::ExternalHookEvent) {
+        hook::hook_info(format_args!(
+            "app handle key={} data={}",
+            event.key, event.data
+        ));
+        match event.key.as_str() {
+            hook::HELIX_CURRENT_KEY => {
+                let Some(text) = normalize_helix_current_hook_data(&event.data) else {
+                    hook::hook_info(format_args!(
+                        "helix.current ignored invalid data={}",
+                        event.data
+                    ));
+                    return;
+                };
+                hook::hook_info(format_args!("helix.current paste text={text}"));
+                self.copy_text_to_agent(ctx, &text);
+            }
+            hook::AGENT_STATUS_KEY => {
+                if let Ok(status) = serde_json::from_str::<AgentStatusHookData>(&event.data) {
+                    self.apply_agent_status_hook_data(status);
+                }
+            }
+            hook::IMAGE_SHOW_KEY => {
+                let path = PathBuf::from(&event.data);
+                if path.is_absolute() {
+                    self.queue_app_event(AppEvent::RequestLocalImage {
+                        path,
+                        gallery: true,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    /// 应用 socket 直达的 Agent 状态变化。
+    fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
+        // Old globally installed hooks can still send classic status from NMK processes.
+        // These scoped ids must never replace the classic workspace session through cwd fallback.
+        if self
+            .workspace
+            .workspaces
+            .iter()
+            .enumerate()
+            .any(|(index, ws)| {
+                ws.path == Path::new(&status.workspace)
+                    && self.nmk_node_exists(index, &status.agent_id)
+            })
+        {
+            return;
+        }
+        let activity = workspace_activity_from_hook_status(&status.status);
+        let workspace_path = PathBuf::from(&status.workspace);
+        let normalized_workspace = workspace_path.canonicalize().unwrap_or(workspace_path);
+        let mut render_changed = false;
+        let mut session_changed = false;
+        let mut workflow_sidecars = BTreeSet::new();
+        for (index, workspace) in self.workspace.workspaces.iter_mut().enumerate() {
+            if let Some(subagent) = workspace
+                .subagents
+                .iter_mut()
+                .find(|subagent| subagent.agent_id == status.agent_id)
+            {
+                if subagent.activity != activity {
+                    subagent.activity = activity;
+                    render_changed = true;
+                }
+                if !status.session_id.is_empty()
+                    && subagent.session_id.as_deref() != Some(status.session_id.as_str())
+                {
+                    subagent.session_id = Some(status.session_id.clone());
+                    render_changed = true;
+                    session_changed = true;
+                    if let Some(path) = subagent.workflow_sidecar_path.clone() {
+                        workflow_sidecars.insert((index, path));
+                    }
+                }
+                continue;
+            }
+            let workspace_matches = workspace
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| workspace.path.clone())
+                == normalized_workspace;
+            if workspace.agent_id != status.agent_id && !workspace_matches {
+                continue;
+            }
+            if workspace.activity != activity {
+                workspace.activity = activity;
+                render_changed = true;
+            }
+            if !status.session_id.is_empty()
+                && workspace.session_id.as_deref() != Some(status.session_id.as_str())
+            {
+                workspace.session_id = Some(status.session_id.clone());
+                render_changed = true;
+                session_changed = true;
+            }
+        }
+        if session_changed {
+            self.mark_workspace_store_dirty();
+            for (index, sidecar_path) in workflow_sidecars {
+                self.request_workflow_agent_sidecar_save(index, sidecar_path);
+            }
+        }
+        if render_changed {
+            self.sync_spotlight_hook_activity(&status.agent_id, activity);
+            self.request_app_repaint();
+        }
+    }
+    /// Handles commands requested from the Agent tab context menu.
+    fn handle_agent_tab_action(&mut self, ctx: &Self::Context, action: AgentTabAction) {
+        match action {
+            AgentTabAction::AddSubagentToColumn { column_id } => {
+                let agent_kind = self
+                    .current_workspace()
+                    .map(|workspace| workspace.agent_kind)
+                    .unwrap_or(self.default_agent_kind);
+                self.set_active_app_dialog(Some(AppDialog::AddSubagent {
+                    index: self.active_workspace(),
+                    column_id,
+                    name: String::new(),
+                    agent_kind,
+                    agent_model: String::new(),
+                    agent_model_provider: String::new(),
+                    model_providers: data::load_codex_model_provider_names(),
+                    agent_effort: String::new(),
+                    agent_fast_mode: None,
+                    agent_work_dir: String::new(),
+                    helix_work_dir: String::new(),
+                    session_id: String::new(),
+                }));
+            }
+            AgentTabAction::AddRow { row_index } => {
+                let Some(column_id) = self.add_agent_row(self.active_workspace(), row_index) else {
+                    return;
+                };
+                let agent_kind = self
+                    .current_workspace()
+                    .map(|workspace| workspace.agent_kind)
+                    .unwrap_or(self.default_agent_kind);
+                self.set_active_app_dialog(Some(AppDialog::AddSubagent {
+                    index: self.active_workspace(),
+                    column_id,
+                    name: String::new(),
+                    agent_kind,
+                    agent_model: String::new(),
+                    agent_model_provider: String::new(),
+                    model_providers: data::load_codex_model_provider_names(),
+                    agent_effort: String::new(),
+                    agent_fast_mode: None,
+                    agent_work_dir: String::new(),
+                    helix_work_dir: String::new(),
+                    session_id: String::new(),
+                }));
+            }
+            AgentTabAction::AddColumn { row_index } => {
+                let Some(column_id) = self.add_agent_column(self.active_workspace(), row_index)
+                else {
+                    return;
+                };
+                let agent_kind = self
+                    .current_workspace()
+                    .map(|workspace| workspace.agent_kind)
+                    .unwrap_or(self.default_agent_kind);
+                self.set_active_app_dialog(Some(AppDialog::AddSubagent {
+                    index: self.active_workspace(),
+                    column_id,
+                    name: String::new(),
+                    agent_kind,
+                    agent_model: String::new(),
+                    agent_model_provider: String::new(),
+                    model_providers: data::load_codex_model_provider_names(),
+                    agent_effort: String::new(),
+                    agent_fast_mode: None,
+                    agent_work_dir: String::new(),
+                    helix_work_dir: String::new(),
+                    session_id: String::new(),
+                }));
+            }
+            AgentTabAction::CloseRow { row_index } => {
+                self.set_active_app_dialog(Some(AppDialog::CloseAgentRow {
+                    index: self.active_workspace(),
+                    row_index,
+                }));
+            }
+            AgentTabAction::CloseColumn {
+                row_index,
+                column_index,
+            } => {
+                let Some(column_id) = self
+                    .current_workspace()
+                    .and_then(|workspace| workspace.agent_rows.get(row_index))
+                    .and_then(|row| row.columns.get(column_index))
+                    .map(|column| column.id.clone())
+                else {
+                    return;
+                };
+                self.set_active_app_dialog(Some(AppDialog::CloseAgentColumn {
+                    index: self.active_workspace(),
+                    column_id,
+                }));
+            }
+            AgentTabAction::CloseSubagent { id } => {
+                self.set_active_app_dialog(Some(AppDialog::CloseAgentSubagent {
+                    index: self.active_workspace(),
+                    id,
+                }));
+            }
+            AgentTabAction::CollapseRow { row_index } => {
+                self.set_agent_row_collapsed(self.active_workspace(), row_index, true);
+            }
+            AgentTabAction::CollapseOtherRows { row_index } => {
+                self.collapse_other_agent_rows(self.active_workspace(), row_index);
+            }
+            AgentTabAction::CollapseColumn {
+                row_index,
+                column_index,
+            } => {
+                self.set_agent_column_collapsed(
+                    self.active_workspace(),
+                    row_index,
+                    column_index,
+                    true,
+                );
+            }
+            AgentTabAction::CollapseOtherColumns {
+                row_index,
+                column_index,
+            } => {
+                self.collapse_other_agent_columns(self.active_workspace(), row_index, column_index);
+            }
+            AgentTabAction::EqualizeColumns { row_index } => {
+                self.equalize_agent_columns(self.active_workspace(), row_index);
+            }
+            AgentTabAction::EqualizeRows => {
+                self.equalize_agent_rows(self.active_workspace());
+            }
+            AgentTabAction::Start(slot) => {
+                self.queue_app_event(AppEvent::AgentStartRequested {
+                    workspace_index: self.active_workspace(),
+                    agent_slot: slot,
+                });
+            }
+            AgentTabAction::Stop(slot) => {
+                self.queue_app_event(AppEvent::AgentStopRequested {
+                    workspace_index: self.active_workspace(),
+                    agent_slot: slot,
+                });
+            }
+            AgentTabAction::SetSpotlightLevel(slot, level) => {
+                self.set_agent_spotlight_level(self.active_workspace(), slot, level);
+            }
+            AgentTabAction::RemoveSpotlight(slot) => {
+                self.remove_agent_spotlight(self.active_workspace(), slot);
+            }
+            AgentTabAction::Restart(slot) => {
+                self.set_active_app_dialog(Some(AppDialog::RestartAgent {
+                    index: self.active_workspace(),
+                    slot,
+                }));
+            }
+            AgentTabAction::Switch { slot, next_kind } => {
+                self.set_active_app_dialog(Some(AppDialog::SwitchAgent {
+                    index: self.active_workspace(),
+                    slot,
+                    next_kind,
+                }));
+            }
+            AgentTabAction::SetModel { slot, model } => {
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_active_app_dialog(Some(AppDialog::SetAgentModel {
+                    index: self.active_workspace(),
+                    slot,
+                    model,
+                }));
+            }
+            AgentTabAction::SetModelProvider {
+                slot,
+                model_provider,
+            } => {
+                let model_providers = match self.agent_slot_kind(self.active_workspace(), &slot) {
+                    Some(AgentKind::Claude) => self.claude_provider_names.clone(),
+                    _ => data::load_codex_model_provider_names(),
+                };
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_active_app_dialog(Some(AppDialog::SetAgentModelProvider {
+                    index: self.active_workspace(),
+                    slot,
+                    model_provider,
+                    model_providers,
+                }));
+            }
+            AgentTabAction::SetEffort { slot, effort } => {
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_agent_slot_effort(ctx, self.active_workspace(), slot, effort);
+            }
+            AgentTabAction::SetFastMode { slot, fast_mode } => {
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_agent_slot_fast_mode(ctx, self.active_workspace(), slot, fast_mode);
+            }
+            AgentTabAction::SetWorkDir { slot, work_dir } => {
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_active_app_dialog(Some(AppDialog::SetAgentWorkDir {
+                    index: self.active_workspace(),
+                    slot,
+                    work_dir,
+                }));
+            }
+            AgentTabAction::SetHelixWorkDir { slot, work_dir } => {
+                self.set_active_agent_slot(self.active_workspace(), slot.clone());
+                self.set_active_app_dialog(Some(AppDialog::SetAgentHelixWorkDir {
+                    index: self.active_workspace(),
+                    slot,
+                    work_dir,
+                }));
+            }
+            AgentTabAction::RenameSubagent { id, name } => {
+                self.set_active_app_dialog(Some(AppDialog::RenameSubagent {
+                    index: self.active_workspace(),
+                    id,
+                    name,
+                }));
+            }
+            AgentTabAction::CopySessionId(session_id) => {
+                self.wake(ctx).copy_text(session_id);
+                self.push_toast(
+                    i18n::text(self.app_language, "Session ID copied"),
+                    theme::success(),
+                );
+            }
+            AgentTabAction::SetMarkdownOutlineCollapsed(collapsed) => {
+                if let Some(document) = self.active_document_mut() {
+                    document.markdown_outline_collapsed = collapsed;
+                }
+                if let Some(workspace) = self.current_workspace_mut() {
+                    workspace.markdown_outline_collapsed = collapsed;
+                    self.persist_workspaces();
+                }
+            }
+            AgentTabAction::MoveSubagentLeft { column_id, id, .. } => {
+                self.move_subagent_left(ctx, self.active_workspace(), &column_id, &id);
+            }
+            AgentTabAction::MoveSubagentRight { column_id, id, .. } => {
+                self.move_subagent_right(ctx, self.active_workspace(), &column_id, &id);
+            }
+            AgentTabAction::MoveSubagentToHead { column_id, id, .. } => {
+                self.move_subagent_to_head(ctx, self.active_workspace(), &column_id, &id);
+            }
+            AgentTabAction::MoveSubagentToTail { column_id, id, .. } => {
+                self.move_subagent_to_tail(ctx, self.active_workspace(), &column_id, &id);
+            }
+            AgentTabAction::MoveSubagentToLeftColumn {
+                row_index,
+                column_index,
+                id,
+            } => {
+                self.move_subagent_to_adjacent_column(
+                    ctx,
+                    self.active_workspace(),
+                    row_index,
+                    column_index,
+                    &id,
+                    -1,
+                );
+            }
+            AgentTabAction::MoveSubagentToRightColumn {
+                row_index,
+                column_index,
+                id,
+            } => {
+                self.move_subagent_to_adjacent_column(
+                    ctx,
+                    self.active_workspace(),
+                    row_index,
+                    column_index,
+                    &id,
+                    1,
+                );
+            }
+            AgentTabAction::MoveSubagentToUpperRow {
+                row_index,
+                column_index,
+                id,
+            } => {
+                self.move_subagent_to_adjacent_row(
+                    ctx,
+                    self.active_workspace(),
+                    row_index,
+                    column_index,
+                    &id,
+                    -1,
+                );
+            }
+            AgentTabAction::MoveSubagentToLowerRow {
+                row_index,
+                column_index,
+                id,
+            } => {
+                self.move_subagent_to_adjacent_row(
+                    ctx,
+                    self.active_workspace(),
+                    row_index,
+                    column_index,
+                    &id,
+                    1,
+                );
+            }
+            AgentTabAction::MoveSubagentToWorkspace { id, target_index } => {
+                self.move_subagent_to_workspace(ctx, self.active_workspace(), &id, target_index);
+            }
+        }
+    }
+    fn open_workspace_helix_drawer(&mut self, ctx: &Self::Context) {
+        if !self.helix_binary_available {
+            self.spawn_helix_binary_check_task(ctx, HelixOpenRequest::WorkspaceRoot);
+            return;
+        }
+        self.open_checked_helix_request(ctx, HelixOpenRequest::WorkspaceRoot);
+    }
+    /// Opens Helix for a file target resolved by the terminal surface.
+    fn open_terminal_file_helix_drawer(&mut self, ctx: &Self::Context, spec: HelixLaunchSpec) {
+        self.record_recent_agent_helix_target(spec.clone());
+        if !self.helix_binary_available {
+            self.spawn_helix_binary_check_task(ctx, HelixOpenRequest::TerminalFile(spec));
+            return;
+        }
+        self.ensure_helix_host(ctx, spec, HelixReusePolicy::ExactTarget);
+        self.open_helix_drawer_for_active_workspace();
+    }
+    fn open_checked_workspace_helix_drawer(&mut self, ctx: &Self::Context) {
+        let Some(workdir) = self.active_agent_or_workspace_work_dir() else {
+            return;
+        };
+        self.ensure_helix_host(
+            ctx,
+            HelixLaunchSpec {
+                workdir,
+                file: None,
+                line: None,
+            },
+            HelixReusePolicy::SameWorkdir,
+        );
+        self.open_helix_drawer_for_active_workspace();
+    }
+    fn open_checked_helix_request(&mut self, ctx: &Self::Context, request: HelixOpenRequest) {
+        match request {
+            HelixOpenRequest::WorkspaceRoot => self.open_checked_workspace_helix_drawer(ctx),
+            HelixOpenRequest::TerminalFile(spec) => {
+                self.ensure_helix_host(ctx, spec, HelixReusePolicy::ExactTarget);
+                self.open_helix_drawer_for_active_workspace();
+            }
+        }
+    }
+    /// 记录最近通过 Agent 文件行打开的 Helix 目标。
+    fn record_recent_agent_helix_target(&mut self, spec: HelixLaunchSpec) {
+        let active_index = self.router.current().workspace_index;
+        let Some(targets) = self.recent_agent_helix_targets.get_mut(active_index) else {
+            return;
+        };
+        let target = RecentHelixTarget {
+            workdir: spec.workdir,
+            file: spec.file,
+            line: spec.line,
+        };
+        if let Some(index) = targets.iter().position(|current| current == &target) {
+            targets.remove(index);
+        }
+        targets.insert(0, target);
+        targets.truncate(10);
+    }
+    /// Returns the workdir used for opening the generic Helix drawer.
+    fn active_agent_or_workspace_work_dir(&self) -> Option<PathBuf> {
+        let workspace_path = self
+            .current_workspace()
+            .map(|workspace| workspace.path.clone())?;
+        let slot = self.active_agent_slot();
+        self.agent_slot_work_dir(self.active_workspace(), &slot)
+            .filter(|path| path.is_dir())
+            .or(Some(workspace_path))
+    }
+}
+impl<H: WorkspaceHost> CommandActions for H {}

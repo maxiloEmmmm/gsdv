@@ -20,21 +20,20 @@ The desktop GUI is still available, but the TUI is the primary experience.
 Requirements:
 
 - Rust toolchain
-- `pnpm` for the initial embedded web asset build
+- `pnpm` for browser development and release packaging
 - Codex or Claude Code
 - Helix for the embedded editor view
 
 From a fresh checkout:
 
 ```sh
-make web-build
 make run-tui fps=60
 ```
 
-After the first web build, start the TUI directly with:
+To develop the browser view, leave the GUI or TUI running with the remote server enabled on port 20050. Start Vite in a second terminal and open the address it prints. Vite serves the UI with hot reload and forwards HTTP and WebSocket API traffic to the running app.
 
 ```sh
-make run-tui fps=60
+make web-dev
 ```
 
 An installed binary uses the same entrypoint:
@@ -159,14 +158,13 @@ A workspace is the unit of isolation. Each one owns:
 - its workspace terminal and Helix process
 - its Markdown outline and open documents
 - its `gsdv-spec` workflow state
-- its reviewer state
 - its dialogs, notifications, recent files, and runtime state
 
 Switching workspaces swaps the complete context bundle. Agent sessions and editor state never become accidental global state.
 
 ## Desktop GUI
 
-Run the desktop interface when you want the larger visual reviewer, native Markdown preview, or desktop-oriented layout:
+Run the desktop interface when you want native Markdown preview or the desktop layout:
 
 ```sh
 make run
@@ -174,11 +172,7 @@ make run
 
 The GUI uses the same workspace model, PTY hosts, hooks, persistence, and event queue as the TUI.
 
-| Agent workspace | Work-flow and reviewer |
-| --- | --- |
-| ![gsdv agent workspace](assets/examples/ig_023f35ae25010aa7016a1cf1395a608191b1eecb31267809ca.png) | ![gsdv reviewer](assets/examples/ig_03fac067c40a3437016a1cfa2c3f888191b77212ab30a26699.png) |
-
-The reviewer provides repository, commit, file, diff, and provenance views. Review targets can be turned into agent-ready prompt text or opened in the shared Helix session.
+![gsdv agent workspace](assets/examples/ig_023f35ae25010aa7016a1cf1395a608191b1eecb31267809ca.png)
 
 ## Optional Web View
 
@@ -203,7 +197,7 @@ Agents and scripts can open a live panel beside the agent terminal (right, botto
 - Hosted terminals get `GSDV_PANEL_SCOPE`, so a panel attaches to the workspace that started it. Outside gsdv both commands degrade silently.
 - TUI: F3 hide/show, F4 cycle layout, F6 next panel; in a modal Esc hides and `x` closes. Protocol: `docs/live-panel-design.md`; agent guide: the `gsdv-panel` skill; demos: `examples/panel/`.
 
-Runtime state lives under `~/.gsdv`, including workspace metadata, settings, recent documents, favorites, notifications, reviewer scripts, and extra tools.
+Runtime state lives under `~/.gsdv`, including workspace metadata, settings, recent documents, favorites, notifications and extra tools.
 
 The hook endpoint uses a Unix domain socket on Linux and macOS and a named pipe on Windows. It carries small framed messages for agent status, Helix locations, images, and other local integrations.
 
@@ -220,9 +214,9 @@ desktop egui GUI ─────────┘
 Important properties:
 
 - terminal processes are embedded directly with `alacritty_terminal`
-- the TUI uses `crossterm` for native input and ANSI output
-- the desktop frontend uses `egui` / `eframe`
-- visible state changes flow through one `AppEvent` queue
+- `make run-tui` builds the standalone `gsdv-tui` package with `crossterm` input and ANSI output
+- `gsdv-gui` owns the desktop frontend, including `egui`, `eframe` and GPU rendering
+- each frontend runs its own `AppEvent` queue and uses the workspace, PTY and NMK logic in `gsdv-core`
 - slow IO and CPU work stay outside the event drain
 - terminal rendering consumes emulator damage instead of parsing shell history every frame
 - no tmux, Ratatui pane layer, terminal screenshots, or legacy TUI bridge is used

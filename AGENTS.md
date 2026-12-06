@@ -2,7 +2,7 @@
 
 ## Product Design
 
-`gsdv` is a single-process egui desktop workspace tool for navigating Markdown project files, editing Markdown, previewing rendered Markdown, inspecting GSD/git reviewer data, and running embedded mature terminal surfaces.
+`gsdv` is a single-process egui desktop workspace tool for navigating Markdown project files, editing Markdown, previewing rendered Markdown, and running embedded mature terminal surfaces.
 
 The main UI is organized as:
 
@@ -10,9 +10,9 @@ The main UI is organized as:
 workspace rail | outline panel | active workspace view
 ```
 
-Workspace entries are vertical on the left. Each workspace has its own root directory, route state, dialog stack, Markdown editor/preview state, reviewer state, agent terminal, and workspace terminal. Closing a workspace switches to the tab on the left if possible, otherwise the right; closing the final workspace exits.
+Workspace entries are vertical on the left. Each workspace has its own root directory, route state, dialog stack, Markdown editor/preview state, agent terminal, and workspace terminal. Closing a workspace switches to the tab on the left if possible, otherwise the right; closing the final workspace exits.
 
-The active workspace view contains an outline tree and a center view. Center modes are Agent, Terminal, Editor, Preview, and fullscreen Reviewer route.
+The active workspace view contains an outline tree and a center view. Center modes are Agent, Terminal, Editor, and Preview.
 
 ## Technical Architecture
 
@@ -25,29 +25,27 @@ This app must stay free of tmux and legacy TUI dependencies. The architecture is
 - Repaint request 只是 egui 唤醒信号，不能承载业务语义；任何影响渲染的状态变化都必须用事件表达。
 - 持久化是独立业务副作用。Store 写入由 UI 状态 owner 标记 dirty，再交给持久化 writer 合并处理，不能直接在 `AppEvent` drain 中写盘。
 - `WorkspaceViewData` 存储从 `~/.gsdv/store` 和文件系统 outline 加载的 workspace metadata。
-- `Route` 选择 workspace-level mode，例如普通 workspace view 或 fullscreen reviewer。
 - Workspace-level dialog 是只作用于 active workspace 的 egui modal window。
 - `GuiTerminalHost` 通过直接 `alacritty_terminal` 集成嵌入子进程；绘制路径只渲染，不消费 PTY runtime events。
 - Markdown editing 使用 egui native multiline text edit。
-- Markdown preview 使用自研 pulldown-cmark 渲染器（`src/gui/markdown_preview.rs`）；```` ```chart ```` 块的状态、事件与绘制接入点（`paint_chart`）在 `src/gui/markdown_chart.rs`。
-- Reviewer logic 位于 `src/reviewer/`，负责 git review、provenance、diff 和 branch switching。
+- Markdown preview 使用自研 pulldown-cmark 渲染器（`crates/gsdv-gui/src/workspace/markdown_preview.rs`）；```` ```chart ```` 块的状态、事件与绘制接入点（`paint_chart`）在 `crates/gsdv-gui/src/workspace/markdown_chart.rs`。
 - UI 事件循环、store writer、terminal PTY drain 的约束见 `docs/gui-event-architecture.md`。
 
 New UI work should follow the design assets in `docs/design/`: white/light surface system, `#2563EB` primary, shallow borders, 8px spacing rhythm, and dense-but-calm desktop layout.
 
 ## Project Structure
 
-- `src/bin/gsdv-gui.rs`: egui binary entrypoint.
-- `src/gui/app.rs`: app shell, workspace rail, outline, routes, dialogs, editor, preview, reviewer host, terminal surfaces.
-- `src/gui/data.rs`: initial workspace data, store persistence, outline loading.
-- `src/gui/terminal_host.rs`: direct `alacritty_terminal` terminal host and renderer.
+- `src/bin/gsdv-gui.rs`: desktop and CLI entrypoint.
+- `crates/gsdv-tui/`: standalone terminal frontend and executable used by `make run-tui`.
+- `crates/gsdv-core/`: shared workspace services, NMK, Git CLI, PTY and workflow.
+- `crates/gsdv-gui/src/workspace/app.rs`: app shell, workspace rail, outline, routes, dialogs, editor, preview, terminal surfaces.
+- `crates/gsdv-core/src/data.rs`: initial workspace data, store persistence, outline loading.
+- `crates/gsdv-gui/src/workspace/terminal_host.rs`: direct `alacritty_terminal` terminal host and renderer.
 - `crates/termframe/`: reusable high-performance TUI crate (session, line diff renderer, input encoding, embedded terminal, widgets incl. `PaneGrid`, Markdown, images). gsdv's TUI renders through it; see `crates/termframe/README.md` and `docs/tui-crate-design.md`. Its `tests/perf_gates.rs` are performance acceptance tests and must keep passing.
 - `crates/termchart/`: terminal chart library porting AntV G2 v5 grammar of graphics (spec → prepare → layout → render to a cell `Raster`); optional `termframe` adapter. G2-compatible JSON specs; see `crates/termchart/README.md`, `docs/termchart-design.md`, `crates/termchart/docs/`. Perf gates: `cargo test -p termchart --release --test perf_gates`; G2 example acceptance: `crates/termchart/tools/g2-examples` + `examples/gallery.rs`.
-- `crates/uiloop/`: UI-agnostic single-threaded state event loop (event budget, coalesced render requests, internal `max_frame_rate`, timers); std-only. Both the egui GUI (`begin_frame`/`end_frame`) and the TUI (`Runtime::run`) consume the single `AppEvent` queue through it; egui timing regression tests live in `src/gui/event_loop_test.rs`. Benchmarks for crossterm and egui scenarios: `cargo bench -p uiloop`.
-- `src/gui/theme.rs`: egui style and design tokens.
-- `src/gui/reviewer_adapter.rs`: bridge from reviewer runtime to egui snapshots/actions.
-- `src/scrolling.rs`: shared scroll helpers.
-- `src/reviewer/`: reviewer UI, git logic, diff/provenance support.
+- `crates/uiloop/`: UI-agnostic single-threaded state event loop (event budget, coalesced render requests, internal `max_frame_rate`, timers); std-only. Both the egui GUI (`begin_frame`/`end_frame`) and the TUI (`Runtime::run`) consume the single `AppEvent` queue through it; egui timing regression tests live in `crates/gsdv-gui/src/workspace/event_loop_test.rs`. Benchmarks for crossterm and egui scenarios: `cargo bench -p uiloop`.
+- `crates/gsdv-gui/src/workspace/theme.rs`: egui style and design tokens.
+- `crates/gsdv-gui/src/scrolling.rs`: desktop scroll helpers.
 - `docs/`: UI and design notes.
 - `reset.md`: historical reset plan, not current source of truth.
 
@@ -64,7 +62,7 @@ cargo run --bin gsdv
 
 When running the app to verify a change (tests, demos, worktrees), set `GSDV_STORE_PATH` to a temporary store. That isolates the run: gsdv then skips installing global hooks/skills, which otherwise point `~/.gsdv/hooks/*` at the running binary and break every agent session once that binary is deleted.
 
-`cargo check` verifies compilation. `cargo test` runs unit tests, including reviewer git fixture tests. `cargo fmt` applies Rust formatting.
+`cargo check` verifies compilation. `cargo test` runs unit tests, including workspace and navigation tests. `cargo fmt` applies Rust formatting.
 
 ## Writing Charts
 
@@ -93,14 +91,13 @@ Add focused tests near the code they cover. Use names that describe behavior, fo
 
 - `workspace_name_uses_last_two_path_segments`
 - `preview_mouse_wheel_scrolls_markdown_panel`
-- `branch_choices_include_remote_without_local_same_name`
 
-Use egui-friendly state/unit tests for UI logic and temporary git fixtures for reviewer branch/diff behavior.
+Use egui-friendly state/unit tests for UI logic.
 
 ## Workflow Notes
 
 When changing shortcuts, routing, dialogs, terminal input, or scrolling, add a regression test when practical.
 
-Never call `Response::request_focus()` every frame to keep focus; use `uiloop::egui::keep_focus`. Since egui 0.37 each focus request interrupts IME composition, so per-frame requests make Chinese pinyin input commit only a space. These areas are easy to break because the app combines egui layout, terminal embedding, reviewer state, and mouse input.
+Never call `Response::request_focus()` every frame to keep focus; use `uiloop::egui::keep_focus`. Since egui 0.37 each focus request interrupts IME composition, so per-frame requests make Chinese pinyin input commit only a space. These areas are easy to break because the app combines egui layout, terminal embedding, and mouse input.
 
 For visible UI changes, include screenshots or a short terminal recording in PRs when practical. Summaries should mention behavior changes, tests run, and any known limitations.

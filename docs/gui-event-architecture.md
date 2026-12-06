@@ -36,7 +36,7 @@ Producer 可以在投递 `AppEvent` 前自行防抖、合并或丢弃高频信�
 
 - filesystem watcher callback 投递 `AppEvent::FsWatch`
 - 后台任务投递 `DocumentLoaded` 这类完成事件
-- reviewer script 输出投递 `AppEvent::Notification`
+- 外置工具输出投递 `AppEvent::Notification`
 - input runtime 投递 `InputUiCommand`、`InputTerminalBytes`、`ScreenshotCaptured`
 - frame-local 到期检查投递 `ProcessFsWatchDirty` 这类轻量事件
 
@@ -52,7 +52,6 @@ input runtime 负责独立消费原生输入，并只把需要修改 UI 状态�
 投回 `AppEvent`：
 
 - 快捷键解析成 `InputUiCommand`
-- reviewer diff 键盘动作解析成 `InputReviewerDiffAction`
 - terminal 输入解析成 `InputTerminalBytes`
 - 截图完成解析成 `ScreenshotCaptured`
 - 番茄钟相关输入解析成 `PomodoroInputDetected`
@@ -73,9 +72,9 @@ input runtime 负责独立消费原生输入，并只把需要修改 UI 状态�
 
 ## 工作区导航
 
-App 持有一个 `uiloop::Router<AppRoute>`。每个目的地都标明工作区和页面。侧栏与页签点击投递绑定工作区路径的事件，drain 根据路径找到目标后更新 Router。中心视图读取当前路由，文档和 Reviewer 各自保留自己的状态。
+App 持有一个 `uiloop::Router<AppRoute>`。每个目的地都标明工作区和页面。侧栏与页签点击投递绑定工作区路径的事件，drain 根据路径找到目标后更新 Router。中心视图读取当前路由，文档随工作区保留状态。
 
-切换工作区或打开 Reviewer 会新增历史，切换同一工作区的编辑和预览会替换当前项。鼠标侧键沿历史后退和前进。Reviewer 自身的返回键回到所在工作区。关闭工作区会移除所有指向它的历史，并修正其它工作区的索引。
+切换工作区会新增历史，切换同一工作区的编辑和预览会替换当前项。鼠标侧键沿历史后退和前进。关闭工作区会移除所有指向它的历史，并修正其它工作区的索引。
 
 终端前端从同一个根路由读取 Agents、Directory、Workflow、Terminal 和 Helix 页面。GUI 和 TUI 的 Spotlight 布局也记录在路由上。终端文件识别完成后，结果事件在 drain 中选择目录或 Helix，绘制和输入随即读取新的目的地。
 

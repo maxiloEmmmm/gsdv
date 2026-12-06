@@ -68,27 +68,100 @@ begin
   tmp = File.realpath(dir)
   workspace = File.join(tmp, 'workspace')
   project = File.join(workspace, 'gsdv-spec', 'ps', 'p001.desktop')
+  git_entry = ARGV[1] == 'git-entry'
   @store = File.join(tmp, 'store', 'store.json')
   bin = File.join(tmp, 'bin')
-  FileUtils.mkdir_p([project, File.join(tmp, 'providers'), File.dirname(@store), tmp + '/home', bin])
+  FileUtils.mkdir_p([workspace, File.join(tmp, 'providers'), File.dirname(@store), tmp + '/home', bin])
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
-  File.write(project + '/root.md', "# Desktop\n")
-  File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
+  unless git_entry
+    FileUtils.mkdir_p(project)
+    File.write(workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
+    File.write(project + '/root.md', "# Desktop\n")
+    File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
+  end
   # Fourteen Ks wrap into three rows at 240 columns; M2 was created by mistake and owns nothing.
   # The workspace is paused, so no click may start an agent unless it means to.
   workers = (1..14).to_h { |i| ["k#{i}", {manager: 'm1', label: "Worker#{i}"}] }
   # The repo N is assigned to M2, so a stray assignment back to M1 shows in the ledger.
-  nmk = {enabled: true, managers: {m1: 'M1', m2: 'M2'}, workers: workers, changes: {},
+  nmk = {enabled: !git_entry, managers: {m1: 'M1', m2: 'M2'}, workers: workers, changes: {},
          assignments: {ROOT_N => 'm2'},
          environment_pause: {manager: 'm1', reported_by: 'user', reason: 'Paused by the user'}}
+  if git_entry
+    nmk.delete(:environment_pause)
+    File.symlink(RbConfig.ruby, File.join(bin, 'ruby'))
+    abort 'parent Git fixture' unless system('git', 'init', '-q', tmp)
+  end
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{tmp}/providers", 'LANG=en_US.UTF-8',
          'TERM=xterm-256color', 'GSDV_NMK_WORKTREES=0']
+  env[env.index { |item| item.start_with?('PATH=') }] = "PATH=#{bin}" if git_entry
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '240', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
+  if git_entry
+    %w[missing old supported].each do |version|
+      fake = File.join(bin, 'git')
+      if version == 'supported'
+        system_git = ENV.fetch('PATH').split(File::PATH_SEPARATOR)
+          .map { |dir| File.join(dir, 'git') }
+          .find { |path| File.file?(path) && File.executable?(path) }
+        File.symlink(system_git || raise('supported-version case requires git'), fake)
+      elsif version == 'old'
+        File.write(fake, "#!/bin/sh\necho 'git version 2.39.5'\n")
+        File.chmod(0755, fake)
+      end
+      until_true('ordinary workspace before entry') { screen.include?('Workflow') }
+      tmux('send-keys', '-t', 'menu:0.0', 'F8')
+      if version == 'supported'
+        until_true('NMK graph after supported Git') { screen.include?('NMK Settings') && registry['enabled'] }
+        until_true('check only the workspace') { screen.include?("Initialize a Git repository in #{workspace}") }
+        abort 'workspace Git fixture' unless system('git', 'init', '-q', workspace)
+        click(*at('Confirm recovery'), 0)
+        until_true('local repository has no commits') { screen.include?("Create the first Git commit in #{workspace}") }
+      else
+        detail = version == 'missing' ? 'Install Git' : '2.39.5'
+        until_true("Git entry notice #{detail}") { screen.include?(detail) }
+        abort 'entered NMK despite failed check' if registry['enabled'] || screen.include?('NMK Settings')
+        tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+        until_true('notice dismissed') { !screen.include?(detail) }
+        File.unlink(fake) if File.exist?(fake)
+      end
+    end
+    [%w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+     %w[commit --allow-empty -qm base]].each do |args|
+      abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args)
+    end
+    click(*at('Confirm recovery'), 0)
+    until_true('recovered empty workspace') { registry['trunk'] && !registry['environment_pause'] }
+    click(*at('Root'), 0)
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    id = until_true('open empty repo N with Enter') { screen[/native session (n-root-[a-z0-9]{4})/, 1] }
+    provider = File.join(tmp, 'providers', Digest::SHA256.hexdigest(id))
+    tmux('send-keys', '-l', '-t', 'menu:0.0', 'Discuss the first workflow')
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    until_true('first prompt reached repo N') { File.exist?(provider + '.stdin') && File.binread(provider + '.stdin').include?("Discuss the first workflow\r") }
+    abort 'chat created a spec directory' if File.exist?(File.join(workspace, 'gsdv-spec'))
+    old = File.join(tmp, 'old')
+    body = File.join(tmp, 'body')
+    File.write(old, '')
+    File.write(body, "# First workflow\n")
+    scope = JSON.parse(File.read(provider + '.json')).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+    out, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'edit', id, '--old-file', old, '--new-file', body)
+    abort "first spec edit: #{err}" unless status.success?
+    path = "gsdv-spec/#{id.split('-').last}.root.md"
+    committed, git_status = Open3.capture2('git', '-C', workspace, 'show', "HEAD:#{path}")
+    abort 'first workflow not saved' unless JSON.parse(out)['commit'] && git_status.success? && committed == File.read(body) && File.read(File.join(workspace, path)) == committed
+    # A second command from the original terminal must still pass scope validation after the UI reload.
+    until_true('workflow loaded after first save') { File.exist?(File.join(workspace, 'gsdv-spec', '.gitignore')) }
+    File.write(old, File.read(body))
+    File.write(body, "# Updated workflow\n")
+    _, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'edit', id, '--old-file', old, '--new-file', body)
+    abort "same N could not update its workflow: #{err}" unless status.success? && File.read(File.join(workspace, path)) == File.read(body)
+    puts 'PASS empty repo opens a chat and saves the first workflow in that session'
+    puts 'PASS terminal NMK Git entry'
+    exit
+  end
   until_true('NMK view') { screen.include?('Worker14') }
 
   # 1. A K on the second and third row answers a right click with its own menu.
@@ -169,6 +242,11 @@ begin
   # 7. The reply pane closes under the user (its N answered the last item) while the repo N's
   # terminal is open above: keys are held with a visible notice, reach neither that terminal
   # nor the Workflow, and Esc hands them back.
+  # A runnable NMK workspace needs a committed branch and a local commit identity.
+  [%w[init -q], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+   %w[add -A], %w[commit -qm base]].each do |args|
+    abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args)
+  end
   reply_store = File.join(tmp, 'reply-store', 'store.json')
   FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
   change = {source_n: KEYBOARD_N, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: []}
@@ -197,6 +275,9 @@ begin
   scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
   _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
   abort "answer failed: #{err}" unless status.success?
+  until_true('answer draft missing from the reply pane') { screen.include?('Ctrl+K') }
+  tmux('send-keys', '-l', '-t', 'menu:0.0', 'done')
+  tmux('send-keys', '-t', 'menu:0.0', 'Enter')
   until_true('no notice after the reply pane closed') { screen.include?('Reply pane closed') }
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'marjie macOS')
   tmux('send-keys', '-t', 'menu:0.0', 'Enter')

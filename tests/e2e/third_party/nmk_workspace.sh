@@ -114,6 +114,7 @@ end
 
 original = File.realpath(ARGV.fetch(0))
 images = ARGV[1] && File.expand_path(ARGV[1])
+git_entry = ARGV[2] == 'git-entry'
 focused = %w[tabs cards].include?(ARGV[2])
 FileUtils.mkdir_p(images) if images
 abort 'requires a macOS GUI session and ImageMagick' unless RUBY_PLATFORM.include?('darwin') && system('magick -version >/dev/null')
@@ -182,14 +183,45 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
   other_workspace = File.join(tmp,'other-workspace')
   FileUtils.mkdir_p(other_workspace)
   File.write(store, JSON.generate(active:0,rail_collapsed:false,theme_mode:'light',language:'english',
-    workspaces:[{path:workspace,agent_kind:'codex',nmk:{enabled:true,managers:{m1:'M1',m2:'M2'}}},
+    workspaces:[{path:workspace,agent_kind:'codex',nmk:{enabled:!git_entry,managers:{m1:'M1',m2:'M2'}}},
                 {path:other_workspace,agent_kind:'codex'}]))
   env = {'PATH'=>bin + File::PATH_SEPARATOR + ENV.fetch('PATH'),'HOME'=>home,'TMPDIR'=>tmp,
          'NMK_FIXTURE_DIR'=>@log,'GSDV_SCREENSHOT_REQUEST_POLL'=>'1','GSDV_STORE_PATH'=>store,
          'LANG'=>'en_US.UTF-8','TERM'=>'xterm-256color'}
+  env['PATH'] = bin if git_entry
   gui_log = File.join(tmp,'gui.log')
   gui = Process.spawn(env,@binary,chdir:tmp,out:gui_log,err:[:child,:out],unsetenv_others:true)
   begin
+    if git_entry
+      fake = File.join(bin, 'git')
+      %w[missing old supported].each do |version|
+        if version == 'old'
+          File.write(fake, "#!/bin/sh\necho 'git version 2.39.5'\n")
+          File.chmod(0755, fake)
+        elsif version == 'supported'
+          system_git = ENV.fetch('PATH').split(File::PATH_SEPARATOR)
+            .map { |dir| File.join(dir, 'git') }
+            .find { |path| File.file?(path) && File.executable?(path) }
+          File.symlink(system_git || raise('supported-version case requires git'), fake)
+        end
+        # The expanded rail places the mode button above the workspace actions.
+        click(82, 844)
+        if version == 'supported'
+          wait_for('active NMK graph') { rendered_text(request('capture')).any? { |row| row.first.match?(/NMK Settings/i) || row.first == 'M1' } }
+        else
+          hint = version == 'old' ? '2.39.5' : 'Install Git'
+          wait_for("entry notice #{hint}") do
+            rows = rendered_text(request('capture'))
+            rows if rows.any? { |row| row.first.include?(hint) }
+          end
+          abort 'persisted invalid NMK mode' if JSON.parse(File.read(store)).dig('workspaces',0,'nmk','enabled')
+          click(952, 584)
+          File.unlink(fake) if File.exist?(fake)
+        end
+      end
+      puts 'PASS GUI NMK Git entry'
+      next
+    end
     initial = wait_for('NMK graph') do
       shot = request('capture')
       shot if nodes(shot,'n').size.positive? && nodes(shot,'m').size == 2

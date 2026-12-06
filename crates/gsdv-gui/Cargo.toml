@@ -1,0 +1,50 @@
+[package]
+name = "gsdv-gui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gsdv-core = { path = "../gsdv-core" }
+egui-antd = { path = "../egui-antd" }
+egui-kit = { path = "../egui-kit", features = ["markdown-editor"] }
+termchart = { path = "../termchart" }
+vizshape = { path = "../vizshape" }
+vizcomp = { path = "../vizcomp" }
+diagram = { path = "../diagram", features = ["egui"] }
+mermaid = { path = "../mermaid" }
+g6 = { path = "../g6" }
+eguidiagram = { path = "../eguidiagram", features = ["gpu"] }
+eguichart = { path = "../eguichart", features = ["gpu"] }
+termframe = { path = "../termframe", features = ["widgets", "term", "markdown"] }
+uiloop = { path = "../uiloop", features = ["egui"] }
+anyhow = "1.0.100"
+alacritty_terminal = "0.25.1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+log = "0.4"
+libc = "0.2"
+notify = "8.2.0"
+pulldown-cmark = "0.12"
+tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
+unicode-width = "0.2"
+rfd = "0.15"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+similar = "2.7"
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
+egui = { version = "0.37", default-features = false }
+eframe = { version = "0.37", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+egui_extras = "0.37"
+
+[dev-dependencies]
+gsdv-core = { path = "../gsdv-core", features = ["isolated-store"] }
+naga = { version = "30", features = ["wgsl-in"] }

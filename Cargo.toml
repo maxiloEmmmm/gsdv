@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit"]
+default-members = [".", "crates/gsdv-core", "crates/gsdv-gui", "crates/gsdv-tui"]
+members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit"]
 # vendor/egui-wgpu is a [patch.crates-io] override, not a workspace member (no gsdv lints/tests).
 exclude = ["vendor"]
 
@@ -14,73 +15,18 @@ name = "gsdv"
 path = "src/bin/gsdv-gui.rs"
 
 [dependencies]
-egui-antd = { path = "crates/egui-antd" }
-egui-kit = { path = "crates/egui-kit", features = ["markdown-editor"] }
-termchart = { path = "crates/termchart" }
-termdiagram = { path = "crates/termdiagram" }
-vizshape = { path = "crates/vizshape" }
-vizcomp = { path = "crates/vizcomp" }
-diagram = { path = "crates/diagram", features = ["term", "egui"] }
-mermaid = { path = "crates/mermaid" }
-g6 = { path = "crates/g6" }
-eguidiagram = { path = "crates/eguidiagram", features = ["gpu"] }
-eguichart = { path = "crates/eguichart", features = ["gpu"] }
-termframe = { path = "crates/termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
-uiloop = { path = "crates/uiloop", features = ["crossterm", "egui"] }
+gsdv-tui = { path = "crates/gsdv-tui" }
+gsdv-gui = { path = "crates/gsdv-gui" }
+gsdv-core = { path = "crates/gsdv-core" }
 anyhow = "1.0.100"
-arboard = "3.6"
-async-stream = "0.3"
-# 渲染器只用 wgpu（见 docs/eguichart-gpu-design.md §9）；egui-wgpu 经 [patch.crates-io] 换成
-# vendor/egui-wgpu（加了同帧后处理的 backdrop 钩子，黑洞透镜用）。关掉默认 feature 只开需要的。
-eframe = { version = "0.37", default-features = false, features = [
-    "accesskit",
-    "clipboard",
-    "default_fonts",
-    "links",
-    "system_fonts",
-    "wayland",
-    "wgpu",
-    "x11",
-] }
-egui_extras = "0.37"
-alacritty_terminal = "0.25.1"
 axum = { version = "0.8.9", features = ["ws"] }
-base64 = "0.22"
-crossterm = "0.29"
-futures = "0.3"
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-log = "0.4"
-libc = "0.2"
-notify = "8.2.0"
 pprof = { version = "0.15.0", features = ["protobuf-codec"], optional = true }
 pprof-alloc = { version = "0.4.1", optional = true }
-rand = "0.9"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-pulldown-cmark = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "stream", "rustls-tls"] }
-sha2 = "0.10"
-thiserror = "2.0"
 tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
-tokio-socks = "0.5.2"
-tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-native-roots"] }
-unicode-width = "0.2"
-gix = { version = "0.82.0", default-features = false, features = [
-    "max-performance-safe",
-    "revision",
-    "sha1",
-    "status",
-    "worktree-mutation",
-] }
-rfd = "0.15"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
-similar = "2.7"
-webbrowser = "1.1"
-xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 
 [dev-dependencies]
-# 校验黑洞透镜的 WGSL（与 wgpu 30 用同一个 naga）。
-naga = { version = "30", features = ["wgsl-in"] }
+serde_json = "1"
 
 [features]
 pprof-run = ["dep:pprof", "dep:pprof-alloc"]

@@ -270,6 +270,11 @@ begin
   File.write(project+'/root.md',"# Desktop\n")
   File.write(project+'/t001.task-navigation.md',"# Navigation\n\n## [x]aaaaaa Keyboard\n")
   File.write(project+'/t002.task-search.md',"# Search\n\n## [ ]bbbbbb Search project\n")
+  # A runnable NMK workspace needs a committed branch and a local commit identity.
+  [%w[init -q], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+   %w[add -A], %w[commit -qm base]].each do |args|
+    abort "fixture git #{args.first} failed" unless system('git', '-C', @workspace, *args)
+  end
   workers=(1..5).to_h { |number| ["k#{number}", {manager:'m1', label:"Verify #{number}"}] }
   changes={c1:{source_n:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',
     text:'Verify project search',workers:[],results:{},

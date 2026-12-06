@@ -1,0 +1,37 @@
+[package]
+name = "gsdv-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+similar = "2.7"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+axum = { version = "0.8.9", features = ["ws"] }
+uiloop = { path = "../uiloop" }
+notify = "8.2.0"
+arboard = "3.6"
+bytes = "1"
+anyhow = "1.0.100"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+log = { version = "0.4", features = ["std"] }
+rand = "0.9"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+tokio = { version = "1.48", features = ["fs", "macros", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
+termframe = { path = "../termframe", features = ["widgets", "term"] }
+diagram = { path = "../diagram", features = ["term"] }
+g6 = { path = "../g6" }
+mermaid = { path = "../mermaid" }
+termchart = { path = "../termchart" }
+sha2 = "0.10"
+pulldown-cmark = "0.12"
+alacritty_terminal = "0.25.1"
+base64 = "0.22"
+futures = "0.3"
+webbrowser = "1.1"
+
+[features]
+# Frontend test binaries share the same isolated-store semantics as core tests.
+isolated-store = []

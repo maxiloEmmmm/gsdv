@@ -1,0 +1,31 @@
+[package]
+name = "gsdv-tui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gsdv-core = { path = "../gsdv-core" }
+termchart = { path = "../termchart" }
+termdiagram = { path = "../termdiagram" }
+vizshape = { path = "../vizshape" }
+diagram = { path = "../diagram", features = ["term"] }
+mermaid = { path = "../mermaid" }
+g6 = { path = "../g6" }
+termframe = { path = "../termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
+uiloop = { path = "../uiloop", features = ["crossterm"] }
+anyhow = "1.0.100"
+arboard = "3.6"
+crossterm = "0.29"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+log = "0.4"
+notify = "8.2.0"
+pulldown-cmark = "0.12"
+tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
+unicode-width = "0.2"
+serde_json = "1.0.145"
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
+vizcomp = { path = "../vizcomp" }
+similar = "2.7"
+
+[dev-dependencies]
+gsdv-core = { path = "../gsdv-core", features = ["isolated-store"] }

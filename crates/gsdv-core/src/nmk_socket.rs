@@ -1,0 +1,646 @@
+//! Agent RPC over the workspace's existing authenticated Unix hook socket.
+
+use crate::{agent::AgentKind, hook, nmk_model::NmkTaskKind};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+
+/// Framed hook key for one command and one JSON response line.
+pub const KEY: &str = "nmk";
+/// Opaque capability set by the host for one running agent.
+pub const TOKEN_ENV: &str = "GSDV_NMK_TOKEN";
+
+/// A call bound to a specific workspace and agent process. Example: a manager dispatches ch-1 to k-2.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Workspace root injected by the host.
+    pub workspace: PathBuf,
+    /// Workspace-local stable agent id.
+    pub agent_id: String,
+    /// Process capability checked by the event owner, never included in replies or logs.
+    pub token: String,
+    /// Role-specific action and its parameters.
+    pub command: Command,
+}
+
+/// Operations accepted by the workspace registry, grouped by the role allowed to call them.
+/// Example: one Submit from N creates one change; one Dispatch from M assigns one K.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Internal provider hook registration, e.g. SessionStart supplies Claude's live inbox.
+    RegisterSession {
+        /// Agent CLI that reported the session.
+        kind: AgentKind,
+        /// Native provider session identifier for resume and out-of-band messages.
+        session_id: String,
+        /// Local Claude inbox, when enabled by the provider.
+        inbox: Option<PathBuf>,
+    },
+    /// Internal hook reporting whether a Claude turn is in progress.
+    ClaudeActivity {
+        /// True after a prompt or tool activity, false on Stop or SessionEnd.
+        busy: bool,
+    },
+    /// Internal Claude UserPromptSubmit event containing the provider's actual prompt.
+    ClaudePrompt {
+        /// The provider session associated with the prompt.
+        session_id: String,
+        /// Provider-submitted prompt.
+        prompt: String,
+    },
+    /// N: drop a draft by its change or decision ID.
+    Discard {
+        /// Draft target, e.g. c84 or d19.
+        target: String,
+    },
+    /// Any role: read the caller's own slice of the ledger. Limited to 3 calls per turn.
+    Show {
+        /// Narrow the view to one change, e.g. c4.
+        #[serde(default)]
+        change_id: Option<String>,
+        /// M: the K portrait of this change instead of the change itself (`--workers`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workers: bool,
+    },
+    /// K or M: stop the whole workspace because the shared environment failed.
+    Halt {
+        /// Fault and the last completed operation.
+        reason: String,
+    },
+    /// N: open a change for this node; development only from a step's N.
+    Submit {
+        /// Development, smoke, or research.
+        kind: NmkTaskKind,
+        /// What to do, referring to the already-written document.
+        text: String,
+    },
+    /// Repo, project or task N: tell the running Ns below it that its documents changed.
+    Notify {
+        /// What changed in which document.
+        text: String,
+    },
+    /// N: replace an exact fragment in an authorized requirement.
+    SpecEdit {
+        /// Target requirement.
+        node: String,
+        /// Existing fragment.
+        old: String,
+        /// Replacement fragment.
+        new: String,
+    },
+    /// N: add a sibling step to its task.
+    SpecAddStep {
+        /// Target task.
+        task: String,
+        /// New step title.
+        title: String,
+        /// New step body.
+        body: String,
+    },
+    /// N: report a document edit for an open change; starts a new plan.
+    Amend {
+        /// Existing change owned by the source N.
+        change_id: String,
+        /// What changed in the document and how acceptance changes.
+        text: String,
+    },
+    /// N: accept a delivered round after the user approves it.
+    Accept {
+        /// Change reviewed by the user.
+        change_id: String,
+        /// Delivery round shown to the user.
+        round: u64,
+    },
+    /// N: return a delivered round with the user's feedback; gsdv redispatches.
+    Return {
+        /// Change reviewed by the user.
+        change_id: String,
+        /// Delivery round shown to the user.
+        round: u64,
+        /// The user's feedback, forwarded verbatim to the worker.
+        feedback: String,
+    },
+    /// N answers a decision (d*), M answers a worker question (q*).
+    Answer {
+        /// Decision or question ID.
+        id: String,
+        /// The answer.
+        text: String,
+    },
+    /// M: assign work to a K. Development names the K (`to`) or asks for a new one (`new`);
+    /// other kinds without either let gsdv pick the K deterministically.
+    Dispatch {
+        /// Change to work on.
+        change_id: String,
+        /// Concrete work package for this K.
+        text: String,
+        /// Plan read from the digest; a stale plan is rejected.
+        plan: u64,
+        /// Explicit worker, or `None` for `new` or gsdv's pick.
+        #[serde(default)]
+        to: Option<String>,
+        /// Create a new worker for this assignment (`--new`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new: bool,
+        /// Card name for the worker, e.g. "search smoke".
+        #[serde(default)]
+        label: Option<String>,
+        /// Provider for a newly created worker.
+        #[serde(default)]
+        provider: Option<AgentKind>,
+    },
+    /// M: hand the current plan's results to the source N for acceptance.
+    Review {
+        /// Change being offered.
+        change_id: String,
+        /// Summary and evidence for the user.
+        summary: String,
+        /// Plan checked by M.
+        plan: u64,
+    },
+    /// M: ask the source N (and its user) for a decision the documents do not settle.
+    Escalate {
+        /// Change the decision belongs to.
+        change_id: String,
+        /// Impact, options and recommendation.
+        question: String,
+    },
+    /// M: tell another step's N about a defect found while working on a change; that N
+    /// decides whether to submit a fix and answers M.
+    Report {
+        /// Change during which the defect was found.
+        change_id: String,
+        /// The defective step: its 6-character ID or its N's ID.
+        step: String,
+        /// Symptom, reproduction and impact.
+        text: String,
+    },
+    /// M: retire a decision that no longer needs an answer.
+    Withdraw {
+        /// Decision ID.
+        decision_id: String,
+        /// Why it is obsolete.
+        reason: String,
+    },
+    /// M: be woken by the next worker result on this change; the turn should end afterwards.
+    Await {
+        /// Change to watch.
+        change_id: String,
+    },
+    /// M: record that work waits for another requirement's change to be accepted.
+    Block {
+        /// Change containing the blocked work.
+        change_id: String,
+        /// Change that unblocks it once accepted.
+        blocker: String,
+        /// Blocked worker, or M's own work when omitted.
+        #[serde(default)]
+        worker: Option<String>,
+    },
+    /// M -> own K, or K -> peer K: a note copied to the ledger; M is not woken.
+    Tell {
+        /// Receiving K.
+        to: String,
+        /// Note text.
+        text: String,
+        /// Change the note is about.
+        #[serde(default)]
+        change_id: Option<String>,
+    },
+    /// K: save a checkpoint silently.
+    Progress {
+        /// Assignment's change.
+        change_id: String,
+        /// Evidence or status.
+        text: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K: declare that its current work needs a change from another step.
+    Depend {
+        /// Prerequisite change.
+        fix: String,
+        /// Current assignment.
+        change_id: String,
+        /// Current assignment plan.
+        plan: u64,
+    },
+    /// K: run the current step Suites against the committed assignment branch.
+    Run {
+        /// Assignment change ID.
+        change_id: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K: deliver the committed assignment to the Suite gate.
+    Result {
+        /// Assignment's change.
+        change_id: String,
+        /// What was done and how to use it.
+        text: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K: ask M an execution question.
+    Ask {
+        /// Assignment's change.
+        change_id: String,
+        /// Question with options and recommendation.
+        question: String,
+        /// Current plan.
+        plan: u64,
+    },
+    /// K: ask the source N a requirement-only question (see the ask-n condition).
+    AskN {
+        /// Assignment's change.
+        change_id: String,
+        /// Question with current behavior, options and recommendation.
+        question: String,
+        /// Current plan.
+        plan: u64,
+    },
+}
+
+/// Send one response to the calling agent, e.g. Ok({change_id: ...}).
+pub type Reply = std::result::Result<Value, String>;
+
+const HELP: &str = "\
+Any role:
+  gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
+  gsdv nmk show --workers CHANGE               M: K portrait of CHANGE (counts as a show)
+N (requirement):
+  gsdv nmk submit development|smoke|research TEXT   development: step N only
+  gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
+  gsdv nmk amend CHANGE TEXT
+  gsdv nmk accept CHANGE ROUND
+  gsdv nmk return CHANGE ROUND FEEDBACK
+  gsdv nmk answer DECISION TEXT
+M (manager):
+  gsdv nmk dispatch CHANGE TEXT --plan PLAN (--to K | --new) [--label NAME] [--provider codex|claude]
+                                               development needs --to or --new; smoke/research may omit both
+  gsdv nmk review CHANGE SUMMARY --plan PLAN
+  gsdv nmk escalate CHANGE QUESTION
+  gsdv nmk answer QUESTION TEXT
+  gsdv nmk withdraw DECISION REASON
+  gsdv nmk report CHANGE STEP TEXT             defect in another step found during CHANGE; its N decides
+  gsdv nmk await CHANGE
+  gsdv nmk block CHANGE BLOCKER [--worker K]
+  gsdv nmk tell K TEXT [--change CHANGE]
+K (worker):
+  gsdv nmk progress CHANGE TEXT --plan PLAN
+  gsdv nmk depend FIX --change CHANGE --plan PLAN
+  gsdv nmk run CHANGE --plan PLAN
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE
+  gsdv nmk spec add-step TASK --title TITLE --file FILE
+  gsdv nmk discard TARGET
+  gsdv nmk result CHANGE TEXT --plan PLAN
+  gsdv nmk ask CHANGE QUESTION --plan PLAN
+  gsdv nmk ask-n CHANGE QUESTION --plan PLAN
+  gsdv nmk tell K TEXT [--change CHANGE]
+K or M:
+  gsdv nmk halt REASON
+
+Run inside a gsdv-managed N, M or K. Quote each message as one argument.
+Successful commands print one JSON value. Errors go to stderr.
+";
+
+/// CLI entry point. Example: gsdv nmk show prints the caller's slice of the ledger.
+pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
+    let args: Vec<_> = args.into_iter().collect();
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    if matches!(words.as_slice(), ["--help" | "-h" | "help"]) {
+        print!("{HELP}");
+        return 0;
+    }
+    match parse(&words).and_then(call) {
+        Ok(reply) => {
+            println!("{reply}");
+            0
+        }
+        Err(error) => {
+            eprintln!("gsdv nmk: {error:#}");
+            1
+        }
+    }
+}
+
+/// Split `--flag value` pairs off the end, e.g. ["--plan","2","--to","k3"] -> {plan:2, to:k3}.
+fn flags<'a>(
+    args: &[&'a str],
+    allowed: &[&str],
+) -> Result<std::collections::BTreeMap<&'a str, &'a str>> {
+    let mut out = std::collections::BTreeMap::new();
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, value] if allowed.contains(flag) && !out.contains_key(flag) => {
+                out.insert(*flag, *value);
+            }
+            _ => bail!(
+                "unexpected arguments {pair:?}; allowed flags: {}",
+                allowed.join(", ")
+            ),
+        }
+    }
+    Ok(out)
+}
+
+/// Dispatch switch that asks for a new worker.
+const NEW_FLAG: &str = "--new";
+
+/// Take a value-less switch out of `--flag value` pairs, e.g. ["--new","--plan","2"] ->
+/// (true, ["--plan","2"]). Only flag positions count, so `--label --new` stays a label.
+fn switch<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
+    let mut found = false;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == name {
+            found = true;
+            index += 1;
+            continue;
+        }
+        rest.extend(args[index..].iter().take(2));
+        index += 2;
+    }
+    (found, rest)
+}
+
+/// Read a required `--plan`, e.g. {"--plan": "2"} -> 2.
+fn plan(flags: &std::collections::BTreeMap<&str, &str>) -> Result<u64> {
+    flags
+        .get("--plan")
+        .context("--plan PLAN is required; copy it from the message")?
+        .parse()
+        .context("expected an unsigned plan")
+}
+
+/// Read a bounded UTF-8 fragment in the calling CLI, e.g. an empty replacement file.
+fn spec_fragment(path: &str) -> Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(256 * 1024 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > 256 * 1024 {
+        bail!("spec fragment exceeds 256 KiB");
+    }
+    Ok(text)
+}
+
+/// Parse one action. Example: dispatch c1 "verify IME" --plan 0 -> Dispatch.
+fn parse(args: &[&str]) -> Result<Command> {
+    if args.iter().any(|arg| arg.trim().is_empty()) {
+        bail!("arguments must contain text");
+    }
+    let text = |value: &str| value.to_owned();
+    Ok(match args {
+        // The native Codex shell injects the thread it actually opened, after directory trust.
+        // Reading that id here also works on a new idle thread before any model turn.
+        ["connect"] => Command::RegisterSession {
+            kind: AgentKind::Codex,
+            session_id: std::env::var("CODEX_THREAD_ID").context("missing Codex thread id")?,
+            inbox: None,
+        },
+        ["show"] => Command::Show {
+            change_id: None,
+            workers: false,
+        },
+        ["show", "--workers", change] => Command::Show {
+            change_id: Some(text(change)),
+            workers: true,
+        },
+        ["show", change] => Command::Show {
+            change_id: Some(text(change)),
+            workers: false,
+        },
+        ["halt", reason] => Command::Halt {
+            reason: text(reason),
+        },
+        ["submit", kind, body] => Command::Submit {
+            kind: serde_json::from_value(Value::from(*kind))
+                .context("expected development, smoke or research")?,
+            text: text(body),
+        },
+        ["submit", _, _, rest @ ..] => bail!(
+            "unexpected arguments {rest:?}: submit takes no flags. `--node` was removed: each N submits for its own node, development only from a step's N"
+        ),
+        ["discard", target] => Command::Discard {
+            target: text(target),
+        },
+        ["notify", body] => Command::Notify { text: text(body) },
+        ["spec", "edit", node, rest @ ..] => {
+            let options = flags(rest, &["--old-file", "--new-file"])?;
+            Command::SpecEdit {
+                node: text(node),
+                old: spec_fragment(
+                    options
+                        .get("--old-file")
+                        .context("--old-file FILE is required")?,
+                )?,
+                new: spec_fragment(
+                    options
+                        .get("--new-file")
+                        .context("--new-file FILE is required")?,
+                )?,
+            }
+        }
+        ["spec", "add-step", task, rest @ ..] => {
+            let options = flags(rest, &["--title", "--file"])?;
+            Command::SpecAddStep {
+                task: text(task),
+                title: text(
+                    options
+                        .get("--title")
+                        .context("--title TITLE is required")?,
+                ),
+                body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+            }
+        }
+        ["amend", change, body] => Command::Amend {
+            change_id: text(change),
+            text: text(body),
+        },
+        ["accept", change, round] => Command::Accept {
+            change_id: text(change),
+            round: round.parse().context("expected an unsigned review round")?,
+        },
+        ["return", change, round, feedback] => Command::Return {
+            change_id: text(change),
+            round: round.parse().context("expected an unsigned review round")?,
+            feedback: text(feedback),
+        },
+        ["answer", id, body] => Command::Answer {
+            id: text(id),
+            text: text(body),
+        },
+        ["dispatch", change, body, rest @ ..] => {
+            let (new, rest) = switch(rest, NEW_FLAG);
+            let flags = flags(
+                &rest,
+                &["--plan", "--to", "--label", "--provider", NEW_FLAG],
+            )?;
+            Command::Dispatch {
+                change_id: text(change),
+                text: text(body),
+                plan: plan(&flags)?,
+                to: flags.get("--to").map(|v| text(v)),
+                new,
+                label: flags.get("--label").map(|v| text(v)),
+                provider: flags.get("--provider").map(|v| v.parse()).transpose()?,
+            }
+        }
+        ["review", change, summary, rest @ ..] => Command::Review {
+            change_id: text(change),
+            summary: text(summary),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        ["escalate", change, question] => Command::Escalate {
+            change_id: text(change),
+            question: text(question),
+        },
+        ["report", change, step, body] => Command::Report {
+            change_id: text(change),
+            step: text(step),
+            text: text(body),
+        },
+        ["withdraw", decision, reason] => Command::Withdraw {
+            decision_id: text(decision),
+            reason: text(reason),
+        },
+        ["await", change] => Command::Await {
+            change_id: text(change),
+        },
+        ["block", change, blocker, rest @ ..] => Command::Block {
+            change_id: text(change),
+            blocker: text(blocker),
+            worker: flags(rest, &["--worker"])?.get("--worker").map(|v| text(v)),
+        },
+        ["tell", to, body, rest @ ..] => Command::Tell {
+            to: text(to),
+            text: text(body),
+            change_id: flags(rest, &["--change"])?.get("--change").map(|v| text(v)),
+        },
+        ["progress", change, body, rest @ ..] => Command::Progress {
+            change_id: text(change),
+            text: text(body),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        ["depend", fix, rest @ ..] => {
+            let options = flags(rest, &["--change", "--plan"])?;
+            Command::Depend {
+                fix: text(fix),
+                change_id: text(
+                    options
+                        .get("--change")
+                        .context("--change CHANGE is required")?,
+                ),
+                plan: plan(&options)?,
+            }
+        }
+        ["run", change, rest @ ..] => Command::Run {
+            change_id: text(change),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        ["result", change, body, rest @ ..] => {
+            let flags = flags(rest, &["--plan"])?;
+            Command::Result {
+                change_id: text(change),
+                text: text(body),
+                plan: plan(&flags)?,
+            }
+        }
+        ["ask", change, question, rest @ ..] => Command::Ask {
+            change_id: text(change),
+            question: text(question),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        ["ask-n", change, question, rest @ ..] => Command::AskN {
+            change_id: text(change),
+            question: text(question),
+            plan: plan(&flags(rest, &["--plan"])?)?,
+        },
+        _ => bail!("{HELP}"),
+    })
+}
+
+/// Send a single RPC using the host-injected identity. Example: a rejected dispatch exits with the drain's error.
+#[cfg(unix)]
+pub fn call(command: Command) -> Result<Value> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let required = |name| {
+        std::env::var(name)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .with_context(|| format!("missing {name} in agent environment"))
+    };
+    let endpoint = required("GSDV_HOOK_ENDPOINT")?;
+    let request = Request {
+        workspace: required("GSDV_WORKSPACE_DIR")?.into(),
+        agent_id: required("GSDV_AGENT_ID")?,
+        token: required(TOKEN_ENV)?,
+        command,
+    };
+    let frame = hook::encode_hook_frame(KEY, &serde_json::to_string(&request)?)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut stream = tokio::net::UnixStream::connect(endpoint)
+                .await
+                .context("connect to gsdv")?;
+            stream.write_all(&frame).await.context("send command")?;
+            let mut bytes = Vec::new();
+            stream
+                .read_to_end(&mut bytes)
+                .await
+                .context("read command reply")?;
+            let reply: Reply = serde_json::from_slice(&bytes).context("invalid gsdv reply")?;
+            reply.map_err(anyhow::Error::msg)
+        })
+}
+
+/// Report the transport availability on other platforms, e.g. --help still works on Windows.
+#[cfg(not(unix))]
+pub fn call(_: Command) -> Result<Value> {
+    bail!("NMK requires a Unix socket")
+}
+
+/// Decode a request and asynchronously write its drain-confirmed result back to the same Unix
+/// connection; provider hook signals are acknowledged as soon as they are queued.
+/// Example: ClaudeActivity -> `{"Ok":{}}` at once; dispatch -> the drain's reply.
+#[cfg(unix)]
+pub async fn serve(
+    mut stream: tokio::net::UnixStream,
+    data: &str,
+    enqueue: impl FnOnce(Request, tokio::sync::oneshot::Sender<Reply>) -> bool,
+) {
+    use tokio::io::AsyncWriteExt;
+    let reply = match serde_json::from_str::<Request>(data) {
+        Ok(request) => {
+            // Provider hooks (session binding, turn activity) are one-way signals; the hook
+            // process must not wait for the UI drain, which under load takes seconds.
+            let signal = matches!(
+                request.command,
+                Command::RegisterSession { .. } | Command::ClaudeActivity { .. }
+            );
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            if !enqueue(request, sender) {
+                Err("gsdv event loop is closed".into())
+            } else if signal {
+                Ok(Value::Object(Default::default()))
+            } else {
+                receiver
+                    .await
+                    .unwrap_or_else(|_| Err("workspace closed before completion".into()))
+            }
+        }
+        Err(error) => Err(format!("invalid NMK command: {error}")),
+    };
+    if let Ok(mut bytes) = serde_json::to_vec(&reply) {
+        bytes.push(b'\n');
+        let _ = stream.write_all(&bytes).await;
+    }
+}
