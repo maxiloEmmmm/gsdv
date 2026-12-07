@@ -1,7 +1,6 @@
 [workspace]
 default-members = [".", "crates/gsdv-core", "crates/gsdv-gui", "crates/gsdv-tui"]
 members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit"]
-# vendor/egui-wgpu is a [patch.crates-io] override, not a workspace member (no gsdv lints/tests).
 exclude = ["vendor"]
 
 [package]
@@ -30,7 +29,3 @@ serde_json = "1"
 
 [features]
 pprof-run = ["dep:pprof", "dep:pprof-alloc"]
-
-[patch.crates-io]
-# egui-wgpu 0.37.0 + gsdv 的 backdrop（同帧整屏后处理）补丁，见 vendor/egui-wgpu/README.md。
-egui-wgpu = { path = "vendor/egui-wgpu" }

@@ -1335,7 +1335,7 @@ fn image_fixture(ctx: &egui::Context, [r, g, b]: [u8; 3]) -> egui::TextureHandle
     for y in 0_usize..300 {
         for x in 0_usize..400 {
             if x.abs_diff(y) < 35 {
-                image.pixels[y * 400 + x] = Color32::from_rgb(242, 234, 204);
+                image[(x, y)] = Color32::from_rgb(242, 234, 204);
             }
         }
     }

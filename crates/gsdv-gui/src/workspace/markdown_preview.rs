@@ -1443,7 +1443,7 @@ fn inline_layout_job(
             },
             italics: span.style.emphasis,
             background: if span.style.code {
-                inline_code_background(mode, ui.visuals().code_bg_color)
+                inline_code_background(mode, ui.visuals().code.bg_color)
             } else {
                 Color32::TRANSPARENT
             },
@@ -1554,7 +1554,7 @@ pub(crate) fn render_code_block(
     mode: theme::ThemeMode,
 ) {
     Frame::new()
-        .fill(ui.visuals().code_bg_color)
+        .fill(ui.visuals().code.bg_color)
         .stroke(Stroke::new(
             1.0,
             theme::muted_for(mode).gamma_multiply(0.45),

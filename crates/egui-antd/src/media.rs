@@ -1174,7 +1174,7 @@ fn image_preview(
                     .read()
                     .meta(item.texture)
                     .map_or(item.size, |meta| {
-                        vec2(meta.size[0] as f32, meta.size[1] as f32)
+                        vec2(meta.resolution[0] as f32, meta.resolution[1] as f32)
                     })
                     .max(Vec2::splat(1.0));
                 let fit = (viewport.width() / size.x)

@@ -231,7 +231,7 @@ pub fn texture(ctx: &Context, src: &str, store: Option<&ImageStore>) -> Tex {
     if let Some((entry, last)) = c.entries.get_mut(&key) {
         *last = now;
         match entry {
-            Entry::Ready(h) => return Tex::Ready(h.id(), h.size()),
+            Entry::Ready(h) => return Tex::Ready(h.id(), h.resolution()),
             Entry::Pending => return Tex::Pending,
             Entry::Failed => return Tex::Missing,
         }
@@ -250,7 +250,7 @@ pub fn texture(ctx: &Context, src: &str, store: Option<&ImageStore>) -> Tex {
     if c.sync {
         let entry = finish(ctx, job());
         let tex = match &entry {
-            Entry::Ready(h) => Tex::Ready(h.id(), h.size()),
+            Entry::Ready(h) => Tex::Ready(h.id(), h.resolution()),
             _ => Tex::Missing,
         };
         c.entries.insert(key, (entry, now));

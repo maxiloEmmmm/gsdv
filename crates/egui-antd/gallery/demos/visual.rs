@@ -1413,7 +1413,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
         .data(|data| data.get_temp::<TextureHandle>(id.with("image-alternate")))
         .unwrap_or_else(|| {
             let mut picture = landscape();
-            for pixel in &mut picture.pixels {
+            for pixel in picture.pixels_mut() {
                 let [r, g, b, _] = pixel.to_array();
                 *pixel = Color32::from_rgb(b, (f32::from(g) * 0.65).round() as u8, r);
             }

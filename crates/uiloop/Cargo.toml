@@ -11,16 +11,16 @@ categories = ["gui", "command-line-interface"]
 [features]
 # crossterm 0.29：终端输入监听线程。
 crossterm = ["dep:crossterm"]
-# egui 0.37（eframe 0.37 的 App::logic / App::ui）：重绘闸门与帧驱动。
+# egui 0.38（eframe 0.38 的 App::logic / App::ui）：重绘闸门与帧驱动。
 egui = ["dep:egui"]
 
 [dependencies]
 crossterm = { version = "0.29", optional = true }
-egui = { version = "0.37", optional = true, default-features = false }
+egui = { version = "0.38", optional = true, default-features = false }
 
 [dev-dependencies]
 termframe = { path = "../termframe" }
-egui = { version = "0.37", features = ["default_fonts"] }
+egui = { version = "0.38", features = ["default_fonts"] }
 
 [[bench]]
 name = "scenarios"

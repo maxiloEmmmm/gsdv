@@ -91,9 +91,9 @@ impl ChartGpu {
 
     /// 与 egui-wgpu 共用 device / queue（[`VizGpu::from_render_state`]）。O(1)，不编译 pipeline。
     ///
-    /// 例：`ChartGpu::from_render_state(cc.wgpu_render_state.as_ref()?)` → 与 egui 同一个 device。
-    pub fn from_render_state(render_state: &egui_wgpu::RenderState) -> ChartGpu {
-        ChartGpu::with_core(VizGpu::from_render_state(render_state))
+    /// 例：`ChartGpu::from_render_state(cc.wgpu_render_state.as_ref()?, 4)` → 与 egui 同一个 device。
+    pub fn from_render_state(render_state: &egui_wgpu::RenderState, samples: u32) -> ChartGpu {
+        ChartGpu::with_core(VizGpu::from_render_state(render_state, samples))
     }
 
     /// 图表 GPU 后端需要的能力（[`VizGpu::check_capabilities`]）。不满足时返回原因（宿主打印后走 CPU 路径）。

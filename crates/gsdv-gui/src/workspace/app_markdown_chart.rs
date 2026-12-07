@@ -221,6 +221,7 @@ impl GsdvGuiApp {
     pub(super) fn start_chart_gpu(
         &self,
         render_state: Option<&eguichart::gpu::egui_wgpu::RenderState>,
+        samples: u32,
     ) {
         if std::env::var_os("GSDV_CHART_GPU").is_some_and(|v| v == "0") {
             eprintln!("gsdv: chart GPU backend disabled by GSDV_CHART_GPU=0");
@@ -236,7 +237,7 @@ impl GsdvGuiApp {
             eprintln!("gsdv: chart GPU backend unavailable ({reason}), charts use the CPU path");
             return;
         }
-        let gpu = eguichart::gpu::ChartGpu::from_render_state(render_state);
+        let gpu = eguichart::gpu::ChartGpu::from_render_state(render_state, samples);
         if gpu.is_software() {
             eprintln!(
                 "gsdv: software adapter ({}), charts use the CPU path",

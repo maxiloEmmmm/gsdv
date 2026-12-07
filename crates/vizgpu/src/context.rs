@@ -92,9 +92,8 @@ impl VizGpu {
     }
 
     /// 与 egui-wgpu 共用 device / queue（eframe 的 `CreationContext::wgpu_render_state`）。O(1)，不编译 pipeline。
-    /// 采样数取 egui 渲染器的（paint 回调画在 egui 的渲染 pass 里，pipeline 的采样数要一致）。
-    pub fn from_render_state(render_state: &egui_wgpu::RenderState) -> VizGpu {
-        let samples = render_state.renderer.read().msaa_samples();
+    /// 采样数由宿主传入，与 egui pass 一致。例如 NativeOptions.multisampling = 4 → 4。
+    pub fn from_render_state(render_state: &egui_wgpu::RenderState, samples: u32) -> VizGpu {
         VizGpu::new(
             render_state.device.clone(),
             render_state.queue.clone(),

@@ -19,7 +19,7 @@ fn markdown_style_uses_colored_dark_tokens() {
         style.visuals.hyperlink_color,
         egui_color(DARK.markdown_link)
     );
-    assert_eq!(style.visuals.code_bg_color, egui_color(DARK.code_bg));
+    assert_eq!(style.visuals.code.bg_color, egui_color(DARK.code_bg));
     assert_eq!(
         style.visuals.widgets.active.fg_stroke.color,
         egui_color(DARK.markdown_heading)

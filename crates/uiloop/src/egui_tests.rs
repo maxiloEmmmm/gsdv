@@ -1,6 +1,6 @@
 //! egui helper 的时序测试。
 //!
-//! `EframeSim` 按 eframe 0.37 native 的调度规则驱动（`native/run.rs`、`epi_integration.rs`）：
+//! `EframeSim` 按 eframe 0.38 native 的调度规则驱动（`native/run.rs`、`epi_integration.rs`）：
 //! - repaint 回调 -> `RepaintAt(when)`，多个取最早；请求的 `cumulative_pass_nr`
 //!   落后当前 2 遍以上时丢弃（outdated）。
 //! - 窗口输入 -> `RepaintNext`：立即重绘（覆盖已排的时间）。
@@ -465,12 +465,12 @@ fn keep_focus_does_not_interrupt_ime_once_focused() {
     }
 }
 
-/// 对照：egui 0.37 里每帧 request_focus 会每帧打断组字（中文只剩空格的根因）。
-/// egui 修掉这个行为后此测试会失败，届时 keep_focus 可以退化成直接 request_focus。
+/// egui 0.38 只在焦点改变时打断组字。例如连续请求同一控件 → 仅首次打断。
 #[test]
-fn requesting_focus_every_frame_interrupts_ime_every_frame() {
+fn requesting_focus_again_preserves_ime_composition() {
     let ctx = Context::default();
+    assert!(frame_interrupts_ime(&ctx, |response| response.request_focus()));
     for _ in 0..3 {
-        assert!(frame_interrupts_ime(&ctx, |response| response.request_focus()));
+        assert!(!frame_interrupts_ime(&ctx, |response| response.request_focus()));
     }
 }

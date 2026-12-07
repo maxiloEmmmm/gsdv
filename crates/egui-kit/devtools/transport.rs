@@ -192,8 +192,8 @@ async fn handle(
 
 /// Converts premultiplied renderer pixels to standard PNG RGBA. Example: frame -> PNG bytes.
 fn encode_png(pixels: &ColorImage) -> io::Result<Vec<u8>> {
-    let mut rgba = Vec::with_capacity(pixels.pixels.len() * 4);
-    for pixel in &pixels.pixels {
+    let mut rgba = Vec::with_capacity(pixels.pixels().len() * 4);
+    for pixel in pixels.pixels() {
         rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
     }
     let mut png = Vec::new();

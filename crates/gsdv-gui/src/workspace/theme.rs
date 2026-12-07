@@ -533,7 +533,7 @@ pub fn markdown_style(mode: ThemeMode) -> Style {
     style.visuals.hyperlink_color = egui_color(p.markdown_link);
     style.visuals.faint_bg_color = egui_color(p.surface);
     style.visuals.extreme_bg_color = egui_color(p.code_bg);
-    style.visuals.code_bg_color = egui_color(p.code_bg);
+    style.visuals.code.bg_color = egui_color(p.code_bg);
     style.visuals.selection.bg_fill = egui_color(p.primary_soft);
     style.visuals.selection.stroke = Stroke::new(1.0, egui_color(p.primary));
     style
@@ -617,7 +617,7 @@ fn visuals(mode: ThemeMode) -> Visuals {
     visuals.panel_fill = egui_color(p.bg);
     visuals.faint_bg_color = egui_color(p.surface);
     visuals.extreme_bg_color = egui_color(p.surface);
-    visuals.code_bg_color = egui_color(p.code_bg);
+    visuals.code.bg_color = egui_color(p.code_bg);
     visuals.override_text_color = Some(egui_color(p.text));
     visuals.widgets.noninteractive.bg_fill = egui_color(p.bg);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, egui_color(p.border));

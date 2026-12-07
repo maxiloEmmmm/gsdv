@@ -20,7 +20,7 @@ vizshape = { path = "../vizshape" }
 unicode-width = "0.2"
 termdiagram = { path = "../termdiagram", optional = true }
 eguidiagram = { path = "../eguidiagram", optional = true }
-egui = { version = "0.37", default-features = false, optional = true }
+egui = { version = "0.38", default-features = false, optional = true }
 
 [dev-dependencies]
 # 单元测试用字符格文字度量；性能关卡用 mermaid 源码构造输入。

@@ -406,7 +406,12 @@ impl Compiler {
     fn new(ppp: f32, atlas: Arc<ColorImage>) -> Compiler {
         Compiler {
             data: SceneData::default(),
-            tess: Tessellator::new(ppp, TessellationOptions::default(), atlas.size, Vec::new()),
+            tess: Tessellator::new(
+                ppp,
+                TessellationOptions::default(),
+                atlas.resolution(),
+                Vec::new(),
+            ),
             atlas,
             ppp,
             in_text: false,
@@ -799,7 +804,7 @@ impl Compiler {
     fn text(&mut self, t: &TextShape, id: u32) {
         let mut mesh = Mesh::default();
         self.tess.tessellate_text(t, &mut mesh);
-        let [tw, th] = self.atlas.size;
+        let [tw, th] = self.atlas.resolution();
         let mut quads = Vec::with_capacity(mesh.vertices.len() / 4);
         for q in mesh.vertices.chunks_exact(4) {
             let (mut u0, mut v0, mut u1, mut v1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -821,7 +826,7 @@ impl Compiler {
                 for y in key[1]..key[1] + key[3] {
                     for x in key[0]..key[0] + key[2] {
                         let i = y as usize * tw + x as usize;
-                        out.push(atlas.pixels.get(i).map_or(0, |c| c.a()));
+                        out.push(atlas.pixels().get(i).map_or(0, |c| c.a()));
                     }
                 }
                 out

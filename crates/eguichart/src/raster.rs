@@ -94,15 +94,15 @@ pub(crate) fn plain_mesh(mesh: &Mesh) -> bool {
 
 fn sample(tex: Option<&ColorImage>, uv: egui::Pos2) -> [f32; 4] {
     let Some(t) = tex else { return [1.0; 4] };
-    let (tw, th) = (t.size[0] as f32, t.size[1] as f32);
+    let (tw, th) = (t.width() as f32, t.height() as f32);
     let x = uv.x * tw - 0.5;
     let y = uv.y * th - 0.5;
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
     let get = |xi: f32, yi: f32| -> [f32; 4] {
-        let xi = (xi as i64).clamp(0, t.size[0] as i64 - 1) as usize;
-        let yi = (yi as i64).clamp(0, t.size[1] as i64 - 1) as usize;
-        let c = t.pixels[yi * t.size[0] + xi];
+        let xi = (xi as i64).clamp(0, t.width() as i64 - 1) as usize;
+        let yi = (yi as i64).clamp(0, t.height() as i64 - 1) as usize;
+        let c = t[(xi, yi)];
         [
             f32::from(c.r()) / 255.0,
             f32::from(c.g()) / 255.0,

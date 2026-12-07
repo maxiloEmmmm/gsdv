@@ -1217,7 +1217,7 @@ fn upload_demo(ui: &mut Ui) {
             .find(|file| file.id == key && file.status != UploadStatus::Error)?;
         Some(UploadPicture {
             thumbnail: texture.id(),
-            size: texture.size_vec2(),
+            size: texture.resolution_vec2(),
             preview: None,
         })
     };

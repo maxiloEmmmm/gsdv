@@ -650,7 +650,7 @@ fn paint_avatar(
             .tex_manager()
             .read()
             .meta(texture)
-            .map(|meta| meta.size)
+            .map(|meta| meta.resolution)
         && size[0] > 0
         && size[1] > 0
     {

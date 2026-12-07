@@ -544,9 +544,9 @@ mod tests {
         // ppp 2：核半边 2 px，最大方框计数就是全部 100 个点。
         assert_eq!(density_max(d, f.rect, 2.0), 100.0);
         let r = rasterize(&f, 2.0).unwrap();
-        assert_eq!(r.image.size, [200, 100]);
+        assert_eq!(r.image.resolution(), [200, 100]);
         // 点在 (100.5, 60.5) 物理像素 → 网格 (80, 40)；核内都不透明（单点 = 最大），核外透明。
-        let at = |x: usize, y: usize| r.image.pixels[y * 200 + x];
+        let at = |x: usize, y: usize| r.image.pixels()[y * 200 + x];
         assert_eq!(at(80, 40).a(), 255);
         assert_eq!(at(82, 40).a(), 255);
         assert_eq!(at(81, 41).a(), 255);
@@ -568,7 +568,7 @@ mod tests {
             ],
         );
         let r = rasterize(&f, 1.0).unwrap();
-        let c = r.image.pixels[10 * 100 + 10];
+        let c = r.image.pixels()[10 * 100 + 10];
         assert_eq!(c.a(), 255);
         // 预乘、不透明：红 3/4、蓝 1/4。
         assert_eq!((c.r(), c.g(), c.b()), (191, 0, 64));

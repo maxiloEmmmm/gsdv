@@ -254,7 +254,7 @@ fn paint_result_art(ui: &mut Ui, options: ResultOptions, theme: Theme, icon_size
         status => {
             let (rect, _) = ui.allocate_exact_size(vec2(250.0, 295.0), Sense::hover());
             if let Some(texture) = result_texture(ui, status) {
-                let aspect = texture.size_vec2();
+                let aspect = texture.resolution_vec2();
                 let available = rect.size();
                 let size = aspect * (available.x / aspect.x).min(available.y / aspect.y);
                 ui.painter().image(

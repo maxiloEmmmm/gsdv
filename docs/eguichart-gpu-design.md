@@ -16,7 +16,7 @@ eguichart 现在把所有图元都放在 UI 线程上用 CPU 细分成 egui `Mes
 | 问题 | 结论 |
 |---|---|
 | 后端 | **gsdv 改用 wgpu，删除 glow**（egui-wgpu 0.37 / wgpu 30）。启动时枚举 adapter，一律按 `PowerPreference::HighPerformance` 选卡（不考虑电池）：独显 → 集显 → 系统软件 adapter（lavapipe / WARP，无需额外代码）。连软件 adapter 都没有时给出明确报错（不为这种极少见的情况保留第二套渲染后端）。图表在拿不到可用 GPU 能力时走 CPU 图表路径 |
-| 渲染循环 | **继续用 eframe，给 egui-wgpu 打一个小补丁**（`vendor/egui-wgpu`，`[patch.crates-io]`）：paint 回调可以声明 `reads_backdrop`，painter 就把它之前的 UI 先画进离屏纹理、再由回调做后处理写到 surface，之后的形状照常画在上面。黑洞透镜因此保持现在的效果（同一帧扭曲真实 UI，无延迟），以后的全屏后处理效果也走这里。比自己接管 winit 循环风险低得多，选择理由见 §2.6 |
+| 渲染循环 | eframe 0.38 的 `App::output_hook` 在透镜标记处拆分当前帧。背景先画入 GPU 纹理，窗口 pass 画透镜和前景。普通帧走 eframe 原有路径。§2.6 记录了 0.37 的方案。 |
 | 图表渲染 | 数据、布局、几何全部在后台准备，GPU 上持有常驻 buffer。UI 线程每帧只写几百字节 uniform，再记录绘制命令。比例尺映射放进 vertex shader，所以缩放、平移、窗口滑动、resize 拉伸、动画都只改 uniform |
 | CPU 路径 | 现在的 `Canvas` → `Shape` / `Mesh` 渲染器保留，做没有 GPU 时的后备，也是离屏验收 PNG 的参照。两条路径消费同一份场景 IR |
 | 拾取 | CPU 空间索引（后台建好）。不用 GPU ID buffer，理由见 §3.9 |
@@ -281,7 +281,7 @@ wgpu 的 Metal device 创建没有让启动变慢；GL context 的创建本来�
 
 **P0 余下部分（eguichart）：**
 
-- feature `gpu`（`egui-wgpu` 0.37 经工作区 `[patch.crates-io]` 用 vendor 版、`wgpu` 30、`bytemuck`、`pollster`；
+- feature `gpu`（官方 `egui-wgpu` 0.38、`wgpu` 30、`bytemuck`、`pollster`；
   打开 `egui/bytemuck` 让 egui 的 `Vertex` 可以直接 `cast_slice`）。gsdv 依赖 eguichart 时打开它，所以
   `cargo test --workspace` / `clippy --workspace` 覆盖 GPU 代码。
 - `crates/eguichart/src/gpu/mod.rs` 的 `ChartGpu`：device / queue（与 egui-wgpu 共用：`from_render_state`，O(1)；

@@ -1376,11 +1376,11 @@ impl<'a> Compiler<'a> {
         let Some(Some(atlas)) = self.font_atlas.clone() else {
             return false;
         };
-        let [tw, th] = atlas.size;
+        let [tw, th] = atlas.resolution();
         let mut tess = egui::epaint::Tessellator::new(
             self.ppp,
             egui::epaint::TessellationOptions::default(),
-            atlas.size,
+            atlas.resolution(),
             Vec::new(),
         );
         // 白色 × 整体不透明度（颜料自己的不透明度在记录里，代表色的 alpha 不再乘）。
@@ -1416,7 +1416,7 @@ impl<'a> Compiler<'a> {
                     for y in key[1]..key[1] + key[3] {
                         for x in key[0]..key[0] + key[2] {
                             let i = y as usize * tw + x as usize;
-                            out.push(atlas.pixels.get(i).map_or(0, |c| c.a()));
+                            out.push(atlas.pixels().get(i).map_or(0, |c| c.a()));
                         }
                     }
                     out

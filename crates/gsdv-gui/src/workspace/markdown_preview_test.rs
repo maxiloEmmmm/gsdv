@@ -179,7 +179,7 @@ fn inline_layout_makes_strong_and_code_visible_across_themes() {
                 assert_ne!(job.sections[1].format.color, theme::markdown_text_for(mode));
                 assert_ne!(
                     job.sections[1].format.background,
-                    ui.visuals().code_bg_color
+                    ui.visuals().code.bg_color
                 );
             }
         });

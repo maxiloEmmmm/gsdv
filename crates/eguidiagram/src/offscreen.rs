@@ -313,12 +313,11 @@ impl Offscreen {
                 }
                 Some([x, y]) => {
                     if let Some(t) = self.textures.get_mut(id) {
-                        for row in 0..img.size[1] {
-                            for col in 0..img.size[0] {
+                        for row in 0..img.height() {
+                            for col in 0..img.width() {
                                 let (tx, ty) = (x + col, y + row);
-                                if tx < t.size[0] && ty < t.size[1] {
-                                    t.pixels[ty * t.size[0] + tx] =
-                                        img.pixels[row * img.size[0] + col];
+                                if tx < t.width() && ty < t.height() {
+                                    t[(tx, ty)] = img[(col, row)];
                                 }
                             }
                         }

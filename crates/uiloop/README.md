@@ -7,7 +7,7 @@
 | feature | 绑定版本 | 模块 | 内容 |
 |---|---|---|---|
 | `crossterm` | crossterm 0.29 | `uiloop::crossterm` | `spawn_input`：终端输入监听线程，转换后投递事件 |
-| `egui` | egui / eframe 0.37 | `uiloop::egui` | `runtime` + `EguiFrames`（`logic` / `begin_ui` / `end_ui`）+ `RepaintGate` |
+| `egui` | egui / eframe 0.38 | `uiloop::egui` | `runtime` + `EguiFrames`（`logic` / `begin_ui` / `end_ui`）+ `RepaintGate` |
 
 ```toml
 # 只用 TUI：不会引入 egui
@@ -137,7 +137,7 @@ runtime.run(&mut State { lines: Vec::new() });
 ```
 
 - **接管主循环**（crossterm/TUI）：`runtime.run(&mut app)`。
-- **eframe 0.37**（feature `egui`）：`let (runtime, frames) = uiloop::egui::runtime(config)`，拿到 Context 后 `frames.attach(ctx)`；`App::logic` 里 `frames.logic(&mut runtime, &mut state)`（只消费、不等待，窗口隐藏时也会调），`App::ui` 开头 `frames.begin_ui(...)`、结尾 `frames.end_ui(...)`。下面几条 egui 内部逻辑都已封装在里面。
+- **eframe 0.38**（feature `egui`）：`let (runtime, frames) = uiloop::egui::runtime(config)`，拿到 Context 后 `frames.attach(ctx)`；`App::logic` 里 `frames.logic(&mut runtime, &mut state)`（只消费、不等待，窗口隐藏时也会调），`App::ui` 开头 `frames.begin_ui(...)`、结尾 `frames.end_ui(...)`。下面几条 egui 内部逻辑都已封装在里面。
 - **外部框架、每次唤醒都必须绘制**（自己接 eframe 时，跳过绘制会闪屏）：`Runtime::with_waker` 在投递后唤醒框架；`update` 里先 `runtime.begin_frame(&mut handler)`——帧已到点只消费积压事件，帧没到点（框架被输入或自身动画提前唤醒）就一边等帧时间一边消费事件，代替 `sleep`——然后绘制，再 `runtime.end_frame(render_again)` 得到下一次唤醒时间交给 `request_repaint_after`。帧时间取开始绘制的时刻；没有 `begin_frame` 的调用（egui multipass 的第二遍）不移动帧时间。
 - **外部框架、可以跳过绘制**：`runtime.step(&mut app)`，按 `step.next_wakeup` 安排唤醒。
 - **高频信号**：`sender.coalescer(|| Event::Output)` 合并通知，未处理前重复触发只投递一次。
@@ -151,7 +151,7 @@ runtime.run(&mut State { lines: Vec::new() });
 - 每帧有输入事件时 egui 自己会再请求一次立即重绘：输入总会多一帧，由 `begin_frame` 的帧上限兜住。
 - `request_discard` 让同一帧里 `logic` + `ui` 被调用多遍：只在第一遍（`ctx.current_pass_index() == 0`）调用 `begin_frame`。
 - 跨线程的重绘请求带 `cumulative_pass_nr`，eframe 收到时若已落后 2 遍以上会丢弃：每遍的 `logic` 会消费这些事件，`end_ui` 发现仍有积压再补一次请求。
-- eframe 0.37 窗口隐藏时只调 `App::logic`：那里只按定时器 / 唤醒点安排唤醒，不能按"待渲染"，否则隐藏时按帧率空转。
+- eframe 0.38 窗口隐藏时只调 `App::logic`：那里只按定时器 / 唤醒点安排唤醒，不能按"待渲染"，否则隐藏时按帧率空转。
 
 ## 基准（`cargo bench -p uiloop`，3 秒，输入 100/s、PTY 输出 2 万行/s 且每行请求渲染、任务 20/s）
 

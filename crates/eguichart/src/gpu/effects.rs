@@ -698,7 +698,7 @@ fn raster_text_mask(
     let mut ok = false;
     fonts.with_font_atlas(&mut |img| {
         ok = true;
-        let size = img.size;
+        let size = img.resolution();
         let mut tess = egui::epaint::Tessellator::new(
             ppp,
             egui::epaint::TessellationOptions::default(),
@@ -724,7 +724,7 @@ fn raster_mesh(
     px: [u32; 2],
     out: &mut [f32],
 ) {
-    let [tw, th] = img.size;
+    let [tw, th] = img.resolution();
     let sample = |u: f32, v: f32| -> f32 {
         let x = u * tw as f32 - 0.5;
         let y = v * th as f32 - 0.5;
@@ -734,7 +734,7 @@ fn raster_mesh(
             if xi < 0.0 || yi < 0.0 || xi >= tw as f32 || yi >= th as f32 {
                 return 0.0;
             }
-            f32::from(img.pixels[yi as usize * tw + xi as usize].a()) / 255.0
+            f32::from(img.pixels()[yi as usize * tw + xi as usize].a()) / 255.0
         };
         let a = at(x0, y0) * (1.0 - fx) + at(x0 + 1.0, y0) * fx;
         let b = at(x0, y0 + 1.0) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0) * fx;

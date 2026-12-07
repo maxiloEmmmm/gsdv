@@ -3301,7 +3301,7 @@ fn upload_presentation_routes_paste_without_opening_dialog() {
                     state.1 += 1;
                 }
                 if let Some(image) = upload.take_pasted_image(ui) {
-                    state.2 += image.pixels.len();
+                    state.2 += image.pixels().len();
                 }
             },
             (true, 0, 0),

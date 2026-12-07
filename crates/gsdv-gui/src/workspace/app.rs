@@ -220,10 +220,11 @@ pub fn run() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let samples = u32::from(options.multisampling);
     let result = eframe::run_native(
         "gsdv",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let system_fonts = scan_system_fonts();
             let mut font_settings = if data::has_saved_font_settings() {
                 data::load_font_settings()
@@ -245,7 +246,11 @@ pub fn run() -> eframe::Result<()> {
                 GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
             i18n::apply_component_locale(&cc.egui_ctx, app.common.app_language);
             app.attach_frontend_runtime(&cc.egui_ctx);
-            app.start_chart_gpu(cc.wgpu_render_state.as_ref());
+            app.start_chart_gpu(cc.wgpu_render_state.as_ref(), samples);
+            app.lens_renderer = cc
+                .wgpu_render_state
+                .clone()
+                .map(|state| super::gravity_lens::LensRenderer::new(state, samples));
             Ok(Box::new(app))
         }),
     );
@@ -445,6 +450,8 @@ struct GsdvGuiApp {
 
     /// Cached texture for the user-provided Hajimi pixel sprite.
     hajimi_texture: Option<egui::TextureHandle>,
+    /// 同帧透镜的 GPU 资源，仅在休息动画期间持有背景纹理。
+    lens_renderer: Option<super::gravity_lens::LensRenderer>,
     suppress_default_agent_input: bool,
 }
 
@@ -643,6 +650,7 @@ impl GsdvGuiApp {
             editor_fallback_font_filter: FontPickerFilter::default(),
 
             hajimi_texture: None,
+            lens_renderer: None,
             suppress_default_agent_input: false,
             common: shared::WorkspaceState::new(
                 value,
@@ -863,6 +871,17 @@ impl eframe::App for GsdvGuiApp {
         self.flush_workspace_store_on_exit();
     }
 
+    /// 在根窗口绘制前合成休息动画。例如休息帧 → 背景、透镜、前景。
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let active = matches!(
+            self.common.pomodoro.phase,
+            PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
+        ) && self.common.runtime_settings.pomodoro_enabled;
+        if let Some(renderer) = &mut self.lens_renderer {
+            renderer.compose(ctx, output, active, theme::bg().to_normalized_gamma_f32());
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::bg().to_normalized_gamma_f32()
     }
@@ -875,7 +894,7 @@ impl eframe::App for GsdvGuiApp {
         }
     }
 
-    /// eframe 0.37：每遍 `ui` 之前调用；窗口隐藏时只调这个（不绘制）。
+    /// eframe：每遍 `ui` 之前调用；窗口隐藏时只调这个（不绘制）。
     ///
     /// 只消费已排队事件、不等待；隐藏时状态照样推进。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -886,7 +905,7 @@ impl eframe::App for GsdvGuiApp {
         self.frame_stats.add_logic(logic_started_at.elapsed());
     }
 
-    /// eframe 0.37：绘制。第一遍等到帧时间片（期间继续消费事件），multipass 后续遍不等待。
+    /// eframe：绘制。第一遍等到帧时间片（期间继续消费事件），multipass 后续遍不等待。
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ui_started_at = Instant::now();
         let ctx = ui.ctx().clone();

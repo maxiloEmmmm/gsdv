@@ -199,7 +199,7 @@ fn apply_style(ui: &mut Ui, theme: Theme, metrics: ThemeMetrics) {
     visuals.panel_fill = theme.surface;
     visuals.extreme_bg_color = theme.surface;
     visuals.text_edit_bg_color = Some(theme.surface);
-    visuals.code_bg_color = theme.disabled_fill;
+    visuals.code.bg_color = theme.disabled_fill;
     visuals.faint_bg_color = theme.disabled_fill;
     visuals.warn_fg_color = theme.warning.normal;
     visuals.error_fg_color = theme.error.normal;

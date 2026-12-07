@@ -34,7 +34,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
     }
     let picture = state.picture.as_ref().map(|texture| UploadPicture {
         thumbnail: texture.id(),
-        size: texture.size_vec2(),
+        size: texture.resolution_vec2(),
         preview: None,
     });
     ui.horizontal(|ui| {

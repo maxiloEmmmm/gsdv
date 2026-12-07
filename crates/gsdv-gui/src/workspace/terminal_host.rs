@@ -1828,15 +1828,14 @@ impl TerminalTextRun {
             section.byte_range.end = end;
             return;
         }
-        self.job.sections.push(egui::text::LayoutSection {
-            leading_space: 0.0,
-            byte_range: start..end,
-            format: egui::TextFormat {
+        self.job.sections.push(egui::text::LayoutSection::new(
+            start..end,
+            egui::TextFormat {
                 font_id: self.font_id.clone(),
                 color,
                 ..Default::default()
             },
-        });
+        ));
     }
 }
 

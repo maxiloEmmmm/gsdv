@@ -257,14 +257,14 @@ pub(super) fn save_color_image_png(
     path: &Path,
     color_image: &egui::ColorImage,
 ) -> Result<(), String> {
-    let mut rgba = Vec::with_capacity(color_image.pixels.len() * 4);
-    for pixel in &color_image.pixels {
+    let mut rgba = Vec::with_capacity(color_image.pixels().len() * 4);
+    for pixel in color_image.pixels() {
         rgba.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
     }
     save_rgba_image_png(
         path,
-        color_image.size[0] as u32,
-        color_image.size[1] as u32,
+        color_image.width() as u32,
+        color_image.height() as u32,
         &rgba,
     )
 }

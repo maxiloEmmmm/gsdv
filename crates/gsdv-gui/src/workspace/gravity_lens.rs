@@ -1,19 +1,14 @@
-//! 哈基米黑洞透镜：wgpu 全屏后处理。
-//!
-//! 透镜是一个 `reads_backdrop` 的 egui-wgpu paint callback（gsdv 补丁版 egui-wgpu，见
-//! `vendor/egui-wgpu/README.md`）：painter 先把它之前画的所有 UI 渲染进离屏 backdrop 纹理，
-//! 再开新的 render pass，由透镜把扭曲后的整屏画到 surface；它之后的形状（哈基米本身、
-//! 喵喵气泡）照常画在上面。效果与原来 glow 版"拷贝当前 framebuffer 再扭曲"一致：同一帧、
-//! 无延迟，扭曲的是底下真实的 UI。
+//! 番茄钟黑洞透镜。根窗口的 output_hook 把透镜之前的图形画入 GPU 纹理，
+//! 由 eframe 在同帧合成透镜与前景。
 
 use eframe::egui;
-use eframe::egui_wgpu::{self, BackdropTexture, CallbackResources, ScreenDescriptor};
+use eframe::egui_wgpu::{self, CallbackResources, ScreenDescriptor};
 use eframe::wgpu;
 
 /// 哈基米黑洞透镜每帧的绘制参数。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GravityLensPaint {
-    /// 透镜作用的矩形（egui 逻辑坐标）；必须覆盖整个屏幕，见 `reads_backdrop` 的约定。
+    /// 透镜作用的矩形（egui 逻辑坐标）；覆盖整个窗口。
     pub rect: egui::Rect,
     /// 透镜中心（egui 逻辑坐标）。
     pub center: egui::Pos2,
@@ -23,9 +18,12 @@ pub(crate) struct GravityLensPaint {
     pub time_seconds: f32,
 }
 
-/// 构造放进 egui painter 的透镜回调。
+/// 在图形队列中标记透镜位置。例如背景、标记、猫 → 合成时只扭曲背景。
 pub(crate) fn gravity_lens_callback(lens: GravityLensPaint) -> egui::PaintCallback {
-    egui_wgpu::Callback::new_paint_callback(lens.rect, GravityLensCallback { lens })
+    egui::PaintCallback {
+        rect: lens.rect,
+        callback: std::sync::Arc::new(lens),
+    }
 }
 
 /// 透镜 uniform（std140 布局，48 字节）。
@@ -57,6 +55,7 @@ fn lens_uniform(lens: &GravityLensPaint, screen: &ScreenDescriptor) -> [f32; 12]
     ]
 }
 
+/// 将着色器的十二个 f32 参数编码为 GPU uniform。例如 12 个零 → 48 个零字节。
 fn uniform_bytes(values: &[f32; 12]) -> [u8; 48] {
     let mut bytes = [0_u8; 48];
     for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
@@ -65,24 +64,212 @@ fn uniform_bytes(values: &[f32; 12]) -> [u8; 48] {
     bytes
 }
 
-/// 一帧的透镜回调。
-struct GravityLensCallback {
-    lens: GravityLensPaint,
+/// 窗口级透镜，复用 eframe 当前的渲染器、字形图集与回调资源。
+pub(super) struct LensRenderer {
+    /// 与窗口共享的设备和渲染器。
+    state: egui_wgpu::RenderState,
+    /// 与窗口 render pass 一致的采样数。
+    samples: u32,
+    /// 首次出现透镜时创建的管线。
+    resources: Option<GravityLensResources>,
+    /// 休息期间保留同尺寸的背景纹理。
+    target: Option<LensTarget>,
 }
 
-/// 跨帧复用的 GPU 资源，放在 egui-wgpu 的 `callback_resources` 里，首次使用时创建。
-struct GravityLensResources {
+impl LensRenderer {
+    /// 从 eframe 的启动配置接入。例如 multisampling=0 → 单采样。
+    pub(super) fn new(state: egui_wgpu::RenderState, samples: u32) -> Self {
+        Self {
+            state,
+            samples: samples.max(1),
+            resources: None,
+            target: None,
+        }
+    }
+
+    /// 在透镜标记处分开同一帧的图形。例如背景、标记、猫 → 离屏背景 + 窗口透镜、猫。
+    pub(super) fn compose(
+        &mut self,
+        ctx: &egui::Context,
+        output: &mut egui::FullOutput,
+        active: bool,
+        clear: [f32; 4],
+    ) {
+        if !active {
+            self.target = None;
+            return;
+        }
+        let Some((index, lens)) = output.shapes.iter().enumerate().find_map(|(index, shape)| {
+            let egui::Shape::Callback(callback) = &shape.shape else {
+                return None;
+            };
+            Some((
+                index,
+                *callback.callback.downcast_ref::<GravityLensPaint>()?,
+            ))
+        }) else {
+            self.target = None;
+            return;
+        };
+        let ppp = output.pixels_per_point;
+        let extent = ctx.input(|input| input.viewport_rect().size()) * ppp;
+        let size = [extent.x.round() as u32, extent.y.round() as u32];
+        if size.contains(&0) {
+            return;
+        }
+        let state = &self.state;
+        let res = self.resources.get_or_insert_with(|| {
+            GravityLensResources::new(&state.device, state.target_format, self.samples)
+        });
+        let target = self
+            .target
+            .take()
+            .filter(|t| t.view.texture().width() == size[0] && t.view.texture().height() == size[1])
+            .unwrap_or_else(|| LensTarget::new(state, res, size, self.samples));
+        let screen = ScreenDescriptor {
+            size_in_pixels: size,
+            pixels_per_point: ppp,
+        };
+        let foreground = output.shapes.split_off(index);
+        let background = std::mem::replace(&mut output.shapes, foreground);
+        let primitives = ctx.tessellate(background, ppp);
+        let mut renderer = state.renderer.write();
+        for (id, deltas) in output.textures_delta.set.drain() {
+            for delta in deltas {
+                renderer.update_texture(&state.device, &state.queue, id, &delta);
+            }
+        }
+        let mut encoder = state.device.create_command_encoder(&Default::default());
+        let commands = renderer.update_buffers(
+            &state.device,
+            &state.queue,
+            &mut encoder,
+            &primitives,
+            &screen,
+        );
+        let attachment = wgpu::RenderPassColorAttachment {
+            view: target.msaa.as_ref().unwrap_or(&target.view),
+            resolve_target: target.msaa.as_ref().map(|_| &target.view),
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: clear[0].into(),
+                    g: clear[1].into(),
+                    b: clear[2].into(),
+                    a: clear[3].into(),
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        };
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("pomodoro background"),
+                    color_attachments: &[Some(attachment)],
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            renderer.render(&mut pass, &primitives, &screen);
+        }
+        // eframe 会复用同一组顶点缓冲，先提交背景，确保后续上传不会覆盖这一遍的数据。
+        state
+            .queue
+            .submit(commands.into_iter().chain([encoder.finish()]));
+        state.queue.write_buffer(
+            &res.uniform,
+            0,
+            &uniform_bytes(&lens_uniform(&lens, &screen)),
+        );
+        output.shapes[0].shape = egui_wgpu::Callback::new_paint_callback(
+            lens.rect,
+            GravityLensCallback {
+                pipeline: res.pipeline.clone(),
+                bind_group: target.bind_group.clone(),
+            },
+        )
+        .into();
+        self.target = Some(target);
+    }
+}
+
+/// 尺寸相关的资源。窗口缩放时同时替换纹理和对应的绑定。
+struct LensTarget {
+    /// 透镜读取的背景。
+    view: wgpu::TextureView,
+    /// 宿主启用 MSAA 时的多采样附件。
+    msaa: Option<wgpu::TextureView>,
+    /// 背景与透镜 uniform 的绑定。
+    bind_group: wgpu::BindGroup,
+}
+
+impl LensTarget {
+    /// 为当前物理尺寸建立纹理。例如 1600×1200 → 同分辨率背景。
+    fn new(
+        state: &egui_wgpu::RenderState,
+        res: &GravityLensResources,
+        size: [u32; 2],
+        samples: u32,
+    ) -> Self {
+        let descriptor = wgpu::TextureDescriptor {
+            label: Some("pomodoro background"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        let view = state
+            .device
+            .create_texture(&descriptor)
+            .create_view(&Default::default());
+        let msaa = (samples > 1).then(|| {
+            state
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    sample_count: samples,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    ..descriptor
+                })
+                .create_view(&Default::default())
+        });
+        let bind_group = res.bind_backdrop(&state.device, &view);
+        Self {
+            view,
+            msaa,
+            bind_group,
+        }
+    }
+}
+
+/// 窗口 render pass 中的全屏透镜。
+struct GravityLensCallback {
+    /// GPU 扭曲管线。
     pipeline: wgpu::RenderPipeline,
+    /// 当前帧的背景和参数。
+    bind_group: wgpu::BindGroup,
+}
+
+/// 跨帧复用的透镜资源。
+struct GravityLensResources {
+    /// 与窗口输出格式、采样数一致的管线。
+    pipeline: wgpu::RenderPipeline,
+    /// 透镜参数与背景的绑定布局。
     layout: wgpu::BindGroupLayout,
+    /// 双线性采样器。
     sampler: wgpu::Sampler,
+    /// 当前帧的中心、半径和时间。
     uniform: wgpu::Buffer,
-    format: wgpu::TextureFormat,
-    /// 绑定当前 backdrop 的 bind group 及其 backdrop 代数。
-    bind_group: Option<(u64, wgpu::BindGroup)>,
 }
 
 impl GravityLensResources {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    /// 为宿主 render pass 创建管线。例如四倍采样窗口 → 四倍采样透镜。
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gsdv gravity lens"),
             source: wgpu::ShaderSource::Wgsl(GRAVITY_LENS_WGSL.into()),
@@ -145,7 +332,10 @@ impl GravityLensResources {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -166,21 +356,12 @@ impl GravityLensResources {
             layout,
             sampler,
             uniform,
-            format,
-            bind_group: None,
         }
     }
 
-    /// 保证 bind group 指向当前 backdrop。
-    fn bind_backdrop(&mut self, device: &wgpu::Device, backdrop: &BackdropTexture) {
-        if self
-            .bind_group
-            .as_ref()
-            .is_some_and(|(generation, _)| *generation == backdrop.generation)
-        {
-            return;
-        }
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    /// 将当前背景纹理绑定到透镜。例如窗口调整尺寸 → 绑定新 view。
+    fn bind_backdrop(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gsdv gravity lens"),
             layout: &self.layout,
             entries: &[
@@ -190,67 +371,27 @@ impl GravityLensResources {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&backdrop.view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
-        });
-        self.bind_group = Some((backdrop.generation, bind_group));
+        })
     }
 }
 
 impl egui_wgpu::CallbackTrait for GravityLensCallback {
-    fn reads_backdrop(&self) -> bool {
-        true
-    }
-
-    fn prepare(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        screen_descriptor: &ScreenDescriptor,
-        _egui_encoder: &mut wgpu::CommandEncoder,
-        resources: &mut CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let Some(backdrop) = resources.remove::<BackdropTexture>() else {
-            return Vec::new();
-        };
-        let stale = resources
-            .get::<GravityLensResources>()
-            .is_some_and(|lens| lens.format != backdrop.format);
-        if stale {
-            resources.remove::<GravityLensResources>();
-        }
-        let lens = resources
-            .entry::<GravityLensResources>()
-            .or_insert_with(|| GravityLensResources::new(device, backdrop.format));
-        lens.bind_backdrop(device, &backdrop);
-        queue.write_buffer(
-            &lens.uniform,
-            0,
-            &uniform_bytes(&lens_uniform(&self.lens, screen_descriptor)),
-        );
-        resources.insert(backdrop);
-        Vec::new()
-    }
-
+    /// 在窗口 pass 绘制同帧背景。例如休息帧 → 全屏扭曲。
     fn paint(
         &self,
         _info: egui::PaintCallbackInfo,
         render_pass: &mut wgpu::RenderPass<'static>,
-        resources: &CallbackResources,
+        _resources: &CallbackResources,
     ) {
-        let Some(lens) = resources.get::<GravityLensResources>() else {
-            return;
-        };
-        let Some((_, bind_group)) = &lens.bind_group else {
-            return;
-        };
-        render_pass.set_pipeline(&lens.pipeline);
-        render_pass.set_bind_group(0, bind_group, &[]);
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &self.bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 }

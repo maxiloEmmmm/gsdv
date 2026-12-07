@@ -72,7 +72,7 @@ impl Pictures {
                 .find(|item| item.file.id == key)
                 .map(|item| UploadPicture {
                     thumbnail: item.texture.id(),
-                    size: item.texture.size_vec2(),
+                    size: item.texture.resolution_vec2(),
                     preview: None,
                 })
         });
@@ -148,10 +148,9 @@ fn watermark(ui: &mut Ui, image: &mut ColorImage) {
                             ((uv.x * atlas.width() as f32) as usize).min(atlas.width() - 1);
                         let atlas_y =
                             ((uv.y * atlas.height() as f32) as usize).min(atlas.height() - 1);
-                        let index = y * image.width() + x;
-                        image.pixels[index] = image.pixels[index].lerp_to_gamma(
+                        image[(x, y)] = image[(x, y)].lerp_to_gamma(
                             Color32::RED,
-                            f32::from(atlas.pixels[atlas_y * atlas.width() + atlas_x].a()) / 255.0,
+                            f32::from(atlas[(atlas_x, atlas_y)].a()) / 255.0,
                         );
                     }
                 }
@@ -273,8 +272,10 @@ fn crop_pixels(source: &ColorImage, zoom: f64, rotation: f64, offset: Vec2) -> C
             let y = (index / size) as f64 - size as f64 * 0.5;
             let source_x = ((cosine * x + sine * y) / zoom + center_x).round() as usize;
             let source_y = ((-sine * x + cosine * y) / zoom + center_y).round() as usize;
-            source.pixels[source_y.min(source.height() - 1) * source.width()
-                + source_x.min(source.width() - 1)]
+            source[(
+                source_x.min(source.width() - 1),
+                source_y.min(source.height() - 1),
+            )]
         })
         .collect();
     ColorImage::new([size, size], pixels)

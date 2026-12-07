@@ -113,7 +113,7 @@ fn capture_id(ctx: &Context, id: Id) -> Id {
 
 /// Approximate a 4-point Gaussian with three separable box passes.
 fn blur_image(image: &ColorImage, scale: f32) -> Option<ColorImage> {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     if width == 0 || height == 0 {
         return None;
     }
@@ -125,7 +125,7 @@ fn blur_image(image: &ColorImage, scale: f32) -> Option<ColorImage> {
         for x in (0..width).step_by(stride) {
             let center_x = (x + stride / 2).min(width - 1);
             let center_y = (y + stride / 2).min(height - 1);
-            pixels.push(image.pixels[center_y * width + center_x].to_array());
+            pixels.push(image.pixels()[center_y * width + center_x].to_array());
         }
     }
     let mut scratch = vec![[0; 4]; pixels.len()];

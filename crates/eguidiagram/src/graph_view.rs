@@ -456,7 +456,7 @@ impl Content for GraphContent<'_> {
                     .min(size[1]);
                 for y in y0.min(size[1])..y1 {
                     for x in x0.min(size[0])..x1 {
-                        img.pixels[y * size[0] + x] = item;
+                        img[(x, y)] = item;
                     }
                 }
             }

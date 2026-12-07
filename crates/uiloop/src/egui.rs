@@ -1,4 +1,4 @@
-//! egui / eframe 接入（feature `egui`，egui 0.37，对应 eframe 0.37 的 `App::logic` / `App::ui`）。
+//! egui / eframe 接入（feature `egui`，egui 0.38，对应 eframe 0.38 的 `App::logic` / `App::ui`）。
 //!
 //! eframe 每次唤醒都会完整绘制（跳过绘制会闪屏），所以不能用 [`Runtime::run`]；
 //! 这里把循环拆到 eframe 的两个回调里：
@@ -9,7 +9,7 @@
 //!   一边等帧时间一边消费事件，代替 sleep；multipass 的第二遍直接返回 `None`。
 //! - [`EguiFrames::end_ui`]（`App::ui` 结尾）：记录帧时间，经 [`RepaintGate`] 安排下一次唤醒。
 //!
-//! 封装了 egui / eframe 0.37 的几条内部逻辑：
+//! 封装了 egui / eframe 的几条内部逻辑：
 //! - 零延迟的 `request_repaint_after` 会连画两帧（`outstanding = 1`）：闸门的请求至少 1ms。
 //! - 有输入的帧 egui 自己会再请求一次立即重绘：由 `begin_ui` 的帧上限兜住。
 //! - `request_discard` 让同一帧调用多遍 `ui`：只在第一遍（`current_pass_index() == 0`）等帧。
@@ -17,8 +17,7 @@
 //!   eframe 每遍都先调 `logic`，这些事件在下一遍就被消费；此外每帧开始清空闸门的已排队标记，
 //!   `end_ui` 发现队列里还有事件就重新请求，作为第二层保险。
 //!
-//! 另有 [`keep_focus`]：每帧保持焦点又不打断输入法组字（egui 0.37 每次 `request_focus`
-//! 都会打断，中文输入只剩空格）。
+//! 另有 [`keep_focus`]：只在失去焦点时请求，保持输入法组字。
 //!
 //! ```no_run
 //! # use uiloop::{Config, Ctx, Handler, Runtime};
@@ -244,10 +243,7 @@ fn millis(duration: Duration) -> u64 {
 
 /// 保持键盘焦点：只在控件没有焦点时才请求。
 ///
-/// egui 0.37 起 `request_focus` 无条件调用 `Memory::interrupt_ime`，控件本来就有焦点也一样；
-/// egui-winit 收到 `IMEOutput::should_interrupt_composition` 后会关开一次系统输入法。
-/// 每帧 `request_focus`（终端、一直要保持焦点的输入框常这么写）就会每帧清掉正在组的
-/// 拼音，中文输入法按空格选字时只剩一个空格上屏。需要"保持焦点"时用这个函数代替。
+/// 例如终端已获取焦点 → 跳过请求，继续当前拼音组字。
 pub fn keep_focus(response: &::egui::Response) {
     if !response.has_focus() {
         response.request_focus();
