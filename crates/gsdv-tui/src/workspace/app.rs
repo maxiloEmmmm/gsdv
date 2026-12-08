@@ -428,6 +428,8 @@ enum AppEvent {
     TuiChartBuilt(tui_runtime::TuiChartBuilt),
     /// TUI 预览 / 面板 md 块里的 mermaid 图在后台排好。
     TuiDiagramBuilt(tui_runtime::TuiDiagramBuilt),
+    /// A directory listing or creation finished off the TUI event loop.
+    TuiDirectory(tui_runtime::TuiDirectoryEvent),
     /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（[`chart_watch`] 轮询）：重建这些块。
     /// `Tui` 归属由 TUI 循环消费。
     ChartFilesChanged {

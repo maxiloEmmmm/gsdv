@@ -72,7 +72,8 @@ impl WorkspaceApp {
             AppEvent::TuiInput(_)
             | AppEvent::TuiTerminalOutput
             | AppEvent::TuiChartBuilt(_)
-            | AppEvent::TuiDiagramBuilt(_) => {}
+            | AppEvent::TuiDiagramBuilt(_)
+            | AppEvent::TuiDirectory(_) => {}
 
             AppEvent::ChartFilesChanged {
                 owner: chart_watch::ChartWatchOwner::Markdown { workspace },

@@ -26,6 +26,9 @@ use unicode_width::UnicodeWidthChar;
 mod chart;
 #[path = "tui/column_browser.rs"]
 mod column_browser;
+#[path = "tui/directory_picker.rs"]
+mod directory_picker;
+pub(super) use directory_picker::Event as TuiDirectoryEvent;
 
 #[path = "tui/diagram.rs"]
 mod diagram;
@@ -143,8 +146,17 @@ pub(super) enum TuiAppAction {
     ToggleWorkspaceFocus(usize),
     /// 切换左侧 workspace 聚焦过滤。
     ToggleWorkspaceFilter,
-    /// 从输入路径新增本地 workspace。
+    /// Add the workspace chosen by the directory picker.
     AddWorkspace(PathBuf),
+    /// Create a new Markdown file or folder on the background runtime.
+    CreateDirectoryEntry {
+        /// Full path of the new item.
+        path: PathBuf,
+        /// UI surface to update when creation completes.
+        owner: directory_picker::Owner,
+        /// Whether to create a file or a directory.
+        kind: directory_picker::EntryKind,
+    },
     /// 展开 outline 目录并触发后台刷新。
     ExpandOutlineDirectory { index: usize, key: PathBuf },
     /// 在共享 DocumentState 中打开 Markdown。
@@ -592,6 +604,9 @@ impl WorkspaceApp {
                     .map(|item| item.path.clone())
                     .collect();
                 self.spawn_workspace_add_task(ctx, path, self.common.default_agent_kind, existing);
+            }
+            TuiAppAction::CreateDirectoryEntry { path, owner, kind } => {
+                directory_picker::spawn_create(self, path, owner, kind);
             }
             TuiAppAction::ExpandOutlineDirectory { index, key } => {
                 if let Some(workspace) = self.common.workspace.workspaces.get_mut(index) {
@@ -1286,6 +1301,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                     self.tui.dirty = true;
                 }
             }
+            AppEvent::TuiDirectory(event) => self.tui.directory_event(event, self.app),
             AppEvent::TuiChartBuilt(built) => self
                 .tui
                 .apply_chart_built(built, &self.app.chart_file_watch),
@@ -1725,8 +1741,17 @@ enum HitAction {
     ToggleSpotlightRankMode,
     /// 折叠或展开 workspace rail。
     ToggleSidebar,
-    /// 打开新 workspace 表单。
+    /// Open the workspace directory picker.
     NewWorkspace,
+    /// Open the selected path as a workspace, subject to the current draft guard.
+    UseWorkspaceDirectory(PathBuf),
+    /// Show actions for a folder row or the blank part of its contents column.
+    DirectoryActions {
+        /// Outline column that contains the folder.
+        depth: usize,
+        /// Workspace-relative, home-relative or absolute directory key.
+        key: PathBuf,
+    },
     /// 打开番茄菜单。
     PomodoroMenu,
     /// 打开全局设置表单。
@@ -1896,8 +1921,15 @@ enum FormSubmit {
         /// 新 Agent 布局位置。
         placement: AddAgentPlacement,
     },
-    /// 新增 workspace。
-    AddWorkspace,
+    /// Create a child in the selected directory, e.g. Name -> Notes.md.
+    CreateDirectoryEntry {
+        /// Folder under which the child is created.
+        parent: PathBuf,
+        /// Picker or Dir view that opened the form.
+        owner: directory_picker::Owner,
+        /// File or folder to create.
+        kind: directory_picker::EntryKind,
+    },
     /// 修改 workspace 根目录。
     ChangeWorkspace(usize),
     /// 修改 Agent 单个字符串配置。
@@ -1997,6 +2029,8 @@ enum TuiLayer {
     Confirm(termframe::widgets::Confirm<TuiAppAction>),
     /// 快捷操作网格，保留被覆盖的表单或终端。
     Quick(quick_actions::QuickActions),
+    /// Column-based directory chooser for a new workspace.
+    DirectoryPicker(directory_picker::Picker),
     /// 番茄状态和操作层。
     Pomodoro,
     /// 切换 Markdown target 前的未保存确认。
@@ -3279,6 +3313,11 @@ impl TuiState {
                 if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) =>
             {
                 self.quick_input(event, app);
+            }
+            TerminalEvent::Key(_) | TerminalEvent::Mouse(_)
+                if matches!(app.tui_layer(), Some(TuiLayer::DirectoryPicker(_))) =>
+            {
+                self.directory_picker_input(event, app);
             }
             TerminalEvent::Resize(width, height) => {
                 self.size = (width, height);
@@ -4570,6 +4609,7 @@ impl TuiState {
                 | HitAction::SetNmkMode(_, _)
                 | HitAction::SelectDirectory { .. }
                 | HitAction::OpenDirectoryMarkdown(_)
+                | HitAction::UseWorkspaceDirectory(_)
                 | HitAction::ExitAuxiliaryView
                 | HitAction::OpenWorkflow
                 | HitAction::OpenDirectory
@@ -4690,13 +4730,13 @@ impl TuiState {
                 self.sidebar_scroll = 0;
                 self.dirty = true;
             }
-            HitAction::NewWorkspace => {
-                app.open_tui_layer(TuiLayer::Form(workspace_path_form(
-                    app.common.app_language,
-                    false,
-                    None,
-                )));
+            HitAction::NewWorkspace => self.open_workspace_picker(app),
+            HitAction::UseWorkspaceDirectory(path) => {
+                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::AddWorkspace(path)));
                 self.dirty = true;
+            }
+            HitAction::DirectoryActions { depth, key } => {
+                self.open_directory_actions(depth, key, app)
             }
             HitAction::PomodoroMenu => self.open_pomodoro_menu(x, y, app),
             HitAction::OpenSettings => {
@@ -5084,10 +5124,9 @@ impl TuiState {
         ];
         items.push(MenuItem {
             label: tr("Change directory...").to_string(),
-            action: Some(MenuAction::Form(workspace_path_form(
+            action: Some(MenuAction::Form(change_workspace_path_form(
                 app.common.app_language,
-                true,
-                Some(index),
+                index,
             ))),
         });
         items.push(MenuItem {
@@ -6608,6 +6647,7 @@ impl TuiState {
             };
             match layer {
                 TuiLayer::Quick(actions) => actions.draw(frame, self.size),
+                TuiLayer::DirectoryPicker(picker) => picker.draw(frame, self.size, language),
                 TuiLayer::Menu(menu) => {
                     menu.draw(frame, self.size, &termframe::widgets::MenuTheme::default());
                 }
@@ -6998,25 +7038,16 @@ fn workflow_agent_form(
     form
 }
 
-/// 构造新增或切换 workspace 路径表单。
-///
-/// 适用场景：底栏新增、workspace 菜单切目录。
-fn workspace_path_form(language: AppLanguage, change: bool, index: Option<usize>) -> FormDialog {
+/// Build the existing workspace relocation prompt, e.g. Change directory -> Path.
+fn change_workspace_path_form(language: AppLanguage, index: usize) -> FormDialog {
     FormDialog {
-        title: if change {
-            i18n::text(language, "Change Workspace Directory")
-        } else {
-            i18n::text(language, "New Workspace")
-        }
-        .to_string(),
+        title: i18n::text(language, "Change Workspace Directory").into(),
         fields: vec![FormField::Text {
-            label: i18n::text(language, "Path").to_string(),
+            label: i18n::text(language, "Path").into(),
             value: String::new(),
         }],
         active: 0,
-        submit: index
-            .map(FormSubmit::ChangeWorkspace)
-            .unwrap_or(FormSubmit::AddWorkspace),
+        submit: FormSubmit::ChangeWorkspace(index),
         error: None,
     }
 }
@@ -7482,12 +7513,17 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 },
             })
         }
-        FormSubmit::AddWorkspace => {
-            let path = PathBuf::from(form_text(form, 0));
-            if !path.is_dir() {
-                return Err("Workspace path must be an existing directory".to_string());
-            }
-            Ok(TuiAppAction::AddWorkspace(path))
+        FormSubmit::CreateDirectoryEntry {
+            parent,
+            owner,
+            kind,
+        } => {
+            let name = directory_picker::entry_name(&form_text(form, 0), *kind)?;
+            Ok(TuiAppAction::CreateDirectoryEntry {
+                path: parent.join(name),
+                owner: owner.clone(),
+                kind: *kind,
+            })
         }
         FormSubmit::ChangeWorkspace(index) => {
             let path = PathBuf::from(form_text(form, 0));

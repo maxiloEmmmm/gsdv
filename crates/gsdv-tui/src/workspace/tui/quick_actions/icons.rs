@@ -50,6 +50,10 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
                 AddAgentPlacement::NewColumn(_) => ["┌┬+", "└┴┘"],
                 _ => ADD_TAB,
             },
+            FormSubmit::CreateDirectoryEntry { kind, .. } => match kind {
+                directory_picker::EntryKind::Folder => ADD_WORKSPACE,
+                directory_picker::EntryKind::Markdown => ["┌M┐", "└+┘"],
+            },
             _ => EDIT,
         },
         MenuAction::Queue(action) | MenuAction::Confirm { action, .. } => for_action(action),

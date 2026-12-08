@@ -63,10 +63,14 @@ impl WorkspaceApp {
         let global = matches!(
             &layer,
             TuiLayer::Pomodoro
+                | TuiLayer::DirectoryPicker(_)
                 | TuiLayer::Form(FormDialog {
                     submit: FormSubmit::PomodoroSettings
                         | FormSubmit::NetworkSettings
-                        | FormSubmit::AddWorkspace,
+                        | FormSubmit::CreateDirectoryEntry {
+                            owner: directory_picker::Owner::Picker(_),
+                            ..
+                        },
                     ..
                 })
         );

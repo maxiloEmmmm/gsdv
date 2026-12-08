@@ -756,9 +756,30 @@ fn draw_directory_column(
                 width,
                 height: 1,
             },
+            right: match &action {
+                HitAction::SelectDirectory { depth, key } => Some(HitAction::DirectoryActions {
+                    depth: *depth,
+                    key: key.clone(),
+                }),
+                _ => None,
+            },
             left: Some(action),
-            right: None,
         });
+    }
+    if let Some(parent_depth) = depth.checked_sub(1)
+        && let Some(key) = browser.selected_dirs.get(parent_depth)
+    {
+        let y = 1 + nodes.len().min(usize::from(height.saturating_sub(1))) as u16;
+        if y < height {
+            hit_regions.push(HitRegion {
+                rect: TuiRect::new(x, y, width, height - y),
+                left: None,
+                right: Some(HitAction::DirectoryActions {
+                    depth: parent_depth,
+                    key: key.clone(),
+                }),
+            });
+        }
     }
 }
 
