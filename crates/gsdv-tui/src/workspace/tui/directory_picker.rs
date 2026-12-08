@@ -17,6 +17,18 @@ struct Entry {
     path: PathBuf,
 }
 
+impl Entry {
+    /// Build a folder row from its path, e.g. /work/src → src.
+    fn folder(path: PathBuf) -> Self {
+        let label = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        Self { label, path }
+    }
+}
+
 /// One level of a selected path. An absent listing is still loading.
 #[derive(Debug, Clone, Default)]
 struct Column {
@@ -30,6 +42,16 @@ struct Column {
     error: Option<String>,
 }
 
+impl Column {
+    /// Keep a selected row in view, e.g. row 25 in ten rows scrolls to at least 16.
+    fn show_row(&mut self, row: usize, visible: usize) {
+        self.scroll = self
+            .scroll
+            .min(row)
+            .max((row + 1).saturating_sub(visible.max(1)));
+    }
+}
+
 /// Picker modal state, e.g. Home → repos → gsdv.
 #[derive(Debug, Clone)]
 pub(super) struct Picker {
@@ -37,6 +59,8 @@ pub(super) struct Picker {
     columns: Vec<Column>,
     /// Column receiving Up/Down navigation.
     focus: usize,
+    /// First visible column after scrolling; selecting a folder resumes following the path.
+    first_visible: Option<usize>,
     /// Changes every time a directory listing is issued.
     request: u64,
     /// Folder to select after reloading a newly modified parent.
@@ -94,6 +118,7 @@ impl Picker {
                 ..Column::default()
             }],
             focus: 0,
+            first_visible: None,
             request: 0,
             reveal: None,
             error: None,
@@ -105,10 +130,24 @@ impl Picker {
         self.columns.get(column)?.entries.as_ref()?.get(row)
     }
 
-    /// Return the deepest selected folder even while its right column loads.
+    /// Resolve the highlighted row of a column, e.g. Root → Home.
+    fn selected_in(&self, column: usize) -> Option<&Path> {
+        Some(
+            &self
+                .entry(column, self.columns.get(column)?.selected?)?
+                .path,
+        )
+    }
+
+    /// Resolve the directory whose children fill a column, e.g. the column showing src lists the repo.
+    fn column_directory(&self, column: usize) -> Option<&Path> {
+        self.selected_in(column.checked_sub(1)?)
+    }
+
+    /// Open the focused row, or the directory itself if its contents column is empty.
     fn selected(&self) -> Option<&Path> {
-        let column = self.columns.len().checked_sub(2)?;
-        Some(&self.entry(column, self.columns[column].selected?)?.path)
+        self.selected_in(self.focus)
+            .or_else(|| self.column_directory(self.focus))
     }
 
     /// Calculate centered navigation bounds, keeping the newest columns visible after a resize.
@@ -124,7 +163,7 @@ impl Picker {
         let last_first = self.columns.len() - columns;
         Layout {
             area: TuiRect::new(x, y, width, height),
-            first: self.focus.min(last_first),
+            first: self.first_visible.unwrap_or(self.focus).min(last_first),
             visible: columns,
             column_width: width.saturating_sub(2) / columns as u16,
             buttons: y + height - 2,
@@ -140,6 +179,7 @@ impl Picker {
         self.columns[column].selected = Some(row);
         self.columns.push(Column::default());
         self.focus = column;
+        self.first_visible = None;
         self.error = None;
         self.reveal = None;
         self.request += 1;
@@ -162,19 +202,7 @@ impl Picker {
                     .reveal
                     .take()
                     .and_then(|wanted| paths.iter().position(|path| *path == wanted));
-                column.entries = Some(
-                    paths
-                        .into_iter()
-                        .map(|path| Entry {
-                            label: path
-                                .file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned(),
-                            path,
-                        })
-                        .collect(),
-                );
+                column.entries = Some(paths.into_iter().map(Entry::folder).collect());
                 if let Some(row) = reveal {
                     let index = self.columns.len() - 1;
                     self.columns[index].scroll = row;
@@ -184,6 +212,46 @@ impl Picker {
             Err(error) => column.error = Some(error),
         }
         None
+    }
+
+    /// Show a newly created sibling in its original column, e.g. src and docs under the repo.
+    fn folder_created(
+        &mut self,
+        column: usize,
+        path: PathBuf,
+        visible_rows: usize,
+    ) -> Option<(u64, PathBuf)> {
+        let parent = path.parent()?;
+        if self.column_directory(column) != Some(parent) {
+            return None;
+        }
+        let focused = self.focus.max(1) == column;
+        let col = self.columns.get_mut(column)?;
+        let Some(entries) = &mut col.entries else {
+            // The pending listing may have started before the directory existed.
+            let parent = parent.to_owned();
+            self.request += 1;
+            self.reveal = focused.then_some(path);
+            return Some((self.request, parent));
+        };
+        let row = match entries.binary_search_by(|entry| entry.path.cmp(&path)) {
+            Ok(row) => row,
+            Err(row) => {
+                entries.insert(row, Entry::folder(path));
+                if let Some(index) = &mut col.selected
+                    && *index >= row
+                {
+                    *index += 1;
+                }
+                row
+            }
+        };
+        if focused {
+            col.show_row(row, visible_rows);
+            self.select(column, row)
+        } else {
+            None
+        }
     }
 
     /// Display the folder columns and the selected path, e.g. an empty folder remains selectable.
@@ -210,6 +278,18 @@ impl Picker {
                 a.height - 4,
                 title,
             );
+            if index == self.focus {
+                let heading = pad_display_text(&format!("▸ {title}"), layout.column_width - 1);
+                styled_overlay_text(
+                    frame,
+                    top,
+                    x,
+                    &heading,
+                    (255, 255, 255),
+                    (37, 99, 235),
+                    true,
+                );
+            }
             if let Some(entries) = &column.entries {
                 let width = layout.column_width - 1;
                 for (row, entry) in entries.iter().enumerate().skip(column.scroll).take(rows) {
@@ -221,8 +301,10 @@ impl Picker {
                         x,
                         &pad_display_text(&label, width),
                         (230, 237, 243),
-                        if selected {
+                        if selected && index == self.focus {
                             (37, 99, 235)
+                        } else if selected {
+                            (36, 55, 75)
                         } else {
                             (17, 25, 35)
                         },
@@ -360,12 +442,13 @@ impl TuiState {
                     .and_then(|parent| picker.columns[parent].selected.map(|row| (parent, row))),
                 KeyCode::Right => {
                     let next = (picker.focus + 1).min(picker.columns.len() - 1);
+                    picker.focus = next;
+                    picker.first_visible = None;
                     if picker.columns[next]
                         .entries
                         .as_ref()
                         .is_some_and(|entries| !entries.is_empty())
                     {
-                        picker.focus = next;
                         picker.columns[next].selected.is_none().then_some((next, 0))
                     } else {
                         None
@@ -375,29 +458,48 @@ impl TuiState {
                     let col = &mut picker.columns[picker.focus];
                     col.entries
                         .as_ref()
-                        .filter(|entries| !entries.is_empty())
-                        .map(|entries| {
+                        .map(Vec::len)
+                        .filter(|&count| count > 0)
+                        .map(|count| {
                             let row = col.selected.map_or(0, |row| {
                                 if key.code == KeyCode::Up {
                                     row.saturating_sub(1)
                                 } else {
-                                    (row + 1).min(entries.len() - 1)
+                                    (row + 1).min(count - 1)
                                 }
                             });
                             let shown = usize::from(area.height - 5);
-                            col.scroll = col.scroll.min(row).max((row + 1).saturating_sub(shown));
+                            col.show_row(row, shown);
                             (picker.focus, row)
                         })
                 }
                 _ => None,
             },
             TerminalEvent::Mouse(mouse) if area.contains(mouse.column, mouse.row) => {
+                let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+                let horizontal = match mouse.kind {
+                    MouseEventKind::ScrollLeft => Some(false),
+                    MouseEventKind::ScrollRight => Some(true),
+                    MouseEventKind::ScrollUp if shift => Some(false),
+                    MouseEventKind::ScrollDown if shift => Some(true),
+                    _ => None,
+                };
+                if let Some(right) = horizontal {
+                    let last = picker.columns.len() - layout.visible;
+                    picker.first_visible = Some(if right {
+                        (layout.first + 1).min(last)
+                    } else {
+                        layout.first.saturating_sub(1)
+                    });
+                    self.dirty = true;
+                    return;
+                }
                 let left = mouse.kind == MouseEventKind::Down(MouseButton::Left);
                 if left && mouse.row == layout.buttons {
                     open = (layout.open..area.right() - 1).contains(&mouse.column);
                     new_folder = (layout.new_folder..layout.open - 1).contains(&mouse.column);
                 }
-                if (area.y + 2..layout.buttons - 1).contains(&mouse.row) && mouse.column > area.x {
+                if (area.y + 1..layout.buttons - 1).contains(&mouse.row) && mouse.column > area.x {
                     let offset = usize::from((mouse.column - area.x - 1) / layout.column_width);
                     let column = layout.first + offset;
                     if offset < layout.visible
@@ -417,7 +519,11 @@ impl TuiState {
                                 None
                             }
                             MouseEventKind::Down(MouseButton::Left) => {
-                                Some((column, col.scroll + usize::from(mouse.row - area.y - 2)))
+                                picker.focus = column;
+                                mouse
+                                    .row
+                                    .checked_sub(area.y + 2)
+                                    .map(|row| (column, col.scroll + usize::from(row)))
                             }
                             _ => None,
                         }
@@ -434,26 +540,28 @@ impl TuiState {
             && let Some((request, path)) = picker.select(column, row)
         {
             list(app, id, request, path);
-        } else if (open || new_folder)
-            && let Some(path) = picker.selected().map(Path::to_path_buf)
+        } else if open && let Some(path) = picker.selected().map(Path::to_path_buf) {
+            app.close_tui_layer();
+            self.apply_hit_action(HitAction::UseWorkspaceDirectory(path), 0, 0, app);
+        } else if new_folder
+            && let Some(path) = picker
+                .column_directory(picker.focus.max(1))
+                .map(Path::to_path_buf)
         {
-            if open {
-                app.close_tui_layer();
-                self.apply_hit_action(HitAction::UseWorkspaceDirectory(path), 0, 0, app);
-            } else {
-                app.open_tui_layer(TuiLayer::Form(create_form(
-                    path,
-                    Owner::Picker(id),
-                    EntryKind::Folder,
-                    app,
-                )));
-            }
+            let column = picker.focus.max(1);
+            app.open_tui_layer(TuiLayer::Form(create_form(
+                path,
+                Owner::Picker { id, column },
+                EntryKind::Folder,
+                app,
+            )));
         }
         self.dirty = true;
     }
 
     /// Consume a background listing or creation result, e.g. create a folder and select it in the next column.
     pub(super) fn directory_event(&mut self, event: Event, app: &mut WorkspaceApp) {
+        let language = app.common.app_language;
         match event {
             Event::Listed {
                 id,
@@ -467,7 +575,7 @@ impl TuiState {
                 }
             }
             Event::Created {
-                owner: Owner::Picker(id),
+                owner: Owner::Picker { id, column },
                 result,
                 ..
             } => {
@@ -475,18 +583,14 @@ impl TuiState {
                     return;
                 };
                 match result {
-                    Ok(path) if path.parent() == picker.selected() => {
-                        let Some(parent) = path.parent().map(Path::to_path_buf) else {
-                            return;
-                        };
-                        picker.reveal = Some(path);
-                        picker.error = None;
-                        picker.request += 1;
-                        let request = picker.request;
-                        list(app, id, request, parent);
+                    Ok(path) => {
+                        let layout = picker.layout(self.size, language);
+                        let rows = usize::from(layout.area.height.saturating_sub(5));
+                        if let Some((request, path)) = picker.folder_created(column, path, rows) {
+                            list(app, id, request, path);
+                        }
                     }
                     Err(error) => picker.error = Some(error),
-                    Ok(_) => {}
                 }
             }
             Event::Created {

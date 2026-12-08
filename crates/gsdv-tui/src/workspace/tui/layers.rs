@@ -68,7 +68,7 @@ impl WorkspaceApp {
                     submit: FormSubmit::PomodoroSettings
                         | FormSubmit::NetworkSettings
                         | FormSubmit::CreateDirectoryEntry {
-                            owner: directory_picker::Owner::Picker(_),
+                            owner: directory_picker::Owner::Picker { .. },
                             ..
                         },
                     ..

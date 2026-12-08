@@ -79,6 +79,59 @@ tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s navigate \
   "$binary" tui --fps 60
 wait_label yes 'FIXTURE_AGENT_READY'
 
+# Browse past five columns, scroll back to an ancestor, and create in its contents column.
+mkdir -p "$workspace/dir-one/dir-two/dir-three/dir-four/dir-five/dir-six/dir-seven"
+tui_quick_action "$socket" "$pane" 'New workspace'
+wait_label yes '▸ Root'
+tmux -L "$socket" send-keys -t "$pane" Down
+for name in one two three four five six seven; do
+  wait_label yes "dir-$name ›"
+  tmux -L "$socket" send-keys -t "$pane" Right
+done
+wait_label no 'Home Root ›'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57441;2:1u'
+for _ in {1..6}; do tmux -L "$socket" send-keys -t "$pane" -l $'\033[<68;50;15M'; done
+wait_label yes 'Home Root ›'
+wait_label no 'dir-seven ›'
+for _ in {1..6}; do tmux -L "$socket" send-keys -t "$pane" -l $'\033[<69;50;15M'; done
+wait_label yes 'dir-seven ›'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57441;1:3u'
+for _ in {1..6}; do tmux -L "$socket" send-keys -t "$pane" -l $'\033[<66;50;15M'; done
+wait_label yes 'Home Root ›'
+
+# Click the blank cells below dir-two; this keeps its descendants open and moves focus.
+read -r col row < <(screen | python3 -c '
+import sys
+for y, line in enumerate(sys.stdin, 1):
+    if "dir-two ›" in line:
+        print(line.index("dir-two ›") + 1, y + 2)
+        break')
+tmux -L "$socket" send-keys -t "$pane" -l "$(printf '\033[<0;%d;%dM\033[<0;%d;%dm' "$col" "$row" "$col" "$row")"
+wait_label yes '▸ Folder'
+screen | python3 -c '
+import sys
+lines = sys.stdin.read().splitlines()
+header = next(line for line in lines if "▸ Folder" in line)
+entry = next(line for line in lines if "dir-two ›" in line)
+assert header.count("▸") == 1 and header.index("▸") == entry.index("dir-two ›")
+'
+tmux -L "$socket" send-keys -t "$pane" C-n
+wait_label yes 'Create New Folder'
+tmux -L "$socket" send-keys -t "$pane" -l 'sibling'
+tmux -L "$socket" send-keys -t "$pane" Enter
+wait_label yes 'sibling ›'
+[[ -d "$workspace/dir-one/sibling" ]]
+# Right focuses the empty contents column. The next folder is created inside sibling.
+tmux -L "$socket" send-keys -t "$pane" Right
+tmux -L "$socket" send-keys -t "$pane" C-n
+wait_label yes 'Create New Folder'
+tmux -L "$socket" send-keys -t "$pane" -l 'child'
+tmux -L "$socket" send-keys -t "$pane" Enter
+wait_label yes 'child ›'
+[[ -d "$workspace/dir-one/sibling/child" ]]
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no 'Open workspace'
+
 wait_label no '[⋯]'
 wait_label no '[<]'
 wait_label no '[>]'

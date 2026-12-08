@@ -8,7 +8,7 @@ pub mod menu;
 pub mod textarea;
 
 use crate::geom::Rect;
-use crossterm::event::{Event, KeyCode, KeyEventKind, ModifierKeyCode};
+use crossterm::event::{Event, KeyCode, KeyEventKind, ModifierKeyCode, MouseEventKind};
 
 pub use dialog::{Confirm, DialogEvent, Form, FormField, LayerStack};
 pub use grid::{Direction, GridLayout, GridMetrics, GridPos, PaneGrid};
@@ -92,6 +92,8 @@ pub enum NativeSelection {
         /// 期间是否按过其他键。
         key_used: bool,
     },
+    /// A wheel event reached the application while Shift is held, e.g. scrolling picker columns.
+    Scrolling,
     /// Shift 已松开，保留原生选区直到下一次应用输入。
     Latched,
 }
@@ -99,7 +101,7 @@ pub enum NativeSelection {
 impl NativeSelection {
     /// 是否应暂停画面提交。
     pub fn freezes_output(self) -> bool {
-        self != Self::Inactive
+        matches!(self, Self::Holding { .. } | Self::Latched)
     }
 
     /// 观察一个输入事件并更新状态；返回是否需要补绘一帧（冻结结束）。
@@ -119,7 +121,8 @@ impl NativeSelection {
                 KeyEventKind::Press => *self = Self::Holding { key_used: false },
                 KeyEventKind::Repeat => {}
                 KeyEventKind::Release => {
-                    let key_used = matches!(self, Self::Holding { key_used: true });
+                    let key_used =
+                        matches!(self, Self::Holding { key_used: true } | Self::Scrolling);
                     *self = if key_used {
                         Self::Inactive
                     } else {
@@ -133,6 +136,19 @@ impl NativeSelection {
                 if let Self::Holding { key_used } = self {
                     *key_used = true;
                 }
+            }
+            Event::Mouse(mouse)
+                if matches!(self, Self::Holding { .. })
+                    && matches!(
+                        mouse.kind,
+                        MouseEventKind::ScrollUp
+                            | MouseEventKind::ScrollDown
+                            | MouseEventKind::ScrollLeft
+                            | MouseEventKind::ScrollRight
+                    ) =>
+            {
+                *self = Self::Scrolling;
+                redraw = true;
             }
             _ => {}
         }

@@ -25,8 +25,13 @@ pub(in crate::workspace::app) enum Owner {
         /// Column containing that key.
         depth: usize,
     },
-    /// The specific picker modal that opened the form.
-    Picker(uiloop::OverlayId),
+    /// Destination of a folder created from the picker.
+    Picker {
+        /// Modal that opened the form.
+        id: uiloop::OverlayId,
+        /// Contents column in which the new folder belongs.
+        column: usize,
+    },
 }
 
 /// Result sent back to the application event loop rather than mutating the UI from a task.
